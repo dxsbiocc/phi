@@ -175,12 +175,11 @@ is unchanged, so recomputed diagnostics replace stale notices atomically.
 Nextflow `plugin/<id>` imports are runtime plugin dependencies; their declarations
 remain in the packaged configuration and are not missing local wrapper files.
 
-If the website is unavailable, Phi uses a valid website cache, then falls back to
-`https://github.com/dxsbiocc/phi-packages/releases/download/catalog-v1/` with visible
-source feedback. Signed release generations remain under
-`~/.phi/cache/registries/phi-packages/generations/<index-sha256>/`; their archives
-are fetched only for the selected dependency plan. Both sources use the stable
-identity `phi-packages`; managed generation paths are not user-added directories.
+If the website is unavailable, Phi uses the verified local website cache with visible
+offline feedback; when no verified website cache exists yet, synchronization fails
+cleanly rather than falling back to historical GitHub release snapshots. Both the
+website registry and legacy cache paths use the stable identity `phi-packages`;
+managed generation paths are not user-added directories.
 
 ## 5. Install
 

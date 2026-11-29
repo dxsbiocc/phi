@@ -17,7 +17,6 @@ import { errorMessage, isRecord, packageKey, packageVersionKey, sha256 } from '.
 import { readRegistryManifestAsset } from './manifest-assets'
 import {
   OFFICIAL_REGISTRY_ID,
-  syncOfficialRegistry,
   type OfficialRegistryOptions
 } from './official-registry'
 import {
@@ -63,7 +62,7 @@ const endpoint = {
   maxTimeoutMs: 120_000
 }
 
-/** Prefer the website's unsigned per-package registry; retain the signed release as fallback. */
+/** Synchronize the official website per-package registry and fall back to its verified local cache when offline. */
 export async function syncPreferredOfficialRegistry(
   options: OfficialRegistryOptions = {}
 ): Promise<LocalRegistry> {
@@ -209,12 +208,7 @@ async function synchronizeWebsite(options: OfficialRegistryOptions): Promise<Loc
           `The Phi Website update is unavailable. Using the verified website cache (${reason}). ${cached.notice ?? ''}`.trim()
       }
     } catch {
-      const fallback = await syncOfficialRegistry({ ...options, baseUrl: undefined })
-      return {
-        ...fallback,
-        notice:
-          `The Phi Website content is unavailable. Using the signed release catalog (${reason}). ${fallback.notice ?? ''}`.trim()
-      }
+      throw error
     }
   } finally {
     if (staging) rmSync(staging, { recursive: true, force: true })

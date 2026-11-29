@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict'
-import { generateKeyPairSync } from 'node:crypto'
 import {
   existsSync,
   mkdirSync,
@@ -18,13 +17,11 @@ import { createDeterministicTarGz } from '../src/main/agent/packages/archive'
 import { prepareContentPackageInstall } from '../src/main/agent/packages/content-source'
 import { sha256 } from '../src/main/agent/packages/installer-utils'
 import { readPackageArchive } from '../src/main/agent/packages/package-archive'
-import { OFFICIAL_REGISTRY_BASE_URL } from '../src/main/agent/packages/official-registry'
 import {
   officialWebsiteRegistryDirectory,
   syncPreferredOfficialRegistry
 } from '../src/main/agent/packages/official-website-registry'
 import type { RegistryPackageEntry } from '../src/main/agent/packages/installer-types'
-import { registryKeyId, signRegistryIndex } from '../src/main/agent/packages/signature'
 
 const roots: string[] = []
 test.after(() => roots.forEach((root) => rmSync(root, { recursive: true, force: true })))
@@ -425,14 +422,7 @@ test('index failure falls back to the website cache before the signed release', 
   assert.match(cached.notice ?? '', /verified website cache/)
 })
 
-test('index failure without a website cache falls back to the signed release source', async () => {
-  const keyPair = generateKeyPairSync('ed25519')
-  const privateKey = keyPair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
-  const publicKey = keyPair.publicKey.export({ type: 'spki', format: 'pem' }).toString()
-  const officialIndex = Buffer.from(JSON.stringify({ schemaVersion: 1, generatedAt, packages: [] }))
-  const officialSignature = Buffer.from(
-    JSON.stringify(signRegistryIndex(officialIndex, privateKey))
-  )
+test('index failure without a website cache surfaces the website error without hitting legacy GitHub releases', async () => {
   const agentDir = mkdtempSync(join(tmpdir(), 'phi-website-fallback-'))
   roots.push(agentDir)
   const requests: string[] = []
@@ -441,25 +431,22 @@ test('index failure without a website cache falls back to the signed release sou
     const url = String(input)
     requests.push(url)
     if (url === `${websiteBase}index.json`) return new Response('{broken')
-    if (url === `${OFFICIAL_REGISTRY_BASE_URL}index.json`) {
-      return new Response(new Uint8Array(officialIndex))
-    }
-    if (url === `${OFFICIAL_REGISTRY_BASE_URL}index.sig.json`) {
-      return new Response(new Uint8Array(officialSignature))
-    }
     return new Response(null, { status: 503 })
   }
 
-  const registry = await syncPreferredOfficialRegistry({
-    agentDir,
-    baseUrl: websiteBase,
-    fetch: fetcher,
-    trustedKeys: [{ keyId: registryKeyId(publicKey), publicKey }],
-    forceRefresh: true,
-    timeoutMs: 1000
-  })
+  await assert.rejects(
+    syncPreferredOfficialRegistry({
+      agentDir,
+      baseUrl: websiteBase,
+      fetch: fetcher,
+      forceRefresh: true,
+      timeoutMs: 1000
+    }),
+    /Invalid Phi Website registry JSON/
+  )
 
-  assert.equal(registry.trust, 'official')
-  assert.match(registry.notice ?? '', /signed release catalog/)
-  assert.ok(requests.includes(`${OFFICIAL_REGISTRY_BASE_URL}index.sig.json`))
+  assert.equal(
+    requests.some((url) => url.includes('github.com/')),
+    false
+  )
 })

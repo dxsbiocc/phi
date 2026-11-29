@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict'
-import { generateKeyPairSync } from 'node:crypto'
 import {
   existsSync,
   mkdirSync,
@@ -15,8 +14,9 @@ import { join } from 'node:path'
 import test from 'node:test'
 
 import { readMcpConfig } from '../src/main/agent/mcp/package-config'
+import { createDeterministicTarGz } from '../src/main/agent/packages/archive'
 import { installPackages } from '../src/main/agent/packages/installer'
-import { isRecord } from '../src/main/agent/packages/installer-utils'
+import { isRecord, sha256 } from '../src/main/agent/packages/installer-utils'
 import { fetchOfficialConnectorPackages } from '../src/main/agent/packages/official-connector-client'
 import {
   isOfficialConnectorRegistryDirectory,
@@ -27,7 +27,6 @@ import {
 import { readRegistryManifestAsset } from '../src/main/agent/packages/manifest-assets'
 import { mcpVersionDir } from '../src/main/agent/packages/mcp-store'
 import { planInstall } from '../src/main/agent/packages/planning'
-import { registryKeyId, signRegistryIndex } from '../src/main/agent/packages/signature'
 
 const roots: string[] = []
 test.after(() => roots.forEach((root) => rmSync(root, { recursive: true, force: true })))
@@ -499,7 +498,7 @@ test('detail identity mismatches and incomplete dependency payloads never replac
   assert.match(cached.notice ?? '', /does not match/)
 })
 
-test('unsupported stdio or dependency-bearing payloads explicitly fall back to the verified signed source', async () => {
+test('unsupported stdio or dependency-bearing payloads explicitly fall back to the verified website package registry', async () => {
   for (const mode of ['stdio', 'dependency'] as const) {
     const f = fixture()
     if (mode === 'stdio') f.items[0].transport = 'stdio'
@@ -507,29 +506,61 @@ test('unsupported stdio or dependency-bearing payloads explicitly fall back to t
       (f.details.get('browser-use')!.package as Record<string, unknown>).dependsOn = [
         { id: 'helper-skill', type: 'skill', version: '^1.0.0' }
       ]
-    const key = generateKeyPairSync('ed25519')
-    const privateKey = key.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
-    const publicKey = key.publicKey.export({ type: 'spki', format: 'pem' }).toString()
-    const index = Buffer.from(
-      JSON.stringify({ schemaVersion: 1, generatedAt: new Date(0).toISOString(), packages: [] })
+    const version = '1.0.0'
+    const manifestBytes = Buffer.from(
+      `schemaVersion: 1\nid: fallback\ntype: mcp\nversion: ${version}\ntitle: fallback\nsummary: fallback fixture\nconnector:\n  transport: http\n  publisher: Phi\n  category: 科研数据\n  homepage: https://example.test\n  url: https://example.test/mcp\n  auth: none\n`
     )
-    const signature = Buffer.from(JSON.stringify(signRegistryIndex(index, privateKey)))
+    const archiveBytes = createDeterministicTarGz([
+      { path: 'phi-package.yaml', data: manifestBytes }
+    ])
+    const manifestPath = `manifests/mcp-fallback-${version}.yaml`
+    const archivePath = `mcp-fallback-${version}.tar.gz`
+    const index = Buffer.from(
+      JSON.stringify({
+        schemaVersion: 1,
+        generatedAt: new Date(0).toISOString(),
+        packages: [
+          {
+            id: 'fallback',
+            type: 'mcp',
+            version,
+            title: 'fallback',
+            summary: 'fallback fixture',
+            archive: archivePath,
+            sha256: sha256(archiveBytes),
+            size: archiveBytes.length,
+            dependsOn: [],
+            manifestAsset: {
+              path: manifestPath,
+              sha256: sha256(manifestBytes),
+              size: manifestBytes.length
+            }
+          }
+        ]
+      })
+    )
     const transport = f.options!.fetch!
     const result = await syncOfficialConnectorRegistry({
       ...f.options,
-      trustedKeys: [{ keyId: registryKeyId(publicKey), publicKey }],
       fetch: async (input, init) => {
-        if (String(input).includes('github.com/')) {
-          if (String(input).endsWith('/index.json')) return new Response(new Uint8Array(index))
-          if (String(input).endsWith('/index.sig.json'))
-            return new Response(new Uint8Array(signature))
+        const url = String(input)
+        f.requests.push(url)
+        if (url === 'https://phi.omicsagent.cn/api/registry/index.json') {
+          return new Response(new Uint8Array(index))
+        }
+        if (url === `https://phi.omicsagent.cn/api/registry/${manifestPath}`) {
+          return new Response(new Uint8Array(manifestBytes))
         }
         return transport(input, init)
       }
     })
-    assert.equal(result.trust, 'official')
-    assert.match(result.notice ?? '', /signed release catalog/)
+    assert.equal(result.trust, 'imported')
+    assert.match(result.notice ?? '', /website package registry/)
     assert.match(result.notice ?? '', mode === 'stdio' ? /stdio/ : /dependencies/)
+    assert.equal(
+      f.requests.some((url) => url.includes('github.com/')),
+      false
+    )
   }
 })
 

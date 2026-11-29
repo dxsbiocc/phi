@@ -14,9 +14,9 @@ import {
 } from './official-connector-cache'
 import {
   OFFICIAL_REGISTRY_ID,
-  syncOfficialRegistry,
   type OfficialRegistryOptions
 } from './official-registry'
+import { syncPreferredOfficialRegistry } from './official-website-registry'
 import { registryAssetPath, safeRegistryDirectory } from './registry-assets'
 
 export {
@@ -118,10 +118,10 @@ async function synchronize(options: OfficialRegistryOptions): Promise<LocalRegis
         notice: `The Phi Website Connector API is unavailable. Using the verified API cache (${reason}).`
       }
     } catch {
-      const fallback = await syncOfficialRegistry(options)
+      const fallback = await syncPreferredOfficialRegistry({ ...options, baseUrl: undefined })
       return {
         ...fallback,
-        notice: `The Phi Website Connector API is unavailable. Using the signed release catalog (${reason}). ${fallback.notice ?? ''}`
+        notice: `The Phi Website Connector API is unavailable. Using the website package registry (${reason}). ${fallback.notice ?? ''}`.trim()
       }
     }
   } finally {
