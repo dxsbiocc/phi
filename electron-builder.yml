@@ -15,7 +15,7 @@ files:
   - '!{.env,.env.*,.npmrc,pnpm-lock.yaml}'
   - '!{tsconfig.json,tsconfig.node.json,tsconfig.web.json}'
   - '!**/.DS_Store'
-  # Domain content is installed from the signed Phi Packages catalog.
+  # Domain content is installed from the official Phi website registry.
   - '!resources/connectors/**'
   - '!resources/db-connectors/**'
   - '!resources/plugins/**'

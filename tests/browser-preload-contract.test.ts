@@ -208,35 +208,6 @@ test('preload and renderer expose only one namespaced browser bridge using share
     })),
     [{ name: 'browser', type: 'BrowserRendererBridge' }]
   )
-
-  const design = source('docs/superpowers/specs/2026-09-30-in-app-browser-design.md')
-  const designUiStart = design.indexOf('export type BrowserUiCommand')
-  assert.notEqual(designUiStart, -1)
-  const designUiCommand = design.slice(designUiStart, design.indexOf('\n\nexport', designUiStart))
-  for (const type of [
-    'open',
-    'newTab',
-    'activate',
-    'close',
-    'navigate',
-    'history',
-    'reload',
-    'stop',
-    'restore'
-  ]) {
-    assert.match(designUiCommand, new RegExp(`'${type}'`))
-  }
-  assert.doesNotMatch(designUiCommand, /'snapshot'|'click'|'typeText'|'keypress'|'scroll'/)
-  assert.match(design, /execute\(command: BrowserUiCommand\): Promise<BrowserOutcome>/)
-  assert.match(
-    design,
-    /setViewport\(input: \{[\s\S]{0,160}sessionId: string[\s\S]{0,160}sessionGeneration: number[\s\S]{0,160}tabId: string[\s\S]{0,160}viewport: BrowserViewport \| null[\s\S]{0,80}\): Promise<void>/
-  )
-  assert.match(
-    design,
-    /onEvent\([^)]*\(envelope: BrowserRendererEventEnvelope\) => void\)[^:]*: \(\) => void/
-  )
-  assert.match(design, /trusted sessionId[\s\S]{0,180}stale|stale[\s\S]{0,180}trusted sessionId/i)
 })
 
 test('preload browser bridge invokes exact channels and independently unsubscribes listeners', async () => {

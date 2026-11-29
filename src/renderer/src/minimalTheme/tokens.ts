@@ -1,8 +1,4 @@
-/**
- * Design tokens for the Minimal-style theme.
- * Values come from the visual reference in
- * `docs/design/minimal-style-reference/README.md`.
- */
+/** Design tokens for the Minimal-style theme. */
 
 export const MINIMAL_GREY = {
   50: '#FCFDFD',

@@ -2,13 +2,7 @@
 
 更新日期：2026-10-16。适用于 Phi 桌面 SDK、原生模块及远程 OMP 运行时的同步升级。
 
-本手册对应 OMP 计划的 T17／阶段 5。升级应保持 [internal beta 的本地会话可靠性、审批和可恢复历史](../roadmap/internal-beta-implementation.md)，不附带新 UI、公共分发或无关迁移。远程工作沿用户已确认的独立计划推进，真实服务器连接仍需 R8 授权。
-
-最新原 T16 限定状态（2026-10-16）：三项已审修复已本地 fast-forward 合入 main `db18ec7c`（保留其他工作、未推送）；该固定候选 GPU Notebook 3/3 和生产 types/build/asar/lint 通过，标准全量未跑；原 child-enabled R8 初始 attach、node3 extension 和 services 环境拒绝仍有实测红。详细范围见 T16 科研闭环增量，T16 仍 partial。
-
-上一批限定状态（2026-10-15）：原 T11 history 三场景通过，补五项断言后只复验 vendor/KV 一例；辅助 opaque 仍需上游公共修复，完整 T11 未关闭。原 T16 终端修复已 main `10f979bc`，原压力五阶段和 15 项纯测试、primary build/types/lint/asar 通过；GPU 官方 18.10.3 安装/隔离版本及原 `d670` bundle 的无 provider RPC foundation 通过；最终 `f964` foundation 另记。Cursor 子任务恢复与取消已完成本轮限定验收：最终 f964 包的实时停止、排队恢复前停止和后台控制 3/3 通过；旧 d670 四类恢复及 later-Main negative 证据按原版保留。node2/node3/yzhang 组按用户要求暂缓（deferred）、不作功能失败。
-
-源码 `19da6594` 已合入 `db09181f`。该整合候选的生产类型、构建、lint、asar 均退出 0（68.75 秒）；2704 个跟踪文件、HEAD、tree 及共享资源引用前后稳定。未重跑该整合候选的全库测试。以上结果仅指本轮限定范围，不代表当前全库或双主机 R8。历史步骤和证据保留，最新升级合同见文末。
+本手册对应 OMP 计划的 T17／阶段 5。升级应保持 [internal beta 的本地会话可靠性、审批和可恢复历史](../roadmap/internal-beta-implementation.md)，不附带新 UI、公共分发或无关迁移。
 
 ## 1. 固定起点与目标
 
@@ -16,8 +10,6 @@
 2. 从确认的起点建立 `codex/omp-<version>` 分支，使用独立依赖目录。升级分支不能借用仍运行旧版本的主工作区 `node_modules`。
 3. 按开始升级当天核实的稳定版本冻结目标；过程中新发版本留给下一个升级周期。`package.json` 中 `@oh-my-pi/pi-coding-agent` 与 `@oh-my-pi/pi-natives` 必须是相同的精确版本，不能使用范围或 `latest`。
 4. 阅读旧版本至目标版本的官方 changelog，摘出 Breaking Changes、Removed，以及 tool、session、settings、auth、MCP、extension、subagent、RPC 相关变化。将适配方式、行为差异和验证证据写入审查说明。
-
-本次起点为阶段 1 已合入 main 的 `6d9d9ef3`，SDK 18.1.10；目标冻结为 18.10.3。T8 提交 `cf2303ce` 保存在 `codex/omp-upgrade-18-10-3`。用户此前要求暂留分支；2026-10-14 另行授权开始合并，已整合为本地 main `631671e6`。此前阶段 1 的授权不作为此次依据，远程默认启用和真实服务器验收也不随代码合并完成。
 
 ## 2. 核实官方来源与完整闭包
 

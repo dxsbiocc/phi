@@ -92,4 +92,4 @@ PASS terminal-packaged app=/private/tmp/phi-pack-check.QwVPgb/pi-desktop.app bun
 
 ## 未验证范围
 
-Linux、Windows/ConPTY、x64 macOS、签名/公证安装包和正式安装器启动仍未验证；手动 UI 项继续留在 `terminal-v1-manual-checklist.md`，不因本次自动证据标记通过。输出压测已扩展到本机两组 30 秒 `yes`，但仍不证明任意负载或任意时长的上界；Worker 在持续高速输出时约有 180 MiB 的 GC 余量；所有终端共用一个 Worker 堆，该开销不按终端数线性叠加，但仍未在 8 个终端同时刷屏时实测。用户特意 `disown`、`setsid`、重归属，以及 Worker 崩溃前不足一个 Supervisor 刷新周期就新建的后代，不在清理保证内。当前打包结论仅覆盖移出工作树的 macOS arm64 unpacked app，不等同于已验证公开分发。
+Linux、Windows/ConPTY、x64 macOS、签名/公证安装包和正式安装器启动仍未验证；手动 UI 项不因本次自动证据标记通过。输出压测已扩展到本机两组 30 秒 `yes`，但仍不证明任意负载或任意时长的上界；Worker 在持续高速输出时约有 180 MiB 的 GC 余量；所有终端共用一个 Worker 堆，该开销不按终端数线性叠加，但仍未在 8 个终端同时刷屏时实测。用户特意 `disown`、`setsid`、重归属，以及 Worker 崩溃前不足一个 Supervisor 刷新周期就新建的后代，不在清理保证内。当前打包结论仅覆盖移出工作树的 macOS arm64 unpacked app，不等同于已验证公开分发。

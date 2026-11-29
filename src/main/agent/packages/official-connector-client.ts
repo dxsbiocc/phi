@@ -260,7 +260,7 @@ export function parseCompleteOfficialConnectorManifest(
     throw new Error('The Phi Website Connector API cannot deliver complete non-HTTP packages')
   if (manifest.dependsOn?.length)
     throw new Error(
-      'The Phi Website Connector API cannot deliver complete package dependencies. Use the signed release catalog'
+      'The Phi Website Connector API cannot deliver complete package dependencies. Use the website package registry'
     )
   const url = new URL(manifest.connector.url)
   if (url.protocol !== 'https:' || url.username || url.password || url.hash)

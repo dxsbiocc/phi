@@ -1,10 +1,13 @@
 import {
   OFFICIAL_REGISTRY_ID,
   isOfficialRegistryDirectory,
-  officialRegistryDirectory,
-  syncOfficialRegistry,
   type OfficialRegistryOptions
 } from './packages/official-registry'
+import {
+  isOfficialWebsiteRegistryDirectory,
+  readOfficialWebsiteRegistry,
+  syncPreferredOfficialRegistry
+} from './packages/official-website-registry'
 import { prepareContentPackageInstall } from './packages/content-source'
 import {
   isOfficialConnectorRegistryDirectory,
@@ -323,6 +326,17 @@ export async function installCatalogConnector(
     options.onPhase?.('installing')
     return installConnectorFromRegistry(registry, id, version, options)
   }
+  if (isOfficialWebsiteRegistryDirectory(registryDir, options.agentDir)) {
+    options.onPhase?.('downloading')
+    const registry = readOfficialWebsiteRegistry(registryDir, options)
+    const prepared = await prepareContentPackageInstall(
+      registry,
+      { type: 'mcp', id, ...(version ? { version } : {}) },
+      options
+    )
+    options.onPhase?.('installing')
+    return installConnectorFromRegistry(prepared, id, version, options)
+  }
   if (
     registryDir === OFFICIAL_REGISTRY_ID ||
     isOfficialRegistryDirectory(registryDir, options.agentDir)
@@ -331,13 +345,7 @@ export async function installCatalogConnector(
     const registry =
       registryDir === OFFICIAL_REGISTRY_ID
         ? await syncOfficialConnectorRegistry(options)
-        : resolve(registryDir) === resolve(officialRegistryDirectory(options.agentDir))
-          ? await syncOfficialRegistry(options)
-          : {
-              ...readRegistry(registryDir, options),
-              id: OFFICIAL_REGISTRY_ID,
-              kind: 'official' as const
-            }
+        : await syncPreferredOfficialRegistry(options)
     const prepared = await prepareContentPackageInstall(
       registry,
       { type: 'mcp', id, ...(version ? { version } : {}) },

@@ -2,15 +2,12 @@
 
 Date: 2026-11-15
 Status: Proposed — not started. No code change is authorized by this document.
-Baseline: `aa295f7d` (`v0.1.7` + 1 local commit), working tree otherwise clean except
-`docs/roadmap/v0.1.7-workflow-acceptance.md` and two untracked research drafts.
+Baseline: `aa295f7d` (`v0.1.7` + 1 local commit).
 
 Scheduling update (2026-11-17): T1 also covers unresolved required output paths.
 T2 builds on the existing terminal manifest record. For T5, preserve invalid-plan
 rejection and fix duplicate mates, ambiguous lane handling, and missing mates in
 explicit paired-end input. The T5 section below records the original proposal.
-Read the stop-defect prerequisite with the latest
-[workflow acceptance results](v0.1.7-workflow-acceptance.md).
 
 Scope owner: this plan strengthens three properties of the existing internal-beta
 workbench — **completion**, **accuracy**, **reproducibility** — for scientific use.
@@ -334,7 +331,3 @@ exists" and "results are ordinary files in the folder you chose".
   T1, T2, T3, T5 are desktop-side and path-independent. T6 touches plan types that the
   kernel also consumes, so if kernel work lands first, re-check the shared type in the
   same change.
-- Does not overlap the stop-semantics defect currently recorded in
-  [v0.1.7-workflow-acceptance.md](v0.1.7-workflow-acceptance.md). That defect is a
-  release blocker and takes precedence over every item here; this plan should not
-  begin until it is closed.

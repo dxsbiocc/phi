@@ -165,7 +165,7 @@ Goal: replace the terminal placeholder in the workspace side panel with a real l
 
 Milestones T0–T5 (historical V1 plan archived in Git history); T1–T3 form the minimum internally usable terminal, T4–T5 complete V1.
 
-Status (2026-10-06): merged into `main` and rendered inside the two-slot workbench; pending human checks in [terminal-v1-manual-checklist.md](../design/terminal-v1-manual-checklist.md), chiefly Chinese IME, real-model drafts/explanations, and drag resize.
+Status (2026-10-06): merged into `main` and rendered inside the two-slot workbench; macOS manual checks (IME input, model drafts/explanations, drag resize, and terminal exit) completed in v0.1.3.
 
 - T0 gate first: prove the PTY backend (`pi-natives` `PtySession` in a dedicated Bun worker, or `node-pty` as fallback) works in dev, `out/`, and the unpacked app, including resize, backpressure, and process-group cleanup. No mock-only panel ships if T0 fails.
 - macOS local shells only. Terminals are grouped by project (or task directory for ordinary workspaces), survive panel collapse and chat switches, and close with the main window; no PTY restore across app restarts.
@@ -210,9 +210,7 @@ release. The main agent reads public REST URLs with its existing `read` tool and
 `download_file` directly for database files. Existing local connector settings are
 ignored rather than deleted.
 
-See [data-access-implementation.md](data-access-implementation.md) for the binding
-decision and the future MCP-connector direction. Historical design appendices and
-decision records remain as rationale, not as current product behavior.
+Public biological databases are now provided via installable MCP connectors in `phi-packages` (`phi.omicsagent.cn`).
 
 ## After Internal Beta: Group Chat And Mobile Companion
 

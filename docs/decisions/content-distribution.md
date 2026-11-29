@@ -3,7 +3,6 @@
 Date: 2026-09-29
 Status: Accepted direction. Open questions are tracked in the design's §16.
 Design: historical content distribution design (archived in Git history; see `docs/contracts/` and current code for active specs).
-Chinese version of this record: [content-distribution.zh-CN.md](content-distribution.zh-CN.md).
 
 ## Context
 

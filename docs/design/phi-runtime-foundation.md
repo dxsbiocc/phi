@@ -2,7 +2,6 @@
 
 Date: 2026-09-29
 Updated: 2026-11-19 — enabled plugins' private environments that ship a kernel package contribute managed notebook kernels (`plugin-<pluginId>-<envName>`).
-Chinese version: [phi-runtime-foundation.zh-CN.md](phi-runtime-foundation.zh-CN.md).
 Status: **Confirmed (2026-09-29; all six decisions in §9 accepted).** This
 document precedes the content distribution design
 and the implementation plan;
