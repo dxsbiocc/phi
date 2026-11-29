@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict'
-import { generateKeyPairSync } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -9,13 +8,14 @@ import { installCatalogConnector } from '../src/main/agent/mcp-connectors'
 import { createDeterministicTarGz } from '../src/main/agent/packages/archive'
 import { sha256 } from '../src/main/agent/packages/installer-utils'
 import { OFFICIAL_REGISTRY_ID } from '../src/main/agent/packages/official-registry'
-import { registryKeyId, signRegistryIndex } from '../src/main/agent/packages/signature'
+
+const archiveName = 'mcp-demo-connector-1.0.0.tar.gz'
+const manifestPath = 'manifests/mcp-demo-connector-1.0.0.yaml'
 
 function fixture(): {
   root: string
   source: string
   assets: Map<string, Buffer>
-  trustedKeys: { keyId: string; publicKey: string }[]
 } {
   const root = mkdtempSync(join(tmpdir(), 'phi-connector-phases-'))
   const source = join(root, 'source')
@@ -46,26 +46,21 @@ function fixture(): {
           title: 'Demo',
           summary: 'Fixture connector',
           dependsOn: [],
-          archive: 'demo.tar.gz',
+          archive: archiveName,
           sha256: sha256(archive),
           size: archive.length,
-          manifestAsset: { path: 'demo.yaml', sha256: sha256(manifest), size: manifest.length }
+          manifestAsset: { path: manifestPath, sha256: sha256(manifest), size: manifest.length }
         }
       ]
     })
   )
-  const { privateKey, publicKey } = generateKeyPairSync('ed25519')
-  const privatePem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
-  const publicPem = publicKey.export({ type: 'spki', format: 'pem' }).toString()
   return {
     root,
     source,
-    trustedKeys: [{ keyId: registryKeyId(publicPem), publicKey: publicPem }],
     assets: new Map([
       ['index.json', index],
-      ['index.sig.json', Buffer.from(JSON.stringify(signRegistryIndex(index, privatePem)))],
-      ['demo.yaml', manifest],
-      ['demo.tar.gz', archive]
+      [manifestPath, manifest],
+      [archiveName, archive]
     ])
   }
 }
@@ -75,7 +70,9 @@ test('official connector installation reports downloading before retrieval and i
   const events: string[] = []
   const agentDir = join(f.root, 'agent')
   const fetcher: typeof fetch = async (input) => {
-    const asset = new URL(String(input)).pathname.split('/').at(-1)!
+    const asset = new URL(String(input)).pathname
+      .replace(/^\/api\/registry\//, '')
+      .replace(/^\/+/, '')
     events.push(`fetch:${asset}`)
     const data = f.assets.get(asset)
     return data ? new Response(new Uint8Array(data)) : new Response(null, { status: 404 })
@@ -88,8 +85,6 @@ test('official connector installation reports downloading before retrieval and i
       {
         agentDir,
         appVersion: '1.0.0',
-        baseUrl: 'https://example.test/registry/',
-        trustedKeys: f.trustedKeys,
         fetch: fetcher,
         onPhase: (phase) => {
           events.push(phase)
@@ -100,7 +95,7 @@ test('official connector installation reports downloading before retrieval and i
     assert.equal(installed[0]?.id, 'demo-connector')
     assert.equal(events[0], 'downloading')
     assert.equal(events.at(-1), 'installing')
-    assert.ok(events.indexOf('fetch:demo.tar.gz') < events.indexOf('installing'))
+    assert.ok(events.indexOf(`fetch:${archiveName}`) < events.indexOf('installing'))
     assert.deepEqual(
       events.filter((event) => !event.startsWith('fetch:')),
       ['downloading', 'installing']
@@ -114,9 +109,10 @@ test('official connector installation reports downloading before retrieval and i
 test('local source and local registry installs report installing without a download stage', async () => {
   const f = fixture()
   const registry = join(f.root, 'registry')
-  mkdirSync(registry)
+  mkdirSync(join(registry, 'manifests'), { recursive: true })
   writeFileSync(join(registry, 'index.json'), f.assets.get('index.json')!)
-  writeFileSync(join(registry, 'demo.tar.gz'), f.assets.get('demo.tar.gz')!)
+  writeFileSync(join(registry, manifestPath), f.assets.get(manifestPath)!)
+  writeFileSync(join(registry, archiveName), f.assets.get(archiveName)!)
   try {
     for (const [index, source] of [f.source, registry].entries()) {
       const events: string[] = []
@@ -145,8 +141,6 @@ test('failed official retrieval never reports installation or changes configurat
     await assert.rejects(
       installCatalogConnector(OFFICIAL_REGISTRY_ID, 'demo-connector', '1.0.0', {
         agentDir,
-        baseUrl: 'https://example.test/registry/',
-        trustedKeys: f.trustedKeys,
         fetch: async () => {
           throw new Error('fixture offline')
         },
