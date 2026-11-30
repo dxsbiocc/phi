@@ -214,9 +214,9 @@ Public biological databases are now provided via installable MCP connectors in `
 
 ## After Internal Beta: Group Chat And Mobile Companion
 
-2026-10-24 scope clarification: the current kernel plan delivers one execution mode for local and remote sessions with UI decoupling. [Personal/laboratory editions, membership, shared resources and communication](phi-personal-lab-roadmap.md) belong to the **next major version**. Current work only preserves compatible design boundaries; it does not implement personal identity storage or a multi-user foundation. Laboratory collaboration precedes personal friend networking within that future version. This note does not authorize coding or expand current-beta scope.
+2026-10-24 scope clarification: the current kernel plan delivers one execution mode for local and remote sessions with UI decoupling. Personal/laboratory editions, membership, shared resources and communication (historical planning archived in Git history) belong to the **next major version**. Current work only preserves compatible design boundaries; it does not implement personal identity storage or a multi-user foundation. Laboratory collaboration precedes personal friend networking within that future version. This note does not authorize coding or expand current-beta scope.
 
-Decided 2026-10-23. Design: [phi-mobile-companion-design.md](../design/phi-mobile-companion-design.md) (中文). None of this enters the beta.
+Decided 2026-10-23 (historical design archived in Git history). None of this enters the beta.
 
 1. Close out the beta first: P2 polish and the remote default-on checks.
 2. G1a — desktop group chat: one user with several Phi specialist agents in one conversation; members run in parallel as child runs, with per-member output directories (design §16).
@@ -236,7 +236,7 @@ Decided 2026-10-23. Design: [phi-mobile-companion-design.md](../design/phi-mobil
 - System notifications.
 - Dedicated OMX team/swarm dashboard.
 - Remembered approval allowlists or path/command rules.
-- Agent-driven capability expansion (additional sources, project capability creation via `capability_create`) and its safety controls: see [capability-autonomy-safety.md](../design/capability-autonomy-safety.md) (中文设计稿).
+- Agent-driven capability expansion (additional sources, project capability creation via `capability_create`) and its safety controls (historical draft archived in Git history).
 - Project-level provider credential isolation.
 - Phi-specific model registry editor.
 - Automatic sync or import/export beyond backup-friendly local files.
