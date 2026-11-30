@@ -943,3 +943,26 @@ test('local standard wrapper exceeding injected host RAM flags localPreflight an
     assert.equal(plan.requiresHeavyWorkloadAcknowledgement, true)
   })
 })
+
+test('local light wrapper exceeding injected host RAM warns and caps resources without blocking as heavy workload', () => {
+  withHarness(({ agentDir, projectDir }) => {
+    writeFastqPair(projectDir, 'S1')
+    const wrapper = fastqQcWrapper(agentDir, projectDir)
+
+    const plan = createWrapperRunPlan({
+      actor: 'agent',
+      wrapper,
+      params: { reads: 'data/*_{R1,R2}.fastq.gz' },
+      cwd: projectDir,
+      agentDir,
+      hostHealth: {
+        resources: { cpuCount: 4, totalMemoryBytes: 7 * 1024 ** 3, freeMemoryBytes: 3 * 1024 ** 3 },
+        issues: []
+      }
+    })
+    assert.equal(plan.state, 'valid')
+    assert.equal(plan.localPreflight?.verdict, 'exceeds_capacity')
+    assert.ok(plan.localPreflight?.localCaps)
+    assert.equal(plan.requiresHeavyWorkloadAcknowledgement, undefined)
+  })
+})

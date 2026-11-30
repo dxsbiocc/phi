@@ -296,7 +296,11 @@ export function submitWrapperRunPlan(
 
   const heavyWorkloadAcknowledged =
     options.heavyWorkloadAcknowledged ?? plan.heavyWorkloadAcknowledged
-  if (plan.requiresHeavyWorkloadAcknowledgement && !heavyWorkloadAcknowledged) {
+  if (
+    plan.executor === 'local' &&
+    plan.requiresHeavyWorkloadAcknowledgement &&
+    !heavyWorkloadAcknowledged
+  ) {
     throw new Error(
       'This Wrapper is a heavy workload. Confirm local resources before running it on this device'
     )

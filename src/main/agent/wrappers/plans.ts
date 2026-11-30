@@ -450,7 +450,8 @@ function buildPlan(
     requiresHeavyWorkloadAcknowledgement:
       (executor === 'local' &&
         (requiresHeavyWorkloadAcknowledgement(manifest.resourceClass) ||
-          localPreflight?.verdict === 'exceeds_capacity')) ||
+          (manifest.resourceClass !== 'light' &&
+            localPreflight?.verdict === 'exceeds_capacity'))) ||
       undefined,
     heavyWorkloadAcknowledged: false,
     ...(localPreflight ? { localPreflight } : {}),
