@@ -1,11 +1,22 @@
 import {
+  adaptPackagesForWindowsNative,
   cloneCondaDependency,
+  isSolverUnsatisfiableError,
+  needsBiocondaChannel,
   parseEnvironmentRef,
+  probeWsl,
   type EnvironmentSpec,
   type HostRequirement,
   type PhiPlatform,
-  type SourcePackage
+  type SourcePackage,
+  type WindowsPackageAdaptation,
+  type WslProbe
 } from '../envs'
+import {
+  buildWindowsBiocondaGuidance,
+  formatEnvironmentGuidanceText,
+  type EnvironmentIssueGuidance
+} from '../environment/diagnose'
 import { getRuntimeRoot } from '../envs/runtime'
 import { solveExplicitLock, type SolveExplicitLockInput } from '../envs/solve'
 import {
@@ -15,9 +26,15 @@ import {
   writeOverrides,
   writeProjectEnvironment
 } from '../envs/project-environments'
+import { listAvailableRemoteHostProfiles, type RemoteHostProfile } from '../remote-hosts'
 import type { EnvironmentBuilds } from './environment-builds'
 import { wslShellBindingError } from './environment-gate'
-import { describeEnvironment, type EnvironmentDescriptor } from './environment-refs'
+import {
+  describeEnvironment,
+  WINDOWS_WSL_PYTHON_REF,
+  WINDOWS_WSL_R_REF,
+  type EnvironmentDescriptor
+} from './environment-refs'
 
 import { isRecord } from '../../../shared/guards'
 import { errorMessage } from '../../../shared/errorCodes'
@@ -37,7 +54,7 @@ export interface EnvironmentRequestConfirm {
 export type EnvRequestResult =
   | { ref: string; envId: string; name: string; added: string[]; notice?: string }
   | { declined: true }
-  | { error: string }
+  | { error: string; guidance?: EnvironmentIssueGuidance }
 
 export interface RequestProjectEnvironmentDeps {
   root?: string
@@ -48,6 +65,8 @@ export interface RequestProjectEnvironmentDeps {
   environmentsDir?: string
   agentDir?: string
   signal?: AbortSignal
+  probeWsl?: () => WslProbe
+  listRemoteHosts?: () => RemoteHostProfile[]
 }
 
 export function environmentRequestQuestion(input: {
@@ -55,9 +74,11 @@ export function environmentRequestQuestion(input: {
   reason: string
   environment: string
   runtime?: 'wsl2'
+  note?: string
 }): string {
   const target = input.runtime === 'wsl2' ? `${input.environment}（WSL2）` : input.environment
-  return `向环境 ${target} 添加 ${input.packages.join('、')}。原因：${input.reason}`
+  const base = `向环境 ${target} 添加 ${input.packages.join('、')}。原因：${input.reason}`
+  return input.note ? `${base}（${input.note}）` : base
 }
 
 export function confirmedEnvironmentRequest(response: unknown): boolean {
@@ -66,6 +87,194 @@ export function confirmedEnvironmentRequest(response: unknown): boolean {
   }
   if (!Array.isArray(response.answers)) return false
   return response.answers.some((answer) => isRecord(answer) && answer.answer === ADD_PACKAGES)
+}
+
+function wslEquivalentRefFor(ref: string): string | undefined {
+  if (ref === 'phi:python@1') return WINDOWS_WSL_PYTHON_REF
+  if (ref === 'phi:r@1') return WINDOWS_WSL_R_REF
+  return undefined
+}
+
+function safeRemoteHosts(deps: RequestProjectEnvironmentDeps): RemoteHostProfile[] {
+  try {
+    return deps.listRemoteHosts
+      ? deps.listRemoteHosts()
+      : listAvailableRemoteHostProfiles(deps.agentDir)
+  } catch {
+    return []
+  }
+}
+
+function safeWslProbe(deps: RequestProjectEnvironmentDeps): WslProbe {
+  return deps.probeWsl ? deps.probeWsl() : probeWsl({ platform: 'win32' })
+}
+
+function describeTargetEnvironment(
+  ref: string,
+  projectDir: string,
+  pluginId: string | undefined,
+  deps: RequestProjectEnvironmentDeps
+): EnvironmentDescriptor {
+  return describeEnvironment(ref, {
+    projectDir,
+    ...(pluginId ? { pluginId } : {}),
+    ...(deps.agentDir ? { agentDir: deps.agentDir } : {}),
+    ...(deps.environmentsDir ? { environmentsDir: deps.environmentsDir } : {}),
+    ...(deps.platform ? { platform: deps.platform } : {})
+  })
+}
+
+function formatWindowsAdaptationNote(adaptation: WindowsPackageAdaptation): string | undefined {
+  const parts: string[] = []
+  if (adaptation.rewrites.length > 0) {
+    parts.push(
+      `已自动适配 Windows 写法：${adaptation.rewrites.map((r) => `${r.from} → ${r.to}`).join('，')}`
+    )
+  }
+  if (adaptation.droppedShims.length > 0) {
+    parts.push(`已省略仅限 Linux 的基础包：${adaptation.droppedShims.join('、')}`)
+  }
+  return parts.length > 0 ? parts.join('；') : undefined
+}
+
+function applyRewritesOnly(
+  packages: readonly string[],
+  rewrites: readonly { from: string; to: string }[]
+): string[] {
+  if (rewrites.length === 0) return [...packages]
+  const map = new Map(rewrites.map((item) => [item.from, item.to]))
+  return packages.map((pkg) => map.get(pkg) ?? pkg)
+}
+
+type WindowsPlanOutcome =
+  | {
+      kind: 'proceed'
+      requestedRef: string
+      baseRef: string
+      base: EnvironmentDescriptor
+      packages: string[]
+      note?: string
+      notice?: string
+    }
+  | { kind: 'blocked'; result: EnvRequestResult }
+
+function resolveWindowsExecutionPlan(
+  request: ValidRequest,
+  appliedRef: string,
+  base: EnvironmentDescriptor,
+  deps: RequestProjectEnvironmentDeps
+): WindowsPlanOutcome {
+  if (base.platform !== 'win32-x64' || base.runtime === 'wsl2') {
+    return {
+      kind: 'proceed',
+      requestedRef: request.environment,
+      baseRef: appliedRef,
+      base,
+      packages: [...request.packages]
+    }
+  }
+
+  const adaptation = adaptPackagesForWindowsNative(request.packages)
+  const wslFallbackRef = wslEquivalentRefFor(request.environment) ?? wslEquivalentRefFor(appliedRef)
+
+  if (adaptation.linuxOnly.length > 0) {
+    const wslProbe = safeWslProbe(deps)
+    const remoteHosts = safeRemoteHosts(deps)
+    if (wslProbe.status === 'ready' && !request.boundSession && wslFallbackRef) {
+      const wslApplied = applyOverrides(wslFallbackRef, request.cwd)
+      try {
+        const wslBase = describeTargetEnvironment(
+          wslApplied.ref,
+          request.cwd,
+          request.pluginId,
+          deps
+        )
+        const pkgs = applyRewritesOnly(request.packages, adaptation.rewrites)
+        const linuxLabel = adaptation.linuxOnly.join('、')
+        return {
+          kind: 'proceed',
+          requestedRef: wslFallbackRef,
+          baseRef: wslApplied.ref,
+          base: wslBase,
+          packages: pkgs,
+          note: `${linuxLabel} 仅支持 Linux/bioconda，已自动切换至本机 WSL2 环境`,
+          notice: `${linuxLabel} 仅支持 Linux/bioconda，已自动为您在 WSL2 环境（${wslFallbackRef}）中完成配置`
+        }
+      } catch {
+        // Fall through to structured guidance if the WSL2 base lock/descriptor is unavailable.
+      }
+    }
+
+    const guidance = buildWindowsBiocondaGuidance({
+      packages: adaptation.linuxOnly,
+      targetRef: appliedRef,
+      ...(wslFallbackRef ? { wslFallbackRef } : {}),
+      boundSession: request.boundSession,
+      wslProbe,
+      remoteHosts
+    })
+    return {
+      kind: 'blocked',
+      result: { error: formatEnvironmentGuidanceText(guidance), guidance }
+    }
+  }
+
+  if (adaptation.specs.length === 0) {
+    const guidance = buildWindowsBiocondaGuidance({
+      packages: request.packages,
+      targetRef: appliedRef,
+      ...(wslFallbackRef ? { wslFallbackRef } : {}),
+      boundSession: request.boundSession,
+      wslProbe: safeWslProbe(deps),
+      remoteHosts: safeRemoteHosts(deps)
+    })
+    return {
+      kind: 'blocked',
+      result: { error: formatEnvironmentGuidanceText(guidance), guidance }
+    }
+  }
+
+  const note = formatWindowsAdaptationNote(adaptation)
+  return {
+    kind: 'proceed',
+    requestedRef: request.environment,
+    baseRef: appliedRef,
+    base,
+    packages: adaptation.specs,
+    ...(note ? { note, notice: note } : {})
+  }
+}
+
+function formatRequestExecutionError(
+  error: unknown,
+  context: {
+    request: ValidRequest
+    appliedRef: string
+    plan: Extract<WindowsPlanOutcome, { kind: 'proceed' }>
+    deps: RequestProjectEnvironmentDeps
+  }
+): EnvRequestResult {
+  const message = errorMessage(error)
+  const { request, appliedRef, plan, deps } = context
+  if (
+    plan.base.platform === 'win32-x64' &&
+    plan.base.runtime !== 'wsl2' &&
+    isSolverUnsatisfiableError(message)
+  ) {
+    const wslFallbackRef =
+      wslEquivalentRefFor(request.environment) ?? wslEquivalentRefFor(appliedRef)
+    const guidance = buildWindowsBiocondaGuidance({
+      packages: plan.packages,
+      targetRef: plan.baseRef,
+      ...(wslFallbackRef ? { wslFallbackRef } : {}),
+      boundSession: request.boundSession,
+      wslProbe: safeWslProbe(deps),
+      remoteHosts: safeRemoteHosts(deps),
+      rawError: shortError(error)
+    })
+    return { error: formatEnvironmentGuidanceText(guidance), guidance }
+  }
+  return { error: shortError(error) }
 }
 
 /**
@@ -85,42 +294,48 @@ export async function requestProjectEnvironment(
 
   const projectDir = request.cwd
   const applied = applyOverrides(request.environment, projectDir)
-  let base: EnvironmentDescriptor
+  let initialBase: EnvironmentDescriptor
   try {
-    base = describeEnvironment(applied.ref, {
-      projectDir,
-      ...(request.pluginId ? { pluginId: request.pluginId } : {}),
-      ...(deps.agentDir ? { agentDir: deps.agentDir } : {}),
-      ...(deps.environmentsDir ? { environmentsDir: deps.environmentsDir } : {}),
-      ...(deps.platform ? { platform: deps.platform } : {})
-    })
-    if (request.boundSession && base.runtime === 'wsl2') throw wslShellBindingError(base.ref)
+    initialBase = describeTargetEnvironment(applied.ref, projectDir, request.pluginId, deps)
+    if (request.boundSession && initialBase.runtime === 'wsl2') {
+      throw wslShellBindingError(initialBase.ref)
+    }
   } catch (error) {
     return { error: shortError(error) }
   }
 
+  const plan = resolveWindowsExecutionPlan(request, applied.ref, initialBase, deps)
+  if (plan.kind === 'blocked') return plan.result
+
   if (!deps.confirm) return { declined: true }
   const question = environmentRequestQuestion({
-    packages: request.packages,
+    packages: plan.packages,
     reason: request.reason,
-    environment: applied.ref,
-    runtime: base.runtime
+    environment: plan.baseRef,
+    runtime: plan.base.runtime,
+    ...(plan.note ? { note: plan.note } : {})
   })
   const accepted = await deps.confirm({
     runtimeSessionId: request.runtimeSessionId,
-    packages: request.packages,
+    packages: plan.packages,
     reason: request.reason,
-    environment: applied.ref,
+    environment: plan.baseRef,
     question
   })
   if (!accepted) return { declined: true }
 
   const builds = deps.builds
   if (!builds) return { error: 'environment builds are unavailable' }
+  const effectiveRequest: ValidRequest = {
+    ...request,
+    environment: plan.requestedRef,
+    packages: plan.packages
+  }
   try {
-    return await extendProjectEnvironment(request, base, builds, deps)
+    const result = await extendProjectEnvironment(effectiveRequest, plan.base, builds, deps)
+    return plan.notice && 'ref' in result ? { ...result, notice: plan.notice } : result
   } catch (error) {
-    return { error: shortError(error) }
+    return formatRequestExecutionError(error, { request, appliedRef: applied.ref, plan, deps })
   }
 }
 
@@ -133,8 +348,8 @@ async function extendProjectEnvironment(
   const projectDir = request.cwd
   const baseName = baseNameOf(base.ref, base.spec.name)
   const name = nextProjectEnvironmentName(projectDir, baseName)
-  const spec = extendSpec(base.spec, name, request.packages)
   const platform = base.platform
+  const spec = extendSpec(base.spec, name, request.packages, platform)
   const solve = deps.solve ?? solveExplicitLock
   const lockText = await solve({
     root: deps.root ?? getRuntimeRoot(),
@@ -246,11 +461,20 @@ function baseNameOf(ref: string, specName: string): string {
 function extendSpec(
   base: EnvironmentSpec,
   name: string,
-  packages: readonly string[]
+  packages: readonly string[],
+  platform: PhiPlatform
 ): EnvironmentSpec {
+  const channels = [...base.channels]
+  if (
+    platform !== 'win32-x64' &&
+    needsBiocondaChannel(packages) &&
+    !channels.includes('bioconda')
+  ) {
+    channels.push('bioconda')
+  }
   const spec: EnvironmentSpec = {
     name,
-    channels: [...base.channels],
+    channels,
     dependencies: [...base.dependencies.map(cloneCondaDependency), ...packages]
   }
   if (base.description !== undefined) spec.description = base.description

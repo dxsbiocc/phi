@@ -161,6 +161,29 @@ const english = {
   heavyLocalRun: 'This heavy workload will run locally. Confirm local resources and input data.',
   acknowledged: 'Confirmed',
   confirmLocalRun: 'Confirm local run',
+  preflightExceedsTitle: 'Local resources may be insufficient — remote cluster recommended',
+  preflightCautionTitle: 'Heavy workload — remote cluster recommended',
+  preflightHostSummary: (cpus: number, ram: string, wslRam?: string) =>
+    `This computer: ${cpus} CPU · ${ram} RAM${wslRam ? ` (WSL2 cap ${wslRam})` : ''}`,
+  preflightRequestedSummary: (
+    cpus: number | undefined,
+    ram: string | undefined,
+    resourceClass: string
+  ) => `Task needs: ${cpus ?? '-'} CPU · ${ram ?? '-'} (${resourceClass})`,
+  preflightLocalCapNotice: (cpus: number, memLabel: string) =>
+    `If run locally, Phi will automatically cap Nextflow to ${cpus} CPU / ${memLabel} RAM to prevent system freeze.`,
+  preflightSwitchRemoteHint:
+    'This project already has a remote target configured — switch to remote below if your data is mapped or on the server.',
+  preflightAvailableHostsHint: (hosts: string) =>
+    `Saved remote hosts detected (${hosts}) — bind one under execution target below to run on the cluster.`,
+  preflightConfigureRemoteHint:
+    'Configure a remote Linux / Slurm server below to avoid running heavy jobs on this computer.',
+  remediationTitle: 'Suggested fixes',
+  remediationRecommended: 'Recommended',
+  remediationShowTechnicalDetail: 'Show technical detail',
+  remediationHideTechnicalDetail: 'Hide technical detail',
+  remediationCopyCommand: 'Copy command',
+  remediationCopied: 'Copied',
   collapseDetails: 'Hide details',
   expandDetails: 'Show details',
   submitRun: 'Submit run',
@@ -319,6 +342,29 @@ const chinese: LocalizedCopy<typeof english> = {
   heavyLocalRun: '此高负载任务将在本机运行，请确认本机资源和输入数据。',
   acknowledged: '已确认',
   confirmLocalRun: '确认本地运行',
+  preflightExceedsTitle: '本机资源不足，建议优先在远程集群运行',
+  preflightCautionTitle: '高负载计算任务，建议优先在远程集群运行',
+  preflightHostSummary: (cpus: number, ram: string, wslRam?: string) =>
+    `本机硬件：${cpus} 核 CPU · ${ram} 内存${wslRam ? `（WSL2 上限 ${wslRam}）` : ''}`,
+  preflightRequestedSummary: (
+    cpus: number | undefined,
+    ram: string | undefined,
+    resourceClass: string
+  ) => `任务默认需求：${cpus ?? '-'} 核 CPU · ${ram ?? '-'}（${resourceClass}）`,
+  preflightLocalCapNotice: (cpus: number, memLabel: string) =>
+    `若仍在本机运行，Phi 将自动把并发限制在 ${cpus} 核 CPU / ${memLabel} 内存，防止电脑卡顿或内存溢出。`,
+  preflightSwitchRemoteHint:
+    '当前项目已配置远程服务器，若数据已在服务器或已配置路径映射，建议点击下方切换到远程运行。',
+  preflightAvailableHostsHint: (hosts: string) =>
+    `检测到已保存的远程主机（${hosts}），建议在下方执行目标中绑定后提交到集群运行。`,
+  preflightConfigureRemoteHint:
+    '建议在下方配置远程 Linux / Slurm 服务器执行，避免本机卡顿或内存溢出。',
+  remediationTitle: '建议处理方案',
+  remediationRecommended: '推荐',
+  remediationShowTechnicalDetail: '查看原始错误',
+  remediationHideTechnicalDetail: '收起原始错误',
+  remediationCopyCommand: '复制命令',
+  remediationCopied: '已复制',
   collapseDetails: '隐藏详情',
   expandDetails: '显示详情',
   submitRun: '提交运行',

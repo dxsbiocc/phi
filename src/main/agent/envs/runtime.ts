@@ -1,7 +1,7 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
-import { randomBytes } from 'node:crypto'
-import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
-import { join, resolve, win32 } from 'node:path'
+import { createHash, randomBytes } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { isAbsolute, join, resolve, win32 } from 'node:path'
 
 import { stringify } from 'yaml'
 
@@ -21,6 +21,7 @@ import {
   type WslRuntime
 } from './wsl'
 
+import { isRecord } from '../../../shared/guards'
 import { errorMessage } from '../../../shared/errorCodes'
 const RUNTIME_DIRECTORIES = ['envs', 'pkgs', 'logs', 'state', 'sources'] as const
 
@@ -102,8 +103,83 @@ export interface CondaOverrides {
   win?: string
 }
 
+export interface ResolveRuntimeRootOptions {
+  platform?: NodeJS.Platform
+  publicDir?: string
+  hasExistingRuntime?: (candidate: string) => boolean
+}
+
+export function hasUnsafeWindowsRuntimePath(targetPath: string): {
+  nonAscii: boolean
+  whitespace: boolean
+} {
+  return {
+    nonAscii: /[^\x20-\x7E]/.test(targetPath),
+    whitespace: /\s/.test(targetPath)
+  }
+}
+
+export function suggestSafeWindowsRuntimeRoot(
+  agentDir: string,
+  options?: { publicDir?: string }
+): string {
+  const driveMatch = /^([A-Za-z]):[\\/]/.exec(agentDir.trim())
+  const drive = driveMatch ? `${driveMatch[1].toUpperCase()}:` : 'C:'
+  const hash = createHash('sha256').update(agentDir.toLowerCase()).digest('hex').slice(0, 8)
+  const tag = `u-${hash}`
+  if (drive === 'C:') {
+    return win32.join(options?.publicDir ?? 'C:\\Users\\Public', 'PhiRuntime', tag)
+  }
+  return `${drive}\\PhiRuntime\\${tag}`
+}
+
+function readConfiguredRuntimeRoot(
+  agentDir: string,
+  platform: NodeJS.Platform
+): string | undefined {
+  const settingsPath = join(agentDir, 'settings.json')
+  if (!existsSync(settingsPath)) return undefined
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(settingsPath, 'utf8'))
+    if (!isRecord(parsed) || typeof parsed.runtimeRoot !== 'string') return undefined
+    const trimmed = parsed.runtimeRoot.trim()
+    if (!trimmed) return undefined
+    const absolute = platform === 'win32' ? win32.isAbsolute(trimmed) : isAbsolute(trimmed)
+    if (!absolute) return undefined
+    return platform === 'win32' ? win32.resolve(trimmed) : resolve(trimmed)
+  } catch {
+    return undefined
+  }
+}
+
+function hasInitializedRuntimeDir(candidate: string): boolean {
+  return existsSync(join(candidate, 'envs')) || existsSync(join(candidate, 'index.json'))
+}
+
+export function resolveRuntimeRoot(
+  agentDir = getPhiAgentDir(),
+  options: ResolveRuntimeRootOptions = {}
+): string {
+  const platform = options.platform ?? process.platform
+  const configured = readConfiguredRuntimeRoot(agentDir, platform)
+  if (configured) return configured
+
+  const defaultRoot = join(agentDir, 'runtime')
+  if (platform === 'win32') {
+    const { nonAscii, whitespace } = hasUnsafeWindowsRuntimePath(defaultRoot)
+    if (nonAscii || whitespace) {
+      const existing =
+        options.hasExistingRuntime?.(defaultRoot) ?? hasInitializedRuntimeDir(defaultRoot)
+      if (!existing) {
+        return suggestSafeWindowsRuntimeRoot(agentDir, { publicDir: options.publicDir })
+      }
+    }
+  }
+  return defaultRoot
+}
+
 export function getRuntimeRoot(agentDir = getPhiAgentDir()): string {
-  return join(agentDir, 'runtime')
+  return resolveRuntimeRoot(agentDir)
 }
 
 export function ensureRuntimeLayout(root: string): RuntimeLayout {

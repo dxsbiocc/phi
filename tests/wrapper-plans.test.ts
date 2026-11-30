@@ -865,3 +865,81 @@ test('isWrapperPlanExpired reflects the plan TTL', () => {
   }
   assert.equal(isWrapperPlanExpired(future as WrapperRunPlan), false)
 })
+
+test('heavy wrapper in a local project with remote mapping automatically prioritizes cluster execution unless local is explicit', () => {
+  withProjectHarness(({ agentDir, projectDir }) => {
+    writeFastqPair(projectDir, 'S1')
+    const wrapper = fastqQcWrapper(agentDir, projectDir)
+    const heavyWrapper = {
+      ...wrapper,
+      manifest: { ...wrapper.manifest, resourceClass: 'heavy' as const }
+    }
+    configureProjectRemote(agentDir, projectDir)
+
+    const autoRouted = createWrapperRunPlan({
+      actor: 'agent',
+      wrapper: heavyWrapper,
+      params: { reads: { source: 'local', path: 'data/*_{R1,R2}.fastq.gz' } },
+      cwd: projectDir,
+      agentDir
+    })
+    assert.equal(autoRouted.state, 'valid', autoRouted.validation.errors.join('; '))
+    assert.equal(autoRouted.executor, 'slurm-controller')
+    assert.equal(autoRouted.targetSelection?.target, 'remote')
+    assert.match(autoRouted.targetSelection?.reason ?? '', /Heavy\/HPC workload/)
+
+    const explicitLocal = createWrapperRunPlan({
+      actor: 'user',
+      wrapper: heavyWrapper,
+      params: { reads: 'data/*_{R1,R2}.fastq.gz' },
+      cwd: projectDir,
+      explicitTarget: 'local',
+      agentDir,
+      hostHealth: {
+        resources: {
+          cpuCount: 8,
+          totalMemoryBytes: 16 * 1024 ** 3,
+          freeMemoryBytes: 8 * 1024 ** 3
+        },
+        issues: []
+      }
+    })
+    assert.equal(explicitLocal.state, 'valid')
+    assert.equal(explicitLocal.executor, 'local')
+    assert.equal(explicitLocal.localPreflight?.recommendRemote, true)
+    assert.equal(explicitLocal.localPreflight?.remoteConfigured, true)
+    assert.equal(explicitLocal.requiresHeavyWorkloadAcknowledgement, true)
+  })
+})
+
+test('local standard wrapper exceeding injected host RAM flags localPreflight and requires acknowledgement', () => {
+  withHarness(({ agentDir, projectDir }) => {
+    writeFastqPair(projectDir, 'S1')
+    const wrapper = fastqQcWrapper(agentDir, projectDir)
+    const standardHeavyMem = {
+      ...wrapper,
+      manifest: {
+        ...wrapper.manifest,
+        resourceClass: 'standard' as const,
+        resources: { defaults: { cpus: 8, memory: '16 GB', time: '2h' } }
+      }
+    }
+
+    const plan = createWrapperRunPlan({
+      actor: 'agent',
+      wrapper: standardHeavyMem,
+      params: { reads: 'data/*_{R1,R2}.fastq.gz' },
+      cwd: projectDir,
+      agentDir,
+      hostHealth: {
+        resources: { cpuCount: 4, totalMemoryBytes: 8 * 1024 ** 3, freeMemoryBytes: 4 * 1024 ** 3 },
+        issues: []
+      }
+    })
+    assert.equal(plan.state, 'valid')
+    assert.equal(plan.localPreflight?.verdict, 'exceeds_capacity')
+    assert.equal(plan.localPreflight?.localCaps?.maxCpus, 3)
+    assert.equal(plan.localPreflight?.localCaps?.maxMemoryLabel, '6 GB')
+    assert.equal(plan.requiresHeavyWorkloadAcknowledgement, true)
+  })
+})

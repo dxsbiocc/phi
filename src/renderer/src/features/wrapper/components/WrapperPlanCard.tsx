@@ -25,6 +25,8 @@ import {
   WrapperPlanTargetSummary
 } from './WrapperPlanTarget'
 import { WrapperInputUploadDialog } from './WrapperInputUploadDialog'
+import { WrapperPlanPreflightAlert } from './WrapperPlanPreflightAlert'
+import { WrapperRunRemediationCard } from './WrapperRunRemediationCard'
 
 const DoneIcon = PhiIcons.state.done
 const DeniedIcon = PhiIcons.state.denied
@@ -435,6 +437,8 @@ function WrapperPlanCardImpl({ item }: { item: WrapperPlanItem }): React.JSX.Ele
             </Stack>
           )}
 
+        <WrapperPlanPreflightAlert plan={plan} isUnsubmitted={isUnsubmitted} />
+
         {plan.requiresHeavyWorkloadAcknowledgement && isUnsubmitted && (
           <Stack
             direction="row"
@@ -506,10 +510,14 @@ function WrapperPlanCardImpl({ item }: { item: WrapperPlanItem }): React.JSX.Ele
             {warning}
           </Typography>
         ))}
-        {run?.environmentError && (
-          <Typography variant="caption" sx={{ color: 'error.main' }}>
-            {run.environmentError}
-          </Typography>
+        {run?.state === 'failed' && run.failureGuidance ? (
+          <WrapperRunRemediationCard run={run} />
+        ) : (
+          run?.environmentError && (
+            <Typography variant="caption" sx={{ color: 'error.main' }}>
+              {run.environmentError}
+            </Typography>
+          )
         )}
         {run?.launchDiagnostic && (
           <Typography variant="caption" sx={{ color: 'warning.main' }}>

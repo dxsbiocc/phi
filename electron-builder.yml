@@ -20,7 +20,7 @@ files:
   - '!resources/db-connectors/**'
   - '!resources/plugins/**'
   - '!resources/wrappers/**'
-  - '!resources/skills/!(create-wrapper)/**'
+  - '!resources/skills/!(create-wrapper|environment-setup)/**'
   - '!resources/**/.nextflow/**'
   - '!resources/**/.nextflow.log*'
   - '!resources/**/work/**'

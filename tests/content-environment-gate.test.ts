@@ -223,6 +223,35 @@ test('a failed build is not ready and names the build error', async () => {
     assert.equal(outcome.status, 'notReady')
     if (outcome.status === 'notReady') {
       assert.equal(outcome.message, 'environment phi:python@1 is not ready; solver exploded')
+      assert.equal(outcome.guidance, undefined)
+    }
+  })
+})
+
+test('a build failing with ENOSPC returns structured disk_full guidance', async () => {
+  await withFixture(async ({ root, descriptor }) => {
+    const outcome = await ensureEnvironmentReady({
+      root,
+      descriptor,
+      ref: 'phi:python@1',
+      requester: { skill: 'echo' },
+      runtimeSessionId: 'runtime-1',
+      confirmBuild: async () => true,
+      builds: {
+        list: () => [],
+        cancel() {
+          return undefined
+        },
+        start() {
+          return Promise.reject(new Error('ENOSPC: no space left on device'))
+        }
+      },
+      signal: new AbortController().signal
+    })
+    assert.equal(outcome.status, 'notReady')
+    if (outcome.status === 'notReady') {
+      assert.equal(outcome.guidance?.code, 'disk_full')
+      assert.match(outcome.message, /磁盘剩余空间不足/)
     }
   })
 })

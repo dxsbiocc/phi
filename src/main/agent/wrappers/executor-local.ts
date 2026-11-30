@@ -2,6 +2,12 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
+import {
+  formatEnvironmentGuidanceText,
+  type EnvironmentIssueGuidance
+} from '../environment/diagnose'
+import { classifyRuntimeFailure } from '../environment/failure-classifier'
+import { listAvailableRemoteHostProfiles, type RemoteHostProfile } from '../remote-hosts'
 import { getPhiAgentDir } from '../runtime-paths'
 import { emitLocalWrapperOutputSidecars } from '../scientific-context/producer'
 import { toWslPath, wslProcessEnvironment } from '../envs/wsl'
@@ -20,6 +26,7 @@ import {
 } from './composition/nextflow-wsl'
 import { checkLocalDoctor } from './doctor'
 import { buildNextflowInvocation } from './executor-nextflow'
+import { renderLocalResourceLimitsConfig } from './local-preflight'
 import { captureLocalRuntimeProvenance } from './runtime-provenance'
 import {
   appendWrapperAuditEvent,
@@ -141,6 +148,43 @@ function readStream(stream: NodeJS.ReadableStream | null, onChunk: (chunk: Buffe
   stream?.on('data', (chunk: Buffer) => onChunk(chunk))
 }
 
+function readLogTail(filePath: string, maxChars = 8192): string {
+  if (!existsSync(filePath)) return ''
+  try {
+    const text = readFileSync(filePath, 'utf-8')
+    return text.length <= maxChars ? text : text.slice(-maxChars)
+  } catch {
+    return ''
+  }
+}
+
+function safeRemoteHosts(agentDir: string): RemoteHostProfile[] {
+  try {
+    return listAvailableRemoteHostProfiles(agentDir)
+  } catch {
+    return []
+  }
+}
+
+function classifyLocalRunFailure(input: {
+  errorText: string
+  exitCode?: number
+  agentDir: string
+}): { failureGuidance: EnvironmentIssueGuidance; environmentError: string } | undefined {
+  const guidance = classifyRuntimeFailure({
+    errorText: input.errorText,
+    ...(input.exitCode !== undefined ? { exitCode: input.exitCode } : {}),
+    ref: 'phi:nextflow@1',
+    platform: process.platform,
+    remoteHosts: safeRemoteHosts(input.agentDir)
+  })
+  if (!guidance) return undefined
+  return {
+    failureGuidance: guidance,
+    environmentError: formatEnvironmentGuidanceText(guidance)
+  }
+}
+
 /**
  * Drives one local run from `created` through `running` to a terminal
  * state, spawning the wrapper's fixed Nextflow entrypoint as a real child
@@ -172,7 +216,10 @@ export async function runLocalWrapperExecution(
     wrapperId: run.wrapper.canonicalId
   })
   if (!resolved.ok) {
-    return failRun(run, agentDir, resolved.error, { environmentError: resolved.error })
+    return failRun(run, agentDir, resolved.error, {
+      environmentError: resolved.error,
+      ...(resolved.guidance ? { failureGuidance: resolved.guidance } : {})
+    })
   }
   const launch = resolved.launch
   const wsl = launch.source === 'managed' ? launch.wsl : undefined
@@ -180,13 +227,19 @@ export async function runLocalWrapperExecution(
   const requiresDocker =
     manifest.engine.profiles.find((profile) => profile.id === run.profile)?.containerRuntime ===
     'docker'
-  const doctor = doctorImpl({ requireDocker: !wsl && requiresDocker })
+  const doctor = doctorImpl({ requireDocker: !wsl && requiresDocker, workspaceDir: run.cwd })
   if (!doctor.ok) {
-    const missing = doctor.checks
-      .filter((check) => !check.ok)
-      .map((check) => check.label)
-      .join(', ')
-    return failRun(run, agentDir, `Local environment check failed: ${missing}`)
+    const failedChecks = doctor.checks.filter((check) => !check.ok)
+    const missing = failedChecks
+      .map((check) => {
+        const parts = [check.label]
+        if (check.detail) parts.push(check.detail)
+        if (check.suggestion) parts.push(check.suggestion)
+        return parts.join('：')
+      })
+      .join('；')
+    const reason = `Local environment check failed: ${missing}`
+    return failRun(run, agentDir, reason, { environmentError: reason })
   }
 
   const runDir = join(getWrapperRunsDir(agentDir), run.runId)
@@ -208,7 +261,11 @@ export async function runLocalWrapperExecution(
     )
   } catch (error) {
     const reason = errorMessage(error)
-    return failRun(run, agentDir, reason, { environmentError: reason })
+    const classified = classifyLocalRunFailure({ errorText: reason, agentDir })
+    return failRun(run, agentDir, reason, {
+      environmentError: classified?.environmentError ?? reason,
+      ...(classified ? { failureGuidance: classified.failureGuidance } : {})
+    })
   }
 
   let weblog: WeblogListenerHandle | undefined
@@ -248,6 +305,16 @@ export async function runLocalWrapperExecution(
     invocation.args.push('-c', configPath)
   }
 
+  if (plan.localPreflight?.localCaps) {
+    const resourceConfigPath = join(runDir, 'local-resources.config')
+    writeFileSync(
+      resourceConfigPath,
+      renderLocalResourceLimitsConfig(plan.localPreflight.localCaps),
+      'utf-8'
+    )
+    invocation.args.push('-c', resourceConfigPath)
+  }
+
   let processPlan: { executable: string; args: string[] } = {
     executable: launch.command,
     args: invocation.args
@@ -284,9 +351,21 @@ export async function runLocalWrapperExecution(
   })
   await weblog?.stop()
   if (exitCode !== 0) {
+    const combinedLogs = [
+      readLogTail(join(logsDir, 'stderr.log')),
+      readLogTail(join(logsDir, 'stdout.log'))
+    ]
+      .filter(Boolean)
+      .join('\n')
+    const classified = classifyLocalRunFailure({
+      errorText: combinedLogs,
+      exitCode,
+      agentDir
+    })
     return transition(running, agentDir, 'failed', {
       completedAt: new Date().toISOString(),
-      exitCode
+      exitCode,
+      ...(classified ?? {})
     })
   }
   return finalizeLocalRunOutputs(running, manifest, runDir, absoluteOutDir, agentDir, exitCode)

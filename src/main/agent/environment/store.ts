@@ -10,7 +10,9 @@ import {
   type EnvironmentHostTool,
   type EnvironmentSnapshot,
   type EnvironmentToolId,
-  type EnvironmentToolState
+  type EnvironmentToolState,
+  type HostHardwareResources,
+  type HostHealthIssue
 } from '../../../shared/environmentTypes'
 import { getPhiAgentDir } from '../runtime-paths'
 import {
@@ -20,6 +22,7 @@ import {
   probeCustomToolPath,
   type DetectEnvironmentOptions
 } from './detect'
+import { probeHostHealth } from './host-health'
 
 import { isRecord } from '../../../shared/guards'
 const ENVIRONMENT_FILE = 'environment.json'
@@ -36,6 +39,8 @@ type PersistedEnvironmentFile = {
   tools?: EnvironmentToolState[]
   hostDependencies?: EnvironmentHostDependency[]
   hostTools?: EnvironmentHostTool[]
+  hostResources?: HostHardwareResources
+  healthIssues?: HostHealthIssue[]
 }
 
 export function getEnvironmentPath(agentDir = getPhiAgentDir()): string {
@@ -125,6 +130,8 @@ function toSnapshot(
     scannedAt: string
     firstScanCompleted: boolean
     summaryDismissed: boolean
+    hostResources?: HostHardwareResources
+    healthIssues?: HostHealthIssue[]
   }
 ): EnvironmentSnapshot {
   return {
@@ -133,7 +140,9 @@ function toSnapshot(
     summaryDismissed: meta.summaryDismissed,
     tools,
     hostDependencies,
-    hostTools
+    hostTools,
+    ...(meta.hostResources ? { hostResources: meta.hostResources } : {}),
+    ...(meta.healthIssues ? { healthIssues: meta.healthIssues } : {})
   }
 }
 
@@ -149,7 +158,9 @@ function persistSnapshot(
     customPaths,
     tools: snapshot.tools,
     hostDependencies: snapshot.hostDependencies,
-    hostTools: snapshot.hostTools
+    hostTools: snapshot.hostTools,
+    ...(snapshot.hostResources ? { hostResources: snapshot.hostResources } : {}),
+    ...(snapshot.healthIssues ? { healthIssues: snapshot.healthIssues } : {})
   })
 }
 
@@ -164,7 +175,11 @@ export function readEnvironmentSnapshot(agentDir = getPhiAgentDir()): Environmen
         scannedAt:
           typeof persisted.scannedAt === 'string' ? persisted.scannedAt : new Date(0).toISOString(),
         firstScanCompleted: persisted.firstScanCompleted === true,
-        summaryDismissed: persisted.summaryDismissed === true
+        summaryDismissed: persisted.summaryDismissed === true,
+        ...(isRecord(persisted.hostResources)
+          ? { hostResources: persisted.hostResources as unknown as HostHardwareResources }
+          : {}),
+        ...(Array.isArray(persisted.healthIssues) ? { healthIssues: persisted.healthIssues } : {})
       }
     )
   }
@@ -185,13 +200,20 @@ export function scanAndPersistEnvironment(
   const tools = mergeDetectedWithCustoms(detected, customPaths, options)
   const hostDependencies = detectHostDependencies(options)
   const hostTools = detectEnvironmentHostTools(tools, customPaths, options)
+  const health = probeHostHealth({
+    agentDir,
+    ...(options.platform ? { platform: options.platform } : {}),
+    ...(options.homeDir ? { homeDir: options.homeDir } : {})
+  })
   const scannedAt = options.now?.() ?? new Date().toISOString()
   const snapshot = toSnapshot(tools, hostDependencies, hostTools, {
     scannedAt,
     firstScanCompleted: true,
     // Re-scan keeps dismissal unless this was the very first scan.
     summaryDismissed:
-      persisted.firstScanCompleted === true ? persisted.summaryDismissed === true : false
+      persisted.firstScanCompleted === true ? persisted.summaryDismissed === true : false,
+    hostResources: health.resources,
+    healthIssues: health.issues
   })
   persistSnapshot(agentDir, snapshot, customPaths)
   return snapshot
@@ -260,11 +282,18 @@ export function setEnvironmentToolPath(
   const tools = mergeDetectedWithCustoms(detected, customPaths, options)
   const hostDependencies = detectHostDependencies(options)
   const hostTools = detectEnvironmentHostTools(tools, customPaths, options)
+  const health = probeHostHealth({
+    agentDir,
+    ...(options.platform ? { platform: options.platform } : {}),
+    ...(options.homeDir ? { homeDir: options.homeDir } : {})
+  })
   const scannedAt = options.now?.() ?? new Date().toISOString()
   const snapshot = toSnapshot(tools, hostDependencies, hostTools, {
     scannedAt,
     firstScanCompleted: true,
-    summaryDismissed: persisted.summaryDismissed === true
+    summaryDismissed: persisted.summaryDismissed === true,
+    hostResources: health.resources,
+    healthIssues: health.issues
   })
   persistSnapshot(agentDir, snapshot, customPaths)
   return snapshot

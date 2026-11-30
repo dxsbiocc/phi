@@ -12,7 +12,8 @@ import {
   formatEnvironmentGuidanceText,
   type EnvironmentIssueGuidance
 } from '../environment/diagnose'
-import { listAvailableRemoteHostProfiles } from '../remote-hosts'
+import { classifyRuntimeFailure } from '../environment/failure-classifier'
+import { listAvailableRemoteHostProfiles, type RemoteHostProfile } from '../remote-hosts'
 import { applyOverrides } from '../envs/project-environments'
 import { estimateBuild, type BuildEstimate } from '../envs/estimate'
 import type { EnvironmentBuilds } from './environment-builds'
@@ -146,16 +147,30 @@ export async function ensureEnvironmentReady(input: {
     if (input.signal.aborted || isAbortError(waitError)) {
       return { status: 'aborted', envId: missing.envId }
     }
+    const reason = failureReason(builds, missing.envId, waitError)
+    const guidance = classifyRuntimeFailure({
+      errorText: reason,
+      ref: missing.ref,
+      platform: process.platform,
+      remoteHosts: safeRemoteHosts()
+    })
     return {
       status: 'notReady',
       ref: missing.ref,
       envId: missing.envId,
-      message: `environment ${missing.ref} is not ready; ${failureReason(
-        builds,
-        missing.envId,
-        waitError
-      )}`
+      message: guidance
+        ? formatEnvironmentGuidanceText(guidance)
+        : `environment ${missing.ref} is not ready; ${reason}`,
+      ...(guidance ? { guidance } : {})
     }
+  }
+}
+
+function safeRemoteHosts(): RemoteHostProfile[] {
+  try {
+    return listAvailableRemoteHostProfiles()
+  } catch {
+    return []
   }
 }
 

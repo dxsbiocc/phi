@@ -113,7 +113,8 @@ function remove(path: string): void {
 
 async function request(
   state: Harness,
-  params: Record<string, unknown>
+  params: Record<string, unknown>,
+  extraDeps: Partial<Parameters<typeof requestProjectEnvironment>[1]> = {}
 ): Promise<Awaited<ReturnType<typeof requestProjectEnvironment>>> {
   return requestProjectEnvironment(
     {
@@ -132,7 +133,7 @@ async function request(
       solve: async (input) => {
         state.solved.push(input)
         if (state.failSolve) throw new Error(state.failSolve)
-        return lockText(input.platform)
+        return lockText(input.platform === 'win32-x64' ? 'linux-x64' : input.platform)
       },
       builds: {
         list: () => [],
@@ -149,7 +150,8 @@ async function request(
             metadata: descriptor as never
           }
         }
-      }
+      },
+      ...extraDeps
     }
   )
 }
@@ -703,3 +705,123 @@ test(
     }
   }
 )
+
+test('Windows env_request rewrites compatible conda aliases and notes adaptation', async () => {
+  const state = harness()
+  try {
+    writeFileSync(
+      join(state.environmentsDir, 'phi-python', 'locks', 'win32-x64.txt'),
+      lockText('linux-x64')
+    )
+    state.platform = 'win32-x64'
+    const result = await request(state, {
+      packages: ['sklearn>=1.4'],
+      reason: 'ML clustering'
+    })
+    assert.ok('ref' in result, JSON.stringify(result))
+    if (!('ref' in result)) return
+    assert.deepEqual(result.added, ['scikit-learn>=1.4'])
+    assert.match(state.questions[0] ?? '', /scikit-learn>=1\.4/)
+    assert.match(result.notice ?? '', /sklearn>=1\.4 → scikit-learn>=1\.4/)
+    assert.equal(state.solved[0]?.platform, 'win32-x64')
+    assert.deepEqual(state.solved[0]?.spec.dependencies, ['python=3.12', 'scikit-learn>=1.4'])
+  } finally {
+    remove(state.project)
+  }
+})
+
+test('Windows env_request routes bioconda packages to ready WSL2 Python or R environments with bioconda channel', async () => {
+  const state = harness()
+  try {
+    writeFileSync(
+      join(state.environmentsDir, 'phi-python', 'locks', 'win32-x64.txt'),
+      lockText('linux-x64')
+    )
+    // Also seed bundled phi-r fixture for phi:r@1 -> phi:r-wsl@1
+    const rDir = join(state.environmentsDir, 'phi-r')
+    mkdirSync(join(rDir, 'locks'), { recursive: true })
+    writeFileSync(
+      join(rDir, 'environment.yml'),
+      'name: phi-r\nchannels:\n  - conda-forge\ndependencies:\n  - r-base=4.4\n'
+    )
+    cpSync(join(FIXTURE, 'locks'), join(rDir, 'locks'), { recursive: true })
+    writeFileSync(join(rDir, 'locks', 'win32-x64.txt'), lockText('linux-x64'))
+
+    state.platform = 'win32-x64'
+    const readyWsl = (): { status: 'ready'; executable: string; distro: string } => ({
+      status: 'ready',
+      executable: 'C:\\Windows\\System32\\wsl.exe',
+      distro: 'Ubuntu'
+    })
+
+    const pyResult = await request(
+      state,
+      { environment: 'phi:python@1', packages: ['pysam'], reason: 'read BAM' },
+      { probeWsl: readyWsl, listRemoteHosts: () => [] }
+    )
+    assert.ok('ref' in pyResult, JSON.stringify(pyResult))
+    if (!('ref' in pyResult)) return
+    assert.equal(pyResult.ref, 'project:python-wsl-x1')
+    assert.match(pyResult.notice ?? '', /phi:python-wsl@1/)
+    assert.equal(state.solved[0]?.platform, 'linux-x64')
+    assert.equal(state.solved[0]?.runtime, 'wsl2')
+    assert.deepEqual(state.solved[0]?.spec.channels, ['conda-forge', 'bioconda'])
+
+    const rResult = await request(
+      state,
+      { environment: 'phi:r@1', packages: ['bioconductor-deseq2'], reason: 'RNA-seq DE' },
+      { probeWsl: readyWsl, listRemoteHosts: () => [] }
+    )
+    assert.ok('ref' in rResult, JSON.stringify(rResult))
+    if (!('ref' in rResult)) return
+    assert.equal(rResult.ref, 'project:r-wsl-x1')
+    assert.equal(state.solved[1]?.platform, 'linux-x64')
+    assert.equal(state.solved[1]?.runtime, 'wsl2')
+    assert.deepEqual(state.solved[1]?.spec.channels, ['conda-forge', 'bioconda'])
+  } finally {
+    remove(state.project)
+  }
+})
+
+test('Windows env_request returns structured guidance instead of raw solver errors when WSL2 is missing or solve fails', async () => {
+  const state = harness()
+  try {
+    writeFileSync(
+      join(state.environmentsDir, 'phi-python', 'locks', 'win32-x64.txt'),
+      lockText('linux-x64')
+    )
+    state.platform = 'win32-x64'
+
+    const missingWsl = await request(
+      state,
+      { environment: 'phi:python@1', packages: ['pysam'], reason: 'read BAM' },
+      {
+        probeWsl: () => ({ status: 'missing' }),
+        listRemoteHosts: () => [{ id: 'h1', label: 'Cluster', hostAlias: 'slurm-01' }]
+      }
+    )
+    assert.ok('error' in missingWsl)
+    if (!('error' in missingWsl)) return
+    assert.equal(missingWsl.guidance?.code, 'windows_bioconda_unsupported')
+    assert.equal(missingWsl.guidance?.options[0]?.id, 'setup-wsl2')
+    assert.equal(missingWsl.guidance?.options[1]?.id, 'use-remote-host')
+    assert.equal(state.questions.length, 0)
+    assert.equal(state.solved.length, 0)
+
+    state.failSolve = 'LibMambaUnsatisfiableError: nothing provides requested custom-bio-tool'
+    const solverFail = await request(
+      state,
+      { environment: 'phi:python@1', packages: ['custom-bio-tool'], reason: 'need bio tool' },
+      {
+        probeWsl: () => ({ status: 'missing' }),
+        listRemoteHosts: () => []
+      }
+    )
+    assert.ok('error' in solverFail)
+    if (!('error' in solverFail)) return
+    assert.equal(solverFail.guidance?.code, 'windows_bioconda_unsupported')
+    assert.match(solverFail.error, /wsl --install/)
+  } finally {
+    remove(state.project)
+  }
+})

@@ -1,16 +1,20 @@
 import { randomUUID } from 'node:crypto'
 import { isAbsolute, join } from 'node:path'
 
+import { probeHostHealth } from '../environment/host-health'
 import { getProject, getProjectByCwd, listProjects, type Project } from '../projects'
+import { listAvailableRemoteHostProfiles } from '../remote-hosts'
 import { remoteProjectAnchorPath } from '../remote-project-anchor'
 import { getPhiAgentDir } from '../runtime-paths'
 import { findWrapperCatalogEntry, type WrapperCatalogEntry } from './catalog'
+import { evaluateLocalWrapperPreflight } from './local-preflight'
 import { isEngineExecutable } from './manifest'
 import type { WrapperManifest } from './manifest-types'
 import { checkLocalResourceRequestSanity, requiresHeavyWorkloadAcknowledgement } from './policy'
 import { resolveProjectRemoteTarget } from './remote-connection-resolver'
 import type { ResolvedRemoteTarget } from './remote-connection-resolver'
 import { DEFAULT_REMOTE_RUNTIME } from '../../../shared/wrapperRemoteTypes'
+import { isRecord } from '../../../shared/guards'
 import { chooseWrapperTarget, type WrapperTargetDecision } from './target-policy'
 import {
   isWithinRemoteRoot,
@@ -52,6 +56,58 @@ export interface CreateWrapperRunPlanInput {
   selectedProfileId?: string
   outputDir?: string
   agentDir?: string
+  hostHealth?: ReturnType<typeof probeHostHealth>
+}
+
+function isRemoteCompatibleInputValue(value: unknown): boolean {
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    return trimmed.startsWith('/') || /^(https?|s3|gs):\/\//i.test(trimmed)
+  }
+  return isRecord(value) && value.source === 'remote'
+}
+
+function canAutoRouteHeavyPlanToRemote(
+  manifest: WrapperManifest,
+  params: Record<string, unknown>,
+  project: Project | undefined,
+  connectionId: string | undefined,
+  agentDir: string
+): { resolved: ResolvedRemoteTarget; hostProfileId: string } | undefined {
+  if (!project || project.location.kind !== 'local') return undefined
+  if (!requiresHeavyWorkloadAcknowledgement(manifest.resourceClass)) return undefined
+  if (!project.defaultRemoteConnectionId || !project.remoteWorkspaceRoot) return undefined
+
+  const resolved = resolveProjectRemoteTarget(project, connectionId, agentDir)
+  if ('reason' in resolved) return undefined
+
+  const connection = project.remoteConnections?.find((item) => item.id === resolved.connectionId)
+  if (!connection?.hostProfileId) return undefined
+
+  const hasMapping = Boolean(connection.inputPathMapping)
+  if (!hasMapping) {
+    for (const declaration of manifest.inputs) {
+      const value = params[declaration.id]
+      if (value !== undefined && !isRemoteCompatibleInputValue(value)) return undefined
+    }
+  }
+
+  const probe = chooseWrapperTarget({
+    projectLocation: project.location,
+    explicitTarget: 'remote',
+    resourceClass: manifest.resourceClass,
+    profiles: manifest.engine.profiles,
+    remote: {
+      hostProfileId: connection.hostProfileId,
+      hostAlias: resolved.target.connection.host,
+      connectionId: resolved.connectionId,
+      workspaceRoot: resolved.target.workspaceRoot,
+      hpc: resolved.target.hpc ?? { scheduler: 'local' as const }
+    },
+    deferDoctorToExecution: true
+  })
+  if (probe.kind !== 'selected' || probe.target !== 'remote') return undefined
+  return { resolved, hostProfileId: connection.hostProfileId }
 }
 
 function wrapperIdentityFromManifest(manifest: WrapperManifest): WrapperRunPlan['wrapper'] {
@@ -102,22 +158,29 @@ function resolvePlanTarget(
     path: input.cwd,
     realPath: input.cwd
   }
+  const autoRemote =
+    input.explicitTarget === undefined && location.kind === 'local'
+      ? canAutoRouteHeavyPlanToRemote(manifest, input.params, project, input.connectionId, agentDir)
+      : undefined
   const wantsRemote =
     input.explicitTarget === 'remote' ||
-    (location.kind === 'ssh' && input.explicitTarget !== 'local')
-  const remote =
-    wantsRemote && project
+    (location.kind === 'ssh' && input.explicitTarget !== 'local') ||
+    autoRemote !== undefined
+  const remote = autoRemote
+    ? autoRemote.resolved
+    : wantsRemote && project
       ? resolveProjectRemoteTarget(project, input.connectionId, agentDir)
       : undefined
   if (remote && 'reason' in remote) errors.push(remote.reason)
-  const hostProfileId =
-    remote && 'target' in remote
+  const hostProfileId = autoRemote
+    ? autoRemote.hostProfileId
+    : remote && 'target' in remote
       ? location.kind === 'ssh'
         ? location.hostProfileId
         : project?.remoteConnections?.find((connection) => connection.id === remote.connectionId)
             ?.hostProfileId
       : undefined
-  const decision = chooseWrapperTarget({
+  const rawDecision = chooseWrapperTarget({
     projectLocation: location,
     explicitTarget: wantsRemote ? 'remote' : input.explicitTarget,
     selectedProfileId: input.selectedProfileId,
@@ -137,6 +200,14 @@ function resolvePlanTarget(
     heavyLocalAcknowledged: true,
     deferDoctorToExecution: true
   })
+  const decision: WrapperTargetDecision =
+    autoRemote && rawDecision.kind === 'selected' && rawDecision.target === 'remote'
+      ? {
+          ...rawDecision,
+          reason:
+            'Heavy/HPC workload automatically routed to the project’s configured remote cluster.'
+        }
+      : rawDecision
   if (decision.kind === 'blocked') errors.push(decision.reason)
   return {
     project,
@@ -301,6 +372,31 @@ function buildPlan(
   const resourceSanity = checkLocalResourceRequestSanity(resources)
   errors.push(...resourceSanity.errors)
 
+  let localPreflight: WrapperRunPlan['localPreflight']
+  if (executor === 'local') {
+    const hostHealth = input.hostHealth ?? probeHostHealth({ agentDir, projectDir: planCwd })
+    const remoteConfigured = Boolean(
+      selection.project?.location.kind === 'local' &&
+      selection.project.defaultRemoteConnectionId &&
+      selection.project.remoteWorkspaceRoot
+    )
+    let availableRemoteHosts: string[] = []
+    try {
+      availableRemoteHosts = listAvailableRemoteHostProfiles(agentDir).map(
+        (host) => `${host.label} (${host.hostAlias})`
+      )
+    } catch {
+      availableRemoteHosts = []
+    }
+    localPreflight = evaluateLocalWrapperPreflight({
+      resourceClass: manifest.resourceClass,
+      resources,
+      hostHealth,
+      remoteConfigured,
+      availableRemoteHosts
+    })
+  }
+
   const now = new Date().toISOString()
   const valid = errors.length === 0
   const profile = profileId ?? 'local'
@@ -352,9 +448,12 @@ function buildPlan(
         }
       : {}),
     requiresHeavyWorkloadAcknowledgement:
-      (executor === 'local' && requiresHeavyWorkloadAcknowledgement(manifest.resourceClass)) ||
+      (executor === 'local' &&
+        (requiresHeavyWorkloadAcknowledgement(manifest.resourceClass) ||
+          localPreflight?.verdict === 'exceeds_capacity')) ||
       undefined,
     heavyWorkloadAcknowledged: false,
+    ...(localPreflight ? { localPreflight } : {}),
     params: resolvedParams,
     inputDeclarations: manifest.inputs.map((declaration) => ({ ...declaration })),
     inputs,

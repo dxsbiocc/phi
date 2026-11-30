@@ -395,3 +395,82 @@ test('the plan runner applies the shared conda-profile config and environment', 
     assert.ok(existsSync(join(runtimeRoot, 'mambarc')))
   })
 })
+
+test('runLocalWrapperExecution injects local-resources.config when localPreflight provides localCaps and records doctor suggestions on failure', async () => {
+  await withHarness(async ({ agentDir, projectDir, nextflowLaunch }) => {
+    const basePlan = await createSubmittablePlan(agentDir, projectDir)
+    const plan = {
+      ...basePlan,
+      localPreflight: {
+        verdict: 'exceeds_capacity' as const,
+        recommendRemote: true,
+        remoteConfigured: false,
+        host: {
+          cpuCount: 4,
+          totalMemoryBytes: 8 * 1024 ** 3,
+          freeMemoryBytes: 4 * 1024 ** 3,
+          effectiveMemoryBytes: 8 * 1024 ** 3
+        },
+        requested: { cpus: 8, memoryBytes: 16 * 1024 ** 3, resourceClass: 'heavy' as const },
+        localCaps: { maxCpus: 3, maxMemoryBytes: 6 * 1024 ** 3, maxMemoryLabel: '6 GB' },
+        reasons: ['任务超出本机内存'],
+        suggestions: ['建议切换到远程集群']
+      }
+    }
+    const run = runFromPlan(plan)
+    const absoluteOutDir = join(projectDir, plan.outputDir)
+    let spawned: SpawnObservation | undefined
+    const completed = await runLocalWrapperExecution(run, plan, {
+      agentDir,
+      nextflowLaunch,
+      doctorImpl: OK_DOCTOR,
+      spawnImpl: fakeSpawn(0, (observation) => {
+        spawned = observation
+        mkdirSync(join(absoluteOutDir, 'results'), { recursive: true })
+        writeFileSync(join(absoluteOutDir, 'results', 'multiqc_report.html'), '<html></html>')
+      })
+    })
+    assert.equal(completed.state, 'completed')
+    const configIndex = spawned?.args.lastIndexOf('-c') ?? -1
+    assert.ok(configIndex >= 0)
+    const resourceConfigPath = spawned?.args[configIndex + 1]
+    assert.match(String(resourceConfigPath), /local-resources\.config$/)
+    const content = readFileSync(String(resourceConfigPath), 'utf-8')
+    assert.match(content, /cpus:\s*3/)
+    assert.match(content, /memory:\s*'6 GB'/)
+
+    const failedRun = { ...runFromPlan(plan), runId: 'run-doctor-suggestion' }
+    const failed = await runLocalWrapperExecution(failedRun, plan, {
+      agentDir,
+      nextflowLaunch,
+      doctorImpl: () => ({
+        ok: false,
+        checks: [
+          {
+            id: 'docker',
+            label: 'Docker',
+            ok: false,
+            detail: 'Docker 服务未启动',
+            suggestion: '请启动 Docker Desktop'
+          }
+        ]
+      })
+    })
+    assert.equal(failed.state, 'failed')
+    assert.match(failed.environmentError ?? '', /Docker 服务未启动/)
+    assert.match(failed.environmentError ?? '', /请启动 Docker Desktop/)
+
+    // Nextflow exiting with 137 (OOM) classifies failureGuidance and persists it on the run
+    const oomRun = { ...runFromPlan(plan), runId: 'run-oom-137' }
+    const oomFailed = await runLocalWrapperExecution(oomRun, plan, {
+      agentDir,
+      nextflowLaunch,
+      doctorImpl: OK_DOCTOR,
+      spawnImpl: fakeSpawn(137)
+    })
+    assert.equal(oomFailed.state, 'failed')
+    assert.equal(oomFailed.exitCode, 137)
+    assert.equal(oomFailed.failureGuidance?.code, 'out_of_memory')
+    assert.match(oomFailed.environmentError ?? '', /内存不足/)
+  })
+})

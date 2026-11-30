@@ -19,9 +19,12 @@ import { parse } from 'yaml'
 import {
   ensureRuntimeLayout,
   getRuntimeRoot,
+  hasUnsafeWindowsRuntimePath,
   micromambaEnvironment,
   renderMambarc,
+  resolveRuntimeRoot,
   runMicromamba,
+  suggestSafeWindowsRuntimeRoot,
   writeMambarc
 } from '../src/main/agent/envs'
 import { getMicromambaPath } from '../src/main/agent/envs/paths'
@@ -446,5 +449,55 @@ test('runMicromamba passes only validated CONDA_OVERRIDE_* variables', async () 
       runMicromamba(['info'], { root, executable, condaOverrides: { glibc: '2.17; rm -rf /' } }),
       /invalid conda override/
     )
+  })
+})
+
+test('hasUnsafeWindowsRuntimePath and suggestSafeWindowsRuntimeRoot guard non-ASCII and spaces', () => {
+  assert.deepEqual(hasUnsafeWindowsRuntimePath('C:\\Users\\Alice\\.phi\\runtime'), {
+    nonAscii: false,
+    whitespace: false
+  })
+  assert.deepEqual(hasUnsafeWindowsRuntimePath('C:\\Users\\张三\\.phi\\runtime'), {
+    nonAscii: true,
+    whitespace: false
+  })
+  assert.deepEqual(hasUnsafeWindowsRuntimePath('C:\\Users\\Alice Smith\\.phi\\runtime'), {
+    nonAscii: false,
+    whitespace: true
+  })
+
+  const cSafe = suggestSafeWindowsRuntimeRoot('C:\\Users\\张三\\.phi')
+  assert.match(cSafe, /^C:\\Users\\Public\\PhiRuntime\\u-[0-9a-f]{8}$/)
+  assert.deepEqual(hasUnsafeWindowsRuntimePath(cSafe), { nonAscii: false, whitespace: false })
+
+  const dSafe = suggestSafeWindowsRuntimeRoot('D:\\科研 数据\\.phi')
+  assert.match(dSafe, /^D:\\PhiRuntime\\u-[0-9a-f]{8}$/)
+})
+
+test('resolveRuntimeRoot uses safe public path for fresh unsafe Windows paths, keeps existing runtimes, and honors settings.json', async () => {
+  await withTemp('win-root', (base) => {
+    const unsafeDir = join(base, '张三 科研')
+    mkdirSync(unsafeDir, { recursive: true })
+
+    // Fresh unsafe Windows directory resolves to safe public path
+    const fresh = resolveRuntimeRoot(unsafeDir, { platform: 'win32' })
+    assert.match(fresh, /^C:\\Users\\Public\\PhiRuntime\\u-[0-9a-f]{8}$/)
+
+    // Existing initialized runtime at unsafe path is preserved (not orphaned)
+    mkdirSync(join(unsafeDir, 'runtime', 'envs'), { recursive: true })
+    assert.equal(resolveRuntimeRoot(unsafeDir, { platform: 'win32' }), join(unsafeDir, 'runtime'))
+
+    // Explicit settings.json runtimeRoot wins over everything
+    writeFileSync(
+      join(unsafeDir, 'settings.json'),
+      JSON.stringify({ runtimeRoot: 'D:\\PhiCustomRuntime' }),
+      'utf8'
+    )
+    assert.equal(resolveRuntimeRoot(unsafeDir, { platform: 'win32' }), 'D:\\PhiCustomRuntime')
+
+    // POSIX stays under <agentDir>/runtime when no runtimeRoot override is set
+    const posixDir = join(base, 'posix-agent')
+    mkdirSync(posixDir, { recursive: true })
+    assert.equal(resolveRuntimeRoot(posixDir, { platform: 'darwin' }), join(posixDir, 'runtime'))
   })
 })

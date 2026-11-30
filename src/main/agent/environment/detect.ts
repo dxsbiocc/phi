@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { delimiter, dirname, join, sep } from 'node:path'
+import { delimiter, dirname, join } from 'node:path'
 
 import {
   ENVIRONMENT_TOOL_IDS,
@@ -36,12 +36,23 @@ export type CommandRunner = (command: string, args: string[]) => string
 
 export type WhichResolver = (name: string) => string | undefined
 
+const WINDOWS_EXECUTABLE_EXT_RE = /\.(exe|cmd|bat)$/i
+
+function isRegularFile(path: string): boolean {
+  try {
+    return statSync(path).isFile()
+  } catch {
+    return false
+  }
+}
+
 function defaultRunner(command: string, args: string[]): string {
   const commandDirectory = dirname(command)
   return execFileSync(command, args, {
     encoding: 'utf-8',
     stdio: ['ignore', 'pipe', 'pipe'],
     timeout: 8_000,
+    ...(process.platform === 'win32' && /\.(cmd|bat)$/i.test(command) ? { shell: true } : {}),
     env: {
       ...process.env,
       PATH: [commandDirectory, ...(process.env.PATH ?? '').split(delimiter).filter(Boolean)].join(
@@ -53,68 +64,195 @@ function defaultRunner(command: string, args: string[]): string {
   })
 }
 
-function defaultWhich(name: string): string | undefined {
-  try {
-    const found = execFileSync('which', [name], {
-      encoding: 'utf-8',
-      stdio: ['ignore', 'pipe', 'pipe'],
-      timeout: 3_000
-    })
-      .trim()
-      .split('\n')[0]
-      ?.trim()
-    return found && existsSync(found) ? found : undefined
-  } catch {
-    return undefined
+function createDefaultWhich(platform: NodeJS.Platform): WhichResolver {
+  if (platform === 'win32') {
+    return (name: string): string | undefined => {
+      try {
+        const lines = execFileSync('where.exe', [name], {
+          encoding: 'utf-8',
+          stdio: ['ignore', 'pipe', 'pipe'],
+          timeout: 3_000
+        })
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter((line) => line.length > 0 && existsSync(line) && isRegularFile(line))
+        if (lines.length === 0) return undefined
+        const preferred = lines.find((line) => WINDOWS_EXECUTABLE_EXT_RE.test(line))
+        return preferred ?? lines[0]
+      } catch {
+        return undefined
+      }
+    }
+  }
+  return (name: string): string | undefined => {
+    try {
+      const found = execFileSync('which', [name], {
+        encoding: 'utf-8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 3_000
+      })
+        .trim()
+        .split('\n')[0]
+        ?.trim()
+      return found && existsSync(found) ? found : undefined
+    } catch {
+      return undefined
+    }
   }
 }
 
-function findExecutable(dir: string, name: string): string | undefined {
+export function findExecutable(
+  dir: string,
+  name: string,
+  platform: NodeJS.Platform = process.platform
+): string | undefined {
+  if (platform === 'win32') {
+    const candidates = WINDOWS_EXECUTABLE_EXT_RE.test(name)
+      ? [name]
+      : [`${name}.exe`, `${name}.cmd`, `${name}.bat`, name]
+    for (const candidateName of candidates) {
+      const candidate = join(dir, candidateName)
+      if (existsSync(candidate) && isRegularFile(candidate)) return candidate
+    }
+    return undefined
+  }
   const candidate = join(dir, name)
-  return existsSync(candidate) ? candidate : undefined
+  return existsSync(candidate) && isRegularFile(candidate) ? candidate : undefined
 }
 
-function condaEnvBinCandidates(names: string[]): string[] {
-  const envRoots = ['miniconda3', 'anaconda3', 'miniforge3', 'mambaforge'].map((d) =>
-    join(homedir(), d, 'envs')
-  )
+function dedupePaths(paths: Array<string | undefined>): string[] {
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const item of paths) {
+    if (!item || seen.has(item)) continue
+    seen.add(item)
+    result.push(item)
+  }
+  return result
+}
+
+function collectExecutablesInDirs(
+  dirs: string[],
+  names: string[],
+  platform: NodeJS.Platform
+): string[] {
   const found: string[] = []
-  for (const root of envRoots) {
-    if (!existsSync(root)) continue
-    let envNames: string[]
-    try {
-      envNames = readdirSync(root)
-    } catch {
-      continue
-    }
-    for (const envName of envNames) {
-      for (const name of names) {
-        const bin = findExecutable(join(root, envName, 'bin'), name)
-        if (bin) found.push(bin)
-      }
+  for (const dir of dirs) {
+    for (const name of names) {
+      const bin = findExecutable(dir, name, platform)
+      if (bin) found.push(bin)
     }
   }
   return found
 }
 
-function homeBinCandidates(names: string[]): string[] {
-  const roots = [
-    join(homedir(), '.phi', 'runtimes', 'micromamba'),
-    join(homedir(), '.local', 'bin'),
-    join(homedir(), 'bin'),
-    '/opt/homebrew/bin',
-    '/usr/local/bin'
-  ]
-  const found: string[] = []
-  for (const root of roots) {
-    for (const name of names) {
-      const bin = findExecutable(root, name)
-      if (bin) found.push(bin)
-      // micromamba sometimes lives as the prefix itself
-      if (name === 'micromamba' && existsSync(root) && statSync(root).isFile()) {
-        found.push(root)
+function safeReaddir(dir: string): string[] {
+  if (!existsSync(dir)) return []
+  try {
+    return readdirSync(dir)
+  } catch {
+    return []
+  }
+}
+
+function windowsCondaBinCandidates(
+  names: string[],
+  env: NodeJS.ProcessEnv,
+  home: string
+): string[] {
+  const distroNames = ['miniconda3', 'anaconda3', 'miniforge3', 'mambaforge']
+  const baseDirs = dedupePaths([home, env.LOCALAPPDATA, env.ProgramData])
+  const searchDirs: string[] = []
+
+  for (const baseDir of baseDirs) {
+    for (const distro of distroNames) {
+      const root = join(baseDir, distro)
+      if (!existsSync(root)) continue
+      searchDirs.push(
+        join(root, 'Scripts'),
+        join(root, 'condabin'),
+        join(root, 'Library', 'bin'),
+        root
+      )
+      const envsDir = join(root, 'envs')
+      for (const envName of safeReaddir(envsDir)) {
+        const envDir = join(envsDir, envName)
+        searchDirs.push(
+          join(envDir, 'Scripts'),
+          join(envDir, 'Library', 'bin'),
+          join(envDir, 'bin')
+        )
       }
     }
+  }
+  return collectExecutablesInDirs(searchDirs, names, 'win32')
+}
+
+function condaEnvBinCandidates(
+  names: string[],
+  platform: NodeJS.Platform,
+  env: NodeJS.ProcessEnv,
+  home: string
+): string[] {
+  if (platform === 'win32') return windowsCondaBinCandidates(names, env, home)
+
+  const searchDirs: string[] = []
+  for (const distro of ['miniconda3', 'anaconda3', 'miniforge3', 'mambaforge']) {
+    const envsDir = join(home, distro, 'envs')
+    for (const envName of safeReaddir(envsDir)) {
+      searchDirs.push(join(envsDir, envName, 'bin'))
+    }
+  }
+  return collectExecutablesInDirs(searchDirs, names, platform)
+}
+
+function windowsProgramFilesRscript(env: NodeJS.ProcessEnv): string[] {
+  if (!env.ProgramFiles) return []
+  const rParent = join(env.ProgramFiles, 'R')
+  const searchDirs: string[] = []
+  for (const entry of safeReaddir(rParent)) {
+    if (!entry.startsWith('R-')) continue
+    searchDirs.push(join(rParent, entry, 'bin', 'x64'), join(rParent, entry, 'bin'))
+  }
+  return collectExecutablesInDirs(searchDirs, ['Rscript'], 'win32')
+}
+
+function homeBinCandidates(
+  names: string[],
+  platform: NodeJS.Platform,
+  env: NodeJS.ProcessEnv,
+  home: string
+): string[] {
+  const roots =
+    platform === 'win32'
+      ? dedupePaths([
+          join(home, '.phi', 'runtimes', 'micromamba'),
+          join(home, '.local', 'bin'),
+          env.ProgramFiles
+            ? join(env.ProgramFiles, 'Docker', 'Docker', 'resources', 'bin')
+            : undefined,
+          env.LOCALAPPDATA
+            ? join(env.LOCALAPPDATA, 'Programs', 'Docker', 'Docker', 'resources', 'bin')
+            : undefined,
+          env.LOCALAPPDATA ? join(env.LOCALAPPDATA, 'micromamba') : undefined
+        ])
+      : [
+          join(home, '.phi', 'runtimes', 'micromamba'),
+          join(home, '.local', 'bin'),
+          join(home, 'bin'),
+          '/opt/homebrew/bin',
+          '/usr/local/bin'
+        ]
+
+  const found = collectExecutablesInDirs(roots, names, platform)
+  if (names.includes('micromamba')) {
+    for (const root of roots) {
+      // micromamba sometimes lives as the prefix itself
+      if (existsSync(root) && isRegularFile(root)) found.push(root)
+    }
+  }
+  if (platform === 'win32' && names.includes('Rscript')) {
+    found.push(...windowsProgramFilesRscript(env))
   }
   return found
 }
@@ -175,18 +313,47 @@ function readyTool(
   }
 }
 
-function resolveNamedBinary(names: string[], which: WhichResolver): string | undefined {
+interface DetectContext {
+  platform: NodeJS.Platform
+  env: NodeJS.ProcessEnv
+  home: string
+}
+
+function detectContextFrom(options: DetectEnvironmentOptions): DetectContext {
+  return {
+    platform: options.platform ?? process.platform,
+    env: options.env ?? process.env,
+    home: options.homeDir ?? homedir()
+  }
+}
+
+function binaryBaseName(binaryPath: string): string | undefined {
+  return binaryPath.split(/[\\/]/).pop()
+}
+
+function resolveNamedBinary(
+  names: string[],
+  which: WhichResolver,
+  context: DetectContext
+): string | undefined {
   for (const name of names) {
     const fromWhich = which(name)
     if (fromWhich) return fromWhich
   }
-  return firstExisting([...homeBinCandidates(names), ...condaEnvBinCandidates(names)])
+  return firstExisting([
+    ...homeBinCandidates(names, context.platform, context.env, context.home),
+    ...condaEnvBinCandidates(names, context.platform, context.env, context.home)
+  ])
 }
 
-function detectMicromambaFamily(runner: CommandRunner, which: WhichResolver): EnvironmentToolState {
-  const path = resolveNamedBinary(['micromamba', 'mamba', 'conda'], which)
+function detectMicromambaFamily(
+  runner: CommandRunner,
+  which: WhichResolver,
+  context: DetectContext
+): EnvironmentToolState {
+  const path = resolveNamedBinary(['micromamba', 'mamba', 'conda'], which, context)
   if (!path) return missingTool('micromamba')
-  const base = path.split(sep).pop() ?? 'micromamba'
+  const base = binaryBaseName(path) ?? 'micromamba'
   const version =
     probeVersion(runner, path, ['--version']) ??
     probeVersion(runner, path, ['-V']) ??
@@ -194,7 +361,11 @@ function detectMicromambaFamily(runner: CommandRunner, which: WhichResolver): En
   return readyTool('micromamba', path, version, `检测到 ${base}`)
 }
 
-function detectNextflow(runner: CommandRunner, which: WhichResolver): EnvironmentToolState {
+function detectNextflow(
+  runner: CommandRunner,
+  which: WhichResolver,
+  context: DetectContext
+): EnvironmentToolState {
   const detectedVersion = (path: string): string | undefined => {
     try {
       return parseNextflowVersion(runner(path, ['-version']))
@@ -202,30 +373,42 @@ function detectNextflow(runner: CommandRunner, which: WhichResolver): Environmen
       return undefined
     }
   }
-  if (process.env.NEXTFLOW_BIN && existsSync(process.env.NEXTFLOW_BIN)) {
-    const path = process.env.NEXTFLOW_BIN
+  if (context.env.NEXTFLOW_BIN && existsSync(context.env.NEXTFLOW_BIN)) {
+    const path = context.env.NEXTFLOW_BIN
     return readyTool('nextflow', path, detectedVersion(path), '来自 NEXTFLOW_BIN')
   }
-  const path = resolveNamedBinary(['nextflow'], which)
+  const path = resolveNamedBinary(['nextflow'], which, context)
   if (!path) return missingTool('nextflow')
   return readyTool('nextflow', path, detectedVersion(path))
 }
 
-function detectDocker(runner: CommandRunner, which: WhichResolver): EnvironmentToolState {
-  const path = resolveNamedBinary(['docker'], which)
+function detectDocker(
+  runner: CommandRunner,
+  which: WhichResolver,
+  context: DetectContext
+): EnvironmentToolState {
+  const path = resolveNamedBinary(['docker'], which, context)
   if (!path) return missingTool('docker')
   return readyTool('docker', path, probeVersion(runner, path, ['--version']))
 }
 
-function detectSingularity(runner: CommandRunner, which: WhichResolver): EnvironmentToolState {
-  const path = resolveNamedBinary(['apptainer', 'singularity'], which)
+function detectSingularity(
+  runner: CommandRunner,
+  which: WhichResolver,
+  context: DetectContext
+): EnvironmentToolState {
+  const path = resolveNamedBinary(['apptainer', 'singularity'], which, context)
   if (!path) return missingTool('singularity')
-  const base = path.split(sep).pop() ?? 'singularity'
+  const base = binaryBaseName(path) ?? 'singularity'
   return readyTool('singularity', path, probeVersion(runner, path, ['--version']), `检测到 ${base}`)
 }
 
-function detectJupyter(runner: CommandRunner, which: WhichResolver): EnvironmentToolState {
-  const path = resolveNamedBinary(['jupyter'], which)
+function detectJupyter(
+  runner: CommandRunner,
+  which: WhichResolver,
+  context: DetectContext
+): EnvironmentToolState {
+  const path = resolveNamedBinary(['jupyter'], which, context)
   if (!path) return missingTool('jupyter', ['未检测到 jupyter 可执行文件。'])
 
   const diagnostics = detectAnalysisKernels(runner, path)
@@ -260,15 +443,49 @@ function detectJupyter(runner: CommandRunner, which: WhichResolver): Environment
   )
 }
 
-function detectRscript(runner: CommandRunner, which: WhichResolver): EnvironmentToolState {
-  const managed = firstExisting([
-    join(homedir(), '.phi', 'runtimes', 'figures', 'bin', 'Rscript'),
-    ...['miniconda3', 'anaconda3', 'miniforge3', 'mambaforge'].flatMap((d) => [
-      join(homedir(), d, 'bin', 'Rscript'),
-      join(homedir(), d, 'envs', 'figures', 'bin', 'Rscript')
-    ])
-  ])
-  const path = managed ?? resolveNamedBinary(['Rscript'], which)
+function detectRscript(
+  runner: CommandRunner,
+  which: WhichResolver,
+  context: DetectContext
+): EnvironmentToolState {
+  const distroNames = ['miniconda3', 'anaconda3', 'miniforge3', 'mambaforge']
+  const managedCandidates =
+    context.platform === 'win32'
+      ? [
+          findExecutable(
+            join(context.home, '.phi', 'runtimes', 'figures', 'Scripts'),
+            'Rscript',
+            'win32'
+          ),
+          findExecutable(
+            join(context.home, '.phi', 'runtimes', 'figures', 'bin'),
+            'Rscript',
+            'win32'
+          ),
+          ...distroNames.flatMap((d) => [
+            findExecutable(join(context.home, d, 'Scripts'), 'Rscript', 'win32'),
+            findExecutable(join(context.home, d, 'bin'), 'Rscript', 'win32'),
+            findExecutable(join(context.home, d, 'envs', 'figures', 'Scripts'), 'Rscript', 'win32'),
+            findExecutable(join(context.home, d, 'envs', 'figures', 'bin'), 'Rscript', 'win32')
+          ])
+        ]
+      : [
+          findExecutable(
+            join(context.home, '.phi', 'runtimes', 'figures', 'bin'),
+            'Rscript',
+            context.platform
+          ),
+          ...distroNames.flatMap((d) => [
+            findExecutable(join(context.home, d, 'bin'), 'Rscript', context.platform),
+            findExecutable(
+              join(context.home, d, 'envs', 'figures', 'bin'),
+              'Rscript',
+              context.platform
+            )
+          ])
+        ]
+  const managed = firstExisting(managedCandidates)
+  const path = managed ?? resolveNamedBinary(['Rscript'], which, context)
   if (!path) return missingTool('rscript')
   return readyTool('rscript', path, probeVersion(runner, path, ['--version']))
 }
@@ -341,11 +558,11 @@ function detectWslDependency(options: DetectEnvironmentOptions): EnvironmentHost
 export function detectHostDependencies(
   options: DetectEnvironmentOptions = {}
 ): EnvironmentHostDependency[] {
+  const context = detectContextFrom(options)
   const runner = options.runner ?? defaultRunner
-  const which = options.which ?? defaultWhich
-  const platform = options.platform ?? process.platform
+  const which = options.which ?? createDefaultWhich(context.platform)
 
-  const dockerPath = resolveNamedBinary(['docker'], which)
+  const dockerPath = resolveNamedBinary(['docker'], which, context)
   let docker: EnvironmentHostDependency
   if (!dockerPath) {
     docker = { id: 'docker', label: 'Docker', status: 'missing' }
@@ -371,8 +588,8 @@ export function detectHostDependencies(
     }
   }
 
-  const singularityPath = resolveNamedBinary(['apptainer', 'singularity'], which)
-  const singularityName = singularityPath?.split(sep).pop()
+  const singularityPath = resolveNamedBinary(['apptainer', 'singularity'], which, context)
+  const singularityName = singularityPath ? binaryBaseName(singularityPath) : undefined
   const singularity = hostDependency(
     'singularity',
     'Singularity / Apptainer',
@@ -382,7 +599,7 @@ export function detectHostDependencies(
     singularityName ? `检测到 ${singularityName}` : undefined
   )
 
-  return platform === 'win32'
+  return context.platform === 'win32'
     ? [detectWslDependency(options), docker, singularity]
     : [docker, singularity]
 }
@@ -490,6 +707,8 @@ export interface DetectEnvironmentOptions {
   which?: WhichResolver
   now?: () => string
   platform?: NodeJS.Platform
+  env?: NodeJS.ProcessEnv
+  homeDir?: string
   probeWsl?: () => ReturnType<typeof probeWsl>
 }
 
@@ -497,15 +716,16 @@ export interface DetectEnvironmentOptions {
 export function detectEnvironmentTools(
   options: DetectEnvironmentOptions = {}
 ): EnvironmentToolState[] {
+  const context = detectContextFrom(options)
   const runner = options.runner ?? defaultRunner
-  const which = options.which ?? defaultWhich
+  const which = options.which ?? createDefaultWhich(context.platform)
   const byId: Record<EnvironmentToolId, EnvironmentToolState> = {
-    micromamba: detectMicromambaFamily(runner, which),
-    nextflow: detectNextflow(runner, which),
-    docker: detectDocker(runner, which),
-    singularity: detectSingularity(runner, which),
-    jupyter: detectJupyter(runner, which),
-    rscript: detectRscript(runner, which)
+    micromamba: detectMicromambaFamily(runner, which, context),
+    nextflow: detectNextflow(runner, which, context),
+    docker: detectDocker(runner, which, context),
+    singularity: detectSingularity(runner, which, context),
+    jupyter: detectJupyter(runner, which, context),
+    rscript: detectRscript(runner, which, context)
   }
   return ENVIRONMENT_TOOL_IDS.map((id) => byId[id])
 }

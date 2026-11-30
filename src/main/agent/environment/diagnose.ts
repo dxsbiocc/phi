@@ -10,40 +10,21 @@ import {
 import { listAvailableRemoteHostProfiles, type RemoteHostProfile } from '../remote-hosts'
 import { getPhiAgentDir } from '../runtime-paths'
 import { detectHostDependencies } from './detect'
+import { formatBytesGiB, probeHostHealth } from './host-health'
 import { listManagedEnvironments } from './managed'
 
 import type {
+  EnvironmentBlockerCode,
   EnvironmentHostDependency,
+  EnvironmentIssueGuidance,
+  EnvironmentRemediationOption,
+  HostHardwareResources,
+  HostHealthIssue,
   ManagedEnvironmentEntry
 } from '../../../shared/environmentTypes'
 import { errorMessage } from '../../../shared/errorCodes'
 
-export type EnvironmentBlockerCode =
-  | 'wsl_missing'
-  | 'wsl_no_distro'
-  | 'wsl_version_1'
-  | 'wsl_distro_unavailable'
-  | 'nextflow_windows_profile'
-  | 'env_not_built'
-  | 'env_unavailable'
-
-export interface EnvironmentRemediationOption {
-  id: string
-  title: string
-  recommended?: boolean
-  summary: string
-  steps: string[]
-  commands?: string[]
-  settingsTarget?: 'environment' | 'remote-hosts'
-}
-
-export interface EnvironmentIssueGuidance {
-  code: EnvironmentBlockerCode
-  ref?: string
-  summary: string
-  detail: string
-  options: EnvironmentRemediationOption[]
-}
+export type { EnvironmentBlockerCode, EnvironmentIssueGuidance, EnvironmentRemediationOption }
 
 export type EnvironmentDiagnoseTopic = 'all' | 'nextflow' | 'wsl' | 'managed' | 'remote'
 
@@ -85,6 +66,9 @@ export interface EnvironmentDiagnosticReport {
   }>
   managedEnvironments: EnvironmentDiagnosticManagedEntry[]
   remoteHosts: EnvironmentDiagnosticRemoteHost[]
+  runtimeRoot?: string
+  hostResources?: HostHardwareResources
+  healthIssues?: HostHealthIssue[]
   guidance?: EnvironmentIssueGuidance
 }
 
@@ -240,6 +224,73 @@ export function buildNextflowWindowsProfileGuidance(input: {
   }
 }
 
+export function buildWindowsBiocondaGuidance(input: {
+  packages: readonly string[]
+  targetRef: string
+  wslFallbackRef?: string
+  boundSession?: boolean
+  wslProbe: WslProbe
+  remoteHosts?: readonly Pick<RemoteHostProfile, 'label' | 'hostAlias'>[]
+  rawError?: string
+}): EnvironmentIssueGuidance {
+  const remoteHosts = input.remoteHosts ?? []
+  const pkgLabel = input.packages.join('、')
+  const wslTarget = input.wslFallbackRef ?? input.targetRef
+  const options: EnvironmentRemediationOption[] = []
+
+  if (input.wslProbe.status === 'ready') {
+    options.push(
+      input.boundSession
+        ? {
+            id: 'use-wsl2-notebook-or-remote',
+            title: '在远程 Linux 项目中运行，或使用 WSL2 Notebook 内核',
+            recommended: remoteHosts.length === 0,
+            summary:
+              'Windows 专用分析会话不能直接绑定 WSL2 Shell；如需在本地使用这些 Linux/bioconda 工具，可切换至 WSL2 Python Notebook（phi-python-wsl）或远程 Linux 项目。',
+            steps: [
+              '将当前分析改在「分析笔记本」的 `phi-python (WSL2)` 内核中运行；',
+              '或将项目切换/创建到远程 Linux / Slurm 服务器后再次调用 `env_request`。'
+            ],
+            settingsTarget: 'environment'
+          }
+        : {
+            id: 'use-wsl2-environment',
+            title: `使用本机 WSL2 Linux 环境（${wslTarget}）`,
+            recommended: remoteHosts.length === 0,
+            summary: `本机 WSL2 已就绪，可直接把 ${pkgLabel} 安装到 WSL2 Linux 环境中执行。`,
+            steps: [
+              `将目标环境改为 \`${wslTarget}\` 重新发起 \`env_request\`（或先在「设置 → 环境」构建 ${wslTarget}）。`
+            ],
+            settingsTarget: 'environment'
+          }
+    )
+  } else {
+    const wslGuidance = buildWslRemediationGuidance({
+      probe: input.wslProbe,
+      ref: wslTarget,
+      remoteHosts
+    })
+    if (wslGuidance?.options[0]) {
+      options.push(wslGuidance.options[0])
+    }
+  }
+
+  options.push({
+    ...remoteOption(remoteHosts, `依赖 ${pkgLabel} 的生信分析`),
+    recommended: remoteHosts.length > 0
+  })
+
+  return {
+    code: 'windows_bioconda_unsupported',
+    ref: input.targetRef,
+    summary: `依赖包 ${pkgLabel} 仅支持 Linux（bioconda），Windows 原生环境无法直接安装。`,
+    detail:
+      input.rawError ??
+      `Packages (${pkgLabel}) require Linux/bioconda and cannot be solved natively on Windows.`,
+    options
+  }
+}
+
 export function formatEnvironmentGuidanceText(guidance: EnvironmentIssueGuidance): string {
   const lines = [guidance.detail, '', `建议处理方式（${guidance.summary}）：`]
   for (const [index, option] of guidance.options.entries()) {
@@ -292,8 +343,33 @@ export interface DiagnoseLocalEnvironmentOptions {
   topic?: EnvironmentDiagnoseTopic
   probeWsl?: () => WslProbe
   detectHost?: typeof detectHostDependencies
+  probeHealth?: typeof probeHostHealth
   listManaged?: typeof listManagedEnvironments
   listRemoteHosts?: () => RemoteHostProfile[]
+}
+
+function buildHostHealthGuidance(
+  issues: readonly HostHealthIssue[],
+  remoteHosts: readonly Pick<RemoteHostProfile, 'label' | 'hostAlias'>[]
+): EnvironmentIssueGuidance | undefined {
+  const blocking = issues.find((issue) => issue.severity === 'blocking')
+  if (!blocking) return undefined
+  return {
+    code: 'host_health_blocker',
+    summary: blocking.title,
+    detail: blocking.summary,
+    options: [
+      {
+        id: 'fix-host-health',
+        title: blocking.title,
+        recommended: true,
+        summary: blocking.summary,
+        steps: [...blocking.steps],
+        settingsTarget: 'environment'
+      },
+      remoteOption(remoteHosts, '受阻的科学计算任务')
+    ]
+  }
 }
 
 export async function diagnoseLocalEnvironment(
@@ -302,8 +378,8 @@ export async function diagnoseLocalEnvironment(
   const hostPlatform = options.hostPlatform ?? process.platform
   const arch = options.arch ?? process.arch
   const phiPlatform = options.platform ?? findPlatform(hostPlatform, arch)
-  const root = options.root ?? getRuntimeRoot()
   const agentDir = options.agentDir ?? getPhiAgentDir()
+  const root = options.root ?? getRuntimeRoot(agentDir)
   const topic = options.topic ?? 'all'
   const isWindows = phiPlatform === 'win32-x64' || hostPlatform === 'win32'
 
@@ -384,6 +460,16 @@ export async function diagnoseLocalEnvironment(
     }
   }
 
+  const healthResult =
+    topic === 'all' || topic === 'managed' || topic === 'nextflow' || topic === 'wsl'
+      ? (options.probeHealth ?? probeHostHealth)({
+          platform: hostPlatform,
+          runtimeRoot: root,
+          agentDir,
+          ...(options.projectDir ? { projectDir: options.projectDir } : {})
+        })
+      : undefined
+
   let guidance = diagnoseEnvironmentIssue({
     platform: phiPlatform,
     hostPlatform,
@@ -396,6 +482,10 @@ export async function diagnoseLocalEnvironment(
 
   if (!guidance && isWindows && wslProbe && wslProbe.status !== 'ready' && topic === 'wsl') {
     guidance = buildWslRemediationGuidance({ probe: wslProbe, remoteHosts })
+  }
+
+  if (!guidance && healthResult && healthResult.issues.length > 0) {
+    guidance = buildHostHealthGuidance(healthResult.issues, remoteHosts)
   }
 
   if (!guidance && options.ref) {
@@ -461,8 +551,46 @@ export async function diagnoseLocalEnvironment(
     })),
     managedEnvironments,
     remoteHosts,
+    runtimeRoot: root,
+    ...(healthResult
+      ? { hostResources: healthResult.resources, healthIssues: healthResult.issues }
+      : {}),
     ...(guidance ? { guidance } : {})
   }
+}
+
+function formatHostResourcesLines(report: EnvironmentDiagnosticReport): string[] {
+  const lines: string[] = []
+  if (report.hostResources) {
+    const res = report.hostResources
+    const wslMem =
+      res.wslMemoryLimitBytes !== undefined
+        ? `，WSL2 内存上限 ${formatBytesGiB(res.wslMemoryLimitBytes)}${res.wslMemoryLimitSource === 'default-half-ram' ? '（默认半数内存）' : '（来自 .wslconfig）'}`
+        : ''
+    lines.push(
+      `本机硬件：${res.cpuCount} 核 CPU，内存 ${formatBytesGiB(res.totalMemoryBytes)}（当前可用 ${formatBytesGiB(res.freeMemoryBytes)}）${wslMem}`
+    )
+    if (report.runtimeRoot) {
+      const diskText = res.runtimeDisk
+        ? `（所在盘可用 ${formatBytesGiB(res.runtimeDisk.freeBytes)}）`
+        : ''
+      lines.push(`运行时目录：${report.runtimeRoot}${diskText}`)
+    }
+  } else if (report.runtimeRoot) {
+    lines.push(`运行时目录：${report.runtimeRoot}`)
+  }
+
+  if (report.healthIssues && report.healthIssues.length > 0) {
+    lines.push('环境健康检查：')
+    for (const issue of report.healthIssues) {
+      const tag = issue.severity === 'blocking' ? '[阻断]' : '[提醒]'
+      lines.push(`- ${tag} ${issue.title}：${issue.summary}`)
+      if (issue.suggestedPath) {
+        lines.push(`  推荐路径：${issue.suggestedPath}`)
+      }
+    }
+  }
+  return lines
 }
 
 export function formatDiagnosticReportSummary(report: EnvironmentDiagnosticReport): string {
@@ -471,6 +599,8 @@ export function formatDiagnosticReportSummary(report: EnvironmentDiagnosticRepor
     `运行平台：${report.platform.os}/${report.platform.arch}` +
       (report.platform.phiPlatform ? ` (${report.platform.phiPlatform})` : '')
   )
+
+  lines.push(...formatHostResourcesLines(report))
 
   if (report.wsl) {
     const detail = [

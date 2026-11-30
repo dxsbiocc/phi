@@ -48,14 +48,18 @@ export {
   ensureMambarc,
   ensureRuntimeLayout,
   getRuntimeRoot,
+  hasUnsafeWindowsRuntimePath,
   micromambaEnvironment,
   renderMambarc,
+  resolveRuntimeRoot,
   runMicromamba,
+  suggestSafeWindowsRuntimeRoot,
   writeMambarc
 } from './runtime'
 
 export type {
   CondaOverrides,
+  ResolveRuntimeRootOptions,
   RunMicromambaOptions,
   RuntimeLayout,
   RuntimeSettings
@@ -127,6 +131,16 @@ export type {
 } from './source-packages'
 
 // execution
+export {
+  adaptPackagesForWindowsNative,
+  isBiocondaLinuxPackage,
+  isSolverUnsatisfiableError,
+  needsBiocondaChannel,
+  splitCondaMatchSpec,
+  type WindowsPackageAdaptation,
+  type WindowsPackageRewrite
+} from './windows-compat'
+
 export {
   EXECUTION_CONTRACT_VERSION,
   environmentCacheDir,
