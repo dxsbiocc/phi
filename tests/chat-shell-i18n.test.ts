@@ -3,6 +3,7 @@ import { ComposerReferenceChip } from '../src/renderer/src/components/chat/Compo
 import { HomeOverviewCards } from '../src/renderer/src/features/home/components/HomeOverviewCards'
 import { ModelSelectorControl } from '../src/renderer/src/components/chat/ChatComposerControls'
 import { SessionModeSelector } from '../src/renderer/src/features/plan/components/SessionModeSelector'
+import { readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import test, { afterEach } from 'node:test'
 import { createElement } from 'react'
@@ -231,6 +232,82 @@ test('session mode and thinking controls translate labels while preserving enum 
   assert.match(text(renderToStaticMarkup(createElement(ModelSelectorControl, thinking))), /高/)
   assert.equal(sessionMode.mode, 'auto')
   assert.equal(thinking.thinkingLevel, 'high')
+})
+
+test('model selector shows a red warning instead of Automatic when no models are configured', () => {
+  const theme = createTheme({
+    palette: {
+      error: { main: '#dc2626' }
+    }
+  })
+  const unconfigured = {
+    models: [],
+    selectedModel: null,
+    onSelectModel: () => undefined,
+    thinkingLevel: 'high' as const,
+    onSelectThinkingLevel: () => undefined
+  }
+  const automaticWithModels = {
+    models: [
+      {
+        providerId: 'openai',
+        modelId: 'gpt',
+        name: 'GPT',
+        thinkingLevels: ['low', 'high'] as Array<'low' | 'high'>
+      }
+    ],
+    selectedModel: null,
+    onSelectModel: () => undefined,
+    thinkingLevel: 'high' as const,
+    onSelectThinkingLevel: () => undefined
+  }
+
+  setUiLanguage('en')
+  const englishUnconfigured = renderToStaticMarkup(
+    createElement(ThemeProvider, { theme }, createElement(ModelSelectorControl, unconfigured))
+  )
+  assert.match(text(englishUnconfigured), /No model configured/)
+  assert.doesNotMatch(text(englishUnconfigured), /Automatic|High/)
+  assert.match(englishUnconfigured, /data-phi-model-unconfigured="true"/)
+  assert.doesNotMatch(englishUnconfigured, /data-phi-model-thinking=/)
+  assert.match(englishUnconfigured, /#dc2626/)
+
+  const englishAutomatic = renderToStaticMarkup(
+    createElement(
+      ThemeProvider,
+      { theme },
+      createElement(ModelSelectorControl, automaticWithModels)
+    )
+  )
+  assert.match(text(englishAutomatic), /Automatic/)
+  assert.match(text(englishAutomatic), /High/)
+  assert.doesNotMatch(englishAutomatic, /data-phi-model-unconfigured=/)
+
+  setUiLanguage('zh-CN')
+  const chineseUnconfigured = renderToStaticMarkup(
+    createElement(ThemeProvider, { theme }, createElement(ModelSelectorControl, unconfigured))
+  )
+  assert.match(text(chineseUnconfigured), /未配置模型/)
+  assert.doesNotMatch(text(chineseUnconfigured), /自动选择|高/)
+  assert.match(chineseUnconfigured, /data-phi-model-unconfigured="true"/)
+  assert.match(chineseUnconfigured, /#dc2626/)
+
+  const chineseAutomatic = renderToStaticMarkup(
+    createElement(
+      ThemeProvider,
+      { theme },
+      createElement(ModelSelectorControl, automaticWithModels)
+    )
+  )
+  assert.match(text(chineseAutomatic), /自动选择/)
+  assert.match(text(chineseAutomatic), /高/)
+
+  const controlsSource = readFileSync(
+    'src/renderer/src/components/chat/ChatComposerControls.tsx',
+    'utf8'
+  )
+  assert.match(controlsSource, /data-phi-model-automatic="true"/)
+  assert.match(controlsSource, /onClick=\{\(\) => onChooseModel\(null\)\}/)
 })
 
 test('Notebook reference chip palette IDs stay invariant across interface languages', () => {

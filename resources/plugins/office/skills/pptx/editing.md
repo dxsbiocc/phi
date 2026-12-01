@@ -29,14 +29,13 @@ When using an existing presentation as a template:
 
 3. **Unpack**: `skill_run({ skill: "pptx", script: "office/unpack.py", args: ["template.pptx", "unpacked/"] })`
 
-4. **Build presentation** (do this yourself, not with subagents):
+4. **Build presentation** (do structural changes in one place before parallel slide edits):
    - Delete unwanted slides (remove from `<p:sldIdLst>`)
    - Duplicate slides you want to reuse (`add_slide.py`)
    - Reorder slides in `<p:sldIdLst>`
    - **Complete all structural changes before step 5**
 
-5. **Edit content**: Update text in each `slide{N}.xml`.
-   **Use subagents here if available** — slides are separate XML files, so subagents can edit in parallel.
+5. **Edit content**: Update text in each `slide{N}.xml` sequentially (or via parallel `General` delegation if available, since slides are separate XML files).
 
 6. **Clean**: `skill_run({ skill: "pptx", script: "clean.py", args: ["unpacked/"] })`
 
@@ -100,10 +99,10 @@ Slide order is in `ppt/presentation.xml` → `<p:sldIdLst>`.
 
 ## Editing Content
 
-**Subagents:** If available, use them here (after completing step 4). Each slide is a separate XML file, so subagents can edit in parallel. In your prompt to subagents, include:
+**Parallel delegation:** If `General` delegation is available after completing step 4, slides are separate XML files and may be edited in parallel; otherwise edit each slide sequentially. When delegating, include:
 
 - The slide file path(s) to edit
-- **"Use the Edit tool for all changes"**
+- **"Use the `edit` tool for all changes"**
 - The formatting rules and common pitfalls below
 
 For each slide:
@@ -112,7 +111,7 @@ For each slide:
 2. Identify ALL placeholder content—text, images, charts, icons, captions
 3. Replace each placeholder with final content
 
-**Use the Edit tool, not sed or Python scripts.** The Edit tool forces specificity about what to replace and where, yielding better reliability.
+**Use the `edit` tool, not sed or Python scripts.** The `edit` tool forces specificity about what to replace and where, yielding better reliability.
 
 ### Formatting Rules
 
@@ -178,7 +177,7 @@ Copy `<a:pPr>` from the original paragraph to preserve line spacing. Use `b="1"`
 
 ### Smart Quotes
 
-Handled automatically by unpack/pack. But the Edit tool converts smart quotes to ASCII.
+Handled automatically by unpack/pack. Note that the `edit` tool converts smart quotes to ASCII.
 
 **When adding new text with quotes, use XML entities:**
 

@@ -58,6 +58,8 @@ import type {
   GithubSourceUpdateCheck
 } from '../shared/githubSourceTypes'
 import type {
+  RemoteDirectoryCreateRequest,
+  RemoteDirectoryCreateResult,
   RemoteDirectoryListRequest,
   RemoteDirectoryListing
 } from '../shared/remoteDirectoryBrowser'
@@ -1080,6 +1082,9 @@ declare global {
       listRemoteProjectDirectories: (
         request: RemoteDirectoryListRequest
       ) => Promise<RemoteDirectoryListing>
+      createRemoteProjectDirectory: (
+        request: RemoteDirectoryCreateRequest
+      ) => Promise<RemoteDirectoryCreateResult>
       listOpenSshHosts: () => Promise<PreloadOpenSshHost[]>
       saveOpenSshHost: (input: OpenSshHostInput) => Promise<PreloadRemoteHostProfile>
       saveRemoteHost: (input: {

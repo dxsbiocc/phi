@@ -1419,7 +1419,7 @@ getPhiEngine().host.register('environments.bindSession', (params, context) => {
       })
 })
 getPhiEngine().host.register('environments.diagnose', (params) =>
-  handleEnvironmentDiagnoseRequest(params)
+  handleEnvironmentDiagnoseRequest(params, { remoteTarget: directRemoteRuntimeTarget(params) })
 )
 getPhiEngine().host.register('environments.build', (params, context) =>
   handleEnvironmentBuildRequest(params, {

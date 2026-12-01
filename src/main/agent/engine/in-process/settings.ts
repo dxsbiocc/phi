@@ -25,7 +25,7 @@ import {
   cfgCompactionThresholdPercent,
   cfgCompactionThresholdTokens
 } from '@oh-my-pi/pi-coding-agent/session/context-settings'
-import { cfgRetryFallbackChains } from '@oh-my-pi/pi-coding-agent/session/settings'
+import { cfgPersonality, cfgRetryFallbackChains } from '@oh-my-pi/pi-coding-agent/session/settings'
 import { isRegisteredSearchEngine } from '@oh-my-pi/pi-coding-agent/web/search/provider'
 import {
   cfgSearxngBasicPassword,
@@ -253,6 +253,11 @@ export async function refreshForeignHomeSkillsPolicy(agentDir: string): Promise<
 /** Phi owns all model-initiated delegation, so the main local session cannot spawn OMP tasks. */
 export function disableNativeTaskTool(settings: Settings): void {
   disableOmpNativeTaskTool(settings)
+}
+
+/** Suppresses the SDK's terse-engineer personality preset; Phi injects its own role and persona. */
+export function disableBundledSdkPersonality(settings: Settings): void {
+  cfgPersonality.override(settings, 'none')
 }
 
 export function applyAutoCompactionOverrides(

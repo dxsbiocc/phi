@@ -430,7 +430,12 @@ export class KernelSessionFactory implements RoutedSessionFactory {
   ): Promise<RoutedSessionDriver> {
     control?.assertCurrent()
     signal.throwIfAborted()
-    if (!params.model) throw new KernelEngineError('MODEL_UNAVAILABLE', 'Select a model first.')
+    if (!params.model) {
+      throw new KernelEngineError(
+        'MODEL_UNAVAILABLE',
+        '尚未配置可用模型，请先在设置中配置模型提供商'
+      )
+    }
     const host = this.hostFor(params)
     const client = await host.client(params, signal)
     control?.assertCurrent()

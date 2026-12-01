@@ -33,6 +33,160 @@ function modelMatchesQuery(option: ModelOption, query: string): boolean {
   return `${option.name} ${option.providerId} ${option.modelId}`.toLowerCase().includes(query)
 }
 
+function automaticMatchesQuery(query: string): boolean {
+  if (!query) return true
+  return `${chatCopy.automatic} automatic auto 自动选择`.toLowerCase().includes(query)
+}
+
+function ProviderModelAccordion({
+  providerId,
+  options,
+  expanded,
+  selectedModel,
+  onToggleProvider,
+  onChooseModel
+}: {
+  providerId: string
+  options: ModelOption[]
+  expanded: boolean
+  selectedModel: ModelOption | null
+  onToggleProvider: (providerId: string, expanded: boolean) => void
+  onChooseModel: (option: ModelOption | null) => void
+}): ReactNode {
+  return (
+    <Accordion
+      expanded={expanded}
+      onChange={(_, nextExpanded) => onToggleProvider(providerId, nextExpanded)}
+      disableGutters
+      elevation={0}
+      square
+      sx={{
+        '&:before': { display: 'none' },
+        '&.Mui-expanded': { m: 0 },
+        border: 0,
+        bgcolor: 'transparent'
+      }}
+    >
+      <AccordionSummary
+        expandIcon={<ExpandIcon fontSize="small" />}
+        sx={{
+          minHeight: 36,
+          px: 1,
+          '&.Mui-expanded': { minHeight: 36 },
+          '& .MuiAccordionSummary-content': { my: 0.5 },
+          '& .MuiAccordionSummary-content.Mui-expanded': { my: 0.5 }
+        }}
+      >
+        <Typography variant="body2" sx={{ fontWeight: 600 }}>
+          {providerId}
+        </Typography>
+      </AccordionSummary>
+      <AccordionDetails sx={{ p: 0 }}>
+        <List
+          dense
+          disablePadding
+          sx={{
+            maxHeight: 180,
+            overflowY: 'auto',
+            overscrollBehavior: 'contain'
+          }}
+        >
+          {options.map((option) => (
+            <ListItemButton
+              key={`${option.providerId}/${option.modelId}`}
+              selected={
+                selectedModel?.providerId === option.providerId &&
+                selectedModel?.modelId === option.modelId
+              }
+              onClick={() => onChooseModel(option)}
+              sx={{ pl: 2.5, pr: 1 }}
+            >
+              <ListItemIcon sx={{ minWidth: 30 }}>
+                <ProviderModelIcon providerId={option.providerId} />
+              </ListItemIcon>
+              <ListItemText primary={option.name} />
+            </ListItemButton>
+          ))}
+        </List>
+      </AccordionDetails>
+    </Accordion>
+  )
+}
+
+function ModelSelectorMenuList({
+  models,
+  grouped,
+  query,
+  selectedModel,
+  expandedProviderId,
+  onToggleProvider,
+  onChooseModel
+}: {
+  models: ModelOption[]
+  grouped: Array<[string, ModelOption[]]>
+  query: string
+  selectedModel: ModelOption | null
+  expandedProviderId: string | null
+  onToggleProvider: (providerId: string, expanded: boolean) => void
+  onChooseModel: (option: ModelOption | null) => void
+}): ReactNode {
+  if (models.length === 0) {
+    return (
+      <Typography variant="body2" color="text.secondary" sx={{ px: 1.5, py: 1.25 }}>
+        {chatCopy.noModelsAvailableConfigureAProviderInSettingsFirst}
+      </Typography>
+    )
+  }
+  const normalizedQuery = query.trim().toLowerCase()
+  const showAutomatic = automaticMatchesQuery(normalizedQuery)
+  if (!showAutomatic && grouped.length === 0) {
+    return (
+      <Typography variant="body2" color="text.secondary" sx={{ px: 1, py: 1 }}>
+        {chatCopy.noMatchingModels}
+      </Typography>
+    )
+  }
+  return (
+    <>
+      {showAutomatic ? (
+        <List dense disablePadding>
+          <ListItemButton
+            selected={selectedModel === null}
+            data-phi-model-automatic="true"
+            onClick={() => onChooseModel(null)}
+            sx={{ px: 1.25, minHeight: 36 }}
+          >
+            <ListItemIcon sx={{ minWidth: 30 }}>
+              <ProviderModelIcon providerId={undefined} />
+            </ListItemIcon>
+            <ListItemText
+              primary={chatCopy.automatic}
+              slotProps={{
+                primary: {
+                  variant: 'body2',
+                  noWrap: true,
+                  sx: { fontWeight: selectedModel === null ? 600 : 500 }
+                }
+              }}
+            />
+          </ListItemButton>
+        </List>
+      ) : null}
+      {grouped.map(([providerId, options]) => (
+        <ProviderModelAccordion
+          key={providerId}
+          providerId={providerId}
+          options={options}
+          expanded={expandedProviderId === providerId}
+          selectedModel={selectedModel}
+          onToggleProvider={onToggleProvider}
+          onChooseModel={onChooseModel}
+        />
+      ))}
+    </>
+  )
+}
+
 export function ModelSelectorControl({
   models,
   selectedModel,
@@ -103,8 +257,14 @@ export function ModelSelectorControl({
     setQuery('')
     setExpandedProviderId(null)
   }
-  const label = selectedModel ? selectedModel.name : chatCopy.automatic
-  const showThinking = thinkingLevel !== undefined && onSelectThinkingLevel !== undefined
+  const noModelsConfigured = models.length === 0 && !selectedModel
+  const label = selectedModel
+    ? selectedModel.name
+    : noModelsConfigured
+      ? chatCopy.noModelConfigured
+      : chatCopy.automatic
+  const showThinking =
+    !noModelsConfigured && thinkingLevel !== undefined && onSelectThinkingLevel !== undefined
   const thinkingSelection = showThinking
     ? resolveThinkingSelection(thinkingLevel, supportedThinkingLevels ?? null)
     : null
@@ -114,16 +274,20 @@ export function ModelSelectorControl({
       : undefined
   const triggerLabel = thinkingSelection
     ? chatCopy.chooseModelAndThinkingValue(label, thinkingSelection.label)
-    : compact
+    : compact || noModelsConfigured
       ? chatCopy.chooseModelValue(label)
       : chatCopy.chooseModel
+  const tooltipTitle = noModelsConfigured
+    ? compact
+      ? label
+      : ''
+    : thinkingSelection
+      ? triggerLabel
+      : chatCopy.modelValue(label)
 
   return (
     <>
-      <Tooltip
-        title={thinkingSelection ? triggerLabel : chatCopy.modelValue(label)}
-        enterDelay={400}
-      >
+      <Tooltip title={tooltipTitle} enterDelay={400}>
         {compact ? (
           <IconButton
             size="small"
@@ -133,10 +297,11 @@ export function ModelSelectorControl({
             aria-describedby={popoverId}
             aria-label={triggerLabel}
             data-phi-model-thinking={showThinking ? 'true' : undefined}
+            data-phi-model-unconfigured={noModelsConfigured ? 'true' : undefined}
             sx={{
               ...compactComposerIconButtonSx,
               ...(showThinking ? { width: 'auto', px: 0.75, gap: 0.75 } : {}),
-              color: 'text.secondary',
+              color: noModelsConfigured ? 'error.main' : 'text.secondary',
               '&.Mui-focusVisible': {
                 outline: '2px solid',
                 outlineColor: 'primary.main',
@@ -144,7 +309,11 @@ export function ModelSelectorControl({
               }
             }}
           >
-            <ProviderModelIcon providerId={selectedModel?.providerId} disabled={disabled} />
+            <ProviderModelIcon
+              providerId={selectedModel?.providerId}
+              disabled={disabled}
+              tone={noModelsConfigured ? 'error' : 'default'}
+            />
             {showThinking ? (
               <Box
                 component="span"
@@ -167,15 +336,20 @@ export function ModelSelectorControl({
             aria-describedby={popoverId}
             aria-label={triggerLabel}
             data-phi-model-thinking={showThinking ? 'true' : undefined}
+            data-phi-model-unconfigured={noModelsConfigured ? 'true' : undefined}
             startIcon={
-              <ProviderModelIcon providerId={selectedModel?.providerId} disabled={disabled} />
+              <ProviderModelIcon
+                providerId={selectedModel?.providerId}
+                disabled={disabled}
+                tone={noModelsConfigured ? 'error' : 'default'}
+              />
             }
             sx={{
               textTransform: 'none',
-              color: 'text.secondary',
+              color: noModelsConfigured ? 'error.main' : 'text.secondary',
               fontSize: '0.85rem',
               minHeight: 32,
-              maxWidth: showThinking ? 240 : 160,
+              maxWidth: noModelsConfigured ? 200 : showThinking ? 240 : 160,
               justifyContent: 'flex-start',
               px: 1,
               '&:hover': { bgcolor: 'action.hover' },
@@ -202,7 +376,12 @@ export function ModelSelectorControl({
                   overflow: 'hidden',
                   textOverflow: 'ellipsis',
                   whiteSpace: 'nowrap',
-                  color: 'text.secondary'
+                  color: disabled
+                    ? 'inherit'
+                    : noModelsConfigured
+                      ? 'error.main'
+                      : 'text.secondary',
+                  fontWeight: noModelsConfigured ? 500 : undefined
                 }}
               >
                 {label}
@@ -258,105 +437,56 @@ export function ModelSelectorControl({
                   flexDirection: 'column',
                   overflow: 'hidden'
                 }
-              : {
-                  width: 280,
-                  height: 'min(360px, calc(100vh - 32px))',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  overflow: 'hidden'
-                }
+              : models.length === 0
+                ? {
+                    width: 280,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    overflow: 'hidden'
+                  }
+                : {
+                    width: 280,
+                    height: 'min(360px, calc(100vh - 32px))',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    overflow: 'hidden'
+                  }
           }
         }}
       >
-        <Box sx={{ p: 1, pb: 0.5, flexShrink: 0 }}>
-          <TextField
-            autoFocus
-            fullWidth
-            size="small"
-            placeholder={chatCopy.searchModels}
-            value={query}
-            onChange={(event) => handleQueryChange(event.target.value)}
-          />
-        </Box>
+        {models.length > 0 ? (
+          <Box sx={{ p: 1, pb: 0.5, flexShrink: 0 }}>
+            <TextField
+              autoFocus
+              fullWidth
+              size="small"
+              placeholder={chatCopy.searchModels}
+              value={query}
+              onChange={(event) => handleQueryChange(event.target.value)}
+            />
+          </Box>
+        ) : null}
         <Box
           sx={{
             overflowY: 'auto',
-            flex: showThinking ? '1 1 auto' : 1,
+            flex: showThinking || models.length === 0 ? '1 1 auto' : 1,
             minHeight: 0
           }}
         >
-          {models.length === 0 ? (
-            <Typography variant="body2" color="text.secondary" sx={{ px: 1, py: 1 }}>
-              {chatCopy.noModelsAvailableConfigureAProviderInSettingsFirst}
-            </Typography>
-          ) : grouped.length === 0 ? (
-            <Typography variant="body2" color="text.secondary" sx={{ px: 1, py: 1 }}>
-              {chatCopy.noMatchingModels}
-            </Typography>
-          ) : (
-            grouped.map(([providerId, options]) => (
-              <Accordion
-                key={providerId}
-                expanded={expandedProviderId === providerId}
-                onChange={(_, expanded) => setExpandedProviderId(expanded ? providerId : null)}
-                disableGutters
-                elevation={0}
-                square
-                sx={{
-                  '&:before': { display: 'none' },
-                  '&.Mui-expanded': { m: 0 },
-                  border: 0,
-                  bgcolor: 'transparent'
-                }}
-              >
-                <AccordionSummary
-                  expandIcon={<ExpandIcon fontSize="small" />}
-                  sx={{
-                    minHeight: 36,
-                    px: 1,
-                    '&.Mui-expanded': { minHeight: 36 },
-                    '& .MuiAccordionSummary-content': { my: 0.5 },
-                    '& .MuiAccordionSummary-content.Mui-expanded': { my: 0.5 }
-                  }}
-                >
-                  <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                    {providerId}
-                  </Typography>
-                </AccordionSummary>
-                <AccordionDetails sx={{ p: 0 }}>
-                  <List
-                    dense
-                    disablePadding
-                    sx={{
-                      maxHeight: 180,
-                      overflowY: 'auto',
-                      overscrollBehavior: 'contain'
-                    }}
-                  >
-                    {options.map((option) => (
-                      <ListItemButton
-                        key={`${option.providerId}/${option.modelId}`}
-                        selected={
-                          selectedModel?.providerId === option.providerId &&
-                          selectedModel?.modelId === option.modelId
-                        }
-                        onClick={() => {
-                          onSelectModel(option)
-                          if (!showThinking) handleClose()
-                        }}
-                        sx={{ pl: 2.5, pr: 1 }}
-                      >
-                        <ListItemIcon sx={{ minWidth: 30 }}>
-                          <ProviderModelIcon providerId={option.providerId} />
-                        </ListItemIcon>
-                        <ListItemText primary={option.name} />
-                      </ListItemButton>
-                    ))}
-                  </List>
-                </AccordionDetails>
-              </Accordion>
-            ))
-          )}
+          <ModelSelectorMenuList
+            models={models}
+            grouped={grouped}
+            query={query}
+            selectedModel={selectedModel}
+            expandedProviderId={expandedProviderId}
+            onToggleProvider={(providerId, expanded) =>
+              setExpandedProviderId(expanded ? providerId : null)
+            }
+            onChooseModel={(option) => {
+              onSelectModel(option)
+              if (!showThinking) handleClose()
+            }}
+          />
         </Box>
         {showThinking && onSelectThinkingLevel ? (
           <ThinkingLevelSlider

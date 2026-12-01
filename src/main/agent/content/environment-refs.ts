@@ -34,6 +34,7 @@ import { errorMessage } from '../../../shared/errorCodes'
 const LOCAL_ENVIRONMENT = './environment.yml'
 const FALLBACK_ENVIRONMENT = 'phi:python@1'
 export const WINDOWS_WSL_PYTHON_REF = 'phi:python-wsl@1'
+export const WINDOWS_WSL_R_REF = 'phi:r-wsl@1'
 
 export interface EnvironmentDescriptor {
   ref: string
@@ -133,11 +134,17 @@ function describeOfficialEnvironment(
   environmentsDir = bundledEnvironmentsDir()
 ): EnvironmentDescriptor {
   if (parsed.major !== 1) throw new Error(`environment ${ref} is not available`)
-  const useWsl = ref === WINDOWS_WSL_PYTHON_REF
+  const useWsl = ref === WINDOWS_WSL_PYTHON_REF || ref === WINDOWS_WSL_R_REF
   if (useWsl && platform !== 'win32-x64') {
     throw new Error(`environment ${ref} requires Windows x64`)
   }
-  const dir = join(environmentsDir, useWsl ? 'phi-python' : `phi-${parsed.name}`)
+  const envDirName =
+    ref === WINDOWS_WSL_PYTHON_REF
+      ? 'phi-python'
+      : ref === WINDOWS_WSL_R_REF
+        ? 'phi-r'
+        : `phi-${parsed.name}`
+  const dir = join(environmentsDir, envDirName)
   const descriptor = loadDescriptor(
     ref,
     'phi',

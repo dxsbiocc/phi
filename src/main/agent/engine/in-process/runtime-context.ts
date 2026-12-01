@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { isJudgmentApi } from '@oh-my-pi/pi-ai'
+import { PASTE_CODE_LOGIN_PROVIDERS, isJudgmentApi } from '@oh-my-pi/pi-ai'
 import { ModelRegistry, discoverAuthStorage } from '@oh-my-pi/pi-coding-agent'
+import { readAppUiLanguage } from '../../app-settings'
 import {
   authPolicyFor,
   getCatalogProviderEntry,
@@ -215,6 +216,47 @@ export function cancelModelLogin(params: unknown): void {
   oauthAttempts.get(attemptId)?.abort(new Error('Auth interaction was cancelled'))
 }
 
+function createManualCodeInputHandler(
+  attemptId: string,
+  providerId: string,
+  agentDir: string,
+  signal: AbortSignal
+): ((promptSignal?: AbortSignal) => Promise<string>) | undefined {
+  const policy = authPolicyFor(providerId)
+  const isPasteCodeProvider = PASTE_CODE_LOGIN_PROVIDERS.has(providerId)
+  if (!isPasteCodeProvider && policy && policy.login?.kind !== 'oauth-code') {
+    return undefined
+  }
+  const isZh = readAppUiLanguage(undefined, agentDir || undefined) === 'zh-CN'
+  return async (promptSignal) => {
+    const combined = promptSignal ? AbortSignal.any([signal, promptSignal]) : signal
+    while (true) {
+      const raw = await requestAuthPrompt(
+        attemptId,
+        providerId,
+        {
+          type: 'manual_code',
+          message: isPasteCodeProvider
+            ? isZh
+              ? `输入授权码或完整回调链接以完成 ${providerId} 登录`
+              : `Paste the authorization code or full callback URL for ${providerId}`
+            : isZh
+              ? '请在打开的浏览器中完成登录；仅当浏览器无法自动跳回 localhost（如受代理影响）时，粘贴浏览器地址栏中完整的回调链接'
+              : 'Complete sign-in in your browser. Only if localhost callback fails (e.g. behind a proxy), paste the full callback URL from the address bar',
+          ...(isPasteCodeProvider
+            ? {}
+            : { placeholder: 'http://localhost:1455/auth/callback?code=...' })
+        },
+        combined
+      )
+      const trimmed = raw.trim()
+      if (isPasteCodeProvider || !policy || /[?&]code=|^code=/.test(trimmed)) {
+        return trimmed
+      }
+    }
+  }
+}
+
 export async function loginModelRuntime(params: unknown): Promise<unknown> {
   const record = isRecord(params) ? params : {}
   const providerId = stringValue(record.providerId)
@@ -245,21 +287,18 @@ export async function loginModelRuntime(params: unknown): Promise<unknown> {
     const notify = (event: UnknownRecord): void => {
       if (!signal.aborted) sendEvent('authNotify', { attemptId, providerId, event })
     }
+    const manualCodeInput = createManualCodeInputHandler(
+      attemptId,
+      providerId,
+      ctx.agentDir,
+      signal
+    )
     await ctx.auth.login(providerId, {
       signal,
       onAuth: (info) =>
         notify({ type: 'auth_url', url: info.url, instructions: info.instructions }),
       onProgress: (message) => notify({ type: 'progress', message }),
-      onManualCodeInput: (promptSignal) =>
-        requestAuthPrompt(
-          attemptId,
-          providerId,
-          {
-            type: 'manual_code',
-            message: `输入授权码完成 ${providerId} 登录`
-          },
-          promptSignal ? AbortSignal.any([signal, promptSignal]) : signal
-        ),
+      ...(manualCodeInput ? { onManualCodeInput: manualCodeInput } : {}),
       onPrompt: (prompt) =>
         requestAuthPrompt(
           attemptId,

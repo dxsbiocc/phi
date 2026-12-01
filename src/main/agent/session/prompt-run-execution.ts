@@ -4,7 +4,7 @@ import { redactSensitiveText } from '../redaction'
 import type { ModelRuntime, RuntimeAgentSession, RuntimeModel } from '../runtime/runtime-adapter'
 import { promptWithAutomaticModelFallback } from './automatic-model-fallback'
 import { isStaleSessionError, StaleSessionError, type SessionSnapshot } from './session-lifecycle'
-import { appendSessionEvent, type StoredSessionEvent } from './session-store'
+import { appendSessionEvent, findPhiSessionById, type StoredSessionEvent } from './session-store'
 import type { WorkMode } from '../../../shared/sessionMode'
 import { planModeRequest } from '../plan/work-mode-control'
 
@@ -263,8 +263,13 @@ export async function executePromptRun<TContext extends PromptRunExecutionContex
     throw error
   }
   context.promptRun.session = session
-  const automatic =
-    context.automaticModelSelection && !ownsRemoteRuntimeSession(session.runtimeSessionId)
+  const manifest = findPhiSessionById(context.phiSessionId)
+  const isRemoteSsh = manifest?.projectLocation?.kind === 'ssh'
+  const hasLegacyRemoteRpc =
+    isRemoteSsh &&
+    ownsRemoteRuntimeSession(session.runtimeSessionId) &&
+    Boolean(manifest?.runtimeRef)
+  const automatic = context.automaticModelSelection && !hasLegacyRemoteRpc
   const automaticCandidates = async (): Promise<RuntimeModel[]> => {
     const [runtime, providers] = await Promise.all([
       getAuthManager().getRuntime(),
@@ -273,13 +278,18 @@ export async function executePromptRun<TContext extends PromptRunExecutionContex
     const configured = new Set(
       providers.filter((provider) => provider.configured).map((provider) => provider.providerId)
     )
-    return deps.models
+    const eligible = deps.models
       .selectableRuntimeModels(runtime)
       .filter(
         (model) =>
           configured.has(model.provider) &&
+          (!isRemoteSsh || model.cursorRichRoutes !== true) &&
           (!context.input.images?.length || model.supportsImages === true)
       )
+    return [
+      ...eligible.filter((model) => model.provider !== 'cursor'),
+      ...eligible.filter((model) => model.provider === 'cursor')
+    ]
   }
   return configurePromptRunSession({
     context,

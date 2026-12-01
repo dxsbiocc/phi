@@ -219,7 +219,9 @@ test('prompt contains only bounded, explicitly allowed terminal context', async 
   assert.match(prompt, /"shell":"zsh"/u)
   assert.match(prompt, /"project":"Alpha"/u)
   assert.match(prompt, /"initialDirectory":"\/work\/alpha"/u)
-  assert.match(prompt, /"platform":"macOS"/u)
+  const expectedPlatform =
+    process.platform === 'win32' ? 'Windows' : process.platform === 'linux' ? 'Linux' : 'macOS'
+  assert.match(prompt, new RegExp(`"platform":"${expectedPlatform}"`, 'u'))
   assert.doesNotMatch(prompt, /TRUNCATED_SELECTION_SECRET/u)
   assert.doesNotMatch(prompt, /BUFFER_SECRET_MUST_NOT_LEAK/u)
   assert.doesNotMatch(prompt, /ENV_SECRET_MUST_NOT_LEAK/u)

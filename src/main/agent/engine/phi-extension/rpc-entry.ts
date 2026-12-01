@@ -5,6 +5,7 @@ import { AgentLifecycleManager } from '@oh-my-pi/pi-coding-agent/registry/agent-
 
 import { createProjectToolBoundaryExtension } from './extensions/project-boundary'
 import { createRemoteUrlGuardExtension } from './extensions/remote-url-guard'
+import { createExecutionHarnessExtension } from './extensions/execution-harness'
 import { createRpcModelSelectionExtension } from './extensions/rpc-model-selection'
 import { createRpcCompactionExtension } from './extensions/rpc-compaction-control'
 import { createRpcPromptExtension } from './extensions/rpc-prompt'
@@ -287,6 +288,7 @@ const rpcExtension: ExtensionFactory = async (pi) => {
 
   await createProjectToolBoundaryExtension(config.projectRoot)(pi)
   await createRemoteUrlGuardExtension()(pi)
+  await createExecutionHarnessExtension()(pi)
   await createCursorStreamRecoveryExtension((ctx) => {
     const ref = pi.pi.AgentRegistry.global().get(ctx.agent.id)
     const current = ref?.session

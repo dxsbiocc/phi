@@ -183,6 +183,7 @@ export const chatChinese: LocalizedCopy<typeof chatEnglish> = {
   thinkingValue: (value0: string | number) => `思考：${value0}`,
   chooseThinkingLevelValue: (value0: string | number) => `选择思考等级：${value0}`,
   automatic: '自动选择',
+  noModelConfigured: '未配置模型',
   modelValue: (value0: string | number) => `模型：${value0}`,
   chooseModelValue: (value0: string | number) => `选择模型：${value0}`,
   chooseModelAndThinkingValue: (model: string, thinking: string) =>

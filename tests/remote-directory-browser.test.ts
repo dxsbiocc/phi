@@ -1,12 +1,22 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  mkdtempSync,
+  mkdirSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
 import {
+  buildRemoteDirectoryCreateCommand,
   buildRemoteDirectoryListCommand,
+  createRemoteProjectDirectory,
   listRemoteProjectDirectories
 } from '../src/main/agent/remote-directory-browser'
 import { saveRemoteHostProfile } from '../src/main/agent/remote-hosts'
@@ -279,6 +289,111 @@ test('transport bounds output and rejects truncated output before parsing', asyn
       /大小限制/
     )
     assert.equal(sample.closed(), 1)
+  } finally {
+    sample.cleanup()
+  }
+})
+
+test('pre-project folder creation creates an atomic child directory and resolves physical paths', async () => {
+  const sample = fixture()
+  try {
+    const realParent = join(sample.root, 'real-parent')
+    const symlinkParent = join(sample.root, 'linked-parent')
+    mkdirSync(realParent)
+    symlinkSync(realParent, symlinkParent)
+    for (const name of ['phi-study', '-leading-dash', "quote' and space"]) {
+      const created = await createRemoteProjectDirectory(
+        { hostProfileId: sample.hostProfileId, parentPath: symlinkParent, name },
+        sample
+      )
+      const canonicalParent = realpathSync(realParent)
+      assert.deepEqual(created, {
+        hostProfileId: sample.hostProfileId,
+        parentPath: canonicalParent,
+        path: `${canonicalParent}/${name}`,
+        name
+      })
+    }
+    const listing = await listRemoteProjectDirectories(
+      { hostProfileId: sample.hostProfileId, path: realParent },
+      sample
+    )
+    assert.deepEqual(
+      new Set(listing.directories.map((entry) => entry.name)),
+      new Set(['phi-study', '-leading-dash', "quote' and space"])
+    )
+    assert.equal(sample.closed(), 4)
+  } finally {
+    sample.cleanup()
+  }
+})
+
+test('folder creation refuses existing entries, missing or read-only parents, and invalid names', async () => {
+  const sample = fixture()
+  try {
+    const existingDir = join(sample.root, 'existing-dir')
+    mkdirSync(existingDir)
+    writeFileSync(join(sample.root, 'existing-file'), 'data')
+    symlinkSync(join(sample.root, 'dangling-target'), join(sample.root, 'broken-link'))
+
+    for (const duplicate of ['existing-dir', 'existing-file', 'broken-link']) {
+      await assert.rejects(
+        createRemoteProjectDirectory(
+          { hostProfileId: sample.hostProfileId, parentPath: sample.root, name: duplicate },
+          sample
+        ),
+        /already exists|已存在/
+      )
+    }
+
+    await assert.rejects(
+      createRemoteProjectDirectory(
+        {
+          hostProfileId: sample.hostProfileId,
+          parentPath: join(sample.root, 'missing-parent'),
+          name: 'phi-study'
+        },
+        sample
+      ),
+      /not found|不存在/
+    )
+
+    if (typeof process.getuid === 'function' && process.getuid() !== 0) {
+      const readOnlyDir = join(sample.root, 'readonly')
+      mkdirSync(readOnlyDir, { mode: 0o555 })
+      try {
+        await assert.rejects(
+          createRemoteProjectDirectory(
+            { hostProfileId: sample.hostProfileId, parentPath: readOnlyDir, name: 'phi-study' },
+            sample
+          ),
+          /permission|权限/
+        )
+      } finally {
+        chmodSync(readOnlyDir, 0o755)
+      }
+    }
+
+    const beforeConnections = sample.connections()
+    const invalidInputs = [
+      null,
+      {},
+      { hostProfileId: sample.hostProfileId, parentPath: 'relative', name: 'ok' },
+      { hostProfileId: sample.hostProfileId, parentPath: sample.root, name: '' },
+      { hostProfileId: sample.hostProfileId, parentPath: sample.root, name: '.' },
+      { hostProfileId: sample.hostProfileId, parentPath: sample.root, name: '..' },
+      { hostProfileId: sample.hostProfileId, parentPath: sample.root, name: 'nested/dir' },
+      { hostProfileId: sample.hostProfileId, parentPath: sample.root, name: 'back\\slash' },
+      { hostProfileId: sample.hostProfileId, parentPath: sample.root, name: 'nul\0byte' },
+      { hostProfileId: sample.hostProfileId, parentPath: sample.root, name: 'x'.repeat(256) },
+      { hostProfileId: sample.hostProfileId, parentPath: sample.root, name: 'ok', extra: true }
+    ]
+    for (const bad of invalidInputs) {
+      await assert.rejects(createRemoteProjectDirectory(bad, sample))
+    }
+    assert.throws(() => buildRemoteDirectoryCreateCommand('relative', 'ok'), /绝对路径/)
+    assert.throws(() => buildRemoteDirectoryCreateCommand('/', '../escape'), /名称无效/)
+    assert.equal(sample.connections(), beforeConnections)
   } finally {
     sample.cleanup()
   }

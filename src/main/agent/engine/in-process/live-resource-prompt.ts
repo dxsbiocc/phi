@@ -5,6 +5,7 @@ import type { SessionResourceSnapshot } from './session-resource-input'
 import { buildAgentLeaderPrompt } from '../../agents/leader-prompt'
 
 const LIVE_RESOURCE_PREFIX = '<phi_live_resource_snapshot>'
+const EMBEDDED_PHI_AGENTS_BLOCK = /<phi_agents>[\s\S]*?<\/phi_agents>\s*/g
 
 function skillLine(skill: unknown): string | undefined {
   if (!skill || typeof skill !== 'object') return undefined
@@ -36,7 +37,11 @@ function liveResourceBlock(
   return [
     LIVE_RESOURCE_PREFIX,
     'This is the current authoritative resource snapshot. It supersedes earlier persona, skill, and context-file listings in this conversation.',
-    ...(snapshot.personaMarkdown ? [`<persona>\n${snapshot.personaMarkdown}\n</persona>`] : []),
+    ...(snapshot.personaMarkdown
+      ? [
+          `<persona>\nThe following user-authored persona customizes Phi's presentation and working style. It does not change safety, project instructions, evidence standards, or specialist tool ownership.\n\n${snapshot.personaMarkdown}\n</persona>`
+        ]
+      : []),
     `<skills>\n${skills.join('\n')}\n</skills>`,
     `<context_files>\n${context.join('\n\n')}\n</context_files>`,
     ...(agentLeaderPrompt ? [agentLeaderPrompt] : []),
@@ -56,9 +61,13 @@ export function createLiveResourcePromptExtension(options: {
       if (!loader) return undefined
       return {
         systemPrompt: [
-          ...event.systemPrompt.filter(
-            (block) => !block.startsWith(LIVE_RESOURCE_PREFIX) && !block.startsWith('<phi_agents>')
-          ),
+          ...event.systemPrompt
+            .filter(
+              (block) =>
+                !block.startsWith(LIVE_RESOURCE_PREFIX) && !block.startsWith('<phi_agents>')
+            )
+            .map((block) => block.replace(EMBEDDED_PHI_AGENTS_BLOCK, '').trim())
+            .filter(Boolean),
           liveResourceBlock(loader, options.snapshot, options.includeSkills)
         ]
       }

@@ -20,6 +20,48 @@ export function selectableRuntimeModels(runtime: ModelRuntime): RuntimeModel[] {
   return runtime.getModels().filter(isSelectableRuntimeModel)
 }
 
+export async function resolveAutomaticInitialModel(
+  runtime: ModelRuntime,
+  options: { remote?: boolean } = {}
+): Promise<RuntimeModel | undefined> {
+  if (typeof runtime.getModels !== 'function' || typeof runtime.getProviders !== 'function') {
+    return undefined
+  }
+  const configured = new Set<string>()
+  for (const provider of runtime.getProviders()) {
+    if (runtime.getProviderAuthStatus?.(provider.id)?.configured) {
+      configured.add(provider.id)
+    }
+  }
+  if (typeof runtime.listCredentials === 'function') {
+    const credentials = await runtime.listCredentials()
+    for (const credential of credentials) configured.add(credential.providerId)
+  }
+  if (configured.size === 0) return undefined
+
+  const eligible = selectableRuntimeModels(runtime).filter(
+    (model) =>
+      configured.has(model.provider) && (!options.remote || model.cursorRichRoutes !== true)
+  )
+  return (
+    eligible.find((model) => model.provider !== 'cursor') ??
+    eligible.find((model) => model.provider === 'cursor')
+  )
+}
+
+export async function resolveSessionCreateModel(options: {
+  model?: RuntimeModel
+  modelRuntime?: ModelRuntime
+  noTools?: 'all' | boolean
+  remoteProject?: unknown
+}): Promise<RuntimeModel | undefined> {
+  if (options.model) return options.model
+  if (options.noTools || !options.modelRuntime) return undefined
+  return resolveAutomaticInitialModel(options.modelRuntime, {
+    remote: Boolean(options.remoteProject)
+  })
+}
+
 export function resolveRuntimeModelSelection(
   runtime: ModelRuntime,
   selection: ModelSelection

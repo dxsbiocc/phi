@@ -61,9 +61,9 @@ export function readPaletteCatalog(path: string): PaletteCatalog {
     }
     return {
       id: item.id,
-      title: item.title,
+      title: item.title.replaceAll('OmicsAgent', 'Phi'),
       kind: item.kind as Palette['kind'],
-      use_when: item.use_when.trim(),
+      use_when: item.use_when.trim().replaceAll('OmicsAgent', 'Phi'),
       colors: item.colors as string[]
     }
   })
@@ -120,7 +120,7 @@ export function buildPaletteRecommendationTool(
     name: 'palette_suggest',
     label: 'Suggest Built-in Color Palettes',
     description:
-      'Recommend named Phi-bundled palettes for color-scheme requests without delegating a figure task. Choose use= categorical for groups, heatmap for continuous cool values, diverging for signed values, sequential_warm for warm magnitudes, or product for OmicsAgent branding. Return each palette ID and ordered hex colors to the user so the chat can show swatches. Do not invent colors or claim that a palette alone guarantees readable UI contrast. Use id to retrieve one exact recommended palette.',
+      'Recommend named Phi-bundled palettes for color-scheme requests without delegating a figure task. Choose use= categorical for groups, heatmap for continuous cool values, diverging for signed values, sequential_warm for warm magnitudes, or product for Phi product branding. Return each palette ID and ordered hex colors to the user so the chat can show swatches. Do not invent colors or claim that a palette alone guarantees readable UI contrast. Use id to retrieve one exact recommended palette.',
     site: 'host',
     parameters: {
       type: 'object',

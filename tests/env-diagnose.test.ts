@@ -15,8 +15,13 @@ import {
   buildWslRemediationGuidance,
   diagnoseEnvironmentIssue,
   diagnoseLocalEnvironment,
+  formatDiagnosticReportSummary,
   type EnvironmentDiagnosticReport
 } from '../src/main/agent/environment/diagnose'
+import {
+  parseWslConfigMemoryBytes,
+  probeHostHealth
+} from '../src/main/agent/environment/host-health'
 import { resolveNextflowLaunch } from '../src/main/agent/wrappers/composition/nextflow-launch'
 import { CORE_TOOLS } from '../src/main/agent/core-tools'
 
@@ -241,4 +246,166 @@ test('buildEnvDiagnoseTool validates parameters and formats host diagnostic repo
     }
   )
   assert.equal(rpcResult.guidance?.code, 'wsl_missing')
+})
+
+test('parseWslConfigMemoryBytes reads [wsl2] memory limit and ignores comments or other sections', () => {
+  const gib = 1024 ** 3
+  const mib = 1024 ** 2
+  assert.equal(parseWslConfigMemoryBytes('[wsl2]\nmemory=12GB\n'), 12 * gib)
+  assert.equal(parseWslConfigMemoryBytes('[wsl2]\nmemory = 4096MB # cap\n'), 4096 * mib)
+  assert.equal(
+    parseWslConfigMemoryBytes('[experimental]\nmemory=8GB\n[wsl2]\n# memory=4GB\nswap=2GB\n'),
+    undefined
+  )
+})
+
+test('probeHostHealth detects Windows non-ASCII paths, spaces, disabled long paths, and low disk space', () => {
+  const gib = 1024 ** 3
+
+  const badWin = probeHostHealth({
+    platform: 'win32',
+    agentDir: 'C:\\Users\\张三\\.phi',
+    runtimeRoot: 'C:\\Users\\张三\\.phi\\runtime',
+    projectDir: 'D:\\work',
+    cpuCount: 8,
+    totalMemoryBytes: 16 * gib,
+    freeMemoryBytes: 10 * gib,
+    wslConfigText: null,
+    longPathsEnabled: false,
+    diskSpaceOf: (targetPath) =>
+      targetPath.startsWith('D:')
+        ? { path: 'D:\\', freeBytes: 1.5 * gib, totalBytes: 100 * gib }
+        : { path: 'C:\\', freeBytes: 4 * gib, totalBytes: 256 * gib }
+  })
+  assert.equal(badWin.resources.wslMemoryLimitBytes, 8 * gib)
+  assert.equal(badWin.resources.wslMemoryLimitSource, 'default-half-ram')
+  const codes = badWin.issues.map((issue) => issue.code)
+  assert.ok(codes.includes('windows_non_ascii_runtime_path'))
+  assert.ok(codes.includes('low_runtime_disk_space'))
+  assert.ok(codes.includes('low_workspace_disk_space'))
+  assert.equal(
+    badWin.issues.find((issue) => issue.code === 'windows_non_ascii_runtime_path')?.severity,
+    'blocking'
+  )
+
+  const spaceAndLongPath = probeHostHealth({
+    platform: 'win32',
+    agentDir: 'C:\\Users\\Alice Smith\\.phi',
+    runtimeRoot: 'C:\\Users\\Alice Smith\\VeryLongSubdirectoryNameForPhi\\.phi\\runtime',
+    cpuCount: 8,
+    totalMemoryBytes: 32 * gib,
+    freeMemoryBytes: 20 * gib,
+    wslConfigText: '[wsl2]\nmemory=24GB\n',
+    longPathsEnabled: false,
+    diskSpaceOf: () => ({ path: 'C:\\', freeBytes: 100 * gib, totalBytes: 500 * gib })
+  })
+  assert.equal(spaceAndLongPath.resources.wslMemoryLimitBytes, 24 * gib)
+  assert.equal(spaceAndLongPath.resources.wslMemoryLimitSource, 'wslconfig')
+  assert.deepEqual(
+    spaceAndLongPath.issues.map((i) => i.code),
+    ['windows_space_in_runtime_path', 'windows_long_paths_disabled']
+  )
+
+  const healthy = probeHostHealth({
+    platform: 'win32',
+    agentDir: 'C:\\Users\\Alice\\.phi',
+    runtimeRoot: 'C:\\Users\\Public\\PhiRuntime\\u-12345678',
+    cpuCount: 8,
+    totalMemoryBytes: 32 * gib,
+    freeMemoryBytes: 24 * gib,
+    longPathsEnabled: true,
+    diskSpaceOf: () => ({ path: 'C:\\', freeBytes: 120 * gib, totalBytes: 500 * gib })
+  })
+  assert.deepEqual(healthy.issues, [])
+})
+
+test('diagnoseLocalEnvironment surfaces host_health_blocker guidance and formats hardware summary', async () => {
+  const gib = 1024 ** 3
+  const report = await diagnoseLocalEnvironment({
+    hostPlatform: 'win32',
+    arch: 'x64',
+    platform: 'win32-x64',
+    root: 'C:\\Users\\张三\\.phi\\runtime',
+    topic: 'managed',
+    listManaged: async () => [],
+    listRemoteHosts: () => [],
+    probeHealth: () => ({
+      resources: {
+        cpuCount: 8,
+        totalMemoryBytes: 16 * gib,
+        freeMemoryBytes: 8 * gib,
+        runtimeDisk: { path: 'C:\\', freeBytes: 3 * gib, totalBytes: 256 * gib },
+        wslMemoryLimitBytes: 8 * gib,
+        wslMemoryLimitSource: 'default-half-ram'
+      },
+      issues: [
+        {
+          code: 'windows_non_ascii_runtime_path',
+          severity: 'blocking',
+          title: 'Windows 运行时路径包含中文或非 ASCII 字符',
+          summary: '包含中文字符',
+          detail: 'non-ascii',
+          suggestedPath: 'C:\\Users\\Public\\PhiRuntime\\u-12345678',
+          steps: ['迁移到纯英文路径']
+        }
+      ]
+    })
+  })
+  assert.equal(report.guidance?.code, 'host_health_blocker')
+  assert.equal(report.runtimeRoot, 'C:\\Users\\张三\\.phi\\runtime')
+  const summary = formatDiagnosticReportSummary(report)
+  assert.match(summary, /8 核 CPU/)
+  assert.match(summary, /WSL2 内存上限 8\.0 GB/)
+  assert.match(summary, /\[阻断\]/)
+  assert.match(summary, /C:\\Users\\Public\\PhiRuntime\\u-12345678/)
+})
+
+test('remote SSH sessions keep remote cwd out of local probes and block local env_build', async () => {
+  const { handleEnvironmentBuildRequest } = await import('../src/main/agent/content/env-build-tool')
+  let seenProjectDir: string | undefined
+  const report = await handleEnvironmentDiagnoseRequest(
+    {
+      runtimeSessionId: 'sess-remote',
+      cwd: '/data2/dengxsh/Fig2',
+      topic: 'all',
+      remoteSessionId: 'phi-remote-1',
+      projectId: 'proj-remote-1'
+    },
+    {
+      hostPlatform: 'darwin',
+      arch: 'arm64',
+      platform: 'darwin-arm64',
+      detectHost: () => [],
+      listManaged: async (opts) => {
+        seenProjectDir = opts?.projectDir
+        return []
+      },
+      listRemoteHosts: () => [{ id: 'gpu', label: 'GPU', hostAlias: 'gpu-01' }],
+      probeHealth: (opts) => {
+        seenProjectDir ??= opts?.projectDir
+        return {
+          resources: { cpuCount: 8, totalMemoryBytes: 16_000, freeMemoryBytes: 8_000 },
+          issues: []
+        }
+      },
+      remoteSession: {
+        projectId: 'proj-remote-1',
+        hostLabel: 'GPU',
+        configuredRuntimeRoot: '~/.phi/remote-runtime'
+      }
+    }
+  )
+  assert.equal(seenProjectDir, undefined)
+  assert.equal(report.remoteSession?.projectId, 'proj-remote-1')
+  assert.match(formatDiagnosticReportSummary(report), /远程 SSH/u)
+
+  const buildResult = await handleEnvironmentBuildRequest({
+    runtimeSessionId: 'sess-remote',
+    cwd: '/data2/dengxsh/Fig2',
+    ref: 'phi:python@1',
+    remoteSessionId: 'phi-remote-1',
+    projectId: 'proj-remote-1'
+  })
+  assert.equal(buildResult.status, 'notReady')
+  assert.match(buildResult.message, /远程 SSH/u)
 })

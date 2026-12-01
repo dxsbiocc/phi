@@ -190,14 +190,16 @@ function providerIconMeta(providerId?: string): ProviderIconMeta {
 export function ProviderModelIcon({
   providerId,
   disabled = false,
+  tone = 'default',
   size = COMPOSER_ICON_SIZE
 }: {
   providerId?: string
   disabled?: boolean
+  tone?: 'default' | 'error'
   size?: number
 }): React.JSX.Element {
   const meta = providerIconMeta(providerId)
-  const color = disabled ? 'action.disabled' : meta.color
+  const color = disabled ? 'action.disabled' : tone === 'error' ? 'error.main' : meta.color
   const BrandIcon = meta.Icon
 
   return (

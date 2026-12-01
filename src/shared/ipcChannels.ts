@@ -226,6 +226,7 @@ export const IPC = {
   projects: {
     create: 'projects:create',
     createRemote: 'projects:createRemote',
+    createRemoteDirectory: 'projects:createRemoteDirectory',
     delete: 'projects:delete',
     deleteRemoteHost: 'projects:deleteRemoteHost',
     list: 'projects:list',

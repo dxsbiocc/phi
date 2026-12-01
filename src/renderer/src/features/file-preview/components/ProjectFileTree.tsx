@@ -60,8 +60,11 @@ type ProjectFileTreeProps = {
   initialListing?: DirectoryListing
   genericDirectoryIcons?: boolean
   revealPath?: string
+  reloadRequest?: { path: string; token: number } | null
   searchPlaceholder?: string
   stateKey?: string
+  subHeader?: ReactNode
+  toolbarAction?: ReactNode
   variant?: 'sidebar' | 'standalone'
 }
 
@@ -97,6 +100,28 @@ function FileTreeVirtualRowShell({
   )
 }
 
+function useDirectoryReloadEffect(
+  reloadRequest: { path: string; token: number } | null | undefined,
+  loadDirectory: (path: string) => void,
+  setExpandedPaths: React.Dispatch<React.SetStateAction<Set<string>>>,
+  setDirectories: React.Dispatch<React.SetStateAction<Record<string, DirectoryLoadState>>>
+): void {
+  useEffect(() => {
+    if (!reloadRequest?.path || !reloadRequest.token) return
+    const target = reloadRequest.path
+    let cancelled = false
+    queueMicrotask(() => {
+      if (cancelled) return
+      setExpandedPaths((current) => (current.has(target) ? current : new Set([...current, target])))
+      setDirectories((current) => ({ ...current, [target]: { status: 'loading' } }))
+      loadDirectory(target)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [loadDirectory, reloadRequest, setDirectories, setExpandedPaths])
+}
+
 export function ProjectFileTree({
   rootPath,
   activePath,
@@ -108,8 +133,11 @@ export function ProjectFileTree({
   initialListing,
   genericDirectoryIcons = false,
   revealPath,
+  reloadRequest,
   searchPlaceholder = filePreviewCopy.filterFiles,
   stateKey,
+  subHeader,
+  toolbarAction,
   variant = 'sidebar'
 }: ProjectFileTreeProps): React.JSX.Element {
   useUiLanguage()
@@ -213,6 +241,8 @@ export function ProjectFileTree({
     if (rootState && rootState.status !== 'loading') return
     loadDirectory(rootPath)
   }, [directories, loadDirectory, rootPath])
+
+  useDirectoryReloadEffect(reloadRequest, loadDirectory, setExpandedPaths, setDirectories)
 
   useEffect(() => {
     let cancelled = false
@@ -567,13 +597,24 @@ export function ProjectFileTree({
         flexShrink: isStandalone ? 1 : 0
       }}
     >
-      <Box sx={{ px: 1.5, pt: 1.25, pb: 1 }}>
+      <Box
+        sx={{
+          px: 1.25,
+          py: 1,
+          display: 'flex',
+          gap: 1,
+          alignItems: 'center',
+          borderBottom: isStandalone ? 1 : 0,
+          borderColor: 'divider'
+        }}
+      >
         <TextField
           size="small"
           fullWidth
           placeholder={searchPlaceholder}
           value={query}
           onChange={(event) => setQuery(event.target.value)}
+          sx={{ '& .MuiOutlinedInput-root': { height: 36 } }}
           slotProps={{
             input: {
               startAdornment: (
@@ -584,7 +625,9 @@ export function ProjectFileTree({
             }
           }}
         />
+        {toolbarAction}
       </Box>
+      {subHeader}
       <Box
         ref={handleFileTreeContainerRef}
         onScroll={handleFileTreeScroll}

@@ -1,9 +1,6 @@
 # Agent-Facing Nextflow Wrappers
 
-Date: 2026-09-15
-Status: **Decision draft — align implementation to this shape before adding composition code.**
-
-## 1. Decision
+## 1. Architecture Overview
 
 Phi should not compose wrappers by chaining multiple Phi runs outside
 Nextflow. It should expose only agent-facing **wrappers** that are runnable
@@ -315,8 +312,9 @@ The SDK's built-in `task` sub-agents cannot host this: custom tools registered
 through `customTools` are not inherited by them, and they are discovered from
 `.omp/agents`. They are left untouched.
 
-Creating or changing a wrapper edits `resources/wrappers/` and `tests/` in the
-Phi source tree, so it only works from a Phi checkout, not from a packaged app.
+Creating or changing a wrapper edits the `phi-packages` workspace (`modules/` or
+`subworkflows/` with `wrapper/wrapper.yaml`, `wrapper/params.json`, and
+`wrapper/main.nf`) rather than host application binaries.
 
 ### Runs are background jobs
 

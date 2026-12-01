@@ -18,6 +18,7 @@ import {
   applyAutoCompactionOverrides,
   applyForeignHomeSkillsPolicy,
   createPhiSettings,
+  disableBundledSdkPersonality,
   disableNativeTaskTool
 } from './settings'
 import { normalizeProjectMemorySettings } from '../../../../shared/projectMemoryTypes'
@@ -30,7 +31,7 @@ import {
 } from '../../browser/browser-text-vault'
 import { isPhiAgentDefinition } from '../../agents/definition'
 import { AgentRunRegistry } from '../../agents/registry'
-import { buildPhiMainSystemPrompt } from '../../main-system-prompt'
+import { PHI_TOOL_LESS_SYSTEM_PROMPT, buildPhiMainSystemPrompt } from '../../main-system-prompt'
 import { translateOmpEvent } from '../events'
 import { createCursorStreamRecoveryExtension } from '../phi-extension/extensions/cursor-stream-recovery'
 import { createSpecialistFallbackExtension } from '../phi-extension/extensions/specialist-fallback'
@@ -111,6 +112,7 @@ export async function createSession(
   allowApprovalWaits(settings)
   applyForeignHomeSkillsPolicy(settings)
   disableNativeTaskTool(settings)
+  disableBundledSdkPersonality(settings)
   const memoryPolicy = normalizeProjectMemorySettings(record.memory)
   const memoryTarget = memoryPolicy.enabled ? { agentDir, cwd } : undefined
   const desktopServices = record.desktopServices === true
@@ -202,24 +204,26 @@ export async function createSession(
     agentRuns,
     environmentBinding: () => environmentBinding
   })
-  const extensionFactories = [
-    createLiveResourcePromptExtension({
-      snapshot: resourceSnapshot,
-      loader: () => sessionResourceLoader.current,
-      includeSkills: !noTools
-    }),
-    ...createMainSessionExtensions(extensionConfig, extensionHost),
-    createResearchReadExtension(agentRuns),
-    createPlanStepsExtension(extensionHost, {
-      availableAgents: phiAgents.map((agent) => agent.name)
-    }),
-    createCheckEnvironmentExtension(extensionHost, { cwd }),
-    // Keep a policy guard even when a later approved plugin supplies the first specialist.
-    ...(agentPolicies.length === 0
-      ? [createSpecialistFallbackExtension(agentPolicies, extensionHost)]
-      : []),
-    createCursorStreamRecoveryExtension(() => parentRef.current?.session.agent)
-  ]
+  const extensionFactories = noTools
+    ? [createCursorStreamRecoveryExtension(() => parentRef.current?.session.agent)]
+    : [
+        createLiveResourcePromptExtension({
+          snapshot: resourceSnapshot,
+          loader: () => sessionResourceLoader.current,
+          includeSkills: true
+        }),
+        ...createMainSessionExtensions(extensionConfig, extensionHost),
+        createResearchReadExtension(agentRuns),
+        createPlanStepsExtension(extensionHost, {
+          availableAgents: phiAgents.map((agent) => agent.name)
+        }),
+        createCheckEnvironmentExtension(extensionHost, { cwd }),
+        // Keep a policy guard even when a later approved plugin supplies the first specialist.
+        ...(agentPolicies.length === 0
+          ? [createSpecialistFallbackExtension(agentPolicies, extensionHost)]
+          : []),
+        createCursorStreamRecoveryExtension(() => parentRef.current?.session.agent)
+      ]
   const registry = await createSessionToolRegistry({
     record,
     sessionId,
@@ -302,20 +306,25 @@ export async function createSession(
       sessionManager,
       ...(leasedMcp ? { mcpManager: leasedMcp.manager } : {}),
       thinkingLevel: runtimeThinkingLevel(record.thinkingLevel),
-      systemPrompt: (defaultPrompt) => [
-        ...buildPhiMainSystemPrompt(defaultPrompt, { workMode }),
-        ...(memoryBlock ? [memoryBlock] : [])
-      ],
+      systemPrompt: noTools
+        ? () => [PHI_TOOL_LESS_SYSTEM_PROMPT]
+        : (defaultPrompt) => [
+            ...buildPhiMainSystemPrompt(defaultPrompt, {
+              workMode,
+              allowMemoryUrl: Boolean(memoryTarget && !desktopServices)
+            }),
+            ...(memoryBlock ? [memoryBlock] : [])
+          ],
       ...(selectedModel ? { model: selectedModel } : {}),
       ...(resources ? { resourceLoader: resources } : {}),
       // Snapshot-owned skills/context are injected by the live resource extension so a
       // reload can replace them without leaving revoked instructions in the base prompt.
       contextFiles: [],
+      enableLsp: false,
       ...(customTools.length > 0 ? { customTools: customTools.map(toOmpCustomTool) } : {}),
       ...(noTools
         ? {
             enableMCP: false,
-            enableLsp: false,
             disableExtensionDiscovery: true,
             toolNames: [],
             restrictToolNames: true,

@@ -46,6 +46,8 @@ import type { NotebookAiGenerationJob } from '../shared/notebookAiJobTypes'
 import type { AppUpdateCheck, AppUpdateDownloadState } from '../shared/appUpdateTypes'
 import type { ProjectMemorySettings, ProjectMemorySnapshot } from '../shared/projectMemoryTypes'
 import type {
+  RemoteDirectoryCreateRequest,
+  RemoteDirectoryCreateResult,
   RemoteDirectoryListRequest,
   RemoteDirectoryListing
 } from '../shared/remoteDirectoryBrowser'
@@ -1020,6 +1022,9 @@ type RendererAuthApi = PreloadApiBase & {
   listRemoteProjectDirectories: (
     request: RemoteDirectoryListRequest
   ) => Promise<RemoteDirectoryListing>
+  createRemoteProjectDirectory: (
+    request: RemoteDirectoryCreateRequest
+  ) => Promise<RemoteDirectoryCreateResult>
   listOpenSshHosts: () => Promise<OpenSshHost[]>
   saveOpenSshHost: (input: OpenSshHostInput) => Promise<RemoteHostProfile>
   saveRemoteHost: (input: {
@@ -1759,6 +1764,10 @@ const api: RendererAuthApi = {
     request: RemoteDirectoryListRequest
   ): Promise<RemoteDirectoryListing> =>
     ipcRenderer.invoke(IPC.projects.listRemoteDirectories, request),
+  createRemoteProjectDirectory: (
+    request: RemoteDirectoryCreateRequest
+  ): Promise<RemoteDirectoryCreateResult> =>
+    ipcRenderer.invoke(IPC.projects.createRemoteDirectory, request),
   listOpenSshHosts: (): Promise<OpenSshHost[]> => ipcRenderer.invoke(IPC.projects.listOpenSshHosts),
   saveOpenSshHost: (input: OpenSshHostInput): Promise<RemoteHostProfile> =>
     ipcRenderer.invoke(IPC.projects.saveOpenSshHost, input),

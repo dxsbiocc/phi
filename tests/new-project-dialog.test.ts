@@ -5,13 +5,24 @@ import { createElement, isValidElement, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createTheme, ThemeProvider } from '@mui/material'
 
+import NewProjectDialog from '../src/renderer/src/features/project/NewProjectPanel'
 import { ProjectLocationFields } from '../src/renderer/src/features/project/components/ProjectLocationFields'
+import { RemoteDirectoryTree } from '../src/renderer/src/features/project/components/RemoteDirectoryTree'
+import { RemoteNewFolderBar } from '../src/renderer/src/features/project/components/RemoteNewFolderBar'
 import { RemoteProjectFields } from '../src/renderer/src/features/project/components/RemoteProjectFields'
+import {
+  PROJECT_CONTROL_HEIGHT,
+  PROJECT_TOOLBAR_HEIGHT
+} from '../src/renderer/src/features/project/lib/projectControlStyles'
 import {
   canSubmitNewProject,
   submitNewProjectDraft,
   type NewProjectDraft
 } from '../src/renderer/src/features/project/lib/projectCreateUi'
+import {
+  resolveRemoteNewFolderDraft,
+  validateRemoteFolderName
+} from '../src/renderer/src/features/project/lib/remoteNewFolderDraft'
 
 const remoteDraft: NewProjectDraft = {
   locationMode: 'ssh',
@@ -135,10 +146,19 @@ test('project location fields keep the local picker separate from remote paths',
   const local = render(createElement(ProjectLocationFields, { ...props, mode: 'local' }))
   assert.match(local, /本机文件夹/)
   assert.match(local, /远程服务器/)
-  assert.match(local, /选择文件夹/)
+  assert.match(local, /aria-label="选择文件夹"/)
+  assert.doesNotMatch(local, />选择文件夹</)
   assert.doesNotMatch(local, /服务器上的项目目录/)
   const localFields = inspectTree(() => ProjectLocationFields({ ...props, mode: 'local' }))
-  const localPicker = findProps(localFields, (item) => item.children === '选择文件夹')
+  const localInput = findProps(localFields, (item) => item.label === '工作目录')
+  const localPicker = findProps(localFields, (item) => item['aria-label'] === '选择文件夹')
+  assert.equal(
+    ((localInput.sx as Record<string, Record<string, unknown>>)?.['& .MuiOutlinedInput-root'] ?? {})
+      .height,
+    PROJECT_CONTROL_HEIGHT
+  )
+  assert.equal((localPicker.sx as Record<string, unknown>)?.height, PROJECT_CONTROL_HEIGHT)
+  assert.equal((localPicker.sx as Record<string, unknown>)?.width, PROJECT_CONTROL_HEIGHT)
   ;(localPicker.onClick as () => void)()
   const modeGroup = findProps(
     localFields,
@@ -190,4 +210,121 @@ test('remote fields select a discovered OpenSSH host directly and accept a serve
   assert.doesNotMatch(markup, /填写服务器上的绝对路径/)
   assert.doesNotMatch(markup, /创建后可在服务器目录中对话/)
   assert.doesNotMatch(markup, /选择文件夹/)
+})
+
+test('permission approval toggle buttons use concise single-line labels in both languages', () => {
+  const renderDialogBody = (): string => {
+    const dialog = inspectTree(() =>
+      NewProjectDialog({
+        open: true,
+        onClose: () => undefined,
+        onPickDirectory: async () => null,
+        onCreate: async () => undefined,
+        onCreateRemote: async () => undefined,
+        onOpenRemoteSettings: () => undefined
+      })
+    )
+    const group = findProps(
+      dialog,
+      (props) => props.value === 'ask' && props.exclusive === true && props.fullWidth === true
+    )
+    const toggleSx = (group.sx as Record<string, Record<string, unknown>>)?.[
+      '& .MuiToggleButton-root'
+    ]
+    assert.equal(toggleSx?.height, PROJECT_CONTROL_HEIGHT)
+    assert.equal(toggleSx?.minHeight, PROJECT_CONTROL_HEIGHT)
+    assert.equal(toggleSx?.whiteSpace, 'nowrap')
+    assert.equal(PROJECT_TOOLBAR_HEIGHT, 36)
+    return render(createElement('div', null, dialog.props.children))
+  }
+
+  try {
+    setUiLanguage('en')
+    const english = renderDialogBody()
+    assert.match(english, />Ask<\/span>/)
+    assert.match(english, />Approve for me<\/span>/)
+    assert.match(english, />Full access<\/span>/)
+    assert.doesNotMatch(english, /Ask before important actions/)
+
+    setUiLanguage('zh-CN')
+    const chinese = renderDialogBody()
+    assert.match(chinese, />询问<\/span>/)
+    assert.match(chinese, />帮我批准<\/span>/)
+    assert.match(chinese, />完全访问<\/span>/)
+    assert.doesNotMatch(chinese, /重要操作前询问/)
+  } finally {
+    setUiLanguage('zh-CN')
+  }
+})
+
+test('remote directory tree provides single-line New folder action and pre-fills uncreated leaf segment', () => {
+  assert.deepEqual(resolveRemoteNewFolderDraft('/data2/dengxsh/phi-study', '/data2/dengxsh'), {
+    parentPath: '/data2/dengxsh',
+    initialName: 'phi-study'
+  })
+  assert.deepEqual(resolveRemoteNewFolderDraft('/data2/dengxsh', '/data2/dengxsh'), {
+    parentPath: '/data2/dengxsh',
+    initialName: ''
+  })
+  assert.deepEqual(resolveRemoteNewFolderDraft('/data2/dengxsh', ''), {
+    parentPath: '/data2/dengxsh',
+    initialName: ''
+  })
+  assert.deepEqual(resolveRemoteNewFolderDraft('', ''), {
+    parentPath: '/',
+    initialName: ''
+  })
+  assert.equal(validateRemoteFolderName('phi-study'), '')
+  assert.notEqual(validateRemoteFolderName(''), '')
+  assert.notEqual(validateRemoteFolderName('..'), '')
+  assert.notEqual(validateRemoteFolderName('nested/dir'), '')
+
+  try {
+    setUiLanguage('en')
+    const englishTree = render(
+      createElement(RemoteDirectoryTree, {
+        hostProfileId: 'ssh-config:lab-hpc',
+        selectedPath: '/data2/dengxsh',
+        onSelectPath: () => undefined
+      })
+    )
+    assert.match(englishTree, /New folder/)
+    const englishBar = render(
+      createElement(RemoteNewFolderBar, {
+        parentPath: '/data2/dengxsh',
+        folderName: 'phi-study',
+        busy: false,
+        error: '',
+        onFolderNameChange: () => undefined,
+        onSubmit: () => undefined,
+        onCancel: () => undefined
+      })
+    )
+    assert.match(englishBar, /Create in \/data2\/dengxsh/)
+    assert.match(englishBar, /value="phi-study"/)
+
+    setUiLanguage('zh-CN')
+    const chineseTree = render(
+      createElement(RemoteDirectoryTree, {
+        hostProfileId: 'ssh-config:lab-hpc',
+        selectedPath: '/data2/dengxsh',
+        onSelectPath: () => undefined
+      })
+    )
+    assert.match(chineseTree, /新建文件夹/)
+    const chineseBar = render(
+      createElement(RemoteNewFolderBar, {
+        parentPath: '/data2/dengxsh',
+        folderName: 'phi-study',
+        busy: false,
+        error: '',
+        onFolderNameChange: () => undefined,
+        onSubmit: () => undefined,
+        onCancel: () => undefined
+      })
+    )
+    assert.match(chineseBar, /在 \/data2\/dengxsh 下新建/)
+  } finally {
+    setUiLanguage('zh-CN')
+  }
 })

@@ -53,6 +53,8 @@ import type {
 import type { RemoteProjectUploadRendererApi } from '../../shared/remoteProjectUploadTypes'
 import type { OpenSshHostInput } from '../../shared/remoteHostProfile'
 import type {
+  RemoteDirectoryCreateRequest,
+  RemoteDirectoryCreateResult,
   RemoteDirectoryListRequest,
   RemoteDirectoryListing
 } from '../../shared/remoteDirectoryBrowser'
@@ -662,6 +664,9 @@ export interface RendererApi
   listRemoteProjectDirectories: (
     request: RemoteDirectoryListRequest
   ) => Promise<RemoteDirectoryListing>
+  createRemoteProjectDirectory: (
+    request: RemoteDirectoryCreateRequest
+  ) => Promise<RemoteDirectoryCreateResult>
   listOpenSshHosts: () => Promise<OpenSshHost[]>
   saveOpenSshHost: (input: OpenSshHostInput) => Promise<RemoteHostProfile>
   saveRemoteHost: (input: RemoteHostProfileInput) => Promise<RemoteHostProfile>

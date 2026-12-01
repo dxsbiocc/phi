@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import test from 'node:test'
@@ -9,6 +9,7 @@ import {
   detectEnvironmentHostTools,
   detectHostDependencies,
   detectEnvironmentTools,
+  findExecutable,
   probeCustomToolPath,
   type ManagedToolState
 } from '../src/main/agent/environment/detect'
@@ -361,4 +362,97 @@ test('a custom nextflow whose version cannot be read is invalid', () => {
   })
   assert.equal(probed.status, 'invalid')
   assert.match(probed.messages?.[0] ?? '', /无法从 nextflow -version 读出版本/)
+})
+
+test('findExecutable resolves .exe/.cmd/.bat and ignores directories on win32', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'phi-win-find-exec-'))
+  try {
+    mkdirSync(join(dir, 'docker'))
+    assert.equal(findExecutable(dir, 'docker', 'win32'), undefined)
+
+    const dockerExe = join(dir, 'docker.exe')
+    writeFileSync(dockerExe, 'binary')
+    assert.equal(findExecutable(dir, 'docker', 'win32'), dockerExe)
+
+    const condaCmd = join(dir, 'conda.cmd')
+    writeFileSync(condaCmd, '@echo off')
+    assert.equal(findExecutable(dir, 'conda', 'win32'), condaCmd)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('Windows detection scans conda Scripts/Library/bin, ProgramFiles Docker, and backslash basenames', () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'phi-win-detect-')))
+  try {
+    const home = join(root, 'home')
+    const programFiles = join(root, 'ProgramFiles')
+    const condaScripts = join(home, 'miniforge3', 'envs', 'bio', 'Scripts')
+    const dockerBinDir = join(programFiles, 'Docker', 'Docker', 'resources', 'bin')
+    const rBinDir = join(programFiles, 'R', 'R-4.4.1', 'bin', 'x64')
+    mkdirSync(condaScripts, { recursive: true })
+    mkdirSync(dockerBinDir, { recursive: true })
+    mkdirSync(rBinDir, { recursive: true })
+
+    const condaExe = join(home, 'miniforge3', 'Scripts', 'conda.exe')
+    mkdirSync(join(home, 'miniforge3', 'Scripts'), { recursive: true })
+    writeFileSync(condaExe, 'conda')
+    const jupyterExe = join(condaScripts, 'jupyter.exe')
+    writeFileSync(jupyterExe, 'jupyter')
+    const dockerExe = join(dockerBinDir, 'docker.exe')
+    writeFileSync(dockerExe, 'docker')
+    const rscriptExe = join(rBinDir, 'Rscript.exe')
+    writeFileSync(rscriptExe, 'rscript')
+
+    const tools = detectEnvironmentTools({
+      platform: 'win32',
+      homeDir: home,
+      env: { ProgramFiles: programFiles },
+      which: (name) => (name === 'apptainer' ? 'C:\\Tools\\apptainer.exe' : undefined),
+      runner: (command, args) => {
+        if (command === condaExe) return 'conda 24.9.0'
+        if (command === dockerExe) return 'Docker version 27.3.1'
+        if (command === rscriptExe) return 'R scripting front-end version 4.4.1'
+        if (command === 'C:\\Tools\\apptainer.exe') return 'apptainer version 1.3.5'
+        if (command === jupyterExe && args.join(' ') === 'server --version') return '2.14.0'
+        if (command === jupyterExe && args.join(' ') === 'kernelspec list --json') {
+          return JSON.stringify({
+            kernelspecs: {
+              python3: { spec: { display_name: 'Python 3', language: 'python' } }
+            }
+          })
+        }
+        throw new Error(`unexpected ${command} ${args.join(' ')}`)
+      }
+    })
+
+    const byId = Object.fromEntries(tools.map((tool) => [tool.id, tool]))
+    assert.equal(byId.micromamba?.status, 'ready')
+    assert.equal(byId.micromamba?.detail, '检测到 conda.exe')
+    assert.equal(byId.docker?.status, 'ready')
+    assert.equal(byId.rscript?.status, 'ready')
+    assert.equal(byId.jupyter?.status, 'ready')
+    assert.equal(byId.singularity?.detail, '检测到 apptainer.exe')
+
+    const hostDeps = detectHostDependencies({
+      platform: 'win32',
+      homeDir: home,
+      env: { ProgramFiles: programFiles },
+      which: (name) => (name === 'apptainer' ? 'C:\\Tools\\apptainer.exe' : undefined),
+      probeWsl: () => ({
+        status: 'ready',
+        executable: 'C:\\Windows\\System32\\wsl.exe',
+        distro: 'Ubuntu'
+      }),
+      runner: (command, args) => {
+        if (command === dockerExe && args[0] === 'info') return '27.3.1\n'
+        if (command === 'C:\\Tools\\apptainer.exe') return 'apptainer version 1.3.5'
+        throw new Error(`unexpected ${command}`)
+      }
+    })
+    assert.equal(hostDeps.find((d) => d.id === 'docker')?.status, 'ready')
+    assert.equal(hostDeps.find((d) => d.id === 'singularity')?.detail, '检测到 apptainer.exe')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 })

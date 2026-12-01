@@ -190,7 +190,7 @@ bun run typecheck
 bun run test:gate
 ```
 
-Build platform packages on the corresponding host with `bun run build:mac`, `bun run build:linux`, or `bun run build:win`. Release tagging and signing notes are documented in [release-signing-update.md](docs/roadmap/release-signing-update.md).
+Build platform packages on the corresponding host with `bun run build:mac`, `bun run build:linux`, or `bun run build:win`. Release packaging runs automatically in `.github/workflows/release.yml` on version tags (`v*`).
 
 ## License
 

@@ -264,3 +264,20 @@ test('native wrapper notifications follow live language while preserving persist
     ]
   )
 })
+
+test('failed runs with failureGuidance include concise human-readable failureSummary in notices', () => {
+  const failed = run({
+    state: 'failed',
+    exitCode: 137,
+    failureGuidance: {
+      code: 'out_of_memory',
+      summary: '内存不足导致任务被系统中止（OOM）。',
+      detail: 'exit 137',
+      options: []
+    }
+  })
+  const event = buildWrapperRunFinishedEvent(failed, { elapsedSeconds: 12 })
+  assert.equal(event.failureSummary, '内存不足导致任务被系统中止（OOM）。')
+  assert.match(wrapperRunNotice(event, 'zh-CN').body, /内存不足导致任务被系统中止/)
+  assert.match(wrapperRunNotice(event, 'en').body, /内存不足导致任务被系统中止/)
+})

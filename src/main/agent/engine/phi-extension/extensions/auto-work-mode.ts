@@ -45,7 +45,7 @@ export function createAutoWorkModeExtension(host: PhiExtensionHost): ExtensionFa
       name: ENTER_PLAN_MODE_TOOL_NAME,
       label: 'Enter plan mode',
       description:
-        'Switch this automatic-mode turn into planning. Call this tool alone. Use execute=false for plan review when the request is unclear, broad, or risky. Use execute=true when the work has multiple relatively independent tasks. Every plan still requires user review.',
+        'Switch this automatic-mode turn into read-only planning and hypothesis generation. Call this tool alone. Use execute=false for plan review when a Markdown plan review fits better or the request is unclear, broad, or risky. Use execute=true when the work has multiple verifiable steps or structured tasks. Every plan requires hypothesis selection where applicable and explicit user review.',
       parameters,
       loadMode: 'essential',
       approval: 'read',

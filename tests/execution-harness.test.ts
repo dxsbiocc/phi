@@ -1,0 +1,546 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+
+import { buildPhiMainSystemPrompt } from '../src/main/agent/main-system-prompt'
+import {
+  createMainSessionExtensions,
+  type PhiExtensionConfig,
+  type PhiExtensionHost
+} from '../src/main/agent/engine/phi-extension'
+import {
+  createCursorStreamRecoveryExtension,
+  type CursorRecoveryAgent
+} from '../src/main/agent/engine/phi-extension/extensions/cursor-stream-recovery'
+import type { PhiAgentEvent } from '../src/main/agent/engine/types'
+import {
+  persistSessionEvent,
+  type SessionEventPersistenceDeps,
+  type SessionEventPersistenceRun
+} from '../src/main/agent/session/session-event-persistence'
+
+function baseExtensionConfig(cwd: string): PhiExtensionConfig {
+  return {
+    cwd,
+    agentDir: cwd,
+    projectBound: true,
+    enableToolApproval: false,
+    sessionId: 'harness-test-session',
+    useBrowserTextVault: true,
+    workMode: 'auto',
+    phiAgents: []
+  }
+}
+
+function baseExtensionHost(): PhiExtensionHost {
+  return {
+    nextActionSuggestionsEnabled: async () => false,
+    planModeActive: () => false,
+    planExecuteModeActive: () => false,
+    isReadOnlyPlanningTool: () => true,
+    proposePlanSteps: async () => ({ content: [{ type: 'text', text: 'approved' }] }),
+    requestToolApproval: async () => undefined,
+    browserApprovalInput: (_id, input) => input,
+    markBrowserTextDenied: () => undefined,
+    fallbackReadiness: () => ({ allowed: false, failures: 0 }),
+    environmentBinding: () => undefined,
+    hostEnvironment: () => ({})
+  }
+}
+
+type AnyHandler = (
+  event: Record<string, unknown>,
+  ctx: Record<string, unknown>
+) => Promise<unknown> | unknown
+
+async function mountMainHarness(
+  activeTools: string[] = [
+    'bash',
+    'eval',
+    'read',
+    'todo',
+    'capability_search',
+    'capability_install',
+    'check_environment',
+    'env_diagnose',
+    'env_build',
+    'env_request'
+  ]
+): Promise<{
+  emit(name: string, event: Record<string, unknown>): Promise<unknown[]>
+}> {
+  const handlers = new Map<string, AnyHandler[]>()
+  const piMock = {
+    on(name: string, handler: AnyHandler) {
+      const list = handlers.get(name) ?? []
+      list.push(handler)
+      handlers.set(name, list)
+    },
+    registerTool: () => undefined,
+    getActiveTools() {
+      return activeTools
+    }
+  }
+  for (const factory of createMainSessionExtensions(
+    baseExtensionConfig(process.cwd()),
+    baseExtensionHost()
+  )) {
+    await factory(piMock as never)
+  }
+  const ctx = { agent: { kind: 'main' as const } }
+  return {
+    async emit(name, event) {
+      const results: unknown[] = []
+      for (const handler of handlers.get(name) ?? []) {
+        const res = await handler({ type: name, ...event }, ctx)
+        if (res !== undefined) results.push(res)
+      }
+      return results
+    }
+  }
+}
+
+function makePersistenceDeps(): SessionEventPersistenceDeps {
+  let seq = 0
+  return {
+    storage: {
+      appendSessionEvent: (sessionId, event) => ({
+        eventId: `ev-${++seq}`,
+        sessionId,
+        createdAt: new Date().toISOString(),
+        ...event
+      }),
+      persistToolOutput: (_sessionId, input) => ({
+        outputPreview: input.output,
+        outputBytes: input.output.length,
+        truncated: false
+      }),
+      toolOutputInlineLimit: 4096
+    },
+    shared: {
+      createdAtFromSummary: () => ({}),
+      extractAssistantText: () => '',
+      persistSdkCompactionNotice: () => null,
+      persistSdkShakeEvent: () => null,
+      redactStructuredValue: (v) => v
+    }
+  }
+}
+
+function makePersistenceRun(): SessionEventPersistenceRun {
+  return {
+    phiSessionId: 'phi-aborted-check',
+    runId: 'run-aborted-check',
+    thinkingBlocks: new Map(),
+    thinkingBlockStartedAtMs: new Map(),
+    compactionReasons: new Map(),
+    agentToolCallIds: new Set(),
+    sdkToolCallIds: new Set(),
+    browserSdkToolCallIds: new Set(),
+    persistedToolCallIds: new Set(),
+    pendingProviderToolCalls: new Map()
+  }
+}
+
+test('a mid-task narration-only stop (GSE151309 exact symptom) is blocked from premature completion', async () => {
+  const harness = await mountMainHarness()
+  await harness.emit('before_agent_start', {
+    prompt: '复现 GSE151309 肝癌单细胞矩阵质控并还原有效细胞',
+    systemPrompt: []
+  })
+  await harness.emit('tool_execution_start', {
+    toolCallId: 'read-1',
+    toolName: 'read',
+    args: { path: 'pmc_methods.txt' }
+  })
+  await harness.emit('tool_result', {
+    toolCallId: 'read-1',
+    toolName: 'read',
+    input: { path: 'pmc_methods.txt' },
+    content: [{ type: 'text', text: 'Cell Ranger 3.1.0 filtered matrix' }],
+    isError: false
+  })
+
+  const message = {
+    role: 'assistant',
+    stopReason: 'stop',
+    content: [
+      {
+        type: 'text',
+        text: 'GEO 矩阵已到齐，但 barcodes 文件体积异常（约 21 MB，远大于 10x 条码表）。我先核对文件头和真实非零列，再决定能否按 Cell Ranger 口径还原细胞。'
+      }
+    ]
+  }
+  const stopResults = (await harness.emit('session_stop', {
+    messages: [message],
+    turn_id: 1,
+    last_assistant_message: message,
+    session_id: 's1',
+    stop_hook_active: false,
+    signal: new AbortController().signal
+  })) as Array<{
+    continue?: boolean
+    decision?: string
+    additionalContext?: string
+    reason?: string
+  }>
+
+  const continued = stopResults.find((r) => r.continue === true || r.decision === 'block')
+  assert.ok(continued, 'premature narration-only stop must be intercepted and continued')
+  assert.match(
+    `${continued.additionalContext ?? ''} ${continued.reason ?? ''}`,
+    /unfinished|tool|complete|continue/i
+  )
+})
+
+test('multi-turn Cursor sessions recover from a second stream drop after healthy intermediate turns', async () => {
+  const handlers = new Map<string, AnyHandler>()
+  const agent: CursorRecoveryAgent = {}
+  createCursorStreamRecoveryExtension(() => agent)({
+    on: (name: string, handler: AnyHandler) => handlers.set(name, handler)
+  } as never)
+  const ctx = { agent: { kind: 'main' as const } }
+  await handlers.get('before_agent_start')?.({}, ctx)
+
+  // Turn 1: Cursor tool turn interrupted -> recovered once
+  const turn1Msg = {
+    role: 'assistant',
+    api: 'cursor-agent',
+    provider: 'cursor',
+    stopReason: 'error',
+    errorMessage: 'Cursor stream ended before turnEnded',
+    content: [{ type: 'toolCall', id: 'c1', name: 'read', arguments: { path: 'a.txt' } }]
+  }
+  await agent.transformAssistantMessage?.(turn1Msg as never)
+  assert.match(turn1Msg.errorMessage, /^stream closed before a terminal response event:/)
+
+  // Turn 2: Healthy intermediate tool turn succeeds!
+  const turn2Msg = {
+    role: 'assistant',
+    api: 'cursor-agent',
+    provider: 'cursor',
+    stopReason: 'toolUse',
+    content: [{ type: 'toolCall', id: 'c2', name: 'read', arguments: { path: 'b.txt' } }]
+  }
+  await agent.transformAssistantMessage?.(turn2Msg as never)
+  await handlers.get('message_end')?.({ message: turn2Msg }, ctx)
+
+  // Turn 3: Cursor text stream drops later in the same run!
+  const turn3Msg = {
+    role: 'assistant',
+    api: 'cursor-agent',
+    provider: 'cursor',
+    stopReason: 'error',
+    errorId: 0x21000,
+    errorMessage: 'Cursor stream ended before turnEnded',
+    content: [{ type: 'text', text: 'GEO 矩阵已到齐，继续输出汇总' }]
+  }
+  await agent.transformAssistantMessage?.(turn3Msg as never)
+  const stopDecision = (await handlers.get('session_stop')?.(
+    {
+      messages: [turn1Msg, turn2Msg, turn3Msg],
+      last_assistant_message: turn3Msg,
+      stop_hook_active: false,
+      signal: new AbortController().signal
+    },
+    ctx
+  )) as { continue?: boolean; additionalContext?: string } | undefined
+
+  assert.equal(stopDecision?.continue, true, 'must recover after healthy intermediate turns')
+})
+
+test('non-user assistant aborted stop records a visible failure instead of silent completion', () => {
+  const deps = makePersistenceDeps()
+  const run = makePersistenceRun()
+
+  persistSessionEvent(
+    run,
+    {
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        stopReason: 'aborted',
+        content: [{ type: 'text', text: '我先核对文件头和真实非零列。' }]
+      }
+    } as unknown as PhiAgentEvent,
+    deps
+  )
+
+  assert.ok(
+    run.recordedFailureMessage && run.recordedFailureMessage.length > 0,
+    'unexpected non-user aborted assistant message must record a failure reason unless later recovered'
+  )
+
+  persistSessionEvent(
+    run,
+    {
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        stopReason: 'stop',
+        content: [{ type: 'text', text: '已完成全部核对。' }]
+      }
+    } as unknown as PhiAgentEvent,
+    deps
+  )
+  assert.equal(run.recordedFailureMessage, undefined)
+})
+
+test('system prompt strips OMP 18.10 coding role and enforces capability-first and background execution', () => {
+  const rendered = buildPhiMainSystemPrompt(
+    ["§ Role\nYou are omp's trusted coding assistant.\n§ Runtime\nTool inventory here."],
+    { workMode: 'auto' }
+  ).join('\n\n')
+
+  assert.doesNotMatch(rendered, /You are omp's trusted coding assistant/i)
+  assert.match(rendered, /capability_search/)
+  assert.match(rendered, /capability_install/)
+  assert.match(rendered, /env_build/)
+  assert.match(rendered, /env_request/)
+  assert.match(rendered, /%pip|pip install|conda install/i)
+  assert.match(rendered, /background:\s*true|async:\s*true/)
+})
+
+test('main session harness blocks unmanaged pip/conda installs and nudges blind eval/bash coding toward Phi tools', async () => {
+  const harness = await mountMainHarness()
+  await harness.emit('before_agent_start', {
+    prompt: '分析 GSE151309 单细胞数据',
+    systemPrompt: []
+  })
+
+  const [evalPip] = (await harness.emit('tool_call', {
+    toolCallId: 'call-pip-1',
+    toolName: 'eval',
+    input: { lang: 'py', code: '%pip install scanpy anndata' }
+  })) as Array<{ block?: boolean; reason?: string }>
+  assert.equal(evalPip?.block, true)
+  assert.match(evalPip?.reason ?? '', /env_request|env_build|capability_search/)
+
+  const [bashPip] = (await harness.emit('tool_call', {
+    toolCallId: 'call-pip-2',
+    toolName: 'bash',
+    input: { command: 'pip install scanpy' }
+  })) as Array<{ block?: boolean; reason?: string }>
+  assert.equal(bashPip?.block, true)
+  assert.match(bashPip?.reason ?? '', /env_request|env_build|capability_search/)
+
+  const [bashConda] = (await harness.emit('tool_call', {
+    toolCallId: 'call-conda-1',
+    toolName: 'bash',
+    input: { command: 'conda install -y bioconda::samtools' }
+  })) as Array<{ block?: boolean; reason?: string }>
+  assert.equal(bashConda?.block, true)
+  assert.match(bashConda?.reason ?? '', /env_request|env_build|capability_search/)
+
+  // Blind ad-hoc eval without prior capability_search / check_environment receives guidance
+  await harness.emit('tool_execution_start', {
+    toolCallId: 'eval-1',
+    toolName: 'eval',
+    args: { lang: 'py', code: 'import scanpy as sc' }
+  })
+  const evalImportFail = (await harness.emit('tool_result', {
+    toolCallId: 'eval-1',
+    toolName: 'eval',
+    input: { lang: 'py', code: 'import scanpy as sc' },
+    content: [{ type: 'text', text: "ModuleNotFoundError: No module named 'scanpy'" }],
+    isError: true
+  })) as Array<{ additionalContext?: string }>
+  assert.match(
+    evalImportFail.map((r) => r.additionalContext ?? '').join('\n'),
+    /capability_search[\s\S]*(?:env_build|env_request)/
+  )
+})
+
+test('harness allows legitimate completions, user questions, next-action footers, and real background jobs while capping continuations', async () => {
+  const harness = await mountMainHarness()
+  await harness.emit('before_agent_start', {
+    prompt: '质控并汇报结果',
+    systemPrompt: []
+  })
+  await harness.emit('tool_execution_start', {
+    toolCallId: 'read-ok',
+    toolName: 'read',
+    args: { path: 'qc.tsv' }
+  })
+  await harness.emit('tool_result', {
+    toolCallId: 'read-ok',
+    toolName: 'read',
+    input: { path: 'qc.tsv' },
+    content: [{ type: 'text', text: 'cells\t12480' }],
+    isError: false
+  })
+
+  // 1. Completed answer with Phi next-action recommendation line must NOT trigger false continuation
+  const completedWithFooter = {
+    role: 'assistant',
+    stopReason: 'stop',
+    content: [
+      {
+        type: 'text',
+        text: '质控已完成，共保留 12,480 个高质量细胞，结果保存在 `results/qc_summary.tsv`。\n\n推荐下一步：我先检查聚类分辨率并绘制 UMAP 图'
+      }
+    ]
+  }
+  const completedStop = await harness.emit('session_stop', {
+    messages: [completedWithFooter],
+    turn_id: 1,
+    last_assistant_message: completedWithFooter,
+    session_id: 's1',
+    stop_hook_active: false,
+    signal: new AbortController().signal
+  })
+  assert.equal(completedStop.length, 0)
+
+  // 2. Explicit blocking question to user must NOT trigger continuation
+  const userQuestion = {
+    role: 'assistant',
+    stopReason: 'stop',
+    content: [
+      {
+        type: 'text',
+        text: '检测到样本同时包含原始矩阵与过滤后矩阵，需要我先按 Cell Ranger 默认阈值过滤吗？'
+      }
+    ]
+  }
+  const questionStop = await harness.emit('session_stop', {
+    messages: [userQuestion],
+    turn_id: 2,
+    last_assistant_message: userQuestion,
+    session_id: 's1',
+    stop_hook_active: false,
+    signal: new AbortController().signal
+  })
+  assert.equal(questionStop.length, 0)
+
+  // 3. Unbacked background claim IS intercepted, whereas a real background: true delegation is allowed to stop
+  const fakeBackground = {
+    role: 'assistant',
+    stopReason: 'stop',
+    content: [{ type: 'text', text: '比对任务已在后台运行，完成后我会汇报结果。' }]
+  }
+  const fakeBgStop = await harness.emit('session_stop', {
+    messages: [fakeBackground],
+    turn_id: 3,
+    last_assistant_message: fakeBackground,
+    session_id: 's1',
+    stop_hook_active: false,
+    signal: new AbortController().signal
+  })
+  assert.equal(fakeBgStop.length, 1)
+
+  await harness.emit('tool_execution_start', {
+    toolCallId: 'bg-1',
+    toolName: 'Wrapper',
+    args: { task: 'Run nf-core/scrnaseq', background: true }
+  })
+  await harness.emit('tool_result', {
+    toolCallId: 'bg-1',
+    toolName: 'Wrapper',
+    input: { task: 'Run nf-core/scrnaseq', background: true },
+    content: [{ type: 'text', text: 'Started run γ' }],
+    isError: false
+  })
+  const realBgStop = await harness.emit('session_stop', {
+    messages: [fakeBackground],
+    turn_id: 4,
+    last_assistant_message: fakeBackground,
+    session_id: 's1',
+    stop_hook_active: false,
+    signal: new AbortController().signal
+  })
+  assert.equal(realBgStop.length, 0)
+
+  // 4. Consecutive continuation cap prevents infinite loops on a stubborn model
+  await harness.emit('before_agent_start', { prompt: '继续测试上限', systemPrompt: [] })
+  const stubbornMsg = {
+    role: 'assistant',
+    stopReason: 'stop',
+    content: [{ type: 'text', text: '我先核对文件头和真实非零列，再决定下一步。' }]
+  }
+  for (let i = 0; i < 3; i += 1) {
+    const res = await harness.emit('session_stop', {
+      messages: [stubbornMsg],
+      turn_id: i,
+      last_assistant_message: stubbornMsg,
+      session_id: 's1',
+      stop_hook_active: i > 0,
+      signal: new AbortController().signal
+    })
+    assert.equal(res.length, 1)
+  }
+  const capped = await harness.emit('session_stop', {
+    messages: [stubbornMsg],
+    turn_id: 4,
+    last_assistant_message: stubbornMsg,
+    session_id: 's1',
+    stop_hook_active: true,
+    signal: new AbortController().signal
+  })
+  assert.equal(capped.length, 0, 'must stop continuing after hitting the consecutive cap')
+})
+
+test('long foreground bash/eval calls emit backgrounding guidance and user-cancelled aborts stay clean', async () => {
+  const { createExecutionHarnessExtension } = await import('../src/main/agent/engine/phi-extension')
+  let clock = 1_000
+  const handlers = new Map<string, AnyHandler>()
+  createExecutionHarnessExtension({ now: () => clock })({
+    on: (name: string, handler: AnyHandler) => handlers.set(name, handler),
+    getActiveTools: () => ['bash', 'eval', 'capability_search', 'env_build', 'env_request']
+  } as never)
+  const ctx = { agent: { kind: 'main' as const } }
+  await handlers.get('before_agent_start')?.({ prompt: '下载并解压数据', systemPrompt: [] }, ctx)
+
+  // Consult capability_search first so only long-running guidance is tested here
+  await handlers.get('tool_execution_start')?.(
+    { toolCallId: 'cap-1', toolName: 'capability_search', args: { query: 'geo' } },
+    ctx
+  )
+  await handlers.get('tool_result')?.(
+    {
+      toolCallId: 'cap-1',
+      toolName: 'capability_search',
+      input: { query: 'geo' },
+      content: [{ type: 'text', text: '{"candidates":[]}' }],
+      isError: false
+    },
+    ctx
+  )
+
+  // Simulate a 45-second foreground bash command
+  await handlers.get('tool_execution_start')?.(
+    {
+      toolCallId: 'bash-slow',
+      toolName: 'bash',
+      args: { command: 'gzip -dc matrix.mtx.gz | wc -l' }
+    },
+    ctx
+  )
+  clock += 45_000
+  const slowRes = (await handlers.get('tool_result')?.(
+    {
+      toolCallId: 'bash-slow',
+      toolName: 'bash',
+      input: { command: 'gzip -dc matrix.mtx.gz | wc -l' },
+      content: [{ type: 'text', text: '98234120' }],
+      isError: false
+    },
+    ctx
+  )) as { additionalContext?: string } | undefined
+  assert.match(slowRes?.additionalContext ?? '', /45s[\s\S]*background:\s*true[\s\S]*async:\s*true/)
+
+  // User-cancelled run must NOT record unexpected failure on aborted assistant message
+  const deps = makePersistenceDeps()
+  const cancelledRun = { ...makePersistenceRun(), cancelled: true }
+  persistSessionEvent(
+    cancelledRun,
+    {
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        stopReason: 'aborted',
+        content: [{ type: 'text', text: '已停止' }]
+      }
+    } as unknown as PhiAgentEvent,
+    deps
+  )
+  assert.equal(cancelledRun.recordedFailureMessage, undefined)
+})

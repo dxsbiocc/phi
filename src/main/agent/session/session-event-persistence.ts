@@ -40,6 +40,7 @@ import {
 export interface SessionEventPersistenceRun {
   phiSessionId: string
   runId: string
+  cancelled?: boolean
   recordedFailureMessage?: string
   stoppingPermanentProviderError?: boolean
   thinkingBlocks: Map<number, string>
@@ -99,6 +100,8 @@ function withRunId(
 ): Record<string, unknown> {
   return typeof event.runId === 'string' ? event : { ...event, runId: run.runId }
 }
+
+const UNEXPECTED_ASSISTANT_ABORT_MESSAGE = '模型响应意外中断，未完成当前任务；请继续或重试。'
 
 function isCursorStreamEndError(message: string | undefined): boolean {
   return (
@@ -199,6 +202,34 @@ function persistCompactionEvent(
   return persistCompactionEnd(run, summary, deps)
 }
 
+function reconcileSettledAssistantFailure(
+  run: SessionEventPersistenceRun,
+  api: unknown,
+  stopReason: unknown
+): void {
+  if (stopReason === 'aborted') {
+    if (!run.cancelled && !run.stoppingPermanentProviderError && !run.recordedFailureMessage) {
+      run.recordedFailureMessage = UNEXPECTED_ASSISTANT_ABORT_MESSAGE
+    }
+    return
+  }
+  if (run.stoppingPermanentProviderError) return
+  if (
+    api === 'cursor-agent' &&
+    stopReason === 'stop' &&
+    isCursorStreamEndError(run.recordedFailureMessage)
+  ) {
+    delete run.recordedFailureMessage
+    return
+  }
+  if (
+    (stopReason === 'stop' || stopReason === 'toolUse') &&
+    run.recordedFailureMessage === UNEXPECTED_ASSISTANT_ABORT_MESSAGE
+  ) {
+    delete run.recordedFailureMessage
+  }
+}
+
 function persistAssistantMessageEnd(
   run: SessionEventPersistenceRun,
   summary: PhiAgentEvent,
@@ -230,14 +261,7 @@ function persistAssistantMessageEnd(
     return withRunId(run, summary)
   }
   persistAssistantContentInOrder(run, summary, deps)
-  if (
-    !run.stoppingPermanentProviderError &&
-    assistantMessage.api === 'cursor-agent' &&
-    assistantMessage.stopReason === 'stop' &&
-    isCursorStreamEndError(run.recordedFailureMessage)
-  ) {
-    delete run.recordedFailureMessage
-  }
+  reconcileSettledAssistantFailure(run, assistantMessage.api, assistantMessage.stopReason)
   return withRunId(run, { ...summary, message: browserSafeAssistantMessage(summary.message) })
 }
 

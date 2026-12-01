@@ -154,18 +154,43 @@ function queueChildContinuation(
   }
 }
 
+function isCursorIncompleteStream(
+  message: Parameters<NonNullable<CursorRecoveryAgent['transformAssistantMessage']>>[0],
+  signal: AbortSignal | undefined
+): boolean {
+  return (
+    !signal?.aborted &&
+    message.api === 'cursor-agent' &&
+    message.stopReason === 'error' &&
+    message.errorMessage?.trim() === CURSOR_INCOMPLETE_STREAM
+  )
+}
+
 export function createCursorStreamRecoveryExtension(
   getAgent: (ctx: ExtensionContext) => CursorRecoveryAgent | undefined = () => undefined
 ): ExtensionFactory {
   return (pi) => {
-    let attempted = false
+    let consecutiveAttempts = 0
+    let healthyTurnSinceStopHook = false
     let installedAgent: CursorRecoveryAgent | undefined
     const cleanups = new Set<() => void>()
+    const markHealthyTurn = (
+      message: { role?: unknown; stopReason?: unknown } | undefined
+    ): void => {
+      if (
+        message?.role === 'assistant' &&
+        (message.stopReason === 'stop' || message.stopReason === 'toolUse')
+      ) {
+        consecutiveAttempts = 0
+        healthyTurnSinceStopHook = true
+      }
+    }
     pi.on('session_shutdown', () => {
       for (const cleanup of [...cleanups]) cleanup()
     })
     pi.on('before_agent_start', (_event, ctx) => {
-      attempted = false
+      consecutiveAttempts = 0
+      healthyTurnSinceStopHook = false
       const agent = getAgent(ctx)
       if (!agent || installedAgent === agent) return
       installedAgent = agent
@@ -173,35 +198,37 @@ export function createCursorStreamRecoveryExtension(
       const previous = agent.transformAssistantMessage
       agent.transformAssistantMessage = async (message, signal) => {
         await previous?.call(agent, message, signal)
-        const cursorStreamEnded =
-          !signal?.aborted &&
-          message.api === 'cursor-agent' &&
-          message.stopReason === 'error' &&
-          message.errorMessage?.trim() === CURSOR_INCOMPLETE_STREAM
+        if (message.stopReason === 'stop' || message.stopReason === 'toolUse') {
+          markHealthyTurn(message)
+          return
+        }
+        if (!isCursorIncompleteStream(message, signal)) return
         const hasToolCall = message.content.some((block) => block.type === 'toolCall')
-        if (cursorStreamEnded && !hasToolCall) {
+        if (!hasToolCall) {
           // OMP 18.10 classifies this provider error as retryable before session_stop.
-          // Keep the partial text and let Phi's single bounded continuation own recovery.
+          // Keep the partial text and let Phi's bounded continuation own recovery.
           message.errorId = 0
-          if (child && !attempted) {
-            // The pinned SDK skips session_stop for subagents. Its follow-up queue
-            // resumes the existing agent loop without opening a new child prompt.
-            attempted = true
+          if (child && consecutiveAttempts === 0) {
+            consecutiveAttempts += 1
             queueChildContinuation(agent, signal, cleanups)
           }
+          return
         }
-        if (attempted || !cursorStreamEnded || !hasToolCall) return
+        if (consecutiveAttempts > 0) return
         // The SDK already resumes interrupted tool turns only after every call is paired.
         // Normalize this equivalent provider error so that path can preserve completed work.
-        attempted = true
+        consecutiveAttempts += 1
         message.errorMessage = `stream closed before a terminal response event: ${CURSOR_INCOMPLETE_STREAM}`
       }
+    })
+    pi.on('message_end', (event) => {
+      markHealthyTurn(event.message as { role?: unknown; stopReason?: unknown } | undefined)
     })
     pi.on('session_stop', (event) => {
       const message = event.last_assistant_message
       if (
-        attempted ||
-        event.stop_hook_active ||
+        consecutiveAttempts > 0 ||
+        (event.stop_hook_active && !healthyTurnSinceStopHook) ||
         event.signal.aborted ||
         message?.role !== 'assistant' ||
         message.api !== 'cursor-agent' ||
@@ -212,7 +239,8 @@ export function createCursorStreamRecoveryExtension(
         return undefined
 
       // Text-only partials retain their history and use the native hidden continuation.
-      attempted = true
+      consecutiveAttempts += 1
+      healthyTurnSinceStopHook = false
       return {
         continue: true,
         additionalContext: CURSOR_CONTINUATION_CONTEXT

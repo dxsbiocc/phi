@@ -34,6 +34,32 @@ const CheckCircleIcon = PhiIcons.state.done
 const KeyIcon = PhiIcons.action.saveKey
 const LoginIcon = PhiIcons.action.login
 
+const CONTROL_HEIGHT = 40
+const FOOTER_BUTTON_HEIGHT = 36
+
+const fieldSx = {
+  '& .MuiOutlinedInput-root': {
+    height: CONTROL_HEIGHT
+  }
+} as const
+
+const actionButtonSx = {
+  height: CONTROL_HEIGHT,
+  minHeight: CONTROL_HEIGHT,
+  py: 0,
+  whiteSpace: 'nowrap'
+} as const
+
+const footerButtonSx = {
+  height: FOOTER_BUTTON_HEIGHT,
+  minHeight: FOOTER_BUTTON_HEIGHT,
+  py: 0,
+  px: 2,
+  whiteSpace: 'nowrap'
+} as const
+
+type PendingAuthAction = 'oauth' | 'device' | 'api_key' | null
+
 type AddProviderDialogProps = {
   open: boolean
   providers: ProviderAuthStatus[]
@@ -67,6 +93,157 @@ function formatPromptHint(eventType: ActiveAuthPrompt['prompt']['type']): string
   return settingsUi.completeTheFieldAndSubmit
 }
 
+function ProviderOAuthSection({
+  provider,
+  isProcessing,
+  activeAction,
+  onTriggerOAuth
+}: {
+  provider: ProviderAuthStatus
+  isProcessing: boolean
+  activeAction: PendingAuthAction
+  onTriggerOAuth: (providerId: string, kind: 'oauth' | 'device') => void
+}): React.JSX.Element {
+  useUiLanguage()
+  const isCodex = provider.providerId === 'openai-codex'
+  const isOpenAiPlatform = provider.providerId === 'openai'
+  if (!provider.hasOAuth) {
+    return (
+      <Alert severity={isOpenAiPlatform ? 'info' : 'warning'} sx={{ mt: 1 }}>
+        {isOpenAiPlatform
+          ? settingsUi.openAiPlatformVsChatGptHint
+          : settingsUi.oAuthIsNotEnabledForThisProvider}
+      </Alert>
+    )
+  }
+  const oauthLoading = isProcessing && (activeAction === 'oauth' || activeAction === null)
+  const deviceLoading = isProcessing && activeAction === 'device'
+  return (
+    <Stack spacing={1} sx={{ mt: 1 }}>
+      <Stack direction="row" spacing={1}>
+        <Button
+          fullWidth
+          variant="contained"
+          color="success"
+          aria-label={settingsUi.oAuthLogin}
+          startIcon={oauthLoading ? undefined : <LoginIcon />}
+          onClick={() => onTriggerOAuth(provider.providerId, 'oauth')}
+          sx={actionButtonSx}
+          disabled={isProcessing}
+        >
+          {oauthLoading ? <CircularProgress size={18} color="inherit" /> : settingsUi.oAuthLogin}
+        </Button>
+        {isCodex ? (
+          <Button
+            fullWidth
+            variant="outlined"
+            color="inherit"
+            aria-label={settingsUi.deviceCodeLogin}
+            onClick={() => onTriggerOAuth('openai-codex-device', 'device')}
+            sx={{
+              ...actionButtonSx,
+              borderColor: 'divider',
+              color: 'text.primary'
+            }}
+            disabled={isProcessing}
+          >
+            {deviceLoading ? (
+              <CircularProgress size={18} color="inherit" />
+            ) : (
+              settingsUi.deviceCodeLogin
+            )}
+          </Button>
+        ) : null}
+      </Stack>
+      {isCodex ? (
+        <Typography variant="caption" color="text.secondary">
+          {settingsUi.codexDeviceCodeHint}
+        </Typography>
+      ) : null}
+    </Stack>
+  )
+}
+
+function ProviderPromptSection({
+  activePrompts,
+  onSubmitPrompt,
+  onUpdatePromptValue
+}: {
+  activePrompts: ActiveAuthPrompt[]
+  onSubmitPrompt: (requestId: string, value: string) => Promise<void>
+  onUpdatePromptValue: (requestId: string, value: string) => void
+}): React.JSX.Element | null {
+  useUiLanguage()
+  if (!activePrompts.length) return null
+  return (
+    <Box sx={{ mt: 2 }}>
+      <Typography variant="subtitle2" sx={{ mb: 1 }}>
+        {settingsUi.authorizationInput}
+      </Typography>
+      <Stack spacing={1.5}>
+        {activePrompts.map((item) => (
+          <Paper key={item.requestId} variant="outlined" sx={{ p: 2 }}>
+            <Typography variant="body2" sx={{ mb: 1 }}>
+              {item.prompt.message}
+            </Typography>
+            <form
+              onSubmit={(event) => {
+                event.preventDefault()
+                void onSubmitPrompt(item.requestId, item.value)
+              }}
+            >
+              {item.prompt.type === 'select' ? (
+                <Select
+                  size="small"
+                  fullWidth
+                  value={item.value || item.prompt.options?.[0]?.id || ''}
+                  onChange={(event) => {
+                    onUpdatePromptValue(item.requestId, String(event.target.value))
+                  }}
+                  sx={{ height: CONTROL_HEIGHT }}
+                >
+                  {item.prompt.options?.map((option) => (
+                    <MenuItem key={option.id} value={option.id}>
+                      {option.label}
+                      {option.description ? `（${option.description}）` : ''}
+                    </MenuItem>
+                  ))}
+                </Select>
+              ) : (
+                <TextField
+                  size="small"
+                  fullWidth
+                  type={item.prompt.type === 'secret' ? 'password' : 'text'}
+                  value={item.value}
+                  onChange={(event) => {
+                    onUpdatePromptValue(item.requestId, event.target.value)
+                  }}
+                  placeholder={promptInputLabel(item.prompt)}
+                  sx={fieldSx}
+                  slotProps={{
+                    input: {
+                      sx: { fontFamily: 'var(--font-mono)' }
+                    }
+                  }}
+                />
+              )}
+              <Button
+                type="submit"
+                variant="contained"
+                fullWidth
+                sx={{ ...actionButtonSx, mt: 1.25 }}
+                disabled={!item.value.trim()}
+              >
+                {formatPromptHint(item.prompt.type)}
+              </Button>
+            </form>
+          </Paper>
+        ))}
+      </Stack>
+    </Box>
+  )
+}
+
 function AddProviderDialogContent({
   open,
   providers,
@@ -89,10 +266,15 @@ function AddProviderDialogContent({
   const [selectedProviderId, setSelectedProviderId] = useState<string | null>(initialProviderId)
   const [apiKey, setApiKey] = useState('')
   const [providerQuery, setProviderQuery] = useState('')
+  const [pendingAction, setPendingAction] = useState<PendingAuthAction>(null)
   const providerListRef = useRef<HTMLUListElement>(null)
 
   const selectedProvider = providers.find((item) => item.providerId === selectedProviderId) ?? null
   const visibleProviders = filterProviders(providers, providerQuery)
+  const effectiveAction = isProcessing ? pendingAction : null
+  const apiKeyLoading =
+    isProcessing &&
+    (effectiveAction === 'api_key' || (effectiveAction === null && !selectedProvider?.hasOAuth))
 
   const focusProviderOption = (index: number): void => {
     const options = providerListRef.current?.querySelectorAll<HTMLButtonElement>('button')
@@ -102,78 +284,9 @@ function AddProviderDialogContent({
   const selectProvider = (provider: ProviderAuthStatus): void => {
     setSelectedProviderId(provider.providerId)
     setStep('configure')
+    setPendingAction(null)
     onSelectProvider(provider)
     setApiKey('')
-  }
-
-  const renderPromptSection = (): React.JSX.Element | null => {
-    if (!activePrompts.length) {
-      return null
-    }
-
-    return (
-      <Box sx={{ mt: 2 }}>
-        <Typography variant="subtitle2" sx={{ mb: 1 }}>
-          {settingsUi.authorizationInput}
-        </Typography>
-        <Stack spacing={1.5}>
-          {activePrompts.map((item) => (
-            <Paper key={item.requestId} variant="outlined" sx={{ p: 2 }}>
-              <Typography variant="body2" sx={{ mb: 1 }}>
-                {item.prompt.message}
-              </Typography>
-              <form
-                onSubmit={(event) => {
-                  event.preventDefault()
-                  void onSubmitPrompt(item.requestId, item.value)
-                }}
-              >
-                {item.prompt.type === 'select' ? (
-                  <Select
-                    fullWidth
-                    value={item.value || item.prompt.options?.[0]?.id || ''}
-                    onChange={(event) => {
-                      onUpdatePromptValue(item.requestId, String(event.target.value))
-                    }}
-                  >
-                    {item.prompt.options?.map((option) => (
-                      <MenuItem key={option.id} value={option.id}>
-                        {option.label}
-                        {option.description ? `（${option.description}）` : ''}
-                      </MenuItem>
-                    ))}
-                  </Select>
-                ) : (
-                  <TextField
-                    fullWidth
-                    type={item.prompt.type === 'secret' ? 'password' : 'text'}
-                    value={item.value}
-                    onChange={(event) => {
-                      onUpdatePromptValue(item.requestId, event.target.value)
-                    }}
-                    placeholder={promptInputLabel(item.prompt)}
-                    slotProps={{
-                      input: {
-                        sx: { fontFamily: 'var(--font-mono)' }
-                      }
-                    }}
-                  />
-                )}
-                <Button
-                  type="submit"
-                  variant="contained"
-                  fullWidth
-                  sx={{ mt: 1.5, minHeight: 44 }}
-                  disabled={!item.value.trim()}
-                >
-                  {formatPromptHint(item.prompt.type)}
-                </Button>
-              </form>
-            </Paper>
-          ))}
-        </Stack>
-      </Box>
-    )
   }
 
   return (
@@ -197,6 +310,7 @@ function AddProviderDialogContent({
               </Typography>
               <TextField
                 id="add-provider-search"
+                size="small"
                 autoFocus
                 fullWidth
                 value={providerQuery}
@@ -208,7 +322,7 @@ function AddProviderDialogContent({
                   }
                 }}
                 placeholder={settingsUi.enterANameOrID}
-                sx={{ mt: 0.75 }}
+                sx={{ ...fieldSx, mt: 0.75 }}
               />
             </Box>
             <Box
@@ -244,7 +358,7 @@ function AddProviderDialogContent({
                           )
                         }
                       }}
-                      sx={{ minHeight: 56, mx: 0.5, px: 1.5, gap: 1 }}
+                      sx={{ minHeight: 52, mx: 0.5, px: 1.5, gap: 1 }}
                     >
                       <ListItemText
                         primary={provider.name}
@@ -291,25 +405,15 @@ function AddProviderDialogContent({
             ) : null}
 
             <Typography variant="subtitle2">{settingsUi.oAuthLogin}</Typography>
-            {selectedProvider.hasOAuth ? (
-              <Button
-                fullWidth
-                variant="contained"
-                color="success"
-                startIcon={<LoginIcon />}
-                onClick={() => {
-                  void onStartOAuth(selectedProvider.providerId)
-                }}
-                sx={{ mt: 1, minHeight: 44 }}
-                disabled={isProcessing}
-              >
-                {settingsUi.oAuthLogin}
-              </Button>
-            ) : (
-              <Alert severity="warning" sx={{ mt: 1 }}>
-                {settingsUi.oAuthIsNotEnabledForThisProvider}
-              </Alert>
-            )}
+            <ProviderOAuthSection
+              provider={selectedProvider}
+              isProcessing={isProcessing}
+              activeAction={effectiveAction}
+              onTriggerOAuth={(targetProviderId, kind) => {
+                setPendingAction(kind)
+                void onStartOAuth(targetProviderId)
+              }}
+            />
 
             <Typography variant="subtitle2" sx={{ mt: 2 }}>
               API Key
@@ -319,12 +423,14 @@ function AddProviderDialogContent({
                 onSubmit={(event) => {
                   event.preventDefault()
                   if (apiKey.trim()) {
+                    setPendingAction('api_key')
                     void onSubmitApiKey(selectedProvider.providerId, apiKey)
                     setApiKey('')
                   }
                 }}
               >
                 <TextField
+                  size="small"
                   fullWidth
                   type="password"
                   value={apiKey}
@@ -332,7 +438,7 @@ function AddProviderDialogContent({
                     setApiKey(event.target.value)
                   }}
                   placeholder={settingsUi.enterAPIKey2}
-                  sx={{ mt: 1 }}
+                  sx={{ ...fieldSx, mt: 1 }}
                   slotProps={{
                     input: {
                       sx: { fontFamily: 'var(--font-mono)' }
@@ -343,11 +449,16 @@ function AddProviderDialogContent({
                   type="submit"
                   fullWidth
                   variant="outlined"
-                  startIcon={<KeyIcon />}
-                  sx={{ mt: 1.5, minHeight: 44 }}
+                  aria-label={settingsUi.saveAPIKey}
+                  startIcon={apiKeyLoading ? undefined : <KeyIcon />}
+                  sx={{ ...actionButtonSx, mt: 1.25 }}
                   disabled={isProcessing || !apiKey.trim()}
                 >
-                  {settingsUi.saveAPIKey}
+                  {apiKeyLoading ? (
+                    <CircularProgress size={18} color="inherit" />
+                  ) : (
+                    settingsUi.saveAPIKey
+                  )}
                 </Button>
               </form>
             ) : (
@@ -356,28 +467,32 @@ function AddProviderDialogContent({
               </Alert>
             )}
 
-            {renderPromptSection()}
+            <ProviderPromptSection
+              activePrompts={activePrompts}
+              onSubmitPrompt={onSubmitPrompt}
+              onUpdatePromptValue={onUpdatePromptValue}
+            />
           </Box>
         ) : null}
       </DialogContent>
 
-      <DialogActions>
+      <DialogActions sx={{ px: 3, pb: 2.5, pt: 1 }}>
         {step === 'configure' ? (
           <Button
             onClick={() => {
               setStep('select')
+              setPendingAction(null)
               onBackToList()
               setSelectedProviderId(null)
             }}
-            sx={{ minHeight: 44 }}
+            sx={footerButtonSx}
           >
             {settingsUi.back}
           </Button>
         ) : null}
-        <Button onClick={onClose} sx={{ minHeight: 44 }}>
+        <Button onClick={onClose} sx={footerButtonSx}>
           {settingsUi.close}
         </Button>
-        {isProcessing ? <CircularProgress size={20} sx={{ mr: 2 }} /> : null}
       </DialogActions>
     </Dialog>
   )

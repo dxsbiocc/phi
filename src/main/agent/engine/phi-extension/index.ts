@@ -1,6 +1,7 @@
 import type { ExtensionFactory } from '@oh-my-pi/pi-coding-agent'
 
 import { createEnvironmentBindingExtension } from './extensions/environment-binding'
+import { createExecutionHarnessExtension } from './extensions/execution-harness'
 import { createNextActionInstructionExtension } from './extensions/next-action'
 import { createPlanReviewToolGuardExtension } from './extensions/plan-review'
 import { createProjectToolBoundaryExtension } from './extensions/project-boundary'
@@ -41,6 +42,20 @@ export type {
 } from './lib/check-environment'
 export { parseShellEnvironment } from './lib/check-environment'
 export { createEnvironmentBindingExtension } from './extensions/environment-binding'
+export {
+  createExecutionHarnessExtension,
+  type ExecutionHarnessOptions
+} from './extensions/execution-harness'
+export {
+  inspectPrematureStop,
+  inspectToolResultGuidance,
+  unmanagedPackageInstallReason,
+  LONG_FOREGROUND_TOOL_THRESHOLD_MS,
+  MAX_CONSECUTIVE_HARNESS_CONTINUATIONS,
+  MAX_PROMPT_HARNESS_CONTINUATIONS,
+  type PrematureStopDecision,
+  type PrematureStopKind
+} from './lib/execution-harness'
 export { createNextActionInstructionExtension } from './extensions/next-action'
 export { createPlanReviewToolGuardExtension } from './extensions/plan-review'
 export { createPlanStepsExtension } from './extensions/plan-steps'
@@ -57,7 +72,11 @@ export {
 export type { EnvironmentBinding, ToolCallRewrite } from './lib/environment'
 export { evaluateSpecialistFallback } from './lib/fallback'
 export type { SpecialistFallbackDecision, SpecialistToolCall } from './lib/fallback'
-export { planModeToolDecision, suppressPlanExecutePromptContext } from './lib/plan-mode'
+export {
+  planModeToolDecision,
+  sanitizePlanReviewPromptContext,
+  suppressPlanExecutePromptContext
+} from './lib/plan-mode'
 export { projectToolBoundaryDecision } from './lib/project-boundary'
 export { resolveInsideProject } from './lib/project-path'
 export {
@@ -102,6 +121,7 @@ export function createMainSessionExtensions(
     createNextActionInstructionExtension(host),
     createPlanReviewToolGuardExtension(host),
     createRemoteUrlGuardExtension(),
+    createExecutionHarnessExtension(),
     ...(config.projectBound
       ? [createOutsideProjectBoundary(config, host, approvedOutsideProject)]
       : []),

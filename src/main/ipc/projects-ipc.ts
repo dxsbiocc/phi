@@ -25,7 +25,10 @@ import {
   type ProjectRemoteConnection,
   type ThinkingLevel
 } from '../agent/projects'
-import { listRemoteProjectDirectories } from '../agent/remote-directory-browser'
+import {
+  createRemoteProjectDirectory,
+  listRemoteProjectDirectories
+} from '../agent/remote-directory-browser'
 import {
   deleteRemoteHostProfile,
   getRemoteHostProfile,
@@ -238,6 +241,9 @@ export function registerProjectsRemoteHostsIpc(options: ProjectsIpcOptions): voi
   ipcMain.handle(IPC.projects.listRemoteHosts, async () => listRemoteHostsWithRuntimeRoots())
   ipcMain.handle(IPC.projects.listRemoteDirectories, async (_, input: unknown) =>
     listRemoteProjectDirectories(input)
+  )
+  ipcMain.handle(IPC.projects.createRemoteDirectory, async (_, input: unknown) =>
+    createRemoteProjectDirectory(input)
   )
   ipcMain.handle(IPC.projects.listOpenSshHosts, async () => listOpenSshHosts())
   ipcMain.handle(IPC.projects.saveOpenSshHost, async (_, input: OpenSshHostInput) => {

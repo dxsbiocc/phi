@@ -20,7 +20,7 @@ function interruptedStore(filesystem: Partial<typeof fs>): {
     if (name === 'node:crypto') return { randomUUID: () => 'interrupted-fixture' }
     if (name === '../../../shared/environmentTypes') return environmentTypes
     if (name === '../../../shared/guards') return sharedGuards
-    if (name === '../runtime-paths' || name === './detect') return {}
+    if (name === '../runtime-paths' || name === './detect' || name === './host-health') return {}
     throw new Error(`Unexpected dependency: ${name}`)
   }, exports)
   return exports

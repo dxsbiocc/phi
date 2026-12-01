@@ -200,7 +200,7 @@ export interface PhiLoginCallbacks {
   signal?: AbortSignal
   onAuth(info: { url: string; instructions?: string }): void
   onProgress(message: string): void
-  onManualCodeInput(signal?: AbortSignal): Promise<string>
+  onManualCodeInput?(signal?: AbortSignal): Promise<string>
   onPrompt(prompt: { message: string; placeholder?: string }): Promise<string>
 }
 

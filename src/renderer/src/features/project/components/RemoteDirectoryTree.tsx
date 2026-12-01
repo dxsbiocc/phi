@@ -1,16 +1,21 @@
 import { projectCopy } from '../lib/projectCopy'
 import { useUiLanguage } from '../../../lib/i18n'
-import { Box, Stack, TextField } from '@mui/material'
+import { Box, Button, Stack, TextField } from '@mui/material'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import type { RemoteDirectoryListing } from '../../../../../shared/remoteDirectoryBrowser'
+import { PhiIcons } from '../../../icons'
 import type { DirectoryListing } from '../../../types'
 import { ProjectFileTree } from '../../file-preview/components/ProjectFileTree'
 import {
   normalizeAbsoluteTreePath,
   resolveFuzzyTreePath
 } from '../../file-preview/lib/fileTreeReveal'
+import { useRemoteFolderCreator } from '../hooks/useRemoteFolderCreator'
+import { projectFieldSx, projectToolbarButtonSx } from '../lib/projectControlStyles'
+import { RemoteNewFolderBar } from './RemoteNewFolderBar'
 
+const AddIcon = PhiIcons.action.add
 const DIRECTORY_REVEAL_DELAY_MS = 400
 
 function directoryListing(result: RemoteDirectoryListing): DirectoryListing {
@@ -43,8 +48,36 @@ export function RemoteDirectoryTree({
   const [locatedPath, setLocatedPath] = useState(
     () => normalizeAbsoluteTreePath(selectedPath) ?? ''
   )
+  const [reloadRequest, setReloadRequest] = useState<{ path: string; token: number } | null>(null)
   const listingRequestsRef = useRef(new Map<string, Promise<DirectoryListing>>())
   const resolutionRef = useRef(0)
+  const reloadTokenRef = useRef(0)
+
+  const handleFolderCreated = useCallback(
+    ({
+      parentPath,
+      path,
+      requestedParent
+    }: {
+      parentPath: string
+      path: string
+      requestedParent: string
+    }) => {
+      listingRequestsRef.current.delete(`${hostProfileId}\0${requestedParent}`)
+      listingRequestsRef.current.delete(`${hostProfileId}\0${parentPath}`)
+      setReloadRequest({ path: parentPath, token: ++reloadTokenRef.current })
+      setLocatedPath(path)
+      onSelectPath(path)
+    },
+    [hostProfileId, onSelectPath]
+  )
+
+  const folderCreator = useRemoteFolderCreator({
+    hostProfileId,
+    selectedPath,
+    locatedPath,
+    onCreated: handleFolderCreated
+  })
 
   const listDirectory = useCallback(
     (path: string): Promise<DirectoryListing> => {
@@ -97,6 +130,7 @@ export function RemoteDirectoryTree({
   return (
     <Stack spacing={1}>
       <TextField
+        size="small"
         fullWidth
         label={projectCopy.projectDirectoryOnServer}
         value={selectedPath}
@@ -108,11 +142,12 @@ export function RemoteDirectoryTree({
             ? projectCopy.enterAnAbsoluteServerPathStartingWith
             : projectCopy.enterAnAbsolutePathOrChooseOneInTheDirectory
         }
+        sx={projectFieldSx}
       />
       <Box
         sx={{
-          height: 260,
-          minHeight: 220,
+          height: folderCreator.isOpen ? 308 : 248,
+          minHeight: 210,
           overflow: 'hidden',
           border: 1,
           borderColor: 'divider',
@@ -129,11 +164,46 @@ export function RemoteDirectoryTree({
           onSelectDirectory={(path) => {
             setLocatedPath(path)
             onSelectPath(path)
+            folderCreator.setParentOnTreeSelect(path)
           }}
           onListDirectory={listDirectory}
+          reloadRequest={reloadRequest}
           revealPath={locatedPath}
           searchPlaceholder={projectCopy.filterFolders}
           stateKey={`remote-project:${hostProfileId}`}
+          toolbarAction={
+            <Button
+              size="small"
+              variant="outlined"
+              color="inherit"
+              startIcon={<AddIcon size={15} />}
+              onClick={folderCreator.open}
+              sx={{
+                ...projectToolbarButtonSx,
+                borderColor: 'divider',
+                color: 'text.primary',
+                '&:hover': {
+                  borderColor: 'text.primary',
+                  bgcolor: 'action.hover'
+                }
+              }}
+            >
+              {projectCopy.newFolder}
+            </Button>
+          }
+          subHeader={
+            folderCreator.isOpen ? (
+              <RemoteNewFolderBar
+                parentPath={folderCreator.parentPath}
+                folderName={folderCreator.folderName}
+                busy={folderCreator.busy}
+                error={folderCreator.error}
+                onFolderNameChange={folderCreator.setFolderName}
+                onSubmit={() => void folderCreator.submit()}
+                onCancel={folderCreator.close}
+              />
+            ) : null
+          }
           variant="standalone"
         />
       </Box>

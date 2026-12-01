@@ -1,3 +1,4 @@
+import type { EnvironmentIssueGuidance } from './environmentTypes'
 import type { WrapperManifestInput, WrapperManifestStep } from './wrapperManifestTypes'
 import type { ProjectLocation } from './projectLocation'
 import type { WrapperResearchQc } from './wrapperResearchQcTypes'
@@ -78,6 +79,38 @@ export interface WrapperResourceRequest {
   time?: string
 }
 
+export type WrapperLocalCapacityVerdict = 'ok' | 'caution' | 'exceeds_capacity'
+
+export interface WrapperLocalResourceCaps {
+  maxCpus: number
+  maxMemoryBytes: number
+  /** Nextflow-compatible memory literal, e.g. "12 GB" or "1536 MB". */
+  maxMemoryLabel: string
+}
+
+export interface WrapperLocalPreflight {
+  verdict: WrapperLocalCapacityVerdict
+  recommendRemote: boolean
+  remoteConfigured: boolean
+  availableRemoteHosts?: string[]
+  host: {
+    cpuCount: number
+    totalMemoryBytes: number
+    freeMemoryBytes: number
+    effectiveMemoryBytes: number
+    wslMemoryLimited?: boolean
+    workspaceFreeBytes?: number
+  }
+  requested: {
+    cpus?: number
+    memoryBytes?: number
+    resourceClass: WrapperResourceClass
+  }
+  localCaps?: WrapperLocalResourceCaps
+  reasons: string[]
+  suggestions: string[]
+}
+
 export interface WrapperInputResolution {
   /** Manifest input id */
   id: string
@@ -156,6 +189,7 @@ export interface WrapperRunPlan {
   /** Set when a heavy/hpc plan selects local execution and needs explicit acknowledgement. */
   requiresHeavyWorkloadAcknowledgement?: boolean
   heavyWorkloadAcknowledged?: boolean
+  localPreflight?: WrapperLocalPreflight
   params: Record<string, unknown>
   /** Snapshotted declarations keep the upload dialog independent of a mutable catalog. */
   inputDeclarations?: WrapperManifestInput[]
@@ -301,6 +335,8 @@ export interface WrapperRun {
   environmentWarnings?: string[]
   /** Blocking reason from the fresh remote environment check. */
   environmentError?: string
+  /** Structured remediation options when a local run fails with a recognized blocker. */
+  failureGuidance?: EnvironmentIssueGuidance
   /** The remote launch claim exists but Phi cannot yet prove whether it started. */
   launchUnknown?: boolean
   launchDiagnostic?: string

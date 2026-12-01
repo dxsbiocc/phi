@@ -38,6 +38,39 @@ export interface EnvironmentToolState {
   management?: 'host-unmanaged'
 }
 
+export interface HostDiskSpace {
+  path: string
+  freeBytes: number
+  totalBytes: number
+}
+
+export interface HostHardwareResources {
+  cpuCount: number
+  totalMemoryBytes: number
+  freeMemoryBytes: number
+  runtimeDisk?: HostDiskSpace
+  workspaceDisk?: HostDiskSpace
+  wslMemoryLimitBytes?: number
+  wslMemoryLimitSource?: 'wslconfig' | 'default-half-ram'
+}
+
+export type HostHealthIssueCode =
+  | 'windows_non_ascii_runtime_path'
+  | 'windows_space_in_runtime_path'
+  | 'windows_long_paths_disabled'
+  | 'low_runtime_disk_space'
+  | 'low_workspace_disk_space'
+
+export interface HostHealthIssue {
+  code: HostHealthIssueCode
+  severity: 'warning' | 'blocking'
+  title: string
+  summary: string
+  detail: string
+  suggestedPath?: string
+  steps: string[]
+}
+
 export interface EnvironmentSnapshot {
   scannedAt: string
   /** True after the first successful scan has been written. */
@@ -48,6 +81,8 @@ export interface EnvironmentSnapshot {
   tools: EnvironmentToolState[]
   hostDependencies: EnvironmentHostDependency[]
   hostTools: EnvironmentHostTool[]
+  hostResources?: HostHardwareResources
+  healthIssues?: HostHealthIssue[]
 }
 
 export interface EnvironmentGetResult {
@@ -176,4 +211,39 @@ export interface ManagedEnvironmentCleanResult {
   skipped: Array<{ envId: string; reason: 'building' | 'locked' | 'in-use' }>
   logsRemoved: number
   bytesFreed: number
+}
+
+export type EnvironmentBlockerCode =
+  | 'wsl_missing'
+  | 'wsl_no_distro'
+  | 'wsl_version_1'
+  | 'wsl_distro_unavailable'
+  | 'nextflow_windows_profile'
+  | 'env_not_built'
+  | 'env_unavailable'
+  | 'host_health_blocker'
+  | 'windows_bioconda_unsupported'
+  | 'out_of_memory'
+  | 'disk_full'
+  | 'docker_daemon_unavailable'
+  | 'network_or_mirror_failure'
+  | 'windows_path_or_permission'
+  | 'wsl_runtime_failure'
+
+export interface EnvironmentRemediationOption {
+  id: string
+  title: string
+  recommended?: boolean
+  summary: string
+  steps: string[]
+  commands?: string[]
+  settingsTarget?: 'environment' | 'remote-hosts'
+}
+
+export interface EnvironmentIssueGuidance {
+  code: EnvironmentBlockerCode
+  ref?: string
+  summary: string
+  detail: string
+  options: EnvironmentRemediationOption[]
 }

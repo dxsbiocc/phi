@@ -28,6 +28,14 @@ export type {
 } from './managed'
 export { createManagedEnvironmentActions } from './actions'
 export type { ManagedEnvironmentActionDependencies, ManagedEnvironmentActions } from './actions'
+export {
+  formatBytesGiB,
+  parseWslConfigMemoryBytes,
+  probeDiskSpace,
+  probeHostHealth,
+  type ProbeHostHealthOptions
+} from './host-health'
+export { classifyRuntimeFailure, type ClassifyRuntimeFailureInput } from './failure-classifier'
 
 import { detectAnalysisKernels, listAnalysisKernels } from '../notebook/analysis-kernels'
 import { getActiveToolPath } from './store'

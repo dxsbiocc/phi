@@ -24,6 +24,9 @@ const EXPECTED_CAPABILITIES = [
   'memory.deleteLesson',
   'memory.clear',
   'environments.bindSession',
+  'environments.diagnose',
+  'environments.build',
+  'environments.setupWsl',
   'environments.request',
   'environments.cancel',
   'workMode.selected',
@@ -68,6 +71,8 @@ const EXPECTED_USER_CAPABILITIES = new Set([
   'browser.execute',
   'notebookTool.execute',
   'environments.bindSession',
+  'environments.build',
+  'environments.setupWsl',
   'environments.request',
   'skills.run',
   'skills.scriptTool',
@@ -250,4 +255,110 @@ test('plan review and interaction cancellation schemas retain run identity', () 
       reason: 'run ended'
     }
   )
+})
+
+test('environment diagnose, build, and setupWsl capabilities validate worker requests and host results', async () => {
+  const { KernelHostRequestManager } = await import('../src/kernel/host/host-request-manager')
+  const { buildEnvDiagnoseTool, handleEnvironmentDiagnoseRequest } =
+    await import('../src/main/agent/content/env-diagnose-tool')
+  const { handleWslSetupRequest } = await import('../src/main/agent/content/env-setup-wsl-tool')
+
+  const connection = { id: 'conn-1' }
+  const controller = {
+    connection,
+    generation: 1,
+    capabilities: new Set<string>(KERNEL_HOST_CAPABILITIES)
+  }
+  let sentFrame: { id: string } | undefined
+  const manager = new KernelHostRequestManager({
+    kernelInstanceId: 'k1',
+    replayCapacity: 16,
+    disconnectPolicy: 'fail-pending',
+    log: {},
+    send: (_conn, frame) => {
+      sentFrame = frame
+      return true
+    },
+    isCurrent: () => true,
+    onCancelled: () => undefined
+  })
+  let diagnoseReport: unknown
+  const tool = buildEnvDiagnoseTool(
+    async (method, params) => {
+      const pending = manager.request(
+        method,
+        params as never,
+        { sessionId: 'kernel-sess-1', runId: 'run-1' },
+        1,
+        { controller }
+      )
+      const hostResult = await handleEnvironmentDiagnoseRequest(params, {
+        hostPlatform: 'darwin',
+        arch: 'arm64',
+        platform: 'darwin-arm64',
+        detectHost: () => [{ id: 'docker', label: 'Docker', status: 'ready', version: '27.0' }],
+        listManaged: async () => [],
+        listRemoteHosts: () => [{ id: 'gpu', label: 'GPU', hostAlias: 'gpu-01' }]
+      })
+      manager.handleResponse(
+        connection,
+        {
+          kind: 'host.response',
+          id: sentFrame!.id,
+          ok: true,
+          result: hostResult as never
+        },
+        1
+      )
+      diagnoseReport = await pending
+      return diagnoseReport
+    },
+    { runtimeSessionId: 'kernel-sess-1' }
+  )
+
+  const toolResult = await tool.execute(
+    'call-diag',
+    { i: 'Checking managed analysis environments', topic: 'all' },
+    undefined,
+    { cwd: '/tmp/project' } as never,
+    undefined
+  )
+  assert.equal(toolResult.isError, undefined)
+  assert.ok(diagnoseReport)
+
+  const buildDef = KERNEL_HOST_CAPABILITY_REGISTRY['environments.build']
+  assert.equal(
+    buildDef.params.safeParse({
+      runtimeSessionId: 'kernel-sess-1',
+      cwd: '/tmp/project',
+      ref: 'phi:python@1',
+      reason: 'Prepare Python environment'
+    }).success,
+    true
+  )
+  assert.equal(
+    buildDef.result.safeParse({
+      status: 'ready',
+      ref: 'phi:python@1',
+      envId: 'env-py-1',
+      runtime: 'native',
+      message: 'ready'
+    }).success,
+    true
+  )
+
+  const wslDef = KERNEL_HOST_CAPABILITY_REGISTRY['environments.setupWsl']
+  assert.equal(
+    wslDef.params.safeParse({
+      runtimeSessionId: 'kernel-sess-1',
+      action: 'install_wsl',
+      reason: 'Enable WSL2'
+    }).success,
+    true
+  )
+  const wslResult = await handleWslSetupRequest(
+    { runtimeSessionId: 'kernel-sess-1', action: 'install_wsl' },
+    { platform: 'darwin' }
+  )
+  assert.equal(wslDef.result.safeParse(wslResult).success, true)
 })

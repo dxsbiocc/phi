@@ -20,6 +20,8 @@ export interface WrapperRunFinishedEvent {
   outDir: string
   elapsedSeconds: number
   missingOutputs?: string[]
+  /** Concise human-readable diagnosis when a run failed with a classified blocker. */
+  failureSummary?: string
   /** Host-verified research QC verdict, when the run was QC-gated and verified locally. */
   researchQc?: WrapperResearchQc
   /** Set when the wrapper declared research QC, even if no local verification happened. */
@@ -59,6 +61,9 @@ export function buildWrapperRunFinishedEvent(
     elapsedSeconds: status.elapsedSeconds,
     ...(status.missingOutputs && status.missingOutputs.length > 0
       ? { missingOutputs: status.missingOutputs }
+      : {}),
+    ...(run.state === 'failed' && run.failureGuidance?.summary
+      ? { failureSummary: run.failureGuidance.summary }
       : {}),
     ...(run.researchQc ? { researchQc: run.researchQc } : {}),
     ...(run.researchQcExpected ? { researchQcExpected: true } : {})
@@ -108,6 +113,26 @@ function researchQcNoticeLine(
   return undefined
 }
 
+function failureReasonLines(event: WrapperRunFinishedEvent, language: UiLanguage): string[] {
+  if (event.state !== 'failed' || event.researchQc?.disposition === 'needs_input') return []
+  const lines: string[] = []
+  if (language === 'en') {
+    lines.push(
+      event.missingOutputs?.length
+        ? `The workflow finished but expected outputs are missing: ${event.missingOutputs.join(', ')}`
+        : `Exit code ${event.exitCode ?? 'Unknown'}`
+    )
+  } else {
+    lines.push(
+      event.missingOutputs && event.missingOutputs.length > 0
+        ? `流程已结束但缺少预期输出：${event.missingOutputs.join('、')}`
+        : `退出码 ${event.exitCode ?? '未知'}`
+    )
+  }
+  if (event.failureSummary) lines.push(event.failureSummary)
+  return lines
+}
+
 export function wrapperRunNotice(
   event: WrapperRunFinishedEvent,
   language: UiLanguage = 'zh-CN'
@@ -119,14 +144,9 @@ export function wrapperRunNotice(
       cancelled: 'Wrapper run cancelled'
     }
     const lines = [
-      `${event.wrapperId} · Elapsed ${formatWrapperRunDuration(event.elapsedSeconds, language)}`
+      `${event.wrapperId} · Elapsed ${formatWrapperRunDuration(event.elapsedSeconds, language)}`,
+      ...failureReasonLines(event, language)
     ]
-    if (event.state === 'failed' && event.researchQc?.disposition !== 'needs_input')
-      lines.push(
-        event.missingOutputs?.length
-          ? `The workflow finished but expected outputs are missing: ${event.missingOutputs.join(', ')}`
-          : `Exit code ${event.exitCode ?? 'Unknown'}`
-      )
     const qcLine = researchQcNoticeLine(event, language)
     if (qcLine) lines.push(qcLine)
     if (event.outDir) lines.push(`Output directory: ${event.outDir}`)
@@ -135,14 +155,10 @@ export function wrapperRunNotice(
       lines.push('Ask Wrapper to inspect the logs for this run.')
     return { title: titles[event.state], body: lines.join('\n') }
   }
-  const lines = [`${event.wrapperId} · 用时 ${formatWrapperRunDuration(event.elapsedSeconds)}`]
-  if (event.state === 'failed' && event.researchQc?.disposition !== 'needs_input') {
-    lines.push(
-      event.missingOutputs && event.missingOutputs.length > 0
-        ? `流程已结束但缺少预期输出：${event.missingOutputs.join('、')}`
-        : `退出码 ${event.exitCode ?? '未知'}`
-    )
-  }
+  const lines = [
+    `${event.wrapperId} · 用时 ${formatWrapperRunDuration(event.elapsedSeconds)}`,
+    ...failureReasonLines(event, language)
+  ]
   const qcLine = researchQcNoticeLine(event, language)
   if (qcLine) lines.push(qcLine)
   if (event.outDir) lines.push(`输出目录：${event.outDir}`)

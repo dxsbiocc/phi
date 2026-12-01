@@ -131,19 +131,62 @@ async function runEnvDiagnose(
   }
 }
 
+export interface HandleEnvironmentDiagnoseOptions extends DiagnoseLocalEnvironmentOptions {
+  remoteTarget?: {
+    projectId: string
+    configuredRoot?: string
+    micromambaPath?: string
+  }
+}
+
+function resolveRemoteDiagnoseSession(
+  input: Record<string, unknown>,
+  overrides: HandleEnvironmentDiagnoseOptions
+): { isRemoteSession: boolean; remoteSession: DiagnoseLocalEnvironmentOptions['remoteSession'] } {
+  const remoteProjectId =
+    overrides.remoteSession?.projectId ??
+    overrides.remoteTarget?.projectId ??
+    optionalNonEmptyString(input.projectId)
+  const isRemoteSession = Boolean(
+    overrides.remoteSession ||
+    overrides.remoteTarget ||
+    optionalNonEmptyString(input.remoteSessionId) ||
+    remoteProjectId
+  )
+  if (overrides.remoteSession) {
+    return { isRemoteSession, remoteSession: overrides.remoteSession }
+  }
+  if (!isRemoteSession || !remoteProjectId) {
+    return { isRemoteSession, remoteSession: undefined }
+  }
+  const target = overrides.remoteTarget
+  return {
+    isRemoteSession,
+    remoteSession: {
+      projectId: remoteProjectId,
+      ...(target?.configuredRoot ? { configuredRuntimeRoot: target.configuredRoot } : {}),
+      ...(target?.micromambaPath ? { micromambaPath: target.micromambaPath } : {})
+    }
+  }
+}
+
 /** Host RPC handler for `environments.diagnose`. Always read-only. */
 export async function handleEnvironmentDiagnoseRequest(
   params: unknown,
-  overrides: DiagnoseLocalEnvironmentOptions = {}
+  overrides: HandleEnvironmentDiagnoseOptions = {}
 ): Promise<EnvironmentDiagnosticReport> {
   const input = isRecord(params) ? params : {}
   const topic = optionalTopic(input.topic)
   const ref = optionalNonEmptyString(input.ref)
   const profile = optionalNonEmptyString(input.profile)
   const cwd = optionalNonEmptyString(input.cwd)
+  const { isRemoteSession, remoteSession } = resolveRemoteDiagnoseSession(input, overrides)
+  const localOverrides: DiagnoseLocalEnvironmentOptions = { ...overrides }
+  delete (localOverrides as HandleEnvironmentDiagnoseOptions).remoteTarget
   return diagnoseLocalEnvironment({
-    ...overrides,
-    ...(cwd && !overrides.projectDir ? { projectDir: cwd } : {}),
+    ...localOverrides,
+    ...(cwd && !isRemoteSession && !localOverrides.projectDir ? { projectDir: cwd } : {}),
+    ...(remoteSession ? { remoteSession } : {}),
     ...(topic ? { topic } : {}),
     ...(ref ? { ref } : {}),
     ...(profile ? { profile } : {})

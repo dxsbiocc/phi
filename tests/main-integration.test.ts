@@ -574,6 +574,7 @@ type HarnessResult = {
   remoteResolverProjectIds: string[]
   remoteDoctorCalls: Array<{ hostProfileId: string; remotePath?: string; options?: unknown }>
   remoteDirectoryCalls: Array<{ hostProfileId: string; path: string }>
+  remoteDirectoryCreateCalls: Array<{ hostProfileId: string; parentPath: string; name: string }>
   setWrapperPlan: (
     plan:
       | {
@@ -739,6 +740,11 @@ async function harness(
     options?: unknown
   }> = []
   const remoteDirectoryCalls: Array<{ hostProfileId: string; path: string }> = []
+  const remoteDirectoryCreateCalls: Array<{
+    hostProfileId: string
+    parentPath: string
+    name: string
+  }> = []
   let wrapperPlan:
     | {
         revision?: number
@@ -4028,6 +4034,20 @@ async function harness(
           directories: [{ name: 'data', path: `${input.path.replace(/\/$/, '')}/data` }],
           truncated: false
         }
+      },
+      createRemoteProjectDirectory: async (input: {
+        hostProfileId: string
+        parentPath: string
+        name: string
+      }) => {
+        remoteDirectoryCreateCalls.push(input)
+        const base = input.parentPath === '/' ? '' : input.parentPath.replace(/\/$/, '')
+        return {
+          hostProfileId: input.hostProfileId,
+          parentPath: input.parentPath,
+          path: `${base}/${input.name}`,
+          name: input.name
+        }
       }
     },
     './agent/remote-nextflow-install': {
@@ -5020,6 +5040,7 @@ async function harness(
     remoteResolverProjectIds,
     remoteDoctorCalls,
     remoteDirectoryCalls,
+    remoteDirectoryCreateCalls,
     setWrapperPlan: (plan) => {
       wrapperPlan = plan
     },
@@ -6961,6 +6982,22 @@ test('main IPC lists remote project directories before a project exists', async 
     }
   )
   assert.deepEqual(app.remoteDirectoryCalls, [{ hostProfileId: 'host-1', path: '/' }])
+  assert.deepEqual(
+    await app.invoke('projects:createRemoteDirectory', {
+      hostProfileId: 'host-1',
+      parentPath: '/data2/dengxsh',
+      name: 'phi-study'
+    }),
+    {
+      hostProfileId: 'host-1',
+      parentPath: '/data2/dengxsh',
+      path: '/data2/dengxsh/phi-study',
+      name: 'phi-study'
+    }
+  )
+  assert.deepEqual(app.remoteDirectoryCreateCalls, [
+    { hostProfileId: 'host-1', parentPath: '/data2/dengxsh', name: 'phi-study' }
+  ])
   assert.equal(app.sessions.length, 0)
 })
 
@@ -7718,6 +7755,7 @@ const expectedStartupRegistrationOrder = [
   'memory:clear',
   'projects:listRemoteHosts',
   'projects:listRemoteDirectories',
+  'projects:createRemoteDirectory',
   'projects:listOpenSshHosts',
   'projects:saveOpenSshHost',
   'projects:saveRemoteHost',

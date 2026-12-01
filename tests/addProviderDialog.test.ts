@@ -23,7 +23,7 @@ const provider: ProviderAuthStatus = {
   statusText: '未配置'
 }
 
-function renderDialog(initialProviderId: string | null): string {
+function renderDialog(initialProviderId: string | null, isProcessing = false): string {
   const theme = createTheme({
     components: { MuiDialog: { defaultProps: { disablePortal: true } } }
   })
@@ -37,7 +37,7 @@ function renderDialog(initialProviderId: string | null): string {
         initialProviderId,
         activePrompts: [],
         providerHint: '',
-        isProcessing: false,
+        isProcessing,
         onClose: () => undefined,
         onSelectProvider: () => undefined,
         onBackToList: () => undefined,
@@ -64,4 +64,11 @@ test('provider dialog renders provider selection when no provider was requested'
   assert.match(markup, /Direct Provider/)
   assert.ok(markup.indexOf('Provider 列表') < markup.indexOf('关闭'))
   assert.doesNotMatch(markup, /OAuth 登录/)
+})
+
+test('authenticating state replaces the OAuth button text with a spinner instead of placing one after Close', () => {
+  const markup = renderDialog(provider.providerId, true)
+  assert.match(markup, /aria-label="OAuth 登录"[^>]*>[\s\S]*?role="progressbar"[\s\S]*?<\/button>/)
+  assert.doesNotMatch(markup, />OAuth 登录<\/button>/)
+  assert.ok(markup.indexOf('role="progressbar"') < markup.indexOf('关闭'))
 })

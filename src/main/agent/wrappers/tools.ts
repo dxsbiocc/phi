@@ -7,7 +7,9 @@ import {
   listWrapperCatalog,
   type WrapperCatalogEntry
 } from './catalog'
+import { formatWrapperPreflightAgentNote } from './local-preflight'
 import { createWrapperRunPlan } from './plans'
+import { requiresHeavyWorkloadAcknowledgement } from './policy'
 import type { WrapperRunPlan } from './types'
 
 import { isRecord } from '../../../shared/guards'
@@ -237,11 +239,26 @@ export function buildWrapperExecuteTool(
         })
 
         const waitingForUpload = wrapperPlanNeedsUploadSelection(plan)
-        const summary = plan.validation.valid
+        let summary = plan.validation.valid
           ? `已创建计划 ${plan.planId}（${manifest.id}），校验通过。请让用户在聊天中查看计划卡片并提交。`
           : waitingForUpload
             ? `已创建计划 ${plan.planId}（${manifest.id}）。请让用户在计划卡中选择本机输入并完成上传。`
             : `已创建计划 ${plan.planId}（${manifest.id}），但校验未通过：${plan.validation.errors.join('; ')}`
+
+        if (
+          plan.validation.valid &&
+          plan.targetSelection?.target === 'remote' &&
+          plan.targetSelection.hostAlias &&
+          requiresHeavyWorkloadAcknowledgement(manifest.resourceClass)
+        ) {
+          summary += `（已优先分配至远程主机 ${plan.targetSelection.hostAlias}）`
+        } else if (
+          plan.validation.valid &&
+          plan.executor === 'local' &&
+          plan.localPreflight?.recommendRemote
+        ) {
+          summary += `\n\n${formatWrapperPreflightAgentNote(plan.localPreflight)}`
+        }
 
         return {
           content: [{ type: 'text', text: summary }],

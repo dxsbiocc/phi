@@ -216,6 +216,11 @@ export const settingsUi = defineCopy(
     providerList: 'Provider list',
     noMatchingProviders: 'No matching providers',
     oAuthLogin: 'OAuth login',
+    deviceCodeLogin: 'Device code',
+    codexDeviceCodeHint:
+      'Use device code login if port 1455 is busy or a proxy blocks the browser callback.',
+    openAiPlatformVsChatGptHint:
+      'OpenAI uses Platform API keys (sk-...). For a ChatGPT Plus/Pro subscription, select "ChatGPT Plus/Pro (Codex Subscription)" (openai-codex).',
     oAuthIsNotEnabledForThisProvider: 'OAuth is not enabled for this provider',
     enterAPIKey2: 'Enter API key',
     saveAPIKey: 'Save API key',
@@ -495,6 +500,10 @@ export const settingsUi = defineCopy(
     providerList: 'Provider 列表',
     noMatchingProviders: '没有匹配的 Provider',
     oAuthLogin: 'OAuth 登录',
+    deviceCodeLogin: '设备码登录',
+    codexDeviceCodeHint: '若 1455 端口被占用或代理拦截了浏览器本地回调，请改用设备码登录。',
+    openAiPlatformVsChatGptHint:
+      'OpenAI 仅支持平台 API Key（sk-...）。如需使用 ChatGPT Plus/Pro 会员账号登录，请返回选择「ChatGPT Plus/Pro (Codex Subscription)」（openai-codex）。',
     oAuthIsNotEnabledForThisProvider: '当前 Provider 未启用 OAuth',
     enterAPIKey2: '输入 API Key',
     saveAPIKey: '保存 API Key',

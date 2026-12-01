@@ -6,11 +6,17 @@ import type { AuthEvent } from './lib/authTypes'
 import { useUiLanguage } from './lib/i18n'
 import { settingsUi } from './features/settings/lib/settingsUi'
 
+function canonicalAuthProviderId(providerId: string): string {
+  return providerId === 'openai-codex-device' ? 'openai-codex' : providerId
+}
+
 function providerHintText(event: AuthEvent | null): string {
   if (!event) return ''
   switch (event.type) {
     case 'auth_url':
-      return settingsUi.providerAuth.authorizationUrl(event.url)
+      return event.instructions
+        ? `${event.instructions} · ${settingsUi.providerAuth.authorizationUrl(event.url)}`
+        : settingsUi.providerAuth.authorizationUrl(event.url)
     case 'device_code':
       return settingsUi.providerAuth.deviceCode(event.userCode)
     case 'info':
@@ -54,7 +60,11 @@ export function useProviderAuth(
   const [providerHintEvents, setProviderHintEvents] = useState<Record<string, AuthEvent | null>>({})
   const [isProviderDialogOpen, setIsProviderDialogOpen] = useState(false)
   const [providerDialogProviderId, setSelectedProvider] = useState<string | null>(null)
-  const activeOAuth = useRef<{ id: string; providerId: string } | null>(null)
+  const activeOAuth = useRef<{
+    id: string
+    loginProviderId: string
+    targetProviderId: string
+  } | null>(null)
 
   const refreshAuthStatuses = useCallback(async (): Promise<void> => {
     const data = await window.api.getAuthStatus()
@@ -85,13 +95,13 @@ export function useProviderAuth(
     activeOAuth.current = null
     setIsBusy(false)
     setActivePrompts([])
-    setProviderHintEvents((prev) => ({ ...prev, [attempt.providerId]: null }))
+    setProviderHintEvents((prev) => ({ ...prev, [attempt.targetProviderId]: null }))
     void window.api.cancelProviderOAuth(attempt.id).catch(() => undefined)
   }, [setIsBusy])
 
   const setProviderDialogProviderId = useCallback(
     (providerId: string | null): void => {
-      if (activeOAuth.current?.providerId !== providerId) cancelOAuth()
+      if (activeOAuth.current?.targetProviderId !== providerId) cancelOAuth()
       setSelectedProvider(providerId)
     },
     [cancelOAuth]
@@ -141,7 +151,8 @@ export function useProviderAuth(
   const submitProviderOAuth = useCallback(
     async (providerId: string): Promise<void> => {
       if (activeOAuth.current) return
-      const attempt = { id: crypto.randomUUID(), providerId }
+      const targetProviderId = canonicalAuthProviderId(providerId)
+      const attempt = { id: crypto.randomUUID(), loginProviderId: providerId, targetProviderId }
       activeOAuth.current = attempt
       setIsBusy(true)
       try {
@@ -163,7 +174,7 @@ export function useProviderAuth(
         if (activeOAuth.current === attempt) {
           activeOAuth.current = null
           setActivePrompts([])
-          setProviderHintEvents((prev) => ({ ...prev, [providerId]: null }))
+          setProviderHintEvents((prev) => ({ ...prev, [targetProviderId]: null }))
           setIsBusy(false)
         }
       }
@@ -207,9 +218,15 @@ export function useProviderAuth(
 
   const handleAuthInteractionEvent = useCallback((event: AuthInteractionEvent): boolean => {
     const attempt = activeOAuth.current
-    if (!attempt || attempt.id !== event.attemptId || attempt.providerId !== event.providerId) {
+    if (
+      !attempt ||
+      attempt.id !== event.attemptId ||
+      (event.providerId !== attempt.loginProviderId &&
+        event.providerId !== attempt.targetProviderId)
+    ) {
       return false
     }
+    const targetProviderId = attempt.targetProviderId
     if (event.type === 'prompt') {
       setActivePrompts((prev) => {
         const exists = prev.some((item) => item.requestId === event.requestId)
@@ -229,24 +246,24 @@ export function useProviderAuth(
           ...prev,
           {
             requestId: event.requestId,
-            providerId: event.providerId,
+            providerId: targetProviderId,
             prompt: event.prompt,
             value: ''
           }
         ]
       })
 
-      setSelectedProvider(event.providerId)
+      setSelectedProvider(targetProviderId)
       setIsProviderDialogOpen(true)
       return true
     }
 
     setProviderHintEvents((prev) => ({
       ...prev,
-      [event.providerId]: event.event
+      [targetProviderId]: event.event
     }))
 
-    setSelectedProvider(event.providerId)
+    setSelectedProvider(targetProviderId)
     if (
       event.event.type === 'progress' ||
       event.event.type === 'auth_url' ||
