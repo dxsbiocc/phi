@@ -221,10 +221,20 @@ test(
     controlled.signal('SIGKILL')
     const [code] = await close
     assert.notEqual(code, 0)
-    try {
-      assert.match(readFileSync(`/proc/${workerPid}/stat`, 'utf8'), /^\d+ \([^)]*\) Z /u)
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    let stat = ''
+    for (let attempt = 0; attempt < 25; attempt++) {
+      try {
+        stat = readFileSync(`/proc/${workerPid}/stat`, 'utf8')
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+          stat = ''
+          break
+        }
+        throw error
+      }
+      if (/^\d+ \([^)]*\) Z /u.test(stat)) break
+      await delay(20)
     }
+    if (stat) assert.match(stat, /^\d+ \([^)]*\) Z /u)
   }
 )

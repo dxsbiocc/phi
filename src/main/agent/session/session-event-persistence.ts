@@ -111,10 +111,6 @@ function isCursorStreamEndError(message: string | undefined): boolean {
   )
 }
 
-function isRecoverableTransientRunFailure(message: string | undefined): boolean {
-  return isCursorStreamEndError(message) || message === UNEXPECTED_ASSISTANT_ABORT_MESSAGE
-}
-
 type CompactionEndEvent = Extract<PhiAgentEvent, { type: 'auto_compaction_end' }>
 
 function compactionResultFields(result: CompactionEndEvent['result']): Record<string, unknown> {
@@ -208,6 +204,7 @@ function persistCompactionEvent(
 
 function reconcileSettledAssistantFailure(
   run: SessionEventPersistenceRun,
+  api: unknown,
   stopReason: unknown
 ): void {
   if (stopReason === 'aborted') {
@@ -216,10 +213,18 @@ function reconcileSettledAssistantFailure(
     }
     return
   }
+  if (run.stoppingPermanentProviderError) return
   if (
-    !run.stoppingPermanentProviderError &&
+    api === 'cursor-agent' &&
+    stopReason === 'stop' &&
+    isCursorStreamEndError(run.recordedFailureMessage)
+  ) {
+    delete run.recordedFailureMessage
+    return
+  }
+  if (
     (stopReason === 'stop' || stopReason === 'toolUse') &&
-    isRecoverableTransientRunFailure(run.recordedFailureMessage)
+    run.recordedFailureMessage === UNEXPECTED_ASSISTANT_ABORT_MESSAGE
   ) {
     delete run.recordedFailureMessage
   }
@@ -256,7 +261,7 @@ function persistAssistantMessageEnd(
     return withRunId(run, summary)
   }
   persistAssistantContentInOrder(run, summary, deps)
-  reconcileSettledAssistantFailure(run, assistantMessage.stopReason)
+  reconcileSettledAssistantFailure(run, assistantMessage.api, assistantMessage.stopReason)
   return withRunId(run, { ...summary, message: browserSafeAssistantMessage(summary.message) })
 }
 
