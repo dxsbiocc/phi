@@ -191,6 +191,7 @@ export const chatEnglish = {
   thinkingValue: (value0: string | number) => `Thinking: ${value0}`,
   chooseThinkingLevelValue: (value0: string | number) => `Choose thinking level: ${value0}`,
   automatic: 'Automatic',
+  noModelConfigured: 'No model configured',
   modelValue: (value0: string | number) => `Model: ${value0}`,
   chooseModelValue: (value0: string | number) => `Choose model: ${value0}`,
   chooseModelAndThinkingValue: (model: string, thinking: string) =>

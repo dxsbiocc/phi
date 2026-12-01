@@ -1,4 +1,5 @@
 import type { AuthStorage, CredentialOrigin } from '@oh-my-pi/pi-ai'
+import { USER_AGENT } from '@oh-my-pi/pi-utils'
 import { createHash } from 'node:crypto'
 
 import { mcpOAuthCredentialId } from '../mcp/oauth'
@@ -24,6 +25,17 @@ function storedCredentialLabel(
   return entry.credential.type === 'oauth'
     ? (entry.credential.email ?? entry.credential.accountId ?? entry.provider)
     : entry.provider
+}
+
+function oauthFetchWithUserAgent(
+  input: string | URL | Request,
+  init?: RequestInit
+): Promise<Response> {
+  const headers = new Headers(init?.headers)
+  if (!headers.has('user-agent')) {
+    headers.set('User-Agent', USER_AGENT)
+  }
+  return fetch(input, { ...init, headers })
 }
 
 export function createPhiAuth(authStorage: AuthStorage): PhiAuth {
@@ -80,14 +92,19 @@ export function createPhiAuth(authStorage: AuthStorage): PhiAuth {
     async login(providerId, callbacks) {
       await authStorage.oauth.login(providerId, {
         signal: callbacks.signal,
+        fetch: oauthFetchWithUserAgent,
         onAuth: (info) => {
+          // OpenAI Codex browser OAuth opens https://auth.openai.com directly so
+          // browser proxy extensions and HTTPS-First upgrades cannot break http://localhost:1455/launch.
+          const directAuthUrl =
+            providerId === 'openai-codex' ? info.url : (info.launchUrl ?? info.url)
           callbacks.onAuth({
-            url: info.launchUrl ?? info.url,
+            url: directAuthUrl,
             ...(info.instructions === undefined ? {} : { instructions: info.instructions })
           })
         },
         onProgress: callbacks.onProgress,
-        onManualCodeInput: callbacks.onManualCodeInput,
+        ...(callbacks.onManualCodeInput ? { onManualCodeInput: callbacks.onManualCodeInput } : {}),
         onPrompt: (prompt) =>
           callbacks.onPrompt({
             message: prompt.message,

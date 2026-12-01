@@ -278,8 +278,11 @@ export function ChatComposer({
     visualThinkingLevel,
     selectedModel?.thinkingLevels ?? null
   )
+  const noModelsConfigured = models.length === 0 && !selectedModel
   const highestEffort =
-    !effortSelection.modelDisabled && effortSelection.currentIndex === effortSelection.maxIndex
+    !noModelsConfigured &&
+    !effortSelection.modelDisabled &&
+    effortSelection.currentIndex === effortSelection.maxIndex
   const commitThinkingLevel = async (level: ThinkingLevel): Promise<void> => {
     const request = ++thinkingCommitRef.current
     try {

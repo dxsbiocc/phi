@@ -4,6 +4,7 @@ import test from 'node:test'
 import type { ModelSelection } from '../src/main/agent/projects'
 import type { ModelRuntime, RuntimeModel } from '../src/main/agent/runtime/runtime-adapter'
 import {
+  resolveAutomaticInitialModel,
   resolveRuntimeModelSelection,
   selectableRuntimeModels
 } from '../src/main/agent/runtime/runtime-model-selection'
@@ -64,4 +65,47 @@ test('returns null when neither an exact model nor a migration target is availab
     resolveRuntimeModelSelection(runtime([]), { providerId: 'kimi-code', modelId: 'kimi-k2' }),
     null
   )
+})
+
+test('resolveAutomaticInitialModel selects an enabled configured model for local and remote kernel launches', async () => {
+  const unconfigured = model('anthropic', 'claude-sonnet-4-5')
+  const cursorRich: RuntimeModel = {
+    ...model('cursor', 'cursor-rich-only'),
+    cursorRichRoutes: true
+  }
+  const cursorStandard = model('cursor', 'grok-4.7-fast')
+  const codexModel = model('openai-codex', 'gpt-5.3-codex')
+
+  const cursorOnlyRuntime: ModelRuntime = {
+    ...runtime([unconfigured, cursorRich, cursorStandard]),
+    getProviders: () => [
+      { id: 'anthropic', name: 'Anthropic' },
+      { id: 'cursor', name: 'Cursor' }
+    ],
+    getProviderAuthStatus: (id) => ({ configured: id === 'cursor' })
+  }
+
+  assert.deepEqual(
+    await resolveAutomaticInitialModel(cursorOnlyRuntime, { remote: false }),
+    cursorRich
+  )
+  assert.deepEqual(
+    await resolveAutomaticInitialModel(cursorOnlyRuntime, { remote: true }),
+    cursorStandard
+  )
+
+  const multiProviderRuntime: ModelRuntime = {
+    ...runtime([cursorStandard, codexModel]),
+    getProviders: () => [
+      { id: 'cursor', name: 'Cursor' },
+      { id: 'openai-codex', name: 'ChatGPT Codex' }
+    ],
+    getProviderAuthStatus: () => ({ configured: false }),
+    listCredentials: async () => [
+      { id: '1', providerId: 'cursor', type: 'oauth' },
+      { id: '2', providerId: 'openai-codex', type: 'oauth' }
+    ]
+  }
+  assert.deepEqual(await resolveAutomaticInitialModel(multiProviderRuntime), codexModel)
+  assert.equal(await resolveAutomaticInitialModel(runtime([unconfigured])), undefined)
 })

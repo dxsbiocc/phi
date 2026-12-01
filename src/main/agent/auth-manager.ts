@@ -276,19 +276,6 @@ export class AuthManager {
               providerId,
               prompt: toRendererPrompt(prompt)
             })
-
-            if (prompt.type === 'manual_code') {
-              const url = `输入授权码完成 ${providerId} 登录`
-              window.webContents.send(IPC.auth.interactionRequested, {
-                type: 'notify',
-                attemptId,
-                providerId,
-                event: {
-                  type: 'info',
-                  message: url
-                }
-              })
-            }
           } catch (error) {
             pending.reject(error instanceof Error ? error : new Error(String(error)))
           }

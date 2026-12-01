@@ -7,6 +7,7 @@ export interface ModelSelectionTarget {
   key: string
   phiSessionId: string | undefined
   rpc: boolean
+  legacyRpc?: boolean
   assertCurrent(): void
   resolved(): Promise<CreateAgentSessionResult | null>
 }
@@ -33,7 +34,8 @@ export function captureCurrentSelectionTarget(
   const lifecycle = dependencies.getCurrentLifecycle()
   const generation = lifecycle.currentGeneration
   const record = lifecycle.currentRecord
-  const rpc = Boolean(manifest?.runtimeRef || manifest?.projectLocation?.kind === 'ssh')
+  const legacyRpc = Boolean(manifest?.runtimeRef)
+  const rpc = Boolean(legacyRpc || manifest?.projectLocation?.kind === 'ssh')
   const identity = (value: typeof manifest): string =>
     JSON.stringify([
       value?.projectId,
@@ -68,6 +70,7 @@ export function captureCurrentSelectionTarget(
     key,
     phiSessionId,
     rpc,
+    legacyRpc,
     assertCurrent,
     resolved: async () => {
       const result = record ? await record.promise : null

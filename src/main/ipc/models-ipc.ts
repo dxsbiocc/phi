@@ -91,7 +91,7 @@ export function registerModelsIpc(options: ModelsIpcOptions): void {
         async () => {
           target?.assertCurrent()
           if (providerId === null && modelId === null) {
-            if (target?.rpc) throw new Error('远程 RPC 对话暂不支持自动模型，请选择具体模型')
+            if (target?.legacyRpc) throw new Error('远程 RPC 对话暂不支持自动模型，请选择具体模型')
             if (!target) {
               rememberSelection(null)
               return

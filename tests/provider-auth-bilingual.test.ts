@@ -332,3 +332,32 @@ test('an in-flight login uses the language selected before the response arrives'
   assert.equal(f.notices[0].message, 'API Key 已保存，使用时验证')
   assert.equal(f.busy.at(-1), false)
 })
+
+test('openai-codex-device routes hints and selection onto openai-codex without blanking the dialog', async () => {
+  setUiLanguage('en')
+  const response = Promise.withResolvers<ProviderAuthStatus[]>()
+  const f = harness({
+    loginOAuth: (id) => (assert.equal(id, 'openai-codex-device'), response.promise)
+  })
+  f.read().openProviderDialog('openai-codex')
+  const pending = f.read().submitProviderOAuth('openai-codex-device')
+  f.read().handleAuthInteractionEvent({
+    type: 'notify',
+    attemptId: 'attempt-1',
+    providerId: 'openai-codex-device',
+    event: {
+      type: 'auth_url',
+      url: 'https://auth.openai.com/codex/device',
+      instructions: 'Enter code: ABCD-1234'
+    }
+  })
+  assert.equal(f.read().providerDialogProviderId, 'openai-codex')
+  assert.equal(
+    f.read().providerHints['openai-codex'],
+    'Enter code: ABCD-1234 · Authorization link: https://auth.openai.com/codex/device'
+  )
+  f.read().setProviderDialogProviderId('openai-codex')
+  assert.deepEqual(f.calls.cancel, [])
+  response.resolve(statuses)
+  await pending
+})

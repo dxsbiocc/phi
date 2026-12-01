@@ -52,6 +52,7 @@ import {
 } from './runtime-session-resources'
 
 import { errorMessage } from '../../../shared/errorCodes'
+import { resolveSessionCreateModel } from './runtime-model-selection'
 import { pickSessionManager } from './runtime-session-manager-selection'
 export const AGENT_RUNTIME_ID = 'omp-sdk'
 export const AGENT_RUNTIME_PACKAGE = '@oh-my-pi/pi-coding-agent'
@@ -1046,7 +1047,7 @@ export async function createRuntimeAgentSession(
     ...trustedKernelSessionIdentity(options),
     cwd,
     agentDir,
-    model: options.model,
+    model: await resolveSessionCreateModel(options),
     thinkingLevel: options.thinkingLevel,
     autoCompaction: options.autoCompaction,
     noTools: options.noTools,

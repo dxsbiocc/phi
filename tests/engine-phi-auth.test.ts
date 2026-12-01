@@ -77,7 +77,7 @@ async function executeChildScenario(scenario: string): Promise<void> {
       login: async (_providerId, callbacks) => {
         calls++
         signal = callbacks.signal
-        await callbacks.onManualCodeInput()
+        await callbacks.onManualCodeInput?.()
       }
     } satisfies Pick<PhiAuth, 'login'>
     contexts.set('/fixture', Promise.resolve({ auth } as RuntimeContext))
@@ -198,6 +198,23 @@ async function executeChildScenario(scenario: string): Promise<void> {
       { message: 'One-time code' }
     ])
     assert.deepEqual(observed.promptValues, ['answer-1', 'answer-2'])
+
+    const codexEvents: Array<{ url: string; instructions?: string }> = []
+    await auth.login('openai-codex', {
+      signal,
+      onAuth(info) {
+        codexEvents.push(info)
+      },
+      onProgress: () => undefined,
+      async onManualCodeInput() {
+        return 'http://localhost:1455/auth/callback?code=abc&state=123'
+      },
+      async onPrompt() {
+        return 'unused'
+      }
+    })
+    assert.equal(codexEvents[0]?.url, 'https://long.example.test/authorize?full=true')
+
     process.stdout.write(`phi-auth:${scenario}:ok\n`)
     return
   }
