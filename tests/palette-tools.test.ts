@@ -28,6 +28,13 @@ test('the core palette index matches the shared color catalog', () => {
   )
 })
 
+test('palette_suggest normalizes legacy product naming to Phi without mutating pinned palettes.yaml', async () => {
+  const tool = buildPaletteRecommendationTool()
+  assert.doesNotMatch(tool.description, /OmicsAgent/i)
+  const product = await tool.execute('call-product', { use: 'product' }, undefined, {} as never)
+  assert.doesNotMatch(JSON.stringify(product), /OmicsAgent/i)
+})
+
 test('main agent can suggest named palettes from the bundled catalog', async () => {
   const tool = buildPaletteRecommendationTool()
   assert.equal(tool.name, 'palette_suggest')

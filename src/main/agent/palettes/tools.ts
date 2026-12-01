@@ -61,9 +61,9 @@ export function readPaletteCatalog(path: string): PaletteCatalog {
     }
     return {
       id: item.id,
-      title: item.title,
+      title: item.title.replaceAll('OmicsAgent', 'Phi'),
       kind: item.kind as Palette['kind'],
-      use_when: item.use_when.trim(),
+      use_when: item.use_when.trim().replaceAll('OmicsAgent', 'Phi'),
       colors: item.colors as string[]
     }
   })
