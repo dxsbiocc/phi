@@ -1,9 +1,23 @@
 import type { RemoteDoctorReport } from '../../shared/remoteDoctorTypes'
 import type { RemoteProjectCreateInput } from '../../shared/projectLocation'
+import { readAppUiLanguage } from './app-settings'
 import { createRemoteProject, type Project } from './projects'
 import { remoteDoctor } from './remote-doctor'
 
 const REQUIRED_CHECKS = ['ssh', 'sftp', 'path', 'path_read', 'path_write', 'shell'] as const
+
+function formatCheckFailureMessage(
+  message: string,
+  suggestion: string | undefined,
+  isZh: boolean
+): string {
+  const detail =
+    suggestion ?? (isZh ? '请检查服务器设置后重试。' : 'Check server settings and try again.')
+  if (/[.!?。！？]$/.test(message)) {
+    return /[.!?]$/.test(message) ? `${message} ${detail}` : `${message}${detail}`
+  }
+  return /[\u4e00-\u9fa5]/.test(message) ? `${message}。${detail}` : `${message}. ${detail}`
+}
 
 /** Validate the candidate workspace before the registry can gain a remote project. */
 export async function createCheckedRemoteProject(
@@ -13,6 +27,7 @@ export async function createCheckedRemoteProject(
     createImpl?: typeof createRemoteProject
   } = {}
 ): Promise<Project> {
+  const isZh = readAppUiLanguage() === 'zh-CN'
   if (
     !input ||
     typeof input.name !== 'string' ||
@@ -34,7 +49,7 @@ export async function createCheckedRemoteProject(
     if (!check || check.status !== 'ok') {
       throw new Error(
         check
-          ? `${check.message}。${check.suggestion ?? '请检查服务器设置后重试。'}`
+          ? formatCheckFailureMessage(check.message, check.suggestion, isZh)
           : '远程目录检查未完成，请重试。'
       )
     }

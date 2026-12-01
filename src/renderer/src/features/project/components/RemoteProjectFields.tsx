@@ -3,6 +3,7 @@ import { useUiLanguage } from '../../../lib/i18n'
 import { Alert, Button, MenuItem, Stack, TextField } from '@mui/material'
 
 import type { RemoteHostProfile } from '../../../types'
+import { projectFieldSx } from '../lib/projectControlStyles'
 import { RemoteDirectoryTree } from './RemoteDirectoryTree'
 
 function remoteHostLabel(host: RemoteHostProfile): string {
@@ -32,9 +33,10 @@ export function RemoteProjectFields({
 }): React.JSX.Element {
   useUiLanguage()
   return (
-    <Stack spacing={1.5}>
+    <Stack spacing={1.25}>
       <TextField
         select
+        size="small"
         fullWidth
         label={projectCopy.sSHServer}
         value={hostProfileId}
@@ -42,6 +44,7 @@ export function RemoteProjectFields({
         helperText={
           hostsLoading ? projectCopy.loadingServers : projectCopy.chooseAHostFromSshConfig
         }
+        sx={projectFieldSx}
       >
         <MenuItem value="">{projectCopy.chooseAServer}</MenuItem>
         {hosts.map((host) => (
@@ -54,7 +57,7 @@ export function RemoteProjectFields({
         variant="text"
         size="small"
         onClick={onOpenRemoteSettings}
-        sx={{ alignSelf: 'flex-start' }}
+        sx={{ alignSelf: 'flex-start', minHeight: 28, py: 0.25, px: 0.75, mt: -0.5 }}
       >
         {projectCopy.manageServers}
       </Button>

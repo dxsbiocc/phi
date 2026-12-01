@@ -128,3 +128,24 @@ test('remote canonical-path duplicate errors remain visible to the creation flow
     /已存在/
   )
 })
+
+test('English failed check messages use ASCII sentence punctuation instead of fullwidth ideographic period', async () => {
+  const checks = workspaceChecks.map((check) =>
+    check.id === 'path'
+      ? {
+          ...check,
+          status: 'error' as const,
+          message: 'The candidate path is missing or is not a directory',
+          suggestion: 'Check the absolute path on the server.'
+        }
+      : check
+  )
+  await assert.rejects(
+    () =>
+      createCheckedRemoteProject(input, {
+        doctorImpl: async () => doctorReport(checks),
+        createImpl: async () => ({}) as Project
+      }),
+    /The candidate path is missing or is not a directory\. Check the absolute path on the server\./
+  )
+})

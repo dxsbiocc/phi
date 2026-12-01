@@ -18,6 +18,11 @@ import {
 import type { RemoteProjectCreateInput } from '../../../../shared/projectLocation'
 import { PERMISSION_MODE_ICON_META } from '../../icons'
 import type { PermissionMode, RemoteHostProfile } from '../../types'
+import {
+  projectDialogActionButtonSx,
+  projectFieldSx,
+  projectSegmentedGroupSx
+} from './lib/projectControlStyles'
 import { canSubmitNewProject, submitNewProjectDraft } from './lib/projectCreateUi'
 import { ProjectLocationFields } from './components/ProjectLocationFields'
 
@@ -142,12 +147,14 @@ function NewProjectDialog({
     >
       <DialogTitle>{projectCopy.newProject}</DialogTitle>
       <DialogContent>
-        <Stack spacing={2} sx={{ mt: 1 }}>
+        <Stack spacing={2} sx={{ mt: 0.5 }}>
           <TextField
+            size="small"
             label={projectCopy.projectName}
             value={name}
             onChange={(event) => setName(event.target.value)}
             fullWidth
+            sx={projectFieldSx}
           />
           <ProjectLocationFields
             mode={locationMode}
@@ -169,8 +176,12 @@ function NewProjectDialog({
             onHostChange={(id) => {
               setHostProfileId(id)
               setRemoteRoot('')
+              setCreateError(null)
             }}
-            onRemoteRootChange={setRemoteRoot}
+            onRemoteRootChange={(nextRoot) => {
+              setRemoteRoot(nextRoot)
+              setCreateError(null)
+            }}
             onOpenRemoteSettings={() => {
               setCreateError(null)
               onOpenRemoteSettings()
@@ -186,20 +197,20 @@ function NewProjectDialog({
               onChange={(_, next: PermissionMode | null) => {
                 if (next) setPermissionMode(next)
               }}
+              sx={projectSegmentedGroupSx}
             >
-              <ToggleButton value="ask" sx={{ minHeight: 44 }}>
+              <ToggleButton value="ask">
                 <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
                   <AskPermissionIcon
                     fontSize="small"
                     sx={{ color: PERMISSION_MODE_ICON_META.ask.color }}
                   />
-                  <span>{projectCopy.askBeforeImportantActions}</span>
+                  <span>{projectCopy.ask}</span>
                 </Stack>
               </ToggleButton>
               <ToggleButton
                 value="auto"
                 sx={{
-                  minHeight: 44,
                   color: 'warning.main',
                   '&.Mui-selected': { color: 'warning.main' }
                 }}
@@ -212,7 +223,7 @@ function NewProjectDialog({
                   <span>{projectCopy.approveForMe}</span>
                 </Stack>
               </ToggleButton>
-              <ToggleButton value="full" sx={{ minHeight: 44, color: 'error.main' }}>
+              <ToggleButton value="full" sx={{ color: 'error.main' }}>
                 <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
                   <FullPermissionIcon
                     fontSize="small"
@@ -238,13 +249,13 @@ function NewProjectDialog({
           {createError && <Alert severity="error">{createError}</Alert>}
         </Stack>
       </DialogContent>
-      <DialogActions sx={{ px: 3, pb: 2 }}>
+      <DialogActions sx={{ px: 3, pb: 2.5, pt: 1 }}>
         <Button
           onClick={() => {
             reset()
             onClose()
           }}
-          sx={{ minHeight: 44 }}
+          sx={projectDialogActionButtonSx}
         >
           {projectCopy.cancel}
         </Button>
@@ -262,9 +273,9 @@ function NewProjectDialog({
             })
           }
           onClick={() => void handleCreate()}
-          sx={{ minHeight: 44 }}
+          sx={projectDialogActionButtonSx}
         >
-          {isCreating ? <CircularProgress size={18} color="inherit" /> : projectCopy.create}
+          {isCreating ? <CircularProgress size={16} color="inherit" /> : projectCopy.create}
         </Button>
       </DialogActions>
     </Dialog>

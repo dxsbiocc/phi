@@ -11,6 +11,11 @@ import {
 
 import { PhiIcons } from '../../../icons'
 import type { RemoteHostProfile } from '../../../types'
+import {
+  projectFieldSx,
+  projectIconButtonSx,
+  projectSegmentedGroupSx
+} from '../lib/projectControlStyles'
 import { RemoteProjectFields } from './RemoteProjectFields'
 
 const FolderOpenIcon = PhiIcons.entity.project
@@ -57,6 +62,7 @@ export function ProjectLocationFields({
         onChange={(_, next: 'local' | 'ssh' | null) => {
           if (next) onModeChange(next)
         }}
+        sx={projectSegmentedGroupSx}
       >
         <ToggleButton value="local">{projectCopy.localFolder}</ToggleButton>
         <ToggleButton value="ssh">{projectCopy.remoteServer}</ToggleButton>
@@ -64,19 +70,22 @@ export function ProjectLocationFields({
       {mode === 'local' ? (
         <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
           <TextField
+            size="small"
             label={projectCopy.workingDirectory}
             value={workingDirectory}
             placeholder={projectCopy.useTheButtonOnTheRightToChooseAFolder}
             fullWidth
             slotProps={{ input: { readOnly: true } }}
+            sx={projectFieldSx}
           />
           <Button
             variant="outlined"
-            startIcon={<FolderOpenIcon />}
+            color="inherit"
+            aria-label={projectCopy.chooseFolder}
             onClick={onPickDirectory}
-            sx={{ minHeight: 44, whiteSpace: 'nowrap' }}
+            sx={projectIconButtonSx}
           >
-            {projectCopy.chooseFolder}
+            <FolderOpenIcon size={18} />
           </Button>
         </Stack>
       ) : (
