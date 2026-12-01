@@ -8,6 +8,7 @@ import {
 } from '../src/main/agent/plan/plan-review-mode'
 import {
   planModeToolDecision,
+  sanitizePlanReviewPromptContext,
   suppressPlanExecutePromptContext
 } from '../src/main/agent/engine/phi-extension'
 import { buildPhiMainSystemPrompt } from '../src/main/agent/main-system-prompt'
@@ -268,6 +269,50 @@ test('plan_execute system prompt points at structured planning tools', () => {
   assert.match(prompt, /no shell \(bash\) while planning/)
   assert.doesNotMatch(prompt, /xd:\/\/propose/)
   assert.doesNotMatch(prompt, /local:\/\//)
+})
+
+test('plan review mode injects <phi_plan_review_mode> and sanitizes OMP scout/changelog context while preserving local:// and xd://propose', () => {
+  const prompt = buildPhiMainSystemPrompt(['base instructions'], {
+    workMode: 'plan'
+  }).join('\n')
+  assert.match(prompt, /<phi_plan_review_mode>/)
+  assert.match(prompt, /ask_user_question/)
+  assert.match(prompt, /local:\/\/<slug>-plan\.md/)
+  assert.match(prompt, /xd:\/\/propose/)
+
+  const rawPlanContext = {
+    role: 'custom',
+    customType: 'plan-mode-context',
+    content: [
+      'Explore with parallel `scout` subagents (default for multi-area exploration).',
+      'Use `ask` only when genuinely ambiguous.',
+      '- Order for a building tree: foundation first, dependents after, each step self-contained',
+      '- Update affected docs/changelog/release notes; delete dead code',
+      'Write plan to local://cohort-plan.md and submit via write to xd://propose.'
+    ].join('\n'),
+    display: false,
+    timestamp: 1
+  }
+  const reminder = {
+    role: 'developer',
+    content: [
+      {
+        type: 'text',
+        text: '<system-reminder>\nPlan mode turn ended without a required tool call.\nWrite local://cohort-plan.md or call `ask`.\n</system-reminder>'
+      }
+    ],
+    timestamp: 2
+  }
+  const sanitized = sanitizePlanReviewPromptContext([rawPlanContext, reminder])
+  assert.ok(sanitized)
+  const serialized = JSON.stringify(sanitized)
+  assert.doesNotMatch(
+    serialized,
+    /`scout`|Order for a building tree|docs\/changelog|Use `ask`|call `ask`/
+  )
+  assert.match(serialized, /ask_user_question/)
+  assert.match(serialized, /local:\/\/cohort-plan\.md/)
+  assert.match(serialized, /xd:\/\/propose/)
 })
 
 test('structured review content stays within the host payload limit', () => {

@@ -32,7 +32,7 @@ export function buildCapabilityTools(
     tool(
       'capability_search',
       '查找应用模块',
-      'Find installable Phi wrappers, MCP connectors, skills and plugins when the task needs an additional capability. Searches the official phi.omicsagent.cn API first and matches verified application package sources, including MCP authentication status (authRequired and authenticated). Prefer these modules over external skills. Read-only; returns candidateId values for capability_install.',
+      'Find installable Phi wrappers, MCP connectors, skills and plugins when the task needs an additional capability. Searches the official Phi application catalog first and matches verified application package sources, including MCP authentication status (authRequired and authenticated). Prefer these modules over external skills. Read-only; returns candidateId values for capability_install.',
       CAPABILITY_HOST_METHODS.search,
       ['query'],
       {
@@ -54,7 +54,7 @@ export function buildCapabilityTools(
     tool(
       'find_skills',
       '查找外部技能',
-      'Find external skills only when Phi application catalogs have no suitable skill. Phi checks the application catalogs first; matching application modules are returned instead. Querying external skills.sh always asks the user for explicit approval with a security notice before sending the query, and capability_install asks a second time with a security warning before installing any external skill. Respect any denial or cancellation.',
+      'Find external skills only when Phi application catalogs have no suitable skill. Phi checks the application catalogs first; matching application modules are returned instead. Querying external skill registries always asks the user for explicit approval with a security notice before sending the query, and capability_install asks a second time with a security warning before installing any external skill. Respect any denial or cancellation.',
       CAPABILITY_HOST_METHODS.findSkills,
       ['query'],
       searchProperties

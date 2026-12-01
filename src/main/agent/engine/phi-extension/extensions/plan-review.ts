@@ -1,13 +1,21 @@
 import type { ExtensionFactory } from '@oh-my-pi/pi-coding-agent'
 
 import type { PhiExtensionHost } from '../host'
-import { planModeToolDecision, suppressPlanExecutePromptContext } from '../lib/plan-mode'
+import {
+  planModeToolDecision,
+  sanitizePlanReviewPromptContext,
+  suppressPlanExecutePromptContext
+} from '../lib/plan-mode'
 
 export function createPlanReviewToolGuardExtension(host: PhiExtensionHost): ExtensionFactory {
   return (pi) => {
     pi.on('context', (event) => {
-      if (!host.planExecuteModeActive()) return undefined
-      const messages = suppressPlanExecutePromptContext(event.messages)
+      if (host.planExecuteModeActive()) {
+        const messages = suppressPlanExecutePromptContext(event.messages)
+        return messages ? { messages } : undefined
+      }
+      if (!host.planModeActive()) return undefined
+      const messages = sanitizePlanReviewPromptContext(event.messages)
       return messages ? { messages } : undefined
     })
     pi.on('tool_call', async (event) => {

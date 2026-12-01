@@ -157,6 +157,14 @@ export async function handleEnvironmentBuildRequest(
   if (!ref) {
     return { status: 'notReady', ref: '', message: 'ref is required' }
   }
+  if (optionalNonEmptyString(input.remoteSessionId) || optionalNonEmptyString(input.projectId)) {
+    return {
+      status: 'notReady',
+      ref,
+      message:
+        '当前会话位于远程 SSH 项目，env_build 仅用于构建桌面本机受管理环境；远程分析会在执行技能脚本或调用 env_request 时在远程服务器按需准备环境。'
+    }
+  }
 
   const root = deps.root ?? getRuntimeRoot()
   const agentDir = deps.agentDir ?? getPhiAgentDir()

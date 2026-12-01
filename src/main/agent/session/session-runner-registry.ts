@@ -231,7 +231,7 @@ export class SessionRunnerRegistry {
     run.done = Promise.resolve()
       .then(() => input.execute({ signal: controller.signal }))
       .then(() => {
-        const recordedFailure = input.getRecordedFailure?.()
+        const recordedFailure = controller.signal.aborted ? undefined : input.getRecordedFailure?.()
         if (recordedFailure) {
           const failedAt = new Date().toISOString()
           run.outcome = 'failed'

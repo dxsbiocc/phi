@@ -247,7 +247,7 @@ export function createPlanStepsExtension(
       name: PLAN_STEPS_TOOL_NAME,
       label: 'Propose plan steps',
       description:
-        'Submit the complete structured execution plan for user review. Use this exactly once the read-only investigation is sufficient. The agent field is optional and should normally be omitted because Phi picks the plan step agent. Writes are project-relative paths. If validation fails, correct every reported error and submit again. Acceptance must state how to check the result, not unverified values or commands.',
+        'Submit the complete structured execution plan for user review. Use this once read-only investigation, optional literature triage, and user hypothesis selection via ask_user_question are sufficient (including literatureReview, hypotheses with selected=true, and steps linked via hypothesisIds where applicable). The agent field is optional and should normally be omitted because Phi picks the plan step agent. Writes are project-relative paths. If validation fails, correct every reported error and submit again. Acceptance must state how to check the result, not unverified values or commands.',
       parameters,
       defaultInactive: true,
       loadMode: 'essential',

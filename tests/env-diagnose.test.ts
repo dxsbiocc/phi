@@ -359,3 +359,53 @@ test('diagnoseLocalEnvironment surfaces host_health_blocker guidance and formats
   assert.match(summary, /\[阻断\]/)
   assert.match(summary, /C:\\Users\\Public\\PhiRuntime\\u-12345678/)
 })
+
+test('remote SSH sessions keep remote cwd out of local probes and block local env_build', async () => {
+  const { handleEnvironmentBuildRequest } = await import('../src/main/agent/content/env-build-tool')
+  let seenProjectDir: string | undefined
+  const report = await handleEnvironmentDiagnoseRequest(
+    {
+      runtimeSessionId: 'sess-remote',
+      cwd: '/data2/dengxsh/Fig2',
+      topic: 'all',
+      remoteSessionId: 'phi-remote-1',
+      projectId: 'proj-remote-1'
+    },
+    {
+      hostPlatform: 'darwin',
+      arch: 'arm64',
+      platform: 'darwin-arm64',
+      detectHost: () => [],
+      listManaged: async (opts) => {
+        seenProjectDir = opts?.projectDir
+        return []
+      },
+      listRemoteHosts: () => [{ id: 'gpu', label: 'GPU', hostAlias: 'gpu-01' }],
+      probeHealth: (opts) => {
+        seenProjectDir ??= opts?.projectDir
+        return {
+          resources: { cpuCount: 8, totalMemoryBytes: 16_000, freeMemoryBytes: 8_000 },
+          issues: []
+        }
+      },
+      remoteSession: {
+        projectId: 'proj-remote-1',
+        hostLabel: 'GPU',
+        configuredRuntimeRoot: '~/.phi/remote-runtime'
+      }
+    }
+  )
+  assert.equal(seenProjectDir, undefined)
+  assert.equal(report.remoteSession?.projectId, 'proj-remote-1')
+  assert.match(formatDiagnosticReportSummary(report), /远程 SSH/u)
+
+  const buildResult = await handleEnvironmentBuildRequest({
+    runtimeSessionId: 'sess-remote',
+    cwd: '/data2/dengxsh/Fig2',
+    ref: 'phi:python@1',
+    remoteSessionId: 'phi-remote-1',
+    projectId: 'proj-remote-1'
+  })
+  assert.equal(buildResult.status, 'notReady')
+  assert.match(buildResult.message, /远程 SSH/u)
+})

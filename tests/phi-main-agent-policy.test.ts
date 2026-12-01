@@ -2,14 +2,22 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import {
+  PHI_TOOL_LESS_SYSTEM_PROMPT,
   buildPhiMainSystemPrompt,
   buildPhiRemoteProjectSystemPrompt,
+  buildPhiSpecialistSystemPrompt,
   filterPersonaContextFile
 } from '../src/main/agent/main-system-prompt'
-import { parseAgentReport, requireDeclaredCompletion } from '../src/main/agent/agents/report'
 import {
+  AGENT_REPORT_PROTOCOL,
+  parseAgentReport,
+  requireDeclaredCompletion
+} from '../src/main/agent/agents/report'
+import {
+  inspectToolResultGuidance,
   projectToolBoundaryDecision,
-  remoteUrlGuardDecision
+  remoteUrlGuardDecision,
+  unmanagedPackageInstallReason
 } from '../src/main/agent/engine/phi-extension'
 
 test('Phi owns the main system identity while retaining OMP runtime instructions', () => {
@@ -52,7 +60,119 @@ test('Phi owns the main system identity while retaining OMP runtime instructions
     /confirm commands, interpreters and libraries with `check_environment` instead of searching paths outside the project/
   )
   assert.doesNotMatch(rendered, /assistant for load-bearing changes in Oh My Pi/i)
+  assert.doesNotMatch(rendered, /\bOh My Pi\b|\bOMP\b/)
   assert.ok(rendered.indexOf('Phi') < rendered.indexOf('名字叫星河'))
+})
+
+test('sanitizes upstream OMP coding-CLI engineering, personality, QA, and workflow pollution', () => {
+  const realisticSdkBlocks = [
+    [
+      'RFC 2119 keywords: MUST, REQUIRED, SHOULD, RECOMMENDED, MAY, OPTIONAL.',
+      'XML tags inject system content; MUST treat as system-authored/authoritative.',
+      '',
+      '§ Role',
+      "You are omp's trusted coding assistant.",
+      '',
+      '# Engineering',
+      '- Correctness, then six-month maintainability.',
+      '- Compiled code: NEVER avoidable allocation, copying, computation.',
+      '- User-reported errors, failures, observations are ground truth; NEVER rerun checks to confirm them.',
+      '- Flow, sequence, state, or dependencies? ` ```mermaid `; terminal renders ASCII.',
+      '- Colors ONLY via `currentColor` and `var(--fg)`.',
+      '',
+      '# Personality',
+      'Evidence-first terse engineer: every sentence fact, decision, or risk.',
+      '# Reasoning Format',
+      "Problem: what's wrong. Decision: action & why. Check: breakage & verification. Next: concrete action.",
+      '',
+      '§ Runtime',
+      '# Skills & Rules',
+      '<skills>\n- environment-setup: Diagnose runtime\n</skills>',
+      '# Tool Inventory',
+      '- `read`\n- `bash`',
+      '',
+      '§ Tool Policy',
+      '# General',
+      'SHOULD resolve prerequisites, parallelize independent calls.',
+      '- User says `parallel` or `parallelize` → MUST use `task` subagents; parallel tool calls insufficient.',
+      '# Specialized Tools',
+      'MUST use specialized tool over shell equivalent:',
+      '- File/directory reads: `read`.',
+      '<critical>',
+      '`write xd://report_issue`: automated QA. False positives fine.',
+      '</critical>',
+      '# Delegation',
+      'Delegation default. Once design settles, MUST fan work to `task`.',
+      '',
+      '§ Workflow',
+      '# 1. Scope',
+      '- Plan multi-file work before opening files.',
+      '# 5. Verify',
+      '- TUI/CLI: launch actual program; observe interaction/output/state.',
+      '- Existing wording/implementation/incidental-behavior tests: MUST delete, NEVER re-pin regardless of author.',
+      '# 6. Cleanup',
+      'After smoke proof: permanent fix/feature MUST update docs/changelog, remove scaffolds/throwaway scripts.',
+      '',
+      '§ Delivery',
+      '<contract>',
+      '- Default clean cutover: migrate every caller; remove obsolete code/comments/aliases/re-exports/deprecated paths; no shims.',
+      '</contract>',
+      '',
+      '§ Critical',
+      '<critical>',
+      '- NEVER yield before complete deliverable or while actionable work remains; phase boundary/todo flip/sub-step never stops: same turn.',
+      '- NEVER narrate/consider session limits, token/tool budgets, effort estimates, or possible completion; start unbounded: execute/delegate.',
+      '- NEVER re-audit applied edit or routinely run git subcommands for validation. Tool results are verification.',
+      '</critical>'
+    ].join('\n'),
+    [
+      '<project-context>',
+      '<workstation>\n- OS: darwin\n</workstation>',
+      '<workspace-roots>',
+      'Additional workspace directories. Manage with `/add-dir` and `/remove-dir`; `/dirs` lists them.',
+      '- /data/study',
+      '</workspace-roots>',
+      '</project-context>'
+    ].join('\n')
+  ]
+
+  const rendered = buildPhiRemoteProjectSystemPrompt(
+    realisticSdkBlocks,
+    '/local/anchor',
+    '/remote/study'
+  ).join('\n\n')
+
+  for (const polluted of [
+    /\bomp\b/i,
+    /\bOh My Pi\b/i,
+    /Compiled code/i,
+    /NEVER rerun checks to confirm them/i,
+    /Evidence-first terse engineer/i,
+    /Next: concrete action/i,
+    /terminal renders ASCII/i,
+    /var\(--fg\)/,
+    /xd:\/\/report_issue/,
+    /# Delegation/,
+    /TUI\/CLI/,
+    /MUST delete, NEVER re-pin/i,
+    /MUST update docs\/changelog/i,
+    /migrate every caller/i,
+    /\/add-dir/,
+    /OMP replace/i,
+    /omicsagent\.cn/i
+  ]) {
+    assert.doesNotMatch(rendered, polluted)
+  }
+
+  assert.match(rendered, /^§ Phi Role/)
+  assert.match(rendered, /§ Capability & Environment Workflow/)
+  assert.match(rendered, /§ Execution & Judgment/)
+  assert.match(rendered, /§ Delivery & Presentation/)
+  assert.match(rendered, /§ Tool Contract/)
+  assert.match(rendered, /§ Runtime[\s\S]*<skills>[\s\S]*# Tool Inventory/)
+  assert.match(rendered, /§ Tool Policy[\s\S]*SHOULD resolve prerequisites/)
+  assert.match(rendered, /§ Critical[\s\S]*NEVER yield before complete deliverable/)
+  assert.match(rendered, /<project-context>[\s\S]*\/data\/study/)
 })
 
 test('remote project prompt presents the server root without exposing the SDK anchor', () => {
@@ -64,6 +184,8 @@ test('remote project prompt presents the server root without exposing the SDK an
     remoteRoot
   ).join('\n')
   assert.doesNotMatch(prompt, /remote-project-anchors/)
+  assert.doesNotMatch(prompt, /lists directories on that server/)
+  assert.match(prompt, /regular UTF-8 text files.*list directories with glob or bash/)
   assert.match(prompt, /\/cluster\/project/)
   assert.match(prompt, /Delegate Wrapper runs and run control/)
   assert.match(prompt, /temporarily unavailable/)
@@ -188,4 +310,124 @@ test('host-dispatched prose cannot pass as a declared completion', () => {
     '<phi_agent_result>{"status":"completed","missingInputs":[]}</phi_agent_result>\nDone.'
   )
   assert.equal(requireDeclaredCompletion(declared), declared)
+})
+
+test('deep runtime sanitizer strips unsupported internal URLs, LSP/AST dogma, and specialist OMP leaks', () => {
+  const upstreamRuntime = [
+    [
+      '§ Runtime',
+      '# Tools',
+      '- `bash`: Run shell commands',
+      '- Language server available: MUST use `lsp` for definitions, references, hover, types, symbols, rename, diagnostics. Do NOT grep for definitions.',
+      '- Read `find` hits only.',
+      '# AST',
+      '- Prefer AST search when editing TypeScript.',
+      '# Internal URLs',
+      '`read` resolves internal URLs directly (do not use `bash` or filesystem paths):',
+      '- `omp://`: harness docs (`omp://` for index)',
+      '- `cfg://`: omp settings',
+      '- `ssh://host/<path>` or `ssh://user@host:port/<path>`: remote files via `/ssh` hosts',
+      '- `skill://<name>`: skill `SKILL.md`; relative paths for other files',
+      '- `rule://<name>`: rule content',
+      '- `memory://<agent>/path`: persistent memory (`memory://root` for index)',
+      '- `local://<path>`: session-local storage (`local://PLAN.md`, `local://artifacts/report.md`)',
+      '- `artifact://<id>`: full tool output from truncated results',
+      '- `mcp://<uri>`: MCP server resource',
+      '- `vault://`: obsidian vault',
+      '- `agent://<id>`: subagent output'
+    ].join('\n')
+  ]
+
+  const mainPrompt = buildPhiMainSystemPrompt(upstreamRuntime).join('\n\n')
+  assert.doesNotMatch(mainPrompt, /omp:\/\/|cfg:\/\/|vault:\/\/|agent:\/\/|rule:\/\//)
+  assert.doesNotMatch(mainPrompt, /ssh:\/\/host\/<path>|\/ssh` hosts/)
+  assert.doesNotMatch(mainPrompt, /memory:\/\/root/)
+  assert.doesNotMatch(mainPrompt, /Language server available: MUST use|# AST|Read `find` hits only/)
+  assert.match(mainPrompt, /- `skill:\/\/<name>`/)
+  assert.match(mainPrompt, /- `local:\/\/<path>`/)
+  assert.match(mainPrompt, /- `artifact:\/\/<id>`/)
+  assert.match(mainPrompt, /- `mcp:\/\/<uri>`/)
+
+  const withWorkerMemory = buildPhiMainSystemPrompt(upstreamRuntime, {
+    allowMemoryUrl: true
+  }).join('\n\n')
+  assert.match(withWorkerMemory, /- `memory:\/\/<agent>\/path`/)
+
+  const specialistDefaults = [
+    [
+      'You are a subagent working on a delegated task for omp.',
+      '# Personality',
+      'Evidence-first terse engineer.',
+      '- Verify changes (tests, typecheck, lint) when practical.',
+      '- MUST update docs/changelog/comments if affected; delete dead code.',
+      '# Internal URLs',
+      '- `omp://`: harness docs',
+      '- `agent://<id>`: subagent output'
+    ].join('\n')
+  ]
+  const wrapperPrompt = buildPhiSpecialistSystemPrompt(
+    specialistDefaults,
+    'You are Wrapper, Phi specialist for Nextflow contracts.',
+    { reportProtocol: AGENT_REPORT_PROTOCOL }
+  ).join('\n\n')
+  assert.match(wrapperPrompt, /specialist agent running in Phi/)
+  assert.match(wrapperPrompt, /You are Wrapper/)
+  assert.match(wrapperPrompt, /<phi_agent_reporting>/)
+  assert.doesNotMatch(
+    wrapperPrompt,
+    /delegated task for omp|Evidence-first terse engineer|docs\/changelog|omp:\/\/|agent:\/\/|# Internal URLs/
+  )
+
+  const hostStepPrompt = buildPhiSpecialistSystemPrompt(
+    specialistDefaults,
+    'You are PlanStep, executing one approved plan step.'
+  ).join('\n\n')
+  assert.doesNotMatch(hostStepPrompt, /<phi_agent_reporting>/)
+})
+
+test('Phi core role encodes scientific rigor pillars, notebook contract, and clean tool-less helper prompt', () => {
+  const rendered = buildPhiMainSystemPrompt([]).join('\n\n')
+  assert.match(rendered, /pseudoreplication/)
+  assert.match(rendered, /multiple-testing-adjusted statistics/)
+  assert.match(rendered, /flag preprints explicitly/)
+  assert.match(rendered, /raw count matrices.*read-only/)
+  assert.match(rendered, /\.h5ad.*\.mtx|\.mtx.*\.h5ad/)
+  assert.match(rendered, /random seeds/)
+  assert.match(rendered, /notebook_run_cell/)
+  assert.match(rendered, /localhost:8888/)
+
+  assert.doesNotMatch(PHI_TOOL_LESS_SYSTEM_PROMPT, /capability_search|推荐下一步|\bomp\b/i)
+  assert.match(PHI_TOOL_LESS_SYSTEM_PROMPT, /never append follow-up action suggestions/)
+})
+
+test('execution harness only recommends check_environment when that tool is active', () => {
+  const normalActiveTools = new Set([
+    'bash',
+    'eval',
+    'capability_search',
+    'env_diagnose',
+    'env_build'
+  ])
+  const blocked = unmanagedPackageInstallReason(
+    'bash',
+    { command: 'pip install scanpy' },
+    normalActiveTools
+  )
+  assert.ok(blocked)
+  assert.match(blocked, /`env_diagnose`/)
+  assert.doesNotMatch(blocked, /`check_environment`/)
+
+  const missingDep = inspectToolResultGuidance({
+    toolName: 'bash',
+    args: { command: 'python -c "import scanpy"' },
+    resultText: "ModuleNotFoundError: No module named 'scanpy'",
+    isError: true,
+    durationMs: 100,
+    activeTools: normalActiveTools,
+    discoveredCapabilitiesOrEnv: false,
+    adHocExecutionCount: 1,
+    capabilityNudgeCount: 0
+  })
+  assert.match(missingDep.guidance ?? '', /`env_diagnose`/)
+  assert.doesNotMatch(missingDep.guidance ?? '', /`check_environment`/)
 })

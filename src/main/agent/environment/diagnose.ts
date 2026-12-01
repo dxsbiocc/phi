@@ -10,8 +10,9 @@ import {
 import { listAvailableRemoteHostProfiles, type RemoteHostProfile } from '../remote-hosts'
 import { getPhiAgentDir } from '../runtime-paths'
 import { detectHostDependencies } from './detect'
-import { formatBytesGiB, probeHostHealth } from './host-health'
+import { probeHostHealth } from './host-health'
 import { listManagedEnvironments } from './managed'
+export { formatDiagnosticReportSummary, formatEnvironmentGuidanceText } from './diagnose-format'
 
 import type {
   EnvironmentBlockerCode,
@@ -44,6 +45,13 @@ export interface EnvironmentDiagnosticManagedEntry {
   unavailableReason?: ManagedEnvironmentEntry['unavailableReason']
 }
 
+export interface EnvironmentDiagnosticRemoteSession {
+  projectId: string
+  hostLabel?: string
+  configuredRuntimeRoot?: string
+  micromambaPath?: string
+}
+
 export interface EnvironmentDiagnosticReport {
   platform: {
     os: NodeJS.Platform
@@ -70,6 +78,7 @@ export interface EnvironmentDiagnosticReport {
   hostResources?: HostHardwareResources
   healthIssues?: HostHealthIssue[]
   guidance?: EnvironmentIssueGuidance
+  remoteSession?: EnvironmentDiagnosticRemoteSession
 }
 
 export interface DiagnoseEnvironmentIssueInput {
@@ -291,18 +300,6 @@ export function buildWindowsBiocondaGuidance(input: {
   }
 }
 
-export function formatEnvironmentGuidanceText(guidance: EnvironmentIssueGuidance): string {
-  const lines = [guidance.detail, '', `建议处理方式（${guidance.summary}）：`]
-  for (const [index, option] of guidance.options.entries()) {
-    const tag = option.recommended ? '（推荐）' : ''
-    lines.push(`${index + 1}. ${option.title}${tag}：${option.summary}`)
-    for (const step of option.steps) {
-      lines.push(`   - ${step}`)
-    }
-  }
-  return lines.join('\n')
-}
-
 export function diagnoseEnvironmentIssue(
   input: DiagnoseEnvironmentIssueInput
 ): EnvironmentIssueGuidance | undefined {
@@ -346,6 +343,7 @@ export interface DiagnoseLocalEnvironmentOptions {
   probeHealth?: typeof probeHostHealth
   listManaged?: typeof listManagedEnvironments
   listRemoteHosts?: () => RemoteHostProfile[]
+  remoteSession?: EnvironmentDiagnosticRemoteSession
 }
 
 function buildHostHealthGuidance(
@@ -555,95 +553,7 @@ export async function diagnoseLocalEnvironment(
     ...(healthResult
       ? { hostResources: healthResult.resources, healthIssues: healthResult.issues }
       : {}),
-    ...(guidance ? { guidance } : {})
+    ...(guidance ? { guidance } : {}),
+    ...(options.remoteSession ? { remoteSession: options.remoteSession } : {})
   }
-}
-
-function formatHostResourcesLines(report: EnvironmentDiagnosticReport): string[] {
-  const lines: string[] = []
-  if (report.hostResources) {
-    const res = report.hostResources
-    const wslMem =
-      res.wslMemoryLimitBytes !== undefined
-        ? `，WSL2 内存上限 ${formatBytesGiB(res.wslMemoryLimitBytes)}${res.wslMemoryLimitSource === 'default-half-ram' ? '（默认半数内存）' : '（来自 .wslconfig）'}`
-        : ''
-    lines.push(
-      `本机硬件：${res.cpuCount} 核 CPU，内存 ${formatBytesGiB(res.totalMemoryBytes)}（当前可用 ${formatBytesGiB(res.freeMemoryBytes)}）${wslMem}`
-    )
-    if (report.runtimeRoot) {
-      const diskText = res.runtimeDisk
-        ? `（所在盘可用 ${formatBytesGiB(res.runtimeDisk.freeBytes)}）`
-        : ''
-      lines.push(`运行时目录：${report.runtimeRoot}${diskText}`)
-    }
-  } else if (report.runtimeRoot) {
-    lines.push(`运行时目录：${report.runtimeRoot}`)
-  }
-
-  if (report.healthIssues && report.healthIssues.length > 0) {
-    lines.push('环境健康检查：')
-    for (const issue of report.healthIssues) {
-      const tag = issue.severity === 'blocking' ? '[阻断]' : '[提醒]'
-      lines.push(`- ${tag} ${issue.title}：${issue.summary}`)
-      if (issue.suggestedPath) {
-        lines.push(`  推荐路径：${issue.suggestedPath}`)
-      }
-    }
-  }
-  return lines
-}
-
-export function formatDiagnosticReportSummary(report: EnvironmentDiagnosticReport): string {
-  const lines: string[] = []
-  lines.push(
-    `运行平台：${report.platform.os}/${report.platform.arch}` +
-      (report.platform.phiPlatform ? ` (${report.platform.phiPlatform})` : '')
-  )
-
-  lines.push(...formatHostResourcesLines(report))
-
-  if (report.wsl) {
-    const detail = [
-      report.wsl.status,
-      report.wsl.distro ? `distro=${report.wsl.distro}` : '',
-      report.wsl.version !== undefined ? `v${report.wsl.version}` : ''
-    ]
-      .filter(Boolean)
-      .join(', ')
-    lines.push(`WSL2 状态：${detail}${report.wsl.message ? ` — ${report.wsl.message}` : ''}`)
-  }
-
-  if (report.hostDependencies.length > 0) {
-    lines.push(
-      '宿主机依赖：' +
-        report.hostDependencies
-          .map((dep) => `${dep.label}=${dep.status}${dep.version ? `(${dep.version})` : ''}`)
-          .join('，')
-    )
-  }
-
-  if (report.managedEnvironments.length > 0) {
-    lines.push('受管理环境：')
-    for (const env of report.managedEnvironments) {
-      const runtime = env.runtime ? ` [${env.runtime}]` : ''
-      const reason = env.unavailableReason ? ` (${env.unavailableReason})` : ''
-      lines.push(`- ${env.ref}${runtime}: ${env.state}${reason}`)
-    }
-  }
-
-  if (report.remoteHosts.length > 0) {
-    lines.push(
-      `已配置远程主机（${report.remoteHosts.length}）：` +
-        report.remoteHosts.map((host) => `${host.label} (${host.hostAlias})`).join('、')
-    )
-  } else {
-    lines.push('已配置远程主机：无')
-  }
-
-  if (report.guidance) {
-    lines.push('')
-    lines.push(formatEnvironmentGuidanceText(report.guidance))
-  }
-
-  return lines.join('\n')
 }

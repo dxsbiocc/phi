@@ -146,7 +146,8 @@ async function runQueuedPrompt(
     ...(context.input.researchPauses?.length
       ? { researchPauses: context.input.researchPauses }
       : {}),
-    getRecordedFailure: () => context.promptRun.recordedFailureMessage,
+    getRecordedFailure: () =>
+      context.promptRun.cancelled ? undefined : context.promptRun.recordedFailureMessage,
     execute: ({ signal }) =>
       deps.execution.execute(context, signal, (result) => {
         promptResult = result

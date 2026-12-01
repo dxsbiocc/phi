@@ -1,5 +1,6 @@
 import { cfgBashAutoBackgroundEnabled } from '@oh-my-pi/pi-coding-agent/exec/settings'
 import { randomUUID } from 'node:crypto'
+import { join } from 'node:path'
 import { SessionManager, Settings, type CreateAgentSessionResult } from '@oh-my-pi/pi-coding-agent'
 import {
   createSpecialistExtensions,
@@ -16,6 +17,7 @@ import { type AgentSessionLike } from '../../agents/runner'
 import { resolveAgentTools } from '../../agents/tool-resolution'
 import { installSpecialistToolCallExtensions } from './specialist-tool-call-extensions'
 import { AGENT_REPORT_PROTOCOL } from '../../agents/report'
+import { buildPhiSpecialistSystemPrompt, filterPersonaContextFile } from '../../main-system-prompt'
 import { buildEnvRequestTool } from '../../content/env-request-tool'
 import { buildScriptTools, buildSkillRunTool } from '../../content/skill-tools'
 import { specialistSkillFiles } from './specialist-skills'
@@ -26,7 +28,11 @@ import { createInProcessExtensionHost } from './extension-host'
 import { requestHost } from './ipc'
 import { assertInProcessLocalProject } from './local-project-boundary'
 import { resourceOptions } from './resources'
-import { allowApprovalWaits, applyForeignHomeSkillsPolicy } from './settings'
+import {
+  allowApprovalWaits,
+  applyForeignHomeSkillsPolicy,
+  disableBundledSdkPersonality
+} from './settings'
 import { modelBySelector, runtimeThinkingLevel } from './runtime-context'
 import { createAgentSession, DefaultResourceLoader } from './session-factory'
 import { sessions } from './state'
@@ -181,6 +187,7 @@ export async function createPhiAgentSession(
   cfgBashAutoBackgroundEnabled.override(settings, false)
   allowApprovalWaits(settings)
   applyForeignHomeSkillsPolicy(settings)
+  disableBundledSdkPersonality(settings)
   const loader = isRecord(deps.resourceOptions)
     ? new DefaultResourceLoader({
         ...resourceOptions({
@@ -189,6 +196,7 @@ export async function createPhiAgentSession(
           agentDir,
           additionalSkillFiles: specialistSkillFiles(deps.resourceOptions, agentDir, sessionCwd)
         }),
+        agentsFilesOverride: (base) => filterPersonaContextFile(base, join(agentDir, 'AGENTS.md')),
         settingsManager: settings,
         extensionFactories: toolCallFactories
       })
@@ -282,9 +290,14 @@ export async function createPhiAgentSession(
     sessionManager: SessionManager.inMemory(sessionCwd),
     ...(model ? { model } : {}),
     ...(thinkingLevel ? { thinkingLevel } : {}),
-    ...(loader ? { resourceLoader: loader } : {}),
+    ...(loader ? { resourceLoader: loader } : { contextFiles: [] }),
     ...(skills ? { skills } : {}),
-    appendSystemPrompt: `${runtimeDefinition.systemPrompt}\n\n${AGENT_REPORT_PROTOCOL}`,
+    systemPrompt: (defaultPrompt) =>
+      buildPhiSpecialistSystemPrompt(defaultPrompt, runtimeDefinition.systemPrompt, {
+        ...(runtimeDefinition.invocation === 'host'
+          ? {}
+          : { reportProtocol: AGENT_REPORT_PROTOCOL })
+      }),
     ...(customTools.length > 0 ? { customTools } : {}),
     toolNames,
     restrictToolNames: true,

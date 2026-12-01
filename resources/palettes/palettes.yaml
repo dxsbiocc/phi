@@ -1,5 +1,5 @@
 # Phi's shared palette index for main-agent recommendations and omics figures.
-# Hex values come from OmicsAgent frontend ColorPicker and the
+# Hex values come from the Phi visual palette system and the
 # loading.io curated collection (https://loading.io/color/feature/):
 #   frontend/src/components/common/colors.json
 #   plus Brand / Artwork / Qualitative / Concept / Diverging / Gradient /
@@ -9,10 +9,10 @@
 # asks for a decorative theme.
 
 source: "colors.json"
-origin: "OmicsAgent ColorPicker + loading.io/color/feature"
+origin: "Phi palette index + loading.io/color/feature"
 
 # Default pick by encoding. Override only when the user names a palette
-# or asks to match an existing OmicsAgent / paper figure.
+# or asks to match an existing Phi / paper figure.
 defaults:
   categorical: "Qualitative.Safe"
   categorical_product: "Brand.Algolia"
@@ -68,13 +68,13 @@ recommended:
       - "#4b4b8f"
 
   - id: "Brand.Algolia"
-    title: "OmicsAgent ECharts categorical default"
+    title: "Phi ECharts categorical default"
     aliases:
       - "Algolia"
       - "产品默认配色"
     kind: "categorical"
     use_when: >
-      Match OmicsAgent bar, scatter, graph, radar, and boxplot defaults.
+      Match Phi bar, scatter, graph, radar, and boxplot defaults.
     colors:
       - "#1cc7d0"
       - "#2dde98"
@@ -190,13 +190,13 @@ recommended:
       - "#994e95"
 
   - id: "Quantitative.BluGrn"
-    title: "OmicsAgent heatmap sequential"
+    title: "Phi heatmap sequential"
     aliases:
       - "BluGrn"
       - "青绿热图"
     kind: "sequential"
     use_when: >
-      Continuous intensity, counts, or expression. OmicsAgent ECharts
+      Continuous intensity, counts, or expression. Phi ECharts
       heatmap default. Already used by heatmap/basic.
     colors:
       - "#c4e6c3"

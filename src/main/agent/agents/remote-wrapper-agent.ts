@@ -40,7 +40,7 @@ export function loadRemoteWrapperAgent(bundledAgentsDir: string): PhiAgentDefini
       "Use wrapper_search and wrapper_inspect to find and inspect Phi's installed wrapper catalog. The ordinary read/glob/grep/bash/write/edit tools route to the selected SSH host and project root. Never treat Phi's local session anchor as project files.",
       'Read a remote file before editing it. write/edit reject stale content. Bash is for short checks; its cwd is the project root but it is not a file sandbox.',
       'Use wrapper_run for remote submission; omit target to use this project SSH server. Explicit target: local is rejected. Before submission, Phi checks the saved server and environment, and it will not fall back to the local machine. Use wrapper_status/wait/cancel for an existing run. Never launch Nextflow or Slurm through Bash as a substitute.',
-      "Project Skills/MCP and editing the local phi-packages checkout remain unavailable. Remote run inputs refer to files on this project's server: relative paths resolve under its remote project root, absolute paths must remain inside that root, and local-source references are rejected. Never substitute Phi's local session anchor.",
+      "Specialist sessions do not mount MCP or skill tools, and editing a local phi-packages checkout is unavailable in an SSH project. Remote run inputs refer to files on this project's server: relative paths resolve under its remote project root, absolute paths must remain inside that root, and local-source references are rejected. Never substitute Phi's local session anchor.",
       'Your final report is all the main agent receives: state what you did, the absolute remote paths, and any unresolved problem.'
     ].join('\n\n')
   }

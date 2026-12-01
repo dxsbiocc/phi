@@ -282,6 +282,167 @@ const environmentRequestResultSchema = z.union([
   z.object({ error: nonEmptyStringSchema }).strict()
 ])
 
+const wslProbeStatusSchema = z.enum([
+  'unsupported',
+  'missing',
+  'no-distro',
+  'distro-unavailable',
+  'not-version-2',
+  'ready'
+])
+
+const environmentIssueGuidanceSchema = z
+  .object({
+    code: nonEmptyStringSchema,
+    ref: z.string().optional(),
+    summary: z.string(),
+    detail: z.string(),
+    options: z.array(
+      z
+        .object({
+          id: nonEmptyStringSchema,
+          title: z.string(),
+          recommended: z.boolean().optional(),
+          summary: z.string(),
+          steps: z.array(z.string()),
+          commands: z.array(z.string()).optional(),
+          settingsTarget: z.enum(['environment', 'remote-hosts']).optional()
+        })
+        .strict()
+    )
+  })
+  .strict()
+
+const hostDiskSpaceSchema = z
+  .object({
+    path: z.string(),
+    freeBytes: z.number(),
+    totalBytes: z.number()
+  })
+  .strict()
+
+const environmentDiagnosticReportSchema = z
+  .object({
+    platform: z
+      .object({
+        os: nonEmptyStringSchema,
+        arch: nonEmptyStringSchema,
+        phiPlatform: nonEmptyStringSchema.optional()
+      })
+      .strict(),
+    wsl: z
+      .object({
+        status: wslProbeStatusSchema,
+        distro: z.string().optional(),
+        version: z.number().optional(),
+        message: z.string().optional()
+      })
+      .strict()
+      .optional(),
+    hostDependencies: z.array(
+      z
+        .object({
+          id: z.enum(['docker', 'singularity', 'wsl']),
+          label: z.string(),
+          status: z.enum(['ready', 'missing', 'unavailable']),
+          version: z.string().optional(),
+          detail: z.string().optional(),
+          messages: z.array(z.string()).optional()
+        })
+        .strict()
+    ),
+    managedEnvironments: z.array(
+      z
+        .object({
+          ref: nonEmptyStringSchema,
+          name: z.string(),
+          source: z.enum(['official', 'plugin', 'skill', 'mcp', 'project', 'orphaned']),
+          state: z.enum(['absent', 'building', 'ready', 'failed', 'drifted', 'unavailable']),
+          runtime: z.enum(['native', 'wsl2']).optional(),
+          unavailableReason: z.enum(['missing-lock']).optional()
+        })
+        .strict()
+    ),
+    remoteHosts: z.array(
+      z
+        .object({
+          id: nonEmptyStringSchema,
+          label: z.string(),
+          hostAlias: z.string(),
+          source: z.enum(['ssh-config']).optional()
+        })
+        .strict()
+    ),
+    runtimeRoot: z.string().optional(),
+    hostResources: z
+      .object({
+        cpuCount: z.number(),
+        totalMemoryBytes: z.number(),
+        freeMemoryBytes: z.number(),
+        runtimeDisk: hostDiskSpaceSchema.optional(),
+        workspaceDisk: hostDiskSpaceSchema.optional(),
+        wslMemoryLimitBytes: z.number().optional(),
+        wslMemoryLimitSource: z.enum(['wslconfig', 'default-half-ram']).optional()
+      })
+      .strict()
+      .optional(),
+    healthIssues: z
+      .array(
+        z
+          .object({
+            code: nonEmptyStringSchema,
+            severity: z.enum(['warning', 'blocking']),
+            title: z.string(),
+            summary: z.string(),
+            detail: z.string(),
+            suggestedPath: z.string().optional(),
+            steps: z.array(z.string())
+          })
+          .strict()
+      )
+      .optional(),
+    guidance: environmentIssueGuidanceSchema.optional(),
+    remoteSession: z
+      .object({
+        projectId: boundedIdSchema,
+        hostLabel: z.string().optional(),
+        configuredRuntimeRoot: z.string().optional(),
+        micromambaPath: z.string().optional()
+      })
+      .strict()
+      .optional()
+  })
+  .strict()
+
+const environmentBuildResultSchema = z
+  .object({
+    status: z.enum(['ready', 'notReady', 'aborted']),
+    ref: z.string(),
+    envId: z.string().optional(),
+    runtime: z.enum(['native', 'wsl2']).optional(),
+    message: nonEmptyStringSchema,
+    guidance: environmentIssueGuidanceSchema.optional()
+  })
+  .strict()
+
+const environmentSetupWslResultSchema = z
+  .object({
+    status: z.enum([
+      'already_ready',
+      'completed',
+      'needs_reboot_or_init',
+      'declined',
+      'unsupported',
+      'failed'
+    ]),
+    action: z.enum(['install_wsl', 'install_ubuntu', 'upgrade_to_wsl2']),
+    command: z.string().optional(),
+    wslStatus: wslProbeStatusSchema.optional(),
+    distro: z.string().optional(),
+    message: nonEmptyStringSchema
+  })
+  .strict()
+
 const scriptToolDescriptorSchema = z
   .object({
     name: nonEmptyStringSchema,
@@ -466,6 +627,9 @@ export const KERNEL_HOST_CAPABILITIES = [
   'memory.deleteLesson',
   'memory.clear',
   'environments.bindSession',
+  'environments.diagnose',
+  'environments.build',
+  'environments.setupWsl',
   'environments.request',
   'environments.cancel',
   'workMode.selected',
@@ -669,6 +833,50 @@ export const KERNEL_HOST_CAPABILITY_REGISTRY = {
     params: environmentBindingParamsSchema,
     result: environmentBindingResultSchema,
     ...user('optional')
+  },
+  'environments.diagnose': {
+    params: z
+      .object({
+        runtimeSessionId: boundedIdSchema,
+        cwd: nonEmptyStringSchema.max(8192),
+        topic: z.enum(['all', 'nextflow', 'wsl', 'managed', 'remote']).optional(),
+        ref: nonEmptyStringSchema.optional(),
+        profile: nonEmptyStringSchema.optional(),
+        remoteSessionId: boundedIdSchema.optional(),
+        projectId: boundedIdSchema.optional()
+      })
+      .strict(),
+    result: environmentDiagnosticReportSchema,
+    ...service(DEFAULT_SERVICE_TIMEOUT_MS, 'optional')
+  },
+  'environments.build': {
+    params: z
+      .object({
+        runtimeSessionId: boundedIdSchema,
+        cwd: nonEmptyStringSchema.max(8192),
+        ref: nonEmptyStringSchema,
+        pluginId: nonEmptyStringSchema.optional(),
+        reason: nonEmptyStringSchema.max(1000).optional(),
+        remoteSessionId: boundedIdSchema.optional(),
+        projectId: boundedIdSchema.optional()
+      })
+      .strict(),
+    result: environmentBuildResultSchema,
+    ...user()
+  },
+  'environments.setupWsl': {
+    params: z
+      .object({
+        runtimeSessionId: boundedIdSchema,
+        action: z.enum(['install_wsl', 'install_ubuntu', 'upgrade_to_wsl2']),
+        distro: nonEmptyStringSchema.max(64).optional(),
+        reason: nonEmptyStringSchema.max(1000).optional(),
+        remoteSessionId: boundedIdSchema.optional(),
+        projectId: boundedIdSchema.optional()
+      })
+      .strict(),
+    result: environmentSetupWslResultSchema,
+    ...user()
   },
   'environments.request': {
     params: z

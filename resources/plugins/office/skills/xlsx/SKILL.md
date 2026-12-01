@@ -1,7 +1,7 @@
 ---
 name: xlsx
 description: 'Create, edit, analyze, or convert Excel spreadsheets (.xlsx, .xlsm) where the workbook file is the primary deliverable. Use for formulas, formatting, financial models, multi-sheet workbooks, and tabular cleanup exported to Excel. Also applies to .csv/.tsv when the user wants spreadsheet output. Do NOT use for Word documents, HTML reports, standalone Python scripts, database pipelines, or Google Sheets API work.'
-allowed-tools: Read Write Edit Bash Grep Glob
+allowed-tools: read write edit bash grep glob
 license: Proprietary. LICENSE.txt has complete terms
 metadata: { 'version': '1.1', 'skill-author': 'K-Dense Inc.' }
 compatibility: Runs in phi:python@1.
@@ -243,11 +243,9 @@ wb.save('modified.xlsx')
 
 ## Formula values and static verification
 
-`openpyxl` writes formulas but does not write cached calculation results. Excel recalculates them when the workbook is opened; reading those cells from Python with `data_only=True` can therefore return `None` until a spreadsheet application has calculated and saved the file.
+`openpyxl` writes formulas without cached calculation values. Spreadsheet applications recalculate formulas when the workbook is opened; reading those cells from Python with `data_only=True` before recalculation therefore returns `None`.
 
-`openpyxl` 写入的公式没有缓存值，Excel 打开时会重算；在此之前，Python 读取这些单元格会得到空值。
-
-Use `check_formulas.py` before delivery to catch common static defects. 需要查看计算值时，请用户在 Excel 等电子表格应用中打开文件。
+Run `check_formulas.py` before delivery to catch broken references, division by zero, and syntax defects statically. When the user needs evaluated formula values, ask them to open and save the workbook in Excel or another spreadsheet application.
 
 ## Formula Verification Checklist
 

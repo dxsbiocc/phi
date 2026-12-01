@@ -23,8 +23,15 @@ const PLAN_MODE_REMINDER_MARKER = 'Plan mode turn ended without a required tool 
 const STRUCTURED_PLAN_REMINDER = `<system-reminder>
 Plan review turn ended without a required tool call.
 
-You MUST call \`propose_plan_steps\` now with the complete structured plan, or call \`ask\` if clarification is genuinely required. Never output plain text in this turn.
+You MUST call \`propose_plan_steps\` now with the complete structured plan, or call \`ask_user_question\` if clarification or hypothesis selection is genuinely required. Never output plain text in this turn.
 </system-reminder>`
+
+const OMP_SCOUT_SUBAGENT_PHRASE =
+  /parallel `scout` subagents \(default for multi-area exploration\)/g
+const OMP_STANDALONE_ASK_TOOL = /`ask`/g
+const OMP_BUILDING_TREE_BULLET = /\n?- Order for a building tree:[^\n]*/g
+const OMP_DOCS_CHANGELOG_BULLET =
+  /\n?- Update affected docs\/changelog\/release notes; delete dead code\.?/g
 
 function promptRecord(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === 'object' && !Array.isArray(value)
@@ -40,17 +47,63 @@ function textParts(message: Record<string, unknown>): string[] {
   })
 }
 
+function sanitizePlanReviewText(text: string): string {
+  return text
+    .replace(OMP_SCOUT_SUBAGENT_PHRASE, 'read-only inspection tools (`read`, `glob`, `grep`)')
+    .replace(OMP_STANDALONE_ASK_TOOL, '`ask_user_question`')
+    .replace(OMP_BUILDING_TREE_BULLET, '')
+    .replace(OMP_DOCS_CHANGELOG_BULLET, '')
+}
+
+function rewriteTextMessage<T>(
+  message: T,
+  record: Record<string, unknown>,
+  transform: (text: string) => string
+): { value: T; changed: boolean } {
+  if (typeof record.content === 'string') {
+    const nextText = transform(record.content)
+    return nextText === record.content
+      ? { value: message, changed: false }
+      : { value: { ...record, content: nextText } as T, changed: true }
+  }
+  if (!Array.isArray(record.content)) return { value: message, changed: false }
+  let changed = false
+  const content = record.content.map((part) => {
+    const block = promptRecord(part)
+    if (block?.type !== 'text' || typeof block.text !== 'string') return part
+    const nextText = transform(block.text)
+    if (nextText === block.text) return part
+    changed = true
+    return { ...block, text: nextText }
+  })
+  return changed
+    ? { value: { ...record, content } as T, changed: true }
+    : { value: message, changed: false }
+}
+
+/**
+ * Sanitizes OMP's markdown plan-mode context and reminders so `plan` review mode
+ * keeps `local://<slug>-plan.md` + `xd://propose` mechanics without foreign
+ * `scout` subagents, `ask` tool typos, or software-release changelog dogma.
+ */
+export function sanitizePlanReviewPromptContext<T>(messages: readonly T[]): T[] | undefined {
+  let changed = false
+  const next = messages.map((message) => {
+    const record = promptRecord(message)
+    const isPlanContext = record?.role === 'custom' && record.customType === PLAN_MODE_CONTEXT_TYPE
+    const isPlanReminder =
+      record?.role === 'developer' &&
+      textParts(record).some((text) => text.includes(PLAN_MODE_REMINDER_MARKER))
+    if (!record || (!isPlanContext && !isPlanReminder)) return message
+    const rewritten = rewriteTextMessage(message, record, sanitizePlanReviewText)
+    if (rewritten.changed) changed = true
+    return rewritten.value
+  })
+  return changed ? next : undefined
+}
+
 function structuredPlanReminder<T>(message: T, record: Record<string, unknown>): T {
-  if (!Array.isArray(record.content)) return message
-  return {
-    ...record,
-    content: record.content.map((part) => {
-      const block = promptRecord(part)
-      return block?.type === 'text' && typeof block.text === 'string'
-        ? { ...block, text: STRUCTURED_PLAN_REMINDER }
-        : part
-    })
-  } as T
+  return rewriteTextMessage(message, record, () => STRUCTURED_PLAN_REMINDER).value
 }
 
 /**
