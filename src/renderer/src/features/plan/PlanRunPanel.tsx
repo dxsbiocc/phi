@@ -222,9 +222,7 @@ function PlanRunBody({
             onSkip={() => onSkip(step.id)}
             onReplan={
               run.replans < PLAN_MAX_REPLANS &&
-              !run.steps.some((candidate) =>
-                ['running', 'launching', 'unknown'].includes(candidate.status)
-              ) &&
+              !run.steps.some((candidate) => ['launching', 'unknown'].includes(candidate.status)) &&
               !controller.rollbackPending &&
               !controller.replanPending &&
               controller.replan

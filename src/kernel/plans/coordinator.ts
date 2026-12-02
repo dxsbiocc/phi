@@ -1,5 +1,6 @@
 import {
-  isResearchPause,
+  isActionablePlanPause,
+  type PlanReplanParallelImpact,
   type PlanRunReplanRequest,
   type PlanRunState,
   type PlanSpec
@@ -78,7 +79,7 @@ export class KernelPlanCoordinator implements KernelPlanRuntime {
               state: event.state as unknown as JsonValue,
               // Only the desktop projection receives the evidence needed for a completion or actionable pause.
               ...(finishedState &&
-              (event.type === 'plan_run_finished' || isResearchPause(finishedState))
+              (event.type === 'plan_run_finished' || isActionablePlanPause(finishedState))
                 ? // Stored run state can hold undefined optionals the frame encoder rejects.
                   { fullState: JSON.parse(JSON.stringify(finishedState)) as JsonValue }
                 : {})
@@ -162,6 +163,18 @@ export class KernelPlanCoordinator implements KernelPlanRuntime {
 
   hasActiveWork(sessionId: string): boolean {
     return this.service.hasActiveWork(sessionId)
+  }
+
+  hasUnfinishedPlan(sessionId: string): boolean {
+    return this.service.hasUnfinishedPlan(sessionId)
+  }
+
+  previewReplanImpact(
+    sessionId: string,
+    replanRequestId: string,
+    spec: PlanSpec
+  ): Promise<PlanReplanParallelImpact | null> {
+    return this.service.previewReplanImpact(sessionId, replanRequestId, spec)
   }
 
   get(sessionId: string, runId: string): Promise<PlanRunState | null> {

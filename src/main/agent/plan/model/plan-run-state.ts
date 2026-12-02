@@ -4,6 +4,8 @@ import {
   PLAN_RUN_PAUSE_REASONS,
   PLAN_RUN_STATUSES,
   PLAN_STEP_STATUSES,
+  type PlanReplanParallelImpact,
+  type PlanReplanParallelStepRef,
   type PlanRunEvent,
   type PlanRunPause,
   type PlanRunState,
@@ -379,6 +381,22 @@ function comparableStep(step: PlanStep): unknown[] {
 function sameStep(left: PlanStep, right: PlanStep): boolean {
   return JSON.stringify(comparableStep(left)) === JSON.stringify(comparableStep(right))
 }
+export function analyzeReplanParallelImpact(
+  state: PlanRunState,
+  nextSpec: PlanSpec
+): PlanReplanParallelImpact {
+  const replacements = new Map(nextSpec.steps.map((step) => [step.id, step]))
+  const affectedRunningSteps: PlanReplanParallelStepRef[] = []
+  const preservedRunningSteps: PlanReplanParallelStepRef[] = []
+  for (const step of state.spec.steps) {
+    if (state.steps[step.id]?.status !== 'running') continue
+    const candidate = replacements.get(step.id)
+    const ref: PlanReplanParallelStepRef = { id: step.id, title: step.title }
+    if (candidate && sameStep(step, candidate)) preservedRunningSteps.push(ref)
+    else affectedRunningSteps.push(ref)
+  }
+  return { affectedRunningSteps, preservedRunningSteps }
+}
 function validateReplacement(state: PlanRunState, spec: PlanSpec): PlanSpec {
   const result = validatePlanSpec(spec)
   if (!result.ok) {
@@ -395,8 +413,9 @@ function validateReplacement(state: PlanRunState, spec: PlanSpec): PlanSpec {
   }
   const replacements = new Map(result.spec.steps.map((step) => [step.id, step]))
   for (const step of state.spec.steps) {
-    const started =
-      state.steps[step.id]?.attempts !== 0 || state.steps[step.id]?.status !== 'pending'
+    const current = state.steps[step.id]
+    if (current?.status === 'running') continue
+    const started = current?.attempts !== 0 || current?.status !== 'pending'
     if (started && (!replacements.has(step.id) || !sameStep(step, replacements.get(step.id)!))) {
       throw new PlanRunTransitionError(
         'INVALID_REPLACEMENT',
@@ -405,6 +424,22 @@ function validateReplacement(state: PlanRunState, spec: PlanSpec): PlanSpec {
     }
   }
   return result.spec
+}
+function nextStepStateForReplacement(
+  existing: PlanStepState | undefined,
+  prevStep: PlanStep | undefined,
+  nextStep: PlanStep,
+  at: string
+): PlanStepState {
+  if (!existing || (existing.attempts === 0 && existing.status === 'pending')) {
+    return pendingStep()
+  }
+  if (existing.status === 'running') {
+    return prevStep && sameStep(prevStep, nextStep) ? existing : pendingStep()
+  }
+  return existing.status === 'failed' || existing.status === 'interrupted'
+    ? { ...existing, status: 'skipped', finishedAt: at }
+    : existing
 }
 function reduceReplacement(state: PlanRunState, spec: PlanSpec, at: string): PlanRunState {
   if (state.status !== 'paused') {
@@ -416,26 +451,26 @@ function reduceReplacement(state: PlanRunState, spec: PlanSpec, at: string): Pla
   if (state.replans >= PLAN_MAX_REPLANS) {
     throw new PlanRunTransitionError('REPLAN_LIMIT_REACHED', 'Plan replan limit has been reached.')
   }
-  if (Object.values(state.steps).some((step) => step.status === 'unknown')) {
+  const stepStates = Object.values(state.steps)
+  if (stepStates.some((step) => step.status === 'unknown')) {
     throw new PlanRunTransitionError(
       'INVALID_REPLACEMENT',
       'An unknown remote launch must be reconciled before replanning.'
     )
   }
+  if (stepStates.some((step) => step.status === 'launching')) {
+    throw new PlanRunTransitionError(
+      'INVALID_REPLACEMENT',
+      'An in-flight step launch must settle before replanning.'
+    )
+  }
   const nextSpec = validateReplacement(state, spec)
+  const previousSteps = new Map(state.spec.steps.map((step) => [step.id, step]))
   const steps = Object.fromEntries<PlanStepState>(
-    nextSpec.steps.map<[string, PlanStepState]>((step) => {
-      const existing = state.steps[step.id]
-      if (!existing || (existing.attempts === 0 && existing.status === 'pending')) {
-        return [step.id, pendingStep()]
-      }
-      return [
-        step.id,
-        existing.status === 'failed' || existing.status === 'interrupted'
-          ? { ...existing, status: 'skipped', finishedAt: at }
-          : existing
-      ]
-    })
+    nextSpec.steps.map<[string, PlanStepState]>((step) => [
+      step.id,
+      nextStepStateForReplacement(state.steps[step.id], previousSteps.get(step.id), step, at)
+    ])
   )
   return {
     ...state,

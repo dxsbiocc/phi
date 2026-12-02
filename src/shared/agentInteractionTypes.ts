@@ -1,4 +1,4 @@
-import type { PlanSpec } from './planRunTypes'
+import type { PlanReplanParallelImpact, PlanSpec } from './planRunTypes'
 
 export type MissingToolId =
   'nextflow' | 'java' | 'jupyter' | 'docker' | 'singularity' | 'apptainer' | 'podman'
@@ -80,7 +80,13 @@ export type AgentUserInteractionQuestion = {
 export type AgentUserInteractionRequest = {
   requestId: string
   questions: AgentUserInteractionQuestion[]
-  planReview?: { title: string; content: string; planFilePath: string; steps?: PlanSpec }
+  planReview?: {
+    title: string
+    content: string
+    planFilePath: string
+    steps?: PlanSpec
+    replanImpact?: PlanReplanParallelImpact
+  }
   sessionId?: string
   sessionPath?: string
   sessionGeneration?: number

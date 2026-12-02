@@ -98,6 +98,11 @@ export const planEnglish = {
   revisionNotes: 'Revision notes:',
   planAwaitingReview: 'Plan awaiting review',
   planAwaitingReviewTitle: 'Plan awaiting review ·',
+  replanImpactWarningTitle: 'Approving this revised plan will stop affected running parallel steps',
+  replanImpactAffectedSteps: (steps: string) => `Will stop: ${steps}`,
+  replanImpactPreservedSteps: (steps: string) => `Unaffected (will keep running): ${steps}`,
+  replanImpactPreservedOnly: (steps: string) =>
+    `Running parallel steps remain unaffected and will continue: ${steps}`,
   revisionPlaceholder: 'Enter revision notes if changes are needed',
   planRevisionNotes: 'Plan revision notes',
   revisePlan: 'Revise',

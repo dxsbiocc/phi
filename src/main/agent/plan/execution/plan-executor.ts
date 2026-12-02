@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { AgentReport } from '../../agents/report'
 import {
   PLAN_MAX_REPORT_SUMMARY_BYTES,
+  type PlanReplanParallelStepRef,
   type PlanRunState,
   type PlanSpec,
   type PlanStep,
@@ -9,7 +10,12 @@ import {
   type PlanStepReportSummary,
   type PlanStepVerificationResult
 } from '../../../../shared/planRunTypes'
-import { createPlanRunState, reducePlanRun, type PlanRunEvent } from '../model/plan-run-state'
+import {
+  analyzeReplanParallelImpact,
+  createPlanRunState,
+  reducePlanRun,
+  type PlanRunEvent
+} from '../model/plan-run-state'
 import { validatePlanSpec } from '../model/plan-spec'
 import { planStepAgent } from '../model/plan-step-agent'
 import { selectLaunchableSteps } from '../model/plan-scheduler'
@@ -575,11 +581,33 @@ class PlanExecutorImplementation implements PlanExecutor {
     return this.transition(runId, { type: 'skip_step', stepId, at: clockNow(this.deps.clock) })
   }
 
+  private async stopAffectedSteps(
+    runId: string,
+    sessionId: string,
+    affected: PlanReplanParallelStepRef[]
+  ): Promise<void> {
+    const runActive = this.runtime.active.get(runId)
+    for (const { id: stepId } of affected) {
+      const active = runActive?.get(stepId)
+      if (!active) continue
+      active.controller.abort()
+      try {
+        await Promise.resolve(this.deps.runner.stop(sessionId, active.agentRunId))
+      } catch {
+        // Best-effort stop before applying the approved replacement.
+      }
+      runActive?.delete(stepId)
+    }
+  }
+
   replaceRemainingSteps(runId: string, spec: PlanSpec): Promise<PlanRunState> {
-    return this.transition(runId, {
-      type: 'replace_remaining_steps',
-      spec,
-      at: clockNow(this.deps.clock)
+    return this.enqueue(runId, async () => {
+      const current = requireState(this.runtime, runId)
+      const at = clockNow(this.deps.clock)
+      const preview = reducePlanRun(current, { type: 'replace_remaining_steps', spec, at })
+      const impact = analyzeReplanParallelImpact(current, preview.spec)
+      await this.stopAffectedSteps(runId, current.sessionId, impact.affectedRunningSteps)
+      return this.apply(runId, { type: 'replace_remaining_steps', spec, at })
     })
   }
 

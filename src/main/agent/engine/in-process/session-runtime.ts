@@ -21,7 +21,7 @@ import { planReviewContent } from '../../plan/plan-review-content'
 import { verifyPlanLiteratureCitations } from '../../plan/citation-verifier'
 import { validatePlanSpec } from '../../plan/model/plan-spec'
 import { unavailablePlanAgents } from '../../plan/model/plan-step-agent'
-import type { PlanSpec } from '../../../../shared/planRunTypes'
+import type { PlanReplanParallelImpact, PlanSpec } from '../../../../shared/planRunTypes'
 import {
   AutoCompactionDefaults,
   AutoCompactionOverrides,
@@ -305,6 +305,38 @@ function reviewTitle(goal: string): string {
   return Array.from(goal).slice(0, 120).join('')
 }
 
+function activeReplanRequestId(entry: SessionEntry | undefined): string | undefined {
+  return (entry?.result.session.getPlanModeState() as { replanRequestId?: string } | undefined)
+    ?.replanRequestId
+}
+
+async function previewStructuredReplanImpact(
+  entry: SessionEntry | undefined,
+  runtimeSessionId: string,
+  replanRequestId: string | undefined,
+  spec: PlanSpec
+): Promise<PlanReplanParallelImpact | null> {
+  const runtime = entry?.kernelPlanRuntime
+  if (!replanRequestId || !runtime?.previewReplanImpact) return null
+  return runtime.previewReplanImpact(runtimeSessionId, replanRequestId, spec).catch(() => null)
+}
+
+async function applyPlanReviewChoice(
+  entry: SessionEntry | undefined,
+  runtimeSessionId: string,
+  spec: PlanSpec,
+  choice: PlanReviewChoice,
+  replanRequestId: string | undefined
+): Promise<void> {
+  const runtime = entry?.kernelPlanRuntime
+  if (!runtime) return
+  if (choice.decision === 'approve') {
+    await runtime.approved(runtimeSessionId, spec, replanRequestId)
+  } else if (choice.decision === 'cancel') {
+    runtime.cancelled(runtimeSessionId, replanRequestId)
+  }
+}
+
 async function reviewStructuredPlan(
   runtimeSessionId: string,
   input: unknown
@@ -319,9 +351,13 @@ async function reviewStructuredPlan(
   const cited = await verifyPlanLiteratureCitations(validated.spec)
   if (!cited.ok) return cited
   const verifiedSpec = cited.spec
-  const replanRequestId = (
-    entry?.result.session.getPlanModeState() as { replanRequestId?: string } | undefined
-  )?.replanRequestId
+  const replanRequestId = activeReplanRequestId(entry)
+  const replanImpact = await previewStructuredReplanImpact(
+    entry,
+    runtimeSessionId,
+    replanRequestId,
+    verifiedSpec
+  )
   const choice = (await requestHost(
     'planReview.request',
     {
@@ -330,15 +366,12 @@ async function reviewStructuredPlan(
       planContent: planReviewContent(verifiedSpec),
       planFilePath: 'local://PLAN.md',
       steps: verifiedSpec,
-      ...(replanRequestId ? { replanRequestId } : {})
+      ...(replanRequestId ? { replanRequestId } : {}),
+      ...(replanImpact ? { replanImpact } : {})
     },
     { originSessionId: runtimeSessionId }
   )) as PlanReviewChoice
-  if (choice.decision === 'approve') {
-    await entry?.kernelPlanRuntime?.approved(runtimeSessionId, verifiedSpec, replanRequestId)
-  } else if (choice.decision === 'cancel') {
-    entry?.kernelPlanRuntime?.cancelled(runtimeSessionId, replanRequestId)
-  }
+  await applyPlanReviewChoice(entry, runtimeSessionId, verifiedSpec, choice, replanRequestId)
   return { ok: true, spec: verifiedSpec, choice }
 }
 

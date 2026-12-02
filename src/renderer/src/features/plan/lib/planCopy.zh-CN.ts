@@ -93,6 +93,11 @@ export const planChinese = {
   revisionNotes: '修改意见：',
   planAwaitingReview: '计划等待评审',
   planAwaitingReviewTitle: '计划等待评审 ·',
+  replanImpactWarningTitle: '批准此修订计划将先终止受影响的并行步骤',
+  replanImpactAffectedSteps: (steps: string) => `将先终止：${steps}`,
+  replanImpactPreservedSteps: (steps: string) => `不受影响（继续运行）：${steps}`,
+  replanImpactPreservedOnly: (steps: string) =>
+    `以下正在运行的并行步骤不受影响，批准后将继续执行：${steps}`,
   revisionPlaceholder: '需要修改时，写下调整意见',
   planRevisionNotes: '计划修改意见',
   revisePlan: '修改',

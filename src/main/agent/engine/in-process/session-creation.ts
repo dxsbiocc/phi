@@ -212,7 +212,8 @@ export async function createSession(
     planModeActive: () => parentRef.current?.session.getPlanModeState()?.enabled === true,
     planExecuteModeActive: () => Boolean(sessions.get(sessionId)?.planStepsProposal),
     activePlanReadOnly: () =>
-      dependencies.kernelServices?.plans?.hasActiveWork?.(sessionId) === true,
+      (dependencies.kernelServices?.plans?.hasUnfinishedPlan?.(sessionId) ??
+        dependencies.kernelServices?.plans?.hasActiveWork?.(sessionId)) === true,
     isReadOnlyPlanningTool: (toolName) =>
       !isBlockedPlanningCustomTool(toolName, resourceSnapshot.phiAgents) &&
       sessions.get(sessionId)?.readOnlyToolNames?.has(toolName) === true,

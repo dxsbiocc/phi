@@ -1,6 +1,7 @@
-import { Box, IconButton, Paper, Stack, TextField, Typography } from '@mui/material'
+import { Alert, Box, IconButton, Paper, Stack, TextField, Typography } from '@mui/material'
 import { useState } from 'react'
 
+import type { PlanReplanParallelImpact } from '../../../../../shared/planRunTypes'
 import type { AgentUserInteractionRequest, AgentUserInteractionResponse } from '../../../types'
 import { useUiLanguage } from '../../../lib/i18n'
 import MarkdownContent from '../../../components/MarkdownContent'
@@ -40,6 +41,54 @@ function ReviewContent({ plan, cwd }: { plan: ReviewPlan; cwd: string }): React.
         <MarkdownContent text={plan.content} cwd={cwd} />
       )}
     </Box>
+  )
+}
+
+function formatImpactSteps(steps: PlanReplanParallelImpact['affectedRunningSteps']): string {
+  return steps.map((step) => step.title || step.id).join(planCopy.listSeparator)
+}
+
+function ReviewParallelImpactNotice({
+  impact
+}: {
+  impact?: PlanReplanParallelImpact
+}): React.JSX.Element | null {
+  if (
+    !impact ||
+    (impact.affectedRunningSteps.length === 0 && impact.preservedRunningSteps.length === 0)
+  ) {
+    return null
+  }
+  if (impact.affectedRunningSteps.length > 0) {
+    return (
+      <Alert
+        severity="warning"
+        variant="outlined"
+        data-phi-replan-impact="warning"
+        sx={{ py: 0.75 }}
+      >
+        <Stack spacing={0.25}>
+          <Typography variant="body2" sx={{ fontWeight: 600 }}>
+            {planCopy.replanImpactWarningTitle}
+          </Typography>
+          <Typography variant="body2">
+            {planCopy.replanImpactAffectedSteps(formatImpactSteps(impact.affectedRunningSteps))}
+          </Typography>
+          {impact.preservedRunningSteps.length > 0 ? (
+            <Typography variant="body2" color="text.secondary">
+              {planCopy.replanImpactPreservedSteps(formatImpactSteps(impact.preservedRunningSteps))}
+            </Typography>
+          ) : null}
+        </Stack>
+      </Alert>
+    )
+  }
+  return (
+    <Alert severity="info" variant="outlined" data-phi-replan-impact="preserved" sx={{ py: 0.75 }}>
+      <Typography variant="body2">
+        {planCopy.replanImpactPreservedOnly(formatImpactSteps(impact.preservedRunningSteps))}
+      </Typography>
+    </Alert>
   )
 }
 
@@ -113,6 +162,7 @@ export function PlanReviewPanel({
       <Stack spacing={1.25}>
         <ReviewHeading title={plan.title} />
         <ReviewContent plan={plan} cwd={request.cwd ?? ''} />
+        <ReviewParallelImpactNotice impact={plan.replanImpact} />
         <ReviewActions
           note={note}
           onNote={(value) => setDraft({ requestId: request.requestId, note: value })}

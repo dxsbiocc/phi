@@ -5,6 +5,7 @@ import type { PlanSpecValidationResult } from './model/plan-spec'
 import type { PlanProvenanceReportBundle } from './provenance-report'
 import type { PlanStalenessReport, StepEvidenceFingerprint } from '../scientific-context/staleness'
 import type {
+  PlanReplanParallelImpact,
   PlanRunFinishedEvent,
   PlanRunReplanRequest,
   PlanRunState,
@@ -75,6 +76,7 @@ export interface PlanRunService {
     guard?: ApprovedPlanStartGuard
   ): Promise<PlanRunState>
   hasActiveWork(phiSessionId: string): boolean
+  hasUnfinishedPlan(phiSessionId: string): boolean
   list(phiSessionId: string): Promise<PlanRunState[]>
   get(phiSessionId: string, runId: string): Promise<PlanRunState | null>
   pause(phiSessionId: string, runId: string): Promise<PlanRunState>
@@ -97,6 +99,11 @@ export interface PlanRunService {
     requestId: string,
     spec: unknown
   ): Promise<PlanSpecValidationResult>
+  previewReplanImpact(
+    phiSessionId: string,
+    requestId: string,
+    spec: PlanSpec
+  ): Promise<PlanReplanParallelImpact | null>
   applyApprovedReplan(
     phiSessionId: string,
     runtimeSessionId: string,

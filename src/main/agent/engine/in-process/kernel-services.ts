@@ -1,4 +1,8 @@
-import type { PlanRunState, PlanSpec } from '../../../../shared/planRunTypes'
+import type {
+  PlanReplanParallelImpact,
+  PlanRunState,
+  PlanSpec
+} from '../../../../shared/planRunTypes'
 import type { AgentRunAdmission, AgentRunListener, AgentRunSnapshot } from '../../agents/registry'
 
 /**
@@ -14,6 +18,12 @@ export interface KernelPlanRuntime {
   approved(sessionId: string, spec: PlanSpec, replanRequestId?: string): Promise<PlanRunState>
   cancelled(sessionId: string, replanRequestId?: string): void
   hasActiveWork?(sessionId: string): boolean
+  hasUnfinishedPlan?(sessionId: string): boolean
+  previewReplanImpact?(
+    sessionId: string,
+    replanRequestId: string,
+    spec: PlanSpec
+  ): Promise<PlanReplanParallelImpact | null>
 }
 
 export interface KernelRuntimeServices {

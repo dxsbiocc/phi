@@ -245,14 +245,28 @@ export interface PlanRunTimelineSnapshot {
   steps: PlanRunTimelineStepSnapshot[]
 }
 
+export interface PlanReplanParallelStepRef {
+  id: string
+  title: string
+}
+
+export interface PlanReplanParallelImpact {
+  affectedRunningSteps: PlanReplanParallelStepRef[]
+  preservedRunningSteps: PlanReplanParallelStepRef[]
+}
+
 export interface ResearchPlanPausedEvent {
   type: 'research_plan_paused'
   runId: string
   stepId: string
+  stepTitle?: string
   attempt: number
   reason: 'needs_input' | 'step_failed'
   originalQuestion: string
+  isResearch?: boolean
+  error?: string
   report?: string
+  runningSteps?: PlanReplanParallelStepRef[]
 }
 
 /** Identifies one paused attempt without persisting its scientific evidence a second time. */
@@ -261,6 +275,13 @@ export type ResearchPauseIdentity = Pick<ResearchPlanPausedEvent, 'runId' | 'ste
 export function isResearchPause(state: PlanRunState): boolean {
   return Boolean(
     state.spec.researchQuestion &&
+    state.status === 'paused' &&
+    (state.pause?.reason === 'needs_input' || state.pause?.reason === 'step_failed')
+  )
+}
+
+export function isActionablePlanPause(state: PlanRunState): boolean {
+  return (
     state.status === 'paused' &&
     (state.pause?.reason === 'needs_input' || state.pause?.reason === 'step_failed')
   )

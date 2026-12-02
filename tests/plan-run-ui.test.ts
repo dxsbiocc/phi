@@ -408,8 +408,16 @@ test('replan is offered for a paused problem only when supported and under the l
     ...run,
     steps: [...run.steps, { ...run.steps[0]!, id: 'parallel', status: 'running' as const }]
   }
-  assert.doesNotMatch(
+  assert.match(
     render(concurrentlyRunning, async () => undefined),
+    /aria-label="Replan remaining steps"/
+  )
+  const concurrentlyLaunching = {
+    ...run,
+    steps: [...run.steps, { ...run.steps[0]!, id: 'parallel', status: 'launching' as const }]
+  }
+  assert.doesNotMatch(
+    render(concurrentlyLaunching, async () => undefined),
     /aria-label="Replan remaining steps"/
   )
   const cleanupPending = renderToStaticMarkup(

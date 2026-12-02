@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 
 import type {
+  PlanReplanParallelImpact,
   PlanRunFinishedEvent,
   PlanRunReplanRequest,
   PlanRunState,
@@ -31,7 +32,7 @@ import {
   type PlanStalenessReport,
   type StepEvidenceFingerprint
 } from '../scientific-context/staleness'
-import { reducePlanRun } from './model/plan-run-state'
+import { analyzeReplanParallelImpact, reducePlanRun } from './model/plan-run-state'
 import { validatePlanSpec, type PlanSpecValidationResult } from './model/plan-spec'
 import type {
   ApprovedPlanStartGuard,
@@ -67,11 +68,11 @@ interface PendingReplan {
   cancelling: boolean
 }
 
-function isFullyPaused(state: PlanRunState): boolean {
+function canReplanState(state: PlanRunState): boolean {
   return (
     state.status === 'paused' &&
-    !Object.values(state.steps).some((step) =>
-      ['running', 'launching', 'unknown'].includes(step.status)
+    !Object.values(state.steps).some(
+      (step) => step.status === 'launching' || step.status === 'unknown'
     )
   )
 }
@@ -351,6 +352,12 @@ class PlanRunServiceImplementation<
       )
   }
 
+  hasUnfinishedPlan(phiSessionId: string): boolean {
+    return this.store
+      .list(phiSessionId)
+      .some((state) => state.status === 'running' || state.status === 'paused')
+  }
+
   async list(phiSessionId: string): Promise<PlanRunState[]> {
     await this.recoverSession(phiSessionId)
     return this.store
@@ -479,7 +486,7 @@ class PlanRunServiceImplementation<
     this.replanAdmissions.add(phiSessionId)
     try {
       const state = await this.requireActive(phiSessionId, runId)
-      if (!isFullyPaused(state)) {
+      if (!canReplanState(state)) {
         throw new Error('The plan must be fully paused before replanning.')
       }
       if (state.replans >= PLAN_MAX_REPLANS) throw new Error('Plan replan limit has been reached.')
@@ -489,7 +496,7 @@ class PlanRunServiceImplementation<
       const reused = await this.reuseOrClearReplan(phiSessionId, runtimeSessionId, state)
       if (reused) return reused
       const current = this.executor.get(runId)
-      if (!current || current.sessionId !== phiSessionId || !isFullyPaused(current)) {
+      if (!current || current.sessionId !== phiSessionId || !canReplanState(current)) {
         throw new Error('The plan must be fully paused before replanning.')
       }
       const request: PendingReplan = {
@@ -585,6 +592,22 @@ class PlanRunServiceImplementation<
     } catch (error) {
       return { ok: false, errors: [error instanceof Error ? error.message : String(error)] }
     }
+  }
+
+  async previewReplanImpact(
+    phiSessionId: string,
+    requestId: string,
+    spec: PlanSpec
+  ): Promise<PlanReplanParallelImpact | null> {
+    const request = this.replanRequests.get(phiSessionId)
+    if (!request || request.requestId !== requestId || request.cancelling) return null
+    const state = await this.get(phiSessionId, request.runId)
+    if (!state) return null
+    const impact = analyzeReplanParallelImpact(state, spec)
+    if (impact.affectedRunningSteps.length === 0 && impact.preservedRunningSteps.length === 0) {
+      return null
+    }
+    return impact
   }
 
   private async recoverCommittedReplacement(

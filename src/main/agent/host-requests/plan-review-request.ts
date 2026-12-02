@@ -3,7 +3,11 @@ import type { BrowserWindow } from 'electron'
 import type { PhiHostRequestContext } from '../engine/types'
 import type { AgentUserInteractionInput, waitForAgentUserInteraction } from '../user-interaction'
 import { isRecord } from '../../../shared/guards'
-import type { PlanSpec } from '../../../shared/planRunTypes'
+import type {
+  PlanReplanParallelImpact,
+  PlanReplanParallelStepRef,
+  PlanSpec
+} from '../../../shared/planRunTypes'
 import { verifyPlanLiteratureCitations } from '../plan/citation-verifier'
 import { validatePlanSpec } from '../plan/model/plan-spec'
 
@@ -96,6 +100,7 @@ interface ValidPlanReviewRequest {
   planFilePath: string
   steps?: PlanSpec
   replanRequestId?: string
+  replanImpact?: PlanReplanParallelImpact
 }
 
 interface PlanReviewTarget {
@@ -109,6 +114,57 @@ function readPlanSteps(value: unknown, projectRoot: string | undefined): PlanSpe
   const validated = validatePlanSpec(value, projectRoot)
   if (!validated.ok) throw new Error('Invalid plan review request')
   return validated.spec
+}
+
+function readPlanReplanStepRefs(value: unknown): PlanReplanParallelStepRef[] | null {
+  if (!Array.isArray(value)) return null
+  const refs: PlanReplanParallelStepRef[] = []
+  for (const item of value) {
+    if (!isRecord(item) || typeof item.id !== 'string' || typeof item.title !== 'string') {
+      return null
+    }
+    const id = item.id.trim()
+    if (!id) return null
+    refs.push({ id, title: item.title.trim() })
+  }
+  return refs
+}
+
+function readPlanReplanImpact(value: unknown): PlanReplanParallelImpact | undefined {
+  if (!isRecord(value)) return undefined
+  const affectedRunningSteps = readPlanReplanStepRefs(value.affectedRunningSteps)
+  const preservedRunningSteps = readPlanReplanStepRefs(value.preservedRunningSteps)
+  if (!affectedRunningSteps || !preservedRunningSteps) return undefined
+  if (affectedRunningSteps.length === 0 && preservedRunningSteps.length === 0) return undefined
+  return { affectedRunningSteps, preservedRunningSteps }
+}
+
+function isValidPlanReviewFields(fields: {
+  runtimeSessionId?: string
+  title?: string
+  content?: string
+  planFilePath?: string
+  steps?: PlanSpec
+  replanRequestId?: string
+}): fields is {
+  runtimeSessionId: string
+  title: string
+  content: string
+  planFilePath: string
+  steps?: PlanSpec
+  replanRequestId?: string
+} {
+  return Boolean(
+    fields.runtimeSessionId &&
+    fields.title &&
+    Array.from(fields.title).length <= 120 &&
+    fields.content?.trim() &&
+    Buffer.byteLength(fields.content, 'utf8') <= 64 * 1024 &&
+    fields.planFilePath &&
+    /^local:\/\/[A-Za-z0-9_-]+\.md$/.test(fields.planFilePath) &&
+    (fields.replanRequestId === undefined ||
+      (fields.replanRequestId.length <= 200 && Boolean(fields.steps)))
+  )
 }
 
 function readPlanReviewRequest<StoredEvent>(
@@ -125,25 +181,19 @@ function readPlanReviewRequest<StoredEvent>(
     runtimeSessionId ? deps.runs.findByRuntimeSessionId(runtimeSessionId)?.cwd : undefined
   )
   const replanRequestId = deps.fields.optionalStringField(record, 'replanRequestId')
-  if (
-    !runtimeSessionId ||
-    !title ||
-    Array.from(title).length > 120 ||
-    !content?.trim() ||
-    Buffer.byteLength(content, 'utf8') > 64 * 1024 ||
-    !planFilePath ||
-    !/^local:\/\/[A-Za-z0-9_-]+\.md$/.test(planFilePath) ||
-    (replanRequestId !== undefined && (replanRequestId.length > 200 || !steps))
-  ) {
+  const replanImpact = readPlanReplanImpact(record.replanImpact)
+  const fields = { runtimeSessionId, title, content, planFilePath, steps, replanRequestId }
+  if (!isValidPlanReviewFields(fields)) {
     throw new Error('Invalid plan review request')
   }
   return {
-    runtimeSessionId,
-    title,
-    content,
-    planFilePath,
+    runtimeSessionId: fields.runtimeSessionId,
+    title: fields.title,
+    content: fields.content,
+    planFilePath: fields.planFilePath,
     ...(steps ? { steps } : {}),
-    ...(replanRequestId ? { replanRequestId } : {})
+    ...(replanRequestId ? { replanRequestId } : {}),
+    ...(replanImpact ? { replanImpact } : {})
   }
 }
 
@@ -296,7 +346,8 @@ export function createPlanReviewRequest<StoredEvent>(
           title: request.title,
           content: request.content,
           planFilePath: request.planFilePath,
-          ...(request.steps ? { steps: request.steps } : {})
+          ...(request.steps ? { steps: request.steps } : {}),
+          ...(request.replanImpact ? { replanImpact: request.replanImpact } : {})
         },
         sessionId: target.run.phiSessionId,
         sessionPath: deps.sessions.sessionPath(target.run.phiSessionId),
