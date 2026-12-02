@@ -364,6 +364,8 @@ function persistToolExecutionStart(
   if (summary.type !== 'tool_execution_start' || typeof summary.toolCallId !== 'string')
     return undefined
   run.sdkToolCallIds.add(summary.toolCallId)
+  // Once claimed by SDK tool execution, persistToolResultMessage never reads pendingProviderToolCalls.
+  run.pendingProviderToolCalls.delete(summary.toolCallId)
   if (summary.toolName === 'browser') run.browserSdkToolCallIds.add(summary.toolCallId)
   if (isAgentDelegationStart(summary)) {
     run.agentToolCallIds.add(summary.toolCallId)
@@ -421,6 +423,7 @@ function forwardNonToolExecutionEnd(
     return withRunId(run, summary)
   }
   run.sdkToolCallIds.add(summary.toolCallId)
+  run.pendingProviderToolCalls.delete(summary.toolCallId)
   return undefined
 }
 

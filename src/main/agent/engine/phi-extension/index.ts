@@ -6,6 +6,7 @@ import { createNextActionInstructionExtension } from './extensions/next-action'
 import { createPlanReviewToolGuardExtension } from './extensions/plan-review'
 import { createProjectToolBoundaryExtension } from './extensions/project-boundary'
 import { createRemoteUrlGuardExtension } from './extensions/remote-url-guard'
+import { createSpecialistExecutionGuardExtension } from './extensions/specialist-execution-guard'
 import { createSpecialistFallbackExtension } from './extensions/specialist-fallback'
 import { createBridgeToolApprovalExtension } from './extensions/tool-approval'
 import { createAutoWorkModeExtension } from './extensions/auto-work-mode'
@@ -47,6 +48,10 @@ export {
   type ExecutionHarnessOptions
 } from './extensions/execution-harness'
 export {
+  createSpecialistExecutionGuardExtension,
+  type SpecialistExecutionGuardOptions
+} from './extensions/specialist-execution-guard'
+export {
   inspectPrematureStop,
   inspectToolPreflight,
   inspectToolResultGuidance,
@@ -76,6 +81,11 @@ export {
 export type { EnvironmentBinding, ToolCallRewrite } from './lib/environment'
 export { evaluateSpecialistFallback } from './lib/fallback'
 export type { SpecialistFallbackDecision, SpecialistToolCall } from './lib/fallback'
+export {
+  resolveMainPromptActiveTools,
+  type MainPromptExtensionResources,
+  type MainPromptToolSession
+} from './lib/phi-main-system-prompt'
 export {
   planModeToolDecision,
   sanitizePlanReviewPromptContext,
@@ -149,6 +159,7 @@ export function createSpecialistExtensions(
   return [
     createRemoteUrlGuardExtension(),
     createPlanReviewToolGuardExtension(host),
+    createSpecialistExecutionGuardExtension(),
     ...(config.projectBound
       ? [createOutsideProjectBoundary(config, host, approvedOutsideProject)]
       : []),

@@ -225,6 +225,69 @@ function workModePromptBlocks(workMode: PhiWorkMode | undefined): string[] {
   return []
 }
 
+export interface MainPromptToolSession {
+  getEnabledToolNames?: () => string[]
+  getActiveToolNames?: () => string[]
+}
+
+export interface MainPromptExtensionResources {
+  getExtensions(): {
+    extensions: ReadonlyArray<{ tools: ReadonlyMap<string, unknown> }>
+  }
+}
+
+const DEFAULT_BUILTIN_MAIN_TOOL_NAMES = [
+  'bash',
+  'read',
+  'write',
+  'edit',
+  'multi_edit',
+  'glob',
+  'grep',
+  'find',
+  'ls',
+  'eval',
+  'todo',
+  'wait',
+  'ask',
+  'web_search'
+] as const
+
+/**
+ * Computes the active tool set for `buildPhiMainSystemPrompt`.
+ * Once the live session exists, reads its enabled tools (direct + `xd://` mounted),
+ * which OMP updates before invoking `rebuildSystemPrompt` on plan-mode, MCP, and
+ * capability-refresh transitions. During initial `createAgentSession` construction
+ * (before the session reference is assigned), falls back to built-in + custom +
+ * extension-registered tool names so registered tools are never accidentally pruned.
+ */
+export function resolveMainPromptActiveTools(input: {
+  session?: MainPromptToolSession
+  customTools: ReadonlyArray<{ name: string }>
+  resources?: MainPromptExtensionResources
+  extraToolNames?: Iterable<string>
+}): ReadonlySet<string> {
+  const liveNames = input.session?.getEnabledToolNames?.() ?? input.session?.getActiveToolNames?.()
+  if (liveNames !== undefined) {
+    return new Set(liveNames)
+  }
+  const names = new Set<string>(DEFAULT_BUILTIN_MAIN_TOOL_NAMES)
+  for (const tool of input.customTools) {
+    if (tool.name) names.add(tool.name)
+  }
+  if (input.resources) {
+    for (const ext of input.resources.getExtensions().extensions) {
+      for (const name of ext.tools.keys()) names.add(name)
+    }
+  }
+  if (input.extraToolNames) {
+    for (const name of input.extraToolNames) {
+      if (name) names.add(name)
+    }
+  }
+  return names
+}
+
 /** Owns the provider-facing Phi scientific identity while retaining runtime tool mechanics. */
 export function buildPhiMainSystemPrompt(
   defaultPrompt: string[],

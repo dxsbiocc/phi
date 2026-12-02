@@ -3,13 +3,16 @@ import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { PhiSessionManifest } from './session-store'
 import { fieldsFromMode, modeFromFields } from '../../../shared/sessionMode'
+import { SessionManifestCache, statManifestFile, type ManifestStatStamp } from './manifest-cache'
 import {
   assertRuntimeReferenceProject,
   assertKernelRuntimeReferenceProject,
   excludesLocalJournalPath,
   parseKernelRuntimeReference,
   parseRuntimeReference,
-  RuntimeReferenceError
+  RuntimeReferenceError,
+  type KernelRuntimeRef,
+  type PhiRuntimeRef
 } from './runtime-reference'
 
 // Keep malformed input on disk while exposing only a diagnostic, never an unchecked locator.
@@ -17,6 +20,28 @@ const invalidReference = Symbol('invalidRuntimeReference')
 type ReadManifest = Omit<PhiSessionManifest, 'runtimeRecoveryError'> & {
   runtimeRecoveryError?: PhiSessionManifest['runtimeRecoveryError']
   [invalidReference]?: unknown
+}
+
+export interface PreparedManifestWrite {
+  readonly rawJson: string
+  readonly parsedRuntimeRef?: PhiRuntimeRef
+  readonly parsedKernelRuntimeRef?: KernelRuntimeRef
+  readonly hasInvalidRef: boolean
+}
+
+const manifestCache = new SessionManifestCache<ReadManifest>()
+
+function cloneManifest(manifest: ReadManifest): ReadManifest {
+  const { runtimeRef, kernelRuntimeRef } = manifest
+  const cloned = structuredClone(manifest) as ReadManifest
+  // parseRuntimeReference / parseKernelRuntimeReference return deeply frozen values;
+  // restoring those frozen references preserves Object.isFrozen invariants and prevents mutation.
+  if (runtimeRef !== undefined) cloned.runtimeRef = runtimeRef
+  if (kernelRuntimeRef !== undefined) cloned.kernelRuntimeRef = kernelRuntimeRef
+  if (Object.hasOwn(manifest, invalidReference)) {
+    cloned[invalidReference] = structuredClone(manifest[invalidReference])
+  }
+  return cloned
 }
 
 function readKernelReferenceFromRuntimeField(manifest: ReadManifest, raw: unknown): boolean {
@@ -43,52 +68,96 @@ function readKernelReferenceFromRuntimeField(manifest: ReadManifest, raw: unknow
   return true
 }
 
-export function readManifestFile(path: string, sessionId: string): PhiSessionManifest {
-  const manifest = JSON.parse(readFileSync(path, 'utf8')) as ReadManifest
+function validateRuntimeRefField(manifest: ReadManifest, sessionId: string): void {
+  const raw = manifest.runtimeRef
+  if (readKernelReferenceFromRuntimeField(manifest, raw)) return
+  try {
+    manifest.runtimeRef = parseRuntimeReference(raw, sessionId)
+    assertRuntimeReferenceProject(manifest, manifest.runtimeRef)
+  } catch (error) {
+    manifest[invalidReference] = raw
+    delete manifest.runtimeRef
+    manifest.runtimeRecoveryError = {
+      code: error instanceof RuntimeReferenceError ? error.code : 'INVALID_RUNTIME_REFERENCE',
+      message: '远程会话定位信息无法验证；本地时间线仍可查看，需要显式恢复'
+    }
+  }
+}
+
+function validateKernelRuntimeRefField(manifest: ReadManifest): void {
+  try {
+    manifest.kernelRuntimeRef = parseKernelRuntimeReference(manifest.kernelRuntimeRef)
+    assertKernelRuntimeReferenceProject(manifest, manifest.kernelRuntimeRef)
+  } catch (error) {
+    delete manifest.kernelRuntimeRef
+    manifest.runtimeRecoveryError = {
+      code: error instanceof RuntimeReferenceError ? error.code : 'INVALID_RUNTIME_REFERENCE',
+      message: '内核会话定位信息无法验证；本地时间线仍可查看，需要显式恢复'
+    }
+  }
+}
+
+function parseManifestJson(rawJson: string, sessionId: string): ReadManifest {
+  const manifest = JSON.parse(rawJson) as ReadManifest
   if (manifest.schemaVersion !== 1 || manifest.sessionId !== sessionId) {
     throw new Error('Invalid session manifest identity')
   }
   manifest.workMode ??= fieldsFromMode(modeFromFields(manifest)).workMode
   delete manifest.runtimeRecoveryError
   if (Object.hasOwn(manifest, 'runtimeRef')) {
-    const raw = manifest.runtimeRef
-    if (!readKernelReferenceFromRuntimeField(manifest, raw)) {
-      try {
-        manifest.runtimeRef = parseRuntimeReference(raw, sessionId)
-        assertRuntimeReferenceProject(manifest, manifest.runtimeRef)
-      } catch (error) {
-        manifest[invalidReference] = raw
-        delete manifest.runtimeRef
-        manifest.runtimeRecoveryError = {
-          code: error instanceof RuntimeReferenceError ? error.code : 'INVALID_RUNTIME_REFERENCE',
-          message: '远程会话定位信息无法验证；本地时间线仍可查看，需要显式恢复'
-        }
-      }
-    }
+    validateRuntimeRefField(manifest, sessionId)
   }
   if (Object.hasOwn(manifest, 'kernelRuntimeRef')) {
-    try {
-      manifest.kernelRuntimeRef = parseKernelRuntimeReference(manifest.kernelRuntimeRef)
-      assertKernelRuntimeReferenceProject(manifest, manifest.kernelRuntimeRef)
-    } catch (error) {
-      delete manifest.kernelRuntimeRef
-      manifest.runtimeRecoveryError = {
-        code: error instanceof RuntimeReferenceError ? error.code : 'INVALID_RUNTIME_REFERENCE',
-        message: '内核会话定位信息无法验证；本地时间线仍可查看，需要显式恢复'
-      }
-    }
+    validateKernelRuntimeRefField(manifest)
   }
   return manifest
 }
 
-export function writeManifestFile(directory: string, manifest: PhiSessionManifest): void {
-  if (manifest.runtimeRef) {
-    const ref = parseRuntimeReference(manifest.runtimeRef, manifest.sessionId)
-    assertRuntimeReferenceProject(manifest, ref)
+export function readManifestFileEntry(
+  path: string,
+  sessionId: string
+): { manifest: PhiSessionManifest; rawJson: string } {
+  let stat: ManifestStatStamp
+  try {
+    stat = statManifestFile(path)
+  } catch (error) {
+    manifestCache.delete(path)
+    throw error
   }
-  if (manifest.kernelRuntimeRef) {
-    const ref = parseKernelRuntimeReference(manifest.kernelRuntimeRef)
-    assertKernelRuntimeReferenceProject(manifest, ref)
+  const cached = manifestCache.getIfFresh(path, stat)
+  if (cached) {
+    if (cached.manifest.schemaVersion !== 1 || cached.manifest.sessionId !== sessionId) {
+      throw new Error('Invalid session manifest identity')
+    }
+    return { manifest: cloneManifest(cached.manifest), rawJson: cached.rawJson }
+  }
+  try {
+    const rawJson = readFileSync(path, 'utf8')
+    const parsed = parseManifestJson(rawJson, sessionId)
+    manifestCache.set(path, { stat, rawJson, manifest: parsed })
+    return { manifest: cloneManifest(parsed), rawJson }
+  } catch (error) {
+    manifestCache.delete(path)
+    throw error
+  }
+}
+
+export function readManifestFile(path: string, sessionId: string): PhiSessionManifest {
+  return readManifestFileEntry(path, sessionId).manifest
+}
+
+export function prepareManifestWrite(manifest: PhiSessionManifest): PreparedManifestWrite {
+  const parsedRuntimeRef = manifest.runtimeRef
+    ? parseRuntimeReference(manifest.runtimeRef, manifest.sessionId)
+    : undefined
+  if (parsedRuntimeRef) {
+    assertRuntimeReferenceProject(manifest, parsedRuntimeRef)
+  }
+  const parsedKernelRuntimeRef = manifest.kernelRuntimeRef
+    ? parseKernelRuntimeReference(manifest.kernelRuntimeRef)
+    : undefined
+  if (parsedKernelRuntimeRef) {
+    assertKernelRuntimeReferenceProject(manifest, parsedKernelRuntimeRef)
   }
   const document: Record<string | symbol, unknown> = { ...manifest }
   delete document.runtimeRecoveryError
@@ -96,18 +165,93 @@ export function writeManifestFile(directory: string, manifest: PhiSessionManifes
     document.runtimeRef = manifest.kernelRuntimeRef
     delete document.kernelRuntimeRef
   }
-  if (Object.hasOwn(document, invalidReference)) document.runtimeRef = document[invalidReference]
+  const hasInvalidRef = Object.hasOwn(document, invalidReference)
+  if (hasInvalidRef) document.runtimeRef = document[invalidReference]
+  return {
+    rawJson: `${JSON.stringify(document, null, 2)}\n`,
+    parsedRuntimeRef,
+    parsedKernelRuntimeRef,
+    hasInvalidRef
+  }
+}
+
+function buildCachedManifest(sessionId: string, prepared: PreparedManifestWrite): ReadManifest {
+  if (prepared.hasInvalidRef) {
+    return parseManifestJson(prepared.rawJson, sessionId)
+  }
+  const cached = JSON.parse(prepared.rawJson) as ReadManifest
+  cached.workMode ??= fieldsFromMode(modeFromFields(cached)).workMode
+  delete cached.runtimeRecoveryError
+  if (prepared.parsedKernelRuntimeRef?.host.kind === 'ssh') {
+    delete cached.runtimeRef
+    cached.kernelRuntimeRef = prepared.parsedKernelRuntimeRef
+  } else {
+    if (prepared.parsedKernelRuntimeRef) cached.kernelRuntimeRef = prepared.parsedKernelRuntimeRef
+    if (prepared.parsedRuntimeRef) cached.runtimeRef = prepared.parsedRuntimeRef
+  }
+  return cached
+}
+
+function isPersistedManifestIdentical(manifestPath: string, rawJson: string): boolean {
+  const cached = manifestCache.peek(manifestPath)
+  if (!cached || cached.rawJson !== rawJson) return false
+  try {
+    const stat = statManifestFile(manifestPath)
+    return manifestCache.getIfFresh(manifestPath, stat) !== undefined
+  } catch {
+    manifestCache.delete(manifestPath)
+    return false
+  }
+}
+
+function cacheWrittenManifest(
+  manifestPath: string,
+  manifest: PhiSessionManifest,
+  prepared: PreparedManifestWrite
+): void {
+  if (manifest.schemaVersion !== 1 || typeof manifest.sessionId !== 'string') {
+    manifestCache.delete(manifestPath)
+    return
+  }
+  try {
+    const stat = statManifestFile(manifestPath)
+    const cachedManifest = buildCachedManifest(manifest.sessionId, prepared)
+    manifestCache.set(manifestPath, { stat, rawJson: prepared.rawJson, manifest: cachedManifest })
+  } catch {
+    manifestCache.delete(manifestPath)
+  }
+}
+
+export function writeManifestFile(directory: string, manifest: PhiSessionManifest): void {
+  const prepared = prepareManifestWrite(manifest)
+  const manifestPath = join(directory, 'manifest.json')
+  if (isPersistedManifestIdentical(manifestPath, prepared.rawJson)) {
+    return
+  }
   const temporary = join(directory, `.manifest.${process.pid}.${randomUUID()}.tmp`)
   try {
-    writeFileSync(temporary, `${JSON.stringify(document, null, 2)}\n`, {
+    writeFileSync(temporary, prepared.rawJson, {
       flag: 'wx',
       mode: 0o600,
       encoding: 'utf8'
     })
-    renameSync(temporary, join(directory, 'manifest.json'))
+    renameSync(temporary, manifestPath)
   } finally {
     rmSync(temporary, { force: true })
   }
+  cacheWrittenManifest(manifestPath, manifest, prepared)
+}
+
+export function invalidateManifestFileCache(manifestPath: string): void {
+  manifestCache.delete(manifestPath)
+}
+
+export function clearSessionManifestCache(): void {
+  manifestCache.clear()
+}
+
+export function getSessionManifestCacheSize(): number {
+  return manifestCache.size
 }
 
 /** A private disk exclusion survives failed validation; it is never an executable runtime reference. */

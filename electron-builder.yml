@@ -100,8 +100,9 @@ files:
   - '!**/node_modules/devtools-protocol{,/**}'
   - '!**/node_modules/typed-query-selector{,/**}'
   - '!**/node_modules/webdriver-bidi-protocol{,/**}'
-  # glob@13's "." export resolves to self-contained pre-bundled dist/{esm,commonjs}/index.min.js
-  # (only Node built-in imports); its transitive deps and unminified ./raw files are unused.
+  # glob@13's "." export resolves to self-contained pre-bundled dist/esm/index.min.js
+  # (only Node built-in imports); Phi and all workers import glob via ESM only, so its
+  # transitive deps, CommonJS build, and unminified ./raw files are unused.
   - '!**/node_modules/lru-cache{,/**}'
   - '!**/node_modules/minipass{,/**}'
   - '!**/node_modules/path-scurry{,/**}'
@@ -109,7 +110,15 @@ files:
   - '!**/node_modules/brace-expansion{,/**}'
   - '!**/node_modules/balanced-match{,/**}'
   - '!**/node_modules/glob/dist/esm/!(index.min.js|package.json)'
-  - '!**/node_modules/glob/dist/commonjs/!(index.min.js|package.json)'
+  - '!**/node_modules/glob/dist/commonjs{,/**}'
+  # @puppeteer/browsers standalone CLI-only yargs tree (dynamically imported only in
+  # CLI.prototype.run(); puppeteer-core never invokes the CLI).
+  - '!**/node_modules/@puppeteer/browsers/lib/main-cli.js'
+  - '!**/node_modules/yargs{,/**}'
+  - '!**/node_modules/escalade{,/**}'
+  - '!**/node_modules/get-caller-file{,/**}'
+  - '!**/node_modules/get-east-asian-width{,/**}'
+  - '!**/node_modules/y18n{,/**}'
   # Non-runtime build/debug artifacts inside shipped node_modules.
   # Keep *.d.ts filtering to electron-builder defaults (afterPack restores the few
   # runtime-imported .d.ts files via collectOmpWorkerPackageAssets).
@@ -121,29 +130,56 @@ files:
   # packages (verified SHA-256 identical to the retained canonical copy in
   # @oh-my-pi/pi-coding-agent/THIRD-PARTY-NOTICES.txt; LICENSE* files are preserved).
   - '!**/node_modules/@oh-my-pi/!(pi-coding-agent)/THIRD-PARTY-NOTICES.txt'
-  # OMP's pre-bundled standalone CLI (dist/cli.js ~28.5 MB) and non-runtime build/IDL/
-  # rule-source/CLI-fixture files inside @oh-my-pi/* packages.
+  # OMP's pre-bundled standalone CLI (dist/cli.js ~28.5 MB), standalone CLI subcommands/
+  # modes, disabled local ONNX worker entries, and non-runtime build/IDL/schema/type-only
+  # files inside @oh-my-pi/* packages (all collectOmpWorkerPackageAssets files preserved).
   - '!**/node_modules/@oh-my-pi/pi-coding-agent/dist{,/**}'
   - '!**/node_modules/@oh-my-pi/pi-coding-agent/scripts{,/**}'
-  - '!**/node_modules/@oh-my-pi/pi-coding-agent/src/modes/rpc/wire/rpc-wire.schema.json'
-  - '!**/node_modules/@oh-my-pi/pi-coding-agent/src/cli/gallery-fixtures{,/**}'
+  - '!**/node_modules/@oh-my-pi/pi-coding-agent/src/config/mcp-schema.json'
+  - '!**/node_modules/@oh-my-pi/pi-coding-agent/src/debug{,/**}'
+  - '!**/node_modules/@oh-my-pi/pi-coding-agent/src/modes/acp{,/**}'
+  - '!**/node_modules/@oh-my-pi/pi-coding-agent/src/modes/print-mode.ts'
+  - '!**/node_modules/@oh-my-pi/pi-coding-agent/src/modes/types.ts'
+  - '!**/node_modules/@oh-my-pi/pi-coding-agent/src/modes/rpc/wire{,/**}'
+  - '!**/node_modules/@oh-my-pi/pi-coding-agent/src/modes/rpc/!(rpc-client.ts|rpc-frame.ts|rpc-input.ts|rpc-live.ts|rpc-messages.ts|rpc-types.ts)'
+  - '!**/node_modules/@oh-my-pi/pi-coding-agent/src/commands/!(settings.ts|worktree.ts|browser-relay.ts)'
+  - '!**/node_modules/@oh-my-pi/pi-coding-agent/src/cli/!(args.ts|build-service.ts|browser-relay-cli.ts|command-help.ts|extension-flags.ts|file-processor.ts|flag-tables.ts|gc-settings.ts|git-tui|git-tui.ts|help-extra.ts|initial-message.ts|npm-registry.ts|oauth-terminal.ts|profile-bootstrap.ts|startup-cwd.ts|update-cli.ts|usage-error.ts|worker-selectors.ts|worktree-cli.ts){,/**}'
+  - '!**/node_modules/@oh-my-pi/pi-coding-agent/src/stream/{streamer,console-tui,player,server-client,clip-upload}.ts'
+  - '!**/node_modules/@oh-my-pi/pi-coding-agent/src/commit/agentic/**/*.ts'
+  - '!**/node_modules/@oh-my-pi/pi-coding-agent/src/commit/changelog/**/*.ts'
+  - '!**/node_modules/@oh-my-pi/pi-coding-agent/src/if-bench/*.ts'
+  - '!**/node_modules/@oh-my-pi/pi-coding-agent/src/compress/*.ts'
+  - '!**/node_modules/@oh-my-pi/pi-coding-agent/src/stt/{asr-worker,endpointer,sherpa-runtime}.ts'
+  - '!**/node_modules/@oh-my-pi/pi-coding-agent/src/tts/{tts-worker,tts-protocol,downloader,runtime,index}.ts'
+  - '!**/node_modules/@oh-my-pi/pi-coding-agent/src/tiny/{worker,worker-server,completion-prompt}.ts'
   - '!**/node_modules/@oh-my-pi/omptype/dist{,/**}'
   - '!**/node_modules/@oh-my-pi/pi-ai/src/providers/*/proto{,/**}'
+  - '!**/node_modules/@oh-my-pi/pi-ai/src/providers/{openai-responses-wire,openai-chat-wire,google-types,mock}.ts'
   - '!**/node_modules/@oh-my-pi/pi-ai/src/utils/schema/CONSTRAINTS.md'
   - '!**/node_modules/@oh-my-pi/pi-catalog/src/compat/rules{,/**}'
+  - '!**/node_modules/@oh-my-pi/pi-catalog/src/discovery/cursor-models.proto'
+  - '!**/node_modules/@oh-my-pi/pi-utils/src/acp.ts'
+  - '!**/node_modules/@oh-my-pi/pi-utils/src/acp{,/**}'
+  - '!**/node_modules/@oh-my-pi/pi-tui/src/apps/{ps-top,if-bench-board,session-picker,setup-model-picker}.ts'
+  - '!**/node_modules/@oh-my-pi/pi-tui/src/apps/debug/!(raw-sse-buffer.ts)'
+  - '!**/node_modules/@oh-my-pi/pi-tui/src/theme/theme-schema.json'
+  - '!**/node_modules/@oh-my-pi/pi-mnemopi/src/{cli,mcp-server,mcp-tools,types}.ts'
+  - '!**/node_modules/@oh-my-pi/pi-mnemopi/src/dr{,/**}'
   - '!**/node_modules/@oh-my-pi/omp-stats/build.ts'
+  - '!**/node_modules/@oh-my-pi/omp-stats/dist/client{,/**}'
+  - '!**/node_modules/@oh-my-pi/omp-stats/src/{shared-types,types}.ts'
   - '!**/node_modules/@oh-my-pi/omp-stats/src/client/!(data){,/**}'
   - '!**/node_modules/@oh-my-pi/omp-stats/src/client/data/!(formatters.ts)'
   # Unused raw TypeScript sources, browser/standalone-server bundles, unminified duplicates,
-  # unused export-condition builds, and zod cross-major/CJS duplicates.
+  # unused export-condition builds, unused @noble algorithms, and zod cross-major/CJS duplicates.
   - '!**/node_modules/puppeteer-core/src{,/**}'
   - '!**/node_modules/puppeteer-core/lib/es5-iife{,/**}'
   - '!**/node_modules/@puppeteer/browsers/src{,/**}'
   - '!**/node_modules/chromium-bidi/lib/iife{,/**}'
   - '!**/node_modules/chromium-bidi/lib/bidiServer{,/**}'
   - '!**/node_modules/chromium-bidi/lib/bidiTab{,/**}'
-  - '!**/node_modules/chromium-bidi/node_modules/zod/v4{,/**}'
-  - '!**/node_modules/chromium-bidi/node_modules/zod/v4-mini{,/**}'
+  - '!**/node_modules/chromium-bidi/lib/protocol-parser{,/**}'
+  - '!**/node_modules/chromium-bidi/node_modules/zod{,/**}'
   - '!**/node_modules/zod/src{,/**}'
   - '!node_modules/zod/v3{,/**}'
   - '!node_modules/zod/v4/mini{,/**}'
@@ -151,13 +187,23 @@ files:
   - '!node_modules/zod/mini{,/**}'
   - '!**/node_modules/zod/**/*.cjs'
   - '!**/node_modules/@noble/*/src{,/**}'
+  - '!**/node_modules/@noble/ciphers/{aes,ff1,index,salsa,webcrypto,_polyval}.js'
+  - '!**/node_modules/@noble/curves/{bls12-381,bn254,ed448,index,misc,secp256k1,webcrypto}.js'
+  - '!**/node_modules/@noble/curves/abstract/{bls,poseidon,tower}.js'
+  - '!**/node_modules/@noble/hashes/{_blake,argon2,blake1,blake2,blake3,eskdf,index,legacy,sha3-addons,webcrypto}.js'
+  - '!**/node_modules/@noble/post-quantum/{index,ml-dsa,slh-dsa}.js'
   - '!**/node_modules/@scure/base/index.ts'
   - '!**/node_modules/ajv/lib{,/**}'
   - '!**/node_modules/yaml/browser{,/**}'
+  - '!**/node_modules/yaml/dist/{cli.mjs,test-events.js}'
   - '!**/node_modules/@opentelemetry/api/build/esm{,/**}'
   - '!**/node_modules/@opentelemetry/api/build/esnext{,/**}'
-  - '!**/node_modules/axe-core/axe.js'
+  - '!**/node_modules/axe-core/{axe.js,gather-internals.js,sri-history.json}'
   - '!**/node_modules/axe-core/locales{,/**}'
+  - '!**/node_modules/semver/bin{,/**}'
+  - '!**/node_modules/semver/range.bnf'
+  - '!**/node_modules/json-schema-traverse/spec{,/**}'
+  - '!**/node_modules/json-schema-traverse/.eslintrc.yml'
 extraResources:
   # The remote OMP loader needs the self-contained TypeScript extension on disk.
   # Copy the canonical source once; deployment hashes this exact complete file set.
@@ -197,12 +243,9 @@ asarUnpack:
   - node_modules/axe-core/**
   - node_modules/buffer-crc32/**
   - node_modules/chromium-bidi/**
-  - node_modules/escalade/**
   - node_modules/fast-deep-equal/**
   - node_modules/fast-uri/**
   - node_modules/fd-slicer/**
-  - node_modules/get-caller-file/**
-  - node_modules/get-east-asian-width/**
   - node_modules/glob/**
   - node_modules/json-schema-traverse/**
   - node_modules/mitt/**
@@ -212,7 +255,6 @@ asarUnpack:
   - node_modules/require-from-string/**
   - node_modules/semver/**
   - node_modules/ws/**
-  - node_modules/y18n/**
   - node_modules/yaml/**
   - node_modules/yauzl/**
   - node_modules/zod/**

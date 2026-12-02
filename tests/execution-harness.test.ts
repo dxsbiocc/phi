@@ -1141,3 +1141,39 @@ test('execution harness runs preflight after install guard and keeps preflight/i
   )) as { additionalContext?: string } | undefined
   assert.doesNotMatch(realEditRes?.additionalContext ?? '', /Loop guard warning/i)
 })
+
+test('execution harness loop guard matches pre-rewrite tool_call input against rewritten tool_result input', async () => {
+  const handlers = new Map<string, AnyHandler>()
+  createExecutionHarnessExtension()({
+    on: (name: string, handler: AnyHandler) => handlers.set(name, handler),
+    getActiveTools: () => ['bash', 'read', 'edit', 'env_diagnose']
+  } as never)
+  const ctx = { agent: { kind: 'main' as const } }
+  await handlers.get('before_agent_start')?.({ prompt: '运行绑定环境脚本', systemPrompt: [] }, ctx)
+
+  // Simulate environment binding rewriting `python run.py` -> `PATH=/env/bin:$PATH python run.py`
+  for (const id of ['rw-1', 'rw-2']) {
+    const pre = await handlers.get('tool_call')?.(
+      { toolCallId: id, toolName: 'bash', input: { command: 'python run.py' } },
+      ctx
+    )
+    assert.equal(pre, undefined)
+    await handlers.get('tool_result')?.(
+      {
+        toolCallId: id,
+        toolName: 'bash',
+        input: { command: 'PATH=/env/bin:$PATH python run.py' },
+        content: [{ type: 'text', text: 'RuntimeError: failed' }],
+        isError: true
+      },
+      ctx
+    )
+  }
+
+  const pre3 = (await handlers.get('tool_call')?.(
+    { toolCallId: 'rw-3', toolName: 'bash', input: { command: 'python run.py' } },
+    ctx
+  )) as { block?: boolean; reason?: string } | undefined
+  assert.equal(pre3?.block, true)
+  assert.match(pre3?.reason ?? '', /Phi loop guard blocked/)
+})

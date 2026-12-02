@@ -40,11 +40,6 @@ import {
   waitForRendererDelay
 } from '../lib/analysisNotebookRuntimeUtils'
 import {
-  dropUnconfirmedNotebookKernelSession,
-  pendingNotebookKernelSession,
-  upsertNotebookKernelSession
-} from '../lib/notebookSession'
-import {
   rememberNotebookScope,
   takeNotebookScope,
   type NotebookScopeSnapshot
@@ -956,25 +951,31 @@ export function useAnalysisNotebookRuntime({
     ): Promise<void> => {
       const request = ++analysisNotebookSessionRequestRef.current
       const cwd = getActiveCwd()
+      const isCurrentStart = (): boolean =>
+        request === analysisNotebookSessionRequestRef.current && cwd === getActiveCwd()
       isStartingNotebookSessionRef.current = true
       setIsStartingAnalysisNotebookSession(true)
       setAnalysisNotebookSessionError(null)
       // Drop any in-flight sidebar refresh so it cannot replace this row
       // with a snapshot from before the kernel connect started.
       analysisJupyterRuntimeRequestRef.current += 1
-      setAnalysisJupyterRuntimeStatus((current) =>
-        upsertNotebookKernelSession(
-          current,
-          pendingNotebookKernelSession({
-            projectCwd: cwd,
-            notebookPath: file.path,
-            document,
-            kernelDiagnostics: analysisKernelDiagnostics
-          }),
-          analysisJupyterStatus
-        )
-      )
+      const notebookSessionPromise = import('../lib/notebookSession')
       try {
+        const { pendingNotebookKernelSession, upsertNotebookKernelSession } =
+          await notebookSessionPromise
+        if (!isCurrentStart()) return
+        setAnalysisJupyterRuntimeStatus((current) =>
+          upsertNotebookKernelSession(
+            current,
+            pendingNotebookKernelSession({
+              projectCwd: cwd,
+              notebookPath: file.path,
+              document,
+              kernelDiagnostics: analysisKernelDiagnostics
+            }),
+            analysisJupyterStatus
+          )
+        )
         let jupyterStatus = analysisJupyterStatus
         if (!jupyterServerIsReady(jupyterStatus)) {
           if (remoteJupyterRequiresExplicitStart(jupyterStatus)) {
@@ -984,9 +985,7 @@ export function useAnalysisNotebookRuntime({
           setAnalysisJupyterError(null)
           setAnalysisJupyterErrorStatus(null)
           jupyterStatus = await rendererApi.startAnalysisJupyter(cwd)
-          if (request !== analysisNotebookSessionRequestRef.current || cwd !== getActiveCwd()) {
-            return
-          }
+          if (!isCurrentStart()) return
           setAnalysisJupyterStatus(jupyterStatus)
 
           // Use the same startup poll window the explicit "start Jupyter" flow
@@ -998,26 +997,26 @@ export function useAnalysisNotebookRuntime({
             initialStatus: jupyterStatus,
             readStatus: rendererApi.getAnalysisJupyterStatus,
             delay: waitForRendererDelay,
-            shouldContinue: () =>
-              request === analysisNotebookSessionRequestRef.current && cwd === getActiveCwd(),
+            shouldContinue: isCurrentStart,
             onStatus: setAnalysisJupyterStatus
           })
-          if (request !== analysisNotebookSessionRequestRef.current || cwd !== getActiveCwd()) {
-            return
-          }
+          if (!isCurrentStart()) return
         }
         if (jupyterServerIsReady(jupyterStatus)) setPendingJupyterCellStart(null)
         const status = await rendererApi.ensureAnalysisNotebookSession(cwd, file.path, document)
-        if (request !== analysisNotebookSessionRequestRef.current || cwd !== getActiveCwd()) {
-          return
-        }
+        if (!isCurrentStart()) return
         analysisNotebookSessionEpochRef.current += 1
         setAnalysisNotebookSessionStatus(status)
         void refreshAnalysisJupyterRuntimeStatus()
       } catch (error) {
         if (request !== analysisNotebookSessionRequestRef.current) return
-        setAnalysisJupyterRuntimeStatus((current) =>
-          dropUnconfirmedNotebookKernelSession(current, file.path)
+        void notebookSessionPromise.then(
+          ({ dropUnconfirmedNotebookKernelSession }) => {
+            setAnalysisJupyterRuntimeStatus((current) =>
+              dropUnconfirmedNotebookKernelSession(current, file.path)
+            )
+          },
+          () => undefined
         )
         setAnalysisNotebookSessionError(
           notebookEnvironmentErrorMessage(error, analysisCopy.connectKernelFailed)

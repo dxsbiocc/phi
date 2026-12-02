@@ -1,10 +1,6 @@
 import { Box, Typography } from '@mui/material'
-import type { ReactNode } from 'react'
+import { lazy, Suspense, type ReactNode } from 'react'
 
-import {
-  WorkspaceFileHeader,
-  WorkspaceResourceHeader
-} from '../../components/app-shell/WorkspaceTitlebar'
 import {
   WINDOW_TITLEBAR_HEIGHT,
   workspaceTitlebarEndInset,
@@ -12,6 +8,20 @@ import {
 } from '../../lib/windowChromeLayout'
 import type { WorkspaceSessionTab, WorkspaceTab } from '../../lib/workspaceResourceTabs'
 import type { WorkspaceFileTab } from '../../useWorkspaceFileTabs'
+
+const WorkspaceFileHeader = lazy(() =>
+  import('../../components/app-shell/WorkspaceTitlebar').then((module) => ({
+    default: module.WorkspaceFileHeader
+  }))
+)
+
+const WorkspaceResourceHeader = lazy(() =>
+  import('../../components/app-shell/WorkspaceTitlebar').then((module) => ({
+    default: module.WorkspaceResourceHeader
+  }))
+)
+
+const workspaceHeaderFallback = <Box sx={{ height: WINDOW_TITLEBAR_HEIGHT, flexShrink: 0 }} />
 
 /**
  * The workspace surface: the main column beside the navigation sidebar.
@@ -134,14 +144,16 @@ function WorkspaceColumnBody({
   if (mode === 'chat') return <>{content.chat}</>
   return mode === 'tabs' ? (
     <Box sx={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
-      <WorkspaceResourceHeader
-        tabs={resourceStrip.tabs}
-        activeKey={resourceStrip.activeKey}
-        onSelect={resourceStrip.onSelect}
-        onClose={resourceStrip.onClose}
-        onDockSessionTab={resourceStrip.onDockSessionTab}
-        leadingChromeInset={chromeLayout.mainColumnTitlebarInset}
-      />
+      <Suspense fallback={workspaceHeaderFallback}>
+        <WorkspaceResourceHeader
+          tabs={resourceStrip.tabs}
+          activeKey={resourceStrip.activeKey}
+          onSelect={resourceStrip.onSelect}
+          onClose={resourceStrip.onClose}
+          onDockSessionTab={resourceStrip.onDockSessionTab}
+          leadingChromeInset={chromeLayout.mainColumnTitlebarInset}
+        />
+      </Suspense>
       <Box
         sx={{
           flex: 1,
@@ -159,13 +171,15 @@ function WorkspaceColumnBody({
     </Box>
   ) : (
     <Box sx={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
-      <WorkspaceFileHeader
-        tabs={fileStrip.tabs}
-        activeId={fileStrip.activeId}
-        onSelect={fileStrip.onSelect}
-        onClose={fileStrip.onClose}
-        leadingChromeInset={chromeLayout.mainColumnTitlebarInset}
-      />
+      <Suspense fallback={workspaceHeaderFallback}>
+        <WorkspaceFileHeader
+          tabs={fileStrip.tabs}
+          activeId={fileStrip.activeId}
+          onSelect={fileStrip.onSelect}
+          onClose={fileStrip.onClose}
+          leadingChromeInset={chromeLayout.mainColumnTitlebarInset}
+        />
+      </Suspense>
       <Box sx={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex' }}>{content.filePreview}</Box>
     </Box>
   )

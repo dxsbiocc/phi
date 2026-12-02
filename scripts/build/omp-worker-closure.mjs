@@ -37,6 +37,10 @@ export const OMP_WORKER_ENTRIES = Object.freeze([
 //    `path-scurry`, `minimatch`): `glob`'s `"."` export resolves to self-contained
 //    `dist/{esm,commonjs}/index.min.js` (Node built-in imports only), and nothing
 //    in Phi or its runtime packages imports `glob/raw` or those packages directly.
+// 6. `@puppeteer/browsers` standalone CLI-only `yargs` tree (`yargs`, `escalade`,
+//    `get-caller-file`, `get-east-asian-width`, `y18n`): `@puppeteer/browsers/lib/CLI.js`
+//    imports `yargs` lazily only in `CLI.prototype.run()`, which `puppeteer-core`
+//    never invokes.
 export const EXCLUDED_OPTIONAL_WORKER_PACKAGES = Object.freeze([
   '@huggingface/transformers',
   'fastembed',
@@ -71,7 +75,12 @@ export const EXCLUDED_OPTIONAL_WORKER_PACKAGES = Object.freeze([
   'lru-cache',
   'minipass',
   'path-scurry',
-  'minimatch'
+  'minimatch',
+  'yargs',
+  'escalade',
+  'get-caller-file',
+  'get-east-asian-width',
+  'y18n'
 ])
 
 export function isExcludedOptionalWorkerPackage(name) {

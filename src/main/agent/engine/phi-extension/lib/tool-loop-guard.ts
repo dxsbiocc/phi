@@ -225,23 +225,50 @@ export class ToolLoopGuard {
   private readonly callFailures = new Map<string, number>()
   private readonly errorStreaks = new Map<string, { errorKey: string; count: number }>()
   private readonly blockedCallIds = new Set<string>()
+  private readonly pendingCallArgs = new Map<string, unknown>()
 
   reset(): void {
     this.callFailures.clear()
     this.errorStreaks.clear()
     this.blockedCallIds.clear()
+    this.pendingCallArgs.clear()
   }
 
   markCallBlocked(toolCallId: string | undefined): void {
-    if (toolCallId) this.blockedCallIds.add(toolCallId)
+    if (!toolCallId) return
+    this.blockedCallIds.add(toolCallId)
+    this.pendingCallArgs.delete(toolCallId)
+  }
+
+  private rememberPendingCallArgs(toolCallId: string | undefined, args: unknown): void {
+    if (!toolCallId) return
+    this.pendingCallArgs.delete(toolCallId)
+    this.pendingCallArgs.set(toolCallId, args)
+    if (this.pendingCallArgs.size > MAX_TRACKED_FAILED_CALLS) {
+      const oldest = this.pendingCallArgs.keys().next().value
+      if (oldest !== undefined) this.pendingCallArgs.delete(oldest)
+    }
+  }
+
+  private takePendingCallArgs(toolCallId: string | undefined): unknown {
+    if (!toolCallId || !this.pendingCallArgs.has(toolCallId)) return undefined
+    const args = this.pendingCallArgs.get(toolCallId)
+    this.pendingCallArgs.delete(toolCallId)
+    return args
   }
 
   checkBeforeToolCall(input: LoopGuardCheckInput): string | undefined {
-    if (isPollingOrStatusTool(input.toolName)) return undefined
+    if (isPollingOrStatusTool(input.toolName)) {
+      this.rememberPendingCallArgs(input.toolCallId, input.args)
+      return undefined
+    }
     const callKey = toolCallFingerprint(input.toolName, input.args)
     const priorFailures = this.callFailures.get(callKey) ?? 0
-    if (priorFailures < LOOP_BLOCK_IDENTICAL_FAILURES) return undefined
-    if (input.toolCallId) this.blockedCallIds.add(input.toolCallId)
+    if (priorFailures < LOOP_BLOCK_IDENTICAL_FAILURES) {
+      this.rememberPendingCallArgs(input.toolCallId, input.args)
+      return undefined
+    }
+    this.markCallBlocked(input.toolCallId)
     const envTools = envInspectionToolNames(input.activeTools)
     return (
       `Phi loop guard blocked a redundant repeat of \`${input.toolName}\`: this exact invocation has already failed ` +
@@ -253,12 +280,14 @@ export class ToolLoopGuard {
   }
 
   recordToolResult(input: LoopGuardResultInput): string | undefined {
+    const preRewriteArgs = this.takePendingCallArgs(input.toolCallId)
     if (input.toolCallId && this.blockedCallIds.delete(input.toolCallId)) return undefined
-    const callKey = toolCallFingerprint(input.toolName, input.args)
+    const effectiveArgs = preRewriteArgs !== undefined ? preRewriteArgs : input.args
+    const callKey = toolCallFingerprint(input.toolName, effectiveArgs)
     if (!input.isError) {
       this.callFailures.delete(callKey)
       this.errorStreaks.delete(input.toolName)
-      if (isStateModifyingToolCall(input.toolName, input.args)) {
+      if (isStateModifyingToolCall(input.toolName, effectiveArgs)) {
         this.callFailures.clear()
         this.errorStreaks.clear()
       }

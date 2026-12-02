@@ -17,6 +17,7 @@ import {
   inspectToolResultGuidance,
   projectToolBoundaryDecision,
   remoteUrlGuardDecision,
+  resolveMainPromptActiveTools,
   unmanagedPackageInstallReason
 } from '../src/main/agent/engine/phi-extension'
 
@@ -487,4 +488,115 @@ test('main and remote system prompts prune inapplicable tool instructions when a
   assert.doesNotMatch(prunedRemote, /operate server-side notebooks|notebook_list|localhost:8888/)
   assert.doesNotMatch(prunedRemote, /phi_decide|present_files|render_blocks|download_file/)
   assert.match(prunedRemote, /interactive SSH shell/)
+})
+
+test('resolveMainPromptActiveTools preserves startup tools before session binding and tracks live tool switches', () => {
+  const customTools = [
+    { name: 'phi_decide' },
+    { name: 'present_files' },
+    { name: 'render_blocks' },
+    { name: 'download_file' },
+    { name: 'notebook_list' },
+    { name: 'notebook_read' },
+    { name: 'capability_install' }
+  ]
+  const resources = {
+    getExtensions: () => ({
+      extensions: [
+        {
+          tools: new Map<string, unknown>([
+            ['check_environment', {}],
+            ['propose_plan_steps', {}]
+          ])
+        }
+      ]
+    })
+  }
+
+  // 1. During initial createAgentSession (session not yet assigned): static fallback retains all registered tools
+  const initialTools = resolveMainPromptActiveTools({
+    session: undefined,
+    customTools,
+    resources
+  })
+  for (const required of [
+    'bash',
+    'read',
+    'phi_decide',
+    'present_files',
+    'render_blocks',
+    'download_file',
+    'notebook_list',
+    'capability_install',
+    'check_environment',
+    'propose_plan_steps'
+  ]) {
+    assert.ok(initialTools.has(required), `initial activeTools must include ${required}`)
+  }
+  const initialPrompt = buildPhiMainSystemPrompt([], { activeTools: initialTools }).join('\n\n')
+  assert.match(initialPrompt, /phi_decide/)
+  assert.match(initialPrompt, /present_files/)
+  assert.match(initialPrompt, /render_blocks/)
+  assert.match(initialPrompt, /download_file/)
+  assert.match(initialPrompt, /notebook_run_cell/)
+
+  // 2. When optional custom tools are absent at startup, their clauses are pruned cleanly
+  const minimalInitial = resolveMainPromptActiveTools({
+    session: undefined,
+    customTools: [{ name: 'capability_search' }],
+    resources
+  })
+  const minimalPrompt = buildPhiMainSystemPrompt([], { activeTools: minimalInitial }).join('\n\n')
+  assert.doesNotMatch(
+    minimalPrompt,
+    /phi_decide|present_files|render_blocks|download_file|notebook_run_cell/
+  )
+
+  // 3. Once the live session exists (e.g. entering plan mode), live getEnabledToolNames drives pruning
+  let enabledToolNames = [
+    'read',
+    'glob',
+    'grep',
+    'write',
+    'check_environment',
+    'propose_plan_steps'
+  ]
+  const liveSession = {
+    getEnabledToolNames: () => enabledToolNames,
+    // Simulate stale getActiveToolNames (missing xd:// mounts or pre-commit state)
+    getActiveToolNames: () => ['read']
+  }
+  const planModeTools = resolveMainPromptActiveTools({
+    session: liveSession,
+    customTools,
+    resources
+  })
+  assert.equal(planModeTools.has('check_environment'), true)
+  assert.equal(planModeTools.has('notebook_list'), false)
+  const planModePrompt = buildPhiMainSystemPrompt([], { activeTools: planModeTools }).join('\n\n')
+  assert.doesNotMatch(
+    planModePrompt,
+    /phi_decide|present_files|render_blocks|download_file|notebook_run_cell/
+  )
+
+  // 4. Restoring tools (including xd://-mounted tools reported via getEnabledToolNames) restores clauses
+  enabledToolNames = [
+    'bash',
+    'read',
+    'phi_decide',
+    'present_files',
+    'notebook_read',
+    'download_file'
+  ]
+  const restoredTools = resolveMainPromptActiveTools({
+    session: liveSession,
+    customTools,
+    resources
+  })
+  const restoredPrompt = buildPhiMainSystemPrompt([], { activeTools: restoredTools }).join('\n\n')
+  assert.match(restoredPrompt, /phi_decide/)
+  assert.match(restoredPrompt, /present_files/)
+  assert.match(restoredPrompt, /download_file/)
+  assert.match(restoredPrompt, /notebook_run_cell/)
+  assert.doesNotMatch(restoredPrompt, /render_blocks/)
 })

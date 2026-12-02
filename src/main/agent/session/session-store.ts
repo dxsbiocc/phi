@@ -1,24 +1,34 @@
 import {
   appendFileSync,
+  closeSync,
   copyFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
+  openSync,
   realpathSync,
   readFileSync,
+  readSync,
   readdirSync,
   rmSync,
   writeFileSync
 } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { isAbsolute, join, relative, sep } from 'node:path'
+import { StringDecoder } from 'node:string_decoder'
 
 import type { ProjectLocation } from '../../../shared/projectLocation'
 import type { AutoCompactionOverrides } from '../../../shared/contextUsageTypes'
 import { messageContentTitleText } from '../../../shared/sessionTitle'
 import { fieldsFromMode, modeFromFields, type WorkMode } from '../../../shared/sessionMode'
 import { getPhiAgentDir } from '../runtime-paths'
-import { readManifestFile, writeManifestFile } from './manifest-file'
+import {
+  clearSessionManifestCache,
+  invalidateManifestFileCache,
+  prepareManifestWrite,
+  readManifestFileEntry,
+  writeManifestFile
+} from './manifest-file'
 import {
   createRuntimeReferenceAdoption,
   type RuntimeReferenceAdoption,
@@ -35,6 +45,7 @@ import {
   type RuntimeRecoveryDiagnostic
 } from './runtime-reference'
 
+export { clearSessionManifestCache }
 export { toolResultDetailsForSession } from './tool-result-details'
 
 export type SessionKind = 'ordinary' | 'project'
@@ -184,12 +195,20 @@ function safePathPart(value: string): string {
   return value.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 80) || 'output'
 }
 
-function readManifest(sessionId: string): PhiSessionManifest {
+function readManifestEntry(sessionId: string): { manifest: PhiSessionManifest; rawJson: string } {
   const manifestPath = getManifestPath(sessionId)
-  if (!existsSync(manifestPath)) {
-    throw new Error(`Session manifest not found: ${sessionId}`)
+  try {
+    return readManifestFileEntry(manifestPath, sessionId)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      throw new Error(`Session manifest not found: ${sessionId}`)
+    }
+    throw error
   }
-  return readManifestFile(manifestPath, sessionId)
+}
+
+function readManifest(sessionId: string): PhiSessionManifest {
+  return readManifestEntry(sessionId).manifest
 }
 
 function writeManifest(manifest: PhiSessionManifest): void {
@@ -298,20 +317,19 @@ export function persistToolOutput(
   }
 }
 
-export function updateSessionManifest(
-  sessionId: string,
-  patch: Partial<
-    Omit<
-      PhiSessionManifest,
-      | 'schemaVersion'
-      | 'sessionId'
-      | 'createdAt'
-      | 'runtimeRef'
-      | 'kernelRuntimeRef'
-      | 'runtimeRecoveryError'
-    >
+export type SessionManifestPatch = Partial<
+  Omit<
+    PhiSessionManifest,
+    | 'schemaVersion'
+    | 'sessionId'
+    | 'createdAt'
+    | 'runtimeRef'
+    | 'kernelRuntimeRef'
+    | 'runtimeRecoveryError'
   >
-): PhiSessionManifest {
+>
+
+function assertMutableManifestPatch(patch: SessionManifestPatch): void {
   if (
     Object.hasOwn(patch, 'runtimeRef') ||
     Object.hasOwn(patch, 'kernelRuntimeRef') ||
@@ -319,7 +337,52 @@ export function updateSessionManifest(
   ) {
     throw new Error('Runtime reference requires verified adoption')
   }
-  const manifest = readManifest(sessionId)
+}
+
+function manifestFieldChanged(current: unknown, next: unknown): boolean {
+  if (Object.is(current, next)) return false
+  if (
+    current === null ||
+    next === null ||
+    typeof current !== 'object' ||
+    typeof next !== 'object'
+  ) {
+    return true
+  }
+  return JSON.stringify(current) !== JSON.stringify(next)
+}
+
+function hasManifestPatchChanges(
+  manifest: PhiSessionManifest,
+  patch: SessionManifestPatch
+): boolean {
+  const current = manifest as unknown as Record<string, unknown>
+  for (const [key, value] of Object.entries(patch)) {
+    if (key === 'sessionId' || key === 'schemaVersion' || key === 'createdAt') continue
+    if (manifestFieldChanged(current[key], value)) return true
+  }
+  return false
+}
+
+export function updateSessionManifest(
+  sessionId: string,
+  patch: SessionManifestPatch
+): PhiSessionManifest {
+  assertMutableManifestPatch(patch)
+  const { manifest, rawJson } = readManifestEntry(sessionId)
+  if (!hasManifestPatchChanges(manifest, patch)) {
+    const unchanged = withoutUndefinedOptionalFields({
+      ...manifest,
+      ...patch,
+      sessionId: manifest.sessionId,
+      schemaVersion: manifest.schemaVersion,
+      createdAt: manifest.createdAt,
+      updatedAt: manifest.updatedAt
+    })
+    if (prepareManifestWrite(unchanged).rawJson === rawJson) {
+      return unchanged
+    }
+  }
   const updated: PhiSessionManifest = {
     ...manifest,
     ...patch,
@@ -337,17 +400,26 @@ export function recordKernelRuntimeReference(
   sessionId: string,
   value: KernelRuntimeRef
 ): PhiSessionManifest {
-  const manifest = readManifest(sessionId)
+  const { manifest, rawJson } = readManifestEntry(sessionId)
   const kernelRuntimeRef = parseKernelRuntimeReference(value)
-  const candidate: PhiSessionManifest = withoutUndefinedOptionalFields({
+  const base: PhiSessionManifest = withoutUndefinedOptionalFields({
     ...manifest,
     runtimeSessionPath: undefined,
     remoteRuntime: undefined,
     runtimeRef: undefined,
     kernelRuntimeRef,
-    updatedAt: nowIso()
+    updatedAt: manifest.updatedAt
   })
-  assertKernelRuntimeReferenceProject(candidate, kernelRuntimeRef)
+  assertKernelRuntimeReferenceProject(base, kernelRuntimeRef)
+  const unchangedCandidate =
+    manifest.runtimeSessionPath === undefined &&
+    manifest.remoteRuntime === undefined &&
+    manifest.runtimeRef === undefined &&
+    !manifestFieldChanged(manifest.kernelRuntimeRef, kernelRuntimeRef)
+  if (unchangedCandidate && prepareManifestWrite(base).rawJson === rawJson) {
+    return base
+  }
+  const candidate: PhiSessionManifest = { ...base, updatedAt: nowIso() }
   writeManifest(candidate)
   return candidate
 }
@@ -390,8 +462,10 @@ function nextOpenAgentExecutions(
 
 export function appendSessionEvent(
   sessionId: string,
-  event: SessionEventInput
+  event: SessionEventInput,
+  manifestPatch?: SessionManifestPatch
 ): StoredSessionEvent {
+  if (manifestPatch) assertMutableManifestPatch(manifestPatch)
   const manifest = readManifest(sessionId)
   const writeTimestamp = nowIso()
   const eventTimestamp = validIsoTimestamp(event.createdAt) ?? writeTimestamp
@@ -402,39 +476,101 @@ export function appendSessionEvent(
     createdAt: eventTimestamp
   }
   const openAgentExecutions = nextOpenAgentExecutions(manifest.openAgentExecutions, event)
+  const hasExplicitOpenExecutions =
+    manifestPatch !== undefined && Object.hasOwn(manifestPatch, 'openAgentExecutions')
 
   appendFileSync(getMessagesPath(sessionId), `${JSON.stringify(stored)}\n`, 'utf-8')
-  writeManifest({
-    ...manifest,
-    ...(openAgentExecutions !== undefined ? { openAgentExecutions } : {}),
-    messageCount: manifest.messageCount + 1,
-    lastEventType: event.type,
-    updatedAt: writeTimestamp,
-    lastActivityAt: eventTimestamp
-  })
+  writeManifest(
+    withoutUndefinedOptionalFields({
+      ...manifest,
+      ...manifestPatch,
+      ...(openAgentExecutions !== undefined && !hasExplicitOpenExecutions
+        ? { openAgentExecutions }
+        : {}),
+      sessionId: manifest.sessionId,
+      schemaVersion: manifest.schemaVersion,
+      createdAt: manifest.createdAt,
+      messageCount: manifest.messageCount + 1,
+      lastEventType: event.type,
+      updatedAt: writeTimestamp,
+      lastActivityAt: eventTimestamp
+    })
+  )
 
   return stored
 }
 
 export function readSessionEvents(sessionId: string): StoredSessionEvent[] {
   const messagesPath = getMessagesPath(sessionId)
-  if (!existsSync(messagesPath)) return []
+  let raw: string
+  try {
+    raw = readFileSync(messagesPath, 'utf-8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+    throw error
+  }
 
-  return readFileSync(messagesPath, 'utf-8')
-    .split('\n')
-    .filter((line) => line.trim().length > 0)
-    .map((line) => JSON.parse(line) as StoredSessionEvent)
+  const events: StoredSessionEvent[] = []
+  for (const line of raw.split('\n')) {
+    if (line.trim().length > 0) {
+      events.push(JSON.parse(line) as StoredSessionEvent)
+    }
+  }
+  return events
+}
+
+const FIRST_USER_MESSAGE_CHUNK_BYTES = 8192
+
+function extractUserMessageContentFromLine(line: string): string | undefined {
+  const trimmed = line.trim()
+  if (!trimmed || !trimmed.includes('user_message')) return undefined
+  const parsed = JSON.parse(trimmed) as Partial<StoredSessionEvent>
+  return parsed.type === 'user_message' && typeof parsed.content === 'string'
+    ? parsed.content
+    : undefined
+}
+
+function findUserMessageInLines(lines: string[]): string | undefined {
+  for (const line of lines) {
+    const content = extractUserMessageContentFromLine(line)
+    if (content !== undefined) return content
+  }
+  return undefined
+}
+
+function readFirstUserMessageContent(messagesPath: string): string | undefined {
+  let fd: number
+  try {
+    fd = openSync(messagesPath, 'r')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+    throw error
+  }
+  const buffer = Buffer.allocUnsafe(FIRST_USER_MESSAGE_CHUNK_BYTES)
+  const decoder = new StringDecoder('utf8')
+  let remainder = ''
+  try {
+    while (true) {
+      const bytesRead = readSync(fd, buffer, 0, buffer.length, null)
+      if (bytesRead === 0) break
+      remainder += decoder.write(buffer.subarray(0, bytesRead))
+      const lines = remainder.split('\n')
+      remainder = lines.pop() ?? ''
+      const content = findUserMessageInLines(lines)
+      if (content !== undefined) return content
+    }
+    const tail = `${remainder}${decoder.end()}`
+    return extractUserMessageContentFromLine(tail)
+  } finally {
+    closeSync(fd)
+  }
 }
 
 export function sessionDisplayTitleFromManifest(manifest: PhiSessionManifest): string {
   const title = messageContentTitleText(manifest.title)
   if (title) return title
-  const firstUserMessage = readSessionEvents(manifest.sessionId).find(
-    (event) => event.type === 'user_message' && typeof event.content === 'string'
-  )
-  return typeof firstUserMessage?.content === 'string'
-    ? messageContentTitleText(firstUserMessage.content)
-    : ''
+  const content = readFirstUserMessageContent(getMessagesPath(manifest.sessionId))
+  return content !== undefined ? messageContentTitleText(content) : ''
 }
 
 function replaceForkReferences(value: unknown, sourceId: string, forkId: string): unknown {
@@ -487,6 +623,28 @@ function referencedForkFiles(events: StoredSessionEvent[], sourceId: string): st
   }
   events.forEach(visit)
   return [...files]
+}
+
+function serializeForkEvents(
+  included: StoredSessionEvent[],
+  sourceId: string,
+  forkSessionId: string
+): string {
+  const ids = new Map(included.map((event) => [event.eventId, randomUUID()]))
+  return included
+    .map((event) => {
+      const copied = replaceForkReferences(event, sourceId, forkSessionId) as StoredSessionEvent
+      const stored = {
+        ...copied,
+        eventId: ids.get(event.eventId),
+        sessionId: forkSessionId,
+        ...(typeof copied.userMessageId === 'string' && ids.has(copied.userMessageId)
+          ? { userMessageId: ids.get(copied.userMessageId) }
+          : {})
+      }
+      return `${JSON.stringify(stored)}\n`
+    })
+    .join('')
 }
 
 export function forkPhiSession(
@@ -544,18 +702,9 @@ export function forkPhiSession(
       ensureDir(join(destination, '..'))
       copyFileSync(path, destination)
     }
-    const ids = new Map(included.map((event) => [event.eventId, randomUUID()]))
-    for (const event of included) {
-      const copied = replaceForkReferences(event, sourceId, fork.sessionId) as StoredSessionEvent
-      const stored = {
-        ...copied,
-        eventId: ids.get(event.eventId),
-        sessionId: fork.sessionId,
-        ...(typeof copied.userMessageId === 'string' && ids.has(copied.userMessageId)
-          ? { userMessageId: ids.get(copied.userMessageId) }
-          : {})
-      }
-      appendFileSync(getMessagesPath(fork.sessionId), `${JSON.stringify(stored)}\n`, 'utf-8')
+    const serializedEvents = serializeForkEvents(included, sourceId, fork.sessionId)
+    if (serializedEvents) {
+      appendFileSync(getMessagesPath(fork.sessionId), serializedEvents, 'utf-8')
     }
     let manifest = updateSessionManifest(fork.sessionId, {
       messageCount: included.length,
@@ -670,19 +819,23 @@ function recoverInterruptedManifest(manifest: PhiSessionManifest): PhiSessionMan
   }
 
   recoverPendingPlanReviews(manifest.sessionId)
-  appendSessionEvent(manifest.sessionId, {
-    type: 'run_interrupted',
-    ...(manifest.currentRunId ? { runId: manifest.currentRunId } : {}),
-    reason: 'app_restarted'
-  })
-  return updateSessionManifest(manifest.sessionId, {
-    status: 'idle',
-    unreadKind: null,
-    currentRunId: undefined,
-    currentRunStartedAt: undefined,
-    lastRunOutcome: 'interrupted',
-    openAgentExecutions: []
-  })
+  appendSessionEvent(
+    manifest.sessionId,
+    {
+      type: 'run_interrupted',
+      ...(manifest.currentRunId ? { runId: manifest.currentRunId } : {}),
+      reason: 'app_restarted'
+    },
+    {
+      status: 'idle',
+      unreadKind: null,
+      currentRunId: undefined,
+      currentRunStartedAt: undefined,
+      lastRunOutcome: 'interrupted',
+      openAgentExecutions: []
+    }
+  )
+  return readManifest(manifest.sessionId)
 }
 
 export function recoverInterruptedPhiSessions(): PhiSessionManifest[] {
@@ -743,5 +896,10 @@ export function findPhiSessionById(sessionId: string): PhiSessionManifest | null
 
 export function deletePhiSession(sessionId: string): void {
   assertSafeSessionId(sessionId)
-  rmSync(getSessionDir(sessionId), { recursive: true, force: true })
+  const dir = getSessionDir(sessionId)
+  try {
+    rmSync(dir, { recursive: true, force: true })
+  } finally {
+    invalidateManifestFileCache(join(dir, MANIFEST_FILE))
+  }
 }

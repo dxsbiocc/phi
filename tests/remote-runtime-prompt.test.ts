@@ -134,3 +134,98 @@ test('runtime prompt context uses the same project runtime-root override as exec
     micromambaPathLabel: '$PHI_REMOTE_RUNTIME_ROOT/bin/micromamba-2.9.0-0/micromamba'
   })
 })
+
+test('createRpcPromptExtension prunes remote system prompt clauses based on live pi.getActiveTools()', async (t) => {
+  const { mkdtemp, realpath, writeFile, rm } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const { createRpcPromptExtension } =
+    await import('../src/main/agent/engine/phi-extension/extensions/rpc-prompt')
+  const { rpcPromptPolicy, rpcPromptPolicyHash } =
+    await import('../src/main/agent/engine/phi-extension/lib/rpc-prompt-policy')
+
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'phi-rpc-prompt-active-tools-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const projectRoot = await realpath(await mkdtemp(join(tmpdir(), 'phi-rpc-project-root-')))
+  t.after(() => rm(projectRoot, { recursive: true, force: true }))
+
+  const policy = rpcPromptPolicy({
+    schema: 1,
+    nonce: 'rpc-nonce',
+    phiSessionId: 'phi-remote-1',
+    projectId: 'proj-remote-1',
+    projectRoot,
+    contextRoot: projectRoot,
+    hostAlias: 'cluster-a',
+    generation: 1,
+    contextFiles: []
+  })
+  await writeFile(join(root, 'prompt-policy.json'), JSON.stringify(policy), { mode: 0o600 })
+
+  const runtime = {
+    schema: 1,
+    nonce: 'rpc-nonce',
+    phiSessionId: 'phi-remote-1',
+    projectId: 'proj-remote-1',
+    projectRoot,
+    generation: 1,
+    generationDirectory: root,
+    promptPolicyHash: rpcPromptPolicyHash(policy),
+    activeTools: ['bash', 'read'],
+    execution: { tools: [] }
+  } as unknown as import('../src/main/agent/engine/phi-extension/lib/rpc-runtime-config').RpcRuntimeConfig
+
+  const controller = new AbortController()
+  const { extension } = createRpcPromptExtension(runtime, controller.signal)
+  let beforeAgentStart:
+    ((event: unknown, ctx: unknown) => Promise<{ systemPrompt?: string[] } | undefined>) | undefined
+  let activeTools = ['bash', 'read', 'write', 'edit']
+  const sessionManager = {}
+  const fakeSession = {
+    sessionManager,
+    getToolByName: (name: string) => ({ name })
+  }
+  const piMock = {
+    on(name: string, handler: typeof beforeAgentStart) {
+      if (name === 'before_agent_start') beforeAgentStart = handler
+    },
+    getActiveTools: () => activeTools,
+    pi: {
+      AgentRegistry: {
+        global: () => ({
+          get: () => ({ kind: 'main', session: fakeSession })
+        })
+      },
+      buildSystemPrompt: async () => ({ systemPrompt: ['§ Runtime\nTool inventory.'] })
+    }
+  }
+  await extension(piMock as never)
+  assert.ok(beforeAgentStart)
+
+  const ctx = { agent: { id: 'Main', kind: 'main' }, sessionManager, cwd: projectRoot }
+
+  // 1. Without notebook/decide/delivery/download tools active, their remote clauses are pruned
+  const minimal = await beforeAgentStart({}, ctx)
+  const minimalRendered = (minimal?.systemPrompt ?? []).join('\n\n')
+  assert.doesNotMatch(minimalRendered, /operate server-side notebooks|notebook_list|localhost:8888/)
+  assert.doesNotMatch(minimalRendered, /phi_decide|present_files|render_blocks|download_file/)
+  assert.match(minimalRendered, /interactive SSH shell/)
+
+  // 2. When those tools become active, their remote clauses appear automatically
+  activeTools = [
+    'bash',
+    'read',
+    'notebook_list',
+    'phi_decide',
+    'present_files',
+    'render_blocks',
+    'download_file'
+  ]
+  const full = await beforeAgentStart({}, ctx)
+  const fullRendered = (full?.systemPrompt ?? []).join('\n\n')
+  assert.match(fullRendered, /operate server-side notebooks/)
+  assert.match(fullRendered, /phi_decide/)
+  assert.match(fullRendered, /present_files/)
+  assert.match(fullRendered, /render_blocks/)
+  assert.match(fullRendered, /download_file/)
+})

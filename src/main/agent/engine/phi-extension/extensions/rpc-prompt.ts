@@ -52,7 +52,8 @@ export function createRpcPromptExtension(
           ? filterPersonaContextFile({ agentsFiles: [...policy.contextFiles] }, policy.personaPath)
               .agentsFiles
           : [...policy.contextFiles]
-        const tools = pi.getActiveTools().map((name) => session.getToolByName(name))
+        const activeToolNames = pi.getActiveTools()
+        const tools = activeToolNames.map((name) => session.getToolByName(name))
         if (tools.some((tool) => !tool)) throw new Error('Phi prompt tool metadata is unavailable')
         // Explicit empty skills/custom/append sources prevent foreign disk discovery;
         // trusted skills remain described by the already-installed Phi host tools.
@@ -78,7 +79,8 @@ export function createRpcPromptExtension(
                 personaMarkdown: policy.personaMarkdown,
                 runtime: policy.runtime,
                 memoryBlock: policy.memoryBlock,
-                recoverySummary: policy.recoverySummary
+                recoverySummary: policy.recoverySummary,
+                activeTools: new Set(activeToolNames)
               }
             ),
             ...(workModePrompt ? [workModePrompt] : [])

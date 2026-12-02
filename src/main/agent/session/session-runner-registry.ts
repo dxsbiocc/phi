@@ -4,6 +4,7 @@ import {
   getSessionDir,
   updateSessionManifest,
   type LastRunOutcome,
+  type SessionManifestPatch,
   type SessionStatus,
   type SessionEventInput,
   type StoredSessionEvent
@@ -115,8 +116,12 @@ export class SessionRunnerRegistry {
     this.onRunSettled = options.onRunSettled
   }
 
-  private appendEvent(sessionId: string, event: SessionEventInput): StoredSessionEvent {
-    const stored = appendSessionEvent(sessionId, event)
+  private appendEvent(
+    sessionId: string,
+    event: SessionEventInput,
+    manifestPatch?: SessionManifestPatch
+  ): StoredSessionEvent {
+    const stored = appendSessionEvent(sessionId, event, manifestPatch)
     this.onSessionEvent?.(sessionId, stored)
     return stored
   }
@@ -178,14 +183,153 @@ export class SessionRunnerRegistry {
     }
     return state
   }
-  private applyApprovalState(parent: SessionRun, state: RunApprovalState): void {
-    if (this.activeRuns.get(parent.sessionId) !== parent || parent.signal.aborted) return
+  private approvalManifestPatch(
+    parent: SessionRun,
+    state: RunApprovalState
+  ): SessionManifestPatch | undefined {
+    if (this.activeRuns.get(parent.sessionId) !== parent || parent.signal.aborted) return undefined
     const pending = state.pending.size + state.mainPending.size > 0
     parent.status = pending ? 'needs_approval' : 'running'
-    updateSessionManifest(parent.sessionId, {
+    return {
       status: parent.status,
       unreadKind: pending ? 'approval' : null
+    }
+  }
+  private applyApprovalState(parent: SessionRun, state: RunApprovalState): void {
+    const patch = this.approvalManifestPatch(parent, state)
+    if (patch) updateSessionManifest(parent.sessionId, patch)
+  }
+
+  private settleRunSuccess(
+    input: StartSessionRunInput,
+    run: MutableSessionRun
+  ): StoredSessionEvent {
+    const recordedFailure = run.signal.aborted ? undefined : input.getRecordedFailure?.()
+    if (recordedFailure) {
+      const failedAt = new Date().toISOString()
+      const errorText = redactedErrorMessage(recordedFailure)
+      run.outcome = 'failed'
+      const terminalEvent = this.appendEvent(
+        input.sessionId,
+        {
+          type: 'run_failed',
+          runId: input.runId,
+          createdAt: failedAt,
+          durationMs: runDurationMs(run, failedAt),
+          errorMessage: errorText
+        },
+        {
+          status: 'failed',
+          currentRunId: undefined,
+          currentRunStartedAt: undefined,
+          unreadKind: 'failed',
+          lastRunOutcome: run.outcome
+        }
+      )
+      writeAppLog({
+        level: 'error',
+        event: 'run_failed',
+        sessionId: input.sessionId,
+        runId: input.runId,
+        metadata: { error: errorText }
+      })
+      return terminalEvent
+    }
+
+    const completedAt = new Date().toISOString()
+    run.outcome = run.signal.aborted ? 'stopped' : 'completed'
+    const terminalEvent = this.appendEvent(
+      input.sessionId,
+      {
+        type: run.outcome === 'stopped' ? 'run_interrupted' : 'run_completed',
+        runId: input.runId,
+        createdAt: completedAt,
+        durationMs: runDurationMs(run, completedAt)
+      },
+      {
+        status: run.outcome === 'completed' ? 'completed_unread' : 'idle',
+        currentRunId: undefined,
+        currentRunStartedAt: undefined,
+        unreadKind: run.outcome === 'completed' ? 'completed' : null,
+        lastRunOutcome: run.outcome
+      }
+    )
+    writeAppLog({
+      event: run.outcome === 'stopped' ? 'run_interrupted' : 'run_completed',
+      sessionId: input.sessionId,
+      runId: input.runId
     })
+    return terminalEvent
+  }
+
+  private settleRunError(
+    input: StartSessionRunInput,
+    run: MutableSessionRun,
+    error: unknown
+  ): StoredSessionEvent {
+    const completedAt = new Date().toISOString()
+    const errorText = redactedErrorMessage(error)
+    run.outcome = run.signal.aborted ? 'stopped' : 'failed'
+    const terminalEvent = this.appendEvent(
+      input.sessionId,
+      {
+        type: run.outcome === 'stopped' ? 'run_interrupted' : 'run_failed',
+        runId: input.runId,
+        createdAt: completedAt,
+        durationMs: runDurationMs(run, completedAt),
+        errorMessage: errorText,
+        ...failureFields(error)
+      },
+      {
+        status: run.outcome === 'failed' ? 'failed' : 'idle',
+        currentRunId: undefined,
+        currentRunStartedAt: undefined,
+        unreadKind: run.outcome === 'failed' ? 'failed' : null,
+        lastRunOutcome: run.outcome
+      }
+    )
+    writeAppLog({
+      level: run.outcome === 'failed' ? 'error' : 'info',
+      event: run.outcome === 'stopped' ? 'run_interrupted' : 'run_failed',
+      sessionId: input.sessionId,
+      runId: input.runId,
+      metadata: run.outcome === 'failed' ? { error: errorText } : undefined
+    })
+    return terminalEvent
+  }
+
+  private finalizeRun(
+    input: StartSessionRunInput,
+    run: MutableSessionRun,
+    terminalEvent: StoredSessionEvent | undefined
+  ): void {
+    // The terminal event and settled manifest are durable before the planning taint is removed.
+    // A crash or failed cleanup leaves the marker in place and recovery read-only.
+    if (terminalEvent) {
+      try {
+        const settled = findPhiSessionById(input.sessionId)
+        if (settled && settled.lastRunOutcome === run.outcome) {
+          clearPendingRemoteAutoPlanAfterTurn({
+            directory: getSessionDir(input.sessionId),
+            phiSessionId: input.sessionId,
+            runId: input.runId,
+            settledRunId: settled.currentRunId,
+            terminalEventRunId: terminalEvent.runId ?? ''
+          })
+        }
+      } catch {
+        // A retained marker safely constrains recovery; settlement must still finish.
+      }
+    }
+    this.approvalStates.delete(run)
+    if (this.activeRuns.get(input.sessionId) === run) {
+      this.activeRuns.delete(input.sessionId)
+    }
+    try {
+      this.onRunSettled?.(input.sessionId)
+    } catch {
+      // A sidebar update must never turn a completed run into a rejected promise.
+    }
   }
 
   startRun(input: StartSessionRunInput): SessionRun {
@@ -198,23 +342,26 @@ export class SessionRunnerRegistry {
 
     const controller = new AbortController()
     const startedAt = new Date().toISOString()
-    this.appendEvent(input.sessionId, {
-      type: 'run_started',
-      runId: input.runId,
-      ...(input.loadedSkills ? { loadedSkills: [...input.loadedSkills] } : {}),
-      ...(input.researchPauses?.length ? { researchPauses: input.researchPauses } : {}),
-      createdAt: startedAt
-    })
+    this.appendEvent(
+      input.sessionId,
+      {
+        type: 'run_started',
+        runId: input.runId,
+        ...(input.loadedSkills ? { loadedSkills: [...input.loadedSkills] } : {}),
+        ...(input.researchPauses?.length ? { researchPauses: input.researchPauses } : {}),
+        createdAt: startedAt
+      },
+      {
+        status: 'running',
+        currentRunId: input.runId,
+        currentRunStartedAt: startedAt,
+        unreadKind: null
+      }
+    )
     writeAppLog({
       event: 'run_started',
       sessionId: input.sessionId,
       runId: input.runId
-    })
-    updateSessionManifest(input.sessionId, {
-      status: 'running',
-      currentRunId: input.runId,
-      currentRunStartedAt: startedAt,
-      unreadKind: null
     })
 
     const run: MutableSessionRun = {
@@ -231,108 +378,13 @@ export class SessionRunnerRegistry {
     run.done = Promise.resolve()
       .then(() => input.execute({ signal: controller.signal }))
       .then(() => {
-        const recordedFailure = controller.signal.aborted ? undefined : input.getRecordedFailure?.()
-        if (recordedFailure) {
-          const failedAt = new Date().toISOString()
-          run.outcome = 'failed'
-          terminalEvent = this.appendEvent(input.sessionId, {
-            type: 'run_failed',
-            runId: input.runId,
-            createdAt: failedAt,
-            durationMs: runDurationMs(run, failedAt),
-            errorMessage: redactedErrorMessage(recordedFailure)
-          })
-          updateSessionManifest(input.sessionId, {
-            status: 'failed',
-            currentRunId: undefined,
-            currentRunStartedAt: undefined,
-            unreadKind: 'failed',
-            lastRunOutcome: run.outcome
-          })
-          writeAppLog({
-            level: 'error',
-            event: 'run_failed',
-            sessionId: input.sessionId,
-            runId: input.runId,
-            metadata: { error: redactedErrorMessage(recordedFailure) }
-          })
-          return
-        }
-
-        const completedAt = new Date().toISOString()
-        run.outcome = controller.signal.aborted ? 'stopped' : 'completed'
-        terminalEvent = this.appendEvent(input.sessionId, {
-          type: run.outcome === 'stopped' ? 'run_interrupted' : 'run_completed',
-          runId: input.runId,
-          createdAt: completedAt,
-          durationMs: runDurationMs(run, completedAt)
-        })
-        writeAppLog({
-          event: run.outcome === 'stopped' ? 'run_interrupted' : 'run_completed',
-          sessionId: input.sessionId,
-          runId: input.runId
-        })
-        updateSessionManifest(input.sessionId, {
-          status: run.outcome === 'completed' ? 'completed_unread' : 'idle',
-          currentRunId: undefined,
-          currentRunStartedAt: undefined,
-          unreadKind: run.outcome === 'completed' ? 'completed' : null,
-          lastRunOutcome: run.outcome
-        })
+        terminalEvent = this.settleRunSuccess(input, run)
       })
       .catch((error) => {
-        const completedAt = new Date().toISOString()
-        run.outcome = controller.signal.aborted ? 'stopped' : 'failed'
-        terminalEvent = this.appendEvent(input.sessionId, {
-          type: run.outcome === 'stopped' ? 'run_interrupted' : 'run_failed',
-          runId: input.runId,
-          createdAt: completedAt,
-          durationMs: runDurationMs(run, completedAt),
-          errorMessage: redactedErrorMessage(error),
-          ...failureFields(error)
-        })
-        writeAppLog({
-          level: run.outcome === 'failed' ? 'error' : 'info',
-          event: run.outcome === 'stopped' ? 'run_interrupted' : 'run_failed',
-          sessionId: input.sessionId,
-          runId: input.runId,
-          metadata: run.outcome === 'failed' ? { error: redactedErrorMessage(error) } : undefined
-        })
-        updateSessionManifest(input.sessionId, {
-          status: run.outcome === 'failed' ? 'failed' : 'idle',
-          currentRunId: undefined,
-          currentRunStartedAt: undefined,
-          unreadKind: run.outcome === 'failed' ? 'failed' : null,
-          lastRunOutcome: run.outcome
-        })
+        terminalEvent = this.settleRunError(input, run, error)
       })
       .finally(() => {
-        // The terminal event and settled manifest are durable before the planning taint is removed.
-        // A crash or failed cleanup leaves the marker in place and recovery read-only.
-        if (terminalEvent) {
-          try {
-            const settled = findPhiSessionById(input.sessionId)
-            if (settled && settled.lastRunOutcome === run.outcome) {
-              clearPendingRemoteAutoPlanAfterTurn({
-                directory: getSessionDir(input.sessionId),
-                phiSessionId: input.sessionId,
-                runId: input.runId,
-                settledRunId: settled.currentRunId,
-                terminalEventRunId: terminalEvent.runId ?? ''
-              })
-            }
-          } catch {
-            // A retained marker safely constrains recovery; settlement must still finish.
-          }
-        }
-        if (this.activeRuns.get(input.sessionId) === run) {
-          this.activeRuns.delete(input.sessionId)
-        }
-        try {
-          this.onRunSettled?.(input.sessionId)
-        } catch {
-          // A sidebar update must never turn a completed run into a rejected promise.
-        }
+        this.finalizeRun(input, run, terminalEvent)
       })
 
     this.activeRuns.set(input.sessionId, run)
@@ -349,12 +401,17 @@ export class SessionRunnerRegistry {
 
     const state = this.approvalState(run)
     state.mainPending.add(approvalId)
-    this.appendEvent(sessionId, {
-      type: 'approval_requested',
-      runId: run.runId,
-      approvalId,
-      ...metadata
-    })
+    const patch = this.approvalManifestPatch(run, state)
+    this.appendEvent(
+      sessionId,
+      {
+        type: 'approval_requested',
+        runId: run.runId,
+        approvalId,
+        ...metadata
+      },
+      patch
+    )
     writeAppLog({
       event: 'approval_requested',
       sessionId,
@@ -365,7 +422,6 @@ export class SessionRunnerRegistry {
         summary: metadata.summary
       }
     })
-    this.applyApprovalState(run, state)
   }
 
   markApprovalApproved(sessionId: string, approvalId: string): void {
@@ -374,18 +430,22 @@ export class SessionRunnerRegistry {
 
     const state = this.approvalState(run)
     state.mainPending.delete(approvalId)
-    this.appendEvent(sessionId, {
-      type: 'approval_approved',
-      runId: run.runId,
-      approvalId
-    })
+    const patch = this.approvalManifestPatch(run, state)
+    this.appendEvent(
+      sessionId,
+      {
+        type: 'approval_approved',
+        runId: run.runId,
+        approvalId
+      },
+      patch
+    )
     writeAppLog({
       event: 'approval_approved',
       sessionId,
       runId: run.runId,
       metadata: { approvalId }
     })
-    this.applyApprovalState(run, state)
   }
 
   markApprovalDenied(sessionId: string, approvalId: string): void {
@@ -393,12 +453,17 @@ export class SessionRunnerRegistry {
     if (!run) return
     const state = this.approvalState(run)
     state.mainPending.delete(approvalId)
+    const patch = this.approvalManifestPatch(run, state)
 
-    this.appendEvent(sessionId, {
-      type: 'approval_denied',
-      runId: run.runId,
-      approvalId
-    })
+    this.appendEvent(
+      sessionId,
+      {
+        type: 'approval_denied',
+        runId: run.runId,
+        approvalId
+      },
+      patch
+    )
     writeAppLog({
       level: 'warn',
       event: 'approval_denied',
@@ -406,7 +471,6 @@ export class SessionRunnerRegistry {
       runId: run.runId,
       metadata: { approvalId }
     })
-    this.applyApprovalState(run, state)
   }
 
   markApprovalCancelled(sessionId: string, approvalId: string): void {
@@ -414,19 +478,23 @@ export class SessionRunnerRegistry {
     if (!run) return
     const state = this.approvalState(run)
     state.mainPending.delete(approvalId)
+    const patch = this.approvalManifestPatch(run, state)
 
-    this.appendEvent(sessionId, {
-      type: 'approval_cancelled',
-      runId: run.runId,
-      approvalId
-    })
+    this.appendEvent(
+      sessionId,
+      {
+        type: 'approval_cancelled',
+        runId: run.runId,
+        approvalId
+      },
+      patch
+    )
     writeAppLog({
       event: 'approval_cancelled',
       sessionId,
       runId: run.runId,
       metadata: { approvalId }
     })
-    this.applyApprovalState(run, state)
   }
 
   markNeedsInput(
@@ -438,12 +506,19 @@ export class SessionRunnerRegistry {
     if (!run) return
 
     run.status = 'needs_input'
-    this.appendEvent(sessionId, {
-      type: 'input_requested',
-      runId: run.runId,
-      interactionId,
-      ...metadata
-    })
+    this.appendEvent(
+      sessionId,
+      {
+        type: 'input_requested',
+        runId: run.runId,
+        interactionId,
+        ...metadata
+      },
+      {
+        status: 'needs_input',
+        unreadKind: 'input'
+      }
+    )
     writeAppLog({
       event: 'input_requested',
       sessionId,
@@ -454,10 +529,6 @@ export class SessionRunnerRegistry {
         message: metadata.message
       }
     })
-    updateSessionManifest(sessionId, {
-      status: 'needs_input',
-      unreadKind: 'input'
-    })
   }
 
   markInputAnswered(sessionId: string, interactionId: string): void {
@@ -465,20 +536,23 @@ export class SessionRunnerRegistry {
     if (!run) return
 
     run.status = 'running'
-    this.appendEvent(sessionId, {
-      type: 'input_answered',
-      runId: run.runId,
-      interactionId
-    })
+    this.appendEvent(
+      sessionId,
+      {
+        type: 'input_answered',
+        runId: run.runId,
+        interactionId
+      },
+      {
+        status: 'running',
+        unreadKind: null
+      }
+    )
     writeAppLog({
       event: 'input_answered',
       sessionId,
       runId: run.runId,
       metadata: { interactionId }
-    })
-    updateSessionManifest(sessionId, {
-      status: 'running',
-      unreadKind: null
     })
   }
 
@@ -487,20 +561,23 @@ export class SessionRunnerRegistry {
     if (!run) return
 
     run.status = 'running'
-    this.appendEvent(sessionId, {
-      type: 'input_cancelled',
-      runId: run.runId,
-      interactionId
-    })
+    this.appendEvent(
+      sessionId,
+      {
+        type: 'input_cancelled',
+        runId: run.runId,
+        interactionId
+      },
+      {
+        status: 'running',
+        unreadKind: null
+      }
+    )
     writeAppLog({
       event: 'input_cancelled',
       sessionId,
       runId: run.runId,
       metadata: { interactionId }
-    })
-    updateSessionManifest(sessionId, {
-      status: 'running',
-      unreadKind: null
     })
   }
 
@@ -509,11 +586,14 @@ export class SessionRunnerRegistry {
     if (!run) return
 
     run.status = 'running'
-    this.appendEvent(sessionId, { type: 'run_resumed', runId: run.runId })
-    updateSessionManifest(sessionId, {
-      status: 'running',
-      unreadKind: null
-    })
+    this.appendEvent(
+      sessionId,
+      { type: 'run_resumed', runId: run.runId },
+      {
+        status: 'running',
+        unreadKind: null
+      }
+    )
   }
 
   stopRun(sessionId: string): void {

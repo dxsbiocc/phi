@@ -1,6 +1,6 @@
 import { resourceUi } from '../../../lib/resourceUi'
+import { gtSemver, validSemver } from '../../../lib/semverCompare'
 import { pluginCopy } from './pluginCopy'
-import semver from 'semver'
 
 import type { ManagedEnvironmentState } from '../../../../../shared/environmentTypes'
 import type { PhiPluginProblemView } from '../../../../../shared/phiPluginTypes'
@@ -96,8 +96,8 @@ export function isSemanticUpgrade(
   candidateVersion: string | undefined
 ): boolean {
   if (!installedVersion || !candidateVersion) return false
-  if (!semver.valid(installedVersion) || !semver.valid(candidateVersion)) return false
-  return semver.gt(candidateVersion, installedVersion)
+  if (!validSemver(installedVersion) || !validSemver(candidateVersion)) return false
+  return gtSemver(candidateVersion, installedVersion)
 }
 
 export function formatPhiPluginProblems(

@@ -8,6 +8,7 @@ import {
   createCheckEnvironmentExtension,
   createMainSessionExtensions,
   createPlanStepsExtension,
+  resolveMainPromptActiveTools,
   type PhiExtensionConfig
 } from '../phi-extension'
 import { toOmpCustomTool } from '../tool-adapter'
@@ -311,7 +312,12 @@ export async function createSession(
         : (defaultPrompt) => [
             ...buildPhiMainSystemPrompt(defaultPrompt, {
               workMode,
-              allowMemoryUrl: Boolean(memoryTarget && !desktopServices)
+              allowMemoryUrl: Boolean(memoryTarget && !desktopServices),
+              activeTools: resolveMainPromptActiveTools({
+                session: created?.session ?? parentRef.current?.session,
+                customTools,
+                resources
+              })
             }),
             ...(memoryBlock ? [memoryBlock] : [])
           ],

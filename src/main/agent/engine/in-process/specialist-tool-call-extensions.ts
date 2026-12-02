@@ -7,6 +7,8 @@ import { EventBus } from '@oh-my-pi/pi-coding-agent/utils/event-bus'
 
 type SpecialistSession = {
   extensionRunner?: { hasHandlers(eventType: string): boolean }
+  getEnabledToolNames?: () => string[]
+  getActiveToolNames?: () => string[]
   dispose(): Promise<void>
 }
 
@@ -35,6 +37,11 @@ export async function installSpecialistToolCallExtensions(
     const extensions = (runner as { extensions?: unknown }).extensions
     if (!Array.isArray(extensions)) throw installationError()
     const runtime = new ExtensionRuntime()
+    if (typeof session.getEnabledToolNames === 'function') {
+      runtime.getActiveTools = () => session.getEnabledToolNames!()
+    } else if (typeof session.getActiveToolNames === 'function') {
+      runtime.getActiveTools = () => session.getActiveToolNames!()
+    }
     const eventBus = new EventBus()
     for (let index = 0; index < factories.length; index += 1) {
       const factory = factories[index]

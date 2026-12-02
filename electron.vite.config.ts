@@ -102,6 +102,24 @@ const DEFERRED_STARTUP_LIBRARIES: ReadonlyArray<{
   {
     label: 'full Material icon theme manifest',
     match: (id) => id.includes('node_modules/material-icon-theme/dist/material-icons.json')
+  },
+  { label: 'Zod schema runtime', match: (id) => id.includes('node_modules/zod/') },
+  { label: 'Semver parser runtime', match: (id) => id.includes('node_modules/semver/') },
+  {
+    label: 'Agent avatar artwork',
+    match: (id) =>
+      normalizePath(id).includes('/src/renderer/src/assets/agents/') ||
+      normalizePath(id).endsWith('/src/renderer/src/lib/agentAvatar.ts')
+  },
+  {
+    label: 'Workspace tab titlebar',
+    match: (id) =>
+      normalizePath(id).endsWith('/src/renderer/src/components/app-shell/WorkspaceTitlebar.tsx')
+  },
+  {
+    label: 'Analysis notebook view model',
+    match: (id) =>
+      normalizePath(id).endsWith('/src/renderer/src/features/analysis/lib/notebookViewModel.ts')
   }
 ]
 
@@ -173,6 +191,12 @@ export default defineConfig({
     plugins: [react(), keepHeavyRendererLibsDeferred],
     build: {
       minify: 'esbuild',
+      assetsInlineLimit(filePath: string): boolean | undefined {
+        if (normalizePath(filePath).includes('/src/renderer/src/assets/agents/')) {
+          return false
+        }
+        return undefined
+      },
       rollupOptions: {
         output: {
           // Keep shared dependencies such as React out of optional viewer chunks.

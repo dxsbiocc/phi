@@ -1,4 +1,4 @@
-import semver from 'semver'
+import { gtSemver } from './semverCompare'
 import { resourceCatalogCopy, resourceSourceLabel } from './resourceUi'
 import type {
   InstalledPackageView,
@@ -144,7 +144,7 @@ export function catalogPackages(
       if (
         !current ||
         (preferred && !currentPreferred) ||
-        (preferred === currentPreferred && semver.gt(entry.version, current.entry.version))
+        (preferred === currentPreferred && gtSemver(entry.version, current.entry.version))
       ) {
         selected.set(entry.id, { entry, registry })
       }
