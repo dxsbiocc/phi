@@ -1,9 +1,10 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Box, Typography } from '@mui/material'
 
 import { AppUpdateDialog } from '../../components/AppUpdateDialog'
 import { PackageUpdateDialog } from '../../components/PackageUpdateDialog'
 import { SidePanelCard } from '../../components/SidePanelCard'
+import { useAppUpdateDownload } from '../../lib/appUpdateStore'
 import { useUiLanguage } from '../../lib/i18n'
 import { workspacePanelText } from '../../layout'
 import type { AppUpdateCheck } from '../../../../shared/appUpdateTypes'
@@ -20,15 +21,27 @@ function packageUpdateKey(update: PackageUpdateView): string {
 
 export function MessagesPanel(): React.JSX.Element {
   useUiLanguage()
-  const { packageUpdates, appUpdate, loaded, readIds, markRead, refreshPackageUpdates } =
-    useMessages()
+  const {
+    packageUpdates,
+    appUpdate,
+    loaded,
+    readIds,
+    markRead,
+    refreshPackageUpdates,
+    refreshAppUpdate
+  } = useMessages()
+  const { downloadState } = useAppUpdateDownload()
   const [selectedUpdate, setSelectedUpdate] = useState<PackageUpdateView | null>(null)
   const [selectedAppUpdate, setSelectedAppUpdate] = useState<AppUpdateCheck | null>(null)
   const [updatingKeys, setUpdatingKeys] = useState<ReadonlySet<string>>(() => new Set())
   const updatingKeysRef = useRef(new Set<string>())
 
+  useEffect(() => {
+    void refreshAppUpdate()
+  }, [refreshAppUpdate])
+
   const messages = orderMessagesByReadState(
-    buildMessages({ updates: packageUpdates, appUpdate }),
+    buildMessages({ updates: packageUpdates, appUpdate, downloadState }),
     readIds
   )
   const selectedUpdateBusy =

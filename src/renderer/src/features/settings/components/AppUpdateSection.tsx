@@ -1,6 +1,10 @@
 import { settingsUi } from '../lib/settingsUi'
 import { AppUpdateDialog } from '../../../components/AppUpdateDialog'
-import { useAppUpdateDownload } from '../../../lib/appUpdateStore'
+import {
+  getLatestAppUpdateCheck,
+  publishAppUpdateCheck,
+  useAppUpdateDownload
+} from '../../../lib/appUpdateStore'
 import { useUiLanguage } from '../../../lib/i18n'
 import { Box, Button, Stack, Typography } from '@mui/material'
 import { useState } from 'react'
@@ -28,7 +32,9 @@ export function AppUpdateSection({
   useUiLanguage()
   const { downloadState } = useAppUpdateDownload()
   const [checking, setChecking] = useState(false)
-  const [result, setResult] = useState<AppUpdateCheck | null>(initialResult)
+  const [result, setResult] = useState<AppUpdateCheck | null>(
+    () => initialResult ?? getLatestAppUpdateCheck()
+  )
   const [dialogOpen, setDialogOpen] = useState(false)
 
   const check = async (): Promise<void> => {
@@ -36,6 +42,7 @@ export function AppUpdateSection({
     try {
       const next = await window.api.checkForAppUpdates()
       setResult(next)
+      publishAppUpdateCheck(next, { userInitiated: true })
       if (next.status === 'available') {
         setDialogOpen(true)
       }

@@ -2,8 +2,14 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 
-import type { AppUpdateCheck } from '../src/shared/appUpdateTypes'
+import type { AppUpdateCheck, AppUpdateDownloadState } from '../src/shared/appUpdateTypes'
 import type { PackageUpdateView } from '../src/shared/packageManagerTypes'
+import { MessagesStore } from '../src/renderer/src/features/messages/hooks/useMessages'
+import {
+  getLatestAppUpdateCheck,
+  publishAppUpdateCheck,
+  resetAppUpdateCheckStateForTests
+} from '../src/renderer/src/lib/appUpdateStore'
 import {
   appUpdateMessageId,
   buildMessages,
@@ -242,4 +248,110 @@ test('malformed and throwing storage leaves messages unread without breaking the
   assert.deepEqual(readMessageReadIds(throwing), new Set())
   assert.doesNotThrow(() => writeMessageReadIds(['app@0.2.0'], throwing))
   assert.doesNotThrow(() => markMessageRead(new Set(['app@0.2.0']), ['app@0.2.0'], 'app@0.2.0'))
+})
+
+test('app update message reflects live download, verifying, and ready status in both languages', () => {
+  const available = appUpdate({ latestVersion: '0.2.4', currentVersion: '0.2.3' })
+  const baseDownload: AppUpdateDownloadState = {
+    stage: 'downloading',
+    version: '0.2.4',
+    downloadedBytes: 100,
+    totalBytes: 200,
+    percent: 45
+  }
+
+  setUiLanguage('zh-CN')
+  assert.equal(
+    buildMessages({ updates: [], appUpdate: available, downloadState: baseDownload })[0]?.status,
+    '下载中 45%'
+  )
+  assert.equal(
+    buildMessages({
+      updates: [],
+      appUpdate: available,
+      downloadState: { ...baseDownload, percent: null }
+    })[0]?.status,
+    '下载中…'
+  )
+  assert.equal(
+    buildMessages({
+      updates: [],
+      appUpdate: available,
+      downloadState: { ...baseDownload, stage: 'verifying' }
+    })[0]?.status,
+    '校验中…'
+  )
+  assert.equal(
+    buildMessages({
+      updates: [],
+      appUpdate: available,
+      downloadState: { ...baseDownload, stage: 'downloaded', percent: 100 }
+    })[0]?.status,
+    '可安装'
+  )
+  // Download state for a different version must not overwrite the current update's status.
+  assert.equal(
+    buildMessages({
+      updates: [],
+      appUpdate: available,
+      downloadState: { ...baseDownload, version: '0.2.3', stage: 'downloaded' }
+    })[0]?.status,
+    '可用'
+  )
+
+  setUiLanguage('en')
+  assert.equal(
+    buildMessages({ updates: [], appUpdate: available, downloadState: baseDownload })[0]?.status,
+    'Downloading 45%'
+  )
+  assert.equal(
+    buildMessages({
+      updates: [],
+      appUpdate: available,
+      downloadState: { ...baseDownload, stage: 'verifying' }
+    })[0]?.status,
+    'Verifying…'
+  )
+  assert.equal(
+    buildMessages({
+      updates: [],
+      appUpdate: available,
+      downloadState: { ...baseDownload, stage: 'downloaded', percent: 100 }
+    })[0]?.status,
+    'Ready to install'
+  )
+})
+
+test('manual Settings update checks sync into MessagesStore as read while background checks stay unread', () => {
+  resetAppUpdateCheckStateForTests()
+  try {
+    const store = new MessagesStore()
+    const unsubscribe = store.subscribe(() => undefined)
+    try {
+      const manual = appUpdate({ latestVersion: '0.2.4', currentVersion: '0.2.3' })
+      publishAppUpdateCheck(manual, { userInitiated: true })
+
+      assert.equal(getLatestAppUpdateCheck()?.latestVersion, '0.2.4')
+      assert.equal(store.getSnapshot().appUpdate?.latestVersion, '0.2.4')
+      assert.equal(store.getSnapshot().readIds.has(appUpdateMessageId('0.2.4')), true)
+
+      // Transient network error preserves the already-known available update.
+      publishAppUpdateCheck({ ...manual, status: 'error', error: 'offline' })
+      assert.equal(store.getSnapshot().appUpdate?.latestVersion, '0.2.4')
+
+      // Background check finding a newer version leaves it unread.
+      const background = appUpdate({ latestVersion: '0.2.5', currentVersion: '0.2.3' })
+      publishAppUpdateCheck(background)
+      assert.equal(store.getSnapshot().appUpdate?.latestVersion, '0.2.5')
+      assert.equal(store.getSnapshot().readIds.has(appUpdateMessageId('0.2.5')), false)
+
+      // Up-to-date clears the message.
+      publishAppUpdateCheck({ ...background, status: 'up-to-date' })
+      assert.equal(store.getSnapshot().appUpdate, null)
+    } finally {
+      unsubscribe()
+    }
+  } finally {
+    resetAppUpdateCheckStateForTests()
+  }
 })

@@ -1,4 +1,4 @@
-import type { AppUpdateCheck } from '../../../../../shared/appUpdateTypes'
+import type { AppUpdateCheck, AppUpdateDownloadState } from '../../../../../shared/appUpdateTypes'
 import type {
   PackageManagerType,
   PackageUpdateView
@@ -58,16 +58,39 @@ export function orderMessagesByReadState(
   return [...unread, ...read]
 }
 
+function appUpdateStatusLabel(
+  appUpdate: AppUpdateCheck,
+  downloadState?: AppUpdateDownloadState | null
+): string {
+  if (
+    !downloadState ||
+    !appUpdate.latestVersion ||
+    downloadState.version !== appUpdate.latestVersion
+  ) {
+    return messagesCopy.appUpdateStatus
+  }
+  if (downloadState.stage === 'downloading') {
+    return messagesCopy.appUpdateDownloading(downloadState.percent)
+  }
+  if (downloadState.stage === 'verifying') return messagesCopy.appUpdateVerifying
+  if (downloadState.stage === 'downloaded' || downloadState.stage === 'installing') {
+    return messagesCopy.appUpdateReady
+  }
+  return messagesCopy.appUpdateStatus
+}
+
 /**
  * Builds display copy at render time, so a language switch refreshes titles
  * without changing the stable ids or the read state.
  */
 export function buildMessages({
   updates,
-  appUpdate
+  appUpdate,
+  downloadState
 }: {
   updates: readonly PackageUpdateView[]
   appUpdate: AppUpdateCheck | null
+  downloadState?: AppUpdateDownloadState | null
 }): Message[] {
   const messages: Message[] = updates.map((update) => ({
     id: packageUpdateMessageId(update),
@@ -87,7 +110,7 @@ export function buildMessages({
       kind: 'app-update',
       title: messagesCopy.appUpdateAvailable(appUpdate.latestVersion),
       subtitle: messagesCopy.currentVersion(appUpdate.currentVersion),
-      status: messagesCopy.appUpdateStatus,
+      status: appUpdateStatusLabel(appUpdate, downloadState),
       appUpdate,
       releasesUrl: appUpdate.releasesUrl
     })

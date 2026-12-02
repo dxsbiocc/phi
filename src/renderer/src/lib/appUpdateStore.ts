@@ -1,7 +1,47 @@
 import { useSyncExternalStore } from 'react'
 
-import type { AppUpdateDownloadState } from '../../../shared/appUpdateTypes'
+import type { AppUpdateCheck, AppUpdateDownloadState } from '../../../shared/appUpdateTypes'
 import { errorMessage } from '../../../shared/errorCodes'
+
+export interface AppUpdateCheckNoticeOptions {
+  userInitiated?: boolean
+}
+
+type AppUpdateCheckListener = (
+  result: AppUpdateCheck,
+  options?: AppUpdateCheckNoticeOptions
+) => void
+
+let latestAppUpdateCheck: AppUpdateCheck | null = null
+const appUpdateCheckListeners = new Set<AppUpdateCheckListener>()
+
+export function getLatestAppUpdateCheck(): AppUpdateCheck | null {
+  return latestAppUpdateCheck
+}
+
+export function publishAppUpdateCheck(
+  result: AppUpdateCheck,
+  options?: AppUpdateCheckNoticeOptions
+): void {
+  if (result.status === 'available' || result.status === 'up-to-date') {
+    latestAppUpdateCheck = result
+  }
+  for (const listener of appUpdateCheckListeners) {
+    listener(result, options)
+  }
+}
+
+export function subscribeAppUpdateCheck(listener: AppUpdateCheckListener): () => void {
+  appUpdateCheckListeners.add(listener)
+  return () => {
+    appUpdateCheckListeners.delete(listener)
+  }
+}
+
+export function resetAppUpdateCheckStateForTests(): void {
+  latestAppUpdateCheck = null
+  appUpdateCheckListeners.clear()
+}
 
 const INITIAL_DOWNLOAD_STATE: AppUpdateDownloadState = {
   stage: 'idle',
