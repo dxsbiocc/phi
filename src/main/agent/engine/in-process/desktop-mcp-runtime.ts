@@ -30,6 +30,12 @@ import {
   type DesktopMcpSkipReason,
   type DesktopMcpStage
 } from '../rpc/desktop-mcp-stages'
+import {
+  DesktopMcpScopeIdleReaper,
+  type DesktopMcpIdleReaperOptions
+} from './desktop-mcp-idle-reaper'
+
+export { DEFAULT_DESKTOP_MCP_SCOPE_IDLE_TIMEOUT_MS } from './desktop-mcp-idle-reaper'
 
 type OwnedManager = Awaited<ReturnType<typeof leasedProfileMcpManager>>
 interface Call {
@@ -55,6 +61,7 @@ interface Scope {
   close?: Promise<void>
 }
 const scopes = new Map<string, Scope>()
+const scopeIdleReaper = new DesktopMcpScopeIdleReaper()
 const failure = (): Error => new Error('Desktop MCP resource unavailable')
 /** Records why one server was left out. Only a fixed reason code and the server name are logged. */
 function logSkipped(sessionId: string, name: string, reason: DesktopMcpSkipReason): void {
@@ -134,6 +141,7 @@ function assertCurrent(scope: Scope): void {
   }
 }
 function retire(scope: Scope): void {
+  scopeIdleReaper.clear(scope.id)
   if (!scope.controller.signal.aborted) scope.controller.abort(failure())
   for (const call of scope.calls.values()) call.controller.abort(failure())
   void disconnectLeasedMcpManager(scope.owned?.manager, scope.owned?.transports).catch(() => {})
@@ -149,8 +157,11 @@ async function close(scope: Scope): Promise<void> {
     } finally {
       for (const lease of scope.owned?.leases.values() ?? []) lease.release()
       scope.settings?.cancelPendingSaves()
+      scopeIdleReaper.clear(scope.id)
       if (scopes.get(scope.id) === scope) scopes.delete(scope.id)
       scope.catalog.clear()
+      scope.seen.clear()
+      scope.secrets.clear()
     }
   })())
 }
@@ -213,6 +224,12 @@ async function create(params: Record<string, unknown>): Promise<DesktopMcpCreate
     ready: Promise.resolve()
   }
   scopes.set(scope.id, scope)
+  scopeIdleReaper.register(scope.id, {
+    hasActiveCalls: () => scope.calls.size > 0,
+    isOpen: () =>
+      scopes.get(scope.id) === scope && !scope.controller.signal.aborted && !scope.close,
+    onIdle: () => void close(scope).catch(() => {})
+  })
   scope.ready = (async () => {
     const profile = readMcpConfig(scope.agentDir)
     const trustedProjectServers = remoteProjectMcpRuntimeServersValue(
@@ -387,6 +404,7 @@ async function create(params: Record<string, unknown>): Promise<DesktopMcpCreate
   try {
     await scope.ready
     assertCurrent(scope)
+    scopeIdleReaper.markReady(scope.id)
     return {
       tools: [...scope.catalog.values()].map(
         (tool) => redact(scope, tool) as DesktopMcpToolMetadata
@@ -515,8 +533,10 @@ async function call(scope: Scope, params: Record<string, unknown>): Promise<PhiT
     .finally(() => {
       scope.controller.signal.removeEventListener('abort', abort)
       scope.calls.delete(params.requestId as string)
+      scopeIdleReaper.onCallFinished(scope.id)
     })
   scope.calls.set(params.requestId, { controller, done: operation })
+  scopeIdleReaper.pause(scope.id)
   return operation
 }
 export async function handleDesktopMcpRequest(method: string, value: unknown): Promise<unknown> {
@@ -542,6 +562,17 @@ export async function handleDesktopMcpRequest(method: string, value: unknown): P
     throw error instanceof DesktopMcpStageError ? error : failure()
   }
 }
+export function configureDesktopMcpIdleReclamation(options: DesktopMcpIdleReaperOptions): void {
+  scopeIdleReaper.configure(options)
+}
+export function desktopMcpIdleReaperStats(): {
+  trackedScopes: number
+  armedTimers: number
+  idleTimeoutMs: number
+} {
+  return scopeIdleReaper.stats()
+}
 export async function closeAllDesktopMcpScopes(): Promise<void> {
   await Promise.all([...scopes.values()].map(close))
+  scopeIdleReaper.clearAll()
 }

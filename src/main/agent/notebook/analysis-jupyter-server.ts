@@ -1,11 +1,26 @@
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { realpathSync, statSync } from 'node:fs'
-import { request } from 'node:http'
 
+import {
+  DEFAULT_JUPYTER_IDLE_TIMEOUT_MS,
+  JupyterIdleReaper,
+  type JupyterIdleTimerAdapter
+} from './jupyter-idle-reaper'
+import {
+  defaultServerIdentityProbe,
+  extractJupyterEndpoint,
+  sanitizeJupyterMessage,
+  type JupyterEndpoint
+} from './jupyter-server-probe'
 import { resolveManagedJupyterLaunch, type ManagedJupyterOptions } from './managed-jupyter-server'
 
 import { errorMessage } from '../../../shared/errorCodes'
+export {
+  DEFAULT_JUPYTER_IDLE_TIMEOUT_MS,
+  type JupyterIdleTimerAdapter
+} from './jupyter-idle-reaper'
+export { extractJupyterEndpoint } from './jupyter-server-probe'
 export type JupyterServerState = 'stopped' | 'starting' | 'ready' | 'error' | 'exited'
 
 export type JupyterServerMessageCode =
@@ -28,13 +43,6 @@ export interface JupyterServerPublicStatus {
   message?: string
   messageCode?: JupyterServerMessageCode
   messageParams?: JupyterServerMessageParams
-}
-
-type JupyterEndpoint = {
-  url: string
-  token?: string
-  port?: number
-  runtimeId?: string
 }
 
 export type JupyterServerConnection = {
@@ -119,8 +127,6 @@ const MAX_PENDING_OUTPUT_LENGTH = 4000
 export const PHI_JUPYTER_PORT = 28888
 const READY_PROBE_ATTEMPTS = 40
 const READY_PROBE_INTERVAL_MS = 250
-const READY_PROBE_TIMEOUT_MS = 500
-const JUPYTER_LOCAL_URL_PATTERN = /https?:\/\/(?:127\.0\.0\.1|localhost):\d+\/[^\s'"]*/gi
 
 export function jupyterPortForProject(projectCwd: string): number {
   void projectCwd
@@ -175,78 +181,11 @@ function resolveProjectCwd(workingDirectory: string): string {
   return projectCwd
 }
 
-function sanitizeMessage(text: string): string {
-  return text.replace(/([?&]token=)[^\s&'"]+/gi, '$1<redacted>').slice(0, 500)
-}
-
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => {
     const timeout = setTimeout(resolve, ms)
     timeout.unref?.()
   })
-}
-
-function defaultServerIdentityProbe(url: string): Promise<boolean> {
-  // Jupyter Server always exposes GET /api/status returning a small JSON
-  // object (e.g. {"started": "...", "kernels": 0, ...}). Anything else
-  // listening on the port won't answer that shape, so this is a cheap way to
-  // tell "a Jupyter Server is already here" apart from "something unrelated
-  // is squatting on our port."
-  return new Promise((resolve) => {
-    const target = new URL('/api/status', url)
-    const probe = request(
-      target,
-      { method: 'GET', timeout: READY_PROBE_TIMEOUT_MS },
-      (response) => {
-        const chunks: Buffer[] = []
-        response.on('data', (chunk: Buffer) => chunks.push(chunk))
-        response.on('end', () => {
-          try {
-            const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown
-            resolve(
-              Boolean(
-                body &&
-                typeof body === 'object' &&
-                !Array.isArray(body) &&
-                'started' in (body as Record<string, unknown>)
-              )
-            )
-          } catch {
-            resolve(false)
-          }
-        })
-        response.on('error', () => resolve(false))
-      }
-    )
-    probe.on('timeout', () => {
-      probe.destroy()
-      resolve(false)
-    })
-    probe.on('error', () => resolve(false))
-    probe.end()
-  })
-}
-
-export function extractJupyterEndpoint(
-  text: string,
-  expectedPort?: number
-): JupyterEndpoint | null {
-  for (const [candidate] of text.matchAll(JUPYTER_LOCAL_URL_PATTERN)) {
-    try {
-      const url = new URL(candidate)
-      const port = Number(url.port)
-      if (expectedPort !== undefined && port !== expectedPort) continue
-      const token = url.searchParams.get('token') ?? undefined
-      url.searchParams.delete('token')
-      // Jupyter is launched with ServerApp.ip=127.0.0.1, so avoid a separate
-      // localhost lookup when the banner spells it that way.
-      url.hostname = '127.0.0.1'
-      return { url: url.toString(), token, port }
-    } catch {
-      // A malformed log fragment is not a server endpoint.
-    }
-  }
-  return null
 }
 
 function publicStatus(record: JupyterServerRecord): JupyterServerPublicStatus {
@@ -287,6 +226,7 @@ export class JupyterServerRegistry {
   private readonly readyProbeAttempts: number
   private readonly readyProbeIntervalMs: number
   private readonly now: () => Date
+  private readonly idleReaper: JupyterIdleReaper
 
   constructor(
     options: {
@@ -305,6 +245,8 @@ export class JupyterServerRegistry {
       readyProbeAttempts?: number
       readyProbeIntervalMs?: number
       now?: () => Date
+      idleTimeoutMs?: number
+      idleTimer?: JupyterIdleTimerAdapter
     } = {}
   ) {
     this.createProcess = options.createProcess ?? defaultProcessFactory
@@ -318,6 +260,11 @@ export class JupyterServerRegistry {
     this.readyProbeAttempts = options.readyProbeAttempts ?? READY_PROBE_ATTEMPTS
     this.readyProbeIntervalMs = options.readyProbeIntervalMs ?? READY_PROBE_INTERVAL_MS
     this.now = options.now ?? (() => new Date())
+    this.idleReaper = new JupyterIdleReaper({
+      idleTimeoutMs: options.idleTimeoutMs ?? DEFAULT_JUPYTER_IDLE_TIMEOUT_MS,
+      timer: options.idleTimer,
+      now: this.now
+    })
   }
 
   status(workingDirectory: string): JupyterServerPublicStatus {
@@ -351,10 +298,23 @@ export class JupyterServerRegistry {
     return { ...record.endpoint }
   }
 
+  beginActivity(workingDirectory: string): void {
+    this.idleReaper.beginActivity(this.projectKey(workingDirectory))
+  }
+
+  endActivity(workingDirectory: string): void {
+    this.idleReaper.endActivity(this.projectKey(workingDirectory))
+  }
+
+  touchActivity(workingDirectory: string): void {
+    this.idleReaper.touchActivity(this.projectKey(workingDirectory))
+  }
+
   start(workingDirectory: string, context: JupyterLaunchContext = {}): JupyterServerPublicStatus {
     const projectCwd = resolveProjectCwd(workingDirectory)
     const existing = this.records.get(projectCwd)
     if (existing && (existing.state === 'starting' || existing.state === 'ready')) {
+      if (existing.state === 'ready') this.idleReaper.touchActivity(projectCwd)
       return publicStatus(existing)
     }
 
@@ -374,6 +334,12 @@ export class JupyterServerRegistry {
       runtimeId: randomUUID()
     }
     this.records.set(projectCwd, record)
+    this.idleReaper.register({
+      projectCwd,
+      runtimeId: record.runtimeId,
+      isReady: () => this.records.get(projectCwd) === record && record.state === 'ready',
+      onIdle: () => this.reapIdleRecord(record)
+    })
 
     const launch: JupyterServerLaunch = { port: record.port }
     if (this.resolveLaunch) {
@@ -388,30 +354,39 @@ export class JupyterServerRegistry {
   stop(workingDirectory: string): JupyterServerPublicStatus {
     const projectCwd = resolveProjectCwd(workingDirectory)
     const record = this.records.get(projectCwd)
-    if (!record) {
-      return this.status(projectCwd)
-    }
-
-    this.disableProbes(record)
-    if (record.process && !record.process.killed) {
-      record.process.kill('SIGTERM')
-    }
-    record.state = 'stopped'
-    record.exitedAt = this.now().toISOString()
-    setRecordMessage(record, 'Jupyter Server stopped', 'stopped')
+    if (!record) return this.status(projectCwd)
+    this.stopRecord(record)
     return publicStatus(record)
   }
 
   disposeAll(): void {
-    for (const record of this.records.values()) {
-      this.disableProbes(record)
-      if (record.process && !record.process.killed) {
-        record.process.kill('SIGTERM')
-      }
-      record.state = 'stopped'
-      record.exitedAt = this.now().toISOString()
-      setRecordMessage(record, 'Jupyter Server stopped', 'stopped')
+    for (const record of this.records.values()) this.stopRecord(record)
+    this.idleReaper.clearAll()
+  }
+
+  private projectKey(workingDirectory: string): string {
+    try {
+      return resolveProjectCwd(workingDirectory)
+    } catch {
+      return workingDirectory
     }
+  }
+
+  private stopRecord(record: JupyterServerRecord, message = 'Jupyter Server stopped'): void {
+    this.idleReaper.clear(record.projectCwd, record.runtimeId)
+    this.disableProbes(record)
+    record.state = 'stopped'
+    delete record.endpoint
+    record.exitedAt = this.now().toISOString()
+    setRecordMessage(record, message, 'stopped')
+    if (record.process && !record.process.killed) {
+      record.process.kill('SIGTERM')
+    }
+  }
+
+  private reapIdleRecord(record: JupyterServerRecord): void {
+    if (this.records.get(record.projectCwd) !== record || record.state !== 'ready') return
+    this.stopRecord(record, 'Jupyter Server stopped after idle timeout')
   }
 
   private async resolveAndSpawn(
@@ -463,7 +438,7 @@ export class JupyterServerRegistry {
       .split(/\r?\n/)
       .map((line) => line.trim())
       .filter(Boolean)
-      .map(sanitizeMessage)
+      .map(sanitizeJupyterMessage)
     if (lines.length > 0) {
       record.logs.push(...lines)
       record.logs.splice(0, Math.max(0, record.logs.length - MAX_LOG_LINES))
@@ -514,6 +489,7 @@ export class JupyterServerRegistry {
     record.port = endpoint.port ?? record.port
     record.state = 'ready'
     setRecordMessage(record, 'Jupyter Server is ready', 'ready')
+    this.idleReaper.markReady(record.projectCwd, record.runtimeId)
   }
 
   private disableProbes(record: JupyterServerRecord): void {
@@ -589,9 +565,11 @@ export class JupyterServerRegistry {
   }
 
   private markError(record: JupyterServerRecord, error: unknown): void {
+    this.idleReaper.clear(record.projectCwd, record.runtimeId)
     this.disableProbes(record)
+    delete record.endpoint
     record.state = 'error'
-    setRecordMessage(record, sanitizeMessage(errorMessage(error)))
+    setRecordMessage(record, sanitizeJupyterMessage(errorMessage(error)))
     record.exitedAt = this.now().toISOString()
   }
 
@@ -612,6 +590,8 @@ export class JupyterServerRegistry {
       void this.tryAdoptRunningServer(record, code, signal)
       return
     }
+    this.idleReaper.clear(record.projectCwd, record.runtimeId)
+    delete record.endpoint
     record.state = 'exited'
     record.exitedAt = this.now().toISOString()
     setRecordMessage(record, 'Jupyter Server exited', 'exited')
@@ -638,6 +618,8 @@ export class JupyterServerRegistry {
       this.markReady(record, { url, port: record.port })
       return
     }
+    this.idleReaper.clear(record.projectCwd, record.runtimeId)
+    delete record.endpoint
     record.state = 'error'
     record.exitedAt = this.now().toISOString()
     const portConflict = record.logs.some((line) =>

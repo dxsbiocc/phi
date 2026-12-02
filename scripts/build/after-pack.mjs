@@ -141,12 +141,71 @@ const FORBIDDEN_UNPACKED_PREFIXES = [
   '@babel/types',
   'devtools-protocol',
   'typed-query-selector',
+  'webdriver-bidi-protocol',
   '@types',
   'protobufjs',
   'flatbuffers',
-  // OMP standalone CLI pre-bundle
-  '@oh-my-pi/pi-coding-agent/dist/cli.js'
+  'detect-libc',
+  'platform',
+  // glob@13 already-bundled transitive dependencies
+  'lru-cache',
+  'minipass',
+  'path-scurry',
+  'minimatch',
+  // Non-runtime build/IDL/source/server artifacts inside shipped packages
+  '@oh-my-pi/pi-coding-agent/dist/cli.js',
+  '@oh-my-pi/pi-coding-agent/scripts',
+  '@oh-my-pi/pi-coding-agent/src/modes/rpc/wire/rpc-wire.schema.json',
+  '@oh-my-pi/pi-coding-agent/src/cli/gallery-fixtures',
+  '@oh-my-pi/omptype/dist',
+  '@oh-my-pi/pi-catalog/src/compat/rules',
+  '@oh-my-pi/pi-ai/src/providers/cursor/proto',
+  '@oh-my-pi/pi-ai/src/providers/devin/proto',
+  '@oh-my-pi/omp-stats/build.ts',
+  '@oh-my-pi/omp-stats/src/client/App.tsx',
+  '@noble/curves/src',
+  '@noble/hashes/src',
+  '@noble/ciphers/src',
+  'ajv/lib',
+  'yaml/browser',
+  '@opentelemetry/api/build/esm',
+  '@opentelemetry/api/build/esnext',
+  'chromium-bidi/lib/iife',
+  'chromium-bidi/lib/bidiServer',
+  'chromium-bidi/lib/bidiTab',
+  'chromium-bidi/node_modules/zod/v4',
+  'zod/v3'
 ]
+
+const CANONICAL_OMP_NOTICE_PKG = 'pi-coding-agent'
+const OMP_NOTICE_FILE = 'THIRD-PARTY-NOTICES.txt'
+
+// electron-builder.yml deduplicates sibling `@oh-my-pi/*/THIRD-PARTY-NOTICES.txt`
+// copies against the canonical copy in `@oh-my-pi/pi-coding-agent`. Fail loudly if
+// an upstream OMP bump ever ships a sibling notice whose bytes differ.
+export function assertDeduplicatedOmpNoticesIdentical(sourceRoot) {
+  const ompScopeDir = path.join(sourceRoot, 'node_modules', '@oh-my-pi')
+  const canonicalNotice = path.join(ompScopeDir, CANONICAL_OMP_NOTICE_PKG, OMP_NOTICE_FILE)
+  if (!existsSync(canonicalNotice) || !statSync(canonicalNotice).isFile()) {
+    throw new Error(`afterPack: missing canonical notice at ${canonicalNotice}`)
+  }
+  const canonicalDigest = fileSha256(canonicalNotice)
+  const mismatched = []
+  for (const entry of readdirSync(ompScopeDir, { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.name === CANONICAL_OMP_NOTICE_PKG) continue
+    const siblingNotice = path.join(ompScopeDir, entry.name, OMP_NOTICE_FILE)
+    if (!existsSync(siblingNotice) || !statSync(siblingNotice).isFile()) continue
+    if (fileSha256(siblingNotice) !== canonicalDigest) {
+      mismatched.push(`@oh-my-pi/${entry.name}/${OMP_NOTICE_FILE}`)
+    }
+  }
+  if (mismatched.length > 0) {
+    throw new Error(
+      `afterPack: sibling @oh-my-pi THIRD-PARTY-NOTICES.txt differs from canonical ${CANONICAL_OMP_NOTICE_PKG}: ${mismatched.join(', ')}`
+    )
+  }
+  return canonicalDigest
+}
 
 export function assertNoExcludedLocalModelPackages(unpackedRoot) {
   const nodeModulesRoot = path.join(unpackedRoot, 'node_modules')
@@ -159,6 +218,15 @@ export function assertNoExcludedLocalModelPackages(unpackedRoot) {
     }
     return existsSync(path.join(nodeModulesRoot, prefix))
   })
+  const ompScopeDir = path.join(nodeModulesRoot, '@oh-my-pi')
+  if (existsSync(ompScopeDir)) {
+    for (const entry of readdirSync(ompScopeDir, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.name === CANONICAL_OMP_NOTICE_PKG) continue
+      if (existsSync(path.join(ompScopeDir, entry.name, OMP_NOTICE_FILE))) {
+        leaked.push(`@oh-my-pi/${entry.name}/${OMP_NOTICE_FILE}`)
+      }
+    }
+  }
   if (leaked.length > 0) {
     throw new Error(
       `afterPack: excluded packages/artifacts leaked into app.asar.unpacked: ${leaked.join(', ')}`
@@ -186,6 +254,7 @@ export async function afterPack(context) {
     assertBundledBun(resourcesDir, `${context.electronPlatformName}-${arch}`)
   }
   const unpackedRoot = path.join(resourcesDir, 'app.asar.unpacked')
+  assertDeduplicatedOmpNoticesIdentical(repoRoot)
   assertNoExcludedLocalModelPackages(unpackedRoot)
   const restored = restoreOmpWorkerAssets(repoRoot, unpackedRoot)
   console.log(`  • restored ${restored.length} OMP worker asset(s) into app.asar.unpacked`)

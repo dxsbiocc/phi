@@ -1,18 +1,27 @@
+import type { MaterialIconManifestTables } from './materialIconCoreMappings'
+
+export interface MaterialIconAtlasBundle {
+  atlasByFileName: Record<string, string>
+  manifestTables: MaterialIconManifestTables | null
+}
+
 export interface DeferredMaterialAtlasStore {
   getAtlas(): Record<string, string> | null
+  getManifest(): MaterialIconManifestTables | null
   subscribe(listener: () => void): () => void
   ensureLoaded(): Promise<Record<string, string>>
 }
 
-export function createDeferredMaterialAtlasStore(
-  loadAtlas: () => Promise<Record<string, string>>
+export function createDeferredMaterialIconBundleStore(
+  loadBundle: () => Promise<MaterialIconAtlasBundle>
 ): DeferredMaterialAtlasStore {
-  let atlas: Record<string, string> | null = null
+  let bundle: MaterialIconAtlasBundle | null = null
   let pending: Promise<Record<string, string>> | null = null
   const listeners = new Set<() => void>()
 
   return {
-    getAtlas: () => atlas,
+    getAtlas: () => bundle?.atlasByFileName ?? null,
+    getManifest: () => bundle?.manifestTables ?? null,
 
     subscribe: (listener) => {
       listeners.add(listener)
@@ -22,23 +31,31 @@ export function createDeferredMaterialAtlasStore(
     },
 
     ensureLoaded: () => {
-      if (atlas !== null) return Promise.resolve(atlas)
+      if (bundle !== null) return Promise.resolve(bundle.atlasByFileName)
       if (!pending) {
-        pending = loadAtlas()
+        pending = loadBundle()
           .then((loaded) => {
-            atlas = loaded
+            bundle = loaded
             for (const listener of listeners) listener()
-            return loaded
+            return loaded.atlasByFileName
           })
           .catch(() => {
-            atlas = {}
+            bundle = { atlasByFileName: {}, manifestTables: null }
             for (const listener of listeners) listener()
-            return atlas
+            return bundle.atlasByFileName
           })
       }
       return pending
     }
   }
+}
+
+export function createDeferredMaterialAtlasStore(
+  loadAtlas: () => Promise<Record<string, string>>
+): DeferredMaterialAtlasStore {
+  return createDeferredMaterialIconBundleStore(() =>
+    loadAtlas().then((atlasByFileName) => ({ atlasByFileName, manifestTables: null }))
+  )
 }
 
 /**
@@ -62,7 +79,59 @@ export function syncDeferredMaterialAtlasEffect(
   return unsubscribe
 }
 
+export const MAX_DEFERRED_MANIFEST_ICON_CACHE = 256
+
+export interface BoundedDeferredIconCache<T> {
+  get(key: string): T | undefined
+  set(key: string, value: T): void
+  size(): number
+  clear(): void
+}
+
+/**
+ * Bounded FIFO cache for pre-manifest deferred icon components.
+ *
+ * Caps retained `forwardRef` closures while the deferred manifest chunk is still loading
+ * (e.g., when a huge directory renders thousands of unique filenames) and clears itself
+ * automatically once the full manifest finishes loading so old closures are not retained.
+ */
+export function createBoundedDeferredIconCache<T>(
+  store: DeferredMaterialAtlasStore,
+  maxEntries = MAX_DEFERRED_MANIFEST_ICON_CACHE
+): BoundedDeferredIconCache<T> {
+  const entries = new Map<string, T>()
+  let subscribed = false
+
+  return {
+    get: (key) => entries.get(key),
+
+    set: (key, value) => {
+      if (store.getManifest() !== null || maxEntries <= 0) return
+      if (!subscribed) {
+        subscribed = true
+        const unsubscribe = store.subscribe(() => {
+          if (store.getManifest() !== null) entries.clear()
+          unsubscribe()
+        })
+      }
+      if (entries.has(key)) entries.delete(key)
+      entries.set(key, value)
+      while (entries.size > maxEntries) {
+        const oldestKey = entries.keys().next().value
+        if (oldestKey === undefined) break
+        entries.delete(oldestKey)
+      }
+    },
+
+    size: () => entries.size,
+
+    clear: () => {
+      entries.clear()
+    }
+  }
+}
+
 export const defaultMaterialIconAtlasStore: DeferredMaterialAtlasStore =
-  createDeferredMaterialAtlasStore(() =>
-    import('./materialIconAtlas').then((module) => module.materialIconAtlasByFileName)
+  createDeferredMaterialIconBundleStore(() =>
+    import('./materialIconAtlas').then((module) => module.materialIconAtlasBundle)
   )

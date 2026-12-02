@@ -31,8 +31,12 @@ export const OMP_WORKER_ENTRIES = Object.freeze([
 //    `initTelemetryExport(true)`. `@opentelemetry/api` is retained because
 //    `pi-agent-core/src/telemetry.ts` imports it statically as a no-op tracer.
 // 4. Compile-time type-only packages listed in upstream `dependencies` with zero
-//    runtime JS imports (`@babel/types` from `@babel/parser`; `devtools-protocol`
-//    and `typed-query-selector` from `puppeteer-core`).
+//    runtime JS imports (`@babel/types` from `@babel/parser`; `devtools-protocol`,
+//    `typed-query-selector`, and `webdriver-bidi-protocol` from `puppeteer-core`).
+// 5. `glob@13`'s pre-bundled transitive dependencies (`lru-cache`, `minipass`,
+//    `path-scurry`, `minimatch`): `glob`'s `"."` export resolves to self-contained
+//    `dist/{esm,commonjs}/index.min.js` (Node built-in imports only), and nothing
+//    in Phi or its runtime packages imports `glob/raw` or those packages directly.
 export const EXCLUDED_OPTIONAL_WORKER_PACKAGES = Object.freeze([
   '@huggingface/transformers',
   'fastembed',
@@ -62,7 +66,12 @@ export const EXCLUDED_OPTIONAL_WORKER_PACKAGES = Object.freeze([
   '@opentelemetry/semantic-conventions',
   '@babel/types',
   'devtools-protocol',
-  'typed-query-selector'
+  'typed-query-selector',
+  'webdriver-bidi-protocol',
+  'lru-cache',
+  'minipass',
+  'path-scurry',
+  'minimatch'
 ])
 
 export function isExcludedOptionalWorkerPackage(name) {

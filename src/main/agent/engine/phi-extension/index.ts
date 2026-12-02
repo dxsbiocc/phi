@@ -48,13 +48,17 @@ export {
 } from './extensions/execution-harness'
 export {
   inspectPrematureStop,
+  inspectToolPreflight,
   inspectToolResultGuidance,
+  toolPreflightReason,
   unmanagedPackageInstallReason,
   LONG_FOREGROUND_TOOL_THRESHOLD_MS,
   MAX_CONSECUTIVE_HARNESS_CONTINUATIONS,
   MAX_PROMPT_HARNESS_CONTINUATIONS,
   type PrematureStopDecision,
-  type PrematureStopKind
+  type PrematureStopKind,
+  type ToolPreflightKind,
+  type ToolPreflightResult
 } from './lib/execution-harness'
 export { createNextActionInstructionExtension } from './extensions/next-action'
 export { createPlanReviewToolGuardExtension } from './extensions/plan-review'

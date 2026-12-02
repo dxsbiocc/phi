@@ -3,7 +3,10 @@ import test from 'node:test'
 
 import { buildPhiMainSystemPrompt } from '../src/main/agent/main-system-prompt'
 import {
+  createExecutionHarnessExtension,
   createMainSessionExtensions,
+  inspectToolPreflight,
+  toolPreflightReason,
   type PhiExtensionConfig,
   type PhiExtensionHost
 } from '../src/main/agent/engine/phi-extension'
@@ -938,4 +941,203 @@ test('premature stop continues on length/max_tokens truncation and empty turns w
     signal: new AbortController().signal
   })
   assert.equal(imageStop.length, 0)
+})
+
+test('tool preflight blocks unambiguous ssh://, xd://, empty payload, and no-op edit mistakes with zero false positives', () => {
+  // 1. Display-only ssh:// URIs on file/search tools
+  for (const [toolName, input] of [
+    ['read', { path: 'ssh://cluster/data/counts.tsv' }],
+    ['write', { file_path: 'ssh://cluster/out/report.md', content: 'ok' }],
+    ['edit', { filePath: 'ssh://cluster/src/run.py', old_string: 'a', new_string: 'b' }],
+    ['glob', { directory: 'ssh://cluster/data' }],
+    ['grep', { pattern: 'TP53', cwd: 'ssh://cluster/data' }],
+    ['grep', { pattern: 'TP53', paths: ['src', 'ssh://cluster/data'] }],
+    ['multi_edit', { edits: [{ path: 'ssh://cluster/a.py', old_string: 'a', new_string: 'b' }] }]
+  ] as const) {
+    const decision = inspectToolPreflight(toolName, input)
+    assert.equal(decision?.kind, 'ssh_display_uri', `${toolName} ssh:// must be blocked`)
+    assert.match(decision?.reason ?? '', /display-only|project-relative|workspace/i)
+  }
+  // Literal ssh:// inside content or grep pattern must NOT trigger false positives
+  assert.equal(
+    toolPreflightReason('write', { path: 'notes.md', content: 'ssh://cluster/data' }),
+    undefined
+  )
+  assert.equal(toolPreflightReason('grep', { pattern: 'ssh://', path: 'docs' }), undefined)
+
+  // 2. edit / multi_edit on xd:// virtual devices
+  for (const [toolName, input] of [
+    ['edit', { path: 'xd://mcp__ncbi_search', old_string: 'a', new_string: 'b' }],
+    ['edit', { path: '[xd://mcp__ncbi_search#ABCD]', oldText: 'a', newText: 'b' }],
+    ['multi_edit', { edits: [{ file_path: 'xd://wrapper_run', old_string: 'a', new_string: 'b' }] }]
+  ] as const) {
+    const decision = inspectToolPreflight(toolName, input)
+    assert.equal(decision?.kind, 'xdev_edit_disallowed')
+    assert.match(decision?.reason ?? '', /read[\s\S]*write[\s\S]*xd:\/\//i)
+  }
+
+  // 3. write to xd://<name> with invalid/non-JSON content (while preserving plain-text & help devices)
+  for (const badInput of [
+    { path: 'xd://mcp__ncbi_search', content: 'term=TP53' },
+    { path: 'xd://mcp__ncbi_search', content: '```json\n{"term":"TP53"}\n```' },
+    { path: 'xd://mcp__ncbi_search', content: '{"term": "TP53"' },
+    { path: 'xd://mcp__ncbi_search', content: '["TP53"]' },
+    { path: 'xd://mcp__ncbi_search', content: '123' },
+    { path: 'xd://mcp__ncbi_search', content: 'null' },
+    { path: 'xd://mcp__ncbi_search', content: { term: 'TP53' } }
+  ]) {
+    const decision = inspectToolPreflight('write', badInput)
+    assert.equal(decision?.kind, 'xdev_invalid_json')
+    assert.match(decision?.reason ?? '', /JSON/i)
+  }
+  // Plain-text resolution/review/QA devices, help shorthand, omitted content, and valid JSON objects stay allowed
+  for (const okInput of [
+    { path: 'xd://propose', content: 'cohort-analysis' },
+    { path: 'xd://resolve', content: 'Apply staged preview.' },
+    { path: 'xd://reject', content: 'Discard staged preview.' },
+    { path: 'xd://report_issue', content: 'read: unexpected failure' },
+    { path: 'xd://mcp__ncbi_search', content: '{"term":"TP53"}' },
+    { path: 'xd://mcp__ncbi_search', content: '{}' },
+    { path: 'xd://mcp__ncbi_search', content: '?' },
+    { path: 'xd://mcp__ncbi_search', content: 'help' },
+    { path: 'xd://mcp__ncbi_search', content: '' },
+    { path: 'xd://mcp__ncbi_search' }
+  ]) {
+    assert.equal(toolPreflightReason('write', okInput), undefined)
+  }
+
+  // 4. Empty/whitespace-only shell/eval payload
+  for (const [toolName, input] of [
+    ['bash', {}],
+    ['bash', { command: '   \n\t  ' }],
+    ['bash', undefined],
+    ['powershell', { command: '' }],
+    ['eval', { language: 'py', code: '   ' }],
+    ['eval', { language: 'py' }],
+    ['eval', { source: '\n' }]
+  ] as const) {
+    const decision = inspectToolPreflight(toolName, input)
+    assert.equal(decision?.kind, 'empty_execution_payload')
+  }
+  assert.equal(toolPreflightReason('bash', { command: 'ls -la' }), undefined)
+  assert.equal(toolPreflightReason('eval', { language: 'py', code: 'print(1)' }), undefined)
+  assert.equal(toolPreflightReason('eval', { source: '1 + 1' }), undefined)
+  assert.equal(
+    toolPreflightReason('eval', { language: 'py', code: '', reset: true }),
+    undefined,
+    'explicit eval kernel reset without code must remain allowed'
+  )
+
+  // 5. No-op edit / multi_edit
+  for (const [toolName, input] of [
+    ['edit', { path: 'a.py', old_string: 'x = 1', new_string: 'x = 1' }],
+    ['edit', { path: 'a.py', oldText: 'x = 1', newText: 'x = 1' }],
+    ['edit', { path: 'a.py', old_string: '', new_string: '' }],
+    [
+      'multi_edit',
+      {
+        path: 'a.py',
+        edits: [
+          { old_string: 'a', new_string: 'b' },
+          { old_string: 'same', new_string: 'same' }
+        ]
+      }
+    ]
+  ] as const) {
+    const decision = inspectToolPreflight(toolName, input)
+    assert.equal(decision?.kind, 'noop_edit')
+    assert.match(decision?.reason ?? '', /identical|no-op/i)
+  }
+  assert.equal(
+    toolPreflightReason('edit', { path: 'a.py', old_string: 'x = 1', new_string: 'x = 2' }),
+    undefined
+  )
+  assert.equal(
+    toolPreflightReason('edit', { path: 'a.py', old_string: 'dead_code()', new_string: '' }),
+    undefined
+  )
+  assert.equal(
+    toolPreflightReason('edit', { path: 'a.py', edits: [{ op: 'update', diff: '@@ -1 +1 @@' }] }),
+    undefined
+  )
+  assert.equal(toolPreflightReason('edit', { input: '1#AB:x=2' }), undefined)
+})
+
+test('execution harness runs preflight after install guard and keeps preflight/install blocks out of loop-guard counts', async () => {
+  const handlers = new Map<string, AnyHandler>()
+  createExecutionHarnessExtension()({
+    on: (name: string, handler: AnyHandler) => handlers.set(name, handler),
+    getActiveTools: () => ['bash', 'eval', 'edit', 'write', 'capability_search', 'env_diagnose']
+  } as never)
+  const ctx = { agent: { kind: 'main' as const } }
+  await handlers.get('before_agent_start')?.({ prompt: '编辑分析脚本', systemPrompt: [] }, ctx)
+
+  // Repeat the same preflight-blocked no-op edit 3 times, echoing tool_result each time
+  for (let i = 0; i < 3; i += 1) {
+    const pre = (await handlers.get('tool_call')?.(
+      {
+        toolCallId: `noop-${i}`,
+        toolName: 'edit',
+        input: { path: 'qc.py', old_string: 'x = 1', new_string: 'x = 1' }
+      },
+      ctx
+    )) as { block?: boolean; reason?: string } | undefined
+    assert.equal(pre?.block, true)
+    assert.match(pre?.reason ?? '', /no-op edit/i)
+
+    const res = (await handlers.get('tool_result')?.(
+      {
+        toolCallId: `noop-${i}`,
+        toolName: 'edit',
+        input: { path: 'qc.py', old_string: 'x = 1', new_string: 'x = 1' },
+        content: [{ type: 'text', text: pre?.reason ?? '' }],
+        isError: true
+      },
+      ctx
+    )) as { additionalContext?: string } | undefined
+    assert.doesNotMatch(
+      res?.additionalContext ?? '',
+      /Loop guard warning/i,
+      'preflight-blocked calls must not trigger duplicate loop guard warnings'
+    )
+  }
+
+  // Repeated unmanaged package install blocks also stay out of loop-guard error streaks
+  for (let i = 0; i < 3; i += 1) {
+    const pre = (await handlers.get('tool_call')?.(
+      {
+        toolCallId: `pip-${i}`,
+        toolName: 'bash',
+        input: { command: 'pip install scanpy' }
+      },
+      ctx
+    )) as { block?: boolean; reason?: string } | undefined
+    assert.equal(pre?.block, true)
+    assert.match(pre?.reason ?? '', /capability_search/)
+
+    const res = (await handlers.get('tool_result')?.(
+      {
+        toolCallId: `pip-${i}`,
+        toolName: 'bash',
+        input: { command: 'pip install scanpy' },
+        content: [{ type: 'text', text: pre?.reason ?? '' }],
+        isError: true
+      },
+      ctx
+    )) as { additionalContext?: string } | undefined
+    assert.doesNotMatch(res?.additionalContext ?? '', /Loop guard warning/i)
+  }
+
+  // A subsequent real edit error starts cleanly at failure count 1 (no warning, not blocked)
+  const realEditRes = (await handlers.get('tool_result')?.(
+    {
+      toolCallId: 'real-edit-1',
+      toolName: 'edit',
+      input: { path: 'qc.py', old_string: 'missing', new_string: 'updated' },
+      content: [{ type: 'text', text: 'Target text not found' }],
+      isError: true
+    },
+    ctx
+  )) as { additionalContext?: string } | undefined
+  assert.doesNotMatch(realEditRes?.additionalContext ?? '', /Loop guard warning/i)
 })

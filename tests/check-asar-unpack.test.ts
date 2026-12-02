@@ -33,6 +33,7 @@ import {
   checkAsarUnpack,
   forbiddenAsarUnpackGlobs,
   globToRegExp,
+  mismatchedOmpNotices,
   missingExtraResourceMappings,
   uncoveredPaths
 } from '../scripts/check-asar-unpack.mjs'
@@ -109,7 +110,12 @@ test('packaged bundle excludes proven-unused transitive packages and non-runtime
     '@babel/helper-string-parser',
     '@babel/helper-validator-identifier',
     'devtools-protocol',
-    'typed-query-selector'
+    'typed-query-selector',
+    'webdriver-bidi-protocol',
+    'lru-cache',
+    'minipass',
+    'path-scurry',
+    'minimatch'
   ]) {
     assert.ok(
       !closureDirs.includes(`node_modules/${excluded}`),
@@ -140,6 +146,8 @@ test('packaged bundle excludes proven-unused transitive packages and non-runtime
   for (const [relative, expected] of [
     ['node_modules/@opentelemetry/api/build/src/index.js', true],
     ['node_modules/@opentelemetry/api/build/src/index.js.map', false],
+    ['node_modules/@opentelemetry/api/build/esm/index.js', false],
+    ['node_modules/@opentelemetry/api/build/esnext/index.js', false],
     ['node_modules/@opentelemetry/semantic-conventions/build/src/index.js', false],
     ['node_modules/@babel/parser/lib/index.js', true],
     ['node_modules/@babel/parser/lib/index.js.map', false],
@@ -147,19 +155,76 @@ test('packaged bundle excludes proven-unused transitive packages and non-runtime
     ['node_modules/lucide-react/dist/esm/lucide-react.js', false],
     ['node_modules/@oh-my-pi/omp-stats/node_modules/react-dom/index.js', false],
     ['node_modules/@oh-my-pi/omp-stats/src/index.ts', true],
+    ['node_modules/@oh-my-pi/omp-stats/src/client/data/formatters.ts', true],
+    ['node_modules/@oh-my-pi/omp-stats/src/client/App.tsx', false],
+    ['node_modules/@oh-my-pi/omp-stats/src/client/data/colors.ts', false],
+    ['node_modules/@oh-my-pi/omp-stats/dist/client/index.js', true],
+    ['node_modules/@oh-my-pi/omp-stats/build.ts', false],
+    ['node_modules/@oh-my-pi/omptype/src/index.ts', true],
+    ['node_modules/@oh-my-pi/omptype/dist/js/index.js', false],
+    ['node_modules/@oh-my-pi/pi-coding-agent/THIRD-PARTY-NOTICES.txt', true],
+    [
+      'node_modules/@oh-my-pi/pi-coding-agent/src/tools/browser/relay/extension-assets/THIRD-PARTY-NOTICES.txt',
+      true
+    ],
+    ['node_modules/@oh-my-pi/pi-ai/THIRD-PARTY-NOTICES.txt', false],
+    ['node_modules/@oh-my-pi/pi-natives-darwin-arm64/THIRD-PARTY-NOTICES.txt', false],
+    ['node_modules/@oh-my-pi/pi-ai/LICENSE', true],
+    ['node_modules/@oh-my-pi/pi-natives-darwin-arm64/LICENSE', true],
     ['node_modules/@oh-my-pi/pi-coding-agent/dist/cli.js', false],
+    ['node_modules/@oh-my-pi/pi-coding-agent/scripts/bundle-dist.ts', false],
+    ['node_modules/@oh-my-pi/pi-coding-agent/src/modes/rpc/wire/rpc-wire.schema.json', false],
+    ['node_modules/@oh-my-pi/pi-coding-agent/src/cli/gallery-fixtures/index.ts', false],
     ['node_modules/@oh-my-pi/pi-coding-agent/src/index.ts', true],
+    ['node_modules/@oh-my-pi/pi-catalog/src/compat/rules.json', true],
+    ['node_modules/@oh-my-pi/pi-catalog/src/compat/rules/auth/_order.kdl', false],
+    ['node_modules/@oh-my-pi/pi-ai/src/providers/cursor/proto/agent.proto', false],
+    ['node_modules/@oh-my-pi/pi-ai/src/providers/devin/proto/exa/cortex_pb/cortex.proto', false],
+    ['node_modules/@oh-my-pi/pi-ai/src/utils/schema/CONSTRAINTS.md', false],
     ['node_modules/puppeteer-core/lib/puppeteer/puppeteer-core.js', true],
     ['node_modules/puppeteer-core/src/bidi/Page.ts', false],
     ['node_modules/puppeteer-core/lib/es5-iife/puppeteer-core-browser.js', false],
+    ['node_modules/@puppeteer/browsers/lib/main.js', true],
+    ['node_modules/@puppeteer/browsers/src/main.ts', false],
+    ['node_modules/chromium-bidi/lib/index.js', true],
+    ['node_modules/chromium-bidi/lib/bidiMapper/BidiMapper.js', true],
+    ['node_modules/chromium-bidi/lib/iife/mapperTab.js', false],
+    ['node_modules/chromium-bidi/lib/bidiServer/MapperCdpConnection.js', false],
+    ['node_modules/chromium-bidi/lib/bidiTab/bidiTab.js', false],
+    ['node_modules/chromium-bidi/node_modules/zod/index.js', true],
+    ['node_modules/chromium-bidi/node_modules/zod/v3/index.js', true],
+    ['node_modules/chromium-bidi/node_modules/zod/v3/index.cjs', false],
+    ['node_modules/chromium-bidi/node_modules/zod/v4/index.js', false],
     ['node_modules/zod/v4/index.js', true],
+    ['node_modules/zod/v4/index.cjs', false],
     ['node_modules/zod/v4/index.d.cts', false],
+    ['node_modules/zod/v3/index.js', false],
+    ['node_modules/zod/v4/mini/index.js', false],
     ['node_modules/zod/src/v4/index.ts', false],
+    ['node_modules/@noble/curves/index.js', true],
+    ['node_modules/@noble/curves/src/index.ts', false],
+    ['node_modules/@noble/post-quantum/node_modules/@noble/curves/src/index.ts', false],
+    ['node_modules/@scure/base/index.js', true],
+    ['node_modules/@scure/base/index.ts', false],
+    ['node_modules/ajv/dist/2020.js', true],
+    ['node_modules/ajv/lib/ajv.ts', false],
+    ['node_modules/yaml/dist/index.js', true],
+    ['node_modules/yaml/browser/index.js', false],
+    ['node_modules/glob/dist/esm/index.min.js', true],
+    ['node_modules/glob/dist/commonjs/index.min.js', true],
+    ['node_modules/glob/dist/esm/glob.js', false],
+    ['node_modules/lru-cache/dist/esm/node/index.min.js', false],
+    ['node_modules/minipass/dist/esm/index.js', false],
+    ['node_modules/path-scurry/dist/esm/index.js', false],
+    ['node_modules/glob/node_modules/minimatch/dist/esm/index.js', false],
+    ['node_modules/webdriver-bidi-protocol/out/index.js', false],
     ['node_modules/axe-core/axe.min.js', true],
     ['node_modules/axe-core/axe.js', false],
     ['node_modules/axe-core/locales/fr.json', false],
     ['node_modules/devtools-protocol/json/browser_protocol.json', false],
     ['node_modules/protobufjs/index.js', false],
+    ['node_modules/detect-libc/lib/detect-libc.js', false],
+    ['node_modules/platform/platform.js', false],
     ['node_modules/@types/node/index.d.ts', false]
   ] as const) {
     assert.equal(matches(relative), expected, `${relative} expected included=${expected}`)
@@ -175,12 +240,26 @@ test('packaged bundle excludes proven-unused transitive packages and non-runtime
     'node_modules/@opentelemetry/semantic-conventions',
     'node_modules/@babel/types',
     'node_modules/devtools-protocol',
-    'node_modules/@oh-my-pi/pi-coding-agent/dist/cli.js'
+    'node_modules/webdriver-bidi-protocol',
+    'node_modules/lru-cache',
+    'node_modules/minipass',
+    'node_modules/path-scurry',
+    'node_modules/@oh-my-pi/pi-coding-agent/dist/cli.js',
+    'node_modules/@oh-my-pi/pi-ai/THIRD-PARTY-NOTICES.txt',
+    'node_modules/@oh-my-pi/omptype/dist',
+    'node_modules/@oh-my-pi/pi-catalog/src/compat/rules',
+    'node_modules/@oh-my-pi/pi-ai/src/providers/cursor/proto',
+    'node_modules/@noble/curves/src',
+    'node_modules/ajv/lib',
+    'node_modules/yaml/browser',
+    'node_modules/chromium-bidi/lib/iife',
+    'node_modules/chromium-bidi/node_modules/zod/v4',
+    'node_modules/zod/v3'
   ]) {
     const fakeUnpacked = mkdtempSync(path.join(tmpdir(), 'phi-unpacked-guard-'))
     try {
       const fullPath = path.join(fakeUnpacked, leakedPath)
-      if (leakedPath.endsWith('.js')) {
+      if (leakedPath.endsWith('.js') || leakedPath.endsWith('.txt')) {
         mkdirSync(path.dirname(fullPath), { recursive: true })
         writeFileSync(fullPath, '')
       } else {
@@ -190,6 +269,55 @@ test('packaged bundle excludes proven-unused transitive packages and non-runtime
     } finally {
       rmSync(fakeUnpacked, { recursive: true, force: true })
     }
+  }
+})
+
+test('deduplicated @oh-my-pi THIRD-PARTY-NOTICES.txt copies are SHA-256 identical to canonical copy', () => {
+  assert.deepEqual(mismatchedOmpNotices(repoRoot), [])
+
+  const fakeRoot = mkdtempSync(path.join(tmpdir(), 'phi-omp-notices-'))
+  try {
+    const canonical = path.join(
+      fakeRoot,
+      'node_modules',
+      '@oh-my-pi',
+      'pi-coding-agent',
+      'THIRD-PARTY-NOTICES.txt'
+    )
+    const sibling = path.join(
+      fakeRoot,
+      'node_modules',
+      '@oh-my-pi',
+      'pi-ai',
+      'THIRD-PARTY-NOTICES.txt'
+    )
+    mkdirSync(path.dirname(canonical), { recursive: true })
+    mkdirSync(path.dirname(sibling), { recursive: true })
+    writeFileSync(canonical, 'identical notice text\n')
+    writeFileSync(sibling, 'identical notice text\n')
+    assert.deepEqual(mismatchedOmpNotices(fakeRoot), [])
+    assert.doesNotThrow(() => {
+      const canonicalOnly = mkdtempSync(path.join(tmpdir(), 'phi-omp-canonical-'))
+      try {
+        const unpackedCanonical = path.join(
+          canonicalOnly,
+          'node_modules',
+          '@oh-my-pi',
+          'pi-coding-agent',
+          'THIRD-PARTY-NOTICES.txt'
+        )
+        mkdirSync(path.dirname(unpackedCanonical), { recursive: true })
+        writeFileSync(unpackedCanonical, 'canonical notice\n')
+        assertNoExcludedLocalModelPackages(canonicalOnly)
+      } finally {
+        rmSync(canonicalOnly, { recursive: true, force: true })
+      }
+    })
+
+    writeFileSync(sibling, 'different notice text\n')
+    assert.deepEqual(mismatchedOmpNotices(fakeRoot), ['@oh-my-pi/pi-ai/THIRD-PARTY-NOTICES.txt'])
+  } finally {
+    rmSync(fakeRoot, { recursive: true, force: true })
   }
 })
 

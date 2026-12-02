@@ -232,6 +232,10 @@ export class ToolLoopGuard {
     this.blockedCallIds.clear()
   }
 
+  markCallBlocked(toolCallId: string | undefined): void {
+    if (toolCallId) this.blockedCallIds.add(toolCallId)
+  }
+
   checkBeforeToolCall(input: LoopGuardCheckInput): string | undefined {
     if (isPollingOrStatusTool(input.toolName)) return undefined
     const callKey = toolCallFingerprint(input.toolName, input.args)

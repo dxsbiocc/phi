@@ -431,3 +431,60 @@ test('execution harness only recommends check_environment when that tool is acti
   assert.match(missingDep.guidance ?? '', /`env_diagnose`/)
   assert.doesNotMatch(missingDep.guidance ?? '', /`check_environment`/)
 })
+
+test('main and remote system prompts prune inapplicable tool instructions when activeTools is supplied', () => {
+  const fullMain = buildPhiMainSystemPrompt([]).join('\n\n')
+  const minimalTools = new Set(['bash', 'read', 'write', 'edit', 'glob', 'grep'])
+  const prunedMain = buildPhiMainSystemPrompt([], { activeTools: minimalTools }).join('\n\n')
+
+  assert.ok(
+    prunedMain.length < fullMain.length,
+    'pruning inactive tools must shorten the rendered system prompt'
+  )
+  assert.doesNotMatch(prunedMain, /phi_decide/)
+  assert.doesNotMatch(prunedMain, /present_files|render_blocks|Delivery cards & blocks/)
+  assert.doesNotMatch(prunedMain, /notebook_list|notebook_run_cell|localhost:8888|\.ipynb/)
+  assert.doesNotMatch(prunedMain, /download_file/)
+  // Core scientific identity, handoff, and tool contracts remain intact
+  assert.match(prunedMain, /^§ Phi Role/)
+  assert.match(prunedMain, /§ Capability & Environment Workflow/)
+  assert.match(prunedMain, /§ Execution & Judgment/)
+  assert.match(prunedMain, /Verifiable file handoff/)
+  assert.match(prunedMain, /read xd:\/\/<name>/)
+  assert.match(prunedMain, /ssh:\/\/` source label/)
+
+  // Selective tool activation restores only the matching instructions
+  const withDecideAndDownload = buildPhiMainSystemPrompt([], {
+    activeTools: new Set(['bash', 'phi_decide', 'download_file'])
+  }).join('\n\n')
+  assert.match(withDecideAndDownload, /phi_decide/)
+  assert.match(withDecideAndDownload, /download_file/)
+  assert.doesNotMatch(withDecideAndDownload, /present_files|render_blocks|notebook_run_cell/)
+
+  const withPresentOnly = buildPhiMainSystemPrompt([], {
+    activeTools: new Set(['bash', 'present_files'])
+  }).join('\n\n')
+  assert.match(withPresentOnly, /present_files/)
+  assert.doesNotMatch(withPresentOnly, /render_blocks/)
+
+  const withRenderOnly = buildPhiMainSystemPrompt([], {
+    activeTools: new Set(['bash', 'render_blocks'])
+  }).join('\n\n')
+  assert.match(withRenderOnly, /render_blocks/)
+  assert.doesNotMatch(withRenderOnly, /present_files/)
+
+  const withNotebook = buildPhiMainSystemPrompt([], {
+    activeTools: new Set(['bash', 'notebook_read'])
+  }).join('\n\n')
+  assert.match(withNotebook, /notebook_run_cell[\s\S]*localhost:8888/)
+
+  // Remote project prompt also prunes server-side notebook clause when no notebook_* tool is active
+  const fullRemote = buildPhiRemoteProjectSystemPrompt([], '/anchor', '/remote/study').join('\n\n')
+  const prunedRemote = buildPhiRemoteProjectSystemPrompt([], '/anchor', '/remote/study', {
+    activeTools: minimalTools
+  }).join('\n\n')
+  assert.match(fullRemote, /operate server-side notebooks/)
+  assert.doesNotMatch(prunedRemote, /operate server-side notebooks|notebook_list|localhost:8888/)
+  assert.doesNotMatch(prunedRemote, /phi_decide|present_files|render_blocks|download_file/)
+  assert.match(prunedRemote, /interactive SSH shell/)
+})

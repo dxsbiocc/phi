@@ -12,6 +12,12 @@ export {
   type LoopGuardCheckInput,
   type LoopGuardResultInput
 } from './tool-loop-guard'
+export {
+  inspectToolPreflight,
+  toolPreflightReason,
+  type ToolPreflightKind,
+  type ToolPreflightResult
+} from './tool-preflight'
 
 export const MAX_CONSECUTIVE_HARNESS_CONTINUATIONS = 3
 export const MAX_PROMPT_HARNESS_CONTINUATIONS = 6

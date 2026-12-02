@@ -32,9 +32,20 @@ import {
   genericDirectoryIcon
 } from '../src/renderer/src/icons'
 import {
+  MAX_DEFERRED_MANIFEST_ICON_CACHE,
+  createBoundedDeferredIconCache,
   createDeferredMaterialAtlasStore,
-  syncDeferredMaterialAtlasEffect
+  createDeferredMaterialIconBundleStore,
+  syncDeferredMaterialAtlasEffect,
+  type MaterialIconAtlasBundle
 } from '../src/renderer/src/lib/materialIconAtlasLoader'
+import {
+  buildMaterialIconManifestTables,
+  resolveCoreDirectoryMaterialIconName,
+  resolveCoreFileMaterialIconName,
+  resolveFullDirectoryMaterialIconName,
+  resolveFullFileMaterialIconName
+} from '../src/renderer/src/lib/materialIconCoreMappings'
 
 function iconMarkupForPath(path: string): string {
   const { Icon } = fileIconForPath(path)
@@ -456,4 +467,122 @@ test('deferred Material icon updates even when the atlas finishes loading betwee
   )
   assert.equal(updatesB, 1)
   cleanupA?.()
+})
+
+test('deferred Material manifest + atlas bundle resolves non-core files and folders after load', async () => {
+  assert.equal(resolveCoreFileMaterialIconName('main.py'), 'python')
+  assert.equal(resolveCoreFileMaterialIconName('package.json'), 'nodejs')
+  assert.equal(resolveCoreFileMaterialIconName('infra.tf'), null)
+  assert.equal(resolveCoreDirectoryMaterialIconName('src', true, false), 'folder-src-open')
+  assert.equal(resolveCoreDirectoryMaterialIconName('components', false, false), null)
+
+  const manifestTables = buildMaterialIconManifestTables({
+    file: 'file',
+    folder: 'folder',
+    folderExpanded: 'folder-open',
+    rootFolder: 'folder-root',
+    rootFolderExpanded: 'folder-root-open',
+    fileNames: { makefile: 'makefile' },
+    fileExtensions: { tf: 'terraform' },
+    folderNames: { components: 'folder-components' },
+    folderNamesExpanded: { components: 'folder-components-open' },
+    iconDefinitions: {
+      makefile: { iconPath: '../icons/makefile.svg' },
+      terraform: { iconPath: '../icons/terraform.svg' },
+      'folder-components': { iconPath: '../icons/folder-components.svg' },
+      'folder-components-open': { iconPath: '../icons/folder-components-open.svg' }
+    }
+  })
+
+  let resolveBundle!: (bundle: MaterialIconAtlasBundle) => void
+  const store = createDeferredMaterialIconBundleStore(
+    () =>
+      new Promise<MaterialIconAtlasBundle>((resolve) => {
+        resolveBundle = resolve
+      })
+  )
+
+  assert.equal(store.getAtlas(), null)
+  assert.equal(store.getManifest(), null)
+
+  let notified = 0
+  const unsubscribe = store.subscribe(() => {
+    notified += 1
+  })
+  const loading = store.ensureLoaded()
+  resolveBundle({
+    atlasByFileName: {
+      'terraform.svg': '<svg viewBox="0 0 24 24"><path d="M1 1"/></svg>',
+      'folder-components.svg': '<svg viewBox="0 0 24 24"><path d="M2 2"/></svg>'
+    },
+    manifestTables
+  })
+  await loading
+  unsubscribe()
+
+  assert.equal(notified, 1)
+  const loadedManifest = store.getManifest()
+  assert.ok(loadedManifest)
+  assert.equal(resolveFullFileMaterialIconName('infra.tf', loadedManifest), 'terraform')
+  assert.equal(resolveFullFileMaterialIconName('Makefile', loadedManifest), 'makefile')
+  assert.equal(resolveFullFileMaterialIconName('samples.fastq', loadedManifest), 'database')
+  assert.equal(
+    resolveFullDirectoryMaterialIconName('components', false, false, loadedManifest),
+    'folder-components'
+  )
+  assert.equal(
+    resolveFullDirectoryMaterialIconName('components', true, false, loadedManifest),
+    'folder-components-open'
+  )
+  assert.equal(loadedManifest.iconFileNames.terraform, 'terraform.svg')
+  assert.ok(store.getAtlas()?.['terraform.svg'])
+
+  // Non-core file/folder icons requested before the full manifest loads never fall back to MissingMaterialIcon.
+  const deferredFile = fileIconForPath('/workspace/infra.tf')
+  const deferredFolder = directoryIconForPath('/workspace/components', false)
+  assert.equal(deferredFile.Icon.displayName, 'PhiDeferredMaterialIcon')
+  assert.equal(deferredFolder.Icon.displayName, 'PhiDeferredMaterialIcon')
+  assertUsesMaterialIcon(
+    renderToStaticMarkup(createElement(deferredFile.Icon, { fontSize: 'small' })),
+    'file'
+  )
+  assertUsesMaterialIcon(
+    renderToStaticMarkup(createElement(deferredFolder.Icon, { fontSize: 'small' })),
+    'folder'
+  )
+})
+
+test('deferred manifest icon cache evicts oldest entries above bound and clears once manifest loads', async () => {
+  let resolveBundle!: (bundle: MaterialIconAtlasBundle) => void
+  const store = createDeferredMaterialIconBundleStore(
+    () =>
+      new Promise<MaterialIconAtlasBundle>((resolve) => {
+        resolveBundle = resolve
+      })
+  )
+  const cache = createBoundedDeferredIconCache<string>(store)
+
+  // Inserting more unique entries than MAX_DEFERRED_MANIFEST_ICON_CACHE evicts oldest keys.
+  const totalInserted = MAX_DEFERRED_MANIFEST_ICON_CACHE + 40
+  for (let i = 0; i < totalInserted; i += 1) {
+    cache.set(`file:sample_${i}.unknown`, `icon_${i}`)
+  }
+  assert.equal(cache.size(), MAX_DEFERRED_MANIFEST_ICON_CACHE)
+  assert.equal(cache.get('file:sample_0.unknown'), undefined)
+  assert.equal(cache.get('file:sample_39.unknown'), undefined)
+  assert.equal(cache.get('file:sample_40.unknown'), 'icon_40')
+  assert.equal(cache.get(`file:sample_${totalInserted - 1}.unknown`), `icon_${totalInserted - 1}`)
+
+  // Once the deferred manifest finishes loading, the cache clears all pre-manifest closures
+  // and refuses to retain new entries (callers now hit the loaded-manifest fast path).
+  const loadPromise = store.ensureLoaded()
+  resolveBundle({
+    atlasByFileName: {},
+    manifestTables: buildMaterialIconManifestTables({ file: 'file' })
+  })
+  await loadPromise
+
+  assert.equal(cache.size(), 0)
+  cache.set('file:after_load.unknown', 'should_not_cache')
+  assert.equal(cache.size(), 0)
 })

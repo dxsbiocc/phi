@@ -7,6 +7,10 @@ import type {
   AnalysisKernelSummary
 } from './analysis-kernels'
 import type { JupyterServerConnection } from './analysis-jupyter-server'
+import {
+  beginJupyterConnectionActivity,
+  touchJupyterConnectionActivity
+} from './jupyter-idle-reaper'
 import { HOST_KERNEL_PREFIX, WSL_PYTHON_KERNEL_NAME } from './managed-kernels'
 import {
   jupyterAuthorizationHeader,
@@ -306,6 +310,8 @@ function parseJupyterSession(
   }
 }
 
+const MAX_XSRF_CACHE_ENTRIES = 32
+
 export class FetchJupyterSessionClient implements JupyterSessionClient {
   private readonly xsrfByConnection = new Map<string, Promise<XsrfCredentials>>()
 
@@ -320,11 +326,19 @@ export class FetchJupyterSessionClient implements JupyterSessionClient {
       this.xsrfByConnection.delete(identity)
     }
     const cached = this.xsrfByConnection.get(identity)
-    if (cached) return cached
+    if (cached) {
+      this.xsrfByConnection.delete(identity)
+      this.xsrfByConnection.set(identity, cached)
+      return cached
+    }
     const pending = fetchXsrfCredentials(connection, this.fetchImpl).catch((error) => {
       this.xsrfByConnection.delete(identity)
       throw error
     })
+    if (this.xsrfByConnection.size >= MAX_XSRF_CACHE_ENTRIES) {
+      const oldest = this.xsrfByConnection.keys().next()
+      if (!oldest.done) this.xsrfByConnection.delete(oldest.value)
+    }
     this.xsrfByConnection.set(identity, pending)
     return pending
   }
@@ -486,12 +500,18 @@ export class AnalysisNotebookSessionRegistry {
       existing.kernelName === kernel.name &&
       this.isHealthy(existing.state)
     ) {
+      touchJupyterConnectionActivity(connection)
       return publicStatus(existing)
     }
-    const unavailable = await this.prepareSelectedKernel(input, kernel)
-    if (unavailable) return unavailable
-    if (!connection) return this.disconnectedStatus(input, kernel)
-    return this.replaceSession(input, kernel, key, existing, connection, sameRuntime)
+    const endActivity = beginJupyterConnectionActivity(connection)
+    try {
+      const unavailable = await this.prepareSelectedKernel(input, kernel)
+      if (unavailable) return unavailable
+      if (!connection) return this.disconnectedStatus(input, kernel)
+      return await this.replaceSession(input, kernel, key, existing, connection, sameRuntime)
+    } finally {
+      endActivity()
+    }
   }
 
   private async replaceSession(
@@ -537,6 +557,7 @@ export class AnalysisNotebookSessionRegistry {
 
     const connection = this.getConnection(projectCwd)
     if (connection && this.matchesRuntime(existing, connection)) {
+      const endActivity = beginJupyterConnectionActivity(connection)
       try {
         await this.client.deleteSession(connection, existing.sessionId)
       } catch (error) {
@@ -546,6 +567,8 @@ export class AnalysisNotebookSessionRegistry {
           message: sanitizeJupyterConnectionError(error, connection),
           updatedAt: this.now().toISOString()
         }
+      } finally {
+        endActivity()
       }
     }
 
@@ -586,6 +609,7 @@ export class AnalysisNotebookSessionRegistry {
       return publicStatus(existing)
     }
 
+    const endActivity = beginJupyterConnectionActivity(connection)
     try {
       await this.client.interruptKernel(connection, existing.kernelId)
       this.runtimeBackend?.touchActivity?.(projectCwd)
@@ -598,12 +622,19 @@ export class AnalysisNotebookSessionRegistry {
       existing.message = sanitizeJupyterConnectionError(error, connection)
       existing.updatedAt = this.now().toISOString()
       return publicStatus(existing)
+    } finally {
+      endActivity()
     }
   }
 
   /** Interrupt the captured execution, never a replacement found by notebook path. */
   async interruptExecutionTarget(target: AnalysisNotebookExecutionTarget): Promise<void> {
-    await this.client.interruptKernel(target.connection, target.kernelId)
+    const endActivity = beginJupyterConnectionActivity(target.connection)
+    try {
+      await this.client.interruptKernel(target.connection, target.kernelId)
+    } finally {
+      endActivity()
+    }
   }
 
   executionTarget(
@@ -676,6 +707,7 @@ export class AnalysisNotebookSessionRegistry {
     record.message = message
     record.updatedAt = this.now().toISOString()
     this.runtimeBackend?.touchActivity?.(projectCwd)
+    touchJupyterConnectionActivity(target?.connection ?? this.getConnection(projectCwd))
     return publicStatus(record)
   }
 

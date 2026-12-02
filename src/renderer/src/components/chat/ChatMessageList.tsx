@@ -590,6 +590,17 @@ const ChatMessageList = memo(function ChatMessageList({
     }
   }, [onMessagesContentResize, scrollContainer])
 
+  const handleOpenAgentExecution = useCallback(
+    (item: AgentExecutionItem): void => {
+      onOpenAgentSession?.(item)
+    },
+    [onOpenAgentSession]
+  )
+  const handleOpenLocalFile = useMemo(
+    () => (onOpenLocalPath ? (path: string): void => onOpenLocalPath(path, 'file') : undefined),
+    [onOpenLocalPath]
+  )
+
   const renderGroup = useCallback(
     (group: RenderGroup, absoluteIndex: number): ReactNode => {
       if (group.kind === 'tool-group') {
@@ -639,28 +650,16 @@ const ChatMessageList = memo(function ChatMessageList({
         )
       }
       if (group.item.role === 'agent_execution') {
-        return (
-          <AgentExecutionCard item={group.item} onOpen={(item) => onOpenAgentSession?.(item)} />
-        )
+        return <AgentExecutionCard item={group.item} onOpen={handleOpenAgentExecution} />
       }
       if (group.item.role === 'wrapper_plan') {
         return <WrapperPlanCard item={group.item} />
       }
       if (group.item.role === 'workspace_changes') {
-        return (
-          <WorkspaceChangesCard
-            item={group.item}
-            onOpenFile={onOpenLocalPath ? (path) => onOpenLocalPath(path, 'file') : undefined}
-          />
-        )
+        return <WorkspaceChangesCard item={group.item} onOpenFile={handleOpenLocalFile} />
       }
       if (group.item.role === 'presented_files') {
-        return (
-          <PresentedFilesCard
-            item={group.item}
-            onOpenFile={onOpenLocalPath ? (path) => onOpenLocalPath(path, 'file') : undefined}
-          />
-        )
+        return <PresentedFilesCard item={group.item} onOpenFile={handleOpenLocalFile} />
       }
       if (group.item.role === 'ui_blocks') {
         return <UiBlocksCard item={group.item} />
@@ -703,6 +702,8 @@ const ChatMessageList = memo(function ChatMessageList({
       onOpenWebUrl,
       onRetryUserMessage,
       onForkUserMessage,
+      handleOpenAgentExecution,
+      handleOpenLocalFile,
       assistantForkAnchors,
       userMessageStates
     ]

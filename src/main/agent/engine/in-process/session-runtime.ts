@@ -243,24 +243,29 @@ export async function readAutoCompactionDefaults(
     cwd: stringValue(record.cwd, process.cwd()),
     agentDir: stringValue(record.agentDir, process.env.PI_CODING_AGENT_DIR)
   })
-  if (record.includePolicy === true) {
-    const baseline = createPhiSettings(settings).compaction.read()
-    applyAutoCompactionOverrides(settings, autoCompactionOverrides(record.overrides))
-    assertRpcCompactionPolicySupported(settings)
-    return {
-      policy: createPhiSettings(settings).compaction.read(),
-      defaults: {
-        enabled: baseline.enabled && baseline.methodOrder.length > 0,
-        thresholdPercent: baseline.thresholdPercent,
-        thresholdTokens: baseline.thresholdTokens
+  try {
+    if (record.includePolicy === true) {
+      const baseline = createPhiSettings(settings).compaction.read()
+      applyAutoCompactionOverrides(settings, autoCompactionOverrides(record.overrides))
+      assertRpcCompactionPolicySupported(settings)
+      return {
+        policy: createPhiSettings(settings).compaction.read(),
+        defaults: {
+          enabled: baseline.enabled && baseline.methodOrder.length > 0,
+          thresholdPercent: baseline.thresholdPercent,
+          thresholdTokens: baseline.thresholdTokens
+        }
       }
     }
-  }
-  const compaction = createPhiSettings(settings).compaction.read()
-  return {
-    enabled: compaction.enabled && compaction.methodOrder.length > 0,
-    thresholdPercent: compaction.thresholdPercent,
-    thresholdTokens: compaction.thresholdTokens
+    const compaction = createPhiSettings(settings).compaction.read()
+    return {
+      enabled: compaction.enabled && compaction.methodOrder.length > 0,
+      thresholdPercent: compaction.thresholdPercent,
+      thresholdTokens: compaction.thresholdTokens
+    }
+  } finally {
+    settings.stopWatching()
+    settings.cancelPendingSaves()
   }
 }
 
@@ -472,10 +477,25 @@ function stopSessionOwnedWork(entry: SessionEntry | undefined): void {
 
 async function releaseSessionResources(entry: SessionEntry | undefined): Promise<void> {
   if (!entry) return
-  await entry.closeDesktopMcp?.().catch(() => undefined)
-  await disconnectLeasedMcpManager(entry.ownedMcpManager, entry.ownedStdioTransports)
-  for (const lease of entry.mcpLeases?.values() ?? []) lease.release()
-  entry.mcpLeases?.clear()
+  try {
+    await entry.closeDesktopMcp?.().catch(() => undefined)
+    await disconnectLeasedMcpManager(entry.ownedMcpManager, entry.ownedStdioTransports)
+    for (const lease of entry.mcpLeases?.values() ?? []) lease.release()
+  } finally {
+    entry.mcpLeases?.clear()
+    entry.ownedStdioTransports?.clear()
+    entry.browserTextVault?.clear()
+    entry.planStepsProposal = undefined
+    entry.ownedMcpManager = undefined
+    entry.closeDesktopMcp = undefined
+    entry.resourceLoader = undefined
+    entry.resourceSnapshot = undefined
+    entry.applyResourceReload = undefined
+    entry.reloadAgents = undefined
+    entry.agentRunners = undefined
+    entry.remoteMcpAccess = undefined
+    entry.context = undefined
+  }
 }
 
 export async function disposeSession(params: unknown): Promise<void> {
@@ -487,9 +507,11 @@ export async function disposeSession(params: unknown): Promise<void> {
   const entry = sessions.get(sessionId)
   stopSessionOwnedWork(entry)
   sessions.delete(sessionId)
+  mcpUsageCache.delete(result.session)
   try {
     await result.session.dispose()
   } finally {
+    mcpUsageCache.delete(result.session)
     await releaseSessionResources(entry)
   }
 }

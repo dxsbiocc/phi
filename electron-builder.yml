@@ -48,6 +48,27 @@ files:
   - '!**/node_modules/global-agent{,/**}'
   - '!**/node_modules/adm-zip{,/**}'
   - '!**/node_modules/roarr{,/**}'
+  - '!**/node_modules/boolean{,/**}'
+  - '!**/node_modules/define-data-property{,/**}'
+  - '!**/node_modules/define-properties{,/**}'
+  - '!**/node_modules/detect-libc{,/**}'
+  - '!**/node_modules/detect-node{,/**}'
+  - '!**/node_modules/es-define-property{,/**}'
+  - '!**/node_modules/es-errors{,/**}'
+  - '!**/node_modules/es6-error{,/**}'
+  - '!**/node_modules/escape-string-regexp{,/**}'
+  - '!**/node_modules/globalthis{,/**}'
+  - '!**/node_modules/gopd{,/**}'
+  - '!**/node_modules/guid-typescript{,/**}'
+  - '!**/node_modules/has-property-descriptors{,/**}'
+  - '!**/node_modules/json-stringify-safe{,/**}'
+  - '!**/node_modules/matcher{,/**}'
+  - '!**/node_modules/object-keys{,/**}'
+  - '!**/node_modules/platform{,/**}'
+  - '!**/node_modules/semver-compare{,/**}'
+  - '!**/node_modules/serialize-error{,/**}'
+  - '!**/node_modules/sprintf-js{,/**}'
+  - '!**/node_modules/type-fest{,/**}'
   # @oh-my-pi/omp-stats browser SPA dependencies (never imported by Bun server or Phi;
   # Phi's renderer is bundled by Vite into out/renderer/).
   - '!**/node_modules/lucide-react{,/**}'
@@ -78,19 +99,63 @@ files:
   - '!**/node_modules/@babel/helper-validator-identifier{,/**}'
   - '!**/node_modules/devtools-protocol{,/**}'
   - '!**/node_modules/typed-query-selector{,/**}'
+  - '!**/node_modules/webdriver-bidi-protocol{,/**}'
+  # glob@13's "." export resolves to self-contained pre-bundled dist/{esm,commonjs}/index.min.js
+  # (only Node built-in imports); its transitive deps and unminified ./raw files are unused.
+  - '!**/node_modules/lru-cache{,/**}'
+  - '!**/node_modules/minipass{,/**}'
+  - '!**/node_modules/path-scurry{,/**}'
+  - '!**/node_modules/minimatch{,/**}'
+  - '!**/node_modules/brace-expansion{,/**}'
+  - '!**/node_modules/balanced-match{,/**}'
+  - '!**/node_modules/glob/dist/esm/!(index.min.js|package.json)'
+  - '!**/node_modules/glob/dist/commonjs/!(index.min.js|package.json)'
   # Non-runtime build/debug artifacts inside shipped node_modules.
   # Keep *.d.ts filtering to electron-builder defaults (afterPack restores the few
   # runtime-imported .d.ts files via collectOmpWorkerPackageAssets).
   - '!**/node_modules/**/*.map'
   - '!**/node_modules/**/*.d.mts'
   - '!**/node_modules/**/*.d.cts'
-  # OMP's pre-bundled standalone CLI (dist/cli.js ~28.5 MB) and CLI docs embed are
-  # unused: Phi loads @oh-my-pi/pi-coding-agent from its TypeScript source exports.
+  - '!**/node_modules/**/.bun-tag-*'
+  # Deduplicate byte-identical THIRD-PARTY-NOTICES.txt copies across sibling @oh-my-pi/*
+  # packages (verified SHA-256 identical to the retained canonical copy in
+  # @oh-my-pi/pi-coding-agent/THIRD-PARTY-NOTICES.txt; LICENSE* files are preserved).
+  - '!**/node_modules/@oh-my-pi/!(pi-coding-agent)/THIRD-PARTY-NOTICES.txt'
+  # OMP's pre-bundled standalone CLI (dist/cli.js ~28.5 MB) and non-runtime build/IDL/
+  # rule-source/CLI-fixture files inside @oh-my-pi/* packages.
   - '!**/node_modules/@oh-my-pi/pi-coding-agent/dist{,/**}'
-  # Unused raw TypeScript sources, browser bundles, unminified duplicates & locales.
+  - '!**/node_modules/@oh-my-pi/pi-coding-agent/scripts{,/**}'
+  - '!**/node_modules/@oh-my-pi/pi-coding-agent/src/modes/rpc/wire/rpc-wire.schema.json'
+  - '!**/node_modules/@oh-my-pi/pi-coding-agent/src/cli/gallery-fixtures{,/**}'
+  - '!**/node_modules/@oh-my-pi/omptype/dist{,/**}'
+  - '!**/node_modules/@oh-my-pi/pi-ai/src/providers/*/proto{,/**}'
+  - '!**/node_modules/@oh-my-pi/pi-ai/src/utils/schema/CONSTRAINTS.md'
+  - '!**/node_modules/@oh-my-pi/pi-catalog/src/compat/rules{,/**}'
+  - '!**/node_modules/@oh-my-pi/omp-stats/build.ts'
+  - '!**/node_modules/@oh-my-pi/omp-stats/src/client/!(data){,/**}'
+  - '!**/node_modules/@oh-my-pi/omp-stats/src/client/data/!(formatters.ts)'
+  # Unused raw TypeScript sources, browser/standalone-server bundles, unminified duplicates,
+  # unused export-condition builds, and zod cross-major/CJS duplicates.
   - '!**/node_modules/puppeteer-core/src{,/**}'
   - '!**/node_modules/puppeteer-core/lib/es5-iife{,/**}'
+  - '!**/node_modules/@puppeteer/browsers/src{,/**}'
+  - '!**/node_modules/chromium-bidi/lib/iife{,/**}'
+  - '!**/node_modules/chromium-bidi/lib/bidiServer{,/**}'
+  - '!**/node_modules/chromium-bidi/lib/bidiTab{,/**}'
+  - '!**/node_modules/chromium-bidi/node_modules/zod/v4{,/**}'
+  - '!**/node_modules/chromium-bidi/node_modules/zod/v4-mini{,/**}'
   - '!**/node_modules/zod/src{,/**}'
+  - '!node_modules/zod/v3{,/**}'
+  - '!node_modules/zod/v4/mini{,/**}'
+  - '!node_modules/zod/v4-mini{,/**}'
+  - '!node_modules/zod/mini{,/**}'
+  - '!**/node_modules/zod/**/*.cjs'
+  - '!**/node_modules/@noble/*/src{,/**}'
+  - '!**/node_modules/@scure/base/index.ts'
+  - '!**/node_modules/ajv/lib{,/**}'
+  - '!**/node_modules/yaml/browser{,/**}'
+  - '!**/node_modules/@opentelemetry/api/build/esm{,/**}'
+  - '!**/node_modules/@opentelemetry/api/build/esnext{,/**}'
   - '!**/node_modules/axe-core/axe.js'
   - '!**/node_modules/axe-core/locales{,/**}'
 extraResources:
@@ -140,16 +205,12 @@ asarUnpack:
   - node_modules/get-east-asian-width/**
   - node_modules/glob/**
   - node_modules/json-schema-traverse/**
-  - node_modules/lru-cache/**
-  - node_modules/minipass/**
   - node_modules/mitt/**
   - node_modules/modern-tar/**
-  - node_modules/path-scurry/**
   - node_modules/pend/**
   - node_modules/puppeteer-core/**
   - node_modules/require-from-string/**
   - node_modules/semver/**
-  - node_modules/webdriver-bidi-protocol/**
   - node_modules/ws/**
   - node_modules/y18n/**
   - node_modules/yaml/**

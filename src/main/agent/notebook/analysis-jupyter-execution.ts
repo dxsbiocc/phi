@@ -7,6 +7,7 @@ import type {
 } from '../../../shared/notebookDocument'
 import { errorMessage } from '../../../shared/errorCodes'
 import type { JupyterServerConnection } from './analysis-jupyter-server'
+import { beginJupyterConnectionActivity } from './jupyter-idle-reaper'
 import { jupyterConnectionIdentity, jupyterWebSocketToken } from './jupyter-runtime-backend'
 
 export type AnalysisCellExecutionState = 'idle' | 'error'
@@ -908,7 +909,9 @@ export class AnalysisNotebookExecutor {
     if (this.activeKernels.has(key)) throw new Error('Notebook kernel 正在执行，不能重叠运行 cell')
     const owner: { retire?: () => void } = {}
     this.activeKernels.set(key, owner)
+    const endActivity = beginJupyterConnectionActivity(input.connection)
     const release = (): void => {
+      endActivity()
       if (this.activeKernels.get(key) === owner) this.activeKernels.delete(key)
     }
     try {
@@ -975,9 +978,14 @@ export class AnalysisNotebookExecutor {
   }
 
   async completeCode(input: CompleteNotebookCodeInput): Promise<JupyterKernelCompletionResult> {
-    return this.client.completeCode({
-      ...input,
-      cursorPosition: Math.max(0, Math.min(input.cursorPosition, input.code.length))
-    })
+    const endActivity = beginJupyterConnectionActivity(input.connection)
+    try {
+      return await this.client.completeCode({
+        ...input,
+        cursorPosition: Math.max(0, Math.min(input.cursorPosition, input.code.length))
+      })
+    } finally {
+      endActivity()
+    }
   }
 }

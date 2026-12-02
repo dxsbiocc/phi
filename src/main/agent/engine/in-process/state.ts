@@ -61,7 +61,124 @@ export type SessionEntry = {
   disposing?: boolean
 }
 
-export const contexts = new Map<string, Promise<RuntimeContext>>()
+export const MAX_CACHED_CONTEXTS = 16
+export const MAX_MCP_USAGE_CACHE_ENTRIES = 64
+
+export class BoundedLruMap<K, V> extends Map<K, V> {
+  constructor(readonly maxEntries: number) {
+    super()
+    if (!Number.isSafeInteger(maxEntries) || maxEntries < 1) {
+      throw new Error('BoundedLruMap maxEntries must be a positive integer')
+    }
+  }
+
+  override get(key: K): V | undefined {
+    if (!super.has(key)) return undefined
+    const value = super.get(key)
+    super.delete(key)
+    super.set(key, value as V)
+    return value
+  }
+
+  override set(key: K, value: V): this {
+    if (super.has(key)) super.delete(key)
+    super.set(key, value)
+    while (this.size > this.maxEntries) {
+      const oldest = this.keys().next()
+      if (oldest.done) break
+      super.delete(oldest.value)
+    }
+    return this
+  }
+}
+
+export class BoundedWeakLruCache<K extends object, V> {
+  private readonly values = new WeakMap<K, V>()
+  private readonly refs = new WeakMap<K, WeakRef<K>>()
+  private readonly order = new Set<WeakRef<K>>()
+
+  constructor(readonly maxEntries: number) {
+    if (!Number.isSafeInteger(maxEntries) || maxEntries < 1) {
+      throw new Error('BoundedWeakLruCache maxEntries must be a positive integer')
+    }
+  }
+
+  get(key: K): V | undefined {
+    if (!this.values.has(key)) return undefined
+    const value = this.values.get(key)
+    this.touch(key)
+    return value
+  }
+
+  has(key: K): boolean {
+    return this.values.has(key)
+  }
+
+  set(key: K, value: V): this {
+    this.values.set(key, value)
+    this.touch(key)
+    this.pruneAndEvict()
+    return this
+  }
+
+  delete(key: K): boolean {
+    const ref = this.refs.get(key)
+    if (ref) {
+      this.order.delete(ref)
+      this.refs.delete(key)
+    }
+    return this.values.delete(key)
+  }
+
+  clear(): void {
+    for (const ref of this.order) {
+      const key = ref.deref()
+      if (key) {
+        this.values.delete(key)
+        this.refs.delete(key)
+      }
+    }
+    this.order.clear()
+  }
+
+  get size(): number {
+    this.pruneDeadRefs()
+    return this.order.size
+  }
+
+  private touch(key: K): void {
+    let ref = this.refs.get(key)
+    if (ref) {
+      this.order.delete(ref)
+    } else {
+      ref = new WeakRef(key)
+      this.refs.set(key, ref)
+    }
+    this.order.add(ref)
+  }
+
+  private pruneDeadRefs(): void {
+    for (const ref of this.order) {
+      if (ref.deref() === undefined) this.order.delete(ref)
+    }
+  }
+
+  private pruneAndEvict(): void {
+    if (this.order.size <= this.maxEntries) return
+    this.pruneDeadRefs()
+    for (const ref of this.order) {
+      if (this.order.size <= this.maxEntries) break
+      this.order.delete(ref)
+      const key = ref.deref()
+      if (key) {
+        this.values.delete(key)
+        this.refs.delete(key)
+      }
+    }
+  }
+}
+
+export const contexts = new BoundedLruMap<string, Promise<RuntimeContext>>(MAX_CACHED_CONTEXTS)
 
 export const sessions = new Map<string, SessionEntry>()
 
@@ -71,16 +188,17 @@ export type RuntimeThinkingLevel = Parameters<WorkerAgentSession['setThinkingLev
 
 export type ToolSchema = WorkerAgentSession['agent']['state']['tools'][number]
 
-export const mcpUsageCache = new WeakMap<
-  WorkerAgentSession,
-  {
-    tokenizer: WorkerAgentSession['agent']['tokenizer']
-    directTools: ToolSchema[]
-    deferredTools: ToolSchema[]
-    directTokens: number
-    deferredTokens: number
-  }
->()
+export type McpUsageCacheEntry = {
+  tokenizer: WorkerAgentSession['agent']['tokenizer']
+  directTools: ToolSchema[]
+  deferredTools: ToolSchema[]
+  directTokens: number
+  deferredTokens: number
+}
+
+export const mcpUsageCache = new BoundedWeakLruCache<WorkerAgentSession, McpUsageCacheEntry>(
+  MAX_MCP_USAGE_CACHE_ENTRIES
+)
 
 export const pendingHostRequests = new Map<
   string,

@@ -1,13 +1,19 @@
 import { Box } from '@mui/material'
 import { iconCopy } from './lib/iconCopy'
 import {
+  createBoundedDeferredIconCache,
   defaultMaterialIconAtlasStore,
   syncDeferredMaterialAtlasEffect
 } from './lib/materialIconAtlasLoader'
+import {
+  resolveCoreDirectoryMaterialIconName,
+  resolveCoreFileMaterialIconName,
+  resolveFullDirectoryMaterialIconName,
+  resolveFullFileMaterialIconName,
+  type MaterialIconManifestTables
+} from './lib/materialIconCoreMappings'
 import { SvgIcon } from '@mui/material'
 import { useTheme, type SxProps, type Theme } from '@mui/material/styles'
-import materialIconManifestJson from 'material-icon-theme/dist/material-icons.json' with { type: 'json' }
-import type { Manifest } from 'material-icon-theme'
 import materialArchiveSvg from '../../../node_modules/material-icon-theme/icons/zip.svg?raw'
 import materialAdobeIllustratorSvg from '../../../node_modules/material-icon-theme/icons/adobe-illustrator.svg?raw'
 import materialAdobeIllustratorLightSvg from '../../../node_modules/material-icon-theme/icons/adobe-illustrator_light.svg?raw'
@@ -228,9 +234,11 @@ const FILE_ICON_GREEN = '#217346'
 const FILE_ICON_MARKDOWN = '#6B7280'
 const FILE_ICON_JSON = '#F2C94C'
 const MATERIAL_ICON_ASSET_PREFIX = '../../../node_modules/material-icon-theme/icons/'
-const MATERIAL_ICON_MANIFEST = materialIconManifestJson as Manifest
 
 const MATERIAL_ICON_COMPONENT_CACHE = new Map<string, PhiIconComponent>()
+const DEFERRED_MANIFEST_ICON_CACHE = createBoundedDeferredIconCache<PhiIconComponent>(
+  defaultMaterialIconAtlasStore
+)
 const MATERIAL_ICON_DIRECT_SVG_MARKUP: Record<string, string> = {
   'adobe-illustrator': materialAdobeIllustratorSvg,
   'adobe-illustrator_light': materialAdobeIllustratorLightSvg,
@@ -355,64 +363,6 @@ type CreatePhiIconOptions = {
   scale?: number
 }
 
-function lowerCaseRecord(record?: Record<string, string>): Record<string, string> {
-  if (!record) return {}
-  return Object.fromEntries(
-    Object.entries(record).map(([key, value]) => [key.toLowerCase(), value])
-  )
-}
-
-const MATERIAL_FILE_NAME_ICONS = lowerCaseRecord(MATERIAL_ICON_MANIFEST.fileNames)
-const MATERIAL_FILE_EXTENSION_ICONS = lowerCaseRecord(MATERIAL_ICON_MANIFEST.fileExtensions)
-const MATERIAL_FOLDER_NAME_ICONS = lowerCaseRecord(MATERIAL_ICON_MANIFEST.folderNames)
-const MATERIAL_FOLDER_EXPANDED_NAME_ICONS = lowerCaseRecord(
-  MATERIAL_ICON_MANIFEST.folderNamesExpanded
-)
-const MATERIAL_ROOT_FOLDER_NAME_ICONS = lowerCaseRecord(MATERIAL_ICON_MANIFEST.rootFolderNames)
-const MATERIAL_ROOT_FOLDER_EXPANDED_NAME_ICONS = lowerCaseRecord(
-  MATERIAL_ICON_MANIFEST.rootFolderNamesExpanded
-)
-const MATERIAL_FILE_EXTENSION_KEYS = Object.keys(MATERIAL_FILE_EXTENSION_ICONS).sort(
-  (a, b) => b.length - a.length
-)
-const MATERIAL_FILE_EXTENSION_ICON_OVERRIDES: Record<string, string> = {
-  arrow: 'database',
-  bam: 'database',
-  bed: 'database',
-  db: 'database',
-  docm: 'word',
-  dotx: 'word',
-  dta: 'database',
-  fa: 'database',
-  fasta: 'database',
-  fastq: 'database',
-  feather: 'database',
-  fq: 'database',
-  gff: 'database',
-  gtf: 'database',
-  h5: 'database',
-  h5ad: 'database',
-  hdf5: 'database',
-  loom: 'database',
-  numbers: 'table',
-  pages: 'document',
-  parquet: 'database',
-  rda: 'database',
-  rds: 'database',
-  sam: 'database',
-  sav: 'database',
-  vcf: 'database',
-  xlsb: 'table',
-  xlt: 'table',
-  xltx: 'table',
-  zarr: 'database'
-}
-const MATERIAL_FILE_EXTENSION_OVERRIDE_KEYS = Object.keys(
-  MATERIAL_FILE_EXTENSION_ICON_OVERRIDES
-).sort((a, b) => b.length - a.length)
-const MATERIAL_FILE_NAME_ICON_OVERRIDES: Record<string, string> = {
-  '.venv': 'folder-environment'
-}
 const VIRTUAL_ENV_DIRECTORY_NAMES = new Set(['.venv', 'venv'])
 
 function fontSizeValue(fontSize?: PhiIconFontSize, size?: number | string): string | number {
@@ -499,8 +449,9 @@ function createPhiIcon(
 }
 
 function materialIconFileName(iconName: string): string | null {
-  const iconPath = MATERIAL_ICON_MANIFEST.iconDefinitions?.[iconName]?.iconPath
-  return iconPath?.split('/').pop() ?? null
+  const manifest = defaultMaterialIconAtlasStore.getManifest()
+  if (manifest) return manifest.iconFileNames[iconName] ?? null
+  return `${iconName}.svg`
 }
 
 function nodeProcess(): NodeLikeProcess | null {
@@ -723,6 +674,64 @@ function createMissingMaterialIcon(name: string, iconName: string): PhiIconCompo
   )
 
   PhiIcon.displayName = `Phi${name}MissingMaterialIcon`
+  return PhiIcon
+}
+
+function createDeferredResolvedMaterialSvgIcon(
+  cacheKey: string,
+  fallbackIconName: string,
+  resolveIconName: (tables: MaterialIconManifestTables) => string
+): PhiIconComponent {
+  const cached = DEFERRED_MANIFEST_ICON_CACHE.get(cacheKey)
+  if (cached) return cached
+
+  const fallbackMarkup = MATERIAL_ICON_DIRECT_SVG_MARKUP[fallbackIconName]
+  const fallbackSvg = fallbackMarkup
+    ? parseMaterialSvg(fallbackMarkup)
+    : fallbackSvgForIconName(fallbackIconName)
+  let resolvedIconName = fallbackIconName
+  let parsedDefault: ParsedMaterialSvg | null = null
+  let parsedLight: { iconName: string; svg: ParsedMaterialSvg } | null = null
+  let resolvedFromBundle = false
+
+  const resolveFromBundle = (): void => {
+    if (resolvedFromBundle || defaultMaterialIconAtlasStore.getAtlas() === null) return
+    resolvedFromBundle = true
+    const manifestTables = defaultMaterialIconAtlasStore.getManifest()
+    if (manifestTables) resolvedIconName = resolveIconName(manifestTables)
+    const defaultMarkup = materialIconMarkup(resolvedIconName)
+    if (defaultMarkup) parsedDefault = parseMaterialSvg(defaultMarkup)
+    const lightName = materialLightIconName(resolvedIconName)
+    const lightMarkup = lightName ? materialIconMarkup(lightName) : null
+    if (lightName && lightMarkup) {
+      parsedLight = { iconName: lightName, svg: parseMaterialSvg(lightMarkup) }
+    }
+  }
+
+  const PhiIcon = forwardRef<HTMLSpanElement, PhiIconProps>((props, ref) => {
+    const theme = useTheme()
+    const [, setAtlasRevision] = useState(0)
+    const hadAtlasAtRender = defaultMaterialIconAtlasStore.getAtlas() !== null
+
+    useEffect(
+      () =>
+        syncDeferredMaterialAtlasEffect(
+          hadAtlasAtRender,
+          () => setAtlasRevision((value) => value + 1),
+          defaultMaterialIconAtlasStore
+        ),
+      [hadAtlasAtRender]
+    )
+
+    resolveFromBundle()
+    const useLight = theme.palette.mode === 'light' && parsedLight !== null
+    const activeIconName = useLight && parsedLight ? parsedLight.iconName : resolvedIconName
+    const activeSvg = useLight && parsedLight ? parsedLight.svg : (parsedDefault ?? fallbackSvg)
+    return renderMaterialSvgElement(activeIconName, activeSvg, props, ref)
+  })
+
+  PhiIcon.displayName = 'PhiDeferredMaterialIcon'
+  DEFERRED_MANIFEST_ICON_CACHE.set(cacheKey, PhiIcon)
   return PhiIcon
 }
 
@@ -1501,69 +1510,24 @@ function extensionFromFileName(fileName: string): string {
   return match?.[1] ?? ''
 }
 
-function materialIconNameForFileName(fileName: string): string {
-  const normalized = fileName.toLowerCase()
-  const override = MATERIAL_FILE_NAME_ICON_OVERRIDES[normalized]
-  if (override) return override
-
-  const fileNameIcon = MATERIAL_FILE_NAME_ICONS[normalized]
-  if (fileNameIcon) return fileNameIcon
-
-  for (const extension of MATERIAL_FILE_EXTENSION_OVERRIDE_KEYS) {
-    if (normalized === extension || normalized.endsWith(`.${extension}`)) {
-      return MATERIAL_FILE_EXTENSION_ICON_OVERRIDES[extension]
-    }
-  }
-
-  for (const extension of MATERIAL_FILE_EXTENSION_KEYS) {
-    if (normalized === extension || normalized.endsWith(`.${extension}`)) {
-      return MATERIAL_FILE_EXTENSION_ICONS[extension]
-    }
-  }
-
-  return MATERIAL_ICON_MANIFEST.file ?? 'file'
-}
-
-function materialIconNameForDirectoryPath(path: string, expanded = false, root = false): string {
-  const directoryName = fileNameFromPath(path).toLowerCase()
-  const names = root
-    ? expanded
-      ? MATERIAL_ROOT_FOLDER_EXPANDED_NAME_ICONS
-      : MATERIAL_ROOT_FOLDER_NAME_ICONS
-    : expanded
-      ? MATERIAL_FOLDER_EXPANDED_NAME_ICONS
-      : MATERIAL_FOLDER_NAME_ICONS
-  const namedIcon = names[directoryName]
-  if (namedIcon) return namedIcon
-
-  if (root) {
-    return expanded
-      ? (MATERIAL_ICON_MANIFEST.rootFolderExpanded ??
-          MATERIAL_ICON_MANIFEST.folderExpanded ??
-          'folder-open')
-      : (MATERIAL_ICON_MANIFEST.rootFolder ?? MATERIAL_ICON_MANIFEST.folder ?? 'folder')
-  }
-
-  return expanded
-    ? (MATERIAL_ICON_MANIFEST.folderExpanded ?? 'folder-open')
-    : (MATERIAL_ICON_MANIFEST.folder ?? 'folder')
-}
-
 function materialIconNameForGenericDirectory(expanded = false, root = false): string {
+  const manifest = defaultMaterialIconAtlasStore.getManifest()
   if (root) {
     return expanded
-      ? (MATERIAL_ICON_MANIFEST.rootFolderExpanded ??
-          MATERIAL_ICON_MANIFEST.folderExpanded ??
-          'folder-open')
-      : (MATERIAL_ICON_MANIFEST.rootFolder ?? MATERIAL_ICON_MANIFEST.folder ?? 'folder')
+      ? (manifest?.defaultRootFolderExpanded ?? 'folder-root-open')
+      : (manifest?.defaultRootFolder ?? 'folder-root')
   }
   return expanded
-    ? (MATERIAL_ICON_MANIFEST.folderExpanded ?? 'folder-open')
-    : (MATERIAL_ICON_MANIFEST.folder ?? 'folder')
+    ? (manifest?.defaultFolderExpanded ?? 'folder-open')
+    : (manifest?.defaultFolder ?? 'folder')
 }
 
-function materialFileIconMeta(kind: FileIconKind, iconName: string): FileIconMeta | null {
-  const Icon = materialIconComponentForName(iconName)
+function materialFileIconMeta(
+  kind: FileIconKind,
+  iconName: string,
+  iconComponent?: PhiIconComponent
+): FileIconMeta | null {
+  const Icon = iconComponent ?? materialIconComponentForName(iconName)
   if (!Icon) return null
   return {
     ...FILE_TYPE_ICON_META[kind],
@@ -1595,14 +1559,43 @@ function fileIconKindForPath(path: string): FileIconKind {
 export function fileIconForPath(path: string): FileIconMeta {
   const kind = fileIconKindForPath(path)
   const fileName = fileNameFromPath(path)
-  return (
-    materialFileIconMeta(kind, materialIconNameForFileName(fileName)) ?? FILE_TYPE_ICON_META[kind]
+  const manifest = defaultMaterialIconAtlasStore.getManifest()
+  if (manifest) {
+    const iconName = resolveFullFileMaterialIconName(fileName, manifest)
+    return materialFileIconMeta(kind, iconName) ?? FILE_TYPE_ICON_META[kind]
+  }
+  const coreIconName = resolveCoreFileMaterialIconName(fileName)
+  if (coreIconName) {
+    return materialFileIconMeta(kind, coreIconName) ?? FILE_TYPE_ICON_META[kind]
+  }
+  const fallbackIconName = kind === 'text' ? 'file' : MATERIAL_ICON_NAME_BY_KIND[kind]
+  const deferredIcon = createDeferredResolvedMaterialSvgIcon(
+    `file:${fileName.toLowerCase()}`,
+    fallbackIconName,
+    (tables) => resolveFullFileMaterialIconName(fileName, tables)
   )
+  return materialFileIconMeta(kind, fallbackIconName, deferredIcon) ?? FILE_TYPE_ICON_META[kind]
 }
 
 export function directoryIconForPath(path: string, expanded = false, root = false): FileIconMeta {
+  const directoryName = fileNameFromPath(path)
+  const manifest = defaultMaterialIconAtlasStore.getManifest()
+  if (manifest) {
+    const iconName = resolveFullDirectoryMaterialIconName(directoryName, expanded, root, manifest)
+    return materialFileIconMeta('directory', iconName) ?? FILE_TYPE_ICON_META.directory
+  }
+  const coreIconName = resolveCoreDirectoryMaterialIconName(directoryName, expanded, root)
+  if (coreIconName) {
+    return materialFileIconMeta('directory', coreIconName) ?? FILE_TYPE_ICON_META.directory
+  }
+  const fallbackIconName = materialIconNameForGenericDirectory(expanded, root)
+  const deferredIcon = createDeferredResolvedMaterialSvgIcon(
+    `dir:${root ? 'root' : 'dir'}:${expanded ? 'open' : 'closed'}:${directoryName.toLowerCase()}`,
+    fallbackIconName,
+    (tables) => resolveFullDirectoryMaterialIconName(directoryName, expanded, root, tables)
+  )
   return (
-    materialFileIconMeta('directory', materialIconNameForDirectoryPath(path, expanded, root)) ??
+    materialFileIconMeta('directory', fallbackIconName, deferredIcon) ??
     FILE_TYPE_ICON_META.directory
   )
 }

@@ -7,14 +7,18 @@ import {
   Fragment,
   isValidElement,
   memo,
+  useCallback,
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode
 } from 'react'
-import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown'
+import { defaultUrlTransform, type Components } from 'react-markdown'
 import { useMarkdownPlugins } from '../lib/markdownMathPlugins'
+import { splitMarkdownStreamingBlocks } from '../lib/markdownStreamingBlocks'
+import { MemoizedMarkdownBlock } from './markdown/MemoizedMarkdownBlock'
 import {
   remotePathWithinProjectUri,
   tokenizeRemoteWorkspaceUris
@@ -593,10 +597,24 @@ function MarkdownContentImpl({
   allowCodeActions = false,
   inline = false
 }: MarkdownContentProps): React.JSX.Element {
-  useUiLanguage()
+  const uiLanguage = useUiLanguage()
   const inheritedOpenWebUrl = useContext(WebLinkOpenContext)
   const webLinkOpener = onOpenWebUrl ?? inheritedOpenWebUrl ?? undefined
   const remoteProject = useRemoteProjectFileContext()
+  const onOpenLocalPathRef = useRef(onOpenLocalPath)
+  useEffect(() => {
+    onOpenLocalPathRef.current = onOpenLocalPath
+  }, [onOpenLocalPath])
+  const hasOnOpenLocalPath = Boolean(onOpenLocalPath)
+  const stableOnOpenLocalPath = useMemo(
+    () =>
+      hasOnOpenLocalPath
+        ? (absolutePath: string, pathKind: LocalPathKind): void => {
+            onOpenLocalPathRef.current?.(absolutePath, pathKind)
+          }
+        : undefined,
+    [hasOnOpenLocalPath]
+  )
   const pathReferencePaths = useMemo(
     () =>
       remoteProject
@@ -622,16 +640,30 @@ function MarkdownContentImpl({
     () => (allowCodeActions ? [...rehypePlugins, rehypeClosedCodeFences] : rehypePlugins),
     [allowCodeActions, rehypePlugins]
   )
+  const urlTransform = useCallback(
+    (value: string, key: string): string =>
+      key === 'href' && resourceMentions.resolveHref(value)
+        ? value
+        : remoteProject &&
+            key === 'href' &&
+            remotePathWithinProjectUri(value, remoteProject.hostAlias, remoteProject.canonicalRoot)
+          ? value
+          : defaultUrlTransform(value),
+    [remoteProject, resourceMentions]
+  )
+  const blocks = useMemo(() => splitMarkdownStreamingBlocks(text, { inline }), [inline, text])
 
-  const components = useMemo<Components>(
-    () => ({
+  const components = useMemo<Components>(() => {
+    const renderInline = (children: ReactNode): ReactNode =>
+      renderInlineChildren(children, cwd, localPathKinds, stableOnOpenLocalPath, remoteProject)
+    return {
       p: ({ children }) => {
         const colors = showColorPalettes ? paletteColorsFromText(textFromNode(children)) : []
         const content = colors.length > 0 ? omitHexColorNodes(children) : children
         return (
           <MarkdownBlockTextContext.Provider value={textFromNode(content)}>
             <Typography variant="body1" sx={{ my: 1, fontSize: 'inherit', lineHeight: 'inherit' }}>
-              {renderInlineChildren(content, cwd, localPathKinds, onOpenLocalPath, remoteProject)}
+              {renderInline(content)}
               {colors.length > 0 && renderPaletteLine(colors)}
             </Typography>
           </MarkdownBlockTextContext.Provider>
@@ -682,7 +714,7 @@ function MarkdownContentImpl({
         return (
           <MarkdownBlockTextContext.Provider value={textFromNode(content)}>
             <Typography component="li" sx={{ fontSize: 'inherit', lineHeight: 'inherit' }}>
-              {renderInlineChildren(content, cwd, localPathKinds, onOpenLocalPath, remoteProject)}
+              {renderInline(content)}
               {colors.length > 0 && renderPaletteLine(colors)}
             </Typography>
           </MarkdownBlockTextContext.Provider>
@@ -690,12 +722,12 @@ function MarkdownContentImpl({
       },
       strong: ({ children }) => (
         <Box component="strong" sx={{ fontWeight: 700 }}>
-          {renderInlineChildren(children, cwd, localPathKinds, onOpenLocalPath, remoteProject)}
+          {renderInline(children)}
         </Box>
       ),
       em: ({ children }) => (
         <Box component="em" sx={{ fontStyle: 'italic' }}>
-          {renderInlineChildren(children, cwd, localPathKinds, onOpenLocalPath, remoteProject)}
+          {renderInline(children)}
         </Box>
       ),
       a: ({ href, children }) => {
@@ -745,23 +777,13 @@ function MarkdownContentImpl({
                 pathKind={renderablePath.pathKind}
                 cwd={cwd}
                 localPathKinds={localPathKinds}
-                onOpenLocalPath={onOpenLocalPath}
+                onOpenLocalPath={stableOnOpenLocalPath}
               />
             )
           }
-          return (
-            <>
-              {renderInlineChildren(children, cwd, localPathKinds, onOpenLocalPath, remoteProject)}
-            </>
-          )
+          return <>{renderInline(children)}</>
         }
-        if (isLocalPathHref(href)) {
-          return (
-            <>
-              {renderInlineChildren(children, cwd, localPathKinds, onOpenLocalPath, remoteProject)}
-            </>
-          )
-        }
+        if (isLocalPathHref(href)) return <>{renderInline(children)}</>
 
         return (
           <MarkdownWebLink href={href} onOpenWebUrl={webLinkOpener}>
@@ -775,7 +797,7 @@ function MarkdownContentImpl({
           alt={alt}
           cwd={cwd}
           localPathKinds={localPathKinds}
-          onOpenLocalPath={onOpenLocalPath}
+          onOpenLocalPath={stableOnOpenLocalPath}
         />
       ),
       hr: () => <Divider sx={{ my: 1.5 }} />,
@@ -793,7 +815,7 @@ function MarkdownContentImpl({
           <InlineCode
             cwd={cwd}
             localPathKinds={localPathKinds}
-            onOpenLocalPath={onOpenLocalPath}
+            onOpenLocalPath={stableOnOpenLocalPath}
             remoteProject={remoteProject}
           >
             {children}
@@ -843,43 +865,30 @@ function MarkdownContentImpl({
       },
       th: ({ children }) => (
         <Box component="th" sx={{ fontWeight: 700 }}>
-          {renderInlineChildren(children, cwd, localPathKinds, onOpenLocalPath, remoteProject)}
+          {renderInline(children)}
         </Box>
       ),
-      td: ({ children }) => (
-        <Box component="td">
-          {renderInlineChildren(children, cwd, localPathKinds, onOpenLocalPath, remoteProject)}
-        </Box>
-      ),
+      td: ({ children }) => <Box component="td">{renderInline(children)}</Box>,
       ...(inline
         ? {
             p: ({ children }: { children?: ReactNode }) => (
               <MarkdownBlockTextContext.Provider value={textFromNode(children)}>
-                <>
-                  {renderInlineChildren(
-                    children,
-                    cwd,
-                    localPathKinds,
-                    onOpenLocalPath,
-                    remoteProject
-                  )}
-                </>
+                <>{renderInline(children)}</>
               </MarkdownBlockTextContext.Provider>
             )
           }
         : {})
-    }),
-    [
-      cwd,
-      localPathKinds,
-      onOpenLocalPath,
-      webLinkOpener,
-      remoteProject,
-      showColorPalettes,
-      resourceMentions,
-      inline
-    ]
-  )
+    }
+  }, [
+    cwd,
+    localPathKinds,
+    stableOnOpenLocalPath,
+    webLinkOpener,
+    remoteProject,
+    showColorPalettes,
+    resourceMentions,
+    inline
+  ])
 
   return (
     <Box
@@ -896,27 +905,17 @@ function MarkdownContentImpl({
         '& > :last-child': { mb: 0 }
       }}
     >
-      <ReactMarkdown
-        skipHtml
-        urlTransform={(value, key) =>
-          key === 'href' && resourceMentions.resolveHref(value)
-            ? value
-            : remoteProject &&
-                key === 'href' &&
-                remotePathWithinProjectUri(
-                  value,
-                  remoteProject.hostAlias,
-                  remoteProject.canonicalRoot
-                )
-              ? value
-              : defaultUrlTransform(value)
-        }
-        remarkPlugins={plugins}
-        rehypePlugins={htmlPlugins}
-        components={components}
-      >
-        {text}
-      </ReactMarkdown>
+      {blocks.map((block, index) => (
+        <MemoizedMarkdownBlock
+          key={index}
+          content={block}
+          urlTransform={urlTransform}
+          remarkPlugins={plugins}
+          rehypePlugins={htmlPlugins}
+          components={components}
+          language={uiLanguage}
+        />
+      ))}
     </Box>
   )
 }

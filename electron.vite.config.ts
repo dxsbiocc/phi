@@ -98,6 +98,10 @@ const DEFERRED_STARTUP_LIBRARIES: ReadonlyArray<{
   {
     label: 'deferred Material icon SVG atlas',
     match: (id) => normalizePath(id).endsWith('/src/renderer/src/lib/materialIconAtlas.ts')
+  },
+  {
+    label: 'full Material icon theme manifest',
+    match: (id) => id.includes('node_modules/material-icon-theme/dist/material-icons.json')
   }
 ]
 

@@ -17,6 +17,7 @@ import {
   isBackgroundToolInvocation,
   isPhiEcosystemDiscoveryTool,
   isUserWaitOrReviewTool,
+  toolPreflightReason,
   unmanagedPackageInstallReason
 } from '../lib/execution-harness'
 
@@ -112,7 +113,15 @@ class HarnessTracker {
     activeTools: ReadonlySet<string>
   ): ToolCallEventResult | undefined {
     const installReason = unmanagedPackageInstallReason(event.toolName, event.input, activeTools)
-    if (installReason) return { block: true, reason: installReason }
+    if (installReason) {
+      this.loopGuard.markCallBlocked(event.toolCallId)
+      return { block: true, reason: installReason }
+    }
+    const preflightReason = toolPreflightReason(event.toolName, event.input)
+    if (preflightReason) {
+      this.loopGuard.markCallBlocked(event.toolCallId)
+      return { block: true, reason: preflightReason }
+    }
     const loopReason = this.loopGuard.checkBeforeToolCall({
       toolCallId: event.toolCallId,
       toolName: event.toolName,

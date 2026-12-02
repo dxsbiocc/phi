@@ -63,16 +63,42 @@ function rememberLocalPathStats(cwd: string, stats: LocalPathStat[]): void {
   }
 }
 
+const EMPTY_PATH_KINDS: ReadonlyMap<string, LocalPathKind> = new Map()
+
+function buildLocalPathKindsKey(cwd: string, paths: string[], enabled: boolean): string {
+  if (!enabled || paths.length === 0) return ''
+  const parts: string[] = []
+  for (const path of paths) {
+    const kind = cachedLocalPathStat(cwd, path)
+    if (kind === 'file' || kind === 'directory') {
+      parts.push(path, kind)
+    }
+  }
+  return parts.join('\0')
+}
+
+function parsePathKindsKey(key: string): ReadonlyMap<string, LocalPathKind> {
+  if (!key) return EMPTY_PATH_KINDS
+  const parts = key.split('\0')
+  const kinds = new Map<string, LocalPathKind>()
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    kinds.set(parts[i], parts[i + 1] as LocalPathKind)
+  }
+  return kinds
+}
+
 export function useLocalPathKinds(
   cwd: string,
   paths: string[],
   enabled = true
 ): ReadonlyMap<string, LocalPathKind> {
-  const [revision, setRevision] = useState(0)
+  const [, setRevision] = useState(0)
+  const pathsKey = enabled && paths.length > 0 ? paths.join('\0') : ''
 
   useEffect(() => {
-    if (!enabled) return
-    const pendingPaths = paths.filter((path) => cachedLocalPathStat(cwd, path) === null)
+    if (!enabled || !pathsKey) return
+    const candidatePaths = pathsKey.split('\0')
+    const pendingPaths = candidatePaths.filter((path) => cachedLocalPathStat(cwd, path) === null)
     if (pendingPaths.length === 0) return
 
     const api = localPathStatApi()
@@ -92,20 +118,10 @@ export function useLocalPathKinds(
     return () => {
       cancelled = true
     }
-  }, [cwd, enabled, paths])
+  }, [cwd, enabled, pathsKey])
 
-  return useMemo(() => {
-    void revision
-    const kinds = new Map<string, LocalPathKind>()
-    if (!enabled) return kinds
-    for (const path of paths) {
-      const kind = cachedLocalPathStat(cwd, path)
-      if (kind === 'file' || kind === 'directory') {
-        kinds.set(path, kind)
-      }
-    }
-    return kinds
-  }, [cwd, enabled, paths, revision])
+  const resolvedKey = buildLocalPathKindsKey(cwd, paths, enabled)
+  return useMemo(() => parsePathKindsKey(resolvedKey), [resolvedKey])
 }
 
 type RemotePathStatScope = Pick<
@@ -204,15 +220,35 @@ export async function loadRemotePathStats(
   return true
 }
 
+function buildRemotePathKindsKey(scope: RemotePathStatScope | null, paths: string[]): string {
+  if (!scope || paths.length === 0) return ''
+  const parts: string[] = []
+  for (const path of paths) {
+    const kind = cachedRemotePathStat(scope, path)
+    if (kind === 'file' || kind === 'directory') {
+      parts.push(path, kind)
+    }
+  }
+  return parts.join('\0')
+}
+
 export function useRemotePathKinds(
   scope: RemotePathStatScope | null,
   paths: string[]
 ): ReadonlyMap<string, LocalPathKind> {
-  const [revision, setRevision] = useState(0)
+  const [, setRevision] = useState(0)
+  const sessionId = scope?.sessionId ?? ''
+  const projectId = scope?.projectId ?? ''
+  const canonicalRoot = scope?.canonicalRoot ?? ''
+  const pathsKey = scope && paths.length > 0 ? paths.join('\0') : ''
+
   useEffect(() => {
-    if (!scope || paths.every((path) => cachedRemotePathStat(scope, path) !== null)) return
+    if (!pathsKey || !sessionId || !projectId) return
+    const candidatePaths = pathsKey.split('\0')
+    const currentScope: RemotePathStatScope = { sessionId, projectId, canonicalRoot }
+    if (candidatePaths.every((path) => cachedRemotePathStat(currentScope, path) !== null)) return
     let cancelled = false
-    void loadRemotePathStats(scope, paths)
+    void loadRemotePathStats(currentScope, candidatePaths)
       .then((loaded) => {
         if (loaded && !cancelled) setRevision((value) => value + 1)
       })
@@ -220,16 +256,8 @@ export function useRemotePathKinds(
     return () => {
       cancelled = true
     }
-  }, [paths, scope])
+  }, [canonicalRoot, pathsKey, projectId, sessionId])
 
-  return useMemo(() => {
-    void revision
-    const kinds = new Map<string, LocalPathKind>()
-    if (!scope) return kinds
-    for (const path of paths) {
-      const kind = cachedRemotePathStat(scope, path)
-      if (kind === 'file' || kind === 'directory') kinds.set(path, kind)
-    }
-    return kinds
-  }, [paths, revision, scope])
+  const resolvedKey = buildRemotePathKindsKey(scope, paths)
+  return useMemo(() => parsePathKindsKey(resolvedKey), [resolvedKey])
 }

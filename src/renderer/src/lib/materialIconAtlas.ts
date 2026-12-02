@@ -1,10 +1,18 @@
+import type { Manifest } from 'material-icon-theme'
+import materialIconManifestJson from 'material-icon-theme/dist/material-icons.json' with { type: 'json' }
+import {
+  buildMaterialIconManifestTables,
+  type MaterialIconManifestTables
+} from './materialIconCoreMappings'
+
 /**
- * Deferred atlas for the full `material-icon-theme` SVG library.
+ * Deferred atlas and full manifest for the `material-icon-theme` library.
  *
- * Common file and folder icons are bundled directly in `icons.ts` so renderer
- * startup does not parse 1,200+ rarely used SVGs. When a workspace renders an
- * icon outside that direct set, `icons.ts` dynamically imports this single chunk
- * once and caches the SVG markup by filename.
+ * Common file and folder icons + mappings are bundled directly in `icons.ts` and
+ * `materialIconCoreMappings.ts` so renderer startup does not parse the 497 KB
+ * `material-icons.json` manifest or 1,200+ rarely used SVGs. When a workspace renders
+ * a file/folder outside that core set, `icons.ts` dynamically imports this single chunk
+ * once and caches both the full lookup tables and SVG markup by filename.
  */
 function loadBundledMaterialIconAtlas(): Record<string, string> {
   try {
@@ -25,3 +33,10 @@ function loadBundledMaterialIconAtlas(): Record<string, string> {
 }
 
 export const materialIconAtlasByFileName: Record<string, string> = loadBundledMaterialIconAtlas()
+export const materialIconManifestTables: MaterialIconManifestTables =
+  buildMaterialIconManifestTables(materialIconManifestJson as Manifest)
+
+export const materialIconAtlasBundle = {
+  atlasByFileName: materialIconAtlasByFileName,
+  manifestTables: materialIconManifestTables
+}

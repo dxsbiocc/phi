@@ -3,7 +3,8 @@
 // needs on disk at runtime (see scripts/build/omp-worker-closure.mjs). bun
 // runs the worker and cannot read inside app.asar, so a miss means the
 // packaged app cannot start a chat turn.
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parse } from 'yaml'
@@ -154,7 +155,11 @@ const EXTRA_EXCLUDED_UNPACK_PACKAGES = [
   'sherpa-onnx-win-x64',
   '@types/node',
   'protobufjs',
-  'flatbuffers'
+  'flatbuffers',
+  'brace-expansion',
+  'balanced-match',
+  'detect-libc',
+  'platform'
 ]
 
 export function forbiddenAsarUnpackGlobs(root = repoRoot) {
@@ -169,11 +174,43 @@ export function forbiddenAsarUnpackGlobs(root = repoRoot) {
   })
 }
 
+const CANONICAL_OMP_NOTICE_PKG = 'pi-coding-agent'
+const OMP_NOTICE_FILE = 'THIRD-PARTY-NOTICES.txt'
+
+function sha256Of(filePath) {
+  return createHash('sha256').update(readFileSync(filePath)).digest('hex')
+}
+
+export function mismatchedOmpNotices(root = repoRoot) {
+  const ompScopeDir = path.join(root, 'node_modules', '@oh-my-pi')
+  const canonicalNotice = path.join(ompScopeDir, CANONICAL_OMP_NOTICE_PKG, OMP_NOTICE_FILE)
+  if (!existsSync(canonicalNotice) || !statSync(canonicalNotice).isFile()) {
+    return [`@oh-my-pi/${CANONICAL_OMP_NOTICE_PKG}/${OMP_NOTICE_FILE} (missing canonical copy)`]
+  }
+  const canonicalDigest = sha256Of(canonicalNotice)
+  const mismatched = []
+  for (const entry of readdirSync(ompScopeDir, { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.name === CANONICAL_OMP_NOTICE_PKG) continue
+    const siblingNotice = path.join(ompScopeDir, entry.name, OMP_NOTICE_FILE)
+    if (!existsSync(siblingNotice) || !statSync(siblingNotice).isFile()) continue
+    if (sha256Of(siblingNotice) !== canonicalDigest) {
+      mismatched.push(`@oh-my-pi/${entry.name}/${OMP_NOTICE_FILE}`)
+    }
+  }
+  return mismatched.sort()
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const missing = checkAsarUnpack()
   const missingResources = missingExtraResourceMappings()
   const forbiddenUnpacks = forbiddenAsarUnpackGlobs()
-  if (missing.length > 0 || missingResources.length > 0 || forbiddenUnpacks.length > 0) {
+  const mismatchedNotices = mismatchedOmpNotices()
+  if (
+    missing.length > 0 ||
+    missingResources.length > 0 ||
+    forbiddenUnpacks.length > 0 ||
+    mismatchedNotices.length > 0
+  ) {
     if (missing.length > 0) {
       console.error('electron-builder.yml asarUnpack misses files the OMP worker needs at runtime:')
       for (const filePath of missing) console.error(`  - ${filePath}`)
@@ -185,6 +222,12 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     if (forbiddenUnpacks.length > 0) {
       console.error('electron-builder.yml asarUnpack matches excluded packages:')
       for (const glob of forbiddenUnpacks) console.error(`  - ${glob}`)
+    }
+    if (mismatchedNotices.length > 0) {
+      console.error(
+        'electron-builder.yml deduplicates @oh-my-pi THIRD-PARTY-NOTICES.txt but copies differ:'
+      )
+      for (const notice of mismatchedNotices) console.error(`  - ${notice}`)
     }
     process.exit(1)
   }
