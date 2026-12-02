@@ -285,16 +285,19 @@ test('App composes link opening and invalidates it on explicit panel actions', (
   // The overlay wiring for bridge events moved into the chat session-event bridge.
   const bridgeHook = source('src/renderer/src/features/chat/hooks/useSessionEventBridge.ts')
   const bridge = source('src/renderer/src/features/chat/lib/sessionEventBridge.ts')
-  assert.match(bridgeHook, /rendererApi\.onAuthInteraction\(\(event\) => handleAuthInteraction/)
+  assert.match(
+    bridgeHook,
+    /rendererApi\.onAuthInteraction\([\s\S]{0,80}\(event\) => handleAuthInteraction/
+  )
   assert.match(bridge, /export function handleAuthInteraction[\s\S]{0,400}kind: 'auth'/)
   assert.match(
     bridgeHook,
-    /rendererApi\.onToolApprovalRequest\(\(event\) => handleToolApprovalRequest/
+    /rendererApi\.onToolApprovalRequest\([\s\S]{0,80}\(event\) => handleToolApprovalRequest/
   )
   assert.match(bridge, /export function handleToolApprovalRequest[\s\S]{0,400}kind: 'approval'/)
   assert.match(
     bridgeHook,
-    /rendererApi\.onAgentUserInteractionRequest\(\(event\) =>[\s\S]{0,40}handleAgentUserInteractionRequest/
+    /rendererApi\.onAgentUserInteractionRequest\([\s\S]{0,80}\(event\) =>[\s\S]{0,40}handleAgentUserInteractionRequest/
   )
   assert.match(
     bridge,

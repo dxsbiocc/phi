@@ -392,7 +392,10 @@ test('browser panel and status panes render friendly empty restore and failure s
 
 test('App composes the browser feature through the narrow side-panel seam', () => {
   const appSource = readFileSync(resolve(process.cwd(), 'src/renderer/src/App.tsx'), 'utf8')
-  assert.match(appSource, /import BrowserPanel from '\.\/features\/browser\/BrowserPanel'/)
+  assert.match(
+    appSource,
+    /(?:import BrowserPanel from |const BrowserPanel = lazy\(\(\) => import\()'\.\/features\/browser\/BrowserPanel'/
+  )
   assert.match(
     appSource,
     /if \(mode === 'browser'\)[\s\S]{0,500}<BrowserPanel[\s\S]{0,300}bridge=\{rendererApi\.browser\}/
@@ -429,16 +432,19 @@ test('App composes the browser feature through the narrow side-panel seam', () =
     resolve(process.cwd(), 'src/renderer/src/features/chat/lib/sessionEventBridge.ts'),
     'utf8'
   )
-  assert.match(bridgeHook, /rendererApi\.onAuthInteraction\(\(event\) => handleAuthInteraction/)
+  assert.match(
+    bridgeHook,
+    /rendererApi\.onAuthInteraction\([\s\S]{0,80}\(event\) => handleAuthInteraction/
+  )
   assert.match(bridge, /export function handleAuthInteraction[\s\S]{0,400}kind: 'auth'/)
   assert.match(
     bridgeHook,
-    /rendererApi\.onToolApprovalRequest\(\(event\) => handleToolApprovalRequest/
+    /rendererApi\.onToolApprovalRequest\([\s\S]{0,80}\(event\) => handleToolApprovalRequest/
   )
   assert.match(bridge, /export function handleToolApprovalRequest[\s\S]{0,400}kind: 'approval'/)
   assert.match(
     bridgeHook,
-    /rendererApi\.onAgentUserInteractionRequest\(\(event\) =>[\s\S]{0,40}handleAgentUserInteractionRequest/
+    /rendererApi\.onAgentUserInteractionRequest\([\s\S]{0,80}\(event\) =>[\s\S]{0,40}handleAgentUserInteractionRequest/
   )
   assert.match(
     bridge,

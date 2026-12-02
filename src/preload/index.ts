@@ -2098,11 +2098,12 @@ const api: RendererAuthApi = {
     approved: boolean,
     options?: ToolApprovalResponseOptions
   ): Promise<void> =>
-    options?.alwaysAllowInSession
-      ? ipcRenderer.invoke(IPC.tool.approvalResponse, requestId, approved, {
-          alwaysAllowInSession: true
-        })
-      : ipcRenderer.invoke(IPC.tool.approvalResponse, requestId, approved),
+    ipcRenderer.invoke(
+      IPC.tool.approvalResponse,
+      requestId,
+      approved,
+      ...(options?.alwaysAllowInSession ? [{ alwaysAllowInSession: true }] : [])
+    ),
   showPendingRequests: (): Promise<void> => ipcRenderer.invoke(IPC.tool.showPending),
   onAgentUserInteractionRequest: (
     cb: (event: AgentUserInteractionRequest) => void

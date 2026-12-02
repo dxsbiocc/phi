@@ -157,10 +157,28 @@ test('decided approval timeline stays collapsed while the pending approval shows
 
 test('pending approval retains the approve and refuse actions', () => {
   const actions: Array<string | boolean> = []
-  let tree: ReactNode
+  const find = (
+    node: ReactNode,
+    text: string
+  ): ReactElement<{ onClick: () => void }> | undefined => {
+    if (!isValidElement<{ children?: ReactNode; onClick: () => void }>(node)) return undefined
+    if (node.props.children === text) return node
+    if (typeof node.type === 'function') {
+      const rendered = (node.type as (props: unknown) => ReactNode)(node.props)
+      const match = find(rendered, text)
+      if (match) return match
+    }
+    for (const child of Children.toArray(node.props.children)) {
+      const match = find(child, text)
+      if (match) return match
+    }
+    return undefined
+  }
+  const foundButtons: Array<ReactElement<{ onClick: () => void }> | undefined> = []
+  let openSessionButton: ReactElement<{ onClick: () => void }> | undefined
   renderToStaticMarkup(
     createElement(function InspectApproval() {
-      tree = ToolApprovalDialog({
+      const tree = ToolApprovalDialog({
         request: {
           requestId: 'approval-1',
           toolName: 'bash',
@@ -169,26 +187,18 @@ test('pending approval retains the approve and refuse actions', () => {
         },
         onRespond: (id, approved) => actions.push(id, approved)
       })
+      for (const label of ['批准', '拒绝']) {
+        foundButtons.push(find(tree, label))
+      }
+      openSessionButton = find(tree, '打开会话')
       return null
     })
   )
-  const find = (
-    node: ReactNode,
-    text: string
-  ): ReactElement<{ onClick: () => void }> | undefined => {
-    if (!isValidElement<{ children?: ReactNode; onClick: () => void }>(node)) return undefined
-    if (node.props.children === text) return node
-    for (const child of Children.toArray(node.props.children)) {
-      const match = find(child, text)
-      if (match) return match
-    }
-    return undefined
-  }
-  for (const label of ['批准', '拒绝']) {
-    const button = find(tree, label)
+  for (const [index, label] of (['批准', '拒绝'] as const).entries()) {
+    const button = foundButtons[index]
     assert.ok(button, label)
     button.props.onClick()
   }
-  assert.equal(find(tree, '打开会话'), undefined)
+  assert.equal(openSessionButton, undefined)
   assert.deepEqual(actions, ['approval-1', true, 'approval-1', false])
 })
