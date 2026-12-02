@@ -300,7 +300,12 @@ import {
   shouldContinueAfterPlanRun,
   type ContinuationEvent
 } from './agent/agents/run-continue'
-import type { PlanRunFinishedEvent, ResearchPlanPausedEvent } from '../shared/planRunTypes'
+import type {
+  PlanRunFinishedEvent,
+  PlanRunTimelineSnapshot,
+  ResearchPlanPausedEvent
+} from '../shared/planRunTypes'
+import { createActivePlanContinuationGate } from './agent/plan/active-plan-continuation-gate'
 import { sameResearchPause } from './agent/plan/research-plan-pause'
 import { planRunTimelineSnapshot } from './agent/plan/plan-run-service'
 import { createKernelPlanRunCompletion } from './agent/plan/kernel-plan-run-completion'
@@ -1950,6 +1955,7 @@ function uiSessionPathForKey(sessionKey: string, fallbackPath: string | undefine
 // message. State is per Phi conversation.
 const automaticContinuations = new Map<string, number>()
 const pendingContinuations = new Map<string, ContinuationEvent[]>()
+const activePlanContinuationGate = createActivePlanContinuationGate()
 // Agent runs whose report the main agent was already handed (agent_wait / agent_status), so no
 // wake-up repeats it. Wrapper has the same in `wrapperJobs.hasBeenReported`.
 const reportedAgentRuns = new Map<string, Set<string>>()
@@ -1969,19 +1975,20 @@ function hasAgentRunBeenReported(phiSessionId: string, agentRunId: string): bool
   return reportedAgentRuns.get(phiSessionId)?.has(agentRunId) === true
 }
 
-/**
- * A kernel plan finished. Persist the completed card once, then let the normal automatic
- * continuation start the follow-up turn through submitPromptRun so it is stored like any run.
- */
+/** Persist the completed kernel plan card once, then start the normal automatic continuation. */
 function handleKernelPlanRunFinished(phiSessionId: string, event: PlanRunFinishedEvent): void {
+  activePlanContinuationGate.recordPlanFinished(phiSessionId, event.runId)
+  if (event.state.status === 'stopped') pendingContinuations.delete(phiSessionId)
   kernelPlanRunCompletion.handleFinished(phiSessionId, event)
 }
 
 function handleResearchPlanUpdate(
   phiSessionId: string,
   runId: string,
-  pause?: ResearchPlanPausedEvent
+  pause?: ResearchPlanPausedEvent,
+  snapshot?: PlanRunTimelineSnapshot
 ): void {
+  if (snapshot) activePlanContinuationGate.recordPlanUpdate(phiSessionId, snapshot)
   // If an answer was already supplied or the plan was stopped while this chat was busy,
   // drop that pending question before it reaches the next conversation turn.
   const queued = pendingContinuations.get(phiSessionId)
@@ -1996,12 +2003,7 @@ function handleResearchPlanUpdate(
     else pendingContinuations.delete(phiSessionId)
   }
   if (!pause) return
-  if (
-    queued?.some(
-      (event) => event.type === 'research_plan_paused' && sameResearchPause(event, pause)
-    )
-  )
-    return
+  if (queued?.some((e) => e.type === 'research_plan_paused' && sameResearchPause(e, pause))) return
   if (!shouldContinueAfterPlanRun(automaticContinuations.get(phiSessionId) ?? 0).continue) {
     writeAppLog({ event: 'plan_run_continue_limit', metadata: { phiSessionId, runId } })
     return
@@ -2110,6 +2112,11 @@ function continueConversationAfterAgentRun(
 
 /** Wakes the conversation when its run or manual compaction has settled. */
 function wakeConversation(phiSessionId: string, event: ContinuationEvent): void {
+  if (activePlanContinuationGate.shouldBlockAutomaticContinuation(phiSessionId, event)) {
+    const metadata = { continuationType: event.type }
+    writeAppLog({ event: 'plan_active_continuation_suppressed', sessionId: phiSessionId, metadata })
+    return
+  }
   const manifest = findPhiSessionById(phiSessionId)
   if (!manifest) return
   if (
@@ -2117,10 +2124,8 @@ function wakeConversation(phiSessionId: string, event: ContinuationEvent): void 
     promptRuns.manualCompactionIds.has(phiSessionId)
   ) {
     // Keep the report for the next turn after the active run or compaction finishes.
-    pendingContinuations.set(phiSessionId, [
-      ...(pendingContinuations.get(phiSessionId) ?? []),
-      event
-    ])
+    const pending = pendingContinuations.get(phiSessionId) ?? []
+    pendingContinuations.set(phiSessionId, [...pending, event])
     return
   }
   startAutomaticContinuation(phiSessionId, [event])
@@ -2129,12 +2134,8 @@ function wakeConversation(phiSessionId: string, event: ContinuationEvent): void 
 const continueCompletedPlanRun = createPlanRunContinuation({
   automaticCount: (phiSessionId) => automaticContinuations.get(phiSessionId) ?? 0,
   wakeConversation,
-  onLimit: (phiSessionId, runId) => {
-    writeAppLog({
-      event: 'plan_run_continue_limit',
-      metadata: { phiSessionId, runId }
-    })
-  }
+  onLimit: (phiSessionId, runId) =>
+    writeAppLog({ event: 'plan_run_continue_limit', metadata: { phiSessionId, runId } })
 })
 
 const kernelPlanRunCompletion = createKernelPlanRunCompletion({
@@ -2157,10 +2158,12 @@ function flushPendingContinuations(phiSessionId: string, runWasCancelled: boolea
   if (!queued) return
   pendingContinuations.delete(phiSessionId)
   // A run whose outcome the agent was already handed during that turn (it waited for it) needs no announcement.
-  const events = queued.filter((event) =>
-    event.type === 'agent_run_finished'
-      ? !hasAgentRunBeenReported(phiSessionId, event.agentRunId)
-      : event.type !== 'wrapper_run_finished' || !wrapperJobs.hasBeenReported(event.wrapperRunId)
+  const events = queued.filter(
+    (event) =>
+      !activePlanContinuationGate.shouldBlockAutomaticContinuation(phiSessionId, event) &&
+      (event.type === 'agent_run_finished'
+        ? !hasAgentRunBeenReported(phiSessionId, event.agentRunId)
+        : event.type !== 'wrapper_run_finished' || !wrapperJobs.hasBeenReported(event.wrapperRunId))
   )
   if (runWasCancelled) {
     for (const event of events) {

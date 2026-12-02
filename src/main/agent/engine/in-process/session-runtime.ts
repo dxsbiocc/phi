@@ -36,7 +36,7 @@ import { requestHost, sendEvent } from './ipc'
 import { disconnectLeasedMcpManager } from './mcp-profile'
 import { getContext, modelBySelector, runtimeThinkingLevel } from './runtime-context'
 import { WorkerAgentSession, mcpUsageCache, sessions, type SessionEntry } from './state'
-import { serializeSessionState } from './tool-support'
+import { cancelPendingToolApprovals, serializeSessionState } from './tool-support'
 import { injectNativeToolAbortSignal } from './native-tool-abort'
 import { promptWithAutomaticModelFallback } from '../../session/automatic-model-fallback'
 
@@ -472,6 +472,14 @@ async function awaitWithGraceTimeout(work: Promise<unknown>, timeoutMs: number):
   }
 }
 
+function cancelSessionAsyncJobs(entry: SessionEntry, reason: string): void {
+  try {
+    entry.result?.session?.asyncJobManager?.cancelAll?.(undefined, reason)
+  } catch {
+    // Failing async job cancellation must not prevent session abort or disposal.
+  }
+}
+
 export async function abortSession(
   params: unknown,
   options?: { abortTimeoutMs?: number }
@@ -486,6 +494,8 @@ export async function abortSession(
     // abort below cannot reach Cursor's signal-less exec bridge or stuck child shells.
     entry.activePromptAbort?.abort()
     entry.agentRuns?.stopAll()
+    cancelPendingToolApprovals({ sessionId, reason: 'Session aborted' })
+    cancelSessionAsyncJobs(entry, 'Session aborted')
     await awaitWithGraceTimeout(
       Promise.resolve().then(() => entry.result.session.abort()),
       timeoutMs
@@ -496,7 +506,7 @@ export async function abortSession(
   }
 }
 
-function stopSessionOwnedWork(entry: SessionEntry | undefined): void {
+function stopSessionOwnedWork(sessionId: string, entry: SessionEntry | undefined): void {
   if (!entry) return
   entry.disposing = true
   entry.activePromptAbort?.abort()
@@ -504,6 +514,8 @@ function stopSessionOwnedWork(entry: SessionEntry | undefined): void {
   entry.stopNativeTaskRunNotices?.()
   entry.stopKernelAgentRunNotices?.()
   entry.agentRuns?.stopAll()
+  cancelPendingToolApprovals({ sessionId, reason: 'Session disposed' })
+  cancelSessionAsyncJobs(entry, 'Session disposed')
   entry.browserTextVault?.clear()
 }
 
@@ -537,7 +549,7 @@ export async function disposeSession(params: unknown): Promise<void> {
   // Background runs outlive their tool call, not their conversation. Stopping them is the
   // session going away, not news, so it is not announced.
   const entry = sessions.get(sessionId)
-  stopSessionOwnedWork(entry)
+  stopSessionOwnedWork(sessionId, entry)
   sessions.delete(sessionId)
   mcpUsageCache.delete(result.session)
   try {

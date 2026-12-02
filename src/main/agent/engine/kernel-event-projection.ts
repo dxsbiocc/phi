@@ -1,8 +1,13 @@
 import type { JsonValue, KernelEventFrame } from '../../../shared/kernel-protocol'
-import type {
-  PlanRunFinishedEvent,
-  PlanRunState,
-  ResearchPlanPausedEvent
+import {
+  PLAN_RUN_STATUSES,
+  PLAN_STEP_STATUSES,
+  type PlanRunFinishedEvent,
+  type PlanRunState,
+  type PlanRunStatus,
+  type PlanRunTimelineSnapshot,
+  type PlanStepStatus,
+  type ResearchPlanPausedEvent
 } from '../../../shared/planRunTypes'
 import { validatePlanRunState } from '../plan/model/plan-run-state'
 import { researchPlanPause } from '../plan/research-plan-pause'
@@ -32,6 +37,40 @@ function planRunFinishedEvent(state: JsonValue | undefined): PlanRunFinishedEven
   return { type: 'plan_run_finished', runId, state: state as unknown as PlanRunState }
 }
 
+function isPlanRunStatus(value: unknown): value is PlanRunStatus {
+  return typeof value === 'string' && (PLAN_RUN_STATUSES as readonly string[]).includes(value)
+}
+
+function isPlanStepStatus(value: unknown): value is PlanStepStatus {
+  return typeof value === 'string' && (PLAN_STEP_STATUSES as readonly string[]).includes(value)
+}
+
+function planRunTimelineSnapshotFromWire(
+  value: JsonValue | undefined
+): PlanRunTimelineSnapshot | undefined {
+  if (value === undefined || value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return undefined
+  }
+  const raw = value as Record<string, JsonValue>
+  const id = stringValue(raw.id)
+  if (!id || !isPlanRunStatus(raw.status)) return undefined
+  const steps = Array.isArray(raw.steps)
+    ? raw.steps.filter(
+        (step): step is Record<string, JsonValue> =>
+          step !== null &&
+          typeof step === 'object' &&
+          !Array.isArray(step) &&
+          isPlanStepStatus((step as Record<string, JsonValue>).status)
+      )
+    : []
+  return {
+    ...(raw as unknown as PlanRunTimelineSnapshot),
+    id,
+    status: raw.status,
+    steps: steps as unknown as PlanRunTimelineSnapshot['steps']
+  }
+}
+
 function projectPlanRunEvent(
   binding: SessionBinding,
   payload: Record<string, JsonValue>,
@@ -39,7 +78,8 @@ function projectPlanRunEvent(
   onResearchPlanUpdate?: (
     phiSessionId: string,
     runId: string,
-    pause?: ResearchPlanPausedEvent
+    pause?: ResearchPlanPausedEvent,
+    snapshot?: PlanRunTimelineSnapshot
   ) => void
 ): void {
   const { event: planEvent, fullState, ...rendererPayload } = payload
@@ -57,7 +97,8 @@ function projectPlanRunEvent(
         runId,
         full?.id === runId && full.sessionId === binding.kernelSessionId
           ? researchPlanPause(full)
-          : undefined
+          : undefined,
+        planRunTimelineSnapshotFromWire(snapshot)
       )
     }
   }
@@ -76,7 +117,8 @@ export function projectKernelEvent(
   onResearchPlanUpdate?: (
     phiSessionId: string,
     runId: string,
-    pause?: ResearchPlanPausedEvent
+    pause?: ResearchPlanPausedEvent,
+    snapshot?: PlanRunTimelineSnapshot
   ) => void
 ): void {
   if (event.type === 'session.event') {

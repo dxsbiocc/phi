@@ -117,13 +117,30 @@ function tool(
   }
 }
 
-/**
- * The main agent's handles on its specialists' runs: look at them, wait for
- * them, redirect one mid-flight, or cancel it. They only ever act on runs that
- * this conversation started through a delegation tool.
- */
-export function buildAgentRunTools(registry: AgentRunToolRegistry): PhiTool[] {
-  const status = tool(
+function isToolOriginRun(run: AgentRunSnapshot | undefined): run is AgentRunSnapshot {
+  return run !== undefined && run.origin !== 'host'
+}
+
+async function resolveWaitTargets(
+  registry: AgentRunToolRegistry,
+  requested: string[] | undefined
+): Promise<{ ok: true; ids: string[] } | { ok: false; error: string }> {
+  if (requested) {
+    for (const id of requested) {
+      const run = await registry.get(id)
+      if (!isToolOriginRun(run)) return { ok: false, error: `Unknown run: ${id}.` }
+    }
+    return { ok: true, ids: requested }
+  }
+  const runs = await registry.list()
+  const ids = runs
+    .filter((run) => isToolOriginRun(run) && !isFinalAgentRunState(run.state))
+    .map((run) => run.id)
+  return { ok: true, ids }
+}
+
+function buildAgentStatusTool(registry: AgentRunToolRegistry): PhiTool {
+  return tool(
     'agent_status',
     'Shows the agent runs of this conversation (id, agent, state, what each is doing). Pass `id` to see one run in full, including its report once it has finished.',
     {
@@ -137,17 +154,19 @@ export function buildAgentRunTools(registry: AgentRunToolRegistry): PhiTool[] {
       const id = stringParam(params, 'id')
       if (id) {
         const run = await registry.get(id)
-        if (!run) return errorResult(`Unknown run: ${id}.`)
+        if (!isToolOriginRun(run)) return errorResult(`Unknown run: ${id}.`)
         await registry.markReported(id)
         return text(withReport(run, now))
       }
-      const runs = await registry.list()
+      const runs = (await registry.list()).filter(isToolOriginRun)
       if (runs.length === 0) return text('No agent runs in this conversation yet.')
       return text(runs.map((run) => describeRun(run, now)).join('\n'))
     }
   )
+}
 
-  const wait = tool(
+function buildAgentWaitTool(registry: AgentRunToolRegistry): PhiTool {
+  return tool(
     'agent_wait',
     'Waits for agent runs to finish and returns their reports. Use it to collect background runs. Gives up after `timeout_seconds` (default 120, at most 600) and tells you which runs are still running; the runs keep going, so you can wait again.',
     {
@@ -167,10 +186,14 @@ export function buildAgentRunTools(registry: AgentRunToolRegistry): PhiTool[] {
       }
     },
     async (params, signal) => {
+      const target = await resolveWaitTargets(registry, idList(params))
+      if (!target.ok) return errorResult(target.error)
+      if (target.ids.length === 0) return text('There are no unfinished agent runs to wait for.')
+
       const mode = isRecord(params) && params.mode === 'any' ? 'any' : 'all'
-      let result
+      let result: AgentWaitResult
       try {
-        result = await registry.wait(idList(params), {
+        result = await registry.wait(target.ids, {
           timeoutMs: waitSeconds(params) * 1000,
           mode,
           ...(signal ? { signal } : {})
@@ -178,12 +201,13 @@ export function buildAgentRunTools(registry: AgentRunToolRegistry): PhiTool[] {
       } catch (error) {
         return errorResult(errorMessage(error))
       }
-      if (result.runs.length === 0) return text('There are no unfinished agent runs to wait for.')
+      const runs = result.runs.filter(isToolOriginRun)
+      if (runs.length === 0) return text('There are no unfinished agent runs to wait for.')
 
       const now = Date.now()
-      for (const run of result.runs) await registry.markReported(run.id)
-      const lines = result.runs.map((run) => withReport(run, now))
-      const pending = result.runs.filter((run) => !isFinalAgentRunState(run.state))
+      for (const run of runs) await registry.markReported(run.id)
+      const lines = runs.map((run) => withReport(run, now))
+      const pending = runs.filter((run) => !isFinalAgentRunState(run.state))
       if (pending.length > 0) {
         lines.push(
           `${pending.length} run(s) still running (${pending.map((run) => run.id).join(', ')}). Wait again, or carry on with other work.`
@@ -192,8 +216,10 @@ export function buildAgentRunTools(registry: AgentRunToolRegistry): PhiTool[] {
       return text(lines.join('\n'))
     }
   )
+}
 
-  const steer = tool(
+function buildAgentSteerTool(registry: AgentRunToolRegistry): PhiTool {
+  return tool(
     'agent_steer',
     'Sends a message to a running agent. It reads it after its current tool call and adjusts course, so use it to correct or refine a run without restarting it. Write the message as an instruction to that agent.',
     {
@@ -209,6 +235,8 @@ export function buildAgentRunTools(registry: AgentRunToolRegistry): PhiTool[] {
       const message = stringParam(params, 'message')
       if (!id) return errorResult('Missing required parameter: id')
       if (!message) return errorResult('Missing required parameter: message')
+      const run = await registry.get(id)
+      if (!isToolOriginRun(run)) return errorResult(`Unknown run: ${id}.`)
       try {
         await registry.steer(id, message)
       } catch (error) {
@@ -217,8 +245,10 @@ export function buildAgentRunTools(registry: AgentRunToolRegistry): PhiTool[] {
       return text(`Sent your message to ${id}. It will read it after its current tool call.`)
     }
   )
+}
 
-  const stop = tool(
+function buildAgentStopTool(registry: AgentRunToolRegistry): PhiTool {
+  return tool(
     'agent_stop',
     'Cancels a queued or running agent run. Work it already did (files written, jobs started) is not undone.',
     {
@@ -230,12 +260,24 @@ export function buildAgentRunTools(registry: AgentRunToolRegistry): PhiTool[] {
       const id = stringParam(params, 'id')
       if (!id) return errorResult('Missing required parameter: id')
       const run = await registry.get(id)
-      if (!run) return errorResult(`Unknown run: ${id}.`)
+      if (!isToolOriginRun(run)) return errorResult(`Unknown run: ${id}.`)
       if (!(await registry.stop(id)))
         return errorResult(`Run ${id} has already finished (${run.state}).`)
       return text(`Stopping ${id} (${agentRunDisplayName(run)}).`)
     }
   )
+}
 
-  return [status, wait, steer, stop]
+/**
+ * The main agent's handles on its specialists' runs: look at them, wait for
+ * them, redirect one mid-flight, or cancel it. They only ever act on runs that
+ * this conversation started through a delegation tool.
+ */
+export function buildAgentRunTools(registry: AgentRunToolRegistry): PhiTool[] {
+  return [
+    buildAgentStatusTool(registry),
+    buildAgentWaitTool(registry),
+    buildAgentSteerTool(registry),
+    buildAgentStopTool(registry)
+  ]
 }

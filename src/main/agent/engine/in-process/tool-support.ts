@@ -9,7 +9,7 @@ import { buildWrapperCompositionTools } from '../../wrappers/composition/tools'
 import { UnknownRecord, isRecord, stringValue } from './common'
 import { requestHost, sendEvent } from './ipc'
 import { serializeModel } from './runtime-context'
-import { pendingToolApprovals, sessions } from './state'
+import { pendingToolApprovalScopes, pendingToolApprovals, sessions } from './state'
 
 import { errorMessage } from '../../../../shared/errorCodes'
 export function requestToolApproval(
@@ -39,8 +39,34 @@ export function requestToolApproval(
     { sessionId }
   )
   return new Promise<unknown>((resolve) => {
-    pendingToolApprovals.set(requestId, resolve)
+    pendingToolApprovalScopes.set(requestId, {
+      sessionId,
+      ...(agentRunId ? { agentRunId } : {})
+    })
+    pendingToolApprovals.set(requestId, (result) => {
+      pendingToolApprovalScopes.delete(requestId)
+      resolve(result)
+    })
   })
+}
+
+export function cancelPendingToolApprovals(scope: {
+  sessionId: string
+  agentRunId?: string
+  reason: string
+}): number {
+  let cancelled = 0
+  for (const [requestId, entry] of [...pendingToolApprovalScopes.entries()]) {
+    if (entry.sessionId !== scope.sessionId) continue
+    if (scope.agentRunId !== undefined && entry.agentRunId !== scope.agentRunId) continue
+    pendingToolApprovalScopes.delete(requestId)
+    const resolve = pendingToolApprovals.get(requestId)
+    pendingToolApprovals.delete(requestId)
+    if (!resolve) continue
+    cancelled += 1
+    resolve({ block: true, reason: scope.reason })
+  }
+  return cancelled
 }
 
 export function serializeSessionState(result: CreateAgentSessionResult): unknown {

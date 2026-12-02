@@ -18,6 +18,7 @@ export interface AgentSessionLike {
   steer?(text: string): Promise<void>
   abort(): Promise<void>
   dispose(): Promise<void> | void
+  asyncJobManager?: { cancelAll(filter?: unknown, reason?: unknown): void }
   getLastAssistantMessage():
     { stopReason?: string; errorMessage?: string; content?: unknown } | undefined
 }
@@ -164,6 +165,14 @@ function optionalCreatedAt(
   return value ? { createdAt: value } : {}
 }
 
+function cancelSessionAsyncJobs(session: AgentSessionLike, reason: string): void {
+  try {
+    session.asyncJobManager?.cancelAll?.(undefined, reason)
+  } catch {
+    // Failing async job cancellation must not prevent session abort.
+  }
+}
+
 export function createAgentRunner(deps: {
   /** Agent name, used in error messages. */
   agent: string
@@ -298,6 +307,7 @@ export function createAgentRunner(deps: {
     })
 
     const stop = (): void => {
+      cancelSessionAsyncJobs(session, 'Agent run cancelled')
       void Promise.resolve(session.abort()).catch(() => undefined)
     }
     const onAbort = (): void => {

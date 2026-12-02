@@ -12,10 +12,12 @@ type AbortAwareTool = {
 type OwnerSignal = { current: AbortSignal }
 const installed = new WeakMap<object, OwnerSignal>()
 
+const DEFAULT_NATIVE_ABORT_TOOLS = ['bash', 'powershell', 'eval', 'python', 'skill_run'] as const
+
 /**
  * Cursor's exec bridge calls local tools with an undefined signal. For native shell
- * tools that means Phi's abort never reaches the process-group killer. Inject the
- * owning host-agent signal on the tool object before any Cursor tool frame arrives.
+ * and script tools that means Phi's abort never reaches the process-group killer.
+ * Inject the owning host-agent signal on the tool object before any Cursor tool frame arrives.
  *
  * A persistent session installs a fresh prompt scope on every prompt. Re-installing
  * updates the signal behind the existing wrapper, so an aborted earlier prompt can
@@ -23,10 +25,15 @@ const installed = new WeakMap<object, OwnerSignal>()
  */
 export function injectNativeToolAbortSignal(
   session: { getToolByName: (name: string) => unknown },
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  extraToolNames?: readonly string[]
 ): void {
   if (!signal) return
-  for (const name of ['bash', 'powershell']) {
+  const toolNames = extraToolNames?.length
+    ? [...new Set([...DEFAULT_NATIVE_ABORT_TOOLS, ...extraToolNames])]
+    : DEFAULT_NATIVE_ABORT_TOOLS
+  for (const name of toolNames) {
+    if (!name) continue
     const tool = session.getToolByName(name) as AbortAwareTool | undefined
     if (!tool || typeof tool.execute !== 'function') continue
     const existing = installed.get(tool)

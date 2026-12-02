@@ -36,6 +36,11 @@ import { PHI_TOOL_LESS_SYSTEM_PROMPT, buildPhiMainSystemPrompt } from '../../mai
 import { translateOmpEvent } from '../events'
 import { createCursorStreamRecoveryExtension } from '../phi-extension/extensions/cursor-stream-recovery'
 import { createSpecialistFallbackExtension } from '../phi-extension/extensions/specialist-fallback'
+import {
+  filterReadOnlyPlanningToolNames,
+  isBlockedPlanningCustomTool,
+  type PlanningCustomToolDescriptor
+} from '../phi-extension/lib/plan-mode'
 import { isRecord, stringValue } from './common'
 import { createInProcessExtensionHost, phiExtensionAgents } from './extension-host'
 import { requestHost, sendEvent } from './ipc'
@@ -75,6 +80,21 @@ type McpRefreshSession = Pick<
   CreateAgentSessionResult['session'],
   'refreshMCPTools' | 'setPendingMCPDiscovery'
 >
+
+function syncReadOnlyToolNames(
+  target: Set<string>,
+  customTools: readonly PlanningCustomToolDescriptor[],
+  agents: readonly { name: string }[]
+): void {
+  target.clear()
+  for (const name of filterReadOnlyPlanningToolNames(
+    customTools,
+    agents,
+    isPureReadOnlyScriptToolSchema
+  )) {
+    target.add(name)
+  }
+}
 
 /** Make a live MCP schema refresh part of next-turn prompt admission. */
 export function scheduleMcpToolRefresh(
@@ -183,13 +203,18 @@ export async function createSession(
     ...(environmentBinding ? { environmentBinding } : {}),
     phiAgents: agentPolicies
   }
+  const readOnlyToolNames = new Set<string>()
+  let registeredCustomTools: readonly PlanningCustomToolDescriptor[] = []
   const extensionHost = createInProcessExtensionHost({
     cwd,
     nextActionSuggestionsEnabled: async () =>
       (await requestHost('settings.nextActionSuggestionsEnabled', {})) === true,
     planModeActive: () => parentRef.current?.session.getPlanModeState()?.enabled === true,
     planExecuteModeActive: () => Boolean(sessions.get(sessionId)?.planStepsProposal),
+    activePlanReadOnly: () =>
+      dependencies.kernelServices?.plans?.hasActiveWork?.(sessionId) === true,
     isReadOnlyPlanningTool: (toolName) =>
+      !isBlockedPlanningCustomTool(toolName, resourceSnapshot.phiAgents) &&
       sessions.get(sessionId)?.readOnlyToolNames?.has(toolName) === true,
     proposePlanSteps: async (input) => {
       const handler = sessions.get(sessionId)?.planStepsProposal
@@ -244,6 +269,7 @@ export async function createSession(
     phiAgents,
     onAgentsChanged: () => {
       agentPolicies.splice(0, agentPolicies.length, ...phiExtensionAgents(phiAgents))
+      syncReadOnlyToolNames(readOnlyToolNames, registeredCustomTools, resourceSnapshot.phiAgents)
     }
   })
   sessionResourceLoader.current = registry.resources
@@ -255,6 +281,7 @@ export async function createSession(
     reloadAgents,
     applyResourceReload
   } = registry
+  registeredCustomTools = customTools
 
   const selectedModel = await modelBySelector(ctx, record.model)
   const leasedMcp = !noTools
@@ -388,13 +415,7 @@ export async function createSession(
       sendEvent('sessionEvent', translateOmpEvent(event, result.session), { sessionId })
       sendEvent('sessionState', serializeSessionState(result), { sessionId })
     })
-    const readOnlyToolNames = new Set(
-      customTools
-        .filter(
-          (tool) => tool.approval === 'read' && isPureReadOnlyScriptToolSchema(tool.parameters)
-        )
-        .map((tool) => tool.name)
-    )
+    syncReadOnlyToolNames(readOnlyToolNames, customTools, resourceSnapshot.phiAgents)
     sessions.set(sessionId, {
       result,
       agentDir,

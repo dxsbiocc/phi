@@ -17,9 +17,48 @@ export const CORE_PLANNING_READ_ONLY_TOOLS = [
 ] as const
 
 const READ_ONLY_TOOLS = new Set<string>(CORE_PLANNING_READ_ONLY_TOOLS)
+const ACTIVE_PLAN_READ_ONLY_TOOLS = new Set<string>(
+  CORE_PLANNING_READ_ONLY_TOOLS.filter((name) => name !== 'propose_plan_steps')
+)
+const BLOCKED_PLANNING_AGENT_RUN_TOOLS = new Set(['agent_wait', 'agent_steer', 'agent_stop'])
+
+export interface PlanningCustomToolDescriptor {
+  name: string
+  approval?: string
+  parameters?: unknown
+}
+
+export function isBlockedPlanningCustomTool(
+  toolName: string,
+  agents: readonly { name: string }[]
+): boolean {
+  return (
+    BLOCKED_PLANNING_AGENT_RUN_TOOLS.has(toolName) ||
+    agents.some((agent) => agent.name === toolName)
+  )
+}
+
+export function filterReadOnlyPlanningToolNames(
+  customTools: readonly PlanningCustomToolDescriptor[],
+  agents: readonly { name: string }[],
+  isPureReadOnlySchema: (schema: unknown) => boolean = () => true
+): Set<string> {
+  return new Set(
+    customTools
+      .filter(
+        (tool) =>
+          tool.approval === 'read' &&
+          !isBlockedPlanningCustomTool(tool.name, agents) &&
+          isPureReadOnlySchema(tool.parameters)
+      )
+      .map((tool) => tool.name)
+  )
+}
 
 const STRUCTURED_PLAN_TOOL_REASON =
   '计划评审前只能读取工作区，并调用 propose_plan_steps 提交结构化计划。'
+const ACTIVE_PLAN_READ_ONLY_REASON =
+  '当前计划正在执行或等待处理，主对话处于只读模式（仅可查询进度、读取文件或讨论方案）。如需修改或执行新任务，请在计划面板操作或先停止计划。'
 const PLAN_MODE_CONTEXT_TYPE = 'plan-mode-context'
 const PLAN_MODE_REMINDER_MARKER = 'Plan mode turn ended without a required tool call.'
 const STRUCTURED_PLAN_REMINDER = `<system-reminder>
@@ -152,20 +191,55 @@ function isPlanDraftToolAllowed(toolName: string, input: unknown): boolean {
   return toolName === 'edit' && targetPath.startsWith('local://')
 }
 
-function isReadOnlyPlanningTool(
+function isAllowedReadOnlyTool(
   toolName: string,
   input: unknown,
-  isReadOnlyCustomTool?: (toolName: string, input: unknown) => boolean
+  allowedTools: ReadonlySet<string>,
+  isReadOnlyCustomTool?: (toolName: string, input: unknown) => boolean,
+  blockedTool?: string
 ): boolean {
-  if (READ_ONLY_TOOLS.has(toolName) || isReadOnlyCustomTool?.(toolName, input) === true) {
+  if (
+    toolName !== blockedTool &&
+    (allowedTools.has(toolName) || isReadOnlyCustomTool?.(toolName, input) === true)
+  ) {
     return true
   }
   if (toolName !== 'write') return false
   const xdev = classifyXdevCall(toolName, input)
   return (
     xdev?.kind === 'dispatch' &&
-    (READ_ONLY_TOOLS.has(xdev.name) || isReadOnlyCustomTool?.(xdev.name, input) === true)
+    xdev.name !== blockedTool &&
+    (allowedTools.has(xdev.name) || isReadOnlyCustomTool?.(xdev.name, input) === true)
   )
+}
+
+function isReadOnlyPlanningTool(
+  toolName: string,
+  input: unknown,
+  isReadOnlyCustomTool?: (toolName: string, input: unknown) => boolean
+): boolean {
+  return isAllowedReadOnlyTool(toolName, input, READ_ONLY_TOOLS, isReadOnlyCustomTool)
+}
+
+export function activePlanReadOnlyToolDecision(
+  active: boolean,
+  toolName: string,
+  input: unknown,
+  isReadOnlyCustomTool?: (toolName: string, input: unknown) => boolean
+): { allowed: boolean; reason?: string } {
+  if (!active) return { allowed: true }
+  if (
+    isAllowedReadOnlyTool(
+      toolName,
+      input,
+      ACTIVE_PLAN_READ_ONLY_TOOLS,
+      isReadOnlyCustomTool,
+      'propose_plan_steps'
+    )
+  ) {
+    return { allowed: true }
+  }
+  return { allowed: false, reason: ACTIVE_PLAN_READ_ONLY_REASON }
 }
 
 export function planModeToolDecision(

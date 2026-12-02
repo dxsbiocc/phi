@@ -1,4 +1,8 @@
-import type { PlanRunFinishedEvent, ResearchPlanPausedEvent } from '../../shared/planRunTypes'
+import type {
+  PlanRunFinishedEvent,
+  PlanRunTimelineSnapshot,
+  ResearchPlanPausedEvent
+} from '../../shared/planRunTypes'
 import type { Project } from './projects'
 import type { SessionRunnerRegistry } from './session/session-runner-registry'
 import { createRuntimeSessionManager, type RuntimeSessionManager } from './runtime/runtime-adapter'
@@ -42,7 +46,12 @@ export interface AppRemoteSessionRoutingOptions {
   }
   configuredRoot(project: Project): string
   onPlanRunFinished?(phiSessionId: string, event: PlanRunFinishedEvent): void
-  onResearchPlanUpdate?(phiSessionId: string, runId: string, pause?: ResearchPlanPausedEvent): void
+  onResearchPlanUpdate?(
+    phiSessionId: string,
+    runId: string,
+    pause?: ResearchPlanPausedEvent,
+    snapshot?: PlanRunTimelineSnapshot
+  ): void
   loadDesktopTools?(
     identity: {
       runtimeSessionId: string

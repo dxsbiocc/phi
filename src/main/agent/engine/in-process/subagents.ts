@@ -39,7 +39,7 @@ import { sessions } from './state'
 import type { RuntimeThinkingLevel } from './state'
 import { createSessionModelAvailability } from './session-model-availability'
 import { injectNativeToolAbortSignal } from './native-tool-abort'
-import { phiToolFunctions } from './tool-support'
+import { cancelPendingToolApprovals, phiToolFunctions } from './tool-support'
 
 /**
  * Builds an in-memory session for one scanned Phi agent. The definition drives
@@ -311,7 +311,11 @@ export async function createPhiAgentSession(
     enableLsp: false
   })
 
-  injectNativeToolAbortSignal(result.session, deps.signal)
+  injectNativeToolAbortSignal(
+    result.session,
+    deps.signal,
+    attachedScriptTools.map((tool) => tool.name)
+  )
   // The installer disposes the session and rethrows when the guards cannot be installed.
   await installSpecialistToolCallExtensions(result.session, toolCallFactories, sessionCwd)
   return adaptOmpSessionEvents(result.session)
@@ -323,7 +327,13 @@ export async function controlSessionAgentRun(
   params: unknown
 ): Promise<{ ok: true }> {
   const record = isRecord(params) ? params : {}
-  return controlAgentRun(sessions.get(stringValue(record.sessionId))?.agentRuns, action, record)
+  const sessionId = stringValue(record.sessionId)
+  const runId = stringValue(record.runId).trim()
+  const result = await controlAgentRun(sessions.get(sessionId)?.agentRuns, action, record)
+  if (action === 'stop' && sessionId && runId) {
+    cancelPendingToolApprovals({ sessionId, agentRunId: runId, reason: 'Agent run stopped' })
+  }
+  return result
 }
 
 export async function listSessionAgentRuns(params?: unknown): Promise<unknown[]> {

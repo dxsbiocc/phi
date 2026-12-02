@@ -1,5 +1,9 @@
 import { createHash } from 'node:crypto'
-import type { PlanRunFinishedEvent, ResearchPlanPausedEvent } from '../../../shared/planRunTypes'
+import type {
+  PlanRunFinishedEvent,
+  PlanRunTimelineSnapshot,
+  ResearchPlanPausedEvent
+} from '../../../shared/planRunTypes'
 import { isAbsolute, relative, sep } from 'node:path'
 
 import type {
@@ -79,7 +83,8 @@ export interface KernelSessionFactoryOptions {
   readonly onResearchPlanUpdate?: (
     phiSessionId: string,
     runId: string,
-    pause?: ResearchPlanPausedEvent
+    pause?: ResearchPlanPausedEvent,
+    snapshot?: PlanRunTimelineSnapshot
   ) => void
   readonly hostCapabilities?: readonly string[]
   readonly configureClient?: (

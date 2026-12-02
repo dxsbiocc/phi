@@ -208,7 +208,14 @@ export const pendingHostRequests = new Map<
   }
 >()
 
+export type PendingToolApprovalScope = {
+  sessionId: string
+  agentRunId?: string
+}
+
 export const pendingToolApprovals = new Map<string, (result: unknown) => void>()
+
+export const pendingToolApprovalScopes = new Map<string, PendingToolApprovalScope>()
 
 export const pendingAuthPrompts = new Map<
   string,

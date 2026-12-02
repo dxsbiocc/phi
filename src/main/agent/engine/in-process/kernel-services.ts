@@ -13,6 +13,7 @@ export interface KernelAgentRunRuntime {
 export interface KernelPlanRuntime {
   approved(sessionId: string, spec: PlanSpec, replanRequestId?: string): Promise<PlanRunState>
   cancelled(sessionId: string, replanRequestId?: string): void
+  hasActiveWork?(sessionId: string): boolean
 }
 
 export interface KernelRuntimeServices {

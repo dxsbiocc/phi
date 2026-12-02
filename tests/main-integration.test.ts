@@ -38,6 +38,7 @@ import { buildAgentLeaderPrompt } from '../src/main/agent/agents/leader-prompt'
 import { isSecretMetadataKey } from '../src/main/agent/redaction'
 import * as agentRunContinue from '../src/main/agent/agents/run-continue'
 import { sameResearchPause } from '../src/main/agent/plan/research-plan-pause'
+import { createActivePlanContinuationGate } from '../src/main/agent/plan/active-plan-continuation-gate'
 import { createKernelPlanRunCompletion } from '../src/main/agent/plan/kernel-plan-run-completion'
 import type { ResearchPlanPausedEvent } from '../src/shared/planRunTypes'
 import { ChatShellJobs } from '../src/main/agent/jobs/chat-shell-jobs'
@@ -3829,6 +3830,9 @@ async function harness(
     },
     './agent/plan/persistence/plan-run-store': { listUnfinishedPlanRuns: (): unknown[] => [] },
     './agent/plan/plan-run-service': { planRunTimelineSnapshot: (state: unknown) => state },
+    './agent/plan/active-plan-continuation-gate': {
+      createActivePlanContinuationGate
+    },
     './agent/plan/kernel-plan-run-completion': {
       createKernelPlanRunCompletion
     },

@@ -150,6 +150,7 @@ export class KernelAgentRunCoordinator implements KernelAgentRunRuntime {
   }
 
   async stop(sessionId: string, runId: string): Promise<{ ok: boolean }> {
+    this.core?.cancelAgentRunInteractions(sessionId, runId, 'agent run stopped')
     const result = (await this.callWorker('agentRun.stop', { sessionId, runId })) as {
       ok?: unknown
     }
