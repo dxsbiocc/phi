@@ -120,6 +120,7 @@ export function startCompositionRun(input: {
   environmentWarnings?: string[]
   profile: string
   originSessionId?: string
+  originAgentRunId?: string
   workflow?: WrapperRun['workflow']
   targetReason?: string
   continueWhenDone?: boolean
@@ -146,6 +147,7 @@ export function startCompositionRun(input: {
     ? `${input.remote.workspaceRoot.replace(/\/+$/, '')}/wrappers/runs/${runId}`
     : undefined
   const { outDir, outputRoot } = resolveCompositionOutDir(entry, params, input.remote, remoteRunDir)
+  const originAgentRunId = input.originAgentRunId?.trim()
   const manifestSnapshot = writeWrapperManifestSnapshot(runId, entry.manifest, agentDir)
   const run: WrapperRun = {
     runId,
@@ -182,6 +184,7 @@ export function startCompositionRun(input: {
         }
       : {}),
     ...(input.originSessionId ? { originSessionId: input.originSessionId } : {}),
+    ...(originAgentRunId ? { originAgentRunId } : {}),
     ...(input.workflow ? { workflow: input.workflow } : {}),
     ...(input.continueWhenDone === false ? { continueWhenDone: false } : {}),
     ...(declaresResearchQc(entry.manifest) ? { researchQcExpected: true as const } : {}),

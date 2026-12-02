@@ -94,10 +94,94 @@ function unavailableResearchReport(originalQuestion: string): AgentReport {
   }
 }
 
-export function failedResearchReport(originalQuestion: string, cancelled: boolean): AgentReport {
+const MAX_RUNTIME_DIAGNOSTIC_LENGTH = 160
+const RUNTIME_FAILURE_PREFIX = 'Runtime failure before a scientific answer could be returned: '
+
+const OPERATIONAL_ERROR_PATTERNS: readonly RegExp[] = [
+  /\b(?:ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EPIPE|ECONNABORTED|EHOSTUNREACH|ENETUNREACH|ERR_SOCKET|fetch failed|socket hang up|network error|connection refused|connection reset|connect timeout|connection timed out|dns lookup failed|unable to connect|failed to fetch)\b/i,
+  /\b(?:rate[- ]?limit(?:ed|ing)?|too many requests|quota(?: exceeded)?|insufficient_quota|overloaded|service unavailable|bad gateway|gateway timeout|unauthorized|authentication(?: failed| error)?|invalid[_ ]api[_ ]key|forbidden)\b/i,
+  /\b(?:no enabled model|model not found|model unavailable|model is not available|context length(?: exceeded)?|maximum context length|timed out|timeout|aborted|agent stopped with a model error)\b/i,
+  /(?:^|[\s([:])(?:http(?:\/[\d.]+)?|status(?:\s*code)?|api\s+error|provider\s+error|request\s+failed(?:\s+with(?:\s+status(?:\s*code)?)?)?|error)\s*[:=#(]?\s*(?:401|403|404|408|429|500|502|503|504)\b/i,
+  /\b(?:401|403|404|408|429|500|502|503|504)\s*(?::|\b(?:unauthorized|forbidden|not\s+found|request\s+timeout|too\s+many\s+requests|internal\s+server\s+error|bad\s+gateway|service\s+unavailable|gateway\s+timeout|overloaded|error|rate\s+limit))/i,
+  /\((?:401|403|404|408|429|500|502|503|504)\)/,
+  /\b(?:401|403|404|408|429|500|502|503|504)\b[^\n]*\b(?:http|status|api|server|gateway|provider|request|upstream|endpoint|proxy)\b/i
+]
+
+function firstOperationalErrorMatch(text: string): RegExpExecArray | null {
+  for (const pattern of OPERATIONAL_ERROR_PATTERNS) {
+    const match = pattern.exec(text)
+    if (match) return match
+  }
+  return null
+}
+
+function sanitizeOperationalErrorText(errorMessage: string): string {
+  const safeLines = errorMessage
+    .split(/[\r\n\u2028\u2029]+/)
+    .map((line) => line.trim())
+    .filter(
+      (line) =>
+        line.length > 0 &&
+        !/^at\s+/.test(line) &&
+        !line.includes('\t') &&
+        !line.startsWith('|') &&
+        !line.includes('```') &&
+        !/<\/?phi_agent_result>/i.test(line)
+    )
+  if (safeLines.length === 0) return ''
+  return safeLines
+    .join(' ')
+    .replace(/(https?:\/\/[^\s?#]+)\?[^\s"'<>)]*/gi, '$1')
+    .replace(/\?[^\s"'<>)]*=[^\s"'<>)]*/g, '')
+    .replace(/\b(Bearer|Basic)\s+(?!\[redacted\])[A-Za-z0-9._~+/=-]+/gi, '$1 [redacted]')
+    .replace(/\b(?:sk|pk|rk)-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{4,}\b/g, '[redacted]')
+    .replace(
+      /\b(api[_-]?key|access[_-]?token|auth(?:orization)?|token|secret)\s*([=:])\s*(?!\[redacted\])["']?[^\s"',;)}]+["']?/gi,
+      '$1$2[redacted]'
+    )
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function clampOperationalError(cleaned: string, match: RegExpExecArray): string {
+  if (cleaned.length <= MAX_RUNTIME_DIAGNOSTIC_LENGTH) return cleaned
+  const head = `${cleaned.slice(0, MAX_RUNTIME_DIAGNOSTIC_LENGTH - 1).trimEnd()}…`
+  if (firstOperationalErrorMatch(head)) return head
+  const matchEnd = match.index + match[0].length
+  const windowBudget = MAX_RUNTIME_DIAGNOSTIC_LENGTH - 2
+  const start = Math.max(0, Math.min(match.index, matchEnd - windowBudget))
+  const slice = cleaned.slice(start, start + windowBudget).trim()
+  const prefix = start > 0 ? '…' : ''
+  const suffix = start + windowBudget < cleaned.length ? '…' : ''
+  return `${prefix}${slice}${suffix}`.slice(0, MAX_RUNTIME_DIAGNOSTIC_LENGTH)
+}
+
+/**
+ * Extracts a bounded, redacted operational/transport/runtime error diagnostic for
+ * failed specialist handoffs. Returns undefined for unrecognized text so arbitrary
+ * model prose or unverified scientific claims never enter failedResearchReport.
+ */
+export function summarizeSpecialistRuntimeError(errorMessage?: string): string | undefined {
+  if (typeof errorMessage !== 'string' || !errorMessage.trim()) return undefined
+  const cleaned = sanitizeOperationalErrorText(errorMessage)
+  if (!cleaned || cleaned.startsWith('|')) return undefined
+  const match = firstOperationalErrorMatch(cleaned)
+  if (!match) return undefined
+  const clamped = clampOperationalError(cleaned, match)
+  return firstOperationalErrorMatch(clamped) ? clamped : undefined
+}
+
+export function failedResearchReport(
+  originalQuestion: string,
+  cancelled: boolean,
+  diagnosticReason?: string
+): AgentReport {
+  const safeReason = cancelled ? undefined : summarizeSpecialistRuntimeError(diagnosticReason)
   const answer = cancelled
     ? 'The specialist was cancelled before a scientific answer could be returned.'
-    : 'The specialist failed before a scientific answer could be returned.'
+    : safeReason
+      ? `${RUNTIME_FAILURE_PREFIX}${safeReason}`
+      : 'The specialist failed before a scientific answer could be returned.'
   return {
     status: 'failed',
     text: JSON.stringify({ originalQuestion, status: 'failed', missingInputs: [], answer }),
@@ -330,6 +414,23 @@ export function extractStructuredScientificPayload(
   return { ...baseFields, ...extensions.fields }
 }
 
+function replayFailedResearchReport(
+  text: string,
+  question: string,
+  answer: unknown
+): AgentReport | undefined {
+  const cancelled = failedResearchReport(question, true)
+  if (cancelled.text === text) return cancelled
+  const failed = failedResearchReport(question, false)
+  if (failed.text === text) return failed
+  if (typeof answer === 'string' && answer.startsWith(RUNTIME_FAILURE_PREFIX)) {
+    const reason = answer.slice(RUNTIME_FAILURE_PREFIX.length)
+    const runtimeFailed = failedResearchReport(question, false, reason)
+    if (runtimeFailed.text === text) return runtimeFailed
+  }
+  return undefined
+}
+
 /** Revalidate stored evidence at the parent boundary, including restored/replayed runs. */
 export function readScientificHandoff(
   text: string | undefined,
@@ -355,11 +456,7 @@ export function readScientificHandoff(
   // Error and cancellation summaries carry no domain payload. Only replay our
   // own exact terminal forms; a bare "failed" plus arbitrary stderr is untrusted.
   if (status === 'failed' && stored.subquestion === undefined) {
-    const cancelled = failedResearchReport(question, true)
-    if (cancelled.text === text) return cancelled
-    const failed = failedResearchReport(question, false)
-    if (failed.text === text) return failed
-    return unavailable
+    return replayFailedResearchReport(text, question, stored.answer) ?? unavailable
   }
   if (!Array.isArray(stored.missingInputs)) return unavailable
   return scientificReport(question, status, {

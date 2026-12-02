@@ -8,6 +8,7 @@ import {
   createCheckEnvironmentExtension,
   createMainSessionExtensions,
   createPlanStepsExtension,
+  createProcessOwnershipExtension,
   resolveMainPromptActiveTools,
   type PhiExtensionConfig
 } from '../phi-extension'
@@ -249,7 +250,8 @@ export async function createSession(
         ...(agentPolicies.length === 0
           ? [createSpecialistFallbackExtension(agentPolicies, extensionHost)]
           : []),
-        createCursorStreamRecoveryExtension(() => parentRef.current?.session.agent)
+        createCursorStreamRecoveryExtension(() => parentRef.current?.session.agent),
+        createProcessOwnershipExtension({ sessionId }, { environmentBinding: extensionHost })
       ]
   const registry = await createSessionToolRegistry({
     record,

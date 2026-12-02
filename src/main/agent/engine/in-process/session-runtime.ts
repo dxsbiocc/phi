@@ -38,6 +38,7 @@ import { getContext, modelBySelector, runtimeThinkingLevel } from './runtime-con
 import { WorkerAgentSession, mcpUsageCache, sessions, type SessionEntry } from './state'
 import { cancelPendingToolApprovals, serializeSessionState } from './tool-support'
 import { injectNativeToolAbortSignal } from './native-tool-abort'
+import { terminateOwnedBackgroundProcesses } from './process-cleanup'
 import { promptWithAutomaticModelFallback } from '../../session/automatic-model-fallback'
 
 export function getSession(sessionId: unknown): CreateAgentSessionResult {
@@ -535,6 +536,7 @@ export async function abortSession(
     )
     return serializeSessionState(entry.result)
   } finally {
+    await terminateOwnedBackgroundProcesses({ sessionId }).catch(() => undefined)
     entry.browserTextVault?.clear()
   }
 }
@@ -589,6 +591,7 @@ export async function disposeSession(params: unknown): Promise<void> {
     await result.session.dispose()
   } finally {
     mcpUsageCache.delete(result.session)
+    await terminateOwnedBackgroundProcesses({ sessionId }).catch(() => undefined)
     await releaseSessionResources(entry)
   }
 }

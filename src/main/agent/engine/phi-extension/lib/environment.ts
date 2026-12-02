@@ -23,7 +23,8 @@ export function isReservedExecutionName(name: string): boolean {
     name.startsWith('MAMBA_') ||
     name.startsWith('LD_') ||
     name.startsWith('DYLD_') ||
-    name.startsWith('PHI_ENV_')
+    name.startsWith('PHI_ENV_') ||
+    name.startsWith('PHI_OWNER_')
   )
 }
 
@@ -41,7 +42,9 @@ export function rewriteBoundBashInput(
   }
   const drop: string[] = []
   for (const name of Object.keys(hostEnvironment)) {
-    if (!SHELL_NAME.test(name) || Object.hasOwn(desired, name)) continue
+    if (!SHELL_NAME.test(name) || Object.hasOwn(desired, name) || name.startsWith('PHI_OWNER_')) {
+      continue
+    }
     drop.push(name)
   }
   drop.sort()

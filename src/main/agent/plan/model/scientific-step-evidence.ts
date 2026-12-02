@@ -19,12 +19,10 @@ export function scientificStepEvidence(
     result.report = { status, text: withinBudget(text, promptBudget), missingInputs }
   }
   if (value.error !== undefined) {
-    const error = readScientificHandoff(
-      typeof value.error === 'string' ? value.error : undefined,
-      question,
-      'failed'
-    )
-    const text = error.status === 'failed' ? error.text : failedResearchReport(question, false).text
+    const rawError = typeof value.error === 'string' ? value.error : undefined
+    const error = readScientificHandoff(rawError, question, 'failed')
+    const text =
+      error.status === 'failed' ? error.text : failedResearchReport(question, false, rawError).text
     result.error = withinBudget(text, promptBudget)
   }
   return result

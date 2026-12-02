@@ -15,6 +15,8 @@ export interface PlanRunIpcOptions {
   kernelPlanRuns(phiSessionId: string): RoutedPlanRunOperations | undefined
   /** Loads the open conversation's kernel session when it has an unfinished plan run. */
   loadPlanSession?(phiSessionId: string): Promise<boolean>
+  /** Cancels side-effect jobs (e.g. live wrapper runs) owned by this Phi session when its plan stops. */
+  onStopPlan?(phiSessionId: string): Promise<void>
 }
 
 export type KernelPlanRunIpcOperations = RoutedPlanRunOperations
@@ -136,9 +138,14 @@ export function registerPlanRunIpc(options: PlanRunIpcOptions): void {
   })
 
   // Kernel mapping: stop/retry/skip call the matching coordinator mutations.
-  ipcMain.handle(IPC.planRuns.stop, (_event, ...args: unknown[]) => {
+  ipcMain.handle(IPC.planRuns.stop, async (_event, ...args: unknown[]) => {
     const input = readRunInput(args)
-    return loadedKernelPlanRuns(options, input.phiSessionId).stop(input.runId)
+    const stopPromise = loadedKernelPlanRuns(options, input.phiSessionId).stop(input.runId)
+    const cleanupPromise = Promise.resolve()
+      .then(() => options.onStopPlan?.(input.phiSessionId))
+      .catch(() => undefined)
+    const [result] = await Promise.all([stopPromise, cleanupPromise])
+    return result
   })
   ipcMain.handle(IPC.planRuns.retryStep, (_event, ...args: unknown[]) => {
     const input = readStepInput(args)

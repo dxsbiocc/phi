@@ -1700,6 +1700,10 @@ for (const [method, handler] of Object.entries(
   getPhiEngine().host.register(method, handler)
 }
 wrapperJobs.onChange((runId) => sendToAllWindows(IPC.wrappers.runsChanged, { runId }))
+async function cancelSessionWrapperJobs(phiId: string): Promise<void> {
+  const of = sessionOrigins.resolveRecoverableJobOrigin
+  await wrapperJobs.cancelScope({ matchesOriginSession: (id) => of(id)?.phiSessionId === phiId })
+}
 
 const browserToolHostCoordinator = new BrowserToolHostCoordinator({
   resolveActiveRun: (originSessionId) => {
@@ -2826,7 +2830,10 @@ const { stopPromptRun, stopAllPromptRuns } = createPromptRunStop<PromptRun, Agen
   },
   browser: { cancel: cancelBrowserRun, cleanup: cleanupBrowserRunTabs },
   agents: {
-    stop: (phiSessionId) => runnerRegistry.stopRun(phiSessionId),
+    stop: (phiSessionId) => {
+      runnerRegistry.stopRun(phiSessionId)
+      void cancelSessionWrapperJobs(phiSessionId).catch(logUnexpectedError)
+    },
     stopAll: () => runnerRegistry.stopAll()
   },
   waits: { cancel: (scope) => cancelPendingRunWaits(scope) },
@@ -3434,6 +3441,7 @@ function registerPlanRunIpcWithRestartRecovery(): void {
   registerPlanRunIpc({
     ipcMain,
     ...kernelPlanRunRouting(getPhiEngine),
+    onStopPlan: (phiSessionId) => cancelSessionWrapperJobs(phiSessionId).catch(logUnexpectedError),
     loadPlanSession: createLocalPlanSessionLoader({
       currentPhiSessionId: () => getCurrentSessionPayload().phiSessionId,
       kernelRuntimeRef: (phiSessionId) => findPhiSessionById(phiSessionId)?.kernelRuntimeRef,

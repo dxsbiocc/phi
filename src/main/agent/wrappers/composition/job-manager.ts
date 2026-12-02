@@ -53,11 +53,15 @@ import {
   TERMINAL_RUN_STATES,
   type CancelJobResult,
   type StartJobResult,
-  type WrapperJobClient,
   type WrapperJobControl,
   type WrapperJobStatus,
   type WrapperJobSummary
 } from './job-types'
+import type {
+  ScopedWrapperJobClient,
+  WrapperJobCancelScopeInput,
+  WrapperJobCancelScopeResult
+} from './job-host-client'
 import { countDagProcesses, createProgressTracker, type ProgressTracker } from './progress'
 import {
   attachRemoteWrapperComposition,
@@ -166,7 +170,7 @@ interface LiveJob {
   finished: Promise<WrapperJobStatus>
 }
 
-export class WrapperJobManager implements WrapperJobClient {
+export class WrapperJobManager implements ScopedWrapperJobClient {
   private readonly live = new Map<string, LiveJob>()
   private readonly reported = new Set<string>()
   private readonly listeners = new Set<(runId: string) => void>()
@@ -266,6 +270,7 @@ export class WrapperJobManager implements WrapperJobClient {
       profile?: string
       target?: 'local' | 'remote'
       originSessionId?: string
+      originAgentRunId?: string
       workflow?: WrapperRun['workflow']
       continueWhenDone?: boolean
       resources?: unknown
@@ -384,10 +389,7 @@ export class WrapperJobManager implements WrapperJobClient {
             })
           )
         } catch (error) {
-          return {
-            ok: false,
-            error: remoteEnvironmentCheckError(error)
-          }
+          return { ok: false, error: remoteEnvironmentCheckError(error) }
         }
       }
       const decision = chooseWrapperTarget({ ...policyInput, doctor })
@@ -504,6 +506,7 @@ export class WrapperJobManager implements WrapperJobClient {
         profile,
         targetReason,
         originSessionId: input.originSessionId,
+        originAgentRunId: input.originAgentRunId,
         ...(workflow ? { workflow } : {}),
         continueWhenDone: input.continueWhenDone,
         ...(resources ? { resources } : {}),
@@ -523,10 +526,7 @@ export class WrapperJobManager implements WrapperJobClient {
         agentDir
       })
     } catch (error) {
-      return {
-        ok: false,
-        error: `Could not record the run: ${errorMessage(error)}`
-      }
+      return { ok: false, error: `Could not record the run: ${errorMessage(error)}` }
     }
 
     if (launch) {
@@ -597,15 +597,7 @@ export class WrapperJobManager implements WrapperJobClient {
       return { ok: false, error: `Could not start Nextflow: ${message}` }
     }
 
-    const started = this.trackJob({
-      run,
-      entry,
-      params,
-      proc,
-      remote,
-      tracker,
-      logPath
-    })
+    const started = this.trackJob({ run, entry, params, proc, remote, tracker, logPath })
     jobRef.current = started
     this.emit(run.runId)
     return { ok: true, status: this.liveStatus(started) }
@@ -719,15 +711,7 @@ export class WrapperJobManager implements WrapperJobClient {
         },
         killGraceMs: this.killGraceMs
       })
-      this.trackJob({
-        run,
-        entry,
-        params: snapshot.params,
-        proc,
-        remote: true,
-        tracker,
-        logPath
-      })
+      this.trackJob({ run, entry, params: snapshot.params, proc, remote: true, tracker, logPath })
       this.emit(run.runId)
       adopted += 1
     }
@@ -917,6 +901,29 @@ export class WrapperJobManager implements WrapperJobClient {
       this.emit(runId)
     }
     return { ok: true, status: this.liveStatus(job) }
+  }
+
+  async cancelMatching(predicate: (run: WrapperRun) => boolean): Promise<string[]> {
+    const targets = [...this.live.values()].filter((job) => !job.finalized && predicate(job.run))
+    const results = await Promise.allSettled(targets.map((job) => this.cancel(job.run.runId)))
+    return targets
+      .filter((_, index) => results[index]?.status === 'fulfilled' && results[index].value.ok)
+      .map((job) => job.run.runId)
+  }
+
+  async cancelScope(scope: WrapperJobCancelScopeInput): Promise<WrapperJobCancelScopeResult> {
+    const origin = scope.originSessionId?.trim()
+    const agentRunId = scope.agentRunId?.trim()
+    if (!scope.matchesOriginSession && !origin && !agentRunId) return { cancelledRunIds: [] }
+    const cancelledRunIds = await this.cancelMatching((run) => {
+      const sessionOk = scope.matchesOriginSession
+        ? Boolean(run.originSessionId && scope.matchesOriginSession(run.originSessionId))
+        : origin
+          ? run.originSessionId === origin
+          : true
+      return sessionOk && (!agentRunId || run.originAgentRunId === agentRunId)
+    })
+    return { cancelledRunIds }
   }
 
   async wait(

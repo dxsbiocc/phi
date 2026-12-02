@@ -1,12 +1,43 @@
 import {
   WRAPPER_CATALOG_HOST_METHODS,
-  WRAPPER_JOB_HOST_METHODS,
+  WRAPPER_JOB_HOST_METHODS as BASE_WRAPPER_JOB_HOST_METHODS,
   type CancelJobResult,
   type StartJobResult,
   type WrapperHostClient,
+  type WrapperJobClient,
+  type WrapperJobControl,
   type WrapperJobStatus,
   type WrapperJobSummary
 } from './job-types'
+
+export const WRAPPER_JOB_HOST_METHODS = {
+  ...BASE_WRAPPER_JOB_HOST_METHODS,
+  cancelScope: 'wrappers.cancelScope'
+} as const
+
+export type WrapperJobStartInput = Parameters<WrapperJobClient['start']>[0] & {
+  originAgentRunId?: string
+}
+
+export interface WrapperJobCancelScopeInput {
+  originSessionId?: string
+  agentRunId?: string
+  matchesOriginSession?: (originSessionId: string) => boolean
+}
+
+export interface WrapperJobCancelScopeResult {
+  cancelledRunIds: string[]
+}
+
+export interface ScopedWrapperJobClient extends WrapperJobClient {
+  start(input: WrapperJobStartInput, control?: WrapperJobControl): Promise<StartJobResult>
+  cancelScope?(scope: WrapperJobCancelScopeInput): Promise<WrapperJobCancelScopeResult>
+}
+
+export type ScopedWrapperHostClient = WrapperHostClient & {
+  start(input: WrapperJobStartInput, control?: WrapperJobControl): Promise<StartJobResult>
+  cancelScope(scope?: { agentRunId?: string }): Promise<WrapperJobCancelScopeResult>
+}
 
 /**
  * The worker's side of the job boundary: every call becomes a host request to
@@ -24,7 +55,7 @@ export function createHostJobClient(
     agentRunId?: string
     observeStatus?: (status: WrapperJobStatus) => void
   } = {}
-): WrapperHostClient {
+): ScopedWrapperHostClient {
   const context = {
     ...(options.originSessionId ? { originSessionId: options.originSessionId } : {}),
     ...(options.agentRunId ? { agentRunId: options.agentRunId } : {})
@@ -48,6 +79,11 @@ export function createHostJobClient(
     status: (runId) => observedStatus(runId, call(WRAPPER_JOB_HOST_METHODS.status, { runId })),
     list: (limit) => call(WRAPPER_JOB_HOST_METHODS.list, { limit }) as Promise<WrapperJobSummary[]>,
     cancel: (runId) => call(WRAPPER_JOB_HOST_METHODS.cancel, { runId }) as Promise<CancelJobResult>,
+    cancelScope: (scope) =>
+      call(
+        WRAPPER_JOB_HOST_METHODS.cancelScope,
+        scope ?? {}
+      ) as Promise<WrapperJobCancelScopeResult>,
     wait: (runId, timeoutMs) =>
       observedStatus(runId, call(WRAPPER_JOB_HOST_METHODS.wait, { runId, timeoutMs })),
     search: (query) =>

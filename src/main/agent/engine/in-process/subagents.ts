@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { SessionManager, Settings, type CreateAgentSessionResult } from '@oh-my-pi/pi-coding-agent'
 import {
+  createProcessOwnershipExtension,
   createSpecialistExtensions,
   type PhiExtensionConfig,
   type PhiExtensionEnvironmentBinding
@@ -39,6 +40,7 @@ import { sessions } from './state'
 import type { RuntimeThinkingLevel } from './state'
 import { createSessionModelAvailability } from './session-model-availability'
 import { injectNativeToolAbortSignal } from './native-tool-abort'
+import { terminateOwnedBackgroundProcesses } from './process-cleanup'
 import { cancelPendingToolApprovals, phiToolFunctions } from './tool-support'
 
 /**
@@ -167,9 +169,15 @@ export async function createPhiAgentSession(
     planModeActive: () => deps.parent()?.session.getPlanModeState()?.enabled === true,
     environmentBinding: () => holder
   })
-  // Order matters: guards and approval see the model input; the live environment
-  // binding is last so its rewrite is the input that executes.
-  const toolCallFactories = createSpecialistExtensions(extensionConfig, extensionHost)
+  // Order matters: guards and approval see the model input; process ownership
+  // composes with the live environment binding last so its rewrite is the input that executes.
+  const toolCallFactories = [
+    ...createSpecialistExtensions(extensionConfig, extensionHost),
+    createProcessOwnershipExtension(
+      { sessionId, ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {}) },
+      { environmentBinding: extensionHost }
+    )
+  ]
   const skillHost = {
     runtimeSessionId: sessionId,
     ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {}),
@@ -318,7 +326,47 @@ export async function createPhiAgentSession(
   )
   // The installer disposes the session and rethrows when the guards cannot be installed.
   await installSpecialistToolCallExtensions(result.session, toolCallFactories, sessionCwd)
-  return adaptOmpSessionEvents(result.session)
+  const adapted = adaptOmpSessionEvents(result.session)
+  if (deps.signal && deps.agentRunId) {
+    const runId = deps.agentRunId
+    const onAbort = (): void => {
+      void cleanupSpecialistRunResources(sessionId, runId)
+    }
+    if (deps.signal.aborted) onAbort()
+    else deps.signal.addEventListener('abort', onAbort, { once: true })
+    const originalDispose = adapted.dispose.bind(adapted)
+    adapted.dispose = async (): Promise<void> => {
+      deps.signal?.removeEventListener('abort', onAbort)
+      await originalDispose()
+    }
+  }
+  return adapted
+}
+
+const inFlightRunCleanups = new Map<string, Promise<void>>()
+
+function cleanupSpecialistRunResources(sessionId: string, runId: string): Promise<void> {
+  const key = `${sessionId}\0${runId}`
+  const existing = inFlightRunCleanups.get(key)
+  if (existing) return existing
+  const cleanup = Promise.all([
+    terminateOwnedBackgroundProcesses({ sessionId, agentRunId: runId }).catch(() => undefined),
+    Promise.resolve()
+      .then(() =>
+        requestHost(
+          'wrappers.cancelScope',
+          { agentRunId: runId },
+          { originSessionId: sessionId, agentRunId: runId }
+        )
+      )
+      .catch(() => undefined)
+  ])
+    .then(() => undefined)
+    .finally(() => {
+      if (inFlightRunCleanups.get(key) === cleanup) inFlightRunCleanups.delete(key)
+    })
+  inFlightRunCleanups.set(key, cleanup)
+  return cleanup
 }
 
 /** A delegation card steers or stops the agent run it shows (see agent/agents/run-control.ts). */
@@ -332,6 +380,7 @@ export async function controlSessionAgentRun(
   const result = await controlAgentRun(sessions.get(sessionId)?.agentRuns, action, record)
   if (action === 'stop' && sessionId && runId) {
     cancelPendingToolApprovals({ sessionId, agentRunId: runId, reason: 'Agent run stopped' })
+    await cleanupSpecialistRunResources(sessionId, runId)
   }
   return result
 }

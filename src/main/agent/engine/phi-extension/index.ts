@@ -5,6 +5,7 @@ import { createExecutionHarnessExtension } from './extensions/execution-harness'
 import { createNextActionInstructionExtension } from './extensions/next-action'
 import { createPlanReviewToolGuardExtension } from './extensions/plan-review'
 import { createProjectToolBoundaryExtension } from './extensions/project-boundary'
+import { createReadOffsetCompatExtension } from './extensions/read-offset-compat'
 import { createRemoteUrlGuardExtension } from './extensions/remote-url-guard'
 import { createSpecialistExecutionGuardExtension } from './extensions/specialist-execution-guard'
 import { createSpecialistFallbackExtension } from './extensions/specialist-fallback'
@@ -43,6 +44,20 @@ export type {
 } from './lib/check-environment'
 export { parseShellEnvironment } from './lib/check-environment'
 export { createEnvironmentBindingExtension } from './extensions/environment-binding'
+export {
+  createReadOffsetCompatExtension,
+  rewriteReadOffsetInput
+} from './extensions/read-offset-compat'
+export {
+  PHI_OWNER_AGENT_RUN_ENV,
+  PHI_OWNER_SESSION_ENV,
+  createProcessOwnershipExtension,
+  rewriteBashWithOwnership,
+  rewriteEvalWithOwnership,
+  rewritePowershellWithOwnership,
+  type ProcessOwnershipExtensionOptions,
+  type ProcessOwnershipOwner
+} from './extensions/process-ownership'
 export {
   createExecutionHarnessExtension,
   type ExecutionHarnessOptions
@@ -134,6 +149,7 @@ export function createMainSessionExtensions(
     ...(config.workMode === 'auto' ? [createAutoWorkModeExtension(host)] : []),
     createNextActionInstructionExtension(host),
     createPlanReviewToolGuardExtension(host),
+    createReadOffsetCompatExtension(),
     createRemoteUrlGuardExtension(),
     createExecutionHarnessExtension(),
     ...(config.projectBound
@@ -157,6 +173,7 @@ export function createSpecialistExtensions(
   // same boundary; the child run id routes approvals back to that conversation.
   const approvedOutsideProject = new Set<string>()
   return [
+    createReadOffsetCompatExtension(),
     createRemoteUrlGuardExtension(),
     createPlanReviewToolGuardExtension(host),
     createSpecialistExecutionGuardExtension(),

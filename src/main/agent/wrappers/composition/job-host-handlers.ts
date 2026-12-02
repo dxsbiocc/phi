@@ -1,11 +1,11 @@
 import type { WrapperRun } from '../types'
 import type { PhiHostRequestContext } from '../../engine/types'
+import { WRAPPER_CATALOG_HOST_METHODS, type WrapperJobControl } from './job-types'
 import {
-  WRAPPER_CATALOG_HOST_METHODS,
   WRAPPER_JOB_HOST_METHODS,
-  type WrapperJobClient,
-  type WrapperJobControl
-} from './job-types'
+  type ScopedWrapperJobClient,
+  type WrapperJobCancelScopeResult
+} from './job-host-client'
 import type { WrapperCompositionDiscoveryOptions } from './discovery'
 import { inspectWrapperCompositionCatalog, searchWrapperCompositionCatalog } from './tools'
 import { parseWrapperWorkflow } from './workflow-identity'
@@ -131,13 +131,38 @@ function catalogHostHandlers(
   }
 }
 
+function readOptionalAgentRunId(params: unknown): string | undefined {
+  if (params === undefined || params === null) return undefined
+  if (!isRecord(params)) throw new Error('Invalid required parameter: agentRunId')
+  if (params.agentRunId === undefined) return undefined
+  const value = requireBoundedString(params, 'agentRunId', 512).trim()
+  if (!value) throw new Error('Invalid required parameter: agentRunId')
+  return value
+}
+
+function cancelScopeHostHandler(
+  jobs: ScopedWrapperJobClient,
+  scopeFor: WrapperScopeResolver
+): WrapperHostHandler {
+  return async (params, context): Promise<WrapperJobCancelScopeResult> => {
+    const scope = scopeFor(context)
+    const agentRunId = readOptionalAgentRunId(params)
+    const originSessionId = scope?.originSessionId ?? context?.originSessionId
+    if (!jobs.cancelScope) return { cancelledRunIds: [] }
+    return jobs.cancelScope({
+      ...(originSessionId ? { originSessionId } : {}),
+      ...(agentRunId ? { agentRunId } : {})
+    })
+  }
+}
+
 function owned(scope: WrapperJobHostScope | undefined, runId: string): void {
   if (scope && !scope.ownsRun(runId))
     throw new Error('Wrapper run is not owned by this Phi session/project')
 }
 
 export function wrapperJobHostHandlers(
-  jobs: WrapperJobClient,
+  jobs: ScopedWrapperJobClient,
   options: WrapperHostHandlerOptions = {}
 ): Record<string, WrapperHostHandler> {
   const scopeFor = validatedScopeFor(options)
@@ -150,6 +175,10 @@ export function wrapperJobHostHandlers(
       const overrides = isRecord(params) && isRecord(params.overrides) ? params.overrides : {}
       const origin =
         scope?.originSessionId ?? (isRecord(params) ? params.originSessionId : undefined)
+      const originAgentRunId =
+        typeof context?.agentRunId === 'string' && context.agentRunId.trim()
+          ? context.agentRunId.trim()
+          : undefined
       const workflowInput = isRecord(params) ? params.workflow : undefined
       const workflow = workflowInput === undefined ? undefined : parseWrapperWorkflow(workflowInput)
       if (workflowInput !== undefined && !workflow)
@@ -165,6 +194,7 @@ export function wrapperJobHostHandlers(
             ? { target: params.target }
             : {}),
           ...(typeof origin === 'string' && origin ? { originSessionId: origin } : {}),
+          ...(originAgentRunId ? { originAgentRunId } : {}),
           ...(isRecord(params) && params.continueWhenDone === false
             ? { continueWhenDone: false }
             : {}),
@@ -196,6 +226,7 @@ export function wrapperJobHostHandlers(
       owned(scope, runId)
       return jobs.cancel(runId, scope)
     },
+    [WRAPPER_JOB_HOST_METHODS.cancelScope]: cancelScopeHostHandler(jobs, scopeFor),
     [WRAPPER_JOB_HOST_METHODS.wait]: (params, context) => {
       const scope = scopeFor(context),
         runId = requireString(params, 'runId')

@@ -26,7 +26,8 @@ import {
   failedResearchReport,
   isResearchQuestion,
   readScientificHandoff,
-  RESEARCH_HANDOFF_PROTOCOL
+  RESEARCH_HANDOFF_PROTOCOL,
+  summarizeSpecialistRuntimeError
 } from './research-handoff'
 
 import { errorMessage } from '../../../shared/errorCodes'
@@ -538,11 +539,17 @@ export class AgentRunRegistry {
       } else if (error instanceof AgentTimeoutError) {
         this.finish(record, { state: 'error', error: error.message })
       } else {
-        const reason =
-          question === undefined ? errorMessage(error) : 'No scientific result was produced.'
+        const diagnostic =
+          question === undefined
+            ? undefined
+            : summarizeSpecialistRuntimeError(runtimeDiagnosticCandidate(error))
         this.finish(record, {
           state: 'error',
-          error: `The ${agentRunDisplayName(record.snapshot)} agent failed: ${reason}`
+          error:
+            diagnostic ??
+            `The ${agentRunDisplayName(record.snapshot)} agent failed: ${
+              question === undefined ? errorMessage(error) : 'No scientific result was produced.'
+            }`
         })
       }
     }
@@ -561,9 +568,16 @@ export class AgentRunRegistry {
     record.input.images = undefined
     const question = record.input.researchQuestion
     if (question !== undefined && (outcome.state === 'error' || outcome.state === 'cancelled')) {
-      // Error strings (including tool stderr) never enter scientific handoffs.
+      // Raw error strings (including tool stderr) never enter scientific handoffs;
+      // only redacted operational/transport failure summaries are surfaced.
       // Foreground failure consumers read error; background consumers may read only report.
-      const unavailable = failedResearchReport(question, outcome.state === 'cancelled').text
+      const diagnosticReason =
+        outcome.state === 'cancelled' ? undefined : summarizeSpecialistRuntimeError(outcome.error)
+      const unavailable = failedResearchReport(
+        question,
+        outcome.state === 'cancelled',
+        diagnosticReason
+      ).text
       outcome = { ...outcome, report: unavailable, error: unavailable, reportStatus: 'failed' }
     }
     record.snapshot = { ...record.snapshot, ...outcome, completedAt: this.now() }
@@ -584,6 +598,24 @@ export class AgentRunRegistry {
       }
     }
   }
+}
+
+function runtimeDiagnosticCandidate(error: unknown): string | undefined {
+  const parts: string[] = []
+  const primary = errorMessage(error).trim()
+  if (primary) parts.push(primary)
+  if (error instanceof Error && error.cause !== undefined) {
+    const causeMsg = errorMessage(error.cause).trim()
+    if (causeMsg && !primary.includes(causeMsg)) parts.push(causeMsg)
+  }
+  const code =
+    typeof error === 'object' &&
+    error !== null &&
+    typeof (error as { code?: unknown }).code === 'string'
+      ? (error as { code: string }).code.trim()
+      : ''
+  if (code && !parts.some((part) => part.includes(code))) parts.push(code)
+  return parts.length > 0 ? parts.join(': ') : undefined
 }
 
 export function agentRunDisplayName(run: Pick<AgentRunSnapshot, 'agent' | 'displayName'>): string {

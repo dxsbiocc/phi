@@ -323,6 +323,7 @@ export interface WrapperRun {
   /** Snapshotted from the plan — the executor's weblog listener matches Nextflow process names against these. */
   steps?: WrapperManifestStep[]
   originSessionId?: string
+  originAgentRunId?: string
   /** Why the composition run used this execution target. */
   targetReason?: string
   /** Input source and final server path, retained after the plan/tool call ends. */

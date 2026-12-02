@@ -38,7 +38,7 @@ function diagnosticErrorForStep(
     const validated = readScientificHandoff(step.error, question, 'failed')
     return validated.status === 'failed'
       ? validated.text
-      : failedResearchReport(question, false).text
+      : failedResearchReport(question, false, step.error).text
   }
   const text = step.error.trim()
   return text ? truncateDiagnosticText(text) : undefined
