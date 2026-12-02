@@ -133,7 +133,7 @@ test(
         }
       },
       {
-        text: '<phi-agent-report>\n{"outcome":"completed"}\n</phi-agent-report>\nThe ordinary wrapper catalog is available.'
+        text: '<phi_agent_result>\n{"status":"completed"}\n</phi_agent_result>\nThe ordinary wrapper catalog is available.'
       },
       { tool: { name: 'read', id: 'explicit-read', args: { path: sheet } } },
       { text: 'Catalog and requested sample sheet reviewed.' }
