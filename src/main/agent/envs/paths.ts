@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 
+import { resolvePhiResourcesPath } from '../../../shared/compiled-worker-selectors'
 import { getBundledResourceDir } from '../runtime/runtime-adapter'
 import { findPlatform } from './platform'
 
@@ -23,9 +24,9 @@ export function getMicromambaPath(platform: string | undefined = findPlatform())
   if (!platform) {
     throw new Error(`micromamba is not bundled for ${process.platform}-${process.arch}`)
   }
-  const resourcesPath = process.resourcesPath
+  const resourcesPath = resolvePhiResourcesPath()
   const candidates = micromambaCandidates(platform, {
-    resourcesPath: typeof resourcesPath === 'string' ? resourcesPath : undefined,
+    resourcesPath,
     bundledRuntimeDir: getBundledResourceDir('runtime')
   })
   const binaryPath = candidates.find((candidate) => existsSync(candidate))

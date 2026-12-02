@@ -4,12 +4,7 @@ import { fileURLToPath } from 'node:url'
 
 import ts from 'typescript'
 
-export const BUN_CHILD_ENTRY_ALLOWLIST = Object.freeze([
-  'agent/engine/in-process/main.ts',
-  'agent/engine/rpc/desktop-project-memory-sdk-worker.ts',
-  'terminal/terminal-supervisor.ts',
-  'terminal/terminal-worker.ts'
-])
+export const BUN_CHILD_ENTRY_ALLOWLIST: readonly string[] = Object.freeze([])
 
 const RUNTIME_EXTENSIONS = new Set(['.cjs', '.js', '.mjs', '.mts', '.ts', '.tsx'])
 const RESOLUTION_EXTENSIONS = ['', '.cjs', '.js', '.mjs', '.mts', '.ts', '.tsx']

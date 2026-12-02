@@ -28,6 +28,27 @@ files:
   - '!resources/runtime/micromamba/**'
   - '!resources/runtime/bun/**'
   - '!resources/remote-helper/**'
+  # Internal Bun workers (omp-worker, memory-worker, terminal-worker, terminal-supervisor)
+  # execute inside the compiled Resources/kernel/<version>/<target>/phi-kernel binary.
+  # Exclude legacy copied worker outputs and all compiled-kernel-only packages so app.asar
+  # ships only Electron main's Node runtime dependencies.
+  - '!out/main/agent/**'
+  - '!out/shared/**'
+  - '!out/main/terminal/**'
+  - '!**/node_modules/@oh-my-pi/**'
+  - '!**/node_modules/puppeteer-core{,/**}'
+  - '!**/node_modules/@puppeteer/**'
+  - '!**/node_modules/chromium-bidi{,/**}'
+  - '!**/node_modules/axe-core{,/**}'
+  - '!**/node_modules/@babel/**'
+  - '!**/node_modules/@opentelemetry/**'
+  - '!**/node_modules/ws{,/**}'
+  - '!**/node_modules/modern-tar{,/**}'
+  - '!**/node_modules/yauzl{,/**}'
+  - '!**/node_modules/fd-slicer{,/**}'
+  - '!**/node_modules/pend{,/**}'
+  - '!**/node_modules/buffer-crc32{,/**}'
+  - '!**/node_modules/mitt{,/**}'
   # Phi uses remote/API models only and never enables OMP's optional local ONNX,
   # speech (STT/TTS), or tiny-transformer runtimes (see scripts/build-kernel.ts).
   - '!**/node_modules/@huggingface/**'
@@ -69,39 +90,17 @@ files:
   - '!**/node_modules/serialize-error{,/**}'
   - '!**/node_modules/sprintf-js{,/**}'
   - '!**/node_modules/type-fest{,/**}'
-  # @oh-my-pi/omp-stats browser SPA dependencies (never imported by Bun server or Phi;
-  # Phi's renderer is bundled by Vite into out/renderer/).
+  # Browser SPA dependencies (Phi's renderer is bundled by Vite into out/renderer/).
   - '!**/node_modules/lucide-react{,/**}'
   - '!**/node_modules/react{,/**}'
   - '!**/node_modules/react-dom{,/**}'
   - '!**/node_modules/scheduler{,/**}'
-  # OMP CLI-only OpenTelemetry OTLP exporter & SDK packages (loaded only by CLI
-  # main.ts -> initTelemetryExport). @opentelemetry/api is retained as no-op tracer.
-  - '!**/node_modules/@opentelemetry/api-logs{,/**}'
-  - '!**/node_modules/@opentelemetry/context-async-hooks{,/**}'
-  - '!**/node_modules/@opentelemetry/core{,/**}'
-  - '!**/node_modules/@opentelemetry/exporter-logs-otlp-proto{,/**}'
-  - '!**/node_modules/@opentelemetry/exporter-metrics-otlp-http{,/**}'
-  - '!**/node_modules/@opentelemetry/exporter-metrics-otlp-proto{,/**}'
-  - '!**/node_modules/@opentelemetry/exporter-trace-otlp-proto{,/**}'
-  - '!**/node_modules/@opentelemetry/otlp-exporter-base{,/**}'
-  - '!**/node_modules/@opentelemetry/otlp-transformer{,/**}'
-  - '!**/node_modules/@opentelemetry/resources{,/**}'
-  - '!**/node_modules/@opentelemetry/sdk-logs{,/**}'
-  - '!**/node_modules/@opentelemetry/sdk-metrics{,/**}'
-  - '!**/node_modules/@opentelemetry/sdk-trace{,/**}'
-  - '!**/node_modules/@opentelemetry/sdk-trace-base{,/**}'
-  - '!**/node_modules/@opentelemetry/sdk-trace-node{,/**}'
-  - '!**/node_modules/@opentelemetry/semantic-conventions{,/**}'
   # Compile-time type-only packages listed in upstream dependencies (zero runtime imports).
-  - '!**/node_modules/@babel/types{,/**}'
-  - '!**/node_modules/@babel/helper-string-parser{,/**}'
-  - '!**/node_modules/@babel/helper-validator-identifier{,/**}'
   - '!**/node_modules/devtools-protocol{,/**}'
   - '!**/node_modules/typed-query-selector{,/**}'
   - '!**/node_modules/webdriver-bidi-protocol{,/**}'
   # glob@13's "." export resolves to self-contained pre-bundled dist/esm/index.min.js
-  # (only Node built-in imports); Phi and all workers import glob via ESM only, so its
+  # (only Node built-in imports); Electron main imports glob via ESM only, so its
   # transitive deps, CommonJS build, and unminified ./raw files are unused.
   - '!**/node_modules/lru-cache{,/**}'
   - '!**/node_modules/minipass{,/**}'
@@ -111,75 +110,19 @@ files:
   - '!**/node_modules/balanced-match{,/**}'
   - '!**/node_modules/glob/dist/esm/!(index.min.js|package.json)'
   - '!**/node_modules/glob/dist/commonjs{,/**}'
-  # @puppeteer/browsers standalone CLI-only yargs tree (dynamically imported only in
-  # CLI.prototype.run(); puppeteer-core never invokes the CLI).
-  - '!**/node_modules/@puppeteer/browsers/lib/main-cli.js'
+  # Unused standalone CLI yargs dependency tree.
   - '!**/node_modules/yargs{,/**}'
   - '!**/node_modules/escalade{,/**}'
   - '!**/node_modules/get-caller-file{,/**}'
   - '!**/node_modules/get-east-asian-width{,/**}'
   - '!**/node_modules/y18n{,/**}'
   # Non-runtime build/debug artifacts inside shipped node_modules.
-  # Keep *.d.ts filtering to electron-builder defaults (afterPack restores the few
-  # runtime-imported .d.ts files via collectOmpWorkerPackageAssets).
   - '!**/node_modules/**/*.map'
   - '!**/node_modules/**/*.d.mts'
   - '!**/node_modules/**/*.d.cts'
   - '!**/node_modules/**/.bun-tag-*'
-  # Deduplicate byte-identical THIRD-PARTY-NOTICES.txt copies across sibling @oh-my-pi/*
-  # packages (verified SHA-256 identical to the retained canonical copy in
-  # @oh-my-pi/pi-coding-agent/THIRD-PARTY-NOTICES.txt; LICENSE* files are preserved).
-  - '!**/node_modules/@oh-my-pi/!(pi-coding-agent)/THIRD-PARTY-NOTICES.txt'
-  # OMP's pre-bundled standalone CLI (dist/cli.js ~28.5 MB), standalone CLI subcommands/
-  # modes, disabled local ONNX worker entries, and non-runtime build/IDL/schema/type-only
-  # files inside @oh-my-pi/* packages (all collectOmpWorkerPackageAssets files preserved).
-  - '!**/node_modules/@oh-my-pi/pi-coding-agent/dist{,/**}'
-  - '!**/node_modules/@oh-my-pi/pi-coding-agent/scripts{,/**}'
-  - '!**/node_modules/@oh-my-pi/pi-coding-agent/src/config/mcp-schema.json'
-  - '!**/node_modules/@oh-my-pi/pi-coding-agent/src/debug{,/**}'
-  - '!**/node_modules/@oh-my-pi/pi-coding-agent/src/modes/acp{,/**}'
-  - '!**/node_modules/@oh-my-pi/pi-coding-agent/src/modes/print-mode.ts'
-  - '!**/node_modules/@oh-my-pi/pi-coding-agent/src/modes/types.ts'
-  - '!**/node_modules/@oh-my-pi/pi-coding-agent/src/modes/rpc/wire{,/**}'
-  - '!**/node_modules/@oh-my-pi/pi-coding-agent/src/modes/rpc/!(rpc-client.ts|rpc-frame.ts|rpc-input.ts|rpc-live.ts|rpc-messages.ts|rpc-types.ts)'
-  - '!**/node_modules/@oh-my-pi/pi-coding-agent/src/commands/!(settings.ts|worktree.ts|browser-relay.ts)'
-  - '!**/node_modules/@oh-my-pi/pi-coding-agent/src/cli/!(args.ts|build-service.ts|browser-relay-cli.ts|command-help.ts|extension-flags.ts|file-processor.ts|flag-tables.ts|gc-settings.ts|git-tui|git-tui.ts|help-extra.ts|initial-message.ts|npm-registry.ts|oauth-terminal.ts|profile-bootstrap.ts|startup-cwd.ts|update-cli.ts|usage-error.ts|worker-selectors.ts|worktree-cli.ts){,/**}'
-  - '!**/node_modules/@oh-my-pi/pi-coding-agent/src/stream/{streamer,console-tui,player,server-client,clip-upload}.ts'
-  - '!**/node_modules/@oh-my-pi/pi-coding-agent/src/commit/agentic/**/*.ts'
-  - '!**/node_modules/@oh-my-pi/pi-coding-agent/src/commit/changelog/**/*.ts'
-  - '!**/node_modules/@oh-my-pi/pi-coding-agent/src/if-bench/*.ts'
-  - '!**/node_modules/@oh-my-pi/pi-coding-agent/src/compress/*.ts'
-  - '!**/node_modules/@oh-my-pi/pi-coding-agent/src/stt/{asr-worker,endpointer,sherpa-runtime}.ts'
-  - '!**/node_modules/@oh-my-pi/pi-coding-agent/src/tts/{tts-worker,tts-protocol,downloader,runtime,index}.ts'
-  - '!**/node_modules/@oh-my-pi/pi-coding-agent/src/tiny/{worker,worker-server,completion-prompt}.ts'
-  - '!**/node_modules/@oh-my-pi/omptype/dist{,/**}'
-  - '!**/node_modules/@oh-my-pi/pi-ai/src/providers/*/proto{,/**}'
-  - '!**/node_modules/@oh-my-pi/pi-ai/src/providers/{openai-responses-wire,openai-chat-wire,google-types,mock}.ts'
-  - '!**/node_modules/@oh-my-pi/pi-ai/src/utils/schema/CONSTRAINTS.md'
-  - '!**/node_modules/@oh-my-pi/pi-catalog/src/compat/rules{,/**}'
-  - '!**/node_modules/@oh-my-pi/pi-catalog/src/discovery/cursor-models.proto'
-  - '!**/node_modules/@oh-my-pi/pi-utils/src/acp.ts'
-  - '!**/node_modules/@oh-my-pi/pi-utils/src/acp{,/**}'
-  - '!**/node_modules/@oh-my-pi/pi-tui/src/apps/{ps-top,if-bench-board,session-picker,setup-model-picker}.ts'
-  - '!**/node_modules/@oh-my-pi/pi-tui/src/apps/debug/!(raw-sse-buffer.ts)'
-  - '!**/node_modules/@oh-my-pi/pi-tui/src/theme/theme-schema.json'
-  - '!**/node_modules/@oh-my-pi/pi-mnemopi/src/{cli,mcp-server,mcp-tools,types}.ts'
-  - '!**/node_modules/@oh-my-pi/pi-mnemopi/src/dr{,/**}'
-  - '!**/node_modules/@oh-my-pi/omp-stats/build.ts'
-  - '!**/node_modules/@oh-my-pi/omp-stats/dist/client{,/**}'
-  - '!**/node_modules/@oh-my-pi/omp-stats/src/{shared-types,types}.ts'
-  - '!**/node_modules/@oh-my-pi/omp-stats/src/client/!(data){,/**}'
-  - '!**/node_modules/@oh-my-pi/omp-stats/src/client/data/!(formatters.ts)'
-  # Unused raw TypeScript sources, browser/standalone-server bundles, unminified duplicates,
-  # unused export-condition builds, unused @noble algorithms, and zod cross-major/CJS duplicates.
-  - '!**/node_modules/puppeteer-core/src{,/**}'
-  - '!**/node_modules/puppeteer-core/lib/es5-iife{,/**}'
-  - '!**/node_modules/@puppeteer/browsers/src{,/**}'
-  - '!**/node_modules/chromium-bidi/lib/iife{,/**}'
-  - '!**/node_modules/chromium-bidi/lib/bidiServer{,/**}'
-  - '!**/node_modules/chromium-bidi/lib/bidiTab{,/**}'
-  - '!**/node_modules/chromium-bidi/lib/protocol-parser{,/**}'
-  - '!**/node_modules/chromium-bidi/node_modules/zod{,/**}'
+  # Unused raw TypeScript sources, browser/CLI builds, unused @noble algorithms,
+  # and zod cross-major/CJS duplicates inside Electron main's runtime packages.
   - '!**/node_modules/zod/src{,/**}'
   - '!node_modules/zod/v3{,/**}'
   - '!node_modules/zod/v4/mini{,/**}'
@@ -196,10 +139,6 @@ files:
   - '!**/node_modules/ajv/lib{,/**}'
   - '!**/node_modules/yaml/browser{,/**}'
   - '!**/node_modules/yaml/dist/{cli.mjs,test-events.js}'
-  - '!**/node_modules/@opentelemetry/api/build/esm{,/**}'
-  - '!**/node_modules/@opentelemetry/api/build/esnext{,/**}'
-  - '!**/node_modules/axe-core/{axe.js,gather-internals.js,sri-history.json}'
-  - '!**/node_modules/axe-core/locales{,/**}'
   - '!**/node_modules/semver/bin{,/**}'
   - '!**/node_modules/semver/range.bnf'
   - '!**/node_modules/json-schema-traverse/spec{,/**}'
@@ -213,47 +152,12 @@ extraResources:
       - manifest.json
       - '**/phi-helper'
 asarUnpack:
+  # Phi's internal Bun workers now execute inside the compiled
+  # Resources/kernel/<version>/<target>/phi-kernel executable with its single
+  # sibling pi_natives.*.node, so no raw worker .ts files or @oh-my-pi/* packages
+  # are unpacked into app.asar.unpacked. Keep resources/** unpacked for skills,
+  # palettes, and agents read on disk by phi-kernel.
   - resources/**
-  # The OMP worker runs under bun, which cannot read inside app.asar: the worker,
-  # its copied source closure, package.json (readAppVersion) and every package it
-  # imports at runtime must be unpacked. `bun run check:asar-unpack` derives the
-  # required set from the worker's import graph and prints any glob missing here.
-  - package.json
-  - out/main/file-preview-media.*
-  - out/main/source-checkout-path.*
-  - out/main/agent/**
-  - out/shared/**
-  # Runtime package closure of the OMP worker (scoped packages grouped by scope
-  # only when every package in that scope belongs to the closure).
-  - node_modules/@babel/parser/**
-  - node_modules/@noble/**
-  - node_modules/@oh-my-pi/**
-  - node_modules/@opentelemetry/api/**
-  - node_modules/@puppeteer/**
-  - node_modules/@scure/**
-  - node_modules/age-encryption/**
-  - node_modules/ajv/**
-  - node_modules/axe-core/**
-  - node_modules/buffer-crc32/**
-  - node_modules/chromium-bidi/**
-  - node_modules/fast-deep-equal/**
-  - node_modules/fast-uri/**
-  - node_modules/fd-slicer/**
-  - node_modules/glob/**
-  - node_modules/json-schema-traverse/**
-  - node_modules/mitt/**
-  - node_modules/modern-tar/**
-  - node_modules/pend/**
-  - node_modules/puppeteer-core/**
-  - node_modules/require-from-string/**
-  - node_modules/semver/**
-  - node_modules/ws/**
-  - node_modules/yaml/**
-  - node_modules/yauzl/**
-  - node_modules/zod/**
-  # Terminal PTY worker and cleanup supervisor also run under bun (src/main/terminal).
-  # Their pi-natives dependency is covered by node_modules/@oh-my-pi/** above.
-  - out/main/terminal/**
 win:
   executableName: phi
   icon: build/icon.ico
@@ -348,7 +252,7 @@ linux:
 appImage:
   artifactName: Phi-${version}-${arch}.${ext}
 npmRebuild: false
-# Restores worker assets the node_modules copier strips (*.d.ts, CHANGELOG.md).
+# Validates bundled runtimes and rejects excluded packages or duplicate worker assets in app.asar.unpacked.
 afterPack: ./scripts/build/after-pack.mjs
 # Releases are drafted by .github/workflows/release.yml and published by hand.
 publish:

@@ -5,19 +5,20 @@ import { mkdirSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { externalWorkerPath } from '../../../source-checkout-path'
+import {
+  PHI_COMPILED_KERNEL_PATH_ENV,
+  PHI_COMPILED_WORKER_SELECTORS,
+  PHI_RESOURCES_PATH_ENV,
+  isCompiledPhiKernelRuntime,
+  resolvePhiResourcesPath,
+  stripBunBeBunEnv
+} from '../../../../shared/compiled-worker-selectors'
 import { normalizeProjectMemorySettings } from '../../../../shared/projectMemoryTypes'
 import type { ProjectMemoryTarget } from '../../memory/project-memory-worker'
 import {
   buildProjectMemoryPromptBlock,
   readProjectMemoryFiles
 } from '../../memory/project-memory-files'
-import {
-  getMemoryRoot,
-  releaseImportedMemoryJobs,
-  removeImportedMemoryThread,
-  saveLearnedLesson,
-  writeImportedMemoryRollout
-} from '../omp-internals'
 import { resolveBunExecutable, workerPathWithBun } from '../bun-executable'
 import { projectMemoryWorkerEnvironment } from './desktop-project-memory-env'
 import { rpcIdentifier } from './control-frame'
@@ -143,6 +144,57 @@ function guard(scope: Scope, project: Project, signal?: AbortSignal): void {
   if (project.retiring || scope.epoch !== project.manifest.epoch)
     throw new Error('Project memory generation changed')
 }
+type OmpMemoryInternals = typeof import('../omp-internals')
+let ompInternalsPromise: Promise<OmpMemoryInternals> | undefined
+function loadOmpInternals(): Promise<OmpMemoryInternals> {
+  ompInternalsPromise ??= import('../omp-internals')
+  return ompInternalsPromise
+}
+
+export interface MemorySdkWorkerCommandOptions {
+  agentDir?: string
+  env?: NodeJS.ProcessEnv
+  importMetaUrl?: string
+  execPath?: string
+  resourcesPath?: string
+  resolveBun?: () => string
+}
+
+export function resolveMemorySdkWorkerCommand(options: MemorySdkWorkerCommandOptions = {}): {
+  command: string
+  args: string[]
+  env: NodeJS.ProcessEnv
+} {
+  const baseEnv = options.env ?? process.env
+  const importMetaUrl = options.importMetaUrl ?? import.meta.url
+  const execPath = options.execPath ?? process.execPath
+  const resourcesPath = options.resourcesPath ?? resolvePhiResourcesPath(baseEnv)
+  const commonEnv: NodeJS.ProcessEnv = {
+    ...stripBunBeBunEnv(projectMemoryWorkerEnvironment(baseEnv)),
+    ...(baseEnv.HOME !== undefined ? { HOME: baseEnv.HOME } : {}),
+    ...(options.agentDir !== undefined ? { PI_CODING_AGENT_DIR: options.agentDir } : {}),
+    OMP_APP_NAME: 'Phi',
+    ...(resourcesPath ? { [PHI_RESOURCES_PATH_ENV]: resourcesPath } : {})
+  }
+  const explicitKernel = baseEnv[PHI_COMPILED_KERNEL_PATH_ENV]?.trim()
+  if (explicitKernel || isCompiledPhiKernelRuntime(importMetaUrl, baseEnv)) {
+    return {
+      command: explicitKernel || execPath,
+      args: [PHI_COMPILED_WORKER_SELECTORS.memoryWorker],
+      env: commonEnv
+    }
+  }
+  const bun = (options.resolveBun ?? (() => resolveBunExecutable({ resourcesPath })))()
+  const workerPath = externalWorkerPath(
+    fileURLToPath(new URL('./desktop-project-memory-sdk-worker.ts', importMetaUrl))
+  )
+  return {
+    command: bun,
+    args: ['--no-env-file', workerPath],
+    env: { ...commonEnv, PATH: workerPathWithBun(bun, baseEnv.PATH) }
+  }
+}
+
 async function cancelJob(project: Project, owner?: string, requestId?: string): Promise<void> {
   const job = project.job
   if (!job || (owner && job.owner !== owner) || (requestId && job.requestId !== requestId)) return
@@ -156,24 +208,15 @@ async function cancelJob(project: Project, owner?: string, requestId?: string): 
   } finally {
     clearKill()
   }
-  if (job.child.pid) releaseImportedMemoryJobs(project.sdk, job.child.pid)
+  if (job.child.pid)
+    (await loadOmpInternals()).releaseImportedMemoryJobs(project.sdk, job.child.pid)
 }
 function startJob(scope: Scope, project: Project, requestId: string, model: ModelRef): void {
   const epoch = project.manifest.epoch
-  const bun = resolveBunExecutable({ resourcesPath: process.resourcesPath })
-  const workerPath = externalWorkerPath(
-    fileURLToPath(new URL('./desktop-project-memory-sdk-worker.ts', import.meta.url))
-  )
-  const env: NodeJS.ProcessEnv = {
-    ...projectMemoryWorkerEnvironment(process.env),
-    PATH: workerPathWithBun(bun, process.env.PATH),
-    HOME: process.env.HOME,
-    PI_CODING_AGENT_DIR: project.target.agentDir,
-    OMP_APP_NAME: 'Phi'
-  }
-  const child = spawn(bun, ['--no-env-file', workerPath], {
+  const worker = resolveMemorySdkWorkerCommand({ agentDir: project.target.agentDir })
+  const child = spawn(worker.command, worker.args, {
     cwd: project.target.agentDir,
-    env,
+    env: worker.env,
     stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true
   })
@@ -244,6 +287,7 @@ function startJob(scope: Scope, project: Project, requestId: string, model: Mode
       !['summary', 'empty'].includes(String(receipt.status))
     )
       throw new Error('SDK memory completion was not confirmed')
+    const { getMemoryRoot } = await loadOmpInternals()
     const summary =
       receipt.status === 'empty'
         ? ''
@@ -342,7 +386,9 @@ export async function createDesktopProjectMemory(
     guard(scope, project)
     const memoryBlock = scope.policy.enabled
       ? buildProjectMemoryPromptBlock(
-          await readProjectMemoryFiles(getMemoryRoot(target.agentDir, target.cwd))
+          await readProjectMemoryFiles(
+            (await loadOmpInternals()).getMemoryRoot(target.agentDir, target.cwd)
+          )
         )
       : undefined
     guard(scope, project)
@@ -414,6 +460,7 @@ export async function ingestDesktopProjectMemory(params: unknown): Promise<{ acc
       guard(scope, project, signal)
       await mkdir(project.rollouts, { recursive: true, mode: 0o700 })
       await mkdir(project.sdk, { recursive: true, mode: 0o700 })
+      const { removeImportedMemoryThread, writeImportedMemoryRollout } = await loadOmpInternals()
       const imported = await writeImportedMemoryRollout(
         project.target.cwd,
         project.rollouts,
@@ -460,6 +507,7 @@ export async function learnDesktopProjectMemory(params: unknown): Promise<{ stor
   return call(scope, record.requestId, (project, signal) =>
     locked(project, async () => {
       guard(scope, project, signal)
+      const { getMemoryRoot, saveLearnedLesson } = await loadOmpInternals()
       const stage = join(project.directory, 'learn-' + String(record.requestId))
       const stagedFile = join(getMemoryRoot(stage, project.target.cwd), 'learned.md')
       const canonical = join(

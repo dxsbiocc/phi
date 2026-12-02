@@ -5,6 +5,11 @@ import { dirname, isAbsolute, join, posix, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import {
+  isCompiledPhiKernelRuntime,
+  resolvePhiResourcesPath
+} from '../../../shared/compiled-worker-selectors'
+
+import {
   shellQuote,
   type RemoteExecResult,
   type RemoteStdioProcess,
@@ -363,7 +368,9 @@ export function remoteHelperDevelopmentRoot(
   const appPath = options.appPath ?? app?.getAppPath()
   if (appPath && isRepository(appPath)) return resolve(appPath)
   // The module can run from source or be bundled into out/main/index.mjs.
-  let candidate = dirname(fileURLToPath(options.moduleUrl ?? import.meta.url))
+  const moduleUrl = options.moduleUrl ?? import.meta.url
+  if (isCompiledPhiKernelRuntime(moduleUrl)) return undefined
+  let candidate = dirname(fileURLToPath(moduleUrl))
   for (;;) {
     if (isRepository(candidate)) return candidate
     const parent = dirname(candidate)
@@ -373,8 +380,7 @@ export function remoteHelperDevelopmentRoot(
 }
 
 function defaultResourceRoot(): string {
-  const resourcesPath =
-    typeof process.resourcesPath === 'string' ? process.resourcesPath : undefined
+  const resourcesPath = resolvePhiResourcesPath()
   const developmentRoot = remoteHelperDevelopmentRoot()
   const candidates = [
     ...(developmentRoot ? [join(developmentRoot, 'resources', 'remote-helper')] : []),

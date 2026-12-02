@@ -30,6 +30,7 @@ import { probeRemoteKernelHistory, readAndPlanKernelHistory } from './engine/ker
 import { getSessionDir } from './session/session-store'
 import { AppKernelDesktopServices } from './app-kernel-desktop-services'
 import { isModelEnabled, readModelAvailability } from './model-availability'
+import { PHI_RESOURCES_PATH_ENV, stripBunBeBunEnv } from '../../shared/compiled-worker-selectors'
 import type { ModelAvailabilitySettings } from '../../shared/modelAvailabilityTypes'
 import type { ModelAccessConfigureParams } from '../../shared/kernel-protocol'
 import type { ModelGatewayModelRef } from './engine/model-gateway-types'
@@ -428,6 +429,23 @@ async function launchAppRemoteKernel(input: {
   }
 }
 
+export function localKernelLaunchEnvironment(
+  paths: Pick<
+    ReturnType<AppRemoteSessionRoutingOptions['appPaths']>,
+    'isPackaged' | 'resourcesPath'
+  >,
+  adoptRoots: readonly string[],
+  baseEnv: NodeJS.ProcessEnv = process.env
+): NodeJS.ProcessEnv {
+  return {
+    ...stripBunBeBunEnv(baseEnv),
+    ...(paths.isPackaged && paths.resourcesPath
+      ? { [PHI_RESOURCES_PATH_ENV]: paths.resourcesPath }
+      : {}),
+    PHI_KERNEL_ADOPT_ROOTS: [...new Set(adoptRoots)].join(delimiter)
+  }
+}
+
 function createAppLocalKernelLauncher(
   options: AppRemoteSessionRoutingOptions,
   active: Set<() => Promise<void>>,
@@ -449,10 +467,7 @@ function createAppLocalKernelLauncher(
       home: homedir(),
       cwd: plan.cwd,
       onDiagnostic: (text: string) => logKernelDiagnostic('local', text),
-      env: {
-        ...process.env,
-        PHI_KERNEL_ADOPT_ROOTS: [...new Set(adoptRoots)].join(delimiter)
-      },
+      env: localKernelLaunchEnvironment(paths, adoptRoots),
       configureClient: context.configureClient,
       modelAccessBroker: modelAccess.owner.broker,
       hello: {

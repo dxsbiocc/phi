@@ -50,7 +50,10 @@ import {
   trustedKernelSessionIdentity,
   trustedMcpServers
 } from './runtime-session-resources'
-
+import {
+  isCompiledPhiKernelRuntime,
+  resolvePhiResourcesPath
+} from '../../../shared/compiled-worker-selectors'
 import { errorMessage } from '../../../shared/errorCodes'
 import { resolveSessionCreateModel } from './runtime-model-selection'
 import { pickSessionManager } from './runtime-session-manager-selection'
@@ -356,13 +359,14 @@ function loadElectronApp(): ElectronAppLike | undefined {
 export function getBundledResourceDir(resourceName: string): string {
   const electronApp = loadElectronApp()
   if (!electronApp) {
-    return firstExistingPath([
-      ...resourceDirCandidates(resourceName),
-      // OMP worker under bun (no Electron): this file is copied to
-      // <app>/out/main/agent/runtime/, so resources sit four levels up — in a
-      // packaged app that is app.asar.unpacked/resources, not process.cwd().
-      fileURLToPath(new URL(`../../../../resources/${resourceName}`, import.meta.url))
-    ])
+    const res = resolvePhiResourcesPath()
+    const paths = res ? [join(res, 'app.asar.unpacked', 'resources', resourceName)] : []
+    if (res) paths.push(join(res, 'resources', resourceName))
+    paths.push(...resourceDirCandidates(resourceName))
+    if (!isCompiledPhiKernelRuntime(import.meta.url)) {
+      paths.push(fileURLToPath(new URL(`../../../../resources/${resourceName}`, import.meta.url)))
+    }
+    return firstExistingPath(paths)
   }
 
   if (!electronApp.isPackaged) {

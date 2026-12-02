@@ -1,9 +1,7 @@
-import { copyFileSync, cpSync, mkdirSync } from 'fs'
-import { dirname, resolve } from 'path'
+import { resolve } from 'path'
 import { defineConfig } from 'electron-vite'
 import react from '@vitejs/plugin-react'
 import { normalizePath, type Plugin } from 'vite'
-import { copyOmpWorkerClosure } from './scripts/build/omp-worker-closure.mjs'
 
 const mainBootstrap = normalizePath(resolve('src/main/bootstrap.ts'))
 
@@ -15,44 +13,6 @@ function bootstrapDependencies(
     for (const dependency of getModuleInfo(id)?.importedIds ?? []) pending.add(dependency)
   }
   return pending
-}
-
-/**
- * `engine/in-process/main.ts` runs as a standalone script (omp-bridge.ts spawns
- * `bun <worker>.ts`), so rollup never bundles it: bun resolves its relative
- * imports at runtime against whatever sits next to the copy in `out/`. This
- * plugin copies the worker plus its full relative-import closure, derived from
- * the import graph by `scripts/build/omp-worker-closure.mjs`, mirroring the
- * `src/` layout under `out/`. `bun run check:asar-unpack` verifies that
- * electron-builder.yml unpacks the same set, since bun cannot read app.asar.
- */
-function copyOmpWorkerPlugin(): { name: string; closeBundle(): void } {
-  return {
-    name: 'copy-omp-in-process-worker',
-    closeBundle(): void {
-      copyOmpWorkerClosure(resolve('.'))
-    }
-  }
-}
-
-/**
- * Terminal PTYs and cleanup supervision run as standalone Bun processes. Copy
- * their TypeScript sources and public constants verbatim so relative imports
- * keep the same layout in development, unpacked builds, and app.asar.unpacked.
- */
-function copyTerminalWorkersPlugin(): { name: string; closeBundle(): void } {
-  return {
-    name: 'copy-terminal-workers',
-    closeBundle(): void {
-      const terminalTarget = resolve('out/main/terminal')
-      mkdirSync(dirname(terminalTarget), { recursive: true })
-      cpSync(resolve('src/main/terminal'), terminalTarget, { recursive: true })
-
-      const sharedTarget = resolve('out/shared/terminalTypes.ts')
-      mkdirSync(dirname(sharedTarget), { recursive: true })
-      copyFileSync(resolve('src/shared/terminalTypes.ts'), sharedTarget)
-    }
-  }
 }
 
 const DEFERRED_STARTUP_LIBRARIES: ReadonlyArray<{
@@ -147,7 +107,6 @@ const keepHeavyRendererLibsDeferred: Plugin = {
 
 export default defineConfig({
   main: {
-    plugins: [copyOmpWorkerPlugin(), copyTerminalWorkersPlugin()],
     build: {
       rollupOptions: {
         input: {

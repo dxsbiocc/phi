@@ -1,8 +1,9 @@
 import { readFileSync } from 'node:fs'
-import { fileURLToPath } from 'node:url'
 
 import semver from 'semver'
 import { parse as parseYaml } from 'yaml'
+
+import packageJson from '../../../../package.json' with { type: 'json' }
 
 import { parseSkillFile } from '../content/skill'
 import { CORE_TOOLS } from '../core-tools'
@@ -227,8 +228,7 @@ function addRequirement(requirements: Map<string, string[]>, key: string, range:
 }
 
 export function readAppVersion(): string {
-  const path = fileURLToPath(new URL('../../../../package.json', import.meta.url))
-  const value = JSON.parse(readFileSync(path, 'utf8')) as { version?: unknown }
+  const value: { version?: unknown } = packageJson
   if (typeof value.version !== 'string' || !semver.valid(value.version)) {
     throw new Error('package.json version is not valid semver')
   }

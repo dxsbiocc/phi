@@ -7,6 +7,7 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  statSync,
   writeFileSync
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -34,15 +35,58 @@ import {
   forbiddenAsarUnpackGlobs,
   forbiddenExtraResourceMappings,
   globToRegExp,
-  mismatchedOmpNotices,
+  missingCompiledWorkerExclusions,
   missingExtraResourceMappings,
+  REQUIRED_COMPILED_WORKER_EXCLUSIONS,
   uncoveredPaths
 } from '../scripts/check-asar-unpack.mjs'
 
 const repoRoot = process.cwd()
 
-test('asarUnpack covers the OMP worker, its copied closure and its runtime packages', () => {
+test('asarUnpack and files enforce the compiled-kernel packaging layout', () => {
   assert.deepEqual(checkAsarUnpack(repoRoot), [])
+  assert.deepEqual(forbiddenAsarUnpackGlobs(repoRoot), [])
+  assert.deepEqual(missingCompiledWorkerExclusions(repoRoot), [])
+
+  const config = parse(readFileSync(path.join(repoRoot, 'electron-builder.yml'), 'utf8')) as {
+    asarUnpack: string[]
+  }
+  assert.deepEqual(config.asarUnpack, ['resources/**'])
+
+  const root = mkdtempSync(path.join(tmpdir(), 'phi-asar-guards-'))
+  try {
+    writeFileSync(
+      path.join(root, 'electron-builder.yml'),
+      [
+        'files:',
+        '  - out/**',
+        '  - resources/**',
+        'asarUnpack:',
+        '  - resources/*',
+        '  - node_modules/@oh-my-pi/**',
+        '  - node_modules/puppeteer-core/**',
+        '  - node_modules/ws/**',
+        '  - out/main/agent/**',
+        '  - out/main/terminal/**',
+        '  - out/shared/**',
+        ''
+      ].join('\n')
+    )
+    assert.deepEqual(checkAsarUnpack(root), ['resources/skills/create-wrapper/SKILL.md'])
+    assert.deepEqual(forbiddenAsarUnpackGlobs(root), [
+      'node_modules/@oh-my-pi/**',
+      'node_modules/puppeteer-core/**',
+      'node_modules/ws/**',
+      'out/main/agent/**',
+      'out/main/terminal/**',
+      'out/shared/**'
+    ])
+    assert.deepEqual(missingCompiledWorkerExclusions(root), [
+      ...REQUIRED_COMPILED_WORKER_EXCLUSIONS
+    ])
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 })
 
 test('packaged bundle excludes optional local ONNX, speech, and image-codec subtrees', () => {
@@ -87,6 +131,7 @@ test('packaged bundle excludes optional local ONNX, speech, and image-codec subt
 
   const fakeUnpacked = mkdtempSync(path.join(tmpdir(), 'phi-unpacked-guard-'))
   try {
+    mkdirSync(path.join(fakeUnpacked, 'resources', 'skills'), { recursive: true })
     assert.doesNotThrow(() => assertNoExcludedLocalModelPackages(fakeUnpacked))
     mkdirSync(path.join(fakeUnpacked, 'node_modules', 'onnxruntime-node'), { recursive: true })
     assert.throws(() => assertNoExcludedLocalModelPackages(fakeUnpacked), /onnxruntime-node/u)
@@ -95,180 +140,119 @@ test('packaged bundle excludes optional local ONNX, speech, and image-codec subt
   }
 })
 
-test('packaged bundle excludes proven-unused transitive packages and non-runtime artifacts while preserving runtime assets', () => {
-  const closureDirs = collectOmpWorkerPackageDirs(repoRoot)
-  assert.ok(closureDirs.includes('node_modules/@opentelemetry/api'))
-  assert.ok(closureDirs.includes('node_modules/@babel/parser'))
-  for (const excluded of [
-    'lucide-react',
-    'react',
-    'react-dom',
-    'scheduler',
-    '@opentelemetry/semantic-conventions',
-    '@opentelemetry/sdk-metrics',
-    '@opentelemetry/otlp-transformer',
-    '@babel/types',
-    '@babel/helper-string-parser',
-    '@babel/helper-validator-identifier',
-    'devtools-protocol',
-    'typed-query-selector',
-    'webdriver-bidi-protocol',
-    'lru-cache',
-    'minipass',
-    'path-scurry',
-    'minimatch',
-    'yargs',
-    'escalade',
-    'get-caller-file',
-    'get-east-asian-width',
-    'y18n'
-  ]) {
-    assert.ok(
-      !closureDirs.includes(`node_modules/${excluded}`),
-      `${excluded} should not enter the OMP worker runtime closure`
-    )
-  }
-
+test('FileMatcher excludes compiled-kernel packages and legacy workers while preserving Electron main runtime dependencies', () => {
   assert.deepEqual(forbiddenAsarUnpackGlobs(repoRoot), [])
+  assert.deepEqual(missingCompiledWorkerExclusions(repoRoot), [])
 
   const config = parse(readFileSync(path.join(repoRoot, 'electron-builder.yml'), 'utf8')) as {
     files: string[]
     asarUnpack: string[]
   }
-  const nodeModuleNegations = config.files.filter(
+  const negations = config.files.filter(
     (entry) => typeof entry === 'string' && entry.startsWith('!')
   )
-  const matcher = new FileMatcher(repoRoot, path.join(repoRoot, 'dest'), (p: string) => p, [
-    '**/*',
-    ...nodeModuleNegations
-  ])
-  const filter = matcher.createFilter()
-  const matches = (relative: string, isDir = false): boolean =>
-    filter(path.join(repoRoot, relative), {
+  const nodeModulesMatcher = new FileMatcher(
+    repoRoot,
+    path.join(repoRoot, 'dest'),
+    (p: string) => p,
+    ['**/*', ...negations]
+  )
+  const nodeModulesFilter = nodeModulesMatcher.createFilter()
+  const matchesNodeModule = (relative: string, isDir = false): boolean =>
+    nodeModulesFilter(path.join(repoRoot, relative), {
       isDirectory: () => isDir,
       moduleFullFilePath: relative
     } as unknown as import('node:fs').Stats)
 
+  const appFilesMatcher = new FileMatcher(
+    repoRoot,
+    path.join(repoRoot, 'dest'),
+    (p: string) => p,
+    config.files
+  )
+  const appFilesFilter = appFilesMatcher.createFilter()
+  const matchesAppFile = (relative: string, isDir = false): boolean =>
+    appFilesFilter(path.join(repoRoot, relative), {
+      isDirectory: () => isDir
+    } as unknown as import('node:fs').Stats)
+
   for (const [relative, expected] of [
-    ['node_modules/@opentelemetry/api/build/src/index.js', true],
-    ['node_modules/@opentelemetry/api/build/src/index.js.map', false],
-    ['node_modules/@opentelemetry/api/build/esm/index.js', false],
-    ['node_modules/@opentelemetry/api/build/esnext/index.js', false],
-    ['node_modules/@opentelemetry/semantic-conventions/build/src/index.js', false],
-    ['node_modules/@babel/parser/lib/index.js', true],
-    ['node_modules/@babel/parser/lib/index.js.map', false],
+    ['out/main/index.mjs', true],
+    ['out/main/environment-worker.mjs', true],
+    ['out/preload/index.mjs', true],
+    ['out/renderer/index.html', true],
+    ['resources/skills/create-wrapper/SKILL.md', true],
+    ['out/main/agent/engine/in-process/main.ts', false],
+    ['out/main/agent/engine/rpc/desktop-project-memory-sdk-worker.ts', false],
+    ['out/main/terminal/terminal-worker.ts', false],
+    ['out/main/terminal/terminal-supervisor.ts', false],
+    ['out/shared/terminalTypes.ts', false]
+  ] as const) {
+    assert.equal(matchesAppFile(relative), expected, `app file ${relative} expected=${expected}`)
+  }
+
+  for (const [relative, expected] of [
+    // Compiled-kernel-only packages MUST be excluded from app.asar
+    ['node_modules/@oh-my-pi/pi-natives-darwin-arm64/pi_natives.darwin-arm64.node', false],
+    ['node_modules/@oh-my-pi/pi-natives/package.json', false],
+    ['node_modules/@oh-my-pi/pi-coding-agent/src/index.ts', false],
+    ['node_modules/@oh-my-pi/pi-catalog/src/models.json', false],
+    ['node_modules/@oh-my-pi/pi-tui/src/index.ts', false],
+    ['node_modules/@oh-my-pi/pi-ai/src/index.ts', false],
+    ['node_modules/@oh-my-pi/pi-utils/src/index.ts', false],
+    ['node_modules/@oh-my-pi/pi-agent-core/src/index.ts', false],
+    ['node_modules/@oh-my-pi/pi-mnemopi/src/index.ts', false],
+    ['node_modules/@oh-my-pi/omp-stats/src/index.ts', false],
+    ['node_modules/@oh-my-pi/omptype/src/index.ts', false],
+    ['node_modules/@oh-my-pi/pi-wire/src/index.ts', false],
+    ['node_modules/@oh-my-pi/snapcompact/src/index.ts', false],
+    ['node_modules/puppeteer-core/lib/puppeteer/puppeteer-core.js', false],
+    ['node_modules/@puppeteer/browsers/lib/main.js', false],
+    ['node_modules/chromium-bidi/lib/index.js', false],
+    ['node_modules/axe-core/axe.min.js', false],
+    ['node_modules/@babel/parser/lib/index.js', false],
     ['node_modules/@babel/types/lib/index.js', false],
+    ['node_modules/@opentelemetry/api/build/src/index.js', false],
+    ['node_modules/@opentelemetry/semantic-conventions/build/src/index.js', false],
+    ['node_modules/ws/index.js', false],
+    ['node_modules/modern-tar/dist/index.js', false],
+    ['node_modules/yauzl/index.js', false],
+    ['node_modules/fd-slicer/index.js', false],
+    ['node_modules/pend/index.js', false],
+    ['node_modules/buffer-crc32/index.js', false],
+    ['node_modules/mitt/dist/mitt.mjs', false],
+    // Legacy raw worker paths MUST also be excluded
+    ['out/main/agent/engine/in-process/main.ts', false],
+    ['out/main/terminal/terminal-worker.ts', false],
+    ['out/shared/terminalTypes.ts', false],
+    // Local ONNX, sharp, React, type-only, glob-transitive, and yargs packages MUST stay excluded
+    ['node_modules/onnxruntime-node/bin/napi-v3/darwin/arm64/onnxruntime_binding.node', false],
+    ['node_modules/sharp/lib/index.js', false],
     ['node_modules/lucide-react/dist/esm/lucide-react.js', false],
-    ['node_modules/@oh-my-pi/omp-stats/node_modules/react-dom/index.js', false],
-    ['node_modules/@oh-my-pi/omp-stats/src/index.ts', true],
-    ['node_modules/@oh-my-pi/omp-stats/src/client/data/formatters.ts', true],
-    ['node_modules/@oh-my-pi/omp-stats/src/client/App.tsx', false],
-    ['node_modules/@oh-my-pi/omp-stats/src/client/data/colors.ts', false],
-    ['node_modules/@oh-my-pi/omp-stats/dist/client/index.js', false],
-    ['node_modules/@oh-my-pi/omp-stats/src/shared-types.ts', false],
-    ['node_modules/@oh-my-pi/omp-stats/src/types.ts', false],
-    ['node_modules/@oh-my-pi/omp-stats/build.ts', false],
-    ['node_modules/@oh-my-pi/omptype/src/index.ts', true],
-    ['node_modules/@oh-my-pi/omptype/dist/js/index.js', false],
-    ['node_modules/@oh-my-pi/pi-coding-agent/THIRD-PARTY-NOTICES.txt', true],
-    [
-      'node_modules/@oh-my-pi/pi-coding-agent/src/tools/browser/relay/extension-assets/THIRD-PARTY-NOTICES.txt',
-      true
-    ],
-    ['node_modules/@oh-my-pi/pi-ai/THIRD-PARTY-NOTICES.txt', false],
-    ['node_modules/@oh-my-pi/pi-natives-darwin-arm64/THIRD-PARTY-NOTICES.txt', false],
-    ['node_modules/@oh-my-pi/pi-ai/LICENSE', true],
-    ['node_modules/@oh-my-pi/pi-natives-darwin-arm64/LICENSE', true],
-    ['node_modules/@oh-my-pi/pi-coding-agent/dist/cli.js', false],
-    ['node_modules/@oh-my-pi/pi-coding-agent/scripts/bundle-dist.ts', false],
-    ['node_modules/@oh-my-pi/pi-coding-agent/src/config/mcp-schema.json', false],
-    ['node_modules/@oh-my-pi/pi-coding-agent/src/debug/index.ts', false],
-    ['node_modules/@oh-my-pi/pi-coding-agent/src/modes/acp/acp-mode.ts', false],
-    ['node_modules/@oh-my-pi/pi-coding-agent/src/modes/print-mode.ts', false],
-    ['node_modules/@oh-my-pi/pi-coding-agent/src/modes/types.ts', false],
-    ['node_modules/@oh-my-pi/pi-coding-agent/src/modes/rpc/wire/rpc-wire.schema.json', false],
-    ['node_modules/@oh-my-pi/pi-coding-agent/src/modes/rpc/wire/rpc-wire.generated.ts', false],
-    ['node_modules/@oh-my-pi/pi-coding-agent/src/modes/rpc/rpc-mode.ts', false],
-    ['node_modules/@oh-my-pi/pi-coding-agent/src/modes/rpc/rpc-client.ts', true],
-    ['node_modules/@oh-my-pi/pi-coding-agent/src/modes/rpc/rpc-frame.ts', true],
-    ['node_modules/@oh-my-pi/pi-coding-agent/src/modes/rpc/rpc-input.ts', true],
-    ['node_modules/@oh-my-pi/pi-coding-agent/src/modes/rpc/rpc-live.ts', true],
-    ['node_modules/@oh-my-pi/pi-coding-agent/src/modes/rpc/rpc-messages.ts', true],
-    ['node_modules/@oh-my-pi/pi-coding-agent/src/modes/rpc/rpc-types.ts', true],
-    ['node_modules/@oh-my-pi/pi-coding-agent/src/commands/settings.ts', true],
-    ['node_modules/@oh-my-pi/pi-coding-agent/src/commands/worktree.ts', true],
-    ['node_modules/@oh-my-pi/pi-coding-agent/src/commands/browser-relay.ts', true],
-    ['node_modules/@oh-my-pi/pi-coding-agent/src/commands/gc.ts', false],
-    ['node_modules/@oh-my-pi/pi-coding-agent/src/cli/args.ts', true],
-    ['node_modules/@oh-my-pi/pi-coding-agent/src/cli/worker-selectors.ts', true],
-    ['node_modules/@oh-my-pi/pi-coding-agent/src/cli/worktree-cli.ts', true],
-    ['node_modules/@oh-my-pi/pi-coding-agent/src/cli/browser-relay-cli.ts', true],
-    ['node_modules/@oh-my-pi/pi-coding-agent/src/cli/git-tui/state.ts', true],
-    ['node_modules/@oh-my-pi/pi-coding-agent/src/cli/gc-cli.ts', false],
-    ['node_modules/@oh-my-pi/pi-coding-agent/src/cli/commands/init-xdg.ts', false],
-    ['node_modules/@oh-my-pi/pi-coding-agent/src/cli/gallery-fixtures/index.ts', false],
-    ['node_modules/@oh-my-pi/pi-coding-agent/src/stream/streamer.ts', false],
-    ['node_modules/@oh-my-pi/pi-coding-agent/src/commit/agentic/index.ts', false],
-    ['node_modules/@oh-my-pi/pi-coding-agent/src/commit/agentic/prompts/system.md', true],
-    ['node_modules/@oh-my-pi/pi-coding-agent/src/commit/conventional/service.ts', true],
-    ['node_modules/@oh-my-pi/pi-coding-agent/src/if-bench/runner.ts', false],
-    ['node_modules/@oh-my-pi/pi-coding-agent/src/if-bench/prompts/system.md', true],
-    ['node_modules/@oh-my-pi/pi-coding-agent/src/compress/index.ts', false],
-    ['node_modules/@oh-my-pi/pi-coding-agent/src/compress/prompts/system.md', true],
-    ['node_modules/@oh-my-pi/pi-coding-agent/src/stt/asr-worker.ts', false],
-    ['node_modules/@oh-my-pi/pi-coding-agent/src/tts/tts-worker.ts', false],
-    ['node_modules/@oh-my-pi/pi-coding-agent/src/tiny/worker.ts', false],
-    ['node_modules/@oh-my-pi/pi-coding-agent/src/index.ts', true],
-    ['node_modules/@oh-my-pi/pi-catalog/src/models.json', true],
-    ['node_modules/@oh-my-pi/pi-catalog/src/compat/rules.json', true],
-    ['node_modules/@oh-my-pi/pi-catalog/src/compat/rules/auth/_order.kdl', false],
-    ['node_modules/@oh-my-pi/pi-catalog/src/discovery/cursor-models.proto', false],
-    ['node_modules/@oh-my-pi/pi-ai/src/providers/cursor/proto/agent.proto', false],
-    ['node_modules/@oh-my-pi/pi-ai/src/providers/devin/proto/exa/cortex_pb/cortex.proto', false],
-    ['node_modules/@oh-my-pi/pi-ai/src/providers/openai-responses-wire.ts', false],
-    ['node_modules/@oh-my-pi/pi-ai/src/providers/openai-chat-wire.ts', false],
-    ['node_modules/@oh-my-pi/pi-ai/src/providers/google-types.ts', false],
-    ['node_modules/@oh-my-pi/pi-ai/src/providers/mock.ts', false],
-    ['node_modules/@oh-my-pi/pi-ai/src/providers/openai-responses.ts', true],
-    ['node_modules/@oh-my-pi/pi-ai/src/utils/schema/CONSTRAINTS.md', false],
-    ['node_modules/@oh-my-pi/pi-utils/src/acp.ts', false],
-    ['node_modules/@oh-my-pi/pi-utils/src/acp/connection.ts', false],
-    ['node_modules/@oh-my-pi/pi-tui/src/apps/ps-top.ts', false],
-    ['node_modules/@oh-my-pi/pi-tui/src/apps/debug/log-viewer.ts', false],
-    ['node_modules/@oh-my-pi/pi-tui/src/apps/debug/raw-sse-buffer.ts', true],
-    ['node_modules/@oh-my-pi/pi-tui/src/theme/theme-schema.json', false],
-    ['node_modules/@oh-my-pi/pi-mnemopi/src/index.ts', true],
-    ['node_modules/@oh-my-pi/pi-mnemopi/src/core/index.ts', true],
-    ['node_modules/@oh-my-pi/pi-mnemopi/src/cli.ts', false],
-    ['node_modules/@oh-my-pi/pi-mnemopi/src/mcp-tools.ts', false],
-    ['node_modules/@oh-my-pi/pi-mnemopi/src/dr/recovery.ts', false],
-    ['node_modules/puppeteer-core/lib/puppeteer/puppeteer-core.js', true],
-    ['node_modules/puppeteer-core/src/bidi/Page.ts', false],
-    ['node_modules/puppeteer-core/lib/es5-iife/puppeteer-core-browser.js', false],
-    ['node_modules/@puppeteer/browsers/lib/main.js', true],
-    ['node_modules/@puppeteer/browsers/lib/main-cli.js', false],
-    ['node_modules/@puppeteer/browsers/src/main.ts', false],
-    ['node_modules/@puppeteer/browsers/node_modules/yargs/index.cjs', false],
+    ['node_modules/react/index.js', false],
+    ['node_modules/react-dom/index.js', false],
+    ['node_modules/scheduler/index.js', false],
+    ['node_modules/devtools-protocol/json/browser_protocol.json', false],
+    ['node_modules/webdriver-bidi-protocol/out/index.js', false],
+    ['node_modules/@types/node/index.d.ts', false],
+    ['node_modules/protobufjs/index.js', false],
+    ['node_modules/detect-libc/lib/detect-libc.js', false],
+    ['node_modules/platform/platform.js', false],
+    ['node_modules/lru-cache/dist/esm/node/index.min.js', false],
+    ['node_modules/minipass/dist/esm/index.js', false],
+    ['node_modules/path-scurry/dist/esm/index.js', false],
+    ['node_modules/glob/node_modules/minimatch/dist/esm/index.js', false],
+    ['node_modules/yargs/index.cjs', false],
     ['node_modules/escalade/dist/index.mjs', false],
     ['node_modules/get-caller-file/index.js', false],
     ['node_modules/get-east-asian-width/index.js', false],
     ['node_modules/y18n/build/index.cjs', false],
-    ['node_modules/chromium-bidi/lib/index.js', true],
-    ['node_modules/chromium-bidi/lib/bidiMapper/BidiMapper.js', true],
-    ['node_modules/chromium-bidi/lib/iife/mapperTab.js', false],
-    ['node_modules/chromium-bidi/lib/bidiServer/MapperCdpConnection.js', false],
-    ['node_modules/chromium-bidi/lib/bidiTab/bidiTab.js', false],
-    ['node_modules/chromium-bidi/lib/protocol-parser/protocol-parser.js', false],
-    ['node_modules/chromium-bidi/node_modules/zod/index.js', false],
-    ['node_modules/chromium-bidi/node_modules/zod/v3/index.js', false],
-    ['node_modules/chromium-bidi/node_modules/zod/v3/index.cjs', false],
-    ['node_modules/chromium-bidi/node_modules/zod/v4/index.js', false],
-    ['node_modules/zod/v4/index.js', true],
-    ['node_modules/zod/v4/index.cjs', false],
-    ['node_modules/zod/v4/index.d.cts', false],
-    ['node_modules/zod/v3/index.js', false],
-    ['node_modules/zod/v4/mini/index.js', false],
-    ['node_modules/zod/src/v4/index.ts', false],
+    // Electron main runtime packages MUST stay included (with Phase 3 trims preserved)
+    ['node_modules/@electron-toolkit/utils/dist/index.mjs', true],
+    ['node_modules/@electron-toolkit/utils/dist/index.d.mts', false],
+    ['node_modules/@rdkit/rdkit/dist/RDKit_minimal.wasm', true],
+    ['node_modules/@rdkit/rdkit/dist/RDKit_minimal.js', true],
+    ['node_modules/age-encryption/dist/index.js', true],
     ['node_modules/@noble/ciphers/chacha.js', true],
     ['node_modules/@noble/ciphers/aes.js', false],
     ['node_modules/@noble/curves/ed25519.js', true],
@@ -291,71 +275,171 @@ test('packaged bundle excludes proven-unused transitive packages and non-runtime
     ['node_modules/@scure/base/index.ts', false],
     ['node_modules/ajv/dist/2020.js', true],
     ['node_modules/ajv/lib/ajv.ts', false],
+    ['node_modules/fast-deep-equal/index.js', true],
+    ['node_modules/fast-uri/index.js', true],
+    ['node_modules/json-schema-traverse/index.js', true],
+    ['node_modules/json-schema-traverse/.eslintrc.yml', false],
+    ['node_modules/require-from-string/index.js', true],
+    ['node_modules/glob/dist/esm/index.min.js', true],
+    ['node_modules/glob/dist/esm/package.json', true],
+    ['node_modules/glob/dist/commonjs/index.min.js', false],
+    ['node_modules/glob/dist/esm/glob.js', false],
+    ['node_modules/semver/index.js', true],
+    ['node_modules/semver/bin/semver.js', false],
+    ['node_modules/semver/range.bnf', false],
     ['node_modules/yaml/dist/index.js', true],
     ['node_modules/yaml/dist/cli.mjs', false],
     ['node_modules/yaml/browser/index.js', false],
-    ['node_modules/glob/dist/esm/index.min.js', true],
-    ['node_modules/glob/dist/commonjs/index.min.js', false],
-    ['node_modules/glob/dist/esm/glob.js', false],
-    ['node_modules/lru-cache/dist/esm/node/index.min.js', false],
-    ['node_modules/minipass/dist/esm/index.js', false],
-    ['node_modules/path-scurry/dist/esm/index.js', false],
-    ['node_modules/glob/node_modules/minimatch/dist/esm/index.js', false],
-    ['node_modules/webdriver-bidi-protocol/out/index.js', false],
-    ['node_modules/axe-core/axe.min.js', true],
-    ['node_modules/axe-core/axe.js', false],
-    ['node_modules/axe-core/sri-history.json', false],
-    ['node_modules/axe-core/gather-internals.js', false],
-    ['node_modules/axe-core/locales/fr.json', false],
-    ['node_modules/semver/bin/semver.js', false],
-    ['node_modules/semver/range.bnf', false],
-    ['node_modules/json-schema-traverse/.eslintrc.yml', false],
-    ['node_modules/devtools-protocol/json/browser_protocol.json', false],
-    ['node_modules/protobufjs/index.js', false],
-    ['node_modules/detect-libc/lib/detect-libc.js', false],
-    ['node_modules/platform/platform.js', false],
-    ['node_modules/@types/node/index.d.ts', false]
+    ['node_modules/zod/v4/index.js', true],
+    ['node_modules/zod/v4/index.cjs', false],
+    ['node_modules/zod/v4/index.d.cts', false],
+    ['node_modules/zod/v3/index.js', false],
+    ['node_modules/zod/v4/mini/index.js', false],
+    ['node_modules/zod/src/v4/index.ts', false]
   ] as const) {
-    assert.equal(matches(relative), expected, `${relative} expected included=${expected}`)
+    assert.equal(matchesNodeModule(relative), expected, `${relative} expected included=${expected}`)
   }
 
-  for (const asset of collectOmpWorkerPackageAssets(repoRoot)) {
-    assert.equal(matches(asset), true, `files exclusions must not drop runtime asset ${asset}`)
+  // Verify the real production dependency tree in node_modules ships ONLY Electron main runtime deps.
+  const pkg = JSON.parse(readFileSync(path.join(repoRoot, 'package.json'), 'utf8')) as {
+    dependencies?: Record<string, string>
+  }
+  const visitedPkgs = new Set<string>()
+  const prodTopLevel = new Set<string>()
+  const findPkg = (name: string, fromDir: string): string | null => {
+    let dir = fromDir
+    for (;;) {
+      const candidate = path.join(dir, 'node_modules', name)
+      try {
+        if (statSync(path.join(candidate, 'package.json')).isFile()) return candidate
+      } catch {
+        // continue walking upward
+      }
+      const parent = path.dirname(dir)
+      if (parent === dir) return null
+      dir = parent
+    }
+  }
+  const visitPkg = (name: string, fromDir: string): void => {
+    const dir = findPkg(name, fromDir)
+    if (!dir || visitedPkgs.has(dir)) return
+    visitedPkgs.add(dir)
+    const rel = path.relative(repoRoot, dir).split(path.sep).join('/')
+    if (!rel.slice('node_modules/'.length).includes('/node_modules/')) prodTopLevel.add(rel)
+    const manifest = JSON.parse(readFileSync(path.join(dir, 'package.json'), 'utf8')) as {
+      dependencies?: Record<string, string>
+      optionalDependencies?: Record<string, string>
+    }
+    for (const dep of Object.keys(manifest.dependencies ?? {})) visitPkg(dep, dir)
+    for (const dep of Object.keys(manifest.optionalDependencies ?? {})) visitPkg(dep, dir)
+  }
+  for (const dep of Object.keys(pkg.dependencies ?? {})) visitPkg(dep, repoRoot)
+
+  const matchedPackages = new Map<string, { files: number; bytes: number }>()
+  const walkMatched = (dir: string, pkgKey: string): void => {
+    const relDir = path.relative(repoRoot, dir).split(path.sep).join('/')
+    if (!matchesNodeModule(relDir, true)) return
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name)
+      const rel = path.relative(repoRoot, full).split(path.sep).join('/')
+      if (entry.isDirectory()) {
+        walkMatched(full, pkgKey)
+      } else if (entry.isFile() && matchesNodeModule(rel, false)) {
+        const current = matchedPackages.get(pkgKey) ?? { files: 0, bytes: 0 }
+        current.files += 1
+        current.bytes += statSync(full).size
+        matchedPackages.set(pkgKey, current)
+      }
+    }
+  }
+  for (const relPkg of [...prodTopLevel].sort()) {
+    walkMatched(path.join(repoRoot, relPkg), relPkg)
   }
 
+  for (const expectedMainPkg of [
+    'node_modules/@electron-toolkit/utils',
+    'node_modules/@rdkit/rdkit',
+    'node_modules/age-encryption',
+    'node_modules/@noble/ciphers',
+    'node_modules/@noble/curves',
+    'node_modules/@noble/hashes',
+    'node_modules/@noble/post-quantum',
+    'node_modules/@scure/base',
+    'node_modules/ajv',
+    'node_modules/fast-deep-equal',
+    'node_modules/fast-uri',
+    'node_modules/json-schema-traverse',
+    'node_modules/require-from-string',
+    'node_modules/glob',
+    'node_modules/semver',
+    'node_modules/yaml',
+    'node_modules/zod'
+  ]) {
+    assert.ok(
+      (matchedPackages.get(expectedMainPkg)?.files ?? 0) > 0,
+      `Electron main runtime package ${expectedMainPkg} must remain included`
+    )
+  }
+
+  for (const matchedPkg of matchedPackages.keys()) {
+    assert.ok(
+      !matchedPkg.startsWith('node_modules/@oh-my-pi/') &&
+        !matchedPkg.startsWith('node_modules/@puppeteer/') &&
+        !matchedPkg.startsWith('node_modules/@babel/') &&
+        !matchedPkg.startsWith('node_modules/@opentelemetry/') &&
+        ![
+          'node_modules/puppeteer-core',
+          'node_modules/chromium-bidi',
+          'node_modules/axe-core',
+          'node_modules/ws',
+          'node_modules/modern-tar',
+          'node_modules/yauzl',
+          'node_modules/fd-slicer',
+          'node_modules/pend',
+          'node_modules/buffer-crc32',
+          'node_modules/mitt'
+        ].includes(matchedPkg),
+      `Compiled-kernel-only package ${matchedPkg} must not be selected into app.asar`
+    )
+  }
+})
+
+test('afterPack rejects leaked kernel packages, raw worker directories, and excluded artifacts in app.asar.unpacked', () => {
   for (const leakedPath of [
+    'node_modules/@oh-my-pi',
+    'node_modules/@oh-my-pi/pi-coding-agent',
+    'node_modules/@oh-my-pi/pi-natives-darwin-arm64',
+    'out/main/agent',
+    'out/main/terminal',
+    'out/shared',
+    'node_modules/puppeteer-core',
+    'node_modules/@puppeteer/browsers',
+    'node_modules/chromium-bidi',
+    'node_modules/axe-core',
+    'node_modules/@babel/parser',
+    'node_modules/@opentelemetry/api',
+    'node_modules/ws',
+    'node_modules/modern-tar',
+    'node_modules/yauzl',
+    'node_modules/fd-slicer',
+    'node_modules/pend',
+    'node_modules/buffer-crc32',
+    'node_modules/mitt',
+    'node_modules/onnxruntime-node',
+    'node_modules/sharp',
     'node_modules/lucide-react',
-    'node_modules/@oh-my-pi/omp-stats/node_modules/react-dom',
-    'node_modules/@opentelemetry/semantic-conventions',
-    'node_modules/@babel/types',
+    'node_modules/react',
     'node_modules/devtools-protocol',
     'node_modules/webdriver-bidi-protocol',
     'node_modules/lru-cache',
     'node_modules/minipass',
     'node_modules/path-scurry',
     'node_modules/glob/dist/commonjs',
+    'node_modules/yargs',
     'node_modules/escalade',
     'node_modules/get-caller-file',
     'node_modules/get-east-asian-width',
     'node_modules/y18n',
-    'node_modules/@puppeteer/browsers/node_modules/yargs',
-    'node_modules/@puppeteer/browsers/lib/main-cli.js',
-    'node_modules/@oh-my-pi/pi-coding-agent/dist/cli.js',
-    'node_modules/@oh-my-pi/pi-coding-agent/src/modes/acp',
-    'node_modules/@oh-my-pi/pi-coding-agent/src/modes/rpc/wire',
-    'node_modules/@oh-my-pi/pi-coding-agent/src/modes/rpc/rpc-mode.ts',
-    'node_modules/@oh-my-pi/pi-coding-agent/src/debug',
-    'node_modules/@oh-my-pi/pi-coding-agent/src/cli/gc-cli.ts',
-    'node_modules/@oh-my-pi/pi-coding-agent/src/commands/gc.ts',
-    'node_modules/@oh-my-pi/pi-ai/THIRD-PARTY-NOTICES.txt',
-    'node_modules/@oh-my-pi/pi-ai/src/providers/openai-responses-wire.ts',
-    'node_modules/@oh-my-pi/pi-utils/src/acp',
-    'node_modules/@oh-my-pi/pi-tui/src/apps/ps-top.ts',
-    'node_modules/@oh-my-pi/pi-mnemopi/src/cli.ts',
-    'node_modules/@oh-my-pi/omp-stats/dist/client',
-    'node_modules/@oh-my-pi/omptype/dist',
-    'node_modules/@oh-my-pi/pi-catalog/src/compat/rules',
-    'node_modules/@oh-my-pi/pi-ai/src/providers/cursor/proto',
     'node_modules/@noble/curves/src',
     'node_modules/@noble/curves/bls12-381.js',
     'node_modules/@noble/ciphers/aes.js',
@@ -364,10 +448,6 @@ test('packaged bundle excludes proven-unused transitive packages and non-runtime
     'node_modules/ajv/lib',
     'node_modules/yaml/browser',
     'node_modules/yaml/dist/cli.mjs',
-    'node_modules/axe-core/sri-history.json',
-    'node_modules/chromium-bidi/lib/iife',
-    'node_modules/chromium-bidi/lib/protocol-parser',
-    'node_modules/chromium-bidi/node_modules/zod',
     'node_modules/zod/v3'
   ]) {
     const fakeUnpacked = mkdtempSync(path.join(tmpdir(), 'phi-unpacked-guard-'))
@@ -386,61 +466,12 @@ test('packaged bundle excludes proven-unused transitive packages and non-runtime
   }
 })
 
-test('deduplicated @oh-my-pi THIRD-PARTY-NOTICES.txt copies are SHA-256 identical to canonical copy', () => {
-  assert.deepEqual(mismatchedOmpNotices(repoRoot), [])
-
-  const fakeRoot = mkdtempSync(path.join(tmpdir(), 'phi-omp-notices-'))
-  try {
-    const canonical = path.join(
-      fakeRoot,
-      'node_modules',
-      '@oh-my-pi',
-      'pi-coding-agent',
-      'THIRD-PARTY-NOTICES.txt'
-    )
-    const sibling = path.join(
-      fakeRoot,
-      'node_modules',
-      '@oh-my-pi',
-      'pi-ai',
-      'THIRD-PARTY-NOTICES.txt'
-    )
-    mkdirSync(path.dirname(canonical), { recursive: true })
-    mkdirSync(path.dirname(sibling), { recursive: true })
-    writeFileSync(canonical, 'identical notice text\n')
-    writeFileSync(sibling, 'identical notice text\n')
-    assert.deepEqual(mismatchedOmpNotices(fakeRoot), [])
-    assert.doesNotThrow(() => {
-      const canonicalOnly = mkdtempSync(path.join(tmpdir(), 'phi-omp-canonical-'))
-      try {
-        const unpackedCanonical = path.join(
-          canonicalOnly,
-          'node_modules',
-          '@oh-my-pi',
-          'pi-coding-agent',
-          'THIRD-PARTY-NOTICES.txt'
-        )
-        mkdirSync(path.dirname(unpackedCanonical), { recursive: true })
-        writeFileSync(unpackedCanonical, 'canonical notice\n')
-        assertNoExcludedLocalModelPackages(canonicalOnly)
-      } finally {
-        rmSync(canonicalOnly, { recursive: true, force: true })
-      }
-    })
-
-    writeFileSync(sibling, 'different notice text\n')
-    assert.deepEqual(mismatchedOmpNotices(fakeRoot), ['@oh-my-pi/pi-ai/THIRD-PARTY-NOTICES.txt'])
-  } finally {
-    rmSync(fakeRoot, { recursive: true, force: true })
-  }
-})
-
 test('electron-builder distributes the remote helper outside the asar', () => {
   assert.deepEqual(missingExtraResourceMappings(repoRoot), [])
   assert.deepEqual(forbiddenExtraResourceMappings(repoRoot), [])
 })
 
-test('electron-builder does not ship retired phi-extension extraResources while keeping local worker asarUnpack intact', () => {
+test('electron-builder does not ship retired phi-extension extraResources or unpack raw worker sources', () => {
   const config = parse(readFileSync(path.join(repoRoot, 'electron-builder.yml'), 'utf8')) as {
     asarUnpack: string[]
     extraResources?: Array<string | { from?: string; to?: string }>
@@ -448,6 +479,10 @@ test('electron-builder does not ship retired phi-extension extraResources while 
   assert.deepEqual(forbiddenExtraResourceMappings(repoRoot), [])
   assert.deepEqual(
     uncoveredPaths(config.asarUnpack, ['out/main/agent/engine/phi-extension/index.ts']),
+    ['out/main/agent/engine/phi-extension/index.ts']
+  )
+  assert.deepEqual(
+    uncoveredPaths(config.asarUnpack, ['resources/skills/create-wrapper/SKILL.md']),
     []
   )
 
@@ -649,7 +684,7 @@ test('Windows packaging requires unchanged native and WSL runtime binaries', (t)
   assert.throws(() => assertBundledWindowsRuntimes(root, manifest), /checksum mismatch.*linux-x64/u)
 })
 
-test('Linux afterPack rejects a missing or non-executable x64 Bun', async () => {
+test('Linux afterPack rejects a missing or non-executable x64 Bun and leaked unpacked worker assets', async () => {
   const root = mkdtempSync(path.join(tmpdir(), 'phi-linux-packaged-bun-'))
   const bunPath = path.join(root, 'runtime', 'bun', 'linux-x64', 'bun')
   const context = {
@@ -664,6 +699,13 @@ test('Linux afterPack rejects a missing or non-executable x64 Bun', async () => 
     mkdirSync(path.dirname(bunPath), { recursive: true })
     writeFileSync(bunPath, '#!/bin/sh\n')
     await assert.rejects(() => afterPack(context), /not executable.*linux-x64/u)
+    chmodSync(bunPath, 0o755)
+    mkdirSync(path.join(root, 'app.asar.unpacked', 'resources', 'skills'), { recursive: true })
+    await assert.doesNotReject(() => afterPack(context))
+    mkdirSync(path.join(root, 'app.asar.unpacked', 'node_modules', '@oh-my-pi'), {
+      recursive: true
+    })
+    await assert.rejects(() => afterPack(context), /leaked.*@oh-my-pi/u)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

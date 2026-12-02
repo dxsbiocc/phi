@@ -28,9 +28,10 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
 
 import semver from 'semver'
+
+import packageJson from '../../../package.json' with { type: 'json' }
 
 import type {
   FeaturedMcpConnector,
@@ -862,8 +863,7 @@ export function disableFeaturedApiKeyAutoDiscovery(agentDir = getPhiAgentDir()):
 }
 
 function readAppVersion(): string {
-  const path = fileURLToPath(new URL('../../../package.json', import.meta.url))
-  const value = JSON.parse(readFileSync(path, 'utf8')) as { version?: unknown }
+  const value: { version?: unknown } = packageJson
   if (typeof value.version !== 'string') throw new Error('package.json version is missing')
   return value.version
 }

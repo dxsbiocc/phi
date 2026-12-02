@@ -6,11 +6,21 @@ import { createInterface } from 'node:readline'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import {
+  PHI_COMPILED_WORKER_SELECTORS,
+  PHI_RESOURCES_PATH_ENV,
+  resolvePhiResourcesPath,
+  stripBunBeBunEnv
+} from '../../../shared/compiled-worker-selectors'
 import { CodedError } from '../../../shared/errorCodes'
 import { writeAppLog } from '../app-logger'
 import { getPhiAgentDir } from '../runtime-paths'
 import { findExternalWorkerScript, sourceCheckoutPath } from '../../source-checkout-path'
-import { resolveBunExecutable, workerPathWithBun } from './bun-executable'
+import { findBunExecutable, resolveBunExecutable, workerPathWithBun } from './bun-executable'
+import {
+  resolveDesktopWorkerLaunch,
+  type DesktopWorkerLaunchSpec
+} from './kernel-client/packaged-worker-launch'
 import { ConfiguredStdioProbeError } from './mcp/configured-stdio-probe-error'
 import { resolveWorkerProxyEnv } from './worker-proxy-env'
 import { phiEventFromWire } from './events'
@@ -259,25 +269,76 @@ function createBridgeError(message: string, stack?: string, detail?: string): Er
 
 export type WorkerSpawner = (workerPath: string, agentDir: string) => ChildProcessWithoutNullStreams
 
-function spawnBunWorker(workerPath: string, agentDir: string): ChildProcessWithoutNullStreams {
-  const resourcesPath = process.resourcesPath
-  const bunPath = resolveBunExecutable({
-    resourcesPath: typeof resourcesPath === 'string' ? resourcesPath : undefined
+export interface OmpWorkerSpawnConfig {
+  readonly command: string
+  readonly args: string[]
+  readonly env: NodeJS.ProcessEnv
+}
+
+export interface OmpWorkerSpawnOptions {
+  readonly env?: NodeJS.ProcessEnv
+  readonly resourcesPath?: string
+  readonly findBun?: () => string | undefined
+  readonly resolveBun?: () => string
+}
+
+export function buildOmpWorkerSpawnConfig(
+  launch: DesktopWorkerLaunchSpec,
+  agentDir: string,
+  options: OmpWorkerSpawnOptions = {}
+): OmpWorkerSpawnConfig {
+  const baseEnv = options.env ?? process.env
+  const resourcesPath =
+    options.resourcesPath !== undefined
+      ? options.resourcesPath || undefined
+      : resolvePhiResourcesPath(baseEnv)
+  const env: NodeJS.ProcessEnv = {
+    ...stripBunBeBunEnv(baseEnv),
+    ...resolveWorkerProxyEnv(baseEnv),
+    PI_CODING_AGENT_DIR: agentDir,
+    OMP_APP_NAME: 'Phi',
+    ...(resourcesPath ? { [PHI_RESOURCES_PATH_ENV]: resourcesPath } : {})
+  }
+  if (launch.mode === 'compiled-kernel') {
+    const bunPath = (
+      options.findBun ?? (() => findBunExecutable({ env: baseEnv, resourcesPath }))
+    )()
+    if (bunPath) env.PATH = workerPathWithBun(bunPath, baseEnv.PATH)
+    return { command: launch.executable, args: [...launch.args], env }
+  }
+  const bunPath = (
+    options.resolveBun ?? (() => resolveBunExecutable({ env: baseEnv, resourcesPath }))
+  )()
+  env.PATH = workerPathWithBun(bunPath, baseEnv.PATH)
+  return { command: bunPath, args: [launch.scriptPath], env }
+}
+
+function resolveOmpWorkerLaunch(): DesktopWorkerLaunchSpec {
+  const bundleDir = dirname(fileURLToPath(import.meta.url))
+  return resolveDesktopWorkerLaunch({
+    selector: PHI_COMPILED_WORKER_SELECTORS.ompWorker,
+    sourceRelativePath: 'src/main/agent/engine/in-process/main.ts',
+    explicitScriptPath: process.env.PHI_OMP_WORKER_PATH,
+    unpackedCandidates: [
+      join(bundleDir, 'agent', 'engine', 'in-process', 'main.ts'),
+      join(bundleDir, 'engine', 'in-process', 'main.ts')
+    ],
+    bundleDir,
+    label: 'OMP worker'
   })
-  return spawn(bunPath, [workerPath], {
+}
+
+function spawnDefaultOmpWorker(agentDir: string): ChildProcessWithoutNullStreams {
+  const config = buildOmpWorkerSpawnConfig(resolveOmpWorkerLaunch(), agentDir)
+  return spawn(config.command, config.args, {
     cwd: process.cwd(),
-    env: {
-      ...process.env,
-      ...resolveWorkerProxyEnv(process.env),
-      PATH: workerPathWithBun(bunPath, process.env.PATH),
-      PI_CODING_AGENT_DIR: agentDir,
-      OMP_APP_NAME: 'Phi'
-    },
+    env: config.env,
     stdio: ['pipe', 'pipe', 'pipe']
   })
 }
 
 export class OmpBridge extends EventEmitter {
+  private readonly customSpawnWorker?: WorkerSpawner
   private child: ChildProcessWithoutNullStreams | null = null
   // Workers we stopped on purpose, so their exit is not reported as a crash.
   private readonly stoppedChildren = new WeakSet<ChildProcessWithoutNullStreams>()
@@ -297,10 +358,11 @@ export class OmpBridge extends EventEmitter {
   private stderrTail = ''
 
   constructor(
-    private readonly spawnWorker: WorkerSpawner = spawnBunWorker,
+    spawnWorker?: WorkerSpawner,
     readonly hostServices = new HostServiceRegistry()
   ) {
     super()
+    this.customSpawnWorker = spawnWorker
   }
 
   /**
@@ -647,10 +709,11 @@ export class OmpBridge extends EventEmitter {
       this.activeSessions.clear()
       this.cancelIdleStop()
     }
-    const workerPath = resolveWorkerPath()
     const agentDir = getPhiAgentDir()
     this.stderrTail = ''
-    const child = this.spawnWorker(workerPath, agentDir)
+    const child = this.customSpawnWorker
+      ? this.customSpawnWorker(resolveWorkerPath(), agentDir)
+      : spawnDefaultOmpWorker(agentDir)
     this.child = child
 
     const stdout = createInterface({ input: child.stdout })

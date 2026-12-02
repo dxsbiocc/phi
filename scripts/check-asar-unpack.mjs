@@ -1,23 +1,19 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
-// Fails when electron-builder.yml's `asarUnpack` misses anything the OMP worker
-// needs on disk at runtime (see scripts/build/omp-worker-closure.mjs). bun
-// runs the worker and cannot read inside app.asar, so a miss means the
-// packaged app cannot start a chat turn.
-import { createHash } from 'node:crypto'
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+// Enforces packaged app invariants in electron-builder.yml:
+// - `resources/**` stays in `asarUnpack` so compiled `phi-kernel` can read
+//   skills, palettes, and agents on disk.
+// - Neither legacy raw Bun worker sources (`out/main/agent`, `out/main/terminal`,
+//   `out/shared`) nor compiled-kernel-only packages (`@oh-my-pi/*`, Puppeteer,
+//   etc.) or disabled local-model packages are unpacked or packed into app.asar.
+// - Platform `extraResources` ship compiled kernels, helpers, and runtimes,
+//   without retired `phi-extension` mappings.
+import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parse } from 'yaml'
-import {
-  collectOmpWorkerPackageDirs,
-  EXCLUDED_OPTIONAL_WORKER_PACKAGES,
-  ompWorkerOutputFiles
-} from './build/omp-worker-closure.mjs'
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
-// Directories the OMP copy plugin writes into, checked as built when present.
-const BUILT_WORKER_DIRS = ['out/main/agent', 'out/shared']
 const REQUIRED_EXTRA_RESOURCE_MAPPINGS = [
   { section: 'extraResources', from: 'resources/remote-helper', to: 'remote-helper' },
   {
@@ -72,6 +68,33 @@ const REQUIRED_EXTRA_RESOURCE_MAPPINGS = [
   }
 ]
 
+export const REQUIRED_COMPILED_WORKER_EXCLUSIONS = Object.freeze([
+  '!out/main/agent/**',
+  '!out/shared/**',
+  '!out/main/terminal/**',
+  '!**/node_modules/@oh-my-pi/**',
+  '!**/node_modules/puppeteer-core{,/**}',
+  '!**/node_modules/@puppeteer/**',
+  '!**/node_modules/chromium-bidi{,/**}',
+  '!**/node_modules/axe-core{,/**}',
+  '!**/node_modules/@babel/**',
+  '!**/node_modules/@opentelemetry/**',
+  '!**/node_modules/ws{,/**}',
+  '!**/node_modules/modern-tar{,/**}',
+  '!**/node_modules/yauzl{,/**}',
+  '!**/node_modules/fd-slicer{,/**}',
+  '!**/node_modules/pend{,/**}',
+  '!**/node_modules/buffer-crc32{,/**}',
+  '!**/node_modules/mitt{,/**}'
+])
+
+const REQUIRED_UNPACK_PATHS = Object.freeze([
+  'resources/skills',
+  'resources/skills/create-wrapper/SKILL.md',
+  'resources/agents',
+  'resources/palettes'
+])
+
 export function globToRegExp(glob) {
   let pattern = ''
   for (let index = 0; index < glob.length; index += 1) {
@@ -101,6 +124,13 @@ export function readAsarUnpackGlobs(root = repoRoot) {
   const globs = config?.asarUnpack
   if (!Array.isArray(globs)) throw new Error('electron-builder.yml has no asarUnpack list')
   return globs
+}
+
+export function readFileGlobs(root = repoRoot) {
+  const config = parse(readFileSync(path.join(root, 'electron-builder.yml'), 'utf8'))
+  const files = config?.files
+  if (!Array.isArray(files)) throw new Error('electron-builder.yml has no files list')
+  return files
 }
 
 const EXTRA_RESOURCE_SECTIONS = [
@@ -169,82 +199,122 @@ export function forbiddenExtraResourceMappings(root = repoRoot) {
   return violations
 }
 
-function listFiles(root, dir) {
-  const absolute = path.join(root, dir)
-  if (!existsSync(absolute)) return []
-  return readdirSync(absolute, { recursive: true, withFileTypes: true })
-    .filter((entry) => entry.isFile())
-    .map((entry) =>
-      path.relative(root, path.join(entry.parentPath, entry.name)).split(path.sep).join('/')
-    )
-}
-
-/** Paths that must land in app.asar.unpacked for the worker to run. */
-export function requiredUnpackPaths(root = repoRoot) {
-  return [
-    // readAppVersion() resolves ../../../package.json from out/main/agent/.
-    'package.json',
-    ...ompWorkerOutputFiles(root),
-    ...BUILT_WORKER_DIRS.flatMap((dir) => listFiles(root, dir)),
-    ...collectOmpWorkerPackageDirs(root).map((dir) => `${dir}/package.json`)
-  ]
+/** Paths that must land in app.asar.unpacked so phi-kernel can read them on disk. */
+export function requiredUnpackPaths() {
+  return [...REQUIRED_UNPACK_PATHS]
 }
 
 export function checkAsarUnpack(root = repoRoot) {
-  return [...new Set(uncoveredPaths(readAsarUnpackGlobs(root), requiredUnpackPaths(root)))]
+  return [...new Set(uncoveredPaths(readAsarUnpackGlobs(root), requiredUnpackPaths()))]
 }
 
-const EXTRA_EXCLUDED_UNPACK_PACKAGES = [
-  'sharp',
-  '@img/colour',
+const FORBIDDEN_UNPACK_PACKAGES = [
+  // Compiled-kernel-only packages (embedded inside Resources/kernel/.../phi-kernel)
+  '@oh-my-pi/pi-coding-agent',
+  '@oh-my-pi/pi-natives',
+  '@oh-my-pi/pi-catalog',
+  '@oh-my-pi/pi-ai',
+  '@oh-my-pi/pi-tui',
+  '@oh-my-pi/pi-utils',
+  '@oh-my-pi/pi-agent-core',
+  '@oh-my-pi/pi-mnemopi',
+  '@oh-my-pi/omp-stats',
+  '@oh-my-pi/omptype',
+  '@oh-my-pi/pi-wire',
+  '@oh-my-pi/snapcompact',
+  'puppeteer-core',
+  '@puppeteer/browsers',
+  'chromium-bidi',
+  'axe-core',
+  '@babel/parser',
+  'ws',
+  '@opentelemetry/api',
+  'modern-tar',
+  'yauzl',
+  'fd-slicer',
+  'pend',
+  'buffer-crc32',
+  'mitt',
+  // Disabled local ONNX, speech, and image-codec packages
+  '@huggingface/transformers',
+  'fastembed',
+  'onnxruntime-common',
+  'onnxruntime-node',
+  'onnxruntime-web',
+  'sherpa-onnx-node',
   'sherpa-onnx-darwin-arm64',
   'sherpa-onnx-linux-x64',
   'sherpa-onnx-win-x64',
+  'sharp',
+  '@img/colour',
+  // Unused browser SPA, OTLP, type-only, glob-transitive, and CLI packages
+  'lucide-react',
+  'react',
+  'react-dom',
+  'scheduler',
+  '@opentelemetry/api-logs',
+  '@opentelemetry/context-async-hooks',
+  '@opentelemetry/core',
+  '@opentelemetry/exporter-logs-otlp-proto',
+  '@opentelemetry/exporter-metrics-otlp-http',
+  '@opentelemetry/exporter-metrics-otlp-proto',
+  '@opentelemetry/exporter-trace-otlp-proto',
+  '@opentelemetry/otlp-exporter-base',
+  '@opentelemetry/otlp-transformer',
+  '@opentelemetry/resources',
+  '@opentelemetry/sdk-logs',
+  '@opentelemetry/sdk-metrics',
+  '@opentelemetry/sdk-trace',
+  '@opentelemetry/sdk-trace-base',
+  '@opentelemetry/sdk-trace-node',
+  '@opentelemetry/semantic-conventions',
+  '@babel/types',
+  'devtools-protocol',
+  'typed-query-selector',
+  'webdriver-bidi-protocol',
   '@types/node',
   'protobufjs',
   'flatbuffers',
+  'lru-cache',
+  'minipass',
+  'path-scurry',
+  'minimatch',
   'brace-expansion',
   'balanced-match',
   'detect-libc',
-  'platform'
+  'platform',
+  'yargs',
+  'escalade',
+  'get-caller-file',
+  'get-east-asian-width',
+  'y18n'
+]
+
+const FORBIDDEN_UNPACK_WORKER_PATHS = [
+  'out/main/agent/engine/in-process/main.ts',
+  'out/main/agent/engine/rpc/desktop-project-memory-sdk-worker.ts',
+  'out/main/terminal/terminal-worker.ts',
+  'out/main/terminal/terminal-supervisor.ts',
+  'out/shared/terminalTypes.ts',
+  'out/main/file-preview-media.ts',
+  'out/main/source-checkout-path.ts'
 ]
 
 export function forbiddenAsarUnpackGlobs(root = repoRoot) {
   const globs = readAsarUnpackGlobs(root)
   const forbiddenPaths = [
-    ...EXCLUDED_OPTIONAL_WORKER_PACKAGES,
-    ...EXTRA_EXCLUDED_UNPACK_PACKAGES
-  ].map((name) => `node_modules/${name}/package.json`)
+    ...FORBIDDEN_UNPACK_PACKAGES.map((name) => `node_modules/${name}/package.json`),
+    ...FORBIDDEN_UNPACK_WORKER_PATHS
+  ]
   return globs.filter((glob) => {
     const matcher = globToRegExp(glob)
     return forbiddenPaths.some((filePath) => matcher.test(filePath))
   })
 }
 
-const CANONICAL_OMP_NOTICE_PKG = 'pi-coding-agent'
-const OMP_NOTICE_FILE = 'THIRD-PARTY-NOTICES.txt'
-
-function sha256Of(filePath) {
-  return createHash('sha256').update(readFileSync(filePath)).digest('hex')
-}
-
-export function mismatchedOmpNotices(root = repoRoot) {
-  const ompScopeDir = path.join(root, 'node_modules', '@oh-my-pi')
-  const canonicalNotice = path.join(ompScopeDir, CANONICAL_OMP_NOTICE_PKG, OMP_NOTICE_FILE)
-  if (!existsSync(canonicalNotice) || !statSync(canonicalNotice).isFile()) {
-    return [`@oh-my-pi/${CANONICAL_OMP_NOTICE_PKG}/${OMP_NOTICE_FILE} (missing canonical copy)`]
-  }
-  const canonicalDigest = sha256Of(canonicalNotice)
-  const mismatched = []
-  for (const entry of readdirSync(ompScopeDir, { withFileTypes: true })) {
-    if (!entry.isDirectory() || entry.name === CANONICAL_OMP_NOTICE_PKG) continue
-    const siblingNotice = path.join(ompScopeDir, entry.name, OMP_NOTICE_FILE)
-    if (!existsSync(siblingNotice) || !statSync(siblingNotice).isFile()) continue
-    if (sha256Of(siblingNotice) !== canonicalDigest) {
-      mismatched.push(`@oh-my-pi/${entry.name}/${OMP_NOTICE_FILE}`)
-    }
-  }
-  return mismatched.sort()
+export function missingCompiledWorkerExclusions(root = repoRoot) {
+  const files = readFileGlobs(root)
+  return REQUIRED_COMPILED_WORKER_EXCLUSIONS.filter((exclusion) => !files.includes(exclusion))
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -252,16 +322,16 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const missingResources = missingExtraResourceMappings()
   const forbiddenResources = forbiddenExtraResourceMappings()
   const forbiddenUnpacks = forbiddenAsarUnpackGlobs()
-  const mismatchedNotices = mismatchedOmpNotices()
+  const missingWorkerExclusions = missingCompiledWorkerExclusions()
   if (
     missing.length > 0 ||
     missingResources.length > 0 ||
     forbiddenResources.length > 0 ||
     forbiddenUnpacks.length > 0 ||
-    mismatchedNotices.length > 0
+    missingWorkerExclusions.length > 0
   ) {
     if (missing.length > 0) {
-      console.error('electron-builder.yml asarUnpack misses files the OMP worker needs at runtime:')
+      console.error('electron-builder.yml asarUnpack misses required runtime resources:')
       for (const filePath of missing) console.error(`  - ${filePath}`)
     }
     if (missingResources.length > 0) {
@@ -273,16 +343,16 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       for (const mapping of forbiddenResources) console.error(`  - ${mapping}`)
     }
     if (forbiddenUnpacks.length > 0) {
-      console.error('electron-builder.yml asarUnpack matches excluded packages:')
+      console.error(
+        'electron-builder.yml asarUnpack matches excluded packages or legacy raw workers:'
+      )
       for (const glob of forbiddenUnpacks) console.error(`  - ${glob}`)
     }
-    if (mismatchedNotices.length > 0) {
-      console.error(
-        'electron-builder.yml deduplicates @oh-my-pi THIRD-PARTY-NOTICES.txt but copies differ:'
-      )
-      for (const notice of mismatchedNotices) console.error(`  - ${notice}`)
+    if (missingWorkerExclusions.length > 0) {
+      console.error('electron-builder.yml files misses compiled-worker exclusions:')
+      for (const exclusion of missingWorkerExclusions) console.error(`  - ${exclusion}`)
     }
     process.exit(1)
   }
-  console.log('asarUnpack covers the OMP worker closure and packaged helper resources.')
+  console.log('asarUnpack and files match the compiled-kernel packaging layout.')
 }
