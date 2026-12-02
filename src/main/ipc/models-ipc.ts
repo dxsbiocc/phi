@@ -67,7 +67,10 @@ export function registerModelsIpc(options: ModelsIpcOptions): void {
       modelId: model.id,
       name: model.name,
       supportsImages: model.supportsImages ?? false,
-      thinkingLevels: getSupportedThinkingLevels(model)
+      thinkingLevels: getSupportedThinkingLevels(model),
+      ...(model.cursorRichRoutes ? { cursorRichRoutes: true as const } : {}),
+      ...(model.isProviderDefault ? { isProviderDefault: true as const } : {}),
+      ...(model.isRecommended ? { isRecommended: true as const } : {})
     }))
   })
   ipcMain.handle(

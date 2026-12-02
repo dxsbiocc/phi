@@ -60,6 +60,7 @@ export class KernelRoutedSessionDriver implements RoutedSessionDriver {
       text,
       options: promptWireOptions(raw),
       clientRunKey,
+      ...(raw?.modelSelection === 'automatic' ? { modelSelection: 'automatic' } : {}),
       ...(typeof raw?.synthetic === 'boolean' ? { synthetic: raw.synthetic } : {}),
       ...(typeof raw?.userInitiated === 'boolean' ? { userInitiated: raw.userInitiated } : {})
     }

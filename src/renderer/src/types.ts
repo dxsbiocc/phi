@@ -354,6 +354,9 @@ export interface ModelOption {
   name: string
   supportsImages?: boolean
   thinkingLevels: ThinkingLevel[]
+  cursorRichRoutes?: boolean
+  isProviderDefault?: boolean
+  isRecommended?: boolean
 }
 
 export interface AuthProgressEvent {

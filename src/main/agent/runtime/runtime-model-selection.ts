@@ -20,6 +20,21 @@ export function selectableRuntimeModels(runtime: ModelRuntime): RuntimeModel[] {
   return runtime.getModels().filter(isSelectableRuntimeModel)
 }
 
+export function pickPreferredRuntimeModel(
+  models: readonly RuntimeModel[]
+): RuntimeModel | undefined {
+  const nonCursor = models.filter((model) => model.provider !== 'cursor')
+  const cursor = models.filter((model) => model.provider === 'cursor')
+  for (const group of [nonCursor, cursor]) {
+    const providerDefault = group.find((model) => model.isProviderDefault)
+    if (providerDefault) return providerDefault
+    const recommended = group.find((model) => model.isRecommended)
+    if (recommended) return recommended
+    if (group[0]) return group[0]
+  }
+  return models[0]
+}
+
 export async function resolveAutomaticInitialModel(
   runtime: ModelRuntime,
   options: { remote?: boolean } = {}
@@ -43,10 +58,7 @@ export async function resolveAutomaticInitialModel(
     (model) =>
       configured.has(model.provider) && (!options.remote || model.cursorRichRoutes !== true)
   )
-  return (
-    eligible.find((model) => model.provider !== 'cursor') ??
-    eligible.find((model) => model.provider === 'cursor')
-  )
+  return pickPreferredRuntimeModel(eligible)
 }
 
 export async function resolveSessionCreateModel(options: {

@@ -932,7 +932,11 @@ declare global {
           providerId: string
           modelId: string
           name: string
+          supportsImages?: boolean
           thinkingLevels: Array<'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'>
+          cursorRichRoutes?: boolean
+          isProviderDefault?: boolean
+          isRecommended?: boolean
         }>
       >
       selectModel: (

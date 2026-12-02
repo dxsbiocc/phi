@@ -277,7 +277,11 @@ type ModelOption = {
   providerId: string
   modelId: string
   name: string
+  supportsImages?: boolean
   thinkingLevels: ThinkingLevel[]
+  cursorRichRoutes?: boolean
+  isProviderDefault?: boolean
+  isRecommended?: boolean
 }
 
 type SelectedModel = {

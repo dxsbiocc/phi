@@ -123,12 +123,18 @@ function hasCursorRichRoutes(model: PhiModel): boolean {
 }
 
 export function serializeModel(model: PhiModel): RuntimeModelSummary {
+  const catalogFlags = model as PhiModel & {
+    isProviderDefault?: boolean
+    isRecommended?: boolean
+  }
   return {
     provider: model.provider,
     id: model.id,
     name: model.name || model.id,
     reasoning: Boolean(model.reasoning),
     supportsImages: model.input.includes('image'),
+    ...(catalogFlags.isProviderDefault ? { isProviderDefault: true as const } : {}),
+    ...(catalogFlags.isRecommended ? { isRecommended: true as const } : {}),
     ...(hasCursorRichRoutes(model) ? { cursorRichRoutes: true as const } : {}),
     ...(serializeThinkingMap(model) ? { thinkingLevelMap: serializeThinkingMap(model) } : {})
   }

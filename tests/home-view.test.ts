@@ -7,6 +7,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createTheme, ThemeProvider } from '@mui/material'
 import { HomeView } from '../src/renderer/src/features/home/HomeView'
+import { resolveHomePromptModel } from '../src/renderer/src/features/home/lib/homePromptModel'
 import { HomeOverviewCards } from '../src/renderer/src/features/home/components/HomeOverviewCards'
 import { HomeResourceCategoryIcon } from '../src/renderer/src/features/home/components/HomeResourceCategoryIcon'
 import { HomePeriodSummary } from '../src/renderer/src/features/home/components/HomePeriodSummary'
@@ -322,4 +323,86 @@ test('Wrapper ranking uses persisted run records instead of inventory size', () 
     { id: 'phi/align', name: 'align', count: 2 },
     { id: 'phi/count', name: 'count', count: 1 }
   ])
+})
+
+test('Home prompt filters rich Cursor models for SSH projects and shows red unconfigured warning instead of Automatic', () => {
+  const remoteProject: Project = {
+    id: 'fig2',
+    name: 'Fig2',
+    location: {
+      kind: 'ssh',
+      hostProfileId: 'gpu',
+      remoteRoot: '/work/fig2',
+      canonicalRoot: '/work/fig2'
+    },
+    workingDirectory: '/work/fig2',
+    permissionMode: 'ask',
+    createdAt: '2026-10-01T00:00:00.000Z'
+  }
+  const cursorRich = {
+    providerId: 'cursor',
+    modelId: 'claude-4.5-sonnet',
+    name: 'Claude 4.5 Sonnet',
+    thinkingLevels: ['high' as const],
+    cursorRichRoutes: true
+  }
+  const codex = {
+    providerId: 'openai-codex',
+    modelId: 'gpt-5.3-codex',
+    name: 'GPT-5.3 Codex',
+    thinkingLevels: ['high' as const],
+    isRecommended: true
+  }
+
+  assert.deepEqual(resolveHomePromptModel([cursorRich], cursorRich, remoteProject), {
+    models: [],
+    selectedModel: null
+  })
+  assert.deepEqual(resolveHomePromptModel([cursorRich], null, null), {
+    models: [cursorRich],
+    selectedModel: cursorRich
+  })
+  assert.deepEqual(resolveHomePromptModel([cursorRich, codex], cursorRich, remoteProject), {
+    models: [codex],
+    selectedModel: codex
+  })
+
+  setUiLanguage('en')
+  const remoteCursorOnlyMarkup = renderToStaticMarkup(
+    createElement(
+      ThemeProvider,
+      { theme: createTheme() },
+      createElement(HomeView, {
+        sessions: [],
+        sessionsLoading: false,
+        projects: [remoteProject],
+        projectSessionRefreshKey: 0,
+        onFetchProjectSessions: async () => [],
+        resources: {
+          skills: { total: 0, active: 0 },
+          wrappers: { total: 0, active: 0 },
+          connectors: { total: 0, active: 0 },
+          plugins: { total: 0, active: 0 }
+        },
+        wrapperRuns: [],
+        wrapperCatalog: [],
+        lastClosedSessionPath: null,
+        onLoadResources: async () => undefined,
+        models: [cursorRich],
+        selectedModel: cursorRich,
+        thinkingLevel: 'high',
+        busy: false,
+        onSelectModel: () => undefined,
+        onSelectThinkingLevel: () => undefined,
+        projectSelection: { key: 1, projectId: 'fig2' },
+        onNewProject: () => undefined,
+        onOpenSession: () => undefined,
+        onStartPrompt: async () => undefined
+      })
+    )
+  )
+  assert.match(remoteCursorOnlyMarkup, /data-phi-model-unconfigured="true"/)
+  assert.match(remoteCursorOnlyMarkup, />No model configured</)
+  assert.doesNotMatch(remoteCursorOnlyMarkup, />Automatic</)
+  setUiLanguage('zh-CN')
 })

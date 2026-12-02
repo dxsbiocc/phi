@@ -93,7 +93,11 @@ function appSessionGetter(context: Record<string, unknown>): () => string | numb
 /** Run the whole production hook, including its deferred IPC continuations. */
 async function harness(
   overrides: Partial<Api> = {},
-  selectionScope: ModelSelectionScope = 'session'
+  selectionScope: ModelSelectionScope = 'session',
+  options: {
+    providers?: Array<{ providerId: string; configured: boolean }>
+    isRemoteTarget?: () => boolean
+  } = {}
 ): Promise<{
   read: () => ModelSelectionState
   refreshAvailability: () => void
@@ -212,9 +216,10 @@ async function harness(
     providers: unknown[],
     onError: (error: unknown, fallback: string) => void,
     getSessionKey: () => string | number,
-    getSelectionScope: () => ModelSelectionScope
+    getSelectionScope: () => ModelSelectionScope,
+    getIsRemoteTarget?: () => boolean
   ) => ModelSelectionState
-  const providers = [{ providerId: 'fixture', configured: true }]
+  const providers = options.providers ?? [{ providerId: 'fixture', configured: true }]
   const onError = (error: unknown, fallback: string): void => {
     errors.push({ error, fallback })
   }
@@ -227,7 +232,7 @@ async function harness(
   const getSelectionScope = (): ModelSelectionScope => selectionScope
   const read = (): ModelSelectionState => {
     cursor = 0
-    const state = hook(providers, onError, getSessionKey, getSelectionScope)
+    const state = hook(providers, onError, getSessionKey, getSelectionScope, options.isRemoteTarget)
     for (const effect of effects.splice(0)) effect()
     return state
   }
@@ -673,17 +678,52 @@ test('a nonreasoning model succeeds while undefined thinking reads preserve a va
   assert.equal(f.errors.length, 0)
 })
 
-test('selecting automatic persists null through the model IPC and reconciliation', async () => {
-  const calls: unknown[][] = []
-  const f = await harness({
-    selectModel: async (...args) => {
-      calls.push(args)
-    }
+test('a null backend selection auto-selects a concrete configured model and stays null when unconfigured', async () => {
+  const recommended: ModelOption = {
+    providerId: 'fixture',
+    modelId: 'recommended',
+    name: 'Recommended',
+    thinkingLevels: ['high'],
+    isRecommended: true
+  }
+  const configured = await harness({
+    listModels: async () => [models[0], recommended],
+    getSelectedModel: async () => null
   })
-  await f.read().onSelectModel(null)
-  assert.deepEqual(calls, [[null, null, 'session']])
-  assert.equal(f.read().selectedModel, null)
-  assert.equal(f.errors.length, 0)
+  assert.equal(configured.read().selectedModel, recommended)
+  assert.equal(configured.errors.length, 0)
+
+  const unconfigured = await harness(
+    {
+      listModels: async () => [models[0], recommended],
+      getSelectedModel: async () => null
+    },
+    'session',
+    { providers: [{ providerId: 'fixture', configured: false }] }
+  )
+  assert.equal(unconfigured.read().availableModels.length, 0)
+  assert.equal(unconfigured.read().selectedModel, null)
+
+  const cursorRichOnly: ModelOption = {
+    providerId: 'cursor',
+    modelId: 'claude-rich',
+    name: 'Claude Rich',
+    thinkingLevels: ['high'],
+    cursorRichRoutes: true
+  }
+  const remoteWithoutCompatibleModels = await harness(
+    {
+      listModels: async () => [cursorRichOnly],
+      getSelectedModel: async () => null
+    },
+    'session',
+    {
+      providers: [{ providerId: 'cursor', configured: true }],
+      isRemoteTarget: () => true
+    }
+  )
+  assert.equal(remoteWithoutCompatibleModels.read().availableModels.length, 0)
+  assert.equal(remoteWithoutCompatibleModels.read().selectedModel, null)
 })
 
 test('new-session model and thinking controls keep their draft scope through IPC reconciliation', async () => {

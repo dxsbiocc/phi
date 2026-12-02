@@ -234,7 +234,7 @@ test('session mode and thinking controls translate labels while preserving enum 
   assert.equal(thinking.thinkingLevel, 'high')
 })
 
-test('model selector shows a red warning instead of Automatic when no models are configured', () => {
+test('model selector shows a red warning when unconfigured and auto-selects a concrete model without Automatic', () => {
   const theme = createTheme({
     palette: {
       error: { main: '#dc2626' }
@@ -247,7 +247,7 @@ test('model selector shows a red warning instead of Automatic when no models are
     thinkingLevel: 'high' as const,
     onSelectThinkingLevel: () => undefined
   }
-  const automaticWithModels = {
+  const configuredWithoutExplicitSelection = {
     models: [
       {
         providerId: 'openai',
@@ -272,16 +272,17 @@ test('model selector shows a red warning instead of Automatic when no models are
   assert.doesNotMatch(englishUnconfigured, /data-phi-model-thinking=/)
   assert.match(englishUnconfigured, /#dc2626/)
 
-  const englishAutomatic = renderToStaticMarkup(
+  const englishConcrete = renderToStaticMarkup(
     createElement(
       ThemeProvider,
       { theme },
-      createElement(ModelSelectorControl, automaticWithModels)
+      createElement(ModelSelectorControl, configuredWithoutExplicitSelection)
     )
   )
-  assert.match(text(englishAutomatic), /Automatic/)
-  assert.match(text(englishAutomatic), /High/)
-  assert.doesNotMatch(englishAutomatic, /data-phi-model-unconfigured=/)
+  assert.match(text(englishConcrete), /GPT/)
+  assert.match(text(englishConcrete), /High/)
+  assert.doesNotMatch(text(englishConcrete), /Automatic/)
+  assert.doesNotMatch(englishConcrete, /data-phi-model-unconfigured=/)
 
   setUiLanguage('zh-CN')
   const chineseUnconfigured = renderToStaticMarkup(
@@ -292,22 +293,23 @@ test('model selector shows a red warning instead of Automatic when no models are
   assert.match(chineseUnconfigured, /data-phi-model-unconfigured="true"/)
   assert.match(chineseUnconfigured, /#dc2626/)
 
-  const chineseAutomatic = renderToStaticMarkup(
+  const chineseConcrete = renderToStaticMarkup(
     createElement(
       ThemeProvider,
       { theme },
-      createElement(ModelSelectorControl, automaticWithModels)
+      createElement(ModelSelectorControl, configuredWithoutExplicitSelection)
     )
   )
-  assert.match(text(chineseAutomatic), /自动选择/)
-  assert.match(text(chineseAutomatic), /高/)
+  assert.match(text(chineseConcrete), /GPT/)
+  assert.match(text(chineseConcrete), /高/)
+  assert.doesNotMatch(text(chineseConcrete), /自动选择|Automatic/)
 
   const controlsSource = readFileSync(
     'src/renderer/src/components/chat/ChatComposerControls.tsx',
     'utf8'
   )
-  assert.match(controlsSource, /data-phi-model-automatic="true"/)
-  assert.match(controlsSource, /onClick=\{\(\) => onChooseModel\(null\)\}/)
+  assert.doesNotMatch(controlsSource, /data-phi-model-automatic/)
+  assert.doesNotMatch(controlsSource, /onChooseModel\(null\)/)
 })
 
 test('Notebook reference chip palette IDs stay invariant across interface languages', () => {

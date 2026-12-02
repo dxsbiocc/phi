@@ -11,6 +11,7 @@ import type {
   ThinkingLevel
 } from '../../../types'
 import { useHomePrompt, type HomeProjectSelection } from '../hooks/useHomePrompt'
+import { resolveHomePromptModel } from '../lib/homePromptModel'
 import type { SessionMode } from '../../../../../shared/sessionMode'
 import { HomePromptComposer } from './HomePromptComposer'
 import { PhiMark } from './PhiMark'
@@ -20,6 +21,7 @@ export type HomePromptRequest = {
   text: string
   projectId: string | null
   mode: SessionMode
+  model?: { providerId: string; modelId: string } | null
 }
 
 export type HomeComposerResources = {
@@ -48,7 +50,20 @@ type HomePromptProps = {
 
 export function HomePrompt(props: HomePromptProps): React.JSX.Element {
   useUiLanguage()
-  const prompt = useHomePrompt(props.projects, props.busy, props.projectSelection, props.onStart)
+  const prompt = useHomePrompt(props.projects, props.busy, props.projectSelection, (draft) => {
+    const project = props.projects.find((item) => item.id === draft.projectId) ?? null
+    const current = resolveHomePromptModel(props.models, props.selectedModel, project)
+    return props.onStart({
+      ...draft,
+      model: current.selectedModel
+        ? {
+            providerId: current.selectedModel.providerId,
+            modelId: current.selectedModel.modelId
+          }
+        : null
+    })
+  })
+  const resolved = resolveHomePromptModel(props.models, props.selectedModel, prompt.selectedProject)
 
   return (
     <Box
@@ -81,8 +96,8 @@ export function HomePrompt(props: HomePromptProps): React.JSX.Element {
         mode={prompt.mode}
         disabled={prompt.disabled}
         canSend={prompt.canSend}
-        models={props.models}
-        selectedModel={props.selectedModel}
+        models={resolved.models}
+        selectedModel={resolved.selectedModel}
         thinkingLevel={props.thinkingLevel}
         onDraftChange={prompt.setDraft}
         onSelectProject={prompt.setProjectId}

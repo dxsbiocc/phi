@@ -283,6 +283,8 @@ export interface RuntimeModel {
   thinkingLevelMap?: Partial<Record<ThinkingLevel, string | null>>
   /** A discovered Cursor route the scoped remote gateway cannot authorize yet. */
   cursorRichRoutes?: true
+  isProviderDefault?: true
+  isRecommended?: true
 }
 
 export type ResourceDiagnostic = {

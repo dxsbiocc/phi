@@ -18,6 +18,7 @@ import type { SessionMode } from '../../../../shared/sessionMode'
 import { SessionModeSelector } from '../../features/plan/components/SessionModeSelector'
 import type { ChatResourceMention } from '../../lib/chatResourceMentions'
 import type { ModelOption, PromptAgentSummary, SkillSummary, ThinkingLevel } from '../../types'
+import { pickDefaultModelOption } from '../../useModelSelection'
 import { ComposerTextEditor, type ComposerTextEditorHandle } from './ComposerTextEditor'
 import { PromptBarSparkles } from './PromptBarSparkles'
 import { ModelSelectorControl } from './ChatComposerControls'
@@ -269,16 +270,17 @@ export function ChatComposer({
     baseLevel: ThinkingLevel
     modelKey: string
   } | null>(null)
-  const modelKey = selectedModel ? `${selectedModel.providerId}/${selectedModel.modelId}` : ''
+  const effectiveModel = selectedModel ?? pickDefaultModelOption(models)
+  const modelKey = effectiveModel ? `${effectiveModel.providerId}/${effectiveModel.modelId}` : ''
   const visualThinkingLevel =
     previewThinkingLevel?.baseLevel === thinkingLevel && previewThinkingLevel.modelKey === modelKey
       ? previewThinkingLevel.level
       : thinkingLevel
   const effortSelection = resolveThinkingSelection(
     visualThinkingLevel,
-    selectedModel?.thinkingLevels ?? null
+    effectiveModel?.thinkingLevels ?? null
   )
-  const noModelsConfigured = models.length === 0 && !selectedModel
+  const noModelsConfigured = !effectiveModel
   const highestEffort =
     !noModelsConfigured &&
     !effortSelection.modelDisabled &&
@@ -380,12 +382,12 @@ export function ChatComposer({
           >
             <ModelSelectorControl
               models={models}
-              selectedModel={selectedModel}
+              selectedModel={effectiveModel}
               onSelectModel={onSelectModel}
               disabled={disableModelControls}
               compact={compact}
               thinkingLevel={thinkingLevel}
-              supportedThinkingLevels={selectedModel?.thinkingLevels ?? null}
+              supportedThinkingLevels={effectiveModel?.thinkingLevels ?? null}
               onSelectThinkingLevel={commitThinkingLevel}
               onPreviewThinkingLevel={(level) =>
                 setPreviewThinkingLevel({ level, baseLevel: thinkingLevel, modelKey })

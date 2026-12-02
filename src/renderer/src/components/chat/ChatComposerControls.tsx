@@ -21,6 +21,7 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import { SparklesIcon } from '@hugeicons/core-free-icons'
 import { PhiIcons } from '../../icons'
 import type { ModelOption, ThinkingLevel } from '../../types'
+import { pickDefaultModelOption } from '../../useModelSelection'
 import { ThinkingLevelSlider } from './ComposerThinkingSlider'
 import { resolveThinkingSelection, thinkingLevelAccent } from './composerThinkingLevel'
 import { ProviderModelIcon } from './ProviderModelIcon'
@@ -31,11 +32,6 @@ const ExpandIcon = PhiIcons.action.expand
 
 function modelMatchesQuery(option: ModelOption, query: string): boolean {
   return `${option.name} ${option.providerId} ${option.modelId}`.toLowerCase().includes(query)
-}
-
-function automaticMatchesQuery(query: string): boolean {
-  if (!query) return true
-  return `${chatCopy.automatic} automatic auto 自动选择`.toLowerCase().includes(query)
 }
 
 function ProviderModelAccordion({
@@ -51,7 +47,7 @@ function ProviderModelAccordion({
   expanded: boolean
   selectedModel: ModelOption | null
   onToggleProvider: (providerId: string, expanded: boolean) => void
-  onChooseModel: (option: ModelOption | null) => void
+  onChooseModel: (option: ModelOption) => void
 }): ReactNode {
   return (
     <Accordion
@@ -116,7 +112,6 @@ function ProviderModelAccordion({
 function ModelSelectorMenuList({
   models,
   grouped,
-  query,
   selectedModel,
   expandedProviderId,
   onToggleProvider,
@@ -124,11 +119,10 @@ function ModelSelectorMenuList({
 }: {
   models: ModelOption[]
   grouped: Array<[string, ModelOption[]]>
-  query: string
   selectedModel: ModelOption | null
   expandedProviderId: string | null
   onToggleProvider: (providerId: string, expanded: boolean) => void
-  onChooseModel: (option: ModelOption | null) => void
+  onChooseModel: (option: ModelOption) => void
 }): ReactNode {
   if (models.length === 0) {
     return (
@@ -137,9 +131,7 @@ function ModelSelectorMenuList({
       </Typography>
     )
   }
-  const normalizedQuery = query.trim().toLowerCase()
-  const showAutomatic = automaticMatchesQuery(normalizedQuery)
-  if (!showAutomatic && grouped.length === 0) {
+  if (grouped.length === 0) {
     return (
       <Typography variant="body2" color="text.secondary" sx={{ px: 1, py: 1 }}>
         {chatCopy.noMatchingModels}
@@ -148,30 +140,6 @@ function ModelSelectorMenuList({
   }
   return (
     <>
-      {showAutomatic ? (
-        <List dense disablePadding>
-          <ListItemButton
-            selected={selectedModel === null}
-            data-phi-model-automatic="true"
-            onClick={() => onChooseModel(null)}
-            sx={{ px: 1.25, minHeight: 36 }}
-          >
-            <ListItemIcon sx={{ minWidth: 30 }}>
-              <ProviderModelIcon providerId={undefined} />
-            </ListItemIcon>
-            <ListItemText
-              primary={chatCopy.automatic}
-              slotProps={{
-                primary: {
-                  variant: 'body2',
-                  noWrap: true,
-                  sx: { fontWeight: selectedModel === null ? 600 : 500 }
-                }
-              }}
-            />
-          </ListItemButton>
-        </List>
-      ) : null}
       {grouped.map(([providerId, options]) => (
         <ProviderModelAccordion
           key={providerId}
@@ -215,8 +183,11 @@ export function ModelSelectorControl({
   const [menuMaxHeight, setMenuMaxHeight] = useState<number | null>(null)
   const [menuBottom, setMenuBottom] = useState<number | null>(null)
   const popoverId = useId()
-  const defaultProviderId = models.some((option) => option.providerId === selectedModel?.providerId)
-    ? (selectedModel?.providerId ?? null)
+  const effectiveModel = selectedModel ?? pickDefaultModelOption(models)
+  const defaultProviderId = models.some(
+    (option) => option.providerId === effectiveModel?.providerId
+  )
+    ? (effectiveModel?.providerId ?? null)
     : (models[0]?.providerId ?? null)
 
   const grouped = useMemo(() => {
@@ -257,16 +228,16 @@ export function ModelSelectorControl({
     setQuery('')
     setExpandedProviderId(null)
   }
-  const noModelsConfigured = models.length === 0 && !selectedModel
-  const label = selectedModel
-    ? selectedModel.name
-    : noModelsConfigured
-      ? chatCopy.noModelConfigured
-      : chatCopy.automatic
+  const noModelsConfigured = !effectiveModel
+  const label = effectiveModel ? effectiveModel.name : chatCopy.noModelConfigured
+  const effectiveThinkingLevels =
+    supportedThinkingLevels !== undefined
+      ? supportedThinkingLevels
+      : (effectiveModel?.thinkingLevels ?? null)
   const showThinking =
     !noModelsConfigured && thinkingLevel !== undefined && onSelectThinkingLevel !== undefined
   const thinkingSelection = showThinking
-    ? resolveThinkingSelection(thinkingLevel, supportedThinkingLevels ?? null)
+    ? resolveThinkingSelection(thinkingLevel, effectiveThinkingLevels)
     : null
   const thinkingColor =
     thinkingSelection && !disabled && !thinkingSelection.modelDisabled && thinkingSelection.level
@@ -310,7 +281,7 @@ export function ModelSelectorControl({
             }}
           >
             <ProviderModelIcon
-              providerId={selectedModel?.providerId}
+              providerId={effectiveModel?.providerId}
               disabled={disabled}
               tone={noModelsConfigured ? 'error' : 'default'}
             />
@@ -339,7 +310,7 @@ export function ModelSelectorControl({
             data-phi-model-unconfigured={noModelsConfigured ? 'true' : undefined}
             startIcon={
               <ProviderModelIcon
-                providerId={selectedModel?.providerId}
+                providerId={effectiveModel?.providerId}
                 disabled={disabled}
                 tone={noModelsConfigured ? 'error' : 'default'}
               />
@@ -476,8 +447,7 @@ export function ModelSelectorControl({
           <ModelSelectorMenuList
             models={models}
             grouped={grouped}
-            query={query}
-            selectedModel={selectedModel}
+            selectedModel={effectiveModel}
             expandedProviderId={expandedProviderId}
             onToggleProvider={(providerId, expanded) =>
               setExpandedProviderId(expanded ? providerId : null)
@@ -491,7 +461,7 @@ export function ModelSelectorControl({
         {showThinking && onSelectThinkingLevel ? (
           <ThinkingLevelSlider
             thinkingLevel={thinkingLevel}
-            supportedLevels={supportedThinkingLevels ?? null}
+            supportedLevels={effectiveThinkingLevels}
             disabled={disabled}
             onSelectThinkingLevel={onSelectThinkingLevel}
             onPreviewThinkingLevel={onPreviewThinkingLevel}

@@ -95,7 +95,7 @@ test('resolveAutomaticInitialModel selects an enabled configured model for local
   )
 
   const multiProviderRuntime: ModelRuntime = {
-    ...runtime([cursorStandard, codexModel]),
+    ...runtime([cursorStandard, model('openai-codex', 'aaa-experimental'), codexModel]),
     getProviders: () => [
       { id: 'cursor', name: 'Cursor' },
       { id: 'openai-codex', name: 'ChatGPT Codex' }
@@ -106,6 +106,18 @@ test('resolveAutomaticInitialModel selects an enabled configured model for local
       { id: '2', providerId: 'openai-codex', type: 'oauth' }
     ]
   }
+  codexModel.isRecommended = true
   assert.deepEqual(await resolveAutomaticInitialModel(multiProviderRuntime), codexModel)
+  assert.equal(
+    await resolveAutomaticInitialModel(
+      {
+        ...runtime([cursorRich]),
+        getProviders: () => [{ id: 'cursor', name: 'Cursor' }],
+        getProviderAuthStatus: () => ({ configured: true })
+      },
+      { remote: true }
+    ),
+    undefined
+  )
   assert.equal(await resolveAutomaticInitialModel(runtime([unconfigured])), undefined)
 })

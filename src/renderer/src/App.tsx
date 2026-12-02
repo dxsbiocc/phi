@@ -472,6 +472,10 @@ function App(): React.JSX.Element {
     () => (sessionTabWasOpened ? 'session' : 'new-session'),
     [sessionTabWasOpened]
   )
+  const getIsRemoteModelTarget = useCallback(
+    () => sessionTabWasOpened && activeProjectLocation?.kind === 'ssh',
+    [activeProjectLocation?.kind, sessionTabWasOpened]
+  )
   const sendRequestRef = useRef(0)
   const projectSidebarSelectionRequestRef = useRef(0)
   const rendererApi = useMemo(() => getRendererApi(), [])
@@ -782,7 +786,8 @@ function App(): React.JSX.Element {
     providerStatuses,
     showSnackbarError,
     getModelSelectionSessionKey,
-    getModelSelectionScope
+    getModelSelectionScope,
+    getIsRemoteModelTarget
   )
   const modelStateReadyRef = useRef(isModelStateReady)
   useLayoutEffect(() => {
@@ -2050,6 +2055,14 @@ function App(): React.JSX.Element {
     const project = request.projectId
       ? (projectsRef.current.find((item) => item.id === request.projectId) ?? null)
       : null
+    const targetModels =
+      project?.location?.kind === 'ssh'
+        ? availableModels.filter((model) => model.cursorRichRoutes !== true)
+        : availableModels
+    if (modelStateReadyRef.current && targetModels.length === 0) {
+      openSettings('providers')
+      throw new Error(appCopy.homePromptNotSent)
+    }
     const created = project ? await onStartProjectChat(project) : await openNewChat()
     if (!created) {
       // Another session change replaced this one; keep the text in the home box.
@@ -2062,6 +2075,9 @@ function App(): React.JSX.Element {
     await sendHomePrompt({
       isModelStateReady: () => modelStateReadyRef.current,
       send: async () => {
+        if (project?.location?.kind === 'ssh' && request.model) {
+          await rendererApi.selectModel(request.model.providerId, request.model.modelId, 'session')
+        }
         target = await rendererApi.updateCurrentSessionMode(request.mode, {
           sessionPath: created.path,
           phiSessionId: created.phiSessionId ?? null,

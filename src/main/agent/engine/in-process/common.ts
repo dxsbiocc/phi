@@ -61,6 +61,8 @@ export type RuntimeModelSummary = {
   supportsImages: boolean
   thinkingLevelMap?: Partial<Record<ThinkingLevel, string | null>>
   cursorRichRoutes?: true
+  isProviderDefault?: true
+  isRecommended?: true
 }
 
 export { isRecord }

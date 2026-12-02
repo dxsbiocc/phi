@@ -73,8 +73,8 @@ Goal: support global providers with project/session-specific model selection.
 - Keep provider auth and available provider/model discovery global.
 - Add project default model/thinking fields.
 - Add session model/thinking fields and make them win over project defaults.
-- New sessions inherit the most recent successfully selected model, including an explicit automatic choice, and retain that preference across app restarts. Project defaults apply before a global choice has been saved; existing sessions keep their own selection.
-- Automatic local sessions try other configured compatible models after a model request fails, retaining the same run and history. Remote RPC sessions still require a concrete model: a global automatic choice preserves their project default, or asks the user to choose a model when no project default exists.
+- New sessions inherit the most recent successfully selected model and retain that preference across app restarts. Project defaults apply before a global choice has been saved; when neither is set, default directly to a concrete configured model compatible with the local or remote session target; existing sessions keep their own selection.
+- Do not expose a non-concrete `Automatic` model option in the composer selector; when no configured model is compatible with the current session or project target (including SSH remote sessions lacking gateway-compatible models), show a red unconfigured warning and prompt provider setup.
 - Place current-session model controls in the chat/session context, not only global settings.
 - Disable model/thinking switching while a session is `running` or `needs_approval`.
 - Treat model changes as affecting the next run only.

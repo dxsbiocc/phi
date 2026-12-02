@@ -9,6 +9,7 @@ import { appCopy } from './lib/appCopy'
 
 const defaultSessionKey = (): string => ''
 const defaultSelectionScope = (): ModelSelectionScope => 'session'
+const defaultIsRemoteTarget = (): boolean => false
 
 type PendingSelections = {
   sessionKey: string
@@ -36,6 +37,20 @@ export function isThinkingLevel(value: unknown): value is ThinkingLevel {
     value === 'xhigh' ||
     value === 'max'
   )
+}
+
+export function pickDefaultModelOption(models: readonly ModelOption[]): ModelOption | null {
+  if (models.length === 0) return null
+  const nonCursor = models.filter((model) => model.providerId !== 'cursor')
+  const cursor = models.filter((model) => model.providerId === 'cursor')
+  for (const group of [nonCursor, cursor]) {
+    const providerDefault = group.find((model) => model.isProviderDefault)
+    if (providerDefault) return providerDefault
+    const recommended = group.find((model) => model.isRecommended)
+    if (recommended) return recommended
+    if (group[0]) return group[0]
+  }
+  return models[0] ?? null
 }
 
 export function modelOptionFromSelection(
@@ -74,7 +89,8 @@ export function useModelSelection(
   providerStatuses: ProviderAuthStatus[],
   showSnackbarError: (error: unknown, fallback: string) => void,
   getSessionKey: () => string = defaultSessionKey,
-  getSelectionScope: () => ModelSelectionScope = defaultSelectionScope
+  getSelectionScope: () => ModelSelectionScope = defaultSelectionScope,
+  getIsRemoteTarget: () => boolean = defaultIsRemoteTarget
 ): ModelSelectionState {
   const [models, setModels] = useState<ModelOption[]>([])
   const [isModelStateReady, setIsModelStateReady] = useState(false)
@@ -85,10 +101,12 @@ export function useModelSelection(
   const selectionReadRef = useRef(0)
   const catalogRequestRef = useRef(0)
   const pendingSelectionsRef = useRef<PendingSelections | null>(null)
+  const isRemoteTarget = getIsRemoteTarget()
 
   useEffect(() => {
     const sessionKey = getSessionKey()
     const scope = getSelectionScope()
+    const remoteTarget = getIsRemoteTarget()
     const catalogRequest = ++catalogRequestRef.current
     const modelRequest = modelRequestRef.current
     const thinkingRequest = thinkingRequestRef.current
@@ -108,7 +126,10 @@ export function useModelSelection(
           modelRequest === modelRequestRef.current &&
           thinkingRequest === thinkingRequestRef.current
         ) {
-          setSelectedModel(modelOptionFromSelection(selected, available))
+          const compatible = remoteTarget
+            ? available.filter((model) => model.cursorRichRoutes !== true)
+            : available
+          setSelectedModel(modelOptionFromSelection(selected, compatible))
           if (isThinkingLevel(level)) setThinkingLevel(level)
         }
       } catch {
@@ -120,7 +141,7 @@ export function useModelSelection(
     return () => {
       disposed = true
     }
-  }, [getSelectionScope, getSessionKey])
+  }, [getIsRemoteTarget, getSelectionScope, getSessionKey])
 
   useEffect(() => {
     let active = true
@@ -142,14 +163,24 @@ export function useModelSelection(
     }
   }, [])
 
+  const selectableModels = useMemo(
+    () => (isRemoteTarget ? models.filter((model) => model.cursorRichRoutes !== true) : models),
+    [isRemoteTarget, models]
+  )
+
   const availableModels = useMemo(() => {
     const configuredIds = new Set(
       providerStatuses
         .filter((provider) => provider.configured)
         .map((provider) => provider.providerId)
     )
-    return models.filter((model) => configuredIds.has(model.providerId))
-  }, [models, providerStatuses])
+    return selectableModels.filter((model) => configuredIds.has(model.providerId))
+  }, [selectableModels, providerStatuses])
+
+  const effectiveSelectedModel = useMemo(
+    () => selectedModel ?? pickDefaultModelOption(availableModels),
+    [availableModels, selectedModel]
+  )
 
   const beginSelection = useCallback(
     (sessionKey: string, scope: ModelSelectionScope): PendingSelections => {
@@ -161,7 +192,7 @@ export function useModelSelection(
           : {
               sessionKey,
               scope,
-              confirmedModel: selectedModel,
+              confirmedModel: effectiveSelectedModel,
               confirmedThinking: thinkingLevel,
               confirmedModelRequest: 0,
               confirmedThinkingRequest: 0,
@@ -171,7 +202,7 @@ export function useModelSelection(
       pending.pending += 1
       return pending
     },
-    [selectedModel, thinkingLevel]
+    [effectiveSelectedModel, thinkingLevel]
   )
 
   const finishSelection = useCallback(
@@ -197,7 +228,7 @@ export function useModelSelection(
       // Reconcile only after the whole group settles, including older successes.
       setSelectedModel(
         selected.status === 'fulfilled'
-          ? modelOptionFromSelection(selected.value, models)
+          ? modelOptionFromSelection(selected.value, selectableModels)
           : pending.confirmedModel
       )
       setThinkingLevel(
@@ -206,7 +237,7 @@ export function useModelSelection(
           : pending.confirmedThinking
       )
     },
-    [getSessionKey, models]
+    [getSessionKey, selectableModels]
   )
 
   const onSelectModel = useCallback(
@@ -266,7 +297,7 @@ export function useModelSelection(
     models,
     availableModels,
     isModelStateReady,
-    selectedModel,
+    selectedModel: effectiveSelectedModel,
     setSelectedModel,
     thinkingLevel,
     setThinkingLevel,
