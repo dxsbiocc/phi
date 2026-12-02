@@ -1,10 +1,7 @@
-import { useState } from 'react'
+import { lazy, Suspense, useState } from 'react'
 import { Snackbar } from '@mui/material'
 import AppSnackbarCard, { type SnackbarNotice } from './components/AppSnackbarCard'
-import SettingsDialog, { type SettingsCategory } from './components/SettingsDialog'
-import AddProviderDialog from './components/AddProviderDialog'
-import OnboardingDialog from './components/OnboardingDialog'
-import NewProjectDialog from './features/project/NewProjectPanel'
+import type { SettingsCategory } from './components/SettingsDialog'
 import type { RemoteProjectCreateInput } from '../../shared/projectLocation'
 import type { ManualCompactionTarget } from '../../shared/contextUsageTypes'
 import type { FileOpenConversationLayout } from '../../shared/appSettingsTypes'
@@ -23,8 +20,23 @@ import type {
   ThinkingLevel,
   ToolApprovalRequest
 } from './types'
-import { EnvironmentSummaryDialog } from './features/environment/components/EnvironmentSummaryDialog'
 import { snackbarAutoHideDuration } from './lib/snackbarDuration'
+
+const SettingsDialog = lazy(() => import('./components/SettingsDialog'))
+const AddProviderDialog = lazy(() => import('./components/AddProviderDialog'))
+const OnboardingDialog = lazy(() => import('./components/OnboardingDialog'))
+const NewProjectDialog = lazy(() => import('./features/project/NewProjectPanel'))
+const EnvironmentSummaryDialog = lazy(() =>
+  import('./features/environment/components/EnvironmentSummaryDialog').then((module) => ({
+    default: module.EnvironmentSummaryDialog
+  }))
+)
+
+function useMountOnFirstOpen(open: boolean): boolean {
+  const [mounted, setMounted] = useState(open)
+  if (open && !mounted) setMounted(true)
+  return mounted
+}
 
 export type { SnackbarNotice, SnackbarSeverity } from './components/AppSnackbarCard'
 
@@ -189,117 +201,142 @@ export default function AppDialogs({
   macTitlebarHeight
 }: AppDialogsProps): React.JSX.Element {
   const [returnToNewProject, setReturnToNewProject] = useState(false)
+  const settingsMounted = useMountOnFirstOpen(isSettingsOpen)
+  const envSummaryMounted = useMountOnFirstOpen(showEnvironmentSummary)
+  const onboardingMounted = useMountOnFirstOpen(showOnboarding)
+  const providerMounted = useMountOnFirstOpen(isProviderDialogOpen)
+  const newProjectMounted = useMountOnFirstOpen(isNewProjectDialogOpen)
   return (
     <>
-      <SettingsDialog
-        open={isSettingsOpen}
-        onClose={() => {
-          setIsSettingsOpen(false)
-          if (returnToNewProject) {
-            setReturnToNewProject(false)
-            setIsNewProjectDialogOpen(true)
-          }
-        }}
-        category={settingsCategory}
-        onCategoryChange={setSettingsCategory}
-        providers={providerStatuses}
-        personaMarkdown={personaMarkdown}
-        onSavePersonaMarkdown={onSavePersonaMarkdown}
-        onRefresh={refreshAuthStatuses}
-        onOpenAddProvider={() => {
-          openProviderDialog(null)
-        }}
-        onLogout={logoutProvider}
-        projects={projects}
-        models={availableModels}
-        pendingApproval={pendingApproval}
-        updatingProjectId={updatingPermissionProjectId}
-        onUpdateProjectPermissionMode={(projectId, permissionMode) => {
-          void onUpdateProjectPermissionMode(projectId, permissionMode)
-        }}
-        onUpdateProjectDefaults={(projectId, defaults) => {
-          void onUpdateProjectDefaults(projectId, defaults)
-        }}
-        onProjectUpdated={onProjectUpdated}
-        onOpenApprovalSession={onOpenApprovalSession}
-        onRespondApproval={onRespondToolApproval}
-        noProjectTaskFolder={noProjectTaskFolder}
-        allowExternalFileRead={allowExternalFileRead}
-        preventSleepDuringRuns={preventSleepDuringRuns}
-        nextActionSuggestionsEnabled={nextActionSuggestionsEnabled}
-        showCompatibleAgents={showCompatibleAgents}
-        fileOpenConversationLayout={fileOpenConversationLayout}
-        isSavingAppSettings={isSavingAppSettings}
-        onUpdateAppSettings={onUpdateAppSettings}
-        onPickNoProjectTaskFolder={onPickNoProjectTaskFolder}
-        autoCompactionTarget={autoCompactionTarget}
-        autoCompactionDisabled={autoCompactionDisabled}
-        contextCompacting={contextCompacting}
-        compactDisabled={compactDisabled}
-        onCompactContext={onCompactContext}
-        environmentSnapshot={environmentSnapshot}
-        isLoadingEnvironment={isLoadingEnvironment}
-        isRedetectingEnvironment={isRedetectingEnvironment}
-        onRedetectEnvironment={onRedetectEnvironment}
-        onSetEnvironmentToolPath={onSetEnvironmentToolPath}
-        themeMode={themeMode}
-        onSelectThemeMode={setThemeMode}
-        themePalette={themePalette}
-        onSelectThemePalette={setThemePalette}
-      />
+      {settingsMounted ? (
+        <Suspense fallback={null}>
+          <SettingsDialog
+            open={isSettingsOpen}
+            onClose={() => {
+              setIsSettingsOpen(false)
+              if (returnToNewProject) {
+                setReturnToNewProject(false)
+                setIsNewProjectDialogOpen(true)
+              }
+            }}
+            category={settingsCategory}
+            onCategoryChange={setSettingsCategory}
+            providers={providerStatuses}
+            personaMarkdown={personaMarkdown}
+            onSavePersonaMarkdown={onSavePersonaMarkdown}
+            onRefresh={refreshAuthStatuses}
+            onOpenAddProvider={() => {
+              openProviderDialog(null)
+            }}
+            onLogout={logoutProvider}
+            projects={projects}
+            models={availableModels}
+            pendingApproval={pendingApproval}
+            updatingProjectId={updatingPermissionProjectId}
+            onUpdateProjectPermissionMode={(projectId, permissionMode) => {
+              void onUpdateProjectPermissionMode(projectId, permissionMode)
+            }}
+            onUpdateProjectDefaults={(projectId, defaults) => {
+              void onUpdateProjectDefaults(projectId, defaults)
+            }}
+            onProjectUpdated={onProjectUpdated}
+            onOpenApprovalSession={onOpenApprovalSession}
+            onRespondApproval={onRespondToolApproval}
+            noProjectTaskFolder={noProjectTaskFolder}
+            allowExternalFileRead={allowExternalFileRead}
+            preventSleepDuringRuns={preventSleepDuringRuns}
+            nextActionSuggestionsEnabled={nextActionSuggestionsEnabled}
+            showCompatibleAgents={showCompatibleAgents}
+            fileOpenConversationLayout={fileOpenConversationLayout}
+            isSavingAppSettings={isSavingAppSettings}
+            onUpdateAppSettings={onUpdateAppSettings}
+            onPickNoProjectTaskFolder={onPickNoProjectTaskFolder}
+            autoCompactionTarget={autoCompactionTarget}
+            autoCompactionDisabled={autoCompactionDisabled}
+            contextCompacting={contextCompacting}
+            compactDisabled={compactDisabled}
+            onCompactContext={onCompactContext}
+            environmentSnapshot={environmentSnapshot}
+            isLoadingEnvironment={isLoadingEnvironment}
+            isRedetectingEnvironment={isRedetectingEnvironment}
+            onRedetectEnvironment={onRedetectEnvironment}
+            onSetEnvironmentToolPath={onSetEnvironmentToolPath}
+            themeMode={themeMode}
+            onSelectThemeMode={setThemeMode}
+            themePalette={themePalette}
+            onSelectThemePalette={setThemePalette}
+          />
+        </Suspense>
+      ) : null}
 
-      <EnvironmentSummaryDialog
-        open={showEnvironmentSummary}
-        snapshot={environmentSnapshot}
-        onClose={() => {
-          void onDismissEnvironmentSummary()
-        }}
-        onOpenSettings={() => {
-          void onDismissEnvironmentSummary()
-          setSettingsCategory('environment')
-          setIsSettingsOpen(true)
-        }}
-      />
+      {envSummaryMounted ? (
+        <Suspense fallback={null}>
+          <EnvironmentSummaryDialog
+            open={showEnvironmentSummary}
+            snapshot={environmentSnapshot}
+            onClose={() => {
+              void onDismissEnvironmentSummary()
+            }}
+            onOpenSettings={() => {
+              void onDismissEnvironmentSummary()
+              setSettingsCategory('environment')
+              setIsSettingsOpen(true)
+            }}
+          />
+        </Suspense>
+      ) : null}
 
-      <OnboardingDialog
-        open={showOnboarding}
-        onComplete={onCompleteOnboarding}
-        onSkip={onSkipOnboarding}
-      />
+      {onboardingMounted ? (
+        <Suspense fallback={null}>
+          <OnboardingDialog
+            open={showOnboarding}
+            onComplete={onCompleteOnboarding}
+            onSkip={onSkipOnboarding}
+          />
+        </Suspense>
+      ) : null}
 
-      <AddProviderDialog
-        open={isProviderDialogOpen}
-        providers={providerStatuses}
-        initialProviderId={providerDialogProviderId}
-        activePrompts={selectedPrompts}
-        providerHint={providerDialogProviderId ? providerHints[providerDialogProviderId] : ''}
-        isProcessing={isBusy}
-        onClose={closeProviderDialog}
-        onSelectProvider={(provider) => {
-          setProviderDialogProviderId(provider.providerId)
-        }}
-        onBackToList={() => {
-          setProviderDialogProviderId(null)
-        }}
-        onSubmitApiKey={submitProviderApiKey}
-        onStartOAuth={submitProviderOAuth}
-        onSubmitPrompt={onSubmitAuthPrompt}
-        onUpdatePromptValue={onUpdatePromptValue}
-      />
+      {providerMounted ? (
+        <Suspense fallback={null}>
+          <AddProviderDialog
+            open={isProviderDialogOpen}
+            providers={providerStatuses}
+            initialProviderId={providerDialogProviderId}
+            activePrompts={selectedPrompts}
+            providerHint={providerDialogProviderId ? providerHints[providerDialogProviderId] : ''}
+            isProcessing={isBusy}
+            onClose={closeProviderDialog}
+            onSelectProvider={(provider) => {
+              setProviderDialogProviderId(provider.providerId)
+            }}
+            onBackToList={() => {
+              setProviderDialogProviderId(null)
+            }}
+            onSubmitApiKey={submitProviderApiKey}
+            onStartOAuth={submitProviderOAuth}
+            onSubmitPrompt={onSubmitAuthPrompt}
+            onUpdatePromptValue={onUpdatePromptValue}
+          />
+        </Suspense>
+      ) : null}
 
-      <NewProjectDialog
-        open={isNewProjectDialogOpen}
-        onClose={() => setIsNewProjectDialogOpen(false)}
-        onPickDirectory={() => rendererApi.pickProjectDirectory()}
-        onCreate={onCreateProject}
-        onCreateRemote={onCreateRemoteProject}
-        onOpenRemoteSettings={() => {
-          setReturnToNewProject(true)
-          setIsNewProjectDialogOpen(false)
-          setSettingsCategory('remote')
-          setIsSettingsOpen(true)
-        }}
-      />
+      {newProjectMounted ? (
+        <Suspense fallback={null}>
+          <NewProjectDialog
+            open={isNewProjectDialogOpen}
+            onClose={() => setIsNewProjectDialogOpen(false)}
+            onPickDirectory={() => rendererApi.pickProjectDirectory()}
+            onCreate={onCreateProject}
+            onCreateRemote={onCreateRemoteProject}
+            onOpenRemoteSettings={() => {
+              setReturnToNewProject(true)
+              setIsNewProjectDialogOpen(false)
+              setSettingsCategory('remote')
+              setIsSettingsOpen(true)
+            }}
+          />
+        </Suspense>
+      ) : null}
 
       <Snackbar
         key={snackbarNotice?.id}

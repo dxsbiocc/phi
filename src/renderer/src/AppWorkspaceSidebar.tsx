@@ -2,17 +2,19 @@ import { navigationCopy } from './lib/navigationCopy'
 import { useUiLanguage } from './lib/i18n'
 import type { FileTreeActions } from './features/file-preview/lib/fileTreeActions'
 import type { FileDownloadState } from './features/file-preview/lib/filePreviewState'
-import { memo, type MouseEvent, type ReactNode } from 'react'
+import { memo, Suspense, type MouseEvent, type ReactNode } from 'react'
 import { Box, Typography } from '@mui/material'
 import SessionSidebar from './components/SessionSidebar'
-import { McpSidebar } from './features/mcp/McpView'
-import { PhiPluginSidebar } from './features/phi-plugin/PhiPluginsView'
+import {
+  McpSidebar,
+  PhiPluginSidebar,
+  RuntimeSidebar,
+  SkillSidebar,
+  WorkspaceFilesPane,
+  WrapperSidebar
+} from './lib/app-shell/lazyWorkspaceSidebars'
 import type { PhiPluginDisplayItem } from './features/phi-plugin/hooks/usePhiPlugins'
-import { RuntimeSidebar } from './features/runtime/RuntimeView'
-import { SkillSidebar } from './features/skill/SkillView'
-import { WrapperSidebar } from './features/wrapper/WrapperView'
 import type { SnackbarSeverity } from './components/AppSnackbarCard'
-import { WorkspaceFilesPane } from './components/WorkspaceSidePanel'
 import { RemoteConnectionNotice } from './features/project/components/RemoteConnectionNotice'
 import { RetainedCatalogSidebars } from './components/RetainedCatalogSidebars'
 import { CompanionChatToggle } from './features/chat/components/CompanionChatToggle'
@@ -394,90 +396,102 @@ function AppWorkspaceSidebarImpl({
               }{' '}
             </Typography>
           ) : (
-            <WorkspaceFilesPane
-              rootPath={workspaceRootPath}
-              activePath={activeWorkspacePath}
-              treeRevision={workspaceFileTreeRevision}
-              onOpenFile={(path) => navigate(() => onOpenWorkspaceFile(path))}
-              onSelectDirectory={onSelectWorkspaceDirectory}
-              onDropLocalPaths={onDropLocalPaths}
-              onListDirectory={onListWorkspaceDirectory}
-              fileActions={workspaceFileActions}
-              downloadState={fileDownloadState}
-              onCancelDownload={onCancelFileDownload}
-            />
+            <Suspense fallback={null}>
+              <WorkspaceFilesPane
+                rootPath={workspaceRootPath}
+                activePath={activeWorkspacePath}
+                treeRevision={workspaceFileTreeRevision}
+                onOpenFile={(path) => navigate(() => onOpenWorkspaceFile(path))}
+                onSelectDirectory={onSelectWorkspaceDirectory}
+                onDropLocalPaths={onDropLocalPaths}
+                onListDirectory={onListWorkspaceDirectory}
+                fileActions={workspaceFileActions}
+                downloadState={fileDownloadState}
+                onCancelDownload={onCancelFileDownload}
+              />
+            </Suspense>
           )}
         </Box>
       </Box>
     ) : mode === 'runtime' ? (
-      <RuntimeSidebar
-        projectCwd={runtimeProjectCwd}
-        currentCanonicalCwd={runtimeCanonicalCwd}
-        runtimeStatus={runtimeStatus}
-        additionalRuntimeStatuses={additionalRuntimeStatuses}
-        currentRuntimeKind={isRemoteProject ? 'ssh' : 'local'}
-        currentServerLabel={remoteHostAlias}
-        isLoading={isRuntimeLoading}
-        onOpenNotebook={(path) => navigate(() => onOpenRuntimeNotebook(path))}
-        closingNotebookPath={runtimeClosingNotebookPath}
-        onRefresh={onRefreshRuntime}
-        onStartJupyter={onStartRuntime}
-        {...(onOpenRuntimeStartLog ? { onOpenStartLog: onOpenRuntimeStartLog } : {})}
-        startLogCwds={runtimeStartLogCwds}
-        onStopJupyter={onStopRuntime}
-        onStopNotebookKernel={onStopRuntimeNotebookKernel}
-      />
+      <Suspense fallback={null}>
+        <RuntimeSidebar
+          projectCwd={runtimeProjectCwd}
+          currentCanonicalCwd={runtimeCanonicalCwd}
+          runtimeStatus={runtimeStatus}
+          additionalRuntimeStatuses={additionalRuntimeStatuses}
+          currentRuntimeKind={isRemoteProject ? 'ssh' : 'local'}
+          currentServerLabel={remoteHostAlias}
+          isLoading={isRuntimeLoading}
+          onOpenNotebook={(path) => navigate(() => onOpenRuntimeNotebook(path))}
+          closingNotebookPath={runtimeClosingNotebookPath}
+          onRefresh={onRefreshRuntime}
+          onStartJupyter={onStartRuntime}
+          {...(onOpenRuntimeStartLog ? { onOpenStartLog: onOpenRuntimeStartLog } : {})}
+          startLogCwds={runtimeStartLogCwds}
+          onStopJupyter={onStopRuntime}
+          onStopNotebookKernel={onStopRuntimeNotebookKernel}
+        />
+      </Suspense>
     ) : mode === 'plugins' ? (
-      <PhiPluginSidebar
-        plugins={phiPlugins}
-        loading={isLoadingPhiPlugins}
-        busyPluginId={busyPhiPluginId}
-        onSetEnabled={onSetPhiPluginEnabled}
-        activePluginId={activePhiPluginId}
-        onSelectPlugin={(plugin) => navigate(() => onOpenPhiPlugin(plugin))}
-        onOpenCatalog={() => navigate(onOpenPhiPluginCatalog)}
-        catalogOpen={isPhiPluginCatalogOpen}
-      />
+      <Suspense fallback={null}>
+        <PhiPluginSidebar
+          plugins={phiPlugins}
+          loading={isLoadingPhiPlugins}
+          busyPluginId={busyPhiPluginId}
+          onSetEnabled={onSetPhiPluginEnabled}
+          activePluginId={activePhiPluginId}
+          onSelectPlugin={(plugin) => navigate(() => onOpenPhiPlugin(plugin))}
+          onOpenCatalog={() => navigate(onOpenPhiPluginCatalog)}
+          catalogOpen={isPhiPluginCatalogOpen}
+        />
+      </Suspense>
     ) : mode === 'skills' ? (
-      <SkillSidebar
-        visible={visible}
-        skills={skills}
-        isLoading={isLoadingSkills}
-        busySkillId={busySkillId}
-        onSetEnabled={onSetSkillEnabled}
-        activeSkillId={activeSkillId}
-        onSelectSkill={(skill) => navigate(() => onOpenSkill(skill))}
-        onOpenCatalog={() => navigate(onOpenSkillCatalog)}
-      />
+      <Suspense fallback={null}>
+        <SkillSidebar
+          visible={visible}
+          skills={skills}
+          isLoading={isLoadingSkills}
+          busySkillId={busySkillId}
+          onSetEnabled={onSetSkillEnabled}
+          activeSkillId={activeSkillId}
+          onSelectSkill={(skill) => navigate(() => onOpenSkill(skill))}
+          onOpenCatalog={() => navigate(onOpenSkillCatalog)}
+        />
+      </Suspense>
     ) : mode === 'mcp' ? (
-      <McpSidebar
-        visible={visible}
-        servers={mcpServers}
-        activeServerId={activeMcpServerId}
-        onSelectServer={(server) => navigate(() => onOpenMcpServer(server))}
-        onRefreshServers={onRefreshMcpServers}
-        onRegisterConnectorDialogCloser={onRegisterMcpConnectorDialogCloser}
-        onOpenConnectorJob={onOpenLocalConnectorJobs}
-        requestTrustedOverlay={requestTrustedOverlay}
-        cancelTrustedOverlay={cancelTrustedOverlay}
-        onPreviewInteractionChange={onPreviewDialogChange ?? onPreviewInteractionChange}
-        localConnectorsAllowed={!isRemoteProject}
-      />
+      <Suspense fallback={null}>
+        <McpSidebar
+          visible={visible}
+          servers={mcpServers}
+          activeServerId={activeMcpServerId}
+          onSelectServer={(server) => navigate(() => onOpenMcpServer(server))}
+          onRefreshServers={onRefreshMcpServers}
+          onRegisterConnectorDialogCloser={onRegisterMcpConnectorDialogCloser}
+          onOpenConnectorJob={onOpenLocalConnectorJobs}
+          requestTrustedOverlay={requestTrustedOverlay}
+          cancelTrustedOverlay={cancelTrustedOverlay}
+          onPreviewInteractionChange={onPreviewDialogChange ?? onPreviewInteractionChange}
+          localConnectorsAllowed={!isRemoteProject}
+        />
+      </Suspense>
     ) : mode === 'wrappers' ? (
-      <WrapperSidebar
-        visible={visible}
-        catalog={wrapperCatalog}
-        selectedId={selectedWrapperId}
-        isLoading={isLoadingWrappers}
-        onSelect={(entry) => navigate(() => onOpenWrapper(entry))}
-        onRefresh={onRefreshWrappers}
-        busyPackageId={busyWrapperPackageId}
-        onSetPackageEnabled={onSetWrapperPackageEnabled}
-        onNotify={onNotify}
-        requestTrustedOverlay={requestTrustedOverlay}
-        cancelTrustedOverlay={cancelTrustedOverlay}
-        onPreviewInteractionChange={onPreviewDialogChange ?? onPreviewInteractionChange}
-      />
+      <Suspense fallback={null}>
+        <WrapperSidebar
+          visible={visible}
+          catalog={wrapperCatalog}
+          selectedId={selectedWrapperId}
+          isLoading={isLoadingWrappers}
+          onSelect={(entry) => navigate(() => onOpenWrapper(entry))}
+          onRefresh={onRefreshWrappers}
+          busyPackageId={busyWrapperPackageId}
+          onSetPackageEnabled={onSetWrapperPackageEnabled}
+          onNotify={onNotify}
+          requestTrustedOverlay={requestTrustedOverlay}
+          cancelTrustedOverlay={cancelTrustedOverlay}
+          onPreviewInteractionChange={onPreviewDialogChange ?? onPreviewInteractionChange}
+        />
+      </Suspense>
     ) : (
       <SessionSidebar
         mode={mode}

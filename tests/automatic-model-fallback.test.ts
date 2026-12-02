@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { promptWithAutomaticModelFallback } from '../src/main/agent/session/automatic-model-fallback'
+import {
+  isModelRequestError,
+  promptWithAutomaticModelFallback
+} from '../src/main/agent/session/automatic-model-fallback'
 import type {
   RuntimeAgentSession,
   RuntimeModel,
@@ -160,5 +163,165 @@ test('a rejected fallback model is skipped without repeating previously tried mo
   assert.deepEqual(
     f.calls.map((call) => call.model),
     ['first', 'third']
+  )
+})
+
+test('400/422 model capability mismatches still fall back to another model', async () => {
+  const capabilityErrors = [
+    '400 context_length_exceeded: maximum context length is 128000 tokens',
+    '400 Unsupported parameter: thinking is not supported by this model',
+    '400 reasoning_effort is not supported for this model',
+    '422 Unprocessable Entity: image inputs are not supported by this model',
+    '400 unsupported tool format for model',
+    '400 prompt is too long: 210000 tokens > 200000 maximum',
+    '422 Extra inputs are not permitted: reasoning_effort',
+    "400 model 'gpt-foo' is invalid",
+    '400 model gpt-foo is unknown',
+    '400 invalid model: gpt-xyz',
+    '400 model_not_found',
+    '400 model gpt-foo does not exist'
+  ]
+
+  for (const errorText of capabilityErrors) {
+    assert.equal(isModelRequestError(new Error(errorText)), true, `expected fallback: ${errorText}`)
+
+    // Verify thrown path falls back
+    const thrown = fixture()
+    thrown.session.prompt = async (text, options) => {
+      thrown.calls.push({ model: thrown.session.model.id, text, options })
+      if (thrown.session.model.id === 'first') throw new Error(errorText)
+    }
+    await promptWithAutomaticModelFallback(thrown.input)
+    assert.deepEqual(
+      thrown.calls.map((c) => c.model),
+      ['first', 'second'],
+      `thrown capability error should fall back: ${errorText}`
+    )
+
+    // Verify recorded assistant error path also falls back
+    const recorded = fixture()
+    let recErr: string | undefined
+    recorded.input.recordedFailure = () => recErr
+    recorded.input.clearFailure = () => {
+      recErr = undefined
+    }
+    recorded.session.prompt = async (text, options) => {
+      recorded.calls.push({ model: recorded.session.model.id, text, options })
+      recorded.session.messages.push({ role: 'user', content: text })
+      recErr = recorded.session.model.id === 'first' ? errorText : undefined
+    }
+    await promptWithAutomaticModelFallback(recorded.input)
+    assert.deepEqual(
+      recorded.calls.map((c) => c.model),
+      ['first', 'second'],
+      `recorded capability error should fall back: ${errorText}`
+    )
+  }
+})
+
+test('deterministic 400/422 client payload and schema errors do not cascade across other models', async () => {
+  const clientBugs = [
+    '400 Bad Request: invalid tool call JSON schema',
+    '400 Bad Request: model received invalid JSON arguments',
+    '400 model produced invalid tool schema',
+    '400 Bad Request: malformed JSON in request body',
+    '400 invalid_request_error: messages.0.content: missing required field',
+    '422 Unprocessable Entity: schema validation failed for tool arguments',
+    '400 Bad Request: invalid JSON at position 502',
+    '400 Bad Request',
+    '422 Unprocessable Entity'
+  ]
+
+  for (const errorText of clientBugs) {
+    assert.equal(
+      isModelRequestError(new Error(errorText)),
+      false,
+      `must not classify as fallbackable model error: ${errorText}`
+    )
+
+    // Thrown path must rethrow without switching models
+    const thrown = fixture()
+    thrown.session.prompt = async (text, options) => {
+      thrown.calls.push({ model: thrown.session.model.id, text, options })
+      throw new Error(errorText)
+    }
+    await assert.rejects(promptWithAutomaticModelFallback(thrown.input))
+    assert.equal(thrown.calls.length, 1, `thrown client bug must not cascade: ${errorText}`)
+    assert.deepEqual(thrown.switches, [])
+
+    // Recorded assistant error path must preserve failure without switching models
+    const recorded = fixture()
+    let recErr: string | undefined
+    recorded.input.recordedFailure = () => recErr
+    recorded.input.clearFailure = () => {
+      recErr = undefined
+    }
+    recorded.session.prompt = async (text, options) => {
+      recorded.calls.push({ model: recorded.session.model.id, text, options })
+      recorded.session.messages.push({ role: 'user', content: text })
+      recErr = errorText
+    }
+    await promptWithAutomaticModelFallback(recorded.input)
+    assert.equal(recorded.calls.length, 1, `recorded client bug must not cascade: ${errorText}`)
+    assert.deepEqual(recorded.switches, [])
+    assert.equal(recorded.input.recordedFailure(), errorText)
+  }
+})
+
+test('standard transport, auth, quota, 5xx, and opaque gateway failures fall back while aborts and approvals do not', async () => {
+  for (const fallbackError of [
+    '401 Invalid API key',
+    '402 Payment Required',
+    '403 Forbidden: region not supported',
+    '404 model not found',
+    '408 Request Timeout',
+    '409 Conflict',
+    '413 Payload Too Large',
+    '429 rate limit exceeded',
+    '500 Internal Server Error',
+    '502 Bad Gateway',
+    '503 Service Unavailable',
+    '504 Gateway Timeout',
+    'fetch failed: ECONNRESET',
+    'Model stream idle timeout',
+    'Cursor stream ended before turnEnded'
+  ]) {
+    assert.equal(
+      isModelRequestError(new Error(fallbackError)),
+      true,
+      `expected fallback: ${fallbackError}`
+    )
+  }
+
+  for (const controlError of [
+    'AbortError: The operation was aborted',
+    'Model request aborted',
+    'Request cancelled by user',
+    'Permission denied for tool bash',
+    'Tool approval rejected by user'
+  ]) {
+    assert.equal(
+      isModelRequestError(new Error(controlError)),
+      false,
+      `must not fallback: ${controlError}`
+    )
+  }
+
+  // Opaque sanitized gateway error recorded on assistant message must still fall back
+  const f = fixture()
+  let recErr: string | undefined
+  f.input.recordedFailure = () => recErr
+  f.input.clearFailure = () => {
+    recErr = undefined
+  }
+  f.session.prompt = async (text, options) => {
+    f.calls.push({ model: f.session.model.id, text, options })
+    f.session.messages.push({ role: 'user', content: text })
+    recErr = f.session.model.id === 'first' ? 'Model request failed' : undefined
+  }
+  await promptWithAutomaticModelFallback(f.input)
+  assert.deepEqual(
+    f.calls.map((c) => c.model),
+    ['first', 'second']
   )
 })

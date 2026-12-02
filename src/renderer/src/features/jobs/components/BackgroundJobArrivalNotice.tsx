@@ -1,6 +1,6 @@
+import { lazy, Suspense, useState } from 'react'
 import { Box, ButtonBase, IconButton, Paper, Typography } from '@mui/material'
 
-import { AnimatedList, AnimatedListItem } from './AnimatedList'
 import { useUiLanguage } from '../../../lib/i18n'
 import { PhiIcons } from '../../../icons'
 import { useBackgroundJobArrivals } from '../hooks/useBackgroundJobArrivals'
@@ -12,6 +12,11 @@ import { BackgroundJobIcon } from './BackgroundJobIcon'
 import { usePluginJobIcon } from '../hooks/pluginJobIcons'
 
 const CloseIcon = PhiIcons.action.close
+const BackgroundJobArrivalList = lazy(() =>
+  import('./BackgroundJobArrivalList').then((module) => ({
+    default: module.BackgroundJobArrivalList
+  }))
+)
 
 export function ArrivalCard({
   item,
@@ -102,6 +107,9 @@ export function BackgroundJobArrivalNotice({
 }): React.JSX.Element | null {
   useUiLanguage()
   const { arrivals, dismiss } = useBackgroundJobArrivals()
+  const [hasHadArrivals, setHasHadArrivals] = useState(arrivals.length > 0)
+  if (arrivals.length > 0 && !hasHadArrivals) setHasHadArrivals(true)
+
   return (
     <Box
       data-phi-background-job-arrivals="floating"
@@ -116,21 +124,11 @@ export function BackgroundJobArrivalNotice({
         WebkitAppRegion: 'no-drag'
       }}
     >
-      <AnimatedList className="phi-background-job-arrival-list">
-        {arrivals.map(({ item, phase }) => (
-          <AnimatedListItem key={`${item.key}:${phase}`}>
-            <ArrivalCard
-              item={item}
-              phase={phase}
-              onOpen={() => {
-                dismiss(item.key)
-                onOpen(item)
-              }}
-              onDismiss={() => dismiss(item.key)}
-            />
-          </AnimatedListItem>
-        ))}
-      </AnimatedList>
+      {hasHadArrivals ? (
+        <Suspense fallback={null}>
+          <BackgroundJobArrivalList arrivals={arrivals} dismiss={dismiss} onOpen={onOpen} />
+        </Suspense>
+      ) : null}
     </Box>
   )
 }

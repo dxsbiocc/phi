@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
 import test from 'node:test'
 
 import {
+  checkRemoteHelperResources,
   misplacedPhiResourcePaths,
   offendingResourcePaths,
-  runtimeMirrorPrefixErrors
+  runtimeMirrorPrefixErrors,
+  staleRemoteHelperErrors
 } from '../scripts/check-resources.mjs'
 
 test('runtime manifest assigns ordered mirrors to every micromamba and bun platform', () => {
@@ -185,4 +189,72 @@ test('resource check requires curated icon files to be tracked', () => {
     'resources/icons/private-key.pem'
   ]
   assert.deepEqual(offendingResourcePaths(paths), paths)
+})
+
+test('remote helper resource check accepts active version only and rejects stale directories or manifest mismatch', () => {
+  const validManifest = {
+    version: '0.4.0',
+    platforms: {
+      'linux-amd64': { path: '0.4.0/linux-amd64/phi-helper' },
+      'linux-arm64': { path: '0.4.0/linux-arm64/phi-helper' }
+    }
+  }
+  assert.deepEqual(
+    staleRemoteHelperErrors(
+      [
+        { name: '0.4.0', isDirectory: true },
+        { name: 'manifest.json', isDirectory: false }
+      ],
+      validManifest
+    ),
+    []
+  )
+  assert.deepEqual(
+    staleRemoteHelperErrors(
+      [
+        { name: '0.2.0', isDirectory: true },
+        { name: '0.3.0', isDirectory: true },
+        { name: '0.4.0', isDirectory: true },
+        { name: 'manifest.json', isDirectory: false }
+      ],
+      validManifest
+    ),
+    [
+      'resources/remote-helper/0.2.0 (stale version directory; manifest.json references 0.4.0)',
+      'resources/remote-helper/0.3.0 (stale version directory; manifest.json references 0.4.0)'
+    ]
+  )
+  assert.deepEqual(staleRemoteHelperErrors([{ name: '0.3.0', isDirectory: true }], undefined), [
+    'resources/remote-helper/0.3.0 (stale version directory without manifest.json)'
+  ])
+  assert.deepEqual(
+    staleRemoteHelperErrors(
+      [
+        { name: '0.4.0', isDirectory: true },
+        { name: 'manifest.json', isDirectory: false }
+      ],
+      {
+        version: '0.4.0',
+        platforms: {
+          'linux-amd64': { path: '0.3.0/linux-amd64/phi-helper' }
+        }
+      }
+    ),
+    ['resources/remote-helper/manifest.json platform linux-amd64 path must start with 0.4.0/']
+  )
+
+  const tempRoot = mkdtempSync(path.join(tmpdir(), 'phi-helper-resource-check-'))
+  try {
+    assert.deepEqual(checkRemoteHelperResources(tempRoot), [])
+    const helperDir = path.join(tempRoot, 'resources', 'remote-helper')
+    mkdirSync(path.join(helperDir, '0.4.0'), { recursive: true })
+    writeFileSync(path.join(helperDir, 'manifest.json'), JSON.stringify(validManifest))
+    assert.deepEqual(checkRemoteHelperResources(tempRoot), [])
+    mkdirSync(path.join(helperDir, '0.3.0'), { recursive: true })
+    assert.deepEqual(checkRemoteHelperResources(tempRoot), [
+      'resources/remote-helper/0.3.0 (stale version directory; manifest.json references 0.4.0)'
+    ])
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true })
+  }
 })

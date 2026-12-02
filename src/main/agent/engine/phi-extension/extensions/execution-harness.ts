@@ -2,12 +2,15 @@ import type {
   ExtensionFactory,
   SessionStopEvent,
   SessionStopEventResult,
+  ToolCallEvent,
+  ToolCallEventResult,
   ToolExecutionStartEvent,
   ToolResultEvent,
   ToolResultEventResult
 } from '@oh-my-pi/pi-coding-agent'
 
 import {
+  ToolLoopGuard,
   inspectPrematureStop,
   inspectToolResultGuidance,
   isAdHocCodeOrDownloadCall,
@@ -25,25 +28,29 @@ function extractMessageText(message: unknown): {
   text: string
   stopReason?: string
   hasToolCalls: boolean
+  hasNonTextOutput: boolean
 } {
   if (!message || typeof message !== 'object') {
-    return { text: '', hasToolCalls: false }
+    return { text: '', hasToolCalls: false, hasNonTextOutput: false }
   }
   const record = message as { role?: unknown; stopReason?: unknown; content?: unknown }
-  if (record.role !== 'assistant') return { text: '', hasToolCalls: false }
+  if (record.role !== 'assistant') return { text: '', hasToolCalls: false, hasNonTextOutput: false }
   const parts = Array.isArray(record.content) ? record.content : []
   const texts: string[] = []
   let hasToolCalls = false
+  let hasNonTextOutput = false
   for (const part of parts) {
     if (!part || typeof part !== 'object') continue
     const block = part as { type?: unknown; text?: unknown }
     if (block.type === 'toolCall') hasToolCalls = true
+    if (block.type === 'image') hasNonTextOutput = true
     if (block.type === 'text' && typeof block.text === 'string') texts.push(block.text)
   }
   return {
     text: texts.join('\n'),
     stopReason: typeof record.stopReason === 'string' ? record.stopReason : undefined,
-    hasToolCalls
+    hasToolCalls,
+    hasNonTextOutput
   }
 }
 
@@ -75,6 +82,7 @@ class HarnessTracker {
   private consecutiveContinuations = 0
   private totalContinuations = 0
   private readonly toolStartTimes = new Map<string, number>()
+  private readonly loopGuard = new ToolLoopGuard()
 
   constructor(private readonly now: () => number) {}
 
@@ -88,6 +96,7 @@ class HarnessTracker {
     this.consecutiveContinuations = 0
     this.totalContinuations = 0
     this.toolStartTimes.clear()
+    this.loopGuard.reset()
   }
 
   startTurn(): void {
@@ -96,6 +105,21 @@ class HarnessTracker {
 
   endTurn(): void {
     if (this.toolCallsInTurn > 0) this.consecutiveContinuations = 0
+  }
+
+  onToolCall(
+    event: ToolCallEvent,
+    activeTools: ReadonlySet<string>
+  ): ToolCallEventResult | undefined {
+    const installReason = unmanagedPackageInstallReason(event.toolName, event.input, activeTools)
+    if (installReason) return { block: true, reason: installReason }
+    const loopReason = this.loopGuard.checkBeforeToolCall({
+      toolCallId: event.toolCallId,
+      toolName: event.toolName,
+      args: event.input,
+      activeTools
+    })
+    return loopReason ? { block: true, reason: loopReason } : undefined
   }
 
   onToolStart(event: ToolExecutionStartEvent): void {
@@ -126,6 +150,14 @@ class HarnessTracker {
       this.awaitingUserOrBackground = true
       this.backgroundJobStarted = true
     }
+    const loopNotice = this.loopGuard.recordToolResult({
+      toolCallId: event.toolCallId,
+      toolName: event.toolName,
+      args: event.input,
+      resultText,
+      isError: event.isError,
+      activeTools
+    })
     const outcome = inspectToolResultGuidance({
       toolName: event.toolName,
       args: event.input,
@@ -135,7 +167,8 @@ class HarnessTracker {
       activeTools,
       discoveredCapabilitiesOrEnv: this.discoveredCapabilitiesOrEnv,
       adHocExecutionCount: this.adHocExecutionCount,
-      capabilityNudgeCount: this.capabilityNudgeCount
+      capabilityNudgeCount: this.capabilityNudgeCount,
+      loopNotice
     })
     if (outcome.incrementCapabilityNudge) this.capabilityNudgeCount += 1
     return outcome.guidance ? { additionalContext: outcome.guidance } : undefined
@@ -147,6 +180,7 @@ class HarnessTracker {
       text: extracted.text,
       stopReason: extracted.stopReason,
       hasToolCalls: extracted.hasToolCalls,
+      hasNonTextOutput: extracted.hasNonTextOutput,
       toolCallsInRun: this.toolCallsInRun,
       awaitingUserOrBackground: this.awaitingUserOrBackground,
       backgroundJobStarted: this.backgroundJobStarted,
@@ -181,11 +215,9 @@ export function createExecutionHarnessExtension(
     })
     pi.on('turn_start', () => tracker.startTurn())
     pi.on('turn_end', () => tracker.endTurn())
-    pi.on('tool_call', (event, ctx) => {
-      if (!isMainAgentContext(ctx)) return undefined
-      const reason = unmanagedPackageInstallReason(event.toolName, event.input, activeToolSet())
-      return reason ? { block: true, reason } : undefined
-    })
+    pi.on('tool_call', (event, ctx) =>
+      isMainAgentContext(ctx) ? tracker.onToolCall(event, activeToolSet()) : undefined
+    )
     pi.on('tool_execution_start', (event, ctx) => {
       if (isMainAgentContext(ctx)) tracker.onToolStart(event)
     })

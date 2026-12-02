@@ -7,7 +7,11 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parse } from 'yaml'
-import { collectOmpWorkerPackageDirs, ompWorkerOutputFiles } from './build/omp-worker-closure.mjs'
+import {
+  collectOmpWorkerPackageDirs,
+  EXCLUDED_OPTIONAL_WORKER_PACKAGES,
+  ompWorkerOutputFiles
+} from './build/omp-worker-closure.mjs'
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -142,10 +146,34 @@ export function checkAsarUnpack(root = repoRoot) {
   return [...new Set(uncoveredPaths(readAsarUnpackGlobs(root), requiredUnpackPaths(root)))]
 }
 
+const EXTRA_EXCLUDED_UNPACK_PACKAGES = [
+  'sharp',
+  '@img/colour',
+  'sherpa-onnx-darwin-arm64',
+  'sherpa-onnx-linux-x64',
+  'sherpa-onnx-win-x64',
+  '@types/node',
+  'protobufjs',
+  'flatbuffers'
+]
+
+export function forbiddenAsarUnpackGlobs(root = repoRoot) {
+  const globs = readAsarUnpackGlobs(root)
+  const forbiddenPaths = [
+    ...EXCLUDED_OPTIONAL_WORKER_PACKAGES,
+    ...EXTRA_EXCLUDED_UNPACK_PACKAGES
+  ].map((name) => `node_modules/${name}/package.json`)
+  return globs.filter((glob) => {
+    const matcher = globToRegExp(glob)
+    return forbiddenPaths.some((filePath) => matcher.test(filePath))
+  })
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const missing = checkAsarUnpack()
   const missingResources = missingExtraResourceMappings()
-  if (missing.length > 0 || missingResources.length > 0) {
+  const forbiddenUnpacks = forbiddenAsarUnpackGlobs()
+  if (missing.length > 0 || missingResources.length > 0 || forbiddenUnpacks.length > 0) {
     if (missing.length > 0) {
       console.error('electron-builder.yml asarUnpack misses files the OMP worker needs at runtime:')
       for (const filePath of missing) console.error(`  - ${filePath}`)
@@ -153,6 +181,10 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     if (missingResources.length > 0) {
       console.error('electron-builder.yml extraResources misses required mappings:')
       for (const mapping of missingResources) console.error(`  - ${mapping}`)
+    }
+    if (forbiddenUnpacks.length > 0) {
+      console.error('electron-builder.yml asarUnpack matches excluded packages:')
+      for (const glob of forbiddenUnpacks) console.error(`  - ${glob}`)
     }
     process.exit(1)
   }

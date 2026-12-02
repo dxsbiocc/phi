@@ -31,6 +31,10 @@ import {
   fileIconForPath,
   genericDirectoryIcon
 } from '../src/renderer/src/icons'
+import {
+  createDeferredMaterialAtlasStore,
+  syncDeferredMaterialAtlasEffect
+} from '../src/renderer/src/lib/materialIconAtlasLoader'
 
 function iconMarkupForPath(path: string): string {
   const { Icon } = fileIconForPath(path)
@@ -394,4 +398,62 @@ test('navigation, entity, and top-right notification icons stay visually unified
     assertUsesReactIcon(markup, ExpectedIcon)
     assert.match(markup, /stroke-width="0"/)
   }
+})
+
+test('deferred Material icon updates even when the atlas finishes loading between render and effect', async () => {
+  let resolveAtlas!: (atlas: Record<string, string>) => void
+  const store = createDeferredMaterialAtlasStore(
+    () =>
+      new Promise<Record<string, string>>((resolve) => {
+        resolveAtlas = resolve
+      })
+  )
+
+  // Component A renders and mounts first, initiating the async atlas load.
+  let updatesA = 0
+  const hadAtlasA = store.getAtlas() !== null
+  assert.equal(hadAtlasA, false)
+  const cleanupA = syncDeferredMaterialAtlasEffect(
+    hadAtlasA,
+    () => {
+      updatesA += 1
+    },
+    store
+  )
+  assert.equal(typeof cleanupA, 'function')
+
+  // Component B renders before the atlas resolves, capturing hadAtlasAtRender = false.
+  let updatesB = 0
+  const hadAtlasB = store.getAtlas() !== null
+  assert.equal(hadAtlasB, false)
+
+  // The atlas finishes loading BEFORE Component B's useEffect executes.
+  resolveAtlas({ 'terraform.svg': '<svg viewBox="0 0 24 24"><path d="M0 0"/></svg>' })
+  await store.ensureLoaded()
+  assert.equal(updatesA, 1)
+  assert.equal(updatesB, 0)
+
+  // Component B's useEffect now runs and must still trigger a re-render to swap out the fallback.
+  const cleanupB = syncDeferredMaterialAtlasEffect(
+    hadAtlasB,
+    () => {
+      updatesB += 1
+    },
+    store
+  )
+  assert.equal(cleanupB, undefined)
+  assert.equal(updatesB, 1)
+
+  // On Component B's subsequent re-render (hadAtlasAtRender = true), no redundant update fires.
+  const hadAtlasBAfter = store.getAtlas() !== null
+  assert.equal(hadAtlasBAfter, true)
+  syncDeferredMaterialAtlasEffect(
+    hadAtlasBAfter,
+    () => {
+      updatesB += 1
+    },
+    store
+  )
+  assert.equal(updatesB, 1)
+  cleanupA?.()
 })

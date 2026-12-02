@@ -1,3 +1,18 @@
+export {
+  LOOP_BLOCK_IDENTICAL_FAILURES,
+  LOOP_WARN_CONSECUTIVE_ERRORS,
+  LOOP_WARN_IDENTICAL_FAILURES,
+  ToolLoopGuard,
+  isPollingOrStatusTool,
+  isStateModifyingToolCall,
+  normalizeToolArgsKey,
+  normalizeToolErrorKey,
+  toolCallFingerprint,
+  toolErrorFingerprint,
+  type LoopGuardCheckInput,
+  type LoopGuardResultInput
+} from './tool-loop-guard'
+
 export const MAX_CONSECUTIVE_HARNESS_CONTINUATIONS = 3
 export const MAX_PROMPT_HARNESS_CONTINUATIONS = 6
 export const LONG_FOREGROUND_TOOL_THRESHOLD_MS = 25_000
@@ -70,6 +85,7 @@ export interface PrematureStopInput {
   text: string
   stopReason?: string
   hasToolCalls: boolean
+  hasNonTextOutput?: boolean
   toolCallsInRun: number
   awaitingUserOrBackground: boolean
   backgroundJobStarted: boolean
@@ -88,6 +104,7 @@ export interface ToolResultGuidanceInput {
   discoveredCapabilitiesOrEnv: boolean
   adHocExecutionCount: number
   capabilityNudgeCount: number
+  loopNotice?: string
 }
 
 function stringField(record: unknown, key: string): string {
@@ -180,10 +197,14 @@ function tailSegment(prose: string): string {
   return lastParagraph.slice(-360)
 }
 
+function isLengthStopReason(stopReason: string | undefined): boolean {
+  return stopReason === 'length' || stopReason === 'max_tokens'
+}
+
 function shouldSkipPrematureStop(input: PrematureStopInput): boolean {
   return (
     input.signalAborted ||
-    input.stopReason !== 'stop' ||
+    (input.stopReason !== 'stop' && !isLengthStopReason(input.stopReason)) ||
     input.hasToolCalls ||
     input.awaitingUserOrBackground ||
     input.consecutiveContinuations >= MAX_CONSECUTIVE_HARNESS_CONTINUATIONS ||
@@ -191,11 +212,17 @@ function shouldSkipPrematureStop(input: PrematureStopInput): boolean {
   )
 }
 
-function isTruncatedAfterTools(toolCallsInRun: number, cleaned: string, prose: string): boolean {
-  if (toolCallsInRun <= 0) return false
+function isTruncatedOutput(
+  toolCallsInRun: number,
+  cleaned: string,
+  prose: string,
+  hasNonTextOutput: boolean
+): boolean {
+  if (!hasNonTextOutput && cleaned.length === 0) return true
   const unclosedFence = (cleaned.match(/```/g)?.length ?? 0) % 2 === 1
-  const dangling = /[:：,，、…]\s*$/u.test(prose) || /\.\.\.\s*$/.test(prose)
-  return cleaned.length === 0 || unclosedFence || dangling
+  if (unclosedFence) return true
+  if (toolCallsInRun <= 0) return false
+  return /[:：,，、…]\s*$/u.test(prose) || /\.\.\.\s*$/.test(prose)
 }
 
 function hasUnfinishedNarrationTail(prose: string): boolean {
@@ -207,10 +234,22 @@ function hasUnfinishedNarrationTail(prose: string): boolean {
 export function inspectPrematureStop(input: PrematureStopInput): PrematureStopDecision {
   if (shouldSkipPrematureStop(input)) return { continue: false }
 
+  if (isLengthStopReason(input.stopReason)) {
+    return {
+      continue: true,
+      kind: 'truncated_turn',
+      additionalContext:
+        '<phi_execution_harness>\n' +
+        'Premature stop detected: the previous response hit the model output length limit (`length` / `max_tokens`) before finishing. ' +
+        'Continue directly from where the response was cut off without repeating completed tool calls or already-delivered sections, and deliver a complete final answer.\n' +
+        '</phi_execution_harness>'
+    }
+  }
+
   const cleaned = stripTrailingSuggestions(input.text)
   const prose = cleaned.replace(FENCED_CODE_BLOCK_RE, ' ').trim()
 
-  if (isTruncatedAfterTools(input.toolCallsInRun, cleaned, prose)) {
+  if (isTruncatedOutput(input.toolCallsInRun, cleaned, prose, Boolean(input.hasNonTextOutput))) {
     return {
       continue: true,
       kind: 'truncated_turn',
@@ -301,6 +340,7 @@ export function inspectToolResultGuidance(input: ToolResultGuidanceInput): {
   if (capabilityNotice) notices.push(capabilityNotice)
   const slowNotice = longForegroundNotice(input)
   if (slowNotice) notices.push(slowNotice)
+  if (input.loopNotice) notices.push(input.loopNotice)
   if (notices.length === 0) return {}
   return {
     guidance: `<phi_execution_harness>\n${notices.join('\n')}\n</phi_execution_harness>`,

@@ -126,16 +126,134 @@ export type SessionEventBridgeDeps = {
   workspaceSidebarMode: WorkspaceSidebarMode
 }
 
-export function handleAgentEvent(deps: SessionEventBridgeDeps, event: AgentEventSummary): void {
-  const state = deps.store.getState()
-  if (event.sessionPath) state.scheduleSessionRefresh()
+type ActiveSessionIdentity = {
+  phiSessionId: string | null
+  path: string | null
+  cwd: string
+  sessionGeneration: number
+}
 
-  const activeSessionIdentity = {
+function activeSessionIdentityFrom(state: SessionEventStoreState): ActiveSessionIdentity {
+  return {
     phiSessionId: state.activePhiSessionId,
     path: state.activeSessionPath,
     cwd: state.activeCwd,
     sessionGeneration: state.activeSessionGeneration
   }
+}
+
+function buildActiveSessionKeyPatch(
+  state: SessionEventStoreState,
+  eventStateKey: string,
+  materializes: boolean,
+  phiSessionId?: string,
+  sessionPath?: string | null
+): SessionEventActiveKeys | null {
+  const patch: SessionEventActiveKeys = {}
+  let changed = false
+  if (state.activeAgentEventStateKey !== eventStateKey) {
+    patch.activeAgentEventStateKey = eventStateKey
+    changed = true
+  }
+  if (
+    materializes &&
+    typeof phiSessionId === 'string' &&
+    state.activePhiSessionId !== phiSessionId
+  ) {
+    patch.activePhiSessionId = phiSessionId
+    changed = true
+  }
+  if (materializes && typeof sessionPath === 'string' && state.activeSessionPath !== sessionPath) {
+    patch.activeSessionPath = sessionPath
+    changed = true
+  }
+  return changed ? patch : null
+}
+
+function partitionAgentEventBatch(
+  events: readonly AgentEventSummary[],
+  activeIdentity: ActiveSessionIdentity
+): {
+  keyedBatches: Map<string, AgentEventSummary[]>
+  keylessActiveEvents: AgentEventSummary[]
+} {
+  const keyedBatches = new Map<string, AgentEventSummary[]>()
+  const keylessActiveEvents: AgentEventSummary[] = []
+  for (const event of events) {
+    const eventStateKey = sessionStateKeyFromAgentEvent(event)
+    if (eventStateKey) {
+      const bucket = keyedBatches.get(eventStateKey)
+      if (bucket) bucket.push(event)
+      else keyedBatches.set(eventStateKey, [event])
+    } else if (agentEventBelongsToActiveSession(event, activeIdentity)) {
+      keylessActiveEvents.push(event)
+    }
+  }
+  return { keyedBatches, keylessActiveEvents }
+}
+
+function applyKeyedSessionEventBatch(
+  deps: SessionEventBridgeDeps,
+  state: SessionEventStoreState,
+  activeIdentity: ActiveSessionIdentity,
+  eventStateKey: string,
+  sessionEvents: readonly AgentEventSummary[]
+): { runtimeStateChanged: boolean; shouldRefreshProjects: boolean } {
+  let materializes = false
+  let materializedPhiSessionId: string | undefined
+  let materializedSessionPath: string | undefined
+  let belongsToActiveSession = false
+  let shouldRefreshProjects = false
+  let nextRuntimeState = sessionRuntimeStates.get(eventStateKey) ?? idleSessionRuntimeState()
+
+  for (const event of sessionEvents) {
+    if (
+      agentEventMaterializesActiveFreshSession(event, activeIdentity, deps.isSendingRef.current)
+    ) {
+      materializes = true
+      if (typeof event.phiSessionId === 'string') materializedPhiSessionId = event.phiSessionId
+      if (typeof event.sessionPath === 'string') materializedSessionPath = event.sessionPath
+    }
+    if (materializes || agentEventBelongsToActiveSession(event, activeIdentity)) {
+      belongsToActiveSession = true
+    }
+    nextRuntimeState = reduceSessionRuntimeState(nextRuntimeState, event)
+    if (shouldRefreshProjectGitStatusForAgentEvent(event, deps.projectsRef.current)) {
+      shouldRefreshProjects = true
+    }
+  }
+
+  const runtimeStateChanged = state.storeSessionRuntimeState(eventStateKey, nextRuntimeState)
+  const baseState =
+    sessionAgentEventStates.get(eventStateKey) ??
+    (belongsToActiveSession ? state.agentEventState : createAgentEventReducerState())
+  let nextState = baseState
+  for (const event of sessionEvents) {
+    nextState = reduceAgentEventState(nextState, event)
+  }
+  cacheSessionAgentEventState(eventStateKey, nextState)
+
+  if (belongsToActiveSession) {
+    const patch = buildActiveSessionKeyPatch(
+      state,
+      eventStateKey,
+      materializes,
+      materializedPhiSessionId,
+      materializedSessionPath
+    )
+    if (patch) deps.store.setState(patch)
+    if (nextState !== state.agentEventState) state.setAgentEventState(nextState)
+    state.setActiveSessionRuntimeState(nextRuntimeState)
+  }
+
+  return { runtimeStateChanged, shouldRefreshProjects }
+}
+
+export function handleAgentEvent(deps: SessionEventBridgeDeps, event: AgentEventSummary): void {
+  const state = deps.store.getState()
+  if (event.sessionPath) state.scheduleSessionRefresh()
+
+  const activeSessionIdentity = activeSessionIdentityFrom(state)
   const materializesActiveFreshSession = agentEventMaterializesActiveFreshSession(
     event,
     activeSessionIdentity,
@@ -144,39 +262,80 @@ export function handleAgentEvent(deps: SessionEventBridgeDeps, event: AgentEvent
   const belongsToActiveSession =
     materializesActiveFreshSession || agentEventBelongsToActiveSession(event, activeSessionIdentity)
   const eventStateKey = sessionStateKeyFromAgentEvent(event)
-  if (eventStateKey) {
-    const nextRuntimeState = reduceSessionRuntimeState(
-      sessionRuntimeStates.get(eventStateKey) ?? idleSessionRuntimeState(),
-      event
-    )
-    const runtimeStateChanged = state.storeSessionRuntimeState(eventStateKey, nextRuntimeState)
-    const baseState =
-      sessionAgentEventStates.get(eventStateKey) ??
-      (belongsToActiveSession ? state.agentEventState : createAgentEventReducerState())
-    const nextState = reduceAgentEventState(baseState, event)
-    cacheSessionAgentEventState(eventStateKey, nextState)
+  if (!eventStateKey) {
     if (belongsToActiveSession) {
-      deps.store.setState({
-        activeAgentEventStateKey: eventStateKey,
-        ...(materializesActiveFreshSession && typeof event.phiSessionId === 'string'
-          ? { activePhiSessionId: event.phiSessionId }
-          : {}),
-        ...(materializesActiveFreshSession && typeof event.sessionPath === 'string'
-          ? { activeSessionPath: event.sessionPath }
-          : {})
-      })
-      state.setAgentEventState(nextState)
-      state.setActiveSessionRuntimeState(nextRuntimeState)
-    }
-    if (runtimeStateChanged) state.setProjectSessionRefreshKey((key) => key + 1)
-    if (shouldRefreshProjectGitStatusForAgentEvent(event, deps.projectsRef.current)) {
-      void deps.refreshProjects()
+      state.setVisibleAgentEventState((prev) => reduceAgentEventState(prev, event))
     }
     return
   }
 
-  if (!belongsToActiveSession) return
-  state.setVisibleAgentEventState((prev) => reduceAgentEventState(prev, event))
+  const nextRuntimeState = reduceSessionRuntimeState(
+    sessionRuntimeStates.get(eventStateKey) ?? idleSessionRuntimeState(),
+    event
+  )
+  const runtimeStateChanged = state.storeSessionRuntimeState(eventStateKey, nextRuntimeState)
+  const baseState =
+    sessionAgentEventStates.get(eventStateKey) ??
+    (belongsToActiveSession ? state.agentEventState : createAgentEventReducerState())
+  const nextState = reduceAgentEventState(baseState, event)
+  cacheSessionAgentEventState(eventStateKey, nextState)
+  if (belongsToActiveSession) {
+    const patch = buildActiveSessionKeyPatch(
+      state,
+      eventStateKey,
+      materializesActiveFreshSession,
+      event.phiSessionId,
+      event.sessionPath
+    )
+    if (patch) deps.store.setState(patch)
+    state.setAgentEventState(nextState)
+    state.setActiveSessionRuntimeState(nextRuntimeState)
+  }
+  if (runtimeStateChanged) state.setProjectSessionRefreshKey((key) => key + 1)
+  if (shouldRefreshProjectGitStatusForAgentEvent(event, deps.projectsRef.current)) {
+    void deps.refreshProjects()
+  }
+}
+
+/**
+ * Applies a frame-coalesced batch of streaming agent events with at most one
+ * store/cache commit per affected session, avoiding per-token React re-renders.
+ */
+export function handleAgentEventBatch(
+  deps: SessionEventBridgeDeps,
+  events: readonly AgentEventSummary[]
+): void {
+  if (events.length === 0) return
+
+  const state = deps.store.getState()
+  if (events.some((event) => Boolean(event.sessionPath))) {
+    state.scheduleSessionRefresh()
+  }
+
+  const activeIdentity = activeSessionIdentityFrom(state)
+  const { keyedBatches, keylessActiveEvents } = partitionAgentEventBatch(events, activeIdentity)
+
+  let anyRuntimeStateChanged = false
+  let shouldRefreshProjects = false
+  for (const [eventStateKey, sessionEvents] of keyedBatches) {
+    const outcome = applyKeyedSessionEventBatch(
+      deps,
+      state,
+      activeIdentity,
+      eventStateKey,
+      sessionEvents
+    )
+    if (outcome.runtimeStateChanged) anyRuntimeStateChanged = true
+    if (outcome.shouldRefreshProjects) shouldRefreshProjects = true
+  }
+
+  if (keylessActiveEvents.length > 0) {
+    state.setVisibleAgentEventState((prev) =>
+      keylessActiveEvents.reduce(reduceAgentEventState, prev)
+    )
+  }
+  if (anyRuntimeStateChanged) state.setProjectSessionRefreshKey((key) => key + 1)
+  if (shouldRefreshProjects) void deps.refreshProjects()
 }
 
 export function handleAuthInteraction(

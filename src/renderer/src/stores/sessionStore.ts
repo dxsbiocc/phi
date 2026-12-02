@@ -11,9 +11,14 @@ import {
   idleSessionRuntimeState,
   mergeSessionRuntimeState,
   sessionRuntimeStateFrom,
+  sessionRuntimeStateIsBusy,
   sessionRuntimeStateNeedsAcknowledgement,
   sessionRuntimeStatesEqual
 } from '../lib/sessionRuntimeState'
+import {
+  MAX_CACHED_SESSION_AGENT_STATES,
+  setCachedSessionAgentEventState
+} from '../lib/sessionAgentEventCache'
 import { sessionDraftKey } from '../lib/sessionDrafts'
 import { orderSessionsForDisplay } from '../lib/sessionOrder'
 import { getRendererApi } from '../lib/rendererApi'
@@ -160,6 +165,7 @@ export function clearPendingApprovals(): void {
 
 export const pendingUserInteractionsBySession = new Map<string, AgentUserInteractionRequest>()
 export const sessionAgentEventStates = new Map<string, AgentEventReducerState>()
+export { MAX_CACHED_SESSION_AGENT_STATES }
 
 // Temporary child-run tabs subscribe to their owning session even when another chat is active.
 const sessionEventListeners = new Map<string, Set<() => void>>()
@@ -175,7 +181,18 @@ export function subscribeSessionEvents(key: string, listener: () => void): () =>
 }
 
 export function cacheSessionAgentEventState(key: string, state: AgentEventReducerState): void {
-  sessionAgentEventStates.set(key, state)
+  const activeKey = useSessionStore.getState().activeAgentEventStateKey
+  setCachedSessionAgentEventState(
+    sessionAgentEventStates,
+    key,
+    state,
+    (candidate) =>
+      candidate === activeKey ||
+      sessionEventListeners.has(candidate) ||
+      pendingApprovalsBySession.has(candidate) ||
+      pendingUserInteractionsBySession.has(candidate) ||
+      sessionRuntimeStateIsBusy(sessionRuntimeStates.get(candidate))
+  )
   sessionEventListeners.get(key)?.forEach((listener) => listener())
 }
 
@@ -298,8 +315,14 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
     })),
   setPendingApproval: (approval) => set({ pendingApproval: approval }),
   setPendingUserInteraction: (request) => set({ pendingUserInteraction: request }),
-  setAgentEventState: (state) => set({ agentEventState: state }),
-  setActiveSessionRuntimeState: (state) => set({ activeSessionRuntimeState: state }),
+  setAgentEventState: (agentEventState) =>
+    set((state) => (state.agentEventState === agentEventState ? state : { agentEventState })),
+  setActiveSessionRuntimeState: (activeSessionRuntimeState) =>
+    set((state) =>
+      sessionRuntimeStatesEqual(state.activeSessionRuntimeState, activeSessionRuntimeState)
+        ? state
+        : { activeSessionRuntimeState }
+    ),
   setDraftInputs: (updater) =>
     set((state) => ({
       draftInputs: typeof updater === 'function' ? updater(state.draftInputs) : updater

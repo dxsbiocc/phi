@@ -19,16 +19,50 @@ export const OMP_WORKER_ENTRIES = Object.freeze([
   'src/main/agent/engine/rpc/desktop-project-memory-sdk-worker.ts'
 ])
 
-// Phi routes all model calls through configured APIs and disables OMP's optional
-// local ONNX, speech (STT/TTS), and tiny-transformer runtimes (matching
-// scripts/build-kernel.ts). Exclude those optional/peer subtrees from packaging.
+// Transitive packages proven unused at runtime by Phi's OMP and memory workers:
+// 1. Local ONNX, speech (STT/TTS), and tiny-transformer runtimes (Phi routes all
+//    model calls through configured APIs; matches scripts/build-kernel.ts).
+// 2. `@oh-my-pi/omp-stats` browser SPA UI packages (`lucide-react`, `react`,
+//    `react-dom`, `scheduler`) — only imported by `omp-stats/src/client/**`;
+//    the server serves prebuilt `dist/client/` and Phi's renderer is Vite-bundled.
+// 3. OMP CLI-only OpenTelemetry OTLP exporter & SDK packages — imported only by
+//    `pi-coding-agent/src/telemetry-export-otlp.ts`, which `telemetry-export.ts`
+//    loads dynamically only when OMP's standalone CLI `src/main.ts` calls
+//    `initTelemetryExport(true)`. `@opentelemetry/api` is retained because
+//    `pi-agent-core/src/telemetry.ts` imports it statically as a no-op tracer.
+// 4. Compile-time type-only packages listed in upstream `dependencies` with zero
+//    runtime JS imports (`@babel/types` from `@babel/parser`; `devtools-protocol`
+//    and `typed-query-selector` from `puppeteer-core`).
 export const EXCLUDED_OPTIONAL_WORKER_PACKAGES = Object.freeze([
   '@huggingface/transformers',
   'fastembed',
   'onnxruntime-common',
   'onnxruntime-node',
   'onnxruntime-web',
-  'sherpa-onnx-node'
+  'sherpa-onnx-node',
+  'lucide-react',
+  'react',
+  'react-dom',
+  'scheduler',
+  '@opentelemetry/api-logs',
+  '@opentelemetry/context-async-hooks',
+  '@opentelemetry/core',
+  '@opentelemetry/exporter-logs-otlp-proto',
+  '@opentelemetry/exporter-metrics-otlp-http',
+  '@opentelemetry/exporter-metrics-otlp-proto',
+  '@opentelemetry/exporter-trace-otlp-proto',
+  '@opentelemetry/otlp-exporter-base',
+  '@opentelemetry/otlp-transformer',
+  '@opentelemetry/resources',
+  '@opentelemetry/sdk-logs',
+  '@opentelemetry/sdk-metrics',
+  '@opentelemetry/sdk-trace',
+  '@opentelemetry/sdk-trace-base',
+  '@opentelemetry/sdk-trace-node',
+  '@opentelemetry/semantic-conventions',
+  '@babel/types',
+  'devtools-protocol',
+  'typed-query-selector'
 ])
 
 export function isExcludedOptionalWorkerPackage(name) {
@@ -184,7 +218,9 @@ export function collectOmpWorkerPackageDirs(repoRoot) {
   const seen = new Set()
   const missing = []
   const visit = (name, fromDir, required) => {
-    if (!required && isExcludedOptionalWorkerPackage(name)) return
+    // Never skip direct worker imports from repoRoot; prune excluded transitive
+    // subtrees (including upstream `dependencies` proven unused at runtime).
+    if (fromDir !== repoRoot && isExcludedOptionalWorkerPackage(name)) return
     const dir = findPackageDir(name, fromDir)
     if (!dir) {
       if (required)

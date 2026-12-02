@@ -55,8 +55,54 @@ function copyTerminalWorkersPlugin(): { name: string; closeBundle(): void } {
   }
 }
 
-const keepMolstarDeferred: Plugin = {
-  name: 'keep-molstar-deferred',
+const DEFERRED_STARTUP_LIBRARIES: ReadonlyArray<{
+  label: string
+  match: (id: string) => boolean
+}> = [
+  { label: 'Mol* viewer', match: (id) => id.includes('node_modules/molstar/') },
+  { label: 'RDKit chemistry runtime', match: (id) => id.includes('node_modules/@rdkit/rdkit/') },
+  { label: 'Cytoscape graph engine', match: (id) => id.includes('node_modules/cytoscape/') },
+  {
+    label: 'Plotly charting library',
+    match: (id) => id.includes('node_modules/plotly.js-dist-min/')
+  },
+  {
+    label: 'Vega charting libraries',
+    match: (id) =>
+      id.includes('node_modules/vega/') ||
+      id.includes('node_modules/vega-lite/') ||
+      id.includes('node_modules/vega-embed/')
+  },
+  { label: 'xterm terminal emulator', match: (id) => id.includes('node_modules/@xterm/') },
+  { label: 'React Flow diagram renderer', match: (id) => id.includes('node_modules/@xyflow/') },
+  {
+    label: 'Dagre graph layout engine',
+    match: (id) => id.includes('node_modules/@dagrejs/dagre/')
+  },
+  {
+    label: 'KaTeX / Markdown math renderer',
+    match: (id) => id.includes('node_modules/katex/') || id.includes('node_modules/rehype-katex/')
+  },
+  { label: 'react-markdown renderer', match: (id) => id.includes('node_modules/react-markdown/') },
+  {
+    label: 'CodeMirror language modes',
+    match: (id) =>
+      id.includes('node_modules/@codemirror/lang-') ||
+      id.includes('node_modules/@codemirror/legacy-modes/')
+  },
+  {
+    label: 'Motion animation runtime',
+    match: (id) =>
+      id.includes('node_modules/motion-dom/') || id.includes('node_modules/framer-motion/')
+  },
+  {
+    label: 'deferred Material icon SVG atlas',
+    match: (id) => normalizePath(id).endsWith('/src/renderer/src/lib/materialIconAtlas.ts')
+  }
+]
+
+const keepHeavyRendererLibsDeferred: Plugin = {
+  name: 'keep-heavy-renderer-libs-deferred',
   generateBundle(_, bundle) {
     const startupFiles = new Set(
       Object.values(bundle).flatMap((file) =>
@@ -66,8 +112,10 @@ const keepMolstarDeferred: Plugin = {
     for (const name of startupFiles) {
       const chunk = bundle[name]
       if (chunk?.type !== 'chunk') continue
-      if (chunk.moduleIds.some((id) => id.includes('node_modules/molstar/'))) {
-        this.error(`The renderer loads the Mol* viewer during startup via ${name}`)
+      for (const { label, match } of DEFERRED_STARTUP_LIBRARIES) {
+        if (chunk.moduleIds.some(match)) {
+          this.error(`The renderer loads the ${label} during startup via ${name}`)
+        }
       }
       for (const dependency of chunk.imports) startupFiles.add(dependency)
     }
@@ -118,12 +166,13 @@ export default defineConfig({
         '@renderer': resolve('src/renderer/src')
       }
     },
-    plugins: [react(), keepMolstarDeferred],
+    plugins: [react(), keepHeavyRendererLibsDeferred],
     build: {
+      minify: 'esbuild',
       rollupOptions: {
         output: {
           // Keep shared dependencies such as React out of optional viewer chunks.
-          // Otherwise the home screen imports the Mol* viewer just to load React.
+          // Otherwise the home screen imports optional chunks just to load React.
           onlyExplicitManualChunks: true,
           manualChunks(id): string | undefined {
             if (id.includes('node_modules/molstar/')) {
@@ -134,6 +183,42 @@ export default defineConfig({
             }
             if (id.includes('node_modules/cytoscape/')) {
               return 'cytoscape'
+            }
+            if (id.includes('node_modules/plotly.js-dist-min/')) {
+              return 'plotly'
+            }
+            if (id.includes('node_modules/vega-embed/') || id.includes('node_modules/vega-lite/')) {
+              return 'vega-embed'
+            }
+            if (id.includes('node_modules/vega/') || id.includes('node_modules/vega-')) {
+              return 'vega'
+            }
+            if (id.includes('node_modules/@xterm/')) {
+              return 'xterm'
+            }
+            if (id.includes('node_modules/@xyflow/') || id.includes('node_modules/@dagrejs/')) {
+              return 'xyflow'
+            }
+            if (
+              id.includes('node_modules/@codemirror/lang-') ||
+              id.includes('node_modules/@codemirror/legacy-modes/') ||
+              id.includes('node_modules/@lezer/markdown/') ||
+              id.includes('node_modules/@lezer/python/') ||
+              id.includes('node_modules/@lezer/javascript/') ||
+              id.includes('node_modules/@lezer/html/') ||
+              id.includes('node_modules/@lezer/css/')
+            ) {
+              return 'codemirror-langs'
+            }
+            if (id.includes('node_modules/katex/') || id.includes('node_modules/rehype-katex/')) {
+              return 'katex'
+            }
+            if (
+              id.includes('node_modules/motion-dom/') ||
+              id.includes('node_modules/framer-motion/') ||
+              id.includes('node_modules/motion/')
+            ) {
+              return 'motion'
             }
             return undefined
           }

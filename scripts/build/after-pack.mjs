@@ -112,7 +112,40 @@ const FORBIDDEN_UNPACKED_PREFIXES = [
   'onnxruntime-node',
   'onnxruntime-web',
   'sharp',
-  'sherpa-onnx*'
+  'sherpa-onnx*',
+  // Unused omp-stats browser SPA dependencies
+  'lucide-react',
+  'react',
+  'react-dom',
+  'scheduler',
+  '@oh-my-pi/omp-stats/node_modules/react',
+  '@oh-my-pi/omp-stats/node_modules/react-dom',
+  // OMP CLI-only OTLP exporter/SDK packages (@opentelemetry/api is retained)
+  '@opentelemetry/api-logs',
+  '@opentelemetry/context-async-hooks',
+  '@opentelemetry/core',
+  '@opentelemetry/exporter-logs-otlp-proto',
+  '@opentelemetry/exporter-metrics-otlp-http',
+  '@opentelemetry/exporter-metrics-otlp-proto',
+  '@opentelemetry/exporter-trace-otlp-proto',
+  '@opentelemetry/otlp-exporter-base',
+  '@opentelemetry/otlp-transformer',
+  '@opentelemetry/resources',
+  '@opentelemetry/sdk-logs',
+  '@opentelemetry/sdk-metrics',
+  '@opentelemetry/sdk-trace',
+  '@opentelemetry/sdk-trace-base',
+  '@opentelemetry/sdk-trace-node',
+  '@opentelemetry/semantic-conventions',
+  // Type-only & ONNX-orphaned packages
+  '@babel/types',
+  'devtools-protocol',
+  'typed-query-selector',
+  '@types',
+  'protobufjs',
+  'flatbuffers',
+  // OMP standalone CLI pre-bundle
+  '@oh-my-pi/pi-coding-agent/dist/cli.js'
 ]
 
 export function assertNoExcludedLocalModelPackages(unpackedRoot) {
@@ -128,7 +161,7 @@ export function assertNoExcludedLocalModelPackages(unpackedRoot) {
   })
   if (leaked.length > 0) {
     throw new Error(
-      `afterPack: excluded local-model/codec packages leaked into app.asar.unpacked: ${leaked.join(', ')}`
+      `afterPack: excluded packages/artifacts leaked into app.asar.unpacked: ${leaked.join(', ')}`
     )
   }
 }

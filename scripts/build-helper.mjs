@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   readFileSync,
   readdirSync,
@@ -203,6 +204,26 @@ function writeManifest(manifest, repo) {
   }
 }
 
+export function pruneStaleHelperVersions(root, currentVersion) {
+  const resourceRoot = helperResourceRoot(root)
+  if (!existsSync(resourceRoot)) return []
+  const removed = []
+  for (const entry of readdirSync(resourceRoot, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue
+    if (
+      entry.name === currentVersion ||
+      entry.name === 'manifest.json' ||
+      entry.name === 'manifest.json.lock' ||
+      entry.name.startsWith('manifest.json.lock.')
+    ) {
+      continue
+    }
+    rmSync(path.join(resourceRoot, entry.name), { recursive: true, force: true })
+    removed.push(entry.name)
+  }
+  return removed.sort()
+}
+
 function publishManifest(root, version, selected, fingerprints, timeoutMs) {
   return withBuildLock(
     path.join(helperResourceRoot(root), 'manifest.json.lock'),
@@ -221,6 +242,7 @@ function publishManifest(root, version, selected, fingerprints, timeoutMs) {
       })
       const manifest = buildHelperManifest(version, entries)
       writeManifest(manifest, root)
+      pruneStaleHelperVersions(root, version)
       return manifest
     },
     { timeoutMs, description: 'helper manifest publication' }

@@ -1,16 +1,23 @@
 import { Box } from '@mui/material'
 import { iconCopy } from './lib/iconCopy'
+import {
+  defaultMaterialIconAtlasStore,
+  syncDeferredMaterialAtlasEffect
+} from './lib/materialIconAtlasLoader'
 import { SvgIcon } from '@mui/material'
 import { useTheme, type SxProps, type Theme } from '@mui/material/styles'
 import materialIconManifestJson from 'material-icon-theme/dist/material-icons.json' with { type: 'json' }
 import type { Manifest } from 'material-icon-theme'
 import materialArchiveSvg from '../../../node_modules/material-icon-theme/icons/zip.svg?raw'
 import materialAdobeIllustratorSvg from '../../../node_modules/material-icon-theme/icons/adobe-illustrator.svg?raw'
+import materialAdobeIllustratorLightSvg from '../../../node_modules/material-icon-theme/icons/adobe-illustrator_light.svg?raw'
 import materialAdobePhotoshopSvg from '../../../node_modules/material-icon-theme/icons/adobe-photoshop.svg?raw'
+import materialAdobePhotoshopLightSvg from '../../../node_modules/material-icon-theme/icons/adobe-photoshop_light.svg?raw'
 import materialAstroSvg from '../../../node_modules/material-icon-theme/icons/astro.svg?raw'
 import materialAudioSvg from '../../../node_modules/material-icon-theme/icons/audio.svg?raw'
 import materialBinarySvg from '../../../node_modules/material-icon-theme/icons/hex.svg?raw'
 import materialBunSvg from '../../../node_modules/material-icon-theme/icons/bun.svg?raw'
+import materialBunLightSvg from '../../../node_modules/material-icon-theme/icons/bun_light.svg?raw'
 import materialCSvg from '../../../node_modules/material-icon-theme/icons/c.svg?raw'
 import materialCertificateSvg from '../../../node_modules/material-icon-theme/icons/certificate.svg?raw'
 import materialClojureSvg from '../../../node_modules/material-icon-theme/icons/clojure.svg?raw'
@@ -23,6 +30,7 @@ import materialCssSvg from '../../../node_modules/material-icon-theme/icons/css.
 import materialDartSvg from '../../../node_modules/material-icon-theme/icons/dart.svg?raw'
 import materialDataSvg from '../../../node_modules/material-icon-theme/icons/database.svg?raw'
 import materialDenoSvg from '../../../node_modules/material-icon-theme/icons/deno.svg?raw'
+import materialDenoLightSvg from '../../../node_modules/material-icon-theme/icons/deno_light.svg?raw'
 import materialDirectorySvg from '../../../node_modules/material-icon-theme/icons/folder.svg?raw'
 import materialDirectoryOpenSvg from '../../../node_modules/material-icon-theme/icons/folder-open.svg?raw'
 import materialDockerSvg from '../../../node_modules/material-icon-theme/icons/docker.svg?raw'
@@ -31,12 +39,18 @@ import materialDotenvSvg from '../../../node_modules/material-icon-theme/icons/t
 import materialElixirSvg from '../../../node_modules/material-icon-theme/icons/elixir.svg?raw'
 import materialErlangSvg from '../../../node_modules/material-icon-theme/icons/erlang.svg?raw'
 import materialFileSvg from '../../../node_modules/material-icon-theme/icons/file.svg?raw'
+import materialFolderDatabaseSvg from '../../../node_modules/material-icon-theme/icons/folder-database.svg?raw'
+import materialFolderDatabaseOpenSvg from '../../../node_modules/material-icon-theme/icons/folder-database-open.svg?raw'
 import materialFolderDistSvg from '../../../node_modules/material-icon-theme/icons/folder-dist.svg?raw'
 import materialFolderDistOpenSvg from '../../../node_modules/material-icon-theme/icons/folder-dist-open.svg?raw'
+import materialFolderDocsSvg from '../../../node_modules/material-icon-theme/icons/folder-docs.svg?raw'
+import materialFolderDocsOpenSvg from '../../../node_modules/material-icon-theme/icons/folder-docs-open.svg?raw'
 import materialFolderEnvironmentSvg from '../../../node_modules/material-icon-theme/icons/folder-environment.svg?raw'
 import materialFolderEnvironmentOpenSvg from '../../../node_modules/material-icon-theme/icons/folder-environment-open.svg?raw'
 import materialFolderGitSvg from '../../../node_modules/material-icon-theme/icons/folder-git.svg?raw'
 import materialFolderGitOpenSvg from '../../../node_modules/material-icon-theme/icons/folder-git-open.svg?raw'
+import materialFolderImagesSvg from '../../../node_modules/material-icon-theme/icons/folder-images.svg?raw'
+import materialFolderImagesOpenSvg from '../../../node_modules/material-icon-theme/icons/folder-images-open.svg?raw'
 import materialFolderIncludeSvg from '../../../node_modules/material-icon-theme/icons/folder-include.svg?raw'
 import materialFolderIncludeOpenSvg from '../../../node_modules/material-icon-theme/icons/folder-include-open.svg?raw'
 import materialFolderLibSvg from '../../../node_modules/material-icon-theme/icons/folder-lib.svg?raw'
@@ -87,6 +101,7 @@ import materialSvelteSvg from '../../../node_modules/material-icon-theme/icons/s
 import materialSwiftSvg from '../../../node_modules/material-icon-theme/icons/swift.svg?raw'
 import materialTableSvg from '../../../node_modules/material-icon-theme/icons/table.svg?raw'
 import materialTomlSvg from '../../../node_modules/material-icon-theme/icons/toml.svg?raw'
+import materialTomlLightSvg from '../../../node_modules/material-icon-theme/icons/toml_light.svg?raw'
 import materialTypescriptSvg from '../../../node_modules/material-icon-theme/icons/typescript.svg?raw'
 import materialUvSvg from '../../../node_modules/material-icon-theme/icons/uv.svg?raw'
 import materialVideoSvg from '../../../node_modules/material-icon-theme/icons/video.svg?raw'
@@ -178,6 +193,8 @@ import { SiJupyter } from 'react-icons/si'
 import {
   createElement,
   forwardRef,
+  useEffect,
+  useState,
   type ComponentPropsWithoutRef,
   type CSSProperties,
   type ElementType,
@@ -212,31 +229,17 @@ const FILE_ICON_MARKDOWN = '#6B7280'
 const FILE_ICON_JSON = '#F2C94C'
 const MATERIAL_ICON_ASSET_PREFIX = '../../../node_modules/material-icon-theme/icons/'
 const MATERIAL_ICON_MANIFEST = materialIconManifestJson as Manifest
-/**
- * Vite replaces the `import.meta.glob(...)` call itself at build time, but not a `typeof` check of
- * it, so guarding the call with `typeof import.meta.glob` made the bundled icons unreachable at
- * runtime and every icon outside the inline list fell back to a file glyph. Outside Vite (tests
- * under Bun) the call throws, and icons are then read from disk instead.
- */
-function bundledMaterialIconMarkup(): Record<string, string> {
-  try {
-    return import.meta.glob('../../../node_modules/material-icon-theme/icons/*.svg', {
-      eager: true,
-      import: 'default',
-      query: '?raw'
-    }) as Record<string, string>
-  } catch {
-    return {}
-  }
-}
-const MATERIAL_ICON_SVG_MARKUP = bundledMaterialIconMarkup()
+
 const MATERIAL_ICON_COMPONENT_CACHE = new Map<string, PhiIconComponent>()
 const MATERIAL_ICON_DIRECT_SVG_MARKUP: Record<string, string> = {
   'adobe-illustrator': materialAdobeIllustratorSvg,
+  'adobe-illustrator_light': materialAdobeIllustratorLightSvg,
   'adobe-photoshop': materialAdobePhotoshopSvg,
+  'adobe-photoshop_light': materialAdobePhotoshopLightSvg,
   astro: materialAstroSvg,
   audio: materialAudioSvg,
   bun: materialBunSvg,
+  bun_light: materialBunLightSvg,
   c: materialCSvg,
   certificate: materialCertificateSvg,
   clojure: materialClojureSvg,
@@ -248,17 +251,24 @@ const MATERIAL_ICON_DIRECT_SVG_MARKUP: Record<string, string> = {
   dart: materialDartSvg,
   database: materialDataSvg,
   deno: materialDenoSvg,
+  deno_light: materialDenoLightSvg,
   docker: materialDockerSvg,
   document: materialDocumentSvg,
   elixir: materialElixirSvg,
   erlang: materialErlangSvg,
   file: materialFileSvg,
+  'folder-database': materialFolderDatabaseSvg,
+  'folder-database-open': materialFolderDatabaseOpenSvg,
   'folder-dist': materialFolderDistSvg,
   'folder-dist-open': materialFolderDistOpenSvg,
+  'folder-docs': materialFolderDocsSvg,
+  'folder-docs-open': materialFolderDocsOpenSvg,
   'folder-environment': materialFolderEnvironmentSvg,
   'folder-environment-open': materialFolderEnvironmentOpenSvg,
   'folder-git': materialFolderGitSvg,
   'folder-git-open': materialFolderGitOpenSvg,
+  'folder-images': materialFolderImagesSvg,
+  'folder-images-open': materialFolderImagesOpenSvg,
   'folder-include': materialFolderIncludeSvg,
   'folder-include-open': materialFolderIncludeOpenSvg,
   'folder-lib': materialFolderLibSvg,
@@ -313,6 +323,7 @@ const MATERIAL_ICON_DIRECT_SVG_MARKUP: Record<string, string> = {
   swift: materialSwiftSvg,
   table: materialTableSvg,
   toml: materialTomlSvg,
+  toml_light: materialTomlLightSvg,
   tune: materialDotenvSvg,
   typescript: materialTypescriptSvg,
   uv: materialUvSvg,
@@ -524,8 +535,8 @@ function materialIconMarkup(iconName: string): string | null {
   const fileName = materialIconFileName(iconName)
   if (!fileName) return null
 
-  const bundledMarkup = MATERIAL_ICON_SVG_MARKUP[`${MATERIAL_ICON_ASSET_PREFIX}${fileName}`]
-  if (bundledMarkup) return bundledMarkup
+  const atlasMarkup = defaultMaterialIconAtlasStore.getAtlas()?.[fileName]
+  if (atlasMarkup) return atlasMarkup
 
   return readMaterialIconMarkupFromDisk(fileName)
 }
@@ -540,9 +551,75 @@ function parseMaterialSvg(svgMarkup: string): ParsedMaterialSvg {
   return { content, fill, stroke, viewBox }
 }
 
+const FALLBACK_FILE_SVG = parseMaterialSvg(materialFileSvg)
+const FALLBACK_FOLDER_SVG = parseMaterialSvg(materialDirectorySvg)
+const FALLBACK_FOLDER_OPEN_SVG = parseMaterialSvg(materialDirectoryOpenSvg)
+
+function fallbackSvgForIconName(iconName: string): ParsedMaterialSvg {
+  if (iconName.startsWith('folder')) {
+    return iconName.endsWith('-open') ? FALLBACK_FOLDER_OPEN_SVG : FALLBACK_FOLDER_SVG
+  }
+  return FALLBACK_FILE_SVG
+}
+
 function materialLightIconName(iconName: string): string | null {
   const lightIconName = `${iconName}_light`
   return materialIconMarkup(lightIconName) ? lightIconName : null
+}
+
+function renderMaterialSvgElement(
+  activeIconName: string | null,
+  activeSvg: ParsedMaterialSvg,
+  props: PhiIconProps,
+  ref: React.ForwardedRef<HTMLSpanElement>
+): React.JSX.Element {
+  const { className, color, fontSize, htmlColor, size, style, sx, ...rest } = props
+  return createElement(
+    Box as ElementType,
+    {
+      ...rest,
+      className,
+      component: 'span',
+      ref,
+      style,
+      sx: mergeSx(
+        {
+          alignItems: 'center',
+          color: colorValue(color, htmlColor),
+          display: 'inline-flex',
+          flexShrink: 0,
+          fontSize: fontSizeValue(fontSize, size),
+          height: '1em',
+          justifyContent: 'center',
+          lineHeight: 0,
+          width: '1em'
+        },
+        sx
+      )
+    },
+    createElement(
+      SvgIcon as ElementType,
+      {
+        'aria-hidden': true,
+        'data-phi-material-icon': activeIconName,
+        focusable: 'false',
+        htmlColor: undefined,
+        inheritViewBox: false,
+        viewBox: activeSvg.viewBox,
+        sx: {
+          display: 'block',
+          fontSize: '1em',
+          height: '1em',
+          width: '1em'
+        }
+      },
+      createElement('g', {
+        dangerouslySetInnerHTML: { __html: activeSvg.content },
+        fill: activeSvg.fill,
+        stroke: activeSvg.stroke
+      })
+    )
+  )
 }
 
 function createMaterialSvgIcon(name: string, iconName: string): PhiIconComponent {
@@ -553,60 +630,56 @@ function createMaterialSvgIcon(name: string, iconName: string): PhiIconComponent
   const lightSvgMarkup = lightIconName ? materialIconMarkup(lightIconName) : null
   const lightSvg = lightSvgMarkup ? parseMaterialSvg(lightSvgMarkup) : null
 
-  const PhiIcon = forwardRef<HTMLSpanElement, PhiIconProps>(
-    ({ className, color, fontSize, htmlColor, size, style, sx, ...rest }, ref) => {
-      const theme = useTheme()
-      const activeIconName = theme.palette.mode === 'light' && lightSvg ? lightIconName : iconName
-      const activeSvg = theme.palette.mode === 'light' && lightSvg ? lightSvg : defaultSvg
+  const PhiIcon = forwardRef<HTMLSpanElement, PhiIconProps>((props, ref) => {
+    const theme = useTheme()
+    const activeIconName = theme.palette.mode === 'light' && lightSvg ? lightIconName : iconName
+    const activeSvg = theme.palette.mode === 'light' && lightSvg ? lightSvg : defaultSvg
+    return renderMaterialSvgElement(activeIconName, activeSvg, props, ref)
+  })
 
-      return createElement(
-        Box as ElementType,
-        {
-          ...rest,
-          className,
-          component: 'span',
-          ref,
-          style,
-          sx: mergeSx(
-            {
-              alignItems: 'center',
-              color: colorValue(color, htmlColor),
-              display: 'inline-flex',
-              flexShrink: 0,
-              fontSize: fontSizeValue(fontSize, size),
-              height: '1em',
-              justifyContent: 'center',
-              lineHeight: 0,
-              width: '1em'
-            },
-            sx
-          )
-        },
-        createElement(
-          SvgIcon as ElementType,
-          {
-            'aria-hidden': true,
-            'data-phi-material-icon': activeIconName,
-            focusable: 'false',
-            htmlColor: undefined,
-            inheritViewBox: false,
-            viewBox: activeSvg.viewBox,
-            sx: {
-              display: 'block',
-              fontSize: '1em',
-              height: '1em',
-              width: '1em'
-            }
-          },
-          createElement('g', {
-            dangerouslySetInnerHTML: { __html: activeSvg.content },
-            fill: activeSvg.fill,
-            stroke: activeSvg.stroke
-          })
-        )
-      )
+  PhiIcon.displayName = `Phi${name}MaterialIcon`
+  return PhiIcon
+}
+
+function createDeferredMaterialSvgIcon(name: string, iconName: string): PhiIconComponent {
+  const fallbackSvg = fallbackSvgForIconName(iconName)
+  let parsedDefault: ParsedMaterialSvg | null = null
+  let parsedLight: { iconName: string; svg: ParsedMaterialSvg } | null = null
+  let resolvedFromAtlas = false
+
+  const resolveFromAtlas = (): void => {
+    if (resolvedFromAtlas || defaultMaterialIconAtlasStore.getAtlas() === null) return
+    resolvedFromAtlas = true
+    const defaultMarkup = materialIconMarkup(iconName)
+    if (defaultMarkup) parsedDefault = parseMaterialSvg(defaultMarkup)
+    const lightName = materialLightIconName(iconName)
+    const lightMarkup = lightName ? materialIconMarkup(lightName) : null
+    if (lightName && lightMarkup) {
+      parsedLight = { iconName: lightName, svg: parseMaterialSvg(lightMarkup) }
     }
-  )
+  }
+
+  const PhiIcon = forwardRef<HTMLSpanElement, PhiIconProps>((props, ref) => {
+    const theme = useTheme()
+    const [, setAtlasRevision] = useState(0)
+    const hadAtlasAtRender = defaultMaterialIconAtlasStore.getAtlas() !== null
+
+    useEffect(
+      () =>
+        syncDeferredMaterialAtlasEffect(
+          hadAtlasAtRender,
+          () => setAtlasRevision((value) => value + 1),
+          defaultMaterialIconAtlasStore
+        ),
+      [hadAtlasAtRender]
+    )
+
+    resolveFromAtlas()
+    const useLight = theme.palette.mode === 'light' && parsedLight !== null
+    const activeIconName = useLight && parsedLight ? parsedLight.iconName : iconName
+    const activeSvg = useLight && parsedLight ? parsedLight.svg : (parsedDefault ?? fallbackSvg)
+    return renderMaterialSvgElement(activeIconName, activeSvg, props, ref)
+  })
 
   PhiIcon.displayName = `Phi${name}MaterialIcon`
   return PhiIcon
@@ -660,7 +733,9 @@ function materialIconComponentForName(iconName: string): PhiIconComponent | null
   const safeIconName = iconName.replace(/[^A-Za-z0-9]/g, '')
   const Icon = materialIconMarkup(iconName)
     ? createMaterialSvgIcon(`Material${safeIconName}`, iconName)
-    : createMissingMaterialIcon(`Material${safeIconName}`, iconName)
+    : materialIconFileName(iconName)
+      ? createDeferredMaterialSvgIcon(`Material${safeIconName}`, iconName)
+      : createMissingMaterialIcon(`Material${safeIconName}`, iconName)
   MATERIAL_ICON_COMPONENT_CACHE.set(iconName, Icon)
   return Icon
 }

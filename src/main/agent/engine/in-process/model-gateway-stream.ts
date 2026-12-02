@@ -2,7 +2,14 @@ export interface GatewayStreamLimits {
   readonly maxEventBytes: number
   readonly maxQueuedBytes: number
   readonly maxQueuedEvents: number
+  /**
+   * Maximum time in milliseconds allowed without receiving a non-empty upstream
+   * chunk before the stream is aborted as stalled. Omit to use
+   * `DEFAULT_GATEWAY_STREAM_IDLE_TIMEOUT_MS`; pass `0` to disable.
+   */
+  readonly idleTimeoutMs?: number
 }
+export const DEFAULT_GATEWAY_STREAM_IDLE_TIMEOUT_MS = 300_000
 export const GATEWAY_STREAM_LIMITS: GatewayStreamLimits = Object.freeze({
   maxEventBytes: 64 * 1024 * 1024,
   maxQueuedBytes: 64 * 1024 * 1024,
@@ -176,6 +183,15 @@ function safeEvent(
   }
 }
 
+function resolveIdleTimeoutMs(idleTimeoutMs: number | undefined): number | undefined {
+  if (idleTimeoutMs === undefined) return DEFAULT_GATEWAY_STREAM_IDLE_TIMEOUT_MS
+  if (idleTimeoutMs === 0) return undefined
+  if (typeof idleTimeoutMs === 'number' && Number.isFinite(idleTimeoutMs) && idleTimeoutMs > 0) {
+    return idleTimeoutMs
+  }
+  return DEFAULT_GATEWAY_STREAM_IDLE_TIMEOUT_MS
+}
+
 /** Drain the active SDK encoder immediately; client pull alone cannot bound it. */
 export function boundedGatewayStream(
   source: ReadableStream<Uint8Array>,
@@ -187,6 +203,7 @@ export function boundedGatewayStream(
 ): ReadableStream<Uint8Array> {
   const reader = source.getReader()
   const decoder = new TextDecoder('utf-8', { fatal: true })
+  const idleTimeoutMs = resolveIdleTimeoutMs(limits.idleTimeoutMs)
   const queue: Uint8Array[] = []
   let queuedBytes = 0
   let pendingText = ''
@@ -196,10 +213,18 @@ export function boundedGatewayStream(
   let ended = false
   let stopped = false
   let finished = false
+  let idleTimer: ReturnType<typeof setTimeout> | undefined
   let demand:
     { controller: ReadableStreamDefaultController<Uint8Array>; resolve(): void } | undefined
   let output!: ReadableStreamDefaultController<Uint8Array>
+  const clearIdleTimer = (): void => {
+    if (idleTimer !== undefined) {
+      clearTimeout(idleTimer)
+      idleTimer = undefined
+    }
+  }
   const finish = (): void => {
+    clearIdleTimer()
     if (finished) return
     finished = true
     abortController.signal.removeEventListener('abort', onAbort)
@@ -209,15 +234,21 @@ export function boundedGatewayStream(
       /* Cleanup observers cannot corrupt the stream. */
     }
   }
-  const fail = (errorOutput = true): void => {
+  const fail = (errorOutput = true, reason = 'Model stream stopped'): void => {
     if (stopped) return
     stopped = true
+    clearIdleTimer()
     queue.length = 0
     queuedBytes = 0
-    if (!abortController.signal.aborted) abortController.abort(new Error('Model stream stopped'))
+    if (!abortController.signal.aborted) abortController.abort(new Error(reason))
     void reader.cancel().catch(() => undefined)
-    if (errorOutput) output.error(new Error('Model stream stopped'))
-    else {
+    if (errorOutput) {
+      try {
+        output.error(new Error(reason))
+      } catch {
+        /* The consumer already closed or errored it. */
+      }
+    } else {
       // A native HTTP consumer may already be canceling this stream. Turning
       // that lifecycle signal into controller.error creates a rejected pipe.
       try {
@@ -229,6 +260,14 @@ export function boundedGatewayStream(
     demand?.resolve()
     demand = undefined
     finish()
+  }
+  const armIdleTimer = (): void => {
+    clearIdleTimer()
+    if (stopped || ended || idleTimeoutMs === undefined) return
+    idleTimer = setTimeout(() => {
+      idleTimer = undefined
+      fail(true, 'Model stream idle timeout')
+    }, idleTimeoutMs)
   }
   const onAbort = (): void => fail(false)
   const push = (bytes: Uint8Array): void => {
@@ -256,10 +295,12 @@ export function boundedGatewayStream(
   }
   const drain = async (): Promise<void> => {
     try {
+      armIdleTimer()
       while (!stopped) {
         const next = await reader.read()
         if (stopped) break
         if (next.done) {
+          clearIdleTimer()
           pendingText += decoder.decode()
           if (pendingText.trim() || !seenDone) throw new Error('Incomplete model stream')
           ended = true
@@ -271,6 +312,9 @@ export function boundedGatewayStream(
           }
           break
         }
+        // Ignore zero-byte reads so empty chunks cannot reset stall detection.
+        if (next.value.byteLength === 0) continue
+        clearIdleTimer()
         // A read may coalesce multiple frames. Bound each frame rather than
         // rejecting a valid batch solely because its combined bytes are large.
         for (let offset = 0; offset < next.value.byteLength && !stopped; offset += 64 * 1024) {
@@ -303,10 +347,12 @@ export function boundedGatewayStream(
           }
           if (pendingBytes > limits.maxEventBytes) fail()
         }
+        if (!stopped && !ended) armIdleTimer()
       }
     } catch {
       fail()
     } finally {
+      clearIdleTimer()
       reader.releaseLock()
     }
   }

@@ -464,10 +464,135 @@ export function updateAgentEventMessages(
   }
 }
 
+function findMessageIndexReverse(messages: readonly ChatItem[], id: string): number {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    if (messages[i].id === id) return i
+  }
+  return -1
+}
+
+function ensureStreamingDeltaBlock(
+  state: AgentEventReducerState,
+  next: ChatItem[],
+  event: AgentEventSummary,
+  isThinking: boolean,
+  contentIndex: number
+): {
+  targetId: string
+  textBlockIds: Map<number, string>
+  thinkingBlockIds: Map<number, string>
+  thinkingStartedAtMs: Map<number, number>
+  nextId: number
+} {
+  const existing = (isThinking ? state.thinkingBlockIds : state.textBlockIds).get(contentIndex)
+  if (existing) {
+    return {
+      targetId: existing,
+      textBlockIds: state.textBlockIds,
+      thinkingBlockIds: state.thinkingBlockIds,
+      thinkingStartedAtMs: state.thinkingStartedAtMs,
+      nextId: state.nextId
+    }
+  }
+
+  const targetId = createBlockId(isThinking ? 'thinking' : 'assistant', contentIndex, state.nextId)
+  const nextId = state.nextId + 1
+  let textBlockIds = state.textBlockIds
+  let thinkingBlockIds = state.thinkingBlockIds
+  let thinkingStartedAtMs = state.thinkingStartedAtMs
+
+  if (isThinking) {
+    thinkingBlockIds = new Map(state.thinkingBlockIds)
+    thinkingBlockIds.set(contentIndex, targetId)
+    thinkingStartedAtMs = new Map(state.thinkingStartedAtMs)
+    thinkingStartedAtMs.set(contentIndex, eventTimestampMs(event))
+    next.push({
+      id: targetId,
+      role: 'thinking',
+      content: '',
+      ...createdAtField(event.createdAt),
+      durationMs: 0
+    })
+  } else {
+    textBlockIds = new Map(state.textBlockIds)
+    textBlockIds.set(contentIndex, targetId)
+    next.push({ id: targetId, role: 'assistant', content: '', ...createdAtField(event.createdAt) })
+  }
+
+  return { targetId, textBlockIds, thinkingBlockIds, thinkingStartedAtMs, nextId }
+}
+
+function appendStreamingDeltaToMessage(
+  next: ChatItem[],
+  params: {
+    targetId: string
+    event: AgentEventSummary
+    delta: string
+    isThinking: boolean
+    contentIndex: number
+    thinkingStartedAtMs: Map<number, number>
+  }
+): void {
+  const { targetId, event, delta, isThinking, contentIndex, thinkingStartedAtMs } = params
+  const index = findMessageIndexReverse(next, targetId)
+  const current = index >= 0 ? next[index] : null
+  if (!current || (current.role !== 'assistant' && current.role !== 'thinking')) return
+
+  const timestamp = eventTimestampMs(event)
+  const startedAt = thinkingStartedAtMs.get(contentIndex) ?? timestamp
+  next[index] = {
+    ...current,
+    ...(isThinking ? completedAtField(event.createdAt) : {}),
+    content: `${current.content}${delta}`,
+    ...(isThinking ? { durationMs: Math.max(0, timestamp - startedAt) } : {})
+  }
+}
+
+function reduceAssistantDeltaFastPath(
+  state: AgentEventReducerState,
+  event: AgentEventSummary
+): AgentEventReducerState | null {
+  if (event.type !== 'message_update' || event.message?.role !== 'assistant') return null
+  const ame = event.assistantMessageEvent
+  if (ame?.type !== 'text_delta' && ame?.type !== 'thinking_delta') return null
+
+  const isThinking = ame.type === 'thinking_delta'
+  const contentIndex = ame.contentIndex ?? 0
+  const existingTargetId = (isThinking ? state.thinkingBlockIds : state.textBlockIds).get(
+    contentIndex
+  )
+  const delta = ame.delta
+  if (existingTargetId && typeof delta !== 'string') return state
+
+  const next = [...state.messages]
+  const ensured = ensureStreamingDeltaBlock(state, next, event, isThinking, contentIndex)
+  if (typeof delta === 'string') {
+    appendStreamingDeltaToMessage(next, {
+      targetId: ensured.targetId,
+      event,
+      delta,
+      isThinking,
+      contentIndex,
+      thinkingStartedAtMs: ensured.thinkingStartedAtMs
+    })
+  }
+
+  return {
+    messages: next,
+    textBlockIds: ensured.textBlockIds,
+    thinkingBlockIds: ensured.thinkingBlockIds,
+    thinkingStartedAtMs: ensured.thinkingStartedAtMs,
+    nextId: ensured.nextId
+  }
+}
+
 export function reduceAgentEventState(
   state: AgentEventReducerState,
   event: AgentEventSummary
 ): AgentEventReducerState {
+  const fastPath = reduceAssistantDeltaFastPath(state, event)
+  if (fastPath !== null) return fastPath
+
   const next = [...state.messages]
   const textBlockIds = new Map(state.textBlockIds)
   const thinkingBlockIds = new Map(state.thinkingBlockIds)
@@ -800,59 +925,6 @@ export function reduceAgentEventState(
       }
       return { messages: next, textBlockIds, thinkingBlockIds, thinkingStartedAtMs, nextId }
     }
-    if (!ame || (ame.type !== 'text_delta' && ame.type !== 'thinking_delta')) {
-      return { messages: next, textBlockIds, thinkingBlockIds, thinkingStartedAtMs, nextId }
-    }
-
-    const isThinking = ame.type === 'thinking_delta'
-    const blockIds = isThinking ? thinkingBlockIds : textBlockIds
-    const contentIndex = ame.contentIndex ?? 0
-    let targetId = blockIds.get(contentIndex)
-    if (!targetId) {
-      targetId = createBlockId(isThinking ? 'thinking' : 'assistant', contentIndex, nextId)
-      nextId += 1
-      blockIds.set(contentIndex, targetId)
-      if (isThinking) {
-        thinkingStartedAtMs.set(contentIndex, eventTimestampMs(event))
-      }
-      next.push(
-        isThinking
-          ? {
-              id: targetId,
-              role: 'thinking',
-              content: '',
-              ...createdAtField(event.createdAt),
-              durationMs: 0
-            }
-          : {
-              id: targetId,
-              role: 'assistant',
-              content: '',
-              ...createdAtField(event.createdAt)
-            }
-      )
-    }
-
-    const delta = ame.delta
-    if (typeof delta === 'string') {
-      const timestamp = eventTimestampMs(event)
-      const index = next.findIndex((item) => item.id === targetId)
-      const current = index >= 0 ? next[index] : null
-      if (current && (current.role === 'assistant' || current.role === 'thinking')) {
-        const startedAt = thinkingStartedAtMs.get(contentIndex) ?? timestamp
-        next[index] = {
-          ...current,
-          ...(isThinking ? completedAtField(event.createdAt) : {}),
-          content: `${current.content}${delta}`,
-          ...(isThinking
-            ? {
-                durationMs: Math.max(0, timestamp - startedAt)
-              }
-            : {})
-        }
-      }
-    }
-
     return { messages: next, textBlockIds, thinkingBlockIds, thinkingStartedAtMs, nextId }
   }
 

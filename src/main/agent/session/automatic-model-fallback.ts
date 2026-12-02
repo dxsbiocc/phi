@@ -16,18 +16,111 @@ function modelKey(model: Pick<FallbackModel, 'provider' | 'id'>): string {
   return `${model.provider}/${model.id}`
 }
 
-/** Transport failures may throw instead of emitting an assistant error message. */
-function isModelRequestError(error: unknown): boolean {
+const NON_FALLBACK_CONTROL_RE =
+  /\b(?:abort(?:ed|ing)?|AbortError|cancel(?:led|ed|ing)?)\b|permission.*(?:tool|command|file)|approval|denied.*(?:tool|command|file)|user\s+(?:rejected|declined|denied)/i
+
+const FALLBACK_HTTP_STATUS_CODES = new Set([401, 402, 403, 404, 408, 409, 413, 429])
+
+const START_HTTP_STATUS_RE = /^\s*(?:error\s*[:=-]?\s*)?(4\d\d|5\d\d)\b/i
+const LABELED_HTTP_STATUS_RE =
+  /\b(?:http(?:\/\d(?:\.\d)?)?|status(?:\s*code)?|error(?:\s*code)?|code|returned|failed\s+with)\s*[:=(-]?\s*(4\d\d|5\d\d)\b/gi
+const BRACKETED_HTTP_STATUS_RE = /[[(]\s*(4\d\d|5\d\d)\s*[\])]/g
+const BARE_FALLBACK_STATUS_RE = /\b(?:401|402|403|404|408|409|413|429|5\d\d)\b/
+
+const MODEL_IDENTIFIER_ERROR_RE = new RegExp(
+  [
+    String.raw`\bmodel(?:_id|\s+id|\s+name)?\s+(?:is\s+|was\s+|has\s+been\s+)?(?:not\s+found|unavailable|unsupported|deprecated|decommissioned|retired|does\s+not\s+exist|not\s+valid|invalid|unknown)\b`,
+    String.raw`\bmodel(?:_id|\s+id|\s+name)?\s+['"\`][^'"\`\n]{1,80}['"\`]\s+(?:is\s+|was\s+|has\s+been\s+)?(?:not\s+found|unavailable|unsupported|deprecated|decommissioned|retired|does\s+not\s+exist|not\s+valid|invalid|unknown)\b`,
+    String.raw`\bmodel(?:_id|\s+id|\s+name)?\s+[\w./:@-]+\s+(?:is|was|has\s+been)\s+(?:not\s+found|unavailable|unsupported|deprecated|decommissioned|retired|not\s+valid|invalid|unknown)\b`,
+    String.raw`\bmodel(?:_id|\s+id|\s+name)?\s+[\w./:@-]+\s+(?:not\s+found|does\s+not\s+exist)\b`,
+    String.raw`\bmodel_(?:not_found|unavailable|unsupported|invalid|unknown|deprecated)\b`,
+    String.raw`\b(?:unknown|invalid|unsupported|unavailable|deprecated)[_\s]+model\b`
+  ].join('|'),
+  'i'
+)
+
+const PROVIDER_OR_TRANSPORT_RE =
+  /rate.?limit|quota|credit\s+balance|billing|capacity|overload|authentication|unauthorized|api.?key|\bprovider\b[^.\n]{0,40}\b(?:error|fail(?:ed|ure)?|unavailable|overload(?:ed)?|timeout|timed out|down|refused|rejected|limit|restrict(?:ed)?|unsupported|not found|disabled)\b|\b(?:no|missing|unknown|unavailable)\s+provider\b|region|country|territory|network|fetch failed|timeout|timed out|ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket hang up|stream[^.\n]{0,40}(?:closed|ended|error|interrupted|timeout)/i
+
+const MODEL_CAPABILITY_MISMATCH_RE = new RegExp(
+  [
+    String.raw`context[_\s-]?(?:length|window)|maximum\s+context|too\s+many\s+tokens|token\s+limit`,
+    String.raw`(?:prompt|input|message|request)\s+(?:is\s+)?too\s+(?:long|large)`,
+    String.raw`(?:exceeds?|exceeded)\s+(?:the\s+)?(?:model'?s?\s+)?(?:max(?:imum)?\s+)?(?:context|token|input|output|prompt|request)\s*(?:length|window|limit|size)?`,
+    String.raw`max(?:_completion)?_tokens[^.\n]{0,40}(?:exceed|limit|too\s+large|unsupported|not\s+supported)`,
+    String.raw`payload\s+too\s+large`,
+    String.raw`(?:unsupported|not\s+supported|does\s+not\s+support|doesn't\s+support|unrecognized|unknown)\s+(?:model|parameter|param|option|field|feature|modality|format|media\s+type|mime\s+type|image|images|vision|audio|video|pdf|document|tool(?:\s+format|\s+choice|\s+use)?|tools|function(?:\s+calling)?|reasoning(?:_effort)?|thinking(?:_budget)?|effort|budget|cache(?:_control)?|service_tier|response_format|structured\s+output)`,
+    String.raw`(?:model|endpoint|api|parameter|param|reasoning(?:_effort)?|thinking(?:_budget)?|budget_tokens|effort|image|images|image_url|vision|multimodal|audio|video|pdf|tool|tools|tool_choice|tool\s+format|function\s+calling|structured\s+output|response_format|json_schema|developer\s+role|system\s+message|prompt\s+caching|cache_control|service_tier|temperature|top_p|top_k|max_tokens|max_completion_tokens)\b[^.\n]{0,80}\b(?:is\s+not\s+supported|are\s+not\s+supported|not\s+supported|unsupported|does\s+not\s+support|doesn't\s+support|cannot\s+(?:process|accept|handle)|not\s+available|unavailable|not\s+allowed|incompatible|only\s+supports|unknown\s+parameter|unrecognized\s+(?:parameter|field|option))`,
+    String.raw`(?:unsupported|invalid|unknown|unrecognized)\s+(?:value\s+for\s+)?['"\`]?(?:reasoning(?:_effort)?|thinking(?:_budget)?|budget_tokens|effort|cache_control|service_tier|max_completion_tokens|tool_choice|response_format|model)['"\`]?`,
+    String.raw`extra\s+inputs?\s+(?:are\s+)?not\s+permitted[^.\n]{0,80}(?:reasoning|thinking|effort|cache|service_tier|max_completion_tokens)`
+  ].join('|'),
+  'i'
+)
+
+const DETERMINISTIC_CLIENT_VALIDATION_RE =
+  /(?:malformed|invalid)\s+(?:json|tool\s+call|request|payload|schema|arguments?|syntax)|schema\s+validation|json\s+schema|invalid_request_error|could\s+not\s+parse\s+json|missing\s+required\s+(?:parameter|field)/i
+
+function isFallbackStatusCode(code: number): boolean {
+  return FALLBACK_HTTP_STATUS_CODES.has(code) || (code >= 500 && code <= 599)
+}
+
+function extractExplicitHttpStatuses(error: unknown, message: string): number[] {
+  const codes = new Set<number>()
+  if (error && typeof error === 'object') {
+    const record = error as { status?: unknown; statusCode?: unknown; errorStatus?: unknown }
+    for (const candidate of [record.status, record.statusCode, record.errorStatus]) {
+      if (
+        typeof candidate === 'number' &&
+        Number.isInteger(candidate) &&
+        candidate >= 400 &&
+        candidate <= 599
+      ) {
+        codes.add(candidate)
+      }
+    }
+  }
+  const startMatch = START_HTTP_STATUS_RE.exec(message)
+  if (startMatch) codes.add(Number(startMatch[1]))
+  for (const match of message.matchAll(LABELED_HTTP_STATUS_RE)) codes.add(Number(match[1]))
+  for (const match of message.matchAll(BRACKETED_HTTP_STATUS_RE)) codes.add(Number(match[1]))
+  return [...codes]
+}
+
+/**
+ * Classify whether an error justifies automatically switching to another model.
+ * Allows fallback on transport/auth/quota/availability/5xx errors and on 400/422
+ * model capability mismatches, while refusing deterministic payload/schema bugs
+ * and user abort/approval rejections.
+ */
+export function isModelRequestError(error: unknown): boolean {
   const message = sharedErrorMessage(error)
+  if (NON_FALLBACK_CONTROL_RE.test(message)) return false
+
+  const explicitStatuses = extractExplicitHttpStatuses(error, message)
+  if (explicitStatuses.some(isFallbackStatusCode)) return true
+
   if (
-    /abort|cancel|permission.*(?:tool|command|file)|approval|denied.*(?:tool|command|file)/i.test(
-      message
-    )
-  )
-    return false
-  return /\b(?:400|401|402|403|404|408|409|413|422|429|5\d\d)\b|rate.?limit|quota|capacity|overload|authentication|api.?key|model.*(?:not found|unavailable|unsupported)|provider|region|country|network|fetch failed|timeout|timed out|ECONN|ETIMEDOUT|stream.*(?:closed|ended|error)/i.test(
-    message
-  )
+    PROVIDER_OR_TRANSPORT_RE.test(message) ||
+    MODEL_IDENTIFIER_ERROR_RE.test(message) ||
+    MODEL_CAPABILITY_MISMATCH_RE.test(message)
+  ) {
+    return true
+  }
+
+  // An explicit 400/422 without any capability or provider signal is treated as
+  // a deterministic client/request validation error rather than a model failure.
+  if (explicitStatuses.some((code) => code === 400 || code === 422)) return false
+
+  return BARE_FALLBACK_STATUS_RE.test(message)
+}
+
+function shouldFallbackForRecordedFailure(message: string): boolean {
+  if (NON_FALLBACK_CONTROL_RE.test(message)) return false
+  if (isModelRequestError(message)) return true
+  const explicitStatuses = extractExplicitHttpStatuses(undefined, message)
+  if (explicitStatuses.some((code) => code === 400 || code === 422)) return false
+  if (DETERMINISTIC_CLIENT_VALIDATION_RE.test(message)) return false
+  return true
 }
 
 async function selectFallbackModel<Model extends FallbackModel, Options>(
@@ -95,17 +188,17 @@ export async function promptWithAutomaticModelFallback<
       threw = true
     }
     if (!input.isCurrent()) return
-    if (
-      !input.automatic ||
-      !current ||
-      (threw && !input.recordedFailure() && !isModelRequestError(failure))
-    ) {
+    const recorded = input.recordedFailure()
+    const canFallback = recorded
+      ? shouldFallbackForRecordedFailure(recorded)
+      : isModelRequestError(failure)
+    if (!input.automatic || !current || !canFallback) {
       if (threw) throw failure
       return
     }
 
-    const errorMessage = input.recordedFailure() ?? sharedErrorMessage(failure)
-    const admitted = !!input.recordedFailure() || session.messages.length > historyLength
+    const errorMessage = recorded ?? sharedErrorMessage(failure)
+    const admitted = !!recorded || session.messages.length > historyLength
     candidates ??= await input.candidates()
     if (!input.isCurrent()) return
     let switched = false

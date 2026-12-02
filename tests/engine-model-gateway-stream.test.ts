@@ -3,6 +3,7 @@ import test from 'node:test'
 import { setImmediate as nextTurn } from 'node:timers/promises'
 import {
   boundedGatewayStream,
+  DEFAULT_GATEWAY_STREAM_IDLE_TIMEOUT_MS,
   GATEWAY_STREAM_LIMITS,
   type GatewayStreamLimits
 } from '../src/main/agent/engine/in-process/model-gateway-stream'
@@ -295,4 +296,144 @@ test('a long reply outrunning a slow tunnel stays in the byte-bounded queue', as
 
 test('the former 256 event limit is what cut such a reply off', async () => {
   assert.equal(await abortedByBurst({ ...GATEWAY_STREAM_LIMITS, maxQueuedEvents: 256 }), true)
+})
+
+test('stalled upstream stream aborts cleanly after idleTimeoutMs before first chunk and mid-stream', async () => {
+  assert.ok(
+    DEFAULT_GATEWAY_STREAM_IDLE_TIMEOUT_MS >= 180_000,
+    'default idle timeout must be high enough for long reasoning turns'
+  )
+  assert.deepEqual(Object.keys(GATEWAY_STREAM_LIMITS).sort(), [
+    'maxEventBytes',
+    'maxQueuedBytes',
+    'maxQueuedEvents'
+  ])
+
+  // 1. Stall before first chunk
+  let cancellations = 0
+  let finished = 0
+  const stalledBeforeFirst = new ReadableStream<Uint8Array>({
+    cancel() {
+      cancellations++
+    }
+  })
+  const firstController = new AbortController()
+  const firstOutput = boundedGatewayStream(
+    stalledBeforeFirst,
+    firstController,
+    identity,
+    () => {
+      finished++
+    },
+    { ...GATEWAY_STREAM_LIMITS, idleTimeoutMs: 40 }
+  )
+  await assert.rejects(text(firstOutput), /Model stream idle timeout/)
+  assert.equal(firstController.signal.aborted, true)
+  assert.equal(cancellations, 1)
+  assert.equal(finished, 1)
+
+  // 2. Stall mid-stream after an initial chunk
+  let midCancellations = 0
+  let midFinished = 0
+  const stalledMidStream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(frame({ type: 'start', partial: {} }))
+    },
+    cancel() {
+      midCancellations++
+    }
+  })
+  const midController = new AbortController()
+  const midOutput = boundedGatewayStream(
+    stalledMidStream,
+    midController,
+    identity,
+    () => {
+      midFinished++
+    },
+    { ...GATEWAY_STREAM_LIMITS, idleTimeoutMs: 40 }
+  )
+  await assert.rejects(text(midOutput), /Model stream idle timeout/)
+  assert.equal(midController.signal.aborted, true)
+  assert.equal(midCancellations, 1)
+  assert.equal(midFinished, 1)
+})
+
+test('healthy slow streams reset the idle timer per non-empty chunk while empty chunks cannot defeat stall detection', async () => {
+  // 1. Healthy slow stream: 4 chunks x 25ms = 100ms total > 60ms idleTimeoutMs
+  let finished = 0
+  const slowHealthy = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      const payloads = [
+        frame({ type: 'start', partial: {} }),
+        frame({ type: 'text_delta', delta: 'hello' }),
+        frame({ type: 'done', reason: 'stop', message: {} }),
+        done
+      ]
+      for (const chunk of payloads) {
+        await new Promise((resolve) => setTimeout(resolve, 25))
+        controller.enqueue(chunk)
+      }
+      controller.close()
+    }
+  })
+  const healthyController = new AbortController()
+  const result = await text(
+    boundedGatewayStream(
+      slowHealthy,
+      healthyController,
+      identity,
+      () => {
+        finished++
+      },
+      { ...GATEWAY_STREAM_LIMITS, idleTimeoutMs: 60 }
+    )
+  )
+  assert.match(result, /\[DONE\]/)
+  assert.equal(healthyController.signal.aborted, false)
+  assert.equal(finished, 1)
+
+  // 2. Stream emitting only zero-byte chunks still times out
+  let emptyTimer: ReturnType<typeof setInterval> | undefined
+  const emptyChunks = new ReadableStream<Uint8Array>({
+    start(controller) {
+      emptyTimer = setInterval(() => {
+        controller.enqueue(new Uint8Array(0))
+      }, 10)
+    },
+    cancel() {
+      if (emptyTimer) clearInterval(emptyTimer)
+    }
+  })
+  const emptyController = new AbortController()
+  await assert.rejects(
+    text(
+      boundedGatewayStream(emptyChunks, emptyController, identity, () => undefined, {
+        ...GATEWAY_STREAM_LIMITS,
+        idleTimeoutMs: 45
+      })
+    ),
+    /Model stream idle timeout/
+  )
+  if (emptyTimer) clearInterval(emptyTimer)
+  assert.equal(emptyController.signal.aborted, true)
+})
+
+test('canceling or aborting a stream clears its idle timer cleanly without double teardown', async () => {
+  let finished = 0
+  const controller = new AbortController()
+  const output = boundedGatewayStream(
+    new ReadableStream<Uint8Array>({}),
+    controller,
+    identity,
+    () => {
+      finished++
+    },
+    { ...GATEWAY_STREAM_LIMITS, idleTimeoutMs: 30 }
+  )
+  await output.cancel()
+  // Wait past the original idle timeout window to verify timer was cleared and teardown ran once
+  await new Promise((resolve) => setTimeout(resolve, 60))
+  assert.equal(controller.signal.aborted, true)
+  assert.equal(finished, 1)
 })

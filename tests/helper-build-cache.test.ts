@@ -19,7 +19,8 @@ import {
   buildHelper,
   helperBuildFingerprint,
   HELPER_TARGETS,
-  parseHelperBuildArgs
+  parseHelperBuildArgs,
+  pruneStaleHelperVersions
 } from '../scripts/build-helper.mjs'
 import { goToolchainEnvironment } from '../scripts/helper-toolchain.mjs'
 
@@ -464,6 +465,45 @@ test('fingerprints distinguish architecture and the helper build CLI rejects uns
     }
     assert.throws(() => buildHelper({ ...fixture, target: 'linux-x64' }), /unsupported target/)
     assert.equal(fixture.calls.length, 0)
+  } finally {
+    fixture.cleanup()
+  }
+})
+
+test('helper builds prune stale version directories on version bump and warm cache reuse', () => {
+  const fixture = createFixture()
+  try {
+    const resourceRoot = path.join(fixture.root, 'resources', 'remote-helper')
+    buildHelper(fixture)
+    assert.deepEqual(readdirSync(resourceRoot).sort(), ['0.1.0', 'manifest.json'])
+
+    // Simulate leftover stale versions next to the current cached version.
+    mkdirSync(path.join(resourceRoot, '0.0.1', 'linux-amd64'), { recursive: true })
+    writeFileSync(path.join(resourceRoot, '0.0.1', 'linux-amd64', 'phi-helper'), 'old-1')
+    mkdirSync(path.join(resourceRoot, '0.0.2', 'linux-arm64'), { recursive: true })
+    writeFileSync(path.join(resourceRoot, '0.0.2', 'linux-arm64', 'phi-helper'), 'old-2')
+    const reused = buildHelper({
+      root: fixture.root,
+      goRunner: (): never => assert.fail('warm cache must prune stale versions without running Go')
+    })
+    assert.equal(reused.version, '0.1.0')
+    assert.deepEqual(readdirSync(resourceRoot).sort(), ['0.1.0', 'manifest.json'])
+
+    // Bumping helper/VERSION removes the superseded 0.1.0 directory once 0.2.0 is published.
+    writeFileSync(path.join(fixture.root, 'helper', 'VERSION'), '0.2.0\n')
+    const bumped = buildHelper(fixture)
+    assert.equal(bumped.version, '0.2.0')
+    assert.deepEqual(readdirSync(resourceRoot).sort(), ['0.2.0', 'manifest.json'])
+
+    // Direct helper preserves active version and lock directories while removing older dirs.
+    mkdirSync(path.join(resourceRoot, '0.1.9'), { recursive: true })
+    mkdirSync(path.join(resourceRoot, 'manifest.json.lock'), { recursive: true })
+    assert.deepEqual(pruneStaleHelperVersions(fixture.root, '0.2.0'), ['0.1.9'])
+    assert.deepEqual(readdirSync(resourceRoot).sort(), [
+      '0.2.0',
+      'manifest.json',
+      'manifest.json.lock'
+    ])
   } finally {
     fixture.cleanup()
   }

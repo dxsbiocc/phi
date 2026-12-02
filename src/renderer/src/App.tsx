@@ -63,12 +63,10 @@ import { useAppBootstrap } from './lib/app-shell/useAppBootstrap'
 import { useWorkspaceSidebar } from './lib/app-shell/useWorkspaceSidebar'
 import { useChatRunControl } from './features/chat/hooks/useChatRunControl'
 import { useChatShellRun } from './features/chat/hooks/useChatShellRun'
-import { ChatShellConfirmation } from './features/chat/components/ChatShellConfirmation'
 import { useSessionEventBridge } from './features/chat/hooks/useSessionEventBridge'
 import { usePromptSend } from './features/chat/hooks/usePromptSend'
 import { useQueuedPromptDrain } from './features/chat/hooks/useQueuedPromptDrain'
 import type { SendPromptOptions } from './features/chat/lib/promptQueue'
-import { SessionPlanRunPanel } from './features/plan/PlanRunPanel'
 import { useSessionMode } from './features/plan/hooks/useSessionMode'
 import { HomeView } from './features/home/HomeView'
 import type { HomePromptRequest } from './features/home/components/HomePrompt'
@@ -76,18 +74,16 @@ import { runtimeStatusesSnapshot } from './features/runtime/lib/runtimeGroups'
 import { restoreRemoteRunStopNotices } from './features/chat/lib/restoreRemoteRunStopNotices'
 import type { HomeProjectSelection } from './features/home/hooks/useHomePrompt'
 import { homeResourceIcons } from './features/home/lib/homeOverview'
-import { SessionExportDialog } from './features/chat/components/SessionExportDialog'
-import { SessionSearchPanel } from './features/session-search/SessionSearchPanel'
-import { BackgroundJobsPanel, LATEST_JUPYTER_JOB_KEY } from './features/jobs/BackgroundJobsPanel'
 import { usePublishPluginJobIcons } from './features/jobs/hooks/pluginJobIcons'
-import { jupyterProjectJobRequestKey } from './features/jobs/lib/requestedBackgroundJob'
+import {
+  jupyterProjectJobRequestKey,
+  LATEST_JUPYTER_JOB_KEY
+} from './features/jobs/lib/requestedBackgroundJob'
 import {
   useBackgroundJobRetention,
   useJupyterStartupOverview,
   refreshBackgroundJobs
 } from './features/jobs/hooks/useBackgroundJobsData'
-import BrowserPanel from './features/browser/BrowserPanel'
-import TerminalPanel from './features/terminal/TerminalPanel'
 import { useTerminalWorkspaceRestoration } from './features/terminal/hooks/useTerminalWorkspaceRestoration'
 import { useBrowserTrustedOverlayGate } from './features/browser/hooks/useBrowserTrustedOverlayGate'
 import { useBrowserPanelRequests } from './features/browser/hooks/useBrowserPanelRequests'
@@ -100,15 +96,11 @@ import { createBrowserRequestIdFactory } from './features/browser/lib/browserPan
 import type { BrowserTrustedOverlayRequest } from './features/browser/lib/browserTrustedOverlayGate'
 import { useEnvironmentBuildNotices } from './features/jobs/hooks/useEnvironmentBuildNotices'
 import type { LocalPathKind } from './components/MarkdownContent'
-import PhiPluginsView, { PhiPluginCatalogDialog } from './features/phi-plugin/PhiPluginsView'
 import { usePhiPlugins, type PhiPluginDisplayItem } from './features/phi-plugin/hooks/usePhiPlugins'
 import { pluginCopy } from './features/phi-plugin/lib/pluginCopy'
-import { WrapperDetail } from './features/wrapper/WrapperView'
 import { useWrapperCatalog } from './features/wrapper/hooks/useWrapperCatalog'
 import { wrapperResultBelongsToProject } from './features/wrapper/lib/resultFiles'
-import { SkillCatalogDialog, SkillDetail } from './features/skill/SkillView'
 import { useSkillCatalog } from './features/skill/hooks/useSkillCatalog'
-import { McpDetail } from './features/mcp/McpView'
 import { useMcpServerCatalog } from './features/mcp/hooks/useMcpServerCatalog'
 import { useLocalConnectorNotices } from './features/mcp/hooks/useLocalConnectorNotices'
 import { type SettingsCategory } from './components/SettingsDialog'
@@ -116,13 +108,8 @@ import AppDialogs, { type SnackbarNotice } from './AppDialogs'
 import { useConfirmation } from './components/useConfirmation'
 import AppActivityBar from './AppActivityBar'
 import AppWorkspaceSidebar, { type WorkspaceSidebarDataProps } from './AppWorkspaceSidebar'
-import FilePreviewPanel, {
-  FilePreviewTitleTab,
-  type FilePreviewPanelState
-} from './features/file-preview/FilePreviewPanel'
+import type { FilePreviewPanelState } from './features/file-preview/lib/filePreviewState'
 import type { AnalysisWorkspaceFileTab } from './features/analysis/AnalysisView'
-import { WorkspaceSidePanel } from './components/WorkspaceSidePanel'
-import { MessagesPanel } from './features/messages/MessagesPanel'
 import { useAnalysisNotebookRuntime } from './features/analysis/hooks/useAnalysisNotebookRuntime'
 import { analysisCopy } from './features/analysis/lib/analysisUiCopy'
 import { createPaletteTheme } from './theme'
@@ -232,6 +219,81 @@ const SubagentSessionTabPanel = lazy(() =>
   }))
 )
 const AnalysisView = lazy(() => import('./features/analysis/AnalysisView'))
+const TerminalPanel = lazy(() => import('./features/terminal/TerminalPanel'))
+const BrowserPanel = lazy(() => import('./features/browser/BrowserPanel'))
+const FilePreviewPanel = lazy(() => import('./features/file-preview/FilePreviewPanel'))
+const FilePreviewTitleTab = lazy(() =>
+  import('./features/file-preview/FilePreviewPanel').then((module) => ({
+    default: module.FilePreviewTitleTab
+  }))
+)
+const WorkspaceSidePanel = lazy(() =>
+  import('./components/WorkspaceSidePanel').then((module) => ({
+    default: module.WorkspaceSidePanel
+  }))
+)
+const BackgroundJobsPanel = lazy(() =>
+  import('./features/jobs/BackgroundJobsPanel').then((module) => ({
+    default: module.BackgroundJobsPanel
+  }))
+)
+const MessagesPanel = lazy(() =>
+  import('./features/messages/MessagesPanel').then((module) => ({
+    default: module.MessagesPanel
+  }))
+)
+const PhiPluginsView = lazy(() => import('./features/phi-plugin/PhiPluginsView'))
+const PhiPluginCatalogDialog = lazy(() =>
+  import('./features/phi-plugin/components/PhiPluginCatalogDialog').then((module) => ({
+    default: module.PhiPluginCatalogDialog
+  }))
+)
+const SkillDetail = lazy(() =>
+  import('./features/skill/components/SkillDetail').then((module) => ({
+    default: module.SkillDetail
+  }))
+)
+const SkillCatalogDialog = lazy(() =>
+  import('./features/skill/components/SkillCatalogDialog').then((module) => ({
+    default: module.SkillCatalogDialog
+  }))
+)
+const McpDetail = lazy(() =>
+  import('./features/mcp/components/McpDetailPanel').then((module) => ({
+    default: module.McpDetailPanel
+  }))
+)
+const WrapperDetail = lazy(() =>
+  import('./features/wrapper/WrapperView').then((module) => ({
+    default: module.WrapperDetail
+  }))
+)
+const SessionPlanRunPanel = lazy(() =>
+  import('./features/plan/PlanRunPanel').then((module) => ({
+    default: module.SessionPlanRunPanel
+  }))
+)
+const SessionSearchPanel = lazy(() =>
+  import('./features/session-search/SessionSearchPanel').then((module) => ({
+    default: module.SessionSearchPanel
+  }))
+)
+const SessionExportDialog = lazy(() =>
+  import('./features/chat/components/SessionExportDialog').then((module) => ({
+    default: module.SessionExportDialog
+  }))
+)
+const ChatShellConfirmation = lazy(() =>
+  import('./features/chat/components/ChatShellConfirmation').then((module) => ({
+    default: module.ChatShellConfirmation
+  }))
+)
+
+function useMountOnFirstOpen(open: boolean): boolean {
+  const [mounted, setMounted] = useState(open)
+  if (open && !mounted) setMounted(true)
+  return mounted
+}
 const minNavigationPaneWidth = 240
 const maxNavigationPaneWidth = 520
 
@@ -330,6 +392,9 @@ function App(): React.JSX.Element {
     isExportingSession,
     setIsExportingSession
   } = useAppDialogs()
+  const skillCatalogMounted = useMountOnFirstOpen(isSkillCatalogOpen)
+  const phiPluginCatalogMounted = useMountOnFirstOpen(isPhiPluginCatalogOpen)
+  const sessionExportMounted = useMountOnFirstOpen(Boolean(exportTarget))
   const { confirm, confirmationDialog } = useConfirmation()
   const homeCreateSelectRef = useRef(false)
   const [homeProjectSelection, setHomeProjectSelection] = useState<HomeProjectSelection | null>(
@@ -379,9 +444,7 @@ function App(): React.JSX.Element {
   const [nextActionSuggestionsEnabled, setNextActionSuggestionsEnabled] = useState(
     DEFAULT_NEXT_ACTION_SUGGESTIONS_ENABLED
   )
-  const [showCompatibleAgents, setShowCompatibleAgents] = useState(
-    DEFAULT_SHOW_COMPATIBLE_AGENTS
-  )
+  const [showCompatibleAgents, setShowCompatibleAgents] = useState(DEFAULT_SHOW_COMPATIBLE_AGENTS)
   const [fileOpenConversationLayout, setFileOpenConversationLayout] = useState(
     DEFAULT_FILE_OPEN_CONVERSATION_LAYOUT
   )
@@ -3476,58 +3539,66 @@ function App(): React.JSX.Element {
 
   const activeWorkspaceResourceContent = activeWorkspaceResourceTab ? (
     activeWorkspaceResourceTab.kind === 'plugins' ? (
-      <PhiPluginsView
-        plugin={activeResourcePhiPlugin}
-        busyPluginId={phiPluginsState.busyPluginId}
-        error={phiPluginsState.error}
-        notice={phiPluginsState.notice}
-        onClearError={phiPluginsState.clearError}
-        onClearNotice={phiPluginsState.clearNotice}
-        onRefresh={phiPluginsState.refresh}
-        onSetEnabled={phiPluginsState.setEnabled}
-        onUninstall={onUninstallPhiPlugin}
-      />
+      <Suspense fallback={null}>
+        <PhiPluginsView
+          plugin={activeResourcePhiPlugin}
+          busyPluginId={phiPluginsState.busyPluginId}
+          error={phiPluginsState.error}
+          notice={phiPluginsState.notice}
+          onClearError={phiPluginsState.clearError}
+          onClearNotice={phiPluginsState.clearNotice}
+          onRefresh={phiPluginsState.refresh}
+          onSetEnabled={phiPluginsState.setEnabled}
+          onUninstall={onUninstallPhiPlugin}
+        />
+      </Suspense>
     ) : activeWorkspaceResourceTab.kind === 'skills' ? (
-      <SkillDetail
-        selectedSkill={activeResourceSkill}
-        busySkillId={busySkillId}
-        projectCwd={activeProject?.workingDirectory}
-        onSetGlobalEnabled={onSetSkillGlobalEnabled}
-        onSetProjectOverride={onSetSkillProjectOverride}
-        onNavigateToPlugin={(pluginId) => {
-          const plugin = phiPluginsState.plugins.find((item) => item.id === pluginId)
-          if (plugin) onOpenPhiPluginTab(plugin)
-          else onOpenPhiPlugins()
-        }}
-        onSetSkillDisabled={onSetSkillDisabled}
-        onDeleteSkill={onDeleteSkill}
-        onRefresh={refreshSkills}
-      />
+      <Suspense fallback={null}>
+        <SkillDetail
+          selectedSkill={activeResourceSkill}
+          busySkillId={busySkillId}
+          projectCwd={activeProject?.workingDirectory}
+          onSetGlobalEnabled={onSetSkillGlobalEnabled}
+          onSetProjectOverride={onSetSkillProjectOverride}
+          onNavigateToPlugin={(pluginId) => {
+            const plugin = phiPluginsState.plugins.find((item) => item.id === pluginId)
+            if (plugin) onOpenPhiPluginTab(plugin)
+            else onOpenPhiPlugins()
+          }}
+          onSetSkillDisabled={onSetSkillDisabled}
+          onDeleteSkill={onDeleteSkill}
+          onRefresh={refreshSkills}
+        />
+      </Suspense>
     ) : activeWorkspaceResourceTab.kind === 'mcp' ? (
-      <McpDetail
-        selectedServer={activeResourceMcpServer}
-        onRemoveServer={onRemoveMcpServer}
-        onRefreshServers={refreshMcpServers}
-      />
+      <Suspense fallback={null}>
+        <McpDetail
+          selectedServer={activeResourceMcpServer}
+          onRemoveServer={onRemoveMcpServer}
+          onRefreshServers={refreshMcpServers}
+        />
+      </Suspense>
     ) : activeWorkspaceResourceTab.kind === 'wrappers' ? (
-      <WrapperDetail
-        catalog={wrapperCatalog}
-        runs={wrapperRuns}
-        selectedId={activeWorkspaceResourceTab.itemId}
-        error={wrapperError}
-        onOpenLocalPath={onOpenLocalPath}
-        onOpenRemoteResult={onOpenWrapperResult}
-        onExportReproducibility={(runId) => void exportWrapperReproducibility(runId)}
-        onCancelRun={(runId) => void cancelWrapperRun(runId)}
-        packageEnablementBusy={packageEnablementBusy}
-        onSetPackageEnabled={setPackageEnabled}
-        project={activeProject ?? undefined}
-        updatingRemoteProjectId={updatingRemoteProjectId}
-        onUpdateProjectRemoteConnection={onUpdateProjectRemoteConnection}
-        onUpdateProjectRemoteDefaults={onUpdateProjectRemoteDefaults}
-        onOpenRemoteSettings={() => openSettings('remote')}
-        onSelectWrapper={onOpenWrapperTab}
-      />
+      <Suspense fallback={null}>
+        <WrapperDetail
+          catalog={wrapperCatalog}
+          runs={wrapperRuns}
+          selectedId={activeWorkspaceResourceTab.itemId}
+          error={wrapperError}
+          onOpenLocalPath={onOpenLocalPath}
+          onOpenRemoteResult={onOpenWrapperResult}
+          onExportReproducibility={(runId) => void exportWrapperReproducibility(runId)}
+          onCancelRun={(runId) => void cancelWrapperRun(runId)}
+          packageEnablementBusy={packageEnablementBusy}
+          onSetPackageEnabled={setPackageEnabled}
+          project={activeProject ?? undefined}
+          updatingRemoteProjectId={updatingRemoteProjectId}
+          onUpdateProjectRemoteConnection={onUpdateProjectRemoteConnection}
+          onUpdateProjectRemoteDefaults={onUpdateProjectRemoteDefaults}
+          onOpenRemoteSettings={() => openSettings('remote')}
+          onSelectWrapper={onOpenWrapperTab}
+        />
+      </Suspense>
     ) : null
   ) : (
     <Stack spacing={1} sx={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
@@ -3697,13 +3768,15 @@ function App(): React.JSX.Element {
             onListInputDirectory={onListInputDirectory}
             onChatSubmit={onChatSubmit}
             planRunPanel={
-              <SessionPlanRunPanel
-                api={rendererApi}
-                sessionId={activePhiSessionId ?? null}
-                cwd={activeCwd}
-                onReplanPrompt={onReplanPrompt}
-                onStopTurn={onStopGeneration}
-              />
+              <Suspense fallback={null}>
+                <SessionPlanRunPanel
+                  api={rendererApi}
+                  sessionId={activePhiSessionId ?? null}
+                  cwd={activeCwd}
+                  onReplanPrompt={onReplanPrompt}
+                  onStopTurn={onStopGeneration}
+                />
+              </Suspense>
             }
             onStopGeneration={onStopGeneration}
             onAcknowledgeActiveSession={acknowledgeActiveSessionInteraction}
@@ -3976,28 +4049,31 @@ function App(): React.JSX.Element {
   // One preview element for both workspace layouts: the tab content slot and the
   // analysis file strip render exactly the same panel.
   const workspaceFilePreviewContent = activeFilePreviewState ? (
-    <FilePreviewPanel
-      key={
-        activeWrapperResultScope
-          ? `${activeWrapperResultScope.projectId}:${activeWrapperResultScope.runId}:${activeWrapperResultScope.scope}`
-          : 'project-file'
-      }
-      layout="workspace"
-      state={activeFilePreviewState}
-      onOpenFile={onOpenFilePreview}
-      onOpenDefaultPath={onOpenDefaultPreviewPath}
-      onRevealPath={onRevealPreviewPathInWorkspace}
-      onListDirectory={onListPreviewDirectory}
-      fileActions={workspaceFileActions}
-      treeRevision={workspaceSidePanelTreeRevision}
-      onDownloadFile={
-        activeFilePreviewState && filePreviewStatePath(activeFilePreviewState).startsWith('ssh://')
-          ? downloadWrapperResultFile
-          : undefined
-      }
-      downloadState={fileDownload}
-      onCancelDownload={cancelActiveWrapperResultDownload}
-    />
+    <Suspense fallback={null}>
+      <FilePreviewPanel
+        key={
+          activeWrapperResultScope
+            ? `${activeWrapperResultScope.projectId}:${activeWrapperResultScope.runId}:${activeWrapperResultScope.scope}`
+            : 'project-file'
+        }
+        layout="workspace"
+        state={activeFilePreviewState}
+        onOpenFile={onOpenFilePreview}
+        onOpenDefaultPath={onOpenDefaultPreviewPath}
+        onRevealPath={onRevealPreviewPathInWorkspace}
+        onListDirectory={onListPreviewDirectory}
+        fileActions={workspaceFileActions}
+        treeRevision={workspaceSidePanelTreeRevision}
+        onDownloadFile={
+          activeFilePreviewState &&
+          filePreviewStatePath(activeFilePreviewState).startsWith('ssh://')
+            ? downloadWrapperResultFile
+            : undefined
+        }
+        downloadState={fileDownload}
+        onCancelDownload={cancelActiveWrapperResultDownload}
+      />
+    </Suspense>
   ) : null
 
   const activeWorkspaceFileTabContent = isWorkspaceFileWorkspaceTab(activeWorkspaceTab)
@@ -4305,43 +4381,51 @@ function App(): React.JSX.Element {
           isSidebarOpen={isSidebarOpen}
           sidebarWidth={sidebarWidth}
           activeView={activeView}
-          activeChatView={activeChatView}
+          activeChatView={activeView === 'analysis' ? activeChatView : null}
           onStartSidebarResize={onStartSidebarResize}
           workspaceSidebarMode={workspaceSidebarMode}
         />
 
-        <SkillCatalogDialog
-          open={isSkillCatalogOpen}
-          skills={skills}
-          isSkillsLoading={isLoadingSkills}
-          onClose={() => setIsSkillCatalogOpen(false)}
-          onPickRegistryDirectory={() => rendererApi.pickPackageRegistryDirectory()}
-          onReadRegistry={(dir) => rendererApi.readPackageRegistry(dir)}
-          onInstallPackage={onInstallSkillPackage}
-          onRefresh={refreshSkills}
-          onApplyUpdate={async (entry) => {
-            await rendererApi.applyPackageUpdate('skill', entry.id)
-            await refreshSkills()
-            showSnackbar(appCopy.updatedPackage(entry.title), 'success')
-          }}
-        />
+        {skillCatalogMounted ? (
+          <Suspense fallback={null}>
+            <SkillCatalogDialog
+              open={isSkillCatalogOpen}
+              skills={skills}
+              isSkillsLoading={isLoadingSkills}
+              onClose={() => setIsSkillCatalogOpen(false)}
+              onPickRegistryDirectory={() => rendererApi.pickPackageRegistryDirectory()}
+              onReadRegistry={(dir) => rendererApi.readPackageRegistry(dir)}
+              onInstallPackage={onInstallSkillPackage}
+              onRefresh={refreshSkills}
+              onApplyUpdate={async (entry) => {
+                await rendererApi.applyPackageUpdate('skill', entry.id)
+                await refreshSkills()
+                showSnackbar(appCopy.updatedPackage(entry.title), 'success')
+              }}
+            />
+          </Suspense>
+        ) : null}
 
-        <PhiPluginCatalogDialog
-          open={isPhiPluginCatalogOpen}
-          plugins={phiPluginsState.plugins}
-          feedbackError={phiPluginsState.error}
-          feedbackNotice={phiPluginsState.notice}
-          onClose={() => setIsPhiPluginCatalogOpen(false)}
-          onChanged={phiPluginsState.refresh}
-          onClearFeedback={() => {
-            phiPluginsState.clearError()
-            phiPluginsState.clearNotice()
-          }}
-          onShowError={phiPluginsState.showError}
-          onInstallFromDirectory={phiPluginsState.installFromDirectory}
-          onSetEnabled={phiPluginsState.setEnabled}
-          onUninstall={onUninstallPhiPlugin}
-        />
+        {phiPluginCatalogMounted ? (
+          <Suspense fallback={null}>
+            <PhiPluginCatalogDialog
+              open={isPhiPluginCatalogOpen}
+              plugins={phiPluginsState.plugins}
+              feedbackError={phiPluginsState.error}
+              feedbackNotice={phiPluginsState.notice}
+              onClose={() => setIsPhiPluginCatalogOpen(false)}
+              onChanged={phiPluginsState.refresh}
+              onClearFeedback={() => {
+                phiPluginsState.clearError()
+                phiPluginsState.clearNotice()
+              }}
+              onShowError={phiPluginsState.showError}
+              onInstallFromDirectory={phiPluginsState.installFromDirectory}
+              onSetEnabled={phiPluginsState.setEnabled}
+              onUninstall={onUninstallPhiPlugin}
+            />
+          </Suspense>
+        ) : null}
 
         <WorkspaceView
           active={isWorkspaceView}
@@ -4353,7 +4437,9 @@ function App(): React.JSX.Element {
           hideTitle={showHomeWorkspace}
           titlebarTrailing={
             filePreview && !showProjectSessionPlaceholder ? (
-              <FilePreviewTitleTab state={filePreview} onClose={onCloseCurrentFilePreview} />
+              <Suspense fallback={null}>
+                <FilePreviewTitleTab state={filePreview} onClose={onCloseCurrentFilePreview} />
+              </Suspense>
             ) : null
           }
           resourceStrip={{
@@ -4435,72 +4521,84 @@ function App(): React.JSX.Element {
                   }}
                 />
               ) : null}
-              <WorkspaceSidePanel
-                width={
-                  workspaceSidePanelState.maximized !== null
-                    ? '100%'
-                    : activeWorkspaceSidePanelWidth
-                }
-                slots={workspaceSidePanelSlots}
-                columns={workspaceSidePanelState.columns}
-                maximized={workspaceSidePanelState.maximized}
-                singleVisibleMode={responsiveSingleVisibleMode}
-                onCloseSlot={onCloseWorkspaceSidePanelSlot}
-                onRefreshJobs={() => void refreshBackgroundJobs()}
-                onToggleMaximized={toggleWorkspaceSidePanelMaximized}
-                renderSlot={(mode, slotContext) => {
-                  if (mode === 'jobs') {
+              <Suspense fallback={null}>
+                <WorkspaceSidePanel
+                  width={
+                    workspaceSidePanelState.maximized !== null
+                      ? '100%'
+                      : activeWorkspaceSidePanelWidth
+                  }
+                  slots={workspaceSidePanelSlots}
+                  columns={workspaceSidePanelState.columns}
+                  maximized={workspaceSidePanelState.maximized}
+                  singleVisibleMode={responsiveSingleVisibleMode}
+                  onCloseSlot={onCloseWorkspaceSidePanelSlot}
+                  onRefreshJobs={() => void refreshBackgroundJobs()}
+                  onToggleMaximized={toggleWorkspaceSidePanelMaximized}
+                  renderSlot={(mode, slotContext) => {
+                    if (mode === 'jobs') {
+                      return (
+                        <Suspense fallback={null}>
+                          <BackgroundJobsPanel
+                            onOpenSession={(path) => void onOpenSessionFromSidebar(path)}
+                            onOpenWrapper={onOpenWrapperRunFromJobs}
+                            requestedConnectorJobId={requestedConnectorJobId}
+                            onRequestedConnectorJobHandled={consumeConnectorJob}
+                            requestedJobKey={requestedBackgroundJobKey}
+                            onRequestedJobHandled={consumeBackgroundJob}
+                            onOpenSetupAgent={onOpenConnectorSetupAgent}
+                            onOpenSetupTerminal={onOpenConnectorSetupTerminal}
+                          />
+                        </Suspense>
+                      )
+                    }
+                    if (mode === 'messages') {
+                      return (
+                        <Suspense fallback={null}>
+                          <MessagesPanel />
+                        </Suspense>
+                      )
+                    }
+                    if (mode === 'browser') {
+                      return (
+                        <Suspense fallback={null}>
+                          <BrowserPanel
+                            bridge={rendererApi.browser}
+                            activePhiSessionId={activeBrowserSessionId}
+                            activeSessionGeneration={activeBrowserSessionGeneration}
+                            headerActions={slotContext.headerActions}
+                            visible={
+                              browserSlotVisible &&
+                              !pendingApproval &&
+                              !pendingUserInteraction &&
+                              !browserOverlaySuspended &&
+                              !pendingChatShellRun &&
+                              !isSettingsOpen &&
+                              !isSessionSearchOpen &&
+                              !isProviderDialogOpen &&
+                              !exportTarget &&
+                              !showEnvironmentSummary &&
+                              !showOnboarding &&
+                              !isNewProjectDialogOpen
+                            }
+                          />
+                        </Suspense>
+                      )
+                    }
                     return (
-                      <BackgroundJobsPanel
-                        onOpenSession={(path) => void onOpenSessionFromSidebar(path)}
-                        onOpenWrapper={onOpenWrapperRunFromJobs}
-                        requestedConnectorJobId={requestedConnectorJobId}
-                        onRequestedConnectorJobHandled={consumeConnectorJob}
-                        requestedJobKey={requestedBackgroundJobKey}
-                        onRequestedJobHandled={consumeBackgroundJob}
-                        onOpenSetupAgent={onOpenConnectorSetupAgent}
-                        onOpenSetupTerminal={onOpenConnectorSetupTerminal}
-                      />
+                      <Suspense fallback={null}>
+                        <TerminalPanel
+                          bridge={rendererApi.terminal}
+                          projects={projects}
+                          headerActions={slotContext.headerActions}
+                          requestedInput={requestedTerminalInput}
+                          onRequestedInputHandled={consumeTerminalInput}
+                        />
+                      </Suspense>
                     )
-                  }
-                  if (mode === 'messages') {
-                    return <MessagesPanel />
-                  }
-                  if (mode === 'browser') {
-                    return (
-                      <BrowserPanel
-                        bridge={rendererApi.browser}
-                        activePhiSessionId={activeBrowserSessionId}
-                        activeSessionGeneration={activeBrowserSessionGeneration}
-                        headerActions={slotContext.headerActions}
-                        visible={
-                          browserSlotVisible &&
-                          !pendingApproval &&
-                          !pendingUserInteraction &&
-                          !browserOverlaySuspended &&
-                          !pendingChatShellRun &&
-                          !isSettingsOpen &&
-                          !isSessionSearchOpen &&
-                          !isProviderDialogOpen &&
-                          !exportTarget &&
-                          !showEnvironmentSummary &&
-                          !showOnboarding &&
-                          !isNewProjectDialogOpen
-                        }
-                      />
-                    )
-                  }
-                  return (
-                    <TerminalPanel
-                      bridge={rendererApi.terminal}
-                      projects={projects}
-                      headerActions={slotContext.headerActions}
-                      requestedInput={requestedTerminalInput}
-                      onRequestedInputHandled={consumeTerminalInput}
-                    />
-                  )
-                }}
-              />
+                  }}
+                />
+              </Suspense>
             </Box>
           </>
         ) : null}
@@ -4530,17 +4628,19 @@ function App(): React.JSX.Element {
         />
 
         {isSessionSearchOpen && (
-          <SessionSearchPanel
-            key={JSON.stringify([
-              projectSessionRefreshKey,
-              projects.map((project) => [project.id, project.name, project.workingDirectory])
-            ])}
-            onClose={() => setSessionSearchOpenWithBrowserGate(false)}
-            sessions={sessions}
-            projects={projects}
-            onFetchProjectSessions={onFetchProjectSessions}
-            onSelectSession={onOpenSessionFromSidebar}
-          />
+          <Suspense fallback={null}>
+            <SessionSearchPanel
+              key={JSON.stringify([
+                projectSessionRefreshKey,
+                projects.map((project) => [project.id, project.name, project.workingDirectory])
+              ])}
+              onClose={() => setSessionSearchOpenWithBrowserGate(false)}
+              sessions={sessions}
+              projects={projects}
+              onFetchProjectSessions={onFetchProjectSessions}
+              onSelectSession={onOpenSessionFromSidebar}
+            />
+          </Suspense>
         )}
 
         <AppDialogs
@@ -4634,19 +4734,25 @@ function App(): React.JSX.Element {
           macTitlebarHeight={WINDOW_TITLEBAR_HEIGHT}
         />
         {pendingChatShellRun ? (
-          <ChatShellConfirmation
-            command={pendingChatShellRun.command}
-            cwd={pendingChatShellRun.cwd}
-            onClose={dismissChatShellRun}
-            onRun={confirmChatShellRun}
-          />
+          <Suspense fallback={null}>
+            <ChatShellConfirmation
+              command={pendingChatShellRun.command}
+              cwd={pendingChatShellRun.cwd}
+              onClose={dismissChatShellRun}
+              onRun={confirmChatShellRun}
+            />
+          </Suspense>
         ) : null}
-        <SessionExportDialog
-          session={exportTarget}
-          busy={isExportingSession}
-          onClose={() => setExportTarget(null)}
-          onExport={() => void confirmExportSession()}
-        />
+        {sessionExportMounted ? (
+          <Suspense fallback={null}>
+            <SessionExportDialog
+              session={exportTarget}
+              busy={isExportingSession}
+              onClose={() => setExportTarget(null)}
+              onExport={() => void confirmExportSession()}
+            />
+          </Suspense>
+        ) : null}
         {confirmationDialog}
       </Box>
     </ThemeProvider>

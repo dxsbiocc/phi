@@ -544,3 +544,398 @@ test('long foreground bash/eval calls emit backgrounding guidance and user-cance
   )
   assert.equal(cancelledRun.recordedFailureMessage, undefined)
 })
+
+test('tool loop guard warns on repeat #2 of identical failing call and hard-blocks repeat #3+', async () => {
+  const harness = await mountMainHarness()
+  await harness.emit('before_agent_start', { prompt: '运行分析脚本', systemPrompt: [] })
+
+  // Attempt #1 fails: no loop warning yet
+  const pre1 = (await harness.emit('tool_call', {
+    toolCallId: 'b-1',
+    toolName: 'bash',
+    input: { command: 'python run.py', cwd: 'analysis' }
+  })) as Array<{ block?: boolean; reason?: string }>
+  assert.equal(pre1.length, 0)
+  const res1 = (await harness.emit('tool_result', {
+    toolCallId: 'b-1',
+    toolName: 'bash',
+    input: { command: 'python run.py', cwd: 'analysis' },
+    content: [{ type: 'text', text: "FileNotFoundError: 'counts.csv' not found" }],
+    isError: true
+  })) as Array<{ additionalContext?: string }>
+  assert.doesNotMatch(res1.map((r) => r.additionalContext ?? '').join('\n'), /Loop guard warning/i)
+
+  // Attempt #2 with reordered keys & trailing whitespace: normalized as identical! Allowed to run, warns on failure.
+  const pre2 = (await harness.emit('tool_call', {
+    toolCallId: 'b-2',
+    toolName: 'bash',
+    input: { cwd: ' analysis ', command: 'python run.py  \n' }
+  })) as Array<{ block?: boolean; reason?: string }>
+  assert.equal(pre2.length, 0)
+  const res2 = (await harness.emit('tool_result', {
+    toolCallId: 'b-2',
+    toolName: 'bash',
+    input: { cwd: ' analysis ', command: 'python run.py  \n' },
+    content: [{ type: 'text', text: "FileNotFoundError: 'counts.csv' not found" }],
+    isError: true
+  })) as Array<{ additionalContext?: string }>
+  const warnText = res2.map((r) => r.additionalContext ?? '').join('\n')
+  assert.match(warnText, /Loop guard warning[\s\S]*2 times with identical arguments/i)
+  assert.match(warnText, /Do NOT retry/i)
+  assert.match(warnText, /env_diagnose/)
+  assert.match(warnText, /ask_user_question/)
+
+  // Read-only calls in between must NOT clear the failed call streak
+  await harness.emit('tool_result', {
+    toolCallId: 'r-1',
+    toolName: 'read',
+    input: { path: 'run.py' },
+    content: [{ type: 'text', text: 'import pandas as pd' }],
+    isError: false
+  })
+  await harness.emit('tool_result', {
+    toolCallId: 'ls-1',
+    toolName: 'bash',
+    input: { command: 'ls -la 2>&1' },
+    content: [{ type: 'text', text: 'run.py' }],
+    isError: false
+  })
+  for (const [idx, cmd] of [
+    'grep foo bar >/dev/null',
+    'grep foo bar > /dev/null',
+    'cat a >&2',
+    'cat a &>/dev/null',
+    'ls -la 2>/dev/null 2>&1'
+  ].entries()) {
+    await harness.emit('tool_result', {
+      toolCallId: `ro-redir-${idx}`,
+      toolName: 'bash',
+      input: { command: cmd },
+      content: [{ type: 'text', text: '' }],
+      isError: false
+    })
+  }
+
+  // Attempt #3 of exact same failing call is hard-blocked in pre-tool hook
+  const [pre3] = (await harness.emit('tool_call', {
+    toolCallId: 'b-3',
+    toolName: 'bash',
+    input: { command: 'python run.py', cwd: 'analysis' }
+  })) as Array<{ block?: boolean; reason?: string }>
+  assert.equal(pre3?.block, true)
+  assert.match(pre3?.reason ?? '', /Phi loop guard blocked[\s\S]*`bash`/i)
+  assert.match(pre3?.reason ?? '', /edit[\s\S]*write[\s\S]*env_build/)
+
+  // Real file redirection (e.g. `echo hi > file.txt`) IS state-modifying and clears the loop block
+  await harness.emit('tool_result', {
+    toolCallId: 'redir-write-1',
+    toolName: 'bash',
+    input: { command: 'echo hi > file.txt' },
+    content: [{ type: 'text', text: '' }],
+    isError: false
+  })
+  const preAfterFileRedirect = await harness.emit('tool_call', {
+    toolCallId: 'b-after-redir',
+    toolName: 'bash',
+    input: { command: 'python run.py', cwd: 'analysis' }
+  })
+  assert.equal(
+    preAfterFileRedirect.length,
+    0,
+    'real file redirect (`echo hi > file.txt`) must clear loop block'
+  )
+
+  // Re-trigger 2 failures so we can also test blocked result echo + changed args
+  await harness.emit('tool_result', {
+    toolCallId: 'b-re1',
+    toolName: 'bash',
+    input: { command: 'python run.py', cwd: 'analysis' },
+    content: [{ type: 'text', text: "FileNotFoundError: 'counts.csv' not found" }],
+    isError: true
+  })
+  await harness.emit('tool_result', {
+    toolCallId: 'b-re2',
+    toolName: 'bash',
+    input: { command: 'python run.py', cwd: 'analysis' },
+    content: [{ type: 'text', text: "FileNotFoundError: 'counts.csv' not found" }],
+    isError: true
+  })
+  const [preBlockedAgain] = (await harness.emit('tool_call', {
+    toolCallId: 'b-3b',
+    toolName: 'bash',
+    input: { command: 'python run.py', cwd: 'analysis' }
+  })) as Array<{ block?: boolean; reason?: string }>
+  assert.equal(preBlockedAgain?.block, true)
+
+  // If the runtime echoes a tool_result for the blocked call, it must not emit duplicate loop warnings
+  const blockedResult = (await harness.emit('tool_result', {
+    toolCallId: 'b-3b',
+    toolName: 'bash',
+    input: { command: 'python run.py', cwd: 'analysis' },
+    content: [{ type: 'text', text: preBlockedAgain?.reason ?? '' }],
+    isError: true
+  })) as Array<{ additionalContext?: string }>
+  assert.doesNotMatch(
+    blockedResult.map((r) => r.additionalContext ?? '').join('\n'),
+    /Loop guard warning/i
+  )
+
+  // Changed arguments are NOT hard-blocked
+  const preChanged = (await harness.emit('tool_call', {
+    toolCallId: 'b-4',
+    toolName: 'bash',
+    input: { command: 'python run.py --input data/counts.csv', cwd: 'analysis' }
+  })) as Array<{ block?: boolean }>
+  assert.equal(preChanged.length, 0)
+})
+
+test('tool loop guard resets after intervening state-modifying fix, on call success, and on new run', async () => {
+  const harness = await mountMainHarness()
+  await harness.emit('before_agent_start', { prompt: '修复并重跑测试', systemPrompt: [] })
+
+  const failPytest = async (id: string): Promise<void> => {
+    await harness.emit('tool_result', {
+      toolCallId: id,
+      toolName: 'bash',
+      input: { command: 'pytest tests/test_qc.py' },
+      content: [{ type: 'text', text: 'AssertionError: expected 10 got 0' }],
+      isError: true
+    })
+  }
+
+  await failPytest('p-1')
+  await failPytest('p-2')
+
+  // A failed edit does NOT clear the block
+  await harness.emit('tool_result', {
+    toolCallId: 'e-fail',
+    toolName: 'edit',
+    input: { path: 'qc.py', old: 'x', new: 'y' },
+    content: [{ type: 'text', text: 'Target text not found' }],
+    isError: true
+  })
+  const [stillBlocked] = (await harness.emit('tool_call', {
+    toolCallId: 'p-blocked',
+    toolName: 'bash',
+    input: { command: 'pytest tests/test_qc.py' }
+  })) as Array<{ block?: boolean }>
+  assert.equal(stillBlocked?.block, true)
+
+  // A successful edit DOES reset the failed call streak
+  await harness.emit('tool_result', {
+    toolCallId: 'e-ok',
+    toolName: 'edit',
+    input: { path: 'qc.py', old: 'a', new: 'b' },
+    content: [{ type: 'text', text: 'Updated qc.py' }],
+    isError: false
+  })
+  const afterEdit = await harness.emit('tool_call', {
+    toolCallId: 'p-after-edit',
+    toolName: 'bash',
+    input: { command: 'pytest tests/test_qc.py' }
+  })
+  assert.equal(afterEdit.length, 0, 'successful edit must unblock re-running pytest')
+
+  // Verify env_build and state-modifying bash also reset streaks
+  await failPytest('p-3')
+  await failPytest('p-4')
+  await harness.emit('tool_result', {
+    toolCallId: 'env-1',
+    toolName: 'env_build',
+    input: { id: 'phi:python@1' },
+    content: [{ type: 'text', text: 'Built environment' }],
+    isError: false
+  })
+  assert.equal(
+    (
+      await harness.emit('tool_call', {
+        toolCallId: 'p-after-env',
+        toolName: 'bash',
+        input: { command: 'pytest tests/test_qc.py' }
+      })
+    ).length,
+    0
+  )
+
+  // Success on the same call resets its streak
+  await failPytest('p-5')
+  await harness.emit('tool_result', {
+    toolCallId: 'p-6',
+    toolName: 'bash',
+    input: { command: 'pytest tests/test_qc.py' },
+    content: [{ type: 'text', text: '1 passed' }],
+    isError: false
+  })
+  await failPytest('p-7')
+  assert.equal(
+    (
+      await harness.emit('tool_call', {
+        toolCallId: 'p-8',
+        toolName: 'bash',
+        input: { command: 'pytest tests/test_qc.py' }
+      })
+    ).length,
+    0,
+    'only 1 failure since success should not block'
+  )
+
+  // New run (before_agent_start) clears all accumulated failure state
+  await failPytest('p-9')
+  const [blockedBeforeReset] = (await harness.emit('tool_call', {
+    toolCallId: 'p-10',
+    toolName: 'bash',
+    input: { command: 'pytest tests/test_qc.py' }
+  })) as Array<{ block?: boolean }>
+  assert.equal(blockedBeforeReset?.block, true)
+
+  await harness.emit('before_agent_start', { prompt: '下一轮请求', systemPrompt: [] })
+  assert.equal(
+    (
+      await harness.emit('tool_call', {
+        toolCallId: 'p-11',
+        toolName: 'bash',
+        input: { command: 'pytest tests/test_qc.py' }
+      })
+    ).length,
+    0,
+    'new run must reset loop guard state'
+  )
+})
+
+test('tool loop guard detects 3 consecutive same-error thrashing across different args and never blocks polling tools', async () => {
+  const harness = await mountMainHarness([
+    'bash',
+    'read',
+    'wait',
+    'run_status',
+    'env_diagnose',
+    'capability_search'
+  ])
+  await harness.emit('before_agent_start', { prompt: '排查权限与轮询', systemPrompt: [] })
+
+  // 3 consecutive errors with different args and transient timestamps/PIDs/lines
+  const errors = [
+    '\x1b[31m2026-12-01T10:00:01Z pid=1001 PermissionError: [Errno 13] Permission denied at line 12\x1b[0m',
+    '2026-12-01T10:00:05Z pid=2044 PermissionError: [Errno 13] Permission denied at line 48',
+    '2026-12-01T10:00:09Z pid=9981 PermissionError: [Errno 13] Permission denied at line 99'
+  ]
+  for (let i = 0; i < 3; i += 1) {
+    const out = (await harness.emit('tool_result', {
+      toolCallId: `thrash-${i}`,
+      toolName: 'bash',
+      input: { command: `python step_${i}.py` },
+      content: [{ type: 'text', text: errors[i] }],
+      isError: true
+    })) as Array<{ additionalContext?: string }>
+    const joined = out.map((r) => r.additionalContext ?? '').join('\n')
+    if (i < 2) {
+      assert.doesNotMatch(joined, /Loop guard warning/i)
+    } else {
+      assert.match(joined, /Loop guard warning[\s\S]*3 consecutive times with the same error/i)
+      assert.match(joined, /`env_diagnose`/)
+      assert.doesNotMatch(
+        joined,
+        /`check_environment`/,
+        'must not mention check_environment when inactive'
+      )
+    }
+  }
+
+  // 4th call with new args is STILL allowed (never hard-block changed args)
+  const pre4 = await harness.emit('tool_call', {
+    toolCallId: 'thrash-4',
+    toolName: 'bash',
+    input: { command: 'python step_3.py --out ./local' }
+  })
+  assert.equal(pre4.length, 0)
+
+  // Polling / status tools are NEVER hard-blocked even after repeated identical failures
+  for (const pollingTool of ['wait', 'run_status']) {
+    for (let i = 0; i < 4; i += 1) {
+      const pre = await harness.emit('tool_call', {
+        toolCallId: `${pollingTool}-${i}`,
+        toolName: pollingTool,
+        input: { jobId: 'job-42' }
+      })
+      assert.equal(pre.length, 0, `${pollingTool} must never be hard-blocked`)
+      await harness.emit('tool_result', {
+        toolCallId: `${pollingTool}-${i}`,
+        toolName: pollingTool,
+        input: { jobId: 'job-42' },
+        content: [{ type: 'text', text: 'still waiting' }],
+        isError: true
+      })
+    }
+  }
+})
+
+test('premature stop continues on length/max_tokens truncation and empty turns while allowing image-only replies', async () => {
+  const harness = await mountMainHarness()
+  await harness.emit('before_agent_start', { prompt: '生成完整分析报告', systemPrompt: [] })
+
+  // 1. stopReason: 'length' must trigger continuation even before any tool call
+  const lengthCut = {
+    role: 'assistant',
+    stopReason: 'length',
+    content: [{ type: 'text', text: '以下是完整差异基因表格：\n| gene | log2FC |\n| TP53 | 2.1' }]
+  }
+  const lengthStop = (await harness.emit('session_stop', {
+    messages: [lengthCut],
+    turn_id: 1,
+    last_assistant_message: lengthCut,
+    session_id: 's-len',
+    stop_hook_active: false,
+    signal: new AbortController().signal
+  })) as Array<{ continue?: boolean; additionalContext?: string }>
+  assert.equal(lengthStop[0]?.continue, true)
+  assert.match(lengthStop[0]?.additionalContext ?? '', /length|max_tokens/i)
+
+  // 2. stopReason: 'max_tokens' also triggers continuation
+  const maxTokensCut = {
+    role: 'assistant',
+    stopReason: 'max_tokens',
+    content: [{ type: 'text', text: '继续输出其余结论' }]
+  }
+  const maxTokensStop = (await harness.emit('session_stop', {
+    messages: [maxTokensCut],
+    turn_id: 2,
+    last_assistant_message: maxTokensCut,
+    session_id: 's-len',
+    stop_hook_active: true,
+    signal: new AbortController().signal
+  })) as Array<{ continue?: boolean }>
+  assert.equal(maxTokensStop[0]?.continue, true)
+
+  // 3. Empty assistant turn with stopReason: 'stop' triggers continuation
+  await harness.emit('before_agent_start', { prompt: '总结结果', systemPrompt: [] })
+  const emptyReply = {
+    role: 'assistant',
+    stopReason: 'stop',
+    content: [{ type: 'thinking', thinking: 'Let me think about this...' }]
+  }
+  const emptyStop = (await harness.emit('session_stop', {
+    messages: [emptyReply],
+    turn_id: 1,
+    last_assistant_message: emptyReply,
+    session_id: 's-empty',
+    stop_hook_active: false,
+    signal: new AbortController().signal
+  })) as Array<{ continue?: boolean }>
+  assert.equal(emptyStop[0]?.continue, true)
+
+  // 4. Image-only assistant reply with stopReason: 'stop' is valid output and must NOT continue
+  const imageReply = {
+    role: 'assistant',
+    stopReason: 'stop',
+    content: [{ type: 'image', data: 'base64', mimeType: 'image/png' }]
+  }
+  const imageStop = await harness.emit('session_stop', {
+    messages: [imageReply],
+    turn_id: 2,
+    last_assistant_message: imageReply,
+    session_id: 's-empty',
+    stop_hook_active: false,
+    signal: new AbortController().signal
+  })
+  assert.equal(imageStop.length, 0)
+})

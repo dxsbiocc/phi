@@ -12,6 +12,7 @@ import {
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { FileMatcher } from 'app-builder-lib/out/fileMatcher.js'
 import { parse } from 'yaml'
 
 import {
@@ -30,6 +31,7 @@ import {
 } from '../scripts/build/after-pack.mjs'
 import {
   checkAsarUnpack,
+  forbiddenAsarUnpackGlobs,
   globToRegExp,
   missingExtraResourceMappings,
   uncoveredPaths
@@ -88,6 +90,106 @@ test('packaged bundle excludes optional local ONNX, speech, and image-codec subt
     assert.throws(() => assertNoExcludedLocalModelPackages(fakeUnpacked), /onnxruntime-node/u)
   } finally {
     rmSync(fakeUnpacked, { recursive: true, force: true })
+  }
+})
+
+test('packaged bundle excludes proven-unused transitive packages and non-runtime artifacts while preserving runtime assets', () => {
+  const closureDirs = collectOmpWorkerPackageDirs(repoRoot)
+  assert.ok(closureDirs.includes('node_modules/@opentelemetry/api'))
+  assert.ok(closureDirs.includes('node_modules/@babel/parser'))
+  for (const excluded of [
+    'lucide-react',
+    'react',
+    'react-dom',
+    'scheduler',
+    '@opentelemetry/semantic-conventions',
+    '@opentelemetry/sdk-metrics',
+    '@opentelemetry/otlp-transformer',
+    '@babel/types',
+    '@babel/helper-string-parser',
+    '@babel/helper-validator-identifier',
+    'devtools-protocol',
+    'typed-query-selector'
+  ]) {
+    assert.ok(
+      !closureDirs.includes(`node_modules/${excluded}`),
+      `${excluded} should not enter the OMP worker runtime closure`
+    )
+  }
+
+  assert.deepEqual(forbiddenAsarUnpackGlobs(repoRoot), [])
+
+  const config = parse(readFileSync(path.join(repoRoot, 'electron-builder.yml'), 'utf8')) as {
+    files: string[]
+    asarUnpack: string[]
+  }
+  const nodeModuleNegations = config.files.filter(
+    (entry) => typeof entry === 'string' && entry.startsWith('!')
+  )
+  const matcher = new FileMatcher(repoRoot, path.join(repoRoot, 'dest'), (p: string) => p, [
+    '**/*',
+    ...nodeModuleNegations
+  ])
+  const filter = matcher.createFilter()
+  const matches = (relative: string, isDir = false): boolean =>
+    filter(path.join(repoRoot, relative), {
+      isDirectory: () => isDir,
+      moduleFullFilePath: relative
+    } as unknown as import('node:fs').Stats)
+
+  for (const [relative, expected] of [
+    ['node_modules/@opentelemetry/api/build/src/index.js', true],
+    ['node_modules/@opentelemetry/api/build/src/index.js.map', false],
+    ['node_modules/@opentelemetry/semantic-conventions/build/src/index.js', false],
+    ['node_modules/@babel/parser/lib/index.js', true],
+    ['node_modules/@babel/parser/lib/index.js.map', false],
+    ['node_modules/@babel/types/lib/index.js', false],
+    ['node_modules/lucide-react/dist/esm/lucide-react.js', false],
+    ['node_modules/@oh-my-pi/omp-stats/node_modules/react-dom/index.js', false],
+    ['node_modules/@oh-my-pi/omp-stats/src/index.ts', true],
+    ['node_modules/@oh-my-pi/pi-coding-agent/dist/cli.js', false],
+    ['node_modules/@oh-my-pi/pi-coding-agent/src/index.ts', true],
+    ['node_modules/puppeteer-core/lib/puppeteer/puppeteer-core.js', true],
+    ['node_modules/puppeteer-core/src/bidi/Page.ts', false],
+    ['node_modules/puppeteer-core/lib/es5-iife/puppeteer-core-browser.js', false],
+    ['node_modules/zod/v4/index.js', true],
+    ['node_modules/zod/v4/index.d.cts', false],
+    ['node_modules/zod/src/v4/index.ts', false],
+    ['node_modules/axe-core/axe.min.js', true],
+    ['node_modules/axe-core/axe.js', false],
+    ['node_modules/axe-core/locales/fr.json', false],
+    ['node_modules/devtools-protocol/json/browser_protocol.json', false],
+    ['node_modules/protobufjs/index.js', false],
+    ['node_modules/@types/node/index.d.ts', false]
+  ] as const) {
+    assert.equal(matches(relative), expected, `${relative} expected included=${expected}`)
+  }
+
+  for (const asset of collectOmpWorkerPackageAssets(repoRoot)) {
+    assert.equal(matches(asset), true, `files exclusions must not drop runtime asset ${asset}`)
+  }
+
+  for (const leakedPath of [
+    'node_modules/lucide-react',
+    'node_modules/@oh-my-pi/omp-stats/node_modules/react-dom',
+    'node_modules/@opentelemetry/semantic-conventions',
+    'node_modules/@babel/types',
+    'node_modules/devtools-protocol',
+    'node_modules/@oh-my-pi/pi-coding-agent/dist/cli.js'
+  ]) {
+    const fakeUnpacked = mkdtempSync(path.join(tmpdir(), 'phi-unpacked-guard-'))
+    try {
+      const fullPath = path.join(fakeUnpacked, leakedPath)
+      if (leakedPath.endsWith('.js')) {
+        mkdirSync(path.dirname(fullPath), { recursive: true })
+        writeFileSync(fullPath, '')
+      } else {
+        mkdirSync(fullPath, { recursive: true })
+      }
+      assert.throws(() => assertNoExcludedLocalModelPackages(fakeUnpacked), /leaked/u)
+    } finally {
+      rmSync(fakeUnpacked, { recursive: true, force: true })
+    }
   }
 })
 

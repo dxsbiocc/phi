@@ -2,8 +2,10 @@ import { useEffect, useMemo } from 'react'
 
 import { useSessionStore } from '../../../stores/sessionStore'
 import type { AgentEventSummary } from '../../../types'
+import { createAgentEventBatcher, type AgentEventBatcher } from '../lib/agentEventBatcher'
 import {
   handleAgentEvent,
+  handleAgentEventBatch,
   handleAgentUserInteractionCancelled,
   handleAgentUserInteractionRequest,
   handleAuthInteraction,
@@ -13,6 +15,46 @@ import {
   type SessionEventBridgeDeps,
   type SessionEventStore
 } from '../lib/sessionEventBridge'
+
+function flushBefore<Args extends unknown[]>(
+  batcher: AgentEventBatcher,
+  handler: (...args: Args) => void
+): (...args: Args) => void {
+  return (...args: Args) => {
+    batcher.flush()
+    handler(...args)
+  }
+}
+
+function registerSessionEventSubscriptions(
+  bridge: SessionEventBridgeDeps,
+  batcher: AgentEventBatcher
+): Array<() => void> {
+  const { rendererApi } = bridge
+  return [
+    rendererApi.onAgentEvent((event: AgentEventSummary) => batcher.push(event)),
+    rendererApi.onAuthInteraction(
+      flushBefore(batcher, (event) => handleAuthInteraction(bridge, event))
+    ),
+    rendererApi.onToolApprovalRequest(
+      flushBefore(batcher, (event) => handleToolApprovalRequest(bridge, event))
+    ),
+    rendererApi.onToolApprovalCancelled(
+      flushBefore(batcher, (requestId) => handleToolApprovalCancelled(bridge, requestId))
+    ),
+    rendererApi.onAgentUserInteractionRequest(
+      flushBefore(batcher, (event) => handleAgentUserInteractionRequest(bridge, event))
+    ),
+    rendererApi.onAgentUserInteractionCancelled(
+      flushBefore(batcher, () => handleAgentUserInteractionCancelled(bridge))
+    ),
+    rendererApi.onAnalysisNotebookDraftChanged(bridge.handleNotebookDraftChanged),
+    rendererApi.onAnalysisNotebookFileChanged(bridge.handleNotebookFileChangedEvent),
+    rendererApi.onSessionChanged(
+      flushBefore(batcher, (session) => handleSessionChanged(bridge, session))
+    )
+  ]
+}
 
 /**
  * Wires every main-process session subscription to its handler.
@@ -62,26 +104,15 @@ export function useSessionEventBridge(deps: Omit<SessionEventBridgeDeps, 'store'
       resetJupyterRuntimeForCwdChange,
       workspaceSidebarMode
     }
-    const unsubscribes = [
-      rendererApi.onAgentEvent((event: AgentEventSummary) => handleAgentEvent(bridge, event)),
-      rendererApi.onAuthInteraction((event) => handleAuthInteraction(bridge, event)),
-      rendererApi.onToolApprovalRequest((event) => handleToolApprovalRequest(bridge, event)),
-      rendererApi.onToolApprovalCancelled((requestId) =>
-        handleToolApprovalCancelled(bridge, requestId)
-      ),
-      rendererApi.onAgentUserInteractionRequest((event) =>
-        handleAgentUserInteractionRequest(bridge, event)
-      ),
-      rendererApi.onAgentUserInteractionCancelled(() =>
-        handleAgentUserInteractionCancelled(bridge)
-      ),
-      rendererApi.onAnalysisNotebookDraftChanged(handleNotebookDraftChanged),
-      rendererApi.onAnalysisNotebookFileChanged(handleNotebookFileChangedEvent),
-      rendererApi.onSessionChanged((session) => handleSessionChanged(bridge, session))
-    ]
+    const batcher = createAgentEventBatcher({
+      onFlushBatch: (events) => handleAgentEventBatch(bridge, events),
+      onImmediateEvent: (event) => handleAgentEvent(bridge, event)
+    })
+    const unsubscribes = registerSessionEventSubscriptions(bridge, batcher)
     // Approvals and questions asked while no window was listening, e.g. after closing the window.
     void rendererApi.showPendingRequests?.().catch(() => undefined)
     return () => {
+      batcher.flush()
       for (const unsubscribe of unsubscribes) unsubscribe()
       store.getState().cancelScheduledSessionRefresh()
     }

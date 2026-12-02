@@ -1,4 +1,4 @@
-import { protocolErrorCodes, type ProtocolErrorCode } from '../../../../../shared/kernel-protocol'
+import type { ProtocolErrorCode } from '../../../../../shared/kernel-protocol'
 import { defineCopy } from '../../../lib/i18n'
 
 export type KernelRecoveryAction = 'retry' | 'reopen' | 'reconnect' | 'refresh'
@@ -135,7 +135,7 @@ export function localizeKernelHistoryMissingMessage(message: string): string | u
 export function kernelErrorPresentationFromCode(
   code: unknown
 ): KernelErrorPresentation | undefined {
-  if (!code || !protocolErrorCodes.includes(code as ProtocolErrorCode)) return undefined
+  if (typeof code !== 'string' || !Object.hasOwn(kernelRecoveryActions, code)) return undefined
   const typed = code as ProtocolErrorCode
   const action = kernelRecoveryActions[typed]
   return {

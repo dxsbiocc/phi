@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
 import { execFileSync } from 'node:child_process'
-import { readFileSync, readdirSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -102,6 +102,74 @@ export function runtimeMirrorPrefixErrors(manifest) {
   return errors
 }
 
+export function staleRemoteHelperErrors(entries, manifest) {
+  const directories = entries
+    .filter((entry) => entry.isDirectory && entry.name !== '.DS_Store')
+    .map((entry) => entry.name)
+    .sort()
+  const hasManifest = entries.some((entry) => !entry.isDirectory && entry.name === 'manifest.json')
+  if (directories.length === 0 && !hasManifest) return []
+  const errors = []
+  if (!hasManifest) {
+    for (const dir of directories) {
+      errors.push(`resources/remote-helper/${dir} (stale version directory without manifest.json)`)
+    }
+    return errors
+  }
+  if (
+    !isObject(manifest) ||
+    typeof manifest.version !== 'string' ||
+    manifest.version.length === 0
+  ) {
+    errors.push('resources/remote-helper/manifest.json has an invalid or missing version')
+    return errors
+  }
+  const activeVersion = manifest.version
+  if (!isObject(manifest.platforms)) {
+    errors.push('resources/remote-helper/manifest.json has an invalid or missing platforms map')
+  } else {
+    const expectedPrefix = `${activeVersion}/`
+    for (const [platformId, platform] of Object.entries(manifest.platforms)) {
+      if (
+        !isObject(platform) ||
+        typeof platform.path !== 'string' ||
+        !platform.path.startsWith(expectedPrefix)
+      ) {
+        errors.push(
+          `resources/remote-helper/manifest.json platform ${platformId} path must start with ${expectedPrefix}`
+        )
+      }
+    }
+  }
+  for (const dir of directories) {
+    if (dir !== activeVersion) {
+      errors.push(
+        `resources/remote-helper/${dir} (stale version directory; manifest.json references ${activeVersion})`
+      )
+    }
+  }
+  return errors
+}
+
+export function checkRemoteHelperResources(root = repoRoot) {
+  const helperDir = path.join(root, 'resources', 'remote-helper')
+  if (!existsSync(helperDir)) return []
+  const entries = readdirSync(helperDir, { withFileTypes: true }).map((entry) => ({
+    name: entry.name,
+    isDirectory: entry.isDirectory()
+  }))
+  const manifestPath = path.join(helperDir, 'manifest.json')
+  let manifest
+  if (existsSync(manifestPath)) {
+    try {
+      manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
+    } catch {
+      manifest = null
+    }
+  }
+  return staleRemoteHelperErrors(entries, manifest)
+}
+
 function readRuntimeManifest() {
   return JSON.parse(readFileSync(path.join(repoRoot, 'resources/runtime/manifest.json'), 'utf8'))
 }
@@ -163,6 +231,15 @@ function main() {
     for (const filePath of misplaced.slice(0, MAX_LISTED_OFFENDING_PATHS)) {
       console.error(`- ${filePath}`)
     }
+    process.exit(1)
+  }
+  const helperErrors = checkRemoteHelperResources(repoRoot)
+  if (helperErrors.length > 0) {
+    console.error('Stale or inconsistent remote helper resources:')
+    for (const error of helperErrors) console.error(`- ${error}`)
+    console.error(
+      'Run `bun run build:helper` or remove stale version directories under resources/remote-helper/.'
+    )
     process.exit(1)
   }
   let paths
