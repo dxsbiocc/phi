@@ -155,7 +155,7 @@ test(
         record(event.payload).id === approval.payload.approvalId
     )
     assert.ok(cancelled, 'child approval cancellation event')
-    assert.equal(record(cancelled.payload).reason, 'agent run ended')
+    assert.equal(record(cancelled.payload).reason, 'agent run stopped')
     const runs = (await f.client.request('agentRuns.list', {}, { sessionId })) as unknown as Array<
       Record<string, JsonValue>
     >

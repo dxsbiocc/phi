@@ -132,7 +132,9 @@ test(
           args: { task: 'Describe the catalog in one sentence.' }
         }
       },
-      { text: 'The ordinary wrapper catalog is available.' },
+      {
+        text: '<phi-agent-report>\n{"outcome":"completed"}\n</phi-agent-report>\nThe ordinary wrapper catalog is available.'
+      },
       { tool: { name: 'read', id: 'explicit-read', args: { path: sheet } } },
       { text: 'Catalog and requested sample sheet reviewed.' }
     )
