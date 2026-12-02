@@ -55,7 +55,8 @@ export function buildEnvDiagnoseTool(
     label: 'Diagnose Phi Environments',
     description: PHI_ENV_DIAGNOSE_DESCRIPTION,
     site: 'host',
-    loadMode: 'essential',
+    // On-demand runtime diagnostic; mounted under xd:// to keep per-turn schemas lean.
+    loadMode: 'discoverable',
     approval: 'read',
     parameters: {
       type: 'object',

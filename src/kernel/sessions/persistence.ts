@@ -16,6 +16,36 @@ const terminalStatuses = new Set<RunCompletedPayload['status']>([
 ])
 const thinkingLevels = new Set(['minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
 const workModes = new Set(['direct', 'plan', 'plan_execute', 'auto'])
+const RESOURCE_VERSION_PATTERN = /^[a-f0-9]{64}$/u
+const ALLOWED_PERSISTED_SESSION_POLICY_FIELDS = new Set([
+  'noTools',
+  'workMode',
+  'enableToolApproval',
+  'resourceVersion',
+  'autoCompaction'
+])
+const ALLOWED_MANIFEST_FIELDS = new Set([
+  'schemaVersion',
+  'sessionId',
+  'cwd',
+  'createdAt',
+  'updatedAt',
+  'model',
+  'thinkingLevel',
+  'title',
+  'policy',
+  'journal',
+  'lastRun'
+])
+const ALLOWED_ACCEPTED_RECEIPT_FIELDS = new Set(['runId', 'clientRunKey', 'state', 'at'])
+const ALLOWED_TERMINAL_RECEIPT_FIELDS = new Set(['runId', 'state', 'status', 'at', 'reason'])
+
+function hasUnknownField(value: Record<string, unknown>, allowed: ReadonlySet<string>): boolean {
+  for (const key in value) {
+    if (Object.hasOwn(value, key) && !allowed.has(key)) return true
+  }
+  return false
+}
 
 function fsCode(error: unknown): string | undefined {
   return error && typeof error === 'object' && 'code' in error
@@ -38,15 +68,8 @@ function optionalString(value: unknown): value is string | undefined {
 }
 
 function validPersistedSessionPolicy(policy: Record<string, unknown>): boolean {
-  const allowed = new Set([
-    'noTools',
-    'workMode',
-    'enableToolApproval',
-    'resourceVersion',
-    'autoCompaction'
-  ])
   return (
-    !Object.keys(policy).some((key) => !allowed.has(key)) &&
+    !hasUnknownField(policy, ALLOWED_PERSISTED_SESSION_POLICY_FIELDS) &&
     Object.hasOwn(policy, 'noTools') &&
     Object.hasOwn(policy, 'workMode') &&
     Object.hasOwn(policy, 'enableToolApproval') &&
@@ -56,7 +79,7 @@ function validPersistedSessionPolicy(policy: Record<string, unknown>): boolean {
     typeof policy.enableToolApproval === 'boolean' &&
     (policy.resourceVersion === undefined ||
       (typeof policy.resourceVersion === 'string' &&
-        /^[a-f0-9]{64}$/u.test(policy.resourceVersion)))
+        RESOURCE_VERSION_PATTERN.test(policy.resourceVersion)))
   )
 }
 
@@ -155,20 +178,7 @@ export function validateSessionManifest(
   if (schemaVersion !== 1 && schemaVersion !== SESSION_MANIFEST_SCHEMA_VERSION) {
     throw new Error('session manifest fields are invalid')
   }
-  const allowed = new Set([
-    'schemaVersion',
-    'sessionId',
-    'cwd',
-    'createdAt',
-    'updatedAt',
-    'model',
-    'thinkingLevel',
-    'title',
-    'policy',
-    'journal',
-    'lastRun'
-  ])
-  if (Object.keys(value).some((key) => !allowed.has(key))) {
+  if (hasUnknownField(value, ALLOWED_MANIFEST_FIELDS)) {
     throw new Error('session manifest has unknown fields')
   }
   if (
@@ -206,7 +216,7 @@ export function validateSessionManifest(
     ...(model ? { model: { provider: model.provider as string, id: model.id as string } } : {}),
     ...(typeof value.thinkingLevel === 'string' ? { thinkingLevel: value.thinkingLevel } : {}),
     ...(typeof value.title === 'string' ? { title: value.title } : {}),
-    ...(policy ? { policy: structuredClone(policy) } : {}),
+    ...(policy ? { policy } : {}),
     journal: 'journal.jsonl',
     ...(lastRun ? { lastRun } : {})
   }
@@ -215,11 +225,13 @@ export function validateSessionManifest(
 export async function writeManifestAtomic(path: string, manifest: SessionManifest): Promise<void> {
   const temporary = `${path}.tmp.${randomUUID()}`
   const handle = await open(temporary, 'wx', 0o600)
+  let closed = false
   let published = false
   try {
     await handle.writeFile(`${JSON.stringify(manifest)}\n`, 'utf8')
     await handle.sync()
     await handle.close()
+    closed = true
     await rename(temporary, path)
     await chmod(path, 0o600)
     if (process.platform !== 'win32') {
@@ -232,7 +244,7 @@ export async function writeManifestAtomic(path: string, manifest: SessionManifes
     }
     published = true
   } finally {
-    await handle.close().catch(() => undefined)
+    if (!closed) await handle.close().catch(() => undefined)
     if (!published) await rm(temporary, { force: true }).catch(() => undefined)
   }
 }
@@ -259,7 +271,7 @@ function parseReceipt(value: unknown): RunReceipt | undefined {
   }
   if (receipt.state === 'accepted') {
     if (
-      Object.keys(receipt).some((key) => !['runId', 'clientRunKey', 'state', 'at'].includes(key)) ||
+      hasUnknownField(receipt, ALLOWED_ACCEPTED_RECEIPT_FIELDS) ||
       (receipt.clientRunKey !== undefined &&
         (typeof receipt.clientRunKey !== 'string' ||
           !receipt.clientRunKey ||
@@ -276,9 +288,7 @@ function parseReceipt(value: unknown): RunReceipt | undefined {
   }
   if (
     receipt.state !== 'terminal' ||
-    Object.keys(receipt).some(
-      (key) => !['runId', 'state', 'status', 'at', 'reason'].includes(key)
-    ) ||
+    hasUnknownField(receipt, ALLOWED_TERMINAL_RECEIPT_FIELDS) ||
     !terminalStatuses.has(receipt.status as RunCompletedPayload['status']) ||
     (receipt.reason !== undefined && typeof receipt.reason !== 'string')
   ) {
@@ -305,7 +315,8 @@ export async function readReceipts(path: string): Promise<RunReceipt[]> {
   const lines = content.split('\n')
   if (completeTail) lines.pop()
   const receipts: RunReceipt[] = []
-  for (const [index, line] of lines.entries()) {
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index]
     if (!line) continue
     let parsed: RunReceipt | undefined
     try {

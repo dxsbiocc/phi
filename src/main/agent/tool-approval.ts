@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { BrowserWindow } from 'electron'
 import type { InlineExtension } from './runtime/runtime-adapter'
 import { planModeToolDecision } from './engine/phi-extension'
+import { classifyXdevCall } from './engine/phi-extension/lib/rpc-xdev'
 
 export interface ToolApprovalRequest {
   requestId: string
@@ -417,6 +418,38 @@ function addWindowUnavailableListener(window: ApprovalWindow, callback: () => vo
   }
 }
 
+// OMP handles these plain-text xd:// devices directly in XdProtocolHandler.write without
+// invoking ExtensionToolWrapper (so no nested tool_call is ever emitted for them).
+// `xd://propose` is auto-approved via planModeToolDecision; the rest stay gated.
+const XDEV_DIRECT_DEVICES = new Set(['resolve', 'reject', 'report_issue'])
+
+function isXdevToolTransportCall(toolName: string, input: unknown): boolean {
+  if (toolName !== 'write') return false
+  const xdev = classifyXdevCall(toolName, input)
+  return xdev?.kind === 'dispatch' && !XDEV_DIRECT_DEVICES.has(xdev.name.toLowerCase())
+}
+
+function shouldSkipLocalApproval(
+  event: { toolName: string; input: Record<string, unknown> },
+  classified: 'exec' | 'read' | 'write' | undefined,
+  shouldGate?: () => boolean
+): boolean {
+  if (classified !== 'exec' && classified !== 'write' && !RISKY_TOOLS.has(event.toolName)) {
+    return true
+  }
+  if (
+    (event.toolName === 'write' || event.toolName === 'edit') &&
+    planModeToolDecision(true, event.toolName, event.input).allowed
+  ) {
+    return true
+  }
+  // OMP's `write xd://<tool>` is only a transport; `dispatchXdevTool` runs the target
+  // through `ExtensionToolWrapper`, emitting a nested `tool_call` with the real tool
+  // name and validated inner args where approval runs once.
+  if (isXdevToolTransportCall(event.toolName, event.input)) return true
+  return Boolean(shouldGate && !shouldGate())
+}
+
 function outsideProjectPath(event: unknown): string | undefined {
   if (typeof event !== 'object' || event === null) return undefined
   const path = (event as { outsideProject?: unknown }).outsideProject
@@ -438,17 +471,8 @@ export function createApprovalExtension(
         const classified = options.classifyTool?.(event.toolName, event.input)
         // A call reaching outside the project is asked about in every permission mode.
         const outsideProject = outsideProjectPath(event)
-        if (!outsideProject) {
-          if (classified !== 'exec' && classified !== 'write' && !RISKY_TOOLS.has(event.toolName)) {
-            return undefined
-          }
-          if (
-            (event.toolName === 'write' || event.toolName === 'edit') &&
-            planModeToolDecision(true, event.toolName, event.input).allowed
-          ) {
-            return undefined
-          }
-          if (options.shouldGate && !options.shouldGate()) return undefined
+        if (!outsideProject && shouldSkipLocalApproval(event, classified, options.shouldGate)) {
+          return undefined
         }
 
         if (options.signal?.aborted || ctx.signal?.aborted) {

@@ -71,7 +71,8 @@ export function buildEnvSetupWslTool(
     label: 'Set Up Windows WSL2',
     description: PHI_ENV_SETUP_WSL_DESCRIPTION,
     site: 'host',
-    loadMode: 'essential',
+    // Rare Windows-only WSL2 setup helper; mounted under xd:// to keep per-turn schemas lean.
+    loadMode: 'discoverable',
     // Explicit host approval card + Windows UAC elevation guard every invocation.
     approval: 'read',
     parameters: {

@@ -74,7 +74,8 @@ export function buildCapabilityTools(
       label,
       description,
       site: 'host',
-      loadMode: 'essential',
+      // On-demand capability discovery/install tools; mounted under xd:// to keep per-turn schemas lean.
+      loadMode: 'discoverable',
       // Installation has its own mandatory, plan-specific confirmation in the host.
       approval: 'read',
       parameters: { type: 'object', additionalProperties: false, required, properties },

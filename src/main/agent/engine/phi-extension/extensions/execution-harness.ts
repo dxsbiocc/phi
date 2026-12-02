@@ -20,6 +20,7 @@ import {
   toolPreflightReason,
   unmanagedPackageInstallReason
 } from '../lib/execution-harness'
+import { classifyXdevCall } from '../lib/rpc-xdev'
 
 export interface ExecutionHarnessOptions {
   now?: () => number
@@ -135,9 +136,11 @@ class HarnessTracker {
     this.toolCallsInRun += 1
     this.toolCallsInTurn += 1
     this.toolStartTimes.set(event.toolCallId, this.now())
-    if (isPhiEcosystemDiscoveryTool(event.toolName)) this.discoveredCapabilitiesOrEnv = true
+    const xdev = classifyXdevCall(event.toolName, event.args)
+    const effectiveToolName = xdev?.kind === 'dispatch' ? xdev.name : event.toolName
+    if (isPhiEcosystemDiscoveryTool(effectiveToolName)) this.discoveredCapabilitiesOrEnv = true
     if (isAdHocCodeOrDownloadCall(event.toolName, event.args)) this.adHocExecutionCount += 1
-    if (isUserWaitOrReviewTool(event.toolName)) {
+    if (isUserWaitOrReviewTool(effectiveToolName)) {
       this.awaitingUserOrBackground = true
     } else if (isBackgroundToolInvocation(event.toolName, event.args)) {
       this.awaitingUserOrBackground = true

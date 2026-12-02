@@ -57,6 +57,7 @@ export type PlanReviewSession = {
   getPlanModeState: () => PlanModeState | undefined
   setPlanModeState: (state: PlanModeState | undefined) => void
   getActiveToolNames: () => string[]
+  getEnabledToolNames?: () => string[]
   hasBuiltInTool: (name: string) => boolean
   setActiveToolsByName: (names: string[]) => Promise<void>
   setPlanProposalHandler: (handler: ((title: string) => Promise<PlanToolResult>) | null) => void
@@ -255,6 +256,10 @@ function installMarkdownProposalHandler(
   })
 }
 
+function snapshotEnabledTools(session: PlanReviewSession): string[] {
+  return [...(session.getEnabledToolNames?.() ?? session.getActiveToolNames())]
+}
+
 /** Return false when this session is already waiting in plan mode. */
 export async function enterPlanReviewMode(
   session: PlanReviewSession,
@@ -268,7 +273,7 @@ export async function enterPlanReviewMode(
   if (options.execute && (!options.reviewSteps || !options.setProposalHandler)) {
     throw new Error('Plan execution mode requires a structured proposal handler')
   }
-  const previousTools = session.getActiveToolNames()
+  const previousTools = snapshotEnabledTools(session)
   const planTools = [
     ...new Set([
       ...previousTools.filter(

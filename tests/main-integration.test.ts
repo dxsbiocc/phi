@@ -4818,6 +4818,7 @@ async function harness(
     './session-runtime/agent-session-creation',
     './session-runtime/agent-session-creation-contracts',
     './session-runtime/created-session-events',
+    './session-runtime/streaming-event-coalescer',
     './session-runtime/session-key-linking',
     './session-runtime/session-origins',
     './session-runtime/session-resolution',

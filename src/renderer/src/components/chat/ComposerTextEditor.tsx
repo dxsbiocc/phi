@@ -1,44 +1,21 @@
 import { chatCopy } from '../../features/chat/lib/chatCopy'
 import { useUiLanguage } from '../../lib/i18n'
-import { defaultKeymap, history, historyKeymap, insertNewline } from '@codemirror/commands'
-import {
-  Annotation,
-  Compartment,
-  EditorSelection,
-  EditorState,
-  Prec,
-  StateEffect,
-  Transaction
-} from '@codemirror/state'
-import {
-  Decoration,
-  EditorView,
-  ViewPlugin,
-  WidgetType,
-  drawSelection,
-  keymap,
-  placeholder as editorPlaceholder,
-  type DecorationSet,
-  type ViewUpdate
-} from '@codemirror/view'
 import { Box } from '@mui/material'
-import { ThemeProvider, useTheme, type Theme } from '@mui/material/styles'
 import {
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
   useMemo,
   useRef,
+  useState,
+  type ComponentType,
+  type KeyboardEvent as ReactKeyboardEvent,
   type RefObject
 } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
 
-import { ComposerReferenceChip } from './ComposerReferenceChip'
 import type { ChatResourceMention } from '../../lib/chatResourceMentions'
-import {
-  findInlineComposerReferences,
-  type InlineComposerReference
-} from '../../lib/composerReferences'
+import type { InlineComposerReference } from '../../lib/composerReferences'
+import type { ComposerCodeMirrorEditorProps } from './ComposerCodeMirrorEditor'
 
 export type ComposerTextEditorHandle = {
   readonly value: string
@@ -49,7 +26,7 @@ export type ComposerTextEditorHandle = {
   replaceRange: (from: number, to: number, text: string) => void
 }
 
-type ComposerTextEditorProps = {
+export type ComposerTextEditorProps = {
   value: string
   resources: readonly ChatResourceMention[]
   resolveReferences?: (text: string) => InlineComposerReference[]
@@ -66,464 +43,431 @@ type ComposerTextEditorProps = {
   inputRef: RefObject<ComposerTextEditorHandle | null>
 }
 
-type EditorConfiguration = Omit<ComposerTextEditorProps, 'inputRef'> & { theme: Theme }
-
-const externalValue = Annotation.define<boolean>()
-const refreshReferences = StateEffect.define<null>()
-const widgetRoots = new WeakMap<HTMLElement, Root>()
-
-function hasFilePayload(data: DataTransfer | null): boolean {
-  return Boolean(
-    data &&
-    (Array.from(data.types).includes('Files') ||
-      Array.from(data.items).some((item) => item.kind === 'file'))
-  )
+export type ComposerPendingFocus = {
+  options?: FocusOptions
 }
 
-function ReferenceWidgetContent({
-  reference,
-  view,
-  theme,
-  disabled
-}: {
-  reference: InlineComposerReference
-  view: EditorView
-  theme: Theme
+export type ComposerSelectionRange = {
+  from: number
+  to: number
+}
+
+export type ComposerHandoffSnapshot = {
+  selection: ComposerSelectionRange | null
+  focus: ComposerPendingFocus | null
+}
+
+type PreMountKeyDownOptions = {
   disabled: boolean
-}): React.JSX.Element {
-  useUiLanguage()
-  useLayoutEffect(() => {
-    view.requestMeasure()
-  }, [reference, view])
-  return (
-    <ThemeProvider theme={theme}>
-      <ComposerReferenceChip
-        reference={reference}
-        disabled={disabled}
-        onRemove={() => {
-          if (view.state.readOnly) return
-          if (view.state.sliceDoc(reference.from, reference.to) !== reference.text) return
-          view.dispatch({
-            changes: { from: reference.from, to: reference.to },
-            selection: EditorSelection.cursor(reference.from),
-            userEvent: 'delete'
-          })
-          view.focus()
-        }}
-      />
-    </ThemeProvider>
-  )
+  handle: ComposerTextEditorHandle
+  onKeyDown?: (event: KeyboardEvent, handle: ComposerTextEditorHandle) => boolean
 }
 
-class ReferenceWidget extends WidgetType {
-  constructor(
-    readonly reference: InlineComposerReference,
-    readonly theme: Theme,
-    readonly disabled: boolean
-  ) {
-    super()
+type ComposerCodeMirrorComponent = ComponentType<ComposerCodeMirrorEditorProps>
+
+/**
+ * Buffers imperative selection, range edits, and focus requests during the brief
+ * async window before CodeMirror finishes loading after first paint.
+ */
+export class ComposerEditorHandoff {
+  private currentValue: string
+  private anchor = 0
+  private head = 0
+  private explicitSelection = false
+  private pendingFocus: ComposerPendingFocus | null = null
+
+  constructor(initialValue = '') {
+    this.currentValue = initialValue
   }
 
-  eq(other: ReferenceWidget): boolean {
-    const left = this.reference
-    const right = other.reference
-    return (
-      this.theme === other.theme &&
-      this.disabled === other.disabled &&
-      left.from === right.from &&
-      left.to === right.to &&
-      left.kind === right.kind &&
-      left.text === right.text &&
-      left.name === right.name &&
-      left.icon?.key === right.icon?.key &&
-      left.available === right.available &&
-      left.onOpen === right.onOpen
-    )
+  static isComposingEvent(event: Pick<KeyboardEvent, 'isComposing' | 'keyCode'>): boolean {
+    return event.isComposing || event.keyCode === 229
   }
 
-  toDOM(view: EditorView): HTMLElement {
-    const dom = document.createElement('span')
-    dom.className = 'phi-composer-inline-reference'
-    dom.dataset.phiInlineReference = this.reference.kind
-    dom.contentEditable = 'false'
-    const root = createRoot(dom)
-    widgetRoots.set(dom, root)
-    root.render(
-      <ReferenceWidgetContent
-        reference={this.reference}
-        view={view}
-        theme={this.theme}
-        disabled={this.disabled}
-      />
-    )
-    return dom
-  }
-
-  updateDOM(dom: HTMLElement, view: EditorView): boolean {
-    const root = widgetRoots.get(dom)
-    if (!root) return false
-    dom.dataset.phiInlineReference = this.reference.kind
-    root.render(
-      <ReferenceWidgetContent
-        reference={this.reference}
-        view={view}
-        theme={this.theme}
-        disabled={this.disabled}
-      />
-    )
-    return true
-  }
-
-  ignoreEvent(): boolean {
-    return true
-  }
-
-  destroy(dom: HTMLElement): void {
-    const root = widgetRoots.get(dom)
-    widgetRoots.delete(dom)
-    // Destruction may run during the outer React root's effects.
-    if (root) queueMicrotask(() => root.unmount())
-  }
-}
-
-function referenceDecorations(view: EditorView, config: EditorConfiguration): DecorationSet {
-  const cursor = view.state.selection.main
-  const text = view.state.doc.toString()
-  const references = config.resolveReferences
-    ? config.resolveReferences(text)
-    : findInlineComposerReferences(text, config.resources, config.onOpenWebUrl)
-  return Decoration.set(
-    references
-      .filter(
-        (reference) =>
-          !reference.text.includes('\n') &&
-          !(
-            reference.kind === 'web' &&
-            view.hasFocus &&
-            cursor.empty &&
-            cursor.head >= reference.from &&
-            cursor.head <= reference.to
-          )
-      )
-      .map((reference) =>
-        Decoration.replace({
-          widget: new ReferenceWidget(reference, config.theme, Boolean(config.disabled))
-        }).range(reference.from, reference.to)
-      ),
-    true
-  )
-}
-
-/** Rich references decorate the source document; editing and submission keep its original text. */
-export function ComposerTextEditor({
-  inputRef,
-  ...props
-}: ComposerTextEditorProps): React.JSX.Element {
-  useUiLanguage()
-  const {
-    value,
-    resources,
-    resolveReferences,
-    disabled,
-    ariaLabel,
-    focusKey,
-    autoFocus,
-    onOpenWebUrl,
-    placeholder,
-    placeholderKind,
-    onChange,
-    onCursorChange,
-    onKeyDown
-  } = props
-  const hostRef = useRef<HTMLDivElement | null>(null)
-  const viewRef = useRef<EditorView | null>(null)
-  const theme = useTheme()
-  const configuration = useRef<EditorConfiguration>({ ...props, theme })
-  const appearance = useRef(new Compartment())
-  const handle = useMemo<ComposerTextEditorHandle>(
-    () => ({
-      get value() {
-        return viewRef.current?.state.doc.toString() ?? configuration.current.value
-      },
-      get selectionStart() {
-        return viewRef.current?.state.selection.main.from ?? 0
-      },
-      get selectionEnd() {
-        return viewRef.current?.state.selection.main.to ?? 0
-      },
-      focus(options) {
-        viewRef.current?.contentDOM.focus(options)
-        viewRef.current?.focus()
-      },
-      setSelectionRange(from, to) {
-        const view = viewRef.current
-        if (!view) return
-        const length = view.state.doc.length
-        view.dispatch({
-          selection: EditorSelection.range(
-            Math.max(0, Math.min(from, length)),
-            Math.max(0, Math.min(to, length))
-          ),
-          scrollIntoView: true
-        })
-      },
-      replaceRange(from, to, text) {
-        const view = viewRef.current
-        if (!view || view.state.readOnly) return
-        const length = view.state.doc.length
-        const start = Math.max(0, Math.min(from, to, length))
-        const end = Math.max(start, Math.min(Math.max(from, to), length))
-        view.dispatch({
-          changes: { from: start, to: end, insert: text },
-          selection: EditorSelection.cursor(start + text.length),
-          scrollIntoView: true,
-          userEvent: 'input'
-        })
-      }
-    }),
-    []
-  )
-  useImperativeHandle(inputRef, () => handle, [handle])
-
-  const accessibleLabel = ariaLabel ?? chatCopy.messageInput
-  const visualExtensions = useMemo(
-    () => [
-      editorPlaceholder(placeholder ?? ''),
-      // An empty line only contains the placeholder widget, so the native caret
-      // grows to the whole line. Draw it from the same font box used beside text.
-      drawSelection(),
-      EditorView.editable.of(!disabled),
-      EditorState.readOnly.of(Boolean(disabled)),
-      EditorView.contentAttributes.of({
-        'data-phi-focus': focusKey ?? 'chat-input',
-        role: 'textbox',
-        'aria-multiline': 'true',
-        'aria-label': accessibleLabel,
-        'aria-disabled': disabled ? 'true' : 'false',
-        'data-phi-placeholder-kind': placeholderKind ?? 'default',
-        spellcheck: 'true'
-      }),
-      EditorView.darkTheme.of(theme.palette.mode === 'dark'),
-      EditorView.theme({
-        '&': {
-          color: theme.palette.text.primary,
-          backgroundColor: 'transparent',
-          fontFamily: theme.typography.fontFamily ?? 'sans-serif',
-          fontSize: '0.95rem',
-          lineHeight: '26px',
-          minHeight: '26px'
-        },
-        '&.cm-focused': { outline: 'none' },
-        '.cm-scroller': {
-          fontFamily: 'inherit',
-          lineHeight: 'inherit',
-          maxHeight: '13.5em',
-          overflowY: 'auto',
-          overflowX: 'hidden'
-        },
-        '.cm-content': {
-          padding: '9px 9px 0 0',
-          color: theme.palette.text.primary,
-          caretColor: 'transparent'
-        },
-        '.cm-line': { padding: '0', lineHeight: '26px' },
-        '.cm-placeholder': { color: theme.palette.text.secondary },
-        '.cm-cursor': {
-          borderLeftWidth: '1.5px',
-          borderLeftStyle: 'solid',
-          // Centered with a negative margin, the empty caret sits on the
-          // clipped left edge and only half of it shows.
-          borderLeftColor: 'currentColor !important',
-          marginLeft: '0'
-        },
-        '.cm-selectionBackground, &.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground':
-          {
-            backgroundColor: theme.palette.action.selected
-          },
-        '.phi-composer-inline-reference': {
-          display: 'inline-flex',
-          alignItems: 'center',
-          height: '22px',
-          lineHeight: '1',
-          maxWidth: '100%',
-          verticalAlign: 'middle',
-          margin: '0 2px'
-        }
-      })
-    ],
-    [placeholder, placeholderKind, disabled, accessibleLabel, focusKey, theme]
-  )
-
-  // Native editor events must see the callbacks from the latest React commit.
-  useLayoutEffect(() => {
-    configuration.current = {
-      value,
-      resources,
-      resolveReferences,
-      disabled,
-      ariaLabel,
-      focusKey,
-      autoFocus,
-      onOpenWebUrl,
-      placeholder,
-      placeholderKind,
-      onChange,
-      onCursorChange,
-      onKeyDown,
-      theme
+  static handlePreMountKeyDown(
+    event: KeyboardEvent,
+    { disabled, handle, onKeyDown }: PreMountKeyDownOptions
+  ): boolean {
+    if (ComposerEditorHandoff.isComposingEvent(event) || disabled) return false
+    if (onKeyDown?.(event, handle)) return true
+    if (event.key === 'Enter') {
+      event.preventDefault()
+      handle.replaceRange(handle.selectionStart, handle.selectionEnd, '\n')
+      return true
     }
-    const view = viewRef.current
-    if (view)
-      view.dispatch({
-        effects: [appearance.current.reconfigure(visualExtensions), refreshReferences.of(null)]
+    if (event.key === 'Backspace') {
+      event.preventDefault()
+      const start =
+        handle.selectionStart === handle.selectionEnd
+          ? Math.max(0, handle.selectionStart - 1)
+          : handle.selectionStart
+      handle.replaceRange(start, handle.selectionEnd, '')
+      return true
+    }
+    if (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      event.preventDefault()
+      handle.replaceRange(handle.selectionStart, handle.selectionEnd, event.key)
+      return true
+    }
+    return false
+  }
+
+  get value(): string {
+    return this.currentValue
+  }
+
+  get selectionStart(): number {
+    return Math.min(this.clamp(this.anchor), this.clamp(this.head))
+  }
+
+  get selectionEnd(): number {
+    return Math.max(this.clamp(this.anchor), this.clamp(this.head))
+  }
+
+  get hasExplicitSelection(): boolean {
+    return this.explicitSelection
+  }
+
+  get hasPendingFocus(): boolean {
+    return this.pendingFocus !== null
+  }
+
+  clamp(offset: number): number {
+    if (!Number.isFinite(offset)) return 0
+    return Math.max(0, Math.min(Math.trunc(offset), this.currentValue.length))
+  }
+
+  syncValue(nextValue: string): void {
+    if (nextValue === this.currentValue) return
+    this.currentValue = nextValue
+    this.anchor = this.clamp(this.anchor)
+    this.head = this.clamp(this.head)
+  }
+
+  setSelectionRange(from: number, to: number): ComposerSelectionRange {
+    const clampedFrom = this.clamp(from)
+    const clampedTo = this.clamp(to)
+    this.anchor = clampedFrom
+    this.head = clampedTo
+    this.explicitSelection = true
+    return { from: clampedFrom, to: clampedTo }
+  }
+
+  replaceRange(
+    from: number,
+    to: number,
+    text: string,
+    readOnly = false
+  ): { value: string; cursor: number } | null {
+    if (readOnly) return null
+    const clampedFrom = this.clamp(from)
+    const clampedTo = this.clamp(to)
+    const start = Math.min(clampedFrom, clampedTo)
+    const end = Math.max(clampedFrom, clampedTo)
+    const nextValue = this.currentValue.slice(0, start) + text + this.currentValue.slice(end)
+    const cursor = start + text.length
+    this.currentValue = nextValue
+    this.anchor = cursor
+    this.head = cursor
+    this.explicitSelection = true
+    return { value: nextValue, cursor }
+  }
+
+  queueFocus(options?: FocusOptions): void {
+    this.pendingFocus = options ? { options } : {}
+  }
+
+  clearPendingFocus(): void {
+    this.pendingFocus = null
+  }
+
+  consume(): ComposerHandoffSnapshot {
+    const selection = this.explicitSelection
+      ? { from: this.clamp(this.anchor), to: this.clamp(this.head) }
+      : null
+    const focus = this.pendingFocus
+    this.explicitSelection = false
+    this.pendingFocus = null
+    return { selection, focus }
+  }
+}
+
+let cachedEditor: ComposerCodeMirrorComponent | null = null
+let loadingPromise: Promise<ComposerCodeMirrorComponent> | null = null
+
+function loadComposerCodeMirror(): Promise<ComposerCodeMirrorComponent> {
+  if (cachedEditor) return Promise.resolve(cachedEditor)
+  if (!loadingPromise) {
+    loadingPromise = import('./ComposerCodeMirrorEditor')
+      .then((module) => {
+        cachedEditor = module.ComposerCodeMirrorEditor
+        return cachedEditor
       })
-  }, [
-    value,
-    resources,
-    resolveReferences,
-    disabled,
-    ariaLabel,
-    focusKey,
-    autoFocus,
-    onOpenWebUrl,
-    placeholder,
-    placeholderKind,
-    onChange,
-    onCursorChange,
-    onKeyDown,
-    theme,
-    visualExtensions
-  ])
+      .catch((error) => {
+        loadingPromise = null
+        throw error
+      })
+  }
+  return loadingPromise
+}
+
+function useDeferredCodeMirrorLoader(
+  autoFocus: boolean,
+  hasInitialContent: boolean
+): {
+  LoadedEditor: ComposerCodeMirrorComponent | null
+  editorLoadedRef: RefObject<boolean>
+  immediateLoadRef: RefObject<(() => void) | null>
+} {
+  const [LoadedEditor, setLoadedEditor] = useState<ComposerCodeMirrorComponent | null>(
+    () => cachedEditor
+  )
+  const editorLoadedRef = useRef(cachedEditor !== null)
+  const immediateLoadRef = useRef<(() => void) | null>(null)
 
   useEffect(() => {
-    if (!hostRef.current) return undefined
-    const references = ViewPlugin.fromClass(
-      class {
-        decorations: DecorationSet
-
-        constructor(view: EditorView) {
-          this.decorations = referenceDecorations(view, configuration.current)
-        }
-
-        update(update: ViewUpdate): void {
-          if (update.view.compositionStarted) {
-            this.decorations = this.decorations.map(update.changes)
-          } else if (
-            update.docChanged ||
-            update.selectionSet ||
-            update.focusChanged ||
-            update.transactions.some((transaction) =>
-              transaction.effects.some((effect) => effect.is(refreshReferences))
-            )
-          ) {
-            this.decorations = referenceDecorations(update.view, configuration.current)
-          }
-        }
-      },
-      {
-        decorations: (plugin) => plugin.decorations,
-        provide: (plugin) =>
-          EditorView.atomicRanges.of((view) => view.plugin(plugin)?.decorations ?? Decoration.none)
+    if (LoadedEditor) return undefined
+    let active = true
+    let frameId: number | null = null
+    const loadNow = (): void => {
+      if (frameId !== null) {
+        window.cancelAnimationFrame(frameId)
+        frameId = null
       }
-    )
-    const view = new EditorView({
-      parent: hostRef.current,
-      state: EditorState.create({
-        doc: configuration.current.value,
-        extensions: [
-          history(),
-          keymap.of([
-            { key: 'Enter', run: insertNewline, shift: insertNewline },
-            ...defaultKeymap,
-            ...historyKeymap
-          ]),
-          EditorView.lineWrapping,
-          references,
-          appearance.current.of(visualExtensions),
-          Prec.high(
-            EditorView.domEventHandlers({
-              keydown(event, view) {
-                if (
-                  event.isComposing ||
-                  event.keyCode === 229 ||
-                  view.composing ||
-                  view.state.readOnly ||
-                  view.compositionStarted ||
-                  (event.target instanceof Element &&
-                    event.target.closest('[data-phi-inline-reference]'))
-                )
-                  return false
-                return configuration.current.onKeyDown?.(event, handle) ?? false
-              },
-              paste: (event) => hasFilePayload(event.clipboardData),
-              drop: (event) => hasFilePayload(event.dataTransfer),
-              compositionend(_event, current) {
-                queueMicrotask(() => {
-                  if (viewRef.current === current)
-                    current.dispatch({ effects: refreshReferences.of(null) })
-                })
-                return false
-              }
-            })
-          ),
-          EditorView.updateListener.of((update) => {
-            const external = update.transactions.some((transaction) =>
-              transaction.annotation(externalValue)
-            )
-            if (external) return
-            const cursor = update.state.selection.main.head
-            if (update.docChanged)
-              configuration.current.onChange(update.state.doc.toString(), cursor)
-            if (update.selectionSet || update.docChanged)
-              configuration.current.onCursorChange?.(cursor)
-          })
-        ]
-      })
-    })
-    viewRef.current = view
-    if (configuration.current.autoFocus && !configuration.current.disabled) {
-      view.dispatch({ selection: EditorSelection.cursor(view.state.doc.length) })
-      view.focus()
+      void loadComposerCodeMirror().then(
+        (Editor) => {
+          if (!active) return
+          editorLoadedRef.current = true
+          setLoadedEditor(() => Editor)
+        },
+        () => undefined
+      )
+    }
+    immediateLoadRef.current = loadNow
+    if (autoFocus || hasInitialContent || cachedEditor) {
+      loadNow()
+    } else if (
+      typeof window !== 'undefined' &&
+      typeof window.requestAnimationFrame === 'function'
+    ) {
+      frameId = window.requestAnimationFrame(loadNow)
+    } else {
+      loadNow()
     }
     return () => {
-      viewRef.current = null
-      view.destroy()
+      active = false
+      immediateLoadRef.current = null
+      if (frameId !== null) window.cancelAnimationFrame(frameId)
     }
-    // Configuration and theme updates reconfigure the persistent view above.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [handle])
+  }, [LoadedEditor, autoFocus, hasInitialContent])
 
-  useLayoutEffect(() => {
-    const view = viewRef.current
-    if (!view) return
-    const before = view.state.doc.toString()
-    const after = value
-    if (before === after) return
-    let from = 0
-    let suffix = 0
-    while (from < before.length && from < after.length && before[from] === after[from]) from++
-    while (
-      suffix < before.length - from &&
-      suffix < after.length - from &&
-      before[before.length - suffix - 1] === after[after.length - suffix - 1]
-    )
-      suffix++
-    view.dispatch({
-      changes: {
-        from,
-        to: before.length - suffix,
-        insert: after.slice(from, after.length - suffix)
-      },
-      annotations: [externalValue.of(true), Transaction.addToHistory.of(false)]
-    })
-  }, [value])
+  return { LoadedEditor, editorLoadedRef, immediateLoadRef }
+}
 
+type ComposerFacadeHostProps = {
+  hostRef: RefObject<HTMLDivElement | null>
+  disabled?: boolean
+  ariaLabel?: string
+  focusKey?: string
+  placeholderKind?: string
+  handoffRef: RefObject<ComposerEditorHandoff>
+  editorLoadedRef: RefObject<boolean>
+  immediateLoadRef: RefObject<(() => void) | null>
+  proxyHandle: ComposerTextEditorHandle
+  onKeyDown?: (event: KeyboardEvent, handle: ComposerTextEditorHandle) => boolean
+}
+
+function ComposerFacadeHost({
+  hostRef,
+  disabled,
+  ariaLabel,
+  focusKey,
+  placeholderKind,
+  handoffRef,
+  editorLoadedRef,
+  immediateLoadRef,
+  proxyHandle,
+  onKeyDown
+}: ComposerFacadeHostProps): React.JSX.Element {
   return (
     <Box
       ref={hostRef}
+      tabIndex={disabled ? undefined : 0}
+      role="textbox"
+      aria-multiline="true"
+      aria-label={ariaLabel ?? chatCopy.messageInput}
+      aria-disabled={disabled ? 'true' : 'false'}
+      data-phi-focus={focusKey ?? 'chat-input'}
       data-phi-composer-editor="codemirror"
       data-phi-placeholder-kind={placeholderKind ?? 'default'}
-      sx={{ width: '100%', minWidth: 0, cursor: 'text' }}
+      onPointerDown={() => {
+        if (disabled) return
+        handoffRef.current.queueFocus()
+        if (!handoffRef.current.hasExplicitSelection && handoffRef.current.value.length > 0) {
+          const end = handoffRef.current.value.length
+          handoffRef.current.setSelectionRange(end, end)
+        }
+        immediateLoadRef.current?.()
+      }}
+      onFocus={() => {
+        if (disabled) return
+        handoffRef.current.queueFocus()
+        immediateLoadRef.current?.()
+      }}
+      onBlur={() => {
+        if (editorLoadedRef.current) return
+        handoffRef.current.clearPendingFocus()
+      }}
+      onKeyDown={(reactEvent: ReactKeyboardEvent<HTMLDivElement>) => {
+        const handled = ComposerEditorHandoff.handlePreMountKeyDown(reactEvent.nativeEvent, {
+          disabled: Boolean(disabled),
+          handle: proxyHandle,
+          onKeyDown
+        })
+        if (handled && !reactEvent.isDefaultPrevented()) reactEvent.preventDefault()
+      }}
+      sx={{ width: '100%', minWidth: 0, minHeight: '35px', cursor: 'text', outline: 'none' }}
+    />
+  )
+}
+
+function focusComposerProxy(args: {
+  live: ComposerTextEditorHandle | null
+  host: HTMLDivElement | null
+  handoff: ComposerEditorHandoff
+  props: ComposerTextEditorProps
+  triggerLoad: (() => void) | null
+  options?: FocusOptions
+}): void {
+  const { live, host, handoff, props, triggerLoad, options } = args
+  if (live) {
+    live.focus(options)
+    return
+  }
+  if (props.disabled) return
+  handoff.queueFocus(options)
+  host?.focus(options)
+  triggerLoad?.()
+}
+
+function selectComposerProxyRange(
+  live: ComposerTextEditorHandle | null,
+  handoff: ComposerEditorHandoff,
+  props: ComposerTextEditorProps,
+  from: number,
+  to: number
+): void {
+  if (live) {
+    live.setSelectionRange(from, to)
+    return
+  }
+  const range = handoff.setSelectionRange(from, to)
+  props.onCursorChange?.(range.to)
+}
+
+function replaceComposerProxyRange(args: {
+  live: ComposerTextEditorHandle | null
+  handoff: ComposerEditorHandoff
+  props: ComposerTextEditorProps
+  from: number
+  to: number
+  text: string
+}): void {
+  const { live, handoff, props, from, to, text } = args
+  if (live) {
+    live.replaceRange(from, to, text)
+    return
+  }
+  const next = handoff.replaceRange(from, to, text, Boolean(props.disabled))
+  if (!next) return
+  props.onChange(next.value, next.cursor)
+  props.onCursorChange?.(next.cursor)
+}
+
+/**
+ * Lightweight zero-CodeMirror facade so cold renderer startup paints immediately,
+ * while hydrating the full CodeMirror composer right after first paint or on interaction.
+ */
+export function ComposerTextEditor(props: ComposerTextEditorProps): React.JSX.Element {
+  useUiLanguage()
+  const { inputRef, value, disabled, ariaLabel, focusKey, autoFocus, placeholderKind, onKeyDown } =
+    props
+  const { LoadedEditor, editorLoadedRef, immediateLoadRef } = useDeferredCodeMirrorLoader(
+    Boolean(autoFocus),
+    value.length > 0
+  )
+  const hostRef = useRef<HTMLDivElement | null>(null)
+  const innerEditorRef = useRef<ComposerTextEditorHandle | null>(null)
+  const handoffRef = useRef(new ComposerEditorHandoff(value))
+  const latestPropsRef = useRef(props)
+  const prevValueRef = useRef(value)
+
+  const proxyHandle = useMemo<ComposerTextEditorHandle>(
+    () => ({
+      get value() {
+        return innerEditorRef.current?.value ?? handoffRef.current.value
+      },
+      get selectionStart() {
+        return innerEditorRef.current?.selectionStart ?? handoffRef.current.selectionStart
+      },
+      get selectionEnd() {
+        return innerEditorRef.current?.selectionEnd ?? handoffRef.current.selectionEnd
+      },
+      focus: (options) =>
+        focusComposerProxy({
+          live: innerEditorRef.current,
+          host: hostRef.current,
+          handoff: handoffRef.current,
+          props: latestPropsRef.current,
+          triggerLoad: immediateLoadRef.current,
+          options
+        }),
+      setSelectionRange: (from, to) =>
+        selectComposerProxyRange(
+          innerEditorRef.current,
+          handoffRef.current,
+          latestPropsRef.current,
+          from,
+          to
+        ),
+      replaceRange: (from, to, text) =>
+        replaceComposerProxyRange({
+          live: innerEditorRef.current,
+          handoff: handoffRef.current,
+          props: latestPropsRef.current,
+          from,
+          to,
+          text
+        })
+    }),
+    [immediateLoadRef]
+  )
+  useImperativeHandle(inputRef, () => proxyHandle, [proxyHandle])
+
+  useLayoutEffect(() => {
+    latestPropsRef.current = props
+    if (prevValueRef.current !== value) {
+      prevValueRef.current = value
+      handoffRef.current.syncValue(value)
+    }
+  }, [props, value])
+
+  if (LoadedEditor) {
+    return <LoadedEditor {...props} inputRef={innerEditorRef} initialHandoffRef={handoffRef} />
+  }
+
+  return (
+    <ComposerFacadeHost
+      hostRef={hostRef}
+      disabled={disabled}
+      ariaLabel={ariaLabel}
+      focusKey={focusKey}
+      placeholderKind={placeholderKind}
+      handoffRef={handoffRef}
+      editorLoadedRef={editorLoadedRef}
+      immediateLoadRef={immediateLoadRef}
+      proxyHandle={proxyHandle}
+      onKeyDown={onKeyDown}
     />
   )
 }

@@ -5,6 +5,14 @@ import {
   type SessionEventPersistenceDeps,
   type SessionEventPersistenceRun
 } from '../agent/session/session-event-persistence'
+import {
+  StreamingEventCoalescer,
+  type StreamingEventCoalescerOptions
+} from './streaming-event-coalescer'
+
+function hasValidIsoTimestamp(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && Number.isFinite(Date.parse(value))
+}
 
 type CreatedSessionRun = SessionEventPersistenceRun
 
@@ -54,6 +62,8 @@ export interface CreatedSessionEventsDeps<
     publish(payload: Record<string, unknown>): void
     logUnexpectedError(error: unknown): void
   }
+  coalesceIntervalMs?: number
+  coalescer?: Pick<StreamingEventCoalescerOptions, 'now' | 'setTimer' | 'clearTimer'>
 }
 
 export interface CreatedSessionEvents<
@@ -75,6 +85,8 @@ export interface CreatedSessionEvents<
     context: CreatedSessionContext,
     result: CreatedSessionResult<TSession, TEvent>
   ): void
+  flushPendingEvents(): void
+  flushPendingSessionEvents(sessionKey: string): void
 }
 
 class CreatedSessionEventsService<
@@ -83,6 +95,7 @@ class CreatedSessionEventsService<
   TEvent extends PhiAgentEvent = PhiAgentEvent
 > {
   private readonly sessionEventPersistenceDeps: SessionEventPersistenceDeps
+  private readonly coalescer: StreamingEventCoalescer
 
   constructor(private readonly deps: CreatedSessionEventsDeps<TRun, TSession, TEvent>) {
     this.sessionEventPersistenceDeps = {
@@ -95,16 +108,19 @@ class CreatedSessionEventsService<
         redactStructuredValue: deps.persistence.redactStructuredValue
       }
     }
+    this.coalescer = new StreamingEventCoalescer({
+      onEmit: deps.events.publish,
+      intervalMs: deps.coalesceIntervalMs,
+      ...deps.coalescer
+    })
   }
   private readonly createdAtFromSummary = (
     summary: Record<string, unknown>
-  ): { createdAt: string } | Record<string, never> => {
-    if (typeof summary.createdAt !== 'string') return {}
-    return Number.isFinite(Date.parse(summary.createdAt)) ? { createdAt: summary.createdAt } : {}
-  }
+  ): { createdAt: string } | Record<string, never> =>
+    hasValidIsoTimestamp(summary.createdAt) ? { createdAt: summary.createdAt } : {}
 
   private readonly withEventTimestamp = (summary: TEvent): PhiAgentEvent =>
-    Object.keys(this.createdAtFromSummary(summary)).length > 0
+    hasValidIsoTimestamp(summary.createdAt)
       ? summary
       : { ...summary, createdAt: new Date().toISOString() }
 
@@ -192,12 +208,41 @@ class CreatedSessionEventsService<
     }
   }
 
+  private readonly buildPublishPayload = (
+    persistedSummary: Record<string, unknown>,
+    phiSessionId: string | undefined,
+    context: CreatedSessionContext,
+    result: CreatedSessionResult<TSession, TEvent>
+  ): Record<string, unknown> => {
+    const sessionPath = phiSessionId
+      ? this.deps.runtime.phiOnlySessionPath(phiSessionId)
+      : (result.session.sessionFile ?? context.snapshot.path ?? null)
+    if (phiSessionId) {
+      return {
+        ...persistedSummary,
+        phiSessionId,
+        sessionGeneration: context.generation,
+        sessionPath,
+        cwd: context.snapshot.cwd
+      }
+    }
+    return {
+      ...persistedSummary,
+      sessionGeneration: context.generation,
+      sessionPath,
+      cwd: context.snapshot.cwd
+    }
+  }
+
   readonly handleCreatedSessionEvent = (
     context: CreatedSessionContext,
     result: CreatedSessionResult<TSession, TEvent>,
     rawSummary: TEvent
   ): void => {
-    if (!context.lifecycle.isCurrentGeneration(context.generation)) return
+    if (!context.lifecycle.isCurrentGeneration(context.generation)) {
+      this.coalescer.flushSession(context.sessionKey, context.generation)
+      return
+    }
     const summary = this.withEventTimestamp(rawSummary)
     const run = this.deps.state.promptRuns.activeRun(context.sessionKey)
     this.stopCreatedSessionForPermanentProviderError(run, summary, result.session)
@@ -210,24 +255,28 @@ class CreatedSessionEventsService<
           this.persistSdkShakeEvent(phiSessionId, undefined, summary) ??
           summary)
         : summary
-    this.deps.events.publish({
-      ...persistedSummary,
-      ...(phiSessionId ? { phiSessionId } : {}),
-      sessionGeneration: context.generation,
-      sessionPath: phiSessionId
-        ? this.deps.runtime.phiOnlySessionPath(phiSessionId)
-        : (result.session.sessionFile ?? context.snapshot.path ?? null),
-      cwd: context.snapshot.cwd
-    })
+    this.coalescer.publish(
+      this.buildPublishPayload(persistedSummary, phiSessionId, context, result),
+      context.sessionKey
+    )
   }
 
   readonly subscribeToCreatedSession = (
     context: CreatedSessionContext,
     result: CreatedSessionResult<TSession, TEvent>
   ): void => {
+    this.coalescer.flushSession(context.sessionKey)
     result.session.subscribe((rawSummary) => {
       this.handleCreatedSessionEvent(context, result, rawSummary)
     })
+  }
+
+  readonly flushPendingEvents = (): void => {
+    this.coalescer.flush()
+  }
+
+  readonly flushPendingSessionEvents = (sessionKey: string): void => {
+    this.coalescer.flushSession(sessionKey)
   }
 }
 
@@ -243,6 +292,8 @@ export function createCreatedSessionEvents<
     stopCreatedSessionForPermanentProviderError:
       service.stopCreatedSessionForPermanentProviderError,
     handleCreatedSessionEvent: service.handleCreatedSessionEvent,
-    subscribeToCreatedSession: service.subscribeToCreatedSession
+    subscribeToCreatedSession: service.subscribeToCreatedSession,
+    flushPendingEvents: service.flushPendingEvents,
+    flushPendingSessionEvents: service.flushPendingSessionEvents
   }
 }

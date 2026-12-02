@@ -240,7 +240,7 @@ function waitForExit(child: ChildProcessWithoutNullStreams, ms: number): Promise
       child.off('exit', onExit)
       resolve(false)
     }, ms)
-    timer.unref()
+    timer.unref?.()
     const onExit = (): void => {
       clearTimeout(timer)
       resolve(true)
@@ -339,8 +339,8 @@ export class OmpBridge extends EventEmitter {
     params?: unknown,
     options: OmpRequestOptions = {}
   ): Promise<T> {
-    this.cancelIdleStop()
     if (options.signal?.aborted) return Promise.reject(new OmpBridgeAbortError(method))
+    this.cancelIdleStop()
     let child: ChildProcessWithoutNullStreams
     try {
       child = this.ensureStarted()
@@ -358,7 +358,10 @@ export class OmpBridge extends EventEmitter {
         this.failPending(id, new OmpBridgeAbortError(method))
       }
       const cleanup = (): void => {
-        if (timer) clearTimeout(timer)
+        if (timer) {
+          clearTimeout(timer)
+          timer = undefined
+        }
         options.signal?.removeEventListener('abort', onAbort)
       }
       this.pending.set(id, {
@@ -381,7 +384,7 @@ export class OmpBridge extends EventEmitter {
           if (!this.failPending(id, new OmpBridgeTimeoutError(method, timeoutMs))) return
           this.onRequestTimeout(child, method, policy)
         }, timeoutMs)
-        timer.unref()
+        timer.unref?.()
       }
     })
 
@@ -390,10 +393,7 @@ export class OmpBridge extends EventEmitter {
         if (error) this.retireChild(child, error)
       })
     } catch (error) {
-      const pending = this.pending.get(id)
-      this.pending.delete(id)
-      pending?.reject(error instanceof Error ? error : new Error('OMP worker input failed'))
-      this.scheduleIdleStop()
+      this.failPending(id, error instanceof Error ? error : new Error('OMP worker input failed'))
     }
     return promise
   }
@@ -594,6 +594,7 @@ export class OmpBridge extends EventEmitter {
       return
     }
     this.child = null
+    this.stderrTail = ''
 
     this.stoppedChildren.add(child)
     this.activeSessions.clear()
@@ -622,7 +623,9 @@ export class OmpBridge extends EventEmitter {
     this.invalidateGateways(child)
     if (this.child === child) {
       this.child = null
+      this.stderrTail = ''
       this.activeSessions.clear()
+      this.cancelIdleStop()
     }
     this.stoppedChildren.add(child)
     this.rejectAll(error, child)
@@ -637,6 +640,13 @@ export class OmpBridge extends EventEmitter {
       return this.child
     }
 
+    const previous = this.child
+    if (previous) {
+      this.invalidateResources(previous)
+      this.invalidateGateways(previous)
+      this.activeSessions.clear()
+      this.cancelIdleStop()
+    }
     const workerPath = resolveWorkerPath()
     const agentDir = getPhiAgentDir()
     this.stderrTail = ''
@@ -650,15 +660,22 @@ export class OmpBridge extends EventEmitter {
 
     child.stderr.setEncoding('utf8')
     child.stderr.on('data', (chunk: string) => {
-      this.stderrTail = `${this.stderrTail}${chunk}`.slice(-8000)
+      if (this.child === child) this.stderrTail = `${this.stderrTail}${chunk}`.slice(-8000)
     })
 
     // A write after the worker died raises EPIPE here; unhandled it would crash the main process.
     child.stdin.on('error', (error) => this.retireChild(child, error))
 
     child.on('error', (error) => {
+      stdout.close()
       this.invalidateResources(child)
       this.invalidateGateways(child)
+      if (this.child === child) {
+        this.child = null
+        this.stderrTail = ''
+        this.activeSessions.clear()
+        this.cancelIdleStop()
+      }
       this.rejectAll(error, child)
     })
 
@@ -668,6 +685,7 @@ export class OmpBridge extends EventEmitter {
       // request). It must not wipe the successor's sessions or fail its requests.
       const superseded = this.child !== null && this.child !== child
       const reason = `${signal ?? code ?? 'unknown'}`
+      const stderrTail = superseded ? '' : this.stderrTail
       if (!this.stoppedChildren.has(child)) {
         writeAppLog({
           level: 'error',
@@ -675,7 +693,7 @@ export class OmpBridge extends EventEmitter {
           metadata: {
             reason,
             lostSessions: superseded ? 0 : this.activeSessions.size,
-            stderrTail: this.stderrTail.slice(-2000)
+            stderrTail: stderrTail.slice(-2000)
           }
         })
       }
@@ -687,11 +705,11 @@ export class OmpBridge extends EventEmitter {
       if (this.child === child) {
         this.child = null
       }
+      this.stderrTail = ''
       this.activeSessions.clear()
+      this.cancelIdleStop()
       this.rejectAll(
-        createBridgeError(
-          `OMP worker exited (${reason})${this.stderrTail ? `: ${this.stderrTail}` : ''}`
-        ),
+        createBridgeError(`OMP worker exited (${reason})${stderrTail ? `: ${stderrTail}` : ''}`),
         child
       )
     })
@@ -842,9 +860,16 @@ export class OmpBridge extends EventEmitter {
     }
   }
 
+  private hasKeepingPendingRequest(): boolean {
+    for (const request of this.pending.values()) {
+      if (request.keepsWorkerAlive) return true
+    }
+    return false
+  }
+
   private scheduleIdleStop(): void {
     if (
-      Array.from(this.pending.values()).some((request) => request.keepsWorkerAlive) ||
+      this.hasKeepingPendingRequest() ||
       this.activeSessions.size > 0 ||
       this.resourceWorkers.size > 0 ||
       this.gatewayLeases.size > 0 ||
@@ -856,6 +881,7 @@ export class OmpBridge extends EventEmitter {
       this.idleTimer = null
       void this.stop()
     }, 2000)
+    this.idleTimer.unref?.()
   }
 
   private invalidateResources(child: ChildProcessWithoutNullStreams): void {

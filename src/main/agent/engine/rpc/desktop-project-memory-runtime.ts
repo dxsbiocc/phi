@@ -29,6 +29,17 @@ import {
   parseProjectMemoryManifest,
   type ProjectMemoryManifest
 } from './desktop-project-memory-cache'
+import {
+  ProjectMemoryLifecycleController,
+  armUnrefTimeout,
+  type DesktopProjectMemoryIdleReaperOptions,
+  type LifecycleProjectEntry,
+  type ProjectMemoryLifecycleStats
+} from './desktop-project-memory-idle-reaper'
+export {
+  DEFAULT_MEMORY_JOB_TIMEOUT_MS,
+  DEFAULT_PROJECT_MEMORY_IDLE_TTL_MS
+} from './desktop-project-memory-idle-reaper'
 interface Project {
   target: ProjectMemoryTarget
   directory: string
@@ -57,19 +68,30 @@ interface Scope {
   epoch?: number
   calls: Map<string, { controller: AbortController; done: Promise<unknown> }>
 }
-const projects = new Map<string, Promise<Project>>()
+const projects = new Map<string, LifecycleProjectEntry<Project>>()
 const scopes = new Map<string, Scope>()
 const digest = (value: string): string => createHash('sha256').update(value).digest('hex')
 const key = (target: ProjectMemoryTarget): string => target.agentDir + '\0' + target.cwd
+const lifecycle = new ProjectMemoryLifecycleController<Project, Scope>({
+  projects,
+  scopes,
+  projectKeyOf: (scope) => key(scope.target),
+  closeScope: (scopeId) => void closeDesktopProjectMemory({ scopeId }).catch(() => {})
+})
 function targetOf(value: Record<string, unknown>): ProjectMemoryTarget {
   if (!webSearchPath(value.agentDir) || !webSearchPath(value.cwd))
     throw new Error('Invalid local memory anchor')
   return { agentDir: value.agentDir, cwd: value.cwd }
 }
 async function projectFor(target: ProjectMemoryTarget): Promise<Project> {
-  let pending = projects.get(key(target))
-  if (!pending) {
-    pending = (async () => {
+  const projectKey = key(target)
+  const existing = projects.get(projectKey)
+  if (existing) {
+    lifecycle.touchProject(projectKey)
+    return existing.promise
+  }
+  const entry: LifecycleProjectEntry<Project> = {
+    promise: (async (): Promise<Project> => {
       // All data is desktop-private. No imported rollout is an SDK recovery journal.
       const canonicalAgentDir = await realpath(target.agentDir)
       const directory = join(canonicalAgentDir, 'phi-rpc-memory', digest(target.cwd))
@@ -94,12 +116,9 @@ async function projectFor(target: ProjectMemoryTarget): Promise<Project> {
         retiring: 0
       }
     })()
-    projects.set(key(target), pending)
-    void pending.catch(() => {
-      if (projects.get(key(target)) === pending) projects.delete(key(target))
-    })
   }
-  return pending
+  lifecycle.registerProject(projectKey, entry)
+  return entry.promise
 }
 function atomic(path: string, content: string): void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
@@ -129,13 +148,13 @@ async function cancelJob(project: Project, owner?: string, requestId?: string): 
   if (!job || (owner && job.owner !== owner) || (requestId && job.requestId !== requestId)) return
   job.aborted = true
   if (job.child.exitCode === null && job.child.signalCode === null) job.child.kill('SIGTERM')
-  const timer = setTimeout(() => {
+  const clearKill = armUnrefTimeout(2000, () => {
     if (job.child.exitCode === null && job.child.signalCode === null) job.child.kill('SIGKILL')
-  }, 2000)
+  })
   try {
     await job.closed
   } finally {
-    clearTimeout(timer)
+    clearKill()
   }
   if (job.child.pid) releaseImportedMemoryJobs(project.sdk, job.child.pid)
 }
@@ -168,11 +187,13 @@ function startJob(scope: Scope, project: Project, requestId: string, model: Mode
     diagnostic = (diagnostic + chunk.toString()).slice(-32768)
   })
   child.stdin.on('error', () => {})
+  let clearJobTimeout: () => void = () => undefined
   const closed = new Promise<number | null>((resolve) => {
     child.once('error', () => {
       spawnFailed = true
     })
     child.once('close', (code, signal) => {
+      clearJobTimeout()
       // Evidence only, never authority for killing a process after a restart.
       try {
         atomic(
@@ -194,6 +215,9 @@ function startJob(scope: Scope, project: Project, requestId: string, model: Mode
     done: Promise.resolve()
   }
   project.job = job
+  clearJobTimeout = lifecycle.armJobTimeout(() => {
+    if (project.job === job) void cancelJob(project, scope.id, requestId).catch(() => {})
+  })
   // Keep stdin open: EOF belongs to parent death/retirement, not successful startup.
   child.stdin.write(
     JSON.stringify({
@@ -250,7 +274,9 @@ function startJob(scope: Scope, project: Project, requestId: string, model: Mode
       ).catch(() => {})
     })
     .finally(() => {
+      clearJobTimeout()
       if (project.job === job) project.job = undefined
+      lifecycle.touchScope(scope)
     })
 }
 function scopeFor(params: unknown): { scope: Scope; record: Record<string, unknown> } {
@@ -258,6 +284,7 @@ function scopeFor(params: unknown): { scope: Scope; record: Record<string, unkno
     throw new Error('Invalid memory scope')
   const scope = scopes.get(params.scopeId)
   if (!scope) throw new Error('Project memory scope is unavailable')
+  lifecycle.touchScope(scope)
   return { scope, record: params }
 }
 async function call<T>(
@@ -279,6 +306,7 @@ async function call<T>(
     return await done
   } finally {
     scope.calls.delete(requestId)
+    lifecycle.touchScope(scope)
   }
 }
 export async function createDesktopProjectMemory(
@@ -307,6 +335,7 @@ export async function createDesktopProjectMemory(
     calls: new Map()
   }
   scopes.set(scope.id, scope)
+  lifecycle.beginScopeCreate(scope)
   try {
     const project = await scope.project
     scope.epoch = project.manifest.epoch
@@ -333,10 +362,12 @@ export async function createDesktopProjectMemory(
           }
         }
       })
+    lifecycle.finishScopeCreate(scope)
     return memoryBlock ? { memoryBlock } : {}
   } catch (error) {
     scope.controller.abort()
     scopes.delete(scope.id)
+    lifecycle.untrackScope(scope.id)
     throw error
   }
 }
@@ -471,11 +502,13 @@ export async function closeDesktopProjectMemory(params: unknown): Promise<void> 
     throw new Error('Invalid memory scope')
   const scope = scopes.get(params.scopeId)
   if (!scope) return
+  lifecycle.untrackScope(scope.id)
   await cancelDesktopProjectMemory({ scopeId: scope.id })
   await Promise.allSettled([...scope.calls.values()].map((value) => value.done))
   const project = await scope.project
   if (project.job?.owner === scope.id) await project.job.done
   scopes.delete(scope.id)
+  lifecycle.touchProject(key(scope.target))
 }
 /** UI edits invalidate all stale writers in this project, while peer projects keep running. */
 export async function mutateProjectMemory<T>(
@@ -508,10 +541,18 @@ export async function mutateProjectMemory<T>(
     })
   } finally {
     project.retiring--
+    lifecycle.touchProject(key(target))
   }
+}
+export const desktopProjectMemoryLifecycle = {
+  configure: (options?: DesktopProjectMemoryIdleReaperOptions & { jobTimeoutMs?: number }): void =>
+    lifecycle.configure(options),
+  sweepNow: (): string[] => lifecycle.sweepNow(),
+  stats: (): ProjectMemoryLifecycleStats => lifecycle.stats()
 }
 export async function closeAllDesktopProjectMemory(): Promise<void> {
   await Promise.allSettled(
     [...scopes.keys()].map((scopeId) => closeDesktopProjectMemory({ scopeId }))
   )
+  lifecycle.evictInactiveProjects()
 }

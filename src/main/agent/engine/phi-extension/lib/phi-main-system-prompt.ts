@@ -70,7 +70,7 @@ const PHI_NOTEBOOK_TOOL_SENTENCE =
   " Operate `.ipynb` notebooks through `notebook_list`, `notebook_read`, `notebook_insert_cell`, `notebook_update_cell`, `notebook_delete_cell`, `notebook_run_cell`, and `notebook_save` rather than shell-editing `.ipynb` JSON; execution uses Phi's app-managed Jupyter runtime—never probe or instruct restarting external JupyterLab on `localhost:8888`."
 
 const PHI_TOOL_CONTRACT_SUFFIX =
-  ' Connector tools mounted as devices are documented by `read xd://<name>` and executed by `write xd://<name>` with JSON arguments in `content`; `edit` cannot invoke a device, and reading a device only describes it. Any `ssh://` source label shown on remote context headers is display metadata only; always pass project-relative or workspace file paths to tools.'
+  ' Discoverable and connector tools mounted as devices are documented by `read xd://<name>` and executed by `write xd://<name>` with JSON arguments in `content`; `edit` cannot invoke a device, and reading a device only describes it. Any `ssh://` source label shown on remote context headers is display metadata only; always pass project-relative or workspace file paths to tools.'
 
 function isToolActive(activeTools: ReadonlySet<string> | undefined, toolName: string): boolean {
   return activeTools === undefined || activeTools.has(toolName)

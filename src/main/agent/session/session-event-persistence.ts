@@ -187,7 +187,10 @@ function persistCompactionEvent(
   summary: PhiAgentEvent,
   deps: SessionEventPersistenceDeps
 ): HandlerResult {
-  const notice = deps.shared.persistSdkCompactionNotice(run.phiSessionId, run.runId, summary)
+  const notice =
+    summary.type === 'notice'
+      ? deps.shared.persistSdkCompactionNotice(run.phiSessionId, run.runId, summary)
+      : null
   if (notice) return notice
   if (isPhiEventType(summary, 'auto_retry_end')) {
     if (summary.success && !run.stoppingPermanentProviderError) delete run.recordedFailureMessage
@@ -230,39 +233,63 @@ function reconcileSettledAssistantFailure(
   }
 }
 
+function clearThinkingBuffers(run: SessionEventPersistenceRun): void {
+  run.thinkingBlocks.clear()
+  run.thinkingBlockStartedAtMs.clear()
+}
+
 function persistAssistantMessageEnd(
   run: SessionEventPersistenceRun,
   summary: PhiAgentEvent,
   deps: SessionEventPersistenceDeps
 ): Record<string, unknown> {
   const assistantMessage = summary.message as Record<string, unknown>
-  if (assistantMessage.stopReason === 'error') {
-    const errorMessage =
-      typeof assistantMessage.errorMessage === 'string'
-        ? redactSensitiveText(assistantMessage.errorMessage)
-        : '请求失败'
-    persistCompletedThinkingBlocks(run, summary, deps)
-    persistStreamedTextBeforeError(
-      run,
-      summary,
-      deps,
-      typeof assistantMessage.errorMessage === 'string' ? assistantMessage.errorMessage : undefined
-    )
-    const cursorStreamFailure =
-      assistantMessage.api === 'cursor-agent' && isCursorStreamEndError(errorMessage)
-    if (
-      !run.stoppingPermanentProviderError &&
-      (!cursorStreamFailure ||
-        !run.recordedFailureMessage ||
-        isCursorStreamEndError(run.recordedFailureMessage))
-    ) {
-      run.recordedFailureMessage = errorMessage
+  try {
+    if (assistantMessage.stopReason === 'error') {
+      const { errorMessage: rawErrorValue } = assistantMessage
+      const rawError = typeof rawErrorValue === 'string' ? rawErrorValue : undefined
+      const errorMessage = rawError !== undefined ? redactSensitiveText(rawError) : '请求失败'
+      persistCompletedThinkingBlocks(run, summary, deps)
+      persistStreamedTextBeforeError(run, summary, deps, rawError)
+      const cursorStreamFailure =
+        assistantMessage.api === 'cursor-agent' && isCursorStreamEndError(errorMessage)
+      if (
+        !run.stoppingPermanentProviderError &&
+        (!cursorStreamFailure ||
+          !run.recordedFailureMessage ||
+          isCursorStreamEndError(run.recordedFailureMessage))
+      ) {
+        run.recordedFailureMessage = errorMessage
+      }
+      return withRunId(run, summary)
     }
+    persistAssistantContentInOrder(run, summary, deps)
+    reconcileSettledAssistantFailure(run, assistantMessage.api, assistantMessage.stopReason)
+    return withRunId(run, { ...summary, message: browserSafeAssistantMessage(summary.message) })
+  } finally {
+    clearThinkingBuffers(run)
+  }
+}
+
+function persistAssistantMessageUpdate(
+  run: SessionEventPersistenceRun,
+  summary: PhiAgentEvent
+): Record<string, unknown> {
+  if (!isPhiEventType(summary, 'message_update') || summary.message.role !== 'assistant') {
     return withRunId(run, summary)
   }
-  persistAssistantContentInOrder(run, summary, deps)
-  reconcileSettledAssistantFailure(run, assistantMessage.api, assistantMessage.stopReason)
-  return withRunId(run, { ...summary, message: browserSafeAssistantMessage(summary.message) })
+  const ame = summary.assistantMessageEvent
+  if (ame?.type === 'thinking_delta' && typeof ame.delta === 'string') {
+    const contentIndex = typeof ame.contentIndex === 'number' ? ame.contentIndex : 0
+    if (!run.thinkingBlockStartedAtMs.has(contentIndex)) {
+      run.thinkingBlockStartedAtMs.set(contentIndex, summaryTimestampMs(summary))
+    }
+    const prev = run.thinkingBlocks.get(contentIndex)
+    if (prev === undefined || ame.delta.length > 0) {
+      run.thinkingBlocks.set(contentIndex, prev === undefined ? ame.delta : `${prev}${ame.delta}`)
+    }
+  }
+  return withRunId(run, summary)
 }
 
 function persistAssistantMessageEvent(
@@ -271,28 +298,7 @@ function persistAssistantMessageEvent(
   deps: SessionEventPersistenceDeps
 ): HandlerResult {
   if (isPhiEventType(summary, 'message_start') && summary.message.role === 'assistant') {
-    run.thinkingBlocks.clear()
-    run.thinkingBlockStartedAtMs.clear()
-    return withRunId(run, summary)
-  }
-  if (isPhiEventType(summary, 'message_update') && summary.message.role === 'assistant') {
-    const assistantMessageEvent = summary.assistantMessageEvent
-    if (
-      assistantMessageEvent?.type === 'thinking_delta' &&
-      typeof assistantMessageEvent.delta === 'string'
-    ) {
-      const contentIndex =
-        typeof assistantMessageEvent.contentIndex === 'number'
-          ? assistantMessageEvent.contentIndex
-          : 0
-      if (!run.thinkingBlockStartedAtMs.has(contentIndex)) {
-        run.thinkingBlockStartedAtMs.set(contentIndex, summaryTimestampMs(summary))
-      }
-      run.thinkingBlocks.set(
-        contentIndex,
-        `${run.thinkingBlocks.get(contentIndex) ?? ''}${assistantMessageEvent.delta}`
-      )
-    }
+    clearThinkingBuffers(run)
     return withRunId(run, summary)
   }
   if (!isPhiEventType(summary, 'message_end') || summary.message.role !== 'assistant')
@@ -449,6 +455,16 @@ function persistBackgroundDelegationEnd(
   return event
 }
 
+function truncatedToolResult(persisted: PersistedToolOutput): Record<string, unknown> {
+  return {
+    output: persisted.outputPreview,
+    outputPath: persisted.outputPath,
+    outputBytes: persisted.outputBytes,
+    truncated: true,
+    outputArtifact: persisted.outputArtifact
+  }
+}
+
 function persistCompletedDelegationEnd(
   run: SessionEventPersistenceRun,
   summary: PhiAgentEvent,
@@ -483,16 +499,7 @@ function persistCompletedDelegationEnd(
   run.agentToolCallIds.delete(toolCallId)
   deps.storage.appendSessionEvent(run.phiSessionId, event)
   if (!persisted.truncated) return event
-  return {
-    ...event,
-    result: {
-      output: persisted.outputPreview,
-      outputPath: persisted.outputPath,
-      outputBytes: persisted.outputBytes,
-      truncated: true,
-      outputArtifact: persisted.outputArtifact
-    }
-  }
+  return { ...event, result: truncatedToolResult(persisted) }
 }
 
 function persistAgentDelegationEnd(
@@ -548,16 +555,7 @@ function persistToolExecutionEnd(
         : summary
     )
   }
-  return withRunId(run, {
-    ...summary,
-    result: {
-      output: persisted.outputPreview,
-      outputPath: persisted.outputPath,
-      outputBytes: persisted.outputBytes,
-      truncated: true,
-      outputArtifact: persisted.outputArtifact
-    }
-  })
+  return withRunId(run, { ...summary, result: truncatedToolResult(persisted) })
 }
 
 const orderedHandlers: EventHandler[] = [
@@ -576,6 +574,7 @@ export function persistSessionEvent(
   summary: PhiAgentEvent,
   deps: SessionEventPersistenceDeps
 ): Record<string, unknown> {
+  if (summary.type === 'message_update') return persistAssistantMessageUpdate(run, summary)
   for (const handler of orderedHandlers) {
     const forwarded = handler(run, summary, deps)
     if (forwarded !== undefined) return forwarded

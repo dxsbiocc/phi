@@ -64,7 +64,8 @@ export function buildEnvBuildTool(
     label: 'Build Managed Environment',
     description: PHI_ENV_BUILD_DESCRIPTION,
     site: 'host',
-    loadMode: 'essential',
+    // On-demand managed environment builder; mounted under xd:// to keep per-turn schemas lean.
+    loadMode: 'discoverable',
     // Build confirmation is shown in-chat via confirmEnvironmentBuild.
     approval: 'read',
     parameters: {

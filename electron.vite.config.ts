@@ -85,10 +85,11 @@ const DEFERRED_STARTUP_LIBRARIES: ReadonlyArray<{
   },
   { label: 'react-markdown renderer', match: (id) => id.includes('node_modules/react-markdown/') },
   {
-    label: 'CodeMirror language modes',
+    label: 'CodeMirror editor runtime',
     match: (id) =>
-      id.includes('node_modules/@codemirror/lang-') ||
-      id.includes('node_modules/@codemirror/legacy-modes/')
+      id.includes('node_modules/@codemirror/') ||
+      id.includes('node_modules/@lezer/') ||
+      normalizePath(id).endsWith('/src/renderer/src/components/chat/ComposerCodeMirrorEditor.tsx')
   },
   {
     label: 'Motion animation runtime',
@@ -237,6 +238,16 @@ export default defineConfig({
               id.includes('node_modules/@lezer/css/')
             ) {
               return 'codemirror-langs'
+            }
+            if (
+              id.includes('node_modules/@codemirror/') ||
+              id.includes('node_modules/@lezer/') ||
+              id.includes('node_modules/style-mod/') ||
+              id.includes('node_modules/w3c-keyname/') ||
+              id.includes('node_modules/crelt/') ||
+              id.includes('node_modules/@marijn/find-cluster-break/')
+            ) {
+              return 'codemirror'
             }
             if (id.includes('node_modules/katex/') || id.includes('node_modules/rehype-katex/')) {
               return 'katex'

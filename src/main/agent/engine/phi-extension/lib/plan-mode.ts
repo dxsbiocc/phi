@@ -1,3 +1,5 @@
+import { classifyXdevCall } from './rpc-xdev'
+
 export const CORE_PLANNING_READ_ONLY_TOOLS = [
   'read',
   'glob',
@@ -150,6 +152,22 @@ function isPlanDraftToolAllowed(toolName: string, input: unknown): boolean {
   return toolName === 'edit' && targetPath.startsWith('local://')
 }
 
+function isReadOnlyPlanningTool(
+  toolName: string,
+  input: unknown,
+  isReadOnlyCustomTool?: (toolName: string, input: unknown) => boolean
+): boolean {
+  if (READ_ONLY_TOOLS.has(toolName) || isReadOnlyCustomTool?.(toolName, input) === true) {
+    return true
+  }
+  if (toolName !== 'write') return false
+  const xdev = classifyXdevCall(toolName, input)
+  return (
+    xdev?.kind === 'dispatch' &&
+    (READ_ONLY_TOOLS.has(xdev.name) || isReadOnlyCustomTool?.(xdev.name, input) === true)
+  )
+}
+
 export function planModeToolDecision(
   active: boolean,
   toolName: string,
@@ -158,9 +176,7 @@ export function planModeToolDecision(
   isReadOnlyCustomTool?: (toolName: string, input: unknown) => boolean
 ): { allowed: boolean; reason?: string } {
   if (!active) return { allowed: true }
-  if (READ_ONLY_TOOLS.has(toolName) || isReadOnlyCustomTool?.(toolName, input) === true) {
-    return { allowed: true }
-  }
+  if (isReadOnlyPlanningTool(toolName, input, isReadOnlyCustomTool)) return { allowed: true }
   if (structured) return { allowed: false, reason: STRUCTURED_PLAN_TOOL_REASON }
   if (isPlanDraftToolAllowed(toolName, input)) return { allowed: true }
   return { allowed: false, reason: '计划评审前只能读取工作区并修改会话内的计划草稿。' }

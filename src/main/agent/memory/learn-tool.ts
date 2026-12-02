@@ -26,7 +26,8 @@ export function buildProjectLearnTool(save: SaveLearnedLesson): PhiTool {
     label: '记录经验',
     description: PHI_LEARN_DESCRIPTION,
     site: 'host',
-    loadMode: 'essential',
+    // Explicit discoverable overrides OMP's ESSENTIAL_BUILTIN_TOOL_NAMES default for "learn".
+    loadMode: 'discoverable',
     parameters: {
       type: 'object',
       additionalProperties: false,
