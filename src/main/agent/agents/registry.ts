@@ -514,7 +514,7 @@ export class AgentRunRegistry {
         }
       })
       const parsed = parseAgentReport(result.text, question)
-      const report = record.snapshot.origin === 'host' ? requireDeclaredCompletion(parsed) : parsed
+      const report = requireDeclaredCompletion(parsed)
       if (report.text) {
         this.finish(record, {
           state: 'done',

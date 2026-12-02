@@ -274,6 +274,8 @@ export const chatChinese: LocalizedCopy<typeof chatEnglish> = {
   openConversation: '打开会话',
   reject: '拒绝',
   allowOnce: '仅允许这一次',
+  allowDirectoryInSession: '当前会话总是允许该目录',
+  allowDirectoryInSessionHint: (dir: string) => `本会话内允许读取和检索 ${dir}`,
   approve: '批准',
   awaitingUserInput: '等待用户输入',
   selectionNeeded: '需要选择',

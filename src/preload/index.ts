@@ -412,6 +412,10 @@ type Project = {
   createdAt: string
 }
 
+type ToolApprovalResponseOptions = {
+  alwaysAllowInSession?: boolean
+}
+
 type ToolApprovalRequest = {
   requestId: string
   agentRunId?: string
@@ -423,6 +427,11 @@ type ToolApprovalRequest = {
   projectName?: string
   toolName: string
   summary: string
+  outsideProject?: {
+    path: string
+    directory?: string
+    readOnly: boolean
+  }
   browser?: {
     origin: string
     action: 'click' | 'typeText' | 'scroll' | 'keypress'
@@ -1177,7 +1186,11 @@ type RendererAuthApi = PreloadApiBase & {
   onSessionChanged: (cb: (session: CurrentSession) => void) => Unsubscribe
   onToolApprovalRequest: (cb: (event: ToolApprovalRequest) => void) => Unsubscribe
   onToolApprovalCancelled: (cb: (requestId?: string) => void) => Unsubscribe
-  respondToolApproval: (requestId: string, approved: boolean) => Promise<void>
+  respondToolApproval: (
+    requestId: string,
+    approved: boolean,
+    options?: ToolApprovalResponseOptions
+  ) => Promise<void>
   showPendingRequests: () => Promise<void>
   listPhiPlugins: () => Promise<PhiPluginListItem[]>
   listPluginInstallJobs: () => Promise<PluginInstallJob[]>
@@ -2080,8 +2093,16 @@ const api: RendererAuthApi = {
       ipcRenderer.removeListener(IPC.tool.approvalCancelled, handler)
     }
   },
-  respondToolApproval: (requestId: string, approved: boolean): Promise<void> =>
-    ipcRenderer.invoke(IPC.tool.approvalResponse, requestId, approved),
+  respondToolApproval: (
+    requestId: string,
+    approved: boolean,
+    options?: ToolApprovalResponseOptions
+  ): Promise<void> =>
+    options?.alwaysAllowInSession
+      ? ipcRenderer.invoke(IPC.tool.approvalResponse, requestId, approved, {
+          alwaysAllowInSession: true
+        })
+      : ipcRenderer.invoke(IPC.tool.approvalResponse, requestId, approved),
   showPendingRequests: (): Promise<void> => ipcRenderer.invoke(IPC.tool.showPending),
   onAgentUserInteractionRequest: (
     cb: (event: AgentUserInteractionRequest) => void

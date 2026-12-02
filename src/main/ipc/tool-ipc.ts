@@ -4,7 +4,12 @@ import { IPC } from '../../shared/ipcChannels'
 
 export interface ToolIpcOptions {
   ipcMain: Pick<IpcMain, 'handle'>
-  resolveToolApproval: (requestId: string, approved: boolean, sender: WebContents) => boolean
+  resolveToolApproval: (
+    requestId: string,
+    approved: boolean,
+    sender: WebContents,
+    options?: { alwaysAllowInSession?: boolean }
+  ) => boolean
   requireMainWindowRenderer: (event: IpcMainInvokeEvent) => BrowserWindow
   /** Shows a window everything still waiting for an answer, e.g. after it was closed and reopened. */
   showPendingRequests: (window: BrowserWindow) => void
@@ -16,7 +21,7 @@ export function registerToolIpc(options: ToolIpcOptions): void {
 
   ipcMain.handle(
     IPC.tool.approvalResponse,
-    async (event, requestId: unknown, approved: unknown) => {
+    async (event, requestId: unknown, approved: unknown, rawOptions?: unknown) => {
       if (
         typeof requestId !== 'string' ||
         requestId.length === 0 ||
@@ -25,7 +30,13 @@ export function registerToolIpc(options: ToolIpcOptions): void {
       ) {
         return false
       }
-      return resolveToolApproval(requestId, approved, event.sender)
+      const alwaysAllowInSession =
+        typeof rawOptions === 'object' &&
+        rawOptions !== null &&
+        (rawOptions as { alwaysAllowInSession?: unknown }).alwaysAllowInSession === true
+      return alwaysAllowInSession
+        ? resolveToolApproval(requestId, approved, event.sender, { alwaysAllowInSession: true })
+        : resolveToolApproval(requestId, approved, event.sender)
     }
   )
   ipcMain.handle(IPC.tool.showPending, (event) => {

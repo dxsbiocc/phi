@@ -249,10 +249,14 @@ export async function createPhiAgentSession(
   const parentSession = deps.parent()?.session
   const modelPolicy = createSessionModelAvailability(ctx.modelRegistry, agentDir)
   const modelContext = { ...ctx, modelRegistry: modelPolicy.registry }
+  const liveParentModel = parentSession?.model
+    ? ((await modelBySelector(modelContext, {
+        provider: parentSession.model.provider,
+        id: parentSession.model.id
+      }).catch(() => undefined)) ?? parentSession.model)
+    : undefined
   const parentModel =
-    parentSession?.model && modelPolicy.enabled(parentSession.model)
-      ? parentSession.model
-      : undefined
+    liveParentModel && modelPolicy.enabled(liveParentModel) ? liveParentModel : undefined
   let model = parentModel
   if (runtimeDefinition.model && runtimeDefinition.model.length > 0) {
     const selection = await selectAgentModel(

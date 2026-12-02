@@ -160,6 +160,7 @@ async function shutdownAfterHostExit(): Promise<void> {
   shuttingDown = true
   clearInterval(refreshTimer)
   const forceExit = setTimeout(() => process.exit(1), QUIT_EXIT_DEADLINE_MS)
+  forceExit.unref?.()
   try {
     await terminateAll('quit')
   } finally {
@@ -171,6 +172,7 @@ async function shutdownAfterHostExit(): Promise<void> {
 const refreshTimer = setInterval(() => {
   for (const entry of managed.values()) refreshDescendants(entry)
 }, REFRESH_INTERVAL_MS)
+refreshTimer.unref?.()
 
 protocol.start(handleRequest)
 process.stdin.once('end', () => void shutdownAfterHostExit())

@@ -1,10 +1,14 @@
 // Owns registration and request orchestration for the analysis notebook IPC domain.
 // Receives live notebook, Jupyter, and generation collaborators from main-process assembly.
 // It does not own application lifecycle, window state, or collaborator construction.
+import { readdirSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import type { IpcMain } from 'electron'
 import { IPC } from '../../shared/ipcChannels'
 import { errorMessage } from '../../shared/errorCodes'
 import {
+  buildNotebookEnvironmentProvenance,
+  notebookMetadataWithEnvironmentProvenance,
   updateNotebookCell,
   updateNotebookMetadata,
   type NotebookDocument
@@ -578,29 +582,17 @@ function registerNotebookExecutionIpc(options: AnalysisIpcOptions): void {
           kernelId: target.kernelId,
           cell
         })
-        const executionEnvironment = notebookExecutionEnvironmentForKernel(
-          sessionStatus.kernelName,
+        const nextDocument = applyExecutedCellMetadata(
+          document,
+          cell,
+          execution,
+          {
+            sessionKernelName: sessionStatus.kernelName,
+            sessionDisplayName: sessionStatus.kernelDisplayName,
+            targetKernelName: target.kernelName
+          },
           kernels
         )
-        let nextDocument = updateNotebookCell(document, cellId, {
-          executionCount: execution.executionCount,
-          outputs: execution.outputs,
-          metadata: notebookCellMetadataWithExecutionDuration(
-            cell.metadata,
-            execution,
-            executionEnvironment
-          )
-        })
-        if (executionEnvironment) {
-          nextDocument = updateNotebookMetadata(
-            nextDocument,
-            notebookDocumentMetadataWithExecutionEnvironment(
-              nextDocument.metadata,
-              executionEnvironment,
-              execution.completedAt
-            )
-          )
-        }
         options.notebooks.operations.syncDraft(workspace, file, nextDocument)
         const nextSessionStatus =
           sessions.updateSessionState(
@@ -625,4 +617,81 @@ function registerNotebookExecutionIpc(options: AnalysisIpcOptions): void {
       }
     }
   )
+}
+
+function applyExecutedCellMetadata(
+  document: NotebookDocument,
+  cell: NotebookDocument['cells'][number],
+  execution: Awaited<ReturnType<AnalysisNotebookExecutor['executeCell']>>,
+  kernelContext: {
+    sessionKernelName?: string
+    sessionDisplayName?: string
+    targetKernelName: string
+  },
+  kernels: ReturnType<AnalysisNotebookOperations['kernels']>
+): NotebookDocument {
+  const executionEnvironment = notebookExecutionEnvironmentForKernel(
+    kernelContext.sessionKernelName,
+    kernels
+  )
+  const executedKernelName = kernelContext.sessionKernelName ?? kernelContext.targetKernelName
+  const executedKernel = kernels.kernels.find((item) => item.name === executedKernelName)
+  const environmentProvenance = buildNotebookEnvironmentProvenance({
+    kernelName: executedKernelName,
+    kernelDisplayName: kernelContext.sessionDisplayName,
+    kernel: executedKernel,
+    interpreterVersion: condaMetaInterpreterVersion(
+      executedKernel?.executable,
+      executedKernel?.language
+    ),
+    documentMetadata: document.metadata
+  })
+  let nextDocument = updateNotebookCell(document, cell.id, {
+    executionCount: execution.executionCount,
+    outputs: execution.outputs,
+    metadata: notebookCellMetadataWithExecutionDuration(
+      cell.metadata,
+      execution,
+      executionEnvironment
+    )
+  })
+  if (executionEnvironment || environmentProvenance) {
+    let nextMetadata = nextDocument.metadata
+    if (executionEnvironment) {
+      nextMetadata = notebookDocumentMetadataWithExecutionEnvironment(
+        nextMetadata,
+        executionEnvironment,
+        execution.completedAt
+      )
+    }
+    if (environmentProvenance) {
+      nextMetadata = notebookMetadataWithEnvironmentProvenance(nextMetadata, environmentProvenance)
+    }
+    nextDocument = updateNotebookMetadata(nextDocument, nextMetadata)
+  }
+  return nextDocument
+}
+
+function condaMetaInterpreterVersion(
+  executable: string | undefined,
+  language: string | undefined
+): string | undefined {
+  if (!executable || (language !== 'python' && language !== 'r')) return undefined
+  const pattern =
+    language === 'python' ? /^python-(\d[^-]*)-.*\.json$/ : /^r-base-(\d[^-]*)-.*\.json$/
+  const label = language === 'python' ? 'Python' : 'R'
+  let dir = dirname(executable)
+  for (let depth = 0; depth < 5; depth += 1) {
+    try {
+      const record = readdirSync(join(dir, 'conda-meta')).find((file) => pattern.test(file))
+      const match = record?.match(pattern)
+      if (match?.[1]) return `${label} ${match[1]}`
+    } catch {
+      // Not a conda prefix at this directory depth.
+    }
+    const parent = dirname(dir)
+    if (parent === dir) break
+    dir = parent
+  }
+  return undefined
 }

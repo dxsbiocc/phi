@@ -386,11 +386,14 @@ it('client proxy keeps Cursor native and routes it through its own tunnel', asyn
   const reconfigured = access.modelRegistry.find('cursor', cursorDescriptor.id)
   assert.equal(reconfigured?.baseUrl, 'http://127.0.0.1:41022')
   assert.equal(reconfigured?.transport, undefined)
-  // A live session still holds the row it started with; its next request follows the new tunnel.
-  assert.equal(grok.baseUrl, 'http://127.0.0.1:41012')
+  // Previously published Cursor rows refresh their baseUrl in place on tunnel reconnect so live
+  // sessions and inherited child subagents never keep dialing the dead loopback port; detached
+  // copies also follow the live route via withCurrentCursorRoute.
+  assert.equal(grok.baseUrl, 'http://127.0.0.1:41022')
   assert.equal(access.cursorBaseUrl(), 'http://127.0.0.1:41022')
   assert.equal(
-    withCurrentCursorRoute(grok, access.cursorBaseUrl()).baseUrl,
+    withCurrentCursorRoute({ ...grok, baseUrl: 'http://127.0.0.1:41012' }, access.cursorBaseUrl())
+      .baseUrl,
     'http://127.0.0.1:41022'
   )
 

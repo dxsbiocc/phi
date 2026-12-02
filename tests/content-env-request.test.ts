@@ -233,7 +233,9 @@ test('env_request writes a project environment, then builds it, and a second req
       name: 'python-x1',
       added: ['six']
     })
-    assert.deepEqual(state.questions, ['向环境 phi:python@1 添加 six。原因：need six'])
+    assert.deepEqual(state.questions, [
+      '基于 phi:python@1 创建隔离扩展环境（不修改基础环境），并安装 six。原因：need six'
+    ])
     assert.equal(state.solved.length, 1)
     const solved = state.solved[0]
     assert.ok(solved)
@@ -275,7 +277,10 @@ test('env_request writes a project environment, then builds it, and a second req
       name: 'python-x2',
       added: ['requests']
     })
-    assert.deepEqual(state.questions[1], '向环境 project:python-x1 添加 requests。原因：http')
+    assert.deepEqual(
+      state.questions[1],
+      '基于 project:python-x1 创建隔离扩展环境（不修改基础环境），并安装 requests。原因：http'
+    )
     const extended = state.solved[1]
     assert.ok(extended)
     assert.deepEqual(extended.spec.dependencies, ['python=3.12', 'six', 'requests'])

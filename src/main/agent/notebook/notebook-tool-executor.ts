@@ -1,6 +1,10 @@
+import { readdirSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import {
+  buildNotebookEnvironmentProvenance,
   deleteNotebookCell,
   insertNotebookCell,
+  notebookMetadataWithEnvironmentProvenance,
   updateNotebookCell,
   updateNotebookMetadata,
   type NotebookCell,
@@ -602,30 +606,17 @@ export class AnalysisNotebookToolExecutor {
       }
     )
     this.checkDispatch(control)
-    const executionEnvironment = notebookExecutionEnvironmentForKernel(
-      sessionStatus.kernelName,
+    state.document = applyExecutedCellMetadata(
+      state.document,
+      cell,
+      execution,
+      {
+        sessionKernelName: sessionStatus.kernelName,
+        sessionDisplayName: sessionStatus.kernelDisplayName,
+        targetKernelName: target.kernelName
+      },
       kernels
     )
-    let nextDocument = updateNotebookCell(state.document, cellId, {
-      executionCount: execution.executionCount,
-      outputs: execution.outputs,
-      metadata: notebookCellMetadataWithExecutionDuration(
-        cell.metadata,
-        execution,
-        executionEnvironment
-      )
-    })
-    if (executionEnvironment) {
-      nextDocument = updateNotebookMetadata(
-        nextDocument,
-        notebookDocumentMetadataWithExecutionEnvironment(
-          nextDocument.metadata,
-          executionEnvironment,
-          execution.completedAt
-        )
-      )
-    }
-    state.document = nextDocument
     this.emitDraftChanged(project, state, 'agent', {
       changeKind: 'executed',
       changedCellId: cellId,
@@ -720,6 +711,83 @@ export class AnalysisNotebookToolExecutor {
     this.onDraftChanged?.(change)
     return change
   }
+}
+
+function applyExecutedCellMetadata(
+  document: NotebookDocument,
+  cell: NotebookCell,
+  execution: NotebookExecution,
+  kernelContext: {
+    sessionKernelName?: string
+    sessionDisplayName?: string
+    targetKernelName: string
+  },
+  kernels: ReturnType<typeof detectConfiguredAnalysisKernels>
+): NotebookDocument {
+  const executionEnvironment = notebookExecutionEnvironmentForKernel(
+    kernelContext.sessionKernelName,
+    kernels
+  )
+  const executedKernelName = kernelContext.sessionKernelName ?? kernelContext.targetKernelName
+  const executedKernel = kernels.kernels.find((item) => item.name === executedKernelName)
+  const environmentProvenance = buildNotebookEnvironmentProvenance({
+    kernelName: executedKernelName,
+    kernelDisplayName: kernelContext.sessionDisplayName,
+    kernel: executedKernel,
+    interpreterVersion: condaMetaInterpreterVersion(
+      executedKernel?.executable,
+      executedKernel?.language
+    ),
+    documentMetadata: document.metadata
+  })
+  let nextDocument = updateNotebookCell(document, cell.id, {
+    executionCount: execution.executionCount,
+    outputs: execution.outputs,
+    metadata: notebookCellMetadataWithExecutionDuration(
+      cell.metadata,
+      execution,
+      executionEnvironment
+    )
+  })
+  if (executionEnvironment || environmentProvenance) {
+    let nextMetadata = nextDocument.metadata
+    if (executionEnvironment) {
+      nextMetadata = notebookDocumentMetadataWithExecutionEnvironment(
+        nextMetadata,
+        executionEnvironment,
+        execution.completedAt
+      )
+    }
+    if (environmentProvenance) {
+      nextMetadata = notebookMetadataWithEnvironmentProvenance(nextMetadata, environmentProvenance)
+    }
+    nextDocument = updateNotebookMetadata(nextDocument, nextMetadata)
+  }
+  return nextDocument
+}
+
+function condaMetaInterpreterVersion(
+  executable: string | undefined,
+  language: string | undefined
+): string | undefined {
+  if (!executable || (language !== 'python' && language !== 'r')) return undefined
+  const pattern =
+    language === 'python' ? /^python-(\d[^-]*)-.*\.json$/ : /^r-base-(\d[^-]*)-.*\.json$/
+  const label = language === 'python' ? 'Python' : 'R'
+  let dir = dirname(executable)
+  for (let depth = 0; depth < 5; depth += 1) {
+    try {
+      const record = readdirSync(join(dir, 'conda-meta')).find((file) => pattern.test(file))
+      const match = record?.match(pattern)
+      if (match?.[1]) return `${label} ${match[1]}`
+    } catch {
+      // Not a conda prefix at this directory depth.
+    }
+    const parent = dirname(dir)
+    if (parent === dir) break
+    dir = parent
+  }
+  return undefined
 }
 
 function assertNever(action: never): never {

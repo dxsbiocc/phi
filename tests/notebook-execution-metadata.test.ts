@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import type { JsonObject } from '../src/shared/notebookDocument'
+import {
+  buildNotebookEnvironmentProvenance,
+  notebookMetadataWithEnvironmentProvenance,
+  type JsonObject
+} from '../src/shared/notebookDocument'
+import packageJson from '../package.json' with { type: 'json' }
 import {
   notebookCellMetadataWithExecutionDuration,
   notebookDocumentMetadataWithExecutionEnvironment
@@ -156,5 +161,107 @@ test('execution metadata records managed kernel envId and lockSha256 on cell and
   assert.deepEqual(hostEnv, {
     kernelName: 'host-python3',
     source: 'host'
+  })
+})
+
+test('notebook environment provenance records managed and unmanaged host kernels with phiVersion', () => {
+  const managed = buildNotebookEnvironmentProvenance({
+    kernelName: 'phi-python',
+    kernels: [
+      {
+        name: 'phi-python',
+        displayName: 'Python 3.12 (phi-python)',
+        language: 'python',
+        rawLanguage: 'python',
+        source: 'managed',
+        environment: {
+          ref: 'phi:python@1',
+          envId: 'env_abc123',
+          lockSha256: 'a'.repeat(64)
+        }
+      }
+    ]
+  })
+  assert.deepEqual(managed, {
+    managed: true,
+    envId: 'env_abc123',
+    lockSha256: 'a'.repeat(64),
+    ref: 'phi:python@1',
+    interpreterVersion: 'Python 3.12',
+    phiVersion: packageJson.version
+  })
+
+  const managedDocMeta = notebookMetadataWithEnvironmentProvenance(
+    { phi: { created_by: 'Phi analysis workbench' } },
+    managed!
+  )
+  assert.deepEqual(managedDocMeta, {
+    phi: {
+      created_by: 'Phi analysis workbench',
+      environment: {
+        managed: true,
+        envId: 'env_abc123',
+        lockSha256: 'a'.repeat(64),
+        ref: 'phi:python@1',
+        interpreterVersion: 'Python 3.12',
+        phiVersion: packageJson.version
+      }
+    }
+  })
+
+  const host = buildNotebookEnvironmentProvenance({
+    kernelName: 'host-python3',
+    kernels: [
+      {
+        name: 'host-python3',
+        displayName: 'Python 3 · host (unmanaged)',
+        language: 'python',
+        rawLanguage: 'python',
+        source: 'host'
+      }
+    ]
+  })
+  assert.deepEqual(host, {
+    managed: false,
+    kernelName: 'host-python3',
+    displayName: 'Python 3 · host (unmanaged)',
+    interpreterVersion: 'Python 3',
+    phiVersion: packageJson.version
+  })
+
+  // Switching from a managed kernel to an unmanaged host kernel replaces environment provenance cleanly.
+  const hostDocMeta = notebookMetadataWithEnvironmentProvenance(managedDocMeta, host!)
+  assert.deepEqual(hostDocMeta, {
+    phi: {
+      created_by: 'Phi analysis workbench',
+      environment: {
+        managed: false,
+        kernelName: 'host-python3',
+        displayName: 'Python 3 · host (unmanaged)',
+        interpreterVersion: 'Python 3',
+        phiVersion: packageJson.version
+      }
+    }
+  })
+
+  // Unknown interpreter falls back explicitly to 'unknown' rather than omitting the field.
+  const unknownInterpreter = buildNotebookEnvironmentProvenance({
+    kernelName: 'host-custom',
+    kernels: [
+      {
+        name: 'host-custom',
+        displayName: 'Custom Kernel',
+        language: 'other',
+        rawLanguage: 'custom',
+        source: 'host'
+      }
+    ]
+  })
+  assert.deepEqual(unknownInterpreter, {
+    managed: false,
+    kernelName: 'host-custom',
+    displayName: 'Custom Kernel',
+    interpreterVersion: 'unknown',
+    phiVersion: packageJson.version
   })
 })

@@ -105,9 +105,109 @@ const keepHeavyRendererLibsDeferred: Plugin = {
   }
 }
 
+const LEGACY_KATEX_FONT_ASSET_RE = /(?:^|\/)KaTeX_[^/]*\.(?:ttf|woff)$/i
+const LEGACY_KATEX_FONT_URL_RE =
+  /url\(\s*(['"]?)[^)'"]*KaTeX_[^)'"]*\.(?:ttf|woff)(?:[?#][^)'"]*)?\1\s*\)/i
+
+function splitCssSrcList(value: string): string[] {
+  const entries: string[] = []
+  let depth = 0
+  let quote: '"' | "'" | null = null
+  let start = 0
+  for (let index = 0; index < value.length; index += 1) {
+    const ch = value[index]
+    if (quote) {
+      if (ch === '\\') {
+        index += 1
+      } else if (ch === quote) {
+        quote = null
+      }
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+    } else if (ch === '(') {
+      depth += 1
+    } else if (ch === ')') {
+      depth = Math.max(0, depth - 1)
+    } else if (ch === ',' && depth === 0) {
+      entries.push(value.slice(start, index).trim())
+      start = index + 1
+    }
+  }
+  entries.push(value.slice(start).trim())
+  return entries.filter((entry) => entry.length > 0)
+}
+
+function findDeclarationEnd(block: string, start: number): number {
+  let depth = 0
+  let quote: '"' | "'" | null = null
+  for (let index = start; index < block.length; index += 1) {
+    const ch = block[index]
+    if (quote) {
+      if (ch === '\\') {
+        index += 1
+      } else if (ch === quote) {
+        quote = null
+      }
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+    } else if (ch === '(') {
+      depth += 1
+    } else if (ch === ')') {
+      depth = Math.max(0, depth - 1)
+    } else if (depth === 0 && (ch === ';' || ch === '}')) {
+      return index
+    }
+  }
+  return block.length
+}
+
+/**
+ * Strips legacy `.woff` and `.ttf` fallback entries from KaTeX `@font-face` `src`
+ * declarations while keeping `.woff2` intact. Electron's Chromium supports WOFF2
+ * natively, so shipping legacy fallbacks adds ~800 KB of dead weight.
+ */
+export function stripLegacyKatexFontSources(css: string): string {
+  return css.replace(/@font-face\s*\{[^}]*\}/gi, (block) => {
+    if (!block.includes('KaTeX_')) return block
+    const match = /\bsrc\s*:\s*/i.exec(block)
+    if (!match) return block
+    const valueStart = match.index + match[0].length
+    const valueEnd = findDeclarationEnd(block, valueStart)
+    const value = block.slice(valueStart, valueEnd)
+    const kept = splitCssSrcList(value).filter((entry) => !LEGACY_KATEX_FONT_URL_RE.test(entry))
+    if (kept.length === 0) return block
+    return `${block.slice(0, valueStart)}${kept.join(',')}${block.slice(valueEnd)}`
+  })
+}
+
+const stripLegacyKatexFonts: Plugin = {
+  name: 'strip-legacy-katex-fonts',
+  generateBundle(_, bundle) {
+    for (const [fileName, output] of Object.entries(bundle)) {
+      if (output.type !== 'asset') continue
+      if (LEGACY_KATEX_FONT_ASSET_RE.test(fileName)) {
+        delete bundle[fileName]
+        continue
+      }
+      if (!fileName.endsWith('.css')) continue
+      const source =
+        typeof output.source === 'string'
+          ? output.source
+          : Buffer.from(output.source).toString('utf8')
+      if (!source.includes('KaTeX_')) continue
+      output.source = stripLegacyKatexFontSources(source)
+    }
+  }
+}
+
 export default defineConfig({
   main: {
     build: {
+      minify: 'esbuild',
       rollupOptions: {
         input: {
           index: mainBootstrap,
@@ -133,6 +233,7 @@ export default defineConfig({
   },
   preload: {
     build: {
+      minify: 'esbuild',
       rollupOptions: {
         output: {
           format: 'es',
@@ -148,11 +249,15 @@ export default defineConfig({
         '@renderer': resolve('src/renderer/src')
       }
     },
-    plugins: [react(), keepHeavyRendererLibsDeferred],
+    plugins: [react(), keepHeavyRendererLibsDeferred, stripLegacyKatexFonts],
     build: {
       minify: 'esbuild',
       assetsInlineLimit(filePath: string): boolean | undefined {
-        if (normalizePath(filePath).includes('/src/renderer/src/assets/agents/')) {
+        const normalized = normalizePath(filePath)
+        if (
+          normalized.includes('/src/renderer/src/assets/agents/') ||
+          normalized.includes('/node_modules/katex/dist/fonts/')
+        ) {
           return false
         }
         return undefined

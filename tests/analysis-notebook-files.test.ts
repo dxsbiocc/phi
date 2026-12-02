@@ -19,7 +19,13 @@ import {
   openProjectNotebook,
   saveProjectNotebook
 } from '../src/main/agent/notebook/analysis-notebook-files'
-import { updateNotebookCell } from '../src/shared/notebookDocument'
+import {
+  buildNotebookEnvironmentProvenance,
+  notebookMetadataWithEnvironmentProvenance,
+  updateNotebookCell,
+  updateNotebookMetadata
+} from '../src/shared/notebookDocument'
+import packageJson from '../package.json' with { type: 'json' }
 
 function withProjectDir<T>(callback: (root: string) => T): T {
   const root = mkdtempSync(join(tmpdir(), 'phi-analysis-notebook-files-'))
@@ -150,5 +156,96 @@ test('notebook file service blocks paths outside the project', () => {
     } finally {
       rmSync(outside, { recursive: true, force: true })
     }
+  })
+})
+
+test('saveProjectNotebook persists managed and unmanaged metadata.phi.environment in nbformat 4.5', () => {
+  withProjectDir((root) => {
+    const created = createProjectNotebook(root, 'notebooks/provenance.ipynb')
+    const managedProvenance = buildNotebookEnvironmentProvenance({
+      kernelName: 'phi-python',
+      kernel: {
+        name: 'phi-python',
+        displayName: 'Python 3.12 (phi-python)',
+        language: 'python',
+        rawLanguage: 'python',
+        source: 'managed',
+        environment: {
+          ref: 'phi:python@1',
+          envId: 'env_managed_123',
+          lockSha256: 'b'.repeat(64)
+        }
+      },
+      interpreterVersion: 'Python 3.12.7'
+    })
+    assert.ok(managedProvenance)
+
+    const withManaged = updateNotebookMetadata(
+      created.document,
+      notebookMetadataWithEnvironmentProvenance(created.document.metadata, managedProvenance)
+    )
+    const savedManaged = saveProjectNotebook(root, {
+      path: created.path,
+      document: withManaged,
+      expectedRevision: created.savedRevision
+    })
+
+    const rawManaged = JSON.parse(readFileSync(created.path, 'utf-8')) as {
+      nbformat: number
+      nbformat_minor: number
+      metadata: { phi: Record<string, unknown> }
+    }
+    assert.equal(rawManaged.nbformat, 4)
+    assert.equal(rawManaged.nbformat_minor, 5)
+    assert.deepEqual(rawManaged.metadata.phi, {
+      created_by: 'Phi analysis workbench',
+      environment: {
+        managed: true,
+        envId: 'env_managed_123',
+        lockSha256: 'b'.repeat(64),
+        ref: 'phi:python@1',
+        interpreterVersion: 'Python 3.12.7',
+        phiVersion: packageJson.version
+      }
+    })
+
+    const reopenedManaged = openProjectNotebook(root, 'notebooks/provenance.ipynb')
+    assert.deepEqual(reopenedManaged.document.metadata.phi, rawManaged.metadata.phi)
+
+    const hostProvenance = buildNotebookEnvironmentProvenance({
+      kernelName: 'host-python3',
+      kernel: {
+        name: 'host-python3',
+        displayName: 'Python 3.11 · host (unmanaged)',
+        language: 'python',
+        rawLanguage: 'python',
+        source: 'host'
+      }
+    })
+    assert.ok(hostProvenance)
+
+    const withHost = updateNotebookMetadata(
+      savedManaged.document,
+      notebookMetadataWithEnvironmentProvenance(savedManaged.document.metadata, hostProvenance)
+    )
+    saveProjectNotebook(root, {
+      path: created.path,
+      document: withHost,
+      expectedRevision: savedManaged.savedRevision
+    })
+
+    const rawHost = JSON.parse(readFileSync(created.path, 'utf-8')) as {
+      metadata: { phi: Record<string, unknown> }
+    }
+    assert.deepEqual(rawHost.metadata.phi, {
+      created_by: 'Phi analysis workbench',
+      environment: {
+        managed: false,
+        kernelName: 'host-python3',
+        displayName: 'Python 3.11 · host (unmanaged)',
+        interpreterVersion: 'Python 3.11',
+        phiVersion: packageJson.version
+      }
+    })
   })
 })

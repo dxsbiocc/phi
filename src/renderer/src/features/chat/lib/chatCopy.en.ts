@@ -283,6 +283,8 @@ export const chatEnglish = {
   openConversation: 'Open conversation',
   reject: 'Reject',
   allowOnce: 'Allow once',
+  allowDirectoryInSession: 'Always allow folder in session',
+  allowDirectoryInSessionHint: (dir: string) => `Allow read/search under ${dir} for this session`,
   approve: 'Approve',
   awaitingUserInput: 'Awaiting user input',
   selectionNeeded: 'Selection needed',

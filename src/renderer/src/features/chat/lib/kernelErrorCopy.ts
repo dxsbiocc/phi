@@ -115,6 +115,40 @@ const historyMissingCopy = defineCopy(
   }
 )
 
+const planActionCopy = defineCopy(
+  {
+    'Wait for the current conversation turn or plan review to finish before replanning.':
+      'Wait for the current conversation turn or plan review to finish before replanning.',
+    'The plan must be fully paused before replanning.':
+      'The plan must be fully paused before replanning.',
+    'A plan run operation is already in progress.': 'A plan run operation is already in progress.',
+    'A replan is already in progress.': 'A replan is already in progress.',
+    'Plan replan limit has been reached.': 'Plan replan limit has been reached.',
+    'Plan replan mode is unavailable.': 'Plan replan mode is unavailable.',
+    'The plan run is no longer active.': 'The plan run is no longer active.',
+    'This step cannot be retried in the current plan state.':
+      'This step cannot be retried in the current plan state.',
+    'This step cannot be skipped in the current plan state.':
+      'This step cannot be skipped in the current plan state.'
+  },
+  {
+    'Wait for the current conversation turn or plan review to finish before replanning.':
+      '请等待当前对话轮次或计划审核完成后再重新规划。',
+    'The plan must be fully paused before replanning.': '请先等待计划完全暂停后再重新规划。',
+    'A plan run operation is already in progress.': '当前已有计划操作正在进行中，请稍后再试。',
+    'A replan is already in progress.': '当前已有重新规划正在进行中。',
+    'Plan replan limit has been reached.': '已达到计划重新规划次数上限。',
+    'Plan replan mode is unavailable.': '当前无法进入计划重新规划模式。',
+    'The plan run is no longer active.': '该计划执行已结束或不再处于活动状态。',
+    'This step cannot be retried in the current plan state.': '当前计划状态下无法重试此步骤。',
+    'This step cannot be skipped in the current plan state.': '当前计划状态下无法跳过此步骤。'
+  }
+)
+
+type PlanActionCopyKey = keyof typeof planActionCopy
+
+const planActionPrefix = /\[PHI_KERNEL:(SESSION_BUSY|INVALID_PARAMS)\]\s+(.+)$/u
+
 // The main process appends this machine token because IPC carries only the error message.
 const historyMissingMarker = /\[reason:kernel_history_missing\](?: \[recorded:([^\]\s]+)\])?/u
 
@@ -130,6 +164,12 @@ export function localizeKernelHistoryMissingMessage(message: string): string | u
     return undefined
   }
   return historyMissingCopy.message(recordedUnder)
+}
+
+function localizePlanActionKernelMessage(message: string): string | undefined {
+  const detail = planActionPrefix.exec(message)?.[2]?.trim()
+  if (!detail || !Object.hasOwn(planActionCopy, detail)) return undefined
+  return planActionCopy[detail as PlanActionCopyKey]
 }
 
 export function kernelErrorPresentationFromCode(
@@ -148,13 +188,18 @@ export function kernelErrorPresentationFromCode(
 
 export function kernelErrorPresentation(error: unknown): KernelErrorPresentation | undefined {
   const message = error instanceof Error ? error.message : typeof error === 'string' ? error : ''
-  return kernelErrorPresentationFromCode(message.match(prefix)?.[1])
+  const base = kernelErrorPresentationFromCode(message.match(prefix)?.[1])
+  if (!base) return undefined
+  const planAction = localizePlanActionKernelMessage(message)
+  return planAction ? { ...base, message: planAction } : base
 }
 
 export function localizeKernelError(error: unknown): unknown {
   const message = error instanceof Error ? error.message : typeof error === 'string' ? error : ''
   const historyMissing = localizeKernelHistoryMissingMessage(message)
   if (historyMissing) return new Error(historyMissing)
+  const planAction = localizePlanActionKernelMessage(message)
+  if (planAction) return new Error(planAction)
   const presentation = kernelErrorPresentation(error)
   if (presentation) return new Error(`${presentation.message} ${presentation.actionLabel}`)
   return message.endsWith(remoteModelUnavailableDetail)

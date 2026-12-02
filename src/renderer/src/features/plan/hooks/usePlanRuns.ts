@@ -76,8 +76,63 @@ type PlanRunActions = Pick<
 > &
   Pick<PlanRunsController, 'replan' | 'rollbackPending' | 'replanPending' | 'retryCancellation'>
 
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
+const IPC_REMOTE_PREFIX = /^Error invoking remote method '[^']+':\s*/u
+const ERROR_CLASS_PREFIX = /^(?:Error|KernelEngineError|PlanRunTransitionError):\s*/u
+const KERNEL_CODE_PREFIX = /^\[PHI_KERNEL:[A-Z_]+\]\s*/u
+
+function stripPlanErrorWrappers(message: string): string {
+  let current = message.trim()
+  while (current.length > 0) {
+    const next = current
+      .replace(IPC_REMOTE_PREFIX, '')
+      .replace(ERROR_CLASS_PREFIX, '')
+      .replace(KERNEL_CODE_PREFIX, '')
+      .trim()
+    if (next === current) break
+    current = next
+  }
+  return current
+}
+
+export function formatPlanRunActionError(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error)
+  const cleaned = stripPlanErrorWrappers(raw)
+  if (!cleaned) return planCopy.planErrorInternalFallback
+
+  const lower = cleaned.toLowerCase()
+  if (
+    lower.includes(
+      'wait for the current conversation turn or plan review to finish before replanning'
+    ) ||
+    lower.includes('conversation_streaming')
+  ) {
+    return planCopy.planErrorWaitTurnBeforeReplan
+  }
+  if (lower.includes('the plan must be fully paused before replanning')) {
+    return planCopy.planErrorMustBePaused
+  }
+  if (
+    lower.includes('a plan run operation is already in progress') ||
+    lower.includes('a replan is already in progress') ||
+    lower.includes('approved plan replacement is already in progress')
+  ) {
+    return planCopy.planErrorOperationInProgress
+  }
+  if (lower.includes('plan replan limit has been reached')) {
+    return planCopy.planErrorReplanLimitReached
+  }
+  if (lower.includes('unknown remote launch must be reconciled before replanning')) {
+    return planCopy.planErrorUnknownLaunch
+  }
+  if (
+    lower === 'kernel method failed internally.' ||
+    lower === 'the kernel method failed internally.' ||
+    lower === 'kernel method failed internally' ||
+    lower === 'the kernel method failed internally'
+  ) {
+    return planCopy.planErrorInternalFallback
+  }
+  return cleaned
 }
 
 function eventBelongsToSession(event: AgentEventSummary, sessionId: string): boolean {
@@ -154,7 +209,7 @@ function usePlanRunEvents(api: PlanRunApi, sessionId: string | null, setters: Fe
           .filter((snapshot) => recordFreshness(freshness, snapshot))
         setRuns((current) => snapshots.reduce(upsertPlanRun, current))
       })
-      .catch((cause: unknown) => active && setError(errorText(cause)))
+      .catch((cause: unknown) => active && setError(formatPlanRunActionError(cause)))
       .finally(() => active && setLoading(false))
     return () => {
       active = false
@@ -229,7 +284,7 @@ function usePlanRunDetails(
         updatedAt,
         isCurrent: () => currentSession.current === sessionId,
         accept: remember,
-        onError: (cause) => setError(errorText(cause))
+        onError: (cause) => setError(formatPlanRunActionError(cause))
       })
     },
     [currentSession, loader, remember, sessionId, setError]
@@ -311,7 +366,7 @@ function useServerPendingReplan(
       } catch (cause) {
         if (active && revision === replanRevision.current) {
           setServerReplan({ key, pending: true })
-          setError(errorText(cause))
+          setError(formatPlanRunActionError(cause))
         }
       } finally {
         reading = false
@@ -420,7 +475,7 @@ function usePlanReplanActions(context: ReplanActionContext): PlanReplanActions {
         setError(
           cause instanceof PlanReplanCancellationError
             ? planCopy.replanCancelFailed
-            : errorText(cause)
+            : formatPlanRunActionError(cause)
         )
       }
     } finally {
@@ -493,7 +548,7 @@ function usePlanRunActions(
         if (currentSession.current === actionSession) remember(state)
         return state
       } catch (cause) {
-        if (currentSession.current === actionSession) setError(errorText(cause))
+        if (currentSession.current === actionSession) setError(formatPlanRunActionError(cause))
         return null
       } finally {
         setPending((current) =>

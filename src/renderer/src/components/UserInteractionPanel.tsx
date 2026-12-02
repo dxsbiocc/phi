@@ -18,6 +18,7 @@ import { PhiIcons } from '../icons'
 import { PlanReviewPanel } from '../features/plan/components/PlanReviewPanel'
 import { McpAuthPromptCard } from '../features/chat/components/McpAuthPromptCard'
 import { MissingToolPromptCard } from '../features/chat/components/MissingToolPromptCard'
+import { InteractionPreviewCard } from '../features/chat/components/InteractionPreviewCard'
 import { LabeledIconButton } from './LabeledIconButton'
 import type {
   AgentUserInteractionAnswer,
@@ -307,22 +308,7 @@ function UserInteractionPanel({
             })}
           </Stack>
           {previews.map((preview) => (
-            <Box
-              key={preview}
-              sx={{
-                border: '1px solid',
-                borderColor: 'divider',
-                borderRadius: 1,
-                bgcolor: 'action.hover',
-                p: 1,
-                fontFamily: 'var(--font-mono)',
-                whiteSpace: 'pre-wrap',
-                overflowWrap: 'anywhere',
-                fontSize: '0.78rem'
-              }}
-            >
-              {preview}
-            </Box>
+            <InteractionPreviewCard key={preview} preview={preview} />
           ))}
           <TextField
             fullWidth

@@ -58,6 +58,15 @@ export const planEnglish = {
   replanSendFailed: 'Could not send the replan request. Try again from this session.',
   replanCancelFailed:
     'The pending replan request could not be cleared. If it already appears in chat, continue there; otherwise retry cancellation before replanning.',
+  planErrorWaitTurnBeforeReplan:
+    'Wait for the current conversation turn or plan review to finish before replanning.',
+  planErrorMustBePaused: 'The plan must be fully paused before replanning.',
+  planErrorOperationInProgress:
+    'A plan operation is already in progress. Wait for it to finish and try again.',
+  planErrorReplanLimitReached: 'Plan replan limit has been reached.',
+  planErrorUnknownLaunch: 'An unconfirmed remote step launch must be resolved before replanning.',
+  planErrorInternalFallback:
+    'This plan action could not be completed in the current state. Wait for active work to stop and try again.',
   retryCancellation: 'Retry cancellation',
   confirmStopTitle: 'Stop this plan?',
   confirmStopBody: 'Stopping the entire plan cannot be undone.',

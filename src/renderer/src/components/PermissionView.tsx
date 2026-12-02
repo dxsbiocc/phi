@@ -1,3 +1,4 @@
+import { chatCopy } from '../features/chat/lib/chatCopy'
 import { settingsUi } from '../features/settings/lib/settingsUi'
 import { useUiLanguage } from '../lib/i18n'
 import {
@@ -21,7 +22,8 @@ import type {
   PermissionMode,
   Project,
   ThinkingLevel,
-  ToolApprovalRequest
+  ToolApprovalRequest,
+  ToolApprovalResponseOptions
 } from '../types'
 
 type PermissionViewProps = {
@@ -38,7 +40,11 @@ type PermissionViewProps = {
     }
   ) => void
   onOpenApprovalSession: (path: string) => void
-  onRespondApproval: (requestId: string, approved: boolean) => void
+  onRespondApproval: (
+    requestId: string,
+    approved: boolean,
+    options?: ToolApprovalResponseOptions
+  ) => void
 }
 
 const TOOL_LABELS: Record<string, string> = {
@@ -120,6 +126,10 @@ export function PermissionSettingsSection({
   const askCount = projects.filter((project) => project.permissionMode === 'ask').length
   const fullCount = projects.filter((project) => project.permissionMode === 'full').length
   const autoCount = projects.length - askCount - fullCount
+  const pendingOutsideDirectory =
+    pendingApproval?.outsideProject?.readOnly && pendingApproval.outsideProject.directory
+      ? pendingApproval.outsideProject.directory
+      : undefined
 
   return (
     <Stack spacing={3}>
@@ -168,7 +178,7 @@ export function PermissionSettingsSection({
                 {TOOL_LABELS[pendingApproval.toolName] ?? pendingApproval.toolName}
               </Typography>
             </Box>
-            <Stack direction="row" spacing={1}>
+            <Stack direction="row" spacing={1} sx={{ flexWrap: 'wrap', rowGap: 1 }}>
               {pendingApproval.sessionPath && (
                 <Button
                   variant="outlined"
@@ -185,6 +195,20 @@ export function PermissionSettingsSection({
               >
                 {settingsUi.deny}
               </Button>
+              {pendingOutsideDirectory && (
+                <Tooltip title={chatCopy.allowDirectoryInSessionHint(pendingOutsideDirectory)}>
+                  <Button
+                    variant="outlined"
+                    onClick={() =>
+                      onRespondApproval(pendingApproval.requestId, true, {
+                        alwaysAllowInSession: true
+                      })
+                    }
+                  >
+                    {chatCopy.allowDirectoryInSession}
+                  </Button>
+                </Tooltip>
+              )}
               <Button
                 variant="contained"
                 startIcon={<ApproveIcon />}
@@ -211,6 +235,23 @@ export function PermissionSettingsSection({
           >
             {pendingApproval.summary}
           </Typography>
+          {pendingOutsideDirectory && (
+            <Typography
+              variant="caption"
+              color="text.secondary"
+              sx={{
+                mt: 1,
+                display: 'block',
+                fontFamily: 'var(--font-mono)',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap'
+              }}
+              title={chatCopy.allowDirectoryInSessionHint(pendingOutsideDirectory)}
+            >
+              {chatCopy.allowDirectoryInSessionHint(pendingOutsideDirectory)}
+            </Typography>
+          )}
         </Paper>
       ) : (
         <Alert severity="info" variant="outlined" sx={{ borderRadius: 1 }}>

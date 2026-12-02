@@ -448,16 +448,48 @@ export function cancelSessionShellJob(params: unknown): { ok: boolean } {
   return { ok: manager.cancel(jobId) }
 }
 
-export async function abortSession(params: unknown): Promise<unknown> {
+export const ABORT_SESSION_WAIT_TIMEOUT_MS = 3_000
+
+async function awaitWithGraceTimeout(work: Promise<unknown>, timeoutMs: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let timedOut = false
+  const settled = work.catch((error) => {
+    if (!timedOut) throw error
+  })
+  try {
+    await Promise.race([
+      settled,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(() => {
+          timedOut = true
+          resolve()
+        }, timeoutMs)
+        timer.unref?.()
+      })
+    ])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
+
+export async function abortSession(
+  params: unknown,
+  options?: { abortTimeoutMs?: number }
+): Promise<unknown> {
   const record = isRecord(params) ? params : {}
   const sessionId = stringValue(record.sessionId)
   const entry = sessions.get(sessionId)
   if (!entry) throw new Error(`Unknown session: ${sessionId}`)
+  const timeoutMs = options?.abortTimeoutMs ?? ABORT_SESSION_WAIT_TIMEOUT_MS
   try {
-    // Kill owner-scoped native work first; the SDK abort below cannot reach Cursor's
-    // signal-less exec bridge. Both paths stay active for ordinary SDK tools.
+    // Kill owner-scoped native work and local specialist children immediately; the SDK
+    // abort below cannot reach Cursor's signal-less exec bridge or stuck child shells.
     entry.activePromptAbort?.abort()
-    await entry.result.session.abort()
+    entry.agentRuns?.stopAll()
+    await awaitWithGraceTimeout(
+      Promise.resolve().then(() => entry.result.session.abort()),
+      timeoutMs
+    )
     return serializeSessionState(entry.result)
   } finally {
     entry.browserTextVault?.clear()

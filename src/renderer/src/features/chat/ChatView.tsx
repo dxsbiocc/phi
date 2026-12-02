@@ -66,7 +66,8 @@ import type {
   PromptAgentSummary,
   SkillSummary,
   ThinkingLevel,
-  ToolApprovalRequest
+  ToolApprovalRequest,
+  ToolApprovalResponseOptions
 } from '../../types'
 
 export { ThinkingBlock } from '../../components/chat/ThinkingBlock'
@@ -136,7 +137,11 @@ type ViewProps = {
   pendingUserInteraction: AgentUserInteractionRequest | null
   queuedPrompts?: Array<{ id: string; text: string }>
   queuedPromptsPaused?: boolean
-  onRespondApproval: (requestId: string, approved: boolean) => void
+  onRespondApproval: (
+    requestId: string,
+    approved: boolean,
+    options?: ToolApprovalResponseOptions
+  ) => void
   onRespondUserInteraction: (
     requestId: string,
     response: AgentUserInteractionResponse,

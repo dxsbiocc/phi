@@ -23,7 +23,13 @@ import {
 import { PhiIcons } from '../icons'
 import type { ModelOption, PhiAppSettingsPatch, ProviderAuthStatus } from '../types'
 import type { FileOpenConversationLayout } from '../../../shared/appSettingsTypes'
-import type { PermissionMode, Project, ThinkingLevel, ToolApprovalRequest } from '../types'
+import type {
+  PermissionMode,
+  Project,
+  ThinkingLevel,
+  ToolApprovalRequest,
+  ToolApprovalResponseOptions
+} from '../types'
 import type { ThemeMode } from '../theme'
 import { accentAt } from '../theme'
 import type { ThemePaletteId } from '../themePalettes'
@@ -460,7 +466,11 @@ type SettingsDialogProps = {
   ) => void
   onProjectUpdated: (project: Project) => void
   onOpenApprovalSession: (path: string) => void
-  onRespondApproval: (requestId: string, approved: boolean) => void
+  onRespondApproval: (
+    requestId: string,
+    approved: boolean,
+    options?: ToolApprovalResponseOptions
+  ) => void
   noProjectTaskFolder: string
   allowExternalFileRead: boolean
   preventSleepDuringRuns: boolean

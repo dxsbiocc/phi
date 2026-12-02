@@ -59,6 +59,7 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): 
         () => reject(new Error(`${label} timed out after ${timeoutMs}ms`)),
         timeoutMs
       )
+      timer.unref?.()
     })
   ]).finally(() => {
     if (timer) clearTimeout(timer)

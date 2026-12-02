@@ -77,7 +77,7 @@ export function environmentRequestQuestion(input: {
   note?: string
 }): string {
   const target = input.runtime === 'wsl2' ? `${input.environment}（WSL2）` : input.environment
-  const base = `向环境 ${target} 添加 ${input.packages.join('、')}。原因：${input.reason}`
+  const base = `基于 ${target} 创建隔离扩展环境（不修改基础环境），并安装 ${input.packages.join('、')}。原因：${input.reason}`
   return input.note ? `${base}（${input.note}）` : base
 }
 

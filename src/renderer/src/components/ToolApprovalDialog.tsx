@@ -1,7 +1,7 @@
 import { chatCopy } from '../features/chat/lib/chatCopy'
 import { useUiLanguage } from '../lib/i18n'
-import { Box, Button, Paper, Stack, Typography } from '@mui/material'
-import type { ToolApprovalRequest } from '../types'
+import { Box, Button, Paper, Stack, Tooltip, Typography } from '@mui/material'
+import type { ToolApprovalRequest, ToolApprovalResponseOptions } from '../types'
 import { resourceCatalogCopy } from '../lib/resourceUi'
 
 const TOOL_LABELS: Record<string, string> = {
@@ -33,7 +33,61 @@ const TOOL_LABELS: Record<string, string> = {
 
 type ToolApprovalDialogProps = {
   request: ToolApprovalRequest | null
-  onRespond: (requestId: string, approved: boolean) => void
+  onRespond: (requestId: string, approved: boolean, options?: ToolApprovalResponseOptions) => void
+}
+
+function ToolApprovalActions({
+  request,
+  resourceApproval,
+  outsideDirectory,
+  onRespond
+}: {
+  request: ToolApprovalRequest
+  resourceApproval: boolean
+  outsideDirectory?: string
+  onRespond: ToolApprovalDialogProps['onRespond']
+}): React.JSX.Element {
+  return (
+    <Box
+      sx={{
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'flex-end',
+        flexWrap: 'wrap',
+        gap: 1
+      }}
+    >
+      <Button
+        color="error"
+        data-testid="gui-e2e-approval-deny"
+        onClick={() => onRespond(request.requestId, false)}
+      >
+        {resourceApproval ? resourceCatalogCopy.reject : chatCopy.reject}
+      </Button>
+      {outsideDirectory && (
+        <Tooltip title={chatCopy.allowDirectoryInSessionHint(outsideDirectory)}>
+          <Button
+            variant="outlined"
+            data-testid="gui-e2e-approval-allow-directory-session"
+            onClick={() => onRespond(request.requestId, true, { alwaysAllowInSession: true })}
+          >
+            {chatCopy.allowDirectoryInSession}
+          </Button>
+        </Tooltip>
+      )}
+      <Button
+        variant="contained"
+        data-testid="gui-e2e-approval-approve"
+        onClick={() => onRespond(request.requestId, true)}
+      >
+        {resourceApproval
+          ? resourceCatalogCopy.approve
+          : request.toolName === 'browser'
+            ? chatCopy.allowOnce
+            : chatCopy.approve}
+      </Button>
+    </Box>
+  )
 }
 
 function ToolApprovalDialog({ request, onRespond }: ToolApprovalDialogProps): React.JSX.Element {
@@ -43,6 +97,10 @@ function ToolApprovalDialog({ request, onRespond }: ToolApprovalDialogProps): Re
   }
   const resourceApproval =
     request.toolName === 'capability_install' || request.toolName === 'find_skills'
+  const outsideDirectory =
+    request.outsideProject?.readOnly && request.outsideProject.directory
+      ? request.outsideProject.directory
+      : undefined
 
   return (
     <Paper
@@ -113,26 +171,28 @@ function ToolApprovalDialog({ request, onRespond }: ToolApprovalDialogProps): Re
         >
           {request.summary}
         </Typography>
-        <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 1 }}>
-          <Button
-            color="error"
-            data-testid="gui-e2e-approval-deny"
-            onClick={() => onRespond(request.requestId, false)}
+        {outsideDirectory && (
+          <Typography
+            variant="caption"
+            color="text.secondary"
+            sx={{
+              fontFamily: 'var(--font-mono)',
+              display: 'block',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap'
+            }}
+            title={chatCopy.allowDirectoryInSessionHint(outsideDirectory)}
           >
-            {resourceApproval ? resourceCatalogCopy.reject : chatCopy.reject}
-          </Button>
-          <Button
-            variant="contained"
-            data-testid="gui-e2e-approval-approve"
-            onClick={() => onRespond(request.requestId, true)}
-          >
-            {resourceApproval
-              ? resourceCatalogCopy.approve
-              : request.toolName === 'browser'
-                ? chatCopy.allowOnce
-                : chatCopy.approve}
-          </Button>
-        </Box>
+            {chatCopy.allowDirectoryInSessionHint(outsideDirectory)}
+          </Typography>
+        )}
+        <ToolApprovalActions
+          request={request}
+          resourceApproval={resourceApproval}
+          outsideDirectory={outsideDirectory}
+          onRespond={onRespond}
+        />
       </Stack>
     </Paper>
   )

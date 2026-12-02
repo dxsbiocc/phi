@@ -428,7 +428,7 @@ export async function ensureRemoteBundle(
         heartbeatBusy = false
       })
   }, LOCK_HEARTBEAT_MS)
-  heartbeat.unref()
+  heartbeat.unref?.()
   let tmp: string | undefined
   const remoteArchive = `${bundleDir}.archive-${hash}.tar.gz`
   const partial = `${bundleDir}.partial-${token}`

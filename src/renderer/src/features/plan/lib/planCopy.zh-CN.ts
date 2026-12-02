@@ -58,6 +58,12 @@ export const planChinese = {
   replanSendFailed: '无法发送重新规划请求。请在当前会话中重试。',
   replanCancelFailed:
     '无法清除待处理的重新规划请求。如果请求已出现在聊天中，请在那里继续；否则请重试取消，再重新规划。',
+  planErrorWaitTurnBeforeReplan: '当前对话仍在运行或审阅中，请等待完成或先点击停止后再重新规划。',
+  planErrorMustBePaused: '计划必须完全暂停后才能重新规划。',
+  planErrorOperationInProgress: '当前已有计划操作正在进行中，请等待完成后再试。',
+  planErrorReplanLimitReached: '已达到该计划的最大重新规划次数上限。',
+  planErrorUnknownLaunch: '存在启动状态未确认的远程步骤，请先确认安全后再重新规划。',
+  planErrorInternalFallback: '当前状态暂不支持该计划操作，请等待运行停止或刷新后重试。',
   retryCancellation: '重试取消',
   confirmStopTitle: '停止这个计划？',
   confirmStopBody: '停止整个计划后无法撤销。',

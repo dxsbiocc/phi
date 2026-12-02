@@ -7,7 +7,8 @@ import {
   type PlanRunTimelineSnapshot,
   type PlanRunTimelineStepSnapshot,
   type PlanStep,
-  type PlanStepState
+  type PlanStepState,
+  type PlanStepStatus
 } from '../../../../../shared/planRunTypes'
 
 export type PlanRunViewState = PlanRunState | PlanRunTimelineSnapshot
@@ -81,6 +82,27 @@ export function planStepActions(run: PlanRunViewState, stepId: string): PlanStep
     return []
   }
   return ['retry', 'skip', 'stop']
+}
+
+const EXPANDABLE_PLAN_STEP_STATUSES = new Set<PlanStepStatus>([
+  'done',
+  'failed',
+  'interrupted',
+  'unknown',
+  'skipped',
+  'cancelled'
+])
+
+export function isPlanStepExpandable(
+  run: PlanRunViewState,
+  step: PlanRunTimelineStepSnapshot
+): boolean {
+  return (
+    EXPANDABLE_PLAN_STEP_STATUSES.has(step.status) ||
+    Boolean(step.error && step.error.trim().length > 0) ||
+    step.missingInputs.length > 0 ||
+    planStepActions(run, step.id).length > 0
+  )
 }
 
 export function planStepRetryNeedsConfirmation(

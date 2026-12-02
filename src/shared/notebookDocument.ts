@@ -1,6 +1,56 @@
+import packageJson from '../../package.json' with { type: 'json' }
+
 export type JsonPrimitive = string | number | boolean | null
 export type JsonValue = JsonPrimitive | JsonObject | JsonValue[]
 export type JsonObject = { [key: string]: JsonValue }
+
+export interface ManagedNotebookEnvironmentProvenance {
+  managed: true
+  envId: string
+  lockSha256: string
+  ref: string
+  interpreterVersion: string
+  phiVersion: string
+}
+
+export interface UnmanagedNotebookEnvironmentProvenance {
+  managed: false
+  kernelName: string
+  displayName: string
+  interpreterVersion: string
+  phiVersion: string
+}
+
+export type NotebookEnvironmentProvenance =
+  ManagedNotebookEnvironmentProvenance | UnmanagedNotebookEnvironmentProvenance
+
+export interface NotebookExecutionKernelInfo {
+  name: string
+  displayName?: string
+  language?: string
+  rawLanguage?: string
+  source?: 'managed' | 'host'
+  environment?: {
+    ref?: string
+    envId?: string
+    lockSha256?: string
+  }
+}
+
+export interface BuildNotebookEnvironmentProvenanceInput {
+  kernelName?: string
+  kernelDisplayName?: string
+  kernel?: NotebookExecutionKernelInfo
+  kernels?: readonly NotebookExecutionKernelInfo[]
+  interpreterVersion?: string
+  documentMetadata?: JsonObject
+  phiVersion?: string
+}
+
+const PHI_NOTEBOOK_VERSION =
+  typeof packageJson.version === 'string' && packageJson.version.trim()
+    ? packageJson.version.trim()
+    : 'unknown'
 
 export type NotebookCellType = 'code' | 'markdown' | 'raw'
 
@@ -299,6 +349,166 @@ export function updateNotebookMetadata(
   metadata: JsonObject
 ): NotebookDocument {
   return withRevision({ ...document, metadata: cloneJsonObject(metadata) })
+}
+
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() ? value.trim() : undefined
+}
+
+function normalizeInterpreterLanguage(
+  value: string | undefined
+): 'python' | 'r' | 'julia' | undefined {
+  const normalized = value?.trim().toLowerCase()
+  if (!normalized) return undefined
+  if (normalized === 'python' || normalized.startsWith('python')) return 'python'
+  if (normalized === 'r' || normalized === 'ir' || normalized === 'rscript') return 'r'
+  if (normalized === 'julia' || normalized.startsWith('julia')) return 'julia'
+  return undefined
+}
+
+function interpreterLabel(language: 'python' | 'r' | 'julia'): string {
+  if (language === 'python') return 'Python'
+  if (language === 'r') return 'R'
+  return 'Julia'
+}
+
+function interpreterVersionFromDisplayName(displayName: string | undefined): string | undefined {
+  const text = nonEmptyString(displayName)
+  if (!text) return undefined
+  const match = text.match(/\b(python|r|julia)\s+(\d+(?:\.\d+)*)\b/i)
+  if (!match) return undefined
+  const language = normalizeInterpreterLanguage(match[1])
+  return language ? `${interpreterLabel(language)} ${match[2]}` : `${match[1]} ${match[2]}`
+}
+
+function interpreterVersionFromDocumentMetadata(
+  documentMetadata: JsonObject | undefined,
+  kernelLanguage: string | undefined
+): string | undefined {
+  if (!documentMetadata || !isJsonObject(documentMetadata.language_info)) return undefined
+  const info = documentMetadata.language_info
+  const version = nonEmptyString(info.version)
+  if (!version) return undefined
+  const infoLanguage = normalizeInterpreterLanguage(nonEmptyString(info.name))
+  const expectedLanguage = normalizeInterpreterLanguage(kernelLanguage)
+  if (expectedLanguage && infoLanguage && infoLanguage !== expectedLanguage) return undefined
+  if (/^(python|r|julia)\s+\d/i.test(version)) return version
+  const labelLanguage = infoLanguage ?? expectedLanguage
+  return labelLanguage ? `${interpreterLabel(labelLanguage)} ${version}` : version
+}
+
+function resolveExecutionKernel(input: BuildNotebookEnvironmentProvenanceInput): {
+  kernel?: NotebookExecutionKernelInfo
+  kernelName?: string
+} {
+  const kernelName = nonEmptyString(input.kernelName) ?? nonEmptyString(input.kernel?.name)
+  const kernel =
+    input.kernel ??
+    (kernelName ? input.kernels?.find((candidate) => candidate.name === kernelName) : undefined)
+  return { kernel, kernelName }
+}
+
+function resolveInterpreterVersion(
+  input: BuildNotebookEnvironmentProvenanceInput,
+  kernel: NotebookExecutionKernelInfo | undefined
+): string {
+  return (
+    nonEmptyString(input.interpreterVersion) ??
+    interpreterVersionFromDisplayName(kernel?.displayName) ??
+    interpreterVersionFromDisplayName(input.kernelDisplayName) ??
+    interpreterVersionFromDocumentMetadata(
+      input.documentMetadata,
+      kernel?.language ?? kernel?.rawLanguage
+    ) ??
+    'unknown'
+  )
+}
+
+function buildManagedEnvironmentProvenance(
+  kernel: NotebookExecutionKernelInfo,
+  interpreterVersion: string,
+  phiVersion: string
+): ManagedNotebookEnvironmentProvenance {
+  const env = kernel.environment
+  return {
+    managed: true,
+    envId: nonEmptyString(env?.envId) ?? 'unknown',
+    lockSha256: nonEmptyString(env?.lockSha256) ?? 'unknown',
+    ref: nonEmptyString(env?.ref) ?? 'unknown',
+    interpreterVersion,
+    phiVersion
+  }
+}
+
+function buildUnmanagedEnvironmentProvenance(
+  kernel: NotebookExecutionKernelInfo | undefined,
+  kernelName: string | undefined,
+  kernelDisplayName: string | undefined,
+  interpreterVersion: string,
+  phiVersion: string
+): UnmanagedNotebookEnvironmentProvenance {
+  const resolvedKernelName = nonEmptyString(kernel?.name) ?? kernelName ?? 'unknown'
+  const resolvedDisplayName =
+    nonEmptyString(kernel?.displayName) ?? nonEmptyString(kernelDisplayName) ?? resolvedKernelName
+  return {
+    managed: false,
+    kernelName: resolvedKernelName,
+    displayName: resolvedDisplayName,
+    interpreterVersion,
+    phiVersion
+  }
+}
+
+export function buildNotebookEnvironmentProvenance(
+  input: BuildNotebookEnvironmentProvenanceInput
+): NotebookEnvironmentProvenance | undefined {
+  const { kernel, kernelName } = resolveExecutionKernel(input)
+  if (!kernel && !kernelName) return undefined
+
+  const phiVersion = nonEmptyString(input.phiVersion) ?? PHI_NOTEBOOK_VERSION
+  const interpreterVersion = resolveInterpreterVersion(input, kernel)
+
+  if (kernel?.source === 'managed') {
+    return buildManagedEnvironmentProvenance(kernel, interpreterVersion, phiVersion)
+  }
+  return buildUnmanagedEnvironmentProvenance(
+    kernel,
+    kernelName,
+    input.kernelDisplayName,
+    interpreterVersion,
+    phiVersion
+  )
+}
+
+export function notebookMetadataWithEnvironmentProvenance(
+  metadata: JsonObject,
+  environment: NotebookEnvironmentProvenance
+): JsonObject {
+  const cloned = cloneJsonObject(metadata)
+  const phiMetadata = isJsonObject(cloned.phi) ? cloned.phi : {}
+  const serialized: JsonObject = environment.managed
+    ? {
+        managed: true,
+        envId: environment.envId,
+        lockSha256: environment.lockSha256,
+        ref: environment.ref,
+        interpreterVersion: environment.interpreterVersion,
+        phiVersion: environment.phiVersion
+      }
+    : {
+        managed: false,
+        kernelName: environment.kernelName,
+        displayName: environment.displayName,
+        interpreterVersion: environment.interpreterVersion,
+        phiVersion: environment.phiVersion
+      }
+  return {
+    ...cloned,
+    phi: {
+      ...phiMetadata,
+      environment: serialized
+    }
+  }
 }
 
 export function createNotebookCell(

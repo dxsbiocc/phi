@@ -11,7 +11,7 @@ import MarkdownContent from '../../../components/MarkdownContent'
 import { PhiIcons } from '../../../icons'
 import { formatAgentDuration } from '../../../lib/agentRunsOverview'
 import { planCopy } from '../lib/planCopy'
-import { planStepActions, planStepDurationMs } from '../lib/planRunView'
+import { isPlanStepExpandable, planStepActions, planStepDurationMs } from '../lib/planRunView'
 import { PlanAccessMark } from './PlanAccessMark'
 import { PlanFailureActions } from './PlanFailureActions'
 import { PlanTimelineStep, type PlanTimelineTone } from './PlanTimeline'
@@ -183,23 +183,31 @@ function blocksRun(run: PlanRunTimelineSnapshot, stepId: string): boolean {
   return run.pause !== undefined && run.pause.reason !== 'user' && run.pause.stepId === stepId
 }
 
-function usePlanStepExpansion(
-  run: PlanRunTimelineSnapshot,
-  step: PlanRunTimelineStepSnapshot,
-  details: PlanRunState | null,
-  loadDetails: PlanStepRowProps['loadDetails'],
+function usePlanStepExpansion({
+  run,
+  step,
+  expandable,
+  details,
+  loadDetails,
+  rowRef
+}: {
+  run: PlanRunTimelineSnapshot
+  step: PlanRunTimelineStepSnapshot
+  expandable: boolean
+  details: PlanRunState | null
+  loadDetails: PlanStepRowProps['loadDetails']
   rowRef: React.RefObject<HTMLDivElement | null>
-): {
+}): {
   expanded: boolean
   loading: boolean
   toggle: (_event: React.SyntheticEvent, next: boolean) => void
 } {
   // The step that stopped the run opens on its own, so its error and actions are in view;
   // each new problem (another attempt) opens it again even if the user had closed it.
-  const blocking = blocksRun(run, step.id)
+  const blocking = expandable && blocksRun(run, step.id)
   const focusKey = blocking ? `${run.pause?.reason}:${step.attempts}` : 'idle'
   const [state, setState] = useState({ key: focusKey, expanded: blocking })
-  const expanded = state.key === focusKey ? state.expanded : blocking
+  const expanded = expandable && (state.key === focusKey ? state.expanded : blocking)
   const requestKey = `${run.id}:${run.updatedAt}`
   const [settledKey, setSettledKey] = useState<string | null>(null)
   const hasCurrentDetails = details !== null && details.updatedAt >= run.updatedAt
@@ -225,7 +233,10 @@ function usePlanStepExpansion(
   return {
     expanded,
     loading,
-    toggle: (_event, next) => setState({ key: focusKey, expanded: next })
+    toggle: (_event, next) => {
+      if (!expandable) return
+      setState({ key: focusKey, expanded: next })
+    }
   }
 }
 
@@ -245,7 +256,8 @@ export function PlanStepRow({
   isLast = false
 }: PlanStepRowProps): React.JSX.Element {
   const rowRef = useRef<HTMLDivElement | null>(null)
-  const expansion = usePlanStepExpansion(run, step, details, loadDetails, rowRef)
+  const expandable = isPlanStepExpandable(run, step)
+  const expansion = usePlanStepExpansion({ run, step, expandable, details, loadDetails, rowRef })
   const actions = planStepActions(run, step.id)
   const tone = stepTone(step.status)
   return (
@@ -261,31 +273,43 @@ export function PlanStepRow({
         title={`${index + 1}. ${step.title}`}
         titleEnd={<PlanAccessMark access={step.access} />}
         meta={<StepHeader step={step} />}
-        expanded={expansion.expanded}
+        expanded={expandable && expansion.expanded}
         toggleLabel={
-          expansion.expanded ? planCopy.collapseStep(step.title) : planCopy.expandStep(step.title)
+          expandable
+            ? expansion.expanded
+              ? planCopy.collapseStep(step.title)
+              : planCopy.expandStep(step.title)
+            : undefined
         }
-        onToggle={() => expansion.toggle({} as React.SyntheticEvent, !expansion.expanded)}
+        onToggle={
+          expandable
+            ? () => expansion.toggle({} as React.SyntheticEvent, !expansion.expanded)
+            : undefined
+        }
       >
-        <Box
-          sx={{
-            minWidth: 0,
-            maxWidth: '100%',
-            maxHeight: 'min(36vh, 320px)',
-            overflow: 'auto'
-          }}
-        >
-          <StepReport step={step} details={details} loading={expansion.loading} cwd={cwd} />
-        </Box>
-        <StepActions
-          visible={actions.length > 0}
-          disabled={disabled}
-          stopDisabled={stopDisabled}
-          onRetry={() => onRetry(step)}
-          onSkip={onSkip}
-          onReplan={onReplan}
-          onStop={onStop}
-        />
+        {expandable ? (
+          <>
+            <Box
+              sx={{
+                minWidth: 0,
+                maxWidth: '100%',
+                maxHeight: 'min(36vh, 320px)',
+                overflow: 'auto'
+              }}
+            >
+              <StepReport step={step} details={details} loading={expansion.loading} cwd={cwd} />
+            </Box>
+            <StepActions
+              visible={actions.length > 0}
+              disabled={disabled}
+              stopDisabled={stopDisabled}
+              onRetry={() => onRetry(step)}
+              onSkip={onSkip}
+              onReplan={onReplan}
+              onStop={onStop}
+            />
+          </>
+        ) : null}
       </PlanTimelineStep>
     </Box>
   )

@@ -275,6 +275,10 @@ type PreloadProject = {
   createdAt: string
 }
 
+type PreloadToolApprovalResponseOptions = {
+  alwaysAllowInSession?: boolean
+}
+
 type PreloadToolApprovalRequest = {
   requestId: string
   agentRunId?: string
@@ -286,6 +290,11 @@ type PreloadToolApprovalRequest = {
   projectName?: string
   toolName: string
   summary: string
+  outsideProject?: {
+    path: string
+    directory?: string
+    readOnly: boolean
+  }
   browser?: {
     origin: string
     action: 'click' | 'typeText' | 'scroll' | 'keypress'
@@ -1274,7 +1283,11 @@ declare global {
       ) => () => void
       onToolApprovalRequest: (cb: (event: PreloadToolApprovalRequest) => void) => () => void
       onToolApprovalCancelled: (cb: (requestId?: string) => void) => () => void
-      respondToolApproval: (requestId: string, approved: boolean) => Promise<void>
+      respondToolApproval: (
+        requestId: string,
+        approved: boolean,
+        options?: PreloadToolApprovalResponseOptions
+      ) => Promise<void>
       listPhiPlugins: () => Promise<PhiPluginListItem[]>
       listPluginInstallJobs: () => Promise<PluginInstallJob[]>
       getPhiPluginCatalogDetail: (id: string) => Promise<PhiPluginCatalogDetailResult>

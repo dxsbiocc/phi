@@ -22,7 +22,12 @@ import { LabeledIconButton } from '../../components/LabeledIconButton'
 import { PhiIcons } from '../../icons'
 import { useUiLanguage } from '../../lib/i18n'
 import type { RendererApi } from '../../types'
-import { usePlanRuns, type OnReplanPrompt, type PlanRunsController } from './hooks/usePlanRuns'
+import {
+  formatPlanRunActionError,
+  usePlanRuns,
+  type OnReplanPrompt,
+  type PlanRunsController
+} from './hooks/usePlanRuns'
 import { planCopy } from './lib/planCopy'
 import { stopPlan } from './lib/stopPlan'
 import { planRunProgress, planStepRetryNeedsConfirmation } from './lib/planRunView'
@@ -326,7 +331,7 @@ export function PlanRunPanel({
         />
         {controller.error && !controller.rollbackPending ? (
           <Alert severity="error" sx={{ mx: 2, mb: 1 }}>
-            {controller.error}
+            {formatPlanRunActionError(controller.error)}
           </Alert>
         ) : null}
       </Collapse>

@@ -128,6 +128,7 @@ class ClientProxyModelAccessImpl implements ClientProxyModelAccess {
   private readonly reconnect: ModelProxyReconnectController
   private readonly listeners = new Set<ModelAccessChangeListener>()
   private readonly publishedModels = new Set<Model<Api>>()
+  private readonly publishedCursorModels = new Set<Model<Api>>()
   private configuredModels: readonly Model<Api>[] = Object.freeze([])
   private descriptors: readonly SafeModelDescriptor[] = Object.freeze([])
   private cursorRoute: string | undefined
@@ -242,9 +243,15 @@ class ClientProxyModelAccessImpl implements ClientProxyModelAccess {
       model.baseUrl = configured.baseUrl
       model.transport = 'pi-native'
     }
+    if (configured.cursor) {
+      for (const model of this.publishedCursorModels) {
+        model.baseUrl = configured.cursor.baseUrl
+      }
+    }
     this.registerProxyProviders(providers, configured.baseUrl)
     this.cursorRoute = configured.cursor?.baseUrl
-    // Provider override, not a row edit: the SDK rebuilds rows and a child session resolves its model again.
+    // Keep both the provider override (survives SDK catalog rebuilds) and in-place row updates
+    // on previously published Cursor models so live sessions and subagents follow tunnel reconnects.
     if (configured.cursor) {
       this.modelRegistry.registerProvider(CURSOR_PROVIDER, { baseUrl: configured.cursor.baseUrl })
     }
@@ -252,7 +259,7 @@ class ClientProxyModelAccessImpl implements ClientProxyModelAccess {
     const descriptors: SafeModelDescriptor[] = []
     for (const descriptor of configured.models) {
       if (descriptor.provider === CURSOR_PROVIDER) {
-        const model = this.publishCursorModel(descriptor)
+        const model = this.publishCursorModel(descriptor, configured.cursor?.baseUrl)
         if (model) {
           nextModels.push(model)
           descriptors.push(descriptor)
@@ -312,11 +319,16 @@ class ClientProxyModelAccessImpl implements ClientProxyModelAccess {
    * Cursor runs its agent protocol and tool handlers here, so only the bundled row's endpoint
    * changes. A model the desktop discovered but this build does not bundle cannot run here.
    */
-  private publishCursorModel(descriptor: SafeModelDescriptor): Model<Api> | undefined {
+  private publishCursorModel(
+    descriptor: SafeModelDescriptor,
+    cursorBaseUrl?: string
+  ): Model<Api> | undefined {
     const model = this.modelRegistry.find(descriptor.provider, descriptor.id)
     if (!model || model.api !== 'cursor-agent') return undefined
+    if (cursorBaseUrl) model.baseUrl = cursorBaseUrl
     model.contextWindow = descriptor.contextWindow ?? model.contextWindow
     model.maxTokens = descriptor.maxTokens ?? model.maxTokens
+    this.publishedCursorModels.add(model)
     return model
   }
 

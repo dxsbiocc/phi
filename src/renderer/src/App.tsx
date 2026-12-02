@@ -128,7 +128,9 @@ import {
   useSessionStore,
   sessionStateKey,
   sessionAgentEventStates,
-  cacheSessionAgentEventState
+  cacheSessionAgentEventState,
+  pendingApprovalsBySession,
+  removePendingApproval
 } from './stores/sessionStore'
 import { getRendererApi } from './lib/rendererApi'
 import { useWindowFullscreen } from './lib/useWindowFullscreen'
@@ -203,7 +205,8 @@ import type {
   PromptTarget,
   Project,
   SessionSummary,
-  SkillSummary
+  SkillSummary,
+  ToolApprovalResponseOptions
 } from './types'
 
 const isMac = typeof window !== 'undefined' && window.platform === 'darwin'
@@ -362,6 +365,25 @@ function App(): React.JSX.Element {
     onRespondToolApproval,
     onRespondAgentUserInteraction
   } = useSessionStore()
+  const handleRespondToolApproval = useCallback(
+    async (
+      requestId: string,
+      approved: boolean,
+      options?: ToolApprovalResponseOptions
+    ): Promise<void> => {
+      if (!options?.alwaysAllowInSession) {
+        await onRespondToolApproval(requestId, approved)
+        return
+      }
+      const activeKey = useSessionStore.getState().activeAgentEventStateKey
+      removePendingApproval(requestId)
+      setPendingApproval((activeKey && pendingApprovalsBySession.get(activeKey)) || null)
+      await getRendererApi().respondToolApproval(requestId, approved, options)
+      await refreshSessions()
+      useSessionStore.getState().setProjectSessionRefreshKey((key) => key + 1)
+    },
+    [onRespondToolApproval, refreshSessions, setPendingApproval]
+  )
   const messages = agentEventState.messages
   // Stopping a run clears both interaction channels at once; the setters are stable.
   const clearPendingInteractions = useCallback((): void => {
@@ -3818,7 +3840,7 @@ function App(): React.JSX.Element {
               text: item.text || appCopy.imageCount(item.sendOptions?.images?.length ?? 0)
             }))}
             queuedPromptsPaused={queuedPromptsPaused}
-            onRespondApproval={onRespondToolApproval}
+            onRespondApproval={handleRespondToolApproval}
             onRespondUserInteraction={onRespondAgentUserInteraction}
             onSendQueuedPrompt={onSendQueuedPrompt}
             onEditQueuedPrompt={onEditQueuedPrompt}
@@ -4680,7 +4702,7 @@ function App(): React.JSX.Element {
           onUpdateProjectDefaults={onUpdateProjectDefaults}
           onProjectUpdated={onProjectUpdated}
           onOpenApprovalSession={onOpenApprovalSession}
-          onRespondToolApproval={onRespondToolApproval}
+          onRespondToolApproval={handleRespondToolApproval}
           themeMode={themeMode}
           setThemeMode={setThemeMode}
           themePalette={themePalette}

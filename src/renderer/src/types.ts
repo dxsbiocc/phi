@@ -168,7 +168,7 @@ import type {
   SessionModeRendererApi,
   SessionSummary,
   SessionSwitchResult,
-  ToolApprovalRequest
+  ToolApprovalRequest as BaseToolApprovalRequest
 } from './lib/sessionTypes'
 export type {
   CurrentSession,
@@ -180,9 +180,22 @@ export type {
   SessionStatus,
   SessionSummary,
   SessionSwitchResult,
-  ToolApprovalRequest,
   UnreadKind
 } from './lib/sessionTypes'
+
+export interface ToolApprovalOutsideProject {
+  path: string
+  directory?: string
+  readOnly: boolean
+}
+
+export interface ToolApprovalResponseOptions {
+  alwaysAllowInSession?: boolean
+}
+
+export interface ToolApprovalRequest extends BaseToolApprovalRequest {
+  outsideProject?: ToolApprovalOutsideProject
+}
 export type {
   ActiveAuthPrompt,
   AuthEvent,
@@ -774,7 +787,11 @@ export interface RendererApi
   onSessionChanged: (cb: (session: CurrentSession) => void) => () => void
   onToolApprovalRequest: (cb: (event: ToolApprovalRequest) => void) => () => void
   onToolApprovalCancelled: (cb: (requestId?: string) => void) => () => void
-  respondToolApproval: (requestId: string, approved: boolean) => Promise<void>
+  respondToolApproval: (
+    requestId: string,
+    approved: boolean,
+    options?: ToolApprovalResponseOptions
+  ) => Promise<void>
   showPendingRequests: () => Promise<void>
   pickPackageRegistryDirectory: () => Promise<string | null>
   pickPackageArchive: () => Promise<string | null>

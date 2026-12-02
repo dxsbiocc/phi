@@ -48,6 +48,30 @@ import {
 } from './completion-metadata'
 import { rejectKernelAuthPrompt } from './auth-prompt'
 
+const KERNEL_ABORT_CHILDREN_TIMEOUT_MS = 3_500
+
+async function raceAbortGrace(work: Promise<unknown>, timeoutMs: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let timedOut = false
+  const settled = work.catch((error) => {
+    if (!timedOut) throw error
+  })
+  try {
+    await Promise.race([
+      settled,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(() => {
+          timedOut = true
+          resolve()
+        }, timeoutMs)
+        timer.unref?.()
+      })
+    ])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
+
 type WorkerCall = (method: string, params: unknown) => Promise<unknown>
 
 export type WorkerKernelAdapterOptions = {
@@ -510,10 +534,14 @@ export function createWorkerKernelAdapter(
       if (activeRunId) cancelledRuns.add(activeRunId)
       // Plan children are kernel-owned. Mark their steps interrupted before stopAll
       // cancels them, or the executor will treat cancellation as a failed attempt.
-      // A bookkeeping failure must not block the stop itself.
-      await plans.interruptRunningSteps(sessionId).catch(() => undefined)
+      // Start the main abort concurrently and bound child cancellation waits so a
+      // stuck child process cannot stall Stop for 30+ seconds.
+      const stopChildren = plans
+        .interruptRunningSteps(sessionId)
+        .catch(() => undefined)
+        .then(() => agentRuns.stopAll(sessionId))
       const [childAbort, mainAbort] = await Promise.allSettled([
-        agentRuns.stopAll(sessionId),
+        raceAbortGrace(stopChildren, KERNEL_ABORT_CHILDREN_TIMEOUT_MS),
         callWorker('session.abort', { sessionId })
       ])
       if (mainAbort.status === 'rejected') {

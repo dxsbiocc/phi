@@ -4,6 +4,16 @@ import { BrowserWindow } from 'electron'
 import type { InlineExtension } from './runtime/runtime-adapter'
 import { planModeToolDecision } from './engine/phi-extension'
 import { classifyXdevCall } from './engine/phi-extension/lib/rpc-xdev'
+import {
+  describeOutsideProjectApproval,
+  inferOutsideProjectDirectoryScope,
+  SessionOutsideProjectGrantStore,
+  type OutsideProjectApprovalMetadata
+} from './outside-project-session-grants'
+
+export interface ToolApprovalResponseOptions {
+  alwaysAllowInSession?: boolean
+}
 
 export interface ToolApprovalRequest {
   requestId: string
@@ -19,6 +29,7 @@ export interface ToolApprovalRequest {
   toolName: string
   command?: string
   summary: string
+  outsideProject?: OutsideProjectApprovalMetadata
   browser?: {
     origin: string
     action: 'click' | 'typeText' | 'scroll' | 'keypress'
@@ -86,6 +97,20 @@ interface ApprovalDecision {
 }
 
 const pendingApprovals = new Map<string, PendingApproval>()
+const sessionOutsideProjectGrants = new SessionOutsideProjectGrantStore()
+
+export function clearSessionOutsideProjectGrants(sessionId: string): void {
+  sessionOutsideProjectGrants.clearSession(sessionId)
+}
+
+export function hasSessionOutsideProjectGrant(
+  sessionId: string,
+  toolName: string,
+  outsidePath: string,
+  cwd?: string
+): boolean {
+  return sessionOutsideProjectGrants.isAllowed(sessionId, toolName, outsidePath, cwd)
+}
 
 // Without the instruction models retry the denied action or route around it.
 export const TOOL_DENIED_REASON =
@@ -185,17 +210,71 @@ function createAbortErrorMessage(signal: AbortSignal | undefined): string {
   return signal?.aborted ? '操作已取消' : TOOL_DENIED_REASON
 }
 
+function notifyApprovalAutoDismissed(responder: unknown, requestId: string): void {
+  const send =
+    typeof responder === 'object' && responder !== null
+      ? (responder as { send?: unknown }).send
+      : undefined
+  if (typeof send !== 'function') return
+  try {
+    send.call(responder, IPC.tool.approvalCancelled, requestId)
+  } catch {
+    // Window may have already closed; the pending request is already settled.
+  }
+}
+
+function autoApproveMatchingOutsideProjectPendings(sessionId: string, responder: unknown): void {
+  for (const other of [...pendingApprovals.values()]) {
+    const outside = other.request.outsideProject
+    if (
+      other.responder !== responder ||
+      other.request.sessionId !== sessionId ||
+      !outside?.readOnly ||
+      !sessionOutsideProjectGrants.isAllowed(
+        sessionId,
+        other.request.toolName,
+        outside.path,
+        other.request.cwd
+      )
+    ) {
+      continue
+    }
+    other.settle({ approved: true, cancelled: false })
+    notifyApprovalAutoDismissed(responder, other.request.requestId)
+  }
+}
+
+function grantSessionOutsideDirectoryIfRequested(
+  request: ToolApprovalRequest,
+  approved: boolean,
+  options: ToolApprovalResponseOptions | undefined
+): string | undefined {
+  if (!approved || options?.alwaysAllowInSession !== true) return undefined
+  if (!request.sessionId || !request.outsideProject?.readOnly || !request.outsideProject.directory)
+    return undefined
+  sessionOutsideProjectGrants.grant(request.sessionId, request.outsideProject.directory)
+  return request.sessionId
+}
+
 export function resolveToolApproval(
   requestId: string,
   approved: boolean,
-  responder: unknown
+  responder: unknown,
+  options?: ToolApprovalResponseOptions
 ): boolean {
   if (typeof requestId !== 'string' || requestId.length === 0 || requestId.length > 256)
     return false
   if (typeof approved !== 'boolean') return false
   const pending = pendingApprovals.get(requestId)
   if (!pending || pending.responder !== responder) return false
+
+  const grantedSessionId = grantSessionOutsideDirectoryIfRequested(
+    pending.request,
+    approved,
+    options
+  )
   pending.settle({ approved, cancelled: false })
+  if (grantedSessionId) autoApproveMatchingOutsideProjectPendings(grantedSessionId, responder)
   return true
 }
 
@@ -376,6 +455,17 @@ export async function requestToolApproval(
   return decision.cancelled ? 'cancelled' : decision.approved ? 'approved' : 'denied'
 }
 
+function normalizeRuntimeRequest(request: Readonly<ToolApprovalRequest>): ToolApprovalRequest {
+  if (!request.outsideProject?.readOnly || request.outsideProject.directory) return { ...request }
+  const directory = inferOutsideProjectDirectoryScope(request.outsideProject.path, {
+    cwd: request.cwd
+  })
+  return {
+    ...request,
+    outsideProject: { ...request.outsideProject, ...(directory ? { directory } : {}) }
+  }
+}
+
 /** Main-owned RPC requests retain their attested session/run identity in the existing UI. */
 export async function requestRuntimeToolApproval(
   request: Readonly<ToolApprovalRequest>,
@@ -391,7 +481,18 @@ export async function requestRuntimeToolApproval(
     pendingApprovals.has(request.requestId)
   )
     return 'cancelled'
-  const decision = await waitForApproval({ ...request }, getWindow(), [signal])
+  const outside = request.outsideProject
+  if (
+    outside?.readOnly &&
+    sessionOutsideProjectGrants.isAllowed(
+      request.sessionId,
+      request.toolName,
+      outside.path,
+      request.cwd
+    )
+  )
+    return 'approved'
+  const decision = await waitForApproval(normalizeRuntimeRequest(request), getWindow(), [signal])
   return decision.cancelled ? 'cancelled' : decision.approved ? 'approved' : 'denied'
 }
 
@@ -456,6 +557,73 @@ function outsideProjectPath(event: unknown): string | undefined {
   return typeof path === 'string' && path ? path : undefined
 }
 
+function approvalDigestFields(
+  toolName: string,
+  input: Record<string, unknown>
+): Partial<Pick<ToolApprovalRequest, 'command' | 'approvalDigest'>> {
+  if (toolName === 'bash' && typeof input.command === 'string') {
+    return { command: input.command, approvalDigest: bashApprovalDigest(input) }
+  }
+  if (toolName === 'write' && typeof input.path === 'string' && typeof input.content === 'string') {
+    return { approvalDigest: writeApprovalDigest(input) }
+  }
+  if (
+    toolName === 'edit' &&
+    typeof input.path === 'string' &&
+    typeof input.old_string === 'string' &&
+    typeof input.new_string === 'string'
+  ) {
+    return { approvalDigest: editApprovalDigest(input) }
+  }
+  return {}
+}
+
+function buildToolApprovalRequest(input: {
+  event: {
+    toolName: string
+    input: Record<string, unknown>
+    toolCallId?: unknown
+    agentRunId?: unknown
+  }
+  classified: 'exec' | 'read' | 'write' | undefined
+  context: ToolApprovalContext | null
+  outsideProject?: string
+  outsideMeta?: OutsideProjectApprovalMetadata
+}): ToolApprovalRequest {
+  const { event, classified, context, outsideProject, outsideMeta } = input
+  return {
+    requestId: randomUUID(),
+    ...(typeof event.toolCallId === 'string' ? { toolCallId: event.toolCallId } : {}),
+    ...(typeof event.agentRunId === 'string' ? { agentRunId: event.agentRunId } : {}),
+    ...(context
+      ? {
+          sessionId: context.sessionId,
+          ...(context.sessionPath ? { sessionPath: context.sessionPath } : {}),
+          ...(typeof context.sessionGeneration === 'number'
+            ? { sessionGeneration: context.sessionGeneration }
+            : {}),
+          runId: context.runId,
+          cwd: context.cwd,
+          ...(context.projectName ? { projectName: context.projectName } : {})
+        }
+      : {}),
+    toolName: event.toolName,
+    ...(outsideMeta ? { outsideProject: outsideMeta } : {}),
+    ...approvalDigestFields(event.toolName, event.input),
+    summary: [
+      outsideProject ? `访问项目外路径：${outsideProject}` : undefined,
+      event.toolName === 'write' || event.toolName === 'edit'
+        ? context?.writeScopeNote
+        : context?.scopeNote,
+      classified === 'exec' || classified === 'write'
+        ? summarizeClassifiedToolCall(event.toolName, event.input)
+        : summarizeToolCall(event.toolName, event.input)
+    ]
+      .filter(Boolean)
+      .join('\n')
+  }
+}
+
 // Gates local mutations, Composio execution/connection calls, and skill tools
 // classified as exec or write on an explicit renderer approval. Read-only tools
 // and script tools classified as read stay auto-approved. Used for projects whose
@@ -471,80 +639,47 @@ export function createApprovalExtension(
         const classified = options.classifyTool?.(event.toolName, event.input)
         // A call reaching outside the project is asked about in every permission mode.
         const outsideProject = outsideProjectPath(event)
-        if (!outsideProject && shouldSkipLocalApproval(event, classified, options.shouldGate)) {
+        const skipLocalApproval = shouldSkipLocalApproval(event, classified, options.shouldGate)
+        if (!outsideProject && skipLocalApproval) return undefined
+
+        if (options.signal?.aborted || ctx.signal?.aborted) {
+          return { block: true, reason: createAbortErrorMessage(options.signal ?? ctx.signal) }
+        }
+
+        const context = options.getContext?.(event) ?? null
+        const outsideMeta = outsideProject
+          ? describeOutsideProjectApproval(event.toolName, outsideProject, context?.cwd)
+          : undefined
+        if (
+          outsideMeta?.readOnly &&
+          skipLocalApproval &&
+          context?.sessionId &&
+          sessionOutsideProjectGrants.isAllowed(
+            context.sessionId,
+            event.toolName,
+            outsideMeta.path,
+            context.cwd
+          )
+        ) {
           return undefined
         }
 
-        if (options.signal?.aborted || ctx.signal?.aborted) {
-          return {
-            block: true,
-            reason: createAbortErrorMessage(options.signal ?? ctx.signal)
-          }
-        }
-
-        const requestId = randomUUID()
-        const context = options.getContext?.(event) ?? null
         const window = options.getWindow ? options.getWindow() : getActiveWindow()
-        const request: ToolApprovalRequest = {
-          requestId,
-          ...(typeof event.toolCallId === 'string' ? { toolCallId: event.toolCallId } : {}),
-          ...(typeof event.agentRunId === 'string' ? { agentRunId: event.agentRunId } : {}),
-          ...(context
-            ? {
-                sessionId: context.sessionId,
-                ...(context.sessionPath ? { sessionPath: context.sessionPath } : {}),
-                ...(typeof context.sessionGeneration === 'number'
-                  ? { sessionGeneration: context.sessionGeneration }
-                  : {}),
-                runId: context.runId,
-                cwd: context.cwd,
-                ...(context.projectName ? { projectName: context.projectName } : {})
-              }
-            : {}),
-          toolName: event.toolName,
-          ...(event.toolName === 'bash' && typeof event.input.command === 'string'
-            ? {
-                command: event.input.command,
-                approvalDigest: bashApprovalDigest(event.input)
-              }
-            : {}),
-          ...(event.toolName === 'write' &&
-          typeof event.input.path === 'string' &&
-          typeof event.input.content === 'string'
-            ? { approvalDigest: writeApprovalDigest(event.input) }
-            : {}),
-          ...(event.toolName === 'edit' &&
-          typeof event.input.path === 'string' &&
-          typeof event.input.old_string === 'string' &&
-          typeof event.input.new_string === 'string'
-            ? { approvalDigest: editApprovalDigest(event.input) }
-            : {}),
-          summary: [
-            outsideProject ? `访问项目外路径：${outsideProject}` : undefined,
-            event.toolName === 'write' || event.toolName === 'edit'
-              ? context?.writeScopeNote
-              : context?.scopeNote,
-            classified === 'exec' || classified === 'write'
-              ? summarizeClassifiedToolCall(event.toolName, event.input)
-              : summarizeToolCall(event.toolName, event.input)
-          ]
-            .filter(Boolean)
-            .join('\n')
-        }
+        const request = buildToolApprovalRequest({
+          event,
+          classified,
+          context,
+          outsideProject,
+          outsideMeta
+        })
         options.onApprovalRequested?.(request)
         const decision = await waitForApproval(request, window, [options.signal, ctx.signal])
-        if (decision.cancelled) {
-          options.onApprovalCancelled?.(request)
-        } else {
-          options.onApprovalResolved?.(request, decision.approved)
-        }
+        if (decision.cancelled) options.onApprovalCancelled?.(request)
+        else options.onApprovalResolved?.(request, decision.approved)
 
         return decision.approved
           ? undefined
-          : {
-              block: true,
-              reason: createAbortErrorMessage(options.signal ?? ctx.signal)
-            }
+          : { block: true, reason: createAbortErrorMessage(options.signal ?? ctx.signal) }
       })
     }
   }

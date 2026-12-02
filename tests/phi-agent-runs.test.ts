@@ -127,17 +127,25 @@ function launch(
 
 // ── registry ─────────────────────────────────────────────────────────────
 
-test('host-origin prose is partial while tool-origin prose stays completed', async () => {
+test('both host-origin and tool-origin prose without declared completion become partial', async () => {
   const registry = new AgentRunRegistry()
   const prose = async (): Promise<AgentRunResult> => ({
     text: 'The glob result does not meet the listing criterion.',
     toolCalls: 1
   })
+  const declared = async (): Promise<AgentRunResult> => ({
+    text: '<phi_agent_result>{"status":"completed","missingInputs":[]}</phi_agent_result>\nVerified listing.',
+    toolCalls: 1
+  })
   const host = await launch(registry, prose, { origin: 'host', background: true }).done
   const tool = await launch(registry, prose).done
+  const toolDeclared = await launch(registry, declared).done
   assert.equal(host.reportStatus, 'partial')
   assert.equal(host.report, 'The glob result does not meet the listing criterion.')
-  assert.equal(tool.reportStatus, 'completed')
+  assert.equal(tool.reportStatus, 'partial')
+  assert.equal(tool.report, 'The glob result does not meet the listing criterion.')
+  assert.equal(toolDeclared.reportStatus, 'completed')
+  assert.equal(toolDeclared.report, 'Verified listing.')
 })
 
 test('a launched run resolves to a done snapshot carrying the trimmed report', async () => {
@@ -530,7 +538,14 @@ test('a background run does not push updates through the finished tool call', as
 test('a foreground delegation waits for the report, as before', async () => {
   const registry = new AgentRunRegistry()
   const result = await executeTool(
-    buildAgentTool(WRAPPER, async () => ({ text: 'report', toolCalls: 2 }), registry),
+    buildAgentTool(
+      WRAPPER,
+      async () => ({
+        text: '<phi_agent_result>{"status":"completed","missingInputs":[]}</phi_agent_result>\nreport',
+        toolCalls: 2
+      }),
+      registry
+    ),
     'call',
     { task: 'go' }
   )

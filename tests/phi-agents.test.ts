@@ -998,7 +998,10 @@ test('the tool passes the trimmed task to the runner and returns its report', as
   const seen: string[] = []
   const runner: AgentRunner = async (request) => {
     seen.push(request.task)
-    return { text: 'Ran fastqc; outputs in /tmp/out.', toolCalls: 3 }
+    return {
+      text: '<phi_agent_result>{"status":"completed","missingInputs":[]}</phi_agent_result>\nRan fastqc; outputs in /tmp/out.',
+      toolCalls: 3
+    }
   }
   const result = await executeTool(buildAgentTool(WRAPPER, runner), 'call-1', {
     task: '  run fastqc  '
