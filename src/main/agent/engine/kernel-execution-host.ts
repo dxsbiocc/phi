@@ -15,6 +15,62 @@ import {
   type RunCompletion
 } from './kernel-session-support'
 
+export interface KernelExecutionHostOptions {
+  readonly reconnectMaxAttempts?: number
+  readonly reconnectBackoffMs?: readonly number[]
+  readonly sleep?: (ms: number, signal: AbortSignal) => Promise<void>
+}
+
+const DEFAULT_RECONNECT_MAX_ATTEMPTS = 3
+const DEFAULT_RECONNECT_BACKOFF_MS: readonly number[] = [500, 1_500]
+
+const NON_RETRYABLE_RECONNECT_CODES = new Set<string>([
+  'INVALID_ARGUMENT',
+  'INVALID_MANIFEST',
+  'UNSUPPORTED_PLATFORM',
+  'HASH_MISMATCH',
+  'PERMISSION_DENIED',
+  'INSUFFICIENT_SPACE',
+  'HELPER_UNAVAILABLE',
+  'CAPABILITY_UNAVAILABLE',
+  'AUTH_REQUIRED',
+  'PROTOCOL_MISMATCH',
+  'VERSION_UNSUPPORTED',
+  'INVALID_PARAMS'
+])
+
+function isNonRetryableReconnectError(error: unknown): boolean {
+  let current: unknown = error
+  for (let depth = 0; depth < 5; depth += 1) {
+    if (!current || typeof current !== 'object') return false
+    const code = Reflect.get(current, 'code')
+    if (typeof code === 'string' && NON_RETRYABLE_RECONNECT_CODES.has(code)) {
+      return true
+    }
+    current = Reflect.get(current, 'cause')
+  }
+  return false
+}
+
+function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.reject(signal.reason)
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = (): void => {
+      clearTimeout(timer)
+      reject(signal.reason)
+    }
+    const timer = setTimeout(
+      () => {
+        signal.removeEventListener('abort', onAbort)
+        resolve()
+      },
+      Math.max(0, ms)
+    )
+    timer.unref?.()
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
 export class KernelExecutionHost {
   private connection?: KernelSessionConnection
   private connecting?: Promise<KernelSessionConnection>
@@ -29,12 +85,24 @@ export class KernelExecutionHost {
   private readonly lifetime = new AbortController()
   private readonly runs = new Map<string, PendingRun>()
   private readonly lateHostHandlers = new Map<string, () => void>()
+  private readonly reconnectMaxAttempts: number
+  private readonly reconnectBackoffMs: readonly number[]
+  private readonly sleep: (ms: number, signal: AbortSignal) => Promise<void>
 
   constructor(
     readonly key: string,
     private readonly factory: KernelSessionFactory,
-    private readonly launcher: KernelSessionLauncher
-  ) {}
+    private readonly launcher: KernelSessionLauncher,
+    options?: KernelExecutionHostOptions
+  ) {
+    const rawAttempts = options?.reconnectMaxAttempts
+    this.reconnectMaxAttempts =
+      typeof rawAttempts === 'number' && Number.isFinite(rawAttempts)
+        ? Math.max(1, Math.floor(rawAttempts))
+        : DEFAULT_RECONNECT_MAX_ATTEMPTS
+    this.reconnectBackoffMs = options?.reconnectBackoffMs ?? DEFAULT_RECONNECT_BACKOFF_MS
+    this.sleep = options?.sleep ?? abortableSleep
+  }
 
   async client(params: PhiSessionCreateParams, signal: AbortSignal): Promise<KernelSessionClient> {
     signal.throwIfAborted()
@@ -118,6 +186,10 @@ export class KernelExecutionHost {
       this.lifetime.signal
     )
       .then(async (connection) => {
+        if (this.stopped || this.lifetime.signal.aborted) {
+          await connection.close().catch(() => undefined)
+          throw this.lifetime.signal.reason ?? new Error('Kernel execution host closed')
+        }
         configureClient(connection.client)
         this.factory.assertConnectionIdentity(params, connection)
         this.connection = connection
@@ -148,17 +220,87 @@ export class KernelExecutionHost {
     this.connection = undefined
   }
 
+  private shouldAbortRecovery(): boolean {
+    return this.stopped || this.lifetime.signal.aborted || !this.factory.hasLiveSessions(this.key)
+  }
+
+  private reconnectDelayMs(retryIndex: number): number {
+    if (this.reconnectBackoffMs.length === 0) return 0
+    const delay =
+      this.reconnectBackoffMs[Math.min(retryIndex, this.reconnectBackoffMs.length - 1)] ?? 0
+    return Number.isFinite(delay) ? Math.max(0, delay) : 0
+  }
+
   private onClose(client: KernelSessionClient): void {
     if (!this.isCurrent(client)) return
     reportConnection({ layer: 'kernel', change: 'closed', target: this.key, reason: 'lost' })
     this.clearConnection()
-    if (this.stopped || !this.launchParams || !this.factory.hasLiveSessions(this.key)) return
-    this.recovering ??= this.connect(this.launchParams)
-      .then(() => undefined)
-      .catch((error) => this.factory.interruptHost(this.key, engineError(error)))
-      .finally(() => {
-        this.recovering = undefined
-      })
+    if (this.shouldAbortRecovery() || !this.launchParams) return
+    this.startRecovery(this.launchParams)
+  }
+
+  private startRecovery(params: PhiSessionCreateParams): void {
+    if (this.recovering) return
+    const slot: { active: boolean; run?: Promise<void> } = { active: true }
+    const clear = (): void => {
+      if (!slot.active) return
+      slot.active = false
+      if (slot.run && this.recovering === slot.run) this.recovering = undefined
+    }
+    slot.run = this.recover(params, clear).finally(clear)
+    if (slot.active) this.recovering = slot.run
+  }
+
+  private async recover(params: PhiSessionCreateParams, onFinish: () => void): Promise<void> {
+    let lastError: unknown
+    try {
+      for (let attempt = 1; attempt <= this.reconnectMaxAttempts; attempt += 1) {
+        if (this.shouldAbortRecovery()) return
+        const result = await this.attemptReconnect(params)
+        if (result.ok) return
+        lastError = result.error
+        if (!result.retryable || attempt >= this.reconnectMaxAttempts) break
+        const waited = await this.waitForReconnect(attempt - 1)
+        if (waited.error !== undefined) {
+          lastError = waited.error
+          break
+        }
+        if (!waited.continue) return
+      }
+      if (!this.shouldAbortRecovery() && lastError !== undefined) {
+        this.factory.interruptHost(this.key, engineError(lastError))
+      }
+    } finally {
+      onFinish()
+    }
+  }
+
+  private async attemptReconnect(
+    params: PhiSessionCreateParams
+  ): Promise<{ ok: true } | { ok: false; error?: unknown; retryable: boolean }> {
+    try {
+      const connection = await this.connect(params)
+      if (this.isCurrent(connection.client) || this.shouldAbortRecovery()) return { ok: true }
+      return {
+        ok: false,
+        error: new Error('Kernel connection closed during recovery.'),
+        retryable: true
+      }
+    } catch (error) {
+      if (this.shouldAbortRecovery()) return { ok: true }
+      return { ok: false, error, retryable: !isNonRetryableReconnectError(error) }
+    }
+  }
+
+  private async waitForReconnect(
+    retryIndex: number
+  ): Promise<{ continue: boolean; error?: unknown }> {
+    try {
+      await this.sleep(this.reconnectDelayMs(retryIndex), this.lifetime.signal)
+    } catch (error) {
+      return this.shouldAbortRecovery() ? { continue: false } : { continue: false, error }
+    }
+    return { continue: !this.shouldAbortRecovery() }
   }
 
   private onEvent(event: KernelEventFrame): void {

@@ -1,5 +1,5 @@
 import { chatCopy } from '../../features/chat/lib/chatCopy'
-import { useUiLanguage } from '../../lib/i18n'
+import { useUiLanguage, type UiLanguage } from '../../lib/i18n'
 import { Box, IconButton } from '@mui/material'
 import {
   memo,
@@ -25,7 +25,33 @@ import { PlanRunRecord } from '../../features/plan/PlanRunPanel'
 import { planReviewShownInTranscript } from '../../features/plan/lib/planReview'
 import { PhiIcons } from '../../icons'
 import { chatContentMaxWidth } from '../../layout'
-import { agentExecutionItemById, runningAgentRuns } from '../../lib/agentRunsOverview'
+import {
+  agentExecutionItemById,
+  runningAgentRuns,
+  type AgentRunOverviewEntry
+} from '../../lib/agentRunsOverview'
+import {
+  EMPTY_ROW_HEIGHTS,
+  EMPTY_STRING_SET,
+  USER_RESIZE_AUTO_SCROLL_SUPPRESSION_MS,
+  chatVirtualListScrollTop,
+  failedUserMessageStates,
+  filterTranscriptMessages,
+  isNearMessagesBottom,
+  mergeVirtualRowHeights,
+  messageMarkerFollowInput,
+  messageScrollMarker,
+  messagesCanScroll,
+  pruneVirtualRowHeights,
+  resolveChatVirtualWindow,
+  reuseEqualIdSet,
+  reuseEqualMap,
+  reuseEqualScrollMarker,
+  reuseEqualVisibleIdSet,
+  sameRenderGroup,
+  scrollMessagesElementToBottom,
+  type MessageScrollMarker
+} from '../../lib/chatListMemo'
 import {
   activeProcessingGroupIndex,
   groupMessages,
@@ -35,7 +61,6 @@ import {
 import { shouldCommitChatRowHeight, shouldFollowLatestContent } from '../../lib/chatScrollFollow'
 import {
   chatVirtualMinimumRowCount,
-  chatVirtualWindow,
   normalizedChatVirtualRowHeight,
   type ChatVirtualItem,
   type ChatVirtualViewport
@@ -43,88 +68,15 @@ import {
 import { useLostAgentRunsStore } from '../../stores/lostAgentRunsStore'
 import { latestTodoSnapshot, todoProgress } from '../../lib/todoPanel'
 import { forkUserMessageIdByAssistant } from '../../lib/chatFork'
-import type { AgentExecutionItem, ChatItem, ChatMessage, NotebookCellJumpTarget } from '../../types'
+import type { AgentExecutionItem, ChatItem, NotebookCellJumpTarget } from '../../types'
 import AgentRunsOverview from './AgentRunsOverview'
 import { ChatBubble } from './ChatBubble'
 import { ChatProcessingGroup } from './ChatProcessingGroup'
-import { type UserMessageRetryTarget, type UserMessageState } from './ChatUserMessage'
+import { type UserMessageRetryTarget } from './ChatUserMessage'
 import TodoStepPanel from './TodoStepPanel'
 import { type ChatContentResizeOptions } from './useCollapseResizeNotifier'
 
 const JumpToLatestIcon = PhiIcons.action.expand
-const BOTTOM_STICKINESS_THRESHOLD_PX = 48
-const USER_RESIZE_AUTO_SCROLL_SUPPRESSION_MS = 700
-function distanceFromMessagesBottom(element: HTMLDivElement): number {
-  return element.scrollHeight - element.scrollTop - element.clientHeight
-}
-
-function isNearMessagesBottom(element: HTMLDivElement): boolean {
-  return distanceFromMessagesBottom(element) <= BOTTOM_STICKINESS_THRESHOLD_PX
-}
-
-function messagesCanScroll(element: HTMLDivElement): boolean {
-  return element.scrollHeight - element.clientHeight > BOTTOM_STICKINESS_THRESHOLD_PX
-}
-
-function scrollMessagesElementToBottom(
-  element: HTMLDivElement,
-  behavior: ScrollBehavior = 'auto'
-): void {
-  if (typeof element.scrollTo === 'function') {
-    element.scrollTo({ top: element.scrollHeight, behavior })
-    return
-  }
-  element.scrollTop = element.scrollHeight
-}
-
-type MessageScrollMarker = {
-  firstId: string | null
-  lastId: string | null
-  lastRole: ChatItem['role'] | null
-  length: number
-}
-
-function messageScrollMarker(messages: ChatItem[]): MessageScrollMarker {
-  const first = messages[0] ?? null
-  const last = messages[messages.length - 1] ?? null
-  return {
-    firstId: first?.id ?? null,
-    lastId: last?.id ?? null,
-    lastRole: last?.role ?? null,
-    length: messages.length
-  }
-}
-
-function failedUserMessageStates(messages: ChatItem[]): Map<string, UserMessageState> {
-  const states = new Map<string, UserMessageState>()
-  let currentUser: (ChatMessage & { role: 'user' }) | null = null
-  let currentFailed = false
-
-  const flushCurrentUser = (): void => {
-    if (!currentUser) return
-    states.set(currentUser.id, currentFailed ? 'failed' : 'normal')
-  }
-
-  for (const message of messages) {
-    if (message.role === 'user') {
-      flushCurrentUser()
-      currentUser = message as ChatMessage & { role: 'user' }
-      currentFailed = false
-      continue
-    }
-
-    if (!currentUser) continue
-    if (
-      (message.role === 'run' && message.event === 'failed') ||
-      (message.role === 'error' && message.runId)
-    ) {
-      currentFailed = true
-    }
-  }
-
-  flushCurrentUser()
-  return states
-}
 
 type ChatGroupVirtualItem = ChatVirtualItem & { group: RenderGroup }
 
@@ -132,48 +84,78 @@ type ChatGroupVirtualItem = ChatVirtualItem & { group: RenderGroup }
 // group — moved onto each row's own top padding so a row's measured height
 // (used for virtual-window math) includes the gap that follows it.
 const CHAT_VIRTUAL_ROW_GAP_PT = 2
+const EMPTY_RUNNING_AGENTS: AgentRunOverviewEntry[] = []
+const FIRST_VIRTUAL_ROW_SX = {
+  display: 'flex',
+  flexDirection: 'column',
+  pt: 0,
+  minWidth: 0
+} as const
+const SUBSEQUENT_VIRTUAL_ROW_SX = {
+  display: 'flex',
+  flexDirection: 'column',
+  pt: CHAT_VIRTUAL_ROW_GAP_PT,
+  minWidth: 0
+} as const
 
-function chatVirtualListScrollTop(
-  scrollViewport: HTMLElement,
-  virtualList: HTMLElement | null
-): number {
-  if (!virtualList) return 0
-  const viewportRect = scrollViewport.getBoundingClientRect()
-  const listRect = virtualList.getBoundingClientRect()
-  return Math.max(0, scrollViewport.scrollTop + listRect.top - viewportRect.top)
+function useStableValue<T>(
+  next: T,
+  reuse: (previous: NoInfer<T>, candidate: NoInfer<T>) => NoInfer<T>
+): T {
+  const [cached, setCached] = useState(next)
+  const resolved = reuse(cached, next)
+  if (resolved !== cached) setCached(resolved)
+  return resolved
 }
 
-function ChatVirtualRowShell({
-  groupKey,
+function useStableIdSet(items: readonly { id: string }[]): ReadonlySet<string> {
+  const [cached, setCached] = useState<ReadonlySet<string>>(() =>
+    reuseEqualIdSet(EMPTY_STRING_SET, items)
+  )
+  const resolved = reuseEqualIdSet(cached, items)
+  if (resolved !== cached) setCached(resolved)
+  return resolved
+}
+
+type ChatVirtualRowShellProps = {
+  group: RenderGroup
+  index: number
+  uiLanguage: UiLanguage
+  onMeasure: (groupKey: string, element: HTMLDivElement | null) => void
+  renderGroup: (group: RenderGroup, index: number) => ReactNode
+}
+
+function chatVirtualRowShellPropsEqual(
+  prev: ChatVirtualRowShellProps,
+  next: ChatVirtualRowShellProps
+): boolean {
+  return (
+    prev.index === next.index &&
+    prev.uiLanguage === next.uiLanguage &&
+    prev.onMeasure === next.onMeasure &&
+    prev.renderGroup === next.renderGroup &&
+    sameRenderGroup(prev.group, next.group)
+  )
+}
+
+const ChatVirtualRowShell = memo(function ChatVirtualRowShell({
+  group,
   index,
   onMeasure,
-  children
-}: {
-  groupKey: string
-  index: number
-  onMeasure: (groupKey: string, element: HTMLDivElement | null) => void
-  children: ReactNode
-}): ReactNode {
-  useUiLanguage()
+  renderGroup
+}: ChatVirtualRowShellProps): ReactNode {
+  const groupKey = group.key
   const onRowRef = useCallback(
     (element: HTMLDivElement | null) => onMeasure(groupKey, element),
     [groupKey, onMeasure]
   )
 
   return (
-    <Box
-      ref={onRowRef}
-      sx={{
-        display: 'flex',
-        flexDirection: 'column',
-        pt: index === 0 ? 0 : CHAT_VIRTUAL_ROW_GAP_PT,
-        minWidth: 0
-      }}
-    >
-      {children}
+    <Box ref={onRowRef} sx={index === 0 ? FIRST_VIRTUAL_ROW_SX : SUBSEQUENT_VIRTUAL_ROW_SX}>
+      {renderGroup(group, index)}
     </Box>
   )
-}
+}, chatVirtualRowShellPropsEqual)
 
 export type ChatMessageListProps = {
   messages: ChatItem[]
@@ -240,7 +222,7 @@ const ChatMessageList = memo(function ChatMessageList({
   openPlanReviewId = null,
   loadPlanRun
 }: ChatMessageListProps): React.JSX.Element {
-  useUiLanguage()
+  const uiLanguage = useUiLanguage()
   const [scrollContainer, setScrollContainer] = useState<HTMLDivElement | null>(null)
   const [showJumpToLatest, setShowJumpToLatest] = useState(false)
   // Mirrors stickToBottomRef for the one place (the virtualCells memo below)
@@ -255,14 +237,17 @@ const ChatMessageList = memo(function ChatMessageList({
   const suppressAutoScrollUntilRef = useRef(0)
   const lastMessageMarkerRef = useRef<MessageScrollMarker | null>(null)
   const virtualListRef = useRef<HTMLDivElement | null>(null)
+  const messagesRef = useRef(messages)
   const lostAgentRuns = useLostAgentRunsStore((state) => state.lost)
-  const runningAgents = useMemo(
-    () => runningAgentRuns(messages, lostAgentRuns),
-    [messages, lostAgentRuns]
-  )
+  const runningAgents = useMemo(() => {
+    const entries = runningAgentRuns(messages, lostAgentRuns)
+    return entries.length === 0 ? EMPTY_RUNNING_AGENTS : entries
+  }, [messages, lostAgentRuns])
   const todoSnapshot = useMemo(() => latestTodoSnapshot(messages), [messages])
   const hasVisibleTodo = !!todoSnapshot && todoProgress(todoSnapshot).total > 0
-  const virtualRowObserversRef = useRef<Map<string, ResizeObserver>>(new Map())
+  const sharedRowObserverRef = useRef<ResizeObserver | null>(null)
+  const observedRowElementsRef = useRef<Map<string, HTMLDivElement>>(new Map())
+  const elementToGroupKeyRef = useRef<WeakMap<Element, string>>(new WeakMap())
   const pendingRowHeightsRef = useRef<Record<string, number>>({})
   const rowHeightFrameRef = useRef<number | null>(null)
   const scrollResetKeyRef = useRef(scrollResetKey)
@@ -280,22 +265,25 @@ const ChatMessageList = memo(function ChatMessageList({
     }
   }, [scrollResetKey])
   const virtualizationEnabledRef = useRef(false)
-  const visibleRowKeysRef = useRef<ReadonlySet<string>>(new Set())
+  const visibleRowKeysRef = useRef<ReadonlySet<string>>(EMPTY_STRING_SET)
+  const validRowKeysRef = useRef<ReadonlySet<string>>(EMPTY_STRING_SET)
   const transcriptMessages = useMemo(
     () =>
-      messages.filter(
-        (item) => item.role !== 'plan_review' || planReviewShownInTranscript(item, openPlanReviewId)
+      filterTranscriptMessages(messages, (item) =>
+        planReviewShownInTranscript(item, openPlanReviewId)
       ),
     [messages, openPlanReviewId]
   )
-  const currentMessageMarker = useMemo(
+  const rawMessageMarker = useMemo(
     () => messageScrollMarker(transcriptMessages),
     [transcriptMessages]
   )
+  const currentMessageMarker = useStableValue(rawMessageMarker, reuseEqualScrollMarker)
   const currentMessageMarkerRef = useRef(currentMessageMarker)
   useLayoutEffect(() => {
+    messagesRef.current = messages
     currentMessageMarkerRef.current = currentMessageMarker
-  }, [currentMessageMarker])
+  }, [currentMessageMarker, messages])
   const renderGroups = useMemo(
     () => groupMessages(transcriptMessages, { activeRun: isGenerating }),
     [isGenerating, transcriptMessages]
@@ -304,15 +292,18 @@ const ChatMessageList = memo(function ChatMessageList({
     () => activeProcessingGroupIndex(renderGroups, isGenerating),
     [isGenerating, renderGroups]
   )
-  const userMessageStates = useMemo(() => failedUserMessageStates(messages), [messages])
-  const assistantForkAnchors = useMemo(
+  const rawUserMessageStates = useMemo(() => failedUserMessageStates(messages), [messages])
+  const userMessageStates = useStableValue(rawUserMessageStates, reuseEqualMap)
+  const rawAssistantForkAnchors = useMemo(
     () => forkUserMessageIdByAssistant(transcriptMessages),
     [transcriptMessages]
   )
+  const assistantForkAnchors = useStableValue(rawAssistantForkAnchors, reuseEqualMap)
   const virtualItems = useMemo<ChatGroupVirtualItem[]>(
     () => renderGroups.map((group) => ({ id: group.key, group })),
     [renderGroups]
   )
+  const validRowKeys = useStableIdSet(virtualItems)
 
   const [virtualViewport, setVirtualViewport] = useState<ChatVirtualViewport>({
     scrollTop: scrollResetKey !== undefined ? (scrollPositionStore?.get(scrollResetKey) ?? 0) : 0,
@@ -321,101 +312,105 @@ const ChatMessageList = memo(function ChatMessageList({
   const [virtualRowHeightState, setVirtualRowHeightState] = useState<{
     resetKey: string | undefined
     heights: Record<string, number>
-  }>({ resetKey: scrollResetKey, heights: {} })
+  }>({ resetKey: scrollResetKey, heights: EMPTY_ROW_HEIGHTS })
   const virtualRowHeights = useMemo(
-    () => (virtualRowHeightState.resetKey === scrollResetKey ? virtualRowHeightState.heights : {}),
-    [scrollResetKey, virtualRowHeightState]
+    () =>
+      virtualRowHeightState.resetKey === scrollResetKey
+        ? pruneVirtualRowHeights(virtualRowHeightState.heights, validRowKeys)
+        : EMPTY_ROW_HEIGHTS,
+    [scrollResetKey, validRowKeys, virtualRowHeightState]
   )
 
-  const rawVirtualCells = useMemo(
-    () => chatVirtualWindow(virtualItems, virtualRowHeights, virtualViewport),
-    [virtualItems, virtualRowHeights, virtualViewport]
+  // While stuck to the bottom, resolveChatVirtualWindow forces the window to
+  // include the last group before the scroll sync catches up with a new row.
+  const virtualCells = useMemo(
+    () =>
+      resolveChatVirtualWindow(virtualItems, virtualRowHeights, virtualViewport, isStuckToBottom),
+    [isStuckToBottom, virtualItems, virtualRowHeights, virtualViewport]
   )
-  // While stuck to the bottom (the common case for an in-progress or freshly
-  // opened conversation), force the window to include the last group even
-  // before a real scrollTop has been measured (e.g. on first mount) or before
-  // the scroll-driven sync below has caught up with a just-appended message —
-  // otherwise the reader would briefly see the top of a long conversation
-  // instead of the newest message.
-  const virtualCells = useMemo(() => {
-    if (!isStuckToBottom || rawVirtualCells.endIndex >= virtualItems.length) {
-      return rawVirtualCells
-    }
-    return chatVirtualWindow(virtualItems, virtualRowHeights, {
-      scrollTop: rawVirtualCells.totalHeight,
-      viewportHeight: virtualViewport.viewportHeight
-    })
-  }, [
-    isStuckToBottom,
-    rawVirtualCells,
-    virtualItems,
-    virtualRowHeights,
-    virtualViewport.viewportHeight
-  ])
   useLayoutEffect(() => {
     virtualizationEnabledRef.current = virtualItems.length >= chatVirtualMinimumRowCount
-    visibleRowKeysRef.current = new Set(virtualCells.items.map(({ item }) => item.id))
-  }, [virtualCells.items, virtualItems.length])
+    visibleRowKeysRef.current = reuseEqualVisibleIdSet(
+      visibleRowKeysRef.current,
+      virtualCells.items
+    )
+    validRowKeysRef.current = validRowKeys
+  }, [validRowKeys, virtualCells.items, virtualItems.length])
 
   const flushRowHeights = useCallback((): void => {
     rowHeightFrameRef.current = null
     const pending = pendingRowHeightsRef.current
-    const pendingKeys = Object.keys(pending)
-    if (pendingKeys.length === 0) return
+    if (Object.keys(pending).length === 0) return
     pendingRowHeightsRef.current = {}
     const resetKey = scrollResetKeyRef.current
+    const currentValidKeys = validRowKeysRef.current
     setVirtualRowHeightState((current) => {
-      const base = current.resetKey === resetKey ? current.heights : {}
-      const changed =
-        current.resetKey !== resetKey || pendingKeys.some((key) => base[key] !== pending[key])
-      if (!changed) return current
-      return { resetKey, heights: { ...base, ...pending } }
+      const base = current.resetKey === resetKey ? current.heights : EMPTY_ROW_HEIGHTS
+      const nextHeights = mergeVirtualRowHeights(base, pending, currentValidKeys)
+      if (current.resetKey === resetKey && nextHeights === base) return current
+      return { resetKey, heights: nextHeights }
     })
   }, [])
 
-  const measureVirtualRow = useCallback(
-    (groupKey: string, element: HTMLDivElement | null): void => {
-      const existingObserver = virtualRowObserversRef.current.get(groupKey)
-      if (existingObserver) {
-        existingObserver.disconnect()
-        virtualRowObserversRef.current.delete(groupKey)
-      }
-      if (!element) return
-
-      const queueHeight = (): void => {
-        if (!element.isConnected) return
-        if (
-          !shouldCommitChatRowHeight({
-            virtualizationEnabled: virtualizationEnabledRef.current,
-            rowInWindow: visibleRowKeysRef.current.has(groupKey)
-          })
-        ) {
-          return
-        }
-        const height = normalizedChatVirtualRowHeight(element.getBoundingClientRect().height)
-        if (pendingRowHeightsRef.current[groupKey] === height) return
-        pendingRowHeightsRef.current[groupKey] = height
-        if (rowHeightFrameRef.current !== null) return
-        rowHeightFrameRef.current = window.requestAnimationFrame(flushRowHeights)
-      }
-
-      if (typeof ResizeObserver === 'undefined') {
-        queueHeight()
+  const queueRowHeight = useCallback(
+    (groupKey: string, element: Element): void => {
+      if (!element.isConnected) return
+      if (
+        !shouldCommitChatRowHeight({
+          virtualizationEnabled: virtualizationEnabledRef.current,
+          rowInWindow: visibleRowKeysRef.current.has(groupKey)
+        })
+      ) {
         return
       }
-      const observer = new ResizeObserver(queueHeight)
-      observer.observe(element)
-      virtualRowObserversRef.current.set(groupKey, observer)
-      queueHeight()
+      const height = normalizedChatVirtualRowHeight(element.getBoundingClientRect().height)
+      if (pendingRowHeightsRef.current[groupKey] === height) return
+      pendingRowHeightsRef.current[groupKey] = height
+      if (rowHeightFrameRef.current !== null) return
+      rowHeightFrameRef.current = window.requestAnimationFrame(flushRowHeights)
     },
     [flushRowHeights]
   )
 
+  const measureVirtualRow = useCallback(
+    (groupKey: string, element: HTMLDivElement | null): void => {
+      const previousElement = observedRowElementsRef.current.get(groupKey)
+      if (previousElement === element) return
+      if (previousElement) {
+        sharedRowObserverRef.current?.unobserve(previousElement)
+        elementToGroupKeyRef.current.delete(previousElement)
+        observedRowElementsRef.current.delete(groupKey)
+      }
+      if (!element) {
+        delete pendingRowHeightsRef.current[groupKey]
+        return
+      }
+
+      elementToGroupKeyRef.current.set(element, groupKey)
+      observedRowElementsRef.current.set(groupKey, element)
+      if (typeof ResizeObserver !== 'undefined') {
+        if (!sharedRowObserverRef.current) {
+          sharedRowObserverRef.current = new ResizeObserver((entries) => {
+            for (const entry of entries) {
+              const entryKey = elementToGroupKeyRef.current.get(entry.target)
+              if (entryKey !== undefined) queueRowHeight(entryKey, entry.target)
+            }
+          })
+        }
+        sharedRowObserverRef.current.observe(element)
+      }
+      queueRowHeight(groupKey, element)
+    },
+    [queueRowHeight]
+  )
+
   useEffect(() => {
-    const observers = virtualRowObserversRef.current
+    const observedElements = observedRowElementsRef.current
     return () => {
-      for (const observer of observers.values()) observer.disconnect()
-      observers.clear()
+      sharedRowObserverRef.current?.disconnect()
+      sharedRowObserverRef.current = null
+      observedElements.clear()
+      elementToGroupKeyRef.current = new WeakMap()
       if (rowHeightFrameRef.current !== null) {
         window.cancelAnimationFrame(rowHeightFrameRef.current)
         rowHeightFrameRef.current = null
@@ -460,10 +455,10 @@ const ChatMessageList = memo(function ChatMessageList({
 
   const openAgentSession = useCallback(
     (itemId: string): void => {
-      const item = agentExecutionItemById(messages, itemId)
+      const item = agentExecutionItemById(messagesRef.current, itemId)
       if (item) onOpenAgentSession?.(item)
     },
-    [messages, onOpenAgentSession]
+    [onOpenAgentSession]
   )
 
   const onMessagesContentResize = useCallback(
@@ -539,19 +534,10 @@ const ChatMessageList = memo(function ChatMessageList({
 
     const previousMarker = lastMessageMarkerRef.current
     lastMessageMarkerRef.current = currentMessageMarker
-    const replacedMessages =
-      !previousMarker ||
-      (previousMarker.length > 0 && previousMarker.firstId !== currentMessageMarker.firstId)
-    const userSubmittedMessage =
-      currentMessageMarker.lastRole === 'user' &&
-      currentMessageMarker.lastId !== previousMarker?.lastId
-
     if (
-      !shouldFollowLatestContent({
-        stuckToBottom: stickToBottomRef.current,
-        replacedMessages,
-        userSubmittedMessage
-      })
+      !shouldFollowLatestContent(
+        messageMarkerFollowInput(previousMarker, currentMessageMarker, stickToBottomRef.current)
+      )
     ) {
       return undefined
     }
@@ -760,12 +746,12 @@ const ChatMessageList = memo(function ChatMessageList({
           {virtualCells.items.map(({ item, index }) => (
             <ChatVirtualRowShell
               key={item.group.key}
-              groupKey={item.group.key}
+              group={item.group}
               index={index}
+              uiLanguage={uiLanguage}
               onMeasure={measureVirtualRow}
-            >
-              {renderGroup(item.group, index)}
-            </ChatVirtualRowShell>
+              renderGroup={renderGroup}
+            />
           ))}
           {virtualCells.afterHeight > 0 ? (
             <Box aria-hidden="true" sx={{ height: virtualCells.afterHeight }} />

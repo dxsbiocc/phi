@@ -1,6 +1,7 @@
 export const LOOP_WARN_IDENTICAL_FAILURES = 2
 export const LOOP_BLOCK_IDENTICAL_FAILURES = 2
 export const LOOP_WARN_CONSECUTIVE_ERRORS = 3
+export const MAX_PENDING_CALL_ARGS = 128
 
 const MAX_ARG_FINGERPRINT_CHARS = 512
 const MAX_ERROR_FINGERPRINT_CHARS = 200
@@ -236,7 +237,13 @@ export class ToolLoopGuard {
 
   markCallBlocked(toolCallId: string | undefined): void {
     if (!toolCallId) return
+    this.blockedCallIds.delete(toolCallId)
     this.blockedCallIds.add(toolCallId)
+    while (this.blockedCallIds.size > MAX_PENDING_CALL_ARGS) {
+      const oldest = this.blockedCallIds.values().next().value
+      if (oldest === undefined) break
+      this.blockedCallIds.delete(oldest)
+    }
     this.pendingCallArgs.delete(toolCallId)
   }
 
@@ -244,9 +251,10 @@ export class ToolLoopGuard {
     if (!toolCallId) return
     this.pendingCallArgs.delete(toolCallId)
     this.pendingCallArgs.set(toolCallId, args)
-    if (this.pendingCallArgs.size > MAX_TRACKED_FAILED_CALLS) {
+    while (this.pendingCallArgs.size > MAX_PENDING_CALL_ARGS) {
       const oldest = this.pendingCallArgs.keys().next().value
-      if (oldest !== undefined) this.pendingCallArgs.delete(oldest)
+      if (oldest === undefined) break
+      this.pendingCallArgs.delete(oldest)
     }
   }
 

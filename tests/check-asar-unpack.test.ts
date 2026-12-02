@@ -32,6 +32,7 @@ import {
 import {
   checkAsarUnpack,
   forbiddenAsarUnpackGlobs,
+  forbiddenExtraResourceMappings,
   globToRegExp,
   mismatchedOmpNotices,
   missingExtraResourceMappings,
@@ -436,6 +437,48 @@ test('deduplicated @oh-my-pi THIRD-PARTY-NOTICES.txt copies are SHA-256 identica
 
 test('electron-builder distributes the remote helper outside the asar', () => {
   assert.deepEqual(missingExtraResourceMappings(repoRoot), [])
+  assert.deepEqual(forbiddenExtraResourceMappings(repoRoot), [])
+})
+
+test('electron-builder does not ship retired phi-extension extraResources while keeping local worker asarUnpack intact', () => {
+  const config = parse(readFileSync(path.join(repoRoot, 'electron-builder.yml'), 'utf8')) as {
+    asarUnpack: string[]
+    extraResources?: Array<string | { from?: string; to?: string }>
+  }
+  assert.deepEqual(forbiddenExtraResourceMappings(repoRoot), [])
+  assert.deepEqual(
+    uncoveredPaths(config.asarUnpack, ['out/main/agent/engine/phi-extension/index.ts']),
+    []
+  )
+
+  const root = mkdtempSync(path.join(tmpdir(), 'phi-forbidden-extra-resources-'))
+  try {
+    writeFileSync(
+      path.join(root, 'electron-builder.yml'),
+      [
+        'extraResources:',
+        '  - from: src/main/agent/engine/phi-extension',
+        '    to: phi-extension',
+        '  - from: resources/remote-helper',
+        '    to: remote-helper',
+        'mac:',
+        '  extraResources:',
+        '    - src/main/agent/engine/phi-extension/index.ts',
+        'win:',
+        '  extraResources:',
+        '    - from: custom/source',
+        '      to: phi-extension/nested',
+        ''
+      ].join('\n')
+    )
+    assert.deepEqual(forbiddenExtraResourceMappings(root), [
+      'extraResources: src/main/agent/engine/phi-extension -> phi-extension (retired remote OMP phi-extension source)',
+      'mac.extraResources: src/main/agent/engine/phi-extension/index.ts (retired remote OMP phi-extension source)',
+      'win.extraResources: custom/source -> phi-extension/nested (retired remote OMP phi-extension source)'
+    ])
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 })
 
 test('asar check reports missing kernel and arch-specific Bun resource mappings', () => {

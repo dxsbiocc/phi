@@ -19,8 +19,15 @@ import {
   type RemoteOmpFailureDetail
 } from '../../../shared/errorCodes'
 import { remoteOmpFailureDetailForPersistence } from './session-event-payload-projection'
-import { clearPendingRemoteAutoPlanAfterTurn } from './pending-remote-auto-plan'
+import {
+  clearPendingRemoteAutoPlanAfterTurn,
+  readPendingRemoteAutoPlan
+} from './pending-remote-auto-plan'
 import type { RemoteKernelDeploymentProgress } from '../engine/kernel-client/remote'
+import {
+  RemoteDeploymentProgressThrottle,
+  type RemoteDeploymentProgressPayload
+} from './remote-deployment-progress-throttle'
 
 export interface SessionRunContext {
   signal: AbortSignal
@@ -47,6 +54,7 @@ export interface SessionRun {
 
 interface MutableSessionRun extends SessionRun {
   controller: AbortController
+  startedAtMs: number
   done: Promise<void>
 }
 interface RunApprovalState {
@@ -57,6 +65,7 @@ interface RunApprovalState {
 
 export interface SessionRunnerRegistryOptions {
   maxActiveRuns?: number
+  remoteDeploymentProgressIntervalMs?: number
   onSessionEvent?: (sessionId: string, event: StoredSessionEvent) => void
   onRunSettled?: (sessionId: string) => void
 }
@@ -96,22 +105,24 @@ function createStopReason(): Error {
   return new Error('运行已停止')
 }
 
-function runDurationMs(run: SessionRun, endedAt: string): number {
-  const started = Date.parse(run.startedAt)
-  const ended = Date.parse(endedAt)
-  if (!Number.isFinite(started) || !Number.isFinite(ended)) return 0
-  return Math.max(0, ended - started)
+function runDurationMs(run: MutableSessionRun, endedAtMs: number): number {
+  if (!Number.isFinite(run.startedAtMs) || !Number.isFinite(endedAtMs)) return 0
+  return Math.max(0, endedAtMs - run.startedAtMs)
 }
 
 export class SessionRunnerRegistry {
   private readonly maxActiveRuns: number
   private readonly activeRuns = new Map<string, MutableSessionRun>()
   private readonly approvalStates = new WeakMap<SessionRun, RunApprovalState>()
+  private readonly deploymentProgress: RemoteDeploymentProgressThrottle<SessionRun>
   private readonly onSessionEvent?: (sessionId: string, event: StoredSessionEvent) => void
   private readonly onRunSettled?: (sessionId: string) => void
 
   constructor(options: SessionRunnerRegistryOptions = {}) {
     this.maxActiveRuns = options.maxActiveRuns ?? DEFAULT_MAX_ACTIVE_RUNS
+    this.deploymentProgress = new RemoteDeploymentProgressThrottle({
+      intervalMs: options.remoteDeploymentProgressIntervalMs
+    })
     this.onSessionEvent = options.onSessionEvent
     this.onRunSettled = options.onRunSettled
   }
@@ -138,20 +149,33 @@ export class SessionRunnerRegistry {
     return [...this.activeRuns.values()]
   }
 
+  private emitRemoteKernelDeployment(
+    sessionId: string,
+    run: MutableSessionRun,
+    payload: RemoteDeploymentProgressPayload
+  ): void {
+    if (this.activeRuns.get(sessionId) !== run || run.signal.aborted) return
+    this.appendEvent(sessionId, {
+      type: 'remote_kernel_deployment_progress',
+      runId: run.runId,
+      ...payload
+    })
+  }
+
+  private flushDeploymentProgress(run: MutableSessionRun): void {
+    if (run.signal.aborted) {
+      this.deploymentProgress.clear(run)
+      return
+    }
+    this.deploymentProgress.flush(run)
+  }
+
   /** Persist pre-session kernel deployment progress against the Phi run that is waiting for it. */
   reportRemoteKernelDeployment(sessionId: string, progress: RemoteKernelDeploymentProgress): void {
     const run = this.activeRuns.get(sessionId)
     if (!run || run.signal.aborted) return
-    this.appendEvent(sessionId, {
-      type: 'remote_kernel_deployment_progress',
-      runId: run.runId,
-      phase: progress.phase,
-      ...(progress.file ? { file: progress.file } : {}),
-      ...(progress.variant ? { variant: progress.variant } : {}),
-      ...(progress.bytesTransferred !== undefined
-        ? { bytesTransferred: progress.bytesTransferred }
-        : {}),
-      ...(progress.totalBytes !== undefined ? { totalBytes: progress.totalBytes } : {})
+    this.deploymentProgress.report(run, progress, (payload) => {
+      this.emitRemoteKernelDeployment(sessionId, run, payload)
     })
   }
 
@@ -167,7 +191,7 @@ export class SessionRunnerRegistry {
       if (!state) {
         state = this.approvalState(parent)
       }
-      if (state.terminal.has(approvalId)) return
+      if (state.terminal.has(approvalId) || state.pending.has(approvalId)) return
       state.pending.add(approvalId)
     } else {
       if (!state?.pending.delete(approvalId)) return
@@ -185,10 +209,10 @@ export class SessionRunnerRegistry {
   }
   private approvalManifestPatch(
     parent: SessionRun,
-    state: RunApprovalState
+    state: RunApprovalState | undefined
   ): SessionManifestPatch | undefined {
     if (this.activeRuns.get(parent.sessionId) !== parent || parent.signal.aborted) return undefined
-    const pending = state.pending.size + state.mainPending.size > 0
+    const pending = state ? state.pending.size + state.mainPending.size > 0 : false
     parent.status = pending ? 'needs_approval' : 'running'
     return {
       status: parent.status,
@@ -196,17 +220,22 @@ export class SessionRunnerRegistry {
     }
   }
   private applyApprovalState(parent: SessionRun, state: RunApprovalState): void {
+    const previousStatus = parent.status
     const patch = this.approvalManifestPatch(parent, state)
-    if (patch) updateSessionManifest(parent.sessionId, patch)
+    if (patch && patch.status !== previousStatus) {
+      updateSessionManifest(parent.sessionId, patch)
+    }
   }
 
   private settleRunSuccess(
     input: StartSessionRunInput,
     run: MutableSessionRun
   ): StoredSessionEvent {
+    this.flushDeploymentProgress(run)
     const recordedFailure = run.signal.aborted ? undefined : input.getRecordedFailure?.()
     if (recordedFailure) {
-      const failedAt = new Date().toISOString()
+      const failedAtMs = Date.now()
+      const failedAt = new Date(failedAtMs).toISOString()
       const errorText = redactedErrorMessage(recordedFailure)
       run.outcome = 'failed'
       const terminalEvent = this.appendEvent(
@@ -215,7 +244,7 @@ export class SessionRunnerRegistry {
           type: 'run_failed',
           runId: input.runId,
           createdAt: failedAt,
-          durationMs: runDurationMs(run, failedAt),
+          durationMs: runDurationMs(run, failedAtMs),
           errorMessage: errorText
         },
         {
@@ -236,7 +265,8 @@ export class SessionRunnerRegistry {
       return terminalEvent
     }
 
-    const completedAt = new Date().toISOString()
+    const completedAtMs = Date.now()
+    const completedAt = new Date(completedAtMs).toISOString()
     run.outcome = run.signal.aborted ? 'stopped' : 'completed'
     const terminalEvent = this.appendEvent(
       input.sessionId,
@@ -244,7 +274,7 @@ export class SessionRunnerRegistry {
         type: run.outcome === 'stopped' ? 'run_interrupted' : 'run_completed',
         runId: input.runId,
         createdAt: completedAt,
-        durationMs: runDurationMs(run, completedAt)
+        durationMs: runDurationMs(run, completedAtMs)
       },
       {
         status: run.outcome === 'completed' ? 'completed_unread' : 'idle',
@@ -267,7 +297,9 @@ export class SessionRunnerRegistry {
     run: MutableSessionRun,
     error: unknown
   ): StoredSessionEvent {
-    const completedAt = new Date().toISOString()
+    this.flushDeploymentProgress(run)
+    const completedAtMs = Date.now()
+    const completedAt = new Date(completedAtMs).toISOString()
     const errorText = redactedErrorMessage(error)
     run.outcome = run.signal.aborted ? 'stopped' : 'failed'
     const terminalEvent = this.appendEvent(
@@ -276,7 +308,7 @@ export class SessionRunnerRegistry {
         type: run.outcome === 'stopped' ? 'run_interrupted' : 'run_failed',
         runId: input.runId,
         createdAt: completedAt,
-        durationMs: runDurationMs(run, completedAt),
+        durationMs: runDurationMs(run, completedAtMs),
         errorMessage: errorText,
         ...failureFields(error)
       },
@@ -298,29 +330,47 @@ export class SessionRunnerRegistry {
     return terminalEvent
   }
 
+  private clearPendingRemoteAutoPlanIfPresent(
+    input: StartSessionRunInput,
+    run: MutableSessionRun,
+    terminalEvent: StoredSessionEvent
+  ): void {
+    // The terminal event and settled manifest are durable before the planning taint is removed.
+    // Fast-path skip acquiring the marker lock and fsyncing the session directory when no
+    // matching remote automatic plan marker exists on disk.
+    try {
+      const directory = getSessionDir(input.sessionId)
+      const pendingMarker = readPendingRemoteAutoPlan(directory)
+      if (
+        pendingMarker.state !== 'pending' ||
+        pendingMarker.marker.phiSessionId !== input.sessionId ||
+        pendingMarker.marker.runId !== input.runId
+      ) {
+        return
+      }
+      const settled = findPhiSessionById(input.sessionId)
+      if (!settled || settled.lastRunOutcome !== run.outcome) return
+      clearPendingRemoteAutoPlanAfterTurn({
+        directory,
+        phiSessionId: input.sessionId,
+        runId: input.runId,
+        settledRunId: settled.currentRunId,
+        terminalEventRunId: terminalEvent.runId ?? ''
+      })
+    } catch {
+      // A retained marker safely constrains recovery; settlement must still finish.
+    }
+  }
+
   private finalizeRun(
     input: StartSessionRunInput,
     run: MutableSessionRun,
     terminalEvent: StoredSessionEvent | undefined
   ): void {
-    // The terminal event and settled manifest are durable before the planning taint is removed.
-    // A crash or failed cleanup leaves the marker in place and recovery read-only.
     if (terminalEvent) {
-      try {
-        const settled = findPhiSessionById(input.sessionId)
-        if (settled && settled.lastRunOutcome === run.outcome) {
-          clearPendingRemoteAutoPlanAfterTurn({
-            directory: getSessionDir(input.sessionId),
-            phiSessionId: input.sessionId,
-            runId: input.runId,
-            settledRunId: settled.currentRunId,
-            terminalEventRunId: terminalEvent.runId ?? ''
-          })
-        }
-      } catch {
-        // A retained marker safely constrains recovery; settlement must still finish.
-      }
+      this.clearPendingRemoteAutoPlanIfPresent(input, run, terminalEvent)
     }
+    this.deploymentProgress.clear(run)
     this.approvalStates.delete(run)
     if (this.activeRuns.get(input.sessionId) === run) {
       this.activeRuns.delete(input.sessionId)
@@ -341,7 +391,8 @@ export class SessionRunnerRegistry {
     }
 
     const controller = new AbortController()
-    const startedAt = new Date().toISOString()
+    const startedAtMs = Date.now()
+    const startedAt = new Date(startedAtMs).toISOString()
     this.appendEvent(
       input.sessionId,
       {
@@ -370,6 +421,7 @@ export class SessionRunnerRegistry {
       signal: controller.signal,
       controller,
       startedAt,
+      startedAtMs,
       status: 'running',
       done: Promise.resolve()
     }
@@ -398,6 +450,7 @@ export class SessionRunnerRegistry {
   ): void {
     const run = this.activeRuns.get(sessionId)
     if (!run) return
+    this.flushDeploymentProgress(run)
 
     const state = this.approvalState(run)
     state.mainPending.add(approvalId)
@@ -424,77 +477,45 @@ export class SessionRunnerRegistry {
     })
   }
 
-  markApprovalApproved(sessionId: string, approvalId: string): void {
+  private resolveApprovalDecision(
+    sessionId: string,
+    approvalId: string,
+    type: 'approval_approved' | 'approval_denied' | 'approval_cancelled',
+    level?: 'warn'
+  ): void {
     const run = this.activeRuns.get(sessionId)
     if (!run) return
-
-    const state = this.approvalState(run)
-    state.mainPending.delete(approvalId)
+    const state = this.approvalStates.get(run)
+    state?.mainPending.delete(approvalId)
     const patch = this.approvalManifestPatch(run, state)
     this.appendEvent(
       sessionId,
       {
-        type: 'approval_approved',
+        type,
         runId: run.runId,
         approvalId
       },
       patch
     )
     writeAppLog({
-      event: 'approval_approved',
+      ...(level ? { level } : {}),
+      event: type,
       sessionId,
       runId: run.runId,
       metadata: { approvalId }
     })
+  }
+
+  markApprovalApproved(sessionId: string, approvalId: string): void {
+    this.resolveApprovalDecision(sessionId, approvalId, 'approval_approved')
   }
 
   markApprovalDenied(sessionId: string, approvalId: string): void {
-    const run = this.activeRuns.get(sessionId)
-    if (!run) return
-    const state = this.approvalState(run)
-    state.mainPending.delete(approvalId)
-    const patch = this.approvalManifestPatch(run, state)
-
-    this.appendEvent(
-      sessionId,
-      {
-        type: 'approval_denied',
-        runId: run.runId,
-        approvalId
-      },
-      patch
-    )
-    writeAppLog({
-      level: 'warn',
-      event: 'approval_denied',
-      sessionId,
-      runId: run.runId,
-      metadata: { approvalId }
-    })
+    this.resolveApprovalDecision(sessionId, approvalId, 'approval_denied', 'warn')
   }
 
   markApprovalCancelled(sessionId: string, approvalId: string): void {
-    const run = this.activeRuns.get(sessionId)
-    if (!run) return
-    const state = this.approvalState(run)
-    state.mainPending.delete(approvalId)
-    const patch = this.approvalManifestPatch(run, state)
-
-    this.appendEvent(
-      sessionId,
-      {
-        type: 'approval_cancelled',
-        runId: run.runId,
-        approvalId
-      },
-      patch
-    )
-    writeAppLog({
-      event: 'approval_cancelled',
-      sessionId,
-      runId: run.runId,
-      metadata: { approvalId }
-    })
+    this.resolveApprovalDecision(sessionId, approvalId, 'approval_cancelled')
   }
 
   markNeedsInput(
@@ -504,6 +525,7 @@ export class SessionRunnerRegistry {
   ): void {
     const run = this.activeRuns.get(sessionId)
     if (!run) return
+    this.flushDeploymentProgress(run)
 
     run.status = 'needs_input'
     this.appendEvent(
@@ -531,7 +553,11 @@ export class SessionRunnerRegistry {
     })
   }
 
-  markInputAnswered(sessionId: string, interactionId: string): void {
+  private resolveInputDecision(
+    sessionId: string,
+    interactionId: string,
+    type: 'input_answered' | 'input_cancelled'
+  ): void {
     const run = this.activeRuns.get(sessionId)
     if (!run) return
 
@@ -539,7 +565,7 @@ export class SessionRunnerRegistry {
     this.appendEvent(
       sessionId,
       {
-        type: 'input_answered',
+        type,
         runId: run.runId,
         interactionId
       },
@@ -549,41 +575,25 @@ export class SessionRunnerRegistry {
       }
     )
     writeAppLog({
-      event: 'input_answered',
+      event: type,
       sessionId,
       runId: run.runId,
       metadata: { interactionId }
     })
   }
 
-  markInputCancelled(sessionId: string, interactionId: string): void {
-    const run = this.activeRuns.get(sessionId)
-    if (!run) return
+  markInputAnswered(sessionId: string, interactionId: string): void {
+    this.resolveInputDecision(sessionId, interactionId, 'input_answered')
+  }
 
-    run.status = 'running'
-    this.appendEvent(
-      sessionId,
-      {
-        type: 'input_cancelled',
-        runId: run.runId,
-        interactionId
-      },
-      {
-        status: 'running',
-        unreadKind: null
-      }
-    )
-    writeAppLog({
-      event: 'input_cancelled',
-      sessionId,
-      runId: run.runId,
-      metadata: { interactionId }
-    })
+  markInputCancelled(sessionId: string, interactionId: string): void {
+    this.resolveInputDecision(sessionId, interactionId, 'input_cancelled')
   }
 
   markRunning(sessionId: string): void {
     const run = this.activeRuns.get(sessionId)
     if (!run) return
+    this.flushDeploymentProgress(run)
 
     run.status = 'running'
     this.appendEvent(
@@ -599,11 +609,13 @@ export class SessionRunnerRegistry {
   stopRun(sessionId: string): void {
     const run = this.activeRuns.get(sessionId)
     if (!run || run.signal.aborted) return
+    this.deploymentProgress.clear(run)
     run.controller.abort(createStopReason())
   }
 
   stopAll(): void {
     for (const run of this.activeRuns.values()) {
+      this.deploymentProgress.clear(run)
       if (!run.signal.aborted) {
         run.controller.abort(createStopReason())
       }

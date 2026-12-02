@@ -103,15 +103,37 @@ export function readAsarUnpackGlobs(root = repoRoot) {
   return globs
 }
 
+const EXTRA_RESOURCE_SECTIONS = [
+  'extraResources',
+  'mac.extraResources',
+  'linux.extraResources',
+  'win.extraResources'
+]
+
+const FORBIDDEN_EXTRA_RESOURCE_RULES = [
+  {
+    label: 'retired remote OMP phi-extension source',
+    matches: (from, to) =>
+      from === 'src/main/agent/engine/phi-extension' ||
+      from.startsWith('src/main/agent/engine/phi-extension/') ||
+      to === 'phi-extension' ||
+      to.startsWith('phi-extension/')
+  }
+]
+
 function normalizedPath(value) {
   return value.split('\\').join('/').replace(/\/$/, '')
+}
+
+function extraResourceEntries(config, section) {
+  const value = section.split('.').reduce((current, key) => current?.[key], config)
+  return Array.isArray(value) ? value : []
 }
 
 export function missingExtraResourceMappings(root = repoRoot) {
   const config = parse(readFileSync(path.join(root, 'electron-builder.yml'), 'utf8'))
   return REQUIRED_EXTRA_RESOURCE_MAPPINGS.filter((required) => {
-    const value = required.section.split('.').reduce((current, key) => current?.[key], config)
-    const entries = Array.isArray(value) ? value : []
+    const entries = extraResourceEntries(config, required.section)
     return entries.every((entry) => {
       if (typeof entry !== 'object' || entry === null) return true
       return (
@@ -120,6 +142,31 @@ export function missingExtraResourceMappings(root = repoRoot) {
       )
     })
   }).map(({ section, from, to }) => `${section}: ${from} -> ${to}`)
+}
+
+export function forbiddenExtraResourceMappings(root = repoRoot) {
+  const config = parse(readFileSync(path.join(root, 'electron-builder.yml'), 'utf8'))
+  const violations = []
+  for (const section of EXTRA_RESOURCE_SECTIONS) {
+    for (const entry of extraResourceEntries(config, section)) {
+      const from =
+        typeof entry === 'string'
+          ? normalizedPath(entry)
+          : entry && typeof entry === 'object'
+            ? normalizedPath(String(entry.from ?? ''))
+            : ''
+      const to =
+        entry && typeof entry === 'object' && entry.to !== undefined
+          ? normalizedPath(String(entry.to))
+          : ''
+      for (const rule of FORBIDDEN_EXTRA_RESOURCE_RULES) {
+        if (!rule.matches(from, to)) continue
+        const mapping = to ? `${from} -> ${to}` : from
+        violations.push(`${section}: ${mapping} (${rule.label})`)
+      }
+    }
+  }
+  return violations
 }
 
 function listFiles(root, dir) {
@@ -203,11 +250,13 @@ export function mismatchedOmpNotices(root = repoRoot) {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const missing = checkAsarUnpack()
   const missingResources = missingExtraResourceMappings()
+  const forbiddenResources = forbiddenExtraResourceMappings()
   const forbiddenUnpacks = forbiddenAsarUnpackGlobs()
   const mismatchedNotices = mismatchedOmpNotices()
   if (
     missing.length > 0 ||
     missingResources.length > 0 ||
+    forbiddenResources.length > 0 ||
     forbiddenUnpacks.length > 0 ||
     mismatchedNotices.length > 0
   ) {
@@ -218,6 +267,10 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     if (missingResources.length > 0) {
       console.error('electron-builder.yml extraResources misses required mappings:')
       for (const mapping of missingResources) console.error(`  - ${mapping}`)
+    }
+    if (forbiddenResources.length > 0) {
+      console.error('electron-builder.yml extraResources ships retired/forbidden mappings:')
+      for (const mapping of forbiddenResources) console.error(`  - ${mapping}`)
     }
     if (forbiddenUnpacks.length > 0) {
       console.error('electron-builder.yml asarUnpack matches excluded packages:')

@@ -56,6 +56,10 @@ import { buildSessionAgentDelegationTools, supportsDelegationTool } from './sess
 import type { PhiExtensionEnvironmentBinding } from '../phi-extension'
 import type { SessionResourceSnapshot } from './session-resource-input'
 
+export function shouldRegisterWslSetupTool(platform: NodeJS.Platform = process.platform): boolean {
+  return platform === 'win32'
+}
+
 export async function createSessionToolRegistry(deps: {
   record: UnknownRecord
   sessionId: string
@@ -370,7 +374,9 @@ export async function createSessionToolRegistry(deps: {
     ...userInteractionCustomTools,
     buildEnvDiagnoseTool(requestHost, { runtimeSessionId: sessionId }),
     buildEnvBuildTool(requestHost, { runtimeSessionId: sessionId }),
-    buildEnvSetupWslTool(requestHost, { runtimeSessionId: sessionId }),
+    ...(shouldRegisterWslSetupTool()
+      ? [buildEnvSetupWslTool(requestHost, { runtimeSessionId: sessionId })]
+      : []),
     buildEnvRequestTool(
       requestHost,
       environmentBinding
