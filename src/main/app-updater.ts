@@ -10,11 +10,13 @@ import type {
   AppUpdateDownloadState
 } from '../shared/appUpdateTypes'
 import { errorMessage } from '../shared/errorCodes'
+import { DEFAULT_UI_LANGUAGE, type UiLanguage } from '../shared/uiLanguage'
 import {
   checkForAppUpdate,
   RELEASE_DOWNLOAD_PREFIX,
   type AppUpdatePlatformContext
 } from './app-update-check'
+import { nativeUiCopy, type NativeUiCopy } from './native-ui-copy'
 
 const PROGRESS_THROTTLE_MS = 80
 const CHECKSUM_TIMEOUT_MS = 15_000
@@ -33,9 +35,14 @@ export interface AppUpdateManagerOptions extends AppUpdatePlatformContext {
   openPath: (filePath: string) => Promise<string>
   quitApp: () => void
   onWillQuit: (listener: () => void) => void
+  getUiLanguage?: () => UiLanguage
   spawnDetached?: (command: string, args: string[]) => void
   scheduleQuit?: (run: () => void) => void
   onStateChange?: (state: AppUpdateDownloadState) => void
+}
+
+function resolveCopy(options: AppUpdateManagerOptions): NativeUiCopy {
+  return nativeUiCopy(options.getUiLanguage?.() ?? options.language ?? DEFAULT_UI_LANGUAGE)
 }
 
 export interface AppUpdateManager {
@@ -98,14 +105,16 @@ async function closeWriteStream(stream: WriteStream): Promise<void> {
   })
 }
 
-async function fetchChecksumForAsset(
-  fetchImpl: typeof globalThis.fetch,
-  userAgent: string,
-  asset: AppUpdateAsset,
+async function fetchChecksumForAsset(input: {
+  fetchImpl: typeof globalThis.fetch
+  userAgent: string
+  asset: AppUpdateAsset
   signal: AbortSignal
-): Promise<string> {
+  copy: NativeUiCopy
+}): Promise<string> {
+  const { fetchImpl, userAgent, asset, signal, copy } = input
   if (!asset.checksumUrl || !asset.checksumUrl.startsWith(RELEASE_DOWNLOAD_PREFIX)) {
-    throw new Error('缺少官方 SHA256SUMS.txt 校验文件，已拒绝未校验安装包')
+    throw new Error(copy.updateMissingChecksumFile)
   }
   const timeoutController = new AbortController()
   const onOuterAbort = (): void => timeoutController.abort()
@@ -114,11 +123,12 @@ async function fetchChecksumForAsset(
   try {
     const response = await fetchImpl(asset.checksumUrl, {
       headers: { 'User-Agent': userAgent },
+      credentials: 'omit',
       signal: timeoutController.signal
     })
-    if (!response.ok) throw new Error(`获取校验文件失败（HTTP ${response.status}）`)
+    if (!response.ok) throw new Error(copy.updateFetchChecksumFailed(response.status))
     const expected = parseSha256Sums(await response.text()).get(asset.name)
-    if (!expected) throw new Error(`SHA256SUMS.txt 中未找到 ${asset.name} 的校验值`)
+    if (!expected) throw new Error(copy.updateChecksumEntryMissing(asset.name))
     return expected
   } finally {
     clearTimeout(timer)
@@ -130,9 +140,10 @@ async function streamDownloadToPartFile(input: {
   response: Response
   partPath: string
   fallbackTotalBytes: number
+  copy: NativeUiCopy
   onProgress: (downloadedBytes: number, totalBytes: number, percent: number | null) => void
 }): Promise<{ sha256: string; downloadedBytes: number; totalBytes: number }> {
-  if (!input.response.body) throw new Error('下载流不可用')
+  if (!input.response.body) throw new Error(input.copy.updateDownloadStreamUnavailable)
   const contentLength = Number(input.response.headers.get('content-length') ?? 0)
   const totalBytes =
     Number.isFinite(contentLength) && contentLength > 0 ? contentLength : input.fallbackTotalBytes
@@ -226,6 +237,7 @@ async function executeVerifiedInstall(input: {
   targetMode: AppUpdateAsset['installMode']
   platform: NodeJS.Platform
   env: NodeJS.ProcessEnv
+  copy: NativeUiCopy
   registerQuitHookOnce: (hook: () => void) => void
   spawnDetached: (command: string, args: string[]) => void
   openPath: (filePath: string) => Promise<string>
@@ -242,7 +254,7 @@ async function executeVerifiedInstall(input: {
 
   if (input.targetMode === 'auto-replace' && input.platform === 'linux') {
     const appImagePath = input.env.APPIMAGE?.trim()
-    if (!appImagePath) throw new Error('未检测到运行中的 AppImage 路径')
+    if (!appImagePath) throw new Error(input.copy.updateMissingAppImagePath)
     const stagingPath = `${appImagePath}.phi-update-${process.pid}`
     await copyFile(input.targetPath, stagingPath)
     await chmod(stagingPath, 0o755)
@@ -275,13 +287,83 @@ interface ManagerRuntime {
   setState: (next: AppUpdateDownloadState) => AppUpdateDownloadState
 }
 
+async function downloadAndVerifyInstaller(input: {
+  rt: ManagerRuntime
+  version: string
+  asset: AppUpdateAsset
+  finalPath: string
+  partPath: string
+  userAgent: string
+  targetSha256: string
+  signal: AbortSignal
+  copy: NativeUiCopy
+}): Promise<AppUpdateDownloadState> {
+  const { rt, version, asset, finalPath, partPath, userAgent, targetSha256, signal, copy } = input
+  await rm(partPath, { force: true })
+  const response = await rt.options.fetchImpl(asset.downloadUrl, {
+    headers: { 'User-Agent': userAgent },
+    credentials: 'omit',
+    signal
+  })
+  if (!response.ok) throw new Error(copy.updateDownloadInstallerFailed(response.status))
+
+  const streamed = await streamDownloadToPartFile({
+    response,
+    partPath,
+    fallbackTotalBytes: asset.size,
+    copy,
+    onProgress: (downloadedBytes, totalBytes, percent) => {
+      rt.setState({
+        stage: 'downloading',
+        version,
+        assetName: asset.name,
+        installMode: asset.installMode,
+        downloadedBytes,
+        totalBytes,
+        percent
+      })
+    }
+  })
+
+  rt.setState({
+    stage: 'verifying',
+    version,
+    assetName: asset.name,
+    installMode: asset.installMode,
+    downloadedBytes: streamed.downloadedBytes,
+    totalBytes: streamed.totalBytes,
+    percent: 100
+  })
+
+  if (streamed.sha256 !== targetSha256) {
+    await rm(partPath, { force: true })
+    throw new Error(copy.updateSha256Mismatch)
+  }
+
+  await rename(partPath, finalPath)
+  rt.expectedSha256 = targetSha256
+  void pruneSiblingVersionDirs(rt.options.updatesDir, version)
+  return rt.setState({
+    stage: 'downloaded',
+    version,
+    assetName: asset.name,
+    installMode: asset.installMode,
+    downloadedBytes: streamed.downloadedBytes,
+    totalBytes: streamed.totalBytes,
+    percent: 100,
+    downloadedPath: finalPath,
+    sha256: streamed.sha256
+  })
+}
+
 async function performAssetDownload(
   rt: ManagerRuntime,
   version: string,
   asset: AppUpdateAsset
 ): Promise<AppUpdateDownloadState> {
+  const copy = resolveCopy(rt.options)
   if (!asset.downloadUrl.startsWith(RELEASE_DOWNLOAD_PREFIX)) {
-    throw new Error('更新包下载地址不受信任')
+    throw new Error(copy.updateUntrustedDownloadUrl)
   }
   const controller = new AbortController()
   rt.activeAbort = controller
@@ -302,12 +384,13 @@ async function performAssetDownload(
 
   try {
     await mkdir(versionDir, { recursive: true })
-    const targetSha256 = await fetchChecksumForAsset(
-      rt.options.fetchImpl,
+    const targetSha256 = await fetchChecksumForAsset({
+      fetchImpl: rt.options.fetchImpl,
       userAgent,
       asset,
-      controller.signal
-    )
+      signal: controller.signal,
+      copy
+    })
     const reused = await tryReuseCachedInstaller({
       finalPath,
       version,
@@ -320,59 +403,16 @@ async function performAssetDownload(
       void pruneSiblingVersionDirs(rt.options.updatesDir, version)
       return reused
     }
-
-    await rm(partPath, { force: true })
-    const response = await rt.options.fetchImpl(asset.downloadUrl, {
-      headers: { 'User-Agent': userAgent },
-      signal: controller.signal
-    })
-    if (!response.ok) throw new Error(`下载安装包失败（HTTP ${response.status}）`)
-
-    const streamed = await streamDownloadToPartFile({
-      response,
+    return await downloadAndVerifyInstaller({
+      rt,
+      version,
+      asset,
+      finalPath,
       partPath,
-      fallbackTotalBytes: asset.size,
-      onProgress: (downloadedBytes, totalBytes, percent) => {
-        rt.setState({
-          stage: 'downloading',
-          version,
-          assetName: asset.name,
-          installMode: asset.installMode,
-          downloadedBytes,
-          totalBytes,
-          percent
-        })
-      }
-    })
-
-    rt.setState({
-      stage: 'verifying',
-      version,
-      assetName: asset.name,
-      installMode: asset.installMode,
-      downloadedBytes: streamed.downloadedBytes,
-      totalBytes: streamed.totalBytes,
-      percent: 100
-    })
-
-    if (streamed.sha256 !== targetSha256) {
-      await rm(partPath, { force: true })
-      throw new Error('安装包 SHA-256 校验失败，已丢弃损坏文件')
-    }
-
-    await rename(partPath, finalPath)
-    rt.expectedSha256 = targetSha256
-    void pruneSiblingVersionDirs(rt.options.updatesDir, version)
-    return rt.setState({
-      stage: 'downloaded',
-      version,
-      assetName: asset.name,
-      installMode: asset.installMode,
-      downloadedBytes: streamed.downloadedBytes,
-      totalBytes: streamed.totalBytes,
-      percent: 100,
-      downloadedPath: finalPath,
-      sha256: streamed.sha256
+      userAgent,
+      targetSha256,
+      signal: controller.signal,
+      copy
     })
   } catch (error) {
     await rm(partPath, { force: true }).catch(() => undefined)
@@ -393,8 +433,9 @@ async function performAssetDownload(
 }
 
 async function performInstall(rt: ManagerRuntime): Promise<void> {
+  const copy = resolveCopy(rt.options)
   if (rt.state.stage !== 'downloaded' || !rt.state.downloadedPath || !rt.expectedSha256) {
-    throw new Error('更新安装包尚未准备就绪')
+    throw new Error(copy.updateInstallerNotReady)
   }
   const targetPath = rt.state.downloadedPath
   const targetMode = rt.state.installMode ?? 'open-installer'
@@ -406,13 +447,14 @@ async function performInstall(rt: ManagerRuntime): Promise<void> {
     if (verified.sha256 !== rt.expectedSha256) {
       await rm(targetPath, { force: true }).catch(() => undefined)
       rt.expectedSha256 = null
-      throw new Error('安装前校验未通过，请重新下载更新包')
+      throw new Error(copy.updatePreInstallVerifyFailed)
     }
     await executeVerifiedInstall({
       targetPath,
       targetMode,
       platform: rt.platform,
       env: rt.env,
+      copy,
       registerQuitHookOnce: (hook) => {
         if (rt.installQuitRegistered) return
         rt.installQuitRegistered = true
@@ -454,7 +496,8 @@ export function createAppUpdateManager(options: AppUpdateManagerOptions): AppUpd
     const result = await checkForAppUpdate(options.getVersion(), options.fetchImpl, undefined, {
       platform: rt.platform,
       arch: rt.arch,
-      env: rt.env
+      env: rt.env,
+      language: options.getUiLanguage?.() ?? options.language
     })
     rt.latestCheck = result
     const staleVersion =
@@ -478,7 +521,7 @@ export function createAppUpdateManager(options: AppUpdateManagerOptions): AppUpd
         downloadedBytes: 0,
         totalBytes: 0,
         percent: null,
-        error: resolved.error ?? '当前平台暂无可直接下载的安装包，请前往发布页手动下载'
+        error: resolved.error ?? resolveCopy(options).updateNoPlatformInstaller
       })
     }
     if (

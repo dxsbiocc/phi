@@ -19,7 +19,7 @@ import type {
   AppUpdateInstallMode
 } from '../../../shared/appUpdateTypes'
 import { PhiIcons } from '../icons'
-import { appUpdateCopy } from '../lib/appUpdateCopy'
+import { appUpdateCopy, localizeAppUpdateError } from '../lib/appUpdateCopy'
 import {
   formatAppUpdateBytes,
   formatAppUpdateProgressText,
@@ -219,6 +219,34 @@ function DownloadedFooter({
   )
 }
 
+function ErrorFooter({
+  error,
+  hasAsset,
+  onStartDownload,
+  onOpenGitHub
+}: {
+  error?: string
+  hasAsset: boolean
+  onStartDownload: () => void
+  onOpenGitHub: () => void
+}): React.JSX.Element {
+  return (
+    <Stack spacing={1.25} data-phi-app-update-stage="error">
+      <Alert severity="error">{localizeAppUpdateError(error) ?? appUpdateCopy.updateFailed}</Alert>
+      <Stack direction="row" spacing={1} sx={{ justifyContent: 'flex-end' }}>
+        <Button variant="outlined" onClick={onOpenGitHub}>
+          {appUpdateCopy.downloadInBrowser}
+        </Button>
+        {hasAsset ? (
+          <Button variant="contained" onClick={onStartDownload}>
+            {appUpdateCopy.retryDownload}
+          </Button>
+        ) : null}
+      </Stack>
+    </Stack>
+  )
+}
+
 function AppUpdateFooter({
   state,
   asset,
@@ -265,19 +293,12 @@ function AppUpdateFooter({
   }
   if (state.stage === 'error') {
     return (
-      <Stack spacing={1.25} data-phi-app-update-stage="error">
-        <Alert severity="error">{state.error ?? appUpdateCopy.updateFailed}</Alert>
-        <Stack direction="row" spacing={1} sx={{ justifyContent: 'flex-end' }}>
-          <Button variant="outlined" onClick={onOpenGitHub}>
-            {appUpdateCopy.downloadInBrowser}
-          </Button>
-          {asset ? (
-            <Button variant="contained" onClick={onStartDownload}>
-              {appUpdateCopy.retryDownload}
-            </Button>
-          ) : null}
-        </Stack>
-      </Stack>
+      <ErrorFooter
+        error={state.error}
+        hasAsset={Boolean(asset)}
+        onStartDownload={onStartDownload}
+        onOpenGitHub={onOpenGitHub}
+      />
     )
   }
   return (

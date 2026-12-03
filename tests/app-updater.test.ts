@@ -6,6 +6,7 @@ import path from 'node:path'
 import test from 'node:test'
 
 import type { AppUpdateDownloadState } from '../src/shared/appUpdateTypes'
+import type { UiLanguage } from '../src/shared/uiLanguage'
 import { createAppUpdateManager, parseSha256Sums } from '../src/main/app-updater'
 
 function sha256Hex(payload: Buffer | string): string {
@@ -306,4 +307,159 @@ test('Windows NSIS and Linux AppImage auto-replace modes spawn on will-quit afte
   assert.equal(linuxQuits, 1)
   for (const listener of linuxWillQuitListeners) listener()
   assert.deepEqual(spawnedLinux, [{ command: appImagePath, args: [] }])
+})
+
+test('createAppUpdateManager recovers from API HTTP 403 via web fallback, omits credentials, and downloads with unknown asset size', async (t) => {
+  const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'phi-updater-403-fallback-'))
+  t.after(async () => {
+    await rm(tempRoot, { recursive: true, force: true })
+  })
+
+  const payload = Buffer.concat([Buffer.from('dmg-fallback-start-'), Buffer.alloc(8192, 0x7a)])
+  const expectedHash = sha256Hex(payload)
+  const observedCredentials: Array<RequestCredentials | undefined> = []
+  const openedPaths: string[] = []
+  let quitCalls = 0
+
+  const fetchImpl = (async (
+    input: string | URL | Request,
+    init?: RequestInit
+  ): Promise<Response> => {
+    const url = String(input)
+    observedCredentials.push(init?.credentials)
+    if (url === 'https://api.github.com/repos/dxsbiocc/phi/releases/latest') {
+      return new Response('rate limit exceeded', { status: 403 })
+    }
+    if (url === 'https://github.com/dxsbiocc/phi/releases/latest') {
+      return new Response(null, {
+        status: 302,
+        headers: { location: '/dxsbiocc/phi/releases/tag/v0.2.6' }
+      })
+    }
+    if (url === 'https://github.com/dxsbiocc/phi/releases/download/v0.2.6/SHA256SUMS.txt') {
+      return new Response(`${expectedHash}  phi-0.2.6.dmg\n`, { status: 200 })
+    }
+    if (url === 'https://github.com/dxsbiocc/phi/releases/download/v0.2.6/latest-mac.yml') {
+      // Simulate missing builder metadata so asset.size === 0 is exercised end-to-end.
+      return new Response('not found', { status: 404 })
+    }
+    if (url === 'https://github.com/dxsbiocc/phi/releases/download/v0.2.6/phi-0.2.6.dmg') {
+      return new Response(makeChunkedStream([payload.subarray(0, 1024), payload.subarray(1024)]), {
+        status: 200
+      })
+    }
+    return new Response('not found', { status: 404 })
+  }) as typeof globalThis.fetch
+
+  const manager = createAppUpdateManager({
+    updatesDir: path.join(tempRoot, 'updates'),
+    getVersion: () => '0.2.5',
+    fetchImpl,
+    platform: 'darwin',
+    arch: 'arm64',
+    env: {},
+    openPath: async (filePath) => {
+      openedPaths.push(filePath)
+      return ''
+    },
+    quitApp: () => {
+      quitCalls += 1
+    },
+    onWillQuit: () => undefined,
+    scheduleQuit: (run) => run()
+  })
+
+  const checkResult = await manager.check()
+  assert.equal(checkResult.status, 'available')
+  assert.equal(checkResult.latestVersion, '0.2.6')
+  assert.equal(checkResult.asset?.name, 'phi-0.2.6.dmg')
+  assert.equal(checkResult.asset?.size, 0)
+
+  const downloaded = await manager.download()
+  assert.equal(downloaded.stage, 'downloaded')
+  assert.equal(downloaded.percent, 100)
+  assert.equal(downloaded.downloadedBytes, payload.byteLength)
+  assert.equal(downloaded.totalBytes, payload.byteLength)
+  assert.equal(downloaded.sha256, expectedHash)
+  assert.ok(
+    observedCredentials.length >= 4 &&
+      observedCredentials.every((credentials) => credentials === 'omit'),
+    'every check, checksum, and installer fetch omits cookies/credentials'
+  )
+
+  await manager.install()
+  assert.equal(openedPaths.length, 1)
+  assert.match(openedPaths[0] ?? '', /phi-0\.2\.6\.dmg$/)
+  assert.equal(quitCalls, 1)
+})
+
+test('createAppUpdateManager localizes check and download errors using getUiLanguage', async (t) => {
+  const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'phi-updater-i18n-'))
+  t.after(async () => {
+    await rm(tempRoot, { recursive: true, force: true })
+  })
+
+  let currentLanguage: UiLanguage = 'en'
+  let failCheck = true
+
+  const fetchImpl = (async (input: string | URL | Request): Promise<Response> => {
+    const url = String(input)
+    if (failCheck) return new Response('forbidden', { status: 403 })
+    if (url === 'https://api.github.com/repos/dxsbiocc/phi/releases/latest') {
+      return new Response(
+        JSON.stringify({
+          tag_name: 'v0.2.6',
+          assets: [
+            {
+              name: 'phi-0.2.6.dmg',
+              browser_download_url:
+                'https://github.com/dxsbiocc/phi/releases/download/v0.2.6/phi-0.2.6.dmg',
+              size: 16
+            },
+            {
+              name: 'SHA256SUMS.txt',
+              browser_download_url:
+                'https://github.com/dxsbiocc/phi/releases/download/v0.2.6/SHA256SUMS.txt',
+              size: 80
+            }
+          ]
+        }),
+        { status: 200 }
+      )
+    }
+    if (url.endsWith('/SHA256SUMS.txt')) {
+      return new Response(`${'a'.repeat(64)}  phi-0.2.6.dmg\n`, { status: 200 })
+    }
+    return new Response(makeChunkedStream([Buffer.from('corrupt-payload!')]), { status: 200 })
+  }) as typeof globalThis.fetch
+
+  const manager = createAppUpdateManager({
+    updatesDir: path.join(tempRoot, 'updates'),
+    getVersion: () => '0.2.5',
+    getUiLanguage: () => currentLanguage,
+    fetchImpl,
+    platform: 'darwin',
+    arch: 'arm64',
+    env: {},
+    openPath: async () => '',
+    quitApp: () => undefined,
+    onWillQuit: () => undefined
+  })
+
+  const enCheck = await manager.check()
+  assert.equal(enCheck.error, 'Update service returned HTTP 403')
+
+  currentLanguage = 'zh-CN'
+  const zhCheck = await manager.check()
+  assert.equal(zhCheck.error, '更新服务返回 HTTP 403')
+
+  failCheck = false
+  currentLanguage = 'en'
+  await manager.check()
+  const enDownload = await manager.download()
+  assert.equal(enDownload.error, 'Installer SHA-256 verification failed; corrupted file discarded')
+
+  currentLanguage = 'zh-CN'
+  const zhDownload = await manager.download()
+  assert.equal(zhDownload.error, '安装包 SHA-256 校验失败，已丢弃损坏文件')
 })
