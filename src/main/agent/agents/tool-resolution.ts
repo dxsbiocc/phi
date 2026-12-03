@@ -17,12 +17,48 @@ export function resolveAgentTools(
   return { toolNames, customTools }
 }
 
+const PLAN_STEP_WRITE_ONLY_TOOLS = new Set([
+  'bash',
+  'write',
+  'edit',
+  'multi_edit',
+  'eval',
+  'capability_install',
+  'find_skills',
+  'env_build',
+  'env_setup_wsl',
+  'env_request',
+  'skill_run',
+  'wrapper_run',
+  'wrapper_status',
+  'wrapper_wait',
+  'wrapper_cancel'
+])
+
+export function filterAgentDeclaredToolsForAccess(
+  agentName: string,
+  declared: readonly string[],
+  access?: 'read' | 'write'
+): string[] {
+  if (agentName !== 'PlanStep' || access !== 'read') {
+    return [...new Set(declared)]
+  }
+  return [...new Set(declared)].filter((name) => !PLAN_STEP_WRITE_ONLY_TOOLS.has(name))
+}
+
 export function buildScopedPhiToolMap(
   agentName: string,
   groups: {
     wrapper: readonly PhiTool[]
+    capability?: readonly PhiTool[]
+    environment?: readonly PhiTool[]
   }
 ): Map<string, PhiTool> {
-  const tools = agentName === 'Wrapper' ? groups.wrapper : []
+  const tools =
+    agentName === 'Wrapper'
+      ? groups.wrapper
+      : agentName === 'PlanStep'
+        ? [...groups.wrapper, ...(groups.capability ?? []), ...(groups.environment ?? [])]
+        : []
   return new Map(tools.map((tool) => [tool.name, tool]))
 }

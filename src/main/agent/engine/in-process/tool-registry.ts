@@ -19,7 +19,6 @@ import { buildBrowserTool } from '../../browser/browser-tool'
 import { BrowserTextVault } from '../../browser/browser-text-vault'
 import { BrowserOutcome } from '../../../../shared/browserTypes'
 import { type PhiAgentDefinition } from '../../agents/definition'
-import { discoverPhiAgents } from '../../agents/discovery'
 import { type PhiTool } from '../types'
 import { AgentRunRegistry, type AgentRunFn } from '../../agents/registry'
 import { createAgentRunner } from '../../agents/runner'
@@ -38,15 +37,15 @@ import { requestHost } from './ipc'
 import { resourceOptions } from './resources'
 import { mergeRemoteProjectSkills } from '../remote-project-skills'
 import { DefaultResourceLoader } from './session-factory'
-import { sessions } from './state'
-import { loadWorkerDecisionRuntime, loadWorkerMcpRuntime } from './worker-subsystems'
+import { loadWorkerDecisionRuntime } from './worker-subsystems'
 import {
+  coreBundledSkillFiles,
   createCapabilityToolRegistrar,
   createLiveSkillSnapshot,
   installedCapabilitySkillFiles,
-  isInstalledCapabilitySkillFile,
-  refreshInstalledCapabilities
+  isInstalledCapabilitySkillFile
 } from './capability-refresh'
+import { createSessionCapabilityRefreshHandler } from './session-capability-refresh'
 import { createPhiAgentSession } from './subagents'
 import { loadSkillScriptTools } from './tool-support'
 import { buildDecisionTool } from '../../decisions/tool'
@@ -187,7 +186,10 @@ export async function createSessionToolRegistry(deps: {
             const resolved = contentResourceOptions.skillsOverride?.(base) ?? base
             const installed = contentResourceOptions.noSkills
               ? []
-              : readDirectSkills(installedCapabilitySkillFiles(agentDir, cwd))
+              : readDirectSkills([
+                  ...installedCapabilitySkillFiles(agentDir, cwd),
+                  ...coreBundledSkillFiles()
+                ])
             const installedPaths = new Set(installed.map((skill) => skill.filePath))
             const available = resolved.skills.filter(
               (skill) => !isInstalledCapabilitySkillFile(skill.filePath, agentDir)
@@ -253,6 +255,10 @@ export async function createSessionToolRegistry(deps: {
   })
   const agentRunners = new Map<string, AgentRunFn>()
   const inactiveAgents = new Set<string>()
+  const customTools: PhiTool[] = []
+  let onParentCapabilitiesInstalled:
+    | ((result: unknown, signal?: AbortSignal) => Promise<void>)
+    | undefined
   const runnerFor = (definition: PhiAgentDefinition): AgentRunFn => {
     const existing = agentRunners.get(definition.name)
     if (existing) return existing
@@ -261,7 +267,7 @@ export async function createSessionToolRegistry(deps: {
       cwd,
       // What each delegation cost, for judging prompt and tool changes; see agents/usage.ts.
       onUsage: (record) => appendAgentUsageRecord(agentDir, { ...record, sessionId }),
-      createSession: ({ runId, signal }) =>
+      createSession: ({ runId, signal, access }) =>
         createPhiAgentSession(definition, {
           sessionId,
           cwd,
@@ -272,8 +278,15 @@ export async function createSessionToolRegistry(deps: {
           projectBound: Boolean(record.projectBound),
           ...(runId ? { agentRunId: runId } : {}),
           ...(signal ? { signal } : {}),
+          ...(access ? { access } : {}),
           ...(environmentBinding ? { parentEnvironmentBinding: environmentBinding } : {}),
           ...(skillTools ? { skillTools } : {}),
+          getSkillTools: () => skillTools,
+          parentAllowedSkills: () => [...liveSkills.allowedSkills],
+          onCapabilitiesInstalled: (installResult, installSignal) =>
+            onParentCapabilitiesInstalled
+              ? onParentCapabilitiesInstalled(installResult, installSignal)
+              : Promise.resolve(),
           parent: () => parentRef.current
         })
     })
@@ -347,7 +360,30 @@ export async function createSessionToolRegistry(deps: {
           ]
         : []
     : []
-  const customTools = [
+  onParentCapabilitiesInstalled = createSessionCapabilityRefreshHandler({
+    record,
+    sessionId,
+    cwd,
+    agentDir,
+    resources,
+    parentRef,
+    getSessionResourceOptions: () => sessionResourceOptions,
+    setSessionResourceOptions: (next) => {
+      sessionResourceOptions = next
+    },
+    liveSkills,
+    phiAgents,
+    agentRunners,
+    runnerFor,
+    agentRuns,
+    capabilityRegistrar,
+    customTools,
+    setSkillTools: (next) => {
+      skillTools = next
+    },
+    onAgentsChanged
+  })
+  customTools.push(
     buildDecisionTool(decide),
     ...agentTools,
     buildPresentFilesTool(
@@ -385,90 +421,7 @@ export async function createSessionToolRegistry(deps: {
     ),
     ...buildCapabilityTools(requestHost, {
       runtimeSessionId: sessionId,
-      onInstalled: (result, signal) =>
-        refreshInstalledCapabilities(
-          result,
-          {
-            reloadResources: async () => {
-              if (!resources || !parentRef.current || sessions.get(sessionId)?.disposing) {
-                throw new Error('当前任务已关闭，无法加载新模块')
-              }
-              const files = installedCapabilitySkillFiles(agentDir, cwd)
-              const previous = isRecord(sessionResourceOptions) ? sessionResourceOptions : {}
-              const previousFiles = Array.isArray(previous.additionalSkillFiles)
-                ? previous.additionalSkillFiles.filter(
-                    (file): file is string => typeof file === 'string'
-                  )
-                : []
-              sessionResourceOptions = {
-                ...previous,
-                additionalSkillFiles: [
-                  ...new Set([
-                    ...previousFiles.filter(
-                      (file) => !isInstalledCapabilitySkillFile(file, agentDir)
-                    ),
-                    ...files
-                  ])
-                ]
-              }
-              await resources.reload()
-            },
-            refreshSkills: async () => {
-              await parentRef.current?.session.refreshSkills()
-            },
-            refreshTools: async (signal) => {
-              const refreshed = await loadSkillScriptTools(cwd)
-              if (!refreshed) throw new Error('无法读取已安装模块的脚本工具')
-              signal?.throwIfAborted()
-              skillTools = refreshed
-              const enabled = filterMainScriptTools(refreshed, liveSkills.allowedSkills)
-              const discovered = discoverPhiAgents({
-                cwd,
-                agentDir
-              }).agents.filter(
-                (agent) => !phiAgents.some((existing) => existing.name === agent.name)
-              )
-              const hadDelegationTools = phiAgents.some(supportsDelegationTool)
-              for (const definition of discovered) runnerFor(definition)
-              const discoveredAgentTools = buildSessionAgentDelegationTools({
-                definitions: discovered,
-                runnerFor,
-                registry: agentRuns,
-                toolOptions: { cwd },
-                includeRunTools: !hadDelegationTools
-              })
-              const tools = [
-                buildSkillRunTool(requestHost, {
-                  runtimeSessionId: sessionId,
-                  allowedSkills: liveSkills.allowedSkills
-                }),
-                ...buildScriptTools(
-                  enabled.filter((tool) => tool.attachTo.includes('main')),
-                  requestHost,
-                  sessionId
-                ),
-                ...discoveredAgentTools
-              ]
-              const added = new Set(await capabilityRegistrar.register(tools, signal))
-              customTools.push(...tools.filter((tool) => added.has(tool.name)))
-              const accepted = discovered.filter(
-                (agent) => agent.invocation === 'host' || added.has(agent.name)
-              )
-              for (const agent of discovered) {
-                if (!accepted.includes(agent)) agentRunners.delete(agent.name)
-              }
-              phiAgents.push(...accepted)
-              onAgentsChanged?.()
-            },
-            refreshConnector: async (name) => {
-              const entry = sessions.get(sessionId)
-              if (!entry || entry.disposing) throw new Error('当前任务已关闭，无法加载新连接器')
-              const { applyConnectorEnabledForSession } = await loadWorkerMcpRuntime()
-              await applyConnectorEnabledForSession(entry, name)
-            }
-          },
-          signal
-        )
+      onInstalled: onParentCapabilitiesInstalled
     }),
     ...(mainSkillTools
       ? [
@@ -484,7 +437,7 @@ export async function createSessionToolRegistry(deps: {
         ]
       : []),
     browserCustomTool
-  ]
+  )
 
   const reloadAgents = async (
     definitions: PhiAgentDefinition[]

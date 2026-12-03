@@ -72,5 +72,10 @@ export function selectDeclaredSpecialistSkills<T extends { name: string }>(
   declaredNames: Iterable<string>
 ): T[] {
   const declared = new Set(declaredNames)
-  return skills.filter((skill) => declared.has(skill.name))
+  const seen = new Set<string>()
+  return skills.filter((skill) => {
+    if (!declared.has(skill.name) || seen.has(skill.name)) return false
+    seen.add(skill.name)
+    return true
+  })
 }

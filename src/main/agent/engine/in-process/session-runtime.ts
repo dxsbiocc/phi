@@ -30,6 +30,7 @@ import {
   ContextUsageSnapshot
 } from '../../../../shared/contextUsageTypes'
 import { contextUsageSnapshot, partitionMcpTools } from '../context-usage-snapshot'
+import { extractLiveSkillsPromptSection } from './live-resource-prompt'
 import { withBrowserTextVaultCleanup } from '../../browser/browser-text-vault'
 import { compactedTokensAfter } from '../events'
 import { WorkerPromptOptions, isRecord, stringValue } from './common'
@@ -182,11 +183,20 @@ export function sessionContextUsage(params: unknown): ContextUsageSnapshot | nul
     const firstSystemPromptTokens = firstPrompt?.startsWith('§ Phi Role')
       ? session.agent.tokenizer.countTokens(firstPrompt)
       : undefined
+    const breakdown = session.getContextBreakdown()
+    const liveSkillsSection =
+      breakdown && breakdown.skillsTokens === 0
+        ? extractLiveSkillsPromptSection(session.systemPrompt)
+        : undefined
+    const liveSkillsTokens = liveSkillsSection
+      ? session.agent.tokenizer.countTokens(liveSkillsSection)
+      : undefined
     return contextUsageSnapshot(
       usage,
-      session.getContextBreakdown(),
+      breakdown,
       firstSystemPromptTokens,
-      sessionMcpUsage(session)
+      sessionMcpUsage(session),
+      liveSkillsTokens
     )
   } catch {
     return contextUsageSnapshot(usage)

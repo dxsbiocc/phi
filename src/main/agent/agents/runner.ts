@@ -36,6 +36,7 @@ export interface AgentRunControl {
 
 export interface AgentRunRequest {
   task: string
+  access?: 'read' | 'write'
   researchQuestion?: string
   /** User-facing run label. The selected Phi definition remains the execution identity. */
   displayName?: string
@@ -178,7 +179,11 @@ export function createAgentRunner(deps: {
   agent: string
   /** Canonical workspace on this execution host. */
   cwd?: string
-  createSession: (request: { runId?: string; signal?: AbortSignal }) => Promise<AgentSessionLike>
+  createSession: (request: {
+    runId?: string
+    signal?: AbortSignal
+    access?: 'read' | 'write'
+  }) => Promise<AgentSessionLike>
   timeoutMs?: number
   /**
    * The current time as an ISO string. The SDK's events carry none, so a step is timed here:
@@ -195,6 +200,7 @@ export function createAgentRunner(deps: {
 
   return async ({
     task,
+    access,
     researchQuestion,
     images,
     runId,
@@ -218,6 +224,7 @@ export function createAgentRunner(deps: {
       : timeoutController.signal
     const session = await deps.createSession({
       ...(runId ? { runId } : {}),
+      ...(access ? { access } : {}),
       signal: sessionSignal
     })
     if (signal?.aborted) {

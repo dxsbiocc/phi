@@ -238,6 +238,7 @@ import { createMcpAuthPrompt } from './agent/host-requests/mcp-auth-prompt'
 import { createMissingToolPrompt } from './agent/host-requests/missing-tool-prompt'
 import { createMissingToolRuntime } from './agent/missing-tool-runtime'
 import { createDeliverablesPresentation } from './agent/host-requests/deliverables-presentation'
+import { createDetachedHostRunResolver } from './agent/host-requests/detached-host-run'
 import { createHostConfirmations } from './agent/host-requests/host-confirmations'
 import { kernelPlanRunRouting, wirePlanExecution } from './agent/plan/plan-execution-wiring'
 import type { WorkModeActivity } from './agent/plan/work-mode-control'
@@ -859,30 +860,19 @@ const runnerRegistry = new SessionRunnerRegistry({
     backgroundAgentApprovals.afterParentRunSettled(sessionId)
   }
 })
+const detachedHostRuns = createDetachedHostRunResolver({
+  findActivePromptRunByRuntimeSessionId,
+  originFor: (id) => sessionKeys.originFor(id),
+  phiSessionIdFor: (key) => sessionKeys.phiSessionIdFor(key),
+  findPhiSessionById,
+  currentGeneration: (key) => lifecycles.forKey(key).currentGeneration,
+  isLiveRuntimeSession: (id) => getPhiEngine().sessions.has(id)
+})
 const handleAgentInteractionRequest = createAgentInteractionRequest({
   fields: { optionalStringField },
   runs: {
     findByRuntimeSessionId: findActivePromptRunByRuntimeSessionId,
-    // Plan execution starts host-origin agent runs after the prompt turn has
-    // settled, so there is no active PromptRun. Resolve the owning conversation
-    // from the runtime-session origin and route the question there, exactly as
-    // host-origin approvals are routed.
-    findDetachedByRuntimeSessionId: (runtimeSessionId) => {
-      const origin = sessionKeys.originFor(runtimeSessionId)
-      if (!origin) return null
-      const phiSessionId = sessionKeys.phiSessionIdFor(origin.sessionKey)
-      const manifest = phiSessionId ? findPhiSessionById(phiSessionId) : null
-      if (!manifest) return null
-      return {
-        phiSessionId: manifest.sessionId,
-        runId: manifest.currentRunId ?? 'host-run',
-        cwd: origin.cwd,
-        ...(manifest.projectId ? { projectId: manifest.projectId } : {}),
-        sessionGeneration: lifecycles.forKey(origin.sessionKey).currentGeneration,
-        cancelled: false,
-        detached: true
-      }
-    }
+    findDetachedByRuntimeSessionId: detachedHostRuns.findDetached
   },
   projects: {
     getById: (projectId) => getProject(projectId) ?? undefined,
@@ -947,6 +937,7 @@ const {
   },
   runs: {
     findByRuntimeSessionId: findActivePromptRunByRuntimeSessionId,
+    findDetachedByRuntimeSessionId: detachedHostRuns.findDetached,
     sessionPath: phiOnlySessionPath
   },
   projects: {
@@ -966,7 +957,8 @@ const {
     markCancelled: (sessionId, requestId) =>
       runnerRegistry.markApprovalCancelled(sessionId, requestId),
     sendCancelled: (requestId) => sendToAllWindows(IPC.tool.approvalCancelled, requestId),
-    notifySessionChanged
+    notifySessionChanged,
+    backgroundApprovals: backgroundAgentApprovals
   },
   capability: { assertCurrent: (context) => capabilityHost.assertCurrent(context) }
 })
@@ -1469,22 +1461,14 @@ const { capabilityHost } = createAppCapabilityWiring({
   featuredAuthStatus: (id, url) => getPhiEngine().mcp.featuredAuthStatus({ id, url }),
   cancelFeaturedAuth: (id) => getPhiEngine().mcp.cancelFeaturedAuth({ id }),
   onResourcesChanged: (context) => {
-    const run = context.originSessionId
-      ? findActivePromptRunByRuntimeSessionId(context.originSessionId)
+    const phiSessionId = context.originSessionId
+      ? (findActivePromptRunByRuntimeSessionId(context.originSessionId)?.phiSessionId ??
+        detachedHostRuns.findDetached(context.originSessionId)?.phiSessionId)
       : undefined
-    if (run) loadedSkillNamesBySession.delete(run.phiSessionId)
+    if (phiSessionId) loadedSkillNamesBySession.delete(phiSessionId)
     sendToAllWindows(IPC.packages.resourcesChanged)
   },
-  resolveRun: (runtimeSessionId) => {
-    const run = findActivePromptRunByRuntimeSessionId(runtimeSessionId)
-    if (!run || run.cancelled) throw new Error('模块操作所属任务已结束')
-    return {
-      assertCurrent: () => {
-        if (run.cancelled || findActivePromptRunByRuntimeSessionId(runtimeSessionId) !== run)
-          throw new Error('模块操作所属任务已结束或改变')
-      }
-    }
-  }
+  resolveRun: detachedHostRuns.resolveCapabilityRun
 })
 for (const [method, handler] of Object.entries(capabilityHost.handlers))
   getPhiEngine().host.register(method, handler)

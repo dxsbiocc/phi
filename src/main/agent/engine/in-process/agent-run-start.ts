@@ -10,6 +10,7 @@ export const DEFAULT_HOST_AGENT = PLAN_DEFAULT_STEP_AGENT
 function startInput(params: unknown): {
   sessionId: string
   agent: string
+  access?: 'read' | 'write'
   task: string
   researchQuestion?: string
   requestId?: string
@@ -20,6 +21,11 @@ function startInput(params: unknown): {
   const agent = record.agent === undefined ? DEFAULT_HOST_AGENT : record.agent
   if (typeof agent !== 'string' || !agent.trim()) {
     throw new Error('agentRun.start agent must be a non-empty string')
+  }
+  const access =
+    record.access === 'read' || record.access === 'write' ? record.access : undefined
+  if (record.access !== undefined && !access) {
+    throw new Error("agentRun.start access must be 'read' or 'write'")
   }
   const task = typeof record.task === 'string' ? record.task.trim() : ''
   if (!task) throw new Error('agentRun.start requires a non-empty task')
@@ -34,6 +40,7 @@ function startInput(params: unknown): {
   return {
     sessionId,
     agent: agent.trim(),
+    ...(access ? { access } : {}),
     task,
     ...(researchQuestion ? { researchQuestion } : {}),
     ...(requestId ? { requestId } : {})
@@ -51,6 +58,7 @@ export async function startSessionAgentRun(params: unknown): Promise<{ runId: st
   try {
     const handle = await session.agentRuns.start({
       agent: input.agent,
+      ...(input.access ? { access: input.access } : {}),
       task: input.task,
       ...(input.researchQuestion ? { researchQuestion: input.researchQuestion } : {}),
       ...(input.requestId ? { requestId: input.requestId } : {}),

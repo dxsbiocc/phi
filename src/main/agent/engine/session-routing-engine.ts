@@ -50,15 +50,15 @@ export interface RoutedSessionDriver {
   readonly agentRuns?: {
     start?(params: {
       agent?: string
+      access?: 'read' | 'write'
       task: string
       researchQuestion?: string
       requestId: string
     }): Promise<{ runId: string }>
     list(): readonly Record<string, unknown>[] | Promise<readonly Record<string, unknown>[]>
-    resourceOwner(runId: string): {
-      readonly toolOwner: string
-      readonly allowedSkills: readonly string[]
-    }
+    resourceOwner(
+      runId: string
+    ): { readonly toolOwner: string; readonly allowedSkills: readonly string[] } | undefined
     steer(runId: string, message: string): Promise<void>
     stop(runId: string): Promise<unknown>
     wait(options: {
@@ -597,6 +597,7 @@ export class SessionRoutingEngine implements PhiEngine {
         if (!driver.agentRuns?.start) throw new RemoteSessionCapabilityError('agentRuns.start')
         return driver.agentRuns.start({
           ...(params.agent ? { agent: params.agent } : {}),
+          ...(params.access ? { access: params.access } : {}),
           ...(params.researchQuestion ? { researchQuestion: params.researchQuestion } : {}),
           task: params.task,
           requestId: params.requestId

@@ -37,6 +37,7 @@ export interface DesktopMcpHostBrokerOptions {
   state?: DesktopMcpHostBrokerState
   /** Reattach unbinds one client without retiring desktop MCP processes. */
   retainStateOnClose?: boolean
+  onSessionClosed?: (kernelSessionId: string) => Promise<void> | void
 }
 
 export interface DesktopMcpHostBroker {
@@ -121,12 +122,14 @@ export function registerDesktopMcpHostBroker(
 
   const closeSession = async (kernelSessionId: string): Promise<void> => {
     const current = owned.get(kernelSessionId)
-    if (!current) return
-    owned.delete(kernelSessionId)
-    for (const controller of current.calls.values()) controller.abort(new Error('MCP closed'))
-    current.calls.clear()
-    current.adapter.retire(new Error('Kernel session closed'))
-    await current.adapter.close()
+    if (current) {
+      owned.delete(kernelSessionId)
+      for (const controller of current.calls.values()) controller.abort(new Error('MCP closed'))
+      current.calls.clear()
+      current.adapter.retire(new Error('Kernel session closed'))
+      await current.adapter.close()
+    }
+    await options.onSessionClosed?.(kernelSessionId)
   }
 
   const unregister = [

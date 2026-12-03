@@ -23,6 +23,10 @@ import {
   type KernelHostRequestContext,
   type KernelProtocolClient
 } from '../kernel-client'
+import {
+  DESKTOP_CAPABILITY_ENV_SKILL_HOST_CAPABILITIES,
+  registerCapabilityEnvironmentAndSkillServices
+} from './desktop-capability-env-broker'
 
 export const DESKTOP_SERVICE_HOST_CAPABILITIES = [
   'agentInteraction.request',
@@ -38,6 +42,7 @@ export const DESKTOP_SERVICE_HOST_CAPABILITIES = [
   'memory.ingest',
   'memory.deleteLesson',
   'memory.clear',
+  ...DESKTOP_CAPABILITY_ENV_SKILL_HOST_CAPABILITIES,
   'wrapperCatalog.search',
   'wrapperCatalog.inspect',
   'wrapperJob.start',
@@ -109,12 +114,19 @@ export interface KernelDesktopServicesBrokerOptions {
   ): Promise<Palette[]>
   paletteCatalogPath?: string
   memory: KernelDesktopMemoryService
+  onCapabilitiesInstalled?(
+    binding: KernelDesktopServiceBinding,
+    result: KernelHostCapabilityResult<'capabilities.install'>,
+    signal: AbortSignal
+  ): void | Promise<void>
 }
 
 type ServiceContext = {
   binding: KernelDesktopServiceBinding
   host: KernelHostRequestContext
   legacy: {
+    kernelOrigin: true
+    kernelRunId?: string
     kernelExecutionHost: KernelDesktopServiceBinding['executionHost']
     signal: AbortSignal
     originSessionId: string
@@ -156,6 +168,8 @@ async function serviceContext(
     binding,
     host: context,
     legacy: {
+      kernelOrigin: true,
+      ...(context.runId ? { kernelRunId: context.runId } : {}),
       kernelExecutionHost: binding.executionHost,
       signal: context.signal,
       originSessionId: binding.runtimeSessionId,
@@ -430,6 +444,7 @@ export function registerKernelDesktopServicesBroker(
     ...registerNotebookAndDecision(client, options),
     ...registerLibraryAndPalette(client, options),
     ...registerMemoryServices(client, options),
+    ...registerCapabilityEnvironmentAndSkillServices(client, options, serviceContext),
     ...registerWrapperServices(client, options)
   ]
 

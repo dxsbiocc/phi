@@ -74,8 +74,10 @@ function dispatchControl(
     if (!childId) run?.signal.throwIfAborted()
     if (childId && JSON.stringify(readResourceOwner()) !== JSON.stringify(resourceOwner))
       throw new Error('专家资源运行身份已改变')
+    const requiresActivePromptRun =
+      !childId && (context.kernelOrigin ? Boolean(context.kernelRunId) : Boolean(context.signal))
     if (
-      (!childId && context.signal && (!run || deps.sessions.getActiveRun(sessionId) !== run)) ||
+      (requiresActivePromptRun && (!run || deps.sessions.getActiveRun(sessionId) !== run)) ||
       deps.sessions.resolveOriginSession(runtimeId)?.phiSessionId !== sessionId ||
       deps.workspace.resolveBinding({ sessionId, projectId }).cacheKey !== binding.cacheKey
     )

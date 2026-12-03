@@ -12,6 +12,7 @@ export interface StepRunHandle {
 export interface StepRunnerStartInput {
   sessionId: string
   agent?: string
+  access?: 'read' | 'write'
   task: string
   researchQuestion?: string
   requestId?: string

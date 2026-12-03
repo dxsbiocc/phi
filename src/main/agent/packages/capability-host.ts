@@ -21,12 +21,17 @@ export interface CapabilityHost {
 export function createCapabilityHost(options: {
   service: Pick<ReturnType<typeof createCapabilityService>, 'search' | 'install'>
   external: ExternalSkills
-  resolveRun(runtimeSessionId: string): CapabilityRunBinding
+  resolveRun(runtimeSessionId: string, context?: PhiHostRequestContext): CapabilityRunBinding
   onInstalled?: (result: unknown, context: PhiHostRequestContext) => void | Promise<void>
 }): CapabilityHost {
   const pending = new Map<
     string,
-    { runtimeSessionId: string; toolCallId: string; controller: AbortController }
+    {
+      runtimeSessionId: string
+      toolCallId: string
+      agentRunId?: string
+      controller: AbortController
+    }
   >()
   const guards = new WeakMap<AbortSignal, () => void>()
 
@@ -49,21 +54,27 @@ export function createCapabilityHost(options: {
       const runtimeSessionId = identifier(input.runtimeSessionId)
       const toolCallId = identifier(input.toolCallId)
       const requestId = identifier(input.requestId)
+      const agentRunId =
+        context.agentRunId !== undefined ? identifier(context.agentRunId) : undefined
       if (
         context.originSessionId !== runtimeSessionId ||
         context.toolCallId !== toolCallId ||
-        context.agentRunId ||
         pending.has(requestId)
       )
         throw new Error('模块操作的会话或工具调用来源无效')
-      const run = options.resolveRun(runtimeSessionId)
+      const run = options.resolveRun(runtimeSessionId, context)
       run.assertCurrent()
       context.signal?.throwIfAborted()
       const controller = new AbortController()
       const abort = (): void => controller.abort(context.signal?.reason)
       context.signal?.addEventListener('abort', abort, { once: true })
       const trusted = { ...context, signal: controller.signal }
-      pending.set(requestId, { runtimeSessionId, toolCallId, controller })
+      pending.set(requestId, {
+        runtimeSessionId,
+        toolCallId,
+        ...(agentRunId ? { agentRunId } : {}),
+        controller
+      })
       guards.set(controller.signal, () => run.assertCurrent())
       try {
         assertCurrent(trusted)
@@ -113,7 +124,7 @@ export function createCapabilityHost(options: {
         input.runtimeSessionId === operation.runtimeSessionId &&
         context.toolCallId === operation.toolCallId &&
         input.toolCallId === operation.toolCallId &&
-        !context.agentRunId
+        (context.agentRunId ?? undefined) === operation.agentRunId
       )
         operation.controller.abort(new Error('模块操作已取消'))
       return { cancelled: operation?.controller.signal.aborted === true }

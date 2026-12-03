@@ -57,6 +57,12 @@ export interface KernelSessionConnection {
   readonly configuredBeforeHello?: boolean
   readonly runtimeRoot?: string
   planHistory?(params: PhiSessionCreateParams): Promise<KernelHistoryPlan>
+  syncSessionResources?(
+    sessionId: string,
+    params: PhiSessionCreateParams,
+    signal: AbortSignal,
+    options?: { reloadAgents?: boolean }
+  ): Promise<{ enabledSkillNames?: string[] }>
   close(): Promise<void>
 }
 
@@ -99,6 +105,11 @@ export interface KernelSessionFactoryOptions {
           }
         | undefined
       snapshotSession(kernelSessionId: string): WorkerSessionState | undefined
+      syncSessionResources?(
+        kernelSessionId: string,
+        signal: AbortSignal,
+        options?: { reloadAgents?: boolean }
+      ): Promise<void>
     }
   ) => void | (() => void)
 }
@@ -120,6 +131,8 @@ export type SessionBinding = {
   state: WorkerSessionState
   disposed: boolean
   activeAgentRuns: number
+  readonly activeAgentRunOwners: Map<string, string>
+  enabledSkillNames?: string[]
 }
 
 export type PendingRun = {

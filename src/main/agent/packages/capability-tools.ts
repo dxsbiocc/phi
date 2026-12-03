@@ -21,6 +21,7 @@ export function buildCapabilityTools(
   request: HostRequest,
   options: {
     runtimeSessionId: string
+    agentRunId?: string
     onInstalled?: (result: unknown, signal?: AbortSignal) => Promise<void>
   }
 ): PhiTool[] {
@@ -83,7 +84,11 @@ export function buildCapabilityTools(
         if (signal?.aborted) return failure('操作已取消')
         const requestId = randomUUID()
         const identity = { runtimeSessionId: options.runtimeSessionId, toolCallId, requestId }
-        const context = { originSessionId: options.runtimeSessionId, toolCallId }
+        const context = {
+          originSessionId: options.runtimeSessionId,
+          toolCallId,
+          ...(options.agentRunId ? { agentRunId: options.agentRunId } : {})
+        }
         const cancel = (): void => {
           void request(CAPABILITY_HOST_METHODS.cancel, identity, context).catch(() => undefined)
         }

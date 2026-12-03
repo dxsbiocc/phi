@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { SessionManager, Settings, type CreateAgentSessionResult } from '@oh-my-pi/pi-coding-agent'
 import {
+  createEnvironmentBindingExtension,
   createProcessOwnershipExtension,
   createSpecialistExtensions,
   type PhiExtensionConfig,
@@ -10,20 +11,34 @@ import {
 } from '../phi-extension'
 import { toOmpCustomTool } from '../tool-adapter'
 import { adaptOmpSessionEvents } from '../events'
+import { mainSkillEnablementOptions } from '../main-skill-enablement'
 import { type PhiAgentDefinition } from '../../agents/definition'
 import { selectAgentModel } from '../../agents/model-selection'
 import { controlAgentRun } from '../../agents/run-control'
 import { agentRunDisplayName, type AgentRunSnapshot } from '../../agents/registry'
 import { type AgentSessionLike } from '../../agents/runner'
-import { resolveAgentTools } from '../../agents/tool-resolution'
+import {
+  filterAgentDeclaredToolsForAccess,
+  resolveAgentTools
+} from '../../agents/tool-resolution'
 import { installSpecialistToolCallExtensions } from './specialist-tool-call-extensions'
 import { AGENT_REPORT_PROTOCOL } from '../../agents/report'
 import { buildPhiSpecialistSystemPrompt, filterPersonaContextFile } from '../../main-system-prompt'
+import { buildEnvBuildTool } from '../../content/env-build-tool'
+import { buildEnvDiagnoseTool } from '../../content/env-diagnose-tool'
 import { buildEnvRequestTool } from '../../content/env-request-tool'
 import { buildScriptTools, buildSkillRunTool } from '../../content/skill-tools'
+import { buildCapabilityTools } from '../../packages/capability-tools'
+import { readDirectSkills } from '../../runtime/direct-skills'
 import { specialistSkillFiles } from './specialist-skills'
 import { ScriptToolDescriptor } from '../../content/skill-tool-types'
-import { selectDeclaredSpecialistSkills } from '../../enablement'
+import { filterEnabledMainSkills, selectDeclaredSpecialistSkills } from '../../enablement'
+import {
+  coreBundledSkillFiles,
+  createCapabilityToolRegistrar,
+  installedCapabilitySkillFiles,
+  isInstalledCapabilitySkillFile
+} from './capability-refresh'
 import { RuntimeContext, isRecord, stringValue } from './common'
 import { createInProcessExtensionHost } from './extension-host'
 import { requestHost } from './ipc'
@@ -132,8 +147,12 @@ export async function createPhiAgentSession(
     projectBound: boolean
     agentRunId?: string
     signal?: AbortSignal
+    access?: 'read' | 'write'
     parentEnvironmentBinding?: PhiExtensionEnvironmentBinding
     skillTools?: ScriptToolDescriptor[]
+    getSkillTools?: () => ScriptToolDescriptor[] | undefined
+    parentAllowedSkills?: () => readonly string[]
+    onCapabilitiesInstalled?: (result: unknown, signal?: AbortSignal) => Promise<void>
     parent: () => CreateAgentSessionResult | undefined
   }
 ): Promise<AgentSessionLike> {
@@ -141,18 +160,25 @@ export async function createPhiAgentSession(
   assertInProcessLocalProject(deps)
   const runtimeDefinition = definition
   const sessionCwd = cwd
+  const isPlanStep = runtimeDefinition.name === 'PlanStep'
+  const isReadOnlyPlanStep = isPlanStep && deps.access === 'read'
   const binding = await resolveSpecialistEnvironmentBinding(
     runtimeDefinition,
     deps,
     deps.parentEnvironmentBinding
   )
-  const holder = binding
+  let liveBinding: PhiExtensionEnvironmentBinding | undefined = binding
     ? {
         ref: binding.ref,
         variables: { ...binding.variables },
         ...(binding.pluginId ? { pluginId: binding.pluginId } : {})
       }
     : undefined
+  let childSession: CreateAgentSessionResult['session'] | undefined
+  const capabilityRegistrar =
+    isPlanStep && !isReadOnlyPlanStep
+      ? createCapabilityToolRegistrar(() => childSession)
+      : undefined
   const extensionConfig: PhiExtensionConfig = {
     cwd: sessionCwd,
     agentDir,
@@ -161,30 +187,39 @@ export async function createPhiAgentSession(
     sessionId,
     ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {}),
     useBrowserTextVault: false,
-    ...(holder ? { environmentBinding: holder } : {}),
+    ...(liveBinding ? { environmentBinding: liveBinding } : {}),
     phiAgents: []
   }
   const extensionHost = createInProcessExtensionHost({
     cwd: sessionCwd,
     planModeActive: () => deps.parent()?.session.getPlanModeState()?.enabled === true,
-    environmentBinding: () => holder
+    environmentBinding: () => liveBinding
   })
   // Order matters: guards and approval see the model input; process ownership
   // composes with the live environment binding last so its rewrite is the input that executes.
   const toolCallFactories = [
     ...createSpecialistExtensions(extensionConfig, extensionHost),
+    ...(!liveBinding && isPlanStep && !isReadOnlyPlanStep
+      ? [createEnvironmentBindingExtension(extensionHost)]
+      : []),
     createProcessOwnershipExtension(
       { sessionId, ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {}) },
       { environmentBinding: extensionHost }
-    )
+    ),
+    ...(capabilityRegistrar ? [capabilityRegistrar.extension] : [])
   ]
-  const skillHost = {
+  const skillHost: {
+    runtimeSessionId: string
+    agentRunId?: string
+    environmentBinding?: PhiExtensionEnvironmentBinding
+    pluginId?: string
+  } = {
     runtimeSessionId: sessionId,
     ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {}),
-    ...(holder
+    ...(liveBinding
       ? {
-          environmentBinding: holder,
-          ...(holder.pluginId ? { pluginId: holder.pluginId } : {})
+          environmentBinding: liveBinding,
+          ...(liveBinding.pluginId ? { pluginId: liveBinding.pluginId } : {})
         }
       : {})
   }
@@ -196,59 +231,175 @@ export async function createPhiAgentSession(
   allowApprovalWaits(settings)
   applyForeignHomeSkillsPolicy(settings)
   disableBundledSdkPersonality(settings)
-  const loader = isRecord(deps.resourceOptions)
+  const baseLoaderOptions = isRecord(deps.resourceOptions)
+    ? resourceOptions({
+        ...deps.resourceOptions,
+        cwd: sessionCwd,
+        agentDir,
+        additionalSkillFiles: specialistSkillFiles(deps.resourceOptions, agentDir, sessionCwd)
+      })
+    : undefined
+  const loader = baseLoaderOptions
     ? new DefaultResourceLoader({
-        ...resourceOptions({
-          ...deps.resourceOptions,
-          cwd: sessionCwd,
-          agentDir,
-          additionalSkillFiles: specialistSkillFiles(deps.resourceOptions, agentDir, sessionCwd)
-        }),
+        ...baseLoaderOptions,
+        ...(isPlanStep
+          ? {
+              skillsOverride: (base) => {
+                const resolved = baseLoaderOptions.skillsOverride?.(base) ?? base
+                if (baseLoaderOptions.noSkills) return resolved
+                const installed = readDirectSkills([
+                  ...installedCapabilitySkillFiles(agentDir, sessionCwd),
+                  ...coreBundledSkillFiles()
+                ])
+                const installedPaths = new Set(installed.map((skill) => skill.filePath))
+                const available = resolved.skills.filter(
+                  (skill) =>
+                    !isInstalledCapabilitySkillFile(skill.filePath, agentDir) &&
+                    !installedPaths.has(skill.filePath)
+                )
+                return { ...resolved, skills: [...available, ...installed] }
+              }
+            }
+          : {}),
         agentsFilesOverride: (base) => filterPersonaContextFile(base, join(agentDir, 'AGENTS.md')),
         settingsManager: settings,
         extensionFactories: toolCallFactories
       })
     : undefined
   if (loader) await loader.reload()
+  const resolvePlanStepAllowedSkills = (): string[] => {
+    const parentSkills = deps.parentAllowedSkills?.()
+    if (parentSkills && parentSkills.length > 0) {
+      return [...new Set([...parentSkills, ...runtimeDefinition.skills])]
+    }
+    if (!loader) return [...runtimeDefinition.skills]
+    const enabledMain = filterEnabledMainSkills(
+      loader.getSkills().skills,
+      mainSkillEnablementOptions(sessionCwd, agentDir)
+    ).map((skill) => skill.name)
+    return [...new Set([...enabledMain, ...runtimeDefinition.skills])]
+  }
+  const planStepAllowedSkills = isPlanStep ? resolvePlanStepAllowedSkills() : []
+  const allowedSkillNames = isPlanStep ? planStepAllowedSkills : runtimeDefinition.skills
   const skills = loader
-    ? selectDeclaredSpecialistSkills(loader.getSkills().skills, runtimeDefinition.skills)
+    ? selectDeclaredSpecialistSkills(loader.getSkills().skills, allowedSkillNames)
     : undefined
 
+  const currentSkillTools = deps.getSkillTools ? deps.getSkillTools() : deps.skillTools
+  const capabilityTools = isPlanStep
+    ? buildCapabilityTools(requestHost, {
+        runtimeSessionId: sessionId,
+        ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {}),
+        onInstalled: async (installResult, installSignal) => {
+          await deps.onCapabilitiesInstalled?.(installResult, installSignal)
+          if (
+            !isRecord(installResult) ||
+            installResult.ok !== true ||
+            installResult.installed !== true
+          ) {
+            return
+          }
+          installSignal?.throwIfAborted()
+          if (loader) await loader.reload()
+          const nextAllowed = resolvePlanStepAllowedSkills()
+          planStepAllowedSkills.splice(0, planStepAllowedSkills.length, ...nextAllowed)
+          await childSession?.refreshSkills()
+          if (!isReadOnlyPlanStep && capabilityRegistrar) {
+            const refreshedSkillTools = deps.getSkillTools?.() ?? currentSkillTools ?? []
+            const nextScriptTools = buildScriptTools(
+              refreshedSkillTools.filter(
+                (tool) =>
+                  planStepAllowedSkills.includes(tool.skill) &&
+                  (tool.attachTo.includes(runtimeDefinition.name) ||
+                    tool.attachTo.includes('main'))
+              ),
+              requestHost,
+              skillHost
+            )
+            await capabilityRegistrar.register(
+              [
+                buildSkillRunTool(requestHost, {
+                  ...skillHost,
+                  allowedSkills: planStepAllowedSkills
+                }),
+                ...nextScriptTools
+              ],
+              installSignal
+            )
+          }
+        }
+      })
+    : undefined
+  const environmentTools = isPlanStep
+    ? [
+        buildEnvDiagnoseTool(requestHost, {
+          runtimeSessionId: sessionId,
+          ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {})
+        }),
+        buildEnvBuildTool(requestHost, {
+          runtimeSessionId: sessionId,
+          ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {})
+        }),
+        buildEnvRequestTool(requestHost, {
+          runtimeSessionId: sessionId,
+          ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {}),
+          ...(liveBinding ? { binding: liveBinding } : { requireEnvironment: true }),
+          agent: runtimeDefinition.name,
+          onEnvironmentReady: (next) => {
+            liveBinding = next
+            skillHost.environmentBinding = next
+            if (next.pluginId) skillHost.pluginId = next.pluginId
+          }
+        })
+      ]
+    : undefined
   const availableTools = phiToolFunctions(sessionId, agentDir, sessionCwd, runtimeDefinition.name, {
-    ...(deps.skillTools
+    ...(!isReadOnlyPlanStep && currentSkillTools
       ? {
           skillRun: buildSkillRunTool(requestHost, {
             ...skillHost,
-            allowedSkills: runtimeDefinition.skills
+            allowedSkills: allowedSkillNames
           })
         }
       : {}),
-    ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {})
+    ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {}),
+    ...(capabilityTools ? { capability: capabilityTools } : {}),
+    ...(environmentTools ? { environment: environmentTools } : {})
   })
-  const attachedScriptTools = buildScriptTools(
-    (deps.skillTools ?? []).filter(
-      (tool) =>
-        runtimeDefinition.skills.includes(tool.skill) &&
-        tool.attachTo.includes(runtimeDefinition.name)
-    ),
-    requestHost,
-    skillHost
-  )
+  const attachedScriptTools = isReadOnlyPlanStep
+    ? []
+    : buildScriptTools(
+        (currentSkillTools ?? []).filter(
+          (tool) =>
+            allowedSkillNames.includes(tool.skill) &&
+            (tool.attachTo.includes(runtimeDefinition.name) ||
+              (isPlanStep && tool.attachTo.includes('main')))
+        ),
+        requestHost,
+        skillHost
+      )
   for (const tool of attachedScriptTools) availableTools.set(tool.name, tool)
-  if (holder) {
+  if (liveBinding && !isPlanStep) {
     const envRequest = buildEnvRequestTool(requestHost, {
       runtimeSessionId: sessionId,
       ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {}),
-      binding: holder,
+      binding: liveBinding,
       agent: runtimeDefinition.name
     })
     availableTools.set(envRequest.name, envRequest)
   }
-  const declaredTools = [...runtimeDefinition.tools]
+  const rawDeclaredTools = [...runtimeDefinition.tools]
   for (const tool of attachedScriptTools) {
-    if (!declaredTools.includes(tool.name)) declaredTools.push(tool.name)
+    if (!rawDeclaredTools.includes(tool.name)) rawDeclaredTools.push(tool.name)
   }
-  if (holder && !declaredTools.includes('env_request')) declaredTools.push('env_request')
+  if (liveBinding && !isReadOnlyPlanStep && !rawDeclaredTools.includes('env_request')) {
+    rawDeclaredTools.push('env_request')
+  }
+  const declaredTools = filterAgentDeclaredToolsForAccess(
+    runtimeDefinition.name,
+    rawDeclaredTools,
+    deps.access
+  )
   const { toolNames, customTools: phiCustomTools } = resolveAgentTools(
     declaredTools,
     availableTools
@@ -318,6 +469,7 @@ export async function createPhiAgentSession(
     enableMCP: false,
     enableLsp: false
   })
+  childSession = result.session
 
   injectNativeToolAbortSignal(
     result.session,
