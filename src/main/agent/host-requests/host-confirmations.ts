@@ -86,7 +86,9 @@ function approvalContext(
 ): ApprovalContext | null {
   const run =
     deps.runs.findByRuntimeSessionId(runtimeSessionId) ??
-    (context.agentRunId ? (deps.runs.findDetachedByRuntimeSessionId?.(runtimeSessionId) ?? null) : null)
+    (context.agentRunId
+      ? (deps.runs.findDetachedByRuntimeSessionId?.(runtimeSessionId) ?? null)
+      : null)
   if (!run || !context.signal || !context.toolCallId) return null
   const project = run.projectId
     ? deps.projects.getById(run.projectId)

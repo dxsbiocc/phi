@@ -256,9 +256,9 @@ export async function createSessionToolRegistry(deps: {
   const agentRunners = new Map<string, AgentRunFn>()
   const inactiveAgents = new Set<string>()
   const customTools: PhiTool[] = []
-  let onParentCapabilitiesInstalled:
-    | ((result: unknown, signal?: AbortSignal) => Promise<void>)
-    | undefined
+  const onParentCapabilitiesInstalledRef: {
+    current?: (result: unknown, signal?: AbortSignal) => Promise<void>
+  } = {}
   const runnerFor = (definition: PhiAgentDefinition): AgentRunFn => {
     const existing = agentRunners.get(definition.name)
     if (existing) return existing
@@ -284,8 +284,8 @@ export async function createSessionToolRegistry(deps: {
           getSkillTools: () => skillTools,
           parentAllowedSkills: () => [...liveSkills.allowedSkills],
           onCapabilitiesInstalled: (installResult, installSignal) =>
-            onParentCapabilitiesInstalled
-              ? onParentCapabilitiesInstalled(installResult, installSignal)
+            onParentCapabilitiesInstalledRef.current
+              ? onParentCapabilitiesInstalledRef.current(installResult, installSignal)
               : Promise.resolve(),
           parent: () => parentRef.current
         })
@@ -360,7 +360,7 @@ export async function createSessionToolRegistry(deps: {
           ]
         : []
     : []
-  onParentCapabilitiesInstalled = createSessionCapabilityRefreshHandler({
+  onParentCapabilitiesInstalledRef.current = createSessionCapabilityRefreshHandler({
     record,
     sessionId,
     cwd,
@@ -421,7 +421,7 @@ export async function createSessionToolRegistry(deps: {
     ),
     ...buildCapabilityTools(requestHost, {
       runtimeSessionId: sessionId,
-      onInstalled: onParentCapabilitiesInstalled
+      onInstalled: onParentCapabilitiesInstalledRef.current
     }),
     ...(mainSkillTools
       ? [

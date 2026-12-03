@@ -79,9 +79,7 @@ function maybeUninstallGlobalProxyRouter(): void {
  * proxy endpoints ensures those calls still project their wire payload and route
  * through the model-access reconnect controller.
  */
-export function registerNativeProxyFetchRoute(
-  requestFetch: typeof globalThis.fetch
-): {
+export function registerNativeProxyFetchRoute(requestFetch: typeof globalThis.fetch): {
   addEndpoint(endpoint: string): void
   dispose(): void
 } {

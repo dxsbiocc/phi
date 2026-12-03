@@ -11,7 +11,10 @@ import {
   filterAgentDeclaredToolsForAccess,
   resolveAgentTools
 } from '../src/main/agent/agents/tool-resolution'
-import { buildEnvRequestTool, type EnvRequestBinding } from '../src/main/agent/content/env-request-tool'
+import {
+  buildEnvRequestTool,
+  type EnvRequestBinding
+} from '../src/main/agent/content/env-request-tool'
 import { HostServiceRegistry } from '../src/main/agent/engine/host-service-registry'
 import {
   DESKTOP_SERVICE_HOST_CAPABILITIES,

@@ -193,8 +193,7 @@ function liveSessionContextUsageAndBreakdown(session: WorkerAgentSession): {
   breakdown?: ReturnType<WorkerAgentSession['getContextBreakdown']>
 } {
   const state = session.agent?.state as
-    | { messages?: unknown[]; streamMessage?: unknown }
-    | undefined
+    { messages?: unknown[]; streamMessage?: unknown } | undefined
   const streamMessage = state?.streamMessage
   const activeMessages = Array.isArray(state?.messages) ? state.messages : []
   type PendingMessages = NonNullable<
@@ -225,9 +224,7 @@ function liveSessionContextUsageAndBreakdown(session: WorkerAgentSession): {
           tokens: breakdown.usedTokens,
           contextWindow: breakdown.contextWindow,
           percent:
-            breakdown.contextWindow > 0
-              ? (breakdown.usedTokens / breakdown.contextWindow) * 100
-              : 0
+            breakdown.contextWindow > 0 ? (breakdown.usedTokens / breakdown.contextWindow) * 100 : 0
         }
       : baseUsage
   return { usage, breakdown }
@@ -242,7 +239,6 @@ export function sessionContextUsage(params: unknown): ContextUsageSnapshot | nul
     const firstSystemPromptTokens = firstPrompt?.startsWith('§ Phi Role')
       ? session.agent.tokenizer.countTokens(firstPrompt)
       : undefined
-    const breakdown = session.getContextBreakdown()
     const liveSkillsSection =
       breakdown && breakdown.skillsTokens === 0
         ? extractLiveSkillsPromptSection(session.systemPrompt)

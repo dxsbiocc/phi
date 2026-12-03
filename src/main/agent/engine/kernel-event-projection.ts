@@ -150,7 +150,12 @@ export function projectKernelEvent(
         : undefined
     const runId = stringValue(run?.runId)
     const agent = stringValue(run?.agent)
-    if (runId && agent && binding.activeAgentRunOwners && !binding.activeAgentRunOwners.has(runId)) {
+    if (
+      runId &&
+      agent &&
+      binding.activeAgentRunOwners &&
+      !binding.activeAgentRunOwners.has(runId)
+    ) {
       binding.activeAgentRunOwners.set(runId, agent)
     }
   }

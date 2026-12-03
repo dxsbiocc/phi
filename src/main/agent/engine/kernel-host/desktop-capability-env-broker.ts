@@ -245,11 +245,9 @@ function registerEnvironmentServices(
         ...remoteIdentityFields(scope.binding)
       }
       if (!requestId) {
-        return options.services.invoke(
-          'environments.request',
-          trusted,
-          scope.legacy
-        ) as Promise<KernelHostCapabilityResult<'environments.request'>>
+        return options.services.invoke('environments.request', trusted, scope.legacy) as Promise<
+          KernelHostCapabilityResult<'environments.request'>
+        >
       }
       const cancelParams = {
         requestId,

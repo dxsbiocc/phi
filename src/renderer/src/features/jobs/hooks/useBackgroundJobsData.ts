@@ -231,18 +231,18 @@ export class BackgroundJobsStore {
           ? jobsCopy.someJobStatusesAreTemporarilyUnavailableTheyWillRetryAutomatically
           : ''
       }
+      const settled = <T>(result: PromiseSettledResult<T>, fallback: T): T =>
+        result.status === 'fulfilled' ? result.value : fallback
       this.publish({
-        agentJobs: agents.status === 'fulfilled' ? agents.value : current.agentJobs,
-        shellJobs: shells.status === 'fulfilled' ? shells.value : current.shellJobs,
-        wrapperRuns: wrappers.status === 'fulfilled' ? wrappers.value : current.wrapperRuns,
-        environmentBuilds: builds.status === 'fulfilled' ? builds.value : current.environmentBuilds,
-        connectorJobs: connectors.status === 'fulfilled' ? connectors.value : current.connectorJobs,
-        uploadJobs: uploads.status === 'fulfilled' ? uploads.value : current.uploadJobs,
-        jupyterJobs: jupyter.status === 'fulfilled' ? jupyter.value : current.jupyterJobs,
-        notebookAiJobs:
-          notebookAi.status === 'fulfilled' ? notebookAi.value : current.notebookAiJobs,
-        pluginInstallJobs:
-          plugins.status === 'fulfilled' ? plugins.value : current.pluginInstallJobs,
+        agentJobs: settled(agents, current.agentJobs),
+        shellJobs: settled(shells, current.shellJobs),
+        wrapperRuns: settled(wrappers, current.wrapperRuns),
+        environmentBuilds: settled(builds, current.environmentBuilds),
+        connectorJobs: settled(connectors, current.connectorJobs),
+        uploadJobs: settled(uploads, current.uploadJobs),
+        jupyterJobs: settled(jupyter, current.jupyterJobs),
+        notebookAiJobs: settled(notebookAi, current.notebookAiJobs),
+        pluginInstallJobs: settled(plugins, current.pluginInstallJobs),
         resourceUninstallJobs: this.state.data.resourceUninstallJobs
       })
     } finally {

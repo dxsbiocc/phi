@@ -22,8 +22,7 @@ function startInput(params: unknown): {
   if (typeof agent !== 'string' || !agent.trim()) {
     throw new Error('agentRun.start agent must be a non-empty string')
   }
-  const access =
-    record.access === 'read' || record.access === 'write' ? record.access : undefined
+  const access = record.access === 'read' || record.access === 'write' ? record.access : undefined
   if (record.access !== undefined && !access) {
     throw new Error("agentRun.start access must be 'read' or 'write'")
   }

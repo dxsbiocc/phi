@@ -17,10 +17,7 @@ import { selectAgentModel } from '../../agents/model-selection'
 import { controlAgentRun } from '../../agents/run-control'
 import { agentRunDisplayName, type AgentRunSnapshot } from '../../agents/registry'
 import { type AgentSessionLike } from '../../agents/runner'
-import {
-  filterAgentDeclaredToolsForAccess,
-  resolveAgentTools
-} from '../../agents/tool-resolution'
+import { filterAgentDeclaredToolsForAccess, resolveAgentTools } from '../../agents/tool-resolution'
 import { installSpecialistToolCallExtensions } from './specialist-tool-call-extensions'
 import { AGENT_REPORT_PROTOCOL } from '../../agents/report'
 import { buildPhiSpecialistSystemPrompt, filterPersonaContextFile } from '../../main-system-prompt'
@@ -177,10 +174,10 @@ export async function createPhiAgentSession(
         ...(binding.pluginId ? { pluginId: binding.pluginId } : {})
       }
     : undefined
-  let childSession: CreateAgentSessionResult['session'] | undefined
+  const childSessionRef: { current?: CreateAgentSessionResult['session'] } = {}
   const capabilityRegistrar =
     isPlanStep && !isReadOnlyPlanStep
-      ? createCapabilityToolRegistrar(() => childSession)
+      ? createCapabilityToolRegistrar(() => childSessionRef.current)
       : undefined
   const extensionConfig: PhiExtensionConfig = {
     cwd: sessionCwd,
@@ -307,15 +304,14 @@ export async function createPhiAgentSession(
           if (loader) await loader.reload()
           const nextAllowed = resolvePlanStepAllowedSkills()
           planStepAllowedSkills.splice(0, planStepAllowedSkills.length, ...nextAllowed)
-          await childSession?.refreshSkills()
+          await childSessionRef.current?.refreshSkills()
           if (!isReadOnlyPlanStep && capabilityRegistrar) {
             const refreshedSkillTools = deps.getSkillTools?.() ?? currentSkillTools ?? []
             const nextScriptTools = buildScriptTools(
               refreshedSkillTools.filter(
                 (tool) =>
                   planStepAllowedSkills.includes(tool.skill) &&
-                  (tool.attachTo.includes(runtimeDefinition.name) ||
-                    tool.attachTo.includes('main'))
+                  (tool.attachTo.includes(runtimeDefinition.name) || tool.attachTo.includes('main'))
               ),
               requestHost,
               skillHost
@@ -473,7 +469,7 @@ export async function createPhiAgentSession(
     enableMCP: false,
     enableLsp: false
   })
-  childSession = result.session
+  childSessionRef.current = result.session
 
   injectNativeToolAbortSignal(
     result.session,

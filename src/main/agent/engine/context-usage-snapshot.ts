@@ -81,10 +81,7 @@ export function contextUsageSnapshot(
     ? breakdown.systemContextTokens - effectiveSkillsTokens
     : breakdown.systemContextTokens - injectedSkillsTokens
   const nonMessageTokens =
-    systemPromptTokens +
-    breakdown.systemToolsTokens +
-    systemContextTokens +
-    effectiveSkillsTokens
+    systemPromptTokens + breakdown.systemToolsTokens + systemContextTokens + effectiveSkillsTokens
   const messagesTokens = phiPrompt ? usage.tokens - nonMessageTokens : breakdown.messagesTokens
 
   const directMcpTokens = mcpUsage?.directTokens

@@ -221,6 +221,24 @@ function PlanTimelineStepBody({
   )
 }
 
+type PlanTimelineStepProps = {
+  isLast: boolean
+  tone: PlanTimelineTone
+  index: number
+  dimmed?: boolean
+  icon?: ReactNode
+  iconLabel?: string
+  mark?: string
+  title: string
+  titleEnd?: ReactNode
+  meta?: ReactNode
+  trailingAction?: ReactNode
+  expanded?: boolean
+  onToggle?: () => void
+  toggleLabel?: string
+  children?: ReactNode
+}
+
 export function PlanTimelineStep({
   isLast,
   tone,
@@ -237,23 +255,7 @@ export function PlanTimelineStep({
   onToggle,
   toggleLabel,
   children
-}: {
-  isLast: boolean
-  tone: PlanTimelineTone
-  index: number
-  dimmed?: boolean
-  icon?: ReactNode
-  iconLabel?: string
-  mark?: string
-  title: string
-  titleEnd?: ReactNode
-  meta?: ReactNode
-  trailingAction?: ReactNode
-  expanded?: boolean
-  onToggle?: () => void
-  toggleLabel?: string
-  children?: ReactNode
-}): React.JSX.Element {
+}: PlanTimelineStepProps): React.JSX.Element {
   const reduceMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
   const interactive = Boolean(onToggle && children)
   return (

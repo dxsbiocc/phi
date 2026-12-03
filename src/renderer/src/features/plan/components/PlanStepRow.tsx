@@ -257,6 +257,34 @@ function usePlanStepExpansion({
   }
 }
 
+const REPORT_SCROLL_SX = {
+  minWidth: 0,
+  maxWidth: '100%',
+  maxHeight: 'min(36vh, 320px)',
+  overflow: 'auto'
+} as const
+
+function StepOpenSessionButton({
+  step,
+  onOpenStepSession
+}: {
+  step: PlanRunTimelineStepSnapshot
+  onOpenStepSession?: (step: PlanRunTimelineStepSnapshot) => void
+}): React.JSX.Element | undefined {
+  if (!onOpenStepSession || !canOpenPlanStepSession(step)) return undefined
+  return (
+    <LabeledIconButton
+      label={planCopy.openStepSession}
+      size="small"
+      data-phi-open-step-session={step.id}
+      onClick={() => onOpenStepSession(step)}
+      sx={{ width: 24, height: 24, color: 'text.secondary' }}
+    >
+      <PhiIcons.action.openDefault size={14} aria-hidden />
+    </LabeledIconButton>
+  )
+}
+
 export function PlanStepRow({
   run,
   step,
@@ -279,7 +307,6 @@ export function PlanStepRow({
   const expansion = usePlanStepExpansion({ run, step, expandable, details, loadDetails, rowRef })
   const actions = planStepActions(run, step.id)
   const tone = stepTone(step.status)
-  const showSessionButton = Boolean(onOpenStepSession && canOpenPlanStepSession(step))
   return (
     <Box ref={rowRef}>
       <PlanTimelineStep
@@ -298,19 +325,7 @@ export function PlanStepRow({
           </Stack>
         }
         meta={<StepHeader step={step} />}
-        trailingAction={
-          showSessionButton ? (
-            <LabeledIconButton
-              label={planCopy.openStepSession}
-              size="small"
-              data-phi-open-step-session={step.id}
-              onClick={() => onOpenStepSession?.(step)}
-              sx={{ width: 24, height: 24, color: 'text.secondary' }}
-            >
-              <PhiIcons.action.openDefault size={14} aria-hidden />
-            </LabeledIconButton>
-          ) : undefined
-        }
+        trailingAction={StepOpenSessionButton({ step, onOpenStepSession })}
         expanded={expandable && expansion.expanded}
         toggleLabel={
           expandable
@@ -327,14 +342,7 @@ export function PlanStepRow({
       >
         {expandable ? (
           <>
-            <Box
-              sx={{
-                minWidth: 0,
-                maxWidth: '100%',
-                maxHeight: 'min(36vh, 320px)',
-                overflow: 'auto'
-              }}
-            >
+            <Box sx={REPORT_SCROLL_SX}>
               <StepReport step={step} details={details} loading={expansion.loading} cwd={cwd} />
             </Box>
             <StepActions

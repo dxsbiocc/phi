@@ -90,9 +90,7 @@ function currentMessageToolNames(message: unknown): unknown {
   }
   if (message.role !== 'assistant') return message
   const sanitized = Object.hasOwn(message, 'fallbackCreditHandle')
-    ? Object.fromEntries(
-        Object.entries(message).filter(([key]) => key !== 'fallbackCreditHandle')
-      )
+    ? Object.fromEntries(Object.entries(message).filter(([key]) => key !== 'fallbackCreditHandle'))
     : message
   if (!Array.isArray(sanitized.content)) return sanitized
   return {

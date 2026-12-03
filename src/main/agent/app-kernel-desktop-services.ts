@@ -256,7 +256,7 @@ export class AppKernelDesktopServices {
 
   configureClient = (client: KernelSessionClient, context: ConfigureContext): (() => void) => {
     const resolver = new DesktopSessionResolver(context)
-    let mcp: ReturnType<typeof registerDesktopMcpHostBroker> | undefined
+    const mcpRef: { current?: ReturnType<typeof registerDesktopMcpHostBroker> } = {}
     const broker = registerKernelDesktopServicesBroker(client as unknown as KernelProtocolClient, {
       services: this.bridge.hostServices,
       resolveSession: (kernelSessionId) => resolver.binding(kernelSessionId),
@@ -276,7 +276,7 @@ export class AppKernelDesktopServices {
       memory: new ConnectionMemoryService(this.bridge, resolver, this.scopes),
       onCapabilitiesInstalled: async (binding, _result, signal) => {
         if (binding.executionHost === 'ssh') {
-          await mcp?.closeSession(binding.kernelSessionId)
+          await mcpRef.current?.closeSession(binding.kernelSessionId)
           await this.evictDesktopMcpResources(binding.kernelSessionId)
         }
         await context.syncSessionResources?.(binding.kernelSessionId, signal, {
@@ -284,7 +284,7 @@ export class AppKernelDesktopServices {
         })
       }
     })
-    mcp = registerDesktopMcpHostBroker(client as unknown as KernelProtocolClient, {
+    mcpRef.current = registerDesktopMcpHostBroker(client as unknown as KernelProtocolClient, {
       state: this.mcpState,
       retainStateOnClose: true,
       onSessionClosed: (kernelSessionId) => this.evictDesktopMcpResources(kernelSessionId),
@@ -297,7 +297,7 @@ export class AppKernelDesktopServices {
       }
     })
     return () => {
-      void Promise.allSettled([broker.close(), mcp?.close()])
+      void Promise.allSettled([broker.close(), mcpRef.current?.close()])
     }
   }
 

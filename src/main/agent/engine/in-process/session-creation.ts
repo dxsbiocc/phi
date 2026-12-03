@@ -13,10 +13,7 @@ import {
   type PhiExtensionConfig
 } from '../phi-extension'
 import { toOmpCustomTool } from '../tool-adapter'
-import {
-  registerNativeProxyFetchRoute,
-  withNativeWireProjection
-} from './native-wire-stream'
+import { registerNativeProxyFetchRoute, withNativeWireProjection } from './native-wire-stream'
 import { withCurrentCursorRoute } from '../cursor-model-routing'
 import {
   allowApprovalWaits,

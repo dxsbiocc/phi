@@ -257,7 +257,10 @@ function ChatView({
   const contextUsage = useContextUsage(
     contextUsageTarget,
     selectedModel ? `${selectedModel.providerId}/${selectedModel.modelId}` : null,
-    isGenerating || contextCompacting || Boolean(pendingApproval) || Boolean(pendingUserInteraction),
+    isGenerating ||
+      contextCompacting ||
+      Boolean(pendingApproval) ||
+      Boolean(pendingUserInteraction),
     contextUsageRefreshKey
   )
   const inputRef = useRef<ComposerTextEditorHandle | null>(null)

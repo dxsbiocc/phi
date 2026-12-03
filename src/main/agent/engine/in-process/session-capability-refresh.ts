@@ -35,7 +35,9 @@ export function createSessionCapabilityRefreshHandler(deps: {
   agentRunners: Map<string, AgentRunFn>
   runnerFor: (definition: PhiAgentDefinition) => AgentRunFn
   agentRuns: AgentRunRegistry
-  capabilityRegistrar: { register(tools: readonly PhiTool[], signal?: AbortSignal): Promise<string[]> }
+  capabilityRegistrar: {
+    register(tools: readonly PhiTool[], signal?: AbortSignal): Promise<string[]>
+  }
   customTools: PhiTool[]
   setSkillTools: (next: ScriptToolDescriptor[]) => void
   onAgentsChanged?: () => void
@@ -75,7 +77,9 @@ export function createSessionCapabilityRefreshHandler(deps: {
           const previousOptions = getSessionResourceOptions()
           const previous = isRecord(previousOptions) ? previousOptions : {}
           const previousFiles = Array.isArray(previous.additionalSkillFiles)
-            ? previous.additionalSkillFiles.filter((file): file is string => typeof file === 'string')
+            ? previous.additionalSkillFiles.filter(
+                (file): file is string => typeof file === 'string'
+              )
             : []
           setSessionResourceOptions({
             ...previous,

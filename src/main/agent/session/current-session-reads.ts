@@ -151,6 +151,24 @@ function isSameContextIdentity(
   )
 }
 
+async function readKernelBackedRemoteContextUsage(
+  options: CurrentContextUsageOptions
+): Promise<CurrentContextUsage['usage']> {
+  try {
+    const result = await readContextUsageWithTimeout(
+      getCurrentResolvedSessionIfReady(options.getCurrentLifecycle),
+      REMOTE_CONTEXT_USAGE_TIMEOUT_MS
+    )
+    if (!result) return null
+    return await readContextUsageWithTimeout(
+      result.session.getContextUsage(),
+      REMOTE_CONTEXT_USAGE_TIMEOUT_MS
+    )
+  } catch {
+    return null
+  }
+}
+
 export async function getCurrentContextUsage(
   options: CurrentContextUsageOptions
 ): Promise<CurrentContextUsage> {
@@ -175,22 +193,12 @@ export async function getCurrentContextUsage(
     return { ...identity, usage: null }
   }
 
-  const kernelBackedRemote = remote && (Boolean(manifest?.kernelRuntimeRef) || !manifest?.runtimeRef)
+  const kernelBackedRemote =
+    remote && (Boolean(manifest?.kernelRuntimeRef) || !manifest?.runtimeRef)
   let usage: CurrentContextUsage['usage']
   if (kernelBackedRemote) {
-    try {
-      const result = await readContextUsageWithTimeout(
-        getCurrentResolvedSessionIfReady(options.getCurrentLifecycle),
-        REMOTE_CONTEXT_USAGE_TIMEOUT_MS
-      )
-      if (!result) return { ...identity, usage: null }
-      usage = await readContextUsageWithTimeout(
-        result.session.getContextUsage(),
-        REMOTE_CONTEXT_USAGE_TIMEOUT_MS
-      )
-    } catch {
-      return { ...identity, usage: null }
-    }
+    usage = await readKernelBackedRemoteContextUsage(options)
+    if (!usage) return { ...identity, usage: null }
   } else {
     const result = remote
       ? await getCurrentResolvedSessionIfReady(options.getCurrentLifecycle)

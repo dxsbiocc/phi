@@ -203,9 +203,9 @@ export async function stageRemoteKernelSkills(input: {
         cwd: input.remoteProject.cwd,
         agentDir: input.agentDir
       })
-      for (const summary of catalog.summaries) {
-        if (summary.enabled) skillNames.push(summary.name)
-      }
+      skillNames.push(
+        ...catalog.summaries.filter((summary) => summary.enabled).map((summary) => summary.name)
+      )
     } catch (error) {
       input.signal?.throwIfAborted()
       writeAppLog({
