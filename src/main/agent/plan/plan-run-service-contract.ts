@@ -4,6 +4,7 @@ import type { RemotePlanWorkspaceTarget } from './execution/workspace-step-verif
 import type { PlanSpecValidationResult } from './model/plan-spec'
 import type { PlanProvenanceReportBundle } from './provenance-report'
 import type { PlanStalenessReport, StepEvidenceFingerprint } from '../scientific-context/staleness'
+import type { ScientificAuditPacket } from '../../../shared/scientificAuditTypes'
 import type {
   PlanReplanParallelImpact,
   PlanRunFinishedEvent,
@@ -135,6 +136,12 @@ export interface PlanRunService {
     runId: string,
     options?: { agentDir?: string; phiVersion?: string }
   ): Promise<PlanProvenanceReportBundle | null>
+  /** Compiles an L1 deterministic scientific audit packet from persisted state, artifacts, and fingerprints. */
+  compileAuditPacket(
+    phiSessionId: string,
+    runId: string,
+    options?: { agentDir?: string; phiVersion?: string }
+  ): Promise<ScientificAuditPacket | null>
 }
 
 export type { TimelineEvent }

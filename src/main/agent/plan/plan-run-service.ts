@@ -11,6 +11,7 @@ import type {
   PlanStep
 } from '../../../shared/planRunTypes'
 import { isResearchPause, PLAN_MAX_REPLANS } from '../../../shared/planRunTypes'
+import type { ScientificAuditPacket } from '../../../shared/scientificAuditTypes'
 import { agentRunCompletions } from './execution/agent-run-completions'
 import { createEngineStepRunner } from './execution/engine-step-runner'
 import {
@@ -33,6 +34,11 @@ import {
   type StepEvidenceFingerprint
 } from '../scientific-context/staleness'
 import { analyzeReplanParallelImpact, reducePlanRun } from './model/plan-run-state'
+import {
+  compactTimelineHypotheses,
+  resolvePlanRoundMetadata,
+  summarizeRunHypothesesForTimeline
+} from './model/plan-round-chain'
 import { validatePlanSpec, type PlanSpecValidationResult } from './model/plan-spec'
 import type {
   ApprovedPlanStartGuard,
@@ -43,6 +49,10 @@ import type {
 } from './plan-run-service-contract'
 import { replanPrompt } from './replan-prompt'
 import { compilePlanProvenanceReport, type PlanProvenanceReportBundle } from './provenance-report'
+import {
+  compileScientificAuditPacket,
+  computeSyncPlanRunAuditSummary
+} from '../verification/scientific-audit-packet'
 import {
   listPlanRuns,
   listUnfinishedPlanRuns,
@@ -127,7 +137,34 @@ function timelineStepSnapshot(state: PlanRunState, step: PlanStep): PlanRunTimel
   }
 }
 
+function timelineRoundMeta(
+  state: PlanRunState
+): Pick<
+  PlanRunTimelineSnapshot,
+  'campaignId' | 'roundIndex' | 'parentRunId' | 'researchQuestion' | 'hypotheses'
+> {
+  const campaignId = state.campaignId ?? state.spec.campaignId
+  const roundIndex = state.roundIndex ?? state.spec.roundIndex
+  const parentRunId = state.parentRunId ?? state.spec.parentRunId
+  const hypotheses = summarizeRunHypothesesForTimeline(state)
+  return {
+    ...(campaignId ? { campaignId } : {}),
+    ...(roundIndex !== undefined ? { roundIndex } : {}),
+    ...(parentRunId ? { parentRunId } : {}),
+    ...(state.spec.researchQuestion
+      ? {
+          researchQuestion: truncateCharacters(
+            state.spec.researchQuestion,
+            TIMELINE_TEXT_MAX_CHARACTERS
+          )
+        }
+      : {}),
+    ...(hypotheses ? { hypotheses } : {})
+  }
+}
+
 export function planRunTimelineSnapshot(state: PlanRunState): PlanRunTimelineSnapshot {
+  const auditSummary = computeSyncPlanRunAuditSummary(state)
   return {
     id: state.id,
     status: state.status,
@@ -136,7 +173,9 @@ export function planRunTimelineSnapshot(state: PlanRunState): PlanRunTimelineSna
     createdAt: state.createdAt,
     updatedAt: state.updatedAt,
     goal: truncateCharacters(state.spec.goal, TIMELINE_TEXT_MAX_CHARACTERS),
-    steps: state.spec.steps.map((step) => timelineStepSnapshot(state, step))
+    ...timelineRoundMeta(state),
+    steps: state.spec.steps.map((step) => timelineStepSnapshot(state, step)),
+    ...(auditSummary ? { auditSummary } : {})
   }
 }
 
@@ -170,7 +209,13 @@ function snapshotEvent(type: string, state: PlanRunState): TimelineEvent {
   for (const limit of TIMELINE_STEP_COMPACTION_LIMITS) {
     const compacted = {
       ...event,
-      state: { ...snapshot, steps: snapshot.steps.map((step) => compactTimelineStep(step, limit)) }
+      state: {
+        ...snapshot,
+        ...(snapshot.hypotheses
+          ? { hypotheses: compactTimelineHypotheses(snapshot.hypotheses, limit) }
+          : {}),
+        steps: snapshot.steps.map((step) => compactTimelineStep(step, limit))
+      }
     }
     if (eventBytes(compacted) <= TIMELINE_PAYLOAD_MAX_BYTES) return compacted
   }
@@ -336,7 +381,11 @@ class PlanRunServiceImplementation<
       }
     }
     assertCurrent()
-    return this.executor.start(spec, phiSessionId, assertCurrent)
+    const resolvedSpec =
+      typeof spec.parentRunId === 'string' && spec.parentRunId.trim().length > 0
+        ? { ...spec, ...resolvePlanRoundMetadata(spec, '', this.store.list(phiSessionId)) }
+        : spec
+    return this.executor.start(resolvedSpec, phiSessionId, assertCurrent)
   }
 
   hasActiveWork(phiSessionId: string): boolean {
@@ -763,6 +812,24 @@ class PlanRunServiceImplementation<
       ...(projectRoot ? { projectRoot } : {}),
       ...(options?.agentDir ? { agentDir: options.agentDir } : {}),
       ...(options?.phiVersion ? { phiVersion: options.phiVersion } : {})
+    })
+  }
+
+  async compileAuditPacket(
+    phiSessionId: string,
+    runId: string,
+    options?: { agentDir?: string; phiVersion?: string }
+  ): Promise<ScientificAuditPacket | null> {
+    const state = await this.get(phiSessionId, runId)
+    if (!state) return null
+    const projectRoot = this.deps.resolveProjectRoot?.(phiSessionId) ?? undefined
+    const fingerprints = this.store.readEvidenceFingerprints?.(phiSessionId, runId) ?? undefined
+    return compileScientificAuditPacket({
+      state,
+      ...(projectRoot ? { projectRoot } : {}),
+      ...(options?.agentDir ? { agentDir: options.agentDir } : {}),
+      ...(options?.phiVersion ? { phiVersion: options.phiVersion } : {}),
+      ...(fingerprints ? { fingerprints } : {})
     })
   }
 

@@ -12,6 +12,7 @@ import {
 } from 'react'
 import type { PromptImageInput } from '../../../../shared/promptImageTypes'
 import type { PlanRunState } from '../../../../shared/planRunTypes'
+import type { SaveEmpiricalMemoryInput } from '../../../../shared/projectMemoryTypes'
 import type { SessionMode } from '../../../../shared/sessionMode'
 import { PastedImagePreview } from './components/PastedImagePreview'
 import { LegacyRemoteSessionNotice } from './components/LegacyRemoteSessionNotice'
@@ -158,6 +159,11 @@ type ViewProps = {
   onCreateCodeNotebook?: (source: string) => Promise<void>
   cwd?: string
   loadPlanRun?: (runId: string) => Promise<PlanRunState | null>
+  onAuditPlanRun?: (prompt: string) => void
+  auditPlanRunDisabled?: boolean
+  onSteerNextRound?: (prompt: string) => void
+  steerDisabled?: boolean
+  onArchiveFindings?: (entries: readonly SaveEmpiricalMemoryInput[]) => Promise<number>
 }
 
 function ChatView({
@@ -227,7 +233,12 @@ function ChatView({
   onRunBash,
   onCreateCodeNotebook,
   cwd = '',
-  loadPlanRun
+  loadPlanRun,
+  onAuditPlanRun,
+  auditPlanRunDisabled = false,
+  onSteerNextRound,
+  steerDisabled = false,
+  onArchiveFindings
 }: ViewProps): React.JSX.Element {
   useUiLanguage()
   const loadPlanRunRef = useRef(loadPlanRun)
@@ -505,6 +516,11 @@ function ChatView({
                 pendingUserInteraction?.planReview ? pendingUserInteraction.requestId : null
               }
               loadPlanRun={stableLoadPlanRun}
+              onAuditPlanRun={onAuditPlanRun}
+              auditPlanRunDisabled={auditPlanRunDisabled}
+              onSteerNextRound={onSteerNextRound}
+              steerDisabled={steerDisabled}
+              onArchiveFindings={onArchiveFindings}
             />
           </ChatCodeActions>
           {recoveryNotice ? (

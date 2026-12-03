@@ -22,6 +22,11 @@ import {
   validatePlanStepReport
 } from './failure-policy'
 import { scientificStepEvidence } from './scientific-step-evidence'
+import {
+  readPlanSpecRoundFields,
+  resolvePlanRoundMetadata,
+  type PlanRoundMetadata
+} from './plan-round-chain'
 import { validatePlanSpec } from './plan-spec'
 
 export type { PlanRunEvent, PlanRunTransitionErrorCode } from '../../../../shared/planRunTypes'
@@ -98,12 +103,16 @@ export function createPlanRunState(input: {
   sessionId: string
   spec: PlanSpec
   now: string
+  previousRuns?: readonly Pick<PlanRunState, 'id' | 'campaignId' | 'roundIndex'>[]
+  roundMeta?: PlanRoundMetadata
 }): PlanRunState {
   const spec = cloneSpec(input.spec)
+  const roundMeta = input.roundMeta ?? resolvePlanRoundMetadata(spec, input.id, input.previousRuns)
   return {
     id: input.id,
     sessionId: input.sessionId,
     spec,
+    ...roundMeta,
     status: 'running',
     steps: Object.fromEntries(spec.steps.map((step) => [step.id, pendingStep()])),
     replans: 0,
@@ -661,6 +670,9 @@ function validTerminalSteps(status: PlanRunStatus, steps: Record<string, PlanSte
 }
 export function validatePlanRunState(value: unknown): PlanRunState | null {
   if (!isRecord(value) || !validRunHeader(value)) return null
+  const roundErrors: string[] = []
+  const roundFields = readPlanSpecRoundFields(value, roundErrors)
+  if (roundErrors.length > 0) return null
   const spec = validatePlanSpec(value.spec)
   if (!spec.ok) return null
   const steps = parseRunSteps(
@@ -676,6 +688,7 @@ export function validatePlanRunState(value: unknown): PlanRunState | null {
     id: value.id as string,
     sessionId: value.sessionId as string,
     spec: spec.spec,
+    ...roundFields,
     status: value.status as PlanRunStatus,
     steps,
     ...(pause ? { pause } : {}),

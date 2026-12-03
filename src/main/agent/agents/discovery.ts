@@ -169,11 +169,14 @@ export function discoverPhiAgents(options: PhiAgentDiscoveryOptions): PhiAgentDi
 
   for (const root of agentRoots(options)) {
     if (root.remoteWrapper) {
-      // Remote sessions get General plus every host-invocation agent (PlanStep). Host agents
-      // are runnable by the plan executor but stay out of the model-visible delegation catalog.
+      // Remote sessions get General, ScientificAudit, plus every host-invocation agent (PlanStep).
+      // Host agents are runnable by the plan executor but stay out of the model-visible delegation catalog.
       scanRemoteBundledAgents(root, {
         ...scan,
-        accept: (agent) => agent.name === 'General' || agent.invocation === 'host'
+        accept: (agent) =>
+          agent.name === 'General' ||
+          agent.name === 'ScientificAudit' ||
+          agent.invocation === 'host'
       })
       continue
     }

@@ -3,6 +3,7 @@ import { isAbsolute, resolve, sep } from 'node:path'
 
 import { isRecord } from '../../../shared/guards'
 import type {
+  HypothesisOrigin,
   HypothesisVerdictStatus,
   LiteratureVerificationStatus,
   PlanRunState,
@@ -23,6 +24,8 @@ export interface ProvenanceHypothesisSummary {
   id: string
   statement: string
   selected: boolean
+  origin?: HypothesisOrigin
+  parentHypothesisId?: string
   statisticalUnit: StatisticalUnit | 'unspecified'
   falsificationCriteria?: string
   verdict: HypothesisVerdictStatus | 'untested'
@@ -72,6 +75,9 @@ export interface PlanProvenanceReportBundle {
   phiVersion: string
   runId: string
   sessionId: string
+  campaignId?: string
+  roundIndex?: number
+  parentRunId?: string
   goal: string
   researchQuestion?: string
   status: PlanRunState['status']
@@ -91,6 +97,8 @@ export interface CompilePlanProvenanceReportInput {
   agentDir?: string
   phiVersion?: string
   wrapperRunIds?: readonly string[]
+  /** When false, skip reading persisted wrapper run snapshots from disk (for zero-FS summaries). */
+  includeWrapperStore?: boolean
 }
 
 function withinLocalRoot(candidate: string, root: string): boolean {
@@ -290,6 +298,8 @@ function aggregateHypotheses(state: PlanRunState): ProvenanceHypothesisSummary[]
     id: hyp.id,
     statement: hyp.statement,
     selected: hyp.selected,
+    ...(hyp.origin ? { origin: hyp.origin } : {}),
+    ...(hyp.parentHypothesisId ? { parentHypothesisId: hyp.parentHypothesisId } : {}),
     statisticalUnit: hyp.statisticalUnit ?? 'unspecified',
     ...(hyp.falsificationCriteria ? { falsificationCriteria: hyp.falsificationCriteria } : {}),
     verdict: verdictByHyp.get(hyp.id) ?? 'untested',
@@ -426,10 +436,36 @@ function renderMethodsSection(
   return lines
 }
 
+function formatRoundHeaderLine(
+  bundle: Omit<PlanProvenanceReportBundle, 'markdown'>
+): string | null {
+  const parts: string[] = []
+  if (bundle.campaignId) parts.push(`**Campaign ID**: \`${bundle.campaignId}\``)
+  if (bundle.roundIndex !== undefined) parts.push(`**Round**: \`${bundle.roundIndex}\``)
+  if (bundle.parentRunId) parts.push(`**Parent Run ID**: \`${bundle.parentRunId}\``)
+  return parts.length > 0 ? `- ${parts.join(' | ')}` : null
+}
+
+function formatHypothesisLine(h: ProvenanceHypothesisSummary): string {
+  const tags = [
+    h.selected ? 'selected' : 'unselected',
+    `unit=\`${h.statisticalUnit}\``,
+    `verdict=\`${h.verdict}\``,
+    ...(h.origin ? [`origin=\`${h.origin}\``] : []),
+    ...(h.parentHypothesisId ? [`parent=\`${h.parentHypothesisId}\``] : [])
+  ]
+  const falsification = h.falsificationCriteria
+    ? ` *(Falsification: ${h.falsificationCriteria})*`
+    : ''
+  return `- **${h.id}** [${tags.join(', ')}]: ${h.statement}${falsification}`
+}
+
 function renderProvenanceMarkdown(bundle: Omit<PlanProvenanceReportBundle, 'markdown'>): string {
+  const roundLine = formatRoundHeaderLine(bundle)
   const lines: string[] = [
     `# Scientific Execution & Provenance Report`,
     `- **Run ID**: \`${bundle.runId}\` | **Status**: \`${bundle.status}\` | **Compiled At**: \`${bundle.compiledAt}\``,
+    ...(roundLine ? [roundLine] : []),
     `- **Goal**: ${bundle.goal}`,
     ...(bundle.researchQuestion ? [`- **Research Question**: ${bundle.researchQuestion}`] : []),
     '',
@@ -440,13 +476,7 @@ function renderProvenanceMarkdown(bundle: Omit<PlanProvenanceReportBundle, 'mark
   if (bundle.hypotheses.length === 0) {
     lines.push('- No explicit competing hypotheses were pre-registered.')
   } else {
-    for (const h of bundle.hypotheses) {
-      lines.push(
-        `- **${h.id}** [${h.selected ? 'selected' : 'unselected'}, unit=\`${h.statisticalUnit}\`, verdict=\`${h.verdict}\`]: ${h.statement}${
-          h.falsificationCriteria ? ` *(Falsification: ${h.falsificationCriteria})*` : ''
-        }`
-      )
-    }
+    for (const h of bundle.hypotheses) lines.push(formatHypothesisLine(h))
   }
 
   lines.push('', '## 2. Study Design, Step Execution & Quality Control Flow')
@@ -521,19 +551,29 @@ export function compilePlanProvenanceReport(
     .filter((nb): nb is ProvenanceNotebookRecord => nb !== undefined)
 
   const wrapperIds = collectWrapperRunIds(input.state, input.wrapperRunIds)
-  const wrapperRuns = wrapperIds
-    .map((id) => inspectWrapperRunProvenance(id, input.agentDir))
-    .filter((wr): wr is ProvenanceWrapperRunRecord => wr !== undefined)
+  const wrapperRuns =
+    input.includeWrapperStore === false
+      ? []
+      : wrapperIds
+          .map((id) => inspectWrapperRunProvenance(id, input.agentDir))
+          .filter((wr): wr is ProvenanceWrapperRunRecord => wr !== undefined)
 
   const hypotheses = aggregateHypotheses(input.state)
   const { keyMetrics, confoundersChecked } = collectMetricsAndConfounders(input.state, anchorByPath)
   const epistemicAudit = buildEpistemicAudit(input.state, hypotheses, notebooks, wrapperRuns)
+
+  const campaignId = input.state.campaignId ?? input.state.spec.campaignId
+  const roundIndex = input.state.roundIndex ?? input.state.spec.roundIndex
+  const parentRunId = input.state.parentRunId ?? input.state.spec.parentRunId
 
   const base: Omit<PlanProvenanceReportBundle, 'markdown'> = {
     compiledAt: new Date().toISOString(),
     phiVersion,
     runId: input.state.id,
     sessionId: input.state.sessionId,
+    ...(campaignId ? { campaignId } : {}),
+    ...(roundIndex !== undefined ? { roundIndex } : {}),
+    ...(parentRunId ? { parentRunId } : {}),
     goal: input.state.spec.goal,
     ...(input.state.spec.researchQuestion
       ? { researchQuestion: input.state.spec.researchQuestion }

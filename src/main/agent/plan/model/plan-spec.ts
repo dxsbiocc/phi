@@ -26,6 +26,7 @@ import {
   type StatisticalUnit
 } from '../../../../shared/planRunTypes'
 import { readInputContracts } from './plan-input-contracts'
+import { readHypothesisLineageFields, readPlanSpecRoundFields } from './plan-round-chain'
 
 export type PlanSpecValidationResult =
   { ok: true; spec: PlanSpec } | { ok: false; errors: string[] }
@@ -398,48 +399,25 @@ function readOptionalHypothesisFields(
   fallback: string,
   errors: string[]
 ): Partial<PlanHypothesis> {
+  const text = (field: string): string | undefined =>
+    readOptionalString(raw[field], `${fallback}.${field}`, MAX_HYPOTHESIS_TEXT_LENGTH, errors)
   const statisticalUnit = readStatisticalUnit(
     raw.statisticalUnit,
     `${fallback}.statisticalUnit`,
     errors
   )
-  const mechanism = readOptionalString(
-    raw.mechanism,
-    `${fallback}.mechanism`,
-    MAX_HYPOTHESIS_TEXT_LENGTH,
-    errors
-  )
-  const rationale = readOptionalString(
-    raw.rationale,
-    `${fallback}.rationale`,
-    MAX_HYPOTHESIS_TEXT_LENGTH,
-    errors
-  )
-  const prediction = readOptionalString(
-    raw.prediction,
-    `${fallback}.prediction`,
-    MAX_HYPOTHESIS_TEXT_LENGTH,
-    errors
-  )
-  const testCriteria = readOptionalString(
-    raw.testCriteria,
-    `${fallback}.testCriteria`,
-    MAX_HYPOTHESIS_TEXT_LENGTH,
-    errors
-  )
-  const falsificationCriteria = readOptionalString(
-    raw.falsificationCriteria,
-    `${fallback}.falsificationCriteria`,
-    MAX_HYPOTHESIS_TEXT_LENGTH,
-    errors
-  )
+  const mechanism = text('mechanism')
+  const rationale = text('rationale')
+  const prediction = text('prediction')
+  const testCriteria = text('testCriteria')
+  const falsificationCriteria = text('falsificationCriteria')
   const confounders = readBoundedStringArray(
     raw.confounders,
     `${fallback}.confounders`,
     MAX_HYPOTHESIS_CONFOUNDERS,
     errors
   )
-  const extra: Partial<PlanHypothesis> = {}
+  const extra: Partial<PlanHypothesis> = readHypothesisLineageFields(raw, fallback, errors)
   if (statisticalUnit) extra.statisticalUnit = statisticalUnit
   if (mechanism) extra.mechanism = mechanism
   if (rationale) extra.rationale = rationale
@@ -593,6 +571,7 @@ export function validatePlanSpec(value: unknown, projectRoot?: string): PlanSpec
   }
   const literatureReview = readLiteratureReview(value.literatureReview, errors)
   const hypotheses = readHypotheses(value.hypotheses, errors)
+  const roundFields = readPlanSpecRoundFields(value, errors)
   validateStepReferences(steps, errors)
   validateStepHypothesisReferences(steps, hypotheses, errors)
   const cycleIds = findCycleIds(steps)
@@ -606,6 +585,7 @@ export function validatePlanSpec(value: unknown, projectRoot?: string): PlanSpec
       version: PLAN_SPEC_VERSION,
       goal,
       ...(researchQuestion ? { researchQuestion } : {}),
+      ...roundFields,
       ...(literatureReview ? { literatureReview } : {}),
       ...(hypotheses ? { hypotheses } : {}),
       steps

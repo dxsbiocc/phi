@@ -18,6 +18,7 @@ import {
   type PlanRunTimelineSnapshot,
   type PlanRunTimelineStepSnapshot
 } from '../../../../shared/planRunTypes'
+import type { SaveEmpiricalMemoryInput } from '../../../../shared/projectMemoryTypes'
 import { LabeledIconButton } from '../../components/LabeledIconButton'
 import { PhiIcons } from '../../icons'
 import { useUiLanguage } from '../../lib/i18n'
@@ -28,9 +29,13 @@ import {
   type OnReplanPrompt,
   type PlanRunsController
 } from './hooks/usePlanRuns'
+import { planAuditBannerPlacement } from './lib/planAuditPrompt'
+import { canShowHypothesisSteering } from './lib/planSteeringPrompt'
 import { planCopy } from './lib/planCopy'
 import { stopPlan } from './lib/stopPlan'
 import { planRunProgress, planStepRetryNeedsConfirmation } from './lib/planRunView'
+import { PlanAuditBanner } from './components/PlanAuditBanner'
+import { PlanHypothesisSteeringCard } from './components/PlanHypothesisSteeringCard'
 import { PlanRunControls } from './components/PlanRunControls'
 import { PlanStepRow } from './components/PlanStepRow'
 import { PlanTimelineHeader, type PlanTimelineTone } from './components/PlanTimeline'
@@ -43,6 +48,11 @@ type PlanRunPanelProps = {
   archived?: boolean
   /** Ends the conversation turn that is drafting a replan, so stopping the plan stops it too. */
   onStopTurn?: () => Promise<void>
+  onAuditRun?: (prompt: string) => void
+  auditDisabled?: boolean
+  onSteerNextRound?: (prompt: string) => void
+  steerDisabled?: boolean
+  onArchiveFindings?: (entries: readonly SaveEmpiricalMemoryInput[]) => Promise<number>
 }
 type PlanPanelState = {
   reduceMotion: boolean
@@ -95,12 +105,17 @@ function PlanRunHeader({
   const controlsHidden =
     replanPending ||
     run.steps.some((step) => step.status === 'unknown' || step.status === 'launching')
+  const subtitleParts = [
+    ...(run.roundIndex !== undefined ? [planCopy.roundBadge(run.roundIndex)] : []),
+    planCopy.progress(progress.completed, progress.total),
+    planCopy.runStatus(run.status)
+  ]
   return (
     <PlanTimelineHeader
       tone={runTone(run)}
       icon={runIcon(run)}
       title={run.goal}
-      subtitle={`${planCopy.progress(progress.completed, progress.total)} · ${planCopy.runStatus(run.status)}`}
+      subtitle={subtitleParts.join(' · ')}
       expanded={expanded}
       expandLabel={expanded ? planCopy.collapseSummary : planCopy.expandSummary}
       onToggle={onToggle}
@@ -273,17 +288,65 @@ function usePlanPanelState(
   return { reduceMotion, expanded, toggleExpanded, confirmation, setConfirmation, confirm, retry }
 }
 
+function RollbackPendingAlert({
+  controller
+}: {
+  controller: PlanRunsController
+}): React.JSX.Element | null {
+  if (!controller.rollbackPending) return null
+  return (
+    <Alert
+      severity="error"
+      sx={{ mx: 2, mt: 1 }}
+      action={
+        <LabeledIconButton
+          label={planCopy.retryCancellation}
+          size="small"
+          disabled={controller.pendingAction !== null}
+          onClick={() => void controller.retryCancellation?.()}
+        >
+          <PhiIcons.action.refresh size={16} aria-hidden />
+        </LabeledIconButton>
+      }
+    >
+      {planCopy.replanCancelFailed}
+    </Alert>
+  )
+}
+
+function isPlanPanelHidden(run: PlanRunTimelineSnapshot | null, archived: boolean): boolean {
+  return !run || (!archived && (run.status === 'completed' || run.status === 'stopped'))
+}
+
+function isConfirmationDisabled(
+  run: PlanRunTimelineSnapshot,
+  controller: PlanRunsController,
+  confirmation: Confirmation | null
+): boolean {
+  if (confirmation?.kind === 'stop') return false
+  return Boolean(controller.replanPending) || run.steps.some((step) => step.status === 'unknown')
+}
+
 export function PlanRunPanel({
   controller,
   cwd = '',
   archived = false,
-  onStopTurn
+  onStopTurn,
+  onAuditRun,
+  auditDisabled = false,
+  onSteerNextRound,
+  steerDisabled = false,
+  onArchiveFindings
 }: PlanRunPanelProps): React.JSX.Element | null {
   useUiLanguage()
   const run = controller.run
   const panel = usePlanPanelState(run, controller, archived, onStopTurn)
-  if (!run || (!archived && (run.status === 'completed' || run.status === 'stopped'))) return null
-  const hasUnknown = run.steps.some((step) => step.status === 'unknown')
+  if (isPlanPanelHidden(run, archived) || !run) return null
+  const auditPlacement = planAuditBannerPlacement(run, Boolean(onAuditRun))
+  const auditBanner = auditPlacement ? (
+    <PlanAuditBanner run={run} onAuditRun={onAuditRun} auditDisabled={auditDisabled} />
+  ) : null
+  const confirmationDisabled = isConfirmationDisabled(run, controller, panel.confirmation)
   return (
     <Paper
       variant="outlined"
@@ -300,24 +363,8 @@ export function PlanRunPanel({
         onResume={() => void controller.resume()}
         onStop={() => panel.setConfirmation({ kind: 'stop' })}
       />
-      {controller.rollbackPending ? (
-        <Alert
-          severity="error"
-          sx={{ mx: 2, mt: 1 }}
-          action={
-            <LabeledIconButton
-              label={planCopy.retryCancellation}
-              size="small"
-              disabled={controller.pendingAction !== null}
-              onClick={() => void controller.retryCancellation?.()}
-            >
-              <PhiIcons.action.refresh size={16} aria-hidden />
-            </LabeledIconButton>
-          }
-        >
-          {planCopy.replanCancelFailed}
-        </Alert>
-      ) : null}
+      {auditPlacement === 'elevated' ? auditBanner : null}
+      <RollbackPendingAlert controller={controller} />
       <Collapse in={panel.expanded} timeout={panel.reduceMotion ? 0 : 'auto'}>
         <PlanRunBody
           controller={controller}
@@ -327,6 +374,15 @@ export function PlanRunPanel({
           onRetry={panel.retry}
           onSkip={(stepId) => panel.setConfirmation({ kind: 'skip', stepId })}
         />
+        {auditPlacement === 'body' ? auditBanner : null}
+        {canShowHypothesisSteering(run) ? (
+          <PlanHypothesisSteeringCard
+            run={run}
+            onSteerNextRound={onSteerNextRound}
+            steerDisabled={steerDisabled}
+            onArchiveFindings={onArchiveFindings}
+          />
+        ) : null}
         {controller.error && !controller.rollbackPending ? (
           <Alert severity="error" sx={{ mx: 2, mb: 1 }}>
             {formatPlanRunActionError(controller.error)}
@@ -335,9 +391,7 @@ export function PlanRunPanel({
       </Collapse>
       <ConfirmationDialog
         confirmation={panel.confirmation}
-        disabled={
-          panel.confirmation?.kind !== 'stop' && (hasUnknown || Boolean(controller.replanPending))
-        }
+        disabled={confirmationDisabled}
         onCancel={() => panel.setConfirmation(null)}
         onConfirm={panel.confirm}
       />
@@ -350,13 +404,23 @@ export function SessionPlanRunPanel({
   sessionId,
   cwd,
   onReplanPrompt,
-  onStopTurn
+  onStopTurn,
+  onAuditRun,
+  auditDisabled = false,
+  onSteerNextRound,
+  steerDisabled = false,
+  onArchiveFindings
 }: {
   api: RendererApi
   sessionId: string | null
   cwd: string
   onReplanPrompt?: OnReplanPrompt
   onStopTurn?: () => Promise<void>
+  onAuditRun?: (prompt: string) => void
+  auditDisabled?: boolean
+  onSteerNextRound?: (prompt: string) => void
+  steerDisabled?: boolean
+  onArchiveFindings?: (entries: readonly SaveEmpiricalMemoryInput[]) => Promise<number>
 }): React.JSX.Element | null {
   const controller = usePlanRuns(api, sessionId, onReplanPrompt)
   return (
@@ -365,6 +429,11 @@ export function SessionPlanRunPanel({
       controller={controller}
       cwd={cwd}
       onStopTurn={onStopTurn}
+      onAuditRun={onAuditRun}
+      auditDisabled={auditDisabled}
+      onSteerNextRound={onSteerNextRound}
+      steerDisabled={steerDisabled}
+      onArchiveFindings={onArchiveFindings}
     />
   )
 }
@@ -389,11 +458,21 @@ function archivedController(run: PlanRunTimelineSnapshot): PlanRunsController {
 export function PlanRunRecord({
   run,
   cwd = '',
-  loadRun
+  loadRun,
+  onAuditRun,
+  auditDisabled = false,
+  onSteerNextRound,
+  steerDisabled = false,
+  onArchiveFindings
 }: {
   run: PlanRunTimelineSnapshot
   cwd?: string
   loadRun?: (runId: string) => Promise<PlanRunState | null>
+  onAuditRun?: (prompt: string) => void
+  auditDisabled?: boolean
+  onSteerNextRound?: (prompt: string) => void
+  steerDisabled?: boolean
+  onArchiveFindings?: (entries: readonly SaveEmpiricalMemoryInput[]) => Promise<number>
 }): React.JSX.Element {
   const loadRunRef = useRef(loadRun)
   useLayoutEffect(() => {
@@ -412,5 +491,16 @@ export function PlanRunRecord({
     const archived = archivedController(run)
     return { ...archived, details, loadDetails }
   }, [details, loadDetails, run])
-  return <PlanRunPanel controller={controller} cwd={cwd} archived />
+  return (
+    <PlanRunPanel
+      controller={controller}
+      cwd={cwd}
+      archived
+      onAuditRun={onAuditRun}
+      auditDisabled={auditDisabled}
+      onSteerNextRound={onSteerNextRound}
+      steerDisabled={steerDisabled}
+      onArchiveFindings={onArchiveFindings}
+    />
+  )
 }

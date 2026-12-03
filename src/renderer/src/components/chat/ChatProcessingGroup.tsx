@@ -12,6 +12,7 @@ import { MetaBallsLoader } from '../../features/chat/components/MetaBallsLoader'
 import { PresentedFilesCard } from '../../features/chat/components/PresentedFilesCard'
 import { UiBlocksCard } from '../../features/chat/components/UiBlocks/UiBlocksCard'
 import type { PlanRunState } from '../../../../shared/planRunTypes'
+import type { SaveEmpiricalMemoryInput } from '../../../../shared/projectMemoryTypes'
 import { PlanReviewCard } from '../../features/plan/components/PlanReviewCard'
 import { PlanRunRecord } from '../../features/plan/PlanRunPanel'
 import { PhiIcons } from '../../icons'
@@ -63,6 +64,25 @@ export type ChatProcessingGroupProps = {
   completedAtMs?: number
   durationMs?: number
   loadPlanRun?: (runId: string) => Promise<PlanRunState | null>
+  onAuditPlanRun?: (prompt: string) => void
+  auditPlanRunDisabled?: boolean
+  onSteerNextRound?: (prompt: string) => void
+  steerDisabled?: boolean
+  onArchiveFindings?: (entries: readonly SaveEmpiricalMemoryInput[]) => Promise<number>
+}
+
+function samePlanRunCallbacks(
+  prev: ChatProcessingGroupProps,
+  next: ChatProcessingGroupProps
+): boolean {
+  return (
+    prev.loadPlanRun === next.loadPlanRun &&
+    prev.onAuditPlanRun === next.onAuditPlanRun &&
+    prev.auditPlanRunDisabled === next.auditPlanRunDisabled &&
+    prev.onSteerNextRound === next.onSteerNextRound &&
+    prev.steerDisabled === next.steerDisabled &&
+    prev.onArchiveFindings === next.onArchiveFindings
+  )
 }
 
 // groupMessages/groupProcessingItems rebuild group wrapper objects (and their
@@ -88,7 +108,7 @@ function processingGroupPropsEqual(
     prev.startedAtMs === next.startedAtMs &&
     prev.completedAtMs === next.completedAtMs &&
     prev.durationMs === next.durationMs &&
-    prev.loadPlanRun === next.loadPlanRun
+    samePlanRunCallbacks(prev, next)
   )
 }
 
@@ -108,7 +128,12 @@ export const ChatProcessingGroup = memo(function ChatProcessingGroup({
   startedAtMs,
   completedAtMs,
   durationMs,
-  loadPlanRun
+  loadPlanRun,
+  onAuditPlanRun,
+  auditPlanRunDisabled = false,
+  onSteerNextRound,
+  steerDisabled = false,
+  onArchiveFindings
 }: ChatProcessingGroupProps): ReactNode {
   useUiLanguage()
   const [expanded, setExpanded] = useState(false)
@@ -245,6 +270,11 @@ export const ChatProcessingGroup = memo(function ChatProcessingGroup({
                     onContentResize={onContentResize}
                     cwd={cwd}
                     loadPlanRun={loadPlanRun}
+                    onAuditPlanRun={onAuditPlanRun}
+                    auditPlanRunDisabled={auditPlanRunDisabled}
+                    onSteerNextRound={onSteerNextRound}
+                    steerDisabled={steerDisabled}
+                    onArchiveFindings={onArchiveFindings}
                     isActive={false}
                     startedAtMs={group.startedAtMs}
                     completedAtMs={group.completedAtMs}
@@ -310,6 +340,11 @@ export const ChatProcessingGroup = memo(function ChatProcessingGroup({
                     run={group.item.run}
                     cwd={cwd}
                     loadRun={loadPlanRun}
+                    onAuditRun={onAuditPlanRun}
+                    auditDisabled={auditPlanRunDisabled}
+                    onSteerNextRound={onSteerNextRound}
+                    steerDisabled={steerDisabled}
+                    onArchiveFindings={onArchiveFindings}
                   />
                 )
               }

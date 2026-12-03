@@ -44,6 +44,7 @@ import {
 } from '../../shared/appSettingsTypes'
 import type { WrapperCompositionCatalogItem } from '../../shared/wrapperCompositionManifestTypes'
 import type { RemoteProjectCreateInput } from '../../shared/projectLocation'
+import type { SaveEmpiricalMemoryInput } from '../../shared/projectMemoryTypes'
 import { MAX_PROMPT_IMAGES, type PromptImageInput } from '../../shared/promptImageTypes'
 import { modeFromFields } from '../../shared/sessionMode'
 import type { PackageRegistryEntryView } from '../../shared/packageManagerTypes'
@@ -2055,6 +2056,47 @@ function App(): React.JSX.Element {
     [sendPromptText]
   )
 
+  const onAuditPlanRun = useCallback(
+    (prompt: string): void => {
+      const text = prompt.trim()
+      if (!text) return
+      const current = useSessionStore.getState()
+      const phiSessionId = current.activePhiSessionId
+      if (
+        !phiSessionId ||
+        current.isSessionChanging ||
+        current.activeLegacyRemoteSession ||
+        currentSessionIsBusyRef.current ||
+        isSendingRef.current ||
+        isCompactingKey(
+          JSON.stringify([phiSessionId, current.activeSessionPath, current.activeSessionGeneration])
+        )
+      ) {
+        return
+      }
+      void sendPromptText(text, {
+        path: current.activeSessionPath,
+        phiSessionId,
+        cwd: current.activeCwd,
+        sessionGeneration: current.activeSessionGeneration
+      })
+    },
+    [isCompactingKey, sendPromptText]
+  )
+
+  const onArchivePlanFindings = useCallback(
+    async (entries: readonly SaveEmpiricalMemoryInput[]): Promise<number> => {
+      if (!activeProjectId || entries.length === 0) return 0
+      let saved = 0
+      for (const entry of entries) {
+        await rendererApi.saveProjectMemoryEmpirical(activeProjectId, entry)
+        saved += 1
+      }
+      return saved
+    },
+    [activeProjectId, rendererApi]
+  )
+
   const onSavePersonaMarkdown = async (markdown: string): Promise<void> => {
     const next = await rendererApi.setPersonaMarkdown(markdown)
     setPersonaMarkdownState(next)
@@ -3813,6 +3855,25 @@ function App(): React.JSX.Element {
                   cwd={activeCwd}
                   onReplanPrompt={onReplanPrompt}
                   onStopTurn={onStopGeneration}
+                  onAuditRun={onAuditPlanRun}
+                  auditDisabled={
+                    !activePhiSessionId ||
+                    isSessionChanging ||
+                    currentSessionIsBusy ||
+                    currentSessionIsCompacting ||
+                    isBusy ||
+                    activeLegacyRemoteSession
+                  }
+                  onSteerNextRound={onAuditPlanRun}
+                  steerDisabled={
+                    !activePhiSessionId ||
+                    isSessionChanging ||
+                    currentSessionIsBusy ||
+                    currentSessionIsCompacting ||
+                    isBusy ||
+                    activeLegacyRemoteSession
+                  }
+                  onArchiveFindings={activeProjectId ? onArchivePlanFindings : undefined}
                 />
               </Suspense>
             }
@@ -3866,6 +3927,25 @@ function App(): React.JSX.Element {
                 ? (runId) => rendererApi.getPlanRun(activePhiSessionId, runId)
                 : undefined
             }
+            onAuditPlanRun={onAuditPlanRun}
+            auditPlanRunDisabled={
+              !activePhiSessionId ||
+              isSessionChanging ||
+              currentSessionIsBusy ||
+              currentSessionIsCompacting ||
+              isBusy ||
+              activeLegacyRemoteSession
+            }
+            onSteerNextRound={onAuditPlanRun}
+            steerDisabled={
+              !activePhiSessionId ||
+              isSessionChanging ||
+              currentSessionIsBusy ||
+              currentSessionIsCompacting ||
+              isBusy ||
+              activeLegacyRemoteSession
+            }
+            onArchiveFindings={activeProjectId ? onArchivePlanFindings : undefined}
           />
         </Suspense>
       </Box>

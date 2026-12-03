@@ -138,6 +138,7 @@ function describePlanRun(state: PlanRunState): string[] {
 
 export function planRunContinuationPrompt(events: readonly PlanRunFinishedEvent[]): string {
   const research = events.some(({ state }) => state.spec.researchQuestion !== undefined)
+  const hasHypotheses = events.some(({ state }) => (state.spec.hypotheses?.length ?? 0) > 0)
   const header = [
     '<phi_plan_run_finished>',
     'This message is from Phi, not from the user. Approved plan execution has finished:'
@@ -150,7 +151,13 @@ export function planRunContinuationPrompt(events: readonly PlanRunFinishedEvent[
     ...(research
       ? [
           RESEARCH_RESULT_REVIEW,
-          'Where a step summary is omitted or marked insufficient evidence, report that gap and use the run/step reference or evidence path to inspect the stored record; never guess the missing finding.'
+          'Where a step summary is omitted or marked insufficient evidence, report that gap and use the run/step reference or evidence path to inspect the stored record; never guess the missing finding.',
+          'If post-hoc replans, metric discrepancies, or high-stakes scientific claims warrant independent verification, you may delegate a read-only audit to ScientificAudit.'
+        ]
+      : []),
+    ...(hasHypotheses
+      ? [
+          'If the user steers into a follow-up hypothesis round, set campaignId, parentRunId, and roundIndex on the new PlanSpec and record each hypothesis origin (agent_proposed / user_edited / user_custom) and parentHypothesisId.'
         ]
       : []),
     'Reply in the language the user has been using.',

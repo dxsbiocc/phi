@@ -1,3 +1,5 @@
+import type { HypothesisOrigin, HypothesisVerdictStatus } from '../../../../../shared/planRunTypes'
+
 export const planEnglish = {
   sessionModeMenuLabel: 'Work mode',
   chooseSessionMode: (label: string) => `Choose work mode: ${label}`,
@@ -142,5 +144,45 @@ export const planEnglish = {
   hypothesisTestCriteria: (criteria: string) => `Test criteria: ${criteria}`,
   hypothesisFalsification: (criteria: string) => `Falsification: ${criteria}`,
   hypothesisConfounders: (confounders: string) => `Confounders/controls: ${confounders}`,
-  testsHypotheses: (ids: string) => `Tests: ${ids}`
+  testsHypotheses: (ids: string) => `Tests: ${ids}`,
+  auditCleanLabel: 'Pre-audit clean',
+  auditAttentionLabel: (count: number) =>
+    count === 1 ? '1 pre-audit warning' : `${count} pre-audit warnings`,
+  auditHighRiskLabel: (critical: number, warnings: number) =>
+    warnings > 0
+      ? `${critical} critical · ${warnings} ${warnings === 1 ? 'warning' : 'warnings'}`
+      : `${critical} critical`,
+  runIndependentAudit: 'Run independent audit',
+  runIndependentAuditHint: 'Delegate read-only verification to ScientificAudit',
+  roundBadge: (round: number) => `Round ${round}`,
+  hypothesisSteeringTitle: 'Next-round hypothesis steering',
+  hypothesisSteeringSubtitle:
+    'Inspect verdicts, refine or add hypotheses, or propose competing branches',
+  hypothesisVerdict: (verdict: HypothesisVerdictStatus | 'untested') =>
+    ({
+      supported: 'Supported',
+      refuted: 'Refuted',
+      inconclusive: 'Inconclusive',
+      blocked_by_qc: 'Blocked by QC',
+      untested: 'Untested'
+    })[verdict],
+  hypothesisOrigin: (origin: HypothesisOrigin) =>
+    ({
+      initial: 'Initial',
+      agent_proposed: 'Proposed',
+      user_edited: 'Edited',
+      user_custom: 'Custom'
+    })[origin],
+  proposeNextRoundBranches: 'Propose next-round branches',
+  startNextRound: (nextRound: number) => `Start Round ${nextRound}`,
+  addCustomHypothesis: 'Add custom hypothesis',
+  customHypothesisPlaceholder: 'Enter a new testable hypothesis…',
+  falsificationPlaceholder: 'Optional falsification criteria…',
+  addHypothesisAction: 'Add',
+  archiveToEmpiricalMemory: 'Archive verified findings',
+  archivedToEmpiricalMemory: (count: number) =>
+    count === 1
+      ? 'Archived 1 finding to project memory'
+      : `Archived ${count} findings to project memory`,
+  archiveMemoryFailed: 'Could not archive findings to project memory.'
 }

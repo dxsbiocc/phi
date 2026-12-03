@@ -1,3 +1,4 @@
+import type { HypothesisOrigin, HypothesisVerdictStatus } from '../../../../../shared/planRunTypes'
 import type { planEnglish } from './planCopy.en'
 
 export const planChinese = {
@@ -137,5 +138,40 @@ export const planChinese = {
   hypothesisTestCriteria: (criteria: string) => `验证标准：${criteria}`,
   hypothesisFalsification: (criteria: string) => `证伪标准：${criteria}`,
   hypothesisConfounders: (confounders: string) => `混杂/控制：${confounders}`,
-  testsHypotheses: (ids: string) => `验证假设：${ids}`
+  testsHypotheses: (ids: string) => `验证假设：${ids}`,
+  auditCleanLabel: '预检通过',
+  auditAttentionLabel: (count: number) => `预检发现 ${count} 项提醒`,
+  auditHighRiskLabel: (critical: number, warnings: number) =>
+    warnings > 0
+      ? `预检发现 ${critical} 项严重 · ${warnings} 项提醒`
+      : `预检发现 ${critical} 项严重问题`,
+  runIndependentAudit: '启动独立审计',
+  runIndependentAuditHint: '委派只读专家 ScientificAudit 独立核查结论与产物',
+  roundBadge: (round: number) => `第 ${round} 轮`,
+  hypothesisSteeringTitle: '下一轮假设转向',
+  hypothesisSteeringSubtitle: '查看假设结论、改写或新增假设，或让 AI 提出候选分支',
+  hypothesisVerdict: (verdict: HypothesisVerdictStatus | 'untested') =>
+    ({
+      supported: '已支持',
+      refuted: '已证伪',
+      inconclusive: '未定论',
+      blocked_by_qc: 'QC 阻断',
+      untested: '未检验'
+    })[verdict],
+  hypothesisOrigin: (origin: HypothesisOrigin) =>
+    ({
+      initial: '初始',
+      agent_proposed: 'AI 提议',
+      user_edited: '人工改写',
+      user_custom: '自定义'
+    })[origin],
+  proposeNextRoundBranches: '生成候选下轮分支',
+  startNextRound: (nextRound: number) => `开启第 ${nextRound} 轮`,
+  addCustomHypothesis: '添加自定义假设',
+  customHypothesisPlaceholder: '输入新的可检验假设…',
+  falsificationPlaceholder: '可选：证伪标准…',
+  addHypothesisAction: '添加',
+  archiveToEmpiricalMemory: '归档已验证结论',
+  archivedToEmpiricalMemory: (count: number) => `已归档 ${count} 条结论到项目记忆`,
+  archiveMemoryFailed: '归档到项目记忆失败。'
 } satisfies typeof planEnglish

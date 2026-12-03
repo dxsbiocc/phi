@@ -1,3 +1,4 @@
+import type { PlanRunAuditSummary } from './scientificAuditTypes'
 import type { MatrixValueSemantics } from './scientificContextTypes'
 
 export const PLAN_SPEC_VERSION = 1 as const
@@ -100,6 +101,14 @@ export const HYPOTHESIS_VERDICTS = [
 ] as const
 export type HypothesisVerdictStatus = (typeof HYPOTHESIS_VERDICTS)[number]
 
+export const HYPOTHESIS_ORIGINS = [
+  'initial',
+  'agent_proposed',
+  'user_edited',
+  'user_custom'
+] as const
+export type HypothesisOrigin = (typeof HYPOTHESIS_ORIGINS)[number]
+
 export interface HypothesisVerdictRecord {
   hypothesisId: string
   verdict: HypothesisVerdictStatus
@@ -139,6 +148,10 @@ export interface PlanHypothesis {
   rationale?: string
   /** Whether the user selected this hypothesis for verification in the plan. */
   selected: boolean
+  /** Provenance of how this hypothesis entered the current round. */
+  origin?: HypothesisOrigin
+  /** Hypothesis ID from an earlier round that this hypothesis refined or branched from. */
+  parentHypothesisId?: string
   /** Independent biological/experimental replication unit to prevent pseudoreplication. */
   statisticalUnit?: StatisticalUnit
   /** Specific directional or quantitative prediction expected if the hypothesis holds. */
@@ -171,6 +184,12 @@ export interface PlanSpec {
   /** User-confirmed question shared by scientific step handoffs. */
   researchQuestion?: string
   goal: string
+  /** Stable identifier grouping multi-round hypothesis steering campaigns. */
+  campaignId?: string
+  /** 1-based round number within a hypothesis steering campaign. */
+  roundIndex?: number
+  /** Prior plan run ID that this follow-up round branches or steers from. */
+  parentRunId?: string
   /** Agent decision on whether prior literature retrieval was needed before hypothesis generation. */
   literatureReview?: PlanLiteratureReviewDecision
   /** Candidate hypotheses generated before planning, marking which ones the user selected. */
@@ -210,12 +229,26 @@ export interface PlanRunState {
   id: string
   sessionId: string
   spec: PlanSpec
+  campaignId?: string
+  roundIndex?: number
+  parentRunId?: string
   status: PlanRunStatus
   steps: Record<string, PlanStepState>
   pause?: PlanRunPause
   replans: number
   createdAt: string
   updatedAt: string
+}
+
+export interface PlanRunTimelineHypothesisSummary {
+  id: string
+  statement: string
+  selected: boolean
+  origin?: HypothesisOrigin
+  parentHypothesisId?: string
+  falsificationCriteria?: string
+  verdict: HypothesisVerdictStatus | 'untested'
+  evidencePaths?: string[]
 }
 
 export interface PlanRunTimelineStepSnapshot {
@@ -242,7 +275,13 @@ export interface PlanRunTimelineSnapshot {
   createdAt: string
   updatedAt: string
   goal: string
+  campaignId?: string
+  roundIndex?: number
+  parentRunId?: string
+  researchQuestion?: string
+  hypotheses?: PlanRunTimelineHypothesisSummary[]
   steps: PlanRunTimelineStepSnapshot[]
+  auditSummary?: PlanRunAuditSummary
 }
 
 export interface PlanReplanParallelStepRef {
