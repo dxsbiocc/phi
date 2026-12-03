@@ -45,7 +45,24 @@ const english = {
     percent !== null ? `Downloading ${percent}%` : 'Downloading…',
   topbarInstall: (version?: string) => (version ? `Install v${version}` : 'Install update'),
   topbarTooltip: 'View application update progress and install options',
-  updateProgressAria: 'Application update download progress'
+  updateProgressAria: 'Application update download progress',
+  errorInvalidReleaseVersion: 'Latest release version is invalid',
+  errorHttpStatus: (status: number) => `Update service returned HTTP ${status}`,
+  errorCheckTimedOut: 'Update check timed out',
+  errorMissingChecksumFile:
+    'Missing official SHA256SUMS.txt checksum file; unverified installer rejected',
+  errorFetchChecksumFailed: (status: number) => `Failed to fetch checksum file (HTTP ${status})`,
+  errorChecksumEntryMissing: (assetName: string) =>
+    `Checksum for ${assetName} not found in SHA256SUMS.txt`,
+  errorDownloadStreamUnavailable: 'Download stream is unavailable',
+  errorMissingAppImagePath: 'Running AppImage path was not detected',
+  errorUntrustedDownloadUrl: 'Update package download URL is untrusted',
+  errorDownloadInstallerFailed: (status: number) => `Failed to download installer (HTTP ${status})`,
+  errorSha256Mismatch: 'Installer SHA-256 verification failed; corrupted file discarded',
+  errorInstallerNotReady: 'Update installer is not ready yet',
+  errorPreInstallVerifyFailed: 'Pre-install verification failed; please download the update again',
+  errorNoPlatformInstaller:
+    'No direct installer is available for this platform; please download manually from the releases page'
 } as const
 
 export const appUpdateCopy = defineCopy(english, {
@@ -90,5 +107,84 @@ export const appUpdateCopy = defineCopy(english, {
   topbarDownloading: (percent) => (percent !== null ? `更新 ${percent}%` : '更新中…'),
   topbarInstall: (version) => (version ? `安装 v${version}` : '安装更新'),
   topbarTooltip: '查看应用更新进度与安装选项',
-  updateProgressAria: '应用更新下载进度'
+  updateProgressAria: '应用更新下载进度',
+  errorInvalidReleaseVersion: '最新发布的版本号无效',
+  errorHttpStatus: (status) => `更新服务返回 HTTP ${status}`,
+  errorCheckTimedOut: '检查更新超时',
+  errorMissingChecksumFile: '缺少官方 SHA256SUMS.txt 校验文件，已拒绝未校验安装包',
+  errorFetchChecksumFailed: (status) => `获取校验文件失败（HTTP ${status}）`,
+  errorChecksumEntryMissing: (assetName) => `SHA256SUMS.txt 中未找到 ${assetName} 的校验值`,
+  errorDownloadStreamUnavailable: '下载流不可用',
+  errorMissingAppImagePath: '未检测到运行中的 AppImage 路径',
+  errorUntrustedDownloadUrl: '更新包下载地址不受信任',
+  errorDownloadInstallerFailed: (status) => `下载安装包失败（HTTP ${status}）`,
+  errorSha256Mismatch: '安装包 SHA-256 校验失败，已丢弃损坏文件',
+  errorInstallerNotReady: '更新安装包尚未准备就绪',
+  errorPreInstallVerifyFailed: '安装前校验未通过，请重新下载更新包',
+  errorNoPlatformInstaller: '当前平台暂无可直接下载的安装包，请前往发布页手动下载'
 })
+
+const STATIC_UPDATE_ERROR_KEYS: Readonly<Record<string, () => string>> = {
+  'Latest release version is invalid': () => appUpdateCopy.errorInvalidReleaseVersion,
+  最新发布的版本号无效: () => appUpdateCopy.errorInvalidReleaseVersion,
+  'Update check timed out': () => appUpdateCopy.errorCheckTimedOut,
+  检查更新超时: () => appUpdateCopy.errorCheckTimedOut,
+  'Missing official SHA256SUMS.txt checksum file; unverified installer rejected': () =>
+    appUpdateCopy.errorMissingChecksumFile,
+  '缺少官方 SHA256SUMS.txt 校验文件，已拒绝未校验安装包': () =>
+    appUpdateCopy.errorMissingChecksumFile,
+  'Download stream is unavailable': () => appUpdateCopy.errorDownloadStreamUnavailable,
+  下载流不可用: () => appUpdateCopy.errorDownloadStreamUnavailable,
+  'Running AppImage path was not detected': () => appUpdateCopy.errorMissingAppImagePath,
+  '未检测到运行中的 AppImage 路径': () => appUpdateCopy.errorMissingAppImagePath,
+  'Update package download URL is untrusted': () => appUpdateCopy.errorUntrustedDownloadUrl,
+  更新包下载地址不受信任: () => appUpdateCopy.errorUntrustedDownloadUrl,
+  'Installer SHA-256 verification failed; corrupted file discarded': () =>
+    appUpdateCopy.errorSha256Mismatch,
+  '安装包 SHA-256 校验失败，已丢弃损坏文件': () => appUpdateCopy.errorSha256Mismatch,
+  'Update installer is not ready yet': () => appUpdateCopy.errorInstallerNotReady,
+  更新安装包尚未准备就绪: () => appUpdateCopy.errorInstallerNotReady,
+  'Pre-install verification failed; please download the update again': () =>
+    appUpdateCopy.errorPreInstallVerifyFailed,
+  '安装前校验未通过，请重新下载更新包': () => appUpdateCopy.errorPreInstallVerifyFailed,
+  'No direct installer is available for this platform; please download manually from the releases page':
+    () => appUpdateCopy.errorNoPlatformInstaller,
+  '当前平台暂无可直接下载的安装包，请前往发布页手动下载': () =>
+    appUpdateCopy.errorNoPlatformInstaller
+}
+
+const PATTERN_UPDATE_ERRORS: ReadonlyArray<{
+  pattern: RegExp
+  format: (value: string) => string
+}> = [
+  {
+    pattern: /^(?:Update service returned HTTP |更新服务返回 HTTP )(\d+)$/,
+    format: (value) => appUpdateCopy.errorHttpStatus(Number(value))
+  },
+  {
+    pattern: /^(?:Failed to fetch checksum file \(HTTP (\d+)\)|获取校验文件失败（HTTP (\d+)）)$/,
+    format: (value) => appUpdateCopy.errorFetchChecksumFailed(Number(value))
+  },
+  {
+    pattern: /^(?:Failed to download installer \(HTTP (\d+)\)|下载安装包失败（HTTP (\d+)）)$/,
+    format: (value) => appUpdateCopy.errorDownloadInstallerFailed(Number(value))
+  },
+  {
+    pattern:
+      /^(?:Checksum for (.+) not found in SHA256SUMS\.txt|SHA256SUMS\.txt 中未找到 (.+) 的校验值)$/,
+    format: (value) => appUpdateCopy.errorChecksumEntryMissing(value)
+  }
+]
+
+/** Re-formats known main-process update error strings when the UI language switches live. */
+export function localizeAppUpdateError(error: string | undefined): string | undefined {
+  if (!error) return undefined
+  const direct = STATIC_UPDATE_ERROR_KEYS[error]
+  if (direct) return direct()
+  for (const entry of PATTERN_UPDATE_ERRORS) {
+    const match = entry.pattern.exec(error)
+    const captured = match?.[1] ?? match?.[2]
+    if (captured) return entry.format(captured)
+  }
+  return error
+}

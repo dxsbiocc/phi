@@ -1,30 +1,68 @@
 import { gt, valid } from 'semver'
+import { parse as parseYaml } from 'yaml'
 
 import type { AppUpdateAsset, AppUpdateCheck, AppUpdateInstallMode } from '../shared/appUpdateTypes'
-
 import { errorMessage } from '../shared/errorCodes'
+import { DEFAULT_UI_LANGUAGE, type UiLanguage } from '../shared/uiLanguage'
+import { nativeUiCopy, type NativeUiCopy } from './native-ui-copy'
+
 /** Published (non-draft, non-prerelease) releases of this repository are the update source. */
 export const RELEASES_REPOSITORY = 'dxsbiocc/phi'
 export const RELEASES_PAGE_URL = `https://github.com/${RELEASES_REPOSITORY}/releases/latest`
 export const RELEASE_DOWNLOAD_PREFIX = `https://github.com/${RELEASES_REPOSITORY}/releases/download/`
 const LATEST_RELEASE_API = `https://api.github.com/repos/${RELEASES_REPOSITORY}/releases/latest`
+const RELEASES_ROOT_PATH = `/${RELEASES_REPOSITORY}/releases`
+const RELEASE_TAG_PATH_PREFIX = `/${RELEASES_REPOSITORY}/releases/tag/`
+const SAFE_RELEASE_TAG = /^[A-Za-z0-9._+-]+$/
 const CHECK_TIMEOUT_MS = 10_000
+const MAX_WEB_REDIRECT_HOPS = 4
 
-type FetchLike = (
-  url: string,
-  init: { headers: Record<string, string>; signal: AbortSignal }
-) => Promise<{ ok: boolean; status: number; json(): Promise<unknown> }>
+export interface FetchResponseLike {
+  ok: boolean
+  status: number
+  url?: string
+  headers?: { get(name: string): string | null }
+  json(): Promise<unknown>
+  text?(): Promise<string>
+}
+
+export interface FetchInitLike {
+  headers: Record<string, string>
+  signal: AbortSignal
+  credentials?: RequestCredentials
+  redirect?: RequestRedirect
+}
+
+export type FetchLike = (url: string, init: FetchInitLike) => Promise<FetchResponseLike>
 
 export interface AppUpdatePlatformContext {
   platform?: NodeJS.Platform
   arch?: string
   env?: NodeJS.ProcessEnv
+  language?: UiLanguage
 }
 
 interface ParsedGithubAsset {
   name: string
   downloadUrl: string
   size: number
+}
+
+type WebReleaseResolution = { kind: 'none' } | { kind: 'tag'; tag: string }
+
+interface WebFallbackRequest {
+  base: Pick<AppUpdateCheck, 'currentVersion' | 'checkedAt' | 'releasesUrl'>
+  fetchImpl: FetchLike
+  userAgent: string
+  signal: AbortSignal
+  copy: NativeUiCopy
+  platformContext?: AppUpdatePlatformContext
+}
+
+interface ReleaseBuilderMetadata {
+  sizes: Map<string, number>
+  publishedAt?: string
+  releaseNotes?: string
 }
 
 function versionOf(tag: unknown): string | undefined {
@@ -131,10 +169,13 @@ function trustedReleaseUrl(value: unknown): string {
 function parseReleasePayload(
   base: Pick<AppUpdateCheck, 'currentVersion' | 'checkedAt' | 'releasesUrl'>,
   release: Record<string, unknown>,
+  copy: NativeUiCopy,
   platformContext?: AppUpdatePlatformContext
 ): AppUpdateCheck {
   const latestVersion = versionOf(release.tag_name)
-  if (!latestVersion) return { ...base, status: 'error', error: '最新发布的版本号无效' }
+  if (!latestVersion) {
+    return { ...base, status: 'error', error: copy.updateInvalidReleaseVersion }
+  }
   const current = valid(base.currentVersion)
   const available = current ? gt(latestVersion, current) : false
   const releaseTitle = nonEmptyString(release.name, true)
@@ -153,6 +194,240 @@ function parseReleasePayload(
   }
 }
 
+function safeGithubUrl(raw: string, base?: string): URL | undefined {
+  try {
+    const parsed = new URL(raw, base)
+    return parsed.protocol === 'https:' && parsed.hostname === 'github.com' ? parsed : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function classifyReleasePathname(pathname: string): WebReleaseResolution | undefined {
+  const trimmed = pathname.replace(/\/+$/, '')
+  if (trimmed === RELEASES_ROOT_PATH) return { kind: 'none' }
+  if (!trimmed.startsWith(RELEASE_TAG_PATH_PREFIX)) return undefined
+  const rawTag = trimmed.slice(RELEASE_TAG_PATH_PREFIX.length)
+  if (!rawTag || rawTag.includes('/')) return undefined
+  try {
+    return { kind: 'tag', tag: decodeURIComponent(rawTag) }
+  } catch {
+    return undefined
+  }
+}
+
+function resolveRedirectStep(
+  response: FetchResponseLike,
+  currentUrl: string
+): { done?: WebReleaseResolution; nextUrl?: string } {
+  if (response.status === 404) return { done: { kind: 'none' } }
+  const location = response.headers?.get('location')?.trim()
+  if (response.status >= 300 && response.status < 400 && location) {
+    const target = safeGithubUrl(location, currentUrl)
+    if (!target) return {}
+    const classified = classifyReleasePathname(target.pathname)
+    if (classified) return { done: classified }
+    return target.pathname.startsWith(RELEASES_ROOT_PATH) ? { nextUrl: target.toString() } : {}
+  }
+  if (!response.ok || !response.url) return {}
+  const finalUrl = safeGithubUrl(response.url, currentUrl)
+  const classified = finalUrl ? classifyReleasePathname(finalUrl.pathname) : undefined
+  return classified ? { done: classified } : {}
+}
+
+async function resolveLatestTagFromWeb(
+  request: WebFallbackRequest
+): Promise<WebReleaseResolution | undefined> {
+  let currentUrl = RELEASES_PAGE_URL
+  for (let hop = 0; hop < MAX_WEB_REDIRECT_HOPS; hop += 1) {
+    const response = await request.fetchImpl(currentUrl, {
+      headers: { Accept: 'text/html,application/xhtml+xml', 'User-Agent': request.userAgent },
+      credentials: 'omit',
+      redirect: 'manual',
+      signal: request.signal
+    })
+    const step = resolveRedirectStep(response, currentUrl)
+    if (step.done) return step.done
+    if (!step.nextUrl) return undefined
+    currentUrl = step.nextUrl
+  }
+  return undefined
+}
+
+function latestMetadataFileName(platform: NodeJS.Platform): string | undefined {
+  if (platform === 'darwin') return 'latest-mac.yml'
+  if (platform === 'win32') return 'latest.yml'
+  if (platform === 'linux') return 'latest-linux.yml'
+  return undefined
+}
+
+async function fetchOptionalReleaseText(
+  request: WebFallbackRequest,
+  url: string
+): Promise<string | undefined> {
+  try {
+    const response = await request.fetchImpl(url, {
+      headers: { Accept: 'text/plain, application/yaml, */*', 'User-Agent': request.userAgent },
+      credentials: 'omit',
+      signal: request.signal
+    })
+    if (!response.ok || typeof response.text !== 'function') return undefined
+    return await response.text()
+  } catch (error) {
+    if (request.signal.aborted) throw error
+    return undefined
+  }
+}
+
+function recordBuilderFileSize(
+  sizes: Map<string, number>,
+  rawUrl: unknown,
+  rawSize: unknown
+): void {
+  if (typeof rawUrl !== 'string' || typeof rawSize !== 'number') return
+  if (!Number.isFinite(rawSize) || rawSize <= 0) return
+  const normalized = rawUrl.trim().replace(/\\/g, '/')
+  if (!normalized || normalized.includes('..')) return
+  const lastSegment = normalized.split('/').pop()?.trim() ?? ''
+  if (!lastSegment) return
+  sizes.set(lastSegment, rawSize)
+  try {
+    const decoded = decodeURIComponent(lastSegment).trim()
+    if (decoded) sizes.set(decoded, rawSize)
+  } catch {
+    // Ignore malformed percent-encoding and keep the raw segment.
+  }
+}
+
+function parseElectronBuilderMetadata(content: string | undefined): ReleaseBuilderMetadata {
+  const sizes = new Map<string, number>()
+  if (!content) return { sizes }
+  try {
+    const parsed = parseYaml(content)
+    if (!parsed || typeof parsed !== 'object') return { sizes }
+    const record = parsed as Record<string, unknown>
+    const files = Array.isArray(record.files) ? record.files : []
+    for (const entry of files) {
+      if (entry && typeof entry === 'object') {
+        const item = entry as Record<string, unknown>
+        recordBuilderFileSize(sizes, item.url, item.size)
+      }
+    }
+    recordBuilderFileSize(sizes, record.path, record.size)
+    const publishedAt = nonEmptyString(record.releaseDate, true)
+    const releaseNotes = nonEmptyString(record.releaseNotes, true)
+      ? String(record.releaseNotes)
+      : undefined
+    return {
+      sizes,
+      ...(publishedAt ? { publishedAt } : {}),
+      ...(releaseNotes ? { releaseNotes } : {})
+    }
+  } catch {
+    return { sizes }
+  }
+}
+
+function parseSha256AssetNames(content: string): string[] {
+  const names: string[] = []
+  const seen = new Set<string>()
+  for (const rawLine of content.split(/\r?\n/)) {
+    const match = /^([a-f0-9]{64})\s+\*?(.+)$/i.exec(rawLine.trim())
+    if (!match) continue
+    const rawTarget = match[2].trim().replace(/\\/g, '/')
+    if (rawTarget.includes('..')) continue
+    const fileName = rawTarget.split('/').pop()?.trim() ?? ''
+    if (!fileName || /\s/.test(fileName) || seen.has(fileName)) continue
+    seen.add(fileName)
+    names.push(fileName)
+  }
+  return names
+}
+
+function buildAssetsFromSums(
+  tag: string,
+  sumsText: string,
+  sizes: Map<string, number>
+): Array<{ name: string; browser_download_url: string; size: number }> {
+  const prefix = `${RELEASE_DOWNLOAD_PREFIX}${tag}/`
+  const names = parseSha256AssetNames(sumsText)
+  if (names.length === 0) return []
+  const assets = names.map((name) => ({
+    name,
+    browser_download_url: `${prefix}${name}`,
+    size: sizes.get(name) ?? 0
+  }))
+  if (!names.includes('SHA256SUMS.txt')) {
+    assets.push({
+      name: 'SHA256SUMS.txt',
+      browser_download_url: `${prefix}SHA256SUMS.txt`,
+      size: Buffer.byteLength(sumsText, 'utf8')
+    })
+  }
+  return assets
+}
+
+function isSafeReleaseTag(tag: string): boolean {
+  return SAFE_RELEASE_TAG.test(tag) && tag !== '.' && tag !== '..'
+}
+
+/**
+ * Resolves the latest release via `github.com/.../releases/latest` + `SHA256SUMS.txt`
+ * when `api.github.com` is rate-limited (HTTP 403/429, 60 req/hr per shared NAT IP)
+ * or unreachable. Uses zero REST API quota.
+ */
+async function resolveViaWebRelease(
+  request: WebFallbackRequest
+): Promise<AppUpdateCheck | undefined> {
+  try {
+    const resolved = await resolveLatestTagFromWeb(request)
+    if (!resolved) return undefined
+    if (resolved.kind === 'none') return { ...request.base, status: 'up-to-date' }
+
+    const { tag } = resolved
+    const latestVersion = isSafeReleaseTag(tag) ? versionOf(tag) : undefined
+    if (!latestVersion) {
+      return { ...request.base, status: 'error', error: request.copy.updateInvalidReleaseVersion }
+    }
+
+    const releasesUrl = `https://github.com/${RELEASES_REPOSITORY}/releases/tag/${tag}`
+    const current = valid(request.base.currentVersion)
+    const available = current ? gt(latestVersion, current) : false
+    if (!available) {
+      return { ...request.base, status: 'up-to-date', latestVersion, releasesUrl }
+    }
+
+    const platform = request.platformContext?.platform ?? process.platform
+    const metadataFile = latestMetadataFileName(platform)
+    const downloadPrefix = `${RELEASE_DOWNLOAD_PREFIX}${tag}/`
+    const [sumsText, metadataText] = await Promise.all([
+      fetchOptionalReleaseText(request, `${downloadPrefix}SHA256SUMS.txt`),
+      metadataFile
+        ? fetchOptionalReleaseText(request, `${downloadPrefix}${metadataFile}`)
+        : Promise.resolve(undefined)
+    ])
+    const metadata = parseElectronBuilderMetadata(metadataText)
+    const asset = sumsText
+      ? selectReleaseUpdateAsset(
+          buildAssetsFromSums(tag, sumsText, metadata.sizes),
+          request.platformContext
+        )
+      : undefined
+
+    return {
+      ...request.base,
+      status: 'available',
+      latestVersion,
+      releasesUrl,
+      ...(metadata.releaseNotes ? { releaseNotes: metadata.releaseNotes } : {}),
+      ...(metadata.publishedAt ? { publishedAt: metadata.publishedAt } : {}),
+      ...(asset ? { asset } : {})
+    }
+  } catch {
+    return undefined
+  }
+}
+
 /**
  * Compares this build with the latest published release and extracts release
  * notes plus the verified platform installer asset when an update is available.
@@ -165,24 +440,47 @@ export async function checkForAppUpdate(
 ): Promise<AppUpdateCheck> {
   const checkedAt = now().toISOString()
   const base = { currentVersion, checkedAt, releasesUrl: RELEASES_PAGE_URL }
+  const copy = nativeUiCopy(platformContext?.language ?? DEFAULT_UI_LANGUAGE)
+  const userAgent = `Phi/${currentVersion}`
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), CHECK_TIMEOUT_MS)
+  const fallbackRequest: WebFallbackRequest = {
+    base,
+    fetchImpl,
+    userAgent,
+    signal: controller.signal,
+    copy,
+    platformContext
+  }
   try {
     const response = await fetchImpl(LATEST_RELEASE_API, {
-      headers: { Accept: 'application/vnd.github+json', 'User-Agent': `Phi/${currentVersion}` },
+      headers: { Accept: 'application/vnd.github+json', 'User-Agent': userAgent },
+      credentials: 'omit',
       signal: controller.signal
     })
     if (response.status === 404) return { ...base, status: 'up-to-date' }
     if (!response.ok) {
-      return { ...base, status: 'error', error: `更新服务返回 HTTP ${response.status}` }
+      const fallback = await resolveViaWebRelease(fallbackRequest)
+      if (fallback) return fallback
+      return {
+        ...base,
+        status: 'error',
+        error: controller.signal.aborted
+          ? copy.updateCheckTimedOut
+          : copy.updateHttpStatus(response.status)
+      }
     }
     const release = (await response.json()) as Record<string, unknown>
-    return parseReleasePayload(base, release, platformContext)
+    return parseReleasePayload(base, release, copy, platformContext)
   } catch (error) {
+    if (!controller.signal.aborted) {
+      const fallback = await resolveViaWebRelease(fallbackRequest)
+      if (fallback) return fallback
+    }
     return {
       ...base,
       status: 'error',
-      error: controller.signal.aborted ? '检查更新超时' : errorMessage(error)
+      error: controller.signal.aborted ? copy.updateCheckTimedOut : errorMessage(error)
     }
   } finally {
     clearTimeout(timer)

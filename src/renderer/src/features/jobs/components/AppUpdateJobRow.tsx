@@ -11,7 +11,7 @@ import {
 import type { AppUpdateDownloadState } from '../../../../../shared/appUpdateTypes'
 import { SidePanelIconTile } from '../../../components/SidePanelIconTile'
 import { PhiIcons } from '../../../icons'
-import { appUpdateCopy } from '../../../lib/appUpdateCopy'
+import { appUpdateCopy, localizeAppUpdateError } from '../../../lib/appUpdateCopy'
 import { formatAppUpdateBytesPair } from '../../../lib/appUpdateStore'
 import { useUiLanguage } from '../../../lib/i18n'
 
@@ -175,7 +175,7 @@ function AppUpdateJobBody({
     return (
       <Stack spacing={0.75} sx={{ mt: 0.75 }}>
         <Typography variant="caption" color="error.main" sx={{ wordBreak: 'break-word' }}>
-          {downloadState.error ?? appUpdateCopy.updateFailed}
+          {localizeAppUpdateError(downloadState.error) ?? appUpdateCopy.updateFailed}
         </Typography>
         <Stack direction="row" spacing={0.75} sx={{ justifyContent: 'flex-end' }}>
           <DetailsButton onClick={onOpenDetails} />

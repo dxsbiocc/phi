@@ -3,6 +3,8 @@ import path from 'node:path'
 import type { BrowserWindow, IpcMain } from 'electron'
 
 import { IPC } from '../../shared/ipcChannels'
+import type { UiLanguage } from '../../shared/uiLanguage'
+import { readAppUiLanguage } from '../agent/app-settings'
 import { RELEASES_PAGE_URL, RELEASES_REPOSITORY } from '../app-update-check'
 import { createAppUpdateManager } from '../app-updater'
 import { browserPolicyContext, externalBrowserUrl } from '../browser/browser-policy'
@@ -11,6 +13,7 @@ import { desktopFetch } from '../agent/desktop-fetch'
 export interface AppIpcOptions {
   ipcMain: Pick<IpcMain, 'handle'>
   getVersion?: () => string
+  getUiLanguage?: () => UiLanguage
   openExternal?: (url: string) => Promise<void>
   app?: {
     getVersion: () => string
@@ -28,6 +31,7 @@ export interface AppIpcOptions {
 export function registerAppIpc(options: AppIpcOptions): void {
   const { ipcMain } = options
   const getVersion = options.getVersion ?? (() => options.app?.getVersion() ?? '0.0.0')
+  const getUiLanguage = options.getUiLanguage ?? (() => readAppUiLanguage())
   const openExternal =
     options.openExternal ?? ((url: string) => options.shell?.openExternal(url) ?? Promise.resolve())
   const openPath = (filePath: string): Promise<string> =>
@@ -46,6 +50,7 @@ export function registerAppIpc(options: AppIpcOptions): void {
   const updater = createAppUpdateManager({
     updatesDir: options.updatesDir ?? path.resolve('.phi-updates'),
     getVersion,
+    getUiLanguage,
     // Chromium networking, so the system proxy applies to checks and downloads too.
     fetchImpl: desktopFetch(),
     openPath,

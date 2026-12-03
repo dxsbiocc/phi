@@ -16,7 +16,7 @@ import type {
 } from '../../../../../shared/appUpdateTypes'
 import { errorMessage } from '../../../../../shared/errorCodes'
 import { AppUpdateDialog } from '../../../components/AppUpdateDialog'
-import { appUpdateCopy } from '../../../lib/appUpdateCopy'
+import { appUpdateCopy, localizeAppUpdateError } from '../../../lib/appUpdateCopy'
 import {
   formatAppUpdateBytesPair,
   getLatestAppUpdateCheck,
@@ -36,7 +36,9 @@ function resultText(result: AppUpdateCheck): string {
     )
   }
   if (result.status === 'up-to-date') return settingsUi.youAreUpToDateValue(result.currentVersion)
-  return settingsUi.unableToCheckForUpdatesValue(result.error ?? settingsUi.unknownError)
+  return settingsUi.unableToCheckForUpdatesValue(
+    localizeAppUpdateError(result.error) ?? settingsUi.unknownError
+  )
 }
 
 function resolveInstallButtonLabel(
@@ -258,7 +260,7 @@ function AppUpdateStageSummary({
       sx={{ mt: 0.75 }}
       data-phi-app-update-section-stage="error"
     >
-      {downloadState.error ?? appUpdateCopy.updateFailed}
+      {localizeAppUpdateError(downloadState.error) ?? appUpdateCopy.updateFailed}
     </Typography>
   )
 }

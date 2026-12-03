@@ -14,7 +14,9 @@ import { createTheme, ThemeProvider } from '@mui/material'
 import {
   checkForAppUpdate,
   RELEASES_PAGE_URL,
-  selectReleaseUpdateAsset
+  selectReleaseUpdateAsset,
+  type FetchInitLike,
+  type FetchResponseLike
 } from '../src/main/app-update-check'
 import { AppUpdateDialog } from '../src/renderer/src/components/AppUpdateDialog'
 import { AppUpdateSection } from '../src/renderer/src/features/settings/components/AppUpdateSection'
@@ -274,4 +276,288 @@ test('AppUpdateDialog renders release notes, download progress, and localized in
     totalBytes: 104_857_600,
     percent: 100
   })
+})
+
+const SAMPLE_SUMS_026 = [
+  `${'1'.repeat(64)}  phi-0.2.6.dmg`,
+  `${'2'.repeat(64)}  phi-0.2.6-setup.exe`,
+  `${'3'.repeat(64)}  Phi-0.2.6-x86_64.AppImage`,
+  `${'4'.repeat(64)}  phi_0.2.6_amd64.deb`,
+  `${'5'.repeat(64)}  latest-mac.yml`,
+  `${'6'.repeat(64)}  latest.yml`,
+  `${'7'.repeat(64)}  latest-linux.yml`
+].join('\n')
+
+test('HTTP 403/429 on api.github.com falls back to zero-quota GitHub web releases and omits credentials', async () => {
+  const recorded: Array<{ url: string; init: FetchInitLike }> = []
+  const headersMap = (entries: Record<string, string>): { get(name: string): string | null } => ({
+    get: (name) => entries[name.toLowerCase()] ?? null
+  })
+
+  const webFallbackFetch = async (url: string, init: FetchInitLike): Promise<FetchResponseLike> => {
+    recorded.push({ url, init })
+    if (url === 'https://api.github.com/repos/dxsbiocc/phi/releases/latest') {
+      return { ok: false, status: 403, json: async () => ({ message: 'API rate limit exceeded' }) }
+    }
+    if (url === 'https://github.com/dxsbiocc/phi/releases/latest') {
+      return {
+        ok: false,
+        status: 302,
+        headers: headersMap({ location: 'https://github.com/dxsbiocc/phi/releases/tag/v0.2.6' }),
+        json: async () => ({})
+      }
+    }
+    if (url === 'https://github.com/dxsbiocc/phi/releases/download/v0.2.6/SHA256SUMS.txt') {
+      return { ok: true, status: 200, json: async () => ({}), text: async () => SAMPLE_SUMS_026 }
+    }
+    if (url === 'https://github.com/dxsbiocc/phi/releases/download/v0.2.6/latest-mac.yml') {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({}),
+        text: async () =>
+          [
+            'version: 0.2.6',
+            'files:',
+            '  - url: phi-0.2.6.dmg',
+            '    size: 150994944',
+            "releaseDate: '2026-12-01T12:00:00.000Z'"
+          ].join('\n')
+      }
+    }
+    if (url === 'https://github.com/dxsbiocc/phi/releases/download/v0.2.6/latest.yml') {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({}),
+        text: async () =>
+          [
+            'version: 0.2.6',
+            'files:',
+            '  - url: phi-0.2.6-setup.exe',
+            '    size: 134217728',
+            "releaseDate: '2026-12-01T12:00:00.000Z'"
+          ].join('\n')
+      }
+    }
+    if (url === 'https://github.com/dxsbiocc/phi/releases/download/v0.2.6/latest-linux.yml') {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({}),
+        text: async () =>
+          [
+            'version: 0.2.6',
+            'files:',
+            '  - url: Phi-0.2.6-x86_64.AppImage',
+            '    size: 159383552',
+            "releaseDate: '2026-12-01T12:00:00.000Z'"
+          ].join('\n')
+      }
+    }
+    return { ok: false, status: 404, json: async () => ({}) }
+  }
+
+  // 1. Up-to-date short-circuits after the 302 Location check without downloading SHA256SUMS.txt.
+  const upToDate = await checkForAppUpdate('0.2.6', webFallbackFetch, now, {
+    platform: 'darwin',
+    arch: 'arm64',
+    env: {}
+  })
+  assert.deepEqual(upToDate, {
+    currentVersion: '0.2.6',
+    checkedAt: '2026-10-12T00:00:00.000Z',
+    status: 'up-to-date',
+    latestVersion: '0.2.6',
+    releasesUrl: 'https://github.com/dxsbiocc/phi/releases/tag/v0.2.6'
+  })
+  assert.equal(recorded.length, 2)
+  assert.ok(recorded.every((call) => call.init.credentials === 'omit'))
+  assert.equal(recorded[1]?.init.redirect, 'manual')
+
+  // 2. macOS arm64 update available via fallback with size and releaseDate from latest-mac.yml.
+  recorded.length = 0
+  const macAvailable = await checkForAppUpdate('0.2.5', webFallbackFetch, now, {
+    platform: 'darwin',
+    arch: 'arm64',
+    env: {}
+  })
+  assert.deepEqual(macAvailable, {
+    currentVersion: '0.2.5',
+    checkedAt: '2026-10-12T00:00:00.000Z',
+    status: 'available',
+    latestVersion: '0.2.6',
+    releasesUrl: 'https://github.com/dxsbiocc/phi/releases/tag/v0.2.6',
+    publishedAt: '2026-12-01T12:00:00.000Z',
+    asset: {
+      name: 'phi-0.2.6.dmg',
+      downloadUrl: 'https://github.com/dxsbiocc/phi/releases/download/v0.2.6/phi-0.2.6.dmg',
+      size: 150_994_944,
+      checksumUrl: 'https://github.com/dxsbiocc/phi/releases/download/v0.2.6/SHA256SUMS.txt',
+      installMode: 'open-installer'
+    }
+  })
+  assert.ok(recorded.every((call) => call.init.credentials === 'omit'))
+
+  // 3. Windows x64 and Linux x64 (AppImage and deb) resolve their verified assets on fallback too.
+  const winAvailable = await checkForAppUpdate('0.2.5', webFallbackFetch, now, {
+    platform: 'win32',
+    arch: 'x64',
+    env: {}
+  })
+  assert.deepEqual(winAvailable.asset, {
+    name: 'phi-0.2.6-setup.exe',
+    downloadUrl: 'https://github.com/dxsbiocc/phi/releases/download/v0.2.6/phi-0.2.6-setup.exe',
+    size: 134_217_728,
+    checksumUrl: 'https://github.com/dxsbiocc/phi/releases/download/v0.2.6/SHA256SUMS.txt',
+    installMode: 'auto-replace'
+  })
+
+  const linuxAppImage = await checkForAppUpdate('0.2.5', webFallbackFetch, now, {
+    platform: 'linux',
+    arch: 'x64',
+    env: { APPIMAGE: '/opt/Phi.AppImage' }
+  })
+  assert.deepEqual(linuxAppImage.asset, {
+    name: 'Phi-0.2.6-x86_64.AppImage',
+    downloadUrl:
+      'https://github.com/dxsbiocc/phi/releases/download/v0.2.6/Phi-0.2.6-x86_64.AppImage',
+    size: 159_383_552,
+    checksumUrl: 'https://github.com/dxsbiocc/phi/releases/download/v0.2.6/SHA256SUMS.txt',
+    installMode: 'auto-replace'
+  })
+
+  const linuxDeb = await checkForAppUpdate('0.2.5', webFallbackFetch, now, {
+    platform: 'linux',
+    arch: 'x64',
+    env: {}
+  })
+  assert.deepEqual(linuxDeb.asset, {
+    name: 'phi_0.2.6_amd64.deb',
+    downloadUrl: 'https://github.com/dxsbiocc/phi/releases/download/v0.2.6/phi_0.2.6_amd64.deb',
+    size: 0,
+    checksumUrl: 'https://github.com/dxsbiocc/phi/releases/download/v0.2.6/SHA256SUMS.txt',
+    installMode: 'open-installer'
+  })
+})
+
+test('web release fallback also supports followed response.url and handles empty releases safely', async () => {
+  // Followed redirect to /releases/tag/v0.2.6 (when a fetch implementation follows redirects).
+  const followedTagFetch = async (url: string): Promise<FetchResponseLike> => {
+    if (url.startsWith('https://api.github.com/')) {
+      return { ok: false, status: 429, json: async () => ({}) }
+    }
+    if (url === 'https://github.com/dxsbiocc/phi/releases/latest') {
+      return {
+        ok: true,
+        status: 200,
+        url: 'https://github.com/dxsbiocc/phi/releases/tag/v0.2.6',
+        json: async () => ({})
+      }
+    }
+    if (url.endsWith('/SHA256SUMS.txt')) {
+      return { ok: true, status: 200, json: async () => ({}), text: async () => SAMPLE_SUMS_026 }
+    }
+    return { ok: false, status: 404, json: async () => ({}) }
+  }
+  const followed = await checkForAppUpdate('0.2.0', followedTagFetch, now, {
+    platform: 'darwin',
+    arch: 'arm64',
+    env: {}
+  })
+  assert.equal(followed.status, 'available')
+  assert.equal(followed.latestVersion, '0.2.6')
+  assert.equal(followed.asset?.name, 'phi-0.2.6.dmg')
+  assert.equal(followed.asset?.size, 0)
+
+  // Redirect to /releases (no published release yet) is treated as up-to-date, just like 404.
+  const noReleasesFetch = async (url: string): Promise<FetchResponseLike> => {
+    if (url.startsWith('https://api.github.com/')) {
+      return { ok: false, status: 403, json: async () => ({}) }
+    }
+    return {
+      ok: false,
+      status: 302,
+      headers: {
+        get: (name) => (name.toLowerCase() === 'location' ? '/dxsbiocc/phi/releases' : null)
+      },
+      json: async () => ({})
+    }
+  }
+  const noReleases = await checkForAppUpdate('0.1.0', noReleasesFetch, now)
+  assert.equal(noReleases.status, 'up-to-date')
+
+  // Foreign redirect on web fallback is rejected and falls back to localized error.
+  const untrustedRedirectFetch = async (url: string): Promise<FetchResponseLike> => {
+    if (url.startsWith('https://api.github.com/')) {
+      return { ok: false, status: 403, json: async () => ({}) }
+    }
+    return {
+      ok: false,
+      status: 302,
+      headers: {
+        get: (name) =>
+          name.toLowerCase() === 'location'
+            ? 'https://evil.example/dxsbiocc/phi/releases/tag/v9.9.9'
+            : null
+      },
+      json: async () => ({})
+    }
+  }
+  const rejected = await checkForAppUpdate('0.1.0', untrustedRedirectFetch, now, {
+    language: 'en'
+  })
+  assert.equal(rejected.status, 'error')
+  assert.equal(rejected.error, 'Update service returned HTTP 403')
+})
+
+test('update check errors localize cleanly in English and Simplified Chinese, including live UI language switches', async () => {
+  const en403 = await checkForAppUpdate('0.2.5', respond(403).fetchImpl, now, { language: 'en' })
+  assert.equal(en403.status, 'error')
+  assert.equal(en403.error, 'Update service returned HTTP 403')
+
+  const zh403 = await checkForAppUpdate('0.2.5', respond(403).fetchImpl, now, {
+    language: 'zh-CN'
+  })
+  assert.equal(zh403.status, 'error')
+  assert.equal(zh403.error, '更新服务返回 HTTP 403')
+
+  const enInvalid = await checkForAppUpdate(
+    '0.2.5',
+    respond(200, { tag_name: 'not-a-semver' }).fetchImpl,
+    now,
+    { language: 'en' }
+  )
+  assert.equal(enInvalid.error, 'Latest release version is invalid')
+
+  const zhInvalid = await checkForAppUpdate(
+    '0.2.5',
+    respond(200, { tag_name: 'not-a-semver' }).fetchImpl,
+    now,
+    { language: 'zh-CN' }
+  )
+  assert.equal(zhInvalid.error, '最新发布的版本号无效')
+
+  const renderSection = (
+    initialResult: Parameters<typeof AppUpdateSection>[0]['initialResult']
+  ): string =>
+    renderToStaticMarkup(
+      createElement(
+        ThemeProvider,
+        { theme: createTheme() },
+        createElement(AppUpdateSection, { initialResult })
+      )
+    )
+
+  // Even if an error was captured in Chinese, switching UI to English renders pure English.
+  setUiLanguage('en')
+  const renderedEn = renderSection(zh403)
+  assert.match(renderedEn, /Unable to check for updates: Update service returned HTTP 403/)
+  assert.doesNotMatch(renderedEn, /更新服务返回/)
+
+  // Conversely, switching UI to Chinese renders pure Simplified Chinese.
+  setUiLanguage('zh-CN')
+  const renderedZh = renderSection(en403)
+  assert.match(renderedZh, /检查更新失败：更新服务返回 HTTP 403/)
+  assert.doesNotMatch(renderedZh, /Update service returned/)
 })
