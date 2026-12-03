@@ -164,7 +164,7 @@ function PlanTimelineStepTitle({
         alignItems: 'center',
         gap: 1,
         minWidth: 0,
-        mx: -0.5,
+        maxWidth: '100%',
         px: 0.5,
         py: 0.25,
         borderRadius: 1,
@@ -178,9 +178,45 @@ function PlanTimelineStepTitle({
         </Typography>
         {titleEnd ? <Box sx={{ flex: 'none', display: 'inline-flex' }}>{titleEnd}</Box> : null}
       </Box>
-      <Box sx={{ flex: 'none', display: 'flex', alignItems: 'center' }}>{meta}</Box>
+      {meta ? (
+        <Box sx={{ flex: '0 1 auto', minWidth: 0, display: 'flex', alignItems: 'center' }}>
+          {meta}
+        </Box>
+      ) : null}
       {interactive ? <ToggleIcon size={16} aria-hidden /> : null}
     </Box>
+  )
+}
+
+function PlanTimelineStepBody({
+  interactive,
+  expanded,
+  reduceMotion,
+  children
+}: {
+  interactive: boolean
+  expanded?: boolean
+  reduceMotion: boolean
+  children?: ReactNode
+}): React.JSX.Element | null {
+  if (!children) return null
+  if (!interactive) {
+    return <Box sx={{ px: 0.5, minWidth: 0, maxWidth: '100%' }}>{children}</Box>
+  }
+  return (
+    <Collapse
+      in={expanded}
+      timeout={reduceMotion ? 0 : 280}
+      unmountOnExit={false}
+      sx={{
+        minWidth: 0,
+        // The wrapper is a flex row. Without a zero minimum, a wide report
+        // (image, table) becomes the row's min-content and the card grows.
+        '& .MuiCollapse-wrapper, & .MuiCollapse-wrapperInner': { minWidth: 0 }
+      }}
+    >
+      <Box sx={{ pt: 0.75, px: 0.5, minWidth: 0, maxWidth: '100%' }}>{children}</Box>
+    </Collapse>
   )
 }
 
@@ -218,12 +254,13 @@ export function PlanTimelineStep({
   const reduceMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
   const interactive = Boolean(onToggle && children)
   return (
-    <Box sx={{ opacity: dimmed ? 0.62 : 1 }}>
+    <Box sx={{ opacity: dimmed ? 0.62 : 1, minWidth: 0 }}>
       <Box
         sx={{
           position: 'relative',
           display: 'flex',
-          gap: 1.5,
+          gap: 1,
+          minWidth: 0,
           animation: reduceMotion ? 'none' : ENTER,
           animationDelay: reduceMotion ? undefined : `${index * 70}ms`,
           '@keyframes phi-plan-step-in': {
@@ -251,23 +288,13 @@ export function PlanTimelineStep({
             onToggle={onToggle}
             toggleLabel={toggleLabel}
           />
-          {children && onToggle ? (
-            <Collapse
-              in={expanded}
-              timeout={reduceMotion ? 0 : 280}
-              unmountOnExit={false}
-              sx={{
-                minWidth: 0,
-                // The wrapper is a flex row. Without a zero minimum, a wide report
-                // (image, table) becomes the row's min-content and the card grows.
-                '& .MuiCollapse-wrapper, & .MuiCollapse-wrapperInner': { minWidth: 0 }
-              }}
-            >
-              <Box sx={{ pt: 0.75, minWidth: 0, maxWidth: '100%' }}>{children}</Box>
-            </Collapse>
-          ) : (
-            children
-          )}
+          <PlanTimelineStepBody
+            interactive={interactive}
+            expanded={expanded}
+            reduceMotion={reduceMotion}
+          >
+            {children}
+          </PlanTimelineStepBody>
         </Box>
       </Box>
     </Box>
