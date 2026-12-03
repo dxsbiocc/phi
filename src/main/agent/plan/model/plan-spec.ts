@@ -17,6 +17,7 @@ import {
   PLAN_STEP_CHECK_KINDS,
   STATISTICAL_UNITS,
   type LiteratureVerificationStatus,
+  type PlanAuditDecision,
   type PlanHypothesis,
   type PlanLiteratureReviewDecision,
   type PlanSpec,
@@ -286,21 +287,13 @@ function readStep(
   const access = value.access === 'read' || value.access === 'write' ? value.access : null
   if (!access) errors.push(`${label}.access must be "read" or "write".`)
   const resolvedAccess: PlanStepAccess = access ?? 'read'
+  const req = (key: string, maxLength: number): string =>
+    readRequiredString(value[key], `${label}.${key}`, maxLength, errors)
   return {
     id,
-    title: readRequiredString(value.title, `${label}.title`, PLAN_MAX_STEP_TITLE_LENGTH, errors),
-    instructions: readRequiredString(
-      value.instructions,
-      `${label}.instructions`,
-      PLAN_MAX_STEP_INSTRUCTIONS_LENGTH,
-      errors
-    ),
-    acceptance: readRequiredString(
-      value.acceptance,
-      `${label}.acceptance`,
-      PLAN_MAX_STEP_ACCEPTANCE_LENGTH,
-      errors
-    ),
+    title: req('title', PLAN_MAX_STEP_TITLE_LENGTH),
+    instructions: req('instructions', PLAN_MAX_STEP_INSTRUCTIONS_LENGTH),
+    acceptance: req('acceptance', PLAN_MAX_STEP_ACCEPTANCE_LENGTH),
     dependsOn: readStringArray(value.dependsOn, `${label}.dependsOn`, errors),
     access: resolvedAccess,
     ...readStepOptionalFields(value, resolvedAccess, label, errors, projectRoot)
@@ -312,9 +305,50 @@ const MAX_LITERATURE_SYNTHESIS_LENGTH = 1_000
 const MAX_LITERATURE_REFERENCES = 10
 const MAX_LITERATURE_DATABASES = 10
 const MAX_HYPOTHESIS_CONFOUNDERS = 8
+const HYPOTHESIS_TEXT_FIELDS = [
+  'mechanism',
+  'rationale',
+  'prediction',
+  'testCriteria',
+  'falsificationCriteria'
+] as const
 
-const ALLOWED_STATISTICAL_UNITS = new Set<string>(STATISTICAL_UNITS)
-const ALLOWED_LITERATURE_VERIFICATION_STATUSES = new Set<string>(LITERATURE_VERIFICATION_STATUSES)
+function readOptionalEnum<T extends string>(
+  value: unknown,
+  field: string,
+  values: readonly T[],
+  errors: string[]
+): T | undefined {
+  if (value === undefined) return undefined
+  if (typeof value === 'string' && values.includes(value as T)) return value as T
+  errors.push(`${field} must be one of: ${values.join(', ')}.`)
+  return undefined
+}
+
+function readOptionalBoolean(value: unknown, field: string, errors: string[]): boolean | undefined {
+  if (value === undefined) return undefined
+  if (typeof value === 'boolean') return value
+  errors.push(`${field} must be a boolean.`)
+  return undefined
+}
+
+function readAuditDecision(value: unknown, errors: string[]): PlanAuditDecision | undefined {
+  if (value === undefined) return undefined
+  if (!isRecord(value)) {
+    errors.push('auditDecision must be an object.')
+    return undefined
+  }
+  const f = 'auditDecision'
+  const skip = readOptionalBoolean(value.skip, `${f}.skip`, errors)
+  const rationale = readOptionalString(value.rationale, `${f}.rationale`, 300, errors)
+  const afterStepIds = readBoundedStringArray(value.afterStepIds, `${f}.afterStepIds`, 4, errors)
+  const decision: PlanAuditDecision = {
+    ...(skip !== undefined ? { skip } : {}),
+    ...(rationale ? { rationale } : {}),
+    ...(afterStepIds?.length ? { afterStepIds } : {})
+  }
+  return Object.keys(decision).length > 0 ? decision : undefined
+}
 
 function readLiteratureReview(
   value: unknown,
@@ -325,52 +359,23 @@ function readLiteratureReview(
     errors.push('literatureReview must be an object.')
     return undefined
   }
-  if (typeof value.needed !== 'boolean') {
-    errors.push('literatureReview.needed must be a boolean.')
-  }
-  const rationale = readRequiredString(
-    value.rationale,
-    'literatureReview.rationale',
-    MAX_HYPOTHESIS_TEXT_LENGTH,
+  const f = 'literatureReview'
+  if (typeof value.needed !== 'boolean') errors.push(`${f}.needed must be a boolean.`)
+  const opt = (key: string, max: number): string | undefined =>
+    readOptionalString(value[key], `${f}.${key}`, max, errors)
+  const list = (key: string, max: number): string[] | undefined =>
+    readBoundedStringArray(value[key], `${f}.${key}`, max, errors)
+  const rationale = readRequiredString(value.rationale, `${f}.rationale`, 400, errors)
+  const scope = opt('scope', MAX_HYPOTHESIS_TEXT_LENGTH)
+  const databases = list('databases', MAX_LITERATURE_DATABASES)
+  const synthesis = opt('synthesis', MAX_LITERATURE_SYNTHESIS_LENGTH)
+  const references = list('references', MAX_LITERATURE_REFERENCES)
+  const verificationStatus = readOptionalEnum<LiteratureVerificationStatus>(
+    value.verificationStatus,
+    `${f}.verificationStatus`,
+    LITERATURE_VERIFICATION_STATUSES,
     errors
   )
-  const scope = readOptionalString(
-    value.scope,
-    'literatureReview.scope',
-    MAX_HYPOTHESIS_TEXT_LENGTH,
-    errors
-  )
-  const databases = readBoundedStringArray(
-    value.databases,
-    'literatureReview.databases',
-    MAX_LITERATURE_DATABASES,
-    errors
-  )
-  const synthesis = readOptionalString(
-    value.synthesis,
-    'literatureReview.synthesis',
-    MAX_LITERATURE_SYNTHESIS_LENGTH,
-    errors
-  )
-  const references = readBoundedStringArray(
-    value.references,
-    'literatureReview.references',
-    MAX_LITERATURE_REFERENCES,
-    errors
-  )
-  let verificationStatus: LiteratureVerificationStatus | undefined
-  if (value.verificationStatus !== undefined) {
-    if (
-      typeof value.verificationStatus !== 'string' ||
-      !ALLOWED_LITERATURE_VERIFICATION_STATUSES.has(value.verificationStatus)
-    ) {
-      errors.push(
-        `literatureReview.verificationStatus must be one of: ${LITERATURE_VERIFICATION_STATUSES.join(', ')}.`
-      )
-    } else {
-      verificationStatus = value.verificationStatus as LiteratureVerificationStatus
-    }
-  }
   return {
     needed: value.needed === true,
     rationale,
@@ -382,36 +387,17 @@ function readLiteratureReview(
   }
 }
 
-function readStatisticalUnit(
-  value: unknown,
-  field: string,
-  errors: string[]
-): StatisticalUnit | undefined {
-  if (value === undefined) return undefined
-  if (typeof value !== 'string' || !ALLOWED_STATISTICAL_UNITS.has(value)) {
-    errors.push(`${field} must be one of: ${STATISTICAL_UNITS.join(', ')}.`)
-    return undefined
-  }
-  return value as StatisticalUnit
-}
-
 function readOptionalHypothesisFields(
   raw: Record<string, unknown>,
   fallback: string,
   errors: string[]
 ): Partial<PlanHypothesis> {
-  const text = (field: string): string | undefined =>
-    readOptionalString(raw[field], `${fallback}.${field}`, MAX_HYPOTHESIS_TEXT_LENGTH, errors)
-  const statisticalUnit = readStatisticalUnit(
+  const unit = readOptionalEnum<StatisticalUnit>(
     raw.statisticalUnit,
     `${fallback}.statisticalUnit`,
+    STATISTICAL_UNITS,
     errors
   )
-  const mechanism = text('mechanism')
-  const rationale = text('rationale')
-  const prediction = text('prediction')
-  const testCriteria = text('testCriteria')
-  const falsificationCriteria = text('falsificationCriteria')
   const confounders = readBoundedStringArray(
     raw.confounders,
     `${fallback}.confounders`,
@@ -419,12 +405,16 @@ function readOptionalHypothesisFields(
     errors
   )
   const extra: Partial<PlanHypothesis> = readHypothesisLineageFields(raw, fallback, errors)
-  if (statisticalUnit) extra.statisticalUnit = statisticalUnit
-  if (mechanism) extra.mechanism = mechanism
-  if (rationale) extra.rationale = rationale
-  if (prediction) extra.prediction = prediction
-  if (testCriteria) extra.testCriteria = testCriteria
-  if (falsificationCriteria) extra.falsificationCriteria = falsificationCriteria
+  if (unit) extra.statisticalUnit = unit
+  for (const field of HYPOTHESIS_TEXT_FIELDS) {
+    const val = readOptionalString(
+      raw[field],
+      `${fallback}.${field}`,
+      MAX_HYPOTHESIS_TEXT_LENGTH,
+      errors
+    )
+    if (val) extra[field] = val
+  }
   if (confounders?.length) extra.confounders = confounders
   return extra
 }
@@ -488,30 +478,32 @@ function validateStepHypothesisReferences(
 ): void {
   const knownIds = new Set((hypotheses ?? []).map((item) => item.id))
   for (const step of steps) {
-    for (const hypothesisId of step.hypothesisIds ?? []) {
-      if (!knownIds.has(hypothesisId)) {
-        errors.push(
-          `step "${step.id}".hypothesisIds references missing hypothesis "${hypothesisId}".`
-        )
+    for (const hid of step.hypothesisIds ?? []) {
+      if (!knownIds.has(hid)) {
+        errors.push(`step "${step.id}".hypothesisIds references missing hypothesis "${hid}".`)
       }
     }
   }
 }
 
-function validateStepReferences(steps: PlanStep[], errors: string[]): void {
+function validateStepReferences(
+  steps: PlanStep[],
+  errors: string[],
+  auditAfterStepIds?: readonly string[]
+): void {
   const ids = new Set<string>()
+  const missing = (label: string, target: string): void => {
+    errors.push(`${label} references missing step "${target}".`)
+  }
   for (const step of steps) {
-    if (ids.has(step.id)) {
-      errors.push(`step "${step.id}".id must be unique within the plan.`)
-    }
+    if (ids.has(step.id)) errors.push(`step "${step.id}".id must be unique within the plan.`)
     ids.add(step.id)
   }
   for (const step of steps) {
-    for (const dependency of step.dependsOn) {
-      if (!ids.has(dependency)) {
-        errors.push(`step "${step.id}".dependsOn references missing step "${dependency}".`)
-      }
-    }
+    for (const dep of step.dependsOn) if (!ids.has(dep)) missing(`step "${step.id}".dependsOn`, dep)
+  }
+  for (const id of auditAfterStepIds ?? []) {
+    if (!ids.has(id)) missing('auditDecision.afterStepIds', id)
   }
 }
 
@@ -578,8 +570,9 @@ export function validatePlanSpec(value: unknown, projectRoot?: string): PlanSpec
   }
   const literatureReview = readLiteratureReview(value.literatureReview, errors)
   const hypotheses = readHypotheses(value.hypotheses, errors)
+  const auditDecision = readAuditDecision(value.auditDecision, errors)
   const roundFields = readPlanSpecRoundFields(value, errors)
-  validateStepReferences(steps, errors)
+  validateStepReferences(steps, errors, auditDecision?.afterStepIds)
   validateStepHypothesisReferences(steps, hypotheses, errors)
   const cycleIds = findCycleIds(steps)
   if (cycleIds.length > 0) {
@@ -595,6 +588,7 @@ export function validatePlanSpec(value: unknown, projectRoot?: string): PlanSpec
       ...roundFields,
       ...(literatureReview ? { literatureReview } : {}),
       ...(hypotheses ? { hypotheses } : {}),
+      ...(auditDecision ? { auditDecision } : {}),
       steps
     }
   }

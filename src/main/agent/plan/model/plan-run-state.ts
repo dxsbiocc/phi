@@ -92,6 +92,16 @@ function cloneSpec(spec: PlanSpec): PlanSpec {
           }))
         }
       : {}),
+    ...(spec.auditDecision
+      ? {
+          auditDecision: {
+            ...spec.auditDecision,
+            ...(spec.auditDecision.afterStepIds
+              ? { afterStepIds: [...spec.auditDecision.afterStepIds] }
+              : {})
+          }
+        }
+      : {}),
     steps: spec.steps.map(cloneStep)
   }
 }

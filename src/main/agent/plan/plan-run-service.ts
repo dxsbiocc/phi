@@ -138,7 +138,8 @@ function timelineStepSnapshot(state: PlanRunState, step: PlanStep): PlanRunTimel
 }
 
 function timelineRoundMeta(
-  state: PlanRunState
+  state: PlanRunState,
+  precompiledBundle?: PlanProvenanceReportBundle
 ): Pick<
   PlanRunTimelineSnapshot,
   'campaignId' | 'roundIndex' | 'parentRunId' | 'researchQuestion' | 'hypotheses'
@@ -146,7 +147,7 @@ function timelineRoundMeta(
   const campaignId = state.campaignId ?? state.spec.campaignId
   const roundIndex = state.roundIndex ?? state.spec.roundIndex
   const parentRunId = state.parentRunId ?? state.spec.parentRunId
-  const hypotheses = summarizeRunHypothesesForTimeline(state)
+  const hypotheses = summarizeRunHypothesesForTimeline(state, precompiledBundle)
   return {
     ...(campaignId ? { campaignId } : {}),
     ...(roundIndex !== undefined ? { roundIndex } : {}),
@@ -164,7 +165,13 @@ function timelineRoundMeta(
 }
 
 export function planRunTimelineSnapshot(state: PlanRunState): PlanRunTimelineSnapshot {
-  const auditSummary = computeSyncPlanRunAuditSummary(state)
+  const isCompletedResearch =
+    state.status === 'completed' &&
+    (state.spec.researchQuestion !== undefined || (state.spec.hypotheses?.length ?? 0) > 0)
+  const provenanceBundle = isCompletedResearch
+    ? compilePlanProvenanceReport({ state, includeWrapperStore: false })
+    : undefined
+  const auditSummary = computeSyncPlanRunAuditSummary(state, provenanceBundle)
   return {
     id: state.id,
     status: state.status,
@@ -173,7 +180,7 @@ export function planRunTimelineSnapshot(state: PlanRunState): PlanRunTimelineSna
     createdAt: state.createdAt,
     updatedAt: state.updatedAt,
     goal: truncateCharacters(state.spec.goal, TIMELINE_TEXT_MAX_CHARACTERS),
-    ...timelineRoundMeta(state),
+    ...timelineRoundMeta(state, provenanceBundle),
     steps: state.spec.steps.map((step) => timelineStepSnapshot(state, step)),
     ...(auditSummary ? { auditSummary } : {})
   }

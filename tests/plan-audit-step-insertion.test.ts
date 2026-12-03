@@ -10,13 +10,22 @@ import { buildPhiMainSystemPrompt } from '../src/main/agent/engine/phi-extension
 import { rpcWorkModePrompt } from '../src/main/agent/engine/phi-extension/lib/rpc-plan-prompt'
 import { buildStepPrompt } from '../src/main/agent/plan/execution/step-prompt'
 import {
+  assessPlanAuditRisk,
   ensureScientificAuditPlanStep,
   isScientificAuditStep,
   SCIENTIFIC_AUDIT_AGENT_NAME,
   SCIENTIFIC_AUDIT_STEP_ID_BASE
 } from '../src/main/agent/plan/model/plan-audit-step'
-import { createPlanRunState, reducePlanRun } from '../src/main/agent/plan/model/plan-run-state'
+import { summarizeRunHypothesesForTimeline } from '../src/main/agent/plan/model/plan-round-chain'
+import {
+  createPlanRunState,
+  reducePlanRun,
+  validatePlanRunState
+} from '../src/main/agent/plan/model/plan-run-state'
 import { validatePlanSpec } from '../src/main/agent/plan/model/plan-spec'
+import { planRunTimelineSnapshot } from '../src/main/agent/plan/plan-run-service'
+import { compilePlanProvenanceReport } from '../src/main/agent/plan/provenance-report'
+import { computeSyncPlanRunAuditSummary } from '../src/main/agent/verification/scientific-audit-packet'
 import { PlanReviewSteps } from '../src/renderer/src/features/plan/components/PlanReviewSteps'
 import { PlanStepRow } from '../src/renderer/src/features/plan/components/PlanStepRow'
 import { setUiLanguage } from '../src/renderer/src/lib/i18n'
@@ -40,7 +49,7 @@ function makeStep(id: string, overrides: Partial<PlanStep> = {}): PlanStep {
   }
 }
 
-function makeBranchingResearchPlan(): PlanSpec {
+function makeLinearResearchPlan(): PlanSpec {
   return {
     version: 1,
     goal: 'Evaluate interferon-response hypotheses',
@@ -67,35 +76,114 @@ function makeBranchingResearchPlan(): PlanSpec {
         dependsOn: ['step-a'],
         access: 'write',
         writes: ['results/de.tsv'],
-        hypothesisIds: ['h-isg']
-      }),
-      makeStep('step-c', {
-        dependsOn: ['step-a'],
-        access: 'write',
-        writes: ['results/cxcl10.tsv'],
-        hypothesisIds: ['h-cytokine']
+        hypothesisIds: ['h-isg', 'h-cytokine']
       })
     ]
   }
 }
 
-test('ensureScientificAuditPlanStep appends read-only ScientificAudit depending on terminal DAG steps and selected hypotheses', () => {
-  const input = makeBranchingResearchPlan()
-  const result = ensureScientificAuditPlanStep(input)
+function makeBottleneckResearchPlan(): PlanSpec {
+  return {
+    version: 1,
+    goal: 'Build normalized cohort and run downstream modeling and plotting',
+    hypotheses: [
+      {
+        id: 'h-isg',
+        statement: 'ISG15 is upregulated in donor-paired treated samples.',
+        statisticalUnit: 'donor',
+        selected: true
+      },
+      {
+        id: 'h-batch',
+        statement: 'Observed variance is driven by sequencing batch.',
+        selected: false
+      }
+    ],
+    steps: [
+      makeStep('prep', { access: 'write', writes: ['results/norm.tsv'] }),
+      makeStep('model', {
+        dependsOn: ['prep'],
+        access: 'write',
+        writes: ['results/model.tsv'],
+        hypothesisIds: ['h-isg']
+      }),
+      makeStep('plot', {
+        dependsOn: ['prep'],
+        access: 'write',
+        writes: ['results/plot.png'],
+        hypothesisIds: ['h-isg']
+      }),
+      makeStep('independent', { access: 'read' })
+    ]
+  }
+}
 
-  assert.equal(result.steps.length, 4)
-  const auditStep = result.steps[3]
-  assert.ok(auditStep)
+test('all-read research plan is classified as skip and incurs zero audit overhead', () => {
+  const readOnlyResearch: PlanSpec = {
+    version: 1,
+    goal: 'Inspect sample sheet and count matrix headers',
+    researchQuestion: 'What cohorts and columns are present in the input files?',
+    steps: [
+      makeStep('inspect-meta', { access: 'read' }),
+      makeStep('inspect-counts', { access: 'read' })
+    ]
+  }
+
+  const risk = assessPlanAuditRisk(readOnlyResearch)
+  assert.equal(risk.tier, 'skip')
+  assert.equal(risk.highRisk, false)
+  assert.deepEqual(risk.targetStepIds, [])
+
+  const result = ensureScientificAuditPlanStep(readOnlyResearch)
+  assert.equal(result, readOnlyResearch)
+  assert.equal(result.steps.length, 2)
+})
+
+test('research plan with write steps appends final read-only ScientificAudit depending on terminal write steps', () => {
+  const input = makeLinearResearchPlan()
+  const risk = assessPlanAuditRisk(input)
+  assert.equal(risk.tier, 'final')
+  assert.equal(risk.highRisk, true)
+  assert.deepEqual(risk.targetStepIds, ['step-b'])
+
+  const result = ensureScientificAuditPlanStep(input)
+  assert.equal(result.steps.length, 3)
+  const auditStep = result.steps[2]!
   assert.equal(auditStep.id, SCIENTIFIC_AUDIT_STEP_ID_BASE)
   assert.equal(auditStep.agent, SCIENTIFIC_AUDIT_AGENT_NAME)
   assert.equal(auditStep.access, 'read')
   assert.equal(isScientificAuditStep(auditStep), true)
   assert.equal(isScientificAuditStep(result.steps[0]!), false)
-  assert.deepEqual(auditStep.dependsOn, ['step-b', 'step-c'])
+  assert.deepEqual(auditStep.dependsOn, ['step-b'])
   assert.deepEqual(auditStep.hypothesisIds, ['h-isg', 'h-cytokine'])
   assert.match(auditStep.instructions, /\.phi-context\.json/)
   assert.match(auditStep.instructions, /pseudoreplication/i)
   assert.match(auditStep.acceptance, /Critical \/ Major \/ Minor \/ Verified/)
+
+  const validated = validatePlanSpec(result)
+  assert.equal(validated.ok, true)
+})
+
+test('multi-stage write bottleneck inserts mid-DAG checkpoint audit gate and leaves unrelated branches untouched', () => {
+  const input = makeBottleneckResearchPlan()
+  const risk = assessPlanAuditRisk(input)
+  assert.equal(risk.tier, 'checkpoint')
+  assert.equal(risk.highRisk, true)
+  assert.deepEqual(risk.targetStepIds, ['prep'])
+
+  const result = ensureScientificAuditPlanStep(input)
+  assert.equal(result.steps.length, 5)
+  assert.equal(result.steps.filter(isScientificAuditStep).length, 1)
+
+  const byId = new Map(result.steps.map((step) => [step.id, step]))
+  const auditStep = byId.get(SCIENTIFIC_AUDIT_STEP_ID_BASE)
+  assert.ok(auditStep)
+  assert.equal(auditStep.agent, SCIENTIFIC_AUDIT_AGENT_NAME)
+  assert.equal(auditStep.access, 'read')
+  assert.deepEqual(auditStep.dependsOn, ['prep'])
+  assert.deepEqual(byId.get('model')?.dependsOn, [SCIENTIFIC_AUDIT_STEP_ID_BASE])
+  assert.deepEqual(byId.get('plot')?.dependsOn, [SCIENTIFIC_AUDIT_STEP_ID_BASE])
+  assert.deepEqual(byId.get('independent')?.dependsOn, [])
 
   const validated = validatePlanSpec(result)
   assert.equal(validated.ok, true)
@@ -106,7 +194,10 @@ test('ensureScientificAuditPlanStep integrates with researchQuestion plans throu
     version: 1,
     goal: 'Quantify donor-level differential expression',
     researchQuestion: 'Which genes change significantly across donors?',
-    steps: [makeStep('qc'), makeStep('de', { access: 'write', writes: ['results/de.tsv'] })]
+    steps: [
+      makeStep('qc', { access: 'write', writes: ['results/qc.tsv'] }),
+      makeStep('de', { access: 'write', writes: ['results/de.tsv'] })
+    ]
   }
 
   const withAudit = ensureScientificAuditPlanStep(researchPlan)
@@ -145,38 +236,151 @@ test('ensureScientificAuditPlanStep integrates with researchQuestion plans throu
   assert.match(prompt, /Finished de/)
 })
 
-test('ensureScientificAuditPlanStep leaves non-research plans untouched', () => {
+test('auditDecision.skip is honored on low-risk plans and overridden on high-risk plans', () => {
+  const lowRiskPlan: PlanSpec = {
+    version: 1,
+    goal: 'Write quick exploratory summary note',
+    researchQuestion: 'What files exist in data/?',
+    auditDecision: { skip: true, rationale: 'Low-risk inventory note only' },
+    steps: [makeStep('note', { access: 'write', writes: ['notes/inventory.md'] })]
+  }
+  assert.equal(assessPlanAuditRisk(lowRiskPlan).highRisk, false)
+  assert.equal(ensureScientificAuditPlanStep(lowRiskPlan), lowRiskPlan)
+
+  const highRiskHypothesesPlan: PlanSpec = {
+    ...makeLinearResearchPlan(),
+    auditDecision: { skip: true, rationale: 'Attempted skip on hypothesis-testing plan' }
+  }
+  assert.equal(assessPlanAuditRisk(highRiskHypothesesPlan).highRisk, true)
+  const overriddenHyp = ensureScientificAuditPlanStep(highRiskHypothesesPlan)
+  assert.equal(overriddenHyp.steps.filter(isScientificAuditStep).length, 1)
+
+  const highRiskChecksPlan: PlanSpec = {
+    version: 1,
+    goal: 'Generate verified DE table',
+    researchQuestion: 'Which genes pass FDR < 0.05?',
+    auditDecision: { skip: true, rationale: 'Attempted skip despite objective checks' },
+    steps: [
+      makeStep('de', {
+        access: 'write',
+        writes: ['results/de.tsv'],
+        checks: [{ kind: 'file_exists', path: 'results/de.tsv' }]
+      })
+    ]
+  }
+  assert.equal(assessPlanAuditRisk(highRiskChecksPlan).highRisk, true)
+  const overriddenChecks = ensureScientificAuditPlanStep(highRiskChecksPlan)
+  assert.equal(overriddenChecks.steps.filter(isScientificAuditStep).length, 1)
+})
+
+test('auditDecision.afterStepIds places gate after requested step and rewires downstream dependents', () => {
+  const customGatePlan: PlanSpec = {
+    version: 1,
+    goal: 'Multi-step pipeline with custom audit checkpoint',
+    hypotheses: [{ id: 'h1', statement: 'Treatment increases score', selected: true }],
+    auditDecision: {
+      afterStepIds: ['step-a'],
+      rationale: 'Verify normalization before downstream differential testing'
+    },
+    steps: [
+      makeStep('step-a', { access: 'write', writes: ['results/norm.tsv'] }),
+      makeStep('step-b', {
+        dependsOn: ['step-a'],
+        access: 'write',
+        writes: ['results/de.tsv'],
+        hypothesisIds: ['h1']
+      })
+    ]
+  }
+
+  const withGate = ensureScientificAuditPlanStep(customGatePlan)
+  assert.equal(withGate.steps.length, 3)
+  const byId = new Map(withGate.steps.map((step) => [step.id, step]))
+  assert.deepEqual(byId.get(SCIENTIFIC_AUDIT_STEP_ID_BASE)?.dependsOn, ['step-a'])
+  assert.deepEqual(byId.get('step-b')?.dependsOn, [SCIENTIFIC_AUDIT_STEP_ID_BASE])
+  assert.equal(validatePlanSpec(withGate).ok, true)
+})
+
+test('validatePlanSpec validates and normalizes auditDecision and cloneSpec preserves it', () => {
+  const valid = validatePlanSpec({
+    version: 1,
+    goal: 'Validate auditDecision normalization',
+    auditDecision: {
+      skip: false,
+      rationale: '  Audit after preprocessing  ',
+      afterStepIds: ['prep', 'prep']
+    },
+    steps: [makeStep('prep', { access: 'write' })]
+  })
+  assert.equal(valid.ok, true)
+  if (valid.ok) {
+    assert.deepEqual(valid.spec.auditDecision, {
+      skip: false,
+      rationale: 'Audit after preprocessing',
+      afterStepIds: ['prep']
+    })
+    const state = createPlanRunState({
+      id: 'run-clone-audit',
+      sessionId: 'sess-1',
+      spec: valid.spec,
+      now: '2026-12-03T00:00:00.000Z'
+    })
+    valid.spec.auditDecision?.afterStepIds?.push('mutated')
+    assert.deepEqual(state.spec.auditDecision?.afterStepIds, ['prep'])
+    assert.ok(validatePlanRunState(JSON.parse(JSON.stringify(state))))
+  }
+
+  const badRef = validatePlanSpec({
+    version: 1,
+    goal: 'Missing step ref',
+    auditDecision: { afterStepIds: ['nonexistent'] },
+    steps: [makeStep('prep', { access: 'write' })]
+  })
+  assert.equal(badRef.ok, false)
+  if (!badRef.ok) {
+    assert.ok(badRef.errors.some((e) => e.includes('auditDecision.afterStepIds')))
+  }
+
+  const tooMany = validatePlanSpec({
+    version: 1,
+    goal: 'Too many afterStepIds',
+    auditDecision: { afterStepIds: ['s1', 's2', 's3', 's4', 's5'] },
+    steps: ['s1', 's2', 's3', 's4', 's5'].map((id) => makeStep(id, { access: 'write' }))
+  })
+  assert.equal(tooMany.ok, false)
+
+  const longRationale = validatePlanSpec({
+    version: 1,
+    goal: 'Too long rationale',
+    auditDecision: { rationale: 'x'.repeat(301) },
+    steps: [makeStep('s1')]
+  })
+  assert.equal(longRationale.ok, false)
+})
+
+test('ensureScientificAuditPlanStep leaves non-research plans untouched and never duplicates audit steps', () => {
   const ordinary: PlanSpec = {
     version: 1,
     goal: 'Refactor utility module',
     steps: [makeStep('read'), makeStep('edit', { dependsOn: ['read'], access: 'write' })]
   }
+  assert.equal(assessPlanAuditRisk(ordinary).tier, 'skip')
+  assert.equal(ensureScientificAuditPlanStep(ordinary), ordinary)
 
-  const result = ensureScientificAuditPlanStep(ordinary)
-  assert.equal(result, ordinary)
-  assert.equal(result.steps.length, 2)
-})
-
-test('ensureScientificAuditPlanStep never duplicates an existing ScientificAudit step', () => {
-  const once = ensureScientificAuditPlanStep(makeBranchingResearchPlan())
+  const once = ensureScientificAuditPlanStep(makeBottleneckResearchPlan())
   const twice = ensureScientificAuditPlanStep(once)
-
   assert.equal(twice, once)
   assert.equal(twice.steps.filter(isScientificAuditStep).length, 1)
 })
 
-test('ensureScientificAuditPlanStep respects availableAgents and PLAN_MAX_STEPS', () => {
-  const plan = makeBranchingResearchPlan()
+test('ensureScientificAuditPlanStep respects availableAgents, PLAN_MAX_STEPS, and collision-safe IDs', () => {
+  const plan = makeLinearResearchPlan()
 
-  const withoutAuditSet = ensureScientificAuditPlanStep(plan, new Set(['PlanStep', 'Wrapper']))
-  assert.equal(withoutAuditSet, plan)
-
-  const withoutAuditMap = ensureScientificAuditPlanStep(
-    plan,
-    new Map<string, unknown>([['PlanStep', {}]])
+  assert.equal(ensureScientificAuditPlanStep(plan, new Set(['PlanStep', 'Wrapper'])), plan)
+  assert.equal(
+    ensureScientificAuditPlanStep(plan, new Map<string, unknown>([['PlanStep', {}]])),
+    plan
   )
-  assert.equal(withoutAuditMap, plan)
-
   const withAuditMap = ensureScientificAuditPlanStep(
     plan,
     new Map<string, unknown>([
@@ -190,29 +394,87 @@ test('ensureScientificAuditPlanStep respects availableAgents and PLAN_MAX_STEPS'
     version: 1,
     goal: 'Max-length research plan',
     researchQuestion: 'Are all 20 independent checks clean?',
-    steps: Array.from({ length: PLAN_MAX_STEPS }, (_, idx) => makeStep(`s-${idx + 1}`))
+    steps: Array.from({ length: PLAN_MAX_STEPS }, (_, idx) =>
+      makeStep(`s-${idx + 1}`, { access: 'write' })
+    )
   }
   assert.equal(ensureScientificAuditPlanStep(maxedPlan), maxedPlan)
-})
 
-test('ensureScientificAuditPlanStep allocates collision-safe step IDs', () => {
   const planWithCollision: PlanSpec = {
     version: 1,
     goal: 'Research plan with colliding id',
     researchQuestion: 'Does signal hold under permutation?',
     steps: [
-      makeStep('scientific-audit', { title: 'Custom prep step' }),
-      makeStep('scientific-audit-2', { title: 'Second prep step' })
+      makeStep('scientific-audit', { title: 'Custom prep step', access: 'write' }),
+      makeStep('scientific-audit-2', { title: 'Second prep step', access: 'write' })
     ]
   }
-
-  const result = ensureScientificAuditPlanStep(planWithCollision)
-  assert.equal(result.steps.length, 3)
-  assert.equal(result.steps[2]?.id, 'scientific-audit-3')
-  assert.deepEqual(result.steps[2]?.dependsOn, ['scientific-audit', 'scientific-audit-2'])
+  const collided = ensureScientificAuditPlanStep(planWithCollision)
+  assert.equal(collided.steps.length, 3)
+  assert.equal(collided.steps[2]?.id, 'scientific-audit-3')
+  assert.deepEqual(collided.steps[2]?.dependsOn, ['scientific-audit', 'scientific-audit-2'])
 })
 
-test('buildAgentLeaderPrompt and main/rpc prompts document non-blocking subagent continuation and todo audit insertion', () => {
+test('summarizeRunHypothesesForTimeline uses fast O(H) path while running and shares precompiled provenance when completed', () => {
+  const spec: PlanSpec = {
+    version: 1,
+    goal: 'Test hot-path timeline summarization',
+    researchQuestion: 'Does marker X increase under treatment?',
+    hypotheses: [
+      {
+        id: 'h1',
+        statement: 'Marker X increases',
+        selected: true,
+        origin: 'initial',
+        falsificationCriteria: 'log2FC <= 0'
+      }
+    ],
+    steps: [makeStep('s1', { access: 'write', writes: ['results/x.tsv'], hypothesisIds: ['h1'] })]
+  }
+
+  let state = createPlanRunState({
+    id: 'run-hotpath',
+    sessionId: 'sess-1',
+    spec,
+    now: '2026-12-03T00:00:00.000Z'
+  })
+  const runningSummaries = summarizeRunHypothesesForTimeline(state)
+  assert.deepEqual(runningSummaries, [
+    {
+      id: 'h1',
+      statement: 'Marker X increases',
+      selected: true,
+      origin: 'initial',
+      falsificationCriteria: 'log2FC <= 0',
+      verdict: 'untested'
+    }
+  ])
+  assert.equal(planRunTimelineSnapshot(state).auditSummary, undefined)
+
+  state = reducePlanRun(state, {
+    type: 'step_launched',
+    stepId: 's1',
+    agentRunId: 'agent-1',
+    at: '2026-12-03T00:00:01.000Z'
+  })
+  state = reducePlanRun(state, {
+    type: 'step_succeeded',
+    stepId: 's1',
+    report: { status: 'completed', text: 'Done', missingInputs: [] },
+    at: '2026-12-03T00:00:02.000Z'
+  })
+  assert.equal(state.status, 'completed')
+
+  const precompiled = compilePlanProvenanceReport({ state, includeWrapperStore: false })
+  const fromBundleHyp = summarizeRunHypothesesForTimeline(state, precompiled)
+  const fromBundleAudit = computeSyncPlanRunAuditSummary(state, precompiled)
+  const snapshot = planRunTimelineSnapshot(state)
+  assert.deepEqual(snapshot.hypotheses, fromBundleHyp)
+  assert.deepEqual(snapshot.auditSummary, fromBundleAudit)
+  assert.ok(snapshot.auditSummary)
+})
+
+test('buildAgentLeaderPrompt and main/rpc prompts document non-blocking subagent continuation and adaptive audit', () => {
   const auditSpecialist: PhiAgentDefinition = {
     name: SCIENTIFIC_AUDIT_AGENT_NAME,
     description: 'Independent read-only scientific auditor.',
@@ -235,12 +497,15 @@ test('buildAgentLeaderPrompt and main/rpc prompts document non-blocking subagent
   const mainPlanPrompt = buildPhiMainSystemPrompt([], { workMode: 'plan_execute' }).join('\n')
   assert.match(mainPlanPrompt, /<phi_agent_run_finished>/)
   assert.match(mainPlanPrompt, /todo.*ScientificAudit|ScientificAudit.*todo/i)
-  assert.match(mainPlanPrompt, /agent: "ScientificAudit"/)
+  assert.match(mainPlanPrompt, /ScientificAudit/)
+  assert.match(mainPlanPrompt, /auditDecision/)
 
   const rpcPrompt =
     rpcWorkModePrompt('plan_execute', ['propose_plan_steps'], ['propose_plan_steps']) ?? ''
   assert.match(rpcPrompt, /ScientificAudit/)
-  assert.match(rpcPrompt, /access: "read"/)
+  assert.match(rpcPrompt, /auditDecision/)
+  assert.match(rpcPrompt, /afterStepIds/)
+  assert.match(rpcPrompt, /skip: true/)
 })
 
 test('PlanReviewSteps and PlanStepRow show ScientificAudit badge and omit default PlanStep badge', () => {
@@ -249,7 +514,11 @@ test('PlanReviewSteps and PlanStepRow show ScientificAudit badge and omit defaul
     goal: 'Verify differential expression findings',
     researchQuestion: 'Is ISG15 elevated in treated donors?',
     steps: [
-      makeStep('step-default', { title: 'Run DE model', agent: PLAN_DEFAULT_STEP_AGENT }),
+      makeStep('step-default', {
+        title: 'Run DE model',
+        access: 'write',
+        agent: PLAN_DEFAULT_STEP_AGENT
+      }),
       makeStep('step-unset', { title: 'Summarize QC' })
     ]
   })
@@ -287,7 +556,7 @@ test('PlanReviewSteps and PlanStepRow show ScientificAudit badge and omit defaul
       {
         id: 'step-default',
         title: 'Run DE model',
-        access: 'read',
+        access: 'write',
         dependsOn: [],
         agent: PLAN_DEFAULT_STEP_AGENT,
         status: 'done',

@@ -10,7 +10,7 @@ import {
   type PlanStep
 } from '../../../../shared/planRunTypes'
 import { extractStructuredScientificPayload } from '../../agents/research-handoff'
-import { compilePlanProvenanceReport } from '../provenance-report'
+import { compilePlanProvenanceReport, type PlanProvenanceReportBundle } from '../provenance-report'
 
 const MAX_ROUND_IDENTIFIER_LENGTH = 128
 const MAX_PARENT_HYPOTHESIS_ID_LENGTH = 64
@@ -212,10 +212,23 @@ function collectHypothesisEvidencePaths(
 }
 
 export function summarizeRunHypothesesForTimeline(
-  state: PlanRunState
+  state: PlanRunState,
+  precompiledBundle?: PlanProvenanceReportBundle
 ): PlanRunTimelineHypothesisSummary[] | undefined {
   if (!state.spec.hypotheses?.length) return undefined
-  const report = compilePlanProvenanceReport({ state, includeWrapperStore: false })
+  if (state.status !== 'completed' && !precompiledBundle) {
+    return state.spec.hypotheses.map((item) => ({
+      id: item.id,
+      statement: item.statement,
+      selected: item.selected,
+      ...(item.origin ? { origin: item.origin } : {}),
+      ...(item.parentHypothesisId ? { parentHypothesisId: item.parentHypothesisId } : {}),
+      ...(item.falsificationCriteria ? { falsificationCriteria: item.falsificationCriteria } : {}),
+      verdict: 'untested'
+    }))
+  }
+  const report =
+    precompiledBundle ?? compilePlanProvenanceReport({ state, includeWrapperStore: false })
   const stepById = new Map(state.spec.steps.map((step) => [step.id, step]))
   return report.hypotheses.map((item) => {
     const evidencePaths = collectHypothesisEvidencePaths(state, item.supportingStepIds, stepById)

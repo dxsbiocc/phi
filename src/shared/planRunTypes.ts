@@ -179,6 +179,15 @@ export interface PlanStep {
   agent?: string
 }
 
+export interface PlanAuditDecision {
+  /** Set true only for low-risk read-only or trivial exploratory plans that do not require ScientificAudit. */
+  skip?: boolean
+  /** Concise rationale for skipping or placing audit at specific step boundaries. */
+  rationale?: string
+  /** Optional step IDs after which a read-only ScientificAudit gate should be placed (max 4). */
+  afterStepIds?: string[]
+}
+
 export interface PlanSpec {
   version: typeof PLAN_SPEC_VERSION
   /** User-confirmed question shared by scientific step handoffs. */
@@ -194,6 +203,8 @@ export interface PlanSpec {
   literatureReview?: PlanLiteratureReviewDecision
   /** Candidate hypotheses generated before planning, marking which ones the user selected. */
   hypotheses?: PlanHypothesis[]
+  /** Optional model-declared ScientificAudit skip or checkpoint placement override. */
+  auditDecision?: PlanAuditDecision
   steps: PlanStep[]
 }
 

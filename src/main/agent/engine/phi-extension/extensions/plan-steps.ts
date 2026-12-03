@@ -197,6 +197,24 @@ const hypothesesSchema = {
   }
 }
 
+const auditDecisionSchema = {
+  type: 'object',
+  additionalProperties: false,
+  description:
+    'Optional ScientificAudit override: skip low-risk exploration or pin audit after step IDs.',
+  properties: {
+    skip: { type: 'boolean' },
+    rationale: { type: 'string', minLength: 1, maxLength: 300 },
+    afterStepIds: {
+      type: 'array',
+      minItems: 1,
+      maxItems: 4,
+      uniqueItems: true,
+      items: { type: 'string', minLength: 1, maxLength: PLAN_MAX_STEP_ID_LENGTH }
+    }
+  }
+}
+
 function planParameters(availableAgents: readonly string[]): ToolDefinition['parameters'] {
   const agentDescription =
     availableAgents.length > 0
@@ -218,6 +236,7 @@ function planParameters(availableAgents: readonly string[]): ToolDefinition['par
       },
       literatureReview: literatureReviewSchema,
       hypotheses: hypothesesSchema,
+      auditDecision: auditDecisionSchema,
       steps: {
         type: 'array',
         minItems: 1,

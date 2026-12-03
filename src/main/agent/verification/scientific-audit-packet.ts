@@ -450,14 +450,16 @@ function collectSingleSyncStepFinding(
  * plan timeline snapshots. Returns `undefined` for incomplete or non-research runs.
  */
 export function computeSyncPlanRunAuditSummary(
-  state: PlanRunState
+  state: PlanRunState,
+  precompiledBundle?: PlanProvenanceReportBundle
 ): PlanRunAuditSummary | undefined {
   if (state.status !== 'completed') return undefined
   const isResearch =
     state.spec.researchQuestion !== undefined || (state.spec.hypotheses?.length ?? 0) > 0
   if (!isResearch) return undefined
 
-  const bundle = compilePlanProvenanceReport({ state, includeWrapperStore: false })
+  const bundle =
+    precompiledBundle ?? compilePlanProvenanceReport({ state, includeWrapperStore: false })
   const collector = createFindingCollector()
 
   runEpistemicChecks(bundle, collector)
