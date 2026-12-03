@@ -83,17 +83,34 @@ function validPersistedSessionPolicy(policy: Record<string, unknown>): boolean {
   )
 }
 
-function persistedAutoCompaction(value: unknown): { enabled: boolean } | undefined {
+function persistedAutoCompaction(
+  value: unknown
+): { enabled?: boolean; thresholdPercent?: 70 | 80 | 90 } | undefined {
   if (value === undefined) return undefined
   const policy = record(value)
+  if (!policy) {
+    throw new Error('session manifest persisted auto-compaction policy is invalid')
+  }
+  const keys = Object.keys(policy)
   if (
-    !policy ||
-    Object.keys(policy).join(',') !== 'enabled' ||
-    typeof policy.enabled !== 'boolean'
+    keys.length === 0 ||
+    keys.some((key) => key !== 'enabled' && key !== 'thresholdPercent') ||
+    (Object.hasOwn(policy, 'enabled') && typeof policy.enabled !== 'boolean') ||
+    (Object.hasOwn(policy, 'thresholdPercent') &&
+      policy.thresholdPercent !== 70 &&
+      policy.thresholdPercent !== 80 &&
+      policy.thresholdPercent !== 90)
   ) {
     throw new Error('session manifest persisted auto-compaction policy is invalid')
   }
-  return { enabled: policy.enabled }
+  return {
+    ...(typeof policy.enabled === 'boolean' ? { enabled: policy.enabled } : {}),
+    ...(policy.thresholdPercent === 70 ||
+    policy.thresholdPercent === 80 ||
+    policy.thresholdPercent === 90
+      ? { thresholdPercent: policy.thresholdPercent }
+      : {})
+  }
 }
 
 function persistedSessionPolicy(

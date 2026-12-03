@@ -18,6 +18,7 @@ import {
 } from '@oh-my-pi/pi-coding-agent/mcp/settings'
 import { cfgMemoryBackend } from '@oh-my-pi/pi-coding-agent/memory-backend/settings'
 import {
+  cfgCompactionAsyncEnabled,
   cfgCompactionEnabled,
   cfgCompactionMethodOrder,
   cfgCompactionModelThresholds,
@@ -258,6 +259,20 @@ export function disableNativeTaskTool(settings: Settings): void {
 /** Suppresses the SDK's terse-engineer personality preset; Phi injects its own role and persona. */
 export function disableBundledSdkPersonality(settings: Settings): void {
   cfgPersonality.override(settings, 'none')
+}
+
+/**
+ * OMP's async speculative compaction defers threshold compaction by a 12.5% grace band
+ * (leaving 256K sessions uncompacted up to 95.6% at turn end, and retrying failed background
+ * speculations every turn). Phi sessions compact deterministically at the configured threshold.
+ */
+export function disableSpeculativeCompactionDeferral(settings: Settings): void {
+  cfgCompactionAsyncEnabled.override(settings, false)
+}
+
+export function readAutoCompactionBaseline(settings: Settings): PhiCompactionSettings {
+  const raw = autoCompactionBaselines.get(settings) ?? readRawCompactionSettings(settings)
+  return { ...raw, methodOrder: resolveCompactionMethodOrder(raw.methodOrder) }
 }
 
 export function applyAutoCompactionOverrides(

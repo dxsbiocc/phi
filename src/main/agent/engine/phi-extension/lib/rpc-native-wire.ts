@@ -88,10 +88,16 @@ function currentMessageToolNames(message: unknown): unknown {
   if (message.role === 'toolResult' && typeof message.toolName === 'string') {
     return { ...message, toolName: currentToolName(message.toolName) }
   }
-  if (message.role !== 'assistant' || !Array.isArray(message.content)) return message
+  if (message.role !== 'assistant') return message
+  const sanitized = Object.hasOwn(message, 'fallbackCreditHandle')
+    ? Object.fromEntries(
+        Object.entries(message).filter(([key]) => key !== 'fallbackCreditHandle')
+      )
+    : message
+  if (!Array.isArray(sanitized.content)) return sanitized
   return {
-    ...message,
-    content: message.content.map((block) =>
+    ...sanitized,
+    content: sanitized.content.map((block) =>
       object(block) && block.type === 'toolCall' && typeof block.name === 'string'
         ? { ...block, name: currentToolName(block.name) }
         : block
@@ -155,9 +161,12 @@ export function projectNativeWireBody(body: unknown, modelId: string): string {
       Array.isArray(value.context.messages)
   )
   const context = pick(value.context, ['systemPrompt', 'messages'])
+  if (typeof context.systemPrompt === 'string') {
+    context.systemPrompt = [context.systemPrompt]
+  }
   context.messages = value.context.messages.map(currentMessageToolNames)
   for (const key of ['tools', 'inactiveTools'])
-    if (Object.hasOwn(value.context, key)) context[key] = tools(value.context[key])
+    if (value.context[key] !== undefined) context[key] = tools(value.context[key])
   integrity(value.options === undefined || object(value.options))
   const options = pick(value.options ?? {}, NATIVE_OPTION_WIRE_KEYS)
   if (object(options.toolChoice)) {
