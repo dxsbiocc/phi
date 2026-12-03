@@ -1,0 +1,212 @@
+import { z } from 'zod'
+
+import { isResearchQuestion } from './research-question'
+
+const PLAN_SPEC_VERSION = 1 as const
+const PLAN_MAX_STEPS = 20
+const PLAN_MAX_HYPOTHESES = 10
+const PLAN_MAX_STEP_ID_LENGTH = 40
+const PLAN_MAX_STEP_TITLE_LENGTH = 80
+const PLAN_MAX_STEP_INSTRUCTIONS_LENGTH = 4_000
+const PLAN_MAX_STEP_ACCEPTANCE_LENGTH = 1_000
+
+const MATRIX_VALUE_SEMANTICS = [
+  'raw_counts',
+  'normalized',
+  'log_transformed',
+  'tpm',
+  'fpkm',
+  'cpm',
+  'zscore',
+  'de_stats'
+] as const
+
+const LITERATURE_VERIFICATION_STATUSES = ['verified', 'unverified_offline'] as const
+const STATISTICAL_UNITS = ['donor', 'sample', 'library', 'cell', 'locus'] as const
+const HYPOTHESIS_ORIGINS = ['initial', 'agent_proposed', 'user_edited', 'user_custom'] as const
+const PLAN_RUN_STATUSES = ['running', 'paused', 'completed', 'stopped'] as const
+const PLAN_STEP_STATUSES = [
+  'pending',
+  'launching',
+  'running',
+  'unknown',
+  'done',
+  'failed',
+  'skipped',
+  'cancelled',
+  'interrupted'
+] as const
+const PLAN_STEP_REPORT_STATUSES = [
+  'completed',
+  'partial',
+  'not_found',
+  'blocked',
+  'failed'
+] as const
+const PLAN_RUN_PAUSE_REASONS = [
+  'user',
+  'step_failed',
+  'interrupted',
+  'needs_input',
+  'unknown'
+] as const
+
+const nonEmptyIdSchema = z.string().min(1).max(200)
+const nonEmptyStringSchema = z.string().min(1)
+const boundedStepIdSchema = z.string().min(1).max(PLAN_MAX_STEP_ID_LENGTH)
+const boundedRoundIdSchema = z.string().min(1).max(128)
+
+const planStepCheckSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('file_exists'), path: nonEmptyStringSchema }).strict(),
+  z.object({ kind: z.literal('non_empty_file'), path: nonEmptyStringSchema }).strict(),
+  z.object({ kind: z.literal('json_valid'), path: nonEmptyStringSchema }).strict(),
+  z
+    .object({
+      kind: z.literal('table_schema'),
+      path: nonEmptyStringSchema,
+      format: z.enum(['tsv', 'csv']).optional(),
+      minDataRows: z.number().int().nonnegative().optional(),
+      minColumns: z.number().int().nonnegative().optional(),
+      requiredColumns: z.array(nonEmptyStringSchema).optional()
+    })
+    .strict()
+])
+
+const planStepInputContractSchema = z
+  .object({
+    path: nonEmptyStringSchema,
+    expectedReferenceAssembly: nonEmptyStringSchema.max(120).optional(),
+    mustMatchReferenceWith: nonEmptyStringSchema.optional(),
+    requiredMatrixSemantics: z.array(z.enum(MATRIX_VALUE_SEMANTICS)).min(1).optional(),
+    requireSampleMatchWith: nonEmptyStringSchema.optional(),
+    requireDonorMapping: z.boolean().optional()
+  })
+  .strict()
+
+export const planStepSchema = z
+  .object({
+    id: boundedStepIdSchema,
+    title: z.string().min(1).max(PLAN_MAX_STEP_TITLE_LENGTH),
+    instructions: z.string().min(1).max(PLAN_MAX_STEP_INSTRUCTIONS_LENGTH),
+    acceptance: z.string().min(1).max(PLAN_MAX_STEP_ACCEPTANCE_LENGTH),
+    dependsOn: z.array(boundedStepIdSchema).max(PLAN_MAX_STEPS),
+    access: z.enum(['read', 'write']),
+    writes: z.array(nonEmptyStringSchema).optional(),
+    checks: z.array(planStepCheckSchema).optional(),
+    inputContracts: z.array(planStepInputContractSchema).max(20).optional(),
+    hypothesisIds: z.array(boundedStepIdSchema).max(PLAN_MAX_HYPOTHESES).optional(),
+    agent: nonEmptyStringSchema.optional()
+  })
+  .strict()
+
+const planLiteratureReviewDecisionSchema = z
+  .object({
+    needed: z.boolean(),
+    rationale: z.string().min(1).max(400),
+    scope: z.string().min(1).max(400).optional(),
+    databases: z.array(nonEmptyStringSchema).max(10).optional(),
+    synthesis: z.string().min(1).max(1_000).optional(),
+    references: z.array(nonEmptyStringSchema).max(10).optional(),
+    verificationStatus: z.enum(LITERATURE_VERIFICATION_STATUSES).optional()
+  })
+  .strict()
+
+const planHypothesisSchema = z
+  .object({
+    id: boundedStepIdSchema,
+    statement: z.string().min(1).max(400),
+    mechanism: z.string().min(1).max(400).optional(),
+    rationale: z.string().min(1).max(400).optional(),
+    selected: z.boolean(),
+    statisticalUnit: z.enum(STATISTICAL_UNITS).optional(),
+    prediction: z.string().min(1).max(400).optional(),
+    testCriteria: z.string().min(1).max(400).optional(),
+    falsificationCriteria: z.string().min(1).max(400).optional(),
+    confounders: z.array(nonEmptyStringSchema).max(8).optional(),
+    origin: z.enum(HYPOTHESIS_ORIGINS).optional(),
+    parentHypothesisId: z.string().min(1).max(64).optional()
+  })
+  .strict()
+
+const planAuditDecisionSchema = z
+  .object({
+    skip: z.boolean().optional(),
+    rationale: z.string().min(1).max(300).optional(),
+    afterStepIds: z.array(boundedStepIdSchema).min(1).max(4).optional()
+  })
+  .strict()
+
+export const planSpecSchema = z
+  .object({
+    version: z.literal(PLAN_SPEC_VERSION),
+    goal: z.string().min(1).max(4_000),
+    researchQuestion: z.string().refine(isResearchQuestion).optional(),
+    literatureReview: planLiteratureReviewDecisionSchema.optional(),
+    hypotheses: z.array(planHypothesisSchema).min(1).max(PLAN_MAX_HYPOTHESES).optional(),
+    auditDecision: planAuditDecisionSchema.optional(),
+    campaignId: boundedRoundIdSchema.optional(),
+    roundIndex: z.number().int().min(1).max(99).optional(),
+    parentRunId: boundedRoundIdSchema.optional(),
+    steps: z.array(planStepSchema).min(1).max(PLAN_MAX_STEPS)
+  })
+  .strict()
+
+const planReplanParallelStepRefSchema = z
+  .object({
+    id: boundedStepIdSchema,
+    title: z.string().min(1).max(PLAN_MAX_STEP_TITLE_LENGTH)
+  })
+  .strict()
+
+export const planReplanParallelImpactSchema = z
+  .object({
+    affectedRunningSteps: z.array(planReplanParallelStepRefSchema).max(PLAN_MAX_STEPS),
+    preservedRunningSteps: z.array(planReplanParallelStepRefSchema).max(PLAN_MAX_STEPS)
+  })
+  .strict()
+
+const planStepReportSchema = z
+  .object({
+    status: z.enum(PLAN_STEP_REPORT_STATUSES),
+    text: z.string(),
+    missingInputs: z.array(z.string())
+  })
+  .strict()
+
+const planStepStateSchema = z
+  .object({
+    status: z.enum(PLAN_STEP_STATUSES),
+    attempts: z.number().int().nonnegative(),
+    agentRunId: nonEmptyIdSchema.optional(),
+    requestId: nonEmptyIdSchema.optional(),
+    report: planStepReportSchema.optional(),
+    error: z.string().optional(),
+    startedAt: z.string().min(1).optional(),
+    finishedAt: z.string().min(1).optional(),
+    /** Last time a running step was seen alive; an interrupted step ends here. */
+    lastSeenAt: z.string().min(1).optional()
+  })
+  .strict()
+
+export const planRunStateSchema = z
+  .object({
+    id: nonEmptyIdSchema,
+    sessionId: nonEmptyIdSchema,
+    spec: planSpecSchema,
+    status: z.enum(PLAN_RUN_STATUSES),
+    steps: z.record(z.string(), planStepStateSchema),
+    pause: z
+      .object({
+        reason: z.enum(PLAN_RUN_PAUSE_REASONS),
+        stepId: nonEmptyIdSchema.optional()
+      })
+      .strict()
+      .optional(),
+    replans: z.number().int().nonnegative(),
+    campaignId: boundedRoundIdSchema.optional(),
+    roundIndex: z.number().int().min(1).max(99).optional(),
+    parentRunId: boundedRoundIdSchema.optional(),
+    createdAt: z.string().min(1),
+    updatedAt: z.string().min(1)
+  })
+  .strict()

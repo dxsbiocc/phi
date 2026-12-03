@@ -192,7 +192,12 @@ const hypothesesSchema = {
         type: 'array',
         maxItems: 8,
         items: { type: 'string', minLength: 1 }
-      }
+      },
+      origin: {
+        type: 'string',
+        enum: ['initial', 'agent_proposed', 'user_edited', 'user_custom']
+      },
+      parentHypothesisId: { type: 'string', minLength: 1, maxLength: 64 }
     }
   }
 }
@@ -225,7 +230,7 @@ function planParameters(availableAgents: readonly string[]): ToolDefinition['par
     additionalProperties: false,
     required: ['version', 'goal', 'steps'],
     properties: {
-      version: { type: 'integer', const: PLAN_SPEC_VERSION },
+      version: { type: 'integer', enum: [PLAN_SPEC_VERSION] },
       goal: { type: 'string', minLength: 1 },
       researchQuestion: {
         type: 'string',
@@ -237,6 +242,9 @@ function planParameters(availableAgents: readonly string[]): ToolDefinition['par
       literatureReview: literatureReviewSchema,
       hypotheses: hypothesesSchema,
       auditDecision: auditDecisionSchema,
+      campaignId: { type: 'string', minLength: 1, maxLength: 128 },
+      roundIndex: { type: 'integer', minimum: 1, maximum: 99 },
+      parentRunId: { type: 'string', minLength: 1, maxLength: 128 },
       steps: {
         type: 'array',
         minItems: 1,
@@ -266,12 +274,12 @@ export function createPlanStepsExtension(
       name: PLAN_STEPS_TOOL_NAME,
       label: 'Propose plan steps',
       description:
-        'Submit the complete structured execution plan for user review. Use this once read-only investigation, optional literature triage, and user hypothesis selection via ask_user_question are sufficient (including literatureReview, hypotheses with selected=true, and steps linked via hypothesisIds where applicable). The agent field is optional and should normally be omitted because Phi picks the plan step agent. Writes are project-relative paths. If validation fails, correct every reported error and submit again. Acceptance must state how to check the result, not unverified values or commands.',
+        'Submit the complete structured execution plan for user review. Required top-level keys: version (1), goal (string), steps (array of { id: lowercase-hyphen, title, access: "read"|"write", dependsOn: string[], instructions, acceptance }). Include literatureReview, hypotheses (each with id, statement, selected: boolean), and step hypothesisIds where applicable. The agent field is optional and should normally be omitted because Phi picks the plan step agent. Writes are project-relative paths. If validation fails, correct every reported error and submit again.',
       parameters,
       defaultInactive: true,
       loadMode: 'essential',
       approval: 'read',
-      strict: true,
+      strict: false,
       lenientArgValidation: true,
       execute: async (_toolCallId, input) => {
         if (!host.planExecuteModeActive()) {

@@ -1,8 +1,7 @@
 import { z } from 'zod'
 
-import { isResearchQuestion } from './research-question'
-
 import { jsonValueSchema, type JsonValue } from './json'
+import { planReplanParallelImpactSchema, planSpecSchema } from './plan-schemas'
 
 const nonEmptyStringSchema = z.string().min(1)
 const boundedIdSchema = nonEmptyStringSchema.max(512)
@@ -126,28 +125,6 @@ const user = (
 
 const DEFAULT_SERVICE_TIMEOUT_MS = 30_000
 const NETWORK_SERVICE_TIMEOUT_MS = 60_000
-
-const planStepSchema = z
-  .object({
-    id: nonEmptyStringSchema.max(40),
-    title: nonEmptyStringSchema.max(80),
-    instructions: nonEmptyStringSchema.max(4_000),
-    acceptance: nonEmptyStringSchema.max(1_000),
-    dependsOn: z.array(nonEmptyStringSchema),
-    access: z.enum(['read', 'write']),
-    writes: z.array(nonEmptyStringSchema).optional(),
-    agent: nonEmptyStringSchema.optional()
-  })
-  .strict()
-
-const planSpecSchema = z
-  .object({
-    version: z.literal(1),
-    goal: nonEmptyStringSchema,
-    researchQuestion: z.string().refine(isResearchQuestion).optional(),
-    steps: z.array(planStepSchema).min(1).max(20)
-  })
-  .strict()
 
 const interactionOptionSchema = z
   .object({
@@ -699,7 +676,8 @@ export const KERNEL_HOST_CAPABILITY_REGISTRY = {
         planContent: nonEmptyStringSchema.max(64 * 1024),
         planFilePath: z.string().regex(/^local:\/\/[A-Za-z0-9_-]+\.md$/),
         steps: planSpecSchema.optional(),
-        replanRequestId: nonEmptyStringSchema.max(200).optional()
+        replanRequestId: nonEmptyStringSchema.max(200).optional(),
+        replanImpact: planReplanParallelImpactSchema.optional()
       })
       .strict(),
     result: z

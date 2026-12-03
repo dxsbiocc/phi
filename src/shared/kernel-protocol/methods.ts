@@ -5,6 +5,9 @@ import { isResearchQuestion } from './research-question'
 import { MAX_CLIENT_RUN_KEY_LENGTH, type KernelV1Method } from './constants'
 import { sessionAdoptParamsSchema, sessionAdoptResultSchema } from './history'
 import { jsonValueSchema } from './json'
+import { planRunStateSchema } from './plan-schemas'
+
+export { planRunStateSchema }
 
 export const protocolVersionSchema = z
   .object({
@@ -295,81 +298,6 @@ export const sessionFollowUpParamsSchema = z
   })
   .strict()
 export const sessionFollowUpResultSchema = z.object({ accepted: z.literal(true) }).strict()
-
-const planStepSchema = z
-  .object({
-    id: z.string().min(1).max(40),
-    title: z.string().min(1).max(80),
-    instructions: z.string().min(1).max(4_000),
-    acceptance: z.string().min(1).max(1_000),
-    dependsOn: z.array(z.string().min(1).max(40)).max(20),
-    access: z.enum(['read', 'write']),
-    writes: z.array(z.string().min(1)).optional(),
-    agent: z.string().min(1).optional()
-  })
-  .strict()
-
-const planSpecSchema = z
-  .object({
-    version: z.literal(1),
-    goal: z.string().min(1).max(4_000),
-    researchQuestion: z.string().refine(isResearchQuestion).optional(),
-    steps: z.array(planStepSchema).min(1).max(20)
-  })
-  .strict()
-
-const planStepReportSchema = z
-  .object({
-    status: z.enum(['completed', 'partial', 'not_found', 'blocked', 'failed']),
-    text: z.string(),
-    missingInputs: z.array(z.string())
-  })
-  .strict()
-
-const planStepStateSchema = z
-  .object({
-    status: z.enum([
-      'pending',
-      'launching',
-      'running',
-      'unknown',
-      'done',
-      'failed',
-      'skipped',
-      'cancelled',
-      'interrupted'
-    ]),
-    attempts: z.number().int().nonnegative(),
-    agentRunId: nonEmptyIdSchema.optional(),
-    requestId: nonEmptyIdSchema.optional(),
-    report: planStepReportSchema.optional(),
-    error: z.string().optional(),
-    startedAt: z.string().min(1).optional(),
-    finishedAt: z.string().min(1).optional(),
-    /** Last time a running step was seen alive; an interrupted step ends here. */
-    lastSeenAt: z.string().min(1).optional()
-  })
-  .strict()
-
-export const planRunStateSchema = z
-  .object({
-    id: nonEmptyIdSchema,
-    sessionId: nonEmptyIdSchema,
-    spec: planSpecSchema,
-    status: z.enum(['running', 'paused', 'completed', 'stopped']),
-    steps: z.record(z.string(), planStepStateSchema),
-    pause: z
-      .object({
-        reason: z.enum(['user', 'step_failed', 'interrupted', 'needs_input', 'unknown']),
-        stepId: nonEmptyIdSchema.optional()
-      })
-      .strict()
-      .optional(),
-    replans: z.number().int().nonnegative(),
-    createdAt: z.string().min(1),
-    updatedAt: z.string().min(1)
-  })
-  .strict()
 
 export const sessionPlanEnterParamsSchema = z.object({ execute: z.boolean().optional() }).strict()
 export const sessionPlanEnterResultSchema = z.object({ enabled: z.literal(true) }).strict()
