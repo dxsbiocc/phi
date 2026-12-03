@@ -17,6 +17,7 @@ import type {
 import type { RemoteProjectUploadJob } from '../../../../../shared/remoteProjectUploadTypes'
 import type { WrapperRun } from '../../../../../shared/wrapperTypes'
 import { errorMessage } from '../../../../../shared/errorCodes'
+import { sharedWallClockTicker, type WallClockTicker } from '../../../lib/wallClockTicker'
 import { BackgroundJobHistory, backgroundJobHistoryStorage } from '../lib/backgroundJobHistory'
 import { selectBackgroundJobs, type UnifiedBackgroundJob } from '../lib/backgroundJobs'
 import { groupBackgroundJobs } from '../lib/backgroundJobGroups'
@@ -86,27 +87,48 @@ function liveJobs(data: BackgroundJobsData): ReturnType<typeof selectBackgroundJ
   )
 }
 
+export type BackgroundJobsStoreOptions = {
+  ticker?: WallClockTicker
+  getApi?: () => Window['api'] | undefined
+  setInterval?: (callback: () => void, delayMs: number) => ReturnType<typeof globalThis.setInterval>
+  clearInterval?: (handle: ReturnType<typeof globalThis.setInterval>) => void
+}
+
 /** One source poller per renderer, retained by the app even when the panel is closed. */
-class BackgroundJobsStore {
+export class BackgroundJobsStore {
   private readonly history = new BackgroundJobHistory(backgroundJobHistoryStorage())
+  private readonly ticker: WallClockTicker
+  private readonly getApi: () => Window['api'] | undefined
+  private readonly setIntervalFn: NonNullable<BackgroundJobsStoreOptions['setInterval']>
+  private readonly clearIntervalFn: NonNullable<BackgroundJobsStoreOptions['clearInterval']>
   private historyHydration: Promise<void> | undefined
   private historyReady = false
   private historyWriteQueue: Promise<void> = Promise.resolve()
   private persistedHistory: string | null = null
   private pendingHistory: string | null = null
-  private state: Snapshot = {
-    data: EMPTY,
-    jobs: this.history.select({ active: [], recent: [] }),
-    loaded: false,
-    error: '',
-    nowMs: Date.now()
-  }
+  private state: Snapshot
   private readonly listeners = new Set<() => void>()
   private references = 0
-  private timer: number | undefined
+  private timer: ReturnType<typeof globalThis.setInterval> | undefined
+  private unsubscribeTick: (() => void) | undefined
   private refreshing = false
   private generation = 0
   private unsubscribes: Array<(() => void) | undefined> | undefined
+
+  constructor(options: BackgroundJobsStoreOptions = {}) {
+    this.ticker = options.ticker ?? sharedWallClockTicker
+    this.getApi = options.getApi ?? (() => (typeof window === 'undefined' ? undefined : window.api))
+    this.setIntervalFn =
+      options.setInterval ?? ((callback, delayMs) => globalThis.setInterval(callback, delayMs))
+    this.clearIntervalFn = options.clearInterval ?? ((handle) => globalThis.clearInterval(handle))
+    this.state = {
+      data: EMPTY,
+      jobs: this.history.select({ active: [], recent: [] }),
+      loaded: false,
+      error: '',
+      nowMs: this.ticker.now()
+    }
+  }
 
   getSnapshot = (): Snapshot => this.state
 
@@ -114,8 +136,12 @@ class BackgroundJobsStore {
     this.references += 1
     if (this.references === 1) {
       this.generation += 1
+      if (this.state.jobs.active.length > 0) {
+        this.state = { ...this.state, nowMs: this.ticker.now() }
+      }
+      this.syncTickSubscription()
       void this.refresh()
-      this.timer = window.setInterval(() => void this.refresh(), REFRESH_MS)
+      this.timer = this.setIntervalFn(() => void this.refresh(), REFRESH_MS)
     }
     let released = false
     return () => {
@@ -124,8 +150,11 @@ class BackgroundJobsStore {
       this.references -= 1
       if (this.references !== 0) return
       this.generation += 1
-      window.clearInterval(this.timer)
-      this.timer = undefined
+      if (this.timer !== undefined) {
+        this.clearIntervalFn(this.timer)
+        this.timer = undefined
+      }
+      this.syncTickSubscription()
       for (const unsubscribe of this.unsubscribes ?? []) unsubscribe?.()
       this.unsubscribes = undefined
     }
@@ -173,7 +202,7 @@ class BackgroundJobsStore {
     const generation = this.generation
     try {
       await this.hydrateHistory()
-      const api = window.api
+      const api = this.getApi()
       if (typeof api?.listAgentJobs !== 'function') {
         this.state = { ...this.state, error: jobsCopy.restartPhiToViewBackgroundJobs, loaded: true }
         this.emit()
@@ -222,30 +251,57 @@ class BackgroundJobsStore {
     }
   }
 
+  private syncTickSubscription(): void {
+    const shouldTick = this.references > 0 && this.state.jobs.active.length > 0
+    if (shouldTick && !this.unsubscribeTick) {
+      this.unsubscribeTick = this.ticker.subscribe(
+        (nowMs) => {
+          if (this.references <= 0 || this.state.jobs.active.length === 0) return
+          this.state = { ...this.state, nowMs }
+          this.emit()
+        },
+        { syncImmediately: false }
+      )
+    } else if (!shouldTick && this.unsubscribeTick) {
+      this.unsubscribeTick()
+      this.unsubscribeTick = undefined
+    }
+  }
+
   private publish(data: BackgroundJobsData): void {
     const live = liveJobs(data)
     this.history.observe([...live.active, ...live.recent])
     this.persistHistory()
-    this.state = { ...this.state, data, jobs: this.history.select(live), nowMs: Date.now() }
+    this.state = {
+      ...this.state,
+      data,
+      jobs: this.history.select(live),
+      nowMs: this.ticker.now()
+    }
+    this.syncTickSubscription()
     this.emit()
   }
 
   private hydrateHistory(): Promise<void> {
     this.historyHydration ??= (async () => {
-      try {
-        const serialized = await window.api.readBackgroundJobHistory()
-        if (serialized) this.history.mergeSerialized(serialized)
-        this.persistedHistory = serialized
-      } catch {
-        // Retry on the next refresh without overwriting a history we could not read.
-        this.historyHydration = undefined
-        return
+      const api = this.getApi()
+      if (typeof api?.readBackgroundJobHistory === 'function') {
+        try {
+          const serialized = await api.readBackgroundJobHistory()
+          if (serialized) this.history.mergeSerialized(serialized)
+          this.persistedHistory = serialized
+        } catch {
+          // Retry on the next refresh without overwriting a history we could not read.
+          this.historyHydration = undefined
+          return
+        }
       }
       this.historyReady = true
       this.state = {
         ...this.state,
         jobs: this.history.select(liveJobs(this.state.data))
       }
+      this.syncTickSubscription()
       this.emit()
       this.persistHistory()
     })()
@@ -253,13 +309,14 @@ class BackgroundJobsStore {
   }
 
   private persistHistory(): void {
-    if (!this.historyReady || typeof window.api.writeBackgroundJobHistory !== 'function') return
+    const api = this.getApi()
+    if (!this.historyReady || typeof api?.writeBackgroundJobHistory !== 'function') return
     const serialized = this.history.serialize()
     if (serialized === this.persistedHistory || serialized === this.pendingHistory) return
     this.pendingHistory = serialized
     this.historyWriteQueue = this.historyWriteQueue
       .catch(() => undefined)
-      .then(() => window.api.writeBackgroundJobHistory(serialized))
+      .then(() => api.writeBackgroundJobHistory(serialized))
       .then(() => {
         this.persistedHistory = serialized
       })

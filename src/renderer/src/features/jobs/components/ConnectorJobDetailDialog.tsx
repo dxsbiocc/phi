@@ -1,8 +1,9 @@
 import { useUiLanguage } from '../../../lib/i18n'
 import { resourceUi } from '../../../lib/resourceUi'
+import { useWallClockNow } from '../../../lib/wallClockTicker'
 import { connectorJobCopy } from '../lib/connectorJobCopy'
 import { Button, Dialog, DialogActions, DialogContent, DialogTitle, Stack } from '@mui/material'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 
 import type { McpConnectorSetupProgress } from '../../../../../shared/mcpConnectorCatalog'
 import {
@@ -152,15 +153,9 @@ export function ConnectorJobDetailDialog({
   onOpenSetupTerminal?: (command: string) => void
 }): React.JSX.Element {
   useUiLanguage()
-  const [liveNowMs, setLiveNowMs] = useState(() => nowMs ?? Date.now())
+  const liveNowMs = useWallClockNow(open && setup.phase === 'starting' && nowMs === undefined)
   const [copied, setCopied] = useState(false)
   const displayNowMs = nowMs ?? liveNowMs
-
-  useEffect(() => {
-    if (!open || setup.phase !== 'starting' || nowMs !== undefined) return undefined
-    const timer = window.setInterval(() => setLiveNowMs(Date.now()), 1000)
-    return () => window.clearInterval(timer)
-  }, [nowMs, open, setup.phase])
 
   const copyDetails = async (): Promise<void> => {
     await navigator.clipboard.writeText(buildConnectorJobDetailText(setup, displayNowMs))

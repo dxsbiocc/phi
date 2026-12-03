@@ -21,6 +21,7 @@ import {
   ROW_LABEL_FONT_SIZE,
   ROW_META_FONT_SIZE
 } from '../../lib/sessionSidebarShared'
+import { useWallClockNow } from '../../lib/wallClockTicker'
 import type { Project, SessionRuntimeState, SessionSummary } from '../../types'
 import { loadProjectSessionsCached, shouldPrefetchProjectSessions } from './projectSessionLoading'
 import { ProjectHoverCard } from './ProjectHoverCard'
@@ -114,7 +115,6 @@ function ProjectRowImpl({
   const [retryNonce, setRetryNonce] = useState(0)
   const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null)
   const [hoverDetailsOpen, setHoverDetailsOpen] = useState(false)
-  const [nowMs, setNowMs] = useState(() => Date.now())
   const isRemote = project.location?.kind === 'ssh'
   const rowMetaLabel = projectRowMetaLabel(project)
   const sourceSessions = searchSessions ?? sessions ?? []
@@ -167,12 +167,7 @@ function ProjectRowImpl({
       session.status === 'needs_approval' ||
       session.status === 'needs_input'
   )
-
-  useEffect(() => {
-    if (!hasActiveAttention) return
-    const timer = window.setInterval(() => setNowMs(Date.now()), 1000)
-    return () => window.clearInterval(timer)
-  }, [hasActiveAttention])
+  const nowMs = useWallClockNow(hasActiveAttention)
 
   const handleToggle = async (): Promise<void> => {
     onToggleExpanded()

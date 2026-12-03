@@ -213,6 +213,28 @@ test('step_interrupted can settle a launching step without consuming its attempt
   assert.deepEqual(interrupted.pause, { reason: 'interrupted', stepId: 'a' })
 })
 
+test('step_launched preserves startedAt from step_launch_requested so duration does not reset', () => {
+  const launching = reducePlanRun(state([step('a')]), {
+    type: 'step_launch_requested',
+    stepId: 'a',
+    requestId: 'request-a',
+    at: at(1)
+  })
+  assert.equal(launching.steps.a.status, 'launching')
+  assert.equal(launching.steps.a.startedAt, at(1))
+
+  const running = reducePlanRun(launching, {
+    type: 'step_launched',
+    stepId: 'a',
+    agentRunId: 'agent-a-1',
+    at: at(5)
+  })
+  assert.equal(running.steps.a.status, 'running')
+  assert.equal(running.steps.a.attempts, 1)
+  assert.equal(running.steps.a.startedAt, at(1))
+  assert.equal(running.updatedAt, at(5))
+})
+
 test('restart recovery interrupts running steps and pauses the run', () => {
   const running = launch(state(), 'a', 1)
   const recovered = reducePlanRun(running, { type: 'recover_after_restart', at: at(2) })
