@@ -30,6 +30,7 @@ import type { KernelRuntimeRef } from '../session/runtime-reference'
 import { KernelRoutedSessionDriver } from './kernel-routed-session-driver'
 import { KernelExecutionHost } from './kernel-execution-host'
 import { projectKernelEvent } from './kernel-event-projection'
+import { discoverLocalEnabledSkillNames } from '../remote-kernel-skills'
 import {
   kernelHistoryAdoptionRequest,
   publishKernelHistoryAdoption,
@@ -342,6 +343,21 @@ export class KernelSessionFactory implements RoutedSessionFactory {
           snapshotSession: (kernelSessionId) => {
             const binding = this.bindingsByKernel.get(kernelSessionId)
             return binding ? structuredClone(binding.state) : undefined
+          },
+          syncSessionResources: async (kernelSessionId, signal, options) => {
+            const binding = this.bindingsByKernel.get(kernelSessionId)
+            if (!binding || binding.hostKey !== hostKey || binding.disposed) return
+            const host = this.hosts.get(hostKey)
+            const synced = await host
+              ?.currentConnection()
+              ?.syncSessionResources?.(kernelSessionId, binding.params, signal, options)
+            binding.enabledSkillNames =
+              synced?.enabledSkillNames ??
+              discoverLocalEnabledSkillNames(
+                binding.params.cwd,
+                binding.params.agentDir,
+                binding.params.resourceOptions?.noSkills === true || Boolean(binding.params.noTools)
+              )
           }
         })
       : undefined
@@ -389,14 +405,20 @@ export class KernelSessionFactory implements RoutedSessionFactory {
           : this.bindingsByKernel.get(context.sessionId)
         : undefined
       const trustedParams = binding ? this.legacyHostParams(params, binding) : params
+      const toolCallId = stringValue(record(params)?.toolCallId)
       return handler(trustedParams, {
         signal: context.signal,
         ...(binding
-          ? { originSessionId: binding.logicalSessionId, kernelOrigin: true as const }
+          ? {
+              originSessionId: binding.logicalSessionId,
+              kernelOrigin: true as const,
+              ...(context.runId ? { kernelRunId: context.runId } : {})
+            }
           : context.sessionId
             ? { originSessionId: context.sessionId }
             : {}),
-        ...(context.agentRunId ? { agentRunId: context.agentRunId } : {})
+        ...(context.agentRunId ? { agentRunId: context.agentRunId } : {}),
+        ...(toolCallId ? { toolCallId } : {})
       })
     })
   }
@@ -462,7 +484,8 @@ export class KernelSessionFactory implements RoutedSessionFactory {
             : { model: structuredClone(params.model) }),
           state: {},
           disposed: false,
-          activeAgentRuns: 0
+          activeAgentRuns: 0,
+          activeAgentRunOwners: new Map()
         }
         this.bindingsByLogical.set(params.sessionId, binding)
         this.bindingsByKernel.set(kernelSessionId, binding)
@@ -476,6 +499,16 @@ export class KernelSessionFactory implements RoutedSessionFactory {
     })
     const kernelSessionId = provisional.kernelSessionId
     try {
+      const synced = await host
+        .currentConnection()
+        ?.syncSessionResources?.(kernelSessionId, params, signal)
+      provisional.enabledSkillNames =
+        synced?.enabledSkillNames ??
+        discoverLocalEnabledSkillNames(
+          params.cwd,
+          params.agentDir,
+          params.resourceOptions?.noSkills === true || Boolean(params.noTools)
+        )
       provisional.state = stateFromKernel(
         await client.request('session.snapshot', {}, { sessionId: kernelSessionId }),
         provisional
@@ -747,6 +780,20 @@ export class KernelSessionFactory implements RoutedSessionFactory {
       if (stringValue(result?.sessionId) !== binding.kernelSessionId) {
         throw new TypeError('Kernel reopened a different session.')
       }
+      const synced = await host
+        .currentConnection()
+        ?.syncSessionResources?.(
+          binding.kernelSessionId,
+          binding.params,
+          new AbortController().signal
+        )
+      binding.enabledSkillNames =
+        synced?.enabledSkillNames ??
+        discoverLocalEnabledSkillNames(
+          binding.params.cwd,
+          binding.params.agentDir,
+          binding.params.resourceOptions?.noSkills === true || Boolean(binding.params.noTools)
+        )
       const snapshot = await client.request(
         'session.snapshot',
         {},

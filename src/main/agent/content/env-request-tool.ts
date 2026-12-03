@@ -25,6 +25,8 @@ export interface EnvRequestToolOptions {
   binding?: EnvRequestBinding
   /** Agent name sent to `environments.bindSession` after a bound request succeeds. */
   agent?: string
+  /** Called once a newly created or updated environment is bound to this session. */
+  onEnvironmentReady?: (binding: EnvRequestBinding) => void
   /** Main agent: the model must pass `environment`. Omitted approval would be treated as exec. */
   requireEnvironment?: boolean
   /** Verified remote identity. Enables cancellable remote routing without changing the public schema. */
@@ -132,7 +134,7 @@ async function runEnvRequest(
     }
     if (isFailure(result)) return errorResult(result.error, result)
     if (!isSuccess(result)) return errorResult('environments.request returned an unexpected result')
-    if (options.binding) {
+    if (options.binding || options.onEnvironmentReady) {
       const rebound = await rebind(scopedRequest, options, result.ref, cwd)
       if (rebound) return rebound
     }
@@ -157,7 +159,7 @@ async function rebind(
   cwd: string
 ): Promise<ToolResult | undefined> {
   const binding = options.binding
-  if (!binding) return undefined
+  if (!binding && !options.onEnvironmentReady) return undefined
   if (!options.agent) return errorResult('environment binding requires an agent name')
   const bound = await request('environments.bindSession', {
     runtimeSessionId: options.runtimeSessionId,
@@ -170,7 +172,7 @@ async function rebind(
           projectId: options.remoteProject.projectId
         }
       : {}),
-    ...(binding.pluginId ? { pluginId: binding.pluginId } : {})
+    ...(binding?.pluginId ? { pluginId: binding.pluginId } : {})
   })
   if (!isRecord(bound)) return errorResult('environments.bindSession returned an unexpected result')
   if (isRecord(bound.notReady)) {
@@ -182,8 +184,15 @@ async function rebind(
   if (typeof bound.ref !== 'string' || bound.ref.length === 0 || !variables) {
     return errorResult('environments.bindSession returned an unexpected result')
   }
-  binding.ref = bound.ref
-  binding.variables = variables
+  if (binding) {
+    binding.ref = bound.ref
+    binding.variables = variables
+    options.onEnvironmentReady?.(binding)
+  } else {
+    const nextBinding: EnvRequestBinding = { ref: bound.ref, variables }
+    options.binding = nextBinding
+    options.onEnvironmentReady?.(nextBinding)
+  }
   return undefined
 }
 

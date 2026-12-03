@@ -30,7 +30,8 @@ export function contextUsageSnapshot(
   usage: Usage | null | undefined,
   breakdown?: Breakdown | null,
   firstSystemPromptTokens?: number,
-  mcpUsage?: McpUsage
+  mcpUsage?: McpUsage,
+  liveSkillsTokens?: number
 ): ContextUsageSnapshot | null {
   if (
     !usage ||
@@ -54,6 +55,16 @@ export function contextUsageSnapshot(
   }
   if (!breakdown || breakdown.contextWindow !== usage.contextWindow) return snapshot
 
+  const injectedSkillsTokens =
+    breakdown.skillsTokens === 0 &&
+    liveSkillsTokens !== undefined &&
+    Number.isFinite(liveSkillsTokens) &&
+    liveSkillsTokens > 0
+      ? Math.min(liveSkillsTokens, breakdown.systemContextTokens)
+      : 0
+  const effectiveSkillsTokens =
+    breakdown.skillsTokens > 0 ? breakdown.skillsTokens : injectedSkillsTokens
+
   // The SDK subtracts skill tokens from systemPrompt[0]. Phi prepends its role
   // to that array, so the skill text lives in later blocks instead.
   const phiPrompt = firstSystemPromptTokens !== undefined
@@ -61,16 +72,19 @@ export function contextUsageSnapshot(
     phiPrompt &&
     (!Number.isFinite(firstSystemPromptTokens) ||
       firstSystemPromptTokens < 0 ||
-      breakdown.systemContextTokens < breakdown.skillsTokens)
+      breakdown.systemContextTokens < effectiveSkillsTokens)
   ) {
     return snapshot
   }
   const systemPromptTokens = phiPrompt ? firstSystemPromptTokens : breakdown.systemPromptTokens
   const systemContextTokens = phiPrompt
-    ? breakdown.systemContextTokens - breakdown.skillsTokens
-    : breakdown.systemContextTokens
+    ? breakdown.systemContextTokens - effectiveSkillsTokens
+    : breakdown.systemContextTokens - injectedSkillsTokens
   const nonMessageTokens =
-    systemPromptTokens + breakdown.systemToolsTokens + systemContextTokens + breakdown.skillsTokens
+    systemPromptTokens +
+    breakdown.systemToolsTokens +
+    systemContextTokens +
+    effectiveSkillsTokens
   const messagesTokens = phiPrompt ? usage.tokens - nonMessageTokens : breakdown.messagesTokens
 
   const directMcpTokens = mcpUsage?.directTokens
@@ -96,7 +110,7 @@ export function contextUsageSnapshot(
           { id: 'mcpTools', tokens: mcpTokens } as const
         ]),
     { id: 'systemContext', tokens: systemContextTokens },
-    { id: 'skills', tokens: breakdown.skillsTokens },
+    { id: 'skills', tokens: effectiveSkillsTokens },
     { id: 'conversation', tokens: messagesTokens }
   ] as const
   if (

@@ -362,6 +362,7 @@ export const agentRunsStartParamsSchema = z
   .object({
     requestId: nonEmptyIdSchema.max(MAX_CLIENT_RUN_KEY_LENGTH),
     agent: z.string().min(1).max(128).optional(),
+    access: z.enum(['read', 'write']).optional(),
     researchQuestion: z.string().refine(isResearchQuestion).optional(),
     task: z
       .string()

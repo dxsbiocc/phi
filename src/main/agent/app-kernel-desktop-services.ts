@@ -256,6 +256,7 @@ export class AppKernelDesktopServices {
 
   configureClient = (client: KernelSessionClient, context: ConfigureContext): (() => void) => {
     const resolver = new DesktopSessionResolver(context)
+    let mcp: ReturnType<typeof registerDesktopMcpHostBroker> | undefined
     const broker = registerKernelDesktopServicesBroker(client as unknown as KernelProtocolClient, {
       services: this.bridge.hostServices,
       resolveSession: (kernelSessionId) => resolver.binding(kernelSessionId),
@@ -272,11 +273,21 @@ export class AppKernelDesktopServices {
           { runtimeSessionId: binding.runtimeSessionId, action, params },
           { signal, originSessionId: binding.runtimeSessionId }
         ) as Promise<{ summary: string; details: Record<string, unknown> }>,
-      memory: new ConnectionMemoryService(this.bridge, resolver, this.scopes)
+      memory: new ConnectionMemoryService(this.bridge, resolver, this.scopes),
+      onCapabilitiesInstalled: async (binding, _result, signal) => {
+        if (binding.executionHost === 'ssh') {
+          await mcp?.closeSession(binding.kernelSessionId)
+          await this.evictDesktopMcpResources(binding.kernelSessionId)
+        }
+        await context.syncSessionResources?.(binding.kernelSessionId, signal, {
+          reloadAgents: binding.executionHost === 'ssh'
+        })
+      }
     })
-    const mcp = registerDesktopMcpHostBroker(client as unknown as KernelProtocolClient, {
+    mcp = registerDesktopMcpHostBroker(client as unknown as KernelProtocolClient, {
       state: this.mcpState,
       retainStateOnClose: true,
+      onSessionClosed: (kernelSessionId) => this.evictDesktopMcpResources(kernelSessionId),
       resolve: (input) => this.resolveDesktopMcp(resolver, input),
       createAdapter: async (mcpOptions) => {
         const adapter = this.pendingMcpAdapters.get(mcpOptions.identity.runtimeSessionId)
@@ -286,8 +297,16 @@ export class AppKernelDesktopServices {
       }
     })
     return () => {
-      void Promise.allSettled([broker.close(), mcp.close()])
+      void Promise.allSettled([broker.close(), mcp?.close()])
     }
+  }
+
+  private async evictDesktopMcpResources(kernelSessionId: string): Promise<void> {
+    this.pendingMcpAdapters.delete(kernelSessionId)
+    const resources = this.mcpResources.get(kernelSessionId)
+    if (!resources) return
+    this.mcpResources.delete(kernelSessionId)
+    await resources.close?.()
   }
 
   async close(): Promise<void> {

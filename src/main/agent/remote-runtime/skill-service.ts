@@ -228,7 +228,10 @@ export class RemoteSkillService {
   private assertScriptOwner(remembered: RememberedTool): void {
     const owner = this.assertAllowedSkill(remembered.skill.name)
     const toolOwner = owner?.toolOwner ?? 'main'
-    if (!remembered.tool.attachTo.includes(toolOwner))
+    const attached =
+      remembered.tool.attachTo.includes(toolOwner) ||
+      (toolOwner === 'PlanStep' && remembered.tool.attachTo.includes('main'))
+    if (!attached)
       throw new Error(`script tool '${remembered.tool.name}' is not attached to '${toolOwner}'`)
   }
 

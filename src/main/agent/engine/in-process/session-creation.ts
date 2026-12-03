@@ -71,7 +71,7 @@ import { createSessionToolRegistry } from './tool-registry'
 import { serializeSessionState } from './tool-support'
 import { installAutoWorkModeBatchGuard } from './auto-work-mode-guard'
 import { createResearchReadExtension } from './research-read-extension'
-import { createLiveResourcePromptExtension } from './live-resource-prompt'
+import { createLiveResourcePromptExtension, liveResourceBlock } from './live-resource-prompt'
 import {
   bindSessionEnvironment,
   sessionContextFiles,
@@ -356,7 +356,8 @@ export async function createSession(
                 resources
               })
             }),
-            ...(memoryBlock ? [memoryBlock] : [])
+            ...(memoryBlock ? [memoryBlock] : []),
+            ...(resources ? [liveResourceBlock(resources, resourceSnapshot, true)] : [])
           ],
       ...(selectedModel ? { model: selectedModel } : {}),
       ...(resources ? { resourceLoader: resources } : {}),

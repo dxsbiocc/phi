@@ -6,6 +6,7 @@ interface EngineAgentRuns {
   start(params: {
     sessionId: string
     agent?: string
+    access?: 'read' | 'write'
     task: string
     researchQuestion?: string
     requestId?: string
@@ -67,6 +68,7 @@ class EngineStepRunner implements StepRunner {
     const { runId } = await this.deps.engine.agentRuns.start({
       sessionId: runtimeSessionId,
       ...(input.agent ? { agent: input.agent } : {}),
+      ...(input.access ? { access: input.access } : {}),
       ...(input.requestId ? { requestId: input.requestId } : {}),
       ...(input.researchQuestion ? { researchQuestion: input.researchQuestion } : {}),
       task: input.task

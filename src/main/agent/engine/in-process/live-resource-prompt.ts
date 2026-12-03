@@ -21,7 +21,7 @@ function skillLine(skill: unknown): string | undefined {
   return `- ${value.name}${description}${path}`
 }
 
-function liveResourceBlock(
+export function liveResourceBlock(
   loader: DefaultResourceLoader,
   snapshot: SessionResourceSnapshot,
   includeSkills: boolean
@@ -47,6 +47,16 @@ function liveResourceBlock(
     ...(agentLeaderPrompt ? [agentLeaderPrompt] : []),
     '</phi_live_resource_snapshot>'
   ].join('\n')
+}
+
+export function extractLiveSkillsPromptSection(
+  systemPrompt: readonly string[]
+): string | undefined {
+  const liveBlock = systemPrompt.find((block) => block.startsWith(LIVE_RESOURCE_PREFIX))
+  if (!liveBlock) return undefined
+  const match = liveBlock.match(/<skills>\n([\s\S]*?)\n<\/skills>/)
+  if (!match?.[1]?.trim()) return undefined
+  return match[0]
 }
 
 /** Adds one replaceable resource block while preserving OMP's per-turn memory/policy prompt. */

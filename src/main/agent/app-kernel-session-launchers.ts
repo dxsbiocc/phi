@@ -2,17 +2,21 @@ import { delimiter, dirname, isAbsolute, join } from 'node:path'
 import { homedir } from 'node:os'
 
 import { writeAppLog, type AppLogEntry } from './app-logger'
+import { loadRemoteAgentCatalog } from './agents/remote-agent-service'
 import { getProject } from './projects'
+import { stageRemoteKernelSkills } from './remote-kernel-skills'
 import {
   remoteWorkspaceBindingHash,
   resolveRemoteWorkspaceHostBinding
 } from './remote-workspace-boundary'
 import { openRemoteRuntimeWorkspace } from './remote-runtime/workspace'
+import { getBundledAgentsDir } from './runtime/runtime-adapter'
 import { getPhiEngine, getPhiEngineBridge, type PhiEngineBridge } from './engine/in-process-engine'
-import type {
-  KernelSessionConnection,
-  KernelSessionLaunchContext,
-  KernelSessionLauncher
+import {
+  jsonSafeResourceSnapshot,
+  type KernelSessionConnection,
+  type KernelSessionLaunchContext,
+  type KernelSessionLauncher
 } from './engine/kernel-session-factory'
 import type { PhiSessionCreateParams } from './engine/types'
 import { launchLocalKernel } from './engine/kernel-client'
@@ -32,7 +36,7 @@ import { AppKernelDesktopServices } from './app-kernel-desktop-services'
 import { isModelEnabled, readModelAvailability } from './model-availability'
 import { PHI_RESOURCES_PATH_ENV, stripBunBeBunEnv } from '../../shared/compiled-worker-selectors'
 import type { ModelAvailabilitySettings } from '../../shared/modelAvailabilityTypes'
-import type { ModelAccessConfigureParams } from '../../shared/kernel-protocol'
+import type { JsonValue, ModelAccessConfigureParams } from '../../shared/kernel-protocol'
 import type { ModelGatewayModelRef } from './engine/model-gateway-types'
 import type { RuntimeModel, RuntimeSnapshot } from './engine/types'
 import { isSelectableRuntimeModel } from './runtime/runtime-model-selection'
@@ -414,6 +418,54 @@ async function launchAppRemoteKernel(input: {
       configuredBeforeHello: true,
       runtimeRoot: launched.deployment.runtimeRoot,
       planHistory: (candidate) => remoteHistoryPlan(target, input.signal, candidate),
+      syncSessionResources: async (sessionId, candidate, syncSignal, syncOptions) => {
+        const remote = candidate.remoteProject ?? target.remote
+        const noTools = candidate.noTools === 'all' || candidate.noTools === true
+        const noSkills = candidate.resourceOptions?.noSkills === true || noTools
+        const staged = await stageRemoteKernelSkills({
+          agentDir: candidate.agentDir,
+          workspace: target.workspace,
+          remoteProject: {
+            sessionId: remote.phiSessionId,
+            projectId: remote.projectId,
+            cwd: remote.location.canonicalRoot
+          },
+          noSkills,
+          signal: syncSignal
+        })
+        let reloadedAgents: JsonValue | undefined
+        if (syncOptions?.reloadAgents && !noTools) {
+          try {
+            const scan = await loadRemoteAgentCatalog({
+              sessionId: remote.phiSessionId,
+              projectId: remote.projectId,
+              cwd: remote.location.canonicalRoot,
+              agentDir: candidate.agentDir,
+              bundledDir: getBundledAgentsDir()
+            })
+            reloadedAgents = jsonSafeResourceSnapshot(scan.agents) as unknown as JsonValue
+          } catch (error) {
+            syncSignal.throwIfAborted()
+            writeAppLog({
+              level: 'warn',
+              event: 'remote_kernel_agent_rescan_failed',
+              metadata: { message: error instanceof Error ? error.message : String(error) }
+            })
+          }
+        }
+        if (!noSkills || reloadedAgents !== undefined) {
+          await launched!.client.request(
+            'resources.reload',
+            {
+              cwd: remote.location.canonicalRoot,
+              additionalSkillFiles: staged.skillFiles,
+              ...(reloadedAgents !== undefined ? { phiAgents: reloadedAgents } : {})
+            },
+            { sessionId }
+          )
+        }
+        return { enabledSkillNames: staged.skillNames }
+      },
       close
     }
   } catch (error) {

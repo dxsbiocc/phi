@@ -365,6 +365,7 @@ class PlanExecutorImplementation implements PlanExecutor {
       handle = await this.deps.runner.start({
         sessionId: state.sessionId,
         agent: planStepAgent(step),
+        access: step.access,
         ...(requestId ? { requestId } : {}),
         task: buildStepPrompt(state, stepId),
         ...(state.spec.researchQuestion ? { researchQuestion: state.spec.researchQuestion } : {}),

@@ -1,4 +1,6 @@
+import { existsSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import type {
   CreateAgentSessionResult,
   ExtensionAPI,
@@ -8,8 +10,13 @@ import type {
 import type { PhiTool, PhiToolUpdate } from '../types'
 import { createPhiToolContext } from '../tool-adapter'
 import { pickDeclaredToolInput } from '../../remote-workspace-tool-input'
+import { CORE_SKILL_NAMES } from '../../enablement'
 import { listActiveSkillPackages } from '../../packages/store'
 import { loadedPlugins } from '../../plugins/loader'
+import {
+  isCompiledPhiKernelRuntime,
+  resolvePhiResourcesPath
+} from '../../../../shared/compiled-worker-selectors'
 import { isRecord } from './common'
 
 import { errorMessage } from '../../../../shared/errorCodes'
@@ -24,14 +31,44 @@ export function createLiveSkillSnapshot<T extends { name: string; source?: strin
     allowedSkills,
     sync(discovered) {
       const enabledNames = new Set(enabled(discovered).map((skill) => skill.name))
-      const selected = discovered.filter(
-        (skill) => skill.source === 'server-project' || enabledNames.has(skill.name)
-      )
+      const seenNames = new Set<string>()
+      const selected: T[] = []
+      for (const skill of discovered) {
+        if (seenNames.has(skill.name)) continue
+        if (skill.source !== 'server-project' && !enabledNames.has(skill.name)) continue
+        seenNames.add(skill.name)
+        selected.push(skill)
+      }
       skills.splice(0, skills.length, ...selected)
       allowedSkills.splice(0, allowedSkills.length, ...new Set(selected.map((skill) => skill.name)))
       return skills
     }
   }
+}
+
+function bundledSkillsRoot(): string | undefined {
+  const resourcesPath = resolvePhiResourcesPath()
+  const candidates = [
+    ...(resourcesPath
+      ? [
+          join(resourcesPath, 'app.asar.unpacked', 'resources', 'skills'),
+          join(resourcesPath, 'resources', 'skills')
+        ]
+      : []),
+    join(process.cwd(), 'resources', 'skills'),
+    ...(!isCompiledPhiKernelRuntime(import.meta.url)
+      ? [fileURLToPath(new URL('../../../../../resources/skills', import.meta.url))]
+      : [])
+  ]
+  return candidates.find((candidate) => existsSync(candidate))
+}
+
+export function coreBundledSkillFiles(): string[] {
+  const root = bundledSkillsRoot()
+  if (!root) return []
+  return CORE_SKILL_NAMES.map((name) => join(root, name, 'SKILL.md')).filter((filePath) =>
+    existsSync(filePath)
+  )
 }
 
 export function installedCapabilitySkillFiles(agentDir: string, projectDir?: string): string[] {

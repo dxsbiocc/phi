@@ -137,9 +137,27 @@ export function projectKernelEvent(
     if (approval) binding.sink.approval?.(approval)
     return
   }
-  if (event.type === 'agentRun.started') binding.activeAgentRuns += 1
+  if (event.type === 'agentRun.started') {
+    binding.activeAgentRuns += 1
+    const runId = stringValue(payload?.runId)
+    const agent = stringValue(payload?.agent)
+    if (runId && agent) binding.activeAgentRunOwners?.set(runId, agent)
+  }
+  if (event.type === 'agentRun.step' && payload) {
+    const run =
+      payload.run !== null && typeof payload.run === 'object' && !Array.isArray(payload.run)
+        ? (payload.run as Record<string, JsonValue>)
+        : undefined
+    const runId = stringValue(run?.runId)
+    const agent = stringValue(run?.agent)
+    if (runId && agent && binding.activeAgentRunOwners && !binding.activeAgentRunOwners.has(runId)) {
+      binding.activeAgentRunOwners.set(runId, agent)
+    }
+  }
   if (event.type === 'agentRun.finished') {
     binding.activeAgentRuns = Math.max(0, binding.activeAgentRuns - 1)
+    const runId = stringValue(payload?.runId)
+    if (runId) binding.activeAgentRunOwners?.delete(runId)
     if (payload?.origin === 'host' && !stringValue(payload.toolCallId)) {
       binding.sink.event({
         type: 'agent_run_finished_host',

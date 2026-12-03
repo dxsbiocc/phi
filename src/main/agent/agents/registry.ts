@@ -98,6 +98,7 @@ export type AgentRunFn = (request: AgentRunRequest) => Promise<AgentRunResult>
 
 export interface AgentLaunchInput {
   agent: string
+  access?: 'read' | 'write'
   displayName?: string
   task: string
   /** Opt-in to a bounded scientific report for this caller-owned question. */
@@ -489,6 +490,7 @@ export class AgentRunRegistry {
           question === undefined
             ? input.task
             : `${input.task}\n\n${RESEARCH_HANDOFF_PROTOCOL}\nOriginal research question: ${JSON.stringify(question)}`,
+        ...(input.access ? { access: input.access } : {}),
         ...(question !== undefined ? { researchQuestion: question } : {}),
         ...(input.displayName ? { displayName: input.displayName } : {}),
         ...(input.images?.length ? { images: input.images } : {}),
