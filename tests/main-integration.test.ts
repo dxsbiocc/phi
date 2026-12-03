@@ -7757,6 +7757,8 @@ const expectedStartupRegistrationOrder = [
   'projects:updateMemory',
   'memory:snapshot',
   'memory:deleteLesson',
+  'memory:saveEmpirical',
+  'memory:deleteEmpirical',
   'memory:clear',
   'projects:listRemoteHosts',
   'projects:listRemoteDirectories',

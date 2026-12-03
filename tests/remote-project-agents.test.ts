@@ -175,7 +175,9 @@ test('bundled PlanStep is runnable by the remote host but hidden from the model'
     assert.deepEqual(unavailablePlanAgents(planSpec([planStep('s1')]), available), [])
     assert.deepEqual(
       unavailablePlanAgents(planSpec([planStep('s1', { agent: 'Ghost' })]), available),
-      ['step "s1".agent "Ghost" is not available. Available agents: General, PlanStep, Wrapper.']
+      [
+        'step "s1".agent "Ghost" is not available. Available agents: General, PlanStep, ScientificAudit, Wrapper.'
+      ]
     )
   } finally {
     await fixture.workspace.projectHost.close?.()
