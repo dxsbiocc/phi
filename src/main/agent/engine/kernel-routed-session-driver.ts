@@ -305,7 +305,14 @@ export class KernelRoutedSessionDriver implements RoutedSessionDriver {
         ...(reason ? { reason } : {})
       })
     } catch (error) {
-      if (error instanceof KernelEngineError && error.code === 'CANCELLED') return
+      if (
+        this.interrupted ||
+        this.binding.disposed ||
+        (error instanceof KernelEngineError &&
+          (error.code === 'CANCELLED' || /Kernel transport closed/i.test(error.message)))
+      ) {
+        return
+      }
       throw error
     }
   }
