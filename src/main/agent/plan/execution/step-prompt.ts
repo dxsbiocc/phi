@@ -4,6 +4,7 @@ import {
   type PlanStep
 } from '../../../../shared/planRunTypes'
 import { AGENT_REPORT_PROTOCOL } from '../../agents/report'
+import { isScientificAuditStep } from '../model/plan-audit-step'
 import { scientificStepEvidence } from '../model/scientific-step-evidence'
 import { truncateUtf8 } from '../model/utf8-truncate'
 
@@ -129,7 +130,7 @@ function promptParts(state: PlanRunState, step: PlanStep, upstream: string): str
     '## Upstream reports',
     upstream,
     ...previousAttempt(state, step),
-    ...(state.spec.researchQuestion
+    ...(state.spec.researchQuestion && !isScientificAuditStep(step)
       ? [
           'This is one independent scientific subquestion. Report the result and limitations to the main agent. Any further analysis that depends on this result waits for parent review.'
         ]
@@ -155,7 +156,11 @@ export function buildStepPrompt(state: PlanRunState, stepId: string): string {
   const step = state.spec.steps.find((candidate) => candidate.id === stepId)
   if (!step) throw new Error(`Unknown plan step: ${stepId}`)
   const dependencies = dependencySteps(state, step)
-  if (state.spec.researchQuestion && step.dependsOn.length) {
+  if (
+    state.spec.researchQuestion &&
+    step.dependsOn.length &&
+    !(isScientificAuditStep(step) && step.access === 'read')
+  ) {
     throw new Error('Research dependencies require main-agent review before a new stage.')
   }
   if (!dependencies.length) return requirePromptBudget(assemblePrompt(state, step, 'None.'))

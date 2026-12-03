@@ -25,6 +25,7 @@ import {
   type PlanStepVerificationCheck,
   type StatisticalUnit
 } from '../../../../shared/planRunTypes'
+import { isScientificAuditStep } from './plan-audit-step'
 import { readInputContracts } from './plan-input-contracts'
 import { readHypothesisLineageFields, readPlanSpecRoundFields } from './plan-round-chain'
 
@@ -564,7 +565,13 @@ export function validatePlanSpec(value: unknown, projectRoot?: string): PlanSpec
   const steps = value.steps
     .map((step, index) => readStep(step, index, errors, projectRoot))
     .filter((step): step is PlanStep => step !== null)
-  if (researchQuestion && steps.some((step) => step.dependsOn.length > 0)) {
+  if (
+    researchQuestion &&
+    steps.some(
+      (step) =>
+        step.dependsOn.length > 0 && !(isScientificAuditStep(step) && step.access === 'read')
+    )
+  ) {
     errors.push(
       'A research plan is one review stage. Each step must be independent with an empty dependsOn. Return the current results to the main agent before proposing an analysis that depends on them.'
     )

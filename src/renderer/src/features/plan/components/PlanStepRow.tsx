@@ -14,6 +14,7 @@ import { planCopy } from '../lib/planCopy'
 import { isPlanStepExpandable, planStepActions, planStepDurationMs } from '../lib/planRunView'
 import { PlanAccessMark } from './PlanAccessMark'
 import { PlanFailureActions } from './PlanFailureActions'
+import { PlanStepAgentBadge } from './PlanStepAgentBadge'
 import { PlanTimelineStep, type PlanTimelineTone } from './PlanTimeline'
 
 type PlanStepRowProps = {
@@ -271,7 +272,12 @@ export function PlanStepRow({
         iconLabel={planCopy.stepStatus(step.status)}
         mark={step.status}
         title={`${index + 1}. ${step.title}`}
-        titleEnd={<PlanAccessMark access={step.access} />}
+        titleEnd={
+          <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
+            <PlanAccessMark access={step.access} />
+            <PlanStepAgentBadge agent={step.agent} />
+          </Stack>
+        }
         meta={<StepHeader step={step} />}
         expanded={expandable && expansion.expanded}
         toggleLabel={

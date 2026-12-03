@@ -8,6 +8,7 @@ import type {
 } from '../../../../../shared/planRunTypes'
 import { planCopy } from '../lib/planCopy'
 import { PlanAccessMark } from './PlanAccessMark'
+import { PlanStepAgentBadge } from './PlanStepAgentBadge'
 import { PlanTimelineStep } from './PlanTimeline'
 
 function formatObjectiveCheck(check: PlanStepVerificationCheck): string {
@@ -110,7 +111,12 @@ function PlanReviewStep({
         tone="pending"
         index={index}
         title={`${index + 1}. ${step.title}`}
-        titleEnd={<PlanAccessMark access={step.access} />}
+        titleEnd={
+          <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
+            <PlanAccessMark access={step.access} />
+            <PlanStepAgentBadge agent={step.agent} />
+          </Stack>
+        }
         meta={
           <Stack direction="row" spacing={0.75} useFlexGap sx={{ alignItems: 'center' }}>
             {dependencies.length > 0 ? (
@@ -125,11 +131,6 @@ function PlanReviewStep({
                 data-phi-plan-step-hypotheses={step.id}
               >
                 {planCopy.testsHypotheses(step.hypothesisIds.join(', '))}
-              </Typography>
-            ) : null}
-            {step.agent ? (
-              <Typography variant="caption" color="text.secondary">
-                {planCopy.agent(step.agent)}
               </Typography>
             ) : null}
           </Stack>

@@ -19,6 +19,7 @@ import {
 } from '../../plan/plan-review-mode'
 import { planReviewContent } from '../../plan/plan-review-content'
 import { verifyPlanLiteratureCitations } from '../../plan/citation-verifier'
+import { ensureScientificAuditPlanStep } from '../../plan/model/plan-audit-step'
 import { validatePlanSpec } from '../../plan/model/plan-spec'
 import { unavailablePlanAgents } from '../../plan/model/plan-step-agent'
 import type { PlanReplanParallelImpact, PlanSpec } from '../../../../shared/planRunTypes'
@@ -351,7 +352,7 @@ async function reviewStructuredPlan(
   if (agentErrors.length > 0) return { ok: false, errors: agentErrors }
   const cited = await verifyPlanLiteratureCitations(validated.spec)
   if (!cited.ok) return cited
-  const verifiedSpec = cited.spec
+  const verifiedSpec = ensureScientificAuditPlanStep(cited.spec, entry?.agentRunners)
   const replanRequestId = activeReplanRequestId(entry)
   const replanImpact = await previewStructuredReplanImpact(
     entry,
