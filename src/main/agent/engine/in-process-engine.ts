@@ -99,6 +99,8 @@ export function createInProcessEngine(bridge: OmpBridge): PhiEngine {
     memory: {
       read: (params) => bridge.request('memory.read', params),
       deleteLesson: (params) => bridge.request('memory.deleteLesson', params),
+      saveEmpirical: (params) => bridge.request('memory.saveEmpirical', params),
+      deleteEmpirical: (params) => bridge.request('memory.deleteEmpirical', params),
       clear: (params) => bridge.request('memory.clear', params)
     },
     settings: {

@@ -596,6 +596,8 @@ export interface PhiEngine {
       index: unknown
       text: unknown
     }): Promise<unknown>
+    saveEmpirical(params: { agentDir: string; cwd: string; input: unknown }): Promise<unknown>
+    deleteEmpirical(params: { agentDir: string; cwd: string; id: unknown }): Promise<unknown>
     clear(params: { agentDir: string; cwd: string }): Promise<unknown>
   }
   settings: {

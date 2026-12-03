@@ -338,7 +338,11 @@ test('demoted tools preserve parameter schemas, approval modes, and execution be
   assert.deepEqual(learnTool.parameters.required, ['memory'])
   assert.deepEqual(Object.keys(learnTool.parameters.properties as Record<string, unknown>), [
     'memory',
-    'context'
+    'context',
+    'category',
+    'kind',
+    'status',
+    'evidencePaths'
   ])
   const learnEmpty = await learnTool.execute('l-bad', { memory: '  ' }, undefined, dummyContext)
   assert.equal(learnEmpty.isError, true)

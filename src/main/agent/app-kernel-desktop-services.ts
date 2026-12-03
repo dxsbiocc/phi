@@ -141,7 +141,14 @@ class ConnectionMemoryService implements KernelDesktopMemoryService {
     ])
     signal.throwIfAborted()
     const memoryBlock = scope.memoryBlock ?? buildProjectMemoryPromptBlock(snapshot)
-    return { ...(memoryBlock ? { memoryBlock } : {}), snapshot }
+    return {
+      ...(memoryBlock ? { memoryBlock } : {}),
+      snapshot: {
+        summary: snapshot.summary,
+        summaryUpdatedAt: snapshot.summaryUpdatedAt,
+        lessons: snapshot.lessons
+      }
+    }
   }
 
   async learn(
@@ -206,11 +213,16 @@ class ConnectionMemoryService implements KernelDesktopMemoryService {
       index: input.index,
       text: input.text
     })
+    const result = snapshot as {
+      summary: string
+      summaryUpdatedAt: string | null
+      lessons: Array<{ index: number; text: string }>
+    }
     return {
-      snapshot: snapshot as {
-        summary: string
-        summaryUpdatedAt: string | null
-        lessons: Array<{ index: number; text: string }>
+      snapshot: {
+        summary: result.summary,
+        summaryUpdatedAt: result.summaryUpdatedAt,
+        lessons: result.lessons
       }
     }
   }

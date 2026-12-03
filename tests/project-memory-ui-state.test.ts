@@ -16,6 +16,7 @@ import type { ProjectMemorySnapshot } from '../src/shared/projectMemoryTypes'
 import type { Project } from '../src/renderer/src/lib/projectTypes'
 import { memoryUi } from '../src/renderer/src/features/memory/lib/memoryUi'
 import { nextProjectMemorySettings } from '../src/renderer/src/features/memory/lib/projectMemorySettings'
+import * as projectMemoryViewState from '../src/renderer/src/features/memory/lib/projectMemoryViewState'
 
 function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
   let resolve!: (value: T) => void
@@ -40,9 +41,10 @@ const snapshot: ProjectMemorySnapshot = {
   settings: { enabled: true, learn: false },
   summary: 'Existing project summary',
   summaryUpdatedAt: null,
-  lessons: [{ index: 0, text: 'Keep the original tool contract' }]
+  lessons: [{ index: 0, text: 'Keep the original tool contract' }],
+  empirical: []
 }
-const empty: ProjectMemorySnapshot = { ...snapshot, summary: '', lessons: [] }
+const empty: ProjectMemorySnapshot = { ...snapshot, summary: '', lessons: [], empirical: [] }
 type Api = Pick<
   Window['api'],
   'getProjectMemory' | 'deleteProjectMemoryLesson' | 'clearProjectMemory' | 'updateProjectMemory'
@@ -156,6 +158,9 @@ function harness(overrides: Partial<Api> = {}): {
           }
         }
       if (specifier.endsWith('/projectMemorySettings')) return { nextProjectMemorySettings }
+      if (specifier.endsWith('/projectMemoryViewState')) return projectMemoryViewState
+      if (specifier.endsWith('/EmpiricalMemoryList'))
+        return { EmpiricalMemoryList: 'EmpiricalMemoryList' }
       throw new Error(`Unexpected runtime import ${specifier}`)
     },
     window: { api },

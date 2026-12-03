@@ -17,6 +17,33 @@ export interface ProjectMemoryLesson {
   text: string
 }
 
+export const EMPIRICAL_MEMORY_KINDS = ['finding', 'dataset_fact', 'hypothesis_verdict'] as const
+export type EmpiricalMemoryKind = (typeof EMPIRICAL_MEMORY_KINDS)[number]
+
+export const EMPIRICAL_MEMORY_STATUSES = ['verified', 'exploratory', 'refuted'] as const
+export type EmpiricalMemoryStatus = (typeof EMPIRICAL_MEMORY_STATUSES)[number]
+
+export interface EmpiricalMemoryEntry {
+  id: string
+  kind: EmpiricalMemoryKind
+  statement: string
+  evidencePaths: string[]
+  artifactSha256?: Record<string, string>
+  planRunId?: string
+  status: EmpiricalMemoryStatus
+  updatedAt: string
+  /** Computed at read time when workspace files are accessible; never persisted as ground truth. */
+  stalePaths?: string[]
+}
+
+export interface SaveEmpiricalMemoryInput {
+  kind: EmpiricalMemoryKind
+  statement: string
+  evidencePaths: string[]
+  planRunId?: string
+  status?: EmpiricalMemoryStatus
+}
+
 export interface ProjectMemorySnapshot {
   projectId: string
   settings: ProjectMemorySettings
@@ -24,6 +51,7 @@ export interface ProjectMemorySnapshot {
   summary: string
   summaryUpdatedAt: string | null
   lessons: ProjectMemoryLesson[]
+  empirical: EmpiricalMemoryEntry[]
 }
 
 export function normalizeProjectMemorySettings(value: unknown): ProjectMemorySettings {

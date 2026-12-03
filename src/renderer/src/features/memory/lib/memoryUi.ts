@@ -1,4 +1,32 @@
 import { defineCopy } from '../../../lib/i18n'
+import type {
+  EmpiricalMemoryKind,
+  EmpiricalMemoryStatus
+} from '../../../../../shared/projectMemoryTypes'
+
+const EMPIRICAL_KIND_EN: Record<EmpiricalMemoryKind, string> = {
+  finding: 'Finding',
+  dataset_fact: 'Dataset fact',
+  hypothesis_verdict: 'Hypothesis verdict'
+}
+
+const EMPIRICAL_KIND_ZH: Record<EmpiricalMemoryKind, string> = {
+  finding: '研究发现',
+  dataset_fact: '数据集事实',
+  hypothesis_verdict: '假设结论'
+}
+
+const EMPIRICAL_STATUS_EN: Record<EmpiricalMemoryStatus, string> = {
+  verified: 'Verified',
+  exploratory: 'Exploratory',
+  refuted: 'Refuted'
+}
+
+const EMPIRICAL_STATUS_ZH: Record<EmpiricalMemoryStatus, string> = {
+  verified: '已验证',
+  exploratory: '探索性',
+  refuted: '已证伪'
+}
 
 /** Fixed interface copy; resource names, user input, and protocol values stay untouched. */
 export const memoryUi = defineCopy(
@@ -20,12 +48,27 @@ export const memoryUi = defineCopy(
       'No memory yet. When enabled, Phi generates a summary in the background when you create a new session after project conversations have finished and been idle for a while.',
     conversationSummary: 'Conversation summary',
     updatedValue: (value0: unknown) => ` · Updated ${value0}`,
+    updatedAt: (value0: string) => `Updated ${value0}`,
     deleteThisLesson: 'Delete this lesson',
     clearingMemoryExcludesExistingConversationsFromFutureSummaries:
       'Clearing memory excludes existing conversations from future summaries. Only later conversations will create new memory.',
     cancel: 'Cancel',
     confirmClear: 'Confirm clear',
-    clearMemory: 'Clear memory'
+    clearMemory: 'Clear memory',
+    memoryLayers: 'Memory layers',
+    empiricalTab: 'Empirical findings',
+    empiricalTabCount: (count: number) => `Empirical findings (${count})`,
+    proceduralTab: 'Procedural lessons',
+    proceduralTabCount: (count: number) => `Procedural lessons (${count})`,
+    noEmpiricalFindings: 'No verified findings or dataset facts recorded yet.',
+    noProceduralLessons: 'No workflow or environment lessons recorded yet.',
+    empiricalKind: (kind: EmpiricalMemoryKind) => EMPIRICAL_KIND_EN[kind],
+    empiricalStatus: (status: EmpiricalMemoryStatus) => EMPIRICAL_STATUS_EN[status],
+    staleSourceLabel: 'Source modified',
+    staleSourceTooltip: (paths: readonly string[]) =>
+      `Bound evidence files changed or missing since recording: ${paths.join(', ')}. Re-verify this finding before relying on it.`,
+    evidenceLabel: 'Evidence',
+    deleteEmpiricalFinding: 'Delete finding'
   },
   {
     lessonsCount: (count: number) => `agent 记录的经验（${count}）`,
@@ -45,11 +88,26 @@ export const memoryUi = defineCopy(
       '还没有记忆。开启后，项目里的对话结束并空闲一段时间，下次新建会话时会在后台生成总结。',
     conversationSummary: '对话总结',
     updatedValue: (value0: unknown) => ` · 更新于 ${value0}`,
+    updatedAt: (value0: string) => `更新于 ${value0}`,
     deleteThisLesson: '删除这条经验',
     clearingMemoryExcludesExistingConversationsFromFutureSummaries:
       '清空后，已有对话不会再被总结；只有之后的对话会形成新记忆。',
     cancel: '取消',
     confirmClear: '确认清空',
-    clearMemory: '清空记忆'
+    clearMemory: '清空记忆',
+    memoryLayers: '记忆层级',
+    empiricalTab: '实证发现',
+    empiricalTabCount: (count: number) => `实证发现（${count}）`,
+    proceduralTab: '操作经验',
+    proceduralTabCount: (count: number) => `操作经验（${count}）`,
+    noEmpiricalFindings: '尚未记录实证发现或数据集事实。',
+    noProceduralLessons: '尚未记录流程或环境经验。',
+    empiricalKind: (kind: EmpiricalMemoryKind) => EMPIRICAL_KIND_ZH[kind],
+    empiricalStatus: (status: EmpiricalMemoryStatus) => EMPIRICAL_STATUS_ZH[status],
+    staleSourceLabel: '源文件已变更',
+    staleSourceTooltip: (paths: readonly string[]) =>
+      `自记录以来，以下关联证据文件已变更或缺失：${paths.join('、')}。建议重新验证后再采信此发现。`,
+    evidenceLabel: '证据文件',
+    deleteEmpiricalFinding: '删除发现'
   }
 )

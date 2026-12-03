@@ -95,10 +95,14 @@ export async function handleWorkerRequest(method: string, params: unknown): Prom
     }
     case 'memory.read':
     case 'memory.deleteLesson':
+    case 'memory.saveEmpirical':
+    case 'memory.deleteEmpirical':
     case 'memory.clear': {
       const memory = await import('../../memory/project-memory-worker')
       if (method === 'memory.read') return memory.readProjectMemory(params)
       if (method === 'memory.deleteLesson') return memory.deleteProjectMemoryLesson(params)
+      if (method === 'memory.saveEmpirical') return memory.saveProjectMemoryEmpirical(params)
+      if (method === 'memory.deleteEmpirical') return memory.deleteProjectMemoryEmpirical(params)
       return memory.clearProjectMemory(params)
     }
     case 'settings.autoCompactionDefaults': {

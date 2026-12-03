@@ -8,7 +8,11 @@ import type { WrapperCatalogEntry } from '../shared/wrapperCatalogTypes'
 import type { RemoteJupyterStartJob } from '../shared/remoteJupyterJobTypes'
 import type { NotebookAiGenerationJob } from '../shared/notebookAiJobTypes'
 import type { AppUpdateCheck, AppUpdateDownloadState } from '../shared/appUpdateTypes'
-import type { ProjectMemorySettings, ProjectMemorySnapshot } from '../shared/projectMemoryTypes'
+import type {
+  ProjectMemorySettings,
+  ProjectMemorySnapshot,
+  SaveEmpiricalMemoryInput
+} from '../shared/projectMemoryTypes'
 import type { BrowserRendererBridge } from '../shared/browserTypes'
 import type { WebLinkPreview } from '../shared/webLinkPreviewTypes'
 import type { TerminalRendererBridge } from '../shared/terminalTypes'
@@ -1090,6 +1094,11 @@ declare global {
         index: number,
         text: string
       ) => Promise<ProjectMemorySnapshot>
+      saveProjectMemoryEmpirical: (
+        id: string,
+        input: SaveEmpiricalMemoryInput
+      ) => Promise<ProjectMemorySnapshot>
+      deleteProjectMemoryEmpirical: (id: string, entryId: string) => Promise<ProjectMemorySnapshot>
       clearProjectMemory: (id: string) => Promise<ProjectMemorySnapshot>
       listRemoteHosts: () => Promise<PreloadRemoteHostProfile[]>
       listRemoteProjectDirectories: (

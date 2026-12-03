@@ -1,7 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { mkdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
-import { mkdirSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { externalWorkerPath } from '../../../source-checkout-path'
@@ -15,6 +15,7 @@ import {
 } from '../../../../shared/compiled-worker-selectors'
 import { normalizeProjectMemorySettings } from '../../../../shared/projectMemoryTypes'
 import type { ProjectMemoryTarget } from '../../memory/project-memory-worker'
+import { isRemoteProjectAnchorPath } from '../../remote-project-anchor'
 import {
   buildProjectMemoryPromptBlock,
   readProjectMemoryFiles
@@ -387,7 +388,10 @@ export async function createDesktopProjectMemory(
     const memoryBlock = scope.policy.enabled
       ? buildProjectMemoryPromptBlock(
           await readProjectMemoryFiles(
-            (await loadOmpInternals()).getMemoryRoot(target.agentDir, target.cwd)
+            (await loadOmpInternals()).getMemoryRoot(target.agentDir, target.cwd),
+            !isRemoteProjectAnchorPath(target.cwd, target.agentDir) && existsSync(target.cwd)
+              ? target.cwd
+              : undefined
           )
         )
       : undefined

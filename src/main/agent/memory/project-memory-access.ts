@@ -35,7 +35,8 @@ export function createProjectMemoryAccess(options: ProjectMemoryAccessOptions): 
       settings: normalizeProjectMemorySettings(project.memory),
       summary: files.summary,
       summaryUpdatedAt: files.summaryUpdatedAt,
-      lessons: files.lessons
+      lessons: files.lessons,
+      empirical: files.empirical ?? []
     }
   }
 

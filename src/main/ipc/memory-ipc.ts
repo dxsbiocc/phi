@@ -33,6 +33,22 @@ export function registerMemoryIpc(options: MemoryIpcOptions): void {
     })
     return projectMemorySnapshot(id)
   })
+  ipcMain.handle(IPC.memory.saveEmpirical, async (_, id: string, input: unknown) => {
+    const project = requireProject(id)
+    await getPhiEngine().memory.saveEmpirical({
+      ...projectMemoryTarget(project),
+      input
+    })
+    return projectMemorySnapshot(id)
+  })
+  ipcMain.handle(IPC.memory.deleteEmpirical, async (_, id: string, entryId: unknown) => {
+    const project = requireProject(id)
+    await getPhiEngine().memory.deleteEmpirical({
+      ...projectMemoryTarget(project),
+      id: entryId
+    })
+    return projectMemorySnapshot(id)
+  })
   ipcMain.handle(IPC.memory.clear, async (_, id: string) => {
     const project = requireProject(id)
     await getPhiEngine().memory.clear(projectMemoryTarget(project))

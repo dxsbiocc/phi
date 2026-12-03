@@ -44,7 +44,11 @@ import type { OpenSshHostInput } from '../shared/remoteHostProfile'
 import type { RemoteJupyterStartJob } from '../shared/remoteJupyterJobTypes'
 import type { NotebookAiGenerationJob } from '../shared/notebookAiJobTypes'
 import type { AppUpdateCheck, AppUpdateDownloadState } from '../shared/appUpdateTypes'
-import type { ProjectMemorySettings, ProjectMemorySnapshot } from '../shared/projectMemoryTypes'
+import type {
+  ProjectMemorySettings,
+  ProjectMemorySnapshot,
+  SaveEmpiricalMemoryInput
+} from '../shared/projectMemoryTypes'
 import type {
   RemoteDirectoryCreateRequest,
   RemoteDirectoryCreateResult,
@@ -1030,6 +1034,11 @@ type RendererAuthApi = PreloadApiBase & {
     index: number,
     text: string
   ) => Promise<ProjectMemorySnapshot>
+  saveProjectMemoryEmpirical: (
+    id: string,
+    input: SaveEmpiricalMemoryInput
+  ) => Promise<ProjectMemorySnapshot>
+  deleteProjectMemoryEmpirical: (id: string, entryId: string) => Promise<ProjectMemorySnapshot>
   clearProjectMemory: (id: string) => Promise<ProjectMemorySnapshot>
   listRemoteHosts: () => Promise<RemoteHostProfile[]>
   listRemoteProjectDirectories: (
@@ -1773,6 +1782,12 @@ const api: RendererAuthApi = {
     index: number,
     text: string
   ): Promise<ProjectMemorySnapshot> => ipcRenderer.invoke(IPC.memory.deleteLesson, id, index, text),
+  saveProjectMemoryEmpirical: (
+    id: string,
+    input: SaveEmpiricalMemoryInput
+  ): Promise<ProjectMemorySnapshot> => ipcRenderer.invoke(IPC.memory.saveEmpirical, id, input),
+  deleteProjectMemoryEmpirical: (id: string, entryId: string): Promise<ProjectMemorySnapshot> =>
+    ipcRenderer.invoke(IPC.memory.deleteEmpirical, id, entryId),
   clearProjectMemory: (id: string): Promise<ProjectMemorySnapshot> =>
     ipcRenderer.invoke(IPC.memory.clear, id),
   listRemoteHosts: (): Promise<RemoteHostProfile[]> =>

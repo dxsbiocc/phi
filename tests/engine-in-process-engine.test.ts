@@ -414,6 +414,42 @@ const requestCases: RequestCase[] = [
       })
   },
   {
+    name: 'memory.saveEmpirical',
+    method: 'memory.saveEmpirical',
+    params: {
+      agentDir: '/agent',
+      cwd: '/workspace',
+      input: {
+        kind: 'finding',
+        statement: 'Mean AUC = 0.91',
+        evidencePaths: ['results/metrics.json'],
+        status: 'verified'
+      }
+    },
+    invoke: (engine) =>
+      engine.memory.saveEmpirical({
+        agentDir: '/agent',
+        cwd: '/workspace',
+        input: {
+          kind: 'finding',
+          statement: 'Mean AUC = 0.91',
+          evidencePaths: ['results/metrics.json'],
+          status: 'verified'
+        }
+      })
+  },
+  {
+    name: 'memory.deleteEmpirical',
+    method: 'memory.deleteEmpirical',
+    params: { agentDir: '/agent', cwd: '/workspace', id: 'emp-1' },
+    invoke: (engine) =>
+      engine.memory.deleteEmpirical({
+        agentDir: '/agent',
+        cwd: '/workspace',
+        id: 'emp-1'
+      })
+  },
+  {
     name: 'memory.clear',
     method: 'memory.clear',
     params: { agentDir: '/agent', cwd: '/workspace' },

@@ -1,7 +1,10 @@
+import { existsSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { mutateProjectMemory } from '../engine/rpc/desktop-project-memory-runtime'
 
+import type { SaveEmpiricalMemoryInput } from '../../../shared/projectMemoryTypes'
 import type { PhiTool } from '../engine/types'
+import { isRemoteProjectAnchorPath } from '../remote-project-anchor'
 
 import {
   closeMemoryDb,
@@ -11,6 +14,7 @@ import {
   saveLearnedLesson
 } from '../engine/omp-internals'
 
+import { deleteEmpiricalMemory, saveEmpiricalMemory } from './empirical-memory'
 import { buildProjectLearnTool } from './learn-tool'
 import {
   buildProjectMemoryPromptBlock,
@@ -34,9 +38,17 @@ function projectMemoryTarget(params: unknown): ProjectMemoryTarget {
   return { agentDir: record.agentDir, cwd: record.cwd }
 }
 
+function localWorkspaceRoot(target: ProjectMemoryTarget): string | undefined {
+  if (isRemoteProjectAnchorPath(target.cwd, target.agentDir)) return undefined
+  return existsSync(target.cwd) ? target.cwd : undefined
+}
+
 export async function readProjectMemory(params: unknown): Promise<ProjectMemoryFiles> {
   const target = projectMemoryTarget(params)
-  return readProjectMemoryFiles(getMemoryRoot(target.agentDir, target.cwd))
+  return readProjectMemoryFiles(
+    getMemoryRoot(target.agentDir, target.cwd),
+    localWorkspaceRoot(target)
+  )
 }
 
 export async function deleteProjectMemoryLesson(params: unknown): Promise<ProjectMemoryFiles> {
@@ -47,9 +59,39 @@ export async function deleteProjectMemoryLesson(params: unknown): Promise<Projec
   }
   if (typeof record.text !== 'string') throw new Error('经验内容无效')
   const root = getMemoryRoot(target.agentDir, target.cwd)
+  const workspaceRoot = localWorkspaceRoot(target)
   return mutateProjectMemory(target, async () => {
     await deleteLearnedLesson(root, record.index as number, record.text as string)
-    return readProjectMemoryFiles(root)
+    return readProjectMemoryFiles(root, workspaceRoot)
+  })
+}
+
+export async function saveProjectMemoryEmpirical(params: unknown): Promise<ProjectMemoryFiles> {
+  const target = projectMemoryTarget(params)
+  const record = params as Record<string, unknown>
+  if (!record.input || typeof record.input !== 'object' || Array.isArray(record.input)) {
+    throw new Error('实证记忆参数无效')
+  }
+  const input = record.input as SaveEmpiricalMemoryInput
+  const root = getMemoryRoot(target.agentDir, target.cwd)
+  const workspaceRoot = localWorkspaceRoot(target)
+  return mutateProjectMemory(target, async () => {
+    await saveEmpiricalMemory(root, input, workspaceRoot)
+    return readProjectMemoryFiles(root, workspaceRoot)
+  })
+}
+
+export async function deleteProjectMemoryEmpirical(params: unknown): Promise<ProjectMemoryFiles> {
+  const target = projectMemoryTarget(params)
+  const record = params as Record<string, unknown>
+  if (typeof record.id !== 'string' || !record.id.trim()) {
+    throw new Error('实证记忆 ID 无效')
+  }
+  const root = getMemoryRoot(target.agentDir, target.cwd)
+  const workspaceRoot = localWorkspaceRoot(target)
+  return mutateProjectMemory(target, async () => {
+    await deleteEmpiricalMemory(root, record.id as string)
+    return readProjectMemoryFiles(root, workspaceRoot)
   })
 }
 
@@ -84,13 +126,19 @@ export async function clearProjectMemory(params: unknown): Promise<void> {
 }
 
 export function buildWorkerProjectLearnTool(target: ProjectMemoryTarget): PhiTool {
-  return buildProjectLearnTool((input) =>
-    saveLearnedLesson(target.agentDir, target.cwd, {
-      content: input.content,
-      ...(input.context ? { context: input.context } : {}),
-      source: 'phi-learn',
-      importance: 0.8
-    })
+  return buildProjectLearnTool(
+    (input) =>
+      saveLearnedLesson(target.agentDir, target.cwd, {
+        content: input.content,
+        ...(input.context ? { context: input.context } : {}),
+        source: 'phi-learn',
+        importance: 0.8
+      }),
+    (input) => {
+      const root = getMemoryRoot(target.agentDir, target.cwd)
+      const workspaceRoot = localWorkspaceRoot(target)
+      return mutateProjectMemory(target, () => saveEmpiricalMemory(root, input, workspaceRoot))
+    }
   )
 }
 
@@ -99,6 +147,9 @@ export async function projectMemoryPromptBlock(
   target: ProjectMemoryTarget
 ): Promise<string | undefined> {
   return buildProjectMemoryPromptBlock(
-    await readProjectMemoryFiles(getMemoryRoot(target.agentDir, target.cwd))
+    await readProjectMemoryFiles(
+      getMemoryRoot(target.agentDir, target.cwd),
+      localWorkspaceRoot(target)
+    )
   )
 }

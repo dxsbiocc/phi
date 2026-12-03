@@ -151,7 +151,9 @@ export const IPC = {
   },
   memory: {
     clear: 'memory:clear',
+    deleteEmpirical: 'memory:deleteEmpirical',
     deleteLesson: 'memory:deleteLesson',
+    saveEmpirical: 'memory:saveEmpirical',
     snapshot: 'memory:snapshot'
   },
   menuBar: {

@@ -231,7 +231,13 @@ export function legacyEngine(): PhiEngine {
       cancelFeaturedAuth: unsupported,
       authorizeFeatured: unsupported
     },
-    memory: { read: unsupported, deleteLesson: unsupported, clear: unsupported },
+    memory: {
+      read: unsupported,
+      deleteLesson: unsupported,
+      saveEmpirical: unsupported,
+      deleteEmpirical: unsupported,
+      clear: unsupported
+    },
     settings: {
       autoCompactionDefaults: unsupported,
       webSearch: {
