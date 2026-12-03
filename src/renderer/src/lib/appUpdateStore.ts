@@ -14,6 +14,9 @@ type AppUpdateCheckListener = (
 
 let latestAppUpdateCheck: AppUpdateCheck | null = null
 const appUpdateCheckListeners = new Set<AppUpdateCheckListener>()
+const openAppUpdateDialogListeners = new Set<() => void>()
+
+export const DEFAULT_APP_UPDATE_RELEASES_URL = 'https://github.com/dxsbiocc/phi/releases'
 
 export function getLatestAppUpdateCheck(): AppUpdateCheck | null {
   return latestAppUpdateCheck
@@ -38,9 +41,87 @@ export function subscribeAppUpdateCheck(listener: AppUpdateCheckListener): () =>
   }
 }
 
+export function requestOpenAppUpdateDialog(): void {
+  for (const listener of openAppUpdateDialogListeners) {
+    listener()
+  }
+}
+
+export function subscribeOpenAppUpdateDialog(listener: () => void): () => void {
+  openAppUpdateDialogListeners.add(listener)
+  return () => {
+    openAppUpdateDialogListeners.delete(listener)
+  }
+}
+
+export function isAppUpdateDownloadActive(state: AppUpdateDownloadState): boolean {
+  return (
+    state.stage === 'downloading' || state.stage === 'verifying' || state.stage === 'installing'
+  )
+}
+
+export function hasVisibleAppUpdateJob(state: AppUpdateDownloadState): boolean {
+  return state.stage !== 'idle'
+}
+
+export function resolveAppUpdateDialogData(
+  latestCheck: AppUpdateCheck | null,
+  downloadState: AppUpdateDownloadState
+): AppUpdateCheck | null {
+  if (latestCheck?.status === 'available') {
+    return latestCheck
+  }
+  if (downloadState.stage !== 'idle' && downloadState.version) {
+    return {
+      status: 'available',
+      latestVersion: downloadState.version,
+      currentVersion: '',
+      releasesUrl: DEFAULT_APP_UPDATE_RELEASES_URL,
+      checkedAt: '',
+      ...(downloadState.assetName
+        ? {
+            asset: {
+              name: downloadState.assetName,
+              downloadUrl: '',
+              size: downloadState.totalBytes,
+              installMode: downloadState.installMode ?? 'manual'
+            }
+          }
+        : {})
+    }
+  }
+  return null
+}
+
+export function formatAppUpdateBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
+  const mb = bytes / (1024 * 1024)
+  if (mb >= 1) return `${mb.toFixed(1)} MB`
+  const kb = bytes / 1024
+  if (kb >= 1) return `${Math.round(kb)} KB`
+  return `${Math.round(bytes)} B`
+}
+
+export function formatAppUpdateBytesPair(state: AppUpdateDownloadState): string {
+  if (state.totalBytes > 0) {
+    return `${formatAppUpdateBytes(state.downloadedBytes)} / ${formatAppUpdateBytes(state.totalBytes)}`
+  }
+  if (state.downloadedBytes > 0) {
+    return formatAppUpdateBytes(state.downloadedBytes)
+  }
+  return ''
+}
+
+export function formatAppUpdateProgressText(state: AppUpdateDownloadState): string {
+  if (state.totalBytes <= 0) return formatAppUpdateBytes(state.downloadedBytes)
+  const suffix = state.percent !== null ? ` (${state.percent}%)` : ''
+  return `${formatAppUpdateBytes(state.downloadedBytes)} / ${formatAppUpdateBytes(state.totalBytes)}${suffix}`
+}
+
 export function resetAppUpdateCheckStateForTests(): void {
   latestAppUpdateCheck = null
   appUpdateCheckListeners.clear()
+  openAppUpdateDialogListeners.clear()
 }
 
 const INITIAL_DOWNLOAD_STATE: AppUpdateDownloadState = {
@@ -125,12 +206,24 @@ class AppUpdateDownloadStore {
     this.state = next
     for (const listener of this.listeners) listener()
   }
+
+  setStateForTests(next: AppUpdateDownloadState): void {
+    this.setState(next)
+  }
 }
 
 let sharedStore: AppUpdateDownloadStore | undefined
 
 function getStore(): AppUpdateDownloadStore {
   return (sharedStore ??= new AppUpdateDownloadStore())
+}
+
+export function setAppUpdateDownloadStateForTests(next: AppUpdateDownloadState): void {
+  getStore().setStateForTests(next)
+}
+
+export function resetAppUpdateDownloadStateForTests(): void {
+  getStore().setStateForTests(INITIAL_DOWNLOAD_STATE)
 }
 
 export function useAppUpdateDownload(): {

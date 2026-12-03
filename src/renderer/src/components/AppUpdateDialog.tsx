@@ -20,22 +20,17 @@ import type {
 } from '../../../shared/appUpdateTypes'
 import { PhiIcons } from '../icons'
 import { appUpdateCopy } from '../lib/appUpdateCopy'
-import { useAppUpdateDownload } from '../lib/appUpdateStore'
+import {
+  formatAppUpdateBytes,
+  formatAppUpdateProgressText,
+  useAppUpdateDownload
+} from '../lib/appUpdateStore'
 import { getUiLocale, useUiLanguage } from '../lib/i18n'
 import MarkdownContent from './MarkdownContent'
 import { OverlayScroll } from './OverlayScroll'
 
 const CloseIcon = PhiIcons.action.close
 const NOTES_MAX_HEIGHT = 'min(46vh, 420px)'
-
-function formatUpdateBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
-  const mb = bytes / (1024 * 1024)
-  if (mb >= 1) return `${mb.toFixed(1)} MB`
-  const kb = bytes / 1024
-  if (kb >= 1) return `${Math.round(kb)} KB`
-  return `${Math.round(bytes)} B`
-}
 
 function formatPublishedDate(publishedAt: string | undefined, locale: string): string | null {
   if (!publishedAt) return null
@@ -62,15 +57,12 @@ function resolveActiveState(
   return { stage: 'idle', downloadedBytes: 0, totalBytes: 0, percent: null }
 }
 
-function formatDownloadProgressText(state: AppUpdateDownloadState): string {
-  if (state.totalBytes <= 0) return formatUpdateBytes(state.downloadedBytes)
-  const suffix = state.percent !== null ? ` (${state.percent}%)` : ''
-  return `${formatUpdateBytes(state.downloadedBytes)} / ${formatUpdateBytes(state.totalBytes)}${suffix}`
-}
-
 function AppUpdateHeader({ update }: { update: AppUpdateCheck }): React.JSX.Element {
   const publishedDate = formatPublishedDate(update.publishedAt, getUiLocale())
   const title = update.releaseTitle ?? `Phi v${update.latestVersion ?? ''}`
+  const versionChipLabel = update.currentVersion
+    ? `${update.currentVersion} → ${update.latestVersion ?? ''}`
+    : `v${update.latestVersion ?? ''}`
   return (
     <Box sx={{ pr: 4 }}>
       <Typography variant="overline" color="text.secondary">
@@ -89,7 +81,7 @@ function AppUpdateHeader({ update }: { update: AppUpdateCheck }): React.JSX.Elem
           size="small"
           color="primary"
           variant="outlined"
-          label={`${update.currentVersion} → ${update.latestVersion ?? ''}`}
+          label={versionChipLabel}
           sx={{ fontFamily: 'var(--font-mono)' }}
         />
         {publishedDate ? (
@@ -174,7 +166,7 @@ function DownloadingFooter({
           color="text.secondary"
           sx={{ fontFamily: 'var(--font-mono)', flexShrink: 0 }}
         >
-          {formatDownloadProgressText(state)}
+          {formatAppUpdateProgressText(state)}
         </Typography>
       </Stack>
       <LinearProgress
@@ -298,7 +290,7 @@ function AppUpdateFooter({
       {asset ? (
         <Button variant="contained" onClick={onStartDownload}>
           {asset.size > 0
-            ? appUpdateCopy.downloadUpdateWithSize(formatUpdateBytes(asset.size))
+            ? appUpdateCopy.downloadUpdateWithSize(formatAppUpdateBytes(asset.size))
             : appUpdateCopy.downloadUpdate}
         </Button>
       ) : (

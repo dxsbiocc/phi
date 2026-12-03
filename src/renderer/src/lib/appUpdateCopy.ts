@@ -25,7 +25,27 @@ const english = {
   restartAndInstall: 'Restart & install update',
   openInstallerAndQuit: 'Open installer & quit',
   launchingInstaller: 'Launching installer…',
-  updateFailed: 'Update failed'
+  updateFailed: 'Update failed',
+  phiUpdateTitle: 'Phi update',
+  viewDetails: 'Details',
+  viewProgress: 'View progress',
+  retry: 'Retry',
+  downloadingProgress: (percent: number | null) =>
+    percent !== null ? `Downloading ${percent}%` : 'Downloading…',
+  verifyingStatus: 'Verifying checksum…',
+  verifyingSha256: 'Verifying SHA-256…',
+  verifyingShort: 'Verifying…',
+  installingShort: 'Installing…',
+  readyToInstall: 'Ready to install',
+  readyToInstallVersion: (version?: string) =>
+    version
+      ? `Version ${version} is downloaded and verified. Ready to install.`
+      : 'Update downloaded and verified. Ready to install.',
+  topbarDownloading: (percent: number | null) =>
+    percent !== null ? `Downloading ${percent}%` : 'Downloading…',
+  topbarInstall: (version?: string) => (version ? `Install v${version}` : 'Install update'),
+  topbarTooltip: 'View application update progress and install options',
+  updateProgressAria: 'Application update download progress'
 } as const
 
 export const appUpdateCopy = defineCopy(english, {
@@ -52,5 +72,23 @@ export const appUpdateCopy = defineCopy(english, {
   restartAndInstall: '立即重启并替换安装',
   openInstallerAndQuit: '打开安装包并退出旧版',
   launchingInstaller: '正在启动安装程序…',
-  updateFailed: '更新失败'
+  updateFailed: '更新失败',
+  phiUpdateTitle: 'Phi 更新',
+  viewDetails: '查看详情',
+  viewProgress: '查看进度',
+  retry: '重试',
+  downloadingProgress: (percent) => (percent !== null ? `下载中 ${percent}%` : '下载中…'),
+  verifyingStatus: '正在校验完整性…',
+  verifyingSha256: '正在校验 SHA-256…',
+  verifyingShort: '校验中…',
+  installingShort: '安装中…',
+  readyToInstall: '可安装',
+  readyToInstallVersion: (version) =>
+    version
+      ? `版本 ${version} 已下载并校验通过，可直接安装。`
+      : '更新包已下载并校验通过，可直接安装。',
+  topbarDownloading: (percent) => (percent !== null ? `更新 ${percent}%` : '更新中…'),
+  topbarInstall: (version) => (version ? `安装 v${version}` : '安装更新'),
+  topbarTooltip: '查看应用更新进度与安装选项',
+  updateProgressAria: '应用更新下载进度'
 })

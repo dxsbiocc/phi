@@ -8,6 +8,12 @@ import { useEffect, useMemo, useState } from 'react'
 import { PhiIcons } from '../../icons'
 import { workspacePanelText } from '../../layout'
 import { BackgroundJobGroup } from '../../components/BackgroundJobGroup'
+import {
+  isAppUpdateDownloadActive,
+  requestOpenAppUpdateDialog,
+  useAppUpdateDownload
+} from '../../lib/appUpdateStore'
+import { AppUpdateJobRow } from './components/AppUpdateJobRow'
 import { BackgroundJobDetail } from './components/BackgroundJobDetail'
 import { BackgroundJobRow } from './components/BackgroundJobRow'
 import { BackgroundWorkflowRow } from './components/BackgroundWorkflowRow'
@@ -28,6 +34,21 @@ function canRetry(item: UnifiedBackgroundJob): boolean {
     (item.kind === 'connector' && item.setup.phase === 'failed') ||
     (item.kind === 'upload' && item.upload.status === 'failed')
   )
+}
+
+function PinnedAppUpdateSlot({
+  loaded,
+  appUpdateActive,
+  appUpdatePinned,
+  row
+}: {
+  loaded: boolean
+  appUpdateActive: boolean
+  appUpdatePinned: boolean
+  row: React.JSX.Element
+}): React.JSX.Element | null {
+  if (!appUpdatePinned && (loaded || !appUpdateActive)) return null
+  return <Box sx={{ pt: 0.75, px: 0.5 }}>{row}</Box>
 }
 
 export function BackgroundJobsPanel({
@@ -53,6 +74,12 @@ export function BackgroundJobsPanel({
   useUiLanguage()
   const { data, jobs, loaded, error, nowMs, refresh, setError, clearCompleted } =
     useBackgroundJobsData()
+  const {
+    downloadState: appUpdateDownloadState,
+    startDownload: retryAppUpdateDownload,
+    cancelDownload: cancelAppUpdateDownload,
+    installUpdate: installAppUpdate
+  } = useAppUpdateDownload()
   const [busyKey, setBusyKey] = useState<string | null>(null)
   const [selectedKey, setSelectedKey] = useState<string | null>(null)
   const [runningExpanded, setRunningExpanded] = useState(true)
@@ -65,6 +92,10 @@ export function BackgroundJobsPanel({
   )
   const activeDisplay = display.filter((item) => item.active)
   const recentDisplay = display.filter((item) => !item.active)
+  const appUpdateActive = isAppUpdateDownloadActive(appUpdateDownloadState)
+  const appUpdatePinned =
+    appUpdateDownloadState.stage === 'downloaded' || appUpdateDownloadState.stage === 'error'
+  const runningCount = activeDisplay.length + (appUpdateActive ? 1 : 0)
   const selected = resolveSelectedBackgroundJob(selectedKey, all, data.notebookAiJobs)
 
   useEffect(() => {
@@ -201,6 +232,16 @@ export function BackgroundJobsPanel({
       </AnimatedListItem>
     )
 
+  const appUpdateRow = (
+    <AppUpdateJobRow
+      downloadState={appUpdateDownloadState}
+      onOpenDetails={requestOpenAppUpdateDialog}
+      onCancel={() => void cancelAppUpdateDownload()}
+      onInstall={() => void installAppUpdate()}
+      onRetry={() => void retryAppUpdateDownload()}
+    />
+  )
+
   return (
     <Box
       role="region"
@@ -240,6 +281,12 @@ export function BackgroundJobsPanel({
         />
       ) : (
         <OverlayScroll sx={{ flex: 1 }}>
+          <PinnedAppUpdateSlot
+            loaded={loaded}
+            appUpdateActive={appUpdateActive}
+            appUpdatePinned={appUpdatePinned}
+            row={appUpdateRow}
+          />
           {!loaded && (
             <Typography
               variant="body2"
@@ -255,11 +302,11 @@ export function BackgroundJobsPanel({
               <BackgroundJobGroup
                 id="running"
                 title={jobsCopy.running}
-                count={activeDisplay.length}
+                count={runningCount}
                 expanded={runningExpanded}
                 onToggle={() => setRunningExpanded((value) => !value)}
               >
-                {activeDisplay.length === 0 ? (
+                {runningCount === 0 ? (
                   <Typography
                     variant="caption"
                     color="text.secondary"
@@ -268,7 +315,12 @@ export function BackgroundJobsPanel({
                     {jobsCopy.noRunningJobs}
                   </Typography>
                 ) : (
-                  <AnimatedList animateInitial>{activeDisplay.map(renderDisplayRow)}</AnimatedList>
+                  <>
+                    {appUpdateActive && appUpdateRow}
+                    <AnimatedList animateInitial>
+                      {activeDisplay.map(renderDisplayRow)}
+                    </AnimatedList>
+                  </>
                 )}
               </BackgroundJobGroup>
               <BackgroundJobGroup
