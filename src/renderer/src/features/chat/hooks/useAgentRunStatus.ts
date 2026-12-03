@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react'
 import type { AgentExecutionItem } from '../../../types'
 import { agentRunControlTarget } from '../../../lib/agentExecutionControl'
 import { agentRunLostKey, formatAgentDuration } from '../../../lib/agentRunsOverview'
+import { useWallClockNow } from '../../../lib/wallClockTicker'
 import { useLostAgentRunsStore } from '../../../stores/lostAgentRunsStore'
 
 function elapsedMs(item: AgentExecutionItem, nowMs: number): number {
@@ -20,7 +20,6 @@ export function useAgentRunStatus(item: AgentExecutionItem): {
   controlTarget: ReturnType<typeof agentRunControlTarget>
   markLost: () => void
 } {
-  const [nowMs, setNowMs] = useState(() => Date.now())
   const lostKey =
     item.agentRunId && item.agentSessionId
       ? agentRunLostKey({ agentRunId: item.agentRunId, agentSessionId: item.agentSessionId })
@@ -28,12 +27,7 @@ export function useAgentRunStatus(item: AgentExecutionItem): {
   const lost = useLostAgentRunsStore((state) => lostKey !== null && state.lost.has(lostKey))
   const markLost = useLostAgentRunsStore((state) => state.markLost)
   const isRunning = item.status === 'running' && !lost
-
-  useEffect(() => {
-    if (!isRunning) return undefined
-    const timer = window.setInterval(() => setNowMs(Date.now()), 1000)
-    return () => window.clearInterval(timer)
-  }, [isRunning])
+  const nowMs = useWallClockNow(isRunning)
 
   return {
     lost,

@@ -28,6 +28,7 @@ import { useHoverIntent } from './useHoverIntent'
 import { errorMessage } from '../../../../shared/errorCodes'
 import { AgentAvatar } from '../AgentAvatar'
 import { agentDisplayLabel } from '../../lib/agentAvatar'
+import { useWallClockNow } from '../../lib/wallClockTicker'
 
 const StopIcon = PhiIcons.action.stop
 
@@ -204,24 +205,18 @@ function AgentRunsOverview({ runs, onOpenSession }: AgentRunsOverviewProps): Rea
   useUiLanguage()
   const [anchor, setAnchor] = useState<HTMLElement | null>(null)
   const [pinned, setPinned] = useState(false)
-  const [nowMs, setNowMs] = useState(() => Date.now())
   const [wrapperRuns, setWrapperRuns] = useState<ReadonlyMap<string, WrapperRun>>(() => new Map())
   const hover = useHoverIntent({
     openDelayMs: HOVER_OPEN_DELAY_MS,
     closeDelayMs: HOVER_CLOSE_DELAY_MS
   })
   const open = (hover.hovering || pinned) && runs.length > 0
+  const nowMs = useWallClockNow(open)
   const { reset: resetHover } = hover
   const wrapperRunIds = useMemo(
     () => [...new Set(runs.map((run) => run.wrapperRunId).filter((id): id is string => !!id))],
     [runs]
   )
-
-  useEffect(() => {
-    if (!open) return undefined
-    const timer = window.setInterval(() => setNowMs(Date.now()), 1000)
-    return () => window.clearInterval(timer)
-  }, [open])
 
   useEffect(() => {
     if (!open) return undefined
@@ -297,8 +292,6 @@ function AgentRunsOverview({ runs, onOpenSession }: AgentRunsOverviewProps): Rea
               close()
               return
             }
-            // The clock only ticks while the list is open, so bring it up to date first.
-            setNowMs(Date.now())
             setPinned(true)
           }}
           aria-haspopup="true"

@@ -1,7 +1,7 @@
 import { chatCopy } from '../../features/chat/lib/chatCopy'
 import { useUiLanguage } from '../../lib/i18n'
 import { Box, Collapse, IconButton, Typography } from '@mui/material'
-import { memo, useEffect, useState, type ReactNode } from 'react'
+import { memo, useState, type ReactNode } from 'react'
 import AgentExecutionCard from '../AgentExecutionCard'
 import { type LocalPathKind } from '../MarkdownContent'
 import ToolCallCard, { StatusIndicator } from '../ToolCallCard'
@@ -22,6 +22,7 @@ import {
   processingStatusText,
   type ProcessingItem
 } from '../../lib/chatRenderGroups'
+import { useWallClockNow } from '../../lib/wallClockTicker'
 import type { AgentExecutionItem, NotebookCellJumpTarget } from '../../types'
 import { ChatBubble } from './ChatBubble'
 import { TimelineRail } from './TimelineRail'
@@ -149,7 +150,6 @@ export const ChatProcessingGroup = memo(function ChatProcessingGroup({
     setExpanded(true)
   }
   const [fallbackStartedAtMs] = useState(() => Date.now())
-  const [nowMs, setNowMs] = useState(() => Date.now())
   const notifyContentResize = useCollapseResizeNotifier(onContentResize)
   const toggle = (): void => {
     setExpanded((value) => !value)
@@ -159,6 +159,7 @@ export const ChatProcessingGroup = memo(function ChatProcessingGroup({
   const runningThinkingId = isActive && items.at(-1)?.role === 'thinking' ? items.at(-1)?.id : null
   const status = processingGroupStatus(items, isActive)
   const isProcessingActive = status === 'running'
+  const nowMs = useWallClockNow(isProcessingActive)
   // The turn lifecycle decides failure. An error card inside the fold (for example a denied
   // approval) is a per-tool-call result and must not relabel a completed run as interrupted.
   const failed = !isProcessingActive && runFailed
@@ -172,12 +173,6 @@ export const ChatProcessingGroup = memo(function ChatProcessingGroup({
     completedAtMs,
     durationMs
   })
-
-  useEffect(() => {
-    if (!isProcessingActive) return undefined
-    const timer = window.setInterval(() => setNowMs(Date.now()), 1000)
-    return () => window.clearInterval(timer)
-  }, [isProcessingActive])
 
   return (
     <Box sx={{ alignSelf: 'stretch', minWidth: 0 }}>

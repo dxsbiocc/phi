@@ -10,6 +10,7 @@ import type {
 import MarkdownContent from '../../../components/MarkdownContent'
 import { PhiIcons } from '../../../icons'
 import { formatAgentDuration } from '../../../lib/agentRunsOverview'
+import { useWallClockNow, type WallClockTicker } from '../../../lib/wallClockTicker'
 import { planCopy } from '../lib/planCopy'
 import { isPlanStepExpandable, planStepActions, planStepDurationMs } from '../lib/planRunView'
 import { PlanAccessMark } from './PlanAccessMark'
@@ -42,8 +43,15 @@ function stepTone(status: PlanStepStatus): PlanTimelineTone {
   return 'pending'
 }
 
-function StepHeader({ step }: { step: PlanRunTimelineStepSnapshot }): React.JSX.Element {
-  const duration = planStepDurationMs(step)
+export function StepHeader({
+  step,
+  ticker
+}: {
+  step: PlanRunTimelineStepSnapshot
+  ticker?: WallClockTicker
+}): React.JSX.Element {
+  const nowMs = useWallClockNow(step.status === 'running' || step.status === 'launching', ticker)
+  const duration = planStepDurationMs(step, nowMs)
   const durationLabel = duration !== null ? formatAgentDuration(duration) : ''
   const attemptsLabel = step.attempts > 1 ? planCopy.attempts(step.attempts) : ''
   return (

@@ -13,6 +13,7 @@ import {
   createTrustedDialogRequestCoordinator,
   type TrustedOverlayRequest
 } from '../lib/trustedOverlayRequests'
+import { useWallClockNow } from '../lib/wallClockTicker'
 import type { Project, SessionRuntimeState, SessionSummary } from '../types'
 
 const AddIcon = PhiIcons.action.add
@@ -107,24 +108,12 @@ function SessionSidebar({
     activeCwd,
     activeProjectId
   )
-  const [nowMs, setNowMs] = useState(() => Date.now())
   const orderedSessions = orderSessionsForDisplay(
     sessions.map((session) => ({
       ...session,
       ...getSessionRuntimeState?.(session.path, activeCwd, session.phiSessionId)
     }))
   )
-  const previewDialogOpen =
-    compactHoverPreview && (deleteTarget !== null || deleteProjectTarget !== null)
-
-  useEffect(() => {
-    if (!previewDialogOpen) return undefined
-    onPreviewInteractionChange?.(true)
-    return () => onPreviewInteractionChange?.(false)
-  }, [onPreviewInteractionChange, previewDialogOpen])
-
-  useEffect(() => () => trustedDialogs.dispose(), [trustedDialogs])
-
   // Only covers the top-level `sessions` list (conversations mode) — project
   // sessions live in each ProjectRow's own fetched state and tick their own
   // clock independently (see ProjectRowImpl), so this no longer needs to
@@ -137,12 +126,17 @@ function SessionSidebar({
       session.status === 'needs_approval' ||
       session.status === 'needs_input'
   )
+  const nowMs = useWallClockNow(hasActiveAttention)
+  const previewDialogOpen =
+    compactHoverPreview && (deleteTarget !== null || deleteProjectTarget !== null)
 
   useEffect(() => {
-    if (!hasActiveAttention) return
-    const timer = window.setInterval(() => setNowMs(Date.now()), 1000)
-    return () => window.clearInterval(timer)
-  }, [hasActiveAttention])
+    if (!previewDialogOpen) return undefined
+    onPreviewInteractionChange?.(true)
+    return () => onPreviewInteractionChange?.(false)
+  }, [onPreviewInteractionChange, previewDialogOpen])
+
+  useEffect(() => () => trustedDialogs.dispose(), [trustedDialogs])
 
   const toggleProjectExpanded = (id: string): void => {
     const isExpanded = expandedProjectIds.has(id)
