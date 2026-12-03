@@ -10,6 +10,7 @@ import {
   type PhiModel
 } from '../omp-internals'
 import { cursorModelWithBridge } from '../cursor-model-routing'
+import { removeCustomProviderConfig } from '../../custom-providers'
 import { createPhiAuth } from './auth'
 import { PhiAuth } from '../types'
 import { WEB_SEARCH_PROVIDER_DETAILS } from '../../web-search-settings'
@@ -29,6 +30,15 @@ import { RuntimeThinkingLevel, contexts, pendingAuthPrompts } from './state'
 export const THINKING_LEVELS: ThinkingLevel[] = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max']
 
 const injectedContexts = new WeakMap<ModelRegistry, RuntimeContext>()
+
+async function refreshDiscoverableLocalProviders(
+  modelRegistry: ModelRegistry,
+  strategy: 'online' | 'online-if-uncached'
+): Promise<void> {
+  const discoverable = modelRegistry.getDiscoverableProviders()
+  if (discoverable.length === 0) return
+  await modelRegistry.refreshDiscoverableProviders(discoverable, strategy).catch(() => undefined)
+}
 
 export function contextForModelAccess(
   agentDirParam: unknown,
@@ -59,6 +69,7 @@ export async function getContext(agentDirParam?: unknown): Promise<RuntimeContex
     const auth = createPhiAuth(authStorage)
     const modelRegistry = new ModelRegistry(authStorage)
     await modelRegistry.hydrateCredentialScopedModelCaches().catch(() => undefined)
+    await refreshDiscoverableLocalProviders(modelRegistry, 'online-if-uncached')
     return { agentDir, auth, authStorage, modelRegistry }
   })()
   contexts.set(key, promise)
@@ -173,7 +184,12 @@ export function providerName(providerId: string): string {
 export async function modelRuntimeSnapshot(params: unknown): Promise<unknown> {
   const record = isRecord(params) ? params : {}
   const ctx = await getContext(record.agentDir)
-  const models = ctx.modelRegistry.getAll().map(serializeModel)
+  if (record.refresh === true) {
+    await ctx.modelRegistry.refresh('offline').catch(() => undefined)
+    await refreshDiscoverableLocalProviders(ctx.modelRegistry, 'online')
+  }
+  const rawModels = ctx.modelRegistry.getAll()
+  const models = rawModels.map(serializeModel)
   const decisionModels = ctx.modelRegistry
     .getAll('judge')
     .filter((model) => isJudgmentApi(model.api))
@@ -189,8 +205,17 @@ export async function modelRuntimeSnapshot(params: unknown): Promise<unknown> {
     providers: providerIds.map((id) => {
       const policy = authPolicyFor(id)
       const status = ctx.auth.credentialStatus(id)
+      const hasRegistryAuth =
+        rawModels.some(
+          (model) => model.provider === id && ctx.modelRegistry.hasConfiguredAuth(model)
+        ) ||
+        decisionModels.some(
+          (model) => model.provider === id && ctx.modelRegistry.hasConfiguredAuth(model)
+        )
       const configured =
-        status.available || credentials.some((credential) => credential.providerId === id)
+        status.available ||
+        hasRegistryAuth ||
+        credentials.some((credential) => credential.providerId === id)
 
       return {
         id,
@@ -332,6 +357,7 @@ export async function logoutModelRuntime(params: unknown): Promise<unknown> {
   const ctx = await getContext(record.agentDir)
   if (!providerId) throw new Error('Missing providerId')
   await ctx.auth.logout(providerId)
+  removeCustomProviderConfig(providerId, ctx.agentDir || undefined)
   await ctx.modelRegistry.refresh('offline').catch(() => undefined)
   return modelRuntimeSnapshot(record)
 }

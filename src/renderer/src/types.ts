@@ -3,6 +3,7 @@ import type {
   ModelAvailabilityChange,
   ModelAvailabilitySnapshot
 } from '../../shared/modelAvailabilityTypes'
+import type { CustomProviderConfigInput } from '../../shared/customProviderTypes'
 import type { ModelSelectionScope } from '../../shared/modelSelectionScope'
 import type {
   AnalysisNotebookRegistry,
@@ -585,6 +586,8 @@ export interface RendererApi
     cancelled?: boolean
   ) => Promise<void>
   getAuthStatus: () => Promise<ProviderAuthStatus[]>
+  refreshAuthStatus: () => Promise<ProviderAuthStatus[]>
+  saveCustomProvider: (input: CustomProviderConfigInput) => Promise<ProviderAuthStatus[]>
   loginApiKey: (providerId: string, key: string) => Promise<ProviderAuthStatus[]>
   loginOAuth: (providerId: string, attemptId: string) => Promise<ProviderAuthStatus[]>
   cancelProviderOAuth: (attemptId: string) => Promise<void>

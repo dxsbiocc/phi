@@ -1,7 +1,9 @@
 import { IPC } from '../../shared/ipcChannels'
+import type { CustomProviderConfigInput } from '../../shared/customProviderTypes'
 import { BrowserWindow, shell, type WebContents } from 'electron'
 import { randomUUID } from 'node:crypto'
 
+import { saveCustomProviderConfig } from './custom-providers'
 import {
   createModelRuntime,
   type AuthEvent,
@@ -136,6 +138,28 @@ export class AuthManager {
         statusText
       }
     })
+  }
+
+  async refreshProviderStatuses(): Promise<AuthProviderStatusItem[]> {
+    const runtime = await this.getRuntime()
+    await runtime.refresh?.()
+    return this.getProviderStatuses()
+  }
+
+  async saveCustomProvider(input: CustomProviderConfigInput): Promise<AuthProviderStatusItem[]> {
+    const saved = saveCustomProviderConfig(input)
+    const runtime = await this.getRuntime()
+    await runtime.refresh?.()
+    const statuses = await this.getProviderStatuses()
+    if (!saved.modelId) {
+      const matched = statuses.find((item) => item.providerId === saved.providerId)
+      if (!matched) {
+        throw new Error(
+          `已保存 ${saved.providerId}，但未从 ${saved.baseUrl} 发现可用模型。请确认本地服务已启动，或手动填写模型 ID。`
+        )
+      }
+    }
+    return statuses
   }
 
   async loginApiKey(providerId: string, key: string): Promise<AuthProviderStatusItem[]> {

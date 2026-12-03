@@ -220,6 +220,12 @@ class DesktopBrokerModelAccess implements KernelModelAccess {
     try {
       await this.storage.credentials.revalidate()
       await this.sourceRegistry.reapplyModelPolicies()
+      const discoverable = this.sourceRegistry.getDiscoverableProviders()
+      if (discoverable.length > 0) {
+        await this.sourceRegistry
+          .refreshDiscoverableProviders(discoverable, 'online-if-uncached')
+          .catch(() => undefined)
+      }
     } finally {
       this.offlineCatalogRefreshes -= 1
     }

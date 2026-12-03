@@ -2,6 +2,7 @@ import { lazy, Suspense, useState } from 'react'
 import { Snackbar } from '@mui/material'
 import AppSnackbarCard, { type SnackbarNotice } from './components/AppSnackbarCard'
 import type { SettingsCategory } from './components/SettingsDialog'
+import type { CustomProviderConfigInput } from '../../shared/customProviderTypes'
 import type { RemoteProjectCreateInput } from '../../shared/projectLocation'
 import type { ManualCompactionTarget } from '../../shared/contextUsageTypes'
 import type { FileOpenConversationLayout } from '../../shared/appSettingsTypes'
@@ -106,6 +107,7 @@ export type AppDialogsProps = {
   closeProviderDialog: () => void
   setProviderDialogProviderId: (providerId: string | null) => void
   submitProviderApiKey: (providerId: string, key: string) => Promise<void>
+  saveCustomProvider: (input: CustomProviderConfigInput) => Promise<void>
   submitProviderOAuth: (providerId: string) => Promise<void>
   onSubmitAuthPrompt: (requestId: string, value: string) => Promise<void>
   onUpdatePromptValue: (requestId: string, value: string) => void
@@ -185,6 +187,7 @@ export default function AppDialogs({
   closeProviderDialog,
   setProviderDialogProviderId,
   submitProviderApiKey,
+  saveCustomProvider,
   submitProviderOAuth,
   onSubmitAuthPrompt,
   onUpdatePromptValue,
@@ -313,6 +316,7 @@ export default function AppDialogs({
               setProviderDialogProviderId(null)
             }}
             onSubmitApiKey={submitProviderApiKey}
+            onSaveCustomProvider={saveCustomProvider}
             onStartOAuth={submitProviderOAuth}
             onSubmitPrompt={onSubmitAuthPrompt}
             onUpdatePromptValue={onUpdatePromptValue}

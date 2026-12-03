@@ -99,6 +99,14 @@ export class OmpModelRuntimeFacade implements ModelRuntime {
     }
   }
 
+  async refresh(): Promise<void> {
+    const snapshot = await this.engine.models.snapshot({
+      agentDir: this.agentDir,
+      refresh: true
+    })
+    this.update(snapshot)
+  }
+
   async logout(providerId: string): Promise<void> {
     const snapshot = await this.engine.models.logout({
       agentDir: this.agentDir,

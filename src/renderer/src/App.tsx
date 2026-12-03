@@ -789,6 +789,7 @@ function App(): React.JSX.Element {
     closeProviderDialog,
     setProviderDialogProviderId,
     submitProviderApiKey,
+    saveCustomProvider,
     submitProviderOAuth,
     logoutProvider,
     onSubmitAuthPrompt,
@@ -4836,6 +4837,7 @@ function App(): React.JSX.Element {
           closeProviderDialog={closeProviderDialog}
           setProviderDialogProviderId={setProviderDialogProviderId}
           submitProviderApiKey={submitProviderApiKey}
+          saveCustomProvider={saveCustomProvider}
           submitProviderOAuth={submitProviderOAuth}
           onSubmitAuthPrompt={onSubmitAuthPrompt}
           onUpdatePromptValue={onUpdatePromptValue}

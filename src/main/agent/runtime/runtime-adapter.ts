@@ -136,6 +136,7 @@ export interface ModelRuntime {
   getModel(providerId: string, modelId: string): RuntimeModel | undefined
   getProviderAuthStatus(providerId: string): RuntimeProviderAuthStatus
   listCredentials(): Promise<RuntimeCredential[]>
+  refresh?(): Promise<void>
   login(providerId: string, type: 'api_key' | 'oauth', interaction: AuthInteraction): Promise<void>
   logout(providerId: string): Promise<void>
 }

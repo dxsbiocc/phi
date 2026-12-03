@@ -2,6 +2,7 @@ import type {
   ModelAvailabilityChange,
   ModelAvailabilitySnapshot
 } from '../shared/modelAvailabilityTypes'
+import type { CustomProviderConfigInput } from '../shared/customProviderTypes'
 import type { ModelSelectionScope } from '../shared/modelSelectionScope'
 import { IPC } from '../shared/ipcChannels'
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
@@ -909,6 +910,8 @@ type RendererAuthApi = PreloadApiBase & {
     cancelled?: boolean
   ) => Promise<void>
   getAuthStatus: () => Promise<AuthStatusItem[]>
+  refreshAuthStatus: () => Promise<AuthStatusItem[]>
+  saveCustomProvider: (input: CustomProviderConfigInput) => Promise<AuthStatusItem[]>
   loginApiKey: (providerId: string, key: string) => Promise<AuthStatusItem[]>
   loginOAuth: (providerId: string, attemptId: string) => Promise<AuthStatusItem[]>
   cancelProviderOAuth: (attemptId: string) => Promise<void>
@@ -1580,6 +1583,9 @@ const api: RendererAuthApi = {
     }
   },
   getAuthStatus: (): Promise<AuthStatusItem[]> => ipcRenderer.invoke(IPC.auth.status),
+  refreshAuthStatus: (): Promise<AuthStatusItem[]> => ipcRenderer.invoke(IPC.auth.refresh),
+  saveCustomProvider: (input: CustomProviderConfigInput): Promise<AuthStatusItem[]> =>
+    ipcRenderer.invoke(IPC.auth.saveCustomProvider, input),
   loginApiKey: (providerId: string, key: string): Promise<AuthStatusItem[]> =>
     ipcRenderer.invoke(IPC.auth.loginApiKey, providerId, key),
   loginOAuth: (providerId: string, attemptId: string): Promise<AuthStatusItem[]> =>

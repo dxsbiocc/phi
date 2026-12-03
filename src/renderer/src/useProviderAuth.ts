@@ -1,5 +1,6 @@
 import { MODEL_AVAILABILITY_CHANGED } from './lib/modelAvailabilityEvents'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import type { CustomProviderConfigInput } from '../../shared/customProviderTypes'
 import type { ActiveAuthPrompt, AuthInteractionEvent, ProviderAuthStatus } from './types'
 import { readableErrorMessage } from './lib/sessionNotifications'
 import type { AuthEvent } from './lib/authTypes'
@@ -38,6 +39,7 @@ export type ProviderAuthState = {
   closeProviderDialog: () => void
   setProviderDialogProviderId: (providerId: string | null) => void
   submitProviderApiKey: (providerId: string, key: string) => Promise<void>
+  saveCustomProvider: (input: CustomProviderConfigInput) => Promise<void>
   submitProviderOAuth: (providerId: string) => Promise<void>
   logoutProvider: (providerId: string) => Promise<void>
   onSubmitAuthPrompt: (requestId: string, value: string) => Promise<void>
@@ -66,27 +68,36 @@ export function useProviderAuth(
     targetProviderId: string
   } | null>(null)
 
-  const refreshAuthStatuses = useCallback(async (): Promise<void> => {
+  const loadAuthStatuses = useCallback(async (): Promise<void> => {
     const data = await window.api.getAuthStatus()
+    setProviderStatuses(data)
+    window.dispatchEvent(new Event(MODEL_AVAILABILITY_CHANGED))
+  }, [])
+
+  const refreshAuthStatuses = useCallback(async (): Promise<void> => {
+    const data =
+      typeof window.api.refreshAuthStatus === 'function'
+        ? await window.api.refreshAuthStatus()
+        : await window.api.getAuthStatus()
     setProviderStatuses(data)
     window.dispatchEvent(new Event(MODEL_AVAILABILITY_CHANGED))
   }, [])
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      void refreshAuthStatuses()
+      void loadAuthStatuses()
     }, 0)
     return () => window.clearTimeout(timer)
-  }, [refreshAuthStatuses])
+  }, [loadAuthStatuses])
 
   useEffect(
     () =>
       window.api.onCredentialsChanged(() => {
-        void refreshAuthStatuses().catch(() => {
+        void loadAuthStatuses().catch(() => {
           // Keep the last known provider state; the next refresh will retry.
         })
       }),
-    [refreshAuthStatuses]
+    [loadAuthStatuses]
   )
 
   const cancelOAuth = useCallback((): void => {
@@ -141,6 +152,32 @@ export function useProviderAuth(
           ),
           'error'
         )
+      } finally {
+        setIsBusy(false)
+      }
+    },
+    [notify, setIsBusy]
+  )
+
+  const saveCustomProvider = useCallback(
+    async (input: CustomProviderConfigInput): Promise<void> => {
+      if (activeOAuth.current) return
+      setIsBusy(true)
+      try {
+        const next = await window.api.saveCustomProvider(input)
+        setProviderStatuses(next)
+        window.dispatchEvent(new Event(MODEL_AVAILABILITY_CHANGED))
+        setIsProviderDialogOpen(false)
+        setSelectedProvider(null)
+        notify(settingsUi.providerAuth.customProviderSaved, 'success')
+      } catch (error) {
+        notify(
+          settingsUi.providerAuth.customProviderSaveFailed(
+            readableErrorMessage(error, settingsUi.providerAuth.retry)
+          ),
+          'error'
+        )
+        throw error
       } finally {
         setIsBusy(false)
       }
@@ -287,6 +324,7 @@ export function useProviderAuth(
     closeProviderDialog,
     setProviderDialogProviderId,
     submitProviderApiKey,
+    saveCustomProvider,
     submitProviderOAuth,
     logoutProvider,
     onSubmitAuthPrompt,

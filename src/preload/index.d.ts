@@ -2,6 +2,7 @@ import type {
   ModelAvailabilityChange,
   ModelAvailabilitySnapshot
 } from '../shared/modelAvailabilityTypes'
+import type { CustomProviderConfigInput } from '../shared/customProviderTypes'
 // Imported (unlike the other ambient types in this file, which are
 // hand-duplicated) — see the matching comment in preload/index.ts.
 import type { WrapperCatalogEntry } from '../shared/wrapperCatalogTypes'
@@ -792,6 +793,46 @@ declare global {
         cancelled?: boolean
       ) => Promise<void>
       getAuthStatus: () => Promise<
+        Array<{
+          providerId: string
+          name: string
+          configured: boolean
+          source?:
+            | 'stored'
+            | 'runtime'
+            | 'environment'
+            | 'fallback'
+            | 'models_json_key'
+            | 'models_json_command'
+          label?: string
+          hasApiKey: boolean
+          hasOAuth: boolean
+          modelKinds?: Array<'chat' | 'decision'>
+          hasConfigError: boolean
+          statusText: string
+        }>
+      >
+      refreshAuthStatus: () => Promise<
+        Array<{
+          providerId: string
+          name: string
+          configured: boolean
+          source?:
+            | 'stored'
+            | 'runtime'
+            | 'environment'
+            | 'fallback'
+            | 'models_json_key'
+            | 'models_json_command'
+          label?: string
+          hasApiKey: boolean
+          hasOAuth: boolean
+          modelKinds?: Array<'chat' | 'decision'>
+          hasConfigError: boolean
+          statusText: string
+        }>
+      >
+      saveCustomProvider: (input: CustomProviderConfigInput) => Promise<
         Array<{
           providerId: string
           name: string

@@ -536,7 +536,7 @@ export interface PhiEngine {
     respondToolApproval(requestId: string, result: unknown): Promise<void>
   }
   models: {
-    snapshot(params: { agentDir: string }): Promise<RuntimeSnapshot>
+    snapshot(params: { agentDir: string; refresh?: boolean }): Promise<RuntimeSnapshot>
     login(
       params: {
         agentDir: string

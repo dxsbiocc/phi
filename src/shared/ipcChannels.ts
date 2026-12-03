@@ -64,6 +64,8 @@ export const IPC = {
     loginOAuth: 'auth:loginOAuth',
     cancelOAuth: 'auth:cancelOAuth',
     logout: 'auth:logout',
+    refresh: 'auth:refresh',
+    saveCustomProvider: 'auth:saveCustomProvider',
     status: 'auth:status'
   },
   browser: {
