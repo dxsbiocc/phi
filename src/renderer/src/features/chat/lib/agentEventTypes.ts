@@ -65,6 +65,8 @@ export interface AgentEventSummary {
   agentName?: string
   agentRunId?: string
   agentSessionId?: string
+  background?: boolean
+  hiddenFromTranscript?: boolean
   /** Why an agent run ended in error (agent_execution_completed). */
   error?: string
   /** An agent run was stopped rather than failing (agent_execution_completed). */

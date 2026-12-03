@@ -19,11 +19,15 @@ import { WrapperPlanCard } from '../../features/wrapper/components/WrapperPlanCa
 import { WorkspaceChangesCard } from '../../features/chat/components/WorkspaceChangesCard'
 import { PresentedFilesCard } from '../../features/chat/components/PresentedFilesCard'
 import { UiBlocksCard } from '../../features/chat/components/UiBlocks/UiBlocksCard'
-import type { PlanRunState } from '../../../../shared/planRunTypes'
+import type { PlanRunState, PlanRunTimelineStepSnapshot } from '../../../../shared/planRunTypes'
 import type { SaveEmpiricalMemoryInput } from '../../../../shared/projectMemoryTypes'
 import { PlanReviewCard } from '../../features/plan/components/PlanReviewCard'
 import { PlanRunRecord } from '../../features/plan/PlanRunPanel'
 import { planReviewShownInTranscript } from '../../features/plan/lib/planReview'
+import {
+  planStepSessionTitle,
+  resolvePlanStepExecutionItem
+} from '../../features/workspace/lib/subagentTabs'
 import { PhiIcons } from '../../icons'
 import { chatContentMaxWidth } from '../../layout'
 import {
@@ -170,7 +174,7 @@ export type ChatMessageListProps = {
   onForkUserMessage?: (messageId: string) => void
   onGoSettings: () => void
   onOpenBackgroundJobs: () => void
-  onOpenAgentSession?: (item: AgentExecutionItem) => void
+  onOpenAgentSession?: (item: AgentExecutionItem, options?: { title?: string }) => void
   onOpenLocalPath?: (path: string, pathKind: LocalPathKind) => void
   onOpenWebUrl?: (url: string) => void
   onJumpToNotebookCell?: (target: NotebookCellJumpTarget) => void
@@ -200,7 +204,8 @@ function PlanTranscriptCard({
   auditPlanRunDisabled = false,
   onSteerNextRound,
   steerDisabled = false,
-  onArchiveFindings
+  onArchiveFindings,
+  onOpenStepSession
 }: {
   item: PlanTranscriptItem
   cwd: string
@@ -210,6 +215,7 @@ function PlanTranscriptCard({
   onSteerNextRound?: (prompt: string) => void
   steerDisabled?: boolean
   onArchiveFindings?: (entries: readonly SaveEmpiricalMemoryInput[]) => Promise<number>
+  onOpenStepSession?: (step: PlanRunTimelineStepSnapshot, details: PlanRunState | null) => void
 }): React.JSX.Element {
   return item.role === 'plan_review' ? (
     <PlanReviewCard item={item} cwd={cwd} />
@@ -223,6 +229,7 @@ function PlanTranscriptCard({
       onSteerNextRound={onSteerNextRound}
       steerDisabled={steerDisabled}
       onArchiveFindings={onArchiveFindings}
+      onOpenStepSession={onOpenStepSession}
     />
   )
 }
@@ -612,6 +619,18 @@ const ChatMessageList = memo(function ChatMessageList({
     },
     [onOpenAgentSession]
   )
+  const handleOpenPlanStepSession = useMemo(
+    () =>
+      onOpenAgentSession
+        ? (step: PlanRunTimelineStepSnapshot, details: PlanRunState | null): void => {
+            const item = resolvePlanStepExecutionItem(messagesRef.current, step, details)
+            if (item) {
+              onOpenAgentSession(item, { title: planStepSessionTitle(step, item.agentName) })
+            }
+          }
+        : undefined,
+    [onOpenAgentSession]
+  )
   const handleOpenLocalFile = useMemo(
     () => (onOpenLocalPath ? (path: string): void => onOpenLocalPath(path, 'file') : undefined),
     [onOpenLocalPath]
@@ -648,6 +667,7 @@ const ChatMessageList = memo(function ChatMessageList({
             onSteerNextRound={onSteerNextRound}
             steerDisabled={steerDisabled}
             onArchiveFindings={onArchiveFindings}
+            onOpenPlanStepSession={handleOpenPlanStepSession}
             isActive={isActiveProcessingGroup}
             failed={group.failed === true}
             startedAtMs={
@@ -696,6 +716,7 @@ const ChatMessageList = memo(function ChatMessageList({
             onSteerNextRound={onSteerNextRound}
             steerDisabled={steerDisabled}
             onArchiveFindings={onArchiveFindings}
+            onOpenStepSession={handleOpenPlanStepSession}
           />
         )
       return (
@@ -740,6 +761,7 @@ const ChatMessageList = memo(function ChatMessageList({
       onRetryUserMessage,
       onForkUserMessage,
       handleOpenAgentExecution,
+      handleOpenPlanStepSession,
       handleOpenLocalFile,
       assistantForkAnchors,
       userMessageStates

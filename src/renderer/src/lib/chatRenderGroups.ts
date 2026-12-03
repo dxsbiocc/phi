@@ -316,6 +316,9 @@ export function groupMessages(
   }
 
   for (const message of messages) {
+    if (message.role === 'agent_execution' && message.hiddenFromTranscript) {
+      continue
+    }
     if (message.role === 'user') {
       flushTurn()
       groups.push({ kind: 'single', key: message.id, item: message })

@@ -35,7 +35,7 @@ export function agentRunLostKey(target: AgentRunControlTarget): string {
 }
 
 function isRunningCard(item: ChatItem): item is AgentExecutionItem {
-  return item.role === 'agent_execution' && item.status === 'running'
+  return item.role === 'agent_execution' && item.status === 'running' && !item.hiddenFromTranscript
 }
 
 function currentStepName(item: AgentExecutionItem): string | undefined {

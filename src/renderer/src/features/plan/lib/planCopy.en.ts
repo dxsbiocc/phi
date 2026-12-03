@@ -88,6 +88,7 @@ export const planEnglish = {
   planRunStopped: (goal: string) => `Plan stopped: ${goal}`,
   expandStep: (title: string) => `Expand step ${title}`,
   collapseStep: (title: string) => `Collapse step ${title}`,
+  openStepSession: 'Open step session',
   collapseSummary: 'Collapse plan summary',
   expandSummary: 'Expand plan summary',
   awaitingReview: 'Awaiting review',

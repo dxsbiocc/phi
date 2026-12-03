@@ -5,6 +5,7 @@ import {
   type SessionEventPersistenceDeps,
   type SessionEventPersistenceRun
 } from '../agent/session/session-event-persistence'
+import { persistHostAgentExecutionEvent } from '../agent/session/host-agent-execution-persistence'
 import {
   StreamingEventCoalescer,
   type StreamingEventCoalescerOptions
@@ -248,13 +249,23 @@ class CreatedSessionEventsService<
     this.stopCreatedSessionForPermanentProviderError(run, summary, result.session)
     const phiSessionId =
       run?.phiSessionId ?? this.deps.state.sessionKeys.phiSessionIdFor(context.sessionKey)
-    const persistedSummary = run
-      ? this.persistSessionEvent(run, summary)
-      : phiSessionId
-        ? (this.persistSdkCompactionNotice(phiSessionId, undefined, summary) ??
-          this.persistSdkShakeEvent(phiSessionId, undefined, summary) ??
-          summary)
-        : summary
+    const hostExecutionSummary = phiSessionId
+      ? persistHostAgentExecutionEvent(phiSessionId, run?.runId, summary, {
+          storage: this.deps.persistence.storage,
+          redactSensitiveText: this.deps.runtime.redactSensitiveText,
+          redactStructuredValue: this.deps.persistence.redactStructuredValue,
+          createdAtFromSummary: this.createdAtFromSummary
+        })
+      : null
+    const persistedSummary =
+      hostExecutionSummary ??
+      (run
+        ? this.persistSessionEvent(run, summary)
+        : phiSessionId
+          ? (this.persistSdkCompactionNotice(phiSessionId, undefined, summary) ??
+            this.persistSdkShakeEvent(phiSessionId, undefined, summary) ??
+            summary)
+          : summary)
     this.coalescer.publish(
       this.buildPublishPayload(persistedSummary, phiSessionId, context, result),
       context.sessionKey

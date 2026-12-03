@@ -1,3 +1,4 @@
+import type { BackgroundAgentJob } from '../../../../shared/backgroundJobTypes'
 import { jobsCopy } from './lib/jobsCopy'
 import { OverlayScroll } from '../../components/OverlayScroll'
 import { useUiLanguage } from '../../lib/i18n'
@@ -52,7 +53,9 @@ function PinnedAppUpdateSlot({
 }
 
 export function BackgroundJobsPanel({
+  currentSessionPath,
   onOpenSession,
+  onOpenAgentJobSession,
   onOpenWrapper,
   requestedConnectorJobId,
   onRequestedConnectorJobHandled,
@@ -61,7 +64,9 @@ export function BackgroundJobsPanel({
   onOpenSetupAgent,
   onOpenSetupTerminal
 }: {
+  currentSessionPath?: string | null
   onOpenSession: (path: string) => void
+  onOpenAgentJobSession?: (job: BackgroundAgentJob) => void
   onOpenWrapper?: (canonicalId: string) => void
   requestedConnectorJobId?: string | null
   onRequestedConnectorJobHandled?: (id: string) => void
@@ -271,10 +276,12 @@ export function BackgroundJobsPanel({
           item={selected}
           nowMs={nowMs}
           busy={busyKey === selected.key}
+          currentSessionPath={currentSessionPath}
           onBack={() => setSelectedKey(null)}
           onStop={stopJob}
           {...(canRetry(selected) ? { onRetry: retryJob } : {})}
           onOpenSession={onOpenSession}
+          {...(onOpenAgentJobSession ? { onOpenAgentJobSession } : {})}
           {...(onOpenWrapper ? { onOpenWrapper } : {})}
           {...(onOpenSetupAgent ? { onOpenSetupAgent } : {})}
           {...(onOpenSetupTerminal ? { onOpenSetupTerminal } : {})}

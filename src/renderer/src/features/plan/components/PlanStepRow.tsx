@@ -7,11 +7,18 @@ import type {
   PlanRunTimelineStepSnapshot,
   PlanStepStatus
 } from '../../../../../shared/planRunTypes'
+import { LabeledIconButton } from '../../../components/LabeledIconButton'
 import MarkdownContent from '../../../components/MarkdownContent'
 import { PhiIcons } from '../../../icons'
 import { formatAgentDuration } from '../../../lib/agentRunsOverview'
+import { useUiLanguage } from '../../../lib/i18n'
 import { planCopy } from '../lib/planCopy'
-import { isPlanStepExpandable, planStepActions, planStepDurationMs } from '../lib/planRunView'
+import {
+  canOpenPlanStepSession,
+  isPlanStepExpandable,
+  planStepActions,
+  planStepDurationMs
+} from '../lib/planRunView'
 import { PlanAccessMark } from './PlanAccessMark'
 import { PlanFailureActions } from './PlanFailureActions'
 import { PlanStepAgentBadge } from './PlanStepAgentBadge'
@@ -30,6 +37,7 @@ type PlanStepRowProps = {
   onSkip: () => void
   onReplan?: () => void
   onStop: () => void
+  onOpenStepSession?: (step: PlanRunTimelineStepSnapshot) => void
   isLast?: boolean
 }
 
@@ -254,13 +262,16 @@ export function PlanStepRow({
   onSkip,
   onReplan,
   onStop,
+  onOpenStepSession,
   isLast = false
 }: PlanStepRowProps): React.JSX.Element {
+  useUiLanguage()
   const rowRef = useRef<HTMLDivElement | null>(null)
   const expandable = isPlanStepExpandable(run, step)
   const expansion = usePlanStepExpansion({ run, step, expandable, details, loadDetails, rowRef })
   const actions = planStepActions(run, step.id)
   const tone = stepTone(step.status)
+  const showSessionButton = Boolean(onOpenStepSession && canOpenPlanStepSession(step))
   return (
     <Box ref={rowRef}>
       <PlanTimelineStep
@@ -279,6 +290,19 @@ export function PlanStepRow({
           </Stack>
         }
         meta={<StepHeader step={step} />}
+        trailingAction={
+          showSessionButton ? (
+            <LabeledIconButton
+              label={planCopy.openStepSession}
+              size="small"
+              data-phi-open-step-session={step.id}
+              onClick={() => onOpenStepSession?.(step)}
+              sx={{ width: 24, height: 24, color: 'text.secondary' }}
+            >
+              <PhiIcons.action.openDefault size={14} aria-hidden />
+            </LabeledIconButton>
+          ) : undefined
+        }
         expanded={expandable && expansion.expanded}
         toggleLabel={
           expandable

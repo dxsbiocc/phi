@@ -163,6 +163,7 @@ function PlanTimelineStepTitle({
         display: 'flex',
         alignItems: 'center',
         gap: 1,
+        flex: 1,
         minWidth: 0,
         mx: -0.5,
         px: 0.5,
@@ -195,6 +196,7 @@ export function PlanTimelineStep({
   title,
   titleEnd,
   meta,
+  trailingAction,
   expanded,
   onToggle,
   toggleLabel,
@@ -210,6 +212,7 @@ export function PlanTimelineStep({
   title: string
   titleEnd?: ReactNode
   meta?: ReactNode
+  trailingAction?: ReactNode
   expanded?: boolean
   onToggle?: () => void
   toggleLabel?: string
@@ -242,15 +245,22 @@ export function PlanTimelineStep({
           mark={mark}
         />
         <Box sx={{ flex: 1, minWidth: 0, pb: isLast ? 0 : 2 }}>
-          <PlanTimelineStepTitle
-            title={title}
-            titleEnd={titleEnd}
-            meta={meta}
-            interactive={interactive}
-            expanded={expanded}
-            onToggle={onToggle}
-            toggleLabel={toggleLabel}
-          />
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, minWidth: 0 }}>
+            <PlanTimelineStepTitle
+              title={title}
+              titleEnd={titleEnd}
+              meta={meta}
+              interactive={interactive}
+              expanded={expanded}
+              onToggle={onToggle}
+              toggleLabel={toggleLabel}
+            />
+            {trailingAction ? (
+              <Box sx={{ flex: 'none', display: 'inline-flex', alignItems: 'center' }}>
+                {trailingAction}
+              </Box>
+            ) : null}
+          </Box>
           {children && onToggle ? (
             <Collapse
               in={expanded}

@@ -2,6 +2,7 @@ import type { ChatItem } from '../types'
 import type { AgentExecutionItem, AgentExecutionStep } from './agentExecutionTypes'
 import { agentDisplayNameFromCall } from '../../../shared/agentDisplayName'
 import { stripAgentReportMetadata } from '../../../shared/agentReportText'
+import { isHostAgentExecutionId } from '../../../shared/hostAgentExecution'
 
 function runIdField(runId?: unknown): { runId: string } | Record<string, never> {
   return typeof runId === 'string' && runId ? { runId } : {}
@@ -70,6 +71,10 @@ type AgentRowEvent = {
   toolCallId?: string
   toolName?: string
   agentName?: string
+  agentRunId?: unknown
+  agentSessionId?: unknown
+  background?: boolean
+  hiddenFromTranscript?: boolean
   task?: string
   args?: unknown
   createdAt?: string
@@ -90,16 +95,40 @@ export function ensureAgentExecution(items: ChatItem[], event: AgentRowEvent): n
       (!item.runId || !event.runId || item.runId === event.runId)
   )
   const previous = items[index]
-  if (previous?.role === 'agent_execution') return index
-  const preview = previous?.role === 'tool' ? previous : undefined
   const task = event.task ?? agentTaskFromArgs(event.args) ?? ''
   const args = event.args ?? (task ? { task } : undefined)
   const isStart = event.type === 'agent_execution_started' || event.type === 'tool_execution_start'
+  const hiddenFromTranscript = event.hiddenFromTranscript === true || isHostAgentExecutionId(id)
+  const background = event.background === true || isHostAgentExecutionId(id)
+  if (previous?.role === 'agent_execution') {
+    if (isStart && (!previous.task || event.agentRunId || event.agentSessionId)) {
+      items[index] = {
+        ...previous,
+        ...agentRunRefFields(event),
+        ...(background ? { background: true } : {}),
+        ...(hiddenFromTranscript ? { hiddenFromTranscript: true } : {}),
+        ...(event.agentName ? { agentName: event.agentName } : {}),
+        ...(task && !previous.task
+          ? {
+              task,
+              argsPreview: task || toolArgsPreview(args) || previous.argsPreview,
+              argsJson: argsJsonFrom(args) || previous.argsJson
+            }
+          : {}),
+        ...(event.createdAt && !previous.createdAt ? { createdAt: event.createdAt } : {})
+      }
+    }
+    return index
+  }
+  const preview = previous?.role === 'tool' ? previous : undefined
   const createdAt = (isStart ? event.createdAt : undefined) ?? preview?.createdAt ?? event.createdAt
   const card: AgentExecutionItem = {
     id,
     role: 'agent_execution',
     ...runIdField(event.runId ?? preview?.runId),
+    ...agentRunRefFields(event),
+    ...(background ? { background: true } : {}),
+    ...(hiddenFromTranscript ? { hiddenFromTranscript: true } : {}),
     agentName:
       event.agentName ?? agentDisplayNameFromCall(event.toolName ?? preview?.toolName) ?? 'Agent',
     task,
@@ -301,6 +330,7 @@ export function applyAgentCompletedTimelineEvent(
     runId?: string
     toolCallId?: string
     agentName?: string
+    hiddenFromTranscript?: boolean
     isError?: boolean
     cancelled?: boolean
     finalReport?: string
@@ -309,17 +339,23 @@ export function applyAgentCompletedTimelineEvent(
     finalReportTruncated?: boolean
     finalReportArtifact?: unknown
     toolCalls?: number
+    durationMs?: number
     error?: string
     createdAt?: string
-  }
+  } & AgentRunRefMessage
 ): void {
   const index = ensureAgentExecution(items, message)
   const current = items[index]
   if (current.role !== 'agent_execution') return
   const finalReportArtifact = toolOutputArtifactFrom(message.finalReportArtifact)
-  const durationMs = durationBetween(current.createdAt, message.createdAt)
+  const durationMs =
+    typeof message.durationMs === 'number' && Number.isFinite(message.durationMs)
+      ? Math.max(0, message.durationMs)
+      : durationBetween(current.createdAt, message.createdAt)
   items[index] = {
     ...current,
+    ...agentRunRefFields(message),
+    ...(message.hiddenFromTranscript === true ? { hiddenFromTranscript: true } : {}),
     agentName: message.agentName ?? current.agentName,
     status: message.isError ? 'error' : 'done',
     // A stopped run is not a failure: do not surface the recovery reason as an error.

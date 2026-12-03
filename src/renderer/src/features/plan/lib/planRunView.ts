@@ -93,6 +93,24 @@ const EXPANDABLE_PLAN_STEP_STATUSES = new Set<PlanStepStatus>([
   'cancelled'
 ])
 
+const STEP_SESSION_STATUSES = new Set<PlanStepStatus>([
+  'running',
+  'done',
+  'failed',
+  'interrupted',
+  'cancelled'
+])
+
+export function canOpenPlanStepSession(
+  step: Pick<PlanRunTimelineStepSnapshot, 'status' | 'agentRunId'>
+): boolean {
+  return (
+    Boolean(step.agentRunId) &&
+    !/:launch-\d+$/.test(step.agentRunId ?? '') &&
+    STEP_SESSION_STATUSES.has(step.status)
+  )
+}
+
 export function isPlanStepExpandable(
   run: PlanRunViewState,
   step: PlanRunTimelineStepSnapshot
