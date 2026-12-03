@@ -12,6 +12,7 @@ export interface HostConfirmationPromptRun {
   cwd: string
   projectId?: string
   sessionGeneration: number
+  detached?: boolean
 }
 
 interface ConfirmationProject {
@@ -29,6 +30,7 @@ export interface HostConfirmationDeps {
   }
   runs: {
     findByRuntimeSessionId(runtimeSessionId: string): HostConfirmationPromptRun | null
+    findDetachedByRuntimeSessionId?(runtimeSessionId: string): HostConfirmationPromptRun | null
     sessionPath(sessionId: string): string
   }
   projects: {
@@ -52,6 +54,17 @@ export interface HostConfirmationDeps {
     markCancelled(sessionId: string, requestId: string): void
     sendCancelled(requestId: string): void
     notifySessionChanged(): void
+    backgroundApprovals?: {
+      requested(request: {
+        sessionId: string
+        agentRunId: string
+        approvalId: string
+        toolName: string
+        summary: string
+        cwd: string
+      }): void
+      resolved(approvalId: string, decision: ApprovalDecision): void | Promise<void>
+    }
   }
   capability: {
     assertCurrent(context: PhiHostRequestContext): void
@@ -71,7 +84,11 @@ function approvalContext(
   context: PhiHostRequestContext,
   deps: HostConfirmationDeps
 ): ApprovalContext | null {
-  const run = deps.runs.findByRuntimeSessionId(runtimeSessionId)
+  const run =
+    deps.runs.findByRuntimeSessionId(runtimeSessionId) ??
+    (context.agentRunId
+      ? (deps.runs.findDetachedByRuntimeSessionId?.(runtimeSessionId) ?? null)
+      : null)
   if (!run || !context.signal || !context.toolCallId) return null
   const project = run.projectId
     ? deps.projects.getById(run.projectId)
@@ -167,18 +184,36 @@ async function confirmHostToolApproval(
 ): Promise<boolean> {
   const approval = approvalContext(runtimeSessionId, toolName, summary, context, deps)
   if (!approval) return false
-  deps.approvals.markNeedsApproval(
-    approval.run.phiSessionId,
-    approval.request.requestId,
-    approval.request
-  )
+  const background =
+    approval.run.detached && context.agentRunId ? deps.approvals.backgroundApprovals : undefined
+  if (background && context.agentRunId) {
+    background.requested({
+      sessionId: approval.run.phiSessionId,
+      agentRunId: context.agentRunId,
+      approvalId: approval.request.requestId,
+      toolName,
+      summary,
+      cwd: approval.run.cwd
+    })
+  } else {
+    deps.approvals.markNeedsApproval(
+      approval.run.phiSessionId,
+      approval.request.requestId,
+      approval.request
+    )
+  }
   const decision = await deps.approvals.request(
     approval.request,
     approval.signal,
     deps.approvals.getActiveWindow
   )
-  recordApprovalDecision(approval, decision, deps)
-  deps.approvals.notifySessionChanged()
+  if (background) {
+    if (decision === 'cancelled') deps.approvals.sendCancelled(approval.request.requestId)
+    await background.resolved(approval.request.requestId, decision)
+  } else {
+    recordApprovalDecision(approval, decision, deps)
+    deps.approvals.notifySessionChanged()
+  }
   return decision === 'approved'
 }
 

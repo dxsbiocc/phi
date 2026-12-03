@@ -106,8 +106,38 @@ function hasContextUsageSource(
   )
 }
 
-function isRemoteSessionBusy(remote: boolean, status: SessionStatus): boolean {
-  return remote && (status === 'running' || status === 'needs_approval' || status === 'needs_input')
+const REMOTE_CONTEXT_USAGE_TIMEOUT_MS = 5_000
+
+function isLegacyRemoteSessionBusy(
+  manifest: PhiSessionManifest | null,
+  remote: boolean,
+  status: SessionStatus
+): boolean {
+  const legacyRemote = remote && !manifest?.kernelRuntimeRef && Boolean(manifest?.runtimeRef)
+  return (
+    legacyRemote &&
+    (status === 'running' || status === 'needs_approval' || status === 'needs_input')
+  )
+}
+
+async function readContextUsageWithTimeout<T>(
+  operation: Promise<T>,
+  timeoutMs: number
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      operation,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error('Remote context usage request timed out'))
+        }, timeoutMs)
+        timer.unref?.()
+      })
+    ])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
 }
 
 function isSameContextIdentity(
@@ -119,6 +149,24 @@ function isSameContextIdentity(
     (latest.phiSessionId ?? null) === identity.phiSessionId &&
     latest.sessionGeneration === identity.sessionGeneration
   )
+}
+
+async function readKernelBackedRemoteContextUsage(
+  options: CurrentContextUsageOptions
+): Promise<CurrentContextUsage['usage']> {
+  try {
+    const result = await readContextUsageWithTimeout(
+      getCurrentResolvedSessionIfReady(options.getCurrentLifecycle),
+      REMOTE_CONTEXT_USAGE_TIMEOUT_MS
+    )
+    if (!result) return null
+    return await readContextUsageWithTimeout(
+      result.session.getContextUsage(),
+      REMOTE_CONTEXT_USAGE_TIMEOUT_MS
+    )
+  } catch {
+    return null
+  }
 }
 
 export async function getCurrentContextUsage(
@@ -140,16 +188,24 @@ export async function getCurrentContextUsage(
   const remote = manifest?.projectLocation?.kind === 'ssh'
   if (
     !hasContextUsageSource(options, sessionKey, snapshot, manifest, remote) ||
-    isRemoteSessionBusy(remote, current.status)
+    isLegacyRemoteSessionBusy(manifest, remote, current.status)
   ) {
     return { ...identity, usage: null }
   }
 
-  const result = remote
-    ? await getCurrentResolvedSessionIfReady(options.getCurrentLifecycle)
-    : await options.getAgentSession(sessionKey, snapshot)
-  if (!result) return { ...identity, usage: null }
-  const usage = await result.session.getContextUsage()
+  const kernelBackedRemote =
+    remote && (Boolean(manifest?.kernelRuntimeRef) || !manifest?.runtimeRef)
+  let usage: CurrentContextUsage['usage']
+  if (kernelBackedRemote) {
+    usage = await readKernelBackedRemoteContextUsage(options)
+    if (!usage) return { ...identity, usage: null }
+  } else {
+    const result = remote
+      ? await getCurrentResolvedSessionIfReady(options.getCurrentLifecycle)
+      : await options.getAgentSession(sessionKey, snapshot)
+    if (!result) return { ...identity, usage: null }
+    usage = await result.session.getContextUsage()
+  }
   return isSameContextIdentity(options.getCurrentPayload(), identity)
     ? { ...identity, usage }
     : { ...identity, usage: null }

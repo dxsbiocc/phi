@@ -33,6 +33,8 @@ export interface AgentExecutionItem {
   agentSessionId?: string
   /** Started with `background: true`: it carries on after the chat run that started it is over. */
   background?: boolean
+  /** Host-dispatched runs (e.g. PlanStep) open in a subagent tab without rendering a duplicate chat card. */
+  hiddenFromTranscript?: boolean
   /** Somebody stopped it: it did not fail, so it is not an error. */
   cancelled?: boolean
   /** What the user told the agent while it ran, oldest first. */

@@ -82,6 +82,7 @@ export const planChinese = {
   planRunStopped: (goal: string) => `计划已停止：${goal}`,
   expandStep: (title: string) => `展开步骤“${title}”`,
   collapseStep: (title: string) => `收起步骤“${title}”`,
+  openStepSession: '查看步骤会话',
   collapseSummary: '收起计划摘要',
   expandSummary: '展开计划摘要',
   awaitingReview: '等待评审',

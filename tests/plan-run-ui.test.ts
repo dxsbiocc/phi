@@ -659,3 +659,83 @@ test('stopping a plan during a replan ends the replan turn first, then stops the
   await stopPlan({ ...base, replanPending: false }, stopTurn)
   assert.deepEqual(calls, ['plan'])
 })
+
+test('plan step rows render an Open step session button for running and settled agent runs across languages', () => {
+  const snapshot: PlanRunTimelineSnapshot = {
+    ...run,
+    status: 'running',
+    pause: undefined,
+    steps: [
+      {
+        id: 'done-step',
+        title: 'Inspect code',
+        access: 'read',
+        dependsOn: [],
+        agent: 'PlanStep',
+        status: 'done',
+        attempts: 1,
+        agentRunId: 'run_1',
+        missingInputs: []
+      },
+      {
+        id: 'running-step',
+        title: 'Run benchmark',
+        access: 'write',
+        dependsOn: ['done-step'],
+        agent: 'PlanStep',
+        status: 'running',
+        attempts: 1,
+        agentRunId: 'run_2',
+        missingInputs: []
+      },
+      {
+        id: 'preflight-fail',
+        title: 'Preflight blocked',
+        access: 'read',
+        dependsOn: [],
+        status: 'failed',
+        attempts: 1,
+        agentRunId: 'plan-1:preflight-fail:launch-1',
+        missingInputs: []
+      },
+      {
+        id: 'pending-step',
+        title: 'Summarize',
+        access: 'read',
+        dependsOn: ['running-step'],
+        status: 'pending',
+        attempts: 0,
+        missingInputs: []
+      }
+    ]
+  }
+  setUiLanguage('zh-CN')
+  const zhMarkup = renderToStaticMarkup(
+    createElement(
+      ThemeProvider,
+      { theme: createTheme() },
+      createElement(PlanRunPanel, {
+        controller: { ...controller(), run: snapshot },
+        onOpenStepSession: () => undefined
+      })
+    )
+  )
+  assert.match(zhMarkup, /data-phi-open-step-session="done-step"/)
+  assert.match(zhMarkup, /data-phi-open-step-session="running-step"/)
+  assert.doesNotMatch(zhMarkup, /data-phi-open-step-session="preflight-fail"/)
+  assert.doesNotMatch(zhMarkup, /data-phi-open-step-session="pending-step"/)
+  assert.match(zhMarkup, /aria-label="查看步骤会话"/)
+
+  setUiLanguage('en')
+  const enMarkup = renderToStaticMarkup(
+    createElement(
+      ThemeProvider,
+      { theme: createTheme() },
+      createElement(PlanRunPanel, {
+        controller: { ...controller(), run: snapshot },
+        onOpenStepSession: () => undefined
+      })
+    )
+  )
+  assert.match(enMarkup, /aria-label="Open step session"/)
+})

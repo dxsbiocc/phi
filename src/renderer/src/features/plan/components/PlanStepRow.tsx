@@ -7,11 +7,19 @@ import type {
   PlanRunTimelineStepSnapshot,
   PlanStepStatus
 } from '../../../../../shared/planRunTypes'
+import { LabeledIconButton } from '../../../components/LabeledIconButton'
 import MarkdownContent from '../../../components/MarkdownContent'
 import { PhiIcons } from '../../../icons'
 import { formatAgentDuration } from '../../../lib/agentRunsOverview'
+import { useUiLanguage } from '../../../lib/i18n'
+import { useWallClockNow, type WallClockTicker } from '../../../lib/wallClockTicker'
 import { planCopy } from '../lib/planCopy'
-import { isPlanStepExpandable, planStepActions, planStepDurationMs } from '../lib/planRunView'
+import {
+  canOpenPlanStepSession,
+  isPlanStepExpandable,
+  planStepActions,
+  planStepDurationMs
+} from '../lib/planRunView'
 import { PlanAccessMark } from './PlanAccessMark'
 import { PlanFailureActions } from './PlanFailureActions'
 import { PlanStepAgentBadge } from './PlanStepAgentBadge'
@@ -30,6 +38,7 @@ type PlanStepRowProps = {
   onSkip: () => void
   onReplan?: () => void
   onStop: () => void
+  onOpenStepSession?: (step: PlanRunTimelineStepSnapshot) => void
   isLast?: boolean
 }
 
@@ -42,8 +51,15 @@ function stepTone(status: PlanStepStatus): PlanTimelineTone {
   return 'pending'
 }
 
-function StepHeader({ step }: { step: PlanRunTimelineStepSnapshot }): React.JSX.Element {
-  const duration = planStepDurationMs(step)
+export function StepHeader({
+  step,
+  ticker
+}: {
+  step: PlanRunTimelineStepSnapshot
+  ticker?: WallClockTicker
+}): React.JSX.Element {
+  const nowMs = useWallClockNow(step.status === 'running' || step.status === 'launching', ticker)
+  const duration = planStepDurationMs(step, nowMs)
   const durationLabel = duration !== null ? formatAgentDuration(duration) : ''
   const attemptsLabel = step.attempts > 1 ? planCopy.attempts(step.attempts) : ''
   return (
@@ -241,6 +257,34 @@ function usePlanStepExpansion({
   }
 }
 
+const REPORT_SCROLL_SX = {
+  minWidth: 0,
+  maxWidth: '100%',
+  maxHeight: 'min(36vh, 320px)',
+  overflow: 'auto'
+} as const
+
+function StepOpenSessionButton({
+  step,
+  onOpenStepSession
+}: {
+  step: PlanRunTimelineStepSnapshot
+  onOpenStepSession?: (step: PlanRunTimelineStepSnapshot) => void
+}): React.JSX.Element | undefined {
+  if (!onOpenStepSession || !canOpenPlanStepSession(step)) return undefined
+  return (
+    <LabeledIconButton
+      label={planCopy.openStepSession}
+      size="small"
+      data-phi-open-step-session={step.id}
+      onClick={() => onOpenStepSession(step)}
+      sx={{ width: 24, height: 24, color: 'text.secondary' }}
+    >
+      <PhiIcons.action.openDefault size={14} aria-hidden />
+    </LabeledIconButton>
+  )
+}
+
 export function PlanStepRow({
   run,
   step,
@@ -254,8 +298,10 @@ export function PlanStepRow({
   onSkip,
   onReplan,
   onStop,
+  onOpenStepSession,
   isLast = false
 }: PlanStepRowProps): React.JSX.Element {
+  useUiLanguage()
   const rowRef = useRef<HTMLDivElement | null>(null)
   const expandable = isPlanStepExpandable(run, step)
   const expansion = usePlanStepExpansion({ run, step, expandable, details, loadDetails, rowRef })
@@ -279,6 +325,7 @@ export function PlanStepRow({
           </Stack>
         }
         meta={<StepHeader step={step} />}
+        trailingAction={StepOpenSessionButton({ step, onOpenStepSession })}
         expanded={expandable && expansion.expanded}
         toggleLabel={
           expandable
@@ -295,14 +342,7 @@ export function PlanStepRow({
       >
         {expandable ? (
           <>
-            <Box
-              sx={{
-                minWidth: 0,
-                maxWidth: '100%',
-                maxHeight: 'min(36vh, 320px)',
-                overflow: 'auto'
-              }}
-            >
+            <Box sx={REPORT_SCROLL_SX}>
               <StepReport step={step} details={details} loading={expansion.loading} cwd={cwd} />
             </Box>
             <StepActions

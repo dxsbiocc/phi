@@ -127,7 +127,7 @@ type ViewProps = {
   onAcknowledgeActiveSession?: () => void
   onGoSettings: () => void
   onOpenBackgroundJobs: () => void
-  onOpenAgentSession?: (item: AgentExecutionItem) => void
+  onOpenAgentSession?: (item: AgentExecutionItem, options?: { title?: string }) => void
   sessionMode: SessionMode
   onSelectSessionMode: (mode: SessionMode) => void
   disableSessionModeSelect?: boolean
@@ -257,7 +257,10 @@ function ChatView({
   const contextUsage = useContextUsage(
     contextUsageTarget,
     selectedModel ? `${selectedModel.providerId}/${selectedModel.modelId}` : null,
-    isGenerating || contextCompacting,
+    isGenerating ||
+      contextCompacting ||
+      Boolean(pendingApproval) ||
+      Boolean(pendingUserInteraction),
     contextUsageRefreshKey
   )
   const inputRef = useRef<ComposerTextEditorHandle | null>(null)

@@ -13,15 +13,16 @@ import {
   type PhiExtensionConfig
 } from '../phi-extension'
 import { toOmpCustomTool } from '../tool-adapter'
-import { withNativeWireProjection } from './native-wire-stream'
-import { withCurrentCursorRoute } from '../cursor-model-routing'
+import { registerNativeProxyFetchRoute } from './native-wire-stream'
+import { createModelAccessStreamFn } from './cursor-stream-reconnect'
 import {
   allowApprovalWaits,
   applyAutoCompactionOverrides,
   applyForeignHomeSkillsPolicy,
   createPhiSettings,
   disableBundledSdkPersonality,
-  disableNativeTaskTool
+  disableNativeTaskTool,
+  disableSpeculativeCompactionDeferral
 } from './settings'
 import { normalizeProjectMemorySettings } from '../../../../shared/projectMemoryTypes'
 import { followSessionModelForSubagents } from './subagent-model-role'
@@ -67,7 +68,7 @@ import { createSessionToolRegistry } from './tool-registry'
 import { serializeSessionState } from './tool-support'
 import { installAutoWorkModeBatchGuard } from './auto-work-mode-guard'
 import { createResearchReadExtension } from './research-read-extension'
-import { createLiveResourcePromptExtension } from './live-resource-prompt'
+import { createLiveResourcePromptExtension, liveResourceBlock } from './live-resource-prompt'
 import {
   bindSessionEnvironment,
   sessionContextFiles,
@@ -114,6 +115,8 @@ export async function createSession(
     modelAccess?: Pick<RuntimeContext, 'authStorage' | 'modelRegistry'> & {
       requestFetch?: typeof globalThis.fetch
       cursorBaseUrl?: () => string | undefined
+      waitUntilReady?: (signal?: AbortSignal) => Promise<unknown>
+      onChange?: (listener: () => void) => () => void
     }
     kernelServices?: KernelRuntimeServices
   } = {}
@@ -131,6 +134,7 @@ export async function createSession(
   const baseSettings = await Settings.init({ cwd: settingsCwd, agentDir })
   const settings = await baseSettings.cloneForCwd(settingsCwd)
   applyAutoCompactionOverrides(settings, autoCompactionOverrides(record.autoCompaction))
+  disableSpeculativeCompactionDeferral(settings)
   allowApprovalWaits(settings)
   applyForeignHomeSkillsPolicy(settings)
   disableNativeTaskTool(settings)
@@ -309,6 +313,7 @@ export async function createSession(
   const mcpLeases = leasedMcp?.leases ?? new Map<string, EnvironmentLease>()
   let created: CreateAgentSessionResult | undefined
   let stopNativeTaskRunNotices: (() => void) | undefined
+  let stopModelAccessSync: (() => void) | undefined
   let desktopMcp: Awaited<ReturnType<typeof loadDesktopMcpHostTools>> | undefined
   try {
     const mcpTools = leasedMcp ? (await leasedMcp.manager.discoverAndConnect()).tools : undefined
@@ -349,7 +354,8 @@ export async function createSession(
                 resources
               })
             }),
-            ...(memoryBlock ? [memoryBlock] : [])
+            ...(memoryBlock ? [memoryBlock] : []),
+            ...(resources ? [liveResourceBlock(resources, resourceSnapshot, true)] : [])
           ],
       ...(selectedModel ? { model: selectedModel } : {}),
       ...(resources ? { resourceLoader: resources } : {}),
@@ -373,19 +379,38 @@ export async function createSession(
     })
     created = result
     const access = dependencies.modelAccess
-    if (access?.requestFetch || access?.cursorBaseUrl) {
+    if (access?.requestFetch || access?.cursorBaseUrl || access?.waitUntilReady) {
       const upstream = result.session.agent.streamFn
       const requestFetch = access.requestFetch
-      result.session.agent.streamFn = (model, context, options) => {
-        const routed = withCurrentCursorRoute(model, access.cursorBaseUrl?.())
-        return upstream(
-          routed,
-          context,
-          requestFetch
-            ? { ...options, fetch: withNativeWireProjection(requestFetch, routed) }
-            : options
-        )
+      const proxyRoute = requestFetch ? registerNativeProxyFetchRoute(requestFetch) : undefined
+      const syncModelRoutes = (): void => {
+        if (proxyRoute) {
+          for (const candidate of access.modelRegistry.getAll()) {
+            if (candidate.transport === 'pi-native' && candidate.baseUrl) {
+              proxyRoute.addEndpoint(`${candidate.baseUrl.replace(/\/+$/, '')}/v1/pi/stream`)
+            }
+          }
+        }
+        const cursorUrl = access.cursorBaseUrl?.()
+        const activeModel = result.session.agent.state.model
+        if (cursorUrl && activeModel?.provider === 'cursor' && activeModel.baseUrl !== cursorUrl) {
+          activeModel.baseUrl = cursorUrl
+        }
       }
+      syncModelRoutes()
+      const unbindAccessChange = access.onChange?.(syncModelRoutes)
+      stopModelAccessSync = () => {
+        unbindAccessChange?.()
+        proxyRoute?.dispose()
+      }
+      result.session.agent.streamFn = createModelAccessStreamFn(upstream, {
+        ...(requestFetch ? { requestFetch } : {}),
+        ...(access.cursorBaseUrl ? { cursorBaseUrl: () => access.cursorBaseUrl?.() } : {}),
+        ...(access.waitUntilReady
+          ? { waitUntilReady: (signal) => access.waitUntilReady!(signal) }
+          : {}),
+        ...(access.onChange ? { onChange: (listener) => access.onChange!(listener) } : {})
+      })
     }
     installAutoWorkModeBatchGuard(result.session.agent, workMode === 'auto')
     if (leasedMcp) {
@@ -430,6 +455,7 @@ export async function createSession(
       applyResourceReload,
       stopAgentRunNotices,
       stopNativeTaskRunNotices,
+      ...(stopModelAccessSync ? { stopModelAccessSync } : {}),
       ...(stopKernelAgentRunNotices ? { stopKernelAgentRunNotices } : {}),
       ...(dependencies.kernelServices?.plans
         ? { kernelPlanRuntime: dependencies.kernelServices.plans }
@@ -449,6 +475,7 @@ export async function createSession(
     }
   } catch (error) {
     stopNativeTaskRunNotices?.()
+    stopModelAccessSync?.()
     stopKernelAgentRunNotices?.()
     try {
       await created?.session.dispose()

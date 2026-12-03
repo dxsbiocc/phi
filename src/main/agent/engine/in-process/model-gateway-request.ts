@@ -197,6 +197,7 @@ function validateContext(value: unknown): Context {
     reject('context_invalid_shape', 'messages')
   if (
     value.systemPrompt !== undefined &&
+    !text(value.systemPrompt) &&
     (!Array.isArray(value.systemPrompt) ||
       value.systemPrompt.length > 64 ||
       value.systemPrompt.some((part) => !text(part)))
@@ -293,6 +294,8 @@ const localAgentOptions = new Set([
   // The native client also serializes remote-local endpoint/concurrency defaults.
   // The official gateway drops these; the desktop SDK owns its own defaults.
   'antigravityEndpointMode',
+  'anthropicSlowMode',
+  'textVerbosity',
   'maxInFlightRequests',
   'codexCompaction',
   // The remote credential row belongs to its broker snapshot. The desktop

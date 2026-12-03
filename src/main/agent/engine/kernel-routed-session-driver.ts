@@ -208,6 +208,7 @@ export class KernelRoutedSessionDriver implements RoutedSessionDriver {
   readonly agentRuns = {
     start: async (params: {
       agent?: string
+      access?: 'read' | 'write'
       task: string
       researchQuestion?: string
       requestId: string
@@ -216,19 +217,31 @@ export class KernelRoutedSessionDriver implements RoutedSessionDriver {
         await this.request('agentRuns.start', {
           requestId: params.requestId,
           ...(params.agent ? { agent: params.agent } : {}),
+          ...(params.access ? { access: params.access } : {}),
           ...(params.researchQuestion ? { researchQuestion: params.researchQuestion } : {}),
           task: params.task
         })
       )
       const runId = stringValue(result?.runId)
       if (!runId) throw new TypeError('Kernel agent run omitted its runId.')
+      const agent = stringValue(result?.agent) ?? params.agent
+      if (agent) this.binding.activeAgentRunOwners.set(runId, agent)
       return { runId }
     },
     list: async (): Promise<readonly Record<string, unknown>[]> => {
       const result = await this.request('agentRuns.list', {})
       return Array.isArray(result) ? (structuredClone(result) as Record<string, unknown>[]) : []
     },
-    resourceOwner: (runId: string) => ({ toolOwner: runId, allowedSkills: [] as string[] }),
+    resourceOwner: (runId: string) => {
+      const agent = this.binding.activeAgentRunOwners.get(runId)
+      if (!agent) return undefined
+      const definition = this.binding.params.phiAgents?.find((entry) => entry.name === agent)
+      const allowedSkills =
+        agent === 'PlanStep'
+          ? [...new Set([...(this.binding.enabledSkillNames ?? []), ...(definition?.skills ?? [])])]
+          : [...(definition?.skills ?? [])]
+      return { toolOwner: agent, allowedSkills }
+    },
     steer: async (runId: string, message: string): Promise<void> => {
       await this.request('agentRuns.steer', { runId, message })
     },
@@ -292,7 +305,14 @@ export class KernelRoutedSessionDriver implements RoutedSessionDriver {
         ...(reason ? { reason } : {})
       })
     } catch (error) {
-      if (error instanceof KernelEngineError && error.code === 'CANCELLED') return
+      if (
+        this.interrupted ||
+        this.binding.disposed ||
+        (error instanceof KernelEngineError &&
+          (error.code === 'CANCELLED' || /Kernel transport closed/i.test(error.message)))
+      ) {
+        return
+      }
       throw error
     }
   }

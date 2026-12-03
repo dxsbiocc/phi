@@ -954,3 +954,81 @@ test('agent job details keep an explicit button to open the conversation', () =>
   assert.match(markup, /打开对话/)
   assert.match(markup, /停止这个 Agent/)
 })
+
+test('agent job details show Open step/agent session, hide redundant Open conversation on active session, and scroll Last step', () => {
+  setUiLanguage('zh-CN')
+  const longLastStep = `bash ${'echo sample_qc_line; '.repeat(14)}`
+  const planStepJob: BackgroundAgentJob = {
+    ...agent,
+    agentName: 'PlanStep',
+    lastStep: longLastStep
+  }
+  const [planItem] = selectBackgroundJobs([planStepJob], []).active
+  assert.ok(planItem)
+
+  // When already viewing the parent conversation, Open conversation is hidden and Open step session is primary.
+  const activeMarkup = render(
+    createElement(BackgroundJobDetail, {
+      item: planItem,
+      nowMs: Date.parse('2026-09-27T10:00:05.000Z'),
+      busy: false,
+      currentSessionPath: planStepJob.sessionPath,
+      onBack: () => undefined,
+      onStop: () => undefined,
+      onOpenSession: () => undefined,
+      onOpenAgentJobSession: () => undefined
+    })
+  )
+  assert.match(activeMarkup, /查看步骤会话/)
+  assert.doesNotMatch(activeMarkup, /打开对话/)
+  assert.match(activeMarkup, /max-height:240px/)
+  assert.match(activeMarkup, /overflow-y:auto/)
+  assert.ok(activeMarkup.includes(longLastStep))
+
+  // Regular subagents use Open agent session; when viewing a different session, Open conversation also appears.
+  const [regularItem] = selectBackgroundJobs([agent], []).active
+  assert.ok(regularItem)
+  setUiLanguage('en')
+  const otherSessionMarkup = render(
+    createElement(BackgroundJobDetail, {
+      item: regularItem,
+      nowMs: Date.parse('2026-09-27T10:00:05.000Z'),
+      busy: false,
+      currentSessionPath: 'phi-session:other-session',
+      onBack: () => undefined,
+      onStop: () => undefined,
+      onOpenSession: () => undefined,
+      onOpenAgentJobSession: () => undefined
+    })
+  )
+  assert.match(otherSessionMarkup, /Open agent session/)
+  assert.match(otherSessionMarkup, /Open conversation/)
+
+  // Non-agent jobs (e.g. background shell commands) disable the button and show Current conversation when active.
+  const shell: BackgroundShellJob = {
+    agentSessionId: 'runtime-1',
+    jobId: 'bg_9',
+    sessionId: 'session-1',
+    sessionPath: 'phi-session:session-1',
+    sessionTitle: 'Analyze samples',
+    command: 'sleep 10',
+    state: 'running',
+    startedAt: '2026-09-27T10:02:00.000Z'
+  }
+  const [shellItem] = selectBackgroundJobs([], [], {}, [shell]).active
+  assert.ok(shellItem)
+  const activeShellMarkup = render(
+    createElement(BackgroundJobDetail, {
+      item: shellItem,
+      nowMs: Date.parse('2026-09-27T10:02:05.000Z'),
+      busy: false,
+      currentSessionPath: shell.sessionPath,
+      onBack: () => undefined,
+      onStop: () => undefined,
+      onOpenSession: () => undefined
+    })
+  )
+  assert.match(activeShellMarkup, /Current conversation/)
+  assert.doesNotMatch(activeShellMarkup, /Open conversation/)
+  setUiLanguage('zh-CN')
+})

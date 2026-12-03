@@ -14,6 +14,10 @@ export type RuntimeContext = {
   auth: PhiAuth
   authStorage: AuthStorage
   modelRegistry: ModelRegistry
+  requestFetch?: typeof globalThis.fetch
+  cursorBaseUrl?: () => string | undefined
+  waitUntilReady?: (signal?: AbortSignal) => Promise<unknown>
+  onModelAccessChange?: (listener: () => void) => () => void
 }
 
 export type RuntimeModel = NonNullable<ReturnType<ModelRegistry['find']>>

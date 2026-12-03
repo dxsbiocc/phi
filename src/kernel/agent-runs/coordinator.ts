@@ -110,7 +110,13 @@ export class KernelAgentRunCoordinator implements KernelAgentRunRuntime {
 
   async start(
     sessionId: string,
-    input: { requestId: string; agent?: string; task: string; researchQuestion?: string }
+    input: {
+      requestId: string
+      agent?: string
+      access?: 'read' | 'write'
+      task: string
+      researchQuestion?: string
+    }
   ): Promise<AgentRunSnapshotDto> {
     const started = (await this.callWorker('agentRun.start', { sessionId, ...input })) as {
       runId?: unknown

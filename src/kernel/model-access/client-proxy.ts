@@ -1,4 +1,5 @@
 import type { SafeModelDescriptor } from '../../main/agent/engine/model-gateway-types'
+import { registerNativeProxyFetchRoute } from '../../main/agent/engine/in-process/native-wire-stream'
 import {
   ModelRegistry,
   type Api,
@@ -126,6 +127,7 @@ class ClientProxyModelAccessImpl implements ClientProxyModelAccess {
   private readonly storage: AuthStorage
   private readonly store: MemoryAuthCredentialStore
   private readonly reconnect: ModelProxyReconnectController
+  private readonly nativeProxyRoute: ReturnType<typeof registerNativeProxyFetchRoute>
   private readonly listeners = new Set<ModelAccessChangeListener>()
   private readonly publishedModels = new Set<Model<Api>>()
   private readonly publishedCursorModels = new Set<Model<Api>>()
@@ -150,6 +152,7 @@ class ClientProxyModelAccessImpl implements ClientProxyModelAccess {
       onStateChanged: () => this.emitChange()
     })
     this.requestFetch = this.reconnect.fetch
+    this.nativeProxyRoute = registerNativeProxyFetchRoute(this.requestFetch)
   }
 
   get route(): ModelProxyRoute | undefined {
@@ -209,6 +212,7 @@ class ClientProxyModelAccessImpl implements ClientProxyModelAccess {
   close(): void {
     if (this.closed) return
     this.closed = true
+    this.nativeProxyRoute.dispose()
     this.cancelWaiting(new Error('Model access closed.'))
     this.listeners.clear()
     this.storage.close()
@@ -280,6 +284,7 @@ class ClientProxyModelAccessImpl implements ClientProxyModelAccess {
     }
     this.descriptors = descriptors
     this.configuredModels = Object.freeze(nextModels)
+    this.nativeProxyRoute.addEndpoint(configured.endpoint)
     this.reconnect.configured(configured.endpoint, configured.bearerToken)
     this.emitChange()
   }

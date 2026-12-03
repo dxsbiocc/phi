@@ -383,6 +383,8 @@ export type PhiHostRequestContext = {
    * SSH. The kernel owns plan state there, so the RPC-era remote proofs above do not apply.
    */
   readonly kernelOrigin?: true
+  /** Kernel run id when the host request belongs to an active kernel prompt or child run. */
+  readonly kernelRunId?: string
   /** Execution site resolved by the desktop broker, independent of the request cancellation signal. */
   readonly kernelExecutionHost?: 'local' | 'ssh'
 }
@@ -617,6 +619,7 @@ export interface PhiEngine {
     start(params: {
       sessionId: string
       agent?: string
+      access?: 'read' | 'write'
       task: string
       researchQuestion?: string
       requestId?: string
@@ -626,7 +629,7 @@ export interface PhiEngine {
     resourceOwner?(
       sessionId: string,
       runId: string
-    ): { readonly toolOwner: string; readonly allowedSkills: readonly string[] }
+    ): { readonly toolOwner: string; readonly allowedSkills: readonly string[] } | undefined
     wait?(
       params: {
         sessionId: string

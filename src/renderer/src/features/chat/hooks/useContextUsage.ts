@@ -15,21 +15,34 @@ export type ContextUsageTarget = {
 type UsageState = {
   key: string
   usage: ContextUsageSnapshot | null
+  settled: boolean
 }
 
-function shouldRefreshForEvent(
+const ACTIVE_CONTEXT_USAGE_POLL_MS = 2_000
+const IDLE_CONTEXT_USAGE_POLL_MS = 15_000
+
+const LIVE_REFRESH_EVENT_TYPES = new Set([
+  'turn_end',
+  'message_end',
+  'tool_execution_end',
+  'approval_requested',
+  'tool_approval_requested',
+  'user_interaction_requested',
+  'plan_step_updated',
+  'agent_run_finished',
+  'context_shaken',
+  'auto_compaction_end',
+  'context_compacted',
+  'agent_end'
+])
+
+export function shouldRefreshContextUsageForEvent(
   event: AgentEventSummary,
   sessionPath: string | null,
   phiSessionId: string | null,
   sessionGeneration: number
 ): boolean {
-  if (
-    event.type !== 'tool_execution_end' &&
-    event.type !== 'agent_end' &&
-    event.type !== 'auto_compaction_end' &&
-    event.type !== 'context_compacted' &&
-    !(event.type === 'message_end' && event.message?.role === 'assistant')
-  ) {
+  if (!LIVE_REFRESH_EVENT_TYPES.has(event.type)) {
     return false
   }
   if (
@@ -52,7 +65,7 @@ export function useContextUsage(
   const sessionPath = target?.sessionPath ?? null
   const phiSessionId = target?.phiSessionId ?? null
   const sessionGeneration = target?.sessionGeneration ?? 0
-  const key = JSON.stringify([sessionPath, phiSessionId, sessionGeneration, modelKey, refreshKey])
+  const key = JSON.stringify([sessionPath, phiSessionId, sessionGeneration, modelKey])
   const [state, setState] = useState<UsageState | null>(null)
   const available = Boolean(sessionPath && modelKey)
 
@@ -78,9 +91,20 @@ export function useContextUsage(
           result?.sessionPath === sessionPath &&
           result?.phiSessionId === phiSessionId &&
           result?.sessionGeneration === sessionGeneration
-        setState({ key, usage: matches ? (result?.usage ?? null) : null })
+        const nextUsage = matches ? (result?.usage ?? null) : null
+        setState((prev) => ({
+          key,
+          usage: nextUsage ?? (prev?.key === key ? prev.usage : null),
+          settled: true
+        }))
       } catch {
-        if (!cancelled) setState({ key, usage: null })
+        if (!cancelled) {
+          setState((prev) => ({
+            key,
+            usage: prev?.key === key ? prev.usage : null,
+            settled: true
+          }))
+        }
       } finally {
         refreshing = false
         if (refreshPending && !cancelled) {
@@ -91,19 +115,22 @@ export function useContextUsage(
     }
     void refresh()
     const unsubscribe = getRendererApi().onAgentEvent((event) => {
-      if (shouldRefreshForEvent(event, sessionPath, phiSessionId, sessionGeneration)) {
+      if (shouldRefreshContextUsageForEvent(event, sessionPath, phiSessionId, sessionGeneration)) {
         void refresh()
       }
     })
-    const timer = window.setInterval(() => void refresh(), isGenerating ? 3000 : 15000)
+    const timer = window.setInterval(
+      () => void refresh(),
+      isGenerating ? ACTIVE_CONTEXT_USAGE_POLL_MS : IDLE_CONTEXT_USAGE_POLL_MS
+    )
     return () => {
       cancelled = true
       window.clearInterval(timer)
       unsubscribe()
     }
-  }, [available, isGenerating, key, phiSessionId, sessionGeneration, sessionPath])
+  }, [available, isGenerating, key, phiSessionId, refreshKey, sessionGeneration, sessionPath])
 
   if (!available) return { usage: null, loading: false }
   if (state?.key !== key) return { usage: null, loading: true }
-  return { usage: state.usage, loading: false }
+  return { usage: state.usage, loading: !state.settled }
 }

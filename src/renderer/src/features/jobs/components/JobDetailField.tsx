@@ -33,7 +33,7 @@ export function JobDetailField({
           maxHeight: scroll ? 240 : undefined,
           overflowY: scroll ? 'auto' : undefined,
           overflowWrap: 'anywhere',
-          whiteSpace: mono ? 'pre-wrap' : 'normal',
+          whiteSpace: mono || scroll ? 'pre-wrap' : 'normal',
           // Older saved jobs may still mark paths as monospace.
           fontFamily: mono && !pathFieldLabels.has(label) ? 'var(--font-mono)' : undefined,
           userSelect: 'text'

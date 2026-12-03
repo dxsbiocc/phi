@@ -32,10 +32,35 @@ const english = {
   teamSubmissionFile: 'Phi submission',
   importPackage: 'Import package',
   packageFilter: 'Phi package',
-  exportReproducibility: 'Export Wrapper reproducibility record'
+  exportReproducibility: 'Export Wrapper reproducibility record',
+  updateInvalidReleaseVersion: 'Latest release version is invalid',
+  updateHttpStatus: (status: number): string => `Update service returned HTTP ${status}`,
+  updateCheckTimedOut: 'Update check timed out',
+  updateMissingChecksumFile:
+    'Missing official SHA256SUMS.txt checksum file; unverified installer rejected',
+  updateFetchChecksumFailed: (status: number): string =>
+    `Failed to fetch checksum file (HTTP ${status})`,
+  updateChecksumEntryMissing: (assetName: string): string =>
+    `Checksum for ${assetName} not found in SHA256SUMS.txt`,
+  updateDownloadStreamUnavailable: 'Download stream is unavailable',
+  updateMissingAppImagePath: 'Running AppImage path was not detected',
+  updateUntrustedDownloadUrl: 'Update package download URL is untrusted',
+  updateDownloadInstallerFailed: (status: number): string =>
+    `Failed to download installer (HTTP ${status})`,
+  updateSha256Mismatch: 'Installer SHA-256 verification failed; corrupted file discarded',
+  updateInstallerNotReady: 'Update installer is not ready yet',
+  updatePreInstallVerifyFailed: 'Pre-install verification failed; please download the update again',
+  updateNoPlatformInstaller:
+    'No direct installer is available for this platform; please download manually from the releases page'
 } as const
 
-type NativeUiCopy = { readonly [Key in keyof typeof english]: string }
+type NativeUiEntry<Value> = Value extends (...args: infer Args) => string
+  ? (...args: Args) => string
+  : string
+
+export type NativeUiCopy = {
+  readonly [Key in keyof typeof english]: NativeUiEntry<(typeof english)[Key]>
+}
 
 const chinese: NativeUiCopy = {
   launchFailed: 'Phi 启动失败',
@@ -68,7 +93,22 @@ const chinese: NativeUiCopy = {
   teamSubmissionFile: 'Phi 投稿',
   importPackage: '导入软件包',
   packageFilter: 'Phi 软件包',
-  exportReproducibility: '导出 Wrapper 复现记录'
+  exportReproducibility: '导出 Wrapper 复现记录',
+  updateInvalidReleaseVersion: '最新发布的版本号无效',
+  updateHttpStatus: (status: number): string => `更新服务返回 HTTP ${status}`,
+  updateCheckTimedOut: '检查更新超时',
+  updateMissingChecksumFile: '缺少官方 SHA256SUMS.txt 校验文件，已拒绝未校验安装包',
+  updateFetchChecksumFailed: (status: number): string => `获取校验文件失败（HTTP ${status}）`,
+  updateChecksumEntryMissing: (assetName: string): string =>
+    `SHA256SUMS.txt 中未找到 ${assetName} 的校验值`,
+  updateDownloadStreamUnavailable: '下载流不可用',
+  updateMissingAppImagePath: '未检测到运行中的 AppImage 路径',
+  updateUntrustedDownloadUrl: '更新包下载地址不受信任',
+  updateDownloadInstallerFailed: (status: number): string => `下载安装包失败（HTTP ${status}）`,
+  updateSha256Mismatch: '安装包 SHA-256 校验失败，已丢弃损坏文件',
+  updateInstallerNotReady: '更新安装包尚未准备就绪',
+  updatePreInstallVerifyFailed: '安装前校验未通过，请重新下载更新包',
+  updateNoPlatformInstaller: '当前平台暂无可直接下载的安装包，请前往发布页手动下载'
 }
 
 /** Native dialogs resolve language when opened, independently of the renderer lifetime. */

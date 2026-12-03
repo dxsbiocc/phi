@@ -42,7 +42,13 @@ function createAgentRunHandlers(
     async 'agentRuns.start'(params, _context, request) {
       return agentRuns.start(
         loaded(request.sessionId),
-        params as { requestId: string; agent?: string; task: string; researchQuestion?: string }
+        params as {
+          requestId: string
+          agent?: string
+          access?: 'read' | 'write'
+          task: string
+          researchQuestion?: string
+        }
       )
     },
     async 'agentRuns.list'(_params, _context, request) {

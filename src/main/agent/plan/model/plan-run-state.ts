@@ -211,7 +211,7 @@ function reduceStepLaunched(
     attempts: current.status === 'launching' ? current.attempts : current.attempts + 1,
     ...(current.requestId ? { requestId: current.requestId } : {}),
     agentRunId: event.agentRunId,
-    startedAt: event.at
+    startedAt: current.status === 'launching' && current.startedAt ? current.startedAt : event.at
   }
   return withStep(state, event.stepId, next, event.at)
 }

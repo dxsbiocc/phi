@@ -54,9 +54,9 @@ import {
   isCompiledPhiKernelRuntime,
   resolvePhiResourcesPath
 } from '../../../shared/compiled-worker-selectors'
-import { errorMessage } from '../../../shared/errorCodes'
 import { resolveSessionCreateModel } from './runtime-model-selection'
 import { pickSessionManager } from './runtime-session-manager-selection'
+import { resolveRuntimeToolApproval } from './runtime-tool-approval'
 export const AGENT_RUNTIME_ID = 'omp-sdk'
 export const AGENT_RUNTIME_PACKAGE = '@oh-my-pi/pi-coding-agent'
 const nodeRequire = createRequire(import.meta.url)
@@ -969,35 +969,14 @@ class RuntimeAgentSessionProxy implements RuntimeAgentSession {
     applySessionState(this, state)
   }
 
-  private async resolveToolApproval(request: ToolApprovalRequest): Promise<void> {
-    const event: ToolCallEvent = {
-      type: 'tool_call',
-      toolCallId: request.toolCallId ?? request.requestId,
-      toolName: request.toolName ?? '',
-      input: request.input ?? {},
-      ...(request.agentRunId ? { agentRunId: request.agentRunId } : {}),
-      ...(request.outsideProject ? { outsideProject: request.outsideProject } : {})
-    }
-    const context: ToolCallContext = {
+  private resolveToolApproval(request: ToolApprovalRequest): Promise<void> {
+    return resolveRuntimeToolApproval({
+      engine: this.engine,
+      sessionId: this.sessionId,
+      request,
+      handlers: this.toolCallHandlers,
       signal: this.approvalAbortController.signal
-    }
-
-    let result: unknown
-    try {
-      for (const handler of this.toolCallHandlers) {
-        const next = await handler(event, context)
-        if (next !== undefined) {
-          result = next
-        }
-      }
-    } catch (error) {
-      result = {
-        block: true,
-        reason: errorMessage(error)
-      }
-    }
-
-    await this.engine.events.respondToolApproval(request.requestId, result)
+    })
   }
 }
 

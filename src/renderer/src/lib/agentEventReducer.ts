@@ -402,10 +402,15 @@ function applyAgentExecutionCompleted(next: ChatItem[], event: AgentEventSummary
     typeof event.finalReport === 'string' ? event.finalReport : extractToolText(event.result)
   )
   const completedAt = event.createdAt
-  const durationMs = durationBetween(current.createdAt, event)
+  const durationMs =
+    typeof event.durationMs === 'number' && Number.isFinite(event.durationMs)
+      ? Math.max(0, event.durationMs)
+      : durationBetween(current.createdAt, event)
   const artifact = outputArtifactFrom(event.finalReportArtifact)
   next[index] = {
     ...current,
+    ...agentRunRefFields(event),
+    ...(event.hiddenFromTranscript === true ? { hiddenFromTranscript: true } : {}),
     agentName:
       event.agentName ?? (typeof details?.agent === 'string' ? details.agent : current.agentName),
     status: event.isError ? 'error' : 'done',

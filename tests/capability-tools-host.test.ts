@@ -129,9 +129,10 @@ test('host refuses peer identities, unbound calls and retired runs', async () =>
     /来源无效/
   )
   await assert.rejects(
-    Promise.resolve().then(() => search(identity, { ...context, agentRunId: 'child' })),
-    /来源无效/
+    Promise.resolve().then(() => search(identity, { ...context, agentRunId: '' })),
+    /无效/
   )
+  await search({ ...identity, requestId: 'req-child' }, { ...context, agentRunId: 'child' })
   f.retire()
   await assert.rejects(
     Promise.resolve().then(() => search(identity, context)),

@@ -142,10 +142,15 @@ export function phiToolFunctions(
   agentDir: string,
   cwd: string,
   agentName: string,
-  options: { skillRun?: PhiTool; agentRunId?: string } = {}
+  options: {
+    skillRun?: PhiTool
+    agentRunId?: string
+    capability?: readonly PhiTool[]
+    environment?: readonly PhiTool[]
+  } = {}
 ): Map<string, PhiTool> {
   let wrapperTools: PhiTool[] = []
-  if (agentName === 'Wrapper') {
+  if (agentName === 'Wrapper' || agentName === 'PlanStep') {
     // Wrapper runs are background jobs owned by the main process; these tools only talk to it.
     // Each run is stamped with the session that started it, so its end can be reported there.
     const jobs = createHostJobClient(requestHost, {
@@ -161,7 +166,9 @@ export function phiToolFunctions(
     wrapperTools = [...buildWrapperCompositionTools(jobs, { agentDir, projectDir: cwd })]
   }
   const tools = buildScopedPhiToolMap(agentName, {
-    wrapper: wrapperTools
+    wrapper: wrapperTools,
+    ...(options.capability ? { capability: options.capability } : {}),
+    ...(options.environment ? { environment: options.environment } : {})
   })
   if (options.skillRun) tools.set(options.skillRun.name, options.skillRun)
   return tools

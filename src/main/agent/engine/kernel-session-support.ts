@@ -57,6 +57,12 @@ export interface KernelSessionConnection {
   readonly configuredBeforeHello?: boolean
   readonly runtimeRoot?: string
   planHistory?(params: PhiSessionCreateParams): Promise<KernelHistoryPlan>
+  syncSessionResources?(
+    sessionId: string,
+    params: PhiSessionCreateParams,
+    signal: AbortSignal,
+    options?: { reloadAgents?: boolean }
+  ): Promise<{ enabledSkillNames?: string[] }>
   close(): Promise<void>
 }
 
@@ -99,6 +105,11 @@ export interface KernelSessionFactoryOptions {
           }
         | undefined
       snapshotSession(kernelSessionId: string): WorkerSessionState | undefined
+      syncSessionResources?(
+        kernelSessionId: string,
+        signal: AbortSignal,
+        options?: { reloadAgents?: boolean }
+      ): Promise<void>
     }
   ) => void | (() => void)
 }
@@ -120,6 +131,8 @@ export type SessionBinding = {
   state: WorkerSessionState
   disposed: boolean
   activeAgentRuns: number
+  readonly activeAgentRunOwners: Map<string, string>
+  enabledSkillNames?: string[]
 }
 
 export type PendingRun = {
@@ -195,10 +208,25 @@ export function sessionResources(params: PhiSessionCreateParams): JsonValue {
   const memory = params.memory
     ? { enabled: params.memory.enabled === true, learn: params.memory.learn === true }
     : undefined
+  const autoCompaction = params.autoCompaction
+    ? {
+        ...(typeof params.autoCompaction.enabled === 'boolean'
+          ? { enabled: params.autoCompaction.enabled }
+          : {}),
+        ...(params.autoCompaction.thresholdPercent === 70 ||
+        params.autoCompaction.thresholdPercent === 80 ||
+        params.autoCompaction.thresholdPercent === 90
+          ? { thresholdPercent: params.autoCompaction.thresholdPercent }
+          : {})
+      }
+    : undefined
   const entries: Array<[string, unknown]> = [
     ['workMode', params.workMode],
     ['enableToolApproval', params.enableToolApproval],
-    ['autoCompaction', params.autoCompaction && { enabled: params.autoCompaction.enabled ?? true }],
+    [
+      'autoCompaction',
+      autoCompaction && Object.keys(autoCompaction).length > 0 ? autoCompaction : undefined
+    ],
     ['resourceOptions', resourceOptions],
     ['phiAgents', params.phiAgents],
     ['personaMarkdown', params.personaMarkdown],

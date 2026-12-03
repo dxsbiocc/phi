@@ -28,6 +28,8 @@ export interface KernelModelAccess {
   configure?(params: ModelAccessConfigureParams): void | Promise<void>
   /** The Cursor route of the latest configuration; each desktop connection brings a new one. */
   cursorBaseUrl?(): string | undefined
+  /** Waits until the active controller is attached and configured with a live model proxy route. */
+  waitUntilReady?(signal?: AbortSignal): Promise<unknown>
   controllerAttached?(): void
   controllerDetached?(): void
   cancelWaiting?(reason?: unknown): void

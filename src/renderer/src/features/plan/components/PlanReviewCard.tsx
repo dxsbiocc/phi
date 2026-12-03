@@ -34,10 +34,12 @@ export function PlanReviewCard({
       aria-label={planCopy.planReviewHistory}
       sx={{ mx: 1, my: 0.75, borderRadius: 2, minWidth: 0, overflow: 'hidden' }}
     >
-      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25, px: 1.75, py: 1.35 }}>
+      <Box
+        sx={{ display: 'flex', alignItems: 'center', gap: 1.25, px: 1.75, py: 1.35, minWidth: 0 }}
+      >
         <PlanTimelineIcon tone={historyTone(item.status)} />
         <Box sx={{ minWidth: 0 }}>
-          <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+          <Typography variant="subtitle2" sx={{ fontWeight: 700, overflowWrap: 'anywhere' }}>
             {planCopy.plan} {item.title}
           </Typography>
           <Typography variant="caption" color="text.secondary">
@@ -46,16 +48,28 @@ export function PlanReviewCard({
         </Box>
       </Box>
       {item.note && (
-        <Typography variant="body2" sx={{ px: 1.75, whiteSpace: 'pre-wrap' }}>
+        <Typography
+          variant="body2"
+          sx={{ px: 1.75, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}
+        >
           {planCopy.revisionNotes}
           {item.note}
         </Typography>
       )}
-      <Box component="details" data-phi-plan-review-details sx={{ px: 1.75, pb: 1.5 }}>
+      <Box component="details" data-phi-plan-review-details sx={{ px: 1.75, pb: 1.5, minWidth: 0 }}>
         <Typography component="summary" variant="body2" sx={{ cursor: 'pointer' }}>
           {planCopy.viewPlanDetails}
         </Typography>
-        <Box sx={{ mt: 1, maxHeight: 320, overflowY: 'auto' }}>
+        <Box
+          sx={{
+            mt: 1,
+            maxHeight: 320,
+            overflowY: 'auto',
+            overflowX: 'hidden',
+            minWidth: 0,
+            pr: 0.5
+          }}
+        >
           {item.steps ? (
             <PlanReviewSteps plan={item.steps} />
           ) : (

@@ -629,7 +629,9 @@ export function jobDetailFields(item: UnifiedBackgroundJob, nowMs: number): JobD
             label: jobsCopy.duration,
             value: elapsed(item.run.startedAt, item.run.completedAt, nowMs)
           },
-          item.run.lastStep ? { label: jobsCopy.lastStep, value: item.run.lastStep } : undefined,
+          item.run.lastStep
+            ? { label: jobsCopy.lastStep, value: item.run.lastStep, scroll: true }
+            : undefined,
           item.run.toolCalls
             ? { label: jobsCopy.toolCall, value: jobsCopy.valueSteps(item.run.toolCalls) }
             : undefined

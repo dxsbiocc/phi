@@ -1,4 +1,11 @@
-import { subagentSessionTab } from './features/workspace/lib/subagentTabs'
+import type { BackgroundAgentJob } from '../../shared/backgroundJobTypes'
+import type { PlanRunState, PlanRunTimelineStepSnapshot } from '../../shared/planRunTypes'
+import {
+  planStepSessionTitle,
+  resolveJobAgentExecutionItem,
+  resolvePlanStepExecutionItem,
+  subagentSessionTab
+} from './features/workspace/lib/subagentTabs'
 import type { AgentExecutionItem } from './lib/agentExecutionTypes'
 import { appCopy } from './lib/appCopy'
 import {
@@ -3217,7 +3224,7 @@ function App(): React.JSX.Element {
   })
 
   const onOpenAgentSession = useCallback(
-    (item: AgentExecutionItem): void => {
+    (item: AgentExecutionItem, options?: { title?: string }): void => {
       const parent = useSessionStore.getState()
       const stateKey =
         parent.activeAgentEventStateKey ??
@@ -3231,6 +3238,7 @@ function App(): React.JSX.Element {
         stateKey,
         sessionPath: parent.activeSessionPath,
         cwd: parent.activeDisplayCwd,
+        title: options?.title,
         remoteFiles:
           parent.activeProjectLocation?.kind === 'ssh'
             ? {
@@ -3246,6 +3254,38 @@ function App(): React.JSX.Element {
       onSelectWorkspaceTab(tab)
     },
     [onSelectWorkspaceTab, upsertWorkspaceTab, getActiveRemoteProject]
+  )
+
+  const onOpenPlanStepSession = useCallback(
+    (step: PlanRunTimelineStepSnapshot, details: PlanRunState | null): void => {
+      const item = resolvePlanStepExecutionItem(
+        useSessionStore.getState().agentEventState.messages,
+        step,
+        details
+      )
+      if (!item) return
+      onOpenAgentSession(item, { title: planStepSessionTitle(step, item.agentName) })
+    },
+    [onOpenAgentSession]
+  )
+
+  const onOpenAgentJobSession = useCallback(
+    (job: BackgroundAgentJob): void => {
+      const open = async (): Promise<void> => {
+        const current = useSessionStore.getState()
+        if (job.sessionPath && job.sessionPath !== current.activeSessionPath) {
+          await onSelectSession(job.sessionPath)
+          if (useSessionStore.getState().activeSessionPath !== job.sessionPath) return
+        }
+        const item = resolveJobAgentExecutionItem(
+          useSessionStore.getState().agentEventState.messages,
+          job
+        )
+        onOpenAgentSession(item)
+      }
+      void open()
+    },
+    [onOpenAgentSession, onSelectSession]
   )
 
   const onOpenSubagentPath = useCallback(
@@ -3875,6 +3915,7 @@ function App(): React.JSX.Element {
                     activeLegacyRemoteSession
                   }
                   onArchiveFindings={activeProjectId ? onArchivePlanFindings : undefined}
+                  onOpenStepSession={onOpenPlanStepSession}
                 />
               </Suspense>
             }
@@ -4659,7 +4700,9 @@ function App(): React.JSX.Element {
                       return (
                         <Suspense fallback={null}>
                           <BackgroundJobsPanel
+                            currentSessionPath={activeSessionPath}
                             onOpenSession={(path) => void onOpenSessionFromSidebar(path)}
+                            onOpenAgentJobSession={onOpenAgentJobSession}
                             onOpenWrapper={onOpenWrapperRunFromJobs}
                             requestedConnectorJobId={requestedConnectorJobId}
                             onRequestedConnectorJobHandled={consumeConnectorJob}

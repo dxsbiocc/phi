@@ -65,7 +65,7 @@ export interface AppCapabilityWiringOptions {
   featuredAuthStatus: (id: string, url: string) => Promise<boolean>
   cancelFeaturedAuth?: (id: string) => Promise<unknown>
   featuredApiKeyVerifiedStatus?: (id: string) => Promise<boolean>
-  resolveRun: (runtimeSessionId: string) => CapabilityRunBinding
+  resolveRun: (runtimeSessionId: string, context?: PhiHostRequestContext) => CapabilityRunBinding
   onResourcesChanged: (context: PhiHostRequestContext) => void
   createCapabilityService?: typeof createCapabilityService
   prepareContentPackageInstall?: typeof prepareContentPackageInstall
