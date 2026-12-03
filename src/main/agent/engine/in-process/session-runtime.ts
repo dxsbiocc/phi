@@ -8,7 +8,8 @@ import {
 import {
   applyAutoCompactionOverrides,
   createPhiSettings,
-  assertRpcCompactionPolicySupported
+  assertRpcCompactionPolicySupported,
+  readAutoCompactionBaseline
 } from './settings'
 import type { ResolvedRuntimeCompactionPolicy } from '../types'
 import {
@@ -173,23 +174,81 @@ export async function promptSession(params: unknown): Promise<unknown> {
   return serializeSessionState(entry.result)
 }
 
+function streamContextTokens(message: unknown): number {
+  if (!isRecord(message) || message.role !== 'assistant' || !isRecord(message.usage)) return 0
+  const usage = message.usage
+  if (typeof usage.contextTokens === 'number' && usage.contextTokens > 0) return usage.contextTokens
+  if (typeof usage.totalTokens === 'number' && usage.totalTokens > 0) return usage.totalTokens
+  const sum =
+    (typeof usage.input === 'number' ? usage.input : 0) +
+    (typeof usage.output === 'number' ? usage.output : 0) +
+    (typeof usage.cacheRead === 'number' ? usage.cacheRead : 0) +
+    (typeof usage.cacheWrite === 'number' ? usage.cacheWrite : 0)
+  return sum > 0 ? sum : 0
+}
+
+function liveSessionContextUsageAndBreakdown(session: WorkerAgentSession): {
+  usage: ReturnType<WorkerAgentSession['getContextUsage']>
+  breakdown?: ReturnType<WorkerAgentSession['getContextBreakdown']>
+} {
+  const state = session.agent?.state as
+    | { messages?: unknown[]; streamMessage?: unknown }
+    | undefined
+  const streamMessage = state?.streamMessage
+  const activeMessages = Array.isArray(state?.messages) ? state.messages : []
+  type PendingMessages = NonNullable<
+    NonNullable<Parameters<WorkerAgentSession['getContextBreakdown']>[0]>['pendingMessages']
+  >
+  const pendingMessages =
+    streamMessage && !activeMessages.includes(streamMessage)
+      ? ([streamMessage] as unknown as PendingMessages)
+      : undefined
+  const baseUsage = session.getContextUsage()
+  let breakdown = session.getContextBreakdown(pendingMessages ? { pendingMessages } : undefined)
+  if (!pendingMessages || !breakdown) {
+    return { usage: baseUsage, breakdown }
+  }
+  const reportedStreamTokens = streamContextTokens(streamMessage)
+  if (reportedStreamTokens > breakdown.usedTokens) {
+    const delta = reportedStreamTokens - breakdown.usedTokens
+    breakdown = {
+      ...breakdown,
+      anchored: true,
+      usedTokens: reportedStreamTokens,
+      messagesTokens: breakdown.messagesTokens + delta
+    }
+  }
+  const usage =
+    breakdown.contextWindow > 0 || baseUsage
+      ? {
+          tokens: breakdown.usedTokens,
+          contextWindow: breakdown.contextWindow,
+          percent:
+            breakdown.contextWindow > 0
+              ? (breakdown.usedTokens / breakdown.contextWindow) * 100
+              : 0
+        }
+      : baseUsage
+  return { usage, breakdown }
+}
+
 export function sessionContextUsage(params: unknown): ContextUsageSnapshot | null {
   const record = isRecord(params) ? params : {}
   const session = getSession(record.sessionId).session
-  const usage = session.getContextUsage()
   try {
+    const { usage, breakdown } = liveSessionContextUsageAndBreakdown(session)
     const firstPrompt = session.systemPrompt[0]
     const firstSystemPromptTokens = firstPrompt?.startsWith('§ Phi Role')
       ? session.agent.tokenizer.countTokens(firstPrompt)
       : undefined
     return contextUsageSnapshot(
       usage,
-      session.getContextBreakdown(),
+      breakdown,
       firstSystemPromptTokens,
       sessionMcpUsage(session)
     )
   } catch {
-    return contextUsageSnapshot(usage)
+    return contextUsageSnapshot(session.getContextUsage())
   }
 }
 
@@ -271,16 +330,38 @@ export async function readAutoCompactionDefaults(
   }
 }
 
-export function setSessionAutoCompactionSettings(params: unknown): AutoCompactionDefaults {
-  const record = isRecord(params) ? params : {}
-  const session = getSession(record.sessionId).session
-  applyAutoCompactionOverrides(session.settings, autoCompactionOverrides(record.overrides))
+function sessionAutoCompactionReceipt(session: WorkerAgentSession): AutoCompactionDefaults & {
+  defaults: AutoCompactionDefaults
+} {
   const compaction = createPhiSettings(session.settings).compaction.read()
+  const baseline = readAutoCompactionBaseline(session.settings)
   return {
     enabled: session.autoCompactionEnabled,
     thresholdPercent: compaction.thresholdPercent,
-    thresholdTokens: compaction.thresholdTokens
+    thresholdTokens: compaction.thresholdTokens,
+    defaults: {
+      enabled: baseline.enabled && baseline.methodOrder.length > 0,
+      thresholdPercent: baseline.thresholdPercent,
+      thresholdTokens: baseline.thresholdTokens
+    }
   }
+}
+
+export function getSessionAutoCompactionSettings(
+  params: unknown
+): AutoCompactionDefaults & { defaults: AutoCompactionDefaults } {
+  const record = isRecord(params) ? params : {}
+  const session = getSession(record.sessionId).session
+  return sessionAutoCompactionReceipt(session)
+}
+
+export function setSessionAutoCompactionSettings(
+  params: unknown
+): AutoCompactionDefaults & { defaults: AutoCompactionDefaults } {
+  const record = isRecord(params) ? params : {}
+  const session = getSession(record.sessionId).session
+  applyAutoCompactionOverrides(session.settings, autoCompactionOverrides(record.overrides))
+  return sessionAutoCompactionReceipt(session)
 }
 
 export async function compactSession(params: unknown): Promise<{
@@ -558,10 +639,12 @@ function stopSessionOwnedWork(sessionId: string, entry: SessionEntry | undefined
 async function releaseSessionResources(entry: SessionEntry | undefined): Promise<void> {
   if (!entry) return
   try {
+    entry.stopModelAccessSync?.()
     await entry.closeDesktopMcp?.().catch(() => undefined)
     await disconnectLeasedMcpManager(entry.ownedMcpManager, entry.ownedStdioTransports)
     for (const lease of entry.mcpLeases?.values() ?? []) lease.release()
   } finally {
+    entry.stopModelAccessSync = undefined
     entry.mcpLeases?.clear()
     entry.ownedStdioTransports?.clear()
     entry.browserTextVault?.clear()

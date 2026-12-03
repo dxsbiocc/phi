@@ -127,8 +127,23 @@ function persistedSessionPolicy(
       workMode: params.workMode ?? 'direct',
       enableToolApproval: params.enableToolApproval === true,
       ...(params.resourceVersion ? { resourceVersion: params.resourceVersion } : {}),
-      ...(params.autoCompaction
-        ? { autoCompaction: { enabled: params.autoCompaction.enabled } }
+      ...(params.autoCompaction &&
+      (typeof params.autoCompaction.enabled === 'boolean' ||
+        params.autoCompaction.thresholdPercent === 70 ||
+        params.autoCompaction.thresholdPercent === 80 ||
+        params.autoCompaction.thresholdPercent === 90)
+        ? {
+            autoCompaction: {
+              ...(typeof params.autoCompaction.enabled === 'boolean'
+                ? { enabled: params.autoCompaction.enabled }
+                : {}),
+              ...(params.autoCompaction.thresholdPercent === 70 ||
+              params.autoCompaction.thresholdPercent === 80 ||
+              params.autoCompaction.thresholdPercent === 90
+                ? { thresholdPercent: params.autoCompaction.thresholdPercent }
+                : {})
+            }
+          }
         : {})
     }
   }

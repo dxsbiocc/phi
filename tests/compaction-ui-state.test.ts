@@ -403,6 +403,120 @@ test('context usage ignores a late old-session reply and peer-session events', a
   assert.equal(calls, before + 1)
 })
 
+test('context usage preserves last valid snapshot across transient nulls/errors and refreshes on live events', async () => {
+  let target = first
+  let refreshKey = 0
+  let listener!: (event: AgentEventSummary) => void
+  let calls = 0
+  let nextResponse: () => Promise<CurrentContextUsage | null> = async () => ({
+    ...target,
+    usage: { tokens: 64_000, contextWindow: 256_000, percent: 25 }
+  })
+  const api = {
+    getCurrentContextUsage: () => {
+      calls += 1
+      return nextResponse()
+    },
+    onAgentEvent: (next: typeof listener) => {
+      listener = next
+      return () => {}
+    }
+  }
+  const read = rendererHarness<{ usage: { tokens: number } | null; loading: boolean }>(
+    'src/renderer/src/features/chat/hooks/useContextUsage.ts',
+    'useContextUsage',
+    api,
+    () => [target, 'cursor/cursor-grok-4.6-fast', true, refreshKey]
+  )
+
+  const initial = read()
+  assert.equal(initial.usage, null)
+  assert.equal(initial.loading, true)
+  await flush()
+  const loaded = read()
+  assert.equal(loaded.usage?.tokens, 64_000)
+  assert.equal(loaded.loading, false)
+
+  // Transient null during busy run or approval must keep the last valid snapshot and loading=false.
+  nextResponse = async () => ({ ...target, usage: null })
+  listener({
+    type: 'approval_requested',
+    phiSessionId: first.phiSessionId!,
+    sessionPath: first.sessionPath!,
+    sessionGeneration: first.sessionGeneration
+  })
+  await flush()
+  assert.equal(read().usage?.tokens, 64_000)
+  assert.equal(read().loading, false)
+
+  // Transient IPC rejection also preserves the last valid snapshot.
+  nextResponse = async () => {
+    throw new Error('transport busy')
+  }
+  listener({
+    type: 'user_interaction_requested',
+    phiSessionId: first.phiSessionId!,
+    sessionPath: first.sessionPath!,
+    sessionGeneration: first.sessionGeneration
+  })
+  await flush()
+  assert.equal(read().usage?.tokens, 64_000)
+  assert.equal(read().loading, false)
+
+  // Live turn/tool/message events grow the displayed snapshot without flashing loading=true.
+  let tokens = 64_000
+  for (const eventType of [
+    'message_end',
+    'tool_execution_end',
+    'turn_end',
+    'plan_step_updated',
+    'agent_run_finished',
+    'context_shaken'
+  ]) {
+    tokens += 10_000
+    const expected = tokens
+    nextResponse = async () => ({
+      ...target,
+      usage: { tokens: expected, contextWindow: 256_000, percent: (expected / 256_000) * 100 }
+    })
+    const callsBefore = calls
+    listener({
+      type: eventType,
+      phiSessionId: first.phiSessionId!,
+      sessionPath: first.sessionPath!,
+      sessionGeneration: first.sessionGeneration,
+      ...(eventType === 'message_end' ? { message: { role: 'user' } } : {})
+    })
+    await flush()
+    assert.equal(calls, callsBefore + 1, `expected refresh for ${eventType}`)
+    assert.equal(read().usage?.tokens, expected)
+    assert.equal(read().loading, false)
+  }
+
+  // Incrementing refreshKey refreshes in place without resetting usage or setting loading=true.
+  nextResponse = async () => ({
+    ...target,
+    usage: { tokens: 18_000, contextWindow: 256_000, percent: 7 }
+  })
+  refreshKey += 1
+  const duringRefresh = read()
+  assert.equal(duringRefresh.usage?.tokens, tokens)
+  assert.equal(duringRefresh.loading, false)
+  await flush()
+  assert.equal(read().usage?.tokens, 18_000)
+
+  // Navigating to a different session resets cleanly instead of leaking the old session's snapshot.
+  target = second
+  nextResponse = async () => ({ ...second, usage: null })
+  const switched = read()
+  assert.equal(switched.usage, null)
+  assert.equal(switched.loading, true)
+  await flush()
+  const switchedSettled = read()
+  assert.equal(switchedSettled.usage, null)
+  assert.equal(switchedSettled.loading, false)
+})
+
 /** Run control moved out of App.tsx; the assertions follow it to its owners. */
 const runControlPath = 'src/renderer/src/features/chat/hooks/useChatRunControl.ts'
 const manualCompactionPath = 'src/renderer/src/features/chat/hooks/useManualCompaction.ts'

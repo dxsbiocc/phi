@@ -16,7 +16,8 @@ export type PersistedSessionPolicy = {
   enableToolApproval: boolean
   resourceVersion?: string
   autoCompaction?: {
-    enabled: boolean
+    enabled?: boolean
+    thresholdPercent?: 70 | 80 | 90
   }
 }
 

@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { promisify } from 'node:util'
 import test from 'node:test'
 
 import {
@@ -6,6 +10,8 @@ import {
   type CurrentContextUsageOptions,
   type CurrentSessionPayload
 } from '../src/main/agent/session/current-session-reads'
+
+const execFileAsync = promisify(execFile)
 
 const remoteSession: CurrentSessionPayload = {
   path: 'phi-session:remote',
@@ -126,4 +132,171 @@ test('a local kernel-backed session without runtimeSessionPath still queries con
       }) as unknown as Awaited<ReturnType<CurrentContextUsageOptions['getAgentSession']>>
   })
   assert.deepEqual(result.usage, usage)
+})
+
+test('a busy kernel-backed SSH session returns live context usage during runs, approvals, and user input', async () => {
+  const usage = { tokens: 185_400, contextWindow: 256_000, percent: 72.4 }
+  for (const status of ['running', 'needs_approval', 'needs_input'] as const) {
+    const record = {
+      promise: Promise.resolve({ session: { getContextUsage: async () => usage } })
+    }
+    const result = await getCurrentContextUsage({
+      getCurrentPayload: () => ({ ...remoteSession, status }),
+      getCurrentSessionKey: () => 'phi-session:remote',
+      getCurrentSessionPath: () => 'phi-session:remote',
+      getCurrentCwd: () => remoteSession.cwd,
+      getCurrentPermissionMode: () => remoteSession.permissionMode,
+      findPhiManifestForSession: () =>
+        ({
+          projectLocation: remoteSession.projectLocation,
+          kernelRuntimeRef: {
+            kind: 'phi-kernel',
+            version: 1,
+            kernelSessionId: 'remote-kernel-session',
+            host: { kind: 'ssh', hostProfileId: 'host', canonicalRoot: '/remote/project' }
+          }
+        }) as unknown as NonNullable<
+          ReturnType<CurrentContextUsageOptions['findPhiManifestForSession']>
+        >,
+      runtimeSessionPathForSnapshot: () => undefined,
+      getCurrentLifecycle: () =>
+        ({ currentRecord: record, isCurrent: () => true }) as unknown as ReturnType<
+          CurrentContextUsageOptions['getCurrentLifecycle']
+        >,
+      getAgentSession: async () => {
+        throw new Error('Remote usage must not create a local runtime')
+      }
+    })
+    assert.deepEqual(result.usage, usage, `expected live usage for status=${status}`)
+  }
+})
+
+test('a disconnected kernel-backed SSH session returns null usage instead of rejecting', async () => {
+  const record = {
+    promise: Promise.resolve({
+      session: {
+        getContextUsage: async () => {
+          throw new Error('SSH transport disconnected')
+        }
+      }
+    })
+  }
+  const result = await getCurrentContextUsage({
+    getCurrentPayload: () => ({ ...remoteSession, status: 'running' }),
+    getCurrentSessionKey: () => 'phi-session:remote',
+    getCurrentSessionPath: () => 'phi-session:remote',
+    getCurrentCwd: () => remoteSession.cwd,
+    getCurrentPermissionMode: () => remoteSession.permissionMode,
+    findPhiManifestForSession: () =>
+      ({
+        projectLocation: remoteSession.projectLocation,
+        kernelRuntimeRef: {
+          kind: 'phi-kernel',
+          version: 1,
+          kernelSessionId: 'remote-kernel-session',
+          host: { kind: 'ssh', hostProfileId: 'host', canonicalRoot: '/remote/project' }
+        }
+      }) as unknown as NonNullable<
+        ReturnType<CurrentContextUsageOptions['findPhiManifestForSession']>
+      >,
+    runtimeSessionPathForSnapshot: () => undefined,
+    getCurrentLifecycle: () =>
+      ({ currentRecord: record, isCurrent: () => true }) as unknown as ReturnType<
+        CurrentContextUsageOptions['getCurrentLifecycle']
+      >,
+    getAgentSession: async () => {
+      throw new Error('Remote usage must not create a local runtime')
+    }
+  })
+  assert.equal(result.usage, null)
+})
+
+test('sessionContextUsage reflects in-flight streamMessage tokens and provider checkpoint usage mid-turn', async () => {
+  const settingsUrl = pathToFileURL(
+    join(process.cwd(), 'node_modules/@oh-my-pi/pi-coding-agent/src/config/settings.ts')
+  ).href
+  const runtimeUrl = pathToFileURL(
+    join(process.cwd(), 'src/main/agent/engine/in-process/session-runtime.ts')
+  ).href
+  const stateUrl = pathToFileURL(
+    join(process.cwd(), 'src/main/agent/engine/in-process/state.ts')
+  ).href
+  const marker = 'PHI_STREAM_USAGE_RESULT='
+  const script = `
+import ${JSON.stringify(settingsUrl)}
+import { sessionContextUsage } from ${JSON.stringify(runtimeUrl)}
+import { sessions } from ${JSON.stringify(stateUrl)}
+
+const sessionId = 'live-stream-context-usage-session'
+const streamMessage = {
+  role: 'assistant',
+  content: [{ type: 'text', text: 'streaming tool analysis...' }],
+  usage: {
+    input: 40000,
+    output: 4200,
+    cacheRead: 0,
+    cacheWrite: 0,
+    totalTokens: 44200,
+    contextTokens: 185000
+  }
+}
+let capturedPendingLength = 0
+const fakeSession = {
+  systemPrompt: ['Base prompt'],
+  agent: {
+    tokenizer: { countTokens: () => 500 },
+    state: {
+      tools: [],
+      messages: [{ role: 'user', content: 'run analysis' }],
+      streamMessage
+    }
+  },
+  getSelectedMCPToolNames: () => [],
+  getToolByName: () => undefined,
+  getContextUsage: () => ({ tokens: 20000, contextWindow: 256000, percent: 7.8125 }),
+  getContextBreakdown: (options) => {
+    capturedPendingLength = options?.pendingMessages?.length ?? 0
+    const pendingBonus = capturedPendingLength ? 2000 : 0
+    return {
+      contextWindow: 256000,
+      anchored: false,
+      usedTokens: 20000 + pendingBonus,
+      systemPromptTokens: 2000,
+      systemToolsTokens: 3000,
+      systemContextTokens: 1000,
+      skillsTokens: 500,
+      messagesTokens: 13500 + pendingBonus
+    }
+  }
+}
+sessions.set(sessionId, { result: { session: fakeSession }, agentDir: '/tmp/agent' })
+try {
+  const snapshot = sessionContextUsage({ sessionId })
+  console.log(${JSON.stringify(marker)} + JSON.stringify({ capturedPendingLength, snapshot }))
+} finally {
+  sessions.delete(sessionId)
+}
+`
+  const { stdout } = await execFileAsync('bun', ['--eval', script], {
+    cwd: process.cwd(),
+    timeout: 30_000
+  })
+  const line = stdout.split('\n').find((item) => item.startsWith(marker))
+  assert.ok(line, `Expected Bun scenario output, got:\n${stdout}`)
+  const parsed = JSON.parse(line.slice(marker.length)) as {
+    capturedPendingLength: number
+    snapshot: {
+      tokens: number
+      contextWindow: number
+      categories?: Array<{ id: string; tokens: number }>
+    } | null
+  }
+  assert.equal(parsed.capturedPendingLength, 1)
+  assert.ok(parsed.snapshot)
+  assert.equal(parsed.snapshot.tokens, 185_000)
+  assert.equal(parsed.snapshot.contextWindow, 256_000)
+  assert.equal(
+    parsed.snapshot.categories?.find((category) => category.id === 'conversation')?.tokens,
+    178_500
+  )
 })

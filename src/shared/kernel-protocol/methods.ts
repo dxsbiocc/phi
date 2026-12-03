@@ -173,7 +173,8 @@ export const sessionPolicyParamsSchema = z
     enableToolApproval: z.boolean().optional(),
     autoCompaction: z
       .object({
-        enabled: z.boolean()
+        enabled: z.boolean().optional(),
+        thresholdPercent: z.union([z.literal(70), z.literal(80), z.literal(90)]).optional()
       })
       .strict()
       .optional(),
@@ -603,12 +604,18 @@ export const sessionCompactResultSchema = z
   })
   .strict()
 
-const autoCompactionResultSchema = z
+const autoCompactionFieldsSchema = z
   .object({
     enabled: z.boolean(),
     // -1 is OMP's default: inherit the reserve-based threshold instead of a percentage.
     thresholdPercent: z.number().min(-1).max(100),
     thresholdTokens: z.number().int().min(-1)
+  })
+  .strict()
+
+const autoCompactionResultSchema = autoCompactionFieldsSchema
+  .extend({
+    defaults: autoCompactionFieldsSchema.optional()
   })
   .strict()
 

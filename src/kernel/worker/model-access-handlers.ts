@@ -97,7 +97,11 @@ export function createModelAccessWorkerHandlers(options: {
   snapshot(sessionId: string): Promise<JsonValue>
   updateSelection?(
     sessionId: string,
-    patch: { model?: { provider: string; id: string }; thinkingLevel?: string }
+    patch: {
+      model?: { provider: string; id: string }
+      thinkingLevel?: string
+      autoCompaction?: { enabled?: boolean; thresholdPercent?: 70 | 80 | 90 } | null
+    }
   ): void | Promise<void>
 }): KernelMethodHandlers {
   const configure = options.modelAccess?.configure?.bind(options.modelAccess)
@@ -138,15 +142,20 @@ export function createModelAccessWorkerHandlers(options: {
     },
     async 'session.getAutoCompaction'(_params, _context, request) {
       return (await options.callWorker('session.getAutoCompaction', {
-        sessionId: loadedSessionId(options, request.sessionId),
-        overrides: {}
+        sessionId: loadedSessionId(options, request.sessionId)
       })) as JsonValue
     },
     async 'session.setAutoCompaction'(params, _context, request) {
-      return (await options.callWorker('session.setAutoCompaction', {
-        sessionId: loadedSessionId(options, request.sessionId),
-        overrides: params
+      const id = loadedSessionId(options, request.sessionId)
+      const overrides = params as { enabled?: boolean; thresholdPercent?: 70 | 80 | 90 }
+      const result = (await options.callWorker('session.setAutoCompaction', {
+        sessionId: id,
+        overrides
       })) as JsonValue
+      await options.updateSelection?.(id, {
+        autoCompaction: Object.keys(overrides).length > 0 ? { ...overrides } : null
+      })
+      return result
     },
     async 'models.catalog'() {
       await options.modelAccess?.authStorage.credentials.revalidate().catch(() => undefined)

@@ -25,7 +25,10 @@ async function callSessionControl(method: string, params: unknown): Promise<unkn
   const runtime = await import('../../main/agent/engine/in-process/session-runtime')
   if (method === 'session.contextUsage') return runtime.sessionContextUsage(params)
   if (method === 'session.compact') return runtime.compactSession(params)
-  if (method === 'session.getAutoCompaction' || method === 'session.setAutoCompaction') {
+  if (method === 'session.getAutoCompaction') {
+    return runtime.getSessionAutoCompactionSettings(params)
+  }
+  if (method === 'session.setAutoCompaction') {
     return runtime.setSessionAutoCompactionSettings(params)
   }
   if (method === 'session.setModel') return runtime.setSessionModel(params)

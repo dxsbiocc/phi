@@ -32,16 +32,25 @@ const injectedContexts = new WeakMap<ModelRegistry, RuntimeContext>()
 
 export function contextForModelAccess(
   agentDirParam: unknown,
-  access: Pick<RuntimeContext, 'authStorage' | 'modelRegistry'>
+  access: Pick<RuntimeContext, 'authStorage' | 'modelRegistry'> & {
+    requestFetch?: typeof globalThis.fetch
+    cursorBaseUrl?: () => string | undefined
+    onChange?: (listener: () => void) => () => void
+  }
 ): RuntimeContext {
   const existing = injectedContexts.get(access.modelRegistry)
   if (existing) return existing
   const agentDir = stringValue(agentDirParam, process.env.PI_CODING_AGENT_DIR)
-  const context = {
+  const onModelAccessChange = access.onChange?.bind(access)
+  const cursorBaseUrl = access.cursorBaseUrl?.bind(access)
+  const context: RuntimeContext = {
     agentDir,
     auth: createPhiAuth(access.authStorage),
     authStorage: access.authStorage,
-    modelRegistry: access.modelRegistry
+    modelRegistry: access.modelRegistry,
+    ...(access.requestFetch ? { requestFetch: access.requestFetch } : {}),
+    ...(cursorBaseUrl ? { cursorBaseUrl } : {}),
+    ...(onModelAccessChange ? { onModelAccessChange } : {})
   }
   injectedContexts.set(access.modelRegistry, context)
   return context

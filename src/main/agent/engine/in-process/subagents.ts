@@ -29,10 +29,13 @@ import { createInProcessExtensionHost } from './extension-host'
 import { requestHost } from './ipc'
 import { assertInProcessLocalProject } from './local-project-boundary'
 import { resourceOptions } from './resources'
+import { withCurrentCursorRoute } from '../cursor-model-routing'
+import { withNativeWireProjection } from './native-wire-stream'
 import {
   allowApprovalWaits,
   applyForeignHomeSkillsPolicy,
-  disableBundledSdkPersonality
+  disableBundledSdkPersonality,
+  disableSpeculativeCompactionDeferral
 } from './settings'
 import { modelBySelector, runtimeThinkingLevel } from './runtime-context'
 import { createAgentSession, DefaultResourceLoader } from './session-factory'
@@ -193,6 +196,7 @@ export async function createPhiAgentSession(
   // would turn ordinary calls into disposable job shells, losing the persistent
   // shell exports Phi specialists had on 18.1. Explicit async remains available.
   cfgBashAutoBackgroundEnabled.override(settings, false)
+  disableSpeculativeCompactionDeferral(settings)
   allowApprovalWaits(settings)
   applyForeignHomeSkillsPolicy(settings)
   disableBundledSdkPersonality(settings)
@@ -326,7 +330,39 @@ export async function createPhiAgentSession(
   )
   // The installer disposes the session and rethrows when the guards cannot be installed.
   await installSpecialistToolCallExtensions(result.session, toolCallFactories, sessionCwd)
+  let unbindSubagentModelAccess: (() => void) | undefined
+  if (ctx.requestFetch || ctx.cursorBaseUrl) {
+    const upstream = result.session.agent.streamFn
+    const requestFetch = ctx.requestFetch
+    const syncCursorRoute = (): void => {
+      const cursorUrl = ctx.cursorBaseUrl?.()
+      const activeModel = result.session.agent.state.model
+      if (cursorUrl && activeModel?.provider === 'cursor' && activeModel.baseUrl !== cursorUrl) {
+        activeModel.baseUrl = cursorUrl
+      }
+    }
+    syncCursorRoute()
+    unbindSubagentModelAccess = ctx.onModelAccessChange?.(syncCursorRoute)
+    result.session.agent.streamFn = (streamModel, context, options) => {
+      const routed = withCurrentCursorRoute(streamModel, ctx.cursorBaseUrl?.())
+      return upstream(
+        routed,
+        context,
+        requestFetch
+          ? { ...options, fetch: withNativeWireProjection(requestFetch, routed) }
+          : options
+      )
+    }
+  }
   const adapted = adaptOmpSessionEvents(result.session)
+  if (unbindSubagentModelAccess) {
+    const disposeAdapted = adapted.dispose.bind(adapted)
+    adapted.dispose = async (): Promise<void> => {
+      unbindSubagentModelAccess?.()
+      unbindSubagentModelAccess = undefined
+      await disposeAdapted()
+    }
+  }
   if (deps.signal && deps.agentRunId) {
     const runId = deps.agentRunId
     const onAbort = (): void => {

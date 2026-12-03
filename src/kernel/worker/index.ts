@@ -394,6 +394,16 @@ export function createWorkerKernelAdapter(
     requireLoadedSession,
     async updateSelection(sessionId, patch) {
       updateKernelSessionSelection(sessionCreateInputs, sessionId, patch)
+      if (patch.autoCompaction !== undefined) {
+        const input = sessionCreateInputs.get(sessionId)
+        if (input) {
+          if (patch.autoCompaction && Object.keys(patch.autoCompaction).length > 0) {
+            input.autoCompaction = { ...patch.autoCompaction }
+          } else {
+            delete input.autoCompaction
+          }
+        }
+      }
       await updatePersistentSessionSelection(durableSessions.get(sessionId), patch)
     },
     snapshot: async (sessionId) =>
