@@ -1,0 +1,268 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+
+import { KernelClientError } from '../src/main/agent/engine/kernel-client'
+import { KernelSessionFactory } from '../src/main/agent/engine/kernel-session-factory'
+import { KernelEngineError } from '../src/main/agent/engine/kernel-session-support'
+import {
+  RemoteSessionCapabilityError,
+  SessionRoutingEngine,
+  type RoutedSessionDriver,
+  type RoutedSessionFactory,
+  type RoutedSessionSink
+} from '../src/main/agent/engine/session-routing-engine'
+import { resolveRuntimeToolApproval } from '../src/main/agent/runtime/runtime-tool-approval'
+import { RuntimeReferenceError } from '../src/main/agent/session/runtime-reference'
+
+import { FakeKernelClient, legacyEngine, params } from './helpers/kernelSessionFactoryFake'
+
+function stubDriver(overrides: Partial<RoutedSessionDriver> = {}): RoutedSessionDriver {
+  return {
+    isLive: true,
+    state: () => ({ cwd: '/project', messages: [] }),
+    prompt: async () => ({ cwd: '/project', messages: [] }),
+    followUp: async () => ({ cwd: '/project', messages: [] }),
+    contextUsage: async () => null,
+    rename: async () => ({ cwd: '/project', messages: [] }),
+    abort: async () => ({ cwd: '/project', messages: [] }),
+    dispose: async () => undefined,
+    ...overrides
+  }
+}
+
+test('agentRuns.list and shellJobs.list return healthy owners jobs when another owner transport closes', async () => {
+  const drivers = new Map<string, RoutedSessionDriver>([
+    [
+      'healthy-session',
+      stubDriver({
+        agentRuns: {
+          list: async () => [{ runId: 'run-healthy', agent: 'Explorer', state: 'running' }],
+          resourceOwner: () => ({ toolOwner: 'Explorer', allowedSkills: [] }),
+          steer: async () => undefined,
+          stop: async () => undefined,
+          wait: async () => []
+        },
+        shellJobs: {
+          list: async () => [
+            {
+              agentSessionId: 'healthy-session',
+              jobId: 'job-healthy',
+              command: 'sleep 10',
+              state: 'running',
+              startedAt: 1
+            }
+          ],
+          cancel: async () => ({ ok: true })
+        }
+      })
+    ],
+    [
+      'closed-transport-session',
+      stubDriver({
+        agentRuns: {
+          list: async () => {
+            throw new KernelEngineError('INTERNAL', 'Kernel transport closed.')
+          },
+          resourceOwner: () => ({ toolOwner: 'Explorer', allowedSkills: [] }),
+          steer: async () => undefined,
+          stop: async () => undefined,
+          wait: async () => []
+        },
+        shellJobs: {
+          list: async () => {
+            throw new KernelEngineError('INTERNAL', 'Kernel transport closed.')
+          },
+          cancel: async () => ({ ok: true })
+        }
+      })
+    ],
+    [
+      'disconnected-session',
+      stubDriver({
+        isLive: false,
+        agentRuns: {
+          list: async () => {
+            throw new Error('should not query non-live driver')
+          },
+          resourceOwner: () => ({ toolOwner: 'Explorer', allowedSkills: [] }),
+          steer: async () => undefined,
+          stop: async () => undefined,
+          wait: async () => []
+        },
+        shellJobs: {
+          list: async () => {
+            throw new Error('should not query non-live driver')
+          },
+          cancel: async () => ({ ok: true })
+        }
+      })
+    ]
+  ])
+
+  const factory: RoutedSessionFactory = {
+    create: async (createParams) => drivers.get(createParams.sessionId)!
+  }
+  const engine = new SessionRoutingEngine(legacyEngine(), () => factory)
+  await engine.sessions.create(params('healthy-session'))
+  await engine.sessions.create(params('closed-transport-session'))
+  await engine.sessions.create(params('disconnected-session'))
+
+  const agentRuns = await engine.agentRuns.list({})
+  assert.deepEqual(agentRuns, [
+    {
+      runId: 'run-healthy',
+      agent: 'Explorer',
+      state: 'running',
+      agentSessionId: 'healthy-session'
+    }
+  ])
+
+  const shellJobs = await engine.shellJobs.list({})
+  assert.deepEqual(shellJobs, [
+    {
+      agentSessionId: 'healthy-session',
+      jobId: 'job-healthy',
+      command: 'sleep 10',
+      state: 'running',
+      startedAt: 1
+    }
+  ])
+})
+
+test('respondToolApproval returns cleanly after dispose, disconnect, or duplicate settlement', async () => {
+  const sinks = new Map<string, RoutedSessionSink>()
+  let disconnectedLive = true
+  const delivered: string[] = []
+
+  const factory: RoutedSessionFactory = {
+    create: async (createParams, _signal, sink) => {
+      sinks.set(createParams.sessionId, sink)
+      if (createParams.sessionId === 'session-disconnect') {
+        const driver = stubDriver({
+          respondToolApproval: async (requestId) => {
+            delivered.push(requestId)
+          }
+        })
+        Object.defineProperty(driver, 'isLive', {
+          get: () => disconnectedLive
+        })
+        return driver
+      }
+      return stubDriver({
+        respondToolApproval: async (requestId) => {
+          delivered.push(requestId)
+        }
+      })
+    }
+  }
+
+  const engine = new SessionRoutingEngine(legacyEngine(), () => factory)
+  await engine.sessions.create(params('session-dispose'))
+  await engine.sessions.create(params('session-disconnect'))
+  await engine.sessions.create(params('session-duplicate'))
+
+  // 1. Disposed while approval is in flight
+  sinks.get('session-dispose')!.approval?.({ requestId: 'req-disposed', toolName: 'bash' })
+  await engine.sessions.dispose({ sessionId: 'session-dispose' })
+  await assert.doesNotReject(
+    engine.events.respondToolApproval('req-disposed', { block: true, reason: 'disposed' })
+  )
+
+  // 2. Disconnected (isLive === false) while approval is in flight
+  sinks.get('session-disconnect')!.approval?.({ requestId: 'req-disconnected', toolName: 'bash' })
+  disconnectedLive = false
+  await assert.doesNotReject(engine.events.respondToolApproval('req-disconnected', null))
+
+  // 3. Duplicate settlement of an already-handled approval
+  sinks.get('session-duplicate')!.approval?.({ requestId: 'req-dup', toolName: 'bash' })
+  await assert.doesNotReject(engine.events.respondToolApproval('req-dup', null))
+  await assert.doesNotReject(engine.events.respondToolApproval('req-dup', null))
+  assert.deepEqual(delivered, ['req-dup'])
+
+  // 4. Unknown approval never registered with a routed session still fails closed
+  await assert.rejects(
+    engine.events.respondToolApproval('never-registered', null),
+    RemoteSessionCapabilityError
+  )
+})
+
+test('KernelRoutedSessionDriver.respondToolApproval ignores Kernel transport closed errors', async () => {
+  const client = new FakeKernelClient()
+  const baseRequest = client.request.bind(client)
+  client.request = async (method, requestParams, context) => {
+    if (method === 'approval.respond') {
+      throw new KernelClientError({ code: 'INTERNAL', message: 'Kernel transport closed.' })
+    }
+    return baseRequest(method, requestParams, context)
+  }
+
+  const factory = new KernelSessionFactory({
+    launchLocal: async () => ({
+      client,
+      greeting: {
+        protocol: { major: 1, minor: 0 },
+        kernel: { version: 'test', ompVersion: 'test' },
+        kernelInstanceId: 'kernel-instance',
+        controllerGeneration: 1,
+        capabilities: [],
+        lastSeq: 0,
+        runtime: { home: '/home/test', agentDir: '/agent' }
+      },
+      close: async () => undefined
+    })
+  })
+
+  const engine = new SessionRoutingEngine(legacyEngine(), () => factory)
+  const received: unknown[] = []
+  engine.events.onToolApproval('transport-close-approval', (request) => {
+    received.push(request)
+  })
+  await engine.sessions.create(params('transport-close-approval'))
+
+  client.emit({
+    kind: 'event',
+    seq: 1,
+    type: 'approval.requested',
+    sessionId: 'kernel-1',
+    payload: {
+      approvalId: 'approval-midflight-close',
+      toolName: 'bash',
+      input: { command: 'ls' }
+    }
+  })
+  assert.equal(received.length, 1)
+
+  await assert.doesNotReject(
+    engine.events.respondToolApproval('approval-midflight-close', { block: false })
+  )
+})
+
+test('resolveRuntimeToolApproval never leaks unhandled rejections when respondToolApproval fails', async () => {
+  const errors = [
+    new RemoteSessionCapabilityError('tool approval'),
+    new RuntimeReferenceError('REMOTE_OPERATION_REQUIRED', '远程会话已中断，需要显式恢复'),
+    new KernelEngineError('INTERNAL', 'Kernel transport closed.'),
+    new Error('unexpected approval transport failure')
+  ]
+
+  for (const [index, error] of errors.entries()) {
+    const engine = legacyEngine()
+    engine.events.respondToolApproval = async () => {
+      throw error
+    }
+    const controller = new AbortController()
+    await assert.doesNotReject(
+      resolveRuntimeToolApproval({
+        engine,
+        sessionId: `session-${index}`,
+        request: {
+          requestId: `req-${index}`,
+          toolName: 'bash',
+          input: { command: 'echo hi' }
+        },
+        handlers: [async () => ({ block: false })],
+        signal: controller.signal
+      })
+    )
+  }
+})

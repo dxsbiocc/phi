@@ -140,6 +140,7 @@ export class SessionRoutingEngine implements PhiEngine {
   private readonly statesById = new Map<string, Set<(state: unknown) => void>>()
   private readonly approvalsById = new Map<string, Set<(request: unknown) => void>>()
   private readonly approvalOwners = new Map<string, string>()
+  private readonly settledApprovals = new Set<string>()
   private readonly hostRegistry: RoutedHostRegistry
   readonly models: PhiEngine['models']
   readonly decisions: PhiEngine['decisions']
@@ -195,6 +196,19 @@ export class SessionRoutingEngine implements PhiEngine {
   }
   private owned(sessionId: string): Owner | undefined {
     return this.owners.get(sessionId)
+  }
+  private markApprovalSettled(requestId: string): void {
+    this.approvalOwners.delete(requestId)
+    this.settledApprovals.add(requestId)
+    if (this.settledApprovals.size > 500) {
+      const oldest = this.settledApprovals.values().next().value
+      if (oldest !== undefined) this.settledApprovals.delete(oldest)
+    }
+  }
+  private retireSessionApprovals(sessionId: string): void {
+    for (const [requestId, ownerSessionId] of this.approvalOwners) {
+      if (ownerSessionId === sessionId) this.markApprovalSettled(requestId)
+    }
   }
   private driver(sessionId: string): RoutedSessionDriver {
     const owner = this.owned(sessionId)
@@ -297,6 +311,7 @@ export class SessionRoutingEngine implements PhiEngine {
       return { sessionId: params.sessionId, state }
     } catch (error) {
       owner.retired = true
+      this.retireSessionApprovals(params.sessionId)
       owner.controller.abort(error)
       await owner.driver?.dispose().catch(() => undefined)
       throw error
@@ -381,6 +396,7 @@ export class SessionRoutingEngine implements PhiEngine {
         }
       }
       owner.retired = true
+      this.retireSessionApprovals(params.sessionId)
       try {
         if (!owner.driver) owner.controller.abort(new Error('Remote initialization disposed'))
         await owner.driver?.dispose()
@@ -570,12 +586,15 @@ export class SessionRoutingEngine implements PhiEngine {
       }
     },
     respondToolApproval: async (requestId, result) => {
+      if (this.settledApprovals.has(requestId)) return
       const sessionId = this.approvalOwners.get(requestId)
       if (!sessionId) throw new RemoteSessionCapabilityError('tool approval')
-      this.approvalOwners.delete(requestId)
-      const driver = this.driver(sessionId)
-      if (!driver.respondToolApproval) throw new RemoteSessionCapabilityError('respondToolApproval')
-      return driver.respondToolApproval(requestId, result)
+      this.markApprovalSettled(requestId)
+      const owner = this.owned(sessionId)
+      if (!owner || owner.retired || !owner.driver || !owner.driver.isLive) return
+      if (!owner.driver.respondToolApproval)
+        throw new RemoteSessionCapabilityError('respondToolApproval')
+      return owner.driver.respondToolApproval(requestId, result)
     }
   }
   readonly agentRuns: PhiEngine['agentRuns'] = {
@@ -608,19 +627,14 @@ export class SessionRoutingEngine implements PhiEngine {
     },
     list: async (params) => {
       void params
-      const routed = (
-        await Promise.all(
-          [...this.owners.entries()].map(async ([sessionId, owner]) =>
-            owner.retired
-              ? []
-              : ((await owner.driver?.agentRuns?.list())?.map((run) => ({
-                  ...run,
-                  agentSessionId: sessionId
-                })) ?? [])
-          )
-        )
-      ).flat()
-      return routed
+      const results = await Promise.allSettled(
+        [...this.owners.entries()].map(async ([sessionId, owner]) => {
+          if (owner.retired || !owner.driver?.isLive) return []
+          const runs = await owner.driver.agentRuns?.list()
+          return runs?.map((run) => ({ ...run, agentSessionId: sessionId })) ?? []
+        })
+      )
+      return results.flatMap((result) => (result.status === 'fulfilled' ? result.value : []))
     },
     resourceOwner: (sessionId, runId) => {
       const driver = this.agentRunDriver(sessionId)
@@ -683,15 +697,13 @@ export class SessionRoutingEngine implements PhiEngine {
   readonly shellJobs: PhiEngine['shellJobs'] = {
     list: async (params) => {
       void params
-      return (
-        await Promise.all(
-          [...this.owners.values()].map((owner) =>
-            owner.retired
-              ? Promise.resolve([])
-              : Promise.resolve(owner.driver?.shellJobs?.list() ?? [])
-          )
-        )
-      ).flat()
+      const results = await Promise.allSettled(
+        [...this.owners.values()].map(async (owner) => {
+          if (owner.retired || !owner.driver?.isLive) return []
+          return (await owner.driver.shellJobs?.list()) ?? []
+        })
+      )
+      return results.flatMap((result) => (result.status === 'fulfilled' ? result.value : []))
     },
     cancel: async (params) => {
       if (this.owns(params.sessionId)) {
