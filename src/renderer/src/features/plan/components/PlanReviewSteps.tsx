@@ -61,12 +61,16 @@ function PlanStepChecksAndContracts({ step }: { step: PlanStep }): React.JSX.Ele
           <Box
             component="ul"
             data-phi-plan-step-checks={step.id}
-            sx={{ m: 0, pl: 2, typography: 'body2' }}
+            sx={{ m: 0, pl: 2, typography: 'body2', minWidth: 0, overflowWrap: 'anywhere' }}
           >
             {step.checks.map((check, checkIndex) => (
-              <li key={`${check.kind}:${check.path}:${checkIndex}`}>
+              <Box
+                component="li"
+                key={`${check.kind}:${check.path}:${checkIndex}`}
+                sx={{ minWidth: 0, overflowWrap: 'anywhere' }}
+              >
                 {formatObjectiveCheck(check)}
-              </li>
+              </Box>
             ))}
           </Box>
         </>
@@ -79,15 +83,75 @@ function PlanStepChecksAndContracts({ step }: { step: PlanStep }): React.JSX.Ele
           <Box
             component="ul"
             data-phi-plan-step-input-contracts={step.id}
-            sx={{ m: 0, pl: 2, typography: 'body2' }}
+            sx={{ m: 0, pl: 2, typography: 'body2', minWidth: 0, overflowWrap: 'anywhere' }}
           >
             {step.inputContracts.map((contract, contractIndex) => (
-              <li key={`${contract.path}:${contractIndex}`}>{formatInputContract(contract)}</li>
+              <Box
+                component="li"
+                key={`${contract.path}:${contractIndex}`}
+                sx={{ minWidth: 0, overflowWrap: 'anywhere' }}
+              >
+                {formatInputContract(contract)}
+              </Box>
             ))}
           </Box>
         </>
       ) : null}
     </>
+  )
+}
+
+function PlanStepDetails({ step }: { step: PlanStep }): React.JSX.Element {
+  return (
+    <Box component="details" data-phi-plan-step-details={step.id} sx={{ minWidth: 0 }}>
+      <Box
+        component="summary"
+        aria-label={planCopy.expandStepDetails(step.title)}
+        sx={{
+          cursor: 'pointer',
+          color: 'text.secondary',
+          typography: 'caption',
+          minWidth: 0,
+          overflowWrap: 'anywhere'
+        }}
+      >
+        {planCopy.stepDetails}
+      </Box>
+      <Box
+        data-phi-plan-step-details-scroll={step.id}
+        sx={{
+          mt: 0.75,
+          maxHeight: 'min(30vh, 240px)',
+          overflowY: 'auto',
+          overflowX: 'hidden',
+          overscrollBehaviorY: 'contain',
+          pr: 0.5,
+          minWidth: 0
+        }}
+      >
+        <Stack spacing={0.5} sx={{ minWidth: 0 }}>
+          <Typography variant="caption" sx={{ fontWeight: 700 }}>
+            {planCopy.instructions}
+          </Typography>
+          <Typography
+            variant="body2"
+            sx={{ whiteSpace: 'pre-wrap', minWidth: 0, overflowWrap: 'anywhere' }}
+          >
+            {step.instructions}
+          </Typography>
+          <Typography variant="caption" sx={{ pt: 0.5, fontWeight: 700 }}>
+            {planCopy.acceptanceCriteria}
+          </Typography>
+          <Typography
+            variant="body2"
+            sx={{ whiteSpace: 'pre-wrap', minWidth: 0, overflowWrap: 'anywhere' }}
+          >
+            {step.acceptance}
+          </Typography>
+          <PlanStepChecksAndContracts step={step} />
+        </Stack>
+      </Box>
+    </Box>
   )
 }
 
@@ -104,8 +168,9 @@ function PlanReviewStep({
 }): React.JSX.Element {
   // Step ids are for the model; people read the plan by its numbering.
   const dependencies = step.dependsOn.map((id) => String(stepNumbers.get(id) ?? id))
+  const hasMeta = dependencies.length > 0 || Boolean(step.hypothesisIds?.length)
   return (
-    <Box component="li" sx={{ listStyle: 'none' }}>
+    <Box component="li" sx={{ listStyle: 'none', minWidth: 0 }}>
       <PlanTimelineStep
         isLast={isLast}
         tone="pending"
@@ -118,48 +183,37 @@ function PlanReviewStep({
           </Stack>
         }
         meta={
-          <Stack direction="row" spacing={0.75} useFlexGap sx={{ alignItems: 'center' }}>
-            {dependencies.length > 0 ? (
-              <Typography variant="caption" color="text.secondary">
-                {planCopy.dependencies(dependencies.join(', '))}
-              </Typography>
-            ) : null}
-            {step.hypothesisIds?.length ? (
-              <Typography
-                variant="caption"
-                color="text.secondary"
-                data-phi-plan-step-hypotheses={step.id}
-              >
-                {planCopy.testsHypotheses(step.hypothesisIds.join(', '))}
-              </Typography>
-            ) : null}
-          </Stack>
+          hasMeta ? (
+            <Stack
+              direction="row"
+              spacing={0.75}
+              useFlexGap
+              sx={{ alignItems: 'center', flexWrap: 'wrap', minWidth: 0 }}
+            >
+              {dependencies.length > 0 ? (
+                <Typography
+                  variant="caption"
+                  color="text.secondary"
+                  sx={{ minWidth: 0, overflowWrap: 'anywhere' }}
+                >
+                  {planCopy.dependencies(dependencies.join(', '))}
+                </Typography>
+              ) : null}
+              {step.hypothesisIds?.length ? (
+                <Typography
+                  variant="caption"
+                  color="text.secondary"
+                  data-phi-plan-step-hypotheses={step.id}
+                  sx={{ minWidth: 0, overflowWrap: 'anywhere' }}
+                >
+                  {planCopy.testsHypotheses(step.hypothesisIds.join(', '))}
+                </Typography>
+              ) : null}
+            </Stack>
+          ) : undefined
         }
       >
-        <Box component="details" data-phi-plan-step-details={step.id}>
-          <Box
-            component="summary"
-            aria-label={planCopy.expandStepDetails(step.title)}
-            sx={{ cursor: 'pointer', color: 'text.secondary', typography: 'caption' }}
-          >
-            {planCopy.stepDetails}
-          </Box>
-          <Stack spacing={0.5} sx={{ mt: 0.75 }}>
-            <Typography variant="caption" sx={{ fontWeight: 700 }}>
-              {planCopy.instructions}
-            </Typography>
-            <Typography variant="body2" sx={{ whiteSpace: 'pre-wrap' }}>
-              {step.instructions}
-            </Typography>
-            <Typography variant="caption" sx={{ pt: 0.5, fontWeight: 700 }}>
-              {planCopy.acceptanceCriteria}
-            </Typography>
-            <Typography variant="body2" sx={{ whiteSpace: 'pre-wrap' }}>
-              {step.acceptance}
-            </Typography>
-            <PlanStepChecksAndContracts step={step} />
-          </Stack>
-        </Box>
+        <PlanStepDetails step={step} />
       </PlanTimelineStep>
     </Box>
   )
@@ -171,8 +225,12 @@ function PlanLiteratureReviewSection({
   review: NonNullable<PlanSpec['literatureReview']>
 }): React.JSX.Element {
   return (
-    <Box data-phi-plan-literature-review sx={{ mb: 1 }}>
-      <Typography variant="body2" component="p" sx={{ m: 0, whiteSpace: 'pre-wrap' }}>
+    <Box data-phi-plan-literature-review sx={{ mb: 1, minWidth: 0, overflowWrap: 'anywhere' }}>
+      <Typography
+        variant="body2"
+        component="p"
+        sx={{ m: 0, whiteSpace: 'pre-wrap', minWidth: 0, overflowWrap: 'anywhere' }}
+      >
         <strong>
           {review.needed ? planCopy.literatureReviewPerformed : planCopy.literatureReviewSkipped}
         </strong>{' '}
@@ -183,7 +241,11 @@ function PlanLiteratureReviewSection({
           : ''}
       </Typography>
       {review.databases?.length ? (
-        <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
+        <Typography
+          variant="caption"
+          color="text.secondary"
+          sx={{ display: 'block', minWidth: 0, overflowWrap: 'anywhere' }}
+        >
           {planCopy.literatureSources(review.databases.join(', '))}
         </Typography>
       ) : null}
@@ -191,7 +253,7 @@ function PlanLiteratureReviewSection({
         <Typography
           variant="caption"
           color="text.secondary"
-          sx={{ display: 'block', whiteSpace: 'pre-wrap' }}
+          sx={{ display: 'block', whiteSpace: 'pre-wrap', minWidth: 0, overflowWrap: 'anywhere' }}
         >
           {planCopy.literatureSynthesis(review.synthesis)}
         </Typography>
@@ -206,11 +268,14 @@ function PlanHypothesesSection({
   hypotheses: NonNullable<PlanSpec['hypotheses']>
 }): React.JSX.Element {
   return (
-    <Box data-phi-plan-hypotheses sx={{ mb: 1.25 }}>
+    <Box data-phi-plan-hypotheses sx={{ mb: 1.25, minWidth: 0, overflowWrap: 'anywhere' }}>
       <Typography variant="caption" sx={{ fontWeight: 700, display: 'block', mb: 0.25 }}>
         {planCopy.hypotheses}
       </Typography>
-      <Box component="ul" sx={{ m: 0, pl: 2, typography: 'body2' }}>
+      <Box
+        component="ul"
+        sx={{ m: 0, pl: 2, typography: 'body2', minWidth: 0, overflowWrap: 'anywhere' }}
+      >
         {hypotheses.map((hypothesis) => {
           const details = [
             hypothesis.statisticalUnit
@@ -227,13 +292,13 @@ function PlanHypothesesSection({
               : ''
           ].filter(Boolean)
           return (
-            <li key={hypothesis.id}>
+            <Box component="li" key={hypothesis.id} sx={{ minWidth: 0, overflowWrap: 'anywhere' }}>
               <strong>
                 [{hypothesis.selected ? planCopy.hypothesisSelected : planCopy.hypothesisCandidate}]
               </strong>{' '}
               {hypothesis.id}: {hypothesis.statement}
               {details.length > 0 ? ` — ${details.join('; ')}` : ''}
-            </li>
+            </Box>
           )
         })}
       </Box>
@@ -244,9 +309,13 @@ function PlanHypothesesSection({
 export function PlanReviewSteps({ plan }: { plan: PlanSpec }): React.JSX.Element {
   const stepNumbers = new Map(plan.steps.map((step, index) => [step.id, index + 1]))
   return (
-    <>
+    <Box sx={{ minWidth: 0 }}>
       {plan.researchQuestion ? (
-        <Typography variant="body2" component="p" sx={{ mb: 1, whiteSpace: 'pre-wrap' }}>
+        <Typography
+          variant="body2"
+          component="p"
+          sx={{ mb: 1, whiteSpace: 'pre-wrap', minWidth: 0, overflowWrap: 'anywhere' }}
+        >
           <strong>{planCopy.researchQuestion}</strong> {plan.researchQuestion}
         </Typography>
       ) : null}
@@ -254,7 +323,7 @@ export function PlanReviewSteps({ plan }: { plan: PlanSpec }): React.JSX.Element
         <PlanLiteratureReviewSection review={plan.literatureReview} />
       ) : null}
       {plan.hypotheses?.length ? <PlanHypothesesSection hypotheses={plan.hypotheses} /> : null}
-      <Box component="ol" data-phi-plan-steps sx={{ m: 0, p: 0, listStyle: 'none' }}>
+      <Box component="ol" data-phi-plan-steps sx={{ m: 0, p: 0, listStyle: 'none', minWidth: 0 }}>
         {plan.steps.map((step, index) => (
           <PlanReviewStep
             key={step.id}
@@ -265,6 +334,6 @@ export function PlanReviewSteps({ plan }: { plan: PlanSpec }): React.JSX.Element
           />
         ))}
       </Box>
-    </>
+    </Box>
   )
 }

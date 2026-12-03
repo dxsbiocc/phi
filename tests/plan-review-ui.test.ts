@@ -270,3 +270,199 @@ test('plan review copy follows live language changes', () => {
   assert.match(chinese, /查看计划详情/)
   assert.match(chinese, /依赖第 1 步/)
 })
+
+function collectEmotionCss(markup: string): string {
+  return Array.from(markup.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g), (match) => match[1]).join(
+    '\n'
+  )
+}
+
+function cssForTag(markup: string, tagPattern: RegExp): string {
+  const tag = markup.match(tagPattern)?.[0]
+  assert.ok(tag, `Expected tag matching ${tagPattern}`)
+  const classAttr = tag.match(/\bclass="([^"]+)"/)?.[1] ?? ''
+  const classes = classAttr.split(/\s+/).filter((name) => name.startsWith('css-'))
+  assert.ok(classes.length > 0, `Expected Emotion classes on tag: ${tag}`)
+  const allCss = collectEmotionCss(markup)
+  return classes
+    .map((cls) => {
+      const escaped = cls.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      return Array.from(
+        allCss.matchAll(new RegExp(`\\.${escaped}\\{[^}]*\\}`, 'g')),
+        (m) => m[0]
+      ).join('\n')
+    })
+    .join('\n')
+}
+
+test('plan review panel and history card prevent horizontal overflow and bound inner step details scrolling', () => {
+  const longPath =
+    '/workspace/cohorts/very_long_single_cell_multiomics_project_2026/results/differential_expression_deseq2_donor_paired_matrix.tsv'
+  const longDoi = 'https://doi.org/10.1038/s41592-026-03029-6-long-unbroken-reference-identifier'
+  const richPlan: PlanSpec = {
+    version: 1,
+    goal: 'Validate donor-paired multiomics pipeline without horizontal scrollbar',
+    researchQuestion: `Does ${longPath} preserve donor-level pairing across batches?`,
+    literatureReview: {
+      needed: true,
+      rationale: `Checked prior benchmarks at ${longDoi}`,
+      references: [longDoi],
+      databases: ['PubMed_Central_Open_Access_Subset_2026'],
+      synthesis: `Synthesized guidance for ${longPath}`,
+      verificationStatus: 'verified'
+    },
+    hypotheses: [
+      {
+        id: 'h_donor_paired_isg15_program',
+        statement: `ISG15 increases in ${longPath}`,
+        selected: true,
+        statisticalUnit: 'donor',
+        mechanism: 'Interferon_alpha_beta_receptor_signaling_cascade',
+        falsificationCriteria: 'Donor_paired_abs_log2FoldChange_below_0.5'
+      }
+    ],
+    steps: [
+      {
+        id: 'inspect',
+        title: 'Inspect long cohort tables and contracts',
+        instructions: `Inspect ${longPath} and verify sample headers.`,
+        acceptance: `Validated schema at ${longPath}.`,
+        dependsOn: [],
+        access: 'read',
+        agent: 'explore',
+        hypothesisIds: ['h_donor_paired_isg15_program'],
+        checks: [
+          {
+            kind: 'table_schema',
+            path: longPath,
+            format: 'tsv',
+            minDataRows: 1,
+            requiredColumns: ['donor_identifier_column_v2', 'adjusted_pvalue_benjamini_hochberg']
+          }
+        ],
+        inputContracts: [
+          {
+            path: longPath,
+            expectedReferenceAssembly: 'GRCh38.p14',
+            requiredMatrixSemantics: ['raw_counts'],
+            requireDonorMapping: true
+          }
+        ]
+      }
+    ]
+  }
+
+  const panelMarkup = renderToStaticMarkup(
+    createElement(
+      ThemeProvider,
+      { theme: createTheme() },
+      createElement(UserInteractionPanel, {
+        request: {
+          requestId: 'review-scroll-check',
+          questions: [],
+          planReview: {
+            title: `SuperLongUnbrokenPlanTitle_${longPath}`,
+            content: proposal.content,
+            planFilePath: proposal.planFilePath,
+            steps: richPlan
+          }
+        },
+        onRespond: () => undefined
+      })
+    )
+  )
+
+  // ReviewContent outer scroll container prevents horizontal scrollbar
+  const reviewContentCss = cssForTag(
+    panelMarkup,
+    /<div[^>]*data-testid="gui-e2e-plan-review-content"[^>]*>/
+  )
+  assert.match(reviewContentCss, /overflow-y:auto/)
+  assert.match(reviewContentCss, /overflow-x:hidden/)
+  assert.match(reviewContentCss, /min-width:0/)
+
+  // No negative horizontal margins in timeline step titles that would overhang scroll containers
+  const allPanelCss = collectEmotionCss(panelMarkup)
+  assert.doesNotMatch(allPanelCss, /margin-left:-/)
+  assert.doesNotMatch(allPanelCss, /margin-right:-/)
+
+  // Summary stays pinned before the bounded inner scroll container inside <details>
+  const detailsBlock = panelMarkup.match(
+    /<details[^>]*data-phi-plan-step-details="inspect"[^>]*>([\s\S]*?)<\/details>/
+  )?.[1]
+  assert.ok(detailsBlock, 'Expected step details block')
+  const summaryCloseIdx = detailsBlock.indexOf('</summary>')
+  const innerScrollIdx = detailsBlock.indexOf('data-phi-plan-step-details-scroll="inspect"')
+  assert.ok(
+    summaryCloseIdx >= 0 && innerScrollIdx > summaryCloseIdx,
+    'Expected <summary> to remain outside and above the inner step details scroll container'
+  )
+
+  // Inner step details scroll container has independent vertical scroll and hidden horizontal overflow
+  const innerScrollCss = cssForTag(
+    panelMarkup,
+    /<div[^>]*data-phi-plan-step-details-scroll="inspect"[^>]*>/
+  )
+  assert.match(innerScrollCss, /max-height:min\(30vh,\s*240px\)/)
+  assert.match(innerScrollCss, /overflow-y:auto/)
+  assert.match(innerScrollCss, /overflow-x:hidden/)
+  assert.match(innerScrollCss, /overscroll-behavior-y:contain/)
+  assert.match(innerScrollCss, /min-width:0/)
+
+  // Long unbroken content sections wrap anywhere instead of widening the scroll container
+  for (const pattern of [
+    /<h6[^>]*>[^<]*SuperLongUnbrokenPlanTitle_/,
+    /<p[^>]*><strong>[^<]*<\/strong>\s*Does \/workspace\/cohorts\//,
+    /<div[^>]*data-phi-plan-literature-review="true"[^>]*>/,
+    /<div[^>]*data-phi-plan-hypotheses="true"[^>]*>/,
+    /<p[^>]*>Inspect \/workspace\/cohorts\//,
+    /<p[^>]*>Validated schema at \/workspace\/cohorts\//,
+    /<ul[^>]*data-phi-plan-step-checks="inspect"[^>]*>/,
+    /<ul[^>]*data-phi-plan-step-input-contracts="inspect"[^>]*>/,
+    /<span[^>]*data-phi-plan-step-hypotheses="inspect"[^>]*>/
+  ]) {
+    const sectionCss = cssForTag(panelMarkup, pattern)
+    assert.match(
+      sectionCss,
+      /overflow-wrap:anywhere/,
+      `Expected overflow-wrap:anywhere for ${pattern}`
+    )
+  }
+
+  // PlanReviewCard in transcript history also hides horizontal overflow on its details scroll box
+  const historyItem = planReviewItemFromEvent({
+    type: 'plan_review_submitted',
+    reviewId: 'review-card-scroll-check',
+    title: `HistoryCard_${longPath}`,
+    content: proposal.content,
+    planFilePath: proposal.planFilePath,
+    steps: richPlan
+  })
+  assert.ok(historyItem)
+  applyPlanReviewDecision([historyItem], {
+    type: 'plan_review_decided',
+    reviewId: 'review-card-scroll-check',
+    decision: 'revise',
+    note: `Please check ${longPath}`
+  })
+  const cardMarkup = renderToStaticMarkup(
+    createElement(
+      ThemeProvider,
+      { theme: createTheme() },
+      createElement(PlanReviewCard, { item: historyItem, cwd: '/workspace' })
+    )
+  )
+  const cardScrollDivTag =
+    /<details[^>]*data-phi-plan-review-details="true"[^>]*>[\s\S]*?<\/summary>(?:<style[^>]*>[\s\S]*?<\/style>)*(<div[^>]*>)/.exec(
+      cardMarkup
+    )?.[1]
+  assert.ok(cardScrollDivTag, 'Expected PlanReviewCard inner scroll div after </summary>')
+  const cardDetailsInnerDivCss = cssForTag(
+    cardMarkup,
+    new RegExp(cardScrollDivTag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+  )
+  assert.match(cardDetailsInnerDivCss, /overflow-y:auto/)
+  assert.match(cardDetailsInnerDivCss, /overflow-x:hidden/)
+  assert.match(cardDetailsInnerDivCss, /min-width:0/)
+  assert.match(cardMarkup, /data-phi-plan-step-details-scroll="inspect"/)
+})

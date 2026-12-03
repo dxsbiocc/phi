@@ -23,9 +23,12 @@ type PlanReviewPanelProps = {
 
 function ReviewHeading({ title }: { title: string }): React.JSX.Element {
   return (
-    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25 }}>
+    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25, minWidth: 0 }}>
       <PlanTimelineIcon tone="active" spinning />
-      <Typography variant="subtitle2" sx={{ minWidth: 0, fontWeight: 700 }}>
+      <Typography
+        variant="subtitle2"
+        sx={{ minWidth: 0, fontWeight: 700, overflowWrap: 'anywhere' }}
+      >
         {planCopy.planAwaitingReviewTitle} {title}
       </Typography>
     </Box>
@@ -34,7 +37,16 @@ function ReviewHeading({ title }: { title: string }): React.JSX.Element {
 
 function ReviewContent({ plan, cwd }: { plan: ReviewPlan; cwd: string }): React.JSX.Element {
   return (
-    <Box data-testid="gui-e2e-plan-review-content" sx={{ maxHeight: 360, overflowY: 'auto' }}>
+    <Box
+      data-testid="gui-e2e-plan-review-content"
+      sx={{
+        maxHeight: 'min(52vh, 440px)',
+        overflowY: 'auto',
+        overflowX: 'hidden',
+        minWidth: 0,
+        pr: 0.5
+      }}
+    >
       {plan.steps ? (
         <PlanReviewSteps plan={plan.steps} />
       ) : (
@@ -65,17 +77,17 @@ function ReviewParallelImpactNotice({
         severity="warning"
         variant="outlined"
         data-phi-replan-impact="warning"
-        sx={{ py: 0.75 }}
+        sx={{ py: 0.75, minWidth: 0 }}
       >
-        <Stack spacing={0.25}>
-          <Typography variant="body2" sx={{ fontWeight: 600 }}>
+        <Stack spacing={0.25} sx={{ minWidth: 0 }}>
+          <Typography variant="body2" sx={{ fontWeight: 600, overflowWrap: 'anywhere' }}>
             {planCopy.replanImpactWarningTitle}
           </Typography>
-          <Typography variant="body2">
+          <Typography variant="body2" sx={{ overflowWrap: 'anywhere' }}>
             {planCopy.replanImpactAffectedSteps(formatImpactSteps(impact.affectedRunningSteps))}
           </Typography>
           {impact.preservedRunningSteps.length > 0 ? (
-            <Typography variant="body2" color="text.secondary">
+            <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>
               {planCopy.replanImpactPreservedSteps(formatImpactSteps(impact.preservedRunningSteps))}
             </Typography>
           ) : null}
@@ -84,8 +96,13 @@ function ReviewParallelImpactNotice({
     )
   }
   return (
-    <Alert severity="info" variant="outlined" data-phi-replan-impact="preserved" sx={{ py: 0.75 }}>
-      <Typography variant="body2">
+    <Alert
+      severity="info"
+      variant="outlined"
+      data-phi-replan-impact="preserved"
+      sx={{ py: 0.75, minWidth: 0 }}
+    >
+      <Typography variant="body2" sx={{ overflowWrap: 'anywhere' }}>
         {planCopy.replanImpactPreservedOnly(formatImpactSteps(impact.preservedRunningSteps))}
       </Typography>
     </Alert>
@@ -157,9 +174,17 @@ export function PlanReviewPanel({
       variant="outlined"
       role="alert"
       aria-label={planCopy.planAwaitingReview}
-      sx={{ width: '100%', mb: 1, px: 1.75, py: 1.5, borderRadius: 2, minWidth: 0 }}
+      sx={{
+        width: '100%',
+        mb: 1,
+        px: 1.75,
+        py: 1.5,
+        borderRadius: 2,
+        minWidth: 0,
+        overflow: 'hidden'
+      }}
     >
-      <Stack spacing={1.25}>
+      <Stack spacing={1.25} sx={{ minWidth: 0 }}>
         <ReviewHeading title={plan.title} />
         <ReviewContent plan={plan} cwd={request.cwd ?? ''} />
         <ReviewParallelImpactNotice impact={plan.replanImpact} />
