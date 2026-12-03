@@ -35,6 +35,7 @@ export function contextForModelAccess(
   access: Pick<RuntimeContext, 'authStorage' | 'modelRegistry'> & {
     requestFetch?: typeof globalThis.fetch
     cursorBaseUrl?: () => string | undefined
+    waitUntilReady?: (signal?: AbortSignal) => Promise<unknown>
     onChange?: (listener: () => void) => () => void
   }
 ): RuntimeContext {
@@ -43,6 +44,7 @@ export function contextForModelAccess(
   const agentDir = stringValue(agentDirParam, process.env.PI_CODING_AGENT_DIR)
   const onModelAccessChange = access.onChange?.bind(access)
   const cursorBaseUrl = access.cursorBaseUrl?.bind(access)
+  const waitUntilReady = access.waitUntilReady?.bind(access)
   const context: RuntimeContext = {
     agentDir,
     auth: createPhiAuth(access.authStorage),
@@ -50,6 +52,7 @@ export function contextForModelAccess(
     modelRegistry: access.modelRegistry,
     ...(access.requestFetch ? { requestFetch: access.requestFetch } : {}),
     ...(cursorBaseUrl ? { cursorBaseUrl } : {}),
+    ...(waitUntilReady ? { waitUntilReady } : {}),
     ...(onModelAccessChange ? { onModelAccessChange } : {})
   }
   injectedContexts.set(access.modelRegistry, context)

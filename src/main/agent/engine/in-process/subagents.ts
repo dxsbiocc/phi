@@ -41,8 +41,7 @@ import { createInProcessExtensionHost } from './extension-host'
 import { requestHost } from './ipc'
 import { assertInProcessLocalProject } from './local-project-boundary'
 import { resourceOptions } from './resources'
-import { withCurrentCursorRoute } from '../cursor-model-routing'
-import { withNativeWireProjection } from './native-wire-stream'
+import { createModelAccessStreamFn } from './cursor-stream-reconnect'
 import {
   allowApprovalWaits,
   applyForeignHomeSkillsPolicy,
@@ -479,9 +478,8 @@ export async function createPhiAgentSession(
   // The installer disposes the session and rethrows when the guards cannot be installed.
   await installSpecialistToolCallExtensions(result.session, toolCallFactories, sessionCwd)
   let unbindSubagentModelAccess: (() => void) | undefined
-  if (ctx.requestFetch || ctx.cursorBaseUrl) {
+  if (ctx.requestFetch || ctx.cursorBaseUrl || ctx.waitUntilReady) {
     const upstream = result.session.agent.streamFn
-    const requestFetch = ctx.requestFetch
     const syncCursorRoute = (): void => {
       const cursorUrl = ctx.cursorBaseUrl?.()
       const activeModel = result.session.agent.state.model
@@ -491,16 +489,12 @@ export async function createPhiAgentSession(
     }
     syncCursorRoute()
     unbindSubagentModelAccess = ctx.onModelAccessChange?.(syncCursorRoute)
-    result.session.agent.streamFn = (streamModel, context, options) => {
-      const routed = withCurrentCursorRoute(streamModel, ctx.cursorBaseUrl?.())
-      return upstream(
-        routed,
-        context,
-        requestFetch
-          ? { ...options, fetch: withNativeWireProjection(requestFetch, routed) }
-          : options
-      )
-    }
+    result.session.agent.streamFn = createModelAccessStreamFn(upstream, {
+      ...(ctx.requestFetch ? { requestFetch: ctx.requestFetch } : {}),
+      ...(ctx.cursorBaseUrl ? { cursorBaseUrl: ctx.cursorBaseUrl } : {}),
+      ...(ctx.waitUntilReady ? { waitUntilReady: ctx.waitUntilReady } : {}),
+      ...(ctx.onModelAccessChange ? { onChange: ctx.onModelAccessChange } : {})
+    })
   }
   const adapted = adaptOmpSessionEvents(result.session)
   if (unbindSubagentModelAccess) {

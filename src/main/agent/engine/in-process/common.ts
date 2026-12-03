@@ -16,6 +16,7 @@ export type RuntimeContext = {
   modelRegistry: ModelRegistry
   requestFetch?: typeof globalThis.fetch
   cursorBaseUrl?: () => string | undefined
+  waitUntilReady?: (signal?: AbortSignal) => Promise<unknown>
   onModelAccessChange?: (listener: () => void) => () => void
 }
 
