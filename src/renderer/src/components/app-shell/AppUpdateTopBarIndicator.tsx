@@ -1,6 +1,6 @@
 import { ButtonBase, CircularProgress, Tooltip } from '@mui/material'
 import { alpha, type SxProps, type Theme } from '@mui/material/styles'
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 
 import type { AppUpdateCheck, AppUpdateDownloadState } from '../../../../shared/appUpdateTypes'
 import { PhiIcons } from '../../icons'
@@ -13,7 +13,10 @@ import {
   useAppUpdateDownload
 } from '../../lib/appUpdateStore'
 import { useUiLanguage } from '../../lib/i18n'
-import { AppUpdateDialog } from '../AppUpdateDialog'
+
+const LazyAppUpdateDialog = lazy(() =>
+  import('../AppUpdateDialog').then((module) => ({ default: module.AppUpdateDialog }))
+)
 
 const PILL_HEIGHT_PX = 28
 
@@ -134,12 +137,16 @@ export function AppUpdateTopBarIndicator({
           </ButtonBase>
         </Tooltip>
       ) : null}
-      <AppUpdateDialog
-        open={dialogOpen}
-        update={dialogUpdate}
-        downloadStateOverride={downloadStateOverride}
-        onClose={() => setDialogOpen(false)}
-      />
+      {dialogOpen ? (
+        <Suspense fallback={null}>
+          <LazyAppUpdateDialog
+            open={dialogOpen}
+            update={dialogUpdate}
+            downloadStateOverride={downloadStateOverride}
+            onClose={() => setDialogOpen(false)}
+          />
+        </Suspense>
+      ) : null}
     </>
   )
 }
