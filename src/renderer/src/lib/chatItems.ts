@@ -481,9 +481,14 @@ type RestoredSessionMessage = {
   outputArtifact?: unknown
   details?: unknown
   isError?: boolean
+  cancelled?: boolean
   durationMs?: number
   createdAt?: string
   agentName?: string
+  agentRunId?: string
+  agentSessionId?: string
+  background?: boolean
+  hiddenFromTranscript?: boolean
   task?: string
   step?: unknown
   finalReport?: string

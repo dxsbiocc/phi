@@ -11,7 +11,7 @@ import { WorkspaceChangesCard } from '../../features/chat/components/WorkspaceCh
 import { MetaBallsLoader } from '../../features/chat/components/MetaBallsLoader'
 import { PresentedFilesCard } from '../../features/chat/components/PresentedFilesCard'
 import { UiBlocksCard } from '../../features/chat/components/UiBlocks/UiBlocksCard'
-import type { PlanRunState } from '../../../../shared/planRunTypes'
+import type { PlanRunState, PlanRunTimelineStepSnapshot } from '../../../../shared/planRunTypes'
 import type { SaveEmpiricalMemoryInput } from '../../../../shared/projectMemoryTypes'
 import { PlanReviewCard } from '../../features/plan/components/PlanReviewCard'
 import { PlanRunRecord } from '../../features/plan/PlanRunPanel'
@@ -52,7 +52,7 @@ export type ChatProcessingGroupProps = {
   focusRequest?: ChatFocusRequest | null
   onGoSettings: () => void
   onOpenBackgroundJobs: () => void
-  onOpenAgentSession?: (item: AgentExecutionItem) => void
+  onOpenAgentSession?: (item: AgentExecutionItem, options?: { title?: string }) => void
   onOpenLocalPath?: (path: string, pathKind: LocalPathKind) => void
   onOpenWebUrl?: (url: string) => void
   onJumpToNotebookCell?: (target: NotebookCellJumpTarget) => void
@@ -70,6 +70,7 @@ export type ChatProcessingGroupProps = {
   onSteerNextRound?: (prompt: string) => void
   steerDisabled?: boolean
   onArchiveFindings?: (entries: readonly SaveEmpiricalMemoryInput[]) => Promise<number>
+  onOpenPlanStepSession?: (step: PlanRunTimelineStepSnapshot, details: PlanRunState | null) => void
 }
 
 function samePlanRunCallbacks(
@@ -82,7 +83,8 @@ function samePlanRunCallbacks(
     prev.auditPlanRunDisabled === next.auditPlanRunDisabled &&
     prev.onSteerNextRound === next.onSteerNextRound &&
     prev.steerDisabled === next.steerDisabled &&
-    prev.onArchiveFindings === next.onArchiveFindings
+    prev.onArchiveFindings === next.onArchiveFindings &&
+    prev.onOpenPlanStepSession === next.onOpenPlanStepSession
   )
 }
 
@@ -134,7 +136,8 @@ export const ChatProcessingGroup = memo(function ChatProcessingGroup({
   auditPlanRunDisabled = false,
   onSteerNextRound,
   steerDisabled = false,
-  onArchiveFindings
+  onArchiveFindings,
+  onOpenPlanStepSession
 }: ChatProcessingGroupProps): ReactNode {
   useUiLanguage()
   const [expanded, setExpanded] = useState(false)
@@ -270,6 +273,7 @@ export const ChatProcessingGroup = memo(function ChatProcessingGroup({
                     onSteerNextRound={onSteerNextRound}
                     steerDisabled={steerDisabled}
                     onArchiveFindings={onArchiveFindings}
+                    onOpenPlanStepSession={onOpenPlanStepSession}
                     isActive={false}
                     startedAtMs={group.startedAtMs}
                     completedAtMs={group.completedAtMs}
@@ -340,6 +344,7 @@ export const ChatProcessingGroup = memo(function ChatProcessingGroup({
                     onSteerNextRound={onSteerNextRound}
                     steerDisabled={steerDisabled}
                     onArchiveFindings={onArchiveFindings}
+                    onOpenStepSession={onOpenPlanStepSession}
                   />
                 )
               }

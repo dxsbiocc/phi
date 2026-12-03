@@ -127,7 +127,7 @@ type ViewProps = {
   onAcknowledgeActiveSession?: () => void
   onGoSettings: () => void
   onOpenBackgroundJobs: () => void
-  onOpenAgentSession?: (item: AgentExecutionItem) => void
+  onOpenAgentSession?: (item: AgentExecutionItem, options?: { title?: string }) => void
   sessionMode: SessionMode
   onSelectSessionMode: (mode: SessionMode) => void
   disableSessionModeSelect?: boolean

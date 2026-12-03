@@ -53,6 +53,7 @@ type PlanRunPanelProps = {
   onSteerNextRound?: (prompt: string) => void
   steerDisabled?: boolean
   onArchiveFindings?: (entries: readonly SaveEmpiricalMemoryInput[]) => Promise<number>
+  onOpenStepSession?: (step: PlanRunTimelineStepSnapshot) => void
 }
 type PlanPanelState = {
   reduceMotion: boolean
@@ -188,7 +189,8 @@ function PlanRunBody({
   contained,
   onStop,
   onRetry,
-  onSkip
+  onSkip,
+  onOpenStepSession
 }: {
   controller: PlanRunsController
   cwd: string
@@ -196,6 +198,7 @@ function PlanRunBody({
   onStop: () => void
   onRetry: (step: PlanRunTimelineStepSnapshot) => void
   onSkip: (stepId: string) => void
+  onOpenStepSession?: (step: PlanRunTimelineStepSnapshot) => void
 }): React.JSX.Element | null {
   const run = controller.run
   if (!run) return null
@@ -245,6 +248,7 @@ function PlanRunBody({
                 : undefined
             }
             onStop={onStop}
+            onOpenStepSession={onOpenStepSession}
           />
         ))}
       </Box>
@@ -336,7 +340,8 @@ export function PlanRunPanel({
   auditDisabled = false,
   onSteerNextRound,
   steerDisabled = false,
-  onArchiveFindings
+  onArchiveFindings,
+  onOpenStepSession
 }: PlanRunPanelProps): React.JSX.Element | null {
   useUiLanguage()
   const run = controller.run
@@ -373,6 +378,7 @@ export function PlanRunPanel({
           onStop={() => panel.setConfirmation({ kind: 'stop' })}
           onRetry={panel.retry}
           onSkip={(stepId) => panel.setConfirmation({ kind: 'skip', stepId })}
+          onOpenStepSession={onOpenStepSession}
         />
         {auditPlacement === 'body' ? auditBanner : null}
         {canShowHypothesisSteering(run) ? (
@@ -409,7 +415,8 @@ export function SessionPlanRunPanel({
   auditDisabled = false,
   onSteerNextRound,
   steerDisabled = false,
-  onArchiveFindings
+  onArchiveFindings,
+  onOpenStepSession
 }: {
   api: RendererApi
   sessionId: string | null
@@ -421,6 +428,7 @@ export function SessionPlanRunPanel({
   onSteerNextRound?: (prompt: string) => void
   steerDisabled?: boolean
   onArchiveFindings?: (entries: readonly SaveEmpiricalMemoryInput[]) => Promise<number>
+  onOpenStepSession?: (step: PlanRunTimelineStepSnapshot, details: PlanRunState | null) => void
 }): React.JSX.Element | null {
   const controller = usePlanRuns(api, sessionId, onReplanPrompt)
   return (
@@ -434,6 +442,9 @@ export function SessionPlanRunPanel({
       onSteerNextRound={onSteerNextRound}
       steerDisabled={steerDisabled}
       onArchiveFindings={onArchiveFindings}
+      onOpenStepSession={
+        onOpenStepSession ? (step) => onOpenStepSession(step, controller.details) : undefined
+      }
     />
   )
 }
@@ -463,7 +474,8 @@ export function PlanRunRecord({
   auditDisabled = false,
   onSteerNextRound,
   steerDisabled = false,
-  onArchiveFindings
+  onArchiveFindings,
+  onOpenStepSession
 }: {
   run: PlanRunTimelineSnapshot
   cwd?: string
@@ -473,6 +485,7 @@ export function PlanRunRecord({
   onSteerNextRound?: (prompt: string) => void
   steerDisabled?: boolean
   onArchiveFindings?: (entries: readonly SaveEmpiricalMemoryInput[]) => Promise<number>
+  onOpenStepSession?: (step: PlanRunTimelineStepSnapshot, details: PlanRunState | null) => void
 }): React.JSX.Element {
   const loadRunRef = useRef(loadRun)
   useLayoutEffect(() => {
@@ -501,6 +514,7 @@ export function PlanRunRecord({
       onSteerNextRound={onSteerNextRound}
       steerDisabled={steerDisabled}
       onArchiveFindings={onArchiveFindings}
+      onOpenStepSession={onOpenStepSession ? (step) => onOpenStepSession(step, details) : undefined}
     />
   )
 }

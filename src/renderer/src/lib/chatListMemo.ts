@@ -252,15 +252,22 @@ export function filterTranscriptMessages(
   messages: ChatItem[],
   isPlanReviewVisible: (item: Extract<ChatItem, { role: 'plan_review' }>) => boolean
 ): ChatItem[] {
-  let hasHiddenPlanReview = false
+  let hasHiddenItem = false
   for (const item of messages) {
-    if (item.role === 'plan_review' && !isPlanReviewVisible(item)) {
-      hasHiddenPlanReview = true
+    if (
+      (item.role === 'agent_execution' && item.hiddenFromTranscript) ||
+      (item.role === 'plan_review' && !isPlanReviewVisible(item))
+    ) {
+      hasHiddenItem = true
       break
     }
   }
-  if (!hasHiddenPlanReview) return messages
-  return messages.filter((item) => item.role !== 'plan_review' || isPlanReviewVisible(item))
+  if (!hasHiddenItem) return messages
+  return messages.filter(
+    (item) =>
+      !(item.role === 'agent_execution' && item.hiddenFromTranscript) &&
+      (item.role !== 'plan_review' || isPlanReviewVisible(item))
+  )
 }
 
 export function messageScrollMarker(messages: readonly ChatItem[]): MessageScrollMarker {

@@ -15,6 +15,7 @@ import { phiEventFromWire } from './events'
 import type { PhiAgentEvent } from './types'
 import {
   approvalFromEvent,
+  record,
   stateFromKernel,
   stringValue,
   type SessionBinding
@@ -139,13 +140,21 @@ export function projectKernelEvent(
   if (event.type === 'agentRun.started') binding.activeAgentRuns += 1
   if (event.type === 'agentRun.finished') {
     binding.activeAgentRuns = Math.max(0, binding.activeAgentRuns - 1)
+    if (payload?.origin === 'host' && !stringValue(payload.toolCallId)) {
+      binding.sink.event({
+        type: 'agent_run_finished_host',
+        ...payload,
+        ...(binding.logicalSessionId ? { agentSessionId: binding.logicalSessionId } : {})
+      } as PhiAgentEvent)
+      return
+    }
   }
   if (event.type === 'planRun.updated' && payload) {
     projectPlanRunEvent(binding, payload, onPlanRunFinished, onResearchPlanUpdate)
     return
   }
-  // agentRun.finished is not forwarded: the agent-run host already records the finish on the
-  // conversation under the run's display name, and a second copy showed as a duplicate notice.
+  // Tool-origin agentRun.finished is not forwarded: the agent-run host already records the finish
+  // on the conversation under the run's display name, and a second copy showed as a duplicate notice.
   const mapped: Record<string, string> = {
     'agentRun.started': 'agent_run_started',
     'agentRun.step': 'agent_run_step',
@@ -154,5 +163,13 @@ export function projectKernelEvent(
     'models.changed': 'model_changed'
   }
   const type = mapped[event.type]
-  if (type) binding.sink.event({ type, ...(payload ?? {}) } as PhiAgentEvent)
+  if (type) {
+    const runRecord = event.type === 'agentRun.step' ? record(payload?.run) : payload
+    const isHostRun = runRecord?.origin === 'host' && !stringValue(runRecord.toolCallId)
+    binding.sink.event({
+      type,
+      ...(payload ?? {}),
+      ...(isHostRun && binding.logicalSessionId ? { agentSessionId: binding.logicalSessionId } : {})
+    } as PhiAgentEvent)
+  }
 }

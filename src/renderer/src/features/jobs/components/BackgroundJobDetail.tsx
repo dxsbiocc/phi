@@ -3,6 +3,7 @@ import { getUiLocale, useUiLanguage } from '../../../lib/i18n'
 import { Box, Button, IconButton, Stack, Tooltip, Typography } from '@mui/material'
 import { useEffect, useRef, useState } from 'react'
 
+import type { BackgroundAgentJob } from '../../../../../shared/backgroundJobTypes'
 import type { RemoteJupyterStartJob } from '../../../../../shared/remoteJupyterJobTypes'
 import { PhiIcons } from '../../../icons'
 import { LabeledIconButton } from '../../../components/LabeledIconButton'
@@ -133,10 +134,12 @@ export function BackgroundJobDetail({
   item,
   nowMs,
   busy,
+  currentSessionPath,
   onBack,
   onStop,
   onRetry,
   onOpenSession,
+  onOpenAgentJobSession,
   onOpenWrapper,
   onOpenSetupAgent,
   onOpenSetupTerminal
@@ -144,10 +147,12 @@ export function BackgroundJobDetail({
   item: UnifiedBackgroundJob
   nowMs: number
   busy: boolean
+  currentSessionPath?: string | null
   onBack: () => void
   onStop: (item: UnifiedBackgroundJob) => void
   onRetry?: (item: UnifiedBackgroundJob) => void
   onOpenSession: (path: string) => void
+  onOpenAgentJobSession?: (job: BackgroundAgentJob) => void
   onOpenWrapper?: (canonicalId: string) => void
   onOpenSetupAgent?: (prompt: string) => void
   onOpenSetupTerminal?: (command: string) => void
@@ -163,6 +168,15 @@ export function BackgroundJobDetail({
       : item.kind === 'history'
         ? item.snapshot.sessionPath
         : undefined
+  const isCurrentConversation = Boolean(
+    sessionPath && currentSessionPath && sessionPath === currentSessionPath
+  )
+  const canOpenAgentSession = Boolean(
+    item.kind === 'agent' && onOpenAgentJobSession && item.run.historyAvailable !== false
+  )
+  const showConversationButton = Boolean(
+    sessionPath && (!isCurrentConversation || !canOpenAgentSession)
+  )
   const wrapperId =
     item.kind === 'wrapper'
       ? item.run.wrapper.canonicalId
@@ -170,7 +184,8 @@ export function BackgroundJobDetail({
         ? item.snapshot.wrapperId
         : undefined
   const showFooter = Boolean(
-    sessionPath ||
+    canOpenAgentSession ||
+    showConversationButton ||
     (wrapperId && onOpenWrapper) ||
     (onRetry && item.kind !== 'connector' && item.kind !== 'history') ||
     canStop
@@ -262,9 +277,25 @@ export function BackgroundJobDetail({
           useFlexGap
           sx={{ mt: 1, pt: 1, borderTop: 1, borderColor: 'divider', flexWrap: 'wrap' }}
         >
-          {sessionPath && (
-            <Button size="small" onClick={() => onOpenSession(sessionPath)}>
-              {jobsCopy.openConversation}
+          {item.kind === 'agent' && canOpenAgentSession && onOpenAgentJobSession && (
+            <Button
+              size="small"
+              variant="contained"
+              disableElevation
+              onClick={() => onOpenAgentJobSession(item.run)}
+            >
+              {item.run.agentName === 'PlanStep'
+                ? jobsCopy.openStepSession
+                : jobsCopy.openAgentSession}
+            </Button>
+          )}
+          {sessionPath && showConversationButton && (
+            <Button
+              size="small"
+              disabled={isCurrentConversation}
+              onClick={isCurrentConversation ? undefined : () => onOpenSession(sessionPath)}
+            >
+              {isCurrentConversation ? jobsCopy.currentConversation : jobsCopy.openConversation}
             </Button>
           )}
           {wrapperId && onOpenWrapper && (

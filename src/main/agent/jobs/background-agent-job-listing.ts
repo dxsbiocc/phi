@@ -1,5 +1,6 @@
 import type { BackgroundAgentJob } from '../../../shared/backgroundJobTypes'
 import { isRecord } from '../../../shared/guards'
+import { hostAgentExecutionId } from '../../../shared/hostAgentExecution'
 import { messageContentTitleText } from '../../../shared/sessionTitle'
 import { writeAppLog } from '../app-logger'
 import { getPhiEngine } from '../engine/in-process-engine'
@@ -93,14 +94,16 @@ function liveBackgroundAgentJob(
         ? { completedAt: new Date(value.completedAt).toISOString() }
         : {}),
       ...(options.optionalStringField(value, 'lastStep')
-        ? { lastStep: options.optionalStringField(value, 'lastStep')?.slice(0, 160) }
+        ? { lastStep: options.optionalStringField(value, 'lastStep')?.slice(0, 2000) }
         : {}),
       ...(typeof value.toolCalls === 'number' && Number.isFinite(value.toolCalls)
         ? { toolCalls: Math.max(0, Math.trunc(value.toolCalls)) }
         : {}),
       ...(options.optionalStringField(value, 'toolCallId')
         ? { toolCallId: options.optionalStringField(value, 'toolCallId') }
-        : {})
+        : value.origin === 'host'
+          ? { toolCallId: hostAgentExecutionId(agentRunId) }
+          : {})
     }
   ]
 }
