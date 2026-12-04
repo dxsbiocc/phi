@@ -22,6 +22,34 @@ import { resolveBunExecutable } from './terminal-bun'
 const COMPILED_TARGET_SEPARATOR = '\0'
 
 const TERMINAL_CHILD_ENV_ALLOWLIST = ['PATH', 'HOME', 'TMPDIR', 'LANG'] as const
+const WINDOWS_TERMINAL_CHILD_ENV_ALLOWLIST = new Set([
+  'path',
+  'pathext',
+  'comspec',
+  'systemroot',
+  'windir',
+  'systemdrive',
+  'userprofile',
+  'homedrive',
+  'homepath',
+  'home',
+  'username',
+  'userdomain',
+  'localappdata',
+  'appdata',
+  'temp',
+  'tmp',
+  'programfiles',
+  'programfiles(x86)',
+  'programw6432',
+  'programdata',
+  'commonprogramfiles',
+  'commonprogramfiles(x86)',
+  'os',
+  'processor_architecture',
+  'number_of_processors',
+  'lang'
+])
 
 const TERMINAL_SCRIPT_SELECTORS: Readonly<Record<string, PhiCompiledWorkerSelector>> = {
   'terminal-worker.ts': PHI_COMPILED_WORKER_SELECTORS.terminalWorker,
@@ -129,9 +157,18 @@ export function pickTerminalScript(
 }
 
 export function terminalChildEnvironment(
-  sourceEnv: NodeJS.ProcessEnv = process.env
+  sourceEnv: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform
 ): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {}
+  if (platform === 'win32') {
+    for (const [key, value] of Object.entries(sourceEnv)) {
+      if (value !== undefined && WINDOWS_TERMINAL_CHILD_ENV_ALLOWLIST.has(key.toLowerCase())) {
+        env[key] = value
+      }
+    }
+    return env
+  }
   for (const key of TERMINAL_CHILD_ENV_ALLOWLIST) {
     const value = sourceEnv[key]
     if (value !== undefined) env[key] = value
@@ -146,7 +183,8 @@ export function spawnTerminalCompiledProcess(
   return spawn(executable, [selector], {
     cwd: process.cwd(),
     env: terminalChildEnvironment(),
-    stdio: ['pipe', 'pipe', 'pipe']
+    stdio: ['pipe', 'pipe', 'pipe'],
+    windowsHide: true
   })
 }
 
@@ -162,6 +200,7 @@ export function spawnBunProcess(scriptPath: string): ChildProcessWithoutNullStre
   return spawn(bunExecutable, [scriptPath], {
     cwd: process.cwd(),
     env: terminalChildEnvironment(),
-    stdio: ['pipe', 'pipe', 'pipe']
+    stdio: ['pipe', 'pipe', 'pipe'],
+    windowsHide: true
   })
 }

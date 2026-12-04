@@ -1,3 +1,7 @@
+import {
+  normalizeWorkspacePathForComparison,
+  parentDirectoryFromPath
+} from '../../../lib/workspacePaths'
 import { filePreviewCopy } from './filePreviewUiCopy'
 import type { FileTreeEntry } from '../../../types'
 import type { WorkspaceTextSaveResult } from '../../../../../shared/workspaceFileOperations'
@@ -69,13 +73,11 @@ export function fileTreeRenameError(name: string): string {
 }
 
 export function fileTreeParentPath(path: string): string {
-  const slash = path.lastIndexOf('/')
-  if (path.startsWith('ssh://') && slash === path.indexOf('/', 'ssh://'.length)) {
-    return path.slice(0, slash + 1)
-  }
-  return slash === 0 ? '/' : path.slice(0, slash)
+  return parentDirectoryFromPath(path)
 }
 
 export function fileTreePathInSubtree(path: string, parent: string): boolean {
-  return path === parent || path.startsWith(`${parent.replace(/\/+$/, '')}/`)
+  const normalizedPath = normalizeWorkspacePathForComparison(path)
+  const normalizedParent = normalizeWorkspacePathForComparison(parent).replace(/\/+$/, '')
+  return normalizedPath === normalizedParent || normalizedPath.startsWith(`${normalizedParent}/`)
 }

@@ -1,3 +1,7 @@
+import {
+  fileNameFromPath as sharedFileNameFromPath,
+  parentDirectoryFromPath
+} from '../../../lib/workspacePaths'
 import { filePreviewCopy } from './filePreviewUiCopy'
 import { directoryIconForPath, fileIconForPath, type FileIconMeta } from '../../../icons'
 import type { DirectoryListing, FilePreview } from '../../../types'
@@ -27,13 +31,11 @@ export type FileDownloadState =
   | { status: 'error'; sourcePath: string; message: string }
 
 export function fileNameFromPath(path: string): string {
-  return path.split('/').filter(Boolean).pop() ?? path
+  return sharedFileNameFromPath(path)
 }
 
 function parentDirectory(path: string): string {
-  const index = path.lastIndexOf('/')
-  if (index <= 0) return '/'
-  return path.slice(0, index)
+  return parentDirectoryFromPath(path) || '/'
 }
 
 export function previewTitle(state: FilePreviewPanelState): string {

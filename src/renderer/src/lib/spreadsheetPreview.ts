@@ -14,7 +14,7 @@ const SPREADSHEET_ROW_LIMIT = 250
 const SPREADSHEET_COLUMN_LIMIT = 60
 
 export function spreadsheetFormatForPath(path: string): SpreadsheetFormat | null {
-  const name = path.split('/').pop()?.toLowerCase() ?? path.toLowerCase()
+  const name = path.split(/[\\/]/).pop()?.toLowerCase() ?? path.toLowerCase()
   if (name.endsWith('.csv')) return 'csv'
   if (name.endsWith('.tsv') || name.endsWith('.tab')) return 'tsv'
   return null

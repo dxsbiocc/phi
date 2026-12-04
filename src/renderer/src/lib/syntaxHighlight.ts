@@ -589,7 +589,7 @@ function tokenizeMarkdownLine(line: string): SyntaxToken[] {
 }
 
 export function languageForPath(path: string): SyntaxLanguage {
-  const name = path.split('/').pop()?.toLowerCase() ?? path.toLowerCase()
+  const name = path.split(/[\\/]/).pop()?.toLowerCase() ?? path.toLowerCase()
   const extension = name.includes('.') ? name.slice(name.lastIndexOf('.') + 1) : ''
 
   if (extension === 'ts' || extension === 'tsx') return 'typescript'

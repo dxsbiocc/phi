@@ -1,3 +1,4 @@
+import { fileNameFromPath } from '../../lib/workspacePaths'
 import { projectCopy } from './lib/projectCopy'
 import { useUiLanguage } from '../../lib/i18n'
 import { useEffect, useState } from 'react'
@@ -100,7 +101,7 @@ function NewProjectDialog({
     if (picked) {
       setWorkingDirectory(picked)
       if (!name.trim()) {
-        setName(picked.split('/').filter(Boolean).pop() ?? picked)
+        setName(fileNameFromPath(picked))
       }
     }
   }

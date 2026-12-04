@@ -1,5 +1,24 @@
+function isWindowsDrivePath(value: string): boolean {
+  return /^[A-Za-z]:[\\/]/u.test(value)
+}
+
 export function normalizeAbsoluteTreePath(value: string): string | null {
-  if (!value.startsWith('/') || value.includes('\0')) return null
+  if (value.includes('\0')) return null
+  if (isWindowsDrivePath(value)) {
+    const drive = value.slice(0, 2)
+    const segments: string[] = []
+    for (const segment of value.slice(2).split(/[\\/]+/)) {
+      if (!segment || segment === '.') continue
+      if (segment === '..') {
+        if (segments.length === 0) return null
+        segments.pop()
+        continue
+      }
+      segments.push(segment)
+    }
+    return segments.length === 0 ? `${drive}\\` : `${drive}\\${segments.join('\\')}`
+  }
+  if (!value.startsWith('/')) return null
   const segments: string[] = []
   for (const segment of value.split('/')) {
     if (!segment || segment === '.') continue
@@ -17,6 +36,27 @@ export function fileTreeRevealPaths(rootPath: string, targetPath: string): strin
   const root = normalizeAbsoluteTreePath(rootPath)
   const target = normalizeAbsoluteTreePath(targetPath)
   if (!root || !target) return []
+  if (isWindowsDrivePath(root) && isWindowsDrivePath(target)) {
+    const rootLower = root.toLowerCase()
+    const targetLower = target.toLowerCase()
+    const isRootDrive = /^[A-Za-z]:\\$/u.test(root)
+    if (
+      !isRootDrive &&
+      targetLower !== rootLower &&
+      !targetLower.startsWith(`${rootLower}\\`)
+    ) {
+      return []
+    }
+    if (isRootDrive && !targetLower.startsWith(rootLower)) return []
+    const relative = isRootDrive ? target.slice(root.length) : target.slice(root.length + 1)
+    const paths = [root]
+    let current = root
+    for (const segment of relative.split('\\').filter(Boolean)) {
+      current = isRootDrive && current === root ? `${current}${segment}` : `${current}\\${segment}`
+      paths.push(current)
+    }
+    return paths
+  }
   if (root !== '/' && target !== root && !target.startsWith(`${root}/`)) return []
 
   const relative = root === '/' ? target.slice(1) : target.slice(root.length + 1)

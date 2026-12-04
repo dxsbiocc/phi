@@ -59,7 +59,7 @@ export interface TerminalManagerOptions {
   now?: () => number
   randomTerminalId?: () => string
   environment?: NodeJS.ProcessEnv
-  resolveShell?: (environment: NodeJS.ProcessEnv) => TerminalShellLaunch
+  resolveShell?: (environment: NodeJS.ProcessEnv, cwd?: string) => TerminalShellLaunch
 }
 
 interface OutputSubscription {
@@ -122,7 +122,7 @@ export class TerminalManager {
   private readonly now: () => number
   private readonly randomTerminalId: () => string
   private readonly environment: NodeJS.ProcessEnv
-  private readonly shellResolver: (environment: NodeJS.ProcessEnv) => TerminalShellLaunch
+  private readonly shellResolver: (environment: NodeJS.ProcessEnv, cwd?: string) => TerminalShellLaunch
   private readonly terminals = new Map<string, ManagedTerminal>()
   private readonly createRequests = new Map<string, CreateRequestEntry>()
   private readonly unsubscribeHost: () => void
@@ -137,7 +137,8 @@ export class TerminalManager {
     this.randomTerminalId = options.randomTerminalId ?? terminalId
     this.environment = options.environment ?? process.env
     this.shellResolver =
-      options.resolveShell ?? ((environment) => resolveTerminalShell(environment))
+      options.resolveShell ??
+      ((environment, cwd) => resolveTerminalShell(environment, undefined, undefined, { cwd }))
     this.unsubscribeHost = this.host.subscribe((event) => this.handleHostEvent(event))
   }
 
@@ -419,17 +420,18 @@ export class TerminalManager {
         hostLabel: workspace.launch.hostLabel
       }
     }
+    const localCwd = workspace.launch?.localCwd ?? workspace.cwd
     let shell: TerminalShellLaunch
     try {
-      shell = this.shellResolver(this.environment)
+      shell = this.shellResolver(this.environment, localCwd)
     } catch {
       throw new TerminalError('unavailable', 'Terminal shell is unavailable')
     }
     return {
       application: shell.application,
       args: shell.args,
-      localCwd: workspace.launch?.localCwd ?? workspace.cwd,
-      shell: shell.application,
+      localCwd,
+      shell: shell.shellLabel ?? shell.application,
       host: 'local',
       message: shell.fallbackReason
     }

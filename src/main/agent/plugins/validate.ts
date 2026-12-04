@@ -9,11 +9,13 @@ import { validateAgentFile, type PhiAgentDefinition } from '../agents/definition
 import { toolPrefixError, validateSkill, type ValidatedSkill } from '../content/skill'
 import {
   PHI_LOCK_PLATFORMS,
+  PHI_PLATFORMS,
   parseEnvironmentRef,
   parseEnvironmentSpec,
   parseExplicitLock,
   type EnvironmentSpec,
-  type PhiLockPlatform
+  type PhiLockPlatform,
+  type PhiPlatform
 } from '../envs/contract'
 import { pluginManifestSchema, type PhiPluginManifest } from './phi-package'
 
@@ -37,8 +39,8 @@ export interface ValidatedPluginEnvironment {
   spec: string
   /** Absolute environment spec path. */
   specPath: string
-  /** Absolute lock path for every platform that currently ships official conda locks. */
-  locks: Record<PhiLockPlatform, string>
+  /** Absolute lock path for every required platform plus any optional platform locks shipped. */
+  locks: Record<PhiLockPlatform, string> & Partial<Record<PhiPlatform, string>>
   environment: EnvironmentSpec
 }
 
@@ -251,14 +253,17 @@ function validateEnvironments(
       }
     }
 
-    const locks = {} as Record<PhiLockPlatform, string>
+    const locks = {} as Record<PhiLockPlatform, string> & Partial<Record<PhiPlatform, string>>
     let locksValid = true
-    for (const platform of PHI_LOCK_PLATFORMS) {
+    const requiredPlatforms = new Set<PhiPlatform>(PHI_LOCK_PLATFORMS)
+    for (const platform of PHI_PLATFORMS) {
       const relativePath = `environments/${name}/locks/${platform}.txt`
       const lockPath = join(pluginDir, relativePath)
       if (!isFile(lockPath)) {
-        locksValid = false
-        fail(relativePath, `lock file ${relativePath} is required`)
+        if (requiredPlatforms.has(platform)) {
+          locksValid = false
+          fail(relativePath, `lock file ${relativePath} is required`)
+        }
         continue
       }
       locks[platform] = lockPath

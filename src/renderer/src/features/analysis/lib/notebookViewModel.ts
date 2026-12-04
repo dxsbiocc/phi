@@ -400,7 +400,7 @@ export function notebookCellAccent(cell: CanvasCell): NotebookCellAccent {
 }
 
 export function compactPath(path: string): string {
-  const parts = path.split('/')
+  const parts = path.split(/[\\/]+/)
   return parts.length <= 2 ? path : `${parts[0]}/.../${parts[parts.length - 1]}`
 }
 
@@ -766,5 +766,5 @@ export function notebookFileEntry(
 }
 
 export function notebookTabLabel(path: string): string {
-  return path.split('/').filter(Boolean).at(-1) ?? path
+  return path.split(/[\\/]+/).filter(Boolean).at(-1) ?? path
 }

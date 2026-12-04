@@ -17,6 +17,7 @@ import {
   lockSha256,
   readEnvironmentIndex,
   removeReferrer,
+  resolveManagedLockPlatform,
   updateEnvironmentEntry,
   type PhiPlatform
 } from '../envs'
@@ -287,10 +288,14 @@ function environmentsOf(
 function descriptorOf(
   plugin: ValidatedPlugin,
   environment: ValidatedPluginEnvironment,
-  platform: PhiPlatform
+  hostPlatform: PhiPlatform
 ): EnvironmentDescriptor {
+  const resolved = resolveManagedLockPlatform(hostPlatform, (candidate) =>
+    Boolean(environment.locks[candidate])
+  )
+  const platform = resolved?.platform ?? hostPlatform
   const lockPath = environment.locks[platform]
-  if (!lockPath) throw new Error(`plugin environment '${environment.name}' has no ${platform} lock`)
+  if (!lockPath) throw new Error(`plugin environment '${environment.name}' has no ${hostPlatform} lock`)
   const sourceDir = dirname(environment.specPath)
   if (environment.environment.installation)
     validateApplicationInstallationSource(environment.environment.installation, sourceDir, platform)
@@ -302,6 +307,7 @@ function descriptorOf(
     spec: environment.environment,
     lockText: readFileSync(lockPath, 'utf8'),
     platform,
+    ...(resolved?.runtime === 'wsl2' ? { runtime: 'wsl2' as const } : {}),
     sourceDir
   }
 }
