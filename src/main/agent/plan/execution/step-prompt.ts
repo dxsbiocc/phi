@@ -197,7 +197,11 @@ function promptParts(state: PlanRunState, step: PlanStep, upstream: string): str
         ]
       : []),
     '## Required final report protocol',
-    AGENT_REPORT_PROTOCOL,
+    ...(state.spec.researchQuestion
+      ? [
+          'For this research plan step, your final response MUST start with a valid <phi_agent_result> JSON block containing the required "research" handoff object specified below (single-line plain text per field, at most 4 exact existing workspace file paths in research.evidence).'
+        ]
+      : [AGENT_REPORT_PROTOCOL]),
     STEP_STATUS_RULE
   ]
 }
