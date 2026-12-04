@@ -9,6 +9,7 @@ import type { ProviderAuthStatus } from '../src/renderer/src/types'
 import { getUiLanguage, setUiLanguage } from '../src/renderer/src/lib/i18n'
 import { readableErrorMessage } from '../src/renderer/src/lib/sessionNotifications'
 import { settingsUi } from '../src/renderer/src/features/settings/lib/settingsUi'
+import * as customProviderTypes from '../src/shared/customProviderTypes'
 
 afterEach(() => setUiLanguage('en'))
 
@@ -118,6 +119,7 @@ function harness(overrides: Partial<AuthApi> = {}): {
       if (specifier.endsWith('/settingsUi')) return { settingsUi }
       if (specifier.endsWith('/i18n')) return { useUiLanguage: getUiLanguage }
       if (specifier.endsWith('/sessionNotifications')) return { readableErrorMessage }
+      if (specifier.endsWith('/customProviderTypes')) return customProviderTypes
       throw new Error(`Unexpected runtime import ${specifier}`)
     }
   })
