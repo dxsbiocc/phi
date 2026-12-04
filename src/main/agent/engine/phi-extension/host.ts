@@ -66,6 +66,11 @@ export interface PhiExtensionHost {
   activePlanReadOnly?(): boolean
   isReadOnlyPlanningTool?(toolName: string, input: unknown): boolean
   proposePlanSteps(input: unknown): Promise<PhiPlanStepsToolResult>
+  retryPlanStep?(input: {
+    runId: string
+    stepId: string
+    guidance: string
+  }): Promise<PhiPlanStepsToolResult>
   enterAutoPlanMode?(input: { execute: boolean; reason: string }): Promise<void>
   requestToolApproval(request: PhiExtensionToolApprovalRequest): Promise<unknown>
   browserApprovalInput(toolCallId: string, input: unknown): unknown

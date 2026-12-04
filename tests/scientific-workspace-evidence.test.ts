@@ -100,7 +100,7 @@ for (const background of [false, true]) {
     ])
     const registry = new AgentRunRegistry()
     registry.subscribe({
-      onStep: (snapshot, step) => f.events.push(snapshot, step),
+      onStep: (snapshot) => f.events.push(snapshot),
       onFinish: (snapshot) => f.events.push(snapshot)
     })
     const run = await (

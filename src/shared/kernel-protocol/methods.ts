@@ -314,7 +314,13 @@ export const planRunsGetResultSchema = planRunStateSchema.nullable()
 const planRunStepMutationParamsSchema = z
   .object({ runId: nonEmptyIdSchema, stepId: nonEmptyIdSchema })
   .strict()
-export const planRunsRetryStepParamsSchema = planRunStepMutationParamsSchema
+export const planRunsRetryStepParamsSchema = z
+  .object({
+    runId: nonEmptyIdSchema,
+    stepId: nonEmptyIdSchema,
+    guidance: z.string().min(1).max(4_000).optional()
+  })
+  .strict()
 export const planRunsRetryStepResultSchema = planRunStateSchema
 export const planRunsSkipStepParamsSchema = planRunStepMutationParamsSchema
 export const planRunsSkipStepResultSchema = planRunStateSchema

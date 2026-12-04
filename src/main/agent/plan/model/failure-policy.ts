@@ -1,7 +1,9 @@
 import { isRecord } from '../../../../shared/guards'
 import {
+  PLAN_MAX_FAILURE_HISTORY,
   PLAN_MAX_REPORT_SUMMARY_BYTES,
   PLAN_STEP_REPORT_STATUSES,
+  type PlanStepPreviousAttempt,
   type PlanStepReportStatus,
   type PlanStepReportSummary,
   type PlanStepState
@@ -43,6 +45,27 @@ export function validatePlanStepReport(value: unknown): PlanStepReportSummary | 
   }
 }
 
+export function appendFailureHistory(
+  existing: readonly PlanStepPreviousAttempt[] | undefined,
+  entry: PlanStepPreviousAttempt | undefined
+): PlanStepPreviousAttempt[] | undefined {
+  if (!entry) return existing?.length ? [...existing] : undefined
+  const base = existing ? [...existing] : []
+  const last = base.at(-1)
+  if (last && last.attempt === entry.attempt) {
+    base[base.length - 1] = {
+      ...last,
+      ...entry,
+      ...((entry.report ?? last.report) ? { report: entry.report ?? last.report } : {}),
+      ...((entry.error ?? last.error) ? { error: entry.error ?? last.error } : {}),
+      ...((entry.guidance ?? last.guidance) ? { guidance: entry.guidance ?? last.guidance } : {})
+    }
+  } else {
+    base.push(entry)
+  }
+  return base.slice(-PLAN_MAX_FAILURE_HISTORY)
+}
+
 export function resolvePlanStepFailure(input: {
   current: PlanStepState
   report?: PlanStepReportSummary
@@ -58,11 +81,22 @@ export function resolvePlanStepFailure(input: {
         ...(report ? { report } : {}),
         ...(input.error ? { error: input.error } : {})
       })
+  const failureEntry: PlanStepPreviousAttempt | undefined =
+    report || input.error
+      ? {
+          attempt: input.current.attempts,
+          ...(report ? { report } : {}),
+          ...(input.error ? { error: input.error } : {})
+        }
+      : undefined
+  const failureHistory = appendFailureHistory(input.current.failureHistory, failureEntry)
   return {
     ...input.current,
     status: decision === 'retry' ? 'pending' : 'failed',
     ...(report ? { report } : {}),
     ...(input.error ? { error: input.error } : {}),
+    ...(failureEntry ? { previousAttempt: failureEntry } : {}),
+    ...(failureHistory ? { failureHistory } : {}),
     finishedAt: input.at
   }
 }

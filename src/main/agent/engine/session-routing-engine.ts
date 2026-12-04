@@ -38,7 +38,7 @@ export interface RoutedPlanRunOperations {
   list(): Promise<PlanRunState[]>
   get(runId: string): Promise<PlanRunState | null>
   stop(runId: string): Promise<PlanRunState>
-  retryStep(runId: string, stepId: string): Promise<PlanRunState>
+  retryStep(runId: string, stepId: string, guidance?: string): Promise<PlanRunState>
   skipStep(runId: string, stepId: string): Promise<PlanRunState>
   requestReplan(runId: string): Promise<PlanRunReplanRequest>
   /** Clear a pending replan request; false while the conversation turn is still running. */

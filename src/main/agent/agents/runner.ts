@@ -356,6 +356,16 @@ export function createAgentRunner(deps: {
           correct: prompt
         })
         sessionSignal.throwIfAborted()
+      } else if (!reportText.trim() && (toolCalls > 0 || sawToolEvent)) {
+        // Recover when a specialist completed tool calls (e.g. wrote analysis files)
+        // but ended its turn without emitting final report text.
+        reportText = await prompt(
+          'Your previous turn produced no final report text after running tools. ' +
+            'Do not rerun completed work or modify files; write your final report now ' +
+            'summarizing the completed work and exact paths of any files created or modified, ' +
+            'starting with the required <phi_agent_result>...</phi_agent_result> block if requested.'
+        )
+        sessionSignal.throwIfAborted()
       }
       status = 'completed'
       return { text: reportText, toolCalls }

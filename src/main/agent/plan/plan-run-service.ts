@@ -485,8 +485,16 @@ class PlanRunServiceImplementation<
     if (this.replanRequests.get(phiSessionId) === request) this.replanRequests.delete(phiSessionId)
   }
 
-  retryStep(phiSessionId: string, runId: string, stepId: string): Promise<PlanRunState> {
-    return this.mutateRun(phiSessionId, runId, () => this.executor.retryStep(runId, stepId))
+  retryStep(
+    phiSessionId: string,
+    runId: string,
+    stepId: string,
+    guidance?: string,
+    source?: 'user' | 'agent'
+  ): Promise<PlanRunState> {
+    return this.mutateRun(phiSessionId, runId, () =>
+      this.executor.retryStep(runId, stepId, guidance, source)
+    )
   }
 
   skipStep(phiSessionId: string, runId: string, stepId: string): Promise<PlanRunState> {

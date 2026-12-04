@@ -113,7 +113,7 @@ export function agentRunContinuationPrompt(events: readonly AgentRunFinishedEven
     'If a completed report produced files, the closing reply must name the new or modified files with exact paths and purposes. A project directory or a delivery card alone is not enough; do not claim an output exists unless the report or a file check confirms it.',
     ...(anyFailed
       ? [
-          'For a failed run, say why and propose the next step. Do not start it again unless the user asked for retries.'
+          'For a failed run, diagnose why it failed. If it is a recoverable execution error with a concrete fix or different approach (and you have not already retried the same failure repeatedly), you may re-delegate with the prior failure and fix explicitly included; otherwise report the failure and next-step options to the user instead of blindly repeating the same call.'
         ]
       : []),
     'Reply in the language the user has been using.',

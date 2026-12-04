@@ -129,7 +129,12 @@ function persistHostStarted(
 ): Record<string, unknown> | null {
   const identity = hostRunIdentity(summary)
   if (!identity) return null
-  const rawTask = typeof summary.task === 'string' ? summary.task : ''
+  const rawTask =
+    typeof summary.prompt === 'string' && summary.prompt.trim()
+      ? summary.prompt
+      : typeof summary.task === 'string'
+        ? summary.task
+        : ''
   const task = deps.redactSensitiveText(rawTask)
   const createdAt = isoFromEpochMs(summary.startedAt)
   const stored = deps.storage.appendSessionEvent(phiSessionId, {

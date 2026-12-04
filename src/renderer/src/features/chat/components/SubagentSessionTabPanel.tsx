@@ -23,7 +23,23 @@ export function SubagentSessionTabPanel({
       ?.messages.find((message) => message.id === tab.itemId && message.role === 'agent_execution')
     return item?.role === 'agent_execution' ? item : tab.initialItem
   }, [tab.parentStateKey, tab.itemId, tab.initialItem])
-  const item = useSyncExternalStore(subscribe, snapshot, snapshot)
+  const liveItem = useSyncExternalStore(subscribe, snapshot, snapshot)
+  const item = useMemo(() => {
+    if (
+      liveItem !== tab.initialItem &&
+      tab.initialItem.task &&
+      tab.initialItem.task !== liveItem.task &&
+      tab.initialItem.task.startsWith('## ')
+    ) {
+      return {
+        ...liveItem,
+        task: tab.initialItem.task,
+        argsPreview: tab.initialItem.argsPreview,
+        argsJson: tab.initialItem.argsJson
+      }
+    }
+    return liveItem
+  }, [liveItem, tab.initialItem])
   const remoteFiles = useMemo(
     () =>
       tab.remoteFiles

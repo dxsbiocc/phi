@@ -243,6 +243,7 @@ import { createHostConfirmations } from './agent/host-requests/host-confirmation
 import { kernelPlanRunRouting, wirePlanExecution } from './agent/plan/plan-execution-wiring'
 import type { WorkModeActivity } from './agent/plan/work-mode-control'
 import { registerPlanRunIpc } from './ipc/plan-run-ipc'
+import { extractRetryGuidanceFromEvents } from './agent/plan/retry-guidance'
 import { createLocalPlanSessionLoader } from './agent/plan/plan-session-loader'
 import {
   createInMemoryRuntimeSessionManager,
@@ -3426,6 +3427,8 @@ function registerPlanRunIpcWithRestartRecovery(): void {
     ipcMain,
     ...kernelPlanRunRouting(getPhiEngine),
     onStopPlan: (phiSessionId) => cancelSessionWrapperJobs(phiSessionId).catch(logUnexpectedError),
+    readRetryGuidance: (phiSessionId, runId, stepId) =>
+      extractRetryGuidanceFromEvents(readSessionEvents(phiSessionId), runId, stepId),
     loadPlanSession: createLocalPlanSessionLoader({
       currentPhiSessionId: () => getCurrentSessionPayload().phiSessionId,
       kernelRuntimeRef: (phiSessionId) => findPhiSessionById(phiSessionId)?.kernelRuntimeRef,

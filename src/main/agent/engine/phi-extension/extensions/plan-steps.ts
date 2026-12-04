@@ -294,3 +294,58 @@ export function createPlanStepsExtension(
     pi.registerTool(definition)
   }
 }
+
+export function createPlanStepRetryExtension(host: PhiExtensionHost): ExtensionFactory {
+  return (pi) => {
+    const retryDefinition: ToolDefinition = {
+      name: 'retry_plan_step',
+      label: 'Retry paused plan step',
+      description:
+        'Retry a paused plan step after diagnosing a recoverable execution, implementation, or handoff-formatting failure. You MUST provide concrete failure diagnosis and fix guidance in `guidance` so the retried step reuses existing workspace outputs and avoids repeating the mistake. Only allowed for `step_failed` or `interrupted` pauses (never `needs_input` or user pauses) and capped at 2 autonomous retries per step.',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['runId', 'stepId', 'guidance'],
+        properties: {
+          runId: { type: 'string', minLength: 1, description: 'The paused plan runId.' },
+          stepId: { type: 'string', minLength: 1, description: 'The failed/interrupted stepId.' },
+          guidance: {
+            type: 'string',
+            minLength: 1,
+            maxLength: 2000,
+            description:
+              'Concrete diagnosis of what failed, which existing workspace files to inspect/reuse, and what the retried attempt must change.'
+          }
+        }
+      } as ToolDefinition['parameters'],
+      loadMode: 'essential',
+      approval: 'read',
+      execute: async (_toolCallId, input) => {
+        if (!host.retryPlanStep) {
+          return {
+            content: [{ type: 'text', text: 'Plan step retry is not available in this session.' }],
+            isError: true
+          }
+        }
+        const record =
+          typeof input === 'object' && input !== null ? (input as Record<string, unknown>) : {}
+        const runId = typeof record.runId === 'string' ? record.runId.trim() : ''
+        const stepId = typeof record.stepId === 'string' ? record.stepId.trim() : ''
+        const guidance = typeof record.guidance === 'string' ? record.guidance.trim() : ''
+        if (!runId || !stepId || !guidance) {
+          return {
+            content: [
+              {
+                type: 'text',
+                text: 'retry_plan_step requires non-empty runId, stepId, and guidance explaining the failure and fix.'
+              }
+            ],
+            isError: true
+          }
+        }
+        return host.retryPlanStep({ runId, stepId, guidance })
+      }
+    }
+    pi.registerTool(retryDefinition)
+  }
+}

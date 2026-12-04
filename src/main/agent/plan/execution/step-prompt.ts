@@ -59,28 +59,89 @@ function dependencySteps(state: PlanRunState, step: PlanStep): PlanStep[] {
 }
 
 const PREVIOUS_ATTEMPT_MAX_BYTES = 2 * 1024
+const PREVIOUS_HISTORY_ENTRY_MAX_BYTES = 1024
 const PREVIOUS_ATTEMPT_RULE =
-  'Do not redo work that is already done. Check what the previous attempt produced against the acceptance criteria, finish only what is missing, and end with the required report block below. A report without that block is not accepted.'
+  'Do not redo work that is already done. First inspect existing workspace files produced by prior attempts against the acceptance criteria, avoid repeating any failure listed above, address the specific failure or diagnosis directly, finish only what is missing or broken, and end with the required report block below. A report without that block is not accepted.'
 
-/** A retried step learns why its last attempt was not accepted instead of starting blind. */
-function previousAttempt(state: PlanRunState, step: PlanStep): string[] {
-  const current = state.steps[step.id]
-  if (!current || current.attempts < 1 || (!current.report && !current.error)) return []
-  const evidence = state.spec.researchQuestion
-    ? scientificStepEvidence(current, state.spec.researchQuestion, PREVIOUS_ATTEMPT_MAX_BYTES)
-    : current
-  const lines = ['## Previous attempt', 'This step already ran and its result was not accepted.']
-  if (evidence.report) {
-    lines.push(`Reported status: ${evidence.report.status}`)
-    if (evidence.report.text.trim())
-      lines.push(
-        'Previous report:',
-        truncateReport(evidence.report.text, PREVIOUS_ATTEMPT_MAX_BYTES)
-      )
+interface NormalizedAttemptRecord {
+  attemptNumber: number
+  report?: PlanRunState['steps'][string]['report']
+  error?: string
+  guidance?: string
+}
+
+function sanitizeAttemptRecord(
+  entry: {
+    attempt: number
+    report?: PlanRunState['steps'][string]['report']
+    error?: string
+    guidance?: string
+  },
+  researchQuestion: string | undefined,
+  maxBytes: number
+): NormalizedAttemptRecord | null {
+  const guidance = entry.guidance?.trim()
+  if (!entry.report && !entry.error && !guidance) return null
+  const raw = {
+    ...(entry.report ? { report: entry.report } : {}),
+    ...(entry.error ? { error: entry.error } : {})
   }
-  if (evidence.error)
-    lines.push(`Error: ${truncateReport(evidence.error, PREVIOUS_ATTEMPT_MAX_BYTES)}`)
-  lines.push(PREVIOUS_ATTEMPT_RULE)
+  const evidence = researchQuestion ? scientificStepEvidence(raw, researchQuestion, maxBytes) : raw
+  return {
+    attemptNumber: entry.attempt,
+    ...evidence,
+    ...(guidance ? { guidance } : {})
+  }
+}
+
+function collectPreviousAttempts(state: PlanRunState, step: PlanStep): NormalizedAttemptRecord[] {
+  const current = state.steps[step.id]
+  if (!current || current.attempts < 1) return []
+  const history = current.failureHistory?.length
+    ? current.failureHistory
+    : current.previousAttempt
+      ? [current.previousAttempt]
+      : current.report || current.error
+        ? [{ attempt: current.attempts, report: current.report, error: current.error }]
+        : []
+  const perEntryBudget =
+    history.length > 1 ? PREVIOUS_HISTORY_ENTRY_MAX_BYTES : PREVIOUS_ATTEMPT_MAX_BYTES
+  return history
+    .map((entry) => sanitizeAttemptRecord(entry, state.spec.researchQuestion, perEntryBudget))
+    .filter((item): item is NormalizedAttemptRecord => item !== null)
+}
+
+function formatAttemptLines(entry: NormalizedAttemptRecord, budget: number): string[] {
+  const lines = [
+    `Attempt ${entry.attemptNumber} of this step already ran and its result was not accepted.`
+  ]
+  if (entry.report) {
+    lines.push(`Reported status: ${entry.report.status}`)
+    if (entry.report.text.trim()) {
+      lines.push('Previous report:', truncateReport(entry.report.text, budget))
+    }
+  }
+  if (entry.error) lines.push(`Error: ${truncateReport(entry.error, budget)}`)
+  if (entry.guidance) {
+    lines.push(
+      'Failure diagnosis and guidance for this retry:',
+      truncateReport(entry.guidance, budget)
+    )
+  }
+  return lines
+}
+
+/** A retried step learns from all prior failed attempts instead of starting blind or repeating mistakes. */
+function previousAttempt(state: PlanRunState, step: PlanStep): string[] {
+  const records = collectPreviousAttempts(state, step)
+  if (!records.length) return []
+  const perEntryBudget =
+    records.length > 1 ? PREVIOUS_HISTORY_ENTRY_MAX_BYTES : PREVIOUS_ATTEMPT_MAX_BYTES
+  const lines = [
+    records.length > 1 ? '## Previous attempts' : '## Previous attempt',
+    ...records.flatMap((entry) => formatAttemptLines(entry, perEntryBudget)),
+    PREVIOUS_ATTEMPT_RULE
+  ]
   return [lines.join('\n')]
 }
 

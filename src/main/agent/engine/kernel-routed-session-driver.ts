@@ -271,8 +271,12 @@ export class KernelRoutedSessionDriver implements RoutedSessionDriver {
       (await this.request('planRuns.get', { runId })) as unknown as PlanRunState | null,
     stop: async (runId: string): Promise<PlanRunState> =>
       (await this.request('planRuns.stop', { runId })) as unknown as PlanRunState,
-    retryStep: async (runId: string, stepId: string): Promise<PlanRunState> =>
-      (await this.request('planRuns.retryStep', { runId, stepId })) as unknown as PlanRunState,
+    retryStep: async (runId: string, stepId: string, guidance?: string): Promise<PlanRunState> =>
+      (await this.request('planRuns.retryStep', {
+        runId,
+        stepId,
+        ...(guidance ? { guidance } : {})
+      })) as unknown as PlanRunState,
     skipStep: async (runId: string, stepId: string): Promise<PlanRunState> =>
       (await this.request('planRuns.skipStep', { runId, stepId })) as unknown as PlanRunState,
     requestReplan: async (runId: string): Promise<PlanRunReplanRequest> =>

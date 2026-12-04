@@ -181,8 +181,14 @@ export class KernelPlanCoordinator implements KernelPlanRuntime {
     return this.service.get(sessionId, runId)
   }
 
-  retryStep(sessionId: string, runId: string, stepId: string): Promise<PlanRunState> {
-    return this.service.retryStep(sessionId, runId, stepId)
+  retryStep(
+    sessionId: string,
+    runId: string,
+    stepId: string,
+    guidance?: string,
+    source?: 'user' | 'agent'
+  ): Promise<PlanRunState> {
+    return this.service.retryStep(sessionId, runId, stepId, guidance, source)
   }
 
   skipStep(sessionId: string, runId: string, stepId: string): Promise<PlanRunState> {

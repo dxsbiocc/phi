@@ -1,6 +1,9 @@
 import { isRecord } from '../../../../shared/guards'
 import {
+  PLAN_MAX_AGENT_RETRIES,
+  PLAN_MAX_FAILURE_HISTORY,
   PLAN_MAX_REPLANS,
+  PLAN_MAX_RETRY_GUIDANCE_BYTES,
   PLAN_RUN_PAUSE_REASONS,
   PLAN_RUN_STATUSES,
   PLAN_STEP_STATUSES,
@@ -13,15 +16,18 @@ import {
   type PlanRunTransitionErrorCode,
   type PlanSpec,
   type PlanStep,
+  type PlanStepPreviousAttempt,
   type PlanStepState,
   type PlanStepStatus
 } from '../../../../shared/planRunTypes'
 import {
+  appendFailureHistory,
   normalizePlanStepReport,
   resolvePlanStepFailure,
   validatePlanStepReport
 } from './failure-policy'
 import { scientificStepEvidence } from './scientific-step-evidence'
+import { truncateUtf8 } from './utf8-truncate'
 import {
   readPlanSpecRoundFields,
   resolvePlanRoundMetadata,
@@ -210,6 +216,9 @@ function reduceStepLaunched(
     status: 'running',
     attempts: current.status === 'launching' ? current.attempts : current.attempts + 1,
     ...(current.requestId ? { requestId: current.requestId } : {}),
+    ...(current.previousAttempt ? { previousAttempt: current.previousAttempt } : {}),
+    ...(current.failureHistory?.length ? { failureHistory: current.failureHistory } : {}),
+    ...(current.agentRetries ? { agentRetries: current.agentRetries } : {}),
     agentRunId: event.agentRunId,
     startedAt: current.status === 'launching' && current.startedAt ? current.startedAt : event.at
   }
@@ -231,6 +240,9 @@ function reduceLaunchRequested(
       status: 'launching',
       attempts: current.attempts + 1,
       requestId: event.requestId,
+      ...(current.previousAttempt ? { previousAttempt: current.previousAttempt } : {}),
+      ...(current.failureHistory?.length ? { failureHistory: current.failureHistory } : {}),
+      ...(current.agentRetries ? { agentRetries: current.agentRetries } : {}),
       startedAt: event.at
     },
     event.at
@@ -295,6 +307,9 @@ function reduceStepSucceeded(
     status: 'done',
     report: normalizePlanStepReport(event.report),
     error: undefined,
+    previousAttempt: undefined,
+    failureHistory: undefined,
+    agentRetries: undefined,
     finishedAt: event.at
   }
   return withStep(state, event.stepId, next, event.at)
@@ -321,11 +336,23 @@ function reducePreflightBlocked(
 ): PlanRunState {
   const current = requireStep(state, event.stepId)
   requireStepStatus(event.stepId, current, ['pending'])
+  const report = event.report ? normalizePlanStepReport(event.report) : undefined
+  const failureEntry: PlanStepPreviousAttempt | undefined =
+    report || event.error
+      ? {
+          attempt: current.attempts,
+          ...(report ? { report } : {}),
+          ...(event.error ? { error: event.error } : {})
+        }
+      : undefined
+  const failureHistory = appendFailureHistory(current.failureHistory, failureEntry)
   const nextStep: PlanStepState = {
     ...current,
     status: 'failed',
-    ...(event.report ? { report: normalizePlanStepReport(event.report) } : {}),
+    ...(report ? { report } : {}),
     ...(event.error ? { error: event.error } : {}),
+    ...(failureEntry ? { previousAttempt: failureEntry } : {}),
+    ...(failureHistory ? { failureHistory } : {}),
     finishedAt: event.at
   }
   return {
@@ -352,13 +379,68 @@ function requireNoUnknownLaunch(state: PlanRunState): void {
     )
   }
 }
-function reduceRetry(state: PlanRunState, stepId: string, at: string): PlanRunState {
+function normalizeRetryGuidance(guidance: string | undefined): string | undefined {
+  if (typeof guidance !== 'string') return undefined
+  const trimmed = guidance.trim()
+  if (!trimmed) return undefined
+  return truncateUtf8(trimmed, PLAN_MAX_RETRY_GUIDANCE_BYTES)
+}
+function buildPreviousAttemptForRetry(
+  current: PlanStepState,
+  guidance?: string
+): PlanStepPreviousAttempt | undefined {
+  const normalizedGuidance = normalizeRetryGuidance(guidance)
+  const report = current.report ?? current.previousAttempt?.report
+  const error =
+    current.error ??
+    current.previousAttempt?.error ??
+    (current.status === 'interrupted'
+      ? 'The previous attempt was interrupted before completion.'
+      : undefined)
+  if (!report && !error && !normalizedGuidance) return undefined
+  return {
+    attempt: current.attempts,
+    ...(report ? { report } : {}),
+    ...(error ? { error } : {}),
+    ...(normalizedGuidance ? { guidance: normalizedGuidance } : {})
+  }
+}
+function reduceRetry(
+  state: PlanRunState,
+  stepId: string,
+  at: string,
+  guidance?: string,
+  source: 'user' | 'agent' = 'user'
+): PlanRunState {
   if (state.status !== 'paused')
     transitionError('INVALID_RUN_STATUS', 'A step can retry only while paused.')
   requireNoUnknownLaunch(state)
   const current = requireStep(state, stepId)
   requireStepStatus(stepId, current, ['failed', 'interrupted'])
-  const next: PlanStepState = { status: 'pending', attempts: current.attempts }
+  if (source === 'agent') {
+    if (state.pause?.reason !== 'step_failed' && state.pause?.reason !== 'interrupted') {
+      transitionError(
+        'INVALID_STEP_TRANSITION',
+        `Main agent cannot retry a step paused for "${state.pause?.reason ?? 'unknown'}".`
+      )
+    }
+    if ((current.agentRetries ?? 0) >= PLAN_MAX_AGENT_RETRIES) {
+      transitionError(
+        'INVALID_STEP_TRANSITION',
+        `Main agent retry limit (${PLAN_MAX_AGENT_RETRIES}) reached for step "${stepId}"; report to the user.`
+      )
+    }
+  }
+  const previousAttempt = buildPreviousAttemptForRetry(current, guidance)
+  const failureHistory = appendFailureHistory(current.failureHistory, previousAttempt)
+  const nextAgentRetries = source === 'agent' ? (current.agentRetries ?? 0) + 1 : 0
+  const next: PlanStepState = {
+    status: 'pending',
+    attempts: current.attempts,
+    ...(previousAttempt ? { previousAttempt } : {}),
+    ...(failureHistory ? { failureHistory } : {}),
+    ...(nextAgentRetries > 0 ? { agentRetries: nextAgentRetries } : {})
+  }
   return withStep(state, stepId, next, at)
 }
 function reduceSkip(state: PlanRunState, stepId: string, at: string): PlanRunState {
@@ -568,7 +650,7 @@ export function reducePlanRun(state: PlanRunState, event: PlanRunEvent): PlanRun
       next = reduceResume(state, event.at)
       break
     case 'retry_step':
-      next = reduceRetry(state, event.stepId, event.at)
+      next = reduceRetry(state, event.stepId, event.at, event.guidance, event.source)
       break
     case 'skip_step':
       next = reduceSkip(state, event.stepId, event.at)
@@ -594,11 +676,62 @@ function validStepFields(fields: Array<string | null | undefined>): boolean {
   if (fields.includes(null)) return false
   return fields.slice(2).every((value) => value === undefined || validTimestamp(value))
 }
+function parsePreviousAttempt(
+  value: unknown,
+  researchQuestion?: string
+): PlanStepPreviousAttempt | null | undefined {
+  if (value === undefined) return undefined
+  if (!isRecord(value)) return null
+  if (!Number.isInteger(value.attempt) || (value.attempt as number) < 0) return null
+  const sanitized = researchQuestion
+    ? {
+        ...value,
+        ...scientificStepEvidence({ report: value.report, error: value.error }, researchQuestion)
+      }
+    : value
+  const error = optionalString(sanitized, 'error')
+  const guidance = optionalString(sanitized, 'guidance')
+  if (error === null || guidance === null) return null
+  const report = 'report' in sanitized ? validatePlanStepReport(sanitized.report) : undefined
+  if (report === null) return null
+  return {
+    attempt: value.attempt as number,
+    ...(report ? { report } : {}),
+    ...(error ? { error } : {}),
+    ...(guidance ? { guidance: truncateUtf8(guidance, PLAN_MAX_RETRY_GUIDANCE_BYTES) } : {})
+  }
+}
+function parseFailureHistory(
+  value: unknown,
+  researchQuestion?: string
+): PlanStepPreviousAttempt[] | null | undefined {
+  if (value === undefined) return undefined
+  if (!Array.isArray(value) || value.length > PLAN_MAX_FAILURE_HISTORY) return null
+  const out: PlanStepPreviousAttempt[] = []
+  for (const item of value) {
+    const parsed = parsePreviousAttempt(item, researchQuestion)
+    if (!parsed) return null
+    out.push(parsed)
+  }
+  return out.length > 0 ? out : undefined
+}
 type ParsedStepFields = Pick<
   PlanStepState,
-  'agentRunId' | 'requestId' | 'report' | 'error' | 'startedAt' | 'finishedAt' | 'lastSeenAt'
+  | 'agentRunId'
+  | 'requestId'
+  | 'report'
+  | 'error'
+  | 'previousAttempt'
+  | 'failureHistory'
+  | 'agentRetries'
+  | 'startedAt'
+  | 'finishedAt'
+  | 'lastSeenAt'
 >
-function parseStepFields(value: Record<string, unknown>): ParsedStepFields | null {
+function parseStepFields(
+  value: Record<string, unknown>,
+  researchQuestion?: string
+): ParsedStepFields | null {
   const agentRunId = optionalString(value, 'agentRunId')
   const requestId = optionalString(value, 'requestId')
   const error = optionalString(value, 'error')
@@ -612,11 +745,25 @@ function parseStepFields(value: Record<string, unknown>): ParsedStepFields | nul
     return null
   const report = 'report' in value ? validatePlanStepReport(value.report) : undefined
   if (report === null) return null
+  const previousAttempt = parsePreviousAttempt(value.previousAttempt, researchQuestion)
+  if (previousAttempt === null) return null
+  const failureHistory = parseFailureHistory(value.failureHistory, researchQuestion)
+  if (failureHistory === null) return null
+  const agentRetries =
+    value.agentRetries === undefined
+      ? undefined
+      : Number.isInteger(value.agentRetries) && (value.agentRetries as number) >= 0
+        ? (value.agentRetries as number)
+        : null
+  if (agentRetries === null) return null
   return {
     ...(agentRunId ? { agentRunId } : {}),
     ...(requestId ? { requestId } : {}),
     ...(report ? { report } : {}),
     ...(error ? { error } : {}),
+    ...(previousAttempt ? { previousAttempt } : {}),
+    ...(failureHistory ? { failureHistory } : {}),
+    ...(agentRetries !== undefined && agentRetries > 0 ? { agentRetries } : {}),
     ...(startedAt ? { startedAt } : {}),
     ...(finishedAt ? { finishedAt } : {}),
     ...(lastSeenAt ? { lastSeenAt } : {})
@@ -631,7 +778,8 @@ function parseStepState(value: unknown, researchQuestion?: string): PlanStepStat
           ...value,
           ...scientificStepEvidence({ report: value.report, error: value.error }, researchQuestion)
         }
-      : value
+      : value,
+    researchQuestion
   )
   if (!fields) return null
   const unresolved = value.status === 'launching' || value.status === 'unknown'

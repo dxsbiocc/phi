@@ -83,7 +83,13 @@ export interface PlanRunService {
   pause(phiSessionId: string, runId: string): Promise<PlanRunState>
   resume(phiSessionId: string, runId: string): Promise<PlanRunState>
   stop(phiSessionId: string, runId: string): Promise<PlanRunState>
-  retryStep(phiSessionId: string, runId: string, stepId: string): Promise<PlanRunState>
+  retryStep(
+    phiSessionId: string,
+    runId: string,
+    stepId: string,
+    guidance?: string,
+    source?: 'user' | 'agent'
+  ): Promise<PlanRunState>
   skipStep(phiSessionId: string, runId: string, stepId: string): Promise<PlanRunState>
   requestReplan(phiSessionId: string, runId: string): Promise<PlanRunReplanRequest>
   cancelRequestedReplan(phiSessionId: string, runId: string, requestId: string): Promise<void>

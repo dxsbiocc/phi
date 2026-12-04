@@ -18,9 +18,10 @@ export const CORE_PLANNING_READ_ONLY_TOOLS = [
 ] as const
 
 const READ_ONLY_TOOLS = new Set<string>(CORE_PLANNING_READ_ONLY_TOOLS)
-const ACTIVE_PLAN_READ_ONLY_TOOLS = new Set<string>(
-  CORE_PLANNING_READ_ONLY_TOOLS.filter((name) => name !== 'propose_plan_steps')
-)
+const ACTIVE_PLAN_READ_ONLY_TOOLS = new Set<string>([
+  ...CORE_PLANNING_READ_ONLY_TOOLS.filter((name) => name !== 'propose_plan_steps'),
+  'retry_plan_step'
+])
 const BLOCKED_PLANNING_AGENT_RUN_TOOLS = new Set(['agent_wait', 'agent_steer', 'agent_stop'])
 
 export interface PlanningCustomToolDescriptor {

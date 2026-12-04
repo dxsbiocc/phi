@@ -76,7 +76,12 @@ export interface PlanExecutor {
   pause(runId: string): Promise<PlanRunState>
   resume(runId: string): Promise<PlanRunState>
   stop(runId: string): Promise<PlanRunState>
-  retryStep(runId: string, stepId: string): Promise<PlanRunState>
+  retryStep(
+    runId: string,
+    stepId: string,
+    guidance?: string,
+    source?: 'user' | 'agent'
+  ): Promise<PlanRunState>
   skipStep(runId: string, stepId: string): Promise<PlanRunState>
   replaceRemainingSteps(runId: string, spec: PlanSpec): Promise<PlanRunState>
   recover(state: PlanRunState): Promise<PlanRunState>
@@ -570,10 +575,17 @@ class PlanExecutorImplementation implements PlanExecutor {
     return this.transition(runId, { type: 'resume', at: clockNow(this.deps.clock) })
   }
 
-  retryStep(runId: string, stepId: string): Promise<PlanRunState> {
+  retryStep(
+    runId: string,
+    stepId: string,
+    guidance?: string,
+    source?: 'user' | 'agent'
+  ): Promise<PlanRunState> {
     return this.transition(runId, {
       type: 'retry_step',
       stepId,
+      ...(guidance ? { guidance } : {}),
+      ...(source ? { source } : {}),
       at: clockNow(this.deps.clock)
     })
   }

@@ -173,6 +173,15 @@ const planStepReportSchema = z
   })
   .strict()
 
+const planStepPreviousAttemptSchema = z
+  .object({
+    attempt: z.number().int().nonnegative(),
+    report: planStepReportSchema.optional(),
+    error: z.string().min(1).optional(),
+    guidance: z.string().min(1).optional()
+  })
+  .strict()
+
 const planStepStateSchema = z
   .object({
     status: z.enum(PLAN_STEP_STATUSES),
@@ -181,6 +190,9 @@ const planStepStateSchema = z
     requestId: nonEmptyIdSchema.optional(),
     report: planStepReportSchema.optional(),
     error: z.string().optional(),
+    previousAttempt: planStepPreviousAttemptSchema.optional(),
+    failureHistory: z.array(planStepPreviousAttemptSchema).max(5).optional(),
+    agentRetries: z.number().int().nonnegative().optional(),
     startedAt: z.string().min(1).optional(),
     finishedAt: z.string().min(1).optional(),
     /** Last time a running step was seen alive; an interrupted step ends here. */

@@ -17,6 +17,11 @@ export interface InProcessExtensionHostOptions {
   activePlanReadOnly?: () => boolean
   isReadOnlyPlanningTool?: (toolName: string, input: unknown) => boolean
   proposePlanSteps?: (input: unknown) => Promise<PlanStepsToolResult>
+  retryPlanStep?: (input: {
+    runId: string
+    stepId: string
+    guidance: string
+  }) => Promise<PlanStepsToolResult>
   enterAutoPlanMode?: (input: { execute: boolean; reason: string }) => Promise<void>
   browserTextVault?: BrowserTextVault
   agentRuns?: AgentRunRegistry
@@ -41,6 +46,7 @@ export function createInProcessExtensionHost(
       (async () => {
         throw new Error('Plan execution mode is not active')
       }),
+    ...(options.retryPlanStep ? { retryPlanStep: options.retryPlanStep } : {}),
     ...(options.enterAutoPlanMode ? { enterAutoPlanMode: options.enterAutoPlanMode } : {}),
     requestToolApproval: (request) =>
       requestToolApproval(

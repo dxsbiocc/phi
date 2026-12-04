@@ -227,9 +227,10 @@ function isValidVerdictItem(item: unknown, seen: Set<string>): item is Hypothesi
 
 function parseHypothesisVerdicts(value: unknown): HypothesisVerdictRecord[] | undefined {
   if (value === undefined) return undefined
-  if (!Array.isArray(value) || value.length === 0 || value.length > PLAN_MAX_HYPOTHESES) {
+  if (!Array.isArray(value) || value.length > PLAN_MAX_HYPOTHESES) {
     return undefined
   }
+  if (value.length === 0) return []
   const seen = new Set<string>()
   const records: HypothesisVerdictRecord[] = []
   for (const item of value) {
@@ -264,9 +265,10 @@ function parseSingleKeyMetric(item: unknown): ScientificKeyMetricRecord | undefi
 
 function parseKeyMetrics(value: unknown): ScientificKeyMetricRecord[] | undefined {
   if (value === undefined) return undefined
-  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_KEY_METRICS) {
+  if (!Array.isArray(value) || value.length > MAX_KEY_METRICS) {
     return undefined
   }
+  if (value.length === 0) return []
   const out: ScientificKeyMetricRecord[] = []
   for (const item of value) {
     const parsed = parseSingleKeyMetric(item)
@@ -278,9 +280,10 @@ function parseKeyMetrics(value: unknown): ScientificKeyMetricRecord[] | undefine
 
 function parseConfoundersChecked(value: unknown): string[] | undefined {
   if (value === undefined) return undefined
-  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_CONFOUNDERS_CHECKED) {
+  if (!Array.isArray(value) || value.length > MAX_CONFOUNDERS_CHECKED) {
     return undefined
   }
+  if (value.length === 0) return []
   if (!value.every((item): item is string => isNarrative(item, 160))) return undefined
   return value.map((item) => item.trim())
 }
@@ -320,9 +323,9 @@ function parseOptionalScientificExtensions(research: Record<string, unknown>):
   return {
     ok: true,
     fields: {
-      ...(hypothesisVerdicts ? { hypothesisVerdicts } : {}),
-      ...(keyMetrics ? { keyMetrics } : {}),
-      ...(confoundersChecked ? { confoundersChecked } : {})
+      ...(hypothesisVerdicts?.length ? { hypothesisVerdicts } : {}),
+      ...(keyMetrics?.length ? { keyMetrics } : {}),
+      ...(confoundersChecked?.length ? { confoundersChecked } : {})
     }
   }
 }
@@ -368,6 +371,86 @@ export function scientificReport(
   return text
     ? { status, text, missingInputs: missing, structured: true }
     : unavailableResearchReport(originalQuestion)
+}
+
+function collectResearchFieldIssues(
+  research: Record<string, unknown>,
+  status: AgentReportStatus,
+  missing: unknown
+): string[] {
+  const issues: string[] = []
+  if (!isNarrative(research.subquestion, 320)) {
+    issues.push('research.subquestion must be a single-line plain-text string <= 320 chars')
+  }
+  if (!isNarrative(research.answer, 480)) {
+    issues.push('research.answer must be a single-line plain-text string <= 480 chars')
+  }
+  if (!isNarrative(research.interpretation, 320)) {
+    issues.push('research.interpretation must be a single-line plain-text string <= 320 chars')
+  }
+  if (!isNarrative(research.rationale, 320)) {
+    issues.push('research.rationale must be a single-line plain-text string <= 320 chars')
+  }
+  if (!Array.isArray(research.evidence)) {
+    issues.push('research.evidence must be an array of 1-4 file paths or source IDs')
+  } else if (research.evidence.length > 4) {
+    issues.push(
+      `research.evidence has ${research.evidence.length} items (maximum is 4 primary file paths or source IDs)`
+    )
+  } else if (status === 'completed' && research.evidence.length === 0) {
+    issues.push('completed status requires at least 1 evidence reference in research.evidence')
+  } else if (!research.evidence.every(isEvidenceRef)) {
+    issues.push(
+      'every research.evidence entry must be a single-line file path or source ID <= 256 chars'
+    )
+  }
+  if (!stringList(missing, (item): item is string => isNarrative(item, 160))) {
+    issues.push('missingInputs must be an array of up to 4 single-line strings <= 160 chars')
+  }
+  if (!parseOptionalScientificExtensions(research).ok) {
+    issues.push(
+      'optional fields (hypothesisVerdicts, keyMetrics, confoundersChecked) had invalid entries or relative paths'
+    )
+  }
+  return issues
+}
+
+/**
+ * Produces a concise, safe diagnostic explaining why a specialist's raw output failed
+ * scientific handoff validation. Used only to guide an in-session format-repair turn
+ * in the same child session; never forwarded to the parent.
+ */
+export function diagnoseResearchHandoffFailure(rawText: string, originalQuestion: string): string {
+  const trimmed = rawText.trim()
+  if (!trimmed) return 'Your previous turn produced no text output.'
+  const match = /<phi_agent_result>\s*([\s\S]*?)\s*<\/phi_agent_result>/i.exec(trimmed)
+  if (!match) return 'Missing the required <phi_agent_result>...</phi_agent_result> JSON block.'
+  const body = match[1]
+    .trim()
+    .replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, '$1')
+    .trim()
+  if (Buffer.byteLength(body, 'utf8') > PLAN_MAX_REPORT_SUMMARY_BYTES) {
+    return `The <phi_agent_result> JSON exceeds the ${PLAN_MAX_REPORT_SUMMARY_BYTES}-byte limit.`
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(body)
+  } catch {
+    return 'The <phi_agent_result> block did not contain valid JSON.'
+  }
+  if (!isRecord(parsed)) return 'The <phi_agent_result> JSON must be an object.'
+  const status = parsed.status as AgentReportStatus
+  if (!PLAN_STEP_REPORT_STATUSES.includes(status)) {
+    return 'The JSON "status" field must be one of completed, partial, not_found, blocked, or failed.'
+  }
+  if (!isRecord(parsed.research)) return 'The JSON is missing the nested "research" object.'
+  const issues = collectResearchFieldIssues(parsed.research, status, parsed.missingInputs ?? [])
+  if (issues.length > 0) return `Invalid research handoff: ${issues.join('; ')}.`
+  const reparsed = scientificReport(originalQuestion, status, parsed)
+  if (!reparsed.structured) {
+    return `The complete handoff including originalQuestion exceeded ${PLAN_MAX_REPORT_SUMMARY_BYTES} bytes.`
+  }
+  return 'The research handoff did not satisfy the required schema.'
 }
 
 function parseJsonObjectCandidate(rawText: string): Record<string, unknown> | undefined {

@@ -106,9 +106,16 @@ export function createPlanAgentHandlers(options: Options): KernelMethodHandlers 
       )
     },
     async 'planRuns.retryStep'(params, _context, request) {
-      const input = params as { runId: string; stepId: string }
+      const input = params as { runId: string; stepId: string; guidance?: string }
       return withPlanActionError('retryStep', async () =>
-        json(await options.plans.retryStep(loaded(request.sessionId), input.runId, input.stepId))
+        json(
+          await options.plans.retryStep(
+            loaded(request.sessionId),
+            input.runId,
+            input.stepId,
+            input.guidance
+          )
+        )
       )
     },
     async 'planRuns.skipStep'(params, _context, request) {

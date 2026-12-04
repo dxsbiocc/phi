@@ -305,7 +305,7 @@ test('kernel host agent runs project and persist hidden agent_execution lifecycl
   assert.match(viewMarkup, /All 12 samples passed QC\./)
 })
 
-test('host PlanStep runs with researchQuestion keep raw tool args and outputs out of parent events', async () => {
+test('host PlanStep runs with researchQuestion keep raw tool args/outputs out of parent snapshot while preserving UI subagent tab steps', async () => {
   const rawSecret = 'RAW_UPSTREAM_TABLE_CELL_99'
   const question = 'Did treated samples differ from control?'
   const observedSteps: unknown[] = []
@@ -348,7 +348,16 @@ test('host PlanStep runs with researchQuestion keep raw tool args and outputs ou
   })
   const finished = await handle.done
   assert.equal(finished.origin, 'host')
-  assert.doesNotMatch(JSON.stringify({ observedSteps, finished }), new RegExp(rawSecret))
+  assert.doesNotMatch(JSON.stringify(finished), new RegExp(rawSecret))
+  // The user-facing SubagentSessionView receives full tool args/output via `onStep`.
+  assert.equal(observedSteps.length, 1)
+  assert.deepEqual(observedSteps[0], {
+    id: 'step-1',
+    toolName: 'bash',
+    status: 'done',
+    args: { command: `cat ${rawSecret}` },
+    output: rawSecret
+  })
 })
 
 test('subagentTabs helpers resolve live items or synthesize clean fallbacks for steps and jobs', () => {
@@ -366,6 +375,45 @@ test('subagentTabs helpers resolve live items or synthesize clean fallbacks for 
   }
   const fallback = resolvePlanStepExecutionItem([], step, null)
   assert.ok(fallback)
+  assert.equal(fallback.task, 'Quality control')
+
+  // Legacy persisted research host run whose `task` was overwritten with `researchQuestion`
+  // displays the step's actual instructions when resolved with plan details.
+  const researchQuestion = 'Which samples are sleep-deprived?'
+  const details = {
+    id: 'plan-1',
+    sessionId: 'sess-1',
+    spec: {
+      version: 1 as const,
+      goal: researchQuestion,
+      researchQuestion,
+      steps: [
+        {
+          id: 'qc',
+          title: 'Quality control',
+          instructions: 'Compute library size and PCA on counts.tsv.',
+          acceptance: 'Write results/qc_summary.json.',
+          dependsOn: [],
+          access: 'write' as const
+        }
+      ]
+    },
+    status: 'completed' as const,
+    steps: { qc: { status: 'done' as const, attempts: 1, agentRunId: 'run_7' } },
+    replans: 0,
+    createdAt: '2026-12-03T08:00:00.000Z',
+    updatedAt: '2026-12-03T08:05:00.000Z'
+  }
+  const legacyItem = {
+    ...fallback,
+    task: researchQuestion,
+    argsJson: JSON.stringify({ task: researchQuestion })
+  }
+  const resolved = resolvePlanStepExecutionItem([legacyItem], step, details)
+  assert.ok(resolved)
+  assert.match(resolved.task, /Compute library size and PCA on counts\.tsv\./)
+  assert.match(resolved.task, /Write results\/qc_summary\.json\./)
+  assert.notEqual(resolved.task, researchQuestion)
   assert.equal(fallback.id, 'host-agent:run_7')
   assert.equal(fallback.hiddenFromTranscript, true)
   assert.equal(fallback.status, 'running')
