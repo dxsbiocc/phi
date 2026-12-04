@@ -170,7 +170,7 @@ function ConfirmationDialog({
         </Button>
         <Button
           size="small"
-          color="error"
+          color={stopping ? 'error' : retrying ? 'primary' : 'warning'}
           variant="contained"
           disabled={disabled}
           onClick={onConfirm}

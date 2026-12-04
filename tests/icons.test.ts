@@ -4,7 +4,6 @@ import { createTheme, ThemeProvider } from '@mui/material'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import type { IconType } from 'react-icons'
-import { FiExternalLink } from 'react-icons/fi'
 import {
   GoBell,
   GoBook,
@@ -13,6 +12,7 @@ import {
   GoCpu,
   GoGear,
   GoIssueDraft,
+  GoLinkExternal,
   GoOrganization,
   GoPackage,
   GoPlay,
@@ -312,7 +312,7 @@ test('directory and preview controls expose stable icon semantics', () => {
   assertUsesMaterialIcon(directoryMarkup, 'folder-test')
   assertUsesMaterialIcon(directoryOpenMarkup, 'folder-test-open')
   assertUsesReactIcon(treeMarkup, TbListTree)
-  assertUsesReactIcon(openMarkup, FiExternalLink)
+  assertUsesReactIcon(openMarkup, GoLinkExternal)
   assert.equal(FILE_TYPE_ICON_META.directory.kind, 'directory')
 })
 
