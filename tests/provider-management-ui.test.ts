@@ -139,7 +139,13 @@ test('provider and model switches send only reversible availability changes, lea
   const headerTree = componentTree(() =>
     (header.type as (props: unknown) => ReactElement)(header.props)
   )
-  const toggle = elements(headerTree).find((node) => node.type === Switch)
+  const actions = elements(headerTree).find(
+    (node) => typeof node.type === 'function' && node.type.name === 'ProviderActionButtons'
+  )
+  const toggleContainer = actions
+    ? componentTree(() => (actions.type as (props: unknown) => ReactElement)(actions.props))
+    : headerTree
+  const toggle = elements(toggleContainer).find((node) => node.type === Switch)
   assert.ok(toggle)
   ;(toggle.props.onChange as (event: unknown, checked: boolean) => void)({}, false)
   assert.deepEqual(changes, [{ providerId: 'typesafe', enabled: false }])

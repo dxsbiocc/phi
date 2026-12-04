@@ -661,11 +661,21 @@ export function engineContract(name: string, factory: EngineFactory): void {
     assert.equal(enabled.enabled, true)
     assert.equal(enabled.thresholdPercent, 90)
     assert.equal(enabled.thresholdTokens, -1)
-    const reset = await f.engine.sessions.setAutoCompactionSettings({
-      sessionId: 'contract',
-      overrides: {}
-    })
-    assert.deepEqual(reset, defaults)
+    const reset = record(
+      await f.engine.sessions.setAutoCompactionSettings({
+        sessionId: 'contract',
+        overrides: {}
+      })
+    )
+    assert.deepEqual(
+      {
+        enabled: reset.enabled,
+        thresholdPercent: reset.thresholdPercent,
+        thresholdTokens: reset.thresholdTokens
+      },
+      defaults
+    )
+    assert.deepEqual(reset.defaults, defaults)
     assert.deepEqual(
       await f.engine.settings.autoCompactionDefaults({ cwd: f.cwd, agentDir: f.agentDir }),
       defaults

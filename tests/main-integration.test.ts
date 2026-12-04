@@ -4842,6 +4842,7 @@ async function harness(
     './agent/enablement-request',
     './agent/host-requests/agent-interaction-request',
     './agent/host-requests/deliverables-presentation',
+    './agent/host-requests/detached-host-run',
     './agent/host-requests/host-confirmations',
     './agent/host-requests/plan-review-request',
     './agent/jobs/background-agent-job-listing',
@@ -4878,6 +4879,7 @@ async function harness(
     './agent/session/agent-delegation-event-persistence',
     './agent/session/assistant-message-event-persistence',
     './agent/session/current-session-reads',
+    './agent/session/host-agent-execution-persistence',
     './agent/session/legacy-remote-session',
     './agent/session/message-text',
     './agent/session/phi-timeline-messages',
@@ -4898,7 +4900,8 @@ async function harness(
     './local-file-access-control',
     './local-file-icons',
     './local-file-previews',
-    './team-pack-desktop'
+    './team-pack-desktop',
+    '../shared/hostAgentExecution'
   ])
   const mockProcess = {
     platform: process.platform,
@@ -7692,6 +7695,8 @@ const expectedStartupRegistrationOrder = [
   'planRuns:requestReplan',
   'planRuns:cancelReplan',
   'auth:status',
+  'auth:refresh',
+  'auth:saveCustomProvider',
   'auth:loginApiKey',
   'auth:loginOAuth',
   'auth:cancelOAuth',
