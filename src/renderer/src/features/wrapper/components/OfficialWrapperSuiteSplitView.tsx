@@ -135,7 +135,11 @@ export function OfficialWrapperSuiteSplitView({
           >
             {feedback ? <Box sx={{ mb: 2, '&:empty': { display: 'none' } }}>{feedback}</Box> : null}
             {selected && selectedDetail ? (
-              <OfficialWrapperDetailContent detail={selectedDetail} choice={selected.choice} />
+              <OfficialWrapperDetailContent
+                detail={selectedDetail}
+                choice={selected.choice}
+                hideIcon={choices.length > 1}
+              />
             ) : detailLoading || (selectedToolId && !selectedDetail) ? (
               <DetailLoading />
             ) : (

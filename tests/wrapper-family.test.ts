@@ -5,8 +5,10 @@ import type { WrapperCompositionCatalogItem } from '../src/shared/wrapperComposi
 import {
   groupWrapperPackages,
   wrapperFamilyName,
+  wrapperGroupKey,
   wrapperToolLabel
 } from '../src/renderer/src/features/wrapper/lib/wrapperFamily'
+import { wrapperGroupMembers } from '../src/renderer/src/features/wrapper/lib/wrapperPackageDetail'
 
 function item(
   id: string,
@@ -71,12 +73,52 @@ test('opening a package prefers the member the user already has open', () => {
   assert.equal(samtools.open(null).id, 'nf-core/modules/samtools-sort')
 })
 
-test('tool labels drop the family prefix of the wrapper id', () => {
+test('tool labels drop the family prefix of the wrapper id or display name', () => {
   assert.equal(
     wrapperToolLabel('samtools', 'nf-core/modules/samtools-addreplacerg'),
     'addreplacerg'
   )
   assert.equal(wrapperToolLabel('gatk4', 'nf-core/modules/gatk4-mutect2'), 'mutect2')
+  assert.equal(
+    wrapperToolLabel('deeptools', 'nf-core/modules/deeptools-plotheatmap', 'deeptools plotHeatmap'),
+    'plotHeatmap'
+  )
   assert.equal(wrapperToolLabel('rnaseq', 'nf-core/workflows/rnaseq'), 'rnaseq')
   assert.equal(wrapperToolLabel('bowtie2', 'nf-core/modules/other-tool'), 'other-tool')
+})
+
+test('per-subcommand module packages with the same toolFamily collapse into one tool group', () => {
+  const catalog = [
+    item('nf-core/modules/deeptools-plotheatmap', 'module-nf-core-deeptools-plotheatmap', {
+      name: 'deeptools plotHeatmap',
+      toolFamily: 'deeptools'
+    }),
+    item('nf-core/modules/deeptools-bamcompare', 'module-nf-core-deeptools-bamcompare', {
+      name: 'deeptools bamCompare',
+      toolFamily: 'deeptools'
+    }),
+    item('nf-core/modules/fastqc', 'module-nf-core-fastqc', {
+      name: 'FastQC',
+      toolFamily: 'fastqc'
+    })
+  ]
+  const groups = groupWrapperPackages(catalog)
+  assert.deepEqual(
+    groups.map((group) => [group.key, group.name, group.members.length, group.packageIds]),
+    [
+      [
+        'module-nf-core-deeptools',
+        'deeptools',
+        2,
+        ['module-nf-core-deeptools-bamcompare', 'module-nf-core-deeptools-plotheatmap']
+      ],
+      ['module-nf-core-fastqc', 'fastqc', 1, ['module-nf-core-fastqc']]
+    ]
+  )
+  const groupKey = wrapperGroupKey(catalog[0])
+  assert.equal(groupKey, 'module-nf-core-deeptools')
+  assert.deepEqual(
+    wrapperGroupMembers(catalog, groupKey).map((entry) => entry.id),
+    ['nf-core/modules/deeptools-bamcompare', 'nf-core/modules/deeptools-plotheatmap']
+  )
 })

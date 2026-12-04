@@ -7,10 +7,18 @@ import { runResourceUninstallInBackground } from '../../jobs/hooks/useBackground
 import { wrapperCopy } from '../lib/wrapperCopy'
 import { useWrapperPackageRemoval } from './useWrapperPackageRemoval'
 
+export interface PendingWrapperGroupRemoval {
+  key: string
+  suite: string
+  previews: WrapperRemovalPreview[]
+}
+
 export interface WrapperRemovalFlow {
   /** The package the user asked to remove, once its consequences are known. */
   pending: WrapperRemovalPreview | null
-  /** The package whose preview or removal is in flight, for row busy state. */
+  /** Multi-package tool family removal preview, when removing a suite from the sidebar. */
+  pendingSuite: PendingWrapperGroupRemoval | null
+  /** The package or group key whose preview or removal is in flight, for row busy state. */
   busyId: string | null
   removing: boolean
   /** Why the preview or removal failed; only used when the caller has no snackbar. */
@@ -18,18 +26,24 @@ export interface WrapperRemovalFlow {
   clearError: () => void
   /** Load what removing this package would do, then show the confirmation. */
   request: (id: string) => Promise<void>
+  /** Load removal previews for a tool group (single package or multi-package suite). */
+  requestGroup: (key: string, suite: string, packageIds: readonly string[]) => Promise<void>
   cancel: () => void
   /** Removes the pending package and its enabled dependents; true when it succeeded. */
   confirm: () => Promise<boolean>
+  /** Removes every package in the pending suite; true when it succeeded. */
+  confirmSuite: () => Promise<boolean>
 }
 
-/** Preview, confirm, then remove a wrapper package (and switch off enabled dependents). */
+/** Preview, confirm, then remove a wrapper package or tool suite (and switch off enabled dependents). */
 export function useWrapperRemoval(
   afterRemove: () => Promise<void> | void,
   onNotify?: (message: string, severity?: SnackbarSeverity) => void
 ): WrapperRemovalFlow {
   const [pending, setPending] = useState<WrapperRemovalPreview | null>(null)
+  const [pendingSuite, setPendingSuite] = useState<PendingWrapperGroupRemoval | null>(null)
   const [previewingId, setPreviewingId] = useState<string | null>(null)
+  const [removingSuiteKey, setRemovingSuiteKey] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   const reportError = useCallback(
@@ -58,8 +72,34 @@ export function useWrapperRemoval(
     [previewingId, reportError]
   )
 
+  const requestGroup = useCallback(
+    async (key: string, suite: string, packageIds: readonly string[]): Promise<void> => {
+      if (packageIds.length === 0) return
+      if (packageIds.length === 1) {
+        await request(packageIds[0])
+        return
+      }
+      if (previewingId) return
+      setPreviewingId(key)
+      setError(null)
+      try {
+        const previews: WrapperRemovalPreview[] = []
+        for (const packageId of packageIds) {
+          previews.push(await window.api.previewWrapperRemoval(packageId))
+        }
+        setPendingSuite({ key, suite, previews })
+      } catch (cause) {
+        reportError(readableErrorMessage(cause, wrapperCopy.removePackagePreviewFailed))
+      } finally {
+        setPreviewingId(null)
+      }
+    },
+    [previewingId, reportError, request]
+  )
+
   const cancel = useCallback((): void => {
     setPending(null)
+    setPendingSuite(null)
     setError(null)
   }, [])
 
@@ -79,8 +119,43 @@ export function useWrapperRemoval(
     })
   }, [onNotify, pending, remove])
 
-  const removing = Boolean(pending && isRemoving(pending.id))
-  const busyId = previewingId ?? (removing && pending ? pending.id : null)
+  const confirmSuite = useCallback(async (): Promise<boolean> => {
+    if (!pendingSuite) return false
+    const target = pendingSuite
+    setPendingSuite(null)
+    setRemovingSuiteKey(target.key)
+    try {
+      return await runResourceUninstallInBackground({
+        targetKind: 'wrapper',
+        targetId: target.key,
+        title: target.suite,
+        run: async () => {
+          for (const preview of target.previews) {
+            const removed = await remove(preview.id)
+            if (!removed) throw new Error(wrapperCopy.removePackagePreviewFailed)
+          }
+          if (onNotify) onNotify(wrapperCopy.removedPackage(target.suite), 'success')
+        }
+      })
+    } finally {
+      setRemovingSuiteKey(null)
+    }
+  }, [onNotify, pendingSuite, remove])
+
+  const removing = Boolean(removingSuiteKey || (pending && isRemoving(pending.id)))
+  const busyId = previewingId ?? removingSuiteKey ?? (removing && pending ? pending.id : null)
   const clearError = useCallback(() => setError(null), [])
-  return { pending, busyId, removing, error, clearError, request, cancel, confirm }
+  return {
+    pending,
+    pendingSuite,
+    busyId,
+    removing,
+    error,
+    clearError,
+    request,
+    requestGroup,
+    cancel,
+    confirm,
+    confirmSuite
+  }
 }

@@ -10,8 +10,8 @@ import { PhiIcons } from '../../icons'
 import { WrapperDetailBody } from './components/WrapperDetailBody'
 import { useWrapperDetailData } from './hooks/useWrapperDetailData'
 import { WrapperPackageRail } from './components/WrapperPackageRail'
-import { isManagedWrapper, wrapperFamilyName, wrapperPackageKey } from './lib/wrapperFamily'
-import { wrapperPackageMembers } from './lib/wrapperPackageDetail'
+import { isManagedWrapper, wrapperFamilyName, wrapperGroupKey } from './lib/wrapperFamily'
+import { wrapperGroupMembers } from './lib/wrapperPackageDetail'
 import {
   canCancelBackgroundRun,
   runProgressLabel,
@@ -171,18 +171,18 @@ export function WrapperDetail({
     [runs, selectedId]
   )
   const detailData = useWrapperDetailData(selected)
-  const packageKey =
-    selected && isManagedWrapper(selected) ? wrapperPackageKey(selected) : undefined
+  const groupKey =
+    selected && isManagedWrapper(selected) ? wrapperGroupKey(selected) : undefined
   const siblings = useMemo(
-    () => (packageKey ? wrapperPackageMembers(catalog, packageKey) : []),
-    [catalog, packageKey]
+    () => (groupKey ? wrapperGroupMembers(catalog, groupKey) : []),
+    [catalog, groupKey]
   )
 
   return (
     <Box sx={{ flex: 1, minHeight: 0, display: 'flex' }}>
-      {packageKey && siblings.length > 1 && onSelectWrapper ? (
+      {groupKey && siblings.length > 1 && onSelectWrapper ? (
         <WrapperPackageRail
-          familyName={wrapperFamilyName(packageKey)}
+          familyName={wrapperFamilyName(groupKey)}
           members={siblings}
           selectedId={selectedId}
           onSelect={onSelectWrapper}
@@ -206,6 +206,7 @@ export function WrapperDetail({
             <WrapperDetailBody
               manifest={selected}
               icon={selected.icon}
+              hideIcon={siblings.length > 1}
               graph={detailData.graph}
               moduleDetails={detailData.moduleDetails}
               identityExtras={

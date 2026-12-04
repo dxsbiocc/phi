@@ -84,7 +84,7 @@ export function WrapperPackageRail<T extends WrapperCompositionManifest>({
               title={entry.name}
               sx={{ flex: 1, fontFamily: 'var(--font-mono)' }}
             >
-              {wrapperToolLabel(familyName, entry.id)}
+              {wrapperToolLabel(familyName, entry.id, entry.name)}
             </Typography>
           </ListItemButton>
         ))}

@@ -111,9 +111,11 @@ test('fallback cannot bypass application matches or an unavailable official sour
   f.setResult({ ...empty(), canFindExternal: false })
   await f.tools[2].execute('tool-1', { query: 'scanpy' }, undefined, toolContext)
   assert.equal(f.externalSearches(), 0)
+  assert.equal((f.observed[0]?.params as Record<string, unknown>).type, 'skill')
   f.setResult(empty())
   const result = await f.tools[2].execute('tool-1', { query: 'scanpy' }, undefined, toolContext)
   assert.equal(f.externalSearches(), 1)
+  assert.equal((f.observed[1]?.params as Record<string, unknown>).type, 'skill')
   assert.deepEqual(result.details, { candidates: ['external'], errors: [] })
 })
 

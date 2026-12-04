@@ -60,6 +60,7 @@ function WrapperYamlBlock({ yaml }: { yaml: string }): React.JSX.Element {
 export function WrapperDetailBody({
   manifest,
   icon,
+  hideIcon = false,
   graph,
   moduleDetails,
   extraChips,
@@ -70,6 +71,8 @@ export function WrapperDetailBody({
 }: {
   manifest: WrapperCompositionManifest
   icon?: ResourceIconRef
+  /** Hide the identity icon when rendering a subcommand inside a tool-level suite view. */
+  hideIcon?: boolean
   graph: WrapperFlowGraph | undefined
   moduleDetails: WrapperModuleDetails | undefined
   /** More chips in the identity chip row. */
@@ -89,6 +92,7 @@ export function WrapperDetailBody({
       <WrapperIdentity
         manifest={manifest}
         icon={icon}
+        hideIcon={hideIcon}
         extraChips={extraChips}
         headerAction={headerAction}
       >

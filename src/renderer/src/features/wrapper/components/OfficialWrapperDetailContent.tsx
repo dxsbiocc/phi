@@ -13,10 +13,12 @@ import { WrapperDetailBody } from './WrapperDetailBody'
 /** The official Wrapper detail body without the page shell, shared by the page and suite split view. */
 export function OfficialWrapperDetailContent({
   detail,
-  choice
+  choice,
+  hideIcon = false
 }: {
   detail: PhiWrapperCatalogDetail
   choice: WrapperCatalogChoice
+  hideIcon?: boolean
 }): React.JSX.Element {
   useUiLanguage()
   const manifest = officialWrapperDetailManifest(detail)
@@ -31,6 +33,7 @@ export function OfficialWrapperDetailContent({
         <WrapperDetailBody
           manifest={manifest}
           icon={wrapperChoiceIcon(choice)}
+          hideIcon={hideIcon}
           graph={graph}
           moduleDetails={undefined}
           extraChips={
