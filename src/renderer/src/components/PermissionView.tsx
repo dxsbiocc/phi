@@ -130,6 +130,16 @@ export function PermissionSettingsSection({
     pendingApproval?.outsideProject?.readOnly && pendingApproval.outsideProject.directory
       ? pendingApproval.outsideProject.directory
       : undefined
+  const pendingDisplaySummary = pendingApproval
+    ? [
+        pendingApproval.outsideProject?.path
+          ? chatCopy.outsideProjectPath(pendingApproval.outsideProject.path)
+          : undefined,
+        pendingApproval.summary
+      ]
+        .filter(Boolean)
+        .join('\n')
+    : ''
 
   return (
     <Stack spacing={3}>
@@ -233,7 +243,7 @@ export function PermissionSettingsSection({
               overflow: 'auto'
             }}
           >
-            {pendingApproval.summary}
+            {pendingDisplaySummary}
           </Typography>
           {pendingOutsideDirectory && (
             <Typography

@@ -385,3 +385,33 @@ test('Home resource headings and availability labels update after their module w
     assert.ok(chinese.includes(label), label)
   assert.doesNotMatch(chinese, /Skills|Connectors|Plugins|Enabled|Available/)
 })
+
+test('tool approval dialog localizes outside-project path notice in both languages', () => {
+  const request = {
+    requestId: 'req-outside',
+    toolName: 'grep',
+    summary: '{"pattern":"propose_plan_steps","path":"/home/user/.phi"}',
+    outsideProject: {
+      path: '/home/user/.phi',
+      directory: '/home/user/.phi',
+      readOnly: true
+    }
+  }
+  setUiLanguage('en')
+  const english = text(
+    renderToStaticMarkup(
+      createElement(ToolApprovalDialog, { request, onRespond: () => undefined })
+    )
+  )
+  assert.match(english, /Accessing path outside project: \/home\/user\/\.phi/)
+  assert.doesNotMatch(english, /访问项目外路径/)
+
+  setUiLanguage('zh-CN')
+  const chinese = text(
+    renderToStaticMarkup(
+      createElement(ToolApprovalDialog, { request, onRespond: () => undefined })
+    )
+  )
+  assert.match(chinese, /访问项目外路径：\/home\/user\/\.phi/)
+  assert.doesNotMatch(chinese, /Accessing path outside project/)
+})

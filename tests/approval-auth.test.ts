@@ -920,8 +920,14 @@ test('a read outside the project asks in every permission mode and shows the pat
     } as never,
     {}
   )
-  const request = window.webContents.sent[0].payload as { requestId: string; summary: string }
-  assert.match(request.summary, /访问项目外路径：\/data\/shared\/refs\.txt/)
+  const request = window.webContents.sent[0].payload as {
+    requestId: string
+    summary: string
+    outsideProject?: { path: string; directory?: string; readOnly: boolean }
+  }
+  assert.equal(request.outsideProject?.path, '/data/shared/refs.txt')
+  assert.doesNotMatch(request.summary, /访问项目外路径/)
+  assert.match(request.summary, /\/data\/shared\/refs\.txt/)
   resolveToolApproval(request.requestId, true, window.webContents)
   assert.equal(await pending, undefined)
 })

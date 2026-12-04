@@ -262,7 +262,7 @@ export function SessionModeSelector({
         onClose={close}
         anchorOrigin={{ vertical: 'top', horizontal: 'left' }}
         transformOrigin={{ vertical: 'bottom', horizontal: 'left' }}
-        slotProps={{ paper: { sx: { width: 264, maxWidth: 'calc(100vw - 32px)' } } }}
+        slotProps={{ paper: { sx: { width: 304, maxWidth: 'calc(100vw - 32px)' } } }}
       >
         <SessionModeMenu
           options={options}
