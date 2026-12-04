@@ -72,7 +72,7 @@ export function PhiPluginSidebar({
     >
       <List
         disablePadding
-        sx={{ flex: 1, minHeight: 0, overflowY: 'auto', scrollbarGutter: 'stable', py: 1 }}
+        sx={{ flex: 1, minHeight: 0, overflowY: 'auto', py: 1 }}
       >
         {loading && plugins.length === 0 ? (
           <Box sx={{ display: 'flex', justifyContent: 'center', py: 3 }}>

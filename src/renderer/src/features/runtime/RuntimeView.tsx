@@ -545,7 +545,7 @@ export function RuntimeSidebar(props: RuntimeSidebarProps): React.JSX.Element {
           {runtimeUi.jupyter}
         </Typography>
       </Box>
-      <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto', scrollbarGutter: 'stable' }}>
+      <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
         {groups.map((group, groupIndex) => (
           <Box
             key={group.key}

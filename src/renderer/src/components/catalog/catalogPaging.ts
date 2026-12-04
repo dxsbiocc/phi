@@ -1,8 +1,5 @@
 export const CATALOG_DEFAULT_PAGE_SIZE = 10
 
-/** Classic scrollbar slot from base.css. Catalog scrollers reserve it so a full page and a short page share one right edge. */
-export const CATALOG_SCROLLBAR_GUTTER = '12px'
-
 /** Shared dialog size so skill, connector, and wrapper catalogs keep the same margins. */
 export const catalogDialogPaperSx = {
   width: 'min(1100px, calc(100vw - 48px))',

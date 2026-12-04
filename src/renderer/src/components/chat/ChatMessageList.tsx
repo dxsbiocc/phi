@@ -790,8 +790,7 @@ const ChatMessageList = memo(function ChatMessageList({
           overflowX: 'hidden',
           maskImage: 'linear-gradient(to bottom, #000 calc(100% - 24px), transparent)',
           '@container phi-chat (max-width: 560px)': {
-            maskImage: 'linear-gradient(to bottom, #000 calc(100% - 12px), transparent)',
-            '&::-webkit-scrollbar': { width: 8 }
+            maskImage: 'linear-gradient(to bottom, #000 calc(100% - 12px), transparent)'
           }
         }}
       >

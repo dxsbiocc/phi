@@ -214,8 +214,7 @@ function PlanRunBody({
         ...(contained
           ? {
               maxHeight: 'min(42vh, 420px)',
-              overflowY: 'auto',
-              scrollbarGutter: 'stable'
+              overflowY: 'auto'
             }
           : null)
       }}

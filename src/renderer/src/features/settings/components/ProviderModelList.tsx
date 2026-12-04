@@ -104,7 +104,6 @@ export function ProviderModelList({
           minWidth: 0,
           overflowX: 'hidden',
           overflowY: 'auto',
-          scrollbarGutter: 'stable',
           width: '100%'
         }}
       >
