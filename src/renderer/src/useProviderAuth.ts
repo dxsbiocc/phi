@@ -1,6 +1,9 @@
 import { MODEL_AVAILABILITY_CHANGED } from './lib/modelAvailabilityEvents'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { CustomProviderConfigInput } from '../../shared/customProviderTypes'
+import {
+  defaultLocalProviderConfig,
+  type CustomProviderConfigInput
+} from '../../shared/customProviderTypes'
 import type { ActiveAuthPrompt, AuthInteractionEvent, ProviderAuthStatus } from './types'
 import { readableErrorMessage } from './lib/sessionNotifications'
 import type { AuthEvent } from './lib/authTypes'
@@ -221,11 +224,18 @@ export function useProviderAuth(
 
   const logoutProvider = useCallback(
     async (providerId: string): Promise<void> => {
+      const target = providerStatuses.find((item) => item.providerId === providerId)
+      const isCustomOrLocal = Boolean(
+        target?.customConfig || defaultLocalProviderConfig(providerId)
+      )
       try {
         await window.api.logout(providerId)
-        await refreshAuthStatuses()
+        await loadAuthStatuses()
         setProviderHintEvents((prev) => ({ ...prev, [providerId]: null }))
-        notify(settingsUi.providerAuth.loggedOut, 'success')
+        notify(
+          isCustomOrLocal ? settingsUi.providerAuth.removed : settingsUi.providerAuth.loggedOut,
+          'success'
+        )
       } catch (error) {
         notify(
           settingsUi.providerAuth.logoutFailed(
@@ -235,7 +245,7 @@ export function useProviderAuth(
         )
       }
     },
-    [notify, refreshAuthStatuses]
+    [loadAuthStatuses, notify, providerStatuses]
   )
 
   const onSubmitAuthPrompt = useCallback(

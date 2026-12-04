@@ -1,9 +1,13 @@
 import { IPC } from '../../shared/ipcChannels'
-import type { CustomProviderConfigInput } from '../../shared/customProviderTypes'
+import {
+  defaultLocalProviderConfig,
+  type CustomProviderConfigInput,
+  type SavedCustomProviderConfig
+} from '../../shared/customProviderTypes'
 import { BrowserWindow, shell, type WebContents } from 'electron'
 import { randomUUID } from 'node:crypto'
 
-import { saveCustomProviderConfig } from './custom-providers'
+import { listSavedCustomProviderConfigs, saveCustomProviderConfig } from './custom-providers'
 import {
   createModelRuntime,
   type AuthEvent,
@@ -22,6 +26,7 @@ export interface AuthProviderStatusItem {
   label?: string
   hasApiKey: boolean
   hasOAuth: boolean
+  customConfig?: SavedCustomProviderConfig
   hasConfigError: boolean
   statusText: string
 }
@@ -118,10 +123,15 @@ export class AuthManager {
     const credentials = await runtime.listCredentials()
     const credentialProviderIds = new Set(credentials.map((entry) => entry.providerId))
 
+    const customConfigs = listSavedCustomProviderConfigs()
+
     return providers.map((provider) => {
       const baseStatus = runtime.getProviderAuthStatus(provider.id)
       const hasStoredCredential = credentialProviderIds.has(provider.id)
-      const configured = baseStatus.configured || hasStoredCredential
+      const savedCustomConfig = customConfigs.get(provider.id)
+      const customConfig =
+        savedCustomConfig ?? defaultLocalProviderConfig(provider.id, hasStoredCredential)
+      const configured = baseStatus.configured || hasStoredCredential || Boolean(savedCustomConfig)
       const hasConfigError = false
       const statusText = configured ? (baseStatus.source ?? '已配置') : '未配置'
 
@@ -132,8 +142,13 @@ export class AuthManager {
         configured,
         source: baseStatus.source,
         label: baseStatus.label,
-        hasApiKey: Boolean(provider.auth?.apiKey),
+        hasApiKey: savedCustomConfig
+          ? savedCustomConfig.hasApiKey
+          : customConfig
+            ? hasStoredCredential
+            : Boolean(provider.auth?.apiKey),
         hasOAuth: Boolean(provider.auth?.oauth),
+        ...(customConfig ? { customConfig } : {}),
         hasConfigError,
         statusText
       }
@@ -228,6 +243,29 @@ export class AuthManager {
     pending.resolve(value)
   }
 
+  private sendInteractionNotify(
+    providerId: string,
+    attemptId: string,
+    window: AuthWindow,
+    interactionController: AbortController,
+    event: AuthEvent
+  ): void {
+    if (interactionController.signal.aborted || !isUsableWindow(window)) return
+    try {
+      window.webContents.send(IPC.auth.interactionRequested, {
+        type: 'notify',
+        attemptId,
+        providerId,
+        event
+      })
+      if (event.type === 'auth_url') {
+        void shell.openExternal(event.url).catch((error) => interactionController.abort(error))
+      }
+    } catch (error) {
+      interactionController.abort(error)
+    }
+  }
+
   private createInteraction(
     providerId: string,
     attemptId: string,
@@ -306,20 +344,7 @@ export class AuthManager {
         })
       },
       notify: (event: AuthEvent): void => {
-        if (interactionController.signal.aborted || !isUsableWindow(window)) return
-        try {
-          window.webContents.send(IPC.auth.interactionRequested, {
-            type: 'notify',
-            attemptId,
-            providerId,
-            event
-          })
-          if (event.type === 'auth_url') {
-            void shell.openExternal(event.url).catch((error) => interactionController.abort(error))
-          }
-        } catch (error) {
-          interactionController.abort(error)
-        }
+        this.sendInteractionNotify(providerId, attemptId, window, interactionController, event)
       }
     }
   }

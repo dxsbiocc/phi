@@ -10,7 +10,8 @@ import {
   type PhiModel
 } from '../omp-internals'
 import { cursorModelWithBridge } from '../cursor-model-routing'
-import { removeCustomProviderConfig } from '../../custom-providers'
+import { listRemovedLocalProviders, removeCustomProviderConfig } from '../../custom-providers'
+import { probeRunningLocalModelServers } from '../../local-model-probe'
 import { createPhiAuth } from './auth'
 import { PhiAuth } from '../types'
 import { WEB_SEARCH_PROVIDER_DETAILS } from '../../web-search-settings'
@@ -33,9 +34,13 @@ const injectedContexts = new WeakMap<ModelRegistry, RuntimeContext>()
 
 async function refreshDiscoverableLocalProviders(
   modelRegistry: ModelRegistry,
-  strategy: 'online' | 'online-if-uncached'
+  strategy: 'online' | 'online-if-uncached',
+  agentDir?: string
 ): Promise<void> {
-  const discoverable = modelRegistry.getDiscoverableProviders()
+  const removed = listRemovedLocalProviders(agentDir || undefined)
+  const discoverable = modelRegistry
+    .getDiscoverableProviders()
+    .filter((providerId) => !removed.has(providerId))
   if (discoverable.length === 0) return
   await modelRegistry.refreshDiscoverableProviders(discoverable, strategy).catch(() => undefined)
 }
@@ -79,9 +84,16 @@ export async function getContext(agentDirParam?: unknown): Promise<RuntimeContex
     if (agentDir) process.env.PI_CODING_AGENT_DIR = agentDir
     const authStorage = await discoverAuthStorage(agentDir || undefined)
     const auth = createPhiAuth(authStorage)
+    const discoveredLocal = await probeRunningLocalModelServers({
+      agentDir: agentDir || undefined
+    }).catch(() => [])
     const modelRegistry = new ModelRegistry(authStorage)
     await modelRegistry.hydrateCredentialScopedModelCaches().catch(() => undefined)
-    await refreshDiscoverableLocalProviders(modelRegistry, 'online-if-uncached')
+    await refreshDiscoverableLocalProviders(
+      modelRegistry,
+      discoveredLocal.length > 0 ? 'online' : 'online-if-uncached',
+      agentDir
+    )
     return { agentDir, auth, authStorage, modelRegistry }
   })()
   contexts.set(key, promise)
@@ -197,14 +209,19 @@ export async function modelRuntimeSnapshot(params: unknown): Promise<unknown> {
   const record = isRecord(params) ? params : {}
   const ctx = await getContext(record.agentDir)
   if (record.refresh === true) {
+    await probeRunningLocalModelServers({
+      agentDir: ctx.agentDir || undefined,
+      includeRemoved: true
+    }).catch(() => [])
     await ctx.modelRegistry.refresh('offline').catch(() => undefined)
-    await refreshDiscoverableLocalProviders(ctx.modelRegistry, 'online')
+    await refreshDiscoverableLocalProviders(ctx.modelRegistry, 'online', ctx.agentDir || undefined)
   }
-  const rawModels = ctx.modelRegistry.getAll()
+  const removedLocal = listRemovedLocalProviders(ctx.agentDir || undefined)
+  const rawModels = ctx.modelRegistry.getAll().filter((model) => !removedLocal.has(model.provider))
   const models = rawModels.map(serializeModel)
   const decisionModels = ctx.modelRegistry
     .getAll('judge')
-    .filter((model) => isJudgmentApi(model.api))
+    .filter((model) => isJudgmentApi(model.api) && !removedLocal.has(model.provider))
   const providerIds = [
     ...new Set([
       ...models.map((model) => model.provider),
@@ -370,6 +387,11 @@ export async function logoutModelRuntime(params: unknown): Promise<unknown> {
   if (!providerId) throw new Error('Missing providerId')
   await ctx.auth.logout(providerId)
   removeCustomProviderConfig(providerId, ctx.agentDir || undefined)
+  try {
+    ctx.modelRegistry.unregisterProvider(providerId)
+  } catch {
+    /* Provider may not have a registered runtime override. */
+  }
   await ctx.modelRegistry.refresh('offline').catch(() => undefined)
   return modelRuntimeSnapshot(record)
 }

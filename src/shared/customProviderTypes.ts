@@ -1,21 +1,32 @@
 export type CustomProviderApi = 'openai-completions' | 'openai-responses'
 
 export type CustomProviderDiscoveryType =
-  | 'llama.cpp'
-  | 'ollama'
-  | 'lm-studio'
-  | 'openai-models-list'
+  'llama.cpp' | 'ollama' | 'lm-studio' | 'openai-models-list'
 
 export interface CustomProviderConfigInput {
   providerId: string
+  previousProviderId?: string
   baseUrl: string
   api: CustomProviderApi
   apiKey?: string
+  keepExistingApiKey?: boolean
   modelId?: string
   modelName?: string
   discoveryType?: CustomProviderDiscoveryType
   contextWindow?: number
   maxTokens?: number
+}
+
+export interface SavedCustomProviderConfig {
+  providerId: string
+  baseUrl: string
+  api: CustomProviderApi
+  hasApiKey: boolean
+  modelId?: string
+  modelName?: string
+  discoveryType: CustomProviderDiscoveryType
+  contextWindow: number
+  maxTokens: number
 }
 
 export interface NormalizedCustomProviderConfig {
@@ -52,17 +63,63 @@ export function defaultDiscoveryTypeForProvider(providerId: string): CustomProvi
   return 'openai-models-list'
 }
 
-export function normalizeCustomProviderInput(
-  input: CustomProviderConfigInput
-): NormalizedCustomProviderConfig {
-  const providerId = typeof input.providerId === 'string' ? input.providerId.trim() : ''
-  if (!VALID_PROVIDER_ID.test(providerId)) {
-    throw new Error(
-      'Invalid provider ID. Use letters, numbers, ".", "_", or "-" (1–64 characters).'
-    )
+const BUILTIN_LOCAL_PROVIDER_DEFAULTS: Readonly<
+  Record<string, Omit<SavedCustomProviderConfig, 'providerId' | 'hasApiKey'>>
+> = {
+  'llama.cpp': {
+    baseUrl: 'http://localhost:8080/v1',
+    api: 'openai-completions',
+    discoveryType: 'llama.cpp',
+    contextWindow: DEFAULT_CUSTOM_CONTEXT_WINDOW,
+    maxTokens: DEFAULT_CUSTOM_MAX_TOKENS
+  },
+  ollama: {
+    baseUrl: 'http://localhost:11434/v1',
+    api: 'openai-completions',
+    discoveryType: 'ollama',
+    contextWindow: DEFAULT_CUSTOM_CONTEXT_WINDOW,
+    maxTokens: DEFAULT_CUSTOM_MAX_TOKENS
+  },
+  'lm-studio': {
+    baseUrl: 'http://localhost:1234/v1',
+    api: 'openai-completions',
+    discoveryType: 'lm-studio',
+    contextWindow: DEFAULT_CUSTOM_CONTEXT_WINDOW,
+    maxTokens: DEFAULT_CUSTOM_MAX_TOKENS
+  },
+  vllm: {
+    baseUrl: 'http://localhost:8000/v1',
+    api: 'openai-completions',
+    discoveryType: 'openai-models-list',
+    contextWindow: DEFAULT_CUSTOM_CONTEXT_WINDOW,
+    maxTokens: DEFAULT_CUSTOM_MAX_TOKENS
   }
+}
 
-  const rawBaseUrl = typeof input.baseUrl === 'string' ? input.baseUrl.trim() : ''
+export function defaultLocalProviderConfig(
+  providerId: string,
+  hasApiKey = false
+): SavedCustomProviderConfig | undefined {
+  const normalized = providerId.trim().toLowerCase()
+  const preset = BUILTIN_LOCAL_PROVIDER_DEFAULTS[normalized]
+  if (!preset) return undefined
+  return {
+    providerId: providerId.trim(),
+    hasApiKey,
+    ...preset
+  }
+}
+
+function trimmedString(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+function positiveSafeInt(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : fallback
+}
+
+function parseHttpBaseUrl(raw: unknown): string {
+  const rawBaseUrl = trimmedString(raw)
   let parsedUrl: URL
   try {
     parsedUrl = new URL(rawBaseUrl)
@@ -72,31 +129,34 @@ export function normalizeCustomProviderInput(
   if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
     throw new Error('Base URL must use http:// or https://.')
   }
-  const baseUrl = rawBaseUrl.replace(/\/+$/, '')
+  return rawBaseUrl.replace(/\/+$/, '')
+}
 
+export function normalizeCustomProviderInput(
+  input: CustomProviderConfigInput
+): NormalizedCustomProviderConfig {
+  const providerId = trimmedString(input.providerId)
+  if (!VALID_PROVIDER_ID.test(providerId)) {
+    throw new Error(
+      'Invalid provider ID. Use letters, numbers, ".", "_", or "-" (1–64 characters).'
+    )
+  }
+
+  const baseUrl = parseHttpBaseUrl(input.baseUrl)
   const api: CustomProviderApi = VALID_APIS.has(input.api) ? input.api : 'openai-completions'
   const discoveryType: CustomProviderDiscoveryType =
     input.discoveryType && VALID_DISCOVERY_TYPES.has(input.discoveryType)
       ? input.discoveryType
       : defaultDiscoveryTypeForProvider(providerId)
 
-  const apiKey = typeof input.apiKey === 'string' ? input.apiKey.trim() : ''
-  const modelId = typeof input.modelId === 'string' ? input.modelId.trim() : ''
-  const modelName = typeof input.modelName === 'string' ? input.modelName.trim() : ''
-
-  const contextWindow =
-    typeof input.contextWindow === 'number' &&
-    Number.isSafeInteger(input.contextWindow) &&
-    input.contextWindow > 0
-      ? input.contextWindow
-      : DEFAULT_CUSTOM_CONTEXT_WINDOW
-
-  const maxTokens =
-    typeof input.maxTokens === 'number' &&
-    Number.isSafeInteger(input.maxTokens) &&
-    input.maxTokens > 0
-      ? Math.min(input.maxTokens, contextWindow)
-      : Math.min(DEFAULT_CUSTOM_MAX_TOKENS, contextWindow)
+  const apiKey = trimmedString(input.apiKey)
+  const modelId = trimmedString(input.modelId)
+  const modelName = trimmedString(input.modelName)
+  const contextWindow = positiveSafeInt(input.contextWindow, DEFAULT_CUSTOM_CONTEXT_WINDOW)
+  const maxTokens = Math.min(
+    positiveSafeInt(input.maxTokens, DEFAULT_CUSTOM_MAX_TOKENS),
+    contextWindow
+  )
 
   return {
     providerId,

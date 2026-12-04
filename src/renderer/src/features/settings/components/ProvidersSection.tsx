@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Alert, Box, Button, IconButton, Paper, Stack, Tooltip, Typography } from '@mui/material'
 import { GoPlus, GoSync } from 'react-icons/go'
+import type { SavedCustomProviderConfig } from '../../../../../shared/customProviderTypes'
 import { errorMessage } from '../../../../../shared/errorCodes'
 import type { ProviderAuthStatus } from '../../../types'
 import { LabeledIconButton } from '../../../components/LabeledIconButton'
@@ -83,13 +84,38 @@ interface ProvidersSectionProps {
   providers: ProviderAuthStatus[]
   onRefresh: () => Promise<void>
   onOpenAddProvider: () => void
+  onEditCustomProvider?: (config: SavedCustomProviderConfig) => void
   onLogout: (providerId: string) => void
+}
+
+function EmptyProvidersCard({
+  onOpenAddProvider
+}: {
+  onOpenAddProvider: () => void
+}): React.JSX.Element {
+  const AddIcon = PhiIcons.action.add
+  return (
+    <Paper sx={{ p: 3, borderRadius: 1 }}>
+      <Alert severity="warning" sx={{ mb: 2 }}>
+        {settingsUi.noProvidersConfigured}
+      </Alert>
+      <Button
+        variant="contained"
+        onClick={onOpenAddProvider}
+        startIcon={<AddIcon />}
+        sx={{ minHeight: 44 }}
+      >
+        {settingsUi.addAProvider}
+      </Button>
+    </Paper>
+  )
 }
 
 export function ProvidersSection({
   providers,
   onRefresh,
   onOpenAddProvider,
+  onEditCustomProvider,
   onLogout
 }: ProvidersSectionProps): React.JSX.Element {
   useUiLanguage()
@@ -104,7 +130,6 @@ export function ProvidersSection({
     []
   )
   const configured = providers.filter((provider) => provider.configured)
-  const AddIcon = PhiIcons.action.add
   const isLoading = refreshing || state.loading
   async function refresh(): Promise<void> {
     const revision = ++refreshRevision.current
@@ -148,25 +173,14 @@ export function ProvidersSection({
         </Alert>
       )}
       {!configured.length ? (
-        <Paper sx={{ p: 3, borderRadius: 1 }}>
-          <Alert severity="warning" sx={{ mb: 2 }}>
-            {settingsUi.noProvidersConfigured}
-          </Alert>
-          <Button
-            variant="contained"
-            onClick={onOpenAddProvider}
-            startIcon={<AddIcon />}
-            sx={{ minHeight: 44 }}
-          >
-            {settingsUi.addAProvider}
-          </Button>
-        </Paper>
+        <EmptyProvidersCard onOpenAddProvider={onOpenAddProvider} />
       ) : (
         configured.map((provider) => (
           <ProviderCard
             key={provider.providerId}
             provider={provider}
             state={state}
+            onEditCustomProvider={onEditCustomProvider}
             onLogout={onLogout}
             onChange={(change) => void controller.change(change)}
           />

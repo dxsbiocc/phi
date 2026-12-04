@@ -3,7 +3,10 @@ import type {
   ModelAvailabilityChange,
   ModelAvailabilitySnapshot
 } from '../../shared/modelAvailabilityTypes'
-import type { CustomProviderConfigInput } from '../../shared/customProviderTypes'
+import type {
+  CustomProviderConfigInput,
+  SavedCustomProviderConfig
+} from '../../shared/customProviderTypes'
 import type { ModelSelectionScope } from '../../shared/modelSelectionScope'
 import type {
   AnalysisNotebookRegistry,
@@ -361,6 +364,7 @@ export interface ProviderAuthStatus {
   label?: string
   hasApiKey: boolean
   hasOAuth: boolean
+  customConfig?: SavedCustomProviderConfig
   modelKinds?: Array<'chat' | 'decision'>
   hasConfigError: boolean
   statusText: string

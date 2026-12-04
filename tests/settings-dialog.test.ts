@@ -346,7 +346,8 @@ test('settings dialog keeps configured provider rows information-dense', () => {
   assert.match(markup, /已配置/)
   assert.doesNotMatch(markup, /aria-label="Moonshot \(Kimi API\) Auth 登录"/)
   assert.doesNotMatch(markup, /aria-label="DeepSeek Auth 登录"/)
-  assert.equal((markup.match(/>登出<\/button>/g) ?? []).length, 2)
+  assert.equal((markup.match(/aria-label="登出"/g) ?? []).length, 2)
+  assert.doesNotMatch(markup, />登出<\/button>/)
   assert.doesNotMatch(markup, /MuiAlert-root/)
 })
 

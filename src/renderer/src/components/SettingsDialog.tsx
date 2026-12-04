@@ -23,6 +23,7 @@ import {
 import { PhiIcons } from '../icons'
 import type { ModelOption, PhiAppSettingsPatch, ProviderAuthStatus } from '../types'
 import type { FileOpenConversationLayout } from '../../../shared/appSettingsTypes'
+import type { SavedCustomProviderConfig } from '../../../shared/customProviderTypes'
 import type {
   PermissionMode,
   Project,
@@ -451,6 +452,7 @@ type SettingsDialogProps = {
   onSavePersonaMarkdown: (markdown: string) => Promise<void>
   onRefresh: () => Promise<void>
   onOpenAddProvider: () => void
+  onEditCustomProvider?: (config: SavedCustomProviderConfig) => void
   onLogout: (providerId: string) => void
   projects: Project[]
   models: ModelOption[]
@@ -506,6 +508,7 @@ function SettingsDialog({
   onSavePersonaMarkdown,
   onRefresh,
   onOpenAddProvider,
+  onEditCustomProvider,
   onLogout,
   projects,
   models,
@@ -677,6 +680,7 @@ function SettingsDialog({
               providers={providers}
               onRefresh={onRefresh}
               onOpenAddProvider={onOpenAddProvider}
+              onEditCustomProvider={onEditCustomProvider}
               onLogout={onLogout}
             />
           )}

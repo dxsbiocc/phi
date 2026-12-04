@@ -2,7 +2,10 @@ import { lazy, Suspense, useState } from 'react'
 import { Snackbar } from '@mui/material'
 import AppSnackbarCard, { type SnackbarNotice } from './components/AppSnackbarCard'
 import type { SettingsCategory } from './components/SettingsDialog'
-import type { CustomProviderConfigInput } from '../../shared/customProviderTypes'
+import type {
+  CustomProviderConfigInput,
+  SavedCustomProviderConfig
+} from '../../shared/customProviderTypes'
 import type { RemoteProjectCreateInput } from '../../shared/projectLocation'
 import type { ManualCompactionTarget } from '../../shared/contextUsageTypes'
 import type { FileOpenConversationLayout } from '../../shared/appSettingsTypes'
@@ -204,6 +207,8 @@ export default function AppDialogs({
   macTitlebarHeight
 }: AppDialogsProps): React.JSX.Element {
   const [returnToNewProject, setReturnToNewProject] = useState(false)
+  const [editingCustomProvider, setEditingCustomProvider] =
+    useState<SavedCustomProviderConfig | null>(null)
   const settingsMounted = useMountOnFirstOpen(isSettingsOpen)
   const envSummaryMounted = useMountOnFirstOpen(showEnvironmentSummary)
   const onboardingMounted = useMountOnFirstOpen(showOnboarding)
@@ -229,6 +234,11 @@ export default function AppDialogs({
             onSavePersonaMarkdown={onSavePersonaMarkdown}
             onRefresh={refreshAuthStatuses}
             onOpenAddProvider={() => {
+              setEditingCustomProvider(null)
+              openProviderDialog(null)
+            }}
+            onEditCustomProvider={(config) => {
+              setEditingCustomProvider(config)
               openProviderDialog(null)
             }}
             onLogout={logoutProvider}
@@ -305,10 +315,14 @@ export default function AppDialogs({
             open={isProviderDialogOpen}
             providers={providerStatuses}
             initialProviderId={providerDialogProviderId}
+            editingCustomProvider={editingCustomProvider}
             activePrompts={selectedPrompts}
             providerHint={providerDialogProviderId ? providerHints[providerDialogProviderId] : ''}
             isProcessing={isBusy}
-            onClose={closeProviderDialog}
+            onClose={() => {
+              setEditingCustomProvider(null)
+              closeProviderDialog()
+            }}
             onSelectProvider={(provider) => {
               setProviderDialogProviderId(provider.providerId)
             }}

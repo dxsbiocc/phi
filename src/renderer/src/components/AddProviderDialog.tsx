@@ -30,7 +30,8 @@ import { useRef, useState } from 'react'
 import type {
   CustomProviderApi,
   CustomProviderConfigInput,
-  CustomProviderDiscoveryType
+  CustomProviderDiscoveryType,
+  SavedCustomProviderConfig
 } from '../../../shared/customProviderTypes'
 import { PhiIcons } from '../icons'
 import type { ActiveAuthPrompt, ProviderAuthStatus } from '../types'
@@ -115,6 +116,7 @@ type AddProviderDialogProps = {
   open: boolean
   providers: ProviderAuthStatus[]
   initialProviderId: string | null
+  editingCustomProvider?: SavedCustomProviderConfig | null
   activePrompts: ActiveAuthPrompt[]
   providerHint: string
   isProcessing: boolean
@@ -300,6 +302,7 @@ function AddProviderDialogContent({
   open,
   providers,
   initialProviderId,
+  editingCustomProvider = null,
   activePrompts,
   providerHint,
   isProcessing,
@@ -313,19 +316,27 @@ function AddProviderDialogContent({
   onUpdatePromptValue
 }: AddProviderDialogProps): React.JSX.Element {
   useUiLanguage()
+  const isEditingCustom = Boolean(editingCustomProvider)
   const [step, setStep] = useState<'select' | 'configure' | 'custom'>(
-    initialProviderId ? 'configure' : 'select'
+    editingCustomProvider ? 'custom' : initialProviderId ? 'configure' : 'select'
   )
   const [selectedProviderId, setSelectedProviderId] = useState<string | null>(initialProviderId)
   const [apiKey, setApiKey] = useState('')
   const [providerQuery, setProviderQuery] = useState('')
   const [pendingAction, setPendingAction] = useState<PendingAuthAction>(null)
-  const [customProviderId, setCustomProviderId] = useState('llama.cpp')
-  const [customBaseUrl, setCustomBaseUrl] = useState('http://localhost:8080/v1')
-  const [customApi, setCustomApi] = useState<CustomProviderApi>('openai-completions')
-  const [customDiscoveryType, setCustomDiscoveryType] =
-    useState<CustomProviderDiscoveryType>('llama.cpp')
-  const [customModelId, setCustomModelId] = useState('')
+  const [customProviderId, setCustomProviderId] = useState(
+    editingCustomProvider?.providerId ?? 'llama.cpp'
+  )
+  const [customBaseUrl, setCustomBaseUrl] = useState(
+    editingCustomProvider?.baseUrl ?? 'http://localhost:8080/v1'
+  )
+  const [customApi, setCustomApi] = useState<CustomProviderApi>(
+    editingCustomProvider?.api ?? 'openai-completions'
+  )
+  const [customDiscoveryType, setCustomDiscoveryType] = useState<CustomProviderDiscoveryType>(
+    editingCustomProvider?.discoveryType ?? 'llama.cpp'
+  )
+  const [customModelId, setCustomModelId] = useState(editingCustomProvider?.modelId ?? '')
   const [customApiKey, setCustomApiKey] = useState('')
   const providerListRef = useRef<HTMLUListElement>(null)
 
@@ -355,7 +366,7 @@ function AddProviderDialogContent({
     <Dialog open={open} onClose={onClose} fullWidth maxWidth="sm">
       <DialogTitle sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
         <CheckCircleIcon />
-        {settingsUi.addProvider}
+        {isEditingCustom ? settingsUi.editCustomProviderTitle : settingsUi.addProvider}
       </DialogTitle>
 
       <DialogContent sx={{ pt: 1.5, pb: 1.5 }}>
@@ -471,11 +482,24 @@ function AddProviderDialogContent({
               setPendingAction('custom')
               void onSaveCustomProvider({
                 providerId: customProviderId.trim(),
+                ...(editingCustomProvider
+                  ? { previousProviderId: editingCustomProvider.providerId }
+                  : {}),
                 baseUrl: customBaseUrl.trim(),
                 api: customApi,
                 discoveryType: customDiscoveryType,
+                ...(editingCustomProvider
+                  ? {
+                      contextWindow: editingCustomProvider.contextWindow,
+                      maxTokens: editingCustomProvider.maxTokens
+                    }
+                  : {}),
                 ...(customModelId.trim() ? { modelId: customModelId.trim() } : {}),
-                ...(customApiKey.trim() ? { apiKey: customApiKey.trim() } : {})
+                ...(customApiKey.trim()
+                  ? { apiKey: customApiKey.trim() }
+                  : editingCustomProvider?.hasApiKey
+                    ? { keepExistingApiKey: true }
+                    : {})
               }).catch(() => {
                 setPendingAction(null)
               })
@@ -492,7 +516,11 @@ function AddProviderDialogContent({
               </Box>
 
               <Box>
-                <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 0.75 }}>
+                <Typography
+                  variant="caption"
+                  color="text.secondary"
+                  sx={{ display: 'block', mb: 0.75 }}
+                >
                   {settingsUi.customPresetLabel}
                 </Typography>
                 <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
@@ -540,7 +568,11 @@ function AddProviderDialogContent({
               />
 
               <Box>
-                <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 0.5 }}>
+                <Typography
+                  variant="caption"
+                  color="text.secondary"
+                  sx={{ display: 'block', mb: 0.5 }}
+                >
                   {settingsUi.customApiFormatLabel}
                 </Typography>
                 <Select
@@ -574,7 +606,11 @@ function AddProviderDialogContent({
                 label={settingsUi.customApiKeyLabel}
                 value={customApiKey}
                 onChange={(event) => setCustomApiKey(event.target.value)}
-                placeholder={settingsUi.customApiKeyPlaceholder}
+                placeholder={
+                  editingCustomProvider?.hasApiKey
+                    ? settingsUi.customApiKeyKeepPlaceholder
+                    : settingsUi.customApiKeyPlaceholder
+                }
                 sx={fieldSx}
                 slotProps={{ input: { sx: { fontFamily: 'var(--font-mono)' } } }}
               />
@@ -588,6 +624,8 @@ function AddProviderDialogContent({
               >
                 {customLoading ? (
                   <CircularProgress size={18} color="inherit" />
+                ) : isEditingCustom ? (
+                  settingsUi.saveChanges
                 ) : (
                   settingsUi.saveCustomProvider
                 )}
@@ -685,7 +723,7 @@ function AddProviderDialogContent({
       </DialogContent>
 
       <DialogActions sx={{ px: 3, pb: 2.5, pt: 1 }}>
-        {step === 'configure' || step === 'custom' ? (
+        {(step === 'configure' || step === 'custom') && !isEditingCustom ? (
           <Button
             onClick={() => {
               setStep('select')
@@ -708,7 +746,11 @@ function AddProviderDialogContent({
 
 function AddProviderDialog(props: AddProviderDialogProps): React.JSX.Element {
   useUiLanguage()
-  const dialogSessionKey = props.open ? (props.initialProviderId ?? 'select') : 'closed'
+  const dialogSessionKey = props.open
+    ? props.editingCustomProvider
+      ? `edit:${props.editingCustomProvider.providerId}:${props.editingCustomProvider.baseUrl}`
+      : (props.initialProviderId ?? 'select')
+    : 'closed'
   return <AddProviderDialogContent key={dialogSessionKey} {...props} />
 }
 

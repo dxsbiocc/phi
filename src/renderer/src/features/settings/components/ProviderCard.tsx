@@ -1,6 +1,22 @@
 import { useState } from 'react'
-import { Alert, Box, Button, Chip, Collapse, Paper, Stack, Switch, Typography } from '@mui/material'
+import {
+  Alert,
+  Box,
+  Button,
+  Chip,
+  Collapse,
+  IconButton,
+  Paper,
+  Stack,
+  Switch,
+  Tooltip,
+  Typography
+} from '@mui/material'
 import { GoChevronDown, GoChevronUp } from 'react-icons/go'
+import {
+  defaultLocalProviderConfig,
+  type SavedCustomProviderConfig
+} from '../../../../../shared/customProviderTypes'
 import type { ModelAvailabilityChange } from '../../../../../shared/modelAvailabilityTypes'
 import type { ProviderAuthStatus } from '../../../types'
 import { ProviderModelIcon } from '../../../components/chat/ProviderModelIcon'
@@ -11,9 +27,72 @@ import { providerManagementUi as copy } from '../lib/providerManagementUi'
 import { availabilityTarget, type AvailabilityState } from '../lib/modelAvailabilityController'
 import { ProviderModelList } from './ProviderModelList'
 
+function ProviderActionButtons({
+  provider,
+  state,
+  enabled,
+  target,
+  customConfig,
+  onEditCustomProvider,
+  onLogout,
+  onChange
+}: {
+  provider: ProviderAuthStatus
+  state: AvailabilityState
+  enabled: boolean
+  target: string
+  customConfig: SavedCustomProviderConfig | undefined
+  onEditCustomProvider?: (config: SavedCustomProviderConfig) => void
+  onLogout: (providerId: string) => void
+  onChange: (change: ModelAvailabilityChange) => void
+}): React.JSX.Element {
+  const LogoutIcon = PhiIcons.action.logout
+  const DeleteIcon = PhiIcons.action.delete
+  const EditIcon = PhiIcons.action.edit
+  const removeLabel = customConfig ? settingsUi.removeProvider : settingsUi.logOut
+  return (
+    <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center', flexShrink: 0 }}>
+      <Switch
+        checked={enabled}
+        disabled={!state.snapshot || state.loading || state.pending.includes(target)}
+        slotProps={{ input: { 'aria-label': copy.providerSwitch(provider.name) } }}
+        onChange={(_, next) => onChange({ providerId: provider.providerId, enabled: next })}
+      />
+      {customConfig && onEditCustomProvider ? (
+        <Tooltip title={settingsUi.editProvider}>
+          <IconButton
+            size="small"
+            aria-label={settingsUi.editProvider}
+            onClick={() => onEditCustomProvider(customConfig)}
+            sx={{ width: 34, height: 34 }}
+          >
+            <EditIcon size={16} aria-hidden />
+          </IconButton>
+        </Tooltip>
+      ) : null}
+      <Tooltip title={removeLabel}>
+        <IconButton
+          size="small"
+          color="error"
+          aria-label={removeLabel}
+          onClick={() => onLogout(provider.providerId)}
+          sx={{ width: 34, height: 34 }}
+        >
+          {customConfig ? (
+            <DeleteIcon size={16} aria-hidden />
+          ) : (
+            <LogoutIcon size={16} aria-hidden />
+          )}
+        </IconButton>
+      </Tooltip>
+    </Stack>
+  )
+}
+
 function ProviderHeader({
   provider,
   state,
+  onEditCustomProvider,
   onLogout,
   onChange
 }: ProviderCardProps): React.JSX.Element {
@@ -22,8 +101,9 @@ function ProviderHeader({
   const target = availabilityTarget({ providerId: provider.providerId })
   const KeyIcon = PhiIcons.entity.apiKey
   const ShieldIcon = PhiIcons.settings.permissions
-  const LogoutIcon = PhiIcons.action.logout
   const decision = provider.modelKinds?.includes('decision')
+  const customConfig =
+    provider.customConfig ?? defaultLocalProviderConfig(provider.providerId, false)
   return (
     <Stack
       direction={{ xs: 'column', sm: 'row' }}
@@ -43,29 +123,22 @@ function ProviderHeader({
             color={enabled ? 'success' : 'default'}
             label={enabled ? settingsUi.configured : copy.disabled}
           />
+          {customConfig && <Chip size="small" variant="outlined" label={copy.localCustom} />}
           {provider.hasApiKey && <Chip size="small" icon={<KeyIcon />} label="API Key" />}
           {provider.hasOAuth && <Chip size="small" icon={<ShieldIcon />} label="OAuth" />}
           {decision && <Chip size="small" variant="outlined" label={copy.decision} />}
         </Stack>
       </Box>
-      <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexShrink: 0 }}>
-        <Switch
-          checked={enabled}
-          disabled={!state.snapshot || state.loading || state.pending.includes(target)}
-          slotProps={{ input: { 'aria-label': copy.providerSwitch(provider.name) } }}
-          onChange={(_, next) => onChange({ providerId: provider.providerId, enabled: next })}
-        />
-        <Button
-          variant="outlined"
-          color="error"
-          size="small"
-          onClick={() => onLogout(provider.providerId)}
-          startIcon={<LogoutIcon />}
-          sx={{ minHeight: 34, px: 1.25 }}
-        >
-          {settingsUi.logOut}
-        </Button>
-      </Stack>
+      <ProviderActionButtons
+        provider={provider}
+        state={state}
+        enabled={enabled}
+        target={target}
+        customConfig={customConfig}
+        onEditCustomProvider={onEditCustomProvider}
+        onLogout={onLogout}
+        onChange={onChange}
+      />
     </Stack>
   )
 }
@@ -73,6 +146,7 @@ function ProviderHeader({
 export interface ProviderCardProps {
   provider: ProviderAuthStatus
   state: AvailabilityState
+  onEditCustomProvider?: (config: SavedCustomProviderConfig) => void
   onLogout: (providerId: string) => void
   onChange: (change: ModelAvailabilityChange) => void
 }

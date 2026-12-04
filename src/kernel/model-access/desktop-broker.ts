@@ -9,6 +9,7 @@ import {
   type Provider
 } from '../omp/model-access'
 
+import { listRemovedLocalProviders } from '../../main/agent/custom-providers'
 import { createReadOnlyAuthStorage } from './auth-storage'
 import {
   projectDesktopBrokerModelsConfig,
@@ -211,7 +212,9 @@ class DesktopBrokerModelAccess implements KernelModelAccess {
   }
 
   catalog(): readonly Model<Api>[] {
-    return this.modelRegistry.getAll()
+    const removed = listRemovedLocalProviders()
+    if (removed.size === 0) return this.modelRegistry.getAll()
+    return this.modelRegistry.getAll().filter((model) => !removed.has(model.provider))
   }
 
   async refreshCatalog(): Promise<void> {
@@ -220,7 +223,10 @@ class DesktopBrokerModelAccess implements KernelModelAccess {
     try {
       await this.storage.credentials.revalidate()
       await this.sourceRegistry.reapplyModelPolicies()
-      const discoverable = this.sourceRegistry.getDiscoverableProviders()
+      const removed = listRemovedLocalProviders()
+      const discoverable = this.sourceRegistry
+        .getDiscoverableProviders()
+        .filter((providerId) => !removed.has(providerId))
       if (discoverable.length > 0) {
         await this.sourceRegistry
           .refreshDiscoverableProviders(discoverable, 'online-if-uncached')
