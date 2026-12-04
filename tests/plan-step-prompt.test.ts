@@ -101,6 +101,54 @@ test('builds the required prompt sections in order and appends the shared protoc
   )
 })
 
+test('reports the independent capability combination and does not offer unavailable execution tools', () => {
+  const read = planStep('read', { capabilities: ['read'] })
+  const compute = planStep('compute', { capabilities: ['read', 'compute'] })
+  const write = planStep('write', { access: 'write', capabilities: ['read', 'write'] })
+  const all = planStep('all', { access: 'write', capabilities: ['read', 'compute', 'write'] })
+  const state = runState([read, compute, write, all])
+  const readPrompt = buildStepPrompt(state, read.id)
+  assert.match(readPrompt, /approved: read\)/)
+  assert.match(readPrompt, /No computation tools, including `inspect_dataset`, are authorized/)
+  assert.match(readPrompt, /Do not create or modify project files/)
+  const computePrompt = buildStepPrompt(state, compute.id)
+  assert.match(computePrompt, /approved: read \+ compute\)/)
+  assert.match(computePrompt, /data summaries with `inspect_dataset` are allowed/)
+  assert.match(computePrompt, /Do not create or modify project files/)
+  assert.match(computePrompt, /No custom script, shell, Python\/R or wrapper execution/)
+  const writePrompt = buildStepPrompt(state, write.id)
+  assert.match(writePrompt, /approved: read \+ write\)/)
+  assert.match(writePrompt, /Direct file changes are permitted only/)
+  assert.match(writePrompt, /No computation tools/)
+  assert.match(writePrompt, /No custom script/)
+  const fullPrompt = buildStepPrompt(state, all.id)
+  assert.match(fullPrompt, /approved: read \+ compute \+ write\)/)
+  assert.match(fullPrompt, /Custom script execution is permitted only/)
+  assert.match(readPrompt, /Report `status: "blocked"`/)
+  assert.match(readPrompt, /If a necessary capability or input is unavailable, report "blocked"/)
+})
+
+test('research plan steps and ScientificAudit use only the research handoff requirement', () => {
+  const step = planStep('inspect', { capabilities: ['read', 'compute'] })
+  const audit = planStep('audit', {
+    agent: 'ScientificAudit',
+    dependsOn: [step.id],
+    capabilities: ['read', 'compute']
+  })
+  const state = runState([step, audit])
+  state.spec.researchQuestion = 'Does the data support the reported result?'
+  for (const id of [step.id, audit.id]) {
+    const prompt = buildStepPrompt(state, id, {
+      learnedLessons: ['Example historical note not relevant to an independent audit.']
+    })
+    assert.match(prompt, /MUST start with a valid <phi_agent_result> JSON block/)
+    assert.match(prompt, /required "research" handoff object/)
+    assert.equal(prompt.includes(AGENT_REPORT_PROTOCOL), false)
+    assert.match(prompt, /report "blocked"/)
+    if (id === audit.id) assert.doesNotMatch(prompt, /Project procedural lessons/)
+  }
+})
+
 test('includes only direct dependency reports while keeping every step in the overview', () => {
   const steps = [
     planStep('a'),
@@ -225,6 +273,18 @@ test('rejects a prompt whose non-report content alone exceeds the byte budget', 
   state.spec.goal = '界'.repeat(PLAN_STEP_PROMPT_MAX_BYTES)
 
   assert.throws(() => buildStepPrompt(state, 'only'), /before upstream report bodies/)
+})
+
+test('drops optional historical context to preserve the prompt budget for a step without dependencies', () => {
+  const state = runState([planStep('only')])
+  const baseBytes = Buffer.byteLength(buildStepPrompt(state, 'only'), 'utf8')
+  state.spec.goal += 'g'.repeat(PLAN_STEP_PROMPT_MAX_BYTES - baseBytes - 16)
+  const prompt = buildStepPrompt(state, 'only', {
+    learnedLessons: ['Optional memory must not prevent plan launch.']
+  })
+  assert.ok(Buffer.byteLength(prompt, 'utf8') <= PLAN_STEP_PROMPT_MAX_BYTES)
+  assert.doesNotMatch(prompt, /Project procedural lessons/)
+  assert.match(prompt, /## Required final report protocol/)
 })
 
 test('rejects an unknown step id', () => {

@@ -163,7 +163,7 @@ export function BackgroundJobDetail({
   const canStop = canStopJob(item)
   const title = detailHeading(item)
   const sessionPath =
-    item.kind === 'agent' || item.kind === 'shell'
+    item.kind === 'agent' || item.kind === 'shell' || item.kind === 'wrapper'
       ? item.run.sessionPath
       : item.kind === 'history'
         ? item.snapshot.sessionPath

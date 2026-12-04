@@ -15,6 +15,7 @@ import { alpha, type Theme } from '@mui/material/styles'
 import { GoDownload, GoKebabHorizontal, GoPencil, GoTrash } from 'react-icons/go'
 import { TbSparkles } from 'react-icons/tb'
 import { SessionRenamePanel } from '../../features/session-actions/SessionRenamePanel'
+import { SessionBeaconDot } from '../SessionBeaconDot'
 import {
   sessionBeaconKind,
   sessionRunningBeaconSlotWidth,
@@ -87,6 +88,7 @@ function sessionStatusLabel(session: SessionSummary): string | null {
   if (session.status === 'needs_approval') return navigationCopy.permissionRequested
   if (session.status === 'needs_input') return navigationCopy.awaitingInput
   if (session.status === 'running') return navigationCopy.running
+  if (session.backgroundRunning) return navigationCopy.backgroundRunning
   if (session.status === 'failed' || session.unreadKind === 'failed') return navigationCopy.failed
   if (session.status === 'completed_unread' || session.unreadKind === 'completed')
     return navigationCopy.completed
@@ -96,7 +98,7 @@ function sessionStatusLabel(session: SessionSummary): string | null {
 function sessionStatusColor(session: SessionSummary): string {
   if (session.status === 'needs_approval') return 'warning.main'
   if (session.status === 'needs_input') return 'warning.main'
-  if (session.status === 'running') return 'info.main'
+  if (session.status === 'running' || session.backgroundRunning) return 'info.main'
   if (session.status === 'failed' || session.unreadKind === 'failed') return 'error.main'
   if (session.status === 'completed_unread' || session.unreadKind === 'completed') {
     return 'success.main'
@@ -111,18 +113,8 @@ function SessionAttentionBeacon({
   session: SessionSummary
   indent?: boolean
 }): React.JSX.Element | null {
-  useUiLanguage()
   const kind = sessionBeaconKind(session)
   if (!kind) return null
-  const isRunning = kind === 'running'
-  const labelByKind = {
-    running: navigationCopy.conversationRunning,
-    approval: navigationCopy.conversationRequestingPermission,
-    input: navigationCopy.conversationAwaitingInput,
-    failed: navigationCopy.unreadConversationFailure,
-    completed: navigationCopy.unreadCompletedConversation
-  } satisfies Record<NonNullable<ReturnType<typeof sessionBeaconKind>>, string>
-
   return (
     <Box
       component="span"
@@ -136,34 +128,10 @@ function SessionAttentionBeacon({
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        pointerEvents: 'none',
-        '@keyframes sessionRunningBeacon': {
-          '0%, 100%': { opacity: 0.45 },
-          '50%': { opacity: 1 }
-        }
+        pointerEvents: 'none'
       }}
     >
-      <Box
-        component="span"
-        aria-label={labelByKind[kind]}
-        title={labelByKind[kind]}
-        data-phi-slot="session-attention-beacon"
-        data-phi-beacon-kind={kind}
-        sx={{
-          width: `${RUNNING_BEACON_SIZE_PX}px`,
-          height: `${RUNNING_BEACON_SIZE_PX}px`,
-          borderRadius: '50%',
-          flexShrink: 0,
-          bgcolor: sessionStatusColor(session),
-          opacity: isRunning ? 0.78 : 0.95,
-          boxShadow: isRunning ? 'none' : '0 0 0 3px rgba(0, 0, 0, 0.04)',
-          animation: isRunning ? 'sessionRunningBeacon 1.45s ease-in-out infinite' : 'none',
-          '@media (prefers-reduced-motion: reduce)': {
-            animation: 'none',
-            opacity: 0.9
-          }
-        }}
-      />
+      <SessionBeaconDot kind={kind} sizePx={RUNNING_BEACON_SIZE_PX} />
     </Box>
   )
 }
@@ -177,6 +145,9 @@ function sessionStatusText(session: SessionSummary, nowMs: number): string | nul
     session.currentRunStartedAt
   ) {
     return `${status ?? navigationCopy.running} · ${formatElapsedTime(session.currentRunStartedAt, nowMs)}`
+  }
+  if (session.backgroundRunning && session.backgroundStartedAt) {
+    return `${status ?? navigationCopy.backgroundRunning} · ${formatElapsedTime(session.backgroundStartedAt, nowMs)}`
   }
   return status
 }
@@ -222,17 +193,22 @@ function sessionSummariesMatch(left: SessionSummary, right: SessionSummary): boo
     left.messageCount === right.messageCount &&
     left.firstMessage === right.firstMessage &&
     left.phiSessionId === right.phiSessionId &&
+    left.backgroundRunning === right.backgroundRunning &&
+    left.backgroundStartedAt === right.backgroundStartedAt &&
     sessionRuntimeStatesMatch(left, right)
   )
 }
 
 function sessionUsesLiveElapsedTime(session: SessionSummary): boolean {
-  return (
+  if (
     (session.status === 'running' ||
       session.status === 'needs_approval' ||
       session.status === 'needs_input') &&
     Boolean(session.currentRunStartedAt)
-  )
+  ) {
+    return true
+  }
+  return Boolean(session.backgroundRunning && session.backgroundStartedAt)
 }
 
 function mergedSessionForDisplay({

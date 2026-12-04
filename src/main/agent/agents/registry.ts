@@ -31,6 +31,8 @@ import {
 } from './research-handoff'
 
 import { errorMessage } from '../../../shared/errorCodes'
+import { hostBlockedReport, PlanHostBlockedError } from './plan-host-block'
+import type { PlanStepCapability } from '../../../shared/planRunTypes'
 
 export type AgentRunState = 'queued' | 'running' | 'done' | 'error' | 'cancelled'
 export type FinalAgentRunState = Extract<AgentRunState, 'done' | 'error' | 'cancelled'>
@@ -99,6 +101,7 @@ export type AgentRunFn = (request: AgentRunRequest) => Promise<AgentRunResult>
 export interface AgentLaunchInput {
   agent: string
   access?: 'read' | 'write'
+  capabilities?: PlanStepCapability[]
   displayName?: string
   task: string
   /** Opt-in to a bounded scientific report for this caller-owned question. */
@@ -565,6 +568,7 @@ export class AgentRunRegistry {
             ? baseTask
             : `${baseTask}\n\n${RESEARCH_HANDOFF_PROTOCOL}\nOriginal research question: ${JSON.stringify(question)}`,
         ...(input.access ? { access: input.access } : {}),
+        ...(input.capabilities !== undefined ? { capabilities: [...input.capabilities] } : {}),
         ...(question !== undefined ? { researchQuestion: question } : {}),
         ...(input.displayName ? { displayName: input.displayName } : {}),
         ...(input.images?.length ? { images: input.images } : {}),
@@ -581,7 +585,9 @@ export class AgentRunRegistry {
               ? rawStep
               : { id: rawStep.id, toolName: rawStep.toolName, status: rawStep.status }
           if (parentStep.status === 'running' && parentStep.args !== undefined) {
-            this.patch(record, { lastStep: describeToolStart(parentStep.toolName, parentStep.args) })
+            this.patch(record, {
+              lastStep: describeToolStart(parentStep.toolName, parentStep.args)
+            })
           }
           input.onToolStep?.(parentStep, record.snapshot.id)
           // `onStep` feeds the user-facing SubagentSessionView timeline (redacted and
@@ -617,6 +623,14 @@ export class AgentRunRegistry {
         this.finish(record, { state: 'cancelled', error: error.message })
       } else if (error instanceof AgentTimeoutError) {
         this.finish(record, { state: 'error', error: error.message })
+      } else if (error instanceof PlanHostBlockedError) {
+        const report = hostBlockedReport(question, error.message)
+        this.finish(record, {
+          state: 'done',
+          report: report.text,
+          reportStatus: 'blocked',
+          missingInputs: []
+        })
       } else {
         const diagnostic =
           question === undefined

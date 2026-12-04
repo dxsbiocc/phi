@@ -6,9 +6,11 @@ import { VscLayoutSidebarLeftDock } from 'react-icons/vsc'
 import { PhiIcons } from '../icons'
 import { ResourceIcon, type ResourceIconProps } from './ResourceIcon'
 import { AgentAvatar } from './AgentAvatar'
+import { SessionBeaconDot } from './SessionBeaconDot'
 import { useActiveTabScroll } from './app-shell/useActiveTabScroll'
 import { resourceCatalogCopy, resourceUi } from '../lib/resourceUi'
 import { agentDisplayLabel } from '../lib/agentAvatar'
+import { TAB_BEACON_SIZE_PX } from '../lib/sessionBeacon'
 import type { ResourceIconRef } from '../../../shared/resourceIconTypes'
 import type {
   WorkspaceFileWorkspaceTab,
@@ -236,6 +238,13 @@ export function WorkspaceResourceTabs({
             >
               {displayTitle}
             </Typography>
+            {tab.kind === 'session' && tab.beaconKind && (
+              <SessionBeaconDot
+                kind={tab.beaconKind}
+                sizePx={TAB_BEACON_SIZE_PX}
+                slot="workspace-session-tab-beacon"
+              />
+            )}
             {(tab.kind === 'file' || tab.kind === 'notebook') && tab.dirty && (
               <Box
                 component="span"

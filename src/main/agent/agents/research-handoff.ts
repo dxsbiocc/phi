@@ -95,7 +95,11 @@ function unavailableResearchReport(originalQuestion: string): AgentReport {
 }
 
 const MAX_RUNTIME_DIAGNOSTIC_LENGTH = 160
+const MAX_HOST_DIAGNOSTIC_LENGTH = 320
 const RUNTIME_FAILURE_PREFIX = 'Runtime failure before a scientific answer could be returned: '
+
+const TRUSTED_HOST_DIAGNOSTIC_PREFIX_RE =
+  /^(?:Post-step verification failed:|Cross-step scientific incompatibility:|Preflight check error:|Phi loop guard blocked\b)/i
 
 const OPERATIONAL_ERROR_PATTERNS: readonly RegExp[] = [
   /\b(?:ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EPIPE|ECONNABORTED|EHOSTUNREACH|ENETUNREACH|ERR_SOCKET|fetch failed|socket hang up|network error|connection refused|connection reset|connect timeout|connection timed out|dns lookup failed|unable to connect|failed to fetch)\b/i,
@@ -113,6 +117,14 @@ function firstOperationalErrorMatch(text: string): RegExpExecArray | null {
     if (match) return match
   }
   return null
+}
+
+function truncateCodeUnitSafe(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text
+  let end = maxChars - 1
+  const code = text.charCodeAt(end - 1)
+  if (code >= 0xd800 && code <= 0xdbff) end -= 1
+  return `${text.slice(0, end).trimEnd()}…`
 }
 
 function sanitizeOperationalErrorText(errorMessage: string): string {
@@ -145,7 +157,7 @@ function sanitizeOperationalErrorText(errorMessage: string): string {
 
 function clampOperationalError(cleaned: string, match: RegExpExecArray): string {
   if (cleaned.length <= MAX_RUNTIME_DIAGNOSTIC_LENGTH) return cleaned
-  const head = `${cleaned.slice(0, MAX_RUNTIME_DIAGNOSTIC_LENGTH - 1).trimEnd()}…`
+  const head = truncateCodeUnitSafe(cleaned, MAX_RUNTIME_DIAGNOSTIC_LENGTH)
   if (firstOperationalErrorMatch(head)) return head
   const matchEnd = match.index + match[0].length
   const windowBudget = MAX_RUNTIME_DIAGNOSTIC_LENGTH - 2
@@ -157,14 +169,19 @@ function clampOperationalError(cleaned: string, match: RegExpExecArray): string 
 }
 
 /**
- * Extracts a bounded, redacted operational/transport/runtime error diagnostic for
- * failed specialist handoffs. Returns undefined for unrecognized text so arbitrary
- * model prose or unverified scientific claims never enter failedResearchReport.
+ * Extracts a bounded, redacted operational/transport/runtime or host-authored
+ * deterministic verification diagnostic for failed specialist handoffs. Returns
+ * undefined for unrecognized text so arbitrary model prose or untrusted stderr
+ * never enters failedResearchReport.
  */
 export function summarizeSpecialistRuntimeError(errorMessage?: string): string | undefined {
   if (typeof errorMessage !== 'string' || !errorMessage.trim()) return undefined
   const cleaned = sanitizeOperationalErrorText(errorMessage)
   if (!cleaned || cleaned.startsWith('|')) return undefined
+  if (TRUSTED_HOST_DIAGNOSTIC_PREFIX_RE.test(cleaned)) {
+    const clamped = truncateCodeUnitSafe(cleaned, MAX_HOST_DIAGNOSTIC_LENGTH)
+    return TRUSTED_HOST_DIAGNOSTIC_PREFIX_RE.test(clamped) ? clamped : undefined
+  }
   const match = firstOperationalErrorMatch(cleaned)
   if (!match) return undefined
   const clamped = clampOperationalError(cleaned, match)
@@ -550,4 +567,4 @@ export function readScientificHandoff(
 
 export const RESEARCH_HANDOFF_PROTOCOL = `First carry out the delegated task using the authorized tools and inputs. New measurements, fitted results and computational conclusions require actual tool results. For conceptual synthesis you may reason from evidence already supplied. Only after the work or a verified blocker, format the final report by including "research" inside the existing <phi_agent_result> JSON:
 {"status":"completed|partial|not_found|blocked|failed","missingInputs":[],"research":{"subquestion":"the specific question you investigated","answer":"the direct finding, including a valid zero or missing evidence","interpretation":"what it supports and where the evidence stops","rationale":"why this branch can end or what an additional analysis could resolve","evidence":["exact result file path or source identifier"],"hypothesisVerdicts":[{"hypothesisId":"h1","verdict":"supported|refuted|inconclusive|blocked_by_qc"}],"keyMetrics":[{"name":"significant_genes","value":42,"sourcePath":"results/de.deseq2.qc.tsv","column":"hits"}],"confoundersChecked":["batch","donor"]}}.
-Use one short plain-text line per field (subquestion, interpretation and rationale up to 320 characters each; answer up to 480). Cite up to four evidence references (256 characters each); a completed finding requires a reference. Include "hypothesisVerdicts" when testing explicit hypothesis IDs, "keyMetrics" (up to 8 host-verifiable numbers bound to workspace files) when reporting quantitative counts or effect sizes, and "confoundersChecked" when controlling covariates; omit them otherwise. Cite exact existing workspace files (use ./ for an extensionless file), or the actual run receipt for an accepted background job. Pending jobs do not yet support a result claim. List only necessary missing inputs (up to four, 160 characters each). When status is "blocked" or "partial" and missingInputs is non-empty, you may add "question" inside research: {"header":"chip up to 16 characters","question":"the single user decision needed, up to 320 characters","options":[{"label":"choice up to 60 characters","description":"its consequence or trade-off, up to 320 characters"}]}. Offer 2-4 distinct choices in the user's language, one plain-text line per field, and never the reserved labels "Other", "Type something." or "Next" because a custom answer is always available. Request only inputs the user must supply, such as donor identity or experimental design; the parent relays this question with ask_user_question before dependent analysis. Invalid or ineligible questions are ignored. Keep the complete handoff including the original question within 8 KiB. Keep tables, logs and full data in the workspace and give references so the parent can inspect them. Distinguish the result of this subtask from the whole research question. The main agent decides the next action from the original user request, approved scope and these findings.`
+Use one short plain-text line per field (subquestion, interpretation and rationale up to 320 characters each; answer up to 480). Cite up to four evidence references (256 characters each); a completed finding requires a reference. Include "hypothesisVerdicts" when testing explicit hypothesis IDs, "keyMetrics" (up to 8 host-verifiable numbers bound to JSON field paths or CSV/TSV/TXT table columns via "column"; use "__row_count__" for a table row count; table column checks establish value membership, not row identity) when reporting quantitative counts or effect sizes, and "confoundersChecked" when controlling covariates; omit them otherwise. Cite exact existing workspace files (use ./ for an extensionless file), or the actual run receipt for an accepted background job. Pending jobs do not yet support a result claim. List only necessary missing inputs (up to four, 160 characters each). When status is "blocked" or "partial" and missingInputs is non-empty, you may add "question" inside research: {"header":"chip up to 16 characters","question":"the single user decision needed, up to 320 characters","options":[{"label":"choice up to 60 characters","description":"its consequence or trade-off, up to 320 characters"}]}. Offer 2-4 distinct choices in the user's language, one plain-text line per field, and never the reserved labels "Other", "Type something." or "Next" because a custom answer is always available. Request only inputs the user must supply, such as donor identity or experimental design; the parent relays this question with ask_user_question before dependent analysis. Invalid or ineligible questions are ignored. Keep the complete handoff including the original question within 8 KiB. Keep tables, logs and full data in the workspace and give references so the parent can inspect them. Distinguish the result of this subtask from the whole research question. The main agent decides the next action from the original user request, approved scope and these findings.`

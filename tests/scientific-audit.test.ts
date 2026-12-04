@@ -9,6 +9,10 @@ import { discoverPhiAgents } from '../src/main/agent/agents/discovery'
 import { scientificReport } from '../src/main/agent/agents/research-handoff'
 import { planRunContinuationPrompt } from '../src/main/agent/agents/run-continue'
 import { createPlanRunState, reducePlanRun } from '../src/main/agent/plan/model/plan-run-state'
+import {
+  ensureScientificAuditPlanStep,
+  SCIENTIFIC_AUDIT_STEP_ID_BASE
+} from '../src/main/agent/plan/model/plan-audit-step'
 import { planRunTimelineSnapshot } from '../src/main/agent/plan/plan-run-service'
 import { writeScientificContextSidecar } from '../src/main/agent/scientific-context/sidecar'
 import { captureStepEvidenceFingerprint } from '../src/main/agent/scientific-context/staleness'
@@ -792,7 +796,7 @@ test('bundled ScientificAudit specialist validates cleanly and is discovered in 
     const auditor = agents.find((a) => a.name === 'ScientificAudit')
     assert.ok(auditor, `ScientificAudit should be discovered in scope=${scope}`)
     assert.equal(auditor.source, 'phi')
-    assert.deepEqual(auditor.tools, ['read', 'glob', 'grep', 'find'])
+    assert.deepEqual(auditor.tools, ['read', 'glob', 'grep', 'find', 'inspect_dataset'])
     for (const tool of auditor.tools) {
       assert.equal(forbidden.has(tool), false, `Forbidden tool ${tool} in scope=${scope}`)
     }
@@ -803,4 +807,76 @@ test('bundled ScientificAudit specialist validates cleanly and is discovered in 
     assert.match(auditor.systemPrompt, /Minor/)
     assert.match(auditor.systemPrompt, /Verified/)
   }
+})
+
+test('completed contract-only plan with skipped mandatory audit remains independently unverified', async () => {
+  const spec = ensureScientificAuditPlanStep({
+    version: 1,
+    goal: 'Check artifact context',
+    steps: [
+      {
+        id: 'check',
+        title: 'Check',
+        instructions: 'Read artifact context',
+        acceptance: 'Report context',
+        access: 'read',
+        capabilities: ['read', 'compute'],
+        dependsOn: [],
+        inputContracts: [{ path: 'input.tsv', requireDonorMapping: true }]
+      }
+    ]
+  })
+  let state = createPlanRunState({
+    id: 'risk-run',
+    sessionId: 'risk-session',
+    spec,
+    now: '2026-12-01T00:00:00.000Z'
+  })
+  state = reducePlanRun(state, {
+    type: 'step_launched',
+    stepId: 'check',
+    agentRunId: 'r1',
+    at: '2026-12-01T00:00:01.000Z'
+  })
+  state = reducePlanRun(state, {
+    type: 'step_succeeded',
+    stepId: 'check',
+    report: { status: 'completed', text: 'Reported context.', missingInputs: [] },
+    at: '2026-12-01T00:00:02.000Z'
+  })
+  state = reducePlanRun(state, {
+    type: 'step_launched',
+    stepId: SCIENTIFIC_AUDIT_STEP_ID_BASE,
+    agentRunId: 'r2',
+    at: '2026-12-01T00:00:03.000Z'
+  })
+  state = reducePlanRun(state, {
+    type: 'step_failed',
+    stepId: SCIENTIFIC_AUDIT_STEP_ID_BASE,
+    report: { status: 'blocked', text: 'Audit unavailable.', missingInputs: [] },
+    at: '2026-12-01T00:00:04.000Z'
+  })
+  state = reducePlanRun(state, {
+    type: 'skip_step',
+    stepId: SCIENTIFIC_AUDIT_STEP_ID_BASE,
+    at: '2026-12-01T00:00:05.000Z'
+  })
+  assert.equal(state.status, 'completed')
+  const summary = computeSyncPlanRunAuditSummary(state)
+  assert.ok(summary)
+  assert.notEqual(summary.riskLevel, 'clean')
+  assert.ok(
+    summary.topWarnings.some((warning) =>
+      warning.includes('Required independent scientific audit was not completed')
+    )
+  )
+  const packet = await compileScientificAuditPacket({ state })
+  assert.ok(
+    packet.findings.some(
+      (finding) =>
+        finding.severity === 'major' &&
+        finding.title.includes('Required independent scientific audit was not completed')
+    )
+  )
+  assert.deepEqual(planRunTimelineSnapshot(state).auditSummary, summary)
 })

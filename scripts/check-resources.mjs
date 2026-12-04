@@ -49,6 +49,7 @@ const PHI_RESOURCE_ROOTS = [
   'resources/runtime',
   'resources/skills/create-wrapper',
   'resources/skills/environment-setup',
+  'resources/skills/learn',
   'resources/plugins/office'
 ]
 

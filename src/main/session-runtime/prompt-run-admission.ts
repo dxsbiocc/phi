@@ -17,6 +17,8 @@ export interface SubmitPromptInput {
   promptTarget: PromptTargetInput | null
   /** A prompt Phi sends on its own (e.g. a background run ended), not the user's words. */
   automatic?: boolean
+  /** Verified prior receipts from the background work waking this prompt. */
+  priorPresentedDeliverables?: readonly string[]
   researchPauses?: readonly ResearchPauseIdentity[]
   onCancelledBeforeStart?: () => void
   planMode?: boolean

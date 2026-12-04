@@ -7,6 +7,7 @@ import type {
 } from '@oh-my-pi/pi-coding-agent'
 
 import { ToolLoopGuard, toolPreflightReason } from '../lib/execution-harness'
+import type { ToolLoopHardBlock } from '../lib/tool-loop-guard'
 
 export interface SpecialistExecutionGuardOptions {
   /**
@@ -16,6 +17,7 @@ export interface SpecialistExecutionGuardOptions {
    * dedicated AgentSession.
    */
   subagentOnly?: boolean
+  onHardBlockChange?: (block: ToolLoopHardBlock | undefined) => void
 }
 
 function extractResultText(content: unknown): string {
@@ -91,7 +93,7 @@ export function createSpecialistExecutionGuardExtension(
 ): ExtensionFactory {
   const subagentOnly = options.subagentOnly === true
   return (pi) => {
-    const defaultGuard = new ToolLoopGuard()
+    const defaultGuard = new ToolLoopGuard(options.onHardBlockChange)
     const guardsBySession = new WeakMap<object, ToolLoopGuard>()
 
     const guardFor = (ctx: unknown): ToolLoopGuard => {
@@ -99,7 +101,7 @@ export function createSpecialistExecutionGuardExtension(
       if (!key) return defaultGuard
       let guard = guardsBySession.get(key)
       if (!guard) {
-        guard = new ToolLoopGuard()
+        guard = new ToolLoopGuard(options.onHardBlockChange)
         guardsBySession.set(key, guard)
       }
       return guard

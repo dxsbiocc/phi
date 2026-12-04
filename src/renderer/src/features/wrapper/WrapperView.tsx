@@ -171,8 +171,7 @@ export function WrapperDetail({
     [runs, selectedId]
   )
   const detailData = useWrapperDetailData(selected)
-  const groupKey =
-    selected && isManagedWrapper(selected) ? wrapperGroupKey(selected) : undefined
+  const groupKey = selected && isManagedWrapper(selected) ? wrapperGroupKey(selected) : undefined
   const siblings = useMemo(
     () => (groupKey ? wrapperGroupMembers(catalog, groupKey) : []),
     [catalog, groupKey]

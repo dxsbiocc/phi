@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { AgentReport } from '../../agents/report'
+import { hostBlockedReport, PlanHostBlockedError } from '../../agents/plan-host-block'
+import { validateStepCapabilityRequirements } from '../model/plan-step-capabilities'
 import {
   PLAN_MAX_REPORT_SUMMARY_BYTES,
   type PlanReplanParallelStepRef,
@@ -69,6 +71,8 @@ export interface PlanExecutorDependencies {
     step: PlanStep
     state: PlanRunState
   }): Awaitable<PlanStepPreflightResult>
+  /** Optional bounded procedural lessons from project memory `learned.md` injected into PlanStep prompts. */
+  readStepLessons?(sessionId: string): Awaitable<readonly string[]>
 }
 
 export interface PlanExecutor {
@@ -273,7 +277,20 @@ class PlanExecutorImplementation implements PlanExecutor {
         .then(
           (outcome) => this.settle(runId, stepId, handle.runId, outcome),
           (error: unknown) =>
-            this.settle(runId, stepId, handle.runId, { ok: false, error: errorText(error) })
+            this.settle(
+              runId,
+              stepId,
+              handle.runId,
+              error instanceof PlanHostBlockedError
+                ? {
+                    ok: true,
+                    report: hostBlockedReport(
+                      this.runtime.states.get(runId)?.spec.researchQuestion,
+                      error.message
+                    )
+                  }
+                : { ok: false, error: errorText(error) }
+            )
         )
         .catch((error: unknown) => this.emitExecutorError(runId, error))
     } catch (error) {
@@ -292,7 +309,14 @@ class PlanExecutorImplementation implements PlanExecutor {
     )
     await this.apply(
       runId,
-      { type: 'step_failed', stepId, error: errorText(error), at: clockNow(this.deps.clock) },
+      {
+        type: 'step_failed',
+        stepId,
+        ...(error instanceof PlanHostBlockedError
+          ? { report: reportSummary(hostBlockedReport(state.spec.researchQuestion, error.message)) }
+          : { error: errorText(error) }),
+        at: clockNow(this.deps.clock)
+      },
       false
     )
   }
@@ -303,12 +327,34 @@ class PlanExecutorImplementation implements PlanExecutor {
     step: PlanStep,
     state: PlanRunState
   ): Promise<boolean> {
-    if (!this.deps.preflightStep) return true
+    // Validate recovered legacy pending steps too. Historical plans remain
+    // readable, but a known capability contradiction must never launch a model.
+    const capabilityErrors: string[] = []
+    validateStepCapabilityRequirements(step, capabilityErrors)
     const at = clockNow(this.deps.clock)
+    if (capabilityErrors.length > 0) {
+      await this.apply(
+        runId,
+        {
+          type: 'step_preflight_blocked',
+          stepId,
+          reason: 'step_failed',
+          report: reportSummary(
+            hostBlockedReport(state.spec.researchQuestion, capabilityErrors.join('; '))
+          ),
+          at
+        },
+        false
+      )
+      return false
+    }
+    if (!this.deps.preflightStep) return true
     let verdict: PlanStepPreflightResult
+    let verifiedPreflight = true
     try {
       verdict = await this.deps.preflightStep({ sessionId: state.sessionId, runId, step, state })
     } catch (error) {
+      verifiedPreflight = false
       verdict = { status: 'incompatible', reasons: [`Preflight check error: ${errorText(error)}`] }
     }
     if (verdict.status === 'needs_input') {
@@ -337,6 +383,16 @@ class PlanExecutorImplementation implements PlanExecutor {
           stepId,
           reason: 'step_failed',
           error: `Cross-step scientific incompatibility: ${verdict.reasons.join('; ')}`,
+          ...(verifiedPreflight
+            ? {
+                report: reportSummary(
+                  hostBlockedReport(
+                    state.spec.researchQuestion,
+                    'The step failed its host pre-execution compatibility checks.'
+                  )
+                )
+              }
+            : {}),
           at
         },
         false
@@ -365,14 +421,23 @@ class PlanExecutorImplementation implements PlanExecutor {
         false
       )
     }
+    const learnedLessons =
+      planStepAgent(step) === 'PlanStep' && this.deps.readStepLessons
+        ? await Promise.resolve(this.deps.readStepLessons(state.sessionId)).catch(() => [])
+        : undefined
     let handle: StepRunHandle
     try {
       handle = await this.deps.runner.start({
         sessionId: state.sessionId,
         agent: planStepAgent(step),
         access: step.access,
+        ...(step.capabilities !== undefined ? { capabilities: [...step.capabilities] } : {}),
         ...(requestId ? { requestId } : {}),
-        task: buildStepPrompt(state, stepId),
+        task: buildStepPrompt(
+          state,
+          stepId,
+          learnedLessons && learnedLessons.length > 0 ? { learnedLessons } : undefined
+        ),
         ...(state.spec.researchQuestion ? { researchQuestion: state.spec.researchQuestion } : {}),
         signal: controller.signal
       })

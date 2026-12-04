@@ -257,3 +257,46 @@ test('a finished prompt only moves the active tab off session tabs', () => {
   assert.equal(activeTabKeyAfterPrompt('file:/tmp/book.xlsx', session), 'file:/tmp/book.xlsx')
   assert.equal(activeTabKeyAfterPrompt('skills', session), 'skills')
 })
+
+test('conversation workspace tab renders background task beacon while keeping idle tabs clean', () => {
+  const baseTab: WorkspaceSessionTab = {
+    key: 'session:phi-session:bg-1',
+    kind: 'session',
+    itemId: 'phi-session:bg-1',
+    title: 'Complete the following computation',
+    sessionPath: 'phi-session:bg-1',
+    sessionGeneration: 1,
+    sidebarMode: 'projects'
+  }
+  const backgroundMarkup = renderToStaticMarkup(
+    createElement(
+      ThemeProvider,
+      { theme: createTheme() },
+      createElement(WorkspaceResourceTabs, {
+        tabs: [{ ...baseTab, beaconKind: 'background' }],
+        activeKey: baseTab.key,
+        onSelect: () => undefined,
+        onClose: () => undefined
+      })
+    )
+  )
+  assert.match(backgroundMarkup, /data-phi-slot="workspace-session-tab-beacon"/)
+  assert.match(backgroundMarkup, /data-phi-beacon-kind="background"/)
+  assert.match(backgroundMarkup, /aria-label="后台任务运行中"/)
+  assert.match(backgroundMarkup, /width:7px/)
+  assert.match(backgroundMarkup, /height:7px/)
+
+  const idleMarkup = renderToStaticMarkup(
+    createElement(
+      ThemeProvider,
+      { theme: createTheme() },
+      createElement(WorkspaceResourceTabs, {
+        tabs: [baseTab],
+        activeKey: baseTab.key,
+        onSelect: () => undefined,
+        onClose: () => undefined
+      })
+    )
+  )
+  assert.doesNotMatch(idleMarkup, /data-phi-slot="workspace-session-tab-beacon"/)
+})

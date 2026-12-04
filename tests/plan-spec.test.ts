@@ -40,7 +40,7 @@ test('validates, normalizes, deduplicates, and clones a plan spec', () => {
   assert.equal(result.spec.steps[0].title, 'research title')
   assert.equal(result.spec.steps[0].agent, 'analyst')
   assert.deepEqual(result.spec.steps[1].dependsOn, ['research'])
-  assert.deepEqual(result.spec.steps[1].writes, ['./src', 'src'])
+  assert.deepEqual(result.spec.steps[1].writes, ['src'])
 })
 
 test('collects field, identity, reference, and write-path errors together', () => {
@@ -88,7 +88,7 @@ test('collects field, identity, reference, and write-path errors together', () =
   assert.match(errors, /step "same"\.id must be unique/)
 })
 
-test('accepts absolute writes inside the project root and keeps relative writes unchanged', () => {
+test('accepts absolute writes inside the project root and canonicalizes relative writes', () => {
   const projectRoot = '/data2/project'
   const result = validatePlanSpec(
     spec([
@@ -98,7 +98,7 @@ test('accepts absolute writes inside the project root and keeps relative writes 
           '/data2/project/shortest_path.py',
           '/data2/project/src/network/graph.py',
           '/data2/project\\src\\windows-style.py',
-          './src/relative.py',
+          'src/relative.py',
           'reports/result.md'
         ]
       })
@@ -111,7 +111,7 @@ test('accepts absolute writes inside the project root and keeps relative writes 
     'shortest_path.py',
     'src/network/graph.py',
     'src/windows-style.py',
-    './src/relative.py',
+    'src/relative.py',
     'reports/result.md'
   ])
 })

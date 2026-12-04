@@ -15,6 +15,12 @@ import type {
 } from '../../../shared/scientificAuditTypes'
 import { extractStructuredScientificPayload } from '../agents/research-handoff'
 import {
+  assessPlanAuditRisk,
+  auditCoversRequiredEvidence,
+  isScientificAuditStep,
+  type PlanAuditRiskAssessment
+} from '../plan/model/plan-audit-step'
+import {
   compilePlanProvenanceReport,
   type PlanProvenanceReportBundle,
   type ProvenanceNotebookRecord
@@ -445,6 +451,40 @@ function collectSingleSyncStepFinding(
   }
 }
 
+/** Completion of the plan is not completion of an independent mandatory audit. */
+function collectRequiredAuditCompletionFinding(
+  state: PlanRunState,
+  risk: PlanAuditRiskAssessment,
+  collector: FindingCollector
+): void {
+  if (state.status !== 'completed' || !risk.highRisk) return
+  const audits = state.spec.steps.filter(isScientificAuditStep)
+  // Legacy records without an audit or the explicit capability contract predate
+  // mandatory independent audit. Keep their L1 summary as an L1-only assessment.
+  const explicitContract = state.spec.steps.every((step) => step.capabilities !== undefined)
+  if (audits.length === 0 && !explicitContract) return
+  const completed = audits.some((step) => {
+    const execution = state.steps[step.id]
+    return (
+      auditCoversRequiredEvidence(step, risk) &&
+      execution?.status === 'done' &&
+      execution.report?.status === 'completed' &&
+      execution.report.missingInputs.length === 0
+    )
+  })
+  if (!completed) {
+    collector.push({
+      severity: 'major',
+      category: 'provenance_gap',
+      title: 'Required independent scientific audit was not completed',
+      detail:
+        'The plan completed without a recorded bounded ScientificAudit covering every evidence step. Scientific results remain independently unverified.',
+      recommendation:
+        'Complete the independent scientific audit before relying on the reported conclusions.'
+    })
+  }
+}
+
 /**
  * Fast, synchronous, zero-filesystem audit summary attached to completed research
  * plan timeline snapshots. Returns `undefined` for incomplete or non-research runs.
@@ -454,15 +494,20 @@ export function computeSyncPlanRunAuditSummary(
   precompiledBundle?: PlanProvenanceReportBundle
 ): PlanRunAuditSummary | undefined {
   if (state.status !== 'completed') return undefined
-  const isResearch =
-    state.spec.researchQuestion !== undefined || (state.spec.hypotheses?.length ?? 0) > 0
-  if (!isResearch) return undefined
+  const risk = assessPlanAuditRisk(state.spec)
+  const hasScientificContext =
+    state.spec.researchQuestion !== undefined ||
+    (state.spec.hypotheses?.length ?? 0) > 0 ||
+    risk.highRisk ||
+    state.spec.steps.some(isScientificAuditStep)
+  if (!hasScientificContext) return undefined
 
   const bundle =
     precompiledBundle ?? compilePlanProvenanceReport({ state, includeWrapperStore: false })
   const collector = createFindingCollector()
 
   runEpistemicChecks(bundle, collector)
+  collectRequiredAuditCompletionFinding(state, risk, collector)
   for (const hyp of bundle.hypotheses) {
     if (!hyp.selected) continue
     if (hyp.statisticalUnit === 'unspecified') {
@@ -516,6 +561,11 @@ export async function compileScientificAuditPacket(
     for (const nb of bundle.notebooks) auditSingleNotebook(nb, realRoot, collector)
   }
   runEpistemicChecks(bundle, collector)
+  collectRequiredAuditCompletionFinding(
+    input.state,
+    assessPlanAuditRisk(input.state.spec),
+    collector
+  )
   runArtifactProvenanceAndStalenessChecks(input, bundle, collector)
 
   const findings = collector.list()

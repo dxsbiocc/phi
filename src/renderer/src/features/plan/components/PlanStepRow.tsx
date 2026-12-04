@@ -320,7 +320,7 @@ export function PlanStepRow({
         title={`${index + 1}. ${step.title}`}
         titleEnd={
           <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
-            <PlanAccessMark access={step.access} />
+            <PlanAccessMark access={step.access} capabilities={step.capabilities} />
             <PlanStepAgentBadge agent={step.agent} />
           </Stack>
         }

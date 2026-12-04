@@ -1,13 +1,19 @@
-import type { PlanSpec, PlanStep } from '../../../shared/planRunTypes'
+import {
+  resolvePlanStepCapabilities,
+  type PlanSpec,
+  type PlanStep
+} from '../../../shared/planRunTypes'
 import { planStepAgent } from './model/plan-step-agent'
 import { truncateUtf8 } from './model/utf8-truncate'
 
 const MAX_STEP_REVIEW_BYTES = 2_000
 const MAX_GOAL_REVIEW_BYTES = 8_000
+const MAX_DELIVERY_REVIEW_BYTES = 4_096
 
 function stepReview(step: PlanStep, index: number): string {
   const metadata = [
     `access: ${step.access}`,
+    `capabilities: ${resolvePlanStepCapabilities(step).join(' + ')}`,
     `depends on: ${step.dependsOn.join(', ') || 'none'}`,
     ...(step.hypothesisIds?.length ? [`hypotheses: ${step.hypothesisIds.join(', ')}`] : []),
     `agent: ${planStepAgent(step)}`
@@ -56,12 +62,25 @@ function hypothesesSummary(spec: PlanSpec): string[] {
   return [`## Hypotheses\n\n${lines.join('\n')}`]
 }
 
+function deliverablesSummary(spec: PlanSpec): string[] {
+  if (!spec.deliverables?.length) return []
+  const listing = spec.deliverables.map((path) => `- ${JSON.stringify(path)}`).join('\n')
+  // Structured review always has the complete paths. Avoid letting an unusually
+  // long declaration exceed the existing host Markdown payload budget.
+  const summary =
+    truncateUtf8(listing, MAX_DELIVERY_REVIEW_BYTES) === listing
+      ? listing
+      : `${spec.deliverables.length} final files (exact paths in the structured plan).`
+  return [`## Final deliverables\n\n${summary}`]
+}
+
 export function planReviewContent(spec: PlanSpec): string {
   return [
     `# ${truncateUtf8(spec.goal, MAX_GOAL_REVIEW_BYTES)}`,
     ...(spec.researchQuestion ? [`Research question: ${spec.researchQuestion}`] : []),
     ...literatureReviewSummary(spec),
     ...hypothesesSummary(spec),
+    ...deliverablesSummary(spec),
     ...spec.steps.map(stepReview)
   ].join('\n\n')
 }

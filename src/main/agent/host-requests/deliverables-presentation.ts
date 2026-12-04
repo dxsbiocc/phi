@@ -1,6 +1,10 @@
 import type { PhiHostRequestContext } from '../engine/types'
 import type { PresentArtifactsRequest } from '../content/skill-host'
-import { MAX_PRESENTED_FILES, type PresentedFile } from '../../../shared/presentedFileTypes'
+import {
+  MAX_PRESENTED_FILES,
+  type PresentedFile,
+  type PresentedFilesBatchResult
+} from '../../../shared/presentedFileTypes'
 
 export interface DeliverablesPromptRun {
   phiSessionId: string
@@ -8,6 +12,7 @@ export interface DeliverablesPromptRun {
   cwd: string
   projectId?: string
   cancelled: boolean
+  priorPresentedDeliverables?: ReadonlySet<string>
 }
 
 interface ProjectLocation {
@@ -15,9 +20,13 @@ interface ProjectLocation {
   hostProfileId?: string
   remoteRoot?: string
   canonicalRoot?: string
+  path?: string
+  realPath?: string
 }
 
 interface DeliverablesSession {
+  cwd?: string
+  cwdRealPath?: string
   projectId?: string | null
   projectLocation?: ProjectLocation
 }
@@ -58,8 +67,17 @@ export interface DeliverablesPresentationDeps<StoredEvent> {
     bindingKey(identity: RemotePresentationIdentity): string
   }
   files: {
-    validateLocal(cwd: string, value: unknown): PresentedFile[]
-    validateRemote(identity: RemotePresentationIdentity, value: unknown): Promise<PresentedFile[]>
+    validateLocal(
+      cwd: string,
+      value: unknown,
+      signal?: AbortSignal,
+      expectedRoot?: string
+    ): Promise<PresentedFilesBatchResult>
+    validateRemote(
+      identity: RemotePresentationIdentity,
+      value: unknown,
+      signal?: AbortSignal
+    ): Promise<PresentedFilesBatchResult>
     statSize(path: string): number
   }
   timeline: {
@@ -72,6 +90,8 @@ interface PresentableRun {
   run: DeliverablesPromptRun
   toolCallId: string
   remote?: RemotePresentationIdentity
+  workspaceBinding: string
+  expectedRoot?: string
 }
 
 function validDeliveryIdentity(
@@ -121,17 +141,33 @@ function presentableRun<StoredEvent>(
   const identity = validDeliveryIdentity(runtimeSessionId, toolCallId)
   const run = deps.runs.findByRuntimeSessionId(identity.runtimeSessionId)
   if (!run || run.cancelled) throw new Error('No active conversation for file delivery')
+  return presentationForRun(run, identity.toolCallId, deps)
+}
+
+function presentationForRun<StoredEvent>(
+  run: DeliverablesPromptRun,
+  toolCallId: string,
+  deps: DeliverablesPresentationDeps<StoredEvent>
+): PresentableRun {
   const manifest = deps.sessions.findById(run.phiSessionId)
   const project = run.projectId ? deps.projects.getById(run.projectId) : undefined
+  const workspaceBinding = JSON.stringify([
+    manifest?.cwd,
+    manifest?.cwdRealPath,
+    manifest?.projectId,
+    manifest?.projectLocation,
+    project?.location
+  ])
   if (!isRemoteDelivery(run, manifest, project, deps)) {
-    return { run, toolCallId: identity.toolCallId }
+    return { run, toolCallId, workspaceBinding, expectedRoot: manifest?.cwdRealPath }
   }
   if (!hasRemoteProjectIdentity(run, manifest, project)) {
     throw new Error('Remote project identity is unavailable for file delivery')
   }
   return {
     run,
-    toolCallId: identity.toolCallId,
+    toolCallId,
+    workspaceBinding,
     remote: { sessionId: run.phiSessionId, projectId: run.projectId }
   }
 }
@@ -158,70 +194,200 @@ function assertDeliveryStillCurrent<StoredEvent>(
   binding: string | undefined,
   deps: DeliverablesPresentationDeps<StoredEvent>
 ): void {
+  const current = presentableRun(runtimeSessionId, presentation.toolCallId, deps)
   if (
-    presentableRun(runtimeSessionId, presentation.toolCallId, deps).run !== presentation.run ||
+    current.run !== presentation.run ||
+    current.workspaceBinding !== presentation.workspaceBinding ||
+    Boolean(current.remote) !== Boolean(presentation.remote) ||
     (presentation.remote && deps.remote.bindingKey(presentation.remote) !== binding)
   ) {
     throw new Error('Deliverable run/project binding changed during inspection')
   }
 }
 
-function recordPresentedFiles<StoredEvent>(
-  run: DeliverablesPromptRun,
-  toolCallId: string,
-  files: PresentedFile[],
-  deps: DeliverablesPresentationDeps<StoredEvent>
-): void {
-  for (let index = 0; index < files.length; index += MAX_PRESENTED_FILES) {
-    const batch = files.slice(index, index + MAX_PRESENTED_FILES)
-    const stored = deps.timeline.append(run.phiSessionId, {
-      type: 'files_presented',
-      runId: run.runId,
-      toolCallId,
-      files: batch
-    })
-    deps.timeline.broadcast(run.phiSessionId, stored)
-  }
-}
+/** One host service owns only run-scoped successful delivery receipts. */
+class DeliverablesPresentation<StoredEvent> {
+  // An active prompt owns its receipts. Weak keys avoid retaining finished runs or scanning history.
+  private readonly receipts = new WeakMap<DeliverablesPromptRun, Set<string>>()
 
-export function createDeliverablesPresentation<StoredEvent>(
-  deps: DeliverablesPresentationDeps<StoredEvent>
-): {
-  handlePresentFilesRequest(
+  constructor(private readonly deps: DeliverablesPresentationDeps<StoredEvent>) {}
+
+  private recordPresentedFiles(
+    run: DeliverablesPromptRun,
+    toolCallId: string,
+    files: PresentedFile[]
+  ): void {
+    if (!files.length) return
+    let delivered = this.receipts.get(run)
+    if (!delivered) {
+      delivered = new Set()
+      this.receipts.set(run, delivered)
+    }
+    const seen = new Set<string>()
+    const pending = files.filter((file) => {
+      if (
+        seen.has(file.path) ||
+        delivered.has(file.path) ||
+        run.priorPresentedDeliverables?.has(file.displayPath)
+      )
+        return false
+      seen.add(file.path)
+      return true
+    })
+    for (let index = 0; index < pending.length; index += MAX_PRESENTED_FILES) {
+      const batch = pending.slice(index, index + MAX_PRESENTED_FILES)
+      const stored = this.deps.timeline.append(run.phiSessionId, {
+        type: 'files_presented',
+        runId: run.runId,
+        toolCallId,
+        files: batch
+      })
+      for (const file of batch) {
+        delivered.add(file.path)
+        delivered.add(file.displayPath)
+      }
+      this.deps.timeline.broadcast(run.phiSessionId, stored)
+    }
+  }
+
+  private async inspectAndRecord(
+    presentation: PresentableRun,
+    value: unknown,
+    assertCurrent: () => void,
+    signal?: AbortSignal,
+    alreadyPresented?: ReadonlySet<string>
+  ): Promise<PresentedFilesBatchResult> {
+    const { run, remote, toolCallId } = presentation
+    signal?.throwIfAborted()
+    const result = remote
+      ? await this.deps.files.validateRemote(remote, value, signal)
+      : await this.deps.files.validateLocal(run.cwd, value, signal, presentation.expectedRoot)
+    signal?.throwIfAborted()
+    assertCurrent()
+    this.recordPresentedFiles(
+      run,
+      toolCallId,
+      alreadyPresented
+        ? result.files.filter((file) => !alreadyPresented.has(file.displayPath))
+        : result.files
+    )
+    return result
+  }
+
+  readonly handlePresentFilesRequest = async (
     params: unknown,
     context?: PhiHostRequestContext
-  ): Promise<{ files: PresentedFile[] }>
-  presentScriptArtifacts(request: PresentArtifactsRequest): void
-} {
-  async function handlePresentFilesRequest(
-    params: unknown,
-    context?: PhiHostRequestContext
-  ): Promise<{ files: PresentedFile[] }> {
+  ): Promise<PresentedFilesBatchResult> => {
     const record = params && typeof params === 'object' && !Array.isArray(params) ? params : {}
     const request = record as Record<string, unknown>
-    const runtimeSessionId = deps.fields.optionalStringField(request, 'runtimeSessionId')
-    const toolCallId = deps.fields.optionalStringField(request, 'toolCallId')
-    const presentation = presentableRun(runtimeSessionId, toolCallId, deps)
-    const { run, toolCallId: callId, remote } = presentation
-    const routed = runtimeSessionId && deps.remote.ownsRuntimeSession(runtimeSessionId)
+    const runtimeSessionId = this.deps.fields.optionalStringField(request, 'runtimeSessionId')
+    const toolCallId = this.deps.fields.optionalStringField(request, 'toolCallId')
+    const presentation = presentableRun(runtimeSessionId, toolCallId, this.deps)
+    const { toolCallId: callId, remote } = presentation
+    const routed = runtimeSessionId && this.deps.remote.ownsRuntimeSession(runtimeSessionId)
     assertRoutedDeliveryBinding(Boolean(routed), runtimeSessionId, callId, context)
     context?.signal?.throwIfAborted()
-    const binding = remote ? deps.remote.bindingKey(remote) : undefined
-    const files = remote
-      ? await deps.files.validateRemote(remote, request.files)
-      : deps.files.validateLocal(run.cwd, request.files)
-    context?.signal?.throwIfAborted()
-    assertDeliveryStillCurrent(runtimeSessionId, presentation, binding, deps)
-    recordPresentedFiles(run, callId, files, deps)
-    return { files }
+    const binding = remote ? this.deps.remote.bindingKey(remote) : undefined
+    return this.inspectAndRecord(
+      presentation,
+      request.files,
+      () => assertDeliveryStillCurrent(runtimeSessionId, presentation, binding, this.deps),
+      context?.signal
+    )
   }
 
-  function presentScriptArtifacts(request: PresentArtifactsRequest): void {
-    const { run, toolCallId } = presentableRun(request.runtimeSessionId, request.toolCallId, deps)
+  readonly finalizePromptDeliverables = async (
+    run: DeliverablesPromptRun,
+    runtimeSessionId: string,
+    paths: readonly string[],
+    signal: AbortSignal
+  ): Promise<PresentedFilesBatchResult | undefined> => {
+    if (!paths.length || signal.aborted || run.cancelled) return
+    const delivered = this.receipts.get(run)
+    const pending = paths.filter((path) => {
+      const normalized = path.replace(/^\.\//, '')
+      return (
+        !delivered?.has(path) &&
+        !delivered?.has(normalized) &&
+        !run.priorPresentedDeliverables?.has(normalized)
+      )
+    })
+    if (!pending.length) return
+    const presentation = presentableRun(runtimeSessionId, 'auto-deliverables', this.deps)
+    if (presentation.run !== run) throw new Error('Deliverable run changed before inspection')
+    const binding = presentation.remote
+      ? this.deps.remote.bindingKey(presentation.remote)
+      : undefined
+    return this.inspectAndRecord(
+      presentation,
+      pending.map((path) => ({ path })),
+      () => assertDeliveryStillCurrent(runtimeSessionId, presentation, binding, this.deps),
+      signal
+    )
+  }
+
+  readonly presentCompletedPlan = async (
+    sessionId: string,
+    planRunId: string,
+    paths: readonly string[],
+    alreadyPresented: readonly string[] = []
+  ): Promise<PresentedFilesBatchResult> => {
+    const prior = new Set(alreadyPresented)
+    const pending = paths.filter((path) => !prior.has(path))
+    if (!pending.length) return { files: [], rejected: [] }
+    // A completed plan can outlive every prompt. Its session manifest, not an arbitrary
+    // active prompt or renderer-selected workspace, is the authority for file resolution.
+    const manifest = this.deps.sessions.findById(sessionId)
+    if (!manifest?.cwd) throw new Error('Plan conversation is unavailable for file delivery')
+    const run: DeliverablesPromptRun = {
+      phiSessionId: sessionId,
+      runId: planRunId,
+      cwd: manifest.cwd,
+      ...(manifest.projectId ? { projectId: manifest.projectId } : {}),
+      cancelled: false
+    }
+    if (run.projectId) {
+      const project = this.deps.projects.getById(run.projectId)
+      if (
+        !project ||
+        (project.location.kind === 'local' &&
+          project.location.realPath !== undefined &&
+          project.location.realPath !== manifest.cwdRealPath)
+      )
+        throw new Error('Plan project binding is unavailable for file delivery')
+    }
+    const presentation = presentationForRun(run, 'plan-deliverables', this.deps)
+    const binding = presentation.remote
+      ? this.deps.remote.bindingKey(presentation.remote)
+      : undefined
+    return this.inspectAndRecord(
+      presentation,
+      pending.map((path) => ({ path })),
+      () => {
+        const current = presentationForRun(run, 'plan-deliverables', this.deps)
+        if (
+          current.workspaceBinding !== presentation.workspaceBinding ||
+          Boolean(current.remote) !== Boolean(presentation.remote) ||
+          (presentation.remote && this.deps.remote.bindingKey(presentation.remote) !== binding)
+        ) {
+          throw new Error('Deliverable plan/project binding changed during inspection')
+        }
+      },
+      undefined,
+      prior
+    )
+  }
+
+  readonly presentScriptArtifacts = (request: PresentArtifactsRequest): void => {
+    const { run, toolCallId } = presentableRun(
+      request.runtimeSessionId,
+      request.toolCallId,
+      this.deps
+    )
     const files: PresentedFile[] = request.artifacts.map((artifact) => ({
       path: artifact.path,
       displayPath: artifact.relativePath,
-      bytes: deps.files.statSize(artifact.path),
+      bytes: this.deps.files.statSize(artifact.path),
       description: artifact.descriptor.title,
       artifact: {
         kind: artifact.descriptor.kind,
@@ -229,8 +395,12 @@ export function createDeliverablesPresentation<StoredEvent>(
         envId: request.envId
       }
     }))
-    recordPresentedFiles(run, toolCallId, files, deps)
+    this.recordPresentedFiles(run, toolCallId, files)
   }
+}
 
-  return { handlePresentFilesRequest, presentScriptArtifacts }
+export function createDeliverablesPresentation<StoredEvent>(
+  deps: DeliverablesPresentationDeps<StoredEvent>
+): DeliverablesPresentation<StoredEvent> {
+  return new DeliverablesPresentation(deps)
 }

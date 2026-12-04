@@ -1,6 +1,11 @@
 import { AgentRunLimitError } from '../../agents/registry'
+import { PlanHostBlockedError } from '../../agents/plan-host-block'
 import { isRecord } from '../../../../shared/guards'
-import { PLAN_DEFAULT_STEP_AGENT } from '../../../../shared/planRunTypes'
+import {
+  PLAN_DEFAULT_STEP_AGENT,
+  isPlanStepCapabilityCombination,
+  type PlanStepCapability
+} from '../../../../shared/planRunTypes'
 import { isResearchQuestion } from '../../../../shared/kernel-protocol/research-question'
 import { sessions } from './state'
 
@@ -11,6 +16,7 @@ function startInput(params: unknown): {
   sessionId: string
   agent: string
   access?: 'read' | 'write'
+  capabilities?: PlanStepCapability[]
   task: string
   researchQuestion?: string
   requestId?: string
@@ -26,6 +32,12 @@ function startInput(params: unknown): {
   if (record.access !== undefined && !access) {
     throw new Error("agentRun.start access must be 'read' or 'write'")
   }
+  const capabilities = record.capabilities === undefined ? undefined : record.capabilities
+  if (capabilities !== undefined && !isPlanStepCapabilityCombination(capabilities, access)) {
+    throw new Error(
+      'agentRun.start capabilities must be unique, include read, and agree with access'
+    )
+  }
   const task = typeof record.task === 'string' ? record.task.trim() : ''
   if (!task) throw new Error('agentRun.start requires a non-empty task')
   if (Buffer.byteLength(task, 'utf8') > MAX_HOST_AGENT_TASK_BYTES) {
@@ -40,6 +52,7 @@ function startInput(params: unknown): {
     sessionId,
     agent: agent.trim(),
     ...(access ? { access } : {}),
+    ...(capabilities !== undefined ? { capabilities: [...capabilities] } : {}),
     task,
     ...(researchQuestion ? { researchQuestion } : {}),
     ...(requestId ? { requestId } : {})
@@ -50,14 +63,23 @@ export async function startSessionAgentRun(params: unknown): Promise<{ runId: st
   const input = startInput(params)
   const session = sessions.get(input.sessionId)
   if (!session) throw new Error(`Unknown session: ${input.sessionId}`)
-  const runner = session.agentRunners?.get(input.agent)
-  if (!runner || !session.agentRuns) {
+  const configuredRunner = session.agentRunners?.get(input.agent)
+  if (!session.agentRuns || (!configuredRunner && input.access === undefined)) {
     throw new Error(`Agent ${input.agent} is not available in session ${input.sessionId}`)
   }
+  // A selected agent can disappear between review and dispatch. Finish a
+  // host-owned blocked run rather than rejecting a remote launch outside the
+  // durable receipt path (which would look like an unknown launch).
+  const runner =
+    configuredRunner ??
+    (async () => {
+      throw new PlanHostBlockedError('agent_unavailable')
+    })
   try {
     const handle = await session.agentRuns.start({
       agent: input.agent,
       ...(input.access ? { access: input.access } : {}),
+      ...(input.capabilities !== undefined ? { capabilities: [...input.capabilities] } : {}),
       task: input.task,
       ...(input.researchQuestion ? { researchQuestion: input.researchQuestion } : {}),
       ...(input.requestId ? { requestId: input.requestId } : {}),

@@ -86,14 +86,18 @@ test('A14/A15 desktop broker preserves host, cwd, references, and Wrapper owners
       params: params as Record<string, unknown>,
       origin: context.originSessionId
     })
+    const declarations = (params as { files: Array<{ path: string }> }).files
     return {
-      files: [
-        {
-          path: 'ssh://node3/server/project-a/result.txt',
-          displayPath: 'result.txt',
+      files: declarations
+        .filter(({ path }) => path !== 'missing.txt')
+        .map(({ path }) => ({
+          path: `ssh://node3/server/project-a/${path}`,
+          displayPath: path,
           bytes: 12
-        }
-      ]
+        })),
+      rejected: declarations
+        .filter(({ path }) => path === 'missing.txt')
+        .map(({ path }) => ({ path, reason: 'File does not exist' }))
     }
   })
   const observedWrapperSites: string[] = []
@@ -229,6 +233,28 @@ test('A14/A15 desktop broker preserves host, cwd, references, and Wrapper owners
     >
     assert.equal(file.path, 'ssh://node3/server/project-a/result.txt')
     assert.equal('data' in file, false)
+
+    // The real RPC validates both the host request and result: the declaration limit
+    // is independent of the four-files-per-timeline-event presentation limit.
+    const full = Array.from({ length: 16 }, (_, index) => ({ path: `result-${index}.txt` }))
+    const fullBatch = (await core.requestHost(
+      'deliverables.present',
+      { runtimeSessionId: 'kernel-a', toolCallId: 'present-full', files: full },
+      { sessionId: 'kernel-a', runId: 'run-a' }
+    )) as { files: JsonValue[]; rejected: JsonValue[] }
+    assert.equal(fullBatch.files.length, 16)
+    assert.deepEqual(fullBatch.rejected, [])
+    const mixed = (await core.requestHost(
+      'deliverables.present',
+      {
+        runtimeSessionId: 'kernel-a',
+        toolCallId: 'present-mixed',
+        files: [...full.slice(0, -1), { path: 'missing.txt' }]
+      },
+      { sessionId: 'kernel-a', runId: 'run-a' }
+    )) as { files: JsonValue[]; rejected: JsonValue[] }
+    assert.equal(mixed.files.length, 15)
+    assert.deepEqual(mixed.rejected, [{ path: 'missing.txt', reason: 'File does not exist' }])
 
     const started = (await core.requestHost(
       'wrapperJob.start',

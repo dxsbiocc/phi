@@ -128,6 +128,7 @@ import {
   FiChevronUp,
   FiCircle,
   FiCopy,
+  FiCpu,
   FiDownload,
   FiEdit3,
   FiEye,
@@ -983,6 +984,7 @@ export const PhiIcons = {
   },
   tool: {
     command: createPhiIcon('ToolCommand', FiTerminal),
+    compute: createPhiIcon('ToolCompute', FiCpu),
     edit: createPhiIcon('ToolEdit', FiEdit3),
     generic: createPhiIcon('ToolGeneric', FiTool),
     read: createPhiIcon('ToolRead', FiFileText),
@@ -1137,6 +1139,7 @@ export const PHI_ICON_META = {
   'state.full': localizedIconMeta('state.full', PhiIcons.state.full, 'error.main'),
   'state.thinking': localizedIconMeta('state.thinking', PhiIcons.state.thinking),
   'tool.command': localizedIconMeta('tool.command', PhiIcons.tool.command, 'text.secondary'),
+  'tool.compute': localizedIconMeta('tool.compute', PhiIcons.tool.compute, 'primary.main'),
   'tool.python': localizedIconMeta('tool.python', PhiIcons.file.python, '#3572A5'),
   'tool.read': localizedIconMeta('tool.read', PhiIcons.tool.read, 'info.main'),
   'tool.edit': localizedIconMeta('tool.edit', PhiIcons.tool.edit, 'warning.main'),

@@ -237,7 +237,7 @@ import { createAgentInteractionRequest } from './agent/host-requests/agent-inter
 import { createMcpAuthPrompt } from './agent/host-requests/mcp-auth-prompt'
 import { createMissingToolPrompt } from './agent/host-requests/missing-tool-prompt'
 import { createMissingToolRuntime } from './agent/missing-tool-runtime'
-import { createDeliverablesPresentation } from './agent/host-requests/deliverables-presentation'
+import { createDesktopDeliverables } from './agent/host-requests/desktop-deliverables'
 import { createDetachedHostRunResolver } from './agent/host-requests/detached-host-run'
 import { createHostConfirmations } from './agent/host-requests/host-confirmations'
 import { kernelPlanRunRouting, wirePlanExecution } from './agent/plan/plan-execution-wiring'
@@ -347,8 +347,6 @@ import {
 } from './agent/remote-session-routing'
 import { RemoteJupyterStartJobs } from './agent/notebook/remote-jupyter-start-jobs'
 import { normalizeProjectMemorySettings } from '../shared/projectMemoryTypes'
-import { validatePresentedFiles } from './agent/deliverables/present-files'
-import { validateRemotePresentedFiles } from './agent/deliverables/remote-present-files'
 import { type SessionSnapshot } from './agent/session/session-lifecycle'
 import { SessionRunnerRegistry } from './agent/session/session-runner-registry'
 import {
@@ -898,30 +896,15 @@ const handleAgentInteractionRequest = createAgentInteractionRequest({
 const promptForMissingTool = createMissingToolPrompt({ request: handleAgentInteractionRequest })
 const promptForMcpAuth = createMcpAuthPrompt({ request: handleAgentInteractionRequest })
 
-const { handlePresentFilesRequest, presentScriptArtifacts } = createDeliverablesPresentation({
+const desktopDeliverables = createDesktopDeliverables({
   agentDir: AGENT_DIR,
-  fields: { optionalStringField },
-  runs: { findByRuntimeSessionId: findActivePromptRunByRuntimeSessionId },
-  sessions: { findById: findPhiSessionById },
-  projects: { getById: (projectId) => getProject(projectId) ?? undefined },
-  remote: {
-    isProjectAnchorPath: isRemoteProjectAnchorPath,
-    ownsRuntimeSession: ownsRemoteRuntimeSession,
-    bindingKey: (identity) => resolveRemoteWorkspaceHostBinding(identity).cacheKey
-  },
-  files: {
-    validateLocal: validatePresentedFiles,
-    validateRemote: (identity, value) =>
-      validateRemotePresentedFiles(identity, value, {
-        connectHost: (request) => connectRemoteWorkspaceHost(request)
-      }),
-    statSize: (path) => statSync(path).size
-  },
-  timeline: {
-    append: appendSessionEvent,
-    broadcast: broadcastSessionTimelineEvent
-  }
+  optionalStringField,
+  findRun: findActivePromptRunByRuntimeSessionId,
+  connectHost: (request) => connectRemoteWorkspaceHost(request),
+  broadcast: broadcastSessionTimelineEvent,
+  sendPlanReceipt: (event) => sendToWindow(getActiveWindow(), IPC.agent.event, event)
 })
+const { handlePresentFilesRequest, presentScriptArtifacts } = desktopDeliverables
 const {
   confirmEnvironmentBuild,
   confirmEnvironmentRequest,
@@ -2027,6 +2010,9 @@ function startAutomaticContinuation(
     text: continuationPrompt(deliverable),
     promptTarget: null,
     automatic: true,
+    priorPresentedDeliverables: deliverable.flatMap((event) =>
+      event.type === 'plan_run_finished' ? (event.presentedDeliverables ?? []) : []
+    ),
     ...(researchPauses.length
       ? {
           researchPauses: researchPauses.map(({ runId, stepId, attempt }) => ({
@@ -2130,6 +2116,8 @@ const continueCompletedPlanRun = createPlanRunContinuation({
 const kernelPlanRunCompletion = createKernelPlanRunCompletion({
   timeline: { read: readSessionEvents, append: appendSessionEvent },
   snapshot: planRunTimelineSnapshot,
+  presentDeliverables: desktopDeliverables.presentPlanDeliverables,
+  onDeliveryError: (error) => logUnexpectedError(error),
   continueConversation: continueCompletedPlanRun,
   onPersistError: (error, phiSessionId, event) => {
     logUnexpectedError(error)
@@ -2345,6 +2333,7 @@ const promptRunExecutionDeps: PromptRunExecutionDeps<PromptRunContext> = {
     }
   },
   models: { selectableRuntimeModels },
+  finalizeDeliverables: desktopDeliverables.finalizeDeliverables,
   timeline: { broadcastSessionTimelineEvent, logUnexpectedError }
 }
 
@@ -3227,7 +3216,6 @@ function configureStartupWindowDefaults(): void {
 }
 
 function registerWindowAndFileIpc(): FilesIpcOptions {
-  // IPC test
   registerSystemIpc({ ipcMain })
   registerBrowserRendererIpc(ipcMain, browserIpcCoordinator)
   registerTerminalRendererIpc(ipcMain, terminalIpcCoordinator)
@@ -3299,7 +3287,8 @@ function registerRemoteFileAndWrapperIpc(
         path: sessionState.sessionPath,
         cwd: sessionState.cwd
       }),
-      findPhiManifestForSession: sessionResolution.findPhiManifestForSession
+      findPhiManifestForSession: sessionResolution.findPhiManifestForSession,
+      resolveRecoverableJobOrigin: sessionOrigins.resolveRecoverableJobOrigin
     },
     execution: { environmentBuilds, wrapperJobs },
     uploads: remoteProjectUploads,

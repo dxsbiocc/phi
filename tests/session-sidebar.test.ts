@@ -19,12 +19,22 @@ import {
   resolveProjectExpandedIds
 } from '../src/renderer/src/lib/projectSidebar'
 import {
+  sessionBeaconIsAnimated,
   sessionBeaconKind,
   sessionRunningBeaconSlotWidth
 } from '../src/renderer/src/lib/sessionBeacon'
+import {
+  applyPlanRunEventToActiveMap,
+  deriveSessionBackgroundActivity,
+  lookupSessionBackgroundActivity,
+  withSessionBackgroundActivity,
+  type ActivePlanRunRecord
+} from '../src/renderer/src/features/jobs/lib/sessionBackgroundActivity'
 import { editableSessionTitle, sessionTitle } from '../src/renderer/src/lib/sessionSidebarShared'
 import { navigationCopy } from '../src/renderer/src/lib/navigationCopy'
 import { orderSessionsForDisplay } from '../src/renderer/src/lib/sessionOrder'
+import type { BackgroundAgentJob, BackgroundShellJob } from '../src/shared/backgroundJobTypes'
+import type { WrapperRun } from '../src/shared/wrapperTypes'
 import type { SessionRuntimeState, SessionSummary } from '../src/renderer/src/types'
 
 const baseSession: SessionSummary = {
@@ -547,4 +557,252 @@ test('session rows give the title all resting space and expose its full accessib
 
   assert.match(markup, new RegExp(`aria-label="${fullTitle}"`))
   assert.doesNotMatch(markup, /session-time|分钟前|小时前|天前|2026\/09\/06/)
+})
+
+test('session beacon kind prioritizes foreground attention and shows background breathing light while main agent sleeps', () => {
+  assert.equal(
+    sessionBeaconKind({ status: 'idle', unreadKind: null, backgroundRunning: true }),
+    'background'
+  )
+  assert.equal(
+    sessionBeaconKind({
+      status: 'completed_unread',
+      unreadKind: 'completed',
+      backgroundRunning: true
+    }),
+    'background'
+  )
+  assert.equal(
+    sessionBeaconKind({ status: 'failed', unreadKind: 'failed', backgroundRunning: true }),
+    'background'
+  )
+  assert.equal(
+    sessionBeaconKind({ status: 'running', unreadKind: null, backgroundRunning: true }),
+    'running'
+  )
+  assert.equal(
+    sessionBeaconKind({
+      status: 'needs_approval',
+      unreadKind: 'approval',
+      backgroundRunning: true
+    }),
+    'approval'
+  )
+  assert.equal(
+    sessionBeaconKind({ status: 'needs_input', unreadKind: 'input', backgroundRunning: true }),
+    'input'
+  )
+  assert.equal(sessionBeaconIsAnimated('running'), true)
+  assert.equal(sessionBeaconIsAnimated('background'), true)
+  assert.equal(sessionBeaconIsAnimated('completed'), false)
+})
+
+test('session sidebar renders contained hollow breathing ring and localized status for sleeping conversation with background tasks', () => {
+  const sleepingWithBackground: SessionSummary = {
+    ...baseSession,
+    phiSessionId: 'phi-bg-1',
+    status: 'idle',
+    unreadKind: null,
+    backgroundRunning: true,
+    backgroundStartedAt: '2026-09-06T00:00:00.000Z'
+  }
+  const zhMarkup = renderSidebar([sleepingWithBackground])
+
+  assert.match(zhMarkup, /data-phi-slot="session-attention-beacon-slot"/)
+  assert.match(zhMarkup, /data-phi-slot="session-attention-beacon"/)
+  assert.match(zhMarkup, /data-phi-beacon-kind="background"/)
+  assert.match(zhMarkup, /aria-label="后台任务运行中"/)
+  assert.match(zhMarkup, /box-sizing:border-box/)
+  assert.match(zhMarkup, /border:2px solid/)
+  assert.match(zhMarkup, /width:8px/)
+  assert.match(zhMarkup, /height:8px/)
+  assert.match(zhMarkup, /sessionBackgroundBeacon 2\.2s ease-in-out infinite/)
+  assert.doesNotMatch(zhMarkup, /::after/)
+  assert.doesNotMatch(zhMarkup, /inset:-4px/)
+  assert.doesNotMatch(zhMarkup, /scale\(1\.9\)/)
+  assert.match(zhMarkup, /title="后台任务运行中"/)
+
+  try {
+    setUiLanguage('en')
+    const enMarkup = renderSidebar([sleepingWithBackground])
+    assert.match(enMarkup, /aria-label="Background tasks running"/)
+    assert.match(enMarkup, /title="Background tasks running"/)
+  } finally {
+    setUiLanguage('zh-CN')
+  }
+})
+
+test('session row memo comparator tracks background activity and live background elapsed ticks', () => {
+  const compare = (
+    SessionRow as unknown as {
+      compare: (left: Record<string, unknown>, right: Record<string, unknown>) => boolean
+    }
+  ).compare
+  const noop = (): void => undefined
+  const baseProps = {
+    session: baseSession,
+    isActive: true,
+    nowMs: 1_000,
+    onSelect: noop,
+    onRename: noop,
+    onDelete: noop
+  }
+  assert.equal(compare(baseProps, { ...baseProps, nowMs: 2_000 }), true)
+
+  const bgProps = {
+    ...baseProps,
+    session: {
+      ...baseSession,
+      backgroundRunning: true,
+      backgroundStartedAt: '2026-09-06T00:00:00.000Z'
+    }
+  }
+  assert.equal(compare(baseProps, bgProps), false)
+  assert.equal(compare(bgProps, { ...bgProps, nowMs: 2_000 }), false)
+})
+
+test('deriveSessionBackgroundActivity combines PlanRun, background agents, shell jobs, and session Wrapper runs', () => {
+  const planState = {
+    id: 'plan-run-1',
+    goal: 'Classify bigWig tracks',
+    status: 'running',
+    replans: 0,
+    createdAt: '2026-09-06T01:00:00.000Z',
+    updatedAt: '2026-09-06T01:02:00.000Z',
+    steps: [
+      {
+        id: 'step-1',
+        title: 'Extract and inventory tracks',
+        access: 'read',
+        dependsOn: [],
+        status: 'running',
+        attempts: 1,
+        missingInputs: []
+      }
+    ]
+  }
+  let activePlanRuns: ReadonlyMap<string, ActivePlanRunRecord> = new Map()
+  activePlanRuns = applyPlanRunEventToActiveMap(activePlanRuns, {
+    type: 'plan_run_updated',
+    phiSessionId: 'phi-plan',
+    sessionPath: 'phi-session:phi-plan',
+    state: planState
+  })
+  assert.equal(activePlanRuns.size, 1)
+
+  const agentJobs: BackgroundAgentJob[] = [
+    {
+      agentSessionId: 'rt-1',
+      agentRunId: 'run-bg',
+      sessionId: 'phi-agent',
+      sessionPath: 'phi-session:phi-agent',
+      sessionTitle: 'Specialist',
+      agentName: 'PlanStep',
+      task: 'Step 1',
+      state: 'running',
+      background: true,
+      startedAt: '2026-09-06T01:05:00.000Z'
+    },
+    {
+      agentSessionId: 'rt-2',
+      agentRunId: 'run-fg',
+      sessionId: 'phi-fg-only',
+      sessionPath: 'phi-session:phi-fg-only',
+      sessionTitle: 'Foreground child',
+      agentName: 'Explorer',
+      task: 'Quick check',
+      state: 'running',
+      background: false,
+      startedAt: '2026-09-06T01:06:00.000Z'
+    }
+  ]
+  const shellJobs: BackgroundShellJob[] = [
+    {
+      agentSessionId: 'rt-3',
+      jobId: 'sh-1',
+      sessionId: 'phi-agent',
+      sessionPath: 'phi-session:phi-agent',
+      sessionTitle: 'Specialist',
+      command: 'bigWigInfo sample.bw',
+      state: 'running',
+      startedAt: '2026-09-06T01:03:00.000Z'
+    }
+  ]
+  const wrapperRuns: WrapperRun[] = [
+    {
+      runId: 'wrun-session',
+      planId: 'p1',
+      revision: 1,
+      state: 'running',
+      actor: 'agent',
+      wrapper: { canonicalId: 'phi/qc', namespace: 'phi', shortId: 'qc', version: '1.0.0' },
+      trustTier: 'bundled',
+      executor: 'local',
+      profile: 'local',
+      cwd: '/work',
+      outDir: '/work/out',
+      createdAt: '2026-09-06T01:04:00.000Z',
+      updatedAt: '2026-09-06T01:04:30.000Z',
+      sessionId: 'phi-wrapper',
+      sessionPath: 'phi-session:phi-wrapper'
+    },
+    {
+      runId: 'wrun-standalone',
+      planId: 'p2',
+      revision: 1,
+      state: 'running',
+      actor: 'user',
+      wrapper: { canonicalId: 'phi/qc', namespace: 'phi', shortId: 'qc', version: '1.0.0' },
+      trustTier: 'bundled',
+      executor: 'local',
+      profile: 'local',
+      cwd: '/work',
+      outDir: '/work/out2',
+      createdAt: '2026-09-06T01:04:00.000Z',
+      updatedAt: '2026-09-06T01:04:30.000Z'
+    }
+  ]
+
+  const derived = deriveSessionBackgroundActivity({
+    agentJobs,
+    shellJobs,
+    wrapperRuns,
+    activePlanRuns
+  })
+
+  assert.equal(
+    lookupSessionBackgroundActivity(derived.bySession, { phiSessionId: 'phi-plan' })
+      ?.backgroundStartedAt,
+    '2026-09-06T01:00:00.000Z'
+  )
+  // Earliest start time across shell (01:03) and background agent (01:05) wins.
+  assert.equal(
+    lookupSessionBackgroundActivity(derived.bySession, { path: 'phi-session:phi-agent' })
+      ?.backgroundStartedAt,
+    '2026-09-06T01:03:00.000Z'
+  )
+  assert.equal(
+    lookupSessionBackgroundActivity(derived.bySession, { phiSessionId: 'phi-wrapper' })
+      ?.backgroundRunning,
+    true
+  )
+  assert.equal(
+    lookupSessionBackgroundActivity(derived.bySession, { phiSessionId: 'phi-fg-only' }),
+    undefined
+  )
+
+  const enriched = withSessionBackgroundActivity(
+    { ...baseSession, path: 'phi-session:phi-plan', phiSessionId: 'phi-plan' },
+    derived.bySession
+  )
+  assert.equal(enriched.backgroundRunning, true)
+  assert.equal(enriched.backgroundStartedAt, '2026-09-06T01:00:00.000Z')
+
+  activePlanRuns = applyPlanRunEventToActiveMap(activePlanRuns, {
+    type: 'plan_run_finished',
+    phiSessionId: 'phi-plan',
+    sessionPath: 'phi-session:phi-plan',
+    state: { ...planState, status: 'completed', steps: [{ ...planState.steps[0], status: 'done' }] }
+  })
+  assert.equal(activePlanRuns.size, 0)
 })

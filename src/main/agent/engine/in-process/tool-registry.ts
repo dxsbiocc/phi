@@ -9,7 +9,7 @@ import { buildProjectDownloadTool } from '../../download/project-download-tool'
 import { buildPresentFilesTool } from '../../deliverables/present-tool'
 import { buildRenderBlocksTool } from '../../deliverables/render-blocks-tool'
 import { normalizeProjectMemorySettings } from '../../../../shared/projectMemoryTypes'
-import type { PresentedFile } from '../../../../shared/presentedFileTypes'
+import type { PresentedFilesBatchResult } from '../../../../shared/presentedFileTypes'
 import { buildHostLibraryCustomTools, buildLibraryCustomTools } from '../../library/library-tools'
 import { buildPaletteRecommendationTool } from '../../palettes/tools'
 import { buildProjectLearnTool } from '../../memory/learn-tool'
@@ -52,7 +52,7 @@ import { buildDecisionTool } from '../../decisions/tool'
 import { bindSessionDecisionEvaluator } from '../decision-evaluator'
 import { subscribeToAgentRunNotices } from './agent-run-notices'
 import { buildSessionAgentDelegationTools, supportsDelegationTool } from './session-agent-tools'
-import type { PhiExtensionEnvironmentBinding } from '../phi-extension'
+import { buildInspectDatasetTool, type PhiExtensionEnvironmentBinding } from '../phi-extension'
 import type { SessionResourceSnapshot } from './session-resource-input'
 
 export function shouldRegisterWslSetupTool(platform: NodeJS.Platform = process.platform): boolean {
@@ -239,6 +239,8 @@ export async function createSessionToolRegistry(deps: {
   // stay out of the main conversation. Definitions come from the main process's scan.
   // A failed listing is logged and registers nothing; it must not block the session.
   let skillTools = await loadSkillScriptTools(cwd)
+  resourceSnapshot.skillScriptToolsAvailable = skillTools !== undefined
+  resourceSnapshot.agentParentEnvironmentBound = Boolean(environmentBinding)
   const mainSkillTools = skillTools
     ? filterMainScriptTools(skillTools, liveSkills.allowedSkills)
     : undefined
@@ -267,7 +269,7 @@ export async function createSessionToolRegistry(deps: {
       cwd,
       // What each delegation cost, for judging prompt and tool changes; see agents/usage.ts.
       onUsage: (record) => appendAgentUsageRecord(agentDir, { ...record, sessionId }),
-      createSession: ({ runId, signal, access }) =>
+      createSession: ({ runId, signal, access, capabilities }) =>
         createPhiAgentSession(definition, {
           sessionId,
           cwd,
@@ -279,6 +281,7 @@ export async function createSessionToolRegistry(deps: {
           ...(runId ? { agentRunId: runId } : {}),
           ...(signal ? { signal } : {}),
           ...(access ? { access } : {}),
+          ...(capabilities !== undefined ? { capabilities: [...capabilities] } : {}),
           ...(environmentBinding ? { parentEnvironmentBinding: environmentBinding } : {}),
           ...(skillTools ? { skillTools } : {}),
           getSkillTools: () => skillTools,
@@ -380,6 +383,7 @@ export async function createSessionToolRegistry(deps: {
     customTools,
     setSkillTools: (next) => {
       skillTools = next
+      resourceSnapshot.skillScriptToolsAvailable = next !== undefined
     },
     onAgentsChanged
   })
@@ -389,7 +393,7 @@ export async function createSessionToolRegistry(deps: {
     buildPresentFilesTool(
       sessionId,
       (request) =>
-        requestHost('deliverables.present', request) as Promise<{ files: PresentedFile[] }>
+        requestHost('deliverables.present', request) as Promise<PresentedFilesBatchResult>
     ),
     buildRenderBlocksTool(),
     ...memoryTools,
@@ -419,6 +423,7 @@ export async function createSessionToolRegistry(deps: {
         ? { runtimeSessionId: sessionId, binding: environmentBinding, agent: 'Main' }
         : { runtimeSessionId: sessionId, requireEnvironment: true }
     ),
+    buildInspectDatasetTool({ cwd, loadMode: 'discoverable' }),
     ...buildCapabilityTools(requestHost, {
       runtimeSessionId: sessionId,
       onInstalled: onParentCapabilitiesInstalledRef.current

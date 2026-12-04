@@ -18,6 +18,7 @@ export const planChinese = {
     `智能体选择了：${execute ? '规划并执行' : '计划'} — ${reason}`,
   goal: '目标',
   researchQuestion: '研究问题',
+  finalDeliverables: '最终交付文件',
   progress: (completed: number, total: number) => `${completed}/${total} 完成`,
   runStatus: (status: 'running' | 'paused' | 'completed' | 'stopped') =>
     ({ running: '运行中', paused: '已暂停', completed: '已完成', stopped: '已停止' })[status],
@@ -48,7 +49,32 @@ export const planChinese = {
   missingInputs: (inputs: string) => `需要补充：${inputs}`,
   listSeparator: '、',
   accessRead: '读',
+  capabilityLabel: (
+    cap: 'read' | 'compute' | 'write',
+    enabled: boolean,
+    editable: boolean,
+    canWrite: boolean
+  ) => {
+    const detail =
+      cap === 'read'
+        ? '读取获准文件（必选）'
+        : cap === 'compute'
+          ? canWrite
+            ? '计算：脚本与受限探查（遵循工具审批）'
+            : '计算：仅限受控探查'
+          : '写入或编辑工作区文件（遵循工具审批；计划内独占运行）'
+    return `${detail} · ${enabled ? '已启用' : '已禁用'}${editable ? (enabled ? ' · 点击禁用' : ' · 点击启用') : ''}`
+  },
+  capabilityAuditNotice: 'Phi 将重新验证权限修改。独立审计或步骤关系变更时，执行前需再次确认。',
   accessWrite: '写',
+  accessToggleToWrite: '只读探查 · 点击允许执行脚本/命令并写入工作区（在本计划内独占运行）',
+  accessOverriddenToWrite: '已手动开启执行与写入权限（在本计划内独占运行）· 点击还原为只读',
+  accessToggleToRead: '可写执行 · 点击收紧为只读探查',
+  accessOverriddenToRead: '已手动收紧为只读探查 · 点击还原为可写',
+  accessDowngradeBlockedAlert:
+    '步骤 {step}（{title}）声明了输出文件，直接锁为只读会导致校验或执行失败。',
+  accessDowngradeFillNoteAction: '填入修订说明',
+  accessDowngradeRevisionTemplate: '请将步骤 {step}（{title}）调整为不产出文件的只读探查步骤。',
   attempts: (count: number) => `尝试 ${count} 次`,
   pause: '暂停',
   resume: '继续',
@@ -87,6 +113,7 @@ export const planChinese = {
   expandSummary: '展开计划摘要',
   awaitingReview: '等待评审',
   approvedToExecute: '已批准执行',
+  approvalRequested: '已记录用户批准（此评审记录不代表已开始执行）',
   changesRequested: '需要修改',
   cancelled: '已取消',
   planReviewHistory: '计划评审记录',
@@ -95,6 +122,7 @@ export const planChinese = {
   revisionNotes: '修改意见：',
   planAwaitingReview: '计划等待评审',
   planAwaitingReviewTitle: '计划等待评审 ·',
+  completedReplanStepsLocked: '已启动过的历史步骤已锁定，仅可编辑剩余步骤。',
   replanImpactWarningTitle: '批准此修订计划将先终止受影响的并行步骤',
   replanImpactAffectedSteps: (steps: string) => `将先终止：${steps}`,
   replanImpactPreservedSteps: (steps: string) => `不受影响（继续运行）：${steps}`,

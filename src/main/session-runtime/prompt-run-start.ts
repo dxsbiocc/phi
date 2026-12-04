@@ -18,6 +18,8 @@ export interface PromptRunState {
   cancelled: boolean
   recordedFailureMessage?: string
   stoppingPermanentProviderError?: boolean
+  finalDeliverablePaths?: string[]
+  priorPresentedDeliverables?: ReadonlySet<string>
   thinkingBlocks: Map<number, string>
   thinkingBlockStartedAtMs: Map<number, number>
   compactionReasons: Map<string, string>
@@ -93,6 +95,9 @@ function allocatePromptRun(
     generation: runGeneration,
     sessionGeneration: admission.runSessionGeneration,
     cancelled: false,
+    ...(admission.input.priorPresentedDeliverables
+      ? { priorPresentedDeliverables: new Set(admission.input.priorPresentedDeliverables) }
+      : {}),
     thinkingBlocks: new Map(),
     thinkingBlockStartedAtMs: new Map(),
     compactionReasons: new Map(),
@@ -112,6 +117,7 @@ function allocateFollowUpPromptRun(
   admission: AdmittedPromptRun<CreateAgentSessionResult>,
   promptRun: PromptRunState
 ): PromptRunContext {
+  delete promptRun.finalDeliverablePaths
   if (!admission.input.automatic) deps.continuations.delete(admission.phiSessionId)
   const storedImages = admission.input.images?.length
     ? deps.images.persist(admission.phiSessionId, admission.input.images)

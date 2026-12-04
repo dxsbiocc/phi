@@ -8,9 +8,15 @@ function referenceKind(
 }
 
 function mentionBoundary(text: string, from: number, to: number): boolean {
-  const before = text.slice(0, from)
+  // Inspect the adjacent Unicode code point rather than matching against the entire prefix.
+  // In particular, supplementary-plane letters and marks occupy two UTF-16 code units.
+  const precedingPair = from >= 2 ? text.codePointAt(from - 2) : undefined
+  const before = text.slice(
+    Math.max(0, from - (precedingPair !== undefined && precedingPair > 0xffff ? 2 : 1)),
+    from
+  )
   const after = text.slice(to)
-  if (/[\p{L}\p{N}\p{M}_./\\:@-]$/u.test(before)) return false
+  if (/^[\p{L}\p{N}\p{M}_./\\:@-]/u.test(before)) return false
   if (/^[\p{L}\p{N}\p{M}_/\\:@-]/u.test(after)) return false
   // A trailing sentence period is allowed; a dotted binding or filename is not a prefix match.
   return !after.startsWith('.') || !/^[\p{L}\p{N}\p{M}_./\\-]/u.test(after.slice(1))

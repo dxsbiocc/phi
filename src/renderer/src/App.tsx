@@ -90,8 +90,10 @@ import {
 import {
   useBackgroundJobRetention,
   useJupyterStartupOverview,
+  useSessionBackgroundActivity,
   refreshBackgroundJobs
 } from './features/jobs/hooks/useBackgroundJobsData'
+import { lookupSessionBackgroundActivity } from './features/jobs/lib/sessionBackgroundActivity'
 import { useTerminalWorkspaceRestoration } from './features/terminal/hooks/useTerminalWorkspaceRestoration'
 import { useBrowserTrustedOverlayGate } from './features/browser/hooks/useBrowserTrustedOverlayGate'
 import { useBrowserPanelRequests } from './features/browser/hooks/useBrowserPanelRequests'
@@ -172,6 +174,7 @@ import {
   isPointerWithinWorkspaceSidebarPreview,
   isWorkspaceSidebarPreviewDialogActive
 } from './lib/workspaceSidebarPreviewPointer'
+import { sessionBeaconKind } from './lib/sessionBeacon'
 import { workspaceConversationTitle } from './lib/sessionTitles'
 import { orderProjectsForSessionSelection } from './lib/projectSidebar'
 import { workspaceScopeLabelForCwd } from './lib/workspaceScope'
@@ -312,6 +315,7 @@ function App(): React.JSX.Element {
   const uiLanguage = useUiLanguage()
   useBackgroundJobRetention()
   const jupyterStartupOverview = useJupyterStartupOverview()
+  const sessionBackgroundActivity = useSessionBackgroundActivity()
   const {
     mode: themeMode,
     effectiveMode,
@@ -2443,6 +2447,26 @@ function App(): React.JSX.Element {
       fallback: appCopy.newChat
     })
   }, [activeSession, activeSessionName, messages, uiLanguage])
+  const activeSessionTabBeacon = useMemo(
+    () =>
+      sessionBeaconKind({
+        status: activeSessionRuntimeState.status,
+        unreadKind: activeSessionRuntimeState.unreadKind,
+        backgroundRunning: Boolean(
+          lookupSessionBackgroundActivity(sessionBackgroundActivity, {
+            phiSessionId: activePhiSessionId,
+            path: activeSessionPath
+          })?.backgroundRunning
+        )
+      }),
+    [
+      activePhiSessionId,
+      activeSessionPath,
+      activeSessionRuntimeState.status,
+      activeSessionRuntimeState.unreadKind,
+      sessionBackgroundActivity
+    ]
+  )
   const currentSessionTab = useMemo<WorkspaceSessionTab>(() => {
     void uiLanguage // Default titles and scope labels follow the selected interface language.
     return {
@@ -2453,13 +2477,15 @@ function App(): React.JSX.Element {
       subtitle: activeProject?.name ?? workspaceScopeLabelForCwd(activeCwd, projects),
       sessionPath: activeSessionPath,
       sessionGeneration: activeSessionGeneration,
-      sidebarMode: activeProject ? 'projects' : 'conversations'
+      sidebarMode: activeProject ? 'projects' : 'conversations',
+      beaconKind: activeSessionTabBeacon
     }
   }, [
     activeCwd,
     activeProject,
     activeSessionGeneration,
     activeSessionPath,
+    activeSessionTabBeacon,
     conversationTitle,
     projects,
     uiLanguage

@@ -4,6 +4,10 @@ import type { PhiExtensionHost } from '../host'
 
 const PLAN_STEPS_TOOL_NAME = 'propose_plan_steps'
 const PLAN_SPEC_VERSION = 1
+// The standalone remote extension bundle cannot import src/shared. Keep these
+// declaration limits in sync with presentedFileTypes (covered by protocol tests).
+const MAX_DELIVERABLE_CANDIDATES = 16
+const MAX_DELIVERABLE_PATH_BYTES = 4_096
 export const PLAN_MAX_STEPS = 20
 export const PLAN_MAX_STEP_ID_LENGTH = 40
 export const PLAN_MAX_STEP_TITLE_LENGTH = 80
@@ -74,7 +78,7 @@ const stepInputContractSchema = {
 const baseStepSchema = {
   type: 'object',
   additionalProperties: false,
-  required: ['id', 'title', 'instructions', 'acceptance', 'dependsOn', 'access'],
+  required: ['id', 'title', 'instructions', 'acceptance', 'dependsOn', 'access', 'capabilities'],
   properties: {
     id: {
       type: 'string',
@@ -98,13 +102,27 @@ const baseStepSchema = {
         'Describe how to check this step is done: name the file, command, or observable result and the rule it must satisfy (for example: file exists, has 30 lines, each line is the sum of the two before it, the script exits 0). Do not include values you have not computed and verified during investigation, such as counts, sums, or sequence terms worked out in your head; the step computes them. Any command, interpreter, or tool you name (for example python and python3) must be confirmed to exist in that environment during investigation (use check_environment); when unsure, state the result to check (file contents, a successful exit) instead of a specific command name.'
     },
     dependsOn: { type: 'array', items: { type: 'string' }, uniqueItems: true },
-    access: { type: 'string', enum: ['read', 'write'] },
+    access: {
+      type: 'string',
+      enum: ['read', 'write'],
+      description:
+        'Compatibility filesystem-write projection: set access="write" exactly when capabilities includes "write"; otherwise use access="read".'
+    },
+    capabilities: {
+      type: 'array',
+      items: { type: 'string', enum: ['read', 'compute', 'write'] },
+      uniqueItems: true,
+      minItems: 1,
+      maxItems: 3,
+      description:
+        'Independent, combinable capabilities; always include "read". ["read"] = inspect/read/search only. ["read","compute"] = bounded read-only computation via inspect_dataset (schema, column statistics/library sizes, value counts, ID overlap); NO bash, Python/R, custom scripts, wrappers or file writes. ["read","write"] = read/edit/write workspace files without arbitrary computation or inspect_dataset. ["read","compute","write"] = read + compute + write, including custom scripts, shell, and wrapper execution subject to tool availability and approval. Use the minimum combination that matches instructions and acceptance. If a step must save a file, include write; if it runs custom code even for read-only calculations, include compute AND write.'
+    },
     writes: {
       type: 'array',
       items: { type: 'string' },
       uniqueItems: true,
       description:
-        'Project-relative paths this step writes. Absolute paths inside the project are accepted and stored relative.'
+        'Project-relative output paths for reproducibility; absolute paths inside the project are stored relative. Write steps run exclusively within a plan; read-only steps may run in parallel.'
     },
     checks: {
       type: 'array',
@@ -129,7 +147,8 @@ const baseStepSchema = {
     agent: {
       type: 'string',
       minLength: 1,
-      description: 'Optional; normally omit it because Phi chooses the plan step agent.'
+      description:
+        'Optional; normally omit for PlanStep. A named specialist must actually expose the tools required by this step.'
     }
   }
 }
@@ -223,8 +242,8 @@ const auditDecisionSchema = {
 function planParameters(availableAgents: readonly string[]): ToolDefinition['parameters'] {
   const agentDescription =
     availableAgents.length > 0
-      ? `Optional; normally omit it because Phi chooses the plan step agent. If set, use one of: ${availableAgents.join(', ')}.`
-      : 'Optional; normally omit it because Phi chooses the plan step agent.'
+      ? `Optional; normally omit for PlanStep. If set, select an agent whose actual toolbox supports the requested operations. Use one of: ${availableAgents.join(', ')}.`
+      : 'Optional; normally omit for PlanStep. A named specialist must actually expose the tools required by this step.'
   return {
     type: 'object',
     additionalProperties: false,
@@ -245,6 +264,14 @@ function planParameters(availableAgents: readonly string[]): ToolDefinition['par
       campaignId: { type: 'string', minLength: 1, maxLength: 128 },
       roundIndex: { type: 'integer', minimum: 1, maximum: 99 },
       parentRunId: { type: 'string', minLength: 1, maxLength: 128 },
+      deliverables: {
+        type: 'array',
+        maxItems: MAX_DELIVERABLE_CANDIDATES,
+        uniqueItems: true,
+        items: { type: 'string', minLength: 1, maxLength: MAX_DELIVERABLE_PATH_BYTES },
+        description:
+          'Only final files requested by the user, using stable exact slash-separated project-relative file paths. Omit when no file delivery is requested. Never include intermediate files, logs, caches, inputs, or scripts unless the user wants them as final results; never list directories or glob patterns. Ensure the relevant step instructions name these exact output paths. If a final path is unknown until execution, use present_files for the actual result instead.'
+      },
       steps: {
         type: 'array',
         minItems: 1,
@@ -274,7 +301,7 @@ export function createPlanStepsExtension(
       name: PLAN_STEPS_TOOL_NAME,
       label: 'Propose plan steps',
       description:
-        'Submit the complete structured execution plan for user review. Required top-level keys: version (1), goal (string), steps (array of { id: lowercase-hyphen, title, access: "read"|"write", dependsOn: string[], instructions, acceptance }). Include literatureReview, hypotheses (each with id, statement, selected: boolean), and step hypothesisIds where applicable. The agent field is optional and should normally be omitted because Phi picks the plan step agent. Writes are project-relative paths. If validation fails, correct every reported error and submit again.',
+        'Submit the complete structured execution plan for user review. Required top-level keys: version (1), goal (string), steps (array of { id: lowercase-hyphen, title, access: "read"|"write", capabilities: string[], dependsOn: string[], instructions, acceptance }). Select the minimum independent combination: [read] for pure read/search; [read,compute] for bounded `inspect_dataset` summaries only; [read,write] for file editing without custom computation; [read,compute,write] for scripts, shell, wrappers, or mixed analysis and output. The binary access projection is write exactly when capabilities contains write, otherwise read. Record specific project-relative output paths for reproducibility; write steps run exclusively within a plan while read-only steps can run in parallel. Include literatureReview, hypotheses (each with id, statement, selected: boolean), and step hypothesisIds where applicable. The agent field is optional; normally omit it to use PlanStep. A named specialist must actually expose every requested operation tool. If validation fails, correct every reported error and submit again.',
       parameters,
       defaultInactive: true,
       loadMode: 'essential',

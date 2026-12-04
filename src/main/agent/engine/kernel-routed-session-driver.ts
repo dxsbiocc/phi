@@ -1,7 +1,11 @@
 import { randomUUID } from 'node:crypto'
 
 import type { JsonValue } from '../../../shared/kernel-protocol'
-import type { PlanRunReplanRequest, PlanRunState } from '../../../shared/planRunTypes'
+import type {
+  PlanRunReplanRequest,
+  PlanRunState,
+  PlanStepCapability
+} from '../../../shared/planRunTypes'
 import type { RoutedPlanRunOperations, RoutedSessionDriver } from './session-routing-engine'
 import type {
   RuntimeModel,
@@ -209,6 +213,7 @@ export class KernelRoutedSessionDriver implements RoutedSessionDriver {
     start: async (params: {
       agent?: string
       access?: 'read' | 'write'
+      capabilities?: PlanStepCapability[]
       task: string
       researchQuestion?: string
       requestId: string
@@ -218,6 +223,7 @@ export class KernelRoutedSessionDriver implements RoutedSessionDriver {
           requestId: params.requestId,
           ...(params.agent ? { agent: params.agent } : {}),
           ...(params.access ? { access: params.access } : {}),
+          ...(params.capabilities !== undefined ? { capabilities: [...params.capabilities] } : {}),
           ...(params.researchQuestion ? { researchQuestion: params.researchQuestion } : {}),
           task: params.task
         })

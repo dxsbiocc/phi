@@ -600,6 +600,22 @@ function fakeHost(run: () => Promise<unknown>): WorkspaceHost {
   }
 }
 
+test('remote workspace connection rejects a replaced pinned binding before creating a host', async () => {
+  const { registry, created } = closableRegistry([fakeHost(async () => undefined)])
+  const request = { sessionId: 'session-a', projectId: 'project-a' }
+  await assert.rejects(
+    registry.connect({ ...request, expectedBindingKey: 'different-host:/canonical/project' }),
+    /SSH project binding changed/
+  )
+  assert.equal(created(), 0)
+  const session = await registry.connect({
+    ...request,
+    expectedBindingKey: 'host-a:/canonical/project'
+  })
+  assert.equal(created(), 1)
+  await session.close()
+})
+
 test('remote workspace registry retries once on a fresh host when the host closed before dispatch', async () => {
   let closedCalls = 0
   const closed = fakeHost(async () => {

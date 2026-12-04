@@ -399,18 +399,14 @@ test('tool approval dialog localizes outside-project path notice in both languag
   }
   setUiLanguage('en')
   const english = text(
-    renderToStaticMarkup(
-      createElement(ToolApprovalDialog, { request, onRespond: () => undefined })
-    )
+    renderToStaticMarkup(createElement(ToolApprovalDialog, { request, onRespond: () => undefined }))
   )
   assert.match(english, /Accessing path outside project: \/home\/user\/\.phi/)
   assert.doesNotMatch(english, /访问项目外路径/)
 
   setUiLanguage('zh-CN')
   const chinese = text(
-    renderToStaticMarkup(
-      createElement(ToolApprovalDialog, { request, onRespond: () => undefined })
-    )
+    renderToStaticMarkup(createElement(ToolApprovalDialog, { request, onRespond: () => undefined }))
   )
   assert.match(chinese, /访问项目外路径：\/home\/user\/\.phi/)
   assert.doesNotMatch(chinese, /Accessing path outside project/)

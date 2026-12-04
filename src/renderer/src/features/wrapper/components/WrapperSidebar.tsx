@@ -198,7 +198,10 @@ function WrapperTierGroupAccordion({
   onSelect: (entry: WrapperCompositionCatalogItem) => void
   onLoadMore: (tier: string, totalCount: number) => void
   busyPackageId?: string | null
-  onSetGroupEnabled?: (group: WrapperPackageGroup, enabled: boolean) => Promise<boolean | void> | void
+  onSetGroupEnabled?: (
+    group: WrapperPackageGroup,
+    enabled: boolean
+  ) => Promise<boolean | void> | void
   onRemoveGroup?: (group: WrapperPackageGroup) => Promise<void>
 }): React.JSX.Element {
   useUiLanguage()
@@ -266,9 +269,7 @@ function WrapperTierGroupAccordion({
                 ? (enabled) => onSetGroupEnabled(group, enabled)
                 : undefined
             }
-            onRemove={
-              onRemoveGroup && group.managed ? () => onRemoveGroup(group) : undefined
-            }
+            onRemove={onRemoveGroup && group.managed ? () => onRemoveGroup(group) : undefined}
             icon={
               <WrapperResourceIcon
                 icon={lead.icon}

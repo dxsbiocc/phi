@@ -70,10 +70,7 @@ export function PhiPluginSidebar({
       summary={pluginCopy.installedCount(plugins.length)}
       action={<DiscoverButton expanded={catalogOpen} onClick={onOpenCatalog} />}
     >
-      <List
-        disablePadding
-        sx={{ flex: 1, minHeight: 0, overflowY: 'auto', py: 1 }}
-      >
+      <List disablePadding sx={{ flex: 1, minHeight: 0, overflowY: 'auto', py: 1 }}>
         {loading && plugins.length === 0 ? (
           <Box sx={{ display: 'flex', justifyContent: 'center', py: 3 }}>
             <CircularProgress size={20} aria-label={pluginCopy.readingPlugins} />

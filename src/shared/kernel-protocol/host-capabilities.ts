@@ -2,6 +2,8 @@ import { z } from 'zod'
 
 import { jsonValueSchema, type JsonValue } from './json'
 import { planReplanParallelImpactSchema, planSpecSchema } from './plan-schemas'
+import { PLAN_STEP_CAPABILITIES } from './plan-capabilities'
+import { MAX_DELIVERABLE_CANDIDATES } from './deliverable-limits'
 
 const nonEmptyStringSchema = z.string().min(1)
 const boundedIdSchema = nonEmptyStringSchema.max(512)
@@ -684,7 +686,21 @@ export const KERNEL_HOST_CAPABILITY_REGISTRY = {
       .object({
         decision: z.enum(['approve', 'revise', 'cancel']),
         note: z.string().max(2_000).optional(),
-        planRunId: boundedIdSchema.optional()
+        planRunId: boundedIdSchema.optional(),
+        accessOverrides: z.record(z.string().min(1).max(40), z.enum(['read', 'write'])).optional(),
+        capabilityOverrides: z
+          .record(
+            z.string().min(1).max(40),
+            z
+              .array(z.enum(PLAN_STEP_CAPABILITIES))
+              .min(1)
+              .max(3)
+              .refine(
+                (value) => value.includes('read') && new Set(value).size === value.length,
+                'Capabilities must be distinct and include read'
+              )
+          )
+          .optional()
       })
       .strict(),
     ...user()
@@ -707,7 +723,15 @@ export const KERNEL_HOST_CAPABILITY_REGISTRY = {
         files: jsonValueSchema
       })
       .strict(),
-    result: z.object({ files: z.array(presentedFileSchema).max(4) }).strict(),
+    result: z
+      .object({
+        files: z.array(presentedFileSchema).max(MAX_DELIVERABLE_CANDIDATES),
+        rejected: z
+          .array(z.object({ path: z.string(), reason: z.string() }).strict())
+          .max(MAX_DELIVERABLE_CANDIDATES)
+          .optional()
+      })
+      .strict(),
     ...service(DEFAULT_SERVICE_TIMEOUT_MS, true)
   },
   'notebookTool.execute': {

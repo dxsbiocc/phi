@@ -23,6 +23,7 @@ import { listProjects } from '../agent/projects'
 import { isRemoteProjectAnchorPath } from '../agent/remote-project-anchor'
 import type { RemoteProjectUploadService } from '../agent/remote-project-upload'
 import type { PhiSessionManifest } from '../agent/session/session-store'
+import { phiOnlySessionPath } from '../agent/session/sessions'
 import { addCustomWrapper, listWrapperCatalog } from '../agent/wrappers/catalog'
 import {
   listWrapperCompositionCatalogStatus,
@@ -60,6 +61,9 @@ export interface WrappersIpcOptions {
       path: string | undefined,
       cwd: string
     ) => PhiSessionManifest | null
+    resolveRecoverableJobOrigin?: (
+      originSessionId: string | undefined
+    ) => { phiSessionId: string } | undefined
   }
   execution: {
     environmentBuilds: EnvironmentBuilds
@@ -118,8 +122,23 @@ interface WrapperPlanIpcContext {
   agentDir: string
   getCurrentSession: WrappersIpcOptions['session']['getCurrent']
   findPhiManifestForSession: WrappersIpcOptions['session']['findPhiManifestForSession']
+  resolveRecoverableJobOrigin: WrappersIpcOptions['session']['resolveRecoverableJobOrigin']
   environmentBuilds: EnvironmentBuilds
   logUnexpectedError: (error: unknown) => void
+}
+
+function withWrapperSessionOrigin(
+  run: import('../../shared/wrapperTypes').WrapperRun | null | undefined,
+  resolveOrigin: WrappersIpcOptions['session']['resolveRecoverableJobOrigin']
+): import('../../shared/wrapperTypes').WrapperRun | null | undefined {
+  if (!run || !run.originSessionId) return run
+  const origin = resolveOrigin?.(run.originSessionId)
+  if (!origin) return run
+  return {
+    ...run,
+    sessionId: origin.phiSessionId,
+    sessionPath: phiOnlySessionPath(origin.phiSessionId)
+  }
 }
 
 function wrapperPlanIpcContext(options: WrappersIpcOptions): WrapperPlanIpcContext {
@@ -128,6 +147,7 @@ function wrapperPlanIpcContext(options: WrappersIpcOptions): WrapperPlanIpcConte
     agentDir: options.workspace.agentDir,
     getCurrentSession: options.session.getCurrent,
     findPhiManifestForSession: options.session.findPhiManifestForSession,
+    resolveRecoverableJobOrigin: options.session.resolveRecoverableJobOrigin,
     environmentBuilds: options.execution.environmentBuilds,
     logUnexpectedError: options.lifecycle.logUnexpectedError
   }
@@ -310,7 +330,11 @@ function registerWrapperPlanCatalogIpc(context: WrapperPlanIpcContext): void {
       throw error
     }
   })
-  ipcMain.handle(IPC.wrappers.listRuns, async () => listWrapperRuns())
+  ipcMain.handle(IPC.wrappers.listRuns, async () =>
+    listWrapperRuns().map((run) =>
+      withWrapperSessionOrigin(run, context.resolveRecoverableJobOrigin)!
+    )
+  )
 }
 
 export function registerWrapperRunIpc(options: WrappersIpcOptions): void {
@@ -318,8 +342,11 @@ export function registerWrapperRunIpc(options: WrappersIpcOptions): void {
   const wrapperJobs = options.execution.wrapperJobs
   const getActiveWindow = options.windows.getActiveWindow
   const logUnexpectedError = options.lifecycle.logUnexpectedError
+  const resolveOrigin = options.session.resolveRecoverableJobOrigin
 
-  ipcMain.handle(IPC.wrappers.getRun, async (_, runId: string) => readWrapperRun(runId))
+  ipcMain.handle(IPC.wrappers.getRun, async (_, runId: string) =>
+    withWrapperSessionOrigin(readWrapperRun(runId), resolveOrigin)
+  )
   ipcMain.handle(IPC.wrappers.cancelRun, async (_, runId: string) => {
     try {
       // Agent-started (background) runs are owned by the job manager, not the plan executor.

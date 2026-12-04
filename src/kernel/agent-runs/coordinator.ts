@@ -11,6 +11,7 @@ import type {
   AgentRunListener,
   AgentRunSnapshot
 } from '../../main/agent/agents/registry'
+import type { PlanStepCapability } from '../../shared/planRunTypes'
 import type { KernelAgentRunRuntime } from '../../main/agent/engine/in-process/kernel-services'
 import { agentRunCompletions } from '../../main/agent/plan/execution/agent-run-completions'
 import type { KernelProtocolCore } from '../protocol'
@@ -120,6 +121,7 @@ export class KernelAgentRunCoordinator implements KernelAgentRunRuntime {
       requestId: string
       agent?: string
       access?: 'read' | 'write'
+      capabilities?: PlanStepCapability[]
       task: string
       researchQuestion?: string
     }

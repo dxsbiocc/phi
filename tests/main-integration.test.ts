@@ -452,6 +452,7 @@ type HostContext = {
 }
 type HostHandler = (params: unknown, context?: HostContext) => Promise<unknown>
 type HarnessOptions = {
+  recordSuccessfulRunTerminal?: boolean
   /** Platform the main window close policy follows; defaults to a platform that really closes. */
   windowRetentionPlatform?: NodeJS.Platform
   systemLanguages?: string[]
@@ -1053,6 +1054,11 @@ async function harness(
                 sessionId: input.sessionId,
                 runId: input.runId,
                 errorMessage: recordedFailure
+              })
+            } else if (options.recordSuccessfulRunTerminal && !controller.signal.aborted) {
+              appendedSessionEvents.push({
+                sessionId: input.sessionId,
+                event: { type: 'run_completed', runId: input.runId }
               })
             }
           })
@@ -1715,7 +1721,7 @@ async function harness(
     './app-update-check': appUpdateCheck,
     './app-updater': appUpdater,
     './agent/plugins/details': phiPluginDetails,
-    '../shared/presentedFileTypes': { MAX_PRESENTED_FILES: 4 },
+
     '../shared/guards': sharedGuards,
     '../shared/streamErrorText': streamErrorText,
     '../shared/errorCodes': sharedErrorCodes,
@@ -4575,7 +4581,19 @@ async function harness(
       validatePresentedFiles: (cwd: string, value: unknown) => {
         if (cwd.includes('remote-project-anchors')) throw new Error('local fallback rejected')
         if (!Array.isArray(value)) throw new Error('Invalid delivery files')
-        return value
+        return {
+          files: value.map((item) => {
+            const file = item as { path: string; displayPath?: string; bytes?: number }
+            const displayPath = file.displayPath ?? file.path
+            return {
+              ...file,
+              path: file.path.startsWith('/') ? file.path : cwd + '/' + file.path,
+              displayPath,
+              bytes: file.bytes ?? 123
+            }
+          }),
+          rejected: []
+        }
       }
     },
     './agent/deliverables/remote-present-files': {
@@ -4589,12 +4607,15 @@ async function harness(
         if (!Array.isArray(value)) throw new Error('Invalid remote delivery files')
         options.onRemotePresentInspect?.()
         await options.remotePresentGate
-        return value.map((item) => ({
-          ...(item as Record<string, unknown>),
-          path: 'ssh://cluster-one/canonical/project/report.pdf',
-          displayPath: 'report.pdf',
-          bytes: 123
-        }))
+        return {
+          files: value.map((item) => ({
+            ...(item as Record<string, unknown>),
+            path: 'ssh://cluster-one/canonical/project/report.pdf',
+            displayPath: 'report.pdf',
+            bytes: 123
+          })),
+          rejected: []
+        }
       }
     },
     './agent/session/workspace-changes': {
@@ -4842,6 +4863,7 @@ async function harness(
     './agent/enablement-request',
     './agent/host-requests/agent-interaction-request',
     './agent/host-requests/deliverables-presentation',
+    './agent/host-requests/desktop-deliverables',
     './agent/host-requests/detached-host-run',
     './agent/host-requests/host-confirmations',
     './agent/host-requests/plan-review-request',
@@ -4860,6 +4882,10 @@ async function harness(
     './agent/notebook/remote-notebook-runtime',
     './agent/persona-generation',
     './agent/packages/content-package-runtime',
+    './agent/plan/model/plan-audit-step',
+    './agent/plan/model/plan-capability-overrides',
+    './agent/plan/model/utf8-truncate',
+    './agent/plan/retry-guidance',
     './agent/plan/plan-execution-wiring',
     './agent/plan/plan-review-host-service',
     './agent/plan/plan-session-loader',
@@ -4894,6 +4920,7 @@ async function harness(
     './agent/session/session-creation-resources',
     './agent/session/session-compaction-control',
     './agent/session/session-event-persistence',
+    './agent/deliverables/final-declaration',
     './agent/session/session-event-payload-projection',
     './agent/wrappers/composition/job-host-scope',
     './agent/wrappers/remote-result-read-control',
@@ -4901,7 +4928,11 @@ async function harness(
     './local-file-icons',
     './local-file-previews',
     './team-pack-desktop',
-    '../shared/hostAgentExecution'
+    '../shared/hostAgentExecution',
+    '../shared/presentedFileTypes',
+    '../shared/kernel-protocol/deliverable-limits',
+    '../shared/planRunTypes',
+    '../shared/kernel-protocol/plan-capabilities'
   ])
   const mockProcess = {
     platform: process.platform,
@@ -14093,7 +14124,7 @@ test('main host records final file delivery only for an active conversation', as
     toolCallId: 'present-1',
     files
   })
-  assert.deepEqual(result, { files })
+  assert.deepEqual(result, { files, rejected: [] })
   const saved = app.appendedSessionEvents.find(
     (entry) => (entry.event as { type?: string }).type === 'files_presented'
   )
@@ -14139,10 +14170,71 @@ test('main host validates remote delivery on the server without local anchor fal
         displayPath: 'report.pdf',
         bytes: 123
       }
-    ]
+    ],
+    rejected: []
   })
   await app.invoke('agent:stop')
   await prompt
+})
+
+test('main host finalizes only explicit assistant delivery declarations before run completion', async () => {
+  const session = new FakeSession('fresh.jsonl')
+  session.toolEvents = [
+    {
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        stopReason: 'stop',
+        content: [
+          {
+            type: 'text',
+            text: 'Result; intermediate `scratch/log.txt`.\n\n<!-- phi:deliverables ["results/final.txt"] -->'
+          }
+        ]
+      }
+    }
+  ]
+  const app = await harness(async () => session, { recordSuccessfulRunTerminal: true })
+  await app.invoke('agent:prompt', 'create final result')
+  const deliveries = app.appendedSessionEvents.filter(
+    ({ event }) => event.type === 'files_presented'
+  )
+  assert.equal(deliveries.length, 1)
+  assert.equal(deliveries[0]?.event.toolCallId, 'auto-deliverables')
+  assert.deepEqual(
+    (deliveries[0]?.event.files as Array<{ displayPath: string }>).map((file) => file.displayPath),
+    ['results/final.txt']
+  )
+  const terminal = app.appendedSessionEvents.findIndex(
+    ({ event }) => event.type === 'run_completed'
+  )
+  assert.ok(terminal > app.appendedSessionEvents.indexOf(deliveries[0]))
+})
+
+test('main host does not infer final deliveries from arbitrary response paths or error-ended replies', async () => {
+  for (const [text, stopReason] of [
+    ['See `results/final.txt` and input.tsv', 'stop'],
+    ['Partial.\n\n<!-- phi:deliverables ["results/final.txt"] -->', 'error']
+  ]) {
+    const session = new FakeSession('fresh.jsonl')
+    session.toolEvents = [
+      {
+        type: 'message_end',
+        message: {
+          role: 'assistant',
+          stopReason,
+          content: [{ type: 'text', text }],
+          ...(stopReason === 'error' ? { errorMessage: 'stream failed' } : {})
+        }
+      }
+    ]
+    const app = await harness(async () => session)
+    await app.invoke('agent:prompt', 'check results').catch(() => undefined)
+    assert.equal(
+      app.appendedSessionEvents.some(({ event }) => event.type === 'files_presented'),
+      false
+    )
+  }
 })
 
 test('main host splits presented file batches into events of at most 4', async () => {
@@ -14163,7 +14255,7 @@ test('main host splits presented file batches into events of at most 4', async (
     toolCallId: 'present-batch',
     files
   })
-  assert.deepEqual(result, { files })
+  assert.deepEqual(result, { files, rejected: [] })
   const batches = app.appendedSessionEvents
     .filter((entry) => (entry.event as { toolCallId?: string }).toolCallId === 'present-batch')
     .map((entry) => (entry.event as { files: Array<{ displayPath: string }> }).files)

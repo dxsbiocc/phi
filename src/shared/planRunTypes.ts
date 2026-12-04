@@ -1,5 +1,14 @@
 import type { PlanRunAuditSummary } from './scientificAuditTypes'
 import type { MatrixValueSemantics } from './scientificContextTypes'
+import type { PlanStepAccess, PlanStepCapability } from './kernel-protocol/plan-capabilities'
+export {
+  PLAN_STEP_CAPABILITIES,
+  planStepAccessFromCapabilities,
+  isPlanStepCapabilityCombination,
+  resolvePlanStepCapabilities,
+  type PlanStepAccess,
+  type PlanStepCapability
+} from './kernel-protocol/plan-capabilities'
 
 export const PLAN_SPEC_VERSION = 1 as const
 export const PLAN_DEFAULT_STEP_AGENT = 'PlanStep'
@@ -42,8 +51,6 @@ export const PLAN_RUN_PAUSE_REASONS = [
   'needs_input',
   'unknown'
 ] as const
-
-export type PlanStepAccess = 'read' | 'write'
 
 export const PLAN_STEP_CHECK_KINDS = [
   'file_exists',
@@ -174,6 +181,8 @@ export interface PlanStep {
   acceptance: string
   dependsOn: string[]
   access: PlanStepAccess
+  /** Explicit independent capabilities for new plans; omitted only for legacy compatibility. */
+  capabilities?: PlanStepCapability[]
   writes?: string[]
   checks?: PlanStepVerificationCheck[]
   inputContracts?: PlanStepInputContract[]
@@ -208,6 +217,8 @@ export interface PlanSpec {
   hypotheses?: PlanHypothesis[]
   /** Optional model-declared ScientificAudit skip or checkpoint placement override. */
   auditDecision?: PlanAuditDecision
+  /** Exact project-relative final files intended for user delivery after plan completion. */
+  deliverables?: string[]
   steps: PlanStep[]
 }
 
@@ -283,6 +294,7 @@ export interface PlanRunTimelineStepSnapshot {
   id: string
   title: string
   access: PlanStepAccess
+  capabilities?: PlanStepCapability[]
   dependsOn: string[]
   agent?: string
   status: PlanStepStatus
@@ -320,6 +332,10 @@ export interface PlanReplanParallelStepRef {
 export interface PlanReplanParallelImpact {
   affectedRunningSteps: PlanReplanParallelStepRef[]
   preservedRunningSteps: PlanReplanParallelStepRef[]
+  /** Already-started non-running steps retained verbatim by an authoritative replan. */
+  lockedStepIds?: string[]
+  /** Retained historical audit steps that did not successfully complete. */
+  incompleteAuditStepIds?: string[]
 }
 
 export interface ResearchPlanPausedEvent {
@@ -358,6 +374,10 @@ export interface PlanRunFinishedEvent {
   type: 'plan_run_finished'
   runId: string
   state: PlanRunState
+  /** Recovered durable completion; retry delivery without generating another summary. */
+  deliveryReplay?: boolean
+  /** Host-only receipt for final files already presented before automatic continuation. */
+  presentedDeliverables?: string[]
 }
 
 export interface PlanRunSessionInput {

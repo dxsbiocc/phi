@@ -1,6 +1,7 @@
 import { isPhiEventType } from '../engine/events'
 import type { PhiAgentEvent } from '../engine/types'
 import { redactSensitiveText } from '../redaction'
+import { finalDeliverablePathsFromMessage } from '../deliverables/final-declaration'
 import {
   agentNamedEventFromSummary,
   agentStepEventFromSummary
@@ -43,6 +44,7 @@ export interface SessionEventPersistenceRun {
   cancelled?: boolean
   recordedFailureMessage?: string
   stoppingPermanentProviderError?: boolean
+  finalDeliverablePaths?: string[]
   thinkingBlocks: Map<number, string>
   thinkingBlockStartedAtMs: Map<number, number>
   compactionReasons: Map<string, string>
@@ -244,6 +246,7 @@ function persistAssistantMessageEnd(
   deps: SessionEventPersistenceDeps
 ): Record<string, unknown> {
   const assistantMessage = summary.message as Record<string, unknown>
+  delete run.finalDeliverablePaths
   try {
     if (assistantMessage.stopReason === 'error') {
       const { errorMessage: rawErrorValue } = assistantMessage
@@ -265,6 +268,10 @@ function persistAssistantMessageEnd(
     }
     persistAssistantContentInOrder(run, summary, deps)
     reconcileSettledAssistantFailure(run, assistantMessage.api, assistantMessage.stopReason)
+    if (!run.cancelled && !run.recordedFailureMessage && !run.stoppingPermanentProviderError) {
+      const paths = finalDeliverablePathsFromMessage(summary.message)
+      if (paths.length > 0) run.finalDeliverablePaths = paths
+    }
     return withRunId(run, { ...summary, message: browserSafeAssistantMessage(summary.message) })
   } finally {
     clearThinkingBuffers(run)
@@ -574,6 +581,14 @@ export function persistSessionEvent(
   summary: PhiAgentEvent,
   deps: SessionEventPersistenceDeps
 ): Record<string, unknown> {
+  // No stale declaration may survive an additional turn or tool call in this run.
+  if (
+    summary.type === 'turn_start' ||
+    summary.type === 'tool_execution_start' ||
+    summary.type === 'message_start'
+  ) {
+    delete run.finalDeliverablePaths
+  }
   if (summary.type === 'message_update') return persistAssistantMessageUpdate(run, summary)
   for (const handler of orderedHandlers) {
     const forwarded = handler(run, summary, deps)

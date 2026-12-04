@@ -17,6 +17,7 @@ import { createPlanRunState, reducePlanRun } from '../src/main/agent/plan/model/
 import { readPlanRun, writePlanRun } from '../src/main/agent/plan/persistence/plan-run-store'
 import { writeMigrationAtomic } from '../src/kernel/sessions/migration'
 import { kernelSessionMigrationPaths } from '../src/kernel/sessions/paths'
+import { readEnabledStepProceduralLessons } from '../src/main/agent/memory/step-lessons'
 
 const tick = (): Promise<void> => new Promise((resolve) => setImmediate(resolve))
 
@@ -61,6 +62,68 @@ function plan(): PlanSpec {
     ]
   }
 }
+
+test('kernel plan dispatch respects session memory policy while forwarding bounded host context', async () => {
+  const agentDir = mkdtempSync(join(tmpdir(), 'phi-kernel-plan-memory-'))
+  const starts: Array<{ sessionId: string; task: string; runId: string }> = []
+  const memoryReads: string[] = []
+  const coordinator = new KernelPlanCoordinator(
+    agentDir,
+    async (method, params) => {
+      if (method === 'agentRun.start') {
+        const input = params as { sessionId: string; task: string }
+        const runId = `agent-${starts.length + 1}`
+        starts.push({ ...input, runId })
+        return { runId }
+      }
+      throw new Error(`Unexpected worker method: ${method}`)
+    },
+    () => undefined,
+    () => false,
+    () => agentDir,
+    (sessionId) =>
+      readEnabledStepProceduralLessons({
+        memoryPolicy: () => ({ enabled: sessionId === 'memory-on', learn: false }),
+        readSnapshot: async () => {
+          memoryReads.push(sessionId)
+          return {
+            snapshot: { lessons: [{ text: 'Verify the current input table before reporting.' }] }
+          }
+        }
+      })
+  )
+  try {
+    for (const sessionId of ['memory-on', 'memory-off']) {
+      await coordinator.openSession(sessionId)
+      const spec = { ...plan(), steps: [plan().steps[0]] }
+      const state = await coordinator.approved(sessionId, spec)
+      const start = starts.find((s) => s.sessionId === sessionId)
+      assert.ok(start)
+      if (sessionId === 'memory-on') {
+        assert.match(start.task, /Verify the current input table before reporting/)
+        assert.match(start.task, /Historical context only/)
+      } else {
+        assert.doesNotMatch(start.task, /Project procedural lessons/)
+      }
+      agentRunCompletions.deliver(sessionId, {
+        id: start.runId,
+        state: 'done',
+        report: 'Input inspected',
+        reportStatus: 'completed',
+        missingInputs: []
+      })
+      // The completion is delivered asynchronously through the executor queue.
+      await eventually(
+        () => readPlanRun(sessionId, state.id, agentDir)?.status === 'completed',
+        'plan completion'
+      )
+      coordinator.closeSession(sessionId)
+    }
+    assert.deepEqual(memoryReads, ['memory-on'])
+  } finally {
+    rmSync(agentDir, { recursive: true, force: true })
+  }
+})
 
 test('kernel plan coordinator schedules dependencies and broadcasts the full finished run for the host continuation', async () => {
   const agentDir = mkdtempSync(join(tmpdir(), 'phi-kernel-plan-'))
@@ -256,7 +319,8 @@ test('kernel plan retry and replan never repeat a completed step', async () => {
           instructions: 'Verify without another write.',
           acceptance: 'Verified.',
           dependsOn: ['read'],
-          access: 'read'
+          access: 'read',
+          capabilities: ['read', 'compute']
         }
       ]
     }

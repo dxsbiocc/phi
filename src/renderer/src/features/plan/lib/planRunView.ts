@@ -1,6 +1,7 @@
 import {
   PLAN_RUN_PAUSE_REASONS,
   PLAN_RUN_STATUSES,
+  isPlanStepCapabilityCombination,
   PLAN_STEP_STATUSES,
   type PlanRunPause,
   type PlanRunState,
@@ -23,6 +24,7 @@ function planStepSnapshot(
     id: step.id,
     title: step.title,
     access: step.access,
+    ...(step.capabilities ? { capabilities: [...step.capabilities] } : {}),
     dependsOn: [...step.dependsOn],
     status: state?.status ?? 'pending',
     attempts: state?.attempts ?? 0,
@@ -166,6 +168,8 @@ function timelineStepFromUnknown(value: unknown): PlanRunTimelineStepSnapshot | 
     typeof value.id !== 'string' ||
     typeof value.title !== 'string' ||
     (value.access !== 'read' && value.access !== 'write') ||
+    (value.capabilities !== undefined &&
+      !isPlanStepCapabilityCombination(value.capabilities, value.access)) ||
     typeof value.status !== 'string' ||
     !PLAN_STEP_STATUSES.includes(value.status as (typeof PLAN_STEP_STATUSES)[number]) ||
     typeof value.attempts !== 'number' ||

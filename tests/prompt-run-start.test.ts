@@ -169,6 +169,24 @@ test('automatic prompts keep the continuation count and do not count as user mes
   assert.ok(!calls.some((call) => call.startsWith('parallel:')))
 })
 
+test('a continuation copies only its supplied prior delivery receipts into the new run', () => {
+  const { deps } = createDeps()
+  const start = createPromptRunStart(deps)
+  const normal = start.allocate(admitted())
+  assert.equal(normal.promptRun.priorPresentedDeliverables, undefined)
+
+  const paths = ['results/report.pdf', 'results/report.pdf', 'results/table.tsv']
+  const admission = admitted()
+  const continuation = start.allocate({
+    ...admission,
+    input: { ...admission.input, automatic: true, priorPresentedDeliverables: paths }
+  })
+  assert.deepEqual(continuation.promptRun.priorPresentedDeliverables, new Set(paths))
+  paths.push('later/result.txt')
+  assert.equal(continuation.promptRun.priorPresentedDeliverables?.has('later/result.txt'), false)
+  assert.equal(start.allocate(admitted()).promptRun.priorPresentedDeliverables, undefined)
+})
+
 test('preparePromptRunForQueue records user and retry messages and reports parallel runs', () => {
   const { deps, calls } = createDeps()
   const start = createPromptRunStart(deps)

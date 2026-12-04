@@ -1,4 +1,4 @@
-import type { PlanSpec } from '../../../shared/planRunTypes'
+import type { PlanSpec, PlanStepAccess, PlanStepCapability } from '../../../shared/planRunTypes'
 
 export type PlanReviewDecision = 'approve' | 'revise' | 'cancel'
 
@@ -11,6 +11,8 @@ export type PlanReviewProposal = {
 export type PlanReviewChoice = {
   decision: PlanReviewDecision
   note?: string
+  accessOverrides?: Record<string, PlanStepAccess>
+  capabilityOverrides?: Record<string, PlanStepCapability[]>
 }
 
 type PlanModeState = {
@@ -66,6 +68,7 @@ export type PlanReviewSession = {
 
 export const PLAN_STEPS_TOOL_NAME = 'propose_plan_steps'
 export const CHECK_ENVIRONMENT_TOOL_NAME = 'check_environment'
+export const INSPECT_DATASET_TOOL_NAME = 'inspect_dataset'
 const planModeRestorations = new WeakMap<
   PlanReviewSession,
   { requestId?: string; previousTools: string[]; options: PlanExecuteModeOptions }
@@ -85,6 +88,7 @@ const PLAN_TOOLS = new Set([
   'capability_search',
   'find_skills',
   CHECK_ENVIRONMENT_TOOL_NAME,
+  INSPECT_DATASET_TOOL_NAME,
   PLAN_STEPS_TOOL_NAME
 ])
 
@@ -158,7 +162,7 @@ function installStructuredProposalHandler(
             )
           }
         ],
-        details: { decision: 'revise', plan: reviewed.spec }
+        details: { decision: reviewed.choice.decision, plan: reviewed.spec }
       }
     }
     await leavePlanMode(session, previousTools, options)
@@ -274,6 +278,7 @@ export async function enterPlanReviewMode(
     throw new Error('Plan execution mode requires a structured proposal handler')
   }
   const previousTools = snapshotEnabledTools(session)
+  const hasInspectDataset = previousTools.includes(INSPECT_DATASET_TOOL_NAME)
   const planTools = [
     ...new Set([
       ...previousTools.filter(
@@ -281,7 +286,8 @@ export async function enterPlanReviewMode(
       ),
       'write',
       ...(options.execute ? [PLAN_STEPS_TOOL_NAME] : []),
-      CHECK_ENVIRONMENT_TOOL_NAME
+      CHECK_ENVIRONMENT_TOOL_NAME,
+      ...(hasInspectDataset ? [INSPECT_DATASET_TOOL_NAME] : [])
     ])
   ]
   const previousState = session.getPlanModeState()

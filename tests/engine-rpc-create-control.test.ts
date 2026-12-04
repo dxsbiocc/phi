@@ -124,15 +124,15 @@ test('router rejects host-started agent runs for a remote session', async (t) =>
 })
 
 test('gated router requires a durable request ID and targets only its runtime owner', async (t) => {
-  const starts: string[] = []
+  const starts: unknown[] = []
   const router = new SessionRoutingEngine(
     legacy(),
     () => ({
       create: async (input) => ({
         ...driver().value,
         agentRuns: {
-          start: async ({ requestId, task }) => {
-            starts.push(`${input.sessionId}:${requestId}:${task}`)
+          start: async (childInput) => {
+            starts.push({ sessionId: input.sessionId, ...childInput })
             return { runId: `${input.sessionId}-child` }
           },
           list: () => [],
@@ -155,10 +155,24 @@ test('gated router requires a durable request ID and targets only its runtime ow
   )
   const requestId = randomUUID()
   assert.deepEqual(
-    await router.agentRuns.start({ sessionId: second.sessionId, task: 'step', requestId }),
+    await router.agentRuns.start({
+      sessionId: second.sessionId,
+      task: 'step',
+      requestId,
+      access: 'write',
+      capabilities: ['read', 'write']
+    }),
     { runId: 'second-runtime-child' }
   )
-  assert.deepEqual(starts, [`second-runtime:${requestId}:step`])
+  assert.deepEqual(starts, [
+    {
+      sessionId: 'second-runtime',
+      requestId,
+      task: 'step',
+      access: 'write',
+      capabilities: ['read', 'write']
+    }
+  ])
   await router.sessions.dispose({ sessionId: first.sessionId })
   await router.sessions.dispose({ sessionId: second.sessionId })
 })

@@ -20,10 +20,12 @@ import {
 } from '../../plan/plan-review-mode'
 import { planReviewContent } from '../../plan/plan-review-content'
 import { verifyPlanLiteratureCitations } from '../../plan/citation-verifier'
-import { ensureScientificAuditPlanStep } from '../../plan/model/plan-audit-step'
+import { compileScientificAuditPlanStep } from '../../plan/model/plan-audit-step'
+import { reviewCompiledPlan, type CompiledPlanReview } from '../../plan/plan-structured-review'
 import { validatePlanSpec } from '../../plan/model/plan-spec'
-import { unavailablePlanAgents } from '../../plan/model/plan-step-agent'
+import { unavailablePlanAgents, unavailablePlanStepTools } from '../../plan/model/plan-step-agent'
 import type { PlanReplanParallelImpact, PlanSpec } from '../../../../shared/planRunTypes'
+import { expandLearnSlashCommand } from '../../../../shared/learnSlashCommand'
 import {
   AutoCompactionDefaults,
   AutoCompactionOverrides,
@@ -86,6 +88,9 @@ export async function promptSession(params: unknown): Promise<unknown> {
   const entry = sessions.get(sessionId)
   if (!entry) throw new Error(`Unknown session: ${sessionId}`)
   const options = promptOptions(record.options)
+  const rawPromptText = stringValue(record.text)
+  const promptText =
+    options?.synthetic === true ? rawPromptText : expandLearnSlashCommand(rawPromptText).prompt
   if (isRecord(record.options) && record.options.streamingBehavior === 'followUp') {
     if (entry.disposing) throw new Error(`Session is being disposed: ${sessionId}`)
     const expectedHostRunId = stringValue(record.options.hostRunId)
@@ -96,7 +101,7 @@ export async function promptSession(params: unknown): Promise<unknown> {
     ) {
       throw new Error(`Session is not processing prompt run ${expectedHostRunId}: ${sessionId}`)
     }
-    await entry.result.session.followUp(stringValue(record.text), options?.images, options)
+    await entry.result.session.followUp(promptText, options?.images, options)
     return serializeSessionState(entry.result)
   }
   assertPromptAdmission(entry, sessionId)
@@ -132,7 +137,7 @@ export async function promptSession(params: unknown): Promise<unknown> {
       if (automatic) {
         await promptWithAutomaticModelFallback({
           session: entry.result.session,
-          text: stringValue(record.text),
+          text: promptText,
           options: options ?? {},
           automatic: true,
           isCurrent,
@@ -159,7 +164,7 @@ export async function promptSession(params: unknown): Promise<unknown> {
         })
         return
       }
-      await entry.result.session.prompt(stringValue(record.text), options)
+      await entry.result.session.prompt(promptText, options)
     }
     if (entry.browserTextVault) {
       await withBrowserTextVaultCleanup(entry.browserTextVault, prompt)
@@ -407,7 +412,7 @@ async function previewStructuredReplanImpact(
 ): Promise<PlanReplanParallelImpact | null> {
   const runtime = entry?.kernelPlanRuntime
   if (!replanRequestId || !runtime?.previewReplanImpact) return null
-  return runtime.previewReplanImpact(runtimeSessionId, replanRequestId, spec).catch(() => null)
+  return runtime.previewReplanImpact(runtimeSessionId, replanRequestId, spec)
 }
 
 async function applyPlanReviewChoice(
@@ -433,35 +438,122 @@ async function reviewStructuredPlan(
   { ok: false; errors: string[] } | { ok: true; spec: PlanSpec; choice: PlanReviewChoice }
 > {
   const entry = sessions.get(runtimeSessionId)
-  const validated = validatePlanSpec(input, entry?.result.session.sessionManager.getCwd())
-  if (!validated.ok) return validated
-  const agentErrors = unavailablePlanAgents(validated.spec, entry?.agentRunners)
-  if (agentErrors.length > 0) return { ok: false, errors: agentErrors }
-  const cited = await verifyPlanLiteratureCitations(validated.spec)
-  if (!cited.ok) return cited
-  const verifiedSpec = ensureScientificAuditPlanStep(cited.spec, entry?.agentRunners)
+  const projectRoot = entry?.result.session.sessionManager.getCwd()
   const replanRequestId = activeReplanRequestId(entry)
-  const replanImpact = await previewStructuredReplanImpact(
+  const authority = entry?.kernelPlanRuntime
+  if (
+    !authority ||
+    (replanRequestId && (!authority.validateReplanProposal || !authority.previewReplanImpact))
+  ) {
+    return { ok: false, errors: ['Plan admission authority is unavailable.'] }
+  }
+  const validateReplan = replanRequestId
+    ? (spec: PlanSpec) => authority.validateReplanProposal!(runtimeSessionId, replanRequestId, spec)
+    : undefined
+  const validated = validatePlanSpec(input, projectRoot, {
+    requireCapabilities: !validateReplan,
+    skipCapabilityRequirements: Boolean(validateReplan)
+  })
+  if (!validated.ok) return validated
+  const historicalIds = (impact?: PlanReplanParallelImpact | null): string[] => [
+    ...(impact?.lockedStepIds ?? []),
+    ...(impact?.preservedRunningSteps.map((step) => step.id) ?? [])
+  ]
+  const toolboxErrors = (spec: PlanSpec, impact?: PlanReplanParallelImpact | null): string[] => {
+    const skipStepIds = historicalIds(impact)
+    return [
+      ...unavailablePlanAgents(spec, entry?.agentRunners, { skipStepIds }),
+      ...unavailablePlanStepTools(spec, entry?.resourceSnapshot?.phiAgents, {
+        skipStepIds,
+        skillToolsAvailable: entry?.resourceSnapshot?.skillScriptToolsAvailable === true,
+        parentEnvironmentBound: entry?.resourceSnapshot?.agentParentEnvironmentBound === true
+      })
+    ]
+  }
+  // Cheap deterministic admission first; do not spend time verifying literature
+  // for a proposal that cannot be executed using the actual session toolbox.
+  const preflight = validateReplan ? await validateReplan(validated.spec) : validated
+  if (!preflight.ok) return preflight
+  const preflightImpact = await previewStructuredReplanImpact(
     entry,
     runtimeSessionId,
     replanRequestId,
-    verifiedSpec
+    preflight.spec
   )
-  const choice = (await requestHost(
-    'planReview.request',
-    {
+  const preflightErrors = toolboxErrors(preflight.spec, preflightImpact)
+  if (preflightErrors.length) return { ok: false, errors: preflightErrors }
+  const cited = await verifyPlanLiteratureCitations(preflight.spec)
+  if (!cited.ok) return cited
+  // Keep the model's authored plan separate from the derived audit graph. Recompile
+  // deterministically from the authored spec after edits, never silently approve a
+  // different graph than the one the user just reviewed.
+  const compile = async (spec: PlanSpec): Promise<CompiledPlanReview> => {
+    if (validateReplan) {
+      const historical = await validateReplan(spec)
+      if (!historical.ok) return historical
+      spec = historical.spec
+    }
+    const initialImpact = await previewStructuredReplanImpact(
+      entry,
       runtimeSessionId,
-      title: reviewTitle(verifiedSpec.goal),
-      planContent: planReviewContent(verifiedSpec),
-      planFilePath: 'local://PLAN.md',
-      steps: verifiedSpec,
-      ...(replanRequestId ? { replanRequestId } : {}),
-      ...(replanImpact ? { replanImpact } : {})
-    },
-    { originSessionId: runtimeSessionId }
-  )) as PlanReviewChoice
-  await applyPlanReviewChoice(entry, runtimeSessionId, verifiedSpec, choice, replanRequestId)
-  return { ok: true, spec: verifiedSpec, choice }
+      replanRequestId,
+      spec
+    )
+    const audited = compileScientificAuditPlanStep(spec, entry?.agentRunners, {
+      retainedHistoricalStepIds: historicalIds(initialImpact),
+      incompleteAuditStepIds: initialImpact?.incompleteAuditStepIds
+    })
+    if (!audited.ok) return audited
+    const reviewed = validateReplan
+      ? await validateReplan(audited.spec)
+      : validatePlanSpec(audited.spec, projectRoot, { requireCapabilities: true })
+    if (!reviewed.ok) return reviewed
+    const impact = await previewStructuredReplanImpact(
+      entry,
+      runtimeSessionId,
+      replanRequestId,
+      reviewed.spec
+    )
+    const errors = toolboxErrors(reviewed.spec, impact)
+    if (errors.length) return { ok: false as const, errors }
+    return { ok: true as const, spec: reviewed.spec, impact }
+  }
+  return reviewCompiledPlan({
+    base: cited.spec,
+    ...(projectRoot ? { projectRoot } : {}),
+    replan: Boolean(validateReplan),
+    compile,
+    review: async ({ spec, impact }) =>
+      (await requestHost(
+        'planReview.request',
+        {
+          runtimeSessionId,
+          title: reviewTitle(spec.goal),
+          planContent: planReviewContent(spec),
+          planFilePath: 'local://PLAN.md',
+          steps: spec,
+          ...(replanRequestId ? { replanRequestId } : {}),
+          ...(impact ? { replanImpact: impact } : {})
+        },
+        { originSessionId: runtimeSessionId }
+      )) as PlanReviewChoice,
+    settle: async ({ spec, impact }, choice) => {
+      if (choice.decision === 'approve') {
+        // Agent resources and request identity can change during user review.
+        if (
+          sessions.get(runtimeSessionId) !== entry ||
+          activeReplanRequestId(entry) !== replanRequestId
+        ) {
+          return ['Plan review expired before admission.']
+        }
+        const errors = toolboxErrors(spec, impact)
+        if (errors.length) return errors
+      }
+      // Admission authority rechecks stale replan state and validates before starting.
+      await applyPlanReviewChoice(entry, runtimeSessionId, spec, choice, replanRequestId)
+      return []
+    }
+  })
 }
 
 export async function enterSessionPlanMode(params: unknown): Promise<{ enabled: true }> {

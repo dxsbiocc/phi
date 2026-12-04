@@ -7,6 +7,7 @@ import {
   PLAN_RUN_PAUSE_REASONS,
   PLAN_RUN_STATUSES,
   PLAN_STEP_STATUSES,
+  resolvePlanStepCapabilities,
   type PlanReplanParallelImpact,
   type PlanReplanParallelStepRef,
   type PlanRunEvent,
@@ -34,6 +35,7 @@ import {
   type PlanRoundMetadata
 } from './plan-round-chain'
 import { validatePlanSpec } from './plan-spec'
+import { isScientificAuditStep } from './plan-audit-step'
 
 export type { PlanRunEvent, PlanRunTransitionErrorCode } from '../../../../shared/planRunTypes'
 export class PlanRunTransitionError extends Error {
@@ -52,6 +54,7 @@ function cloneStep(step: PlanStep): PlanStep {
   return {
     ...step,
     dependsOn: [...step.dependsOn],
+    ...(step.capabilities ? { capabilities: [...step.capabilities] } : {}),
     ...(step.writes ? { writes: [...step.writes] } : {}),
     ...(step.checks
       ? {
@@ -77,6 +80,7 @@ function cloneStep(step: PlanStep): PlanStep {
 function cloneSpec(spec: PlanSpec): PlanSpec {
   return {
     ...spec,
+    ...(spec.deliverables !== undefined ? { deliverables: [...spec.deliverables] } : {}),
     ...(spec.literatureReview
       ? {
           literatureReview: {
@@ -430,6 +434,12 @@ function reduceRetry(
         `Main agent retry limit (${PLAN_MAX_AGENT_RETRIES}) reached for step "${stepId}"; report to the user.`
       )
     }
+    if (current.report?.status === 'blocked' || current.report?.status === 'not_found') {
+      transitionError(
+        'INVALID_STEP_TRANSITION',
+        'Deterministically blocked steps require a changed plan or explicit user retry.'
+      )
+    }
   }
   const previousAttempt = buildPreviousAttemptForRetry(current, guidance)
   const failureHistory = appendFailureHistory(current.failureHistory, previousAttempt)
@@ -474,7 +484,10 @@ function comparableStep(step: PlanStep): unknown[] {
     step.acceptance,
     step.dependsOn,
     step.access,
+    resolvePlanStepCapabilities(step),
     step.writes,
+    step.checks,
+    step.inputContracts,
     step.hypothesisIds,
     step.agent
   ]
@@ -489,17 +502,46 @@ export function analyzeReplanParallelImpact(
   const replacements = new Map(nextSpec.steps.map((step) => [step.id, step]))
   const affectedRunningSteps: PlanReplanParallelStepRef[] = []
   const preservedRunningSteps: PlanReplanParallelStepRef[] = []
+  const lockedStepIds: string[] = []
+  const incompleteAuditStepIds: string[] = []
   for (const step of state.spec.steps) {
-    if (state.steps[step.id]?.status !== 'running') continue
+    const current = state.steps[step.id]
     const candidate = replacements.get(step.id)
+    if (current?.status !== 'running') {
+      // Only unchanged started history receives a validation exemption. Pending
+      // work with no attempts must still satisfy the current capability contract.
+      if (
+        current &&
+        (current.attempts > 0 || current.status !== 'pending') &&
+        candidate &&
+        sameStep(step, candidate)
+      ) {
+        lockedStepIds.push(step.id)
+        if (isScientificAuditStep(step) && current.status !== 'done') {
+          incompleteAuditStepIds.push(step.id)
+        }
+      }
+      continue
+    }
     const ref: PlanReplanParallelStepRef = { id: step.id, title: step.title }
     if (candidate && sameStep(step, candidate)) preservedRunningSteps.push(ref)
     else affectedRunningSteps.push(ref)
   }
-  return { affectedRunningSteps, preservedRunningSteps }
+  return {
+    affectedRunningSteps,
+    preservedRunningSteps,
+    ...(lockedStepIds.length ? { lockedStepIds } : {}),
+    ...(incompleteAuditStepIds.length ? { incompleteAuditStepIds } : {})
+  }
 }
 function validateReplacement(state: PlanRunState, spec: PlanSpec): PlanSpec {
-  const result = validatePlanSpec(spec)
+  // Omitting the declaration during a replan does not silently discard the approved
+  // deliverables; the user can approve an explicit replacement, including [].
+  const replacement =
+    spec.deliverables === undefined && state.spec.deliverables !== undefined
+      ? { ...spec, deliverables: state.spec.deliverables }
+      : spec
+  const result = validatePlanSpec(replacement, undefined, { skipCapabilityRequirements: true })
   if (!result.ok) {
     throw new PlanRunTransitionError('INVALID_REPLACEMENT', result.errors.join(' '))
   }
@@ -513,18 +555,32 @@ function validateReplacement(state: PlanRunState, spec: PlanSpec): PlanSpec {
     )
   }
   const replacements = new Map(result.spec.steps.map((step) => [step.id, step]))
+  const retainedHistoricalSteps: string[] = []
   for (const step of state.spec.steps) {
     const current = state.steps[step.id]
-    if (current?.status === 'running') continue
+    const replacement = replacements.get(step.id)
     const started = current?.attempts !== 0 || current?.status !== 'pending'
-    if (started && (!replacements.has(step.id) || !sameStep(step, replacements.get(step.id)!))) {
+    if (started && replacement && sameStep(step, replacement)) {
+      retainedHistoricalSteps.push(step.id)
+    }
+    if (current?.status === 'running') continue
+    if (started && (!replacement || !sameStep(step, replacement))) {
       throw new PlanRunTransitionError(
         'INVALID_REPLACEMENT',
         `Replacement cannot modify started step "${step.id}".`
       )
     }
   }
-  return result.spec
+  // A replan may retain a failed historical step verbatim, but every new or
+  // modified step must meet the current capability contract.
+  const revalidated = validatePlanSpec(result.spec, undefined, {
+    requireCapabilities: true,
+    skipCapabilityRequirementsForStepIds: retainedHistoricalSteps
+  })
+  if (!revalidated.ok) {
+    throw new PlanRunTransitionError('INVALID_REPLACEMENT', revalidated.errors.join(' '))
+  }
+  return revalidated.spec
 }
 function nextStepStateForReplacement(
   existing: PlanStepState | undefined,
@@ -831,7 +887,9 @@ export function validatePlanRunState(value: unknown): PlanRunState | null {
   const roundErrors: string[] = []
   const roundFields = readPlanSpecRoundFields(value, roundErrors)
   if (roundErrors.length > 0) return null
-  const spec = validatePlanSpec(value.spec)
+  // Retain historical plans even if a new proposal would fail the capability
+  // requirement lint. Structural/projection checks still apply on recovery.
+  const spec = validatePlanSpec(value.spec, undefined, { skipCapabilityRequirements: true })
   if (!spec.ok) return null
   const steps = parseRunSteps(
     value.steps,

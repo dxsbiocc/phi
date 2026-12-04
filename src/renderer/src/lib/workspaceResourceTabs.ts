@@ -1,6 +1,7 @@
 import type { RemoteProjectFileContextValue } from './remoteProjectFileContext'
 import type { AgentExecutionItem } from './agentExecutionTypes'
 import { navigationCopy } from './navigationCopy'
+import type { SessionBeaconKind } from './sessionBeacon'
 import type { WorkspaceSidebarMode } from './workspaceSidebar'
 import type { ResourceIconRef } from '../../../shared/resourceIconTypes'
 import { resourceUi } from './resourceUi'
@@ -18,6 +19,7 @@ export type WorkspaceSessionTab = {
   sessionPath: string | null
   sessionGeneration: number
   sidebarMode: Extract<WorkspaceSidebarMode, 'conversations' | 'projects'>
+  beaconKind?: SessionBeaconKind | null
 }
 
 export type WorkspaceResourceTab = {

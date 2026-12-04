@@ -550,7 +550,8 @@ test(
           instructions: 'Inspect A.',
           acceptance: 'A inspected.',
           dependsOn: [],
-          access: 'read'
+          access: 'read',
+          capabilities: ['read']
         },
         {
           id: 'read-b',
@@ -558,7 +559,8 @@ test(
           instructions: 'Inspect B.',
           acceptance: 'B inspected.',
           dependsOn: [],
-          access: 'read'
+          access: 'read',
+          capabilities: ['read']
         },
         {
           id: 'write-c',
@@ -567,6 +569,7 @@ test(
           acceptance: 'C exists.',
           dependsOn: ['read-a', 'read-b'],
           access: 'write',
+          capabilities: ['read', 'write'],
           // Plan write scopes are project-relative; the validator rejects absolute paths.
           writes: ['planned-output.txt']
         }
@@ -693,7 +696,8 @@ test(
           instructions: `Inspect ${id}`,
           acceptance: `${id} is inspected`,
           dependsOn: [],
-          access: 'read'
+          access: 'read',
+          capabilities: ['read']
         }
       ]
     })

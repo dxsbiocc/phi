@@ -148,6 +148,25 @@ export function planRunContinuationPrompt(events: readonly PlanRunFinishedEvent[
       ? 'Read the recorded step statuses and evidence. A completed subtask or skipped analysis is not proof that the research question has been answered.'
       : 'Each step was already checked against its own completion criteria before it finished, so summarize from the step reports. Spot-check at most one or two key results the user directly asked about, such as a final number or the main output file; do not re-verify every file or rerun the analysis. If a spot check disagrees with a report, say so plainly.',
     'Call out failed or skipped steps clearly. Do not silently rerun the plan.',
+    ...events.flatMap((event) => {
+      if (event.presentedDeliverables === undefined) return []
+      const delivered = event.presentedDeliverables
+      const remaining = (event.state.spec.deliverables ?? []).filter(
+        (path) => !delivered.includes(path)
+      )
+      return [
+        ...(delivered.length
+          ? [
+              `Phi already presented these final files: ${JSON.stringify(delivered)}. Name them in the summary; do not present them again or add them to the delivery declaration.`
+            ]
+          : []),
+        ...(remaining.length
+          ? [
+              `These declared final outputs were not presented: ${JSON.stringify(remaining)}. Do not claim delivery; report missing outputs or explicitly present them only if verified.`
+            ]
+          : [])
+      ]
+    }),
     ...(research
       ? [
           RESEARCH_RESULT_REVIEW,

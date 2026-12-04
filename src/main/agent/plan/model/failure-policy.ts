@@ -20,6 +20,11 @@ export interface PlanFailureInput {
 
 export function decideFailurePolicy(input: PlanFailureInput): PlanFailureDecision {
   if (input.report?.missingInputs.length) return 'needs_input'
+  // Deterministic capability or input absence cannot succeed on an identical blind retry;
+  // pause immediately so the main agent or user can intervene with guidance or replan.
+  if (input.report?.status === 'blocked' || input.report?.status === 'not_found') {
+    return 'step_failed'
+  }
   return input.attempts < 2 ? 'retry' : 'step_failed'
 }
 
