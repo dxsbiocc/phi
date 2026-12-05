@@ -116,6 +116,8 @@ function harness(
     heartbeatTimeoutMs?: number
     heartbeatStartupGraceMs?: number
     faultCleanupTimeoutMs?: number
+    startTimeoutMs?: number
+    requestTimeoutMs?: number
   } = {}
 ): { host: TerminalHost; worker: FakeEndpoint; supervisor: FakeEndpoint } {
   const worker = new FakeEndpoint(options.worker ?? defaultWorker)
@@ -128,7 +130,9 @@ function harness(
     heartbeatIntervalMs: options.heartbeatIntervalMs ?? 10_000,
     heartbeatTimeoutMs: options.heartbeatTimeoutMs ?? 30_000,
     heartbeatStartupGraceMs: options.heartbeatStartupGraceMs,
-    faultCleanupTimeoutMs: options.faultCleanupTimeoutMs
+    faultCleanupTimeoutMs: options.faultCleanupTimeoutMs,
+    startTimeoutMs: options.startTimeoutMs,
+    requestTimeoutMs: options.requestTimeoutMs
   })
   return { host, worker, supervisor }
 }
@@ -202,6 +206,269 @@ test('register failure kills the new PTY and rejects create', async () => {
   }
 })
 
+test('a create acknowledgement without the started event cannot leave creation hung', async () => {
+  const { host, worker, supervisor } = harness({
+    startTimeoutMs: 30,
+    worker: (request, endpoint) => {
+      if (request.type === 'create') endpoint.respond(request, { pid: 4321 })
+      else defaultWorker(request, endpoint)
+    }
+  })
+  try {
+    await assert.rejects(host.createTerminal(terminal), /started event timed out/)
+    assert.equal(
+      supervisor.requests.some((request) => request.type === 'register'),
+      false
+    )
+    assert.equal(
+      worker.requests.some((request) => request.type === 'kill'),
+      true
+    )
+    worker.setHandler(defaultWorker)
+    assert.equal((await host.createTerminal(terminal)).pid, 4321)
+  } finally {
+    await host.dispose()
+  }
+})
+
+test('a mismatched process id is rejected before supervisor registration', async () => {
+  const { host, worker, supervisor } = harness({
+    worker: (request, endpoint) => {
+      if (request.type === 'create') {
+        endpoint.frame({ type: 'started', terminalId: request.terminalId, pid: 4321 })
+        endpoint.respond(request, { pid: 4322 })
+      } else defaultWorker(request, endpoint)
+    }
+  })
+  try {
+    await assert.rejects(host.createTerminal(terminal), /process id did not match/)
+    assert.equal(
+      supervisor.requests.some((request) => request.type === 'register'),
+      false
+    )
+    assert.equal(
+      worker.requests.some((request) => request.type === 'kill'),
+      true
+    )
+  } finally {
+    await host.dispose()
+  }
+})
+
+test('reservation before recovery prevents duplicate creation and a close before spawn cancels it', async () => {
+  const { host, worker, supervisor } = harness()
+  try {
+    const first = host.createTerminal(terminal)
+    const rejection = assert.rejects(first, /closed.*creation/)
+    await Promise.all([
+      assert.rejects(host.createTerminal(terminal), /already exists/),
+      host.close(terminal.terminalId, 'user')
+    ])
+    await rejection
+    assert.equal(
+      worker.requests.some((request) => request.type === 'create'),
+      false
+    )
+    assert.equal(
+      supervisor.requests.some((request) => request.type === 'register'),
+      false
+    )
+    assert.equal((await host.createTerminal(terminal)).pid, 4321)
+  } finally {
+    await host.dispose()
+  }
+})
+
+test('a close during supervisor registration cannot revive a terminal with a late response', async () => {
+  let registration: Frame | undefined
+  const events: unknown[] = []
+  const { host, supervisor } = harness({
+    supervisor: (request, endpoint) => {
+      if (request.type === 'register') registration = request
+      else defaultSupervisor(request, endpoint)
+    }
+  })
+  host.subscribe((event) => events.push(event))
+  try {
+    const creating = host.createTerminal(terminal)
+    const rejected = assert.rejects(creating, /closed.*creation/)
+    await waitFor(() => registration !== undefined)
+    await host.close(terminal.terminalId, 'user')
+    supervisor.respond(registration!, { registered: true })
+    await rejected
+    assert.deepEqual(events, [])
+    assert.equal(supervisor.requests.filter((request) => request.type === 'terminate').length, 1)
+    supervisor.setHandler(defaultSupervisor)
+    assert.equal((await host.createTerminal(terminal)).pid, 4321)
+  } finally {
+    await host.dispose()
+  }
+})
+
+test('failed supervised termination is not forgotten and can be retried', async () => {
+  let survivors = true
+  const { host, supervisor } = harness({
+    supervisor: (request, endpoint) => {
+      if (request.type === 'terminate' && survivors) {
+        endpoint.respond(request, { allExited: false, survivors: [4321] })
+      } else defaultSupervisor(request, endpoint)
+    }
+  })
+  try {
+    await host.createTerminal(terminal)
+    await assert.rejects(
+      host.close(terminal.terminalId, 'user'),
+      /termination could not be confirmed/
+    )
+    assert.equal(supervisor.requests.filter((request) => request.type === 'forget').length, 0)
+    survivors = false
+    await host.close(terminal.terminalId, 'user')
+    assert.equal(supervisor.requests.filter((request) => request.type === 'forget').length, 1)
+  } finally {
+    await host.dispose()
+  }
+})
+
+test('an explicit forget refusal invalidates stale termination evidence and keeps ownership', async () => {
+  let refuseForget = true
+  const { host, supervisor } = harness({
+    supervisor: (request, endpoint) => {
+      if (request.type === 'forget' && refuseForget) {
+        endpoint.fail(request, 'Registered terminal process termination could not be confirmed')
+      } else defaultSupervisor(request, endpoint)
+    }
+  })
+  try {
+    await host.createTerminal(terminal)
+    await assert.rejects(
+      host.close(terminal.terminalId, 'user'),
+      /termination could not be confirmed/
+    )
+    await assert.rejects(host.createTerminal(terminal), /already exists/)
+    refuseForget = false
+    await host.close(terminal.terminalId, 'user')
+    assert.equal(supervisor.requests.filter((request) => request.type === 'terminate').length, 2)
+    assert.equal(supervisor.requests.filter((request) => request.type === 'forget').length, 2)
+  } finally {
+    await host.dispose()
+  }
+})
+
+test('a lost forget acknowledgement retries forgetting without a second terminate for absent ownership', async () => {
+  let forgotten = false
+  const { host, supervisor } = harness({
+    supervisor: (request, endpoint) => {
+      if (request.type === 'forget') {
+        if (!forgotten)
+          forgotten = true // side effect happened; acknowledgement was lost
+        else endpoint.respond(request, { forgotten: false })
+      } else defaultSupervisor(request, endpoint)
+    }
+  })
+  try {
+    await host.createTerminal(terminal)
+    await assert.rejects(host.close(terminal.terminalId, 'quit'), /forget timed out/)
+    await assert.rejects(host.createTerminal(terminal), /already exists/)
+    await host.close(terminal.terminalId, 'user')
+    assert.equal(supervisor.requests.filter((request) => request.type === 'terminate').length, 1)
+    assert.equal(supervisor.requests.filter((request) => request.type === 'forget').length, 2)
+  } finally {
+    await host.dispose()
+  }
+})
+
+test('closeAll does not report success when a confirmed result is refused at forget', async () => {
+  let refuseForget = true
+  const { host, supervisor } = harness({
+    supervisor: (request, endpoint) => {
+      if (request.type === 'forget' && refuseForget) endpoint.fail(request, 'still running')
+      else defaultSupervisor(request, endpoint)
+    }
+  })
+  try {
+    await host.createTerminal(terminal)
+    await assert.rejects(host.closeAll('user'), /termination could not be confirmed/)
+    await assert.rejects(host.createTerminal(terminal), /already exists/)
+    refuseForget = false
+    await host.close(terminal.terminalId, 'user')
+    assert.equal(supervisor.requests.filter((request) => request.type === 'terminate').length, 1)
+  } finally {
+    await host.dispose()
+  }
+})
+
+test('uncertain registration timeout retains failed ownership instead of permitting id reuse', async () => {
+  const { host, supervisor } = harness({
+    requestTimeoutMs: 30,
+    supervisor: (request, endpoint) => {
+      if (request.type === 'register') return
+      if (request.type === 'terminate')
+        endpoint.respond(request, { allExited: false, survivors: [4321] })
+      else defaultSupervisor(request, endpoint)
+    }
+  })
+  try {
+    await assert.rejects(host.createTerminal(terminal), /register timed out/)
+    assert.equal(supervisor.requests.filter((request) => request.type === 'forget').length, 0)
+    await assert.rejects(host.createTerminal(terminal), /already exists/)
+    supervisor.setHandler(defaultSupervisor)
+    await host.close(terminal.terminalId, 'user')
+    assert.equal((await host.createTerminal(terminal)).pid, 4321)
+  } finally {
+    await host.dispose()
+  }
+})
+
+test('worker kill failure after supervisor confirmation leaves retryable application ownership', async () => {
+  let failKill = true
+  const { host, worker, supervisor } = harness({
+    worker: (request, endpoint) => {
+      if (request.type === 'kill' && failKill) endpoint.fail(request, 'native kill failed')
+      else defaultWorker(request, endpoint)
+    }
+  })
+  try {
+    await host.createTerminal(terminal)
+    await assert.rejects(host.close(terminal.terminalId, 'user'), /cleanup could not be confirmed/)
+    await assert.rejects(host.createTerminal(terminal), /already exists/)
+    failKill = false
+    await host.close(terminal.terminalId, 'user')
+    assert.equal(worker.requests.filter((request) => request.type === 'kill').length, 2)
+    assert.equal(supervisor.requests.filter((request) => request.type === 'terminate').length, 1)
+  } finally {
+    await host.dispose()
+  }
+})
+
+test('retained failed start ownership is bounded until the user can close it', async () => {
+  const { host, worker } = harness({
+    startTimeoutMs: 5,
+    worker: (request, endpoint) => {
+      if (request.type === 'create') endpoint.respond(request, { pid: 4321 })
+      else if (request.type === 'kill') endpoint.fail(request, 'native kill failed')
+      else defaultWorker(request, endpoint)
+    }
+  })
+  try {
+    for (let i = 0; i < 8; i += 1) {
+      await assert.rejects(
+        host.createTerminal({ ...terminal, terminalId: `terminal_${i}` }),
+        /started event timed out/
+      )
+    }
+    await assert.rejects(host.createTerminal({ ...terminal, terminalId: 'terminal_8' }), {
+      code: 'limit_reached'
+    })
+    assert.equal(worker.requests.filter((request) => request.type === 'create').length, 8)
+    worker.setHandler(defaultWorker)
+    await host.close('terminal_0', 'user')
+    await host.createTerminal({ ...terminal, terminalId: 'terminal_8' })
+  } finally {
+    worker.setHandler(defaultWorker)
+    await host.dispose()
+  }
+})
+
 test('input calls for one terminal are written in call order', async () => {
   let firstInput: Frame | undefined
   const { host, worker } = harness({
@@ -230,6 +497,58 @@ test('input calls for one terminal are written in call order', async () => {
     assert.deepEqual(
       worker.requests.filter((request) => request.type === 'input').map((request) => request.data),
       ['first\n', 'second\n']
+    )
+  } finally {
+    await host.dispose()
+  }
+})
+
+test('stalled input is bounded without dropping accepted input or charging the released budget', async () => {
+  let firstInput: Frame | undefined
+  const { host, worker } = harness({
+    worker: (request, endpoint) => {
+      if (request.type === 'input' && !firstInput) firstInput = request
+      else defaultWorker(request, endpoint)
+    }
+  })
+  try {
+    await host.createTerminal(terminal)
+    const data = 'x'.repeat(64 * 1024)
+    const accepted = Array.from({ length: 16 }, () => host.input(terminal.terminalId, data))
+    await assert.rejects(host.input(terminal.terminalId, 'extra'), { code: 'busy' })
+    await waitFor(() => firstInput !== undefined)
+    assert.equal(worker.requests.filter((request) => request.type === 'input').length, 1)
+    worker.respond(firstInput!)
+    await Promise.all(accepted)
+    await host.input(terminal.terminalId, 'after release')
+    assert.equal(worker.requests.filter((request) => request.type === 'input').length, 17)
+  } finally {
+    await host.dispose()
+  }
+})
+
+test('queued input from a retired record is not sent to a replacement terminal id', async () => {
+  let firstInput: Frame | undefined
+  const { host, worker } = harness({
+    worker: (request, endpoint) => {
+      if (request.type === 'input' && !firstInput) firstInput = request
+      else defaultWorker(request, endpoint)
+    }
+  })
+  try {
+    await host.createTerminal(terminal)
+    const first = host.input(terminal.terminalId, 'inflight')
+    const second = assert.rejects(host.input(terminal.terminalId, 'old queued'), /replaced/)
+    await waitFor(() => firstInput !== undefined)
+    await host.close(terminal.terminalId, 'user')
+    await host.createTerminal(terminal)
+    worker.respond(firstInput!)
+    await first
+    await second
+    await host.input(terminal.terminalId, 'new')
+    assert.deepEqual(
+      worker.requests.filter((item) => item.type === 'input').map((item) => item.data),
+      ['inflight', 'new']
     )
   } finally {
     await host.dispose()
@@ -433,7 +752,7 @@ test('worker fault timeout retains cleanup ownership and quarantines new termina
 
 test('quit closeAll stays within its budget when a child never responds', async () => {
   let ignoredTerminateAll = false
-  const { host } = harness({
+  const { host, supervisor } = harness({
     supervisor: (request, endpoint) => {
       if (request.type === 'terminateAll' && !ignoredTerminateAll) {
         ignoredTerminateAll = true
@@ -447,9 +766,31 @@ test('quit closeAll stays within its budget when a child never responds', async 
     const startedAt = performance.now()
     await host.closeAll('quit')
     assert.ok(performance.now() - startedAt <= 1_650)
+    assert.equal(
+      supervisor.requests.some((request) => request.type === 'forget'),
+      false
+    )
   } finally {
     await host.dispose()
   }
+})
+
+test('concurrent dispose calls join the same bounded cleanup', async () => {
+  let termination: Frame | undefined
+  const { host, supervisor } = harness({
+    supervisor: (request, endpoint) => {
+      if (request.type === 'terminateAll') termination = request
+      else defaultSupervisor(request, endpoint)
+    }
+  })
+  await host.createTerminal(terminal)
+  const first = host.dispose()
+  const second = host.dispose()
+  assert.equal(first, second)
+  await waitFor(() => termination !== undefined)
+  supervisor.respond(termination!, { allExited: true, survivors: [] })
+  await Promise.all([first, second])
+  assert.equal(supervisor.requests.filter((request) => request.type === 'terminateAll').length, 1)
 })
 
 test('dispose stays within the quit budget when both children stop answering', async () => {
@@ -471,6 +812,35 @@ test('dispose stays within the quit budget when both children stop answering', a
   assert.ok(performance.now() - startedAt <= 1_500)
   assert.equal(worker.killed, true)
   assert.equal(supervisor.killed, true)
+})
+
+test('unconfirmed supervisor quit gives its existing stdin EOF cleanup the remaining budget', async () => {
+  const { host, supervisor } = harness({
+    supervisor: (request, endpoint) => {
+      if (request.type === 'terminateAll')
+        endpoint.respond(request, { allExited: false, survivors: [4321] })
+      else defaultSupervisor(request, endpoint)
+    }
+  })
+  await host.createTerminal(terminal)
+  let eof = false
+  supervisor.stdin.once('end', () => {
+    eof = true
+    setImmediate(() => supervisor.emit('exit', 1, null))
+  })
+  const start = performance.now()
+  await host.dispose()
+  assert.ok(performance.now() - start <= 1_500)
+  assert.equal(eof, true)
+  assert.equal(
+    supervisor.killed,
+    false,
+    'the internal supervisor completed before the fallback stop'
+  )
+  assert.equal(
+    supervisor.requests.some((request) => request.type === 'forget'),
+    false
+  )
 })
 
 test('malformed and oversized worker frames are ignored', async () => {

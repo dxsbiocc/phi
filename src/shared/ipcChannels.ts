@@ -300,6 +300,7 @@ export const IPC = {
     fork: 'sessions:fork',
     generateTitle: 'sessions:generateTitle',
     homeActivity: 'sessions:homeActivity',
+    historyPage: 'sessions:historyPage',
     list: 'sessions:list',
     rename: 'sessions:rename',
     switch: 'sessions:switch',

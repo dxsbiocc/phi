@@ -1,10 +1,11 @@
 import type { RenderGroup } from './chatRenderGroups'
 import {
-  chatVirtualWindow,
+  createChatVirtualWindowIndex,
   type ChatVirtualItem,
   type ChatVirtualViewport,
   type ChatVirtualWindow
 } from './chatVirtualization'
+import { queryVirtualWindow, type VirtualWindowIndex } from './virtualWindow'
 import type { ChatItem, ChatMessage } from '../types'
 
 export const MAX_RETAINED_VIRTUAL_ROW_HEIGHTS = 2000
@@ -19,9 +20,21 @@ export function resolveChatVirtualWindow<T extends ChatVirtualItem>(
   viewport: ChatVirtualViewport,
   isStuckToBottom: boolean
 ): ChatVirtualWindow<T> {
-  const raw = chatVirtualWindow(items, heights, viewport)
-  if (!isStuckToBottom || raw.endIndex >= items.length) return raw
-  return chatVirtualWindow(items, heights, {
+  return resolveIndexedChatVirtualWindow(
+    createChatVirtualWindowIndex(items, heights),
+    viewport,
+    isStuckToBottom
+  )
+}
+
+export function resolveIndexedChatVirtualWindow<T extends ChatVirtualItem>(
+  index: VirtualWindowIndex<T>,
+  viewport: ChatVirtualViewport,
+  isStuckToBottom: boolean
+): ChatVirtualWindow<T> {
+  const raw = queryVirtualWindow(index, viewport)
+  if (!isStuckToBottom || raw.endIndex >= index.items.length) return raw
+  return queryVirtualWindow(index, {
     scrollTop: raw.totalHeight,
     viewportHeight: viewport.viewportHeight
   })
@@ -97,7 +110,7 @@ export function reuseEqualMap<K, V>(
 
 export function pruneVirtualRowHeights(
   heights: Record<string, number>,
-  validKeys: ReadonlySet<string>,
+  validKeys: Pick<ReadonlySet<string>, 'has'>,
   maxEntries = MAX_RETAINED_VIRTUAL_ROW_HEIGHTS
 ): Record<string, number> {
   const keys = Object.keys(heights)
@@ -132,7 +145,7 @@ export function pruneVirtualRowHeights(
 export function mergeVirtualRowHeights(
   base: Record<string, number>,
   pending: Readonly<Record<string, number>>,
-  validKeys: ReadonlySet<string>,
+  validKeys: Pick<ReadonlySet<string>, 'has'>,
   maxEntries = MAX_RETAINED_VIRTUAL_ROW_HEIGHTS
 ): Record<string, number> {
   const prunedBase = pruneVirtualRowHeights(base, validKeys, maxEntries)

@@ -1,4 +1,7 @@
-import type { ChatItem } from '../types'
+import {
+  reverseChatTranscriptItems,
+  type ChatTranscriptSource
+} from '../features/chat/lib/chatTranscriptSource'
 
 function cleanSuggestedActionLine(line: string): string {
   return line
@@ -109,9 +112,10 @@ export function stripSuggestedNextActionFromText(content: string): string {
   return stripTrailingSuggestedActionSection(lines, lastNonEmptyIndex) ?? content
 }
 
-export function suggestedNextActionPlaceholderFromMessages(messages: ChatItem[]): string | null {
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const item = messages[index]
+export function suggestedNextActionPlaceholderFromMessages(
+  messages: ChatTranscriptSource
+): string | null {
+  for (const item of reverseChatTranscriptItems(messages)) {
     if (item.role !== 'assistant') continue
     const action = suggestedNextActionFromText(item.content)
     if (action) return action

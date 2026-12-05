@@ -3,9 +3,9 @@ import { useEffect } from 'react'
 import { appCopy } from '../appCopy'
 import { chatItemsFromSessionMessages } from '../chatItems'
 import { orderSessionsForDisplay } from '../sessionOrder'
-import type { CurrentSession, Project, SessionSummary } from '../../types'
+import type { CurrentSession, Project, SessionRuntimeState, SessionSummary } from '../../types'
 import type { RendererApi } from '../../types'
-import { useSessionStore } from '../../stores/sessionStore'
+import { captureSessionRuntimeSnapshot, useSessionStore } from '../../stores/sessionStore'
 
 /**
  * First paint: who the window is, and what was open when it closed.
@@ -25,7 +25,11 @@ export type AppBootstrapDeps = {
     | 'getCurrentSession'
     | 'listProjects'
   >
-  mergeSessionSummariesRuntimeState: (sessions: SessionSummary[], cwd: string) => SessionSummary[]
+  mergeSessionSummariesRuntimeState: (
+    sessions: SessionSummary[],
+    cwd: string,
+    runtimeAtReadStart?: ReadonlyMap<string, SessionRuntimeState>
+  ) => SessionSummary[]
   applyCurrentSession: (
     current: CurrentSession,
     options?: { resetSending?: boolean },
@@ -73,6 +77,7 @@ export function useAppBootstrap(deps: AppBootstrapDeps): void {
 
   useEffect(() => {
     const selectionAtStart = useSessionStore.getState()
+    const runtimeAtReadStart = captureSessionRuntimeSnapshot()
     void (async () => {
       const [sessionList, current, projectList] = await Promise.all([
         rendererApi.listSessions(),
@@ -80,7 +85,9 @@ export function useAppBootstrap(deps: AppBootstrapDeps): void {
         rendererApi.listProjects()
       ])
       setSessions(
-        orderSessionsForDisplay(mergeSessionSummariesRuntimeState(sessionList, current.cwd))
+        orderSessionsForDisplay(
+          mergeSessionSummariesRuntimeState(sessionList, current.cwd, runtimeAtReadStart)
+        )
       )
       const selected = useSessionStore.getState()
       if (

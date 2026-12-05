@@ -816,3 +816,88 @@ test('a step that failed with an error is retried with that error', async () => 
   await waitFor(() => app.runner.runs.length === 2)
   assert.match(app.runner.runs[1]!.input.task, /## Previous attempt[\s\S]*Error: read timed out/)
 })
+
+test('durable terminal runs release executor state after the queue drains', async () => {
+  const runner = new FakeRunner()
+  const saved = new Map<string, PlanRunState>()
+  const executor = createPlanExecutor({
+    runner,
+    store: {
+      write(state) {
+        saved.set(state.id, structuredClone(state))
+      },
+      read(_sessionId, runId) {
+        return saved.get(runId) ?? null
+      }
+    },
+    events: { emit: () => undefined },
+    clock: () => '2026-01-01T00:00:00.000Z',
+    ids: () => 'durable-run'
+  })
+  await executor.start(spec([step('a')]), 'session-1')
+  succeed(runner.runs[0]!)
+  await waitFor(() => executor.get('durable-run') === undefined)
+  assert.equal(saved.get('durable-run')?.status, 'completed')
+  await assert.rejects(executor.start(spec([step('a')]), 'session-1'), /already exists/)
+})
+
+test('a terminal state whose persistence fails is kept in memory, not discarded', async () => {
+  const runner = new FakeRunner()
+  const saved = new Map<string, PlanRunState>()
+  const errors: string[] = []
+  const executor = createPlanExecutor({
+    runner,
+    store: {
+      write(state) {
+        if (state.status === 'completed') throw new Error('terminal write failed')
+        saved.set(state.id, structuredClone(state))
+      },
+      read(_sessionId, runId) {
+        return saved.get(runId) ?? null
+      }
+    },
+    events: {
+      emit(event) {
+        if (event.type === 'executor_error') errors.push(event.error)
+      }
+    },
+    clock: () => '2026-01-01T00:00:00.000Z',
+    ids: () => 'durable-run'
+  })
+  await executor.start(spec([step('a')]), 'session-1')
+  succeed(runner.runs[0]!)
+  await waitFor(() => errors.length === 1)
+  assert.equal(executor.get('durable-run')?.status, 'completed')
+  assert.equal(saved.get('durable-run')?.status, 'running')
+})
+
+test('durable stopped runs release executor state without waking follow-up execution', async () => {
+  const runner = new FakeRunner()
+  const saved = new Map<string, PlanRunState>()
+  const finished: string[] = []
+  const executor = createPlanExecutor({
+    runner,
+    store: {
+      write(state) {
+        saved.set(state.id, structuredClone(state))
+      },
+      read(_sessionId, runId) {
+        return saved.get(runId) ?? null
+      }
+    },
+    events: {
+      emit(event) {
+        if (event.type === 'run_finished') finished.push(event.state.id)
+      }
+    },
+    clock: () => '2026-01-01T00:00:00.000Z',
+    ids: () => 'durable-run'
+  })
+  await executor.start(spec([step('a')]), 'session-1')
+  assert.equal((await executor.stop('durable-run')).status, 'stopped')
+  await waitFor(() => executor.get('durable-run') === undefined)
+  succeed(runner.runs[0]!)
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  assert.equal(saved.get('durable-run')?.status, 'stopped')
+  assert.deepEqual(finished, [])
+})

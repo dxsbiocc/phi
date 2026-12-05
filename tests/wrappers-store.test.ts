@@ -15,6 +15,7 @@ import {
   getWrappersRootDir,
   listWrapperPlans,
   listWrapperRuns,
+  onWrapperRunWritten,
   readGlobalWrapperAuditEvents,
   readWrapperPlan,
   readWrapperRun,
@@ -195,4 +196,30 @@ test('getWrappersRootDir stays scoped under the given agent dir', () => {
 test('redactSecretsDeep leaves non-secret values untouched', () => {
   const input = { wrapperId: 'phi/ngs/fastq-qc', threads: 4 }
   assert.deepEqual(redactSecretsDeep(input), input)
+})
+
+test('Wrapper write notification is scoped to the successfully persisted record', () => {
+  withPhiDir((agentDir) => {
+    const observed: string[] = []
+    const stopBroken = onWrapperRunWritten(() => {
+      throw new Error('broken display')
+    })
+    const stop = onWrapperRunWritten((runId, directory) => {
+      assert.equal(directory, agentDir)
+      assert.equal(readWrapperRun(runId, directory)?.runId, runId)
+      observed.push(runId)
+    })
+    try {
+      const first = sampleRun()
+      writeWrapperRun(first, agentDir)
+      writeWrapperRun({ ...first, state: 'completed' }, agentDir)
+      assert.deepEqual(observed, [first.runId, first.runId])
+      stop()
+      writeWrapperRun({ ...first, state: 'failed' }, agentDir)
+      assert.deepEqual(observed, [first.runId, first.runId])
+    } finally {
+      stop()
+      stopBroken()
+    }
+  })
 })

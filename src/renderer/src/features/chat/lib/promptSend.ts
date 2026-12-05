@@ -267,6 +267,7 @@ export async function sendPrompt(
 ): Promise<boolean> {
   const images = options.images ?? []
   const followUp = options.followUp === true
+  if (options.shouldDispatch && !options.shouldDispatch()) return false
   if (!canSend(deps, text, images, followUp)) return false
 
   const ownsSendingState = !followUp || !deps.isSendingRef.current

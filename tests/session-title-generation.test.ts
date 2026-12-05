@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   buildSessionTitlePrompt,
+  collectSessionTitleContext,
   normalizeSessionTitle,
   SessionTitleGenerator,
   type SessionTitleRequest
@@ -12,6 +13,32 @@ const input = {
   userMessage: '帮我分析单细胞数据，比较不同数据集的质控参数',
   assistantMessage: '可以根据原始计数和归一化表达矩阵分别设置参数。'
 }
+
+test('title context retains the first meaningful user topic and first finalized reply', () => {
+  const events = [
+    { type: 'user_message', content: '' },
+    { type: 'user_message', content: '你好！' },
+    { type: 'assistant_message_finalized', content: '' },
+    { type: 'user_message', content: 'Analyze the project files' },
+    { type: 'user_message', content: 'Later topic' },
+    { type: 'assistant_message_finalized', content: 'Later reply' }
+  ]
+  assert.deepEqual(collectSessionTitleContext(events), {
+    firstUserMessage: '你好！',
+    userMessage: 'Analyze the project files',
+    assistantMessage: ''
+  })
+  assert.equal(collectSessionTitleContext([]), null)
+})
+
+test('title context still detects history corruption after collecting source material', () => {
+  function* events(): IterableIterator<{ type: string; content: string }> {
+    yield { type: 'user_message', content: 'Project analysis' }
+    yield { type: 'assistant_message_finalized', content: 'Done' }
+    throw new Error('corrupt log')
+  }
+  assert.throws(() => collectSessionTitleContext(events()), /corrupt log/)
+})
 
 test('title prompt bounds source material and requires a concise title-only response', () => {
   const prompt = buildSessionTitlePrompt({

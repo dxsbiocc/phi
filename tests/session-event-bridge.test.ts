@@ -15,7 +15,9 @@ import {
   type SessionEventStoreState
 } from '../src/renderer/src/features/chat/lib/sessionEventBridge'
 import {
+  cacheSessionAgentEventState,
   clearPendingApprovals,
+  isSessionAgentEventHistoryComplete,
   pendingApprovalsBySession,
   pendingUserInteractionsBySession,
   removePendingApproval,
@@ -204,7 +206,7 @@ const approval = (overrides: Partial<ToolApprovalRequest> = {}): ToolApprovalReq
 
 test('an event for the active session drives both the visible timeline and its runtime state', () => {
   const h = harness()
-  handleAgentEvent(h.deps, runStarted())
+  handleAgentEvent(h.deps, runStarted({ createdAt: '2026-12-01T00:00:00.000Z' }))
   assert.deepEqual(h.writes, [
     'scheduleRefresh',
     'runtime',
@@ -247,6 +249,30 @@ test('a run started while sending materializes the fresh session as the active o
   )
   assert.equal(h.state.activePhiSessionId, 'phi-new')
   assert.equal(h.state.activeSessionPath, '/new.jsonl')
+})
+
+test('materialized fresh sessions carry the history completeness of their active source', () => {
+  const freshKey = sessionStateKey({
+    phiSessionId: null,
+    path: null,
+    cwd: '/project',
+    sessionGeneration: 4
+  })
+  const h = harness(
+    {
+      activePhiSessionId: null,
+      activeSessionPath: null,
+      activeSessionGeneration: 4,
+      activeAgentEventStateKey: freshKey
+    },
+    true
+  )
+  cacheSessionAgentEventState(freshKey, h.state.agentEventState, { historyComplete: true })
+  handleAgentEvent(
+    h.deps,
+    runStarted({ phiSessionId: 'phi-new', sessionPath: '/new.jsonl', sessionGeneration: 4 })
+  )
+  assert.ok(isSessionAgentEventHistoryComplete(h.state.activeAgentEventStateKey!))
 })
 
 test('the same run started event does not materialize anything when no send is in flight', () => {

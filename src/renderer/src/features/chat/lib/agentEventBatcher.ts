@@ -1,16 +1,13 @@
-import { isRecord } from '../../../../../shared/guards'
 import { extractToolText } from '../../../lib/chatItems'
 import { sessionStateKeyFromAgentEvent } from '../../../stores/sessionStore'
 import type { AgentEventSummary } from '../../../types'
+import { isPlainToolOutputUpdate } from './plainToolOutputUpdate'
 
 export const DEFAULT_AGENT_EVENT_BATCH_WINDOW_MS = 32
 
 type CoalesceKind = 'text_delta' | 'thinking_delta' | 'tool_update'
 
 interface QueuedDeltaEntry {
-  sessionKey: string
-  kind: CoalesceKind
-  slotKey: string
   event: AgentEventSummary
   /**
    * True for the first thinking_delta queued for a slot when a subsequent
@@ -43,13 +40,6 @@ export interface AgentEventBatcher {
   pendingCount: () => number
 }
 
-function isStructuralToolUpdate(event: AgentEventSummary): boolean {
-  if (!isRecord(event.partialResult)) return false
-  const details = event.partialResult.details
-  if (!isRecord(details)) return false
-  return details.kind === 'agent_step' || details.kind === 'agent_named'
-}
-
 function coalesceKindOf(event: AgentEventSummary): CoalesceKind | null {
   if (event.type === 'message_update' && event.message?.role === 'assistant') {
     const ame = event.assistantMessageEvent
@@ -62,29 +52,16 @@ function coalesceKindOf(event: AgentEventSummary): CoalesceKind | null {
     return null
   }
 
-  if (
-    event.type === 'tool_execution_update' &&
-    typeof event.toolCallId === 'string' &&
-    !isStructuralToolUpdate(event)
-  ) {
+  if (isPlainToolOutputUpdate(event)) {
     return 'tool_update'
   }
 
   return null
 }
 
-/** True when an agent event is a high-frequency streaming delta safe to coalesce within a frame. */
+/** True when a modern session event is a streaming delta safe to coalesce within a frame. */
 export function isCoalescableAgentEvent(event: AgentEventSummary): boolean {
-  return coalesceKindOf(event) !== null
-}
-
-function batchSessionKey(event: AgentEventSummary): string {
-  const key = sessionStateKeyFromAgentEvent(event)
-  if (key) return key
-  const path = typeof event.sessionPath === 'string' ? event.sessionPath : ''
-  const cwd = typeof event.cwd === 'string' ? event.cwd : ''
-  const gen = typeof event.sessionGeneration === 'number' ? String(event.sessionGeneration) : ''
-  return `keyless:${path}\0${cwd}\0${gen}`
+  return Boolean(event.phiSessionId) && coalesceKindOf(event) !== null
 }
 
 function slotKeyFor(sessionKey: string, kind: CoalesceKind, event: AgentEventSummary): string {
@@ -128,18 +105,15 @@ function coalesceIntoQueue(
   queue: QueuedDeltaEntry[],
   tailIndexBySlot: Map<string, number>,
   event: AgentEventSummary,
-  kind: CoalesceKind
+  kind: CoalesceKind,
+  sessionKey: string
 ): boolean {
-  const sessionKey = batchSessionKey(event)
   const slotKey = slotKeyFor(sessionKey, kind, event)
   const existingIndex = tailIndexBySlot.get(slotKey)
 
   if (existingIndex === undefined) {
     tailIndexBySlot.set(slotKey, queue.length)
     queue.push({
-      sessionKey,
-      kind,
-      slotKey,
       event,
       ...(kind === 'thinking_delta' ? { thinkingSeed: true } : {})
     })
@@ -159,7 +133,7 @@ function coalesceIntoQueue(
       // Keep the seed entry at the earliest timestamp so thinkingStartedAtMs/createdAt match
       // unbatched execution, and coalesce all remaining deltas in this window into one tail entry.
       tailIndexBySlot.set(slotKey, queue.length)
-      queue.push({ sessionKey, kind, slotKey, event, thinkingSeed: false })
+      queue.push({ event, thinkingSeed: false })
       return false
     }
     existing.event = mergeDeltaEvent(existing.event, event, true)
@@ -216,8 +190,12 @@ export function createAgentEventBatcher(options: AgentEventBatcherOptions): Agen
   return {
     push(event: AgentEventSummary): void {
       const kind = coalesceKindOf(event)
-      if (kind !== null) {
-        if (coalesceIntoQueue(queue, tailIndexBySlot, event, kind)) ensureScheduled()
+      // Legacy events without a canonical Phi identity may belong to the same active
+      // session as a keyed delta. Flush before routing them to prevent AB + X = ABX
+      // when the real stream order was A, X, B.
+      const sessionKey = event.phiSessionId && sessionStateKeyFromAgentEvent(event)
+      if (kind !== null && sessionKey) {
+        if (coalesceIntoQueue(queue, tailIndexBySlot, event, kind, sessionKey)) ensureScheduled()
         return
       }
       flush()

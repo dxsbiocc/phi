@@ -242,6 +242,12 @@
       "plan": "keep"
     },
     {
+      "file": "tests/helpers/local-sdk-fixture-context.ts",
+      "specifiers": ["@oh-my-pi/pi-ai", "@oh-my-pi/pi-coding-agent"],
+      "purpose": "Real SDK auth and model registry for the static-model automatic availability fixture; explicit test-only catalogue and credential usage transport rejection",
+      "plan": "keep"
+    },
+    {
       "file": "tests/helpers/model-gateway-sdk-child.ts",
       "specifiers": ["@oh-my-pi/pi-ai", "@oh-my-pi/pi-coding-agent"],
       "purpose": "T11 private Bun SDK oracle uses real AuthStorage and ModelRegistry for synthetic loopback API-key, auth-none and OAuth-refresh parity; no production import outside the engine",

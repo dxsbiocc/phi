@@ -612,6 +612,7 @@ type HarnessResult = {
   updatedProjectDefaults: Array<Record<string, unknown>>
   updatedSessionManifests: Array<{ sessionId: string; patch: Record<string, unknown> }>
   appendedSessionEvents: AppendedSessionEvent[]
+  titleHistoryReads: string[]
   setInstalledPhiPlugins: (plugins: unknown[]) => void
   wrapperJobFinishListeners: Array<(run: unknown, status: unknown) => void>
   osNotifications: Array<{ title: string; body: string }>
@@ -780,6 +781,37 @@ async function harness(
   const updatedProjectDefaults: Array<Record<string, unknown>> = []
   const updatedSessionManifests: Array<{ sessionId: string; patch: Record<string, unknown> }> = []
   const appendedSessionEvents: AppendedSessionEvent[] = []
+  const titleHistoryReads: string[] = []
+  const readMockSessionEvents = (sessionId: string): Array<Record<string, unknown>> =>
+    sessionId === 'phi-existing'
+      ? [
+          {
+            eventId: 'event-user-existing',
+            sessionId,
+            createdAt: '2026-09-05T00:00:00.000Z',
+            type: 'user_message',
+            runId: 'run-existing',
+            content: 'phi user'
+          },
+          {
+            eventId: 'event-existing',
+            sessionId,
+            createdAt: '2026-09-05T00:00:00.000Z',
+            type: 'tool_call_completed',
+            runId: 'run-existing',
+            toolCallId: 'tool-existing',
+            toolName: 'bash',
+            output: 'restored'
+          }
+        ]
+      : appendedSessionEvents
+          .filter((entry) => entry.sessionId === sessionId)
+          .map((entry, index) => ({
+            eventId: `event-${index + 1}`,
+            sessionId,
+            createdAt: '2026-09-05T00:00:00.000Z',
+            ...entry.event
+          }))
   const enablementGlobal: Record<string, boolean> = {}
   const enablementProjects: Record<string, Record<string, boolean>> = {}
   let installedPhiPlugins: unknown[] = []
@@ -986,7 +1018,10 @@ async function harness(
   const previewRealpaths = new Map<string, string>([
     ['/projects/current/link-out.txt', '/projects/other/secret.txt']
   ])
-  const previewFileDescriptors = new Map<number, { path: string; content: Buffer }>()
+  const previewFileDescriptors = new Map<
+    number,
+    { path: string; content: Buffer; offset: number }
+  >()
   let nextPreviewFileDescriptor = 100
   const runtimeSessionCwds = new Map<string, string>()
   const noop = (): undefined => undefined
@@ -1838,7 +1873,7 @@ async function harness(
         const content = previewFiles.get(target)
         if (!content) throw new Error(`ENOENT ${target}`)
         const fd = nextPreviewFileDescriptor++
-        previewFileDescriptors.set(fd, { path: target, content })
+        previewFileDescriptors.set(fd, { path: target, content, offset: 0 })
         return fd
       },
       readSync: (
@@ -1846,13 +1881,14 @@ async function harness(
         buffer: Buffer,
         offset: number,
         length: number,
-        position: number | null
+        position: number | bigint | null
       ): number => {
         const file = previewFileDescriptors.get(fd)
         if (!file) throw new Error(`EBADF ${fd}`)
-        const start = typeof position === 'number' ? position : 0
+        const start = position === null ? file.offset : Number(position)
         const chunk = file.content.subarray(start, start + length)
         chunk.copy(buffer, offset)
+        if (position === null) file.offset += chunk.byteLength
         previewReadRequests.push({ filePath: file.path, length })
         return chunk.byteLength
       },
@@ -1888,12 +1924,19 @@ async function harness(
         }
         return realpath
       },
-      statSync: (
-        filePath: string
-      ): { isDirectory: () => boolean; isFile: () => boolean; size: number } => {
+      fstatSync: (fd: number): { size: bigint } => {
+        const file = previewFileDescriptors.get(fd)
+        if (!file) throw new Error(`EBADF ${fd}`)
+        return { size: BigInt(file.content.byteLength) }
+      },
+      statSync: (filePath: string, options?: { bigint?: boolean }): Record<string, unknown> => {
         const target = path.resolve(filePath)
         const content = previewFiles.get(target)
         const directory = previewDirectories.get(target)
+        if (options?.bigint) {
+          if (!content) throw new Error(`ENOENT ${target}`)
+          return { size: BigInt(content.byteLength), ino: 1n, dev: 1n, mtimeNs: 1n, ctimeNs: 1n }
+        }
         return {
           isDirectory: () => Boolean(directory),
           isFile: () => Boolean(content),
@@ -3622,6 +3665,7 @@ async function harness(
       }
     },
     './agent/wrappers/store': {
+      onWrapperRunWritten: () => () => undefined,
       readWrapperPlan: () => wrapperPlan,
       listWrapperRuns: (): unknown[] => [],
       readWrapperRun: (): undefined => undefined,
@@ -4738,36 +4782,17 @@ async function harness(
             ...patches
           )
         }),
-      readSessionEvents: (sessionId: string) =>
-        sessionId === 'phi-existing'
-          ? [
-              {
-                eventId: 'event-user-existing',
-                sessionId,
-                createdAt: '2026-09-05T00:00:00.000Z',
-                type: 'user_message',
-                runId: 'run-existing',
-                content: 'phi user'
-              },
-              {
-                eventId: 'event-existing',
-                sessionId,
-                createdAt: '2026-09-05T00:00:00.000Z',
-                type: 'tool_call_completed',
-                runId: 'run-existing',
-                toolCallId: 'tool-existing',
-                toolName: 'bash',
-                output: 'restored'
-              }
-            ]
-          : appendedSessionEvents
-              .filter((entry) => entry.sessionId === sessionId)
-              .map((entry, index) => ({
-                eventId: `event-${index + 1}`,
-                sessionId,
-                createdAt: '2026-09-05T00:00:00.000Z',
-                ...entry.event
-              })),
+      getMessagesPath: (sessionId: string): string => {
+        const file = path.resolve('/fake-home', 'sessions', sessionId, 'messages.jsonl')
+        const lines = readMockSessionEvents(sessionId).map((event) => JSON.stringify(event))
+        previewFiles.set(file, Buffer.from(`${lines.join('\n')}\n`))
+        return file
+      },
+      readSessionEvents: readMockSessionEvents,
+      iterateSessionEvents: (sessionId: string) => {
+        titleHistoryReads.push(sessionId)
+        return readMockSessionEvents(sessionId)[Symbol.iterator]()
+      },
       persistToolOutput: (
         sessionId: string,
         input: { runId: string; toolCallId: string; output: string; inlineLimit?: number }
@@ -4907,8 +4932,12 @@ async function harness(
     './agent/session/current-session-reads',
     './agent/session/host-agent-execution-persistence',
     './agent/session/legacy-remote-session',
+    './agent/session/manifest-cache',
     './agent/session/message-text',
     './agent/session/phi-timeline-messages',
+    './agent/session/session-event-log',
+    './agent/session/session-history-page',
+    './agent/session/session-path',
     './agent/session/model-selection-target',
     './agent/session/prompt-run-execution',
     './agent/session/prompt-target-control',
@@ -5101,6 +5130,7 @@ async function harness(
     updatedProjectDefaults,
     updatedSessionManifests,
     appendedSessionEvents,
+    titleHistoryReads,
     wrapperJobFinishListeners,
     hostHandlers,
     setAgentInteractionResponse: (response): void => {
@@ -7769,6 +7799,7 @@ const expectedStartupRegistrationOrder = [
   'sessions:list',
   'sessions:homeActivity',
   'sessions:current',
+  'sessions:historyPage',
   'sessions:contextUsage',
   'sessions:autoCompactionSettings',
   'sessions:autoCompactionSettings:set',
@@ -8776,6 +8807,15 @@ test('main IPC: switching sessions includes stored Phi timeline events', async (
     return session
   })
 
+  // The persisted session is visible through both registry lookup routes, as on disk.
+  app.createdPhiSessions.push({
+    sessionId: 'phi-existing',
+    kind: 'ordinary',
+    cwd: '/projects/with-phi-events',
+    cwdRealPath: '/projects/with-phi-events',
+    runtimeSessionPath: 'with-phi-events',
+    permissionMode: 'auto'
+  })
   const result = (await app.invoke('sessions:switch', 'with-phi-events')) as { messages: unknown[] }
 
   assert.deepEqual(result.messages, [
@@ -8803,6 +8843,85 @@ test('main IPC: switching sessions includes stored Phi timeline events', async (
       output: 'restored'
     }
   ])
+})
+
+test('main IPC: opt-in history paging preserves the complete fallback and rejects stale cursors', async () => {
+  const app = await harness()
+  const owner = (await app.invoke('sessions:create')) as { path: string; phiSessionId: string }
+  app.appendedSessionEvents.push({
+    sessionId: owner.phiSessionId,
+    event: { type: 'user_message', runId: 'run-1', content: 'complete fallback history' }
+  })
+  const full = (await app.invoke('sessions:switch', owner.path)) as {
+    messages: unknown[]
+  }
+  const optedIn = (await app.invoke('sessions:switch', owner.path, { history: 'paged' })) as {
+    messages: unknown[]
+    historyPage?: unknown
+    sessionGeneration: number
+  }
+  assert.equal(optedIn.historyPage, undefined)
+  assert.deepEqual(optedIn.messages, full.messages)
+  const invalid = {
+    path: owner.path,
+    sessionGeneration: optedIn.sessionGeneration,
+    version: 'missing-snapshot',
+    before: '0'
+  }
+  assert.equal(await app.invoke('sessions:historyPage', invalid), null)
+  assert.equal(await app.invoke('sessions:historyPage', { ...invalid, before: [] }), null)
+  await assert.rejects(app.invokeFromForeign('sessions:historyPage', invalid), /authorized/)
+})
+
+test('main IPC: canonical history pages reconstruct the same complete timeline', async () => {
+  const app = await harness()
+  const owner = (await app.invoke('sessions:create')) as { path: string; phiSessionId: string }
+  const manifest = app.createdPhiSessions.find((item) => item.sessionId === owner.phiSessionId)!
+  for (let turn = 0; turn < 45; turn++) {
+    const runId = `run-${turn}`
+    for (const event of [
+      { type: 'user_message', runId, content: `question ${turn}` },
+      { type: 'run_started', runId },
+      { type: 'assistant_message_finalized', runId, content: `answer ${turn}` },
+      { type: 'run_completed', runId, durationMs: 15 }
+    ]) {
+      app.appendedSessionEvents.push({ sessionId: owner.phiSessionId, event })
+    }
+  }
+  manifest.messageCount = 180
+  const full = (await app.invoke('sessions:switch', owner.path)) as { messages: unknown[] }
+  const first = (await app.invoke('sessions:switch', owner.path, { history: 'paged' })) as {
+    messages: unknown[]
+    sessionGeneration: number
+    historyPage: { before: string | null; version: string }
+  }
+  assert.ok(first.historyPage?.before)
+  assert.ok(first.messages.length < full.messages.length)
+  let cursor = first.historyPage
+  let transcript = first.messages
+  while (cursor.before !== null) {
+    const page = (await app.invoke('sessions:historyPage', {
+      path: owner.path,
+      sessionGeneration: first.sessionGeneration,
+      version: cursor.version,
+      before: cursor.before
+    })) as { messages: unknown[]; historyPage: typeof cursor }
+    assert.ok(page)
+    assert.equal(page.historyPage.version, cursor.version)
+    transcript = [...page.messages, ...transcript]
+    cursor = page.historyPage
+  }
+  assert.deepEqual(transcript, full.messages)
+  await app.invoke('sessions:create')
+  assert.equal(
+    await app.invoke('sessions:historyPage', {
+      path: owner.path,
+      sessionGeneration: first.sessionGeneration,
+      version: first.historyPage.version,
+      before: first.historyPage.before
+    }),
+    null
+  )
 })
 
 test('main IPC: forking validates the selected user turn and returns the new Phi session', async () => {
@@ -15724,7 +15843,7 @@ test('AI session titles: a failed request leaves the fallback and retries on a l
       return '项目分析修复'
     }
   })
-  const owner = (await app.invoke('sessions:create')) as { path: string }
+  const owner = (await app.invoke('sessions:create')) as { path: string; phiSessionId: string }
   await app.invoke('agent:prompt', '修复项目分析流程中的异常')
   await tick()
   assert.deepEqual(app.renamedSessions, [])
@@ -15734,6 +15853,11 @@ test('AI session titles: a failed request leaves the fallback and retries on a l
   await app.invoke('agent:prompt', '查看最终结果')
   await tick()
   assert.equal(attempts, 2, 'successful AI titles are generated once')
+  assert.deepEqual(
+    app.titleHistoryReads,
+    [owner.phiSessionId, owner.phiSessionId],
+    'already named conversations no longer scan the event log on each turn'
+  )
 })
 
 test('AI session titles: manual generation suggests an editable title without saving it', async () => {
@@ -15749,8 +15873,14 @@ test('AI session titles: manual generation suggests an editable title without sa
   await app.invoke('agent:prompt', '检查单细胞质控参数\n\n引用文件：\n- `/private/data.h5ad`')
   await tick()
   assert.equal(requests.length, 0, 'manual titles are protected from automatic requests')
+  assert.deepEqual(
+    app.titleHistoryReads,
+    [],
+    'manual titles do not read history on automatic checks'
+  )
   assert.equal(await app.invoke('sessions:generateTitle', owner.path), '单细胞质控分析')
   assert.equal(requests.length, 1)
+  assert.equal(app.titleHistoryReads.length, 1, 'explicit title generation still reads the log')
   assert.match(requests[0].prompt, /检查单细胞质控参数/)
   assert.doesNotMatch(requests[0].prompt, /private\/data/)
   assert.deepEqual(app.renamedSessions, [{ path: owner.path, name: '已有的手动标题' }])
@@ -15797,6 +15927,11 @@ test('AI session titles: runtime generation uses the selected model and disposab
   assert.equal(options.thinkingLevel, 'minimal')
   const titleSession = app.sessions.find((entry) => entry.sessionFile === 'in-memory')
   assert.ok(titleSession?.disposed)
+  assert.equal(
+    app.titleHistoryReads.length,
+    1,
+    'runtime model selection does not scan the log again'
+  )
   assert.match(titleSession.promptTexts[0], /分析单细胞数据/)
   assert.deepEqual(app.renamedSessions, [{ path: owner.path, name: '单细胞质控分析' }])
   assert.equal(

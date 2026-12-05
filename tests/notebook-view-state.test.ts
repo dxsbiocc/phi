@@ -4,6 +4,9 @@ import { runInNewContext } from 'node:vm'
 import test from 'node:test'
 import ts from 'typescript'
 import {
+  indexedNotebookViewAnchor,
+  indexedNotebookViewScrollTop,
+  notebookActiveVirtualOutlineId,
   notebookViewStateKey,
   rememberNotebookViewState,
   notebookViewAnchor,
@@ -12,6 +15,7 @@ import {
   type NotebookViewStateStore
 } from '../src/renderer/src/features/analysis/lib/notebookViewState'
 import * as viewStateLibrary from '../src/renderer/src/features/analysis/lib/notebookViewState'
+import * as virtualization from '../src/renderer/src/features/analysis/lib/notebookVirtualization'
 
 const cells = Array.from({ length: 64 }, (_, index) => ({ id: `cell-${index}` }))
 const rowHeights = Object.fromEntries(cells.map((cell, index) => [cell.id, 100 + (index % 4) * 70]))
@@ -46,6 +50,52 @@ test('a stable cell anchor follows row resizing and falls back safely when its c
   const taller = { ...rowHeights, 'cell-0': rowHeights['cell-0'] + 200 }
   assert.equal(notebookViewScrollTop(saved, cells, taller), 4500)
   assert.equal(notebookViewScrollTop(saved, [], {}), 4300)
+})
+
+test('indexed notebook anchors preserve half-open row boundaries and out-of-range positions', () => {
+  const index = virtualization.createNotebookVirtualWindowIndex(cells, rowHeights)
+  for (const offset of [
+    -30,
+    0,
+    ...index.offsets.flatMap((top) => [top - 1, top, top + 1]),
+    index.totalHeight + 500
+  ]) {
+    assert.deepEqual(
+      indexedNotebookViewAnchor(index, offset),
+      notebookViewAnchor(cells, rowHeights, offset)
+    )
+  }
+  assert.equal(
+    indexedNotebookViewAnchor(virtualization.createNotebookVirtualWindowIndex([], {}), 0),
+    null
+  )
+})
+
+test('indexed and fallback notebook geometry normalize stale cached measurements identically', () => {
+  const measurements = { 'cell-0': 12, 'cell-1': 72.2, 'cell-2': Number.NaN }
+  const index = virtualization.createNotebookVirtualWindowIndex(cells, measurements)
+  for (const offset of [0, 47, 48, 119, 121, 341, 400]) {
+    const anchor = indexedNotebookViewAnchor(index, offset)
+    assert.deepEqual(anchor, notebookViewAnchor(cells, measurements, offset))
+    assert.equal(
+      notebookViewScrollTop({ ...snapshot(offset), anchor }, cells, measurements),
+      offset
+    )
+  }
+})
+
+test('virtual outlines select the last heading at a cell offset and retain the first fallback', () => {
+  const offsets = [0, 100, 300, 400, 700]
+  const rows = [
+    { id: 'a', cellIndex: 1 },
+    { id: 'b', cellIndex: 1 },
+    { id: 'c', cellIndex: 3 }
+  ]
+  assert.equal(notebookActiveVirtualOutlineId(rows, offsets, 99, 'a'), 'a')
+  assert.equal(notebookActiveVirtualOutlineId(rows, offsets, 100, 'a'), 'b')
+  assert.equal(notebookActiveVirtualOutlineId(rows, offsets, 399, 'a'), 'b')
+  assert.equal(notebookActiveVirtualOutlineId(rows, offsets, 400, 'a'), 'c')
+  assert.equal(notebookActiveVirtualOutlineId([], offsets, 400, 'a'), 'a')
 })
 
 test('the actual App cache scope isolates projects and remote hosts that share a file path', () => {
@@ -85,7 +135,8 @@ test('the actual App cache scope isolates projects and remote hosts that share a
 function hookHarness(store: NotebookViewStateStore): {
   render: (
     path: string,
-    ready?: boolean
+    ready?: boolean,
+    displayedCells?: typeof cells
   ) => ReturnType<
     typeof import('../src/renderer/src/features/analysis/hooks/useNotebookViewState').useNotebookViewState
   >
@@ -129,6 +180,18 @@ function hookHarness(store: NotebookViewStateStore): {
       cursor++
       return callback
     },
+    useMemo: (factory: () => unknown, dependencies: unknown[]) => {
+      const slot = cursor++
+      const previous = slots[slot] as { dependencies: unknown[]; value: unknown } | undefined
+      if (
+        previous &&
+        dependencies.every((value, index) => Object.is(value, previous.dependencies[index]))
+      )
+        return previous.value
+      const next = { dependencies, value: factory() }
+      slots[slot] = next
+      return next.value
+    },
     useLayoutEffect: (setup: () => void | (() => void), dependencies: unknown[]) => {
       const slot = cursor++
       const previous = slots[slot] as unknown[] | undefined
@@ -152,13 +215,19 @@ function hookHarness(store: NotebookViewStateStore): {
   runInNewContext(code, {
     module,
     exports: module.exports,
-    require: (name: string) => (name === 'react' ? hooks : viewStateLibrary),
+    require: (name: string) =>
+      name === 'react'
+        ? hooks
+        : name === '../lib/notebookVirtualization'
+          ? virtualization
+          : viewStateLibrary,
     Math,
     Map
   })
   const render = (
     path: string,
-    ready = true
+    ready = true,
+    displayedCells = cells
   ): ReturnType<
     typeof import('../src/renderer/src/features/analysis/hooks/useNotebookViewState').useNotebookViewState
   > => {
@@ -169,7 +238,7 @@ function hookHarness(store: NotebookViewStateStore): {
       scope: 'project-a',
       path,
       ready,
-      cells,
+      cells: displayedCells,
       scrollViewportRef: { current: viewport },
       virtualListRef: { current: list }
     }) as ReturnType<
@@ -191,6 +260,29 @@ function hookHarness(store: NotebookViewStateStore): {
     }
   }
 }
+
+test('the view-state hook reuses its window index across scrolls and rebuilds on measurements', () => {
+  const store: NotebookViewStateStore = new Map()
+  const harness = hookHarness(store)
+  const first = harness.render('/scroll.ipynb')
+  const originalIndex = first.virtualWindowIndex
+  harness.viewport.scrollTop = 4300
+  first.captureViewState()
+  const scrolled = harness.render('/scroll.ipynb')
+  assert.equal(scrolled.virtualWindowIndex, originalIndex)
+  scrolled.recordRowHeight('cell-0', 999)
+  harness.viewport.scrollTop += 20
+  scrolled.captureViewState()
+  const measured = harness.render('/scroll.ipynb')
+  assert.notEqual(measured.virtualWindowIndex, originalIndex)
+  assert.equal(measured.virtualWindowIndex.heightAt(0), 999)
+  assert.equal(measured.virtualWindowIndex.rowIndexById, originalIndex.rowIndexById)
+  const state = store.get(notebookViewStateKey('project-a', '/scroll.ipynb')!)!
+  assert.deepEqual(
+    state.anchor,
+    indexedNotebookViewAnchor(measured.virtualWindowIndex, state.scrollTop)
+  )
+})
 
 test('the actual view-state hook restores A/B/A before scrolling and survives a normal-file unmount', () => {
   const store: NotebookViewStateStore = new Map()
@@ -235,5 +327,82 @@ test('the actual view-state hook restores A/B/A before scrolling and survives a 
     harness.viewport.scrollTop,
     0,
     'shrunk content must clamp inside the DOM scroll range'
+  )
+})
+
+test('compact notebook anchors, outlines and restored positions match flat geometry after reorder and deletion', () => {
+  const saved = snapshot()
+  const reordered = [{ id: 'new-cell' }, ...cells.slice(15).reverse()]
+  for (const displayed of [cells, reordered, [], cells.slice(0, 24)]) {
+    const order = virtualization.createNotebookVirtualRowOrder(displayed)
+    const compact = virtualization.createNotebookMeasuredVirtualWindowIndex(order, rowHeights)
+    const flat = virtualization.createNotebookVirtualWindowIndex(displayed, rowHeights)
+    const outline = displayed.flatMap((cell, cellIndex) =>
+      cellIndex % 6 === 0
+        ? [
+            { id: cell.id, cellIndex },
+            { id: cell.id + '-heading', cellIndex }
+          ]
+        : []
+    )
+    assert.equal(
+      indexedNotebookViewScrollTop(saved, compact),
+      notebookViewScrollTop(saved, displayed, rowHeights)
+    )
+    for (const offset of [
+      -10,
+      ...flat.offsets.flatMap((top) => [top - 1, top, top + 1]),
+      flat.totalHeight + 500
+    ]) {
+      assert.deepEqual(
+        indexedNotebookViewAnchor(compact, offset),
+        notebookViewAnchor(displayed, rowHeights, offset)
+      )
+      assert.equal(
+        notebookActiveVirtualOutlineId(outline, compact.offsetAt, offset, ''),
+        notebookActiveVirtualOutlineId(outline, flat.offsets, offset, '')
+      )
+    }
+  }
+})
+
+test('committed notebook view ignores delayed measurement/capture from replaced file leases and deleted rows', () => {
+  const store: NotebookViewStateStore = new Map()
+  const harness = hookHarness(store)
+  const firstA = harness.render('/a.ipynb')
+  firstA.recordRowHeight('cell-0', 321)
+  const firstB = harness.render('/b.ipynb')
+  firstB.recordRowHeight('cell-0', 654)
+  firstA.recordRowHeight('cell-0', 777)
+  firstA.captureViewState()
+  const reopened = harness.render('/a.ipynb')
+  assert.equal(reopened.virtualWindowIndex.heightAt(0), 321)
+  // Returning to the same path does not revive its old asynchronous lease.
+  firstA.recordRowHeight('cell-0', 888)
+  firstB.recordRowHeight('cell-0', 999)
+  assert.equal(harness.render('/a.ipynb').virtualWindowIndex.heightAt(0), 321)
+  assert.equal(store.get(notebookViewStateKey('project-a', '/b.ipynb')!)?.rowHeights['cell-0'], 654)
+  assert.equal(store.get(notebookViewStateKey('project-a', '/a.ipynb')!)?.rowHeightCount, 1)
+
+  const reordered = cells.slice(1).reverse()
+  const edited = harness.render('/a.ipynb', true, reordered)
+  reopened.recordRowHeight('cell-0', 1000)
+  reopened.recordRowHeight('cell-63', 1001) // still present, same committed view
+  const updated = harness.render('/a.ipynb', true, reordered)
+  assert.equal(updated.virtualWindowIndex.rowIndexById, edited.virtualWindowIndex.rowIndexById)
+  assert.equal(updated.virtualWindowIndex.heightAt(0), 1001)
+  assert.equal(Object.hasOwn(updated.virtualRowHeights, 'cell-0'), false)
+  assert.equal(store.get(notebookViewStateKey('project-a', '/a.ipynb')!)?.rowHeightCount, 1)
+  updated.recordRowHeight('cell-50', 350)
+  updated.recordRowHeight('cell-50', 220)
+  updated.recordRowHeight('cell-51', 220)
+  assert.equal(store.get(notebookViewStateKey('project-a', '/a.ipynb')!)?.rowHeightCount, 1)
+  const loading = harness.render('/a.ipynb', false, [])
+  loading.recordRowHeight('cell-63', 1234)
+  harness.unmount()
+  reopened.recordRowHeight('cell-63', 1234)
+  assert.equal(
+    store.get(notebookViewStateKey('project-a', '/a.ipynb')!)?.rowHeights['cell-63'],
+    1001
   )
 })

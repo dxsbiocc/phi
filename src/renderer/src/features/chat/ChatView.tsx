@@ -1,5 +1,8 @@
 import { chatCopy } from './lib/chatCopy'
 import { useUiLanguage } from '../../lib/i18n'
+import { useSessionStore } from '../../stores/sessionStore'
+import { agentEventTranscript } from '../../lib/agentEventReducer'
+import type { ChatHistoryPagingControls } from './lib/historyPagingUi'
 import { Box, IconButton, Paper, Stack, Typography } from '@mui/material'
 import {
   useMemo,
@@ -42,10 +45,10 @@ import { chatComposerLayoutSx, chatLayoutVariables, type ChatPlacement } from '.
 import {
   canNavigatePromptHistory,
   nextPromptHistoryCursor,
-  promptHistoryFromMessages,
   type PromptHistoryDirection
 } from '../../lib/promptHistory'
 import { isTextInputAtHistoryBoundary } from './lib/promptHistoryBoundary'
+import { memoizedPromptHistory } from './lib/chatTranscriptProjection'
 import {
   composeInputWithFileReferences,
   findActiveInputInvocationReference,
@@ -79,7 +82,8 @@ const SendIcon = PhiIcons.action.send
 
 type ViewProps = {
   sessionId?: string
-  messages: ChatItem[]
+  /** Omit for the active session; child-run views supply their own timeline. */
+  messages?: ChatItem[]
   recoveryNotice?: ReactNode
   legacyRemoteSession?: boolean
   onCreateSessionInProject?: () => void
@@ -90,6 +94,8 @@ type ViewProps = {
   messagesContainerRef?: (node: HTMLDivElement | null) => void
   scrollResetKey?: string
   scrollPositionStore?: Map<string, number>
+  historyPaging?: ChatHistoryPagingControls
+  historyPrependRevision?: number
   canSend: boolean
   inputDisabled?: boolean
   showStopControl?: boolean
@@ -168,7 +174,7 @@ type ViewProps = {
 
 function ChatView({
   sessionId,
-  messages,
+  messages: providedMessages,
   recoveryNotice,
   legacyRemoteSession = false,
   onCreateSessionInProject,
@@ -179,6 +185,8 @@ function ChatView({
   messagesContainerRef,
   scrollResetKey,
   scrollPositionStore,
+  historyPaging,
+  historyPrependRevision,
   canSend,
   inputDisabled = false,
   showStopControl,
@@ -241,6 +249,9 @@ function ChatView({
   onArchiveFindings
 }: ViewProps): React.JSX.Element {
   useUiLanguage()
+  const messages = useSessionStore(
+    (state) => providedMessages ?? agentEventTranscript(state.agentEventState)
+  )
   const loadPlanRunRef = useRef(loadPlanRun)
   useLayoutEffect(() => {
     loadPlanRunRef.current = loadPlanRun
@@ -264,7 +275,7 @@ function ChatView({
     contextUsageRefreshKey
   )
   const inputRef = useRef<ComposerTextEditorHandle | null>(null)
-  const promptHistory = useMemo(() => promptHistoryFromMessages(messages), [messages])
+  const promptHistory = useMemo(() => memoizedPromptHistory(messages), [messages])
   const promptHistoryKey = useMemo(() => promptHistory.join('\u0000'), [promptHistory])
   const promptHistoryCursorRef = useRef<number | null>(null)
   const promptHistoryDraftRef = useRef('')
@@ -372,9 +383,21 @@ function ChatView({
   const navigatePromptHistory = useCallback(
     (direction: PromptHistoryDirection): boolean => {
       syncPromptHistoryKey()
-      if (promptHistory.length === 0) return false
       const currentCursor = promptHistoryCursorRef.current
       if (!canNavigatePromptHistory(input, currentCursor, direction)) return false
+      // The keyboard history is a whole-conversation feature (up to 100 prompts),
+      // not just the visible page. Restore before starting recall, keeping the
+      // unedited composer draft intact while the authority read is pending.
+      if (
+        direction === 'previous' &&
+        historyPaging &&
+        currentCursor === null &&
+        !historyPaging.blocked
+      ) {
+        if (!historyPaging.loading) historyPaging.onLoadAll()
+        return true
+      }
+      if (promptHistory.length === 0) return false
 
       const nextCursor = nextPromptHistoryCursor(promptHistory.length, currentCursor, direction)
       if (currentCursor === null) {
@@ -394,7 +417,7 @@ function ChatView({
 
       return true
     },
-    [input, onInputChange, promptHistory, syncPromptHistoryKey]
+    [historyPaging, input, onInputChange, promptHistory, syncPromptHistoryKey]
   )
   const insertInputReference = useCallback(
     (reference: string): void => {
@@ -503,6 +526,8 @@ function ChatView({
               messagesContainerRef={messagesContainerRef}
               scrollResetKey={scrollResetKey}
               scrollPositionStore={scrollPositionStore}
+              historyPaging={historyPaging}
+              historyPrependRevision={historyPrependRevision}
               isGenerating={isGenerating}
               currentRunStartedAt={currentRunStartedAt}
               onGoSettings={onGoSettings}

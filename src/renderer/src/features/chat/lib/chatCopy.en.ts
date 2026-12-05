@@ -1,4 +1,12 @@
 export const chatEnglish = {
+  olderHistoryAvailable: 'Earlier conversation history is available.',
+  loadEarlierHistory: 'Load earlier',
+  loadCompleteHistory: 'Load all',
+  loadingEarlierHistory: 'Loading conversation history…',
+  historyRestorePending: 'Full history will be restored when current work settles.',
+  historyRestoreFailed: 'Could not restore full history. Try again.',
+  historyPageRetry: 'History changed while loading. Try loading earlier again.',
+  historyAvailableDuringWork: 'Earlier history is available. Load all when current work settles.',
   message: 'Message',
   messageEnterToQueueShiftEnterForANewLine: 'Message, Enter to queue, Shift+Enter for a new line',
   messageEnterToSendShiftEnterForANewLine: 'Message, Enter to send, Shift+Enter for a new line',

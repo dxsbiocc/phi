@@ -1,8 +1,18 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import fs, {
+  closeSync,
+  mkdtempSync,
+  openSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+  writeSync
+} from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import test from 'node:test'
+import test, { mock } from 'node:test'
 
 import { declaredValue, observedValue } from '../src/shared/scientificContextTypes'
 import {
@@ -82,5 +92,67 @@ test('remote artifact identity preserves host so local and remote identical path
     assert.equal(written.artifact.location, 'remote')
     assert.equal(written.artifact.host, 'hpc-login-01')
     assert.equal(written.artifact.contentSha256, undefined)
+  })
+})
+
+test('large artifact hashing is equivalent while each read uses a fixed-size buffer', () => {
+  withTempDir((dir) => {
+    const path = join(dir, 'large.bin')
+    const expected = createHash('sha256')
+    const chunk = Buffer.alloc(1024 * 1024, 0x5d)
+    const fd = openSync(path, 'w')
+    try {
+      for (let i = 0; i < 32; i += 1) {
+        chunk[0] = i
+        writeSync(fd, chunk)
+        expected.update(chunk)
+      }
+      writeSync(fd, Buffer.from('end'))
+      expected.update('end')
+    } finally {
+      closeSync(fd)
+    }
+    const originalRead = fs.readSync
+    let maxRead = 0
+    let maxBuffer = 0
+    let total = 0
+    const readMock = mock.method(
+      fs,
+      'readSync',
+      (fd: number, buffer: Buffer, offset: number, length: number, position: number | null) => {
+        const read = originalRead(fd, buffer, offset, length, position)
+        maxRead = Math.max(maxRead, length)
+        maxBuffer = Math.max(maxBuffer, buffer.length)
+        total += read
+        return read
+      }
+    )
+    syncBuiltinESMExports()
+    try {
+      assert.equal(computeArtifactSha256(path), expected.digest('hex'))
+      assert.equal(total, 32 * 1024 * 1024 + 3)
+      assert.ok(maxRead <= 256 * 1024 && maxBuffer <= 256 * 1024)
+    } finally {
+      readMock.mock.restore()
+      syncBuiltinESMExports()
+    }
+  })
+})
+
+test('artifact hashing retains empty-file, missing, directory and symlink semantics', () => {
+  withTempDir((dir) => {
+    const path = join(dir, 'empty')
+    writeFileSync(path, '')
+    assert.equal(computeArtifactSha256(path), createHash('sha256').digest('hex'))
+    assert.equal(computeArtifactSha256(dir), undefined)
+    assert.equal(computeArtifactSha256(join(dir, 'missing')), undefined)
+    const link = join(dir, 'link')
+    try {
+      symlinkSync(path, link)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EPERM') return
+      throw error
+    }
+    assert.equal(computeArtifactSha256(link), undefined)
   })
 })

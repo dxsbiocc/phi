@@ -4,6 +4,7 @@ import { closeSync, mkdtempSync, openSync, readSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
+import { isolatedTestEnvironment } from './test-isolation.mjs'
 
 const POLL_MS = 200
 const READ_BYTES = 64 * 1024
@@ -18,11 +19,34 @@ const OUTPUT_TAIL_BYTES = 4 * 1024 * 1024
  * tail (results, even totals) may never reach the file. The gate treats a missing summary as
  * unproven and reruns the lane instead of trusting a truncated report.
  */
-export function runWithReportFile(args, { cwd, onOutput }) {
-  const directory = mkdtempSync(path.join(tmpdir(), 'phi-test-report-'))
+export function runWithReportFile(
+  args,
+  { cwd, onOutput, environment = process.env, temporaryRoot = tmpdir() }
+) {
+  const directory = mkdtempSync(path.join(temporaryRoot, 'phi-test-report-'))
   const reportPath = path.join(directory, 'report.log')
-  const writer = openSync(reportPath, 'a')
-  const reader = openSync(reportPath, 'r')
+  let env
+  let writer
+  let reader
+  const cleanup = () => {
+    try {
+      if (writer !== undefined) closeSync(writer)
+    } finally {
+      try {
+        if (reader !== undefined) closeSync(reader)
+      } finally {
+        rmSync(directory, { recursive: true, force: true })
+      }
+    }
+  }
+  try {
+    env = isolatedTestEnvironment(directory, environment)
+    writer = openSync(reportPath, 'a')
+    reader = openSync(reportPath, 'r')
+  } catch (error) {
+    cleanup()
+    throw error
+  }
   const decoder = new StringDecoder('utf8')
   const buffer = Buffer.allocUnsafe(READ_BYTES)
   let tail = ''
@@ -35,16 +59,50 @@ export function runWithReportFile(args, { cwd, onOutput }) {
       count = readSync(reader, buffer)
     }
   }
-  return new Promise((resolve) => {
-    const child = spawn(process.execPath, args, { cwd, stdio: ['ignore', writer, writer] })
-    closeSync(writer)
-    const poll = setInterval(forward, POLL_MS)
+  return new Promise((resolve, reject) => {
+    let child
+    try {
+      child = spawn(process.execPath, args, { cwd, env, stdio: ['ignore', writer, writer] })
+      closeSync(writer)
+      writer = undefined
+    } catch (error) {
+      try {
+        child?.kill()
+        cleanup()
+      } finally {
+        reject(error)
+      }
+      return
+    }
+    let finished = false
+    let outputError
+    const poll = setInterval(() => {
+      if (outputError) return
+      try {
+        forward()
+      } catch (error) {
+        outputError = error
+        child.kill()
+      }
+    }, POLL_MS)
     const finish = (code, signal) => {
+      if (finished) return
+      finished = true
       clearInterval(poll)
-      forward()
-      closeSync(reader)
-      rmSync(directory, { recursive: true, force: true })
-      resolve({ code: code ?? 1, signal, tail })
+      let failure
+      try {
+        if (outputError) throw outputError
+        forward()
+      } catch (error) {
+        failure = error
+      }
+      try {
+        cleanup()
+      } catch (error) {
+        failure ??= error
+      }
+      if (failure) reject(failure)
+      else resolve({ code: code ?? 1, signal, tail })
     }
     child.once('error', () => finish(1, null))
     child.once('exit', finish)

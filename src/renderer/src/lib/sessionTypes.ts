@@ -2,6 +2,7 @@ import type { ProjectLocation } from '../../../shared/projectLocation'
 import type { ManualCompactionTarget } from '../../../shared/contextUsageTypes'
 import type { PromptImageInput } from '../../../shared/promptImageTypes'
 import type { SessionMode, WorkMode } from '../../../shared/sessionMode'
+import type { SessionHistoryCursor } from '../../../shared/sessionHistoryTypes'
 
 export type SessionStatus =
   'idle' | 'running' | 'needs_approval' | 'needs_input' | 'failed' | 'completed_unread'
@@ -43,6 +44,7 @@ export interface SessionSwitchResult extends SessionRuntimeState {
   permissionMode: PermissionMode
   workMode?: WorkMode
   messages: unknown[]
+  historyPage?: SessionHistoryCursor
 }
 
 export interface CurrentSession extends SessionRuntimeState {

@@ -324,7 +324,11 @@ test('ChatMessageList uses a single shared ResizeObserver and memoized ChatVirtu
   assert.match(source, /sharedRowObserverRef\.current\?\.unobserve\(/)
   assert.match(source, /sharedRowObserverRef\.current\?\.disconnect\(\)/)
   assert.match(source, /const ChatVirtualRowShell\s*=\s*memo\(/)
-  assert.match(source, /reuseEqualMap/)
+  const projection = readFileSync(
+    path.resolve(process.cwd(), 'src/renderer/src/features/chat/lib/chatTranscriptProjection.ts'),
+    'utf8'
+  )
+  assert.match(projection, /reuseEqualMap/)
   assert.match(source, /pruneVirtualRowHeights/)
 
   const shellMatch = source.match(

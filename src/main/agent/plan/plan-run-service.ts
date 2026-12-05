@@ -21,7 +21,6 @@ import {
   type PlanExecutorEvent
 } from './execution/plan-executor'
 import {
-  captureWorkspaceStepEvidenceFingerprints,
   evaluateWorkspacePlanStaleness,
   evaluateWorkspaceStepCompatibility,
   stepReportRequiresWorkspaceCrossCheck,
@@ -29,10 +28,9 @@ import {
   type ResolvedPlanWorkspace
 } from './execution/workspace-step-verifier'
 import {
-  captureStepEvidenceFingerprint,
   createDerivedRerunPlanSpec,
-  type PlanStalenessReport,
-  type StepEvidenceFingerprint
+  requiredEvidenceStepIds,
+  type PlanStalenessReport
 } from '../scientific-context/staleness'
 import { analyzeReplanParallelImpact, reducePlanRun } from './model/plan-run-state'
 import { resolvePlanRoundMetadata } from './model/plan-round-chain'
@@ -49,6 +47,7 @@ import {
   snapshotEvent
 } from './plan-run-timeline-snapshot'
 import { replanPrompt } from './replan-prompt'
+import { createPlanRunEvidenceRecorder } from './plan-run-evidence'
 import { compilePlanProvenanceReport, type PlanProvenanceReportBundle } from './provenance-report'
 import { compileScientificAuditPacket } from '../verification/scientific-audit-packet'
 import {
@@ -136,69 +135,29 @@ function reportServiceError<StoredEvent extends Record<string, unknown>>(
   }
 }
 
-function persistDoneStepEvidence<StoredEvent extends Record<string, unknown>>(
-  deps: PlanRunServiceDependencies<StoredEvent>,
-  store: PlanRunServiceStore,
-  state: PlanRunState,
-  recordedSteps: Map<string, Set<string>>
-): void {
-  if (!store.writeEvidenceFingerprints) return
-  const workspace = resolveSessionWorkspace(deps, state.sessionId)
-  if (workspace.kind === 'unavailable') return
-  const seen = recordedSteps.get(state.id) ?? new Set<string>()
-  const newlyDone = state.spec.steps.filter(
-    (step) => state.steps[step.id]?.status === 'done' && !seen.has(step.id)
-  )
-  if (newlyDone.length === 0) return
-  for (const step of newlyDone) seen.add(step.id)
-  recordedSteps.set(state.id, seen)
-
-  if (workspace.kind === 'local') {
-    const existing: Record<string, StepEvidenceFingerprint> = {
-      ...(store.readEvidenceFingerprints?.(state.sessionId, state.id) ?? {})
-    }
-    for (const step of newlyDone) {
-      existing[step.id] = captureStepEvidenceFingerprint(step, workspace.rootDir)
-    }
-    try {
-      void Promise.resolve(
-        store.writeEvidenceFingerprints(state.sessionId, state.id, existing)
-      ).catch((error) => reportServiceError(deps, state.id, 'evidence_fingerprint', error))
-    } catch (error) {
-      reportServiceError(deps, state.id, 'evidence_fingerprint', error)
-    }
-    return
-  }
-
-  void captureWorkspaceStepEvidenceFingerprints(newlyDone, workspace)
-    .then((captured) => {
-      if (!captured || !store.writeEvidenceFingerprints) return
-      const existing: Record<string, StepEvidenceFingerprint> = {
-        ...(store.readEvidenceFingerprints?.(state.sessionId, state.id) ?? {}),
-        ...captured
-      }
-      return store.writeEvidenceFingerprints(state.sessionId, state.id, existing)
-    })
-    .catch((error) => reportServiceError(deps, state.id, 'evidence_fingerprint', error))
-}
-
 function planExecutorEvents<StoredEvent extends Record<string, unknown>>(
   deps: PlanRunServiceDependencies<StoredEvent>,
   store: PlanRunServiceStore
-): { emit(event: PlanExecutorEvent): void; prime(state: PlanRunState): void } {
+): { emit(event: PlanExecutorEvent): Promise<void>; prime(state: PlanRunState): void } {
   const fingerprints = new Map<string, string>()
-  const recordedEvidenceSteps = new Map<string, Set<string>>()
+  const evidence = createPlanRunEvidenceRecorder(
+    store,
+    (sessionId) => resolveSessionWorkspace(deps, sessionId),
+    (runId, error) => reportServiceError(deps, runId, 'evidence_fingerprint', error)
+  )
   return {
     prime(state) {
       fingerprints.set(state.id, stateFingerprint(state))
+      evidence.prime(state)
     },
-    emit(event) {
+    async emit(event) {
       if (event.type === 'executor_error') {
         reportServiceError(deps, event.runId, 'executor', event.error)
         return
       }
       if (event.type === 'state_changed') {
-        persistDoneStepEvidence(deps, store, event.state, recordedEvidenceSteps)
+        await evidence.record(event.state)
+        if (event.state.status === 'stopped') await evidence.finish(event.state)
         const fingerprint = stateFingerprint(event.state)
         if (fingerprints.get(event.state.id) === fingerprint) return
         fingerprints.set(event.state.id, fingerprint)
@@ -211,9 +170,13 @@ function planExecutorEvents<StoredEvent extends Record<string, unknown>>(
           }
         } catch (error) {
           reportServiceError(deps, event.state.id, 'timeline_update', error)
+        } finally {
+          if (event.state.status === 'stopped') fingerprints.delete(event.state.id)
         }
         return
       }
+      await evidence.finish(event.state)
+      fingerprints.delete(event.state.id)
       const finished: PlanRunFinishedEvent = {
         type: 'plan_run_finished',
         runId: event.state.id,
@@ -569,7 +532,7 @@ class PlanRunServiceImplementation<
     previousReplans: number,
     error: unknown
   ): Promise<PlanRunState> {
-    const current = this.executor.get(request.runId)
+    const current = this.executor.get(request.runId) ?? this.store.read(phiSessionId, request.runId)
     if (!current || current.replans === previousReplans) throw error
     // Replacement persisted before becoming active in memory. A later event
     // failure must keep the already approved plan and pause further scheduling.
@@ -614,7 +577,10 @@ class PlanRunServiceImplementation<
       ) {
         throw new Error('Plan replan request is no longer active for this conversation.')
       }
-      const before = this.executor.get(request.runId)!
+      const before = this.executor.get(request.runId)
+      if (!before || !canReplanState(before)) {
+        throw new Error('The plan must be fully paused before replanning.')
+      }
       try {
         const replaced = await this.executor.replaceRemainingSteps(request.runId, validation.spec)
         this.replanRequests.delete(phiSessionId)
@@ -707,7 +673,12 @@ class PlanRunServiceImplementation<
     const workspace = resolveSessionWorkspace(this.deps, phiSessionId)
     if (workspace.kind === 'unavailable') return null
     const recorded = this.store.readEvidenceFingerprints?.(phiSessionId, runId) ?? {}
-    return evaluateWorkspacePlanStaleness(state.spec, recorded, workspace)
+    return evaluateWorkspacePlanStaleness(
+      state.spec,
+      recorded,
+      workspace,
+      this.store.writeEvidenceFingerprints ? requiredEvidenceStepIds(state) : undefined
+    )
   }
 
   async createDerivedRerunPlan(
@@ -751,7 +722,9 @@ class PlanRunServiceImplementation<
     const state = await this.get(phiSessionId, runId)
     if (!state) return null
     const projectRoot = this.deps.resolveProjectRoot?.(phiSessionId) ?? undefined
-    const fingerprints = this.store.readEvidenceFingerprints?.(phiSessionId, runId) ?? undefined
+    const fingerprints =
+      this.store.readEvidenceFingerprints?.(phiSessionId, runId) ??
+      (this.store.writeEvidenceFingerprints ? {} : undefined)
     return compileScientificAuditPacket({
       state,
       ...(projectRoot ? { projectRoot } : {}),

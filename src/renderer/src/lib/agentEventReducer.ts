@@ -1,6 +1,6 @@
 import { chatCopy } from '../features/chat/lib/chatCopy'
 import { chatEventCopy } from '../features/chat/lib/chatEventCopy'
-import type { AgentEventSummary, AgentExecutionStep, ChatItem } from '../types'
+import type { AgentEventSummary, ChatItem } from '../types'
 import {
   chatItemFromPhiTimelineEvent,
   extractNotebookToolSummary,
@@ -30,8 +30,28 @@ import {
   clearRemoteKernelDeploymentProgress
 } from '../features/chat/lib/remoteKernelDeploymentProgress'
 
-import { stripAgentReportMetadata } from '../../../shared/agentReportText'
-import { isRecord } from '../../../shared/guards'
+import {
+  completedAtField,
+  createdAtField,
+  durationBetween,
+  eventTimestampMs
+} from '../features/chat/lib/agentEventTiming'
+import { applyAgentExecutionUpdate } from '../features/chat/lib/agentExecutionEvents'
+import {
+  recordTranscriptContentRevision,
+  recordTranscriptTailRevision
+} from '../features/chat/lib/agentEventContentRevision'
+import {
+  carryFirstToolPrefixFacts,
+  firstToolIndexInBatch,
+  SegmentedChatTranscript,
+  type ChatTranscriptSource
+} from '../features/chat/lib/chatTranscriptSource'
+import {
+  isOrdinaryToolName,
+  tailToolOperation,
+  type TailToolOperation
+} from '../features/chat/lib/plainToolOutputUpdate'
 import { agentTaskFromArgs, ensureAgentExecution } from './agentExecutionRestore'
 import { isAgentToolName } from '../../../shared/agentDisplayName'
 import {
@@ -40,11 +60,42 @@ import {
   removeRetryErrorItems
 } from './assistantMessageError'
 export interface AgentEventReducerState {
-  messages: ChatItem[]
+  readonly messages: ChatItem[]
   textBlockIds: Map<number, string>
   thinkingBlockIds: Map<number, string>
   thinkingStartedAtMs: Map<number, number>
   nextId: number
+}
+
+type AgentEventBlockState = Omit<AgentEventReducerState, 'messages'>
+
+// Keep storage metadata out of the existing state object shape. The public
+// `messages` property remains an ordinary array when actually requested, even
+// for a segmented snapshot. Only the renderer's hot path consumes the source.
+const segmentedTranscripts = new WeakMap<AgentEventReducerState, SegmentedChatTranscript>()
+// Below this size the native flat-array copy is typically cheaper than a
+// segmented snapshot's fixed bookkeeping. Promote long histories only.
+const MIN_SEGMENTED_HISTORY_ITEMS = 16_384
+
+export function agentEventTranscript(state: AgentEventReducerState): ChatTranscriptSource {
+  return segmentedTranscripts.get(state) ?? state.messages
+}
+
+function createSegmentedState(
+  base: AgentEventBlockState,
+  source: SegmentedChatTranscript
+): AgentEventReducerState {
+  const next: AgentEventReducerState = {
+    get messages() {
+      return source.materialize()
+    },
+    textBlockIds: base.textBlockIds,
+    thinkingBlockIds: base.thinkingBlockIds,
+    thinkingStartedAtMs: base.thinkingStartedAtMs,
+    nextId: base.nextId
+  }
+  segmentedTranscripts.set(next, source)
+  return next
 }
 
 function extractTextFromMessage(message: AgentEventSummary['message']): string {
@@ -64,30 +115,6 @@ function extractTextFromMessage(message: AgentEventSummary['message']): string {
 
 function createBlockId(prefix: string, contentIndex: number, nextId: number): string {
   return `${prefix}-${nextId}-${contentIndex}`
-}
-
-function eventTimestampMs(event: AgentEventSummary): number {
-  if (typeof event.createdAt === 'string') {
-    const timestamp = Date.parse(event.createdAt)
-    if (Number.isFinite(timestamp)) return timestamp
-  }
-  return Date.now()
-}
-
-function durationBetween(startedAt?: string, event?: AgentEventSummary): number | undefined {
-  if (!startedAt || !event?.createdAt) return undefined
-  const start = Date.parse(startedAt)
-  const end = eventTimestampMs(event)
-  if (!Number.isFinite(start) || !Number.isFinite(end)) return undefined
-  return Math.max(0, end - start)
-}
-
-function createdAtField(createdAt?: string): { createdAt: string } | Record<string, never> {
-  return typeof createdAt === 'string' ? { createdAt } : {}
-}
-
-function completedAtField(completedAt?: string): { completedAt: string } | Record<string, never> {
-  return typeof completedAt === 'string' ? { completedAt } : {}
 }
 
 function runIdField(runId?: unknown): { runId: string } | Record<string, never> {
@@ -164,279 +191,51 @@ function toolOutputMetadataFrom(
   }
 }
 
-function detailsFromToolResult(value: unknown): unknown {
-  if (!isRecord(value)) return undefined
-  return value.details
-}
-
-function agentResultDetails(value: unknown): Record<string, unknown> | null {
-  const details = detailsFromToolResult(value)
-  return isRecord(details) && details.kind === 'agent_result' ? details : null
-}
-
-function agentStepDetails(value: unknown): Record<string, unknown> | null {
-  const details = detailsFromToolResult(value)
-  if (!isRecord(details) || details.kind !== 'agent_step' || !isRecord(details.step)) return null
-  return details.step
-}
-
-function outputArtifactFrom(value: unknown):
-  | {
-      kind: 'tool_output'
-      path: string
-      bytes: number
-    }
-  | undefined {
-  if (!isRecord(value)) return undefined
-  if (
-    value.kind !== 'tool_output' ||
-    typeof value.path !== 'string' ||
-    typeof value.bytes !== 'number'
-  ) {
-    return undefined
-  }
-  return { kind: 'tool_output', path: value.path, bytes: value.bytes }
-}
-
-function argsJsonFrom(value: unknown): string {
-  if (value === undefined) return ''
+function createOrdinaryToolItem(
+  event: AgentEventSummary,
+  toolCallId: string,
+  toolName: string
+): Extract<ChatItem, { role: 'tool' }> {
+  let argsJson = ''
   try {
-    return JSON.stringify(value, null, 2) ?? ''
+    argsJson = JSON.stringify(event.args, null, 2) ?? ''
   } catch {
-    return ''
+    argsJson = ''
   }
-}
-
-type AgentExecutionStepUpdate = Partial<AgentExecutionStep> &
-  Pick<AgentExecutionStep, 'id' | 'toolName' | 'status'>
-
-function agentStepUpdateFromEvent(event: AgentEventSummary): AgentExecutionStepUpdate | null {
-  const record =
-    event.type === 'agent_execution_step'
-      ? isRecord(event.step)
-        ? event.step
-        : null
-      : agentStepDetails(event.partialResult)
-  if (!record) return null
-
-  const id =
-    typeof record.id === 'string' && record.id
-      ? record.id
-      : event.toolCallId
-        ? `${event.toolCallId}:step`
-        : ''
-  if (!id) return null
-  const toolName = typeof record.toolName === 'string' && record.toolName ? record.toolName : 'tool'
-  const status =
-    record.status === 'done' || record.status === 'error' || record.status === 'running'
-      ? record.status
-      : 'running'
-  const args = record.args
-  const argsJson = argsJsonFrom(args)
-  const output = typeof record.output === 'string' ? record.output : ''
-  const artifact = outputArtifactFrom(record.outputArtifact)
-  const createdAt =
-    typeof record.createdAt === 'string'
-      ? record.createdAt
-      : status === 'running'
-        ? event.createdAt
-        : undefined
-  const completedAt =
-    typeof record.completedAt === 'string'
-      ? record.completedAt
-      : status !== 'running'
-        ? event.createdAt
-        : undefined
-  const durationMs =
-    typeof record.durationMs === 'number'
-      ? record.durationMs
-      : createdAt && completedAt
-        ? durationBetween(createdAt, { ...event, createdAt: completedAt })
-        : undefined
-
   return {
-    id,
+    id: toolCallId,
+    role: 'tool',
+    ...runIdField(event.runId),
     toolName,
-    status,
-    ...(args !== undefined ? { argsPreview: toolArgsPreview(args), argsJson } : {}),
-    ...(output ? { output } : {}),
-    ...(typeof record.outputPath === 'string' ? { outputPath: record.outputPath } : {}),
-    ...(typeof record.outputBytes === 'number' ? { outputBytes: record.outputBytes } : {}),
-    ...(record.outputTruncated === true ? { outputTruncated: true } : {}),
-    ...(artifact ? { outputArtifact: artifact } : {}),
-    ...(typeof record.error === 'string' && record.error ? { error: record.error } : {}),
-    ...createdAtField(createdAt),
-    ...completedAtField(completedAt),
-    ...(durationMs !== undefined ? { durationMs } : {})
+    argsPreview: toolArgsPreview(event.args),
+    argsJson,
+    output: '',
+    status: 'running',
+    ...createdAtField(event.createdAt)
   }
 }
 
-function mergeAgentStep(
-  current: AgentExecutionStep | undefined,
-  incoming: AgentExecutionStepUpdate
-): AgentExecutionStep {
-  const createdAt = incoming.createdAt ?? current?.createdAt
-  const completedAt = incoming.completedAt ?? current?.completedAt
-  const mergedDurationMs =
-    incoming.durationMs ??
-    (createdAt && completedAt
-      ? durationBetween(createdAt, { type: 'agent_step', createdAt: completedAt })
-      : undefined) ??
-    current?.durationMs
+function completeToolItem(
+  current: Extract<ChatItem, { role: 'tool' }>,
+  event: AgentEventSummary
+): Extract<ChatItem, { role: 'tool' }> {
+  const output = extractToolText(event.result)
+  const outputMetadata = toolOutputMetadataFrom(event.result)
+  const durationMs = durationBetween(current.createdAt, event)
   return {
-    id: incoming.id,
-    toolName: incoming.toolName || current?.toolName || 'tool',
-    argsPreview: incoming.argsPreview ?? current?.argsPreview ?? '',
-    argsJson: incoming.argsJson ?? current?.argsJson ?? '',
-    output: incoming.output ?? current?.output ?? '',
-    status: incoming.status,
-    ...createdAtField(createdAt),
-    ...completedAtField(completedAt),
-    ...(mergedDurationMs !== undefined ? { durationMs: mergedDurationMs } : {}),
-    ...((incoming.outputPath ?? current?.outputPath)
-      ? { outputPath: incoming.outputPath ?? current?.outputPath }
-      : {}),
-    ...((incoming.outputBytes ?? current?.outputBytes)
-      ? { outputBytes: incoming.outputBytes ?? current?.outputBytes }
-      : {}),
-    ...((incoming.outputTruncated ?? current?.outputTruncated)
-      ? { outputTruncated: incoming.outputTruncated ?? current?.outputTruncated }
-      : {}),
-    ...((incoming.outputArtifact ?? current?.outputArtifact)
-      ? { outputArtifact: incoming.outputArtifact ?? current?.outputArtifact }
-      : {}),
-    ...((incoming.error ?? current?.error) ? { error: incoming.error ?? current?.error } : {})
-  }
-}
-
-function agentRunRefFields(event: AgentEventSummary): {
-  agentRunId?: string
-  agentSessionId?: string
-} {
-  return {
-    ...(typeof event.agentRunId === 'string' && event.agentRunId
-      ? { agentRunId: event.agentRunId }
-      : {}),
-    ...(typeof event.agentSessionId === 'string' && event.agentSessionId
-      ? { agentSessionId: event.agentSessionId }
-      : {})
-  }
-}
-
-function applyAgentExecutionBackground(next: ChatItem[], event: AgentEventSummary): boolean {
-  if (event.type !== 'agent_execution_background') return false
-  const index = ensureAgentExecution(next, event)
-  const current = next[index]
-  if (current.role !== 'agent_execution') return true
-  next[index] = { ...current, ...agentRunRefFields(event), background: true }
-  return true
-}
-
-/** Phi names a General run after its call starts: live as a tool update, restored as its own event. */
-function applyAgentExecutionNamed(next: ChatItem[], event: AgentEventSummary): boolean {
-  const live =
-    event.type === 'tool_execution_update' ? detailsFromToolResult(event.partialResult) : null
-  const details = isRecord(live) && live.kind === 'agent_named' ? live : null
-  if (event.type !== 'agent_execution_named' && !details) return false
-  const agentName = event.agentName ?? (typeof details?.agent === 'string' ? details.agent : '')
-  const index = agentName ? ensureAgentExecution(next, event) : -1
-  const current = next[index]
-  if (current?.role !== 'agent_execution') return true
-  next[index] = { ...current, ...agentRunRefFields({ ...details, ...event }), agentName }
-  return true
-}
-
-function applyAgentExecutionSteered(next: ChatItem[], event: AgentEventSummary): boolean {
-  if (event.type !== 'agent_execution_steered') return false
-  const text = typeof event.text === 'string' ? event.text.trim() : ''
-  if (!text) return true
-  const index = ensureAgentExecution(next, event)
-  const current = next[index]
-  if (current.role !== 'agent_execution') return true
-  next[index] = {
     ...current,
-    steers: [...(current.steers ?? []), { text, ...createdAtField(event.createdAt) }]
-  }
-  return true
-}
-
-function applyAgentExecutionStep(next: ChatItem[], event: AgentEventSummary): boolean {
-  if (
-    event.type !== 'agent_execution_step' &&
-    !(event.type === 'tool_execution_update' && agentStepDetails(event.partialResult))
-  ) {
-    return false
-  }
-  const incoming = agentStepUpdateFromEvent(event)
-  if (!incoming) return false
-  const index = ensureAgentExecution(next, event)
-  const current = next[index]
-  if (current.role !== 'agent_execution') return true
-  const stepIndex = current.steps.findIndex((step) => step.id === incoming.id)
-  const steps =
-    stepIndex >= 0
-      ? current.steps.map((step, currentIndex) =>
-          currentIndex === stepIndex ? mergeAgentStep(step, incoming) : step
-        )
-      : [...current.steps, mergeAgentStep(undefined, incoming)]
-  next[index] = {
-    ...current,
-    ...agentRunRefFields(event),
-    steps
-  }
-  return true
-}
-
-function applyAgentExecutionCompleted(next: ChatItem[], event: AgentEventSummary): boolean {
-  const details = agentResultDetails(event.result)
-  if (
-    event.type !== 'agent_execution_completed' &&
-    !(event.type === 'tool_execution_end' && details)
-  ) {
-    return false
-  }
-  const index = ensureAgentExecution(next, event)
-  const current = next[index]
-  if (current.role !== 'agent_execution') return true
-  const finalReport = stripAgentReportMetadata(
-    typeof event.finalReport === 'string' ? event.finalReport : extractToolText(event.result)
-  )
-  const completedAt = event.createdAt
-  const durationMs =
-    typeof event.durationMs === 'number' && Number.isFinite(event.durationMs)
-      ? Math.max(0, event.durationMs)
-      : durationBetween(current.createdAt, event)
-  const artifact = outputArtifactFrom(event.finalReportArtifact)
-  next[index] = {
-    ...current,
-    ...agentRunRefFields(event),
-    ...(event.hiddenFromTranscript === true ? { hiddenFromTranscript: true } : {}),
-    agentName:
-      event.agentName ?? (typeof details?.agent === 'string' ? details.agent : current.agentName),
+    output: output || current.output,
+    ...outputMetadata,
+    ...(isNotebookToolName(current.toolName)
+      ? { notebook: extractNotebookToolSummary(event.result) ?? current.notebook }
+      : {}),
+    ...(isTodoToolName(current.toolName)
+      ? { todo: extractTodoSnapshot(event.result) ?? current.todo }
+      : {}),
     status: event.isError ? 'error' : 'done',
-    // A stopped run is not a failure: do not surface the reason as an error.
-    ...(event.cancelled === true ? { cancelled: true, error: undefined } : {}),
-    ...(finalReport ? { finalReport } : {}),
-    ...(typeof event.finalReportPath === 'string'
-      ? { finalReportPath: event.finalReportPath }
-      : {}),
-    ...(typeof event.finalReportBytes === 'number'
-      ? { finalReportBytes: event.finalReportBytes }
-      : {}),
-    ...(event.finalReportTruncated === true ? { finalReportTruncated: true } : {}),
-    ...(artifact ? { finalReportArtifact: artifact } : {}),
-    ...(typeof event.toolCalls === 'number'
-      ? { toolCalls: event.toolCalls }
-      : typeof details?.toolCalls === 'number'
-        ? { toolCalls: details.toolCalls }
-        : {}),
-    ...(event.cancelled !== true && event.isError && (event.error || finalReport)
-      ? { error: event.error || finalReport }
-      : {}),
-    ...completedAtField(completedAt),
+    ...completedAtField(event.createdAt),
     ...(durationMs !== undefined ? { durationMs } : {})
   }
-  return true
 }
 
 export function createAgentEventReducerState(
@@ -476,30 +275,18 @@ function findMessageIndexReverse(messages: readonly ChatItem[], id: string): num
   return -1
 }
 
-function ensureStreamingDeltaBlock(
-  state: AgentEventReducerState,
+function createStreamingDeltaBlock(
+  state: AgentEventBlockState,
   next: ChatItem[],
   event: AgentEventSummary,
   isThinking: boolean,
   contentIndex: number
 ): {
-  targetId: string
   textBlockIds: Map<number, string>
   thinkingBlockIds: Map<number, string>
   thinkingStartedAtMs: Map<number, number>
   nextId: number
 } {
-  const existing = (isThinking ? state.thinkingBlockIds : state.textBlockIds).get(contentIndex)
-  if (existing) {
-    return {
-      targetId: existing,
-      textBlockIds: state.textBlockIds,
-      thinkingBlockIds: state.thinkingBlockIds,
-      thinkingStartedAtMs: state.thinkingStartedAtMs,
-      nextId: state.nextId
-    }
-  }
-
   const targetId = createBlockId(isThinking ? 'thinking' : 'assistant', contentIndex, state.nextId)
   const nextId = state.nextId + 1
   let textBlockIds = state.textBlockIds
@@ -524,13 +311,24 @@ function ensureStreamingDeltaBlock(
     next.push({ id: targetId, role: 'assistant', content: '', ...createdAtField(event.createdAt) })
   }
 
-  return { targetId, textBlockIds, thinkingBlockIds, thinkingStartedAtMs, nextId }
+  const delta = event.assistantMessageEvent?.delta
+  if (typeof delta === 'string') {
+    appendStreamingDeltaToMessage(next, {
+      index: next.length - 1,
+      event,
+      delta,
+      isThinking,
+      contentIndex,
+      thinkingStartedAtMs
+    })
+  }
+  return { textBlockIds, thinkingBlockIds, thinkingStartedAtMs, nextId }
 }
 
 function appendStreamingDeltaToMessage(
   next: ChatItem[],
   params: {
-    targetId: string
+    index: number
     event: AgentEventSummary
     delta: string
     isThinking: boolean
@@ -538,13 +336,12 @@ function appendStreamingDeltaToMessage(
     thinkingStartedAtMs: Map<number, number>
   }
 ): void {
-  const { targetId, event, delta, isThinking, contentIndex, thinkingStartedAtMs } = params
-  const index = findMessageIndexReverse(next, targetId)
+  const { index, event, delta, isThinking, contentIndex, thinkingStartedAtMs } = params
   const current = index >= 0 ? next[index] : null
   if (!current || (current.role !== 'assistant' && current.role !== 'thinking')) return
 
-  const timestamp = eventTimestampMs(event)
-  const startedAt = thinkingStartedAtMs.get(contentIndex) ?? timestamp
+  const timestamp = isThinking ? eventTimestampMs(event) : 0
+  const startedAt = isThinking ? (thinkingStartedAtMs.get(contentIndex) ?? timestamp) : 0
   next[index] = {
     ...current,
     ...(isThinking ? completedAtField(event.createdAt) : {}),
@@ -553,9 +350,41 @@ function appendStreamingDeltaToMessage(
   }
 }
 
+function reduceExistingStreamingDelta(
+  state: AgentEventReducerState,
+  editMessages: () => ChatItem[],
+  markContentChange: (index: number) => void,
+  params: {
+    targetId: string
+    event: AgentEventSummary
+    delta: unknown
+    isThinking: boolean
+    contentIndex: number
+  }
+): AgentEventReducerState {
+  const { targetId, event, delta, isThinking, contentIndex } = params
+  if (typeof delta !== 'string' || (!isThinking && delta.length === 0)) return state
+  const index = findMessageIndexReverse(state.messages, targetId)
+  const current = state.messages[index]
+  if (current?.role !== 'assistant' && current?.role !== 'thinking') return state
+  markContentChange(index)
+  const next = editMessages()
+  appendStreamingDeltaToMessage(next, {
+    index,
+    event,
+    delta,
+    isThinking,
+    contentIndex,
+    thinkingStartedAtMs: state.thinkingStartedAtMs
+  })
+  return next === state.messages ? state : { ...state, messages: next }
+}
+
 function reduceAssistantDeltaFastPath(
   state: AgentEventReducerState,
-  event: AgentEventSummary
+  event: AgentEventSummary,
+  editMessages: () => ChatItem[],
+  markContentChange: (index: number) => void
 ): AgentEventReducerState | null {
   if (event.type !== 'message_update' || event.message?.role !== 'assistant') return null
   const ame = event.assistantMessageEvent
@@ -567,21 +396,19 @@ function reduceAssistantDeltaFastPath(
     contentIndex
   )
   const delta = ame.delta
-  if (existingTargetId && typeof delta !== 'string') return state
-
-  const next = [...state.messages]
-  const ensured = ensureStreamingDeltaBlock(state, next, event, isThinking, contentIndex)
-  if (typeof delta === 'string') {
-    appendStreamingDeltaToMessage(next, {
-      targetId: ensured.targetId,
+  if (existingTargetId) {
+    return reduceExistingStreamingDelta(state, editMessages, markContentChange, {
+      targetId: existingTargetId,
       event,
       delta,
       isThinking,
-      contentIndex,
-      thinkingStartedAtMs: ensured.thinkingStartedAtMs
+      contentIndex
     })
   }
 
+  markContentChange(-1)
+  const next = editMessages()
+  const ensured = createStreamingDeltaBlock(state, next, event, isThinking, contentIndex)
   return {
     messages: next,
     textBlockIds: ensured.textBlockIds,
@@ -591,22 +418,229 @@ function reduceAssistantDeltaFastPath(
   }
 }
 
+type TailToolEdit = { index: number; item: ChatItem }
+
+function tailToolEdit(
+  source: ChatTranscriptSource,
+  tailStart: number,
+  tail: readonly ChatItem[],
+  operation: TailToolOperation,
+  event: AgentEventSummary
+): TailToolEdit | undefined | null {
+  if (
+    operation.kind === 'end' &&
+    (uiBlocksItemFromToolEvent(event) || unavailableUiBlocksItemFromToolEvent(event))
+  )
+    return null
+  const absoluteIndex = firstToolIndexInBatch(source, tailStart, tail, operation.id)
+  if (absoluteIndex < 0) {
+    return operation.kind === 'start'
+      ? { index: tail.length, item: createOrdinaryToolItem(event, operation.id, operation.name) }
+      : undefined
+  }
+  if (absoluteIndex < tailStart) return null
+  const index = absoluteIndex - tailStart
+  const current = tail[index]
+  if (current?.id !== operation.id) return null
+  return editTailToolItem(current, index, operation, event)
+}
+
+function editTailToolItem(
+  current: ChatItem,
+  index: number,
+  operation: TailToolOperation,
+  event: AgentEventSummary
+): TailToolEdit | undefined | null {
+  if (current.role !== 'tool') {
+    if (operation.kind === 'start') return current.role === 'agent_execution' ? undefined : null
+    return operation.kind === 'end' && current.role === 'wrapper_plan' ? null : undefined
+  }
+  if (operation.kind === 'update') {
+    const partial = extractToolText(event.partialResult)
+    const output = partial ? outputPreviewText({ output: partial }) : current.output
+    return output === current.output ? undefined : { index, item: { ...current, output } }
+  }
+  if (!isOrdinaryToolName(current.toolName)) return null
+  return {
+    index,
+    item:
+      operation.kind === 'start'
+        ? { ...current, status: 'running' }
+        : completeToolItem(current, event)
+  }
+}
+
+/** Only selected existing content blocks, plain tools, and thinking appends may use tail storage.
+ * A structural event or target outside the current user turn goes through the
+ * full existing reducer, retaining tool/retry/approval/background semantics.
+ */
+function reduceSegmentedDeltaBatch(
+  state: AgentEventReducerState,
+  events: readonly AgentEventSummary[],
+  source: ChatTranscriptSource
+): AgentEventReducerState | null {
+  let tailStart = -1
+  let tail: readonly ChatItem[] = []
+  let nextTail: ChatItem[] | undefined
+  let firstChangedIndex = Number.POSITIVE_INFINITY
+  let blockState: AgentEventBlockState = {
+    textBlockIds: state.textBlockIds,
+    thinkingBlockIds: state.thinkingBlockIds,
+    thinkingStartedAtMs: state.thinkingStartedAtMs,
+    nextId: state.nextId
+  }
+  let blockStateChanged = false
+  const prepareTail = (): boolean => {
+    if (tailStart >= 0) return true
+    tailStart = Array.isArray(source)
+      ? source.findLastIndex((item) => item.role === 'user')
+      : source.history.length
+    if (tailStart < MIN_SEGMENTED_HISTORY_ITEMS) return false
+    tail = Array.isArray(source) ? source.slice(tailStart) : source.tail
+    return true
+  }
+  for (const event of events) {
+    const tool = tailToolOperation(event)
+    if (tool) {
+      if (!prepareTail()) return null
+      const edit = tailToolEdit(source, tailStart, nextTail ?? tail, tool, event)
+      if (edit === null) return null
+      if (!edit) continue
+      nextTail ??= tail.slice()
+      nextTail[edit.index] = edit.item
+      firstChangedIndex = Math.min(firstChangedIndex, tailStart + edit.index)
+      continue
+    }
+    if (event.type === 'message_start' && event.message?.role === 'assistant') {
+      if (
+        blockState.textBlockIds.size ||
+        blockState.thinkingBlockIds.size ||
+        blockState.thinkingStartedAtMs.size
+      ) {
+        blockState = {
+          textBlockIds: new Map(),
+          thinkingBlockIds: new Map(),
+          thinkingStartedAtMs: new Map(),
+          nextId: blockState.nextId
+        }
+        blockStateChanged = true
+      }
+      continue
+    }
+    if (event.type !== 'message_update' || event.message?.role !== 'assistant') return null
+    const ame = event.assistantMessageEvent
+    if (ame?.type !== 'text_delta' && ame?.type !== 'thinking_delta') return null
+    const isThinking = ame.type === 'thinking_delta'
+    const contentIndex = ame.contentIndex ?? 0
+    const targetId = (isThinking ? blockState.thinkingBlockIds : blockState.textBlockIds).get(
+      contentIndex
+    )
+    const delta = ame.delta
+    if (!targetId) {
+      // New assistant blocks change fork anchors. Keep those on the exact full
+      // path; a thinking append cannot alter the historical auxiliary maps.
+      if (!isThinking || !prepareTail()) return null
+      nextTail ??= tail.slice()
+      firstChangedIndex = Math.min(firstChangedIndex, tailStart + nextTail.length)
+      blockState = createStreamingDeltaBlock(blockState, nextTail, event, isThinking, contentIndex)
+      blockStateChanged = true
+      continue
+    }
+    if (typeof delta !== 'string' || (!isThinking && delta.length === 0)) continue
+    if (!prepareTail()) return null
+    const currentTail = nextTail ?? tail
+    const index = findMessageIndexReverse(currentTail, targetId)
+    // The same block can legitimately be in a historical turn. Do not guess
+    // that it is absent; give the complete ordered reducer that entire batch.
+    if (index < 0) return null
+    const current = currentTail[index]
+    if (current.role !== 'assistant' && current.role !== 'thinking') continue
+    nextTail ??= tail.slice()
+    appendStreamingDeltaToMessage(nextTail, {
+      index,
+      event,
+      delta,
+      isThinking,
+      contentIndex,
+      thinkingStartedAtMs: blockState.thinkingStartedAtMs
+    })
+    firstChangedIndex = Math.min(firstChangedIndex, tailStart + index)
+  }
+  if (!nextTail) {
+    if (!blockStateChanged) return state
+    return Array.isArray(source)
+      ? { messages: source, ...blockState }
+      : createSegmentedState(blockState, source)
+  }
+
+  const history = Array.isArray(source) ? source.slice(0, tailStart) : source.history
+  if (Array.isArray(source)) carryFirstToolPrefixFacts(source, history)
+  const next = new SegmentedChatTranscript(history, nextTail)
+  recordTranscriptContentRevision(source, next, firstChangedIndex)
+  recordTranscriptTailRevision(source, next, tailStart)
+  return createSegmentedState(blockState, next)
+}
+
+/** Process ordered events for one session, committing one immutable transcript snapshot.
+ * A certified content-only batch copies only its active tail. The fallback private
+ * array is copied on its first edit. Historical items are never mutated.
+ * Empty/ignored events reuse state.
+ */
+export function reduceAgentEventBatch(
+  state: AgentEventReducerState,
+  events: readonly AgentEventSummary[]
+): AgentEventReducerState {
+  if (events.length === 0) return state
+  const source = agentEventTranscript(state)
+  if (source.length >= MIN_SEGMENTED_HISTORY_ITEMS) {
+    const segmented = reduceSegmentedDeltaBatch(state, events, source)
+    if (segmented !== null) return segmented
+  }
+  let writableMessages: ChatItem[] | undefined
+  const editMessages = (): ChatItem[] => (writableMessages ??= [...state.messages])
+  let firstContentChange = Number.POSITIVE_INFINITY
+  const markContentChange = (index: number): void => {
+    firstContentChange = Math.min(firstContentChange, index)
+  }
+  let next = state
+  for (const event of events) next = reduceAgentEvent(next, event, editMessages, markContentChange)
+  if (firstContentChange >= 0 && Number.isFinite(firstContentChange)) {
+    recordTranscriptContentRevision(state.messages, next.messages, firstContentChange)
+  }
+  return next
+}
+
 export function reduceAgentEventState(
   state: AgentEventReducerState,
   event: AgentEventSummary
 ): AgentEventReducerState {
-  const fastPath = reduceAssistantDeltaFastPath(state, event)
-  if (fastPath !== null) return fastPath
+  return reduceAgentEventBatch(state, [event])
+}
 
-  const next = [...state.messages]
-  const textBlockIds = new Map(state.textBlockIds)
-  const thinkingBlockIds = new Map(state.thinkingBlockIds)
-  const thinkingStartedAtMs = new Map(state.thinkingStartedAtMs)
+function reduceAgentEvent(
+  state: AgentEventReducerState,
+  event: AgentEventSummary,
+  editMessages: () => ChatItem[],
+  markContentChange: (index: number) => void
+): AgentEventReducerState {
+  const fastPath = reduceAssistantDeltaFastPath(state, event, editMessages, markContentChange)
+  if (fastPath !== null) return fastPath
+  // Any other event may change the public transcript structure. Do not make an
+  // incremental rendering assertion even when the particular event is a no-op.
+  markContentChange(-1)
+
+  let next = state.messages
+  const edit = (): ChatItem[] => (next = editMessages())
+  const { textBlockIds, thinkingBlockIds, thinkingStartedAtMs } = state
   let nextId = state.nextId
+  const finish = (): AgentEventReducerState =>
+    next === state.messages && nextId === state.nextId
+      ? state
+      : { ...state, messages: next, nextId }
 
   if (event.type === 'project_parallel_warning') {
     const count = typeof event.activeCount === 'number' ? event.activeCount : 1
-    next.push({
+    edit().push({
       id: createBlockId('warning', 0, nextId),
       role: 'warning',
       get content() {
@@ -615,51 +649,57 @@ export function reduceAgentEventState(
       ...createdAtField(event.createdAt)
     })
     nextId += 1
-    return { messages: next, textBlockIds, thinkingBlockIds, thinkingStartedAtMs, nextId }
+    return finish()
   }
 
-  if (applyRemoteKernelDeploymentProgress(next, event)) {
-    return { messages: next, textBlockIds, thinkingBlockIds, thinkingStartedAtMs, nextId }
+  if (
+    event.type === 'remote_kernel_deployment_progress' &&
+    applyRemoteKernelDeploymentProgress(edit(), event)
+  ) {
+    return finish()
   }
 
   const lifecycleItem = runLifecycleItemFromPhiTimelineEvent(event)
   if (lifecycleItem) {
     if (lifecycleItem.event !== 'started') {
-      clearRemoteKernelDeploymentProgress(next, lifecycleItem.runId)
+      clearRemoteKernelDeploymentProgress(edit(), lifecycleItem.runId)
     }
-    finalizeRunningItemsForRun(next, event)
+    finalizeRunningItemsForRun(edit(), event)
   }
   if (lifecycleItem && !next.some((item) => item.id === lifecycleItem.id)) {
-    next.push(lifecycleItem)
+    edit().push(lifecycleItem)
   }
 
   const workspaceChanges = workspaceChangesItemFromPhiTimelineEvent(event)
   if (workspaceChanges) {
-    if (!next.some((item) => item.id === workspaceChanges.id)) next.push(workspaceChanges)
-    return { messages: next, textBlockIds, thinkingBlockIds, thinkingStartedAtMs, nextId }
+    if (!next.some((item) => item.id === workspaceChanges.id)) edit().push(workspaceChanges)
+    return finish()
   }
 
   const planReview = planReviewItemFromEvent(event)
   if (planReview) {
-    if (!next.some((item) => item.id === planReview.id)) next.push(planReview)
-    return { messages: next, textBlockIds, thinkingBlockIds, thinkingStartedAtMs, nextId }
+    if (!next.some((item) => item.id === planReview.id)) edit().push(planReview)
+    return finish()
   }
-  if (applyPlanReviewDecision(next, event)) {
-    return { messages: next, textBlockIds, thinkingBlockIds, thinkingStartedAtMs, nextId }
+  if (event.type === 'plan_review_decided' && applyPlanReviewDecision(edit(), event)) {
+    return finish()
   }
 
   const presentedFiles = presentedFilesItemFromPhiTimelineEvent(event)
   if (presentedFiles) {
-    if (!next.some((item) => item.id === presentedFiles.id)) next.push(presentedFiles)
-    return { messages: next, textBlockIds, thinkingBlockIds, thinkingStartedAtMs, nextId }
+    if (!next.some((item) => item.id === presentedFiles.id)) edit().push(presentedFiles)
+    return finish()
   }
 
-  if (applyApprovalTimelineEvent(next, event)) {
-    return { messages: next, textBlockIds, thinkingBlockIds, thinkingStartedAtMs, nextId }
+  if (event.type?.startsWith('approval_') && applyApprovalTimelineEvent(edit(), event)) {
+    return finish()
   }
 
-  if (applyChatShellJobEvent(next, event)) {
-    return { messages: next, textBlockIds, thinkingBlockIds, thinkingStartedAtMs, nextId }
+  if (
+    (event.type === 'shell_job_started' || event.type === 'shell_job_finished') &&
+    applyChatShellJobEvent(edit(), event)
+  ) {
+    return finish()
   }
 
   const timelineItem = chatItemFromPhiTimelineEvent(event)
@@ -668,29 +708,29 @@ export function reduceAgentEventState(
       timelineItem.role === 'error' &&
       hasEquivalentErrorMessage(next, timelineItem.content, { runId: timelineItem.runId })
     if (!isDuplicateError && !next.some((item) => item.id === timelineItem.id)) {
-      next.push(timelineItem)
+      edit().push(timelineItem)
     }
-    return { messages: next, textBlockIds, thinkingBlockIds, thinkingStartedAtMs, nextId }
+    return finish()
   }
 
   if (lifecycleItem) {
-    return { messages: next, textBlockIds, thinkingBlockIds, thinkingStartedAtMs, nextId }
+    return finish()
   }
 
   if (event.type === 'auto_retry_end') {
     // The retry succeeded, so the failed attempts no longer belong in the finished turn. Drop the
     // request errors this recovery superseded and keep independent approval/compaction/run failures.
     if (event.success === true)
-      removeRetryErrorItems(next, event.runId, undefined, event.retryErrors)
-    return { messages: next, textBlockIds, thinkingBlockIds, thinkingStartedAtMs, nextId }
+      removeRetryErrorItems(edit(), event.runId, undefined, event.retryErrors)
+    return finish()
   }
 
   if (event.type === 'auto_compaction_end') {
     if (event.skipped) {
-      return { messages: next, textBlockIds, thinkingBlockIds, thinkingStartedAtMs, nextId }
+      return finish()
     }
 
-    next.push({
+    edit().push({
       id: createBlockId(event.aborted || event.errorMessage ? 'error' : 'warning', 0, nextId),
       role: event.aborted || event.errorMessage ? 'error' : 'warning',
       get content() {
@@ -702,7 +742,7 @@ export function reduceAgentEventState(
       ...createdAtField(event.createdAt)
     })
     nextId += 1
-    return { messages: next, textBlockIds, thinkingBlockIds, thinkingStartedAtMs, nextId }
+    return finish()
   }
 
   if (
@@ -711,35 +751,17 @@ export function reduceAgentEventState(
       isAgentToolName(event.toolName) &&
       agentTaskFromArgs(event.args) !== undefined)
   ) {
-    if (event.toolCallId) ensureAgentExecution(next, event)
-    return { messages: next, textBlockIds, thinkingBlockIds, thinkingStartedAtMs, nextId }
+    if (event.toolCallId) ensureAgentExecution(edit(), event)
+    return finish()
   }
 
-  if (applyAgentExecutionBackground(next, event)) {
-    return { messages: next, textBlockIds, thinkingBlockIds, thinkingStartedAtMs, nextId }
-  }
-
-  if (applyAgentExecutionNamed(next, event)) {
-    return { messages: next, textBlockIds, thinkingBlockIds, thinkingStartedAtMs, nextId }
-  }
-
-  if (applyAgentExecutionSteered(next, event)) {
-    return { messages: next, textBlockIds, thinkingBlockIds, thinkingStartedAtMs, nextId }
-  }
-
-  if (applyAgentExecutionStep(next, event)) {
-    return { messages: next, textBlockIds, thinkingBlockIds, thinkingStartedAtMs, nextId }
-  }
-
-  if (applyAgentExecutionCompleted(next, event)) {
-    return { messages: next, textBlockIds, thinkingBlockIds, thinkingStartedAtMs, nextId }
-  }
+  if (applyAgentExecutionUpdate(edit, event)) return finish()
 
   if (event.type === 'provider_tool_call_completed' && typeof event.toolCallId === 'string') {
     const existingIndex = next.findIndex((item) => item.id === event.toolCallId)
     const existing = existingIndex >= 0 ? next[existingIndex] : null
     if (existing?.role === 'tool') {
-      next[existingIndex] = {
+      edit()[existingIndex] = {
         ...existing,
         output: event.output ?? existing.output,
         ...(event.outputPath ? { outputPath: event.outputPath } : {}),
@@ -756,7 +778,7 @@ export function reduceAgentEventState(
       } catch {
         argsJson = ''
       }
-      next.push({
+      edit().push({
         id: event.toolCallId,
         role: 'tool',
         ...runIdField(event.runId),
@@ -773,21 +795,21 @@ export function reduceAgentEventState(
         ...completedAtField(event.createdAt)
       })
     }
-    return { messages: next, textBlockIds, thinkingBlockIds, thinkingStartedAtMs, nextId }
+    return finish()
   }
 
   if (event.type === 'tool_execution_start' && typeof event.toolCallId === 'string') {
     const toolName = typeof event.toolName === 'string' ? event.toolName : 'tool'
     const existingIndex = next.findIndex((item) => item.id === event.toolCallId)
     if (existingIndex >= 0 && next[existingIndex].role === 'agent_execution') {
-      return { messages: next, textBlockIds, thinkingBlockIds, thinkingStartedAtMs, nextId }
+      return finish()
     }
     if (existingIndex >= 0 && next[existingIndex].role === 'tool') {
-      next[existingIndex] = { ...next[existingIndex], status: 'running' }
-      return { messages: next, textBlockIds, thinkingBlockIds, thinkingStartedAtMs, nextId }
+      edit()[existingIndex] = { ...next[existingIndex], status: 'running' }
+      return finish()
     }
     if (isWrapperToolName(toolName)) {
-      next.push({
+      edit().push({
         id: event.toolCallId,
         role: 'wrapper_plan',
         ...runIdField(event.runId),
@@ -795,27 +817,11 @@ export function reduceAgentEventState(
         status: 'running',
         ...createdAtField(event.createdAt)
       })
-      return { messages: next, textBlockIds, thinkingBlockIds, thinkingStartedAtMs, nextId }
+      return finish()
     }
 
-    let argsJson = ''
-    try {
-      argsJson = JSON.stringify(event.args, null, 2) ?? ''
-    } catch {
-      argsJson = ''
-    }
-    next.push({
-      id: event.toolCallId,
-      role: 'tool',
-      ...runIdField(event.runId),
-      toolName,
-      argsPreview: toolArgsPreview(event.args),
-      argsJson,
-      output: '',
-      status: 'running',
-      ...createdAtField(event.createdAt)
-    })
-    return { messages: next, textBlockIds, thinkingBlockIds, thinkingStartedAtMs, nextId }
+    edit().push(createOrdinaryToolItem(event, event.toolCallId, toolName))
+    return finish()
   }
 
   if (
@@ -827,7 +833,7 @@ export function reduceAgentEventState(
     if (current && current.role === 'wrapper_plan') {
       if (event.type === 'tool_execution_end') {
         const planId = extractWrapperPlanId(event.result) ?? current.planId
-        next[index] = {
+        edit()[index] = {
           ...current,
           ...(planId !== undefined ? { planId } : {}),
           status: event.isError ? 'error' : 'done',
@@ -837,46 +843,28 @@ export function reduceAgentEventState(
             : {})
         }
       }
-      return { messages: next, textBlockIds, thinkingBlockIds, thinkingStartedAtMs, nextId }
+      return finish()
     }
     if (current && current.role === 'tool') {
       if (event.type === 'tool_execution_update') {
         const partial = extractToolText(event.partialResult)
-        next[index] = {
-          ...current,
-          output: partial ? outputPreviewText({ output: partial }) : current.output
-        }
+        const output = partial ? outputPreviewText({ output: partial }) : current.output
+        if (output !== current.output) edit()[index] = { ...current, output }
       } else {
-        const output = extractToolText(event.result)
-        const outputMetadata = toolOutputMetadataFrom(event.result)
-        const durationMs = durationBetween(current.createdAt, event)
-        next[index] = {
-          ...current,
-          output: output || current.output,
-          ...outputMetadata,
-          ...(isNotebookToolName(current.toolName)
-            ? {
-                notebook: extractNotebookToolSummary(event.result) ?? current.notebook
-              }
-            : {}),
-          ...(isTodoToolName(current.toolName)
-            ? { todo: extractTodoSnapshot(event.result) ?? current.todo }
-            : {}),
-          status: event.isError ? 'error' : 'done',
-          ...completedAtField(event.createdAt),
-          ...(durationMs !== undefined ? { durationMs } : {})
-        }
+        edit()[index] = completeToolItem(current, event)
       }
     }
     if (event.type === 'tool_execution_end') {
       const uiBlocks =
         uiBlocksItemFromToolEvent(event) ?? unavailableUiBlocksItemFromToolEvent(event)
-      if (uiBlocks && !next.some((item) => item.id === uiBlocks.id)) next.push(uiBlocks)
+      if (uiBlocks && !next.some((item) => item.id === uiBlocks.id)) edit().push(uiBlocks)
     }
-    return { messages: next, textBlockIds, thinkingBlockIds, thinkingStartedAtMs, nextId }
+    return finish()
   }
 
   if (event.type === 'message_start' && event.message?.role === 'assistant') {
+    if (textBlockIds.size === 0 && thinkingBlockIds.size === 0 && thinkingStartedAtMs.size === 0)
+      return finish()
     return {
       messages: next,
       textBlockIds: new Map(),
@@ -898,7 +886,7 @@ export function reduceAgentEventState(
           (isAgentToolName(toolName) &&
             (ame.type === 'toolcall_start' || agentTaskFromArgs(call.arguments) !== undefined))
         ) {
-          return { messages: next, textBlockIds, thinkingBlockIds, thinkingStartedAtMs, nextId }
+          return finish()
         }
         let argsJson = ''
         try {
@@ -908,14 +896,14 @@ export function reduceAgentEventState(
         }
         const existingIndex = next.findIndex((item) => item.id === call.id)
         if (existingIndex >= 0 && next[existingIndex].role === 'tool') {
-          next[existingIndex] = {
+          edit()[existingIndex] = {
             ...next[existingIndex],
             toolName,
             argsPreview: toolArgsPreview(call.arguments),
             argsJson
           }
         } else if (existingIndex < 0) {
-          next.push({
+          edit().push({
             id: call.id,
             role: 'tool',
             ...runIdField(event.runId),
@@ -928,9 +916,9 @@ export function reduceAgentEventState(
           })
         }
       }
-      return { messages: next, textBlockIds, thinkingBlockIds, thinkingStartedAtMs, nextId }
+      return finish()
     }
-    return { messages: next, textBlockIds, thinkingBlockIds, thinkingStartedAtMs, nextId }
+    return finish()
   }
 
   if (event.type === 'message_end' && event.message?.role === 'assistant') {
@@ -943,14 +931,14 @@ export function reduceAgentEventState(
         // Replaying a failed attempt that a retry recovered must not resurrect its error. Live,
         // the `auto_retry_end` may already have removed it; either way it stays gone. Pass the
         // message so removal is scoped to that attempt rather than every error in the run.
-        removeRetryErrorItems(next, event.runId, event.message)
+        removeRetryErrorItems(edit(), event.runId, event.message)
       } else {
-        nextId = applyAssistantMessageError(next, event, textBlockIds, nextId)
+        nextId = applyAssistantMessageError(edit(), event, textBlockIds, nextId)
       }
     } else if (textIds.length === 0) {
       const finalMessage = extractTextFromMessage(event.message)
       if (isDisplayableAssistantText(finalMessage)) {
-        next.push({
+        edit().push({
           id: createBlockId('assistant', 0, nextId),
           role: 'assistant',
           content: finalMessage,
@@ -967,7 +955,7 @@ export function reduceAgentEventState(
         const startedAt =
           contentIndex === undefined ? undefined : thinkingStartedAtMs.get(contentIndex)
         if (startedAt !== undefined) {
-          next[i] = {
+          edit()[i] = {
             ...item,
             ...completedAtField(event.createdAt),
             durationMs: Math.max(0, eventTimestampMs(event) - startedAt)
@@ -978,10 +966,12 @@ export function reduceAgentEventState(
         (item.role === 'thinking' && !item.content) ||
         (item.role === 'assistant' && !isDisplayableAssistantText(item.content))
       ) {
-        next.splice(i, 1)
+        edit().splice(i, 1)
       }
     }
 
+    if (textBlockIds.size === 0 && thinkingBlockIds.size === 0 && thinkingStartedAtMs.size === 0)
+      return finish()
     return {
       messages: next,
       textBlockIds: new Map(),
@@ -991,5 +981,5 @@ export function reduceAgentEventState(
     }
   }
 
-  return { messages: next, textBlockIds, thinkingBlockIds, thinkingStartedAtMs, nextId }
+  return finish()
 }

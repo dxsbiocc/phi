@@ -1,10 +1,17 @@
 import {
-  computeVirtualWindow,
+  createVirtualWindowIndex,
+  createMeasuredVirtualWindowIndex,
+  createVirtualRowOrder,
+  queryVirtualWindow,
   normalizedVirtualRowHeight,
   virtualMinimumMeasuredRowHeight,
   type VirtualListItem,
   type VirtualViewport,
-  type VirtualWindow
+  type VirtualWindow,
+  type VirtualWindowIndex,
+  type VirtualRowOrder,
+  type MeasuredVirtualWindowIndex,
+  type VirtualWindowOptions
 } from './virtualWindow'
 
 export type FileTreeVirtualItem = VirtualListItem
@@ -24,22 +31,43 @@ export function normalizedFileTreeVirtualRowHeight(height: number): number {
   return normalizedVirtualRowHeight(height, fileTreeVirtualEstimatedRowHeight)
 }
 
-export function fileTreeVirtualWindow<T extends FileTreeVirtualItem>(
-  items: T[],
-  measuredHeights: Readonly<Record<string, number>>,
-  viewport: FileTreeVirtualViewport,
-  options: {
-    estimatedRowHeight?: number
-    overscanPx?: number
-    minimumRowCount?: number
-  } = {}
-): FileTreeVirtualWindow<T> {
-  return computeVirtualWindow(items, measuredHeights, viewport, {
+function fileTreeVirtualOptions(options: Partial<VirtualWindowOptions>): VirtualWindowOptions {
+  return {
     estimatedRowHeight: Math.max(
       virtualMinimumMeasuredRowHeight,
       options.estimatedRowHeight ?? fileTreeVirtualEstimatedRowHeight
     ),
     overscanPx: Math.max(0, options.overscanPx ?? fileTreeVirtualOverscanPx),
     minimumRowCount: Math.max(0, options.minimumRowCount ?? fileTreeVirtualMinimumRowCount)
-  })
+  }
+}
+
+export const createFileTreeVirtualRowOrder = createVirtualRowOrder
+
+export function createFileTreeMeasuredVirtualWindowIndex<T extends FileTreeVirtualItem>(
+  order: VirtualRowOrder<T>,
+  measuredHeights: Readonly<Record<string, number>>,
+  options: Partial<VirtualWindowOptions> = {}
+): MeasuredVirtualWindowIndex<T> {
+  return createMeasuredVirtualWindowIndex(order, measuredHeights, fileTreeVirtualOptions(options))
+}
+
+export function createFileTreeVirtualWindowIndex<T extends FileTreeVirtualItem>(
+  items: readonly T[],
+  measuredHeights: Readonly<Record<string, number>>,
+  options: Partial<VirtualWindowOptions> = {}
+): VirtualWindowIndex<T> {
+  return createVirtualWindowIndex(items, measuredHeights, fileTreeVirtualOptions(options))
+}
+
+export function fileTreeVirtualWindow<T extends FileTreeVirtualItem>(
+  items: T[],
+  measuredHeights: Readonly<Record<string, number>>,
+  viewport: FileTreeVirtualViewport,
+  options: Partial<VirtualWindowOptions> = {}
+): FileTreeVirtualWindow<T> {
+  return queryVirtualWindow(
+    createFileTreeVirtualWindowIndex(items, measuredHeights, options),
+    viewport
+  )
 }

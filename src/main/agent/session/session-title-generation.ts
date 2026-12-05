@@ -1,7 +1,44 @@
+import { messageContentTitleText } from '../../../shared/sessionTitle'
+
 export interface SessionTitleInput {
   sessionPath: string
   userMessage: string
   assistantMessage?: string
+}
+
+export function hasSessionTitleTopic(message: string): boolean {
+  return !/^(?:hi|hello|hey|你好|您好|哈喽|嗨|谢谢|thanks|thank you|继续|continue|好的|ok|okay|好)[！!。，,.\s]*$/i.test(
+    message.trim()
+  )
+}
+
+/** Collect only the title's source material, not an array of every user message.
+ * Consume the iterator fully so corrupt history still fails as it did before. */
+export function collectSessionTitleContext(events: Iterable<{ type: string; content?: unknown }>): {
+  firstUserMessage: string
+  userMessage: string
+  assistantMessage?: string
+} | null {
+  let firstUserMessage = ''
+  let topic = ''
+  let assistantMessage: string | undefined
+  for (const event of events) {
+    if (!topic && event.type === 'user_message' && typeof event.content === 'string') {
+      const text = messageContentTitleText(event.content)
+      if (!text) continue
+      firstUserMessage ||= text
+      if (hasSessionTitleTopic(text)) topic = text
+    } else if (
+      assistantMessage === undefined &&
+      event.type === 'assistant_message_finalized' &&
+      typeof event.content === 'string'
+    ) {
+      assistantMessage = event.content
+    }
+  }
+  return firstUserMessage
+    ? { firstUserMessage, userMessage: topic || firstUserMessage, assistantMessage }
+    : null
 }
 
 export interface SessionTitleRequest {

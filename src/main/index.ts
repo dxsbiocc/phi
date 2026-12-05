@@ -315,7 +315,7 @@ import { agentRunHostHandlers } from './agent/agents/run-host'
 import { customMcpAuthUrl } from './agent/mcp/custom-auth-url'
 import { agentRunCompletions } from './agent/plan/execution/agent-run-completions'
 import { connectRemoteSshSession } from './agent/wrappers/remote-ssh-session'
-import { readWrapperRun } from './agent/wrappers/store'
+import { onWrapperRunWritten, readWrapperRun } from './agent/wrappers/store'
 import { createBackgroundJobOperations } from './agent/jobs/background-job-operations'
 import { cleanupOldLogs, writeAppLog } from './agent/app-logger'
 import { logProjectConnectionState, logServerConnections } from './agent/connection-logging'
@@ -356,13 +356,18 @@ import {
 import { createLocalFileAccessControl } from './local-file-access-control'
 import { createLocalFileIcons } from './local-file-icons'
 import { createLocalFilePreviews } from './local-file-previews'
-import { SessionTitleGenerator } from './agent/session/session-title-generation'
+import {
+  collectSessionTitleContext,
+  hasSessionTitleTopic,
+  SessionTitleGenerator
+} from './agent/session/session-title-generation'
 import { persistPromptImages } from './agent/session/prompt-images'
 import {
   appendSessionEvent,
   createRunId,
   findPhiSessionById,
   findPhiSessionByRuntimePath,
+  iterateSessionEvents,
   persistToolOutput,
   readSessionEvents,
   recoverInterruptedPhiSessions,
@@ -567,34 +572,9 @@ async function requestBrowserActionApproval(
 }
 
 function cleanupBrowserWorkspaceRegistry(): Promise<void> {
-  const registry = runtime.workspaceServices.browserWorkspaceRegistry
-  if (!registry) {
-    return runtime.workspaceServices.browserWorkspaceRegistryDisposal ?? Promise.resolve()
-  }
-  if (runtime.workspaceServices.browserWorkspaceRegistryLifecycle !== 'idle') {
-    return runtime.workspaceServices.browserWorkspaceRegistryDisposal ?? Promise.resolve()
-  }
-  runtime.workspaceServices.markBrowserWorkspaceRegistryDisposing()
-  let disposal: Promise<void>
-  try {
-    disposal = registry.disposeAll()
-  } catch {
-    runtime.workspaceServices.markBrowserWorkspaceRegistryDisposalFailed()
+  return runtime.workspaceServices.disposeBrowserWorkspaceRegistry(() => {
     writeAppLog({ level: 'error', event: 'browser_registry_cleanup_failed' })
-    return Promise.resolve()
-  }
-  runtime.workspaceServices.setBrowserWorkspaceRegistryDisposal(disposal)
-  void disposal.then(
-    () => {
-      runtime.workspaceServices.completeBrowserWorkspaceRegistryDisposal(registry, disposal)
-    },
-    () => {
-      if (!runtime.workspaceServices.failBrowserWorkspaceRegistryDisposal(registry, disposal))
-        return
-      writeAppLog({ level: 'error', event: 'browser_registry_cleanup_failed' })
-    }
-  )
-  return disposal
+  })
 }
 
 function getTerminalManager(): TerminalManager {
@@ -674,9 +654,10 @@ function getTerminalDraftService(): TerminalDraftService {
   return draftService
 }
 
-async function disposeTerminalManager(): Promise<void> {
-  const { draftService, manager } = runtime.workspaceServices.takeTerminalServices()
-  await Promise.all([draftService?.dispose(), manager?.dispose()])
+function disposeTerminalManager(): Promise<void> {
+  return runtime.workspaceServices.disposeTerminalServices(() => {
+    writeAppLog({ level: 'error', event: 'terminal_cleanup_failed' })
+  })
 }
 
 function browserSessionForPhiId(phiSessionId: string): BrowserIpcSession | undefined {
@@ -1667,7 +1648,9 @@ for (const [method, handler] of Object.entries(
 )) {
   getPhiEngine().host.register(method, handler)
 }
-wrapperJobs.onChange((runId) => sendToAllWindows(IPC.wrappers.runsChanged, { runId }))
+onWrapperRunWritten((runId, agentDir) => {
+  if (agentDir === AGENT_DIR) sendToAllWindows(IPC.wrappers.runsChanged, { runId })
+})
 async function cancelSessionWrapperJobs(phiId: string): Promise<void> {
   const of = sessionOrigins.resolveRecoverableJobOrigin
   await wrapperJobs.cancelScope({ matchesOriginSession: (id) => of(id)?.phiSessionId === phiId })
@@ -1940,7 +1923,8 @@ function markAgentRunReported(phiSessionId: string, agentRunId: string): void {
 }
 
 function clearAgentRunReported(phiSessionId: string, agentRunId: string): void {
-  reportedAgentRuns.get(phiSessionId)?.delete(agentRunId)
+  const reported = reportedAgentRuns.get(phiSessionId)
+  if (reported?.delete(agentRunId) && reported.size === 0) reportedAgentRuns.delete(phiSessionId)
 }
 
 function hasAgentRunBeenReported(phiSessionId: string, agentRunId: string): boolean {
@@ -2099,8 +2083,11 @@ function wakeConversation(phiSessionId: string, event: ContinuationEvent): void 
     promptRuns.manualCompactionIds.has(phiSessionId)
   ) {
     // Keep the report for the next turn after the active run or compaction finishes.
-    const pending = pendingContinuations.get(phiSessionId) ?? []
-    pendingContinuations.set(phiSessionId, [...pending, event])
+    // The queue is private to this synchronous producer/consumer; no immutable snapshot is
+    // published. Append in place instead of copying all waiting reports for each completion.
+    const pending = pendingContinuations.get(phiSessionId)
+    if (pending) pending.push(event)
+    else pendingContinuations.set(phiSessionId, [event])
     return
   }
   startAutomaticContinuation(phiSessionId, [event])
@@ -2398,38 +2385,20 @@ const automaticTitleJobs = new Map<string, Promise<void>>()
 const titleRenameQueues = new Map<string, Promise<void>>()
 const manualTitleRequests = new Set<string>()
 
-function sessionTitleContext(path: string): {
-  manifest: PhiSessionManifest
-  firstUserMessage: string
-  userMessage: string
-  assistantMessage?: string
-} {
+function sessionTitleManifest(path: string): PhiSessionManifest {
   const id = phiSessionIdFromPath(path)
   const manifest = id ? findPhiSessionById(id) : findPhiSessionByRuntimePath(path)
   if (!manifest) throw new Error('请先打开该对话，再生成标题')
-  const events = readSessionEvents(manifest.sessionId)
-  const userMessages = events
-    .filter((event) => event.type === 'user_message' && typeof event.content === 'string')
-    .map((event) => messageContentTitleText(event.content as string))
-    .filter(Boolean)
-  const firstUserMessage = userMessages[0]
-  const userMessage = userMessages.find(hasSessionTitleTopic) ?? firstUserMessage
-  if (!userMessage) throw new Error('对话还没有可用于生成标题的内容')
-  const reply = events.find(
-    (event) => event.type === 'assistant_message_finalized' && typeof event.content === 'string'
-  )
-  return {
-    manifest,
-    firstUserMessage,
-    userMessage,
-    ...(reply ? { assistantMessage: reply.content as string } : {})
-  }
+  return manifest
 }
 
-function hasSessionTitleTopic(message: string): boolean {
-  return !/^(?:hi|hello|hey|你好|您好|哈喽|嗨|谢谢|thanks|thank you|继续|continue|好的|ok|okay|好)[！!。，,.\s]*$/i.test(
-    message.trim()
-  )
+function sessionTitleContext(
+  path: string,
+  manifest = sessionTitleManifest(path)
+): NonNullable<ReturnType<typeof collectSessionTitleContext>> & { manifest: PhiSessionManifest } {
+  const context = collectSessionTitleContext(iterateSessionEvents(manifest.sessionId))
+  if (!context) throw new Error('对话还没有可用于生成标题的内容')
+  return { manifest, ...context }
 }
 
 // The title model follows the conversation: its explicit selection, or else the model the
@@ -2461,7 +2430,7 @@ function getSessionTitleGenerator(): SessionTitleGenerator {
   if (cachedGenerator) return cachedGenerator
   const generator = new SessionTitleGenerator({
     request: async ({ sessionPath, prompt, signal }) => {
-      const { manifest } = sessionTitleContext(sessionPath)
+      const manifest = sessionTitleManifest(sessionPath)
       const key = sessionKeys.createPhiKey(manifest.sessionId, manifest.cwd)
       const selection = sessionResolution.resolveSessionModelSelection(key, {
         path: sessionPath,
@@ -2592,12 +2561,12 @@ function scheduleAutomaticSessionTitle(sessionId: string): void {
   if (runtime.window.cleanupStarted || automaticTitleJobs.has(sessionId)) return
   const path = phiOnlySessionPath(sessionId)
   const job = (async () => {
-    const context = sessionTitleContext(path)
-    const { manifest, userMessage, firstUserMessage } = context
+    const manifest = sessionTitleManifest(path)
+    if (manifest.titleSource || manifest.runtimeRecoveryError) return
+    const context = sessionTitleContext(path, manifest)
+    const { userMessage, firstUserMessage } = context
     if (
-      manifest.titleSource ||
       !hasSessionTitleTopic(userMessage) ||
-      manifest.runtimeRecoveryError ||
       (manifest.title && messageContentTitleText(manifest.title) !== firstUserMessage)
     )
       return
@@ -2815,12 +2784,11 @@ const { stopPromptRun, stopAllPromptRuns } = createPromptRunStop<PromptRun, Agen
 })
 
 function safeCleanupStep(event: string, run: () => void | Promise<void>): Promise<void> {
+  const onFailure = (): void => writeAppLog({ level: 'error', event })
   try {
-    return Promise.resolve(run()).catch(() => {
-      writeAppLog({ level: 'error', event })
-    })
+    return Promise.resolve(run()).catch(onFailure)
   } catch {
-    writeAppLog({ level: 'error', event })
+    onFailure()
     return Promise.resolve()
   }
 }
@@ -2831,7 +2799,7 @@ function safeCleanupStep(event: string, run: () => void | Promise<void>): Promis
  */
 async function cleanupMainWindowInterface(): Promise<void> {
   await Promise.allSettled([
-    safeCleanupStep('terminal_cleanup_failed', () => disposeTerminalManager()),
+    disposeTerminalManager(),
     safeCleanupStep('notebook_watcher_cleanup_failed', () => notebookFileWatcher.dispose()),
     cleanupBrowserWorkspaceRegistry()
   ])
@@ -2839,7 +2807,10 @@ async function cleanupMainWindowInterface(): Promise<void> {
 
 function cleanupMainWindowRuntime(): Promise<void> {
   return runtime.window.beginCleanup(
-    () => runtime.caches.disposeSessionTitleGenerator(),
+    () =>
+      void safeCleanupStep('session_title_cleanup_failed', () =>
+        runtime.caches.disposeSessionTitleGenerator()
+      ),
     async () => {
       let promptShutdown = {
         browserCleanup: Promise.resolve(),
@@ -2855,7 +2826,7 @@ function cleanupMainWindowRuntime(): Promise<void> {
       })
       await Promise.allSettled([
         promptShutdown.browserCleanup,
-        safeCleanupStep('terminal_cleanup_failed', () => disposeTerminalManager()),
+        disposeTerminalManager(),
         safeCleanupStep('notebook_watcher_cleanup_failed', () => notebookFileWatcher.dispose()),
         safeCleanupStep('jupyter_cleanup_failed', () => jupyterServerRegistry.disposeAll()),
         safeCleanupStep('remote_jupyter_cleanup_failed', disposeRemoteNotebookBackends),
@@ -3920,23 +3891,19 @@ app.on(
   'before-quit',
   createBeforeQuitHandler({
     beginShutdown: () => {
-      finishStartupSplash(null)
-      runtime.window.destroyMenuBarController()
+      void safeCleanupStep('startup_splash_cleanup_failed', () => finishStartupSplash(null))
+      void safeCleanupStep('menu_bar_cleanup_failed', () =>
+        runtime.window.destroyMenuBarController()
+      )
       // Stop local wrapper runs; detach remote runs so the next app launch can resume watching them.
-      try {
-        wrapperJobs.shutdown()
-      } catch {
-        writeAppLog({ level: 'error', event: 'wrapper_shutdown_failed' })
-      }
-      try {
+      void safeCleanupStep('wrapper_shutdown_failed', () => wrapperJobs.shutdown())
+      void safeCleanupStep('power_blocker_cleanup_failed', () => {
         const blockerId = runtime.caches.preventSleepBlockerId
         if (blockerId !== null && powerSaveBlocker.isStarted(blockerId)) {
           powerSaveBlocker.stop(blockerId)
           runtime.caches.clearPreventSleepBlockerId()
         }
-      } catch {
-        writeAppLog({ level: 'error', event: 'power_blocker_cleanup_failed' })
-      }
+      })
     },
     cleanup: async () => {
       await Promise.all([

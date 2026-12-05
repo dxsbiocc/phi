@@ -130,8 +130,25 @@ export function listWrapperPlans(agentDir = getPhiAgentDir()): WrapperRunPlan[] 
 
 // --- Runs ------------------------------------------------------------------
 
+const wrapperRunWriteListeners = new Set<(runId: string, agentDir: string) => void>()
+
+/** All desktop Wrapper executors persist here; notify only after a successful write. */
+export function onWrapperRunWritten(
+  listener: (runId: string, agentDir: string) => void
+): () => void {
+  wrapperRunWriteListeners.add(listener)
+  return () => wrapperRunWriteListeners.delete(listener)
+}
+
 export function writeWrapperRun(run: WrapperRun, agentDir = getPhiAgentDir()): WrapperRun {
   writeJson(join(getRunDir(run.runId, agentDir), 'run.json'), run)
+  for (const listener of wrapperRunWriteListeners) {
+    try {
+      listener(run.runId, agentDir)
+    } catch {
+      // A broken display subscriber cannot affect the already-durable run.
+    }
+  }
   return run
 }
 

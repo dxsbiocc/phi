@@ -72,6 +72,12 @@ import type { PromptImageInput, StoredPromptImage } from '../shared/promptImageT
 import type { SessionExportResult } from '../shared/sessionExportTypes'
 import type { SessionDeleteResult } from '../shared/sessionDeleteTypes'
 import type {
+  SessionHistoryCursor,
+  SessionHistoryOptions,
+  SessionHistoryPage,
+  SessionHistoryPageRequest
+} from '../shared/sessionHistoryTypes'
+import type {
   BackgroundAgentJob,
   BackgroundShellJob,
   StartChatShellJobRequest
@@ -1084,7 +1090,10 @@ declare global {
         sourceId: string,
         eventId: string
       ) => Promise<{ path: string; phiSessionId: string }>
-      switchSession: (path: string) => Promise<{
+      switchSession: (
+        path: string,
+        options?: SessionHistoryOptions
+      ) => Promise<{
         path: string
         phiSessionId?: string
         cwd: string
@@ -1096,7 +1105,11 @@ declare global {
         permissionMode: PreloadPermissionMode
         workMode: PreloadWorkMode
         messages: unknown[]
+        historyPage?: SessionHistoryCursor
       } | null>
+      getSessionHistoryPage: (
+        request: SessionHistoryPageRequest
+      ) => Promise<SessionHistoryPage | null>
       acknowledgeSession: (path: string) => Promise<PreloadSessionSummary | null>
       deleteSession: (path: string, confirmed?: true) => Promise<SessionDeleteResult>
       renameSession: (path: string, name: string) => Promise<void>

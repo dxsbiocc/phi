@@ -1,18 +1,30 @@
 import { filePreviewCopy } from '../lib/filePreviewUiCopy'
 import { useUiLanguage } from '../../../lib/i18n'
 import { Box, InputAdornment, TextField } from '@mui/material'
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode
+} from 'react'
 import { PhiIcons } from '../../../icons'
 import type { DirectoryListing } from '../../../types'
 import {
-  fileTreeVirtualWindow,
+  createFileTreeMeasuredVirtualWindowIndex,
+  createFileTreeVirtualRowOrder,
+  fileTreeVirtualEstimatedRowHeight,
   normalizedFileTreeVirtualRowHeight,
   type FileTreeVirtualItem,
   type FileTreeVirtualViewport
 } from '../../../lib/fileTreeVirtualization'
+import { queryVirtualWindowGeometry } from '../../../lib/virtualWindow'
 import {
   fileTreeRevealScrollCorrection,
   fileTreeRevealPaths,
+  fileTreeRevealGeometry,
   shouldAutoRevealTreePath,
   shouldRestoreRememberedTreeScroll
 } from '../lib/fileTreeReveal'
@@ -320,47 +332,85 @@ export function ProjectFileTree({
 
   const [scrollContainer, setScrollContainer] = useState<HTMLDivElement | null>(null)
   const virtualListRef = useRef<HTMLDivElement | null>(null)
-  const virtualRowObserversRef = useRef<Map<string, ResizeObserver>>(new Map())
+  const virtualRowObserversRef = useRef<Map<string, { observer?: ResizeObserver }>>(new Map())
   const [virtualViewport, setVirtualViewport] = useState<FileTreeVirtualViewport>({
     scrollTop: savedScrollTop,
     viewportHeight: 0
   })
   const [virtualRowHeights, setVirtualRowHeights] = useState<Record<string, number>>({})
 
+  const virtualRowOrder = useMemo(() => createFileTreeVirtualRowOrder(virtualItems), [virtualItems])
+  const virtualWindowIndex = useMemo(
+    () => createFileTreeMeasuredVirtualWindowIndex(virtualRowOrder, virtualRowHeights),
+    [virtualRowOrder, virtualRowHeights]
+  )
   const virtualCells = useMemo(
-    () => fileTreeVirtualWindow(virtualItems, virtualRowHeights, virtualViewport),
-    [virtualItems, virtualRowHeights, virtualViewport]
+    () =>
+      queryVirtualWindowGeometry(virtualWindowIndex, virtualViewport, virtualWindowIndex.offsetAt),
+    [virtualWindowIndex, virtualViewport]
   )
 
   const measureVirtualRow = useCallback((rowId: string, element: HTMLDivElement | null): void => {
     const existingObserver = virtualRowObserversRef.current.get(rowId)
     if (existingObserver) {
-      existingObserver.disconnect()
+      existingObserver.observer?.disconnect()
       virtualRowObserversRef.current.delete(rowId)
     }
     if (!element) return
 
+    const row: { observer?: ResizeObserver } = {}
+    virtualRowObserversRef.current.set(rowId, row)
     const updateHeight = (): void => {
-      const height = normalizedFileTreeVirtualRowHeight(element.getBoundingClientRect().height)
-      setVirtualRowHeights((current) =>
-        current[rowId] === height ? current : { ...current, [rowId]: height }
+      if (virtualRowObserversRef.current.get(rowId) !== row) return
+      const estimate = normalizedFileTreeVirtualRowHeight(fileTreeVirtualEstimatedRowHeight)
+      const height = Math.max(
+        estimate,
+        normalizedFileTreeVirtualRowHeight(element.getBoundingClientRect().height)
       )
+      setVirtualRowHeights((current) => {
+        if (height === estimate) {
+          if (!Object.hasOwn(current, rowId)) return current
+          const next = { ...current }
+          delete next[rowId]
+          return next
+        }
+        return current[rowId] === height ? current : { ...current, [rowId]: height }
+      })
     }
     updateHeight()
 
     if (typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(updateHeight)
-    observer.observe(element)
-    virtualRowObserversRef.current.set(rowId, observer)
+    row.observer = new ResizeObserver(updateHeight)
+    row.observer.observe(element)
   }, [])
 
   useEffect(() => {
     const observers = virtualRowObserversRef.current
     return () => {
-      for (const observer of observers.values()) observer.disconnect()
+      for (const row of observers.values()) row.observer?.disconnect()
       observers.clear()
     }
   }, [])
+
+  // Collapsed/deleted/filtered rows can be remeasured on remount. Retain only
+  // actual corrections to the shared estimate for the current flattened tree.
+  useEffect(() => {
+    let cancelled = false
+    queueMicrotask(() => {
+      if (cancelled) return
+      setVirtualRowHeights((current) => {
+        if (cancelled) return current
+        const keys = Object.keys(current)
+        if (keys.every((id) => virtualRowOrder.rowIndexById.has(id))) return current
+        return Object.fromEntries(
+          keys.filter((id) => virtualRowOrder.rowIndexById.has(id)).map((id) => [id, current[id]])
+        )
+      })
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [virtualRowOrder])
 
   const handleFileTreeContainerRef = useCallback((node: HTMLDivElement | null): void => {
     setScrollContainer(node)
@@ -391,13 +441,23 @@ export function ProjectFileTree({
     if (state) state.scrollTop = scrollContainer.scrollTop
   }, [scrollContainer, treeStateKey, updateVirtualViewport])
 
-  const revealLayoutKey = useMemo(
-    () => flatRows.map((row) => `${row.id}:${virtualRowHeights[row.id] ?? 32}`).join('\0'),
-    [flatRows, virtualRowHeights]
-  )
+  const revealGeometry =
+    revealTarget && revealTarget !== rootPath
+      ? fileTreeRevealGeometry(virtualWindowIndex, revealTarget)
+      : null
+  const revealOffset = revealGeometry?.offset
+  const revealHeight = revealGeometry?.height
+  // Target geometry and total scroll range determine its reveal alignment. Avoid
+  // concatenating every row id and height for each ResizeObserver update.
+  const revealLayoutKey =
+    revealTarget === rootPath
+      ? `root:${virtualWindowIndex.totalHeight}`
+      : revealOffset === undefined
+        ? ''
+        : `${revealOffset}:${revealHeight}:${virtualWindowIndex.enabled}:${virtualWindowIndex.totalHeight}`
   const lastAutoRevealRef = useRef({ target: '', layoutKey: '' })
-  useEffect(() => {
-    if (!revealTarget) {
+  useLayoutEffect(() => {
+    if (!revealTarget || (revealTarget !== rootPath && revealOffset === undefined)) {
       lastAutoRevealRef.current = { target: '', layoutKey: '' }
       return
     }
@@ -416,16 +476,11 @@ export function ProjectFileTree({
     if (revealTarget === rootPath) {
       nextScrollTop = 0
     } else {
-      const rowIndex = flatRows.findIndex(
-        (row) => row.kind === 'entry' && row.entry.path === revealTarget
-      )
-      if (rowIndex < 0) return
-      const precedingHeight = flatRows.slice(0, rowIndex).reduce((height, row) => {
-        return height + (virtualRowHeights[row.id] ?? 32)
-      }, 34)
+      if (revealOffset === undefined || revealHeight === undefined) return
+      const listTop = fileTreeListScrollTop(scrollContainer, virtualListRef.current)
       nextScrollTop = Math.max(
         0,
-        precedingHeight - Math.max(0, (scrollContainer.clientHeight - 32) / 2)
+        listTop + revealOffset - Math.max(0, (scrollContainer.clientHeight - revealHeight) / 2)
       )
     }
     let correctionFrame: number | undefined
@@ -464,13 +519,13 @@ export function ProjectFileTree({
       if (correctionFrame !== undefined) window.cancelAnimationFrame(correctionFrame)
     }
   }, [
-    flatRows,
     revealLayoutKey,
     revealTarget,
+    revealOffset,
+    revealHeight,
     rootPath,
     scrollContainer,
-    updateVirtualViewport,
-    virtualRowHeights
+    updateVirtualViewport
   ])
 
   useEffect(() => {

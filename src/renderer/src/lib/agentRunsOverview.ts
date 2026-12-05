@@ -67,16 +67,15 @@ function latestWrapperRunId(item: AgentExecutionItem): string | undefined {
  * started it, so a plain lookup by id can land on that tool message instead.
  */
 export function agentExecutionItemById(
-  items: readonly ChatItem[],
+  items: Iterable<ChatItem>,
   id: string
 ): AgentExecutionItem | undefined {
-  return items.find(
-    (item): item is AgentExecutionItem => item.id === id && item.role === 'agent_execution'
-  )
+  for (const item of items) if (item.id === id && item.role === 'agent_execution') return item
+  return undefined
 }
 
 export function runningAgentRuns(
-  items: readonly ChatItem[],
+  items: Iterable<ChatItem>,
   lost: ReadonlySet<string>
 ): AgentRunOverviewEntry[] {
   const entries: AgentRunOverviewEntry[] = []

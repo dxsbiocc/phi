@@ -2,6 +2,14 @@ import type { LocalizedCopy } from '../../../lib/i18n'
 import type { chatEnglish } from './chatCopy.en'
 
 export const chatChinese: LocalizedCopy<typeof chatEnglish> = {
+  olderHistoryAvailable: '还有更早的会话记录。',
+  loadEarlierHistory: '加载更早记录',
+  loadCompleteHistory: '加载全部',
+  loadingEarlierHistory: '正在加载会话记录…',
+  historyRestorePending: '当前任务结束后将恢复完整历史。',
+  historyRestoreFailed: '完整历史恢复失败，请重试。',
+  historyPageRetry: '加载时会话状态发生变化，请重新加载更早记录。',
+  historyAvailableDuringWork: '还有更早记录，当前任务结束后可加载完整历史。',
   message: '输入消息',
   messageEnterToQueueShiftEnterForANewLine: '输入消息，Enter 加入队列，Shift+Enter 换行',
   messageEnterToSendShiftEnterForANewLine: '输入消息，Enter 发送，Shift+Enter 换行',

@@ -89,76 +89,139 @@ test('MainWindowState cleanup starts once, preserves ordering, and can be reset'
   assert.equal(state.cleanupPromise, null)
 })
 
-test('WorkspaceServicesState owns the browser-registry lifecycle and disposal identity', () => {
-  const state = new WorkspaceServicesState()
-  const registry = plainObject<NonNullable<WorkspaceServicesState['browserWorkspaceRegistry']>>({
-    id: 'registry'
+function disposalGate(): { promise: Promise<void>; resolve: () => void } {
+  let resolve!: () => void
+  const promise = new Promise<void>((done) => {
+    resolve = done
   })
-  const staleRegistry = plainObject<
-    NonNullable<WorkspaceServicesState['browserWorkspaceRegistry']>
-  >({
-    id: 'stale-registry'
-  })
-  const disposal = Promise.resolve()
-  const staleDisposal = Promise.resolve()
+  return { promise, resolve }
+}
 
+test('WorkspaceServicesState joins concurrent and reentrant browser disposal before recreation', async () => {
+  const state = new WorkspaceServicesState()
+  const gate = disposalGate()
+  let calls = 0
+  let reentered: Promise<void> | undefined
+  const unexpectedFailure = (): void => assert.fail('unexpected disposal failure')
+  const registry = plainObject<NonNullable<WorkspaceServicesState['browserWorkspaceRegistry']>>({
+    disposeAll: () => {
+      calls += 1
+      reentered = state.disposeBrowserWorkspaceRegistry(unexpectedFailure)
+      return gate.promise
+    }
+  })
   assert.equal(state.browserWorkspaceRegistry, null)
   assert.equal(state.browserWorkspaceRegistryLifecycle, 'idle')
-  assert.equal(state.browserWorkspaceRegistryDisposal, null)
-
+  await state.disposeBrowserWorkspaceRegistry(unexpectedFailure)
   state.setBrowserWorkspaceRegistry(registry)
-  state.markBrowserWorkspaceRegistryDisposing()
-  state.setBrowserWorkspaceRegistryDisposal(disposal)
+  const disposal = state.disposeBrowserWorkspaceRegistry(unexpectedFailure)
   assert.equal(state.browserWorkspaceRegistry, registry)
   assert.equal(state.browserWorkspaceRegistryLifecycle, 'disposing')
-  assert.equal(state.browserWorkspaceRegistryDisposal, disposal)
-
-  assert.equal(state.failBrowserWorkspaceRegistryDisposal(staleRegistry, disposal), false)
-  assert.equal(state.failBrowserWorkspaceRegistryDisposal(registry, staleDisposal), false)
-  assert.equal(state.browserWorkspaceRegistryLifecycle, 'disposing')
-
-  assert.equal(state.failBrowserWorkspaceRegistryDisposal(registry, disposal), true)
-  assert.equal(state.browserWorkspaceRegistryLifecycle, 'failed')
-
-  state.completeBrowserWorkspaceRegistryDisposal(staleRegistry, disposal)
-  state.completeBrowserWorkspaceRegistryDisposal(registry, staleDisposal)
-  assert.equal(state.browserWorkspaceRegistryLifecycle, 'failed')
-
-  state.completeBrowserWorkspaceRegistryDisposal(registry, disposal)
+  assert.equal(state.disposeBrowserWorkspaceRegistry(unexpectedFailure), disposal)
+  assert.throws(() => state.setBrowserWorkspaceRegistry(registry), /unavailable/)
+  await Promise.resolve()
+  assert.equal(calls, 1)
+  assert.equal(reentered, disposal)
+  gate.resolve()
+  await disposal
   assert.equal(state.browserWorkspaceRegistry, null)
-  assert.equal(state.browserWorkspaceRegistryDisposal, null)
   assert.equal(state.browserWorkspaceRegistryLifecycle, 'idle')
+  state.setBrowserWorkspaceRegistry(registry)
+  assert.equal(state.browserWorkspaceRegistry, registry)
 })
 
-test('WorkspaceServicesState records a synchronous browser-registry disposal failure', () => {
+for (const synchronous of [true, false]) {
+  test(`WorkspaceServicesState retains a browser disposal failure tombstone (${synchronous ? 'sync' : 'async'})`, async () => {
+    const state = new WorkspaceServicesState()
+    let disposalCalls = 0
+    let failures = 0
+    const fail = (): void => {
+      failures += 1
+    }
+    const registry = plainObject<NonNullable<WorkspaceServicesState['browserWorkspaceRegistry']>>({
+      disposeAll: () => {
+        disposalCalls += 1
+        if (synchronous) throw new Error('dispose failed')
+        return Promise.reject(new Error('dispose failed'))
+      }
+    })
+    state.setBrowserWorkspaceRegistry(registry)
+    const disposal = state.disposeBrowserWorkspaceRegistry(fail)
+    assert.equal(state.disposeBrowserWorkspaceRegistry(fail), disposal)
+    await disposal
+    assert.equal(state.browserWorkspaceRegistryLifecycle, 'failed')
+    assert.equal(state.browserWorkspaceRegistry, registry)
+    assert.throws(() => state.setBrowserWorkspaceRegistry(registry), /unavailable/)
+    await state.disposeBrowserWorkspaceRegistry(fail)
+    assert.equal(disposalCalls, 1)
+    assert.equal(failures, 1)
+  })
+}
+
+test('WorkspaceServicesState joins retired terminal disposal and waits for both sides after a failure', async () => {
   const state = new WorkspaceServicesState()
-
-  state.markBrowserWorkspaceRegistryDisposing()
-  state.markBrowserWorkspaceRegistryDisposalFailed()
-
-  assert.equal(state.browserWorkspaceRegistryLifecycle, 'failed')
-})
-
-test('WorkspaceServicesState owns and atomically releases terminal services', () => {
-  const state = new WorkspaceServicesState()
+  const gate = disposalGate()
+  let calls = 0
+  let failures = 0
+  let settled = false
+  const fail = (): void => {
+    failures += 1
+  }
   const manager = plainObject<NonNullable<WorkspaceServicesState['terminalManager']>>({
-    id: 'manager'
+    dispose: () => {
+      calls += 1
+      return gate.promise
+    }
   })
   const draftService = plainObject<NonNullable<WorkspaceServicesState['terminalDraftService']>>({
-    id: 'draft-service'
+    dispose: () => {
+      calls += 1
+      throw new Error('draft disposal failed')
+    }
   })
-
-  assert.equal(state.terminalManager, null)
-  assert.equal(state.terminalDraftService, null)
-
   state.setTerminalManager(manager)
   state.setTerminalDraftService(draftService)
-  assert.equal(state.terminalManager, manager)
-  assert.equal(state.terminalDraftService, draftService)
-  assert.deepEqual(state.takeTerminalServices(), { draftService, manager })
+  const disposal = state.disposeTerminalServices(fail)
+  void disposal.then(() => {
+    settled = true
+  })
   assert.equal(state.terminalManager, null)
   assert.equal(state.terminalDraftService, null)
-  assert.deepEqual(state.takeTerminalServices(), { draftService: null, manager: null })
+  // The last-window close and before-quit must wait on the same pair.
+  assert.equal(state.disposeTerminalServices(fail), disposal)
+  await Promise.resolve()
+  assert.equal(calls, 2)
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  assert.equal(settled, false)
+  gate.resolve()
+  await disposal
+  assert.equal(failures, 1)
+  assert.equal(calls, 2)
+  await state.disposeTerminalServices(fail)
+  assert.equal(failures, 1)
+})
+
+test('WorkspaceServicesState joins terminal disposals from a reopened window without clearing the newer drain', async () => {
+  const state = new WorkspaceServicesState()
+  const firstGate = disposalGate()
+  const secondGate = disposalGate()
+  const manager = (
+    promise: Promise<void>
+  ): NonNullable<WorkspaceServicesState['terminalManager']> =>
+    plainObject({ dispose: () => promise })
+  const unexpectedFailure = (): void => assert.fail('unexpected disposal failure')
+  state.setTerminalManager(manager(firstGate.promise))
+  const first = state.disposeTerminalServices(unexpectedFailure)
+  state.setTerminalManager(manager(secondGate.promise))
+  const second = state.disposeTerminalServices(unexpectedFailure)
+  assert.notEqual(first, second)
+  assert.equal(state.disposeTerminalServices(unexpectedFailure), second)
+  firstGate.resolve()
+  await first
+  assert.equal(state.disposeTerminalServices(unexpectedFailure), second)
+  secondGate.resolve()
+  await second
+  assert.notEqual(state.disposeTerminalServices(unexpectedFailure), second)
 })
 
 test('AppCaches owns LaunchServices and package-update caches', async () => {

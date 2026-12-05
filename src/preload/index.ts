@@ -60,6 +60,12 @@ import type { PromptImageInput, StoredPromptImage } from '../shared/promptImageT
 import type { SessionExportResult } from '../shared/sessionExportTypes'
 import type { SessionDeleteResult } from '../shared/sessionDeleteTypes'
 import type {
+  SessionHistoryCursor,
+  SessionHistoryOptions,
+  SessionHistoryPage,
+  SessionHistoryPageRequest
+} from '../shared/sessionHistoryTypes'
+import type {
   BackgroundAgentJob,
   BackgroundShellJob,
   StartChatShellJobRequest
@@ -333,6 +339,7 @@ type SessionSwitchResult = SessionRuntimeState & {
   permissionMode: PermissionMode
   workMode: WorkMode
   messages: unknown[]
+  historyPage?: SessionHistoryCursor
 }
 
 type CurrentSession = SessionRuntimeState & {
@@ -1001,7 +1008,11 @@ type RendererAuthApi = PreloadApiBase & {
     sourceId: string,
     eventId: string
   ) => Promise<{ path: string; phiSessionId: string }>
-  switchSession: (path: string) => Promise<SessionSwitchResult | null>
+  switchSession: (
+    path: string,
+    options?: SessionHistoryOptions
+  ) => Promise<SessionSwitchResult | null>
+  getSessionHistoryPage: (request: SessionHistoryPageRequest) => Promise<SessionHistoryPage | null>
   acknowledgeSession: (path: string) => Promise<SessionSummary | null>
   deleteSession: (path: string, confirmed?: true) => Promise<SessionDeleteResult>
   renameSession: (path: string, name: string) => Promise<void>
@@ -1735,8 +1746,13 @@ const api: RendererAuthApi = {
     eventId: string
   ): Promise<{ path: string; phiSessionId: string }> =>
     ipcRenderer.invoke(IPC.sessions.fork, sourceId, eventId),
-  switchSession: (path: string): Promise<SessionSwitchResult | null> =>
-    ipcRenderer.invoke(IPC.sessions.switch, path),
+  switchSession: (
+    path: string,
+    options?: SessionHistoryOptions
+  ): Promise<SessionSwitchResult | null> =>
+    ipcRenderer.invoke(IPC.sessions.switch, path, ...(options ? [options] : [])),
+  getSessionHistoryPage: (request: SessionHistoryPageRequest): Promise<SessionHistoryPage | null> =>
+    ipcRenderer.invoke(IPC.sessions.historyPage, request),
   acknowledgeSession: (path: string): Promise<SessionSummary | null> =>
     ipcRenderer.invoke(IPC.sessions.acknowledge, path),
   deleteSession: (path: string, confirmed?: true): Promise<SessionDeleteResult> =>

@@ -50,7 +50,12 @@ export function createBeforeQuitHandler(
     event.preventDefault()
     if (resumeScheduled) return
     resumeScheduled = true
-    options.beginShutdown()
+    try {
+      options.beginShutdown()
+    } catch {
+      // A failed synchronous shutdown step must not strand a prevented quit.
+      // The caller logs individual shutdown steps; still run asynchronous cleanup.
+    }
     let cleanup: Promise<void>
     try {
       cleanup = options.cleanup()

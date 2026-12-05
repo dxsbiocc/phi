@@ -1,6 +1,6 @@
 {
   "extends": "./tsconfig.node.json",
-  "include": ["scripts/**/*.ts"],
+  "include": ["scripts/**/*.ts", "src/preload/*.d.ts"],
   "compilerOptions": {
     "composite": true,
     "types": ["electron-vite/node", "electron"]

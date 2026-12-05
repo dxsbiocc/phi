@@ -29,10 +29,12 @@ import {
 import { storedPromptImages } from '../features/chat/lib/storedPromptImages'
 import { visibleRuntimeUserText } from '../features/chat/lib/runtimePromptText'
 import { applyApprovalTimelineEvent } from '../features/chat/lib/approvalTimeline'
+import { applyRemoteKernelDeploymentProgress } from '../features/chat/lib/remoteKernelDeploymentProgress'
 import {
-  applyRemoteKernelDeploymentProgress,
-  clearRemoteKernelDeploymentProgress
-} from '../features/chat/lib/remoteKernelDeploymentProgress'
+  deploymentProgressId,
+  RestoredRunIndex,
+  shouldFinalizeRestoredToolForRun
+} from '../features/chat/lib/restoredRunIndex'
 
 const WRAPPER_TOOL_PREFIX = 'wrapper_'
 const NOTEBOOK_TOOL_PREFIX = 'notebook_'
@@ -364,31 +366,21 @@ function terminalToolStatusForRunEvent(type: string | undefined): 'done' | 'erro
   return null
 }
 
-function shouldFinalizeRestoredToolForRun(
-  item: ChatItem,
-  runId: string | undefined
-): item is Extract<ChatItem, { role: 'tool' | 'agent_execution' }> {
-  return (
-    (item.role === 'tool' || item.role === 'agent_execution') &&
-    item.status === 'running' &&
-    // A background agent carries on after the chat run that started it; its own end completes it.
-    !(item.role === 'agent_execution' && item.background) &&
-    (!runId || !item.runId || item.runId === runId)
-  )
-}
-
 function finalizeRestoredRunningToolsForRun(
-  items: ChatItem[],
+  state: RestoreState,
   event: { type?: string; runId?: string; createdAt?: string }
 ): void {
   const status = terminalToolStatusForRunEvent(event.type)
   if (!status) return
 
-  for (let index = items.length - 1; index >= 0; index -= 1) {
-    const item = items[index]
-    if (!shouldFinalizeRestoredToolForRun(item, event.runId)) continue
+  for (const index of state.runIndex.takeRunningIndices(event.runId)) {
+    const item = state.items[index]
+    if (!item || !shouldFinalizeRestoredToolForRun(item, event.runId)) {
+      state.runIndex.track(index)
+      continue
+    }
     const durationMs = durationBetween(item.createdAt, event.createdAt)
-    items[index] = {
+    state.items[index] = {
       ...item,
       status,
       ...completedAtField(event.createdAt),
@@ -511,6 +503,7 @@ type RestoredSessionMessage = {
 
 type RestoreState = {
   items: ChatItem[]
+  runIndex: RestoredRunIndex
   toolCallIndexById: Map<string, number>
   duplicateTextCounts: Map<string, number>
   phiToolCallIds: Set<string>
@@ -620,14 +613,31 @@ function applyPrimaryPhiTimelineEvent(items: ChatItem[], message: RestoredSessio
   return true
 }
 
-function appendPhiRunLifecycle(items: ChatItem[], message: RestoredSessionMessage): void {
+function removeRestoreRows(state: RestoreState, from: number, count: number): void {
+  for (const [id, index] of state.toolCallIndexById) {
+    if (index >= from + count) state.toolCallIndexById.set(id, index - count)
+    else if (index >= from) state.toolCallIndexById.delete(id)
+  }
+  state.runIndex.rebuild()
+}
+
+function appendPhiRunLifecycle(state: RestoreState, message: RestoredSessionMessage): void {
   const lifecycleItem = runLifecycleItemFromPhiTimelineEvent(message)
   if (!lifecycleItem) return
-  if (lifecycleItem.event !== 'started') {
-    clearRemoteKernelDeploymentProgress(items, lifecycleItem.runId)
+  if (
+    lifecycleItem.event !== 'started' &&
+    state.runIndex.hasDeploymentProgress(lifecycleItem.runId)
+  ) {
+    const at = state.items.findIndex(
+      (item) => item.id === deploymentProgressId(lifecycleItem.runId)
+    )
+    if (at >= 0) {
+      state.items.splice(at, 1)
+      removeRestoreRows(state, at, 1)
+    }
   }
-  finalizeRestoredRunningToolsForRun(items, message)
-  items.push(lifecycleItem)
+  finalizeRestoredRunningToolsForRun(state, message)
+  state.items.push(lifecycleItem)
 }
 
 function applyPhiAgentExecutionEvent(
@@ -635,29 +645,34 @@ function applyPhiAgentExecutionEvent(
   message: RestoredSessionMessage
 ): boolean {
   const { items } = state
+  let index: number | undefined
   switch (message.type) {
     case 'agent_execution_started':
-      if (message.agentName && message.toolCallId)
-        state.toolCallIndexById.set(message.toolCallId, ensureAgentExecution(items, message))
-      return true
+      if (message.agentName && message.toolCallId) {
+        index = ensureAgentExecution(items, message)
+        state.toolCallIndexById.set(message.toolCallId, index)
+      }
+      break
     case 'agent_execution_background':
-      applyAgentBackgroundTimelineEvent(items, message)
-      return true
+      index = applyAgentBackgroundTimelineEvent(items, message)
+      break
     case 'agent_execution_named':
-      applyAgentNamedTimelineEvent(items, message)
-      return true
+      index = applyAgentNamedTimelineEvent(items, message)
+      break
     case 'agent_execution_steered':
-      applyAgentSteeredTimelineEvent(items, message)
-      return true
+      index = applyAgentSteeredTimelineEvent(items, message)
+      break
     case 'agent_execution_step':
-      applyAgentStepTimelineEvent(items, message)
-      return true
+      index = applyAgentStepTimelineEvent(items, message)
+      break
     case 'agent_execution_completed':
-      applyAgentCompletedTimelineEvent(items, message)
-      return true
+      index = applyAgentCompletedTimelineEvent(items, message)
+      break
     default:
       return false
   }
+  if (index !== undefined) state.runIndex.track(index)
+  return true
 }
 
 function appendPhiToolCallStarted(state: RestoreState, message: RestoredSessionMessage): boolean {
@@ -688,7 +703,7 @@ function applyPhiToolCallCompleted(state: RestoreState, message: RestoredSession
   const index = state.toolCallIndexById.get(message.toolCallId)
   if (index !== undefined) {
     const current = state.items[index]
-    if (current.role === 'tool') {
+    if (current?.role === 'tool') {
       const outputArtifact = toolOutputArtifactFrom(message.outputArtifact)
       const durationMs = durationBetween(current.createdAt, message.createdAt)
       state.items[index] = {
@@ -703,6 +718,7 @@ function applyPhiToolCallCompleted(state: RestoreState, message: RestoredSession
         ...completedAtField(message.createdAt),
         ...optionalField('durationMs', durationMs)
       }
+      state.runIndex.track(index)
     }
   }
   const uiBlocks =
@@ -731,7 +747,13 @@ function applyPhiUserRetry(state: RestoreState, message: RestoredSessionMessage)
     ...(typeof message.content === 'string' ? { content: message.content } : {}),
     ...(retryImages.length ? { imageIds: retryImages.map((image) => image.id) } : {})
   })
-  if (nextItems !== state.items) state.items.splice(0, state.items.length, ...nextItems)
+  if (nextItems !== state.items) {
+    const removed = state.items.length - nextItems.length
+    state.items.length = nextItems.length
+    // Retry preserves the prefix and can edit only its final user row.
+    state.items[nextItems.length - 1] = nextItems[nextItems.length - 1]
+    removeRestoreRows(state, nextItems.length, removed)
+  }
 }
 
 function appendPhiAssistantMessage(state: RestoreState, message: RestoredSessionMessage): boolean {
@@ -811,9 +833,21 @@ function appendGenericPhiTimelineItem(items: ChatItem[], message: RestoredSessio
 
 function appendPhiTimelineMessage(state: RestoreState, message: RestoredSessionMessage): void {
   if (applyChatShellJobEvent(state.items, message)) return
-  if (applyRemoteKernelDeploymentProgress(state.items, message)) return
+  if (message.type === 'remote_kernel_deployment_progress') {
+    const at = state.runIndex.hasDeploymentProgress(message.runId)
+      ? state.items.findIndex((item) => item.id === deploymentProgressId(message.runId))
+      : -1
+    const beforeLength = state.items.length
+    if (applyRemoteKernelDeploymentProgress(state.items, message)) {
+      if (at >= 0) {
+        if (state.items.length < beforeLength) removeRestoreRows(state, at, 1)
+        else state.runIndex.track(at)
+      }
+      return
+    }
+  }
   if (applyPrimaryPhiTimelineEvent(state.items, message)) return
-  appendPhiRunLifecycle(state.items, message)
+  appendPhiRunLifecycle(state, message)
   if (applyPhiAgentExecutionEvent(state, message)) return
   if (applyTypedPhiTimelineEvent(state, message)) return
   appendGenericPhiTimelineItem(state.items, message)
@@ -873,13 +907,14 @@ function applyRuntimeToolResult(state: RestoreState, message: RestoredSessionMes
   const index = state.toolCallIndexById.get(message.toolCallId)
   if (index === undefined) return
   const current = state.items[index]
-  if (current.role !== 'tool') return
+  if (current?.role !== 'tool') return
   state.items[index] = {
     ...current,
     output: extractToolText(message.content) || current.output,
     ...restoredStructuredToolDetails(current, message.content),
     status: message.isError ? 'error' : 'done'
   }
+  state.runIndex.track(index)
 }
 
 function appendRuntimeMessage(state: RestoreState, message: RestoredSessionMessage): void {
@@ -906,8 +941,10 @@ export function chatItemsFromSessionMessages(messages: unknown[]): ChatItem[] {
         isRuntimeMessageCoveredByPhi(message, coverage.duplicateTextCounts)
       )
     : -1
+  const items: ChatItem[] = []
   const state: RestoreState = {
-    items: [],
+    items,
+    runIndex: new RestoredRunIndex(items),
     toolCallIndexById: new Map(),
     duplicateTextCounts: coverage.duplicateTextCounts,
     phiToolCallIds: coverage.phiToolCallIds,
@@ -929,8 +966,10 @@ export function chatItemsFromSessionMessages(messages: unknown[]): ChatItem[] {
     ) {
       continue
     }
+    const fromIndex = state.items.length
     if (message.source === 'phi') appendPhiTimelineMessage(state, message)
     else appendRuntimeMessage(state, message)
+    state.runIndex.appended(fromIndex)
   }
   return state.items
 }

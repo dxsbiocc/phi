@@ -1,5 +1,15 @@
 import { createHash } from 'node:crypto'
-import { existsSync, lstatSync, readFileSync, writeFileSync } from 'node:fs'
+import {
+  closeSync,
+  constants,
+  existsSync,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  readSync,
+  writeFileSync
+} from 'node:fs'
 import { resolve } from 'node:path'
 
 import { isRecord } from '../../../shared/guards'
@@ -26,7 +36,20 @@ export function computeArtifactSha256(filePath: string): string | undefined {
     const abs = resolve(filePath)
     const stats = lstatSync(abs)
     if (!stats.isFile()) return undefined
-    return createHash('sha256').update(readFileSync(abs)).digest('hex')
+    const fd = openSync(abs, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    try {
+      if (!fstatSync(fd).isFile()) return undefined
+      const hash = createHash('sha256')
+      // Hash all bytes with a fixed buffer, even for multi-GB scientific files.
+      const chunk = Buffer.allocUnsafe(256 * 1024)
+      let bytes: number
+      while ((bytes = readSync(fd, chunk, 0, chunk.length, null)) > 0) {
+        hash.update(chunk.subarray(0, bytes))
+      }
+      return hash.digest('hex')
+    } finally {
+      closeSync(fd)
+    }
   } catch {
     return undefined
   }

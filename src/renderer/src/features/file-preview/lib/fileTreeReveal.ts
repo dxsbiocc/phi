@@ -1,3 +1,6 @@
+import type { MeasuredVirtualWindowIndex } from '../../../lib/virtualWindow'
+import type { FileTreeRowDescriptor } from './fileTreeRows'
+
 function isWindowsDrivePath(value: string): boolean {
   return /^[A-Za-z]:[\\/]/u.test(value)
 }
@@ -40,11 +43,7 @@ export function fileTreeRevealPaths(rootPath: string, targetPath: string): strin
     const rootLower = root.toLowerCase()
     const targetLower = target.toLowerCase()
     const isRootDrive = /^[A-Za-z]:\\$/u.test(root)
-    if (
-      !isRootDrive &&
-      targetLower !== rootLower &&
-      !targetLower.startsWith(`${rootLower}\\`)
-    ) {
+    if (!isRootDrive && targetLower !== rootLower && !targetLower.startsWith(`${rootLower}\\`)) {
       return []
     }
     if (isRootDrive && !targetLower.startsWith(rootLower)) return []
@@ -85,6 +84,23 @@ export function shouldAutoRevealTreePath(
   return (
     Boolean(revealTarget) && (revealTarget !== previousTarget || layoutKey !== previousLayoutKey)
   )
+}
+
+/** Locate by stable row id; only a status-row id collision needs a flat lookup. */
+export function fileTreeRevealGeometry(
+  index: MeasuredVirtualWindowIndex<{ id: string; row: FileTreeRowDescriptor }>,
+  targetPath: string
+): { offset: number; height: number } | null {
+  let rowIndex = index.rowIndexById.get(targetPath)
+  if (rowIndex === undefined) return null
+  const item = index.items[rowIndex].row
+  if (item.kind !== 'entry' || item.entry.path !== targetPath) {
+    rowIndex = index.items.findIndex(
+      ({ row }) => row.kind === 'entry' && row.entry.path === targetPath
+    )
+    if (rowIndex < 0) return null
+  }
+  return { offset: index.offsetAt(rowIndex), height: index.heightAt(rowIndex) }
 }
 
 export function fileTreeRevealScrollCorrection(options: {

@@ -3,6 +3,10 @@ import { errorMessage } from '../../../../../shared/errorCodes'
 import type { WrapperCompositionCatalogItem } from '../../../../../shared/wrapperCompositionManifestTypes'
 import type { WrapperRun } from '../../../../../shared/wrapperTypes'
 import { retainSelectedCatalogId } from '../../../lib/catalogSelection'
+import {
+  refreshBackgroundWrapperRuns,
+  useBackgroundWrapperRuns
+} from '../../jobs/hooks/useBackgroundJobsData'
 
 export type WrapperCatalogState = {
   catalog: WrapperCompositionCatalogItem[]
@@ -21,6 +25,25 @@ export type WrapperCatalogState = {
   setPackageEnabled: (packageId: string, enabled: boolean) => Promise<boolean>
 }
 
+async function refreshRuns(): Promise<void> {
+  try {
+    await refreshBackgroundWrapperRuns()
+  } catch {
+    // A failed quiet refresh keeps the runs already shown.
+  }
+}
+
+async function reportWrapperError(
+  operation: () => Promise<unknown>,
+  setError: (message: string) => void
+): Promise<void> {
+  try {
+    await operation()
+  } catch (error) {
+    setError(errorMessage(error))
+  }
+}
+
 /**
  * Reads package-aware composition entries from the assembled wrapper tree
  * plus user-authored entries under `wrappers/custom/`. Disabled entries stay
@@ -29,58 +52,48 @@ export type WrapperCatalogState = {
  */
 export function useWrapperCatalog(): WrapperCatalogState {
   const [catalog, setCatalog] = useState<WrapperCompositionCatalogItem[]>([])
-  const [runs, setRuns] = useState<WrapperRun[]>([])
+  const runs = useBackgroundWrapperRuns()
   const [selectedWrapperId, setSelectedWrapperId] = useState<string | null>(null)
   const [isLoadingWrappers, setIsLoadingWrappers] = useState(true)
   const [wrapperError, setWrapperError] = useState<string | null>(null)
   const [busyPackageId, setBusyPackageId] = useState<string | null>(null)
   const mutationRef = useRef<string | null>(null)
 
-  const loadWrappers = useCallback(async (): Promise<void> => {
-    const [catalogList, runList] = await Promise.all([
+  const loadWrappers = useCallback(async (forceRuns = true): Promise<void> => {
+    const [catalogList] = await Promise.all([
       window.api.listWrapperCompositionCatalog(),
-      window.api.listWrapperRuns()
+      refreshBackgroundWrapperRuns(forceRuns)
     ])
     setCatalog(catalogList)
-    setRuns(runList)
     setSelectedWrapperId((current) => retainSelectedCatalogId(current, catalogList))
   }, [])
 
-  const refreshWrappers = useCallback(async (): Promise<void> => {
-    setIsLoadingWrappers(true)
-    setWrapperError(null)
-    try {
-      await loadWrappers()
-    } catch (err) {
-      setWrapperError(errorMessage(err))
-    } finally {
-      setIsLoadingWrappers(false)
-    }
-  }, [loadWrappers])
+  const refreshWrappers = useCallback(
+    async (forceRuns = true): Promise<void> => {
+      setIsLoadingWrappers(true)
+      setWrapperError(null)
+      try {
+        await loadWrappers(forceRuns)
+      } catch (err) {
+        setWrapperError(errorMessage(err))
+      } finally {
+        setIsLoadingWrappers(false)
+      }
+    },
+    [loadWrappers]
+  )
 
-  const refreshRuns = useCallback(async (): Promise<void> => {
-    try {
-      setRuns(await window.api.listWrapperRuns())
-    } catch {
-      // A failed quiet refresh keeps the runs already shown.
-    }
-  }, [])
+  const exportWrapperReproducibility = useCallback(
+    (runId: string) =>
+      reportWrapperError(() => window.api.exportWrapperReproducibility(runId), setWrapperError),
+    []
+  )
 
-  const exportWrapperReproducibility = useCallback(async (runId: string): Promise<void> => {
-    try {
-      await window.api.exportWrapperReproducibility(runId)
-    } catch (err) {
-      setWrapperError(errorMessage(err))
-    }
-  }, [])
-
-  const cancelWrapperRun = useCallback(async (runId: string): Promise<void> => {
-    try {
-      await window.api.cancelWrapperRun(runId)
-    } catch (err) {
-      setWrapperError(errorMessage(err))
-    }
-  }, [])
+  const cancelWrapperRun = useCallback(
+    (runId: string) =>
+      reportWrapperError(() => window.api.cancelWrapperRun(runId), setWrapperError),
+    []
+  )
 
   const setPackageEnabled = useCallback(
     async (packageId: string, enabled: boolean): Promise<boolean> => {
@@ -104,28 +117,10 @@ export function useWrapperCatalog(): WrapperCatalogState {
   )
 
   useEffect(() => {
-    void Promise.resolve().then(() => refreshWrappers())
+    // The shared job store already loads its Wrapper snapshot on retention. Join
+    // that load rather than starting a second full history read for this view.
+    void Promise.resolve().then(() => refreshWrappers(false))
   }, [refreshWrappers])
-
-  // Background runs change on their own (progress, finish, cancel): reload just the
-  // run list when the main process says so, coalescing a burst into one reload.
-  useEffect(() => {
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const unsubscribe = window.api.onWrapperRunsChanged(() => {
-      if (timer) return
-      timer = setTimeout(() => {
-        timer = undefined
-        window.api
-          .listWrapperRuns()
-          .then(setRuns)
-          .catch(() => undefined)
-      }, 300)
-    })
-    return () => {
-      unsubscribe()
-      if (timer) clearTimeout(timer)
-    }
-  }, [])
 
   return {
     catalog,

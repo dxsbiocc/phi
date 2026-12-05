@@ -122,7 +122,10 @@ export class TerminalManager {
   private readonly now: () => number
   private readonly randomTerminalId: () => string
   private readonly environment: NodeJS.ProcessEnv
-  private readonly shellResolver: (environment: NodeJS.ProcessEnv, cwd?: string) => TerminalShellLaunch
+  private readonly shellResolver: (
+    environment: NodeJS.ProcessEnv,
+    cwd?: string
+  ) => TerminalShellLaunch
   private readonly terminals = new Map<string, ManagedTerminal>()
   private readonly createRequests = new Map<string, CreateRequestEntry>()
   private readonly unsubscribeHost: () => void
@@ -452,9 +455,19 @@ export class TerminalManager {
     record.subscription = undefined
     try {
       await this.hostCall(() => this.host.close(terminalId, 'user'))
-    } finally {
-      if (this.terminals.get(terminalId) === record) this.terminals.delete(terminalId)
+    } catch (error) {
+      // Keep the failed terminal visible and retryable when supervised termination
+      // could not be confirmed. Do not report success by removing its snapshot.
+      if (this.terminals.get(terminalId) === record) {
+        record.closePromise = undefined
+        this.updateState(record, {
+          state: 'failed',
+          message: 'Terminal termination could not be confirmed'
+        })
+      }
+      throw error
     }
+    if (this.terminals.get(terminalId) === record) this.terminals.delete(terminalId)
   }
 
   private async performDispose(): Promise<void> {

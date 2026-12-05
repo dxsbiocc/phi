@@ -7,7 +7,6 @@ import {
   mkdirSync,
   openSync,
   realpathSync,
-  readFileSync,
   readSync,
   readdirSync,
   rmSync,
@@ -29,6 +28,14 @@ import {
   readManifestFileEntry,
   writeManifestFile
 } from './manifest-file'
+import {
+  appendIndexedSessionEvent,
+  invalidateSessionActivityFile,
+  readSessionActivityIndex,
+  retainSessionActivityFiles,
+  type SessionActivityEvent
+} from './session-activity-index'
+import { iterateSessionEventLog } from './session-event-log'
 import {
   createRuntimeReferenceAdoption,
   type RuntimeReferenceAdoption,
@@ -183,7 +190,7 @@ function getManifestPath(sessionId: string): string {
   return join(getSessionDir(sessionId), MANIFEST_FILE)
 }
 
-function getMessagesPath(sessionId: string): string {
+export function getMessagesPath(sessionId: string): string {
   return join(getSessionDir(sessionId), MESSAGES_FILE)
 }
 
@@ -479,7 +486,7 @@ export function appendSessionEvent(
   const hasExplicitOpenExecutions =
     manifestPatch !== undefined && Object.hasOwn(manifestPatch, 'openAgentExecutions')
 
-  appendFileSync(getMessagesPath(sessionId), `${JSON.stringify(stored)}\n`, 'utf-8')
+  appendIndexedSessionEvent(getMessagesPath(sessionId), stored)
   writeManifest(
     withoutUndefinedOptionalFields({
       ...manifest,
@@ -500,23 +507,31 @@ export function appendSessionEvent(
   return stored
 }
 
-export function readSessionEvents(sessionId: string): StoredSessionEvent[] {
-  const messagesPath = getMessagesPath(sessionId)
-  let raw: string
-  try {
-    raw = readFileSync(messagesPath, 'utf-8')
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
-    throw error
-  }
+/** Early consumers may stop after the required records. A full traversal still
+ * validates every line, including the existing conservative torn-tail policy. */
+export function iterateSessionEvents(sessionId: string): IterableIterator<StoredSessionEvent> {
+  return iterateSessionEventLog(getMessagesPath(sessionId), sessionId)
+}
 
-  const events: StoredSessionEvent[] = []
-  for (const line of raw.split('\n')) {
-    if (line.trim().length > 0) {
-      events.push(JSON.parse(line) as StoredSessionEvent)
+export function readSessionEvents(sessionId: string): StoredSessionEvent[] {
+  return [...iterateSessionEvents(sessionId)]
+}
+
+/** Yield one stat-validated Home projection at a time, without retaining all
+ * evicted projections during an exhaustive dashboard query. */
+export function* readSessionActivityEvents(
+  sessionIds: readonly string[]
+): IterableIterator<Iterable<SessionActivityEvent>> {
+  retainSessionActivityFiles(new Set(sessionIds.map(getMessagesPath)))
+  for (const sessionId of sessionIds) {
+    try {
+      yield readSessionActivityIndex(getMessagesPath(sessionId), () =>
+        iterateSessionEvents(sessionId)
+      )
+    } catch {
+      // A damaged history must not make the secondary dashboard unavailable.
     }
   }
-  return events
 }
 
 const FIRST_USER_MESSAGE_CHUNK_BYTES = 8192
@@ -737,7 +752,7 @@ function openAgentExecutionsToClose(manifest: PhiSessionManifest): RestartedAgen
   // records an empty set, so this scan runs at most once per session.
   const started = new Map<string, StoredSessionEvent>()
   const completed = new Set<string>()
-  for (const event of readSessionEvents(manifest.sessionId)) {
+  for (const event of iterateSessionEvents(manifest.sessionId)) {
     if (typeof event.toolCallId !== 'string') continue
     if (event.type === 'agent_execution_started') {
       started.set(event.toolCallId, event)
@@ -784,7 +799,7 @@ function markNoOpenAgentExecutions(sessionId: string): PhiSessionManifest {
 
 function recoverPendingPlanReviews(sessionId: string): void {
   const pendingReviews = new Map<string, StoredSessionEvent>()
-  for (const event of readSessionEvents(sessionId)) {
+  for (const event of iterateSessionEvents(sessionId)) {
     if (event.type === 'plan_review_submitted' && typeof event.reviewId === 'string') {
       pendingReviews.set(event.reviewId, event)
     }
@@ -886,8 +901,15 @@ export function findPhiSessionByRuntimePath(
   )
 }
 
-export function findPhiSessionById(sessionId: string): PhiSessionManifest | null {
+export function findPhiSessionById(
+  sessionId: string,
+  options?: { requireRegistryDirectory?: boolean }
+): PhiSessionManifest | null {
   try {
+    // A direct timeline lookup preserves listPhiSessions' actual-directory boundary.
+    if (options?.requireRegistryDirectory && !lstatSync(getSessionDir(sessionId)).isDirectory()) {
+      return null
+    }
     return readManifest(sessionId)
   } catch {
     return null
@@ -901,5 +923,6 @@ export function deletePhiSession(sessionId: string): void {
     rmSync(dir, { recursive: true, force: true })
   } finally {
     invalidateManifestFileCache(join(dir, MANIFEST_FILE))
+    invalidateSessionActivityFile(join(dir, MESSAGES_FILE))
   }
 }

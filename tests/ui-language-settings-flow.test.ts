@@ -1,42 +1,13 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { runInNewContext } from 'node:vm'
-import ts from 'typescript'
 import type { PhiAppSettings, PhiAppSettingsPatch } from '../src/shared/appSettingsTypes'
-import { appCopy } from '../src/renderer/src/lib/appCopy'
-import { getUiLanguage, normalizeUiLanguage, setUiLanguage } from '../src/renderer/src/lib/i18n'
+import { createAppSettingsController } from '../src/renderer/src/lib/app-shell/useAppSettings'
+import { getUiLanguage, setUiLanguage } from '../src/renderer/src/lib/i18n'
 
-const source = ts.createSourceFile(
-  'App.tsx',
-  readFileSync('src/renderer/src/App.tsx', 'utf8'),
-  ts.ScriptTarget.Latest,
-  true,
-  ts.ScriptKind.TSX
-)
-let updateSource = ''
-let loadSource = ''
-function findCallbacks(node: ts.Node): void {
-  if (
-    ts.isVariableDeclaration(node) &&
-    node.name.getText(source) === 'onUpdateAppSettings' &&
-    node.initializer &&
-    ts.isCallExpression(node.initializer)
-  ) {
-    updateSource = node.initializer.arguments[0].getText(source)
-  }
-  if (
-    ts.isCallExpression(node) &&
-    node.expression.getText(source) === 'useEffect' &&
-    node.arguments[0]?.getText(source).includes('.getAppSettings()')
-  ) {
-    loadSource = node.arguments[0].getText(source)
-  }
-  ts.forEachChild(node, findCallbacks)
-}
-findCallbacks(source)
-
-function snapshot(uiLanguage: PhiAppSettings['uiLanguage']): PhiAppSettings {
+function snapshot(
+  uiLanguage: PhiAppSettings['uiLanguage'] = 'en',
+  patch: PhiAppSettingsPatch = {}
+): PhiAppSettings {
   return {
     uiLanguage,
     noProjectTaskFolder: '/workspace',
@@ -44,13 +15,14 @@ function snapshot(uiLanguage: PhiAppSettings['uiLanguage']): PhiAppSettings {
     preventSleepDuringRuns: false,
     nextActionSuggestionsEnabled: true,
     showCompatibleAgents: false,
-    fileOpenConversationLayout: 'sidebar'
+    fileOpenConversationLayout: 'sidebar',
+    ...patch
   }
 }
 
-function harness(): {
-  save: (patch: PhiAppSettingsPatch) => Promise<void>
+interface SettingsHarness {
   load: () => () => void
+  save: (patch: PhiAppSettingsPatch) => Promise<void>
   writes: Array<{
     patch: PhiAppSettingsPatch
     resolve: (value: PhiAppSettings) => void
@@ -59,7 +31,12 @@ function harness(): {
   resolveRead: (value: PhiAppSettings) => void
   errors: string[]
   saving: boolean[]
-} {
+  published: PhiAppSettings[]
+  visible: () => PhiAppSettings
+  refreshedAgents: () => number
+}
+
+function harness(): SettingsHarness {
   const writes: Array<{
     patch: PhiAppSettingsPatch
     resolve: (value: PhiAppSettings) => void
@@ -67,49 +44,41 @@ function harness(): {
   }> = []
   const errors: string[] = []
   const saving: boolean[] = []
+  const published: PhiAppSettings[] = []
+  let refreshedAgents = 0
+  let visible = snapshot()
   let resolveRead!: (value: PhiAppSettings) => void
   const read = new Promise<PhiAppSettings>((resolve) => {
     resolveRead = resolve
   })
-  const context = {
-    ...snapshot('en'),
-    appSettingsRevisionRef: { current: 0 },
-    getUiLanguage,
-    setUiLanguage,
-    normalizeUiLanguage,
-    appCopy,
-    rendererApi: {
+  const controller = createAppSettingsController({
+    initial: visible,
+    readUiLanguage: getUiLanguage,
+    api: {
       updateAppSettings: (patch: PhiAppSettingsPatch) =>
         new Promise<PhiAppSettings>((resolve, reject) => writes.push({ patch, resolve, reject })),
       getAppSettings: () => read
     },
-    applyAppSettings: (value: PhiAppSettings) => setUiLanguage(value.uiLanguage),
-    setNoProjectTaskFolder: () => undefined,
-    setAllowExternalFileRead: () => undefined,
-    setPreventSleepDuringRuns: () => undefined,
-    setNextActionSuggestionsEnabled: () => undefined,
-    setShowCompatibleAgents: () => undefined,
-    setFileOpenConversationLayout: () => undefined,
-    refreshPromptAgents: () => Promise.resolve(),
-    setIsSavingAppSettings: (value: boolean) => saving.push(value),
-    showSnackbarError: (_error: unknown, message: string) => errors.push(message)
-  }
-  function evaluate(text: string): unknown {
-    assert.ok(text, 'the existing settings callback is available')
-    return runInNewContext(
-      ts.transpileModule(`(${text})`, {
-        compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS }
-      }).outputText,
-      context
-    )
-  }
+    publish: (value) => {
+      visible = value
+      published.push(value)
+      setUiLanguage(value.uiLanguage)
+    },
+    refreshPromptAgents: async () => {
+      refreshedAgents++
+    },
+    setSaving: (value) => saving.push(value),
+    notifyError: (_error, message) => errors.push(message)
+  })
   return {
-    save: evaluate(updateSource) as (patch: PhiAppSettingsPatch) => Promise<void>,
-    load: evaluate(loadSource) as () => () => void,
+    ...controller,
     writes,
     resolveRead,
     errors,
-    saving
+    saving,
+    published,
+    visible: () => visible,
+    refreshedAgents: () => refreshedAgents
   }
 }
 
@@ -159,4 +128,92 @@ test('a late startup settings read cannot overwrite the user selection', async (
   await Promise.resolve()
   assert.equal(getUiLanguage(), 'zh-CN')
   dispose()
+})
+
+test('failure of a concurrent field save cannot revert an already-confirmed other field', async () => {
+  const f = harness()
+  const first = f.save({ preventSleepDuringRuns: true })
+  const second = f.save({ allowExternalFileRead: true })
+  f.writes[0].resolve(snapshot('en', { preventSleepDuringRuns: true }))
+  await first
+  assert.equal(f.visible().allowExternalFileRead, true)
+  f.writes[1].reject(new Error('permission write failed'))
+  await second
+  assert.equal(f.visible().preventSleepDuringRuns, true)
+  assert.equal(f.visible().allowExternalFileRead, false)
+  assert.equal(f.errors.length, 1)
+})
+
+test('a last failed write preserves still-pending earlier fields until their own result', async () => {
+  const f = harness()
+  const first = f.save({ preventSleepDuringRuns: true })
+  const second = f.save({ allowExternalFileRead: true })
+  f.writes[1].reject(new Error('permission write failed'))
+  await second
+  assert.equal(f.visible().preventSleepDuringRuns, true)
+  assert.equal(f.visible().allowExternalFileRead, false)
+  assert.equal(f.saving.at(-1), true)
+  f.writes[0].reject(new Error('late sleep write failure'))
+  await first
+  assert.equal(f.visible().preventSleepDuringRuns, false)
+  assert.equal(f.saving.at(-1), false)
+})
+
+test('newest authoritative disjoint snapshot updates compatible-agent list even after superseding an earlier response', async () => {
+  const f = harness()
+  const first = f.save({ showCompatibleAgents: true })
+  const second = f.save({ fileOpenConversationLayout: 'tab' })
+  assert.equal(f.refreshedAgents(), 0)
+  f.writes[1].resolve(
+    snapshot('en', { showCompatibleAgents: true, fileOpenConversationLayout: 'tab' })
+  )
+  await second
+  f.writes[0].resolve(snapshot('en', { showCompatibleAgents: true }))
+  await first
+  assert.equal(f.refreshedAgents(), 1)
+  assert.equal(f.visible().fileOpenConversationLayout, 'tab')
+  assert.equal(f.visible().showCompatibleAgents, true)
+})
+
+test('a pending user selection overlays the startup snapshot; failure restores actual loaded settings', async () => {
+  const f = harness()
+  const dispose = f.load()
+  const saved = f.save({ uiLanguage: 'zh-CN' })
+  f.resolveRead(snapshot('en', { noProjectTaskFolder: '/real/project' }))
+  await Promise.resolve()
+  assert.equal(f.visible().noProjectTaskFolder, '/real/project')
+  assert.equal(getUiLanguage(), 'zh-CN')
+  f.writes[0].reject(new Error('preference failed'))
+  await saved
+  assert.equal(f.visible().noProjectTaskFolder, '/real/project')
+  assert.equal(getUiLanguage(), 'en')
+  dispose()
+})
+
+test('confirming an unchanged optimistic value does not publish another settings snapshot', async () => {
+  const f = harness()
+  const saved = f.save({ uiLanguage: 'zh-CN' })
+  f.writes[0].resolve(snapshot('zh-CN'))
+  await saved
+  assert.equal(f.published.length, 1)
+})
+
+test('a disposed startup read cannot mutate the shell', async () => {
+  const f = harness()
+  const dispose = f.load()
+  dispose()
+  f.resolveRead(snapshot('zh-CN'))
+  await Promise.resolve()
+  assert.equal(f.published.length, 0)
+  assert.equal(getUiLanguage(), 'en')
+})
+
+test('a failed new selection restores the preference received from another window', async () => {
+  const f = harness()
+  setUiLanguage('zh-CN')
+  const saving = f.save({ uiLanguage: 'en' })
+  assert.equal(getUiLanguage(), 'en')
+  f.writes[0].reject(new Error('preference failed'))
+  await saving
+  assert.equal(getUiLanguage(), 'zh-CN')
 })

@@ -48,4 +48,5 @@ export interface TerminalHostOptions {
   heartbeatStartupGraceMs?: number
   faultCleanupTimeoutMs?: number
   requestTimeoutMs?: number
+  startTimeoutMs?: number
 }

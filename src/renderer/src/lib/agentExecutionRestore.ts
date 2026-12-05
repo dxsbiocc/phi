@@ -254,11 +254,12 @@ export function applyAgentBackgroundTimelineEvent(
     agentName?: string
     createdAt?: string
   } & AgentRunRefMessage
-): void {
+): number | undefined {
   const index = ensureAgentExecution(items, message)
   const current = items[index]
   if (current.role !== 'agent_execution') return
   items[index] = { ...current, ...agentRunRefFields(message), background: true }
+  return index
 }
 
 /** Phi names a General run after its call starts. */
@@ -270,12 +271,13 @@ export function applyAgentNamedTimelineEvent(
     agentName?: string
     createdAt?: string
   } & AgentRunRefMessage
-): void {
+): number | undefined {
   if (!message.agentName) return
   const index = ensureAgentExecution(items, message)
   const current = items[index]
   if (current.role !== 'agent_execution') return
   items[index] = { ...current, ...agentRunRefFields(message), agentName: message.agentName }
+  return index
 }
 
 export function applyAgentSteeredTimelineEvent(
@@ -287,7 +289,7 @@ export function applyAgentSteeredTimelineEvent(
     text?: unknown
     createdAt?: string
   }
-): void {
+): number | undefined {
   const text = typeof message.text === 'string' ? message.text.trim() : ''
   if (!text) return
   const index = ensureAgentExecution(items, message)
@@ -297,6 +299,7 @@ export function applyAgentSteeredTimelineEvent(
     ...current,
     steers: [...(current.steers ?? []), { text, ...createdAtField(message.createdAt) }]
   }
+  return index
 }
 
 export function applyAgentStepTimelineEvent(
@@ -308,7 +311,7 @@ export function applyAgentStepTimelineEvent(
     step?: unknown
     createdAt?: string
   } & AgentRunRefMessage
-): void {
+): number | undefined {
   const incoming = agentStepFromTimelineEvent(message)
   if (!incoming) return
   const index = ensureAgentExecution(items, message)
@@ -322,6 +325,7 @@ export function applyAgentStepTimelineEvent(
         )
       : [...current.steps, mergeAgentStep(undefined, incoming)]
   items[index] = { ...current, ...agentRunRefFields(message), steps }
+  return index
 }
 
 export function applyAgentCompletedTimelineEvent(
@@ -343,7 +347,7 @@ export function applyAgentCompletedTimelineEvent(
     error?: string
     createdAt?: string
   } & AgentRunRefMessage
-): void {
+): number | undefined {
   const index = ensureAgentExecution(items, message)
   const current = items[index]
   if (current.role !== 'agent_execution') return
@@ -378,4 +382,5 @@ export function applyAgentCompletedTimelineEvent(
     ...completedAtField(message.createdAt),
     ...(durationMs !== undefined ? { durationMs } : {})
   }
+  return index
 }

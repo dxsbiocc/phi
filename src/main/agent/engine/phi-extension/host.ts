@@ -51,7 +51,7 @@ export interface PhiExtensionFallbackReadiness {
 export interface PhiPlanStepsToolResult {
   content: Array<{ type: 'text'; text: string }>
   details?: {
-    decision?: 'approve' | 'revise' | 'cancel'
+    decision?: 'approve' | 'revise' | 'cancel' | 'direct'
     plan?: unknown
     validationErrors?: string[]
   }

@@ -1,5 +1,10 @@
 import type { AgentEventReducerState } from '../../../lib/agentEventReducer'
-import { createAgentEventReducerState, reduceAgentEventState } from '../../../lib/agentEventReducer'
+import {
+  createAgentEventReducerState,
+  reduceAgentEventBatch,
+  reduceAgentEventState
+} from '../../../lib/agentEventReducer'
+import { isCoalescableAgentEvent } from './agentEventBatcher'
 import {
   agentEventBelongsToActiveSession,
   agentEventMaterializesActiveFreshSession
@@ -18,7 +23,9 @@ import {
   removePendingApproval,
   sessionAgentEventStates,
   cacheSessionAgentEventState,
+  isSessionAgentEventHistoryComplete,
   sessionRuntimeStates,
+  sessionStateKey,
   sessionStateKeyFromAgentEvent,
   sessionStateKeyFromAgentUserInteraction,
   sessionStateKeyFromToolApproval
@@ -142,6 +149,46 @@ function activeSessionIdentityFrom(state: SessionEventStoreState): ActiveSession
   }
 }
 
+/** Pure deltas do not append Phi session events; thinking is accumulated in memory
+ * until message_end, ordinary tool progress only forwards, and persisted agent steps
+ * have their own structural event types. Keep new/legacy sessions and boundaries fresh.
+ */
+function shouldRefreshSessionSummary(
+  event: AgentEventSummary,
+  activeIdentity: ActiveSessionIdentity
+): boolean {
+  if (!event.sessionPath) return false
+  if (!event.phiSessionId || !isCoalescableAgentEvent(event)) return true
+  if (event.phiSessionId === activeIdentity.phiSessionId) return false
+  const key = sessionStateKeyFromAgentEvent(event)
+  return !key || (!sessionRuntimeStates.has(key) && !sessionAgentEventStates.has(key))
+}
+
+function cacheChangedAgentEventState(
+  key: string,
+  next: AgentEventReducerState,
+  base: AgentEventReducerState,
+  active: SessionEventStoreState,
+  belongsToActiveSession: boolean
+): void {
+  const sourceKey = active.activeAgentEventStateKey
+  const carriesCompleteHistory =
+    belongsToActiveSession &&
+    sourceKey !== null &&
+    key !== sourceKey &&
+    base === active.agentEventState &&
+    isSessionAgentEventHistoryComplete(sourceKey)
+  if (
+    sessionAgentEventStates.get(key) !== next ||
+    (carriesCompleteHistory && !isSessionAgentEventHistoryComplete(key))
+  ) {
+    cacheSessionAgentEventState(key, next, {
+      ...(carriesCompleteHistory ? { historyComplete: true } : {}),
+      protectDuringCommit: belongsToActiveSession && key !== sourceKey
+    })
+  }
+}
+
 function buildActiveSessionKeyPatch(
   state: SessionEventStoreState,
   eventStateKey: string,
@@ -171,25 +218,18 @@ function buildActiveSessionKeyPatch(
 }
 
 function partitionAgentEventBatch(
-  events: readonly AgentEventSummary[],
-  activeIdentity: ActiveSessionIdentity
-): {
-  keyedBatches: Map<string, AgentEventSummary[]>
-  keylessActiveEvents: AgentEventSummary[]
-} {
-  const keyedBatches = new Map<string, AgentEventSummary[]>()
-  const keylessActiveEvents: AgentEventSummary[] = []
+  events: readonly AgentEventSummary[]
+): Map<string, AgentEventSummary[]> | null {
+  const batches = new Map<string, AgentEventSummary[]>()
   for (const event of events) {
-    const eventStateKey = sessionStateKeyFromAgentEvent(event)
-    if (eventStateKey) {
-      const bucket = keyedBatches.get(eventStateKey)
-      if (bucket) bucket.push(event)
-      else keyedBatches.set(eventStateKey, [event])
-    } else if (agentEventBelongsToActiveSession(event, activeIdentity)) {
-      keylessActiveEvents.push(event)
-    }
+    if (!event.phiSessionId || !isCoalescableAgentEvent(event)) return null
+    const key = sessionStateKeyFromAgentEvent(event)
+    if (!key) return null
+    const bucket = batches.get(key)
+    if (bucket) bucket.push(event)
+    else batches.set(key, [event])
   }
-  return { keyedBatches, keylessActiveEvents }
+  return batches
 }
 
 function applyKeyedSessionEventBatch(
@@ -227,11 +267,8 @@ function applyKeyedSessionEventBatch(
   const baseState =
     sessionAgentEventStates.get(eventStateKey) ??
     (belongsToActiveSession ? state.agentEventState : createAgentEventReducerState())
-  let nextState = baseState
-  for (const event of sessionEvents) {
-    nextState = reduceAgentEventState(nextState, event)
-  }
-  cacheSessionAgentEventState(eventStateKey, nextState)
+  const nextState = reduceAgentEventBatch(baseState, sessionEvents)
+  cacheChangedAgentEventState(eventStateKey, nextState, baseState, state, belongsToActiveSession)
 
   if (belongsToActiveSession) {
     const patch = buildActiveSessionKeyPatch(
@@ -251,9 +288,9 @@ function applyKeyedSessionEventBatch(
 
 export function handleAgentEvent(deps: SessionEventBridgeDeps, event: AgentEventSummary): void {
   const state = deps.store.getState()
-  if (event.sessionPath) state.scheduleSessionRefresh()
-
   const activeSessionIdentity = activeSessionIdentityFrom(state)
+  if (shouldRefreshSessionSummary(event, activeSessionIdentity)) state.scheduleSessionRefresh()
+
   const materializesActiveFreshSession = agentEventMaterializesActiveFreshSession(
     event,
     activeSessionIdentity,
@@ -261,7 +298,18 @@ export function handleAgentEvent(deps: SessionEventBridgeDeps, event: AgentEvent
   )
   const belongsToActiveSession =
     materializesActiveFreshSession || agentEventBelongsToActiveSession(event, activeSessionIdentity)
-  const eventStateKey = sessionStateKeyFromAgentEvent(event)
+  let eventStateKey = sessionStateKeyFromAgentEvent(event)
+  if (
+    eventStateKey &&
+    !event.phiSessionId &&
+    belongsToActiveSession &&
+    activeSessionIdentity.phiSessionId
+  ) {
+    // A legacy path-keyed event for the already selected Phi session must edit the
+    // same canonical cache entry; otherwise the next Phi-keyed delta would resume
+    // an older transcript and silently discard the legacy update.
+    eventStateKey = sessionStateKey(activeSessionIdentity)
+  }
   if (!eventStateKey) {
     if (belongsToActiveSession) {
       state.setVisibleAgentEventState((prev) => reduceAgentEventState(prev, event))
@@ -278,7 +326,7 @@ export function handleAgentEvent(deps: SessionEventBridgeDeps, event: AgentEvent
     sessionAgentEventStates.get(eventStateKey) ??
     (belongsToActiveSession ? state.agentEventState : createAgentEventReducerState())
   const nextState = reduceAgentEventState(baseState, event)
-  cacheSessionAgentEventState(eventStateKey, nextState)
+  cacheChangedAgentEventState(eventStateKey, nextState, baseState, state, belongsToActiveSession)
   if (belongsToActiveSession) {
     const patch = buildActiveSessionKeyPatch(
       state,
@@ -288,7 +336,7 @@ export function handleAgentEvent(deps: SessionEventBridgeDeps, event: AgentEvent
       event.sessionPath
     )
     if (patch) deps.store.setState(patch)
-    state.setAgentEventState(nextState)
+    if (nextState !== state.agentEventState) state.setAgentEventState(nextState)
     state.setActiveSessionRuntimeState(nextRuntimeState)
   }
   if (runtimeStateChanged) state.setProjectSessionRefreshKey((key) => key + 1)
@@ -306,18 +354,22 @@ export function handleAgentEventBatch(
   events: readonly AgentEventSummary[]
 ): void {
   if (events.length === 0) return
+  const batches = partitionAgentEventBatch(events)
+  if (!batches) {
+    // A boundary/legacy event routed separately can change the active identity.
+    for (const event of events) handleAgentEvent(deps, event)
+    return
+  }
 
   const state = deps.store.getState()
-  if (events.some((event) => Boolean(event.sessionPath))) {
+  const activeIdentity = activeSessionIdentityFrom(state)
+  if (events.some((event) => shouldRefreshSessionSummary(event, activeIdentity))) {
     state.scheduleSessionRefresh()
   }
 
-  const activeIdentity = activeSessionIdentityFrom(state)
-  const { keyedBatches, keylessActiveEvents } = partitionAgentEventBatch(events, activeIdentity)
-
   let anyRuntimeStateChanged = false
   let shouldRefreshProjects = false
-  for (const [eventStateKey, sessionEvents] of keyedBatches) {
+  for (const [eventStateKey, sessionEvents] of batches) {
     const outcome = applyKeyedSessionEventBatch(
       deps,
       state,
@@ -329,11 +381,6 @@ export function handleAgentEventBatch(
     if (outcome.shouldRefreshProjects) shouldRefreshProjects = true
   }
 
-  if (keylessActiveEvents.length > 0) {
-    state.setVisibleAgentEventState((prev) =>
-      keylessActiveEvents.reduce(reduceAgentEventState, prev)
-    )
-  }
   if (anyRuntimeStateChanged) state.setProjectSessionRefreshKey((key) => key + 1)
   if (shouldRefreshProjects) void deps.refreshProjects()
 }

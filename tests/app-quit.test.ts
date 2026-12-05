@@ -118,3 +118,27 @@ test('quit resumes after the timeout when cleanup hangs or throws', async () => 
     assert.equal(quitCalls, 1)
   }
 })
+
+test('quit still runs asynchronous cleanup when a synchronous shutdown step throws', async () => {
+  const browser = createFakeBrowser()
+  let cleanupCalls = 0
+  browser.setListener(
+    createBeforeQuitHandler({
+      beginShutdown: () => {
+        throw new Error('splash teardown failed')
+      },
+      cleanup: async () => {
+        cleanupCalls += 1
+      },
+      quit: () => void browser.quit(),
+      timeoutMs: 2_000
+    })
+  )
+
+  await browser.quit()
+  for (let i = 0; i < 5; i += 1) await nextMacrotask()
+
+  assert.equal(cleanupCalls, 1)
+  assert.equal(browser.state.quitCalls, 2)
+  assert.equal(browser.state.willQuitEmitted, true)
+})

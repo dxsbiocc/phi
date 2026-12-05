@@ -28,6 +28,9 @@ import { remoteWorkspaceHosts } from '../workspace-host/remote-registry'
 import { excludesManifestLocalJournalPath } from './manifest-file'
 import { assertLocalRuntimeAccess, type RuntimeRecoveryDiagnostic } from './runtime-reference'
 import { isLegacyRemoteSession } from './legacy-remote-session'
+import { phiOnlySessionPath, phiSessionIdFromPath } from './session-path'
+
+export { isPhiOnlySessionPath, phiOnlySessionPath, phiSessionIdFromPath } from './session-path'
 
 // Fixed cwd for ad-hoc conversations (not tied to a project) — independent of how
 // Electron happens to be launched (double-clicked vs `electron-vite dev` from some
@@ -35,26 +38,11 @@ import { isLegacyRemoteSession } from './legacy-remote-session'
 // scattered across per-launch-cwd folders. Projects use their own working directory
 // as cwd instead (see projects.ts).
 export const WORKSPACE_DIR = getPhiWorkspaceDir()
-const PHI_ONLY_SESSION_PREFIX = 'phi-session:'
 
 function ensureDirExists(dir: string): void {
   if (!existsSync(dir)) {
     mkdirSync(dir, { recursive: true })
   }
-}
-
-export function phiOnlySessionPath(sessionId: string): string {
-  return `${PHI_ONLY_SESSION_PREFIX}${sessionId}`
-}
-
-export function phiSessionIdFromPath(path: string): string | null {
-  if (!path.startsWith(PHI_ONLY_SESSION_PREFIX)) return null
-  const sessionId = path.slice(PHI_ONLY_SESSION_PREFIX.length)
-  return sessionId.length > 0 ? sessionId : null
-}
-
-export function isPhiOnlySessionPath(path: string | undefined | null): boolean {
-  return typeof path === 'string' && phiSessionIdFromPath(path) !== null
 }
 
 export interface SessionSummary {

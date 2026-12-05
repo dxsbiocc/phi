@@ -1,8 +1,17 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import fs, {
+  appendFileSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync
+} from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import test from 'node:test'
+import test, { mock } from 'node:test'
 import { persistPromptImages } from '../src/main/agent/session/prompt-images'
 
 import {
@@ -378,6 +387,125 @@ test('appendSessionEvent appends jsonl and updates manifest activity summary', (
     assert.equal(listed.sessionId, session.sessionId)
     assert.equal(listed.messageCount, 2)
     assert.equal(listed.lastEventType, 'assistant_message_finalized')
+  })
+})
+
+test('a clearly torn unterminated final record is recovered without discarding complete events', () => {
+  withPhiDir(() => {
+    const session = createPhiSession({
+      kind: 'ordinary',
+      cwd: '/workspace',
+      cwdRealPath: '/workspace',
+      permissionMode: 'auto'
+    })
+    const initial = appendSessionEvent(session.sessionId, {
+      type: 'user_message',
+      content: '完整记录'
+    })
+    const history = join(session.dir, 'messages.jsonl')
+    const tornTail = Buffer.from('{"type":"assistant_message_finalized","content":"未完成')
+    appendFileSync(history, tornTail)
+    assert.deepEqual(readSessionEvents(session.sessionId), [initial])
+    // Reading is non-destructive. The next write first preserves the raw tail.
+    assert.ok(readFileSync(history).subarray(-tornTail.length).equals(tornTail))
+    const next = appendSessionEvent(session.sessionId, { type: 'user_message', content: '继续' })
+    assert.deepEqual(readSessionEvents(session.sessionId), [initial, next])
+    const recovered = readdirSync(session.dir).filter((name) =>
+      name.startsWith('messages.jsonl.torn-tail-')
+    )
+    assert.equal(recovered.length, 1)
+    assert.deepEqual(readFileSync(join(session.dir, recovered[0])), tornTail)
+    assert.equal(listPhiSessions()[0].messageCount, 2)
+  })
+})
+
+test('a complete final record without LF retains its content when another event is appended', () => {
+  withPhiDir(() => {
+    const session = createPhiSession({
+      kind: 'ordinary',
+      cwd: '/workspace',
+      cwdRealPath: '/workspace',
+      permissionMode: 'auto'
+    })
+    const initial = appendSessionEvent(session.sessionId, {
+      type: 'user_message',
+      content: '完整 JSON'
+    })
+    const history = join(session.dir, 'messages.jsonl')
+    writeFileSync(history, JSON.stringify(initial))
+    assert.deepEqual(readSessionEvents(session.sessionId), [initial])
+    const appended = appendSessionEvent(session.sessionId, {
+      type: 'user_message',
+      content: '继续'
+    })
+    assert.deepEqual(readSessionEvents(session.sessionId), [initial, appended])
+    assert.equal(
+      readdirSync(session.dir).filter((name) => name.startsWith('messages.jsonl.torn-tail-'))
+        .length,
+      0
+    )
+  })
+})
+
+test('tail recovery never truncates a history changed while quarantining incomplete bytes', () => {
+  withPhiDir(() => {
+    const session = createPhiSession({
+      kind: 'ordinary',
+      cwd: '/workspace',
+      cwdRealPath: '/workspace',
+      permissionMode: 'auto'
+    })
+    const initial = appendSessionEvent(session.sessionId, {
+      type: 'user_message',
+      content: 'hello'
+    })
+    const history = join(session.dir, 'messages.jsonl')
+    appendFileSync(history, '{"type":')
+    const replacement = `${JSON.stringify(initial)}\n${JSON.stringify({ ...initial, eventId: 'another', content: 'new complete event' })}\n`
+    const originalWrite = fs.writeFileSync
+    const spy = mock.method(fs, 'writeFileSync', (...args: Parameters<typeof originalWrite>) => {
+      originalWrite(...args)
+      if (String(args[0]).includes('messages.jsonl.torn-tail-')) originalWrite(history, replacement)
+    })
+    syncBuiltinESMExports()
+    try {
+      assert.throws(
+        () => appendSessionEvent(session.sessionId, { type: 'user_message', content: 'next' }),
+        /history changed while preparing torn-tail recovery/
+      )
+      assert.equal(readFileSync(history, 'utf-8'), replacement)
+    } finally {
+      spy.mock.restore()
+      syncBuiltinESMExports()
+    }
+  })
+})
+
+test('malformed complete lines and non-EOF syntax errors are not treated as torn tails', () => {
+  withPhiDir(() => {
+    const session = createPhiSession({
+      kind: 'ordinary',
+      cwd: '/workspace',
+      cwdRealPath: '/workspace',
+      permissionMode: 'auto'
+    })
+    const initial = appendSessionEvent(session.sessionId, {
+      type: 'user_message',
+      content: 'hello'
+    })
+    const history = join(session.dir, 'messages.jsonl')
+    writeFileSync(history, `${JSON.stringify(initial)}\n{"type":\n`)
+    assert.throws(() => readSessionEvents(session.sessionId), SyntaxError)
+    writeFileSync(history, `{"type":\n${JSON.stringify(initial)}\n`)
+    assert.throws(() => readSessionEvents(session.sessionId), SyntaxError)
+    const invalid = `${JSON.stringify(initial)}\n{"type":x`
+    writeFileSync(history, invalid)
+    assert.throws(() => readSessionEvents(session.sessionId), SyntaxError)
+    assert.throws(
+      () => appendSessionEvent(session.sessionId, { type: 'user_message', content: 'next' }),
+      SyntaxError
+    )
+    assert.equal(readFileSync(history, 'utf-8'), invalid)
   })
 })
 

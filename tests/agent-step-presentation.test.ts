@@ -78,6 +78,17 @@ test('optional parts of a step are left out, not set to undefined', () => {
   }
 })
 
+test('tool errors remain visible when stdout is empty without duplicating identical output', () => {
+  const error = 'Tool timed out'
+  assert.equal(stepAsToolCall(step({ output: '', error, status: 'error' })).output, error)
+  assert.equal(stepAsToolCall(step({ output: error, error, status: 'error' })).output, error)
+  assert.equal(
+    stepAsToolCall(step({ output: 'partial output', error, status: 'error' })).output,
+    `partial output\n${error}`
+  )
+  assert.equal(stepAsToolCall(step({ output: '' })).output, '')
+})
+
 // ── following a step's output while it streams ───────────────────────────
 
 test('a view scrolled to the end (or nearly) is following the output', () => {

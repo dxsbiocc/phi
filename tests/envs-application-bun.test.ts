@@ -8,6 +8,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -54,6 +55,29 @@ interface BunFixture {
   input(overrides?: Partial<ApplicationInstallInput>): ApplicationInstallInput
   fakeRuntime(outcome?: 'success' | 'failure' | 'missing-bin' | 'escape', version?: string): void
   realRuntime(withNode?: boolean): void
+}
+
+function copyManagedNode(prefix: string): void {
+  const destination = join(prefix, 'bin', 'node')
+  const sourceBin = dirname(realpathSync(process.execPath))
+  copyFileSync(process.execPath, destination)
+  chmodSync(destination, 0o755)
+  if (process.platform === 'darwin') {
+    // Homebrew links Node against an installation-relative libnode via @rpath.
+    // Preserve the bin/ and ../lib/ layout so the actual relocated Node still runs.
+    for (const directory of ['bin', 'lib']) {
+      const source = directory === 'bin' ? sourceBin : join(sourceBin, '..', directory)
+      if (!existsSync(source)) continue
+      const libraries = readdirSync(source).filter((name) =>
+        /^libnode(?:\.\d+)*\.dylib$/.test(name)
+      )
+      if (libraries.length === 0) continue
+      const target = join(prefix, directory)
+      mkdirSync(target, { recursive: true })
+      for (const library of libraries) copyFileSync(join(source, library), join(target, library))
+    }
+  }
+  warmExecutable(destination, ['--version'])
 }
 
 function fixture(
@@ -178,9 +202,7 @@ function fixture(
     chmodSync(join(prefix, 'bin', 'bun'), 0o755)
     warmExecutable(join(prefix, 'bin', 'bun'), ['--version'])
     if (withNode) {
-      copyFileSync(process.execPath, join(prefix, 'bin', 'node'))
-      chmodSync(join(prefix, 'bin', 'node'), 0o755)
-      warmExecutable(join(prefix, 'bin', 'node'), ['--version'])
+      copyManagedNode(prefix)
     }
   }
   return {

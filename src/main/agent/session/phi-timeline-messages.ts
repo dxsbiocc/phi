@@ -1,10 +1,11 @@
 import {
-  findPhiSessionByRuntimePath,
+  findPhiSessionById,
   listPhiSessions,
   readSessionEvents,
   type PhiSessionManifest
 } from './session-store'
 import { recoverChatShellHistory } from '../jobs/chat-shell-history'
+import { phiSessionIdFromPath } from './session-path'
 
 export function readPhiTimelineMessages(
   runtimeSessionPath: string | null | undefined,
@@ -12,22 +13,27 @@ export function readPhiTimelineMessages(
   phiSessionId?: string
 ): unknown[] {
   const manifestsById = new Map<string, PhiSessionManifest>()
-  if (runtimeSessionPath) {
+  // Kernel-backed sessions expose a logical phi-session: path, not a legacy SDK
+  // file. Only genuine runtime paths may associate more than one manifest.
+  const pathSessionId = runtimeSessionPath ? phiSessionIdFromPath(runtimeSessionPath) : null
+  if (runtimeSessionPath && !pathSessionId) {
+    // A legacy runtime can be associated with multiple Phi sessions. Resolve both
+    // identities in the same scan so that no historical timeline is omitted.
+    let selected: PhiSessionManifest | undefined
     for (const manifest of listPhiSessions()) {
+      if (manifest.sessionId === phiSessionId) selected = manifest
       if (manifest.cwd === cwd && manifest.runtimeSessionPath === runtimeSessionPath) {
         manifestsById.set(manifest.sessionId, manifest)
       }
     }
-  }
-  if (phiSessionId) {
-    const manifest = listPhiSessions().find((session) => session.sessionId === phiSessionId)
-    if (manifest) {
-      manifestsById.set(manifest.sessionId, manifest)
-    }
-  } else if (runtimeSessionPath && manifestsById.size === 0) {
-    const manifest = findPhiSessionByRuntimePath(runtimeSessionPath, cwd)
-    if (manifest) {
-      manifestsById.set(manifest.sessionId, manifest)
+    if (selected) manifestsById.set(selected.sessionId, selected)
+  } else {
+    // The canonical Phi identity identifies its manifest directly, independent
+    // of the number of sessions retained in the registry.
+    const sessionId = phiSessionId ?? pathSessionId
+    if (sessionId) {
+      const manifest = findPhiSessionById(sessionId, { requireRegistryDirectory: true })
+      if (manifest) manifestsById.set(manifest.sessionId, manifest)
     }
   }
   const manifests = [...manifestsById.values()].sort((left, right) =>

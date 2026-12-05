@@ -3,6 +3,7 @@ import type { ProjectLocation } from '../../../shared/projectLocation'
 import type { WorkMode } from '../../../shared/sessionMode'
 import {
   type AgentEventReducerState,
+  agentEventTranscript,
   createAgentEventReducerState,
   replaceAgentEventMessages,
   updateAgentEventMessages
@@ -17,10 +18,15 @@ import {
 } from '../lib/sessionRuntimeState'
 import {
   MAX_CACHED_SESSION_AGENT_STATES,
+  MAX_IDLE_CACHED_SESSION_AGENT_BYTES,
+  SessionAgentEventCache,
+  pruneCachedSessionAgentEventStates,
+  sessionAgentEventStateHasLiveWork,
   setCachedSessionAgentEventState
 } from '../lib/sessionAgentEventCache'
 import { sessionDraftKey } from '../lib/sessionDrafts'
 import { orderSessionsForDisplay } from '../lib/sessionOrder'
+import { sessionTitleFromTranscript } from '../lib/sessionTitles'
 import { getRendererApi } from '../lib/rendererApi'
 import { messageContentTitleText } from '../../../shared/sessionTitle'
 import type {
@@ -120,6 +126,9 @@ export function sessionStateKeyFromAgentUserInteraction(
  * store-wide notify for bookkeeping; event listeners are scoped to a session.
  */
 export const sessionRuntimeStates = new Map<string, SessionRuntimeState>()
+export function captureSessionRuntimeSnapshot(): ReadonlyMap<string, SessionRuntimeState> {
+  return new Map(sessionRuntimeStates)
+}
 export const pendingApprovalsBySession = new Map<string, ToolApprovalRequest>()
 /** Requests waiting behind the one on screen: parallel tool calls can each ask at once. */
 export const queuedApprovalsBySession = new Map<string, ToolApprovalRequest[]>()
@@ -152,20 +161,24 @@ export function removePendingApproval(requestId: string): void {
     if (shown.requestId !== requestId) continue
     const [next, ...rest] = queuedApprovalsBySession.get(key) ?? []
     if (next) pendingApprovalsBySession.set(key, next)
-    else pendingApprovalsBySession.delete(key)
+    else {
+      pendingApprovalsBySession.delete(key)
+      scheduleSessionAgentCachePrune(key)
+    }
     if (rest.length) queuedApprovalsBySession.set(key, rest)
     else queuedApprovalsBySession.delete(key)
   }
 }
 
 export function clearPendingApprovals(): void {
+  for (const key of pendingApprovalsBySession.keys()) scheduleSessionAgentCachePrune(key)
   pendingApprovalsBySession.clear()
   queuedApprovalsBySession.clear()
 }
 
 export const pendingUserInteractionsBySession = new Map<string, AgentUserInteractionRequest>()
-export const sessionAgentEventStates = new Map<string, AgentEventReducerState>()
-export { MAX_CACHED_SESSION_AGENT_STATES }
+export const sessionAgentEventStates = new SessionAgentEventCache()
+export { MAX_CACHED_SESSION_AGENT_STATES, MAX_IDLE_CACHED_SESSION_AGENT_BYTES }
 
 // Temporary child-run tabs subscribe to their owning session even when another chat is active.
 const sessionEventListeners = new Map<string, Set<() => void>>()
@@ -175,29 +188,120 @@ export function subscribeSessionEvents(key: string, listener: () => void): () =>
   listeners.add(listener)
   sessionEventListeners.set(key, listeners)
   return () => {
-    listeners.delete(listener)
-    if (listeners.size === 0) sessionEventListeners.delete(key)
+    if (
+      listeners.delete(listener) &&
+      listeners.size === 0 &&
+      sessionEventListeners.get(key) === listeners
+    ) {
+      sessionEventListeners.delete(key)
+      scheduleSessionAgentCachePrune(key)
+    }
   }
 }
 
-export function cacheSessionAgentEventState(key: string, state: AgentEventReducerState): void {
-  const activeKey = useSessionStore.getState().activeAgentEventStateKey
+function isProtectedSessionAgentCacheKey(candidate: string): boolean {
+  const runtime = sessionRuntimeStates.get(candidate)
+  if (
+    candidate === useSessionStore.getState().activeAgentEventStateKey ||
+    sessionEventListeners.has(candidate) ||
+    pendingApprovalsBySession.has(candidate) ||
+    queuedApprovalsBySession.has(candidate) ||
+    pendingUserInteractionsBySession.has(candidate) ||
+    sessionAgentCacheReleasePending.has(candidate) ||
+    sessionRuntimeStateIsBusy(runtime)
+  ) {
+    return true
+  }
+  const state = sessionAgentEventStates.get(candidate)
+  // Failed/interrupted runs can leave streaming block IDs without a message_end.
+  // A terminal runtime fact releases these stale IDs, but not running child jobs.
+  return !!state && sessionAgentEventStateHasLiveWork(state, !runtime?.lastRunOutcome)
+}
+
+let sessionAgentCachePruneScheduled = false
+const sessionAgentCacheReleasePending = new Set<string>()
+function scheduleSessionAgentCachePrune(releasedKey?: string | null): void {
+  if (releasedKey) {
+    if (!sessionAgentEventStates.has(releasedKey)) return
+    sessionAgentCacheReleasePending.add(releasedKey)
+  }
+  if (sessionAgentCachePruneScheduled) return
+  sessionAgentCachePruneScheduled = true
+  // Runtime/approval changes precede the reducer's terminal event commit. Keep
+  // releasing entries protected until the entire synchronous event batch ends,
+  // not just the first terminal reducer call.
+  queueMicrotask(() => {
+    sessionAgentCachePruneScheduled = false
+    sessionAgentCacheReleasePending.clear()
+    pruneCachedSessionAgentEventStates(sessionAgentEventStates, isProtectedSessionAgentCacheKey)
+  })
+}
+
+export function isSessionAgentEventHistoryComplete(key: string): boolean {
+  return sessionAgentEventStates.hasCompleteHistory(key)
+}
+
+export function cacheSessionAgentEventState(
+  key: string,
+  state: AgentEventReducerState,
+  options: { historyComplete?: boolean; protectDuringCommit?: boolean } = {}
+): void {
+  const historyComplete = options.historyComplete ?? isSessionAgentEventHistoryComplete(key)
   setCachedSessionAgentEventState(
     sessionAgentEventStates,
     key,
     state,
     (candidate) =>
-      candidate === activeKey ||
-      sessionEventListeners.has(candidate) ||
-      pendingApprovalsBySession.has(candidate) ||
-      pendingUserInteractionsBySession.has(candidate) ||
-      sessionRuntimeStateIsBusy(sessionRuntimeStates.get(candidate))
+      (candidate === key && options.protectDuringCommit === true) ||
+      isProtectedSessionAgentCacheKey(candidate)
   )
+  if (historyComplete) sessionAgentEventStates.markHistoryComplete(key)
+  if (options.protectDuringCommit) scheduleSessionAgentCachePrune()
   sessionEventListeners.get(key)?.forEach((listener) => listener())
 }
 
 let sessionRefreshTimer: number | null = null
+let activeSessionRefresh: Promise<void> | null = null
+let trailingSessionRefresh: Promise<void> | null = null
 const activeSessionAcknowledgementRequests = new Set<string>()
+
+// One full snapshot read at a time. Requests made during it share a trailing
+// read, rather than racing older results or missing a mutation during the read.
+function enqueueSessionRefresh(read: () => Promise<void>): Promise<void> {
+  if (activeSessionRefresh) {
+    trailingSessionRefresh ??= activeSessionRefresh
+      .catch(() => undefined)
+      .then(() => {
+        trailingSessionRefresh = null
+        return enqueueSessionRefresh(read)
+      })
+    return trailingSessionRefresh
+  }
+  const current = Promise.resolve().then(read)
+  activeSessionRefresh = current
+  const clear = (): void => {
+    if (activeSessionRefresh === current) activeSessionRefresh = null
+  }
+  void current.then(clear, clear)
+  return current
+}
+
+function sameSessionSummary(left: SessionSummary, right: SessionSummary): boolean {
+  const keys = Object.keys(left) as (keyof SessionSummary)[]
+  return (
+    keys.length === Object.keys(right).length &&
+    keys.every((key) => Object.hasOwn(right, key) && Object.is(left[key], right[key]))
+  )
+}
+
+function sameSessionIdentity(
+  left: { path: string | null; phiSessionId?: string | null },
+  right: { path: string | null; phiSessionId?: string | null }
+): boolean {
+  return left.phiSessionId && right.phiSessionId
+    ? left.phiSessionId === right.phiSessionId
+    : left.path !== null && left.path === right.path
+}
 
 type SessionStoreState = {
   sessions: SessionSummary[]
@@ -240,14 +344,19 @@ type SessionStoreState = {
   ) => void
 
   storeSessionRuntimeState: (key: string, nextState: SessionRuntimeState) => boolean
-  mergeSessionSummariesRuntimeState: (list: SessionSummary[], cwd: string) => SessionSummary[]
+  mergeSessionSummariesRuntimeState: (
+    list: SessionSummary[],
+    cwd: string,
+    runtimeAtReadStart?: ReadonlyMap<string, SessionRuntimeState>
+  ) => SessionSummary[]
   getSessionRuntimeState: (
     path: string,
     cwd: string,
     phiSessionId?: string | null
   ) => SessionRuntimeState | null
   setVisibleAgentEventState: (
-    updater: (previous: AgentEventReducerState) => AgentEventReducerState
+    updater: (previous: AgentEventReducerState) => AgentEventReducerState,
+    options?: { historyComplete?: boolean }
   ) => void
   replaceMessages: (nextMessages: ChatItem[]) => void
   updateMessages: (updater: (prev: ChatItem[]) => ChatItem[]) => void
@@ -268,6 +377,24 @@ type SessionStoreState = {
     response: AgentUserInteractionResponse,
     cancelled?: boolean
   ) => Promise<void>
+}
+
+/** The app shell observes the message-derived title and empty state, not stream deltas. */
+export function selectSessionShellState({
+  agentEventState,
+  ...shellState
+}: SessionStoreState): Omit<SessionStoreState, 'agentEventState'> & {
+  hasMessages: boolean
+  messageTitle: string | null
+} {
+  const transcript = agentEventTranscript(agentEventState)
+  return {
+    ...shellState,
+    hasMessages: transcript.length > 0,
+    messageTitle: messageContentTitleText(shellState.activeSessionName)
+      ? null
+      : sessionTitleFromTranscript(transcript)
+  }
 }
 
 export const useSessionStore = create<SessionStoreState>()((set, get) => ({
@@ -314,7 +441,10 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
         typeof updater === 'function' ? updater(state.projectSessionRefreshKey) : updater
     })),
   setPendingApproval: (approval) => set({ pendingApproval: approval }),
-  setPendingUserInteraction: (request) => set({ pendingUserInteraction: request }),
+  setPendingUserInteraction: (request) => {
+    set({ pendingUserInteraction: request })
+    if (request === null) scheduleSessionAgentCachePrune()
+  },
   setAgentEventState: (agentEventState) =>
     set((state) => (state.agentEventState === agentEventState ? state : { agentEventState })),
   setActiveSessionRuntimeState: (activeSessionRuntimeState) =>
@@ -332,10 +462,17 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
     const previous = sessionRuntimeStates.get(key)
     if (sessionRuntimeStatesEqual(previous, nextState)) return false
     sessionRuntimeStates.set(key, nextState)
+    if (
+      !sessionRuntimeStateIsBusy(nextState) &&
+      (sessionRuntimeStateIsBusy(previous) ||
+        (!previous?.lastRunOutcome && nextState.lastRunOutcome))
+    ) {
+      scheduleSessionAgentCachePrune(key)
+    }
     return true
   },
 
-  mergeSessionSummariesRuntimeState: (list, cwd) => {
+  mergeSessionSummariesRuntimeState: (list, cwd, runtimeAtReadStart) => {
     const { storeSessionRuntimeState, activeSessionGeneration } = get()
     return list.map((session) => {
       const stateKey = sessionStateKey({
@@ -344,9 +481,14 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
         cwd,
         sessionGeneration: activeSessionGeneration
       })
-      const nextRuntimeState = mergeSessionRuntimeState(sessionRuntimeStates.get(stateKey), session)
+      const live = sessionRuntimeStates.get(stateKey)
+      // An event/acknowledgement received while IPC was pending is newer than
+      // the requested snapshot. Never roll it back to a stale summary.
+      const newerLive =
+        runtimeAtReadStart && live && live !== runtimeAtReadStart.get(stateKey) ? live : undefined
+      const nextRuntimeState = newerLive ?? mergeSessionRuntimeState(live, session)
       storeSessionRuntimeState(stateKey, nextRuntimeState)
-      return { ...session, ...nextRuntimeState }
+      return { ...session, ...(newerLive ? sessionRuntimeStateFrom(newerLive) : nextRuntimeState) }
     })
   },
 
@@ -360,19 +502,22 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
       })
     ) ?? null,
 
-  setVisibleAgentEventState: (updater) => {
+  setVisibleAgentEventState: (updater, options) => {
     set((state) => {
       const next = updater(state.agentEventState)
+      if (next === state.agentEventState) return state
       const activeKey = state.activeAgentEventStateKey
       if (activeKey) {
-        cacheSessionAgentEventState(activeKey, next)
+        cacheSessionAgentEventState(activeKey, next, options)
       }
       return { agentEventState: next }
     })
   },
 
   replaceMessages: (nextMessages) => {
-    get().setVisibleAgentEventState((prev) => replaceAgentEventMessages(prev, nextMessages))
+    get().setVisibleAgentEventState((prev) => replaceAgentEventMessages(prev, nextMessages), {
+      historyComplete: true
+    })
   },
 
   updateMessages: (updater) => {
@@ -460,21 +605,39 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
     )
     get().storeSessionRuntimeState(nextStateKey, nextRuntimeState)
     const nextSessionName = messageContentTitleText(current.name) || null
-    const sessions = nextSessionName
-      ? state.sessions.map((session) =>
-          (currentPhiSessionId !== null && session.phiSessionId === currentPhiSessionId) ||
-          (current.path !== null && session.path === current.path)
-            ? { ...session, name: nextSessionName }
-            : session
+    // A selection commonly confirms the same title. Do not invalidate the
+    // entire sidebar array or its memoized rows unless a title actually changes.
+    let sessions = state.sessions
+    if (nextSessionName) {
+      for (let index = 0; index < state.sessions.length; index++) {
+        const session = state.sessions[index]
+        if (
+          session.name === nextSessionName ||
+          !(
+            (currentPhiSessionId !== null && session.phiSessionId === currentPhiSessionId) ||
+            (current.path !== null && session.path === current.path)
+          )
         )
-      : state.sessions
+          continue
+        if (sessions === state.sessions) sessions = state.sessions.slice()
+        sessions[index] = { ...session, name: nextSessionName }
+      }
+    }
 
     let nextAgentEventState = state.agentEventState
     if (generationChanged || targetChanged || stateKeyChanged) {
+      const cached = sessionAgentEventStates.get(nextStateKey)
       nextAgentEventState =
-        sessionAgentEventStates.get(nextStateKey) ??
-        (shouldCarryActiveState ? state.agentEventState : createAgentEventReducerState())
-      cacheSessionAgentEventState(nextStateKey, nextAgentEventState)
+        cached ?? (shouldCarryActiveState ? state.agentEventState : createAgentEventReducerState())
+      cacheSessionAgentEventState(nextStateKey, nextAgentEventState, {
+        protectDuringCommit: true,
+        historyComplete:
+          isSessionAgentEventHistoryComplete(nextStateKey) ||
+          (!cached &&
+            shouldCarryActiveState &&
+            previousStateKey !== null &&
+            isSessionAgentEventHistoryComplete(previousStateKey))
+      })
     }
 
     set({
@@ -505,45 +668,58 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
     }
   },
 
-  refreshSessions: async () => {
-    const rendererApi = getRendererApi()
-    const state = get()
-    const list = state.mergeSessionSummariesRuntimeState(
-      await rendererApi.listSessions(),
-      state.activeCwd
-    )
-    set({ sessions: orderSessionsForDisplay(list) })
-    const { activeSessionPath, activePhiSessionId } = get()
-    if (!activeSessionPath && !activePhiSessionId) return
-    const active = list.find((session) =>
-      activePhiSessionId
-        ? session.phiSessionId === activePhiSessionId
-        : session.path === activeSessionPath
-    )
-    if (!active) return
-    const activeKey = sessionStateKey({
-      phiSessionId: active.phiSessionId ?? activePhiSessionId,
-      path: active.path,
-      cwd: get().activeCwd,
-      sessionGeneration: get().activeSessionGeneration
-    })
-    const nextRuntimeState = mergeSessionRuntimeState(sessionRuntimeStates.get(activeKey), active)
-    get().storeSessionRuntimeState(activeKey, nextRuntimeState)
-    if (activeKey === get().activeAgentEventStateKey) {
-      set({ activeSessionRuntimeState: nextRuntimeState })
-    }
-  },
+  refreshSessions: () =>
+    enqueueSessionRefresh(async () => {
+      const runtimeAtReadStart = captureSessionRuntimeSnapshot()
+      const summaries = await getRendererApi().listSessions()
+      const state = get()
+      const previousByPath = new Map(state.sessions.map((session) => [session.path, session]))
+      const list = orderSessionsForDisplay(
+        state
+          .mergeSessionSummariesRuntimeState(summaries, state.activeCwd, runtimeAtReadStart)
+          .map((session) => {
+            const previous = previousByPath.get(session.path)
+            return previous && sameSessionSummary(previous, session) ? previous : session
+          })
+      )
+      const active = list.find((session) =>
+        state.activePhiSessionId
+          ? session.phiSessionId === state.activePhiSessionId
+          : session.path === state.activeSessionPath
+      )
+      const activeKey =
+        active &&
+        sessionStateKey({
+          phiSessionId: active.phiSessionId ?? state.activePhiSessionId,
+          path: active.path,
+          cwd: state.activeCwd,
+          sessionGeneration: state.activeSessionGeneration
+        })
+      const activeRuntime = activeKey ? sessionRuntimeStates.get(activeKey) : undefined
+      const unchanged =
+        state.sessions.length === list.length &&
+        state.sessions.every((session, index) => session === list[index])
+      const nextActiveRuntime =
+        activeRuntime &&
+        activeKey === state.activeAgentEventStateKey &&
+        !sessionRuntimeStatesEqual(state.activeSessionRuntimeState, activeRuntime)
+          ? activeRuntime
+          : undefined
+      if (!unchanged || nextActiveRuntime) {
+        set({
+          ...(unchanged ? {} : { sessions: list }),
+          ...(nextActiveRuntime ? { activeSessionRuntimeState: nextActiveRuntime } : {})
+        })
+      }
+    }),
 
   acknowledgeActiveSession: async (options = {}) => {
     const state = get()
     const path = state.activeSessionPath
     if (!path) return false
 
-    const activeSummary = state.sessions.find(
-      (session) =>
-        session.path === path ||
-        (typeof state.activePhiSessionId === 'string' &&
-          session.phiSessionId === state.activePhiSessionId)
+    const activeSummary = state.sessions.find((session) =>
+      sameSessionIdentity(session, { path, phiSessionId: state.activePhiSessionId })
     )
     if (
       !options.force &&
@@ -563,17 +739,25 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
       })
     if (activeSessionAcknowledgementRequests.has(requestKey)) return false
     activeSessionAcknowledgementRequests.add(requestKey)
+    const runtimeAtStart = sessionRuntimeStates.get(requestKey)
 
     try {
       const acknowledged = await getRendererApi().acknowledgeSession(path)
-      if (!acknowledged) return false
+      if (
+        !acknowledged ||
+        !sameSessionIdentity(acknowledged, { path, phiSessionId: state.activePhiSessionId })
+      )
+        return false
 
-      const nextRuntimeState = sessionRuntimeStateFrom(acknowledged)
+      const acknowledgedIdentity = {
+        path: acknowledged.path,
+        phiSessionId: acknowledged.phiSessionId ?? state.activePhiSessionId
+      }
       const latest = get()
-      const activeStillMatches =
-        latest.activeSessionPath === acknowledged.path ||
-        (typeof acknowledged.phiSessionId === 'string' &&
-          acknowledged.phiSessionId === latest.activePhiSessionId)
+      const activeStillMatches = sameSessionIdentity(acknowledgedIdentity, {
+        path: latest.activeSessionPath,
+        phiSessionId: latest.activePhiSessionId
+      })
       const stateKey = activeStillMatches
         ? (latest.activeAgentEventStateKey ??
           sessionStateKey({
@@ -584,13 +768,16 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
           }))
         : requestKey
 
+      const liveRuntime = sessionRuntimeStates.get(stateKey)
+      const nextRuntimeState =
+        liveRuntime && liveRuntime !== runtimeAtStart
+          ? liveRuntime
+          : sessionRuntimeStateFrom(acknowledged)
       latest.storeSessionRuntimeState(stateKey, nextRuntimeState)
       set((current) => ({
         sessions: current.sessions.map((session) =>
-          session.path === acknowledged.path ||
-          (typeof acknowledged.phiSessionId === 'string' &&
-            session.phiSessionId === acknowledged.phiSessionId)
-            ? { ...session, ...nextRuntimeState }
+          sameSessionIdentity(session, acknowledgedIdentity)
+            ? { ...session, ...sessionRuntimeStateFrom(nextRuntimeState) }
             : session
         ),
         activeSessionRuntimeState: activeStillMatches
@@ -613,7 +800,11 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
     if (sessionRefreshTimer !== null) return
     sessionRefreshTimer = window.setTimeout(() => {
       sessionRefreshTimer = null
-      void get().refreshSessions()
+      // A transient IPC failure must not become an unhandled rejection. Future
+      // invalidations still request a fresh snapshot.
+      void get()
+        .refreshSessions()
+        .catch(() => undefined)
       get().setProjectSessionRefreshKey((key) => key + 1)
     }, 900)
   },
@@ -647,6 +838,7 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
     const activeKey = get().activeAgentEventStateKey
     if (activeKey) {
       pendingUserInteractionsBySession.delete(activeKey)
+      scheduleSessionAgentCachePrune(activeKey)
     }
     set({ pendingUserInteraction: null })
     await rendererApi.respondAgentUserInteraction(requestId, response, cancelled)
@@ -654,3 +846,10 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
     get().setProjectSessionRefreshKey((key) => key + 1)
   }
 }))
+
+// Includes direct identity patches from streamed events (fresh -> materialized).
+useSessionStore.subscribe((state, previous) => {
+  if (state.activeAgentEventStateKey !== previous.activeAgentEventStateKey) {
+    scheduleSessionAgentCachePrune(previous.activeAgentEventStateKey)
+  }
+})

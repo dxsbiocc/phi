@@ -15,8 +15,9 @@ import {
 import { useWorkspaceFileActions } from './features/file-preview/hooks/useWorkspaceFileActions'
 import { useFilePathOpeners } from './features/file-preview/hooks/useFilePathOpeners'
 import { resourceActionMessages, resourceUi } from './lib/resourceUi'
-import { getUiLanguage, normalizeUiLanguage, setUiLanguage, useUiLanguage } from './lib/i18n'
+import { getUiLanguage, useUiLanguage } from './lib/i18n'
 import { enUS, zhCN } from '@mui/material/locale'
+import { useShallow } from 'zustand/react/shallow'
 import {
   textFileHasUnsavedChanges,
   useTextFileDrafts
@@ -42,13 +43,6 @@ import {
   ThemeProvider,
   Typography
 } from '@mui/material'
-import {
-  DEFAULT_ALLOW_EXTERNAL_FILE_READ,
-  DEFAULT_FILE_OPEN_CONVERSATION_LAYOUT,
-  DEFAULT_NEXT_ACTION_SUGGESTIONS_ENABLED,
-  DEFAULT_PREVENT_SLEEP_DURING_RUNS,
-  DEFAULT_SHOW_COMPATIBLE_AGENTS
-} from '../../shared/appSettingsTypes'
 import type { WrapperCompositionCatalogItem } from '../../shared/wrapperCompositionManifestTypes'
 import type { RemoteProjectCreateInput } from '../../shared/projectLocation'
 import type { SaveEmpiricalMemoryInput } from '../../shared/projectMemoryTypes'
@@ -65,21 +59,33 @@ import {
 } from './features/workspace/lib/workspaceViewMode'
 import { useWorkspaceTabNavigation } from './features/workspace/hooks/useWorkspaceTabNavigation'
 import { useAppDialogs } from './lib/app-shell/useAppDialogs'
+import { useAppSettings } from './lib/app-shell/useAppSettings'
+import { useEnvironmentSettings } from './lib/app-shell/useEnvironmentSettings'
 import { usePanelRequests } from './lib/app-shell/usePanelRequests'
 import { useAppCommands } from './lib/app-shell/useAppCommands'
 import { useAppBootstrap } from './lib/app-shell/useAppBootstrap'
+import { useRunningJupyterRuntimes } from './lib/app-shell/useRunningJupyterRuntimes'
+import {
+  shouldRestoreCachedSessionHistory,
+  type IncompleteSessionHistorySnapshot
+} from './lib/app-shell/sessionHistoryRestore'
+import { useRestoreIncompleteSessionHistory } from './lib/app-shell/useRestoreIncompleteSessionHistory'
+import {
+  activeHistorySelection,
+  useSessionHistoryPaging
+} from './lib/app-shell/useSessionHistoryPaging'
+import { sameHistorySelection } from './lib/app-shell/sessionHistoryPaging'
 import { useWorkspaceSidebar } from './lib/app-shell/useWorkspaceSidebar'
 import { useChatRunControl } from './features/chat/hooks/useChatRunControl'
 import { useChatShellRun } from './features/chat/hooks/useChatShellRun'
 import { useSessionEventBridge } from './features/chat/hooks/useSessionEventBridge'
 import { usePromptSend } from './features/chat/hooks/usePromptSend'
 import { useQueuedPromptDrain } from './features/chat/hooks/useQueuedPromptDrain'
-import type { SendPromptOptions } from './features/chat/lib/promptQueue'
+import type { QueuedPrompt, SendPromptOptions } from './features/chat/lib/promptQueue'
 import { useSessionMode } from './features/plan/hooks/useSessionMode'
 import { HomeView } from './features/home/HomeView'
 import type { HomePromptRequest } from './features/home/components/HomePrompt'
-import { runtimeStatusesSnapshot } from './features/runtime/lib/runtimeGroups'
-import { restoreRemoteRunStopNotices } from './features/chat/lib/restoreRemoteRunStopNotices'
+import { restoreCachedRemoteRunStopNotices } from './features/chat/lib/restoreRemoteRunStopNotices'
 import type { HomeProjectSelection } from './features/home/hooks/useHomePrompt'
 import { homeResourceIcons } from './features/home/lib/homeOverview'
 import { usePublishPluginJobIcons } from './features/jobs/hooks/pluginJobIcons'
@@ -90,10 +96,10 @@ import {
 import {
   useBackgroundJobRetention,
   useJupyterStartupOverview,
-  useSessionBackgroundActivity,
+  useSessionHasBackgroundActivity,
+  getSessionHasBackgroundActivity,
   refreshBackgroundJobs
 } from './features/jobs/hooks/useBackgroundJobsData'
-import { lookupSessionBackgroundActivity } from './features/jobs/lib/sessionBackgroundActivity'
 import { useTerminalWorkspaceRestoration } from './features/terminal/hooks/useTerminalWorkspaceRestoration'
 import { useBrowserTrustedOverlayGate } from './features/browser/hooks/useBrowserTrustedOverlayGate'
 import { useBrowserPanelRequests } from './features/browser/hooks/useBrowserPanelRequests'
@@ -136,8 +142,12 @@ import {
 } from './useWorkspaceFileTabs'
 import {
   useSessionStore,
+  selectSessionShellState,
+  captureSessionRuntimeSnapshot,
   sessionStateKey,
   sessionAgentEventStates,
+  sessionRuntimeStates,
+  isSessionAgentEventHistoryComplete,
   cacheSessionAgentEventState,
   pendingApprovalsBySession,
   removePendingApproval
@@ -203,15 +213,10 @@ import {
 import { navigationPaneWidth } from './layout'
 import type { UserMessageRetryTarget } from './components/chat/ChatUserMessage'
 import type {
-  AnalysisJupyterRuntimeStatus,
   AnalysisNotebookFileChange,
-  EnvironmentSnapshot,
-  EnvironmentToolId,
   CurrentSession,
   McpServerSummary,
   ModelOption,
-  PhiAppSettings,
-  PhiAppSettingsPatch,
   PermissionMode,
   PromptTarget,
   Project,
@@ -315,7 +320,6 @@ function App(): React.JSX.Element {
   const uiLanguage = useUiLanguage()
   useBackgroundJobRetention()
   const jupyterStartupOverview = useJupyterStartupOverview()
-  const sessionBackgroundActivity = useSessionBackgroundActivity()
   const {
     mode: themeMode,
     effectiveMode,
@@ -356,7 +360,8 @@ function App(): React.JSX.Element {
     currentWorkMode,
     isSessionChanging,
     setIsSessionChanging,
-    agentEventState,
+    hasMessages,
+    messageTitle,
     setAgentEventState,
     pendingApproval,
     setPendingApproval,
@@ -376,7 +381,11 @@ function App(): React.JSX.Element {
     onRenameSession,
     onRespondToolApproval,
     onRespondAgentUserInteraction
-  } = useSessionStore()
+  } = useSessionStore(useShallow(selectSessionShellState))
+  const activeSessionHasBackgroundActivity = useSessionHasBackgroundActivity(
+    activePhiSessionId,
+    activeSessionPath
+  )
   const handleRespondToolApproval = useCallback(
     async (
       requestId: string,
@@ -396,7 +405,6 @@ function App(): React.JSX.Element {
     },
     [onRespondToolApproval, refreshSessions, setPendingApproval]
   )
-  const messages = agentEventState.messages
   // Stopping a run clears both interaction channels at once; the setters are stable.
   const clearPendingInteractions = useCallback((): void => {
     setPendingApproval(null)
@@ -468,26 +476,7 @@ function App(): React.JSX.Element {
   const [isBusy, setIsBusy] = useState(false)
   const [isSendingMessage, setIsSendingMessage] = useState(false)
   const [personaMarkdown, setPersonaMarkdownState] = useState<string | null>(null)
-  const [noProjectTaskFolder, setNoProjectTaskFolder] = useState('')
-  const [allowExternalFileRead, setAllowExternalFileRead] = useState(
-    DEFAULT_ALLOW_EXTERNAL_FILE_READ
-  )
-  const [preventSleepDuringRuns, setPreventSleepDuringRuns] = useState(
-    DEFAULT_PREVENT_SLEEP_DURING_RUNS
-  )
-  const [nextActionSuggestionsEnabled, setNextActionSuggestionsEnabled] = useState(
-    DEFAULT_NEXT_ACTION_SUGGESTIONS_ENABLED
-  )
-  const [showCompatibleAgents, setShowCompatibleAgents] = useState(DEFAULT_SHOW_COMPATIBLE_AGENTS)
-  const [fileOpenConversationLayout, setFileOpenConversationLayout] = useState(
-    DEFAULT_FILE_OPEN_CONVERSATION_LAYOUT
-  )
-  const [environmentSnapshot, setEnvironmentSnapshot] = useState<EnvironmentSnapshot | null>(null)
-  const [isLoadingEnvironment, setIsLoadingEnvironment] = useState(true)
   const [isLoadingHomeSessions, setIsLoadingHomeSessions] = useState(true)
-  const [isRedetectingEnvironment, setIsRedetectingEnvironment] = useState(false)
-  const [isSavingAppSettings, setIsSavingAppSettings] = useState(false)
-  const appSettingsRevisionRef = useRef(0)
   const [snackbarNotice, setSnackbarNotice] = useState<SnackbarNotice | null>(null)
   const isSendingRef = useRef(false)
   const currentSessionIsBusyRef = useRef(false)
@@ -513,32 +502,27 @@ function App(): React.JSX.Element {
   const sendRequestRef = useRef(0)
   const projectSidebarSelectionRequestRef = useRef(0)
   const rendererApi = useMemo(() => getRendererApi(), [])
-  const [runningJupyterRuntimes, setRunningJupyterRuntimes] = useState<
-    AnalysisJupyterRuntimeStatus[]
-  >([])
-  const runningJupyterRequestRef = useRef(0)
-  const runningJupyterAppliedRequestRef = useRef(0)
-  const runningJupyterSnapshotRef = useRef('[]')
-  const refreshRunningJupyterRuntimes = useCallback(async (): Promise<void> => {
-    const request = ++runningJupyterRequestRef.current
-    try {
-      const statuses = await rendererApi.listAnalysisJupyterRuntimeStatuses()
-      if (request < runningJupyterAppliedRequestRef.current) return
-      runningJupyterAppliedRequestRef.current = request
-      const snapshot = runtimeStatusesSnapshot(statuses)
-      if (snapshot === runningJupyterSnapshotRef.current) return
-      runningJupyterSnapshotRef.current = snapshot
-      setRunningJupyterRuntimes(statuses)
-    } catch {
-      // Keep the last known entries during a temporary IPC failure.
-    }
-  }, [rendererApi])
-  useEffect(() => {
-    if (workspaceSidebarMode !== 'runtime' || !isSidebarOpen) return
-    void Promise.resolve().then(refreshRunningJupyterRuntimes)
-    const interval = window.setInterval(() => void refreshRunningJupyterRuntimes(), 2500)
-    return () => window.clearInterval(interval)
-  }, [isSidebarOpen, refreshRunningJupyterRuntimes, workspaceSidebarMode])
+  const isHistorySendBlocked = useCallback(
+    () => isSendingRef.current || currentSessionIsBusyRef.current,
+    []
+  )
+  const {
+    adopt: adoptPagedHistory,
+    retainIncomplete: retainIncompleteHistory,
+    status: historyPagingStatus,
+    prependRevision: historyPrependRevision,
+    loadOlder: loadOlderHistory,
+    needsFull: historyNeedsFull,
+    ensureComplete: ensureCompleteHistory
+  } = useSessionHistoryPaging(rendererApi, isHistorySendBlocked)
+  const readRunningJupyterRuntimes = useCallback(
+    () => rendererApi.listAnalysisJupyterRuntimeStatuses(),
+    [rendererApi]
+  )
+  const { runningJupyterRuntimes, refreshRunningJupyterRuntimes } = useRunningJupyterRuntimes(
+    readRunningJupyterRuntimes,
+    isSidebarOpen && workspaceSidebarMode === 'runtime'
+  )
   const isWindowFullscreen = useWindowFullscreen(rendererApi, isMac)
   const chromeLayout = windowChromeLayout({
     isMac,
@@ -629,165 +613,25 @@ function App(): React.JSX.Element {
     return true
   }, [showSnackbarError])
 
-  const applyAppSettings = useCallback((settings: PhiAppSettings): void => {
-    setUiLanguage(normalizeUiLanguage(settings.uiLanguage))
-    setNoProjectTaskFolder(settings.noProjectTaskFolder)
-    setAllowExternalFileRead(settings.allowExternalFileRead)
-    setPreventSleepDuringRuns(settings.preventSleepDuringRuns)
-    setNextActionSuggestionsEnabled(settings.nextActionSuggestionsEnabled)
-    setShowCompatibleAgents(settings.showCompatibleAgents)
-    setFileOpenConversationLayout(settings.fileOpenConversationLayout)
-  }, [])
-
-  useEffect(() => {
-    let cancelled = false
-    const revision = appSettingsRevisionRef.current
-    void rendererApi
-      .getAppSettings()
-      .then((settings) => {
-        if (!cancelled && appSettingsRevisionRef.current === revision) {
-          applyAppSettings(settings)
-        }
-      })
-      .catch((error) => {
-        if (!cancelled && appSettingsRevisionRef.current === revision) {
-          showSnackbarError(error, appCopy.loadSettingsFailed)
-        }
-      })
-
-    return () => {
-      cancelled = true
-    }
-  }, [applyAppSettings, rendererApi, showSnackbarError])
-
-  useEffect(() => {
-    let cancelled = false
-    void rendererApi
-      .getEnvironment()
-      .then((result) => {
-        if (cancelled) return
-        setEnvironmentSnapshot(result.snapshot)
-        setShowEnvironmentSummary(result.showSummary)
-      })
-      .catch((error) => {
-        if (!cancelled) {
-          showSnackbarError(error, appCopy.loadEnvironmentFailed)
-        }
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setIsLoadingEnvironment(false)
-        }
-      })
-
-    return () => {
-      cancelled = true
-    }
-  }, [rendererApi, showSnackbarError, setShowEnvironmentSummary])
-
-  const onRedetectEnvironment = useCallback(async (): Promise<void> => {
-    setIsRedetectingEnvironment(true)
-    try {
-      setEnvironmentSnapshot(await rendererApi.redetectEnvironment())
-    } catch (error) {
-      showSnackbarError(error, appCopy.detectEnvironmentFailed)
-    } finally {
-      setIsRedetectingEnvironment(false)
-    }
-  }, [rendererApi, showSnackbarError])
-
-  const onSetEnvironmentToolPath = useCallback(
-    async (toolId: EnvironmentToolId, path: string | null): Promise<void> => {
-      setEnvironmentSnapshot(await rendererApi.setEnvironmentToolPath(toolId, path))
-    },
-    [rendererApi]
-  )
-
-  const onDismissEnvironmentSummary = useCallback(async (): Promise<void> => {
-    setShowEnvironmentSummary(false)
-    try {
-      setEnvironmentSnapshot(await rendererApi.dismissEnvironmentSummary())
-    } catch (error) {
-      showSnackbarError(error, appCopy.dismissEnvironmentFailed)
-    }
-  }, [rendererApi, showSnackbarError, setShowEnvironmentSummary])
-
-  const onUpdateAppSettings = useCallback(
-    async (patch: PhiAppSettingsPatch): Promise<void> => {
-      const revision = ++appSettingsRevisionRef.current
-      const previousUiLanguage = getUiLanguage()
-      const previousNoProjectTaskFolder = noProjectTaskFolder
-      const previousAllowExternalFileRead = allowExternalFileRead
-      const previousPreventSleepDuringRuns = preventSleepDuringRuns
-      const previousNextActionSuggestionsEnabled = nextActionSuggestionsEnabled
-      const previousShowCompatibleAgents = showCompatibleAgents
-      const previousFileOpenConversationLayout = fileOpenConversationLayout
-
-      if (patch.uiLanguage !== undefined) setUiLanguage(patch.uiLanguage)
-
-      if (patch.noProjectTaskFolder !== undefined) {
-        setNoProjectTaskFolder(patch.noProjectTaskFolder)
-      }
-      if (patch.allowExternalFileRead !== undefined) {
-        setAllowExternalFileRead(patch.allowExternalFileRead)
-      }
-      if (patch.preventSleepDuringRuns !== undefined) {
-        setPreventSleepDuringRuns(patch.preventSleepDuringRuns)
-      }
-      if (patch.nextActionSuggestionsEnabled !== undefined) {
-        setNextActionSuggestionsEnabled(patch.nextActionSuggestionsEnabled)
-      }
-      if (patch.showCompatibleAgents !== undefined) {
-        setShowCompatibleAgents(patch.showCompatibleAgents)
-      }
-      if (patch.fileOpenConversationLayout !== undefined) {
-        setFileOpenConversationLayout(patch.fileOpenConversationLayout)
-      }
-
-      setIsSavingAppSettings(true)
-      try {
-        const settings = await rendererApi.updateAppSettings(patch)
-        if (appSettingsRevisionRef.current === revision) {
-          applyAppSettings(settings)
-          if (patch.showCompatibleAgents !== undefined) void refreshPromptAgents()
-        }
-      } catch (error) {
-        if (appSettingsRevisionRef.current !== revision) return
-        setUiLanguage(previousUiLanguage)
-        setNoProjectTaskFolder(previousNoProjectTaskFolder)
-        setAllowExternalFileRead(previousAllowExternalFileRead)
-        setPreventSleepDuringRuns(previousPreventSleepDuringRuns)
-        setNextActionSuggestionsEnabled(previousNextActionSuggestionsEnabled)
-        setShowCompatibleAgents(previousShowCompatibleAgents)
-        setFileOpenConversationLayout(previousFileOpenConversationLayout)
-        showSnackbarError(error, appCopy.saveSettingsFailed)
-      } finally {
-        if (appSettingsRevisionRef.current === revision) setIsSavingAppSettings(false)
-      }
-    },
-    [
-      allowExternalFileRead,
-      applyAppSettings,
-      fileOpenConversationLayout,
-      nextActionSuggestionsEnabled,
-      noProjectTaskFolder,
-      preventSleepDuringRuns,
-      refreshPromptAgents,
-      rendererApi,
-      showCompatibleAgents,
-      showSnackbarError
-    ]
-  )
-
-  const onPickNoProjectTaskFolder = useCallback(async (): Promise<void> => {
-    try {
-      const path = await rendererApi.pickProjectDirectory()
-      if (!path) return
-      await onUpdateAppSettings({ noProjectTaskFolder: path })
-    } catch (error) {
-      showSnackbarError(error, appCopy.chooseTaskFolderFailed)
-    }
-  }, [onUpdateAppSettings, rendererApi, showSnackbarError])
+  const {
+    noProjectTaskFolder,
+    allowExternalFileRead,
+    preventSleepDuringRuns,
+    nextActionSuggestionsEnabled,
+    showCompatibleAgents,
+    fileOpenConversationLayout,
+    isSavingAppSettings,
+    onUpdateAppSettings,
+    onPickNoProjectTaskFolder
+  } = useAppSettings(rendererApi, showSnackbarError, refreshPromptAgents)
+  const {
+    environmentSnapshot,
+    isLoadingEnvironment,
+    isRedetectingEnvironment,
+    onRedetectEnvironment,
+    onSetEnvironmentToolPath,
+    onDismissEnvironmentSummary
+  } = useEnvironmentSettings(rendererApi, setShowEnvironmentSummary, showSnackbarError)
 
   const {
     providerStatuses,
@@ -1256,15 +1100,38 @@ function App(): React.JSX.Element {
     setIsSendingMessage(false)
   }, [])
 
-  const openNewChat = useCallback(
-    async (initialInput?: string): Promise<CurrentSession | null> => {
+  const openSessionTab = useCallback(
+    (path: string | null, generation: number): void => {
+      const tabKey = workspaceSessionTabKey(path, generation)
+      setSessionTabWasOpened(true)
+      setClosedWorkspaceSessionTabKeys((keys) => {
+        if (!keys.has(tabKey)) return keys
+        const nextKeys = new Set(keys)
+        nextKeys.delete(tabKey)
+        return nextKeys
+      })
+      setActiveWorkspaceTabKey(tabKey)
+      navigateToView('chat')
+    },
+    [navigateToView, setClosedWorkspaceSessionTabKeys, setSessionTabWasOpened]
+  )
+
+  const createChatSession = useCallback(
+    async (project: Project | null, initialInput?: string): Promise<CurrentSession | null> => {
       projectSidebarSelectionRequestRef.current += 1
       const request = ++sessionRequestRef.current
       setIsSessionChanging(true)
       try {
-        const current = await rendererApi.createSession()
+        const current = project
+          ? project.location?.kind === 'ssh'
+            ? await rendererApi.createRemoteProjectSession(project.id)
+            : await rendererApi.createProjectSession(
+                project.workingDirectory,
+                project.permissionMode
+              )
+          : await rendererApi.createSession()
         if (request !== sessionRequestRef.current) return null
-        setWorkspaceSidebarMode('conversations')
+        setWorkspaceSidebarMode(project ? 'projects' : 'conversations')
         applyCurrentSession(
           current,
           { resetSending: true },
@@ -1284,27 +1151,18 @@ function App(): React.JSX.Element {
           })
           setDraftInputs((previous) => updateSessionDraft(previous, createdDraftKey, initialInput))
         }
-        const tabKey = workspaceSessionTabKey(current.path, current.sessionGeneration)
-        setSessionTabWasOpened(true)
-        setClosedWorkspaceSessionTabKeys((keys) => {
-          if (!keys.has(tabKey)) return keys
-          const nextKeys = new Set(keys)
-          nextKeys.delete(tabKey)
-          return nextKeys
-        })
-        setActiveWorkspaceTabKey(tabKey)
-        navigateToView('chat')
+        openSessionTab(current.path, current.sessionGeneration)
+        if (project) setProjectSessionRefreshKey((key) => key + 1)
         return current
       } finally {
         if (request === sessionRequestRef.current) {
           setIsSessionChanging(false)
         }
       }
-      return null
     },
     [
       applyCurrentSession,
-      navigateToView,
+      openSessionTab,
       onResetSending,
       refreshCurrentModelControls,
       rendererApi,
@@ -1312,10 +1170,14 @@ function App(): React.JSX.Element {
       setIsSessionChanging,
       setDraftInputs,
       startFreshChat,
-      setClosedWorkspaceSessionTabKeys,
-      setSessionTabWasOpened,
+      setProjectSessionRefreshKey,
       setWorkspaceSidebarMode
     ]
+  )
+  const openNewChat = useCallback(
+    (initialInput?: string): Promise<CurrentSession | null> =>
+      createChatSession(null, initialInput),
+    [createChatSession]
   )
 
   const onNewChat = useCallback(async (): Promise<void> => {
@@ -1341,63 +1203,88 @@ function App(): React.JSX.Element {
 
   const onSelectSession = useCallback(
     async (path: string): Promise<void> => {
-      if (path === useSessionStore.getState().activeSessionPath) {
-        const tabKey = workspaceSessionTabKey(
-          path,
-          useSessionStore.getState().activeSessionGeneration
-        )
-        setSessionTabWasOpened(true)
-        setClosedWorkspaceSessionTabKeys((keys) => {
-          if (!keys.has(tabKey)) return keys
-          const nextKeys = new Set(keys)
-          nextKeys.delete(tabKey)
-          return nextKeys
-        })
-        setActiveWorkspaceTabKey(tabKey)
-        navigateToView('chat')
+      const beforeSwitch = useSessionStore.getState()
+      if (path === beforeSwitch.activeSessionPath && !beforeSwitch.isSessionChanging) {
+        openSessionTab(path, beforeSwitch.activeSessionGeneration)
         await acknowledgeActiveSession({ force: true })
         return
       }
       const request = ++sessionRequestRef.current
+      // Canonical IDs have a stable renderer key before the switch reply. If
+      // events change that cache while IPC is pending, never replace it with
+      // an earlier paged snapshot.
+      const pagedKey = path.startsWith('phi-session:')
+        ? `phi:${path.slice('phi-session:'.length)}`
+        : null
+      const cachedBefore = pagedKey ? sessionAgentEventStates.get(pagedKey) : undefined
+      const runtimeBefore = pagedKey ? sessionRuntimeStates.get(pagedKey) : undefined
       setIsSessionChanging(true)
       try {
-        const result = await rendererApi.switchSession(path)
+        const result = await rendererApi.switchSession(path, { history: 'paged' })
         if (!result || request !== sessionRequestRef.current) return
-        applyCurrentSession(
-          result,
-          { resetSending: true },
-          { onCwdChanged: resetAnalysisJupyterRuntimeForCwdChange, onResetSending }
-        )
         const targetStateKey = sessionStateKey({
           phiSessionId: result.phiSessionId,
           path: result.path,
           cwd: result.cwd,
           sessionGeneration: result.sessionGeneration
         })
+        const liveRuntime = sessionRuntimeStates.get(targetStateKey)
+        const cacheChanged =
+          pagedKey !== targetStateKey ||
+          cachedBefore !== sessionAgentEventStates.get(targetStateKey) ||
+          runtimeBefore !== liveRuntime
+        applyCurrentSession(
+          result,
+          { resetSending: true },
+          { onCwdChanged: resetAnalysisJupyterRuntimeForCwdChange, onResetSending }
+        )
         const cachedState = sessionAgentEventStates.get(targetStateKey)
-        const persistedMessages = chatItemsFromSessionMessages(result.messages)
-        if (cachedState && cachedState.messages.length > 0) {
-          const restoredState = {
-            ...cachedState,
-            messages: restoreRemoteRunStopNotices(cachedState.messages, persistedMessages)
-          }
-          cacheSessionAgentEventState(targetStateKey, restoredState)
+        const visible = useSessionStore.getState()
+        const page = result.historyPage?.before ? result.historyPage : null
+        const pendingInteraction = Boolean(
+          visible.pendingApproval || visible.pendingUserInteraction
+        )
+        const completeHistory = isSessionAgentEventHistoryComplete(targetStateKey)
+        if (
+          cachedState &&
+          shouldRestoreCachedSessionHistory(cachedState, {
+            historyComplete: completeHistory,
+            persistedRuntime: result,
+            liveRuntime,
+            pendingInteraction
+          })
+        ) {
+          const restoredState = restoreCachedRemoteRunStopNotices(cachedState, result.messages)
+          if (restoredState !== cachedState)
+            cacheSessionAgentEventState(targetStateKey, restoredState)
           setAgentEventState(restoredState)
+          if (!completeHistory) {
+            retainIncompleteHistory(result)
+          }
+        } else if (page) {
+          // Page metadata is never a completeness marker. A changed live cache
+          // or a pending interaction requires the existing authoritative recovery
+          // path instead of discarding unseen events from the switch interval.
+          if (
+            cacheChanged ||
+            pendingInteraction ||
+            getSessionHasBackgroundActivity(result) ||
+            !adoptPagedHistory(result, result.messages, page)
+          ) {
+            retainIncompleteHistory(result)
+          } else {
+            chatScrollPositionStore.delete(targetStateKey)
+          }
+        } else if (pagedKey === targetStateKey && cacheChanged) {
+          // Even a full reply can be older than a terminal event that changed the
+          // target cache during the asynchronous select. Restore once settled.
+          retainIncompleteHistory(result)
         } else {
-          replaceMessages(persistedMessages)
+          replaceMessages(chatItemsFromSessionMessages(result.messages))
         }
         void refreshCurrentModelControls(request)
         void refreshSessions()
-        const tabKey = workspaceSessionTabKey(result.path, result.sessionGeneration)
-        setSessionTabWasOpened(true)
-        setClosedWorkspaceSessionTabKeys((keys) => {
-          if (!keys.has(tabKey)) return keys
-          const nextKeys = new Set(keys)
-          nextKeys.delete(tabKey)
-          return nextKeys
-        })
-        setActiveWorkspaceTabKey(tabKey)
-        navigateToView('chat')
+        openSessionTab(result.path, result.sessionGeneration)
       } finally {
         if (request === sessionRequestRef.current) {
           setIsSessionChanging(false)
@@ -1406,18 +1293,19 @@ function App(): React.JSX.Element {
     },
     [
       acknowledgeActiveSession,
+      adoptPagedHistory,
       applyCurrentSession,
-      navigateToView,
+      chatScrollPositionStore,
+      openSessionTab,
       onResetSending,
       refreshCurrentModelControls,
       refreshSessions,
       rendererApi,
       replaceMessages,
+      retainIncompleteHistory,
       resetAnalysisJupyterRuntimeForCwdChange,
       setAgentEventState,
-      setIsSessionChanging,
-      setClosedWorkspaceSessionTabKeys,
-      setSessionTabWasOpened
+      setIsSessionChanging
     ]
   )
 
@@ -1657,60 +1545,8 @@ function App(): React.JSX.Element {
   )
 
   const onStartProjectChat = useCallback(
-    async (project: Project): Promise<CurrentSession | null> => {
-      projectSidebarSelectionRequestRef.current += 1
-      const request = ++sessionRequestRef.current
-      setIsSessionChanging(true)
-      try {
-        const current =
-          project.location?.kind === 'ssh'
-            ? await rendererApi.createRemoteProjectSession(project.id)
-            : await rendererApi.createProjectSession(
-                project.workingDirectory,
-                project.permissionMode
-              )
-        if (request !== sessionRequestRef.current) return null
-        setWorkspaceSidebarMode('projects')
-        applyCurrentSession(
-          current,
-          { resetSending: true },
-          { onCwdChanged: resetAnalysisJupyterRuntimeForCwdChange, onResetSending }
-        )
-        void refreshCurrentModelControls(request)
-        startFreshChat()
-        const tabKey = workspaceSessionTabKey(current.path, current.sessionGeneration)
-        setSessionTabWasOpened(true)
-        setClosedWorkspaceSessionTabKeys((keys) => {
-          if (!keys.has(tabKey)) return keys
-          const nextKeys = new Set(keys)
-          nextKeys.delete(tabKey)
-          return nextKeys
-        })
-        setActiveWorkspaceTabKey(tabKey)
-        navigateToView('chat')
-        setProjectSessionRefreshKey((key) => key + 1)
-        return current
-      } finally {
-        if (request === sessionRequestRef.current) {
-          setIsSessionChanging(false)
-        }
-      }
-      return null
-    },
-    [
-      applyCurrentSession,
-      navigateToView,
-      onResetSending,
-      refreshCurrentModelControls,
-      rendererApi,
-      resetAnalysisJupyterRuntimeForCwdChange,
-      setIsSessionChanging,
-      setProjectSessionRefreshKey,
-      startFreshChat,
-      setClosedWorkspaceSessionTabKeys,
-      setSessionTabWasOpened,
-      setWorkspaceSidebarMode
-    ]
+    (project: Project): Promise<CurrentSession | null> => createChatSession(project),
+    [createChatSession]
   )
 
   const onCreateProject = async (
@@ -1755,11 +1591,12 @@ function App(): React.JSX.Element {
         ? projectsRef.current.find((item) => item.id === projectId)
         : undefined
       if (projectId && !project) return []
+      const runtimeAtReadStart = captureSessionRuntimeSnapshot()
       const sessions =
         project?.location.kind === 'ssh'
           ? await rendererApi.listProjectSessionsById(project.id)
           : await rendererApi.listProjectSessions(workingDirectory)
-      return mergeSessionSummariesRuntimeState(sessions, workingDirectory)
+      return mergeSessionSummariesRuntimeState(sessions, workingDirectory, runtimeAtReadStart)
     },
     [mergeSessionSummariesRuntimeState, rendererApi, projectsRef]
   )
@@ -1967,8 +1804,31 @@ function App(): React.JSX.Element {
   useLayoutEffect(() => {
     activeQueuedPromptsRef.current = activeQueuedPrompts
   }, [activeQueuedPrompts])
+  const isCurrentQueuedPrompt = useCallback(
+    (prompt: QueuedPrompt): boolean => {
+      const current = useSessionStore.getState()
+      return (
+        activeQueuedPromptsRef.current[0] === prompt &&
+        sameHistorySelection(prompt.target, activeHistorySelection()) &&
+        !current.isSessionChanging &&
+        !isSendingRef.current &&
+        !sessionRuntimeStateIsBusy(current.activeSessionRuntimeState) &&
+        !sessionRuntimeStatePausesQueue(current.activeSessionRuntimeState) &&
+        !current.pendingApproval &&
+        !current.pendingUserInteraction &&
+        !isCompactingKey(
+          JSON.stringify([
+            prompt.target.phiSessionId ?? null,
+            prompt.target.path,
+            prompt.target.sessionGeneration
+          ])
+        )
+      )
+    },
+    [isCompactingKey]
+  )
 
-  const sendPromptText = usePromptSend({
+  const sendPromptWithCompleteHistory = usePromptSend({
     rendererApi,
     readiness: {
       modelStateReady: isModelStateReady,
@@ -1997,11 +1857,23 @@ function App(): React.JSX.Element {
     isSendingRef,
     sendRequestRef
   })
+  const sendPromptText = useCallback(
+    (text: string, target: PromptTarget, options?: SendPromptOptions): Promise<boolean> => {
+      if (!historyNeedsFull(target)) return sendPromptWithCompleteHistory(text, target, options)
+      return ensureCompleteHistory(target).then((ready) =>
+        ready && sameHistorySelection(target, activeHistorySelection())
+          ? sendPromptWithCompleteHistory(text, target, options)
+          : false
+      )
+    },
+    [ensureCompleteHistory, historyNeedsFull, sendPromptWithCompleteHistory]
+  )
 
   const onChatSubmit = async (event: React.FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault()
     const current = useSessionStore.getState()
     if (
+      current.isSessionChanging ||
       isCompactingKey(
         JSON.stringify([
           current.activePhiSessionId ?? null,
@@ -2030,8 +1902,33 @@ function App(): React.JSX.Element {
       clearInputImages()
       return
     }
-    setActiveInput('')
-    clearInputImages()
+    // Don't clear the draft until history is restored. A failed or superseded
+    // read must leave the typed prompt and attached images untouched.
+    const restoringHistory = historyNeedsFull(target)
+    if (restoringHistory && !(await ensureCompleteHistory(target))) return
+    if (!sameHistorySelection(target, activeHistorySelection())) return
+    if (restoringHistory) {
+      // A newer composer draft or a newly started run must not be cleared by
+      // an older Send click waiting on IPC.
+      const selected = useSessionStore.getState()
+      if (
+        (selected.draftInputs[activeDraftKey] ?? '') !== input ||
+        selected.isSessionChanging ||
+        isSendingRef.current ||
+        sessionRuntimeStateIsBusy(selected.activeSessionRuntimeState)
+      )
+        return
+      setActiveInput('')
+      setDraftImagesBySession((previous) => {
+        if (previous[activeDraftKey] !== images) return previous
+        const next = { ...previous }
+        delete next[activeDraftKey]
+        return next
+      })
+    } else {
+      setActiveInput('')
+      clearInputImages()
+    }
     await sendPromptText(text, target, { images })
   }
 
@@ -2271,20 +2168,28 @@ function App(): React.JSX.Element {
     [closeWorkspaceSidePanel]
   )
   const onRefreshWorkspaceSidePanel = refreshWorkspaceSidePanelTree
-  const activeSession = activeSessionPath
-    ? (sessions.find((session) =>
-        activePhiSessionId
-          ? session.phiSessionId === activePhiSessionId
-          : session.path === activeSessionPath
-      ) ?? null)
-    : null
-  const activeProject = activeCwd
-    ? (projects.find((project) => project.id === activeProjectId) ??
-      projects.find(
-        (project) => project.location?.kind !== 'ssh' && project.workingDirectory === activeCwd
-      ) ??
-      null)
-    : null
+  const activeSession = useMemo(
+    () =>
+      activeSessionPath
+        ? (sessions.find((session) =>
+            activePhiSessionId
+              ? session.phiSessionId === activePhiSessionId
+              : session.path === activeSessionPath
+          ) ?? null)
+        : null,
+    [activePhiSessionId, activeSessionPath, sessions]
+  )
+  const activeProject = useMemo(
+    () =>
+      activeCwd
+        ? (projects.find((project) => project.id === activeProjectId) ??
+          projects.find(
+            (project) => project.location?.kind !== 'ssh' && project.workingDirectory === activeCwd
+          ) ??
+          null)
+        : null,
+    [activeCwd, activeProjectId, projects]
+  )
   const activeRemoteConnection =
     activeProjectLocation?.kind === 'ssh' ? activeProject?.remoteConnection : undefined
   const previousRemoteConnectionPhaseRef = useRef<RemoteProjectReachability | null>(null)
@@ -2391,6 +2296,14 @@ function App(): React.JSX.Element {
   )
 
   const onDeletedActiveFileRef = useRef<(remainingTabs: typeof workspaceFileTabs) => void>(() => {})
+  const showWorkspaceFileWarning = useCallback(
+    (message: string): void => showSnackbar(message, 'warning'),
+    [showSnackbar]
+  )
+  const handleDeletedActiveFile = useCallback(
+    (remainingTabs: WorkspaceFileTab[]): void => onDeletedActiveFileRef.current(remainingTabs),
+    []
+  )
   const workspaceFileActions = useWorkspaceFileActions({
     rootPath: workspaceFilesRootPath,
     rendererApi,
@@ -2413,8 +2326,8 @@ function App(): React.JSX.Element {
     onOpenDirectory: previewDirectoryPathInWorkspaceTab,
     onDownloadFile: downloadWrapperResultFile,
     onRevealFile: onRevealPreviewPath,
-    onNotice: (message) => showSnackbar(message, 'warning'),
-    onDeletedActiveFile: (remainingTabs) => onDeletedActiveFileRef.current(remainingTabs)
+    onNotice: showWorkspaceFileWarning,
+    onDeletedActiveFile: handleDeletedActiveFile
   })
 
   useEffect(() => {
@@ -2443,28 +2356,21 @@ function App(): React.JSX.Element {
     return workspaceConversationTitle({
       session: activeSession,
       sessionName: activeSessionName,
-      messages,
+      messageTitle,
       fallback: appCopy.newChat
     })
-  }, [activeSession, activeSessionName, messages, uiLanguage])
+  }, [activeSession, activeSessionName, messageTitle, uiLanguage])
   const activeSessionTabBeacon = useMemo(
     () =>
       sessionBeaconKind({
         status: activeSessionRuntimeState.status,
         unreadKind: activeSessionRuntimeState.unreadKind,
-        backgroundRunning: Boolean(
-          lookupSessionBackgroundActivity(sessionBackgroundActivity, {
-            phiSessionId: activePhiSessionId,
-            path: activeSessionPath
-          })?.backgroundRunning
-        )
+        backgroundRunning: activeSessionHasBackgroundActivity
       }),
     [
-      activePhiSessionId,
-      activeSessionPath,
       activeSessionRuntimeState.status,
       activeSessionRuntimeState.unreadKind,
-      sessionBackgroundActivity
+      activeSessionHasBackgroundActivity
     ]
   )
   const currentSessionTab = useMemo<WorkspaceSessionTab>(() => {
@@ -2631,8 +2537,32 @@ function App(): React.JSX.Element {
   useEffect(() => {
     currentSessionIsBusyRef.current = currentSessionIsBusy || currentSessionIsCompacting
   }, [currentSessionIsBusy, currentSessionIsCompacting])
+  const recoverTrackedHistory = useCallback(
+    (snapshot: IncompleteSessionHistorySnapshot): Promise<boolean> | undefined =>
+      historyNeedsFull(snapshot) ? ensureCompleteHistory(snapshot) : undefined,
+    [ensureCompleteHistory, historyNeedsFull]
+  )
+  useRestoreIncompleteSessionHistory({
+    rendererApi,
+    phiSessionId: activePhiSessionId,
+    path: activeSessionPath,
+    sessionGeneration: activeSessionGeneration,
+    runtime: activeSessionRuntimeState,
+    blocked:
+      isSessionChanging ||
+      historyPagingStatus?.mode === 'paged' ||
+      historyPagingStatus?.error === true ||
+      currentSessionIsBusy ||
+      currentSessionIsCompacting ||
+      activeSessionHasBackgroundActivity ||
+      Boolean(pendingApproval || pendingUserInteraction),
+    isSendingRef,
+    isBusyRef: currentSessionIsBusyRef,
+    recover: recoverTrackedHistory
+  })
   const onRetryUserMessage = useCallback(
     async (message: UserMessageRetryTarget): Promise<void> => {
+      const origin = activeHistorySelection()
       const text = message.content.trim()
       let images: PromptImageInput[]
       try {
@@ -2646,6 +2576,7 @@ function App(): React.JSX.Element {
         return
       }
       if (!text && images.length === 0) return
+      if (!sameHistorySelection(origin, activeHistorySelection())) return
       const state = useSessionStore.getState()
       const target: PromptTarget = {
         path: state.activeSessionPath,
@@ -2713,6 +2644,13 @@ function App(): React.JSX.Element {
           ...prompt.sendOptions,
           ...(currentSessionIsBusyRef.current || isSendingRef.current ? { followUp: true } : {}),
           restoreDraftOnFailure: false,
+          shouldDispatch: () =>
+            queuedPromptSendRef.current === id &&
+            sameHistorySelection(prompt.target, activeHistorySelection()) &&
+            !useSessionStore.getState().isSessionChanging &&
+            !isCompactingKey(activeContextCompactionKey) &&
+            activeQueuedPromptsRef.current.some((item) => item === prompt) &&
+            (prompt.sendOptions?.shouldDispatch?.() ?? true),
           // Admission failures leave the prompt queued. After dispatch starts, this
           // handler owns failure recovery so a newer composer draft stays untouched.
           onSendStarted: () => {
@@ -2765,10 +2703,13 @@ function App(): React.JSX.Element {
   const onForkUserMessage = useCallback(
     async (eventId: string): Promise<void> => {
       if (forkInProgressRef.current) return
-      const sourceId = useSessionStore.getState().activePhiSessionId
+      const origin = activeHistorySelection()
+      const sourceId = origin.phiSessionId
       if (!sourceId) return
       forkInProgressRef.current = true
       try {
+        if (historyNeedsFull(origin) && !(await ensureCompleteHistory(origin))) return
+        if (!sameHistorySelection(origin, activeHistorySelection())) return
         const fork = await rendererApi.forkSession(sourceId, eventId)
         if (useSessionStore.getState().activePhiSessionId !== sourceId) {
           void refreshSessions()
@@ -2781,15 +2722,53 @@ function App(): React.JSX.Element {
         forkInProgressRef.current = false
       }
     },
-    [onSelectSession, refreshSessions, rendererApi, showSnackbarError]
+    [
+      ensureCompleteHistory,
+      historyNeedsFull,
+      onSelectSession,
+      refreshSessions,
+      rendererApi,
+      showSnackbarError
+    ]
   )
+  useEffect(() => {
+    if (
+      !historyPagingStatus ||
+      historyPagingStatus.mode !== 'paged' ||
+      historyPagingStatus.loading ||
+      (historyPagingStatus.error && !historyPagingStatus.dirty) ||
+      (!historyPagingStatus.dirty && activeQueuedPrompts.length === 0) ||
+      currentSessionIsBusy ||
+      currentSessionIsCompacting ||
+      isSessionChanging ||
+      activeSessionHasBackgroundActivity ||
+      pendingApproval ||
+      pendingUserInteraction ||
+      (!historyPagingStatus.dirty && queuedPromptsPaused) ||
+      isBusy
+    )
+      return
+    void ensureCompleteHistory(historyPagingStatus.selection)
+  }, [
+    activeQueuedPrompts.length,
+    activeSessionHasBackgroundActivity,
+    currentSessionIsBusy,
+    currentSessionIsCompacting,
+    ensureCompleteHistory,
+    historyPagingStatus,
+    isBusy,
+    isSessionChanging,
+    pendingApproval,
+    pendingUserInteraction,
+    queuedPromptsPaused
+  ])
   useQueuedPromptDrain({
-    queue: { activeQueuedPrompts, dequeueQueuedPrompt },
+    queue: { activeQueuedPrompts, dequeueQueuedPrompt, isCurrentQueuedPrompt },
     session: {
       currentSessionIsBusy,
       currentSessionIsCompacting,
       queuedPromptsPaused,
-      isSessionChanging,
+      isSessionChanging: isSessionChanging || historyPagingStatus !== null,
       isBusy
     },
     readiness: { modelStateReady: isModelStateReady, providers: providerStatuses, availableModels },
@@ -3806,29 +3785,54 @@ function App(): React.JSX.Element {
   const onRunChatBash = useCallback(
     (command: string): void => {
       if (!activePhiSessionId || !activeDisplayCwd) return
+      const origin = activeHistorySelection()
       const cwd = activeRemoteFileScope
         ? `${activeRemoteFileScope.hostAlias}:${activeDisplayCwd}`
         : activeDisplayCwd
-      requestChatShellRun({ sessionId: activePhiSessionId, cwd, command })
+      const launch = (): void => {
+        if (sameHistorySelection(origin, activeHistorySelection())) {
+          requestChatShellRun({ sessionId: activePhiSessionId, cwd, command })
+        }
+      }
+      if (historyNeedsFull(origin)) {
+        void ensureCompleteHistory(origin).then((ready) => {
+          if (ready) launch()
+        })
+      } else launch()
     },
-    [activeDisplayCwd, activePhiSessionId, activeRemoteFileScope, requestChatShellRun]
+    [
+      activeDisplayCwd,
+      activePhiSessionId,
+      activeRemoteFileScope,
+      ensureCompleteHistory,
+      historyNeedsFull,
+      requestChatShellRun
+    ]
+  )
+  const remoteProjectFileContext = useMemo<React.ContextType<typeof RemoteProjectFileContext>>(
+    () =>
+      activeProjectLocation?.kind === 'ssh'
+        ? {
+            sessionId: activePhiSessionId ?? '',
+            projectId: activeProjectId ?? '',
+            hostAlias: activeRemoteFileScope?.hostAlias ?? '',
+            remoteRoot: activeProjectLocation.remoteRoot,
+            canonicalRoot: activeProjectLocation.canonicalRoot,
+            openPath: (path, kind) =>
+              kind === 'directory' ? openRemoteWorkspacePath(path, kind) : onOpenFilePreview(path)
+          }
+        : null,
+    [
+      activePhiSessionId,
+      activeProjectId,
+      activeProjectLocation,
+      activeRemoteFileScope?.hostAlias,
+      onOpenFilePreview,
+      openRemoteWorkspacePath
+    ]
   )
   const activeChatView = (
-    <RemoteProjectFileContext.Provider
-      value={
-        activeProjectLocation?.kind === 'ssh'
-          ? {
-              sessionId: activePhiSessionId ?? '',
-              projectId: activeProjectId ?? '',
-              hostAlias: activeRemoteFileScope?.hostAlias ?? '',
-              remoteRoot: activeProjectLocation.remoteRoot,
-              canonicalRoot: activeProjectLocation.canonicalRoot,
-              openPath: (path, kind) =>
-                kind === 'directory' ? openRemoteWorkspacePath(path, kind) : onOpenFilePreview(path)
-            }
-          : null
-      }
-    >
+    <RemoteProjectFileContext.Provider value={remoteProjectFileContext}>
       <Box
         sx={{
           flex: 1,
@@ -3863,7 +3867,6 @@ function App(): React.JSX.Element {
         >
           <ChatView
             sessionId={isSessionChanging ? undefined : (activePhiSessionId ?? undefined)}
-            messages={messages}
             onOpenAgentSession={onOpenAgentSession}
             legacyRemoteSession={activeLegacyRemoteSession}
             onCreateSessionInProject={
@@ -3875,11 +3878,43 @@ function App(): React.JSX.Element {
             onRemoveImage={removeInputImage}
             scrollResetKey={activeChatScrollResetKey}
             scrollPositionStore={chatScrollPositionStore}
+            historyPrependRevision={historyPrependRevision}
+            historyPaging={
+              historyPagingStatus
+                ? {
+                    loading: historyPagingStatus.loading,
+                    invalidated: historyPagingStatus.mode === 'invalidated',
+                    error: historyPagingStatus.error,
+                    blocked:
+                      isSessionChanging ||
+                      currentSessionIsBusy ||
+                      currentSessionIsCompacting ||
+                      activeSessionHasBackgroundActivity ||
+                      Boolean(pendingApproval || pendingUserInteraction),
+                    blockedOlder: isSessionChanging,
+                    onLoadOlder: () => {
+                      void loadOlderHistory()
+                    },
+                    onLoadAll: () => {
+                      void ensureCompleteHistory(historyPagingStatus.selection)
+                    }
+                  }
+                : undefined
+            }
+            inputDisabled={historyPagingStatus?.loadingMode === 'full'}
             canSend={
-              !isSessionChanging && !currentSessionIsBusy && !currentSessionIsCompacting && !isBusy
+              !isSessionChanging &&
+              !currentSessionIsBusy &&
+              !currentSessionIsCompacting &&
+              !isBusy &&
+              historyPagingStatus?.loadingMode !== 'full'
             }
             canQueue={
-              !isSessionChanging && currentSessionIsBusy && !currentSessionIsCompacting && !isBusy
+              !isSessionChanging &&
+              currentSessionIsBusy &&
+              !currentSessionIsCompacting &&
+              !isBusy &&
+              historyPagingStatus?.loadingMode !== 'full'
             }
             isGenerating={currentSessionIsBusy}
             currentRunStartedAt={activeSessionRuntimeState.currentRunStartedAt}
@@ -4069,15 +4104,53 @@ function App(): React.JSX.Element {
 
   const fetchHomeProjectSessions = useCallback(
     async (project: Project): Promise<SessionSummary[]> => {
+      const runtimeAtReadStart = captureSessionRuntimeSnapshot()
       const list =
         project.location.kind === 'ssh'
           ? await rendererApi.listProjectSessionsById(project.id)
           : await rendererApi.listProjectSessions(project.workingDirectory)
-      return mergeSessionSummariesRuntimeState(list, project.workingDirectory)
+      return mergeSessionSummariesRuntimeState(list, project.workingDirectory, runtimeAtReadStart)
     },
     [mergeSessionSummariesRuntimeState, rendererApi]
   )
 
+  const homeResources = useMemo(
+    () => ({
+      skills: {
+        total: skills.length,
+        active: skills.filter((skill) => skill.enabled).length,
+        loading: isLoadingSkills,
+        icons: homeResourceIcons(skills)
+      },
+      wrappers: {
+        total: wrapperCatalog.length,
+        active: wrapperCatalog.filter((wrapper) => !wrapper.hiddenReason).length,
+        loading: isLoadingWrappers,
+        icons: homeResourceIcons(wrapperCatalog)
+      },
+      connectors: {
+        total: mcpServers.length,
+        active: mcpServers.filter((server) => server.enabled !== false && !server.userDisabled)
+          .length,
+        icons: homeResourceIcons(mcpServers)
+      },
+      plugins: {
+        total: phiPluginsState.plugins.length,
+        active: phiPluginsState.plugins.filter((plugin) => plugin.enabled).length,
+        loading: phiPluginsState.loading,
+        icons: homeResourceIcons(phiPluginsState.plugins)
+      }
+    }),
+    [
+      skills,
+      isLoadingSkills,
+      wrapperCatalog,
+      isLoadingWrappers,
+      mcpServers,
+      phiPluginsState.plugins,
+      phiPluginsState.loading
+    ]
+  )
   const emptyWorkspaceContent = (
     <HomeView
       sessions={sessions}
@@ -4085,32 +4158,7 @@ function App(): React.JSX.Element {
       projects={projects}
       projectSessionRefreshKey={projectSessionRefreshKey}
       onFetchProjectSessions={fetchHomeProjectSessions}
-      resources={{
-        skills: {
-          total: skills.length,
-          active: skills.filter((skill) => skill.enabled).length,
-          loading: isLoadingSkills,
-          icons: homeResourceIcons(skills)
-        },
-        wrappers: {
-          total: wrapperCatalog.length,
-          active: wrapperCatalog.filter((wrapper) => !wrapper.hiddenReason).length,
-          loading: isLoadingWrappers,
-          icons: homeResourceIcons(wrapperCatalog)
-        },
-        connectors: {
-          total: mcpServers.length,
-          active: mcpServers.filter((server) => server.enabled !== false && !server.userDisabled)
-            .length,
-          icons: homeResourceIcons(mcpServers)
-        },
-        plugins: {
-          total: phiPluginsState.plugins.length,
-          active: phiPluginsState.plugins.filter((plugin) => plugin.enabled).length,
-          loading: phiPluginsState.loading,
-          icons: homeResourceIcons(phiPluginsState.plugins)
-        }
-      }}
+      resources={homeResources}
       wrapperRuns={wrapperRuns}
       wrapperCatalog={wrapperCatalog}
       lastClosedSessionPath={activeSessionPath}
@@ -4877,11 +4925,7 @@ function App(): React.JSX.Element {
           }
           contextCompacting={currentSessionIsCompacting}
           compactDisabled={
-            currentSessionIsBusy ||
-            isSessionChanging ||
-            isBusy ||
-            !selectedModel ||
-            messages.length === 0
+            currentSessionIsBusy || isSessionChanging || isBusy || !selectedModel || !hasMessages
           }
           onCompactContext={() => {
             void onCompactContext({

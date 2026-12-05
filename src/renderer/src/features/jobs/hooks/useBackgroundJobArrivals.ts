@@ -6,7 +6,7 @@ import {
   workflowStepSummary,
   type BackgroundJobDisplayItem
 } from '../lib/backgroundJobGroups'
-import { useBackgroundJobsData } from './useBackgroundJobsData'
+import { useBackgroundJobArrivalsData } from './useBackgroundJobsData'
 
 const NOTICE_MS = 5000
 const MAX_NOTICES = 3
@@ -72,7 +72,7 @@ export function useBackgroundJobArrivals(): {
   arrivals: BackgroundJobArrival[]
   dismiss: (key: string) => void
 } {
-  const { jobs, loaded } = useBackgroundJobsData()
+  const { jobs, loaded } = useBackgroundJobArrivalsData()
   const known = useRef<Set<string> | null>(null)
   const baselineMs = useRef(0)
   const phases = useRef(new Map<string, ReturnType<typeof workflowPhase>>())

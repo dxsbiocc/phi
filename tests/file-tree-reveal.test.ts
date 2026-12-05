@@ -3,12 +3,19 @@ import test from 'node:test'
 
 import {
   fileTreeRevealScrollCorrection,
+  fileTreeRevealGeometry,
   fileTreeRevealPaths,
   normalizeAbsoluteTreePath,
   resolveFuzzyTreePath,
   shouldAutoRevealTreePath,
   shouldRestoreRememberedTreeScroll
 } from '../src/renderer/src/features/file-preview/lib/fileTreeReveal'
+import {
+  createFileTreeVirtualRowOrder,
+  createFileTreeMeasuredVirtualWindowIndex,
+  createFileTreeVirtualWindowIndex
+} from '../src/renderer/src/lib/fileTreeVirtualization'
+import type { FileTreeRowDescriptor } from '../src/renderer/src/features/file-preview/lib/fileTreeRows'
 
 test('remote directory input normalizes to an absolute tree path', () => {
   assert.equal(normalizeAbsoluteTreePath('/data2//dana/'), '/data2/dana')
@@ -102,4 +109,57 @@ test('fuzzy path matching supports contains and subsequence matches without inva
 
   assert.equal(await resolveFuzzyTreePath('/data/dna', list), '/research-data/dana')
   assert.equal(await resolveFuzzyTreePath('/missing', list), '/')
+})
+
+test('file tree reveal locates the exact virtual row geometry after expansion, filtering and measurement', () => {
+  const rows = Array.from({ length: 10_000 }, (_, i) => {
+    const path = '/workspace/dir' + Math.floor(i / 200) + '/file' + i
+    const row: FileTreeRowDescriptor = {
+      id: path,
+      kind: 'entry',
+      entry: { path, name: 'file' + i, displayPath: path, kind: 'file' },
+      depth: 2
+    }
+    return { id: path, row }
+  })
+  const path = rows[8000].id
+  const heights = { [rows[0].id]: 90, [path]: 123, [rows[9000].id]: 200 }
+  for (const items of [rows, rows.slice(7900, 8500).reverse(), rows.slice(0, 30), []]) {
+    const order = createFileTreeVirtualRowOrder(items)
+    const compact = createFileTreeMeasuredVirtualWindowIndex(order, heights)
+    const dense = createFileTreeVirtualWindowIndex(items, heights)
+    const row = items.findIndex((item) => item.id === path)
+    assert.deepEqual(
+      fileTreeRevealGeometry(compact, path),
+      row < 0 ? null : { offset: dense.offsets[row], height: dense.heights[row] }
+    )
+    assert.equal(fileTreeRevealGeometry(compact, '/missing'), null)
+  }
+})
+
+test('file tree reveal cannot confuse a status id collision with the requested file', () => {
+  const path = '/workspace/dir-empty'
+  const rows: Array<{ id: string; row: FileTreeRowDescriptor }> = [
+    { id: path, row: { id: path, kind: 'empty', path: '/workspace/dir', depth: 2, isEmpty: true } },
+    {
+      id: path,
+      row: {
+        id: path,
+        kind: 'entry',
+        entry: { path, kind: 'file', name: 'dir-empty', displayPath: path },
+        depth: 1
+      }
+    }
+  ]
+  const compact = createFileTreeMeasuredVirtualWindowIndex(createFileTreeVirtualRowOrder(rows), {
+    [path]: 90
+  })
+  assert.deepEqual(fileTreeRevealGeometry(compact, path), { offset: 90, height: 90 })
+  assert.equal(
+    fileTreeRevealGeometry(
+      createFileTreeMeasuredVirtualWindowIndex(createFileTreeVirtualRowOrder(rows.slice(0, 1)), {}),
+      path
+    ),
+    null
+  )
 })

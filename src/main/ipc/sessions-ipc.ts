@@ -7,6 +7,8 @@ import type {
 import { IPC } from '../../shared/ipcChannels'
 import type { ProjectLocation } from '../../shared/projectLocation'
 import type { SessionDeleteResult } from '../../shared/sessionDeleteTypes'
+import type { SessionHistoryPageRequest } from '../../shared/sessionHistoryTypes'
+import { isRecord } from '../../shared/guards'
 import { fieldsFromMode, modeFromFields, type WorkMode } from '../../shared/sessionMode'
 import { writeAppLog } from '../agent/app-logger'
 import { readAppSettings } from '../agent/app-settings'
@@ -21,10 +23,12 @@ import {
   RemoteSessionDeleteUnavailableError
 } from '../agent/session/remote-session-delete'
 import { readPhiTimelineMessages } from '../agent/session/phi-timeline-messages'
+import { canPageSessionHistory, SessionHistoryPager } from '../agent/session/session-history-page'
 import { validateSessionPermissionModeUpdate } from '../agent/session/permission-mode-control'
 import {
   findPhiSessionById,
   findPhiSessionByRuntimePath,
+  getMessagesPath,
   forkPhiSession,
   readSessionEvents,
   updateSessionManifest,
@@ -71,6 +75,24 @@ interface SwitchResult {
   sessionGeneration: number
   permissionMode: PermissionMode
   workMode: WorkMode
+}
+
+function historyPageRequest(value: unknown): SessionHistoryPageRequest | null {
+  if (
+    !isRecord(value) ||
+    typeof value.path !== 'string' ||
+    typeof value.sessionGeneration !== 'number' ||
+    !Number.isSafeInteger(value.sessionGeneration) ||
+    typeof value.version !== 'string' ||
+    typeof value.before !== 'string'
+  )
+    return null
+  return {
+    path: value.path,
+    sessionGeneration: value.sessionGeneration,
+    version: value.version,
+    before: value.before
+  }
 }
 
 export interface SessionsIpcOptions {
@@ -182,6 +204,7 @@ export function registerSessionsIpc(options: SessionsIpcOptions): void {
   const lifecycle = options.lifecycle
   const status = options.status
   const getActiveWindow = options.windows.getActiveWindow
+  const historyPager = new SessionHistoryPager()
   const workModeControl = createWorkModeControl({
     state,
     reads,
@@ -195,6 +218,23 @@ export function registerSessionsIpc(options: SessionsIpcOptions): void {
   ipcMain.handle(IPC.sessions.list, async () => listSessions(reads.getNoProjectTaskFolder()))
   ipcMain.handle(IPC.sessions.homeActivity, async () => getHomeActivity())
   ipcMain.handle(IPC.sessions.current, async () => reads.getCurrentSessionPayloadWithMessages())
+  ipcMain.handle(IPC.sessions.historyPage, (event, value: unknown) => {
+    options.windows.requireMainWindowRenderer(event)
+    const request = historyPageRequest(value)
+    if (!request) return null
+    const sessionId = phiSessionIdFromPath(request.path)
+    const current = reads.getCurrentSessionPayload()
+    if (
+      !sessionId ||
+      current.phiSessionId !== sessionId ||
+      current.path !== request.path ||
+      current.sessionGeneration !== request.sessionGeneration
+    )
+      return null
+    const manifest = findPhiSessionById(sessionId, { requireRegistryDirectory: true })
+    if (!manifest || current.projectLocation?.kind === 'ssh') return null
+    return historyPager.page(request, manifest, forkSourceBusy(manifest, status))
+  })
   ipcMain.handle(IPC.sessions.contextUsage, async () => reads.getCurrentContextUsage())
   ipcMain.handle(IPC.sessions.autoCompactionSettings, async (_, target: unknown) =>
     options.compaction.getSettings(target)
@@ -290,7 +330,10 @@ export function registerSessionsIpc(options: SessionsIpcOptions): void {
       throw error
     }
   })
-  ipcMain.handle(IPC.sessions.switch, async (_, path: string) => {
+  ipcMain.handle(IPC.sessions.switch, async (event, path: string, historyOptions?: unknown) => {
+    const pageRequested = isRecord(historyOptions) && historyOptions.history === 'paged'
+    if (pageRequested) options.windows.requireMainWindowRenderer(event)
+    historyPager.clear()
     const request = state.nextSessionSwitchRequest()
     const phiOnlySessionId = phiSessionIdFromPath(path)
     if (phiOnlySessionId) {
@@ -333,6 +376,30 @@ export function registerSessionsIpc(options: SessionsIpcOptions): void {
       ) {
         options.remote.scheduleRemoteProjectCheck(manifest.sessionId, manifest.projectId)
       }
+      let page: ReturnType<SessionHistoryPager['begin']> = null
+      if (
+        pageRequested &&
+        shouldBecomeCurrent &&
+        request === state.getSessionSwitchRequest() &&
+        projectLocation?.kind !== 'ssh'
+      ) {
+        const latest = findPhiSessionById(phiOnlySessionId, { requireRegistryDirectory: true })
+        const current = reads.getCurrentSessionPayload()
+        if (
+          latest &&
+          canPageSessionHistory(latest) &&
+          !forkSourceBusy(latest, status) &&
+          current.path === path &&
+          current.phiSessionId === phiOnlySessionId &&
+          current.sessionGeneration === target.sessionGeneration
+        ) {
+          page = historyPager.begin(
+            { path, sessionGeneration: target.sessionGeneration },
+            latest,
+            getMessagesPath(phiOnlySessionId)
+          )
+        }
+      }
       return {
         path,
         phiSessionId: manifest.sessionId,
@@ -347,7 +414,7 @@ export function registerSessionsIpc(options: SessionsIpcOptions): void {
           manifest.workMode ??
           fieldsFromMode(modeFromFields({ permissionMode: manifest.permissionMode })).workMode,
         ...status.getSessionStatusPayload(targetKey, path, target.cwd),
-        messages: readPhiTimelineMessages(null, target.cwd, phiOnlySessionId)
+        ...(page ?? { messages: readPhiTimelineMessages(null, target.cwd, phiOnlySessionId) })
       }
     }
 

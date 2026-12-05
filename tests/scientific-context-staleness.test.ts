@@ -9,6 +9,8 @@ import { observedValue } from '../src/shared/scientificContextTypes'
 import { writeScientificContextSidecar } from '../src/main/agent/scientific-context/sidecar'
 import {
   captureStepEvidenceFingerprint,
+  captureAsyncStepEvidenceFingerprint,
+  evaluateAsyncPlanStaleness,
   createDerivedRerunPlanSpec,
   evaluatePlanStaleness
 } from '../src/main/agent/scientific-context/staleness'
@@ -132,4 +134,16 @@ test('compatibility rule version bump invalidates recorded steps', () => {
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('an unreadable input at both capture and verification is not clean evidence', async () => {
+  const plan = makeBranchingPlan()
+  const recorded = await captureAsyncStepEvidenceFingerprint(plan.steps[0], async () => ({}))
+  const report = await evaluateAsyncPlanStaleness(plan, { 'branch-a': recorded }, async () => ({}))
+  assert.match(
+    report.staleSteps['branch-a']?.directReasons.join(' ') ?? '',
+    /no verified historical content digest/
+  )
+  assert.deepEqual(report.staleSteps['downstream-a']?.propagatedFrom, ['branch-a'])
+  assert.deepEqual(report.cleanStepIds, ['branch-b', 'downstream-b'])
 })

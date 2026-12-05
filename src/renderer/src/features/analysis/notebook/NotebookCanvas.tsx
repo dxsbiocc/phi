@@ -64,11 +64,12 @@ import {
   type NotebookListEntry,
   type NotebookOutlineItem
 } from '../lib/notebookViewModel'
+import { normalizedNotebookVirtualRowHeight } from '../lib/notebookVirtualization'
+import { queryVirtualWindowGeometry } from '../../../lib/virtualWindow'
 import {
-  normalizedNotebookVirtualRowHeight,
-  notebookVirtualWindow
-} from '../lib/notebookVirtualization'
-import { notebookVirtualListScrollTop } from '../lib/notebookViewState'
+  notebookActiveVirtualOutlineId,
+  notebookVirtualListScrollTop
+} from '../lib/notebookViewState'
 import type { AnalysisNotebookContextReference, ModelOption } from '../../../types'
 import { NotebookHeader } from '../components/NotebookHeader'
 import { useNotebookSourceServices } from '../hooks/useNotebookSourceServices'
@@ -275,7 +276,9 @@ export default function NotebookCanvas({
   const scrollViewportRef = useRef<HTMLDivElement | null>(null)
   const virtualListRef = useRef<HTMLDivElement | null>(null)
   const scrollFrameRef = useRef<number | null>(null)
-  const virtualRowObserversRef = useRef<Map<string, ResizeObserver>>(new Map())
+  const virtualRowObserversRef = useRef<
+    Map<string, { element: HTMLDivElement; observer?: ResizeObserver }>
+  >(new Map())
   const notebookDocumentKey = notebookFile?.path ?? activeNotebookPath ?? null
   const previousNotebookDocumentKeyRef = useRef<string | null>(notebookDocumentKey)
   const latestDraftForFlushRef = useRef<{
@@ -300,7 +303,7 @@ export default function NotebookCanvas({
     () => notebookCellsWithAiPreview(cells, aiPromptDraft, insertCodeLanguage),
     [aiPromptDraft, cells, insertCodeLanguage]
   )
-  const { virtualViewport, virtualRowHeights, recordRowHeight, captureViewState } =
+  const { virtualViewport, virtualWindowIndex, recordRowHeight, captureViewState } =
     useNotebookViewState({
       store: viewStateStore,
       scope: viewStateScope ?? projectCwd ?? '',
@@ -311,14 +314,20 @@ export default function NotebookCanvas({
       virtualListRef
     })
   const virtualCells = useMemo(
-    () => notebookVirtualWindow(displayCells, virtualRowHeights, virtualViewport),
-    [displayCells, virtualRowHeights, virtualViewport]
+    () =>
+      queryVirtualWindowGeometry(virtualWindowIndex, virtualViewport, virtualWindowIndex.offsetAt),
+    [virtualWindowIndex, virtualViewport]
   )
-  const cellIndexById = useMemo(
-    () => new Map(displayCells.map((cell, index) => [cell.id, index])),
-    [displayCells]
-  )
+  const cellIndexById = virtualWindowIndex.rowIndexById
   const outline = useMemo(() => notebookOutline(displayCells), [displayCells])
+  const virtualOutlineRows = useMemo(
+    () =>
+      outline.flatMap((item) => {
+        const cellIndex = cellIndexById.get(item.cellId)
+        return cellIndex === undefined ? [] : [{ id: item.id, cellIndex }]
+      }),
+    [cellIndexById, outline]
+  )
   const [activeOutlineId, setActiveOutlineId] = useState<string | null>(outline[0]?.id ?? null)
 
   useEffect(() => {
@@ -328,8 +337,8 @@ export default function NotebookCanvas({
         window.cancelAnimationFrame(scrollFrameRef.current)
         scrollFrameRef.current = null
       }
-      for (const observer of virtualRowObservers.values()) {
-        observer.disconnect()
+      for (const row of virtualRowObservers.values()) {
+        row.observer?.disconnect()
       }
       virtualRowObservers.clear()
     }
@@ -362,20 +371,15 @@ export default function NotebookCanvas({
       return
     }
 
-    if (virtualCells.enabled) {
+    if (virtualWindowIndex.enabled) {
       const listTop = notebookVirtualListScrollTop(scrollViewport, virtualListRef.current)
       const thresholdTop = Math.max(0, scrollViewport.scrollTop - listTop + 24)
-      let activeId = outline[0].id
-      for (const item of outline) {
-        const index = cellIndexById.get(item.cellId)
-        if (index === undefined) continue
-        const itemTop = virtualCells.offsets[index] ?? 0
-        if (itemTop <= thresholdTop) {
-          activeId = item.id
-          continue
-        }
-        break
-      }
+      const activeId = notebookActiveVirtualOutlineId(
+        virtualOutlineRows,
+        virtualWindowIndex.offsetAt,
+        thresholdTop,
+        outline[0].id
+      )
       setActiveOutlineId((currentId) => (currentId === activeId ? currentId : activeId))
       return
     }
@@ -392,7 +396,7 @@ export default function NotebookCanvas({
       break
     }
     setActiveOutlineId((currentId) => (currentId === activeId ? currentId : activeId))
-  }, [cellIndexById, findOutlineCellElement, outline, virtualCells])
+  }, [findOutlineCellElement, outline, virtualOutlineRows, virtualWindowIndex])
 
   const scrollToNotebookCell = useCallback(
     (cellId: string, block: ScrollLogicalPosition): void => {
@@ -401,13 +405,13 @@ export default function NotebookCanvas({
         element.scrollIntoView({ block, behavior: block === 'nearest' ? 'auto' : 'smooth' })
         return
       }
-      if (!virtualCells.enabled) return
+      if (!virtualWindowIndex.enabled) return
       const scrollViewport = scrollViewportRef.current
       const index = cellIndexById.get(cellId)
       if (!scrollViewport || index === undefined) return
       const listTop = notebookVirtualListScrollTop(scrollViewport, virtualListRef.current)
-      const itemTop = virtualCells.offsets[index] ?? 0
-      const itemHeight = virtualCells.heights[index] ?? 0
+      const itemTop = virtualWindowIndex.offsetAt(index)
+      const itemHeight = virtualWindowIndex.heightAt(index)
       const cellTop = listTop + itemTop
       const cellBottom = cellTop + itemHeight
       if (block === 'nearest') {
@@ -425,28 +429,30 @@ export default function NotebookCanvas({
           : cellTop
       scrollViewport.scrollTo({ top: Math.max(0, targetTop), behavior: 'smooth' })
     },
-    [cellIndexById, findOutlineCellElement, virtualCells]
+    [cellIndexById, findOutlineCellElement, virtualWindowIndex]
   )
 
   const measureVirtualRow = useCallback(
     (cellId: string, element: HTMLDivElement | null): void => {
       const existingObserver = virtualRowObserversRef.current.get(cellId)
       if (existingObserver) {
-        existingObserver.disconnect()
+        existingObserver.observer?.disconnect()
         virtualRowObserversRef.current.delete(cellId)
       }
       if (!element) return
 
+      const row: { element: HTMLDivElement; observer?: ResizeObserver } = { element }
+      virtualRowObserversRef.current.set(cellId, row)
       const updateHeight = (): void => {
+        if (virtualRowObserversRef.current.get(cellId) !== row) return
         const height = normalizedNotebookVirtualRowHeight(element.getBoundingClientRect().height)
         recordRowHeight(cellId, height)
       }
-      updateHeight()
-
+      // Ref callbacks run before the parent layout effect commits the view lease.
+      queueMicrotask(updateHeight)
       if (typeof ResizeObserver === 'undefined') return
-      const observer = new ResizeObserver(updateHeight)
-      observer.observe(element)
-      virtualRowObserversRef.current.set(cellId, observer)
+      row.observer = new ResizeObserver(updateHeight)
+      row.observer.observe(element)
     },
     [recordRowHeight]
   )
@@ -456,13 +462,19 @@ export default function NotebookCanvas({
     updateActiveOutline()
   }, [syncVirtualViewport, updateActiveOutline])
 
+  // A pending frame may outlive a cell edit or file switch. Always read the
+  // latest committed outline/index rather than the geometry that scheduled it.
+  const updateNotebookScrollStateRef = useRef(updateNotebookScrollState)
+  useLayoutEffect(() => {
+    updateNotebookScrollStateRef.current = updateNotebookScrollState
+  }, [updateNotebookScrollState])
   const scheduleNotebookScrollState = useCallback(() => {
     if (scrollFrameRef.current !== null) return
     scrollFrameRef.current = window.requestAnimationFrame(() => {
       scrollFrameRef.current = null
-      updateNotebookScrollState()
+      updateNotebookScrollStateRef.current()
     })
-  }, [updateNotebookScrollState])
+  }, [])
 
   const handleNotebookScroll = useCallback(() => {
     captureViewState()
@@ -471,7 +483,7 @@ export default function NotebookCanvas({
 
   useEffect(() => {
     scheduleNotebookScrollState()
-  }, [displayCells.length, scheduleNotebookScrollState])
+  }, [displayCells.length, scheduleNotebookScrollState, updateNotebookScrollState])
 
   const onSelectOutlineItem = useCallback(
     (item: NotebookOutlineItem): void => {

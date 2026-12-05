@@ -1,6 +1,6 @@
 import { resolve } from 'node:path'
 
-import type { PlanSpec, PlanStep } from '../../../shared/planRunTypes'
+import type { PlanRunState, PlanSpec, PlanStep } from '../../../shared/planRunTypes'
 import { SCIENTIFIC_COMPATIBILITY_RULES_VERSION } from './compatibility'
 import { computeArtifactSha256, readScientificContextSidecar } from './sidecar'
 
@@ -45,6 +45,15 @@ export interface PlanStalenessReport {
 export type ArtifactFingerprintInspector = (
   relPath: string
 ) => Promise<{ contentSha256?: string; contextVersion?: number }>
+
+/** Historical done inputs must have an original fingerprint, not a new snapshot. */
+export function requiredEvidenceStepIds(state: PlanRunState): Set<string> {
+  return new Set(
+    state.spec.steps
+      .filter((step) => state.steps[step.id]?.status === 'done' && step.inputContracts?.length)
+      .map((step) => step.id)
+  )
+}
 
 function contractPathsForStep(step: PlanStep): string[] {
   const paths = new Set<string>()
@@ -105,7 +114,9 @@ function compareArtifactFingerprints(
   currentCtxVersion: number | undefined,
   reasons: string[]
 ): void {
-  if (prev.contentSha256 !== currentHash) {
+  if (prev.contentSha256 === undefined) {
+    reasons.push(`input "${prev.path}" has no verified historical content digest`)
+  } else if (prev.contentSha256 !== currentHash) {
     reasons.push(
       currentHash === undefined
         ? `input "${prev.path}" is now missing`
@@ -216,12 +227,20 @@ export function evaluatePlanStaleness(
   spec: PlanSpec,
   recordedFingerprints: Readonly<Record<string, StepEvidenceFingerprint>>,
   rootDir: string,
-  currentRulesVersion = SCIENTIFIC_COMPATIBILITY_RULES_VERSION
+  currentRulesVersion = SCIENTIFIC_COMPATIBILITY_RULES_VERSION,
+  requiredStepIds?: ReadonlySet<string>
 ): PlanStalenessReport {
   const directReasonsByStep = new Map<string, string[]>()
   for (const step of spec.steps) {
     const recorded = recordedFingerprints[step.id]
-    if (!recorded) continue
+    if (!recorded) {
+      if (requiredStepIds?.has(step.id)) {
+        directReasonsByStep.set(step.id, [
+          'completed step has no recorded evidence fingerprint; historical inputs cannot be verified'
+        ])
+      }
+      continue
+    }
     const reasons = collectDirectStalenessReasons(recorded, rootDir, currentRulesVersion)
     if (reasons.length > 0) directReasonsByStep.set(step.id, reasons)
   }
@@ -232,12 +251,20 @@ export async function evaluateAsyncPlanStaleness(
   spec: PlanSpec,
   recordedFingerprints: Readonly<Record<string, StepEvidenceFingerprint>>,
   inspectArtifact: ArtifactFingerprintInspector,
-  currentRulesVersion = SCIENTIFIC_COMPATIBILITY_RULES_VERSION
+  currentRulesVersion = SCIENTIFIC_COMPATIBILITY_RULES_VERSION,
+  requiredStepIds?: ReadonlySet<string>
 ): Promise<PlanStalenessReport> {
   const directReasonsByStep = new Map<string, string[]>()
   for (const step of spec.steps) {
     const recorded = recordedFingerprints[step.id]
-    if (!recorded) continue
+    if (!recorded) {
+      if (requiredStepIds?.has(step.id)) {
+        directReasonsByStep.set(step.id, [
+          'completed step has no recorded evidence fingerprint; historical inputs cannot be verified'
+        ])
+      }
+      continue
+    }
     const reasons = await collectAsyncDirectStalenessReasons(
       recorded,
       inspectArtifact,

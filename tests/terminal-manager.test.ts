@@ -438,6 +438,27 @@ test('user close still removes a failed terminal while cleanup exits arrive', as
   assert.equal(events.length, eventCount)
 })
 
+test('unconfirmed host close retains a visible failed terminal and permits retry', async (t) => {
+  const { host, manager } = harness()
+  t.after(() => manager.dispose())
+  const terminal = await manager.create(project('alpha'), 80, 24, 'failed_close_retry')
+  const close = host.close.bind(host)
+  let fail = true
+  host.close = async (id, mode) => {
+    if (fail) throw new Error('termination not confirmed')
+    await close(id, mode)
+  }
+  await terminalError(() => manager.close(terminal.terminalId), 'unavailable')
+  assert.equal(manager.snapshot(terminal.terminalId)?.state, 'failed')
+  assert.equal(
+    manager.snapshot(terminal.terminalId)?.message,
+    'Terminal termination could not be confirmed'
+  )
+  fail = false
+  await manager.close(terminal.terminalId)
+  assert.equal(manager.snapshot(terminal.terminalId), undefined)
+})
+
 function assertStateEvent(
   terminalId: string,
   state: 'starting' | 'open' | 'closing' | 'exited' | 'failed'

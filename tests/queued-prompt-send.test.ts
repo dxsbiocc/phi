@@ -4,7 +4,16 @@ import test from 'node:test'
 import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
 import { appCopy } from '../src/renderer/src/lib/appCopy'
-import type { SendPromptOptions } from '../src/renderer/src/features/chat/lib/promptQueue'
+import type {
+  QueuedPrompt,
+  SendPromptOptions
+} from '../src/renderer/src/features/chat/lib/promptQueue'
+import { dispatchQueuedHead } from '../src/renderer/src/features/chat/hooks/useQueuedPromptDrain'
+import { sameHistorySelection } from '../src/renderer/src/lib/app-shell/sessionHistoryPaging'
+import {
+  sessionRuntimeStateIsBusy,
+  sessionRuntimeStatePausesQueue
+} from '../src/renderer/src/lib/sessionRuntimeState'
 
 function appCallback<T>(name: string, context: Record<string, unknown>): T {
   const path = 'src/renderer/src/App.tsx'
@@ -124,4 +133,136 @@ test('a rejected follow-up returns the selected prompt at its original queue pos
   assert.equal(app.stopped(), 0)
   assert.equal(app.sentOptions()?.followUp, true)
   assert.deepEqual(app.queuedIds(), ['queued-1', 'queued-2', 'queued-3'])
+})
+
+test('automatic drain retains a refused history admission and claims only one queued id', async () => {
+  const prompt: QueuedPrompt = {
+    id: 'queued-1',
+    text: 'hello',
+    target: { path: '/a', phiSessionId: 'phi-a', cwd: '/project', sessionGeneration: 1 }
+  }
+  let queue = [prompt]
+  let resolve!: (accepted: boolean) => void
+  const pending = new Promise<boolean>((done) => {
+    resolve = done
+  })
+  let requests = 0
+  let removes = 0
+  let options: SendPromptOptions | undefined
+  const deps = {
+    isSendingRef: { current: false },
+    queuedPromptSendRef: { current: null as string | null },
+    isCurrentQueuedPrompt: (candidate: QueuedPrompt) => queue[0] === candidate,
+    dequeueQueuedPrompt: (id: string) => {
+      removes++
+      queue = queue.filter((item) => item.id !== id)
+    },
+    sendPromptText: async (
+      _text: string,
+      _target: QueuedPrompt['target'],
+      sendOptions?: SendPromptOptions
+    ) => {
+      requests++
+      options = sendOptions
+      const accepted = await pending
+      if (accepted && sendOptions?.shouldDispatch?.()) {
+        sendOptions.onSendStarted?.()
+        return true
+      }
+      return false
+    }
+  }
+  const first = dispatchQueuedHead(prompt, deps)
+  assert.equal(await dispatchQueuedHead(prompt, deps), false)
+  assert.equal(requests, 1)
+  assert.equal(removes, 0)
+  assert.deepEqual(queue, [prompt])
+  resolve(false)
+  assert.equal(await first, false)
+  assert.equal(removes, 0)
+  assert.equal(deps.queuedPromptSendRef.current, null)
+  assert.deepEqual(queue, [prompt])
+  assert.ok(options?.shouldDispatch)
+})
+
+test('a deleted/edited queued head cannot be dispatched or revived after the full-history wait', async () => {
+  const prompt: QueuedPrompt = {
+    id: 'old',
+    text: 'old',
+    target: { path: '/a', cwd: '/project', sessionGeneration: 1 }
+  }
+  const replacement = { ...prompt, id: 'new', text: 'edited' }
+  let queue = [prompt]
+  let release!: () => void
+  const pending = new Promise<void>((done) => {
+    release = done
+  })
+  let started = 0
+  const deps = {
+    isSendingRef: { current: false },
+    queuedPromptSendRef: { current: null as string | null },
+    isCurrentQueuedPrompt: (candidate: QueuedPrompt) => queue[0] === candidate,
+    dequeueQueuedPrompt: (id: string) => {
+      started++
+      queue = queue.filter((item) => item.id !== id)
+    },
+    sendPromptText: async (
+      _text: string,
+      _target: QueuedPrompt['target'],
+      options?: SendPromptOptions
+    ) => {
+      await pending
+      if (!options?.shouldDispatch?.()) return false
+      options.onSendStarted?.()
+      return true
+    }
+  }
+  const first = dispatchQueuedHead(prompt, deps)
+  queue = [replacement]
+  release()
+  assert.equal(await first, true, 'recheck the newer head after releasing the old claim')
+  assert.equal(started, 0)
+  assert.deepEqual(queue, [replacement])
+  assert.equal(await dispatchQueuedHead(replacement, deps), false)
+  assert.equal(started, 1)
+  assert.deepEqual(queue, [])
+})
+
+test('automatic queue admission rechecks busy, paused, approval and selection at dispatch time', () => {
+  const target = { path: '/a', phiSessionId: 'phi-a', cwd: '/project', sessionGeneration: 1 }
+  const prompt: QueuedPrompt = { id: 'head', text: 'hello', target }
+  let selected = target
+  let runtime: import('../src/renderer/src/types').SessionRuntimeState = {
+    status: 'idle',
+    unreadKind: null
+  }
+  let approval = false
+  const matches = appCallback<(candidate: QueuedPrompt) => boolean>('isCurrentQueuedPrompt', {
+    activeQueuedPromptsRef: { current: [prompt] },
+    activeHistorySelection: () => selected,
+    sameHistorySelection,
+    isSendingRef: { current: false },
+    sessionRuntimeStateIsBusy,
+    sessionRuntimeStatePausesQueue,
+    isCompactingKey: () => false,
+    useSessionStore: {
+      getState: () => ({
+        activeSessionRuntimeState: runtime,
+        pendingApproval: approval,
+        pendingUserInteraction: false,
+        isSessionChanging: false
+      })
+    }
+  })
+  assert.equal(matches(prompt), true)
+  runtime = { status: 'running', unreadKind: null }
+  assert.equal(matches(prompt), false)
+  runtime = { status: 'idle', unreadKind: null, lastRunOutcome: 'failed' }
+  assert.equal(matches(prompt), false)
+  runtime = { status: 'idle', unreadKind: null }
+  approval = true
+  assert.equal(matches(prompt), false)
+  approval = false
+  selected = { ...target, sessionGeneration: 2 }
+  assert.equal(matches(prompt), false)
 })

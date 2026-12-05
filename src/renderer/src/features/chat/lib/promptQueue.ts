@@ -22,6 +22,8 @@ export type SendPromptOptions = {
   images?: PromptImageInput[]
   /** Set false when a failed send is restored to its queue instead of the composer. */
   restoreDraftOnFailure?: boolean
+  /** Recheck a queued action after an asynchronous history restore, at admission. */
+  shouldDispatch?: () => boolean
   /** Runs after local admission succeeds, before the optimistic message and dispatch. */
   onSendStarted?: () => void
   onRunCancelled?: () => void

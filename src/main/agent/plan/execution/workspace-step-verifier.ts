@@ -270,14 +270,25 @@ export async function captureWorkspaceStepEvidenceFingerprints(
 export async function evaluateWorkspacePlanStaleness(
   spec: PlanSpec,
   recordedFingerprints: Readonly<Record<string, StepEvidenceFingerprint>>,
-  workspace: ResolvedPlanWorkspace
+  workspace: ResolvedPlanWorkspace,
+  requiredStepIds?: ReadonlySet<string>
 ): Promise<PlanStalenessReport | null> {
   if (workspace.kind === 'unavailable') return null
   if (workspace.kind === 'local') {
-    return evaluatePlanStaleness(spec, recordedFingerprints, workspace.rootDir)
+    return evaluatePlanStaleness(
+      spec,
+      recordedFingerprints,
+      workspace.rootDir,
+      undefined,
+      requiredStepIds
+    )
   }
   const session = await workspace.target.getSshSession()
-  return evaluateAsyncPlanStaleness(spec, recordedFingerprints, (relPath) =>
-    inspectRemoteArtifactFingerprint(session, workspace.target, relPath)
+  return evaluateAsyncPlanStaleness(
+    spec,
+    recordedFingerprints,
+    (relPath) => inspectRemoteArtifactFingerprint(session, workspace.target, relPath),
+    undefined,
+    requiredStepIds
   )
 }

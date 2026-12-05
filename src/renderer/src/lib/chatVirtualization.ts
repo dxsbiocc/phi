@@ -1,10 +1,19 @@
 import {
-  computeVirtualWindow,
+  createVirtualWindowIndex,
+  createVirtualRowOrder,
+  createMeasuredVirtualWindowIndex,
+  queryVirtualWindow,
+  queryVirtualWindowGeometry,
   normalizedVirtualRowHeight,
   virtualMinimumMeasuredRowHeight,
   type VirtualListItem,
   type VirtualViewport,
-  type VirtualWindow
+  type VirtualWindow,
+  type CompactVirtualWindow,
+  type VirtualWindowIndex,
+  type VirtualRowOrder,
+  type MeasuredVirtualWindowIndex,
+  type VirtualWindowOptions
 } from './virtualWindow'
 
 export type ChatVirtualItem = VirtualListItem
@@ -26,17 +35,12 @@ export function normalizedChatVirtualRowHeight(height: number): number {
   return normalizedVirtualRowHeight(height, chatVirtualEstimatedRowHeight)
 }
 
-export function chatVirtualWindow<T extends ChatVirtualItem>(
-  items: T[],
+export function createChatVirtualWindowIndex<T extends ChatVirtualItem>(
+  items: readonly T[],
   measuredHeights: Readonly<Record<string, number>>,
-  viewport: ChatVirtualViewport,
-  options: {
-    estimatedRowHeight?: number
-    overscanPx?: number
-    minimumRowCount?: number
-  } = {}
-): ChatVirtualWindow<T> {
-  return computeVirtualWindow(items, measuredHeights, viewport, {
+  options: Partial<VirtualWindowOptions> = {}
+): VirtualWindowIndex<T> {
+  return createVirtualWindowIndex(items, measuredHeights, {
     estimatedRowHeight: Math.max(
       virtualMinimumMeasuredRowHeight,
       options.estimatedRowHeight ?? chatVirtualEstimatedRowHeight
@@ -44,4 +48,44 @@ export function chatVirtualWindow<T extends ChatVirtualItem>(
     overscanPx: Math.max(0, options.overscanPx ?? chatVirtualOverscanPx),
     minimumRowCount: Math.max(0, options.minimumRowCount ?? chatVirtualMinimumRowCount)
   })
+}
+
+export function chatVirtualWindow<T extends ChatVirtualItem>(
+  items: T[],
+  measuredHeights: Readonly<Record<string, number>>,
+  viewport: ChatVirtualViewport,
+  options: Partial<VirtualWindowOptions> = {}
+): ChatVirtualWindow<T> {
+  return queryVirtualWindow(createChatVirtualWindowIndex(items, measuredHeights, options), viewport)
+}
+
+export type ChatVirtualRowOrder<T extends ChatVirtualItem> = VirtualRowOrder<T>
+export const createChatVirtualRowOrder = createVirtualRowOrder
+export type ChatMeasuredVirtualWindowIndex<T extends ChatVirtualItem> =
+  MeasuredVirtualWindowIndex<T>
+
+export function createChatMeasuredVirtualWindowIndex<T extends ChatVirtualItem>(
+  order: ChatVirtualRowOrder<T>,
+  measuredHeights: Readonly<Record<string, number>>
+): ChatMeasuredVirtualWindowIndex<T> {
+  return createMeasuredVirtualWindowIndex(order, measuredHeights, {
+    estimatedRowHeight: chatVirtualEstimatedRowHeight,
+    overscanPx: chatVirtualOverscanPx,
+    minimumRowCount: chatVirtualMinimumRowCount
+  })
+}
+
+/** Chat's production window never needs the full offsets/heights arrays. */
+export function resolveMeasuredChatVirtualWindow<T extends ChatVirtualItem>(
+  index: ChatMeasuredVirtualWindowIndex<T>,
+  viewport: ChatVirtualViewport,
+  isStuckToBottom: boolean
+): CompactVirtualWindow<T> {
+  const raw = queryVirtualWindowGeometry(index, viewport, index.offsetAt)
+  if (!isStuckToBottom || raw.endIndex >= index.items.length) return raw
+  return queryVirtualWindowGeometry(
+    index,
+    { scrollTop: raw.totalHeight, viewportHeight: viewport.viewportHeight },
+    index.offsetAt
+  )
 }

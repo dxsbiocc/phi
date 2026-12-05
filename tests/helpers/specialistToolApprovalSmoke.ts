@@ -1,14 +1,8 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import {
-  ModelRegistry,
-  SessionManager,
-  Settings,
-  discoverAuthStorage
-} from '@oh-my-pi/pi-coding-agent'
+import { SessionManager, Settings } from '@oh-my-pi/pi-coding-agent'
 import {
   createAgentSession,
   DefaultResourceLoader,
@@ -22,21 +16,53 @@ import {
 import { createInProcessExtensionHost } from '../../src/main/agent/engine/in-process/extension-host'
 import { installSpecialistToolCallExtensions } from '../../src/main/agent/engine/in-process/specialist-tool-call-extensions'
 import '../../src/main/agent/engine/in-process/main'
+import { fixtureNetwork } from './local-sdk-fixture-preload'
+import { createLocalSdkFixtureContext } from './local-sdk-fixture-context'
 
 type ActiveTool = {
   name: string
   execute(id: string, input: unknown, signal: AbortSignal): Promise<unknown>
 }
 
-const root = mkdtempSync(join(tmpdir(), 'phi-specialist-approval-'))
+const root = process.env.PI_CODING_AGENT_DIR
+if (!root || !process.env.PHI_LOCAL_SDK_FIXTURE) throw new Error('Disposable profile required')
 let session: { dispose(): Promise<void> } | undefined
-async function main(): Promise<void> {
+async function main(agentDir: string): Promise<void> {
+  // Tool approval does not exercise inference. Supply a static auth-none model
+  // explicitly so selecting a model never depends on the live user catalogue.
+  writeFileSync(
+    join(agentDir, 'models.yml'),
+    JSON.stringify({
+      providers: {
+        'phi-approval-fixture': {
+          api: 'openai-completions',
+          auth: 'none',
+          baseUrl: 'http://127.0.0.1:1/v1',
+          models: [
+            {
+              id: 'synthetic',
+              name: 'synthetic',
+              reasoning: false,
+              input: ['text'],
+              contextWindow: 4096,
+              maxTokens: 1024,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+            }
+          ]
+        }
+      }
+    })
+  )
+  const fixture = await createLocalSdkFixtureContext(agentDir)
+  const { authStorage, modelRegistry } = fixture.ctx
   try {
-    const authStorage = await discoverAuthStorage(root)
-    const settings = await Settings.init({ cwd: root, agentDir: root })
+    const model = modelRegistry.find('phi-approval-fixture', 'synthetic')
+    assert.ok(model)
+
+    const settings = await Settings.init({ cwd: agentDir, agentDir: agentDir })
     const config: PhiExtensionConfig = {
-      cwd: root,
-      agentDir: root,
+      cwd: agentDir,
+      agentDir: agentDir,
       projectBound: false,
       enableToolApproval: true,
       sessionId: 'parent-session',
@@ -46,24 +72,25 @@ async function main(): Promise<void> {
     }
     const factories = createSpecialistExtensions(
       config,
-      createInProcessExtensionHost({ cwd: root })
+      createInProcessExtensionHost({ cwd: agentDir })
     )
     const loader = new DefaultResourceLoader({
-      cwd: root,
-      agentDir: root,
-      settingsManager: SettingsManager.create(root, root),
+      cwd: agentDir,
+      agentDir: agentDir,
+      settingsManager: SettingsManager.create(agentDir, agentDir),
       extensionFactories: factories
     })
     await loader.reload()
     const result = await createAgentSession({
       agentId: 'phi-specialist-approval-smoke',
       agentDisplayName: 'Specialist',
-      cwd: root,
-      agentDir: root,
+      cwd: agentDir,
+      agentDir: agentDir,
       settings,
       authStorage,
-      modelRegistry: new ModelRegistry(authStorage),
-      sessionManager: SessionManager.inMemory(root),
+      modelRegistry,
+      model,
+      sessionManager: SessionManager.inMemory(agentDir),
       resourceLoader: loader,
       toolNames: ['bash', 'edit', 'write', 'read'],
       restrictToolNames: true,
@@ -72,11 +99,12 @@ async function main(): Promise<void> {
       enableLsp: false
     })
     session = result.session
+    assert.equal(result.session.model?.id, 'synthetic')
     const runner = result.session.extensionRunner
     assert.ok(runner)
     assert.equal(runner.hasHandlers('tool_call'), false)
 
-    await installSpecialistToolCallExtensions(result.session, factories, root)
+    await installSpecialistToolCallExtensions(result.session, factories, agentDir)
     assert.equal(runner.hasHandlers('tool_call'), true)
 
     const activeTools = (result.session as unknown as { agent: { state: { tools: ActiveTool[] } } })
@@ -90,9 +118,9 @@ async function main(): Promise<void> {
       )
     }
 
-    const bashTarget = join(root, 'bash-ran.txt')
-    const writeTarget = join(root, 'write-ran.txt')
-    const editTarget = join(root, 'edit-target.txt')
+    const bashTarget = join(agentDir, 'bash-ran.txt')
+    const writeTarget = join(agentDir, 'write-ran.txt')
+    const editTarget = join(agentDir, 'edit-target.txt')
     writeFileSync(editTarget, 'before')
     await execute('bash', { command: `printf ran > ${JSON.stringify(bashTarget)}` })
     await execute('write', { path: writeTarget, content: 'written' })
@@ -126,10 +154,11 @@ async function main(): Promise<void> {
       }
     }
     await assert.rejects(
-      installSpecialistToolCallExtensions(brokenSession, [() => undefined], root),
+      installSpecialistToolCallExtensions(brokenSession, [() => undefined], agentDir),
       /specialist tool guards could not be installed/
     )
     assert.equal(disposed, true)
+    assert.equal(fixtureNetwork.deniedRequests(), 0)
 
     await new Promise<void>((resolve, reject) => {
       process.stdout.write(
@@ -139,11 +168,11 @@ async function main(): Promise<void> {
     })
   } finally {
     await session?.dispose()
-    rmSync(root, { recursive: true, force: true })
+    fixture.close()
   }
 }
 
-void main().then(
+void main(root).then(
   () => process.exit(0),
   (error) => {
     process.stderr.write(`${error instanceof Error ? error.stack : String(error)}\n`)

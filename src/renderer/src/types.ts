@@ -1,3 +1,8 @@
+import type {
+  SessionHistoryOptions,
+  SessionHistoryPage,
+  SessionHistoryPageRequest
+} from '../../shared/sessionHistoryTypes'
 import type { NotebookDocument } from '../../shared/notebookDocument'
 import type {
   ModelAvailabilityChange,
@@ -650,7 +655,11 @@ export interface RendererApi
     sourceId: string,
     eventId: string
   ) => Promise<{ path: string; phiSessionId: string }>
-  switchSession: (path: string) => Promise<SessionSwitchResult | null>
+  switchSession: (
+    path: string,
+    options?: SessionHistoryOptions
+  ) => Promise<SessionSwitchResult | null>
+  getSessionHistoryPage: (request: SessionHistoryPageRequest) => Promise<SessionHistoryPage | null>
   acknowledgeSession: (path: string) => Promise<SessionSummary | null>
   deleteSession: (path: string, confirmed?: true) => Promise<SessionDeleteResult>
   renameSession: (path: string, name: string) => Promise<void>

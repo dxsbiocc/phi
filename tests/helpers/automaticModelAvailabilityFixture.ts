@@ -7,10 +7,9 @@ import {
   evaluateDecisionRequest,
   closeDecisionRuntime
 } from '../../src/main/agent/engine/in-process/decision-runtime'
-import {
-  getContext,
-  modelRuntimeSnapshot
-} from '../../src/main/agent/engine/in-process/runtime-context'
+import { modelRuntimeSnapshot } from '../../src/main/agent/engine/in-process/runtime-context'
+import { fixtureNetwork } from './local-sdk-fixture-preload'
+import { createLocalSdkFixtureContext } from './local-sdk-fixture-context'
 import {
   createAgentSession,
   makeSessionManager,
@@ -26,8 +25,7 @@ import {
 import type { DecisionRequest } from '../../src/shared/decisionTypes'
 
 const agentDir = process.env.PI_CODING_AGENT_DIR
-if (!agentDir || !process.env.PHI_AVAILABILITY_FIXTURE)
-  throw new Error('Disposable profile required')
+if (!agentDir || !process.env.PHI_LOCAL_SDK_FIXTURE) throw new Error('Disposable profile required')
 const chatProvider = 'phi-auto-chat'
 const nativeProvider = 'phi-auto-judge'
 const model = (id: string): Record<string, unknown> => ({
@@ -113,8 +111,15 @@ const server = createServer(async (incoming, response) => {
   if (holdChat) finishChat = finish
   else finish()
 })
-await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+await new Promise<void>((resolve, reject) => {
+  server.once('error', reject)
+  server.listen(0, '127.0.0.1', () => {
+    server.off('error', reject)
+    resolve()
+  })
+})
 const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+fixtureNetwork.allowLoopbackOrigin(baseUrl)
 await writeFile(
   join(agentDir, 'models.yml'),
   JSON.stringify({
@@ -147,7 +152,8 @@ await writeFile(
   join(agentDir, 'settings.json'),
   JSON.stringify({ decisionModel: { providerId: nativeProvider, modelId: 'other-native' } })
 )
-const ctx = await getContext(agentDir)
+const fixture = await createLocalSdkFixtureContext(agentDir)
+const { ctx } = fixture
 const sessions: Array<Awaited<ReturnType<typeof createAgentSession>>['session']> = []
 const count = (): number => requests.length
 let checks = 0
@@ -377,11 +383,15 @@ try {
     await specialist.dispose()
   }
   checked('new specialists reject disabled inheritance and choose enabled declared alternatives')
+  assert.equal(fixtureNetwork.deniedRequests(), 0)
+  process.stdout.write(
+    `Rejected ${fixture.catalogueAttempts()} catalogue requests inside the injected SDK transport\n`
+  )
   process.stdout.write(`PASS ${checks} automatic availability checks\n`)
 } finally {
   closeDecisionRuntime()
   for (const session of sessions) await session.dispose()
-  ctx.authStorage.close()
+  fixture.close()
   for (const response of active) response.destroy()
   server.closeAllConnections()
   await new Promise<void>((resolve) => server.close(() => resolve()))

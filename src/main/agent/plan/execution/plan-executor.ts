@@ -34,6 +34,8 @@ export type PlanExecutorEvent =
 
 export interface PlanExecutorStore {
   write(state: PlanRunState): Awaitable<void>
+  /** When durable reads are available, terminal states need not remain in memory. */
+  read?(sessionId: string, runId: string): PlanRunState | null
 }
 
 export interface PlanExecutorEvents {
@@ -152,19 +154,30 @@ class PlanExecutorImplementation implements PlanExecutor {
   private readonly runtime: Runtime = { states: new Map(), queues: new Map(), active: new Map() }
   private readonly suspendedSessions = new Set<string>()
   private readonly interruptingSessions = new Set<string>()
+  private readonly persistedTerminalRuns = new Set<string>()
 
   constructor(private readonly deps: PlanExecutorDependencies) {}
 
   private enqueue<T>(runId: string, operation: () => Promise<T>): Promise<T> {
     const previous = this.runtime.queues.get(runId) ?? Promise.resolve()
     const current = previous.catch(() => undefined).then(operation)
-    this.runtime.queues.set(
-      runId,
-      current.then(
-        () => undefined,
-        () => undefined
-      )
+    const tail = current.then(
+      () => undefined,
+      () => undefined
     )
+    this.runtime.queues.set(runId, tail)
+    void tail.then(() => {
+      if (this.runtime.queues.get(runId) !== tail) return
+      this.runtime.queues.delete(runId)
+      const state = this.runtime.states.get(runId)
+      if (
+        (state?.status === 'completed' || state?.status === 'stopped') &&
+        !this.runtime.active.get(runId)?.size
+      ) {
+        this.runtime.active.delete(runId)
+        if (this.persistedTerminalRuns.delete(runId)) this.runtime.states.delete(runId)
+      }
+    })
     return current
   }
 
@@ -174,6 +187,9 @@ class PlanExecutorImplementation implements PlanExecutor {
     persisted = false
   ): Promise<void> {
     if (!persisted) await this.deps.store.write(state)
+    if (this.deps.store.read && (state.status === 'completed' || state.status === 'stopped')) {
+      this.persistedTerminalRuns.add(state.id)
+    }
     await this.deps.events.emit({ type: 'state_changed', state })
     if (state.status === 'completed' && previous?.status !== 'completed') {
       await this.deps.events.emit({ type: 'run_finished', state })
@@ -525,7 +541,9 @@ class PlanExecutorImplementation implements PlanExecutor {
     // Reject an unreadable session identity before recording a runnable plan.
     this.deps.requiresDurableLaunch?.(sessionId)
     const id = nextRunId(this.deps.ids)
-    if (this.runtime.states.has(id)) throw new Error(`Plan run already exists: ${id}`)
+    if (this.runtime.states.has(id) || this.deps.store.read?.(sessionId, id)) {
+      throw new Error(`Plan run already exists: ${id}`)
+    }
     const state = createPlanRunState({
       id,
       sessionId,
@@ -535,7 +553,7 @@ class PlanExecutorImplementation implements PlanExecutor {
     this.runtime.states.set(id, state)
     this.runtime.active.set(id, new Map())
     try {
-      await this.enqueue(id, async () => {
+      return await this.enqueue(id, async () => {
         // The first durable write commits approval. In production this write is
         // synchronous; a later prompt cancellation cannot revoke the committed run.
         assertCurrent?.()
@@ -546,6 +564,7 @@ class PlanExecutorImplementation implements PlanExecutor {
           await this.emitExecutorError(id, error)
         }
         await this.scheduleRun(id)
+        return requireState(this.runtime, id)
       })
     } catch (error) {
       this.runtime.states.delete(id)
@@ -553,7 +572,6 @@ class PlanExecutorImplementation implements PlanExecutor {
       this.runtime.queues.delete(id)
       throw error
     }
-    return requireState(this.runtime, id)
   }
 
   async stop(runId: string): Promise<PlanRunState> {

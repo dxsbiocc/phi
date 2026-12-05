@@ -27,6 +27,7 @@ import {
 } from '../plan/provenance-report'
 import {
   evaluatePlanStaleness,
+  requiredEvidenceStepIds,
   type StepEvidenceFingerprint
 } from '../scientific-context/staleness'
 import {
@@ -361,7 +362,20 @@ function runArtifactProvenanceAndStalenessChecks(
       recommendation: 'Verify the file exists inside the project root and re-capture provenance.'
     })
   }
-  if (!input.fingerprints || !input.projectRoot) return
+  if (!input.fingerprints) return
+  for (const stepId of requiredEvidenceStepIds(input.state)) {
+    if (input.fingerprints[stepId]) continue
+    collector.push({
+      severity: 'major',
+      category: 'provenance_gap',
+      title: `Completed step "${stepId}" has no recorded input fingerprint`,
+      detail: 'Historical inputs cannot be verified from the current workspace.',
+      stepId,
+      recommendation:
+        'Re-run this step and its affected dependents to obtain a new verified record.'
+    })
+  }
+  if (!input.projectRoot) return
   try {
     const staleness = evaluatePlanStaleness(input.state.spec, input.fingerprints, input.projectRoot)
     for (const stale of Object.values(staleness.staleSteps)) {

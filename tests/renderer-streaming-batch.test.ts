@@ -252,8 +252,8 @@ test('coalesces consecutive text deltas into a single event per frame and commit
   assert.equal(h.setStateCalls, 0, 'unchanged active session keys do not emit redundant setState')
   assert.equal(
     h.writes.filter((entry) => entry === 'scheduleRefresh').length,
-    1,
-    'session refresh is scheduled at most once per flushed batch'
+    0,
+    'pure streamed deltas do not refresh persistent session summaries'
   )
 
   const message = h.state.agentEventState.messages[0]
@@ -573,4 +573,99 @@ test('sessionAgentEventStates evicts oldest idle sessions while protecting activ
   } finally {
     stopObserving()
   }
+})
+
+test('known sessions do not refresh summaries on repeated delta-only frames; boundaries still refresh', () => {
+  const h = bridgeHarness()
+  handleAgentEvent(h.deps, textDelta('initial'))
+  handleAgentEvent(h.deps, {
+    ...textDelta(''),
+    type: 'tool_execution_start',
+    toolCallId: 'tool-1',
+    toolName: 'bash'
+  })
+  h.writes.length = 0
+  for (let i = 0; i < 100; i += 1) {
+    handleAgentEventBatch(h.deps, [
+      textDelta('x'),
+      thinkingDelta('y', '2026-12-01T00:00:01.000Z', {}, 1),
+      {
+        ...textDelta(''),
+        type: 'tool_execution_update',
+        toolCallId: 'tool-1',
+        partialResult: { output: `${i}` }
+      }
+    ])
+  }
+  assert.equal(h.writes.filter((entry) => entry === 'scheduleRefresh').length, 0)
+  handleAgentEvent(h.deps, { ...textDelta(''), type: 'message_end' })
+  handleAgentEvent(h.deps, {
+    ...textDelta(''),
+    type: 'run_completed',
+    createdAt: '2026-12-01T00:00:02.000Z'
+  })
+  assert.equal(h.writes.filter((entry) => entry === 'scheduleRefresh').length, 2)
+})
+
+test('the first unknown background delta schedules one summary refresh, later deltas do not', () => {
+  const h = bridgeHarness()
+  const background = { phiSessionId: 'phi-b', sessionPath: '/b.jsonl' }
+  handleAgentEventBatch(h.deps, [textDelta('first', background)])
+  for (let i = 0; i < 100; i += 1) handleAgentEventBatch(h.deps, [textDelta('x', background)])
+  assert.equal(h.writes.filter((entry) => entry === 'scheduleRefresh').length, 1)
+  assert.equal(h.state.agentEventState.messages.length, 0)
+  assert.equal(sessionAgentEventStates.get(backgroundKey)?.messages.length, 1)
+})
+
+test('legacy unkeyed deltas are an ordering boundary for modern session coalescing', () => {
+  const clock = fakeScheduler()
+  const order: string[] = []
+  const batcher = createAgentEventBatcher({
+    scheduleFlush: clock.scheduleFlush,
+    onFlushBatch: (events) =>
+      order.push(...events.map((event) => event.assistantMessageEvent?.delta ?? '')),
+    onImmediateEvent: (event) => order.push(event.assistantMessageEvent?.delta ?? '')
+  })
+  batcher.push(textDelta('A'))
+  batcher.push(textDelta('X', { phiSessionId: undefined }))
+  batcher.push(textDelta('B'))
+  clock.runScheduled()
+  assert.deepEqual(order, ['A', 'X', 'B'])
+})
+
+test('no-op timeline events do not notify a cached session subscriber or commit visible state', () => {
+  const h = bridgeHarness()
+  handleAgentEventBatch(h.deps, [textDelta('initial')])
+  const before = h.state.agentEventState
+  let notifications = 0
+  const unsubscribe = subscribeSessionEvents(activeKey, () => {
+    notifications += 1
+  })
+  try {
+    h.writes.length = 0
+    handleAgentEvent(h.deps, { ...textDelta(''), type: 'plan_run_updated' })
+    assert.equal(h.state.agentEventState, before)
+    assert.equal(notifications, 0)
+    assert.ok(!h.writes.includes('agentEventState'))
+  } finally {
+    unsubscribe()
+  }
+})
+
+test('a matching legacy path event updates the canonical active transcript without losing deltas', () => {
+  const h = bridgeHarness()
+  const clock = fakeScheduler()
+  const batcher = createAgentEventBatcher({
+    scheduleFlush: clock.scheduleFlush,
+    onFlushBatch: (events) => handleAgentEventBatch(h.deps, events),
+    onImmediateEvent: (event) => handleAgentEvent(h.deps, event)
+  })
+  batcher.push(textDelta('A'))
+  batcher.push(textDelta('X', { phiSessionId: undefined }))
+  batcher.push(textDelta('B'))
+  clock.runScheduled()
+  const item = h.state.agentEventState.messages[0]
+  assert.equal(item?.role === 'assistant' && item.content, 'AXB')
+  assert.equal(h.state.activeAgentEventStateKey, activeKey)
+  assert.equal(sessionAgentEventStates.get(activeKey), h.state.agentEventState)
 })

@@ -588,3 +588,21 @@ test('a refused send leaves the in-flight flag and request token untouched', asy
   assert.equal(h.deps.isSendingRef.current, false)
   assert.equal(h.deps.sendRequestRef.current, 0)
 })
+
+test('a queued admission guard rejects a removed action before optimistic state or IPC', async () => {
+  const h = harness()
+  let started = 0
+  assert.equal(
+    await sendPrompt(h.deps, 'deleted queued prompt', target, {
+      shouldDispatch: () => false,
+      onSendStarted: () => {
+        started++
+      }
+    }),
+    false
+  )
+  assert.equal(started, 0)
+  assert.equal(h.sent.length, 0)
+  assert.deepEqual(h.messages(), [])
+  assert.equal(h.deps.isSendingRef.current, false)
+})
