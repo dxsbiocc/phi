@@ -168,10 +168,7 @@ export function PhiPluginDetail({
         height: '100%',
         display: 'flex',
         flexDirection: 'column',
-        overflow: showTemplates ? 'hidden' : 'auto',
-        // Classic scrollbars are 12px. Keep that gutter in both modes so the header
-        // stays put when switching overview and gallery, matching skill and connector details.
-        scrollbarGutter: 'stable'
+        overflow: showTemplates ? 'hidden' : 'auto'
       }}
     >
       <Box

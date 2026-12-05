@@ -587,10 +587,9 @@ function buildToolApprovalRequest(input: {
   }
   classified: 'exec' | 'read' | 'write' | undefined
   context: ToolApprovalContext | null
-  outsideProject?: string
   outsideMeta?: OutsideProjectApprovalMetadata
 }): ToolApprovalRequest {
-  const { event, classified, context, outsideProject, outsideMeta } = input
+  const { event, classified, context, outsideMeta } = input
   return {
     requestId: randomUUID(),
     ...(typeof event.toolCallId === 'string' ? { toolCallId: event.toolCallId } : {}),
@@ -611,7 +610,6 @@ function buildToolApprovalRequest(input: {
     ...(outsideMeta ? { outsideProject: outsideMeta } : {}),
     ...approvalDigestFields(event.toolName, event.input),
     summary: [
-      outsideProject ? `访问项目外路径：${outsideProject}` : undefined,
       event.toolName === 'write' || event.toolName === 'edit'
         ? context?.writeScopeNote
         : context?.scopeNote,
@@ -669,7 +667,6 @@ export function createApprovalExtension(
           event,
           classified,
           context,
-          outsideProject,
           outsideMeta
         })
         options.onApprovalRequested?.(request)

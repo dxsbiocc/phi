@@ -110,7 +110,7 @@ test('plan run panel renders progress and recovery actions without a hint banner
   assert.doesNotMatch(markup, /MuiAlert/)
   assert.match(markup, /Implement panel/)
   const titleAt = markup.indexOf('Implement panel')
-  const accessAt = markup.indexOf('aria-label="写"', titleAt)
+  const accessAt = markup.indexOf('data-phi-plan-capability="write"', titleAt)
   const attemptsAt = markup.indexOf('尝试 2 次', titleAt)
   assert.ok(titleAt >= 0 && accessAt > titleAt && attemptsAt > accessAt)
   assert.match(markup, /尝试 2 次/)

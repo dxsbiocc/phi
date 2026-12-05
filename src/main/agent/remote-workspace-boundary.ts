@@ -76,6 +76,8 @@ export interface RemoteWorkspaceBoundaryDependencies {
     sessionId: string
     projectId: string
     execTimeoutMs: number
+    /** An already-approved binding may be pinned across asynchronous host acquisition. */
+    expectedBindingKey?: string
   }) => Promise<RemoteSshSession>
   onConnected?: (session: RemoteSshSession) => void
 }
@@ -107,7 +109,7 @@ export function validRemoteAbsolutePath(path: string): boolean {
   )
 }
 
-function candidatePath(
+export function resolveRemoteWorkspaceCandidatePath(
   path: string,
   remoteRoot: string,
   canonicalRoot: string,
@@ -383,7 +385,12 @@ export async function withAuthorizedRemoteWorkspacePath<T>(
   const { project, profile } = boundProject(request, dependencies, agentDir)
   if (project.location.kind !== 'ssh') throw new Error('远程项目位置无效')
   const { remoteRoot, canonicalRoot } = project.location
-  const candidate = candidatePath(request.path, remoteRoot, canonicalRoot, request.mode)
+  const candidate = resolveRemoteWorkspaceCandidatePath(
+    request.path,
+    remoteRoot,
+    canonicalRoot,
+    request.mode
+  )
   const session = dependencies.connectHost
     ? await dependencies.connectHost({
         sessionId: request.sessionId,

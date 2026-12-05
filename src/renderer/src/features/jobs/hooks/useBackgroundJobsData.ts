@@ -18,11 +18,20 @@ import type { RemoteProjectUploadJob } from '../../../../../shared/remoteProject
 import type { WrapperRun } from '../../../../../shared/wrapperTypes'
 import { errorMessage } from '../../../../../shared/errorCodes'
 import { sharedWallClockTicker, type WallClockTicker } from '../../../lib/wallClockTicker'
+import type { AgentEventSummary } from '../../../types'
 import { BackgroundJobHistory, backgroundJobHistoryStorage } from '../lib/backgroundJobHistory'
 import { selectBackgroundJobs, type UnifiedBackgroundJob } from '../lib/backgroundJobs'
 import { groupBackgroundJobs } from '../lib/backgroundJobGroups'
+import {
+  applyPlanRunEventToActiveMap,
+  deriveSessionBackgroundActivity,
+  EMPTY_SESSION_BACKGROUND_ACTIVITY,
+  type ActivePlanRunRecord,
+  type SessionBackgroundActivity
+} from '../lib/sessionBackgroundActivity'
 
 const REFRESH_MS = 2000
+const EMPTY_ACTIVE_PLAN_RUNS: ReadonlyMap<string, ActivePlanRunRecord> = new Map()
 
 export type BackgroundJobsData = {
   agentJobs: BackgroundAgentJob[]
@@ -40,6 +49,7 @@ export type BackgroundJobsData = {
 type JobLists = { active: UnifiedBackgroundJob[]; recent: UnifiedBackgroundJob[] }
 type Snapshot = {
   data: BackgroundJobsData
+  activePlanRuns: ReadonlyMap<string, ActivePlanRunRecord>
   jobs: JobLists
   loaded: boolean
   error: string
@@ -123,6 +133,7 @@ export class BackgroundJobsStore {
     this.clearIntervalFn = options.clearInterval ?? ((handle) => globalThis.clearInterval(handle))
     this.state = {
       data: EMPTY,
+      activePlanRuns: EMPTY_ACTIVE_PLAN_RUNS,
       jobs: this.history.select({ active: [], recent: [] }),
       loaded: false,
       error: '',
@@ -330,9 +341,32 @@ export class BackgroundJobsStore {
     for (const listener of this.listeners) listener()
   }
 
+  private handleAgentEvent(event: AgentEventSummary): void {
+    const nextPlanRuns = applyPlanRunEventToActiveMap(this.state.activePlanRuns, event)
+    if (nextPlanRuns !== this.state.activePlanRuns) {
+      this.state = { ...this.state, activePlanRuns: nextPlanRuns }
+      this.emit()
+    }
+    if (
+      event.type === 'agent_execution_background' ||
+      event.type === 'agent_execution_completed' ||
+      event.type === 'plan_run_updated' ||
+      event.type === 'plan_run_finished'
+    ) {
+      void this.refresh()
+    }
+  }
+
   private attachEvents(api: Window['api']): void {
     if (this.unsubscribes) return
     this.unsubscribes = [
+      api.onAgentEvent?.((rawEvent) => {
+        if (typeof rawEvent.type !== 'string') return
+        this.handleAgentEvent(rawEvent as unknown as AgentEventSummary)
+      }),
+      api.onWrapperRunsChanged?.(() => {
+        void this.refresh()
+      }),
       api.onEnvironmentBuildsChanged?.((build) =>
         this.publish({
           ...this.state.data,
@@ -518,6 +552,38 @@ export function runResourceUninstallInBackground({
 /** Uses the same shared poller as the panel without subscribing the app shell. */
 export function refreshBackgroundJobs(): Promise<void> {
   return jobsStore().refresh()
+}
+
+let sessionBackgroundActivitySnapshot: {
+  signature: string
+  bySession: ReadonlyMap<string, SessionBackgroundActivity>
+} = { signature: '', bySession: EMPTY_SESSION_BACKGROUND_ACTIVITY }
+
+function currentSessionBackgroundActivity(): ReadonlyMap<string, SessionBackgroundActivity> {
+  const { data, activePlanRuns } = jobsStore().getSnapshot()
+  const derived = deriveSessionBackgroundActivity({
+    agentJobs: data.agentJobs,
+    shellJobs: data.shellJobs,
+    wrapperRuns: data.wrapperRuns,
+    activePlanRuns
+  })
+  if (derived.signature !== sessionBackgroundActivitySnapshot.signature) {
+    sessionBackgroundActivitySnapshot = derived
+  }
+  return sessionBackgroundActivitySnapshot.bySession
+}
+
+/**
+ * Active background work keyed by Phi session ID and session path.
+ * Reference-stable across 1s wall-clock ticks and unchanged 2s polls.
+ */
+export function useSessionBackgroundActivity(): ReadonlyMap<string, SessionBackgroundActivity> {
+  const store = jobsStore()
+  return useSyncExternalStore(
+    store.subscribe,
+    currentSessionBackgroundActivity,
+    () => EMPTY_SESSION_BACKGROUND_ACTIVITY
+  )
 }
 
 /** Subscribe the toolbar only to count changes, rather than every polling timestamp. */

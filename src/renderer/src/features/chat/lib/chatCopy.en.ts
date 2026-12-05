@@ -285,6 +285,7 @@ export const chatEnglish = {
   allowOnce: 'Allow once',
   allowDirectoryInSession: 'Always allow folder in session',
   allowDirectoryInSessionHint: (dir: string) => `Allow read/search under ${dir} for this session`,
+  outsideProjectPath: (path: string) => `Accessing path outside project: ${path}`,
   approve: 'Approve',
   awaitingUserInput: 'Awaiting user input',
   selectionNeeded: 'Selection needed',

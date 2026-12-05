@@ -10,7 +10,6 @@ import {
   Typography
 } from '@mui/material'
 import { resourceCatalogCopy, resourceUi } from '../../lib/resourceUi'
-import { CATALOG_SCROLLBAR_GUTTER } from './catalogPaging'
 
 export interface CatalogResultRow {
   rowKey: string
@@ -63,14 +62,11 @@ export function CatalogResultsTable({
       data-phi-catalog-table-scroll="true"
       sx={{
         flex: rows.length > 0 ? 1 : '0 0 auto',
-        // The gutter always occupies the layout's right padding, so 10 rows and fewer than 10 share one content edge.
-        width: `calc(100% + ${CATALOG_SCROLLBAR_GUTTER})`,
-        mr: `-${CATALOG_SCROLLBAR_GUTTER}`,
+        width: '100%',
         minWidth: 0,
         alignSelf: 'stretch',
         minHeight: 0,
         overflow: 'auto',
-        scrollbarGutter: 'stable',
         borderRadius: 2
       }}
     >

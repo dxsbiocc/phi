@@ -5,31 +5,58 @@ import { tmpdir } from 'node:os'
 import test from 'node:test'
 
 import { validateRemotePresentedFiles } from '../src/main/agent/deliverables/remote-present-files'
+import { ensureRemoteProjectAnchor } from '../src/main/agent/remote-project-anchor'
+import type { RemoteSshSession } from '../src/main/agent/wrappers/remote-ssh-session'
 import { wrapperJobHostHandlers } from '../src/main/agent/wrappers/composition/job-host-handlers'
 import { WrapperJobManager } from '../src/main/agent/wrappers/composition/job-manager'
 import { WRAPPER_CATALOG_HOST_METHODS } from '../src/main/agent/wrappers/composition/job-types'
 import { writeGffreadFixture } from './helpers/compositionFixtures'
 
-test('remote present validation preserves SSH references and descriptions', async () => {
+test('remote present validation preserves SSH references and descriptions', async (t) => {
   let inspected = 0
-  const files = await validateRemotePresentedFiles(
-    { sessionId: 'phi-session', projectId: 'project' },
+  const agentDir = mkdtempSync(join(tmpdir(), 'phi-remote-services-'))
+  t.after(() => rmSync(agentDir, { recursive: true, force: true }))
+  const identity = { sessionId: 'phi-session', projectId: 'project' }
+  const location = {
+    kind: 'ssh' as const,
+    hostProfileId: 'profile',
+    remoteRoot: '/server/project',
+    canonicalRoot: '/server/project'
+  }
+  const anchor = ensureRemoteProjectAnchor(identity.projectId, agentDir)
+  const dependencies = {
+    agentDir,
+    getManifest: () =>
+      ({
+        kind: 'project',
+        cwd: anchor,
+        projectId: identity.projectId,
+        projectLocation: location
+      }) as never,
+    getProject: () => ({ id: identity.projectId, location }) as never,
+    getHostProfile: () => ({ id: 'profile', label: 'Selected', hostAlias: 'selected' }),
+    connectHost: async () =>
+      ({
+        execBounded: async () => {
+          inspected++
+          return {
+            stdout: 'ok\t31\n',
+            stderr: '',
+            code: 0,
+            signal: null,
+            stdoutTruncated: false,
+            stderrTruncated: false
+          }
+        },
+        close: async () => undefined
+      }) as unknown as RemoteSshSession
+  }
+  const batch = await validateRemotePresentedFiles(
+    identity,
     [{ path: 'reports/final.txt', description: 'Final report' }],
-    {
-      inspect: async (path, identity) => {
-        assert.deepEqual(identity, { sessionId: 'phi-session', projectId: 'project' })
-        assert.equal(path, 'reports/final.txt')
-        inspected++
-        return {
-          path: 'ssh://selected/server/project/reports/final.txt',
-          displayPath: 'reports/final.txt',
-          bytes: 31,
-          identity: '/server/project/reports/final.txt'
-        }
-      }
-    }
+    dependencies
   )
-  assert.deepEqual(files, [
+  assert.deepEqual(batch.files, [
     {
       path: 'ssh://selected/server/project/reports/final.txt',
       displayPath: 'reports/final.txt',
@@ -37,14 +64,15 @@ test('remote present validation preserves SSH references and descriptions', asyn
       description: 'Final report'
     }
   ])
+  assert.deepEqual(batch.rejected, [])
   assert.equal(inspected, 1)
-  await assert.rejects(
-    validateRemotePresentedFiles(
-      { sessionId: 'phi-session', projectId: 'project' },
-      [{ path: '../desktop-file' }],
-      { inspect: async () => assert.fail('invalid path must not be inspected') }
-    )
+  const invalid = await validateRemotePresentedFiles(
+    identity,
+    [{ path: '../desktop-file' }],
+    dependencies
   )
+  assert.equal(invalid.files.length, 0)
+  assert.equal(invalid.rejected.length, 1)
   assert.equal(inspected, 1)
 })
 

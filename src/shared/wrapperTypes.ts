@@ -324,6 +324,9 @@ export interface WrapperRun {
   steps?: WrapperManifestStep[]
   originSessionId?: string
   originAgentRunId?: string
+  /** Derived over desktop IPC when `originSessionId` resolves to a Phi session. */
+  sessionId?: string
+  sessionPath?: string
   /** Why the composition run used this execution target. */
   targetReason?: string
   /** Input source and final server path, retained after the plan/tool call ends. */

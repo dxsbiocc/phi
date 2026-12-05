@@ -102,6 +102,7 @@ test('a finished kernel plan hands the host the full run but forwards only the b
   }
   const binding = {
     logicalSessionId: 'logical-session-1',
+    kernelSessionId: 'kernel-session-1',
     params: { remoteProject: { phiSessionId: 'phi-remote-1' } },
     sink: {
       event: (value: PhiAgentEvent) => {
@@ -133,4 +134,72 @@ test('a finished kernel plan hands the host the full run but forwards only the b
     { phiSessionId: 'phi-remote-1', runId: 'plan-1', status: 'completed' }
   ])
   assert.deepEqual(projected, [{ type: 'plan_run_finished', state }])
+})
+
+test('completed deliverables are projected only from their own kernel session and replay stays host-only', () => {
+  const captured: unknown[] = []
+  const projected: PhiAgentEvent[] = []
+  const binding = {
+    kernelSessionId: 'kernel-session-1',
+    logicalSessionId: 'phi-1',
+    params: {},
+    sink: { event: (value: PhiAgentEvent) => projected.push(value) }
+  } as unknown as SessionBinding
+  const fullState: PlanRunState = {
+    ...state,
+    status: 'completed',
+    spec: {
+      version: 1,
+      goal: 'Write the result',
+      deliverables: ['results/final.txt'],
+      steps: [
+        {
+          id: 'result',
+          title: 'Write result',
+          instructions: 'Write final file',
+          acceptance: 'File exists',
+          dependsOn: [],
+          access: 'write'
+        }
+      ]
+    },
+    steps: {
+      result: {
+        status: 'done',
+        attempts: 1,
+        startedAt: state.createdAt,
+        finishedAt: state.updatedAt,
+        report: { status: 'completed', text: 'Done', missingInputs: [] }
+      }
+    }
+  }
+  const sequence = (candidate: PlanRunState): void => {
+    const payload = {
+      event: 'plan_run_finished',
+      state,
+      fullState: candidate,
+      deliveryReplay: true
+    } as unknown as Record<string, JsonValue>
+    projectKernelEvent(
+      binding,
+      {
+        kind: 'event',
+        seq: 1,
+        type: 'planRun.updated',
+        sessionId: 'kernel-session-1',
+        payload
+      } as KernelEventFrame,
+      payload,
+      (_id, event) => captured.push(event)
+    )
+  }
+  sequence({ ...fullState, sessionId: 'other-session' })
+  assert.equal(captured.length, 0)
+  sequence(fullState)
+  assert.equal(captured.length, 1)
+  assert.equal((captured[0] as { deliveryReplay: boolean }).deliveryReplay, true)
+  assert.deepEqual((captured[0] as { state: PlanRunState }).state.spec.deliverables, [
+    'results/final.txt'
+  ])
+  assert.deepEqual(projected, [], 'historical delivery replay is never a second live plan card')
 })

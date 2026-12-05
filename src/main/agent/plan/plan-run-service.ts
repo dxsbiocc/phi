@@ -5,12 +5,13 @@ import type {
   PlanRunFinishedEvent,
   PlanRunReplanRequest,
   PlanRunState,
-  PlanRunTimelineSnapshot,
-  PlanRunTimelineStepSnapshot,
-  PlanSpec,
-  PlanStep
+  PlanSpec
 } from '../../../shared/planRunTypes'
-import { isResearchPause, PLAN_MAX_REPLANS } from '../../../shared/planRunTypes'
+import {
+  isResearchPause,
+  PLAN_MAX_REPLANS,
+  resolvePlanStepCapabilities
+} from '../../../shared/planRunTypes'
 import type { ScientificAuditPacket } from '../../../shared/scientificAuditTypes'
 import { agentRunCompletions } from './execution/agent-run-completions'
 import { createEngineStepRunner } from './execution/engine-step-runner'
@@ -34,25 +35,22 @@ import {
   type StepEvidenceFingerprint
 } from '../scientific-context/staleness'
 import { analyzeReplanParallelImpact, reducePlanRun } from './model/plan-run-state'
-import {
-  compactTimelineHypotheses,
-  resolvePlanRoundMetadata,
-  summarizeRunHypothesesForTimeline
-} from './model/plan-round-chain'
+import { resolvePlanRoundMetadata } from './model/plan-round-chain'
 import { validatePlanSpec, type PlanSpecValidationResult } from './model/plan-spec'
 import type {
   ApprovedPlanStartGuard,
   PlanRunService,
   PlanRunServiceDependencies,
-  PlanRunServiceStore,
-  TimelineEvent
+  PlanRunServiceStore
 } from './plan-run-service-contract'
+import {
+  deliveryReplaySnapshotEvent,
+  planRunTimelineSnapshot,
+  snapshotEvent
+} from './plan-run-timeline-snapshot'
 import { replanPrompt } from './replan-prompt'
 import { compilePlanProvenanceReport, type PlanProvenanceReportBundle } from './provenance-report'
-import {
-  compileScientificAuditPacket,
-  computeSyncPlanRunAuditSummary
-} from '../verification/scientific-audit-packet'
+import { compileScientificAuditPacket } from '../verification/scientific-audit-packet'
 import {
   listPlanRuns,
   listUnfinishedPlanRuns,
@@ -68,6 +66,7 @@ export type {
   PlanRunServiceDependencies,
   PlanRunServiceStore
 } from './plan-run-service-contract'
+export { planRunTimelineSnapshot }
 
 interface PendingReplan {
   requestId: string
@@ -96,145 +95,31 @@ const defaultStore: PlanRunServiceStore = {
   readEvidenceFingerprints: readPlanRunEvidenceFingerprints
 }
 
-const TIMELINE_MAX_BYTES = 16 * 1024
-const TIMELINE_ENVELOPE_RESERVE_BYTES = 512
-const TIMELINE_PAYLOAD_MAX_BYTES = TIMELINE_MAX_BYTES - TIMELINE_ENVELOPE_RESERVE_BYTES
-const TIMELINE_TEXT_MAX_CHARACTERS = 500
-const TIMELINE_STEP_COMPACTION_LIMITS = [256, 128, 64, 32, 16, 8, 4, 1, 0] as const
 const RUNTIME_UNAVAILABLE_MESSAGE =
   'The conversation runtime is not running; open the conversation to continue the plan.'
 
 function stateFingerprint(state: PlanRunState): string {
   return JSON.stringify([
     state.status,
-    state.spec.steps.map((step) => [step.id, state.steps[step.id]?.status])
+    state.replans,
+    state.spec.steps.map((step) => [
+      step.id,
+      state.steps[step.id]?.status,
+      resolvePlanStepCapabilities(step)
+    ])
   ])
-}
-
-function truncateCharacters(value: string, maxCharacters: number): string {
-  const characters = Array.from(value)
-  return characters.length <= maxCharacters ? value : characters.slice(0, maxCharacters).join('')
-}
-
-function timelineStepSnapshot(state: PlanRunState, step: PlanStep): PlanRunTimelineStepSnapshot {
-  const result = state.steps[step.id]!
-  return {
-    id: step.id,
-    title: step.title,
-    access: step.access,
-    dependsOn: [...step.dependsOn],
-    ...(step.agent ? { agent: step.agent } : {}),
-    status: result.status,
-    attempts: result.attempts,
-    ...(result.agentRunId ? { agentRunId: result.agentRunId } : {}),
-    ...(result.startedAt ? { startedAt: result.startedAt } : {}),
-    ...(result.finishedAt ? { finishedAt: result.finishedAt } : {}),
-    ...(result.report ? { reportStatus: result.report.status } : {}),
-    missingInputs: [...(result.report?.missingInputs ?? [])],
-    ...(result.error
-      ? { error: truncateCharacters(result.error, TIMELINE_TEXT_MAX_CHARACTERS) }
-      : {})
-  }
-}
-
-function timelineRoundMeta(
-  state: PlanRunState,
-  precompiledBundle?: PlanProvenanceReportBundle
-): Pick<
-  PlanRunTimelineSnapshot,
-  'campaignId' | 'roundIndex' | 'parentRunId' | 'researchQuestion' | 'hypotheses'
-> {
-  const campaignId = state.campaignId ?? state.spec.campaignId
-  const roundIndex = state.roundIndex ?? state.spec.roundIndex
-  const parentRunId = state.parentRunId ?? state.spec.parentRunId
-  const hypotheses = summarizeRunHypothesesForTimeline(state, precompiledBundle)
-  return {
-    ...(campaignId ? { campaignId } : {}),
-    ...(roundIndex !== undefined ? { roundIndex } : {}),
-    ...(parentRunId ? { parentRunId } : {}),
-    ...(state.spec.researchQuestion
-      ? {
-          researchQuestion: truncateCharacters(
-            state.spec.researchQuestion,
-            TIMELINE_TEXT_MAX_CHARACTERS
-          )
-        }
-      : {}),
-    ...(hypotheses ? { hypotheses } : {})
-  }
-}
-
-export function planRunTimelineSnapshot(state: PlanRunState): PlanRunTimelineSnapshot {
-  const isCompletedResearch =
-    state.status === 'completed' &&
-    (state.spec.researchQuestion !== undefined || (state.spec.hypotheses?.length ?? 0) > 0)
-  const provenanceBundle = isCompletedResearch
-    ? compilePlanProvenanceReport({ state, includeWrapperStore: false })
-    : undefined
-  const auditSummary = computeSyncPlanRunAuditSummary(state, provenanceBundle)
-  return {
-    id: state.id,
-    status: state.status,
-    ...(state.pause ? { pause: { ...state.pause } } : {}),
-    replans: state.replans,
-    createdAt: state.createdAt,
-    updatedAt: state.updatedAt,
-    goal: truncateCharacters(state.spec.goal, TIMELINE_TEXT_MAX_CHARACTERS),
-    ...timelineRoundMeta(state, provenanceBundle),
-    steps: state.spec.steps.map((step) => timelineStepSnapshot(state, step)),
-    ...(auditSummary ? { auditSummary } : {})
-  }
-}
-
-function compactTimelineStep(
-  step: PlanRunTimelineStepSnapshot,
-  maxCharacters: number
-): PlanRunTimelineStepSnapshot {
-  const maxMissingInputs = maxCharacters === 0 ? 0 : Math.max(1, Math.floor(maxCharacters / 32))
-  return {
-    ...step,
-    title: truncateCharacters(step.title, maxCharacters),
-    ...(step.agent === undefined ? {} : { agent: truncateCharacters(step.agent, maxCharacters) }),
-    ...(step.agentRunId === undefined
-      ? {}
-      : { agentRunId: truncateCharacters(step.agentRunId, maxCharacters) }),
-    missingInputs: step.missingInputs
-      .slice(0, maxMissingInputs)
-      .map((value) => truncateCharacters(value, maxCharacters)),
-    ...(step.error === undefined ? {} : { error: truncateCharacters(step.error, maxCharacters) })
-  }
-}
-
-function eventBytes(event: TimelineEvent): number {
-  return Buffer.byteLength(JSON.stringify(event), 'utf8')
-}
-
-function snapshotEvent(type: string, state: PlanRunState): TimelineEvent {
-  const snapshot = planRunTimelineSnapshot(state)
-  const event = { type, runId: state.id, state: snapshot }
-  if (eventBytes(event) <= TIMELINE_PAYLOAD_MAX_BYTES) return event
-  for (const limit of TIMELINE_STEP_COMPACTION_LIMITS) {
-    const compacted = {
-      ...event,
-      state: {
-        ...snapshot,
-        ...(snapshot.hypotheses
-          ? { hypotheses: compactTimelineHypotheses(snapshot.hypotheses, limit) }
-          : {}),
-        steps: snapshot.steps.map((step) => compactTimelineStep(step, limit))
-      }
-    }
-    if (eventBytes(compacted) <= TIMELINE_PAYLOAD_MAX_BYTES) return compacted
-  }
-  throw new Error(`Plan run ${state.id} exceeds the timeline snapshot limit`)
 }
 
 function emitTimeline<StoredEvent extends Record<string, unknown>>(
   deps: PlanRunServiceDependencies<StoredEvent>,
   type: string,
-  state: PlanRunState
+  state: PlanRunState,
+  deliveryReplay = false
 ): void {
-  const stored = deps.timeline.append(state.sessionId, snapshotEvent(type, state))
+  const event = deliveryReplay
+    ? deliveryReplaySnapshotEvent(type, state)
+    : snapshotEvent(type, state)
+  const stored = deps.timeline.append(state.sessionId, event)
   deps.timeline.broadcast(state.sessionId, stored, state)
 }
 
@@ -485,8 +370,16 @@ class PlanRunServiceImplementation<
     if (this.replanRequests.get(phiSessionId) === request) this.replanRequests.delete(phiSessionId)
   }
 
-  retryStep(phiSessionId: string, runId: string, stepId: string): Promise<PlanRunState> {
-    return this.mutateRun(phiSessionId, runId, () => this.executor.retryStep(runId, stepId))
+  retryStep(
+    phiSessionId: string,
+    runId: string,
+    stepId: string,
+    guidance?: string,
+    source?: 'user' | 'agent'
+  ): Promise<PlanRunState> {
+    return this.mutateRun(phiSessionId, runId, () =>
+      this.executor.retryStep(runId, stepId, guidance, source)
+    )
   }
 
   skipStep(phiSessionId: string, runId: string, stepId: string): Promise<PlanRunState> {
@@ -635,16 +528,16 @@ class PlanRunServiceImplementation<
     if (!request || request.requestId !== requestId || request.cancelling) {
       return { ok: false, errors: ['Plan replan request is no longer active.'] }
     }
-    const result = validatePlanSpec(spec)
+    const result = validatePlanSpec(spec, undefined, { skipCapabilityRequirements: true })
     if (!result.ok) return result
     try {
       const state = await this.requireActive(phiSessionId, request.runId)
-      reducePlanRun(state, {
+      const replacement = reducePlanRun(state, {
         type: 'replace_remaining_steps',
         spec: result.spec,
         at: new Date().toISOString()
       })
-      return result
+      return { ok: true, spec: replacement.spec }
     } catch (error) {
       return { ok: false, errors: [error instanceof Error ? error.message : String(error)] }
     }
@@ -660,7 +553,11 @@ class PlanRunServiceImplementation<
     const state = await this.get(phiSessionId, request.runId)
     if (!state) return null
     const impact = analyzeReplanParallelImpact(state, spec)
-    if (impact.affectedRunningSteps.length === 0 && impact.preservedRunningSteps.length === 0) {
+    if (
+      impact.affectedRunningSteps.length === 0 &&
+      impact.preservedRunningSteps.length === 0 &&
+      !impact.lockedStepIds?.length
+    ) {
       return null
     }
     return impact
@@ -751,12 +648,36 @@ class PlanRunServiceImplementation<
     }
   }
 
-  async replayResearchPauses(phiSessionId: string): Promise<void> {
+  replayResearchPauses(phiSessionId: string): Promise<void> {
+    return this.replayRecoverableEvents(phiSessionId, false)
+  }
+
+  async replayRecoverableEvents(
+    phiSessionId: string,
+    includeCompletedDeliveries: boolean
+  ): Promise<void> {
     // Recovery primes change fingerprints; a waiting question is still actionable even
     // when the step did not change. The desktop tracks actual prompt admission receipts.
-    for (const saved of await this.recoverSession(phiSessionId)) {
+    if (!this.recoveredSessions.has(phiSessionId)) await this.recoverSession(phiSessionId)
+    const savedStates = includeCompletedDeliveries
+      ? this.store.list(phiSessionId)
+      : this.store.listUnfinished(phiSessionId)
+    for (const saved of savedStates) {
       const state = this.executor.get(saved.id) ?? saved
       if (isResearchPause(state)) emitTimeline(this.deps, 'plan_run_updated', state)
+      else if (
+        includeCompletedDeliveries &&
+        state.status === 'completed' &&
+        state.spec.deliverables?.length
+      ) {
+        // Only durable explicit declarations are eligible. This is not a new
+        // completion and must never cause another model-summary turn.
+        try {
+          emitTimeline(this.deps, 'plan_run_finished', state, true)
+        } catch (error) {
+          reportServiceError(this.deps, state.id, 'delivery_replay', error)
+        }
+      }
     }
   }
 
@@ -889,6 +810,7 @@ export function createPlanRunService<StoredEvent extends Record<string, unknown>
     clock: deps.clock ?? (() => new Date().toISOString()),
     ids: deps.ids ?? randomUUID,
     ...(deps.requiresDurableLaunch ? { requiresDurableLaunch: deps.requiresDurableLaunch } : {}),
+    ...(deps.readStepLessons ? { readStepLessons: deps.readStepLessons } : {}),
     verifyStep: ({ sessionId, runId, step, report }) => {
       const spec = executor.get(runId)?.spec
       const needsWorkspace =

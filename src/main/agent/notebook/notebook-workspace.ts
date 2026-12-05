@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { isAbsolute, posix, resolve, sep } from 'node:path'
+import { isAbsolute, posix, resolve, sep, win32 } from 'node:path'
 
 import {
   parseNotebook,
@@ -68,8 +68,28 @@ function notebookConflict(): Error {
   return new Error('Notebook 已在磁盘上变化，请重新打开后再保存')
 }
 
+function isWindowsPath(value: string): boolean {
+  return /^[A-Za-z]:[\\/]/u.test(value) || value.startsWith('\\\\')
+}
+
 function normalizedRelativePath(projectCwd: string, path: string): string {
   if (!path || path.includes('\0')) throw new Error('只能操作当前项目内的 notebook')
+  if (isWindowsPath(projectCwd) || isWindowsPath(path)) {
+    const root = win32.resolve(projectCwd)
+    const target = isWindowsPath(path) ? win32.resolve(path) : win32.resolve(root, path)
+    const rel = win32.relative(root, target)
+    const normalized = posix.normalize(rel.split('\\').join('/'))
+    if (
+      normalized === '.' ||
+      normalized === '..' ||
+      normalized.startsWith('../') ||
+      posix.isAbsolute(normalized) ||
+      isWindowsPath(rel)
+    ) {
+      throw new Error('只能操作当前项目内的 notebook')
+    }
+    return normalized
+  }
   const portablePath = path.split(sep).join('/')
   const portableRoot = projectCwd.split(sep).join('/')
   const candidate =

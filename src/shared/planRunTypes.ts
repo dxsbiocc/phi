@@ -1,5 +1,14 @@
 import type { PlanRunAuditSummary } from './scientificAuditTypes'
 import type { MatrixValueSemantics } from './scientificContextTypes'
+import type { PlanStepAccess, PlanStepCapability } from './kernel-protocol/plan-capabilities'
+export {
+  PLAN_STEP_CAPABILITIES,
+  planStepAccessFromCapabilities,
+  isPlanStepCapabilityCombination,
+  resolvePlanStepCapabilities,
+  type PlanStepAccess,
+  type PlanStepCapability
+} from './kernel-protocol/plan-capabilities'
 
 export const PLAN_SPEC_VERSION = 1 as const
 export const PLAN_DEFAULT_STEP_AGENT = 'PlanStep'
@@ -10,6 +19,9 @@ export const PLAN_MAX_STEP_TITLE_LENGTH = 80
 export const PLAN_MAX_STEP_INSTRUCTIONS_LENGTH = 4_000
 export const PLAN_MAX_STEP_ACCEPTANCE_LENGTH = 1_000
 export const PLAN_MAX_REPORT_SUMMARY_BYTES = 8 * 1_024
+export const PLAN_MAX_RETRY_GUIDANCE_BYTES = 2 * 1_024
+export const PLAN_MAX_FAILURE_HISTORY = 5
+export const PLAN_MAX_AGENT_RETRIES = 2
 export const PLAN_STEP_PROMPT_MAX_BYTES = 30 * 1_024
 export const PLAN_MAX_REPLANS = 2
 export const PLAN_DEFAULT_MAX_CONCURRENT = 3
@@ -39,8 +51,6 @@ export const PLAN_RUN_PAUSE_REASONS = [
   'needs_input',
   'unknown'
 ] as const
-
-export type PlanStepAccess = 'read' | 'write'
 
 export const PLAN_STEP_CHECK_KINDS = [
   'file_exists',
@@ -171,6 +181,8 @@ export interface PlanStep {
   acceptance: string
   dependsOn: string[]
   access: PlanStepAccess
+  /** Explicit independent capabilities for new plans; omitted only for legacy compatibility. */
+  capabilities?: PlanStepCapability[]
   writes?: string[]
   checks?: PlanStepVerificationCheck[]
   inputContracts?: PlanStepInputContract[]
@@ -205,6 +217,8 @@ export interface PlanSpec {
   hypotheses?: PlanHypothesis[]
   /** Optional model-declared ScientificAudit skip or checkpoint placement override. */
   auditDecision?: PlanAuditDecision
+  /** Exact project-relative final files intended for user delivery after plan completion. */
+  deliverables?: string[]
   steps: PlanStep[]
 }
 
@@ -218,6 +232,14 @@ export interface PlanStepReportSummary {
   missingInputs: string[]
 }
 
+export interface PlanStepPreviousAttempt {
+  attempt: number
+  report?: PlanStepReportSummary
+  error?: string
+  /** Optional failure diagnosis or resolution guidance carried into the retried attempt. */
+  guidance?: string
+}
+
 export interface PlanStepState {
   status: PlanStepStatus
   attempts: number
@@ -225,6 +247,12 @@ export interface PlanStepState {
   requestId?: string
   report?: PlanStepReportSummary
   error?: string
+  /** Last failed or interrupted attempt context preserved across retry transitions. */
+  previousAttempt?: PlanStepPreviousAttempt
+  /** Bounded chronological ledger of prior failed/interrupted attempts for this step. */
+  failureHistory?: PlanStepPreviousAttempt[]
+  /** Number of main-agent-initiated retries since the last user retry or step completion. */
+  agentRetries?: number
   startedAt?: string
   finishedAt?: string
   /** Last time the run durably knew this step was alive; used to stop interrupted durations. */
@@ -266,6 +294,7 @@ export interface PlanRunTimelineStepSnapshot {
   id: string
   title: string
   access: PlanStepAccess
+  capabilities?: PlanStepCapability[]
   dependsOn: string[]
   agent?: string
   status: PlanStepStatus
@@ -303,6 +332,10 @@ export interface PlanReplanParallelStepRef {
 export interface PlanReplanParallelImpact {
   affectedRunningSteps: PlanReplanParallelStepRef[]
   preservedRunningSteps: PlanReplanParallelStepRef[]
+  /** Already-started non-running steps retained verbatim by an authoritative replan. */
+  lockedStepIds?: string[]
+  /** Retained historical audit steps that did not successfully complete. */
+  incompleteAuditStepIds?: string[]
 }
 
 export interface ResearchPlanPausedEvent {
@@ -341,6 +374,10 @@ export interface PlanRunFinishedEvent {
   type: 'plan_run_finished'
   runId: string
   state: PlanRunState
+  /** Recovered durable completion; retry delivery without generating another summary. */
+  deliveryReplay?: boolean
+  /** Host-only receipt for final files already presented before automatic continuation. */
+  presentedDeliverables?: string[]
 }
 
 export interface PlanRunSessionInput {
@@ -416,7 +453,7 @@ export type PlanRunEvent =
     }
   | { type: 'pause'; at: string }
   | { type: 'resume'; at: string }
-  | { type: 'retry_step'; stepId: string; at: string }
+  | { type: 'retry_step'; stepId: string; guidance?: string; source?: 'user' | 'agent'; at: string }
   | { type: 'skip_step'; stepId: string; at: string }
   | { type: 'stop'; at: string }
   | { type: 'replace_remaining_steps'; spec: PlanSpec; at: string }

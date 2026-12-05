@@ -192,6 +192,15 @@ test('createPlanReviewRequest forwards valid replanImpact and safely ignores mal
   await handler({ ...baseParams, replanImpact: validImpact }, context)
   assert.deepEqual(capturedInputs.at(-1)?.planReview?.replanImpact, validImpact)
 
+  const historyOnly: PlanReplanParallelImpact = {
+    affectedRunningSteps: [],
+    preservedRunningSteps: [],
+    lockedStepIds: ['step-qc'],
+    incompleteAuditStepIds: ['step-qc']
+  }
+  await handler({ ...baseParams, replanImpact: historyOnly }, context)
+  assert.deepEqual(capturedInputs.at(-1)?.planReview?.replanImpact, historyOnly)
+
   const invalidCandidates: unknown[] = [
     { affectedRunningSteps: [], preservedRunningSteps: [] },
     'not-an-object',

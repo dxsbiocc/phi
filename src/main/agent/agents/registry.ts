@@ -31,6 +31,8 @@ import {
 } from './research-handoff'
 
 import { errorMessage } from '../../../shared/errorCodes'
+import { hostBlockedReport, PlanHostBlockedError } from './plan-host-block'
+import type { PlanStepCapability } from '../../../shared/planRunTypes'
 
 export type AgentRunState = 'queued' | 'running' | 'done' | 'error' | 'cancelled'
 export type FinalAgentRunState = Extract<AgentRunState, 'done' | 'error' | 'cancelled'>
@@ -99,6 +101,7 @@ export type AgentRunFn = (request: AgentRunRequest) => Promise<AgentRunResult>
 export interface AgentLaunchInput {
   agent: string
   access?: 'read' | 'write'
+  capabilities?: PlanStepCapability[]
   displayName?: string
   task: string
   /** Opt-in to a bounded scientific report for this caller-owned question. */
@@ -127,7 +130,7 @@ export interface AgentRunAdmission {
   /** Must durably accept the request before the child can become visible or execute. */
   accept(runId: string, input: AgentLaunchInput): Promise<void>
   /** Must durably bind the accepted request to its child id before execution begins. */
-  started(runId: string, snapshot: AgentRunSnapshot): Promise<void>
+  started(runId: string, snapshot: AgentRunSnapshot, actualTask?: string): Promise<void>
   /** Records an accepted request whose child registration could not be proven. */
   unknown(runId: string, error: unknown): Promise<void>
 }
@@ -165,6 +168,45 @@ interface RunRecord {
 
 export function isFinalAgentRunState(state: unknown): state is FinalAgentRunState {
   return state === 'done' || state === 'error' || state === 'cancelled'
+}
+
+const PRIOR_FAILURE_MEMORY_LIMIT = 3
+const PRIOR_FAILURE_LINE_MAX_CHARS = 400
+
+function isFailedAttemptSnapshot(snapshot: AgentRunSnapshot): boolean {
+  return (
+    snapshot.state === 'error' ||
+    (snapshot.state === 'done' &&
+      (snapshot.reportStatus === 'failed' ||
+        snapshot.reportStatus === 'partial' ||
+        snapshot.reportStatus === 'blocked' ||
+        snapshot.reportStatus === 'not_found'))
+  )
+}
+
+function summarizePriorFailure(record: RunRecord, researchQuestion?: string): string | undefined {
+  const { snapshot } = record
+  if (researchQuestion !== undefined) {
+    if (snapshot.report && record.input.researchQuestion === researchQuestion) {
+      const handoff = readScientificHandoff(
+        snapshot.report,
+        researchQuestion,
+        snapshot.reportStatus
+      )
+      if (handoff.structured) {
+        const parsed = JSON.parse(handoff.text) as { answer?: string; rationale?: string }
+        const detail = [parsed.answer, parsed.rationale].filter(Boolean).join(' ')
+        if (detail) return detail.slice(0, PRIOR_FAILURE_LINE_MAX_CHARS)
+      }
+    }
+    const safeErr = summarizeSpecialistRuntimeError(snapshot.error)
+    return safeErr ?? 'Previous attempt did not produce a valid verified scientific handoff.'
+  }
+  const raw = (snapshot.error || snapshot.report || '').replace(/\s+/g, ' ').trim()
+  if (!raw) return undefined
+  return raw.length > PRIOR_FAILURE_LINE_MAX_CHARS
+    ? `${raw.slice(0, PRIOR_FAILURE_LINE_MAX_CHARS - 1)}…`
+    : raw
 }
 
 function taskForParent(input: AgentLaunchInput): string {
@@ -214,7 +256,7 @@ export class AgentRunRegistry {
       await this.admission.accept(handle.id, admissionInput)
       const snapshot = this.get(handle.id)
       if (!snapshot) throw new Error(`Agent run disappeared during admission: ${handle.id}`)
-      await this.admission.started(handle.id, snapshot)
+      await this.admission.started(handle.id, snapshot, input.task)
       this.pump()
       return handle
     } catch (error) {
@@ -481,16 +523,52 @@ export class AgentRunRegistry {
     }
   }
 
+  private priorFailureMemory(agent: string, excludeId: string, researchQuestion?: string): string {
+    const failed = [...this.runs.values()]
+      .filter(
+        (candidate) =>
+          candidate.snapshot.id !== excludeId &&
+          candidate.snapshot.agent === agent &&
+          (candidate.snapshot.origin ?? 'tool') === 'tool' &&
+          isFailedAttemptSnapshot(candidate.snapshot)
+      )
+      .slice(-PRIOR_FAILURE_MEMORY_LIMIT)
+    if (failed.length === 0) return ''
+    const lines = failed
+      .map((candidate) => {
+        const summary = summarizePriorFailure(candidate, researchQuestion)
+        if (!summary) return undefined
+        const outcome =
+          candidate.snapshot.state === 'error'
+            ? 'error'
+            : (candidate.snapshot.reportStatus ?? 'failed')
+        return `- ${candidate.snapshot.id} (${outcome}): ${summary}`
+      })
+      .filter((line): line is string => line !== undefined)
+    if (lines.length === 0) return ''
+    return [
+      `## Prior failed attempts by ${agent} in this conversation`,
+      'The following earlier attempt(s) did not succeed. Inspect existing workspace files first, avoid repeating these mistakes, and address the underlying cause directly:',
+      ...lines
+    ].join('\n')
+  }
+
   private async execute(record: RunRecord): Promise<void> {
     const { input } = record
     const question = input.researchQuestion
+    const failureMemory =
+      (input.origin ?? 'tool') === 'tool'
+        ? this.priorFailureMemory(input.agent, record.snapshot.id, question)
+        : ''
+    const baseTask = failureMemory ? `${input.task}\n\n${failureMemory}` : input.task
     try {
       const result = await input.runner({
         task:
           question === undefined
-            ? input.task
-            : `${input.task}\n\n${RESEARCH_HANDOFF_PROTOCOL}\nOriginal research question: ${JSON.stringify(question)}`,
+            ? baseTask
+            : `${baseTask}\n\n${RESEARCH_HANDOFF_PROTOCOL}\nOriginal research question: ${JSON.stringify(question)}`,
         ...(input.access ? { access: input.access } : {}),
+        ...(input.capabilities !== undefined ? { capabilities: [...input.capabilities] } : {}),
         ...(question !== undefined ? { researchQuestion: question } : {}),
         ...(input.displayName ? { displayName: input.displayName } : {}),
         ...(input.images?.length ? { images: input.images } : {}),
@@ -502,15 +580,20 @@ export class AgentRunRegistry {
           input.onProgress?.(line, record.snapshot.id)
         },
         onToolStep: (rawStep) => {
-          const step: AgentRunToolStep =
+          const parentStep: AgentRunToolStep =
             question === undefined
               ? rawStep
               : { id: rawStep.id, toolName: rawStep.toolName, status: rawStep.status }
-          if (step.status === 'running' && step.args !== undefined) {
-            this.patch(record, { lastStep: describeToolStart(step.toolName, step.args) })
+          if (parentStep.status === 'running' && parentStep.args !== undefined) {
+            this.patch(record, {
+              lastStep: describeToolStart(parentStep.toolName, parentStep.args)
+            })
           }
-          input.onToolStep?.(step, record.snapshot.id)
-          this.notify((listener) => listener.onStep?.({ ...record.snapshot }, step))
+          input.onToolStep?.(parentStep, record.snapshot.id)
+          // `onStep` feeds the user-facing SubagentSessionView timeline (redacted and
+          // never injected into the parent LLM context), so keep full args/output/timing
+          // even for research runs.
+          this.notify((listener) => listener.onStep?.({ ...record.snapshot }, rawStep))
         },
         onControl: (control) => {
           record.control = control
@@ -540,6 +623,14 @@ export class AgentRunRegistry {
         this.finish(record, { state: 'cancelled', error: error.message })
       } else if (error instanceof AgentTimeoutError) {
         this.finish(record, { state: 'error', error: error.message })
+      } else if (error instanceof PlanHostBlockedError) {
+        const report = hostBlockedReport(question, error.message)
+        this.finish(record, {
+          state: 'done',
+          report: report.text,
+          reportStatus: 'blocked',
+          missingInputs: []
+        })
       } else {
         const diagnostic =
           question === undefined

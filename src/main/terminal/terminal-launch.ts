@@ -1,3 +1,5 @@
+import { isAbsolute, win32 } from 'node:path'
+
 import type { RemoteConnectionConfig } from '../agent/wrappers/remote-ssh-session'
 import { shellQuote, validateHostAlias } from '../agent/wrappers/remote-ssh-session'
 import { buildSshConnectionArgs } from '../agent/workspace-host/ssh-port-forward'
@@ -52,7 +54,7 @@ export function buildSshTerminalLaunch(input: {
   sshExecutable?: string
 }): SshTerminalWorkspaceLaunch {
   const application = input.sshExecutable || 'ssh'
-  if (application !== 'ssh' && !application.startsWith('/')) {
+  if (application !== 'ssh' && !isAbsolute(application) && !win32.isAbsolute(application)) {
     throw new Error('SSH 可执行文件必须是 ssh 或绝对路径')
   }
   return {

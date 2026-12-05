@@ -604,3 +604,39 @@ test('the tool-end guard rejects non-string ids and withRunId only fills a missi
   assert.deepEqual(f.appended, [])
   assert.deepEqual(f.persistedOutputs, [])
 })
+
+test('only the final successful assistant reply contributes run-local declared deliverables', () => {
+  const f = harness()
+  const currentRun = run()
+  const messageEnd = (stopReason: string, text: string): void => {
+    persistSessionEvent(
+      currentRun,
+      phiEvent({
+        type: 'message_end',
+        message: { role: 'assistant', stopReason, content: [{ type: 'text', text }] }
+      }),
+      f.deps
+    )
+  }
+  const text = 'Final report.\n\n<!-- phi:deliverables ["results/report.txt"] -->'
+  messageEnd('toolUse', text)
+  assert.equal(currentRun.finalDeliverablePaths, undefined)
+  messageEnd('stop', text)
+  assert.deepEqual(currentRun.finalDeliverablePaths, ['results/report.txt'])
+  const separateRun = run({ runId: 'run-2' })
+  assert.equal(separateRun.finalDeliverablePaths, undefined)
+  persistSessionEvent(currentRun, phiEvent({ type: 'turn_start' }), f.deps)
+  assert.equal(currentRun.finalDeliverablePaths, undefined)
+  messageEnd('stop', text)
+  messageEnd('stop', 'A revised closing reply without explicit deliverables.')
+  assert.equal(currentRun.finalDeliverablePaths, undefined)
+  messageEnd('stop', text)
+  messageEnd('error', text)
+  assert.equal(currentRun.finalDeliverablePaths, undefined)
+  delete currentRun.recordedFailureMessage
+  messageEnd('aborted', text)
+  assert.equal(currentRun.finalDeliverablePaths, undefined)
+  currentRun.cancelled = true
+  messageEnd('stop', text)
+  assert.equal(currentRun.finalDeliverablePaths, undefined)
+})

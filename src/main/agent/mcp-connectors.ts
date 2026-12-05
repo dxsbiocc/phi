@@ -220,96 +220,104 @@ export function listConnectorCatalog(
     }
   }
 
-  return [...selected.values()]
-    // Connectors whose authorization cannot be completed are hidden unless already configured,
-    // so a configured one can still be inspected and removed.
-    .filter(({ manifest, directoryAuthBlocked }) => !directoryAuthBlocked || manifest.id in servers)
-    .map(
-      ({
-        manifest,
-        registryDir,
-        packageDir,
-        iconAsset,
-        source,
-        notice,
-        overview,
-        directoryAuthBlocked
-      }) => {
-        const connector = manifest.connector
-        const entry = servers[manifest.id]
-        const marker = readManagedMarker(entry)
-        const installedRoot = installedRoots.get(manifest.id)
-        const icon =
-          (installedRoot ? findResourceIcon(installedRoot) : undefined) ??
-          (packageDir ? findResourceIcon(packageDir) : undefined) ??
-          (iconAsset ? registerResourceIconAsset(registryDir, iconAsset) : undefined) ??
-          (installedRoot ? resolveCuratedResourceIcon('mcp', manifest.id) : undefined)
-        const needsNewerApp = manifest.minAppVersion
-          ? semver.lt(appVersion, manifest.minAppVersion)
-          : false
-        const unavailableKind = needsNewerApp
-          ? 'app-version'
-          : directoryAuthBlocked
-            ? 'authorization'
-            : undefined
-        const unavailableReason = needsNewerApp
-          ? `Requires Phi ${manifest.minAppVersion} or later`
-          : directoryAuthBlocked
-            ? 'Authorization is currently unavailable for this Connector'
-            : undefined
-        const result: FeaturedMcpConnector = {
-          id: manifest.id,
-          ...(icon ? { icon } : {}),
-          version: manifest.version,
-          name: manifest.title,
-          description: manifest.summary,
-          publisher: connector.publisher,
-          category: connector.category,
-          signIn:
-            connector.transport === 'http'
-              ? connector.auth === 'none'
-                ? '无需登录'
-                : connector.auth === 'header'
-                  ? '需要 API key'
-                  : '需要登录'
-              : '本地服务',
-          transport: connector.transport,
-          homepageUrl: connector.homepage,
-          minAppVersion: manifest.minAppVersion,
+  return (
+    [...selected.values()]
+      // Connectors whose authorization cannot be completed are hidden unless already configured,
+      // so a configured one can still be inspected and removed.
+      .filter(
+        ({ manifest, directoryAuthBlocked }) => !directoryAuthBlocked || manifest.id in servers
+      )
+      .map(
+        ({
+          manifest,
           registryDir,
-          added: entry !== undefined,
-          unavailableReason,
-          unavailableKind,
-          ...(overview ? { overview } : {}),
-          ...(source ? { source } : {}),
-          ...(notice ? { notice } : {})
-        }
-        if (connector.transport === 'http') {
-          result.auth = connector.auth
-          result.url = connector.url
-          result.oauthAuthorizationOrigin = mcpOAuthAuthorizationOrigin(manifest.id, connector.url)
-          if (connector.auth === 'header') {
-            try {
-              const known = apiKeyConnector(manifest.id)
-              if (known.url === connector.url) result.apiKey = known.apiKey
-            } catch {
-              // Third-party header-auth packages remain visible, but v1 lacks the
-              // fields needed for Phi's provider-specific credential UI.
-            }
+          packageDir,
+          iconAsset,
+          source,
+          notice,
+          overview,
+          directoryAuthBlocked
+        }) => {
+          const connector = manifest.connector
+          const entry = servers[manifest.id]
+          const marker = readManagedMarker(entry)
+          const installedRoot = installedRoots.get(manifest.id)
+          const icon =
+            (installedRoot ? findResourceIcon(installedRoot) : undefined) ??
+            (packageDir ? findResourceIcon(packageDir) : undefined) ??
+            (iconAsset ? registerResourceIconAsset(registryDir, iconAsset) : undefined) ??
+            (installedRoot ? resolveCuratedResourceIcon('mcp', manifest.id) : undefined)
+          const needsNewerApp = manifest.minAppVersion
+            ? semver.lt(appVersion, manifest.minAppVersion)
+            : false
+          const unavailableKind = needsNewerApp
+            ? 'app-version'
+            : directoryAuthBlocked
+              ? 'authorization'
+              : undefined
+          const unavailableReason = needsNewerApp
+            ? `Requires Phi ${manifest.minAppVersion} or later`
+            : directoryAuthBlocked
+              ? 'Authorization is currently unavailable for this Connector'
+              : undefined
+          const result: FeaturedMcpConnector = {
+            id: manifest.id,
+            ...(icon ? { icon } : {}),
+            version: manifest.version,
+            name: manifest.title,
+            description: manifest.summary,
+            publisher: connector.publisher,
+            category: connector.category,
+            signIn:
+              connector.transport === 'http'
+                ? connector.auth === 'none'
+                  ? '无需登录'
+                  : connector.auth === 'header'
+                    ? '需要 API key'
+                    : '需要登录'
+                : '本地服务',
+            transport: connector.transport,
+            homepageUrl: connector.homepage,
+            minAppVersion: manifest.minAppVersion,
+            registryDir,
+            added: entry !== undefined,
+            unavailableReason,
+            unavailableKind,
+            ...(overview ? { overview } : {}),
+            ...(source ? { source } : {}),
+            ...(notice ? { notice } : {})
           }
-        } else {
-          result.environment = connector.environment
-          result.command = connector.command
-          result.args = [...(connector.args ?? [])]
-          if (entry !== undefined) result.environmentState = marker?.pending ? 'not-built' : 'ready'
+          if (connector.transport === 'http') {
+            result.auth = connector.auth
+            result.url = connector.url
+            result.oauthAuthorizationOrigin = mcpOAuthAuthorizationOrigin(
+              manifest.id,
+              connector.url
+            )
+            if (connector.auth === 'header') {
+              try {
+                const known = apiKeyConnector(manifest.id)
+                if (known.url === connector.url) result.apiKey = known.apiKey
+              } catch {
+                // Third-party header-auth packages remain visible, but v1 lacks the
+                // fields needed for Phi's provider-specific credential UI.
+              }
+            }
+          } else {
+            result.environment = connector.environment
+            result.command = connector.command
+            result.args = [...(connector.args ?? [])]
+            if (entry !== undefined)
+              result.environmentState = marker?.pending ? 'not-built' : 'ready'
+          }
+          return result
         }
-        return result
-      }
-    )
-    .sort(
-      (left, right) =>
-        left.category.localeCompare(right.category) || left.name.localeCompare(right.name)
-    )
+      )
+      .sort(
+        (left, right) =>
+          left.category.localeCompare(right.category) || left.name.localeCompare(right.name)
+      )
+  )
 }
 
 /** Installs or upgrades a connector from a built registry or the shipped source tree. */

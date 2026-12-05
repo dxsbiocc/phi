@@ -12,7 +12,7 @@ export type FileTreeRowDescriptor =
   | { id: string; kind: 'truncated'; path: string }
 
 export function fileNameFromPath(path: string): string {
-  return path.split('/').filter(Boolean).pop() ?? path
+  return path.split(/[\\/]+/).filter(Boolean).pop() ?? path
 }
 
 function matchesQuery(entry: FileTreeEntry, normalizedQuery: string): boolean {

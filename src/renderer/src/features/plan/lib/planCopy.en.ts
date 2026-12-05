@@ -18,6 +18,7 @@ export const planEnglish = {
     `Agent selected: ${execute ? 'Plan and execute' : 'Plan'} — ${reason}`,
   goal: 'Goal',
   researchQuestion: 'Research question',
+  finalDeliverables: 'Final deliverables',
   progress: (completed: number, total: number) => `${completed}/${total} completed`,
   runStatus: (status: 'running' | 'paused' | 'completed' | 'stopped') =>
     ({ running: 'Running', paused: 'Paused', completed: 'Completed', stopped: 'Stopped' })[status],
@@ -49,7 +50,36 @@ export const planEnglish = {
   missingInputs: (inputs: string) => `Needs: ${inputs}`,
   listSeparator: ', ',
   accessRead: 'Read',
+  capabilityLabel: (
+    cap: 'read' | 'compute' | 'write',
+    enabled: boolean,
+    editable: boolean,
+    canWrite: boolean
+  ) => {
+    const detail =
+      cap === 'read'
+        ? 'Read permitted files (required)'
+        : cap === 'compute'
+          ? canWrite
+            ? 'Compute: scripts and bounded inspection (subject to tool approvals)'
+            : 'Compute: bounded inspection only'
+          : 'Write or edit workspace files (subject to tool approvals; exclusive within this plan)'
+    return `${detail} · ${enabled ? 'Enabled' : 'Disabled'}${editable ? (enabled ? ' · Click to disable' : ' · Click to enable') : ''}`
+  },
+  capabilityAuditNotice:
+    'Phi revalidates capability edits. Changes to the audit or step graph require another review before execution.',
   accessWrite: 'Write',
+  accessToggleToWrite:
+    'Read-only · Click to allow running scripts/commands and writing workspace files (runs exclusively within this plan)',
+  accessOverriddenToWrite:
+    'Manually set to read & write (runs exclusively within this plan) · Click to restore read-only',
+  accessToggleToRead: 'Read & write · Click to restrict to read-only inspection',
+  accessOverriddenToRead: 'Manually restricted to read-only · Click to restore read & write',
+  accessDowngradeBlockedAlert:
+    'Step {step} ("{title}") declares output files. Locking it to read-only directly would cause validation or execution failure.',
+  accessDowngradeFillNoteAction: 'Fill revision note',
+  accessDowngradeRevisionTemplate:
+    'Please revise Step {step} ({title}) into a read-only inspection step without generating output files.',
   attempts: (count: number) => `${count} attempts`,
   pause: 'Pause',
   resume: 'Resume',
@@ -93,6 +123,7 @@ export const planEnglish = {
   expandSummary: 'Expand plan summary',
   awaitingReview: 'Awaiting review',
   approvedToExecute: 'Approved to execute',
+  approvalRequested: 'User consent recorded (execution not confirmed by this review record)',
   changesRequested: 'Changes requested',
   cancelled: 'Cancelled',
   planReviewHistory: 'Plan review history',
@@ -101,6 +132,8 @@ export const planEnglish = {
   revisionNotes: 'Revision notes:',
   planAwaitingReview: 'Plan awaiting review',
   planAwaitingReviewTitle: 'Plan awaiting review ·',
+  completedReplanStepsLocked:
+    'Previously started historical steps are locked; only remaining steps can be edited.',
   replanImpactWarningTitle: 'Approving this revised plan will stop affected running parallel steps',
   replanImpactAffectedSteps: (steps: string) => `Will stop: ${steps}`,
   replanImpactPreservedSteps: (steps: string) => `Unaffected (will keep running): ${steps}`,

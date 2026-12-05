@@ -16,6 +16,8 @@ import {
   type HomeComposerResources,
   type HomePromptRequest
 } from './components/HomePrompt'
+import { useSessionBackgroundActivity } from '../jobs/hooks/useBackgroundJobsData'
+import { withSessionBackgroundActivity } from '../jobs/lib/sessionBackgroundActivity'
 import { useHomeActivity } from './hooks/useHomeActivity'
 import type { HomeProjectSelection } from './hooks/useHomePrompt'
 import {
@@ -73,6 +75,7 @@ export function HomeView({
   composerResources
 }: HomeViewProps): React.JSX.Element {
   useUiLanguage()
+  const sessionBackgroundActivity = useSessionBackgroundActivity()
   const muiTheme = useTheme()
   const darkTheme = muiTheme.palette.mode === 'dark'
   const prefersReducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
@@ -126,16 +129,29 @@ export function HomeView({
     )
     .join('|')}`
   const activity = useHomeActivity(refreshKey)
-  const recentWork = selectHomeRecentWork(sessions, projectWork, lastClosedSessionPath)
+  const enrichedSessions = sessions.map((session) =>
+    withSessionBackgroundActivity(session, sessionBackgroundActivity)
+  )
+  const enrichedProjectWork = projectWork.map(({ session, project }) => ({
+    session: withSessionBackgroundActivity(session, sessionBackgroundActivity),
+    project
+  }))
+  const recentWork = selectHomeRecentWork(
+    enrichedSessions,
+    enrichedProjectWork,
+    lastClosedSessionPath
+  )
   const allSessions = [
     ...new Map(
-      [...sessions, ...projectWork.map(({ session }) => session)].map((session) => [
+      [...enrichedSessions, ...enrichedProjectWork.map(({ session }) => session)].map((session) => [
         session.path,
         session
       ])
     ).values()
   ]
-  const runningCount = allSessions.filter((session) => session.status === 'running').length
+  const runningCount = allSessions.filter(
+    (session) => session.status === 'running' || Boolean(session.backgroundRunning)
+  ).length
   const attentionCount = allSessions.filter(
     (session) =>
       session.status === 'needs_approval' ||

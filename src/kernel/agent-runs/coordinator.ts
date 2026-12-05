@@ -11,6 +11,7 @@ import type {
   AgentRunListener,
   AgentRunSnapshot
 } from '../../main/agent/agents/registry'
+import type { PlanStepCapability } from '../../shared/planRunTypes'
 import type { KernelAgentRunRuntime } from '../../main/agent/engine/in-process/kernel-services'
 import { agentRunCompletions } from '../../main/agent/plan/execution/agent-run-completions'
 import type { KernelProtocolCore } from '../protocol'
@@ -51,10 +52,16 @@ export class KernelAgentRunCoordinator implements KernelAgentRunRuntime {
     return {
       nextRunId: () => this.receipts.nextRunId(sessionId),
       accept: (runId, input) => this.receipts.accept(sessionId, runId, input),
-      started: async (runId, snapshot) => {
+      started: async (runId, snapshot, actualTask) => {
         await this.receipts.started(sessionId, runId, snapshot)
         const state = this.receipts.getByRun(sessionId, runId, snapshot)
-        if (state) this.emit(KERNEL_EVENT_AGENT_RUN_STARTED, state, sessionId)
+        if (state) {
+          this.emit(
+            KERNEL_EVENT_AGENT_RUN_STARTED,
+            actualTask && actualTask !== state.task ? { ...state, prompt: actualTask } : state,
+            sessionId
+          )
+        }
       },
       unknown: (runId, error) => this.receipts.unknown(sessionId, runId, error)
     }
@@ -114,6 +121,7 @@ export class KernelAgentRunCoordinator implements KernelAgentRunRuntime {
       requestId: string
       agent?: string
       access?: 'read' | 'write'
+      capabilities?: PlanStepCapability[]
       task: string
       researchQuestion?: string
     }

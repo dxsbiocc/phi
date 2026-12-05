@@ -8,26 +8,10 @@ export interface PlanSchedulerOptions {
   maxConcurrent?: number
 }
 
-function normalizePrefix(prefix: string): string {
-  return prefix.replace(/^(?:\.\/)+/, '').replace(/\/+$/, '')
-}
-
-function declaredWrites(step: PlanStep): string[] | null {
-  if (step.access !== 'write' || !step.writes?.length) return null
-  const prefixes = step.writes.map(normalizePrefix).filter(Boolean)
-  return prefixes.length ? prefixes : null
-}
-
-function prefixesOverlap(left: string, right: string): boolean {
-  return left === right || left.startsWith(`${right}/`) || right.startsWith(`${left}/`)
-}
-
-function writesConflict(left: PlanStep, right: PlanStep): boolean {
-  if (left.access !== 'write' || right.access !== 'write') return false
-  const leftWrites = declaredWrites(left)
-  const rightWrites = declaredWrites(right)
-  if (!leftWrites || !rightWrites) return true
-  return leftWrites.some((a) => rightWrites.some((b) => prefixesOverlap(a, b)))
+function mayWrite(step: PlanStep): boolean {
+  // Access is the validated legacy projection. Treat either declaration as
+  // mutating defensively if they ever disagree in recovered in-memory state.
+  return step.access === 'write' || step.capabilities?.includes('write') === true
 }
 
 function dependenciesSatisfied(state: PlanRunState, step: PlanStep): boolean {
@@ -47,26 +31,36 @@ export function selectLaunchableSteps(
   options: PlanSchedulerOptions = {}
 ): string[] {
   if (state.status !== 'running') return []
-  const runningIds = state.spec.steps
-    .filter(
-      (step) =>
-        state.steps[step.id]?.status === 'running' || state.steps[step.id]?.status === 'launching'
-    )
-    .map((step) => step.id)
-  const available = concurrencyLimit(options.maxConcurrent) - runningIds.length
+
+  let activeReaders = 0
+  for (const step of state.spec.steps) {
+    const status = state.steps[step.id]?.status
+    // Unknown launches may still be active. Do not schedule work until the
+    // durable launch has been reconciled, even if the run status is stale.
+    if (status === 'unknown') return []
+    if (status !== 'running' && status !== 'launching') continue
+    if (mayWrite(step)) return []
+    activeReaders += 1
+  }
+
+  const available = concurrencyLimit(options.maxConcurrent) - activeReaders
   if (available <= 0) return []
 
-  const byId = new Map(state.spec.steps.map((step) => [step.id, step]))
-  const activeWrites = runningIds
-    .map((id) => byId.get(id))
-    .filter((step): step is PlanStep => step?.access === 'write')
-  const selected: PlanStep[] = []
+  const selected: string[] = []
   for (const step of state.spec.steps) {
     if (selected.length >= available) break
     if (state.steps[step.id]?.status !== 'pending' || !dependenciesSatisfied(state, step)) continue
-    if (activeWrites.some((active) => writesConflict(step, active))) continue
-    if (selected.some((active) => writesConflict(step, active))) continue
-    selected.push(step)
+
+    // The model's output path claims do not constrain filesystem access, and
+    // we do not have enforced disjoint read/write footprints. A write-capable
+    // step therefore needs exclusive access within this plan. Preserve plan
+    // order: no later ready readers may jump an earlier ready writer.
+    if (mayWrite(step)) {
+      if (activeReaders === 0 && selected.length === 0) return [step.id]
+      break
+    }
+    selected.push(step.id)
   }
-  return selected.map((step) => step.id)
+
+  return selected
 }

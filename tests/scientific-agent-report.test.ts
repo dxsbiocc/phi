@@ -81,8 +81,12 @@ test('research runs publish only compact reports and step metadata, including du
       unknown: async () => assert.fail('admission should succeed')
     }
   })
+  const uiSteps: unknown[] = []
   registry.subscribe({
-    onStep: (run, step) => parentEvents.push(run, step),
+    onStep: (run, step) => {
+      parentEvents.push(run)
+      uiSteps.push(step)
+    },
     onFinish: (run) => {
       finished = run
     }
@@ -114,6 +118,8 @@ test('research runs publish only compact reports and step metadata, including du
   assert.equal(snapshot.reportStatus, 'completed')
   assert.equal(JSON.parse(snapshot.report!).originalQuestion, question)
   assert.doesNotMatch(JSON.stringify([...parentEvents, registry.list()]), new RegExp(rawMarker))
+  // The user-facing subagent tab (`onStep`) keeps tool args/output so users can inspect execution logs.
+  assert.match(JSON.stringify(uiSteps), new RegExp(rawMarker))
 })
 
 test('research execution failures keep process output out of the parent context', async () => {

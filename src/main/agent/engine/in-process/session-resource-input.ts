@@ -25,6 +25,10 @@ export interface SessionResourceSnapshot {
   skills?: unknown[]
   /** The same mutable accepted list that owns the session's delegation tools. */
   phiAgents?: PhiAgentDefinition[]
+  /** Mirrors the actual conditional skill_run registration in child sessions. */
+  skillScriptToolsAvailable?: boolean
+  /** Parent binding captured by each child runner. */
+  agentParentEnvironmentBound?: boolean
 }
 
 type HostRequest = (method: string, params: unknown) => Promise<unknown>

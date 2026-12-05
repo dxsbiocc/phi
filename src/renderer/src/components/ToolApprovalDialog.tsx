@@ -101,6 +101,14 @@ function ToolApprovalDialog({ request, onRespond }: ToolApprovalDialogProps): Re
     request.outsideProject?.readOnly && request.outsideProject.directory
       ? request.outsideProject.directory
       : undefined
+  const displaySummary = [
+    request.outsideProject?.path
+      ? chatCopy.outsideProjectPath(request.outsideProject.path)
+      : undefined,
+    request.summary
+  ]
+    .filter(Boolean)
+    .join('\n')
 
   return (
     <Paper
@@ -169,7 +177,7 @@ function ToolApprovalDialog({ request, onRespond }: ToolApprovalDialogProps): Re
             p: 1.5
           }}
         >
-          {request.summary}
+          {displaySummary}
         </Typography>
         {outsideDirectory && (
           <Typography

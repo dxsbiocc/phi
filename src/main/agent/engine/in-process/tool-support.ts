@@ -1,8 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import type { CreateAgentSessionResult } from '@oh-my-pi/pi-coding-agent'
+import { buildInspectDatasetTool } from '../phi-extension'
 import { PhiTool } from '../types'
 import { BrowserTextVault } from '../../browser/browser-text-vault'
-import { buildScopedPhiToolMap } from '../../agents/tool-resolution'
+import {
+  buildScopedPhiToolMap,
+  supportsScopedInspectionTools,
+  supportsScopedWrapperTools
+} from '../../agents/tool-resolution'
 import { ScriptToolDescriptor } from '../../content/skill-tool-types'
 import { createHostJobClient } from '../../wrappers/composition/job-host-client'
 import { buildWrapperCompositionTools } from '../../wrappers/composition/tools'
@@ -150,7 +155,7 @@ export function phiToolFunctions(
   } = {}
 ): Map<string, PhiTool> {
   let wrapperTools: PhiTool[] = []
-  if (agentName === 'Wrapper' || agentName === 'PlanStep') {
+  if (supportsScopedWrapperTools(agentName)) {
     // Wrapper runs are background jobs owned by the main process; these tools only talk to it.
     // Each run is stamped with the session that started it, so its end can be reported there.
     const jobs = createHostJobClient(requestHost, {
@@ -165,10 +170,14 @@ export function phiToolFunctions(
     })
     wrapperTools = [...buildWrapperCompositionTools(jobs, { agentDir, projectDir: cwd })]
   }
+  const inspectionTools = supportsScopedInspectionTools(agentName)
+    ? [buildInspectDatasetTool({ cwd, loadMode: 'essential' })]
+    : undefined
   const tools = buildScopedPhiToolMap(agentName, {
     wrapper: wrapperTools,
     ...(options.capability ? { capability: options.capability } : {}),
-    ...(options.environment ? { environment: options.environment } : {})
+    ...(options.environment ? { environment: options.environment } : {}),
+    ...(inspectionTools ? { inspection: inspectionTools } : {})
   })
   if (options.skillRun) tools.set(options.skillRun.name, options.skillRun)
   return tools

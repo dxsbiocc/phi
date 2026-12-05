@@ -1,6 +1,8 @@
 export const LOOP_WARN_IDENTICAL_FAILURES = 2
 export const LOOP_BLOCK_IDENTICAL_FAILURES = 2
 export const LOOP_WARN_CONSECUTIVE_ERRORS = 3
+export const LOOP_WARN_READONLY_BLIND_SCAN = 5
+export const LOOP_BLOCK_READONLY_BLIND_SCAN = 8
 export const MAX_PENDING_CALL_ARGS = 128
 
 const MAX_ARG_FINGERPRINT_CHARS = 512
@@ -12,6 +14,10 @@ const POLLING_OR_STATUS_TOOLS = new Set(
   'wait await poll status ask_user_question todo todo_write'.split(' ')
 )
 const POLLING_OR_STATUS_NAME_RE = /(?:^|_)(?:wait|poll|status|watch|progress|logs?)(?:$|_)/iu
+
+const READ_ONLY_SCAN_TOOLS = new Set('read glob grep find ls ast_grep'.split(' '))
+const READ_ONLY_BLIND_SCAN_ERROR_RE =
+  /\b(?:enoent|eacces|eperm|timed?\s*out|timeout)\b|no such file|does not exist|path not found|file not found|outside the current project|did not approve access outside|not mounted|permission denied/iu
 
 const STATE_MODIFYING_TOOLS = new Set(
   (
@@ -77,6 +83,20 @@ function envInspectionToolNames(activeTools: ReadonlySet<string>): string {
   return activeTools.has('check_environment')
     ? '`check_environment` / `env_diagnose`'
     : '`env_diagnose`'
+}
+
+function isRestrictedReadOnlySession(activeTools: ReadonlySet<string>): boolean {
+  return (
+    activeTools.size > 0 &&
+    !activeTools.has('bash') &&
+    !activeTools.has('powershell') &&
+    !activeTools.has('write') &&
+    !activeTools.has('eval')
+  )
+}
+
+function isReadOnlyBlindScanError(toolName: string, resultText: string): boolean {
+  return READ_ONLY_SCAN_TOOLS.has(toolName) && READ_ONLY_BLIND_SCAN_ERROR_RE.test(resultText)
 }
 
 function fnv1aHashHex(text: string): string {
@@ -222,17 +242,54 @@ export function isStateModifyingToolCall(toolName: string, args: unknown): boole
   return STATE_MODIFYING_NAME_RE.test(toolName)
 }
 
+/** Host callback for an actual denied call; warning text is never a blocker. */
+export interface ToolLoopHardBlock {
+  toolCallId: string
+}
+
 export class ToolLoopGuard {
+  // Track only when a caller needs terminal run classification. Exact successful
+  // retries can resolve a block; unrelated tool successes cannot.
+  private readonly unresolvedHardBlocks = new Map<string, ToolLoopHardBlock>()
+  private readonly hardBlockRecoveryCandidates = new Map<string, ToolLoopHardBlock>()
+  private hardBlockOverflow = false
+  constructor(
+    private readonly onHardBlockChange?: (block: ToolLoopHardBlock | undefined) => void
+  ) {}
+
+  private markHardBlocked(input: LoopGuardCheckInput): void {
+    this.markCallBlocked(input.toolCallId)
+    if (!this.onHardBlockChange || !input.toolCallId) return
+    const key = toolCallFingerprint(input.toolName, input.args)
+    const block = { toolCallId: input.toolCallId }
+    if (
+      !this.unresolvedHardBlocks.has(key) &&
+      this.unresolvedHardBlocks.size >= MAX_PENDING_CALL_ARGS
+    )
+      this.hardBlockOverflow = true
+    else this.unresolvedHardBlocks.set(key, block)
+    this.onHardBlockChange(block)
+  }
+
+  private resolveHardBlock(callKey: string, candidate: ToolLoopHardBlock | undefined): void {
+    if (!candidate || this.unresolvedHardBlocks.get(callKey) !== candidate) return
+    this.unresolvedHardBlocks.delete(callKey)
+    if (!this.hardBlockOverflow && this.unresolvedHardBlocks.size === 0)
+      this.onHardBlockChange?.(undefined)
+  }
   private readonly callFailures = new Map<string, number>()
   private readonly errorStreaks = new Map<string, { errorKey: string; count: number }>()
   private readonly blockedCallIds = new Set<string>()
   private readonly pendingCallArgs = new Map<string, unknown>()
+  private readOnlyBlindScanErrors = 0
 
   reset(): void {
     this.callFailures.clear()
     this.errorStreaks.clear()
     this.blockedCallIds.clear()
     this.pendingCallArgs.clear()
+    this.hardBlockRecoveryCandidates.clear()
+    this.readOnlyBlindScanErrors = 0
   }
 
   markCallBlocked(toolCallId: string | undefined): void {
@@ -245,16 +302,19 @@ export class ToolLoopGuard {
       this.blockedCallIds.delete(oldest)
     }
     this.pendingCallArgs.delete(toolCallId)
+    this.hardBlockRecoveryCandidates.delete(toolCallId)
   }
 
   private rememberPendingCallArgs(toolCallId: string | undefined, args: unknown): void {
     if (!toolCallId) return
     this.pendingCallArgs.delete(toolCallId)
+    this.hardBlockRecoveryCandidates.delete(toolCallId)
     this.pendingCallArgs.set(toolCallId, args)
     while (this.pendingCallArgs.size > MAX_PENDING_CALL_ARGS) {
       const oldest = this.pendingCallArgs.keys().next().value
       if (oldest === undefined) break
       this.pendingCallArgs.delete(oldest)
+      this.hardBlockRecoveryCandidates.delete(oldest)
     }
   }
 
@@ -270,13 +330,30 @@ export class ToolLoopGuard {
       this.rememberPendingCallArgs(input.toolCallId, input.args)
       return undefined
     }
+    if (
+      isRestrictedReadOnlySession(input.activeTools) &&
+      READ_ONLY_SCAN_TOOLS.has(input.toolName) &&
+      this.readOnlyBlindScanErrors >= LOOP_BLOCK_READONLY_BLIND_SCAN
+    ) {
+      this.markHardBlocked(input)
+      const inspectHint = input.activeTools.has('inspect_dataset')
+        ? ' Use `inspect_dataset` on existing workspace files if tabular summary stats are needed, or'
+        : ''
+      return (
+        `Phi loop guard blocked further read-only blind scanning (\`${input.toolName}\` after ${this.readOnlyBlindScanErrors} path/search failures): ` +
+        'this read-only session has no `bash`, Python/R execution, or `write` tools.' +
+        `${inspectHint} stop probing missing/outside paths immediately and return your final report with \`status: "blocked"\` naming the required execution capability or missing input (or call \`ask_user_question\` if available).`
+      )
+    }
     const callKey = toolCallFingerprint(input.toolName, input.args)
     const priorFailures = this.callFailures.get(callKey) ?? 0
     if (priorFailures < LOOP_BLOCK_IDENTICAL_FAILURES) {
       this.rememberPendingCallArgs(input.toolCallId, input.args)
+      const block = this.unresolvedHardBlocks.get(callKey)
+      if (block && input.toolCallId) this.hardBlockRecoveryCandidates.set(input.toolCallId, block)
       return undefined
     }
-    this.markCallBlocked(input.toolCallId)
+    this.markHardBlocked(input)
     const envTools = envInspectionToolNames(input.activeTools)
     return (
       `Phi loop guard blocked a redundant repeat of \`${input.toolName}\`: this exact invocation has already failed ` +
@@ -289,15 +366,21 @@ export class ToolLoopGuard {
 
   recordToolResult(input: LoopGuardResultInput): string | undefined {
     const preRewriteArgs = this.takePendingCallArgs(input.toolCallId)
+    const recoveryCandidate = input.toolCallId
+      ? this.hardBlockRecoveryCandidates.get(input.toolCallId)
+      : undefined
+    if (input.toolCallId) this.hardBlockRecoveryCandidates.delete(input.toolCallId)
     if (input.toolCallId && this.blockedCallIds.delete(input.toolCallId)) return undefined
     const effectiveArgs = preRewriteArgs !== undefined ? preRewriteArgs : input.args
     const callKey = toolCallFingerprint(input.toolName, effectiveArgs)
     if (!input.isError) {
+      this.resolveHardBlock(callKey, recoveryCandidate)
       this.callFailures.delete(callKey)
       this.errorStreaks.delete(input.toolName)
       if (isStateModifyingToolCall(input.toolName, effectiveArgs)) {
         this.callFailures.clear()
         this.errorStreaks.clear()
+        this.readOnlyBlindScanErrors = 0
       }
       return undefined
     }
@@ -315,11 +398,31 @@ export class ToolLoopGuard {
     const nextErrorCount = previous && previous.errorKey === errorKey ? previous.count + 1 : 1
     this.errorStreaks.set(input.toolName, { errorKey, count: nextErrorCount })
 
+    const readOnlyScanFailure =
+      isRestrictedReadOnlySession(input.activeTools) &&
+      isReadOnlyBlindScanError(input.toolName, input.resultText)
+    if (readOnlyScanFailure) {
+      this.readOnlyBlindScanErrors += 1
+    }
+
     const identicalRepeat = nextCallCount >= LOOP_WARN_IDENTICAL_FAILURES
     const repeatedErrorStreak = nextErrorCount >= LOOP_WARN_CONSECUTIVE_ERRORS
-    if (!identicalRepeat && !repeatedErrorStreak) return undefined
+    const blindScanThrashing =
+      readOnlyScanFailure && this.readOnlyBlindScanErrors >= LOOP_WARN_READONLY_BLIND_SCAN
+
+    if (!identicalRepeat && !repeatedErrorStreak && !blindScanThrashing) return undefined
 
     const envTools = envInspectionToolNames(input.activeTools)
+    if (blindScanThrashing) {
+      const inspectNote = input.activeTools.has('inspect_dataset')
+        ? ' Use `inspect_dataset` for fast tabular/matrix summaries, or'
+        : ''
+      return (
+        `Loop guard warning: ${this.readOnlyBlindScanErrors} read-only path/search calls have failed in this restricted read-only session (no \`bash\`, script execution, or \`write\` tools available).` +
+        `${inspectNote} Stop blind-scanning missing or outside-project paths; if completing this task requires script execution or missing files, finish immediately with \`status: "blocked"\` and state what is needed.`
+      )
+    }
+
     if (identicalRepeat) {
       const blockNote = isPollingOrStatusTool(input.toolName)
         ? 'Stop repeating the same failing check.'

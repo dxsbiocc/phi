@@ -1,3 +1,4 @@
+import type { PlanStepCapability } from '../../../../shared/planRunTypes'
 import { parseAgentReport, type AgentReport } from '../../agents/report'
 import type { AgentRunCompletion, AgentRunCompletions } from './agent-run-completions'
 import type { StepOutcome, StepRunHandle, StepRunner, StepRunnerStartInput } from './step-runner'
@@ -7,6 +8,7 @@ interface EngineAgentRuns {
     sessionId: string
     agent?: string
     access?: 'read' | 'write'
+    capabilities?: PlanStepCapability[]
     task: string
     researchQuestion?: string
     requestId?: string
@@ -69,6 +71,7 @@ class EngineStepRunner implements StepRunner {
       sessionId: runtimeSessionId,
       ...(input.agent ? { agent: input.agent } : {}),
       ...(input.access ? { access: input.access } : {}),
+      ...(input.capabilities !== undefined ? { capabilities: [...input.capabilities] } : {}),
       ...(input.requestId ? { requestId: input.requestId } : {}),
       ...(input.researchQuestion ? { researchQuestion: input.researchQuestion } : {}),
       task: input.task

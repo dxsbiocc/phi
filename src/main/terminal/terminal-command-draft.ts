@@ -221,11 +221,13 @@ export function buildTerminalDraftPrompt(input: {
     platform:
       input.host === 'ssh'
         ? 'remote POSIX shell over SSH'
-        : process.platform === 'win32'
-          ? 'Windows'
-          : process.platform === 'linux'
-            ? 'Linux'
-            : 'macOS',
+        : input.shell.startsWith('wsl:')
+          ? 'Linux (WSL2)'
+          : process.platform === 'win32'
+            ? 'Windows'
+            : process.platform === 'linux'
+              ? 'Linux'
+              : 'macOS',
     ...(input.selection !== undefined
       ? {
           selection: input.selection,

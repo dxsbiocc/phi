@@ -4,6 +4,7 @@ import type {
   PlanSpec
 } from '../../../../shared/planRunTypes'
 import type { AgentRunAdmission, AgentRunListener, AgentRunSnapshot } from '../../agents/registry'
+import type { PlanSpecValidationResult } from '../../plan/model/plan-spec'
 
 /**
  * Electron-free ownership hooks supplied only by the unified kernel adapter.
@@ -19,6 +20,19 @@ export interface KernelPlanRuntime {
   cancelled(sessionId: string, replanRequestId?: string): void
   hasActiveWork?(sessionId: string): boolean
   hasUnfinishedPlan?(sessionId: string): boolean
+  get?(sessionId: string, runId: string): Promise<PlanRunState | null>
+  validateReplanProposal?(
+    sessionId: string,
+    replanRequestId: string,
+    spec: PlanSpec
+  ): Promise<PlanSpecValidationResult>
+  retryStep?(
+    sessionId: string,
+    runId: string,
+    stepId: string,
+    guidance?: string,
+    source?: 'user' | 'agent'
+  ): Promise<PlanRunState>
   previewReplanImpact?(
     sessionId: string,
     replanRequestId: string,

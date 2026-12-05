@@ -430,3 +430,215 @@ test('a failed research wake admission can replay; admitted or explicitly dismis
     )
   })
 })
+
+test('completed deliverables survive partial durable receipt and replay without another summary', async () => {
+  await withPhiDir(async () => {
+    const { sessionId, cwd } = remoteSession()
+    const event = finishedPlan('kernel-session-route')
+    event.state.spec.deliverables = ['results/a.txt', 'results/b.txt']
+    // Simulate a crash after the finish card and the first file event were persisted.
+    appendSessionEvent(sessionId, {
+      type: 'plan_run_finished',
+      runId: event.runId,
+      state: planRunTimelineSnapshot(event.state)
+    })
+    function persistFile(displayPath: string): void {
+      appendSessionEvent(sessionId, {
+        type: 'files_presented',
+        runId: event.runId,
+        toolCallId: 'plan-deliverables',
+        files: [{ path: '/remote/project/' + displayPath, displayPath, bytes: 1 }]
+      })
+    }
+    persistFile('results/a.txt')
+    let checks = 0
+    let reads = 0
+    const bind = (): ReturnType<typeof createKernelPlanRunCompletion> =>
+      createKernelPlanRunCompletion({
+        timeline: {
+          read: (id) => {
+            reads += 1
+            return readSessionEvents(id)
+          },
+          append: appendSessionEvent
+        },
+        snapshot: planRunTimelineSnapshot,
+        continueConversation: () => assert.fail('A replay must not wake a second summary'),
+        presentDeliverables: async (_id, deliveredEvent, prior) => {
+          checks += 1
+          assert.equal(deliveredEvent.runId, event.runId)
+          assert.deepEqual(prior, ['results/a.txt'])
+          persistFile('results/b.txt')
+          return ['results/b.txt']
+        }
+      })
+    const completion = bind()
+    assert.equal(completion.handleFinished(sessionId, event), false)
+    assert.equal(completion.handleFinished(sessionId, event), false)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    assert.equal(checks, 1)
+    assert.equal(
+      reads,
+      1,
+      'one read for existing finish/receipt check; in-flight replay reads nothing'
+    )
+    assert.equal(bind().handleFinished(sessionId, event), false)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    assert.equal(checks, 1)
+    assert.equal(reads, 2)
+    const events = readSessionEvents(sessionId)
+    assert.equal(events.filter((stored) => stored.type === 'plan_run_finished').length, 1)
+    assert.equal(events.filter((stored) => stored.type === 'plan_delivery_settled').length, 1)
+    assert.equal(events.filter((stored) => stored.type === 'files_presented').length, 2)
+    assert.equal(
+      timelineItems(sessionId, cwd).filter((item) => item.role === 'presented_files').length,
+      2
+    )
+  })
+})
+
+test('transient plan delivery failure wakes initial summary once but stays retryable on replay', async () => {
+  await withPhiDir(async () => {
+    const { sessionId } = remoteSession()
+    const event = finishedPlan('kernel-session-route')
+    event.state.spec.deliverables = ['results/final.txt']
+    let checks = 0
+    let continuations = 0
+    let errors = 0
+    const completion = createKernelPlanRunCompletion({
+      timeline: { read: readSessionEvents, append: appendSessionEvent },
+      snapshot: planRunTimelineSnapshot,
+      continueConversation: (_id, continuedEvent) => {
+        continuations += 1
+        assert.deepEqual(continuedEvent.presentedDeliverables, [])
+      },
+      onDeliveryError: () => {
+        errors += 1
+      },
+      presentDeliverables: async (_id, _event, prior) => {
+        checks += 1
+        assert.deepEqual(prior, [])
+        if (checks === 1) throw new Error('temporary inspection failure')
+        // All declarations rejected is a valid settled result, not a transport fault.
+        return []
+      }
+    })
+    assert.equal(completion.handleFinished(sessionId, event), true)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    assert.equal(continuations, 1)
+    assert.equal(errors, 1)
+    assert.equal(
+      readSessionEvents(sessionId).some((stored) => stored.type === 'plan_delivery_settled'),
+      false
+    )
+    assert.equal(completion.handleFinished(sessionId, event), false)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    assert.equal(continuations, 1)
+    assert.equal(checks, 2)
+    assert.equal(
+      readSessionEvents(sessionId).filter((stored) => stored.type === 'plan_delivery_settled')
+        .length,
+      1
+    )
+    assert.equal(completion.handleFinished(sessionId, event), false)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    assert.equal(checks, 2)
+  })
+})
+
+test('replaying 100 settled plans uses one history read and no additional filesystem inspections', async () => {
+  await withPhiDir(async () => {
+    const { sessionId } = remoteSession()
+    const oldPlans = Array.from({ length: 100 }, (_, index) => {
+      const event = finishedPlan('kernel-session-route')
+      event.deliveryReplay = true
+      event.runId = event.state.id = 'settled-plan-' + index
+      event.state.spec.deliverables = ['results/final.txt']
+      appendSessionEvent(sessionId, {
+        type: 'plan_run_finished',
+        runId: event.runId,
+        state: planRunTimelineSnapshot(event.state)
+      })
+      appendSessionEvent(sessionId, { type: 'plan_delivery_settled', runId: event.runId })
+      return event
+    })
+    let reads = 0
+    let inspections = 0
+    const completion = createKernelPlanRunCompletion({
+      timeline: {
+        read: (id) => {
+          reads += 1
+          return readSessionEvents(id)
+        },
+        append: appendSessionEvent
+      },
+      snapshot: planRunTimelineSnapshot,
+      continueConversation: () => assert.fail('Replay must never wake an agent'),
+      presentDeliverables: async () => {
+        inspections += 1
+        return []
+      }
+    })
+    for (const event of oldPlans) assert.equal(completion.handleFinished(sessionId, event), false)
+    assert.equal(reads, 1)
+    assert.equal(inspections, 0)
+    // A plan completed while the desktop was offline: no finish card or file receipt exists.
+    const pending = finishedPlan('kernel-session-route')
+    pending.deliveryReplay = true
+    pending.state.spec.deliverables = ['results/offline.txt']
+    assert.equal(completion.handleFinished(sessionId, pending), true)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    assert.equal(inspections, 1)
+    assert.equal(reads, 1)
+    assert.equal(completion.handleFinished(sessionId, pending), false)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    assert.equal(inspections, 1)
+    assert.equal(reads, 1)
+  })
+})
+
+test('partial file append during a failed inspection invalidates the session receipt cache', async () => {
+  await withPhiDir(async () => {
+    const { sessionId } = remoteSession()
+    const event = finishedPlan('kernel-session-route')
+    event.state.spec.deliverables = ['results/a.txt', 'results/b.txt']
+    event.deliveryReplay = true
+    let reads = 0
+    let attempts = 0
+    const completion = createKernelPlanRunCompletion({
+      timeline: {
+        read: (id) => {
+          reads += 1
+          return readSessionEvents(id)
+        },
+        append: appendSessionEvent
+      },
+      snapshot: planRunTimelineSnapshot,
+      continueConversation: () => assert.fail('Replay must never wake an agent'),
+      presentDeliverables: async (_id, _event, prior) => {
+        attempts += 1
+        if (attempts === 1) {
+          assert.deepEqual(prior, [])
+          appendSessionEvent(sessionId, {
+            type: 'files_presented',
+            runId: event.runId,
+            toolCallId: 'plan-deliverables',
+            files: [{ path: '/remote/results/a.txt', displayPath: 'results/a.txt', bytes: 1 }]
+          })
+          throw new Error('second batch unavailable')
+        }
+        assert.deepEqual(prior, ['results/a.txt'])
+        return []
+      }
+    })
+    assert.equal(completion.handleFinished(sessionId, event), true)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    assert.equal(reads, 1)
+    assert.equal(completion.handleFinished(sessionId, event), false)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    assert.equal(reads, 2)
+    assert.equal(attempts, 2)
+    assert.equal(completion.handleFinished(sessionId, event), false)
+    assert.equal(reads, 2)
+  })
+})

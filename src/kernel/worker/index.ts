@@ -47,6 +47,7 @@ import {
   updateKernelSessionSelection
 } from './completion-metadata'
 import { rejectKernelAuthPrompt } from './auth-prompt'
+import { readEnabledStepProceduralLessons } from '../../main/agent/memory/step-lessons'
 
 const KERNEL_ABORT_CHILDREN_TIMEOUT_MS = 3_500
 
@@ -135,7 +136,22 @@ export function createWorkerKernelAdapter(
       if (typeof inputCwd === 'string' && inputCwd.length > 0) return inputCwd
       const persistentCwd = durableSessions.get(sessionId)?.manifest.cwd
       return typeof persistentCwd === 'string' && persistentCwd.length > 0 ? persistentCwd : null
-    }
+    },
+    (sessionId) =>
+      readEnabledStepProceduralLessons({
+        // The session's effective Project Memory policy is captured at session
+        // creation/open, exactly as for main-agent memory injection and ingest.
+        memoryPolicy: () => sessionCreateInputs.get(sessionId)?.memory,
+        readSnapshot: async () => {
+          const cwd = sessionCreateInputs.get(sessionId)?.cwd
+          if (!boundCore || typeof cwd !== 'string' || !cwd) return undefined
+          return boundCore.requestHost(
+            'memory.read',
+            { runtimeSessionId: sessionId, cwd },
+            { sessionId }
+          )
+        }
+      })
   )
   kernelServices.agentRuns = agentRuns
   kernelServices.plans = plans
@@ -508,9 +524,9 @@ export function createWorkerKernelAdapter(
         try {
           const wasLoaded = sessionKinds.get(sessionId) === 'persistent'
           await openPersistentSession(sessionId, resources, callContext.hostCapabilities)
-          // A warm kernel already recovered the plan; the reconnecting desktop may
-          // still be waiting for a question which its previous process never sent.
-          if (wasLoaded) await plans.replayResearchPauses(sessionId)
+          // A warm rebind may have lost an earlier event before desktop binding.
+          // The desktop's durable receipt index suppresses already delivered plans.
+          if (wasLoaded) await plans.replayRecoverableEvents(sessionId)
           return { sessionId }
         } catch (error) {
           if (error instanceof SessionWriterBusyError) {

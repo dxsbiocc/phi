@@ -29,13 +29,20 @@ function phiSessionIdForBinding(binding: SessionBinding): string {
   )
 }
 
-function planRunFinishedEvent(state: JsonValue | undefined): PlanRunFinishedEvent | null {
+function planRunFinishedEvent(
+  state: JsonValue | undefined,
+  kernelSessionId: string
+): PlanRunFinishedEvent | null {
   if (state === undefined || state === null || typeof state !== 'object' || Array.isArray(state)) {
     return null
   }
   const runId = (state as { id?: unknown }).id
   if (typeof runId !== 'string' || !runId) return null
-  return { type: 'plan_run_finished', runId, state: state as unknown as PlanRunState }
+  const full = state as unknown as PlanRunState
+  if (full.sessionId !== kernelSessionId) return null
+  // Only normalized, terminal plan state can authorize automatic file presentation.
+  const validated = full.spec?.deliverables !== undefined ? validatePlanRunState(state) : full
+  return validated ? { type: 'plan_run_finished', runId, state: validated } : null
 }
 
 function isPlanRunStatus(value: unknown): value is PlanRunStatus {
@@ -83,7 +90,7 @@ function projectPlanRunEvent(
     snapshot?: PlanRunTimelineSnapshot
   ) => void
 ): void {
-  const { event: planEvent, fullState, ...rendererPayload } = payload
+  const { event: planEvent, fullState, deliveryReplay, ...rendererPayload } = payload
   const type = stringValue(planEvent) ?? 'plan_run_updated'
   if (type === 'plan_run_updated' && onResearchPlanUpdate) {
     const snapshot = rendererPayload.state
@@ -104,10 +111,14 @@ function projectPlanRunEvent(
     }
   }
   if (type === 'plan_run_finished' && onPlanRunFinished) {
-    const finished = planRunFinishedEvent(fullState)
-    if (finished) onPlanRunFinished(phiSessionIdForBinding(binding), finished)
+    const finished = planRunFinishedEvent(fullState, binding.kernelSessionId)
+    if (finished)
+      onPlanRunFinished(
+        phiSessionIdForBinding(binding),
+        deliveryReplay === true ? { ...finished, deliveryReplay: true } : finished
+      )
   }
-  binding.sink.event({ type, ...rendererPayload } as PhiAgentEvent)
+  if (deliveryReplay !== true) binding.sink.event({ type, ...rendererPayload } as PhiAgentEvent)
 }
 
 export function projectKernelEvent(

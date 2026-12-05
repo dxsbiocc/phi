@@ -92,17 +92,19 @@ function CompactSessionModeTrigger({
   const { color, iconColor } = sessionModeColors(useTheme(), option)
   return (
     <Tooltip title={label} enterDelay={400}>
-      <IconButton
-        size="small"
-        data-testid="gui-e2e-session-mode-trigger"
-        aria-label={label}
-        aria-describedby={popoverId}
-        disabled={disabled}
-        onClick={onOpen}
-        sx={{ ...compactComposerIconButtonSx, color }}
-      >
-        <Icon color={iconColor} size={COMPOSER_ICON_SIZE} />
-      </IconButton>
+      <span style={{ display: 'inline-flex' }}>
+        <IconButton
+          size="small"
+          data-testid="gui-e2e-session-mode-trigger"
+          aria-label={label}
+          aria-describedby={popoverId}
+          disabled={disabled}
+          onClick={onOpen}
+          sx={{ ...compactComposerIconButtonSx, color }}
+        >
+          <Icon color={iconColor} size={COMPOSER_ICON_SIZE} />
+        </IconButton>
+      </span>
     </Tooltip>
   )
 }
@@ -262,7 +264,7 @@ export function SessionModeSelector({
         onClose={close}
         anchorOrigin={{ vertical: 'top', horizontal: 'left' }}
         transformOrigin={{ vertical: 'bottom', horizontal: 'left' }}
-        slotProps={{ paper: { sx: { width: 264, maxWidth: 'calc(100vw - 32px)' } } }}
+        slotProps={{ paper: { sx: { width: 304, maxWidth: 'calc(100vw - 32px)' } } }}
       >
         <SessionModeMenu
           options={options}

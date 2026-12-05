@@ -44,6 +44,10 @@ export interface WrapperCompositionEntry {
   componentDir: string
   /** Bounded module family root, derived from the provider/family layout. */
   familyDir?: string
+  /** Tool family name for modules (e.g. `deeptools` from `modules/nf-core/deeptools/plotheatmap`). */
+  toolFamily?: string
+  /** Stable icon seed shared across every subcommand of a module tool family. */
+  familyIconKey?: string
   /** Installed package owner; absent for user-authored wrappers. */
   packageId?: string
   /** Stable identifier for the existing wrapper enablement API. */
@@ -138,6 +142,12 @@ function scanCompositionRoot(
         const familyParts = relative(rootDir, componentDir).split(/[\\/]/)
         const familyDir =
           familyParts.length >= 2 ? join(rootDir, ...familyParts.slice(0, 2)) : undefined
+        const toolFamily =
+          componentRoot === 'modules' && familyParts.length >= 2 ? familyParts[1] : undefined
+        const familyIconKey =
+          componentRoot === 'modules' && familyParts.length >= 2
+            ? `module-${familyParts[0]}-${familyParts[1]}`
+            : undefined
         const path = relative(root, wrapperYamlPath).split('\\').join('/')
         const packageId = packageByPath?.get(path)
         entries.push({
@@ -145,6 +155,8 @@ function scanCompositionRoot(
           wrapperDir,
           componentDir,
           ...(familyDir ? { familyDir } : {}),
+          ...(toolFamily ? { toolFamily } : {}),
+          ...(familyIconKey ? { familyIconKey } : {}),
           ...(packageId ? { packageId } : {})
         })
       } catch {
@@ -290,7 +302,10 @@ function fallbackWrapperIcon(
   selectedPackages: ReadonlySet<string>
 ): ResourceIconRef | undefined {
   if (entry.enablementId && !selectedPackages.has(entry.enablementId)) return undefined
-  return resolveCuratedResourceIcon('wrapper', entry.enablementId ?? entry.manifest.id)
+  return resolveCuratedResourceIcon(
+    'wrapper',
+    entry.familyIconKey ?? entry.enablementId ?? entry.manifest.id
+  )
 }
 
 /** Includes disabled wrappers so the renderer can explain and change package enablement. */
@@ -307,6 +322,7 @@ export function listWrapperCompositionCatalogStatus(
     return {
       ...entry.manifest,
       ...(icon ? { icon } : {}),
+      ...(entry.toolFamily ? { toolFamily: entry.toolFamily } : {}),
       ...(entry.packageId ? { packageId: entry.packageId } : {}),
       ...(entry.enablementId
         ? {

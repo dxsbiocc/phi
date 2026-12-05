@@ -1,7 +1,11 @@
 import { randomUUID } from 'node:crypto'
 
 import type { JsonValue } from '../../../shared/kernel-protocol'
-import type { PlanRunReplanRequest, PlanRunState } from '../../../shared/planRunTypes'
+import type {
+  PlanRunReplanRequest,
+  PlanRunState,
+  PlanStepCapability
+} from '../../../shared/planRunTypes'
 import type { RoutedPlanRunOperations, RoutedSessionDriver } from './session-routing-engine'
 import type {
   RuntimeModel,
@@ -209,6 +213,7 @@ export class KernelRoutedSessionDriver implements RoutedSessionDriver {
     start: async (params: {
       agent?: string
       access?: 'read' | 'write'
+      capabilities?: PlanStepCapability[]
       task: string
       researchQuestion?: string
       requestId: string
@@ -218,6 +223,7 @@ export class KernelRoutedSessionDriver implements RoutedSessionDriver {
           requestId: params.requestId,
           ...(params.agent ? { agent: params.agent } : {}),
           ...(params.access ? { access: params.access } : {}),
+          ...(params.capabilities !== undefined ? { capabilities: [...params.capabilities] } : {}),
           ...(params.researchQuestion ? { researchQuestion: params.researchQuestion } : {}),
           task: params.task
         })
@@ -271,8 +277,12 @@ export class KernelRoutedSessionDriver implements RoutedSessionDriver {
       (await this.request('planRuns.get', { runId })) as unknown as PlanRunState | null,
     stop: async (runId: string): Promise<PlanRunState> =>
       (await this.request('planRuns.stop', { runId })) as unknown as PlanRunState,
-    retryStep: async (runId: string, stepId: string): Promise<PlanRunState> =>
-      (await this.request('planRuns.retryStep', { runId, stepId })) as unknown as PlanRunState,
+    retryStep: async (runId: string, stepId: string, guidance?: string): Promise<PlanRunState> =>
+      (await this.request('planRuns.retryStep', {
+        runId,
+        stepId,
+        ...(guidance ? { guidance } : {})
+      })) as unknown as PlanRunState,
     skipStep: async (runId: string, stepId: string): Promise<PlanRunState> =>
       (await this.request('planRuns.skipStep', { runId, stepId })) as unknown as PlanRunState,
     requestReplan: async (runId: string): Promise<PlanRunReplanRequest> =>

@@ -4,7 +4,7 @@ import type {
   WrapperCompositionManifest,
   WrapperCompositionParam
 } from '../../../../../shared/wrapperCompositionManifestTypes'
-import { wrapperPackageKey } from './wrapperFamily'
+import { wrapperGroupKey, wrapperPackageKey } from './wrapperFamily'
 
 /** The wrappers a package supplies, matching how the catalog keys one choice per package. */
 export function wrapperPackageMembers(
@@ -13,6 +13,16 @@ export function wrapperPackageMembers(
 ): WrapperCompositionCatalogItem[] {
   return catalog
     .filter((entry) => wrapperPackageKey(entry) === packageId)
+    .sort((left, right) => left.id.localeCompare(right.id))
+}
+
+/** The wrappers belonging to the same software tool family (e.g. all `deeptools` subcommands). */
+export function wrapperGroupMembers(
+  catalog: readonly WrapperCompositionCatalogItem[],
+  groupKey: string
+): WrapperCompositionCatalogItem[] {
+  return catalog
+    .filter((entry) => wrapperGroupKey(entry) === groupKey)
     .sort((left, right) => left.id.localeCompare(right.id))
 }
 

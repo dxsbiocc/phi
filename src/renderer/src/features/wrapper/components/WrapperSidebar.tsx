@@ -31,6 +31,7 @@ import type { SnackbarSeverity } from '../../../components/AppSnackbarCard'
 import { WrapperCatalogDialog } from './WrapperCatalogDialog'
 import { WrapperRemovalDialog } from './WrapperRemovalDialog'
 import { WrapperResourceIcon } from './WrapperResourceIcon'
+import { WrapperSuiteRemovalDialog } from './WrapperSuiteRemovalDialog'
 
 export interface WrapperSidebarProps {
   visible?: boolean
@@ -184,8 +185,8 @@ function WrapperTierGroupAccordion({
   onSelect,
   onLoadMore,
   busyPackageId,
-  onSetPackageEnabled,
-  onRemovePackage
+  onSetGroupEnabled,
+  onRemoveGroup
 }: {
   tier: string
   packages: WrapperPackageGroup[]
@@ -197,8 +198,11 @@ function WrapperTierGroupAccordion({
   onSelect: (entry: WrapperCompositionCatalogItem) => void
   onLoadMore: (tier: string, totalCount: number) => void
   busyPackageId?: string | null
-  onSetPackageEnabled?: WrapperSidebarProps['onSetPackageEnabled']
-  onRemovePackage?: (packageId: string) => Promise<void>
+  onSetGroupEnabled?: (
+    group: WrapperPackageGroup,
+    enabled: boolean
+  ) => Promise<boolean | void> | void
+  onRemoveGroup?: (group: WrapperPackageGroup) => Promise<void>
 }): React.JSX.Element {
   useUiLanguage()
   const detailsRef = useRef<HTMLDivElement | null>(null)
@@ -240,6 +244,9 @@ function WrapperTierGroupAccordion({
         const lead = group.members[0]
         const { provider } = parseWrapperCompositionId(lead.id)
         const detail = `${provider} · ${wrapperCopy.toolCount(group.members.length)}`
+        const groupBusy = Boolean(
+          busyPackageId && (busyPackageId === group.key || group.packageIds.includes(busyPackageId))
+        )
         return (
           <CatalogResourceRow
             key={group.key}
@@ -248,23 +255,21 @@ function WrapperTierGroupAccordion({
             label={group.name}
             enabled={group.enabled}
             selected={group.members.some((entry) => entry.id === selectedId)}
-            busy={Boolean(busyPackageId) && busyPackageId === group.key}
+            busy={groupBusy}
             onSelect={() => onSelect(group.open(selectedId))}
             disabledReason={
-              busyPackageId && busyPackageId !== group.key
+              busyPackageId && !groupBusy
                 ? wrapperCopy.updatingWrapper
                 : group.managed
                   ? undefined
                   : wrapperCopy.customAlwaysAvailable
             }
             onEnabledChange={
-              onSetPackageEnabled && group.managed
-                ? (enabled) => onSetPackageEnabled(group.key, enabled)
+              onSetGroupEnabled && group.managed
+                ? (enabled) => onSetGroupEnabled(group, enabled)
                 : undefined
             }
-            onRemove={
-              onRemovePackage && group.managed ? () => onRemovePackage(group.key) : undefined
-            }
+            onRemove={onRemoveGroup && group.managed ? () => onRemoveGroup(group) : undefined}
             icon={
               <WrapperResourceIcon
                 icon={lead.icon}
@@ -331,6 +336,7 @@ export function WrapperSidebar({
 }: WrapperSidebarProps): React.JSX.Element {
   useUiLanguage()
   const removal = useWrapperRemoval(onRefresh, onNotify)
+  const [busyGroupKey, setBusyGroupKey] = useState<string | null>(null)
   const [query, setQuery] = useState('')
   const [catalogOpen, setCatalogOpen] = useState(false)
   const [catalogPending, setCatalogPending] = useState(false)
@@ -419,6 +425,32 @@ export function WrapperSidebar({
     setManualExpandedTier(isExpanded ? tier : null)
   }, [])
 
+  const handleSetGroupEnabled = useCallback(
+    async (group: WrapperPackageGroup, enabled: boolean): Promise<boolean> => {
+      if (!onSetPackageEnabled || group.packageIds.length === 0) return false
+      if (group.packageIds.length === 1) {
+        return (await onSetPackageEnabled(group.packageIds[0], enabled)) !== false
+      }
+      setBusyGroupKey(group.key)
+      try {
+        for (const packageId of group.packageIds) {
+          const ok = await onSetPackageEnabled(packageId, enabled)
+          if (ok === false) return false
+        }
+        return true
+      } finally {
+        setBusyGroupKey(null)
+      }
+    },
+    [onSetPackageEnabled]
+  )
+
+  const handleRemoveGroup = useCallback(
+    (group: WrapperPackageGroup): Promise<void> =>
+      removal.requestGroup(group.key, group.name, group.packageIds),
+    [removal]
+  )
+
   return (
     <CatalogSidebar
       title={resourceUi.wrappers}
@@ -476,9 +508,9 @@ export function WrapperSidebar({
               onExpandedChange={handleExpandedChange}
               onSelect={onSelect}
               onLoadMore={handleLoadMore}
-              busyPackageId={removal.busyId ?? busyPackageId}
-              onSetPackageEnabled={onSetPackageEnabled}
-              onRemovePackage={removal.request}
+              busyPackageId={removal.busyId ?? busyGroupKey ?? busyPackageId}
+              onSetGroupEnabled={onSetPackageEnabled ? handleSetGroupEnabled : undefined}
+              onRemoveGroup={handleRemoveGroup}
             />
           ))
         )}
@@ -502,6 +534,13 @@ export function WrapperSidebar({
         removing={removal.removing}
         onClose={removal.cancel}
         onConfirm={removal.confirm}
+      />
+      <WrapperSuiteRemovalDialog
+        suite={visible && removal.pendingSuite ? removal.pendingSuite.suite : null}
+        targets={removal.pendingSuite?.previews ?? []}
+        removing={removal.removing}
+        onClose={removal.cancel}
+        onConfirm={removal.confirmSuite}
       />
     </CatalogSidebar>
   )

@@ -949,7 +949,10 @@ test('General runs get distinct Greek-letter names on the card, the runner and t
     GENERAL,
     async (request) => {
       seen.push({ displayName: request.displayName, task: request.task })
-      return { text: 'done', toolCalls: 0 }
+      return {
+        text: '<phi_agent_result>{"status":"completed"}</phi_agent_result> done',
+        toolCalls: 0
+      }
     },
     registry,
     // Always the first free letter, so the second run cannot repeat the first.

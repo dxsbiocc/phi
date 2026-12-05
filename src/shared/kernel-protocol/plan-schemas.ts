@@ -1,6 +1,9 @@
 import { z } from 'zod'
 
 import { isResearchQuestion } from './research-question'
+import { PLAN_STEP_CAPABILITIES, isPlanStepCapabilityCombination } from './plan-capabilities'
+import { MAX_DELIVERABLE_CANDIDATES, MAX_DELIVERABLE_PATH_BYTES } from './deliverable-limits'
+import { normalizePlanDeliverablePath } from './plan-deliverables'
 
 const PLAN_SPEC_VERSION = 1 as const
 const PLAN_MAX_STEPS = 20
@@ -91,6 +94,7 @@ export const planStepSchema = z
     acceptance: z.string().min(1).max(PLAN_MAX_STEP_ACCEPTANCE_LENGTH),
     dependsOn: z.array(boundedStepIdSchema).max(PLAN_MAX_STEPS),
     access: z.enum(['read', 'write']),
+    capabilities: z.array(z.enum(PLAN_STEP_CAPABILITIES)).min(1).max(3).optional(),
     writes: z.array(nonEmptyStringSchema).optional(),
     checks: z.array(planStepCheckSchema).optional(),
     inputContracts: z.array(planStepInputContractSchema).max(20).optional(),
@@ -98,6 +102,19 @@ export const planStepSchema = z
     agent: nonEmptyStringSchema.optional()
   })
   .strict()
+  .superRefine((step, ctx) => {
+    if (
+      step.capabilities !== undefined &&
+      !isPlanStepCapabilityCombination(step.capabilities, step.access)
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['capabilities'],
+        message:
+          'Capabilities must be unique, include read, and contain write exactly when access is write.'
+      })
+    }
+  })
 
 const planLiteratureReviewDecisionSchema = z
   .object({
@@ -147,6 +164,10 @@ export const planSpecSchema = z
     campaignId: boundedRoundIdSchema.optional(),
     roundIndex: z.number().int().min(1).max(99).optional(),
     parentRunId: boundedRoundIdSchema.optional(),
+    deliverables: z
+      .array(z.string().max(MAX_DELIVERABLE_PATH_BYTES).refine(normalizePlanDeliverablePath))
+      .max(MAX_DELIVERABLE_CANDIDATES)
+      .optional(),
     steps: z.array(planStepSchema).min(1).max(PLAN_MAX_STEPS)
   })
   .strict()
@@ -161,7 +182,9 @@ const planReplanParallelStepRefSchema = z
 export const planReplanParallelImpactSchema = z
   .object({
     affectedRunningSteps: z.array(planReplanParallelStepRefSchema).max(PLAN_MAX_STEPS),
-    preservedRunningSteps: z.array(planReplanParallelStepRefSchema).max(PLAN_MAX_STEPS)
+    preservedRunningSteps: z.array(planReplanParallelStepRefSchema).max(PLAN_MAX_STEPS),
+    lockedStepIds: z.array(boundedStepIdSchema).max(PLAN_MAX_STEPS).optional(),
+    incompleteAuditStepIds: z.array(boundedStepIdSchema).max(PLAN_MAX_STEPS).optional()
   })
   .strict()
 
@@ -173,6 +196,15 @@ const planStepReportSchema = z
   })
   .strict()
 
+const planStepPreviousAttemptSchema = z
+  .object({
+    attempt: z.number().int().nonnegative(),
+    report: planStepReportSchema.optional(),
+    error: z.string().min(1).optional(),
+    guidance: z.string().min(1).optional()
+  })
+  .strict()
+
 const planStepStateSchema = z
   .object({
     status: z.enum(PLAN_STEP_STATUSES),
@@ -181,6 +213,9 @@ const planStepStateSchema = z
     requestId: nonEmptyIdSchema.optional(),
     report: planStepReportSchema.optional(),
     error: z.string().optional(),
+    previousAttempt: planStepPreviousAttemptSchema.optional(),
+    failureHistory: z.array(planStepPreviousAttemptSchema).max(5).optional(),
+    agentRetries: z.number().int().nonnegative().optional(),
     startedAt: z.string().min(1).optional(),
     finishedAt: z.string().min(1).optional(),
     /** Last time a running step was seen alive; an interrupted step ends here. */

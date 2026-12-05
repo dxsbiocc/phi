@@ -10,6 +10,7 @@ import { PlanTimelineIcon, type PlanTimelineTone } from './PlanTimeline'
 function statusLabel(status: PlanReviewItem['status']): string {
   if (status === 'pending') return planCopy.awaitingReview
   if (status === 'approved') return planCopy.approvedToExecute
+  if (status === 'approval_requested') return planCopy.approvalRequested
   if (status === 'revise') return planCopy.changesRequested
   return planCopy.cancelled
 }

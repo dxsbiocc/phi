@@ -9,6 +9,8 @@ import type { PhiAgentEvent } from '../engine/types'
 import { checkScientificCompletion } from './research-evidence'
 import { AgentUsageCollector, type AgentRunStatus, type AgentRunUsageRecord } from './usage'
 import { isRecord } from '../../../shared/guards'
+import { PlanHostBlockedError, type PlanCapabilityBlock } from './plan-host-block'
+import type { PlanStepCapability } from '../../../shared/planRunTypes'
 
 /** The Phi session contract used to drive a specialist. */
 export interface AgentSessionLike {
@@ -18,6 +20,8 @@ export interface AgentSessionLike {
   steer?(text: string): Promise<void>
   abort(): Promise<void>
   dispose(): Promise<void> | void
+  /** Trusted host capability denial; never inferred from model/tool prose. */
+  getUnresolvedPlanHostBlock?(): PlanCapabilityBlock | undefined
   asyncJobManager?: { cancelAll(filter?: unknown, reason?: unknown): void }
   getLastAssistantMessage():
     { stopReason?: string; errorMessage?: string; content?: unknown } | undefined
@@ -37,6 +41,7 @@ export interface AgentRunControl {
 export interface AgentRunRequest {
   task: string
   access?: 'read' | 'write'
+  capabilities?: PlanStepCapability[]
   researchQuestion?: string
   /** User-facing run label. The selected Phi definition remains the execution identity. */
   displayName?: string
@@ -183,6 +188,7 @@ export function createAgentRunner(deps: {
     runId?: string
     signal?: AbortSignal
     access?: 'read' | 'write'
+    capabilities?: PlanStepCapability[]
   }) => Promise<AgentSessionLike>
   timeoutMs?: number
   /**
@@ -201,6 +207,7 @@ export function createAgentRunner(deps: {
   return async ({
     task,
     access,
+    capabilities,
     researchQuestion,
     images,
     runId,
@@ -225,6 +232,7 @@ export function createAgentRunner(deps: {
     const session = await deps.createSession({
       ...(runId ? { runId } : {}),
       ...(access ? { access } : {}),
+      ...(capabilities !== undefined ? { capabilities: [...capabilities] } : {}),
       signal: sessionSignal
     })
     if (signal?.aborted) {
@@ -245,6 +253,8 @@ export function createAgentRunner(deps: {
     let cancelled = false
     let timedOut = false
     const startedAtByToolCallId = new Map<string, string | undefined>()
+    const unresolvedBlock = (): PlanCapabilityBlock | undefined =>
+      session.getUnresolvedPlanHostBlock?.()
 
     const unsubscribe = session.subscribe((event) => {
       if (isPhiEventType(event, 'message_end')) {
@@ -338,6 +348,8 @@ export function createAgentRunner(deps: {
         sessionSignal.throwIfAborted()
         await session.prompt(text, options)
         sessionSignal.throwIfAborted()
+        const block = unresolvedBlock()
+        if (block) throw new PlanHostBlockedError(block.reason)
         const message = session.getLastAssistantMessage()
         if (message?.stopReason === 'error') {
           throw new Error(message.errorMessage || 'The agent stopped with a model error.')
@@ -356,6 +368,16 @@ export function createAgentRunner(deps: {
           correct: prompt
         })
         sessionSignal.throwIfAborted()
+      } else if (!reportText.trim() && (toolCalls > 0 || sawToolEvent)) {
+        // Recover when a specialist completed tool calls (e.g. wrote analysis files)
+        // but ended its turn without emitting final report text.
+        reportText = await prompt(
+          'Your previous turn produced no final report text after running tools. ' +
+            'Do not rerun completed work or modify files; write your final report now ' +
+            'summarizing the completed work and exact paths of any files created or modified, ' +
+            'starting with the required <phi_agent_result>...</phi_agent_result> block if requested.'
+        )
+        sessionSignal.throwIfAborted()
       }
       status = 'completed'
       return { text: reportText, toolCalls }
@@ -368,6 +390,8 @@ export function createAgentRunner(deps: {
         status = 'timeout'
         throw new AgentTimeoutError(deps.agent, timeoutMs)
       }
+      const block = unresolvedBlock()
+      if (block) throw new PlanHostBlockedError(block.reason)
       throw error
     } finally {
       try {

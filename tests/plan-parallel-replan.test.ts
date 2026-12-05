@@ -56,6 +56,7 @@ function step(id: string, overrides: Partial<PlanStep> = {}): PlanStep {
     acceptance: `Verify ${id}`,
     dependsOn: [],
     access: 'read',
+    capabilities: overrides.access === 'write' ? ['read', 'compute', 'write'] : ['read', 'compute'],
     ...overrides
   }
 }
@@ -175,6 +176,7 @@ test('analyzeReplanParallelImpact classifies preserved vs affected running steps
   const impact = analyzeReplanParallelImpact(state, nextSpec)
   assert.deepEqual(impact, {
     preservedRunningSteps: [{ id: 'keep-running', title: 'Step keep-running' }],
+    lockedStepIds: ['done-step', 'failed-step'],
     affectedRunningSteps: [
       { id: 'remove-running', title: 'Step remove-running' },
       { id: 'modify-running', title: 'Step modify-running' }
@@ -439,6 +441,7 @@ test('service allows replanning with parallel running steps, exposes previewRepl
   const impact = await service.previewReplanImpact('phi-1', request.requestId, proposed)
   assert.deepEqual(impact, {
     preservedRunningSteps: [{ id: 'keep', title: 'Step keep' }],
+    lockedStepIds: ['fail'],
     affectedRunningSteps: [{ id: 'drop', title: 'Step drop' }]
   })
   assert.equal(await service.previewReplanImpact('phi-1', 'wrong-id', proposed), null)
@@ -598,6 +601,7 @@ test('KernelPlanCoordinator exposes hasUnfinishedPlan, previewReplanImpact, and 
     )
     assert.deepEqual(impact, {
       preservedRunningSteps: [],
+      lockedStepIds: ['a'],
       affectedRunningSteps: [{ id: 'b', title: 'Step b' }]
     })
 

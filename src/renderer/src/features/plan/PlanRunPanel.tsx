@@ -170,7 +170,7 @@ function ConfirmationDialog({
         </Button>
         <Button
           size="small"
-          color="error"
+          color={stopping ? 'error' : retrying ? 'primary' : 'warning'}
           variant="contained"
           disabled={disabled}
           onClick={onConfirm}
@@ -214,8 +214,7 @@ function PlanRunBody({
         ...(contained
           ? {
               maxHeight: 'min(42vh, 420px)',
-              overflowY: 'auto',
-              scrollbarGutter: 'stable'
+              overflowY: 'auto'
             }
           : null)
       }}

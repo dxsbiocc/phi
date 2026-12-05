@@ -3,10 +3,22 @@ import { Box, Stack, Typography } from '@mui/material'
 import type {
   PlanSpec,
   PlanStep,
+  PlanStepAccess,
+  PlanStepCapability,
   PlanStepInputContract,
   PlanStepVerificationCheck
 } from '../../../../../shared/planRunTypes'
 import { planCopy } from '../lib/planCopy'
+import {
+  effectivePlanStepCapabilities,
+  isStepAccessEditable,
+  type PlanCapabilityOverrides
+} from '../lib/planReview'
+import {
+  resolvePlanStepCapabilities,
+  planStepAccessFromCapabilities
+} from '../../../../../shared/planRunTypes'
+import { useUiLanguage } from '../../../lib/i18n'
 import { PlanAccessMark } from './PlanAccessMark'
 import { PlanStepAgentBadge } from './PlanStepAgentBadge'
 import { PlanTimelineStep } from './PlanTimeline'
@@ -159,12 +171,22 @@ function PlanReviewStep({
   step,
   index,
   isLast,
-  stepNumbers
+  stepNumbers,
+  effectiveAccess,
+  effectiveCapabilities,
+  overridden,
+  onToggleAccess,
+  onToggleCapability
 }: {
   step: PlanStep
   index: number
   isLast: boolean
   stepNumbers: ReadonlyMap<string, number>
+  effectiveAccess: PlanStepAccess
+  effectiveCapabilities: PlanStepCapability[]
+  onToggleCapability?: ((capability: Exclude<PlanStepCapability, 'read'>) => void) | undefined
+  overridden: boolean
+  onToggleAccess?: (() => void) | undefined
 }): React.JSX.Element {
   // Step ids are for the model; people read the plan by its numbering.
   const dependencies = step.dependsOn.map((id) => String(stepNumbers.get(id) ?? id))
@@ -178,7 +200,14 @@ function PlanReviewStep({
         title={`${index + 1}. ${step.title}`}
         titleEnd={
           <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
-            <PlanAccessMark access={step.access} />
+            <PlanAccessMark
+              access={effectiveAccess}
+              capabilities={effectiveCapabilities}
+              stepId={onToggleAccess || onToggleCapability ? step.id : undefined}
+              overridden={onToggleAccess || onToggleCapability ? overridden : undefined}
+              onToggle={onToggleAccess}
+              onToggleCapability={onToggleCapability}
+            />
             <PlanStepAgentBadge agent={step.agent} />
           </Stack>
         }
@@ -306,7 +335,26 @@ function PlanHypothesesSection({
   )
 }
 
-export function PlanReviewSteps({ plan }: { plan: PlanSpec }): React.JSX.Element {
+export type PlanReviewStepsProps = {
+  plan: PlanSpec
+  accessOverrides?: Readonly<Record<string, PlanStepAccess>> | undefined
+  capabilityOverrides?: Readonly<PlanCapabilityOverrides> | undefined
+  onToggleStepCapability?:
+    | ((step: PlanStep, index: number, capability: Exclude<PlanStepCapability, 'read'>) => void)
+    | undefined
+  lockedStepIds?: ReadonlySet<string> | undefined
+  onToggleStepAccess?: ((step: PlanStep, index: number) => void) | undefined
+}
+
+export function PlanReviewSteps({
+  plan,
+  accessOverrides,
+  capabilityOverrides,
+  lockedStepIds,
+  onToggleStepAccess,
+  onToggleStepCapability
+}: PlanReviewStepsProps): React.JSX.Element {
+  useUiLanguage()
   const stepNumbers = new Map(plan.steps.map((step, index) => [step.id, index + 1]))
   return (
     <Box sx={{ minWidth: 0 }}>
@@ -323,16 +371,56 @@ export function PlanReviewSteps({ plan }: { plan: PlanSpec }): React.JSX.Element
         <PlanLiteratureReviewSection review={plan.literatureReview} />
       ) : null}
       {plan.hypotheses?.length ? <PlanHypothesesSection hypotheses={plan.hypotheses} /> : null}
+      {plan.deliverables?.length ? (
+        <Box sx={{ mb: 1, minWidth: 0 }}>
+          <Typography variant="caption" sx={{ fontWeight: 700 }}>
+            {planCopy.finalDeliverables}
+          </Typography>
+          <Box
+            component="ul"
+            data-phi-plan-deliverables
+            sx={{ m: 0, pl: 2, typography: 'body2', overflowWrap: 'anywhere' }}
+          >
+            {plan.deliverables.map((path) => (
+              <li key={path}>{path}</li>
+            ))}
+          </Box>
+        </Box>
+      ) : null}
       <Box component="ol" data-phi-plan-steps sx={{ m: 0, p: 0, listStyle: 'none', minWidth: 0 }}>
-        {plan.steps.map((step, index) => (
-          <PlanReviewStep
-            key={step.id}
-            step={step}
-            index={index}
-            isLast={index === plan.steps.length - 1}
-            stepNumbers={stepNumbers}
-          />
-        ))}
+        {plan.steps.map((step, index) => {
+          const effectiveCapabilities = effectivePlanStepCapabilities(
+            step,
+            capabilityOverrides,
+            accessOverrides
+          )
+          const effectiveAccess = planStepAccessFromCapabilities(effectiveCapabilities)
+          const overridden =
+            effectiveCapabilities.join(',') !== resolvePlanStepCapabilities(step).join(',')
+          const editable =
+            Boolean(onToggleStepAccess || onToggleStepCapability) &&
+            isStepAccessEditable(step, lockedStepIds)
+          return (
+            <PlanReviewStep
+              key={step.id}
+              step={step}
+              index={index}
+              isLast={index === plan.steps.length - 1}
+              stepNumbers={stepNumbers}
+              effectiveAccess={effectiveAccess}
+              effectiveCapabilities={effectiveCapabilities}
+              overridden={overridden}
+              onToggleCapability={
+                editable && onToggleStepCapability
+                  ? (capability) => onToggleStepCapability(step, index, capability)
+                  : undefined
+              }
+              onToggleAccess={
+                editable && onToggleStepAccess ? () => onToggleStepAccess(step, index) : undefined
+              }
+            />
+          )
+        })}
       </Box>
     </Box>
   )

@@ -27,6 +27,8 @@ export interface SessionSummary extends SessionRuntimeState {
   firstMessage: string
   phiSessionId?: string
   legacyRemoteSession?: boolean
+  backgroundRunning?: boolean
+  backgroundStartedAt?: string
 }
 
 export interface SessionSwitchResult extends SessionRuntimeState {

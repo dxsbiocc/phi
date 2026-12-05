@@ -160,6 +160,10 @@ function draftSelection(value: unknown): string {
   return typeof value === 'string' && !value.includes('\0') ? value : invalidRequest()
 }
 
+function isSupportedTerminalPlatform(platform: NodeJS.Platform): boolean {
+  return platform === 'darwin' || platform === 'win32'
+}
+
 export class TerminalIpcCoordinator {
   private readonly getManager: TerminalIpcCoordinatorOptions['getManager']
   private readonly getDraftService: TerminalIpcCoordinatorOptions['getDraftService']
@@ -176,7 +180,7 @@ export class TerminalIpcCoordinator {
   list(event: TerminalIpcEventLike, input: unknown): Promise<TerminalResult<TerminalSnapshot[]>> {
     return this.run(event, async () => {
       const workspace = workspaceRef(input)
-      if (this.platform !== 'darwin') return []
+      if (!isSupportedTerminalPlatform(this.platform)) return []
       return await this.getManager().list(workspace)
     })
   }
@@ -188,7 +192,7 @@ export class TerminalIpcCoordinator {
       const cols = dimension(parsed.cols, TERMINAL_MIN_COLS, TERMINAL_MAX_COLS)
       const rows = dimension(parsed.rows, TERMINAL_MIN_ROWS, TERMINAL_MAX_ROWS)
       const id = requestId(parsed.requestId)
-      if (this.platform !== 'darwin') {
+      if (!isSupportedTerminalPlatform(this.platform)) {
         throw new TerminalError(
           'unsupported_platform',
           'Terminal is not supported on this platform'

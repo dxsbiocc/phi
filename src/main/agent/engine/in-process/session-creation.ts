@@ -7,6 +7,7 @@ import {
 import {
   createCheckEnvironmentExtension,
   createMainSessionExtensions,
+  createPlanStepRetryExtension,
   createPlanStepsExtension,
   createProcessOwnershipExtension,
   resolveMainPromptActiveTools,
@@ -227,6 +228,34 @@ export async function createSession(
       if (!handler) throw new Error('Plan execution mode is not active')
       return handler(input)
     },
+    retryPlanStep: async ({ runId, stepId, guidance }) => {
+      const plans = dependencies.kernelServices?.plans
+      if (!plans?.retryStep) {
+        return {
+          content: [{ type: 'text', text: 'Plan retry is not available in this session.' }],
+          isError: true
+        }
+      }
+      try {
+        const next = await plans.retryStep(sessionId, runId, stepId, guidance, 'agent')
+        const step = next.steps[stepId]
+        const used = step?.agentRetries ?? 1
+        return {
+          content: [
+            {
+              type: 'text',
+              text: `Retried plan step "${stepId}" (run ${runId}) with failure guidance (agent retries used: ${used}/2). Wait for the retried step to complete.`
+            }
+          ]
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        return {
+          content: [{ type: 'text', text: `Cannot retry step "${stepId}": ${message}` }],
+          isError: true
+        }
+      }
+    },
     enterAutoPlanMode: async (input) => {
       if (workMode !== 'auto') throw new Error('Automatic work mode is not active')
       await enterSessionPlanMode({ sessionId, execute: input.execute })
@@ -249,6 +278,7 @@ export async function createSession(
         createPlanStepsExtension(extensionHost, {
           availableAgents: phiAgents.map((agent) => agent.name)
         }),
+        createPlanStepRetryExtension(extensionHost),
         createCheckEnvironmentExtension(extensionHost, { cwd }),
         // Keep a policy guard even when a later approved plugin supplies the first specialist.
         ...(agentPolicies.length === 0

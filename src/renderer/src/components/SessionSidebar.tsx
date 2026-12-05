@@ -13,6 +13,8 @@ import {
   createTrustedDialogRequestCoordinator,
   type TrustedOverlayRequest
 } from '../lib/trustedOverlayRequests'
+import { useSessionBackgroundActivity } from '../features/jobs/hooks/useBackgroundJobsData'
+import { withSessionBackgroundActivity } from '../features/jobs/lib/sessionBackgroundActivity'
 import { useWallClockNow } from '../lib/wallClockTicker'
 import type { Project, SessionRuntimeState, SessionSummary } from '../types'
 
@@ -88,6 +90,7 @@ function SessionSidebar({
   getSessionRuntimeState
 }: SessionSidebarProps): React.JSX.Element {
   useUiLanguage()
+  const sessionBackgroundActivity = useSessionBackgroundActivity()
   const [deleteTarget, setDeleteTarget] = useState<SessionSummary | null>(null)
   const [deleteProjectTarget, setDeleteProjectTarget] = useState<Project | null>(null)
   const trustedDialogs = useMemo(
@@ -109,10 +112,15 @@ function SessionSidebar({
     activeProjectId
   )
   const orderedSessions = orderSessionsForDisplay(
-    sessions.map((session) => ({
-      ...session,
-      ...getSessionRuntimeState?.(session.path, activeCwd, session.phiSessionId)
-    }))
+    sessions.map((session) =>
+      withSessionBackgroundActivity(
+        {
+          ...session,
+          ...getSessionRuntimeState?.(session.path, activeCwd, session.phiSessionId)
+        },
+        sessionBackgroundActivity
+      )
+    )
   )
   // Only covers the top-level `sessions` list (conversations mode) — project
   // sessions live in each ProjectRow's own fetched state and tick their own
@@ -124,7 +132,8 @@ function SessionSidebar({
     (session) =>
       session.status === 'running' ||
       session.status === 'needs_approval' ||
-      session.status === 'needs_input'
+      session.status === 'needs_input' ||
+      Boolean(session.backgroundRunning && session.backgroundStartedAt)
   )
   const nowMs = useWallClockNow(hasActiveAttention)
   const previewDialogOpen =

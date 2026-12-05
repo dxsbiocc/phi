@@ -380,10 +380,18 @@ function registerNotebookSessionIpc(options: AnalysisIpcOptions): void {
       if (!workspace) {
         throw new Error('请选择一个已添加的项目或当前 workspace')
       }
-      const file = await options.notebooks.operations.openFile(workspace, notebookPath)
-      return options.notebooks.operations
-        .sessions(workspace)
-        .closeSession(workspace.workingDirectory, file.path)
+      const sessions = options.notebooks.operations.sessions(workspace)
+      let targetPath = notebookPath
+      try {
+        const file = await options.notebooks.operations.openFile(workspace, notebookPath)
+        targetPath = file.path
+      } catch (error) {
+        const activeSession = sessions
+          .projectSummary(workspace.workingDirectory)
+          .sessions.find((session) => session.notebookPath === notebookPath)
+        if (!activeSession) throw error
+      }
+      return sessions.closeSession(workspace.workingDirectory, targetPath)
     }
   )
   options.ipcMain.handle(

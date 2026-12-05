@@ -19,7 +19,7 @@ export interface PlanReviewItem {
   content: string
   planFilePath: string
   steps?: PlanSpec
-  status: 'pending' | 'approved' | 'revise' | 'cancelled'
+  status: 'pending' | 'approval_requested' | 'approved' | 'revise' | 'cancelled'
   note?: string
 }
 

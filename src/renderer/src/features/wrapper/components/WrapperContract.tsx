@@ -19,12 +19,15 @@ import { WrapperResourceIcon } from './WrapperResourceIcon'
 export function WrapperIdentity({
   manifest,
   icon,
+  hideIcon = false,
   extraChips,
   headerAction,
   children
 }: {
   manifest: WrapperCompositionManifest
   icon?: ResourceIconRef
+  /** Hide the identity icon when rendering a subcommand inside a tool-level suite view. */
+  hideIcon?: boolean
   /** More chips in the same row as the provider and tier, e.g. the package version. */
   extraChips?: React.ReactNode
   /** Controls at the right end of the identity row, top-aligned with the name. */
@@ -36,7 +39,9 @@ export function WrapperIdentity({
   const { provider, tier } = parseWrapperCompositionId(manifest.id)
   return (
     <Stack direction="row" spacing={2} sx={{ alignItems: 'flex-start' }}>
-      <WrapperResourceIcon icon={icon} tier={tier} size={72} fallbackSize={30} borderRadius={2} />
+      {hideIcon ? null : (
+        <WrapperResourceIcon icon={icon} tier={tier} size={72} fallbackSize={30} borderRadius={2} />
+      )}
       <Box sx={{ minWidth: 0, flex: 1 }}>
         <Typography variant="h4" sx={{ fontWeight: 700, overflowWrap: 'anywhere' }}>
           {manifest.name}

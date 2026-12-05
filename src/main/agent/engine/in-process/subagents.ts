@@ -17,7 +17,15 @@ import { selectAgentModel } from '../../agents/model-selection'
 import { controlAgentRun } from '../../agents/run-control'
 import { agentRunDisplayName, type AgentRunSnapshot } from '../../agents/registry'
 import { type AgentSessionLike } from '../../agents/runner'
-import { filterAgentDeclaredToolsForAccess, resolveAgentTools } from '../../agents/tool-resolution'
+import {
+  allowsArbitraryStepExecution,
+  filterAgentDeclaredToolsForAccess,
+  resolveAgentStepToolCapabilities,
+  resolveAgentTools
+} from '../../agents/tool-resolution'
+import type { PlanStepCapability } from '../../../../shared/planRunTypes'
+import { createPlanStepCapabilityGuardExtension } from './plan-step-capability-guard'
+import { PlanHostBlockedError, type PlanCapabilityBlock } from '../../agents/plan-host-block'
 import { installSpecialistToolCallExtensions } from './specialist-tool-call-extensions'
 import { AGENT_REPORT_PROTOCOL } from '../../agents/report'
 import { buildPhiSpecialistSystemPrompt, filterPersonaContextFile } from '../../main-system-prompt'
@@ -147,6 +155,7 @@ export async function createPhiAgentSession(
     agentRunId?: string
     signal?: AbortSignal
     access?: 'read' | 'write'
+    capabilities?: PlanStepCapability[]
     parentEnvironmentBinding?: PhiExtensionEnvironmentBinding
     skillTools?: ScriptToolDescriptor[]
     getSkillTools?: () => ScriptToolDescriptor[] | undefined
@@ -160,7 +169,15 @@ export async function createPhiAgentSession(
   const runtimeDefinition = definition
   const sessionCwd = cwd
   const isPlanStep = runtimeDefinition.name === 'PlanStep'
-  const isReadOnlyPlanStep = isPlanStep && deps.access === 'read'
+  const stepScope = resolveAgentStepToolCapabilities(
+    deps.access,
+    deps.capabilities,
+    runtimeDefinition.name
+  )
+  // Any host-dispatched step (including a named specialist) is constrained by
+  // its approved combination. Arbitrary execution and mutable environment
+  // tooling require compute AND write, never a purported read-only shell.
+  const canExecuteArbitraryTools = allowsArbitraryStepExecution(stepScope)
   const binding = await resolveSpecialistEnvironmentBinding(
     runtimeDefinition,
     deps,
@@ -175,7 +192,7 @@ export async function createPhiAgentSession(
     : undefined
   const childSessionRef: { current?: CreateAgentSessionResult['session'] } = {}
   const capabilityRegistrar =
-    isPlanStep && !isReadOnlyPlanStep
+    isPlanStep && canExecuteArbitraryTools
       ? createCapabilityToolRegistrar(() => childSessionRef.current)
       : undefined
   const extensionConfig: PhiExtensionConfig = {
@@ -196,9 +213,21 @@ export async function createPhiAgentSession(
   })
   // Order matters: guards and approval see the model input; process ownership
   // composes with the live environment binding last so its rewrite is the input that executes.
+  let lastPlanCapabilityBlock: PlanCapabilityBlock | undefined
+  let unresolvedLoopBlock: PlanCapabilityBlock | undefined
   const toolCallFactories = [
-    ...createSpecialistExtensions(extensionConfig, extensionHost),
-    ...(!liveBinding && isPlanStep && !isReadOnlyPlanStep
+    ...createSpecialistExtensions(extensionConfig, extensionHost, {
+      ...(deps.access !== undefined
+        ? {
+            onHardBlockChange: (block) => {
+              unresolvedLoopBlock = block
+                ? { reason: 'loop_exhausted', toolCallId: block.toolCallId }
+                : undefined
+            }
+          }
+        : {})
+    }),
+    ...(!liveBinding && isPlanStep && canExecuteArbitraryTools
       ? [createEnvironmentBindingExtension(extensionHost)]
       : []),
     createProcessOwnershipExtension(
@@ -304,7 +333,7 @@ export async function createPhiAgentSession(
           const nextAllowed = resolvePlanStepAllowedSkills()
           planStepAllowedSkills.splice(0, planStepAllowedSkills.length, ...nextAllowed)
           await childSessionRef.current?.refreshSkills()
-          if (!isReadOnlyPlanStep && capabilityRegistrar) {
+          if (canExecuteArbitraryTools && capabilityRegistrar) {
             const refreshedSkillTools = deps.getSkillTools?.() ?? currentSkillTools ?? []
             const nextScriptTools = buildScriptTools(
               refreshedSkillTools.filter(
@@ -353,7 +382,7 @@ export async function createPhiAgentSession(
       ]
     : undefined
   const availableTools = phiToolFunctions(sessionId, agentDir, sessionCwd, runtimeDefinition.name, {
-    ...(!isReadOnlyPlanStep && currentSkillTools
+    ...(canExecuteArbitraryTools && currentSkillTools
       ? {
           skillRun: buildSkillRunTool(requestHost, {
             ...skillHost,
@@ -365,7 +394,7 @@ export async function createPhiAgentSession(
     ...(capabilityTools ? { capability: capabilityTools } : {}),
     ...(environmentTools ? { environment: environmentTools } : {})
   })
-  const attachedScriptTools = isReadOnlyPlanStep
+  const attachedScriptTools = !canExecuteArbitraryTools
     ? []
     : buildScriptTools(
         (currentSkillTools ?? []).filter(
@@ -378,7 +407,7 @@ export async function createPhiAgentSession(
         skillHost
       )
   for (const tool of attachedScriptTools) availableTools.set(tool.name, tool)
-  if (liveBinding && !isPlanStep) {
+  if (liveBinding && !isPlanStep && canExecuteArbitraryTools) {
     const envRequest = buildEnvRequestTool(requestHost, {
       runtimeSessionId: sessionId,
       ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {}),
@@ -391,13 +420,14 @@ export async function createPhiAgentSession(
   for (const tool of attachedScriptTools) {
     if (!rawDeclaredTools.includes(tool.name)) rawDeclaredTools.push(tool.name)
   }
-  if (liveBinding && !isReadOnlyPlanStep && !rawDeclaredTools.includes('env_request')) {
+  if (liveBinding && canExecuteArbitraryTools && !rawDeclaredTools.includes('env_request')) {
     rawDeclaredTools.push('env_request')
   }
   const declaredTools = filterAgentDeclaredToolsForAccess(
     runtimeDefinition.name,
     rawDeclaredTools,
-    deps.access
+    deps.access,
+    deps.capabilities
   )
   const { toolNames, customTools: phiCustomTools } = resolveAgentTools(
     declaredTools,
@@ -439,7 +469,10 @@ export async function createPhiAgentSession(
     if (selection.warning) process.stderr.write(`${selection.warning}\n`)
     model = selection.model
   }
-  if (!model) throw new Error('No enabled model available for this specialist')
+  if (!model) {
+    if (deps.access !== undefined) throw new PlanHostBlockedError('model_unavailable')
+    throw new Error('No enabled model available for this specialist')
+  }
   const thinkingLevel = specialistThinkingLevel(runtimeDefinition, parentSession?.thinkingLevel)
   const result = await createAgentSession({
     agentId: `phi-agent-${sessionId}-${randomUUID()}`,
@@ -476,7 +509,23 @@ export async function createPhiAgentSession(
     attachedScriptTools.map((tool) => tool.name)
   )
   // The installer disposes the session and rethrows when the guards cannot be installed.
-  await installSpecialistToolCallExtensions(result.session, toolCallFactories, sessionCwd)
+  try {
+    await installSpecialistToolCallExtensions(
+      result.session,
+      toolCallFactories,
+      sessionCwd,
+      canExecuteArbitraryTools
+        ? []
+        : [
+            createPlanStepCapabilityGuardExtension(new Set(declaredTools), (block) => {
+              lastPlanCapabilityBlock = block
+            })
+          ]
+    )
+  } catch (error) {
+    if (deps.access !== undefined) throw new PlanHostBlockedError('guard_unavailable')
+    throw error
+  }
   let unbindSubagentModelAccess: (() => void) | undefined
   if (ctx.requestFetch || ctx.cursorBaseUrl || ctx.waitUntilReady) {
     const upstream = result.session.agent.streamFn
@@ -497,6 +546,11 @@ export async function createPhiAgentSession(
     })
   }
   const adapted = adaptOmpSessionEvents(result.session)
+  // The only source of this fact is the synchronous host guard, never the tool's
+  // result text. Expose it to the runner without adding an RPC or report schema.
+  const scopedSession = Object.assign(adapted, {
+    getUnresolvedPlanHostBlock: () => lastPlanCapabilityBlock ?? unresolvedLoopBlock
+  })
   if (unbindSubagentModelAccess) {
     const disposeAdapted = adapted.dispose.bind(adapted)
     adapted.dispose = async (): Promise<void> => {
@@ -518,7 +572,7 @@ export async function createPhiAgentSession(
       await originalDispose()
     }
   }
-  return adapted
+  return scopedSession
 }
 
 const inFlightRunCleanups = new Map<string, Promise<void>>()

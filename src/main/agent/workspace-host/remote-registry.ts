@@ -174,11 +174,19 @@ export class RemoteWorkspaceHostRegistry {
 
   constructor(private readonly dependencies: RemoteWorkspaceHostRegistryDependencies = {}) {}
 
-  async connect(request: RemoteWorkspaceHostIdentity): Promise<RemoteSshSession> {
+  async connect(
+    request: RemoteWorkspaceHostIdentity & { expectedBindingKey?: string }
+  ): Promise<RemoteSshSession> {
     const binding = (this.dependencies.resolveBinding ?? resolveRemoteWorkspaceHostBinding)({
       sessionId: request.sessionId,
       projectId: request.projectId
     })
+    if (
+      request.expectedBindingKey !== undefined &&
+      binding.cacheKey !== request.expectedBindingKey
+    ) {
+      throw new Error('The SSH project binding changed')
+    }
     const entry = this.entry(binding)
     return createWorkspaceHostRemoteSession(
       this.reacquiring(binding, entry.host),

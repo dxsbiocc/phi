@@ -21,19 +21,26 @@ const installationError = (): Error => new Error('specialist tool guards could n
  * Without this, a specialist's bash, edit, and write would skip approval and the
  * guards, and a bound session would run bash on the host. Install the factories
  * on the live runner; if some future omp already loaded tool_call handlers, leave
- * them rather than attach twice (the binding would rewrite the command twice).
+ * ordinary factories rather than attach twice (the binding would rewrite the command
+ * twice). Per-step capability checks remain mandatory and are always attached.
  * On failure the session is disposed and the error rethrown, so a specialist
  * never runs unguarded.
  */
 export async function installSpecialistToolCallExtensions(
   session: SpecialistSession,
   factories: readonly ExtensionFactory[],
-  cwd: string
+  cwd: string,
+  /** Explicit capability guards must be installed even if the SDK loaded other handlers. */
+  mandatoryFactories: readonly ExtensionFactory[] = []
 ): Promise<void> {
   try {
     const runner = session.extensionRunner
     if (!runner) throw installationError()
-    if (runner.hasHandlers('tool_call')) return
+    const alreadyHasHandlers = runner.hasHandlers('tool_call')
+    const toInstall = alreadyHasHandlers
+      ? mandatoryFactories
+      : [...mandatoryFactories, ...factories]
+    if (toInstall.length === 0 && alreadyHasHandlers) return
     const extensions = (runner as { extensions?: unknown }).extensions
     if (!Array.isArray(extensions)) throw installationError()
     const runtime = new ExtensionRuntime()
@@ -43,8 +50,8 @@ export async function installSpecialistToolCallExtensions(
       runtime.getActiveTools = () => session.getActiveToolNames!()
     }
     const eventBus = new EventBus()
-    for (let index = 0; index < factories.length; index += 1) {
-      const factory = factories[index]
+    for (let index = 0; index < toInstall.length; index += 1) {
+      const factory = toInstall[index]
       if (!factory) continue
       extensions.push(
         await loadExtensionFromFactory(factory, cwd, eventBus, runtime, `<phi-specialist-${index}>`)

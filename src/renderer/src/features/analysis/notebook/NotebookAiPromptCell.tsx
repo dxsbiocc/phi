@@ -850,18 +850,20 @@ export default function NotebookAiPromptCell({
           </Box>
           <Box sx={{ flex: 1 }} />
           <Tooltip title={analysisCopy.mentionContext}>
-            <IconButton
-              size="small"
-              aria-label={analysisCopy.mentionContext}
-              disabled={isGenerating}
-              onClick={() => {
-                setDismissedContextMentionKey(null)
-                setContextMenuOpen((open) => !open)
-              }}
-              sx={{ width: 30, height: 30 }}
-            >
-              <Typography sx={{ fontWeight: 900, lineHeight: 1 }}>@</Typography>
-            </IconButton>
+            <span>
+              <IconButton
+                size="small"
+                aria-label={analysisCopy.mentionContext}
+                disabled={isGenerating}
+                onClick={() => {
+                  setDismissedContextMentionKey(null)
+                  setContextMenuOpen((open) => !open)
+                }}
+                sx={{ width: 30, height: 30 }}
+              >
+                <Typography sx={{ fontWeight: 900, lineHeight: 1 }}>@</Typography>
+              </IconButton>
+            </span>
           </Tooltip>
           <Tooltip title={analysisCopy.attachFiles}>
             <span>

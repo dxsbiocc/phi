@@ -4,7 +4,12 @@ import type { AnalysisWorkspaceFileTab } from './features/analysis/AnalysisView'
 import type { FilePreviewPanelState } from './features/file-preview/FilePreviewPanel'
 import type { FileDownloadState } from './features/file-preview/lib/filePreviewState'
 import { filePreviewCopy } from './features/file-preview/lib/filePreviewUiCopy'
-import { absoluteWorkspacePath, fileNameFromPath, filePreviewStatePath } from './lib/workspacePaths'
+import {
+  absoluteWorkspacePath,
+  fileNameFromPath,
+  filePreviewStatePath,
+  normalizeWorkspacePathForComparison
+} from './lib/workspacePaths'
 import { readableErrorMessage } from './lib/sessionNotifications'
 import type { AppView } from './App'
 import type { DirectoryListing, RendererApi } from './types'
@@ -63,13 +68,7 @@ export type WorkspaceFileTab = AnalysisWorkspaceFileTab & {
 }
 
 function normalizedNotebookTabPath(path: string): string {
-  if (!path.startsWith('/')) return path
-  const segments = path.split('/').reduce<string[]>((resolved, segment) => {
-    if (segment === '..') resolved.pop()
-    else if (segment && segment !== '.') resolved.push(segment)
-    return resolved
-  }, [])
-  return `/${segments.join('/')}`
+  return normalizeWorkspacePathForComparison(path)
 }
 
 export function notebookWorkspaceTabId(projectId: string | null, path: string): string {

@@ -7,7 +7,10 @@ import { createPlanReviewToolGuardExtension } from './extensions/plan-review'
 import { createProjectToolBoundaryExtension } from './extensions/project-boundary'
 import { createReadOffsetCompatExtension } from './extensions/read-offset-compat'
 import { createRemoteUrlGuardExtension } from './extensions/remote-url-guard'
-import { createSpecialistExecutionGuardExtension } from './extensions/specialist-execution-guard'
+import {
+  createSpecialistExecutionGuardExtension,
+  type SpecialistExecutionGuardOptions
+} from './extensions/specialist-execution-guard'
 import { createSpecialistFallbackExtension } from './extensions/specialist-fallback'
 import { createBridgeToolApprovalExtension } from './extensions/tool-approval'
 import { createAutoWorkModeExtension } from './extensions/auto-work-mode'
@@ -43,6 +46,20 @@ export type {
   ShellEnvironment
 } from './lib/check-environment'
 export { parseShellEnvironment } from './lib/check-environment'
+export {
+  buildInspectDatasetTool,
+  createInspectDatasetExtension,
+  INSPECT_DATASET_TOOL_NAME
+} from './extensions/inspect-dataset'
+export {
+  resolveSafeDatasetPath,
+  runInspectDataset,
+  type CompareIdsOptions,
+  type InspectDatasetDetails,
+  type InspectDatasetMode,
+  type InspectDatasetOptions,
+  type InspectDatasetResult
+} from './lib/inspect-dataset'
 export { createEnvironmentBindingExtension } from './extensions/environment-binding'
 export {
   createReadOffsetCompatExtension,
@@ -82,7 +99,7 @@ export {
 } from './lib/execution-harness'
 export { createNextActionInstructionExtension } from './extensions/next-action'
 export { createPlanReviewToolGuardExtension } from './extensions/plan-review'
-export { createPlanStepsExtension } from './extensions/plan-steps'
+export { createPlanStepRetryExtension, createPlanStepsExtension } from './extensions/plan-steps'
 export { createProjectToolBoundaryExtension } from './extensions/project-boundary'
 export { createRemoteUrlGuardExtension } from './extensions/remote-url-guard'
 export { createSpecialistFallbackExtension } from './extensions/specialist-fallback'
@@ -167,7 +184,8 @@ export function createMainSessionExtensions(
 
 export function createSpecialistExtensions(
   config: PhiExtensionConfig,
-  host: PhiExtensionHost
+  host: PhiExtensionHost,
+  guardOptions?: SpecialistExecutionGuardOptions
 ): ExtensionFactory[] {
   // A specialist is a child of its project-bound conversation, so it gets the
   // same boundary; the child run id routes approvals back to that conversation.
@@ -176,7 +194,7 @@ export function createSpecialistExtensions(
     createReadOffsetCompatExtension(),
     createRemoteUrlGuardExtension(),
     createPlanReviewToolGuardExtension(host),
-    createSpecialistExecutionGuardExtension(),
+    createSpecialistExecutionGuardExtension(guardOptions),
     ...(config.projectBound
       ? [createOutsideProjectBoundary(config, host, approvedOutsideProject)]
       : []),

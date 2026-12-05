@@ -63,6 +63,8 @@ export interface WrapperCompositionManifest {
  */
 export interface WrapperCompositionCatalogItem extends WrapperCompositionManifest {
   icon?: ResourceIconRef
+  /** Tool family name for multi-subcommand module tools (e.g. `deeptools`). */
+  toolFamily?: string
   /** Absent for user-authored wrappers under wrappers/custom/. */
   packageId?: string
   /** Identifier used by wrapper:<id> enablement, including user-authored wrappers. */

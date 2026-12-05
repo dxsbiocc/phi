@@ -322,7 +322,7 @@ test('Jupyter Accordion keeps a borderless fixed header in both expansion states
   assert.match(source, /'&\.Mui-expanded': \{ m: '0 !important' \}/)
   assert.match(source, /height: 64/)
   assert.match(source, /'&\.Mui-expanded': \{ minHeight: 64 \}/)
-  assert.match(source, /scrollbarGutter: 'stable'/)
+  assert.doesNotMatch(source, /scrollbarGutter/)
 })
 
 test('the local runtime group follows the selected interface language', () => {

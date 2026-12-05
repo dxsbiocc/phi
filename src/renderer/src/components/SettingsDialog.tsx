@@ -638,7 +638,6 @@ function SettingsDialog({
             pr: { xs: 8, md: 9 },
             overflowX: 'hidden',
             overflowY: 'auto',
-            scrollbarGutter: 'stable',
             position: 'relative'
           }}
         >

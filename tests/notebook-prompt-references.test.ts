@@ -53,6 +53,23 @@ test('complete Unicode names, dotted bindings and paths use longest matching nam
   )
 })
 
+test('supplementary-plane word neighbors are not boundaries, while emoji and newlines are', () => {
+  for (const neighbor of ['𝒜', '𝟘', '\u{1D165}']) {
+    assert.deepEqual(notebookPromptReferences(`${neighbor}@df`, candidates), [])
+    assert.deepEqual(notebookPromptReferences(`@df${neighbor}`, candidates), [])
+  }
+  const source = '🙂@df\n@pd🙂'
+  const references = notebookPromptReferences(source, candidates)
+  assert.deepEqual(
+    references.map((reference) => reference.name),
+    ['df', 'pd']
+  )
+  assert.deepEqual(
+    references.map((reference) => source.slice(reference.from, reference.to)),
+    ['@df', '@pd']
+  )
+})
+
 test('code examples never become Notebook reference widgets', () => {
   for (const source of [
     '`@df`',

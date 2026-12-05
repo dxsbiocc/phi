@@ -22,6 +22,7 @@ export interface PromptRunExecutionState {
   cancelled: boolean
   recordedFailureMessage?: string
   stoppingPermanentProviderError?: boolean
+  finalDeliverablePaths?: string[]
   sessionPath?: string | null
   session?: RuntimeAgentSession
 }
@@ -71,6 +72,11 @@ export interface PromptRunExecutionDeps<TContext extends PromptRunExecutionConte
     broadcastSessionTimelineEvent(phiSessionId: string, event: StoredSessionEvent): void
     logUnexpectedError(error: unknown): void
   }
+  finalizeDeliverables?(
+    context: TContext,
+    signal: AbortSignal,
+    paths: readonly string[]
+  ): Promise<void> | void
 }
 
 interface PromptRunExecution<TContext extends PromptRunExecutionContext> {
@@ -100,6 +106,7 @@ function promptRunFallbackInput<TContext extends PromptRunExecutionContext>(
     clearFailure: () => {
       delete context.promptRun.recordedFailureMessage
       delete context.promptRun.stoppingPermanentProviderError
+      delete context.promptRun.finalDeliverablePaths
     },
     candidates: automaticCandidates,
     onSwitch: (from, to, error) => {
@@ -162,6 +169,27 @@ function recordPromptRunMaterialization<TContext extends PromptRunExecutionConte
   })
 }
 
+async function finalizePromptRunDeliverables<TContext extends PromptRunExecutionContext>(
+  execution: PromptRunExecution<TContext>
+): Promise<void> {
+  const { context, deps, signal } = execution
+  const paths = context.promptRun.finalDeliverablePaths
+  delete context.promptRun.finalDeliverablePaths
+  if (
+    paths?.length &&
+    !context.promptRun.recordedFailureMessage &&
+    !context.promptRun.stoppingPermanentProviderError &&
+    deps.finalizeDeliverables
+  ) {
+    try {
+      await deps.finalizeDeliverables(context, signal, paths)
+    } catch (error) {
+      // Presentation is ancillary: an inaccessible result must not fail successful research.
+      deps.timeline.logUnexpectedError(error)
+    }
+  }
+}
+
 async function promptAgentForRun<TContext extends PromptRunExecutionContext>(
   execution: PromptRunExecution<TContext>
 ): Promise<void> {
@@ -191,6 +219,7 @@ async function promptAgentForRun<TContext extends PromptRunExecutionContext>(
     return
   }
   recordPromptRunMaterialization(execution)
+  await finalizePromptRunDeliverables(execution)
 }
 
 function needsAutomaticPromptImageModel<TContext extends PromptRunExecutionContext>(

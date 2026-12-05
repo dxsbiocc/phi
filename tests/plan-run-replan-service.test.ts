@@ -15,7 +15,8 @@ const spec: PlanSpec = {
       instructions: 'Do the first step',
       acceptance: 'First is done',
       dependsOn: [],
-      access: 'read'
+      access: 'read',
+      capabilities: ['read', 'compute']
     },
     {
       id: 'second',
@@ -23,7 +24,8 @@ const spec: PlanSpec = {
       instructions: 'Do the second step',
       acceptance: 'Second is done',
       dependsOn: ['first'],
-      access: 'write'
+      access: 'write',
+      capabilities: ['read', 'compute', 'write']
     }
   ]
 }

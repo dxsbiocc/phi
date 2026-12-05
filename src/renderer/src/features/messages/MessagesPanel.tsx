@@ -140,8 +140,7 @@ export function MessagesPanel(): React.JSX.Element {
           minWidth: 0,
           minHeight: 0,
           overflowX: 'hidden',
-          overflowY: 'auto',
-          scrollbarGutter: 'stable both-edges'
+          overflowY: 'auto'
         }}
       >
         {!loaded && (

@@ -13,7 +13,6 @@ import {
 } from '@mui/material'
 import { PhiIcons } from '../../icons'
 import { resourceCatalogCopy, resourceUi } from '../../lib/resourceUi'
-import { CATALOG_SCROLLBAR_GUTTER } from './catalogPaging'
 
 export interface CatalogBrowseGroup {
   id: string
@@ -263,10 +262,7 @@ export function CatalogBrowseLayout({
             display: 'flex',
             flexDirection: 'column',
             overflow: scrollContent ? 'auto' : 'hidden',
-            // Card catalogs scroll this box. The 12px gutter sits inside the 24px padding, so the cards' right edge matches the pager.
-            scrollbarGutter: scrollContent ? 'stable' : 'auto',
-            pl: 3,
-            pr: scrollContent ? CATALOG_SCROLLBAR_GUTTER : 3,
+            px: 3,
             pb: 2
           }}
         >

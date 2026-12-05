@@ -72,7 +72,10 @@ function deliverablesFixture(): {
   }
   let validateRemote: DeliverablesPresentationDeps<
     Record<string, unknown>
-  >['files']['validateRemote'] = async (_identity, value) => value as never
+  >['files']['validateRemote'] = async (_identity, value) => ({
+    files: value as never,
+    rejected: []
+  })
   const events: Array<Record<string, unknown>> = []
   const broadcasts: Array<Record<string, unknown>> = []
   const deps: DeliverablesPresentationDeps<Record<string, unknown>> = {
@@ -87,7 +90,7 @@ function deliverablesFixture(): {
       bindingKey: () => binding
     },
     files: {
-      validateLocal: (_cwd, value) => value as never,
+      validateLocal: async (_cwd, value) => ({ files: value as never, rejected: [] }),
       validateRemote: (...args) => validateRemote(...args),
       statSize: () => 17
     },
@@ -231,7 +234,10 @@ test('deliverables preserve remote inspection and commit ordering', async () => 
   }
   fixture.setRemoteValidation(async () => {
     calls.push('inspect')
-    return [{ path: 'ssh://host/report.txt', displayPath: 'report.txt', bytes: 7 }]
+    return {
+      files: [{ path: 'ssh://host/report.txt', displayPath: 'report.txt', bytes: 7 }],
+      rejected: []
+    }
   })
   const append = fixture.deps.timeline.append
   fixture.deps.timeline.append = (sessionId, event) => {
@@ -254,9 +260,9 @@ test('deliverables preserve remote inspection and commit ordering', async () => 
 test('deliverables do not inspect or commit after abort or run replacement', async () => {
   const aborted = deliverablesFixture()
   let inspected = false
-  aborted.deps.files.validateLocal = () => {
+  aborted.deps.files.validateLocal = async () => {
     inspected = true
-    return []
+    return { files: [], rejected: [] }
   }
   const controller = new AbortController()
   controller.abort(new Error('stopped'))
@@ -270,9 +276,12 @@ test('deliverables do not inspect or commit after abort or run replacement', asy
   assert.equal(inspected, false)
 
   const replaced = deliverablesFixture()
-  replaced.deps.files.validateLocal = () => {
+  replaced.deps.files.validateLocal = async () => {
     replaced.setRun({ ...replaced.run })
-    return [{ path: '/workspace/report.txt', displayPath: 'report.txt', bytes: 7 }]
+    return {
+      files: [{ path: '/workspace/report.txt', displayPath: 'report.txt', bytes: 7 }],
+      rejected: []
+    }
   }
   await assert.rejects(
     createDeliverablesPresentation(replaced.deps).handlePresentFilesRequest({
@@ -326,7 +335,10 @@ test('deliverables recheck the remote binding after the awaited inspection', asy
   })
   fixture.setRemoteValidation(async () => {
     fixture.setBinding('binding-2')
-    return [{ path: 'ssh://host/report.txt', displayPath: 'report.txt', bytes: 7 }]
+    return {
+      files: [{ path: 'ssh://host/report.txt', displayPath: 'report.txt', bytes: 7 }],
+      rejected: []
+    }
   })
   const present = createDeliverablesPresentation(fixture.deps).handlePresentFilesRequest
   await assert.rejects(
@@ -350,7 +362,7 @@ test('deliverables record validated files in bounded batches and project script 
       toolCallId: 'call-1',
       files
     }),
-    { files }
+    { files, rejected: [] }
   )
   handlers.presentScriptArtifacts({
     runtimeSessionId: 'runtime-1',
@@ -384,6 +396,140 @@ test('deliverables record validated files in bounded batches and project script 
     description: 'Chart',
     artifact: { kind: 'figure', title: 'Chart', envId: 'env-1' }
   })
+})
+
+test('prompt fallback only inspects explicitly declared paths without an existing receipt', async () => {
+  const fixture = deliverablesFixture()
+  const calls: unknown[] = []
+  fixture.deps.files.validateLocal = async (_cwd, value) => {
+    calls.push(value)
+    const files = (value as { path: string }[]).map(({ path }) => ({
+      path: '/workspace/' + path,
+      displayPath: path,
+      bytes: 7
+    }))
+    return { files, rejected: [] }
+  }
+  const handlers = createDeliverablesPresentation(fixture.deps)
+  await handlers.handlePresentFilesRequest({
+    runtimeSessionId: 'runtime-1',
+    toolCallId: 'present',
+    files: [{ path: 'report.txt' }]
+  })
+  const signal = new AbortController().signal
+  await handlers.finalizePromptDeliverables(
+    fixture.run,
+    'runtime-1',
+    ['report.txt', './report.txt', '/workspace/report.txt'],
+    signal
+  )
+  await handlers.finalizePromptDeliverables(
+    fixture.run,
+    'runtime-1',
+    ['report.txt', 'result.tsv'],
+    signal
+  )
+  assert.deepEqual(calls, [[{ path: 'report.txt' }], [{ path: 'result.tsv' }]])
+  assert.deepEqual(
+    fixture.events.map((event) => event.toolCallId),
+    ['present', 'auto-deliverables']
+  )
+})
+
+test('automatic plan summary cannot deliver the same final file twice', async () => {
+  const fixture = deliverablesFixture()
+  fixture.run.priorPresentedDeliverables = new Set(['report.txt'])
+  let inspections = 0
+  fixture.deps.files.validateLocal = async (_cwd, value) => {
+    inspections += 1
+    return {
+      files: (value as { path: string }[]).map(({ path }) => ({
+        path: '/workspace/' + path,
+        displayPath: path,
+        bytes: 1
+      })),
+      rejected: []
+    }
+  }
+  const handlers = createDeliverablesPresentation(fixture.deps)
+  const signal = new AbortController().signal
+  await handlers.finalizePromptDeliverables(fixture.run, 'runtime-1', ['report.txt'], signal)
+  assert.equal(inspections, 0)
+  await handlers.handlePresentFilesRequest({
+    runtimeSessionId: 'runtime-1',
+    toolCallId: 'repeat',
+    files: [{ path: 'report.txt' }, { path: 'additional.txt' }]
+  })
+  assert.equal(inspections, 1)
+  assert.deepEqual(
+    fixture.events.map((event) => event.files),
+    [[{ path: '/workspace/additional.txt', displayPath: 'additional.txt', bytes: 1 }]]
+  )
+})
+
+test('completed plans deliver approved paths without an active prompt, skipping durable prior receipts', async () => {
+  const fixture = deliverablesFixture()
+  fixture.setRun(null)
+  fixture.setManifest({
+    cwd: '/workspace',
+    cwdRealPath: '/workspace',
+    projectId: 'project-1',
+    projectLocation: { kind: 'local', realPath: '/workspace' }
+  })
+  const calls: unknown[] = []
+  fixture.deps.files.validateLocal = async (cwd, value, _signal, root) => {
+    calls.push({ cwd, value, root })
+    return {
+      files: [
+        { path: '/workspace/results/final.tsv', displayPath: 'results/final.tsv', bytes: 23 }
+      ],
+      rejected: [{ path: 'missing.pdf', reason: 'File does not exist' }]
+    }
+  }
+  const handlers = createDeliverablesPresentation(fixture.deps)
+  const result = await handlers.presentCompletedPlan(
+    'phi-1',
+    'plan-1',
+    ['prior.txt', 'results/final.tsv', 'missing.pdf'],
+    ['prior.txt']
+  )
+  assert.deepEqual(calls, [
+    {
+      cwd: '/workspace',
+      value: [{ path: 'results/final.tsv' }, { path: 'missing.pdf' }],
+      root: '/workspace'
+    }
+  ])
+  assert.equal(result.files.length, 1)
+  assert.equal(result.rejected.length, 1)
+  assert.equal(fixture.events[0]?.runId, 'plan-1')
+  assert.equal(fixture.events[0]?.toolCallId, 'plan-deliverables')
+  assert.deepEqual(fixture.broadcasts, fixture.events)
+})
+
+test('completed plan rejects a relocated project before recording any files', async () => {
+  const fixture = deliverablesFixture()
+  fixture.setRun(null)
+  fixture.setManifest({
+    cwd: '/workspace',
+    cwdRealPath: '/workspace',
+    projectId: 'project-1',
+    projectLocation: { kind: 'local', realPath: '/workspace' }
+  })
+  fixture.deps.files.validateLocal = async () => {
+    fixture.setProject({ location: { kind: 'local', realPath: '/elsewhere' } })
+    return {
+      files: [{ path: '/workspace/report.txt', displayPath: 'report.txt', bytes: 1 }],
+      rejected: []
+    }
+  }
+  await assert.rejects(
+    createDeliverablesPresentation(fixture.deps).presentCompletedPlan('phi-1', 'plan-1', [
+      'report.txt'
+    ]),
+    /binding changed/
+  )
+  assert.deepEqual(fixture.events, [])
 })
 
 function interactionRun(): AgentInteractionPromptRun {

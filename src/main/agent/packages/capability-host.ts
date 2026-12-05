@@ -109,8 +109,9 @@ export function createCapabilityHost(options: {
       return result
     }),
     [CAPABILITY_HOST_METHODS.findSkills]: invoke(async (params, context) => {
-      // The model cannot bypass the application catalog by choosing the fallback tool directly.
-      const result = await options.service.search({ ...params, type: undefined }, context)
+      // The model cannot bypass the application skill catalog by choosing the fallback tool directly.
+      // Scope the pre-check to skills so unrelated wrappers/MCPs or connector API errors do not block external skill search.
+      const result = await options.service.search({ ...params, type: 'skill' }, context)
       assertCurrent(context)
       if (result.candidates.length || !result.canFindExternal) return result
       return options.external.findSkills(params, context)

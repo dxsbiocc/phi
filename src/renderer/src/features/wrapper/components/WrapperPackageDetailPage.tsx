@@ -59,7 +59,6 @@ export function WrapperPackageDetailPage({
           minWidth: 0,
           minHeight: 0,
           overflow: 'auto',
-          scrollbarGutter: 'stable',
           p: 3
         }}
       >

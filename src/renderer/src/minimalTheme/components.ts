@@ -190,8 +190,10 @@ export function buildMinimalComponents(isDark: boolean): ThemeOptions['component
     },
     MuiIconButton: {
       styleOverrides: {
-        root: ({ theme }) => ({
-          color: isDark ? MINIMAL_GREY[500] : theme.palette.action.active,
+        root: ({ theme, ownerState }) => ({
+          ...(!ownerState.color || ownerState.color === 'default'
+            ? { color: isDark ? MINIMAL_GREY[500] : theme.palette.action.active }
+            : {}),
           '&:hover': { backgroundColor: theme.palette.action.hover }
         })
       }

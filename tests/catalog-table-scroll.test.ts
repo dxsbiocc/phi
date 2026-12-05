@@ -35,16 +35,15 @@ test('catalog query, group or page changes reset the internal table scroller', (
   assert.equal(results.scrollTop, 0)
 })
 
-test('catalog tables reserve the scrollbar slot inside the right padding', () => {
+test('catalog tables and browse layouts do not reserve classic scrollbar gutters', () => {
   const table = readFileSync('src/renderer/src/components/catalog/CatalogResultsTable.tsx', 'utf8')
   const layout = readFileSync('src/renderer/src/components/catalog/CatalogBrowseLayout.tsx', 'utf8')
-  assert.match(table, /scrollbarGutter: 'stable'/)
+  assert.doesNotMatch(table, /scrollbarGutter/)
   assert.match(table, /bgcolor: 'background.paper'/)
   assert.match(table, /borderCollapse: 'separate'/)
-  assert.match(table, /width: `calc\(100% \+ \$\{CATALOG_SCROLLBAR_GUTTER\}\)`/)
-  assert.match(table, /mr: `-\$\{CATALOG_SCROLLBAR_GUTTER\}`/)
-  assert.match(layout, /scrollbarGutter: scrollContent \? 'stable' : 'auto'/)
-  assert.match(layout, /pr: scrollContent \? CATALOG_SCROLLBAR_GUTTER : 3/)
+  assert.match(table, /width: '100%'/)
+  assert.doesNotMatch(layout, /scrollbarGutter/)
+  assert.match(layout, /px: 3/)
 })
 
 test('catalog browse header row stays fixed so list/detail does not shift the shell', () => {

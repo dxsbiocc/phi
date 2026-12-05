@@ -1,16 +1,32 @@
 import { Stack } from '@mui/material'
+import { alpha, type SxProps, type Theme } from '@mui/material/styles'
 
 import { LabeledIconButton } from '../../../components/LabeledIconButton'
 import { PhiIcons } from '../../../icons'
 
 import { planCopy } from '../lib/planCopy'
 
-const roundActionSx = {
-  width: 28,
-  height: 28,
-  border: '1px solid',
-  borderColor: 'currentColor'
-} as const
+type FailureActionTone = 'success' | 'warning' | 'info' | 'error'
+
+function roundActionSx(tone: FailureActionTone): SxProps<Theme> {
+  return (theme) => {
+    const main = theme.palette[tone].main
+    return {
+      width: 28,
+      height: 28,
+      color: main,
+      border: '1px solid',
+      borderColor: main,
+      '&:hover': {
+        backgroundColor: alpha(main, theme.palette.mode === 'dark' ? 0.16 : 0.1)
+      },
+      '&.Mui-disabled': {
+        color: theme.palette.action.disabled,
+        borderColor: theme.palette.action.disabled
+      }
+    }
+  }
+}
 
 export function PlanFailureActions({
   disabled,
@@ -38,20 +54,20 @@ export function PlanFailureActions({
       <LabeledIconButton
         label={planCopy.retry}
         size="small"
-        color="primary"
+        color="success"
         disabled={disabled}
         onClick={onRetry}
-        sx={roundActionSx}
+        sx={roundActionSx('success')}
       >
         <PhiIcons.action.refresh size={15} aria-hidden />
       </LabeledIconButton>
       <LabeledIconButton
         label={planCopy.skip}
         size="small"
-        color="primary"
+        color="warning"
         disabled={disabled}
         onClick={onSkip}
-        sx={roundActionSx}
+        sx={roundActionSx('warning')}
       >
         <PhiIcons.action.skip size={15} aria-hidden />
       </LabeledIconButton>
@@ -59,10 +75,10 @@ export function PlanFailureActions({
         <LabeledIconButton
           label={planCopy.replanRemaining}
           size="small"
-          color="primary"
+          color="info"
           disabled={disabled}
           onClick={onReplan}
-          sx={roundActionSx}
+          sx={roundActionSx('info')}
         >
           <PhiIcons.action.replan size={15} aria-hidden />
         </LabeledIconButton>
@@ -73,7 +89,7 @@ export function PlanFailureActions({
         color="error"
         disabled={stopDisabled}
         onClick={onStop}
-        sx={roundActionSx}
+        sx={roundActionSx('error')}
       >
         <PhiIcons.action.stop size={14} aria-hidden />
       </LabeledIconButton>

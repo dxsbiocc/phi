@@ -174,7 +174,7 @@ function FilePathBreadcrumb({
   fullPath: string
 }): React.JSX.Element {
   useUiLanguage()
-  const rawSegments = displayPath.split('/').filter(Boolean)
+  const rawSegments = displayPath.split(/[\\/]+/).filter(Boolean)
   const segments = rawSegments[0] === rootLabel ? rawSegments.slice(1) : rawSegments
   const items = [rootLabel, ...segments]
   const shownItems = items.length > 4 ? [items[0], '...', ...items.slice(-2)] : items

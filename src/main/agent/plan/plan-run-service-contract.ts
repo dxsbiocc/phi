@@ -47,6 +47,7 @@ export interface PlanRunServiceDependencies<StoredEvent extends Record<string, u
   resolveRuntimeSessionId(phiSessionId: string): string | null
   resolveProjectRoot?(phiSessionId: string): string | null | undefined
   resolveRemoteWorkspace?(phiSessionId: string): RemotePlanWorkspaceTarget | null | undefined
+  readStepLessons?(phiSessionId: string): Awaitable<readonly string[]>
   enableCrossStepContextChecks?: boolean
   requiresDurableLaunch?(phiSessionId: string): boolean
   enterReplanMode?(runtimeSessionId: string, requestId: string): Promise<unknown>
@@ -83,7 +84,13 @@ export interface PlanRunService {
   pause(phiSessionId: string, runId: string): Promise<PlanRunState>
   resume(phiSessionId: string, runId: string): Promise<PlanRunState>
   stop(phiSessionId: string, runId: string): Promise<PlanRunState>
-  retryStep(phiSessionId: string, runId: string, stepId: string): Promise<PlanRunState>
+  retryStep(
+    phiSessionId: string,
+    runId: string,
+    stepId: string,
+    guidance?: string,
+    source?: 'user' | 'agent'
+  ): Promise<PlanRunState>
   skipStep(phiSessionId: string, runId: string, stepId: string): Promise<PlanRunState>
   requestReplan(phiSessionId: string, runId: string): Promise<PlanRunReplanRequest>
   cancelRequestedReplan(phiSessionId: string, runId: string, requestId: string): Promise<void>
@@ -114,6 +121,8 @@ export interface PlanRunService {
   cancelReplan(phiSessionId: string, requestId: string): void
   recoverSession(phiSessionId: string): Promise<PlanRunState[]>
   replayResearchPauses(phiSessionId: string): Promise<void>
+  /** Replays only actionable pauses and durable completed plans with declared final files. */
+  replayRecoverableEvents(phiSessionId: string, includeCompletedDeliveries: boolean): Promise<void>
   /** Prevents new launches while the session runtime is shutting down. */
   suspendSession(phiSessionId: string): Promise<void>
   /** Marks running/launching steps interrupted before their children are cancelled. */

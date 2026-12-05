@@ -34,6 +34,12 @@ function optionalString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value.trim() : undefined
 }
 
+function stripCodeFence(value: string): string {
+  const trimmed = value.trim()
+  const match = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(trimmed)
+  return match ? match[1].trim() : trimmed
+}
+
 /**
  * Reads optional machine metadata from an agent's final response. Plain prose
  * remains a completed report so installed/compat agents keep working.
@@ -41,18 +47,21 @@ function optionalString(value: unknown): string | undefined {
 export function parseAgentReport(value: string, researchQuestion?: string): AgentReport {
   const raw = value.trim()
   const match = raw.match(RESULT_PATTERN)
-  if (
-    !match ||
-    (researchQuestion !== undefined &&
-      (match.index !== 0 || Buffer.byteLength(match[1], 'utf8') > PLAN_MAX_REPORT_SUMMARY_BYTES))
-  ) {
+  if (!match) {
     if (researchQuestion !== undefined) return scientificReport(researchQuestion, 'partial')
     return { status: 'completed', text: raw, missingInputs: [], structured: false }
+  }
+  const payloadText = stripCodeFence(match[1])
+  if (
+    researchQuestion !== undefined &&
+    Buffer.byteLength(payloadText, 'utf8') > PLAN_MAX_REPORT_SUMMARY_BYTES
+  ) {
+    return scientificReport(researchQuestion, 'partial')
   }
 
   let metadata: unknown
   try {
-    metadata = JSON.parse(match[1])
+    metadata = JSON.parse(payloadText)
   } catch {
     metadata = null
   }

@@ -113,7 +113,12 @@ export function OverlayScroll({
 
   return (
     <Box {...rest} sx={joinedSx(rootSx, sx)}>
-      <Box ref={scrollerRef} onScroll={syncThumb} sx={joinedSx(overlayScrollContentSx, contentSx)}>
+      <Box
+        ref={scrollerRef}
+        data-phi-overlay-scroll="true"
+        onScroll={syncThumb}
+        sx={joinedSx(overlayScrollContentSx, contentSx)}
+      >
         {children}
       </Box>
       <Box ref={thumbRef} aria-hidden sx={overlayThumbSx} />

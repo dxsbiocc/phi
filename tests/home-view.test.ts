@@ -406,3 +406,42 @@ test('Home prompt filters rich Cursor models for SSH projects and shows red unco
   assert.doesNotMatch(remoteCursorOnlyMarkup, />Automatic</)
   setUiLanguage('zh-CN')
 })
+
+test('Home recent work prioritizes background-running conversations and labels them Background instead of Completed', () => {
+  const sleepingBackground: SessionSummary = {
+    ...session('/bg-session', 'idle'),
+    lastRunOutcome: 'completed',
+    backgroundRunning: true,
+    backgroundStartedAt: '2026-10-02T00:00:00.000Z'
+  }
+  const idleNewer: SessionSummary = {
+    ...session('/idle-newer', 'idle'),
+    modified: '2026-10-03T00:00:00.000Z',
+    lastRunOutcome: 'completed'
+  }
+
+  const recent = selectHomeRecentWork([idleNewer, sleepingBackground], [], null)
+  assert.deepEqual(
+    recent.map((item) => item.session.path),
+    ['/bg-session', '/idle-newer']
+  )
+
+  const zhMarkup = renderOverview({
+    ordinaryConversationCount: 1,
+    recentWork: [{ session: sleepingBackground, project }]
+  })
+  assert.match(zhMarkup, />后台运行中</)
+  assert.doesNotMatch(zhMarkup, />已完成</)
+
+  try {
+    setUiLanguage('en')
+    const enMarkup = renderOverview({
+      ordinaryConversationCount: 1,
+      recentWork: [{ session: sleepingBackground, project }]
+    })
+    assert.match(enMarkup, />Background</)
+    assert.doesNotMatch(enMarkup, />Completed</)
+  } finally {
+    setUiLanguage('zh-CN')
+  }
+})

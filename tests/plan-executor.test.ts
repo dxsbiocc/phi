@@ -70,6 +70,7 @@ function step(id: string, overrides: Partial<PlanStep> = {}): PlanStep {
     acceptance: `Verify ${id}`,
     dependsOn: [],
     access: 'read',
+    capabilities: overrides.access === 'write' ? ['read', 'compute', 'write'] : ['read', 'compute'],
     ...overrides
   }
 }
@@ -173,7 +174,7 @@ test('diamond dependencies run read branches in parallel and finish once', async
   }
 })
 
-test('write steps serialize without ranges and parallelize with disjoint ranges', async () => {
+test('write steps are exclusive even when claiming disjoint output paths', async () => {
   const serial = fixture()
   await serial.executor.start(
     spec([step('a', { access: 'write' }), step('b', { access: 'write' })]),
@@ -183,15 +184,27 @@ test('write steps serialize without ranges and parallelize with disjoint ranges'
   succeed(serial.runner.runs[0]!)
   await waitFor(() => serial.runner.runs.length === 2)
 
-  const parallel = fixture()
-  await parallel.executor.start(
+  const app = fixture()
+  await app.executor.start(
     spec([
       step('a', { access: 'write', writes: ['src/a'] }),
-      step('b', { access: 'write', writes: ['src/b'] })
+      step('reader'),
+      step('b', { access: 'write', writes: ['src/b'] }),
+      step('later')
     ]),
     'session-1'
   )
-  assert.equal(parallel.runner.runs.length, 2)
+  assert.equal(app.runner.runs.length, 1)
+  assert.match(app.runner.runs[0]!.input.task, /## Current step: a: Step a/)
+  succeed(app.runner.runs[0]!)
+  await waitFor(() => app.runner.runs.length === 2)
+  assert.match(app.runner.runs[1]!.input.task, /## Current step: reader: Step reader/)
+  succeed(app.runner.runs[1]!)
+  await waitFor(() => app.runner.runs.length === 3)
+  assert.match(app.runner.runs[2]!.input.task, /## Current step: b: Step b/)
+  succeed(app.runner.runs[2]!)
+  await waitFor(() => app.runner.runs.length === 4)
+  assert.match(app.runner.runs[3]!.input.task, /## Current step: later: Step later/)
 })
 
 async function pauseAfterTwoFailures(app: Fixture): Promise<void> {

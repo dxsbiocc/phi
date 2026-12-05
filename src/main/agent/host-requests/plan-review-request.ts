@@ -6,10 +6,17 @@ import { isRecord } from '../../../shared/guards'
 import type {
   PlanReplanParallelImpact,
   PlanReplanParallelStepRef,
-  PlanSpec
+  PlanSpec,
+  PlanStepAccess,
+  PlanStepCapability
 } from '../../../shared/planRunTypes'
 import { verifyPlanLiteratureCitations } from '../plan/citation-verifier'
+import { isScientificAuditStep } from '../plan/model/plan-audit-step'
 import { validatePlanSpec } from '../plan/model/plan-spec'
+import {
+  applyPlanCapabilityOverrides,
+  readCapabilityOverride
+} from '../plan/model/plan-capability-overrides'
 
 export interface PlanReviewPromptRun {
   phiSessionId: string
@@ -46,6 +53,10 @@ interface PlanReviewDecidedEvent extends Record<string, unknown> {
   reviewId: string
   decision: PlanReviewDecision
   note?: string
+  accessOverrides?: Record<string, PlanStepAccess>
+  capabilityOverrides?: Record<string, PlanStepCapability[]>
+  /** For structured plans, user consent is not yet confirmed admission. */
+  approvalRequested?: true
   reason?: 'plan_start_failed' | 'review_expired'
 }
 
@@ -109,10 +120,14 @@ interface PlanReviewTarget {
   window: BrowserWindow | null
 }
 
-function readPlanSteps(value: unknown, projectRoot: string | undefined): PlanSpec | undefined {
+function readPlanSteps(
+  value: unknown,
+  projectRoot: string | undefined,
+  isReplan = false
+): PlanSpec | undefined {
   if (value === undefined) return undefined
-  const validated = validatePlanSpec(value, projectRoot)
-  if (!validated.ok) throw new Error('Invalid plan review request')
+  const validated = validatePlanSpec(value, projectRoot, { skipCapabilityRequirements: isReplan })
+  if (!validated.ok) throw new Error(`Invalid plan review request: ${validated.errors.join('; ')}`)
   return validated.spec
 }
 
@@ -135,8 +150,27 @@ function readPlanReplanImpact(value: unknown): PlanReplanParallelImpact | undefi
   const affectedRunningSteps = readPlanReplanStepRefs(value.affectedRunningSteps)
   const preservedRunningSteps = readPlanReplanStepRefs(value.preservedRunningSteps)
   if (!affectedRunningSteps || !preservedRunningSteps) return undefined
-  if (affectedRunningSteps.length === 0 && preservedRunningSteps.length === 0) return undefined
-  return { affectedRunningSteps, preservedRunningSteps }
+  const lockedStepIds = value.lockedStepIds
+  const incompleteAuditStepIds = value.incompleteAuditStepIds
+  const validIds = (ids: unknown): ids is string[] | undefined =>
+    ids === undefined ||
+    (Array.isArray(ids) && ids.every((id) => typeof id === 'string' && id.trim().length > 0))
+  if (!validIds(lockedStepIds) || !validIds(incompleteAuditStepIds)) return undefined
+  if (
+    !affectedRunningSteps.length &&
+    !preservedRunningSteps.length &&
+    !lockedStepIds?.length &&
+    !incompleteAuditStepIds?.length
+  )
+    return undefined
+  return {
+    affectedRunningSteps,
+    preservedRunningSteps,
+    ...(lockedStepIds?.length ? { lockedStepIds: [...new Set(lockedStepIds)] } : {}),
+    ...(incompleteAuditStepIds?.length
+      ? { incompleteAuditStepIds: [...new Set(incompleteAuditStepIds)] }
+      : {})
+  }
 }
 
 function isValidPlanReviewFields(fields: {
@@ -176,11 +210,12 @@ function readPlanReviewRequest<StoredEvent>(
   const title = deps.fields.optionalStringField(record, 'title')?.trim()
   const content = deps.fields.optionalStringField(record, 'planContent')
   const planFilePath = deps.fields.optionalStringField(record, 'planFilePath')
+  const replanRequestId = deps.fields.optionalStringField(record, 'replanRequestId')
   const steps = readPlanSteps(
     record.steps,
-    runtimeSessionId ? deps.runs.findByRuntimeSessionId(runtimeSessionId)?.cwd : undefined
+    runtimeSessionId ? deps.runs.findByRuntimeSessionId(runtimeSessionId)?.cwd : undefined,
+    Boolean(replanRequestId)
   )
-  const replanRequestId = deps.fields.optionalStringField(record, 'replanRequestId')
   const replanImpact = readPlanReplanImpact(record.replanImpact)
   const fields = { runtimeSessionId, title, content, planFilePath, steps, replanRequestId }
   if (!isValidPlanReviewFields(fields)) {
@@ -265,17 +300,101 @@ function planReviewNote(response: PlanReviewResponse): string {
   return typeof response.globalNote === 'string' ? response.globalNote.trim().slice(0, 2000) : ''
 }
 
+function readReviewOverrides(
+  response: PlanReviewResponse,
+  spec: PlanSpec | undefined,
+  question: string
+): Record<string, unknown> | undefined {
+  const answers = response.answers.filter((item) => item.question === question)
+  if (!answers.length) return undefined
+  const raw = answers[0]?.answer
+  if (
+    answers.length !== 1 ||
+    !spec ||
+    typeof raw !== 'string' ||
+    !raw.trim() ||
+    raw.length > 4096
+  ) {
+    throw new Error('Invalid plan capability override payload.')
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    throw new Error('Invalid plan capability override JSON.')
+  }
+  if (!isRecord(parsed)) throw new Error('Plan capability overrides must map step IDs to values.')
+  return parsed
+}
+
+function reviewLockedIds(replanImpact?: PlanReplanParallelImpact): Set<string> {
+  return new Set([
+    ...(replanImpact?.lockedStepIds ?? []),
+    ...(replanImpact?.preservedRunningSteps.map((step) => step.id) ?? []),
+    ...(replanImpact?.affectedRunningSteps.map((step) => step.id) ?? [])
+  ])
+}
+
+export function parsePlanReviewAccessOverrides(
+  response: PlanReviewResponse,
+  spec: PlanSpec | undefined,
+  replanImpact?: PlanReplanParallelImpact
+): Record<string, PlanStepAccess> | undefined {
+  const parsed = readReviewOverrides(response, spec, 'plan_access_overrides')
+  if (!parsed || !spec) return undefined
+  const locked = reviewLockedIds(replanImpact)
+  const byId = new Map(spec.steps.map((step) => [step.id, step]))
+  const overrides: Record<string, PlanStepAccess> = Object.create(null)
+  for (const [id, value] of Object.entries(parsed)) {
+    const original = byId.get(id)
+    if (!original || isScientificAuditStep(original) || locked.has(id))
+      throw new Error(`Step "${id}" is not editable.`)
+    if (value !== 'read' && value !== 'write')
+      throw new Error(`Invalid access override for step "${id}".`)
+    if (value === 'read' && original.writes?.length)
+      throw new Error(`Step "${id}" declares writes and cannot remove write capability.`)
+    if (original.access !== value) overrides[id] = value
+  }
+  return Object.keys(overrides).length ? overrides : undefined
+}
+
+export function parsePlanReviewCapabilityOverrides(
+  response: PlanReviewResponse,
+  spec: PlanSpec | undefined,
+  replanImpact?: PlanReplanParallelImpact
+): Record<string, PlanStepCapability[]> | undefined {
+  const parsed = readReviewOverrides(response, spec, 'plan_capability_overrides')
+  if (!parsed || !spec) return undefined
+  const locked = reviewLockedIds(replanImpact)
+  const byId = new Map(spec.steps.map((step) => [step.id, step]))
+  const overrides: Record<string, PlanStepCapability[]> = Object.create(null)
+  for (const [id, value] of Object.entries(parsed)) {
+    const original = byId.get(id)
+    const capabilities = readCapabilityOverride(value)
+    if (!original || isScientificAuditStep(original) || locked.has(id))
+      throw new Error(`Step "${id}" is not editable.`)
+    if (!capabilities)
+      throw new Error(`Step "${id}" must use distinct capabilities including read.`)
+    overrides[id] = capabilities
+  }
+  return Object.keys(overrides).length ? overrides : undefined
+}
+
 function recordPlanReviewDecision<StoredEvent>(
   target: PlanReviewTarget,
   reviewId: string,
   outcome: {
     decision: PlanReviewDecision
     note: string
+    accessOverrides?: Record<string, PlanStepAccess>
+    capabilityOverrides?: Record<string, PlanStepCapability[]>
+    approvalRequested?: true
     reason?: PlanReviewDecidedEvent['reason']
   },
   deps: PlanReviewRequestDeps<StoredEvent>
 ): void {
-  const { decision, note, reason } = outcome
+  const { decision, note, accessOverrides, capabilityOverrides, approvalRequested, reason } =
+    outcome
   if (decision === 'cancel') {
     deps.state.markInputCancelled(target.run.phiSessionId, reviewId)
   } else {
@@ -287,6 +406,9 @@ function recordPlanReviewDecision<StoredEvent>(
     reviewId,
     decision,
     ...(note && decision === 'revise' ? { note } : {}),
+    ...(decision === 'approve' && accessOverrides ? { accessOverrides } : {}),
+    ...(decision === 'approve' && capabilityOverrides ? { capabilityOverrides } : {}),
+    ...(decision === 'approve' && approvalRequested ? { approvalRequested: true } : {}),
     ...(reason ? { reason } : {})
   })
   deps.timeline.broadcast(target.run.phiSessionId, decided)
@@ -317,12 +439,15 @@ function planReviewRunIsCurrent<StoredEvent>(
   )
 }
 
-export function createPlanReviewRequest<StoredEvent>(
-  deps: PlanReviewRequestDeps<StoredEvent>
-): (
+export function createPlanReviewRequest<StoredEvent>(deps: PlanReviewRequestDeps<StoredEvent>): (
   params: unknown,
   context?: PhiHostRequestContext
-) => Promise<{ decision: PlanReviewDecision; note?: string }> {
+) => Promise<{
+  decision: PlanReviewDecision
+  note?: string
+  accessOverrides?: Record<string, PlanStepAccess>
+  capabilityOverrides?: Record<string, PlanStepCapability[]>
+}> {
   return async function handlePlanReviewRequest(params, context) {
     const request = readPlanReviewRequest(params, deps)
     if (request.steps && !request.steps.literatureReview?.verificationStatus) {
@@ -359,8 +484,9 @@ export function createPlanReviewRequest<StoredEvent>(
       target.window,
       [context?.signal]
     )
-    const decision = planReviewDecision(response)
-    const note = planReviewNote(response)
+    let decision = planReviewDecision(response)
+    let note = planReviewNote(response)
+    let accessOverrides: Record<string, PlanStepAccess> | undefined
     if (!planReviewRunIsCurrent(request, target, context, deps)) {
       recordPlanReviewDecision(
         target,
@@ -370,10 +496,58 @@ export function createPlanReviewRequest<StoredEvent>(
       )
       return { decision: 'cancel' }
     }
-    recordPlanReviewDecision(target, reviewId, { decision, note }, deps)
+    let capabilityOverrides: Record<string, PlanStepCapability[]> | undefined
+    if (decision === 'approve') {
+      try {
+        accessOverrides = parsePlanReviewAccessOverrides(
+          response,
+          request.steps,
+          request.replanImpact
+        )
+        capabilityOverrides = parsePlanReviewCapabilityOverrides(
+          response,
+          request.steps,
+          request.replanImpact
+        )
+        if (request.steps && (accessOverrides || capabilityOverrides)) {
+          const validated = applyPlanCapabilityOverrides(
+            request.steps,
+            accessOverrides,
+            capabilityOverrides,
+            {
+              projectRoot: target.run.cwd,
+              ...(request.replanImpact ? { replanImpact: request.replanImpact } : {}),
+              skipCapabilityRequirements: Boolean(request.replanRequestId)
+            }
+          )
+          if (!validated.ok) throw new Error(validated.errors.join('; '))
+        }
+      } catch (error) {
+        decision = 'revise'
+        note =
+          `Requested capability changes could not be approved: ${error instanceof Error ? error.message : String(error)}`.slice(
+            0,
+            2000
+          )
+      }
+    }
+    recordPlanReviewDecision(
+      target,
+      reviewId,
+      {
+        decision,
+        note,
+        ...(decision === 'approve' && accessOverrides ? { accessOverrides } : {}),
+        ...(decision === 'approve' && capabilityOverrides ? { capabilityOverrides } : {}),
+        ...(decision === 'approve' && request.steps ? { approvalRequested: true as const } : {})
+      },
+      deps
+    )
     return {
       decision,
-      ...(note && decision === 'revise' ? { note } : {})
+      ...(note && decision === 'revise' ? { note } : {}),
+      ...(decision === 'approve' && accessOverrides ? { accessOverrides } : {}),
+      ...(decision === 'approve' && capabilityOverrides ? { capabilityOverrides } : {})
     }
   }
 }

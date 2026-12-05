@@ -1,6 +1,7 @@
 import { z } from 'zod'
 
 import { isResearchQuestion } from './research-question'
+import { PLAN_STEP_CAPABILITIES, isPlanStepCapabilityCombination } from './plan-capabilities'
 
 import { MAX_CLIENT_RUN_KEY_LENGTH, type KernelV1Method } from './constants'
 import { sessionAdoptParamsSchema, sessionAdoptResultSchema } from './history'
@@ -314,7 +315,13 @@ export const planRunsGetResultSchema = planRunStateSchema.nullable()
 const planRunStepMutationParamsSchema = z
   .object({ runId: nonEmptyIdSchema, stepId: nonEmptyIdSchema })
   .strict()
-export const planRunsRetryStepParamsSchema = planRunStepMutationParamsSchema
+export const planRunsRetryStepParamsSchema = z
+  .object({
+    runId: nonEmptyIdSchema,
+    stepId: nonEmptyIdSchema,
+    guidance: z.string().min(1).max(4_000).optional()
+  })
+  .strict()
 export const planRunsRetryStepResultSchema = planRunStateSchema
 export const planRunsSkipStepParamsSchema = planRunStepMutationParamsSchema
 export const planRunsSkipStepResultSchema = planRunStateSchema
@@ -363,6 +370,7 @@ export const agentRunsStartParamsSchema = z
     requestId: nonEmptyIdSchema.max(MAX_CLIENT_RUN_KEY_LENGTH),
     agent: z.string().min(1).max(128).optional(),
     access: z.enum(['read', 'write']).optional(),
+    capabilities: z.array(z.enum(PLAN_STEP_CAPABILITIES)).min(1).max(3).optional(),
     researchQuestion: z.string().refine(isResearchQuestion).optional(),
     task: z
       .string()
@@ -370,6 +378,15 @@ export const agentRunsStartParamsSchema = z
       .max(32 * 1024)
   })
   .strict()
+  .refine(
+    (input) =>
+      input.capabilities === undefined ||
+      isPlanStepCapabilityCombination(input.capabilities, input.access),
+    {
+      path: ['capabilities'],
+      message: 'Capabilities must be unique, include read, and agree with access'
+    }
+  )
 export const agentRunsStartResultSchema = agentRunSnapshotSchema
 export const agentRunsListParamsSchema = z.object({}).strict()
 export const agentRunsListResultSchema = z.array(agentRunSnapshotSchema)
@@ -404,6 +421,7 @@ export const planRunUpdatedPayloadSchema = z
   .object({
     event: z.enum(['plan_run_updated', 'plan_run_finished']),
     state: planRunStateSchema,
+    deliveryReplay: z.literal(true).optional(),
     /** Includes evidence for a finished plan or an actionable scientific pause. */
     fullState: planRunStateSchema.optional()
   })

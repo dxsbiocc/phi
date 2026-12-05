@@ -10,6 +10,7 @@ import type {
 } from '../src/shared/planRunTypes'
 import {
   PlanRunTransitionError,
+  analyzeReplanParallelImpact,
   createPlanRunState,
   reducePlanRun,
   validatePlanRunState
@@ -26,6 +27,7 @@ function step(id: string, overrides: Partial<PlanStep> = {}): PlanStep {
     acceptance: `verify ${id}`,
     dependsOn: [],
     access: 'read',
+    capabilities: overrides.access === 'write' ? ['read', 'compute', 'write'] : ['read', 'compute'],
     ...overrides
   }
 }
@@ -617,4 +619,127 @@ test('plan recovery preserves the approved question and a replan cannot remove o
       .researchQuestion,
     researchQuestion
   )
+})
+
+test('legacy contradictory plan recovers, but only unchanged historical steps are exempt during replan', () => {
+  const old = step('a', {
+    instructions: 'Run Python and write results/summary.json.',
+    acceptance: 'results/summary.json must exist on disk.'
+  })
+  delete old.capabilities
+  let current = launch(state([old]), 'a', 1)
+  current = reducePlanRun(current, {
+    type: 'step_failed',
+    stepId: 'a',
+    report: report('blocked'),
+    at: at(2)
+  })
+  assert.equal(current.status, 'paused')
+  assert.ok(validatePlanRunState(current))
+  expectCode(
+    () =>
+      reducePlanRun(current, {
+        type: 'retry_step',
+        stepId: 'a',
+        source: 'agent',
+        guidance: 'Try again',
+        at: at(3)
+      }),
+    'INVALID_STEP_TRANSITION'
+  )
+  expectCode(
+    () =>
+      reducePlanRun(current, {
+        type: 'replace_remaining_steps',
+        spec: spec([old, { ...old, id: 'new' }]),
+        at: at(3)
+      }),
+    'INVALID_REPLACEMENT'
+  )
+  const repaired = reducePlanRun(current, {
+    type: 'replace_remaining_steps',
+    spec: spec([
+      old,
+      {
+        ...old,
+        id: 'new',
+        access: 'write',
+        capabilities: ['read', 'compute', 'write'],
+        writes: ['results/summary.json']
+      }
+    ]),
+    at: at(3)
+  })
+  assert.equal(repaired.steps.a.status, 'skipped')
+  assert.equal(repaired.steps.new.status, 'pending')
+})
+
+test('capability changes are detected for running steps; snapshots clone explicit capabilities', () => {
+  const original = step('a', { capabilities: ['read', 'compute'] })
+  const initial = state([original])
+  assert.notEqual(initial.spec.steps[0]?.capabilities, original.capabilities)
+  const current = launch(initial, 'a', 1)
+  const impact = analyzeReplanParallelImpact(
+    current,
+    spec([{ ...original, capabilities: ['read'] }])
+  )
+  assert.deepEqual(
+    impact.affectedRunningSteps.map((item) => item.id),
+    ['a']
+  )
+  assert.deepEqual(impact.preservedRunningSteps, [])
+  assert.deepEqual(
+    analyzeReplanParallelImpact(current, spec([step('a')])).preservedRunningSteps.map(
+      (item) => item.id
+    ),
+    ['a']
+  )
+})
+
+test('replan locks unchanged started history and requires explicit capabilities on newly changed steps', () => {
+  const legacy = step('legacy')
+  delete legacy.capabilities
+  const initial = state([legacy, step('pending')])
+  let current = reducePlanRun(launch(initial, 'legacy', 1), {
+    type: 'step_succeeded',
+    stepId: 'legacy',
+    report: report(),
+    at: at(2)
+  })
+  current = reducePlanRun(current, { type: 'pause', at: at(3) })
+  const missing = step('new')
+  delete missing.capabilities
+  const candidate = spec([legacy, missing])
+  assert.deepEqual(analyzeReplanParallelImpact(current, candidate).lockedStepIds, ['legacy'])
+  expectCode(
+    () => reducePlanRun(current, { type: 'replace_remaining_steps', spec: candidate, at: at(4) }),
+    'INVALID_REPLACEMENT'
+  )
+  const repaired = reducePlanRun(current, {
+    type: 'replace_remaining_steps',
+    spec: spec([legacy, step('new')]),
+    at: at(4)
+  })
+  assert.equal(repaired.steps.legacy.status, 'done')
+  assert.equal(repaired.steps.new.status, 'pending')
+})
+
+test('replan marks retained failed audits incomplete without rewriting historical results', () => {
+  const ordinary = step('evidence')
+  const audit = step('audit', { agent: 'ScientificAudit', dependsOn: ['evidence'] })
+  let current = reducePlanRun(launch(state([ordinary, audit]), 'evidence', 1), {
+    type: 'step_succeeded',
+    stepId: 'evidence',
+    report: report(),
+    at: at(2)
+  })
+  current = reducePlanRun(launch(current, 'audit', 3), {
+    type: 'step_failed',
+    stepId: 'audit',
+    report: report('blocked'),
+    at: at(4)
+  })
+  const impact = analyzeReplanParallelImpact(current, spec([ordinary, audit]))
+  assert.deepEqual(impact.lockedStepIds, ['evidence', 'audit'])
+  assert.deepEqual(impact.incompleteAuditStepIds, ['audit'])
 })

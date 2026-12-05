@@ -21,6 +21,8 @@ import {
   ROW_LABEL_FONT_SIZE,
   ROW_META_FONT_SIZE
 } from '../../lib/sessionSidebarShared'
+import { useSessionBackgroundActivity } from '../../features/jobs/hooks/useBackgroundJobsData'
+import { withSessionBackgroundActivity } from '../../features/jobs/lib/sessionBackgroundActivity'
 import { useWallClockNow } from '../../lib/wallClockTicker'
 import type { Project, SessionRuntimeState, SessionSummary } from '../../types'
 import { loadProjectSessionsCached, shouldPrefetchProjectSessions } from './projectSessionLoading'
@@ -109,6 +111,7 @@ function ProjectRowImpl({
   onPreviewInteractionChange
 }: ProjectRowProps): React.JSX.Element {
   useUiLanguage()
+  const sessionBackgroundActivity = useSessionBackgroundActivity()
   const [sessions, setSessions] = useState<SessionSummary[] | null>(null)
   // A failed read is not an empty project; keep it distinct so it can be retried.
   const [loadFailed, setLoadFailed] = useState(false)
@@ -120,10 +123,15 @@ function ProjectRowImpl({
   const sourceSessions = searchSessions ?? sessions ?? []
   const sessionsReady = searchSessions !== undefined || sessions !== null
   const orderedSessions = orderSessionsForDisplay(
-    sourceSessions.map((session) => ({
-      ...session,
-      ...getSessionRuntimeState?.(session.path, project.workingDirectory, session.phiSessionId)
-    }))
+    sourceSessions.map((session) =>
+      withSessionBackgroundActivity(
+        {
+          ...session,
+          ...getSessionRuntimeState?.(session.path, project.workingDirectory, session.phiSessionId)
+        },
+        sessionBackgroundActivity
+      )
+    )
   )
 
   useEffect(() => {
@@ -165,7 +173,8 @@ function ProjectRowImpl({
     (session) =>
       session.status === 'running' ||
       session.status === 'needs_approval' ||
-      session.status === 'needs_input'
+      session.status === 'needs_input' ||
+      Boolean(session.backgroundRunning && session.backgroundStartedAt)
   )
   const nowMs = useWallClockNow(hasActiveAttention)
 

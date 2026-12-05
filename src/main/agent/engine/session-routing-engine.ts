@@ -1,5 +1,9 @@
 import type { ContextUsageSnapshot } from '../../../shared/contextUsageTypes'
-import type { PlanRunReplanRequest, PlanRunState } from '../../../shared/planRunTypes'
+import type {
+  PlanRunReplanRequest,
+  PlanRunState,
+  PlanStepCapability
+} from '../../../shared/planRunTypes'
 import type {
   AutoCompactionDefaults,
   AutoCompactionOverrides,
@@ -38,7 +42,7 @@ export interface RoutedPlanRunOperations {
   list(): Promise<PlanRunState[]>
   get(runId: string): Promise<PlanRunState | null>
   stop(runId: string): Promise<PlanRunState>
-  retryStep(runId: string, stepId: string): Promise<PlanRunState>
+  retryStep(runId: string, stepId: string, guidance?: string): Promise<PlanRunState>
   skipStep(runId: string, stepId: string): Promise<PlanRunState>
   requestReplan(runId: string): Promise<PlanRunReplanRequest>
   /** Clear a pending replan request; false while the conversation turn is still running. */
@@ -51,6 +55,7 @@ export interface RoutedSessionDriver {
     start?(params: {
       agent?: string
       access?: 'read' | 'write'
+      capabilities?: PlanStepCapability[]
       task: string
       researchQuestion?: string
       requestId: string
@@ -617,6 +622,7 @@ export class SessionRoutingEngine implements PhiEngine {
         return driver.agentRuns.start({
           ...(params.agent ? { agent: params.agent } : {}),
           ...(params.access ? { access: params.access } : {}),
+          ...(params.capabilities !== undefined ? { capabilities: [...params.capabilities] } : {}),
           ...(params.researchQuestion ? { researchQuestion: params.researchQuestion } : {}),
           task: params.task,
           requestId: params.requestId

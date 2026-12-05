@@ -1,3 +1,4 @@
+import type { PlanStepCapability } from '../../shared/planRunTypes'
 import type { JsonValue } from '../../shared/kernel-protocol'
 import type { KernelAgentRunCoordinator } from '../agent-runs/coordinator'
 import type { KernelPlanCoordinator } from '../plans/coordinator'
@@ -46,6 +47,7 @@ function createAgentRunHandlers(
           requestId: string
           agent?: string
           access?: 'read' | 'write'
+          capabilities?: PlanStepCapability[]
           task: string
           researchQuestion?: string
         }
@@ -106,9 +108,16 @@ export function createPlanAgentHandlers(options: Options): KernelMethodHandlers 
       )
     },
     async 'planRuns.retryStep'(params, _context, request) {
-      const input = params as { runId: string; stepId: string }
+      const input = params as { runId: string; stepId: string; guidance?: string }
       return withPlanActionError('retryStep', async () =>
-        json(await options.plans.retryStep(loaded(request.sessionId), input.runId, input.stepId))
+        json(
+          await options.plans.retryStep(
+            loaded(request.sessionId),
+            input.runId,
+            input.stepId,
+            input.guidance
+          )
+        )
       )
     },
     async 'planRuns.skipStep'(params, _context, request) {

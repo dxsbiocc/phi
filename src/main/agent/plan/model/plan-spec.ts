@@ -1,6 +1,8 @@
 import { posix } from 'node:path'
 
 import { isRecord } from '../../../../shared/guards'
+import { normalizePlanDeliverables } from '../../../../shared/kernel-protocol/plan-deliverables'
+import { MAX_DELIVERABLE_CANDIDATES } from '../../../../shared/presentedFileTypes'
 import {
   isResearchQuestion,
   MAX_RESEARCH_QUESTION_LENGTH
@@ -29,9 +31,20 @@ import {
 import { isScientificAuditStep } from './plan-audit-step'
 import { readInputContracts } from './plan-input-contracts'
 import { readHypothesisLineageFields, readPlanSpecRoundFields } from './plan-round-chain'
+import { readStepCapabilities, validateStepCapabilityRequirements } from './plan-step-capabilities'
+import { normalizePlanWritePath } from './plan-write-path'
 
 export type PlanSpecValidationResult =
   { ok: true; spec: PlanSpec } | { ok: false; errors: string[] }
+
+export interface PlanSpecValidationOptions {
+  /** New proposals must explicitly declare capability combinations. Legacy recovery may omit them. */
+  requireCapabilities?: boolean
+  /** History loading may retain old prose that contradicted its existing capabilities. */
+  skipCapabilityRequirements?: boolean
+  /** Replanning may retain unchanged, already-started historical steps. */
+  skipCapabilityRequirementsForStepIds?: readonly string[]
+}
 
 const STEP_ID_PATTERN = /^[a-z0-9-]{1,40}$/
 const WINDOWS_ABSOLUTE_PATTERN = /^[a-zA-Z]:[\\/]/
@@ -118,14 +131,15 @@ function readWrites(
   access: PlanStepAccess,
   label: string,
   errors: string[],
-  projectRoot: string | undefined
+  projectRoot: string | undefined,
+  allowLegacyRootAlias: boolean
 ): string[] | undefined {
   if (value === undefined) return undefined
   const writes = readStringArray(value, `${label}.writes`, errors)
   if (access === 'read') errors.push(`${label}.writes is only allowed when access is "write".`)
   const normalized: string[] = []
   for (const path of writes) {
-    const relative = normalizeWritePath(path, projectRoot)
+    const relative = normalizePlanWritePath(path, projectRoot, { allowLegacyRootAlias })
     if (relative === undefined) {
       errors.push(
         `${label}.writes must be a path inside the project, relative to the project root ("${path}" is outside it).`
@@ -246,9 +260,17 @@ function readStepOptionalFields(
   resolvedAccess: PlanStepAccess,
   label: string,
   errors: string[],
-  projectRoot: string | undefined
+  projectRoot: string | undefined,
+  allowLegacyRootAlias: boolean
 ): Partial<PlanStep> {
-  const writes = readWrites(value.writes, resolvedAccess, label, errors, projectRoot)
+  const writes = readWrites(
+    value.writes,
+    resolvedAccess,
+    label,
+    errors,
+    projectRoot,
+    allowLegacyRootAlias
+  )
   const checks = readChecks(value.checks, label, errors, projectRoot)
   const inputContracts = readInputContracts(value.inputContracts, label, errors, (rawPath) =>
     normalizeWritePath(rawPath, projectRoot)
@@ -271,7 +293,8 @@ function readStep(
   value: unknown,
   index: number,
   errors: string[],
-  projectRoot: string | undefined
+  projectRoot: string | undefined,
+  options: PlanSpecValidationOptions
 ): PlanStep | null {
   const fallback = `steps[${index}]`
   if (!isRecord(value)) {
@@ -287,6 +310,7 @@ function readStep(
   const access = value.access === 'read' || value.access === 'write' ? value.access : null
   if (!access) errors.push(`${label}.access must be "read" or "write".`)
   const resolvedAccess: PlanStepAccess = access ?? 'read'
+  const capabilities = readStepCapabilities(value.capabilities, resolvedAccess, label, errors)
   const req = (key: string, maxLength: number): string =>
     readRequiredString(value[key], `${label}.${key}`, maxLength, errors)
   return {
@@ -296,7 +320,18 @@ function readStep(
     acceptance: req('acceptance', PLAN_MAX_STEP_ACCEPTANCE_LENGTH),
     dependsOn: readStringArray(value.dependsOn, `${label}.dependsOn`, errors),
     access: resolvedAccess,
-    ...readStepOptionalFields(value, resolvedAccess, label, errors, projectRoot)
+    ...(capabilities !== undefined ? { capabilities } : {}),
+    ...readStepOptionalFields(
+      value,
+      resolvedAccess,
+      label,
+      errors,
+      projectRoot,
+      Boolean(
+        options.skipCapabilityRequirements ||
+        options.skipCapabilityRequirementsForStepIds?.includes(id)
+      )
+    )
   }
 }
 
@@ -539,7 +574,11 @@ function readResearchQuestion(value: unknown, errors: string[]): string | undefi
   return undefined
 }
 
-export function validatePlanSpec(value: unknown, projectRoot?: string): PlanSpecValidationResult {
+export function validatePlanSpec(
+  value: unknown,
+  projectRoot?: string,
+  options: PlanSpecValidationOptions = {}
+): PlanSpecValidationResult {
   const errors: string[] = []
   if (!isRecord(value)) return { ok: false, errors: ['Plan spec must be an object.'] }
   if (value.version !== PLAN_SPEC_VERSION) {
@@ -547,6 +586,12 @@ export function validatePlanSpec(value: unknown, projectRoot?: string): PlanSpec
   }
   const goal = readRequiredString(value.goal, 'goal', undefined, errors)
   const researchQuestion = readResearchQuestion(value.researchQuestion, errors)
+  const deliverables = normalizePlanDeliverables(value.deliverables)
+  if (value.deliverables !== undefined && deliverables === undefined) {
+    errors.push(
+      `deliverables must be an array of at most ${MAX_DELIVERABLE_CANDIDATES} exact slash-separated project-relative file paths, without surrounding whitespace, absolute paths, parent traversal, directory suffixes, or glob patterns.`
+    )
+  }
   if (!Array.isArray(value.steps)) {
     errors.push('steps must be an array.')
     return { ok: false, errors }
@@ -555,8 +600,16 @@ export function validatePlanSpec(value: unknown, projectRoot?: string): PlanSpec
     errors.push(`steps must contain between 1 and ${PLAN_MAX_STEPS} steps.`)
   }
   const steps = value.steps
-    .map((step, index) => readStep(step, index, errors, projectRoot))
+    .map((step, index) => readStep(step, index, errors, projectRoot, options))
     .filter((step): step is PlanStep => step !== null)
+  const excludedSteps = new Set(options.skipCapabilityRequirementsForStepIds)
+  for (const step of steps) {
+    if (excludedSteps.has(step.id)) continue
+    if (options.requireCapabilities && step.capabilities === undefined) {
+      errors.push(`step "${step.id}" must explicitly declare capabilities including "read".`)
+    }
+    if (!options.skipCapabilityRequirements) validateStepCapabilityRequirements(step, errors)
+  }
   if (
     researchQuestion &&
     steps.some(
@@ -589,6 +642,7 @@ export function validatePlanSpec(value: unknown, projectRoot?: string): PlanSpec
       ...(literatureReview ? { literatureReview } : {}),
       ...(hypotheses ? { hypotheses } : {}),
       ...(auditDecision ? { auditDecision } : {}),
+      ...(deliverables !== undefined ? { deliverables } : {}),
       steps
     }
   }

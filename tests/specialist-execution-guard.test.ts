@@ -527,6 +527,25 @@ const blocked3 = await runToolCall({
 })
 assert.equal(blocked3?.block, true)
 assert.match(blocked3?.reason ?? '', /Phi loop guard blocked[\\s\\S]*\\\`check_environment\\\`/)
+// Step-specific security policy remains mandatory even if an SDK session
+// already has loaded tool-call handlers; do not re-register ordinary guards.
+const priorExtensions = loadedExtensions.length
+let mandatoryCalls = 0
+await installSpecialistToolCallExtensions(fakeSession, factories, process.cwd(), [
+  (pi) => {
+    pi.on('tool_call', () => {
+      mandatoryCalls++
+      return { block: true, reason: 'mandatory step policy' }
+    })
+  }
+])
+assert.equal(loadedExtensions.length, priorExtensions + 1)
+const policyHandler = loadedExtensions.at(-1).handlers.get('tool_call')[0]
+const policyDecision = await policyHandler({ type: 'tool_call', toolName: 'read', input: {} }, ctx)
+assert.equal(policyDecision?.block, true)
+assert.equal(policyDecision?.reason, 'mandatory step policy')
+assert.equal(mandatoryCalls, 1)
+
 `
   const run = spawnSync('bun', ['-e', script], {
     cwd: process.cwd(),

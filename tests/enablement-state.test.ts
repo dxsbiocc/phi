@@ -66,11 +66,13 @@ test('source defaults keep only non-core bundled skills disabled', () => {
     const logger = createLogger()
     const options = { agentDir, logger }
 
-    assert.deepEqual(CORE_SKILL_NAMES, ['create-wrapper', 'environment-setup'])
+    assert.deepEqual(CORE_SKILL_NAMES, ['create-wrapper', 'environment-setup', 'learn'])
     assert.equal(isCoreSkill('create-wrapper'), true)
+    assert.equal(isCoreSkill('learn'), true)
     assert.equal(isCoreSkill('nextflow'), false)
     assert.equal(isCoreSkill('scanpy'), false)
     assert.equal(isEnabled({ key: 'skill:create-wrapper', source: 'bundled' }, options), true)
+    assert.equal(isEnabled({ key: 'skill:learn', source: 'bundled' }, options), true)
     assert.equal(isEnabled({ key: 'skill:nextflow', source: 'installed-package' }, options), true)
     assert.equal(isEnabled({ key: 'skill:scanpy', source: 'bundled' }, options), false)
     assert.equal(isEnabled({ key: 'skill:scanpy', source: 'installed-package' }, options), true)

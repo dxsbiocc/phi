@@ -15,10 +15,7 @@ import type {
 } from './installer-types'
 import { errorMessage, isRecord, packageKey, packageVersionKey, sha256 } from './installer-utils'
 import { readRegistryManifestAsset } from './manifest-assets'
-import {
-  OFFICIAL_REGISTRY_ID,
-  type OfficialRegistryOptions
-} from './official-registry'
+import { OFFICIAL_REGISTRY_ID, type OfficialRegistryOptions } from './official-registry'
 import {
   isOfficialWebsiteRegistryDirectory,
   officialWebsiteRegistryDirectory,

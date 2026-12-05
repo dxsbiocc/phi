@@ -1,6 +1,10 @@
-import type { PlanRunState } from '../../../shared/planRunTypes'
+import type { PlanRunState, PlanStepPreviousAttempt } from '../../../shared/planRunTypes'
 import { scientificStepEvidence } from './model/scientific-step-evidence'
 import { truncateUtf8 } from './model/utf8-truncate'
+
+const REPLAN_REPORT_MAX_BYTES = 2_000
+const REPLAN_ERROR_MAX_BYTES = 1_000
+const REPLAN_HISTORY_ENTRY_MAX_BYTES = 512
 
 function replanGuidance(runningStepIds: string[]): string[] {
   if (runningStepIds.length === 0) {
@@ -16,6 +20,43 @@ function replanGuidance(runningStepIds: string[]): string[] {
   ]
 }
 
+function sanitizeHistoryEntries(
+  history: readonly PlanStepPreviousAttempt[] | undefined,
+  researchQuestion: string | undefined
+): Array<{ attempt: number; status?: string; report?: string; error?: string; guidance?: string }> {
+  if (!history?.length) return []
+  return history.map((entry) => {
+    const sanitized = researchQuestion
+      ? scientificStepEvidence(
+          { report: entry.report, error: entry.error },
+          researchQuestion,
+          REPLAN_HISTORY_ENTRY_MAX_BYTES
+        )
+      : {
+          ...(entry.report
+            ? {
+                report: {
+                  ...entry.report,
+                  text: truncateUtf8(entry.report.text, REPLAN_HISTORY_ENTRY_MAX_BYTES)
+                }
+              }
+            : {}),
+          ...(entry.error
+            ? { error: truncateUtf8(entry.error, REPLAN_HISTORY_ENTRY_MAX_BYTES) }
+            : {})
+        }
+    return {
+      attempt: entry.attempt,
+      ...(sanitized.report?.status ? { status: sanitized.report.status } : {}),
+      ...(sanitized.report?.text ? { report: sanitized.report.text } : {}),
+      ...(sanitized.error ? { error: sanitized.error } : {}),
+      ...(entry.guidance
+        ? { guidance: truncateUtf8(entry.guidance, REPLAN_HISTORY_ENTRY_MAX_BYTES) }
+        : {})
+    }
+  })
+}
+
 export function replanPrompt(state: PlanRunState): string {
   const runningStepIds = state.spec.steps
     .filter((step) => state.steps[step.id]?.status === 'running')
@@ -24,22 +65,36 @@ export function replanPrompt(state: PlanRunState): string {
     const current = state.steps[step.id]
     const scientific =
       state.spec.researchQuestion && current
-        ? scientificStepEvidence(current, state.spec.researchQuestion, 2_000)
+        ? scientificStepEvidence(current, state.spec.researchQuestion, REPLAN_REPORT_MAX_BYTES)
         : undefined
     const summary = scientific
       ? (scientific.report?.text ?? scientific.error)
-      : truncateUtf8(current?.report?.text ?? '', 2_000)
+      : truncateUtf8(current?.report?.text ?? '', REPLAN_REPORT_MAX_BYTES)
+    const error = scientific
+      ? scientific.report?.text && scientific.error
+        ? scientific.error
+        : undefined
+      : current?.error
+        ? truncateUtf8(current.error, REPLAN_ERROR_MAX_BYTES)
+        : undefined
+    const failureHistory = sanitizeHistoryEntries(
+      current?.failureHistory,
+      state.spec.researchQuestion
+    )
     return {
       ...step,
       status: current?.status,
       attempts: current?.attempts,
-      ...(summary ? { report: summary } : {})
+      ...(summary ? { report: summary } : {}),
+      ...(error ? { error } : {}),
+      ...(failureHistory.length > 0 ? { failureHistory } : {})
     }
   })
   return [
     `Replan the remaining steps of paused plan run ${state.id}.`,
     'Investigate read-only, then submit a complete structured plan with propose_plan_steps for my review.',
     ...replanGuidance(runningStepIds),
+    'Preserve the user-facing deliverables unless the revised plan changes the actual final files; explicitly declare any revised paths (or an empty array if there are none) for review. Do not promote intermediate files to deliverables.',
     ...(state.spec.researchQuestion
       ? ['Keep the approved researchQuestion exactly unchanged.']
       : []),
@@ -54,6 +109,7 @@ export function replanPrompt(state: PlanRunState): string {
       ...(state.spec.researchQuestion ? { researchQuestion: state.spec.researchQuestion } : {}),
       ...(state.spec.literatureReview ? { literatureReview: state.spec.literatureReview } : {}),
       ...(state.spec.hypotheses ? { hypotheses: state.spec.hypotheses } : {}),
+      ...(state.spec.deliverables !== undefined ? { deliverables: state.spec.deliverables } : {}),
       steps
     })
   ].join('\n\n')

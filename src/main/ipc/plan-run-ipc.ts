@@ -17,6 +17,8 @@ export interface PlanRunIpcOptions {
   loadPlanSession?(phiSessionId: string): Promise<boolean>
   /** Cancels side-effect jobs (e.g. live wrapper runs) owned by this Phi session when its plan stops. */
   onStopPlan?(phiSessionId: string): Promise<void>
+  /** Reads optional failure diagnosis / user guidance from the parent conversation before retrying a paused step. */
+  readRetryGuidance?(phiSessionId: string, runId: string, stepId: string): string | undefined
 }
 
 export type KernelPlanRunIpcOperations = RoutedPlanRunOperations
@@ -149,7 +151,12 @@ export function registerPlanRunIpc(options: PlanRunIpcOptions): void {
   })
   ipcMain.handle(IPC.planRuns.retryStep, (_event, ...args: unknown[]) => {
     const input = readStepInput(args)
-    return loadedKernelPlanRuns(options, input.phiSessionId).retryStep(input.runId, input.stepId)
+    const guidance = options.readRetryGuidance?.(input.phiSessionId, input.runId, input.stepId)
+    return loadedKernelPlanRuns(options, input.phiSessionId).retryStep(
+      input.runId,
+      input.stepId,
+      guidance
+    )
   })
   ipcMain.handle(IPC.planRuns.skipStep, (_event, ...args: unknown[]) => {
     const input = readStepInput(args)
