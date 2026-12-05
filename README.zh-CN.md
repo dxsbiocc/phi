@@ -99,7 +99,7 @@ flowchart TD
 除 Nextflow Wrapper 外，Phi 直接对接 [Phi Packages](https://github.com/dxsbiocc/phi-packages) 官方仓库，提供细分学科分析、科研写作流程与外部公共数据库检索能力：
 
 - **24 个领域专家插件。** 每个插件将专家智能体、工作流技能、带 JSON Schema 输出校验的脚本工具与锁定的 Conda 环境打包为一个整体，覆盖单细胞转录组（Scanpy / Seurat）、空间转录组、scATAC-seq、染色质分析、Bulk RNA-seq、蛋白质组、代谢组、宏基因组、DNA 甲基化、多组学整合、基因组学、统计遗传学、孟德尔随机化、药物基因组学、临床生存与因果推断、临床胚系遗传、蛋白质设计、药物发现、免疫信息学、CRISPR 设计与筛选、分子克隆、湿实验分析、文献知识库与科研绘图。
-- **52 项科研与工具技能。** 包含 19 项独立科研技能（覆盖课题实验设计、统计审查、文献综述、研究溯源核查、论文撰写与润色、审稿回复、基金申请书、论文转演示文稿及流程编写）与 33 项插件内置技能，并自带 Office 文档处理组件（`docx`、`pptx`、`xlsx`、`pdf`）。
+- **52 项科研与工具技能。** 包含 19 项独立科研技能（覆盖课题实验设计、统计审查、文献综述、研究溯源核查、论文撰写与润色、审稿回复、基金申请书、论文转演示文稿及流程编写）与 33 项插件内置技能。已有授权的 Office 插件安装可以继续使用。
 - **25 个 MCP 连接器。** 内置 9 个 Phi 自托管生物医学与组学数据网关（含集成 PubTator 3.0 注释的 PubMed、bioRxiv & medRxiv、ClinicalTrials.gov、跨 30+ 公共库的 Omics Sniffer，以及癌症组学、单细胞转录组、表观基因组、蛋白质组和代谢组网关），并支持 Open Targets、cBioPortal、STRING、RCSB PDB、OLS4、BioRender、Notion、Linear、Figma、Canva、Excalidraw、Tavily、SerpApi、Firecrawl、Browser Use 与 Composio。
 - **对话内按需安装与一键授权。** 当任务需要尚未安装的插件、技能或 MCP 连接器时，Agent 会在对话内直接发起安装申请供你确认；检索外部 `skills.sh` 技能目录及安装第三方 GitHub 技能均执行双阶段安全提醒并固定提交哈希；需要 OAuth 登录或 API Key 的连接器会直接在对话流中弹出授权卡片，无需手动去设置页翻找。
 

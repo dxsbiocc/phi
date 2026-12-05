@@ -1,15 +1,19 @@
-// Validates core/private skills, or package content selected with --packages/--source.
+// Validates core skills, or package content selected with --packages/--source.
 // Plugin skills are validated with insidePlugin. Exits 1 when any skill has errors.
 
-import { readdirSync, statSync } from 'node:fs'
 import { join, relative } from 'node:path'
 
 import { validateSkill } from '../../src/main/agent/content/skill'
 import { discoverSkillSources } from '../../src/main/agent/content/skill-sources'
 import { validatePlugin } from '../../src/main/agent/plugins/validate'
-import { parseContentSourceArgs, requireSourceDirectory } from './source-roots.mjs'
+import {
+  listPluginSourceIds,
+  parseContentSourceArgs,
+  requireSourceDirectory
+} from './source-roots.mjs'
 
-const root = parseContentSourceArgs(process.argv.slice(2))
+const args = process.argv.slice(2)
+const root = parseContentSourceArgs(args)
 
 interface SkillCheck {
   label: string
@@ -17,27 +21,14 @@ interface SkillCheck {
   insidePlugin: boolean
 }
 
-function skillDirs(skillsRoot: string): string[] {
-  return readdirSync(skillsRoot)
-    .filter((name) => {
-      try {
-        return statSync(join(skillsRoot, name)).isDirectory()
-      } catch {
-        return false
-      }
-    })
-    .sort()
-}
-
 const skillsRoot = requireSourceDirectory(root, 'resources/skills')
-const pluginsRoot = requireSourceDirectory(root, 'resources/plugins')
 const checks: SkillCheck[] = discoverSkillSources(skillsRoot).map(({ dir }) => ({
   label: relative(skillsRoot, dir).split('\\').join('/'),
   dir,
   insidePlugin: false
 }))
 
-for (const id of skillDirs(pluginsRoot)) {
+for (const id of listPluginSourceIds(root, { allowAbsent: args.length === 0 })) {
   const pluginDir = join(root, 'resources', 'plugins', id)
   const result = validatePlugin(pluginDir)
   if (!result.plugin) continue

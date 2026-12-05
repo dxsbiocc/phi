@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 
 import { validateAgent } from '../../src/main/agent/agents/definition'
 import { validatePlugin } from '../../src/main/agent/plugins/validate'
+import { listPluginSourceIds } from './source-roots.mjs'
 
 const root = fileURLToPath(new URL('../..', import.meta.url))
 
@@ -23,7 +24,7 @@ const files: Array<{ label: string; path: string }> = agentFiles(
   path: join(root, 'resources', 'agents', name)
 }))
 
-for (const id of readdirSync(join(root, 'resources', 'plugins')).sort()) {
+for (const id of listPluginSourceIds(root, { allowAbsent: true })) {
   const pluginDir = join(root, 'resources', 'plugins', id)
   const result = validatePlugin(pluginDir)
   if (!result.plugin) continue

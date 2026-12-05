@@ -1,27 +1,18 @@
-// Validates private plugins, or package content selected with --packages/--source.
+// Validates plugin content selected with --packages/--source; core has no plugin sources.
 
-import { readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { validatePlugin } from '../../src/main/agent/plugins/validate'
-import { parseContentSourceArgs, requireSourceDirectory } from './source-roots.mjs'
+import { listPluginSourceIds, parseContentSourceArgs } from './source-roots.mjs'
 
-const root = parseContentSourceArgs(process.argv.slice(2))
-const pluginsRoot = requireSourceDirectory(root, 'resources/plugins')
-const ids = readdirSync(pluginsRoot)
-  .filter((id) => {
-    try {
-      return statSync(join(pluginsRoot, id)).isDirectory()
-    } catch {
-      return false
-    }
-  })
-  .sort()
+const args = process.argv.slice(2)
+const root = parseContentSourceArgs(args)
+const ids = listPluginSourceIds(root, { allowAbsent: args.length === 0 })
 
 let errorTotal = 0
 let warningTotal = 0
 for (const id of ids) {
-  const result = validatePlugin(join(pluginsRoot, id))
+  const result = validatePlugin(join(root, 'resources', 'plugins', id))
   errorTotal += result.errors.length
   warningTotal += result.warnings.length
   console.log(`${id}: ${result.errors.length} error(s), ${result.warnings.length} warning(s)`)

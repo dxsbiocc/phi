@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict'
-import { join } from 'node:path'
 import test from 'node:test'
 
 import type { PhiAgentDefinition } from '../src/main/agent/agents/definition'
@@ -9,38 +8,7 @@ import {
   PLUGIN_DETAIL_IPC_STRING_LIMITS
 } from '../src/main/agent/plugins/details'
 import type { LoadedPlugin } from '../src/main/agent/plugins/loader'
-import { validatePlugin, type ValidatedPlugin } from '../src/main/agent/plugins/validate'
 import type { PhiPluginUsedEnvironment } from '../src/shared/phiPluginTypes'
-
-const REPO_ROOT = join(import.meta.dirname, '..')
-
-function loadedPlugin(
-  plugin: ValidatedPlugin,
-  overrides: Partial<LoadedPlugin> = {}
-): LoadedPlugin {
-  return {
-    id: plugin.manifest.id,
-    version: plugin.manifest.version,
-    enabled: true,
-    source: 'bundled',
-    installedAt: '2026-10-07T00:00:00.000Z',
-    dir: plugin.dir,
-    manifest: plugin.manifest,
-    agents: plugin.agents,
-    skills: plugin.skills,
-    environments: plugin.environments,
-    toolPrefix: plugin.manifest.toolPrefix,
-    components: { agents: [], skills: [] },
-    ...overrides
-  }
-}
-
-function bundledPlugin(name: string): LoadedPlugin {
-  const result = validatePlugin(join(REPO_ROOT, 'resources', 'plugins', name))
-  assert.equal(result.ok, true, JSON.stringify(result.errors))
-  assert.ok(result.plugin)
-  return loadedPlugin(result.plugin)
-}
 
 function agent(name: string, environment?: string): PhiAgentDefinition {
   return {
@@ -118,20 +86,39 @@ function environmentIdentities(
   }))
 }
 
-test('office details expose five skills, six final tools and shared Python consumers', () => {
-  const item = buildPhiPluginListItem(bundledPlugin('office'), {
-    isSkillEnabled: (name) => name !== 'pdf'
+test('installed document plugin details expose skill and script ownership and shared Python consumers', () => {
+  const documentSkills = [
+    { name: 'document-input', tools: [{ name: 'inspect', approval: 'read' as const }] },
+    {
+      name: 'document-output',
+      tools: [{ name: 'render', approval: 'write' as const }]
+    },
+    { name: 'document-review', tools: [{ name: 'summarize', approval: 'read' as const }] }
+  ]
+  const skills = documentSkills.map(({ name, tools }) => ({
+    ...skill(name),
+    phi: {
+      environment: 'phi:python@1',
+      scripts: tools.map((tool) => ({
+        ...tool,
+        description: `${tool.name} fixture`,
+        run: ['python', './scripts/fixture.py'],
+        args: { type: 'object', additionalProperties: false }
+      }))
+    }
+  }))
+  const item = buildPhiPluginListItem(barePlugin({ skills }), {
+    isSkillEnabled: (name) => name !== 'document-review'
   })
 
-  assert.equal(item.skillDetails?.length, 5)
+  assert.equal(item.skillDetails?.length, skills.length)
   assert.ok(item.skillDetails?.every((entry) => entry.description.length > 0))
-  assert.equal(item.skillDetails?.find((entry) => entry.name === 'pdf')?.enabled, false)
+  assert.equal(item.skillDetails?.find((entry) => entry.name === 'document-review')?.enabled, false)
   assert.ok(
     item.skillDetails?.every((entry) => entry.environmentRef === 'phi:python@1'),
     JSON.stringify(item.skillDetails)
   )
-
-  assert.equal(item.scriptToolDetails?.length, 6)
+  assert.equal(item.scriptToolDetails?.length, 3)
   assert.ok(item.scriptToolDetails?.every((entry) => entry.description.length > 0))
   assert.deepEqual(
     item.scriptToolDetails?.map(({ name, approval, skillName }) => ({
@@ -140,12 +127,9 @@ test('office details expose five skills, six final tools and shared Python consu
       skillName
     })),
     [
-      { name: 'officepy_check_formulas', approval: 'read', skillName: 'xlsx' },
-      { name: 'officepy_check_runtime', approval: 'read', skillName: 'office-workflow' },
-      { name: 'officepy_docx_inspect', approval: 'read', skillName: 'docx' },
-      { name: 'officepy_extract_text', approval: 'read', skillName: 'office-workflow' },
-      { name: 'officepy_pdf_inspect', approval: 'read', skillName: 'pdf' },
-      { name: 'officepy_render_pages', approval: 'write', skillName: 'pdf' }
+      { name: 'detl_inspect', approval: 'read', skillName: 'document-input' },
+      { name: 'detl_render', approval: 'write', skillName: 'document-output' },
+      { name: 'detl_summarize', approval: 'read', skillName: 'document-review' }
     ]
   )
   assert.deepEqual(environmentIdentities(item.usedEnvironments), [
@@ -153,7 +137,7 @@ test('office details expose five skills, six final tools and shared Python consu
       ref: 'phi:python@1',
       name: 'phi-python',
       scope: 'builtin',
-      skillNames: ['docx', 'office-workflow', 'pdf', 'pptx', 'xlsx'],
+      skillNames: ['document-input', 'document-output', 'document-review'],
       agentNames: []
     }
   ])
@@ -163,8 +147,7 @@ test('office details expose five skills, six final tools and shared Python consu
       (entry) => entry.name === 'python' && entry.kind === 'conda'
     )
   )
-
-  assert.deepEqual(item.skills, ['docx', 'office-workflow', 'pdf', 'pptx', 'xlsx'])
+  assert.deepEqual(item.skills, ['document-input', 'document-output', 'document-review'])
   assert.deepEqual(
     item.scriptTools,
     item.scriptToolDetails?.map((entry) => entry.name)

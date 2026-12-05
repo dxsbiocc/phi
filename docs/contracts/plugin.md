@@ -114,8 +114,9 @@ step below; a plugin contains no install code.
 **Catalog plugins** are installed or upgraded only after the user selects them
 from the verified official Phi Packages source or an imported registry. Startup
 loads existing installations without automatically copying plugin source from the
-app. The private Office source retained in Phi is excluded from the app package
-and public catalog because some components restrict redistribution. Explicit
+app. The private Office source has been removed from the core repository and is
+not distributed through the public catalog. Existing licensed installations remain
+loadable; the core does not automatically reinstall Office. Explicit
 legacy migration helpers still respect a user's bundled-uninstall tombstone.
 See the [official content source decision](../decisions/official-content-source.md).
 

@@ -13,7 +13,41 @@ import { installPlugin, loadedPlugins, type LoadedPlugin } from '../src/main/age
 import { isPluginSkillPreviewPath } from '../src/main/agent/plugins/preview'
 import { createRuntimeResourceLoader } from '../src/main/agent/runtime/runtime-adapter'
 
-const OFFICE_SOURCE = join(process.cwd(), 'resources', 'plugins', 'office')
+const DOCUMENT_SKILLS = ['docx', 'office-workflow', 'pdf', 'pptx', 'xlsx']
+
+/** External test fixture only: retain licensed/previously installed Office compatibility. */
+function externalOfficeFixture(root: string): string {
+  const source = join(root, 'external-office')
+  mkdirSync(source, { recursive: true })
+  writeFileSync(
+    join(source, 'phi-package.yaml'),
+    `schemaVersion: 1
+id: office
+type: plugin
+version: 1.0.0
+title: External Office fixture
+summary: Test locally installed document skills.
+toolPrefix: officepy
+components:
+  agents: []
+  skills: [${DOCUMENT_SKILLS.map((name) => `skills/${name}`).join(', ')}]
+`
+  )
+  for (const name of DOCUMENT_SKILLS) {
+    const dir = join(source, 'skills', name)
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(
+      join(dir, 'SKILL.md'),
+      `---
+name: ${name}
+description: Fixture for document skill loading.
+---
+Fixture instructions.
+`
+    )
+  }
+  return source
+}
 
 function withTemp(body: (root: string) => void | Promise<void>): Promise<void> {
   const root = mkdtempSync(join(tmpdir(), 'phi-installed-plugins-'))
@@ -89,7 +123,7 @@ function installOffice(root: string): {
 } {
   const agentDir = join(root, 'agent')
   const runtimeRoot = join(root, 'runtime')
-  const result = installPlugin(OFFICE_SOURCE, { agentDir, runtimeRoot })
+  const result = installPlugin(externalOfficeFixture(root), { agentDir, runtimeRoot })
   assert.equal(result.ok, true, JSON.stringify(result.errors))
   assert.ok(result.plugin)
   return { agentDir, runtimeRoot, plugin: result.plugin }
@@ -215,21 +249,19 @@ test('runtime skill loading and preview access use installed plugin files', asyn
   })
 })
 
-test('office plugin installs five Python office skills without a private environment', async () => {
+test('externally installed Office fixture still loads document skills without a private environment', async () => {
   await withTemp(async (root) => {
     installVisualization(root)
     const { agentDir, plugin } = installOffice(root)
     assert.equal(plugin.id, 'office')
-    assert.equal(plugin.version, '1.0.3')
-    assert.equal(plugin.manifest.title, '办公文档')
-    assert.equal(
-      plugin.manifest.summary,
-      '使用托管 Python 生成和处理 Excel、Word、PowerPoint 与 PDF。'
-    )
+    assert.equal(plugin.version, '1.0.0')
+    assert.equal(plugin.source, 'local')
+    assert.equal(plugin.manifest.title, 'External Office fixture')
+    assert.equal(plugin.manifest.summary, 'Test locally installed document skills.')
     assert.equal(plugin.toolPrefix, 'officepy')
     assert.equal(Object.hasOwn(plugin.manifest, 'environments'), false)
     assert.deepEqual(plugin.components.agents, [])
-    assert.equal(plugin.components.skills.length, 5)
+    assert.equal(plugin.components.skills.length, DOCUMENT_SKILLS.length)
     assert.deepEqual(
       loadedPlugins({ agentDir }).map((item) => item.toolPrefix),
       ['officepy', 'viz']
@@ -238,13 +270,7 @@ test('office plugin installs five Python office skills without a private environ
     const loader = createRuntimeResourceLoader({ cwd: join(root, 'project'), agentDir })
     await loader.reload()
     const skills = loader.getSkills().skills.filter((skill) => skill.sourceInfo.origin === 'office')
-    assert.deepEqual(skills.map((skill) => skill.name).sort(), [
-      'docx',
-      'office-workflow',
-      'pdf',
-      'pptx',
-      'xlsx'
-    ])
+    assert.deepEqual(skills.map((skill) => skill.name).sort(), DOCUMENT_SKILLS)
     assert.equal(
       skills.every((skill) => skill.sourceInfo.source === 'phi-plugin'),
       true
@@ -252,7 +278,7 @@ test('office plugin installs five Python office skills without a private environ
   })
 })
 
-test('office plugin skills preserve old explicit skill enablement overrides', async () => {
+test('externally installed Office skills preserve old explicit skill enablement overrides', async () => {
   await withTemp(async (root) => {
     const agentDir = join(root, 'agent')
     writeEnablementState(

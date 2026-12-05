@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
@@ -72,7 +72,7 @@ test('runtime mirror prefixes reject unsafe or non-prefix values', () => {
   )
 })
 
-test('Phi resources retain core assets and the private Office plugin', () => {
+test('Phi resources retain only core assets', () => {
   assert.deepEqual(
     misplacedPhiResourcePaths([
       'resources/README.md',
@@ -85,8 +85,7 @@ test('Phi resources retain core assets and the private Office plugin', () => {
       'resources/palettes/default.yaml',
       'resources/skills',
       'resources/skills/create-wrapper/SKILL.md',
-      'resources/plugins',
-      'resources/plugins/office/skills/xlsx/SKILL.md'
+      'resources/plugins'
     ]),
     []
   )
@@ -99,11 +98,21 @@ test('Phi resources reject retired and distributable source roots even when empt
     'resources/wrappers',
     'resources/skills/nextflow/SKILL.md',
     'resources/plugins/visualization',
+    'resources/plugins/office',
+    'resources/plugins/office/skills/xlsx/SKILL.md',
     'resources/icon.png',
     'resources\\plugins\\future-plugin\\phi-plugin.yaml',
     'resources/unknown'
   ]
   assert.deepEqual(misplacedPhiResourcePaths(misplaced), misplaced)
+})
+
+test('the retired Office plugin and its former bundled skills are absent', () => {
+  const resources = new URL('../resources/', import.meta.url)
+  assert.equal(existsSync(new URL('plugins/office/', resources)), false)
+  for (const name of ['docx', 'office-workflow', 'pdf', 'pptx', 'xlsx']) {
+    assert.equal(existsSync(new URL(`skills/${name}/`, resources)), false)
+  }
 })
 
 test('resource check allows .DS_Store but no retired wrapper pack index', () => {

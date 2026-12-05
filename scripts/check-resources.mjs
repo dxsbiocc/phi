@@ -38,7 +38,7 @@ export function offendingResourcePaths(paths) {
 }
 
 // Distributable sources belong to phi-packages. These are the only source
-// roots retained in Phi; Office's licensed plugin is a private exception.
+// roots retained in Phi. Installable plugin sources are not bundled here.
 const PHI_RESOURCE_FILES = new Set(['resources/README.md'])
 const PHI_RESOURCE_PARENTS = new Set(['resources/skills', 'resources/plugins'])
 const PHI_RESOURCE_ROOTS = [
@@ -49,8 +49,7 @@ const PHI_RESOURCE_ROOTS = [
   'resources/runtime',
   'resources/skills/create-wrapper',
   'resources/skills/environment-setup',
-  'resources/skills/learn',
-  'resources/plugins/office'
+  'resources/skills/learn'
 ]
 
 export function misplacedPhiResourcePaths(paths) {

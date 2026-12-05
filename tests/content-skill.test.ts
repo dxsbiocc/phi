@@ -621,14 +621,3 @@ phi:
   const result = assertValid(dir)
   assert.equal(result.skill?.phi?.deprecated, 'Use the replacement skill.')
 })
-
-test('office plugin skills are active replacements rather than deprecated bundled skills', () => {
-  for (const name of ['pptx', 'xlsx']) {
-    const result = validateSkill(
-      join(process.cwd(), 'resources', 'plugins', 'office', 'skills', name),
-      { insidePlugin: true }
-    )
-    assert.equal(result.ok, true, JSON.stringify(result.errors))
-    assert.equal(result.skill?.phi?.deprecated, undefined)
-  }
-})

@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
-import { statSync } from 'node:fs'
+import { readdirSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -21,6 +21,30 @@ export function requireSourceDirectory(sourceRoot, relativePath) {
   throw new Error(
     `Content directory not found: ${directory}. Clone phi-packages beside Phi or pass --source <checkout>.`
   )
+}
+
+/** Phi no longer ships plugin sources; a clean core checkout may omit the directory.
+ * Explicit package-content checks must still have the selected plugin tree.
+ */
+export function listPluginSourceIds(sourceRoot, { allowAbsent = false } = {}) {
+  const directory = join(sourceRoot, 'resources', 'plugins')
+  let entries
+  try {
+    entries = readdirSync(directory)
+  } catch (error) {
+    if (allowAbsent && error?.code === 'ENOENT') return []
+    requireSourceDirectory(sourceRoot, 'resources/plugins')
+    throw error
+  }
+  return entries
+    .filter((id) => {
+      try {
+        return statSync(join(directory, id)).isDirectory()
+      } catch {
+        return false
+      }
+    })
+    .sort()
 }
 
 export function requirePackageSourceRoot(source) {

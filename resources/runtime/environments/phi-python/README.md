@@ -1,6 +1,6 @@
 # phi-python
 
-Shared Python 3.12 base environment for general Python skills, the bundled Office plugin, and the default `phi-python` Notebook kernel.
+Shared Python 3.12 base environment for general Python skills, installed document plugins, and the default `phi-python` Notebook kernel.
 
 Only `python=3.12` is pinned in `environment.yml`. The lock files pin every other package from `conda-forge`.
 

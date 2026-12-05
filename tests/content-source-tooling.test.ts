@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 
 import {
+  listPluginSourceIds,
   packageSourceRoot,
   parseContentSourceArgs,
   phiSourceRoot,
@@ -50,6 +51,26 @@ test('explicit content checks accept a source checkout and reject missing requir
   } finally {
     if (previous === undefined) delete process.env.PHI_PACKAGES_ROOT
     else process.env.PHI_PACKAGES_ROOT = previous
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('a clean core checkout may omit plugin sources without weakening package-content checks', () => {
+  const root = mkdtempSync(join(tmpdir(), 'phi-empty-core-plugins-'))
+  try {
+    const plugins = join(root, 'resources', 'plugins')
+    mkdirSync(join(root, 'resources'))
+    assert.deepEqual(listPluginSourceIds(root, { allowAbsent: true }), [])
+    assert.throws(() => listPluginSourceIds(root), /resources\/plugins/)
+    writeFileSync(plugins, 'not a directory')
+    assert.throws(() => listPluginSourceIds(root, { allowAbsent: true }), /resources\/plugins/)
+    rmSync(plugins)
+    mkdirSync(plugins)
+    mkdirSync(join(plugins, 'zeta'))
+    mkdirSync(join(plugins, 'alpha'))
+    writeFileSync(join(plugins, '.DS_Store'), '')
+    assert.deepEqual(listPluginSourceIds(root), ['alpha', 'zeta'])
+  } finally {
     rmSync(root, { recursive: true, force: true })
   }
 })

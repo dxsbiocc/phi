@@ -12,7 +12,6 @@ are maintained in [phi-packages](https://github.com/dxsbiocc/phi-packages).
 | `skills/create-wrapper/` | Core wrapper-authoring skill                                            |
 | `palettes/`              | Application palette definitions                                         |
 | `runtime/`               | Managed runtime manifests, environments, and locks                      |
-| `plugins/office/`        | Retained private Office plugin; some components restrict redistribution |
 
 `agents/` contains the core General, Wrapper, PlanStep, PlanInspect and
 ScientificAudit definitions. Phi loads these roles for local and supported SSH
@@ -28,8 +27,9 @@ installed skill, plugin, wrapper package or connector has no explicit icon. Cont
 that is not installed keeps the default glyph. Source, commercial-use attribution, and integrity
 metadata are retained alongside the 512 px WebP thumbnails.
 
-`plugins/office/` is private plugin source and is excluded from desktop packages.
-The application does not automatically install plugins from this directory.
+Installable plugin sources, including the retired private Office source, are not
+retained here. Existing licensed Office installations remain loadable as installed
+plugins; this does not distribute or re-install Office.
 
 Fetched Micromamba binaries are ignored by Git. Finder metadata,
 Python caches, Nextflow work directories, and retired `db-connectors/` sources do
