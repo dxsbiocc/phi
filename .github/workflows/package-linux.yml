@@ -16,18 +16,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4.2.2
         with:
-          ref: 78f89a5d57575887d8beb223835463b4f4ea68d2
+          ref: 0272177f753a209ab01838e0991a2e159588f685
           persist-credentials: false
       - name: Verify originating run
         env:
           GH_TOKEN: ${{ github.token }}
-        run: test "$(gh run view 47527049739 --repo "$GITHUB_REPOSITORY" --json headSha --jq .headSha)" = "$(git rev-parse HEAD)"
+        run: test "$(gh run view 47532621103 --repo "$GITHUB_REPOSITORY" --json headSha --jq .headSha)" = "$(git rev-parse HEAD)"
       - uses: actions/download-artifact@v4.3.0
         with:
           name: Phi-macos-arm64
           repository: ${{ github.repository }}
           github-token: ${{ github.token }}
-          run-id: 47527049739
+          run-id: 47532621103
           path: ${{ runner.temp }}/acceptance-artifacts
       - uses: oven-sh/setup-bun@v2.0.2
         with:
@@ -43,7 +43,7 @@ jobs:
           shopt -s nullglob
           dmgs=("$RUNNER_TEMP"/acceptance-artifacts/*.dmg)
           test "${#dmgs[@]}" -eq 1
-          printf '%s  %s\n' 4a7fbebf46aca6f6dbcdc6ed749a126b538b0c2d73a502e726c4433c83491712 "${dmgs[0]}" | shasum -a 256 -c -
+          printf '%s  %s\n' 89f0cecdf8cdd9088227b0f26fc77cce89b18e8be56ff3c451d06acbfe7aa4a2 "${dmgs[0]}" | shasum -a 256 -c -
           root=$(mktemp -d "$RUNNER_TEMP/phi-dmg.XXXXXX")
           mkdir -p "$root/mount" "$root/install"
           hdiutil verify -quiet "${dmgs[0]}"
@@ -68,18 +68,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4.2.2
         with:
-          ref: 78f89a5d57575887d8beb223835463b4f4ea68d2
+          ref: 0272177f753a209ab01838e0991a2e159588f685
           persist-credentials: false
       - name: Verify originating run
         env:
           GH_TOKEN: ${{ github.token }}
-        run: test "$(gh run view 47527049739 --repo "$GITHUB_REPOSITORY" --json headSha --jq .headSha)" = "$(git rev-parse HEAD)"
+        run: test "$(gh run view 47532621103 --repo "$GITHUB_REPOSITORY" --json headSha --jq .headSha)" = "$(git rev-parse HEAD)"
       - uses: actions/download-artifact@v4.3.0
         with:
           name: Phi-linux-x64
           repository: ${{ github.repository }}
           github-token: ${{ github.token }}
-          run-id: 47527049739
+          run-id: 47532621103
           path: ${{ runner.temp }}/acceptance-artifacts
       - uses: oven-sh/setup-bun@v2.0.2
         with:
@@ -97,8 +97,8 @@ jobs:
           images=("$RUNNER_TEMP"/acceptance-artifacts/*.AppImage)
           test "${#debs[@]}" -eq 1
           test "${#images[@]}" -eq 1
-          printf '%s  %s\n' f1435f8c2f4f859569fed06e3414b56b7b4f13615c20c2011c34ec3fad5182f1 "${debs[0]}" | sha256sum -c
-          printf '%s  %s\n' 4f86f690e40fa4976b35ef1adab929a24f616a816bbabe7040fdc6bfaac10534 "${images[0]}" | sha256sum -c
+          printf '%s  %s\n' ec30f336d9801eeb0548e60dd177049cc30e76b7f1dbfef5566c6e22c1090bb9 "${debs[0]}" | sha256sum -c
+          printf '%s  %s\n' fe034288bcc17175d54a472deeca89f880fb145b9a979d67dc346df69b75d0c0 "${images[0]}" | sha256sum -c
           test "$(dpkg-deb -f "${debs[0]}" Version)" = 0.2.9
           test "$(dpkg-deb -f "${debs[0]}" Architecture)" = amd64
           root=$(mktemp -d "$RUNNER_TEMP/phi-linux.XXXXXX")
