@@ -141,6 +141,7 @@ export function createRemoteRuntimeFixture(): RemoteRuntimeFixture {
   const runtimeHost = new SshHost({
     remoteRoot: runtimeRoot,
     canonicalRoot: runtimeRoot,
+    platform: { os: 'linux', arch: 'x86_64' },
     connect
   })
   const helperRoot = join(runtimeRoot, 'test-helper')

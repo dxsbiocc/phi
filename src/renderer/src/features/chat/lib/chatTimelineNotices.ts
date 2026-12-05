@@ -12,6 +12,7 @@ import {
   mcpSkipReasonCategory,
   skippedMcpNoticeFromEvent
 } from '../../../../../shared/mcpSkippedServers'
+import { readRemoteSkillSyncNotice } from '../../../../../shared/remoteSkillSyncNotice'
 import { isRecord } from '../../../../../shared/guards'
 import { planCopy } from '../../plan/lib/planCopy'
 import { planRunSnapshotFromUnknown } from '../../plan/lib/planRunView'
@@ -110,6 +111,7 @@ export function chatItemFromPhiTimelineEvent(event: {
   noticeLevel?: unknown
   skippedMcpServers?: unknown
   skippedMcpOmitted?: unknown
+  remoteSkillSyncNotice?: unknown
   errorMessage?: unknown
   errorCode?: unknown
   errorDetail?: unknown
@@ -251,6 +253,31 @@ export function chatItemFromPhiTimelineEvent(event: {
               )
             : '',
           omitted > 0 ? chatEventCopy.mcpMore(omitted) : ''
+        ]
+          .filter(Boolean)
+          .join(' ')
+      },
+      ...createdAtField(event.createdAt)
+    }
+  }
+  if (event.type === 'remote_skill_sync_failed') {
+    const notice = readRemoteSkillSyncNotice(event.remoteSkillSyncNotice)
+    if (!notice) return null
+    return {
+      id,
+      role: 'warning',
+      noticeKind: 'remote_skill_sync_failed',
+      get content() {
+        return [
+          notice.failedSkillNames.length
+            ? chatEventCopy.remoteSkillsNotUploaded(
+                notice.failedSkillNames.join(chatEventCopy.listSeparator)
+              )
+            : '',
+          notice.omittedSkillCount
+            ? chatEventCopy.remoteSkillFailuresOmitted(notice.omittedSkillCount)
+            : '',
+          notice.projectScanFailed ? chatEventCopy.remoteProjectSkillScanFailed : ''
         ]
           .filter(Boolean)
           .join(' ')

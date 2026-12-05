@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process'
 import {
   chmodSync,
   copyFileSync,
+  cpSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -12,6 +13,7 @@ import {
 import { join } from 'node:path'
 import test from 'node:test'
 
+import { resolveRemoteBaseEnvironment } from '../src/main/agent/remote-runtime/base-environment'
 import { RemoteEnvironmentService } from '../src/main/agent/remote-runtime/environment-service'
 import { countWorkspaceHostOperations } from './helpers/countingWorkspaceHost'
 import {
@@ -256,6 +258,127 @@ test('remote env_request rejects package arguments that could become micromamba 
   }
 })
 
+test('remote env_request resolves the target base before approval and mutates only after approval', async () => {
+  const fixture = createRemoteRuntimeFixture()
+  try {
+    installFakeMicromamba(fixture)
+    const order: string[] = []
+    const service = new RemoteEnvironmentService({
+      micromambaVersion: 'test',
+      openWorkspace: async () => fixture.workspace,
+      resolveBaseEnvironment: async (_ref, _pluginId, platform) => {
+        order.push(`base:${platform}`)
+        return { packages: ['python=3.12'], channels: ['conda-forge'] }
+      },
+      confirm: async () => {
+        order.push('confirm')
+        assert.equal(existsSync(join(fixture.runtimeRoot, 'micromamba-invocations.log')), false)
+        return true
+      }
+    })
+    const result = await service.request(request())
+    assert.ok('envId' in result)
+    assert.deepEqual(order, ['base:linux-x64', 'confirm'])
+    assert.equal(readFakeMicromambaInvocations(fixture).length, 1)
+  } finally {
+    fixture.cleanup()
+  }
+})
+
+test('remote env_request rejects unsupported bases and unbound plugins before approval', async () => {
+  const fixture = createRemoteRuntimeFixture()
+  try {
+    installFakeMicromamba(fixture)
+    const environmentsDir = join(fixture.root, 'environments')
+    cpSync(
+      join(process.cwd(), 'tests', 'fixtures', 'envs', 'r-source'),
+      join(environmentsDir, 'phi-r'),
+      {
+        recursive: true
+      }
+    )
+    const pip = join(environmentsDir, 'phi-python')
+    mkdirSync(join(pip, 'locks'), { recursive: true })
+    writeFileSync(
+      join(pip, 'environment.yml'),
+      'name: phi-python\nchannels: [conda-forge]\ndependencies:\n  - python=3.12\n  - pip: [sample==1.0]\n'
+    )
+    copyFileSync(
+      join('resources', 'runtime', 'environments', 'phi-python', 'locks', 'linux-x64.txt'),
+      join(pip, 'locks', 'linux-x64.txt')
+    )
+    let confirmations = 0
+    const service = new RemoteEnvironmentService({
+      micromambaVersion: 'test',
+      openWorkspace: async () => fixture.workspace,
+      resolveBaseEnvironment: (ref, pluginId, platform) =>
+        resolveRemoteBaseEnvironment(ref, pluginId, fixture.localAnchor, {
+          platform,
+          environmentsDir
+        }),
+      confirm: async () => {
+        confirmations += 1
+        return true
+      }
+    })
+
+    const project = await service.request(request({ environment: 'project:analysis' }))
+    assert.ok('error' in project)
+    assert.match(project.error, /cannot safely read local project environment declarations/u)
+
+    const unownedPlugin = await service.request(request({ environment: 'plugin:python' }))
+    assert.ok('error' in unownedPlugin)
+    assert.match(unownedPlugin.error, /corresponding plugin specialist session/u)
+
+    const undeclaredPlugin = await service.request(
+      request({ environment: 'plugin:python', pluginId: 'unknown-plugin' })
+    )
+    assert.ok('error' in undeclaredPlugin)
+    assert.match(undeclaredPlugin.error, /environment plugin:python is not available/u)
+
+    const sourceBase = await service.request(request({ environment: 'phi:r@1' }))
+    assert.ok('error' in sourceBase)
+    assert.match(sourceBase.error, /additional source packages/u)
+
+    const pipBase = await service.request(request())
+    assert.ok('error' in pipBase)
+    assert.match(pipBase.error, /pip dependencies/u)
+
+    assert.equal(confirmations, 0)
+    assert.equal(existsSync(join(fixture.runtimeRoot, 'micromamba-invocations.log')), false)
+  } finally {
+    fixture.cleanup()
+  }
+})
+
+test('remote env_request fails closed on an unsupported workspace platform', async () => {
+  const fixture = createRemoteRuntimeFixture()
+  try {
+    const runtimeHost = {
+      ...fixture.workspace.runtimeHost,
+      capabilities: () => ({
+        ...fixture.workspace.runtimeHost.capabilities(),
+        platform: { os: 'linux', arch: 'aarch64' }
+      })
+    }
+    const service = new RemoteEnvironmentService({
+      micromambaVersion: 'test',
+      openWorkspace: async () => ({ ...fixture.workspace, runtimeHost }),
+      resolveBaseEnvironment: async () => {
+        assert.fail('An unsupported target must not load a local or Linux x64 lock')
+      },
+      confirm: async () => assert.fail('An unsupported target must not request approval')
+    })
+    const result = await service.request(request())
+    assert.deepEqual(result, {
+      error:
+        'Remote base environments require a supported Linux x64 target; detected linux/aarch64. No local fallback was used.'
+    })
+  } finally {
+    fixture.cleanup()
+  }
+})
+
 test('remote env_request reports a missing micromamba without installing or falling back locally', async () => {
   const fixture = createRemoteRuntimeFixture()
   try {
@@ -281,10 +404,11 @@ test('remote env_request reports a missing micromamba without installing or fall
   }
 })
 
-test('remote env_request decline performs no server execution', async () => {
+test('remote env_request decline keeps the read-only preflight from writing anything', async () => {
   const fixture = createRemoteRuntimeFixture()
   try {
     installFakeMicromamba(fixture)
+    const before = readdirSync(fixture.runtimeRoot, { recursive: true }).sort()
     const service = new RemoteEnvironmentService({
       micromambaVersion: 'test',
       openWorkspace: async () => fixture.workspace,
@@ -292,11 +416,88 @@ test('remote env_request decline performs no server execution', async () => {
     })
 
     assert.deepEqual(await service.request(request()), { declined: true })
-    assert.equal(existsSync(join(fixture.runtimeRoot, 'micromamba-calls.log')), false)
+    assert.deepEqual(readdirSync(fixture.runtimeRoot, { recursive: true }).sort(), before)
   } finally {
     fixture.cleanup()
   }
 })
+
+test(
+  'remote env_request cancellation while awaiting approval leaves the runtime untouched',
+  {
+    timeout: 15_000
+  },
+  async () => {
+    const fixture = createRemoteRuntimeFixture()
+    const prompted = Promise.withResolvers<void>()
+    const confirmation = Promise.withResolvers<boolean>()
+    try {
+      installFakeMicromamba(fixture)
+      const before = readdirSync(fixture.runtimeRoot, { recursive: true }).sort()
+      const service = new RemoteEnvironmentService({
+        micromambaVersion: 'test',
+        openWorkspace: async () => fixture.workspace,
+        confirm: () => {
+          prompted.resolve()
+          return confirmation.promise
+        }
+      })
+
+      const pending = service.request(request())
+      await prompted.promise
+      service.cancel({ requestId: 'environment-request-1' })
+      assert.deepEqual(await pending, { error: 'Remote environment creation cancelled' })
+      confirmation.resolve(true)
+      assert.deepEqual(readdirSync(fixture.runtimeRoot, { recursive: true }).sort(), before)
+    } finally {
+      confirmation.resolve(false)
+      fixture.cleanup()
+    }
+  }
+)
+
+test(
+  'remote env_request rechecks cumulative packages after waiting for approval',
+  {
+    timeout: 15_000
+  },
+  async () => {
+    const fixture = createRemoteRuntimeFixture()
+    const prompted = Promise.withResolvers<void>()
+    const confirmation = Promise.withResolvers<boolean>()
+    try {
+      installFakeMicromamba(fixture)
+      const service = new RemoteEnvironmentService({
+        micromambaVersion: 'test',
+        openWorkspace: async () => fixture.workspace,
+        confirm: ({ packages }) => {
+          if (!packages.includes('six')) return Promise.resolve(true)
+          prompted.resolve()
+          return confirmation.promise
+        },
+        resolveBasePackages: async () => ['python=3.12']
+      })
+
+      const pending = service.request(request())
+      await prompted.promise
+      const other = await service.request(
+        request({ requestId: 'concurrent', packages: ['pandas'] })
+      )
+      assert.ok('envId' in other)
+      confirmation.resolve(true)
+      const approved = await pending
+      assert.ok('ref' in approved)
+      const rebound = await service.bindSession({
+        runtimeSessionId: 'runtime-1',
+        ref: approved.ref
+      })
+      assert.deepEqual(rebound.packages, ['python=3.12', 'pandas', 'six'])
+    } finally {
+      confirmation.resolve(false)
+      fixture.cleanup()
+    }
+  }
+)
 
 test('remote environment binding returns only the server prefix', async () => {
   const fixture = createRemoteRuntimeFixture()

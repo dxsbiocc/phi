@@ -56,7 +56,7 @@ test('remote agent tools use the server-native inventory and diagnose rejected t
 test('remote agent needs at least one of read or bash after intersection', () => {
   const browserOnly = resolveRemoteAgentTools(agent(['browser']), new Set(['browser']))
   assert.equal(browserOnly.available, false)
-  assert.match(browserOnly.unavailableReason ?? '', /read.*bash/)
+  assert.match(browserOnly.unavailableReason ?? '', /没有可用工具/)
 
   const readOnly = resolveRemoteAgentTools(agent(['read']), remoteAgentSupportedToolNames())
   assert.equal(readOnly.available, true)
@@ -134,19 +134,23 @@ test('the real bundled General agent is available to remote projects with the su
   assert.ok(general)
   const resolved = resolveRemoteAgentTools(general, remoteAgentSupportedToolNames())
   assert.equal(resolved.available, true)
-  assert.deepEqual(resolved.agent.tools, ['read', 'glob', 'grep', 'bash', 'write', 'edit'])
-  assert.ok(resolved.diagnostics.some((message) => message.includes('find')))
-  assert.ok(resolved.diagnostics.some((message) => message.includes('todo')))
+  assert.deepEqual(resolved.agent.tools, general.tools)
+  assert.deepEqual(resolved.diagnostics, [])
 })
 
 test('only role-scoped inspection tools are admitted by the remote catalog', () => {
   const available = remoteAgentSupportedToolNames()
-  for (const name of ['PlanStep', 'PlanInspect', 'ScientificAudit']) {
+  assert.deepEqual(
+    resolveRemoteAgentTools({ ...agent(['read', 'inspect_dataset']), name: 'PlanStep' }, available)
+      .agent.tools,
+    ['read', 'inspect_dataset']
+  )
+  for (const name of ['PlanInspect', 'ScientificAudit']) {
     const result = resolveRemoteAgentTools(
-      { ...agent(['read', 'inspect_dataset']), name },
+      { ...agent(['read', 'inspect_dataset', 'find', 'todo', 'write', 'env_request']), name },
       available
     )
-    assert.deepEqual(result.agent.tools, ['read', 'inspect_dataset'])
+    assert.deepEqual(result.agent.tools, ['read', 'inspect_dataset', 'find'])
   }
   assert.deepEqual(
     resolveRemoteAgentTools(agent(['read', 'inspect_dataset']), available).agent.tools,
@@ -161,29 +165,40 @@ test('remote agent static inventory comes from the RPC server/host roster and fi
     'bash',
     'glob',
     'grep',
+    'find',
+    'todo',
     'write',
     'edit',
     'wrapper_run',
+    'capability_search',
+    'env_diagnose',
     'skill_run',
     'env_request',
-    'download_file',
-    'present_files',
-    'browser',
-    'web_search',
-    ...NOTEBOOK_TOOL_NAMES
+    'web_search'
   ]) {
     assert.equal(supported.has(name), true, name)
   }
-  for (const name of ['office_read', 'lib_save', 'mcp__server_tool', 'unknown_tool']) {
+  for (const name of [
+    'office_read',
+    'lib_save',
+    'mcp__server_tool',
+    'unknown_tool',
+    'browser',
+    'download_file',
+    'present_files',
+    'env_build',
+    ...NOTEBOOK_TOOL_NAMES
+  ]) {
     assert.equal(supported.has(name), false, name)
   }
 
   const result = resolveRemoteAgentTools(
     agent(['read', 'browser', 'office_read', 'lib_save']),
-    supported
+    new Set([...supported, 'browser'])
   )
-  assert.deepEqual(result.agent.tools, ['read', 'browser'])
+  assert.deepEqual(result.agent.tools, ['read'])
   assert.deepEqual(result.diagnostics, [
+    '该 agent 在远程项目中缺少：browser',
     '该 agent 在远程项目中缺少：office_read',
     '该 agent 在远程项目中缺少：lib_save'
   ])

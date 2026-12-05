@@ -48,8 +48,8 @@ function createAdapter(
       return true
     },
     ...(options.writeProbeFailure ? { writeProbeFailure: options.writeProbeFailure } : {}),
-    resolveBaseEnvironment: (ref, pluginId) =>
-      resolveRemoteBaseEnvironment(ref, pluginId, '/unused-agent')
+    resolveBaseEnvironment: (ref, pluginId, platform) =>
+      resolveRemoteBaseEnvironment(ref, pluginId, '/unused-agent', { platform })
   })
   return new RemoteKernelspecAdapter({
     environments: service,

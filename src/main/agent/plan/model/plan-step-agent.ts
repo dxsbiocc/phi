@@ -5,12 +5,7 @@ import {
   type PlanStep
 } from '../../../../shared/planRunTypes'
 import type { PhiAgentDefinition } from '../../agents/definition'
-import {
-  filterAgentDeclaredToolsForRole,
-  supportsScopedCapabilityTools,
-  supportsScopedInspectionTools,
-  supportsScopedWrapperTools
-} from '../../agents/tool-resolution'
+import { allowScopedAgentTool, filterAgentDeclaredToolsForRole } from '../../agents/tool-resolution'
 
 export { PLAN_DEFAULT_STEP_AGENT }
 
@@ -42,24 +37,6 @@ export function unavailablePlanAgents(
   })
 }
 
-/** Tools provided by the SDK or scoped Phi registration that can perform these operations.
- * Host readiness and live approval remain separate execution-time checks. */
-const CAPABILITY_TOOLS = new Set([
-  'capability_search',
-  'capability_install',
-  'find_skills',
-  'env_diagnose',
-  'env_build'
-])
-const WRAPPER_TOOLS = new Set([
-  'wrapper_search',
-  'wrapper_inspect',
-  'wrapper_run',
-  'wrapper_status',
-  'wrapper_wait',
-  'wrapper_cancel'
-])
-
 /** Filter definitions by their fixed role and static scoped registration. */
 type AgentToolDefinition = Pick<PhiAgentDefinition, 'name' | 'tools' | 'environment'>
 interface PlanStepToolOptions {
@@ -79,18 +56,12 @@ export function planStepDeclaredToolbox(
     environmentBound && !isSystemReadOnlyPlanAgent(definition.name)
       ? [...definition.tools, 'env_request']
       : definition.tools
-  return filterAgentDeclaredToolsForRole(definition.name, declared).filter((name) => {
-    if (name === 'inspect_dataset') return supportsScopedInspectionTools(definition.name)
-    if (WRAPPER_TOOLS.has(name)) return supportsScopedWrapperTools(definition.name)
-    if (CAPABILITY_TOOLS.has(name)) return supportsScopedCapabilityTools(definition.name)
-    if (name === 'env_request')
-      return (
-        supportsScopedCapabilityTools(definition.name) ||
-        Boolean(definition.environment || options.parentEnvironmentBound)
-      )
-    if (name === 'skill_run') return options.skillToolsAvailable === true
-    return true
-  })
+  return filterAgentDeclaredToolsForRole(definition.name, declared).filter((name) =>
+    allowScopedAgentTool(definition.name, name, {
+      environmentBound,
+      skillToolsAvailable: options.skillToolsAvailable
+    })
+  )
 }
 
 /**

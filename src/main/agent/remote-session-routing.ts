@@ -3,6 +3,7 @@ import type {
   PlanRunTimelineSnapshot,
   ResearchPlanPausedEvent
 } from '../../shared/planRunTypes'
+import type { RemoteSkillSyncNotice } from '../../shared/remoteSkillSyncNotice'
 import type { Project } from './projects'
 import type { SessionRunnerRegistry } from './session/session-runner-registry'
 import { createRuntimeSessionManager, type RuntimeSessionManager } from './runtime/runtime-adapter'
@@ -45,6 +46,7 @@ export interface AppRemoteSessionRoutingOptions {
     userDataPath?: string
   }
   configuredRoot(project: Project): string
+  onRemoteSkillSyncNotice?(phiSessionId: string, notice: RemoteSkillSyncNotice): void
   onPlanRunFinished?(phiSessionId: string, event: PlanRunFinishedEvent): void
   onResearchPlanUpdate?(
     phiSessionId: string,

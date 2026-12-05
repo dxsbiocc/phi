@@ -53,7 +53,7 @@ const PROPERTIES = {
   environment: {
     type: 'string',
     description:
-      'Environment reference to extend (phi:<name>@<major>, plugin:<name>, or project:<name>). Required for the main agent. In a bound session, defaults to the session environment.'
+      'Environment reference to extend (phi:<name>@<major>, plugin:<name>, or project:<name>). SSH accepts supported phi: bases, plugin: bases owned by the requesting plugin, or existing server-created project: aliases. Required for the main agent. In a bound session, defaults to the session environment.'
   }
 } as const
 

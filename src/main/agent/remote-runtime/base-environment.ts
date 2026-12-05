@@ -1,29 +1,37 @@
 import { describeEnvironment } from '../content/environment-refs'
-import { condaSpecOf, isPipDependency, parseEnvironmentRef } from '../envs'
+import { condaSpecOf, isPipDependency } from '../envs'
+import type { HostCapabilityProfile } from '../workspace-host/types'
+import { assertRemoteBaseEnvironmentRef } from './environment-request-validation'
+
+export type RemoteBaseEnvironmentPlatform = 'linux-x64'
+
+export function remoteBaseEnvironmentPlatform(
+  platform: HostCapabilityProfile['platform']
+): RemoteBaseEnvironmentPlatform {
+  if (
+    platform.os.toLowerCase() === 'linux' &&
+    ['x86_64', 'amd64', 'x64'].includes(platform.arch.toLowerCase())
+  )
+    return 'linux-x64'
+  throw new Error(
+    `Remote base environments require a supported Linux x64 target; detected ${platform.os}/${platform.arch}. No local fallback was used.`
+  )
+}
 
 export async function resolveRemoteBaseEnvironment(
   ref: string,
   pluginId: string | undefined,
   agentDir: string,
-  options?: { environmentsDir?: string }
+  options: { platform: RemoteBaseEnvironmentPlatform; environmentsDir?: string }
 ): Promise<{ packages: readonly string[]; channels: readonly string[] }> {
-  const parsed = parseEnvironmentRef(ref)
-  if (parsed.kind === 'project') {
-    throw new Error(
-      'Remote env_request cannot safely read local project environment declarations. Use a phi: base environment, or build on a machine with network access and transfer it. No fallback to the local project directory was used.'
-    )
-  }
-  if (parsed.kind === 'plugin' && !pluginId) {
-    throw new Error(
-      'The remote main session cannot determine which plugin owns a plugin: environment. Call env_request in the corresponding plugin specialist session, or use a phi: base environment. No local fallback was used.'
-    )
-  }
+  assertRemoteBaseEnvironmentRef(ref, pluginId)
   const descriptor = describeEnvironment(ref, {
     agentDir,
+    platform: options.platform,
     ...(pluginId ? { pluginId } : {}),
-    ...(options?.environmentsDir ? { environmentsDir: options.environmentsDir } : {})
+    ...(options.environmentsDir ? { environmentsDir: options.environmentsDir } : {})
   })
-  const conda = condaSpecOf(descriptor.spec)
+  const conda = condaSpecOf(descriptor.spec, options.platform)
   if (conda.dependencies.some(isPipDependency)) {
     throw new Error(
       'Remote env_request does not yet support base environments with pip dependencies. Build on a machine with network access and transfer the environment.'

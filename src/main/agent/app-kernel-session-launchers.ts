@@ -4,7 +4,7 @@ import { homedir } from 'node:os'
 import { writeAppLog, type AppLogEntry } from './app-logger'
 import { loadRemoteAgentCatalog } from './agents/remote-agent-service'
 import { getProject } from './projects'
-import { stageRemoteKernelSkills } from './remote-kernel-skills'
+import { createRemoteSkillSyncNotifier, stageRemoteKernelSkills } from './remote-kernel-skills'
 import {
   remoteWorkspaceBindingHash,
   resolveRemoteWorkspaceHostBinding
@@ -355,6 +355,7 @@ function remoteHistoryPlan(
 
 async function launchAppRemoteKernel(input: {
   options: AppRemoteSessionRoutingOptions
+  notifySkillSync: ReturnType<typeof createRemoteSkillSyncNotifier>
   dependencies: AppRemoteSessionRoutingDependencies
   active: Set<() => Promise<void>>
   params: PhiSessionCreateParams
@@ -464,6 +465,8 @@ async function launchAppRemoteKernel(input: {
             { sessionId }
           )
         }
+        syncSignal.throwIfAborted()
+        input.notifySkillSync(candidate, remote.phiSessionId, staged.syncNotice)
         return { enabledSkillNames: staged.skillNames }
       },
       close
@@ -569,8 +572,17 @@ export function createAppKernelSessionLaunchers(
   const desktopServices = new AppKernelDesktopServices(options, getPhiEngineBridge())
   const launchLocal = createAppLocalKernelLauncher(options, active, modelAccess)
 
+  const notifySkillSync = createRemoteSkillSyncNotifier(options.onRemoteSkillSyncNotice)
   const launchRemote: KernelSessionLauncher = (params, context, signal) =>
-    launchAppRemoteKernel({ options, dependencies, active, params, context, signal })
+    launchAppRemoteKernel({
+      options,
+      notifySkillSync,
+      dependencies,
+      active,
+      params,
+      context,
+      signal
+    })
 
   return {
     launchLocal,

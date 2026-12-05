@@ -159,6 +159,18 @@ test('bundled PlanStep and PlanInspect are runnable by the remote host but hidde
     const planStepAgent = result.agents.find((agent) => agent.name === 'PlanStep')
     assert.ok(planStepAgent)
     assert.equal(planStepAgent.invocation, 'host')
+    for (const tool of [
+      'find',
+      'todo',
+      'wrapper_run',
+      'capability_install',
+      'env_diagnose',
+      'env_request',
+      'skill_run'
+    ])
+      assert.ok(planStepAgent.tools.includes(tool), `bundled PlanStep must keep ${tool}`)
+    assert.equal(planStepAgent.tools.includes('env_build'), false)
+    assert.ok(inspectAgent.tools.includes('find'))
     assert.equal(
       result.entries.some((entry) => ['PlanStep', 'PlanInspect'].includes(entry.name)),
       false
@@ -182,6 +194,60 @@ test('bundled PlanStep and PlanInspect are runnable by the remote host but hidde
         'step "s1".agent "Ghost" is not available. Available agents: General, PlanInspect, PlanStep, ScientificAudit, Wrapper.'
       ]
     )
+  } finally {
+    await fixture.workspace.projectHost.close?.()
+    fixture.cleanup()
+  }
+})
+
+test('user and trusted project PlanStep names do not confer bundled remote management tools', async () => {
+  const fixture = createRemoteRuntimeFixture()
+  const agentDir = join(fixture.root, 'local-phi')
+  const localPath = join(agentDir, 'agents', 'PlanStep.md')
+  const relativePath = '.phi/agents/PlanStep.md'
+  const projectPath = join(fixture.projectRoot, relativePath)
+  const markdown = agentMarkdown(
+    'PlanStep',
+    ['read', 'wrapper_run', 'capability_install', 'env_request'],
+    'host'
+  )
+  const options = {
+    host: fixture.workspace.projectHost,
+    projectRoot: fixture.projectRoot,
+    hostAlias: 'fake-lab',
+    agentDir,
+    cwd: fixture.localAnchor,
+    bundledDir: join(process.cwd(), 'resources', 'agents'),
+    pluginAgentDirs: []
+  }
+  try {
+    mkdirSync(join(agentDir, 'agents'), { recursive: true })
+    writeFileSync(localPath, markdown)
+    const local = (await discoverRemoteAgentCatalog(options)).agents.find(
+      (agent) => agent.name === 'PlanStep'
+    )
+    assert.equal(local?.filePath, localPath)
+    assert.deepEqual(local?.tools, ['read'])
+
+    mkdirSync(join(fixture.projectRoot, '.phi', 'agents'), { recursive: true })
+    writeFileSync(projectPath, markdown)
+    const scan = await discoverRemoteProjectAgents(options)
+    const entry = scan.entries.find((agent) => agent.relativePath === relativePath)
+    assert.ok(entry?.contentHash)
+    trustRemoteProjectAgent(
+      {
+        hostAlias: options.hostAlias,
+        projectRoot: options.projectRoot,
+        relativePath,
+        contentHash: entry.contentHash
+      },
+      agentDir
+    )
+    const remote = (await discoverRemoteAgentCatalog(options)).agents.find(
+      (agent) => agent.name === 'PlanStep'
+    )
+    assert.equal(remote?.filePath, projectPath)
+    assert.deepEqual(remote?.tools, ['read'])
   } finally {
     await fixture.workspace.projectHost.close?.()
     fixture.cleanup()

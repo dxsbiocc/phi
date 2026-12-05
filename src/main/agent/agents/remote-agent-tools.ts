@@ -1,48 +1,28 @@
 import type { PhiAgentDefinition } from './definition'
-import { supportsScopedInspectionTools } from './tool-resolution'
-import { NOTEBOOK_TOOL_NAMES } from '../notebook/notebook-tools'
+import {
+  allowScopedAgentTool,
+  filterAgentDeclaredToolsForRole,
+  SCOPED_PHI_AGENT_TOOL_NAMES,
+  supportsScopedCapabilityTools
+} from './tool-resolution'
 
-const MAIN_SESSION_ONLY_TOOLS = new Set([
-  'Wrapper',
-  'General',
-  'capability_search',
-  'capability_install',
-  'find_skills',
-  'agent_status',
-  'agent_wait',
-  'agent_steer',
-  'agent_stop',
-  'learn'
-])
-
-const RPC_REMOTE_AGENT_TOOLS = new Set([
+// Limit the directory to SDK built-ins and Phi tools actually registered in the child.
+const REMOTE_AGENT_TOOLS = new Set([
   'read',
-  'inspect_dataset',
   'write',
   'edit',
   'bash',
   'glob',
   'grep',
-  'browser',
-  'ask_user_question',
-  'palette_suggest',
-  'render_blocks',
-  'wrapper_search',
-  'wrapper_inspect',
-  'wrapper_run',
-  'wrapper_status',
-  'wrapper_wait',
-  'wrapper_cancel',
+  'find',
+  'todo',
   'web_search',
-  'download_file',
-  'present_files',
-  'skill_run',
-  'env_request',
-  ...NOTEBOOK_TOOL_NAMES
+  // env_build is registered for locally managed environments only.
+  ...SCOPED_PHI_AGENT_TOOL_NAMES.filter((name) => name !== 'env_build')
 ])
 
 export function remoteAgentSupportedToolNames(): ReadonlySet<string> {
-  return new Set([...RPC_REMOTE_AGENT_TOOLS].filter((name) => !MAIN_SESSION_ONLY_TOOLS.has(name)))
+  return new Set(REMOTE_AGENT_TOOLS)
 }
 
 export interface RemoteAgentToolResolution {
@@ -52,24 +32,26 @@ export interface RemoteAgentToolResolution {
   unavailableReason?: string
 }
 
-function toolIsAvailable(
-  agent: PhiAgentDefinition,
-  name: string,
-  available: ReadonlySet<string>
-): boolean {
-  if (name === 'inspect_dataset')
-    return supportsScopedInspectionTools(agent.name) && available.has(name)
-  if (name.startsWith('wrapper_') && agent.name !== 'Wrapper') return false
-  if (name === 'skill_run' && agent.skills.length === 0) return false
-  if (name === 'env_request' && !agent.environment) return false
-  return available.has(name)
-}
-
 export function resolveRemoteAgentTools(
   agent: PhiAgentDefinition,
-  available: ReadonlySet<string>
+  available: ReadonlySet<string>,
+  options: { trustedBundledPlanStep?: boolean } = {}
 ): RemoteAgentToolResolution {
-  const tools = agent.tools.filter((name) => toolIsAvailable(agent, name, available))
+  const trustedPlanStep =
+    options.trustedBundledPlanStep === true &&
+    agent.invocation === 'host' &&
+    supportsScopedCapabilityTools(agent.name)
+  const tools = filterAgentDeclaredToolsForRole(agent.name, agent.tools).filter(
+    (name) =>
+      REMOTE_AGENT_TOOLS.has(name) &&
+      available.has(name) &&
+      allowScopedAgentTool(agent.name, name, {
+        allowPlanStepTools: trustedPlanStep,
+        environmentBound: Boolean(agent.environment),
+        // The worker resolves the inherited Skill descriptors before actually registering the tool.
+        skillToolsAvailable: trustedPlanStep || agent.skills.length > 0
+      })
+  )
   const diagnostics = agent.tools
     .filter((name) => !tools.includes(name))
     .map((name) => `该 agent 在远程项目中缺少：${name}`)

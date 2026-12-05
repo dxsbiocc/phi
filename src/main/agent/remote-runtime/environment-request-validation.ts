@@ -17,11 +17,9 @@ export function validRemoteEnvironmentRequest(params: unknown): ValidRemoteEnvir
   const reason = requireText(record, 'reason').trim()
   if (reason.length > 500) throw new Error('reason must be 1 to 500 characters')
   const environment = requireText(record, 'environment')
-  if (parseEnvironmentRef(environment).kind === 'path') {
-    throw new Error('environment must be phi:<name>@<major>, plugin:<name>, or project:<name>')
-  }
   const requestId = optionalText(record.requestId)
   const pluginId = optionalText(record.pluginId)
+  remoteEnvironmentRefKind(environment, pluginId)
   return {
     runtimeSessionId: requireText(record, 'runtimeSessionId'),
     packages,
@@ -30,6 +28,29 @@ export function validRemoteEnvironmentRequest(params: unknown): ValidRemoteEnvir
     ...(requestId ? { requestId } : {}),
     ...(pluginId ? { pluginId } : {})
   }
+}
+
+export function assertRemoteBaseEnvironmentRef(ref: string, pluginId?: string): void {
+  if (remoteEnvironmentRefKind(ref, pluginId) === 'project') {
+    throw new Error(
+      'Remote env_request cannot safely read local project environment declarations. Use a server-created project environment alias or a phi: base environment. No fallback to the local project directory was used.'
+    )
+  }
+}
+
+function remoteEnvironmentRefKind(ref: string, pluginId?: string): 'phi' | 'plugin' | 'project' {
+  const { kind } = parseEnvironmentRef(ref)
+  if (kind === 'path') {
+    throw new Error(
+      'Remote environment must be a phi: reference, a bound plugin: reference, or a server-created project: alias.'
+    )
+  }
+  if (kind === 'plugin' && !pluginId) {
+    throw new Error(
+      'The remote main session cannot determine which plugin owns a plugin: environment. Call env_request in the corresponding plugin specialist session, or use a phi: base environment. No local fallback was used.'
+    )
+  }
+  return kind
 }
 
 function validPackages(value: unknown): string[] {

@@ -28,7 +28,8 @@ const NOTICE_EVENTS = new Set([
   'context_maintenance_notice',
   'model_fallback',
   'model_selection_migrated',
-  'mcp_servers_skipped'
+  'mcp_servers_skipped',
+  'remote_skill_sync_failed'
 ])
 const APPROVAL_DECISIONS = new Set(['approval_approved', 'approval_denied', 'approval_cancelled'])
 

@@ -54,7 +54,10 @@ test('a trusted but tool-incompatible project agent is unavailable and does not 
     assert.deepEqual(trusted.agents, [])
     assert.equal(trusted.entries.length, 1)
     assert.equal(trusted.entries[0]?.available, false)
-    assert.match(trusted.entries[0]?.diagnostics?.join('\n') ?? '', /read.*bash/)
+    assert.deepEqual(trusted.entries[0]?.diagnostics, [
+      '该 agent 在远程项目中缺少：browser',
+      '该 agent 在远程项目中不可用：没有可用工具'
+    ])
   } finally {
     await fixture.workspace.projectHost.close?.()
     fixture.cleanup()

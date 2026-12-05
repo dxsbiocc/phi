@@ -152,8 +152,8 @@ function createRemoteNotebookBackend(
       ? { resolveMissingJupyter: state.deps.resolveMissingJupyter }
       : {}),
     confirmEnvironment: async () => true,
-    resolveBaseEnvironment: (ref, pluginId) =>
-      state.services.resolveRemoteBaseEnvironment(ref, pluginId, state.deps.agentDir),
+    resolveBaseEnvironment: (ref, pluginId, platform) =>
+      state.services.resolveRemoteBaseEnvironment(ref, pluginId, state.deps.agentDir, { platform }),
     notebookExecutor: state.deps.notebookExecutor,
     onDraftChanged: state.deps.onDraftChanged
   })

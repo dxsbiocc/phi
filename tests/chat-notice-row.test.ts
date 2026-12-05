@@ -109,3 +109,24 @@ test('work mode and finished plan records show their meaningful text without ope
   assert.match(englishRecord, /完成界面修复/)
   assert.match(englishRecord, /Completed/)
 })
+
+test('remote Skill sync warnings show safe resource names in the current language', () => {
+  const item = chatItemFromPhiTimelineEvent({
+    type: 'remote_skill_sync_failed',
+    eventId: 'skill-sync',
+    remoteSkillSyncNotice: {
+      failedSkillNames: ['stage-failed', '/private/skill'],
+      omittedSkillCount: 1,
+      projectScanFailed: true
+    }
+  })
+  assert.ok(item && 'content' in item)
+  setUiLanguage('en')
+  assert.match(render(item as ChatMessage), /Some remote Skills were not synced/)
+  assert.match(item.content, /stage-failed/)
+  assert.match(item.content, /server project/)
+  assert.doesNotMatch(item.content, /private/)
+  setUiLanguage('zh-CN')
+  assert.match(render(item as ChatMessage), /部分远端 Skill 未同步/)
+  assert.match(item.content, /另有 1 个 Skill/)
+})

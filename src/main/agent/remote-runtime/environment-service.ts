@@ -17,6 +17,11 @@ import type {
 import { untilAbort } from './abort-wait'
 import type { RpcAgentEnvironmentDescriptor } from '../engine/rpc/subagents/types'
 import {
+  remoteBaseEnvironmentPlatform,
+  type RemoteBaseEnvironmentPlatform
+} from './base-environment'
+import {
+  assertRemoteBaseEnvironmentRef,
   validRemoteEnvironmentRequest,
   type ValidRemoteEnvironmentRequest
 } from './environment-request-validation'
@@ -48,7 +53,8 @@ export interface RemoteEnvironmentServiceOptions {
   resolveBasePackages?: (ref: string, pluginId?: string) => Promise<readonly string[]>
   resolveBaseEnvironment?: (
     ref: string,
-    pluginId?: string
+    pluginId: string | undefined,
+    platform: RemoteBaseEnvironmentPlatform
   ) => Promise<{ packages: readonly string[]; channels: readonly string[] }>
   timeoutMs?: number
   maxOutputBytes?: number
@@ -69,15 +75,34 @@ export class RemoteEnvironmentService {
     } catch (error) {
       return { error: errorText(error) }
     }
-    if (!(await this.confirm(input))) return { declined: true }
     const controller = this.begin(input.requestId)
     let workspace: RemoteRuntimeWorkspace | undefined
     try {
-      workspace = await this.options.openWorkspace(input.runtimeSessionId, controller.signal)
+      const { signal } = controller
+      signal.throwIfAborted()
+      const target = await this.options.openWorkspace(input.runtimeSessionId, signal)
+      workspace = target
+      const previous = await this.storedEnvironment(input.environment, target, signal)
+      // An installed plugin must own its named environment even when an alias exists.
+      const base =
+        previous && !input.environment.startsWith('plugin:')
+          ? previous
+          : await this.baseEnvironment(target, input)
+      signal.throwIfAborted()
+      if (!(await untilAbort(this.confirm(input), signal))) return { declined: true }
       return await this.withLock(
-        `${workspace.projectRoot}\0${input.environment}`,
-        controller.signal,
-        () => this.createOrReuse(workspace!, input, controller.signal)
+        `${target.projectRoot}\0${input.environment}`,
+        signal,
+        async () => {
+          // Approval can outlast another request extending this alias.
+          const current = await this.storedEnvironment(input.environment, target, signal)
+          if (previous && !current) {
+            throw new Error(
+              'The remote environment alias is no longer ready. Recheck it before retrying.'
+            )
+          }
+          return this.createOrReuse(target, input, current, current ?? base, signal)
+        }
       )
     } catch (error) {
       return {
@@ -223,10 +248,10 @@ export class RemoteEnvironmentService {
   private async createOrReuse(
     workspace: RemoteRuntimeWorkspace,
     input: ValidRemoteEnvironmentRequest,
+    previous: EnvironmentRecord | undefined,
+    base: { packages: readonly string[]; channels: readonly string[] },
     signal: AbortSignal
   ): Promise<EnvRequestResult> {
-    const previous = await this.storedEnvironment(input.environment, workspace, signal)
-    const base = previous ?? (await this.baseEnvironment(input))
     const packages = uniquePackages([...base.packages, ...input.packages])
     const channels = base.channels.length ? [...base.channels] : ['conda-forge']
     const record = environmentRecord(workspace, input, packages, channels)
@@ -249,10 +274,16 @@ export class RemoteEnvironmentService {
   }
 
   private async baseEnvironment(
+    workspace: RemoteRuntimeWorkspace,
     input: ValidRemoteEnvironmentRequest
   ): Promise<{ packages: readonly string[]; channels: readonly string[] }> {
+    assertRemoteBaseEnvironmentRef(input.environment, input.pluginId)
     if (this.options.resolveBaseEnvironment) {
-      return this.options.resolveBaseEnvironment(input.environment, input.pluginId)
+      return this.options.resolveBaseEnvironment(
+        input.environment,
+        input.pluginId,
+        remoteBaseEnvironmentPlatform(workspace.runtimeHost.capabilities().platform)
+      )
     }
     const packages =
       (await this.options.resolveBasePackages?.(input.environment, input.pluginId)) ?? []

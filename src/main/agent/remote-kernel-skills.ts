@@ -2,6 +2,12 @@ import { existsSync, readFileSync, readdirSync, type Dirent } from 'node:fs'
 import { basename, dirname, join, posix, resolve } from 'node:path'
 
 import { errorMessage } from '../../shared/errorCodes'
+import {
+  isRemoteSkillSyncNoticeName,
+  MAX_REMOTE_SKILL_SYNC_NOTICE_NAMES,
+  readRemoteSkillSyncNotice,
+  type RemoteSkillSyncNotice
+} from '../../shared/remoteSkillSyncNotice'
 import { writeAppLog } from './app-logger'
 import { loadRemoteProjectSkillCatalog } from './content/remote-project-skill-service'
 import { parseSkillFile } from './content/skill'
@@ -167,13 +173,16 @@ export async function stageRemoteKernelSkills(input: {
   remoteProject?: { sessionId: string; projectId: string; cwd: string }
   noSkills?: boolean
   signal?: AbortSignal
-}): Promise<{ skillFiles: string[]; skillNames: string[] }> {
+}): Promise<{ skillFiles: string[]; skillNames: string[]; syncNotice?: RemoteSkillSyncNotice }> {
   if (input.noSkills) return { skillFiles: [], skillNames: [] }
   input.signal?.throwIfAborted()
 
   const desktopSkills = discoverDesktopEnabledSkills(input.agentDir)
   const skillFiles: string[] = []
   const skillNames: string[] = []
+  const failedSkillNames: string[] = []
+  let omittedSkillCount = 0
+  let projectScanFailed = false
 
   for (const skill of desktopSkills) {
     input.signal?.throwIfAborted()
@@ -183,10 +192,19 @@ export async function stageRemoteKernelSkills(input: {
         input.workspace,
         input.signal
       )
+      input.signal?.throwIfAborted()
       skillFiles.push(posix.join(bundle.absoluteDir, 'SKILL.md'))
       skillNames.push(skill.name)
     } catch (error) {
       input.signal?.throwIfAborted()
+      if (
+        isRemoteSkillSyncNoticeName(skill.name) &&
+        failedSkillNames.length < MAX_REMOTE_SKILL_SYNC_NOTICE_NAMES
+      ) {
+        failedSkillNames.push(skill.name)
+      } else {
+        omittedSkillCount += 1
+      }
       writeAppLog({
         level: 'warn',
         event: 'remote_kernel_skill_stage_failed',
@@ -203,11 +221,13 @@ export async function stageRemoteKernelSkills(input: {
         cwd: input.remoteProject.cwd,
         agentDir: input.agentDir
       })
+      input.signal?.throwIfAborted()
       skillNames.push(
         ...catalog.summaries.filter((summary) => summary.enabled).map((summary) => summary.name)
       )
     } catch (error) {
       input.signal?.throwIfAborted()
+      projectScanFailed = true
       writeAppLog({
         level: 'warn',
         event: 'remote_kernel_project_skill_scan_failed',
@@ -216,5 +236,38 @@ export async function stageRemoteKernelSkills(input: {
     }
   }
 
-  return { skillFiles, skillNames: [...new Set(skillNames)] }
+  return {
+    skillFiles,
+    skillNames: [...new Set(skillNames)],
+    syncNotice: readRemoteSkillSyncNotice({
+      failedSkillNames: failedSkillNames.sort(),
+      omittedSkillCount,
+      projectScanFailed
+    })
+  }
+}
+
+export function createRemoteSkillSyncNotifier(
+  notify?: (sessionId: string, notice: RemoteSkillSyncNotice) => void
+): (session: object, sessionId: string, notice?: RemoteSkillSyncNotice) => void {
+  // The session's existing params object owns the last reported outcome across refreshes.
+  const reported = new WeakMap<object, string>()
+  return (session, sessionId, notice) => {
+    if (!notice || !notify) {
+      reported.delete(session)
+      return
+    }
+    const signature = JSON.stringify(notice)
+    if (reported.get(session) === signature) return
+    reported.set(session, signature)
+    try {
+      notify(sessionId, notice)
+    } catch (error) {
+      writeAppLog({
+        level: 'warn',
+        event: 'remote_kernel_skill_sync_notice_failed',
+        metadata: { message: errorMessage(error) }
+      })
+    }
+  }
 }

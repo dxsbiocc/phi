@@ -1054,7 +1054,15 @@ installAppRemoteSessionRouting({
   configuredRoot: (project) => projectRemoteRuntimeRoot(project).configured,
   onPlanRunFinished: handleKernelPlanRunFinished,
   onResearchPlanUpdate: handleResearchPlanUpdate,
-  loadDesktopTools: loadAppRemoteDesktopTools
+  loadDesktopTools: loadAppRemoteDesktopTools,
+  onRemoteSkillSyncNotice: (sessionId, notice) =>
+    broadcastSessionTimelineEvent(
+      sessionId,
+      appendSessionEvent(sessionId, {
+        type: 'remote_skill_sync_failed',
+        remoteSkillSyncNotice: notice
+      })
+    )
 })
 function syncPreventSleepBlocker(): void {
   const shouldBlock = readAppSettings().preventSleepDuringRuns && runnerRegistry.activeCount > 0
@@ -1259,7 +1267,8 @@ const remoteRuntimeController = new RemoteRuntimeController({
   micromambaVersion: remoteMicromambaManifestVersion(),
   resolveTarget: directRemoteRuntimeTarget,
   confirmEnvironment: (request) => confirmEnvironmentRequest(request),
-  resolveBaseEnvironment: (ref, pluginId) => resolveRemoteBaseEnvironment(ref, pluginId, AGENT_DIR),
+  resolveBaseEnvironment: (ref, pluginId, platform) =>
+    resolveRemoteBaseEnvironment(ref, pluginId, AGENT_DIR, { platform }),
   listSkills: async (_runtimeSessionId, target) => {
     const plugins = new Map(
       loadedPlugins({ agentDir: AGENT_DIR }).map((plugin) => [plugin.id, plugin])

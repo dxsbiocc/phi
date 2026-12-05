@@ -1,5 +1,6 @@
 import type { PhiTool } from '../engine/types'
-import { isSystemReadOnlyPlanAgent } from '../../../shared/planRunTypes'
+import { isSystemReadOnlyPlanAgent, PLAN_DEFAULT_STEP_AGENT } from '../../../shared/planRunTypes'
+import { WRAPPER_COMPOSITION_TOOL_NAMES } from '../wrappers/composition/tools'
 
 /**
  * Splits an agent's declared tool names into what the SDK session needs:
@@ -37,12 +38,49 @@ export function supportsScopedInspectionTools(agentName: string): boolean {
   return agentName === 'PlanStep' || isSystemReadOnlyPlanAgent(agentName)
 }
 
-export function supportsScopedWrapperTools(agentName: string): boolean {
-  return agentName === 'Wrapper' || agentName === 'PlanStep'
+export function supportsScopedWrapperTools(agentName: string, allowPlanStep = true): boolean {
+  return agentName === 'Wrapper' || (allowPlanStep && supportsScopedCapabilityTools(agentName))
 }
 
 export function supportsScopedCapabilityTools(agentName: string): boolean {
-  return agentName === 'PlanStep'
+  return agentName === PLAN_DEFAULT_STEP_AGENT
+}
+
+const WRAPPER_TOOLS = new Set<string>(WRAPPER_COMPOSITION_TOOL_NAMES)
+const PLAN_STEP_CAPABILITY_TOOLS = new Set([
+  'capability_search',
+  'capability_install',
+  'find_skills',
+  'env_diagnose',
+  'env_build'
+])
+
+export const SCOPED_PHI_AGENT_TOOL_NAMES = [
+  ...WRAPPER_TOOLS,
+  ...PLAN_STEP_CAPABILITY_TOOLS,
+  'inspect_dataset',
+  'env_request',
+  'skill_run'
+]
+
+/** Apply the scoped Phi registration rules after the fixed read-only role filter. */
+export function allowScopedAgentTool(
+  agentName: string,
+  toolName: string,
+  options: {
+    allowPlanStepTools?: boolean
+    environmentBound?: boolean
+    skillToolsAvailable?: boolean
+  } = {}
+): boolean {
+  const planStepTools =
+    options.allowPlanStepTools !== false && supportsScopedCapabilityTools(agentName)
+  if (toolName === 'inspect_dataset') return supportsScopedInspectionTools(agentName)
+  if (WRAPPER_TOOLS.has(toolName)) return supportsScopedWrapperTools(agentName, planStepTools)
+  if (PLAN_STEP_CAPABILITY_TOOLS.has(toolName)) return planStepTools
+  if (toolName === 'env_request') return planStepTools || options.environmentBound === true
+  if (toolName === 'skill_run') return options.skillToolsAvailable === true
+  return true
 }
 
 export function buildScopedPhiToolMap(

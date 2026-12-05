@@ -1,4 +1,9 @@
-import { isSystemReadOnlyPlanAgent, PLAN_INSPECT_STEP_AGENT } from '../../../shared/planRunTypes'
+import { join } from 'node:path'
+import {
+  isSystemReadOnlyPlanAgent,
+  PLAN_DEFAULT_STEP_AGENT,
+  PLAN_INSPECT_STEP_AGENT
+} from '../../../shared/planRunTypes'
 import type { PromptAgentSummary } from '../../../shared/promptAgentTypes'
 import type { WorkspaceHost } from '../workspace-host/types'
 import type { PhiAgentDefinition } from './definition'
@@ -122,13 +127,19 @@ function resolveProjectAgents(
 function resolveLocalAgents(
   definitions: readonly PhiAgentDefinition[],
   summaries: PromptAgentSummary[],
-  claimed: Set<string>
+  claimed: Set<string>,
+  bundledDir: string | undefined
 ): PhiAgentDefinition[] {
   const runnable: PhiAgentDefinition[] = []
+  const bundledPlanStep = bundledDir && join(bundledDir, `${PLAN_DEFAULT_STEP_AGENT}.md`)
   for (const definition of definitions) {
     if (claimed.has(definition.name)) continue
     claimed.add(definition.name)
-    const resolved = resolveRemoteAgentTools(definition, remoteAgentSupportedToolNames())
+    const resolved = resolveRemoteAgentTools(definition, remoteAgentSupportedToolNames(), {
+      // User, plugin and SSH project files may name themselves PlanStep but cannot
+      // gain the built-in role's remote management tools through that name.
+      trustedBundledPlanStep: Boolean(bundledPlanStep && definition.filePath === bundledPlanStep)
+    })
     const messages = [
       ...definition.warnings,
       ...resolved.diagnostics,
@@ -166,7 +177,7 @@ export async function discoverRemoteAgentCatalog(
   // such as PlanStep. Host-only agents are still excluded from summaries and delegation tools.
   const trustedEntries = project.entries.filter((entry) => entry.trustState === 'trusted')
   const projectAgents = resolveProjectAgents(project.agents, trustedEntries, summaries, claimed)
-  const localAgents = resolveLocalAgents(local.agents, summaries, claimed)
+  const localAgents = resolveLocalAgents(local.agents, summaries, claimed, options.bundledDir)
   return {
     agents: [...projectAgents, ...localAgents],
     entries: summaries.sort(compareSummaries),

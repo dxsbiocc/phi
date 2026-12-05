@@ -1,21 +1,55 @@
 import assert from 'node:assert/strict'
-import { cpSync, mkdtempSync, rmSync } from 'node:fs'
+import { copyFileSync, cpSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
 import { resolveRemoteBaseEnvironment } from '../src/main/agent/remote-runtime/base-environment'
 
+const linux = { platform: 'linux-x64' } as const
+
 test('remote base environment keeps declared conda channels and dependencies', async () => {
-  const resolved = await resolveRemoteBaseEnvironment('phi:python@1', undefined, '/unused-agent')
+  const resolved = await resolveRemoteBaseEnvironment(
+    'phi:python@1',
+    undefined,
+    '/unused-agent',
+    linux
+  )
   assert.deepEqual(resolved.channels, ['conda-forge'])
   assert.ok(resolved.packages.includes('python=3.12'))
   assert.ok(resolved.packages.includes('pandas'))
+  assert.ok(resolved.packages.includes('coreutils'))
+  assert.ok(!resolved.packages.includes('nomkl'))
 
-  const rResolved = await resolveRemoteBaseEnvironment('phi:r@1', undefined, '/unused-agent')
+  const rResolved = await resolveRemoteBaseEnvironment('phi:r@1', undefined, '/unused-agent', linux)
   assert.deepEqual(rResolved.channels, ['conda-forge'])
   assert.ok(rResolved.packages.includes('r-base=4.4'))
   assert.ok(rResolved.packages.includes('r-tidyverse'))
+})
+
+test('remote base environment reads only the selected Linux lock', async () => {
+  const environmentsDir = mkdtempSync(join(tmpdir(), 'phi-remote-linux-lock-'))
+  try {
+    const bundled = join(process.cwd(), 'resources', 'runtime', 'environments', 'phi-python')
+    const target = join(environmentsDir, 'phi-python')
+    mkdirSync(join(target, 'locks'), { recursive: true })
+    copyFileSync(join(bundled, 'environment.yml'), join(target, 'environment.yml'))
+    copyFileSync(join(bundled, 'locks', 'linux-x64.txt'), join(target, 'locks', 'linux-x64.txt'))
+
+    const resolved = await resolveRemoteBaseEnvironment(
+      'phi:python@1',
+      undefined,
+      '/unused-agent',
+      {
+        ...linux,
+        environmentsDir
+      }
+    )
+    assert.ok(resolved.packages.includes('python=3.12'))
+    assert.ok(!resolved.packages.includes('nomkl'))
+  } finally {
+    rmSync(environmentsDir, { recursive: true, force: true })
+  }
 })
 
 test('remote base environment rejects source packages instead of silently dropping them', async () => {
@@ -25,7 +59,10 @@ test('remote base environment rejects source packages instead of silently droppi
       recursive: true
     })
     await assert.rejects(
-      resolveRemoteBaseEnvironment('phi:r@1', undefined, '/unused-agent', { environmentsDir }),
+      resolveRemoteBaseEnvironment('phi:r@1', undefined, '/unused-agent', {
+        ...linux,
+        environmentsDir
+      }),
       /additional source packages|No local fallback was used/u
     )
   } finally {
@@ -35,11 +72,11 @@ test('remote base environment rejects source packages instead of silently droppi
 
 test('remote base environment rejects unroutable project and unbound plugin references', async () => {
   await assert.rejects(
-    resolveRemoteBaseEnvironment('project:analysis', undefined, '/local/anchor'),
+    resolveRemoteBaseEnvironment('project:analysis', undefined, '/local/anchor', linux),
     /cannot safely read local project environment declarations|No fallback to the local project directory/u
   )
   await assert.rejects(
-    resolveRemoteBaseEnvironment('plugin:python', undefined, '/local/anchor'),
+    resolveRemoteBaseEnvironment('plugin:python', undefined, '/local/anchor', linux),
     /corresponding plugin specialist session|No local fallback was used/u
   )
 })
