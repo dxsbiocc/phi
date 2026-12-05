@@ -216,12 +216,16 @@ function SessionModeMenu({
               <Icon color={iconColor} size={COMPOSER_ICON_SIZE} />
             </ListItemIcon>
             <ListItemText
-              sx={{ my: 0 }}
+              sx={{ my: 0, minWidth: 0 }}
               primary={option.label}
               secondary={option.description}
               slotProps={{
-                primary: { sx: { color, fontWeight: 600 } },
-                secondary: { sx: { color: option.danger ? color : 'text.secondary' } }
+                primary: { sx: { color, fontWeight: 600, lineHeight: 1.25 } },
+                secondary: {
+                  noWrap: true,
+                  title: option.description,
+                  sx: { color: option.danger ? color : 'text.secondary', lineHeight: 1.35 }
+                }
               }}
             />
           </ListItemButton>
@@ -264,7 +268,7 @@ export function SessionModeSelector({
         onClose={close}
         anchorOrigin={{ vertical: 'top', horizontal: 'left' }}
         transformOrigin={{ vertical: 'bottom', horizontal: 'left' }}
-        slotProps={{ paper: { sx: { width: 304, maxWidth: 'calc(100vw - 32px)' } } }}
+        slotProps={{ paper: { sx: { width: 'max-content', maxWidth: 'calc(100vw - 32px)' } } }}
       >
         <SessionModeMenu
           options={options}

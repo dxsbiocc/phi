@@ -1,0 +1,272 @@
+<?xml version='1.0' encoding='utf-8'?>
+<svg xmlns="http://www.w3.org/2000/svg" width="135mm" height="136.87500mm" viewBox="0 0 864 876" role="img" aria-labelledby="diagram-title diagram-desc" content="&lt;mxfile host=&quot;app.diagrams.net&quot; type=&quot;device&quot;&gt;&lt;diagram id=&quot;phi-system-architecture&quot; name=&quot;System architecture&quot;&gt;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&lt;/diagram&gt;&lt;/mxfile&gt;">
+  <title id="diagram-title">Phi system architecture</title>
+  <desc id="diagram-desc">A researcher exchanges requests and deliverables with the main agent. The agent can submit a structured plan, delegate to specialists, or directly invoke notebooks, skills and MCP connectors. Phi Packages supplies plugins and standalone tools. Tool calls produce project artifacts and run records.</desc>
+  <defs>
+    <marker id="arrow-slate" viewBox="0 0 11 10" refX="10" refY="5" markerWidth="11" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto-start-reverse">
+      <path d="M 1 1 L 10 5 L 1 9 L 3.5 5 Z" fill="#556D70" />
+    </marker>
+    <marker id="arrow-blue" viewBox="0 0 11 10" refX="10" refY="5" markerWidth="11" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto-start-reverse">
+      <path d="M 1 1 L 10 5 L 1 9 L 3.5 5 Z" fill="#37678A" />
+    </marker>
+    <marker id="arrow-teal" viewBox="0 0 11 10" refX="10" refY="5" markerWidth="11" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto-start-reverse">
+      <path d="M 1 1 L 10 5 L 1 9 L 3.5 5 Z" fill="#13846D" />
+    </marker>
+  </defs>
+  <rect id="page" x="0" y="0" width="864" height="876" rx="0" fill="#FFFFFF" stroke="none" stroke-width="1" />
+  <rect id="workbench-boundary" x="6" y="108" width="852" height="714" rx="14" fill="#F8FAF9" stroke="#AABCB6" stroke-width="1.5" />
+  <g id="workbench-tag" transform="translate(12 115)">
+    <g id="workbench-logo" data-phi-source="build/icon.svg" transform="translate(0 0)">
+      <svg viewBox="0 0 512 512" width="44" height="44">
+        <defs>
+          <clipPath id="icon-shape">
+            <rect width="512" height="512" rx="114" />
+          </clipPath>
+          <filter id="shadow" x="-20%" y="-20%" width="140%" height="155%">
+            <feDropShadow dx="0" dy="16" stdDeviation="16" flood-color="#004B50" flood-opacity="0.28" />
+          </filter>
+          <filter id="wash" x="-42%" y="-42%" width="184%" height="184%" color-interpolation-filters="sRGB">
+            <feTurbulence type="fractalNoise" baseFrequency="0.007 0.013" numOctaves="4" seed="23" result="flow" />
+            <feGaussianBlur in="SourceGraphic" stdDeviation="18" result="soft-pigment" />
+            <feDisplacementMap in="soft-pigment" in2="flow" scale="48" xChannelSelector="R" yChannelSelector="B" result="wet-pigment" />
+            <feColorMatrix in="wet-pigment" type="saturate" values="1.08" />
+          </filter>
+          <filter id="paper" x="-10%" y="-10%" width="120%" height="120%">
+            <feTurbulence type="fractalNoise" baseFrequency="0.026 0.034" numOctaves="3" seed="11" result="noise" />
+            <feColorMatrix in="noise" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 0.10 0" result="grain" />
+            <feBlend in="SourceGraphic" in2="grain" mode="soft-light" />
+          </filter>
+        </defs>
+        <g transform="translate(46 46) scale(0.82)">
+          <rect width="512" height="512" rx="114" fill="#004B50" filter="url(#shadow)" />
+          <g clip-path="url(#icon-shape)">
+            <g filter="url(#paper)">
+              <rect width="512" height="512" fill="#31BD96" />
+              <g filter="url(#wash)">
+                <ellipse cx="108" cy="88" rx="188" ry="122" transform="rotate(-18 108 88)" fill="#C8FAD6" fill-opacity="0.74" />
+                <ellipse cx="356" cy="94" rx="166" ry="104" transform="rotate(16 356 94)" fill="#5BE49B" fill-opacity="0.34" />
+                <ellipse cx="224" cy="176" rx="154" ry="112" transform="rotate(-28 224 176)" fill="#61F3F3" fill-opacity="0.28" />
+                <ellipse cx="434" cy="210" rx="164" ry="144" transform="rotate(24 434 210)" fill="#C8FAD6" fill-opacity="0.28" />
+                <ellipse cx="334" cy="270" rx="176" ry="120" transform="rotate(-20 334 270)" fill="#007867" fill-opacity="0.34" />
+                <ellipse cx="86" cy="282" rx="134" ry="172" transform="rotate(15 86 282)" fill="#C8FAD6" fill-opacity="0.26" />
+                <ellipse cx="142" cy="420" rx="188" ry="132" transform="rotate(20 142 420)" fill="#61F3F3" fill-opacity="0.24" />
+                <ellipse cx="366" cy="422" rx="192" ry="156" transform="rotate(-14 366 422)" fill="#5BE49B" fill-opacity="0.38" />
+                <ellipse cx="246" cy="358" rx="154" ry="132" transform="rotate(30 246 358)" fill="#C8FAD6" fill-opacity="0.24" />
+                <ellipse cx="274" cy="64" rx="102" ry="72" transform="rotate(-8 274 64)" fill="#FFFFFF" fill-opacity="0.28" />
+                <ellipse cx="54" cy="186" rx="102" ry="148" transform="rotate(-24 54 186)" fill="#00A76F" fill-opacity="0.28" />
+                <ellipse cx="470" cy="410" rx="132" ry="164" transform="rotate(18 470 410)" fill="#007867" fill-opacity="0.30" />
+                <ellipse cx="278" cy="252" rx="128" ry="94" transform="rotate(12 278 252)" fill="#FFFFFF" fill-opacity="0.10" />
+                <ellipse cx="414" cy="72" rx="92" ry="66" transform="rotate(-20 414 72)" fill="#61F3F3" fill-opacity="0.22" />
+                <ellipse cx="76" cy="462" rx="108" ry="72" transform="rotate(10 76 462)" fill="#C8FAD6" fill-opacity="0.30" />
+                <ellipse cx="474" cy="124" rx="96" ry="78" transform="rotate(28 474 124)" fill="#00A76F" fill-opacity="0.22" />
+              </g>
+              <rect width="512" height="512" fill="#FFFFFF" fill-opacity="0.035" />
+            </g>
+            <path fill="none" stroke="#FFFFFF" stroke-width="42" stroke-linecap="round" stroke-linejoin="round" d="M 172.08 131.64 C 170.26 133.32, 164.62 138.18, 161.20 141.74 C 157.77 145.31, 154.51 149.08, 151.54 153.03 C 148.58 156.98, 145.81 161.14, 143.43 165.46 C 141.05 169.78, 138.98 174.34, 137.28 178.97 C 135.57 183.60, 134.27 188.42, 133.21 193.25 C 132.15 198.07, 131.43 203.00, 130.91 207.92 C 130.40 212.84, 130.08 217.81, 130.12 222.75 C 130.16 227.69, 130.54 232.66, 131.14 237.57 C 131.75 242.47, 132.55 247.39, 133.74 252.19 C 134.92 256.98, 136.39 261.76, 138.24 266.33 C 140.09 270.91, 142.32 275.39, 144.84 279.63 C 147.36 283.87, 150.23 287.98, 153.36 291.79 C 156.50 295.59, 159.97 299.21, 163.65 302.49 C 167.33 305.77, 171.33 308.78, 175.47 311.47 C 179.61 314.16, 183.98 316.60, 188.48 318.62 C 192.98 320.63, 197.70 322.32, 202.46 323.58 C 207.23 324.84, 212.18 325.48, 217.08 326.19 C 221.98 326.89, 226.92 327.39, 231.85 327.79 C 236.79 328.20, 241.74 328.56, 246.68 328.62 C 251.63 328.69, 256.59 328.49, 261.53 328.19 C 266.47 327.88, 271.41 327.36, 276.32 326.80 C 281.24 326.23, 286.20 325.75, 291.05 324.80 C 295.89 323.84, 300.75 322.67, 305.41 321.06 C 310.07 319.44, 314.60 317.34, 319.00 315.09 C 323.40 312.83, 327.71 310.33, 331.79 307.54 C 335.87 304.75, 339.80 301.67, 343.46 298.37 C 347.13 295.06, 350.60 291.46, 353.79 287.70 C 356.99 283.94, 359.96 279.93, 362.65 275.78 C 365.34 271.64, 367.76 267.28, 369.91 262.83 C 372.06 258.38, 374.01 253.79, 375.57 249.10 C 377.13 244.42, 378.31 239.57, 379.26 234.72 C 380.21 229.87, 380.82 224.93, 381.25 220.00 C 381.69 215.08, 381.93 210.11, 381.87 205.16 C 381.82 200.22, 381.43 195.26, 380.91 190.34 C 380.38 185.42, 379.75 180.48, 378.72 175.65 C 377.69 170.82, 376.43 165.98, 374.73 161.35 C 373.04 156.72, 371.04 152.10, 368.54 147.86 C 366.05 143.63, 363.04 139.58, 359.75 135.92 C 356.46 132.26, 352.81 128.73, 348.80 125.92 C 344.79 123.11, 340.29 120.73, 335.69 119.04 C 331.10 117.36, 326.10 116.45, 321.21 115.80 C 316.33 115.15, 311.30 114.83, 306.40 115.14 C 301.49 115.45, 296.44 116.18, 291.79 117.68 C 287.13 119.18, 282.51 121.38, 278.48 124.13 C 274.45 126.89, 270.79 130.47, 267.61 134.21 C 264.44 137.95, 261.67 142.19, 259.43 146.56 C 257.19 150.94, 255.59 155.71, 254.16 160.44 C 252.73 165.16, 251.75 170.05, 250.86 174.92 C 249.98 179.78, 249.37 184.71, 248.85 189.64 C 248.34 194.56, 248.05 199.51, 247.78 204.45 C 247.51 209.40, 247.41 214.35, 247.21 219.30 C 247.01 224.25, 246.69 229.20, 246.58 234.15 C 246.46 239.10, 246.54 244.05, 246.53 249.00 C 246.53 253.96, 246.53 258.91, 246.53 263.86 C 246.53 268.82, 246.53 273.77, 246.53 278.72 C 246.53 283.67, 246.53 288.63, 246.53 293.58 C 246.53 298.53, 246.53 303.49, 246.53 308.44 C 246.54 313.39, 246.56 318.34, 246.56 323.30 C 246.57 328.25, 246.65 333.20, 246.57 338.16 C 246.49 343.11, 246.33 348.06, 246.08 353.01 C 245.83 357.95, 245.54 362.90, 245.08 367.83 C 244.61 372.76, 244.19 377.71, 243.31 382.58 C 242.42 387.44, 240.37 394.60, 239.78 397.00" />
+          </g>
+        </g>
+      </svg>
+    </g>
+    <text id="workbench-name" x="50" y="27.373511" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="15.804444" font-weight="bold" text-anchor="start">Phi workbench</text>
+  </g>
+  <g id="wiring">
+    <polyline id="research-exchange" points="222.52,63 222.52,182" fill="none" stroke="#556D70" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow-slate)" marker-start="url(#arrow-slate)" />
+    <text id="research-exchange-label" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="14.675556" text-anchor="middle">
+      <tspan x="321" y="152.989689">Requests / deliverables</tspan>
+    </text>
+    <polyline id="supply-plugin" points="444,63 444,182" fill="none" stroke="#556D70" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow-slate)" />
+    <polyline id="supply-standalone" points="555,37.5 726.5,37.5 726.5,182" fill="none" stroke="#556D70" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow-slate)" />
+    <polyline id="submit-plan" points="146.08,270 146.08,420" fill="none" stroke="#556D70" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow-slate)" />
+    <text id="submit-plan-label" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="14.675556" text-anchor="middle">
+      <tspan x="202" y="379.989689">Submit plan</tspan>
+    </text>
+    <polyline id="register-specialists" points="444,282 444,420" fill="none" stroke="#556D70" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow-slate)" />
+    <text id="register-specialists-label" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="14.675556" text-anchor="middle">
+      <tspan x="512" y="395.989689">Register agents</tspan>
+    </text>
+    <polyline id="dispatch-step" points="248,475.12 333,475.12" fill="none" stroke="#556D70" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow-slate)" />
+    <text id="dispatch-step-label" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="14.675556" text-anchor="middle">
+      <tspan x="291" y="460.989689">Dispatch</tspan>
+    </text>
+    <polyline id="specialist-tools" points="555,475.12 625,475.12" fill="none" stroke="#556D70" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow-slate)" />
+    <polyline id="bind-tools" points="555,234 582,234 582,368 657.48,368 657.48,420" fill="none" stroke="#556D70" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow-slate)" />
+    <text id="bind-tools-label" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="14.675556" text-anchor="middle">
+      <tspan x="651" y="322.989689">Bind skills and</tspan>
+      <tspan x="651" y="344.989689">environments</tspan>
+    </text>
+    <polyline id="standalone-tools" points="726.5,282 726.5,420" fill="none" stroke="#556D70" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow-slate)" />
+    <polyline id="delegate-report" points="248,227.76 281,227.76 281,340 361.86,340 361.86,420" fill="none" stroke="#556D70" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow-slate)" marker-start="url(#arrow-slate)" />
+    <text id="delegate-report-label" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="14.675556" text-anchor="middle">
+      <tspan x="355" y="325.989689">Delegate / report</tspan>
+    </text>
+    <polyline id="plan-control" points="146.08,526 146.08,582" fill="none" stroke="#37678A" stroke-width="1.8" stroke-linejoin="round" stroke-dasharray="6 5" marker-end="url(#arrow-blue)" marker-start="url(#arrow-blue)" />
+    <text id="plan-control-label" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="14.675556" text-anchor="middle">
+      <tspan x="186" y="558.989689">Per step</tspan>
+    </text>
+    <polyline id="direct-tools" points="52,227.76 23,227.76 23,699 593,699 593,585.5 625,585.5" fill="none" stroke="#556D70" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow-slate)" />
+    <text id="direct-tools-label" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="14.675556" text-anchor="middle">
+      <tspan x="446" y="686.989689">Direct tool call</tspan>
+    </text>
+    <polyline id="record-evidence" points="726.5,649 726.5,729" fill="none" stroke="#13846D" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrow-teal)" />
+    <text id="record-evidence-label" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="14.675556" text-anchor="middle">
+      <tspan x="791" y="689.989689">Record outputs</tspan>
+    </text>
+  </g>
+  <g id="researcher" transform="translate(52 12)">
+    <rect id="researcher-face" x="0" y="0" width="196" height="51" rx="9" fill="#FFFFFF" stroke="#92A7A0" stroke-width="1.6" />
+    <text id="researcher-name" x="98" y="30.373511" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="15.804444" font-weight="bold" text-anchor="middle">Researcher</text>
+  </g>
+  <g id="catalog" transform="translate(333 12)">
+    <rect id="catalog-face" x="0" y="0" width="222" height="51" rx="9" fill="#FFFFFF" stroke="#92A7A0" stroke-width="1.6" />
+    <text id="catalog-name" x="111" y="30.373511" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="15.804444" font-weight="bold" text-anchor="middle">Phi Packages</text>
+  </g>
+  <g id="main-agent" transform="translate(52 182)">
+    <rect id="main-agent-face" x="0" y="0" width="196" height="88" rx="9" fill="#E2F0EB" stroke="#78A394" stroke-width="1.6" />
+    <g id="main-agent-icon" data-phi-source="src/renderer/src/icons.ts#PhiIcons.entity.agent (TbBrain)" transform="translate(13 14)">
+      <svg stroke="#086454" fill="none" stroke-width="1.85" viewBox="0 0 24 24" stroke-linecap="round" stroke-linejoin="round" width="24" height="24">
+        <path d="M15.5 13a3.5 3.5 0 0 0 -3.5 3.5v1a3.5 3.5 0 0 0 7 0v-1.8" />
+        <path d="M8.5 13a3.5 3.5 0 0 1 3.5 3.5v1a3.5 3.5 0 0 1 -7 0v-1.8" />
+        <path d="M17.5 16a3.5 3.5 0 0 0 0 -7h-.5" />
+        <path d="M19 9.3v-2.8a3.5 3.5 0 0 0 -7 0" />
+        <path d="M6.5 16a3.5 3.5 0 0 1 0 -7h.5" />
+        <path d="M5 9.3v-2.8a3.5 3.5 0 0 1 7 0v10" />
+      </svg>
+    </g>
+    <text id="main-agent-title" x="47" y="31.373511" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="15.804444" font-weight="bold" text-anchor="start">Main agent</text>
+    <text id="main-agent-line-1" x="13" y="64.989689" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="14.675556" font-weight="normal" text-anchor="start">Coordinates requests</text>
+  </g>
+  <g id="plugins" transform="translate(333 182)">
+    <rect id="plugins-face" x="0" y="0" width="222" height="100" rx="9" fill="#FFFFFF" stroke="#C2D1CD" stroke-width="1.6" />
+    <g id="plugins-icon" data-phi-source="src/renderer/src/icons.ts#PhiIcons.entity.plugin (GoPackage)" transform="translate(13 14)">
+      <svg stroke="#086454" fill="#086454" stroke-width="0" viewBox="0 0 24 24" width="24" height="24">
+        <path d="M12.876.64V.639l8.25 4.763c.541.313.875.89.875 1.515v9.525a1.75 1.75 0 0 1-.875 1.516l-8.25 4.762a1.748 1.748 0 0 1-1.75 0l-8.25-4.763a1.75 1.75 0 0 1-.875-1.515V6.917c0-.625.334-1.202.875-1.515L11.126.64a1.748 1.748 0 0 1 1.75 0Zm-1 1.298L4.251 6.34l7.75 4.474 7.75-4.474-7.625-4.402a.248.248 0 0 0-.25 0Zm.875 19.123 7.625-4.402a.25.25 0 0 0 .125-.216V7.639l-7.75 4.474ZM3.501 7.64v8.803c0 .09.048.172.125.216l7.625 4.402v-8.947Z" />
+      </svg>
+    </g>
+    <text id="plugins-title" x="47" y="31.373511" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="15.804444" font-weight="bold" text-anchor="start">Plugin system</text>
+    <text id="plugins-line-1" x="13" y="63.989689" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="14.675556" font-weight="normal" text-anchor="start">Registers agents, skills</text>
+    <text id="plugins-line-2" x="13" y="86.989689" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="14.675556" font-weight="normal" text-anchor="start">and environments</text>
+  </g>
+  <g id="standalone" transform="translate(625 182)">
+    <rect id="standalone-face" x="0" y="0" width="203" height="100" rx="9" fill="#FFFFFF" stroke="#C2D1CD" stroke-width="1.6" />
+    <text id="standalone-title" x="13" y="26.373511" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="15.804444" font-weight="bold" text-anchor="start">Standalone packages</text>
+    <g id="pkg-skill" data-phi-source="src/renderer/src/icons.ts#PhiIcons.entity.skill (GoBook)" transform="translate(12 41)">
+      <svg stroke="#086454" fill="#086454" stroke-width="0" viewBox="0 0 24 24" width="20" height="20">
+        <path d="M0 3.75A.75.75 0 0 1 .75 3h7.497c1.566 0 2.945.8 3.751 2.014A4.495 4.495 0 0 1 15.75 3h7.5a.75.75 0 0 1 .75.75v15.063a.752.752 0 0 1-.755.75l-7.682-.052a3 3 0 0 0-2.142.878l-.89.891a.75.75 0 0 1-1.061 0l-.902-.901a2.996 2.996 0 0 0-2.121-.879H.75a.75.75 0 0 1-.75-.75Zm12.75 15.232a4.503 4.503 0 0 1 2.823-.971l6.927.047V4.5h-6.75a3 3 0 0 0-3 3ZM11.247 7.497a3 3 0 0 0-3-2.997H1.5V18h6.947c1.018 0 2.006.346 2.803.98Z" />
+      </svg>
+    </g>
+    <text id="pkg-skill-label" x="38" y="55.989689" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="14.675556" font-weight="normal" text-anchor="start">Skills</text>
+    <g id="pkg-wrapper" data-phi-source="src/renderer/src/icons.ts#PhiIcons.entity.wrapper (GoContainer)" transform="translate(96 41)">
+      <svg stroke="#086454" fill="#086454" stroke-width="0" viewBox="0 0 24 24" width="20" height="20">
+        <path d="M13.152.682a2.251 2.251 0 0 1 2.269 0l.007.004 6.957 4.276a2.277 2.277 0 0 1 1.126 1.964v7.516c0 .81-.432 1.56-1.133 1.968l-.002.001-11.964 7.037-.004.003c-.706.41-1.578.41-2.284 0l-.026-.015-6.503-4.502a2.268 2.268 0 0 1-1.096-1.943V9.438c0-.392.1-.77.284-1.1l.003-.006.014-.026c.197-.342.48-.627.82-.827h.002L13.152.681Zm.757 1.295h-.001L2.648 8.616l6.248 4.247a.775.775 0 0 0 .758-.01h.001l11.633-6.804-6.629-4.074a.75.75 0 0 0-.75.003ZM8.517 14.33a2.286 2.286 0 0 1-.393-.18l-.023-.014-6.102-4.147v7.003c0 .275.145.528.379.664l.025.014 6.114 4.232V14.33ZM18 9.709l-3.25 1.9v7.548L18 17.245Zm-7.59 4.438-.002.002a2.296 2.296 0 0 1-.391.18v7.612l3.233-1.902v-7.552Zm9.09-5.316v7.532l2.124-1.25a.776.776 0 0 0 .387-.671V7.363Z" />
+      </svg>
+    </g>
+    <text id="pkg-wrapper-label" x="122" y="55.989689" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="14.675556" font-weight="normal" text-anchor="start">Wrappers</text>
+    <g id="pkg-mcp" data-phi-source="src/renderer/src/icons.ts#PhiIcons.entity.mcp (GoWorkflow)" transform="translate(12 69)">
+      <svg stroke="#086454" fill="#086454" stroke-width="0" viewBox="0 0 24 24" width="20" height="20">
+        <path d="M1 3a2 2 0 0 1 2-2h6.5a2 2 0 0 1 2 2v6.5a2 2 0 0 1-2 2H7v4.063C7 16.355 7.644 17 8.438 17H12.5v-2.5a2 2 0 0 1 2-2H21a2 2 0 0 1 2 2V21a2 2 0 0 1-2 2h-6.5a2 2 0 0 1-2-2v-2.5H8.437A2.939 2.939 0 0 1 5.5 15.562V11.5H3a2 2 0 0 1-2-2Zm2-.5a.5.5 0 0 0-.5.5v6.5a.5.5 0 0 0 .5.5h6.5a.5.5 0 0 0 .5-.5V3a.5.5 0 0 0-.5-.5ZM14.5 14a.5.5 0 0 0-.5.5V21a.5.5 0 0 0 .5.5H21a.5.5 0 0 0 .5-.5v-6.5a.5.5 0 0 0-.5-.5Z" />
+      </svg>
+    </g>
+    <text id="pkg-mcp-label" x="38" y="83.989689" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="14.675556" font-weight="normal" text-anchor="start">MCP connectors</text>
+  </g>
+  <g id="executor" transform="translate(52 420)">
+    <rect id="executor-face" x="0" y="0" width="196" height="106" rx="9" fill="#FFFFFF" stroke="#C2D1CD" stroke-width="1.6" />
+    <g id="executor-icon" data-phi-source="src/renderer/src/icons.ts#PhiIcons.action.run (FiPlay)" transform="translate(13 14)">
+      <svg stroke="#086454" fill="none" stroke-width="1.85" viewBox="0 0 24 24" stroke-linecap="round" stroke-linejoin="round" width="24" height="24">
+        <polygon points="5 3 19 12 5 21 5 3" />
+      </svg>
+    </g>
+    <text id="executor-title" x="47" y="31.373511" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="15.804444" font-weight="bold" text-anchor="start">Plan executor</text>
+    <text id="executor-line-1" x="13" y="63.989689" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="14.675556" font-weight="normal" text-anchor="start">Runs the structured</text>
+    <text id="executor-line-2" x="13" y="86.989689" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="14.675556" font-weight="normal" text-anchor="start">plan after review</text>
+  </g>
+  <g id="specialists" transform="translate(333 420)">
+    <rect id="specialists-face" x="0" y="0" width="222" height="120" rx="9" fill="#FFFFFF" stroke="#C2D1CD" stroke-width="1.6" />
+    <g id="specialists-icon" data-phi-source="src/renderer/src/icons.ts#PhiIcons.entity.agent (TbBrain)" transform="translate(12 14)">
+      <svg stroke="#086454" fill="none" stroke-width="1.85" viewBox="0 0 24 24" stroke-linecap="round" stroke-linejoin="round" width="25" height="25">
+        <path d="M15.5 13a3.5 3.5 0 0 0 -3.5 3.5v1a3.5 3.5 0 0 0 7 0v-1.8" />
+        <path d="M8.5 13a3.5 3.5 0 0 1 3.5 3.5v1a3.5 3.5 0 0 1 -7 0v-1.8" />
+        <path d="M17.5 16a3.5 3.5 0 0 0 0 -7h-.5" />
+        <path d="M19 9.3v-2.8a3.5 3.5 0 0 0 -7 0" />
+        <path d="M6.5 16a3.5 3.5 0 0 1 0 -7h.5" />
+        <path d="M5 9.3v-2.8a3.5 3.5 0 0 1 7 0v10" />
+      </svg>
+    </g>
+    <text id="specialists-title" x="47" y="30.373511" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="15.804444" font-weight="bold" text-anchor="start">Specialists and</text>
+    <text id="specialists-title-2" x="47" y="54.373511" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="15.804444" font-weight="bold" text-anchor="start">step agents</text>
+    <text id="specialists-line-1" x="13" y="78.989689" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="14.675556" font-weight="normal" text-anchor="start">Domain, built-in and</text>
+    <text id="specialists-line-2" x="13" y="101.989689" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="14.675556" font-weight="normal" text-anchor="start">general-purpose agents</text>
+  </g>
+  <g id="validation" transform="translate(52 582)">
+    <rect id="validation-face" x="0" y="0" width="222" height="95" rx="9" fill="#EDF4F8" stroke="#37678A" stroke-width="1.6" stroke-dasharray="6 5" />
+    <g id="validation-icon" data-phi-source="src/renderer/src/icons.ts#PhiIcons.entity.todo (FiCheckSquare)" transform="translate(13 14)">
+      <svg stroke="#37678A" fill="none" stroke-width="1.85" viewBox="0 0 24 24" stroke-linecap="round" stroke-linejoin="round" width="24" height="24">
+        <polyline points="9 11 12 14 22 4" />
+        <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
+      </svg>
+    </g>
+    <text id="validation-title" x="47" y="31.373511" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="15.804444" font-weight="bold" text-anchor="start">Plan validation</text>
+    <text id="validation-line-1" x="13" y="58.989689" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="14.675556" font-weight="normal" text-anchor="start">Checks input context</text>
+    <text id="validation-line-2" x="13" y="81.989689" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="14.675556" font-weight="normal" text-anchor="start">and declared outputs</text>
+  </g>
+  <g id="tools" transform="translate(625 420)">
+    <rect id="tools-face" x="0" y="0" width="203" height="229" rx="9" fill="#FFFFFF" stroke="#C2D1CD" stroke-width="1.6" />
+    <g id="tools-icon" data-phi-source="src/renderer/src/icons.ts#PhiIcons.tool.generic (FiTool)" transform="translate(13 14)">
+      <svg stroke="#086454" fill="none" stroke-width="1.85" viewBox="0 0 24 24" stroke-linecap="round" stroke-linejoin="round" width="24" height="24">
+        <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" />
+      </svg>
+    </g>
+    <text id="tools-title" x="47" y="31.373511" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="15.804444" font-weight="bold" text-anchor="start">Tool calls</text>
+    <polyline id="tools-divider-1" points="1,50 202,50" fill="none" stroke="#C9D6D0" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
+    <g id="nextflow-mark" data-phi-source="src/renderer/src/features/environment/assets/nextflow.svg" transform="translate(13 65)">
+      <svg viewBox="0 0 216 216" fill="none" width="23" height="23">
+        <path d="M0 39.2545C34.0848 41.5182 61.3958 68.8984 63.5386 103.018H103.343C101.131 46.8923 56.0995 1.77421 0 -0.558594V39.2545Z" fill="#0DC09D" />
+        <path d="M63.7632 112.1C61.4995 146.184 34.1194 173.495 0 175.638V215.443C56.1254 213.231 101.244 168.199 103.576 112.1H63.7632Z" fill="#0DC09D" />
+        <path d="M152.234 102.784C154.498 68.6997 181.878 41.3886 215.997 39.2459V-0.558594C159.872 1.65325 114.754 46.6849 112.421 102.784H152.234Z" fill="#0DC09D" />
+        <path d="M216.001 175.634C181.916 173.371 154.605 145.99 152.463 111.871H112.658C114.87 167.997 159.902 213.115 216.001 215.447V175.634Z" fill="#0DC09D" />
+      </svg>
+    </g>
+    <text id="wrapper-line" x="46" y="81.989689" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="14.675556" font-weight="normal" text-anchor="start">Nextflow Wrappers</text>
+    <g id="interactive" transform="translate(0 102)">
+      <rect id="interactive-fill" x="1" y="1" width="201" height="123" rx="6" fill="#F1F6F3" stroke="none" stroke-width="1" />
+      <g id="tool-jupyter" data-phi-source="node_modules/material-icon-theme/icons/jupyter.svg" transform="translate(14 13)">
+        <svg viewBox="0 0 32 32" width="23" height="23">
+          <path fill="#f57c00" d="M6.2 18a22.7 22.7 0 0 0 9.8 2 22.7 22.7 0 0 0 9.8-2 10.002 10.002 0 0 1-19.6 0m19.6-4a22.7 22.7 0 0 0-9.8-2 22.7 22.7 0 0 0-9.8 2 10.002 10.002 0 0 1 19.6 0" />
+          <circle cx="27" cy="5" r="3" fill="#757575" />
+          <circle cx="5" cy="27" r="3" fill="#9e9e9e" />
+          <circle cx="5" cy="5" r="3" fill="#616161" />
+        </svg>
+      </g>
+      <text id="tool-jupyter-label" x="47" y="28.989689" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="14.675556" font-weight="normal" text-anchor="start">Notebooks</text>
+      <g id="tool-skill" data-phi-source="src/renderer/src/icons.ts#PhiIcons.entity.skill (GoBook)" transform="translate(14 53)">
+        <svg stroke="#086454" fill="#086454" stroke-width="0" viewBox="0 0 24 24" width="23" height="23">
+          <path d="M0 3.75A.75.75 0 0 1 .75 3h7.497c1.566 0 2.945.8 3.751 2.014A4.495 4.495 0 0 1 15.75 3h7.5a.75.75 0 0 1 .75.75v15.063a.752.752 0 0 1-.755.75l-7.682-.052a3 3 0 0 0-2.142.878l-.89.891a.75.75 0 0 1-1.061 0l-.902-.901a2.996 2.996 0 0 0-2.121-.879H.75a.75.75 0 0 1-.75-.75Zm12.75 15.232a4.503 4.503 0 0 1 2.823-.971l6.927.047V4.5h-6.75a3 3 0 0 0-3 3ZM11.247 7.497a3 3 0 0 0-3-2.997H1.5V18h6.947c1.018 0 2.006.346 2.803.98Z" />
+        </svg>
+      </g>
+      <text id="tool-skill-label" x="47" y="68.989689" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="14.675556" font-weight="normal" text-anchor="start">Skills</text>
+      <g id="tool-mcp" data-phi-source="src/renderer/src/icons.ts#PhiIcons.entity.mcp (GoWorkflow)" transform="translate(14 93)">
+        <svg stroke="#086454" fill="#086454" stroke-width="0" viewBox="0 0 24 24" width="23" height="23">
+          <path d="M1 3a2 2 0 0 1 2-2h6.5a2 2 0 0 1 2 2v6.5a2 2 0 0 1-2 2H7v4.063C7 16.355 7.644 17 8.438 17H12.5v-2.5a2 2 0 0 1 2-2H21a2 2 0 0 1 2 2V21a2 2 0 0 1-2 2h-6.5a2 2 0 0 1-2-2v-2.5H8.437A2.939 2.939 0 0 1 5.5 15.562V11.5H3a2 2 0 0 1-2-2Zm2-.5a.5.5 0 0 0-.5.5v6.5a.5.5 0 0 0 .5.5h6.5a.5.5 0 0 0 .5-.5V3a.5.5 0 0 0-.5-.5ZM14.5 14a.5.5 0 0 0-.5.5V21a.5.5 0 0 0 .5.5H21a.5.5 0 0 0 .5-.5v-6.5a.5.5 0 0 0-.5-.5Z" />
+        </svg>
+      </g>
+      <text id="tool-mcp-label" x="47" y="108.989689" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="14.675556" font-weight="normal" text-anchor="start">MCP connectors</text>
+    </g>
+    <polyline id="tools-divider-2" points="1,101 202,101" fill="none" stroke="#C9D6D0" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
+  </g>
+  <g id="outputs" transform="translate(52 729)">
+    <rect id="outputs-face" x="0" y="0" width="776" height="73" rx="9" fill="#E6F2EB" stroke="#98BDAA" stroke-width="1.6" />
+    <g id="project-icon" data-phi-source="src/renderer/src/icons.ts#PhiIcons.entity.project (TbFolderOpen)" transform="translate(16 12)">
+      <svg stroke="#086454" fill="none" stroke-width="1.85" viewBox="0 0 24 24" stroke-linecap="round" stroke-linejoin="round" width="26" height="26">
+        <path d="M5 19l2.757 -7.351a1 1 0 0 1 .936 -.649h12.307a1 1 0 0 1 .986 1.164l-.996 5.211a2 2 0 0 1 -1.964 1.625h-14.026a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2h4l3 3h7a2 2 0 0 1 2 2v2" />
+      </svg>
+    </g>
+    <text id="outputs-title" x="54" y="30.373511" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="15.804444" font-weight="bold" text-anchor="start">Project artifacts and run records</text>
+    <text id="outputs-detail" x="54" y="58.989689" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="14.675556" font-weight="normal" text-anchor="start">Notebooks, scripts, figures, tables, run logs and provenance manifests</text>
+  </g>
+  <g id="legend" transform="translate(174 838)">
+    <rect id="plan-key" x="8" y="6" width="30" height="16" rx="3" fill="#EDF4F8" stroke="#37678A" stroke-width="1.5" stroke-dasharray="5 4" />
+    <text id="plan-key-text" x="48" y="18.989689" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="14.675556" font-weight="normal" text-anchor="start">Plan controls</text>
+    <polyline id="evidence-key-line" points="266,14 300,14" fill="none" stroke="#13846D" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+    <polyline id="evidence-key-tip" points="293,10 300,14 293,18" fill="none" stroke="#13846D" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+    <text id="evidence-key-text" x="311" y="18.989689" fill="#202124" font-family="Arial, Helvetica, sans-serif" font-size="14.675556" font-weight="normal" text-anchor="start">Evidence flow</text>
+  </g>
+</svg>

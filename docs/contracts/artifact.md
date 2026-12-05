@@ -66,6 +66,39 @@ not write it.
    `present_files` (a card with the file, its title, and its kind), in the order
    listed. The tool result keeps `artifacts` so the model can refer to them.
 
+### 3.1 Final user deliverables
+
+Final delivery is a declaration, not file discovery. A PlanSpec may contain
+`deliverables`, up to 16 exact project-relative file paths selected for the
+user's request. The approved list is intentionally independent of step
+`writes` and `checks`. Replans preserve it unless explicitly revised.
+Choose stable output filenames during planning; a plan with no requested
+file output leaves the list absent. Dynamically named results can still
+be explicitly presented by the primary agent when known.
+
+Upon completed plan execution, the desktop verifies the declared files and
+persists the successful `files_presented` receipts before attempting the
+model's follow-up summary. A durable settlement receipt prevents replayed
+plan completion from repeating delivery; an interrupted inspection may
+resume on replay. The summary never determines whether declared plan
+results are delivered.
+
+For ordinary conversations the `present_files` tool is the explicit
+delivery signal. A reserved standalone final Markdown comment,
+`<!-- phi:deliverables ["results/report.pdf"] -->`, is the fallback when a
+successful closing response names deliverables not already presented.
+Arbitrary prose paths, workspace writes, intermediate files, and directory
+listings never become delivery candidates. No additional model call is
+required.
+
+Each declaration is bounded to 16 paths. Local metadata checks are
+concurrent; an SSH batch uses one bounded metadata command against the
+authorized remote workspace. Individual rejected paths do not discard
+valid siblings. Receipts remain bounded to four files per timeline event
+and are deduplicated within the task. File delivery checks existence and
+workspace identity; they do not certify scientific correctness, freshness,
+or completeness of the analysis.
+
 ## 4. Versioning
 
 `contractVersion` follows the content distribution design §4.4: minor versions are
