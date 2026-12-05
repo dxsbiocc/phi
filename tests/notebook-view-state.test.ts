@@ -16,6 +16,7 @@ import {
 } from '../src/renderer/src/features/analysis/lib/notebookViewState'
 import * as viewStateLibrary from '../src/renderer/src/features/analysis/lib/notebookViewState'
 import * as virtualization from '../src/renderer/src/features/analysis/lib/notebookVirtualization'
+import * as sharedVirtualWindow from '../src/renderer/src/lib/virtualWindow'
 
 const cells = Array.from({ length: 64 }, (_, index) => ({ id: `cell-${index}` }))
 const rowHeights = Object.fromEntries(cells.map((cell, index) => [cell.id, 100 + (index % 4) * 70]))
@@ -220,7 +221,9 @@ function hookHarness(store: NotebookViewStateStore): {
         ? hooks
         : name === '../lib/notebookVirtualization'
           ? virtualization
-          : viewStateLibrary,
+          : name === '../../../lib/virtualWindow'
+            ? sharedVirtualWindow
+            : viewStateLibrary,
     Math,
     Map
   })

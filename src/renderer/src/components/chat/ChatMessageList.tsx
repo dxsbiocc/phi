@@ -38,7 +38,6 @@ import {
   EMPTY_ROW_HEIGHTS,
   EMPTY_STRING_SET,
   USER_RESIZE_AUTO_SCROLL_SUPPRESSION_MS,
-  chatVirtualListScrollTop,
   isNearMessagesBottom,
   mergeVirtualRowHeights,
   messageMarkerFollowInput,
@@ -49,6 +48,7 @@ import {
   scrollMessagesElementToBottom,
   type MessageScrollMarker
 } from '../../lib/chatListMemo'
+import { virtualListScrollTop } from '../../lib/virtualWindow'
 import { timestampMs, type RenderGroup } from '../../lib/chatRenderGroups'
 import { shouldCommitChatRowHeight, shouldFollowLatestContent } from '../../lib/chatScrollFollow'
 import {
@@ -433,7 +433,7 @@ const ChatMessageList = memo(function ChatMessageList({
       setIsStuckToBottom(isNearBottom)
       setShowJumpToLatest(!isNearBottom && messagesCanScroll(node))
 
-      const listTop = chatVirtualListScrollTop(node, virtualListRef.current)
+      const listTop = virtualListScrollTop(node, virtualListRef.current)
       const nextViewport = {
         scrollTop: Math.max(0, node.scrollTop - listTop),
         viewportHeight: node.clientHeight
@@ -553,8 +553,7 @@ const ChatMessageList = memo(function ChatMessageList({
         scrollTop: scrollContainer.scrollTop,
         desiredRowOffset: anchor.offset,
         mountedRowOffset: mounted ? mounted.getBoundingClientRect().top - viewportTop : undefined,
-        virtualListTop:
-          chatVirtualListScrollTop(scrollContainer, virtualListRef.current) + listPadding,
+        virtualListTop: virtualListScrollTop(scrollContainer, virtualListRef.current) + listPadding,
         virtualRowOffset: virtualWindowIndex.offsetAt(rowIndex)
       })
       scrollContainer.scrollTo({ top, behavior: 'auto' })

@@ -2,11 +2,10 @@ import { readFile, readdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { inspect } from 'node:util'
 import { createInterface } from 'node:readline'
-import { AuthStorage, SqliteAuthCredentialStore } from '@oh-my-pi/pi-ai'
-import { ModelRegistry } from '@oh-my-pi/pi-coding-agent'
-import { createPhiAuth } from '../../src/main/agent/engine/in-process/auth'
+import { SqliteAuthCredentialStore } from '@oh-my-pi/pi-ai'
 import { ModelGatewayManager } from '../../src/main/agent/engine/in-process/model-gateway'
-import type { RuntimeContext } from '../../src/main/agent/engine/in-process/common'
+import { createLocalSdkFixtureContext } from './local-sdk-fixture-context'
+import { fixtureNetwork } from './local-sdk-fixture-preload'
 import {
   MODEL_GATEWAY_FIXTURE_REFS as refs,
   MODEL_GATEWAY_FIXTURE_SECRETS as secrets,
@@ -95,8 +94,9 @@ await writeFile(
   }),
   { mode: 0o600 }
 )
-const authStorage = await AuthStorage.create(join(agentDir, 'auth.db'))
-const registry = new ModelRegistry(authStorage, join(agentDir, 'models.yml'))
+const fixture = await createLocalSdkFixtureContext(agentDir)
+const context = fixture.ctx
+const { authStorage, modelRegistry: registry } = context
 if (registry.getError()) throw new Error(inspect(registry.getError(), { depth: 8 }))
 registry.registerProvider(
   refs.oauth.provider,
@@ -174,12 +174,6 @@ registry.getApiKeyWithCredentialForProvider = (provider, sessionId, options) => 
   })
   return resolve(provider, sessionId, options)
 }
-const context: RuntimeContext = {
-  agentDir,
-  auth: createPhiAuth(authStorage),
-  authStorage,
-  modelRegistry: registry
-}
 const manager = new ModelGatewayManager({
   ...(process.env.PHI_GATEWAY_FIXTURE_STREAM_LIMITS
     ? { streamLimits: JSON.parse(process.env.PHI_GATEWAY_FIXTURE_STREAM_LIMITS) }
@@ -194,7 +188,12 @@ async function close(): Promise<void> {
   closing = true
   await manager.closeAll()
   registry.unregisterProvider(refs.oauth.provider)
-  authStorage.close()
+  fixture.close()
+  if (fixtureNetwork.deniedRequests() !== 0) {
+    // A request blocked by the fixture still represents a test failure; in
+    // particular, this must not hide a bad production redirect decision.
+    throw new Error('Unexpected SDK fixture network request was rejected')
+  }
 }
 async function logs(path: string): Promise<string[]> {
   const entries = await readdir(path, { withFileTypes: true })

@@ -65,11 +65,8 @@ import {
   type NotebookOutlineItem
 } from '../lib/notebookViewModel'
 import { normalizedNotebookVirtualRowHeight } from '../lib/notebookVirtualization'
-import { queryVirtualWindowGeometry } from '../../../lib/virtualWindow'
-import {
-  notebookActiveVirtualOutlineId,
-  notebookVirtualListScrollTop
-} from '../lib/notebookViewState'
+import { queryVirtualWindowGeometry, virtualListScrollTop } from '../../../lib/virtualWindow'
+import { notebookActiveVirtualOutlineId } from '../lib/notebookViewState'
 import type { AnalysisNotebookContextReference, ModelOption } from '../../../types'
 import { NotebookHeader } from '../components/NotebookHeader'
 import { useNotebookSourceServices } from '../hooks/useNotebookSourceServices'
@@ -372,7 +369,7 @@ export default function NotebookCanvas({
     }
 
     if (virtualWindowIndex.enabled) {
-      const listTop = notebookVirtualListScrollTop(scrollViewport, virtualListRef.current)
+      const listTop = virtualListScrollTop(scrollViewport, virtualListRef.current)
       const thresholdTop = Math.max(0, scrollViewport.scrollTop - listTop + 24)
       const activeId = notebookActiveVirtualOutlineId(
         virtualOutlineRows,
@@ -409,7 +406,7 @@ export default function NotebookCanvas({
       const scrollViewport = scrollViewportRef.current
       const index = cellIndexById.get(cellId)
       if (!scrollViewport || index === undefined) return
-      const listTop = notebookVirtualListScrollTop(scrollViewport, virtualListRef.current)
+      const listTop = virtualListScrollTop(scrollViewport, virtualListRef.current)
       const itemTop = virtualWindowIndex.offsetAt(index)
       const itemHeight = virtualWindowIndex.heightAt(index)
       const cellTop = listTop + itemTop

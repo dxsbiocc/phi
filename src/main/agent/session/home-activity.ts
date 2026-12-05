@@ -21,13 +21,13 @@ const periodNames = ['week', 'month', 'year'] as const
 
 type PeriodName = (typeof periodNames)[number]
 interface PeriodState extends HomeActivityPeriodSummary {
-  start: Date
-  dayCounts: Map<string, number>
+  start: number
+  dayCounts: Map<number, number>
 }
 interface ActivityAggregate {
   clockKey: string
-  byDate: Map<string, HomeActivityDay>
-  end: Date
+  byDate: Map<number, HomeActivityDay>
+  end: number
   periods: Record<PeriodName, PeriodState>
   safeInteger: boolean
   durationMs: number
@@ -96,9 +96,16 @@ function dateKey(value: Date): string {
   return `${year}-${month}-${day}`
 }
 
+// Local calendar identity, independent of the length of the day or UTC offset.
+// For a valid Date, month * 32 + day is less than 512, so this is exact
+// even across year boundaries (including negative years).
+function dayIdentity(value: Date): number {
+  return value.getFullYear() * 512 + value.getMonth() * 32 + value.getDate()
+}
+
 function blankPeriod(start: Date): PeriodState {
   return {
-    start,
+    start: start.getTime(),
     durationMs: 0,
     completedRuns: 0,
     totalRuns: 0,
@@ -111,15 +118,20 @@ function emptyAggregate(today: Date, clockKey: string): ActivityAggregate {
   const end = addDays(today, 1)
   end.setMilliseconds(-1)
   const calendarStart = addDays(today, -(CALENDAR_DAYS - 1))
-  const byDate = new Map<string, HomeActivityDay>()
+  const byDate = new Map<number, HomeActivityDay>()
   for (let dayIndex = 0; dayIndex < CALENDAR_DAYS; dayIndex += 1) {
-    const date = dateKey(addDays(calendarStart, dayIndex))
-    byDate.set(date, { date, durationMs: 0, completedRuns: 0, totalRuns: 0 })
+    const day = addDays(calendarStart, dayIndex)
+    byDate.set(dayIdentity(day), {
+      date: dateKey(day),
+      durationMs: 0,
+      completedRuns: 0,
+      totalRuns: 0
+    })
   }
   return {
     clockKey,
     byDate,
-    end,
+    end: end.getTime(),
     periods: {
       week: blankPeriod(addDays(today, -((today.getDay() + 6) % 7))),
       month: blankPeriod(new Date(today.getFullYear(), today.getMonth(), 1)),
@@ -146,14 +158,15 @@ function contribute(
   direction: 1 | -1
 ): void {
   const completedAt = new Date(event.createdAt)
-  if (!Number.isFinite(completedAt.getTime()) || completedAt > aggregate.end) return
-  const date = dateKey(completedAt)
+  const timestamp = completedAt.getTime()
+  if (!Number.isFinite(timestamp) || timestamp > aggregate.end) return
+  const date = dayIdentity(completedAt)
   const day = aggregate.byDate.get(date)
   if (day) addCounts(day, event, direction)
   let relevant = !!day
   for (const name of periodNames) {
     const period = aggregate.periods[name]
-    if (completedAt < period.start) continue
+    if (timestamp < period.start) continue
     addCounts(period, event, direction)
     const count = (period.dayCounts.get(date) ?? 0) + direction
     if (count > 0) period.dayCounts.set(date, count)

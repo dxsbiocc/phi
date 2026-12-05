@@ -69,16 +69,6 @@ export function scrollMessagesElementToBottom(
   element.scrollTop = element.scrollHeight
 }
 
-export function chatVirtualListScrollTop(
-  scrollViewport: HTMLElement,
-  virtualList: HTMLElement | null
-): number {
-  if (!virtualList) return 0
-  const viewportRect = scrollViewport.getBoundingClientRect()
-  const listRect = virtualList.getBoundingClientRect()
-  return Math.max(0, scrollViewport.scrollTop + listRect.top - viewportRect.top)
-}
-
 export type UserTurnState = 'normal' | 'failed'
 
 export type MessageScrollMarker = {

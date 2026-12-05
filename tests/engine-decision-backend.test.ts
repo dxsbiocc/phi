@@ -20,7 +20,11 @@ test(
     try {
       const { stdout, stderr } = await promisify(execFile)(
         resolveBunExecutable(),
-        [fileURLToPath(new URL('./helpers/decisionBackendFixture.ts', import.meta.url))],
+        [
+          '--preload',
+          fileURLToPath(new URL('./helpers/local-sdk-fixture-preload.ts', import.meta.url)),
+          fileURLToPath(new URL('./helpers/decisionBackendFixture.ts', import.meta.url))
+        ],
         {
           cwd: root,
           timeout: 55_000,
@@ -34,6 +38,7 @@ test(
             XDG_DATA_HOME: join(home, '.local/share'),
             PI_CODING_AGENT_DIR: agentDir,
             PHI_DECISION_FIXTURE: '1',
+            PHI_LOCAL_SDK_FIXTURE: '1',
             OMP_AUTH_BROKER_URL: '',
             OMP_AUTH_BROKER_TOKEN: ''
           }

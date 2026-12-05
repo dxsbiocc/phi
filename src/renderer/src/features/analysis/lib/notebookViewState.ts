@@ -99,16 +99,3 @@ export function indexedNotebookViewScrollTop(
   const row = index.rowIndexById.get(state.anchor.cellId)
   return row === undefined ? state.scrollTop : index.offsetAt(row) + state.anchor.offset
 }
-
-export function notebookVirtualListScrollTop(
-  scrollViewport: HTMLElement,
-  virtualList: HTMLElement | null
-): number {
-  if (!virtualList) return 0
-  return Math.max(
-    0,
-    scrollViewport.scrollTop +
-      virtualList.getBoundingClientRect().top -
-      scrollViewport.getBoundingClientRect().top
-  )
-}

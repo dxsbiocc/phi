@@ -13,6 +13,15 @@ export type VirtualViewport = {
   viewportHeight: number
 }
 
+/** List origin in its scroll container, including content above the list. */
+export function virtualListScrollTop(viewport: HTMLElement, list: HTMLElement | null): number {
+  if (!list) return 0
+  return Math.max(
+    0,
+    viewport.scrollTop + list.getBoundingClientRect().top - viewport.getBoundingClientRect().top
+  )
+}
+
 export type VirtualWindow<T extends VirtualListItem> = {
   enabled: boolean
   startIndex: number

@@ -3,7 +3,6 @@ import {
   indexedNotebookViewAnchor,
   indexedNotebookViewScrollTop,
   notebookViewStateKey,
-  notebookVirtualListScrollTop,
   rememberNotebookViewState,
   type NotebookViewState,
   type NotebookViewStateStore
@@ -13,7 +12,7 @@ import {
   createNotebookVirtualRowOrder,
   notebookVirtualEstimatedRowHeight
 } from '../lib/notebookVirtualization'
-import type { MeasuredVirtualWindowIndex } from '../../../lib/virtualWindow'
+import { virtualListScrollTop, type MeasuredVirtualWindowIndex } from '../../../lib/virtualWindow'
 
 const emptyViewState: NotebookViewState = {
   scrollTop: 0,
@@ -107,7 +106,7 @@ export function useNotebookViewState<T extends { id: string }>({
       latestStateRef.current.key === key
         ? latestStateRef.current.value
         : (store.get(key) ?? emptyViewState)
-    const listTop = notebookVirtualListScrollTop(viewport, virtualListRef.current)
+    const listTop = virtualListScrollTop(viewport, virtualListRef.current)
     const scrollTop = viewport.scrollTop - listTop
     const next: NotebookViewState = {
       ...current,
@@ -159,7 +158,7 @@ export function useNotebookViewState<T extends { id: string }>({
     const viewport = scrollViewportRef.current
     if (!key || !ready || !viewport || restoredKeyRef.current === key) return
     const current = latestStateRef.current.key === key ? latestStateRef.current.value : cached
-    const listTop = notebookVirtualListScrollTop(viewport, virtualListRef.current)
+    const listTop = virtualListScrollTop(viewport, virtualListRef.current)
     const top = current.anchor
       ? listTop + indexedNotebookViewScrollTop(current, geometry.getIndex(current))
       : current.scrollTop

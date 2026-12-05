@@ -20,7 +20,7 @@ import {
   type FileTreeVirtualItem,
   type FileTreeVirtualViewport
 } from '../../../lib/fileTreeVirtualization'
-import { queryVirtualWindowGeometry } from '../../../lib/virtualWindow'
+import { queryVirtualWindowGeometry, virtualListScrollTop } from '../../../lib/virtualWindow'
 import {
   fileTreeRevealScrollCorrection,
   fileTreeRevealPaths,
@@ -78,16 +78,6 @@ type ProjectFileTreeProps = {
   subHeader?: ReactNode
   toolbarAction?: ReactNode
   variant?: 'sidebar' | 'standalone'
-}
-
-function fileTreeListScrollTop(
-  scrollViewport: HTMLElement,
-  virtualList: HTMLElement | null
-): number {
-  if (!virtualList) return 0
-  const viewportRect = scrollViewport.getBoundingClientRect()
-  const listRect = virtualList.getBoundingClientRect()
-  return Math.max(0, scrollViewport.scrollTop + listRect.top - viewportRect.top)
 }
 
 function FileTreeVirtualRowShell({
@@ -419,7 +409,7 @@ export function ProjectFileTree({
   const updateVirtualViewport = useCallback(
     (node = scrollContainer): void => {
       if (!node) return
-      const listTop = fileTreeListScrollTop(node, virtualListRef.current)
+      const listTop = virtualListScrollTop(node, virtualListRef.current)
       const nextViewport = {
         scrollTop: Math.max(0, node.scrollTop - listTop),
         viewportHeight: node.clientHeight
@@ -477,7 +467,7 @@ export function ProjectFileTree({
       nextScrollTop = 0
     } else {
       if (revealOffset === undefined || revealHeight === undefined) return
-      const listTop = fileTreeListScrollTop(scrollContainer, virtualListRef.current)
+      const listTop = virtualListScrollTop(scrollContainer, virtualListRef.current)
       nextScrollTop = Math.max(
         0,
         listTop + revealOffset - Math.max(0, (scrollContainer.clientHeight - revealHeight) / 2)

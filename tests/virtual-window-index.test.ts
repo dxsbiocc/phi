@@ -6,6 +6,7 @@ import {
   normalizedVirtualRowHeight,
   queryVirtualWindow,
   queryVirtualWindowGeometry,
+  virtualListScrollTop,
   virtualRowIndexAtOffset,
   type CompactVirtualWindow,
   type VirtualListItem,
@@ -40,6 +41,15 @@ import {
 function rows(count: number): VirtualListItem[] {
   return Array.from({ length: count }, (_, index) => ({ id: String(index) }))
 }
+
+test('shared list origin preserves scroll-relative geometry and clamps before the viewport', () => {
+  const element = (scrollTop: number, top: number): HTMLElement =>
+    ({ scrollTop, getBoundingClientRect: () => ({ top }) }) as unknown as HTMLElement
+  assert.equal(virtualListScrollTop(element(300, 25), element(0, -150)), 125)
+  assert.equal(virtualListScrollTop(element(500, 25), element(0, -350)), 125)
+  assert.equal(virtualListScrollTop(element(0, 25), element(0, 0)), 0)
+  assert.equal(virtualListScrollTop(element(300, 25), null), 0)
+})
 
 // Independent linear reference retains the original pre-index window rules.
 function linearWindow(

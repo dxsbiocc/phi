@@ -122,7 +122,11 @@ export async function startModelGatewaySdkFixture(
   })
   const child = spawn(
     resolveBunExecutable(),
-    [fileURLToPath(new URL('./model-gateway-sdk-child.ts', import.meta.url))],
+    [
+      '--preload',
+      fileURLToPath(new URL('./local-sdk-fixture-preload.ts', import.meta.url)),
+      fileURLToPath(new URL('./model-gateway-sdk-child.ts', import.meta.url))
+    ],
     {
       cwd,
       env: {
@@ -134,6 +138,7 @@ export async function startModelGatewaySdkFixture(
         XDG_CACHE_HOME: join(home, '.cache'),
         XDG_DATA_HOME: join(home, '.local/share'),
         PI_CODING_AGENT_DIR: agentDir,
+        PHI_LOCAL_SDK_FIXTURE: 'gateway',
         PHI_GATEWAY_FIXTURE_ROOT: root,
         PHI_GATEWAY_FIXTURE_PROVIDER_URL: provider.url,
         PHI_GATEWAY_FIXTURE_STREAM_LIMITS: options.streamLimits

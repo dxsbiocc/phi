@@ -554,6 +554,39 @@ test('home activity reprojects local dates when the timezone changes and exposes
   })
 })
 
+test('numeric day identity matches the date-string oracle across year and DST boundaries', () => {
+  withPhiDir(() => {
+    const previous = process.env.TZ
+    try {
+      process.env.TZ = 'America/Los_Angeles'
+      const session = createSession('ordinary')
+      const now = new Date('2026-11-02T18:00:00Z')
+      // Year change, missing local hour in spring, and repeated local hour in
+      // autumn must retain the same bucket and summation order as the oracle.
+      const times = [
+        '2025-12-31T23:59:59.999-08:00',
+        '2026-01-01T00:00:00.000-08:00',
+        '2026-03-08T01:59:59.999-08:00',
+        '2026-03-08T03:00:00.000-07:00',
+        '2026-11-01T01:30:00.000-07:00',
+        '2026-11-01T01:30:00.000-08:00'
+      ]
+      for (const [index, at] of times.entries()) {
+        appendSessionEvent(session, {
+          type: index % 2 === 0 ? 'run_completed' : 'run_failed',
+          runId: `boundary-${index}`,
+          createdAt: new Date(at).toISOString(),
+          durationMs: index + 1
+        })
+        assert.deepEqual(getHomeActivity(now), referenceHome(now))
+      }
+    } finally {
+      if (previous === undefined) delete process.env.TZ
+      else process.env.TZ = previous
+    }
+  })
+})
+
 test('home activity journal overflow rebuilds exact facts without dropping history', () => {
   withPhiDir(() => {
     const sessionId = createSession('ordinary')

@@ -7,12 +7,11 @@ import {
   evaluateDecision,
   listDecisionModels
 } from '../../src/main/agent/engine/in-process/decision-backend'
-import {
-  getContext,
-  modelRuntimeSnapshot
-} from '../../src/main/agent/engine/in-process/runtime-context'
-import { contexts, sessions, type SessionEntry } from '../../src/main/agent/engine/in-process/state'
+import { modelRuntimeSnapshot } from '../../src/main/agent/engine/in-process/runtime-context'
+import { sessions, type SessionEntry } from '../../src/main/agent/engine/in-process/state'
 import type { DecisionRequest } from '../../src/shared/decisionTypes'
+import { createLocalSdkFixtureContext } from './local-sdk-fixture-context'
+import { fixtureNetwork } from './local-sdk-fixture-preload'
 
 const agentDir = process.env.PI_CODING_AGENT_DIR
 if (!agentDir || !process.env.PHI_DECISION_FIXTURE) throw new Error('Disposable profile required')
@@ -105,8 +104,15 @@ const server = createServer(async (incoming, response) => {
   }
   response.writeHead(404).end()
 })
-await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+await new Promise<void>((resolve, reject) => {
+  server.once('error', reject)
+  server.listen(0, '127.0.0.1', () => {
+    server.off('error', reject)
+    resolve()
+  })
+})
 const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+fixtureNetwork.allowLoopbackOrigin(baseUrl)
 const model = (id: string): Record<string, unknown> => ({
   id,
   name: id,
@@ -146,7 +152,8 @@ await writeFile(
     }
   })
 )
-const ctx = await getContext(agentDir)
+const fixture = await createLocalSdkFixtureContext(agentDir)
+const { ctx } = fixture
 assert.equal(ctx.modelRegistry.getError(), undefined)
 const registryChatModel = ctx.modelRegistry.find(chat.providerId, chat.modelId)
 assert.ok(registryChatModel)
@@ -445,11 +452,11 @@ try {
   assert.equal(metadataCalls.length, beforeRemoteMetadata)
   assert.equal(ledger.length, beforeRemoteLedger)
   check('remote evaluation retains its Phi identity without borrowing local metadata or ledger')
+  assert.equal(fixtureNetwork.deniedRequests(), 0)
   process.stdout.write(`PASS ${checks} decision backend checks\n`)
 } finally {
   sessions.delete(input.sessionId)
-  contexts.clear()
-  ctx.authStorage.close()
+  fixture.close()
   for (const response of active) response.destroy()
   server.closeAllConnections()
   await new Promise<void>((resolve) => server.close(() => resolve()))
