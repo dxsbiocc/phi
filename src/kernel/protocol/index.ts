@@ -1,6 +1,7 @@
 import {
   KERNEL_EVENT_APPROVAL_REQUESTED,
   KERNEL_EVENT_INTERACTION_CANCELLED,
+  KERNEL_EVENT_PLAN_RUN_UPDATED,
   KERNEL_V1_METHODS,
   PHI_KERNEL_PROTOCOL_VERSION,
   PLAN_EXECUTION_V2_PROTOCOL_MINOR,
@@ -18,7 +19,9 @@ import {
   type KernelResponseFrame,
   type ProtocolError
 } from '../../shared/kernel-protocol'
+import { isRecord } from '../../shared/guards'
 import { ProtocolEncodeError } from '../../shared/kernel-protocol/errors'
+import { PLAN_SPEC_VERSION } from '../../shared/planRunTypes'
 import {
   KernelApprovalTracker,
   approvalCancellationPayload,
@@ -83,6 +86,23 @@ const businessMethods = new Set<string>(
 
 function createKernelInstanceId(): string {
   return globalThis.crypto.randomUUID()
+}
+
+function isV2PlanState(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    (value.specVersion === PLAN_SPEC_VERSION ||
+      (isRecord(value.spec) && value.spec.version === PLAN_SPEC_VERSION))
+  )
+}
+
+function canReceiveEvent(connection: ConnectionState, event: KernelEventFrame): boolean {
+  return (
+    (connection.protocolMinor ?? 0) >= PLAN_EXECUTION_V2_PROTOCOL_MINOR ||
+    event.type !== KERNEL_EVENT_PLAN_RUN_UPDATED ||
+    !isRecord(event.payload) ||
+    (!isV2PlanState(event.payload.state) && !isV2PlanState(event.payload.fullState))
+  )
 }
 
 export class KernelProtocolCore {
@@ -203,7 +223,12 @@ export class KernelProtocolCore {
     }
 
     const controller = this.controller
-    if (controller && controller.liveEventsEnabled && this.isCurrentController(controller)) {
+    if (
+      controller &&
+      controller.liveEventsEnabled &&
+      this.isCurrentController(controller) &&
+      canReceiveEvent(controller, event)
+    ) {
       this.sendEncoded(controller, encoded)
     }
     return event
@@ -646,7 +671,7 @@ export class KernelProtocolCore {
     const lastSeq = this.lastSeq
     this.sendSuccess(state, request.id, { subscribed: true, lastSeq }, 'events.subscribe')
     for (const event of this.replay) {
-      if (event.seq > afterSeq && event.seq <= lastSeq) {
+      if (event.seq > afterSeq && event.seq <= lastSeq && canReceiveEvent(state, event)) {
         this.sendEncoded(state, encodeFrame(event))
       }
     }
@@ -1014,6 +1039,7 @@ export class KernelProtocolCore {
       controllerGeneration: this.controllerGeneration,
       connectionId: state.id,
       trusted: state.trusted,
+      protocolMinor: state.protocolMinor,
       hostCapabilities: state.hostCapabilities
     }
   }

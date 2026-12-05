@@ -4,7 +4,7 @@ export const PHI_KERNEL_PROTOCOL_VERSION = { major: 1, minor: 2 } as const
 export const SESSION_FORK_CUT_PROTOCOL_MINOR = 1
 export const PLAN_EXECUTION_V2_PROTOCOL_MINOR = 2
 
-/** Only new structured plan mutations/dispatch require the V2 peer. Read/stop remain compatible. */
+/** Gate requests that require V2 before dispatch. Reads and stops depend on the stored run version. */
 export function requiresPlanExecutionV2(method: string, params: JsonValue): boolean {
   if (
     method === 'planRuns.retryStep' ||

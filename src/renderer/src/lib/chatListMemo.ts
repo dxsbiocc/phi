@@ -255,22 +255,19 @@ export function filterTranscriptMessages(
   messages: ChatItem[],
   isPlanReviewVisible: (item: Extract<ChatItem, { role: 'plan_review' }>) => boolean
 ): ChatItem[] {
-  let hasHiddenItem = false
-  for (const item of messages) {
+  let visible: ChatItem[] | undefined
+  for (let index = 0; index < messages.length; index += 1) {
+    const item = messages[index]
     if (
       (item.role === 'agent_execution' && item.hiddenFromTranscript) ||
       (item.role === 'plan_review' && !isPlanReviewVisible(item))
     ) {
-      hasHiddenItem = true
-      break
+      visible ??= messages.slice(0, index)
+    } else if (visible) {
+      visible.push(item)
     }
   }
-  if (!hasHiddenItem) return messages
-  return messages.filter(
-    (item) =>
-      !(item.role === 'agent_execution' && item.hiddenFromTranscript) &&
-      (item.role !== 'plan_review' || isPlanReviewVisible(item))
-  )
+  return visible ?? messages
 }
 
 export function messageScrollMarker(messages: readonly ChatItem[]): MessageScrollMarker {

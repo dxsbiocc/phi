@@ -423,8 +423,7 @@ export class BackgroundJobsStore {
 
   private publish(data: BackgroundJobsData): void {
     const live = liveJobs(data)
-    this.history.observe([...live.active, ...live.recent])
-    this.persistHistory()
+    this.persistHistory(this.history.observe([...live.active, ...live.recent]))
     this.state = {
       ...this.state,
       data,
@@ -461,10 +460,10 @@ export class BackgroundJobsStore {
     return this.historyHydration
   }
 
-  private persistHistory(): void {
+  private persistHistory(observed?: string): void {
     const api = this.getApi()
     if (!this.historyReady || typeof api?.writeBackgroundJobHistory !== 'function') return
-    const serialized = this.history.serialize()
+    const serialized = observed ?? this.history.serialize()
     if (serialized === this.persistedHistory || serialized === this.pendingHistory) return
     this.pendingHistory = serialized
     this.historyWriteQueue = this.historyWriteQueue

@@ -260,6 +260,22 @@ test('filterTranscriptMessages returns original messages array when no plan_revi
   )
 })
 
+test('transcript filtering checks each review once and keeps the visible row references', () => {
+  const first = planReviewMsg('p1', 'visible-1')
+  const last = planReviewMsg('p3', 'visible-2')
+  const messages = [first, planReviewMsg('p2', 'hidden-1'), last, planReviewMsg('p4', 'hidden-2')]
+  const checked: string[] = []
+  const filtered = filterTranscriptMessages(messages, (review) => {
+    checked.push(review.reviewId)
+    return review.reviewId.startsWith('visible-')
+  })
+
+  assert.deepEqual(checked, ['visible-1', 'hidden-1', 'visible-2', 'hidden-2'])
+  assert.equal(filtered.length, 2)
+  assert.equal(filtered[0], first)
+  assert.equal(filtered[1], last)
+})
+
 test('scroll marker helpers preserve identity while streaming the same message and detect turns', () => {
   const turn1: ChatItem[] = [userMsg('u1'), assistantMsg('a1', 'hel')]
   const turn1Delta: ChatItem[] = [turn1[0], assistantMsg('a1', 'hello')]

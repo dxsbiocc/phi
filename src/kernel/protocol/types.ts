@@ -19,6 +19,8 @@ export interface KernelCallContext {
   controllerGeneration: number
   connectionId: string
   trusted: boolean
+  /** Negotiated minor for wire calls. Internal lifecycle callers have no peer. */
+  protocolMinor?: number
   /** Negotiated desktop services from the active trusted controller; never request payload data. */
   hostCapabilities?: ReadonlySet<string>
 }

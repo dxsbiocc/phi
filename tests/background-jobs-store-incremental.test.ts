@@ -171,6 +171,44 @@ function harness(overrides: Record<string, unknown> = {}): JobStoreHarness {
   }
 }
 
+test('a job update serializes retained history once and reuses it for the durable write', async (context) => {
+  const h = harness()
+  const writes: string[] = []
+  h.api.writeBackgroundJobHistory = async (payload: string) => {
+    writes.push(payload)
+  }
+  const release = h.store.retain()
+  try {
+    await flush()
+    writes.length = 0
+    const serializedHistory: string[] = []
+    const stringify = JSON.stringify
+    context.mock.method(JSON, 'stringify', (value: unknown, ...options: unknown[]) => {
+      const result = Reflect.apply(stringify, JSON, [value, ...options])
+      if (
+        typeof value === 'object' &&
+        value !== null &&
+        'schema' in value &&
+        value.schema === 1 &&
+        'records' in value &&
+        Array.isArray(value.records)
+      ) {
+        serializedHistory.push(result)
+      }
+      return result
+    })
+
+    h.trigger('onEnvironmentBuildsChanged', build('ready'))
+    await flush()
+
+    assert.equal(writes.length, 1)
+    assert.equal(JSON.parse(writes[0]!).records[0].key, 'environment:env-1')
+    assert.deepEqual(serializedHistory, writes)
+  } finally {
+    release()
+  }
+})
+
 test('one hour idle: covered sources query only 13 times, uncovered sources keep discovery', async () => {
   const h = harness()
   const release = h.store.retain()

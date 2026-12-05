@@ -313,7 +313,8 @@ export class BackgroundJobHistory {
     this.save()
   }
 
-  observe(items: readonly LiveBackgroundJob[]): void {
+  /** Return the same serialized snapshot that local storage receives. */
+  observe(items: readonly LiveBackgroundJob[]): string {
     const records = new Map(this.state.records.map((item) => [item.key, item]))
     for (const item of items) {
       // A new live attempt supersedes the old terminal snapshot for that source identity.
@@ -327,7 +328,7 @@ export class BackgroundJobHistory {
       .filter((item) => this.visible(item))
       .sort(newestFirst)
       .slice(0, MAX_RETAINED_BACKGROUND_JOBS)
-    this.save()
+    return this.save()
   }
 
   select(live: { active: readonly LiveBackgroundJob[]; recent: readonly LiveBackgroundJob[] }): {
@@ -420,26 +421,23 @@ export class BackgroundJobHistory {
     )
   }
 
-  private save(): void {
+  private save(): string {
+    const encoder = new TextEncoder()
     let serialized = JSON.stringify(this.state)
-    while (
-      new TextEncoder().encode(serialized).byteLength > MAX_STORAGE_BYTES &&
-      this.state.records.length > 0
-    ) {
+    let bytes = encoder.encode(serialized).byteLength
+    while (bytes > MAX_STORAGE_BYTES && this.state.records.length > 0) {
       this.state.records.pop()
       serialized = JSON.stringify(this.state)
+      bytes = encoder.encode(serialized).byteLength
     }
-    if (
-      serialized === this.saved ||
-      new TextEncoder().encode(serialized).byteLength > MAX_STORAGE_BYTES
-    )
-      return
+    if (serialized === this.saved || bytes > MAX_STORAGE_BYTES) return serialized
     try {
       this.storage?.setItem(BACKGROUND_JOB_HISTORY_KEY, serialized)
       this.saved = serialized
     } catch {
       /* Storage may be disabled or full; current-window history still works. */
     }
+    return serialized
   }
 }
 

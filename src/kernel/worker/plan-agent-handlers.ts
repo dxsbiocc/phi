@@ -1,8 +1,9 @@
-import type { JsonValue } from '../../shared/kernel-protocol'
+import { PLAN_EXECUTION_V2_PROTOCOL_MINOR, type JsonValue } from '../../shared/kernel-protocol'
+import { LEGACY_PLAN_SPEC_VERSION, type PlanRunState } from '../../shared/planRunTypes'
 import type { KernelAgentRunCoordinator } from '../agent-runs/coordinator'
 import type { KernelPlanCoordinator } from '../plans/coordinator'
 import { makeProtocolError, planActionProtocolError, type PlanActionKind } from '../protocol/errors'
-import type { KernelMethodHandlers } from '../protocol'
+import type { KernelCallContext, KernelMethodHandlers } from '../protocol'
 
 type WorkerCall = (method: string, params: unknown) => Promise<unknown>
 
@@ -16,6 +17,21 @@ type Options = {
 function sessionId(value: string | undefined): string {
   if (!value) throw makeProtocolError('INVALID_PARAMS', 'The request requires a sessionId.')
   return value
+}
+
+function isLegacyPeer(context: KernelCallContext): boolean {
+  return (
+    context.protocolMinor !== undefined && context.protocolMinor < PLAN_EXECUTION_V2_PROTOCOL_MINOR
+  )
+}
+
+function assertLegacyPlanVersion(run: PlanRunState | null): void {
+  if (run && run.spec.version !== LEGACY_PLAN_SPEC_VERSION) {
+    throw makeProtocolError(
+      'VERSION_UNSUPPORTED',
+      'V2 plan execution requires a newer kernel protocol.'
+    )
+  }
 }
 
 async function withPlanActionError<T>(action: PlanActionKind, fn: () => Promise<T>): Promise<T> {
@@ -97,13 +113,21 @@ export function createPlanAgentHandlers(options: Options): KernelMethodHandlers 
       })
       return { cancelled: cancelled === true }
     },
-    async 'planRuns.list'(_params, _context, request) {
-      return json(await options.plans.list(loaded(request.sessionId)))
-    },
-    async 'planRuns.get'(params, _context, request) {
+    async 'planRuns.list'(_params, context, request) {
+      const runs = await options.plans.list(loaded(request.sessionId))
       return json(
-        await options.plans.get(loaded(request.sessionId), (params as { runId: string }).runId)
+        isLegacyPeer(context)
+          ? runs.filter((run) => run.spec.version === LEGACY_PLAN_SPEC_VERSION)
+          : runs
       )
+    },
+    async 'planRuns.get'(params, context, request) {
+      const run = await options.plans.get(
+        loaded(request.sessionId),
+        (params as { runId: string }).runId
+      )
+      if (isLegacyPeer(context)) assertLegacyPlanVersion(run)
+      return json(run)
     },
     async 'planRuns.retryStep'(params, _context, request) {
       const input = params as { runId: string; stepId: string; guidance?: string }
@@ -131,12 +155,11 @@ export function createPlanAgentHandlers(options: Options): KernelMethodHandlers 
         )
       )
     },
-    async 'planRuns.stop'(params, _context, request) {
-      return withPlanActionError('stop', async () =>
-        json(
-          await options.plans.stop(loaded(request.sessionId), (params as { runId: string }).runId)
-        )
-      )
+    async 'planRuns.stop'(params, context, request) {
+      const id = loaded(request.sessionId)
+      const { runId } = params as { runId: string }
+      if (isLegacyPeer(context)) assertLegacyPlanVersion(await options.plans.get(id, runId))
+      return withPlanActionError('stop', async () => json(await options.plans.stop(id, runId)))
     },
     ...createAgentRunHandlers(options.agentRuns, loaded)
   }

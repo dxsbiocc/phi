@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readdir, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
@@ -162,7 +162,7 @@ for (const [transport, createHost] of [
   ['pure SSH SshHost', pureSshHost],
   ['HelperWorkspaceHost', helperHost]
 ] as const) {
-  test(`summary reports branch and dirty state through ${transport}`, async () => {
+  test(`summary reports dirty, clean, and detached state through ${transport}`, async () => {
     const displayRoot = await mkdtemp(join(tmpdir(), 'phi-git-parity-'))
     try {
       await execFileAsync('git', ['init', '-b', 'main'], { cwd: displayRoot })
@@ -170,37 +170,42 @@ for (const [transport, createHost] of [
       const root = await realpath(displayRoot)
       const host = await createHost(root)
 
-      const result = await new WorkspaceGitService(host, root).summary()
+      const service = new WorkspaceGitService(host, root)
 
-      assert.deepEqual(result, {
+      assert.deepEqual(await service.summary(), {
         state: 'available',
         branch: 'main',
         dirty: true,
         detached: false
       })
 
-      if (transport === 'pure SSH SshHost') return
-
       await execFileAsync('git', ['config', 'user.name', 'Phi Test'], { cwd: root })
       await execFileAsync('git', ['config', 'user.email', 'phi@example.invalid'], { cwd: root })
       await execFileAsync('git', ['add', 'notes.txt'], { cwd: root })
       await execFileAsync('git', ['commit', '-m', 'fixture'], { cwd: root })
-      await execFileAsync('git', ['checkout', '--detach'], { cwd: root })
       const headOid = (
         await execFileAsync('git', ['rev-parse', 'HEAD'], { cwd: root })
       ).stdout.trim()
 
-      assert.deepEqual(await new WorkspaceGitService(host, root).summary(), {
+      assert.deepEqual(await service.summary(), {
+        state: 'available',
+        branch: 'main',
+        dirty: false,
+        detached: false,
+        headOid
+      })
+
+      await execFileAsync('git', ['checkout', '--detach'], { cwd: root })
+      assert.deepEqual(await service.summary(), {
         state: 'available',
         branch: headOid.slice(0, 7),
         dirty: false,
         detached: true,
         headOid
       })
+      assert.deepEqual((await readdir(root)).sort(), ['.git', 'notes.txt'])
     } finally {
       await rm(displayRoot, { recursive: true, force: true })
     }
   })
 }
-
-test.todo('pure SSH clean summaries require WorkspaceHost spooling outside the project root')

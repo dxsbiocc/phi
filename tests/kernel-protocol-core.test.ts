@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import {
+  KERNEL_EVENT_PLAN_RUN_UPDATED,
   MAX_FRAME_BYTES,
   PHI_KERNEL_PROTOCOL_VERSION,
   encodeFrame,
@@ -19,6 +20,7 @@ import {
   type RunCompletionStatus
 } from '../src/kernel/protocol'
 import { normalizeHandlerError } from '../src/kernel/protocol/errors'
+import { createPlanAgentHandlers } from '../src/kernel/worker/plan-agent-handlers'
 
 class MemoryTransport implements FrameTransport {
   readonly sent: string[] = []
@@ -368,6 +370,161 @@ test('V2 plan mutations require protocol minor 2 while old peers may read and st
   )
   assert.equal(responseError(directDispatch).code, 'INVALID_PARAMS')
   assert.deepEqual(calls, [])
+})
+
+test('old Plan peers can list and stop V1 runs without reading or stopping V2 runs', async () => {
+  const step = {
+    id: 'inspect',
+    title: 'Inspect',
+    instructions: 'Read input.',
+    acceptance: 'Input checked.',
+    dependsOn: []
+  }
+  const base = {
+    sessionId: 'session-1',
+    status: 'stopped',
+    steps: { inspect: { status: 'skipped', attempts: 0 } },
+    replans: 0,
+    createdAt: '2026-12-04T00:00:00.000Z',
+    updatedAt: '2026-12-04T00:00:01.000Z'
+  }
+  const historical = {
+    ...base,
+    id: 'v1',
+    spec: { version: 1, goal: 'Old plan', steps: [{ ...step, access: 'read' }] }
+  }
+  const current = {
+    ...base,
+    id: 'v2',
+    spec: { version: 2, goal: 'New plan', steps: [{ ...step, agent: 'PlanInspect' }] }
+  }
+  const stops: string[] = []
+  const handlers = createPlanAgentHandlers({
+    callWorker: async () => undefined,
+    plans: {
+      list: async () => [current, historical],
+      get: async (_sessionId: string, runId: string) =>
+        runId === historical.id ? historical : runId === current.id ? current : null,
+      stop: async (_sessionId: string, runId: string) => {
+        stops.push(runId)
+        return runId === historical.id ? historical : current
+      }
+    } as never,
+    agentRuns: {} as never,
+    requireLoadedSession: () => undefined
+  })
+  const core = makeCore(handlers)
+  const old = new MemoryTransport()
+  core.attachTransport(old, { trusted: true })
+  const oldGeneration = generationFrom(await hello(old, { protocol: { major: 1, minor: 1 } }))
+  const correlation = { sessionId: base.sessionId }
+  const oldRead = (
+    id: string,
+    method: string,
+    params: JsonValue = {}
+  ): Promise<KernelResponseFrame> =>
+    sendRequest(old, request(id, method, oldGeneration, params, correlation))
+
+  assert.equal(
+    responseError(await oldRead('get-v2', 'planRuns.get', { runId: current.id })).code,
+    'VERSION_UNSUPPORTED'
+  )
+  assert.equal(
+    responseError(await oldRead('stop-v2', 'planRuns.stop', { runId: current.id })).code,
+    'VERSION_UNSUPPORTED'
+  )
+  assert.deepEqual(stops, [])
+  assert.deepEqual(responseResult(await oldRead('list', 'planRuns.list')), [historical])
+  assert.deepEqual(
+    responseResult(await oldRead('get-v1', 'planRuns.get', { runId: historical.id })),
+    historical
+  )
+  assert.equal(
+    responseResult(await oldRead('get-missing', 'planRuns.get', { runId: 'missing' })),
+    null
+  )
+  assert.deepEqual(
+    responseResult(await oldRead('stop-v1', 'planRuns.stop', { runId: historical.id })),
+    historical
+  )
+  assert.deepEqual(stops, [historical.id])
+  old.close()
+
+  const modern = new MemoryTransport()
+  core.attachTransport(modern, { trusted: true })
+  const generation = generationFrom(await hello(modern))
+  assert.deepEqual(
+    responseResult(
+      await sendRequest(modern, request('list-all', 'planRuns.list', generation, {}, correlation))
+    ),
+    [current, historical]
+  )
+  assert.deepEqual(
+    responseResult(
+      await sendRequest(
+        modern,
+        request('stop-v2', 'planRuns.stop', generation, { runId: current.id }, correlation)
+      )
+    ),
+    current
+  )
+  assert.deepEqual(stops, [historical.id, current.id])
+})
+
+test('old Plan peers receive only compatible live and replayed events', async () => {
+  const core = makeCore({ 'events.subscribe': () => ({ subscribed: true, lastSeq: 0 }) })
+  const oldEvent = { event: 'plan_run_updated', state: { id: 'v1' } }
+  const progress = { event: 'plan_run_updated', state: { id: 'v2', specVersion: 2 } }
+  const newEvent = {
+    event: 'plan_run_finished',
+    state: { id: 'v2', specVersion: 2 },
+    fullState: { id: 'v2', spec: { version: 2 }, evidence: 'retained' },
+    deliveryReplay: true
+  }
+  const emit = (payload: JsonValue): void => {
+    core.emitEvent(KERNEL_EVENT_PLAN_RUN_UPDATED, payload)
+  }
+  emit(newEvent)
+  emit(oldEvent)
+
+  const old = new MemoryTransport()
+  core.attachTransport(old, { trusted: true })
+  const oldGeneration = generationFrom(await hello(old, { protocol: { major: 1, minor: 1 } }))
+  const subscription = await sendRequest(
+    old,
+    request('subscribe', 'events.subscribe', oldGeneration, { afterSeq: 0 })
+  )
+  assert.deepEqual(responseResult(subscription), { subscribed: true, lastSeq: 2 })
+  emit(progress)
+  emit(oldEvent)
+
+  const oldEvents = old.sent.map(decode).filter((frame) => frame.kind === 'event')
+  assert.deepEqual(
+    oldEvents.map(({ seq, payload }) => ({ seq, payload })),
+    [
+      { seq: 2, payload: oldEvent },
+      { seq: 4, payload: oldEvent }
+    ]
+  )
+  old.close()
+
+  const modern = new MemoryTransport()
+  core.attachTransport(modern, { trusted: true })
+  const generation = generationFrom(await hello(modern))
+  await sendRequest(modern, request('subscribe', 'events.subscribe', generation, { afterSeq: 0 }))
+  emit(newEvent)
+
+  const modernEvents = modern.sent.map(decode).filter((frame) => frame.kind === 'event')
+  assert.deepEqual(
+    modernEvents.map(({ seq, payload }) => ({ seq, payload })),
+    [
+      { seq: 1, payload: newEvent },
+      { seq: 2, payload: oldEvent },
+      { seq: 3, payload: progress },
+      { seq: 4, payload: oldEvent },
+      { seq: 5, payload: newEvent }
+    ]
+  )
 })
 
 test('business handlers receive only the controller-negotiated host capabilities', async () => {
