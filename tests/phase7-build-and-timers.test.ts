@@ -199,6 +199,6 @@ test('build config minifies main and preload and background timers call .unref()
   assert.match(supervisor, /forceExit\.unref\?\.\(\)/)
   assert.match(supervisor, /refreshTimer\.unref\?\.\(\)/)
 
-  const worker = readFileSync(resolve('src/main/terminal/terminal-worker.ts'), 'utf8')
+  const worker = readFileSync(resolve('src/main/terminal/terminal-worker-sessions.ts'), 'utf8')
   assert.match(worker, /timer\.unref\?\.\(\)/)
 })

@@ -46,16 +46,18 @@ test('StrictMode effect replay releases the cancelled scroll frame and refreshes
 
   let requested = 0
   let refreshed = 0
+  let staleRefreshed = 0
   let disconnected = 0
   const frames = new Map<number, () => void>()
   const scrollFrameRef: { current: number | null } = { current: null }
   const virtualRowObserversRef = {
-    current: new Map([['cell', { disconnect: () => disconnected++ }]])
+    current: new Map([['cell', { element: {}, observer: { disconnect: () => disconnected++ } }]])
   }
+  const updateNotebookScrollStateRef = { current: () => staleRefreshed++ }
   const bindings = {
     scrollFrameRef,
     virtualRowObserversRef,
-    updateNotebookScrollState: () => refreshed++,
+    updateNotebookScrollStateRef,
     window: {
       requestAnimationFrame: (handler: () => void): number => {
         frames.set(++requested, handler)
@@ -70,16 +72,23 @@ test('StrictMode effect replay releases the cancelled scroll frame and refreshes
   const schedule = callback(schedulerDeclaration.initializer.arguments[0], bindings)
   const firstCleanup = setup() as () => void
   schedule()
+  schedule()
   assert.equal(requested, 1)
 
   // The real entrypoint wraps App in StrictMode: setup -> cleanup -> setup.
   firstCleanup()
+  assert.equal(frames.size, 0)
+  assert.equal(scrollFrameRef.current, null)
   const secondCleanup = setup() as () => void
   schedule()
   assert.equal(requested, 2, 'a cancelled frame must not permanently block later scroll updates')
   assert.equal(disconnected, 1)
   assert.equal(virtualRowObserversRef.current.size, 0)
+  // A committed view change must refresh the latest geometry, not the one that
+  // scheduled the frame.
+  updateNotebookScrollStateRef.current = () => refreshed++
   frames.get(scrollFrameRef.current!)!()
+  assert.equal(staleRefreshed, 0)
   assert.equal(refreshed, 1)
   assert.equal(scrollFrameRef.current, null)
   secondCleanup()

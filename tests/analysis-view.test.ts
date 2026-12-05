@@ -1059,7 +1059,17 @@ test('analysis notebook AI generation opens a positional prompt cell and calls t
   assert.match(aiPreviewActionsSource, /data-phi-notebook-ai-preview-reject="true"/)
   assert.match(aiPreviewActionsSource, /data-phi-notebook-ai-preview-generating="true"/)
   assert.match(analysisSource, /notebookCellsWithAiPreview\(cells, aiPromptDraft/)
-  assert.match(analysisSource, /displayCells\.map/)
+  assert.match(analysisSource, /useNotebookViewState\(\{[\s\S]*?cells: displayCells,/)
+  assert.match(
+    analysisSource,
+    /queryVirtualWindowGeometry\(virtualWindowIndex, virtualViewport, virtualWindowIndex\.offsetAt\)/
+  )
+  assert.match(analysisSource, /virtualCells\.items\.map\(\(\{ item: cell, index \}\) =>/)
+  assert.match(analysisSource, /cellNumber=\{index \+ 1\}/)
+  assert.match(
+    analysisSource,
+    /!isAiPreviewCell && aiPromptDraft\?\.afterCellId === cell\.id \? \(\s*<Box\b[^>]*>\{aiPromptSurface\}<\/Box>/
+  )
   assert.match(analysisSource, /provisional=\{isAiPreviewCell\}/)
   assert.doesNotMatch(aiPromptSource, /data-phi-notebook-ai-generation-status="true"/)
   assert.doesNotMatch(aiPromptSource, /data-phi-notebook-ai-generation-model="true"/)
