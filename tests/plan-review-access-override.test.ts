@@ -617,7 +617,7 @@ test('structured user approval stays visible as consent, not confirmed admission
   const updated = items[0]
   assert.ok(updated?.role === 'plan_review' && updated.steps)
   assert.equal(updated.status, 'approval_requested')
-  assert.equal(planReviewShownInTranscript(updated, null), true)
+  assert.equal(planReviewShownInTranscript(updated, null), false)
   assert.ok(
     renderToStaticMarkup(React.createElement(PlanReviewCard, { item: updated, cwd: '' })).includes(
       planCopy.approvalRequested

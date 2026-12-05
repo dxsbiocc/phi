@@ -135,7 +135,7 @@ test('failed conversations retain failed tool details and the run error', () => 
   })
   assert.match(html, /Expand processing details/)
   assert.doesNotMatch(html, /diagnostic-output/)
-  assert.match(html, /command exited with code 1/)
+  assert.doesNotMatch(html, /Request failed:.*command exited with code 1/)
   assert.match(html, /Agent failed to finish/)
 })
 
@@ -241,4 +241,46 @@ test('projection preserves tool identity, output metadata, ordering, and run tim
     durationMs: 10000
   })
   assert.equal(messages.at(-1)?.role, 'assistant')
+})
+
+test('subagent tool step errors stay inside the tool call instead of emitting top-level Request failed errors', () => {
+  const messages = subagentSessionMessages({
+    ...item,
+    status: 'running',
+    steps: [
+      {
+        id: 'tool-err',
+        toolName: 'bash',
+        argsPreview: 'which python3; which conda',
+        argsJson: '{"command":"which python3; which conda"}',
+        output: '/usr/bin/python3',
+        error: '/usr/bin/python3',
+        status: 'error',
+        createdAt: '2026-11-06T00:00:01Z',
+        completedAt: '2026-11-06T00:00:02Z'
+      },
+      {
+        id: 'tool-err-only',
+        toolName: 'grep',
+        argsPreview: 'pattern',
+        argsJson: '{"pattern":"foo"}',
+        output: '',
+        error: 'Grep timed out after 30s',
+        status: 'error',
+        createdAt: '2026-11-06T00:00:03Z',
+        completedAt: '2026-11-06T00:00:04Z'
+      }
+    ]
+  })
+
+  assert.equal(
+    messages.some((message) => message.role === 'error'),
+    false
+  )
+  const toolMessages = messages.filter((message) => message.role === 'tool')
+  assert.equal(toolMessages.length, 2)
+  assert.equal(toolMessages[0]?.status, 'error')
+  assert.equal(toolMessages[0]?.output, '/usr/bin/python3')
+  assert.equal(toolMessages[1]?.status, 'error')
+  assert.equal(toolMessages[1]?.output, 'Grep timed out after 30s')
 })

@@ -134,9 +134,10 @@ test('buildStepPrompt, planReviewContent, and replanPrompt propagate synthesis, 
   assert.match(replan, /"falsificationCriteria"/u)
 })
 
-test('system and RPC work-mode prompts enforce adaptive thematic literature review and falsifiable competing hypotheses', () => {
+test('system and RPC work-mode prompts avoid 1-step planning in auto mode and enforce falsifiable hypotheses in plan_execute', () => {
   const autoBlocks = buildPhiMainSystemPrompt([], { workMode: 'auto' }).join('\n')
-  assert.match(autoBlocks, /always plan and generate candidate hypotheses/iu)
+  assert.match(autoBlocks, /never enter plan mode just to produce a 1-step plan/iu)
+  assert.match(autoBlocks, /competing scientific hypotheses/iu)
 
   const planExecuteBlocks = buildPhiMainSystemPrompt([], { workMode: 'plan_execute' }).join('\n')
   assert.match(planExecuteBlocks, /Do NOT run literature retrieval blindly/u)
@@ -147,7 +148,8 @@ test('system and RPC work-mode prompts enforce adaptive thematic literature revi
   assert.match(planExecuteBlocks, /hypothesisIds/u)
 
   const rpcAuto = rpcWorkModePrompt('auto', ['enter_plan_mode'], ['enter_plan_mode']) ?? ''
-  assert.match(rpcAuto, /always plan and generate candidate hypotheses/iu)
+  assert.match(rpcAuto, /never enter plan mode just to produce a 1-step plan/iu)
+  assert.match(rpcAuto, /competing scientific hypotheses/iu)
 
   const rpcPlanExec =
     rpcWorkModePrompt('plan_execute', ['propose_plan_steps'], ['propose_plan_steps']) ?? ''

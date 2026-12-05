@@ -258,7 +258,7 @@ export async function createSession(
     },
     enterAutoPlanMode: async (input) => {
       if (workMode !== 'auto') throw new Error('Automatic work mode is not active')
-      await enterSessionPlanMode({ sessionId, execute: input.execute })
+      await enterSessionPlanMode({ sessionId, execute: input.execute, autoTriggered: true })
       await requestHost('workMode.selected', input, { originSessionId: sessionId })
     },
     browserTextVault,

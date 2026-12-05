@@ -41,21 +41,10 @@ export function subagentSessionMessages(item: AgentExecutionItem): ChatItem[] {
       runId,
       createdAt: item.createdAt
     })
-  const progress: ChatItem[] = item.steps.flatMap((step): ChatItem[] => {
-    const tool = { ...stepAsToolCall(step), runId }
-    return step.error
-      ? [
-          tool,
-          {
-            id: `${step.id}:error`,
-            role: 'error',
-            content: step.error,
-            runId,
-            createdAt: step.completedAt ?? step.createdAt
-          }
-        ]
-      : [tool]
-  })
+  const progress: ChatItem[] = item.steps.map((step): ChatItem => ({
+    ...stepAsToolCall(step),
+    runId
+  }))
   for (const [index, steer] of (item.steers ?? []).entries())
     progress.push({
       id: `${item.id}:steer:${index}`,

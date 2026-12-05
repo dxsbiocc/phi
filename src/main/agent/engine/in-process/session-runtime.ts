@@ -605,6 +605,7 @@ export async function enterSessionPlanMode(params: unknown): Promise<{ enabled: 
       )) as PlanReviewChoice,
     {
       execute: record.execute === true,
+      autoTriggered: record.autoTriggered === true,
       replanRequestId: replanRequestId || undefined,
       isReadOnlyTool: (name) => entry?.readOnlyToolNames?.has(name) === true,
       reviewSteps: (input) => reviewStructuredPlan(runtimeSessionId, input),

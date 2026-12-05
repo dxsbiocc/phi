@@ -225,3 +225,127 @@ test('enter_plan_mode activates when the tool runs before its response is finali
   assert.notEqual(result.isError, true)
   assert.deepEqual(selected, [{ execute: false, reason: 'large task' }])
 })
+
+test('auto-triggered plan_execute deterministically exits to direct execution on a 1-step proposal', async () => {
+  const current = session()
+  let reviewCalls = 0
+  await enterPlanReviewMode(
+    current,
+    async () => ({ title: 'plan', content: '# Plan', planFilePath: 'local://PLAN.md' }),
+    async () => ({ decision: 'approve' }),
+    {
+      execute: true,
+      autoTriggered: true,
+      reviewSteps: async () => {
+        reviewCalls += 1
+        return { ok: false, errors: ['should not be called'] }
+      },
+      setProposalHandler: (handler) => {
+        current.stepsHandler = handler
+      }
+    }
+  )
+  assert.equal(current.getPlanModeState()?.enabled, true)
+  assert.equal(current.activeTools.includes('bash'), false)
+  assert.ok(current.stepsHandler)
+
+  const result = await current.stepsHandler({
+    version: 1,
+    goal: 'Single script task',
+    steps: [{ id: 's1', title: 'Run analysis' }]
+  })
+
+  assert.equal(reviewCalls, 0)
+  assert.equal(result.isError, undefined)
+  assert.equal(result.details?.decision, 'direct')
+  assert.equal(current.getPlanModeState(), undefined)
+  assert.equal(current.activeTools.includes('bash'), true)
+  assert.equal(current.stepsHandler, null)
+})
+
+test('auto-triggered plan_execute treats 1 substantive step + 1 ScientificAudit step as single-step and exits', async () => {
+  const current = session()
+  let reviewCalls = 0
+  await enterPlanReviewMode(
+    current,
+    async () => ({ title: 'plan', content: '# Plan', planFilePath: 'local://PLAN.md' }),
+    async () => ({ decision: 'approve' }),
+    {
+      execute: true,
+      autoTriggered: true,
+      reviewSteps: async () => {
+        reviewCalls += 1
+        return { ok: false, errors: ['should not be called'] }
+      },
+      setProposalHandler: (handler) => {
+        current.stepsHandler = handler
+      }
+    }
+  )
+  const result = await current.stepsHandler!({
+    version: 1,
+    goal: 'Single script with audit',
+    steps: [
+      { id: 's1', title: 'Run analysis' },
+      { id: 'audit', title: 'Audit', agent: 'ScientificAudit' }
+    ]
+  })
+  assert.equal(reviewCalls, 0)
+  assert.equal(result.details?.decision, 'direct')
+  assert.equal(current.getPlanModeState(), undefined)
+  assert.equal(current.activeTools.includes('bash'), true)
+})
+
+test('auto-triggered plan_execute proceeds to review for 2+ substantive steps, and explicit plan_execute still allows 1 step', async () => {
+  const autoSession = session()
+  let autoReviews = 0
+  await enterPlanReviewMode(
+    autoSession,
+    async () => ({ title: 'plan', content: '# Plan', planFilePath: 'local://PLAN.md' }),
+    async () => ({ decision: 'approve' }),
+    {
+      execute: true,
+      autoTriggered: true,
+      reviewSteps: async () => {
+        autoReviews += 1
+        return { ok: false, errors: ['validated'] }
+      },
+      setProposalHandler: (handler) => {
+        autoSession.stepsHandler = handler
+      }
+    }
+  )
+  await autoSession.stepsHandler!({
+    version: 1,
+    goal: 'Two-stage pipeline',
+    steps: [
+      { id: 's1', title: 'Stage 1' },
+      { id: 's2', title: 'Stage 2' }
+    ]
+  })
+  assert.equal(autoReviews, 1)
+
+  const explicitSession = session()
+  let explicitReviews = 0
+  await enterPlanReviewMode(
+    explicitSession,
+    async () => ({ title: 'plan', content: '# Plan', planFilePath: 'local://PLAN.md' }),
+    async () => ({ decision: 'approve' }),
+    {
+      execute: true,
+      reviewSteps: async () => {
+        explicitReviews += 1
+        return { ok: false, errors: ['validated'] }
+      },
+      setProposalHandler: (handler) => {
+        explicitSession.stepsHandler = handler
+      }
+    }
+  )
+  await explicitSession.stepsHandler!({
+    version: 1,
+    goal: 'Explicit 1-step plan',
+    steps: [{ id: 's1', title: 'Single step' }]
+  })
+  assert.equal(explicitReviews, 1)
+})

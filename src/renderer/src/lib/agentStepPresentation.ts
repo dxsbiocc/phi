@@ -20,13 +20,17 @@ export function agentStepExpanded(
 }
 
 export function stepAsToolCall(step: AgentExecutionStep): ToolCallItem {
+  const output =
+    step.output && step.error && step.output !== step.error
+      ? `${step.output}\n${step.error}`
+      : step.output || step.error || ''
   return {
     id: step.id,
     role: 'tool',
     toolName: step.toolName,
     argsPreview: step.argsPreview,
     argsJson: step.argsJson,
-    output: step.output,
+    output,
     status: step.status,
     ...(step.createdAt ? { createdAt: step.createdAt } : {}),
     ...(step.completedAt ? { completedAt: step.completedAt } : {}),

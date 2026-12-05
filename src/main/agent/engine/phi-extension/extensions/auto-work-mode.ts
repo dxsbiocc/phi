@@ -16,8 +16,8 @@ const parameters = {
 
 function planModeResult(execute: boolean): string {
   return execute
-    ? 'Planning and execution mode is now active. Investigate read-only, decide whether prior literature retrieval is needed, generate candidate hypotheses and ask the user to select via ask_user_question, then submit the hypothesis-aligned structured plan through propose_plan_steps for user review.'
-    : 'Plan review mode is now active. Investigate read-only, decide whether prior literature retrieval is needed, generate candidate hypotheses and ask the user to select via ask_user_question, then write the plan under local:// and submit it through xd://propose for user review.'
+    ? 'Planning and execution mode is now active. Investigate read-only, decide whether prior literature retrieval is needed, formulate competing hypotheses and call ask_user_question only when scientific causes or analytical strategy are genuinely uncertain, then submit a multi-step structured plan (2+ substantive steps) through propose_plan_steps for user review.'
+    : 'Plan review mode is now active. Investigate read-only, decide whether prior literature retrieval is needed, formulate competing hypotheses and call ask_user_question only when scientific causes or analytical strategy are genuinely uncertain, then write the plan under local:// and submit it through xd://propose for user review.'
 }
 
 /**
@@ -45,7 +45,7 @@ export function createAutoWorkModeExtension(host: PhiExtensionHost): ExtensionFa
       name: ENTER_PLAN_MODE_TOOL_NAME,
       label: 'Enter plan mode',
       description:
-        'Switch this automatic-mode turn into read-only planning and hypothesis generation. Call this tool alone. Use execute=false for plan review when a Markdown plan review fits better or the request is unclear, broad, or risky. Use execute=true when the work has multiple verifiable steps or structured tasks. Every plan requires hypothesis selection where applicable and explicit user review.',
+        'Switch this automatic-mode turn into read-only planning. Inspect the workspace read-only first—do NOT call this for straightforward questions, direct edits, or single-step scripts/analyses. Call this tool alone only when the task genuinely needs upfront review or multi-step orchestration (2+ distinct steps, parallel branches, competing scientific hypotheses requiring user choice before expensive compute, or high-risk changes). Use execute=false for a Markdown plan review; use execute=true for structured verifiable multi-step workflows (2+ substantive steps; 1-step auto plans exit back to direct execution).',
       parameters,
       loadMode: 'essential',
       approval: 'read',

@@ -449,8 +449,9 @@ export function applyPlanReviewDecision(
 
 /**
  * The confirmation panel is the plan surface until the user decides.
- * A historical admitted/markdown approval stays out of the transcript. A structured
- * approval request remains visible as user consent, not confirmation of execution.
+ * Once approved (whether markdown approval or structured plan approval), the live
+ * PlanRunPanel and archived PlanRunRecord represent the plan, so the review card
+ * stays out of the transcript to avoid duplicate plan surfaces.
  * A pending plan with no open confirmation (for example after a reload) stays visible.
  */
 export function planReviewShownInTranscript(
@@ -458,6 +459,6 @@ export function planReviewShownInTranscript(
   openReviewId: string | null
 ): boolean {
   if (item.status === 'pending') return item.reviewId !== openReviewId
-  if (item.status === 'approved') return false
+  if (item.status === 'approved' || item.status === 'approval_requested') return false
   return true
 }

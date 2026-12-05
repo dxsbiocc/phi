@@ -32,7 +32,7 @@ type PlanToolResult = {
 export type PlanStepsToolResult = {
   content: Array<{ type: 'text'; text: string }>
   details?: {
-    decision?: PlanReviewDecision
+    decision?: PlanReviewDecision | 'direct'
     plan?: PlanSpec
     validationErrors?: string[]
   }
@@ -49,6 +49,7 @@ export type PlanStepsReviewResult =
 
 export interface PlanExecuteModeOptions {
   execute?: boolean
+  autoTriggered?: boolean
   replanRequestId?: string
   isReadOnlyTool?: (name: string) => boolean
   reviewSteps?: (input: unknown) => Promise<PlanStepsReviewResult>
@@ -133,6 +134,25 @@ function revisionInstruction(choice: PlanReviewChoice, target: string): string {
   return `Plan refinement requested.${note ? ` User feedback: ${note}` : ''} ${target}`
 }
 
+const SCIENTIFIC_AUDIT_AGENT_NAME = 'ScientificAudit'
+const SINGLE_STEP_AUTO_EXIT_MESSAGE =
+  'This task has only a single substantive step, so structured plan execution and PlanStep subagent orchestration are unnecessary. Automatic plan mode has been exited and your direct execution tools are restored; execute the task directly now.'
+
+function isSingleSubstantiveStepProposal(input: unknown): boolean {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return false
+  const steps = (input as { steps?: unknown }).steps
+  if (!Array.isArray(steps) || steps.length === 0) return false
+  let substantiveCount = 0
+  for (const step of steps) {
+    if (!step || typeof step !== 'object' || Array.isArray(step)) return false
+    const agent = (step as { agent?: unknown }).agent
+    if (agent === SCIENTIFIC_AUDIT_AGENT_NAME) continue
+    substantiveCount += 1
+    if (substantiveCount >= 2) return false
+  }
+  return substantiveCount === 1
+}
+
 function installStructuredProposalHandler(
   session: PlanReviewSession,
   previousTools: string[],
@@ -143,6 +163,17 @@ function installStructuredProposalHandler(
   }
   const reviewSteps = options.reviewSteps
   options.setProposalHandler(async (input) => {
+    if (
+      options.autoTriggered &&
+      !options.replanRequestId &&
+      isSingleSubstantiveStepProposal(input)
+    ) {
+      await leavePlanMode(session, previousTools, options)
+      return {
+        content: [{ type: 'text', text: SINGLE_STEP_AUTO_EXIT_MESSAGE }],
+        details: { decision: 'direct' }
+      }
+    }
     const reviewed = await reviewSteps(input)
     if (!reviewed.ok) {
       return {
