@@ -43,44 +43,42 @@ function interrupted(overrides: Record<string, unknown> = {}): Record<string, un
   }
 }
 
-test('a truncated Cursor answer continues from retained output once instead of replaying the prompt', async () => {
+test('a truncated Cursor answer preserves OMP retry classification and falls back up to 3 continuations', async () => {
   const policy = recovery()
   const event = interrupted()
   const message = event.last_assistant_message as { errorId?: number }
   message.errorId = 0x21000
   await policy.end({ message })
-  assert.equal(message.errorId, 0, 'Phi continuation must own the OMP 18.10 retry classification')
+  assert.equal(
+    message.errorId,
+    0x21000,
+    'must preserve OMP retriable errorId so native retries and stall continuations run'
+  )
   const original = structuredClone(event.messages)
-  const result = policy.stop(event) as
-    { continue?: boolean; additionalContext?: string } | undefined
-  assert.equal(result?.continue, true)
-  assert.match(result?.additionalContext ?? '', /already|completed|resume/i)
-  assert.deepEqual(event.messages, original)
-  assert.equal(policy.stop(event), undefined, 'repeated truncation must remain a real failure')
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    const result = policy.stop(event) as
+      | { continue?: boolean; additionalContext?: string }
+      | undefined
+    assert.equal(result?.continue, true, `fallback continuation #${attempt} should continue`)
+    assert.match(result?.additionalContext ?? '', /already|completed|resume/i)
+    assert.deepEqual(event.messages, original)
+  }
+  assert.equal(policy.stop(event), undefined, 'exhausted fallback cap must settle as failure')
   policy.start()
   assert.equal((policy.stop(event) as { continue?: boolean })?.continue, true)
 })
 
-test('Cursor tool interruptions use the native preserved-tool recovery path once', async () => {
+test('Cursor tool interruptions stay untouched so OMP native preserved-tool recovery owns them', async () => {
   const event = interrupted({
     content: [{ type: 'toolCall', id: 'call-1', name: 'write', arguments: {} }]
   })
   const policy = recovery()
   assert.equal(policy.stop(event), undefined, 'tool turns must use native pairing checks')
-  const message = event.last_assistant_message as { errorMessage: string }
+  const message = event.last_assistant_message as { errorMessage: string; errorId?: number }
+  message.errorId = 0x21000
   await policy.end({ message })
-  assert.equal(
-    message.errorMessage,
-    'stream closed before a terminal response event: Cursor stream ended before turnEnded'
-  )
-  const next = interrupted({
-    content: [{ type: 'toolCall', id: 'call-2', name: 'write', arguments: {} }]
-  })
-  await policy.end({ message: next.last_assistant_message })
-  assert.equal(
-    (next.last_assistant_message as typeof message).errorMessage,
-    'Cursor stream ended before turnEnded'
-  )
+  assert.equal(message.errorMessage, 'Cursor stream ended before turnEnded')
+  assert.equal(message.errorId, 0x21000)
 })
 
 for (const overrides of [
@@ -147,7 +145,7 @@ test('the real Cursor provider resumes a missing turnEnded stream through the Ph
   }
 })
 
-test('a second truncated Cursor response settles as failure instead of looping', async () => {
+test('repeated truncated Cursor responses recover across multiple drops before settling', async () => {
   const fixture = await createInProcessFixture({
     providerFactory: startLoopbackCursor,
     api: 'cursor-agent'
@@ -171,16 +169,17 @@ test('a second truncated Cursor response settles as failure instead of looping',
     })
     fixture.provider.enqueue(
       { text: 'First partial.', hold: true },
-      { text: 'Second partial.', hold: true }
+      { text: 'Second partial.', hold: true },
+      { text: 'Final completed answer.' }
     )
     const state = await fixture.engine.sessions.prompt({
       sessionId: 'cursor-repeated',
       text: 'Finish the task.'
     })
-    assert.equal(fixture.provider.requests.length, 2)
+    assert.equal(fixture.provider.requests.length, 3)
     const messages = state.messages as Array<{ stopReason?: string; errorMessage?: string }>
-    assert.equal(messages.at(-1)?.stopReason, 'error')
-    assert.equal(messages.at(-1)?.errorMessage, 'Cursor stream ended before turnEnded')
+    assert.equal(messages.at(-1)?.stopReason, 'stop')
+    assert.match(JSON.stringify(messages), /Final completed answer/)
   } finally {
     await fixture.close()
   }

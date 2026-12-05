@@ -20,7 +20,6 @@ import {
   planStepActions,
   planStepDurationMs
 } from '../lib/planRunView'
-import { PlanAccessMark } from './PlanAccessMark'
 import { PlanFailureActions } from './PlanFailureActions'
 import { PlanStepAgentBadge } from './PlanStepAgentBadge'
 import { PlanTimelineStep, type PlanTimelineTone } from './PlanTimeline'
@@ -260,7 +259,7 @@ function usePlanStepExpansion({
 const REPORT_SCROLL_SX = {
   minWidth: 0,
   maxWidth: '100%',
-  maxHeight: 'min(36vh, 320px)',
+  maxHeight: 'min(20vh, 180px)',
   overflow: 'auto'
 } as const
 
@@ -318,12 +317,7 @@ export function PlanStepRow({
         iconLabel={planCopy.stepStatus(step.status)}
         mark={step.status}
         title={`${index + 1}. ${step.title}`}
-        titleEnd={
-          <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
-            <PlanAccessMark access={step.access} capabilities={step.capabilities} />
-            <PlanStepAgentBadge agent={step.agent} />
-          </Stack>
-        }
+        titleEnd={step.agent ? <PlanStepAgentBadge agent={step.agent} /> : undefined}
         meta={<StepHeader step={step} />}
         trailingAction={StepOpenSessionButton({ step, onOpenStepSession })}
         expanded={expandable && expansion.expanded}

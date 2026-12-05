@@ -110,9 +110,13 @@ test('plan run panel renders progress and recovery actions without a hint banner
   assert.doesNotMatch(markup, /MuiAlert/)
   assert.match(markup, /Implement panel/)
   const titleAt = markup.indexOf('Implement panel')
-  const accessAt = markup.indexOf('data-phi-plan-capability="write"', titleAt)
   const attemptsAt = markup.indexOf('尝试 2 次', titleAt)
-  assert.ok(titleAt >= 0 && accessAt > titleAt && attemptsAt > accessAt)
+  assert.ok(titleAt >= 0 && attemptsAt > titleAt)
+  assert.doesNotMatch(
+    markup,
+    /data-phi-plan-capability=/,
+    'execution rows should not render read-only capability icon noise'
+  )
   assert.match(markup, /尝试 2 次/)
   assert.match(markup, /data-phi-step-mark="failed"/)
   assert.match(markup, /aria-label="失败"/)
@@ -738,4 +742,29 @@ test('plan step rows render an Open step session button for running and settled 
     )
   )
   assert.match(enMarkup, /aria-label="Open step session"/)
+})
+
+test('plan run panel auto-collapses when an interactive overlay is active', () => {
+  setUiLanguage('en')
+  const expandedMarkup = renderToStaticMarkup(
+    createElement(
+      ThemeProvider,
+      { theme: createTheme() },
+      createElement(PlanRunPanel, { controller: controller(), cwd: '/workspace' })
+    )
+  )
+  assert.match(expandedMarkup, /aria-label="Collapse plan summary"/)
+
+  const collapsedMarkup = renderToStaticMarkup(
+    createElement(
+      ThemeProvider,
+      { theme: createTheme() },
+      createElement(PlanRunPanel, {
+        controller: controller(),
+        cwd: '/workspace',
+        autoCollapsed: true
+      })
+    )
+  )
+  assert.match(collapsedMarkup, /aria-label="Expand plan summary"/)
 })

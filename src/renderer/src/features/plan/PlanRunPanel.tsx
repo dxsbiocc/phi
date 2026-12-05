@@ -46,6 +46,8 @@ type PlanRunPanelProps = {
   controller: PlanRunsController
   cwd?: string
   archived?: boolean
+  /** Automatically collapses the live panel when another interactive dialog needs the viewport. */
+  autoCollapsed?: boolean
   /** Ends the conversation turn that is drafting a replan, so stopping the plan stops it too. */
   onStopTurn?: () => Promise<void>
   onAuditRun?: (prompt: string) => void
@@ -213,7 +215,7 @@ function PlanRunBody({
         // transcript does not: each expanded step scrolls inside itself.
         ...(contained
           ? {
-              maxHeight: 'min(42vh, 420px)',
+              maxHeight: 'min(28vh, 260px)',
               overflowY: 'auto'
             }
           : null)
@@ -259,12 +261,13 @@ function usePlanPanelState(
   run: PlanRunTimelineSnapshot | null,
   controller: PlanRunsController,
   archived: boolean,
+  autoCollapsed: boolean,
   onStopTurn?: () => Promise<void>
 ): PlanPanelState {
   const reduceMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
-  const expansionKey = run ? `${run.id}:${run.status}` : 'none'
+  const expansionKey = run ? `${run.id}:${run.status}:${autoCollapsed ? 'collapsed' : 'open'}` : 'none'
   const defaultExpanded =
-    archived || run?.status === 'running' || run?.status === 'paused' || run?.status === 'completed'
+    !autoCollapsed && !archived && (run?.status === 'running' || run?.status === 'paused')
   const [expansion, setExpansion] = useState({ key: expansionKey, expanded: defaultExpanded })
   const expanded = expansion.key === expansionKey ? expansion.expanded : defaultExpanded
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null)
@@ -334,6 +337,7 @@ export function PlanRunPanel({
   controller,
   cwd = '',
   archived = false,
+  autoCollapsed = false,
   onStopTurn,
   onAuditRun,
   auditDisabled = false,
@@ -344,7 +348,7 @@ export function PlanRunPanel({
 }: PlanRunPanelProps): React.JSX.Element | null {
   useUiLanguage()
   const run = controller.run
-  const panel = usePlanPanelState(run, controller, archived, onStopTurn)
+  const panel = usePlanPanelState(run, controller, archived, autoCollapsed, onStopTurn)
   if (isPlanPanelHidden(run, archived) || !run) return null
   const auditPlacement = planAuditBannerPlacement(run, Boolean(onAuditRun))
   const auditBanner = auditPlacement ? (
@@ -408,6 +412,7 @@ export function SessionPlanRunPanel({
   api,
   sessionId,
   cwd,
+  autoCollapsed = false,
   onReplanPrompt,
   onStopTurn,
   onAuditRun,
@@ -420,6 +425,7 @@ export function SessionPlanRunPanel({
   api: RendererApi
   sessionId: string | null
   cwd: string
+  autoCollapsed?: boolean
   onReplanPrompt?: OnReplanPrompt
   onStopTurn?: () => Promise<void>
   onAuditRun?: (prompt: string) => void
@@ -435,6 +441,7 @@ export function SessionPlanRunPanel({
       key={controller.run?.id ?? 'no-plan-run'}
       controller={controller}
       cwd={cwd}
+      autoCollapsed={autoCollapsed}
       onStopTurn={onStopTurn}
       onAuditRun={onAuditRun}
       auditDisabled={auditDisabled}

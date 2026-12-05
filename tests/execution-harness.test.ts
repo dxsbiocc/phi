@@ -204,17 +204,19 @@ test('multi-turn Cursor sessions recover from a second stream drop after healthy
   const ctx = { agent: { kind: 'main' as const } }
   await handlers.get('before_agent_start')?.({}, ctx)
 
-  // Turn 1: Cursor tool turn interrupted -> recovered once
+  // Turn 1: Cursor tool turn interrupted -> left intact for OMP native preserved-tool recovery
   const turn1Msg = {
     role: 'assistant',
     api: 'cursor-agent',
     provider: 'cursor',
     stopReason: 'error',
+    errorId: 0x21000,
     errorMessage: 'Cursor stream ended before turnEnded',
     content: [{ type: 'toolCall', id: 'c1', name: 'read', arguments: { path: 'a.txt' } }]
   }
   await agent.transformAssistantMessage?.(turn1Msg as never)
-  assert.match(turn1Msg.errorMessage, /^stream closed before a terminal response event:/)
+  assert.equal(turn1Msg.errorId, 0x21000)
+  assert.equal(turn1Msg.errorMessage, 'Cursor stream ended before turnEnded')
 
   // Turn 2: Healthy intermediate tool turn succeeds!
   const turn2Msg = {

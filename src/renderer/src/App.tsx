@@ -2040,7 +2040,7 @@ function App(): React.JSX.Element {
       const current = useSessionStore.getState()
       if (
         current.activePhiSessionId !== phiSessionId ||
-        current.activeProjectLocation?.kind === 'ssh' ||
+        current.activeLegacyRemoteSession ||
         currentSessionIsBusyRef.current ||
         isSendingRef.current
       ) {
@@ -3920,6 +3920,7 @@ function App(): React.JSX.Element {
                   api={rendererApi}
                   sessionId={activePhiSessionId ?? null}
                   cwd={activeCwd}
+                  autoCollapsed={Boolean(pendingApproval || pendingUserInteraction)}
                   onReplanPrompt={onReplanPrompt}
                   onStopTurn={onStopGeneration}
                   onAuditRun={onAuditPlanRun}

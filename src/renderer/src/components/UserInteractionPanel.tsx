@@ -224,7 +224,9 @@ function UserInteractionPanel({
         p: 1.25,
         borderColor: 'divider',
         bgcolor: 'background.paper',
-        boxShadow: 'none'
+        boxShadow: 'none',
+        maxHeight: 'min(52vh, 460px)',
+        overflowY: 'auto'
       }}
     >
       <Stack spacing={1.25}>

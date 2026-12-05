@@ -6,6 +6,7 @@ import type {
 import { randomUUID } from 'node:crypto'
 
 const CURSOR_INCOMPLETE_STREAM = 'Cursor stream ended before turnEnded'
+const MAX_FALLBACK_CONTINUATIONS = 3
 const CURSOR_CONTINUATION_CONTEXT =
   'The previous response was interrupted by the provider connection. Resume from the ' +
   'retained conversation and completed tool results; do not repeat completed work or ' +
@@ -204,21 +205,14 @@ export function createCursorStreamRecoveryExtension(
         }
         if (!isCursorIncompleteStream(message, signal)) return
         const hasToolCall = message.content.some((block) => block.type === 'toolCall')
-        if (!hasToolCall) {
-          // OMP 18.10 classifies this provider error as retryable before session_stop.
-          // Keep the partial text and let Phi's bounded continuation own recovery.
-          message.errorId = 0
-          if (child && consecutiveAttempts === 0) {
-            consecutiveAttempts += 1
-            queueChildContinuation(agent, signal, cleanups)
-          }
-          return
+        // Do NOT zero out message.errorId: OMP natively recovers Cursor incomplete streams
+        // (up to retry.maxRetries for empty/thinking/subagent/tool turns, and up to
+        // STREAM_STALL_CONTINUE_MAX_RETRIES for committed-text turns without duplicating output).
+        // Only fall back to a child follow-up if the error was explicitly marked non-retriable.
+        if (!hasToolCall && child && message.errorId === 0 && consecutiveAttempts < MAX_FALLBACK_CONTINUATIONS) {
+          consecutiveAttempts += 1
+          queueChildContinuation(agent, signal, cleanups)
         }
-        if (consecutiveAttempts > 0) return
-        // The SDK already resumes interrupted tool turns only after every call is paired.
-        // Normalize this equivalent provider error so that path can preserve completed work.
-        consecutiveAttempts += 1
-        message.errorMessage = `stream closed before a terminal response event: ${CURSOR_INCOMPLETE_STREAM}`
       }
     })
     pi.on('message_end', (event) => {
@@ -227,8 +221,8 @@ export function createCursorStreamRecoveryExtension(
     pi.on('session_stop', (event) => {
       const message = event.last_assistant_message
       if (
-        consecutiveAttempts > 0 ||
-        (event.stop_hook_active && !healthyTurnSinceStopHook) ||
+        consecutiveAttempts >= MAX_FALLBACK_CONTINUATIONS ||
+        (event.stop_hook_active && consecutiveAttempts === 0 && !healthyTurnSinceStopHook) ||
         event.signal.aborted ||
         message?.role !== 'assistant' ||
         message.api !== 'cursor-agent' ||
@@ -238,7 +232,7 @@ export function createCursorStreamRecoveryExtension(
       )
         return undefined
 
-      // Text-only partials retain their history and use the native hidden continuation.
+      // Last-resort bounded continuation if OMP's native retry/stall recovery did not continue.
       consecutiveAttempts += 1
       healthyTurnSinceStopHook = false
       return {
