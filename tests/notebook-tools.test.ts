@@ -25,8 +25,41 @@ test('buildNotebookCustomTools exposes live notebook operations', () => {
   )
   assert.deepEqual(
     tools.map((tool) => tool.approval),
-    ['read', 'read', 'write', 'write', 'write', 'write', 'write']
+    ['read', 'write', 'read', 'write', 'write', 'write', 'write', 'write']
   )
+})
+
+test('notebook create tool exposes optional path and initialCode and forwards create action', async () => {
+  const calls: NotebookToolRequest[] = []
+  const tools = buildNotebookCustomTools(async (request) => {
+    calls.push(request)
+    return { summary: 'created', kind: 'notebook_created' }
+  })
+  const tool = tools.find((candidate) => candidate.name === 'notebook_create')
+  assert.ok(tool)
+  assert.equal(tool.approval, 'write')
+  const parameters = tool.parameters as {
+    required?: string[]
+    properties?: Record<string, unknown>
+  }
+  assert.equal(parameters.required, undefined)
+  assert.ok(parameters.properties?.path)
+  assert.ok(parameters.properties?.initialCode)
+
+  const result = await tool.execute(
+    'call-create-1',
+    { path: 'notebooks/explore.ipynb', initialCode: 'import scanpy as sc\n' },
+    undefined,
+    fakeCtx('/tmp/project') as never
+  )
+  assert.equal(result.isError, undefined)
+  assert.deepEqual(calls, [
+    {
+      action: 'create',
+      cwd: '/tmp/project',
+      params: { path: 'notebooks/explore.ipynb', initialCode: 'import scanpy as sc\n' }
+    }
+  ])
 })
 
 test('notebook insert tool exposes one-based cellNumber instead of zero-based index', () => {

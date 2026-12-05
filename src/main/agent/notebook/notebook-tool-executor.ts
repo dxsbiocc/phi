@@ -195,6 +195,8 @@ export class AnalysisNotebookToolExecutor {
     switch (request.action) {
       case 'list':
         return this.list(project)
+      case 'create':
+        return this.create(project, params)
       case 'read':
         return this.read(project, params)
       case 'insert_cell':
@@ -331,6 +333,30 @@ export class AnalysisNotebookToolExecutor {
         name: notebook.name,
         modifiedAt: notebook.modifiedAt
       }))
+    }
+  }
+
+  private async create(
+    project: NotebookWorkspaceRef,
+    params: Record<string, unknown>
+  ): Promise<NotebookToolResult> {
+    const requestedPath = optionalString(params.path)
+    const initialCode = typeof params.initialCode === 'string' ? params.initialCode : undefined
+    const created = await this.notebookWorkspace(project).create(requestedPath, initialCode)
+    const state = this.storeState(project, requestedPath ?? created.path, created)
+    const firstCellId = state.document.cells[0]?.id
+    this.emitDraftChanged(project, state, 'agent', {
+      changeKind: 'saved',
+      ...(firstCellId ? { focusCellId: firstCellId } : {})
+    })
+    return {
+      kind: 'notebook_created',
+      summary: `已创建 ${state.file.relativePath}（${state.document.cells.length} 个 cell）。`,
+      path: state.file.path,
+      relativePath: state.file.relativePath,
+      revision: state.document.revision,
+      savedRevision: state.savedRevision,
+      cells: state.document.cells.map((cell, index) => summarizeCell(cell, index, false))
     }
   }
 

@@ -166,6 +166,7 @@ test('core research, execution, delivery, interaction, and browser tools remain 
     'env_request',
     'skill_run',
     'notebook_list',
+    'notebook_create',
     'notebook_read',
     'notebook_insert_cell',
     'notebook_update_cell',

@@ -781,23 +781,32 @@ test('eval suite: main and remote system prompts prune inactive tool clauses acc
   assert.ok(prunedMain.length < fullMain.length)
   assert.doesNotMatch(
     prunedMain,
-    /phi_decide|present_files|render_blocks|download_file|notebook_run_cell/
+    /phi_decide|present_files|render_blocks|download_file|notebook_create|notebook_run_cell|1 MiB size limit/
   )
   assert.match(prunedMain, /§ Phi Role[\s\S]*Verifiable file handoff[\s\S]*read xd:\/\/<name>/)
+  assert.match(fullMain, /notebook_create/)
+  assert.match(fullMain, /Default to standalone scripts/)
+  assert.match(fullMain, /1 MiB size limit/)
+  assert.match(fullMain, /distill it into a standalone script run from scratch/)
 
   const selectiveMain = buildPhiMainSystemPrompt([], {
     activeTools: new Set(['bash', 'present_files', 'notebook_read'])
   }).join('\n\n')
   assert.match(selectiveMain, /present_files/)
+  assert.match(selectiveMain, /notebook_create/)
   assert.match(selectiveMain, /notebook_run_cell/)
   assert.doesNotMatch(selectiveMain, /render_blocks|phi_decide|download_file/)
 
+  const fullRemote = buildPhiRemoteProjectSystemPrompt([], '/local/anchor', '/hpc/study').join(
+    '\n\n'
+  )
+  assert.match(fullRemote, /notebook_create/)
   const prunedRemote = buildPhiRemoteProjectSystemPrompt([], '/local/anchor', '/hpc/study', {
     activeTools: minimalTools
   }).join('\n\n')
   assert.doesNotMatch(
     prunedRemote,
-    /operate server-side notebooks|notebook_list|phi_decide|present_files/
+    /operate server-side notebooks|notebook_list|notebook_create|phi_decide|present_files/
   )
   assert.match(prunedRemote, /SSH project at "\/hpc\/study"/)
 
