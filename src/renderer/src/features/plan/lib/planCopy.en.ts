@@ -83,7 +83,7 @@ export const planEnglish = {
   attempts: (count: number) => `${count} attempts`,
   pause: 'Pause',
   resume: 'Resume',
-  stop: 'Stop',
+  stopPlan: 'Stop plan',
   retry: 'Retry',
   skip: 'Skip',
   replanRemaining: 'Replan remaining steps',

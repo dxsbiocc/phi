@@ -54,10 +54,10 @@ test('planStepActions only exposes recovery actions on the paused problem step',
   run.steps[1]!.status = 'failed'
 
   assert.deepEqual(planStepActions(run, 'read'), [])
-  assert.deepEqual(planStepActions(run, 'write'), ['retry', 'skip', 'stop'])
+  assert.deepEqual(planStepActions(run, 'write'), ['retry', 'skip'])
   run.pause = { reason: 'interrupted', stepId: 'write' }
   run.steps[1]!.status = 'interrupted'
-  assert.deepEqual(planStepActions(run, 'write'), ['retry', 'skip', 'stop'])
+  assert.deepEqual(planStepActions(run, 'write'), ['retry', 'skip'])
   run.steps[1]!.status = 'pending'
   assert.deepEqual(planStepActions(run, 'write'), [])
   run.pause = { reason: 'user' }

@@ -123,7 +123,7 @@ test('plan run panel renders progress and recovery actions without a hint banner
   assert.doesNotMatch(markup, />失败</)
   assert.match(markup, /aria-label="重试"/)
   assert.match(markup, /aria-label="跳过"/)
-  assert.match(markup, /aria-label="停止"/)
+  assert.match(markup, /aria-label="停止整个计划"/)
   assert.doesNotMatch(markup, />已完成</)
 })
 
@@ -275,7 +275,7 @@ test('unknown launch explains the safety hold in English and hides all recovery 
   assert.match(markup, /Retry, skip, replan, and stop are unavailable/)
   assert.doesNotMatch(markup, /aria-label="Retry"/)
   assert.doesNotMatch(markup, /aria-label="Skip"/)
-  assert.doesNotMatch(markup, /aria-label="Stop"/)
+  assert.doesNotMatch(markup, /aria-label="Stop plan"/)
   assert.doesNotMatch(markup, /aria-label="Replan remaining steps"/)
 })
 
@@ -381,7 +381,7 @@ test('an unknown parallel launch holds controls even when an earlier step failed
   assert.doesNotMatch(markup, /MuiAlert/)
   assert.doesNotMatch(markup, /aria-label="Retry"/)
   assert.doesNotMatch(markup, /aria-label="Skip"/)
-  assert.doesNotMatch(markup, /aria-label="Stop"/)
+  assert.doesNotMatch(markup, /aria-label="Stop plan"/)
   assert.doesNotMatch(markup, /aria-label="Replan remaining steps"/)
 })
 
@@ -490,7 +490,22 @@ test('pending replan disables retry and skip but keeps stop usable', () => {
   assert.match(button('Retry'), /\bdisabled\b/u)
   assert.match(button('Skip'), /\bdisabled\b/u)
   // pendingAction is the replan itself, so stopping is still allowed and ends that request.
-  assert.doesNotMatch(button('Stop'), /\bdisabled\b/u)
+  assert.doesNotMatch(button('Stop plan'), /\bdisabled\b/u)
+})
+
+test('a failed step offers step recovery while stopping the plan stays a single header control', () => {
+  setUiLanguage('en')
+  const markup = renderToStaticMarkup(
+    createElement(
+      ThemeProvider,
+      { theme: createTheme() },
+      createElement(PlanRunPanel, { controller: controller() })
+    )
+  )
+  assert.match(markup, /aria-label="Retry"/)
+  assert.match(markup, /aria-label="Skip"/)
+  assert.equal(markup.match(/<button[^>]*aria-label="Stop plan"/gu)?.length, 1)
+  assert.doesNotMatch(markup, /aria-label="Stop"/)
 })
 
 test('finished plan has only its timeline record, without a second composer panel', () => {

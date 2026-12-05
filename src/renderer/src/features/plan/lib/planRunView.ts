@@ -14,7 +14,7 @@ import {
 
 export type PlanRunViewState = PlanRunState | PlanRunTimelineSnapshot
 
-export type PlanStepAction = 'retry' | 'skip' | 'stop'
+export type PlanStepAction = 'retry' | 'skip'
 
 function planStepSnapshot(
   step: PlanStep,
@@ -83,7 +83,7 @@ export function planStepActions(run: PlanRunViewState, stepId: string): PlanStep
   ) {
     return []
   }
-  return ['retry', 'skip', 'stop']
+  return ['retry', 'skip']
 }
 
 const EXPANDABLE_PLAN_STEP_STATUSES = new Set<PlanStepStatus>([

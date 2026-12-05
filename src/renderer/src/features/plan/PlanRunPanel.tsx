@@ -89,6 +89,7 @@ function PlanRunHeader({
   run,
   expanded,
   disabled,
+  stopDisabled,
   replanPending,
   onToggle,
   onPause,
@@ -98,6 +99,7 @@ function PlanRunHeader({
   run: PlanRunTimelineSnapshot
   expanded: boolean
   disabled: boolean
+  stopDisabled: boolean
   replanPending: boolean
   onToggle: () => void
   onPause: () => void
@@ -105,9 +107,10 @@ function PlanRunHeader({
   onStop: () => void
 }): React.JSX.Element {
   const progress = planRunProgress(run)
-  const controlsHidden =
-    replanPending ||
-    run.steps.some((step) => step.status === 'unknown' || step.status === 'launching')
+  // An unconfirmed launch may still have a live agent: every control waits for it to resolve.
+  const controlsHidden = run.steps.some(
+    (step) => step.status === 'unknown' || step.status === 'launching'
+  )
   const subtitleParts = [
     ...(run.roundIndex !== undefined ? [planCopy.roundBadge(run.roundIndex)] : []),
     planCopy.progress(progress.completed, progress.total),
@@ -127,6 +130,8 @@ function PlanRunHeader({
           <PlanRunControls
             run={run}
             disabled={disabled}
+            stopDisabled={stopDisabled}
+            pauseResumeHidden={replanPending}
             onPause={onPause}
             onResume={onResume}
             onStop={onStop}
@@ -189,7 +194,6 @@ function PlanRunBody({
   controller,
   cwd,
   contained,
-  onStop,
   onRetry,
   onSkip,
   onOpenStepSession
@@ -197,7 +201,6 @@ function PlanRunBody({
   controller: PlanRunsController
   cwd: string
   contained: boolean
-  onStop: () => void
   onRetry: (step: PlanRunTimelineStepSnapshot) => void
   onSkip: (stepId: string) => void
   onOpenStepSession?: (step: PlanRunTimelineStepSnapshot) => void
@@ -231,10 +234,6 @@ function PlanRunBody({
             isLast={index === run.steps.length - 1}
             details={controller.details}
             disabled={controller.pendingAction !== null || replanning}
-            stopDisabled={
-              controller.pendingAction !== null &&
-              !(replanning && controller.pendingAction.startsWith('replan:'))
-            }
             cwd={cwd}
             loadDetails={controller.loadDetails}
             onRetry={onRetry}
@@ -248,7 +247,6 @@ function PlanRunBody({
                 ? () => void controller.replan?.()
                 : undefined
             }
-            onStop={onStop}
             onOpenStepSession={onOpenStepSession}
           />
         ))}
@@ -365,6 +363,13 @@ export function PlanRunPanel({
         run={run}
         expanded={panel.expanded}
         disabled={controller.pendingAction !== null}
+        stopDisabled={
+          controller.pendingAction !== null &&
+          !(
+            Boolean(controller.replanPending) &&
+            controller.pendingAction.startsWith('replan:')
+          )
+        }
         replanPending={Boolean(controller.replanPending)}
         onToggle={panel.toggleExpanded}
         onPause={() => void controller.pause()}
@@ -378,7 +383,6 @@ export function PlanRunPanel({
           controller={controller}
           cwd={cwd}
           contained={!archived}
-          onStop={() => panel.setConfirmation({ kind: 'stop' })}
           onRetry={panel.retry}
           onSkip={(stepId) => panel.setConfirmation({ kind: 'skip', stepId })}
           onOpenStepSession={onOpenStepSession}

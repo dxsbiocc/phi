@@ -6,7 +6,7 @@ import { PhiIcons } from '../../../icons'
 
 import { planCopy } from '../lib/planCopy'
 
-type FailureActionTone = 'success' | 'warning' | 'info' | 'error'
+type FailureActionTone = 'success' | 'warning' | 'info'
 
 function roundActionSx(tone: FailureActionTone): SxProps<Theme> {
   return (theme) => {
@@ -28,21 +28,17 @@ function roundActionSx(tone: FailureActionTone): SxProps<Theme> {
   }
 }
 
+/** Step-scoped recovery only; stopping the whole plan is a run-level control in the header. */
 export function PlanFailureActions({
   disabled,
-  stopDisabled = disabled,
   onRetry,
   onSkip,
-  onReplan,
-  onStop
+  onReplan
 }: {
   disabled: boolean
-  /** Stop stays usable while a replan request is in flight: stopping ends that request too. */
-  stopDisabled?: boolean
   onRetry: () => void
   onSkip: () => void
   onReplan?: () => void
-  onStop: () => void
 }): React.JSX.Element {
   return (
     <Stack
@@ -83,16 +79,6 @@ export function PlanFailureActions({
           <PhiIcons.action.replan size={15} aria-hidden />
         </LabeledIconButton>
       ) : null}
-      <LabeledIconButton
-        label={planCopy.stop}
-        size="small"
-        color="error"
-        disabled={stopDisabled}
-        onClick={onStop}
-        sx={roundActionSx('error')}
-      >
-        <PhiIcons.action.stop size={14} aria-hidden />
-      </LabeledIconButton>
     </Stack>
   )
 }

@@ -78,7 +78,7 @@ export const planChinese = {
   attempts: (count: number) => `尝试 ${count} 次`,
   pause: '暂停',
   resume: '继续',
-  stop: '停止',
+  stopPlan: '停止整个计划',
   retry: '重试',
   skip: '跳过',
   replanRemaining: '重新规划剩余步骤',

@@ -30,13 +30,11 @@ type PlanStepRowProps = {
   index: number
   details: PlanRunState | null
   disabled: boolean
-  stopDisabled?: boolean
   cwd: string
   loadDetails: (runId: string, updatedAt: string) => Promise<PlanRunState | null>
   onRetry: (step: PlanRunTimelineStepSnapshot) => void
   onSkip: () => void
   onReplan?: () => void
-  onStop: () => void
   onOpenStepSession?: (step: PlanRunTimelineStepSnapshot) => void
   isLast?: boolean
 }
@@ -166,16 +164,11 @@ function StepReport({
 function StepActions({
   visible,
   disabled,
-  stopDisabled,
   onRetry,
   onSkip,
-  onReplan,
-  onStop
+  onReplan
 }: Omit<
-  Pick<
-    PlanStepRowProps,
-    'disabled' | 'stopDisabled' | 'onRetry' | 'onSkip' | 'onReplan' | 'onStop'
-  >,
+  Pick<PlanStepRowProps, 'disabled' | 'onRetry' | 'onSkip' | 'onReplan'>,
   'onRetry'
 > & {
   visible: boolean
@@ -185,11 +178,9 @@ function StepActions({
   return (
     <PlanFailureActions
       disabled={disabled}
-      stopDisabled={stopDisabled}
       onRetry={onRetry}
       onSkip={onSkip}
       onReplan={onReplan}
-      onStop={onStop}
     />
   )
 }
@@ -290,13 +281,11 @@ export function PlanStepRow({
   index,
   details,
   disabled,
-  stopDisabled,
   cwd,
   loadDetails,
   onRetry,
   onSkip,
   onReplan,
-  onStop,
   onOpenStepSession,
   isLast = false
 }: PlanStepRowProps): React.JSX.Element {
@@ -342,11 +331,9 @@ export function PlanStepRow({
             <StepActions
               visible={actions.length > 0}
               disabled={disabled}
-              stopDisabled={stopDisabled}
               onRetry={() => onRetry(step)}
               onSkip={onSkip}
               onReplan={onReplan}
-              onStop={onStop}
             />
           </>
         ) : null}

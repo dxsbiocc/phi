@@ -758,8 +758,7 @@ test('PlanReviewSteps and PlanStepRow show ScientificAudit badge and omit defaul
         cwd: '/workspace',
         loadDetails: async () => null,
         onRetry: () => undefined,
-        onSkip: () => undefined,
-        onStop: () => undefined
+        onSkip: () => undefined
       })
     )
   )
@@ -779,7 +778,6 @@ test('PlanReviewSteps and PlanStepRow show ScientificAudit badge and omit defaul
         loadDetails: async () => null,
         onRetry: () => undefined,
         onSkip: () => undefined,
-        onStop: () => undefined,
         isLast: true
       })
     )
