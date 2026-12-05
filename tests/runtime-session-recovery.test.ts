@@ -75,7 +75,8 @@ test(
         id: 'plan-step-run',
         state: 'cancelled',
         origin: 'host',
-        error: 'Runtime session disposed'
+        error: 'Runtime session disposed',
+        transportAbandoned: true
       })
     })
   }
