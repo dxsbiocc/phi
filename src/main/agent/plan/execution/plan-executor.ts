@@ -100,12 +100,17 @@ export interface PlanExecutor {
   interruptRunningSteps(sessionId: string): Promise<void>
   /** Records that an unknown launch provably has no live child, making it interrupted. */
   confirmLaunchQuiescent(runId: string, stepId: string, requestId: string): Promise<PlanRunState>
+  reconcileRequestedStop(
+    runId: string,
+    settled: (requestId: string, agentRunId: string) => boolean
+  ): Promise<void>
   get(runId: string): PlanRunState | undefined
 }
 
 interface ActiveStep {
   agentRunId: string
-  controller: AbortController
+  controller?: AbortController
+  handle: StepRunHandle
 }
 
 interface Runtime {
@@ -155,6 +160,7 @@ class PlanExecutorImplementation implements PlanExecutor {
   private readonly suspendedSessions = new Set<string>()
   private readonly interruptingSessions = new Set<string>()
   private readonly persistedTerminalRuns = new Set<string>()
+  private readonly stopRequests = new Map<string, Promise<PlanRunState>>()
 
   constructor(private readonly deps: PlanExecutorDependencies) {}
 
@@ -210,7 +216,10 @@ class PlanExecutorImplementation implements PlanExecutor {
     // An approved replacement must be durable before it becomes runnable in memory.
     // Other transitions retain their existing memory-authoritative recovery behavior.
     const writeBeforeMemory =
-      event.type === 'replace_remaining_steps' || event.type === 'step_launch_requested'
+      event.type === 'replace_remaining_steps' ||
+      event.type === 'step_launch_requested' ||
+      event.type === 'stop_requested' ||
+      event.type === 'step_stop_confirmed'
     if (writeBeforeMemory) await this.deps.store.write(state)
     // For other transitions memory stays authoritative if persistence fails.
     this.runtime.states.set(runId, state)
@@ -263,12 +272,80 @@ class PlanExecutorImplementation implements PlanExecutor {
     )
   }
 
-  private settle(runId: string, stepId: string, agentRunId: string, outcome: StepOutcome): void {
+  private async confirmStoppedStep(
+    runId: string,
+    stepId: string,
+    agentRunId: string
+  ): Promise<PlanRunState> {
+    const next = await this.apply(
+      runId,
+      { type: 'step_stop_confirmed', stepId, agentRunId, at: clockNow(this.deps.clock) },
+      false
+    )
+    this.runtime.active.get(runId)?.delete(stepId)
+    return next
+  }
+
+  private async settleUnconfirmedChild(
+    state: PlanRunState,
+    stepId: string,
+    active: ActiveStep,
+    outcome: StepOutcome,
+    rejected: boolean
+  ): Promise<PlanRunState> {
+    const step = state.steps[stepId]
+    const at = clockNow(this.deps.clock)
+    if (!outcome.ok && outcome.unconfirmed) {
+      const observed = active.handle.observe?.()
+      if (observed) this.watch(state.id, stepId, observed)
+      return !state.stopRequested && step.status === 'running' && step.requestId
+        ? this.apply(
+            state.id,
+            { type: 'step_launch_unknown', stepId, requestId: step.requestId, at },
+            false
+          )
+        : state
+    }
+    if (rejected) return state
+    if (state.stopRequested) return this.confirmStoppedStep(state.id, stepId, active.agentRunId)
+    if (!step.requestId) return state
+    const next = await this.apply(
+      state.id,
+      { type: 'step_launch_quiescent', stepId, requestId: step.requestId, at },
+      false
+    )
+    this.runtime.active.get(state.id)?.delete(stepId)
+    return next
+  }
+
+  private needsChildConfirmation(
+    state: PlanRunState,
+    stepId: string,
+    outcome: StepOutcome
+  ): boolean {
+    const step = state.steps[stepId]
+    return (
+      state.stopRequested === true ||
+      step?.status === 'unknown' ||
+      (!outcome.ok && outcome.unconfirmed === true && Boolean(step?.requestId))
+    )
+  }
+
+  private settle(
+    runId: string,
+    stepId: string,
+    agentRunId: string,
+    outcome: StepOutcome,
+    rejected = false
+  ): void {
     try {
       void this.enqueue(runId, async () => {
         const active = this.runtime.active.get(runId)?.get(stepId)
         const state = this.runtime.states.get(runId)
         if (!active || active.agentRunId !== agentRunId || !state) return state
+        if (rejected && this.stopRequests.has(runId)) return state
+        if (this.needsChildConfirmation(state, stepId, outcome))
+          return this.settleUnconfirmedChild(state, stepId, active, outcome, rejected)
         this.runtime.active.get(runId)?.delete(stepId)
         if (!this.canSettleStepStatus(state, stepId, outcome)) return state
         const at = clockNow(this.deps.clock)
@@ -305,7 +382,8 @@ class PlanExecutorImplementation implements PlanExecutor {
                       error.message
                     )
                   }
-                : { ok: false, error: errorText(error) }
+                : { ok: false, error: errorText(error) },
+              true
             )
         )
         .catch((error: unknown) => this.emitExecutorError(runId, error))
@@ -402,6 +480,7 @@ class PlanExecutorImplementation implements PlanExecutor {
     const state = requireState(this.runtime, runId)
     const step = state.spec.steps.find((candidate) => candidate.id === stepId)!
     if (!(await this.runPreflight(runId, stepId, step, state))) return
+    if (this.stopRequests.has(runId)) return
     const controller = new AbortController()
     const requestId = this.deps.requiresDurableLaunch?.(state.sessionId) ? randomUUID() : undefined
     if (requestId) {
@@ -474,7 +553,7 @@ class PlanExecutorImplementation implements PlanExecutor {
       )
       return
     }
-    this.runtime.active.get(runId)?.set(stepId, { agentRunId: handle.runId, controller })
+    this.runtime.active.get(runId)?.set(stepId, { agentRunId: handle.runId, controller, handle })
     this.watch(runId, stepId, handle)
     await this.apply(
       runId,
@@ -487,6 +566,7 @@ class PlanExecutorImplementation implements PlanExecutor {
     try {
       const state = requireState(this.runtime, runId)
       if (
+        this.stopRequests.has(runId) ||
         this.suspendedSessions.has(state.sessionId) ||
         this.interruptingSessions.has(state.sessionId)
       )
@@ -494,7 +574,12 @@ class PlanExecutorImplementation implements PlanExecutor {
       const selected = selectLaunchableSteps(state, { maxConcurrent: this.deps.maxConcurrent })
       for (const stepId of selected) {
         const current = requireState(this.runtime, runId)
-        if (current.status !== 'running' || this.interruptingSessions.has(current.sessionId)) break
+        if (
+          current.status !== 'running' ||
+          this.stopRequests.has(runId) ||
+          this.interruptingSessions.has(current.sessionId)
+        )
+          break
         if (current.steps[stepId]?.status === 'pending') await this.launch(runId, stepId)
       }
       if (selected.length && requireState(this.runtime, runId).status === 'running') {
@@ -509,11 +594,27 @@ class PlanExecutorImplementation implements PlanExecutor {
     return this.enqueue(runId, () => this.apply(runId, event))
   }
 
+  private assertNoUnconfirmedStop(sessionId: string): void {
+    for (const state of this.runtime.states.values()) {
+      if (state.sessionId !== sessionId || !['running', 'paused'].includes(state.status)) continue
+      if (state.stopRequested || this.stopRequests.has(state.id)) {
+        throw new Error('Wait for the previous plan to stop before starting a new plan.')
+      }
+      if (
+        state.spec.version === PLAN_SPEC_VERSION &&
+        Object.values(state.steps).some((step) => step.status === 'unknown')
+      ) {
+        throw new Error('Reconcile the previous plan’s unknown child before starting a new plan.')
+      }
+    }
+  }
+
   async start(
     spec: PlanSpec,
     sessionId: string,
     assertCurrent?: () => void
   ): Promise<PlanRunState> {
+    this.assertNoUnconfirmedStop(sessionId)
     // An unfinished legacy plan still owns its execution barrier. It cannot
     // be implicitly replaced with a broader V2 tool contract.
     for (const state of this.runtime.states.values()) {
@@ -548,6 +649,7 @@ class PlanExecutorImplementation implements PlanExecutor {
         // The first durable write commits approval. In production this write is
         // synchronous; a later prompt cancellation cannot revoke the committed run.
         assertCurrent?.()
+        this.assertNoUnconfirmedStop(sessionId)
         await this.deps.store.write(state)
         try {
           await this.deps.events.emit({ type: 'state_changed', state })
@@ -565,29 +667,82 @@ class PlanExecutorImplementation implements PlanExecutor {
     }
   }
 
-  async stop(runId: string): Promise<PlanRunState> {
-    return this.enqueue(runId, async () => {
+  stop(runId: string): Promise<PlanRunState> {
+    const pending = this.stopRequests.get(runId)
+    if (pending) return pending
+    const request = this.requestStop(runId).finally(() => this.stopRequests.delete(runId))
+    this.stopRequests.set(runId, request)
+    return request
+  }
+
+  private async requestStop(runId: string): Promise<PlanRunState> {
+    const { state, children } = await this.enqueue(runId, async () => {
       const state = requireState(this.runtime, runId)
       if (
         Object.values(state.steps).some(
           (step) =>
-            step.status === 'unknown' ||
+            (step.status === 'unknown' &&
+              (state.spec.version !== PLAN_SPEC_VERSION || !step.agentRunId)) ||
             step.status === 'launching' ||
-            (state.spec.version !== PLAN_SPEC_VERSION && step.status === 'running')
+            (step.status === 'running' &&
+              (state.spec.version !== PLAN_SPEC_VERSION || !step.agentRunId))
         )
       ) {
         throw new Error('An unresolved launch cannot be stopped safely.')
       }
-      const active = [...(this.runtime.active.get(runId)?.values() ?? [])]
-      await Promise.allSettled(
-        active.map(async ({ agentRunId, controller }) => {
-          controller.abort()
-          await this.deps.runner.stop(state.sessionId, agentRunId)
-        })
-      )
-      this.runtime.active.get(runId)?.clear()
-      return this.apply(runId, { type: 'stop', at: clockNow(this.deps.clock) }, false)
+      if (state.status === 'completed' || state.status === 'stopped') return { state, children: [] }
+      const next = state.stopRequested
+        ? state
+        : await this.apply(
+            runId,
+            {
+              type: state.spec.version === PLAN_SPEC_VERSION ? 'stop_requested' : 'stop',
+              at: clockNow(this.deps.clock)
+            },
+            false
+          )
+      const children = Object.entries(next.steps).flatMap(([stepId, step]) => {
+        const agentRunId = step.agentRunId
+        return (step.status === 'running' || step.status === 'unknown') && agentRunId
+          ? [{ agentRunId, active: this.observeStoppingChild(next, stepId, agentRunId) }]
+          : []
+      })
+      return { state: next, children }
     })
+    // Hold no executor lock while the worker processes cancellation. A child can
+    // confirm its exit even when the stop RPC fails or its response is delayed.
+    const requests = await Promise.allSettled(
+      children.map(async ({ agentRunId, active }) => {
+        if (active?.handle.requestStop) return active.handle.requestStop()
+        active?.controller?.abort()
+        await this.deps.runner.stop(state.sessionId, agentRunId)
+      })
+    )
+    for (const result of requests) {
+      if (result.status === 'rejected') await this.emitExecutorError(runId, result.reason)
+    }
+    return this.runtime.states.get(runId) ?? this.deps.store.read?.(state.sessionId, runId) ?? state
+  }
+
+  private observeStoppingChild(
+    state: PlanRunState,
+    stepId: string,
+    agentRunId: string
+  ): ActiveStep | undefined {
+    const active = this.runtime.active.get(state.id)
+    const existing = active?.get(stepId)
+    if (existing) return existing
+    try {
+      const handle = this.deps.runner.observe?.(state.sessionId, agentRunId)
+      if (!handle) return undefined
+      const child = { agentRunId, handle }
+      active?.set(stepId, child)
+      this.watch(state.id, stepId, handle)
+      return child
+    } catch {
+      // The persisted identity remains available for the next reconnect.
+      return undefined
+    }
   }
 
   async recover(state: PlanRunState): Promise<PlanRunState> {
@@ -615,7 +770,13 @@ class PlanExecutorImplementation implements PlanExecutor {
         runIds.map((runId) =>
           this.enqueue(runId, async () => {
             const state = this.runtime.states.get(runId)
-            if (!state || state.status === 'stopped' || state.status === 'completed') return
+            if (
+              !state ||
+              state.stopRequested ||
+              state.status === 'stopped' ||
+              state.status === 'completed'
+            )
+              return
             for (const stepId of Object.keys(state.steps)) {
               const step = this.runtime.states.get(runId)?.steps[stepId]
               if (!step || (step.status !== 'running' && step.status !== 'launching')) continue
@@ -641,6 +802,24 @@ class PlanExecutorImplementation implements PlanExecutor {
       stepId,
       requestId,
       at: clockNow(this.deps.clock)
+    })
+  }
+
+  async reconcileRequestedStop(
+    runId: string,
+    settled: (requestId: string, agentRunId: string) => boolean
+  ): Promise<void> {
+    await this.enqueue(runId, async () => {
+      const state = this.runtime.states.get(runId)
+      if (!state?.stopRequested) return
+      for (const [stepId, step] of Object.entries(state.steps)) {
+        if ((step.status !== 'running' && step.status !== 'unknown') || !step.agentRunId) continue
+        if (step.requestId && settled(step.requestId, step.agentRunId)) {
+          await this.confirmStoppedStep(runId, stepId, step.agentRunId)
+        } else {
+          this.observeStoppingChild(state, stepId, step.agentRunId)
+        }
+      }
     })
   }
 
@@ -680,7 +859,7 @@ class PlanExecutorImplementation implements PlanExecutor {
     for (const { id: stepId } of affected) {
       const active = runActive?.get(stepId)
       if (!active) continue
-      active.controller.abort()
+      active.controller?.abort()
       try {
         await Promise.resolve(this.deps.runner.stop(sessionId, active.agentRunId))
       } catch {

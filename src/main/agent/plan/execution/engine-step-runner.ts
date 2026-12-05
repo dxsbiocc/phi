@@ -36,7 +36,8 @@ function completionOutcome(run: AgentRunCompletion): StepOutcome {
     error: run.error ?? `Agent run ${run.id} ended with state ${run.state}.`,
     // A cancelled child is an interruption, not a failed attempt. Rebuilding the session
     // can cancel a background plan step without the executor's interrupt bookkeeping.
-    ...(run.state === 'cancelled' ? { cancelled: true as const } : {})
+    ...(run.state === 'cancelled' ? { cancelled: true as const } : {}),
+    ...(run.transportAbandoned ? { unconfirmed: true as const } : {})
   }
 }
 
@@ -78,15 +79,28 @@ class EngineStepRunner implements StepRunner {
     }
     if (input.signal.aborted) stop()
     else input.signal.addEventListener('abort', stop, { once: true })
-    const done = this.deps.completions
-      .expect(runtimeSessionId, runId)
-      .then(completionOutcome)
-      .finally(() => input.signal.removeEventListener('abort', stop))
-    return { runId, done }
+    const handle = this.observeInRuntime(runtimeSessionId, runId)
+    return {
+      ...handle,
+      done: handle.done.finally(() => input.signal.removeEventListener('abort', stop))
+    }
   }
 
   async stop(phiSessionId: string, runId: string): Promise<void> {
     await this.stopRuntimeRun(this.runtimeSessionId(phiSessionId), runId)
+  }
+
+  observe(phiSessionId: string, runId: string): StepRunHandle {
+    return this.observeInRuntime(this.runtimeSessionId(phiSessionId), runId)
+  }
+
+  private observeInRuntime(runtimeSessionId: string, runId: string): StepRunHandle {
+    return {
+      runId,
+      done: this.deps.completions.expect(runtimeSessionId, runId).then(completionOutcome),
+      requestStop: () => this.stopRuntimeRun(runtimeSessionId, runId),
+      observe: () => this.observeInRuntime(runtimeSessionId, runId)
+    }
   }
 }
 

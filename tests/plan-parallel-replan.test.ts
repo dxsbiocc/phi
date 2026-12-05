@@ -457,7 +457,16 @@ test('service allows replanning with parallel running steps, exposes previewRepl
   assert.deepEqual([...new Set(stopped)], ['agent-3'])
 
   const stoppedRun = await service.stop('phi-1', 'plan-svc')
-  assert.equal(stoppedRun.status, 'stopped')
+  assert.equal(stoppedRun.status, 'paused')
+  waiters.get(applied.steps.keep!.agentRunId!)!({
+    id: applied.steps.keep!.agentRunId!,
+    state: 'cancelled'
+  })
+  waiters.get(applied.steps.replacement!.agentRunId!)!({
+    id: applied.steps.replacement!.agentRunId!,
+    state: 'cancelled'
+  })
+  await waitFor(() => states.get('plan-svc')?.status === 'stopped')
   assert.equal(service.hasUnfinishedPlan('phi-1'), false)
 })
 
@@ -605,6 +614,8 @@ test('KernelPlanCoordinator exposes hasUnfinishedPlan, previewReplanImpact, and 
     })
 
     await coordinator.stop(sessionId, started.id)
+    agentRunCompletions.deliver(sessionId, { id: 'child-2', state: 'cancelled' })
+    await waitFor(() => !coordinator.hasUnfinishedPlan(sessionId))
     assert.equal(coordinator.hasUnfinishedPlan(sessionId), false)
   } finally {
     agentRunCompletions.abandonSession(sessionId, 'test cleanup')

@@ -186,6 +186,10 @@ export class KernelAgentRunCoordinator implements KernelAgentRunRuntime {
     return this.receipts.requestSettled(sessionId, requestId)
   }
 
+  childSettled(sessionId: string, requestId: string, runId: string): boolean {
+    return this.receipts.childSettled(sessionId, requestId, runId)
+  }
+
   async hasActive(sessionId: string): Promise<boolean> {
     if (!this.receipts.hasUnfinished(sessionId)) return false
     return (await this.list(sessionId)).some((run) =>

@@ -131,7 +131,8 @@ export interface PlanRunService {
   /** After recovery, releases unknown launches whose request is proven settled. */
   releaseSettledLaunches(
     phiSessionId: string,
-    settled: (requestId: string) => boolean
+    settled: (requestId: string) => boolean,
+    childSettled: (requestId: string, agentRunId: string) => boolean
   ): Promise<void>
   /** Evaluates upstream input staleness for a historical or active plan run (R15). */
   inspectStaleness(phiSessionId: string, runId: string): Promise<PlanStalenessReport | null>

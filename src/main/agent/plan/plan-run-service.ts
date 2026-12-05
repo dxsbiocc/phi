@@ -76,6 +76,7 @@ function canReplanState(state: PlanRunState): boolean {
   return (
     state.spec.version === PLAN_SPEC_VERSION &&
     state.status === 'paused' &&
+    !state.stopRequested &&
     !Object.values(state.steps).some(
       (step) => step.status === 'launching' || step.status === 'unknown'
     )
@@ -97,6 +98,7 @@ const RUNTIME_UNAVAILABLE_MESSAGE =
 function stateFingerprint(state: PlanRunState): string {
   return JSON.stringify([
     state.status,
+    state.stopRequested,
     state.replans,
     state.spec.steps.map((step) => [step.id, state.steps[step.id]?.status, step.agent])
   ])
@@ -197,6 +199,7 @@ class PlanRunServiceImplementation<
   private readonly replanRequests = new Map<string, PendingReplan>()
   private readonly replanAdmissions = new Set<string>()
   private readonly activeMutations = new Map<string, number>()
+  private readonly stopAdmissions = new Map<string, number>()
 
   constructor(
     private readonly executor: PlanExecutor,
@@ -226,6 +229,9 @@ class PlanRunServiceImplementation<
       )
     }
     const assertCurrent = (): void => {
+      if (this.stopAdmissions.has(phiSessionId)) {
+        throw new Error('Wait for the previous plan to stop before starting a new plan.')
+      }
       if (guard?.signal?.aborted) throw new Error('Plan review is no longer active.')
       guard?.assertCurrent()
       const runtimeSessionId = this.deps.resolveRuntimeSessionId(phiSessionId)
@@ -309,8 +315,25 @@ class PlanRunServiceImplementation<
   }
 
   async stop(phiSessionId: string, runId: string): Promise<PlanRunState> {
-    await this.dropReplanForStop(phiSessionId, runId)
-    return this.mutateRun(phiSessionId, runId, () => this.executor.stop(runId))
+    this.stopAdmissions.set(phiSessionId, (this.stopAdmissions.get(phiSessionId) ?? 0) + 1)
+    let admitting = true
+    const releaseAdmission = (): void => {
+      if (!admitting) return
+      admitting = false
+      const remaining = (this.stopAdmissions.get(phiSessionId) ?? 1) - 1
+      if (remaining) this.stopAdmissions.set(phiSessionId, remaining)
+      else this.stopAdmissions.delete(phiSessionId)
+    }
+    try {
+      await this.dropReplanForStop(phiSessionId, runId)
+      return await this.mutateRun(phiSessionId, runId, () => {
+        const stop = this.executor.stop(runId)
+        releaseAdmission()
+        return stop
+      })
+    } finally {
+      releaseAdmission()
+    }
   }
 
   /**
@@ -658,11 +681,21 @@ class PlanRunServiceImplementation<
 
   async releaseSettledLaunches(
     phiSessionId: string,
-    settled: (requestId: string) => boolean
+    settled: (requestId: string) => boolean,
+    childSettled: (requestId: string, agentRunId: string) => boolean
   ): Promise<void> {
     for (const state of await this.recoverSession(phiSessionId)) {
+      if (state.stopRequested) {
+        await this.executor.reconcileRequestedStop(state.id, childSettled)
+        continue
+      }
       for (const [stepId, step] of Object.entries(state.steps)) {
-        if (step.status !== 'unknown' || !step.requestId || !settled(step.requestId)) continue
+        if (step.status !== 'unknown' || !step.requestId) continue
+        const quiescent =
+          state.spec.version === PLAN_SPEC_VERSION && step.agentRunId
+            ? childSettled(step.requestId, step.agentRunId)
+            : settled(step.requestId)
+        if (!quiescent) continue
         await this.executor.confirmLaunchQuiescent(state.id, stepId, step.requestId)
       }
     }

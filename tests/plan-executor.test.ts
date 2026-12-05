@@ -95,6 +95,7 @@ function fixture(runner = new FakeRunner()): Fixture {
   const events: PlanExecutorEvent[] = []
   const order: string[] = []
   let tick = 0
+  let runId = 0
   const executor = createPlanExecutor({
     runner,
     store: {
@@ -114,7 +115,7 @@ function fixture(runner = new FakeRunner()): Fixture {
       }
     },
     clock: () => new Date(Date.UTC(2026, 0, 1, 0, 0, tick++)).toISOString(),
-    ids: () => 'plan-1'
+    ids: () => `plan-${++runId}`
   })
   return { executor, runner, writes, events, order }
 }
@@ -288,18 +289,49 @@ test('pause lets active work finish but gates dependents until resume', async ()
   assert.equal(app.runner.runs.length, 2)
 })
 
-test('stop aborts and cancels every running step', async () => {
+test('stop requests cancellation of every running step and waits for all confirmations', async () => {
   const app = fixture()
   await app.executor.start(spec([step('a'), step('b')]), 'session-1')
-  const stopped = await app.executor.stop('plan-1')
+  const pending = await app.executor.stop('plan-1')
   assert.deepEqual(app.runner.stopped, [
     { sessionId: 'session-1', runId: 'agent-1' },
     { sessionId: 'session-1', runId: 'agent-2' }
   ])
-  assert.equal(stopped.status, 'stopped')
+  assert.equal(pending.status, 'paused')
+  const cancelled: StepOutcome = { ok: false, error: 'cancelled', cancelled: true }
+  app.runner.runs[0]!.result.resolve(cancelled)
+  await waitFor(() => app.executor.get('plan-1')?.steps.a.status === 'cancelled')
+  assert.equal(app.executor.get('plan-1')?.status, 'paused')
+  await assert.rejects(
+    app.executor.start(spec([step('next')]), 'session-1'),
+    /previous plan to stop/
+  )
+  const independent = await app.executor.start(spec([step('independent')]), 'session-2')
+  assert.equal(independent.steps.independent.status, 'running')
+  app.runner.runs[1]!.result.resolve(cancelled)
+  await waitFor(() => app.executor.get('plan-1')?.status === 'stopped')
+  const stopped = app.executor.get('plan-1')!
   assert.equal(stopped.steps.a.status, 'cancelled')
   assert.equal(stopped.steps.b.status, 'cancelled')
-  assert.ok(app.runner.runs.every((run) => run.input.signal.aborted))
+  assert.deepEqual(
+    app.runner.runs.map((run) => run.input.signal.aborted),
+    [true, true, false]
+  )
+})
+
+test('a rejected completion observation cannot confirm an active stop', async () => {
+  const app = fixture()
+  await app.executor.start(spec([step('a')]), 'session-1')
+  app.runner.runs[0]!.result.reject(new Error('completion transport lost'))
+  await Promise.resolve()
+  await app.executor.stop('plan-1')
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  assert.equal(app.executor.get('plan-1')?.status, 'paused')
+  assert.equal(app.executor.get('plan-1')?.steps.a.agentRunId, 'agent-1')
+  await assert.rejects(
+    app.executor.start(spec([step('next')]), 'session-1'),
+    /previous plan to stop/
+  )
 })
 
 test('runner start throws and done rejects are converted into step failures', async () => {
@@ -893,7 +925,8 @@ test('durable stopped runs release executor state without waking follow-up execu
     ids: () => 'durable-run'
   })
   await executor.start(spec([step('a')]), 'session-1')
-  assert.equal((await executor.stop('durable-run')).status, 'stopped')
+  assert.equal((await executor.stop('durable-run')).status, 'paused')
+  runner.runs[0]!.result.resolve({ ok: false, error: 'cancelled', cancelled: true })
   await waitFor(() => executor.get('durable-run') === undefined)
   succeed(runner.runs[0]!)
   await new Promise<void>((resolve) => setImmediate(resolve))

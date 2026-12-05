@@ -151,7 +151,8 @@ export function createWorkerKernelAdapter(
             { sessionId }
           )
         }
-      })
+      }),
+    (sessionId, requestId, runId) => agentRuns.childSettled(sessionId, requestId, runId)
   )
   kernelServices.agentRuns = agentRuns
   kernelServices.plans = plans

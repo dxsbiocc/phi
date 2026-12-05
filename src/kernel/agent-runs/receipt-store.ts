@@ -556,6 +556,12 @@ export class KernelAgentRunReceiptStore {
     return this.sessions.has(sessionId) && (!state || Boolean(state.terminal))
   }
 
+  /** Only the matching child's observed terminal receipt can confirm a stop. */
+  childSettled(sessionId: string, requestId: string, runId: string): boolean {
+    const terminal = this.sessions.get(sessionId)?.requests.get(requestId)?.terminal
+    return !!terminal && terminal.runId === runId && terminal.status !== 'unknown'
+  }
+
   hasUnfinished(sessionId: string): boolean {
     return [...this.require(sessionId).requests.values()].some((state) => !state.terminal)
   }

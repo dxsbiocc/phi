@@ -1,7 +1,7 @@
 import type { AgentRunSnapshot } from '../../agents/registry'
 
 export type AgentRunCompletion = Pick<AgentRunSnapshot, 'id' | 'state'> &
-  Partial<Omit<AgentRunSnapshot, 'id' | 'state'>>
+  Partial<Omit<AgentRunSnapshot, 'id' | 'state'>> & { transportAbandoned?: true }
 
 export interface AgentRunCompletions {
   expect(runtimeSessionId: string, runId: string): Promise<AgentRunCompletion>
@@ -90,7 +90,13 @@ export function createAgentRunCompletions(
         if (sessionFromKey(key) !== runtimeSessionId) continue
         waiters.delete(key)
         const runId = key.slice(key.indexOf('\0') + 1)
-        waiter.resolve({ id: runId, state: 'cancelled', origin: 'host', error: reason })
+        waiter.resolve({
+          id: runId,
+          state: 'cancelled',
+          origin: 'host',
+          error: reason,
+          transportAbandoned: true
+        })
       }
       for (const key of cached.keys()) {
         if (sessionFromKey(key) === runtimeSessionId) cached.delete(key)

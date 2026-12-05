@@ -355,10 +355,17 @@ test('a request is settled when never accepted or terminal, not while it is open
     await first.accept('session-1', 'run_1', input('request-open'))
     assert.equal(first.requestSettled('session-1', 'request-open'), false)
     assert.equal(first.requestSettled('session-1', 'request-never-accepted'), true)
+    const registry = new AgentRunRegistry({ admission: admissionFor(first) })
+    const handle = await registry.start(input('request-finished'))
+    await first.finish('session-1', await handle.done)
     await first.closeSession('session-1')
 
     await second.openSession('session-1', f.sessionDir)
     assert.equal(second.requestSettled('session-1', 'request-open'), true, 'reopen settles it')
+    assert.equal(second.childSettled('session-1', 'request-open', 'run_1'), false)
+    assert.equal(second.childSettled('session-1', 'request-never-accepted', handle.id), false)
+    assert.equal(second.childSettled('session-1', 'request-finished', 'different-run'), false)
+    assert.equal(second.childSettled('session-1', 'request-finished', handle.id), true)
   } finally {
     await first.closeSession('session-1')
     await second.closeSession('session-1')

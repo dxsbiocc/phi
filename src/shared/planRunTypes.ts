@@ -283,6 +283,8 @@ export interface PlanRunState {
   status: PlanRunStatus
   steps: Record<string, PlanStepState>
   pause?: PlanRunPause
+  /** A stop was requested and at least one child still needs terminal confirmation. */
+  stopRequested?: true
   replans: number
   createdAt: string
   updatedAt: string
@@ -469,6 +471,8 @@ export type PlanRunEvent =
   | { type: 'resume'; at: string }
   | { type: 'retry_step'; stepId: string; guidance?: string; source?: 'user' | 'agent'; at: string }
   | { type: 'skip_step'; stepId: string; at: string }
+  | { type: 'stop_requested'; at: string }
+  | { type: 'step_stop_confirmed'; stepId: string; agentRunId: string; at: string }
   | { type: 'stop'; at: string }
   | { type: 'replace_remaining_steps'; spec: PlanSpec; at: string }
   | { type: 'recover_after_restart'; at: string }

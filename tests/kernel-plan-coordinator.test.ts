@@ -498,9 +498,17 @@ test('kernel plan skip and stop controls settle only their targeted run', async 
 
     await coordinator.openSession('stop-session')
     const stoppedRun = await coordinator.approved('stop-session', spec)
-    const stopped = await coordinator.stop('stop-session', stoppedRun.id)
-    assert.equal(stopped.status, 'stopped')
-    assert.equal(stopped.steps.only?.status, 'cancelled')
+    assert.equal((await coordinator.stop('stop-session', stoppedRun.id)).status, 'paused')
+    const stoppedChild = starts.find(({ sessionId }) => sessionId === 'stop-session')!
+    agentRunCompletions.deliver('stop-session', { id: stoppedChild.runId, state: 'cancelled' })
+    await eventually(
+      () => readPlanRun('stop-session', stoppedRun.id, agentDir)?.status === 'stopped',
+      'confirmed stop'
+    )
+    assert.equal(
+      (await coordinator.get('stop-session', stoppedRun.id))?.steps.only?.status,
+      'cancelled'
+    )
     assert.equal((await coordinator.get('skip-session', skippedRun.id))?.status, 'completed')
   } finally {
     coordinator.closeSession('skip-session')
@@ -508,6 +516,64 @@ test('kernel plan skip and stop controls settle only their targeted run', async 
     rmSync(agentDir, { recursive: true, force: true })
   }
 })
+
+for (const stopFails of [true, false]) {
+  test(`plan stop keeps ownership until terminal confirmation when ${stopFails ? 'the worker disconnects' : 'the worker only acknowledges'}`, async () => {
+    const agentDir = mkdtempSync(join(tmpdir(), 'phi-kernel-plan-stop-'))
+    const sessionId = `stop-confirmation-${stopFails ? 'disconnect' : 'ack'}`
+    const childIds: string[] = []
+    const coordinator = new KernelPlanCoordinator(
+      agentDir,
+      async (method) => {
+        if (method === 'agentRun.start') {
+          const runId = `${sessionId}-child-${childIds.length + 1}`
+          childIds.push(runId)
+          return { runId }
+        }
+        if (method === 'agentRun.stop') {
+          if (stopFails) throw new Error('Worker disconnected before confirming cancellation.')
+          return { ok: true }
+        }
+        throw new Error(`Unexpected worker method: ${method}`)
+      },
+      () => undefined
+    )
+    const spec: PlanSpec = { ...plan(), steps: [plan().steps[0]] }
+    try {
+      await coordinator.openSession(sessionId)
+      const run = await coordinator.approved(sessionId, spec)
+      const [childId] = childIds
+      const stopping = coordinator.stop(sessionId, run.id)
+      await assert.rejects(coordinator.approved(sessionId, spec), /stop|reconcil/i)
+      const pending = await stopping
+      assert.equal(pending.status, 'paused')
+      assert.equal(readPlanRun(sessionId, run.id, agentDir)?.steps['read-a'].agentRunId, childId)
+      assert.equal(coordinator.hasActiveWork(sessionId), true)
+      await assert.rejects(coordinator.approved(sessionId, spec), /stop|reconcil/i)
+      assert.deepEqual(childIds, [childId])
+
+      agentRunCompletions.abandonSession(sessionId, 'Synthetic disconnect')
+      await tick()
+      assert.equal(readPlanRun(sessionId, run.id, agentDir)?.status, 'paused')
+      await assert.rejects(coordinator.approved(sessionId, spec), /stop|reconcil/i)
+
+      agentRunCompletions.deliver(sessionId, { id: childId, state: 'cancelled' })
+      await eventually(
+        () => readPlanRun(sessionId, run.id, agentDir)?.status === 'stopped',
+        'stop confirmation'
+      )
+      assert.equal(coordinator.hasActiveWork(sessionId), false)
+      const next = await coordinator.approved(sessionId, spec)
+      assert.equal(next.status, 'running')
+      assert.equal(childIds.length, 2)
+    } finally {
+      agentRunCompletions.abandonSession(sessionId, 'Test ended')
+      coordinator.closeSession(sessionId)
+      await tick()
+      rmSync(agentDir, { recursive: true, force: true })
+    }
+  })
+}
 
 test('reopening releases unknown launches whose requests are settled and keeps the rest', async () => {
   const agentDir = mkdtempSync(join(tmpdir(), 'phi-kernel-plan-'))
@@ -552,6 +618,66 @@ test('reopening releases unknown launches whose requests are settled and keeps t
     rmSync(agentDir, { recursive: true, force: true })
   }
 })
+
+for (const stopRequested of [true, false]) {
+  test(`reopening needs the matching child receipt ${stopRequested ? 'for a pending stop' : 'after a disconnect'}`, async () => {
+    const agentDir = mkdtempSync(join(tmpdir(), 'phi-kernel-reopen-stop-'))
+    const sessionId = `reopen-stop-${stopRequested ? 'requested' : 'disconnect'}`
+    const requestId = 'persisted-request'
+    const childId = 'persisted-child'
+    const at = '2026-12-05T00:00:00.000Z'
+    let state = createPlanRunState({ id: 'persisted-plan', sessionId, spec: plan(), now: at })
+    state = reducePlanRun(state, { type: 'step_launch_requested', stepId: 'read-a', requestId, at })
+    state = reducePlanRun(state, {
+      type: 'step_launched',
+      stepId: 'read-a',
+      agentRunId: childId,
+      at
+    })
+    if (stopRequested) state = reducePlanRun(state, { type: 'stop_requested', at })
+    writePlanRun(state, agentDir)
+
+    let confirmedChild: string | undefined = 'different-child'
+    const coordinator = new KernelPlanCoordinator(
+      agentDir,
+      async (method) => {
+        assert.equal(method, 'agentRun.start')
+        return { runId: 'new-child' }
+      },
+      () => undefined,
+      () => true, // The startup journal may consider even an unknown receipt closed.
+      undefined,
+      undefined,
+      (owner, request, child) =>
+        owner === sessionId && request === requestId && child === confirmedChild
+    )
+    try {
+      await coordinator.openSession(sessionId)
+      const recovered = readPlanRun(sessionId, state.id, agentDir)!
+      assert.equal(recovered.status, 'paused')
+      assert.equal(recovered.stopRequested, stopRequested ? true : undefined)
+      assert.equal(recovered.steps['read-a'].status, stopRequested ? 'running' : 'unknown')
+      assert.equal(recovered.steps['read-a'].agentRunId, childId)
+      await assert.rejects(coordinator.approved(sessionId, plan()), /stop|reconcile/i)
+      if (stopRequested) await coordinator.interruptRunningSteps(sessionId)
+
+      confirmedChild = childId
+      coordinator.closeSession(sessionId)
+      await coordinator.openSession(sessionId)
+      const confirmed = readPlanRun(sessionId, state.id, agentDir)!
+      assert.equal(confirmed.status, stopRequested ? 'stopped' : 'paused')
+      assert.equal(confirmed.steps['read-a'].status, stopRequested ? 'cancelled' : 'interrupted')
+      if (!stopRequested)
+        assert.equal((await coordinator.stop(sessionId, state.id)).status, 'stopped')
+      assert.equal((await coordinator.approved(sessionId, plan())).status, 'running')
+    } finally {
+      agentRunCompletions.abandonSession(sessionId, 'Test ended')
+      coordinator.closeSession(sessionId)
+      await tick()
+      rmSync(agentDir, { recursive: true, force: true })
+    }
+  })
+}
 
 test('a cancelled child after session interruption is ignored instead of retried', async () => {
   const agentDir = mkdtempSync(join(tmpdir(), 'phi-kernel-plan-interrupt-'))
@@ -735,7 +861,7 @@ test('a cancelled child is settled as interrupted even when it bypasses session 
   }
 })
 
-test('a session cleanup that abandons a running child pauses the plan instead of retrying', async () => {
+test('abandoning a running child preserves ownership until its terminal event', async () => {
   const agentDir = mkdtempSync(join(tmpdir(), 'phi-kernel-plan-abandon-'))
   const sessionId = 'kernel-abandon-session'
   const starts: Array<{ runId: string }> = []
@@ -772,7 +898,7 @@ test('a session cleanup that abandons a running child pauses the plan instead of
     const run = await coordinator.approved(sessionId, single)
     assert.equal(starts.length, 1)
 
-    // Session cleanup resolves pending waiters as cancelled instead of delivering a run.
+    // Losing the watcher does not establish the child's status.
     agentRunCompletions.abandonSession(sessionId, 'Kernel session closed.')
 
     let state = await coordinator.get(sessionId, run.id)
@@ -781,10 +907,18 @@ test('a session cleanup that abandons a running child pauses the plan instead of
       state = await coordinator.get(sessionId, run.id)
     }
     assert.equal(state?.status, 'paused')
-    assert.equal(state?.steps.only?.status, 'interrupted')
+    assert.equal(state?.steps.only?.status, 'unknown')
     assert.equal(state?.steps.only?.attempts, 1)
-    assert.deepEqual(state?.pause, { reason: 'interrupted', stepId: 'only' })
+    assert.deepEqual(state?.pause, { reason: 'unknown', stepId: 'only' })
     assert.equal(starts.length, 1, 'an abandoned child must not be retried')
+    await assert.rejects(coordinator.approved(sessionId, single), /reconcile/i)
+    const stop = await coordinator.stop(sessionId, run.id)
+    assert.equal(stop.status, 'paused')
+    agentRunCompletions.deliver(sessionId, { id: starts[0].runId, state: 'cancelled' })
+    await eventually(
+      () => readPlanRun(sessionId, run.id, agentDir)?.status === 'stopped',
+      'confirmed stop after abandonment'
+    )
   } finally {
     coordinator.closeSession(sessionId)
     rmSync(agentDir, { recursive: true, force: true })

@@ -270,6 +270,7 @@ export const planRunStateSchema = z
       })
       .strict()
       .optional(),
+    stopRequested: z.literal(true).optional(),
     replans: z.number().int().nonnegative(),
     campaignId: boundedRoundIdSchema.optional(),
     roundIndex: z.number().int().min(1).max(99).optional(),

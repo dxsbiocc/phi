@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import type { AgentRunCompletion } from '../src/main/agent/plan/execution/agent-run-completions'
+import {
+  createAgentRunCompletions,
+  type AgentRunCompletion
+} from '../src/main/agent/plan/execution/agent-run-completions'
 import { createPlanRunState, reducePlanRun } from '../src/main/agent/plan/model/plan-run-state'
 import { createPlanRunService } from '../src/main/agent/plan/plan-run-service'
 import type {
@@ -186,6 +189,7 @@ test('stopping a running plan never emits a finish wake-up', async () => {
   const states = new Map<string, PlanRunState>()
   const stopped: string[] = []
   let wakes = 0
+  const completions = createAgentRunCompletions()
   const service = createPlanRunService({
     engine: {
       agentRuns: {
@@ -195,11 +199,7 @@ test('stopping a running plan never emits a finish wake-up', async () => {
         }
       }
     },
-    completions: {
-      expect: async () => new Promise(() => undefined),
-      deliver: () => false,
-      abandonSession: () => undefined
-    },
+    completions,
     resolveRuntimeSessionId: () => 'runtime-1',
     store: {
       write: (state) => {
@@ -220,8 +220,10 @@ test('stopping a running plan never emits a finish wake-up', async () => {
 
   await service.startFromApprovedPlan('phi-1', spec)
   const stoppedState = await service.stop('phi-1', 'plan-stop')
-  assert.equal(stoppedState.status, 'stopped')
-  assert.deepEqual(stopped, ['agent-1', 'agent-1'])
+  assert.equal(stoppedState.status, 'paused')
+  completions.deliver('runtime-1', { id: 'agent-1', state: 'cancelled' })
+  await until(() => states.get('plan-stop')?.status === 'stopped')
+  assert.deepEqual(stopped, ['agent-1'])
   assert.equal(wakes, 0)
 })
 
@@ -418,6 +420,7 @@ test('stop uses the runtime captured by the running step after disposal', async 
   const stoppedIn: string[] = []
   const timelineTypes: string[] = []
   let runtimeSessionId: string | null = 'runtime-1'
+  const completions = createAgentRunCompletions()
   const service = createPlanRunService({
     engine: {
       agentRuns: {
@@ -427,11 +430,7 @@ test('stop uses the runtime captured by the running step after disposal', async 
         }
       }
     },
-    completions: {
-      expect: async () => new Promise(() => undefined),
-      deliver: () => false,
-      abandonSession: () => undefined
-    },
+    completions,
     resolveRuntimeSessionId: () => runtimeSessionId,
     store: {
       write: (state) => {
@@ -458,7 +457,9 @@ test('stop uses the runtime captured by the running step after disposal', async 
   runtimeSessionId = null
   const state = await service.stop('phi-1', 'plan-stop-disposed')
 
-  assert.equal(state.status, 'stopped')
+  assert.equal(state.status, 'paused')
+  completions.deliver('runtime-1', { id: 'agent-1', state: 'cancelled' })
+  await until(() => timelineTypes.at(-1) === 'plan_run_finished')
   assert.deepEqual(stoppedIn, ['runtime-1'])
   assert.equal(timelineTypes.at(-1), 'plan_run_finished')
   assert.equal(timelineTypes.filter((type) => type === 'plan_run_finished').length, 1)

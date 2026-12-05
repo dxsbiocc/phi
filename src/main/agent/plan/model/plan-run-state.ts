@@ -477,7 +477,60 @@ function reduceStop(state: PlanRunState, at: string): PlanRunState {
       step.status === 'running' ? { ...step, status: 'cancelled', finishedAt: at } : step
     ])
   )
-  return { ...state, status: 'stopped', steps, pause: undefined, updatedAt: at }
+  const stopped: PlanRunState = {
+    ...state,
+    status: 'stopped',
+    steps,
+    pause: undefined,
+    updatedAt: at
+  }
+  delete stopped.stopRequested
+  return stopped
+}
+
+function reduceRequestedStop(
+  state: PlanRunState,
+  event: Extract<PlanRunEvent, { type: 'step_stop_confirmed' }>
+): PlanRunState {
+  const current = requireStep(state, event.stepId)
+  requireStepStatus(event.stepId, current, ['running', 'unknown'])
+  if (current.agentRunId !== event.agentRunId)
+    transitionError('INVALID_STEP_TRANSITION', 'Stop confirmation does not match the active child.')
+  const next = withStep(
+    state,
+    event.stepId,
+    { ...current, status: 'cancelled', finishedAt: event.at },
+    event.at
+  )
+  const remaining = state.spec.steps.find(({ id }) => pendingStopChild(next.steps[id]))
+  return remaining
+    ? { ...next, pause: { reason: 'unknown', stepId: remaining.id } }
+    : reduceStop(next, event.at)
+}
+
+function pendingStopChild(step: PlanStepState | undefined): boolean {
+  return !!step?.agentRunId && (step.status === 'running' || step.status === 'unknown')
+}
+
+function requestedStopTransition(state: PlanRunState, event: PlanRunEvent): PlanRunState {
+  if (state.stopRequested) {
+    if (event.type === 'step_stop_confirmed') return reduceRequestedStop(state, event)
+    if (event.type === 'recover_after_restart' || event.type === 'stop_requested') return state
+    transitionError('INVALID_RUN_STATUS', 'Wait for the active plan children to stop.')
+  }
+  if (event.type !== 'stop_requested') {
+    transitionError('INVALID_RUN_STATUS', 'The plan has no pending stop request.')
+  }
+  const active = state.spec.steps.find(({ id }) => pendingStopChild(state.steps[id]))
+  return active
+    ? {
+        ...state,
+        status: 'paused',
+        stopRequested: true,
+        pause: { reason: 'unknown', stepId: active.id },
+        updatedAt: event.at
+      }
+    : reduceStop(state, event.at)
 }
 function comparableStep(step: PlanStep): unknown[] {
   return [
@@ -686,6 +739,12 @@ export function reducePlanRun(state: PlanRunState, event: PlanRunEvent): PlanRun
       pause: { reason: 'user' }
     })
   }
+  if (
+    state.stopRequested ||
+    event.type === 'stop_requested' ||
+    event.type === 'step_stop_confirmed'
+  )
+    return requestedStopTransition(state, event)
   if (isLaunchEvent(event))
     return finishIfComplete(settleRunStatus(reduceLaunchEvent(state, event)))
   let next: PlanRunState
@@ -890,6 +949,19 @@ function validTerminalSteps(status: PlanRunStatus, steps: Record<string, PlanSte
     )
   return true
 }
+
+function parseStopRequested(
+  value: unknown,
+  pause: PlanRunPause | undefined,
+  steps: Record<string, PlanStepState>
+): boolean | null {
+  if (value === undefined) return false
+  return value === true &&
+    pause?.reason === 'unknown' &&
+    Object.values(steps).some(pendingStopChild)
+    ? true
+    : null
+}
 export function validatePlanRunState(value: unknown): PlanRunState | null {
   if (!isRecord(value) || !validRunHeader(value)) return null
   const roundErrors: string[] = []
@@ -907,6 +979,8 @@ export function validatePlanRunState(value: unknown): PlanRunState | null {
   const pause = value.pause === undefined ? undefined : parsePause(value.pause)
   if (pause === null || (value.status === 'paused') !== Boolean(pause)) return null
   if (!validTerminalSteps(value.status as PlanRunStatus, steps)) return null
+  const stopRequested = parseStopRequested(value.stopRequested, pause, steps)
+  if (stopRequested === null) return null
   return {
     id: value.id as string,
     sessionId: value.sessionId as string,
@@ -915,6 +989,7 @@ export function validatePlanRunState(value: unknown): PlanRunState | null {
     status: value.status as PlanRunStatus,
     steps,
     ...(pause ? { pause } : {}),
+    ...(stopRequested ? { stopRequested: true } : {}),
     replans: value.replans as number,
     createdAt: value.createdAt as string,
     updatedAt: value.updatedAt as string

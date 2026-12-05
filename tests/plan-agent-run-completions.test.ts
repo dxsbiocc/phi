@@ -51,7 +51,8 @@ test('abandonSession cancels only matching waiters without rejecting', async () 
     id: 'run-1',
     state: 'cancelled',
     origin: 'host',
-    error: 'disposed'
+    error: 'disposed',
+    transportAbandoned: true
   })
   completions.deliver('runtime-2', completed('run-2'))
   assert.equal((await second).state, 'done')
