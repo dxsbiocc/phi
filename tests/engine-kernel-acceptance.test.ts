@@ -688,18 +688,17 @@ test(
     await f.createSession('review-b', { workMode: 'auto', phiAgents: true })
     const structuredPlan = (id: string): Record<string, unknown> => ({
       version: 1,
-      goal: `Review ${id}`,
-      steps: [
-        {
-          id: `step-${id}`,
-          title: `Step ${id}`,
-          instructions: `Inspect ${id}`,
-          acceptance: `${id} is inspected`,
-          dependsOn: [],
-          access: 'read',
-          capabilities: ['read']
-        }
-      ]
+      goal: `Review the input and reference for ${id}`,
+      // Auto mode only requests a structured review for multi-step plans.
+      steps: ['input', 'reference'].map((source) => ({
+        id: `step-${id}-${source}`,
+        title: `Inspect ${source}`,
+        instructions: `Inspect the ${source} for ${id}`,
+        acceptance: `The ${source} for ${id} is inspected`,
+        dependsOn: [],
+        access: 'read',
+        capabilities: ['read']
+      }))
     })
 
     f.provider.enqueue(

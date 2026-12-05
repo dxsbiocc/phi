@@ -291,7 +291,9 @@ async function startSocketKernel(
 
   const root = dirname(base.agentDir)
   const modelGateway = await startLoopbackNativeGateway(base.model)
-  const runtimeDirectory = mkdtempSync(join(tmpdir(), 'phi-k-persist-'))
+  // The isolated macOS TMPDIR can exceed the Unix socket path limit.
+  const socketTempDirectory = process.platform === 'darwin' ? '/tmp' : tmpdir()
+  const runtimeDirectory = mkdtempSync(join(socketTempDirectory, 'phi-k-persist-'))
   chmodSync(runtimeDirectory, 0o700)
   const socketPath = join(runtimeDirectory, 'kernel.sock')
   const tokenFilePath = join(runtimeDirectory, 'kernel.token')
