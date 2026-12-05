@@ -653,6 +653,124 @@ test(
 )
 
 test(
+  'Kernel holds a streamed plan entry for tool approval and asks separately for plan review',
+  { timeout: 45_000 },
+  async (t) => {
+    const f = await createKernelFixture({
+      hostCapabilities: ['workMode.selected', 'planReview.request']
+    })
+    t.after(() => f.close())
+    const frames: KernelEventFrame[] = []
+    const output = join(f.cwd, 'offline-plan-output.txt')
+    let selections = 0
+    let reviews = 0
+    f.client.registerHostCapability('workMode.selected', ({ execute, reason }) => {
+      assert.equal(execute, true)
+      selections += 1
+      return { ok: true, mode: 'plan_execute', reason }
+    })
+    f.client.registerHostCapability('planReview.request', ({ steps }) => {
+      assert.equal(steps?.version, 2)
+      assert.equal(steps?.steps.length, 2)
+      reviews += 1
+      return { decision: 'cancel' }
+    })
+    t.after(f.client.onEvent((frame) => frames.push(frame)))
+
+    async function pendingApproval(sessionId: string, toolName: string): Promise<KernelEventFrame> {
+      const find = (): KernelEventFrame | undefined =>
+        frames.find(
+          (frame) =>
+            frame.sessionId === sessionId &&
+            frame.type === 'approval.requested' &&
+            record(frame.payload).toolName === toolName
+        )
+      await eventually(() => find() !== undefined, `${toolName} approval`)
+      const frame = find()
+      assert.ok(frame)
+      assert.equal(
+        frames.some((entry) => {
+          if (entry.sessionId !== sessionId || entry.type !== 'session.event') return false
+          const payload = record(entry.payload)
+          return payload.type === 'tool_execution_start' && payload.toolName === toolName
+        }),
+        false
+      )
+      return frame
+    }
+
+    const spec = {
+      version: 2,
+      goal: 'Inspect synthetic input and report its count',
+      steps: [
+        {
+          id: 'inspect-input',
+          title: 'Inspect input',
+          instructions: 'Read synthetic input.',
+          acceptance: 'Input checked.',
+          dependsOn: []
+        },
+        {
+          id: 'write-report',
+          title: 'Write report',
+          instructions: 'Write the result.',
+          acceptance: 'Result saved.',
+          dependsOn: ['inspect-input'],
+          writes: ['offline-plan-output.txt']
+        }
+      ]
+    }
+    // The loopback provider reconstructs the observed tool-only SSE shape with synthetic inputs.
+    const enter = {
+      tool: { name: 'enter_plan_mode', args: { execute: true, reason: 'Review two steps first.' } }
+    }
+    for (const decision of ['denied', 'approved'] as const) {
+      const id = `offline-plan-${decision}`
+      await f.createSession(id, { workMode: 'auto', enableToolApproval: true, phiAgents: true })
+      const sessionId = f.kernelSessionId(id)
+      assert.ok(sessionId)
+      if (decision === 'approved') {
+        f.provider.enqueue(
+          enter,
+          { tool: { name: 'propose_plan_steps', args: spec } },
+          { text: 'Review cancelled.' }
+        )
+      } else {
+        f.provider.enqueue(enter, { text: 'Plan mode denied.' })
+      }
+      const prompt = f.sessions.prompt({ sessionId: id, text: 'Prepare a two-step plan.' })
+      void prompt.catch(() => undefined)
+      const initial = await pendingApproval(sessionId, 'enter_plan_mode')
+      assert.equal(selections, 0)
+      assert.equal(reviews, 0)
+      await f.client.request(
+        'approval.respond',
+        { approvalId: String(record(initial.payload).approvalId), decision },
+        { sessionId }
+      )
+      if (decision === 'approved') {
+        const proposal = await pendingApproval(sessionId, 'propose_plan_steps')
+        assert.equal(selections, 1)
+        assert.equal(reviews, 0)
+        await f.client.request(
+          'approval.respond',
+          { approvalId: String(record(proposal.payload).approvalId), decision },
+          { sessionId }
+        )
+      }
+      const state = await prompt
+      assert.equal(
+        messageText(state.messages?.at(-1)),
+        decision === 'approved' ? 'Review cancelled.' : 'Plan mode denied.'
+      )
+      assert.equal(selections, decision === 'approved' ? 1 : 0)
+      assert.equal(reviews, decision === 'approved' ? 1 : 0)
+      assert.equal(existsSync(output), false)
+    }
+  }
+)
+
+test(
   'A07 two kernel plan reviews remain isolated when one run is cancelled',
   { timeout: 45_000 },
   async (t) => {
