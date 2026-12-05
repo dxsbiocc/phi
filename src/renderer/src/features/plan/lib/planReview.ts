@@ -11,144 +11,21 @@ import {
   PLAN_STEP_CAPABILITIES,
   planStepAccessFromCapabilities,
   resolvePlanStepCapabilities,
-  type PlanReplanParallelImpact,
+  LEGACY_PLAN_SPEC_VERSION,
+  PLAN_SPEC_VERSION,
   type PlanSpec,
   type PlanStep,
-  type PlanStepAccess,
   type PlanStepCapability
 } from '../../../../../shared/planRunTypes'
+import { planCopy } from './planCopy'
 
-export type BlockedDowngradeStep = {
-  id: string
-  index: number
-  title: string
-}
-
-export type StepAccessToggleOutcome =
-  | {
-      kind: 'ignored'
-      accessOverrides: Record<string, PlanStepAccess>
-    }
-  | {
-      kind: 'updated'
-      accessOverrides: Record<string, PlanStepAccess>
-    }
-  | {
-      kind: 'blocked_downgrade'
-      accessOverrides: Record<string, PlanStepAccess>
-      blockedStep: BlockedDowngradeStep
-    }
-
-export function canStepDowngradeToRead(step: Pick<PlanStep, 'writes' | 'checks'>): boolean {
-  return !(step.writes?.length || step.checks?.length)
-}
-
-export function isStepAccessEditable(
-  step: Pick<PlanStep, 'id' | 'agent'>,
-  lockedStepIds?: ReadonlySet<string>
-): boolean {
-  if (step.agent === 'ScientificAudit') return false
-  if (lockedStepIds?.has(step.id)) return false
-  return true
-}
-
-export function collectLockedReplanStepIds(
-  replanImpact?: Pick<
-    PlanReplanParallelImpact,
-    'preservedRunningSteps' | 'affectedRunningSteps' | 'lockedStepIds'
-  > | null
-): Set<string> {
-  const locked = new Set<string>()
-  if (!replanImpact) return locked
-  for (const id of replanImpact.lockedStepIds ?? []) locked.add(id)
-  for (const item of replanImpact.preservedRunningSteps ?? []) locked.add(item.id)
-  for (const item of replanImpact.affectedRunningSteps ?? []) locked.add(item.id)
-  return locked
-}
-
-export function toggleStepAccessOverride(
-  currentOverrides: Readonly<Record<string, PlanStepAccess>>,
-  step: Pick<PlanStep, 'id' | 'title' | 'agent' | 'access' | 'writes' | 'checks'>,
-  index: number,
-  lockedStepIds?: ReadonlySet<string>
-): StepAccessToggleOutcome {
-  if (!isStepAccessEditable(step, lockedStepIds)) {
-    return { kind: 'ignored', accessOverrides: { ...currentOverrides } }
-  }
-  const effectiveAccess = currentOverrides[step.id] ?? step.access
-  const nextAccess: PlanStepAccess = effectiveAccess === 'read' ? 'write' : 'read'
-
-  if (nextAccess === 'read' && step.access === 'write' && !canStepDowngradeToRead(step)) {
-    return {
-      kind: 'blocked_downgrade',
-      accessOverrides: { ...currentOverrides },
-      blockedStep: { id: step.id, index: index + 1, title: step.title }
-    }
-  }
-
-  const nextOverrides: Record<string, PlanStepAccess> = { ...currentOverrides }
-  if (nextAccess === step.access) delete nextOverrides[step.id]
-  else nextOverrides[step.id] = nextAccess
-  return { kind: 'updated', accessOverrides: nextOverrides }
-}
-
-/** Compute and write are independent switches; read is mandatory and cannot be toggled. */
-export type PlanCapabilityOverrides = Record<string, PlanStepCapability[]>
-
-export function effectivePlanStepCapabilities(
-  step: Pick<PlanStep, 'id' | 'access' | 'capabilities'>,
-  capabilityOverrides?: Readonly<PlanCapabilityOverrides>,
-  accessOverrides?: Readonly<Record<string, PlanStepAccess>>
-): PlanStepCapability[] {
-  const explicit =
-    capabilityOverrides && Object.hasOwn(capabilityOverrides, step.id)
-      ? capabilityOverrides[step.id]
-      : undefined
-  if (explicit) return explicit
-  const capabilities = resolvePlanStepCapabilities(step)
-  const legacy =
-    accessOverrides && Object.hasOwn(accessOverrides, step.id)
-      ? accessOverrides[step.id]
-      : undefined
-  return legacy === undefined
-    ? capabilities
-    : PLAN_STEP_CAPABILITIES.filter((capability) =>
-        capability === 'write' ? legacy === 'write' : capabilities.includes(capability)
-      )
-}
-
-export type CapabilityToggleOutcome =
-  | { kind: 'ignored' | 'updated'; capabilityOverrides: PlanCapabilityOverrides }
-  | {
-      kind: 'blocked_downgrade'
-      capabilityOverrides: PlanCapabilityOverrides
-      blockedStep: BlockedDowngradeStep
-    }
-
-export function toggleStepCapabilityOverride(
-  current: Readonly<PlanCapabilityOverrides>,
-  step: PlanStep,
-  capability: Exclude<PlanStepCapability, 'read'>,
-  index: number,
-  lockedStepIds?: ReadonlySet<string>
-): CapabilityToggleOutcome {
-  if (!isStepAccessEditable(step, lockedStepIds))
-    return { kind: 'ignored', capabilityOverrides: { ...current } }
-  const effective = effectivePlanStepCapabilities(step, current)
-  if (capability === 'write' && effective.includes('write') && step.writes?.length) {
-    return {
-      kind: 'blocked_downgrade',
-      capabilityOverrides: { ...current },
-      blockedStep: { id: step.id, index: index + 1, title: step.title }
-    }
-  }
-  const next = PLAN_STEP_CAPABILITIES.filter((item) =>
-    item === capability ? !effective.includes(item) : effective.includes(item)
-  )
-  const overrides = { ...current }
-  if (next.join(',') === resolvePlanStepCapabilities(step).join(',')) delete overrides[step.id]
-  else overrides[step.id] = next
-  return { kind: 'updated', capabilityOverrides: overrides }
+// Only archived V1 review events may carry these capability summaries.
+export function legacyPlanStepCapabilities(
+  step: Pick<PlanStep, 'access' | 'capabilities'>
+): string {
+  return resolvePlanStepCapabilities(step)
+    .map((capability) => planCopy.legacyStepCapabilityLabels[capability])
+    .join(' · ')
 }
 
 function readCapabilityList(value: unknown): PlanStepCapability[] | undefined {
@@ -160,69 +37,6 @@ function readCapabilityList(value: unknown): PlanStepCapability[] | undefined {
   )
     return undefined
   return PLAN_STEP_CAPABILITIES.filter((capability) => value.includes(capability))
-}
-
-export function normalizePlanCapabilityOverrides(
-  overrides?: Readonly<PlanCapabilityOverrides>,
-  plan?: Pick<PlanSpec, 'steps'>
-): PlanCapabilityOverrides | undefined {
-  if (!overrides) return undefined
-  const byId = plan ? new Map(plan.steps.map((step) => [step.id, step])) : undefined
-  const result: PlanCapabilityOverrides = Object.create(null)
-  for (const [id, raw] of Object.entries(overrides)) {
-    if (!id || id.length > 40) continue
-    const capabilities = readCapabilityList(raw)
-    if (!capabilities) continue
-    if (byId) {
-      const step = byId.get(id)
-      if (
-        !step ||
-        !isStepAccessEditable(step) ||
-        (step.writes?.length && !capabilities.includes('write'))
-      )
-        continue
-      if (capabilities.join(',') === resolvePlanStepCapabilities(step).join(',')) continue
-    }
-    result[id] = capabilities
-  }
-  return Object.keys(result).length ? { ...result } : undefined
-}
-
-export function formatPlanAccessStepCopy(
-  template: string,
-  stepNumber: number,
-  title: string
-): string {
-  return template.replace('{step}', String(stepNumber)).replace('{title}', title)
-}
-
-export function appendPlanRevisionSuggestion(currentNote: string, suggestion: string): string {
-  const trimmedSuggestion = suggestion.trim()
-  if (!trimmedSuggestion) return currentNote
-  if (currentNote.includes(trimmedSuggestion)) return currentNote
-  const base = currentNote.trimEnd()
-  return base.length > 0 ? `${base}\n${trimmedSuggestion}` : trimmedSuggestion
-}
-
-export function normalizePlanAccessOverrides(
-  accessOverrides?: Readonly<Record<string, PlanStepAccess>>,
-  plan?: Pick<PlanSpec, 'steps'>
-): Record<string, PlanStepAccess> | undefined {
-  if (!accessOverrides) return undefined
-  const stepById = plan ? new Map(plan.steps.map((step) => [step.id, step])) : undefined
-  const normalized: Record<string, PlanStepAccess> = {}
-  for (const [stepId, access] of Object.entries(accessOverrides)) {
-    if (!stepId || stepId.length > 40) continue
-    if (access !== 'read' && access !== 'write') continue
-    if (stepById) {
-      const original = stepById.get(stepId)
-      if (!original || original.agent === 'ScientificAudit') continue
-      if (original.access === access) continue
-      if (access === 'read' && !canStepDowngradeToRead(original)) continue
-    }
-    normalized[stepId] = access
-  }
-  return Object.keys(normalized).length > 0 ? normalized : undefined
 }
 
 function readStringList(value: unknown): string[] | undefined {
@@ -253,23 +67,26 @@ function optionalStepArrays(value: Record<string, unknown>): Partial<PlanStep> {
   return extra
 }
 
-function planStepFromUnknown(value: unknown): PlanStep | null {
+function planStepFromUnknown(value: unknown, version: PlanSpec['version']): PlanStep | null {
   if (!isRecord(value)) return null
   if (
     typeof value.id !== 'string' ||
     typeof value.title !== 'string' ||
     typeof value.instructions !== 'string' ||
     typeof value.acceptance !== 'string' ||
-    (value.access !== 'read' && value.access !== 'write') ||
     !Array.isArray(value.dependsOn) ||
     !value.dependsOn.every((id) => typeof id === 'string')
   )
+    return null
+  const legacy = version === LEGACY_PLAN_SPEC_VERSION
+  const access = value.access === 'read' || value.access === 'write' ? value.access : undefined
+  if (legacy ? !access : Object.hasOwn(value, 'access') || Object.hasOwn(value, 'capabilities'))
     return null
   const capabilities =
     value.capabilities === undefined ? undefined : readCapabilityList(value.capabilities)
   if (
     value.capabilities !== undefined &&
-    (!capabilities || planStepAccessFromCapabilities(capabilities) !== value.access)
+    (!capabilities || planStepAccessFromCapabilities(capabilities) !== access)
   )
     return null
   return {
@@ -277,7 +94,7 @@ function planStepFromUnknown(value: unknown): PlanStep | null {
     title: value.title,
     instructions: value.instructions,
     acceptance: value.acceptance,
-    access: value.access,
+    ...(access ? { access } : {}),
     ...(capabilities ? { capabilities } : {}),
     dependsOn: value.dependsOn,
     ...optionalStepArrays(value)
@@ -285,9 +102,15 @@ function planStepFromUnknown(value: unknown): PlanStep | null {
 }
 
 function planSpecFromUnknown(value: unknown): PlanSpec | undefined {
-  if (!isRecord(value) || value.version !== 1 || typeof value.goal !== 'string') return undefined
+  if (
+    !isRecord(value) ||
+    (value.version !== LEGACY_PLAN_SPEC_VERSION && value.version !== PLAN_SPEC_VERSION) ||
+    typeof value.goal !== 'string'
+  )
+    return undefined
+  const version = value.version
   if (!Array.isArray(value.steps) || value.steps.length === 0) return undefined
-  const steps = value.steps.map(planStepFromUnknown)
+  const steps = value.steps.map((step) => planStepFromUnknown(step, version))
   if (steps.some((step) => step === null)) return undefined
   const researchQuestion = value.researchQuestion
   if (researchQuestion !== undefined && !isResearchQuestion(researchQuestion)) return undefined
@@ -300,7 +123,7 @@ function planSpecFromUnknown(value: unknown): PlanSpec | undefined {
     ? (value.hypotheses.filter(isRecord) as unknown as PlanSpec['hypotheses'])
     : undefined
   return {
-    version: 1,
+    version,
     goal: value.goal,
     ...(researchQuestion ? { researchQuestion } : {}),
     ...(deliverables !== undefined ? { deliverables } : {}),
@@ -313,33 +136,11 @@ function planSpecFromUnknown(value: unknown): PlanSpec | undefined {
 export function planReviewResponse(
   requestId: string,
   decision: 'approve' | 'revise',
-  note = '',
-  accessOverrides?: Readonly<Record<string, PlanStepAccess>>,
-  capabilityOverrides?: Readonly<PlanCapabilityOverrides>
+  note = ''
 ): AgentUserInteractionResponse {
   const answers: AgentUserInteractionAnswer[] = [
     { questionIndex: 0, question: 'plan_review', kind: 'option', answer: decision }
   ]
-  const normalizedOverrides =
-    decision === 'approve' ? normalizePlanAccessOverrides(accessOverrides) : undefined
-  if (normalizedOverrides) {
-    answers.push({
-      questionIndex: 1,
-      question: 'plan_access_overrides',
-      kind: 'custom',
-      answer: JSON.stringify(normalizedOverrides)
-    })
-  }
-  const normalizedCapabilities =
-    decision === 'approve' ? normalizePlanCapabilityOverrides(capabilityOverrides) : undefined
-  if (normalizedCapabilities) {
-    answers.push({
-      questionIndex: answers.length,
-      question: 'plan_capability_overrides',
-      kind: 'custom',
-      answer: JSON.stringify(normalizedCapabilities)
-    })
-  }
   return {
     requestId,
     answers,
@@ -411,7 +212,8 @@ export function applyPlanReviewDecision(
   if (index >= 0) {
     const original = items[index] as PlanReviewItem
     const updated =
-      (status === 'approved' || status === 'approval_requested') && original.steps
+      (status === 'approved' || status === 'approval_requested') &&
+      original.steps?.version === LEGACY_PLAN_SPEC_VERSION
         ? {
             ...original.steps,
             steps: original.steps.steps.map((step) => {
@@ -425,12 +227,14 @@ export function applyPlanReviewDecision(
                   ? event.accessOverrides[step.id]
                   : undefined
               if (!explicit && legacy !== 'read' && legacy !== 'write') return step
-              if (!isStepAccessEditable(step)) return step
+              if (step.agent === 'ScientificAudit') return step
               const capabilities =
                 explicit ??
-                effectivePlanStepCapabilities(step, undefined, {
-                  [step.id]: legacy as PlanStepAccess
-                })
+                PLAN_STEP_CAPABILITIES.filter((capability) =>
+                  capability === 'write'
+                    ? legacy === 'write'
+                    : resolvePlanStepCapabilities(step).includes(capability)
+                )
               return { ...step, access: planStepAccessFromCapabilities(capabilities), capabilities }
             })
           }

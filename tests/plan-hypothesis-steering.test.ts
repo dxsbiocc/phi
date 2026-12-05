@@ -28,14 +28,13 @@ function makeStep(id: string, overrides: Partial<PlanStep> = {}): PlanStep {
     instructions: `Execute ${id}`,
     acceptance: `Verify ${id}`,
     dependsOn: [],
-    access: 'read',
     ...overrides
   }
 }
 
 test('validatePlanSpec accepts valid round metadata and hypothesis lineage fields', () => {
   const result = validatePlanSpec({
-    version: 1,
+    version: 2,
     goal: 'Follow up on donor-paired IFN mechanism',
     researchQuestion: 'Does JAK/STAT inhibition abolish the donor-paired ISG signature?',
     campaignId: ' camp-ifn-001 ',
@@ -82,7 +81,7 @@ test('validatePlanSpec accepts valid round metadata and hypothesis lineage field
 
 test('validatePlanSpec rejects invalid round fields and hypothesis lineage fields', () => {
   const result = validatePlanSpec({
-    version: 1,
+    version: 2,
     goal: 'Invalid round metadata test',
     campaignId: 'bad\ncampaign',
     roundIndex: 0,
@@ -117,7 +116,7 @@ test('validatePlanSpec rejects invalid round fields and hypothesis lineage field
   assert.match(joined, /hypotheses\[1\]\.parentHypothesisId must be at most 64 characters/)
 
   const overMaxRound = validatePlanSpec({
-    version: 1,
+    version: 2,
     goal: 'Round 100 rejected',
     roundIndex: 100,
     steps: [makeStep('s1')]
@@ -127,14 +126,14 @@ test('validatePlanSpec rejects invalid round fields and hypothesis lineage field
 
 test('resolvePlanRoundMetadata assigns Round 1, inherits campaignId and increments roundIndex, and leaves non-research plans untouched', () => {
   const plainSpec: PlanSpec = {
-    version: 1,
+    version: 2,
     goal: 'Format utility script',
     steps: [makeStep('s1')]
   }
   assert.deepEqual(resolvePlanRoundMetadata(plainSpec, 'run-plain'), {})
 
   const round1Spec: PlanSpec = {
-    version: 1,
+    version: 2,
     goal: 'Initial hypothesis screen',
     hypotheses: [{ id: 'h1', statement: 'Primary mechanism', selected: true, origin: 'initial' }],
     steps: [makeStep('s1', { hypothesisIds: ['h1'] })]
@@ -146,7 +145,7 @@ test('resolvePlanRoundMetadata assigns Round 1, inherits campaignId and incremen
 
   const previousRuns = [{ id: 'run-1', campaignId: 'run-1', roundIndex: 1 }]
   const branchASpec: PlanSpec = {
-    version: 1,
+    version: 2,
     goal: 'Follow-up branch A',
     parentRunId: 'run-1',
     hypotheses: [
@@ -161,7 +160,7 @@ test('resolvePlanRoundMetadata assigns Round 1, inherits campaignId and incremen
     steps: [makeStep('s1', { hypothesisIds: ['h1-a'] })]
   }
   const branchBSpec: PlanSpec = {
-    version: 1,
+    version: 2,
     goal: 'Follow-up branch B',
     parentRunId: 'run-1',
     hypotheses: [
@@ -186,7 +185,7 @@ test('resolvePlanRoundMetadata assigns Round 1, inherits campaignId and incremen
   })
 
   const round3Spec: PlanSpec = {
-    version: 1,
+    version: 2,
     goal: 'Third round off branch A',
     parentRunId: 'run-2a',
     steps: [makeStep('s1')]
@@ -237,7 +236,7 @@ test('createPlanRunService auto-inherits campaignId and increments roundIndex ac
   })
 
   const round1 = await service.startFromApprovedPlan('phi-1', {
-    version: 1,
+    version: 2,
     goal: 'Round 1 cohort test',
     hypotheses: [{ id: 'h1', statement: 'H1 initial', selected: true, origin: 'initial' }],
     steps: [makeStep('s1', { hypothesisIds: ['h1'] })]
@@ -247,7 +246,7 @@ test('createPlanRunService auto-inherits campaignId and increments roundIndex ac
   assert.equal(round1.parentRunId, undefined)
 
   const round2a = await service.startFromApprovedPlan('phi-1', {
-    version: 1,
+    version: 2,
     goal: 'Round 2 branch A',
     parentRunId: round1.id,
     hypotheses: [
@@ -266,7 +265,7 @@ test('createPlanRunService auto-inherits campaignId and increments roundIndex ac
   assert.equal(round2a.parentRunId, 'run-r1')
 
   const round2b = await service.startFromApprovedPlan('phi-1', {
-    version: 1,
+    version: 2,
     goal: 'Round 2 branch B',
     parentRunId: round1.id,
     hypotheses: [
@@ -302,7 +301,7 @@ test('planRunTimelineSnapshot attaches round metadata, verdicts, lineage, and bo
   const plainState = createPlanRunState({
     id: 'plain-1',
     sessionId: 'sess-1',
-    spec: { version: 1, goal: 'Plain task', steps: [makeStep('s1')] },
+    spec: { version: 2, goal: 'Plain task', steps: [makeStep('s1')] },
     now: '2026-12-03T00:00:00.000Z'
   })
   const plainSnapshot = planRunTimelineSnapshot(plainState)
@@ -313,7 +312,7 @@ test('planRunTimelineSnapshot attaches round metadata, verdicts, lineage, and bo
   assert.equal(summarizeRunHypothesesForTimeline(plainState), undefined)
 
   const spec: PlanSpec = {
-    version: 1,
+    version: 2,
     goal: 'Test refined mechanism in round 2',
     researchQuestion: 'Which pathway mediates treatment response?',
     campaignId: 'camp-1',
@@ -344,7 +343,6 @@ test('planRunTimelineSnapshot attaches round metadata, verdicts, lineage, and bo
     ],
     steps: [
       makeStep('s1', {
-        access: 'write',
         writes: ['results/a.tsv', 'results/b.tsv'],
         hypothesisIds: ['h1', 'h2']
       })
@@ -536,7 +534,7 @@ test('buildCampaignRoundChain groups multi-round campaigns and assigns A/B branc
 
 test('compilePlanProvenanceReport preserves origin, parentHypothesisId, and round metadata in markdown, and continuation prompt includes steering note', () => {
   const spec: PlanSpec = {
-    version: 1,
+    version: 2,
     goal: 'Round 2 sensitivity validation',
     researchQuestion: 'Does controlling donor eliminate the batch artifact?',
     campaignId: 'camp-donor-1',
@@ -607,7 +605,7 @@ test('compilePlanProvenanceReport preserves origin, parentHypothesisId, and roun
   const plainState = createPlanRunState({
     id: 'run-plain',
     sessionId: 'sess-1',
-    spec: { version: 1, goal: 'Plain task', steps: [makeStep('s1')] },
+    spec: { version: 2, goal: 'Plain task', steps: [makeStep('s1')] },
     now: '2026-12-03T00:00:00.000Z'
   })
   const plainPrompt = planRunContinuationPrompt([

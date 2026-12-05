@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 
 import type { KernelProtocolClient } from '../../src/main/agent/engine/kernel-client'
-import type { PlanSpec } from '../../src/shared/planRunTypes'
+import { PLAN_SPEC_VERSION, type PlanSpec } from '../../src/shared/planRunTypes'
 import { record, type ModelReply, type ScenarioClient } from './harness'
 
 type Step = <T>(name: string, action: () => Promise<T>) => Promise<T>
@@ -27,7 +27,7 @@ async function eventually(check: () => boolean | Promise<boolean>, label: string
 
 function originalPlan(): PlanSpec {
   return {
-    version: 1,
+    version: PLAN_SPEC_VERSION,
     goal: 'Inspect two inputs and produce a verified result',
     steps: [
       {
@@ -36,7 +36,7 @@ function originalPlan(): PlanSpec {
         instructions: 'Inspect input A.',
         acceptance: 'A is understood.',
         dependsOn: [],
-        access: 'read'
+        agent: 'PlanInspect'
       },
       {
         id: 'read-b',
@@ -44,7 +44,7 @@ function originalPlan(): PlanSpec {
         instructions: 'Inspect input B.',
         acceptance: 'B is understood.',
         dependsOn: [],
-        access: 'read'
+        agent: 'PlanInspect'
       },
       {
         id: 'write-result',
@@ -52,7 +52,6 @@ function originalPlan(): PlanSpec {
         instructions: 'Write the combined result.',
         acceptance: 'The result exists.',
         dependsOn: ['read-a', 'read-b'],
-        access: 'write',
         writes: ['result.txt']
       }
     ]
@@ -71,7 +70,7 @@ function replacementPlan(): PlanSpec {
         instructions: 'Verify the completed read evidence and report the outcome.',
         acceptance: 'The result is verified.',
         dependsOn: ['read-a', 'read-b'],
-        access: 'read'
+        agent: 'PlanInspect'
       }
     ]
   }

@@ -17,11 +17,10 @@ import { startSessionAgentRun } from '../src/main/agent/engine/in-process/agent-
 import { createAgentRunCompletions } from '../src/main/agent/plan/execution/agent-run-completions'
 import { createEngineStepRunner } from '../src/main/agent/plan/execution/engine-step-runner'
 import { createPlanExecutor } from '../src/main/agent/plan/execution/plan-executor'
-import { createPlanRunState } from '../src/main/agent/plan/model/plan-run-state'
 import type { PlanSpec } from '../src/shared/planRunTypes'
 
 const validPlan: PlanSpec = {
-  version: 1,
+  version: 2,
   goal: 'Inspect the supplied notes',
   steps: [
     {
@@ -29,8 +28,7 @@ const validPlan: PlanSpec = {
       title: 'Inspect notes',
       instructions: 'Read source.txt.',
       acceptance: 'Report the content.',
-      access: 'read',
-      capabilities: ['read'],
+      agent: 'PlanInspect',
       dependsOn: []
     }
   ]
@@ -84,7 +82,7 @@ async function fixture(
           handler({ toolCallId: 'denied', toolName: 'write', input: { path: 'output.txt' } }),
           {
             block: true,
-            reason: 'Tool is unavailable under the approved plan step capabilities.'
+            reason: 'Tool is unavailable under this read-only agent role.'
           }
         )
       }
@@ -131,7 +129,7 @@ async function fixture(
   }
   return {
     runner: createAgentRunner({
-      agent: 'PlanStep',
+      agent: 'PlanInspect',
       cwd: process.cwd(),
       createSession: async () => session
     }),
@@ -149,10 +147,9 @@ test('trusted guard blocks fake completed/partial/empty reports without correcti
     const { runner, prompts } = await fixture({ text })
     const registry = new AgentRunRegistry()
     const run = await registry.start({
-      agent: 'PlanStep',
+      agent: 'PlanInspect',
       task: 'Inspect',
-      access: 'read',
-      capabilities: ['read'],
+      planStep: true,
       researchQuestion: question,
       runner,
       origin: 'host',
@@ -182,10 +179,9 @@ test('neither an unrelated later successful read nor an earlier parallel tool ca
   ] as const) {
     const { runner } = await fixture(options)
     const run = await registry.start({
-      agent: 'PlanStep',
+      agent: 'PlanInspect',
       task: 'Inspect',
-      access: 'read',
-      capabilities: ['read'],
+      planStep: true,
       runner,
       origin: 'host',
       background: true
@@ -197,12 +193,12 @@ test('neither an unrelated later successful read nor an earlier parallel tool ca
 test('ordinary untrusted errors do not acquire host-blocked authority', async () => {
   const registry = new AgentRunRegistry()
   const { runner } = await fixture({
-    throwMessage: 'The requested tool is unavailable under the approved step capabilities.'
+    throwMessage: 'The requested tool is unavailable for the selected agent role.'
   })
   const run = await registry.start({
-    agent: 'PlanStep',
+    agent: 'PlanInspect',
     task: 'Inspect',
-    access: 'read',
+    planStep: true,
     runner,
     origin: 'host',
     background: true
@@ -220,7 +216,7 @@ test('an unavailable approved agent and a guard-blocked run pause after one atte
     const { runner, prompts } = await fixture()
     sessions.set(sessionId, {
       agentRuns: registry,
-      agentRunners: new Map(available ? [['PlanStep', runner]] : [])
+      agentRunners: new Map(available ? [['PlanInspect', runner]] : [])
     } as unknown as SessionEntry)
     t.after(() => sessions.delete(sessionId))
     registry.subscribe({
@@ -262,47 +258,6 @@ test('an unavailable approved agent and a guard-blocked run pause after one atte
       /Deterministically blocked/
     )
   }
-})
-
-test('legacy capability contradictions pause before model launch on recovery', async () => {
-  const old = structuredClone(validPlan)
-  delete old.steps[0].capabilities
-  old.steps[0].instructions = 'Write output.txt.'
-  let starts = 0
-  const executor = createPlanExecutor({
-    runner: {
-      async start() {
-        starts += 1
-        throw new Error('unexpected launch')
-      },
-      stop() {
-        return undefined
-      }
-    },
-    store: {
-      write() {
-        return undefined
-      }
-    },
-    events: {
-      emit() {
-        return undefined
-      }
-    },
-    clock: () => new Date().toISOString(),
-    ids: () => 'unused'
-  })
-  const restored = createPlanRunState({
-    id: 'old',
-    sessionId: 's',
-    spec: old,
-    now: new Date().toISOString()
-  })
-  const paused = await executor.recover(restored)
-  assert.equal(paused.status, 'paused')
-  assert.equal(paused.steps.notes.attempts, 0)
-  assert.equal(paused.steps.notes.report?.status, 'blocked')
-  assert.equal(starts, 0)
 })
 
 function simulateHardLoop(
@@ -364,9 +319,9 @@ test('host loop hard-stop suppresses blind retry even after unrelated success, b
     })
     const registry = new AgentRunRegistry()
     const run = await registry.start({
-      agent: 'PlanStep',
+      agent: 'PlanInspect',
       task: 'Inspect',
-      access: 'read',
+      planStep: true,
       runner,
       origin: 'host',
       background: true

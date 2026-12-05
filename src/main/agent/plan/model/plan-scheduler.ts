@@ -1,5 +1,7 @@
 import {
   PLAN_DEFAULT_MAX_CONCURRENT,
+  PLAN_SPEC_VERSION,
+  isSystemReadOnlyPlanAgent,
   type PlanRunState,
   type PlanStep
 } from '../../../../shared/planRunTypes'
@@ -9,9 +11,8 @@ export interface PlanSchedulerOptions {
 }
 
 function mayWrite(step: PlanStep): boolean {
-  // Access is the validated legacy projection. Treat either declaration as
-  // mutating defensively if they ever disagree in recovered in-memory state.
-  return step.access === 'write' || step.capabilities?.includes('write') === true
+  // Only the system-owned, runtime-enforced reader roles can share the workspace.
+  return !isSystemReadOnlyPlanAgent(step.agent)
 }
 
 function dependenciesSatisfied(state: PlanRunState, step: PlanStep): boolean {
@@ -30,7 +31,7 @@ export function selectLaunchableSteps(
   state: PlanRunState,
   options: PlanSchedulerOptions = {}
 ): string[] {
-  if (state.status !== 'running') return []
+  if (state.spec.version !== PLAN_SPEC_VERSION || state.status !== 'running') return []
 
   let activeReaders = 0
   for (const step of state.spec.steps) {

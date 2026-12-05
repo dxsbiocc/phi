@@ -22,7 +22,7 @@ test('PlanRunService wires objective post-step checks when resolveProjectRoot is
   try {
     mkdirSync(join(projectRoot, 'results'), { recursive: true })
     const spec: PlanSpec = {
-      version: 1,
+      version: 2,
       goal: 'Produce validated summary table',
       steps: [
         {
@@ -31,7 +31,6 @@ test('PlanRunService wires objective post-step checks when resolveProjectRoot is
           instructions: 'Write results/summary.tsv',
           acceptance: 'Summary table exists and has required columns',
           dependsOn: [],
-          access: 'write',
           checks: [
             {
               kind: 'table_schema',
@@ -141,7 +140,7 @@ test('PlanRunService wires cross-step scientific compatibility preflight before 
     })
 
     const spec: PlanSpec = {
-      version: 1,
+      version: 2,
       goal: 'Run differential expression on count matrix',
       steps: [
         {
@@ -150,7 +149,6 @@ test('PlanRunService wires cross-step scientific compatibility preflight before 
           instructions: 'Run DE model on counts.tsv',
           acceptance: 'DE results written',
           dependsOn: [],
-          access: 'write',
           inputContracts: [
             {
               path: 'counts.tsv',
@@ -226,7 +224,7 @@ test('PlanRunService persists step evidence fingerprints, detects staleness, and
     })
 
     const spec: PlanSpec = {
-      version: 1,
+      version: 2,
       goal: 'Analyze counts and build summary',
       steps: [
         {
@@ -235,7 +233,7 @@ test('PlanRunService persists step evidence fingerprints, detects staleness, and
           instructions: 'Read counts.tsv',
           acceptance: 'Done',
           dependsOn: [],
-          access: 'read',
+          agent: 'PlanInspect',
           inputContracts: [{ path: 'counts.tsv', requiredMatrixSemantics: ['raw_counts'] }]
         },
         {
@@ -243,8 +241,7 @@ test('PlanRunService persists step evidence fingerprints, detects staleness, and
           title: 'Plot summary',
           instructions: 'Plot normalized counts',
           acceptance: 'Done',
-          dependsOn: ['step-1'],
-          access: 'write'
+          dependsOn: ['step-1']
         },
         {
           id: 'step-independent',
@@ -252,7 +249,7 @@ test('PlanRunService persists step evidence fingerprints, detects staleness, and
           instructions: 'Check metadata',
           acceptance: 'Done',
           dependsOn: [],
-          access: 'read'
+          agent: 'PlanInspect'
         }
       ]
     }

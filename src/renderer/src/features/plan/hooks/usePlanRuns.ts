@@ -14,6 +14,7 @@ import {
 import type { PlanRunState, PlanRunTimelineSnapshot } from '../../../../../shared/planRunTypes'
 import type { AgentEventSummary, RendererApi } from '../../../types'
 import {
+  isLegacyPlanRun,
   latestPlanRun,
   planRunSnapshot,
   planRunSnapshotFromUnknown,
@@ -428,7 +429,7 @@ function usePlanReplanActions(context: ReplanActionContext): PlanReplanActions {
   const serverReplan = useServerPendingReplan(
     api,
     sessionId,
-    run?.status === 'paused' ? run.id : undefined,
+    run?.status === 'paused' && !isLegacyPlanRun(run) ? run.id : undefined,
     setError
   )
   const replanPending = Boolean(
@@ -443,7 +444,15 @@ function usePlanReplanActions(context: ReplanActionContext): PlanReplanActions {
     setError(null)
   }, [cancellationKey, serverReplan, setError])
   const replan = useCallback(async (): Promise<void> => {
-    if (!sessionId || !run || !onReplanPrompt || pendingAction !== null || replanPending) return
+    if (
+      !sessionId ||
+      !run ||
+      isLegacyPlanRun(run) ||
+      !onReplanPrompt ||
+      pendingAction !== null ||
+      replanPending
+    )
+      return
     const actionSession = sessionId
     const actionRun = run.id
     const key = `replan:${actionRun}`
@@ -539,7 +548,7 @@ function usePlanRunActions(
       key: string,
       action: (session: string, runId: string) => Promise<PlanRunState>
     ): Promise<PlanRunState | null> => {
-      if (!sessionId || !run) return null
+      if (!sessionId || !run || (key !== 'stop' && isLegacyPlanRun(run))) return null
       const actionSession = sessionId
       setPending({ sessionId: actionSession, key })
       setError(null)

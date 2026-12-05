@@ -1,5 +1,7 @@
 import {
   KERNEL_HOST_CAPABILITY_REGISTRY,
+  PLAN_EXECUTION_V2_PROTOCOL_MINOR,
+  requiresPlanExecutionV2,
   type HostProgressFrame,
   type HostRequestFrame,
   type HostResponseFrame,
@@ -18,6 +20,7 @@ export interface HostController<Connection> {
   readonly connection: Connection
   readonly generation: number
   readonly capabilities: ReadonlySet<string>
+  readonly protocolMinor: number
 }
 
 interface PendingHostRequest<Connection> {
@@ -103,7 +106,7 @@ export class KernelHostRequestManager<Connection> {
   ): Promise<JsonValue> {
     const prepared = this.prepareRequest(capability, params, context)
     if ('code' in prepared) return Promise.reject(prepared)
-    const controllerError = this.controllerError(capability, delivery.controller)
+    const controllerError = this.controllerError(capability, params, delivery.controller)
     if (controllerError) return Promise.reject(controllerError)
     return this.enqueue(
       prepared,
@@ -156,6 +159,7 @@ export class KernelHostRequestManager<Connection> {
 
   private controllerError(
     capability: string,
+    params: JsonValue,
     controller: HostController<Connection> | undefined
   ): ProtocolError | undefined {
     if (
@@ -166,6 +170,16 @@ export class KernelHostRequestManager<Connection> {
         'CAPABILITY_UNAVAILABLE',
         'The requested host capability is not registered.',
         { reason: 'host_capability_not_declared', capability }
+      )
+    }
+    if (
+      controller &&
+      controller.protocolMinor < PLAN_EXECUTION_V2_PROTOCOL_MINOR &&
+      requiresPlanExecutionV2(capability, params)
+    ) {
+      return makeProtocolError(
+        'VERSION_UNSUPPORTED',
+        'V2 plan review requires a newer host protocol.'
       )
     }
     if (controller && !this.options.isCurrent(controller.connection, controller.generation)) {
@@ -326,6 +340,18 @@ export class KernelHostRequestManager<Connection> {
   resume(controller: HostController<Connection>): void {
     for (const [id, pending] of this.pending) {
       if (pending.connection) continue
+      if (
+        controller.protocolMinor < PLAN_EXECUTION_V2_PROTOCOL_MINOR &&
+        requiresPlanExecutionV2(pending.frame.capability, pending.frame.params)
+      ) {
+        this.cancel(
+          id,
+          pending,
+          'V2 plan review requires a newer host protocol.',
+          'CAPABILITY_UNAVAILABLE'
+        )
+        continue
+      }
       if (!controller.capabilities.has(pending.frame.capability)) {
         this.cancel(id, pending, 'reconnected host omitted capability', 'CAPABILITY_UNAVAILABLE')
         continue

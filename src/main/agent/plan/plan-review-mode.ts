@@ -1,4 +1,4 @@
-import type { PlanSpec, PlanStepAccess, PlanStepCapability } from '../../../shared/planRunTypes'
+import { PLAN_SPEC_VERSION, type PlanSpec } from '../../../shared/planRunTypes'
 
 export type PlanReviewDecision = 'approve' | 'revise' | 'cancel'
 
@@ -11,8 +11,6 @@ export type PlanReviewProposal = {
 export type PlanReviewChoice = {
   decision: PlanReviewDecision
   note?: string
-  accessOverrides?: Record<string, PlanStepAccess>
-  capabilityOverrides?: Record<string, PlanStepCapability[]>
 }
 
 type PlanModeState = {
@@ -140,11 +138,14 @@ const SINGLE_STEP_AUTO_EXIT_MESSAGE =
 
 function isSingleSubstantiveStepProposal(input: unknown): boolean {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return false
-  const steps = (input as { steps?: unknown }).steps
+  const proposal = input as { version?: unknown; steps?: unknown }
+  if (proposal.version !== PLAN_SPEC_VERSION) return false
+  const steps = proposal.steps
   if (!Array.isArray(steps) || steps.length === 0) return false
   let substantiveCount = 0
   for (const step of steps) {
     if (!step || typeof step !== 'object' || Array.isArray(step)) return false
+    if (Object.hasOwn(step, 'access') || Object.hasOwn(step, 'capabilities')) return false
     const agent = (step as { agent?: unknown }).agent
     if (agent === SCIENTIFIC_AUDIT_AGENT_NAME) continue
     substantiveCount += 1

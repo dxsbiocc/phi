@@ -12,7 +12,7 @@ import type {
 } from '../src/shared/planRunTypes'
 
 const spec: PlanSpec = {
-  version: 1,
+  version: 2,
   goal: 'Recover and control a plan',
   steps: [
     {
@@ -20,8 +20,7 @@ const spec: PlanSpec = {
       title: 'Step A',
       instructions: 'Do A',
       acceptance: 'A is done',
-      dependsOn: [],
-      access: 'read'
+      dependsOn: []
     }
   ]
 }
@@ -228,15 +227,14 @@ test('stopping a running plan never emits a finish wake-up', async () => {
 
 test('timeline events use bounded snapshots while continuation keeps the full state', async () => {
   const largeSpec: PlanSpec = {
-    version: 1,
+    version: 2,
     goal: `Summarize ${'goal'.repeat(200)}`,
     steps: Array.from({ length: 20 }, (_, index) => ({
       id: `step-${index + 1}`,
       title: `Step ${index + 1}`,
       instructions: `Do not persist this instruction ${index + 1}`,
       acceptance: `Do not persist this acceptance ${index + 1}`,
-      dependsOn: [],
-      access: 'read' as const
+      dependsOn: []
     }))
   }
   const states = new Map<string, PlanRunState>()
@@ -318,7 +316,7 @@ test('timeline events use bounded snapshots while continuation keeps the full st
 
 test('later steps never fall back to a disposed runtime session', async () => {
   const dependentSpec: PlanSpec = {
-    version: 1,
+    version: 2,
     goal: 'Do two dependent steps',
     steps: [
       { ...spec.steps[0]!, dependsOn: [] },
@@ -327,8 +325,7 @@ test('later steps never fall back to a disposed runtime session', async () => {
         title: 'Step B',
         instructions: 'Do B',
         acceptance: 'B is done',
-        dependsOn: ['step-a'],
-        access: 'read'
+        dependsOn: ['step-a']
       }
     ]
   }
@@ -465,4 +462,80 @@ test('stop uses the runtime captured by the running step after disposal', async 
   assert.deepEqual(stoppedIn, ['runtime-1'])
   assert.equal(timelineTypes.at(-1), 'plan_run_finished')
   assert.equal(timelineTypes.filter((type) => type === 'plan_run_finished').length, 1)
+})
+
+test('legacy unfinished plans can be viewed and stopped, but not woken, mutated or replaced', async () => {
+  const original = createPlanRunState({
+    id: 'legacy',
+    sessionId: 'phi-1',
+    spec: {
+      ...spec,
+      version: 1,
+      steps: spec.steps.map((step) => ({ ...step, access: 'read' as const }))
+    },
+    now: '2026-10-23T00:00:00.000Z'
+  })
+  const states = new Map([['legacy', original]])
+  const timeline: Array<Record<string, unknown>> = []
+  let starts = 0
+  let entered = 0
+  const service = createPlanRunService({
+    engine: {
+      agentRuns: {
+        start: async () => {
+          starts += 1
+          return { runId: 'agent-new' }
+        },
+        stop: async () => undefined
+      }
+    },
+    enterReplanMode: async () => {
+      entered += 1
+    },
+    resolveRuntimeSessionId: () => 'runtime-1',
+    store: {
+      write: (state) => {
+        states.set(state.id, state)
+      },
+      read: (_sessionId, runId) => states.get(runId) ?? null,
+      list: () => [...states.values()],
+      listUnfinished: () =>
+        [...states.values()].filter(
+          (state) => state.status === 'running' || state.status === 'paused'
+        )
+    },
+    timeline: {
+      append: (_sessionId, event) => {
+        timeline.push(event)
+        return event
+      },
+      broadcast: () => undefined
+    },
+    continueConversation: () => assert.fail('legacy recovery must not wake the model'),
+    logError: (error) => assert.fail(String(error)),
+    clock: () => '2026-10-23T00:00:02.000Z',
+    ids: () => 'new'
+  })
+  const legacy = await service.get('phi-1', 'legacy')
+  assert.equal(legacy?.spec.version, 1)
+  assert.equal(legacy?.status, 'paused')
+  assert.equal(service.hasUnfinishedPlan('phi-1'), true)
+  assert.equal(starts, 0)
+  const snapshot = timeline.at(-1)?.state as PlanRunTimelineSnapshot
+  assert.equal(snapshot.specVersion, 1)
+  assert.equal(snapshot.steps[0]?.access, 'read')
+  await assert.rejects(service.resume('phi-1', 'legacy'), /legacy plans are read-only/i)
+  await assert.rejects(
+    service.retryStep('phi-1', 'legacy', 'step-a'),
+    /legacy plans are read-only/i
+  )
+  await assert.rejects(service.skipStep('phi-1', 'legacy', 'step-a'), /legacy plans are read-only/i)
+  await assert.rejects(service.requestReplan('phi-1', 'legacy'), /legacy plans are read-only/i)
+  await assert.rejects(service.startFromApprovedPlan('phi-1', spec), /legacy plan/i)
+  assert.equal(await service.createDerivedRerunPlan('phi-1', 'legacy'), null)
+  assert.equal(entered, 0)
+  assert.equal(starts, 0)
+  assert.equal((await service.stop('phi-1', 'legacy')).status, 'stopped')
+  assert.equal(service.hasUnfinishedPlan('phi-1'), false)
+  assert.equal(starts, 0)
 })

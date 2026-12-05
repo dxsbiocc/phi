@@ -15,7 +15,7 @@ import type { PlanSpec } from '../src/shared/planRunTypes'
 
 function baseSpec(references?: string[]): PlanSpec {
   return {
-    version: 1,
+    version: 2,
     goal: 'Test literature grounding',
     literatureReview: {
       needed: true,
@@ -29,7 +29,7 @@ function baseSpec(references?: string[]): PlanSpec {
         instructions: 'Read files',
         acceptance: 'Verified',
         dependsOn: [],
-        access: 'read'
+        agent: 'PlanInspect'
       }
     ]
   }

@@ -30,9 +30,9 @@ import {
   summarizeSpecialistRuntimeError
 } from './research-handoff'
 
+import { PLAN_INSPECT_STEP_AGENT } from '../../../shared/planRunTypes'
 import { errorMessage } from '../../../shared/errorCodes'
 import { hostBlockedReport, PlanHostBlockedError } from './plan-host-block'
-import type { PlanStepCapability } from '../../../shared/planRunTypes'
 
 export type AgentRunState = 'queued' | 'running' | 'done' | 'error' | 'cancelled'
 export type FinalAgentRunState = Extract<AgentRunState, 'done' | 'error' | 'cancelled'>
@@ -100,8 +100,7 @@ export type AgentRunFn = (request: AgentRunRequest) => Promise<AgentRunResult>
 
 export interface AgentLaunchInput {
   agent: string
-  access?: 'read' | 'write'
-  capabilities?: PlanStepCapability[]
+  planStep?: true
   displayName?: string
   task: string
   /** Opt-in to a bounded scientific report for this caller-owned question. */
@@ -275,6 +274,9 @@ export class AgentRunRegistry {
   private prepare(input: AgentLaunchInput, pump: boolean): AgentRunHandle {
     const task = taskForParent(input)
     const origin = input.origin ?? 'tool'
+    if (origin === 'tool' && (input.planStep || input.agent === PLAN_INSPECT_STEP_AGENT)) {
+      throw new Error('Plan step inspectors and plan dispatch are reserved for host orchestration.')
+    }
     if (origin === 'tool' && this.toolRuns >= this.limits.maxRuns) {
       throw new AgentRunLimitError(this.limits.maxRuns)
     }
@@ -567,8 +569,7 @@ export class AgentRunRegistry {
           question === undefined
             ? baseTask
             : `${baseTask}\n\n${RESEARCH_HANDOFF_PROTOCOL}\nOriginal research question: ${JSON.stringify(question)}`,
-        ...(input.access ? { access: input.access } : {}),
-        ...(input.capabilities !== undefined ? { capabilities: [...input.capabilities] } : {}),
+        ...(input.origin === 'host' && input.planStep ? { planStep: true as const } : {}),
         ...(question !== undefined ? { researchQuestion: question } : {}),
         ...(input.displayName ? { displayName: input.displayName } : {}),
         ...(input.images?.length ? { images: input.images } : {}),

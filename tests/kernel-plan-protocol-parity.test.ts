@@ -10,7 +10,7 @@ import { planRunStateSchema } from '../src/shared/kernel-protocol/methods'
 
 test('kernel-protocol planReview.request and planRunStateSchema accept full scientific plans, audit steps, round metadata, and replanImpact', () => {
   const validated = validatePlanSpec({
-    version: 1,
+    version: 2,
     goal: 'Quantify GSE151309 FASTQs and test H1 hepatocyte module dynamics',
     literatureReview: {
       needed: true,
@@ -49,7 +49,6 @@ test('kernel-protocol planReview.request and planRunStateSchema accept full scie
       {
         id: 'quantify',
         title: 'Quantify FASTQs with STARsolo',
-        access: 'write',
         dependsOn: [],
         writes: ['results/counts.h5ad'],
         checks: [{ kind: 'non_empty_file', path: 'results/counts.h5ad' }],
@@ -60,7 +59,6 @@ test('kernel-protocol planReview.request and planRunStateSchema accept full scie
       {
         id: 'score-modules',
         title: 'Score metabolic and developmental modules',
-        access: 'write',
         dependsOn: ['quantify'],
         writes: ['results/module_scores.tsv'],
         inputContracts: [
@@ -144,7 +142,7 @@ test('propose_plan_steps uses provider-safe schema (enum version, strict=false, 
   assert.ok(captured)
   assert.equal(captured.strict, false)
   const props = (captured.parameters?.properties ?? {}) as Record<string, Record<string, unknown>>
-  assert.deepEqual(props.version.enum, [1])
+  assert.deepEqual(props.version.enum, [2])
   assert.equal('const' in props.version, false)
   assert.ok(props.campaignId)
   assert.ok(props.roundIndex)

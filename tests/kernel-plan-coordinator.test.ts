@@ -31,7 +31,7 @@ async function eventually(check: () => boolean, label: string): Promise<void> {
 
 function plan(): PlanSpec {
   return {
-    version: 1,
+    version: 2,
     goal: 'Read two inputs before writing the result',
     steps: [
       {
@@ -40,7 +40,7 @@ function plan(): PlanSpec {
         instructions: 'Read A.',
         acceptance: 'A inspected.',
         dependsOn: [],
-        access: 'read'
+        agent: 'PlanInspect'
       },
       {
         id: 'read-b',
@@ -48,7 +48,7 @@ function plan(): PlanSpec {
         instructions: 'Read B.',
         acceptance: 'B inspected.',
         dependsOn: [],
-        access: 'read'
+        agent: 'PlanInspect'
       },
       {
         id: 'write-c',
@@ -56,7 +56,6 @@ function plan(): PlanSpec {
         instructions: 'Write C from A and B.',
         acceptance: 'C written.',
         dependsOn: ['read-a', 'read-b'],
-        access: 'write',
         writes: ['C.txt']
       }
     ]
@@ -95,7 +94,7 @@ test('kernel plan dispatch respects session memory policy while forwarding bound
   try {
     for (const sessionId of ['memory-on', 'memory-off']) {
       await coordinator.openSession(sessionId)
-      const spec = { ...plan(), steps: [plan().steps[0]] }
+      const spec: PlanSpec = { ...plan(), steps: [{ ...plan().steps[0], agent: 'PlanStep' }] }
       const state = await coordinator.approved(sessionId, spec)
       const start = starts.find((s) => s.sessionId === sessionId)
       assert.ok(start)
@@ -243,7 +242,7 @@ test('kernel plan retry and replan never repeat a completed step', async () => {
     () => undefined
   )
   const original: PlanSpec = {
-    version: 1,
+    version: 2,
     goal: 'Read once, then write',
     steps: [
       {
@@ -252,15 +251,14 @@ test('kernel plan retry and replan never repeat a completed step', async () => {
         instructions: 'Read.',
         acceptance: 'Read.',
         dependsOn: [],
-        access: 'read'
+        agent: 'PlanInspect'
       },
       {
         id: 'write',
         title: 'Write',
         instructions: 'Write.',
         acceptance: 'Written.',
-        dependsOn: ['read'],
-        access: 'write'
+        dependsOn: ['read']
       }
     ]
   }
@@ -319,8 +317,7 @@ test('kernel plan retry and replan never repeat a completed step', async () => {
           instructions: 'Verify without another write.',
           acceptance: 'Verified.',
           dependsOn: ['read'],
-          access: 'read',
-          capabilities: ['read', 'compute']
+          agent: 'PlanInspect'
         }
       ]
     }
@@ -342,7 +339,7 @@ test('adopted desktop plan records are imported without changing completed work'
   const kernelSessionId = 'adopt-kernel-session'
   const at = '2026-10-26T01:00:00.000Z'
   const spec: PlanSpec = {
-    version: 1,
+    version: 2,
     goal: 'Preserve adopted plan state',
     steps: [
       {
@@ -351,7 +348,7 @@ test('adopted desktop plan records are imported without changing completed work'
         instructions: 'Do it.',
         acceptance: 'Done.',
         dependsOn: [],
-        access: 'read'
+        agent: 'PlanInspect'
       }
     ]
   }
@@ -463,7 +460,7 @@ test('kernel plan skip and stop controls settle only their targeted run', async 
     () => undefined
   )
   const spec: PlanSpec = {
-    version: 1,
+    version: 2,
     goal: 'Control one step',
     steps: [
       {
@@ -472,7 +469,7 @@ test('kernel plan skip and stop controls settle only their targeted run', async 
         instructions: 'Run.',
         acceptance: 'Settled.',
         dependsOn: [],
-        access: 'read'
+        agent: 'PlanInspect'
       }
     ]
   }
@@ -575,7 +572,7 @@ test('a cancelled child after session interruption is ignored instead of retried
     () => undefined
   )
   const single: PlanSpec = {
-    version: 1,
+    version: 2,
     goal: 'Run one step',
     steps: [
       {
@@ -584,7 +581,7 @@ test('a cancelled child after session interruption is ignored instead of retried
         instructions: 'Run.',
         acceptance: 'Done.',
         dependsOn: [],
-        access: 'read'
+        agent: 'PlanInspect'
       }
     ]
   }
@@ -634,7 +631,7 @@ test('a genuine step failure still retries exactly once', async () => {
     () => undefined
   )
   const single: PlanSpec = {
-    version: 1,
+    version: 2,
     goal: 'Run one step',
     steps: [
       {
@@ -643,7 +640,7 @@ test('a genuine step failure still retries exactly once', async () => {
         instructions: 'Run.',
         acceptance: 'Done.',
         dependsOn: [],
-        access: 'read'
+        agent: 'PlanInspect'
       }
     ]
   }
@@ -696,7 +693,7 @@ test('a cancelled child is settled as interrupted even when it bypasses session 
     () => undefined
   )
   const single: PlanSpec = {
-    version: 1,
+    version: 2,
     goal: 'Run one step',
     steps: [
       {
@@ -705,7 +702,7 @@ test('a cancelled child is settled as interrupted even when it bypasses session 
         instructions: 'Run.',
         acceptance: 'Done.',
         dependsOn: [],
-        access: 'read'
+        agent: 'PlanInspect'
       }
     ]
   }
@@ -757,7 +754,7 @@ test('a session cleanup that abandons a running child pauses the plan instead of
     () => undefined
   )
   const single: PlanSpec = {
-    version: 1,
+    version: 2,
     goal: 'Run one step',
     steps: [
       {
@@ -766,7 +763,7 @@ test('a session cleanup that abandons a running child pauses the plan instead of
         instructions: 'Run.',
         acceptance: 'Done.',
         dependsOn: [],
-        access: 'read'
+        agent: 'PlanInspect'
       }
     ]
   }
@@ -853,7 +850,7 @@ test('approved research steps retain their original question through dispatch, p
   })
   await coordinator.openSession(sessionId)
   const stage: PlanSpec = {
-    version: 1,
+    version: 2,
     researchQuestion: question,
     goal: 'Evaluate the prespecified gene screen',
     steps: [
@@ -862,8 +859,7 @@ test('approved research steps retain their original question through dispatch, p
         title: 'Gene screen',
         instructions: 'Read the DE results.',
         acceptance: 'A count with evidence.',
-        dependsOn: [],
-        access: 'read'
+        dependsOn: []
       }
     ]
   }
@@ -877,8 +873,7 @@ test('approved research steps retain their original question through dispatch, p
           title: 'Check enrichment',
           instructions: 'Run ORA given a list of significant genes.',
           acceptance: 'Evidence for enriched pathways.',
-          dependsOn: ['screen'],
-          access: 'read'
+          dependsOn: ['screen']
         }
       ]
     }),

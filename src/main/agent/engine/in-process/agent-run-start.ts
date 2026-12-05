@@ -1,11 +1,7 @@
 import { AgentRunLimitError } from '../../agents/registry'
 import { PlanHostBlockedError } from '../../agents/plan-host-block'
 import { isRecord } from '../../../../shared/guards'
-import {
-  PLAN_DEFAULT_STEP_AGENT,
-  isPlanStepCapabilityCombination,
-  type PlanStepCapability
-} from '../../../../shared/planRunTypes'
+import { PLAN_DEFAULT_STEP_AGENT } from '../../../../shared/planRunTypes'
 import { isResearchQuestion } from '../../../../shared/kernel-protocol/research-question'
 import { sessions } from './state'
 
@@ -15,8 +11,7 @@ export const DEFAULT_HOST_AGENT = PLAN_DEFAULT_STEP_AGENT
 function startInput(params: unknown): {
   sessionId: string
   agent: string
-  access?: 'read' | 'write'
-  capabilities?: PlanStepCapability[]
+  planStep?: true
   task: string
   researchQuestion?: string
   requestId?: string
@@ -28,15 +23,13 @@ function startInput(params: unknown): {
   if (typeof agent !== 'string' || !agent.trim()) {
     throw new Error('agentRun.start agent must be a non-empty string')
   }
-  const access = record.access === 'read' || record.access === 'write' ? record.access : undefined
-  if (record.access !== undefined && !access) {
-    throw new Error("agentRun.start access must be 'read' or 'write'")
-  }
-  const capabilities = record.capabilities === undefined ? undefined : record.capabilities
-  if (capabilities !== undefined && !isPlanStepCapabilityCombination(capabilities, access)) {
+  if ('access' in record || 'capabilities' in record) {
     throw new Error(
-      'agentRun.start capabilities must be unique, include read, and agree with access'
+      'Legacy plan step permissions are not accepted for execution; create a V2 plan.'
     )
+  }
+  if (record.planStep !== undefined && record.planStep !== true) {
+    throw new Error('agentRun.start planStep must be true when provided')
   }
   const task = typeof record.task === 'string' ? record.task.trim() : ''
   if (!task) throw new Error('agentRun.start requires a non-empty task')
@@ -51,8 +44,7 @@ function startInput(params: unknown): {
   return {
     sessionId,
     agent: agent.trim(),
-    ...(access ? { access } : {}),
-    ...(capabilities !== undefined ? { capabilities: [...capabilities] } : {}),
+    ...(record.planStep === true ? { planStep: true as const } : {}),
     task,
     ...(researchQuestion ? { researchQuestion } : {}),
     ...(requestId ? { requestId } : {})
@@ -64,7 +56,7 @@ export async function startSessionAgentRun(params: unknown): Promise<{ runId: st
   const session = sessions.get(input.sessionId)
   if (!session) throw new Error(`Unknown session: ${input.sessionId}`)
   const configuredRunner = session.agentRunners?.get(input.agent)
-  if (!session.agentRuns || (!configuredRunner && input.access === undefined)) {
+  if (!session.agentRuns || (!configuredRunner && input.planStep !== true)) {
     throw new Error(`Agent ${input.agent} is not available in session ${input.sessionId}`)
   }
   // A selected agent can disappear between review and dispatch. Finish a
@@ -78,8 +70,7 @@ export async function startSessionAgentRun(params: unknown): Promise<{ runId: st
   try {
     const handle = await session.agentRuns.start({
       agent: input.agent,
-      ...(input.access ? { access: input.access } : {}),
-      ...(input.capabilities !== undefined ? { capabilities: [...input.capabilities] } : {}),
+      ...(input.planStep ? { planStep: true as const } : {}),
       task: input.task,
       ...(input.researchQuestion ? { researchQuestion: input.researchQuestion } : {}),
       ...(input.requestId ? { requestId: input.requestId } : {}),

@@ -231,8 +231,7 @@ test('verifyScientificReportCrossCheck accurately verifies __row_count__ and tai
     title: 'DE',
     instructions: 'Run DE',
     acceptance: 'Verify',
-    dependsOn: [],
-    access: 'write'
+    dependsOn: []
   }
   const readSource = createLocalMetricSourceReader(cwd)
 
@@ -378,8 +377,7 @@ test('scientific metric verification uses logical records, refuses malformed or 
     title: 'Metric',
     instructions: 'Inspect',
     acceptance: 'Verify',
-    dependsOn: [],
-    access: 'write'
+    dependsOn: []
   }
   const readSource = createLocalMetricSourceReader(cwd)
   const verify = (
@@ -549,8 +547,7 @@ test('scientific metric cross-check reads each source once per report, preserves
     title: 'Verify metrics',
     instructions: 'Read',
     acceptance: 'Verified',
-    dependsOn: [],
-    access: 'read'
+    dependsOn: []
   }
   const sources: Record<string, string> = {
     'results/a.csv': 'id,x,y\n1,10,20\n2,30,40\n',

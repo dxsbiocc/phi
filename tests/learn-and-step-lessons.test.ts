@@ -6,7 +6,7 @@ import test from 'node:test'
 
 import {
   buildScopedPhiToolMap,
-  filterAgentDeclaredToolsForAccess
+  filterAgentDeclaredToolsForRole
 } from '../src/main/agent/agents/tool-resolution'
 import { buildInspectDatasetTool } from '../src/main/agent/engine/phi-extension'
 import { isCoreSkill } from '../src/main/agent/enablement/state'
@@ -165,13 +165,12 @@ test('PlanExecutor injects readStepLessons into launched PlanStep prompts and su
 
   await executor.start(
     {
-      version: 1,
+      version: 2,
       goal: 'Run cohort alignment',
       steps: [
         {
           id: 's1',
           title: 'Check sample overlap',
-          access: 'read',
           dependsOn: [],
           instructions: 'Inspect sample table.',
           acceptance: 'Overlap reported.'
@@ -192,13 +191,12 @@ test('PlanExecutor injects readStepLessons into launched PlanStep prompts and su
   // Broken readStepLessons degrades gracefully without blocking step launch
   await executor.start(
     {
-      version: 1,
+      version: 2,
       goal: 'Fallback run',
       steps: [
         {
           id: 's1',
           title: 'Fallback step',
-          access: 'read',
           dependsOn: [],
           instructions: 'Inspect.',
           acceptance: 'Done.'
@@ -211,18 +209,18 @@ test('PlanExecutor injects readStepLessons into launched PlanStep prompts and su
   assert.doesNotMatch(launchedTasks[1]!, /## Project procedural lessons/)
 })
 
-test('inspect_dataset stays enabled in read/write PlanStep and ScientificAudit tool maps', () => {
+test('inspect_dataset stays enabled in PlanStep, PlanInspect, and ScientificAudit tool maps', () => {
   const inspectTool = buildInspectDatasetTool({ cwd: '/tmp/project', loadMode: 'essential' })
   assert.equal(inspectTool.approval, 'read')
   assert.equal(inspectTool.loadMode, 'essential')
 
-  const planStepReadTools = filterAgentDeclaredToolsForAccess(
-    'PlanStep',
-    ['read', 'glob', 'bash', 'write', 'inspect_dataset'],
-    'read'
-  )
-  assert.equal(planStepReadTools.includes('inspect_dataset'), true)
-  assert.equal(planStepReadTools.includes('bash'), false)
+  const tools = ['read', 'glob', 'bash', 'write', 'inspect_dataset']
+  assert.deepEqual(filterAgentDeclaredToolsForRole('PlanStep', tools), tools)
+  assert.deepEqual(filterAgentDeclaredToolsForRole('PlanInspect', tools), [
+    'read',
+    'glob',
+    'inspect_dataset'
+  ])
 
   const planStepMap = buildScopedPhiToolMap('PlanStep', {
     wrapper: [],
@@ -232,6 +230,11 @@ test('inspect_dataset stays enabled in read/write PlanStep and ScientificAudit t
     wrapper: [],
     inspection: [inspectTool]
   })
+  const inspectMap = buildScopedPhiToolMap('PlanInspect', {
+    wrapper: [],
+    inspection: [inspectTool]
+  })
+  assert.equal(inspectMap.has('inspect_dataset'), true)
   assert.equal(planStepMap.has('inspect_dataset'), true)
   assert.equal(auditMap.has('inspect_dataset'), true)
 })

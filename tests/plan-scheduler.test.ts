@@ -13,7 +13,7 @@ function planStep(id: string, overrides: Partial<PlanStep> = {}): PlanStep {
     instructions: `Run ${id}`,
     acceptance: `${id} is complete`,
     dependsOn: [],
-    access: 'read',
+    agent: 'PlanInspect',
     ...overrides
   }
 }
@@ -32,7 +32,7 @@ function runState(
   return {
     id: 'run-1',
     sessionId: 'session-1',
-    spec: { version: 1, goal: 'Complete the plan', steps: planSteps },
+    spec: { version: 2, goal: 'Complete the plan', steps: planSteps },
     status,
     steps,
     replans: 0,
@@ -79,8 +79,8 @@ test('uses the default concurrency limit of three and ignores blocked dependenci
 })
 
 test('write-capable steps hold an exclusive barrier, even with distinct claimed outputs', () => {
-  const undeclared = planStep('undeclared', { access: 'write' })
-  const declared = planStep('declared', { access: 'write', writes: ['src/declared'] })
+  const undeclared = planStep('undeclared', { agent: 'PlanStep' })
+  const declared = planStep('declared', { agent: 'PlanStep', writes: ['src/declared'] })
   const reader = planStep('reader', { instructions: 'Inspect src/declared' })
   assert.deepEqual(selectLaunchableSteps(runState([undeclared, declared, reader])), ['undeclared'])
   const active = runState([undeclared, declared, reader], {
@@ -96,9 +96,9 @@ test('write-capable steps hold an exclusive barrier, even with distinct claimed 
 })
 
 test('a durable writer launch reserves exclusive access until settled', () => {
-  const launching = planStep('launching', { access: 'write', writes: ['src/a'] })
-  const overlap = planStep('overlap', { access: 'write', writes: ['src/a/nested'] })
-  const reader = planStep('reader', { capabilities: ['read', 'compute'] })
+  const launching = planStep('launching', { agent: 'PlanStep', writes: ['src/a'] })
+  const overlap = planStep('overlap', { agent: 'PlanStep', writes: ['src/a/nested'] })
+  const reader = planStep('reader', { agent: 'PlanInspect' })
   const state = runState([launching, overlap, reader], {
     launching: { status: 'launching', attempts: 1, requestId: 'request-1' }
   })
@@ -108,9 +108,9 @@ test('a durable writer launch reserves exclusive access until settled', () => {
 
 test('legacy alias path variants never yield unsafe concurrency', () => {
   const steps = [
-    planStep('base', { access: 'write', writes: ['src//a'] }),
-    planStep('alias', { access: 'write', writes: ['./src/a/'] }),
-    planStep('near-name', { access: 'write', writes: ['src/ab'] }),
+    planStep('base', { agent: 'PlanStep', writes: ['src//a'] }),
+    planStep('alias', { agent: 'PlanStep', writes: ['./src/a/'] }),
+    planStep('near-name', { agent: 'PlanStep', writes: ['src/ab'] }),
     planStep('reader', { instructions: 'Read src/a' })
   ]
 
@@ -121,9 +121,9 @@ test('legacy alias path variants never yield unsafe concurrency', () => {
 
 test('ready writer cannot be bypassed by later readers, but blocked writer is ignored', () => {
   const steps = [
-    planStep('r1', { capabilities: ['read'] }),
-    planStep('r2', { capabilities: ['read', 'compute'] }),
-    planStep('writer', { access: 'write', capabilities: ['read', 'write'], writes: ['src'] }),
+    planStep('r1', { agent: 'PlanInspect' }),
+    planStep('r2', { agent: 'PlanInspect' }),
+    planStep('writer', { agent: 'PlanStep', writes: ['src'] }),
     planStep('later')
   ]
   assert.deepEqual(selectLaunchableSteps(runState(steps), { maxConcurrent: 5 }), ['r1', 'r2'])
@@ -137,16 +137,16 @@ test('ready writer cannot be bypassed by later readers, but blocked writer is ig
   )
   assert.deepEqual(
     selectLaunchableSteps(
-      runState([planStep('writer', { access: 'write', dependsOn: ['r1'] }), steps[0], steps[3]])
+      runState([planStep('writer', { agent: 'PlanStep', dependsOn: ['r1'] }), steps[0], steps[3]])
     ),
     ['r1', 'later']
   )
 })
 
 test('a launching reader also blocks a ready writer, and read-only steps share free slots', () => {
-  const reader = planStep('reader', { capabilities: ['read', 'compute'] })
+  const reader = planStep('reader', { agent: 'PlanInspect' })
   const other = planStep('other')
-  const writer = planStep('writer', { access: 'write', capabilities: ['read', 'compute', 'write'] })
+  const writer = planStep('writer', { agent: 'PlanStep' })
   assert.deepEqual(
     selectLaunchableSteps(runState([reader, writer, other], { reader: { status: 'launching' } }), {
       maxConcurrent: 3
@@ -168,11 +168,40 @@ test('an unresolved durable launch prevents additional dispatch even with stale 
 
 test('does not mutate the run state while scheduling', () => {
   const state = runState([
-    planStep('a', { access: 'write', writes: ['src/a'] }),
-    planStep('b', { access: 'write', writes: ['src/b'] })
+    planStep('a', { agent: 'PlanStep', writes: ['src/a'] }),
+    planStep('b', { agent: 'PlanStep', writes: ['src/b'] })
   ])
   const before = structuredClone(state)
 
   assert.deepEqual(selectLaunchableSteps(state), ['a'])
   assert.deepEqual(state, before)
+})
+
+test('only the fixed system reader roles share a plan; default and custom roles are exclusive', () => {
+  const inspector = planStep('inspect')
+  const audit = planStep('audit', { agent: 'ScientificAudit' })
+  assert.deepEqual(selectLaunchableSteps(runState([inspector, audit, planStep('third')])), [
+    'inspect',
+    'audit',
+    'third'
+  ])
+  for (const agent of [undefined, 'CustomReader', 'PlanStep']) {
+    const candidate = planStep('ordinary', { agent })
+    assert.deepEqual(selectLaunchableSteps(runState([candidate, inspector, audit])), ['ordinary'])
+    assert.deepEqual(
+      selectLaunchableSteps(
+        runState([candidate, inspector, audit], {
+          ordinary: { status: 'running' }
+        })
+      ),
+      []
+    )
+  }
+})
+
+test('old plan records never supply launchable work even when all steps are pending', () => {
+  const state = runState([planStep('old')])
+  state.spec.version = 1
+  state.spec.steps[0] = { ...state.spec.steps[0]!, access: 'read' }
+  assert.deepEqual(selectLaunchableSteps(state), [])
 })

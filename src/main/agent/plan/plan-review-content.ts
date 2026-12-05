@@ -1,8 +1,4 @@
-import {
-  resolvePlanStepCapabilities,
-  type PlanSpec,
-  type PlanStep
-} from '../../../shared/planRunTypes'
+import { type PlanSpec, type PlanStep } from '../../../shared/planRunTypes'
 import { planStepAgent } from './model/plan-step-agent'
 import { truncateUtf8 } from './model/utf8-truncate'
 
@@ -12,8 +8,6 @@ const MAX_DELIVERY_REVIEW_BYTES = 4_096
 
 function stepReview(step: PlanStep, index: number): string {
   const metadata = [
-    `access: ${step.access}`,
-    `capabilities: ${resolvePlanStepCapabilities(step).join(' + ')}`,
     `depends on: ${step.dependsOn.join(', ') || 'none'}`,
     ...(step.hypothesisIds?.length ? [`hypotheses: ${step.hypothesisIds.join(', ')}`] : []),
     `agent: ${planStepAgent(step)}`

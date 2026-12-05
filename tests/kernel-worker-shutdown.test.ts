@@ -224,7 +224,7 @@ test('closeAll disposes loaded sessions, terminalizes active receipts, and relea
 })
 
 const planSpec: PlanSpec = {
-  version: 1,
+  version: 2,
   goal: 'Run one slow step',
   steps: [
     {
@@ -233,7 +233,7 @@ const planSpec: PlanSpec = {
       instructions: 'Run slowly.',
       acceptance: 'Finished.',
       dependsOn: [],
-      access: 'read'
+      agent: 'PlanInspect'
     }
   ]
 }

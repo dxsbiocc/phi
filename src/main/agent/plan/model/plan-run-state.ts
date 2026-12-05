@@ -7,7 +7,7 @@ import {
   PLAN_RUN_PAUSE_REASONS,
   PLAN_RUN_STATUSES,
   PLAN_STEP_STATUSES,
-  resolvePlanStepCapabilities,
+  PLAN_SPEC_VERSION,
   type PlanReplanParallelImpact,
   type PlanReplanParallelStepRef,
   type PlanRunEvent,
@@ -34,7 +34,7 @@ import {
   resolvePlanRoundMetadata,
   type PlanRoundMetadata
 } from './plan-round-chain'
-import { validatePlanSpec } from './plan-spec'
+import { validateHistoricalPlanSpec, validatePlanSpec } from './plan-spec'
 import { isScientificAuditStep } from './plan-audit-step'
 
 export type { PlanRunEvent, PlanRunTransitionErrorCode } from '../../../../shared/planRunTypes'
@@ -463,7 +463,10 @@ function reduceSkip(state: PlanRunState, stepId: string, at: string): PlanRunSta
 function reduceStop(state: PlanRunState, at: string): PlanRunState {
   if (
     Object.values(state.steps).some(
-      (step) => step.status === 'unknown' || step.status === 'launching'
+      (step) =>
+        step.status === 'unknown' ||
+        step.status === 'launching' ||
+        (state.spec.version !== PLAN_SPEC_VERSION && step.status === 'running')
     )
   ) {
     transitionError('INVALID_STEP_TRANSITION', 'An unresolved launch cannot be stopped safely.')
@@ -483,8 +486,6 @@ function comparableStep(step: PlanStep): unknown[] {
     step.instructions,
     step.acceptance,
     step.dependsOn,
-    step.access,
-    resolvePlanStepCapabilities(step),
     step.writes,
     step.checks,
     step.inputContracts,
@@ -508,8 +509,7 @@ export function analyzeReplanParallelImpact(
     const current = state.steps[step.id]
     const candidate = replacements.get(step.id)
     if (current?.status !== 'running') {
-      // Only unchanged started history receives a validation exemption. Pending
-      // work with no attempts must still satisfy the current capability contract.
+      // Unchanged started steps remain locked during an approved replan.
       if (
         current &&
         (current.attempts > 0 || current.status !== 'pending') &&
@@ -541,7 +541,7 @@ function validateReplacement(state: PlanRunState, spec: PlanSpec): PlanSpec {
     spec.deliverables === undefined && state.spec.deliverables !== undefined
       ? { ...spec, deliverables: state.spec.deliverables }
       : spec
-  const result = validatePlanSpec(replacement, undefined, { skipCapabilityRequirements: true })
+  const result = validatePlanSpec(replacement)
   if (!result.ok) {
     throw new PlanRunTransitionError('INVALID_REPLACEMENT', result.errors.join(' '))
   }
@@ -555,14 +555,10 @@ function validateReplacement(state: PlanRunState, spec: PlanSpec): PlanSpec {
     )
   }
   const replacements = new Map(result.spec.steps.map((step) => [step.id, step]))
-  const retainedHistoricalSteps: string[] = []
   for (const step of state.spec.steps) {
     const current = state.steps[step.id]
     const replacement = replacements.get(step.id)
     const started = current?.attempts !== 0 || current?.status !== 'pending'
-    if (started && replacement && sameStep(step, replacement)) {
-      retainedHistoricalSteps.push(step.id)
-    }
     if (current?.status === 'running') continue
     if (started && (!replacement || !sameStep(step, replacement))) {
       throw new PlanRunTransitionError(
@@ -571,16 +567,7 @@ function validateReplacement(state: PlanRunState, spec: PlanSpec): PlanSpec {
       )
     }
   }
-  // A replan may retain a failed historical step verbatim, but every new or
-  // modified step must meet the current capability contract.
-  const revalidated = validatePlanSpec(result.spec, undefined, {
-    requireCapabilities: true,
-    skipCapabilityRequirementsForStepIds: retainedHistoricalSteps
-  })
-  if (!revalidated.ok) {
-    throw new PlanRunTransitionError('INVALID_REPLACEMENT', revalidated.errors.join(' '))
-  }
-  return revalidated.spec
+  return result.spec
 }
 function nextStepStateForReplacement(
   existing: PlanStepState | undefined,
@@ -677,6 +664,27 @@ function reduceLaunchEvent(state: PlanRunState, event: LaunchEvent): PlanRunStat
 export function reducePlanRun(state: PlanRunState, event: PlanRunEvent): PlanRunState {
   if (state.status === 'completed' || state.status === 'stopped') {
     throw new PlanRunTransitionError('RUN_FINISHED', `Plan run is already ${state.status}.`)
+  }
+  if (
+    state.spec.version !== PLAN_SPEC_VERSION &&
+    event.type !== 'stop' &&
+    event.type !== 'recover_after_restart' &&
+    event.type !== 'step_launch_quiescent'
+  ) {
+    transitionError(
+      'INVALID_RUN_STATUS',
+      'Legacy plans are read-only. Stop this plan after reconciling active launches, then start a new plan.'
+    )
+  }
+  if (state.spec.version !== PLAN_SPEC_VERSION && event.type === 'recover_after_restart') {
+    // Use existing recovery and pause states while retaining the unfinished
+    // plan until the user stops it. Never emit synthetic completion or resume.
+    const recovered = reduceRecovery(state, event.at)
+    return settleRunStatus({
+      ...recovered,
+      status: 'paused',
+      pause: { reason: 'user' }
+    })
   }
   if (isLaunchEvent(event))
     return finishIfComplete(settleRunStatus(reduceLaunchEvent(state, event)))
@@ -887,9 +895,8 @@ export function validatePlanRunState(value: unknown): PlanRunState | null {
   const roundErrors: string[] = []
   const roundFields = readPlanSpecRoundFields(value, roundErrors)
   if (roundErrors.length > 0) return null
-  // Retain historical plans even if a new proposal would fail the capability
-  // requirement lint. Structural/projection checks still apply on recovery.
-  const spec = validatePlanSpec(value.spec, undefined, { skipCapabilityRequirements: true })
+  // V1 can be decoded for read/stop/reconciliation, never executed.
+  const spec = validateHistoricalPlanSpec(value.spec)
   if (!spec.ok) return null
   const steps = parseRunSteps(
     value.steps,

@@ -165,7 +165,7 @@ test('plan wake-up includes bounded goal, statuses, and report summaries', () =>
       id: 'plan-1',
       sessionId: 'phi-1',
       spec: {
-        version: 1,
+        version: 2,
         goal: 'Prepare the report',
         steps: [
           {
@@ -173,8 +173,7 @@ test('plan wake-up includes bounded goal, statuses, and report summaries', () =>
             title: 'Write report',
             instructions: 'Write it',
             acceptance: 'Report exists',
-            dependsOn: [],
-            access: 'write'
+            dependsOn: []
           }
         ]
       },

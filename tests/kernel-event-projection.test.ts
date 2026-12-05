@@ -10,7 +10,7 @@ import type { PlanRunState } from '../src/shared/planRunTypes'
 const state: PlanRunState = {
   id: 'plan-1',
   sessionId: 'kernel-session-1',
-  spec: { version: 1, goal: 'Finish the kernel plan', steps: [] },
+  spec: { version: 2, goal: 'Finish the kernel plan', steps: [] },
   status: 'running',
   steps: {},
   replans: 0,
@@ -86,7 +86,7 @@ test('a finished kernel plan hands the host the full run but forwards only the b
     status: 'completed',
     steps: {},
     spec: {
-      version: 1,
+      version: 2,
       goal: 'Finish the kernel plan',
       steps: [
         {
@@ -94,8 +94,7 @@ test('a finished kernel plan hands the host the full run but forwards only the b
           title: 'Write the report',
           instructions: 'Write it.',
           acceptance: 'It exists.',
-          dependsOn: [],
-          access: 'write'
+          dependsOn: []
         }
       ]
     }
@@ -149,7 +148,7 @@ test('completed deliverables are projected only from their own kernel session an
     ...state,
     status: 'completed',
     spec: {
-      version: 1,
+      version: 2,
       goal: 'Write the result',
       deliverables: ['results/final.txt'],
       steps: [
@@ -158,8 +157,7 @@ test('completed deliverables are projected only from their own kernel session an
           title: 'Write result',
           instructions: 'Write final file',
           acceptance: 'File exists',
-          dependsOn: [],
-          access: 'write'
+          dependsOn: []
         }
       ]
     },

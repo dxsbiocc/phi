@@ -3,6 +3,7 @@ import test from 'node:test'
 
 import {
   KERNEL_HOST_CAPABILITIES,
+  PHI_KERNEL_PROTOCOL_VERSION,
   KERNEL_HOST_CAPABILITY_REGISTRY,
   interactionCancelledPayloadSchema,
   isKernelHostCapabilityName
@@ -267,6 +268,7 @@ test('environment diagnose, build, and setupWsl capabilities validate worker req
   const controller = {
     connection,
     generation: 1,
+    protocolMinor: PHI_KERNEL_PROTOCOL_VERSION.minor,
     capabilities: new Set<string>(KERNEL_HOST_CAPABILITIES)
   }
   let sentFrame: { id: string } | undefined

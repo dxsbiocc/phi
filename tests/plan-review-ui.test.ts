@@ -22,7 +22,7 @@ const proposal = {
 }
 
 const structuredPlan = {
-  version: 1,
+  version: 2,
   goal: 'Publish the analysis',
   steps: [
     {
@@ -31,7 +31,7 @@ const structuredPlan = {
       instructions: 'Read the source files and note anomalies.',
       acceptance: 'Anomalies are documented.',
       dependsOn: [],
-      access: 'read',
+
       agent: 'explore'
     },
     {
@@ -40,7 +40,7 @@ const structuredPlan = {
       instructions: 'Write the final report.',
       acceptance: 'The report is saved.',
       dependsOn: ['inspect'],
-      access: 'write',
+
       writes: ['report.md']
     }
   ]
@@ -88,8 +88,7 @@ test('plan review panel shows structured steps with folded details', () => {
   assert.match(markup, /data-phi-plan-steps="true"/)
   assert.match(markup, /1\. Inspect source data/)
   assert.match(markup, /2\. Write report/)
-  assert.match(markup, /读/)
-  assert.match(markup, /写/)
+  assert.doesNotMatch(markup, /data-phi-plan-capability|data-phi-plan-access-toggle/)
   assert.match(markup, /依赖第 1 步/)
   assert.match(markup, /智能体：explore/)
   assert.match(markup, /说明与完成标准/)
@@ -300,7 +299,7 @@ test('plan review panel and history card prevent horizontal overflow and bound i
     '/workspace/cohorts/very_long_single_cell_multiomics_project_2026/results/differential_expression_deseq2_donor_paired_matrix.tsv'
   const longDoi = 'https://doi.org/10.1038/s41592-026-03029-6-long-unbroken-reference-identifier'
   const richPlan: PlanSpec = {
-    version: 1,
+    version: 2,
     goal: 'Validate donor-paired multiomics pipeline without horizontal scrollbar',
     researchQuestion: `Does ${longPath} preserve donor-level pairing across batches?`,
     literatureReview: {
@@ -328,7 +327,7 @@ test('plan review panel and history card prevent horizontal overflow and bound i
         instructions: `Inspect ${longPath} and verify sample headers.`,
         acceptance: `Validated schema at ${longPath}.`,
         dependsOn: [],
-        access: 'read',
+
         agent: 'explore',
         hypothesisIds: ['h_donor_paired_isg15_program'],
         checks: [

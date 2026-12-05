@@ -8,7 +8,7 @@ import { KernelProtocolCore, type FrameTransport } from '../src/kernel/protocol'
 import { parsePhiAgent } from '../src/main/agent/agents/definition'
 import {
   buildScopedPhiToolMap,
-  filterAgentDeclaredToolsForAccess,
+  filterAgentDeclaredToolsForRole,
   resolveAgentTools
 } from '../src/main/agent/agents/tool-resolution'
 import {
@@ -291,7 +291,7 @@ test('desktop-capability-env-broker bridges capabilities, environments, and skil
   }
 })
 
-test('PlanStep gets managed tools on write steps and strips all mutating tools on access=read', () => {
+test('PlanStep gets managed tools and read-only roles cannot attach mutating tools', () => {
   const planStepPath = resolve(process.cwd(), 'resources/agents/PlanStep.md')
   const definition = parsePhiAgent(planStepPath, readFileSync(planStepPath, 'utf8'), 'phi')
 
@@ -320,7 +320,7 @@ test('PlanStep gets managed tools on write steps and strips all mutating tools o
   })
   scoped.set('skill_run', stubTool('skill_run'))
 
-  const writeDeclared = filterAgentDeclaredToolsForAccess('PlanStep', definition.tools, 'write')
+  const writeDeclared = filterAgentDeclaredToolsForRole('PlanStep', definition.tools)
   const writeResolved = resolveAgentTools(writeDeclared, scoped)
   const writeNames = new Set([
     ...writeResolved.toolNames,
@@ -348,24 +348,14 @@ test('PlanStep gets managed tools on write steps and strips all mutating tools o
     assert.ok(writeNames.has(expected), `expected write PlanStep to include ${expected}`)
   }
 
-  const readDeclared = filterAgentDeclaredToolsForAccess('PlanStep', definition.tools, 'read')
+  const readDeclared = filterAgentDeclaredToolsForRole('PlanInspect', definition.tools)
   const readResolved = resolveAgentTools(readDeclared, scoped)
   const readNames = new Set([
     ...readResolved.toolNames,
     ...readResolved.customTools.map((tool) => tool.name)
   ])
-  for (const allowed of [
-    'read',
-    'glob',
-    'grep',
-    'find',
-    'todo',
-    'capability_search',
-    'env_diagnose',
-    'wrapper_search',
-    'wrapper_inspect'
-  ]) {
-    assert.ok(readNames.has(allowed), `expected read PlanStep to include ${allowed}`)
+  for (const allowed of ['read', 'glob', 'grep', 'find', 'inspect_dataset']) {
+    assert.ok(readNames.has(allowed), `expected PlanInspect to include ${allowed}`)
   }
   for (const forbidden of [
     'bash',
@@ -384,7 +374,7 @@ test('PlanStep gets managed tools on write steps and strips all mutating tools o
     'wrapper_wait',
     'wrapper_cancel'
   ]) {
-    assert.equal(readNames.has(forbidden), false, `read PlanStep must not include ${forbidden}`)
+    assert.equal(readNames.has(forbidden), false, `PlanInspect must not include ${forbidden}`)
   }
 })
 

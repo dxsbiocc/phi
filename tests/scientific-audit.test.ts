@@ -79,7 +79,7 @@ test('L1 audit detects metric mismatch against local workspace files', async () 
     writeFileSync(dePath, 'gene_id\tlog2FoldChange\tpadj\nISG15\t1.25\t0.002\n')
 
     const spec: PlanSpec = {
-      version: 1,
+      version: 2,
       researchQuestion: 'Does IFN treatment upregulate ISG15?',
       goal: 'Verify ISG15 differential expression',
       hypotheses: [
@@ -97,7 +97,6 @@ test('L1 audit detects metric mismatch against local workspace files', async () 
           instructions: 'Inspect DE results',
           acceptance: 'Confirmed log2FC',
           dependsOn: [],
-          access: 'write',
           writes: ['results/de.tsv'],
           hypothesisIds: ['h1']
         }
@@ -138,7 +137,7 @@ test('L1 audit detects metric mismatch against local workspace files', async () 
 
 test('L1 audit detects metric mismatch via mock remote MetricSourceReader', async () => {
   const spec: PlanSpec = {
-    version: 1,
+    version: 2,
     researchQuestion: 'Remote QC summary check',
     goal: 'Audit remote JSON metrics',
     hypotheses: [
@@ -151,7 +150,6 @@ test('L1 audit detects metric mismatch via mock remote MetricSourceReader', asyn
         instructions: 'Read qc.json',
         acceptance: 'QC checked',
         dependsOn: [],
-        access: 'read',
         hypothesisIds: ['h1']
       }
     ]
@@ -234,7 +232,7 @@ test('L1 audit flags donor pseudoreplication and unspecified statistical units',
     })
 
     const spec: PlanSpec = {
-      version: 1,
+      version: 2,
       researchQuestion: 'Donor effect check',
       goal: 'Assess donor-level DE',
       hypotheses: [
@@ -248,7 +246,6 @@ test('L1 audit flags donor pseudoreplication and unspecified statistical units',
           instructions: 'Run DE',
           acceptance: 'DE outputs',
           dependsOn: [],
-          access: 'write',
           writes: ['results/unmapped.tsv', 'results/single_donor.tsv'],
           hypothesisIds: ['h1', 'h2']
         }
@@ -321,7 +318,7 @@ test('L1 audit checks notebook hygiene: unexecuted cells, out-of-order counts, a
     )
 
     const spec: PlanSpec = {
-      version: 1,
+      version: 2,
       researchQuestion: 'Notebook check',
       goal: 'Run exploratory notebook',
       hypotheses: [
@@ -334,7 +331,6 @@ test('L1 audit checks notebook hygiene: unexecuted cells, out-of-order counts, a
           instructions: 'Run analysis.ipynb',
           acceptance: 'Saved notebook',
           dependsOn: [],
-          access: 'write',
           writes: ['notebooks/analysis.ipynb'],
           hypothesisIds: ['h1']
         }
@@ -366,7 +362,7 @@ test('L1 audit flags post-hoc replans, untested selected hypotheses, and unverif
     writeFileSync(join(projectRoot, 'results', 'out.tsv'), 'metric\tval\na\t1\n')
 
     const spec: PlanSpec = {
-      version: 1,
+      version: 2,
       researchQuestion: 'Compare competing hypotheses',
       goal: 'Test H1 and H2',
       literatureReview: {
@@ -385,7 +381,6 @@ test('L1 audit flags post-hoc replans, untested selected hypotheses, and unverif
           instructions: 'Run test',
           acceptance: 'Output written',
           dependsOn: [],
-          access: 'write',
           writes: ['results/out.tsv'],
           hypothesisIds: ['h1']
         }
@@ -438,7 +433,7 @@ test('L1 audit detects direct and propagated stale artifacts via fingerprints', 
     writeFileSync(join(projectRoot, 'results', 'de.tsv'), 'gene\tlfc\nG1\t1.0\n')
 
     const spec: PlanSpec = {
-      version: 1,
+      version: 2,
       researchQuestion: 'Staleness propagation test',
       goal: 'DE then pathway summary',
       hypotheses: [{ id: 'h1', statement: 'G1 up', selected: true, statisticalUnit: 'sample' }],
@@ -449,7 +444,6 @@ test('L1 audit detects direct and propagated stale artifacts via fingerprints', 
           instructions: 'Run DE',
           acceptance: 'de.tsv exists',
           dependsOn: [],
-          access: 'write',
           inputContracts: [{ path: 'data/counts.tsv' }],
           writes: ['results/de.tsv'],
           hypothesisIds: ['h1']
@@ -460,7 +454,6 @@ test('L1 audit detects direct and propagated stale artifacts via fingerprints', 
           instructions: 'Summarize',
           acceptance: 'Summary complete',
           dependsOn: ['s1'],
-          access: 'read',
           hypothesisIds: ['h1']
         }
       ]
@@ -557,7 +550,7 @@ test('clean research run produces riskLevel clean with zero findings', async () 
     )
 
     const spec: PlanSpec = {
-      version: 1,
+      version: 2,
       researchQuestion: 'Clean donor-paired ISG15 check',
       goal: 'Verify ISG15 response cleanly',
       literatureReview: {
@@ -581,7 +574,6 @@ test('clean research run produces riskLevel clean with zero findings', async () 
           instructions: 'Run DE and clean notebook',
           acceptance: 'Outputs verified',
           dependsOn: [],
-          access: 'write',
           writes: ['results/de.tsv', 'notebooks/clean.ipynb'],
           hypothesisIds: ['h1']
         }
@@ -623,7 +615,7 @@ test('clean research run produces riskLevel clean with zero findings', async () 
 
 test('computeSyncPlanRunAuditSummary returns undefined for non-research or running plans and attaches to completed research snapshots', () => {
   const nonResearchSpec: PlanSpec = {
-    version: 1,
+    version: 2,
     goal: 'Refactor utility module',
     steps: [
       {
@@ -631,8 +623,7 @@ test('computeSyncPlanRunAuditSummary returns undefined for non-research or runni
         title: 'Edit utils',
         instructions: 'Update file',
         acceptance: 'Tests pass',
-        dependsOn: [],
-        access: 'write'
+        dependsOn: []
       }
     ]
   }
@@ -658,7 +649,7 @@ test('computeSyncPlanRunAuditSummary returns undefined for non-research or runni
   assert.equal(planRunTimelineSnapshot(nonResearch).auditSummary, undefined)
 
   const researchSpec: PlanSpec = {
-    version: 1,
+    version: 2,
     researchQuestion: 'Does drug X induce pathway Y?',
     goal: 'Evaluate pathway Y',
     hypotheses: [
@@ -672,7 +663,6 @@ test('computeSyncPlanRunAuditSummary returns undefined for non-research or runni
         instructions: 'Analyze',
         acceptance: 'Report',
         dependsOn: [],
-        access: 'read',
         hypothesisIds: ['h1']
       }
     ]
@@ -811,7 +801,7 @@ test('bundled ScientificAudit specialist validates cleanly and is discovered in 
 
 test('completed contract-only plan with skipped mandatory audit remains independently unverified', async () => {
   const spec = ensureScientificAuditPlanStep({
-    version: 1,
+    version: 2,
     goal: 'Check artifact context',
     steps: [
       {
@@ -819,8 +809,6 @@ test('completed contract-only plan with skipped mandatory audit remains independ
         title: 'Check',
         instructions: 'Read artifact context',
         acceptance: 'Report context',
-        access: 'read',
-        capabilities: ['read', 'compute'],
         dependsOn: [],
         inputContracts: [{ path: 'input.tsv', requireDonorMapping: true }]
       }

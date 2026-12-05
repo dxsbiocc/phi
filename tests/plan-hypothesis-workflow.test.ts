@@ -12,7 +12,7 @@ import type { PlanSpec } from '../src/shared/planRunTypes'
 
 function sampleHypothesisPlan(): PlanSpec {
   return {
-    version: 1,
+    version: 2,
     goal: 'Test candidate biological hypotheses with workspace tools',
     literatureReview: {
       needed: true,
@@ -51,7 +51,6 @@ function sampleHypothesisPlan(): PlanSpec {
         instructions: 'Compute differential statistics on counts.tsv and export results/h1.tsv.',
         acceptance: 'results/h1.tsv exists with adjusted p-values and fold changes.',
         dependsOn: [],
-        access: 'write',
         writes: ['results/h1.tsv'],
         hypothesisIds: ['h1']
       }

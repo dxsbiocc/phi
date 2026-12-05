@@ -15,6 +15,7 @@ import { setUiLanguage } from '../src/renderer/src/lib/i18n'
 
 const run: PlanRunTimelineSnapshot = {
   id: 'plan-1',
+  specVersion: 2,
   status: 'paused',
   pause: { reason: 'step_failed', stepId: 'write' },
   replans: 0,
@@ -25,7 +26,7 @@ const run: PlanRunTimelineSnapshot = {
     {
       id: 'read',
       title: 'Inspect code',
-      access: 'read',
+
       dependsOn: [],
       status: 'done',
       attempts: 1,
@@ -34,7 +35,7 @@ const run: PlanRunTimelineSnapshot = {
     {
       id: 'write',
       title: 'Implement panel',
-      access: 'write',
+
       dependsOn: ['read'],
       status: 'failed',
       attempts: 2,
@@ -564,7 +565,7 @@ test('a finished record shows each step report when the run details are loaded',
             id: completed.id,
             sessionId: 'session-1',
             spec: {
-              version: 1,
+              version: 2,
               goal: completed.goal,
               steps: [
                 {
@@ -572,7 +573,7 @@ test('a finished record shows each step report when the run details are loaded',
                   title: 'Inspect code',
                   instructions: 'Look around.',
                   acceptance: 'The path is known.',
-                  access: 'read',
+
                   dependsOn: []
                 },
                 {
@@ -580,7 +581,7 @@ test('a finished record shows each step report when the run details are loaded',
                   title: 'Implement panel',
                   instructions: 'List names.',
                   acceptance: 'Ten names are listed.',
-                  access: 'write',
+
                   dependsOn: ['read']
                 }
               ]
@@ -688,7 +689,7 @@ test('plan step rows render an Open step session button for running and settled 
       {
         id: 'done-step',
         title: 'Inspect code',
-        access: 'read',
+
         dependsOn: [],
         agent: 'PlanStep',
         status: 'done',
@@ -699,7 +700,7 @@ test('plan step rows render an Open step session button for running and settled 
       {
         id: 'running-step',
         title: 'Run benchmark',
-        access: 'write',
+
         dependsOn: ['done-step'],
         agent: 'PlanStep',
         status: 'running',
@@ -710,7 +711,7 @@ test('plan step rows render an Open step session button for running and settled 
       {
         id: 'preflight-fail',
         title: 'Preflight blocked',
-        access: 'read',
+
         dependsOn: [],
         status: 'failed',
         attempts: 1,
@@ -720,7 +721,7 @@ test('plan step rows render an Open step session button for running and settled 
       {
         id: 'pending-step',
         title: 'Summarize',
-        access: 'read',
+
         dependsOn: ['running-step'],
         status: 'pending',
         attempts: 0,
@@ -782,4 +783,34 @@ test('plan run panel auto-collapses when an interactive overlay is active', () =
     )
   )
   assert.match(collapsedMarkup, /aria-label="Expand plan summary"/)
+})
+
+test('legacy unfinished plan can only be stopped after reconciliation', () => {
+  setUiLanguage('en')
+  const legacy = {
+    ...run,
+    specVersion: 1 as const,
+    pause: { reason: 'user' as const },
+    steps: run.steps.map((step) => ({ ...step, access: 'write' as const }))
+  }
+  const markup = renderToStaticMarkup(
+    createElement(PlanRunPanel, {
+      controller: { ...controller(), run: legacy, replan: async () => undefined }
+    })
+  )
+  assert.match(markup, /data-phi-legacy-plan/)
+  assert.match(markup, /aria-label="Stop plan"/)
+  assert.doesNotMatch(markup, /aria-label="(?:Resume|Retry|Skip|Replan remaining steps)"/)
+  const unresolved = renderToStaticMarkup(
+    createElement(PlanRunPanel, {
+      controller: {
+        ...controller(),
+        run: {
+          ...legacy,
+          steps: legacy.steps.map((step) => ({ ...step, status: 'unknown' as const }))
+        }
+      }
+    })
+  )
+  assert.doesNotMatch(unresolved, /aria-label="Stop plan"/)
 })

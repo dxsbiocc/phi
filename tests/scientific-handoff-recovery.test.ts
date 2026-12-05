@@ -34,7 +34,7 @@ function stateFor(step: Partial<PlanStepState>): PlanRunState {
     sessionId: 's',
     now: '2026-11-19T00:00:00Z',
     spec: {
-      version: 1,
+      version: 2,
       goal: question,
       researchQuestion: question,
       steps: [
@@ -43,7 +43,6 @@ function stateFor(step: Partial<PlanStepState>): PlanRunState {
           title: '差异分析',
           instructions: question,
           acceptance: '核查结果表',
-          access: 'read',
           dependsOn: []
         }
       ]

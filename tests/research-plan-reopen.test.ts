@@ -60,7 +60,7 @@ test('a cold reopen delivers an unclaimed scientific pause after binding and hon
     id: 'plan-reopen',
     sessionId: kernelSessionId,
     spec: {
-      version: 1,
+      version: 2,
       goal: 'Evaluate the contrast',
       researchQuestion: question,
       steps: [
@@ -69,8 +69,7 @@ test('a cold reopen delivers an unclaimed scientific pause after binding and hon
           title: 'Screen',
           instructions: 'Estimate.',
           acceptance: 'Report evidence.',
-          dependsOn: [],
-          access: 'read'
+          dependsOn: []
         }
       ]
     },
@@ -189,7 +188,7 @@ test('a cold reopen projects only persisted completed declarations and a warm re
     id: 'declared-finish',
     sessionId: kernelSessionId,
     spec: {
-      version: 1,
+      version: 2,
       goal: 'Deliver a report',
       deliverables: ['results/report.pdf'],
       steps: [
@@ -199,7 +198,6 @@ test('a cold reopen projects only persisted completed declarations and a warm re
           instructions: 'Write the final report.',
           acceptance: 'Report exists.',
           dependsOn: [],
-          access: 'write',
           writes: ['results/report.pdf', 'cache/input.tsv']
         }
       ]

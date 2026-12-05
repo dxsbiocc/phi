@@ -1,5 +1,4 @@
 import type { AgentReport } from '../../agents/report'
-import type { PlanStepCapability } from '../../../../shared/planRunTypes'
 
 export type StepOutcome =
   { ok: true; report: AgentReport } | { ok: false; error: string; cancelled?: true }
@@ -13,8 +12,6 @@ export interface StepRunHandle {
 export interface StepRunnerStartInput {
   sessionId: string
   agent?: string
-  access?: 'read' | 'write'
-  capabilities?: PlanStepCapability[]
   task: string
   researchQuestion?: string
   requestId?: string

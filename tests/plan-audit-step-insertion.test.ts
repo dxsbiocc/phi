@@ -45,14 +45,13 @@ function makeStep(id: string, overrides: Partial<PlanStep> = {}): PlanStep {
     instructions: `Execute ${id}`,
     acceptance: `Verify ${id}`,
     dependsOn: [],
-    access: 'read',
     ...overrides
   }
 }
 
 function makeLinearResearchPlan(): PlanSpec {
   return {
-    version: 1,
+    version: 2,
     goal: 'Evaluate interferon-response hypotheses',
     hypotheses: [
       {
@@ -72,10 +71,9 @@ function makeLinearResearchPlan(): PlanSpec {
       }
     ],
     steps: [
-      makeStep('step-a', { access: 'write', writes: ['results/qc.tsv'] }),
+      makeStep('step-a', { writes: ['results/qc.tsv'] }),
       makeStep('step-b', {
         dependsOn: ['step-a'],
-        access: 'write',
         writes: ['results/de.tsv'],
         hypothesisIds: ['h-isg', 'h-cytokine']
       })
@@ -85,7 +83,7 @@ function makeLinearResearchPlan(): PlanSpec {
 
 function makeBottleneckResearchPlan(): PlanSpec {
   return {
-    version: 1,
+    version: 2,
     goal: 'Build normalized cohort and run downstream modeling and plotting',
     hypotheses: [
       {
@@ -101,32 +99,30 @@ function makeBottleneckResearchPlan(): PlanSpec {
       }
     ],
     steps: [
-      makeStep('prep', { access: 'write', writes: ['results/norm.tsv'] }),
+      makeStep('prep', { writes: ['results/norm.tsv'] }),
       makeStep('model', {
         dependsOn: ['prep'],
-        access: 'write',
         writes: ['results/model.tsv'],
         hypothesisIds: ['h-isg']
       }),
       makeStep('plot', {
         dependsOn: ['prep'],
-        access: 'write',
         writes: ['results/plot.png'],
         hypothesisIds: ['h-isg']
       }),
-      makeStep('independent', { access: 'read' })
+      makeStep('independent', { agent: 'PlanInspect' })
     ]
   }
 }
 
 test('all-read research plan is classified as skip and incurs zero audit overhead', () => {
   const readOnlyResearch: PlanSpec = {
-    version: 1,
+    version: 2,
     goal: 'Inspect sample sheet and count matrix headers',
     researchQuestion: 'What cohorts and columns are present in the input files?',
     steps: [
-      makeStep('inspect-meta', { access: 'read' }),
-      makeStep('inspect-counts', { access: 'read' })
+      makeStep('inspect-meta', { agent: 'PlanInspect' }),
+      makeStep('inspect-counts', { agent: 'PlanInspect' })
     ]
   }
 
@@ -140,7 +136,7 @@ test('all-read research plan is classified as skip and incurs zero audit overhea
   assert.equal(result.steps.length, 2)
 })
 
-test('high-risk research plan appends final read+compute audit depending on all direct reports', () => {
+test('high-risk research plan appends final fixed-role audit depending on all direct reports', () => {
   const input = makeLinearResearchPlan()
   const risk = assessPlanAuditRisk(input)
   assert.equal(risk.tier, 'final')
@@ -152,8 +148,8 @@ test('high-risk research plan appends final read+compute audit depending on all 
   const auditStep = result.steps[2]!
   assert.equal(auditStep.id, SCIENTIFIC_AUDIT_STEP_ID_BASE)
   assert.equal(auditStep.agent, SCIENTIFIC_AUDIT_AGENT_NAME)
-  assert.equal(auditStep.access, 'read')
-  assert.deepEqual(auditStep.capabilities, ['read', 'compute'])
+  assert.equal(auditStep.access, undefined)
+  assert.equal(auditStep.capabilities, undefined)
   assert.equal(isScientificAuditStep(auditStep), true)
   assert.equal(isScientificAuditStep(result.steps[0]!), false)
   assert.deepEqual(auditStep.dependsOn, ['step-a', 'step-b'])
@@ -166,7 +162,7 @@ test('high-risk research plan appends final read+compute audit depending on all 
   assert.equal(validated.ok, true)
 })
 
-test('read+compute scientific claims cannot skip audit; write permissions do not determine scientific risk', () => {
+test('PlanInspect scientific claims cannot skip audit; project writes do not determine scientific risk', () => {
   const input = makeBottleneckResearchPlan()
   const readCompute = {
     ...input,
@@ -176,7 +172,7 @@ test('read+compute scientific claims cannot skip audit; write permissions do not
       rationale: 'Attempted premature checkpoint'
     },
     steps: input.steps.map((step): PlanStep => {
-      const readStep: PlanStep = { ...step, access: 'read', capabilities: ['read', 'compute'] }
+      const readStep: PlanStep = { ...step, agent: 'PlanInspect' }
       delete readStep.writes
       return readStep
     })
@@ -195,7 +191,7 @@ test('read+compute scientific claims cannot skip audit; write permissions do not
   const byId = new Map(result.steps.map((step) => [step.id, step]))
   const auditStep = byId.get(SCIENTIFIC_AUDIT_STEP_ID_BASE)
   assert.ok(auditStep)
-  assert.deepEqual(auditStep.capabilities, ['read', 'compute'])
+  assert.equal(auditStep.capabilities, undefined)
   assert.deepEqual(auditStep.dependsOn, ['prep', 'model', 'plot', 'independent'])
   assert.deepEqual(byId.get('model')?.dependsOn, ['prep'])
   assert.deepEqual(byId.get('plot')?.dependsOn, ['prep'])
@@ -205,11 +201,11 @@ test('read+compute scientific claims cannot skip audit; write permissions do not
 
 test('explicit scientific input contracts trigger audit even if no researchQuestion or write is present', () => {
   const spec: PlanSpec = {
-    version: 1,
+    version: 2,
     goal: 'Verify existing artifact context',
     steps: [
       makeStep('check', {
-        capabilities: ['read', 'compute'],
+        agent: 'PlanInspect',
         inputContracts: [{ path: 'input.tsv', requireSampleMatchWith: 'samples.tsv' }]
       })
     ]
@@ -220,10 +216,10 @@ test('explicit scientific input contracts trigger audit even if no researchQuest
 
 test('a scientific question alone is high-risk unless it is plainly routine inventory', () => {
   const question: PlanSpec = {
-    version: 1,
+    version: 2,
     goal: 'Evaluate result',
     researchQuestion: 'Which numeric estimates differ across groups?',
-    steps: [makeStep('stats', { capabilities: ['read', 'compute'] })],
+    steps: [makeStep('stats', { agent: 'PlanInspect' })],
     auditDecision: { skip: true }
   }
   assert.equal(assessPlanAuditRisk(question).highRisk, true)
@@ -250,12 +246,12 @@ test('a scientific question alone is high-risk unless it is plainly routine inve
 
 test('ensureScientificAuditPlanStep integrates with researchQuestion plans through validatePlanSpec and buildStepPrompt', () => {
   const researchPlan: PlanSpec = {
-    version: 1,
+    version: 2,
     goal: 'Quantify donor-level differential expression',
     researchQuestion: 'Which genes change significantly across donors?',
     steps: [
-      makeStep('qc', { access: 'write', writes: ['results/qc.tsv'] }),
-      makeStep('de', { access: 'write', writes: ['results/de.tsv'] })
+      makeStep('qc', { writes: ['results/qc.tsv'] }),
+      makeStep('de', { writes: ['results/de.tsv'] })
     ]
   }
 
@@ -263,7 +259,7 @@ test('ensureScientificAuditPlanStep integrates with researchQuestion plans throu
   assert.equal(withAudit.steps.length, 3)
   const auditStep = withAudit.steps[2]!
   assert.equal(auditStep.agent, SCIENTIFIC_AUDIT_AGENT_NAME)
-  assert.equal(auditStep.access, 'read')
+  assert.equal(auditStep.access, undefined)
   assert.deepEqual(auditStep.dependsOn, ['qc', 'de'])
 
   const validated = validatePlanSpec(withAudit)
@@ -297,11 +293,11 @@ test('ensureScientificAuditPlanStep integrates with researchQuestion plans throu
 
 test('auditDecision.skip is honored on low-risk plans and overridden on high-risk plans', () => {
   const lowRiskPlan: PlanSpec = {
-    version: 1,
+    version: 2,
     goal: 'Write quick exploratory summary note',
     researchQuestion: 'What files exist in data/?',
     auditDecision: { skip: true, rationale: 'Low-risk inventory note only' },
-    steps: [makeStep('note', { access: 'write', writes: ['notes/inventory.md'] })]
+    steps: [makeStep('note', { writes: ['notes/inventory.md'] })]
   }
   assert.equal(assessPlanAuditRisk(lowRiskPlan).highRisk, false)
   assert.equal(ensureScientificAuditPlanStep(lowRiskPlan), lowRiskPlan)
@@ -315,13 +311,12 @@ test('auditDecision.skip is honored on low-risk plans and overridden on high-ris
   assert.equal(overriddenHyp.steps.filter(isScientificAuditStep).length, 1)
 
   const highRiskChecksPlan: PlanSpec = {
-    version: 1,
+    version: 2,
     goal: 'Generate verified DE table',
     researchQuestion: 'Which genes pass FDR < 0.05?',
     auditDecision: { skip: true, rationale: 'Attempted skip despite objective checks' },
     steps: [
       makeStep('de', {
-        access: 'write',
         writes: ['results/de.tsv'],
         checks: [{ kind: 'file_exists', path: 'results/de.tsv' }]
       })
@@ -334,17 +329,16 @@ test('auditDecision.skip is honored on low-risk plans and overridden on high-ris
 
 test('auditDecision.afterStepIds places gate after requested step and rewires downstream dependents', () => {
   const customGatePlan: PlanSpec = {
-    version: 1,
+    version: 2,
     goal: 'Multi-step inventory pipeline with optional audit checkpoint',
     auditDecision: {
       afterStepIds: ['step-a'],
       rationale: 'Check input inventory before formatting'
     },
     steps: [
-      makeStep('step-a', { access: 'write', writes: ['results/norm.tsv'] }),
+      makeStep('step-a', { writes: ['results/norm.tsv'] }),
       makeStep('step-b', {
         dependsOn: ['step-a'],
-        access: 'write',
         writes: ['results/de.tsv']
       })
     ]
@@ -360,14 +354,14 @@ test('auditDecision.afterStepIds places gate after requested step and rewires do
 
 test('validatePlanSpec validates and normalizes auditDecision and cloneSpec preserves it', () => {
   const valid = validatePlanSpec({
-    version: 1,
+    version: 2,
     goal: 'Validate auditDecision normalization',
     auditDecision: {
       skip: false,
       rationale: '  Audit after preprocessing  ',
       afterStepIds: ['prep', 'prep']
     },
-    steps: [makeStep('prep', { access: 'write' })]
+    steps: [makeStep('prep', {})]
   })
   assert.equal(valid.ok, true)
   if (valid.ok) {
@@ -388,10 +382,10 @@ test('validatePlanSpec validates and normalizes auditDecision and cloneSpec pres
   }
 
   const badRef = validatePlanSpec({
-    version: 1,
+    version: 2,
     goal: 'Missing step ref',
     auditDecision: { afterStepIds: ['nonexistent'] },
-    steps: [makeStep('prep', { access: 'write' })]
+    steps: [makeStep('prep', {})]
   })
   assert.equal(badRef.ok, false)
   if (!badRef.ok) {
@@ -399,15 +393,15 @@ test('validatePlanSpec validates and normalizes auditDecision and cloneSpec pres
   }
 
   const tooMany = validatePlanSpec({
-    version: 1,
+    version: 2,
     goal: 'Too many afterStepIds',
     auditDecision: { afterStepIds: ['s1', 's2', 's3', 's4', 's5'] },
-    steps: ['s1', 's2', 's3', 's4', 's5'].map((id) => makeStep(id, { access: 'write' }))
+    steps: ['s1', 's2', 's3', 's4', 's5'].map((id) => makeStep(id))
   })
   assert.equal(tooMany.ok, false)
 
   const longRationale = validatePlanSpec({
-    version: 1,
+    version: 2,
     goal: 'Too long rationale',
     auditDecision: { rationale: 'x'.repeat(301) },
     steps: [makeStep('s1')]
@@ -417,9 +411,9 @@ test('validatePlanSpec validates and normalizes auditDecision and cloneSpec pres
 
 test('ensureScientificAuditPlanStep leaves non-research plans untouched and never duplicates audit steps', () => {
   const ordinary: PlanSpec = {
-    version: 1,
+    version: 2,
     goal: 'Refactor utility module',
-    steps: [makeStep('read'), makeStep('edit', { dependsOn: ['read'], access: 'write' })]
+    steps: [makeStep('read'), makeStep('edit', { dependsOn: ['read'] })]
   }
   assert.equal(assessPlanAuditRisk(ordinary).tier, 'skip')
   assert.equal(ensureScientificAuditPlanStep(ordinary), ordinary)
@@ -441,7 +435,7 @@ test('ensureScientificAuditPlanStep respects availableAgents, PLAN_MAX_STEPS, an
     assert.equal(unavailable.ok, false)
     if (!unavailable.ok) assert.match(unavailable.errors[0]!, /unavailable/)
   }
-  const routine: PlanSpec = { version: 1, goal: 'Read file', steps: [makeStep('read')] }
+  const routine: PlanSpec = { version: 2, goal: 'Read file', steps: [makeStep('read')] }
   assert.deepEqual(compileScientificAuditPlanStep(routine, new Set(['PlanStep'])), {
     ok: true,
     spec: routine
@@ -456,24 +450,22 @@ test('ensureScientificAuditPlanStep respects availableAgents, PLAN_MAX_STEPS, an
   assert.equal(withAuditMap.steps.length, plan.steps.length + 1)
 
   const maxedPlan: PlanSpec = {
-    version: 1,
+    version: 2,
     goal: 'Max-length research plan',
     researchQuestion: 'Are all 20 independent checks clean?',
-    steps: Array.from({ length: PLAN_MAX_STEPS }, (_, idx) =>
-      makeStep(`s-${idx + 1}`, { access: 'write' })
-    )
+    steps: Array.from({ length: PLAN_MAX_STEPS }, (_, idx) => makeStep(`s-${idx + 1}`))
   }
   const capped = compileScientificAuditPlanStep(maxedPlan)
   assert.equal(capped.ok, false)
   if (!capped.ok) assert.match(capped.errors[0]!, /reserve one independent audit slot/)
 
   const planWithCollision: PlanSpec = {
-    version: 1,
+    version: 2,
     goal: 'Research plan with colliding id',
     researchQuestion: 'Does signal hold under permutation?',
     steps: [
-      makeStep('scientific-audit', { title: 'Custom prep step', access: 'write' }),
-      makeStep('scientific-audit-2', { title: 'Second prep step', access: 'write' })
+      makeStep('scientific-audit', { title: 'Custom prep step' }),
+      makeStep('scientific-audit-2', { title: 'Second prep step' })
     ]
   }
   const collided = ensureScientificAuditPlanStep(planWithCollision)
@@ -482,11 +474,10 @@ test('ensureScientificAuditPlanStep respects availableAgents, PLAN_MAX_STEPS, an
   assert.deepEqual(collided.steps[2]?.dependsOn, ['scientific-audit', 'scientific-audit-2'])
 })
 
-test('manual high-risk audit cannot hide later reports or omit bounded compute', () => {
+test('manual high-risk audit cannot hide later reports or declare writes', () => {
   const original = makeLinearResearchPlan()
   const early = makeStep('audit', {
     agent: SCIENTIFIC_AUDIT_AGENT_NAME,
-    capabilities: ['read', 'compute'],
     dependsOn: ['step-a']
   })
   const incomplete = { ...original, steps: [...original.steps, early] }
@@ -497,7 +488,7 @@ test('manual high-risk audit cannot hide later reports or omit bounded compute',
       ...original.steps,
       {
         ...early,
-        capabilities: ['read'] as PlanStep['capabilities'],
+        writes: ['forbidden.tsv'],
         dependsOn: ['step-a', 'step-b']
       }
     ]
@@ -561,7 +552,7 @@ test('manual high-risk audit cannot hide later reports or omit bounded compute',
 
 test('optional multi-target checkpoint does not create a cycle through a target ancestor', () => {
   const spec: PlanSpec = {
-    version: 1,
+    version: 2,
     goal: 'Optional low-risk checkpoint',
     auditDecision: { afterStepIds: ['a', 'c'] },
     steps: [
@@ -585,7 +576,7 @@ test('optional multi-target checkpoint does not create a cycle through a target 
 
 test('summarizeRunHypothesesForTimeline uses fast O(H) path while running and shares precompiled provenance when completed', () => {
   const spec: PlanSpec = {
-    version: 1,
+    version: 2,
     goal: 'Test hot-path timeline summarization',
     researchQuestion: 'Does marker X increase under treatment?',
     hypotheses: [
@@ -597,7 +588,7 @@ test('summarizeRunHypothesesForTimeline uses fast O(H) path while running and sh
         falsificationCriteria: 'log2FC <= 0'
       }
     ],
-    steps: [makeStep('s1', { access: 'write', writes: ['results/x.tsv'], hypothesisIds: ['h1'] })]
+    steps: [makeStep('s1', { writes: ['results/x.tsv'], hypothesisIds: ['h1'] })]
   }
 
   let state = createPlanRunState({
@@ -678,13 +669,12 @@ test('buildAgentLeaderPrompt and main/rpc prompts document non-blocking subagent
 
 test('PlanReviewSteps and PlanStepRow show ScientificAudit badge and omit default PlanStep badge', () => {
   const specWithAudit = ensureScientificAuditPlanStep({
-    version: 1,
+    version: 2,
     goal: 'Verify differential expression findings',
     researchQuestion: 'Is ISG15 elevated in treated donors?',
     steps: [
       makeStep('step-default', {
         title: 'Run DE model',
-        access: 'write',
         agent: PLAN_DEFAULT_STEP_AGENT
       }),
       makeStep('step-unset', { title: 'Summarize QC' })
@@ -724,7 +714,6 @@ test('PlanReviewSteps and PlanStepRow show ScientificAudit badge and omit defaul
       {
         id: 'step-default',
         title: 'Run DE model',
-        access: 'write',
         dependsOn: [],
         agent: PLAN_DEFAULT_STEP_AGENT,
         status: 'done',
@@ -734,7 +723,6 @@ test('PlanReviewSteps and PlanStepRow show ScientificAudit badge and omit defaul
       {
         id: SCIENTIFIC_AUDIT_STEP_ID_BASE,
         title: 'Independent scientific audit',
-        access: 'read',
         dependsOn: ['step-default'],
         agent: SCIENTIFIC_AUDIT_AGENT_NAME,
         status: 'pending',

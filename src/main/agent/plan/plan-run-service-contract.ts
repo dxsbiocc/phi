@@ -38,6 +38,7 @@ export interface PlanRunServiceDependencies<StoredEvent extends Record<string, u
       start(params: {
         sessionId: string
         agent?: string
+        planStep: true
         task: string
         requestId?: string
       }): Promise<{ runId: string }>

@@ -25,7 +25,6 @@ function makeStep(
   return {
     id: 'step-1',
     title: 'Run analysis',
-    access: 'read',
     dependsOn: [],
     status: 'pending',
     attempts: 0,
@@ -37,6 +36,7 @@ function makeStep(
 function makeRun(steps: PlanRunTimelineStepSnapshot[]): PlanRunTimelineSnapshot {
   return {
     id: 'plan-ux-1',
+    specVersion: 2,
     status: 'running',
     replans: 0,
     createdAt: '2026-12-01T00:00:00.000Z',

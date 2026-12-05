@@ -1,4 +1,3 @@
-import type { PlanStepCapability } from '../../shared/planRunTypes'
 import type { JsonValue } from '../../shared/kernel-protocol'
 import type { KernelAgentRunCoordinator } from '../agent-runs/coordinator'
 import type { KernelPlanCoordinator } from '../plans/coordinator'
@@ -46,8 +45,7 @@ function createAgentRunHandlers(
         params as {
           requestId: string
           agent?: string
-          access?: 'read' | 'write'
-          capabilities?: PlanStepCapability[]
+          planStep?: true
           task: string
           researchQuestion?: string
         }

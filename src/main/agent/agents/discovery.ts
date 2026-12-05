@@ -7,6 +7,7 @@ import { loadRemoteWrapperAgent } from './remote-wrapper-agent'
 import { loadedPlugins } from '../plugins/loader'
 import { PHI_PROJECT_CONFIG_DIR_NAME } from '../runtime-paths'
 
+import { isSystemReadOnlyPlanAgent } from '../../../shared/planRunTypes'
 import { errorMessage } from '../../../shared/errorCodes'
 
 /**
@@ -52,6 +53,7 @@ interface Root {
   source: PhiAgentSource
   pluginId?: string
   remoteWrapper?: boolean
+  bundled?: boolean
 }
 
 function pluginAgentRoots(options: PhiAgentDiscoveryOptions): Root[] {
@@ -79,7 +81,7 @@ function agentRoots(options: PhiAgentDiscoveryOptions): Root[] {
     return [
       { dir: join(options.agentDir, 'agents'), source: 'phi' },
       ...(options.bundledDir
-        ? [{ dir: options.bundledDir, source: 'phi' as const, remoteWrapper: true }]
+        ? [{ dir: options.bundledDir, source: 'phi' as const, remoteWrapper: true, bundled: true }]
         : []),
       ...pluginAgentRoots(options)
     ]
@@ -87,7 +89,9 @@ function agentRoots(options: PhiAgentDiscoveryOptions): Root[] {
   const roots: Root[] = [
     { dir: join(options.cwd, PHI_PROJECT_CONFIG_DIR_NAME, 'agents'), source: 'phi' },
     { dir: join(options.agentDir, 'agents'), source: 'phi' },
-    ...(options.bundledDir ? [{ dir: options.bundledDir, source: 'phi' as const }] : []),
+    ...(options.bundledDir
+      ? [{ dir: options.bundledDir, source: 'phi' as const, bundled: true }]
+      : []),
     ...pluginAgentRoots(options)
   ]
   const compat = [
@@ -134,6 +138,14 @@ function scanAgentFile(filePath: string, root: Root, scan: AgentScan): void {
     for (const error of result.errors) {
       scan.diagnostics.push({ filePath, level: 'error', message: error.message })
     }
+    return
+  }
+  if (isSystemReadOnlyPlanAgent(result.agent.name) && !root.bundled) {
+    scan.diagnostics.push({
+      filePath,
+      level: 'warning',
+      message: `Agent ${result.agent.name} is reserved for Phi's bundled read-only role.`
+    })
     return
   }
   if (scan.accept && !scan.accept(result.agent)) return

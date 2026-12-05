@@ -33,7 +33,7 @@ import { planAuditBannerPlacement } from './lib/planAuditPrompt'
 import { canShowHypothesisSteering } from './lib/planSteeringPrompt'
 import { planCopy } from './lib/planCopy'
 import { stopPlan } from './lib/stopPlan'
-import { planRunProgress, planStepRetryNeedsConfirmation } from './lib/planRunView'
+import { isLegacyPlanRun, planRunProgress, planStepRetryNeedsConfirmation } from './lib/planRunView'
 import { PlanAuditBanner } from './components/PlanAuditBanner'
 import { PlanHypothesisSteeringCard } from './components/PlanHypothesisSteeringCard'
 import { PlanRunControls } from './components/PlanRunControls'
@@ -239,6 +239,7 @@ function PlanRunBody({
             onRetry={onRetry}
             onSkip={() => onSkip(step.id)}
             onReplan={
+              !isLegacyPlanRun(run) &&
               run.replans < PLAN_MAX_REPLANS &&
               !run.steps.some((candidate) => ['launching', 'unknown'].includes(candidate.status)) &&
               !controller.rollbackPending &&
@@ -263,7 +264,9 @@ function usePlanPanelState(
   onStopTurn?: () => Promise<void>
 ): PlanPanelState {
   const reduceMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
-  const expansionKey = run ? `${run.id}:${run.status}:${autoCollapsed ? 'collapsed' : 'open'}` : 'none'
+  const expansionKey = run
+    ? `${run.id}:${run.status}:${autoCollapsed ? 'collapsed' : 'open'}`
+    : 'none'
   const defaultExpanded =
     !autoCollapsed && !archived && (run?.status === 'running' || run?.status === 'paused')
   const [expansion, setExpansion] = useState({ key: expansionKey, expanded: defaultExpanded })
@@ -275,7 +278,12 @@ function usePlanPanelState(
       void stopPlan(controller, onStopTurn)
       return
     }
-    if (controller.replanPending || run?.steps.some((step) => step.status === 'unknown')) {
+    if (
+      !run ||
+      isLegacyPlanRun(run) ||
+      controller.replanPending ||
+      run.steps.some((step) => step.status === 'unknown')
+    ) {
       setConfirmation(null)
       return
     }
@@ -285,7 +293,7 @@ function usePlanPanelState(
   }
   const toggleExpanded = (): void => setExpansion({ key: expansionKey, expanded: !expanded })
   const retry = (step: PlanRunTimelineStepSnapshot): void => {
-    if (controller.replanPending) return
+    if (!run || isLegacyPlanRun(run) || controller.replanPending) return
     if (planStepRetryNeedsConfirmation(step)) setConfirmation({ kind: 'retry', stepId: step.id })
     else void controller.retryStep(step.id)
   }
@@ -328,7 +336,11 @@ function isConfirmationDisabled(
   confirmation: Confirmation | null
 ): boolean {
   if (confirmation?.kind === 'stop') return false
-  return Boolean(controller.replanPending) || run.steps.some((step) => step.status === 'unknown')
+  return (
+    isLegacyPlanRun(run) ||
+    Boolean(controller.replanPending) ||
+    run.steps.some((step) => step.status === 'unknown')
+  )
 }
 
 export function PlanRunPanel({
@@ -365,10 +377,7 @@ export function PlanRunPanel({
         disabled={controller.pendingAction !== null}
         stopDisabled={
           controller.pendingAction !== null &&
-          !(
-            Boolean(controller.replanPending) &&
-            controller.pendingAction.startsWith('replan:')
-          )
+          !(Boolean(controller.replanPending) && controller.pendingAction.startsWith('replan:'))
         }
         replanPending={Boolean(controller.replanPending)}
         onToggle={panel.toggleExpanded}
@@ -377,7 +386,13 @@ export function PlanRunPanel({
         onStop={() => panel.setConfirmation({ kind: 'stop' })}
       />
       {auditPlacement === 'elevated' ? auditBanner : null}
-      <RollbackPendingAlert controller={controller} />
+      {isLegacyPlanRun(run) ? (
+        <Alert severity="info" sx={{ mx: 2, my: 1 }} data-phi-legacy-plan>
+          {planCopy.legacyPlanArchive}
+        </Alert>
+      ) : (
+        <RollbackPendingAlert controller={controller} />
+      )}
       <Collapse in={panel.expanded} timeout={panel.reduceMotion ? 0 : 'auto'}>
         <PlanRunBody
           controller={controller}

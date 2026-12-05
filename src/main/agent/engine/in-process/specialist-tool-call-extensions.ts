@@ -22,7 +22,7 @@ const installationError = (): Error => new Error('specialist tool guards could n
  * guards, and a bound session would run bash on the host. Install the factories
  * on the live runner; if some future omp already loaded tool_call handlers, leave
  * ordinary factories rather than attach twice (the binding would rewrite the command
- * twice). Per-step capability checks remain mandatory and are always attached.
+ * twice). Read-only role checks remain mandatory and are always attached.
  * On failure the session is disposed and the error rethrown, so a specialist
  * never runs unguarded.
  */
@@ -30,7 +30,7 @@ export async function installSpecialistToolCallExtensions(
   session: SpecialistSession,
   factories: readonly ExtensionFactory[],
   cwd: string,
-  /** Explicit capability guards must be installed even if the SDK loaded other handlers. */
+  /** Explicit read-only role guards must be installed even if the SDK loaded other handlers. */
   mandatoryFactories: readonly ExtensionFactory[] = []
 ): Promise<void> {
   try {

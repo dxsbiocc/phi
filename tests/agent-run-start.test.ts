@@ -102,7 +102,7 @@ test('host-only agents create runners without delegation or run-management tools
     return run
   }
   const hostOnly = buildSessionAgentDelegationTools({
-    definitions: [definition('PlanStep', 'host')],
+    definitions: [definition('PlanStep', 'host'), definition('PlanInspect', 'host')],
     runnerFor,
     registry,
     toolOptions: {}
@@ -111,7 +111,7 @@ test('host-only agents create runners without delegation or run-management tools
   assert.deepEqual(seen, [])
 
   const mixed = buildSessionAgentDelegationTools({
-    definitions: [definition('PlanStep', 'host'), definition('Wrapper')],
+    definitions: [definition('PlanStep', 'host'), definition('PlanInspect'), definition('Wrapper')],
     runnerFor,
     registry,
     toolOptions: {}
@@ -121,4 +121,30 @@ test('host-only agents create runners without delegation or run-management tools
     ['Wrapper', 'agent_status', 'agent_wait', 'agent_steer', 'agent_stop']
   )
   assert.deepEqual(seen, ['Wrapper'])
+})
+
+test('model-origin runs cannot claim host plan provenance or dispatch PlanInspect', () => {
+  const registry = new AgentRunRegistry()
+  assert.throws(
+    () =>
+      registry.launch({
+        agent: 'General',
+        task: 'inspect',
+        runner: run,
+        background: true,
+        planStep: true
+      }),
+    /host orchestration/
+  )
+  assert.throws(
+    () =>
+      registry.launch({
+        agent: 'PlanInspect',
+        task: 'inspect',
+        runner: run,
+        background: true
+      }),
+    /host orchestration/
+  )
+  assert.equal(registry.list().length, 0)
 })

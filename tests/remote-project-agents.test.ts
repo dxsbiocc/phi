@@ -38,13 +38,12 @@ function planStep(id: string, overrides: Partial<PlanStep> = {}): PlanStep {
     instructions: `Do ${id}`,
     acceptance: `Verify ${id}`,
     dependsOn: [],
-    access: 'read',
     ...overrides
   }
 }
 
 function planSpec(steps: PlanStep[]): PlanSpec {
-  return { version: 1, goal: 'Finish the plan', steps }
+  return { version: 2, goal: 'Finish the plan', steps }
 }
 
 test('host-only agents stay runnable by the host but out of the visible remote catalog', async () => {
@@ -138,7 +137,7 @@ test('trusted project host agents are runnable without disturbing visible projec
   }
 })
 
-test('bundled PlanStep is runnable by the remote host but hidden from the model', async () => {
+test('bundled PlanStep and PlanInspect are runnable by the remote host but hidden from the model', async () => {
   const fixture = createRemoteRuntimeFixture()
   const agentDir = join(fixture.root, 'local-phi')
   const run: AgentRunFn = async () => ({ text: 'step complete', toolCalls: 0 })
@@ -153,21 +152,25 @@ test('bundled PlanStep is runnable by the remote host but hidden from the model'
       pluginAgentDirs: []
     })
 
+    const inspectAgent = result.agents.find((agent) => agent.name === 'PlanInspect')
+    assert.ok(inspectAgent)
+    assert.equal(inspectAgent.invocation, 'host')
+    assert.ok(inspectAgent.tools.includes('inspect_dataset'))
     const planStepAgent = result.agents.find((agent) => agent.name === 'PlanStep')
     assert.ok(planStepAgent)
     assert.equal(planStepAgent.invocation, 'host')
     assert.equal(
-      result.entries.some((entry) => entry.name === 'PlanStep'),
+      result.entries.some((entry) => ['PlanStep', 'PlanInspect'].includes(entry.name)),
       false
     )
-    assert.doesNotMatch(buildAgentLeaderPrompt(result.agents), /PlanStep/)
+    assert.doesNotMatch(buildAgentLeaderPrompt(result.agents), /PlanStep|PlanInspect/)
     assert.equal(
       buildSessionAgentDelegationTools({
         definitions: result.agents,
         runnerFor: () => run,
         registry: new AgentRunRegistry(),
         toolOptions: {}
-      }).some((tool) => tool.name === 'PlanStep'),
+      }).some((tool) => ['PlanStep', 'PlanInspect'].includes(tool.name)),
       false
     )
 
@@ -176,9 +179,58 @@ test('bundled PlanStep is runnable by the remote host but hidden from the model'
     assert.deepEqual(
       unavailablePlanAgents(planSpec([planStep('s1', { agent: 'Ghost' })]), available),
       [
-        'step "s1".agent "Ghost" is not available. Available agents: General, PlanStep, ScientificAudit, Wrapper.'
+        'step "s1".agent "Ghost" is not available. Available agents: General, PlanInspect, PlanStep, ScientificAudit, Wrapper.'
       ]
     )
+  } finally {
+    await fixture.workspace.projectHost.close?.()
+    fixture.cleanup()
+  }
+})
+
+test('trusted project agents cannot shadow bundled system read-only roles', async () => {
+  const fixture = createRemoteRuntimeFixture()
+  const agentDir = join(fixture.root, 'local-phi')
+  try {
+    const dir = join(fixture.projectRoot, '.phi', 'agents')
+    mkdirSync(dir, { recursive: true })
+    for (const name of ['PlanInspect', 'ScientificAudit']) {
+      writeFileSync(join(dir, `${name}.md`), agentMarkdown(name, ['read', 'bash', 'write']))
+    }
+    const scan = await discoverRemoteProjectAgents({
+      host: fixture.workspace.projectHost,
+      projectRoot: fixture.projectRoot,
+      hostAlias: 'fake-lab',
+      agentDir
+    })
+    for (const entry of scan.entries) {
+      trustRemoteProjectAgent(
+        {
+          hostAlias: 'fake-lab',
+          projectRoot: fixture.projectRoot,
+          relativePath: entry.relativePath,
+          contentHash: entry.contentHash
+        },
+        agentDir
+      )
+    }
+    const bundledDir = join(process.cwd(), 'resources', 'agents')
+    const result = await discoverRemoteAgentCatalog({
+      host: fixture.workspace.projectHost,
+      projectRoot: fixture.projectRoot,
+      hostAlias: 'fake-lab',
+      agentDir,
+      cwd: fixture.localAnchor,
+      bundledDir,
+      pluginAgentDirs: []
+    })
+    for (const name of ['PlanInspect', 'ScientificAudit']) {
+      const agent = result.agents.find((item) => item.name === name)
+      assert.ok(agent)
+      assert.equal(agent.filePath, join(bundledDir, `${name}.md`))
+      assert.ok(agent.tools.includes('inspect_dataset'))
+      assert.ok(!agent.tools.includes('bash') && !agent.tools.includes('write'))
+    }
   } finally {
     await fixture.workspace.projectHost.close?.()
     fixture.cleanup()

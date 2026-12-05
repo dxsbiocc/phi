@@ -65,7 +65,7 @@ function planRunState(
   return {
     id,
     sessionId,
-    spec: { version: 1, goal: 'Run approved plan', steps: [] },
+    spec: { version: 2, goal: 'Run approved plan', steps: [] },
     status,
     steps: {},
     replans: 0,
@@ -103,6 +103,7 @@ function timelineSnapshot(
 ): PlanRunTimelineSnapshot {
   return {
     id,
+    specVersion: 2,
     status,
     replans: 0,
     createdAt: '2026-12-02T00:00:00.000Z',
@@ -111,7 +112,6 @@ function timelineSnapshot(
     steps: stepStatuses.map((stepStatus, index) => ({
       id: `step-${index + 1}`,
       title: `Step ${index + 1}`,
-      access: 'write',
       dependsOn: [],
       status: stepStatus,
       attempts: 1,

@@ -9,7 +9,7 @@ import {
 import { registerPlanReviewHostService } from '../src/main/agent/plan/plan-review-host-service'
 
 const steps = {
-  version: 1 as const,
+  version: 2 as const,
   goal: 'Ship the kernel plan',
   steps: [
     {
@@ -17,8 +17,7 @@ const steps = {
       title: 'Implement',
       instructions: 'Implement it',
       acceptance: 'The change is verified',
-      dependsOn: [],
-      access: 'write' as const
+      dependsOn: []
     }
   ]
 }

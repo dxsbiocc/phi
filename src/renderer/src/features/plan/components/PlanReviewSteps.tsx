@@ -1,25 +1,15 @@
 import { Box, Stack, Typography } from '@mui/material'
 
-import type {
-  PlanSpec,
-  PlanStep,
-  PlanStepAccess,
-  PlanStepCapability,
-  PlanStepInputContract,
-  PlanStepVerificationCheck
+import {
+  LEGACY_PLAN_SPEC_VERSION,
+  type PlanSpec,
+  type PlanStep,
+  type PlanStepInputContract,
+  type PlanStepVerificationCheck
 } from '../../../../../shared/planRunTypes'
 import { planCopy } from '../lib/planCopy'
-import {
-  effectivePlanStepCapabilities,
-  isStepAccessEditable,
-  type PlanCapabilityOverrides
-} from '../lib/planReview'
-import {
-  resolvePlanStepCapabilities,
-  planStepAccessFromCapabilities
-} from '../../../../../shared/planRunTypes'
+import { legacyPlanStepCapabilities } from '../lib/planReview'
 import { useUiLanguage } from '../../../lib/i18n'
-import { PlanAccessMark } from './PlanAccessMark'
 import { PlanStepAgentBadge } from './PlanStepAgentBadge'
 import { PlanTimelineStep } from './PlanTimeline'
 
@@ -172,25 +162,17 @@ function PlanReviewStep({
   index,
   isLast,
   stepNumbers,
-  effectiveAccess,
-  effectiveCapabilities,
-  overridden,
-  onToggleAccess,
-  onToggleCapability
+  legacy
 }: {
   step: PlanStep
   index: number
   isLast: boolean
   stepNumbers: ReadonlyMap<string, number>
-  effectiveAccess: PlanStepAccess
-  effectiveCapabilities: PlanStepCapability[]
-  onToggleCapability?: ((capability: Exclude<PlanStepCapability, 'read'>) => void) | undefined
-  overridden: boolean
-  onToggleAccess?: (() => void) | undefined
+  legacy: boolean
 }): React.JSX.Element {
   // Step ids are for the model; people read the plan by its numbering.
   const dependencies = step.dependsOn.map((id) => String(stepNumbers.get(id) ?? id))
-  const hasMeta = dependencies.length > 0 || Boolean(step.hypothesisIds?.length)
+  const hasMeta = legacy || dependencies.length > 0 || Boolean(step.hypothesisIds?.length)
   return (
     <Box component="li" sx={{ listStyle: 'none', minWidth: 0 }}>
       <PlanTimelineStep
@@ -198,19 +180,7 @@ function PlanReviewStep({
         tone="pending"
         index={index}
         title={`${index + 1}. ${step.title}`}
-        titleEnd={
-          <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
-            <PlanAccessMark
-              access={effectiveAccess}
-              capabilities={effectiveCapabilities}
-              stepId={onToggleAccess || onToggleCapability ? step.id : undefined}
-              overridden={onToggleAccess || onToggleCapability ? overridden : undefined}
-              onToggle={onToggleAccess}
-              onToggleCapability={onToggleCapability}
-            />
-            <PlanStepAgentBadge agent={step.agent} />
-          </Stack>
-        }
+        titleEnd={<PlanStepAgentBadge agent={step.agent} />}
         meta={
           hasMeta ? (
             <Stack
@@ -219,6 +189,15 @@ function PlanReviewStep({
               useFlexGap
               sx={{ alignItems: 'center', flexWrap: 'wrap', minWidth: 0 }}
             >
+              {legacy ? (
+                <Typography
+                  variant="caption"
+                  color="text.secondary"
+                  data-phi-legacy-plan-step={step.id}
+                >
+                  {planCopy.legacyStepCapabilities(legacyPlanStepCapabilities(step))}
+                </Typography>
+              ) : null}
               {dependencies.length > 0 ? (
                 <Typography
                   variant="caption"
@@ -335,25 +314,9 @@ function PlanHypothesesSection({
   )
 }
 
-export type PlanReviewStepsProps = {
-  plan: PlanSpec
-  accessOverrides?: Readonly<Record<string, PlanStepAccess>> | undefined
-  capabilityOverrides?: Readonly<PlanCapabilityOverrides> | undefined
-  onToggleStepCapability?:
-    | ((step: PlanStep, index: number, capability: Exclude<PlanStepCapability, 'read'>) => void)
-    | undefined
-  lockedStepIds?: ReadonlySet<string> | undefined
-  onToggleStepAccess?: ((step: PlanStep, index: number) => void) | undefined
-}
+export type PlanReviewStepsProps = { plan: PlanSpec }
 
-export function PlanReviewSteps({
-  plan,
-  accessOverrides,
-  capabilityOverrides,
-  lockedStepIds,
-  onToggleStepAccess,
-  onToggleStepCapability
-}: PlanReviewStepsProps): React.JSX.Element {
+export function PlanReviewSteps({ plan }: PlanReviewStepsProps): React.JSX.Element {
   useUiLanguage()
   const stepNumbers = new Map(plan.steps.map((step, index) => [step.id, index + 1]))
   return (
@@ -388,39 +351,16 @@ export function PlanReviewSteps({
         </Box>
       ) : null}
       <Box component="ol" data-phi-plan-steps sx={{ m: 0, p: 0, listStyle: 'none', minWidth: 0 }}>
-        {plan.steps.map((step, index) => {
-          const effectiveCapabilities = effectivePlanStepCapabilities(
-            step,
-            capabilityOverrides,
-            accessOverrides
-          )
-          const effectiveAccess = planStepAccessFromCapabilities(effectiveCapabilities)
-          const overridden =
-            effectiveCapabilities.join(',') !== resolvePlanStepCapabilities(step).join(',')
-          const editable =
-            Boolean(onToggleStepAccess || onToggleStepCapability) &&
-            isStepAccessEditable(step, lockedStepIds)
-          return (
-            <PlanReviewStep
-              key={step.id}
-              step={step}
-              index={index}
-              isLast={index === plan.steps.length - 1}
-              stepNumbers={stepNumbers}
-              effectiveAccess={effectiveAccess}
-              effectiveCapabilities={effectiveCapabilities}
-              overridden={overridden}
-              onToggleCapability={
-                editable && onToggleStepCapability
-                  ? (capability) => onToggleStepCapability(step, index, capability)
-                  : undefined
-              }
-              onToggleAccess={
-                editable && onToggleStepAccess ? () => onToggleStepAccess(step, index) : undefined
-              }
-            />
-          )
-        })}
+        {plan.steps.map((step, index) => (
+          <PlanReviewStep
+            key={step.id}
+            step={step}
+            index={index}
+            isLast={index === plan.steps.length - 1}
+            stepNumbers={stepNumbers}
+            legacy={plan.version === LEGACY_PLAN_SPEC_VERSION}
+          />
+        ))}
       </Box>
     </Box>
   )

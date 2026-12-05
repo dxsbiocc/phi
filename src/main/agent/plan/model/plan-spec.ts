@@ -8,7 +8,11 @@ import {
   MAX_RESEARCH_QUESTION_LENGTH
 } from '../../../../shared/kernel-protocol/research-question'
 import {
+  LEGACY_PLAN_SPEC_VERSION,
   LITERATURE_VERIFICATION_STATUSES,
+  PLAN_STEP_CAPABILITIES,
+  isPlanStepCapabilityCombination,
+  isSystemReadOnlyPlanAgent,
   PLAN_MAX_HYPOTHESES,
   PLAN_MAX_STEPS,
   PLAN_MAX_STEP_ACCEPTANCE_LENGTH,
@@ -31,20 +35,10 @@ import {
 import { isScientificAuditStep } from './plan-audit-step'
 import { readInputContracts } from './plan-input-contracts'
 import { readHypothesisLineageFields, readPlanSpecRoundFields } from './plan-round-chain'
-import { readStepCapabilities, validateStepCapabilityRequirements } from './plan-step-capabilities'
 import { normalizePlanWritePath } from './plan-write-path'
 
 export type PlanSpecValidationResult =
   { ok: true; spec: PlanSpec } | { ok: false; errors: string[] }
-
-export interface PlanSpecValidationOptions {
-  /** New proposals must explicitly declare capability combinations. Legacy recovery may omit them. */
-  requireCapabilities?: boolean
-  /** History loading may retain old prose that contradicted its existing capabilities. */
-  skipCapabilityRequirements?: boolean
-  /** Replanning may retain unchanged, already-started historical steps. */
-  skipCapabilityRequirementsForStepIds?: readonly string[]
-}
 
 const STEP_ID_PATTERN = /^[a-z0-9-]{1,40}$/
 const WINDOWS_ABSOLUTE_PATTERN = /^[a-zA-Z]:[\\/]/
@@ -128,7 +122,6 @@ function normalizeWritePath(value: string, projectRoot: string | undefined): str
 
 function readWrites(
   value: unknown,
-  access: PlanStepAccess,
   label: string,
   errors: string[],
   projectRoot: string | undefined,
@@ -136,7 +129,6 @@ function readWrites(
 ): string[] | undefined {
   if (value === undefined) return undefined
   const writes = readStringArray(value, `${label}.writes`, errors)
-  if (access === 'read') errors.push(`${label}.writes is only allowed when access is "write".`)
   const normalized: string[] = []
   for (const path of writes) {
     const relative = normalizePlanWritePath(path, projectRoot, { allowLegacyRootAlias })
@@ -257,20 +249,12 @@ function readChecks(
 
 function readStepOptionalFields(
   value: Record<string, unknown>,
-  resolvedAccess: PlanStepAccess,
   label: string,
   errors: string[],
   projectRoot: string | undefined,
   allowLegacyRootAlias: boolean
 ): Partial<PlanStep> {
-  const writes = readWrites(
-    value.writes,
-    resolvedAccess,
-    label,
-    errors,
-    projectRoot,
-    allowLegacyRootAlias
-  )
+  const writes = readWrites(value.writes, label, errors, projectRoot, allowLegacyRootAlias)
   const checks = readChecks(value.checks, label, errors, projectRoot)
   const inputContracts = readInputContracts(value.inputContracts, label, errors, (rawPath) =>
     normalizeWritePath(rawPath, projectRoot)
@@ -294,7 +278,7 @@ function readStep(
   index: number,
   errors: string[],
   projectRoot: string | undefined,
-  options: PlanSpecValidationOptions
+  legacyHistory: boolean
 ): PlanStep | null {
   const fallback = `steps[${index}]`
   if (!isRecord(value)) {
@@ -307,32 +291,52 @@ function readStep(
   if (id && !STEP_ID_PATTERN.test(id)) {
     errors.push(`${label}.id must match [a-z0-9-]{1,${PLAN_MAX_STEP_ID_LENGTH}}.`)
   }
-  const access = value.access === 'read' || value.access === 'write' ? value.access : null
-  if (!access) errors.push(`${label}.access must be "read" or "write".`)
-  const resolvedAccess: PlanStepAccess = access ?? 'read'
-  const capabilities = readStepCapabilities(value.capabilities, resolvedAccess, label, errors)
   const req = (key: string, maxLength: number): string =>
     readRequiredString(value[key], `${label}.${key}`, maxLength, errors)
-  return {
+  const common: PlanStep = {
     id,
     title: req('title', PLAN_MAX_STEP_TITLE_LENGTH),
     instructions: req('instructions', PLAN_MAX_STEP_INSTRUCTIONS_LENGTH),
     acceptance: req('acceptance', PLAN_MAX_STEP_ACCEPTANCE_LENGTH),
     dependsOn: readStringArray(value.dependsOn, `${label}.dependsOn`, errors),
-    access: resolvedAccess,
-    ...(capabilities !== undefined ? { capabilities } : {}),
-    ...readStepOptionalFields(
-      value,
-      resolvedAccess,
-      label,
-      errors,
-      projectRoot,
-      Boolean(
-        options.skipCapabilityRequirements ||
-        options.skipCapabilityRequirementsForStepIds?.includes(id)
-      )
+    ...readStepOptionalFields(value, label, errors, projectRoot, legacyHistory)
+  }
+  if (legacyHistory) {
+    // Keep historical metadata exactly separate from V2 proposal admission.
+    const access = value.access === 'read' || value.access === 'write' ? value.access : null
+    if (!access) errors.push(`${label}.access must be "read" or "write" for V1 history.`)
+    const resolvedAccess: PlanStepAccess = access ?? 'read'
+    const capabilities = value.capabilities
+    if (
+      capabilities !== undefined &&
+      !isPlanStepCapabilityCombination(capabilities, resolvedAccess)
+    ) {
+      errors.push(`${label}.capabilities must be a valid V1 combination.`)
+    }
+    if (value.writes !== undefined && resolvedAccess === 'read') {
+      errors.push(`${label}.writes is only allowed when V1 access is "write".`)
+    }
+    return {
+      ...common,
+      access: resolvedAccess,
+      ...(Array.isArray(capabilities)
+        ? { capabilities: PLAN_STEP_CAPABILITIES.filter((cap) => capabilities.includes(cap)) }
+        : {})
+    }
+  }
+  if (Object.hasOwn(value, 'access') || Object.hasOwn(value, 'capabilities')) {
+    errors.push(
+      `${label}: V2 does not accept access or capabilities; use the existing agent field.`
     )
   }
+  if (
+    isSystemReadOnlyPlanAgent(common.agent) &&
+    Array.isArray(value.writes) &&
+    value.writes.length > 0
+  ) {
+    errors.push(`${label}.writes is not allowed for read-only agent "${common.agent}".`)
+  }
+  return common
 }
 
 const MAX_HYPOTHESIS_TEXT_LENGTH = 400
@@ -574,15 +578,22 @@ function readResearchQuestion(value: unknown, errors: string[]): string | undefi
   return undefined
 }
 
-export function validatePlanSpec(
+function parsePlanSpec(
   value: unknown,
-  projectRoot?: string,
-  options: PlanSpecValidationOptions = {}
+  projectRoot: string | undefined,
+  allowLegacyHistory: boolean
 ): PlanSpecValidationResult {
   const errors: string[] = []
   if (!isRecord(value)) return { ok: false, errors: ['Plan spec must be an object.'] }
-  if (value.version !== PLAN_SPEC_VERSION) {
+  const legacyHistory = allowLegacyHistory && value.version === LEGACY_PLAN_SPEC_VERSION
+  if (value.version !== PLAN_SPEC_VERSION && !legacyHistory) {
     errors.push(`version must be ${PLAN_SPEC_VERSION}.`)
+  }
+  if (
+    !legacyHistory &&
+    (Object.hasOwn(value, 'accessOverrides') || Object.hasOwn(value, 'capabilityOverrides'))
+  ) {
+    errors.push('V2 does not accept per-step permission overrides.')
   }
   const goal = readRequiredString(value.goal, 'goal', undefined, errors)
   const researchQuestion = readResearchQuestion(value.researchQuestion, errors)
@@ -600,22 +611,11 @@ export function validatePlanSpec(
     errors.push(`steps must contain between 1 and ${PLAN_MAX_STEPS} steps.`)
   }
   const steps = value.steps
-    .map((step, index) => readStep(step, index, errors, projectRoot, options))
+    .map((step, index) => readStep(step, index, errors, projectRoot, legacyHistory))
     .filter((step): step is PlanStep => step !== null)
-  const excludedSteps = new Set(options.skipCapabilityRequirementsForStepIds)
-  for (const step of steps) {
-    if (excludedSteps.has(step.id)) continue
-    if (options.requireCapabilities && step.capabilities === undefined) {
-      errors.push(`step "${step.id}" must explicitly declare capabilities including "read".`)
-    }
-    if (!options.skipCapabilityRequirements) validateStepCapabilityRequirements(step, errors)
-  }
   if (
     researchQuestion &&
-    steps.some(
-      (step) =>
-        step.dependsOn.length > 0 && !(isScientificAuditStep(step) && step.access === 'read')
-    )
+    steps.some((step) => step.dependsOn.length > 0 && !isScientificAuditStep(step))
   ) {
     errors.push(
       'A research plan is one review stage. Each step must be independent with an empty dependsOn. Return the current results to the main agent before proposing an analysis that depends on them.'
@@ -635,7 +635,7 @@ export function validatePlanSpec(
   return {
     ok: true,
     spec: {
-      version: PLAN_SPEC_VERSION,
+      version: legacyHistory ? LEGACY_PLAN_SPEC_VERSION : PLAN_SPEC_VERSION,
       goal,
       ...(researchQuestion ? { researchQuestion } : {}),
       ...roundFields,
@@ -646,4 +646,17 @@ export function validatePlanSpec(
       steps
     }
   }
+}
+
+/** New proposals and every execution/replan admission are V2-only. */
+export function validatePlanSpec(value: unknown, projectRoot?: string): PlanSpecValidationResult {
+  return parsePlanSpec(value, projectRoot, false)
+}
+
+/** Decode persisted V1/V2 records for archive viewing and existing stop/reconciliation only. */
+export function validateHistoricalPlanSpec(
+  value: unknown,
+  projectRoot?: string
+): PlanSpecValidationResult {
+  return parsePlanSpec(value, projectRoot, true)
 }

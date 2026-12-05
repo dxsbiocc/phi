@@ -7,11 +7,7 @@ import type {
   PlanRunState,
   PlanSpec
 } from '../../../shared/planRunTypes'
-import {
-  isResearchPause,
-  PLAN_MAX_REPLANS,
-  resolvePlanStepCapabilities
-} from '../../../shared/planRunTypes'
+import { isResearchPause, PLAN_MAX_REPLANS, PLAN_SPEC_VERSION } from '../../../shared/planRunTypes'
 import type { ScientificAuditPacket } from '../../../shared/scientificAuditTypes'
 import { agentRunCompletions } from './execution/agent-run-completions'
 import { createEngineStepRunner } from './execution/engine-step-runner'
@@ -78,6 +74,7 @@ interface PendingReplan {
 
 function canReplanState(state: PlanRunState): boolean {
   return (
+    state.spec.version === PLAN_SPEC_VERSION &&
     state.status === 'paused' &&
     !Object.values(state.steps).some(
       (step) => step.status === 'launching' || step.status === 'unknown'
@@ -101,11 +98,7 @@ function stateFingerprint(state: PlanRunState): string {
   return JSON.stringify([
     state.status,
     state.replans,
-    state.spec.steps.map((step) => [
-      step.id,
-      state.steps[step.id]?.status,
-      resolvePlanStepCapabilities(step)
-    ])
+    state.spec.steps.map((step) => [step.id, state.steps[step.id]?.status, step.agent])
   ])
 }
 
@@ -226,7 +219,12 @@ class PlanRunServiceImplementation<
     spec: PlanSpec,
     guard?: ApprovedPlanStartGuard
   ): Promise<PlanRunState> {
-    await this.recoverSession(phiSessionId)
+    const recovered = await this.recoverSession(phiSessionId)
+    if (recovered.some((state) => state.spec.version !== PLAN_SPEC_VERSION)) {
+      throw new Error(
+        'Stop the legacy plan after reconciling active launches before starting a new plan.'
+      )
+    }
     const assertCurrent = (): void => {
       if (guard?.signal?.aborted) throw new Error('Plan review is no longer active.')
       guard?.assertCurrent()
@@ -398,6 +396,9 @@ class PlanRunServiceImplementation<
     this.replanAdmissions.add(phiSessionId)
     try {
       const state = await this.requireActive(phiSessionId, runId)
+      if (state.spec.version !== PLAN_SPEC_VERSION) {
+        throw new Error('Legacy plans are read-only. Stop the plan and start a new plan.')
+      }
       if (!canReplanState(state)) {
         throw new Error('The plan must be fully paused before replanning.')
       }
@@ -491,7 +492,7 @@ class PlanRunServiceImplementation<
     if (!request || request.requestId !== requestId || request.cancelling) {
       return { ok: false, errors: ['Plan replan request is no longer active.'] }
     }
-    const result = validatePlanSpec(spec, undefined, { skipCapabilityRequirements: true })
+    const result = validatePlanSpec(spec)
     if (!result.ok) return result
     try {
       const state = await this.requireActive(phiSessionId, request.runId)
@@ -686,7 +687,7 @@ class PlanRunServiceImplementation<
     runId: string
   ): Promise<{ parentRunId: string; staleness: PlanStalenessReport; spec: PlanSpec } | null> {
     const state = await this.get(phiSessionId, runId)
-    if (!state) return null
+    if (!state || state.spec.version !== PLAN_SPEC_VERSION) return null
     const staleness = await this.inspectStaleness(phiSessionId, runId)
     if (!staleness) return null
     const staleIds = Object.keys(staleness.staleSteps)

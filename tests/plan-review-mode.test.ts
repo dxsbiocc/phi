@@ -144,7 +144,7 @@ test('replan request identity stays in plan-mode state until review ends', async
       replanRequestId: 'replan-1',
       reviewSteps: async () => ({
         ok: true,
-        spec: { version: 1, goal: 'Goal', steps: [] },
+        spec: { version: 2, goal: 'Goal', steps: [] },
         choice: { decision: 'cancel' }
       }),
       setProposalHandler: (handler) => {
@@ -317,7 +317,7 @@ test('plan review mode injects <phi_plan_review_mode> and sanitizes OMP scout/ch
 
 test('structured review content stays within the host payload limit', () => {
   const spec: PlanSpec = {
-    version: 1,
+    version: 2,
     goal: '目标'.repeat(50_000),
     steps: Array.from({ length: 20 }, (_, index) => ({
       id: `step-${index}`,
@@ -325,7 +325,7 @@ test('structured review content stays within the host payload limit', () => {
       instructions: '说明'.repeat(2_000),
       acceptance: '完成'.repeat(500),
       dependsOn: [],
-      access: 'read'
+      agent: 'PlanInspect'
     }))
   }
   assert.ok(Buffer.byteLength(planReviewContent(spec), 'utf8') < 64 * 1024)
@@ -333,7 +333,7 @@ test('structured review content stays within the host payload limit', () => {
 
 test('structured review shows the shared default agent for a step that omits one', () => {
   const content = planReviewContent({
-    version: 1,
+    version: 2,
     goal: 'Finish the plan',
     steps: [
       {
@@ -341,8 +341,7 @@ test('structured review shows the shared default agent for a step that omits one
         title: 'First step',
         instructions: 'Do the first step',
         acceptance: 'The first step is done',
-        dependsOn: [],
-        access: 'read'
+        dependsOn: []
       }
     ]
   })

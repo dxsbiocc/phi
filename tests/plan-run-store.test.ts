@@ -39,7 +39,7 @@ function runState(
     id,
     sessionId,
     spec: {
-      version: 1,
+      version: 2,
       goal: 'Persist a plan run',
       steps: [
         {
@@ -48,7 +48,6 @@ function runState(
           instructions: 'Write the run to private storage.',
           acceptance: 'The state can be recovered.',
           dependsOn: [],
-          access: 'write',
           writes: ['src/main/agent/plan']
         }
       ]
@@ -252,4 +251,29 @@ test('readPlanRun rejects a FIFO without blocking', { skip: process.platform ===
   execFileSync('mkfifo', [path])
 
   assert.equal(readPlanRun('session-1', 'fifo-run', agentDir), null)
+})
+
+test('V1 terminal records remain readable without changing historical permissions or evidence', (t) => {
+  const agentDir = fixture(t)
+  const first = runState('legacy', 'session-1', 'completed')
+  const old: PlanRunState = {
+    ...first,
+    spec: {
+      ...first.spec,
+      version: 1,
+      steps: first.spec.steps.map((step) => ({
+        ...step,
+        access: 'write',
+        capabilities: ['read', 'compute', 'write']
+      }))
+    },
+    steps: {
+      store: {
+        ...first.steps.store!,
+        report: { status: 'completed', text: 'Historical result', missingInputs: [] }
+      }
+    }
+  }
+  writePlanRun(old, agentDir)
+  assert.deepEqual(readPlanRun(old.sessionId, old.id, agentDir), old)
 })

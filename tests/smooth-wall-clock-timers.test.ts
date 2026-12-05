@@ -251,7 +251,6 @@ test('StepHeader ticks every second while launching/running and freezes when ste
   const baseStep: PlanRunTimelineStepSnapshot = {
     id: 'step-1',
     title: 'Align reads',
-    access: 'write',
     dependsOn: [],
     status: 'launching',
     attempts: 1,

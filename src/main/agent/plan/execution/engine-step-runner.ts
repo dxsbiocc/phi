@@ -1,4 +1,3 @@
-import type { PlanStepCapability } from '../../../../shared/planRunTypes'
 import { parseAgentReport, type AgentReport } from '../../agents/report'
 import type { AgentRunCompletion, AgentRunCompletions } from './agent-run-completions'
 import type { StepOutcome, StepRunHandle, StepRunner, StepRunnerStartInput } from './step-runner'
@@ -7,8 +6,7 @@ interface EngineAgentRuns {
   start(params: {
     sessionId: string
     agent?: string
-    access?: 'read' | 'write'
-    capabilities?: PlanStepCapability[]
+    planStep: true
     task: string
     researchQuestion?: string
     requestId?: string
@@ -70,8 +68,7 @@ class EngineStepRunner implements StepRunner {
     const { runId } = await this.deps.engine.agentRuns.start({
       sessionId: runtimeSessionId,
       ...(input.agent ? { agent: input.agent } : {}),
-      ...(input.access ? { access: input.access } : {}),
-      ...(input.capabilities !== undefined ? { capabilities: [...input.capabilities] } : {}),
+      planStep: true,
       ...(input.requestId ? { requestId: input.requestId } : {}),
       ...(input.researchQuestion ? { researchQuestion: input.researchQuestion } : {}),
       task: input.task

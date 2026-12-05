@@ -1,17 +1,16 @@
 import {
   PLAN_DEFAULT_STEP_AGENT,
-  resolvePlanStepCapabilities,
+  isSystemReadOnlyPlanAgent,
   type PlanSpec,
   type PlanStep
 } from '../../../../shared/planRunTypes'
 import type { PhiAgentDefinition } from '../../agents/definition'
 import {
-  filterAgentDeclaredToolsForAccess,
+  filterAgentDeclaredToolsForRole,
   supportsScopedCapabilityTools,
   supportsScopedInspectionTools,
   supportsScopedWrapperTools
 } from '../../agents/tool-resolution'
-import { requestedPlanStepToolOperations } from './plan-step-capabilities'
 
 export { PLAN_DEFAULT_STEP_AGENT }
 
@@ -45,22 +44,6 @@ export function unavailablePlanAgents(
 
 /** Tools provided by the SDK or scoped Phi registration that can perform these operations.
  * Host readiness and live approval remain separate execution-time checks. */
-const SCRIPT_EXECUTION_TOOLS = ['bash', 'eval'] as const
-const USEFUL_READ_TOOLS = new Set([
-  'read',
-  'glob',
-  'grep',
-  'find',
-  'ast_grep',
-  'web_search',
-  'inspect_dataset',
-  'wrapper_search',
-  'wrapper_inspect',
-  'capability_search',
-  'find_skills',
-  'env_diagnose'
-])
-const DIRECT_WRITE_TOOLS = ['write', 'edit', 'ast_edit'] as const
 const CAPABILITY_TOOLS = new Set([
   'capability_search',
   'capability_install',
@@ -77,7 +60,7 @@ const WRAPPER_TOOLS = new Set([
   'wrapper_cancel'
 ])
 
-/** Filter explicit definitions by the exact step policy and static scoped registration. */
+/** Filter definitions by their fixed role and static scoped registration. */
 type AgentToolDefinition = Pick<PhiAgentDefinition, 'name' | 'tools' | 'environment'>
 interface PlanStepToolOptions {
   skipStepIds?: readonly string[]
@@ -87,22 +70,16 @@ interface PlanStepToolOptions {
 }
 
 export function planStepDeclaredToolbox(
-  step: PlanStep,
+  _step: PlanStep,
   definition: AgentToolDefinition,
   options: PlanStepToolOptions = {}
 ): string[] {
-  const capabilities = resolvePlanStepCapabilities(step)
   const environmentBound = Boolean(definition.environment || options.parentEnvironmentBound)
   const declared =
-    environmentBound && capabilities.includes('compute') && capabilities.includes('write')
+    environmentBound && !isSystemReadOnlyPlanAgent(definition.name)
       ? [...definition.tools, 'env_request']
       : definition.tools
-  return filterAgentDeclaredToolsForAccess(
-    definition.name,
-    declared,
-    step.access,
-    step.capabilities
-  ).filter((name) => {
+  return filterAgentDeclaredToolsForRole(definition.name, declared).filter((name) => {
     if (name === 'inspect_dataset') return supportsScopedInspectionTools(definition.name)
     if (WRAPPER_TOOLS.has(name)) return supportsScopedWrapperTools(definition.name)
     if (CAPABILITY_TOOLS.has(name)) return supportsScopedCapabilityTools(definition.name)
@@ -114,45 +91,6 @@ export function planStepDeclaredToolbox(
     if (name === 'skill_run') return options.skillToolsAvailable === true
     return true
   })
-}
-
-/** Evaluate required operations once, using the same effective tool set. */
-function missingStepTools(step: PlanStep, list: readonly string[]): string[] {
-  const tools = new Set(list)
-  const needs = requestedPlanStepToolOperations(step)
-  const capabilities = resolvePlanStepCapabilities(step)
-  const compute = capabilities.includes('compute')
-  const write = capabilities.includes('write')
-  const canScript = SCRIPT_EXECUTION_TOOLS.some((name) => tools.has(name))
-  const canWrapper = tools.has('wrapper_run')
-  const canSkill = tools.has('skill_run')
-  const canInspect = tools.has('inspect_dataset')
-  const canEdit = DIRECT_WRITE_TOOLS.some((name) => tools.has(name))
-  const canExecute = canScript || canWrapper || canSkill
-  const fullExecution = compute && write && canExecute
-  const canRead = list.some((name) => USEFUL_READ_TOOLS.has(name)) || canExecute
-  const explicitCompute =
-    needs.boundedInspection ||
-    needs.scriptExecution ||
-    needs.wrapperExecution ||
-    needs.skillExecution
-  const required: [boolean, string][] = [
-    [!canRead, 'an effective read/search tool'],
-    [needs.boundedInspection && !canInspect, 'inspect_dataset'],
-    [needs.scriptExecution && !canScript, 'a script execution tool (bash or eval)'],
-    [needs.wrapperExecution && !canWrapper, 'wrapper_run'],
-    [needs.skillExecution && !canSkill, 'skill_run'],
-    [
-      compute && !canInspect && !fullExecution && !explicitCompute,
-      write ? 'a compute execution tool' : 'the bounded inspection tool inspect_dataset'
-    ],
-    [write && !canEdit && !fullExecution, 'a write or artifact-producing tool']
-  ]
-  const missing = new Set(required.filter(([needed]) => needed).map(([, label]) => label))
-  for (const name of needs.namedTools) {
-    if (!tools.has(name)) missing.add(name)
-  }
-  return [...missing]
 }
 
 /**
@@ -183,14 +121,13 @@ export function unavailablePlanStepTools(
       list = planStepDeclaredToolbox(step, definition, options)
     } catch (error) {
       errors.push(
-        `step "${step.id}" agent "${agent}" cannot use the requested combination: ${error instanceof Error ? error.message : String(error)}`
+        `step "${step.id}" agent "${agent}" cannot use its declared toolbox: ${error instanceof Error ? error.message : String(error)}`
       )
       continue
     }
-    const missing = missingStepTools(step, list)
-    if (missing.length > 0) {
+    if (list.length === 0) {
       errors.push(
-        `step "${step.id}" agent "${agent}" cannot satisfy the requested operations/capabilities; missing ${missing.join(', ')}. Available declared tools: ${list.length > 0 ? list.join(', ') : 'none'}. Choose a compatible agent or revise this step; normally omit agent to use PlanStep.`
+        `step "${step.id}" agent "${agent}" has no effective tools available. Choose a compatible agent; normally omit agent to use PlanStep.`
       )
     }
   }

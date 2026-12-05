@@ -24,14 +24,12 @@ import { planReviewItemFromEvent } from '../src/renderer/src/features/plan/lib/p
 import { setUiLanguage } from '../src/renderer/src/lib/i18n'
 
 const spec: PlanSpec = {
-  version: 1,
+  version: 2,
   goal: 'Create a report for the user',
   steps: [
     {
       id: 'make-report',
       title: 'Make report',
-      access: 'write',
-      capabilities: ['read', 'compute', 'write'],
       instructions: 'Write the report and supporting data files.',
       acceptance: 'Report is saved.',
       dependsOn: [],

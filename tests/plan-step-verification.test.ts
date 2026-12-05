@@ -12,7 +12,7 @@ import { validatePlanSpec } from '../src/main/agent/plan/model/plan-spec'
 
 test('validatePlanSpec enforces closed list of check kinds and rejects path escapes', () => {
   const valid = validatePlanSpec({
-    version: 1,
+    version: 2,
     goal: 'Quantify reads',
     steps: [
       {
@@ -21,7 +21,6 @@ test('validatePlanSpec enforces closed list of check kinds and rejects path esca
         instructions: 'Produce counts.tsv',
         acceptance: 'counts.tsv has gene_id and count columns',
         dependsOn: [],
-        access: 'write',
         writes: ['results/counts.tsv'],
         checks: [
           {
@@ -38,7 +37,7 @@ test('validatePlanSpec enforces closed list of check kinds and rejects path esca
   assert.equal(valid.ok, true)
 
   const unknownKind = validatePlanSpec({
-    version: 1,
+    version: 2,
     goal: 'Bad check',
     steps: [
       {
@@ -47,7 +46,6 @@ test('validatePlanSpec enforces closed list of check kinds and rejects path esca
         instructions: 'Do work',
         acceptance: 'Done',
         dependsOn: [],
-        access: 'read',
         checks: [{ kind: 'shell_exec', path: 'results/out.txt' }]
       }
     ]
@@ -58,7 +56,7 @@ test('validatePlanSpec enforces closed list of check kinds and rejects path esca
   }
 
   const escapePath = validatePlanSpec({
-    version: 1,
+    version: 2,
     goal: 'Escape check',
     steps: [
       {
@@ -67,7 +65,6 @@ test('validatePlanSpec enforces closed list of check kinds and rejects path esca
         instructions: 'Do work',
         acceptance: 'Done',
         dependsOn: [],
-        access: 'read',
         checks: [{ kind: 'file_exists', path: '../secret.txt' }]
       }
     ]
@@ -84,7 +81,7 @@ test('PlanExecutor blocks false self-reported completion when objective post-ste
     const startedSteps: string[] = []
     let latestState: PlanRunState | undefined
     const spec: PlanSpec = {
-      version: 1,
+      version: 2,
       goal: 'Two-step RNA-seq analysis',
       steps: [
         {
@@ -93,7 +90,6 @@ test('PlanExecutor blocks false self-reported completion when objective post-ste
           instructions: 'Write results/counts.tsv',
           acceptance: 'Non-empty TSV with gene_id and sample_1',
           dependsOn: [],
-          access: 'write',
           writes: ['results/counts.tsv'],
           checks: [
             {
@@ -111,7 +107,6 @@ test('PlanExecutor blocks false self-reported completion when objective post-ste
           instructions: 'Analyze results/counts.tsv',
           acceptance: 'DE table written',
           dependsOn: ['step-1'],
-          access: 'write',
           writes: ['results/de.tsv']
         }
       ]

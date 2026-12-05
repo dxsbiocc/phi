@@ -21,7 +21,7 @@ import type { PlanRunsController } from '../src/renderer/src/features/plan/hooks
 import { setUiLanguage } from '../src/renderer/src/lib/i18n'
 
 const baseSpec: PlanSpec = {
-  version: 1,
+  version: 2,
   goal: 'Revise remaining analysis steps',
   steps: [
     {
@@ -29,8 +29,7 @@ const baseSpec: PlanSpec = {
       title: 'Inspect cohort metadata',
       instructions: 'Verify cohort annotations.',
       acceptance: 'Cohort annotations are validated.',
-      dependsOn: [],
-      access: 'read'
+      dependsOn: []
     }
   ]
 }
@@ -99,7 +98,6 @@ function makeStep(
   return {
     id: 'step-1',
     title: 'Step 1',
-    access: 'read',
     dependsOn: [],
     status: 'pending',
     attempts: 0,
@@ -111,6 +109,7 @@ function makeStep(
 function makePausedRun(extraSteps: PlanRunTimelineStepSnapshot[]): PlanRunTimelineSnapshot {
   return {
     id: 'plan-replan-1',
+    specVersion: 2,
     status: 'paused',
     pause: { reason: 'step_failed', stepId: 'failed-step' },
     replans: 0,
@@ -122,7 +121,6 @@ function makePausedRun(extraSteps: PlanRunTimelineStepSnapshot[]): PlanRunTimeli
       makeStep({
         id: 'failed-step',
         title: 'Run differential expression',
-        access: 'write',
         status: 'failed',
         attempts: 1,
         error: 'Missing covariate column'

@@ -72,7 +72,7 @@ const planState = {
   id: 'plan-1',
   sessionId: 'session-1',
   spec: {
-    version: 1,
+    version: 2,
     goal: 'Inspect then write',
     steps: [
       {
@@ -81,7 +81,7 @@ const planState = {
         instructions: 'Read the input.',
         acceptance: 'Input inspected.',
         dependsOn: [],
-        access: 'read'
+        agent: 'PlanInspect'
       }
     ]
   },

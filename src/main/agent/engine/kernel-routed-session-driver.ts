@@ -1,10 +1,14 @@
 import { randomUUID } from 'node:crypto'
 
-import type { JsonValue } from '../../../shared/kernel-protocol'
-import type {
-  PlanRunReplanRequest,
-  PlanRunState,
-  PlanStepCapability
+import {
+  PLAN_EXECUTION_V2_PROTOCOL_MINOR,
+  requiresPlanExecutionV2,
+  type JsonValue
+} from '../../../shared/kernel-protocol'
+import {
+  isSystemReadOnlyPlanAgent,
+  type PlanRunReplanRequest,
+  type PlanRunState
 } from '../../../shared/planRunTypes'
 import type { RoutedPlanRunOperations, RoutedSessionDriver } from './session-routing-engine'
 import type {
@@ -212,18 +216,21 @@ export class KernelRoutedSessionDriver implements RoutedSessionDriver {
   readonly agentRuns = {
     start: async (params: {
       agent?: string
-      access?: 'read' | 'write'
-      capabilities?: PlanStepCapability[]
+      planStep?: true
       task: string
       researchQuestion?: string
       requestId: string
     }) => {
+      if ('access' in params || 'capabilities' in params) {
+        throw new Error(
+          'Legacy plan step permissions are not accepted for execution; create a V2 plan.'
+        )
+      }
       const result = record(
         await this.request('agentRuns.start', {
           requestId: params.requestId,
           ...(params.agent ? { agent: params.agent } : {}),
-          ...(params.access ? { access: params.access } : {}),
-          ...(params.capabilities !== undefined ? { capabilities: [...params.capabilities] } : {}),
+          ...(params.planStep ? { planStep: true as const } : {}),
           ...(params.researchQuestion ? { researchQuestion: params.researchQuestion } : {}),
           task: params.task
         })
@@ -242,8 +249,9 @@ export class KernelRoutedSessionDriver implements RoutedSessionDriver {
       const agent = this.binding.activeAgentRunOwners.get(runId)
       if (!agent) return undefined
       const definition = this.binding.params.phiAgents?.find((entry) => entry.name === agent)
-      const allowedSkills =
-        agent === 'PlanStep'
+      const allowedSkills = isSystemReadOnlyPlanAgent(agent)
+        ? []
+        : agent === 'PlanStep'
           ? [...new Set([...(this.binding.enabledSkillNames ?? []), ...(definition?.skills ?? [])])]
           : [...(definition?.skills ?? [])]
       return { toolOwner: agent, allowedSkills }
@@ -349,9 +357,19 @@ export class KernelRoutedSessionDriver implements RoutedSessionDriver {
 
   private async request(method: string, params: JsonValue): Promise<JsonValue> {
     try {
-      return await (
-        await this.client()
-      ).request(method, params, {
+      const client = await this.client()
+      if (
+        requiresPlanExecutionV2(method, params) &&
+        (this.host.currentConnection()?.greeting.protocol.minor ?? 0) <
+          PLAN_EXECUTION_V2_PROTOCOL_MINOR
+      ) {
+        throw new KernelEngineError(
+          'CAPABILITY_UNAVAILABLE',
+          'Kernel protocol is too old for V2 plan execution. Reopen the session with the current kernel.',
+          { reason: 'kernel_plan_v2_protocol_upgrade_required', action: 'reopen' }
+        )
+      }
+      return await client.request(method, params, {
         sessionId: this.binding.kernelSessionId
       })
     } catch (error) {

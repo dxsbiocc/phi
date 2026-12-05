@@ -139,6 +139,21 @@ test('the real bundled General agent is available to remote projects with the su
   assert.ok(resolved.diagnostics.some((message) => message.includes('todo')))
 })
 
+test('only role-scoped inspection tools are admitted by the remote catalog', () => {
+  const available = remoteAgentSupportedToolNames()
+  for (const name of ['PlanStep', 'PlanInspect', 'ScientificAudit']) {
+    const result = resolveRemoteAgentTools(
+      { ...agent(['read', 'inspect_dataset']), name },
+      available
+    )
+    assert.deepEqual(result.agent.tools, ['read', 'inspect_dataset'])
+  }
+  assert.deepEqual(
+    resolveRemoteAgentTools(agent(['read', 'inspect_dataset']), available).agent.tools,
+    ['read']
+  )
+})
+
 test('remote agent static inventory comes from the RPC server/host roster and filters discovery', () => {
   const supported = remoteAgentSupportedToolNames()
   for (const name of [

@@ -541,7 +541,7 @@ test(
       phiAgents: true
     })
     const spec = {
-      version: 1,
+      version: 2,
       goal: 'Inspect two inputs and write one result',
       steps: [
         {
@@ -550,8 +550,7 @@ test(
           instructions: 'Inspect A.',
           acceptance: 'A inspected.',
           dependsOn: [],
-          access: 'read',
-          capabilities: ['read']
+          agent: 'PlanInspect'
         },
         {
           id: 'read-b',
@@ -559,8 +558,7 @@ test(
           instructions: 'Inspect B.',
           acceptance: 'B inspected.',
           dependsOn: [],
-          access: 'read',
-          capabilities: ['read']
+          agent: 'PlanInspect'
         },
         {
           id: 'write-c',
@@ -568,8 +566,6 @@ test(
           instructions: 'Write the combined result.',
           acceptance: 'C exists.',
           dependsOn: ['read-a', 'read-b'],
-          access: 'write',
-          capabilities: ['read', 'write'],
           // Plan write scopes are project-relative; the validator rejects absolute paths.
           writes: ['planned-output.txt']
         }
@@ -687,7 +683,7 @@ test(
     await f.createSession('review-a', { workMode: 'auto', phiAgents: true })
     await f.createSession('review-b', { workMode: 'auto', phiAgents: true })
     const structuredPlan = (id: string): Record<string, unknown> => ({
-      version: 1,
+      version: 2,
       goal: `Review the input and reference for ${id}`,
       // Auto mode only requests a structured review for multi-step plans.
       steps: ['input', 'reference'].map((source) => ({
@@ -696,8 +692,7 @@ test(
         instructions: `Inspect the ${source} for ${id}`,
         acceptance: `The ${source} for ${id} is inspected`,
         dependsOn: [],
-        access: 'read',
-        capabilities: ['read']
+        agent: 'PlanInspect'
       }))
     })
 

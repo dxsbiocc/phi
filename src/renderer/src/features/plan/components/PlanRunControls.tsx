@@ -4,6 +4,8 @@ import type { PlanRunTimelineSnapshot } from '../../../../../shared/planRunTypes
 import { LabeledIconButton } from '../../../components/LabeledIconButton'
 import { PhiIcons } from '../../../icons'
 import { planCopy } from '../lib/planCopy'
+import { isLegacyPlanRun } from '../lib/planRunView'
+import { useUiLanguage } from '../../../lib/i18n'
 
 /**
  * Run-level controls. Stopping ends the whole plan, so it lives here for every live run
@@ -27,9 +29,14 @@ export function PlanRunControls({
   onResume: () => void
   onStop: () => void
 }): React.JSX.Element | null {
+  useUiLanguage()
   if (run.status !== 'running' && run.status !== 'paused') return null
-  const canPause = !pauseResumeHidden && run.status === 'running'
-  const canResume = !pauseResumeHidden && run.status === 'paused' && run.pause?.reason === 'user'
+  const canPause = !isLegacyPlanRun(run) && !pauseResumeHidden && run.status === 'running'
+  const canResume =
+    !isLegacyPlanRun(run) &&
+    !pauseResumeHidden &&
+    run.status === 'paused' &&
+    run.pause?.reason === 'user'
   return (
     <Stack direction="row" spacing={0.75} sx={{ flexShrink: 0 }}>
       {canPause || canResume ? (

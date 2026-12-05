@@ -1,5 +1,6 @@
 import {
   PLAN_MAX_STEPS,
+  PLAN_SPEC_VERSION,
   resolvePlanStepCapabilities,
   type PlanSpec,
   type PlanStep
@@ -157,8 +158,6 @@ function buildAuditStep(spec: PlanSpec, dependsOn: string[]): PlanStep {
     id: allocateAuditStepId(spec.steps),
     title: SCIENTIFIC_AUDIT_STEP_TITLE,
     agent: SCIENTIFIC_AUDIT_AGENT_NAME,
-    access: 'read',
-    capabilities: ['read', 'compute'],
     dependsOn,
     ...(selectedHypothesisIds.length > 0 ? { hypothesisIds: selectedHypothesisIds } : {}),
     instructions: SCIENTIFIC_AUDIT_STEP_INSTRUCTIONS,
@@ -216,6 +215,9 @@ export interface ScientificAuditCompilationOptions {
 }
 
 function isBoundedAudit(step: PlanStep): boolean {
+  if ((step.writes?.length ?? 0) > 0) return false
+  if (step.access === undefined && step.capabilities === undefined) return true
+  // Historical evidence summaries must not retroactively claim a V1 audit had bounded computation.
   const caps = resolvePlanStepCapabilities(step)
   return (
     step.access === 'read' &&
@@ -225,7 +227,7 @@ function isBoundedAudit(step: PlanStep): boolean {
   )
 }
 
-/** A final audit must have the approved bounded capabilities and see all direct reports. */
+/** A final audit must have the fixed read-only role and see all direct reports. */
 export function auditCoversRequiredEvidence(
   step: PlanStep,
   risk: PlanAuditRiskAssessment
@@ -241,6 +243,9 @@ export function compileScientificAuditPlanStep(
   availableAgents?: ReadonlySet<string> | ReadonlyMap<string, unknown>,
   options: ScientificAuditCompilationOptions = {}
 ): ScientificAuditCompilationResult {
+  if (spec.version !== PLAN_SPEC_VERSION) {
+    return { ok: false, errors: ['V1 plans are archived; create a new V2 plan.'] }
+  }
   const risk = assessPlanAuditRisk(spec)
   const explicit = spec.steps.filter(isScientificAuditStep)
   if (risk.tier === 'skip' && explicit.length === 0) return { ok: true, spec }
@@ -260,9 +265,9 @@ export function compileScientificAuditPlanStep(
   if (explicit.length > 0) {
     for (const step of explicit) {
       if (unavailable && !historicalIds.has(step.id)) return reject(unavailableReason)
-      if (!isBoundedAudit(step) && !historicalIds.has(step.id)) {
+      if (!isBoundedAudit(step) || step.access !== undefined || step.capabilities !== undefined) {
         return reject(
-          `step "${step.id}": ScientificAudit must have exactly read + compute capabilities and read access.`
+          `step "${step.id}": ScientificAudit uses a fixed read-only toolbox; V2 does not accept access, capabilities, or writes.`
         )
       }
     }

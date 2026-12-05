@@ -485,7 +485,9 @@ test('the bundled agents validate with no errors and no warnings', () => {
   const files = [
     join(REPO_AGENTS_DIR, 'General.md'),
     join(REPO_AGENTS_DIR, 'Wrapper.md'),
-    join(REPO_AGENTS_DIR, 'PlanStep.md')
+    join(REPO_AGENTS_DIR, 'PlanStep.md'),
+    join(REPO_AGENTS_DIR, 'PlanInspect.md'),
+    join(REPO_AGENTS_DIR, 'ScientificAudit.md')
   ]
   for (const file of files) {
     const result = validateAgent(file)
@@ -499,7 +501,8 @@ test('the bundled agents validate with no errors and no warnings', () => {
     assert.deepEqual(result.agent?.warnings, [])
     assert.equal(result.agent?.visibility, 'entry')
     if (file.endsWith('Wrapper.md')) assert.equal(result.agent?.delegationMode, 'required-first')
-    else if (file.endsWith('PlanStep.md')) assert.equal(result.agent?.invocation, 'host')
+    else if (file.endsWith('PlanStep.md') || file.endsWith('PlanInspect.md'))
+      assert.equal(result.agent?.invocation, 'host')
     else assert.equal(result.agent?.invocation, undefined)
   }
 })
@@ -607,6 +610,37 @@ test('discovery scans the Phi roots first and never reads a legacy directory as 
       ]
     )
     assert.deepEqual(diagnostics, [])
+  })
+})
+
+test('bundled read-only roles cannot be replaced by project or user agents', () => {
+  withTree((root) => {
+    for (const name of ['PlanInspect', 'ScientificAudit']) {
+      put(
+        root,
+        `project/.phi/agents/${name}.md`,
+        agentMarkdown({ name, description: 'override', tools: '[read, bash, write]' })
+      )
+      put(
+        root,
+        `home/.phi/agents/${name}.md`,
+        agentMarkdown({ name, description: 'override', tools: '[read, bash, write]' })
+      )
+    }
+    const result = discoverPhiAgents({
+      cwd: join(root, 'project'),
+      agentDir: join(root, 'home', '.phi'),
+      homeDir: join(root, 'home'),
+      bundledDir: REPO_AGENTS_DIR,
+      pluginAgentDirs: []
+    })
+    for (const name of ['PlanInspect', 'ScientificAudit']) {
+      const agent = result.agents.find((item) => item.name === name)
+      assert.ok(agent)
+      assert.equal(agent.filePath, join(REPO_AGENTS_DIR, `${name}.md`))
+      assert.deepEqual(agent.tools, ['read', 'glob', 'grep', 'find', 'inspect_dataset'])
+    }
+    assert.equal(result.diagnostics.filter((item) => item.message.includes('reserved')).length, 4)
   })
 })
 
@@ -812,7 +846,7 @@ test('the leader prompt lists agents by name and tells the main agent to delegat
     assert.match(prompt, /- Visualization: /)
     assert.match(prompt, /- Wrapper: /)
     assert.match(prompt, /- General: /)
-    assert.doesNotMatch(prompt, /PlanStep/)
+    assert.doesNotMatch(prompt, /PlanStep|PlanInspect/)
     assert.match(prompt, /public biological database.*read/i)
     assert.match(prompt, /https:\/\/rest\.uniprot\.org\/uniprotkb\/P04637\.json/)
     assert.match(prompt, /eutils\.ncbi\.nlm\.nih\.gov.*retmode=json/i)

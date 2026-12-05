@@ -52,7 +52,7 @@ test('start uses the runtime session and maps a completed structured report', as
     signal: controller.signal
   })
   assert.deepEqual(app.calls.starts, [
-    { sessionId: 'runtime-1', agent: 'Specialist', task: 'do the step' }
+    { sessionId: 'runtime-1', agent: 'Specialist', task: 'do the step', planStep: true }
   ])
   app.completions.deliver('runtime-1', {
     id: handle.runId,

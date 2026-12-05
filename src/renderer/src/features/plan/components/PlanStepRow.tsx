@@ -16,10 +16,12 @@ import { useWallClockNow, type WallClockTicker } from '../../../lib/wallClockTic
 import { planCopy } from '../lib/planCopy'
 import {
   canOpenPlanStepSession,
+  isLegacyPlanRun,
   isPlanStepExpandable,
   planStepActions,
   planStepDurationMs
 } from '../lib/planRunView'
+import { legacyPlanStepCapabilities } from '../lib/planReview'
 import { PlanFailureActions } from './PlanFailureActions'
 import { PlanStepAgentBadge } from './PlanStepAgentBadge'
 import { PlanTimelineStep, type PlanTimelineTone } from './PlanTimeline'
@@ -167,21 +169,13 @@ function StepActions({
   onRetry,
   onSkip,
   onReplan
-}: Omit<
-  Pick<PlanStepRowProps, 'disabled' | 'onRetry' | 'onSkip' | 'onReplan'>,
-  'onRetry'
-> & {
+}: Omit<Pick<PlanStepRowProps, 'disabled' | 'onRetry' | 'onSkip' | 'onReplan'>, 'onRetry'> & {
   visible: boolean
   onRetry: () => void
 }): React.JSX.Element | null {
   if (!visible) return null
   return (
-    <PlanFailureActions
-      disabled={disabled}
-      onRetry={onRetry}
-      onSkip={onSkip}
-      onReplan={onReplan}
-    />
+    <PlanFailureActions disabled={disabled} onRetry={onRetry} onSkip={onSkip} onReplan={onReplan} />
   )
 }
 
@@ -326,6 +320,15 @@ export function PlanStepRow({
         {expandable ? (
           <>
             <Box sx={REPORT_SCROLL_SX}>
+              {isLegacyPlanRun(run) && step.access ? (
+                <Typography
+                  variant="caption"
+                  color="text.secondary"
+                  data-phi-legacy-plan-step={step.id}
+                >
+                  {planCopy.legacyStepCapabilities(legacyPlanStepCapabilities(step))}
+                </Typography>
+              ) : null}
               <StepReport step={step} details={details} loading={expansion.loading} cwd={cwd} />
             </Box>
             <StepActions

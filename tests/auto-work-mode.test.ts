@@ -250,7 +250,7 @@ test('auto-triggered plan_execute deterministically exits to direct execution on
   assert.ok(current.stepsHandler)
 
   const result = await current.stepsHandler({
-    version: 1,
+    version: 2,
     goal: 'Single script task',
     steps: [{ id: 's1', title: 'Run analysis' }]
   })
@@ -283,7 +283,7 @@ test('auto-triggered plan_execute treats 1 substantive step + 1 ScientificAudit 
     }
   )
   const result = await current.stepsHandler!({
-    version: 1,
+    version: 2,
     goal: 'Single script with audit',
     steps: [
       { id: 's1', title: 'Run analysis' },
@@ -316,7 +316,7 @@ test('auto-triggered plan_execute proceeds to review for 2+ substantive steps, a
     }
   )
   await autoSession.stepsHandler!({
-    version: 1,
+    version: 2,
     goal: 'Two-stage pipeline',
     steps: [
       { id: 's1', title: 'Stage 1' },
@@ -343,9 +343,42 @@ test('auto-triggered plan_execute proceeds to review for 2+ substantive steps, a
     }
   )
   await explicitSession.stepsHandler!({
-    version: 1,
+    version: 2,
     goal: 'Explicit 1-step plan',
     steps: [{ id: 's1', title: 'Single step' }]
   })
   assert.equal(explicitReviews, 1)
+})
+
+test('auto one-step direct exit does not bypass obsolete proposal contract rejection', async () => {
+  const current = session()
+  let reviews = 0
+  await enterPlanReviewMode(
+    current,
+    async () => ({ title: 'plan', content: '# Plan', planFilePath: 'local://PLAN.md' }),
+    async () => ({ decision: 'approve' }),
+    {
+      execute: true,
+      autoTriggered: true,
+      reviewSteps: async () => {
+        reviews++
+        return { ok: false, errors: ['obsolete plan contract'] }
+      },
+      setProposalHandler: (handler) => {
+        current.stepsHandler = handler
+      }
+    }
+  )
+  const step = { id: 's1', title: 'Run analysis' }
+  for (const proposal of [
+    { version: 1, goal: 'Single', steps: [step] },
+    { version: 2, goal: 'Single', steps: [{ ...step, access: 'read' }] },
+    { version: 2, goal: 'Single', steps: [{ ...step, capabilities: ['read'] }] }
+  ]) {
+    const result = await current.stepsHandler!(proposal)
+    assert.equal(result.isError, true)
+    assert.equal(current.getPlanModeState()?.enabled, true)
+    assert.equal(current.activeTools.includes('bash'), false)
+  }
+  assert.equal(reviews, 3)
 })

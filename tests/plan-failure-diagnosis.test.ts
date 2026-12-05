@@ -19,7 +19,7 @@ function makePlanRunState(overrides: Partial<PlanRunState> = {}): PlanRunState {
     id: 'plan-diag-1',
     sessionId: 'kernel-session-diag',
     spec: {
-      version: 1,
+      version: 2,
       goal: 'Build and verify alignment pipeline',
       steps: [
         {
@@ -27,24 +27,21 @@ function makePlanRunState(overrides: Partial<PlanRunState> = {}): PlanRunState {
           title: 'Align FASTQ reads',
           instructions: 'Run alignment.',
           acceptance: 'BAM produced.',
-          dependsOn: [],
-          access: 'write'
+          dependsOn: []
         },
         {
           id: 'qc-stats',
           title: 'Compute QC stats',
           instructions: 'Compute metrics.',
           acceptance: 'QC table exists.',
-          dependsOn: [],
-          access: 'read'
+          dependsOn: []
         },
         {
           id: 'summarize',
           title: 'Summarize results',
           instructions: 'Summarize outputs.',
           acceptance: 'Summary ready.',
-          dependsOn: ['align-reads', 'qc-stats'],
-          access: 'read'
+          dependsOn: ['align-reads', 'qc-stats']
         }
       ]
     },

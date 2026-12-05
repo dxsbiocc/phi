@@ -14,7 +14,7 @@ type RegisteredHandler = Parameters<IpcMain['handle']>[1]
 const planRun: PlanRunState = {
   id: 'run-1',
   sessionId: 'session-1',
-  spec: { version: 1, goal: 'Ship the plan', steps: [] },
+  spec: { version: 2, goal: 'Ship the plan', steps: [] },
   status: 'completed',
   steps: {},
   replans: 0,

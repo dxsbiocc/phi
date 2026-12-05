@@ -8,15 +8,16 @@ are maintained in [phi-packages](https://github.com/dxsbiocc/phi-packages).
 | ------------------------ | ----------------------------------------------------------------------- |
 | `icon.png`               | Application icon                                                        |
 | `icons/`                 | Versioned, application-owned fallback icons for installed content       |
-| `agents/`                | Core Wrapper agent                                                      |
+| `agents/`                | Core system agents                                                      |
 | `skills/create-wrapper/` | Core wrapper-authoring skill                                            |
 | `palettes/`              | Application palette definitions                                         |
 | `runtime/`               | Managed runtime manifests, environments, and locks                      |
 | `plugins/office/`        | Retained private Office plugin; some components restrict redistribution |
 
-`agents/` currently contains only `Wrapper.md`. Phi directly loads this core
-definition for local delegation and its restricted SSH-project toolbox. Moving
-it into an optional package requires updating that loading contract first.
+`agents/` contains the core General, Wrapper, PlanStep, PlanInspect and
+ScientificAudit definitions. Phi loads these roles for local and supported SSH
+runtimes; PlanInspect and ScientificAudit use fixed, bounded read-only tools.
+Moving a core role into an optional package requires updating its loading contract first.
 Domain agents belong in a plugin's `agents/` directory in phi-packages (for
 example `plugins/visualization/agents/Visualization.md`) and install with that
 plugin. The package contract currently has no standalone `agent` package type.

@@ -450,10 +450,7 @@ async function reviewStructuredPlan(
   const validateReplan = replanRequestId
     ? (spec: PlanSpec) => authority.validateReplanProposal!(runtimeSessionId, replanRequestId, spec)
     : undefined
-  const validated = validatePlanSpec(input, projectRoot, {
-    requireCapabilities: !validateReplan,
-    skipCapabilityRequirements: Boolean(validateReplan)
-  })
+  const validated = validatePlanSpec(input, projectRoot)
   if (!validated.ok) return validated
   const historicalIds = (impact?: PlanReplanParallelImpact | null): string[] => [
     ...(impact?.lockedStepIds ?? []),
@@ -484,9 +481,7 @@ async function reviewStructuredPlan(
   if (preflightErrors.length) return { ok: false, errors: preflightErrors }
   const cited = await verifyPlanLiteratureCitations(preflight.spec)
   if (!cited.ok) return cited
-  // Keep the model's authored plan separate from the derived audit graph. Recompile
-  // deterministically from the authored spec after edits, never silently approve a
-  // different graph than the one the user just reviewed.
+  // Compile the derived audit graph before approval; settle the exact reviewed graph.
   const compile = async (spec: PlanSpec): Promise<CompiledPlanReview> => {
     if (validateReplan) {
       const historical = await validateReplan(spec)
@@ -506,7 +501,7 @@ async function reviewStructuredPlan(
     if (!audited.ok) return audited
     const reviewed = validateReplan
       ? await validateReplan(audited.spec)
-      : validatePlanSpec(audited.spec, projectRoot, { requireCapabilities: true })
+      : validatePlanSpec(audited.spec, projectRoot)
     if (!reviewed.ok) return reviewed
     const impact = await previewStructuredReplanImpact(
       entry,
@@ -520,8 +515,6 @@ async function reviewStructuredPlan(
   }
   return reviewCompiledPlan({
     base: cited.spec,
-    ...(projectRoot ? { projectRoot } : {}),
-    replan: Boolean(validateReplan),
     compile,
     review: async ({ spec, impact }) =>
       (await requestHost(

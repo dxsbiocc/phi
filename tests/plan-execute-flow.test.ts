@@ -56,10 +56,10 @@ function diamondPlan(): PlanSpec {
     instructions: `Complete ${id}`,
     acceptance: `${id} is complete`,
     dependsOn,
-    access: 'read' as const
+    agent: 'PlanInspect'
   })
   return {
-    version: 1,
+    version: 2,
     goal: 'Complete a diamond dependency plan',
     steps: [step('a', []), step('b', ['a']), step('c', ['a']), step('d', ['b', 'c'])]
   }
@@ -233,7 +233,7 @@ test('planExecute validates, reviews, executes a diamond and wakes the main agen
   assert.ok(session.activeTools.includes(PLAN_STEPS_TOOL_NAME))
   assert.ok(session.activeTools.includes(CHECK_ENVIRONMENT_TOOL_NAME))
   assert.ok(executePlanTool)
-  const invalid = await executePlanTool('invalid-plan', { version: 1, goal: 'bad', steps: [] })
+  const invalid = await executePlanTool('invalid-plan', { version: 2, goal: 'bad', steps: [] })
   assert.equal(invalid.isError, true)
   assert.match(invalid.content[0]?.text ?? '', /between 1 and 20 steps/)
 
@@ -279,7 +279,7 @@ test('planExecute validates, reviews, executes a diamond and wakes the main agen
 test('propose_plan_steps documents optional agents and project-relative writes', async () => {
   let definition: Record<string, unknown> | undefined
   await createPlanStepsExtension({ planExecuteModeActive: () => false } as PhiExtensionHost, {
-    availableAgents: ['PlanStep', 'Wrapper', 'scout']
+    availableAgents: ['PlanStep', 'PlanInspect', 'Wrapper', 'scout']
   })({
     registerTool: (tool: Record<string, unknown>) => {
       definition = tool
@@ -287,7 +287,7 @@ test('propose_plan_steps documents optional agents and project-relative writes',
   } as never)
   assert.ok(definition)
   const description = String(definition.description)
-  assert.match(description, /agent field is optional/)
+  assert.match(description, /Normally omit agent for PlanStep/)
   assert.match(description, /project-relative/i)
   const parameters = definition.parameters as {
     properties: {

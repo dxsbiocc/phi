@@ -1,7 +1,17 @@
 import type { PlanRunAuditSummary } from './scientificAuditTypes'
 import type { MatrixValueSemantics } from './scientificContextTypes'
-import type { PlanStepAccess, PlanStepCapability } from './kernel-protocol/plan-capabilities'
+import {
+  PLAN_SPEC_VERSION,
+  LEGACY_PLAN_SPEC_VERSION,
+  type PlanStepAccess,
+  type PlanStepCapability
+} from './kernel-protocol/plan-capabilities'
 export {
+  PLAN_SPEC_VERSION,
+  LEGACY_PLAN_SPEC_VERSION,
+  PLAN_DEFAULT_STEP_AGENT,
+  PLAN_INSPECT_STEP_AGENT,
+  isSystemReadOnlyPlanAgent,
   PLAN_STEP_CAPABILITIES,
   planStepAccessFromCapabilities,
   isPlanStepCapabilityCombination,
@@ -10,8 +20,6 @@ export {
   type PlanStepCapability
 } from './kernel-protocol/plan-capabilities'
 
-export const PLAN_SPEC_VERSION = 1 as const
-export const PLAN_DEFAULT_STEP_AGENT = 'PlanStep'
 export const PLAN_MAX_STEPS = 20
 export const PLAN_MAX_HYPOTHESES = 10
 export const PLAN_MAX_STEP_ID_LENGTH = 40
@@ -180,8 +188,8 @@ export interface PlanStep {
   instructions: string
   acceptance: string
   dependsOn: string[]
-  access: PlanStepAccess
-  /** Explicit independent capabilities for new plans; omitted only for legacy compatibility. */
+  /** Archived V1 permissions only. Forbidden in V2 proposals. */
+  access?: PlanStepAccess
   capabilities?: PlanStepCapability[]
   writes?: string[]
   checks?: PlanStepVerificationCheck[]
@@ -201,7 +209,8 @@ export interface PlanAuditDecision {
 }
 
 export interface PlanSpec {
-  version: typeof PLAN_SPEC_VERSION
+  /** V1 is readable history, never executable under the V2 contract. */
+  version: typeof PLAN_SPEC_VERSION | typeof LEGACY_PLAN_SPEC_VERSION
   /** User-confirmed question shared by scientific step handoffs. */
   researchQuestion?: string
   goal: string
@@ -293,7 +302,8 @@ export interface PlanRunTimelineHypothesisSummary {
 export interface PlanRunTimelineStepSnapshot {
   id: string
   title: string
-  access: PlanStepAccess
+  /** Archived V1 display metadata only. */
+  access?: PlanStepAccess
   capabilities?: PlanStepCapability[]
   dependsOn: string[]
   agent?: string
@@ -308,6 +318,8 @@ export interface PlanRunTimelineStepSnapshot {
 }
 
 export interface PlanRunTimelineSnapshot {
+  /** Omitted only by older timeline events; new snapshots identify archived V1. */
+  specVersion?: PlanSpec['version']
   id: string
   status: PlanRunStatus
   pause?: PlanRunPause
@@ -357,6 +369,7 @@ export type ResearchPauseIdentity = Pick<ResearchPlanPausedEvent, 'runId' | 'ste
 
 export function isResearchPause(state: PlanRunState): boolean {
   return Boolean(
+    state.spec.version === PLAN_SPEC_VERSION &&
     state.spec.researchQuestion &&
     state.status === 'paused' &&
     (state.pause?.reason === 'needs_input' || state.pause?.reason === 'step_failed')
@@ -365,6 +378,7 @@ export function isResearchPause(state: PlanRunState): boolean {
 
 export function isActionablePlanPause(state: PlanRunState): boolean {
   return (
+    state.spec.version === PLAN_SPEC_VERSION &&
     state.status === 'paused' &&
     (state.pause?.reason === 'needs_input' || state.pause?.reason === 'step_failed')
   )

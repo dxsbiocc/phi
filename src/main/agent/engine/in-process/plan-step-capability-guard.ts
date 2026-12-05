@@ -9,14 +9,14 @@ export function planStepCapabilityBlockReason(
   input: unknown
 ): string | undefined {
   if (!allowedTools.has(toolName)) {
-    return 'Tool is unavailable under the approved plan step capabilities.'
+    return 'Tool is unavailable under this read-only agent role.'
   }
   const device = classifyXdevCall(toolName, input)
   if (
     device?.kind === 'refused' ||
     (device?.kind === 'dispatch' && !allowedTools.has(device.name))
   ) {
-    return 'Device call is unavailable under the approved plan step capabilities.'
+    return 'Device call is unavailable under this read-only agent role.'
   }
   return undefined
 }

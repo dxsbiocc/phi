@@ -1,11 +1,16 @@
 import { z } from 'zod'
 
 import { isResearchQuestion } from './research-question'
-import { PLAN_STEP_CAPABILITIES, isPlanStepCapabilityCombination } from './plan-capabilities'
+import {
+  LEGACY_PLAN_SPEC_VERSION,
+  PLAN_SPEC_VERSION,
+  isSystemReadOnlyPlanAgent,
+  PLAN_STEP_CAPABILITIES,
+  isPlanStepCapabilityCombination
+} from './plan-capabilities'
 import { MAX_DELIVERABLE_CANDIDATES, MAX_DELIVERABLE_PATH_BYTES } from './deliverable-limits'
 import { normalizePlanDeliverablePath } from './plan-deliverables'
 
-const PLAN_SPEC_VERSION = 1 as const
 const PLAN_MAX_STEPS = 20
 const PLAN_MAX_HYPOTHESES = 10
 const PLAN_MAX_STEP_ID_LENGTH = 40
@@ -86,20 +91,36 @@ const planStepInputContractSchema = z
   })
   .strict()
 
-export const planStepSchema = z
+const planStepFieldsSchema = z
   .object({
     id: boundedStepIdSchema,
     title: z.string().min(1).max(PLAN_MAX_STEP_TITLE_LENGTH),
     instructions: z.string().min(1).max(PLAN_MAX_STEP_INSTRUCTIONS_LENGTH),
     acceptance: z.string().min(1).max(PLAN_MAX_STEP_ACCEPTANCE_LENGTH),
     dependsOn: z.array(boundedStepIdSchema).max(PLAN_MAX_STEPS),
-    access: z.enum(['read', 'write']),
-    capabilities: z.array(z.enum(PLAN_STEP_CAPABILITIES)).min(1).max(3).optional(),
     writes: z.array(nonEmptyStringSchema).optional(),
     checks: z.array(planStepCheckSchema).optional(),
     inputContracts: z.array(planStepInputContractSchema).max(20).optional(),
     hypothesisIds: z.array(boundedStepIdSchema).max(PLAN_MAX_HYPOTHESES).optional(),
     agent: nonEmptyStringSchema.optional()
+  })
+  .strict()
+
+export const planStepSchema = planStepFieldsSchema.superRefine((step, ctx) => {
+  if (isSystemReadOnlyPlanAgent(step.agent) && (step.writes?.length ?? 0) > 0) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['writes'],
+      message: 'System read-only plan agents cannot declare project writes.'
+    })
+  }
+})
+
+// Archived V1 records retain their original permission metadata for display only.
+const historicalPlanStepSchema = planStepFieldsSchema
+  .extend({
+    access: z.enum(['read', 'write']),
+    capabilities: z.array(z.enum(PLAN_STEP_CAPABILITIES)).min(1).max(3).optional()
   })
   .strict()
   .superRefine((step, ctx) => {
@@ -153,9 +174,8 @@ const planAuditDecisionSchema = z
   })
   .strict()
 
-export const planSpecSchema = z
+const planSpecFieldsSchema = z
   .object({
-    version: z.literal(PLAN_SPEC_VERSION),
     goal: z.string().min(1).max(4_000),
     researchQuestion: z.string().refine(isResearchQuestion).optional(),
     literatureReview: planLiteratureReviewDecisionSchema.optional(),
@@ -167,8 +187,21 @@ export const planSpecSchema = z
     deliverables: z
       .array(z.string().max(MAX_DELIVERABLE_PATH_BYTES).refine(normalizePlanDeliverablePath))
       .max(MAX_DELIVERABLE_CANDIDATES)
-      .optional(),
+      .optional()
+  })
+  .strict()
+
+export const planSpecSchema = planSpecFieldsSchema
+  .extend({
+    version: z.literal(PLAN_SPEC_VERSION),
     steps: z.array(planStepSchema).min(1).max(PLAN_MAX_STEPS)
+  })
+  .strict()
+
+const historicalPlanSpecSchema = planSpecFieldsSchema
+  .extend({
+    version: z.literal(LEGACY_PLAN_SPEC_VERSION),
+    steps: z.array(historicalPlanStepSchema).min(1).max(PLAN_MAX_STEPS)
   })
   .strict()
 
@@ -227,7 +260,7 @@ export const planRunStateSchema = z
   .object({
     id: nonEmptyIdSchema,
     sessionId: nonEmptyIdSchema,
-    spec: planSpecSchema,
+    spec: z.discriminatedUnion('version', [planSpecSchema, historicalPlanSpecSchema]),
     status: z.enum(PLAN_RUN_STATUSES),
     steps: z.record(z.string(), planStepStateSchema),
     pause: z

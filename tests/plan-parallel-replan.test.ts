@@ -55,14 +55,13 @@ function step(id: string, overrides: Partial<PlanStep> = {}): PlanStep {
     instructions: `Do ${id}`,
     acceptance: `Verify ${id}`,
     dependsOn: [],
-    access: 'read',
-    capabilities: overrides.access === 'write' ? ['read', 'compute', 'write'] : ['read', 'compute'],
+    agent: 'PlanInspect',
     ...overrides
   }
 }
 
 function spec(steps: PlanStep[], goal = 'Parallel plan goal'): PlanSpec {
-  return { version: 1, goal, steps }
+  return { version: 2, goal, steps }
 }
 
 function completed(text = 'done'): AgentReport {

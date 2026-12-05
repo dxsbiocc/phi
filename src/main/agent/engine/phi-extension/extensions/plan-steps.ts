@@ -3,7 +3,7 @@ import type { ExtensionFactory, ToolDefinition } from '@oh-my-pi/pi-coding-agent
 import type { PhiExtensionHost } from '../host'
 
 const PLAN_STEPS_TOOL_NAME = 'propose_plan_steps'
-const PLAN_SPEC_VERSION = 1
+const PLAN_SPEC_VERSION = 2
 // The standalone remote extension bundle cannot import src/shared. Keep these
 // declaration limits in sync with presentedFileTypes (covered by protocol tests).
 const MAX_DELIVERABLE_CANDIDATES = 16
@@ -78,7 +78,7 @@ const stepInputContractSchema = {
 const baseStepSchema = {
   type: 'object',
   additionalProperties: false,
-  required: ['id', 'title', 'instructions', 'acceptance', 'dependsOn', 'access', 'capabilities'],
+  required: ['id', 'title', 'instructions', 'acceptance', 'dependsOn'],
   properties: {
     id: {
       type: 'string',
@@ -102,27 +102,12 @@ const baseStepSchema = {
         'Describe how to check this step is done: name the file, command, or observable result and the rule it must satisfy (for example: file exists, has 30 lines, each line is the sum of the two before it, the script exits 0). Do not include values you have not computed and verified during investigation, such as counts, sums, or sequence terms worked out in your head; the step computes them. Any command, interpreter, or tool you name (for example python and python3) must be confirmed to exist in that environment during investigation (use check_environment); when unsure, state the result to check (file contents, a successful exit) instead of a specific command name.'
     },
     dependsOn: { type: 'array', items: { type: 'string' }, uniqueItems: true },
-    access: {
-      type: 'string',
-      enum: ['read', 'write'],
-      description:
-        'Compatibility filesystem-write projection: set access="write" exactly when capabilities includes "write"; otherwise use access="read".'
-    },
-    capabilities: {
-      type: 'array',
-      items: { type: 'string', enum: ['read', 'compute', 'write'] },
-      uniqueItems: true,
-      minItems: 1,
-      maxItems: 3,
-      description:
-        'Independent, combinable capabilities; always include "read". ["read"] = inspect/read/search only. ["read","compute"] = bounded read-only computation via inspect_dataset (schema, column statistics/library sizes, value counts, ID overlap); NO bash, Python/R, custom scripts, wrappers or file writes. ["read","write"] = read/edit/write workspace files without arbitrary computation or inspect_dataset. ["read","compute","write"] = read + compute + write, including custom scripts, shell, and wrapper execution subject to tool availability and approval. Use the minimum combination that matches instructions and acceptance. If a step must save a file, include write; if it runs custom code even for read-only calculations, include compute AND write.'
-    },
     writes: {
       type: 'array',
       items: { type: 'string' },
       uniqueItems: true,
       description:
-        'Project-relative output paths for reproducibility; absolute paths inside the project are stored relative. Write steps run exclusively within a plan; read-only steps may run in parallel.'
+        'Project-relative output paths for reproducibility; absolute paths inside the project are stored relative. Outputs are metadata, not permissions. PlanInspect and ScientificAudit cannot declare project writes.'
     },
     checks: {
       type: 'array',
@@ -148,7 +133,7 @@ const baseStepSchema = {
       type: 'string',
       minLength: 1,
       description:
-        'Optional; normally omit for PlanStep. A named specialist must actually expose the tools required by this step.'
+        'Optional; normally omit for PlanStep (scripts, analysis and outputs). Use PlanInspect for independent bounded inspection with no project writes; ScientificAudit is for independent evidence auditing. A named specialist must actually expose the required tools.'
     }
   }
 }
@@ -242,8 +227,8 @@ const auditDecisionSchema = {
 function planParameters(availableAgents: readonly string[]): ToolDefinition['parameters'] {
   const agentDescription =
     availableAgents.length > 0
-      ? `Optional; normally omit for PlanStep. If set, select an agent whose actual toolbox supports the requested operations. Use one of: ${availableAgents.join(', ')}.`
-      : 'Optional; normally omit for PlanStep. A named specialist must actually expose the tools required by this step.'
+      ? `Optional; normally omit for PlanStep (scripts, analysis, outputs). Use PlanInspect for independent bounded inspection without project writes, ScientificAudit for evidence auditing. Select an agent whose actual toolbox supports the requested operations. Use one of: ${availableAgents.join(', ')}.`
+      : 'Optional; normally omit for PlanStep (scripts, analysis and outputs). Use PlanInspect for independent bounded inspection with no project writes; ScientificAudit is for independent evidence auditing. A named specialist must actually expose the required tools.'
   return {
     type: 'object',
     additionalProperties: false,
@@ -301,7 +286,7 @@ export function createPlanStepsExtension(
       name: PLAN_STEPS_TOOL_NAME,
       label: 'Propose plan steps',
       description:
-        'Submit the complete structured execution plan for user review. Required top-level keys: version (1), goal (string), steps (array of { id: lowercase-hyphen, title, access: "read"|"write", capabilities: string[], dependsOn: string[], instructions, acceptance }). Select the minimum independent combination: [read] for pure read/search; [read,compute] for bounded `inspect_dataset` summaries only; [read,write] for file editing without custom computation; [read,compute,write] for scripts, shell, wrappers, or mixed analysis and output. The binary access projection is write exactly when capabilities contains write, otherwise read. Record specific project-relative output paths for reproducibility; write steps run exclusively within a plan while read-only steps can run in parallel. Include literatureReview, hypotheses (each with id, statement, selected: boolean), and step hypothesisIds where applicable. The agent field is optional; normally omit it to use PlanStep. A named specialist must actually expose every requested operation tool. If validation fails, correct every reported error and submit again.',
+        'Submit the structured execution plan for user review. Required top-level keys: version (2), goal, steps (array of { id: lowercase-hyphen, title, dependsOn, instructions, acceptance }). Normally omit agent for PlanStep, which uses its declared toolbox under existing operation approvals; use PlanInspect for independent bounded data/file inspection when read/glob/grep/find/inspect_dataset suffice, and ScientificAudit only for evidence auditing. These fixed read-only roles may run in parallel and must not write files; other roles run exclusively. Use ordinary PlanStep for arbitrary scripts or output operations. Record specific project-relative output paths for reproducibility, not permissions. Include literatureReview, hypotheses, and hypothesisIds when applicable. Do not supply access, capabilities, or permission overrides. If validation fails, correct the reported errors and submit again.',
       parameters,
       defaultInactive: true,
       loadMode: 'essential',

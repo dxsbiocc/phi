@@ -11,13 +11,12 @@ function step(id: string, overrides: Partial<PlanStep> = {}): PlanStep {
     instructions: ` do ${id} `,
     acceptance: ` verify ${id} `,
     dependsOn: [],
-    access: 'read',
     ...overrides
   }
 }
 
 function spec(steps: PlanStep[]): PlanSpec {
-  return { version: 1, goal: ' ship safely ', steps }
+  return { version: 2, goal: ' ship safely ', steps }
 }
 
 test('validates, normalizes, deduplicates, and clones a plan spec', () => {
@@ -26,7 +25,6 @@ test('validates, normalizes, deduplicates, and clones a plan spec', () => {
     step('build', {
       title: ' Build ',
       dependsOn: [' research ', 'research'],
-      access: 'write',
       writes: [' ./src ', 'src']
     })
   ])
@@ -45,7 +43,7 @@ test('validates, normalizes, deduplicates, and clones a plan spec', () => {
 
 test('collects field, identity, reference, and write-path errors together', () => {
   const value = {
-    version: 2,
+    version: 3,
     goal: ' ',
     steps: [
       {
@@ -54,7 +52,7 @@ test('collects field, identity, reference, and write-path errors together', () =
         instructions: 42,
         acceptance: 'ok',
         dependsOn: ['missing', '', 4],
-        access: 'read',
+        agent: 'PlanInspect',
         writes: ['../secret', '/absolute', 'C:\\absolute']
       },
       step('same'),
@@ -72,7 +70,7 @@ test('collects field, identity, reference, and write-path errors together', () =
   assert.match(errors, /step "Bad Id"\.instructions/)
   assert.match(errors, /step "Bad Id"\.dependsOn\[1\]/)
   assert.match(errors, /step "Bad Id"\.dependsOn references missing step "missing"/)
-  assert.match(errors, /step "Bad Id"\.writes is only allowed/)
+  assert.match(errors, /step "Bad Id"\.writes is not allowed/)
   assert.match(
     errors,
     /step "Bad Id"\.writes must be a path inside the project, relative to the project root \("\.\.\/secret" is outside it\)\./
@@ -93,7 +91,6 @@ test('accepts absolute writes inside the project root and canonicalizes relative
   const result = validatePlanSpec(
     spec([
       step('write', {
-        access: 'write',
         writes: [
           '/data2/project/shortest_path.py',
           '/data2/project/src/network/graph.py',
@@ -132,10 +129,7 @@ test('rejects absolute writes outside the project root and any parent escape', (
       'step "write".writes must be a path inside the project, relative to the project root ("src/../../secret.py" is outside it).'
     ]
   ] as const) {
-    const result = validatePlanSpec(
-      spec([step('write', { access: 'write', writes: [write] })]),
-      projectRoot
-    )
+    const result = validatePlanSpec(spec([step('write', { writes: [write] })]), projectRoot)
     assert.equal(result.ok, false)
     if (result.ok) continue
     assert.ok(result.errors.includes(expected), result.errors.join('\n'))
@@ -192,7 +186,7 @@ test('rejects malformed top-level and step collection values', () => {
     ok: false,
     errors: ['Plan spec must be an object.']
   })
-  const noSteps = validatePlanSpec({ version: 1, goal: 'goal', steps: 'nope' })
+  const noSteps = validatePlanSpec({ version: 2, goal: 'goal', steps: 'nope' })
   assert.equal(noSteps.ok, false)
   if (!noSteps.ok) assert.match(noSteps.errors.join('\n'), /steps must be an array/)
   const empty = validatePlanSpec(spec([]))
@@ -202,7 +196,7 @@ test('rejects malformed top-level and step collection values', () => {
 test('the project root itself is not a write target', () => {
   const result = validatePlanSpec(
     {
-      version: 1,
+      version: 2,
       goal: 'Root write',
       steps: [
         {
@@ -211,7 +205,6 @@ test('the project root itself is not a write target', () => {
           instructions: 'Write',
           acceptance: 'Done',
           dependsOn: [],
-          access: 'write',
           writes: ['/srv/project/']
         }
       ]

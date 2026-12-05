@@ -28,6 +28,7 @@ function makeResearchRun(
 ): PlanRunTimelineSnapshot {
   return {
     id: 'prun_round_2',
+    specVersion: 2,
     status: 'completed',
     replans: 0,
     createdAt: '2026-12-03T00:00:00.000Z',
@@ -76,7 +77,6 @@ function makeResearchRun(
       {
         id: 'step-1',
         title: 'Run donor-paired DE analysis',
-        access: 'write',
         dependsOn: [],
         status: 'done',
         attempts: 1,
@@ -85,7 +85,6 @@ function makeResearchRun(
       {
         id: 'step-2',
         title: 'Run deconvolution sensitivity check',
-        access: 'read',
         dependsOn: ['step-1'],
         status: 'done',
         attempts: 1,

@@ -308,7 +308,7 @@ test('manual retryStep preserves previous failure report, error, and diagnosis g
   })
 
   const spec: PlanSpec = {
-    version: 1,
+    version: 2,
     goal: 'Identify sleep-deprived samples',
     steps: [
       {
@@ -316,8 +316,7 @@ test('manual retryStep preserves previous failure report, error, and diagnosis g
         title: 'Identify sleep-deprived hippocampus RNA-seq samples',
         instructions: 'Cluster samples and score IEG markers.',
         acceptance: 'Write results/final_answer.txt and return handoff.',
-        dependsOn: [],
-        access: 'write'
+        dependsOn: []
       }
     ]
   }
@@ -359,7 +358,7 @@ test('validatePlanRunState round-trips previousAttempt and sanitizes research ev
     id: 'plan-1',
     sessionId: 'session-1',
     spec: {
-      version: 1,
+      version: 2,
       goal: QUESTION,
       researchQuestion: QUESTION,
       steps: [
@@ -368,8 +367,7 @@ test('validatePlanRunState round-trips previousAttempt and sanitizes research ev
           title: 'Analyze',
           instructions: 'Run analysis.',
           acceptance: 'Emit handoff.',
-          dependsOn: [],
-          access: 'write'
+          dependsOn: []
         }
       ]
     },
@@ -505,7 +503,7 @@ test('failureHistory preserves earlier attempts across multi-retry sequences so 
   })
   await executor.start(
     {
-      version: 1,
+      version: 2,
       goal: 'Analyze counts',
       steps: [
         {
@@ -513,8 +511,7 @@ test('failureHistory preserves earlier attempts across multi-retry sequences so 
           title: 'Run analysis',
           instructions: 'Run script.',
           acceptance: 'Output ready.',
-          dependsOn: [],
-          access: 'write'
+          dependsOn: []
         }
       ]
     },
@@ -543,7 +540,7 @@ test('main-agent retry_plan_step is allowed in activePlanReadOnly, capped at PLA
     id: 'plan-cap-1',
     sessionId: 'session-1',
     spec: {
-      version: 1,
+      version: 2,
       goal: 'Run pipeline',
       steps: [
         {
@@ -551,8 +548,7 @@ test('main-agent retry_plan_step is allowed in activePlanReadOnly, capped at PLA
           title: 'Step 1',
           instructions: 'Do work.',
           acceptance: 'Done.',
-          dependsOn: [],
-          access: 'write'
+          dependsOn: []
         }
       ]
     },

@@ -69,14 +69,13 @@ function step(id: string, overrides: Partial<PlanStep> = {}): PlanStep {
     instructions: `Do ${id}`,
     acceptance: `Verify ${id}`,
     dependsOn: [],
-    access: 'read',
-    capabilities: overrides.access === 'write' ? ['read', 'compute', 'write'] : ['read', 'compute'],
+    agent: 'PlanInspect',
     ...overrides
   }
 }
 
 function spec(steps: PlanStep[]): PlanSpec {
-  return { version: 1, goal: 'Finish the plan', steps }
+  return { version: 2, goal: 'Finish the plan', steps }
 }
 
 function completed(text = 'done'): AgentReport {
@@ -138,7 +137,7 @@ function fail(run: FakeRun, error = 'failed'): void {
 
 test('an omitted step agent launches the shared PlanStep default', async () => {
   const app = fixture()
-  await app.executor.start(spec([step('a')]), 'session-1')
+  await app.executor.start(spec([step('a', { agent: undefined })]), 'session-1')
   assert.equal(app.runner.runs[0]?.input.agent, 'PlanStep')
   succeed(app.runner.runs[0]!)
   await waitFor(() => app.executor.get('plan-1')?.status === 'completed')
@@ -177,7 +176,7 @@ test('diamond dependencies run read branches in parallel and finish once', async
 test('write steps are exclusive even when claiming disjoint output paths', async () => {
   const serial = fixture()
   await serial.executor.start(
-    spec([step('a', { access: 'write' }), step('b', { access: 'write' })]),
+    spec([step('a', { agent: 'PlanStep' }), step('b', { agent: 'PlanStep' })]),
     'session-1'
   )
   assert.equal(serial.runner.runs.length, 1)
@@ -187,9 +186,9 @@ test('write steps are exclusive even when claiming disjoint output paths', async
   const app = fixture()
   await app.executor.start(
     spec([
-      step('a', { access: 'write', writes: ['src/a'] }),
+      step('a', { agent: 'PlanStep', writes: ['src/a'] }),
       step('reader'),
-      step('b', { access: 'write', writes: ['src/b'] }),
+      step('b', { agent: 'PlanStep', writes: ['src/b'] }),
       step('later')
     ]),
     'session-1'
@@ -900,4 +899,100 @@ test('durable stopped runs release executor state without waking follow-up execu
   await new Promise<void>((resolve) => setImmediate(resolve))
   assert.equal(saved.get('durable-run')?.status, 'stopped')
   assert.deepEqual(finished, [])
+})
+
+test('legacy recovery never retries or dispatches; unresolved remote launches remain gated until confirmed', async () => {
+  const app = fixture()
+  const legacySpec: PlanSpec = {
+    ...spec([step('a'), step('b')]),
+    version: 1,
+    steps: [
+      { ...step('a'), agent: undefined, access: 'read', capabilities: ['read'] },
+      { ...step('b'), agent: undefined, access: 'write' }
+    ]
+  }
+  const original = createPlanRunState({
+    id: 'legacy',
+    sessionId: 'session-1',
+    spec: legacySpec,
+    now: '2026-01-01T00:00:00.000Z'
+  })
+  await assert.rejects(app.executor.start(legacySpec, 'session-1'), /Invalid plan/i)
+  const remoteLaunching: PlanRunState = {
+    ...original,
+    steps: {
+      ...original.steps,
+      a: {
+        status: 'launching',
+        attempts: 1,
+        requestId: 'legacy-request',
+        startedAt: '2026-01-01T00:00:00.000Z'
+      }
+    }
+  }
+  const recovered = await app.executor.recover(remoteLaunching)
+  assert.equal(recovered.spec.version, 1)
+  assert.equal(recovered.status, 'paused')
+  assert.equal(recovered.steps.a.status, 'unknown')
+  assert.equal(recovered.steps.b.status, 'pending')
+  assert.deepEqual(app.runner.runs, [])
+  await assert.rejects(app.executor.stop('legacy'), /unresolved launch/i)
+  await assert.rejects(app.executor.start(spec([step('new')]), 'session-1'), /legacy plan/i)
+  await app.executor.confirmLaunchQuiescent('legacy', 'a', 'legacy-request')
+  await assert.rejects(app.executor.resume('legacy'), /legacy plans are read-only/i)
+  await assert.rejects(app.executor.retryStep('legacy', 'a'), /legacy plans are read-only/i)
+  await assert.rejects(app.executor.skipStep('legacy', 'b'), /legacy plans are read-only/i)
+  await assert.rejects(
+    app.executor.replaceRemainingSteps('legacy', spec([step('new')])),
+    /legacy plans are read-only/i
+  )
+  assert.deepEqual(app.runner.runs, [])
+  const stopped = await app.executor.stop('legacy')
+  assert.equal(stopped.status, 'stopped')
+  assert.equal(stopped.steps.a.status, 'interrupted')
+  assert.equal(stopped.spec.version, 1)
+  await app.executor.start(spec([step('new')]), 'session-1')
+  assert.equal(app.runner.runs.length, 1)
+})
+
+test('local legacy recovery preserves previously completed evidence and never resumes pending work', async () => {
+  const app = fixture()
+  const initial = createPlanRunState({
+    id: 'legacy-local',
+    sessionId: 'session-1',
+    spec: {
+      ...spec([step('finished'), step('running'), step('later')]),
+      version: 1,
+      steps: [
+        { ...step('finished'), agent: undefined, access: 'write' },
+        { ...step('running'), agent: undefined, access: 'read' },
+        { ...step('later'), agent: undefined, access: 'read' }
+      ]
+    },
+    now: '2026-01-01T00:00:00.000Z'
+  })
+  const evidence = {
+    status: 'completed' as const,
+    text: 'Verified historical result',
+    missingInputs: [] as string[]
+  }
+  const restored = await app.executor.recover({
+    ...initial,
+    steps: {
+      ...initial.steps,
+      finished: { status: 'done', attempts: 1, report: evidence },
+      running: { status: 'running', attempts: 1, agentRunId: 'local-child' }
+    }
+  })
+  assert.equal(restored.steps.running.status, 'interrupted')
+  assert.equal(restored.steps.later.status, 'pending')
+  assert.deepEqual(restored.steps.finished.report, evidence)
+  assert.deepEqual(app.runner.runs, [])
+  const stopped = await app.executor.stop('legacy-local')
+  assert.equal(stopped.status, 'stopped')
+  assert.deepEqual(stopped.steps.finished.report, evidence)
+  assert.equal(
+    app.events.some((event) => event.type === 'run_finished'),
+    false
+  )
 })

@@ -46,7 +46,7 @@ function finishedPlan(sessionId: string): PlanRunFinishedEvent {
     id: 'plan-route',
     sessionId,
     spec: {
-      version: 1,
+      version: 2,
       goal: 'Find the shortest route from A to F',
       steps: [
         {
@@ -54,16 +54,14 @@ function finishedPlan(sessionId: string): PlanRunFinishedEvent {
           title: 'Read the graph',
           instructions: 'Read the graph.',
           acceptance: 'Graph read.',
-          dependsOn: [],
-          access: 'read'
+          dependsOn: []
         },
         {
           id: 'compute',
           title: 'Compute the route',
           instructions: 'Compute it.',
           acceptance: 'Route computed.',
-          dependsOn: ['read-graph'],
-          access: 'read'
+          dependsOn: ['read-graph']
         }
       ]
     },

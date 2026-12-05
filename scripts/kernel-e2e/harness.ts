@@ -32,6 +32,14 @@ const PLAN_STEP_AGENT = {
   filePath: '/phi/bundled/agents/PlanStep.md'
 }
 
+const PLAN_INSPECT_AGENT = {
+  ...PLAN_STEP_AGENT,
+  name: 'PlanInspect',
+  description: 'Inspect inputs without modifying project files.',
+  tools: ['read', 'glob', 'grep', 'find', 'inspect_dataset'],
+  filePath: '/phi/bundled/agents/PlanInspect.md'
+}
+
 export interface ModelReply {
   /** Optional latest-user-message discriminator for concurrent scripted sessions. */
   match?: string
@@ -486,7 +494,7 @@ export class ScenarioClient {
           sessionManager: options.sessionManager ?? { kind: 'memory' },
           enableToolApproval: approval,
           workMode: options.workMode ?? 'direct',
-          phiAgents: [PLAN_STEP_AGENT],
+          phiAgents: [PLAN_STEP_AGENT, PLAN_INSPECT_AGENT],
           autoCompaction: { enabled: false },
           resourceOptions: {
             noExtensions: true,

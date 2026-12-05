@@ -4908,7 +4908,6 @@ async function harness(
     './agent/persona-generation',
     './agent/packages/content-package-runtime',
     './agent/plan/model/plan-audit-step',
-    './agent/plan/model/plan-capability-overrides',
     './agent/plan/model/utf8-truncate',
     './agent/plan/retry-guidance',
     './agent/plan/plan-execution-wiring',

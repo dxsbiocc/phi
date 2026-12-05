@@ -67,11 +67,10 @@ test('verifyWorkspacePlanStepChecks cross-checks keyMetrics against QC TSV/JSON 
       instructions: 'Run DESeq2 and report hits',
       acceptance: 'Accurate hit count',
       dependsOn: [],
-      access: 'write',
       hypothesisIds: ['h1']
     }
     const spec: PlanSpec = {
-      version: 1,
+      version: 2,
       goal: 'Test DE',
       hypotheses: [{ id: 'h1', statement: 'Treatment alters gene expression', selected: true }],
       steps: [step]

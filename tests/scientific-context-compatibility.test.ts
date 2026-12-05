@@ -13,7 +13,7 @@ import { writeScientificContextSidecar } from '../src/main/agent/scientific-cont
 
 function makeSpec(): PlanSpec {
   return {
-    version: 1,
+    version: 2,
     goal: 'Run donor-paired DESeq2',
     steps: [
       {
@@ -22,7 +22,6 @@ function makeSpec(): PlanSpec {
         instructions: 'Fit ~ donor + condition',
         acceptance: 'DE results written',
         dependsOn: [],
-        access: 'write',
         writes: ['results/de.tsv'],
         inputContracts: [
           {

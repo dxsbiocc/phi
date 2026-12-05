@@ -1,8 +1,9 @@
-import type {
-  PlanRunState,
-  PlanRunTimelineSnapshot,
-  PlanRunTimelineStepSnapshot,
-  PlanStep
+import {
+  LEGACY_PLAN_SPEC_VERSION,
+  type PlanRunState,
+  type PlanRunTimelineSnapshot,
+  type PlanRunTimelineStepSnapshot,
+  type PlanStep
 } from '../../../shared/planRunTypes'
 import {
   compactTimelineHypotheses,
@@ -28,8 +29,12 @@ function timelineStepSnapshot(state: PlanRunState, step: PlanStep): PlanRunTimel
   return {
     id: step.id,
     title: step.title,
-    access: step.access,
-    ...(step.capabilities ? { capabilities: [...step.capabilities] } : {}),
+    ...(state.spec.version === LEGACY_PLAN_SPEC_VERSION
+      ? {
+          ...(step.access !== undefined ? { access: step.access } : {}),
+          ...(step.capabilities ? { capabilities: [...step.capabilities] } : {})
+        }
+      : {}),
     dependsOn: [...step.dependsOn],
     ...(step.agent ? { agent: step.agent } : {}),
     status: result.status,
@@ -82,6 +87,7 @@ export function planRunTimelineSnapshot(state: PlanRunState): PlanRunTimelineSna
   const auditSummary = computeSyncPlanRunAuditSummary(state, provenanceBundle)
   return {
     id: state.id,
+    specVersion: state.spec.version,
     status: state.status,
     ...(state.pause ? { pause: { ...state.pause } } : {}),
     replans: state.replans,
@@ -146,6 +152,7 @@ export function deliveryReplaySnapshotEvent(type: string, state: PlanRunState): 
     deliveryReplay: true,
     state: {
       id: state.id,
+      specVersion: state.spec.version,
       status: state.status,
       replans: state.replans,
       createdAt: state.createdAt,

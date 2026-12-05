@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import type { AgentReport } from '../../agents/report'
 import { hostBlockedReport, PlanHostBlockedError } from '../../agents/plan-host-block'
-import { validateStepCapabilityRequirements } from '../model/plan-step-capabilities'
 import {
   PLAN_MAX_REPORT_SUMMARY_BYTES,
+  PLAN_SPEC_VERSION,
   type PlanReplanParallelStepRef,
   type PlanRunState,
   type PlanSpec,
@@ -343,28 +343,8 @@ class PlanExecutorImplementation implements PlanExecutor {
     step: PlanStep,
     state: PlanRunState
   ): Promise<boolean> {
-    // Validate recovered legacy pending steps too. Historical plans remain
-    // readable, but a known capability contradiction must never launch a model.
-    const capabilityErrors: string[] = []
-    validateStepCapabilityRequirements(step, capabilityErrors)
-    const at = clockNow(this.deps.clock)
-    if (capabilityErrors.length > 0) {
-      await this.apply(
-        runId,
-        {
-          type: 'step_preflight_blocked',
-          stepId,
-          reason: 'step_failed',
-          report: reportSummary(
-            hostBlockedReport(state.spec.researchQuestion, capabilityErrors.join('; '))
-          ),
-          at
-        },
-        false
-      )
-      return false
-    }
     if (!this.deps.preflightStep) return true
+    const at = clockNow(this.deps.clock)
     let verdict: PlanStepPreflightResult
     let verifiedPreflight = true
     try {
@@ -446,8 +426,6 @@ class PlanExecutorImplementation implements PlanExecutor {
       handle = await this.deps.runner.start({
         sessionId: state.sessionId,
         agent: planStepAgent(step),
-        access: step.access,
-        ...(step.capabilities !== undefined ? { capabilities: [...step.capabilities] } : {}),
         ...(requestId ? { requestId } : {}),
         task: buildStepPrompt(
           state,
@@ -536,6 +514,19 @@ class PlanExecutorImplementation implements PlanExecutor {
     sessionId: string,
     assertCurrent?: () => void
   ): Promise<PlanRunState> {
+    // An unfinished legacy plan still owns its execution barrier. It cannot
+    // be implicitly replaced with a broader V2 tool contract.
+    for (const state of this.runtime.states.values()) {
+      if (
+        state.sessionId === sessionId &&
+        state.spec.version !== PLAN_SPEC_VERSION &&
+        (state.status === 'running' || state.status === 'paused')
+      ) {
+        throw new Error(
+          'Stop the legacy plan after reconciling active launches before starting a new plan.'
+        )
+      }
+    }
     const validated = validatePlanSpec(spec)
     if (!validated.ok) throw new Error(`Invalid plan: ${validated.errors.join('; ')}`)
     // Reject an unreadable session identity before recording a runnable plan.
@@ -579,7 +570,10 @@ class PlanExecutorImplementation implements PlanExecutor {
       const state = requireState(this.runtime, runId)
       if (
         Object.values(state.steps).some(
-          (step) => step.status === 'unknown' || step.status === 'launching'
+          (step) =>
+            step.status === 'unknown' ||
+            step.status === 'launching' ||
+            (state.spec.version !== PLAN_SPEC_VERSION && step.status === 'running')
         )
       ) {
         throw new Error('An unresolved launch cannot be stopped safely.')

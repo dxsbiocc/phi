@@ -56,7 +56,7 @@ test('propose_plan_steps schema exposes checks, inputContracts, and statisticalU
 test('validatePlanSpec normalizes valid inputContracts and blocks path traversal or invalid matrix semantics', () => {
   const valid = validatePlanSpec(
     {
-      version: 1,
+      version: 2,
       goal: 'Test differential expression',
       researchQuestion: 'Which genes differ between tumor and normal per donor?',
       literatureReview: {
@@ -81,7 +81,6 @@ test('validatePlanSpec normalizes valid inputContracts and blocks path traversal
           instructions: 'Run DESeq2 wrapper',
           acceptance: 'results/de.tsv exists',
           dependsOn: [],
-          access: 'write',
           writes: ['results/de.tsv'],
           checks: [
             {
@@ -127,7 +126,7 @@ test('validatePlanSpec normalizes valid inputContracts and blocks path traversal
   // Escape & bad enum must fail validation cleanly
   const invalid = validatePlanSpec(
     {
-      version: 1,
+      version: 2,
       goal: 'Bad contracts',
       hypotheses: [
         {
@@ -144,7 +143,6 @@ test('validatePlanSpec normalizes valid inputContracts and blocks path traversal
           instructions: 'Read',
           acceptance: 'Done',
           dependsOn: [],
-          access: 'read',
           inputContracts: [
             {
               path: '../outside/secret.tsv',
@@ -206,7 +204,7 @@ test('planReview rehydration preserves hypotheses, literatureReview, checks, inp
     content: '# Plan',
     planFilePath: 'local://PLAN.md',
     steps: {
-      version: 1,
+      version: 2,
       goal: 'Analyze cohort',
       literatureReview: {
         needed: true,
@@ -220,7 +218,6 @@ test('planReview rehydration preserves hypotheses, literatureReview, checks, inp
           title: 'Step 1',
           instructions: 'Run',
           acceptance: 'Check',
-          access: 'read',
           dependsOn: [],
           checks: [{ kind: 'file_exists', path: 'out.tsv' }],
           inputContracts: [{ path: 'in.tsv', requiredMatrixSemantics: ['raw_counts'] }],

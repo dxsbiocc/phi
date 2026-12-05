@@ -136,7 +136,6 @@ test('emitLocalWrapperOutputSidecars binds real SHA-256, samplesheet donor mappi
         instructions: 'Fit paired model',
         acceptance: 'de.tsv',
         dependsOn: [],
-        access: 'write',
         inputContracts: [
           {
             path: 'results/counts.tsv',

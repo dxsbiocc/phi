@@ -49,37 +49,10 @@ export const planEnglish = {
     'The agent may still be running. Retry, skip, replan, and stop are unavailable until its launch is safely resolved.',
   missingInputs: (inputs: string) => `Needs: ${inputs}`,
   listSeparator: ', ',
-  accessRead: 'Read',
-  capabilityLabel: (
-    cap: 'read' | 'compute' | 'write',
-    enabled: boolean,
-    editable: boolean,
-    canWrite: boolean
-  ) => {
-    const detail =
-      cap === 'read'
-        ? 'Read permitted files (required)'
-        : cap === 'compute'
-          ? canWrite
-            ? 'Compute: scripts and bounded inspection (subject to tool approvals)'
-            : 'Compute: bounded inspection only'
-          : 'Write or edit workspace files (subject to tool approvals; exclusive within this plan)'
-    return `${detail} · ${enabled ? 'Enabled' : 'Disabled'}${editable ? (enabled ? ' · Click to disable' : ' · Click to enable') : ''}`
-  },
-  capabilityAuditNotice:
-    'Phi revalidates capability edits. Changes to the audit or step graph require another review before execution.',
-  accessWrite: 'Write',
-  accessToggleToWrite:
-    'Read-only · Click to allow running scripts/commands and writing workspace files (runs exclusively within this plan)',
-  accessOverriddenToWrite:
-    'Manually set to read & write (runs exclusively within this plan) · Click to restore read-only',
-  accessToggleToRead: 'Read & write · Click to restrict to read-only inspection',
-  accessOverriddenToRead: 'Manually restricted to read-only · Click to restore read & write',
-  accessDowngradeBlockedAlert:
-    'Step {step} ("{title}") declares output files. Locking it to read-only directly would cause validation or execution failure.',
-  accessDowngradeFillNoteAction: 'Fill revision note',
-  accessDowngradeRevisionTemplate:
-    'Please revise Step {step} ({title}) into a read-only inspection step without generating output files.',
+  legacyPlanArchive:
+    'Legacy V1 plan. History is read-only; stop any unfinished run after reconciliation and start a new task to continue.',
+  legacyStepCapabilities: (capabilities: string) => `Archived permissions: ${capabilities}`,
+  legacyStepCapabilityLabels: { read: 'Read', compute: 'Compute', write: 'Write' },
   attempts: (count: number) => `${count} attempts`,
   pause: 'Pause',
   resume: 'Resume',
@@ -105,7 +78,7 @@ export const planEnglish = {
   confirmSkipTitle: 'Skip this step?',
   confirmSkipBody:
     'Skipping this step cannot be undone. Dependent steps may continue without its result.',
-  confirmRetryTitle: 'Retry this write step?',
+  confirmRetryTitle: 'Retry this execution step?',
   confirmRetryBody:
     'This step may have changed files already. Review the workspace before running it again.',
   confirm: 'Confirm',

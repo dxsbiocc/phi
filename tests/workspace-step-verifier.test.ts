@@ -124,8 +124,7 @@ test('SSH remote workspace verifies table_schema checks, blocks symlink escapes,
       title: 'Verify DE',
       instructions: 'Run DE',
       acceptance: 'Valid DE table',
-      dependsOn: [],
-      access: 'write'
+      dependsOn: []
     }
 
     // 1. Valid remote TSV passes
@@ -235,7 +234,7 @@ test('SSH remote workspace verifies table_schema checks, blocks symlink escapes,
       dependsOn: ['s1']
     }
     const spec: PlanSpec = {
-      version: 1,
+      version: 2,
       goal: 'Remote RNA-seq DE + GSEA',
       steps: [compatStep, downstreamStep]
     }

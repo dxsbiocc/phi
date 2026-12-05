@@ -1,26 +1,16 @@
 import { Alert, Box, Button, IconButton, Paper, Stack, TextField, Typography } from '@mui/material'
-import { useMemo, useState } from 'react'
+import { useState } from 'react'
 
-import type {
-  PlanReplanParallelImpact,
-  PlanStep,
-  PlanStepCapability
+import {
+  LEGACY_PLAN_SPEC_VERSION,
+  type PlanReplanParallelImpact
 } from '../../../../../shared/planRunTypes'
 import type { AgentUserInteractionRequest, AgentUserInteractionResponse } from '../../../types'
 import { useUiLanguage } from '../../../lib/i18n'
 import MarkdownContent from '../../../components/MarkdownContent'
 import { PhiIcons } from '../../../icons'
 import { planCopy } from '../lib/planCopy'
-import {
-  appendPlanRevisionSuggestion,
-  collectLockedReplanStepIds,
-  formatPlanAccessStepCopy,
-  normalizePlanCapabilityOverrides,
-  type PlanCapabilityOverrides,
-  planReviewResponse,
-  toggleStepCapabilityOverride,
-  type BlockedDowngradeStep
-} from '../lib/planReview'
+import { planReviewResponse } from '../lib/planReview'
 import { PlanReviewSteps } from './PlanReviewSteps'
 import { PlanTimelineIcon } from './PlanTimeline'
 
@@ -37,11 +27,7 @@ type PlanReviewPanelProps = {
 type PlanReviewDraft = {
   requestId: string
   note: string
-  capabilityOverrides: PlanCapabilityOverrides
-  downgradeBlockedStep: BlockedDowngradeStep | null
 }
-
-const EMPTY_OVERRIDES: Readonly<PlanCapabilityOverrides> = {}
 
 function ReviewHeading({ title }: { title: string }): React.JSX.Element {
   return (
@@ -57,21 +43,7 @@ function ReviewHeading({ title }: { title: string }): React.JSX.Element {
   )
 }
 
-function ReviewContent({
-  plan,
-  cwd,
-  capabilityOverrides,
-  lockedStepIds,
-  onToggleStepCapability
-}: {
-  plan: ReviewPlan
-  cwd: string
-  capabilityOverrides?: Readonly<PlanCapabilityOverrides> | undefined
-  lockedStepIds?: ReadonlySet<string> | undefined
-  onToggleStepCapability?:
-    | ((step: PlanStep, index: number, capability: Exclude<PlanStepCapability, 'read'>) => void)
-    | undefined
-}): React.JSX.Element {
+function ReviewContent({ plan, cwd }: { plan: ReviewPlan; cwd: string }): React.JSX.Element {
   return (
     <Box
       data-testid="gui-e2e-plan-review-content"
@@ -84,12 +56,7 @@ function ReviewContent({
       }}
     >
       {plan.steps ? (
-        <PlanReviewSteps
-          plan={plan.steps}
-          capabilityOverrides={capabilityOverrides}
-          lockedStepIds={lockedStepIds}
-          onToggleStepCapability={onToggleStepCapability}
-        />
+        <PlanReviewSteps plan={plan.steps} />
       ) : (
         <MarkdownContent text={plan.content} cwd={cwd} />
       )}
@@ -203,96 +170,16 @@ export function PlanReviewPanel({
   useUiLanguage()
   const [draft, setDraft] = useState<PlanReviewDraft>({
     requestId: request.requestId,
-    note: '',
-    capabilityOverrides: {},
-    downgradeBlockedStep: null
+    note: ''
   })
   const plan = request.planReview
-  const lockedStepIds = useMemo(
-    () => collectLockedReplanStepIds(plan?.replanImpact),
-    [plan?.replanImpact]
-  )
   if (!plan) return null
-  const isCurrent = draft.requestId === request.requestId
-  const note = isCurrent ? draft.note : ''
-  const capabilityOverrides = isCurrent ? draft.capabilityOverrides : EMPTY_OVERRIDES
-  const downgradeBlockedStep = isCurrent ? draft.downgradeBlockedStep : null
-
-  const updateDraft = (updater: (current: PlanReviewDraft) => PlanReviewDraft): void => {
-    setDraft((prev) => {
-      const base: PlanReviewDraft =
-        prev.requestId === request.requestId
-          ? prev
-          : {
-              requestId: request.requestId,
-              note: '',
-              capabilityOverrides: {},
-              downgradeBlockedStep: null
-            }
-      return updater(base)
-    })
-  }
-
-  const handleToggleStepCapability = (
-    step: PlanStep,
-    index: number,
-    capability: Exclude<PlanStepCapability, 'read'>
-  ): void => {
-    updateDraft((base) => {
-      const outcome = toggleStepCapabilityOverride(
-        base.capabilityOverrides,
-        step,
-        capability,
-        index,
-        lockedStepIds
-      )
-      if (outcome.kind === 'blocked_downgrade') {
-        const suggestion = formatPlanAccessStepCopy(
-          planCopy.accessDowngradeRevisionTemplate,
-          outcome.blockedStep.index,
-          outcome.blockedStep.title
-        )
-        return {
-          ...base,
-          downgradeBlockedStep: outcome.blockedStep,
-          note: base.note.trim().length === 0 ? suggestion : base.note
-        }
-      }
-      if (outcome.kind === 'updated') {
-        return {
-          ...base,
-          capabilityOverrides: outcome.capabilityOverrides,
-          downgradeBlockedStep:
-            base.downgradeBlockedStep?.id === step.id ? null : base.downgradeBlockedStep
-        }
-      }
-      return base
-    })
-  }
-
-  const handleFillDowngradeNote = (): void => {
-    if (!downgradeBlockedStep) return
-    const suggestion = formatPlanAccessStepCopy(
-      planCopy.accessDowngradeRevisionTemplate,
-      downgradeBlockedStep.index,
-      downgradeBlockedStep.title
-    )
-    updateDraft((base) => ({
-      ...base,
-      note: appendPlanRevisionSuggestion(base.note, suggestion),
-      downgradeBlockedStep: null
-    }))
-  }
+  const legacy = plan.steps?.version === LEGACY_PLAN_SPEC_VERSION
+  const note = draft.requestId === request.requestId ? draft.note : ''
 
   const respond = (decision: 'approve' | 'revise'): void => {
-    const validatedOverrides =
-      decision === 'approve'
-        ? normalizePlanCapabilityOverrides(capabilityOverrides, plan.steps)
-        : undefined
-    onRespond(
-      request.requestId,
-      planReviewResponse(request.requestId, decision, note, undefined, validatedOverrides)
-    )
+    if (legacy) return
+    onRespond(request.requestId, planReviewResponse(request.requestId, decision, note))
   }
 
   return (
@@ -313,54 +200,32 @@ export function PlanReviewPanel({
     >
       <Stack spacing={1.25} sx={{ minWidth: 0 }}>
         <ReviewHeading title={plan.title} />
-        <ReviewContent
-          plan={plan}
-          cwd={request.cwd ?? ''}
-          capabilityOverrides={capabilityOverrides}
-          lockedStepIds={lockedStepIds}
-          onToggleStepCapability={handleToggleStepCapability}
-        />
-        {Object.keys(capabilityOverrides).length > 0 ? (
-          <Typography variant="caption" color="text.secondary">
-            {planCopy.capabilityAuditNotice}
-          </Typography>
-        ) : null}
+        <ReviewContent plan={plan} cwd={request.cwd ?? ''} />
         {plan.replanImpact?.lockedStepIds?.length ? (
           <Typography variant="caption" color="text.secondary">
             {planCopy.completedReplanStepsLocked}
           </Typography>
         ) : null}
         <ReviewParallelImpactNotice impact={plan.replanImpact} />
-        {downgradeBlockedStep ? (
-          <Alert
-            severity="info"
-            variant="outlined"
-            data-phi-plan-downgrade-guard={downgradeBlockedStep.id}
-            onClose={() => updateDraft((base) => ({ ...base, downgradeBlockedStep: null }))}
-            action={
-              <Button
-                size="small"
-                color="info"
-                data-phi-plan-fill-downgrade-note="true"
-                onClick={handleFillDowngradeNote}
-              >
-                {planCopy.accessDowngradeFillNoteAction}
-              </Button>
-            }
-            sx={{ py: 0.5, minWidth: 0 }}
-          >
-            {formatPlanAccessStepCopy(
-              planCopy.accessDowngradeBlockedAlert,
-              downgradeBlockedStep.index,
-              downgradeBlockedStep.title
-            )}
+        {legacy ? (
+          <Alert severity="info">
+            {planCopy.legacyPlanArchive}
+            <Button
+              size="small"
+              onClick={() =>
+                onRespond(request.requestId, { requestId: request.requestId, answers: [] }, true)
+              }
+            >
+              {planCopy.cancel}
+            </Button>
           </Alert>
-        ) : null}
-        <ReviewActions
-          note={note}
-          onNote={(value) => updateDraft((base) => ({ ...base, note: value }))}
-          onRespond={respond}
-        />
+        ) : (
+          <ReviewActions
+            note={note}
+            onNote={(value) => setDraft({ requestId: request.requestId, note: value })}
+            onRespond={respond}
+          />
+        )}
       </Stack>
     </Paper>
   )

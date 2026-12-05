@@ -239,10 +239,135 @@ test('hello negotiates minor versions and rejects pre-negotiation or incompatibl
     protocol: { major: 1, minor: 9 }
   })
   assert.equal(negotiated.ok, true)
-  assert.deepEqual((responseResult(negotiated) as { protocol: JsonValue }).protocol, {
-    major: 1,
-    minor: 1
+  assert.deepEqual(
+    (responseResult(negotiated) as { protocol: JsonValue }).protocol,
+    PHI_KERNEL_PROTOCOL_VERSION
+  )
+})
+
+test('V2 plan mutations require protocol minor 2 while old peers may read and stop historical plans', async () => {
+  const step = {
+    id: 'inspect',
+    title: 'Inspect',
+    instructions: 'Read input.',
+    acceptance: 'Input checked.',
+    dependsOn: []
+  }
+  const base = {
+    id: 'plan-1',
+    sessionId: 'session-1',
+    status: 'stopped',
+    steps: { inspect: { status: 'skipped', attempts: 0 } },
+    replans: 0,
+    createdAt: '2026-12-04T00:00:00.000Z',
+    updatedAt: '2026-12-04T00:00:01.000Z'
+  }
+  const historical = {
+    ...base,
+    spec: { version: 1, goal: 'Old plan', steps: [{ ...step, access: 'read' }] }
+  }
+  const current = {
+    ...base,
+    spec: { version: 2, goal: 'New plan', steps: [{ ...step, agent: 'PlanInspect' }] }
+  }
+  const guarded: Array<[string, JsonValue]> = [
+    ['session.plan.enter', { execute: true }],
+    ['planRuns.retryStep', { runId: 'plan-1', stepId: 'inspect' }],
+    ['planRuns.skipStep', { runId: 'plan-1', stepId: 'inspect' }],
+    ['planRuns.replan', { runId: 'plan-1' }],
+    [
+      'agentRuns.start',
+      { requestId: 'read-request', agent: 'PlanInspect', task: 'Read input', planStep: true }
+    ]
+  ]
+  const calls: string[] = []
+  const handler = (method: string, result: JsonValue) => () => {
+    calls.push(method)
+    return result
+  }
+  const core = makeCore({
+    'session.plan.enter': handler('session.plan.enter', { enabled: true }),
+    'planRuns.retryStep': handler('planRuns.retryStep', current),
+    'planRuns.skipStep': handler('planRuns.skipStep', current),
+    'planRuns.replan': handler('planRuns.replan', {
+      requestId: 'replan-1',
+      runId: 'plan-1',
+      prompt: 'Replan now.'
+    }),
+    'agentRuns.start': handler('agentRuns.start', {
+      requestId: 'read-request',
+      runId: 'child-1',
+      agent: 'PlanInspect',
+      task: 'Read input',
+      state: 'running',
+      origin: 'host',
+      background: true,
+      acceptedAt: base.createdAt
+    }),
+    'planRuns.list': handler('planRuns.list', [historical]),
+    'planRuns.get': handler('planRuns.get', historical),
+    'planRuns.stop': handler('planRuns.stop', historical)
   })
+  const oldTransport = new MemoryTransport()
+  core.attachTransport(oldTransport, { trusted: true })
+  const oldGeneration = generationFrom(
+    await hello(oldTransport, { protocol: { major: 1, minor: 1 } })
+  )
+  const correlation = { sessionId: 'session-1' }
+  for (const [method, params] of guarded) {
+    const response = await sendRequest(
+      oldTransport,
+      request(method, method, oldGeneration, params, correlation)
+    )
+    assert.equal(responseError(response).code, 'VERSION_UNSUPPORTED', method)
+  }
+  assert.deepEqual(calls, [])
+  for (const [method, params, expected] of [
+    ['planRuns.list', {}, [historical]],
+    ['planRuns.get', { runId: 'plan-1' }, historical],
+    ['planRuns.stop', { runId: 'plan-1' }, historical]
+  ] as const) {
+    const response = await sendRequest(
+      oldTransport,
+      request(method, method, oldGeneration, params, correlation)
+    )
+    assert.deepEqual(responseResult(response), expected)
+  }
+  oldTransport.close()
+
+  const currentTransport = new MemoryTransport()
+  core.attachTransport(currentTransport, { trusted: true })
+  const generation = generationFrom(await hello(currentTransport))
+  calls.length = 0
+  for (const [method, params] of guarded) {
+    const response = await sendRequest(
+      currentTransport,
+      request(method, method, generation, params, correlation)
+    )
+    assert.equal(response.ok, true, method)
+  }
+  assert.deepEqual(
+    calls,
+    guarded.map(([method]) => method)
+  )
+  currentTransport.close()
+
+  const untrusted = new MemoryTransport()
+  core.attachTransport(untrusted, { trusted: false })
+  const untrustedGeneration = generationFrom(await hello(untrusted))
+  calls.length = 0
+  const directDispatch = await sendRequest(
+    untrusted,
+    request(
+      'host-only-dispatch',
+      'agentRuns.start',
+      untrustedGeneration,
+      guarded[4]![1],
+      correlation
+    )
+  )
+  assert.equal(responseError(directDispatch).code, 'INVALID_PARAMS')
+  assert.deepEqual(calls, [])
 })
 
 test('business handlers receive only the controller-negotiated host capabilities', async () => {
@@ -881,6 +1006,110 @@ test('missing kernel and host capabilities fail explicitly', async () => {
     assert.equal(error.code, 'INTERNAL')
     return true
   })
+})
+
+test('structured host plan reviews require minor 2 while legacy Markdown review remains available', async () => {
+  const transport = new MemoryTransport()
+  const core = makeCore()
+  core.attachTransport(transport, { trusted: true })
+  await hello(transport, {
+    protocol: { major: 1, minor: 1 },
+    hostCapabilities: ['planReview.request']
+  })
+  const context = { sessionId: 'session-1', runId: 'run-1' }
+  const markdown = {
+    runtimeSessionId: 'session-1',
+    title: 'Inspect data',
+    planContent: 'Read notes',
+    planFilePath: 'local://PLAN.md'
+  }
+  const steps = {
+    version: 2,
+    goal: 'Inspect data',
+    steps: [
+      {
+        id: 's1',
+        title: 'Inspect notes',
+        instructions: 'Read notes',
+        acceptance: 'Summarize notes',
+        dependsOn: [],
+        agent: 'PlanInspect'
+      }
+    ]
+  }
+  await assert.rejects(
+    core.requestHost('planReview.request', { ...markdown, steps }, context),
+    (error: ProtocolError) => {
+      assert.equal(error.code, 'VERSION_UNSUPPORTED')
+      return true
+    }
+  )
+  assert.equal(transport.sent.map(decode).filter((f) => f.kind === 'host.request').length, 0)
+  const pending = core.requestHost('planReview.request', markdown, context)
+  const frame = await waitFor(
+    transport,
+    (f) => f.kind === 'host.request' && f.capability === 'planReview.request'
+  )
+  assert.equal(frame.kind, 'host.request')
+  transport.receive({
+    kind: 'host.response',
+    id: frame.id,
+    ok: true,
+    result: { decision: 'approve' }
+  })
+  assert.deepEqual(await pending, { decision: 'approve' })
+})
+
+test('structured V2 review is not replayed to an older reconnecting host', async () => {
+  const first = new MemoryTransport()
+  const second = new MemoryTransport()
+  const core = new KernelProtocolCore({
+    kernelVersion: 'plan-review-test',
+    ompVersion: 'test',
+    handlers: {},
+    disconnectPolicy: 'wait-for-reconnect'
+  })
+  core.attachTransport(first, { trusted: true })
+  await hello(first, { hostCapabilities: ['planReview.request'] })
+  const pending = core.requestHost(
+    'planReview.request',
+    {
+      runtimeSessionId: 'session-1',
+      title: 'Inspect data',
+      planContent: 'Read notes',
+      planFilePath: 'local://PLAN.md',
+      steps: {
+        version: 2,
+        goal: 'Inspect data',
+        steps: [
+          {
+            id: 's1',
+            title: 'Inspect notes',
+            instructions: 'Read notes',
+            acceptance: 'Summarize notes',
+            dependsOn: [],
+            agent: 'PlanInspect'
+          }
+        ]
+      }
+    },
+    { sessionId: 'session-1', runId: 'run-1' }
+  )
+  await waitFor(first, (f) => f.kind === 'host.request' && f.capability === 'planReview.request')
+  const rejected = assert.rejects(pending, (error: ProtocolError) => {
+    assert.equal(error.code, 'CAPABILITY_UNAVAILABLE')
+    assert.match(error.message, /V2 plan review/)
+    return true
+  })
+  first.close()
+  core.attachTransport(second, { trusted: true })
+  await hello(second, {
+    protocol: { major: 1, minor: 1 },
+    takeover: true,
+    hostCapabilities: ['planReview.request']
+  })
+  await rejected
+  assert.equal(second.sent.map(decode).filter((f) => f.kind === 'host.request').length, 0)
 })
 
 test('registered host requests correlate responses without trusting unknown response ids', async () => {

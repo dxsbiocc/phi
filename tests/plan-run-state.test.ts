@@ -26,14 +26,12 @@ function step(id: string, overrides: Partial<PlanStep> = {}): PlanStep {
     instructions: `do ${id}`,
     acceptance: `verify ${id}`,
     dependsOn: [],
-    access: 'read',
-    capabilities: overrides.access === 'write' ? ['read', 'compute', 'write'] : ['read', 'compute'],
     ...overrides
   }
 }
 
 function spec(steps: PlanStep[] = [step('a'), step('b', { dependsOn: ['a'] })]): PlanSpec {
-  return { version: 1, goal: 'goal', steps }
+  return { version: 2, goal: 'goal', steps }
 }
 
 function state(steps?: PlanStep[]): PlanRunState {
@@ -423,7 +421,6 @@ test('replacement validates the entire graph and preserves the goal', () => {
 
 test('replacement compares started step fields independent of object property order', () => {
   const reordered: PlanStep = {
-    access: 'read',
     dependsOn: [],
     acceptance: 'verify a',
     instructions: 'do a',
@@ -621,106 +618,83 @@ test('plan recovery preserves the approved question and a replan cannot remove o
   )
 })
 
-test('legacy contradictory plan recovers, but only unchanged historical steps are exempt during replan', () => {
-  const old = step('a', {
+test('legacy historical permissions are retained but executable state transitions are forbidden', () => {
+  const legacyStep: PlanStep = {
+    ...step('a'),
+    access: 'read',
+    capabilities: ['read'],
     instructions: 'Run Python and write results/summary.json.',
     acceptance: 'results/summary.json must exist on disk.'
-  })
-  delete old.capabilities
-  let current = launch(state([old]), 'a', 1)
-  current = reducePlanRun(current, {
-    type: 'step_failed',
-    stepId: 'a',
-    report: report('blocked'),
-    at: at(2)
-  })
+  }
+  const original = state([legacyStep, { ...step('b'), access: 'read' }])
+  original.spec.version = 1
+  const persisted = validatePlanRunState(JSON.parse(JSON.stringify(original)))
+  assert.equal(persisted?.spec.version, 1)
+  assert.deepEqual(persisted?.spec.steps[0]?.capabilities, ['read'])
+  const current = reducePlanRun(persisted!, { type: 'recover_after_restart', at: at(1) })
   assert.equal(current.status, 'paused')
-  assert.ok(validatePlanRunState(current))
-  expectCode(
-    () =>
-      reducePlanRun(current, {
-        type: 'retry_step',
-        stepId: 'a',
-        source: 'agent',
-        guidance: 'Try again',
-        at: at(3)
-      }),
-    'INVALID_STEP_TRANSITION'
-  )
-  expectCode(
-    () =>
-      reducePlanRun(current, {
-        type: 'replace_remaining_steps',
-        spec: spec([old, { ...old, id: 'new' }]),
-        at: at(3)
-      }),
-    'INVALID_REPLACEMENT'
-  )
-  const repaired = reducePlanRun(current, {
-    type: 'replace_remaining_steps',
-    spec: spec([
-      old,
-      {
-        ...old,
-        id: 'new',
-        access: 'write',
-        capabilities: ['read', 'compute', 'write'],
-        writes: ['results/summary.json']
-      }
-    ]),
-    at: at(3)
-  })
-  assert.equal(repaired.steps.a.status, 'skipped')
-  assert.equal(repaired.steps.new.status, 'pending')
+  assert.equal(current.steps.a.status, 'pending')
+  for (const event of [
+    { type: 'resume' as const, at: at(2) },
+    { type: 'skip_step' as const, stepId: 'a', at: at(2) },
+    { type: 'retry_step' as const, stepId: 'a', at: at(2) },
+    { type: 'step_launched' as const, stepId: 'a', agentRunId: 'invalid', at: at(2) },
+    {
+      type: 'replace_remaining_steps' as const,
+      spec: spec([step('a')]),
+      at: at(2)
+    }
+  ]) {
+    expectCode(() => reducePlanRun(current, event), 'INVALID_RUN_STATUS')
+  }
+  const stopped = reducePlanRun(current, { type: 'stop', at: at(2) })
+  assert.equal(stopped.status, 'stopped')
+  assert.equal(stopped.spec.version, 1)
+  assert.deepEqual(stopped.spec.steps, current.spec.steps)
 })
 
-test('capability changes are detected for running steps; snapshots clone explicit capabilities', () => {
-  const original = step('a', { capabilities: ['read', 'compute'] })
+test('role changes are detected for running steps; historical permissions remain cloned', () => {
+  const original = step('a', { agent: 'PlanInspect' })
   const initial = state([original])
-  assert.notEqual(initial.spec.steps[0]?.capabilities, original.capabilities)
   const current = launch(initial, 'a', 1)
-  const impact = analyzeReplanParallelImpact(
-    current,
-    spec([{ ...original, capabilities: ['read'] }])
-  )
+  const impact = analyzeReplanParallelImpact(current, spec([{ ...original, agent: 'PlanStep' }]))
   assert.deepEqual(
     impact.affectedRunningSteps.map((item) => item.id),
     ['a']
   )
   assert.deepEqual(impact.preservedRunningSteps, [])
   assert.deepEqual(
-    analyzeReplanParallelImpact(current, spec([step('a')])).preservedRunningSteps.map(
+    analyzeReplanParallelImpact(current, spec([original])).preservedRunningSteps.map(
       (item) => item.id
     ),
     ['a']
   )
+  const old = { ...original, access: 'read' as const, capabilities: ['read' as const] }
+  assert.notEqual(state([old]).spec.steps[0]?.capabilities, old.capabilities)
 })
 
-test('replan locks unchanged started history and requires explicit capabilities on newly changed steps', () => {
-  const legacy = step('legacy')
-  delete legacy.capabilities
-  const initial = state([legacy, step('pending')])
-  let current = reducePlanRun(launch(initial, 'legacy', 1), {
+test('replan locks unchanged started history and rejects legacy fields on V2 steps', () => {
+  const retained = step('retained')
+  const initial = state([retained, step('pending')])
+  let current = reducePlanRun(launch(initial, 'retained', 1), {
     type: 'step_succeeded',
-    stepId: 'legacy',
+    stepId: 'retained',
     report: report(),
     at: at(2)
   })
   current = reducePlanRun(current, { type: 'pause', at: at(3) })
-  const missing = step('new')
-  delete missing.capabilities
-  const candidate = spec([legacy, missing])
-  assert.deepEqual(analyzeReplanParallelImpact(current, candidate).lockedStepIds, ['legacy'])
+  const candidate = spec([retained, { ...step('new'), access: 'read' }])
+  assert.deepEqual(analyzeReplanParallelImpact(current, candidate).lockedStepIds, ['retained'])
   expectCode(
     () => reducePlanRun(current, { type: 'replace_remaining_steps', spec: candidate, at: at(4) }),
     'INVALID_REPLACEMENT'
   )
   const repaired = reducePlanRun(current, {
     type: 'replace_remaining_steps',
-    spec: spec([legacy, step('new')]),
+    spec: spec([retained, step('new')]),
     at: at(4)
   })
-  assert.equal(repaired.steps.legacy.status, 'done')
+  assert.equal(repaired.steps.retained.status, 'done')
   assert.equal(repaired.steps.new.status, 'pending')
 })
 

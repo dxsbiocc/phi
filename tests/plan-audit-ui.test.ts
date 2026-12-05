@@ -23,6 +23,7 @@ function makeCompletedRun(
 ): PlanRunTimelineSnapshot {
   return {
     id: 'prun_audit_ui_1',
+    specVersion: 2,
     status: 'completed',
     replans: 0,
     createdAt: '2026-12-01T00:00:00.000Z',
@@ -32,7 +33,6 @@ function makeCompletedRun(
       {
         id: 'step-qc',
         title: 'Run sample QC checks',
-        access: 'read',
         dependsOn: [],
         status: 'done',
         attempts: 1,
@@ -41,7 +41,6 @@ function makeCompletedRun(
       {
         id: 'step-de',
         title: 'Fit donor-paired DE model',
-        access: 'write',
         dependsOn: ['step-qc'],
         status: 'done',
         attempts: 1,
@@ -50,7 +49,6 @@ function makeCompletedRun(
       {
         id: 'step-optional',
         title: 'Optional sensitivity sweep',
-        access: 'read',
         dependsOn: ['step-de'],
         status: 'skipped',
         attempts: 0,
@@ -111,7 +109,6 @@ test('buildPlanAuditChatPrompt builds bounded localized EN and zh-CN prompts wit
       {
         id: 'step-fail',
         title: 'Cross-cohort replication check',
-        access: 'read',
         dependsOn: [],
         status: 'failed',
         attempts: 2,
@@ -161,7 +158,6 @@ test('buildPlanAuditChatPrompt enforces 4000 char bound even with oversized goal
     steps: Array.from({ length: 30 }, (_, index) => ({
       id: `step-${index}`,
       title: `Step ${index} ${'T'.repeat(300)}`,
-      access: 'write' as const,
       dependsOn: [],
       status:
         index % 3 === 0

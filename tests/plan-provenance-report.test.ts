@@ -120,7 +120,7 @@ test('compilePlanProvenanceReport anchors keyMetrics to SHA-256, extracts wrappe
 
     // 4. Build completed PlanRunState where H1 was tested & supported, while competing H2 was selected but left untested!
     const spec: PlanSpec = {
-      version: 1,
+      version: 2,
       goal: 'Evaluate IFN transcriptional response in donor-paired cohort',
       literatureReview: {
         needed: true,
@@ -150,7 +150,6 @@ test('compilePlanProvenanceReport anchors keyMetrics to SHA-256, extracts wrappe
           instructions: 'Run DESeq2 and sensitivity notebook',
           acceptance: 'Verified DE output',
           dependsOn: [],
-          access: 'write',
           writes: ['results/de.tsv', 'notebooks/sensitivity.ipynb'],
           hypothesisIds: ['h1']
         }

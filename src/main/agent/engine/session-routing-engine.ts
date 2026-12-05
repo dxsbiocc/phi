@@ -1,9 +1,5 @@
 import type { ContextUsageSnapshot } from '../../../shared/contextUsageTypes'
-import type {
-  PlanRunReplanRequest,
-  PlanRunState,
-  PlanStepCapability
-} from '../../../shared/planRunTypes'
+import type { PlanRunReplanRequest, PlanRunState } from '../../../shared/planRunTypes'
 import type {
   AutoCompactionDefaults,
   AutoCompactionOverrides,
@@ -54,8 +50,7 @@ export interface RoutedSessionDriver {
   readonly agentRuns?: {
     start?(params: {
       agent?: string
-      access?: 'read' | 'write'
-      capabilities?: PlanStepCapability[]
+      planStep?: true
       task: string
       researchQuestion?: string
       requestId: string
@@ -604,6 +599,11 @@ export class SessionRoutingEngine implements PhiEngine {
   }
   readonly agentRuns: PhiEngine['agentRuns'] = {
     start: (params) => {
+      if ('access' in params || 'capabilities' in params) {
+        throw new Error(
+          'Legacy plan step permissions are not accepted for execution; create a V2 plan.'
+        )
+      }
       if (this.owns(params.sessionId)) {
         const enabled = this.options.remotePlanExecutionEnabled
         if (
@@ -621,8 +621,7 @@ export class SessionRoutingEngine implements PhiEngine {
         if (!driver.agentRuns?.start) throw new RemoteSessionCapabilityError('agentRuns.start')
         return driver.agentRuns.start({
           ...(params.agent ? { agent: params.agent } : {}),
-          ...(params.access ? { access: params.access } : {}),
-          ...(params.capabilities !== undefined ? { capabilities: [...params.capabilities] } : {}),
+          ...(params.planStep ? { planStep: true as const } : {}),
           ...(params.researchQuestion ? { researchQuestion: params.researchQuestion } : {}),
           task: params.task,
           requestId: params.requestId

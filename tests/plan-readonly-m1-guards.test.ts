@@ -188,7 +188,7 @@ test('summarizeSpecialistRuntimeError preserves trusted host verification diagno
     id: 'run-research-1',
     sessionId: 'sess-1',
     spec: {
-      version: 1,
+      version: 2,
       goal: QUESTION,
       researchQuestion: QUESTION,
       steps: [
@@ -198,7 +198,6 @@ test('summarizeSpecialistRuntimeError preserves trusted host verification diagno
           instructions: 'Compute library sizes.',
           acceptance: 'Write results/qc.tsv.',
           dependsOn: [],
-          access: 'write',
           writes: ['results/qc.tsv']
         }
       ]
@@ -240,7 +239,7 @@ test('replanPrompt retains step error and failureHistory for paused non-research
     id: 'run-replan-1',
     sessionId: 'sess-1',
     spec: {
-      version: 1,
+      version: 2,
       goal: 'Quantify matrix',
       steps: [
         {
@@ -249,7 +248,7 @@ test('replanPrompt retains step error and failureHistory for paused non-research
           instructions: 'Check counts.',
           acceptance: 'Verified.',
           dependsOn: [],
-          access: 'read'
+          agent: 'PlanInspect'
         }
       ]
     },
@@ -284,12 +283,12 @@ test('replanPrompt retains step error and failureHistory for paused non-research
   assert.match(prompt, /"failureHistory":/)
 })
 
-test('buildStepPrompt injects read capability boundary on read steps and bounded procedural lessons', () => {
+test('buildStepPrompt preserves fixed inspect role boundaries and bounded procedural lessons for ordinary execution', () => {
   const state: PlanRunState = {
     id: 'run-prompt-1',
     sessionId: 'sess-1',
     spec: {
-      version: 1,
+      version: 2,
       goal: 'Inspect dataset',
       steps: [
         {
@@ -298,7 +297,7 @@ test('buildStepPrompt injects read capability boundary on read steps and bounded
           instructions: 'Summarize counts.csv.',
           acceptance: 'Report library sizes.',
           dependsOn: [],
-          access: 'read'
+          agent: 'PlanInspect'
         },
         {
           id: 'run-de',
@@ -306,7 +305,6 @@ test('buildStepPrompt injects read capability boundary on read steps and bounded
           instructions: 'Write de.tsv.',
           acceptance: 'de.tsv exists.',
           dependsOn: ['inspect-counts'],
-          access: 'write',
           writes: ['results/de.tsv']
         }
       ]
@@ -321,23 +319,25 @@ test('buildStepPrompt injects read capability boundary on read steps and bounded
     updatedAt: '2026-12-04T00:00:00.000Z'
   }
 
-  const readPrompt = buildStepPrompt(state, 'inspect-counts', {
-    learnedLessons: [
-      'Strip Ensembl version suffixes (.12) before joining with GTF annotations.',
-      'Use /scratch for temporary sorting when needed.'
-    ]
-  })
-  assert.match(readPrompt, /Capability boundary \(approved: read \+ compute\)/)
-  assert.match(readPrompt, /inspect_dataset/)
-  assert.match(readPrompt, /## Project procedural lessons/)
-  assert.match(readPrompt, /Strip Ensembl version suffixes/)
+  const learnedLessons = [
+    'Strip Ensembl version suffixes (.12) before joining with GTF annotations.',
+    'Use /scratch for temporary sorting when needed.'
+  ]
+  const readPrompt = buildStepPrompt(state, 'inspect-counts', { learnedLessons })
+  assert.match(readPrompt, /fixed read-only role tools/)
+  assert.match(readPrompt, /Do not modify files, run scripts or wrappers, or install tools/)
+  assert.doesNotMatch(readPrompt, /## Project procedural lessons|Capability boundary/)
   assert.ok(Buffer.byteLength(readPrompt, 'utf8') <= PLAN_STEP_PROMPT_MAX_BYTES)
 
-  const writePrompt = buildStepPrompt(state, 'run-de')
-  assert.match(writePrompt, /Capability boundary \(approved: read \+ compute \+ write\)/)
+  const writePrompt = buildStepPrompt(state, 'run-de', { learnedLessons })
+  assert.match(writePrompt, /normal project and operation approval policy/)
+  assert.match(writePrompt, /## Project procedural lessons/)
+  assert.match(writePrompt, /Strip Ensembl version suffixes/)
+  assert.doesNotMatch(writePrompt, /Capability boundary|fixed read-only role tools/)
+  assert.ok(Buffer.byteLength(writePrompt, 'utf8') <= PLAN_STEP_PROMPT_MAX_BYTES)
 })
 
-test('propose_plan_steps schema documents read vs write capability boundary', () => {
+test('propose_plan_steps schema documents fixed read-only roles and excludes per-step permissions', () => {
   let registered: { description?: string; parameters?: unknown } | undefined
   const ext = createPlanStepsExtension({
     planExecuteModeActive: () => true,
@@ -351,5 +351,7 @@ test('propose_plan_steps schema documents read vs write capability boundary', ()
 
   assert.ok(registered)
   assert.match(registered.description ?? '', /inspect_dataset/)
-  assert.match(JSON.stringify(registered.parameters), /inspect_dataset/)
+  assert.match(JSON.stringify(registered.parameters), /PlanInspect/)
+  assert.match(JSON.stringify(registered.parameters), /ScientificAudit/)
+  assert.doesNotMatch(JSON.stringify(registered.parameters), /"(?:access|capabilities)":/)
 })

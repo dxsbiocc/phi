@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import type { PlanRunTimelineSnapshot } from '../src/shared/planRunTypes'
+import type { PlanRunTimelineSnapshot, PlanStep } from '../src/shared/planRunTypes'
+import { getUiLanguage, setUiLanguage } from '../src/renderer/src/lib/i18n'
+import { legacyPlanStepCapabilities } from '../src/renderer/src/features/plan/lib/planReview'
 import {
+  isPlanStepExpandable,
   latestPlanRun,
   planStepDurationMs,
   planStepActions,
@@ -15,6 +18,7 @@ import {
 function runSnapshot(): PlanRunTimelineSnapshot {
   return {
     id: 'plan-1',
+    specVersion: 2,
     status: 'running',
     replans: 0,
     createdAt: '2026-10-23T00:00:00.000Z',
@@ -24,7 +28,7 @@ function runSnapshot(): PlanRunTimelineSnapshot {
       {
         id: 'read',
         title: 'Inspect the code',
-        access: 'read',
+
         dependsOn: [],
         status: 'done',
         attempts: 1,
@@ -33,7 +37,7 @@ function runSnapshot(): PlanRunTimelineSnapshot {
       {
         id: 'write',
         title: 'Implement the panel',
-        access: 'write',
+
         dependsOn: ['read'],
         status: 'running',
         attempts: 1,
@@ -69,8 +73,37 @@ test('planStepActions only exposes recovery actions on the paused problem step',
 })
 
 test('retry asks for confirmation when a step can write to the workspace', () => {
-  assert.equal(planStepRetryNeedsConfirmation({ access: 'write' }), true)
-  assert.equal(planStepRetryNeedsConfirmation({ access: 'read' }), false)
+  assert.equal(planStepRetryNeedsConfirmation({ agent: 'PlanStep' }), true)
+  assert.equal(planStepRetryNeedsConfirmation({ agent: 'PlanInspect' }), false)
+})
+
+test('pending steps in a stopped V1 plan can open their archived permissions', () => {
+  const run = runSnapshot()
+  run.status = 'stopped'
+  const step = run.steps[1]!
+  step.status = 'pending'
+  assert.equal(isPlanStepExpandable(run, step), false)
+
+  run.specVersion = 1
+  step.access = 'read'
+  assert.equal(isPlanStepExpandable(run, step), true)
+  assert.deepEqual(planStepActions(run, step.id), [])
+})
+
+test('archived permissions follow the current interface language', () => {
+  const originalLanguage = getUiLanguage()
+  const step = { access: 'read', capabilities: ['read', 'compute'] } satisfies Pick<
+    PlanStep,
+    'access' | 'capabilities'
+  >
+  try {
+    setUiLanguage('en')
+    assert.equal(legacyPlanStepCapabilities(step), 'Read · Compute')
+    setUiLanguage('zh-CN')
+    assert.equal(legacyPlanStepCapabilities(step), '读取 · 计算')
+  } finally {
+    setUiLanguage(originalLanguage)
+  }
 })
 
 test('planStepDurationMs uses the finish time or the supplied current time', () => {
@@ -102,4 +135,25 @@ test('timeline snapshots validate and cannot overwrite a newer run state', () =>
   assert.deepEqual(parsed, current)
   assert.equal(planRunSnapshotFromUnknown({ ...current, steps: [{ nope: true }] }), null)
   assert.equal(upsertPlanRun([current], older)[0], current)
+})
+
+test('legacy timeline snapshots stay visible but never expose execution recovery', () => {
+  const current = runSnapshot()
+  current.status = 'paused'
+  current.pause = { reason: 'step_failed', stepId: 'write' }
+  current.steps[1]!.status = 'failed'
+  const legacy = {
+    ...current,
+    specVersion: 1 as const,
+    steps: current.steps.map((step) => ({ ...step, access: 'write' as const }))
+  }
+  assert.deepEqual(planRunSnapshotFromUnknown(legacy), legacy)
+  assert.deepEqual(planStepActions(legacy, 'write'), [])
+  const oldSnapshot: PlanRunTimelineSnapshot = { ...legacy }
+  delete oldSnapshot.specVersion
+  assert.deepEqual(planRunSnapshotFromUnknown(oldSnapshot), oldSnapshot)
+  assert.deepEqual(planStepActions(oldSnapshot, 'write'), [])
+  assert.equal(planRunSnapshotFromUnknown({ ...legacy, specVersion: 2 }), null)
+  assert.equal(planStepRetryNeedsConfirmation({ agent: 'ScientificAudit' }), false)
+  assert.equal(planStepRetryNeedsConfirmation({}), true)
 })

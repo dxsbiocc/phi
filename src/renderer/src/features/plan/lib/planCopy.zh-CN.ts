@@ -48,33 +48,10 @@ export const planChinese = {
   unknownStepExplanation: '智能体可能仍在运行。确认安全前，不能重试、跳过、重新规划或停止。',
   missingInputs: (inputs: string) => `需要补充：${inputs}`,
   listSeparator: '、',
-  accessRead: '读',
-  capabilityLabel: (
-    cap: 'read' | 'compute' | 'write',
-    enabled: boolean,
-    editable: boolean,
-    canWrite: boolean
-  ) => {
-    const detail =
-      cap === 'read'
-        ? '读取获准文件（必选）'
-        : cap === 'compute'
-          ? canWrite
-            ? '计算：脚本与受限探查（遵循工具审批）'
-            : '计算：仅限受控探查'
-          : '写入或编辑工作区文件（遵循工具审批；计划内独占运行）'
-    return `${detail} · ${enabled ? '已启用' : '已禁用'}${editable ? (enabled ? ' · 点击禁用' : ' · 点击启用') : ''}`
-  },
-  capabilityAuditNotice: 'Phi 将重新验证权限修改。独立审计或步骤关系变更时，执行前需再次确认。',
-  accessWrite: '写',
-  accessToggleToWrite: '只读探查 · 点击允许执行脚本/命令并写入工作区（在本计划内独占运行）',
-  accessOverriddenToWrite: '已手动开启执行与写入权限（在本计划内独占运行）· 点击还原为只读',
-  accessToggleToRead: '可写执行 · 点击收紧为只读探查',
-  accessOverriddenToRead: '已手动收紧为只读探查 · 点击还原为可写',
-  accessDowngradeBlockedAlert:
-    '步骤 {step}（{title}）声明了输出文件，直接锁为只读会导致校验或执行失败。',
-  accessDowngradeFillNoteAction: '填入修订说明',
-  accessDowngradeRevisionTemplate: '请将步骤 {step}（{title}）调整为不产出文件的只读探查步骤。',
+  legacyPlanArchive:
+    '旧版 V1 计划仅供查看；未完成的运行应先确认状态后停止，如需继续，请基于现有结果发起新任务。',
+  legacyStepCapabilities: (capabilities: string) => `历史权限：${capabilities}`,
+  legacyStepCapabilityLabels: { read: '读取', compute: '计算', write: '写入' },
   attempts: (count: number) => `尝试 ${count} 次`,
   pause: '暂停',
   resume: '继续',
@@ -96,7 +73,7 @@ export const planChinese = {
   confirmStopBody: '停止整个计划后无法撤销。',
   confirmSkipTitle: '跳过这一步？',
   confirmSkipBody: '跳过这一步后无法撤销。依赖它的步骤可能在缺少该结果的情况下继续。',
-  confirmRetryTitle: '重试这个写入步骤？',
+  confirmRetryTitle: '重试这个执行步骤？',
   confirmRetryBody: '这一步可能已经修改文件。再次执行前请先检查工作区。',
   confirm: '确认',
   cancel: '取消',

@@ -17,7 +17,7 @@ import {
 
 function makeBranchingPlan(): PlanSpec {
   return {
-    version: 1,
+    version: 2,
     goal: 'Branching RNA-seq analysis',
     steps: [
       {
@@ -26,7 +26,6 @@ function makeBranchingPlan(): PlanSpec {
         instructions: 'Process cohort A counts',
         acceptance: 'A done',
         dependsOn: [],
-        access: 'write',
         inputContracts: [{ path: 'data/cohort_a.tsv' }]
       },
       {
@@ -34,8 +33,7 @@ function makeBranchingPlan(): PlanSpec {
         title: 'Pathway A',
         instructions: 'Enrich cohort A DE genes',
         acceptance: 'Pathway A done',
-        dependsOn: ['branch-a'],
-        access: 'write'
+        dependsOn: ['branch-a']
       },
       {
         id: 'branch-b',
@@ -43,7 +41,6 @@ function makeBranchingPlan(): PlanSpec {
         instructions: 'Process cohort B counts',
         acceptance: 'B done',
         dependsOn: [],
-        access: 'write',
         inputContracts: [{ path: 'data/cohort_b.tsv' }]
       },
       {
@@ -51,8 +48,7 @@ function makeBranchingPlan(): PlanSpec {
         title: 'Pathway B',
         instructions: 'Enrich cohort B DE genes',
         acceptance: 'Pathway B done',
-        dependsOn: ['branch-b'],
-        access: 'write'
+        dependsOn: ['branch-b']
       }
     ]
   }

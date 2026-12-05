@@ -10,7 +10,6 @@ import { checkScientificCompletion } from './research-evidence'
 import { AgentUsageCollector, type AgentRunStatus, type AgentRunUsageRecord } from './usage'
 import { isRecord } from '../../../shared/guards'
 import { PlanHostBlockedError, type PlanCapabilityBlock } from './plan-host-block'
-import type { PlanStepCapability } from '../../../shared/planRunTypes'
 
 /** The Phi session contract used to drive a specialist. */
 export interface AgentSessionLike {
@@ -40,8 +39,7 @@ export interface AgentRunControl {
 
 export interface AgentRunRequest {
   task: string
-  access?: 'read' | 'write'
-  capabilities?: PlanStepCapability[]
+  planStep?: true
   researchQuestion?: string
   /** User-facing run label. The selected Phi definition remains the execution identity. */
   displayName?: string
@@ -187,8 +185,7 @@ export function createAgentRunner(deps: {
   createSession: (request: {
     runId?: string
     signal?: AbortSignal
-    access?: 'read' | 'write'
-    capabilities?: PlanStepCapability[]
+    planStep?: true
   }) => Promise<AgentSessionLike>
   timeoutMs?: number
   /**
@@ -206,8 +203,7 @@ export function createAgentRunner(deps: {
 
   return async ({
     task,
-    access,
-    capabilities,
+    planStep,
     researchQuestion,
     images,
     runId,
@@ -231,8 +227,7 @@ export function createAgentRunner(deps: {
       : timeoutController.signal
     const session = await deps.createSession({
       ...(runId ? { runId } : {}),
-      ...(access ? { access } : {}),
-      ...(capabilities !== undefined ? { capabilities: [...capabilities] } : {}),
+      ...(planStep ? { planStep: true as const } : {}),
       signal: sessionSignal
     })
     if (signal?.aborted) {

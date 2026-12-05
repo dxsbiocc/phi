@@ -17,5 +17,7 @@ export function rejectsHostInternalFields(
   if (trusted && (method !== 'modelAccess.configure' || request.sessionId === undefined)) {
     return false
   }
-  return hasInternalPromptFields || method === 'modelAccess.configure'
+  const hasInternalAgentRunFields =
+    method === 'agentRuns.start' && (request.params as { planStep?: true }).planStep === true
+  return hasInternalPromptFields || hasInternalAgentRunFields || method === 'modelAccess.configure'
 }

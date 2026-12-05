@@ -159,8 +159,7 @@ test('gated router requires a durable request ID and targets only its runtime ow
       sessionId: second.sessionId,
       task: 'step',
       requestId,
-      access: 'write',
-      capabilities: ['read', 'write']
+      planStep: true
     }),
     { runId: 'second-runtime-child' }
   )
@@ -169,8 +168,7 @@ test('gated router requires a durable request ID and targets only its runtime ow
       sessionId: 'second-runtime',
       requestId,
       task: 'step',
-      access: 'write',
-      capabilities: ['read', 'write']
+      planStep: true
     }
   ])
   await router.sessions.dispose({ sessionId: first.sessionId })

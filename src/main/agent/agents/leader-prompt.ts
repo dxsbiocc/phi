@@ -1,3 +1,4 @@
+import { PLAN_INSPECT_STEP_AGENT } from '../../../shared/planRunTypes'
 import type { PhiAgentDefinition } from './definition'
 
 export const RESEARCH_RESULT_REVIEW =
@@ -9,7 +10,9 @@ export const RESEARCH_RESULT_REVIEW =
  * Only agent names appear here, never a specialist's own tool functions.
  */
 export function buildAgentLeaderPrompt(agents: readonly PhiAgentDefinition[]): string {
-  const visibleAgents = agents.filter((agent) => agent.invocation !== 'host')
+  const visibleAgents = agents.filter(
+    (agent) => agent.invocation !== 'host' && agent.name !== PLAN_INSPECT_STEP_AGENT
+  )
   if (visibleAgents.length === 0) return ''
 
   const entries = visibleAgents.map((agent) => {

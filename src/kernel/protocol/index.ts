@@ -3,6 +3,8 @@ import {
   KERNEL_EVENT_INTERACTION_CANCELLED,
   KERNEL_V1_METHODS,
   PHI_KERNEL_PROTOCOL_VERSION,
+  PLAN_EXECUTION_V2_PROTOCOL_MINOR,
+  requiresPlanExecutionV2,
   approvalRequestedPayloadSchema,
   encodeFrame,
   interactionCancelledPayloadSchema,
@@ -49,6 +51,7 @@ interface ConnectionState {
   readonly requestIds: Set<string>
   generation?: number
   negotiated: boolean
+  protocolMinor?: number
   liveEventsEnabled: boolean
   approvalIdsToReannounce: Set<string>
   closed: boolean
@@ -269,7 +272,8 @@ export class KernelProtocolCore {
             controller: {
               connection: controller,
               generation: controller.generation,
-              capabilities: controller.hostCapabilities
+              capabilities: controller.hostCapabilities,
+              protocolMinor: controller.protocolMinor ?? 0
             }
           }),
       ...(onProgress ? { onProgress } : {})
@@ -368,6 +372,20 @@ export class KernelProtocolCore {
     const route = this.routeBusinessMethod(state, request)
     if (!route) return
     const { method, handler } = route
+    if (
+      requiresPlanExecutionV2(method, request.params) &&
+      (state.protocolMinor ?? 0) < PLAN_EXECUTION_V2_PROTOCOL_MINOR
+    ) {
+      this.sendError(
+        state,
+        request.id,
+        makeProtocolError(
+          'VERSION_UNSUPPORTED',
+          'V2 plan execution requires a newer kernel protocol.'
+        )
+      )
+      return
+    }
     if (rejectsHostInternalFields(state.trusted, request, method)) {
       this.sendError(
         state,
@@ -543,6 +561,7 @@ export class KernelProtocolCore {
     this.controllerGeneration += 1
     const awaitingReplay = state.negotiated && !state.liveEventsEnabled
     state.negotiated = true
+    state.protocolMinor = Math.min(params.protocol.minor, PHI_KERNEL_PROTOCOL_VERSION.minor)
     state.generation = this.controllerGeneration
     state.hostCapabilities = new Set(params.hostCapabilities ?? [])
     state.liveEventsEnabled =
@@ -573,7 +592,7 @@ export class KernelProtocolCore {
       {
         protocol: {
           major: PHI_KERNEL_PROTOCOL_VERSION.major,
-          minor: Math.min(params.protocol.minor, PHI_KERNEL_PROTOCOL_VERSION.minor)
+          minor: state.protocolMinor
         },
         kernel: { version: this.options.kernelVersion, ompVersion: this.options.ompVersion },
         kernelInstanceId: this.kernelInstanceId,
@@ -588,7 +607,8 @@ export class KernelProtocolCore {
       this.hostRequests.resume({
         connection: state,
         generation: this.controllerGeneration,
-        capabilities: state.hostCapabilities
+        capabilities: state.hostCapabilities,
+        protocolMinor: state.protocolMinor ?? 0
       })
     }
     this.notifyControllerGenerationAttached(this.controllerGeneration)

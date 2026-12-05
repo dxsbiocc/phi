@@ -263,7 +263,7 @@ test('plan pause and step evidence preserve safe runtime failure diagnostics whi
     sessionId: 'sess-1',
     now: '2026-12-02T00:00:00Z',
     spec: {
-      version: 1,
+      version: 2,
       goal: QUESTION,
       researchQuestion: QUESTION,
       steps: [
@@ -272,7 +272,6 @@ test('plan pause and step evidence preserve safe runtime failure diagnostics whi
           title: 'Run DE',
           instructions: 'Run DE analysis',
           acceptance: 'DE table produced',
-          access: 'write',
           dependsOn: []
         }
       ]

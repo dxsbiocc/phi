@@ -1,3 +1,4 @@
+import { isSystemReadOnlyPlanAgent, PLAN_INSPECT_STEP_AGENT } from '../../../shared/planRunTypes'
 import type { PromptAgentSummary } from '../../../shared/promptAgentTypes'
 import type { WorkspaceHost } from '../workspace-host/types'
 import type { PhiAgentDefinition } from './definition'
@@ -95,6 +96,12 @@ function resolveProjectAgents(
   for (const [index, definition] of definitions.entries()) {
     const entry = trustedEntries[index]
     if (!entry) continue
+    if (isSystemReadOnlyPlanAgent(definition.name)) {
+      updateSummary(summaries, entry.id, false, [
+        `Agent ${definition.name} is reserved for Phi's bundled read-only role.`
+      ])
+      continue
+    }
     if (claimed.has(definition.name)) {
       updateSummary(summaries, entry.id, false, ['同名的更高优先级服务器项目 agent 已生效'])
       continue
@@ -150,7 +157,9 @@ export async function discoverRemoteAgentCatalog(
     discoverRemoteProjectAgents(options),
     Promise.resolve(discoverPhiAgents(localDiscoveryOptions(options)))
   ])
-  const visibleProjectEntries = project.entries.filter((entry) => entry.invocation !== 'host')
+  const visibleProjectEntries = project.entries.filter(
+    (entry) => entry.invocation !== 'host' && entry.name !== PLAN_INSPECT_STEP_AGENT
+  )
   const summaries = visibleProjectEntries.map(remoteSummary)
   const claimed = new Set<string>()
   // Every trusted definition is runnable by the host, including host-only orchestration agents

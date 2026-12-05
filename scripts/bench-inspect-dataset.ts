@@ -67,7 +67,7 @@ async function main(): Promise<void> {
       instructions: 'inspect',
       acceptance: 'check',
       dependsOn: [],
-      access: 'read'
+      agent: 'PlanInspect'
     }
     const reportText = JSON.stringify({
       research: {

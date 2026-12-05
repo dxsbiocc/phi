@@ -318,7 +318,7 @@ test('registerPlanRunIpc invokes onStopPlan when stopping a plan and isolates cl
   const planRun: PlanRunState = {
     id: 'plan-run-1',
     sessionId: 'phi-plan-1',
-    spec: { version: 1, goal: 'Run pipeline', steps: [] },
+    spec: { version: 2, goal: 'Run pipeline', steps: [] },
     status: 'stopped',
     steps: {},
     replans: 0,

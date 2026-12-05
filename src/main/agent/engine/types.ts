@@ -17,7 +17,6 @@ import type {
   ContextCompactionSummary,
   ContextUsageSnapshot
 } from '../../../shared/contextUsageTypes'
-import type { PlanStepCapability } from '../../../shared/planRunTypes'
 import type { ProjectLocation } from '../../../shared/projectLocation'
 import type {
   ProjectMemorySettings,
@@ -620,8 +619,7 @@ export interface PhiEngine {
     start(params: {
       sessionId: string
       agent?: string
-      access?: 'read' | 'write'
-      capabilities?: PlanStepCapability[]
+      planStep?: true
       task: string
       researchQuestion?: string
       requestId?: string

@@ -11,7 +11,7 @@ function state(updatedAt: string): PlanRunState {
   return {
     id: 'plan-1',
     sessionId: 'phi-1',
-    spec: { version: 1, goal: 'Ship', steps: [] },
+    spec: { version: 2, goal: 'Ship', steps: [] },
     status: 'running',
     steps: {},
     replans: 0,

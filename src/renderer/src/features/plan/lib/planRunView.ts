@@ -1,4 +1,7 @@
 import {
+  LEGACY_PLAN_SPEC_VERSION,
+  PLAN_SPEC_VERSION,
+  isSystemReadOnlyPlanAgent,
   PLAN_RUN_PAUSE_REASONS,
   PLAN_RUN_STATUSES,
   isPlanStepCapabilityCombination,
@@ -23,7 +26,7 @@ function planStepSnapshot(
   const snapshot: PlanRunTimelineStepSnapshot = {
     id: step.id,
     title: step.title,
-    access: step.access,
+    ...(step.access ? { access: step.access } : {}),
     ...(step.capabilities ? { capabilities: [...step.capabilities] } : {}),
     dependsOn: [...step.dependsOn],
     status: state?.status ?? 'pending',
@@ -53,6 +56,7 @@ export function planRunGoal(run: PlanRunViewState): string {
 export function planRunSnapshot(run: PlanRunState): PlanRunTimelineSnapshot {
   return {
     id: run.id,
+    specVersion: run.spec.version,
     status: run.status,
     ...(run.pause ? { pause: run.pause } : {}),
     replans: run.replans,
@@ -71,8 +75,13 @@ export function planRunProgress(run: PlanRunViewState): { completed: number; tot
   }
 }
 
+export function isLegacyPlanRun(run: PlanRunViewState): boolean {
+  return ('spec' in run ? run.spec.version : run.specVersion) !== PLAN_SPEC_VERSION
+}
+
 export function planStepActions(run: PlanRunViewState, stepId: string): PlanStepAction[] {
   if (
+    isLegacyPlanRun(run) ||
     run.status !== 'paused' ||
     planRunSteps(run).some((step) => step.status === 'unknown') ||
     run.pause?.stepId !== stepId ||
@@ -119,6 +128,7 @@ export function isPlanStepExpandable(
 ): boolean {
   return (
     EXPANDABLE_PLAN_STEP_STATUSES.has(step.status) ||
+    (isLegacyPlanRun(run) && step.access !== undefined) ||
     Boolean(step.error && step.error.trim().length > 0) ||
     step.missingInputs.length > 0 ||
     planStepActions(run, step.id).length > 0
@@ -126,9 +136,9 @@ export function isPlanStepExpandable(
 }
 
 export function planStepRetryNeedsConfirmation(
-  step: Pick<PlanRunTimelineStepSnapshot, 'access'>
+  step: Pick<PlanRunTimelineStepSnapshot, 'agent'>
 ): boolean {
-  return step.access === 'write'
+  return !isSystemReadOnlyPlanAgent(step.agent)
 }
 
 export function planStepDurationMs(
@@ -160,16 +170,22 @@ function stringArray(value: unknown): string[] | null {
   return value
 }
 
-function timelineStepFromUnknown(value: unknown): PlanRunTimelineStepSnapshot | null {
+function timelineStepFromUnknown(
+  value: unknown,
+  legacy: boolean
+): PlanRunTimelineStepSnapshot | null {
   if (!isRecord(value)) return null
   const dependsOn = stringArray(value.dependsOn)
   const missingInputs = stringArray(value.missingInputs)
+  const access = value.access === 'read' || value.access === 'write' ? value.access : undefined
   if (
     typeof value.id !== 'string' ||
     typeof value.title !== 'string' ||
-    (value.access !== 'read' && value.access !== 'write') ||
+    (legacy
+      ? access === undefined
+      : Object.hasOwn(value, 'access') || Object.hasOwn(value, 'capabilities')) ||
     (value.capabilities !== undefined &&
-      !isPlanStepCapabilityCombination(value.capabilities, value.access)) ||
+      !isPlanStepCapabilityCombination(value.capabilities, access)) ||
     typeof value.status !== 'string' ||
     !PLAN_STEP_STATUSES.includes(value.status as (typeof PLAN_STEP_STATUSES)[number]) ||
     typeof value.attempts !== 'number' ||
@@ -192,7 +208,16 @@ function pauseFromUnknown(value: unknown): PlanRunPause | undefined | null {
 export function planRunSnapshotFromUnknown(value: unknown): PlanRunTimelineSnapshot | null {
   if (!isRecord(value) || !Array.isArray(value.steps)) return null
   const pause = pauseFromUnknown(value.pause)
-  const steps = value.steps.map(timelineStepFromUnknown)
+  const specVersion = value.specVersion
+  if (
+    specVersion !== undefined &&
+    specVersion !== LEGACY_PLAN_SPEC_VERSION &&
+    specVersion !== PLAN_SPEC_VERSION
+  )
+    return null
+  const steps = value.steps.map((step) =>
+    timelineStepFromUnknown(step, specVersion !== PLAN_SPEC_VERSION)
+  )
   if (
     typeof value.id !== 'string' ||
     typeof value.status !== 'string' ||
@@ -208,6 +233,7 @@ export function planRunSnapshotFromUnknown(value: unknown): PlanRunTimelineSnaps
   }
   return {
     id: value.id,
+    ...(specVersion !== undefined ? { specVersion } : {}),
     status: value.status as PlanRunTimelineSnapshot['status'],
     ...(pause ? { pause } : {}),
     replans: value.replans,

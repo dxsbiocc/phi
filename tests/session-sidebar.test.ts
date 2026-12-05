@@ -664,6 +664,7 @@ test('session row memo comparator tracks background activity and live background
 test('deriveSessionBackgroundActivity combines PlanRun, background agents, shell jobs, and session Wrapper runs', () => {
   const planState = {
     id: 'plan-run-1',
+    specVersion: 2,
     goal: 'Classify bigWig tracks',
     status: 'running',
     replans: 0,
@@ -673,7 +674,6 @@ test('deriveSessionBackgroundActivity combines PlanRun, background agents, shell
       {
         id: 'step-1',
         title: 'Extract and inventory tracks',
-        access: 'read',
         dependsOn: [],
         status: 'running',
         attempts: 1,

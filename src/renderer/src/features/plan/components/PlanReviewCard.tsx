@@ -1,5 +1,6 @@
 import { Box, Paper, Typography } from '@mui/material'
 
+import { LEGACY_PLAN_SPEC_VERSION } from '../../../../../shared/planRunTypes'
 import type { PlanReviewItem } from '../../../types'
 import { useUiLanguage } from '../../../lib/i18n'
 import MarkdownContent from '../../../components/MarkdownContent'
@@ -48,6 +49,11 @@ export function PlanReviewCard({
           </Typography>
         </Box>
       </Box>
+      {item.steps?.version === LEGACY_PLAN_SPEC_VERSION ? (
+        <Typography variant="caption" color="text.secondary" sx={{ px: 1.75, display: 'block' }}>
+          {planCopy.legacyPlanArchive}
+        </Typography>
+      ) : null}
       {item.note && (
         <Typography
           variant="body2"

@@ -21,7 +21,6 @@ function planStep(id: string, overrides: Partial<PlanStep> = {}): PlanStep {
     instructions: `Instructions for ${id}`,
     acceptance: `Acceptance for ${id}`,
     dependsOn: [],
-    access: 'read',
     ...overrides
   }
 }
@@ -39,7 +38,7 @@ function runState(
   return {
     id: 'run-1',
     sessionId: 'session-1',
-    spec: { version: 1, goal: 'Ship the deterministic executor', steps: planSteps },
+    spec: { version: 2, goal: 'Ship the deterministic executor', steps: planSteps },
     status: 'running',
     steps,
     replans: 0,
@@ -64,7 +63,6 @@ test('builds the required prompt sections in order and appends the shared protoc
       instructions: 'Change only the requested files.',
       acceptance: 'Focused tests pass.',
       dependsOn: ['research'],
-      access: 'write',
       writes: ['src']
     })
   ]
@@ -101,39 +99,34 @@ test('builds the required prompt sections in order and appends the shared protoc
   )
 })
 
-test('reports the independent capability combination and does not offer unavailable execution tools', () => {
-  const read = planStep('read', { capabilities: ['read'] })
-  const compute = planStep('compute', { capabilities: ['read', 'compute'] })
-  const write = planStep('write', { access: 'write', capabilities: ['read', 'write'] })
-  const all = planStep('all', { access: 'write', capabilities: ['read', 'compute', 'write'] })
-  const state = runState([read, compute, write, all])
-  const readPrompt = buildStepPrompt(state, read.id)
-  assert.match(readPrompt, /approved: read\)/)
-  assert.match(readPrompt, /No computation tools, including `inspect_dataset`, are authorized/)
-  assert.match(readPrompt, /Do not create or modify project files/)
-  const computePrompt = buildStepPrompt(state, compute.id)
-  assert.match(computePrompt, /approved: read \+ compute\)/)
-  assert.match(computePrompt, /data summaries with `inspect_dataset` are allowed/)
-  assert.match(computePrompt, /Do not create or modify project files/)
-  assert.match(computePrompt, /No custom script, shell, Python\/R or wrapper execution/)
-  const writePrompt = buildStepPrompt(state, write.id)
-  assert.match(writePrompt, /approved: read \+ write\)/)
-  assert.match(writePrompt, /Direct file changes are permitted only/)
-  assert.match(writePrompt, /No computation tools/)
-  assert.match(writePrompt, /No custom script/)
-  const fullPrompt = buildStepPrompt(state, all.id)
-  assert.match(fullPrompt, /approved: read \+ compute \+ write\)/)
-  assert.match(fullPrompt, /Custom script execution is permitted only/)
-  assert.match(readPrompt, /Report `status: "blocked"`/)
-  assert.match(readPrompt, /If a necessary capability or input is unavailable, report "blocked"/)
+test('uses fixed role boundaries rather than per-step permission combinations', () => {
+  const inspect = planStep('inspect', { agent: 'PlanInspect' })
+  const audit = planStep('audit', { agent: 'ScientificAudit' })
+  const normal = planStep('normal')
+  const state = runState([inspect, audit, normal])
+  for (const role of [inspect, audit]) {
+    const prompt = buildStepPrompt(state, role.id)
+    assert.match(prompt, /fixed read-only role tools/)
+    assert.match(prompt, /Do not modify files, run scripts or wrappers, or install tools/)
+    assert.match(prompt, /report "blocked"/)
+  }
+  const normalPrompt = buildStepPrompt(state, normal.id)
+  assert.match(normalPrompt, /normal project and operation approval policy/)
+  assert.doesNotMatch(normalPrompt, /approved: read|fixed read-only role tools/)
+})
+
+test('archival V1 records cannot be formatted for executable dispatch', () => {
+  const state = runState([planStep('old')])
+  state.spec.version = 1
+  state.spec.steps[0] = { ...state.spec.steps[0]!, access: 'read' }
+  assert.throws(() => buildStepPrompt(state, 'old'), /Legacy plan cannot launch steps/)
 })
 
 test('research plan steps and ScientificAudit use only the research handoff requirement', () => {
-  const step = planStep('inspect', { capabilities: ['read', 'compute'] })
+  const step = planStep('inspect', { agent: 'PlanInspect' })
   const audit = planStep('audit', {
     agent: 'ScientificAudit',
-    dependsOn: [step.id],
-    capabilities: ['read', 'compute']
+    dependsOn: [step.id]
   })
   const state = runState([step, audit])
   state.spec.researchQuestion = 'Does the data support the reported result?'

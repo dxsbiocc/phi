@@ -1,10 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import {
-  allowsArbitraryStepExecution,
-  filterAgentDeclaredToolsForAccess,
-  resolveAgentStepToolCapabilities
-} from '../src/main/agent/agents/tool-resolution'
+import { filterAgentDeclaredToolsForRole } from '../src/main/agent/agents/tool-resolution'
 import { createAgentRunner } from '../src/main/agent/agents/runner'
 import { AgentRunRegistry } from '../src/main/agent/agents/registry'
 import { startSessionAgentRun } from '../src/main/agent/engine/in-process/agent-run-start'
@@ -15,7 +11,6 @@ import { createEngineStepRunner } from '../src/main/agent/plan/execution/engine-
 import { createPlanExecutor } from '../src/main/agent/plan/execution/plan-executor'
 import { agentRunsStartParamsSchema } from '../src/shared/kernel-protocol/methods'
 import { createPlanAgentHandlers } from '../src/kernel/worker/plan-agent-handlers'
-import type { PlanStepAccess, PlanStepCapability } from '../src/shared/planRunTypes'
 
 const declared = [
   'read',
@@ -33,120 +28,60 @@ const declared = [
   'wrapper_run',
   'some_script_tool'
 ]
-const readTools = declared.slice(0, 4)
+const readTools = ['read', 'glob', 'grep', 'inspect_dataset']
 
-test('step capabilities compose without relaxing named specialist tool scope', () => {
-  const cases: Array<{
-    access: PlanStepAccess
-    capabilities: PlanStepCapability[]
-    expected: string[]
-  }> = [
-    { access: 'read', capabilities: ['read'], expected: readTools },
-    {
-      access: 'read',
-      capabilities: ['read', 'compute'],
-      expected: [...readTools, 'inspect_dataset']
-    },
-    {
-      access: 'write',
-      capabilities: ['read', 'write'],
-      expected: [...readTools, 'write', 'edit']
-    },
-    { access: 'write', capabilities: ['read', 'compute', 'write'], expected: declared }
-  ]
-  for (const { access, capabilities, expected } of cases) {
-    for (const agent of ['PlanStep', 'General', 'Wrapper', 'Specialist']) {
-      assert.deepEqual(
-        filterAgentDeclaredToolsForAccess(agent, declared, access, capabilities),
-        expected
-      )
-    }
-    assert.equal(
-      allowsArbitraryStepExecution(resolveAgentStepToolCapabilities(access, capabilities)),
-      capabilities.length === 3
-    )
+test('ordinary plan/specialist tools remain declared; only system inspection roles are bounded', () => {
+  for (const agent of ['PlanStep', 'General', 'Wrapper', 'Specialist']) {
+    assert.deepEqual(filterAgentDeclaredToolsForRole(agent, declared), declared)
   }
-  assert.deepEqual(
-    filterAgentDeclaredToolsForAccess('ScientificAudit', declared, 'read', ['read']),
-    readTools
-  )
-  assert.deepEqual(filterAgentDeclaredToolsForAccess('ScientificAudit', declared), [
-    ...readTools,
-    'inspect_dataset'
-  ])
-  assert.throws(
-    () =>
-      filterAgentDeclaredToolsForAccess('ScientificAudit', declared, 'write', [
-        'read',
-        'compute',
-        'write'
-      ]),
-    /ScientificAudit cannot use/
-  )
-  assert.deepEqual(filterAgentDeclaredToolsForAccess('General', declared, 'read'), [
-    ...readTools,
-    'inspect_dataset'
-  ])
-  assert.deepEqual(filterAgentDeclaredToolsForAccess('General', declared, 'write'), declared)
-  assert.deepEqual(filterAgentDeclaredToolsForAccess('General', declared), declared)
-  assert.throws(
-    () => filterAgentDeclaredToolsForAccess('General', declared, 'read', ['read', 'write']),
-    /agree with access/
-  )
+  for (const agent of ['ScientificAudit', 'PlanInspect']) {
+    assert.deepEqual(filterAgentDeclaredToolsForRole(agent, declared), readTools)
+  }
 })
 
-test('partial scope also checks tool/device calls against the approved restricted toolbox', () => {
-  const tools = new Set(
-    filterAgentDeclaredToolsForAccess('General', declared, 'write', ['read', 'write'])
-  )
-  assert.equal(
-    planStepCapabilityBlockReason(tools, 'write', { path: 'results/report.txt' }),
-    undefined
-  )
+test('read-only roles check tool/device calls against the actual restricted toolbox', () => {
+  const tools = new Set(filterAgentDeclaredToolsForRole('PlanInspect', declared))
+  assert.ok(planStepCapabilityBlockReason(tools, 'write', { path: 'results/report.txt' }))
   assert.equal(planStepCapabilityBlockReason(tools, 'read', { path: 'input.txt' }), undefined)
-  assert.ok(planStepCapabilityBlockReason(tools, 'inspect_dataset', { path: 'input.csv' }))
-  assert.ok(planStepCapabilityBlockReason(tools, 'some_script_tool', {}))
-  assert.ok(
-    planStepCapabilityBlockReason(tools, 'write', { path: 'xd://some_script_tool', content: '{}' })
-  )
   assert.equal(
-    planStepCapabilityBlockReason(tools, 'write', { path: 'xd://env_diagnose', content: '{}' }),
+    planStepCapabilityBlockReason(tools, 'inspect_dataset', { path: 'input.csv' }),
     undefined
+  )
+  assert.ok(planStepCapabilityBlockReason(tools, 'some_script_tool', {}))
+  // Canonical device documentation is read-only, never an execution dispatch.
+  assert.equal(
+    planStepCapabilityBlockReason(tools, 'read', { path: 'xd://some_script_tool' }),
+    undefined
+  )
+  assert.ok(
+    planStepCapabilityBlockReason(tools, 'read', { path: 'xd://some_script_tool', content: '{}' })
+  )
+  assert.ok(
+    planStepCapabilityBlockReason(tools, 'write', { path: 'xd://env_diagnose', content: '{}' })
   )
 })
 
-test('dispatch RPC validates explicit combinations and preserves optional legacy access', () => {
+test('dispatch RPC accepts host plan provenance and rejects obsolete capability fields', () => {
   const base = { requestId: 'req-1', task: 'inspect the file' }
   assert.equal(agentRunsStartParamsSchema.safeParse(base).success, true)
-  assert.equal(agentRunsStartParamsSchema.safeParse({ ...base, access: 'read' }).success, true)
+  assert.equal(agentRunsStartParamsSchema.safeParse({ ...base, planStep: true }).success, true)
+  assert.equal(agentRunsStartParamsSchema.safeParse({ ...base, planStep: false }).success, false)
   for (const item of [
-    { access: 'read', capabilities: ['read'] },
-    { access: 'read', capabilities: ['read', 'compute'] },
-    { access: 'write', capabilities: ['read', 'write'] },
-    { access: 'write', capabilities: ['read', 'compute', 'write'] }
-  ]) {
-    assert.equal(agentRunsStartParamsSchema.safeParse({ ...base, ...item }).success, true)
-  }
-  for (const item of [
-    { access: 'read', capabilities: ['compute'] },
-    { access: 'read', capabilities: ['read', 'write'] },
-    { access: 'write', capabilities: ['read', 'compute'] },
-    { access: 'read', capabilities: ['read', 'read'] },
-    { capabilities: ['read'] },
-    { access: 'read', capabilities: ['read', 'unknown'] }
+    { access: 'read' },
+    { access: 'write', capabilities: ['read', 'compute', 'write'] },
+    { capabilities: ['read'] }
   ]) {
     assert.equal(agentRunsStartParamsSchema.safeParse({ ...base, ...item }).success, false)
   }
 })
 
-test('kernel public agentRuns start method retains capability payload', async () => {
+test('kernel public agentRuns start method retains host plan provenance', async () => {
   const forwarded: unknown[] = []
   const params = {
     requestId: 'req-1',
     agent: 'General',
     task: 'write the note',
-    access: 'write',
-    capabilities: ['read', 'write']
+    planStep: true
   }
   const handlers = createPlanAgentHandlers({
     callWorker: async () => undefined,
@@ -170,15 +105,15 @@ test('kernel public agentRuns start method retains capability payload', async ()
   assert.deepEqual(forwarded, [['kernel-session', params]])
 })
 
-test('approved explicit combination survives executor dispatch into the actual runner session request', async (t) => {
+test('approved V2 plan survives executor dispatch into the actual runner session request', async (t) => {
   const sessionId = 'combination-runtime-test'
   const registry = new AgentRunRegistry()
   const completions = createAgentRunCompletions()
-  const received: Array<{ access?: PlanStepAccess; capabilities?: PlanStepCapability[] }> = []
+  const received: Array<{ planStep?: true }> = []
   const runner = createAgentRunner({
     agent: 'General',
-    createSession: async ({ access, capabilities }) => {
-      received.push({ access, capabilities })
+    createSession: async ({ planStep }) => {
+      received.push(planStep ? { planStep } : {})
       return {
         subscribe: () => () => undefined,
         prompt: async () => undefined,
@@ -210,7 +145,7 @@ test('approved explicit combination survives executor dispatch into the actual r
       access: 'read',
       capabilities: ['read', 'write']
     }),
-    /capabilities/
+    /Legacy plan step permissions/
   )
   assert.equal(received.length, 0)
   const executor = createPlanExecutor({
@@ -226,7 +161,7 @@ test('approved explicit combination survives executor dispatch into the actual r
   })
   await executor.start(
     {
-      version: 1,
+      version: 2,
       goal: 'Write a note',
       steps: [
         {
@@ -235,8 +170,6 @@ test('approved explicit combination survives executor dispatch into the actual r
           instructions: 'Write results/report.txt.',
           acceptance: 'The note is present.',
           agent: 'General',
-          access: 'write',
-          capabilities: ['read', 'write'],
           writes: ['results/report.txt'],
           dependsOn: []
         }
@@ -248,5 +181,5 @@ test('approved explicit combination survives executor dispatch into the actual r
     await new Promise<void>((resolve) => setImmediate(resolve))
   }
   assert.equal(executor.get('plan-1')?.status, 'completed')
-  assert.deepEqual(received, [{ access: 'write', capabilities: ['read', 'write'] }])
+  assert.deepEqual(received, [{ planStep: true }])
 })

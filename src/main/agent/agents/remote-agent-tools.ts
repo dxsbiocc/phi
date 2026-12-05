@@ -1,4 +1,5 @@
 import type { PhiAgentDefinition } from './definition'
+import { supportsScopedInspectionTools } from './tool-resolution'
 import { NOTEBOOK_TOOL_NAMES } from '../notebook/notebook-tools'
 
 const MAIN_SESSION_ONLY_TOOLS = new Set([
@@ -16,6 +17,7 @@ const MAIN_SESSION_ONLY_TOOLS = new Set([
 
 const RPC_REMOTE_AGENT_TOOLS = new Set([
   'read',
+  'inspect_dataset',
   'write',
   'edit',
   'bash',
@@ -55,6 +57,8 @@ function toolIsAvailable(
   name: string,
   available: ReadonlySet<string>
 ): boolean {
+  if (name === 'inspect_dataset')
+    return supportsScopedInspectionTools(agent.name) && available.has(name)
   if (name.startsWith('wrapper_') && agent.name !== 'Wrapper') return false
   if (name === 'skill_run' && agent.skills.length === 0) return false
   if (name === 'env_request' && !agent.environment) return false

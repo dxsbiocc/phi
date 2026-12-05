@@ -269,7 +269,7 @@ export async function createSessionToolRegistry(deps: {
       cwd,
       // What each delegation cost, for judging prompt and tool changes; see agents/usage.ts.
       onUsage: (record) => appendAgentUsageRecord(agentDir, { ...record, sessionId }),
-      createSession: ({ runId, signal, access, capabilities }) =>
+      createSession: ({ runId, signal, planStep }) =>
         createPhiAgentSession(definition, {
           sessionId,
           cwd,
@@ -280,8 +280,7 @@ export async function createSessionToolRegistry(deps: {
           projectBound: Boolean(record.projectBound),
           ...(runId ? { agentRunId: runId } : {}),
           ...(signal ? { signal } : {}),
-          ...(access ? { access } : {}),
-          ...(capabilities !== undefined ? { capabilities: [...capabilities] } : {}),
+          ...(planStep ? { planStep: true as const } : {}),
           ...(environmentBinding ? { parentEnvironmentBinding: environmentBinding } : {}),
           ...(skillTools ? { skillTools } : {}),
           getSkillTools: () => skillTools,

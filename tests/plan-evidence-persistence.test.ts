@@ -20,12 +20,12 @@ function step(id: string): PlanStep {
     instructions: `Read ${id}.tsv`,
     acceptance: 'Done',
     dependsOn: [],
-    access: 'read',
+    agent: 'PlanInspect',
     inputContracts: [{ path: `${id}.tsv`, requiredMatrixSemantics: ['raw_counts'] }]
   }
 }
 function spec(...steps: PlanStep[]): PlanSpec {
-  return { version: 1, goal: 'Check input evidence', steps }
+  return { version: 2, goal: 'Check input evidence', steps }
 }
 function digest(text: string): string {
   return createHash('sha256').update(text).digest('hex')

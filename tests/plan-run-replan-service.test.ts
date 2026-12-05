@@ -6,7 +6,7 @@ import { createPlanRunService, type PlanRunService } from '../src/main/agent/pla
 import type { PlanRunState, PlanSpec } from '../src/shared/planRunTypes'
 
 const spec: PlanSpec = {
-  version: 1,
+  version: 2,
   goal: 'Finish the feature',
   steps: [
     {
@@ -15,17 +15,14 @@ const spec: PlanSpec = {
       instructions: 'Do the first step',
       acceptance: 'First is done',
       dependsOn: [],
-      access: 'read',
-      capabilities: ['read', 'compute']
+      agent: 'PlanInspect'
     },
     {
       id: 'second',
       title: 'Second',
       instructions: 'Do the second step',
       acceptance: 'Second is done',
-      dependsOn: ['first'],
-      access: 'write',
-      capabilities: ['read', 'compute', 'write']
+      dependsOn: ['first']
     }
   ]
 }

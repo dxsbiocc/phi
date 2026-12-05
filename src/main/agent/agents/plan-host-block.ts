@@ -16,11 +16,10 @@ export interface PlanCapabilityBlock {
 }
 
 const REASON_TEXT: Record<PlanHostBlockReason, string> = {
-  tool_unavailable: 'The requested tool is unavailable under the approved step capabilities.',
-  device_unavailable:
-    'The requested device operation is unavailable under the approved step capabilities.',
+  tool_unavailable: 'The requested tool is unavailable for the selected agent role.',
+  device_unavailable: 'The requested device operation is unavailable for the selected agent role.',
   agent_unavailable: 'The approved step agent is no longer available in this session.',
-  guard_unavailable: 'The required capability guards could not be installed.',
+  guard_unavailable: 'The required tool guards could not be installed.',
   model_unavailable: 'No enabled model is available for the approved step agent.',
   loop_exhausted:
     'The host stopped an unresolved repeated failing operation; revise the inputs or plan before retrying.'
@@ -45,7 +44,7 @@ export function hostBlockedReport(question: string | undefined, explanation: str
         answer: `Host-confirmed blocker: ${explanation}`.slice(0, 480),
         interpretation: 'The approved step has not produced a verified scientific conclusion.',
         rationale:
-          'Resolve the capability or execution configuration before retrying or replanning.',
+          'Resolve the role’s tool or execution configuration before retrying or replanning.',
         evidence: []
       }
     })

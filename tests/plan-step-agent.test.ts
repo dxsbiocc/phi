@@ -15,13 +15,12 @@ function step(id: string, overrides: Partial<PlanStep> = {}): PlanStep {
     instructions: `Do ${id}`,
     acceptance: `Verify ${id}`,
     dependsOn: [],
-    access: 'read',
     ...overrides
   }
 }
 
 function spec(steps: PlanStep[]): PlanSpec {
-  return { version: 1, goal: 'Finish the plan', steps }
+  return { version: 2, goal: 'Finish the plan', steps }
 }
 
 test('omitted plan step agents resolve to the shared PlanStep default', () => {

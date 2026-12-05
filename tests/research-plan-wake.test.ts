@@ -51,7 +51,7 @@ function planEvent(input: {
       id: input.runId,
       sessionId: 'phi-1',
       spec: {
-        version: 1,
+        version: 2,
         goal: input.goal ?? 'Answer the research question',
         ...(input.researchQuestion !== undefined
           ? { researchQuestion: input.researchQuestion }
@@ -62,7 +62,7 @@ function planEvent(input: {
           instructions: 'Do it.',
           acceptance: 'Done.',
           dependsOn: [],
-          access: 'read' as const
+          agent: 'PlanInspect'
         }))
       },
       status: 'completed',

@@ -1,3 +1,4 @@
+import { PLAN_INSPECT_STEP_AGENT } from '../../../../shared/planRunTypes'
 import type { PhiAgentDefinition } from '../../agents/definition'
 import { AgentRunRegistry, type AgentRunFn } from '../../agents/registry'
 import { buildAgentRunTools } from '../../agents/run-tools'
@@ -5,7 +6,7 @@ import { buildAgentTool, type AgentToolOptions } from '../../agents/tool'
 import type { PhiTool } from '../types'
 
 export function supportsDelegationTool(definition: PhiAgentDefinition): boolean {
-  return definition.invocation !== 'host'
+  return definition.invocation !== 'host' && definition.name !== PLAN_INSPECT_STEP_AGENT
 }
 
 export function buildSessionAgentDelegationTools(options: {
