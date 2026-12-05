@@ -62,6 +62,200 @@ function plan(): PlanSpec {
   }
 }
 
+const twoReaders = (): PlanSpec => {
+  const source = plan()
+  return { ...source, steps: [{ ...source.steps[0], id: 'fail' }, ...source.steps.slice(0, 2)] }
+}
+
+const readerReplacement = (): PlanSpec => {
+  const source = twoReaders()
+  return {
+    ...source,
+    steps: [source.steps[0], source.steps[2], { ...plan().steps[2], dependsOn: ['read-b'] }]
+  }
+}
+
+for (const approved of [false, true]) {
+  test(`Plan Stop retains children and revokes the ${approved ? 'approved' : 'draft'} replan`, async () => {
+    const agentDir = mkdtempSync(join(tmpdir(), 'phi-kernel-replan-stop-'))
+    const sessionId = approved ? 'stop-approved-replan' : 'stop-draft-replan'
+    const starts: string[] = []
+    const stopped = new Set<string>()
+    const draftStops: unknown[] = []
+    const coordinator = new KernelPlanCoordinator(
+      agentDir,
+      async (method, params) => {
+        if (method === 'agentRun.start') {
+          const childId = 'child-' + (starts.length + 1)
+          starts.push(childId)
+          return { runId: childId }
+        }
+        if (method === 'agentRun.stop') {
+          stopped.add((params as { runId: string }).runId)
+          return { ok: true }
+        }
+        if (method === 'session.plan.enter') return { enabled: true }
+        if (method === 'session.plan.cancel') {
+          draftStops.push(params)
+          return true
+        }
+        throw new Error('Unexpected worker method ' + method)
+      },
+      () => undefined
+    )
+    try {
+      await coordinator.openSession(sessionId)
+      const run = await coordinator.approved(sessionId, twoReaders())
+      agentRunCompletions.deliver(sessionId, {
+        id: starts[0],
+        state: 'done',
+        reportStatus: 'blocked',
+        missingInputs: ['fixture input'],
+        report: 'Blocked'
+      })
+      await eventually(
+        () => readPlanRun(sessionId, run.id, agentDir)?.status === 'paused',
+        'replan pause'
+      )
+      const replan = await coordinator.replan(sessionId, run.id)
+      const approval = approved
+        ? assert.rejects(
+            coordinator.approved(sessionId, readerReplacement(), replan.requestId),
+            /stop superseded/i
+          )
+        : undefined
+      if (approved)
+        await eventually(() => stopped.has(starts[1]), 'affected child cancellation requested')
+      const stoppedRun = await coordinator.stop(sessionId, run.id)
+      await approval
+      assert.deepEqual(draftStops, [
+        { sessionId, replanRequestId: replan.requestId, stopDraft: true }
+      ])
+      assert.equal(stoppedRun.stopRequested, true)
+      assert.equal(stoppedRun.approvedReplacement, undefined)
+      assert.equal(starts.length, 3)
+      await assert.rejects(
+        coordinator.approved(sessionId, readerReplacement(), replan.requestId),
+        /no longer active/i
+      )
+      agentRunCompletions.deliver(sessionId, { id: starts[1], state: 'cancelled' })
+      await eventually(
+        () => readPlanRun(sessionId, run.id, agentDir)?.steps['read-a'].status === 'cancelled',
+        'first terminal'
+      )
+      await assert.rejects(
+        coordinator.approved(sessionId, readerReplacement()),
+        /previous plan to stop/i
+      )
+      agentRunCompletions.deliver(sessionId, { id: starts[2], state: 'cancelled' })
+      await eventually(
+        () => readPlanRun(sessionId, run.id, agentDir)?.status === 'stopped',
+        'durable stop'
+      )
+      assert.equal(readPlanRun(sessionId, run.id, agentDir)?.replans, 0)
+      assert.equal(starts.length, 3)
+    } finally {
+      coordinator.closeSession(sessionId)
+      rmSync(agentDir, { recursive: true, force: true })
+    }
+  })
+}
+
+test('reopened approved replan requires both receipts and retains the unchanged reader report', async () => {
+  const agentDir = mkdtempSync(join(tmpdir(), 'phi-kernel-reopen-replan-'))
+  const sessionId = 'reopen-replan'
+  const at = '2026-12-05T00:00:00.000Z'
+  let state = createPlanRunState({ id: 'persisted-replan', sessionId, spec: twoReaders(), now: at })
+  for (const id of ['fail', 'read-a', 'read-b']) {
+    state = reducePlanRun(state, {
+      type: 'step_launch_requested',
+      stepId: id,
+      requestId: 'request-' + id,
+      at
+    })
+    state = reducePlanRun(state, {
+      type: 'step_launched',
+      stepId: id,
+      agentRunId: 'child-' + id,
+      at
+    })
+  }
+  state = reducePlanRun(state, {
+    type: 'step_needs_input',
+    stepId: 'fail',
+    report: {
+      status: 'blocked',
+      text: 'Blocked',
+      missingInputs: ['fixture input']
+    },
+    at
+  })
+  state = reducePlanRun(state, {
+    type: 'replacement_requested',
+    spec: readerReplacement(),
+    affectedStepIds: ['read-a'],
+    at
+  })
+  writePlanRun(state, agentDir)
+
+  const proved = new Set<string>()
+  const starts: string[] = []
+  const coordinator = new KernelPlanCoordinator(
+    agentDir,
+    async (method) => {
+      assert.equal(method, 'agentRun.start')
+      starts.push('replacement-writer')
+      return { runId: starts[0] }
+    },
+    () => undefined,
+    () => true,
+    undefined,
+    undefined,
+    () => false,
+    (owner, request, child) => {
+      if (
+        owner !== sessionId ||
+        !proved.has(request) ||
+        request.replace('request-', 'child-') !== child
+      )
+        return
+      return request === 'request-read-a'
+        ? { id: child, state: 'cancelled' }
+        : {
+            id: child,
+            state: 'done',
+            report: 'Verified and preserved from the receipt.'
+          }
+    }
+  )
+  try {
+    await coordinator.openSession(sessionId)
+    agentRunCompletions.abandonSession(sessionId, 'Synthetic transport loss')
+    await tick()
+    assert.equal(readPlanRun(sessionId, state.id, agentDir)?.steps['read-a'].status, 'running')
+    await coordinator.interruptRunningSteps(sessionId)
+    assert.equal(readPlanRun(sessionId, state.id, agentDir)?.steps['read-b'].status, 'running')
+    await assert.rejects(
+      coordinator.approved(sessionId, readerReplacement()),
+      /previous plan children/i
+    )
+    proved.add('request-read-a')
+    await coordinator.openSession(sessionId)
+    assert.equal(readPlanRun(sessionId, state.id, agentDir)?.steps['read-a'].status, 'cancelled')
+    assert.deepEqual(starts, [])
+    proved.add('request-read-b')
+    await coordinator.openSession(sessionId)
+    const applied = readPlanRun(sessionId, state.id, agentDir)!
+    assert.equal(applied.approvedReplacement, undefined)
+    assert.equal(applied.steps['read-b'].status, 'done')
+    assert.equal(applied.steps['read-b'].report?.text, 'Verified and preserved from the receipt.')
+    assert.deepEqual(starts, ['replacement-writer'])
+  } finally {
+    coordinator.closeSession(sessionId)
+    rmSync(agentDir, { recursive: true, force: true })
+  }
+})
+
 test('kernel plan dispatch respects session memory policy while forwarding bounded host context', async () => {
   const agentDir = mkdtempSync(join(tmpdir(), 'phi-kernel-plan-memory-'))
   const starts: Array<{ sessionId: string; task: string; runId: string }> = []

@@ -12,7 +12,10 @@ import type {
   AgentRunSnapshot
 } from '../../main/agent/agents/registry'
 import type { KernelAgentRunRuntime } from '../../main/agent/engine/in-process/kernel-services'
-import { agentRunCompletions } from '../../main/agent/plan/execution/agent-run-completions'
+import {
+  agentRunCompletions,
+  type AgentRunCompletion
+} from '../../main/agent/plan/execution/agent-run-completions'
 import type { KernelProtocolCore } from '../protocol'
 import { KernelAgentRunReceiptStore } from './receipt-store'
 
@@ -188,6 +191,21 @@ export class KernelAgentRunCoordinator implements KernelAgentRunRuntime {
 
   childSettled(sessionId: string, requestId: string, runId: string): boolean {
     return this.receipts.childSettled(sessionId, requestId, runId)
+  }
+
+  childCompletion(
+    sessionId: string,
+    requestId: string,
+    runId: string
+  ): AgentRunCompletion | undefined {
+    if (!this.childSettled(sessionId, requestId, runId)) return undefined
+    const snapshot = this.receipts.getByRequest(sessionId, requestId)
+    if (
+      snapshot?.runId !== runId ||
+      (snapshot.state !== 'done' && snapshot.state !== 'error' && snapshot.state !== 'cancelled')
+    )
+      return undefined
+    return { ...snapshot, id: runId, state: snapshot.state }
   }
 
   async hasActive(sessionId: string): Promise<boolean> {

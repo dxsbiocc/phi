@@ -48,8 +48,6 @@ type PlanRunPanelProps = {
   archived?: boolean
   /** Automatically collapses the live panel when another interactive dialog needs the viewport. */
   autoCollapsed?: boolean
-  /** Ends the conversation turn that is drafting a replan, so stopping the plan stops it too. */
-  onStopTurn?: () => Promise<void>
   onAuditRun?: (prompt: string) => void
   auditDisabled?: boolean
   onSteerNextRound?: (prompt: string) => void
@@ -260,8 +258,7 @@ function usePlanPanelState(
   run: PlanRunTimelineSnapshot | null,
   controller: PlanRunsController,
   archived: boolean,
-  autoCollapsed: boolean,
-  onStopTurn?: () => Promise<void>
+  autoCollapsed: boolean
 ): PlanPanelState {
   const reduceMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
   const expansionKey = run
@@ -275,7 +272,7 @@ function usePlanPanelState(
   const confirm = (): void => {
     if (confirmation?.kind === 'stop') {
       setConfirmation(null)
-      void stopPlan(controller, onStopTurn)
+      void stopPlan(controller)
       return
     }
     if (
@@ -348,7 +345,6 @@ export function PlanRunPanel({
   cwd = '',
   archived = false,
   autoCollapsed = false,
-  onStopTurn,
   onAuditRun,
   auditDisabled = false,
   onSteerNextRound,
@@ -358,7 +354,7 @@ export function PlanRunPanel({
 }: PlanRunPanelProps): React.JSX.Element | null {
   useUiLanguage()
   const run = controller.run
-  const panel = usePlanPanelState(run, controller, archived, autoCollapsed, onStopTurn)
+  const panel = usePlanPanelState(run, controller, archived, autoCollapsed)
   if (isPlanPanelHidden(run, archived) || !run) return null
   const auditPlacement = planAuditBannerPlacement(run, Boolean(onAuditRun))
   const auditBanner = auditPlacement ? (
@@ -433,7 +429,6 @@ export function SessionPlanRunPanel({
   cwd,
   autoCollapsed = false,
   onReplanPrompt,
-  onStopTurn,
   onAuditRun,
   auditDisabled = false,
   onSteerNextRound,
@@ -446,7 +441,6 @@ export function SessionPlanRunPanel({
   cwd: string
   autoCollapsed?: boolean
   onReplanPrompt?: OnReplanPrompt
-  onStopTurn?: () => Promise<void>
   onAuditRun?: (prompt: string) => void
   auditDisabled?: boolean
   onSteerNextRound?: (prompt: string) => void
@@ -461,7 +455,6 @@ export function SessionPlanRunPanel({
       controller={controller}
       cwd={cwd}
       autoCollapsed={autoCollapsed}
-      onStopTurn={onStopTurn}
       onAuditRun={onAuditRun}
       auditDisabled={auditDisabled}
       onSteerNextRound={onSteerNextRound}

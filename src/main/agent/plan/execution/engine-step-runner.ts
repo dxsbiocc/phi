@@ -29,7 +29,7 @@ function completionReport(run: AgentRunCompletion): AgentReport {
   }
 }
 
-function completionOutcome(run: AgentRunCompletion): StepOutcome {
+export function completionOutcome(run: AgentRunCompletion): StepOutcome {
   if (run.state === 'done') return { ok: true, report: completionReport(run) }
   return {
     ok: false,

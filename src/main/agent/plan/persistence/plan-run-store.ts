@@ -13,6 +13,8 @@ import { getPhiSessionsDir } from '../../session/session-store'
 import { validatePlanRunState } from '../model/plan-run-state'
 
 export const PLAN_RUN_MAX_BYTES = 256 * 1024
+// A pending approval temporarily stores a second bounded PlanSpec alongside the original run.
+const PLAN_RUN_WITH_APPROVED_REPLACEMENT_MAX_BYTES = 2 * PLAN_RUN_MAX_BYTES
 const SAFE_FILENAME_FRAGMENT = /^[A-Za-z0-9_-]+$/
 const PLAN_RUNS_DIRECTORY = 'plan-runs'
 
@@ -46,7 +48,11 @@ function securePlanRunPath(
 export function writePlanRun(state: PlanRunState, agentDir = getPhiAgentDir()): void {
   assertSafeIdentifiers(state.sessionId, state.id)
   const path = securePlanRunPath(state.sessionId, state.id, agentDir, true)
-  writeRecoveryFile(path, state, PLAN_RUN_MAX_BYTES)
+  writeRecoveryFile(
+    path,
+    state,
+    state.approvedReplacement ? PLAN_RUN_WITH_APPROVED_REPLACEMENT_MAX_BYTES : PLAN_RUN_MAX_BYTES
+  )
 }
 
 export function readPlanRun(
@@ -57,11 +63,22 @@ export function readPlanRun(
   assertSafeIdentifiers(sessionId, runId)
   try {
     const path = securePlanRunPath(sessionId, runId, agentDir, false)
-    const state = validatePlanRunState(readRecoveryFile(path, PLAN_RUN_MAX_BYTES))
+    const state = readPlanRunSnapshot(path)
     if (state?.sessionId !== sessionId || state.id !== runId) return null
     return state
   } catch {
     return null
+  }
+}
+
+function readPlanRunSnapshot(path: string): PlanRunState | null {
+  try {
+    return validatePlanRunState(readRecoveryFile(path, PLAN_RUN_MAX_BYTES))
+  } catch {
+    const pending = validatePlanRunState(
+      readRecoveryFile(path, PLAN_RUN_WITH_APPROVED_REPLACEMENT_MAX_BYTES)
+    )
+    return pending?.approvedReplacement ? pending : null
   }
 }
 

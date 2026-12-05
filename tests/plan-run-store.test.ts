@@ -105,6 +105,45 @@ test('writePlanRun creates private storage and atomically replaces the document'
   ])
 })
 
+test('only a pending approved replacement can temporarily exceed the ordinary run limit', (t) => {
+  const agentDir = fixture(t)
+  const entry = runState('large-plan', 'session-1', 'paused')
+  const steps = Array.from({ length: 20 }, (_, index) => ({
+    id: `step-${index}`,
+    title: `Step ${index}`,
+    instructions: '检'.repeat(3900),
+    dependsOn: [],
+    acceptance: 'Inspect the fixture.'
+  }))
+  const original: PlanRunState = {
+    ...entry,
+    spec: { ...entry.spec, steps },
+    steps: Object.fromEntries(
+      steps.map(({ id }, index) => [
+        id,
+        index === 0
+          ? { status: 'running', attempts: 1, agentRunId: 'same-child' }
+          : { status: 'pending', attempts: 0 }
+      ])
+    )
+  }
+  const pending: PlanRunState = {
+    ...original,
+    approvedReplacement: { spec: original.spec, affectedStepIds: [] }
+  }
+  writePlanRun(original, agentDir)
+  const path = planRunPath(original.sessionId, original.id, agentDir)
+  assert.ok(statSync(path).size < PLAN_RUN_MAX_BYTES)
+  writePlanRun(pending, agentDir)
+  assert.ok(statSync(path).size > PLAN_RUN_MAX_BYTES)
+  assert.deepEqual(readPlanRun(original.sessionId, original.id, agentDir), pending)
+
+  const ordinaryOversized = { ...original, padding: 'x'.repeat(PLAN_RUN_MAX_BYTES / 2) }
+  assert.throws(() => writePlanRun(ordinaryOversized, agentDir), /byte limit/u)
+  writeFileSync(path, JSON.stringify(ordinaryOversized), { mode: 0o600 })
+  assert.equal(readPlanRun(original.sessionId, original.id, agentDir), null)
+})
+
 test('launch request survives storage and restart as an unresolved remote attempt', (t) => {
   const agentDir = fixture(t)
   const base = runState()

@@ -481,3 +481,89 @@ if (!bunRuntime) {
     )
   })
 }
+
+bunIt('Plan Stop cancels only the matched streaming draft and restores ordinary mode', async () => {
+  assert.ok(sessionRuntimeModule && sessionStateModule)
+  const { cancelSessionPlanMode } = sessionRuntimeModule
+  const { sessions } = sessionStateModule
+  const { enterPlanReviewMode } = await import('../src/main/agent/plan/plan-review-mode')
+  type SessionEntry = Parameters<typeof sessions.set>[1]
+  const runtimeId = 'streaming-replan-stop-fixture'
+  let foregroundAborts = 0
+  let backgroundAborts = 0
+  const controller = new AbortController()
+  type Mode = ReturnType<
+    import('../src/main/agent/plan/plan-review-mode').PlanReviewSession['getPlanModeState']
+  >
+  let mode: Mode
+  const session = {
+    activeTools: ['read', 'bash'],
+    isStreaming: true,
+    getPlanModeState: () => mode,
+    setPlanModeState: (next: Mode) => {
+      mode = next
+    },
+    getActiveToolNames() {
+      return this.activeTools
+    },
+    setActiveToolsByName: async (tools: string[]) => {
+      session.activeTools = tools
+    },
+    hasBuiltInTool: (name: string) => name === 'write',
+    setPlanProposalHandler: () => undefined,
+    setPlanReferencePath: () => undefined,
+    async abort() {
+      foregroundAborts++
+    }
+  }
+  const fullTools = [...session.activeTools]
+  await enterPlanReviewMode(
+    session,
+    async () => ({ title: 'unused', content: 'unused', planFilePath: 'local://PLAN.md' }),
+    async () => ({ decision: 'cancel' }),
+    {
+      execute: true,
+      replanRequestId: 'replan-in-flight',
+      reviewSteps: async () => ({ ok: false, errors: ['unused'] }),
+      setProposalHandler: () => undefined
+    }
+  )
+  sessions.set(runtimeId, {
+    result: { session },
+    activePromptAbort: controller,
+    agentRuns: {
+      stopAll() {
+        backgroundAborts++
+      }
+    }
+  } as unknown as SessionEntry)
+  try {
+    assert.equal(
+      await cancelSessionPlanMode({
+        sessionId: runtimeId,
+        replanRequestId: 'other',
+        stopDraft: true
+      }),
+      false
+    )
+    assert.equal(
+      await cancelSessionPlanMode({ sessionId: runtimeId, replanRequestId: 'replan-in-flight' }),
+      false
+    )
+    assert.equal(
+      await cancelSessionPlanMode({
+        sessionId: runtimeId,
+        replanRequestId: 'replan-in-flight',
+        stopDraft: true
+      }),
+      true
+    )
+    assert.equal(foregroundAborts, 1)
+    assert.equal(backgroundAborts, 0)
+    assert.equal(controller.signal.aborted, true)
+    assert.equal(session.getPlanModeState(), undefined)
+    assert.deepEqual(session.activeTools, fullTools)
+  } finally {
+    sessions.delete(runtimeId)
+  }
+})

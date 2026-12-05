@@ -7,6 +7,7 @@ import {
 } from '../../shared/planRunTypes'
 import { KERNEL_EVENT_PLAN_RUN_UPDATED, type JsonValue } from '../../shared/kernel-protocol'
 import type { KernelPlanRuntime } from '../../main/agent/engine/in-process/kernel-services'
+import type { AgentRunCompletion } from '../../main/agent/plan/execution/agent-run-completions'
 import {
   createPlanRunService,
   type PlanRunService,
@@ -43,7 +44,12 @@ export class KernelPlanCoordinator implements KernelPlanRuntime {
       sessionId: string,
       requestId: string,
       runId: string
-    ) => boolean = () => false
+    ) => boolean = () => false,
+    private readonly childCompletion: (
+      sessionId: string,
+      requestId: string,
+      runId: string
+    ) => AgentRunCompletion | undefined = () => undefined
   ) {
     const store: PlanRunServiceStore = {
       write: (state) => writePlanRun(state, this.agentDir),
@@ -73,8 +79,12 @@ export class KernelPlanCoordinator implements KernelPlanRuntime {
           execute: true,
           replanRequestId
         }),
-      exitReplanMode: async (sessionId, replanRequestId) =>
-        (await this.callWorker('session.plan.cancel', { sessionId, replanRequestId })) === true,
+      exitReplanMode: async (sessionId, replanRequestId, stopDraft) =>
+        (await this.callWorker('session.plan.cancel', {
+          sessionId,
+          replanRequestId,
+          ...(stopDraft ? { stopDraft } : {})
+        })) === true,
       timeline: {
         append: (_sessionId, event) => event,
         broadcast: (sessionId, event, finishedState) => {
@@ -119,7 +129,8 @@ export class KernelPlanCoordinator implements KernelPlanRuntime {
     await this.service.releaseSettledLaunches(
       sessionId,
       (requestId) => this.launchSettled(sessionId, requestId),
-      (requestId, runId) => this.childSettled(sessionId, requestId, runId)
+      (requestId, runId) => this.childSettled(sessionId, requestId, runId),
+      (requestId, runId) => this.childCompletion(sessionId, requestId, runId)
     )
     await this.replayRecoverableEvents(sessionId)
   }

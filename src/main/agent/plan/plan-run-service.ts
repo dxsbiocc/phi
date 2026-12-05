@@ -9,8 +9,8 @@ import type {
 } from '../../../shared/planRunTypes'
 import { isResearchPause, PLAN_MAX_REPLANS, PLAN_SPEC_VERSION } from '../../../shared/planRunTypes'
 import type { ScientificAuditPacket } from '../../../shared/scientificAuditTypes'
-import { agentRunCompletions } from './execution/agent-run-completions'
-import { createEngineStepRunner } from './execution/engine-step-runner'
+import { agentRunCompletions, type AgentRunCompletion } from './execution/agent-run-completions'
+import { completionOutcome, createEngineStepRunner } from './execution/engine-step-runner'
 import {
   createPlanExecutor,
   type PlanExecutor,
@@ -77,6 +77,7 @@ function canReplanState(state: PlanRunState): boolean {
     state.spec.version === PLAN_SPEC_VERSION &&
     state.status === 'paused' &&
     !state.stopRequested &&
+    !state.approvedReplacement &&
     !Object.values(state.steps).some(
       (step) => step.status === 'launching' || step.status === 'unknown'
     )
@@ -99,6 +100,7 @@ function stateFingerprint(state: PlanRunState): string {
   return JSON.stringify([
     state.status,
     state.stopRequested,
+    Boolean(state.approvedReplacement),
     state.replans,
     state.spec.steps.map((step) => [step.id, state.steps[step.id]?.status, step.agent])
   ])
@@ -232,6 +234,9 @@ class PlanRunServiceImplementation<
       if (this.stopAdmissions.has(phiSessionId)) {
         throw new Error('Wait for the previous plan to stop before starting a new plan.')
       }
+      if (this.replanRequests.get(phiSessionId)?.applying) {
+        throw new Error('Wait for the previous plan children to finish before starting a new plan.')
+      }
       if (guard?.signal?.aborted) throw new Error('Plan review is no longer active.')
       guard?.assertCurrent()
       const runtimeSessionId = this.deps.resolveRuntimeSessionId(phiSessionId)
@@ -325,12 +330,12 @@ class PlanRunServiceImplementation<
       else this.stopAdmissions.delete(phiSessionId)
     }
     try {
-      await this.dropReplanForStop(phiSessionId, runId)
-      return await this.mutateRun(phiSessionId, runId, () => {
-        const stop = this.executor.stop(runId)
-        releaseAdmission()
-        return stop
-      })
+      if (this.executor.get(runId)?.sessionId !== phiSessionId)
+        await this.requireActive(phiSessionId, runId)
+      const stop = this.executor.stop(runId)
+      this.dropReplanForStop(phiSessionId, runId)
+      releaseAdmission()
+      return await stop
     } finally {
       releaseAdmission()
     }
@@ -340,18 +345,19 @@ class PlanRunServiceImplementation<
    * Stopping a plan ends any replan still being drafted for it. The request is dropped even if
    * the conversation cannot leave replan mode, since a proposal for a stopped run fails anyway.
    */
-  private async dropReplanForStop(phiSessionId: string, runId: string): Promise<void> {
+  private dropReplanForStop(phiSessionId: string, runId: string): void {
     const request = this.replanRequests.get(phiSessionId)
     if (!request || request.runId !== runId) return
-    if (request.applying) throw new Error('Approved plan replacement is already in progress.')
+    this.replanRequests.delete(phiSessionId)
     if (
       request.entered &&
       this.deps.exitReplanMode &&
       this.deps.resolveRuntimeSessionId(phiSessionId) === request.runtimeSessionId
     ) {
-      await this.deps.exitReplanMode(request.runtimeSessionId, request.requestId).catch(() => false)
+      void this.deps
+        .exitReplanMode(request.runtimeSessionId, request.requestId, true)
+        .catch(() => false)
     }
-    if (this.replanRequests.get(phiSessionId) === request) this.replanRequests.delete(phiSessionId)
   }
 
   retryStep(
@@ -413,7 +419,11 @@ class PlanRunServiceImplementation<
   }
 
   async requestReplan(phiSessionId: string, runId: string): Promise<PlanRunReplanRequest> {
-    if (this.replanAdmissions.has(phiSessionId) || this.activeMutations.has(phiSessionId)) {
+    if (
+      this.replanAdmissions.has(phiSessionId) ||
+      this.activeMutations.has(phiSessionId) ||
+      this.stopAdmissions.has(phiSessionId)
+    ) {
       throw new Error('A plan run operation is already in progress.')
     }
     this.replanAdmissions.add(phiSessionId)
@@ -432,7 +442,12 @@ class PlanRunServiceImplementation<
       const reused = await this.reuseOrClearReplan(phiSessionId, runtimeSessionId, state)
       if (reused) return reused
       const current = this.executor.get(runId)
-      if (!current || current.sessionId !== phiSessionId || !canReplanState(current)) {
+      if (
+        !current ||
+        current.sessionId !== phiSessionId ||
+        !canReplanState(current) ||
+        this.stopAdmissions.has(phiSessionId)
+      ) {
         throw new Error('The plan must be fully paused before replanning.')
       }
       const request: PendingReplan = {
@@ -448,6 +463,9 @@ class PlanRunServiceImplementation<
         await this.deps.enterReplanMode(runtimeSessionId, request.requestId)
         request.entered = true
         if (this.replanRequests.get(phiSessionId) !== request) {
+          await this.deps
+            .exitReplanMode?.(runtimeSessionId, request.requestId, true)
+            .catch(() => false)
           throw new Error('Plan replan request was cancelled.')
         }
         if (this.deps.resolveRuntimeSessionId(phiSessionId) !== runtimeSessionId) {
@@ -682,11 +700,19 @@ class PlanRunServiceImplementation<
   async releaseSettledLaunches(
     phiSessionId: string,
     settled: (requestId: string) => boolean,
-    childSettled: (requestId: string, agentRunId: string) => boolean
+    childSettled: (requestId: string, agentRunId: string) => boolean,
+    childCompletion: (requestId: string, agentRunId: string) => AgentRunCompletion | undefined
   ): Promise<void> {
     for (const state of await this.recoverSession(phiSessionId)) {
       if (state.stopRequested) {
         await this.executor.reconcileRequestedStop(state.id, childSettled)
+        continue
+      }
+      if (state.approvedReplacement) {
+        await this.executor.reconcileApprovedReplacement(state.id, (requestId, runId) => {
+          const completion = childCompletion(requestId, runId)
+          return completion ? completionOutcome(completion) : undefined
+        })
         continue
       }
       for (const [stepId, step] of Object.entries(state.steps)) {

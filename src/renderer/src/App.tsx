@@ -3957,7 +3957,6 @@ function App(): React.JSX.Element {
                   cwd={activeCwd}
                   autoCollapsed={Boolean(pendingApproval || pendingUserInteraction)}
                   onReplanPrompt={onReplanPrompt}
-                  onStopTurn={onStopGeneration}
                   onAuditRun={onAuditPlanRun}
                   auditDisabled={
                     !activePhiSessionId ||

@@ -4,13 +4,11 @@ import { hostBlockedReport, PlanHostBlockedError } from '../../agents/plan-host-
 import {
   PLAN_MAX_REPORT_SUMMARY_BYTES,
   PLAN_SPEC_VERSION,
-  type PlanReplanParallelStepRef,
   type PlanRunState,
   type PlanSpec,
   type PlanStep,
   type PlanStepPreflightResult,
-  type PlanStepReportSummary,
-  type PlanStepVerificationResult
+  type PlanStepReportSummary
 } from '../../../../shared/planRunTypes'
 import {
   analyzeReplanParallelImpact,
@@ -19,98 +17,35 @@ import {
   type PlanRunEvent
 } from '../model/plan-run-state'
 import { validatePlanSpec } from '../model/plan-spec'
+import { replacementReady } from '../model/approved-replacement'
 import { planStepAgent } from '../model/plan-step-agent'
 import { selectLaunchableSteps } from '../model/plan-scheduler'
 import { truncateUtf8 } from '../model/utf8-truncate'
 import { buildStepPrompt } from './step-prompt'
-import type { StepOutcome, StepRunHandle, StepRunner } from './step-runner'
+import type { StepOutcome, StepRunHandle } from './step-runner'
 
-type Awaitable<T> = T | Promise<T>
+import type { Awaitable, PlanExecutor, PlanExecutorDependencies } from './plan-executor-contract'
 
-export type PlanExecutorEvent =
-  | { type: 'state_changed'; state: PlanRunState }
-  | { type: 'run_finished'; state: PlanRunState }
-  | { type: 'executor_error'; runId: string; error: string }
-
-export interface PlanExecutorStore {
-  write(state: PlanRunState): Awaitable<void>
-  /** When durable reads are available, terminal states need not remain in memory. */
-  read?(sessionId: string, runId: string): PlanRunState | null
-}
-
-export interface PlanExecutorEvents {
-  emit(event: PlanExecutorEvent): Awaitable<void>
-}
-
-export interface PlanExecutorClock {
-  now(): string
-}
-
-export interface PlanExecutorIds {
-  runId(): string
-}
-
-export interface PlanExecutorDependencies {
-  runner: StepRunner
-  store: PlanExecutorStore
-  events: PlanExecutorEvents
-  clock: PlanExecutorClock | (() => string)
-  ids: PlanExecutorIds | (() => string)
-  maxConcurrent?: number
-  /** Remote sessions require a durable request identity before dispatch. */
-  requiresDurableLaunch?(phiSessionId: string): boolean
-  /** Optional read-only objective post-step verifier run before accepting `step_succeeded` (R12). */
-  verifyStep?(input: {
-    sessionId: string
-    runId: string
-    step: PlanStep
-    report: PlanStepReportSummary
-  }): Awaitable<PlanStepVerificationResult>
-  /** Optional cross-step scientific compatibility check run before `runner.start()` (R14). */
-  preflightStep?(input: {
-    sessionId: string
-    runId: string
-    step: PlanStep
-    state: PlanRunState
-  }): Awaitable<PlanStepPreflightResult>
-  /** Optional bounded procedural lessons from project memory `learned.md` injected into PlanStep prompts. */
-  readStepLessons?(sessionId: string): Awaitable<readonly string[]>
-}
-
-export interface PlanExecutor {
-  start(spec: PlanSpec, sessionId: string, assertCurrent?: () => void): Promise<PlanRunState>
-  pause(runId: string): Promise<PlanRunState>
-  resume(runId: string): Promise<PlanRunState>
-  stop(runId: string): Promise<PlanRunState>
-  retryStep(
-    runId: string,
-    stepId: string,
-    guidance?: string,
-    source?: 'user' | 'agent'
-  ): Promise<PlanRunState>
-  skipStep(runId: string, stepId: string): Promise<PlanRunState>
-  replaceRemainingSteps(runId: string, spec: PlanSpec): Promise<PlanRunState>
-  recover(state: PlanRunState): Promise<PlanRunState>
-  /** Stops launches for a session whose runtime is shutting down. */
-  suspendSession(sessionId: string): Promise<void>
-  /**
-   * Marks the session's running and launching steps interrupted without counting an attempt,
-   * pauses their runs, and ignores the cancellation completions that follow.
-   */
-  interruptRunningSteps(sessionId: string): Promise<void>
-  /** Records that an unknown launch provably has no live child, making it interrupted. */
-  confirmLaunchQuiescent(runId: string, stepId: string, requestId: string): Promise<PlanRunState>
-  reconcileRequestedStop(
-    runId: string,
-    settled: (requestId: string, agentRunId: string) => boolean
-  ): Promise<void>
-  get(runId: string): PlanRunState | undefined
-}
+export type {
+  PlanExecutor,
+  PlanExecutorClock,
+  PlanExecutorDependencies,
+  PlanExecutorEvent,
+  PlanExecutorEvents,
+  PlanExecutorIds,
+  PlanExecutorStore
+} from './plan-executor-contract'
 
 interface ActiveStep {
   agentRunId: string
   controller?: AbortController
   handle: StepRunHandle
+}
+
+interface ReplacementAdmission {
+  state: PlanRunState
+  waiting?: PromiseWithResolvers<PlanRunState>
+  targets: { stepId: string; agentRunId: string; active: ActiveStep | undefined }[]
 }
 
 interface Runtime {
@@ -161,6 +96,8 @@ class PlanExecutorImplementation implements PlanExecutor {
   private readonly interruptingSessions = new Set<string>()
   private readonly persistedTerminalRuns = new Set<string>()
   private readonly stopRequests = new Map<string, Promise<PlanRunState>>()
+  private readonly replacements = new Map<string, PromiseWithResolvers<PlanRunState>>()
+  private readonly replacementAdmissions = new Set<string>()
 
   constructor(private readonly deps: PlanExecutorDependencies) {}
 
@@ -217,6 +154,8 @@ class PlanExecutorImplementation implements PlanExecutor {
     // Other transitions retain their existing memory-authoritative recovery behavior.
     const writeBeforeMemory =
       event.type === 'replace_remaining_steps' ||
+      event.type === 'replacement_requested' ||
+      event.type === 'replacement_child_confirmed' ||
       event.type === 'step_launch_requested' ||
       event.type === 'stop_requested' ||
       event.type === 'step_stop_confirmed'
@@ -298,7 +237,10 @@ class PlanExecutorImplementation implements PlanExecutor {
     if (!outcome.ok && outcome.unconfirmed) {
       const observed = active.handle.observe?.()
       if (observed) this.watch(state.id, stepId, observed)
-      return !state.stopRequested && step.status === 'running' && step.requestId
+      return !state.stopRequested &&
+        !state.approvedReplacement &&
+        step.status === 'running' &&
+        step.requestId
         ? this.apply(
             state.id,
             { type: 'step_launch_unknown', stepId, requestId: step.requestId, at },
@@ -331,6 +273,37 @@ class PlanExecutorImplementation implements PlanExecutor {
     )
   }
 
+  private async settleReplacementChild(
+    state: PlanRunState,
+    stepId: string,
+    active: ActiveStep,
+    outcome: StepOutcome,
+    rejected: boolean
+  ): Promise<PlanRunState> {
+    if (rejected || (!outcome.ok && outcome.unconfirmed)) {
+      return this.settleUnconfirmedChild(state, stepId, active, outcome, rejected)
+    }
+    const at = clockNow(this.deps.clock)
+    const event = state.approvedReplacement?.affectedStepIds.includes(stepId)
+      ? { type: 'replacement_child_confirmed' as const, stepId, agentRunId: active.agentRunId, at }
+      : await this.outcomeEvent(state, stepId, outcome, at)
+    await this.apply(state.id, event, false)
+    this.runtime.active.get(state.id)?.delete(stepId)
+    return this.finishApprovedReplacement(state.id)
+  }
+
+  private outcomeEvent(
+    state: PlanRunState,
+    stepId: string,
+    outcome: StepOutcome,
+    at: string
+  ): Awaitable<PlanRunEvent> {
+    const candidate = eventForOutcome(stepId, outcome, at)
+    return candidate.type === 'step_succeeded' && this.deps.verifyStep
+      ? this.verifySucceededStep(state.id, state, stepId, candidate.report, at)
+      : candidate
+  }
+
   private settle(
     runId: string,
     stepId: string,
@@ -344,6 +317,8 @@ class PlanExecutorImplementation implements PlanExecutor {
         const state = this.runtime.states.get(runId)
         if (!active || active.agentRunId !== agentRunId || !state) return state
         if (rejected && this.stopRequests.has(runId)) return state
+        if (state.approvedReplacement)
+          return this.settleReplacementChild(state, stepId, active, outcome, rejected)
         if (this.needsChildConfirmation(state, stepId, outcome))
           return this.settleUnconfirmedChild(state, stepId, active, outcome, rejected)
         this.runtime.active.get(runId)?.delete(stepId)
@@ -352,12 +327,7 @@ class PlanExecutorImplementation implements PlanExecutor {
         if (this.suspendedSessions.has(state.sessionId)) {
           return this.apply(runId, { type: 'step_interrupted', stepId, at }, false)
         }
-        const baseEvent = eventForOutcome(stepId, outcome, at)
-        const event =
-          baseEvent.type === 'step_succeeded' && this.deps.verifyStep
-            ? await this.verifySucceededStep(runId, state, stepId, baseEvent.report, at)
-            : baseEvent
-        return this.apply(runId, event)
+        return this.apply(runId, await this.outcomeEvent(state, stepId, outcome, at))
       }).catch((error: unknown) => this.emitExecutorError(runId, error))
     } catch (error) {
       void this.emitExecutorError(runId, error)
@@ -591,7 +561,14 @@ class PlanExecutorImplementation implements PlanExecutor {
   }
 
   private async transition(runId: string, event: PlanRunEvent): Promise<PlanRunState> {
-    return this.enqueue(runId, () => this.apply(runId, event))
+    return this.enqueue(runId, () => {
+      if (
+        requireState(this.runtime, runId).approvedReplacement &&
+        event.type !== 'step_launch_quiescent'
+      )
+        throw new Error('Wait for the original plan children to finish before replacing the plan.')
+      return this.apply(runId, event)
+    })
   }
 
   private assertNoUnconfirmedStop(sessionId: string): void {
@@ -599,6 +576,9 @@ class PlanExecutorImplementation implements PlanExecutor {
       if (state.sessionId !== sessionId || !['running', 'paused'].includes(state.status)) continue
       if (state.stopRequested || this.stopRequests.has(state.id)) {
         throw new Error('Wait for the previous plan to stop before starting a new plan.')
+      }
+      if (state.approvedReplacement || this.replacementAdmissions.has(state.id)) {
+        throw new Error('Wait for the previous plan children to finish before starting a new plan.')
       }
       if (
         state.spec.version === PLAN_SPEC_VERSION &&
@@ -672,12 +652,14 @@ class PlanExecutorImplementation implements PlanExecutor {
     if (pending) return pending
     const request = this.requestStop(runId).finally(() => this.stopRequests.delete(runId))
     this.stopRequests.set(runId, request)
+    this.cancelReplacementWaiter(runId)
     return request
   }
 
   private async requestStop(runId: string): Promise<PlanRunState> {
     const { state, children } = await this.enqueue(runId, async () => {
       const state = requireState(this.runtime, runId)
+      this.cancelReplacementWaiter(runId)
       if (
         Object.values(state.steps).some(
           (step) =>
@@ -711,17 +693,31 @@ class PlanExecutorImplementation implements PlanExecutor {
     })
     // Hold no executor lock while the worker processes cancellation. A child can
     // confirm its exit even when the stop RPC fails or its response is delayed.
-    const requests = await Promise.allSettled(
-      children.map(async ({ agentRunId, active }) => {
-        if (active?.handle.requestStop) return active.handle.requestStop()
+    await Promise.all(
+      children.map(({ agentRunId, active }) => this.requestChildStop(state, agentRunId, active))
+    )
+    return this.runtime.states.get(runId) ?? this.deps.store.read?.(state.sessionId, runId) ?? state
+  }
+
+  private cancelReplacementWaiter(runId: string): void {
+    this.replacements.get(runId)?.reject(new Error('Plan stop superseded its pending replacement.'))
+    this.replacements.delete(runId)
+  }
+
+  private async requestChildStop(
+    state: PlanRunState,
+    agentRunId: string,
+    active?: ActiveStep
+  ): Promise<void> {
+    try {
+      if (active?.handle.requestStop) await active.handle.requestStop()
+      else {
         active?.controller?.abort()
         await this.deps.runner.stop(state.sessionId, agentRunId)
-      })
-    )
-    for (const result of requests) {
-      if (result.status === 'rejected') await this.emitExecutorError(runId, result.reason)
+      }
+    } catch (error) {
+      await this.emitExecutorError(state.id, error)
     }
-    return this.runtime.states.get(runId) ?? this.deps.store.read?.(state.sessionId, runId) ?? state
   }
 
   private observeStoppingChild(
@@ -773,6 +769,7 @@ class PlanExecutorImplementation implements PlanExecutor {
             if (
               !state ||
               state.stopRequested ||
+              state.approvedReplacement ||
               state.status === 'stopped' ||
               state.status === 'completed'
             )
@@ -823,6 +820,24 @@ class PlanExecutorImplementation implements PlanExecutor {
     })
   }
 
+  async reconcileApprovedReplacement(
+    runId: string,
+    lookup: (requestId: string, agentRunId: string) => StepOutcome | undefined
+  ): Promise<void> {
+    await this.enqueue(runId, async () => {
+      const state = this.runtime.states.get(runId)
+      if (!state?.approvedReplacement) return
+      for (const [stepId, step] of Object.entries(state.steps)) {
+        if (step.status !== 'running' || !step.agentRunId) continue
+        const active = this.observeStoppingChild(state, stepId, step.agentRunId)
+        const outcome = step.requestId ? lookup(step.requestId, step.agentRunId) : undefined
+        if (active && outcome)
+          await this.settleReplacementChild(state, stepId, active, outcome, false)
+      }
+      await this.finishApprovedReplacement(runId)
+    })
+  }
+
   pause(runId: string): Promise<PlanRunState> {
     return this.transition(runId, { type: 'pause', at: clockNow(this.deps.clock) })
   }
@@ -850,33 +865,84 @@ class PlanExecutorImplementation implements PlanExecutor {
     return this.transition(runId, { type: 'skip_step', stepId, at: clockNow(this.deps.clock) })
   }
 
-  private async stopAffectedSteps(
-    runId: string,
-    sessionId: string,
-    affected: PlanReplanParallelStepRef[]
-  ): Promise<void> {
-    const runActive = this.runtime.active.get(runId)
-    for (const { id: stepId } of affected) {
-      const active = runActive?.get(stepId)
-      if (!active) continue
-      active.controller?.abort()
-      try {
-        await Promise.resolve(this.deps.runner.stop(sessionId, active.agentRunId))
-      } catch {
-        // Best-effort stop before applying the approved replacement.
-      }
-      runActive?.delete(stepId)
+  private async finishApprovedReplacement(runId: string): Promise<PlanRunState> {
+    const state = requireState(this.runtime, runId)
+    const replacement = state.approvedReplacement
+    if (!replacement || !replacementReady(state) || this.stopRequests.has(runId)) return state
+    const waiting = this.replacements.get(runId)
+    try {
+      const next = await this.apply(runId, {
+        type: 'replace_remaining_steps',
+        spec: replacement.spec,
+        at: clockNow(this.deps.clock)
+      })
+      waiting?.resolve(next)
+      return next
+    } catch (error) {
+      waiting?.reject(error)
+      throw error
+    } finally {
+      this.replacements.delete(runId)
     }
   }
 
-  replaceRemainingSteps(runId: string, spec: PlanSpec): Promise<PlanRunState> {
+  async replaceRemainingSteps(runId: string, spec: PlanSpec): Promise<PlanRunState> {
+    if (this.replacementAdmissions.has(runId) || this.stopRequests.has(runId))
+      throw new Error('This plan has a stop or replacement already in progress.')
+    this.replacementAdmissions.add(runId)
+    const admitted = this.admitReplacement(runId, spec).finally(() =>
+      this.replacementAdmissions.delete(runId)
+    )
+    const { state, waiting, targets } = await admitted
+    if (!waiting) return state
+    for (const { stepId, agentRunId, active } of targets) {
+      const current = this.runtime.states.get(runId)
+      if (this.stopRequests.has(runId) || !current?.approvedReplacement) break
+      if (
+        current.steps[stepId]?.status !== 'running' ||
+        current.steps[stepId]?.agentRunId !== agentRunId
+      )
+        continue
+      void this.requestChildStop(state, agentRunId, active)
+    }
+    return waiting.promise
+  }
+
+  private admitReplacement(runId: string, spec: PlanSpec): Promise<ReplacementAdmission> {
     return this.enqueue(runId, async () => {
       const current = requireState(this.runtime, runId)
+      if (this.stopRequests.has(runId) || current.approvedReplacement)
+        throw new Error('This plan has a stop or replacement already in progress.')
       const at = clockNow(this.deps.clock)
       const preview = reducePlanRun(current, { type: 'replace_remaining_steps', spec, at })
       const impact = analyzeReplanParallelImpact(current, preview.spec)
-      await this.stopAffectedSteps(runId, current.sessionId, impact.affectedRunningSteps)
-      return this.apply(runId, { type: 'replace_remaining_steps', spec, at })
+      if (!impact.affectedRunningSteps.length && !impact.preservedRunningSteps.length)
+        return {
+          state: await this.apply(runId, { type: 'replace_remaining_steps', spec, at }),
+          targets: []
+        }
+      const state = await this.apply(
+        runId,
+        {
+          type: 'replacement_requested',
+          spec: preview.spec,
+          affectedStepIds: impact.affectedRunningSteps.map(({ id }) => id),
+          at
+        },
+        false
+      )
+      if (this.stopRequests.has(runId))
+        throw new Error('Plan stop superseded its pending replacement.')
+      const waiting = Promise.withResolvers<PlanRunState>()
+      void waiting.promise.catch(() => undefined)
+      this.replacements.set(runId, waiting)
+      const targets = impact.affectedRunningSteps.flatMap(({ id: stepId }) => {
+        const agentRunId = state.steps[stepId]?.agentRunId
+        return agentRunId
+          ? [{ stepId, agentRunId, active: this.observeStoppingChild(state, stepId, agentRunId) }]
+          : []
+      })
+      return { state, waiting, targets }
     })
   }
 

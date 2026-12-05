@@ -8,8 +8,6 @@ import {
   PLAN_RUN_STATUSES,
   PLAN_STEP_STATUSES,
   PLAN_SPEC_VERSION,
-  type PlanReplanParallelImpact,
-  type PlanReplanParallelStepRef,
   type PlanRunEvent,
   type PlanRunPause,
   type PlanRunState,
@@ -35,7 +33,14 @@ import {
   type PlanRoundMetadata
 } from './plan-round-chain'
 import { validateHistoricalPlanSpec, validatePlanSpec } from './plan-spec'
-import { isScientificAuditStep } from './plan-audit-step'
+import {
+  knownUnsettledChild,
+  modifiedLockedStep,
+  readPlanRunOperationFields,
+  sameStep
+} from './approved-replacement'
+
+export { analyzeReplanParallelImpact } from './approved-replacement'
 
 export type { PlanRunEvent, PlanRunTransitionErrorCode } from '../../../../shared/planRunTypes'
 export class PlanRunTransitionError extends Error {
@@ -153,13 +158,14 @@ function requireStepStatus(stepId: string, step: PlanStepState, allowed: PlanSte
     )
 }
 function finishIfComplete(state: PlanRunState): PlanRunState {
-  if (state.status === 'stopped') return state
+  if (state.status === 'stopped' || state.approvedReplacement) return state
   const complete = Object.values(state.steps).every(
     (step) => step.status === 'done' || step.status === 'skipped'
   )
   return complete ? { ...state, status: 'completed', pause: undefined } : state
 }
 function settleRunStatus(state: PlanRunState): PlanRunState {
+  if (state.approvedReplacement) return state
   const blocked =
     state.spec.steps.find(({ id }) => state.steps[id]?.status === 'unknown') ??
     state.spec.steps.find(({ id }) => {
@@ -485,6 +491,7 @@ function reduceStop(state: PlanRunState, at: string): PlanRunState {
     updatedAt: at
   }
   delete stopped.stopRequested
+  delete stopped.approvedReplacement
   return stopped
 }
 
@@ -502,14 +509,10 @@ function reduceRequestedStop(
     { ...current, status: 'cancelled', finishedAt: event.at },
     event.at
   )
-  const remaining = state.spec.steps.find(({ id }) => pendingStopChild(next.steps[id]))
+  const remaining = state.spec.steps.find(({ id }) => knownUnsettledChild(next.steps[id]))
   return remaining
     ? { ...next, pause: { reason: 'unknown', stepId: remaining.id } }
     : reduceStop(next, event.at)
-}
-
-function pendingStopChild(step: PlanStepState | undefined): boolean {
-  return !!step?.agentRunId && (step.status === 'running' || step.status === 'unknown')
 }
 
 function requestedStopTransition(state: PlanRunState, event: PlanRunEvent): PlanRunState {
@@ -521,8 +524,8 @@ function requestedStopTransition(state: PlanRunState, event: PlanRunEvent): Plan
   if (event.type !== 'stop_requested') {
     transitionError('INVALID_RUN_STATUS', 'The plan has no pending stop request.')
   }
-  const active = state.spec.steps.find(({ id }) => pendingStopChild(state.steps[id]))
-  return active
+  const active = state.spec.steps.find(({ id }) => knownUnsettledChild(state.steps[id]))
+  const next: PlanRunState = active
     ? {
         ...state,
         status: 'paused',
@@ -531,61 +534,8 @@ function requestedStopTransition(state: PlanRunState, event: PlanRunEvent): Plan
         updatedAt: event.at
       }
     : reduceStop(state, event.at)
-}
-function comparableStep(step: PlanStep): unknown[] {
-  return [
-    step.id,
-    step.title,
-    step.instructions,
-    step.acceptance,
-    step.dependsOn,
-    step.writes,
-    step.checks,
-    step.inputContracts,
-    step.hypothesisIds,
-    step.agent
-  ]
-}
-function sameStep(left: PlanStep, right: PlanStep): boolean {
-  return JSON.stringify(comparableStep(left)) === JSON.stringify(comparableStep(right))
-}
-export function analyzeReplanParallelImpact(
-  state: PlanRunState,
-  nextSpec: PlanSpec
-): PlanReplanParallelImpact {
-  const replacements = new Map(nextSpec.steps.map((step) => [step.id, step]))
-  const affectedRunningSteps: PlanReplanParallelStepRef[] = []
-  const preservedRunningSteps: PlanReplanParallelStepRef[] = []
-  const lockedStepIds: string[] = []
-  const incompleteAuditStepIds: string[] = []
-  for (const step of state.spec.steps) {
-    const current = state.steps[step.id]
-    const candidate = replacements.get(step.id)
-    if (current?.status !== 'running') {
-      // Unchanged started steps remain locked during an approved replan.
-      if (
-        current &&
-        (current.attempts > 0 || current.status !== 'pending') &&
-        candidate &&
-        sameStep(step, candidate)
-      ) {
-        lockedStepIds.push(step.id)
-        if (isScientificAuditStep(step) && current.status !== 'done') {
-          incompleteAuditStepIds.push(step.id)
-        }
-      }
-      continue
-    }
-    const ref: PlanReplanParallelStepRef = { id: step.id, title: step.title }
-    if (candidate && sameStep(step, candidate)) preservedRunningSteps.push(ref)
-    else affectedRunningSteps.push(ref)
-  }
-  return {
-    affectedRunningSteps,
-    preservedRunningSteps,
-    ...(lockedStepIds.length ? { lockedStepIds } : {}),
-    ...(incompleteAuditStepIds.length ? { incompleteAuditStepIds } : {})
-  }
+  delete next.approvedReplacement
+  return next
 }
 function validateReplacement(state: PlanRunState, spec: PlanSpec): PlanSpec {
   // Omitting the declaration during a replan does not silently discard the approved
@@ -607,18 +557,12 @@ function validateReplacement(state: PlanRunState, spec: PlanSpec): PlanSpec {
       'Replacement cannot change the approved research question.'
     )
   }
-  const replacements = new Map(result.spec.steps.map((step) => [step.id, step]))
-  for (const step of state.spec.steps) {
-    const current = state.steps[step.id]
-    const replacement = replacements.get(step.id)
-    const started = current?.attempts !== 0 || current?.status !== 'pending'
-    if (current?.status === 'running') continue
-    if (started && (!replacement || !sameStep(step, replacement))) {
-      throw new PlanRunTransitionError(
-        'INVALID_REPLACEMENT',
-        `Replacement cannot modify started step "${step.id}".`
-      )
-    }
+  const locked = modifiedLockedStep(state, result.spec)
+  if (locked) {
+    throw new PlanRunTransitionError(
+      'INVALID_REPLACEMENT',
+      `Replacement cannot modify started step "${locked.id}".`
+    )
   }
   return result.spec
 }
@@ -649,6 +593,9 @@ function reduceReplacement(state: PlanRunState, spec: PlanSpec, at: string): Pla
     throw new PlanRunTransitionError('REPLAN_LIMIT_REACHED', 'Plan replan limit has been reached.')
   }
   const stepStates = Object.values(state.steps)
+  if (state.approvedReplacement && stepStates.some((step) => step.status === 'running')) {
+    transitionError('INVALID_REPLACEMENT', 'Wait for the original plan children to finish.')
+  }
   if (stepStates.some((step) => step.status === 'unknown')) {
     throw new PlanRunTransitionError(
       'INVALID_REPLACEMENT',
@@ -661,23 +608,61 @@ function reduceReplacement(state: PlanRunState, spec: PlanSpec, at: string): Pla
       'An in-flight step launch must settle before replanning.'
     )
   }
-  const nextSpec = validateReplacement(state, spec)
+  const nextSpec = validateReplacement(state, state.approvedReplacement?.spec ?? spec)
+  const affected = new Set(state.approvedReplacement?.affectedStepIds)
   const previousSteps = new Map(state.spec.steps.map((step) => [step.id, step]))
   const steps = Object.fromEntries<PlanStepState>(
     nextSpec.steps.map<[string, PlanStepState]>((step) => [
       step.id,
-      nextStepStateForReplacement(state.steps[step.id], previousSteps.get(step.id), step, at)
+      affected.has(step.id)
+        ? pendingStep()
+        : nextStepStateForReplacement(state.steps[step.id], previousSteps.get(step.id), step, at)
     ])
   )
-  return {
+  const next = {
     ...state,
     spec: nextSpec,
     steps,
     replans: state.replans + 1,
     updatedAt: at
   }
+  delete next.approvedReplacement
+  return next
 }
+
+function reduceReplacementConfirmation(
+  state: PlanRunState,
+  event: Extract<PlanRunEvent, { type: 'replacement_requested' | 'replacement_child_confirmed' }>
+): PlanRunState {
+  if (event.type === 'replacement_requested') {
+    if (state.approvedReplacement)
+      transitionError('INVALID_RUN_STATUS', 'An approved replacement is already waiting.')
+    return {
+      ...state,
+      approvedReplacement: { spec: event.spec, affectedStepIds: event.affectedStepIds },
+      updatedAt: event.at
+    }
+  }
+  const step = requireStep(state, event.stepId)
+  requireStepStatus(event.stepId, step, ['running'])
+  if (
+    !state.approvedReplacement?.affectedStepIds.includes(event.stepId) ||
+    step.agentRunId !== event.agentRunId
+  )
+    transitionError(
+      'INVALID_STEP_TRANSITION',
+      'Replacement confirmation does not match the active child.'
+    )
+  return withStep(
+    state,
+    event.stepId,
+    { ...step, status: 'cancelled', finishedAt: event.at },
+    event.at
+  )
+}
+
 function reduceRecovery(state: PlanRunState, at: string): PlanRunState {
+  if (state.approvedReplacement) return state
   const steps = { ...state.steps }
   for (const [id, step] of Object.entries(state.steps)) {
     if (step.status === 'unknown') {
@@ -745,6 +730,8 @@ export function reducePlanRun(state: PlanRunState, event: PlanRunEvent): PlanRun
     event.type === 'step_stop_confirmed'
   )
     return requestedStopTransition(state, event)
+  if (event.type === 'replacement_requested' || event.type === 'replacement_child_confirmed')
+    return reduceReplacementConfirmation(state, event)
   if (isLaunchEvent(event))
     return finishIfComplete(settleRunStatus(reduceLaunchEvent(state, event)))
   let next: PlanRunState
@@ -950,18 +937,6 @@ function validTerminalSteps(status: PlanRunStatus, steps: Record<string, PlanSte
   return true
 }
 
-function parseStopRequested(
-  value: unknown,
-  pause: PlanRunPause | undefined,
-  steps: Record<string, PlanStepState>
-): boolean | null {
-  if (value === undefined) return false
-  return value === true &&
-    pause?.reason === 'unknown' &&
-    Object.values(steps).some(pendingStopChild)
-    ? true
-    : null
-}
 export function validatePlanRunState(value: unknown): PlanRunState | null {
   if (!isRecord(value) || !validRunHeader(value)) return null
   const roundErrors: string[] = []
@@ -979,8 +954,8 @@ export function validatePlanRunState(value: unknown): PlanRunState | null {
   const pause = value.pause === undefined ? undefined : parsePause(value.pause)
   if (pause === null || (value.status === 'paused') !== Boolean(pause)) return null
   if (!validTerminalSteps(value.status as PlanRunStatus, steps)) return null
-  const stopRequested = parseStopRequested(value.stopRequested, pause, steps)
-  if (stopRequested === null) return null
+  const operation = readPlanRunOperationFields(value, pause, steps)
+  if (!operation) return null
   return {
     id: value.id as string,
     sessionId: value.sessionId as string,
@@ -989,7 +964,7 @@ export function validatePlanRunState(value: unknown): PlanRunState | null {
     status: value.status as PlanRunStatus,
     steps,
     ...(pause ? { pause } : {}),
-    ...(stopRequested ? { stopRequested: true } : {}),
+    ...operation,
     replans: value.replans as number,
     createdAt: value.createdAt as string,
     updatedAt: value.updatedAt as string

@@ -285,6 +285,8 @@ export interface PlanRunState {
   pause?: PlanRunPause
   /** A stop was requested and at least one child still needs terminal confirmation. */
   stopRequested?: true
+  /** The approved replacement waits for the original plan's children to finish. */
+  approvedReplacement?: { spec: PlanSpec; affectedStepIds: string[] }
   replans: number
   createdAt: string
   updatedAt: string
@@ -371,6 +373,7 @@ export type ResearchPauseIdentity = Pick<ResearchPlanPausedEvent, 'runId' | 'ste
 
 export function isResearchPause(state: PlanRunState): boolean {
   return Boolean(
+    !state.approvedReplacement &&
     state.spec.version === PLAN_SPEC_VERSION &&
     state.spec.researchQuestion &&
     state.status === 'paused' &&
@@ -380,6 +383,7 @@ export function isResearchPause(state: PlanRunState): boolean {
 
 export function isActionablePlanPause(state: PlanRunState): boolean {
   return (
+    !state.approvedReplacement &&
     state.spec.version === PLAN_SPEC_VERSION &&
     state.status === 'paused' &&
     (state.pause?.reason === 'needs_input' || state.pause?.reason === 'step_failed')
@@ -474,5 +478,7 @@ export type PlanRunEvent =
   | { type: 'stop_requested'; at: string }
   | { type: 'step_stop_confirmed'; stepId: string; agentRunId: string; at: string }
   | { type: 'stop'; at: string }
+  | { type: 'replacement_requested'; spec: PlanSpec; affectedStepIds: string[]; at: string }
+  | { type: 'replacement_child_confirmed'; stepId: string; agentRunId: string; at: string }
   | { type: 'replace_remaining_steps'; spec: PlanSpec; at: string }
   | { type: 'recover_after_restart'; at: string }

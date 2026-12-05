@@ -617,11 +617,28 @@ export async function cancelSessionPlanMode(params: unknown): Promise<boolean> {
   const runtimeSessionId = stringValue(record.sessionId)
   const replanRequestId = stringValue(record.replanRequestId)
   const entry = sessions.get(runtimeSessionId)
-  if (!entry || entry.result.session.isStreaming) return false
-  if (!replanRequestId) return cancelPlanReviewMode(entry.result.session)
+  if (!entry) return false
+  const session = entry.result.session
+  if (session.isStreaming) {
+    if (
+      record.stopDraft !== true ||
+      !replanRequestId ||
+      activeReplanRequestId(entry) !== replanRequestId
+    )
+      return false
+    // Abort only this exact foreground draft. Generic session abort also cancels
+    // child registries and marks their steps interrupted without terminal proof.
+    entry.activePromptAbort?.abort()
+    await awaitWithGraceTimeout(
+      Promise.resolve().then(() => session.abort()),
+      ABORT_SESSION_WAIT_TIMEOUT_MS
+    ).catch(() => undefined)
+    if (sessions.get(runtimeSessionId) !== entry) return false
+  }
+  if (!replanRequestId) return cancelPlanReviewMode(session)
   // A review interrupted by stopping the turn reaches neither approve nor cancel, so the
   // plan service still holds the request; clearing it is idempotent.
-  await cancelPlanReviewReplanMode(entry.result.session, replanRequestId)
+  await cancelPlanReviewReplanMode(session, replanRequestId)
   entry.kernelPlanRuntime?.cancelled(runtimeSessionId, replanRequestId)
   return true
 }

@@ -656,7 +656,7 @@ test('a stopped or user-paused plan header shows its own symbol, not the thinkin
   assert.ok(paused.includes(svgPath(createElement(PhiIcons.state.interrupted, { size: 14 }))))
 })
 
-test('stopping a plan during a replan ends the replan turn first, then stops the plan', async () => {
+test('stopping a plan during a replan does not abort the rest of the session', async () => {
   const calls: string[] = []
   const base = {
     ...controller(),
@@ -664,19 +664,10 @@ test('stopping a plan during a replan ends the replan turn first, then stops the
       calls.push('plan')
     }
   }
-  const stopTurn = async (): Promise<void> => {
-    calls.push('turn')
-  }
-  await stopPlan({ ...base, replanPending: true }, stopTurn)
-  assert.deepEqual(calls, ['turn', 'plan'])
+  await stopPlan({ ...base, replanPending: true })
+  assert.deepEqual(calls, ['plan'])
   calls.length = 0
-  await stopPlan({ ...base, replanPending: true }, async () => {
-    calls.push('turn')
-    throw new Error('already stopped')
-  })
-  assert.deepEqual(calls, ['turn', 'plan'])
-  calls.length = 0
-  await stopPlan({ ...base, replanPending: false }, stopTurn)
+  await stopPlan({ ...base, replanPending: false })
   assert.deepEqual(calls, ['plan'])
 })
 

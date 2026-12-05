@@ -79,6 +79,7 @@ interface FakeRun {
 class FakeRunner implements StepRunner {
   readonly runs: FakeRun[] = []
   readonly stopped: Array<{ sessionId: string; runId: string }> = []
+  stopError?: Error
 
   async start(input: StepRunnerStartInput): Promise<{ runId: string; done: Promise<StepOutcome> }> {
     const result = deferred<StepOutcome>()
@@ -89,6 +90,7 @@ class FakeRunner implements StepRunner {
 
   stop(sessionId: string, runId: string): void {
     this.stopped.push({ sessionId, runId })
+    if (this.stopError) throw this.stopError
   }
 }
 
@@ -102,12 +104,13 @@ async function waitFor(check: () => boolean): Promise<void> {
 
 function makeExecutor(runner: FakeRunner, maxConcurrent = 4): PlanExecutor {
   let tick = 0
+  let id = 0
   return createPlanExecutor({
     runner,
     store: { write: () => undefined },
     events: { emit: () => undefined },
     clock: () => new Date(Date.UTC(2026, 0, 1, 0, 0, tick++)).toISOString(),
-    ids: () => 'plan-1',
+    ids: () => `plan-${++id}`,
     maxConcurrent
   })
 }
@@ -286,6 +289,96 @@ test('executor dry-runs validation before stopping any live parallel step', asyn
   assert.equal(runner.runs[2]!.input.signal.aborted, false)
 })
 
+for (const stopFailed of [false, true]) {
+  test(`approved replan waits for both old readers after ${stopFailed ? 'stop rejection' : 'request-only acknowledgement'}`, async () => {
+    const runner = new FakeRunner()
+    if (stopFailed) runner.stopError = new Error('Worker disconnected')
+    const executor = makeExecutor(runner)
+    await executor.start(spec([step('fail'), step('old-a'), step('old-b')]), 'session-1')
+    const [failure, first, second] = runner.runs
+    failure.result.resolve({
+      ok: true,
+      report: { status: 'blocked', text: 'blocked', missingInputs: ['key'], structured: true }
+    })
+    await waitFor(() => executor.get('plan-1')?.status === 'paused')
+
+    let replacementApplied = false
+    const replacement = executor
+      .replaceRemainingSteps(
+        'plan-1',
+        spec([step('fail'), step('writer', { agent: 'PlanStep', writes: ['output.txt'] })])
+      )
+      .then((state) => {
+        replacementApplied = true
+        return state
+      })
+    await waitFor(() => runner.stopped.length === 2)
+    assert.equal(executor.get('plan-1')?.steps['old-a']?.agentRunId, first.runId)
+    assert.equal(executor.get('plan-1')?.steps['old-b']?.agentRunId, second.runId)
+    assert.equal(runner.runs.length, 3, 'the approved writer must not launch early')
+    await assert.rejects(
+      executor.start(spec([step('competing')]), 'session-1'),
+      /previous plan|confirm/i
+    )
+    assert.equal((await executor.start(spec([step('independent')]), 'session-2')).status, 'running')
+
+    first.result.resolve({ ok: false, cancelled: true, error: 'cancelled' })
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    assert.equal(replacementApplied, false)
+    assert.equal(runner.runs.length, 4, 'one confirmed terminal is not enough')
+    second.result.resolve({ ok: true, report: completed('Old result arrived after cancellation') })
+    const applied = await replacement
+    assert.equal(applied.replans, 1)
+    assert.equal(applied.steps['old-a'], undefined)
+    assert.equal(applied.steps['old-b'], undefined)
+    assert.equal(applied.steps.writer?.status, 'running')
+    assert.match(runner.runs.at(-1)!.input.task, /Step writer/u)
+  })
+}
+
+test('Stop supersedes a replacement whose approval record is still being written', async () => {
+  const runner = new FakeRunner()
+  const persisting = deferred<void>()
+  const persisted = deferred<void>()
+  const executor = createPlanExecutor({
+    runner,
+    store: {
+      async write(state) {
+        if (!state.approvedReplacement) return
+        persisting.resolve()
+        await persisted.promise
+      }
+    },
+    events: { emit: () => undefined },
+    clock: () => BASE_TIME,
+    ids: () => 'plan-1'
+  })
+  await executor.start(spec([step('fail'), step('old')]), 'session-1')
+  runner.runs[0]!.result.resolve({
+    ok: true,
+    report: { status: 'blocked', text: 'blocked', missingInputs: ['key'], structured: true }
+  })
+  await waitFor(() => executor.get('plan-1')?.status === 'paused')
+  const rejected = assert.rejects(
+    executor.replaceRemainingSteps(
+      'plan-1',
+      spec([step('fail'), step('writer', { agent: 'PlanStep' })])
+    ),
+    /stop superseded/i
+  )
+  await persisting.promise
+  const stopping = executor.stop('plan-1')
+  persisted.resolve()
+  await rejected
+  assert.equal((await stopping).stopRequested, true)
+  assert.equal(runner.runs.length, 2)
+  assert.equal(runner.stopped.length, 1)
+  runner.runs[1]!.result.resolve({ ok: false, cancelled: true, error: 'cancelled' })
+  await waitFor(() => executor.get('plan-1')?.status === 'stopped')
+  assert.equal(executor.get('plan-1')?.replans, 0)
+  assert.equal(runner.runs.length, 2)
+})
+
 test('executor preserves unaffected running steps and stops only removed or modified ones', async () => {
   const runner = new FakeRunner()
   const executor = makeExecutor(runner)
@@ -305,9 +398,18 @@ test('executor preserves unaffected running steps and stops only removed or modi
     step('edit', { instructions: 'Updated edit instructions' }),
     step('after-keep', { dependsOn: ['keep'] })
   ])
-  const replaced = await executor.replaceRemainingSteps('plan-1', nextSpec)
+  const replacing = executor.replaceRemainingSteps('plan-1', nextSpec)
+  await waitFor(() => runner.stopped.length === 2)
+  assert.equal(runner.runs.length, 4)
+  dropRun!.result.resolve({ ok: false, cancelled: true, error: 'aborted' })
+  editRun!.result.resolve({ ok: false, error: 'stale failure' })
+  await waitFor(() => executor.get('plan-1')?.steps.edit?.status === 'cancelled')
+  assert.equal(runner.runs.length, 4, 'the unaffected reader must also finish')
+  keepRun!.result.resolve({ ok: true, report: completed('keep ok') })
+  const replaced = await replacing
   assert.equal(replaced.status, 'running')
-  assert.equal(replaced.steps.keep?.status, 'running')
+  assert.equal(replaced.steps.keep?.status, 'done')
+  assert.match(replaced.steps.keep?.report?.text ?? '', /keep ok/u)
   assert.equal(replaced.steps.keep?.agentRunId, keepRun!.runId)
   assert.equal(replaced.steps.drop, undefined)
   assert.equal(replaced.steps.edit?.status, 'running')
@@ -323,16 +425,10 @@ test('executor preserves unaffected running steps and stops only removed or modi
   const relaunchedEditRun = runner.runs[4]!
   assert.match(relaunchedEditRun.input.task, /Updated edit instructions/u)
 
-  // Late completions from stopped runs must be ignored.
-  dropRun!.result.resolve({ ok: false, cancelled: true, error: 'aborted' })
-  editRun!.result.resolve({ ok: false, error: 'stale failure' })
-  await new Promise<void>((resolve) => setImmediate(resolve))
+  // The discarded old failure did not affect the new edited step.
   assert.equal(executor.get('plan-1')?.status, 'running')
   assert.equal(executor.get('plan-1')?.steps.edit?.status, 'running')
 
-  // Preserved running step finishes and unblocks its new dependent.
-  keepRun!.result.resolve({ ok: true, report: completed('keep ok') })
-  await waitFor(() => runner.runs.length === 6)
   const afterKeepRun = runner.runs[5]!
   assert.match(afterKeepRun.input.task, /Step after-keep/u)
 
@@ -445,23 +541,18 @@ test('service allows replanning with parallel running steps, exposes previewRepl
   })
   assert.equal(await service.previewReplanImpact('phi-1', 'wrong-id', proposed), null)
 
-  const applied = await service.applyApprovedReplan(
-    'phi-1',
-    'runtime-1',
-    request.requestId,
-    proposed
-  )
-  assert.equal(applied.steps.keep?.status, 'running')
+  const applying = service.applyApprovedReplan('phi-1', 'runtime-1', request.requestId, proposed)
+  await waitFor(() => stopped.includes('agent-3'))
+  waiters.get('agent-3')!({ id: 'agent-3', state: 'cancelled' })
+  waiters.get('agent-2')!({ id: 'agent-2', state: 'done', report: 'Retained reader result' })
+  const applied = await applying
+  assert.equal(applied.steps.keep?.status, 'done')
   assert.equal(applied.steps.drop, undefined)
   assert.equal(applied.steps.replacement?.status, 'running')
   assert.deepEqual([...new Set(stopped)], ['agent-3'])
 
   const stoppedRun = await service.stop('phi-1', 'plan-svc')
   assert.equal(stoppedRun.status, 'paused')
-  waiters.get(applied.steps.keep!.agentRunId!)!({
-    id: applied.steps.keep!.agentRunId!,
-    state: 'cancelled'
-  })
   waiters.get(applied.steps.replacement!.agentRunId!)!({
     id: applied.steps.replacement!.agentRunId!,
     state: 'cancelled'

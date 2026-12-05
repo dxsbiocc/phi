@@ -1,4 +1,4 @@
-import type { AgentRunCompletions } from './execution/agent-run-completions'
+import type { AgentRunCompletion, AgentRunCompletions } from './execution/agent-run-completions'
 import type { PlanExecutorClock, PlanExecutorIds } from './execution/plan-executor'
 import type { RemotePlanWorkspaceTarget } from './execution/workspace-step-verifier'
 import type { PlanSpecValidationResult } from './model/plan-spec'
@@ -52,7 +52,7 @@ export interface PlanRunServiceDependencies<StoredEvent extends Record<string, u
   enableCrossStepContextChecks?: boolean
   requiresDurableLaunch?(phiSessionId: string): boolean
   enterReplanMode?(runtimeSessionId: string, requestId: string): Promise<unknown>
-  exitReplanMode?(runtimeSessionId: string, requestId: string): Promise<boolean>
+  exitReplanMode?(runtimeSessionId: string, requestId: string, stopDraft?: true): Promise<boolean>
   timeline: {
     append(sessionId: string, event: TimelineEvent): StoredEvent
     broadcast(sessionId: string, event: StoredEvent, state: PlanRunState): void
@@ -132,7 +132,8 @@ export interface PlanRunService {
   releaseSettledLaunches(
     phiSessionId: string,
     settled: (requestId: string) => boolean,
-    childSettled: (requestId: string, agentRunId: string) => boolean
+    childSettled: (requestId: string, agentRunId: string) => boolean,
+    childCompletion: (requestId: string, agentRunId: string) => AgentRunCompletion | undefined
   ): Promise<void>
   /** Evaluates upstream input staleness for a historical or active plan run (R15). */
   inspectStaleness(phiSessionId: string, runId: string): Promise<PlanStalenessReport | null>

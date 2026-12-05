@@ -50,6 +50,13 @@ export function json(value: unknown): JsonValue {
   return value === undefined ? null : (JSON.parse(JSON.stringify(value)) as JsonValue)
 }
 
+function wirePlanRun(run: PlanRunState | null): PlanRunState | null {
+  if (!run?.approvedReplacement) return run
+  const visible = { ...run }
+  delete visible.approvedReplacement
+  return visible
+}
+
 function createAgentRunHandlers(
   agentRuns: KernelAgentRunCoordinator,
   loaded: (value: string | undefined) => string
@@ -116,9 +123,10 @@ export function createPlanAgentHandlers(options: Options): KernelMethodHandlers 
     async 'planRuns.list'(_params, context, request) {
       const runs = await options.plans.list(loaded(request.sessionId))
       return json(
-        isLegacyPeer(context)
+        (isLegacyPeer(context)
           ? runs.filter((run) => run.spec.version === LEGACY_PLAN_SPEC_VERSION)
           : runs
+        ).map(wirePlanRun)
       )
     },
     async 'planRuns.get'(params, context, request) {
@@ -127,7 +135,7 @@ export function createPlanAgentHandlers(options: Options): KernelMethodHandlers 
         (params as { runId: string }).runId
       )
       if (isLegacyPeer(context)) assertLegacyPlanVersion(run)
-      return json(run)
+      return json(wirePlanRun(run))
     },
     async 'planRuns.retryStep'(params, _context, request) {
       const input = params as { runId: string; stepId: string; guidance?: string }
