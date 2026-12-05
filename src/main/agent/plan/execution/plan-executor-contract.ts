@@ -76,10 +76,7 @@ export interface PlanExecutor {
   recover(state: PlanRunState): Promise<PlanRunState>
   /** Stops launches for a session whose runtime is shutting down. */
   suspendSession(sessionId: string): Promise<void>
-  /**
-   * Marks the session's running and launching steps interrupted without counting an attempt,
-   * pauses their runs, and ignores the cancellation completions that follow.
-   */
+  /** Pauses plans for cancellation and keeps durable child ownership until confirmed terminal. */
   interruptRunningSteps(sessionId: string): Promise<void>
   /** Records that an unknown launch provably has no live child, making it interrupted. */
   confirmLaunchQuiescent(runId: string, stepId: string, requestId: string): Promise<PlanRunState>

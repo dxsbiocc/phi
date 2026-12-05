@@ -9,6 +9,7 @@ import type { KernelCallContext, KernelMethodHandler } from '../src/kernel/proto
 import { createWorkerKernelAdapter } from '../src/kernel/worker'
 import type { PlanRunState, PlanSpec } from '../src/shared/planRunTypes'
 import { createPlanRunState, reducePlanRun } from '../src/main/agent/plan/model/plan-run-state'
+import { agentRunCompletions } from '../src/main/agent/plan/execution/agent-run-completions'
 import { readPlanRun, writePlanRun } from '../src/main/agent/plan/persistence/plan-run-store'
 
 const context: KernelCallContext = {
@@ -272,7 +273,7 @@ async function startRetriedPlan(
   return started as unknown as PlanRunState
 }
 
-test('session.abort interrupts a running plan step instead of retrying it', async () => {
+test('session.abort records interruption after a child completes instead of retrying it', async () => {
   const root = mkdtempSync(join(tmpdir(), 'phi-kernel-plan-abort-'))
   const cwd = join(root, 'project')
   const agentDir = join(root, 'agent')
@@ -318,6 +319,12 @@ test('session.abort interrupts a running plan step instead of retrying it', asyn
       request('session.abort', created.sessionId)
     )
 
+    const uncertain = readPlanRun(created.sessionId, planRunId, agentDir)
+    assert.equal(uncertain?.steps.slow?.status, 'unknown')
+    assert.equal(uncertain?.steps.slow?.agentRunId, starts[0])
+    agentRunCompletions.deliver(created.sessionId, { id: starts[0], state: 'cancelled' })
+    await new Promise<void>((resolve) => setImmediate(resolve))
+
     const aborted = (await handler(adapter.handlers, 'planRuns.get')(
       { runId: planRunId },
       context,
@@ -334,7 +341,7 @@ test('session.abort interrupts a running plan step instead of retrying it', asyn
   }
 })
 
-test('closeAll interrupts a running plan step and keeps the session suspended', async () => {
+test('closeAll preserves the unresolved child identity when no terminal event was received', async () => {
   const root = mkdtempSync(join(tmpdir(), 'phi-kernel-plan-close-all-'))
   const cwd = join(root, 'project')
   const agentDir = join(root, 'agent')
@@ -357,7 +364,7 @@ test('closeAll interrupts a running plan step and keeps the session suspended', 
         return { runId }
       }
       if (method === 'session.dispose') {
-        // Disposal runs after stopAll, so the interruption must already be recorded.
+        // The worker stub never reports a child terminal event.
         atDispose.state = readPlanRun(String(input.sessionId), planRunId, agentDir)
       }
       return undefined
@@ -381,13 +388,15 @@ test('closeAll interrupts a running plan step and keeps the session suspended', 
     await adapter.closeAll()
 
     assert.equal(atDispose.state?.status, 'paused')
-    assert.equal(atDispose.state?.steps.slow?.status, 'interrupted')
+    assert.equal(atDispose.state?.steps.slow?.status, 'unknown')
     assert.equal(atDispose.state?.steps.slow?.attempts, 3)
     const closed = readPlanRun(created.sessionId, planRunId, agentDir)
     assert.equal(closed?.status, 'paused')
-    assert.equal(closed?.steps.slow?.status, 'interrupted')
+    assert.equal(closed?.steps.slow?.status, 'unknown')
+    assert.equal(closed?.steps.slow?.agentRunId, starts[0])
+    assert.equal(closed?.steps.slow?.requestId, running.steps.slow?.requestId)
     assert.equal(closed?.steps.slow?.attempts, 3)
-    assert.deepEqual(closed?.pause, { reason: 'interrupted', stepId: 'slow' })
+    assert.deepEqual(closed?.pause, { reason: 'unknown', stepId: 'slow' })
     assert.equal(starts.length, 1, 'no automatic retry during shutdown')
   } finally {
     rmSync(root, { recursive: true, force: true })

@@ -7,6 +7,7 @@ import test, { type TestContext } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { resolveBunExecutable } from '../src/main/agent/engine/bun-executable'
+import type { AgentRunResult } from '../src/main/agent/agents/runner'
 import { environmentRequestQuestion } from '../src/main/agent/content/env-request'
 import {
   PLAN_ACTION_ERROR_MESSAGES,
@@ -17,7 +18,11 @@ import {
 import { createPlanAgentHandlers } from '../src/kernel/worker/plan-agent-handlers'
 import { createWorkerKernelAdapter } from '../src/kernel/worker'
 import type { KernelCallContext, KernelMethodHandler } from '../src/kernel/protocol'
-import type { KernelRequestFrame, ModelAccessConfigureParams } from '../src/shared/kernel-protocol'
+import type {
+  JsonValue,
+  KernelRequestFrame,
+  ModelAccessConfigureParams
+} from '../src/shared/kernel-protocol'
 import {
   kernelErrorPresentation,
   localizeKernelError
@@ -53,6 +58,116 @@ const sessionRuntimeModule = bunRuntime
 const sessionStateModule = bunRuntime
   ? await import('../src/main/agent/engine/in-process/state')
   : undefined
+
+bunIt('failed chat abort retains Plan children until the last terminal receipt', async () => {
+  const { KernelPlanCoordinator } = await import('../src/kernel/plans/coordinator')
+  const { KernelAgentRunCoordinator } = await import('../src/kernel/agent-runs/coordinator')
+  const { AgentRunRegistry } = await import('../src/main/agent/agents/registry')
+  const planCoordinators: InstanceType<typeof KernelPlanCoordinator>[] = []
+  const agentCoordinators: InstanceType<typeof KernelAgentRunCoordinator>[] = []
+  const openPlans = KernelPlanCoordinator.prototype.openSession
+  const openAgents = KernelAgentRunCoordinator.prototype.openSession
+  KernelPlanCoordinator.prototype.openSession = function (...args) {
+    planCoordinators.push(this)
+    return openPlans.apply(this, args)
+  }
+  KernelAgentRunCoordinator.prototype.openSession = function (...args) {
+    agentCoordinators.push(this)
+    return openAgents.apply(this, args)
+  }
+  const root = mkdtempSync(join(tmpdir(), 'phi-chat-abort-fence-'))
+  const cwd = join(root, 'project')
+  mkdirSync(cwd)
+  let registry: InstanceType<typeof AgentRunRegistry>
+  const results = new Map<string, PromiseWithResolvers<AgentRunResult>>()
+  const adapter = createWorkerKernelAdapter({
+    agentDir: join(root, 'agent'),
+    acquireSessionLockGuard: () => ({ acquired: true, release: () => undefined }),
+    callWorker: async (method, params) => {
+      if (method === 'agentRuns.list') return registry.list()
+      if (method === 'agentRun.stop') throw new Error('injected cancellation failure')
+      if (method !== 'agentRun.start') return {}
+      const input = params as { requestId: string; agent: string; task: string }
+      const run = await registry.start({
+        ...input,
+        background: true,
+        origin: 'host',
+        runner: ({ runId }) => {
+          assert.ok(runId)
+          const result = Promise.withResolvers<AgentRunResult>()
+          results.set(runId, result)
+          return result.promise
+        }
+      })
+      return { runId: run.id }
+    }
+  })
+  const call = (method: string, params: JsonValue, sessionId?: string): unknown =>
+    (adapter.handlers[method] as KernelMethodHandler)(params, context, request(method, sessionId))
+  const spec = {
+    version: 2 as const,
+    goal: 'Check two independent read steps',
+    steps: ['first', 'second'].map((id) => ({
+      id,
+      title: id,
+      instructions: 'Read the fixture',
+      acceptance: 'Read complete',
+      dependsOn: [],
+      agent: 'PlanInspect' as const
+    }))
+  }
+  const result = { text: 'Fixture child has ended', toolCalls: 0 }
+  try {
+    const { sessionId } = (await call('session.create', {
+      cwd,
+      model: { provider: 'fixture', id: 'fixture' },
+      sessionManager: { kind: 'memory' }
+    })) as { sessionId: string }
+    const [plans] = planCoordinators
+    const [agentRuns] = agentCoordinators
+    assert.ok(plans && agentRuns)
+    registry = new AgentRunRegistry({ admission: agentRuns.admission(sessionId) })
+    registry.subscribe(agentRuns.listener(sessionId))
+    const plan = await plans.approved(sessionId, spec)
+    const children = registry.list()
+    assert.equal(children.length, 2)
+    assert.ok(children.every((child) => child.state === 'running'))
+
+    await assert.rejects(async () => call('session.abort', {}, sessionId), /injected cancellation/)
+    const stopped = (await call('planRuns.stop', { runId: plan.id }, sessionId)) as {
+      status: string
+    }
+    assert.equal(stopped.status, 'paused')
+    await assert.rejects(plans.approved(sessionId, spec), /wait|reconcil/i)
+    assert.equal(registry.list().length, 2)
+
+    const stepIds = ['first', 'second']
+    for (const [index, child] of children.entries()) {
+      const stepId = stepIds.find((id) => plan.steps[id].agentRunId === child.id)
+      assert.ok(stepId)
+      const completion = results.get(child.id)
+      assert.ok(completion)
+      completion.resolve(result)
+      const deadline = Date.now() + 2_000
+      while ((await plans.get(sessionId, plan.id))?.steps[stepId].status !== 'cancelled') {
+        assert.ok(Date.now() < deadline, 'terminal receipt did not settle the Plan child')
+        await new Promise<void>((resolve) => setTimeout(resolve, 5))
+      }
+      if (index === 0) {
+        assert.equal((await plans.get(sessionId, plan.id))?.status, 'paused')
+        await assert.rejects(plans.approved(sessionId, spec), /wait|reconcil/i)
+      }
+    }
+    assert.equal((await plans.get(sessionId, plan.id))?.status, 'stopped')
+    assert.equal((await plans.approved(sessionId, spec)).status, 'running')
+  } finally {
+    for (const child of results.values()) child.resolve(result)
+    await adapter.closeAll().catch(() => undefined)
+    KernelPlanCoordinator.prototype.openSession = openPlans
+    KernelAgentRunCoordinator.prototype.openSession = openAgents
+    rmSync(root, { recursive: true, force: true })
+  }
+})
 
 const context: KernelCallContext = {
   controllerGeneration: 1,

@@ -873,7 +873,7 @@ for (const stopRequested of [true, false]) {
   })
 }
 
-test('a cancelled child after session interruption is ignored instead of retried', async () => {
+test('a session interruption waits for the running child before recording interruption', async () => {
   const agentDir = mkdtempSync(join(tmpdir(), 'phi-kernel-plan-interrupt-'))
   const sessionId = 'kernel-interrupt-session'
   const starts: Array<{ runId: string }> = []
@@ -912,6 +912,13 @@ test('a cancelled child after session interruption is ignored instead of retried
     assert.equal(run.steps.only?.status, 'running')
 
     await coordinator.interruptRunningSteps(sessionId)
+    const pending = readPlanRun(sessionId, run.id, agentDir)
+    assert.equal(pending?.status, 'paused')
+    assert.equal(pending?.steps.only?.status, 'unknown')
+    assert.equal(pending?.steps.only?.requestId, run.steps.only?.requestId)
+    assert.equal(pending?.steps.only?.agentRunId, starts[0]?.runId)
+    await assert.rejects(coordinator.approved(sessionId, single), /reconcile the previous plan/i)
+
     agentRunCompletions.deliver(sessionId, {
       id: starts[0]!.runId,
       state: 'cancelled',

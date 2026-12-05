@@ -560,8 +560,8 @@ export function createWorkerKernelAdapter(
           ? request.runId
           : activeRuns.get(sessionId)
       if (activeRunId) cancelledRuns.add(activeRunId)
-      // Plan children are kernel-owned. Mark their steps interrupted before stopAll
-      // cancels them, or the executor will treat cancellation as a failed attempt.
+      // Pause the Plan before requesting cancellation. Keep child ownership
+      // until its terminal receipt so an unconfirmed stop cannot free the session.
       // Start the main abort concurrently and bound child cancellation waits so a
       // stuck child process cannot stall Stop for 30+ seconds.
       const stopChildren = plans

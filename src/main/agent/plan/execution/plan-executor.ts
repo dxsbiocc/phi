@@ -93,7 +93,7 @@ function requireState(runtime: Runtime, runId: string): PlanRunState {
 class PlanExecutorImplementation implements PlanExecutor {
   private readonly runtime: Runtime = { states: new Map(), queues: new Map(), active: new Map() }
   private readonly suspendedSessions = new Set<string>()
-  private readonly interruptingSessions = new Set<string>()
+  private readonly interruptingSessions = new Map<string, number>()
   private readonly persistedTerminalRuns = new Set<string>()
   private readonly stopRequests = new Map<string, Promise<PlanRunState>>()
   private readonly replacements = new Map<string, PromiseWithResolvers<PlanRunState>>()
@@ -304,6 +304,13 @@ class PlanExecutorImplementation implements PlanExecutor {
       : candidate
   }
 
+  private awaitingCancellation(state: PlanRunState, stepId: string): boolean {
+    return (
+      this.stopRequests.has(state.id) ||
+      (this.interruptingSessions.has(state.sessionId) && Boolean(state.steps[stepId]?.requestId))
+    )
+  }
+
   private settle(
     runId: string,
     stepId: string,
@@ -316,7 +323,7 @@ class PlanExecutorImplementation implements PlanExecutor {
         const active = this.runtime.active.get(runId)?.get(stepId)
         const state = this.runtime.states.get(runId)
         if (!active || active.agentRunId !== agentRunId || !state) return state
-        if (rejected && this.stopRequests.has(runId)) return state
+        if (rejected && this.awaitingCancellation(state, stepId)) return state
         if (state.approvedReplacement)
           return this.settleReplacementChild(state, stepId, active, outcome, rejected)
         if (this.needsChildConfirmation(state, stepId, outcome))
@@ -324,7 +331,10 @@ class PlanExecutorImplementation implements PlanExecutor {
         this.runtime.active.get(runId)?.delete(stepId)
         if (!this.canSettleStepStatus(state, stepId, outcome)) return state
         const at = clockNow(this.deps.clock)
-        if (this.suspendedSessions.has(state.sessionId)) {
+        if (
+          this.interruptingSessions.has(state.sessionId) ||
+          this.suspendedSessions.has(state.sessionId)
+        ) {
           return this.apply(runId, { type: 'step_interrupted', stepId, at }, false)
         }
         return this.apply(runId, await this.outcomeEvent(state, stepId, outcome, at))
@@ -572,6 +582,8 @@ class PlanExecutorImplementation implements PlanExecutor {
   }
 
   private assertNoUnconfirmedStop(sessionId: string): void {
+    if (this.interruptingSessions.has(sessionId))
+      throw new Error('Wait for the previous plan interruption before starting a new plan.')
     for (const state of this.runtime.states.values()) {
       if (state.sessionId !== sessionId || !['running', 'paused'].includes(state.status)) continue
       if (state.stopRequested || this.stopRequests.has(state.id)) {
@@ -757,7 +769,7 @@ class PlanExecutorImplementation implements PlanExecutor {
 
   async interruptRunningSteps(sessionId: string): Promise<void> {
     // Block scheduling immediately, including a schedule pass already in progress.
-    this.interruptingSessions.add(sessionId)
+    this.interruptingSessions.set(sessionId, (this.interruptingSessions.get(sessionId) ?? 0) + 1)
     try {
       const runIds = [...this.runtime.states.values()]
         .filter((state) => state.sessionId === sessionId)
@@ -777,11 +789,23 @@ class PlanExecutorImplementation implements PlanExecutor {
             for (const stepId of Object.keys(state.steps)) {
               const step = this.runtime.states.get(runId)?.steps[stepId]
               if (!step || (step.status !== 'running' && step.status !== 'launching')) continue
-              await this.apply(
-                runId,
-                { type: 'step_interrupted', stepId, at: clockNow(this.deps.clock) },
-                false
-              )
+              const at = clockNow(this.deps.clock)
+              if (step.requestId) {
+                // Aborting the conversation requests child cancellation. Only the
+                // original child's terminal event or receipt can release its ownership.
+                await this.apply(
+                  runId,
+                  {
+                    type: 'step_launch_unknown',
+                    stepId,
+                    requestId: step.requestId,
+                    at
+                  },
+                  false
+                )
+                continue
+              }
+              await this.apply(runId, { type: 'step_interrupted', stepId, at }, false)
               // The cancelled child completion must not settle an interrupted step.
               this.runtime.active.get(runId)?.delete(stepId)
             }
@@ -789,7 +813,9 @@ class PlanExecutorImplementation implements PlanExecutor {
         )
       )
     } finally {
-      this.interruptingSessions.delete(sessionId)
+      const remaining = (this.interruptingSessions.get(sessionId) ?? 1) - 1
+      if (remaining) this.interruptingSessions.set(sessionId, remaining)
+      else this.interruptingSessions.delete(sessionId)
     }
   }
 
