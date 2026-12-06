@@ -395,28 +395,52 @@ export function PermissionSettingsSection({
                         }}
                       >
                         <ToggleButton value="ask">
-                          <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
-                            <AskPermissionIcon fontSize="small" />
-                            <Typography component="span" variant="body2" noWrap>
-                              {settingsUi.ask}
-                            </Typography>
-                          </Stack>
+                          <Tooltip title={PERMISSION_MODE_DETAILS.ask.description} enterDelay={400}>
+                            <Stack
+                              direction="row"
+                              spacing={0.75}
+                              sx={{ alignItems: 'center', width: '100%', justifyContent: 'center' }}
+                            >
+                              <AskPermissionIcon fontSize="small" />
+                              <Typography component="span" variant="body2" noWrap>
+                                {settingsUi.ask}
+                              </Typography>
+                            </Stack>
+                          </Tooltip>
                         </ToggleButton>
                         <ToggleButton value="auto">
-                          <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
-                            <AutoPermissionIcon fontSize="small" />
-                            <Typography component="span" variant="body2" noWrap>
-                              {settingsUi.auto}
-                            </Typography>
-                          </Stack>
+                          <Tooltip
+                            title={PERMISSION_MODE_DETAILS.auto.description}
+                            enterDelay={400}
+                          >
+                            <Stack
+                              direction="row"
+                              spacing={0.75}
+                              sx={{ alignItems: 'center', width: '100%', justifyContent: 'center' }}
+                            >
+                              <AutoPermissionIcon fontSize="small" />
+                              <Typography component="span" variant="body2" noWrap>
+                                {settingsUi.auto}
+                              </Typography>
+                            </Stack>
+                          </Tooltip>
                         </ToggleButton>
                         <ToggleButton value="full" sx={{ color: 'error.main' }}>
-                          <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
-                            <FullPermissionIcon fontSize="small" />
-                            <Typography component="span" variant="body2" noWrap>
-                              {settingsUi.fullAccess}
-                            </Typography>
-                          </Stack>
+                          <Tooltip
+                            title={PERMISSION_MODE_DETAILS.full.description}
+                            enterDelay={400}
+                          >
+                            <Stack
+                              direction="row"
+                              spacing={0.75}
+                              sx={{ alignItems: 'center', width: '100%', justifyContent: 'center' }}
+                            >
+                              <FullPermissionIcon fontSize="small" />
+                              <Typography component="span" variant="body2" noWrap>
+                                {settingsUi.fullAccess}
+                              </Typography>
+                            </Stack>
+                          </Tooltip>
                         </ToggleButton>
                       </ToggleButtonGroup>
                     </Box>
@@ -499,14 +523,6 @@ export function PermissionSettingsSection({
                       </Select>
                     </Box>
                   </Box>
-
-                  <Typography
-                    variant="body2"
-                    color={project.permissionMode === 'full' ? 'error.main' : 'text.secondary'}
-                    sx={{ mt: 1.25 }}
-                  >
-                    {details.description}
-                  </Typography>
                 </Box>
               )
             })}

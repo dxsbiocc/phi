@@ -177,7 +177,7 @@ class AgentSessionCreationService<
     return [
       '<phi_notebook_runtime>',
       'This Phi project can operate .ipynb notebooks through the built-in notebook_* tools.',
-      'When the user asks to read, edit, save, or run a notebook, use notebook_list, notebook_read, notebook_insert_cell, notebook_update_cell, notebook_delete_cell, notebook_run_cell, and notebook_save instead of shell-editing the .ipynb JSON by default.',
+      'When the user asks to create, read, edit, save, or run a notebook—or when multi-round interactive exploration of large in-memory objects warrants a persistent kernel—use notebook_list, notebook_create, notebook_read, notebook_insert_cell, notebook_update_cell, notebook_delete_cell, notebook_run_cell, and notebook_save instead of hand-writing or shell-editing the .ipynb JSON.',
       'Notebook execution must use the Phi app-managed Jupyter Server registered for this project. Do not assume, probe, or instruct the user to restart JupyterLab on localhost:8888.',
       `Project: ${project.name ?? project.workingDirectory}`,
       `Project cwd: ${project.workingDirectory}`,

@@ -120,7 +120,8 @@ export type AppDialogsProps = {
   onCreateProject: (
     name: string,
     workingDirectory: string,
-    permissionMode: PermissionMode
+    permissionMode: PermissionMode,
+    memoryEnabled?: boolean
   ) => Promise<void>
   onCreateRemoteProject: (input: RemoteProjectCreateInput) => Promise<void>
 

@@ -229,7 +229,7 @@ function completeToolItem(
     ...(isNotebookToolName(current.toolName)
       ? { notebook: extractNotebookToolSummary(event.result) ?? current.notebook }
       : {}),
-    ...(isTodoToolName(current.toolName)
+    ...(isTodoToolName(current.toolName) && !event.isError
       ? { todo: extractTodoSnapshot(event.result) ?? current.todo }
       : {}),
     status: event.isError ? 'error' : 'done',

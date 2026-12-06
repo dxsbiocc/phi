@@ -671,7 +671,8 @@ export interface RendererApi
   createProject: (
     name: string,
     workingDirectory: string,
-    permissionMode: PermissionMode
+    permissionMode: PermissionMode,
+    memoryEnabled?: boolean
   ) => Promise<Project>
   createRemoteProject: (input: RemoteProjectCreateInput) => Promise<Project>
   retryRemoteProjectConnection: (

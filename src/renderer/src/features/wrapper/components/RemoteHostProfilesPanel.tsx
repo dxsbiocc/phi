@@ -412,17 +412,21 @@ export function RemoteHostProfilesPanel({
                   </IconButton>
                 </span>
               </Tooltip>
-              <Button
-                aria-label={remoteSetupCopy.addServer}
-                variant="contained"
-                size="small"
-                startIcon={<GoPlus aria-hidden="true" />}
-                disabled={busy}
-                onClick={onOpenAdd}
-                sx={{ minHeight: 44, px: 2 }}
-              >
-                {remoteSetupCopy.addServer}
-              </Button>
+              <Tooltip title={remoteSetupCopy.addServer} enterDelay={400}>
+                <span>
+                  <Button
+                    aria-label={remoteSetupCopy.addServer}
+                    variant="contained"
+                    size="small"
+                    startIcon={<GoPlus aria-hidden="true" />}
+                    disabled={busy}
+                    onClick={onOpenAdd}
+                    sx={{ minHeight: 44, px: 2 }}
+                  >
+                    {remoteSetupCopy.add}
+                  </Button>
+                </span>
+              </Tooltip>
             </Stack>
           </Stack>
 

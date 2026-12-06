@@ -20,6 +20,7 @@ test('Phi library and notebook tools use provider-compatible underscore names', 
   ])
   assert.deepEqual(NOTEBOOK_TOOL_NAMES, [
     'notebook_list',
+    'notebook_create',
     'notebook_read',
     'notebook_insert_cell',
     'notebook_update_cell',

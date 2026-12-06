@@ -34,6 +34,8 @@ test('app settings provide general preference defaults', () => {
   withTempAgentDir((agentDir) => {
     assert.deepEqual(readAppSettings(agentDir), {
       uiLanguage: 'en',
+      themePalette: 'minimal',
+      themeMode: 'system',
       noProjectTaskFolder: join(agentDir, 'workspace'),
       allowExternalFileRead: false,
       preventSleepDuringRuns: DEFAULT_PREVENT_SLEEP_DURING_RUNS,
@@ -66,6 +68,8 @@ test('app settings update general preferences while preserving unknown fields', 
 
     assert.deepEqual(settings, {
       uiLanguage: 'en',
+      themePalette: 'minimal',
+      themeMode: 'system',
       noProjectTaskFolder,
       allowExternalFileRead: true,
       preventSleepDuringRuns: true,
@@ -78,6 +82,24 @@ test('app settings update general preferences while preserving unknown fields', 
     assert.equal(raw.noProjectTaskFolder, noProjectTaskFolder)
     assert.equal(raw.allowExternalFileRead, true)
     assert.equal(existsSync(noProjectTaskFolder), true)
+  })
+})
+
+test('theme palette and mode persist and reject unsupported values', () => {
+  withTempAgentDir((agentDir) => {
+    const updated = updateAppSettings({ themePalette: 'plotdb', themeMode: 'dark' }, agentDir)
+    assert.equal(updated.themePalette, 'plotdb')
+    assert.equal(updated.themeMode, 'dark')
+    assert.equal(readAppSettings(agentDir).themePalette, 'plotdb')
+    assert.equal(readAppSettings(agentDir).themeMode, 'dark')
+    assert.throws(
+      () => updateAppSettings({ themePalette: 'unknown-palette' }, agentDir),
+      /Unsupported theme palette/
+    )
+    assert.throws(
+      () => updateAppSettings({ themeMode: 'sepia' }, agentDir),
+      /Unsupported theme mode/
+    )
   })
 })
 

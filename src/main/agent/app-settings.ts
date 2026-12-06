@@ -10,6 +10,12 @@ import {
   systemUiLanguage
 } from '../../shared/uiLanguage'
 import {
+  isThemeMode,
+  isThemePaletteId,
+  normalizeThemeMode,
+  normalizeThemePaletteId
+} from '../../shared/themePaletteTypes'
+import {
   DEFAULT_ALLOW_EXTERNAL_FILE_READ,
   DEFAULT_FILE_OPEN_CONVERSATION_LAYOUT,
   DEFAULT_NEXT_ACTION_SUGGESTIONS_ENABLED,
@@ -77,6 +83,8 @@ function hasOwnSetting(raw: Record<string, unknown>, key: keyof PhiAppSettingsPa
 function appSettingsFromRaw(raw: Record<string, unknown>, agentDir: string): PhiAppSettings {
   return {
     uiLanguage: normalizeUiLanguage(raw.uiLanguage, defaultUiLanguage),
+    themePalette: normalizeThemePaletteId(raw.themePalette),
+    themeMode: normalizeThemeMode(raw.themeMode),
     noProjectTaskFolder: normalizeNoProjectTaskFolder(raw.noProjectTaskFolder, agentDir),
     allowExternalFileRead: booleanSetting(
       raw.allowExternalFileRead,
@@ -144,6 +152,16 @@ export function updateAppSettings(patch: unknown, agentDir = getPhiAgentDir()): 
   if (hasOwnSetting(patch, 'uiLanguage')) {
     if (!isUiLanguage(patch.uiLanguage)) throw new Error('Unsupported interface language')
     nextRaw.uiLanguage = patch.uiLanguage
+  }
+
+  if (hasOwnSetting(patch, 'themePalette')) {
+    if (!isThemePaletteId(patch.themePalette)) throw new Error('Unsupported theme palette')
+    nextRaw.themePalette = patch.themePalette
+  }
+
+  if (hasOwnSetting(patch, 'themeMode')) {
+    if (!isThemeMode(patch.themeMode)) throw new Error('Unsupported theme mode')
+    nextRaw.themeMode = patch.themeMode
   }
 
   if (hasOwnSetting(patch, 'noProjectTaskFolder')) {

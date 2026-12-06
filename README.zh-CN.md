@@ -19,6 +19,12 @@
 
 通用 AI 助手习惯在每一步临场写代码。画一张探索性图表时这很方便，但跑一个要占用集群两天时间的比对流程时，临场拼凑命令和环境就非常危险。Phi 把这两类科研工作明确分开：探索数据时，Agent 在受管 Notebook 里自由编写和运行代码；执行成熟生信方法时，Agent 调用固定源码、带参数与产物契约的工具单元。所有脚本、图表、结果表和运行记录都作为普通文件留在你的项目目录里。
 
+## 系统架构
+
+<p align="center"><img src="assets/readme/system-architecture.svg" alt="Phi 系统架构图：展示研究者、主智能体、带条件步骤校验的计划执行器、内置与插件子智能体、工具层（Nextflow Wrapper、Notebook、技能脚本与 MCP 工具）、Phi Packages 以及本地项目文件与 Wrapper 运行记录之间的数据与控制流" width="100%"></p>
+
+主智能体负责统筹科研任务：既可直接调用可用工具或委派子智能体，也可在经你批准后交由计划执行器按步骤调度并执行输入兼容性与产物核验。来自 [Phi Packages](https://github.com/dxsbiocc/phi-packages) 的领域插件与独立资源包为工作台按需注入专家智能体、受管环境、技能脚本、Nextflow Wrapper 与 MCP 连接器，最终产物与溯源记录统一回写至本地项目目录。
+
 ## 设计理念
 
 - **只在适合临场发挥的地方写新代码。** 探索性分析放在 Jupyter Notebook 中，改一个单元格重跑的成本很低；标准组学流程交给 [Wrapper](#wrapper把成熟方法封装为可组合的固定步骤)，避免手写长命令出错。
@@ -32,9 +38,9 @@
 
 Phi 将成熟的生物信息学与计算生物学工具封装为带版本号的 Nextflow 单元，称为 Wrapper。每个 Wrapper 通过静态清单（`wrapper.yaml`）声明输入、参数和预期主产物，并配有固定的 `main.nf` 入口和默认参数文件。
 
-官方 [Phi Packages](https://github.com/dxsbiocc/phi-packages) 仓库现已收录 **2,207 个 Wrapper**：
+官方 [Phi Packages](https://github.com/dxsbiocc/phi-packages) 仓库现已收录 **2,208 个 Wrapper**：
 
-- **2,073 个单工具模块**：涵盖 FastQC、fastp、STAR、Salmon、DESeq2、BCFtools、GATK，以及 AlphaFold 3、Boltz-2、Protenix、Chai-1、LigandMPNN 等结构预测与蛋白设计工具。
+- **2,074 个单工具模块**：涵盖 FastQC、fastp、STAR、Salmon、DESeq2、BCFtools、GATK，以及 AlphaFold 3、Boltz-2、Protenix、Chai-1、LigandMPNN 等结构预测与蛋白设计工具。
 - **121 个子工作流**：覆盖测序质控修剪、比对去重、变异注释、蛋白结构评估等常见多工具阶段。
 - **13 条完整标准流程**：包含 `nf-core/rna-seq`、`sarek`、`scrnaseq`、`atacseq`、`chipseq`、`methylseq`、`quantms`、`mag`、`ampliseq`、`rnafusion`，以及本地封装的 `cutandrun`、`rnasplice` 和 `protein_binder_design` 全流程。
 
@@ -99,8 +105,8 @@ flowchart TD
 除 Nextflow Wrapper 外，Phi 直接对接 [Phi Packages](https://github.com/dxsbiocc/phi-packages) 官方仓库，提供细分学科分析、科研写作流程与外部公共数据库检索能力：
 
 - **24 个领域专家插件。** 每个插件将专家智能体、工作流技能、带 JSON Schema 输出校验的脚本工具与锁定的 Conda 环境打包为一个整体，覆盖单细胞转录组（Scanpy / Seurat）、空间转录组、scATAC-seq、染色质分析、Bulk RNA-seq、蛋白质组、代谢组、宏基因组、DNA 甲基化、多组学整合、基因组学、统计遗传学、孟德尔随机化、药物基因组学、临床生存与因果推断、临床胚系遗传、蛋白质设计、药物发现、免疫信息学、CRISPR 设计与筛选、分子克隆、湿实验分析、文献知识库与科研绘图。
-- **52 项科研与工具技能。** 包含 19 项独立科研技能（覆盖课题实验设计、统计审查、文献综述、研究溯源核查、论文撰写与润色、审稿回复、基金申请书、论文转演示文稿及流程编写）与 33 项插件内置技能。已有授权的 Office 插件安装可以继续使用。
-- **25 个 MCP 连接器。** 内置 9 个 Phi 自托管生物医学与组学数据网关（含集成 PubTator 3.0 注释的 PubMed、bioRxiv & medRxiv、ClinicalTrials.gov、跨 30+ 公共库的 Omics Sniffer，以及癌症组学、单细胞转录组、表观基因组、蛋白质组和代谢组网关），并支持 Open Targets、cBioPortal、STRING、RCSB PDB、OLS4、BioRender、Notion、Linear、Figma、Canva、Excalidraw、Tavily、SerpApi、Firecrawl、Browser Use 与 Composio。
+- **52 项科研与工具技能。** 包含 19 项独立科研技能（覆盖课题实验设计、统计审查、文献综述、研究溯源核查、论文撰写与润色、审稿回复、基金申请书、论文转演示文稿及流程编写）与 33 项插件内置技能。
+- **31 个 MCP 连接器。** 内置 15 个 Phi 自托管生物医学与组学数据网关（含集成 PubTator 3.0 注释的 PubMed、统一文献检索、bioRxiv & medRxiv、ClinicalTrials.gov、跨 30+ 公共库的 Omics Sniffer，以及癌症组学、单细胞转录组、表观基因组、蛋白质组、代谢组、药物基因组学、临床变异、蛋白结构、基因通路与药物化学网关），并支持 Open Targets、cBioPortal、STRING、RCSB PDB、OLS4、BioRender、Notion、Linear、Figma、Canva、Excalidraw、Tavily、SerpApi、Firecrawl、Browser Use 与 Composio。
 - **对话内按需安装与一键授权。** 当任务需要尚未安装的插件、技能或 MCP 连接器时，Agent 会在对话内直接发起安装申请供你确认；检索外部 `skills.sh` 技能目录及安装第三方 GitHub 技能均执行双阶段安全提醒并固定提交哈希；需要 OAuth 登录或 API Key 的连接器会直接在对话流中弹出授权卡片，无需手动去设置页翻找。
 
 ## 交互式 Notebook、科研规划与可编辑出图
@@ -135,7 +141,7 @@ Visualization（科研绘图）插件从模板库匹配图型后，会先在项�
 
 ### 假设驱动的科学规划与多面板工作台
 
-- **结构化科学计划。** 在“计划”与“规划并执行”模式下，计划支持文献调研决策与引文核验（DOI / PMID / PMCID / arXiv）、竞争性可证伪假设与统计独立重复单元声明、步骤完成后客观文件/表格校验（`file_exists`、`non_empty_file`、`json_valid`、`table_schema`），以及绑定证据哈希的溯源汇总报告。
+- **结构化科学计划。** 在“计划”与“规划并执行”模式下，计划支持文献调研决策与引文核验（DOI / PMID / PMCID / arXiv）、竞争性可证伪假设与统计独立重复单元声明、科学输入兼容性校验（参考基因组版本、矩阵语义、样本对齐）、步骤完成后客观文件/表格校验（`file_exists`、`non_empty_file`、`json_valid`、`table_schema`），以及绑定证据哈希的溯源汇总报告。
 - **围绕对话的完整工作台。** 本地终端、内置网页浏览器、支持冲突检测保存的文件树编辑器、受管环境管理面板与统一后台任务中心都集成在同一界面内。
 - **多会话并发执行。** 全局支持最多 4 个会话同时在后台运行或等待审批，切换项目和会话不会中断后台任务。
 
@@ -166,11 +172,11 @@ Phi 会向你配置的模型服务商和已启用的外部 MCP 服务发送必�
 
 ## 可用状态
 
-Phi **0.2.3** 现已开启**公开测试（Public Beta）**，在 [Releases](https://github.com/dxsbiocc/phi/releases) 页面提供 **macOS（Apple Silicon）**、**Linux x64** 与 **Windows x64** 安装包。可通过 **消息中心** 或 **设置 -> 通用 -> 检查更新** 打开应用内更新弹窗，直接查看版本更新说明、实时下载并校验（SHA-256）新版本安装包并完成替换升级，完整保留 `~/.phi` 中的既有数据。
+Phi 现已开启**公开测试（Public Beta）**，在 [Releases](https://github.com/dxsbiocc/phi/releases) 页面提供 **macOS（Apple Silicon）**、**Linux x64** 与 **Windows x64** 安装包。可通过 **消息中心** 或 **设置 -> 通用 -> 检查更新** 打开应用内更新弹窗，直接查看版本更新说明、实时下载并校验（SHA-256）新版本安装包并完成替换升级，完整保留 `~/.phi` 中的既有数据。
 
 - **macOS Apple Silicon**（`.dmg`、`.zip`）：拖入“应用程序”即可。当前公测构建使用 ad-hoc 签名（暂未启用 Apple Developer ID 公证），首次打开如遇系统拦截，请前往 **系统设置 -> 隐私与安全性** 点击一次“仍要打开”。
 - **Linux x64**（`.AppImage`、`.deb`）：执行 `sudo apt install ./phi_*.deb`，或执行 `chmod +x Phi-*.AppImage` 后直接运行。包内已内置固定版本的 `bun`、`micromamba` 与 `phi-kernel`。
-- **Windows x64**（`.exe` 安装程序）：默认按当前用户安装并支持自选目录（因暂未配置代码签名，Windows SmartScreen 首次运行可能弹出提醒）。本地对话与默认 Python 3.12 Notebook 直接使用内置的 Windows 原生运行时（可在 **设置 -> 环境** 中一键构建）；R 环境、Nextflow 流程及 `pysam`、`harmonypy` 等仅限 Linux 的生信包通过 WSL2 运行，内置 `env_diagnose` 诊断与对话内 WSL2 配置引导。
+- **Windows x64**（`.exe` 安装程序）：默认按当前用户安装并支持自选目录（因暂未配置代码签名，Windows SmartScreen 首次运行可能弹出提醒）。本地对话与默认 Python 3.12 Notebook 直接使用内置的 Windows 原生运行时（可在 **设置 -> 环境** 中一键构建）；R 环境、Nextflow 流程及 `pysam`、`harmonypy` 等仅限 Linux 的生信包通过 WSL2 运行，内置环境诊断与对话内 WSL2 配置引导。
 
 ## 从源码构建
 
@@ -190,7 +196,7 @@ bun run typecheck
 bun run test:gate
 ```
 
-在对应宿主机上运行 `bun run build:mac`、`bun run build:linux` 或 `bun run build:win` 可生成安装包。版本标签发布与签名说明见 [release-signing-update.md](docs/roadmap/release-signing-update.md)。
+在对应宿主机上运行 `bun run build:mac`、`bun run build:linux` 或 `bun run build:win` 可生成安装包。推送版本标签（`v*`）时，`.github/workflows/release.yml` 会自动执行发布打包。
 
 ## 许可证
 

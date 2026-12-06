@@ -8,6 +8,7 @@ import InputAdornment from '@mui/material/InputAdornment'
 import Paper from '@mui/material/Paper'
 import Stack from '@mui/material/Stack'
 import TextField from '@mui/material/TextField'
+import Tooltip from '@mui/material/Tooltip'
 import Typography from '@mui/material/Typography'
 
 import { PhiIcons } from '../../../icons'
@@ -198,9 +199,13 @@ function InstalledRowActions({
       sx={{ flexWrap: 'wrap', justifyContent: { xs: 'flex-start', md: 'flex-end' } }}
     >
       {canBuild ? (
-        <Button size="small" variant="contained" disabled={busy} onClick={onBuild}>
-          {environmentUi.reviewEstimateAndBuild}
-        </Button>
+        <Tooltip title={environmentUi.reviewEstimateAndBuild} enterDelay={400}>
+          <span>
+            <Button size="small" variant="contained" disabled={busy} onClick={onBuild}>
+              {environmentUi.build}
+            </Button>
+          </span>
+        </Tooltip>
       ) : null}
       {isMutable ? (
         <Button
@@ -337,24 +342,32 @@ function InstalledSectionToolbar({
         </Typography>
       </Box>
       <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', flexShrink: 0 }}>
-        <Button
-          size="small"
-          variant="outlined"
-          disabled={loading || trimmingCache}
-          onClick={onTrimCache}
-          startIcon={trimmingCache ? <CircularProgress size={14} color="inherit" /> : undefined}
-        >
-          {environmentUi.trimCache}
-        </Button>
-        <Button
-          size="small"
-          color="warning"
-          variant="outlined"
-          disabled={loading}
-          onClick={onClean}
-        >
-          {environmentUi.cleanUpUnreferencedEnvironments2}
-        </Button>
+        <Tooltip title={environmentUi.trimCacheTooltip} enterDelay={400}>
+          <span>
+            <Button
+              size="small"
+              variant="outlined"
+              disabled={loading || trimmingCache}
+              onClick={onTrimCache}
+              startIcon={trimmingCache ? <CircularProgress size={14} color="inherit" /> : undefined}
+            >
+              {environmentUi.trimCache}
+            </Button>
+          </span>
+        </Tooltip>
+        <Tooltip title={environmentUi.cleanUpTooltip} enterDelay={400}>
+          <span>
+            <Button
+              size="small"
+              color="warning"
+              variant="outlined"
+              disabled={loading}
+              onClick={onClean}
+            >
+              {environmentUi.cleanUpUnused}
+            </Button>
+          </span>
+        </Tooltip>
       </Stack>
     </Stack>
   )

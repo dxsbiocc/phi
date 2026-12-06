@@ -1430,3 +1430,60 @@ test('worker outbound drops notification-only events and rejects unavailable aut
     setWorkerOutbound(undefined)
   }
 })
+
+test('worker adapter forwards executionHost=ssh across session.create, reopen, and fork and rejects untrusted executionHost', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'phi-kernel-worker-exechost-'))
+  const calls: Array<{ method: string; params: Record<string, unknown> }> = []
+  const adapter = createWorkerKernelAdapter({
+    agentDir: cwd,
+    acquireSessionLockGuard: acquireTestGuard,
+    callWorker: async (method, params) => {
+      const record = params as Record<string, unknown>
+      calls.push({ method, params: record })
+      return { sessionId: String(record.sessionId ?? 'worker-id'), state: { cwd } }
+    }
+  })
+  try {
+    await assert.rejects(
+      async () =>
+        handler(adapter.handlers, 'session.create')(
+          {
+            cwd,
+            model: { provider: 'provider', id: 'model' },
+            sessionManager: { kind: 'memory' },
+            executionHost: 'ssh'
+          },
+          { ...context, trusted: false },
+          request('session.create')
+        ),
+      (error: { code?: string; detail?: unknown }) =>
+        error.code === 'CAPABILITY_UNAVAILABLE' &&
+        (error.detail as { reason?: string })?.reason === 'trusted_host_required'
+    )
+
+    const created = (await handler(adapter.handlers, 'session.create')(
+      {
+        cwd,
+        model: { provider: 'provider', id: 'model' },
+        sessionManager: { kind: 'persistent' },
+        executionHost: 'ssh'
+      },
+      context,
+      request('session.create')
+    )) as { sessionId: string }
+
+    assert.equal(calls[0]?.method, 'session.create')
+    assert.equal(calls[0]?.params.executionHost, 'ssh')
+
+    await handler(adapter.handlers, 'session.fork')(
+      {},
+      context,
+      request('session.fork', created.sessionId)
+    )
+    assert.equal(calls[1]?.method, 'session.fork')
+    assert.equal((calls[1]?.params.create as Record<string, unknown>)?.executionHost, 'ssh')
+  } finally {
+    await adapter.closeAll()
+    rmSync(cwd, { recursive: true, force: true })
+  }
+})

@@ -100,14 +100,19 @@ test('home dashboard prioritizes resumable work and groups resource-owned icons'
   assert.match(markup, /描述你想要构建的内容/)
   assert.match(markup, /data-phi-composer-editor="codemirror"/)
   assert.match(markup, /aria-label="添加文件和资源引用"/)
-  assert.match(markup, /aria-label="选择工作模式：自动"/)
+  assert.match(markup, /aria-label="选择权限模式：自动批准"/)
+  assert.match(markup, /aria-label="选择任务模式：自动"/)
   assert.match(markup, /data-phi-model-unconfigured="true"/)
   assert.match(markup, />未配置模型</)
   assert.doesNotMatch(markup, />自动选择</)
   assert.doesNotMatch(markup, /data-phi-highest-effort="true"/)
   assert.ok(
     markup.indexOf('aria-label="添加文件和资源引用"') <
-      markup.indexOf('aria-label="选择工作模式：自动"')
+      markup.indexOf('aria-label="选择权限模式：自动批准"')
+  )
+  assert.ok(
+    markup.indexOf('aria-label="选择权限模式：自动批准"') <
+      markup.indexOf('aria-label="选择任务模式：自动"')
   )
   assert.ok(markup.indexOf('data-phi-home-project') < markup.indexOf('data-phi-composer-editor'))
   assert.ok(markup.indexOf('data-phi-home-prompt') < markup.indexOf('过去一年的活跃度'))

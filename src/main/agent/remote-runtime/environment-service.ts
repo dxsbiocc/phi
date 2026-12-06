@@ -6,6 +6,7 @@ import {
   type EnvironmentRequestConfirm,
   type EnvRequestResult
 } from '../content/env-request'
+import { resolveEnvRequestChannels } from '../envs'
 import { remoteMicromambaPath } from '../../../shared/remoteMicromambaTypes'
 import { buildRemoteMicromambaHostCommand } from '../workspace-host/remote-micromamba-command'
 import type { CommandResult } from '../workspace-host/types'
@@ -253,7 +254,11 @@ export class RemoteEnvironmentService {
     signal: AbortSignal
   ): Promise<EnvRequestResult> {
     const packages = uniquePackages([...base.packages, ...input.packages])
-    const channels = base.channels.length ? [...base.channels] : ['conda-forge']
+    const platformOs = workspace.runtimeHost.capabilities().platform.os.toLowerCase()
+    const channels = resolveEnvRequestChannels(base.channels, {
+      includeBioconda: platformOs !== 'win32' && platformOs !== 'windows',
+      fallbackDefault: ['conda-forge']
+    })
     const record = environmentRecord(workspace, input, packages, channels)
     let usedLocalCache = false
     await this.withLock(`${workspace.runtimeRoot}\0${record.envId}`, signal, async () => {

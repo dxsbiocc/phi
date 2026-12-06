@@ -10,6 +10,10 @@ import { stringify as stringifyYaml } from 'yaml'
 import { isEnabled, setEnabled } from '../src/main/agent/enablement'
 import { createDeterministicTarGz } from '../src/main/agent/packages/archive'
 import {
+  normalizeCapabilityQuery,
+  scoreCapabilityMatch
+} from '../src/main/agent/packages/capability-matcher'
+import {
   createCapabilityService,
   type CapabilityApprovalRequest,
   type CapabilityServiceDependencies
@@ -698,6 +702,230 @@ test('trusted external candidates defer materialization until approval and insta
     )
     assert.equal(result.ok, true)
     assert.deepEqual(calls, ['approve', 'prepare'])
+  } finally {
+    f.cleanup()
+  }
+})
+
+test('search handles multi-word partial-match English queries instead of returning zero results', async () => {
+  const f = fixture()
+  try {
+    f.registry.packages.push(
+      {
+        ...metadata('skill', 'scanpy-deg'),
+        title: 'Scanpy Differential Expression',
+        summary: 'Single-cell RNA-seq differential expression and volcano plotting',
+        category: 'single-cell'
+      },
+      {
+        ...metadata('skill', 'deseq2-bulk'),
+        title: 'DESeq2 Differential Expression',
+        summary: 'Bulk RNA-seq differential expression testing',
+        category: 'transcriptomics'
+      },
+      {
+        ...metadata('mcp', 'pubmed-search'),
+        title: 'PubMed Literature',
+        summary: 'Search biomedical literature abstracts',
+        category: 'literature'
+      }
+    )
+    const service = createCapabilityService(f.deps)
+    const result = await service.search(
+      { ...session, query: 'scRNA-seq differential expression volcano' },
+      context
+    )
+    assert.deepEqual(
+      result.candidates.map((item) => item.id),
+      ['scanpy-deg', 'deseq2-bulk']
+    )
+  } finally {
+    f.cleanup()
+  }
+})
+
+test('search matches continuous Chinese sentences against English metadata and direct Chinese copy', async () => {
+  const f = fixture()
+  try {
+    f.registry.packages.push(
+      {
+        ...metadata('skill', 'scanpy-deg'),
+        title: 'Single-cell differential expression',
+        summary: 'Run Scanpy DEG workflow on AnnData objects',
+        category: 'single-cell'
+      },
+      {
+        ...metadata('skill', 'deseq2-deg'),
+        title: 'DESeq2 DEG',
+        summary: 'Bulk differential expression analysis',
+        category: 'rnaseq'
+      },
+      {
+        ...metadata('skill', 'pubmed-mcp'),
+        title: 'PubMed Literature',
+        summary: 'Query PubMed articles',
+        category: 'literature'
+      },
+      {
+        ...metadata('skill', 'custom-lab-cn'),
+        title: '本地质谱峰提取工具',
+        summary: '自定义质谱峰表整理',
+        category: 'local'
+      }
+    )
+    const service = createCapabilityService(f.deps)
+    const cnResult = await service.search(
+      { ...session, query: '帮我做单细胞差异表达分析' },
+      context
+    )
+    assert.deepEqual(
+      cnResult.candidates.map((item) => item.id),
+      ['scanpy-deg', 'deseq2-deg']
+    )
+    const normalized = normalizeCapabilityQuery('帮我做单细胞差异表达分析')
+    assert.deepEqual(normalized.cjkPhrases, ['差异表达', '单细胞'])
+    assert.equal(normalized.expandedConcepts.length, 2)
+
+    const directCn = await service.search({ ...session, query: '质谱峰提取' }, context)
+    assert.deepEqual(
+      directCn.candidates.map((item) => item.id),
+      ['custom-lab-cn']
+    )
+  } finally {
+    f.cleanup()
+  }
+})
+
+test('search ranks exact id and multi-concept matches above weak single summary matches', async () => {
+  const f = fixture()
+  try {
+    f.registry.packages.push(
+      {
+        ...metadata('skill', 'weak-summary'),
+        title: 'General Helper',
+        summary: 'Occasionally mentions deseq2 in passing'
+      },
+      {
+        ...metadata('skill', 'deseq2'),
+        title: 'DESeq2',
+        summary: 'Differential gene expression'
+      },
+      {
+        ...metadata('skill', 'deseq2-volcano'),
+        title: 'DESeq2 Volcano Plot',
+        summary: 'Differential expression volcano figure'
+      }
+    )
+    const service = createCapabilityService(f.deps)
+    const exact = await service.search({ ...session, query: 'deseq2' }, context)
+    assert.equal(exact.candidates[0].id, 'deseq2')
+    assert.equal(exact.candidates.at(-1)?.id, 'weak-summary')
+
+    const multi = await service.search({ ...session, query: 'deseq2 volcano' }, context)
+    assert.equal(multi.candidates[0].id, 'deseq2-volcano')
+  } finally {
+    f.cleanup()
+  }
+})
+
+test('search populates nextAction for install, enable, authenticate, and ready candidates', async () => {
+  const f = fixture()
+  try {
+    const uninstalled = metadata('skill', 'pkg-uninstalled')
+    const disabled = skill(f.registry, 'pkg-disabled')
+    const readySkill = skill(f.registry, 'pkg-ready')
+    const mcpNeedsAuth = metadata('mcp', 'pkg-mcp-auth')
+    const mcpReady = metadata('mcp', 'pkg-mcp-ready')
+    f.registry.packages.push(uninstalled, mcpNeedsAuth, mcpReady)
+
+    await installPackages(planInstall(f.registry, disabled, f.deps), { agentDir: f.agentDir })
+    setEnabled(`skill:${disabled.id}`, false, { agentDir: f.agentDir, logger: silentLogger })
+    await installPackages(planInstall(f.registry, readySkill, f.deps), { agentDir: f.agentDir })
+
+    const installedList = [
+      ...listInstalledPackages({ agentDir: f.agentDir }),
+      {
+        id: mcpNeedsAuth.id,
+        type: 'mcp' as const,
+        version: mcpNeedsAuth.version,
+        title: mcpNeedsAuth.title,
+        summary: mcpNeedsAuth.summary,
+        dir: join(f.agentDir, 'mcp-auth'),
+        installedAt: '2026-10-16T00:00:00.000Z',
+        installedBy: 'user' as const,
+        registry: f.registry.id,
+        sha256: mcpNeedsAuth.sha256,
+        trust: f.registry.trust,
+        enabled: true
+      },
+      {
+        id: mcpReady.id,
+        type: 'mcp' as const,
+        version: mcpReady.version,
+        title: mcpReady.title,
+        summary: mcpReady.summary,
+        dir: join(f.agentDir, 'mcp-ready'),
+        installedAt: '2026-10-16T00:00:00.000Z',
+        installedBy: 'user' as const,
+        registry: f.registry.id,
+        sha256: mcpReady.sha256,
+        trust: f.registry.trust,
+        enabled: true
+      }
+    ]
+
+    const service = createCapabilityService({
+      ...f.deps,
+      listInstalled: () => installedList,
+      inspectMcpAuth: async ({ entry }) =>
+        entry.id === mcpNeedsAuth.id
+          ? { authRequired: 'oauth', authenticated: false }
+          : { authRequired: 'api-key', authenticated: true }
+    })
+
+    const result = await service.search({ ...session, query: 'pkg' }, context)
+    const actions = Object.fromEntries(result.candidates.map((item) => [item.id, item.nextAction]))
+    assert.deepEqual(actions, {
+      'pkg-uninstalled': 'install',
+      'pkg-disabled': 'enable',
+      'pkg-ready': 'ready',
+      'pkg-mcp-auth': 'authenticate',
+      'pkg-mcp-ready': 'ready'
+    })
+  } finally {
+    f.cleanup()
+  }
+})
+
+test('matcher produces zero false positives for unrelated and pure stop-word queries', async () => {
+  const f = fixture()
+  try {
+    f.registry.packages.push(
+      {
+        ...metadata('skill', 'scanpy-qc'),
+        title: 'Scanpy QC',
+        summary: 'Algorithm for single-cell quality control'
+      },
+      {
+        ...metadata('mcp', 'pubmed-search'),
+        title: 'PubMed Search',
+        summary: 'Search scientific literature'
+      }
+    )
+    const service = createCapabilityService(f.deps)
+    for (const query of ['please help me do the', 'kubernetes terraform helm', '帮我请一下做个']) {
+      const result = await service.search({ ...session, query }, context)
+      assert.equal(result.candidates.length, 0, `expected 0 matches for "${query}"`)
+    }
+    // Short synonym "go" must not false-match inside "algorithm".
+    assert.equal(
+      scoreCapabilityMatch('富集通路', {
+        id: 'scanpy-qc',
+        title: 'Scanpy QC',
+        summary: 'Algorithm for single-cell quality control'
+      }),
+      0
+    )
   } finally {
     f.cleanup()
   }

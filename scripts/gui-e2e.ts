@@ -34,6 +34,7 @@ import {
 import {
   dismissUiOverlays,
   hoverProjectRow,
+  openAndClosePermissionModeMenu,
   openAndCloseSessionModeMenu,
   probeDryRunSelectors,
   selectModel
@@ -297,6 +298,20 @@ async function probeModelPicker(page: Page, model: string, probes: DryRunProbe[]
   }
 }
 
+async function probePermissionModeMenu(page: Page, probes: DryRunProbe[]): Promise<void> {
+  let found = false
+  try {
+    found = await openAndClosePermissionModeMenu(page)
+  } catch {
+    await dismissUiOverlays(page).catch(() => false)
+  }
+  probes.push({
+    name: 'permission mode menu opens and closes',
+    selector: '[data-testid="gui-e2e-permission-mode-ask"]',
+    state: found ? 'found' : 'missing'
+  })
+}
+
 async function probeSessionModeMenu(page: Page, probes: DryRunProbe[]): Promise<void> {
   let found = false
   try {
@@ -305,8 +320,8 @@ async function probeSessionModeMenu(page: Page, probes: DryRunProbe[]): Promise<
     await dismissUiOverlays(page).catch(() => false)
   }
   probes.push({
-    name: 'session mode menu opens and closes',
-    selector: '[data-testid="gui-e2e-session-mode-plan"]',
+    name: 'work mode menu opens and closes',
+    selector: '[data-testid="gui-e2e-work-mode-plan"]',
     state: found ? 'found' : 'missing'
   })
 }
@@ -348,6 +363,7 @@ async function interactiveDryRunProbes(
 ): Promise<void> {
   await dismissUiOverlays(page)
   await probeModelPicker(page, options.model, probes)
+  await probePermissionModeMenu(page, probes)
   await probeSessionModeMenu(page, probes)
   await probeProjectRows(page, selection.projects, selection.unmatched, probes)
   const clean = await dismissUiOverlays(page)

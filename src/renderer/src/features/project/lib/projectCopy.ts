@@ -58,7 +58,10 @@ export const projectCopy = defineCopy(
     manageServers: 'Manage servers',
     noSSHHostsFoundAddOneManuallyInRemoteSettings:
       'No SSH hosts found. Add one manually in remote settings.',
-    chooseAProjectLocationFirst: 'Choose a project location first'
+    chooseAProjectLocationFirst: 'Choose a project location first',
+    projectMemory: 'Project memory',
+    projectMemoryDescription:
+      'Summarize completed conversations locally and provide context to future sessions.'
   },
   {
     unableToLoadServersCloseAndTryAgain: '无法读取服务器列表，请关闭后重试。',
@@ -112,6 +115,8 @@ export const projectCopy = defineCopy(
     chooseAServer: '请选择服务器',
     manageServers: '管理服务器',
     noSSHHostsFoundAddOneManuallyInRemoteSettings: '未识别到 SSH 主机；可在远程设置中手动添加。',
-    chooseAProjectLocationFirst: '请先选择项目位置'
+    chooseAProjectLocationFirst: '请先选择项目位置',
+    projectMemory: '项目记忆',
+    projectMemoryDescription: '在本地总结已完成的对话，并在后续会话中提供上下文。'
   }
 )

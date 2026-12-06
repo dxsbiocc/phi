@@ -45,6 +45,7 @@ export const chatChinese: LocalizedCopy<typeof chatEnglish> = {
   retry: '重试',
   compactTheCurrentConversationContext: '压缩当前会话上下文',
   compacting: '正在压缩…',
+  compactNow: '立即压缩',
   compactThisConversationNow: '立即压缩当前会话',
   unableToReadImage: '图片无法读取',
   loadingImage: '正在加载图片…',
@@ -371,5 +372,11 @@ export const chatChinese: LocalizedCopy<typeof chatEnglish> = {
   thinkingHigh: '高',
   thinkingXhigh: '很高',
   thinkingMax: '最高',
-  thinkingOff: '关闭'
+  thinkingOff: '关闭',
+  jsonTreeView: '树形',
+  jsonRawView: '源码',
+  expandAll: '全部展开',
+  collapseAll: '全部折叠',
+  valueKeys: (value0: string | number) => `${value0} 个字段`,
+  valueItems: (value0: string | number) => `${value0} 项`
 }

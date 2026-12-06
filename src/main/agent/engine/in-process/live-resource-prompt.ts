@@ -1,11 +1,18 @@
 import type { ExtensionFactory } from '@oh-my-pi/pi-coding-agent'
 
+import type { PreRoutedCapabilityHint } from '../phi-extension/lib/execution-harness'
+import {
+  CAPABILITY_HINT_PREFIX,
+  formatCapabilityHintBlock,
+  prerouteCapabilitiesForPrompt
+} from './capability-prerouter'
 import type { DefaultResourceLoader } from './session-factory'
 import type { SessionResourceSnapshot } from './session-resource-input'
 import { buildAgentLeaderPrompt } from '../../agents/leader-prompt'
 
 const LIVE_RESOURCE_PREFIX = '<phi_live_resource_snapshot>'
 const EMBEDDED_PHI_AGENTS_BLOCK = /<phi_agents>[\s\S]*?<\/phi_agents>\s*/g
+const EMBEDDED_CAPABILITY_HINT_BLOCK = /<phi_capability_hint>[\s\S]*?<\/phi_capability_hint>\s*/g
 
 function skillLine(skill: unknown): string | undefined {
   if (!skill || typeof skill !== 'object') return undefined
@@ -64,21 +71,49 @@ export function createLiveResourcePromptExtension(options: {
   snapshot: SessionResourceSnapshot
   loader(): DefaultResourceLoader | undefined
   includeSkills: boolean
+  agentDir?: string
+  cwd?: string
+  getMcpTools?: () => readonly { name: string; description: string }[]
+  onPreRoutedCapabilities?: (hints: readonly PreRoutedCapabilityHint[]) => void
 }): ExtensionFactory {
   return (pi) => {
     pi.on('before_agent_start', (event) => {
       const loader = options.loader()
       if (!loader) return undefined
+      const promptText = typeof event.prompt === 'string' ? event.prompt.trim() : ''
+      const shouldPreroute = Boolean(
+        options.agentDir || options.snapshot.capabilityCatalog || options.onPreRoutedCapabilities
+      )
+      const hints =
+        shouldPreroute && promptText
+          ? prerouteCapabilitiesForPrompt(promptText, {
+              agentDir: options.agentDir,
+              cwd: options.cwd,
+              snapshot: options.snapshot,
+              catalogSnapshot: options.snapshot.capabilityCatalog,
+              mcpTools: options.getMcpTools?.()
+            })
+          : []
+      options.onPreRoutedCapabilities?.(hints)
+      const hintBlock = formatCapabilityHintBlock(hints)
       return {
         systemPrompt: [
           ...event.systemPrompt
             .filter(
               (block) =>
-                !block.startsWith(LIVE_RESOURCE_PREFIX) && !block.startsWith('<phi_agents>')
+                !block.startsWith(LIVE_RESOURCE_PREFIX) &&
+                !block.startsWith('<phi_agents>') &&
+                !block.startsWith(CAPABILITY_HINT_PREFIX)
             )
-            .map((block) => block.replace(EMBEDDED_PHI_AGENTS_BLOCK, '').trim())
+            .map((block) =>
+              block
+                .replace(EMBEDDED_PHI_AGENTS_BLOCK, '')
+                .replace(EMBEDDED_CAPABILITY_HINT_BLOCK, '')
+                .trim()
+            )
             .filter(Boolean),
-          liveResourceBlock(loader, options.snapshot, options.includeSkills)
+          liveResourceBlock(loader, options.snapshot, options.includeSkills),
+          ...(hintBlock ? [hintBlock] : [])
         ]
       }
     })

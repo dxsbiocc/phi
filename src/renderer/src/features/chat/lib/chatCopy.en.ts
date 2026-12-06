@@ -43,6 +43,7 @@ export const chatEnglish = {
   retry: 'Retry',
   compactTheCurrentConversationContext: 'Compact the current conversation context',
   compacting: 'Compacting…',
+  compactNow: 'Compact now',
   compactThisConversationNow: 'Compact this conversation now',
   unableToReadImage: 'Unable to read image',
   loadingImage: 'Loading image…',
@@ -345,7 +346,8 @@ export const chatEnglish = {
   valueToolCalls: (value0: string | number) => `${value0} tool calls`,
   valueToolCallsCompleted: (value0: string | number) => `${value0} tool calls completed`,
   copy: 'Copy',
-  valueAgentsRunning: (value0: string | number) => `${value0} agents running`,
+  valueAgentsRunning: (value0: string | number) =>
+    `${value0} ${Number(value0) === 1 ? 'agent' : 'agents'} running`,
   valueHValueMinValueS: (
     value0: string | number,
     value1: string | number,
@@ -381,5 +383,11 @@ export const chatEnglish = {
   thinkingHigh: 'High',
   thinkingXhigh: 'X-High',
   thinkingMax: 'Max',
-  thinkingOff: 'Off'
+  thinkingOff: 'Off',
+  jsonTreeView: 'Tree',
+  jsonRawView: 'Raw',
+  expandAll: 'Expand all',
+  collapseAll: 'Collapse all',
+  valueKeys: (value0: string | number) => `${value0} ${Number(value0) === 1 ? 'key' : 'keys'}`,
+  valueItems: (value0: string | number) => `${value0} ${Number(value0) === 1 ? 'item' : 'items'}`
 }

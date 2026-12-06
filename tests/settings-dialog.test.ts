@@ -134,21 +134,17 @@ test('settings dialog has a dedicated web search category', () => {
   assert.doesNotMatch(markup, /尚未配置任何 Provider/)
 })
 
-test('settings dialog has a dedicated bilingual team category', () => {
-  const chinese = renderSettingsDialog({ category: 'team' })
-  assert.match(chinese, /团队/)
-  assert.match(chinese, /我加入的团队/)
-  assert.match(chinese, /我管理的团队/)
+test('settings dialog hides the deferred team category while keeping bilingual team copy', () => {
+  const chinese = renderSettingsDialog({ category: 'general' })
+  assert.doesNotMatch(chinese, />团队</)
   assert.equal(teamCopy.announcement, '公告')
   assert.equal(teamCopy.teamOnly, '仅限本团队')
   assert.equal(teamCopy.forwardable, '允许转发')
   assert.match(teamCopy.teamOnlySourceReason, /尊重这项分享约定/)
 
   setUiLanguage('en')
-  const english = renderSettingsDialog({ category: 'team' })
-  assert.match(english, /Team/)
-  assert.match(english, /Teams I joined/)
-  assert.match(english, /Teams I manage/)
+  const english = renderSettingsDialog({ category: 'general' })
+  assert.doesNotMatch(english, />Team</)
   assert.equal(teamCopy.announcement, 'Announcement')
   assert.equal(teamCopy.teamOnly, 'Only this team')
   assert.equal(teamCopy.forwardable, 'Allow forwarding')
@@ -473,7 +469,8 @@ test('memory settings list each project with lesson recording tied to project me
         hostProfileId: 'host',
         remoteRoot: '/srv/demo',
         canonicalRoot: '/srv/demo'
-      }
+      },
+      memory: { enabled: false, learn: false }
     }
   ]
   const markup = renderSettingsDialog({ category: 'memory', projects })

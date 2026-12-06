@@ -484,3 +484,31 @@ test('sessions list reports an unrepairable entry without dropping healthy sessi
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('persistent manifests retain executionHost=ssh across forks without polluting local policies', async () => {
+  const { root, cwd, agentDir } = fixture()
+  const repository = makeRepository(agentDir, 'kernel-execution-host')
+  try {
+    const ssh = await repository.create('ssh-source', {
+      ...persistentParams(cwd),
+      executionHost: 'ssh'
+    })
+    const forked = await repository.createFork('ssh-fork', ssh)
+    assert.equal(ssh.manifest.policy?.sessionPolicy?.executionHost, 'ssh')
+    assert.equal(forked.manifest.policy?.sessionPolicy?.executionHost, 'ssh')
+
+    const reopened = validateSessionManifest(
+      JSON.parse(readFileSync(ssh.manifestPath, 'utf8')),
+      'ssh-source'
+    )
+    assert.equal(reopened.policy?.sessionPolicy?.executionHost, 'ssh')
+
+    const local = await repository.create('local-source', persistentParams(cwd))
+    assert.equal(local.manifest.policy?.sessionPolicy?.executionHost, undefined)
+  } finally {
+    await repository.close('ssh-source')
+    await repository.close('ssh-fork')
+    await repository.close('local-source')
+    rmSync(root, { recursive: true, force: true })
+  }
+})

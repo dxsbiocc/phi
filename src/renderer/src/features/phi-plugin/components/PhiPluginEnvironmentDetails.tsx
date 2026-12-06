@@ -1,6 +1,15 @@
 import { useUiLanguage } from '../../../lib/i18n'
 import { pluginCopy } from '../lib/pluginCopy'
-import { Alert, Box, Button, Chip, CircularProgress, Stack, Typography } from '@mui/material'
+import {
+  Alert,
+  Box,
+  Button,
+  Chip,
+  CircularProgress,
+  Stack,
+  Tooltip,
+  Typography
+} from '@mui/material'
 
 import type { ManagedEnvironmentState } from '../../../../../shared/environmentTypes'
 import type { PhiPluginEnvironmentStatus } from '../hooks/usePhiPlugins'
@@ -161,25 +170,36 @@ function EnvironmentCardActions({
         label={stateLabel}
       />
       {showBuildAction ? (
-        <Button
-          size="small"
-          variant="contained"
-          disabled={building || busyPluginId !== null}
-          startIcon={building ? <CircularProgress size={14} color="inherit" /> : undefined}
-          onClick={() => onBuild(environment)}
-        >
-          {building ? pluginCopy.building : pluginCopy.estimateAndBuild}
-        </Button>
+        <Tooltip title={pluginCopy.estimateAndBuild} enterDelay={400}>
+          <span>
+            <Button
+              size="small"
+              variant="contained"
+              disabled={building || busyPluginId !== null}
+              startIcon={building ? <CircularProgress size={14} color="inherit" /> : undefined}
+              onClick={() => onBuild(environment)}
+            >
+              {building ? pluginCopy.building : pluginCopy.build}
+            </Button>
+          </span>
+        </Tooltip>
       ) : null}
       {rebuildable ? (
-        <Button
-          size="small"
-          variant="outlined"
-          disabled={building || busyPluginId !== null}
-          onClick={() => onRebuild(environment)}
+        <Tooltip
+          title={environment.state === 'failed' ? pluginCopy.rebuild : pluginCopy.repairEnvironment}
+          enterDelay={400}
         >
-          {environment.state === 'failed' ? pluginCopy.rebuild : pluginCopy.repairEnvironment}
-        </Button>
+          <span>
+            <Button
+              size="small"
+              variant="outlined"
+              disabled={building || busyPluginId !== null}
+              onClick={() => onRebuild(environment)}
+            >
+              {environment.state === 'failed' ? pluginCopy.rebuild : pluginCopy.repair}
+            </Button>
+          </span>
+        </Tooltip>
       ) : null}
     </Stack>
   )

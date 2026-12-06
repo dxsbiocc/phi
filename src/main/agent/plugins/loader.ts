@@ -295,7 +295,8 @@ function descriptorOf(
   )
   const platform = resolved?.platform ?? hostPlatform
   const lockPath = environment.locks[platform]
-  if (!lockPath) throw new Error(`plugin environment '${environment.name}' has no ${hostPlatform} lock`)
+  if (!lockPath)
+    throw new Error(`plugin environment '${environment.name}' has no ${hostPlatform} lock`)
   const sourceDir = dirname(environment.specPath)
   if (environment.environment.installation)
     validateApplicationInstallationSource(environment.environment.installation, sourceDir, platform)

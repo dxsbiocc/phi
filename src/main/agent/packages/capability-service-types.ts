@@ -20,6 +20,8 @@ export interface CapabilityAuthReceipt {
   homepageUrl?: string
 }
 
+export type CapabilityNextAction = 'ready' | 'install' | 'enable' | 'authenticate'
+
 export interface CapabilityCandidate {
   candidateId: string
   type: PackageType
@@ -34,6 +36,7 @@ export interface CapabilityCandidate {
   size: number
   authRequired?: CapabilityAuthKind
   authenticated?: boolean
+  nextAction?: CapabilityNextAction
 }
 
 export interface CapabilitySearchResult {

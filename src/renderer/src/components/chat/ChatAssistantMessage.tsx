@@ -2,10 +2,12 @@ import { chatCopy } from '../../features/chat/lib/chatCopy'
 import { useUiLanguage } from '../../lib/i18n'
 import { stripSuggestedNextActionFromText } from '../../lib/suggestedNextAction'
 import { Box, IconButton } from '@mui/material'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { PhiIcons } from '../../icons'
+import { parseStructuredJson } from '../../lib/structuredJson'
 import type { ChatMessage } from '../../types'
 import MarkdownContent, { type LocalPathKind } from '../MarkdownContent'
+import StructuredJsonView from './StructuredJsonView'
 
 const CopyIcon = PhiIcons.action.copy
 const CopiedIcon = PhiIcons.state.check
@@ -64,6 +66,7 @@ export function ChatAssistantMessage({
   const displayContent = showActions
     ? stripSuggestedNextActionFromText(message.content)
     : message.content
+  const structuredJson = useMemo(() => parseStructuredJson(displayContent), [displayContent])
 
   const copyMessage = async (): Promise<void> => {
     if (typeof navigator === 'undefined' || !navigator.clipboard) return
@@ -85,14 +88,18 @@ export function ChatAssistantMessage({
         ...(showActions ? ASSISTANT_ACTIONS_HOVER_SX : null)
       }}
     >
-      <MarkdownContent
-        text={displayContent}
-        cwd={cwd}
-        onOpenLocalPath={onOpenLocalPath}
-        onOpenWebUrl={onOpenWebUrl}
-        allowCodeActions
-        showColorPalettes
-      />
+      {structuredJson ? (
+        <StructuredJsonView value={structuredJson} />
+      ) : (
+        <MarkdownContent
+          text={displayContent}
+          cwd={cwd}
+          onOpenLocalPath={onOpenLocalPath}
+          onOpenWebUrl={onOpenWebUrl}
+          allowCodeActions
+          showColorPalettes
+        />
+      )}
       {showActions && displayContent && (
         <Box
           data-phi-assistant-message-actions="true"

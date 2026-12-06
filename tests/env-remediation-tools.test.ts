@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import test from 'node:test'
 
 import {
   buildEnvBuildTool,
-  handleEnvironmentBuildRequest
+  handleEnvironmentBuildRequest,
+  shouldRegisterEnvBuildTool
 } from '../src/main/agent/content/env-build-tool'
+import { sessionResources } from '../src/main/agent/engine/kernel-session-support'
 import {
   buildEnvSetupWslTool,
   handleWslSetupRequest,
@@ -200,4 +202,57 @@ test('buildEnvSetupWslTool rejects invalid actions and unsafe distro names befor
   )
   assert.equal(ok.isError, undefined)
   assert.equal(hostCalled, true)
+})
+
+test('shouldRegisterEnvBuildTool and sessionResources gate env_build for remote SSH sessions while keeping local active', () => {
+  assert.equal(shouldRegisterEnvBuildTool('local'), true)
+  assert.equal(shouldRegisterEnvBuildTool(undefined), true)
+  assert.equal(shouldRegisterEnvBuildTool('ssh'), false)
+
+  const localResources = sessionResources({
+    sessionId: 'local-1',
+    cwd: '/tmp/local-project',
+    agentDir: '/tmp/agent',
+    enableToolApproval: false,
+    sessionManager: { kind: 'memory', cwd: '/tmp/local-project' }
+  }) as Record<string, unknown>
+  assert.equal(localResources.executionHost, undefined)
+
+  const remoteResources = sessionResources({
+    sessionId: 'remote-1',
+    cwd: '/tmp/anchor',
+    agentDir: '/tmp/agent',
+    enableToolApproval: false,
+    sessionManager: { kind: 'memory', cwd: '/tmp/anchor' },
+    remoteProject: {
+      phiSessionId: 'phi-remote-1',
+      projectId: 'proj-remote-1',
+      location: {
+        kind: 'ssh',
+        hostProfileId: 'gpu',
+        remoteRoot: '/cluster/study',
+        canonicalRoot: '/cluster/study'
+      },
+      contextFiles: []
+    }
+  }) as Record<string, unknown>
+  assert.equal(remoteResources.executionHost, 'ssh')
+
+  const registrySource = readFileSync(
+    resolve('src/main/agent/engine/in-process/tool-registry.ts'),
+    'utf8'
+  )
+  assert.match(registrySource, /export\s*\{\s*shouldRegisterEnvBuildTool\s*\}/)
+  assert.match(
+    registrySource,
+    /shouldRegisterEnvBuildTool\(executionHost\)[\s\S]*buildEnvBuildTool\(/
+  )
+  const subagentsSource = readFileSync(
+    resolve('src/main/agent/engine/in-process/subagents.ts'),
+    'utf8'
+  )
+  assert.match(
+    subagentsSource,
+    /shouldRegisterEnvBuildTool\(deps\.executionHost\)[\s\S]*buildEnvBuildTool\(/
+  )
 })

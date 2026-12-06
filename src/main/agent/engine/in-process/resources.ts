@@ -18,7 +18,7 @@ import {
 import { applyForeignHomeSkillsPolicy } from './settings'
 import { sessions } from './state'
 import { isPhiAgentDefinition } from '../../agents/definition'
-import { sessionContextFiles } from './session-resource-input'
+import { sessionCapabilityCatalog, sessionContextFiles } from './session-resource-input'
 
 export const PHI_PROJECT_CONFIG_DIR_NAME = '.phi'
 
@@ -190,6 +190,11 @@ export async function reloadResources(params: unknown): Promise<unknown> {
       }
       if (Object.hasOwn(record, 'contextFiles')) {
         entry.resourceSnapshot.contextFiles = sessionContextFiles(record.contextFiles)
+      }
+      if (Object.hasOwn(record, 'capabilityCatalog')) {
+        entry.resourceSnapshot.capabilityCatalog = sessionCapabilityCatalog(
+          record.capabilityCatalog
+        )
       }
     }
     const agentResult = Object.hasOwn(record, 'phiAgents')

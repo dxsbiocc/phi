@@ -582,13 +582,14 @@ function serializedToolArgs(args: unknown): string {
 
 function restoredStructuredToolDetails(
   current: ToolCallItem,
-  result: unknown
+  result: unknown,
+  isError?: boolean
 ): Partial<Pick<ToolCallItem, 'notebook' | 'todo'>> {
   const details: Partial<Pick<ToolCallItem, 'notebook' | 'todo'>> = {}
   if (isNotebookToolName(current.toolName)) {
     details.notebook = extractNotebookToolSummary(result) ?? current.notebook
   }
-  if (isTodoToolName(current.toolName)) {
+  if (isTodoToolName(current.toolName) && !isError) {
     details.todo = extractTodoSnapshot(result) ?? current.todo
   }
   return details
@@ -713,7 +714,7 @@ function applyPhiToolCallCompleted(state: RestoreState, message: RestoredSession
         outputBytes: message.outputBytes ?? outputArtifact?.bytes,
         outputTruncated: message.outputTruncated,
         outputArtifact,
-        ...restoredStructuredToolDetails(current, { details: message.details }),
+        ...restoredStructuredToolDetails(current, { details: message.details }, message.isError),
         status: message.isError ? 'error' : 'done',
         ...completedAtField(message.createdAt),
         ...optionalField('durationMs', durationMs)

@@ -140,6 +140,7 @@ export {
   type WindowsPackageAdaptation,
   type WindowsPackageRewrite
 } from './windows-compat'
+export { normalizeCondaMatchSpec, resolveEnvRequestChannels } from './package-spec'
 
 export {
   EXECUTION_CONTRACT_VERSION,

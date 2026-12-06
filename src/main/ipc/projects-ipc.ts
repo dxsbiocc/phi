@@ -141,8 +141,13 @@ export function registerProjectsIpc(options: ProjectsIpcOptions): void {
   })
   ipcMain.handle(
     IPC.projects.create,
-    async (_, name: string, workingDirectory: string, permissionMode: PermissionMode) =>
-      createProject({ name, workingDirectory, permissionMode })
+    async (
+      _,
+      name: string,
+      workingDirectory: string,
+      permissionMode: PermissionMode,
+      memoryEnabled?: boolean
+    ) => createProject({ name, workingDirectory, permissionMode, memoryEnabled })
   )
   ipcMain.handle(IPC.projects.createRemote, async (_, input: RemoteProjectCreateInput) =>
     createCheckedRemoteProject(input)

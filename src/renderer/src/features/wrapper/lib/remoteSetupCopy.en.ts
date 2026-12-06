@@ -95,6 +95,7 @@ export const remoteSetupEnglish = {
   checkedAtPrefix: 'Checked at: ',
   runtimeRootCheck: 'Runtime Root Check',
   editServer: 'Edit server',
+  add: 'Add',
   addServer: 'Add server',
   connectionStorage:
     'Connection details are saved to the OpenSSH configuration. Phi does not store server passwords.',

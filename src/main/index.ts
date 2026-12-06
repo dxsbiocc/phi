@@ -15,6 +15,7 @@ import type { WrapperRun } from '../shared/wrapperTypes'
 import './agent-env'
 import { createMainWindowStartup } from './window-startup'
 import { migrateStartupPluginEnablement as migratePluginEnablement } from './startup-plugin-enablement'
+import { warmOfficialRegistryCachesInBackground } from './agent/packages/startup-registry-warmup'
 import { registerWorkspaceFileIpc } from './workspace-file-ipc'
 import { registerAnalysisIpc } from './ipc/analysis-ipc'
 import { registerGithubSourceIpc } from './ipc/github-sources-ipc'
@@ -417,10 +418,18 @@ const AGENT_DIR = process.env.PI_CODING_AGENT_DIR as string
 app.setName(APP_NAME)
 
 function applyDockIcon(): void {
-  if (process.platform === 'darwin' && !appIcon.isEmpty()) {
-    app.dock?.setIcon(appIcon)
+  // Packaged macOS builds already carry build/icon.icns in Phi.app; overriding it at runtime
+  // with a single-resolution PNG causes a visible swap on quit when NSApplication tears down.
+  if (process.platform === 'darwin' && !app.isPackaged && !appIcon.isEmpty()) {
+    try {
+      app.dock?.setIcon(appIcon)
+    } catch {
+      // Dock may not be initialized before ready on some Electron builds; retried in prepareStartupInterface.
+    }
   }
 }
+
+applyDockIcon()
 
 const mainWindowStartups = new WeakMap<BrowserWindow, ReturnType<typeof createMainWindowStartup>>()
 const mainWindowRetention = createMainWindowRetention(process.platform)
@@ -3092,12 +3101,14 @@ function prepareStartupInterface(): void {
 }
 
 function openStartupSplash(): ReturnType<typeof createStartupSplashWindow> {
+  const settings = readAppSettings()
   return createStartupSplashWindow(
     (options) => new BrowserWindow(options),
     appIcon.isEmpty() ? '' : appIcon.toDataURL(),
     Date.now,
-    readAppSettings().uiLanguage,
-    mainWindowRetention.isQuitting
+    settings.uiLanguage,
+    mainWindowRetention.isQuitting,
+    { palette: settings.themePalette, mode: settings.themeMode }
   )
 }
 
@@ -3115,6 +3126,7 @@ function runStartupMaintenance(): void {
   writeAppLog({ event: 'app_started', metadata: { removedOldLogs: removedLogs } })
   logServerConnections()
   migrateEnablementFromHistory(['create-wrapper'], { agentDir: AGENT_DIR })
+  void warmOfficialRegistryCachesInBackground(AGENT_DIR)
 }
 
 function migrateStartupPluginEnablement(): void {

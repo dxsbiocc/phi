@@ -57,8 +57,7 @@ test('a truncated Cursor answer preserves OMP retry classification and falls bac
   const original = structuredClone(event.messages)
   for (let attempt = 1; attempt <= 3; attempt += 1) {
     const result = policy.stop(event) as
-      | { continue?: boolean; additionalContext?: string }
-      | undefined
+      { continue?: boolean; additionalContext?: string } | undefined
     assert.equal(result?.continue, true, `fallback continuation #${attempt} should continue`)
     assert.match(result?.additionalContext ?? '', /already|completed|resume/i)
     assert.deepEqual(event.messages, original)

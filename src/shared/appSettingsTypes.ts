@@ -1,9 +1,12 @@
 export type FileOpenConversationLayout = 'sidebar' | 'tab'
 import type { UiLanguage } from './uiLanguage'
 import type { ModelAvailabilitySettings } from './modelAvailabilityTypes'
+import type { ThemeMode, ThemePaletteId } from './themePaletteTypes'
 
 export interface PhiAppSettings {
   uiLanguage: UiLanguage
+  themePalette?: ThemePaletteId
+  themeMode?: ThemeMode
   noProjectTaskFolder: string
   allowExternalFileRead: boolean
   preventSleepDuringRuns: boolean
@@ -15,6 +18,8 @@ export interface PhiAppSettings {
 
 export type PhiAppSettingsPatch = {
   uiLanguage?: UiLanguage
+  themePalette?: ThemePaletteId
+  themeMode?: ThemeMode
   noProjectTaskFolder?: string
   allowExternalFileRead?: boolean
   preventSleepDuringRuns?: boolean

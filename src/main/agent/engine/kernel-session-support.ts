@@ -28,6 +28,7 @@ import {
   type KernelProtocolClient
 } from './kernel-client'
 import { phiOnlySessionPath } from '../session/sessions'
+import { buildCapabilityCatalogSnapshot } from './in-process/capability-prerouter'
 import type { KernelHistoryPlan } from './kernel-history'
 
 /** Normalize the trusted JSON boundary once, dropping optional `undefined` fields recursively. */
@@ -220,6 +221,11 @@ export function sessionResources(params: PhiSessionCreateParams): JsonValue {
           : {})
       }
     : undefined
+  const noTools = params.noTools === 'all' || params.noTools === true
+  const capabilityCatalog =
+    params.remoteProject && !noTools && params.agentDir
+      ? buildCapabilityCatalogSnapshot(params.agentDir)
+      : undefined
   const entries: Array<[string, unknown]> = [
     ['workMode', params.workMode],
     ['enableToolApproval', params.enableToolApproval],
@@ -229,6 +235,7 @@ export function sessionResources(params: PhiSessionCreateParams): JsonValue {
     ],
     ['resourceOptions', resourceOptions],
     ['phiAgents', params.phiAgents],
+    ['capabilityCatalog', capabilityCatalog],
     ['personaMarkdown', params.personaMarkdown],
     ['projectBound', params.projectBound],
     ['memory', memory],
@@ -236,6 +243,7 @@ export function sessionResources(params: PhiSessionCreateParams): JsonValue {
     ['mcpServers', params.mcpServers],
     ['desktopMcp', params.desktopMcp],
     ['environment', params.environment],
+    ['executionHost', params.remoteProject ? 'ssh' : undefined],
     ['noTools', params.noTools]
   ]
   for (const [key, value] of entries) {

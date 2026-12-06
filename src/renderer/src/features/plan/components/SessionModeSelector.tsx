@@ -13,7 +13,11 @@ import {
 } from '@mui/material'
 import { useId, useState } from 'react'
 
-import type { SessionMode } from '../../../../../shared/sessionMode'
+import type {
+  SessionMode,
+  SessionPermissionMode,
+  WorkMode
+} from '../../../../../shared/sessionMode'
 import {
   COMPOSER_ICON_SIZE,
   compactComposerIconButtonSx
@@ -21,26 +25,33 @@ import {
 import { PhiIcons, type PhiIconComponent } from '../../../icons'
 import { useUiLanguage } from '../../../lib/i18n'
 import { planCopy } from '../lib/planCopy'
-import { availableSessionModes } from '../lib/sessionModeView'
+import {
+  availablePermissionModes,
+  availableSessionModes,
+  availableWorkModes
+} from '../lib/sessionModeView'
 
-type SessionModeOption = {
-  mode: SessionMode
+type ModeOption<TMode extends string> = {
+  mode: TMode
   label: string
   description: string
   Icon: PhiIconComponent
   tone: 'success' | 'warning' | 'info' | 'primary' | 'error'
   danger?: boolean
+  useMainIconInLight?: boolean
 }
 
-type SessionModeTriggerProps = {
-  option: SessionModeOption
+type ModeTriggerProps<TMode extends string> = {
+  option: ModeOption<TMode>
   disabled: boolean
   popoverId: string
+  ariaLabel: string
+  triggerTestId: string
   onOpen: (event: React.MouseEvent<HTMLElement>) => void
 }
 
-function sessionModeOptions(): SessionModeOption[] {
-  const options: Record<SessionMode, SessionModeOption> = {
+function sessionModeOptions(): ModeOption<SessionMode>[] {
+  const options: Record<SessionMode, ModeOption<SessionMode>> = {
     auto: {
       mode: 'auto',
       label: planCopy.sessionModeAuto,
@@ -60,14 +71,16 @@ function sessionModeOptions(): SessionModeOption[] {
       label: planCopy.sessionModePlan,
       description: planCopy.sessionModePlanDescription,
       Icon: PhiIcons.entity.todo,
-      tone: 'info'
+      tone: 'info',
+      useMainIconInLight: true
     },
     plan_execute: {
       mode: 'plan_execute',
       label: planCopy.sessionModePlanExecute,
       description: planCopy.sessionModePlanExecuteDescription,
       Icon: PhiIcons.action.run,
-      tone: 'primary'
+      tone: 'primary',
+      useMainIconInLight: true
     },
     full: {
       mode: 'full',
@@ -81,22 +94,103 @@ function sessionModeOptions(): SessionModeOption[] {
   return availableSessionModes().map((mode) => options[mode])
 }
 
-function CompactSessionModeTrigger({
+function permissionModeOptions(): ModeOption<SessionPermissionMode>[] {
+  const options: Record<SessionPermissionMode, ModeOption<SessionPermissionMode>> = {
+    ask: {
+      mode: 'ask',
+      label: planCopy.permissionModeAsk,
+      description: planCopy.permissionModeAskDescription,
+      Icon: PhiIcons.state.ask,
+      tone: 'warning'
+    },
+    auto: {
+      mode: 'auto',
+      label: planCopy.permissionModeAuto,
+      description: planCopy.permissionModeAutoDescription,
+      Icon: PhiIcons.settings.permissions,
+      tone: 'success'
+    },
+    full: {
+      mode: 'full',
+      label: planCopy.permissionModeFull,
+      description: planCopy.permissionModeFullDescription,
+      Icon: PhiIcons.state.full,
+      tone: 'error',
+      danger: true
+    }
+  }
+  return availablePermissionModes().map((mode) => options[mode])
+}
+
+function workModeOptions(): ModeOption<WorkMode>[] {
+  const options: Record<WorkMode, ModeOption<WorkMode>> = {
+    auto: {
+      mode: 'auto',
+      label: planCopy.workModeAuto,
+      description: planCopy.workModeAutoDescription,
+      Icon: PhiIcons.state.auto,
+      tone: 'success'
+    },
+    direct: {
+      mode: 'direct',
+      label: planCopy.workModeDirect,
+      description: planCopy.workModeDirectDescription,
+      Icon: PhiIcons.action.quick,
+      tone: 'warning'
+    },
+    plan: {
+      mode: 'plan',
+      label: planCopy.workModePlan,
+      description: planCopy.workModePlanDescription,
+      Icon: PhiIcons.entity.todo,
+      tone: 'info',
+      useMainIconInLight: true
+    },
+    plan_execute: {
+      mode: 'plan_execute',
+      label: planCopy.workModePlanExecute,
+      description: planCopy.workModePlanExecuteDescription,
+      Icon: PhiIcons.action.run,
+      tone: 'primary',
+      useMainIconInLight: true
+    }
+  }
+  return availableWorkModes().map((mode) => options[mode])
+}
+
+/** The composer trigger and the menu row show a mode in the same colours. */
+function modeColors<TMode extends string>(
+  theme: Theme,
+  option: ModeOption<TMode>
+): { color: string; iconColor: string } {
+  const tone = theme.palette[option.tone]
+  const color =
+    theme.palette.mode === 'dark'
+      ? tone.light
+      : option.useMainIconInLight
+        ? tone.dark
+        : (tone.darker ?? tone.dark)
+  const iconColor = option.useMainIconInLight && theme.palette.mode === 'light' ? tone.main : color
+  return { color, iconColor }
+}
+
+function CompactModeTrigger<TMode extends string>({
   option,
   disabled,
   popoverId,
+  ariaLabel,
+  triggerTestId,
   onOpen
-}: SessionModeTriggerProps): React.JSX.Element {
+}: ModeTriggerProps<TMode>): React.JSX.Element {
   const { Icon } = option
-  const label = planCopy.chooseSessionMode(option.label)
-  const { color, iconColor } = sessionModeColors(useTheme(), option)
+  const { color, iconColor } = modeColors(useTheme(), option)
   return (
-    <Tooltip title={label} enterDelay={400}>
+    <Tooltip title={ariaLabel} enterDelay={400}>
       <span style={{ display: 'inline-flex' }}>
         <IconButton
           size="small"
-          data-testid="gui-e2e-session-mode-trigger"
-          aria-label={label}
+          data-testid={triggerTestId}
+          aria-label={ariaLabel}
           aria-describedby={popoverId}
           disabled={disabled}
           onClick={onOpen}
@@ -109,82 +203,67 @@ function CompactSessionModeTrigger({
   )
 }
 
-/** The composer trigger and the menu row show a mode in the same colours. */
-function sessionModeColors(
-  theme: Theme,
-  option: SessionModeOption
-): { color: string; iconColor: string } {
-  const tone = theme.palette[option.tone]
-  const isPlanningMode = option.mode === 'plan' || option.mode === 'plan_execute'
-  const color =
-    theme.palette.mode === 'dark'
-      ? tone.light
-      : isPlanningMode
-        ? tone.dark
-        : (tone.darker ?? tone.dark)
-  const iconColor = isPlanningMode && theme.palette.mode === 'light' ? tone.main : color
-  return { color, iconColor }
-}
-
-function SessionModeTrigger({
+function ModeTrigger<TMode extends string>({
   option,
   disabled,
   popoverId,
+  ariaLabel,
+  triggerTestId,
   onOpen
-}: SessionModeTriggerProps): React.JSX.Element {
+}: ModeTriggerProps<TMode>): React.JSX.Element {
   const { Icon } = option
-  const label = planCopy.chooseSessionMode(option.label)
-  const { color, iconColor } = sessionModeColors(useTheme(), option)
+  const { color, iconColor } = modeColors(useTheme(), option)
   return (
-    <Button
-      size="small"
-      data-testid="gui-e2e-session-mode-trigger"
-      aria-label={label}
-      aria-describedby={popoverId}
-      disabled={disabled}
-      onClick={onOpen}
-      startIcon={<Icon color={iconColor} size={COMPOSER_ICON_SIZE} />}
-      sx={{
-        minWidth: 0,
-        px: 1,
-        flexShrink: 0,
-        whiteSpace: 'nowrap',
-        textTransform: 'none',
-        color
-      }}
-    >
-      {option.label}
-    </Button>
+    <Tooltip title={ariaLabel} enterDelay={500}>
+      <span style={{ display: 'inline-flex' }}>
+        <Button
+          size="small"
+          data-testid={triggerTestId}
+          aria-label={ariaLabel}
+          aria-describedby={popoverId}
+          disabled={disabled}
+          onClick={onOpen}
+          startIcon={<Icon color={iconColor} size={COMPOSER_ICON_SIZE} />}
+          sx={{
+            minWidth: 0,
+            px: 1,
+            flexShrink: 0,
+            whiteSpace: 'nowrap',
+            textTransform: 'none',
+            color
+          }}
+        >
+          {option.label}
+        </Button>
+      </span>
+    </Tooltip>
   )
 }
 
-function SessionModeTriggerForLayout({
-  compact,
-  ...props
-}: SessionModeTriggerProps & { compact: boolean }): React.JSX.Element {
-  return compact ? <CompactSessionModeTrigger {...props} /> : <SessionModeTrigger {...props} />
-}
-
-function SessionModeMenu({
+function ModeMenu<TMode extends string>({
   options,
   mode,
+  menuLabel,
+  itemTestIdPrefix,
   onSelect
 }: {
-  options: SessionModeOption[]
-  mode: SessionMode
-  onSelect: (mode: SessionMode) => void
+  options: ModeOption<TMode>[]
+  mode: TMode
+  menuLabel: string
+  itemTestIdPrefix: string
+  onSelect: (mode: TMode) => void
 }): React.JSX.Element {
   const theme = useTheme()
   return (
-    <List dense disablePadding aria-label={planCopy.sessionModeMenuLabel}>
+    <List dense disablePadding aria-label={menuLabel}>
       {options.map((option) => {
         const { Icon } = option
         const tone = theme.palette[option.tone]
-        const { color, iconColor } = sessionModeColors(theme, option)
+        const { color, iconColor } = modeColors(theme, option)
         return (
           <ListItemButton
             key={option.mode}
-            data-testid={`gui-e2e-session-mode-${option.mode}`}
+            data-testid={`${itemTestIdPrefix}-${option.mode}`}
             selected={mode === option.mode}
             onClick={() => onSelect(option.mode)}
             sx={{
@@ -235,6 +314,122 @@ function SessionModeMenu({
   )
 }
 
+function ModePopoverSelector<TMode extends string>({
+  options,
+  mode,
+  disabled = false,
+  compact = false,
+  menuLabel,
+  chooseLabel,
+  triggerTestId,
+  itemTestIdPrefix,
+  onSelectMode
+}: {
+  options: ModeOption<TMode>[]
+  mode: TMode
+  disabled?: boolean
+  compact?: boolean
+  menuLabel: string
+  chooseLabel: (label: string) => string
+  triggerTestId: string
+  itemTestIdPrefix: string
+  onSelectMode: (mode: TMode) => void
+}): React.JSX.Element {
+  useUiLanguage()
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null)
+  const popoverId = useId()
+  const selected = options.find((option) => option.mode === mode) ?? options[0]!
+  const ariaLabel = chooseLabel(selected.label)
+  const close = (): void => setAnchor(null)
+  const Trigger = compact ? CompactModeTrigger : ModeTrigger
+  return (
+    <>
+      <Trigger
+        option={selected}
+        disabled={disabled}
+        popoverId={popoverId}
+        ariaLabel={ariaLabel}
+        triggerTestId={triggerTestId}
+        onOpen={(event) => setAnchor(event.currentTarget)}
+      />
+      <Popover
+        id={popoverId}
+        open={Boolean(anchor)}
+        anchorEl={anchor}
+        onClose={close}
+        anchorOrigin={{ vertical: 'top', horizontal: 'left' }}
+        transformOrigin={{ vertical: 'bottom', horizontal: 'left' }}
+        slotProps={{ paper: { sx: { width: 'max-content', maxWidth: 'calc(100vw - 32px)' } } }}
+      >
+        <ModeMenu
+          options={options}
+          mode={selected.mode}
+          menuLabel={menuLabel}
+          itemTestIdPrefix={itemTestIdPrefix}
+          onSelect={(nextMode) => {
+            onSelectMode(nextMode)
+            close()
+          }}
+        />
+      </Popover>
+    </>
+  )
+}
+
+export function PermissionModeSelector({
+  mode,
+  disabled = false,
+  compact = false,
+  onSelectMode
+}: {
+  mode: SessionPermissionMode
+  disabled?: boolean
+  compact?: boolean
+  onSelectMode: (mode: SessionPermissionMode) => void
+}): React.JSX.Element {
+  useUiLanguage()
+  return (
+    <ModePopoverSelector
+      options={permissionModeOptions()}
+      mode={mode}
+      disabled={disabled}
+      compact={compact}
+      menuLabel={planCopy.permissionModeMenuLabel}
+      chooseLabel={planCopy.choosePermissionMode}
+      triggerTestId="gui-e2e-permission-mode-trigger"
+      itemTestIdPrefix="gui-e2e-permission-mode"
+      onSelectMode={onSelectMode}
+    />
+  )
+}
+
+export function WorkModeSelector({
+  mode,
+  disabled = false,
+  compact = false,
+  onSelectMode
+}: {
+  mode: WorkMode
+  disabled?: boolean
+  compact?: boolean
+  onSelectMode: (mode: WorkMode) => void
+}): React.JSX.Element {
+  useUiLanguage()
+  return (
+    <ModePopoverSelector
+      options={workModeOptions()}
+      mode={mode}
+      disabled={disabled}
+      compact={compact}
+      menuLabel={planCopy.workModeMenuLabel}
+      chooseLabel={planCopy.chooseWorkMode}
+      triggerTestId="gui-e2e-work-mode-trigger"
+      itemTestIdPrefix="gui-e2e-work-mode"
+      onSelectMode={onSelectMode}
+    />
+  )
+}
+
 export function SessionModeSelector({
   mode,
   disabled = false,
@@ -247,38 +442,17 @@ export function SessionModeSelector({
   onSelectMode: (mode: SessionMode) => void
 }): React.JSX.Element {
   useUiLanguage()
-  const [anchor, setAnchor] = useState<HTMLElement | null>(null)
-  const popoverId = useId()
-  const options = sessionModeOptions()
-  const selected = options.find((option) => option.mode === mode) ?? options[0]!
-  const close = (): void => setAnchor(null)
   return (
-    <>
-      <SessionModeTriggerForLayout
-        compact={compact}
-        option={selected}
-        disabled={disabled}
-        popoverId={popoverId}
-        onOpen={(event) => setAnchor(event.currentTarget)}
-      />
-      <Popover
-        id={popoverId}
-        open={Boolean(anchor)}
-        anchorEl={anchor}
-        onClose={close}
-        anchorOrigin={{ vertical: 'top', horizontal: 'left' }}
-        transformOrigin={{ vertical: 'bottom', horizontal: 'left' }}
-        slotProps={{ paper: { sx: { width: 'max-content', maxWidth: 'calc(100vw - 32px)' } } }}
-      >
-        <SessionModeMenu
-          options={options}
-          mode={selected.mode}
-          onSelect={(nextMode) => {
-            onSelectMode(nextMode)
-            close()
-          }}
-        />
-      </Popover>
-    </>
+    <ModePopoverSelector
+      options={sessionModeOptions()}
+      mode={mode}
+      disabled={disabled}
+      compact={compact}
+      menuLabel={planCopy.sessionModeMenuLabel}
+      chooseLabel={planCopy.chooseSessionMode}
+      triggerTestId="gui-e2e-session-mode-trigger"
+      itemTestIdPrefix="gui-e2e-session-mode"
+      onSelectMode={onSelectMode}
+    />
   )
 }

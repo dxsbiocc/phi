@@ -1722,6 +1722,9 @@ async function harness(
         getRuntimeRoot()
       }
     },
+    './agent/packages/startup-registry-warmup': {
+      warmOfficialRegistryCachesInBackground: async (): Promise<void> => undefined
+    },
     './native-ui-copy': nativeUiCopy,
     './startup-splash': {
       createStartupSplashWindow: async () => {
@@ -7804,6 +7807,7 @@ const expectedStartupRegistrationOrder = [
   'sessions:autoCompactionSettings:set',
   'sessions:compact',
   'sessions:updateMode',
+  'sessions:updateWorkMode',
   'sessions:updatePermissionMode',
   'sessions:create',
   'sessions:fork',

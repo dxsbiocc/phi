@@ -483,3 +483,96 @@ test('notebook tool executor keeps the kernel usable after a cell error', async 
     ])
   })
 })
+
+test('notebook tool executor creates notebooks, registers live drafts, and rejects invalid or duplicate paths', async () => {
+  await withProjectDir(async (root) => {
+    const changes: Array<{
+      source: string
+      relativePath: string
+      changeKind?: string
+      focusCellId?: string
+    }> = []
+    const executor = createExecutor(root, (change) => {
+      changes.push({
+        source: change.source,
+        relativePath: change.relativePath,
+        changeKind: change.changeKind,
+        focusCellId: change.focusCellId
+      })
+    })
+
+    const created = await executor.execute({
+      action: 'create',
+      cwd: root,
+      params: { path: 'notebooks/explore/qc.ipynb', initialCode: 'import scanpy as sc' }
+    })
+    assert.equal(created.kind, 'notebook_created')
+    assert.equal(created.relativePath, 'notebooks/explore/qc.ipynb')
+    const cells = created.cells as Array<{ id: string; cellNumber: number; source: string }>
+    assert.equal(cells.length, 1)
+    assert.equal(cells[0]?.cellNumber, 1)
+    assert.equal(cells[0]?.source, 'import scanpy as sc')
+    assert.ok(cells[0]?.id)
+    assert.equal(changes.length, 1)
+    assert.deepEqual(changes[0], {
+      source: 'agent',
+      relativePath: 'notebooks/explore/qc.ipynb',
+      changeKind: 'saved',
+      focusCellId: cells[0]?.id
+    })
+
+    // Immediately insert a second cell and save without needing an extra read round-trip.
+    const inserted = await executor.execute({
+      action: 'insert_cell',
+      cwd: root,
+      params: {
+        path: 'notebooks/explore/qc.ipynb',
+        afterCellId: cells[0]?.id,
+        source: 'print("ready")'
+      }
+    })
+    assert.equal(inserted.kind, 'notebook_cell_inserted')
+    const saved = await executor.execute({
+      action: 'save',
+      cwd: root,
+      params: { path: 'notebooks/explore/qc.ipynb' }
+    })
+    assert.equal(saved.kind, 'notebook_saved')
+    assert.match(readFileSync(join(root, 'notebooks/explore/qc.ipynb'), 'utf-8'), /ready/)
+
+    // Omitting path auto-names under notebooks/Untitled.ipynb.
+    const untitled = await executor.execute({
+      action: 'create',
+      cwd: root,
+      params: {}
+    })
+    assert.equal(untitled.kind, 'notebook_created')
+    assert.equal(untitled.relativePath, 'notebooks/Untitled.ipynb')
+
+    // Duplicate path, non-.ipynb extension, and traversal paths are rejected.
+    await assert.rejects(
+      executor.execute({
+        action: 'create',
+        cwd: root,
+        params: { path: 'notebooks/explore/qc.ipynb' }
+      }),
+      /已存在/
+    )
+    await assert.rejects(
+      executor.execute({
+        action: 'create',
+        cwd: root,
+        params: { path: 'scripts/not_a_notebook.py' }
+      }),
+      /\.ipynb/
+    )
+    await assert.rejects(
+      executor.execute({
+        action: 'create',
+        cwd: root,
+        params: { path: '../outside.ipynb' }
+      }),
+      /当前项目内/
+    )
+  })
+})

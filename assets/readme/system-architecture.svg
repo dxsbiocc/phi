@@ -1,0 +1,383 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="135mm" height="78.148mm" viewBox="0 0 382.677 221.522">
+  <defs>
+    <clipPath id="clip-path-35">
+      <path d="M42.68 37.301 L50.475 37.301 L50.475 45.096 L42.68 45.096 Z"/>
+    </clipPath>
+    <filter id="filter-1" filterUnits="userSpaceOnUse" x="40.161" y="34.782" width="12.83" height="12.83" color-interpolation-filters="sRGB"><feGaussianBlur in="SourceAlpha" stdDeviation="0.221"/><feOffset dx="0" dy="0.221" result="shadow"/><feFlood flood-color="#004b50" flood-opacity="0.28"/><feComposite in2="shadow" operator="in" result="paint"/><feMerge><feMergeNode in="paint"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+    <clipPath id="clip-path-36">
+      <path d="M44.617 37.666 L48.534 37.666 C49.403 37.666 50.107 38.37 50.107 39.238 L50.107 43.155 C50.107 44.024 49.403 44.728 48.534 44.728 L44.617 44.728 C43.749 44.728 43.045 44.024 43.045 43.155 L43.045 39.238 C43.045 38.37 43.749 37.666 44.617 37.666 Z"/>
+    </clipPath>
+    <clipPath id="clip-path-37">
+      <path d="M34.903 25.738 L34.903 21.267 L38.446 21.267 L38.446 25.738 Z"/>
+    </clipPath>
+    <clipPath id="clip-path-38">
+      <path d="M38.446 100.123 L38.446 104.593 L34.903 104.593 L34.903 100.123 Z"/>
+    </clipPath>
+    <clipPath id="clip-path-39">
+      <path d="M233.504 49.673 L233.504 53.57 L229.961 53.57 L229.961 49.673 Z"/>
+    </clipPath>
+    <clipPath id="clip-path-40">
+      <path d="M335.727 49.673 L335.727 53.57 L332.184 53.57 L332.184 49.673 Z"/>
+    </clipPath>
+    <clipPath id="clip-path-41">
+      <path d="M94.962 120.006 L98.859 120.006 L98.859 123.549 L94.962 123.549 Z"/>
+    </clipPath>
+    <clipPath id="clip-path-42">
+      <path d="M133.76 100.695 L133.76 104.593 L130.217 104.593 L130.217 100.695 Z"/>
+    </clipPath>
+    <clipPath id="clip-path-43">
+      <path d="M130.217 87.94 L130.217 84.043 L133.76 84.043 L133.76 87.94 Z"/>
+    </clipPath>
+    <clipPath id="clip-path-44">
+      <path d="M169.016 123.549 L165.118 123.549 L165.118 120.006 L169.016 120.006 Z"/>
+    </clipPath>
+    <clipPath id="clip-path-45">
+      <path d="M189.213 120.006 L193.11 120.006 L193.11 123.549 L189.213 123.549 Z"/>
+    </clipPath>
+    <clipPath id="clip-path-46">
+      <path d="M233.504 100.695 L233.504 104.593 L229.961 104.593 L229.961 100.695 Z"/>
+    </clipPath>
+    <clipPath id="clip-path-47">
+      <path d="M290.551 113.097 L294.449 113.097 L294.449 116.64 L290.551 116.64 Z"/>
+    </clipPath>
+    <clipPath id="clip-path-48">
+      <path d="M307.825 104.238 L307.825 108.136 L304.282 108.136 L304.282 104.238 Z"/>
+    </clipPath>
+    <clipPath id="clip-path-49">
+      <path d="M335.727 104.238 L335.727 108.136 L332.184 108.136 L332.184 104.238 Z"/>
+    </clipPath>
+    <clipPath id="clip-path-50">
+      <path d="M49.923 142.86 L49.923 138.963 L53.466 138.963 L53.466 142.86 Z"/>
+    </clipPath>
+    <clipPath id="clip-path-51">
+      <path d="M229.961 142.86 L229.961 138.963 L233.504 138.963 L233.504 142.86 Z"/>
+    </clipPath>
+    <clipPath id="clip-path-52">
+      <path d="M312.253 174.042 L312.253 170.144 L315.796 170.144 L315.796 174.042 Z"/>
+    </clipPath>
+    <clipPath id="clip-path-53">
+      <path d="M336.049 179.421 L336.049 184.027 L331.862 184.027 L331.862 179.421 Z"/>
+    </clipPath>
+    <clipPath id="clip-path-54">
+      <path d="M98.859 56.405 L106.655 56.405 L106.655 64.2 L98.859 64.2 Z"/>
+    </clipPath>
+    <clipPath id="clip-path-55">
+      <path d="M196.654 56.405 L204.449 56.405 L204.449 64.2 L196.654 64.2 Z"/>
+    </clipPath>
+    <clipPath id="clip-path-56">
+      <path d="M297.992 66.326 L305.787 66.326 L305.787 74.121 L297.992 74.121 Z"/>
+    </clipPath>
+    <clipPath id="clip-path-57">
+      <path d="M329.172 66.326 L336.968 66.326 L336.968 74.121 L329.172 74.121 Z"/>
+    </clipPath>
+    <clipPath id="clip-path-58">
+      <path d="M297.992 74.83 L305.787 74.83 L305.787 82.625 L297.992 82.625 Z"/>
+    </clipPath>
+    <clipPath id="clip-path-59">
+      <path d="M12.757 108.136 L20.552 108.136 L20.552 115.931 L12.757 115.931 Z"/>
+    </clipPath>
+    <clipPath id="clip-path-60">
+      <path d="M102.403 108.136 L110.197 108.136 L110.197 115.931 L102.403 115.931 Z"/>
+    </clipPath>
+    <clipPath id="clip-path-61">
+      <path d="M196.654 108.136 L204.449 108.136 L204.449 115.931 L196.654 115.931 Z"/>
+    </clipPath>
+    <clipPath id="clip-path-62">
+      <path d="M297.992 110.616 L305.787 110.616 L305.787 118.412 L297.992 118.412 Z"/>
+    </clipPath>
+    <clipPath id="clip-path-63">
+      <path d="M297.992 122.664 L305.787 122.664 L305.787 130.459 L297.992 130.459 Z"/>
+    </clipPath>
+    <clipPath id="clip-path-64">
+      <path d="M297.992 143.569 L305.787 143.569 L305.787 151.364 L297.992 151.364 Z"/>
+    </clipPath>
+    <clipPath id="clip-path-65">
+      <path d="M297.992 152.782 L305.787 152.782 L305.787 160.577 L297.992 160.577 Z"/>
+    </clipPath>
+    <clipPath id="clip-path-66">
+      <path d="M297.992 161.994 L305.787 161.994 L305.787 169.79 L297.992 169.79 Z"/>
+    </clipPath>
+    <clipPath id="clip-path-67">
+      <path d="M14.174 189.632 L21.97 189.632 L21.97 197.427 L14.174 197.427 Z"/>
+    </clipPath>
+    <clipPath id="clip-path-68">
+      <path d="M197.072 214.113 L201.679 214.113 L201.679 218.301 L197.072 218.301 Z"/>
+    </clipPath>
+  </defs>
+  <title>Phi system architecture</title>
+  <g id="Layer_1" data-name="Layer 1">
+    <rect id="page" x="0.001" y="0" width="382.675" height="221.522" fill="#ffffff"/>
+    <path id="workbench-boundary" d="M6.025 31.483 L376.653 31.483 C379.001 31.483 380.905 33.5 380.905 35.989 L380.905 205.323 C380.905 207.812 379.001 209.829 376.653 209.829 L6.025 209.829 C3.676 209.829 1.773 207.812 1.773 205.323 L1.773 35.989 C1.773 33.5 3.676 31.483 6.025 31.483 Z" fill="#f8faf9" stroke="#91a098" stroke-width="0.531"/>
+    <g id="workbench-tag">
+      <g id="workbench-logo" data-phi-source="build/icon.svg">
+        <g clip-path="url(#clip-path-35)">
+          <g>
+            <g filter="url(#filter-1)">
+              <path d="M44.617 37.666 L48.534 37.666 C49.403 37.666 50.107 38.37 50.107 39.238 L50.107 43.155 C50.107 44.024 49.403 44.728 48.534 44.728 L44.617 44.728 C43.749 44.728 43.045 44.024 43.045 43.155 L43.045 39.238 C43.045 38.37 43.749 37.666 44.617 37.666 Z" fill="#004b50"/>
+            </g>
+            <g clip-path="url(#clip-path-36)">
+              <image width="25" height="24" transform="matrix(1 0 0 1 34.348 29.424)" preserveAspectRatio="none" xlink:href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABkAAAAYCAYAAAAPtVbGAAAEHUlEQVR4nO1VTW8bVRQ9982bL3s8ie3acWuHtFY/oKFIKMCqQq0QGxbsWLLtht/VTdelbEFU7CwhoAFSy41pIcTOxPa8+fbMe2gchFolWdINPOmONG9xzz3nnjPD8BoO+x/kvykXf/nlgXqgYRdaa/KZrO0NCDsABsDotk3AE/TjvhoMBijvd3Z2MPlqwuy3Din+Wait4CN1szWRXwOo7e3Rzr17ORGpsi+9DPLo0SPT3rL12qgmvZlHnY0O7tP+2sQJ3TQFWCEZU1LBSMHJplZh+x/nhdiMhEytnlxmmcriWHmzGTnXr2d3797NTzEJgkBpLzTlGbuEjQ0cL47pl27wYZAnnyilwDRiGiRkASjEOFLZl59GzYe/wgSShHVZt3iBEab166z4MdYAnAZptVrSNE0pxCEDDvE82VBL5LcY4fMlSRQgFFBQdCJASvTcw42HQh9Ro9GAt/AoMdbISnQKEZ+9kzsAfhCCTZM+u2yFslnPlIQs26LsW7JZ1UpoQqGkZO8HRXdmM3+Wk20YtNluQ58N4evjs901qNXo2OgRmsDxwiDPeIMkWAkBBlotsGRRls4YLlTMSlsW9nQxLS7XQmnbNosNccqxrzAZjWxqtSZwl1BTACLZZ1pNUTl6sRq/dAqt7GJpHBetakVnuoMrV9lvOa1rSRrrCyGApgqCq+qcnDxZPX1dp7W1TPVdV0ES5atdAKUhtb8nK2WcZWm0mOUppNbIHPMiVeyqnUQyDEN5LpN3nT/Jsx2m57qyms1yElXkmipplHRKuYhoVTkRvCxNYjPkJlkbizi48Gzhm3mzYlzqtA93UszPBHlh16gHYBceXOGy6RSoXjG/TYmULFVjtGLOwJRGpHihHrOGaSm96Pl+tjVfxpFpOVUyeTzeGy/OBJlOP5D6pZnSuU8xj8nJgC+erX9nm/ZjD4CmKb7s5mp5NFVTXrWnldT9/uDItJpO6kvpVEyutSqM2aag4bVz5NreBoZDDziRCjp8Qh3wD336o79ek2uqxasaw3oripKkni/xtpel8zSUoW7y8ILBLL1Y2tE84xieAzIej8l1U5WNQlVdVllca5+krjFBVImq5PBNMjSLOI+5onqNrE7dto2Y82ORRMI/FrM8DjwrQrIVnMTpFMgQQ2zpW+RuGsAI4LpGeb1QbrJUbT8Wc+bu84auZcvA5VJWXcv8qcLXfMF1u4iSaDYOjtRCHjTb5nwb+tlMrq5uBMVcUPberSIRAs3fAavLine80BdPeRD2pPQuJQ6UNTG5FVchM8tJKwE4ZUYlvmlWohudThoPBmczCYJO7sDBtWtAlnEVW5ZCFxDCUXcMB7u1KbOaXdVjo5kx1udPsUAZiHX7cPZm77YK+m3Vj2MlhFDfHBz8k5VXPvX/1nktf8a/AKo/CEKy4qWhAAAAAElFTkSuQmCC"/>
+              <path d="M45.418 39.482 C45.393 39.505 45.316 39.572 45.268 39.621 C45.221 39.67 45.176 39.722 45.135 39.777 C45.094 39.831 45.056 39.889 45.023 39.948 C44.99 40.008 44.962 40.071 44.938 40.134 C44.915 40.198 44.897 40.265 44.882 40.331 C44.868 40.398 44.858 40.466 44.851 40.534 C44.844 40.602 44.839 40.67 44.84 40.738 C44.84 40.806 44.846 40.875 44.854 40.943 C44.862 41.01 44.873 41.078 44.89 41.144 C44.906 41.21 44.926 41.276 44.952 41.339 C44.977 41.402 45.008 41.464 45.043 41.523 C45.078 41.581 45.117 41.638 45.16 41.69 C45.204 41.743 45.251 41.793 45.302 41.838 C45.353 41.883 45.408 41.925 45.465 41.962 C45.522 41.999 45.583 42.033 45.645 42.061 C45.707 42.088 45.772 42.112 45.837 42.129 C45.903 42.146 45.972 42.155 46.039 42.165 C46.107 42.175 46.175 42.181 46.243 42.187 C46.311 42.193 46.379 42.198 46.447 42.198 C46.516 42.199 46.584 42.197 46.652 42.193 C46.72 42.188 46.788 42.181 46.856 42.173 C46.924 42.165 46.992 42.159 47.059 42.146 C47.126 42.133 47.193 42.116 47.257 42.094 C47.322 42.072 47.384 42.043 47.445 42.012 C47.505 41.981 47.565 41.946 47.621 41.908 C47.677 41.869 47.732 41.827 47.782 41.781 C47.833 41.736 47.881 41.686 47.925 41.634 C47.969 41.582 48.01 41.527 48.047 41.47 C48.084 41.413 48.117 41.352 48.147 41.291 C48.177 41.23 48.203 41.166 48.225 41.102 C48.246 41.037 48.263 40.97 48.276 40.903 C48.289 40.836 48.297 40.768 48.303 40.7 C48.309 40.632 48.313 40.564 48.312 40.496 C48.311 40.428 48.306 40.359 48.299 40.291 C48.291 40.223 48.283 40.155 48.268 40.089 C48.254 40.022 48.237 39.955 48.213 39.891 C48.19 39.828 48.163 39.764 48.128 39.705 C48.094 39.647 48.052 39.591 48.007 39.541 C47.961 39.49 47.911 39.442 47.856 39.403 C47.8 39.364 47.738 39.331 47.675 39.308 C47.612 39.285 47.543 39.272 47.475 39.263 C47.408 39.254 47.339 39.25 47.271 39.254 C47.203 39.258 47.134 39.268 47.069 39.289 C47.005 39.31 46.942 39.34 46.886 39.378 C46.83 39.416 46.78 39.466 46.736 39.517 C46.692 39.569 46.654 39.627 46.623 39.687 C46.592 39.748 46.57 39.814 46.55 39.879 C46.531 39.944 46.517 40.011 46.505 40.079 C46.493 40.146 46.484 40.214 46.477 40.282 C46.47 40.349 46.466 40.418 46.463 40.486 C46.459 40.554 46.457 40.622 46.455 40.691 C46.452 40.759 46.447 40.827 46.446 40.896 C46.444 40.964 46.445 41.032 46.445 41.1 C46.445 41.169 46.445 41.237 46.445 41.305 C46.445 41.374 46.445 41.442 46.445 41.51 C46.445 41.578 46.445 41.647 46.445 41.715 C46.445 41.783 46.445 41.852 46.445 41.92 C46.445 41.988 46.446 42.057 46.446 42.125 C46.446 42.193 46.447 42.262 46.446 42.33 C46.445 42.398 46.443 42.467 46.439 42.535 C46.436 42.603 46.432 42.671 46.425 42.739 C46.419 42.807 46.413 42.875 46.401 42.943 C46.389 43.01 46.36 43.108 46.352 43.142" fill="none" stroke="#ffffff" stroke-width="0.579" stroke-linecap="round" stroke-linejoin="round"/>
+            </g>
+          </g>
+        </g>
+      </g>
+      <text id="workbench-name" transform="matrix(1 0 0 1 54.018 43.578)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="7" font-weight="bold" fill="#202124"><tspan x="0" y="0">Phi workbench</tspan></text>
+    </g>
+    <line id="research-exchange" x1="36.674" y1="23.502" x2="36.674" y2="104.238" fill="none" stroke="#556d70" stroke-width="0.638" stroke-linejoin="round"/>
+    <g>
+      <g clip-path="url(#clip-path-37)">
+        <polygon points="35.257,25.331 36.674,21.673 38.092,25.331 36.674,24.315" fill="#556d70"/>
+      </g>
+      <g clip-path="url(#clip-path-38)">
+        <polygon points="38.092,100.528 36.674,104.186 35.257,100.528 36.674,101.544" fill="#556d70"/>
+      </g>
+    </g>
+    <text id="research-exchange-label" transform="matrix(1 0 0 1 61.849 72.079)" x="0.903" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="6.5" fill="#202124" text-anchor="middle"><tspan x="0.903" y="0">Requests / </tspan><tspan x="-0.903" y="7.8">deliverables</tspan></text>
+    <line id="supply-plugin" x1="231.732" y1="21.267" x2="231.732" y2="53.216" fill="none" stroke="#556d70" stroke-width="0.638" stroke-linejoin="round"/>
+    <g clip-path="url(#clip-path-39)">
+      <polygon points="233.15,50.027 231.732,53.216 230.315,50.027 231.732,50.913" fill="#556d70"/>
+    </g>
+    <polyline id="supply-standalone" points="262.596,14.133 333.956,14.133 333.956,53.216" fill="none" stroke="#556d70" stroke-width="0.638" stroke-linejoin="round"/>
+    <g clip-path="url(#clip-path-40)">
+      <polygon points="335.373,50.027 333.956,53.216 332.538,50.027 333.956,50.913" fill="#556d70"/>
+    </g>
+    <line id="submit-plan" x1="64.489" y1="121.778" x2="98.505" y2="121.778" fill="none" stroke="#556d70" stroke-width="0.638" stroke-linejoin="round"/>
+    <g clip-path="url(#clip-path-41)">
+      <polygon points="95.316,120.36 98.505,121.778 95.316,123.195 96.202,121.778" fill="#556d70"/>
+    </g>
+    <text id="submit-plan-label" transform="matrix(1 0 0 1 82.4 108.574)" x="0.903" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="6.5" fill="#202124" text-anchor="middle"><tspan x="0.903" y="0">Structured </tspan><tspan x="-0.903" y="7.8">plan</tspan></text>
+    <line id="plan-control" x1="131.988" y1="104.238" x2="131.988" y2="84.397" fill="none" stroke="#37678a" stroke-width="0.638" stroke-linejoin="round" stroke-dasharray="2.126 1.772"/>
+    <g>
+      <g clip-path="url(#clip-path-42)">
+        <polygon points="133.406,101.05 131.988,104.238 130.571,101.05 131.988,101.935" fill="#37678a"/>
+      </g>
+      <g clip-path="url(#clip-path-43)">
+        <polygon points="130.571,87.586 131.988,84.397 133.406,87.586 131.988,86.7" fill="#37678a"/>
+      </g>
+    </g>
+    <text id="plan-control-label" transform="matrix(1 0 0 1 153.78 95.82)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="6.5" fill="#202124" text-anchor="middle"><tspan x="0" y="0">If applicable</tspan></text>
+    <line id="dispatch-step" x1="165.472" y1="121.778" x2="192.756" y2="121.778" fill="none" stroke="#556d70" stroke-width="0.638" stroke-linejoin="round"/>
+    <g>
+      <g clip-path="url(#clip-path-44)">
+        <polygon points="168.661,123.195 165.472,121.778 168.661,120.36 167.776,121.778" fill="#556d70"/>
+      </g>
+      <g clip-path="url(#clip-path-45)">
+        <polygon points="189.567,120.36 192.756,121.778 189.567,123.195 190.453,121.778" fill="#556d70"/>
+      </g>
+    </g>
+    <text id="dispatch-step-label" transform="matrix(1 0 0 1 180.017 108.574)" x="0.903" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="6.5" fill="#202124" text-anchor="middle"><tspan x="0.903" y="0">Step / </tspan><tspan x="-0.903" y="7.8">result</tspan></text>
+    <line id="register-specialists" x1="231.732" y1="84.397" x2="231.732" y2="104.238" fill="none" stroke="#556d70" stroke-width="0.638" stroke-linejoin="round"/>
+    <g clip-path="url(#clip-path-46)">
+      <polygon points="233.15,101.05 231.732,104.238 230.315,101.05 231.732,101.935" fill="#556d70"/>
+    </g>
+    <text id="register-specialists-label" transform="matrix(1 0 0 1 256.535 95.465)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="6.5" fill="#202124" text-anchor="middle"><tspan x="0" y="0">Plugin agents</tspan></text>
+    <line id="specialist-tools" x1="270.709" y1="114.868" x2="294.094" y2="114.868" fill="none" stroke="#556d70" stroke-width="0.638" stroke-linejoin="round"/>
+    <g clip-path="url(#clip-path-47)">
+      <polygon points="290.906,113.451 294.094,114.868 290.906,116.286 291.791,114.868" fill="#556d70"/>
+    </g>
+    <text id="specialist-tools-label" transform="matrix(1 0 0 1 282.402 123.456)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="6.5" fill="#202124" text-anchor="middle"><tspan x="0" y="0">By role</tspan></text>
+    <polyline id="plugin-skill-tools" points="270.709,68.806 283.819,68.806 283.819,103.53 306.053,103.53 306.053,107.782" fill="none" stroke="#556d70" stroke-width="0.638" stroke-linejoin="round"/>
+    <g clip-path="url(#clip-path-48)">
+      <polygon points="307.47,104.593 306.053,107.782 304.636,104.593 306.053,105.479" fill="#556d70"/>
+    </g>
+    <text id="plugin-skill-tools-label" transform="matrix(1 0 0 1 308.107 91.922)" x="0.903" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="6.5" fill="#202124" text-anchor="middle"><tspan x="0.903" y="0">May add </tspan><tspan x="-0.903" y="7.8">skill scripts</tspan></text>
+    <line id="standalone-tools" x1="333.956" y1="84.397" x2="333.956" y2="107.782" fill="none" stroke="#556d70" stroke-width="0.638" stroke-linejoin="round"/>
+    <g clip-path="url(#clip-path-49)">
+      <polygon points="335.373,104.593 333.956,107.782 332.538,104.593 333.956,105.479" fill="#556d70"/>
+    </g>
+    <text id="standalone-tools-label" transform="matrix(1 0 0 1 353.975 96.883)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="6.5" fill="#202124" text-anchor="middle"><tspan x="0" y="0">If enabled</tspan></text>
+    <polyline id="delegate-report" points="51.694,139.317 51.694,151.719 231.732,151.719 231.732,139.317" fill="none" stroke="#556d70" stroke-width="0.638" stroke-linejoin="round"/>
+    <g>
+      <g clip-path="url(#clip-path-50)">
+        <polygon points="50.277,142.506 51.694,139.317 53.112,142.506 51.694,141.62" fill="#556d70"/>
+      </g>
+      <g clip-path="url(#clip-path-51)">
+        <polygon points="230.315,142.506 231.732,139.317 233.15,142.506 231.732,141.62" fill="#556d70"/>
+      </g>
+    </g>
+    <text id="delegate-report-label" transform="matrix(1 0 0 1 141.024 148.968)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="6.5" fill="#202124" text-anchor="middle"><tspan x="0" y="0">Delegate task / return report</tspan></text>
+    <polyline id="direct-tools" points="19.985,139.317 19.985,175.105 314.025,175.105 314.025,170.498" fill="none" stroke="#556d70" stroke-width="0.638" stroke-linejoin="round"/>
+    <g clip-path="url(#clip-path-52)">
+      <polygon points="312.607,173.687 314.025,170.498 315.442,173.687 314.025,172.801" fill="#556d70"/>
+    </g>
+    <text id="direct-tools-label" transform="matrix(1 0 0 1 155.551 172.354)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="6.5" fill="#202124" text-anchor="middle"><tspan x="0" y="0">Call available tools directly</tspan></text>
+    <line id="record-evidence" x1="333.956" y1="170.498" x2="333.956" y2="183.609" fill="none" stroke="#185a4b" stroke-width="0.957" stroke-linejoin="round"/>
+    <g clip-path="url(#clip-path-53)">
+      <polygon points="335.631,179.84 333.956,183.609 332.281,179.84 333.956,180.887" fill="#185a4b"/>
+    </g>
+    <text id="record-evidence-label" transform="matrix(1 0 0 1 356.456 179.086)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="6.5" fill="#202124" text-anchor="middle"><tspan x="0" y="0">When written</tspan></text>
+    <g id="researcher">
+      <path id="researcher-face" d="M12.048 7.094 L61.3 7.094 C63.061 7.094 64.489 8.521 64.489 10.283 L64.489 18.078 C64.489 19.839 63.061 21.267 61.3 21.267 L12.048 21.267 C10.287 21.267 8.859 19.839 8.859 18.078 L8.859 10.283 C8.859 8.521 10.287 7.094 12.048 7.094 Z" fill="#ffffff" stroke="#81948c" stroke-width="0.567"/>
+      <text id="researcher-name" transform="matrix(1 0 0 1 36.674 16.56)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="7" font-weight="bold" fill="#202124" text-anchor="middle"><tspan x="0" y="0">Researcher</tspan></text>
+    </g>
+    <path id="catalog-face" d="M203.394 7.094 L260.071 7.094 C261.465 7.094 262.596 8.521 262.596 10.283 L262.596 18.078 C262.596 19.839 261.465 21.267 260.071 21.267 L203.394 21.267 C201.999 21.267 200.869 19.839 200.869 18.078 L200.869 10.283 C200.869 8.521 201.999 7.094 203.394 7.094 Z" fill="#ffffff" stroke="#81948c" stroke-width="0.567"/>
+    <text id="catalog-name" transform="matrix(1 0 0 1 231.732 16.56)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="7" font-weight="bold" fill="#202124" text-anchor="middle"><tspan x="0" y="0">Phi Packages</tspan></text>
+    <g id="validation">
+      <path id="validation-face" d="M98.151 53.216 L165.827 53.216 C167.588 53.216 169.016 54.644 169.016 56.405 L169.016 81.208 C169.016 82.969 167.588 84.397 165.827 84.397 L98.151 84.397 C96.389 84.397 94.962 82.969 94.962 81.208 L94.962 56.405 C94.962 54.644 96.389 53.216 98.151 53.216 Z" fill="#edf4f8" stroke="#37678a" stroke-width="0.567" stroke-dasharray="2.126 1.772"/>
+      <g id="validation-icon" data-phi-source="src/renderer/src/icons.ts#PhiIcons.entity.todo (FiCheckSquare)">
+        <g clip-path="url(#clip-path-54)">
+          <g>
+            <polyline points="101.569,59.963 102.587,60.981 105.982,57.587" fill="none" stroke="#086454" stroke-width="0.628" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M105.642 60.302 L105.642 62.679 C105.642 63.054 105.338 63.358 104.964 63.358 L100.211 63.358 C99.836 63.358 99.532 63.054 99.532 62.679 L99.532 57.926 C99.532 57.551 99.836 57.247 100.211 57.247 L103.945 57.247" fill="none" stroke="#086454" stroke-width="0.628" stroke-linecap="round" stroke-linejoin="round"/>
+          </g>
+        </g>
+      </g>
+      <text id="validation-title" transform="matrix(1 0 0 1 109.488 62.682)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="7" font-weight="bold" fill="#202124"><tspan x="0" y="0">Step checks</tspan></text>
+      <text id="validation-line-0" transform="matrix(1 0 0 1 99.214 73.142)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="6.5" fill="#202124"><tspan x="0" y="0">Input compatibility</tspan></text>
+      <text id="validation-line-1" transform="matrix(1 0 0 1 99.214 80.583)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="6.5" fill="#202124"><tspan x="0" y="0">Output verification</tspan></text>
+    </g>
+    <g id="plugins">
+      <path id="plugins-face" d="M195.945 53.216 L267.52 53.216 C269.281 53.216 270.709 54.644 270.709 56.405 L270.709 81.208 C270.709 82.969 269.281 84.397 267.52 84.397 L195.945 84.397 C194.184 84.397 192.756 82.969 192.756 81.208 L192.756 56.405 C192.756 54.644 194.184 53.216 195.945 53.216 Z" fill="#ffffff" stroke="#81948c" stroke-width="0.567"/>
+      <g id="plugins-icon" data-phi-source="src/renderer/src/icons.ts#PhiIcons.entity.plugin (GoPackage)">
+        <g clip-path="url(#clip-path-55)">
+          <path d="M200.827 56.823 L200.827 56.823 L203.426 58.323 C203.596 58.421 203.701 58.603 203.701 58.8 L203.701 61.8 C203.701 61.997 203.596 62.179 203.426 62.277 L200.827 63.777 C200.657 63.876 200.446 63.876 200.276 63.777 L197.677 62.277 C197.507 62.179 197.402 61.997 197.402 61.8 L197.402 58.8 C197.402 58.603 197.507 58.421 197.677 58.323 L200.276 56.823 C200.446 56.724 200.657 56.724 200.827 56.823 Z M200.512 57.232 L198.111 58.618 L200.552 60.027 L202.992 58.618 L200.591 57.232 C200.567 57.218 200.536 57.218 200.512 57.232 Z M200.788 63.255 L203.189 61.868 C203.214 61.854 203.229 61.828 203.229 61.8 L203.229 59.027 L200.788 60.436 Z M197.874 59.028 L197.874 61.8 C197.874 61.829 197.889 61.854 197.914 61.868 L200.315 63.255 L200.315 60.437 Z" fill="#086454"/>
+        </g>
+      </g>
+      <text id="plugins-title" transform="matrix(1 0 0 1 207.283 62.682)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="7" font-weight="bold" fill="#202124"><tspan x="0" y="0">Enabled plugins</tspan></text>
+      <text id="plugins-line-0" transform="matrix(1 0 0 1 197.008 73.142)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="6.5" fill="#202124"><tspan x="0" y="0">Agents and/or skills</tspan></text>
+      <text id="plugins-line-1" transform="matrix(1 0 0 1 197.008 80.583)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="6.5" fill="#202124"><tspan x="0" y="0">Optional environments</tspan></text>
+    </g>
+    <g id="standalone">
+      <path id="standalone-face" d="M297.283 53.216 L370.629 53.216 C372.39 53.216 373.818 54.644 373.818 56.405 L373.818 81.208 C373.818 82.969 372.39 84.397 370.629 84.397 L297.283 84.397 C295.522 84.397 294.094 82.969 294.094 81.208 L294.094 56.405 C294.094 54.644 295.522 53.216 297.283 53.216 Z" fill="#ffffff" stroke="#81948c" stroke-width="0.567"/>
+      <text id="standalone-title" transform="matrix(1 0 0 1 298.346 62.682)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="7" font-weight="bold" fill="#202124"><tspan x="0" y="0">Standalone packages</tspan></text>
+      <g id="pkg-skill" data-phi-source="src/renderer/src/icons.ts#PhiIcons.entity.skill (GoBook)">
+        <g clip-path="url(#clip-path-56)">
+          <path d="M298.346 67.714 C298.346 67.592 298.446 67.492 298.568 67.492 L300.782 67.492 C301.244 67.492 301.651 67.729 301.889 68.087 C302.135 67.715 302.551 67.492 302.997 67.492 L305.212 67.492 C305.334 67.492 305.433 67.592 305.433 67.714 L305.433 72.162 C305.433 72.221 305.409 72.277 305.368 72.319 C305.326 72.36 305.269 72.383 305.21 72.383 L302.942 72.368 C302.705 72.366 302.477 72.459 302.309 72.627 L302.047 72.89 C302.005 72.932 301.949 72.955 301.89 72.955 C301.831 72.955 301.775 72.932 301.733 72.89 L301.467 72.624 C301.301 72.458 301.076 72.364 300.841 72.364 L298.568 72.364 C298.446 72.364 298.346 72.265 298.346 72.143 Z M302.111 72.211 C302.348 72.024 302.642 71.923 302.945 71.925 L304.99 71.939 L304.99 67.935 L302.997 67.935 C302.508 67.935 302.111 68.332 302.111 68.821 Z M301.667 68.82 C301.667 68.331 301.27 67.935 300.782 67.935 L298.789 67.935 L298.789 71.922 L300.841 71.922 C301.141 71.922 301.433 72.024 301.668 72.211 Z" fill="#086454"/>
+        </g>
+      </g>
+      <text id="pkg-skill-label" transform="matrix(1 0 0 1 307.913 72.434)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="6.5" fill="#202124"><tspan x="0" y="0">Skills</tspan></text>
+      <g id="pkg-wrapper" data-phi-source="src/renderer/src/icons.ts#PhiIcons.entity.wrapper (GoContainer)">
+        <g clip-path="url(#clip-path-57)">
+          <path d="M333.419 66.773 C333.632 66.649 333.894 66.649 334.107 66.773 L334.109 66.775 L336.218 68.071 C336.43 68.195 336.56 68.421 336.56 68.666 L336.56 70.945 C336.56 71.191 336.429 71.418 336.216 71.542 L336.216 71.542 L332.588 73.675 L332.587 73.676 C332.373 73.801 332.109 73.801 331.895 73.676 L331.887 73.672 L329.915 72.307 C329.709 72.182 329.583 71.959 329.583 71.718 L329.583 69.428 C329.583 69.309 329.613 69.195 329.669 69.095 L329.67 69.093 L329.674 69.085 C329.734 68.981 329.82 68.895 329.923 68.834 L329.924 68.834 Z M333.649 67.166 L333.648 67.166 L330.235 69.179 L332.129 70.466 C332.201 70.505 332.288 70.504 332.359 70.463 L332.359 70.463 L335.886 68.401 L333.876 67.165 C333.805 67.125 333.719 67.125 333.649 67.166 Z M332.014 70.911 C331.973 70.897 331.933 70.878 331.895 70.857 L331.888 70.852 L330.038 69.595 L330.038 71.718 C330.038 71.802 330.082 71.878 330.153 71.919 L330.16 71.924 L332.014 73.207 Z M334.889 69.51 L333.904 70.086 L333.904 72.375 L334.889 71.795 Z M332.588 70.856 L332.587 70.856 C332.55 70.878 332.51 70.896 332.469 70.911 L332.469 73.219 L333.449 72.642 L333.449 70.352 Z M335.344 69.244 L335.344 71.527 L335.988 71.149 C336.06 71.106 336.105 71.029 336.105 70.945 L336.105 68.799 Z" fill="#086454"/>
+        </g>
+      </g>
+      <text id="pkg-wrapper-label" transform="matrix(1 0 0 1 339.093 72.434)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="6.5" fill="#202124"><tspan x="0" y="0">Wrappers</tspan></text>
+      <g id="pkg-mcp" data-phi-source="src/renderer/src/icons.ts#PhiIcons.entity.mcp (GoWorkflow)">
+        <g clip-path="url(#clip-path-58)">
+          <path d="M298.346 75.829 C298.346 75.473 298.635 75.184 298.991 75.184 L301.084 75.184 C301.44 75.184 301.729 75.473 301.729 75.829 L301.729 77.922 C301.729 78.278 301.44 78.567 301.084 78.567 L300.279 78.567 L300.279 79.875 C300.279 80.13 300.487 80.338 300.742 80.338 L302.051 80.338 L302.051 79.533 C302.051 79.177 302.339 78.889 302.695 78.889 L304.789 78.889 C305.145 78.889 305.433 79.177 305.433 79.533 L305.433 81.627 C305.433 81.982 305.145 82.271 304.789 82.271 L302.695 82.271 C302.339 82.271 302.051 81.982 302.051 81.627 L302.051 80.821 L300.742 80.821 C300.22 80.821 299.796 80.397 299.796 79.875 L299.796 78.567 L298.991 78.567 C298.635 78.567 298.346 78.278 298.346 77.922 Z M298.991 75.667 C298.902 75.667 298.83 75.74 298.83 75.829 L298.83 77.922 C298.83 78.011 298.902 78.083 298.991 78.083 L301.084 78.083 C301.173 78.083 301.246 78.011 301.246 77.922 L301.246 75.829 C301.246 75.74 301.173 75.667 301.084 75.667 Z M302.695 79.372 C302.606 79.372 302.534 79.444 302.534 79.533 L302.534 81.627 C302.534 81.716 302.606 81.788 302.695 81.788 L304.789 81.788 C304.878 81.788 304.95 81.716 304.95 81.627 L304.95 79.533 C304.95 79.444 304.878 79.372 304.789 79.372 Z" fill="#086454"/>
+        </g>
+      </g>
+      <text id="pkg-mcp-label" transform="matrix(1 0 0 1 307.913 80.938)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="6.5" fill="#202124"><tspan x="0" y="0">MCP connectors</tspan></text>
+    </g>
+    <g id="main-agent">
+      <path id="main-agent-face" d="M12.048 104.238 L61.3 104.238 C63.061 104.238 64.489 105.666 64.489 107.427 L64.489 136.128 C64.489 137.889 63.061 139.317 61.3 139.317 L12.048 139.317 C10.287 139.317 8.859 137.889 8.859 136.128 L8.859 107.427 C8.859 105.666 10.287 104.238 12.048 104.238 Z" fill="#e2f0eb" stroke="#78a394" stroke-width="0.567"/>
+      <g id="main-agent-icon" data-phi-source="src/renderer/src/icons.ts#PhiIcons.entity.agent (TbBrain)">
+        <g clip-path="url(#clip-path-59)">
+          <g>
+            <path d="M17.903 112.39 C17.213 112.39 16.655 112.949 16.655 113.638 L16.655 113.995 C16.655 114.684 17.213 115.243 17.903 115.243 C18.592 115.243 19.15 114.684 19.15 113.995 L19.15 113.353" fill="none" stroke="#086454" stroke-width="0.66" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M15.407 112.39 C16.096 112.39 16.655 112.949 16.655 113.638 L16.655 113.995 C16.655 114.684 16.096 115.243 15.407 115.243 C14.717 115.243 14.159 114.684 14.159 113.995 L14.159 113.353" fill="none" stroke="#086454" stroke-width="0.66" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M18.616 113.46 C19.305 113.46 19.864 112.901 19.864 112.212 C19.864 111.523 19.305 110.964 18.616 110.964 L18.437 110.964" fill="none" stroke="#086454" stroke-width="0.66" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M19.15 111.071 L19.15 110.073 C19.15 109.383 18.592 108.825 17.903 108.825 C17.213 108.825 16.655 109.383 16.655 110.073" fill="none" stroke="#086454" stroke-width="0.66" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M14.693 113.46 C14.004 113.46 13.446 112.901 13.446 112.212 C13.446 111.523 14.004 110.964 14.693 110.964 L14.872 110.964" fill="none" stroke="#086454" stroke-width="0.66" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M14.159 111.071 L14.159 110.073 C14.159 109.383 14.717 108.825 15.407 108.825 C16.096 108.825 16.655 109.383 16.655 110.073 L16.655 113.638" fill="none" stroke="#086454" stroke-width="0.66" stroke-linecap="round" stroke-linejoin="round"/>
+          </g>
+        </g>
+      </g>
+      <text id="main-agent-title" transform="matrix(1 0 0 1 23.387 114.414)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="7" font-weight="bold" fill="#202124"><tspan x="0" y="0">Main agent</tspan></text>
+      <text id="main-agent-line-0" transform="matrix(1 0 0 1 13.111 126.645)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="6.5" fill="#202124"><tspan x="0" y="0">Coordinates</tspan></text>
+      <text id="main-agent-line-1" transform="matrix(1 0 0 1 13.111 134.086)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="6.5" fill="#202124"><tspan x="0" y="0">research tasks</tspan></text>
+    </g>
+    <g id="executor">
+      <path id="executor-face" d="M101.694 104.238 L162.283 104.238 C164.045 104.238 165.472 105.666 165.472 107.427 L165.472 136.128 C165.472 137.889 164.045 139.317 162.283 139.317 L101.694 139.317 C99.933 139.317 98.505 137.889 98.505 136.128 L98.505 107.427 C98.505 105.666 99.933 104.238 101.694 104.238 Z" fill="#ffffff" stroke="#81948c" stroke-width="0.567"/>
+      <g id="executor-icon" data-phi-source="src/renderer/src/icons.ts#PhiIcons.action.run (FiPlay)">
+        <g clip-path="url(#clip-path-60)">
+          <polygon points="103.804,108.825 108.795,112.034 103.804,115.243" fill="none" stroke="#086454" stroke-width="0.66" stroke-linecap="round" stroke-linejoin="round"/>
+        </g>
+      </g>
+      <text id="executor-title" transform="matrix(1 0 0 1 113.031 114.414)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="7" font-weight="bold" fill="#202124"><tspan x="0" y="0">Plan executor</tspan></text>
+      <text id="executor-line-0" transform="matrix(1 0 0 1 102.757 126.645)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="6.5" fill="#202124"><tspan x="0" y="0">Schedules steps</tspan></text>
+      <text id="executor-line-1" transform="matrix(1 0 0 1 102.757 134.086)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="6.5" fill="#202124"><tspan x="0" y="0">after user approval</tspan></text>
+    </g>
+    <g id="specialists">
+      <path id="specialists-face" d="M195.945 104.238 L267.52 104.238 C269.281 104.238 270.709 105.666 270.709 107.427 L270.709 136.128 C270.709 137.889 269.281 139.317 267.52 139.317 L195.945 139.317 C194.184 139.317 192.756 137.889 192.756 136.128 L192.756 107.427 C192.756 105.666 194.184 104.238 195.945 104.238 Z" fill="#ffffff" stroke="#81948c" stroke-width="0.567"/>
+      <g id="specialists-icon" data-phi-source="src/renderer/src/icons.ts#PhiIcons.entity.agent (TbBrain)">
+        <g clip-path="url(#clip-path-61)">
+          <g>
+            <path d="M201.799 112.39 C201.11 112.39 200.551 112.949 200.551 113.638 L200.551 113.995 C200.551 114.684 201.11 115.243 201.799 115.243 C202.488 115.243 203.047 114.684 203.047 113.995 L203.047 113.353" fill="none" stroke="#086454" stroke-width="0.66" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M199.303 112.39 C199.992 112.39 200.551 112.949 200.551 113.638 L200.551 113.995 C200.551 114.684 199.992 115.243 199.303 115.243 C198.614 115.243 198.055 114.684 198.055 113.995 L198.055 113.353" fill="none" stroke="#086454" stroke-width="0.66" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M202.512 113.46 C203.201 113.46 203.76 112.901 203.76 112.212 C203.76 111.523 203.201 110.964 202.512 110.964 L202.334 110.964" fill="none" stroke="#086454" stroke-width="0.66" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M203.047 111.071 L203.047 110.073 C203.047 109.383 202.488 108.825 201.799 108.825 C201.11 108.825 200.551 109.383 200.551 110.073" fill="none" stroke="#086454" stroke-width="0.66" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M198.59 113.46 C197.901 113.46 197.342 112.901 197.342 112.212 C197.342 111.523 197.901 110.964 198.59 110.964 L198.768 110.964" fill="none" stroke="#086454" stroke-width="0.66" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M198.055 111.071 L198.055 110.073 C198.055 109.383 198.614 108.825 199.303 108.825 C199.992 108.825 200.551 109.383 200.551 110.073 L200.551 113.638" fill="none" stroke="#086454" stroke-width="0.66" stroke-linecap="round" stroke-linejoin="round"/>
+          </g>
+        </g>
+      </g>
+      <text id="specialists-title" transform="matrix(1 0 0 1 207.283 114.414)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="7" font-weight="bold" fill="#202124"><tspan x="0" y="0">Subagents</tspan></text>
+      <text id="specialists-line-0" transform="matrix(1 0 0 1 197.008 126.645)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="6.5" fill="#202124"><tspan x="0" y="0">Built-in, plugin and</tspan></text>
+      <text id="specialists-line-1" transform="matrix(1 0 0 1 197.008 134.086)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="6.5" fill="#202124"><tspan x="0" y="0">user-defined agents</tspan></text>
+    </g>
+    <g id="tools">
+      <path id="tools-face" d="M297.283 107.782 L370.629 107.782 C372.39 107.782 373.818 109.209 373.818 110.971 L373.818 167.309 C373.818 169.071 372.39 170.498 370.629 170.498 L297.283 170.498 C295.522 170.498 294.094 169.071 294.094 167.309 L294.094 110.971 C294.094 109.209 295.522 107.782 297.283 107.782 Z" fill="#ffffff" stroke="#81948c" stroke-width="0.567"/>
+      <g id="tools-icon" data-phi-source="src/renderer/src/icons.ts#PhiIcons.tool.generic (FiTool)">
+        <g clip-path="url(#clip-path-62)">
+          <path d="M302.637 112.749 C302.507 112.881 302.507 113.092 302.637 113.224 L303.18 113.767 C303.312 113.897 303.523 113.897 303.655 113.767 L304.935 112.487 C305.284 113.26 305.119 114.168 304.519 114.767 C303.92 115.367 303.012 115.532 302.239 115.183 L299.894 117.529 C299.612 117.81 299.156 117.81 298.875 117.529 C298.594 117.247 298.594 116.791 298.875 116.51 L301.221 114.164 C300.871 113.392 301.037 112.484 301.636 111.884 C302.236 111.285 303.144 111.119 303.916 111.469 L302.64 112.745 Z" fill="none" stroke="#086454" stroke-width="0.628" stroke-linecap="round" stroke-linejoin="round"/>
+        </g>
+      </g>
+      <text id="tools-title" transform="matrix(1 0 0 1 308.622 116.894)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="7" font-weight="bold" fill="#202124"><tspan x="0" y="0">Tool examples</tspan></text>
+      <line id="tools-divider-1" x1="294.449" y1="120.538" x2="373.464" y2="120.538" fill="none" stroke="#c9d6d0" stroke-width="0.425" stroke-linecap="round" stroke-linejoin="round"/>
+      <g id="nextflow-mark" data-phi-source="src/renderer/src/features/environment/assets/nextflow.svg">
+        <g clip-path="url(#clip-path-63)">
+          <g>
+            <path d="M298.346 124.315 C299.465 124.389 300.361 125.288 300.431 126.407 L301.737 126.407 C301.664 124.566 300.187 123.085 298.346 123.009 Z" fill="#0dc09d"/>
+            <path d="M300.438 126.705 C300.364 127.823 299.466 128.719 298.346 128.79 L298.346 130.096 C300.188 130.023 301.668 128.546 301.745 126.705 Z" fill="#0dc09d"/>
+            <path d="M303.341 126.399 C303.415 125.281 304.314 124.385 305.433 124.315 L305.433 123.009 C303.592 123.081 302.111 124.559 302.035 126.399 Z" fill="#0dc09d"/>
+            <path d="M305.433 128.789 C304.315 128.715 303.419 127.817 303.349 126.697 L302.043 126.697 C302.115 128.539 303.593 130.019 305.433 130.096 Z" fill="#0dc09d"/>
+          </g>
+        </g>
+      </g>
+      <text id="wrapper-line" transform="matrix(1 0 0 1 308.622 128.771)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="6.5" fill="#202124"><tspan x="0" y="0">Nextflow Wrappers</tspan></text>
+      <text id="wrapper-route" transform="matrix(1 0 0 1 308.622 137.275)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="6.5" fill="#202124"><tspan x="0" y="0">via Wrapper agent</tspan></text>
+      <g id="interactive">
+        <path id="interactive-fill" d="M296.575 142.86 L371.338 142.86 C372.512 142.86 373.464 143.812 373.464 144.986 L373.464 168.018 C373.464 169.192 372.512 170.144 371.338 170.144 L296.575 170.144 C295.401 170.144 294.449 169.192 294.449 168.018 L294.449 144.986 C294.449 143.812 295.401 142.86 296.575 142.86 Z" fill="#f1f6f3"/>
+        <g id="tool-jupyter" data-phi-source="node_modules/material-icon-theme/icons/jupyter.svg">
+          <g clip-path="url(#clip-path-64)">
+            <g>
+              <path d="M299.409 147.973 C300.188 148.324 301.036 148.497 301.89 148.479 C302.744 148.497 303.591 148.324 304.37 147.973 C304.13 149.152 303.093 149.998 301.89 149.998 C300.687 149.998 299.65 149.152 299.409 147.973 M304.37 146.961 C303.591 146.61 302.744 146.437 301.89 146.454 C301.036 146.437 300.188 146.61 299.409 146.961 C299.65 145.782 300.687 144.935 301.89 144.935 C303.093 144.935 304.13 145.782 304.37 146.961" fill="#f57c00"/>
+              <circle cx="304.674" cy="144.683" r="0.759" fill="#757575"/>
+              <circle cx="299.106" cy="150.251" r="0.759" fill="#9e9e9e"/>
+              <circle cx="299.106" cy="144.683" r="0.759" fill="#616161"/>
+            </g>
+          </g>
+        </g>
+        <text id="tool-jupyter-label" transform="matrix(1 0 0 1 308.622 149.677)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="6.5" fill="#202124"><tspan x="0" y="0">Notebook tools</tspan></text>
+        <g id="tool-skill" data-phi-source="src/renderer/src/icons.ts#PhiIcons.entity.skill (GoBook)">
+          <g clip-path="url(#clip-path-65)">
+            <path d="M298.346 154.17 C298.346 154.047 298.446 153.948 298.568 153.948 L300.782 153.948 C301.244 153.948 301.651 154.184 301.889 154.543 C302.135 154.171 302.551 153.948 302.997 153.948 L305.212 153.948 C305.334 153.948 305.433 154.047 305.433 154.17 L305.433 158.617 C305.433 158.676 305.409 158.733 305.368 158.774 C305.326 158.816 305.269 158.839 305.21 158.839 L302.942 158.823 C302.705 158.822 302.477 158.915 302.309 159.083 L302.047 159.346 C302.005 159.387 301.949 159.411 301.89 159.411 C301.831 159.411 301.775 159.387 301.733 159.346 L301.467 159.08 C301.301 158.913 301.076 158.82 300.841 158.82 L298.568 158.82 C298.446 158.82 298.346 158.721 298.346 158.599 Z M302.111 158.667 C302.348 158.48 302.642 158.378 302.945 158.38 L304.99 158.394 L304.99 154.391 L302.997 154.391 C302.508 154.391 302.111 154.788 302.111 155.277 Z M301.667 155.276 C301.667 154.787 301.27 154.391 300.782 154.391 L298.789 154.391 L298.789 158.377 L300.841 158.377 C301.141 158.377 301.433 158.479 301.668 158.667 Z" fill="#086454"/>
+          </g>
+        </g>
+        <text id="tool-skill-label" transform="matrix(1 0 0 1 308.622 158.889)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="6.5" fill="#202124"><tspan x="0" y="0">Skill scripts</tspan></text>
+        <g id="tool-mcp" data-phi-source="src/renderer/src/icons.ts#PhiIcons.entity.mcp (GoWorkflow)">
+          <g clip-path="url(#clip-path-66)">
+            <path d="M298.346 162.993 C298.346 162.637 298.635 162.349 298.991 162.349 L301.084 162.349 C301.44 162.349 301.729 162.637 301.729 162.993 L301.729 165.087 C301.729 165.442 301.44 165.731 301.084 165.731 L300.279 165.731 L300.279 167.04 C300.279 167.295 300.487 167.503 300.742 167.503 L302.051 167.503 L302.051 166.697 C302.051 166.341 302.339 166.053 302.695 166.053 L304.789 166.053 C305.145 166.053 305.433 166.341 305.433 166.697 L305.433 168.791 C305.433 169.147 305.145 169.435 304.789 169.435 L302.695 169.435 C302.339 169.435 302.051 169.147 302.051 168.791 L302.051 167.986 L300.742 167.986 C300.22 167.985 299.796 167.562 299.796 167.039 L299.796 165.731 L298.991 165.731 C298.635 165.731 298.346 165.442 298.346 165.087 Z M298.991 162.832 C298.902 162.832 298.83 162.904 298.83 162.993 L298.83 165.087 C298.83 165.176 298.902 165.248 298.991 165.248 L301.084 165.248 C301.173 165.248 301.246 165.176 301.246 165.087 L301.246 162.993 C301.246 162.904 301.173 162.832 301.084 162.832 Z M302.695 166.536 C302.606 166.536 302.534 166.608 302.534 166.697 L302.534 168.791 C302.534 168.88 302.606 168.952 302.695 168.952 L304.789 168.952 C304.878 168.952 304.95 168.88 304.95 168.791 L304.95 166.697 C304.95 166.608 304.878 166.536 304.789 166.536 Z" fill="#086454"/>
+          </g>
+        </g>
+        <text id="tool-mcp-label" transform="matrix(1 0 0 1 308.622 168.102)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="6.5" fill="#202124"><tspan x="0" y="0">MCP tools</tspan></text>
+      </g>
+      <line id="tools-divider-2" x1="294.449" y1="142.506" x2="373.464" y2="142.506" fill="none" stroke="#c9d6d0" stroke-width="0.425" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+    <g id="outputs">
+      <path id="outputs-face" d="M12.048 183.609 L370.629 183.609 C372.39 183.609 373.818 185.036 373.818 186.797 L373.818 200.262 C373.818 202.023 372.39 203.451 370.629 203.451 L12.048 203.451 C10.287 203.451 8.859 202.023 8.859 200.262 L8.859 186.797 C8.859 185.036 10.287 183.609 12.048 183.609 Z" fill="#e6f2eb" stroke="#789d8c" stroke-width="0.567"/>
+      <g id="project-icon" data-phi-source="src/renderer/src/icons.ts#PhiIcons.entity.project (TbFolderOpen)">
+        <g clip-path="url(#clip-path-67)">
+          <path d="M15.526 196.076 L16.462 193.58 C16.511 193.448 16.638 193.36 16.779 193.36 L20.957 193.36 C21.057 193.36 21.152 193.404 21.216 193.48 C21.281 193.556 21.309 193.657 21.292 193.755 L20.954 195.524 C20.893 195.844 20.613 196.076 20.287 196.076 L15.526 196.076 C15.151 196.076 14.847 195.772 14.847 195.397 L14.847 191.663 C14.847 191.288 15.151 190.984 15.526 190.984 L16.884 190.984 L17.902 192.002 L20.278 192.002 C20.653 192.002 20.957 192.306 20.957 192.681 L20.957 193.36" fill="none" stroke="#086454" stroke-width="0.628" stroke-linecap="round" stroke-linejoin="round"/>
+        </g>
+      </g>
+      <text id="outputs-title" transform="matrix(1 0 0 1 26.576 191.658)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="7" font-weight="bold" fill="#202124"><tspan x="0" y="0">Project files</tspan></text>
+      <text id="outputs-detail" transform="matrix(1 0 0 1 26.576 199.637)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="6.5" fill="#202124"><tspan x="0" y="0">Notebooks, scripts, figures and tables</tspan></text>
+      <line id="outputs-separator" x1="178.228" y1="186.797" x2="178.228" y2="200.262" fill="none" stroke="#aac1b3" stroke-width="0.425" stroke-linecap="round" stroke-linejoin="round"/>
+      <text id="records-title" transform="matrix(1 0 0 1 186.732 191.658)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="7" font-weight="bold" fill="#202124"><tspan x="0" y="0">Wrapper run records</tspan></text>
+      <text id="records-detail" transform="matrix(1 0 0 1 186.732 199.637)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="6.5" fill="#202124"><tspan x="0" y="0">Resolved parameters, logs and provenance</tspan></text>
+    </g>
+    <g id="legend">
+      <path id="plan-key" d="M116.22 213.727 L122.598 213.727 C123.186 213.727 123.661 214.203 123.661 214.79 L123.661 217.27 C123.661 217.857 123.186 218.333 122.598 218.333 L116.22 218.333 C115.633 218.333 115.157 217.857 115.157 217.27 L115.157 214.79 C115.157 214.203 115.633 213.727 116.22 213.727 Z" fill="#edf4f8" stroke="#37678a" stroke-width="0.461" stroke-dasharray="1.772 1.417"/>
+      <text id="plan-key-text" transform="matrix(1 0 0 1 126.85 218.417)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="6.5" fill="#202124"><tspan x="0" y="0">Conditional checks</tspan></text>
+      <line id="evidence-key-line" x1="189.921" y1="216.207" x2="201.26" y2="216.207" fill="none" stroke="#185a4b" stroke-width="0.957" stroke-linecap="round" stroke-linejoin="round"/>
+      <g clip-path="url(#clip-path-68)">
+        <polygon points="197.491,214.532 201.26,216.207 197.491,217.882 198.538,216.207" fill="#185a4b"/>
+      </g>
+      <text id="evidence-key-text" transform="matrix(1 0 0 1 204.803 218.417)" x="0" y="0" xml:space="preserve" font-family="Arial, sans-serif" font-size="6.5" fill="#202124"><tspan x="0" y="0">Saved files and records</tspan></text>
+    </g>
+  </g>
+</svg>

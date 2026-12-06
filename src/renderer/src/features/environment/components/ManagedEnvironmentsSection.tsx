@@ -10,6 +10,7 @@ import CardContent from '@mui/material/CardContent'
 import Chip from '@mui/material/Chip'
 import CircularProgress from '@mui/material/CircularProgress'
 import Stack from '@mui/material/Stack'
+import Tooltip from '@mui/material/Tooltip'
 import Typography from '@mui/material/Typography'
 
 import { PhiIcons } from '../../../icons'
@@ -251,7 +252,7 @@ function EnvironmentCard({
         <Box
           data-phi-environment-slot="actions"
           sx={{
-            minWidth: 142,
+            flexShrink: 0,
             display: 'flex',
             alignItems: 'center',
             gap: 0.5,
@@ -259,9 +260,13 @@ function EnvironmentCard({
           }}
         >
           {canBuild ? (
-            <Button size="small" variant="contained" disabled={busy} onClick={onBuild}>
-              {environmentUi.reviewEstimateAndBuild}
-            </Button>
+            <Tooltip title={environmentUi.reviewEstimateAndBuild} enterDelay={400}>
+              <span>
+                <Button size="small" variant="contained" disabled={busy} onClick={onBuild}>
+                  {environmentUi.build}
+                </Button>
+              </span>
+            </Tooltip>
           ) : null}
           {canRebuild ? (
             <Button

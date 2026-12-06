@@ -196,10 +196,10 @@ const HOVER_CLOSE_DELAY_MS = 220
 const WRAPPER_RUN_POLL_INTERVAL_MS = 2000
 
 /**
- * A small button over the chat's top-right corner that says how many agents are running. Resting
- * the pointer on it (or clicking it, which keeps it open) shows a list of them with what each is
- * doing, a way to stop it, and a way to jump to its card in the conversation. Renders nothing
- * while no agent is running.
+ * A small pill docked centered above the composer (alongside TodoStepPanel when present) that says
+ * how many agents are running. Resting the pointer on it (or clicking it, which keeps it open)
+ * shows a list of them above the pill with what each is doing, a way to stop it, and a way to jump
+ * to its session. Renders nothing while no agent is running.
  */
 function AgentRunsOverview({ runs, onOpenSession }: AgentRunsOverviewProps): ReactNode {
   useUiLanguage()
@@ -298,10 +298,8 @@ function AgentRunsOverview({ runs, onOpenSession }: AgentRunsOverviewProps): Rea
           aria-expanded={open}
           aria-label={chatCopy.valueViewDetails(agentRunOverviewLabel(runs.length))}
           sx={{
-            position: 'absolute',
-            top: 12,
-            right: 16,
-            zIndex: 3,
+            pointerEvents: 'auto',
+            flexShrink: 0,
             display: 'flex',
             alignItems: 'center',
             gap: 0.75,
@@ -337,10 +335,10 @@ function AgentRunsOverview({ runs, onOpenSession }: AgentRunsOverviewProps): Rea
         <Popper
           open={open}
           anchorEl={anchor}
-          placement="bottom-end"
+          placement="top"
           disablePortal
-          modifiers={[{ name: 'offset', options: { offset: [0, 4] } }]}
-          sx={{ zIndex: 4 }}
+          modifiers={[{ name: 'offset', options: { offset: [0, 8] } }]}
+          sx={{ zIndex: 4, pointerEvents: 'auto' }}
         >
           <Paper
             elevation={8}

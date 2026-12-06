@@ -8,7 +8,7 @@ import { isRecord } from '../../../shared/guards'
 import { errorMessage } from '../../../shared/errorCodes'
 
 export const PHI_ENV_REQUEST_DESCRIPTION =
-  'Ask the user to add conda packages to an environment in this project. On confirmation Phi solves a project environment, installs it, and (in a bound session) switches the session to it. Does not modify the original environment.'
+  'Ask the user to add conda packages to an environment in this project. On confirmation Phi solves a project environment, installs it, and (in a bound session) switches the session to it. Does not modify the original environment. Each call triggers a user approval prompt and a full conda solve, so plan ahead and bundle all packages needed for the task into a single call (up to 20 specs) instead of making incremental or channel-split calls. On Linux/macOS both conda-forge and bioconda are searched automatically. If a solve fails, identify the offending spec and retry once with the complete corrected package list.'
 
 /** Live session binding. `env_request` replaces `ref` and `variables` after a successful rebind. */
 export interface EnvRequestBinding {
@@ -44,7 +44,7 @@ const PROPERTIES = {
     type: 'array',
     items: { type: 'string' },
     description:
-      '1\u201320 conda match specs (name, name=1.2, name>=1.2,<2). No channel prefixes (::) and no pip.'
+      '1\u201320 conda match specs (name, name=1.2, name>=1.2,<2) bundled together for the whole task in one request. Optional conda-forge:: or bioconda:: channel prefixes are allowed (both channels are searched automatically on Linux/macOS); no other channel prefixes and no pip.'
   },
   reason: {
     type: 'string',
@@ -103,7 +103,7 @@ async function runEnvRequest(
   }
 
   try {
-    const requestId = options.remoteProject ? randomUUID() : undefined
+    const requestId = randomUUID()
     const scopedRequest: SkillHostRequest = (method, params) =>
       request(method, params, options.agentRunId ? { agentRunId: options.agentRunId } : undefined)
     const body = {
@@ -113,7 +113,7 @@ async function runEnvRequest(
       reason: input.reason,
       environment,
       ...(options.binding && !options.remoteProject ? { boundSession: true } : {}),
-      ...(requestId ? { requestId } : {}),
+      requestId,
       ...(options.remoteProject
         ? {
             remoteSessionId: options.remoteProject.sessionId,
@@ -122,9 +122,13 @@ async function runEnvRequest(
         : {}),
       ...(options.binding?.pluginId ? { pluginId: options.binding.pluginId } : {})
     }
-    const result = requestId
-      ? await callCancellable(scopedRequest, 'environments.request', body, requestId, signal)
-      : await scopedRequest('environments.request', body)
+    const result = await callCancellable(
+      scopedRequest,
+      'environments.request',
+      body,
+      requestId,
+      signal
+    )
     if (isDeclined(result)) {
       return {
         content: [{ type: 'text', text: '\u7528\u6237\u53d6\u6d88\u4e86\u6dfb\u52a0' }],

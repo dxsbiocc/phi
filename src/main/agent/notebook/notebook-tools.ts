@@ -4,10 +4,11 @@ import { isRecord } from '../../../shared/guards'
 import { errorMessage } from '../../../shared/errorCodes'
 
 export type NotebookToolAction =
-  'list' | 'read' | 'insert_cell' | 'update_cell' | 'delete_cell' | 'run_cell' | 'save'
+  'list' | 'create' | 'read' | 'insert_cell' | 'update_cell' | 'delete_cell' | 'run_cell' | 'save'
 
 export const NOTEBOOK_TOOL_NAMES = [
   'notebook_list',
+  'notebook_create',
   'notebook_read',
   'notebook_insert_cell',
   'notebook_update_cell',
@@ -20,6 +21,10 @@ export const NOTEBOOK_TOOL_DESCRIPTIONS: ReadonlyMap<string, string> = new Map([
   [
     'notebook_list',
     'List .ipynb notebooks in the current project or ordinary workspace. Use this before opening or modifying a notebook when the path is unknown.'
+  ],
+  [
+    'notebook_create',
+    'Create a new .ipynb notebook inside the current project or ordinary workspace and open it into the live in-memory draft. Use this instead of writing raw .ipynb JSON with write or bash. Returns initial cell summaries with stable id values ready for editing or execution.'
   ],
   [
     'notebook_read',
@@ -149,6 +154,31 @@ export function buildNotebookCustomTools(
           properties: {}
         },
         approval: 'read'
+      },
+      executeHost,
+      options
+    ),
+    buildNotebookTool(
+      'create',
+      {
+        name: 'notebook_create',
+        label: 'Create Notebook',
+        description: NOTEBOOK_TOOL_DESCRIPTIONS.get('notebook_create')!,
+        parameters: {
+          type: 'object',
+          properties: {
+            path: {
+              type: 'string',
+              description:
+                'Optional workspace-relative .ipynb path to create (e.g. notebooks/explore.ipynb). Omit to auto-name under notebooks/Untitled.ipynb.'
+            },
+            initialCode: {
+              type: 'string',
+              description: 'Optional initial code for the first code cell.'
+            }
+          }
+        },
+        approval: 'write'
       },
       executeHost,
       options

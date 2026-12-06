@@ -1,6 +1,6 @@
 import { useUiLanguage } from '../../lib/i18n'
 import { inlineReferenceInsertion } from '../../lib/composerReferences'
-import { Box, IconButton, Paper } from '@mui/material'
+import { Box, Divider, IconButton, Paper } from '@mui/material'
 import {
   useCallback,
   useEffect,
@@ -14,8 +14,11 @@ import {
   type RefObject
 } from 'react'
 import { GoPaperAirplane } from 'react-icons/go'
-import type { SessionMode } from '../../../../shared/sessionMode'
-import { SessionModeSelector } from '../../features/plan/components/SessionModeSelector'
+import type { SessionPermissionMode, WorkMode } from '../../../../shared/sessionMode'
+import {
+  PermissionModeSelector,
+  WorkModeSelector
+} from '../../features/plan/components/SessionModeSelector'
 import type { ChatResourceMention } from '../../lib/chatResourceMentions'
 import type { ModelOption, PromptAgentSummary, SkillSummary, ThinkingLevel } from '../../types'
 import { pickDefaultModelOption } from '../../useModelSelection'
@@ -180,9 +183,12 @@ export type ChatComposerProps = {
   sendDisabled?: boolean
   showStop?: boolean
   onStop?: () => void
-  sessionMode: SessionMode
-  onSelectSessionMode: (mode: SessionMode) => void
-  disableSessionModeSelect?: boolean
+  permissionMode: SessionPermissionMode
+  onSelectPermissionMode: (mode: SessionPermissionMode) => void
+  disablePermissionModeSelect?: boolean
+  workMode: WorkMode
+  onSelectWorkMode: (mode: WorkMode) => void
+  disableWorkModeSelect?: boolean
   models: ModelOption[]
   selectedModel: ModelOption | null
   onSelectModel: (model: ModelOption | null) => void
@@ -230,9 +236,12 @@ export function ChatComposer({
   sendDisabled = false,
   showStop = false,
   onStop,
-  sessionMode,
-  onSelectSessionMode,
-  disableSessionModeSelect = false,
+  permissionMode,
+  onSelectPermissionMode,
+  disablePermissionModeSelect = false,
+  workMode,
+  onSelectWorkMode,
+  disableWorkModeSelect = false,
   models,
   selectedModel,
   onSelectModel,
@@ -365,10 +374,21 @@ export function ChatComposer({
               buttonRef={addMenu.buttonRef}
               onToggle={addMenu.toggle}
             />
-            <SessionModeSelector
-              mode={sessionMode}
-              disabled={disableSessionModeSelect}
-              onSelectMode={onSelectSessionMode}
+            <PermissionModeSelector
+              mode={permissionMode}
+              disabled={disablePermissionModeSelect}
+              onSelectMode={onSelectPermissionMode}
+              compact={compact}
+            />
+            <Divider
+              orientation="vertical"
+              flexItem
+              sx={{ my: 0.75, mx: compact ? 0.125 : 0.25, borderColor: 'divider' }}
+            />
+            <WorkModeSelector
+              mode={workMode}
+              disabled={disableWorkModeSelect}
+              onSelectMode={onSelectWorkMode}
               compact={compact}
             />
           </Box>

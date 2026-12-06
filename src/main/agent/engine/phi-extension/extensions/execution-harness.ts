@@ -15,15 +15,18 @@ import {
   inspectToolResultGuidance,
   isAdHocCodeOrDownloadCall,
   isBackgroundToolInvocation,
-  isPhiEcosystemDiscoveryTool,
+  isPhiCapabilityDiscoveryTool,
   isUserWaitOrReviewTool,
+  preRoutedCapabilityBlockReason,
   toolPreflightReason,
-  unmanagedPackageInstallReason
+  unmanagedPackageInstallReason,
+  type PreRoutedCapabilityHint
 } from '../lib/execution-harness'
 import { classifyXdevCall } from '../lib/rpc-xdev'
 
 export interface ExecutionHarnessOptions {
   now?: () => number
+  getPreRoutedCapabilities?: () => readonly PreRoutedCapabilityHint[]
 }
 
 function extractMessageText(message: unknown): {
@@ -74,7 +77,8 @@ function isMainAgentContext(ctx: unknown): boolean {
 }
 
 class HarnessTracker {
-  private discoveredCapabilitiesOrEnv = false
+  private discoveredCapabilities = false
+  private preCallGateBlockedInRun = false
   private toolCallsInRun = 0
   private toolCallsInTurn = 0
   private adHocExecutionCount = 0
@@ -86,9 +90,14 @@ class HarnessTracker {
   private readonly toolStartTimes = new Map<string, number>()
   private readonly loopGuard = new ToolLoopGuard()
 
-  constructor(private readonly now: () => number) {}
+  constructor(
+    private readonly now: () => number,
+    private readonly getPreRoutedCapabilities?: () => readonly PreRoutedCapabilityHint[]
+  ) {}
 
   resetRun(): void {
+    this.discoveredCapabilities = false
+    this.preCallGateBlockedInRun = false
     this.toolCallsInRun = 0
     this.toolCallsInTurn = 0
     this.adHocExecutionCount = 0
@@ -123,6 +132,20 @@ class HarnessTracker {
       this.loopGuard.markCallBlocked(event.toolCallId)
       return { block: true, reason: preflightReason }
     }
+    const preRoutedCapabilities = this.getPreRoutedCapabilities?.() ?? []
+    const preRoutedReason = preRoutedCapabilityBlockReason({
+      toolName: event.toolName,
+      input: event.input,
+      activeTools,
+      preRoutedCapabilities,
+      discoveredCapabilities: this.discoveredCapabilities,
+      preCallGateBlockedInRun: this.preCallGateBlockedInRun
+    })
+    if (preRoutedReason) {
+      this.preCallGateBlockedInRun = true
+      this.loopGuard.markCallBlocked(event.toolCallId)
+      return { block: true, reason: preRoutedReason }
+    }
     const loopReason = this.loopGuard.checkBeforeToolCall({
       toolCallId: event.toolCallId,
       toolName: event.toolName,
@@ -138,7 +161,14 @@ class HarnessTracker {
     this.toolStartTimes.set(event.toolCallId, this.now())
     const xdev = classifyXdevCall(event.toolName, event.args)
     const effectiveToolName = xdev?.kind === 'dispatch' ? xdev.name : event.toolName
-    if (isPhiEcosystemDiscoveryTool(effectiveToolName)) this.discoveredCapabilitiesOrEnv = true
+    const readPath =
+      event.toolName === 'read' && event.args && typeof event.args === 'object'
+        ? (event.args as { path?: unknown }).path
+        : undefined
+    const isSkillRead = typeof readPath === 'string' && readPath.startsWith('skill://')
+    if (isPhiCapabilityDiscoveryTool(effectiveToolName) || isSkillRead) {
+      this.discoveredCapabilities = true
+    }
     if (isAdHocCodeOrDownloadCall(event.toolName, event.args)) this.adHocExecutionCount += 1
     if (isUserWaitOrReviewTool(effectiveToolName)) {
       this.awaitingUserOrBackground = true
@@ -177,7 +207,7 @@ class HarnessTracker {
       isError: event.isError,
       durationMs,
       activeTools,
-      discoveredCapabilitiesOrEnv: this.discoveredCapabilitiesOrEnv,
+      discoveredCapabilitiesOrEnv: this.discoveredCapabilities,
       adHocExecutionCount: this.adHocExecutionCount,
       capabilityNudgeCount: this.capabilityNudgeCount,
       loopNotice
@@ -212,7 +242,7 @@ export function createExecutionHarnessExtension(
 ): ExtensionFactory {
   const now = options.now ?? Date.now
   return (pi) => {
-    const tracker = new HarnessTracker(now)
+    const tracker = new HarnessTracker(now, options.getPreRoutedCapabilities)
     const activeToolSet = (): ReadonlySet<string> => {
       try {
         return new Set(pi.getActiveTools?.() ?? [])

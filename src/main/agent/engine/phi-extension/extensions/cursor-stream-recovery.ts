@@ -209,7 +209,12 @@ export function createCursorStreamRecoveryExtension(
         // (up to retry.maxRetries for empty/thinking/subagent/tool turns, and up to
         // STREAM_STALL_CONTINUE_MAX_RETRIES for committed-text turns without duplicating output).
         // Only fall back to a child follow-up if the error was explicitly marked non-retriable.
-        if (!hasToolCall && child && message.errorId === 0 && consecutiveAttempts < MAX_FALLBACK_CONTINUATIONS) {
+        if (
+          !hasToolCall &&
+          child &&
+          message.errorId === 0 &&
+          consecutiveAttempts < MAX_FALLBACK_CONTINUATIONS
+        ) {
           consecutiveAttempts += 1
           queueChildContinuation(agent, signal, cleanups)
         }

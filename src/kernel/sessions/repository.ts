@@ -126,6 +126,7 @@ function persistedSessionPolicy(
       noTools: params.noTools ?? false,
       workMode: params.workMode ?? 'direct',
       enableToolApproval: params.enableToolApproval === true,
+      ...(params.executionHost ? { executionHost: params.executionHost } : {}),
       ...(params.resourceVersion ? { resourceVersion: params.resourceVersion } : {}),
       ...(params.autoCompaction &&
       (typeof params.autoCompaction.enabled === 'boolean' ||

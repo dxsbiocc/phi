@@ -351,6 +351,7 @@ export function createProject(input: {
   name: string
   workingDirectory: string
   permissionMode: PermissionMode
+  memoryEnabled?: boolean
 }): Project {
   const workingDirectoryRealPath = resolveProjectRealPath(input.workingDirectory)
   const projects = readProjects()
@@ -375,6 +376,7 @@ export function createProject(input: {
     workingDirectory: input.workingDirectory,
     workingDirectoryRealPath,
     permissionMode: input.permissionMode,
+    memory: { enabled: input.memoryEnabled ?? true, learn: false },
     pathAvailable: true,
     createdAt: new Date().toISOString()
   }
@@ -390,6 +392,7 @@ export async function createRemoteProject(
     hostProfileId: string
     remoteRoot: string
     permissionMode: PermissionMode
+    memoryEnabled?: boolean
   },
   options: { connectImpl?: ConnectImpl } = {}
 ): Promise<Project> {
@@ -437,6 +440,7 @@ export async function createRemoteProject(
     workingDirectory: remoteRoot,
     workingDirectoryRealPath: canonicalRoot,
     permissionMode: input.permissionMode,
+    memory: { enabled: input.memoryEnabled ?? true, learn: false },
     pathAvailable: true,
     createdAt: new Date().toISOString()
   }

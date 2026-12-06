@@ -1,7 +1,17 @@
 import { setUiLanguage } from '../src/renderer/src/lib/i18n'
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { extractTodoSnapshot, isTodoToolName } from '../src/renderer/src/lib/chatItems'
+import {
+  createTodoCompatExtension,
+  rewriteTodoInput
+} from '../src/main/agent/engine/phi-extension/extensions/todo-compat'
+import { todoToolDetailsFromResult } from '../src/main/agent/session/session-event-payload-projection'
+import { persistSessionEvent } from '../src/main/agent/session/session-event-persistence'
+import {
+  chatItemsFromSessionMessages,
+  extractTodoSnapshot,
+  isTodoToolName
+} from '../src/renderer/src/lib/chatItems'
 import {
   isClosedTodoTask,
   latestTodoSnapshot,
@@ -201,4 +211,139 @@ test('todoStatusLabel covers every TodoTaskStatus', () => {
   assert.equal(todoStatusLabel('completed'), '已完成')
   assert.equal(todoStatusLabel('abandoned'), '已放弃')
   assert.equal(todoStatusLabel('blocked'), '已阻塞')
+})
+
+test('latestTodoSnapshot ignores errored todo calls so failed retries do not hide existing progress', () => {
+  const items: ChatItem[] = [
+    toolItem({ id: 'call-1', toolName: 'todo', todo: snapshotB }),
+    toolItem({
+      id: 'call-2',
+      toolName: 'todo',
+      status: 'error',
+      todo: { phases: [] }
+    })
+  ]
+
+  assert.deepEqual(latestTodoSnapshot(items), snapshotB)
+})
+
+test('persistSessionEvent stores todo details so restored sessions keep the todo panel state', () => {
+  const persistedEvents: Array<Record<string, unknown>> = []
+  const run = {
+    phiSessionId: 'session-1',
+    runId: 'run-1',
+    thinkingBlocks: new Map<number, string>(),
+    thinkingBlockStartedAtMs: new Map<number, number>(),
+    compactionReasons: new Map<string, string>(),
+    sdkToolCallIds: new Set<string>(),
+    browserSdkToolCallIds: new Set<string>(),
+    persistedToolCallIds: new Set<string>(),
+    agentToolCallIds: new Set<string>(),
+    pendingProviderToolCalls: new Map<
+      string,
+      { toolName: string; args: unknown; createdAt?: string }
+    >()
+  }
+  const deps = {
+    shared: {
+      createdAtFromSummary: () => ({ createdAt: '2026-12-05T20:00:00.000Z' }),
+      recordUsage: () => {},
+      touchSessionActivity: () => {}
+    },
+    storage: {
+      toolOutputInlineLimit: 4096,
+      appendSessionEvent: (_sessionId: string, event: Record<string, unknown>) => {
+        persistedEvents.push(event)
+      },
+      persistToolOutput: (_sessionId: string, input: { output: string }) => ({
+        outputPreview: input.output,
+        outputBytes: Buffer.byteLength(input.output, 'utf8'),
+        truncated: false
+      })
+    }
+  }
+
+  const todoResult = {
+    content: [{ type: 'text', text: 'Active phase 1/1 "Tasks" (0/2).' }],
+    details: {
+      op: 'init',
+      storage: 'session',
+      phases: snapshotA.phases
+    }
+  }
+  assert.deepEqual(todoToolDetailsFromResult(todoResult), snapshotA)
+
+  persistSessionEvent(
+    run,
+    {
+      type: 'tool_execution_start',
+      toolCallId: 'call-todo-1',
+      toolName: 'todo',
+      args: { op: 'init', items: ['Read the CSV', 'Fit the model'] }
+    },
+    deps as never
+  )
+  persistSessionEvent(
+    run,
+    {
+      type: 'tool_execution_end',
+      toolCallId: 'call-todo-1',
+      toolName: 'todo',
+      result: todoResult,
+      isError: false
+    },
+    deps as never
+  )
+
+  const completedEvent = persistedEvents.find((event) => event.type === 'tool_call_completed')
+  assert.deepEqual(completedEvent?.details, snapshotA)
+
+  const restored = chatItemsFromSessionMessages(
+    persistedEvents.map((event) => ({ source: 'phi', ...event }))
+  )
+  assert.deepEqual(latestTodoSnapshot(restored), snapshotA)
+})
+
+test('rewriteTodoInput translates initial TodoWrite-style todos payloads into OMP init ops', () => {
+  assert.deepEqual(
+    rewriteTodoInput({
+      todos: [
+        { content: 'Inspect workspace, rules, and data files', status: 'in_progress' },
+        { content: 'Compute sample similarity', status: 'pending' },
+        { content: 'Compute sample similarity', status: 'pending' }
+      ]
+    }),
+    {
+      op: 'init',
+      items: ['Inspect workspace, rules, and data files', 'Compute sample similarity']
+    }
+  )
+
+  // Settled statuses must not be rewritten to init (which would reset completed tasks).
+  assert.equal(
+    rewriteTodoInput({
+      todos: [
+        { content: 'Inspect workspace', status: 'completed' },
+        { content: 'Compute sample similarity', status: 'in_progress' }
+      ]
+    }),
+    undefined
+  )
+
+  // Native op calls pass through unchanged.
+  assert.equal(rewriteTodoInput({ op: 'init', items: ['Step 1'] }), undefined)
+})
+
+test('createTodoCompatExtension rewrites todo calls only', () => {
+  let handler: ((event: { toolName: string; input: unknown }) => unknown) | undefined
+  createTodoCompatExtension()({
+    on: (name: string, fn: (event: { toolName: string; input: unknown }) => unknown) => {
+      if (name === 'tool_call') handler = fn
+    }
+  } as never)
+  assert.ok(handler)
+  assert.deepEqual(handler({ toolName: 'todo', input: { todos: [{ content: 'Step 1' }] } }), {
+    input: { op: 'init', items: ['Step 1'] }
+  })
+  assert.equal(handler({ toolName: 'read', input: { todos: [{ content: 'Step 1' }] } }), undefined)
 })

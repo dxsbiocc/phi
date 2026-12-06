@@ -401,7 +401,8 @@ test('server card lists discovered aliases and keeps configuration fields in the
   ]) {
     assert.match(markup, new RegExp(label))
   }
-  assert.doesNotMatch(markup, />Add<\/button>/)
+  assert.match(markup, />Add<\/button>/)
+  assert.match(markup, /aria-label="Add server"/)
   assert.doesNotMatch(markup, /~\/\.phi\/runtime/)
   assert.doesNotMatch(markup, />Test connection<\/button>/)
   assert.match(markup, /aria-label="Configure gpu"/)

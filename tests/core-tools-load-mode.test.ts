@@ -25,6 +25,7 @@ test('core research tools are essential in the shared kernel runtime', () => {
   const names = tools.map((tool) => tool.name)
   for (const expected of [
     'notebook_list',
+    'notebook_create',
     'notebook_read',
     'notebook_insert_cell',
     'notebook_update_cell',

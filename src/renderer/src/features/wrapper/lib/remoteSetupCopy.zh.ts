@@ -94,6 +94,7 @@ export const remoteSetupChinese: LocalizedCopy<typeof remoteSetupEnglish> = {
   checkedAtPrefix: '检查时间：',
   runtimeRootCheck: '运行时根目录检查',
   editServer: '编辑服务器',
+  add: '添加',
   addServer: '添加服务器',
   connectionStorage: '连接信息保存到 OpenSSH 配置中。Phi 不保存服务器密码。',
   connectionDetails: '连接信息',

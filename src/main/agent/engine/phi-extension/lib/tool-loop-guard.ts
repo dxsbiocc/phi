@@ -85,6 +85,17 @@ function envInspectionToolNames(activeTools: ReadonlySet<string>): string {
     : '`env_diagnose`'
 }
 
+function loopRecoveryFixExamples(activeTools: ReadonlySet<string>): string {
+  const candidates = ['`edit`', '`write`']
+  if (activeTools.has('env_build')) {
+    candidates.push('`env_build`')
+  } else if (activeTools.has('env_request')) {
+    candidates.push('`env_request`')
+  }
+  candidates.push('`capability_install`')
+  return `${candidates.slice(0, -1).join(', ')}, or ${candidates[candidates.length - 1]}`
+}
+
 function isRestrictedReadOnlySession(activeTools: ReadonlySet<string>): boolean {
   return (
     activeTools.size > 0 &&
@@ -359,7 +370,7 @@ export class ToolLoopGuard {
       `Phi loop guard blocked a redundant repeat of \`${input.toolName}\`: this exact invocation has already failed ` +
       `${priorFailures} times in this run with no intervening state-modifying step. ` +
       'Do NOT retry the same call verbatim. Inspect the root cause, change parameters or strategy, ' +
-      `apply a fix first (e.g. \`edit\`, \`write\`, \`env_build\`, or \`capability_install\`), ` +
+      `apply a fix first (e.g. ${loopRecoveryFixExamples(input.activeTools)}), ` +
       `run ${envTools} if the issue is environmental, or ask the user via \`ask_user_question\` if blocked.`
     )
   }

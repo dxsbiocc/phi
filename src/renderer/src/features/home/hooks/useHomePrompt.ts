@@ -1,11 +1,12 @@
 import { useState } from 'react'
-import { modeFromFields, type SessionMode } from '../../../../../shared/sessionMode'
+import type { SessionPermissionMode, WorkMode } from '../../../../../shared/sessionMode'
 import type { Project } from '../../../types'
 
 type HomePromptDraft = {
   text: string
   projectId: string | null
-  mode: SessionMode
+  permissionMode: SessionPermissionMode
+  workMode: WorkMode
 }
 
 export type HomeProjectSelection = {
@@ -27,15 +28,20 @@ type HomePromptController = {
   projectId: string | null
   setProjectId: (projectId: string | null) => void
   selectedProject: Project | null
-  mode: SessionMode
+  permissionMode: SessionPermissionMode
+  workMode: WorkMode
   disabled: boolean
   canSend: boolean
-  selectMode: (mode: SessionMode) => void
+  selectPermissionMode: (mode: SessionPermissionMode) => void
+  selectWorkMode: (mode: WorkMode) => void
   submit: () => void
 }
 
 type HomeSelectionState = Pick<HomePromptController, 'projectId' | 'setProjectId'>
-type HomeModeState = Pick<HomePromptController, 'mode' | 'selectMode'>
+type HomeModeState = Pick<
+  HomePromptController,
+  'permissionMode' | 'workMode' | 'selectPermissionMode' | 'selectWorkMode'
+>
 type HomeSubmissionState = Pick<HomePromptController, 'draft' | 'setDraft' | 'disabled' | 'submit'>
 
 function useHomeProjectSelection(selection: HomeProjectSelection | null): HomeSelectionState {
@@ -47,23 +53,31 @@ function useHomeProjectSelection(selection: HomeProjectSelection | null): HomeSe
   return { projectId, setProjectId }
 }
 
-function useHomeMode(selectedProject: Project | null): HomeModeState {
-  const [modes, setModes] = useState<Record<string, SessionMode>>({})
+function useHomeModes(selectedProject: Project | null): HomeModeState {
+  const [permissionModes, setPermissionModes] = useState<Record<string, SessionPermissionMode>>({})
+  const [workModes, setWorkModes] = useState<Record<string, WorkMode>>({})
   const key = selectedProject?.id ?? 'ordinary'
-  const inherited = selectedProject
-    ? modeFromFields({ permissionMode: selectedProject.permissionMode })
-    : 'auto'
-  const mode = modes[key] ?? inherited
-  const selectMode = (nextMode: SessionMode): void => {
-    setModes((current) => (current[key] === nextMode ? current : { ...current, [key]: nextMode }))
+  const inheritedPermission: SessionPermissionMode = selectedProject?.permissionMode ?? 'auto'
+  const permissionMode = permissionModes[key] ?? inheritedPermission
+  const workMode = workModes[key] ?? 'auto'
+  const selectPermissionMode = (nextMode: SessionPermissionMode): void => {
+    setPermissionModes((current) =>
+      current[key] === nextMode ? current : { ...current, [key]: nextMode }
+    )
   }
-  return { mode, selectMode }
+  const selectWorkMode = (nextMode: WorkMode): void => {
+    setWorkModes((current) =>
+      current[key] === nextMode ? current : { ...current, [key]: nextMode }
+    )
+  }
+  return { permissionMode, workMode, selectPermissionMode, selectWorkMode }
 }
 
 function useHomeSubmission(
   busy: boolean,
   selectedProject: Project | null,
-  mode: SessionMode,
+  permissionMode: SessionPermissionMode,
+  workMode: WorkMode,
   onStart: (request: HomePromptDraft) => Promise<void>
 ): HomeSubmissionState {
   const [draft, setDraft] = useState('')
@@ -76,7 +90,8 @@ function useHomeSubmission(
     void onStart({
       text,
       projectId: selectedProject?.id ?? null,
-      mode
+      permissionMode,
+      workMode
     })
       // A failed start keeps the text so the user can send it again.
       .then(
@@ -96,18 +111,21 @@ export function useHomePrompt(
 ): HomePromptController {
   const { projectId, setProjectId } = useHomeProjectSelection(selection)
   const selectedProject = projects.find((project) => project.id === projectId) ?? null
-  const { mode, selectMode } = useHomeMode(selectedProject)
-  const prompt = useHomeSubmission(busy, selectedProject, mode, onStart)
+  const { permissionMode, workMode, selectPermissionMode, selectWorkMode } =
+    useHomeModes(selectedProject)
+  const prompt = useHomeSubmission(busy, selectedProject, permissionMode, workMode, onStart)
   return {
     draft: prompt.draft,
     setDraft: prompt.setDraft,
     projectId,
     setProjectId,
     selectedProject,
-    mode,
+    permissionMode,
+    workMode,
     disabled: prompt.disabled,
     canSend: prompt.draft.trim().length > 0 && !prompt.disabled,
-    selectMode,
+    selectPermissionMode,
+    selectWorkMode,
     submit: prompt.submit
   }
 }

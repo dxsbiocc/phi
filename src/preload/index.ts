@@ -1003,6 +1003,10 @@ type RendererAuthApi = PreloadApiBase & {
     mode: SessionMode,
     target: ManualCompactionTarget
   ) => Promise<CurrentSession>
+  updateCurrentSessionWorkMode: (
+    workMode: WorkMode,
+    target: ManualCompactionTarget
+  ) => Promise<CurrentSession>
   createSession: () => Promise<CurrentSession>
   forkSession: (
     sourceId: string,
@@ -1023,7 +1027,8 @@ type RendererAuthApi = PreloadApiBase & {
   createProject: (
     name: string,
     workingDirectory: string,
-    permissionMode: PermissionMode
+    permissionMode: PermissionMode,
+    memoryEnabled?: boolean
   ) => Promise<Project>
   createRemoteProject: (input: RemoteProjectCreateInput) => Promise<Project>
   retryRemoteProjectConnection: (
@@ -1740,6 +1745,10 @@ const api: RendererAuthApi = {
     mode: SessionMode,
     target: ManualCompactionTarget
   ): Promise<CurrentSession> => ipcRenderer.invoke(IPC.sessions.updateMode, mode, target),
+  updateCurrentSessionWorkMode: (
+    workMode: WorkMode,
+    target: ManualCompactionTarget
+  ): Promise<CurrentSession> => ipcRenderer.invoke(IPC.sessions.updateWorkMode, workMode, target),
   createSession: (): Promise<CurrentSession> => ipcRenderer.invoke(IPC.sessions.create),
   forkSession: (
     sourceId: string,
@@ -1769,9 +1778,10 @@ const api: RendererAuthApi = {
   createProject: (
     name: string,
     workingDirectory: string,
-    permissionMode: PermissionMode
+    permissionMode: PermissionMode,
+    memoryEnabled?: boolean
   ): Promise<Project> =>
-    ipcRenderer.invoke(IPC.projects.create, name, workingDirectory, permissionMode),
+    ipcRenderer.invoke(IPC.projects.create, name, workingDirectory, permissionMode, memoryEnabled),
   createRemoteProject: (input: RemoteProjectCreateInput): Promise<Project> =>
     ipcRenderer.invoke(IPC.projects.createRemote, input),
   retryRemoteProjectConnection: (

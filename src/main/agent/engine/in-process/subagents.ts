@@ -24,7 +24,7 @@ import { PlanHostBlockedError, type PlanCapabilityBlock } from '../../agents/pla
 import { installSpecialistToolCallExtensions } from './specialist-tool-call-extensions'
 import { AGENT_REPORT_PROTOCOL } from '../../agents/report'
 import { buildPhiSpecialistSystemPrompt, filterPersonaContextFile } from '../../main-system-prompt'
-import { buildEnvBuildTool } from '../../content/env-build-tool'
+import { buildEnvBuildTool, shouldRegisterEnvBuildTool } from '../../content/env-build-tool'
 import { buildEnvDiagnoseTool } from '../../content/env-diagnose-tool'
 import { buildEnvRequestTool } from '../../content/env-request-tool'
 import { buildScriptTools, buildSkillRunTool } from '../../content/skill-tools'
@@ -147,6 +147,7 @@ export async function createPhiAgentSession(
     resourceOptions: unknown
     enableToolApproval: boolean
     projectBound: boolean
+    executionHost?: 'local' | 'ssh'
     agentRunId?: string
     signal?: AbortSignal
     planStep?: true
@@ -364,10 +365,14 @@ export async function createPhiAgentSession(
           runtimeSessionId: sessionId,
           ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {})
         }),
-        buildEnvBuildTool(requestHost, {
-          runtimeSessionId: sessionId,
-          ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {})
-        }),
+        ...(shouldRegisterEnvBuildTool(deps.executionHost)
+          ? [
+              buildEnvBuildTool(requestHost, {
+                runtimeSessionId: sessionId,
+                ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {})
+              })
+            ]
+          : []),
         buildEnvRequestTool(requestHost, {
           runtimeSessionId: sessionId,
           ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {}),

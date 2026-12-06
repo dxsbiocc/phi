@@ -24,18 +24,21 @@ export const MAX_PROMPT_HARNESS_CONTINUATIONS = 6
 export const LONG_FOREGROUND_TOOL_THRESHOLD_MS = 25_000
 export const MAX_CAPABILITY_NUDGES_PER_PROMPT = 2
 
-const PHI_ECOSYSTEM_TOOLS = new Set([
+const PHI_CAPABILITY_DISCOVERY_TOOLS = new Set([
   'capability_search',
   'capability_install',
   'find_skills',
+  'skill_run',
+  'Wrapper'
+])
+
+const PHI_ENV_OR_GENERAL_TOOLS = new Set([
   'check_environment',
   'env_diagnose',
   'env_build',
   'env_request',
   'env_setup_wsl',
-  'skill_run',
   'download_file',
-  'Wrapper',
   'General'
 ])
 
@@ -100,6 +103,23 @@ export interface PrematureStopInput {
   signalAborted: boolean
 }
 
+export interface PreRoutedCapabilityHint {
+  type: string
+  id: string
+  title: string
+  installed: boolean
+  action: string
+}
+
+export interface PreRoutedCapabilityGateInput {
+  toolName: string
+  input: unknown
+  activeTools: ReadonlySet<string>
+  preRoutedCapabilities: readonly PreRoutedCapabilityHint[]
+  discoveredCapabilities: boolean
+  preCallGateBlockedInRun: boolean
+}
+
 export interface ToolResultGuidanceInput {
   toolName: string
   args: unknown
@@ -123,10 +143,16 @@ function hasManagedEcosystemTools(activeTools: ReadonlySet<string>): boolean {
   return MANAGED_ENV_OR_CAPABILITY_TOOLS.some((name) => activeTools.has(name))
 }
 
-export function isPhiEcosystemDiscoveryTool(toolName: string): boolean {
-  if (PHI_ECOSYSTEM_TOOLS.has(toolName)) return true
+export function isPhiCapabilityDiscoveryTool(toolName: string): boolean {
+  if (toolName === 'General') return false
+  if (PHI_CAPABILITY_DISCOVERY_TOOLS.has(toolName)) return true
   if (toolName.startsWith('mcp__')) return true
   return /^[A-Z][A-Za-z0-9_-]*$/.test(toolName)
+}
+
+export function isPhiEcosystemDiscoveryTool(toolName: string): boolean {
+  if (PHI_ENV_OR_GENERAL_TOOLS.has(toolName)) return true
+  return isPhiCapabilityDiscoveryTool(toolName)
 }
 
 export function isUserWaitOrReviewTool(toolName: string): boolean {
@@ -181,12 +207,49 @@ export function unmanagedPackageInstallReason(
 }
 
 function unmanagedInstallMessage(activeTools: ReadonlySet<string>): string {
+  const step3 = activeTools.has('env_build')
+    ? '(3) prepare or extend reproducible managed environments via `env_build` (e.g. `phi:python@1`, `phi:r@1`, `phi:nextflow@1`) or `env_request`.'
+    : activeTools.has('env_request')
+      ? '(3) extend reproducible managed environments via `env_request` (e.g. against `phi:python@1` or `phi:r@1`) after checking `env_diagnose`.'
+      : '(3) confirm available runtimes with `env_diagnose` before running domain code.'
   return (
     'Phi blocked unmanaged host package installation (`%pip`, `pip install`, `conda/mamba install`, or `install.packages`) in `eval`/`bash`. ' +
     'Follow Phi’s capability and environment workflow instead: ' +
     '(1) call `capability_search` first to check for official Phi Wrappers, Skills, Plugins, or MCP Connectors (and `capability_install` if one fits); ' +
     `(2) inspect runtimes with ${envInspectionToolNames(activeTools)}; ` +
-    '(3) prepare or extend reproducible managed environments via `env_build` (e.g. `phi:python@1`, `phi:r@1`, `phi:nextflow@1`) or `env_request`.'
+    step3
+  )
+}
+
+export function preRoutedCapabilityBlockReason(
+  input: PreRoutedCapabilityGateInput
+): string | undefined {
+  if (
+    input.preRoutedCapabilities.length === 0 ||
+    input.discoveredCapabilities ||
+    input.preCallGateBlockedInRun
+  ) {
+    return undefined
+  }
+  if (!isAdHocCodeOrDownloadCall(input.toolName, input.input)) return undefined
+  const hasInstalledMatch = input.preRoutedCapabilities.some((cap) => cap.installed)
+  if (!hasManagedEcosystemTools(input.activeTools) && !hasInstalledMatch) return undefined
+
+  const listed = input.preRoutedCapabilities
+    .slice(0, 3)
+    .map((cap) => {
+      const status = cap.installed ? 'installed' : 'available'
+      const action = cap.action.trim()
+      const suffix = action ? ` -> ${action}` : cap.installed ? '' : ' -> call capability_search'
+      return `- [${status}] ${cap.type}: ${cap.title} (${cap.id})${suffix}`
+    })
+    .join('\n')
+
+  return (
+    'Phi paused ad-hoc script/download execution once because matching Phi capabilities were pre-routed for this request:\n' +
+    `${listed}\n` +
+    'Check or use a matching installed capability (or call `capability_search` / `capability_install`) first before writing custom code. ' +
+    'If none of these fit after checking, you may proceed with custom execution.'
   )
 }
 
@@ -297,14 +360,21 @@ export function inspectPrematureStop(input: PrematureStopInput): PrematureStopDe
 function capabilityOrMissingDepNotice(input: ToolResultGuidanceInput): string | undefined {
   if (!hasManagedEcosystemTools(input.activeTools)) return undefined
   const inspectTools = envInspectionToolNames(input.activeTools)
+  const hasEnvBuild = input.activeTools.has('env_build')
+  const hasEnvRequest = input.activeTools.has('env_request')
   if (
     (input.toolName === 'eval' || input.toolName === 'bash') &&
     MISSING_DEP_ERROR_RE.test(input.resultText)
   ) {
+    const envAction = hasEnvBuild
+      ? 'prepare or extend a managed environment via `env_build` (`phi:python@1`, `phi:r@1`, `phi:nextflow@1`) or `env_request`.'
+      : hasEnvRequest
+        ? 'extend a managed environment via `env_request` (e.g. `phi:python@1` or `phi:r@1`).'
+        : 'verify available runtimes and packages.'
     return (
       'Missing library or command detected in ad-hoc execution. Do NOT hack around missing dependencies with raw scripts: ' +
       '(1) call `capability_search` to check whether an official Phi Wrapper, Skill, Plugin, or MCP Connector already solves this step (and `capability_install` if appropriate); ' +
-      `(2) otherwise run ${inspectTools}, then prepare or extend a managed environment via \`env_build\` (\`phi:python@1\`, \`phi:r@1\`, \`phi:nextflow@1\`) or \`env_request\`.`
+      `(2) otherwise run ${inspectTools}, then ${envAction}`
     )
   }
   if (
@@ -313,10 +383,15 @@ function capabilityOrMissingDepNotice(input: ToolResultGuidanceInput): string | 
     input.adHocExecutionCount >= 1 &&
     isAdHocCodeOrDownloadCall(input.toolName, input.args)
   ) {
+    const envAction = hasEnvBuild
+      ? ' + `env_build` / `env_request`'
+      : hasEnvRequest
+        ? ' + `env_request`'
+        : ''
     return (
       'Capability & environment check: you ran ad-hoc code/commands without checking Phi’s tool or environment ecosystem. ' +
       'Before writing further custom scripts: (1) check loaded `<skills>` and `<phi_agents>` (`Wrapper`, etc.) or call `capability_search` for matching Wrappers, Skills, Plugins, or Connectors; ' +
-      `(2) use \`download_file\` for direct file downloads and ${inspectTools} + \`env_build\` / \`env_request\` when domain packages are needed; ` +
+      `(2) use \`download_file\` for direct file downloads and ${inspectTools}${envAction} when domain packages are needed; ` +
       '(3) maintain `todo` steps for multi-step work so progress is verified end-to-end.'
     )
   }

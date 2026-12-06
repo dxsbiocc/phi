@@ -62,7 +62,7 @@ test('createPhiSession creates a stable session directory and manifest', () => {
     assert.equal(session.manifest.status, 'idle')
     assert.equal(session.manifest.unreadKind, null)
     assert.equal(session.manifest.kind, 'project')
-    assert.equal(session.manifest.workMode, 'direct')
+    assert.equal(session.manifest.workMode, 'auto')
     assert.equal(session.manifest.projectId, 'project-1')
     assert.equal(session.manifest.cwd, '/display/project')
     assert.equal(session.manifest.cwdRealPath, '/real/project')

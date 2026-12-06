@@ -1,4 +1,4 @@
-/** Per-project memory policy. Both switches default off; `learn` requires `enabled`. */
+/** Per-project memory policy. Missing policy fails closed (`enabled: false`); new projects default `enabled: true` in `createProject`. */
 export interface ProjectMemorySettings {
   /** Summarize this project's past conversations locally and add the summary to new sessions. */
   enabled: boolean

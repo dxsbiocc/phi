@@ -103,7 +103,8 @@ test('remote creation sends host and remote path without calling the local picke
       name: 'Lab',
       hostProfileId: 'host-1',
       remoteRoot: '/cluster/lab',
-      permissionMode: 'ask'
+      permissionMode: 'ask',
+      memoryEnabled: true
     })
   ])
   assert.equal(canSubmitNewProject({ ...remoteDraft, remoteRoot: '../relative' }), false)

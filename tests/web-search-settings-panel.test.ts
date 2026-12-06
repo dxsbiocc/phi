@@ -114,7 +114,8 @@ test('the paged catalog shows its full count and default-off Sogou switches befo
     null
   )
 
-  assert.match(markup, />添加实例<\/button>/)
+  assert.match(markup, />添加<\/button>/)
+  assert.match(markup, /aria-label="添加实例"/)
   assert.match(markup, /未配置/)
   assert.equal(SEARXNG_DEFAULT_ENGINES.length, 352)
   assert.match(markup, /全部/)

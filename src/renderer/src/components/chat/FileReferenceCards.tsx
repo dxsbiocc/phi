@@ -6,7 +6,13 @@ import { PhiIcons, directoryIconForPath, fileIconForPath } from '../../icons'
 const RemoveIcon = PhiIcons.action.close
 
 function fileNameFromPath(path: string): string {
-  return path.replace(/[/\\]+$/, '').split(/[\\/]+/).filter(Boolean).pop() ?? path
+  return (
+    path
+      .replace(/[/\\]+$/, '')
+      .split(/[\\/]+/)
+      .filter(Boolean)
+      .pop() ?? path
+  )
 }
 
 function iconMetaForPath(path: string): ReturnType<typeof fileIconForPath> {

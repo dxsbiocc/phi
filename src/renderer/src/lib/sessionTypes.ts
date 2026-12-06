@@ -89,6 +89,10 @@ export interface SessionModeRendererApi {
     mode: SessionMode,
     target: ManualCompactionTarget
   ) => Promise<CurrentSession>
+  updateCurrentSessionWorkMode: (
+    workMode: WorkMode,
+    target: ManualCompactionTarget
+  ) => Promise<CurrentSession>
 }
 
 export interface ToolApprovalRequest {

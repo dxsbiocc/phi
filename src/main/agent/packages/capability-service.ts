@@ -9,6 +9,7 @@ import { isMcpConnectorUserDisabled, setMcpConnectorEnabled } from '../mcp-conne
 import { setMcpPackageConfigEnabled } from '../mcp/package-config'
 import { setPluginEnabled } from '../plugins/loader'
 import { resetWrapperCompositionCatalogCache } from '../wrappers/composition/discovery'
+import { prepareCapabilityQuery, scorePreparedCapabilityMatch } from './capability-matcher'
 import { prepareContentPackageInstall } from './content-source'
 import { listInstalledPackages } from './installed'
 import type {
@@ -43,6 +44,7 @@ export type {
   CapabilityAuthReceipt,
   CapabilityCandidate,
   CapabilityInstallResult,
+  CapabilityNextAction,
   CapabilityPrepare,
   CapabilitySearchResult,
   CapabilityServiceDependencies,
@@ -138,13 +140,16 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
     const selected = selectEntries(loaded.registries, input, official.matches)
     const candidates = await Promise.all(
       selected.map(async ({ registry, entry }) => {
-        const candidate = remember(input.runtimeSessionId, registry, entry, installed)
-        if (entry.type !== 'mcp' || !deps.inspectMcpAuth) return candidate
+        const base = remember(input.runtimeSessionId, registry, entry, installed)
+        if (entry.type !== 'mcp' || !deps.inspectMcpAuth) {
+          return { ...base, nextAction: computeNextAction(base) }
+        }
         const current = installed.find((item) => item.type === entry.type && item.id === entry.id)
         const auth = await deps
           .inspectMcpAuth({ registry, entry, installed: current }, context.signal)
           .catch(() => undefined)
-        return auth ? { ...candidate, ...auth } : candidate
+        const candidate = auth ? { ...base, ...auth } : base
+        return { ...candidate, nextAction: computeNextAction(candidate) }
       })
     )
     assertCurrent(context)
@@ -170,9 +175,16 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
     assertCurrent(context)
     const installed = listInstalled()
     return {
-      candidates: selectEntries(params.registries, input, [], true).map(({ registry, entry }) =>
-        remember(input.runtimeSessionId, registry, entry, installed, params.prepare)
-      ),
+      candidates: selectEntries(params.registries, input, [], true).map(({ registry, entry }) => {
+        const candidate = remember(
+          input.runtimeSessionId,
+          registry,
+          entry,
+          installed,
+          params.prepare
+        )
+        return { ...candidate, nextAction: computeNextAction(candidate) }
+      }),
       errors: [],
       officialAvailable: true,
       canFindExternal: false
@@ -422,10 +434,6 @@ function selectEntries(
         preferred.set(key, { registry, entry })
       }
     }
-  const tokens = input.query
-    .toLocaleLowerCase()
-    .split(/[^\p{L}\p{N}]+/u)
-    .filter(Boolean)
   const apiMatch = ({
     registry,
     entry
@@ -439,29 +447,36 @@ function selectEntries(
         match.type === entry.type &&
         (match.id === entry.id || (entry.type === 'wrapper' && match.id.startsWith(`${entry.id}-`)))
     )
+  const preparedQuery = prepareCapabilityQuery(input.query)
   return [...preferred.values()]
-    .filter((candidate) => {
-      const text = [
-        candidate.entry.id,
-        candidate.entry.title,
-        candidate.entry.summary,
-        candidate.entry.category ?? ''
-      ]
-        .join(' ')
-        .toLocaleLowerCase()
-      return (
-        includeAll ||
-        apiMatch(candidate) ||
-        (tokens.length > 0 && tokens.every((token) => text.includes(token)))
-      )
+    .map((candidate) => {
+      const matchedApi = apiMatch(candidate)
+      const localScore = scorePreparedCapabilityMatch(preparedQuery, candidate.entry)
+      return {
+        ...candidate,
+        matchedApi,
+        score: localScore + (matchedApi ? 25 : 0)
+      }
     })
+    .filter((candidate) => includeAll || candidate.matchedApi || candidate.score > 0)
     .sort(
       (left, right) =>
+        right.score - left.score ||
         sourceRank(left.registry) - sourceRank(right.registry) ||
-        Number(apiMatch(right)) - Number(apiMatch(left)) ||
+        Number(right.matchedApi) - Number(left.matchedApi) ||
         left.entry.id.localeCompare(right.entry.id)
     )
     .slice(0, input.limit)
+    .map(({ registry, entry }) => ({ registry, entry }))
+}
+
+function computeNextAction(
+  candidate: Pick<CapabilityCandidate, 'installed' | 'enabled' | 'authRequired' | 'authenticated'>
+): NonNullable<CapabilityCandidate['nextAction']> {
+  if (!candidate.installed) return 'install'
+  if (!candidate.enabled) return 'enable'
+  if (candidate.authRequired && candidate.authenticated === false) return 'authenticate'
+  return 'ready'
 }
 
 /** A source identity is host-owned; it does not assert a cryptographic trust tier. */

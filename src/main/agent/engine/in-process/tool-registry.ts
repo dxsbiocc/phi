@@ -24,7 +24,7 @@ import { AgentRunRegistry, type AgentRunFn } from '../../agents/registry'
 import { createAgentRunner } from '../../agents/runner'
 import { appendAgentUsageRecord, pruneAgentUsageLogs } from '../../agents/usage-log'
 import { filterPersonaContextFile } from '../../main-system-prompt'
-import { buildEnvBuildTool } from '../../content/env-build-tool'
+import { buildEnvBuildTool, shouldRegisterEnvBuildTool } from '../../content/env-build-tool'
 import { buildEnvDiagnoseTool } from '../../content/env-diagnose-tool'
 import { buildEnvRequestTool } from '../../content/env-request-tool'
 import { buildEnvSetupWslTool } from '../../content/env-setup-wsl-tool'
@@ -54,6 +54,8 @@ import { subscribeToAgentRunNotices } from './agent-run-notices'
 import { buildSessionAgentDelegationTools, supportsDelegationTool } from './session-agent-tools'
 import { buildInspectDatasetTool, type PhiExtensionEnvironmentBinding } from '../phi-extension'
 import type { SessionResourceSnapshot } from './session-resource-input'
+
+export { shouldRegisterEnvBuildTool }
 
 export function shouldRegisterWslSetupTool(platform: NodeJS.Platform = process.platform): boolean {
   return platform === 'win32'
@@ -238,7 +240,7 @@ export async function createSessionToolRegistry(deps: {
   // the specialists' own tool functions, so internal catalogs and query tools
   // stay out of the main conversation. Definitions come from the main process's scan.
   // A failed listing is logged and registers nothing; it must not block the session.
-  let skillTools = await loadSkillScriptTools(cwd)
+  let skillTools = await loadSkillScriptTools(cwd, undefined, sessionId)
   resourceSnapshot.skillScriptToolsAvailable = skillTools !== undefined
   resourceSnapshot.agentParentEnvironmentBound = Boolean(environmentBinding)
   const mainSkillTools = skillTools
@@ -246,6 +248,8 @@ export async function createSessionToolRegistry(deps: {
     : undefined
   if (phiAgents.length > 0) pruneAgentUsageLogs(agentDir)
   const desktopServices = record.desktopServices === true
+  const executionHost: 'local' | 'ssh' =
+    record.executionHost === 'ssh' || record.remoteProject !== undefined ? 'ssh' : 'local'
   const decide = bindSessionDecisionEvaluator({
     agentDir,
     sessionId,
@@ -278,6 +282,7 @@ export async function createSessionToolRegistry(deps: {
           resourceOptions: sessionResourceOptions,
           enableToolApproval: Boolean(record.enableToolApproval),
           projectBound: Boolean(record.projectBound),
+          ...(executionHost === 'ssh' ? { executionHost } : {}),
           ...(runId ? { agentRunId: runId } : {}),
           ...(signal ? { signal } : {}),
           ...(planStep ? { planStep: true as const } : {}),
@@ -412,8 +417,10 @@ export async function createSessionToolRegistry(deps: {
     ),
     ...userInteractionCustomTools,
     buildEnvDiagnoseTool(requestHost, { runtimeSessionId: sessionId }),
-    buildEnvBuildTool(requestHost, { runtimeSessionId: sessionId }),
-    ...(shouldRegisterWslSetupTool()
+    ...(shouldRegisterEnvBuildTool(executionHost)
+      ? [buildEnvBuildTool(requestHost, { runtimeSessionId: sessionId })]
+      : []),
+    ...(executionHost !== 'ssh' && shouldRegisterWslSetupTool()
       ? [buildEnvSetupWslTool(requestHost, { runtimeSessionId: sessionId })]
       : []),
     buildEnvRequestTool(
