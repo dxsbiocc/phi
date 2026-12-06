@@ -28,6 +28,7 @@ import {
   TablePagination,
   TableRow,
   Tabs,
+  Tooltip,
   TextField,
   Typography
 } from '@mui/material'
@@ -253,12 +254,12 @@ export function SearchProviderList({
             aria-label={settingsUi.webSearchProviders}
           >
             <TableHead>
-              <TableRow sx={{ bgcolor: 'action.hover' }}>
+              <TableRow sx={{ bgcolor: 'action.hover', '& th': { whiteSpace: 'nowrap' } }}>
                 <TableCell sx={{ width: 68 }}>{settingsUi.use}</TableCell>
-                <TableCell sx={{ width: 160 }}>{settingsUi.provider}</TableCell>
-                <TableCell sx={{ width: 100 }}>{settingsUi.cost}</TableCell>
-                <TableCell>{settingsUi.authentication}</TableCell>
-                <TableCell sx={{ width: 75 }}>{settingsUi.priority}</TableCell>
+                <TableCell sx={{ width: 148 }}>{settingsUi.provider}</TableCell>
+                <TableCell sx={{ width: 120 }}>{settingsUi.cost}</TableCell>
+                <TableCell sx={{ minWidth: 180 }}>{settingsUi.authentication}</TableCell>
+                <TableCell sx={{ width: 80 }}>{settingsUi.priority}</TableCell>
                 <TableCell align="right" sx={{ width: 68 }}>
                   {settingsUi.actions}
                 </TableCell>
@@ -318,24 +319,34 @@ export function SearchProviderList({
                         </Stack>
                       )}
                       {(canSetKey || canLogin) && (
-                        <Stack direction="row" spacing={0.5} sx={{ mt: 0.25, flexWrap: 'wrap' }}>
+                        <Stack
+                          direction="row"
+                          spacing={0.5}
+                          sx={{ mt: 0.25, flexWrap: 'nowrap', alignItems: 'center' }}
+                        >
                           {canSetKey && onSetApiKey && (
                             <Button
                               size="small"
                               disabled={disabled || busy}
                               onClick={() => setKeyProvider(provider)}
+                              sx={{ whiteSpace: 'nowrap', minWidth: 0, px: 0.75 }}
                             >
                               {hasKey ? settingsUi.changeKey : settingsUi.enterKey}
                             </Button>
                           )}
                           {canLogin && onOpenProviderSettings && (
-                            <Button
-                              size="small"
-                              disabled={disabled || busy}
-                              onClick={onOpenProviderSettings}
-                            >
-                              {settingsUi.accountAuthorization}
-                            </Button>
+                            <Tooltip title={settingsUi.accountAuthorization} enterDelay={400}>
+                              <span>
+                                <Button
+                                  size="small"
+                                  disabled={disabled || busy}
+                                  onClick={onOpenProviderSettings}
+                                  sx={{ whiteSpace: 'nowrap', minWidth: 0, px: 0.75 }}
+                                >
+                                  {settingsUi.authorize}
+                                </Button>
+                              </span>
+                            </Tooltip>
                           )}
                         </Stack>
                       )}

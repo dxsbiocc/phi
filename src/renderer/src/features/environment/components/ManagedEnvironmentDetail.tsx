@@ -9,6 +9,7 @@ import Divider from '@mui/material/Divider'
 import Paper from '@mui/material/Paper'
 import Stack from '@mui/material/Stack'
 import Switch from '@mui/material/Switch'
+import Tooltip from '@mui/material/Tooltip'
 import Typography from '@mui/material/Typography'
 import { GoArrowLeft } from 'react-icons/go'
 
@@ -259,9 +260,13 @@ export function ManagedEnvironmentDetail({
 
         <Stack direction="row" spacing={1} useFlexGap sx={{ mt: 1.5, flexWrap: 'wrap' }}>
           {canBuild ? (
-            <Button variant="contained" disabled={busy || !managedSelected} onClick={onBuild}>
-              {environmentUi.reviewEstimateAndBuild}
-            </Button>
+            <Tooltip title={environmentUi.reviewEstimateAndBuild} enterDelay={400}>
+              <span>
+                <Button variant="contained" disabled={busy || !managedSelected} onClick={onBuild}>
+                  {environmentUi.build}
+                </Button>
+              </span>
+            </Tooltip>
           ) : null}
           {canCheck ? (
             <Button
@@ -278,14 +283,18 @@ export function ManagedEnvironmentDetail({
             </Button>
           ) : null}
           {removable ? (
-            <Button
-              variant="outlined"
-              color="error"
-              disabled={busy || !managedSelected}
-              onClick={onRemove}
-            >
-              {environmentUi.removeManagedEnvironment}
-            </Button>
+            <Tooltip title={environmentUi.removeManagedEnvironment} enterDelay={400}>
+              <span>
+                <Button
+                  variant="outlined"
+                  color="error"
+                  disabled={busy || !managedSelected}
+                  onClick={onRemove}
+                >
+                  {environmentUi.remove}
+                </Button>
+              </span>
+            </Tooltip>
           ) : null}
         </Stack>
         {checkResult ? (

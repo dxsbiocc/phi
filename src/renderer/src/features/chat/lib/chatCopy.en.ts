@@ -43,6 +43,7 @@ export const chatEnglish = {
   retry: 'Retry',
   compactTheCurrentConversationContext: 'Compact the current conversation context',
   compacting: 'Compacting…',
+  compactNow: 'Compact now',
   compactThisConversationNow: 'Compact this conversation now',
   unableToReadImage: 'Unable to read image',
   loadingImage: 'Loading image…',

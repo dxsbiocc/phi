@@ -45,6 +45,7 @@ export const chatChinese: LocalizedCopy<typeof chatEnglish> = {
   retry: '重试',
   compactTheCurrentConversationContext: '压缩当前会话上下文',
   compacting: '正在压缩…',
+  compactNow: '立即压缩',
   compactThisConversationNow: '立即压缩当前会话',
   unableToReadImage: '图片无法读取',
   loadingImage: '正在加载图片…',

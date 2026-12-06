@@ -11,6 +11,7 @@ import {
   MenuItem,
   Select,
   Switch,
+  Tooltip,
   Typography
 } from '@mui/material'
 import { useEffect, useId, useRef, useState } from 'react'
@@ -217,17 +218,21 @@ export function AutoCompactionSettingsSection({
         </Box>
       )}
       {onCompact && (
-        <Button
-          type="button"
-          size="small"
-          variant="outlined"
-          aria-label={chatCopy.compactTheCurrentConversationContext}
-          disabled={!sessionPath || compactDisabled || compacting}
-          onClick={onCompact}
-          sx={{ mt: 1.5 }}
-        >
-          {compacting ? chatCopy.compacting : chatCopy.compactThisConversationNow}
-        </Button>
+        <Tooltip title={chatCopy.compactThisConversationNow} enterDelay={400}>
+          <span>
+            <Button
+              type="button"
+              size="small"
+              variant="outlined"
+              aria-label={chatCopy.compactTheCurrentConversationContext}
+              disabled={!sessionPath || compactDisabled || compacting}
+              onClick={onCompact}
+              sx={{ mt: 1.5 }}
+            >
+              {compacting ? chatCopy.compacting : chatCopy.compactNow}
+            </Button>
+          </span>
+        </Tooltip>
       )}
     </Box>
   )

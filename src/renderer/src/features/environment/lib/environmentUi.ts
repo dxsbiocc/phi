@@ -167,7 +167,10 @@ export const environmentUi = defineCopy(
     checkPassed: (name: string) => `${name} passed integrity verification.`,
     checkFailed: (name: string, problems: string) =>
       `${name} integrity check found issues: ${problems}`,
-    trimCache: 'Clear Package Cache',
+    trimCache: 'Clear cache',
+    trimCacheTooltip: 'Clear cached package tarballs to free disk space',
+    cleanUpUnused: 'Clean up',
+    cleanUpTooltip: 'Clean up unreferenced environments and eligible logs',
     trimCacheComplete: (size: string) => `Cleared package tarball cache (freed ${size}).`,
     referencedDeleteWarning: (count: number) =>
       `Still referenced by ${count} active resource(s). Deleting frees local disk space immediately; package definitions remain and Phi will rebuild the environment on next use.`,
@@ -338,7 +341,10 @@ export const environmentUi = defineCopy(
     checkingEnvironment: '检查中…',
     checkPassed: (name: string) => `${name} 完整性检查通过。`,
     checkFailed: (name: string, problems: string) => `${name} 完整性检查发现异常：${problems}`,
-    trimCache: '清理安装包缓存',
+    trimCache: '清理缓存',
+    trimCacheTooltip: '清理已下载的安装包缓存以释放磁盘空间',
+    cleanUpUnused: '清理闲置',
+    cleanUpTooltip: '清理未引用环境和可清理日志',
     trimCacheComplete: (size: string) => `已清理下载包缓存，释放 ${size}。`,
     referencedDeleteWarning: (count: number) =>
       `该环境当前仍被 ${count} 项资源引用。手动删除将立即清理本地环境目录以释放空间，相关插件或技能配置不会丢失，下次使用时将重新构建。`,

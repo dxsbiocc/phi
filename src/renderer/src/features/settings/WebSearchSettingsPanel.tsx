@@ -9,6 +9,7 @@ import {
   CircularProgress,
   IconButton,
   Stack,
+  Tooltip,
   Typography
 } from '@mui/material'
 import { GoPlus, GoSync } from 'react-icons/go'
@@ -197,15 +198,22 @@ export function WebSearchSettingsEditor({
                 {settingsUi.useDefault}
               </Button>
             )}
-            <Button
-              size="small"
-              variant="contained"
-              startIcon={settings.searxngEndpoint ? undefined : <GoPlus size={16} />}
-              disabled={saving}
-              onClick={() => setInstanceDialogOpen(true)}
+            <Tooltip
+              title={settings.searxngEndpoint ? settingsUi.editInstance : settingsUi.addInstance}
+              enterDelay={400}
             >
-              {settings.searxngEndpoint ? settingsUi.editInstance : settingsUi.addInstance}
-            </Button>
+              <span>
+                <Button
+                  size="small"
+                  variant="contained"
+                  startIcon={settings.searxngEndpoint ? undefined : <GoPlus size={16} />}
+                  disabled={saving}
+                  onClick={() => setInstanceDialogOpen(true)}
+                >
+                  {settings.searxngEndpoint ? settingsUi.edit : settingsUi.add}
+                </Button>
+              </span>
+            </Tooltip>
           </Stack>
         </Stack>
         <SearxngEnginePicker
