@@ -8,6 +8,7 @@ export interface NewProjectDraft {
   hostProfileId: string
   remoteRoot: string
   permissionMode: 'ask' | 'auto' | 'full'
+  memoryEnabled?: boolean
 }
 
 export function canSubmitNewProject(draft: NewProjectDraft): boolean {
@@ -22,20 +23,28 @@ export async function submitNewProjectDraft(
     createLocal: (
       name: string,
       workingDirectory: string,
-      permissionMode: NewProjectDraft['permissionMode']
+      permissionMode: NewProjectDraft['permissionMode'],
+      memoryEnabled?: boolean
     ) => Promise<void>
     createRemote: (input: RemoteProjectCreateInput) => Promise<void>
   }
 ): Promise<void> {
   if (!canSubmitNewProject(draft)) throw new Error(projectCopy.chooseAProjectLocationFirst)
+  const memoryEnabled = draft.memoryEnabled ?? true
   if (draft.locationMode === 'ssh') {
     await handlers.createRemote({
       name: draft.name,
       hostProfileId: draft.hostProfileId,
       remoteRoot: draft.remoteRoot.trim(),
-      permissionMode: draft.permissionMode
+      permissionMode: draft.permissionMode,
+      memoryEnabled
     })
     return
   }
-  await handlers.createLocal(draft.name, draft.workingDirectory, draft.permissionMode)
+  await handlers.createLocal(
+    draft.name,
+    draft.workingDirectory,
+    draft.permissionMode,
+    memoryEnabled
+  )
 }

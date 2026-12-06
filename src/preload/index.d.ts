@@ -1135,7 +1135,8 @@ declare global {
       createProject: (
         name: string,
         workingDirectory: string,
-        permissionMode: PreloadPermissionMode
+        permissionMode: PreloadPermissionMode,
+        memoryEnabled?: boolean
       ) => Promise<PreloadProject>
       createRemoteProject: (input: RemoteProjectCreateInput) => Promise<PreloadProject>
       retryRemoteProjectConnection: (

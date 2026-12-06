@@ -1027,7 +1027,8 @@ type RendererAuthApi = PreloadApiBase & {
   createProject: (
     name: string,
     workingDirectory: string,
-    permissionMode: PermissionMode
+    permissionMode: PermissionMode,
+    memoryEnabled?: boolean
   ) => Promise<Project>
   createRemoteProject: (input: RemoteProjectCreateInput) => Promise<Project>
   retryRemoteProjectConnection: (
@@ -1777,9 +1778,10 @@ const api: RendererAuthApi = {
   createProject: (
     name: string,
     workingDirectory: string,
-    permissionMode: PermissionMode
+    permissionMode: PermissionMode,
+    memoryEnabled?: boolean
   ): Promise<Project> =>
-    ipcRenderer.invoke(IPC.projects.create, name, workingDirectory, permissionMode),
+    ipcRenderer.invoke(IPC.projects.create, name, workingDirectory, permissionMode, memoryEnabled),
   createRemoteProject: (input: RemoteProjectCreateInput): Promise<Project> =>
     ipcRenderer.invoke(IPC.projects.createRemote, input),
   retryRemoteProjectConnection: (

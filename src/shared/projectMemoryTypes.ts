@@ -1,4 +1,4 @@
-/** Per-project memory policy. Both switches default off; `learn` requires `enabled`. */
+/** Per-project memory policy. `enabled` defaults on; `learn` defaults off and requires `enabled`. */
 export interface ProjectMemorySettings {
   /** Summarize this project's past conversations locally and add the summary to new sessions. */
   enabled: boolean
@@ -7,7 +7,7 @@ export interface ProjectMemorySettings {
 }
 
 export const DEFAULT_PROJECT_MEMORY_SETTINGS: ProjectMemorySettings = {
-  enabled: false,
+  enabled: true,
   learn: false
 }
 

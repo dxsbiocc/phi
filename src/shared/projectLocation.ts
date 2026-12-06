@@ -42,4 +42,5 @@ export interface RemoteProjectCreateInput {
   hostProfileId: string
   remoteRoot: string
   permissionMode: 'ask' | 'auto' | 'full'
+  memoryEnabled?: boolean
 }

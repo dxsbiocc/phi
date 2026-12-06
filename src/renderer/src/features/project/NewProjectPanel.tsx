@@ -10,7 +10,9 @@ import {
   DialogActions,
   DialogContent,
   DialogTitle,
+  FormControlLabel,
   Stack,
+  Switch,
   TextField,
   ToggleButton,
   ToggleButtonGroup,
@@ -38,7 +40,8 @@ type NewProjectDialogProps = {
   onCreate: (
     name: string,
     workingDirectory: string,
-    permissionMode: PermissionMode
+    permissionMode: PermissionMode,
+    memoryEnabled?: boolean
   ) => Promise<void>
   onCreateRemote: (input: RemoteProjectCreateInput) => Promise<void>
   onOpenRemoteSettings: () => void
@@ -63,6 +66,7 @@ function NewProjectDialog({
   const [hostsError, setHostsError] = useState<string | null>(null)
   const [createError, setCreateError] = useState<string | null>(null)
   const [permissionMode, setPermissionMode] = useState<PermissionMode>('ask')
+  const [memoryEnabled, setMemoryEnabled] = useState(true)
   const [isCreating, setIsCreating] = useState(false)
 
   useEffect(() => {
@@ -94,6 +98,7 @@ function NewProjectDialog({
     setRemoteRoot('')
     setCreateError(null)
     setPermissionMode('ask')
+    setMemoryEnabled(true)
   }
 
   const handlePickDirectory = async (): Promise<void> => {
@@ -114,7 +119,8 @@ function NewProjectDialog({
       workingDirectory,
       hostProfileId,
       remoteRoot,
-      permissionMode
+      permissionMode,
+      memoryEnabled
     }
     if (!canSubmitNewProject(draft)) return
     setIsCreating(true)
@@ -245,6 +251,23 @@ function NewProjectDialog({
                   : locationMode === 'ssh'
                     ? projectCopy.accessFilesAndExecuteCommandsOnTheSelectedServerWith
                     : projectCopy.unrestrictedAccessToTheInternetAndAnyFileOnYour}
+            </Typography>
+          </Stack>
+
+          <Stack spacing={0.25}>
+            <FormControlLabel
+              control={
+                <Switch
+                  size="small"
+                  checked={memoryEnabled}
+                  onChange={(_, checked) => setMemoryEnabled(checked)}
+                />
+              }
+              label={<Typography variant="body2">{projectCopy.projectMemory}</Typography>}
+              sx={{ m: 0, gap: 1 }}
+            />
+            <Typography variant="caption" color="text.secondary">
+              {projectCopy.projectMemoryDescription}
             </Typography>
           </Stack>
           {createError && <Alert severity="error">{createError}</Alert>}

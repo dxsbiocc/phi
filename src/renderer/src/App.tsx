@@ -1551,9 +1551,15 @@ function App(): React.JSX.Element {
   const onCreateProject = async (
     name: string,
     workingDirectory: string,
-    permissionMode: PermissionMode
+    permissionMode: PermissionMode,
+    memoryEnabled?: boolean
   ): Promise<void> => {
-    const project = await rendererApi.createProject(name, workingDirectory, permissionMode)
+    const project = await rendererApi.createProject(
+      name,
+      workingDirectory,
+      permissionMode,
+      memoryEnabled
+    )
     await refreshProjects()
     if (homeCreateSelectRef.current) {
       homeCreateSelectRef.current = false
