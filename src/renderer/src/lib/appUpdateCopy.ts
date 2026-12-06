@@ -22,8 +22,8 @@ const english = {
     'Phi will close active local runs, replace the current installation, and relaunch automatically (remote runs continue).',
   readyOpenInstallerHint:
     'Phi will open the verified installer and close this older version so you can finish replacing the app (remote runs continue).',
-  restartAndInstall: 'Restart & install update',
-  openInstallerAndQuit: 'Open installer & quit',
+  restartAndInstall: 'Restart to update',
+  openInstallerAndQuit: 'Open installer',
   launchingInstaller: 'Launching installer…',
   updateFailed: 'Update failed',
   phiUpdateTitle: 'Phi update',
@@ -88,8 +88,8 @@ export const appUpdateCopy = defineCopy(english, {
     '安装时将关闭当前应用（停止本地运行中任务，远程任务不受影响），自动覆盖旧版本并重新启动。',
   readyOpenInstallerHint:
     '将直接打开已通过校验的本地安装包并退出当前旧版本，完成拖入或确认即可替换旧版（远程任务不受影响）。',
-  restartAndInstall: '立即重启并替换安装',
-  openInstallerAndQuit: '打开安装包并退出旧版',
+  restartAndInstall: '重启并更新',
+  openInstallerAndQuit: '打开安装包',
   launchingInstaller: '正在启动安装程序…',
   updateFailed: '更新失败',
   phiUpdateTitle: 'Phi 更新',

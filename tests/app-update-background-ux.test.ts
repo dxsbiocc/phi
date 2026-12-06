@@ -148,14 +148,14 @@ test('AppUpdateSection shows direct install and live download controls even with
   const macEn = renderWithTheme(
     createElement(AppUpdateSection, { initialResult: null, downloadStateOverride: downloadedMac })
   )
-  assert.match(macEn, /Open installer &amp; quit/)
+  assert.match(macEn, /Open installer/)
   assert.match(macEn, /SHA-256 verified/)
   assert.match(macEn, /Details/)
 
   const winEn = renderWithTheme(
     createElement(AppUpdateSection, { initialResult: null, downloadStateOverride: downloadedWin })
   )
-  assert.match(winEn, /Restart &amp; install update/)
+  assert.match(winEn, /Restart to update/)
 
   const downloadingEn = renderWithTheme(
     createElement(AppUpdateSection, { initialResult: null, downloadStateOverride: downloading })
@@ -168,7 +168,7 @@ test('AppUpdateSection shows direct install and live download controls even with
   const macZh = renderWithTheme(
     createElement(AppUpdateSection, { initialResult: null, downloadStateOverride: downloadedMac })
   )
-  assert.match(macZh, /打开安装包并退出旧版/)
+  assert.match(macZh, /打开安装包/)
   assert.match(macZh, /SHA-256 校验通过/)
 
   const downloadingZh = renderWithTheme(
@@ -226,7 +226,7 @@ test('AppUpdateJobRow renders all non-idle stages cleanly in EN and ZH-CN', () =
 
   const doneEn = renderRow(downloaded)
   assert.match(doneEn, /SHA-256 verified/)
-  assert.match(doneEn, /Open installer &amp; quit/)
+  assert.match(doneEn, /Open installer/)
   assert.match(doneEn, /Details/)
 
   const instEn = renderRow(installing)
@@ -242,7 +242,7 @@ test('AppUpdateJobRow renders all non-idle stages cleanly in EN and ZH-CN', () =
   assert.match(renderRow(downloading), /取消/)
   assert.match(renderRow(verifying), /正在校验 SHA-256…/)
   assert.match(renderRow(downloaded), /SHA-256 校验通过/)
-  assert.match(renderRow(downloaded), /打开安装包并退出旧版/)
+  assert.match(renderRow(downloaded), /打开安装包/)
   assert.match(renderRow(installing), /正在启动安装程序…/)
   assert.match(renderRow(failed), /重试/)
 })
@@ -323,5 +323,5 @@ test('AppUpdateTopBarIndicator and TopRightControls expose live pill and running
     createElement(BackgroundJobsPanel, { onOpenSession: () => undefined })
   )
   assert.match(panelReady, /data-phi-app-update-job-row="downloaded"/)
-  assert.match(panelReady, /打开安装包并退出旧版/)
+  assert.match(panelReady, /打开安装包/)
 })
