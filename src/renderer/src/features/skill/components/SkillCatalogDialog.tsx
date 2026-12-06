@@ -123,10 +123,6 @@ export function SkillCatalogDialog({
   })
 
   useEffect(() => {
-    if (!open) dispatchBrowser({ type: 'close' })
-  }, [open])
-
-  useEffect(() => {
     if (!open) {
       reloadRef.current = null
       return
@@ -250,12 +246,15 @@ export function SkillCatalogDialog({
   }, [groups, isSkillsLoading, loading, open, page, registryError])
 
   function close(): void {
+    onClose()
+  }
+
+  function resetAfterClose(): void {
     dispatchBrowser({ type: 'close' })
     setActionError(null)
     setDetailId(null)
     setWebsiteDetail(null)
     setPendingUninstall(null)
-    onClose()
   }
 
   function confirmPackageUninstall(): void {
@@ -436,6 +435,9 @@ export function SkillCatalogDialog({
       slotProps={{
         paper: {
           sx: catalogDialogPaperSx
+        },
+        transition: {
+          onExited: resetAfterClose
         }
       }}
     >

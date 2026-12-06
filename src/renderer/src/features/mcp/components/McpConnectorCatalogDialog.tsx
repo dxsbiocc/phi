@@ -585,6 +585,10 @@ export function McpConnectorCatalogDialog({
       void window.api.cancelFeaturedMcpAuth(authorizingId)
     }
     toolRequestRef.current += 1
+    onClose()
+  }
+
+  function resetAfterClose(): void {
     setAuthStatusById({})
     setApiKeyInput('')
     setApiKeyDialogId(null)
@@ -602,7 +606,6 @@ export function McpConnectorCatalogDialog({
     setSort('default')
     setPendingRemove(null)
     setPage('list')
-    onClose()
   }
 
   async function addCustom(
@@ -702,6 +705,9 @@ export function McpConnectorCatalogDialog({
       slotProps={{
         paper: {
           sx: { ...catalogDialogPaperSx, WebkitAppRegion: 'no-drag' }
+        },
+        transition: {
+          onExited: resetAfterClose
         }
       }}
     >

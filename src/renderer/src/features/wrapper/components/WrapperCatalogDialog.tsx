@@ -91,6 +91,7 @@ export function WrapperCatalogDialog({
   const [sourceNotice, setSourceNotice] = useState<string | null>(null)
   const [catalogMode, setCatalogMode] = useState<'official' | 'fallback'>('official')
   const [detailId, setDetailId] = useState<string | null>(null)
+  const [resetEpoch, setResetEpoch] = useState(0)
   const [pendingInstall, setPendingInstall] = useState<{
     choice: WrapperCatalogChoice
     summary: WrapperInstallSummary
@@ -331,6 +332,10 @@ export function WrapperCatalogDialog({
 
   function close(): void {
     if (busy.any) return
+    onClose()
+  }
+
+  function resetAfterClose(): void {
     setDetailId(null)
     setPendingInstall(null)
     suiteActions.cancelInstall()
@@ -341,7 +346,7 @@ export function WrapperCatalogDialog({
     setRowsPerPage(CATALOG_DEFAULT_PAGE_SIZE)
     setGroupId('all')
     setQuery('')
-    onClose()
+    setResetEpoch((value) => value + 1)
   }
 
   return (
@@ -353,12 +358,16 @@ export function WrapperCatalogDialog({
       slotProps={{
         paper: {
           sx: catalogDialogPaperSx
+        },
+        transition: {
+          onExited: resetAfterClose
         }
       }}
     >
       {catalogMode === 'official' ? (
         <OfficialWrapperCatalog
           open={open}
+          resetEpoch={resetEpoch}
           api={websiteCatalogApi}
           registryChoices={choices}
           registryLoading={loading}

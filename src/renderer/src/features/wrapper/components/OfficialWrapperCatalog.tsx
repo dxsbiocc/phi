@@ -23,6 +23,7 @@ import {
   officialWrapperGroupRowDetails,
   officialWrapperGroupsQuery,
   officialWrapperToolChoices,
+  shouldResetOfficialWrapperCatalog,
   type OfficialWrapperCatalogApi,
   type OfficialWrapperToolChoice
 } from '../lib/officialWrapperCatalog'
@@ -194,6 +195,7 @@ export function OfficialWrapperGroupsView({
 
 export function OfficialWrapperCatalog({
   open,
+  resetEpoch = 0,
   api,
   registryChoices,
   registryLoading,
@@ -207,6 +209,7 @@ export function OfficialWrapperCatalog({
   onClose
 }: {
   open: boolean
+  resetEpoch?: number
   api: OfficialWrapperCatalogApi
   registryChoices: readonly WrapperCatalogChoice[]
   registryLoading: boolean
@@ -245,21 +248,27 @@ export function OfficialWrapperCatalog({
   const [toolsLoading, setToolsLoading] = useState(false)
   const [detailLoading, setDetailLoading] = useState(false)
   const [wasOpen, setWasOpen] = useState(open)
-  if (open !== wasOpen) {
-    setWasOpen(open)
-    if (!open) {
-      setSelectedSuite(undefined)
-      setSuiteTools(undefined)
-      setSelectedToolId(undefined)
-      setSuiteDetail(undefined)
-      setToolQuery('')
-      setToolsLoading(false)
-      setDetailLoading(false)
-      setGroupQuery('')
-      setCategoryId('all')
-      setGroupPage(0)
-      setGroupPageSize(CATALOG_DEFAULT_PAGE_SIZE)
-    }
+  const [lastResetEpoch, setLastResetEpoch] = useState(resetEpoch)
+  const shouldReset = shouldResetOfficialWrapperCatalog({
+    open,
+    wasOpen,
+    resetEpoch,
+    lastResetEpoch
+  })
+  if (open !== wasOpen) setWasOpen(open)
+  if (resetEpoch !== lastResetEpoch) setLastResetEpoch(resetEpoch)
+  if (shouldReset) {
+    setSelectedSuite(undefined)
+    setSuiteTools(undefined)
+    setSelectedToolId(undefined)
+    setSuiteDetail(undefined)
+    setToolQuery('')
+    setToolsLoading(false)
+    setDetailLoading(false)
+    setGroupQuery('')
+    setCategoryId('all')
+    setGroupPage(0)
+    setGroupPageSize(CATALOG_DEFAULT_PAGE_SIZE)
   }
   const groupQueryKey = `${refreshRevision}\u0000${categoryId}\u0000${groupQuery.trim()}\u0000${groupPage}\u0000${groupPageSize}`
   const cachedGroupsPage = cachedGroupPages[groupQueryKey]
@@ -434,10 +443,7 @@ export function OfficialWrapperCatalog({
           setSelectedToolId(id)
         }}
         onBack={resetSuite}
-        onClose={() => {
-          resetSuite()
-          onClose()
-        }}
+        onClose={onClose}
       />
     )
   }
@@ -506,14 +512,7 @@ export function OfficialWrapperCatalog({
         setToolsLoading(!cached)
         setSelectedSuite(group.suite)
       }}
-      onClose={() => {
-        resetSuite()
-        setGroupQuery('')
-        setCategoryId('all')
-        setGroupPage(0)
-        setGroupPageSize(CATALOG_DEFAULT_PAGE_SIZE)
-        onClose()
-      }}
+      onClose={onClose}
     />
   )
 }

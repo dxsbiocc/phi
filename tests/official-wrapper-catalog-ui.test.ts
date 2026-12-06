@@ -27,6 +27,7 @@ import {
   officialWrapperToolChoices,
   officialWrapperToolShortName,
   officialWrapperToolsQuery,
+  shouldResetOfficialWrapperCatalog,
   type OfficialWrapperCatalogApi
 } from '../src/renderer/src/features/wrapper/lib/officialWrapperCatalog'
 import {
@@ -662,4 +663,43 @@ test('group rows expose direct suite install/uninstall actions and tier-distinct
   assert.match(refreshingMarkup, /data-phi-catalog-refresh-button="true"/)
   assert.match(refreshingMarkup, /data-phi-catalog-refresh-spinning="true"/)
   assert.match(refreshingMarkup, /data-phi-wrapper-catalog-group="abra2"/)
+})
+
+test('official wrapper catalog keeps detail view mounted while closing and resets after dialog exit', () => {
+  assert.equal(
+    shouldResetOfficialWrapperCatalog({
+      open: false,
+      wasOpen: true,
+      resetEpoch: 0,
+      lastResetEpoch: 0
+    }),
+    false
+  )
+  assert.equal(
+    shouldResetOfficialWrapperCatalog({
+      open: false,
+      wasOpen: false,
+      resetEpoch: 1,
+      lastResetEpoch: 0
+    }),
+    true
+  )
+  assert.equal(
+    shouldResetOfficialWrapperCatalog({
+      open: true,
+      wasOpen: false,
+      resetEpoch: 0,
+      lastResetEpoch: 0
+    }),
+    true
+  )
+  assert.equal(
+    shouldResetOfficialWrapperCatalog({
+      open: true,
+      wasOpen: true,
+      resetEpoch: 1,
+      lastResetEpoch: 1
+    }),
+    false
+  )
 })

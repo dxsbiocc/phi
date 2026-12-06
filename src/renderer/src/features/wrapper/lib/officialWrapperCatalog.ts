@@ -404,3 +404,17 @@ export function officialWrapperGroupIcon(
     ?.map(({ choice }) => wrapperChoiceIcon(choice))
     .find((icon): icon is ResourceIconRef => Boolean(icon))
 }
+
+export function shouldResetOfficialWrapperCatalog({
+  open,
+  wasOpen,
+  resetEpoch,
+  lastResetEpoch
+}: {
+  open: boolean
+  wasOpen: boolean
+  resetEpoch: number
+  lastResetEpoch: number
+}): boolean {
+  return (!wasOpen && open) || resetEpoch !== lastResetEpoch
+}
