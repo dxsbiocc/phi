@@ -273,6 +273,7 @@ const ChatMessageList = memo(function ChatMessageList({
     marker: currentMessageMarker
   } = projection
   const hasVisibleTodo = !!todoSnapshot && todoProgress(todoSnapshot).total > 0
+  const hasBottomStatusPill = hasVisibleTodo || runningAgents.length > 0
   const sharedRowObserverRef = useRef<ResizeObserver | null>(null)
   const observedRowElementsRef = useRef<Map<string, HTMLDivElement>>(new Map())
   const historyAnchorRef = useRef<{
@@ -934,18 +935,37 @@ const ChatMessageList = memo(function ChatMessageList({
           ) : null}
         </Box>
       </Box>
-      <AgentRunsOverview runs={runningAgents} onOpenSession={openAgentSession} />
-      <TodoStepPanel snapshot={todoSnapshot} />
+      {hasBottomStatusPill ? (
+        <Box
+          data-phi-chat-status-dock="true"
+          sx={{
+            position: 'absolute',
+            left: 0,
+            right: 0,
+            bottom: 12,
+            zIndex: 3,
+            px: '56px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 1,
+            pointerEvents: 'none'
+          }}
+        >
+          <AgentRunsOverview runs={runningAgents} onOpenSession={openAgentSession} />
+          <TodoStepPanel snapshot={todoSnapshot} />
+        </Box>
+      ) : null}
       {showJumpToLatest ? (
         <IconButton
           aria-label={chatCopy.goToLatestMessage}
           onClick={handleJumpToLatest}
           sx={{
             position: 'absolute',
-            left: hasVisibleTodo ? 'auto' : '50%',
-            right: hasVisibleTodo ? 16 : 'auto',
+            left: hasBottomStatusPill ? 'auto' : '50%',
+            right: hasBottomStatusPill ? 16 : 'auto',
             bottom: 12,
-            transform: hasVisibleTodo ? 'none' : 'translateX(-50%)',
+            transform: hasBottomStatusPill ? 'none' : 'translateX(-50%)',
             width: 36,
             height: 36,
             zIndex: 2,

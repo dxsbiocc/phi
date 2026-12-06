@@ -185,11 +185,8 @@ function TodoStepPanel({ snapshot }: TodoStepPanelProps): ReactNode {
           aria-expanded={open}
           aria-label={chatCopy.taskListValueCompletedViewDetails(pillLabel(progress))}
           sx={{
-            position: 'absolute',
-            bottom: 12,
-            left: '50%',
-            transform: 'translateX(-50%)',
-            zIndex: 3,
+            pointerEvents: 'auto',
+            minWidth: 0,
             display: 'flex',
             alignItems: 'center',
             gap: 0.75,
@@ -224,7 +221,7 @@ function TodoStepPanel({ snapshot }: TodoStepPanelProps): ReactNode {
           placement="top"
           disablePortal
           modifiers={[{ name: 'offset', options: { offset: [0, 8] } }]}
-          sx={{ zIndex: 4 }}
+          sx={{ zIndex: 4, pointerEvents: 'auto' }}
         >
           <Paper
             elevation={8}

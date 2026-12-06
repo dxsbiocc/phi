@@ -209,8 +209,13 @@ test('the scroll position of a row is the list’s own offset plus the row’s, 
 // ── labels ───────────────────────────────────────────────────────────────
 
 test('the overview button names how many agents are running', () => {
+  setUiLanguage('zh-CN')
   assert.equal(agentRunOverviewLabel(1), '1 个 Agent 运行中')
   assert.equal(agentRunOverviewLabel(3), '3 个 Agent 运行中')
+  setUiLanguage('en')
+  assert.equal(agentRunOverviewLabel(1), '1 agent running')
+  assert.equal(agentRunOverviewLabel(3), '3 agents running')
+  setUiLanguage('zh-CN')
 })
 
 test('durations read as seconds, minutes, hours', () => {

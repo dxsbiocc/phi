@@ -284,3 +284,28 @@ test('subagent tool step errors stay inside the tool call instead of emitting to
   assert.equal(toolMessages[1]?.status, 'error')
   assert.equal(toolMessages[1]?.output, 'Grep timed out after 30s')
 })
+
+test('structured JSON final reports render with the JSON viewer instead of plain prose', () => {
+  setUiLanguage('en')
+  const html = render({
+    agentName: 'ScientificAudit',
+    status: 'done',
+    finalReport: JSON.stringify({
+      status: 'completed',
+      answer: '430 intersecting DEGs',
+      evidence: ['summary.tsv', 'genes.txt'],
+      keyMetrics: [{ name: 'intersection', value: 430 }]
+    })
+  })
+  assert.match(html, /data-phi-structured-json="true"/)
+  assert.match(html, /4 keys/)
+  assert.match(html, /430 intersecting DEGs/)
+  assert.match(html, /summary\.tsv/)
+
+  const proseHtml = render({
+    agentName: 'ScientificAudit',
+    status: 'done',
+    finalReport: 'Plain markdown summary without JSON.'
+  })
+  assert.doesNotMatch(proseHtml, /data-phi-structured-json="true"/)
+})

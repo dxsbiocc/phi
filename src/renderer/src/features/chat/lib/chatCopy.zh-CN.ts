@@ -371,5 +371,11 @@ export const chatChinese: LocalizedCopy<typeof chatEnglish> = {
   thinkingHigh: '高',
   thinkingXhigh: '很高',
   thinkingMax: '最高',
-  thinkingOff: '关闭'
+  thinkingOff: '关闭',
+  jsonTreeView: '树形',
+  jsonRawView: '源码',
+  expandAll: '全部展开',
+  collapseAll: '全部折叠',
+  valueKeys: (value0: string | number) => `${value0} 个字段`,
+  valueItems: (value0: string | number) => `${value0} 项`
 }
