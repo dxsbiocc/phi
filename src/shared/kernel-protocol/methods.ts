@@ -163,7 +163,38 @@ export const kernelHelloResultSchema = z
   })
   .strict()
 
-export const sessionPolicyParamsSchema = z
+export const capabilityCatalogSnapshotSchema = z
+  .object({
+    installedWrappers: z
+      .array(
+        z
+          .object({
+            id: z.string().min(1).max(256),
+            title: z.string().min(1).max(256),
+            summary: z.string().max(1024),
+            packageId: z.string().min(1).max(256).optional(),
+            tags: z.array(z.string().min(1).max(256)).max(32).optional()
+          })
+          .strict()
+      )
+      .max(512),
+    catalogPackages: z
+      .array(
+        z
+          .object({
+            type: z.string().min(1).max(64),
+            id: z.string().min(1).max(256),
+            title: z.string().min(1).max(256),
+            summary: z.string().max(1024),
+            category: z.string().min(1).max(128).optional()
+          })
+          .strict()
+      )
+      .max(4096)
+  })
+  .strict()
+
+const sessionPolicyParamsSchema = z
   .object({
     resourceVersion: z
       .string()
@@ -189,6 +220,7 @@ export const sessionPolicyParamsSchema = z
       .strict()
       .optional(),
     phiAgents: phiAgentSnapshotSchema.optional(),
+    capabilityCatalog: capabilityCatalogSnapshotSchema.optional(),
     personaMarkdown: z
       .string()
       .max(64 * 1024)
@@ -460,6 +492,7 @@ export const resourcesReloadParamsSchema = z
       .optional(),
     contextFiles: z.array(contextFileSchema).max(64).optional(),
     phiAgents: phiAgentSnapshotSchema.optional(),
+    capabilityCatalog: capabilityCatalogSnapshotSchema.optional(),
     systemPrompt: z.string().optional(),
     appendSystemPrompt: z.union([z.string(), z.array(z.string())]).optional()
   })

@@ -152,12 +152,24 @@ export async function createDesktopMcpAdapter(
     const metadata = discovered as DesktopMcpToolMetadata[]
     if (new Set(metadata.map((tool) => tool.name)).size !== metadata.length)
       throw new Error('MCP catalog is ambiguous')
+    const compactSummary = (description: string): string | undefined => {
+      const firstLine =
+        description
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .find((line) => line.length > 0) ?? ''
+      if (!firstLine) return undefined
+      return firstLine.length <= 160 ? firstLine : `${firstLine.slice(0, 157)}...`
+    }
     const tools = Object.freeze(
       metadata.map((source): PhiTool =>
         Object.freeze({
           name: source.name,
           label: source.label,
           description: source.description,
+          ...(compactSummary(source.description)
+            ? { summary: compactSummary(source.description) }
+            : {}),
           parameters: structuredClone(source.parameters),
           site: 'host',
           strict: false,

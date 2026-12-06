@@ -149,6 +149,7 @@ export interface PhiTool<TParams = Record<string, unknown>, TDetails = unknown> 
   name: string
   label: string
   description: string
+  summary?: string
   /** JSON Schema object for the tool input. */
   parameters: Record<string, unknown>
   /** Where execute() does its work (plan M4). */

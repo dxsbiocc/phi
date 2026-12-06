@@ -63,7 +63,9 @@ function buildDiscoverableTools(): PhiTool[] {
     buildEnvDiagnoseTool(noRequest, { runtimeSessionId: 'sess-1' }),
     buildEnvBuildTool(noRequest, { runtimeSessionId: 'sess-1' }),
     buildEnvSetupWslTool(noRequest, { runtimeSessionId: 'sess-1' }),
-    ...buildCapabilityTools(noRequest, { runtimeSessionId: 'sess-1' }),
+    ...buildCapabilityTools(noRequest, { runtimeSessionId: 'sess-1' }).filter(
+      (tool) => tool.name === 'find_skills'
+    ),
     buildProjectLearnTool(async () => ({ stored: 1 }))
   ]
 }
@@ -91,19 +93,11 @@ function catalogEntryBytes(tool: PhiTool): number {
   return Buffer.byteLength(`- xd://${tool.name} — ${capped}\n`, 'utf8')
 }
 
-test('secondary remediation, capability, and learn tools declare loadMode discoverable through toOmpCustomTool', () => {
+test('secondary remediation, external skill fallback, and learn tools declare loadMode discoverable through toOmpCustomTool', () => {
   const tools = buildDiscoverableTools()
   assert.deepEqual(
     tools.map((tool) => tool.name),
-    [
-      'env_diagnose',
-      'env_build',
-      'env_setup_wsl',
-      'capability_search',
-      'capability_install',
-      'find_skills',
-      'learn'
-    ]
+    ['env_diagnose', 'env_build', 'env_setup_wsl', 'find_skills', 'learn']
   )
 
   for (const tool of tools) {
@@ -122,7 +116,7 @@ test('secondary remediation, capability, and learn tools declare loadMode discov
   }
 })
 
-test('demoting the 7 secondary tools removes > 2,500 bytes of per-turn top-level tool schemas', () => {
+test('demoting the 5 secondary tools removes > 2,000 bytes of per-turn top-level tool schemas', () => {
   const tools = buildDiscoverableTools()
   const totalBytes = tools.reduce((sum, tool) => sum + wireSchemaBytes(tool), 0)
   const nonWindowsBytes = tools
@@ -131,23 +125,26 @@ test('demoting the 7 secondary tools removes > 2,500 bytes of per-turn top-level
   const totalCatalogBytes = tools.reduce((sum, tool) => sum + catalogEntryBytes(tool), 0)
 
   assert.ok(
-    totalBytes > 2500,
-    `expected > 2,500 top-level schema bytes removed across 7 tools, got ${totalBytes}`
+    totalBytes > 2000,
+    `expected > 2,000 top-level schema bytes removed across 5 tools, got ${totalBytes}`
   )
   assert.ok(
-    nonWindowsBytes > 2500,
-    `expected > 2,500 top-level schema bytes removed across 6 non-Windows tools, got ${nonWindowsBytes}`
+    nonWindowsBytes > 1800,
+    `expected > 1,800 top-level schema bytes removed across 4 non-Windows tools, got ${nonWindowsBytes}`
   )
   assert.ok(
-    totalBytes - totalCatalogBytes > 2000,
+    totalBytes - totalCatalogBytes > 1500,
     `expected substantial net savings over compact xd:// catalog lines, got ${totalBytes - totalCatalogBytes}`
   )
 })
 
-test('core research, execution, delivery, interaction, and browser tools remain strictly essential', () => {
+test('core research, capability, execution, delivery, interaction, and browser tools remain strictly essential', () => {
   const coreCustomTools: PhiTool[] = [
     buildEnvRequestTool(noRequest, { requireEnvironment: false } as never),
     buildSkillRunTool(noRequest),
+    ...buildCapabilityTools(noRequest, { runtimeSessionId: 'sess-1' }).filter(
+      (tool) => tool.name !== 'find_skills'
+    ),
     ...buildNotebookCustomTools(noRequest),
     ...buildWrapperCompositionTools({} as WrapperJobClient),
     buildDecisionTool(async () => ({
@@ -165,6 +162,8 @@ test('core research, execution, delivery, interaction, and browser tools remain 
   const expectedCoreNames = [
     'env_request',
     'skill_run',
+    'capability_search',
+    'capability_install',
     'notebook_list',
     'notebook_create',
     'notebook_read',

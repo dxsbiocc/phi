@@ -17,7 +17,7 @@ const ROUTES: Record<PackageType, string> = {
 const MAX_PAGE_BYTES = 1024 * 1024
 const PAGE_SIZE = 100
 const MAX_PAGES = 5
-const DEFAULT_TIMEOUT_MS = 10_000
+const DEFAULT_TIMEOUT_MS = 2_500
 const PACKAGE_ID = /^[a-z][a-z0-9-]{1,63}$/
 const WRAPPER_KINDS = {
   modules: 'module',

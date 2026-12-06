@@ -1,6 +1,11 @@
 import type { PhiExtensionEnvironmentBinding } from '../phi-extension'
 import type { MCPServerConfig } from '../mcp/omp-mcp'
 import type { PhiAgentDefinition } from '../../agents/definition'
+import type {
+  CapabilityCatalogSnapshot,
+  PrerouterCatalogPackage,
+  PrerouterInstalledWrapper
+} from './capability-prerouter'
 
 import { isRecord } from './common'
 
@@ -25,6 +30,8 @@ export interface SessionResourceSnapshot {
   skills?: unknown[]
   /** The same mutable accepted list that owns the session's delegation tools. */
   phiAgents?: PhiAgentDefinition[]
+  /** Desktop-provided wrapper + official catalog snapshot for local/remote pre-routing parity. */
+  capabilityCatalog?: CapabilityCatalogSnapshot
   /** Mirrors the actual conditional skill_run registration in child sessions. */
   skillScriptToolsAvailable?: boolean
   /** Parent binding captured by each child runner. */
@@ -32,6 +39,61 @@ export interface SessionResourceSnapshot {
 }
 
 type HostRequest = (method: string, params: unknown) => Promise<unknown>
+
+export function sessionCapabilityCatalog(value: unknown): CapabilityCatalogSnapshot | undefined {
+  if (!isRecord(value)) return undefined
+  if (!Array.isArray(value.installedWrappers) || !Array.isArray(value.catalogPackages)) {
+    return undefined
+  }
+  const installedWrappers: PrerouterInstalledWrapper[] = []
+  for (const item of value.installedWrappers) {
+    if (
+      !isRecord(item) ||
+      typeof item.id !== 'string' ||
+      !item.id ||
+      typeof item.title !== 'string' ||
+      !item.title ||
+      typeof item.summary !== 'string'
+    ) {
+      continue
+    }
+    const tags = Array.isArray(item.tags)
+      ? item.tags.filter((tag): tag is string => typeof tag === 'string' && tag.length > 0)
+      : undefined
+    installedWrappers.push({
+      id: item.id,
+      title: item.title,
+      summary: item.summary,
+      ...(typeof item.packageId === 'string' && item.packageId
+        ? { packageId: item.packageId }
+        : {}),
+      ...(tags && tags.length > 0 ? { tags } : {})
+    })
+  }
+  const catalogPackages: PrerouterCatalogPackage[] = []
+  for (const item of value.catalogPackages) {
+    if (
+      !isRecord(item) ||
+      typeof item.type !== 'string' ||
+      !item.type ||
+      typeof item.id !== 'string' ||
+      !item.id ||
+      typeof item.title !== 'string' ||
+      !item.title ||
+      typeof item.summary !== 'string'
+    ) {
+      continue
+    }
+    catalogPackages.push({
+      type: item.type,
+      id: item.id,
+      title: item.title,
+      summary: item.summary,
+      ...(typeof item.category === 'string' && item.category ? { category: item.category } : {})
+    })
+  }
+  return { installedWrappers, catalogPackages }
+}
 
 export function sessionContextFiles(value: unknown): SessionContextFile[] | undefined {
   if (value === undefined) return undefined

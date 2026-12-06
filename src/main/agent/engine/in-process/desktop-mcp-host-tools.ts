@@ -64,6 +64,16 @@ function metadata(value: unknown): DesktopMcpMetadata[] {
   })
 }
 
+function compactToolSummary(description: string): string | undefined {
+  const firstLine = description
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .find((line) => line.length > 0)
+  if (!firstLine) return undefined
+  if (firstLine.length <= 160) return firstLine
+  return `${firstLine.slice(0, 159).trimEnd()}…`
+}
+
 function result(value: unknown): PhiToolResult {
   if (!validHostResultPayload(value)) throw new Error('Desktop MCP tool result was invalid')
   return value
@@ -87,47 +97,51 @@ export async function loadDesktopMcpHostTools(
   const reserved = new Set(registeredToolNames)
   const conflict = catalog.find((tool) => reserved.has(tool.name))
   if (conflict) throw new Error(`Desktop MCP tool conflicts with ${conflict.name}`)
-  const tools = catalog.map((source): PhiTool => ({
-    name: source.name,
-    label: source.label,
-    description: source.description,
-    parameters: structuredClone(source.parameters),
-    site: 'host',
-    strict: false,
-    loadMode: 'discoverable',
-    approval: 'write',
-    async execute(toolCallId, input, onUpdate, context, signal) {
-      const onAbort = (): void => {
-        void requestHost(
-          'mcp.desktop.cancel',
-          { bindingId: options.bindingId, toolCallId },
-          { originSessionId: options.sessionId }
-        ).catch(() => undefined)
-      }
-      signal?.addEventListener('abort', onAbort, { once: true })
-      try {
-        const value = await requestHost(
-          'mcp.desktop.call',
-          {
-            bindingId: options.bindingId,
-            toolCallId,
-            name: source.name,
-            signature: source.signature,
-            input,
-            recentUserImages: context.recentUserImages().slice(0, 5)
-          },
-          { originSessionId: options.sessionId },
-          (progress) => {
-            if (!signal?.aborted && validHostResultPayload(progress)) onUpdate?.(progress)
-          }
-        )
-        signal?.throwIfAborted()
-        return result(value)
-      } finally {
-        signal?.removeEventListener('abort', onAbort)
+  const tools = catalog.map((source): PhiTool => {
+    const summary = compactToolSummary(source.description)
+    return {
+      name: source.name,
+      label: source.label,
+      description: source.description,
+      ...(summary ? { summary } : {}),
+      parameters: structuredClone(source.parameters),
+      site: 'host',
+      strict: false,
+      loadMode: 'discoverable',
+      approval: 'write',
+      async execute(toolCallId, input, onUpdate, context, signal) {
+        const onAbort = (): void => {
+          void requestHost(
+            'mcp.desktop.cancel',
+            { bindingId: options.bindingId, toolCallId },
+            { originSessionId: options.sessionId }
+          ).catch(() => undefined)
+        }
+        signal?.addEventListener('abort', onAbort, { once: true })
+        try {
+          const value = await requestHost(
+            'mcp.desktop.call',
+            {
+              bindingId: options.bindingId,
+              toolCallId,
+              name: source.name,
+              signature: source.signature,
+              input,
+              recentUserImages: context.recentUserImages().slice(0, 5)
+            },
+            { originSessionId: options.sessionId },
+            (progress) => {
+              if (!signal?.aborted && validHostResultPayload(progress)) onUpdate?.(progress)
+            }
+          )
+          signal?.throwIfAborted()
+          return result(value)
+        } finally {
+          signal?.removeEventListener('abort', onAbort)
+        }
       }
     }
-  }))
+  })
   const skipped = Array.isArray(listed.skipped)
     ? listed.skipped.flatMap((item) =>
         isRecord(item) && typeof item.name === 'string' && typeof item.reason === 'string'

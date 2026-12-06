@@ -15,6 +15,7 @@ import type { WrapperRun } from '../shared/wrapperTypes'
 import './agent-env'
 import { createMainWindowStartup } from './window-startup'
 import { migrateStartupPluginEnablement as migratePluginEnablement } from './startup-plugin-enablement'
+import { warmOfficialRegistryCachesInBackground } from './agent/packages/startup-registry-warmup'
 import { registerWorkspaceFileIpc } from './workspace-file-ipc'
 import { registerAnalysisIpc } from './ipc/analysis-ipc'
 import { registerGithubSourceIpc } from './ipc/github-sources-ipc'
@@ -3115,6 +3116,7 @@ function runStartupMaintenance(): void {
   writeAppLog({ event: 'app_started', metadata: { removedOldLogs: removedLogs } })
   logServerConnections()
   migrateEnablementFromHistory(['create-wrapper'], { agentDir: AGENT_DIR })
+  void warmOfficialRegistryCachesInBackground(AGENT_DIR)
 }
 
 function migrateStartupPluginEnablement(): void {

@@ -12,6 +12,7 @@ import {
 import { openRemoteRuntimeWorkspace } from './remote-runtime/workspace'
 import { getBundledAgentsDir } from './runtime/runtime-adapter'
 import { getPhiEngine, getPhiEngineBridge, type PhiEngineBridge } from './engine/in-process-engine'
+import { buildCapabilityCatalogSnapshot } from './engine/in-process/capability-prerouter'
 import {
   jsonSafeResourceSnapshot,
   type KernelSessionConnection,
@@ -454,13 +455,20 @@ async function launchAppRemoteKernel(input: {
             })
           }
         }
-        if (!noSkills || reloadedAgents !== undefined) {
+        const capabilityCatalog =
+          !noTools && candidate.agentDir
+            ? (jsonSafeResourceSnapshot(
+                buildCapabilityCatalogSnapshot(candidate.agentDir)
+              ) as unknown as JsonValue)
+            : undefined
+        if (!noSkills || reloadedAgents !== undefined || capabilityCatalog !== undefined) {
           await launched!.client.request(
             'resources.reload',
             {
               cwd: remote.location.canonicalRoot,
               additionalSkillFiles: staged.skillFiles,
-              ...(reloadedAgents !== undefined ? { phiAgents: reloadedAgents } : {})
+              ...(reloadedAgents !== undefined ? { phiAgents: reloadedAgents } : {}),
+              ...(capabilityCatalog !== undefined ? { capabilityCatalog } : {})
             },
             { sessionId }
           )

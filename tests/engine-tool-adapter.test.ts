@@ -49,6 +49,7 @@ test('toOmpCustomTool maps every OMP field, omits Phi metadata, and preserves ab
       name: 'mapped',
       label: 'Mapped',
       description: 'Mapped tool.',
+      summary: 'Short tool summary.',
       parameters,
       site: 'runtime',
       strict: true,
@@ -62,6 +63,7 @@ test('toOmpCustomTool maps every OMP field, omits Phi metadata, and preserves ab
   assert.equal(mapped.name, 'mapped')
   assert.equal(mapped.label, 'Mapped')
   assert.equal(mapped.description, 'Mapped tool.')
+  assert.equal((mapped as unknown as { summary?: string }).summary, 'Short tool summary.')
   assert.strictEqual(mapped.parameters, parameters)
   assert.equal(mapped.strict, true)
   assert.equal(mapped.hidden, false)
@@ -71,7 +73,14 @@ test('toOmpCustomTool maps every OMP field, omits Phi metadata, and preserves ab
   assert.equal('site' in mapped, false)
 
   const minimal = toOmpCustomTool(basicTool()) as unknown as Record<string, unknown>
-  for (const field of ['strict', 'hidden', 'loadMode', 'approval', 'lenientArgValidation']) {
+  for (const field of [
+    'summary',
+    'strict',
+    'hidden',
+    'loadMode',
+    'approval',
+    'lenientArgValidation'
+  ]) {
     assert.equal(field in minimal, false, `${field} should be absent when undefined`)
   }
 })

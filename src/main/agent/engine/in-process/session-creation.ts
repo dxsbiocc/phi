@@ -11,7 +11,8 @@ import {
   createPlanStepsExtension,
   createProcessOwnershipExtension,
   resolveMainPromptActiveTools,
-  type PhiExtensionConfig
+  type PhiExtensionConfig,
+  type PreRoutedCapabilityHint
 } from '../phi-extension'
 import { toOmpCustomTool } from '../tool-adapter'
 import { registerNativeProxyFetchRoute } from './native-wire-stream'
@@ -72,6 +73,7 @@ import { createResearchReadExtension } from './research-read-extension'
 import { createLiveResourcePromptExtension, liveResourceBlock } from './live-resource-prompt'
 import {
   bindSessionEnvironment,
+  sessionCapabilityCatalog,
   sessionContextFiles,
   sessionMcpServers
 } from './session-resource-input'
@@ -179,10 +181,12 @@ export async function createSession(
   const phiAgents = Array.isArray(record.phiAgents)
     ? record.phiAgents.filter(isPhiAgentDefinition)
     : []
+  const capabilityCatalog = sessionCapabilityCatalog(record.capabilityCatalog)
   const resourceSnapshot = {
     personaMarkdown: stringValue(record.personaMarkdown).trim(),
     contextFiles: sessionContextFiles(record.contextFiles),
-    phiAgents
+    phiAgents,
+    ...(capabilityCatalog ? { capabilityCatalog } : {})
   }
   // One registry per conversation: parallel and background delegations share its limits,
   // and the run tools and controlled-fallback policy below act on it.
@@ -265,15 +269,28 @@ export async function createSession(
     agentRuns,
     environmentBinding: () => environmentBinding
   })
+  let desktopMcp: Awaited<ReturnType<typeof loadDesktopMcpHostTools>> | undefined
+  let leasedMcpTools: readonly { name: string; description: string }[] = []
+  let latestPreRoutedCapabilities: readonly PreRoutedCapabilityHint[] = []
   const extensionFactories = noTools
     ? [createCursorStreamRecoveryExtension(() => parentRef.current?.session.agent)]
     : [
         createLiveResourcePromptExtension({
           snapshot: resourceSnapshot,
           loader: () => sessionResourceLoader.current,
-          includeSkills: true
+          includeSkills: true,
+          agentDir,
+          cwd,
+          getMcpTools: () => [...(desktopMcp?.tools ?? []), ...leasedMcpTools],
+          onPreRoutedCapabilities: (hints) => {
+            latestPreRoutedCapabilities = hints
+          }
         }),
-        ...createMainSessionExtensions(extensionConfig, extensionHost),
+        ...createMainSessionExtensions(extensionConfig, extensionHost, {
+          executionHarness: {
+            getPreRoutedCapabilities: () => latestPreRoutedCapabilities
+          }
+        }),
         createResearchReadExtension(agentRuns),
         createPlanStepsExtension(extensionHost, {
           availableAgents: phiAgents.map((agent) => agent.name)
@@ -344,9 +361,12 @@ export async function createSession(
   let created: CreateAgentSessionResult | undefined
   let stopNativeTaskRunNotices: (() => void) | undefined
   let stopModelAccessSync: (() => void) | undefined
-  let desktopMcp: Awaited<ReturnType<typeof loadDesktopMcpHostTools>> | undefined
   try {
     const mcpTools = leasedMcp ? (await leasedMcp.manager.discoverAndConnect()).tools : undefined
+    leasedMcpTools = (mcpTools ?? []).map((tool) => ({
+      name: tool.name,
+      description: tool.description ?? ''
+    }))
     if (!noTools && desktopMcpBinding) {
       desktopMcp = await loadDesktopMcpHostTools({
         sessionId,
@@ -447,9 +467,19 @@ export async function createSession(
       const desktopToolNames = new Set(desktopMcp?.tools.map((tool) => tool.name) ?? [])
       const withoutDesktopConflicts = <T extends { name: string }>(tools: readonly T[]): T[] =>
         tools.filter((tool) => !desktopToolNames.has(tool.name))
-      await result.session.refreshMCPTools(withoutDesktopConflicts(mcpTools ?? []))
+      const activeLeased = withoutDesktopConflicts(mcpTools ?? [])
+      leasedMcpTools = activeLeased.map((tool) => ({
+        name: tool.name,
+        description: tool.description ?? ''
+      }))
+      await result.session.refreshMCPTools(activeLeased)
       leasedMcp.manager.setOnToolsChanged((tools) => {
-        return scheduleMcpToolRefresh(result.session, withoutDesktopConflicts(tools))
+        const nextLeased = withoutDesktopConflicts(tools)
+        leasedMcpTools = nextLeased.map((tool) => ({
+          name: tool.name,
+          description: tool.description ?? ''
+        }))
+        return scheduleMcpToolRefresh(result.session, nextLeased)
       })
     }
 

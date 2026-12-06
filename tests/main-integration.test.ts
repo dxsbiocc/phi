@@ -1722,6 +1722,9 @@ async function harness(
         getRuntimeRoot()
       }
     },
+    './agent/packages/startup-registry-warmup': {
+      warmOfficialRegistryCachesInBackground: async (): Promise<void> => undefined
+    },
     './native-ui-copy': nativeUiCopy,
     './startup-splash': {
       createStartupSplashWindow: async () => {

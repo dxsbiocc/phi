@@ -11,6 +11,12 @@ import {
   type PhiExtensionHost
 } from '../src/main/agent/engine/phi-extension'
 import {
+  isPhiCapabilityDiscoveryTool,
+  isPhiEcosystemDiscoveryTool,
+  preRoutedCapabilityBlockReason,
+  type PreRoutedCapabilityHint
+} from '../src/main/agent/engine/phi-extension/lib/execution-harness'
+import {
   createCursorStreamRecoveryExtension,
   type CursorRecoveryAgent
 } from '../src/main/agent/engine/phi-extension/extensions/cursor-stream-recovery'
@@ -1253,4 +1259,244 @@ test('execution harness and loop guard omit env_build when inactive and guide to
   assert.doesNotMatch(loopBlock?.reason ?? '', /env_build/)
   assert.match(loopBlock?.reason ?? '', /edit[\s\S]*write[\s\S]*env_request/)
   assert.match(loopBlock?.reason ?? '', /env_diagnose/)
+})
+
+test('Bug A: check_environment, General, and download_file do not suppress capability discovery nudge or pre-call gate', async () => {
+  assert.equal(isPhiCapabilityDiscoveryTool('capability_search'), true)
+  assert.equal(isPhiCapabilityDiscoveryTool('capability_install'), true)
+  assert.equal(isPhiCapabilityDiscoveryTool('find_skills'), true)
+  assert.equal(isPhiCapabilityDiscoveryTool('skill_run'), true)
+  assert.equal(isPhiCapabilityDiscoveryTool('Wrapper'), true)
+  assert.equal(isPhiCapabilityDiscoveryTool('mcp__ncbi_search'), true)
+  assert.equal(isPhiCapabilityDiscoveryTool('SingleCell'), true)
+
+  for (const nonCapabilityTool of [
+    'check_environment',
+    'env_diagnose',
+    'env_build',
+    'env_request',
+    'env_setup_wsl',
+    'download_file',
+    'General'
+  ]) {
+    assert.equal(
+      isPhiCapabilityDiscoveryTool(nonCapabilityTool),
+      false,
+      `${nonCapabilityTool} must NOT count as capability discovery`
+    )
+    assert.equal(
+      isPhiEcosystemDiscoveryTool(nonCapabilityTool),
+      true,
+      `legacy isPhiEcosystemDiscoveryTool keeps backward compatibility for ${nonCapabilityTool}`
+    )
+  }
+
+  const preRouted: PreRoutedCapabilityHint[] = [
+    {
+      type: 'wrapper',
+      id: 'nf-core/scrnaseq',
+      title: 'Single-cell RNA-seq pipeline',
+      installed: true,
+      action: 'delegate to Wrapper'
+    }
+  ]
+  const handlers = new Map<string, AnyHandler>()
+  createExecutionHarnessExtension({ getPreRoutedCapabilities: () => preRouted })({
+    on: (name: string, handler: AnyHandler) => handlers.set(name, handler),
+    getActiveTools: () => [
+      'bash',
+      'eval',
+      'capability_search',
+      'check_environment',
+      'download_file',
+      'General',
+      'Wrapper'
+    ]
+  } as never)
+  const ctx = { agent: { kind: 'main' as const } }
+  await handlers.get('before_agent_start')?.({ prompt: 'Run scRNA-seq QC', systemPrompt: [] }, ctx)
+
+  // Calling check_environment, download_file, and General must NOT set discoveredCapabilities
+  for (const [id, name, args] of [
+    ['env-1', 'check_environment', {}],
+    ['dl-1', 'download_file', { url: 'https://example.org/a.gz' }],
+    ['gen-1', 'General', { task: 'list files' }]
+  ] as const) {
+    await handlers.get('tool_execution_start')?.({ toolCallId: id, toolName: name, args }, ctx)
+    await handlers.get('tool_result')?.(
+      {
+        toolCallId: id,
+        toolName: name,
+        input: args,
+        content: [{ type: 'text', text: 'ok' }],
+        isError: false
+      },
+      ctx
+    )
+  }
+
+  // Pre-call gate still fires once when agent tries ad-hoc eval
+  const gateBlock = (await handlers.get('tool_call')?.(
+    { toolCallId: 'eval-gate-1', toolName: 'eval', input: { lang: 'py', code: 'import scanpy' } },
+    ctx
+  )) as { block?: boolean; reason?: string } | undefined
+  assert.equal(gateBlock?.block, true)
+  assert.match(gateBlock?.reason ?? '', /\[installed\] wrapper: Single-cell RNA-seq pipeline/)
+
+  // And after the one-shot gate, ad-hoc eval still receives the capability nudge in tool_result
+  await handlers.get('tool_execution_start')?.(
+    { toolCallId: 'eval-2', toolName: 'eval', args: { lang: 'py', code: 'print(1)' } },
+    ctx
+  )
+  const nudgeRes = (await handlers.get('tool_result')?.(
+    {
+      toolCallId: 'eval-2',
+      toolName: 'eval',
+      input: { lang: 'py', code: 'print(1)' },
+      content: [{ type: 'text', text: '1' }],
+      isError: false
+    },
+    ctx
+  )) as { additionalContext?: string } | undefined
+  assert.match(nudgeRes?.additionalContext ?? '', /Capability & environment check/)
+})
+
+test('Bug B & P1 pre-call soft gate: blocks once per run, resets on new run, and skips when empty or discovered', async () => {
+  let preRouted: PreRoutedCapabilityHint[] = [
+    {
+      type: 'wrapper',
+      id: 'nf-core/rnaseq',
+      title: 'Bulk RNA-seq',
+      installed: true,
+      action: 'delegate to Wrapper'
+    },
+    {
+      type: 'skill',
+      id: 'deseq2-analysis',
+      title: 'DESeq2 Differential Expression',
+      installed: false,
+      action: 'call capability_search'
+    },
+    {
+      type: 'mcp',
+      id: 'ensembl',
+      title: 'Ensembl REST',
+      installed: true,
+      action: 'use mcp__ensembl'
+    },
+    {
+      type: 'skill',
+      id: 'extra-fourth',
+      title: 'Should Not Appear Beyond Cap Of 3',
+      installed: false,
+      action: ''
+    }
+  ]
+
+  const handlers = new Map<string, AnyHandler>()
+  createExecutionHarnessExtension({ getPreRoutedCapabilities: () => preRouted })({
+    on: (name: string, handler: AnyHandler) => handlers.set(name, handler),
+    getActiveTools: () => ['bash', 'eval', 'read', 'capability_search', 'Wrapper']
+  } as never)
+  const ctx = { agent: { kind: 'main' as const } }
+
+  // Run 1: non-ad-hoc bash command is NOT blocked
+  await handlers.get('before_agent_start')?.({ prompt: 'Run RNA-seq', systemPrompt: [] }, ctx)
+  assert.equal(
+    await handlers.get('tool_call')?.(
+      { toolCallId: 'ls-1', toolName: 'bash', input: { command: 'ls -la' } },
+      ctx
+    ),
+    undefined
+  )
+
+  // First ad-hoc bash python call IS blocked once, listing at most 3 capabilities
+  const block1 = (await handlers.get('tool_call')?.(
+    { toolCallId: 'py-1', toolName: 'bash', input: { command: 'python run_de.py' } },
+    ctx
+  )) as { block?: boolean; reason?: string } | undefined
+  assert.equal(block1?.block, true)
+  assert.match(block1?.reason ?? '', /nf-core\/rnaseq/)
+  assert.match(block1?.reason ?? '', /deseq2-analysis/)
+  assert.match(block1?.reason ?? '', /ensembl/)
+  assert.doesNotMatch(block1?.reason ?? '', /extra-fourth/)
+
+  // Second ad-hoc call in the same run is NOT blocked
+  assert.equal(
+    await handlers.get('tool_call')?.(
+      { toolCallId: 'py-2', toolName: 'bash', input: { command: 'python run_de.py' } },
+      ctx
+    ),
+    undefined
+  )
+
+  // Calling Wrapper marks discoveredCapabilities = true for Run 1
+  await handlers.get('tool_execution_start')?.(
+    { toolCallId: 'wrap-1', toolName: 'Wrapper', args: { task: 'run nf-core/rnaseq' } },
+    ctx
+  )
+
+  // Run 2 (before_agent_start): resets BOTH discoveredCapabilities and preCallGateBlockedInRun!
+  await handlers.get('before_agent_start')?.({ prompt: 'Second prompt', systemPrompt: [] }, ctx)
+  const blockRun2 = (await handlers.get('tool_call')?.(
+    { toolCallId: 'eval-r2', toolName: 'eval', input: { lang: 'py', code: 'import pandas' } },
+    ctx
+  )) as { block?: boolean; reason?: string } | undefined
+  assert.equal(blockRun2?.block, true, 'resetRun must reset discoveredCapabilities and gate flag')
+
+  // Run 3: calling capability_search first skips the pre-call gate
+  await handlers.get('before_agent_start')?.({ prompt: 'Third prompt', systemPrompt: [] }, ctx)
+  await handlers.get('tool_execution_start')?.(
+    { toolCallId: 'cap-r3', toolName: 'capability_search', args: { query: 'rnaseq' } },
+    ctx
+  )
+  assert.equal(
+    await handlers.get('tool_call')?.(
+      { toolCallId: 'eval-r3', toolName: 'eval', input: { lang: 'py', code: 'import pandas' } },
+      ctx
+    ),
+    undefined,
+    'gate must not fire after capability_search'
+  )
+
+  // Run 4: empty preRoutedCapabilities never blocks
+  preRouted = []
+  await handlers.get('before_agent_start')?.({ prompt: 'Fourth prompt', systemPrompt: [] }, ctx)
+  assert.equal(
+    await handlers.get('tool_call')?.(
+      { toolCallId: 'eval-r4', toolName: 'eval', input: { lang: 'py', code: 'print(1)' } },
+      ctx
+    ),
+    undefined
+  )
+
+  // Pure helper edge case: no managed tools + only uninstalled capability => no block; installed capability => blocks
+  const uninstalledOnly: PreRoutedCapabilityHint[] = [
+    { type: 'skill', id: 'foo', title: 'Foo', installed: false, action: '' }
+  ]
+  assert.equal(
+    preRoutedCapabilityBlockReason({
+      toolName: 'eval',
+      input: { code: '1+1' },
+      activeTools: new Set(['bash', 'eval']),
+      preRoutedCapabilities: uninstalledOnly,
+      discoveredCapabilities: false,
+      preCallGateBlockedInRun: false
+    }),
+    undefined
+  )
+  const installedOnly: PreRoutedCapabilityHint[] = [
+    { type: 'wrapper', id: 'bar', title: 'Bar', installed: true, action: 'delegate to Wrapper' }
+  ]
+  assert.match(
+    preRoutedCapabilityBlockReason({
+      toolName: 'eval',
+      input: { code: '1+1' },
+      activeTools: new Set(['bash', 'eval']),
+      preRoutedCapabilities: installedOnly,
+      discoveredCapabilities: false,
+      preCallGateBlockedInRun: false
+    }) ?? '',
+    /\[installed\] wrapper: Bar \(bar\) -> delegate to Wrapper/
+  )
 })

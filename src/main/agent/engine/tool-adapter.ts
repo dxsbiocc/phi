@@ -110,6 +110,7 @@ export function toOmpCustomTool(tool: PhiTool): CustomTool {
     name: tool.name,
     label: tool.label,
     description: tool.description,
+    ...(tool.summary === undefined ? {} : { summary: tool.summary }),
     parameters: tool.parameters,
     ...(tool.strict === undefined ? {} : { strict: tool.strict }),
     ...(tool.hidden === undefined ? {} : { hidden: tool.hidden }),

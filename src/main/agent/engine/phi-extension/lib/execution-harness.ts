@@ -24,18 +24,21 @@ export const MAX_PROMPT_HARNESS_CONTINUATIONS = 6
 export const LONG_FOREGROUND_TOOL_THRESHOLD_MS = 25_000
 export const MAX_CAPABILITY_NUDGES_PER_PROMPT = 2
 
-const PHI_ECOSYSTEM_TOOLS = new Set([
+const PHI_CAPABILITY_DISCOVERY_TOOLS = new Set([
   'capability_search',
   'capability_install',
   'find_skills',
+  'skill_run',
+  'Wrapper'
+])
+
+const PHI_ENV_OR_GENERAL_TOOLS = new Set([
   'check_environment',
   'env_diagnose',
   'env_build',
   'env_request',
   'env_setup_wsl',
-  'skill_run',
   'download_file',
-  'Wrapper',
   'General'
 ])
 
@@ -100,6 +103,23 @@ export interface PrematureStopInput {
   signalAborted: boolean
 }
 
+export interface PreRoutedCapabilityHint {
+  type: string
+  id: string
+  title: string
+  installed: boolean
+  action: string
+}
+
+export interface PreRoutedCapabilityGateInput {
+  toolName: string
+  input: unknown
+  activeTools: ReadonlySet<string>
+  preRoutedCapabilities: readonly PreRoutedCapabilityHint[]
+  discoveredCapabilities: boolean
+  preCallGateBlockedInRun: boolean
+}
+
 export interface ToolResultGuidanceInput {
   toolName: string
   args: unknown
@@ -123,10 +143,16 @@ function hasManagedEcosystemTools(activeTools: ReadonlySet<string>): boolean {
   return MANAGED_ENV_OR_CAPABILITY_TOOLS.some((name) => activeTools.has(name))
 }
 
-export function isPhiEcosystemDiscoveryTool(toolName: string): boolean {
-  if (PHI_ECOSYSTEM_TOOLS.has(toolName)) return true
+export function isPhiCapabilityDiscoveryTool(toolName: string): boolean {
+  if (toolName === 'General') return false
+  if (PHI_CAPABILITY_DISCOVERY_TOOLS.has(toolName)) return true
   if (toolName.startsWith('mcp__')) return true
   return /^[A-Z][A-Za-z0-9_-]*$/.test(toolName)
+}
+
+export function isPhiEcosystemDiscoveryTool(toolName: string): boolean {
+  if (PHI_ENV_OR_GENERAL_TOOLS.has(toolName)) return true
+  return isPhiCapabilityDiscoveryTool(toolName)
 }
 
 export function isUserWaitOrReviewTool(toolName: string): boolean {
@@ -192,6 +218,38 @@ function unmanagedInstallMessage(activeTools: ReadonlySet<string>): string {
     '(1) call `capability_search` first to check for official Phi Wrappers, Skills, Plugins, or MCP Connectors (and `capability_install` if one fits); ' +
     `(2) inspect runtimes with ${envInspectionToolNames(activeTools)}; ` +
     step3
+  )
+}
+
+export function preRoutedCapabilityBlockReason(
+  input: PreRoutedCapabilityGateInput
+): string | undefined {
+  if (
+    input.preRoutedCapabilities.length === 0 ||
+    input.discoveredCapabilities ||
+    input.preCallGateBlockedInRun
+  ) {
+    return undefined
+  }
+  if (!isAdHocCodeOrDownloadCall(input.toolName, input.input)) return undefined
+  const hasInstalledMatch = input.preRoutedCapabilities.some((cap) => cap.installed)
+  if (!hasManagedEcosystemTools(input.activeTools) && !hasInstalledMatch) return undefined
+
+  const listed = input.preRoutedCapabilities
+    .slice(0, 3)
+    .map((cap) => {
+      const status = cap.installed ? 'installed' : 'available'
+      const action = cap.action.trim()
+      const suffix = action ? ` -> ${action}` : cap.installed ? '' : ' -> call capability_search'
+      return `- [${status}] ${cap.type}: ${cap.title} (${cap.id})${suffix}`
+    })
+    .join('\n')
+
+  return (
+    'Phi paused ad-hoc script/download execution once because matching Phi capabilities were pre-routed for this request:\n' +
+    `${listed}\n` +
+    'Check or use a matching installed capability (or call `capability_search` / `capability_install`) first before writing custom code. ' +
+    'If none of these fit after checking, you may proceed with custom execution.'
   )
 }
 

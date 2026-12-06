@@ -8,11 +8,13 @@ import {
   buildPhiSpecialistSystemPrompt,
   filterPersonaContextFile
 } from '../src/main/agent/main-system-prompt'
+import { buildAgentLeaderPrompt } from '../src/main/agent/agents/leader-prompt'
 import {
   AGENT_REPORT_PROTOCOL,
   parseAgentReport,
   requireDeclaredCompletion
 } from '../src/main/agent/agents/report'
+import { rpcWorkModePrompt } from '../src/main/agent/engine/phi-extension/lib/rpc-plan-prompt'
 import {
   inspectToolResultGuidance,
   projectToolBoundaryDecision,
@@ -634,4 +636,56 @@ test('main and remote system prompts omit env_build when inactive and guide towa
   const localActiveTools = new Set([...remoteActiveTools, 'env_build'])
   const withEnvBuild = buildPhiMainSystemPrompt([], { activeTools: localActiveTools }).join('\n\n')
   assert.match(withEnvBuild, /env_build/)
+})
+
+test('main prompts and plan prompts never reference phantom wrapper_search and encode execution priority', () => {
+  for (const workMode of ['auto', 'direct', 'plan', 'plan_execute'] as const) {
+    const rendered = buildPhiMainSystemPrompt([], { workMode }).join('\n\n')
+    assert.doesNotMatch(
+      rendered,
+      /\bwrapper_search\b/,
+      `main system prompt (${workMode}) must not reference specialist-only wrapper_search`
+    )
+    assert.match(rendered, /`capability_search`, `Wrapper` \(delegation\), and `env_diagnose`/)
+  }
+
+  const autoPrompt = buildPhiMainSystemPrompt([], { workMode: 'auto' }).join('\n\n')
+  assert.match(
+    autoPrompt,
+    /Execution priority: \(1\) matched installed Wrapper\/specialist\/skill\/MCP or <phi_capability_hint>, \(2\) capability_search \(\+ capability_install with user approval\) before custom scientific\/bioinformatics scripts, \(3\) managed environment \+ custom eval\/bash\./
+  )
+
+  const rpcPlan = rpcWorkModePrompt(
+    'plan',
+    ['propose_plan_markdown'],
+    ['propose_plan_markdown']
+  )
+  assert.ok(rpcPlan)
+  assert.doesNotMatch(rpcPlan, /\bwrapper_search\b/)
+  assert.match(rpcPlan, /capability_search, Wrapper \(delegation\), and env_diagnose/)
+
+  const rpcPlanExecute = rpcWorkModePrompt(
+    'plan_execute',
+    ['propose_plan_steps'],
+    ['propose_plan_steps']
+  )
+  assert.ok(rpcPlanExecute)
+  assert.doesNotMatch(rpcPlanExecute, /\bwrapper_search\b/)
+  assert.match(rpcPlanExecute, /capability_search, Wrapper \(delegation\), and env_diagnose/)
+
+  const leader = buildAgentLeaderPrompt([
+    {
+      name: 'Wrapper',
+      description: 'Run installed bioinformatics pipelines',
+      systemPrompt: 'Wrapper prompt'
+    } as never
+  ])
+  assert.match(
+    leader,
+    /installed analysis plugin or the task matches an installed domain specialist \(or <phi_capability_hint>\) and supplies data files/
+  )
+  assert.match(
+    leader,
+    /for scientific or bioinformatics work that matches an installed specialist, Wrapper, or <phi_capability_hint>, delegate to that specialist first/
+  )
 })

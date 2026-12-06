@@ -1,7 +1,10 @@
 import type { ExtensionFactory } from '@oh-my-pi/pi-coding-agent'
 
 import { createEnvironmentBindingExtension } from './extensions/environment-binding'
-import { createExecutionHarnessExtension } from './extensions/execution-harness'
+import {
+  createExecutionHarnessExtension,
+  type ExecutionHarnessOptions
+} from './extensions/execution-harness'
 import { createNextActionInstructionExtension } from './extensions/next-action'
 import { createPlanReviewToolGuardExtension } from './extensions/plan-review'
 import { createProjectToolBoundaryExtension } from './extensions/project-boundary'
@@ -89,11 +92,14 @@ export {
   inspectPrematureStop,
   inspectToolPreflight,
   inspectToolResultGuidance,
+  isPhiCapabilityDiscoveryTool,
+  preRoutedCapabilityBlockReason,
   toolPreflightReason,
   unmanagedPackageInstallReason,
   LONG_FOREGROUND_TOOL_THRESHOLD_MS,
   MAX_CONSECUTIVE_HARNESS_CONTINUATIONS,
   MAX_PROMPT_HARNESS_CONTINUATIONS,
+  type PreRoutedCapabilityHint,
   type PrematureStopDecision,
   type PrematureStopKind,
   type ToolPreflightKind,
@@ -161,7 +167,8 @@ function createOutsideProjectBoundary(
 
 export function createMainSessionExtensions(
   config: PhiExtensionConfig,
-  host: PhiExtensionHost
+  host: PhiExtensionHost,
+  options?: { executionHarness?: ExecutionHarnessOptions }
 ): ExtensionFactory[] {
   const approvedOutsideProject = new Set<string>()
   return [
@@ -171,7 +178,7 @@ export function createMainSessionExtensions(
     createReadOffsetCompatExtension(),
     createTodoCompatExtension(),
     createRemoteUrlGuardExtension(),
-    createExecutionHarnessExtension(),
+    createExecutionHarnessExtension(options?.executionHarness),
     ...(config.projectBound
       ? [createOutsideProjectBoundary(config, host, approvedOutsideProject)]
       : []),
