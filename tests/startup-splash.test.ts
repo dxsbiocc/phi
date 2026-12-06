@@ -154,6 +154,30 @@ test('startup splash markup embeds only a validated icon and accessible progress
   assert.doesNotMatch(startupSplashHtml('javascript:alert(1)'), /class="icon-fallback"/)
 })
 
+test('startup splash adapts watercolor palette and explicit light/dark mode to user theme', () => {
+  const plotdbLight = startupSplashHtml(ICON_DATA_URL, 'en', {
+    palette: 'plotdb',
+    mode: 'light'
+  })
+  assert.match(plotdbLight, /data-phi-palette="plotdb"/)
+  assert.match(plotdbLight, /data-phi-theme-mode="light"/)
+  assert.match(plotdbLight, /color-scheme: light;/)
+  assert.match(plotdbLight, /--primary: #ED6CA4;/)
+  assert.match(plotdbLight, /--wash-cyan: #7BC4E2;/)
+  assert.doesNotMatch(plotdbLight, /prefers-color-scheme: dark/)
+
+  const watercolorDark = startupSplashHtml(ICON_DATA_URL, 'zh-CN', {
+    palette: 'chinese-watercolor',
+    mode: 'dark'
+  })
+  assert.match(watercolorDark, /data-phi-palette="chinese-watercolor"/)
+  assert.match(watercolorDark, /data-phi-theme-mode="dark"/)
+  assert.match(watercolorDark, /color-scheme: dark;/)
+  assert.match(watercolorDark, /--primary: #832F0E;/)
+  assert.match(watercolorDark, /--surface: rgba\(12, 10, 8, 0\.92\);/)
+  assert.doesNotMatch(watercolorDark, /prefers-color-scheme: dark/)
+})
+
 test('startup splash paints before startup work continues', async () => {
   const splash = new FakeSplashWindow()
   let options: Record<string, unknown> | null = null

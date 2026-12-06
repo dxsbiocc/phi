@@ -70,6 +70,16 @@ export function useThemeMode(): {
     return () => media.removeEventListener('change', handleChange)
   }, [])
 
+  useEffect(() => {
+    const api =
+      typeof window !== 'undefined'
+        ? (window as { api?: { updateAppSettings?: (patch: unknown) => Promise<unknown> } }).api
+        : undefined
+    void api?.updateAppSettings?.({ themePalette: palette, themeMode: mode })?.catch(() => {
+      // Keep local theme active even if main-process settings sync is unavailable.
+    })
+  }, [palette, mode])
+
   const setMode = (next: ThemeMode): void => {
     setModeState(next)
     try {

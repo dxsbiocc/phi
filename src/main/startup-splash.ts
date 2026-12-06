@@ -1,6 +1,20 @@
 import type { BrowserWindowConstructorOptions } from 'electron'
 import { PHI_MARK_PATH } from '../shared/phiMark'
+import {
+  DEFAULT_THEME_MODE,
+  DEFAULT_THEME_PALETTE,
+  normalizeThemeMode,
+  normalizeThemePaletteId,
+  themePaletteTokens,
+  type ThemeMode,
+  type ThemePaletteId
+} from '../shared/themePaletteTypes'
 import { DEFAULT_UI_LANGUAGE, normalizeUiLanguage, type UiLanguage } from '../shared/uiLanguage'
+
+export interface StartupSplashAppearance {
+  palette?: ThemePaletteId
+  mode?: ThemeMode
+}
 
 const FADE_OPACITIES = [0.32, 0] as const
 const FADE_STEP_MS = 22
@@ -37,12 +51,177 @@ function safeIconDataUrl(value: string): string {
   return /^data:image\/png;base64,[a-zA-Z0-9+/=]+$/.test(value) ? value : ''
 }
 
+function hexToRgb(hex: string): [number, number, number] {
+  const clean = hex.replace('#', '')
+  const value = Number.parseInt(clean, 16)
+  return [(value >> 16) & 255, (value >> 8) & 255, value & 255]
+}
+
+function mixHex(hexA: string, hexB: string, weightB: number): string {
+  const [r1, g1, b1] = hexToRgb(hexA)
+  const [r2, g2, b2] = hexToRgb(hexB)
+  const w1 = 1 - weightB
+  const toHex = (channel: number): string =>
+    Math.round(Math.max(0, Math.min(255, channel)))
+      .toString(16)
+      .padStart(2, '0')
+      .toUpperCase()
+  return `#${toHex(r1 * w1 + r2 * weightB)}${toHex(g1 * w1 + g2 * weightB)}${toHex(b1 * w1 + b2 * weightB)}`
+}
+
+function hexRgba(hex: string, alpha: number): string {
+  const [r, g, b] = hexToRgb(hex)
+  return `rgba(${r}, ${g}, ${b}, ${alpha.toFixed(2)})`
+}
+
+interface SplashThemeVars {
+  light: {
+    surface: string
+    surfaceEnd: string
+    primary: string
+    halo: string
+    water: string
+    waterEnd: string
+    washMint: string
+    washGreen: string
+    washCyan: string
+    washDeep: string
+    ambientA: string
+    ambientB: string
+    shadowFlood: string
+    dropShadow: string
+  }
+  dark: {
+    surface: string
+    surfaceEnd: string
+    halo: string
+    water: string
+    waterEnd: string
+    washMint: string
+    washGreen: string
+    washCyan: string
+    washDeep: string
+  }
+}
+
+function splashThemeVars(paletteId: ThemePaletteId): SplashThemeVars {
+  if (paletteId === 'minimal') {
+    return {
+      light: {
+        surface: 'rgba(252, 253, 253, 0.90)',
+        surfaceEnd: 'rgba(244, 246, 248, 0.86)',
+        primary: '#00A76F',
+        halo: 'rgba(0, 167, 111, 0.20)',
+        water: '#F8FCFA',
+        waterEnd: '#E8F6F1',
+        washMint: '#C8FAD6',
+        washGreen: '#00A76F',
+        washCyan: '#61F3F3',
+        washDeep: '#007867',
+        ambientA: 'rgba(200, 250, 214, 0.38)',
+        ambientB: 'rgba(97, 243, 243, 0.16)',
+        shadowFlood: '#004B50',
+        dropShadow: 'rgba(0, 75, 80, 0.26)'
+      },
+      dark: {
+        surface: 'rgba(13, 18, 24, 0.92)',
+        surfaceEnd: 'rgba(20, 26, 33, 0.88)',
+        halo: 'rgba(0, 167, 111, 0.24)',
+        water: '#10211F',
+        waterEnd: '#0B1717',
+        washMint: '#7BE7A8',
+        washGreen: '#00B878',
+        washCyan: '#3AD6D6',
+        washDeep: '#006C60'
+      }
+    }
+  }
+  const tokens = themePaletteTokens(paletteId)
+  const washMintLight = mixHex('#FFFFFF', tokens.primary, 0.32)
+  const shadowFlood = mixHex(tokens.primary, '#000000', 0.45)
+  return {
+    light: {
+      surface: hexRgba(mixHex('#FFFFFF', tokens.primary, 0.02), 0.9),
+      surfaceEnd: hexRgba(mixHex('#F4F6F8', tokens.primary, 0.04), 0.86),
+      primary: tokens.primary,
+      halo: hexRgba(tokens.primary, 0.2),
+      water: mixHex('#FFFFFF', tokens.primary, 0.05),
+      waterEnd: mixHex('#FFFFFF', tokens.primary, 0.14),
+      washMint: washMintLight,
+      washGreen: tokens.primary,
+      washCyan: tokens.secondary,
+      washDeep: mixHex(tokens.primary, '#000000', 0.28),
+      ambientA: hexRgba(washMintLight, 0.38),
+      ambientB: hexRgba(tokens.secondary, 0.18),
+      shadowFlood,
+      dropShadow: hexRgba(shadowFlood, 0.26)
+    },
+    dark: {
+      surface: hexRgba(tokens.darkBackground, 0.92),
+      surfaceEnd: hexRgba(tokens.darkPaper, 0.88),
+      halo: hexRgba(tokens.primary, 0.24),
+      water: mixHex(tokens.darkPaper, tokens.primary, 0.14),
+      waterEnd: tokens.darkBackground,
+      washMint: mixHex(tokens.primary, '#FFFFFF', 0.36),
+      washGreen: tokens.primary,
+      washCyan: tokens.secondary,
+      washDeep: mixHex(tokens.primary, '#000000', 0.35)
+    }
+  }
+}
+
 export function startupSplashHtml(
   iconDataUrl: string,
-  language: UiLanguage = DEFAULT_UI_LANGUAGE
+  language: UiLanguage = DEFAULT_UI_LANGUAGE,
+  appearance: StartupSplashAppearance = {}
 ): string {
   const icon = safeIconDataUrl(iconDataUrl)
   const selectedLanguage = normalizeUiLanguage(language)
+  const selectedPalette = normalizeThemePaletteId(appearance.palette, DEFAULT_THEME_PALETTE)
+  const selectedMode = normalizeThemeMode(appearance.mode, DEFAULT_THEME_MODE)
+  const vars = splashThemeVars(selectedPalette)
+  const lightBlock = `
+        --surface: ${vars.light.surface};
+        --surface-end: ${vars.light.surfaceEnd};
+        --text: #1C252E;
+        --muted: #637381;
+        --primary: ${vars.light.primary};
+        --halo: ${vars.light.halo};
+        --water: ${vars.light.water};
+        --water-end: ${vars.light.waterEnd};
+        --wash-mint: ${vars.light.washMint};
+        --wash-green: ${vars.light.washGreen};
+        --wash-cyan: ${vars.light.washCyan};
+        --wash-deep: ${vars.light.washDeep};
+        --ambient-a: ${vars.light.ambientA};
+        --ambient-b: ${vars.light.ambientB};
+        --drop-shadow: ${vars.light.dropShadow};
+        --border: rgba(145, 158, 171, 0.30);
+        --highlight: rgba(255, 255, 255, 0.84);
+        --shadow: rgba(28, 37, 46, 0.18);`
+  const darkOverrides = `
+          --surface: ${vars.dark.surface};
+          --surface-end: ${vars.dark.surfaceEnd};
+          --text: #FFFFFF;
+          --muted: #919EAB;
+          --halo: ${vars.dark.halo};
+          --water: ${vars.dark.water};
+          --water-end: ${vars.dark.waterEnd};
+          --wash-mint: ${vars.dark.washMint};
+          --wash-green: ${vars.dark.washGreen};
+          --wash-cyan: ${vars.dark.washCyan};
+          --wash-deep: ${vars.dark.washDeep};
+          --border: rgba(255, 255, 255, 0.13);
+          --highlight: rgba(255, 255, 255, 0.11);
+          --shadow: rgba(0, 0, 0, 0.42);`
+  const colorScheme =
+    selectedMode === 'dark' ? 'dark' : selectedMode === 'light' ? 'light' : 'light dark'
+  const themeCss =
+    selectedMode === 'dark'
+      ? `:root {\n        color-scheme: ${colorScheme};${lightBlock}${darkOverrides}\n      }`
+      : selectedMode === 'light'
+        ? `:root {\n        color-scheme: ${colorScheme};${lightBlock}\n      }`
+        : `:root {\n        color-scheme: ${colorScheme};${lightBlock}\n      }\n      @media (prefers-color-scheme: dark) {\n        :root {${darkOverrides}\n        }\n      }`
   const copy =
     selectedLanguage === 'zh-CN'
       ? {
@@ -56,47 +235,12 @@ export function startupSplashHtml(
           detail: 'Preparing the local workspace…'
         }
   return `<!doctype html>
-<html lang="${selectedLanguage}">
+<html lang="${selectedLanguage}" data-phi-palette="${selectedPalette}" data-phi-theme-mode="${selectedMode}">
   <head>
     <meta charset="UTF-8" />
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'" />
     <style>
-      :root {
-        color-scheme: light dark;
-        --surface: rgba(252, 253, 253, 0.90);
-        --surface-end: rgba(244, 246, 248, 0.86);
-        --text: #1C252E;
-        --muted: #637381;
-        --primary: #00A76F;
-        --halo: rgba(0, 167, 111, 0.20);
-        --water: #F8FCFA;
-        --water-end: #E8F6F1;
-        --wash-mint: #C8FAD6;
-        --wash-green: #00A76F;
-        --wash-cyan: #61F3F3;
-        --wash-deep: #007867;
-        --border: rgba(145, 158, 171, 0.30);
-        --highlight: rgba(255, 255, 255, 0.84);
-        --shadow: rgba(28, 37, 46, 0.18);
-      }
-      @media (prefers-color-scheme: dark) {
-        :root {
-          --surface: rgba(13, 18, 24, 0.92);
-          --surface-end: rgba(20, 26, 33, 0.88);
-          --text: #FFFFFF;
-          --muted: #919EAB;
-          --halo: rgba(0, 167, 111, 0.24);
-          --water: #10211F;
-          --water-end: #0B1717;
-          --wash-mint: #7BE7A8;
-          --wash-green: #00B878;
-          --wash-cyan: #3AD6D6;
-          --wash-deep: #006C60;
-          --border: rgba(255, 255, 255, 0.13);
-          --highlight: rgba(255, 255, 255, 0.11);
-          --shadow: rgba(0, 0, 0, 0.42);
-        }
-      }
+      ${themeCss}
       * { box-sizing: border-box; }
       html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; }
       body {
@@ -125,8 +269,8 @@ export function startupSplashHtml(
         inset: -24%;
         z-index: -1;
         background:
-          radial-gradient(circle at 30% 22%, rgba(200, 250, 214, 0.38), transparent 30%),
-          radial-gradient(circle at 72% 24%, rgba(97, 243, 243, 0.16), transparent 28%),
+          radial-gradient(circle at 30% 22%, var(--ambient-a), transparent 30%),
+          radial-gradient(circle at 72% 24%, var(--ambient-b), transparent 28%),
           radial-gradient(circle at 55% 82%, var(--halo), transparent 36%);
         filter: blur(28px);
       }
@@ -136,7 +280,7 @@ export function startupSplashHtml(
         height: 112px;
         display: grid;
         place-items: center;
-        filter: drop-shadow(0 18px 24px rgba(0, 75, 80, 0.26));
+        filter: drop-shadow(0 18px 24px var(--drop-shadow));
       }
       .water-icon, .icon-fallback { width: 112px; height: 112px; display: block; }
       .icon-fallback { display: none; }
@@ -244,7 +388,7 @@ export function startupSplashHtml(
             </linearGradient>
             <clipPath id="splashShape"><rect width="512" height="512" rx="114" /></clipPath>
             <filter id="splashShadow" x="-24%" y="-24%" width="148%" height="160%">
-              <feDropShadow dx="0" dy="16" stdDeviation="15" flood-color="#004B50" flood-opacity="0.28" />
+              <feDropShadow dx="0" dy="16" stdDeviation="15" flood-color="${vars.light.shadowFlood}" flood-opacity="0.28" />
             </filter>
             <filter id="watercolorPigment" x="-45%" y="-45%" width="190%" height="190%" color-interpolation-filters="sRGB">
               <feGaussianBlur stdDeviation="18" result="softPigment" />
@@ -304,7 +448,8 @@ export async function createStartupSplashWindow(
   iconDataUrl: string,
   now: () => number = Date.now,
   language: UiLanguage = DEFAULT_UI_LANGUAGE,
-  isQuitting: () => boolean = () => false
+  isQuitting: () => boolean = () => false,
+  appearance: StartupSplashAppearance = {}
 ): Promise<StartupSplashWindow | null> {
   if (isQuitting()) return null
   const window = createWindow({
@@ -339,7 +484,7 @@ export async function createStartupSplashWindow(
   window.once('ready-to-show', show)
 
   try {
-    const html = startupSplashHtml(iconDataUrl, language)
+    const html = startupSplashHtml(iconDataUrl, language, appearance)
     await window.loadURL(`data:text/html;charset=UTF-8,${encodeURIComponent(html)}`)
     show()
     return window
