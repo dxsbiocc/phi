@@ -19,6 +19,12 @@
 
 A general AI assistant improvises every step. That is fine for a quick plot and risky for an alignment that burns two days of cluster time. Phi separates the two modes of work: the agent writes and runs code freely when you are exploring in a notebook, and calls fixed, inspectable tools when the method is already established. Every script, figure, output table, and run record stays in your project folder as ordinary files.
 
+## Architecture
+
+<p align="center"><img src="assets/readme/system-architecture.svg" alt="Phi system architecture showing the researcher interacting with the main agent, optional plan executor with conditional step checks, built-in and plugin subagents, tool layers (Nextflow Wrappers, notebooks, skill scripts, and MCP tools), Phi Packages, and local project files and wrapper run records" width="100%"></p>
+
+The main agent coordinates research tasks directly or hands multi-step work to the plan executor after your approval. Built-in, plugin, and user-defined subagents run specialized steps through Nextflow Wrappers, managed Jupyter notebooks, skill scripts, and MCP connectors, writing deliverables and provenance records back to your project directory.
+
 ## Design principles
 
 - **Improvise only where improvising helps.** Exploratory analysis happens in Jupyter notebooks, where editing and rerunning a cell is cheap. Standard pipelines run through [Wrappers](#wrappers-known-science-as-fixed-composable-steps), where an ad-hoc shell command is expensive.
@@ -32,9 +38,9 @@ A general AI assistant improvises every step. That is fine for a quick plot and 
 
 Phi packages established bioinformatics and computational biology methods into versioned Nextflow units called Wrappers. Each Wrapper declares its inputs, parameters, and expected outputs in a static contract (`wrapper.yaml`), paired with a fixed `main.nf` entrypoint and default parameter file.
 
-The [Phi Packages](https://github.com/dxsbiocc/phi-packages) catalog provides **2,207 Wrappers**:
+The [Phi Packages](https://github.com/dxsbiocc/phi-packages) catalog provides **2,208 Wrappers**:
 
-- **2,073 single-tool modules**, including FastQC, fastp, STAR, Salmon, DESeq2, BCFtools, GATK, AlphaFold 3, Boltz-2, Protenix, Chai-1, and LigandMPNN.
+- **2,074 single-tool modules**, including FastQC, fastp, STAR, Salmon, DESeq2, BCFtools, GATK, AlphaFold 3, Boltz-2, Protenix, Chai-1, and LigandMPNN.
 - **121 subworkflows** for multi-tool stages such as read QC and trimming, alignment and deduplication, variant annotation, and structure evaluation.
 - **13 complete workflows**, including `nf-core/rna-seq`, `sarek`, `scrnaseq`, `atacseq`, `chipseq`, `methylseq`, `quantms`, `mag`, `ampliseq`, and `rnafusion`, alongside local `cutandrun`, `rnasplice`, and `protein_binder_design` pipelines.
 
@@ -99,8 +105,8 @@ When the workflow finished, Phi woke the conversation, summarized the QC and map
 Beyond Nextflow Wrappers, Phi connects to the [Phi Packages](https://github.com/dxsbiocc/phi-packages) registry for domain analysis, research workflows, and external biomedical databases:
 
 - **24 specialist plugins.** Each plugin bundles a domain agent, curated workflow skills, schema-validated script tools, and a locked Conda environment. Domains include single-cell RNA-seq (Scanpy and Seurat), spatial transcriptomics, scATAC-seq, chromatin profiling, bulk RNA-seq, proteomics, metabolomics, metagenomics, DNA methylation, multi-omics integration, genomics, statistical genetics, Mendelian randomization, pharmacogenomics, clinical survival and causal modeling, clinical germline genetics, protein design, drug discovery, immunoinformatics, CRISPR design and screens, molecular cloning, wet-lab assays, literature libraries, and scientific visualization.
-- **52 skills.** Includes 19 standalone skills for study design, statistical review, literature review, research provenance, manuscript writing, polishing, peer-review response, grant proposals, slide generation, and workflow authoring, plus 33 plugin skills. Existing licensed Office installations remain usable.
-- **25 MCP connectors.** Includes 9 Phi-hosted biomedical gateways (PubMed with PubTator 3.0 annotations, bioRxiv and medRxiv, ClinicalTrials.gov, Omics Sniffer across 30+ public omics repositories, Cancer Omics, Transcriptomics and Single-Cell, Epigenomics, Proteomics, and Metabolomics), alongside Open Targets, cBioPortal, STRING, RCSB PDB, OLS4, BioRender, Notion, Linear, Figma, Canva, Excalidraw, Tavily, SerpApi, Firecrawl, Browser Use, and Composio.
+- **52 skills.** Includes 19 standalone skills for study design, statistical review, literature review, research provenance, manuscript writing, polishing, peer-review response, grant proposals, slide generation, and workflow authoring, plus 33 plugin skills.
+- **31 MCP connectors.** Includes 15 Phi-hosted biomedical and omics gateways (PubMed with PubTator 3.0 annotations, unified literature search, bioRxiv and medRxiv, ClinicalTrials.gov, Omics Sniffer across 30+ public omics repositories, Cancer Omics, Transcriptomics and Single-Cell, Epigenomics, Proteomics, Metabolomics, Pharmacogenomics, Clinical Variants, Protein Structure, Gene and Pathway, and Drug Chemistry), alongside Open Targets, cBioPortal, STRING, RCSB PDB, OLS4, BioRender, Notion, Linear, Figma, Canva, Excalidraw, Tavily, SerpApi, Firecrawl, Browser Use, and Composio.
 - **On-demand installation and inline sign-in.** When a task needs an uninstalled plugin, skill, or connector from Phi Packages, the agent can request installation directly in the chat for your approval. External skill searches (`skills.sh`) and GitHub imports require two-stage security confirmation with source and commit pinning. Connectors that require OAuth or an API key display a sign-in card right inside the conversation.
 
 ## Notebooks, planning, and editable figures
@@ -135,7 +141,7 @@ The Visualization plugin (`plugin:viz`) selects a template from its gallery, wri
 
 ### Hypothesis-aware planning and workbench tools
 
-- **Structured scientific plans.** In Plan and Plan-and-execute modes, plans can record verified literature citations (DOI, PMID, PMCID, arXiv), competing falsifiable hypotheses with declared statistical replication units, closed-list post-step checks (`file_exists`, `non_empty_file`, `json_valid`, `table_schema`), and provenance-bound summary reports.
+- **Structured scientific plans.** In Plan and Plan-and-execute modes, plans can record verified literature citations (DOI, PMID, PMCID, arXiv), competing falsifiable hypotheses with declared statistical replication units, scientific input compatibility checks (reference assembly, matrix semantics, sample alignment), closed-list post-step checks (`file_exists`, `non_empty_file`, `json_valid`, `table_schema`), and provenance-bound summary reports.
 - **Workbench around the chat.** An integrated local terminal, in-app browser, file tree with conflict-safe editor tabs, managed environment inspector, and unified Background Jobs panel sit alongside your conversations.
 - **Concurrent sessions.** Up to four sessions can run or wait for approval in parallel while you switch across projects.
 
@@ -144,7 +150,7 @@ The Visualization plugin (`plugin:viz`) selects a template from its gallery, wri
 1. **Install Phi** from [Releases](https://github.com/dxsbiocc/phi/releases), or [build from source](#build-from-source).
 2. **Configure a model provider** in **Settings -> Providers**.
 3. **Open a project**: choose a local directory, connect an SSH remote directory, or start an unbound conversation.
-4. **Choose a mode**: `Ask`, `Plan`, `Plan and execute`, `Auto`, or `Full access`. Start with `Ask` or `Plan` when testing a new workflow.
+4. **Choose a mode**: `Ask`, `Plan`, `Plan and execute`, `Auto`, or `Full`. Start with `Ask` or `Plan` when testing a new workflow.
 5. **Describe the analysis.** Phi routes work across notebooks, domain specialists, MCP connectors, and Nextflow Wrappers, pausing when an approval or scientific choice belongs to you.
 
 | Goal                        | Example prompt                                                                     | What Phi does                                                                          |
@@ -166,11 +172,11 @@ Phi connects to the model providers and MCP services you enable. Background job 
 
 ## Availability
 
-Phi **0.2.3** is in **public beta**, with installers for **macOS (Apple Silicon)**, **Linux x64**, and **Windows x64** on the [Releases](https://github.com/dxsbiocc/phi/releases) page. Check for updates under **Settings -> General -> Check for updates** or from the **Messages** panel to review release notes, download SHA-256 verified installers with live progress, and replace your installation in place (preserving all data in `~/.phi`).
+Phi is in **public beta**, with installers for **macOS (Apple Silicon)**, **Linux x64**, and **Windows x64** on the [Releases](https://github.com/dxsbiocc/phi/releases) page. Check for updates under **Settings -> General -> Check for updates** or from the **Messages** panel to review release notes, download SHA-256 verified installers with live progress, and replace your installation in place (preserving all data in `~/.phi`).
 
 - **macOS Apple Silicon** (`.dmg`, `.zip`): drag Phi to Applications. Public beta builds use ad-hoc signing without Apple Developer ID notarization; on first launch, open **System Settings -> Privacy & Security** and click **Open Anyway** once per version.
 - **Linux x64** (`.AppImage`, `.deb`): install with `sudo apt install ./phi_*.deb`, or run `chmod +x Phi-*.AppImage` and launch the AppImage. Bundled `bun`, `micromamba`, and `phi-kernel` binaries are included.
-- **Windows x64** (`.exe` installer): installs per-user by default and lets you choose the target directory (Windows SmartScreen may warn because builds are not yet code-signed). Local chat and default Python 3.12 notebooks run natively on Windows; build Notebook environments in **Settings -> Environment**. R environments, Nextflow pipelines, and Linux-only bioinformatics packages (`pysam`, `harmonypy`) run through WSL2, with built-in environment diagnostics and guided WSL2 setup in chat.
+- **Windows x64** (`.exe` installer): installs per-user by default and lets you choose the target directory (Windows SmartScreen may warn because builds are not yet code-signed). Local chat and default Python 3.12 notebooks run natively on Windows; build Notebook environments in **Settings -> Environments**. R environments, Nextflow pipelines, and Linux-only bioinformatics packages (`pysam`, `harmonypy`) run through WSL2, with built-in environment diagnostics and guided WSL2 setup in chat.
 
 ## Build from source
 
