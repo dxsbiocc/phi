@@ -190,11 +190,22 @@ function resolveWindowsTerminalShell(
   const comspec = envLookupCaseInsensitive(env, 'COMSPEC')
   const candidates: Array<{ application: string; args: string[] }> = [
     ...(programW6432
-      ? [{ application: win32.join(programW6432, 'PowerShell', '7', 'pwsh.exe'), args: ['-NoLogo'] }]
+      ? [
+          {
+            application: win32.join(programW6432, 'PowerShell', '7', 'pwsh.exe'),
+            args: ['-NoLogo']
+          }
+        ]
       : []),
     { application: win32.join(programFiles, 'PowerShell', '7', 'pwsh.exe'), args: ['-NoLogo'] },
     {
-      application: win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+      application: win32.join(
+        systemRoot,
+        'System32',
+        'WindowsPowerShell',
+        'v1.0',
+        'powershell.exe'
+      ),
       args: ['-NoLogo']
     },
     ...(comspec ? [{ application: comspec, args: [] }] : []),

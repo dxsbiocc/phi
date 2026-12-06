@@ -186,9 +186,7 @@ function EnvironmentCardActions({
       ) : null}
       {rebuildable ? (
         <Tooltip
-          title={
-            environment.state === 'failed' ? pluginCopy.rebuild : pluginCopy.repairEnvironment
-          }
+          title={environment.state === 'failed' ? pluginCopy.rebuild : pluginCopy.repairEnvironment}
           enterDelay={400}
         >
           <span>

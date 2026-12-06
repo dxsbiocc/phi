@@ -23,8 +23,8 @@ function withTempDir<T>(callback: (root: string) => Promise<T> | T): Promise<T> 
   )
 }
 
-test('memory settings default on and lesson recording needs project memory', () => {
-  assert.deepEqual(normalizeProjectMemorySettings(undefined), { enabled: true, learn: false })
+test('memory settings fail closed when missing and lesson recording needs project memory', () => {
+  assert.deepEqual(normalizeProjectMemorySettings(undefined), { enabled: false, learn: false })
   assert.deepEqual(normalizeProjectMemorySettings({ enabled: false, learn: true }), {
     enabled: false,
     learn: false

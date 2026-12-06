@@ -913,11 +913,7 @@ test('matcher produces zero false positives for unrelated and pure stop-word que
       }
     )
     const service = createCapabilityService(f.deps)
-    for (const query of [
-      'please help me do the',
-      'kubernetes terraform helm',
-      '帮我请一下做个'
-    ]) {
+    for (const query of ['please help me do the', 'kubernetes terraform helm', '帮我请一下做个']) {
       const result = await service.search({ ...session, query }, context)
       assert.equal(result.candidates.length, 0, `expected 0 matches for "${query}"`)
     }

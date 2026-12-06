@@ -576,6 +576,15 @@ test('ordinary tool ends persist notebook details and forward a bounded truncate
       kind: 'tool_output',
       path: '/tool-outputs/output.txt',
       bytes: 10
+    },
+    details: {
+      kind: 'notebook_execution',
+      path: '/project/analysis.ipynb',
+      cellId: 'cell-1',
+      cellNumber: 1,
+      cellType: 'code',
+      executionState: 'completed',
+      executionCount: 3
     }
   })
   assert.equal(forwarded.runId, 'run-1')

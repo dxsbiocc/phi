@@ -97,7 +97,11 @@ function writePluginFixture(dir: string, options: { includeWin32Lock?: boolean }
   const platforms = ['darwin-arm64', 'darwin-x64', 'linux-x64']
   if (options.includeWin32Lock) platforms.push('win32-x64')
   for (const platform of platforms) {
-    writeFileSync(join(dir, 'environments', 'viz', 'locks', `${platform}.txt`), EXPLICIT_LOCK, 'utf8')
+    writeFileSync(
+      join(dir, 'environments', 'viz', 'locks', `${platform}.txt`),
+      EXPLICIT_LOCK,
+      'utf8'
+    )
   }
 }
 

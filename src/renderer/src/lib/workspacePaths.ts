@@ -9,7 +9,12 @@ export function isAbsoluteWorkspacePath(path: string): boolean {
 }
 
 export function fileNameFromPath(path: string): string {
-  return path.split(/[\\/]+/).filter(Boolean).pop() ?? path
+  return (
+    path
+      .split(/[\\/]+/)
+      .filter(Boolean)
+      .pop() ?? path
+  )
 }
 
 export function parentDirectoryFromPath(path: string): string {

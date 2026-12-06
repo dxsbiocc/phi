@@ -655,11 +655,7 @@ test('main prompts and plan prompts never reference phantom wrapper_search and e
     /Execution priority: \(1\) matched installed Wrapper\/specialist\/skill\/MCP or <phi_capability_hint>, \(2\) capability_search \(\+ capability_install with user approval\) before custom scientific\/bioinformatics scripts, \(3\) managed environment \+ custom eval\/bash\./
   )
 
-  const rpcPlan = rpcWorkModePrompt(
-    'plan',
-    ['propose_plan_markdown'],
-    ['propose_plan_markdown']
-  )
+  const rpcPlan = rpcWorkModePrompt('plan', ['propose_plan_markdown'], ['propose_plan_markdown'])
   assert.ok(rpcPlan)
   assert.doesNotMatch(rpcPlan, /\bwrapper_search\b/)
   assert.match(rpcPlan, /capability_search, Wrapper \(delegation\), and env_diagnose/)

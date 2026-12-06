@@ -28,11 +28,10 @@ if (!existsSync(sourceIcon) || !existsSync(targetIcon)) {
   process.exit(0)
 }
 
-function sha256(filePath) {
-  return createHash('sha256').update(readFileSync(filePath)).digest('hex')
-}
+const sourceHash = createHash('sha256').update(readFileSync(sourceIcon)).digest('hex')
+const targetHash = createHash('sha256').update(readFileSync(targetIcon)).digest('hex')
 
-if (sha256(sourceIcon) === sha256(targetIcon)) {
+if (sourceHash === targetHash) {
   process.exit(0)
 }
 
