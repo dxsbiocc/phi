@@ -1462,6 +1462,55 @@ test('chat view uses the active run start time for running processing totals', (
   assert.doesNotMatch(markup, /正在处理，已耗时 10 秒/)
 })
 
+test('chat view keeps the earliest turn start time when an active continuation run starts', () => {
+  const markup = withMockedNow('2026-09-07T00:05:20.000Z', () =>
+    renderChat(
+      [
+        { id: 'user-1', role: 'user', content: '执行计划' },
+        {
+          id: 'run-1-start',
+          role: 'run',
+          event: 'started',
+          runId: 'run-1',
+          createdAt: '2026-09-07T00:00:00.000Z'
+        },
+        {
+          id: 'run-1-done',
+          role: 'run',
+          event: 'completed',
+          runId: 'run-1',
+          createdAt: '2026-09-07T00:00:30.000Z',
+          durationMs: 30_000
+        },
+        {
+          id: 'run-2-start',
+          role: 'run',
+          event: 'started',
+          runId: 'run-2',
+          createdAt: '2026-09-07T00:05:00.000Z'
+        },
+        {
+          id: 'tool-2',
+          role: 'tool',
+          toolName: 'read',
+          argsPreview: 'summary.txt',
+          argsJson: '{"path":"summary.txt"}',
+          output: '',
+          status: 'running',
+          createdAt: '2026-09-07T00:05:05.000Z'
+        }
+      ],
+      {
+        isGenerating: true,
+        currentRunStartedAt: '2026-09-07T00:05:00.000Z'
+      }
+    )
+  )
+
+  assert.match(markup, /正在处理，已耗时 5 分钟 20 秒/)
+  assert.doesNotMatch(markup, /正在处理，已耗时 20 秒/)
+})
+
 test('chat view shows grouped running tool calls with a spinner instead of status text', () => {
   const markup = withMockedNow('2026-09-07T00:00:05.000Z', () =>
     renderChat([

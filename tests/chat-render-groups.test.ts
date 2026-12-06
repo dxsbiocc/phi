@@ -694,3 +694,307 @@ test('background finish notices fold with the run, not under the answer', () => 
     ['user-1', 'answer-1']
   )
 })
+
+test('multi-run turns report full wall-clock duration instead of only the final continuation run', () => {
+  const groups = groupMessages([
+    { id: 'user-1', role: 'user', content: '执行研究计划并总结结果' },
+    {
+      id: 'run-1-start',
+      role: 'run',
+      event: 'started',
+      runId: 'run-1',
+      createdAt: '2026-12-06T00:00:00.000Z'
+    },
+    {
+      id: 'tool-1',
+      role: 'tool',
+      toolName: 'plan_create',
+      argsPreview: '{}',
+      argsJson: '{}',
+      output: 'created',
+      status: 'done',
+      createdAt: '2026-12-06T00:00:05.000Z',
+      completedAt: '2026-12-06T00:00:25.000Z'
+    },
+    {
+      id: 'run-1-done',
+      role: 'run',
+      event: 'completed',
+      runId: 'run-1',
+      createdAt: '2026-12-06T00:00:30.000Z',
+      durationMs: 30_000
+    },
+    // Background plan runs from 00:00:30 to 00:10:00, then automatic continuation runs for 50 s.
+    {
+      id: 'run-2-start',
+      role: 'run',
+      event: 'started',
+      runId: 'run-2',
+      createdAt: '2026-12-06T00:10:00.000Z'
+    },
+    {
+      id: 'thinking-2',
+      role: 'thinking',
+      content: 'summarizing plan outputs',
+      createdAt: '2026-12-06T00:10:05.000Z'
+    },
+    {
+      id: 'answer-1',
+      role: 'assistant',
+      content: 'Sleep-deprived samples: sample1, sample2, sample5, sample6',
+      createdAt: '2026-12-06T00:10:49.000Z'
+    },
+    {
+      id: 'run-2-done',
+      role: 'run',
+      event: 'completed',
+      runId: 'run-2',
+      createdAt: '2026-12-06T00:10:50.000Z',
+      durationMs: 50_000
+    }
+  ])
+
+  const group = groups.find((candidate) => candidate.kind === 'processing-group')
+  assert.equal(group?.kind, 'processing-group')
+  assert.equal(group?.kind === 'processing-group' && group.durationMs, 650_000)
+  assert.equal(
+    group?.kind === 'processing-group' &&
+      processingStatusText({
+        items: group.items,
+        isActive: false,
+        failed: group.failed,
+        nowMs: 0,
+        fallbackStartedAtMs: 0,
+        startedAtMs: group.startedAtMs,
+        completedAtMs: group.completedAtMs,
+        durationMs: group.durationMs
+      }),
+    '已完成，总共用时 10 分钟 50 秒'
+  )
+})
+
+test('multi-run turns infer earliest start when the first run_started event is omitted', () => {
+  const groups = groupMessages([
+    { id: 'user-1', role: 'user', content: '执行研究计划并总结结果' },
+    {
+      id: 'run-1-done',
+      role: 'run',
+      event: 'completed',
+      runId: 'run-1',
+      createdAt: '2026-12-06T00:00:30.000Z',
+      durationMs: 30_000
+    },
+    {
+      id: 'run-2-start',
+      role: 'run',
+      event: 'started',
+      runId: 'run-2',
+      createdAt: '2026-12-06T00:05:00.000Z'
+    },
+    {
+      id: 'tool-2',
+      role: 'tool',
+      toolName: 'read',
+      argsPreview: '{}',
+      argsJson: '{}',
+      output: 'ok',
+      status: 'done',
+      createdAt: '2026-12-06T00:05:10.000Z',
+      completedAt: '2026-12-06T00:05:20.000Z'
+    },
+    {
+      id: 'run-2-done',
+      role: 'run',
+      event: 'completed',
+      runId: 'run-2',
+      createdAt: '2026-12-06T00:05:50.000Z',
+      durationMs: 50_000
+    }
+  ])
+
+  const group = groups.find((candidate) => candidate.kind === 'processing-group')
+  assert.equal(group?.kind, 'processing-group')
+  assert.equal(
+    group?.kind === 'processing-group' && group.startedAtMs,
+    Date.parse('2026-12-06T00:00:00.000Z')
+  )
+  assert.equal(group?.kind === 'processing-group' && group.durationMs, 350_000)
+  assert.equal(
+    group?.kind === 'processing-group' &&
+      processingStatusText({
+        items: group.items,
+        isActive: false,
+        nowMs: 0,
+        fallbackStartedAtMs: 0,
+        startedAtMs: group.startedAtMs,
+        completedAtMs: group.completedAtMs,
+        durationMs: group.durationMs
+      }),
+    '已完成，总共用时 5 分钟 50 秒'
+  )
+})
+
+test('an active continuation run keeps the turn start time and leaves duration open', () => {
+  const groups = groupMessages(
+    [
+      { id: 'user-1', role: 'user', content: '执行研究计划' },
+      {
+        id: 'run-1-start',
+        role: 'run',
+        event: 'started',
+        runId: 'run-1',
+        createdAt: '2026-12-06T00:00:00.000Z'
+      },
+      {
+        id: 'run-1-done',
+        role: 'run',
+        event: 'completed',
+        runId: 'run-1',
+        createdAt: '2026-12-06T00:00:30.000Z',
+        durationMs: 30_000
+      },
+      {
+        id: 'run-2-start',
+        role: 'run',
+        event: 'started',
+        runId: 'run-2',
+        createdAt: '2026-12-06T00:05:00.000Z'
+      },
+      {
+        id: 'thinking-2',
+        role: 'thinking',
+        content: 'working',
+        createdAt: '2026-12-06T00:05:05.000Z'
+      }
+    ],
+    { activeRun: true }
+  )
+
+  const group = groups.find((candidate) => candidate.kind === 'processing-group')
+  assert.equal(group?.kind, 'processing-group')
+  assert.equal(
+    group?.kind === 'processing-group' && group.startedAtMs,
+    Date.parse('2026-12-06T00:00:00.000Z')
+  )
+  assert.equal(group?.kind === 'processing-group' && group.durationMs, undefined)
+  assert.equal(
+    group?.kind === 'processing-group' &&
+      processingStatusText({
+        items: group.items,
+        isActive: true,
+        nowMs: Date.parse('2026-12-06T00:05:20.000Z'),
+        fallbackStartedAtMs: Date.parse('2026-12-06T00:05:00.000Z'),
+        startedAtMs: group.startedAtMs,
+        completedAtMs: group.completedAtMs,
+        durationMs: group.durationMs
+      }),
+    '正在处理，已耗时 5 分钟 20 秒'
+  )
+})
+
+test('a continuation run dropped without a terminal event does not fall back to the first run duration', () => {
+  const groups = groupMessages([
+    { id: 'user-1', role: 'user', content: '执行研究计划' },
+    {
+      id: 'run-1-start',
+      role: 'run',
+      event: 'started',
+      runId: 'run-1',
+      createdAt: '2026-12-06T00:00:00.000Z'
+    },
+    {
+      id: 'run-1-done',
+      role: 'run',
+      event: 'completed',
+      runId: 'run-1',
+      createdAt: '2026-12-06T00:00:30.000Z',
+      durationMs: 30_000
+    },
+    {
+      id: 'run-2-start',
+      role: 'run',
+      event: 'started',
+      runId: 'run-2',
+      createdAt: '2026-12-06T00:05:00.000Z'
+    },
+    {
+      id: 'tool-2',
+      role: 'tool',
+      toolName: 'bash',
+      argsPreview: '{}',
+      argsJson: '{}',
+      output: '',
+      status: 'running',
+      createdAt: '2026-12-06T00:05:10.000Z'
+    },
+    {
+      id: 'error-2',
+      role: 'error',
+      content: 'RPC output stream ended',
+      runId: 'run-2',
+      createdAt: '2026-12-06T00:05:40.000Z'
+    }
+  ])
+
+  const group = groups.find((candidate) => candidate.kind === 'processing-group')
+  assert.equal(group?.kind, 'processing-group')
+  assert.equal(group?.kind === 'processing-group' && group.durationMs, undefined)
+  assert.equal(
+    group?.kind === 'processing-group' &&
+      processingStatusText({
+        items: group.items,
+        isActive: false,
+        failed: group.failed,
+        nowMs: 0,
+        fallbackStartedAtMs: 0,
+        startedAtMs: group.startedAtMs,
+        completedAtMs: group.completedAtMs,
+        durationMs: group.durationMs
+      }),
+    '已完成，总共用时 5 分钟 40 秒'
+  )
+})
+
+test('an active continuation run infers earliest start when the first run_started event is omitted', () => {
+  const groups = groupMessages(
+    [
+      { id: 'user-1', role: 'user', content: '执行研究计划' },
+      {
+        id: 'run-1-done',
+        role: 'run',
+        event: 'completed',
+        runId: 'run-1',
+        createdAt: '2026-12-06T00:00:30.000Z',
+        durationMs: 30_000
+      },
+      {
+        id: 'run-2-start',
+        role: 'run',
+        event: 'started',
+        runId: 'run-2',
+        createdAt: '2026-12-06T00:05:00.000Z'
+      }
+    ],
+    { activeRun: true }
+  )
+
+  const group = groups.find((candidate) => candidate.kind === 'processing-group')
+  assert.equal(group?.kind, 'processing-group')
+  assert.equal(
+    group?.kind === 'processing-group' && group.startedAtMs,
+    Date.parse('2026-12-06T00:00:00.000Z')
+  )
+  assert.equal(
+    group?.kind === 'processing-group' &&
+      processingStatusText({
+        items: group.items,
+        isActive: true,
+        nowMs: Date.parse('2026-12-06T00:05:20.000Z'),
+        fallbackStartedAtMs: Date.parse('2026-12-06T00:05:00.000Z'),
+        startedAtMs: group.startedAtMs,
+        completedAtMs: group.completedAtMs,
+        durationMs: group.durationMs
+      }),
+    '正在处理，已耗时 5 分钟 20 秒'
+  )
+})

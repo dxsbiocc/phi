@@ -721,11 +721,14 @@ const ChatMessageList = memo(function ChatMessageList({
             onOpenPlanStepSession={handleOpenPlanStepSession}
             isActive={isActiveProcessingGroup}
             failed={group.failed === true}
-            startedAtMs={
-              isActiveProcessingGroup
-                ? (timestampMs(currentRunStartedAt) ?? group.startedAtMs)
-                : group.startedAtMs
-            }
+            startedAtMs={(() => {
+              if (!isActiveProcessingGroup) return group.startedAtMs
+              const runStart = timestampMs(currentRunStartedAt)
+              if (group.startedAtMs !== undefined && runStart !== null) {
+                return Math.min(group.startedAtMs, runStart)
+              }
+              return group.startedAtMs ?? runStart ?? undefined
+            })()}
             completedAtMs={group.completedAtMs}
             durationMs={group.durationMs}
           />

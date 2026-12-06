@@ -179,14 +179,66 @@ function lastRunTerminalAtMs(items: ChatItem[]): number | undefined {
   return timestamps.length > 0 ? Math.max(...timestamps) : undefined
 }
 
-function lastRunTerminalDurationMs(items: ChatItem[]): number | undefined {
-  const durations = items
-    .filter(
-      (item): item is RunLifecycleItem => isRunLifecycleItem(item) && item.event !== 'started'
-    )
-    .map((item) => item.durationMs)
-    .filter((value): value is number => typeof value === 'number' && Number.isFinite(value))
-  return durations.length > 0 ? durations[durations.length - 1] : undefined
+function earliestRunStartMs(items: ChatItem[]): number | undefined {
+  const timestamps: number[] = []
+  for (const item of items) {
+    if (!isRunLifecycleItem(item)) continue
+    const createdAt = timestampMs(item.createdAt)
+    if (createdAt === null) continue
+    if (item.event === 'started') {
+      timestamps.push(createdAt)
+    } else if (typeof item.durationMs === 'number' && Number.isFinite(item.durationMs)) {
+      timestamps.push(Math.max(0, createdAt - Math.max(0, item.durationMs)))
+    }
+  }
+  return timestamps.length > 0 ? Math.min(...timestamps) : undefined
+}
+
+function turnRunTiming(items: ChatItem[]): {
+  startedAtMs?: number
+  completedAtMs?: number
+  durationMs?: number
+} {
+  const lifecycleItems = items.filter(isRunLifecycleItem)
+  const startedAtMs = firstRunStartedAtMs(lifecycleItems)
+  const earliestStart = earliestRunStartMs(lifecycleItems)
+  const terminalAtMs = lastRunTerminalAtMs(lifecycleItems)
+  const lastLifecycle = lifecycleItems.at(-1)
+  const hasUnclosedRun = lastLifecycle?.event === 'started'
+  const completedAtMs = hasUnclosedRun ? undefined : terminalAtMs
+
+  if (hasUnclosedRun) {
+    return {
+      startedAtMs: earliestStart ?? startedAtMs,
+      completedAtMs: undefined,
+      durationMs: undefined
+    }
+  }
+
+  const startedCount = lifecycleItems.filter((item) => item.event === 'started').length
+  const terminalItems = lifecycleItems.filter((item) => item.event !== 'started')
+  if (terminalItems.length === 0) {
+    return { startedAtMs, completedAtMs, durationMs: undefined }
+  }
+
+  // A single-run turn can trust its stored terminal durationMs directly (including when
+  // history pagination omitted the matching run_started event). Multi-run turns (for example
+  // plan execution or background-agent automatic continuations) span multiple runs and must
+  // report the full wall-clock span rather than only the final continuation's duration.
+  if (startedCount <= 1 && terminalItems.length === 1) {
+    const singleDuration = terminalItems[0].durationMs
+    const durationMs =
+      typeof singleDuration === 'number' && Number.isFinite(singleDuration)
+        ? Math.max(0, singleDuration)
+        : undefined
+    return { startedAtMs, completedAtMs, durationMs }
+  }
+
+  const durationMs =
+    earliestStart !== undefined && completedAtMs !== undefined
+      ? Math.max(0, completedAtMs - earliestStart)
+      : undefined
+  return { startedAtMs: earliestStart ?? startedAtMs, completedAtMs, durationMs }
 }
 
 function itemCompletedAtMs(item: ChatItem): number | null {
@@ -227,9 +279,11 @@ export function groupMessages(
     if (turnItems.length === 0) return
 
     const turnTailFiles = mergeTurnFileItems(turnItems.filter(isTurnTailFileItem))
-    const runStartedAtMs = firstRunStartedAtMs(turnItems)
-    const runCompletedAtMs = lastRunTerminalAtMs(turnItems)
-    const runDurationMs = lastRunTerminalDurationMs(turnItems)
+    const {
+      startedAtMs: runStartedAtMs,
+      completedAtMs: runCompletedAtMs,
+      durationMs: runDurationMs
+    } = turnRunTiming(turnItems)
     // A run that failed or was interrupted never produced a result, so the fold must not claim
     // completion. The terminal lifecycle item and the error card both render outside the fold.
     // A denied approval is only a per-tool-call error and must not fail a run that later completes.
@@ -245,7 +299,7 @@ export function groupMessages(
             items: [],
             ...(runFailed ? { failed: true } : {}),
             startedAtMs: runStartedAtMs,
-            completedAtMs: runCompletedAtMs ?? maxTimestamp(visibleItems),
+            completedAtMs: runCompletedAtMs ?? maxTimestamp(turnItems),
             durationMs: runDurationMs
           })
         }
@@ -300,7 +354,7 @@ export function groupMessages(
         items: foldedItems,
         ...(runFailed ? { failed: true } : {}),
         startedAtMs: runStartedAtMs ?? minTimestamp(processingItems),
-        completedAtMs: runCompletedAtMs ?? maxTimestamp([...processingItems, ...trailingItems]),
+        completedAtMs: runCompletedAtMs ?? maxTimestamp(turnItems),
         durationMs: runDurationMs
       })
     }
