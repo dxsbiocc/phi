@@ -27,8 +27,10 @@ import {
   isAgentDelegationUpdate,
   isAgentToolName,
   isNotebookToolName,
+  isTodoToolName,
   notebookToolDetailsFromResult,
   summaryTimestampMs,
+  todoToolDetailsFromResult,
   toolArgsForPersistence
 } from './session-event-payload-projection'
 import {
@@ -532,8 +534,12 @@ function persistToolExecutionEnd(
   const notebookDetails = isNotebookToolName(summary.toolName)
     ? notebookToolDetailsFromResult(summary.result)
     : undefined
+  const todoDetails =
+    !summary.isError && isTodoToolName(summary.toolName)
+      ? todoToolDetailsFromResult(summary.result)
+      : undefined
   const sessionDetails =
-    toolResultDetailsForSession(summary.toolName, summary.result) ?? notebookDetails
+    toolResultDetailsForSession(summary.toolName, summary.result) ?? notebookDetails ?? todoDetails
   const persisted = deps.storage.persistToolOutput(run.phiSessionId, {
     runId: run.runId,
     toolCallId: summary.toolCallId,
@@ -562,7 +568,13 @@ function persistToolExecutionEnd(
         : summary
     )
   }
-  return withRunId(run, { ...summary, result: truncatedToolResult(persisted) })
+  return withRunId(run, {
+    ...summary,
+    result: {
+      ...truncatedToolResult(persisted),
+      ...(sessionDetails ? { details: sessionDetails } : {})
+    }
+  })
 }
 
 const orderedHandlers: EventHandler[] = [

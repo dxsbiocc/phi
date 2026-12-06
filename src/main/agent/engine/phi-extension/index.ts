@@ -6,6 +6,7 @@ import { createNextActionInstructionExtension } from './extensions/next-action'
 import { createPlanReviewToolGuardExtension } from './extensions/plan-review'
 import { createProjectToolBoundaryExtension } from './extensions/project-boundary'
 import { createReadOffsetCompatExtension } from './extensions/read-offset-compat'
+import { createTodoCompatExtension } from './extensions/todo-compat'
 import { createRemoteUrlGuardExtension } from './extensions/remote-url-guard'
 import {
   createSpecialistExecutionGuardExtension,
@@ -65,6 +66,7 @@ export {
   createReadOffsetCompatExtension,
   rewriteReadOffsetInput
 } from './extensions/read-offset-compat'
+export { createTodoCompatExtension, rewriteTodoInput } from './extensions/todo-compat'
 export {
   PHI_OWNER_AGENT_RUN_ENV,
   PHI_OWNER_SESSION_ENV,
@@ -167,6 +169,7 @@ export function createMainSessionExtensions(
     createNextActionInstructionExtension(host),
     createPlanReviewToolGuardExtension(host),
     createReadOffsetCompatExtension(),
+    createTodoCompatExtension(),
     createRemoteUrlGuardExtension(),
     createExecutionHarnessExtension(),
     ...(config.projectBound

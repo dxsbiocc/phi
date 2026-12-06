@@ -199,6 +199,49 @@ export function isNotebookToolName(toolName: unknown): boolean {
   )
 }
 
+export function isTodoToolName(toolName: unknown): boolean {
+  return toolName === 'todo'
+}
+
+const TODO_TASK_STATUSES = new Set(['pending', 'in_progress', 'completed', 'abandoned', 'blocked'])
+
+function todoTaskForPersistence(value: unknown): Record<string, unknown> | undefined {
+  if (!isRecord(value)) return undefined
+  const content = stringField(value, 'content')
+  const status = stringField(value, 'status')
+  if (!content || !status || !TODO_TASK_STATUSES.has(status)) return undefined
+  const blocker = stringField(value, 'blocker')
+  return {
+    content,
+    status,
+    ...(blocker ? { blocker } : {})
+  }
+}
+
+function todoPhaseForPersistence(value: unknown): Record<string, unknown> | undefined {
+  if (!isRecord(value)) return undefined
+  const name = stringField(value, 'name')
+  if (!name || !Array.isArray(value.tasks)) return undefined
+  return {
+    name,
+    tasks: value.tasks
+      .map(todoTaskForPersistence)
+      .filter((task): task is Record<string, unknown> => task !== undefined)
+  }
+}
+
+export function todoToolDetailsFromResult(result: unknown): Record<string, unknown> | undefined {
+  const details = detailsFromToolResult(result)
+  if (!isRecord(details) || !Array.isArray(details.phases)) return undefined
+  const op = stringField(details, 'op')
+  return {
+    ...(op ? { op } : {}),
+    phases: details.phases
+      .map(todoPhaseForPersistence)
+      .filter((phase): phase is Record<string, unknown> => phase !== undefined)
+  }
+}
+
 export function stringField(record: Record<string, unknown>, key: string): string | undefined {
   const value = record[key]
   return typeof value === 'string' && value ? value : undefined

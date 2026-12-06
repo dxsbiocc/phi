@@ -12,7 +12,12 @@ import type { TodoPhaseSnapshot, TodoSnapshot, TodoTaskSnapshot } from './todoTy
 export function latestTodoSnapshot(items: readonly ChatItem[]): TodoSnapshot | undefined {
   for (let index = items.length - 1; index >= 0; index -= 1) {
     const item = items[index]
-    if (item.role === 'tool' && isTodoToolName(item.toolName) && item.todo) {
+    if (
+      item.role === 'tool' &&
+      item.status !== 'error' &&
+      isTodoToolName(item.toolName) &&
+      item.todo
+    ) {
       return item.todo
     }
   }
