@@ -355,6 +355,10 @@ function persistToolResultMessage(
     output: extractToolText(result.content),
     inlineLimit: deps.storage.toolOutputInlineLimit
   })
+  const todoDetails =
+    result.isError !== true && isTodoToolName(pending.toolName)
+      ? todoToolDetailsFromResult(result)
+      : undefined
   const completed = deps.storage.appendSessionEvent(run.phiSessionId, {
     type: 'tool_call_completed',
     runId: run.runId,
@@ -365,6 +369,7 @@ function persistToolResultMessage(
     output: persisted.outputPreview,
     outputBytes: persisted.outputBytes,
     outputTruncated: persisted.truncated,
+    ...(todoDetails ? { details: todoDetails } : {}),
     ...(persisted.outputPath ? { outputPath: persisted.outputPath } : {}),
     ...(persisted.outputArtifact ? { outputArtifact: persisted.outputArtifact } : {})
   })

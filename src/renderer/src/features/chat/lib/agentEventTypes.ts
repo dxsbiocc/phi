@@ -58,6 +58,7 @@ export interface AgentEventSummary {
   outputBytes?: number
   outputTruncated?: boolean
   outputArtifact?: { kind: 'tool_output'; path: string; bytes: number }
+  details?: unknown
   activeCount?: number
   partialResult?: unknown
   result?: unknown

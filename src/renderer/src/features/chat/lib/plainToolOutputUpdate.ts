@@ -19,6 +19,7 @@ export function isPlainToolExecutionEnd(
   event: AgentEventSummary
 ): event is AgentEventSummary & { type: 'tool_execution_end'; toolCallId: string } {
   if (event.type !== 'tool_execution_end' || typeof event.toolCallId !== 'string') return false
+  if (typeof event.toolName === 'string' && !isOrdinaryToolName(event.toolName)) return false
   const details = isRecord(event.result) ? event.result.details : undefined
   return !isRecord(details) || details.kind !== 'agent_result'
 }

@@ -1,7 +1,9 @@
 import { chatItemFromPhiTimelineEvent } from '../features/chat/lib/chatTimelineNotices'
 import { applyChatShellJobEvent } from '../features/chat/lib/chatShellTimeline'
 export { chatItemFromPhiTimelineEvent } from '../features/chat/lib/chatTimelineNotices'
-import type { ChatItem, NotebookToolSummary, RunLifecycleItem, ToolCallItem } from '../types'
+import type { ChatItem, RunLifecycleItem, ToolCallItem } from '../types'
+import { extractNotebookToolSummary } from '../features/chat/lib/notebookToolSummary'
+export { extractNotebookToolSummary } from '../features/chat/lib/notebookToolSummary'
 import { workspaceChangesItemFromPhiTimelineEvent } from '../features/chat/lib/workspaceChanges'
 import { presentedFilesItemFromPhiTimelineEvent } from '../features/chat/lib/presentedFiles'
 import {
@@ -9,7 +11,14 @@ import {
   unavailableUiBlocksItemFromToolEvent
 } from '../features/chat/lib/uiBlocks'
 import { applyPlanReviewDecision, planReviewItemFromEvent } from '../features/plan/lib/planReview'
-import type { TodoPhaseSnapshot, TodoSnapshot, TodoTaskSnapshot } from './todoTypes'
+import {
+  extractTodoSnapshotFromArgs,
+  isTodoToolName,
+  latestTodoSnapshot,
+  resolveTodoSnapshot
+} from './todoPanel'
+export { extractTodoSnapshot, extractTodoSnapshotFromArgs, isTodoToolName } from './todoPanel'
+import type { TodoSnapshot } from './todoTypes'
 import {
   ensureAgentExecution,
   applyAgentBackgroundTimelineEvent,
@@ -39,7 +48,6 @@ import {
 const WRAPPER_TOOL_PREFIX = 'wrapper_'
 const NOTEBOOK_TOOL_PREFIX = 'notebook_'
 const LEGACY_NOTEBOOK_TOOL_PREFIX = 'notebook.'
-const TODO_TOOL_NAME = 'todo'
 
 /**
  * `wrapper_search`/`wrapper_inspect` (see src/main/agent/wrappers/tools.ts)
@@ -71,11 +79,6 @@ export function isNotebookToolName(toolName: string): boolean {
   )
 }
 
-/** The main agent's todo-list tool (see the sticky todo panel in TodoStepPanel). */
-export function isTodoToolName(toolName: string): boolean {
-  return toolName === TODO_TOOL_NAME
-}
-
 /**
  * Convention for `wrapper_<id>` tool results (Milestone P1.8): the tool
  * returns `{ content: [...], details: { kind: 'wrapper_plan', planId } }`.
@@ -91,155 +94,11 @@ export function extractWrapperPlanId(result: unknown): string | undefined {
   return record.planId
 }
 
-function detailsFromToolResult(result: unknown): unknown {
-  if (!result || typeof result !== 'object') return undefined
-  const record = result as { details?: unknown }
-  return record.details ?? result
-}
-
-function stringField(record: Record<string, unknown> | null, key: string): string | undefined {
-  if (!record) return undefined
-  const value = record[key]
-  return typeof value === 'string' && value ? value : undefined
-}
-
-function numberOrNullField(
-  record: Record<string, unknown> | null,
-  key: string
-): number | null | undefined {
-  if (!record) return undefined
-  const value = record[key]
-  if (value === null) return null
-  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
-}
-
-function numberField(record: Record<string, unknown> | null, key: string): number | undefined {
-  const value = numberOrNullField(record, key)
-  return typeof value === 'number' ? value : undefined
-}
-
-function objectField(record: Record<string, unknown>, key: string): Record<string, unknown> | null {
-  const value = record[key]
-  return value && typeof value === 'object' ? (value as Record<string, unknown>) : null
-}
-
-function firstDefined<Value>(...values: Array<Value | undefined>): Value | undefined {
-  return values.find((value): value is Value => value !== undefined)
-}
-
 function optionalField<Key extends string, Value>(
   key: Key,
   value: Value | undefined
 ): Partial<Record<Key, Value>> {
   return value === undefined ? {} : ({ [key]: value } as Record<Key, Value>)
-}
-
-function notebookCellNumberFrom(
-  record: Record<string, unknown>,
-  cell: Record<string, unknown> | null
-): number | undefined {
-  const explicit =
-    numberField(record, 'cellNumber') ??
-    (cell ? (numberField(cell, 'cellNumber') ?? numberField(cell, 'number')) : undefined)
-  if (explicit !== undefined && explicit >= 1) return Math.trunc(explicit)
-  const legacyIndex = cell ? numberField(cell, 'index') : undefined
-  return legacyIndex !== undefined && legacyIndex >= 0 ? Math.trunc(legacyIndex) + 1 : undefined
-}
-
-/**
- * Notebook tool results can include full notebook/cell/output objects. Chat history
- * only needs a small operation receipt, so this intentionally projects details down
- * to path, one-based cell number, cell id/type, execution state/count, and the
- * human summary string.
- */
-export function extractNotebookToolSummary(result: unknown): NotebookToolSummary | undefined {
-  const details = detailsFromToolResult(result)
-  if (!details || typeof details !== 'object') return undefined
-  const record = details as Record<string, unknown>
-  const kind = stringField(record, 'kind')
-  if (!kind || !kind.startsWith('notebook_')) return undefined
-
-  const cell = objectField(record, 'cell')
-  const execution = objectField(record, 'execution')
-  const cellNumber = notebookCellNumberFrom(record, cell)
-  const cellId = firstDefined(stringField(record, 'cellId'), stringField(cell, 'id'))
-  const cellType = firstDefined(
-    stringField(record, 'cellType'),
-    stringField(cell, 'cellType'),
-    stringField(cell, 'cell_type')
-  )
-  const executionState = firstDefined(
-    stringField(record, 'executionState'),
-    stringField(execution, 'state')
-  )
-  const executionCount =
-    numberOrNullField(record, 'executionCount') ?? numberOrNullField(execution, 'executionCount')
-
-  return {
-    kind,
-    ...optionalField('path', stringField(record, 'path')),
-    ...optionalField('relativePath', stringField(record, 'relativePath')),
-    ...optionalField('cellNumber', cellNumber),
-    ...optionalField('cellId', cellId),
-    ...optionalField('cellType', cellType),
-    ...optionalField('executionState', executionState),
-    ...optionalField('executionCount', executionCount),
-    ...optionalField('summary', stringField(record, 'summary'))
-  }
-}
-
-const TODO_TASK_STATUSES = new Set<TodoTaskSnapshot['status']>([
-  'pending',
-  'in_progress',
-  'completed',
-  'abandoned',
-  'blocked'
-])
-
-function isTodoTaskStatus(value: unknown): value is TodoTaskSnapshot['status'] {
-  return typeof value === 'string' && TODO_TASK_STATUSES.has(value as TodoTaskSnapshot['status'])
-}
-
-function todoTaskSnapshotFrom(value: unknown): TodoTaskSnapshot | undefined {
-  if (!value || typeof value !== 'object') return undefined
-  const record = value as Record<string, unknown>
-  if (typeof record.content !== 'string' || !isTodoTaskStatus(record.status)) return undefined
-  return {
-    content: record.content,
-    status: record.status,
-    ...(typeof record.blocker === 'string' && record.blocker ? { blocker: record.blocker } : {})
-  }
-}
-
-function todoPhaseSnapshotFrom(value: unknown): TodoPhaseSnapshot | undefined {
-  if (!value || typeof value !== 'object') return undefined
-  const record = value as Record<string, unknown>
-  if (typeof record.name !== 'string' || !Array.isArray(record.tasks)) return undefined
-  return {
-    name: record.name,
-    tasks: record.tasks
-      .map(todoTaskSnapshotFrom)
-      .filter((task): task is TodoTaskSnapshot => task !== undefined)
-  }
-}
-
-/**
- * The `todo` tool (see @oh-my-pi/pi-coding-agent's TodoTool) returns
- * `{ content: [...], details: { op, phases, storage } }`. The chat timeline
- * only needs the phases/op snapshot to drive the sticky todo panel; the tool
- * already returns the *whole* list on every call, not a diff.
- */
-export function extractTodoSnapshot(result: unknown): TodoSnapshot | undefined {
-  const details = detailsFromToolResult(result)
-  if (!details || typeof details !== 'object') return undefined
-  const record = details as Record<string, unknown>
-  if (!Array.isArray(record.phases)) return undefined
-  return {
-    phases: record.phases
-      .map(todoPhaseSnapshotFrom)
-      .filter((phase): phase is TodoPhaseSnapshot => phase !== undefined),
-    ...(typeof record.op === 'string' && record.op ? { op: record.op } : {})
-  }
 }
 
 function toolOutputArtifactFrom(value: unknown):
@@ -583,14 +442,17 @@ function serializedToolArgs(args: unknown): string {
 function restoredStructuredToolDetails(
   current: ToolCallItem,
   result: unknown,
-  isError?: boolean
+  isError?: boolean,
+  args?: unknown,
+  previousTodo?: TodoSnapshot
 ): Partial<Pick<ToolCallItem, 'notebook' | 'todo'>> {
   const details: Partial<Pick<ToolCallItem, 'notebook' | 'todo'>> = {}
   if (isNotebookToolName(current.toolName)) {
     details.notebook = extractNotebookToolSummary(result) ?? current.notebook
   }
   if (isTodoToolName(current.toolName) && !isError) {
-    details.todo = extractTodoSnapshot(result) ?? current.todo
+    details.todo =
+      resolveTodoSnapshot(result, args ?? current.argsJson, previousTodo) ?? current.todo
   }
   return details
 }
@@ -676,14 +538,54 @@ function applyPhiAgentExecutionEvent(
   return true
 }
 
+function mergeLatePhiToolCallStarted(
+  state: RestoreState,
+  existingIndex: number,
+  existing: ToolCallItem,
+  message: RestoredSessionMessage
+): ToolCallItem {
+  const toolName = typeof message.toolName === 'string' ? message.toolName : existing.toolName
+  const hasArgs = message.args !== undefined
+  const argsJson = hasArgs ? serializedToolArgs(message.args) : existing.argsJson
+  const argsPreview = hasArgs ? toolArgsPreview(message.args) : existing.argsPreview
+  const createdAt = typeof message.createdAt === 'string' ? message.createdAt : existing.createdAt
+  const durationMs = existing.durationMs ?? durationBetween(createdAt, existing.completedAt)
+  const fallbackTodo =
+    existing.status === 'done' && isTodoToolName(toolName) && !existing.todo
+      ? extractTodoSnapshotFromArgs(
+          message.args ?? argsJson,
+          latestTodoSnapshot(state.items.slice(0, existingIndex))
+        )
+      : undefined
+  return {
+    ...existing,
+    toolName,
+    argsPreview,
+    argsJson,
+    ...createdAtField(createdAt),
+    ...optionalField('durationMs', durationMs),
+    ...(fallbackTodo ? { todo: fallbackTodo } : {})
+  }
+}
+
 function appendPhiToolCallStarted(state: RestoreState, message: RestoredSessionMessage): boolean {
   if (typeof message.toolCallId !== 'string') return false
-  const existing = state.items[state.toolCallIndexById.get(message.toolCallId) ?? -1]
+  const existingIndex = state.toolCallIndexById.get(message.toolCallId)
+  const existing = existingIndex !== undefined ? state.items[existingIndex] : undefined
   if (
     existing?.role === 'agent_execution' &&
     (!existing.runId || !message.runId || existing.runId === message.runId)
   )
     return true
+  if (existingIndex !== undefined && existing?.role === 'tool') {
+    state.items[existingIndex] = mergeLatePhiToolCallStarted(
+      state,
+      existingIndex,
+      existing,
+      message
+    )
+    return true
+  }
   state.toolCallIndexById.set(message.toolCallId, state.items.length)
   state.items.push({
     id: message.toolCallId,
@@ -699,13 +601,46 @@ function appendPhiToolCallStarted(state: RestoreState, message: RestoredSessionM
   return true
 }
 
+function completedPhiToolItemFromMessage(
+  state: RestoreState,
+  message: RestoredSessionMessage & { toolCallId: string },
+  outputArtifact: ReturnType<typeof toolOutputArtifactFrom>
+): ToolCallItem {
+  const base: ToolCallItem = {
+    id: message.toolCallId,
+    role: 'tool',
+    ...runIdField(message.runId),
+    toolName: typeof message.toolName === 'string' ? message.toolName : 'tool',
+    argsPreview: toolArgsPreview(message.args),
+    argsJson: serializedToolArgs(message.args),
+    output: message.output ?? '',
+    outputPath: message.outputPath ?? outputArtifact?.path,
+    outputBytes: message.outputBytes ?? outputArtifact?.bytes,
+    outputTruncated: message.outputTruncated,
+    outputArtifact,
+    status: message.isError ? 'error' : 'done',
+    ...createdAtField(message.createdAt),
+    ...completedAtField(message.createdAt)
+  }
+  return {
+    ...base,
+    ...restoredStructuredToolDetails(
+      base,
+      { details: message.details },
+      message.isError,
+      message.args,
+      latestTodoSnapshot(state.items)
+    )
+  }
+}
+
 function applyPhiToolCallCompleted(state: RestoreState, message: RestoredSessionMessage): boolean {
   if (typeof message.toolCallId !== 'string') return false
   const index = state.toolCallIndexById.get(message.toolCallId)
+  const outputArtifact = toolOutputArtifactFrom(message.outputArtifact)
   if (index !== undefined) {
     const current = state.items[index]
     if (current?.role === 'tool') {
-      const outputArtifact = toolOutputArtifactFrom(message.outputArtifact)
       const durationMs = durationBetween(current.createdAt, message.createdAt)
       state.items[index] = {
         ...current,
@@ -714,13 +649,30 @@ function applyPhiToolCallCompleted(state: RestoreState, message: RestoredSession
         outputBytes: message.outputBytes ?? outputArtifact?.bytes,
         outputTruncated: message.outputTruncated,
         outputArtifact,
-        ...restoredStructuredToolDetails(current, { details: message.details }, message.isError),
+        ...restoredStructuredToolDetails(
+          current,
+          { details: message.details },
+          message.isError,
+          message.args,
+          latestTodoSnapshot(state.items.slice(0, index))
+        ),
         status: message.isError ? 'error' : 'done',
         ...completedAtField(message.createdAt),
         ...optionalField('durationMs', durationMs)
       }
       state.runIndex.track(index)
     }
+  } else {
+    const newIndex = state.items.length
+    state.toolCallIndexById.set(message.toolCallId, newIndex)
+    state.items.push(
+      completedPhiToolItemFromMessage(
+        state,
+        { ...message, toolCallId: message.toolCallId },
+        outputArtifact
+      )
+    )
+    state.runIndex.track(newIndex)
   }
   const uiBlocks =
     uiBlocksItemFromToolEvent(message) ?? unavailableUiBlocksItemFromToolEvent(message)
@@ -909,10 +861,17 @@ function applyRuntimeToolResult(state: RestoreState, message: RestoredSessionMes
   if (index === undefined) return
   const current = state.items[index]
   if (current?.role !== 'tool') return
+  const resultSource = message.details !== undefined ? message : message.content
   state.items[index] = {
     ...current,
     output: extractToolText(message.content) || current.output,
-    ...restoredStructuredToolDetails(current, message.content),
+    ...restoredStructuredToolDetails(
+      current,
+      resultSource,
+      message.isError,
+      undefined,
+      latestTodoSnapshot(state.items.slice(0, index))
+    ),
     status: message.isError ? 'error' : 'done'
   }
   state.runIndex.track(index)

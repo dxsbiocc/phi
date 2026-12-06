@@ -13,6 +13,7 @@ import { memo, useEffect, useState, type ReactNode } from 'react'
 import { PhiIcons, type PhiIconComponent } from '../../icons'
 import {
   isClosedTodoTask,
+  todoPillLabel,
   todoProgress,
   todoStatusLabel,
   type TodoProgress
@@ -123,9 +124,55 @@ function TodoPhaseSection({
   )
 }
 
-function pillLabel(progress: TodoProgress): string {
-  const base = `${progress.completed}/${progress.total}`
-  return progress.currentTask ? `${base} · ${progress.currentTask.content}` : base
+export function TodoPillContent({ progress }: { progress: TodoProgress }): ReactNode {
+  const allDone = progress.completed === progress.total
+  const label = todoPillLabel(progress)
+  return (
+    <>
+      <TodoIcon
+        sx={{ fontSize: 14, flexShrink: 0, color: allDone ? 'success.main' : 'primary.main' }}
+      />
+      <Typography
+        variant="caption"
+        noWrap
+        sx={{ fontWeight: 600, lineHeight: 1, minWidth: 0 }}
+        title={label}
+      >
+        {label}
+      </Typography>
+    </>
+  )
+}
+
+export function TodoListContent({
+  snapshot,
+  progress
+}: {
+  snapshot: TodoSnapshot
+  progress: TodoProgress
+}): ReactNode {
+  useUiLanguage()
+  return (
+    <Box sx={{ p: 0.75, textAlign: 'left' }}>
+      <style>{'@keyframes phi-todo-spin { to { transform: rotate(360deg) } }'}</style>
+      <Typography
+        variant="caption"
+        component="div"
+        sx={{ px: 1, pt: 0.5, pb: 0.5, color: 'text.secondary', fontWeight: 600 }}
+      >
+        {chatCopy.taskList} {progress.completed}/{progress.total}
+      </Typography>
+      <Box component="ul" sx={{ m: 0, p: 0, display: 'flex', flexDirection: 'column' }}>
+        {snapshot.phases.map((phase) => (
+          <TodoPhaseSection
+            key={phase.name}
+            phase={phase}
+            showHeader={snapshot.phases.length > 1}
+          />
+        ))}
+      </Box>
+    </Box>
+  )
 }
 
 type TodoStepPanelProps = {
@@ -164,12 +211,9 @@ function TodoStepPanel({ snapshot }: TodoStepPanelProps): ReactNode {
     resetHover()
   }
 
-  const allDone = progress.completed === progress.total
-
   return (
     <ClickAwayListener onClickAway={close}>
       <Box sx={{ display: 'contents' }}>
-        <style>{'@keyframes phi-todo-spin { to { transform: rotate(360deg) } }'}</style>
         <ButtonBase
           ref={setAnchor}
           onMouseEnter={hover.onEnter}
@@ -183,7 +227,7 @@ function TodoStepPanel({ snapshot }: TodoStepPanelProps): ReactNode {
           }}
           aria-haspopup="true"
           aria-expanded={open}
-          aria-label={chatCopy.taskListValueCompletedViewDetails(pillLabel(progress))}
+          aria-label={chatCopy.taskListValueCompletedViewDetails(todoPillLabel(progress))}
           sx={{
             pointerEvents: 'auto',
             minWidth: 0,
@@ -191,7 +235,7 @@ function TodoStepPanel({ snapshot }: TodoStepPanelProps): ReactNode {
             alignItems: 'center',
             gap: 0.75,
             height: 28,
-            maxWidth: 260,
+            maxWidth: 'min(520px, 100%)',
             px: 1.25,
             borderRadius: 14,
             color: 'text.primary',
@@ -203,17 +247,7 @@ function TodoStepPanel({ snapshot }: TodoStepPanelProps): ReactNode {
             '&:focus-visible': { outline: '2px solid', outlineColor: 'primary.main' }
           }}
         >
-          <TodoIcon
-            sx={{ fontSize: 14, flexShrink: 0, color: allDone ? 'success.main' : 'primary.main' }}
-          />
-          <Typography
-            variant="caption"
-            noWrap
-            sx={{ fontWeight: 600, lineHeight: 1, minWidth: 0 }}
-            title={pillLabel(progress)}
-          >
-            {pillLabel(progress)}
-          </Typography>
+          <TodoPillContent progress={progress} />
         </ButtonBase>
         <Popper
           open={open}
@@ -230,26 +264,10 @@ function TodoStepPanel({ snapshot }: TodoStepPanelProps): ReactNode {
             sx={{
               width: 'min(360px, calc(100vw - 32px))',
               maxHeight: '60vh',
-              py: 0.75,
               overflowY: 'auto'
             }}
           >
-            <Typography
-              variant="caption"
-              component="div"
-              sx={{ px: 1.75, pb: 0.5, color: 'text.secondary', fontWeight: 600 }}
-            >
-              {chatCopy.taskList} {progress.completed}/{progress.total}
-            </Typography>
-            <Box component="ul" sx={{ m: 0, p: 0, display: 'flex', flexDirection: 'column' }}>
-              {snapshot.phases.map((phase) => (
-                <TodoPhaseSection
-                  key={phase.name}
-                  phase={phase}
-                  showHeader={snapshot.phases.length > 1}
-                />
-              ))}
-            </Box>
+            <TodoListContent snapshot={snapshot} progress={progress} />
           </Paper>
         </Popper>
       </Box>

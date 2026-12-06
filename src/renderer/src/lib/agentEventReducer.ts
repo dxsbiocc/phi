@@ -3,18 +3,21 @@ import { chatEventCopy } from '../features/chat/lib/chatEventCopy'
 import type { AgentEventSummary, ChatItem } from '../types'
 import {
   chatItemFromPhiTimelineEvent,
-  extractNotebookToolSummary,
-  extractTodoSnapshot,
   extractToolText,
   extractWrapperPlanId,
   hasEquivalentErrorMessage,
   isDisplayableAssistantText,
-  isNotebookToolName,
   isTodoToolName,
   isWrapperToolName,
   runLifecycleItemFromPhiTimelineEvent,
   toolArgsPreview
 } from './chatItems'
+import { extractTodoSnapshotFromArgs, latestTodoSnapshot } from './todoPanel'
+import {
+  applyProviderToolCallCompleted,
+  completeToolItem,
+  createOrdinaryToolItem
+} from '../features/chat/lib/toolEventReduction'
 import { workspaceChangesItemFromPhiTimelineEvent } from '../features/chat/lib/workspaceChanges'
 import { presentedFilesItemFromPhiTimelineEvent } from '../features/chat/lib/presentedFiles'
 import { applyPlanReviewDecision, planReviewItemFromEvent } from '../features/plan/lib/planReview'
@@ -156,85 +159,6 @@ function finalizeRunningItemsForRun(next: ChatItem[], event: AgentEventSummary):
       ...completedAtField(event.createdAt),
       ...(durationMs !== undefined ? { durationMs } : {})
     }
-  }
-}
-
-function toolOutputMetadataFrom(
-  result: unknown
-): Pick<
-  Extract<ChatItem, { role: 'tool' }>,
-  'outputPath' | 'outputBytes' | 'outputTruncated' | 'outputArtifact'
-> {
-  if (!result || typeof result !== 'object') return {}
-  const record = result as {
-    outputPath?: unknown
-    outputBytes?: unknown
-    truncated?: unknown
-    outputArtifact?: unknown
-  }
-  const artifact =
-    record.outputArtifact && typeof record.outputArtifact === 'object'
-      ? (record.outputArtifact as { kind?: unknown; path?: unknown; bytes?: unknown })
-      : null
-  const outputArtifact =
-    artifact?.kind === 'tool_output' &&
-    typeof artifact.path === 'string' &&
-    typeof artifact.bytes === 'number'
-      ? { kind: 'tool_output' as const, path: artifact.path, bytes: artifact.bytes }
-      : undefined
-  return {
-    outputPath: typeof record.outputPath === 'string' ? record.outputPath : outputArtifact?.path,
-    outputBytes:
-      typeof record.outputBytes === 'number' ? record.outputBytes : outputArtifact?.bytes,
-    outputTruncated: record.truncated === true ? true : undefined,
-    outputArtifact
-  }
-}
-
-function createOrdinaryToolItem(
-  event: AgentEventSummary,
-  toolCallId: string,
-  toolName: string
-): Extract<ChatItem, { role: 'tool' }> {
-  let argsJson = ''
-  try {
-    argsJson = JSON.stringify(event.args, null, 2) ?? ''
-  } catch {
-    argsJson = ''
-  }
-  return {
-    id: toolCallId,
-    role: 'tool',
-    ...runIdField(event.runId),
-    toolName,
-    argsPreview: toolArgsPreview(event.args),
-    argsJson,
-    output: '',
-    status: 'running',
-    ...createdAtField(event.createdAt)
-  }
-}
-
-function completeToolItem(
-  current: Extract<ChatItem, { role: 'tool' }>,
-  event: AgentEventSummary
-): Extract<ChatItem, { role: 'tool' }> {
-  const output = extractToolText(event.result)
-  const outputMetadata = toolOutputMetadataFrom(event.result)
-  const durationMs = durationBetween(current.createdAt, event)
-  return {
-    ...current,
-    output: output || current.output,
-    ...outputMetadata,
-    ...(isNotebookToolName(current.toolName)
-      ? { notebook: extractNotebookToolSummary(event.result) ?? current.notebook }
-      : {}),
-    ...(isTodoToolName(current.toolName) && !event.isError
-      ? { todo: extractTodoSnapshot(event.result) ?? current.todo }
-      : {}),
-    status: event.isError ? 'error' : 'done',
-    ...completedAtField(event.createdAt),
-    ...(durationMs !== undefined ? { durationMs } : {})
   }
 }
 
@@ -758,43 +682,7 @@ function reduceAgentEvent(
   if (applyAgentExecutionUpdate(edit, event)) return finish()
 
   if (event.type === 'provider_tool_call_completed' && typeof event.toolCallId === 'string') {
-    const existingIndex = next.findIndex((item) => item.id === event.toolCallId)
-    const existing = existingIndex >= 0 ? next[existingIndex] : null
-    if (existing?.role === 'tool') {
-      edit()[existingIndex] = {
-        ...existing,
-        output: event.output ?? existing.output,
-        ...(event.outputPath ? { outputPath: event.outputPath } : {}),
-        ...(event.outputBytes !== undefined ? { outputBytes: event.outputBytes } : {}),
-        ...(event.outputTruncated !== undefined ? { outputTruncated: event.outputTruncated } : {}),
-        ...(event.outputArtifact ? { outputArtifact: event.outputArtifact } : {}),
-        status: event.isError ? 'error' : 'done',
-        ...completedAtField(event.createdAt)
-      }
-    } else if (existingIndex < 0) {
-      let argsJson = ''
-      try {
-        argsJson = JSON.stringify(event.args, null, 2) ?? ''
-      } catch {
-        argsJson = ''
-      }
-      edit().push({
-        id: event.toolCallId,
-        role: 'tool',
-        ...runIdField(event.runId),
-        toolName: typeof event.toolName === 'string' ? event.toolName : 'tool',
-        argsPreview: toolArgsPreview(event.args),
-        argsJson,
-        output: event.output ?? '',
-        ...(event.outputPath ? { outputPath: event.outputPath } : {}),
-        ...(event.outputBytes !== undefined ? { outputBytes: event.outputBytes } : {}),
-        ...(event.outputTruncated !== undefined ? { outputTruncated: event.outputTruncated } : {}),
-        ...(event.outputArtifact ? { outputArtifact: event.outputArtifact } : {}),
-        status: event.isError ? 'error' : 'done',
-        ...createdAtField(event.createdAt),
-        ...completedAtField(event.createdAt)
-      })
-    }
+    applyProviderToolCallCompleted(next, edit, { ...event, toolCallId: event.toolCallId })
     return finish()
   }
 
@@ -805,7 +693,10 @@ function reduceAgentEvent(
       return finish()
     }
     if (existingIndex >= 0 && next[existingIndex].role === 'tool') {
-      edit()[existingIndex] = { ...next[existingIndex], status: 'running' }
+      const existing = next[existingIndex]
+      if (!isTodoToolName(existing.toolName) || existing.status === 'running') {
+        edit()[existingIndex] = { ...existing, status: 'running' }
+      }
       return finish()
     }
     if (isWrapperToolName(toolName)) {
@@ -851,8 +742,16 @@ function reduceAgentEvent(
         const output = partial ? outputPreviewText({ output: partial }) : current.output
         if (output !== current.output) edit()[index] = { ...current, output }
       } else {
-        edit()[index] = completeToolItem(current, event)
+        edit()[index] = completeToolItem(current, event, latestTodoSnapshot(next.slice(0, index)))
       }
+    } else if (
+      !current &&
+      event.type === 'tool_execution_end' &&
+      typeof event.toolName === 'string' &&
+      isTodoToolName(event.toolName)
+    ) {
+      const created = createOrdinaryToolItem(event, event.toolCallId, event.toolName)
+      edit().push(completeToolItem(created, event, latestTodoSnapshot(next)))
     }
     if (event.type === 'tool_execution_end') {
       const uiBlocks =
@@ -896,11 +795,20 @@ function reduceAgentEvent(
         }
         const existingIndex = next.findIndex((item) => item.id === call.id)
         if (existingIndex >= 0 && next[existingIndex].role === 'tool') {
+          const existing = next[existingIndex]
+          const fallbackTodo =
+            existing.status === 'done' && isTodoToolName(toolName) && !existing.todo
+              ? extractTodoSnapshotFromArgs(
+                  call.arguments,
+                  latestTodoSnapshot(next.slice(0, existingIndex))
+                )
+              : undefined
           edit()[existingIndex] = {
-            ...next[existingIndex],
+            ...existing,
             toolName,
             argsPreview: toolArgsPreview(call.arguments),
-            argsJson
+            argsJson,
+            ...(fallbackTodo ? { todo: fallbackTodo } : {})
           }
         } else if (existingIndex < 0) {
           edit().push({

@@ -183,39 +183,44 @@ const HOVER_OPEN_DELAY_MS = 120
 const HOVER_CLOSE_DELAY_MS = 220
 const WRAPPER_RUN_POLL_INTERVAL_MS = 2000
 
-/**
- * A small pill docked centered above the composer (alongside TodoStepPanel when present) that says
- * how many agents are running. Resting the pointer on it (or clicking it, which keeps it open)
- * shows a list of them above the pill with what each is doing, a way to stop it, and a way to jump
- * to its session. Renders nothing while no agent is running.
- */
-function AgentRunsOverview({ runs, onOpenSession }: AgentRunsOverviewProps): ReactNode {
+export function AgentRunsPillContent({ count }: { count: number }): ReactNode {
   useUiLanguage()
-  const [anchor, setAnchor] = useState<HTMLElement | null>(null)
-  const [pinned, setPinned] = useState(false)
+  return (
+    <>
+      <CircularProgress
+        size={12}
+        thickness={5}
+        color="inherit"
+        aria-hidden="true"
+        sx={{
+          flexShrink: 0,
+          color: 'primary.main',
+          '@media (prefers-reduced-motion: reduce)': { animation: 'none' }
+        }}
+      />
+      <Typography variant="caption" noWrap sx={{ fontWeight: 600, lineHeight: 1 }}>
+        {agentRunOverviewLabel(count)}
+      </Typography>
+    </>
+  )
+}
+
+export function AgentRunsListContent({
+  runs,
+  open,
+  onOpenSession
+}: {
+  runs: AgentRunOverviewEntry[]
+  open: boolean
+  onOpenSession: (id: string) => void
+}): ReactNode {
+  useUiLanguage()
   const [wrapperRuns, setWrapperRuns] = useState<ReadonlyMap<string, WrapperRun>>(() => new Map())
-  const hover = useHoverIntent({
-    openDelayMs: HOVER_OPEN_DELAY_MS,
-    closeDelayMs: HOVER_CLOSE_DELAY_MS
-  })
-  const open = (hover.hovering || pinned) && runs.length > 0
   const nowMs = useWallClockNow(open)
-  const { reset: resetHover } = hover
   const wrapperRunIds = useMemo(
     () => [...new Set(runs.map((run) => run.wrapperRunId).filter((id): id is string => !!id))],
     [runs]
   )
-
-  useEffect(() => {
-    if (!open) return undefined
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key !== 'Escape') return
-      setPinned(false)
-      resetHover()
-    }
-    document.addEventListener('keydown', onKeyDown)
-    return () => document.removeEventListener('keydown', onKeyDown)
-  }, [open, resetHover])
 
   useEffect(() => {
     if (wrapperRunIds.length === 0) {
@@ -255,6 +260,57 @@ function AgentRunsOverview({ runs, onOpenSession }: AgentRunsOverviewProps): Rea
     }
   }, [wrapperRunIds])
 
+  return (
+    <Box sx={{ p: 0.75, textAlign: 'left' }}>
+      <Typography
+        variant="caption"
+        component="div"
+        sx={{ px: 1, pt: 0.5, pb: 0.5, color: 'text.secondary', fontWeight: 600 }}
+      >
+        {chatCopy.runningAgents}
+      </Typography>
+      <Box component="ul" sx={{ m: 0, p: 0, display: 'flex', flexDirection: 'column', gap: 0.25 }}>
+        {runs.map((run) => (
+          <AgentRunRow
+            key={run.id}
+            run={run}
+            wrapperRun={run.wrapperRunId ? wrapperRuns.get(run.wrapperRunId) : undefined}
+            nowMs={nowMs}
+            onOpenSession={onOpenSession}
+          />
+        ))}
+      </Box>
+    </Box>
+  )
+}
+
+/**
+ * A small pill docked centered above the composer that says how many agents are running.
+ * Resting the pointer on it (or clicking it, which keeps it open) shows a list of them above the
+ * pill with what each is doing, a way to stop it, and a way to jump to its session.
+ */
+function AgentRunsOverview({ runs, onOpenSession }: AgentRunsOverviewProps): ReactNode {
+  useUiLanguage()
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null)
+  const [pinned, setPinned] = useState(false)
+  const hover = useHoverIntent({
+    openDelayMs: HOVER_OPEN_DELAY_MS,
+    closeDelayMs: HOVER_CLOSE_DELAY_MS
+  })
+  const open = (hover.hovering || pinned) && runs.length > 0
+  const { reset: resetHover } = hover
+
+  useEffect(() => {
+    if (!open) return undefined
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape') return
+      setPinned(false)
+      resetHover()
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [open, resetHover])
+
   if (runs.length === 0) return null
 
   const close = (): void => {
@@ -288,6 +344,7 @@ function AgentRunsOverview({ runs, onOpenSession }: AgentRunsOverviewProps): Rea
           sx={{
             pointerEvents: 'auto',
             flexShrink: 0,
+            maxWidth: '100%',
             display: 'flex',
             alignItems: 'center',
             gap: 0.75,
@@ -303,19 +360,7 @@ function AgentRunsOverview({ runs, onOpenSession }: AgentRunsOverviewProps): Rea
             '&:focus-visible': { outline: '2px solid', outlineColor: 'primary.main' }
           }}
         >
-          <CircularProgress
-            size={12}
-            thickness={5}
-            color="inherit"
-            aria-hidden="true"
-            sx={{
-              color: 'primary.main',
-              '@media (prefers-reduced-motion: reduce)': { animation: 'none' }
-            }}
-          />
-          <Typography variant="caption" sx={{ fontWeight: 600, lineHeight: 1 }}>
-            {agentRunOverviewLabel(runs.length)}
-          </Typography>
+          <AgentRunsPillContent count={runs.length} />
         </ButtonBase>
         {/* A Popper, not a Popover: a Popover puts a page-wide backdrop under itself, which
             would take the hover away from the button the moment it opened. Rendered in place
@@ -335,34 +380,17 @@ function AgentRunsOverview({ runs, onOpenSession }: AgentRunsOverviewProps): Rea
             sx={{
               width: 'min(420px, calc(100vw - 32px))',
               maxHeight: '60vh',
-              p: 0.75,
               overflowY: 'auto'
             }}
           >
-            <Typography
-              variant="caption"
-              component="div"
-              sx={{ px: 1, pt: 0.5, pb: 0.5, color: 'text.secondary', fontWeight: 600 }}
-            >
-              {chatCopy.runningAgents}
-            </Typography>
-            <Box
-              component="ul"
-              sx={{ m: 0, p: 0, display: 'flex', flexDirection: 'column', gap: 0.25 }}
-            >
-              {runs.map((run) => (
-                <AgentRunRow
-                  key={run.id}
-                  run={run}
-                  wrapperRun={run.wrapperRunId ? wrapperRuns.get(run.wrapperRunId) : undefined}
-                  nowMs={nowMs}
-                  onOpenSession={(id) => {
-                    close()
-                    onOpenSession(id)
-                  }}
-                />
-              ))}
-            </Box>
+            <AgentRunsListContent
+              runs={runs}
+              open={open}
+              onOpenSession={(id) => {
+                close()
+                onOpenSession(id)
+              }}
+            />
           </Paper>
         </Popper>
       </Box>

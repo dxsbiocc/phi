@@ -8,6 +8,10 @@ import {
 import { todoToolDetailsFromResult } from '../src/main/agent/session/session-event-payload-projection'
 import { persistSessionEvent } from '../src/main/agent/session/session-event-persistence'
 import {
+  createAgentEventReducerState,
+  reduceAgentEventBatch
+} from '../src/renderer/src/lib/agentEventReducer'
+import {
   chatItemsFromSessionMessages,
   extractTodoSnapshot,
   isTodoToolName
@@ -19,7 +23,7 @@ import {
   todoProgress,
   todoStatusLabel
 } from '../src/renderer/src/lib/todoPanel'
-import type { ChatItem } from '../src/renderer/src/types'
+import type { AgentEventSummary, ChatItem } from '../src/renderer/src/types'
 import type { TodoSnapshot } from '../src/renderer/src/lib/todoTypes'
 
 setUiLanguage('zh-CN')
@@ -346,4 +350,502 @@ test('createTodoCompatExtension rewrites todo calls only', () => {
     input: { op: 'init', items: ['Step 1'] }
   })
   assert.equal(handler({ toolName: 'read', input: { todos: [{ content: 'Step 1' }] } }), undefined)
+})
+
+function makePersistenceHarness(): {
+  persistedEvents: Array<Record<string, unknown>>
+  run: Parameters<typeof persistSessionEvent>[0]
+  deps: Record<string, unknown>
+} {
+  const persistedEvents: Array<Record<string, unknown>> = []
+  const run = {
+    phiSessionId: 'session-cursor',
+    runId: 'run-cursor-1',
+    thinkingBlocks: new Map<number, string>(),
+    thinkingBlockStartedAtMs: new Map<number, number>(),
+    compactionReasons: new Map<string, string>(),
+    sdkToolCallIds: new Set<string>(),
+    browserSdkToolCallIds: new Set<string>(),
+    persistedToolCallIds: new Set<string>(),
+    agentToolCallIds: new Set<string>(),
+    pendingProviderToolCalls: new Map<
+      string,
+      { toolName: string; args: unknown; createdAt?: string }
+    >()
+  }
+  const deps = {
+    shared: {
+      createdAtFromSummary: () => ({ createdAt: '2026-12-06T09:49:00.000Z' }),
+      extractAssistantText: () => '',
+      persistSdkCompactionNotice: () => null,
+      persistSdkShakeEvent: () => null,
+      redactStructuredValue: (value: unknown) => value
+    },
+    storage: {
+      toolOutputInlineLimit: 4096,
+      appendSessionEvent: (_sessionId: string, event: Record<string, unknown>) => {
+        persistedEvents.push(event)
+        return event
+      },
+      persistToolOutput: (_sessionId: string, input: { output: string }) => ({
+        outputPreview: input.output,
+        outputBytes: Buffer.byteLength(input.output, 'utf8'),
+        truncated: false
+      })
+    }
+  }
+  return { persistedEvents, run, deps }
+}
+
+test('Cursor native todo where tool_execution_end precedes toolcall_start completes live and restores cleanly', () => {
+  const { persistedEvents, run, deps } = makePersistenceHarness()
+  const cursorTodos = [
+    { content: 'Inspect anonymized data files and sample metadata', status: 'in_progress' },
+    {
+      content: 'Analyze Sample_02 vs others for disease-specific molecular signal',
+      status: 'pending'
+    }
+  ]
+  const expectedSnapshot: TodoSnapshot = {
+    phases: [
+      {
+        name: 'Tasks',
+        tasks: [
+          { content: 'Inspect anonymized data files and sample metadata', status: 'in_progress' },
+          {
+            content: 'Analyze Sample_02 vs others for disease-specific molecular signal',
+            status: 'pending'
+          }
+        ]
+      }
+    ]
+  }
+  const rawEvents: Array<Record<string, unknown>> = [
+    { type: 'message_start', message: { role: 'assistant', content: [], timestamp: 1 } },
+    // Cursor's todoSync emits tool_execution_end synchronously without tool_execution_start,
+    // which can beat toolcall_start through async stream wrappers and always precedes message_end.
+    {
+      type: 'tool_execution_end',
+      toolCallId: 'cursor-todo-1',
+      toolName: 'todo',
+      result: {
+        content: [{ type: 'text', text: '0/2 tasks completed' }],
+        details: { phases: expectedSnapshot.phases, storage: 'session' }
+      },
+      isError: false
+    },
+    {
+      type: 'message_update',
+      message: {
+        role: 'assistant',
+        content: [
+          {
+            type: 'toolCall',
+            id: 'cursor-todo-1',
+            name: 'todo',
+            arguments: { todos: cursorTodos }
+          }
+        ]
+      },
+      assistantMessageEvent: {
+        type: 'toolcall_start',
+        contentIndex: 0,
+        partial: {
+          role: 'assistant',
+          content: [
+            {
+              type: 'toolCall',
+              id: 'cursor-todo-1',
+              name: 'todo',
+              arguments: { todos: cursorTodos }
+            }
+          ]
+        }
+      }
+    },
+    {
+      type: 'message_update',
+      message: {
+        role: 'assistant',
+        content: [
+          {
+            type: 'toolCall',
+            id: 'cursor-todo-1',
+            name: 'todo',
+            arguments: { todos: cursorTodos, merged: false }
+          }
+        ]
+      },
+      assistantMessageEvent: {
+        type: 'toolcall_end',
+        contentIndex: 0,
+        partial: {
+          role: 'assistant',
+          content: [
+            {
+              type: 'toolCall',
+              id: 'cursor-todo-1',
+              name: 'todo',
+              arguments: { todos: cursorTodos, merged: false }
+            }
+          ]
+        }
+      }
+    },
+    {
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        api: 'cursor-agent',
+        stopReason: 'stop',
+        content: [
+          {
+            type: 'toolCall',
+            id: 'cursor-todo-1',
+            name: 'todo',
+            arguments: { todos: cursorTodos, merged: false }
+          }
+        ],
+        timestamp: 2
+      }
+    },
+    {
+      type: 'message_end',
+      message: {
+        role: 'toolResult',
+        toolCallId: 'cursor-todo-1',
+        toolName: 'todo',
+        content: [{ type: 'text', text: '0/2 tasks completed' }],
+        details: { phases: expectedSnapshot.phases, storage: 'session' },
+        isError: false,
+        timestamp: 3
+      }
+    }
+  ]
+
+  const forwarded = rawEvents.map((event) =>
+    persistSessionEvent(run, event as never, deps as never)
+  ) as unknown as AgentEventSummary[]
+
+  const liveState = reduceAgentEventBatch(createAgentEventReducerState(), forwarded)
+  const liveTodo = liveState.messages.find(
+    (item): item is Extract<ChatItem, { role: 'tool' }> =>
+      item.role === 'tool' && item.id === 'cursor-todo-1'
+  )
+  assert.ok(liveTodo)
+  assert.equal(liveTodo.status, 'done')
+  assert.equal(liveTodo.output, '0/2 tasks completed')
+  assert.match(liveTodo.argsJson, /Inspect anonymized data files/)
+  assert.deepEqual(latestTodoSnapshot(liveState.messages), expectedSnapshot)
+
+  const restored = chatItemsFromSessionMessages(
+    persistedEvents.map((event) => ({ source: 'phi', ...event }))
+  )
+  const restoredTodo = restored.find(
+    (item): item is Extract<ChatItem, { role: 'tool' }> =>
+      item.role === 'tool' && item.id === 'cursor-todo-1'
+  )
+  assert.ok(restoredTodo)
+  assert.equal(restoredTodo.status, 'done')
+  assert.equal(restoredTodo.output, '0/2 tasks completed')
+  assert.match(restoredTodo.argsJson, /Inspect anonymized data files/)
+  assert.deepEqual(latestTodoSnapshot(restored), expectedSnapshot)
+})
+
+test('unmirrored Cursor todo ("Todo snapshot not mirrored") falls back to args.todos and supports merge updates', () => {
+  const { persistedEvents, run, deps } = makePersistenceHarness()
+  const initialTodos = [
+    { content: 'Inspect anonymized data files', status: 'in_progress' },
+    { content: 'Run differential analysis', status: 'pending' }
+  ]
+  const mergeTodos = [
+    { content: 'Inspect anonymized data files', status: 'completed' },
+    { content: 'Run differential analysis', status: 'in_progress' }
+  ]
+
+  const rawEvents: Array<Record<string, unknown>> = [
+    // Call 1: tool_execution_end without details arrives BEFORE toolcall_start
+    {
+      type: 'tool_execution_end',
+      toolCallId: 'cursor-unmirrored-1',
+      toolName: 'todo',
+      result: { content: [{ type: 'text', text: 'Todo snapshot not mirrored' }] },
+      isError: false
+    },
+    {
+      type: 'message_update',
+      message: {
+        role: 'assistant',
+        content: [
+          {
+            type: 'toolCall',
+            id: 'cursor-unmirrored-1',
+            name: 'todo',
+            arguments: { todos: initialTodos }
+          }
+        ]
+      },
+      assistantMessageEvent: {
+        type: 'toolcall_end',
+        contentIndex: 0,
+        partial: {
+          role: 'assistant',
+          content: [
+            {
+              type: 'toolCall',
+              id: 'cursor-unmirrored-1',
+              name: 'todo',
+              arguments: { todos: initialTodos }
+            }
+          ]
+        }
+      }
+    },
+    {
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        api: 'cursor-agent',
+        stopReason: 'stop',
+        content: [
+          {
+            type: 'toolCall',
+            id: 'cursor-unmirrored-1',
+            name: 'todo',
+            arguments: { todos: initialTodos }
+          }
+        ],
+        timestamp: 2
+      }
+    },
+    // Call 2: toolcall_start arrives BEFORE tool_execution_end without details, with merge: true
+    {
+      type: 'message_update',
+      message: {
+        role: 'assistant',
+        content: [
+          {
+            type: 'toolCall',
+            id: 'cursor-unmirrored-2',
+            name: 'todo',
+            arguments: { todos: mergeTodos, merge: true }
+          }
+        ]
+      },
+      assistantMessageEvent: {
+        type: 'toolcall_start',
+        contentIndex: 0,
+        partial: {
+          role: 'assistant',
+          content: [
+            {
+              type: 'toolCall',
+              id: 'cursor-unmirrored-2',
+              name: 'todo',
+              arguments: { todos: mergeTodos, merge: true }
+            }
+          ]
+        }
+      }
+    },
+    {
+      type: 'tool_execution_end',
+      toolCallId: 'cursor-unmirrored-2',
+      toolName: 'todo',
+      result: { content: [{ type: 'text', text: 'Todo snapshot not mirrored' }] },
+      isError: false
+    },
+    {
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        api: 'cursor-agent',
+        stopReason: 'stop',
+        content: [
+          {
+            type: 'toolCall',
+            id: 'cursor-unmirrored-2',
+            name: 'todo',
+            arguments: { todos: mergeTodos, merge: true }
+          }
+        ],
+        timestamp: 4
+      }
+    }
+  ]
+
+  const forwarded = rawEvents.map((event) =>
+    persistSessionEvent(run, event as never, deps as never)
+  ) as unknown as AgentEventSummary[]
+
+  const liveState = reduceAgentEventBatch(createAgentEventReducerState(), forwarded)
+  assert.deepEqual(latestTodoSnapshot(liveState.messages), {
+    phases: [
+      {
+        name: 'Tasks',
+        tasks: [
+          { content: 'Inspect anonymized data files', status: 'completed' },
+          { content: 'Run differential analysis', status: 'in_progress' }
+        ]
+      }
+    ]
+  })
+
+  const restored = chatItemsFromSessionMessages(
+    persistedEvents.map((event) => ({ source: 'phi', ...event }))
+  )
+  assert.deepEqual(latestTodoSnapshot(restored), {
+    phases: [
+      {
+        name: 'Tasks',
+        tasks: [
+          { content: 'Inspect anonymized data files', status: 'completed' },
+          { content: 'Run differential analysis', status: 'in_progress' }
+        ]
+      }
+    ]
+  })
+})
+
+test('provider toolResult todo completion without tool_execution_end and raw runtime restore both preserve snapshot', () => {
+  const { persistedEvents, run, deps } = makePersistenceHarness()
+  const rawEvents: Array<Record<string, unknown>> = [
+    {
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        stopReason: 'stop',
+        content: [
+          {
+            type: 'toolCall',
+            id: 'provider-todo-1',
+            name: 'todo',
+            arguments: { todos: [{ content: 'Read the CSV', status: 'in_progress' }] }
+          }
+        ],
+        timestamp: 1
+      }
+    },
+    {
+      type: 'message_end',
+      message: {
+        role: 'toolResult',
+        toolCallId: 'provider-todo-1',
+        toolName: 'todo',
+        content: [{ type: 'text', text: '0/1 tasks completed' }],
+        details: { phases: snapshotB.phases, storage: 'session' },
+        isError: false,
+        timestamp: 2
+      }
+    }
+  ]
+
+  const forwarded = rawEvents.map((event) =>
+    persistSessionEvent(run, event as never, deps as never)
+  ) as unknown as AgentEventSummary[]
+
+  const liveState = reduceAgentEventBatch(createAgentEventReducerState(), forwarded)
+  assert.deepEqual(latestTodoSnapshot(liveState.messages), { phases: snapshotB.phases })
+
+  const restored = chatItemsFromSessionMessages(
+    persistedEvents.map((event) => ({ source: 'phi', ...event }))
+  )
+  assert.deepEqual(latestTodoSnapshot(restored), { phases: snapshotB.phases })
+
+  // Raw runtime restore (no Phi timeline events)
+  const runtimeRestored = chatItemsFromSessionMessages([
+    {
+      role: 'assistant',
+      content: [{ type: 'toolCall', id: 'rt-todo-1', name: 'todo', arguments: { op: 'start' } }]
+    },
+    {
+      role: 'toolResult',
+      toolCallId: 'rt-todo-1',
+      toolName: 'todo',
+      content: [{ type: 'text', text: 'Todo updated' }],
+      details: { op: 'start', phases: snapshotB.phases, storage: 'session' },
+      isError: false
+    }
+  ])
+  assert.deepEqual(latestTodoSnapshot(runtimeRestored), snapshotB)
+})
+
+test('errored todo calls never fabricate a snapshot from args.todos or overwrite prior progress', () => {
+  const { persistedEvents, run, deps } = makePersistenceHarness()
+  const rawEvents: Array<Record<string, unknown>> = [
+    {
+      type: 'tool_execution_end',
+      toolCallId: 'todo-ok-1',
+      toolName: 'todo',
+      result: {
+        content: [{ type: 'text', text: '0/2 tasks completed' }],
+        details: { phases: snapshotA.phases, storage: 'session' }
+      },
+      isError: false
+    },
+    {
+      type: 'tool_execution_end',
+      toolCallId: 'todo-err-2',
+      toolName: 'todo',
+      result: { content: [{ type: 'text', text: 'Todo operation failed' }] },
+      isError: true
+    },
+    {
+      type: 'message_update',
+      message: {
+        role: 'assistant',
+        content: [
+          {
+            type: 'toolCall',
+            id: 'todo-err-2',
+            name: 'todo',
+            arguments: { todos: [{ content: 'Should not appear', status: 'in_progress' }] }
+          }
+        ]
+      },
+      assistantMessageEvent: {
+        type: 'toolcall_end',
+        contentIndex: 0,
+        partial: {
+          role: 'assistant',
+          content: [
+            {
+              type: 'toolCall',
+              id: 'todo-err-2',
+              name: 'todo',
+              arguments: { todos: [{ content: 'Should not appear', status: 'in_progress' }] }
+            }
+          ]
+        }
+      }
+    },
+    {
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        stopReason: 'stop',
+        content: [
+          {
+            type: 'toolCall',
+            id: 'todo-err-2',
+            name: 'todo',
+            arguments: { todos: [{ content: 'Should not appear', status: 'in_progress' }] }
+          }
+        ],
+        timestamp: 2
+      }
+    }
+  ]
+
+  const forwarded = rawEvents.map((event) =>
+    persistSessionEvent(run, event as never, deps as never)
+  ) as unknown as AgentEventSummary[]
+
+  const liveState = reduceAgentEventBatch(createAgentEventReducerState(), forwarded)
+  assert.deepEqual(latestTodoSnapshot(liveState.messages), { phases: snapshotA.phases })
+
+  const restored = chatItemsFromSessionMessages(
+    persistedEvents.map((event) => ({ source: 'phi', ...event }))
+  )
+  assert.deepEqual(latestTodoSnapshot(restored), { phases: snapshotA.phases })
 })

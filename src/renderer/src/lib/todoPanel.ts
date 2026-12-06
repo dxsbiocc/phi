@@ -1,7 +1,194 @@
 import { chatCopy } from '../features/chat/lib/chatCopy'
 import type { ChatItem } from '../types'
-import { isTodoToolName } from './chatItems'
 import type { TodoPhaseSnapshot, TodoSnapshot, TodoTaskSnapshot } from './todoTypes'
+
+const TODO_TASK_STATUSES = new Set<TodoTaskSnapshot['status']>([
+  'pending',
+  'in_progress',
+  'completed',
+  'abandoned',
+  'blocked'
+])
+
+export function isTodoToolName(toolName: string): boolean {
+  return toolName === 'todo'
+}
+
+function isTodoTaskStatus(value: unknown): value is TodoTaskSnapshot['status'] {
+  return typeof value === 'string' && TODO_TASK_STATUSES.has(value as TodoTaskSnapshot['status'])
+}
+
+function normalizeTodoTaskStatus(value: unknown): TodoTaskSnapshot['status'] | undefined {
+  if (value === undefined || value === null || value === '') return 'pending'
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  if (!trimmed) return 'pending'
+  if (isTodoTaskStatus(trimmed)) return trimmed
+  if (trimmed === 'cancelled' || trimmed === 'canceled') return 'abandoned'
+  return undefined
+}
+
+function todoTaskSnapshotFrom(value: unknown): TodoTaskSnapshot | undefined {
+  if (!value || typeof value !== 'object') return undefined
+  const record = value as Record<string, unknown>
+  if (typeof record.content !== 'string' || !isTodoTaskStatus(record.status)) return undefined
+  return {
+    content: record.content,
+    status: record.status,
+    ...(typeof record.blocker === 'string' && record.blocker ? { blocker: record.blocker } : {})
+  }
+}
+
+function todoPhaseSnapshotFrom(value: unknown): TodoPhaseSnapshot | undefined {
+  if (!value || typeof value !== 'object') return undefined
+  const record = value as Record<string, unknown>
+  if (typeof record.name !== 'string' || !Array.isArray(record.tasks)) return undefined
+  return {
+    name: record.name,
+    tasks: record.tasks
+      .map(todoTaskSnapshotFrom)
+      .filter((task): task is TodoTaskSnapshot => task !== undefined)
+  }
+}
+
+function detailsFromToolResult(result: unknown): unknown {
+  if (!result || typeof result !== 'object') return undefined
+  return (result as { details?: unknown }).details
+}
+
+/**
+ * The `todo` tool (see @oh-my-pi/pi-coding-agent's TodoTool) returns
+ * `{ content: [...], details: { op, phases, storage } }`. The chat timeline
+ * only needs the phases/op snapshot to drive the sticky todo panel; the tool
+ * already returns the *whole* list on every call, not a diff.
+ */
+export function extractTodoSnapshot(result: unknown): TodoSnapshot | undefined {
+  const details = detailsFromToolResult(result)
+  if (!details || typeof details !== 'object') return undefined
+  const record = details as Record<string, unknown>
+  if (!Array.isArray(record.phases)) return undefined
+  return {
+    phases: record.phases
+      .map(todoPhaseSnapshotFrom)
+      .filter((phase): phase is TodoPhaseSnapshot => phase !== undefined),
+    ...(typeof record.op === 'string' && record.op ? { op: record.op } : {})
+  }
+}
+
+function parseTodoArgsRecord(args: unknown): Record<string, unknown> | undefined {
+  if (typeof args === 'string') {
+    const trimmed = args.trim()
+    if (!trimmed) return undefined
+    try {
+      const parsed: unknown = JSON.parse(trimmed)
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : undefined
+    } catch {
+      return undefined
+    }
+  }
+  return args && typeof args === 'object' && !Array.isArray(args)
+    ? (args as Record<string, unknown>)
+    : undefined
+}
+
+function parseTodoArgEntry(value: unknown): TodoTaskSnapshot | undefined {
+  if (typeof value === 'string') {
+    const content = value.trim()
+    return content ? { content, status: 'pending' } : undefined
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const record = value as Record<string, unknown>
+  if (typeof record.content !== 'string') return undefined
+  const content = record.content.trim()
+  if (!content) return undefined
+  const status = normalizeTodoTaskStatus(record.status)
+  if (!status) return undefined
+  const blocker =
+    typeof record.blocker === 'string' && record.blocker.trim() ? record.blocker.trim() : undefined
+  return {
+    content,
+    status,
+    ...(blocker ? { blocker } : {})
+  }
+}
+
+function mergeTodoTasksIntoSnapshot(
+  previous: TodoSnapshot,
+  updates: readonly TodoTaskSnapshot[],
+  defaultPhaseName: string
+): TodoSnapshot {
+  const phases = previous.phases.map((phase) => ({
+    name: phase.name,
+    tasks: phase.tasks.map((task) => ({ ...task }))
+  }))
+  const byContent = new Map<string, TodoTaskSnapshot>()
+  for (const phase of phases) {
+    for (const task of phase.tasks) {
+      byContent.set(task.content, task)
+    }
+  }
+  for (const incoming of updates) {
+    const existing = byContent.get(incoming.content)
+    if (existing) {
+      existing.status = incoming.status
+      if (incoming.blocker) existing.blocker = incoming.blocker
+      else delete existing.blocker
+      continue
+    }
+    let targetPhase = phases[0]
+    if (!targetPhase) {
+      targetPhase = { name: defaultPhaseName, tasks: [] }
+      phases.push(targetPhase)
+    }
+    const copy = { ...incoming }
+    targetPhase.tasks.push(copy)
+    byContent.set(copy.content, copy)
+  }
+  return { phases }
+}
+
+/**
+ * Fallback snapshot extraction for provider-managed `todo` calls (such as Cursor's
+ * server-side `updateTodosToolCall`) when the call succeeded (`!isError`) but the
+ * runtime did not mirror `details.phases` (for example "Todo snapshot not mirrored").
+ */
+export function extractTodoSnapshotFromArgs(
+  args: unknown,
+  previous?: TodoSnapshot
+): TodoSnapshot | undefined {
+  const record = parseTodoArgsRecord(args)
+  if (!record || !Array.isArray(record.todos) || record.todos.length === 0) return undefined
+  const tasks: TodoTaskSnapshot[] = []
+  const indexByContent = new Map<string, number>()
+  for (const raw of record.todos) {
+    const parsed = parseTodoArgEntry(raw)
+    if (!parsed) continue
+    const existingIndex = indexByContent.get(parsed.content)
+    if (existingIndex !== undefined) {
+      tasks[existingIndex] = parsed
+    } else {
+      indexByContent.set(parsed.content, tasks.length)
+      tasks.push(parsed)
+    }
+  }
+  if (tasks.length === 0) return undefined
+  const phaseName =
+    typeof record.phase === 'string' && record.phase.trim() ? record.phase.trim() : 'Tasks'
+  if (record.merge === true && previous && previous.phases.length > 0) {
+    return mergeTodoTasksIntoSnapshot(previous, tasks, phaseName)
+  }
+  return { phases: [{ name: phaseName, tasks }] }
+}
+
+export function resolveTodoSnapshot(
+  result: unknown,
+  args: unknown,
+  previous?: TodoSnapshot
+): TodoSnapshot | undefined {
+  return extractTodoSnapshot(result) ?? extractTodoSnapshotFromArgs(args, previous)
+}
 
 /**
  * The `todo` tool snapshots the *whole* task list on every call (see
@@ -75,6 +262,11 @@ const TODO_STATUS_LABELS: Record<TodoTaskSnapshot['status'], string> = {
   get blocked() {
     return chatCopy.blocked
   }
+}
+
+export function todoPillLabel(progress: TodoProgress): string {
+  const base = `${progress.completed}/${progress.total}`
+  return progress.currentTask ? `${base} · ${progress.currentTask.content}` : base
 }
 
 export function todoStatusLabel(status: TodoTaskSnapshot['status']): string {

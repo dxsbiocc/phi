@@ -71,11 +71,10 @@ import {
   materializeChatTranscript,
   type ChatTranscriptSource
 } from '../../features/chat/lib/chatTranscriptSource'
-import AgentRunsOverview from './AgentRunsOverview'
 import { ChatBubble } from './ChatBubble'
 import { ChatProcessingGroup } from './ChatProcessingGroup'
+import ChatStatusDock from './ChatStatusDock'
 import { type UserMessageRetryTarget } from './ChatUserMessage'
-import TodoStepPanel from './TodoStepPanel'
 import { type ChatContentResizeOptions } from './useCollapseResizeNotifier'
 
 const JumpToLatestIcon = PhiIcons.action.expand
@@ -912,12 +911,12 @@ const ChatMessageList = memo(function ChatMessageList({
             ml: `max(var(--phi-chat-gutter, 16px), calc((100cqw - var(--phi-chat-content-max-width, ${chatContentMaxWidth}px)) / 2))`,
             minWidth: 0,
             pt: 3,
-            pb: isGenerating ? 6 : 3,
+            pb: hasBottomStatusPill ? 7.5 : isGenerating ? 6 : 3,
             '@container phi-chat (max-width: 560px)': {
               width: 'calc(100cqw - 2 * var(--phi-chat-compact-gutter, 8px))',
               ml: 'var(--phi-chat-compact-gutter, 8px)',
               pt: 1.5,
-              pb: isGenerating ? 3 : 1.5
+              pb: hasBottomStatusPill ? 7 : isGenerating ? 3 : 1.5
             }
           }}
         >
@@ -940,25 +939,11 @@ const ChatMessageList = memo(function ChatMessageList({
         </Box>
       </Box>
       {hasBottomStatusPill ? (
-        <Box
-          data-phi-chat-status-dock="true"
-          sx={{
-            position: 'absolute',
-            left: 0,
-            right: 0,
-            bottom: 12,
-            zIndex: 3,
-            px: '56px',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: 1,
-            pointerEvents: 'none'
-          }}
-        >
-          <AgentRunsOverview runs={runningAgents} onOpenSession={openAgentSession} />
-          <TodoStepPanel snapshot={todoSnapshot} />
-        </Box>
+        <ChatStatusDock
+          runs={runningAgents}
+          todoSnapshot={todoSnapshot}
+          onOpenSession={openAgentSession}
+        />
       ) : null}
       {showJumpToLatest ? (
         <IconButton
