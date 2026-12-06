@@ -7,8 +7,9 @@ const SESSION_ROW = '[data-phi-session-row]'
 const CHAT_EDITOR = '[data-phi-chat-placement] [data-phi-composer-editor] [role="textbox"]'
 const HOME_EDITOR = '[data-phi-home-prompt] [data-phi-composer-editor] [role="textbox"]'
 const SEND_BUTTON = '[data-phi-composer-action="send"]'
-const MODE_TRIGGER =
-  '[data-testid="gui-e2e-session-mode-trigger"], form button[aria-describedby]:not([data-phi-model-thinking])'
+const PERMISSION_MODE_TRIGGER = '[data-testid="gui-e2e-permission-mode-trigger"]'
+const WORK_MODE_TRIGGER =
+  '[data-testid="gui-e2e-work-mode-trigger"], [data-testid="gui-e2e-session-mode-trigger"]'
 const VISIBLE_OVERLAY = '.MuiPopover-root:visible, .MuiModal-root:visible, [role="dialog"]:visible'
 const MAX_OVERLAY_DISMISS_ATTEMPTS = 8
 
@@ -191,21 +192,23 @@ export async function selectProjectSession(
 }
 
 export async function selectPlanMode(page: Page): Promise<{ trigger: string; option: string }> {
-  const trigger = page.locator(MODE_TRIGGER).last()
+  const trigger = page.locator(WORK_MODE_TRIGGER).last()
   if ((await trigger.count()) === 0) {
     const fallback = page
       .locator('form button[aria-describedby]:not([data-phi-model-thinking])')
-      .first()
+      .last()
     await fallback.click()
   } else {
     await trigger.click()
   }
-  const stableOption = page.locator('[data-testid="gui-e2e-session-mode-plan"]:visible')
+  const stableOption = page.locator(
+    '[data-testid="gui-e2e-work-mode-plan"]:visible, [data-testid="gui-e2e-session-mode-plan"]:visible'
+  )
   const option =
     (await stableOption.count()) > 0 ? stableOption : page.locator('ul[role="list"] > *').nth(2)
   await option.click()
   const activeTrigger =
-    (await trigger.count()) > 0 ? trigger : page.locator('form button[aria-describedby]').first()
+    (await trigger.count()) > 0 ? trigger : page.locator('form button[aria-describedby]').last()
   const triggerColor = await activeTrigger.evaluate((element) => getComputedStyle(element).color)
   await activeTrigger.click()
   const reopened =
@@ -213,7 +216,7 @@ export async function selectPlanMode(page: Page): Promise<{ trigger: string; opt
   const optionColor = await reopened
     .locator('.MuiListItemText-primary')
     .evaluate((element) => getComputedStyle(element).color)
-  if (!(await dismissUiOverlays(page))) throw new Error('Session mode menu did not close')
+  if (!(await dismissUiOverlays(page))) throw new Error('Work mode menu did not close')
   return { trigger: triggerColor, option: optionColor }
 }
 
@@ -231,11 +234,22 @@ export async function approvePlanReview(
   return { reviewShown: true, planVisible }
 }
 
-export async function openAndCloseSessionModeMenu(page: Page): Promise<boolean> {
-  const trigger = page.locator(MODE_TRIGGER).last()
+export async function openAndClosePermissionModeMenu(page: Page): Promise<boolean> {
+  const trigger = page.locator(PERMISSION_MODE_TRIGGER).last()
   await trigger.waitFor({ state: 'visible', timeout: 10_000 })
   await trigger.click()
-  const option = page.locator('[data-testid="gui-e2e-session-mode-plan"]:visible')
+  const option = page.locator('[data-testid="gui-e2e-permission-mode-ask"]:visible')
+  await option.waitFor({ state: 'visible', timeout: 10_000 })
+  return await dismissUiOverlays(page)
+}
+
+export async function openAndCloseSessionModeMenu(page: Page): Promise<boolean> {
+  const trigger = page.locator(WORK_MODE_TRIGGER).last()
+  await trigger.waitFor({ state: 'visible', timeout: 10_000 })
+  await trigger.click()
+  const option = page.locator(
+    '[data-testid="gui-e2e-work-mode-plan"]:visible, [data-testid="gui-e2e-session-mode-plan"]:visible'
+  )
   await option.waitFor({ state: 'visible', timeout: 10_000 })
   return await dismissUiOverlays(page)
 }
@@ -325,7 +339,8 @@ export async function probeDryRunSelectors(page: Page): Promise<DryRunProbe[]> {
     ['composer editor', '[data-phi-composer-editor="codemirror"]', true],
     ['send action', '[data-phi-composer-action="send"]', true],
     ['model selector', '[data-phi-model-thinking="true"]', true],
-    ['session mode trigger', MODE_TRIGGER, true],
+    ['permission mode trigger', PERMISSION_MODE_TRIGGER, true],
+    ['work mode trigger', WORK_MODE_TRIGGER, true],
     ['project row', PROJECT_ROW, false],
     ['session row', SESSION_ROW, false],
     ['fork action', '[data-testid="gui-e2e-fork-message"]', false],
