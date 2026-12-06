@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -232,4 +232,110 @@ test('one approval covers a call that also needs the normal approval', async () 
   assert.equal(await handler({ toolCallId: 'call-2', toolName: 'bash', input: {} }), undefined)
   assert.deepEqual(requests, ['call-2'])
   assert.equal(approved.size, 0)
+})
+
+test('managed runtime envs allow read-only tools and non-mutating shell commands while keeping writes and agent root protected', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'phi-runtime-approval-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+
+  const project = join(root, 'project')
+  const agentDir = join(root, 'agent')
+  const runtimeRoot = join(agentDir, 'runtime')
+  const envDir = join(runtimeRoot, 'envs', 'blast-1')
+  const envBin = join(envDir, 'bin')
+  const sharedBin = join(runtimeRoot, 'bin')
+  mkdirSync(project, { recursive: true })
+  mkdirSync(envBin, { recursive: true })
+  mkdirSync(sharedBin, { recursive: true })
+  const blastn = join(envBin, 'blastn')
+  const authJson = join(agentDir, 'auth.json')
+  writeFileSync(blastn, '#!/bin/sh\necho blastn\n')
+  writeFileSync(authJson, '{"token":"secret"}\n')
+  symlinkSync('/etc', join(runtimeRoot, 'envs', 'escape'))
+
+  for (const [toolName, input] of [
+    ['read', { path: blastn }],
+    ['glob', { path: envBin }],
+    ['grep', { path: envDir }],
+    ['ast_grep', { path: envDir }]
+  ] as const) {
+    assert.deepEqual(projectToolBoundaryDecision(project, toolName, input, agentDir), {
+      allowed: true
+    })
+  }
+
+  for (const toolName of ['write', 'edit', 'ast_edit'] as const) {
+    const decision = projectToolBoundaryDecision(project, toolName, { path: blastn }, agentDir)
+    assert.equal(decision.allowed, false, toolName)
+    assert.equal(!decision.allowed && decision.approvable, false, toolName)
+  }
+
+  for (const [toolName, input] of [
+    ['read', { path: authJson }],
+    ['read', { path: join(runtimeRoot, 'envs', '..', '..', 'auth.json') }],
+    ['read', { path: join(runtimeRoot, 'envs', 'escape', 'passwd') }],
+    ['bash', { command: `cat ${authJson}` }],
+    ['bash', { command: `rm -rf ${envDir}` }],
+    ['bash', { command: `echo x > ${blastn}` }],
+    ['bash', { command: `cp evil.sh ${blastn}` }],
+    ['bash', { command: `bash -c "rm -rf ${envDir}"` }],
+    ['bash', { command: `cd ${envDir}` }],
+    ['bash', { command: `PATH=${envBin}:/data/secret:$PATH` }],
+    ['bash', { command: 'echo x > /usr/bin/evil' }],
+    ['bash', { cwd: envDir, command: 'ls' }]
+  ] as const) {
+    const decision = projectToolBoundaryDecision(project, toolName, input, agentDir)
+    assert.equal(decision.allowed, false, `${toolName}: ${JSON.stringify(input)}`)
+    assert.equal(
+      !decision.allowed && decision.approvable,
+      true,
+      `${toolName}: ${JSON.stringify(input)}`
+    )
+  }
+
+  // Remote kernel layout (<runtimeRoot>/kernel-home/agent) and PI_CODING_AGENT_DIR fallback
+  const remoteRoot = join(root, 'remote-root')
+  const remoteAgentDir = join(remoteRoot, 'kernel-home', 'agent')
+  const remoteBlastn = join(remoteRoot, 'envs', 'r1', 'bin', 'blastn')
+  mkdirSync(remoteAgentDir, { recursive: true })
+  mkdirSync(join(remoteRoot, 'envs', 'r1', 'bin'), { recursive: true })
+  writeFileSync(remoteBlastn, '#!/bin/sh\necho blastn\n')
+  writeFileSync(join(remoteAgentDir, 'auth.json'), '{"token":"remote"}\n')
+
+  assert.deepEqual(
+    projectToolBoundaryDecision(project, 'read', { path: remoteBlastn }, remoteAgentDir),
+    {
+      allowed: true
+    }
+  )
+  assert.deepEqual(
+    projectToolBoundaryDecision(
+      project,
+      'bash',
+      { command: `${remoteBlastn} -version` },
+      remoteAgentDir
+    ),
+    { allowed: true }
+  )
+  assert.equal(
+    projectToolBoundaryDecision(
+      project,
+      'bash',
+      { command: `cat ${join(remoteAgentDir, 'auth.json')}` },
+      remoteAgentDir
+    ).allowed,
+    false
+  )
+
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR
+  process.env.PI_CODING_AGENT_DIR = remoteAgentDir
+  try {
+    assert.deepEqual(
+      projectToolBoundaryDecision(project, 'bash', { command: `${remoteBlastn} -version` }),
+      { allowed: true }
+    )
+  } finally {
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir
+  }
 })

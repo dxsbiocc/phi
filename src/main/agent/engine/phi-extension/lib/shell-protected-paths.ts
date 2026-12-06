@@ -101,3 +101,8 @@ export function protectedShellWrite(command: string): string | undefined {
   }
   return undefined
 }
+
+export {
+  shellCommandChangesDirToMatchingPath,
+  shellCommandWritesMatchingPath
+} from './shell-command-scan'
