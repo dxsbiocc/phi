@@ -4,7 +4,7 @@ import { stripSuggestedNextActionFromText } from '../../lib/suggestedNextAction'
 import { Box, IconButton } from '@mui/material'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { PhiIcons } from '../../icons'
-import { parseStructuredJson } from '../../lib/structuredJson'
+import { splitStructuredJsonSegments } from '../../lib/structuredJson'
 import type { ChatMessage } from '../../types'
 import MarkdownContent, { type LocalPathKind } from '../MarkdownContent'
 import StructuredJsonView from './StructuredJsonView'
@@ -66,7 +66,9 @@ export function ChatAssistantMessage({
   const displayContent = showActions
     ? stripSuggestedNextActionFromText(message.content)
     : message.content
-  const structuredJson = useMemo(() => parseStructuredJson(displayContent), [displayContent])
+  const segments = useMemo(() => splitStructuredJsonSegments(displayContent), [displayContent])
+  const singleJson = segments.length === 1 && segments[0].kind === 'json' ? segments[0].value : null
+  const hasJson = segments.some((segment) => segment.kind === 'json')
 
   const copyMessage = async (): Promise<void> => {
     if (typeof navigator === 'undefined' || !navigator.clipboard) return
@@ -88,9 +90,9 @@ export function ChatAssistantMessage({
         ...(showActions ? ASSISTANT_ACTIONS_HOVER_SX : null)
       }}
     >
-      {structuredJson ? (
-        <StructuredJsonView value={structuredJson} />
-      ) : (
+      {singleJson ? (
+        <StructuredJsonView value={singleJson} />
+      ) : !hasJson ? (
         <MarkdownContent
           text={displayContent}
           cwd={cwd}
@@ -99,6 +101,24 @@ export function ChatAssistantMessage({
           allowCodeActions
           showColorPalettes
         />
+      ) : (
+        <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+          {segments.map((segment, index) =>
+            segment.kind === 'json' ? (
+              <StructuredJsonView key={`json-${index}`} value={segment.value} />
+            ) : (
+              <MarkdownContent
+                key={`md-${index}`}
+                text={segment.text}
+                cwd={cwd}
+                onOpenLocalPath={onOpenLocalPath}
+                onOpenWebUrl={onOpenWebUrl}
+                allowCodeActions
+                showColorPalettes
+              />
+            )
+          )}
+        </Box>
       )}
       {showActions && displayContent && (
         <Box

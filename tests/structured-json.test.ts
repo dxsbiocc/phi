@@ -7,7 +7,8 @@ import StructuredJsonView from '../src/renderer/src/components/chat/StructuredJs
 import {
   hasNestedContainers,
   jsonContainerSummary,
-  parseStructuredJson
+  parseStructuredJson,
+  splitStructuredJsonSegments
 } from '../src/renderer/src/lib/structuredJson'
 import { setUiLanguage } from '../src/renderer/src/lib/i18n'
 import {
@@ -79,6 +80,114 @@ test('StructuredJsonView renders localized headers and typed values cleanly', ()
   assert.match(zhHtml, /源码/)
   assert.match(zhHtml, /全部展开/)
   setUiLanguage('en')
+})
+
+test('splitStructuredJsonSegments extracts specialist-reported and fenced JSON while keeping prose/code markdown', () => {
+  const partialPayload = {
+    originalQuestion: 'Which genes overlap?',
+    status: 'partial',
+    counts: [12, 430]
+  }
+  const partialText = `Specialist outcome: partial.\n\n${JSON.stringify(partialPayload, null, 2)}`
+  assert.deepEqual(splitStructuredJsonSegments(partialText), [
+    { kind: 'markdown', text: 'Specialist outcome: partial.' },
+    {
+      kind: 'json',
+      value: partialPayload,
+      raw: JSON.stringify(partialPayload, null, 2)
+    }
+  ])
+
+  const blockedPayload = { reason: 'missing FASTQ', required: ['R1.fq.gz', 'R2.fq.gz'] }
+  const blockedText = `Specialist outcome: blocked.\r\nMissing inputs: R1.fq.gz, R2.fq.gz\r\n\r\n${JSON.stringify(blockedPayload)}\r\n`
+  assert.deepEqual(splitStructuredJsonSegments(blockedText), [
+    {
+      kind: 'markdown',
+      text: 'Specialist outcome: blocked.\r\nMissing inputs: R1.fq.gz, R2.fq.gz'
+    },
+    {
+      kind: 'json',
+      value: blockedPayload,
+      raw: JSON.stringify(blockedPayload)
+    }
+  ])
+
+  const fencedText = [
+    'Here are the summary metrics:',
+    '',
+    '```json',
+    '{"sample":"S1","reads":1200}',
+    '```',
+    '',
+    'Review the table above.'
+  ].join('\n')
+  assert.deepEqual(splitStructuredJsonSegments(fencedText), [
+    { kind: 'markdown', text: 'Here are the summary metrics:' },
+    {
+      kind: 'json',
+      value: { sample: 'S1', reads: 1200 },
+      raw: '{"sample":"S1","reads":1200}'
+    },
+    { kind: 'markdown', text: 'Review the table above.' }
+  ])
+
+  const escapedText = 'Result:\n\n{"note":"a } \\"}\\" b"}'
+  assert.deepEqual(splitStructuredJsonSegments(escapedText), [
+    { kind: 'markdown', text: 'Result:' },
+    {
+      kind: 'json',
+      value: { note: 'a } "}" b' },
+      raw: '{"note":"a } \\"}\\" b"}'
+    }
+  ])
+
+  const truncatedText = 'Specialist outcome: partial.\n\n{"originalQuestion":"unterminated'
+  assert.deepEqual(splitStructuredJsonSegments(truncatedText), [
+    { kind: 'markdown', text: truncatedText }
+  ])
+
+  const ordinaryMarkdown = [
+    'Set notation {1, 2} inline and footnote marker:',
+    '',
+    '[1]',
+    '',
+    '{}',
+    '',
+    '```python',
+    '{"a": 1}',
+    '```'
+  ].join('\n')
+  assert.deepEqual(splitStructuredJsonSegments(ordinaryMarkdown), [
+    { kind: 'markdown', text: ordinaryMarkdown }
+  ])
+
+  // CommonMark: 4-space indented fence-like line must not swallow following JSON
+  const indentedFenceBeforeJson = ['    ```', '', '{"ok": true, "items": [1, 2]}'].join('\n')
+  assert.deepEqual(splitStructuredJsonSegments(indentedFenceBeforeJson), [
+    { kind: 'markdown', text: '    ```' },
+    {
+      kind: 'json',
+      value: { ok: true, items: [1, 2] },
+      raw: '{"ok": true, "items": [1, 2]}'
+    }
+  ])
+
+  // Mismatched braces and large repeated bracket-prefixed prose stay fast and accurate
+  const prosePrefix = Array.from({ length: 1500 }, (_, i) => `[Step ${i}] running analysis`).join(
+    '\n'
+  )
+  const payload = { status: 'done', count: 1500 }
+  const bigMixed = `${prosePrefix}\n{]\n\n${JSON.stringify(payload)}`
+  const startMs = Date.now()
+  const bigSegments = splitStructuredJsonSegments(bigMixed)
+  assert.ok(Date.now() - startMs < 500, 'scanner must stay linear on large bracketed prose')
+  assert.equal(bigSegments.length, 2)
+  assert.equal(bigSegments[0].kind, 'markdown')
+  assert.deepEqual(bigSegments[1], {
+    kind: 'json',
+    value: payload,
+    raw: JSON.stringify(payload)
+  })
 })
 
 test('env_request tool description instructs bundling all packages in a single call', () => {

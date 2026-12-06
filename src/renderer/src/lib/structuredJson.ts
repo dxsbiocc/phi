@@ -31,6 +31,343 @@ export function parseStructuredJson(text: string): JsonContainer | null {
   }
 }
 
+export type StructuredContentSegment =
+  { kind: 'markdown'; text: string } | { kind: 'json'; value: JsonContainer; raw: string }
+
+type LineSpan = {
+  start: number
+  end: number
+  lineEnd: number
+}
+
+function scanLineSpans(text: string): LineSpan[] {
+  const lines: LineSpan[] = []
+  let start = 0
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]
+    if (ch !== '\n' && ch !== '\r') continue
+    const end = i
+    if (ch === '\r' && text[i + 1] === '\n') i++
+    lines.push({ start, end, lineEnd: i + 1 })
+    start = i + 1
+  }
+  if (start < text.length) {
+    lines.push({ start, end: text.length, lineEnd: text.length })
+  }
+  return lines
+}
+
+function isNonTrivialJsonContainer(value: JsonContainer): boolean {
+  if (Array.isArray(value)) {
+    return (
+      value.length >= 2 ||
+      value.some((item) => item !== null && typeof item === 'object' && !Array.isArray(item))
+    )
+  }
+  return Object.keys(value).length >= 1
+}
+
+function parseFenceOpen(
+  trimmedStart: string
+): { char: '`' | '~'; length: number; lang: string } | null {
+  const first = trimmedStart[0]
+  if (first !== '`' && first !== '~') return null
+  let length = 0
+  while (length < trimmedStart.length && trimmedStart[length] === first) {
+    length++
+  }
+  if (length < 3) return null
+  const info = trimmedStart.slice(length).trim()
+  if (first === '`' && info.includes('`')) return null
+  let langEnd = 0
+  while (langEnd < info.length && info[langEnd] !== ' ' && info[langEnd] !== '\t') {
+    langEnd++
+  }
+  return { char: first, length, lang: info.slice(0, langEnd).toLowerCase() }
+}
+
+function isFenceClose(trimmed: string, fenceChar: '`' | '~', minLength: number): boolean {
+  if (trimmed.length < minLength) return false
+  for (let i = 0; i < trimmed.length; i++) {
+    if (trimmed[i] !== fenceChar) return false
+  }
+  return true
+}
+
+function hasFenceIndent(text: string, line: LineSpan): boolean {
+  let spaces = 0
+  for (let i = line.start; i < line.end; i++) {
+    const ch = text[i]
+    if (ch === ' ') {
+      spaces++
+      if (spaces > 3) return false
+    } else if (ch === '\t') {
+      return false
+    } else {
+      return true
+    }
+  }
+  return false
+}
+
+function findFenceClose(
+  text: string,
+  lines: LineSpan[],
+  startLineIdx: number,
+  fenceChar: '`' | '~',
+  minLength: number
+): number {
+  for (let j = startLineIdx + 1; j < lines.length; j++) {
+    if (!hasFenceIndent(text, lines[j])) continue
+    const closeTrimmed = text.slice(lines[j].start, lines[j].end).trim()
+    if (isFenceClose(closeTrimmed, fenceChar, minLength)) return j
+  }
+  return -1
+}
+
+function advanceJsonString(text: string, startPos: number): number {
+  let escaped = false
+  for (let pos = startPos + 1; pos < text.length; pos++) {
+    const ch = text[pos]
+    if (escaped) {
+      escaped = false
+    } else if (ch === '\\') {
+      escaped = true
+    } else if (ch === '"') {
+      return pos
+    } else if (ch === '\n' || ch === '\r') {
+      return -1
+    }
+  }
+  return -1
+}
+
+function isJsonWhitespace(ch: string): boolean {
+  return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r'
+}
+
+function isValidJsonContainerStart(text: string, openOffset: number): boolean {
+  const open = text[openOffset]
+  let pos = openOffset + 1
+  while (pos < text.length && isJsonWhitespace(text[pos])) pos++
+  if (pos >= text.length) return false
+  const next = text[pos]
+  if (open === '{') return next === '"' || next === '}'
+  return (
+    next === '"' ||
+    next === '{' ||
+    next === '[' ||
+    next === ']' ||
+    next === '-' ||
+    next === 't' ||
+    next === 'f' ||
+    next === 'n' ||
+    (next >= '0' && next <= '9')
+  )
+}
+
+function matchJsonKeywordEnd(text: string, pos: number): number {
+  const ch = text[pos]
+  if (ch === 't' && text.startsWith('true', pos)) return pos + 3
+  if (ch === 'f' && text.startsWith('false', pos)) return pos + 4
+  if (ch === 'n' && text.startsWith('null', pos)) return pos + 3
+  return -1
+}
+
+function isJsonNumberOrPunct(ch: string): boolean {
+  return (
+    ch === ':' ||
+    ch === ',' ||
+    ch === '-' ||
+    ch === '+' ||
+    ch === '.' ||
+    ch === 'e' ||
+    ch === 'E' ||
+    (ch >= '0' && ch <= '9') ||
+    isJsonWhitespace(ch)
+  )
+}
+
+function advanceJsonValueChar(
+  text: string,
+  pos: number,
+  stack: Array<'}' | ']'>
+): { nextPos: number; done: boolean } | null {
+  const ch = text[pos]
+  if (ch === '"') {
+    const end = advanceJsonString(text, pos)
+    return end === -1 ? null : { nextPos: end, done: false }
+  }
+  if (ch === '{' || ch === '[') {
+    stack.push(ch === '{' ? '}' : ']')
+    return { nextPos: pos, done: false }
+  }
+  if (ch === '}' || ch === ']') {
+    if (stack.pop() !== ch) return null
+    return { nextPos: pos, done: stack.length === 0 }
+  }
+  if (ch === 't' || ch === 'f' || ch === 'n') {
+    const end = matchJsonKeywordEnd(text, pos)
+    return end === -1 ? null : { nextPos: end, done: false }
+  }
+  return isJsonNumberOrPunct(ch) ? { nextPos: pos, done: false } : null
+}
+
+function findBalancedJsonEnd(
+  text: string,
+  lines: LineSpan[],
+  startLineIdx: number,
+  openOffset: number
+): { closeOffset: number; closeLineIdx: number } | null {
+  if (!isValidJsonContainerStart(text, openOffset)) return null
+  const stack: Array<'}' | ']'> = []
+  let closeLineIdx = startLineIdx
+
+  for (let pos = openOffset; pos < text.length; pos++) {
+    while (closeLineIdx < lines.length && pos >= lines[closeLineIdx].lineEnd) {
+      closeLineIdx++
+    }
+    const step = advanceJsonValueChar(text, pos, stack)
+    if (!step) return null
+    pos = step.nextPos
+    if (step.done) return { closeOffset: pos, closeLineIdx }
+  }
+  return null
+}
+
+function tryScanFencedBlock(
+  text: string,
+  lines: LineSpan[],
+  lineIdx: number,
+  trimmedStart: string
+): { nextLineIdx: number; jsonSegment: StructuredContentSegment | null } | null {
+  if (!hasFenceIndent(text, lines[lineIdx])) return null
+  const fence = parseFenceOpen(trimmedStart)
+  if (!fence) return null
+
+  const closeIdx = findFenceClose(text, lines, lineIdx, fence.char, fence.length)
+  if (closeIdx === -1) {
+    return { nextLineIdx: lines.length, jsonSegment: null }
+  }
+  if (fence.lang !== 'json') {
+    return { nextLineIdx: closeIdx + 1, jsonSegment: null }
+  }
+  const bodyStart = lines[lineIdx + 1]?.start ?? lines[lineIdx].lineEnd
+  const body = text.slice(bodyStart, lines[closeIdx].start)
+  const parsed = parseStructuredJson(body)
+  if (!parsed || !isNonTrivialJsonContainer(parsed)) {
+    return { nextLineIdx: closeIdx + 1, jsonSegment: null }
+  }
+  return {
+    nextLineIdx: closeIdx + 1,
+    jsonSegment: { kind: 'json', value: parsed, raw: body.trim() }
+  }
+}
+
+function tryScanUnfencedJsonBlock(
+  text: string,
+  lines: LineSpan[],
+  lineIdx: number,
+  trimmedStart: string
+): { nextLineIdx: number; jsonSegment: StructuredContentSegment } | null {
+  if (!trimmedStart.startsWith('{') && !trimmedStart.startsWith('[')) return null
+
+  const openOffset = lines[lineIdx].end - trimmedStart.length
+  const balanced = findBalancedJsonEnd(text, lines, lineIdx, openOffset)
+  if (!balanced) return null
+
+  const trailing = text.slice(balanced.closeOffset + 1, lines[balanced.closeLineIdx].end)
+  if (trailing.trim() !== '') return null
+
+  const candidate = text.slice(openOffset, balanced.closeOffset + 1)
+  const parsed = parseStructuredJson(candidate)
+  if (!parsed || !isNonTrivialJsonContainer(parsed)) return null
+
+  return {
+    nextLineIdx: balanced.closeLineIdx + 1,
+    jsonSegment: { kind: 'json', value: parsed, raw: candidate.trim() }
+  }
+}
+
+function flushMarkdownSlice(
+  text: string,
+  lines: LineSpan[],
+  startLine: number,
+  endLineExclusive: number,
+  segments: StructuredContentSegment[]
+): void {
+  let first = startLine
+  let last = endLineExclusive - 1
+  while (first <= last && text.slice(lines[first].start, lines[first].end).trim() === '') {
+    first++
+  }
+  while (last >= first && text.slice(lines[last].start, lines[last].end).trim() === '') {
+    last--
+  }
+  if (first > last) return
+  const slice = text.slice(lines[first].start, lines[last].end)
+  const prev = segments[segments.length - 1]
+  if (prev && prev.kind === 'markdown') {
+    prev.text = `${prev.text}\n\n${slice}`
+  } else {
+    segments.push({ kind: 'markdown', text: slice })
+  }
+}
+
+/**
+ * Splits mixed markdown/JSON content into ordered markdown and structured JSON segments
+ * using a single-pass line scanner over fenced `json` blocks and unfenced block-level JSON.
+ */
+export function splitStructuredJsonSegments(text: string): StructuredContentSegment[] {
+  if (!text) return []
+
+  const whole = parseStructuredJson(text)
+  if (whole) {
+    return [{ kind: 'json', value: whole, raw: text.trim() }]
+  }
+
+  const lines = scanLineSpans(text)
+  const segments: StructuredContentSegment[] = []
+  let mdStartLine = 0
+  let foundJson = false
+
+  let i = 0
+  while (i < lines.length) {
+    const trimmedStart = text.slice(lines[i].start, lines[i].end).trimStart()
+
+    const fenced = tryScanFencedBlock(text, lines, i, trimmedStart)
+    if (fenced) {
+      if (fenced.jsonSegment) {
+        flushMarkdownSlice(text, lines, mdStartLine, i, segments)
+        segments.push(fenced.jsonSegment)
+        foundJson = true
+        mdStartLine = fenced.nextLineIdx
+      }
+      i = fenced.nextLineIdx
+      continue
+    }
+
+    const unfenced = tryScanUnfencedJsonBlock(text, lines, i, trimmedStart)
+    if (unfenced) {
+      flushMarkdownSlice(text, lines, mdStartLine, i, segments)
+      segments.push(unfenced.jsonSegment)
+      foundJson = true
+      i = unfenced.nextLineIdx
+      mdStartLine = i
+      continue
+    }
+
+    i++
+  }
+
+  if (!foundJson) {
+    return [{ kind: 'markdown', text }]
+  }
+
+  flushMarkdownSlice(text, lines, mdStartLine, lines.length, segments)
+  return segments
+}
+
 export function jsonContainerSummary(value: JsonContainer): {
   kind: 'object' | 'array'
   count: number
