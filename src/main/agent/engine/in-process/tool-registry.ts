@@ -240,7 +240,7 @@ export async function createSessionToolRegistry(deps: {
   // the specialists' own tool functions, so internal catalogs and query tools
   // stay out of the main conversation. Definitions come from the main process's scan.
   // A failed listing is logged and registers nothing; it must not block the session.
-  let skillTools = await loadSkillScriptTools(cwd)
+  let skillTools = await loadSkillScriptTools(cwd, undefined, sessionId)
   resourceSnapshot.skillScriptToolsAvailable = skillTools !== undefined
   resourceSnapshot.agentParentEnvironmentBound = Boolean(environmentBinding)
   const mainSkillTools = skillTools

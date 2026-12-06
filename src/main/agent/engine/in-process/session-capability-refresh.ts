@@ -96,7 +96,7 @@ export function createSessionCapabilityRefreshHandler(deps: {
           await parentRef.current?.session.refreshSkills()
         },
         refreshTools: async (refreshSignal) => {
-          const refreshed = await loadSkillScriptTools(cwd)
+          const refreshed = await loadSkillScriptTools(cwd, undefined, sessionId)
           if (!refreshed) throw new Error('无法读取已安装模块的脚本工具')
           refreshSignal?.throwIfAborted()
           setSkillTools(refreshed)

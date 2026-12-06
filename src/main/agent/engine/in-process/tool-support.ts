@@ -98,19 +98,27 @@ export function isScriptToolDescriptor(value: unknown): value is ScriptToolDescr
 
 export async function loadSkillScriptTools(
   cwd: string,
-  remote?: { runtimeSessionId: string; sessionId: string; projectId: string }
+  remote?: { runtimeSessionId: string; sessionId: string; projectId: string },
+  sessionId?: string
 ): Promise<ScriptToolDescriptor[] | undefined> {
   try {
-    const result = await requestHost('skills.scriptTools', {
-      cwd,
-      ...(remote
-        ? {
-            runtimeSessionId: remote.runtimeSessionId,
-            remoteSessionId: remote.sessionId,
-            projectId: remote.projectId
-          }
-        : {})
-    })
+    const originSessionId = sessionId ?? remote?.runtimeSessionId
+    const result = await requestHost(
+      'skills.scriptTools',
+      {
+        cwd,
+        ...(remote
+          ? {
+              runtimeSessionId: remote.runtimeSessionId,
+              remoteSessionId: remote.sessionId,
+              projectId: remote.projectId
+            }
+          : sessionId
+            ? { runtimeSessionId: sessionId }
+            : {})
+      },
+      originSessionId ? { originSessionId } : undefined
+    )
     if (!isRecord(result) || !Array.isArray(result.tools)) {
       throw new Error('skills.scriptTools returned an unexpected result')
     }
