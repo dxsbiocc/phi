@@ -79,8 +79,12 @@ test('General run conversations show the Greek symbol with their named avatar', 
   assert.match(cardHtml, /alt="Gamma"/)
   assert.match(cardHtml, /aria-label="Open Gamma conversation"/)
   assert.doesNotMatch(cardHtml, /Delegated to.*Gamma/)
+  assert.match(cardHtml, /data-agent-name="Gamma"/)
+  assert.doesNotMatch(cardHtml, /title="Gamma"/)
   assert.match(sessionHtml, /alt="Gamma"/)
-  assert.match(sessionHtml, /title="Gamma">γ <style/)
+  assert.match(sessionHtml, /data-agent-name="Gamma"/)
+  assert.match(sessionHtml, />γ <style/)
+  assert.doesNotMatch(sessionHtml, /title="Gamma"/)
 })
 
 test('running headers expose the loader label without visible status text, while done headers do not', () => {
@@ -308,4 +312,18 @@ test('structured JSON final reports render with the JSON viewer instead of plain
     finalReport: 'Plain markdown summary without JSON.'
   })
   assert.doesNotMatch(proseHtml, /data-phi-structured-json="true"/)
+
+  const mixedHtml = render({
+    agentName: 'ScientificAudit',
+    status: 'done',
+    finalReport:
+      'Specialist outcome: partial.\n\n' +
+      JSON.stringify({
+        originalQuestion: 'Check differential expression',
+        status: 'partial',
+        counts: [10, 20]
+      })
+  })
+  assert.match(mixedHtml, /Specialist outcome: partial\./)
+  assert.match(mixedHtml, /data-phi-structured-json="true"/)
 })

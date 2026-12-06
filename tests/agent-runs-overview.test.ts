@@ -113,7 +113,9 @@ test('a General overview row shows its avatar and symbol with the English name r
   )
 
   assert.match(markup, /alt="Gamma"/)
-  assert.match(markup, /title="Gamma"/)
+  assert.match(markup, /data-agent-name="Gamma"/)
+  assert.match(markup, /aria-label="/)
+  assert.doesNotMatch(markup, /title=/)
   assert.match(markup, />γ</)
   assert.doesNotMatch(markup, />Gamma</)
 })

@@ -70,7 +70,7 @@ test('a General run tab shows its avatar and symbol while retaining the English 
     )
   )
 
-  assert.match(markup, /title="Gamma"/)
+  assert.doesNotMatch(markup, /title="Gamma"/)
   assert.match(markup, /aria-label="Gamma"/)
   assert.match(markup, /alt="Gamma"/)
   assert.match(markup, />γ</)

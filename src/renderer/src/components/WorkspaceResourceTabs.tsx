@@ -96,7 +96,7 @@ export function WorkspaceResourceTabs({
             data-phi-workspace-resource-tab={selected ? 'active' : 'inactive'}
             data-phi-workspace-resource-kind={tab.kind}
             data-phi-workspace-resource-key={tab.key}
-            title={tab.kind === 'subagent' ? title : (tab.subtitle ?? title)}
+            title={tab.kind === 'subagent' ? undefined : (tab.subtitle ?? title)}
             aria-label={tab.kind === 'subagent' ? title : undefined}
             onClick={() => {
               if (!selected) onSelect(tab)

@@ -77,7 +77,7 @@ export default function SubagentSessionView({
           variant="caption"
           color="text.secondary"
           aria-live="polite"
-          title={item.agentName}
+          data-agent-name={item.agentName}
         >
           {agentDisplayLabel(item.agentName)}
           {isRunning ? (

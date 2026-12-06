@@ -9,7 +9,6 @@ import {
   IconButton,
   Paper,
   Popper,
-  Tooltip,
   Typography
 } from '@mui/material'
 import { memo, useEffect, useMemo, useState, type ReactNode } from 'react'
@@ -114,7 +113,7 @@ export function AgentRunRow({
               <Typography
                 variant="body2"
                 noWrap
-                title={run.agentName}
+                data-agent-name={run.agentName}
                 sx={{ fontWeight: 600, color: 'text.primary' }}
               >
                 {displayName}
@@ -128,13 +127,7 @@ export function AgentRunRow({
                 />
               ) : null}
             </Box>
-            <Typography
-              variant="caption"
-              component="div"
-              noWrap
-              sx={{ color: 'text.secondary' }}
-              title={run.task}
-            >
+            <Typography variant="caption" component="div" noWrap sx={{ color: 'text.secondary' }}>
               {run.task || chatCopy.noTaskDescription}
             </Typography>
             <Typography
@@ -151,7 +144,6 @@ export function AgentRunRow({
                 component="div"
                 noWrap
                 sx={{ color: 'text.secondary', fontFamily: 'var(--font-mono)' }}
-                title={wrapperDetail}
               >
                 {wrapperDetail}
               </Typography>
@@ -159,19 +151,15 @@ export function AgentRunRow({
           </Box>
         </ButtonBase>
         {run.control ? (
-          <Tooltip title={chatCopy.stopThisAgent} enterDelay={400}>
-            <span>
-              <IconButton
-                size="small"
-                aria-label={chatCopy.stopValue(run.agentName)}
-                disabled={stopping}
-                onClick={stop}
-                sx={{ width: 28, height: 28, color: 'error.main' }}
-              >
-                <StopIcon sx={{ fontSize: 14 }} />
-              </IconButton>
-            </span>
-          </Tooltip>
+          <IconButton
+            size="small"
+            aria-label={chatCopy.stopValue(run.agentName)}
+            disabled={stopping}
+            onClick={stop}
+            sx={{ width: 28, height: 28, color: 'error.main' }}
+          >
+            <StopIcon sx={{ fontSize: 14 }} />
+          </IconButton>
         ) : null}
       </Box>
       {error ? (

@@ -94,7 +94,7 @@ function AgentExecutionCard({
           component="div"
           variant="body2"
           noWrap
-          title={item.agentName}
+          data-agent-name={item.agentName}
           sx={{ color: 'text.primary' }}
         >
           {chatCopy.delegatedTo} {displayName}
