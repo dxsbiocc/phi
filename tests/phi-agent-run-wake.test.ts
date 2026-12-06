@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { AgentRunRegistry } from '../src/main/agent/agents/registry'
 import { buildAgentRunTools } from '../src/main/agent/agents/run-tools'
+import { subscribeToAgentRunNotices } from '../src/main/agent/engine/in-process/agent-run-notices'
 
 import {
   AGENT_RUN_HOST_METHODS,
@@ -748,4 +749,159 @@ test('native agent notifications follow live language without changing event IDs
   assert.deepEqual(events[1], events[2])
   assert.ok(calls.sent.every((item) => item.eventId === 'e1'))
   assert.ok(calls.notifications.every((item) => item.body.includes('align reads')))
+})
+
+test('subscribeToAgentRunNotices serializes step and finished per run while keeping different runs concurrent', async () => {
+  const registry = new AgentRunRegistry()
+  const order: string[] = []
+  let releaseRun1Step!: () => void
+  const run1StepPending = new Promise<void>((resolve) => {
+    releaseRun1Step = resolve
+  })
+  let run1FinishedDone!: () => void
+  const run1Finished = new Promise<void>((resolve) => {
+    run1FinishedDone = resolve
+  })
+  let run2FinishedDone!: () => void
+  const run2Finished = new Promise<void>((resolve) => {
+    run2FinishedDone = resolve
+  })
+
+  const unsubscribe = subscribeToAgentRunNotices({
+    registry,
+    sessionId: 'runtime-1',
+    requestHost: async (method, params) => {
+      const payload = params as { run?: { id?: string }; runId?: string }
+      const runId = payload.run?.id ?? payload.runId ?? 'unknown'
+      order.push(`start:${runId}:${method}`)
+      if (runId === 'run_1' && method === AGENT_RUN_HOST_METHODS.step) {
+        await run1StepPending
+      }
+      order.push(`end:${runId}:${method}`)
+      if (runId === 'run_1' && method === AGENT_RUN_HOST_METHODS.finished) run1FinishedDone()
+      if (runId === 'run_2' && method === AGENT_RUN_HOST_METHODS.finished) run2FinishedDone()
+    }
+  })
+
+  try {
+    const first = registry.launch({
+      agent: 'Wrapper',
+      task: 'one',
+      background: true,
+      runner: async ({ onToolStep }) => {
+        onToolStep?.({ id: 's1', toolName: 'bash', status: 'running' })
+        return { text: 'done 1', toolCalls: 1 }
+      }
+    })
+    const second = registry.launch({
+      agent: 'Wrapper',
+      task: 'two',
+      background: true,
+      runner: async () => ({ text: 'done 2', toolCalls: 0 })
+    })
+
+    await Promise.all([first.done, second.done])
+    await run2Finished
+
+    // run_2 finished without waiting for run_1's slow step, while run_1's finished has not started yet.
+    assert.ok(order.includes(`end:run_2:${AGENT_RUN_HOST_METHODS.finished}`))
+    assert.equal(order.includes(`start:run_1:${AGENT_RUN_HOST_METHODS.finished}`), false)
+
+    releaseRun1Step()
+    await run1Finished
+
+    assert.ok(
+      order.indexOf(`end:run_1:${AGENT_RUN_HOST_METHODS.step}`) <
+        order.indexOf(`start:run_1:${AGENT_RUN_HOST_METHODS.finished}`),
+      `expected run_1 step to finish before run_1 finished started, got ${JSON.stringify(order)}`
+    )
+  } finally {
+    unsubscribe()
+  }
+})
+
+test('subscribeToAgentRunNotices isolates a rejected step request so finished still delivers', async () => {
+  const registry = new AgentRunRegistry()
+  const delivered: string[] = []
+  let finishedSeen!: () => void
+  const finishedPromise = new Promise<void>((resolve) => {
+    finishedSeen = resolve
+  })
+
+  const unsubscribe = subscribeToAgentRunNotices({
+    registry,
+    sessionId: 'runtime-1',
+    requestHost: async (method) => {
+      if (method === AGENT_RUN_HOST_METHODS.step) {
+        throw new Error('transient IPC error')
+      }
+      delivered.push(method)
+      if (method === AGENT_RUN_HOST_METHODS.finished) finishedSeen()
+    }
+  })
+
+  try {
+    const run = registry.launch({
+      agent: 'Wrapper',
+      task: 'recover',
+      background: true,
+      runner: async ({ onToolStep }) => {
+        onToolStep?.({ id: 's1', toolName: 'read', status: 'running' })
+        return { text: 'done', toolCalls: 1 }
+      }
+    })
+    await run.done
+    await finishedPromise
+    assert.deepEqual(delivered, [AGENT_RUN_HOST_METHODS.finished])
+  } finally {
+    unsubscribe()
+  }
+})
+
+test('a cancelled run persists whitelisted cancelActor and redacted bounded cancelReason on card and finish events', async () => {
+  const { calls, handlers } = harness()
+  const longReason = `Stopped because key sk-secret999 ${'x'.repeat(300)}`
+  await handlers[AGENT_RUN_HOST_METHODS.finished](
+    finishedParams({
+      toolCallId: 'call-11',
+      state: 'cancelled',
+      report: undefined,
+      error: 'The Wrapper agent was cancelled.',
+      cancelActor: 'main_agent',
+      cancelReason: longReason
+    })
+  )
+
+  const completion = calls.appended
+    .map((entry) => entry.event)
+    .find((event) => event.type === 'agent_execution_completed')
+  const finished = calls.appended
+    .map((entry) => entry.event)
+    .find((event) => event.type === 'agent_run_finished') as unknown as AgentRunFinishedEvent
+
+  assert.ok(completion)
+  assert.equal(completion.cancelled, true)
+  assert.equal(completion.cancelActor, 'main_agent')
+  assert.equal(typeof completion.cancelReason, 'string')
+  assert.doesNotMatch(String(completion.cancelReason), /sk-secret999/)
+  assert.ok(String(completion.cancelReason).length <= 240)
+  assert.equal(finished.cancelActor, 'main_agent')
+  assert.equal(finished.cancelReason, completion.cancelReason)
+
+  // Unknown cancelActor values are ignored rather than trusted.
+  const { calls: invalidCalls, handlers: invalidHandlers } = harness()
+  await invalidHandlers[AGENT_RUN_HOST_METHODS.finished](
+    finishedParams({
+      toolCallId: 'call-12',
+      state: 'cancelled',
+      report: undefined,
+      cancelActor: 'untrusted_actor',
+      cancelReason: '   '
+    })
+  )
+  const invalidCompletion = invalidCalls.appended
+    .map((entry) => entry.event)
+    .find((event) => event.type === 'agent_execution_completed')
+  assert.equal(invalidCompletion?.cancelActor, undefined)
+  assert.equal(invalidCompletion?.cancelReason, undefined)
 })

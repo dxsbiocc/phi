@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { AgentRunRegistry } from '../src/main/agent/agents/registry'
+import { AgentRunRegistry, type AgentRunCancelActor } from '../src/main/agent/agents/registry'
 import {
   failedResearchReport,
   readScientificHandoff,
   summarizeSpecialistRuntimeError
 } from '../src/main/agent/agents/research-handoff'
-import { AgentTimeoutError } from '../src/main/agent/agents/runner'
+import { AgentCancelledError, AgentTimeoutError } from '../src/main/agent/agents/runner'
 import {
   createReadOffsetCompatExtension,
   rewriteReadOffsetInput
@@ -363,4 +363,100 @@ test('createReadOffsetCompatExtension hooks tool_call for read only', () => {
     undefined
   )
   assert.equal(handler({ toolName: 'read', input: { path: 'methods.md' } }), undefined)
+})
+
+test('failedResearchReport maps trusted cancelActor values deterministically and preserves default copy', () => {
+  const expected: Array<[AgentRunCancelActor | undefined, string]> = [
+    [undefined, 'The specialist was cancelled before a scientific answer could be returned.'],
+    [
+      'user',
+      'The specialist was cancelled by the user before a scientific answer could be returned.'
+    ],
+    [
+      'main_agent',
+      'The specialist was cancelled by the main agent before a scientific answer could be returned.'
+    ],
+    [
+      'session_abort',
+      'The specialist was cancelled because the parent session stopped before a scientific answer could be returned.'
+    ],
+    [
+      'session_dispose',
+      'The specialist was cancelled because the parent session stopped before a scientific answer could be returned.'
+    ],
+    [
+      'parent_signal',
+      'The specialist was cancelled because the parent session stopped before a scientific answer could be returned.'
+    ]
+  ]
+
+  for (const [actor, answer] of expected) {
+    const report = failedResearchReport(QUESTION, true, undefined, actor)
+    assert.deepEqual(JSON.parse(report.text), {
+      originalQuestion: QUESTION,
+      status: 'failed',
+      missingInputs: [],
+      answer
+    })
+    assert.deepEqual(readScientificHandoff(report.text, QUESTION, 'failed'), report)
+  }
+
+  // Untrusted runtime values fall back to the default cancellation message.
+  const untrusted = failedResearchReport(
+    QUESTION,
+    true,
+    undefined,
+    'injected prose' as unknown as AgentRunCancelActor
+  )
+  assert.equal(
+    JSON.parse(untrusted.text).answer,
+    'The specialist was cancelled before a scientific answer could be returned.'
+  )
+})
+
+test('AgentRunRegistry attributes cancelled research handoffs by cancelActor without leaking cancelReason', async () => {
+  const registry = new AgentRunRegistry()
+  const startResearch = (signal?: AbortSignal): ReturnType<AgentRunRegistry['launch']> =>
+    registry.launch({
+      agent: 'Wrapper',
+      background: !signal,
+      researchQuestion: QUESTION,
+      task: 'Run differential expression analysis',
+      ...(signal ? { signal } : {}),
+      runner: async ({ signal: runSignal }) =>
+        await new Promise((_, reject) => {
+          runSignal?.addEventListener('abort', () => reject(new AgentCancelledError('Wrapper')), {
+            once: true
+          })
+        })
+    })
+
+  const byUser = startResearch()
+  registry.stop(byUser.id, { actor: 'user', reason: 'SECRET_REASON_DO_NOT_INJECT' })
+  const userSnap = await byUser.done
+  assert.equal(userSnap.cancelActor, 'user')
+  assert.equal(userSnap.cancelReason, 'SECRET_REASON_DO_NOT_INJECT')
+  assert.equal(
+    JSON.parse(userSnap.report!).answer,
+    'The specialist was cancelled by the user before a scientific answer could be returned.'
+  )
+  assert.doesNotMatch(userSnap.report!, /SECRET_REASON_DO_NOT_INJECT/)
+
+  const byMain = startResearch()
+  registry.stop(byMain.id, { actor: 'main_agent', reason: 'superseded' })
+  const mainSnap = await byMain.done
+  assert.equal(
+    JSON.parse(mainSnap.report!).answer,
+    'The specialist was cancelled by the main agent before a scientific answer could be returned.'
+  )
+
+  const ac = new AbortController()
+  const byParent = startResearch(ac.signal)
+  ac.abort()
+  const parentSnap = await byParent.done
+  assert.equal(parentSnap.cancelActor, 'parent_signal')
+  assert.equal(
+    JSON.parse(parentSnap.report!).answer,
+    'The specialist was cancelled because the parent session stopped before a scientific answer could be returned.'
+  )
 })

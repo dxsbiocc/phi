@@ -1,4 +1,10 @@
-import { agentRunDisplayName, isFinalAgentRunState, type AgentRunRegistry } from './registry'
+import {
+  agentRunDisplayName,
+  isAgentRunCancelActor,
+  isFinalAgentRunState,
+  type AgentRunCancelCause,
+  type AgentRunRegistry
+} from './registry'
 
 import { isRecord } from '../../../shared/guards'
 
@@ -36,6 +42,13 @@ export async function controlAgentRun(
   if (isFinalAgentRunState(run.state)) {
     throw new Error(`Run ${runId} (${agentRunDisplayName(run)}) has already finished.`)
   }
-  registry.stop(runId)
+  const rawActor = isRecord(params) ? params.cancelActor : undefined
+  const rawReason = isRecord(params) ? params.cancelReason : undefined
+  const reason = typeof rawReason === 'string' && rawReason.trim() ? rawReason.trim() : undefined
+  const cause: AgentRunCancelCause = {
+    actor: isAgentRunCancelActor(rawActor) ? rawActor : 'user',
+    ...(reason ? { reason } : {})
+  }
+  registry.stop(runId, cause)
   return { ok: true }
 }

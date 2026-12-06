@@ -358,20 +358,38 @@ export function subscribeToAgentRunNotices(options: {
   sessionId: string
   requestHost: HostRequester
 }): () => void {
-  return options.registry.subscribe({
+  const queues = new Map<string, Promise<void>>()
+
+  const enqueue = (runId: string, send: () => Promise<unknown>): void => {
+    const invoke = (): Promise<unknown> => {
+      try {
+        return Promise.resolve(send())
+      } catch (error) {
+        return Promise.reject(error)
+      }
+    }
+    const previous = queues.get(runId)
+    const release = (): void => {
+      if (queues.get(runId) === next) queues.delete(runId)
+    }
+    const next = (previous ? previous.then(invoke) : invoke()).then(release, release)
+    queues.set(runId, next)
+  }
+
+  const unsubscribe = options.registry.subscribe({
     onFinish: (run) => {
       if (!run.background) return
-      void options
-        .requestHost(AGENT_RUN_HOST_METHODS.finished, {
+      enqueue(run.id, () =>
+        options.requestHost(AGENT_RUN_HOST_METHODS.finished, {
           originSessionId: options.sessionId,
           run
         })
-        .catch(() => undefined)
+      )
     },
     onStep: (run, step) => {
       if (!run.background || isHostRun(run)) return
-      void options
-        .requestHost(AGENT_RUN_HOST_METHODS.step, {
+      enqueue(run.id, () =>
+        options.requestHost(AGENT_RUN_HOST_METHODS.step, {
           originSessionId: options.sessionId,
           run: {
             id: run.id,
@@ -381,16 +399,21 @@ export function subscribeToAgentRunNotices(options: {
           },
           step
         })
-        .catch(() => undefined)
+      )
     },
     onReported: (run) => {
       if (!run.background || isHostRun(run)) return
-      void options
-        .requestHost(AGENT_RUN_HOST_METHODS.reported, {
+      enqueue(run.id, () =>
+        options.requestHost(AGENT_RUN_HOST_METHODS.reported, {
           originSessionId: options.sessionId,
           runId: run.id
         })
-        .catch(() => undefined)
+      )
     }
   })
+
+  return () => {
+    unsubscribe()
+    queues.clear()
+  }
 }

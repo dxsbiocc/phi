@@ -194,10 +194,13 @@ function agentStepFromTimelineEvent(message: {
   }
 }
 
-function mergeAgentStep(
+export function mergeAgentStep(
   current: AgentExecutionStep | undefined,
   incoming: Partial<AgentExecutionStep> & Pick<AgentExecutionStep, 'id' | 'toolName' | 'status'>
 ): AgentExecutionStep {
+  if (current && current.status !== 'running' && incoming.status === 'running') {
+    return current
+  }
   const createdAt = incoming.createdAt ?? current?.createdAt
   const completedAt = incoming.completedAt ?? current?.completedAt
   const mergedDurationMs =
@@ -228,6 +231,25 @@ function mergeAgentStep(
       : {}),
     ...((incoming.error ?? current?.error) ? { error: incoming.error ?? current?.error } : {})
   }
+}
+
+export function settleOpenAgentSteps(
+  steps: AgentExecutionStep[],
+  completedAt?: string,
+  terminalStatus: 'done' | 'error' = 'error'
+): AgentExecutionStep[] {
+  if (!steps.some((step) => step.status === 'running')) return steps
+  return steps.map((step) => {
+    if (step.status !== 'running') return step
+    const stepCompletedAt = step.completedAt ?? completedAt
+    const durationMs = step.durationMs ?? durationBetween(step.createdAt, stepCompletedAt)
+    return {
+      ...step,
+      status: terminalStatus,
+      ...completedAtField(stepCompletedAt),
+      ...(durationMs !== undefined ? { durationMs } : {})
+    }
+  })
 }
 
 type AgentRunRefMessage = { agentRunId?: unknown; agentSessionId?: unknown }
@@ -317,13 +339,28 @@ export function applyAgentStepTimelineEvent(
   const index = ensureAgentExecution(items, message)
   const current = items[index]
   if (current.role !== 'agent_execution') return
+  if (current.status !== 'running' && incoming.status === 'running') return index
   const stepIndex = current.steps.findIndex((step) => step.id === incoming.id)
-  const steps =
-    stepIndex >= 0
-      ? current.steps.map((step, currentIndex) =>
-          currentIndex === stepIndex ? mergeAgentStep(step, incoming) : step
-        )
-      : [...current.steps, mergeAgentStep(undefined, incoming)]
+  if (stepIndex >= 0) {
+    const existing = current.steps[stepIndex]
+    const merged = mergeAgentStep(existing, incoming)
+    if (merged === existing) {
+      const runRefs = agentRunRefFields(message)
+      const hasNewRunRefs =
+        (runRefs.agentRunId !== undefined && runRefs.agentRunId !== current.agentRunId) ||
+        (runRefs.agentSessionId !== undefined && runRefs.agentSessionId !== current.agentSessionId)
+      if (hasNewRunRefs) {
+        items[index] = { ...current, ...runRefs }
+      }
+      return index
+    }
+    const steps = current.steps.map((step, currentIndex) =>
+      currentIndex === stepIndex ? merged : step
+    )
+    items[index] = { ...current, ...agentRunRefFields(message), steps }
+    return index
+  }
+  const steps = [...current.steps, mergeAgentStep(undefined, incoming)]
   items[index] = { ...current, ...agentRunRefFields(message), steps }
   return index
 }
@@ -356,12 +393,15 @@ export function applyAgentCompletedTimelineEvent(
     typeof message.durationMs === 'number' && Number.isFinite(message.durationMs)
       ? Math.max(0, message.durationMs)
       : durationBetween(current.createdAt, message.createdAt)
+  const terminalStatus: 'done' | 'error' =
+    message.isError || message.cancelled === true ? 'error' : 'done'
   items[index] = {
     ...current,
     ...agentRunRefFields(message),
     ...(message.hiddenFromTranscript === true ? { hiddenFromTranscript: true } : {}),
     agentName: message.agentName ?? current.agentName,
     status: message.isError ? 'error' : 'done',
+    steps: settleOpenAgentSteps(current.steps, message.createdAt, terminalStatus),
     // A stopped run is not a failure: do not surface the recovery reason as an error.
     ...(message.cancelled === true ? { cancelled: true, error: undefined } : {}),
     ...(typeof message.finalReport === 'string'

@@ -55,11 +55,15 @@ function liveRuntimeSessionId(
   return sessionKeys.runtimeSessionIdForPhiSession(phiSessionId, (id) => engine.sessions.has(id))
 }
 
+const ACTIVE_AGENT_RUN_STATES = new Set(['accepted', 'started', 'queued', 'running'])
+
 function isActiveBackgroundAgentRun(value: unknown, runtimeSessionId: string): boolean {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
   const run = value as Record<string, unknown>
   return (
-    run.agentSessionId === runtimeSessionId && (run.state === 'queued' || run.state === 'running')
+    run.agentSessionId === runtimeSessionId &&
+    typeof run.state === 'string' &&
+    ACTIVE_AGENT_RUN_STATES.has(run.state)
   )
 }
 

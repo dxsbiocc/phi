@@ -28,6 +28,7 @@ import { buildAgentRunTools } from '../src/main/agent/agents/run-tools'
 import { buildAgentTool, type AgentRunner } from '../src/main/agent/agents/tool'
 import type { PhiAgentDefinition } from '../src/main/agent/agents/definition'
 import { subscribeToAgentRunNotices } from '../src/main/agent/engine/in-process/agent-run-notices'
+import { KernelAgentRunCoordinator } from '../src/kernel/agent-runs/coordinator'
 
 const WRAPPER: PhiAgentDefinition = {
   name: 'Wrapper',
@@ -225,9 +226,11 @@ test('host origin is retained and suppresses progress/report notices but not com
   const toolRun = launch(registry, runner, { background: true })
   await toolRun.done
   registry.markReported(toolRun.id)
+  await tick()
   const hostRun = launch(registry, runner, { background: true, origin: 'host' })
   const hostSnapshot = await hostRun.done
   registry.markReported(hostRun.id)
+  await tick()
 
   assert.equal(hostSnapshot.origin, 'host')
   assert.deepEqual(
@@ -1126,4 +1129,127 @@ test('a time the event already carries is used as it is', async () => {
   })({ task: 'go', onToolStep: (step) => steps.push(step) })
   assert.equal(steps[0].createdAt, '2026-01-01T00:00:00.000Z')
   assert.equal(steps[1].completedAt, '2026-01-01T00:00:03.000Z')
+})
+
+// ── structured cancellation attribution ──────────────────────────────────
+
+test('cancellation attribution records actor and trimmed bounded reason across all cancel paths', async () => {
+  const registry = new AgentRunRegistry()
+  const control = controlledRunner()
+
+  // 1. agent_stop -> actor: 'main_agent' with optional trimmed & clamped reason
+  const runMain = launch(registry, control.runner, { background: true })
+  await tick()
+  const stopTool = toolByName(registry, 'agent_stop')
+  const longReason = `  superseded by new analysis ${'a'.repeat(300)}  `
+  const stopped = await executeTool(stopTool, 'c1', { id: runMain.id, reason: longReason })
+  assert.equal(stopped.isError, undefined)
+  const mainSnap = await runMain.done
+  assert.equal(mainSnap.state, 'cancelled')
+  assert.equal(mainSnap.cancelActor, 'main_agent')
+  assert.ok(mainSnap.cancelReason && mainSnap.cancelReason.length <= 240)
+  assert.match(mainSnap.cancelReason, /^superseded by new analysis/)
+
+  // 2. controlAgentRun defaults to 'user', accepts valid actor/reason, falls back to 'user' on unknown actor
+  const runUser = launch(registry, control.runner, { background: true })
+  const runSessionAbort = launch(registry, control.runner, { background: true })
+  const runInvalidActor = launch(registry, control.runner, { background: true })
+  await tick()
+  await controlAgentRun(registry, 'stop', { runId: runUser.id })
+  await controlAgentRun(registry, 'stop', {
+    runId: runSessionAbort.id,
+    cancelActor: 'session_abort',
+    cancelReason: 'user hit stop'
+  })
+  await controlAgentRun(registry, 'stop', {
+    runId: runInvalidActor.id,
+    cancelActor: 'bogus_actor',
+    cancelReason: '  '
+  })
+  assert.equal((await runUser.done).cancelActor, 'user')
+  assert.equal((await runUser.done).cancelReason, undefined)
+  const abortSnap = await runSessionAbort.done
+  assert.equal(abortSnap.cancelActor, 'session_abort')
+  assert.equal(abortSnap.cancelReason, 'user hit stop')
+  const fallbackSnap = await runInvalidActor.done
+  assert.equal(fallbackSnap.cancelActor, 'user')
+  assert.equal(fallbackSnap.cancelReason, undefined)
+
+  // 3. stopAll propagates session_abort / session_dispose
+  const runDispose = launch(registry, control.runner, { background: true })
+  await tick()
+  registry.stopAll({ actor: 'session_dispose' })
+  assert.equal((await runDispose.done).cancelActor, 'session_dispose')
+
+  // 4. foreground parent signal abort -> parent_signal
+  const ac = new AbortController()
+  const runParent = launch(registry, control.runner, { signal: ac.signal })
+  await tick()
+  ac.abort()
+  assert.equal((await runParent.done).cancelActor, 'parent_signal')
+
+  // 5. first stop wins if called twice before settlement
+  let finishSlowAbort!: () => void
+  const slowAbort = new Promise<void>((resolve) => {
+    finishSlowAbort = resolve
+  })
+  const runFirstWins = launch(
+    registry,
+    async ({ signal }) => {
+      await new Promise<void>((resolve) =>
+        signal?.addEventListener('abort', () => resolve(), { once: true })
+      )
+      await slowAbort
+      throw new AgentCancelledError('Wrapper')
+    },
+    { background: true }
+  )
+  await tick()
+  assert.equal(registry.stop(runFirstWins.id, { actor: 'user', reason: 'clicked stop' }), true)
+  assert.equal(
+    registry.stop(runFirstWins.id, { actor: 'session_dispose', reason: 'closing' }),
+    true
+  )
+  finishSlowAbort()
+  const firstWinsSnap = await runFirstWins.done
+  assert.equal(firstWinsSnap.cancelActor, 'user')
+  assert.equal(firstWinsSnap.cancelReason, 'clicked stop')
+})
+
+test('leader prompt guides conservative agent_stop usage with a concise reason', () => {
+  const prompt = buildAgentLeaderPrompt([WRAPPER])
+  assert.match(prompt, /agent_stop.*no longer needed|stuck without progress/i)
+  assert.match(prompt, /reason/i)
+})
+
+test('KernelAgentRunCoordinator forwards optional cancel cause to worker agentRun.stop', async () => {
+  const calls: Array<{ method: string; params: unknown }> = []
+  const coordinator = new KernelAgentRunCoordinator(
+    '/tmp/phi-coord-test',
+    async (method, params) => {
+      calls.push({ method, params })
+      return { ok: true }
+    },
+    () => undefined
+  )
+  await coordinator.stop('sess-1', 'run_1')
+  await coordinator.stop('sess-1', 'run_2', { actor: 'session_abort' })
+  await coordinator.stop('sess-1', 'run_3', { actor: 'session_dispose', reason: 'app exit' })
+
+  assert.deepEqual(calls, [
+    { method: 'agentRun.stop', params: { sessionId: 'sess-1', runId: 'run_1' } },
+    {
+      method: 'agentRun.stop',
+      params: { sessionId: 'sess-1', runId: 'run_2', cancelActor: 'session_abort' }
+    },
+    {
+      method: 'agentRun.stop',
+      params: {
+        sessionId: 'sess-1',
+        runId: 'run_3',
+        cancelActor: 'session_dispose',
+        cancelReason: 'app exit'
+      }
+    }
+  ])
 })

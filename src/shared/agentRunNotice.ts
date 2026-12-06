@@ -10,6 +10,20 @@ import { greekSymbolForRunName } from './agentAvatar'
  */
 
 export type AgentRunEndState = 'done' | 'error' | 'cancelled'
+export type AgentRunCancelActor =
+  'user' | 'main_agent' | 'session_abort' | 'session_dispose' | 'parent_signal'
+
+const AGENT_RUN_CANCEL_ACTORS = new Set<string>([
+  'user',
+  'main_agent',
+  'session_abort',
+  'session_dispose',
+  'parent_signal'
+])
+
+export function isAgentRunCancelActor(value: unknown): value is AgentRunCancelActor {
+  return typeof value === 'string' && AGENT_RUN_CANCEL_ACTORS.has(value)
+}
 
 export interface AgentRunFinishedEvent {
   type: 'agent_run_finished'
@@ -23,6 +37,8 @@ export interface AgentRunFinishedEvent {
   report?: string
   /** Why it stopped, for `error` and `cancelled`. */
   error?: string
+  cancelActor?: AgentRunCancelActor
+  cancelReason?: string
 }
 
 export function isAgentRunEndState(value: unknown): value is AgentRunEndState {

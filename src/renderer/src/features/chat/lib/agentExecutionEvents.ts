@@ -1,6 +1,10 @@
 import type { AgentEventSummary, AgentExecutionStep, ChatItem } from '../../../types'
 import { extractToolText, toolArgsPreview } from '../../../lib/chatItems'
-import { ensureAgentExecution } from '../../../lib/agentExecutionRestore'
+import {
+  ensureAgentExecution,
+  mergeAgentStep,
+  settleOpenAgentSteps
+} from '../../../lib/agentExecutionRestore'
 import { stripAgentReportMetadata } from '../../../../../shared/agentReportText'
 import { isRecord } from '../../../../../shared/guards'
 import { completedAtField, createdAtField, durationBetween } from './agentEventTiming'
@@ -112,44 +116,6 @@ function agentStepUpdateFromEvent(event: AgentEventSummary): AgentExecutionStepU
   }
 }
 
-function mergeAgentStep(
-  current: AgentExecutionStep | undefined,
-  incoming: AgentExecutionStepUpdate
-): AgentExecutionStep {
-  const createdAt = incoming.createdAt ?? current?.createdAt
-  const completedAt = incoming.completedAt ?? current?.completedAt
-  const mergedDurationMs =
-    incoming.durationMs ??
-    (createdAt && completedAt
-      ? durationBetween(createdAt, { type: 'agent_step', createdAt: completedAt })
-      : undefined) ??
-    current?.durationMs
-  return {
-    id: incoming.id,
-    toolName: incoming.toolName || current?.toolName || 'tool',
-    argsPreview: incoming.argsPreview ?? current?.argsPreview ?? '',
-    argsJson: incoming.argsJson ?? current?.argsJson ?? '',
-    output: incoming.output ?? current?.output ?? '',
-    status: incoming.status,
-    ...createdAtField(createdAt),
-    ...completedAtField(completedAt),
-    ...(mergedDurationMs !== undefined ? { durationMs: mergedDurationMs } : {}),
-    ...((incoming.outputPath ?? current?.outputPath)
-      ? { outputPath: incoming.outputPath ?? current?.outputPath }
-      : {}),
-    ...((incoming.outputBytes ?? current?.outputBytes)
-      ? { outputBytes: incoming.outputBytes ?? current?.outputBytes }
-      : {}),
-    ...((incoming.outputTruncated ?? current?.outputTruncated)
-      ? { outputTruncated: incoming.outputTruncated ?? current?.outputTruncated }
-      : {}),
-    ...((incoming.outputArtifact ?? current?.outputArtifact)
-      ? { outputArtifact: incoming.outputArtifact ?? current?.outputArtifact }
-      : {}),
-    ...((incoming.error ?? current?.error) ? { error: incoming.error ?? current?.error } : {})
-  }
-}
-
 function agentRunRefFields(event: AgentEventSummary): {
   agentRunId?: string
   agentSessionId?: string
@@ -218,13 +184,32 @@ function applyAgentExecutionStep(edit: () => ChatItem[], event: AgentEventSummar
   const index = ensureAgentExecution(next, event)
   const current = next[index]
   if (current.role !== 'agent_execution') return true
+  if (current.status !== 'running' && incoming.status === 'running') return true
   const stepIndex = current.steps.findIndex((step) => step.id === incoming.id)
-  const steps =
-    stepIndex >= 0
-      ? current.steps.map((step, currentIndex) =>
-          currentIndex === stepIndex ? mergeAgentStep(step, incoming) : step
-        )
-      : [...current.steps, mergeAgentStep(undefined, incoming)]
+  if (stepIndex >= 0) {
+    const existing = current.steps[stepIndex]
+    const merged = mergeAgentStep(existing, incoming)
+    if (merged === existing) {
+      const runRefs = agentRunRefFields(event)
+      const hasNewRunRefs =
+        (runRefs.agentRunId !== undefined && runRefs.agentRunId !== current.agentRunId) ||
+        (runRefs.agentSessionId !== undefined && runRefs.agentSessionId !== current.agentSessionId)
+      if (hasNewRunRefs) {
+        next[index] = { ...current, ...runRefs }
+      }
+      return true
+    }
+    const steps = current.steps.map((step, currentIndex) =>
+      currentIndex === stepIndex ? merged : step
+    )
+    next[index] = {
+      ...current,
+      ...agentRunRefFields(event),
+      steps
+    }
+    return true
+  }
+  const steps = [...current.steps, mergeAgentStep(undefined, incoming)]
   next[index] = {
     ...current,
     ...agentRunRefFields(event),
@@ -254,6 +239,8 @@ function applyAgentExecutionCompleted(edit: () => ChatItem[], event: AgentEventS
       ? Math.max(0, event.durationMs)
       : durationBetween(current.createdAt, event)
   const artifact = outputArtifactFrom(event.finalReportArtifact)
+  const terminalStatus: 'done' | 'error' =
+    event.isError || event.cancelled === true ? 'error' : 'done'
   next[index] = {
     ...current,
     ...agentRunRefFields(event),
@@ -261,6 +248,7 @@ function applyAgentExecutionCompleted(edit: () => ChatItem[], event: AgentEventS
     agentName:
       event.agentName ?? (typeof details?.agent === 'string' ? details.agent : current.agentName),
     status: event.isError ? 'error' : 'done',
+    steps: settleOpenAgentSteps(current.steps, completedAt, terminalStatus),
     // A stopped run is not a failure: do not surface the reason as an error.
     ...(event.cancelled === true ? { cancelled: true, error: undefined } : {}),
     ...(finalReport ? { finalReport } : {}),

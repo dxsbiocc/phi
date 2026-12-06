@@ -32,7 +32,15 @@ import {
 
 import { PLAN_INSPECT_STEP_AGENT } from '../../../shared/planRunTypes'
 import { errorMessage } from '../../../shared/errorCodes'
+import { isAgentRunCancelActor, type AgentRunCancelActor } from '../../../shared/agentRunNotice'
 import { hostBlockedReport, PlanHostBlockedError } from './plan-host-block'
+
+export { isAgentRunCancelActor, type AgentRunCancelActor }
+
+export interface AgentRunCancelCause {
+  actor: AgentRunCancelActor
+  reason?: string
+}
 
 export type AgentRunState = 'queued' | 'running' | 'done' | 'error' | 'cancelled'
 export type FinalAgentRunState = Extract<AgentRunState, 'done' | 'error' | 'cancelled'>
@@ -61,6 +69,8 @@ export interface AgentRunSnapshot {
   fallbackReason?: string
   /** For `error` and `cancelled`: the message naming the agent. */
   error?: string
+  cancelActor?: AgentRunCancelActor
+  cancelReason?: string
   /** The latest tool call the agent made, as one short line. */
   lastStep?: string
   /** The main agent has been handed this run's outcome (agent_wait / agent_status). */
@@ -160,9 +170,21 @@ interface RunRecord {
   input: AgentLaunchInput
   controller: AbortController
   control?: AgentRunControl
+  cancelCause?: AgentRunCancelCause
   done: Promise<AgentRunSnapshot>
   settle: (snapshot: AgentRunSnapshot) => void
   detachSignal?: () => void
+}
+
+const MAX_CANCEL_REASON_CHARS = 240
+
+function normalizeCancelReason(reason: string | undefined): string | undefined {
+  if (typeof reason !== 'string') return undefined
+  const trimmed = reason.replace(/\s+/g, ' ').trim()
+  if (!trimmed) return undefined
+  return trimmed.length > MAX_CANCEL_REASON_CHARS
+    ? `${trimmed.slice(0, MAX_CANCEL_REASON_CHARS - 1)}…`
+    : trimmed
 }
 
 export function isFinalAgentRunState(state: unknown): state is FinalAgentRunState {
@@ -312,7 +334,7 @@ export class AgentRunRegistry {
     if (input.signal && !input.background) {
       const { signal } = input
       const onAbort = (): void => {
-        this.stop(id)
+        this.stop(id, { actor: 'parent_signal' })
       }
       if (signal.aborted) {
         onAbort()
@@ -445,9 +467,13 @@ export class AgentRunRegistry {
   }
 
   /** Stops one run. False when there is no such run or it has already ended. */
-  stop(id: string): boolean {
+  stop(id: string, cause?: AgentRunCancelCause): boolean {
     const record = this.runs.get(id)
     if (!record || isFinalAgentRunState(record.snapshot.state)) return false
+
+    if (cause && !record.cancelCause && !record.controller.signal.aborted) {
+      record.cancelCause = cause
+    }
 
     if (record.snapshot.state === 'queued') {
       const index = this.queue.indexOf(record)
@@ -463,8 +489,8 @@ export class AgentRunRegistry {
     return true
   }
 
-  stopAll(): void {
-    for (const id of [...this.runs.keys()]) this.stop(id)
+  stopAll(cause?: AgentRunCancelCause): void {
+    for (const id of [...this.runs.keys()]) this.stop(id, cause)
   }
 
   /** Delivers a message to a running agent; it reads it after its current tool call. */
@@ -660,6 +686,14 @@ export class AgentRunRegistry {
     if (isFinalAgentRunState(record.snapshot.state)) return
     const wasRunning = record.snapshot.state === 'running'
     record.input.images = undefined
+    if (outcome.state === 'cancelled' && record.cancelCause) {
+      const cancelReason = normalizeCancelReason(record.cancelCause.reason)
+      outcome = {
+        ...outcome,
+        cancelActor: record.cancelCause.actor,
+        ...(cancelReason ? { cancelReason } : {})
+      }
+    }
     const question = record.input.researchQuestion
     if (question !== undefined && (outcome.state === 'error' || outcome.state === 'cancelled')) {
       // Raw error strings (including tool stderr) never enter scientific handoffs;
@@ -670,7 +704,8 @@ export class AgentRunRegistry {
       const unavailable = failedResearchReport(
         question,
         outcome.state === 'cancelled',
-        diagnosticReason
+        diagnosticReason,
+        outcome.state === 'cancelled' ? record.cancelCause?.actor : undefined
       ).text
       outcome = { ...outcome, report: unavailable, error: unavailable, reportStatus: 'failed' }
     }

@@ -327,3 +327,67 @@ test('structured JSON final reports render with the JSON viewer instead of plain
   assert.match(mixedHtml, /Specialist outcome: partial\./)
   assert.match(mixedHtml, /data-phi-structured-json="true"/)
 })
+
+test('cancelled subagent with dangling running step renders interrupted without spinner (with and without completedAt)', () => {
+  const baseCancelled: Partial<AgentExecutionItem> = {
+    status: 'error',
+    cancelled: true,
+    createdAt: '2026-11-06T00:00:00Z',
+    durationMs: 12_000,
+    steps: [
+      {
+        id: 'step-dangling',
+        toolName: 'bash',
+        argsPreview: 'sleep 120',
+        argsJson: '{"command":"sleep 120"}',
+        output: '',
+        status: 'running',
+        createdAt: '2026-11-06T00:00:02Z'
+      }
+    ]
+  }
+
+  for (const completedAt of ['2026-11-06T00:00:12Z', undefined]) {
+    const record: AgentExecutionItem = {
+      ...item,
+      ...baseCancelled,
+      ...(completedAt ? { completedAt } : { completedAt: undefined })
+    }
+    const messages = subagentSessionMessages(record)
+    const tool = messages.find((entry) => entry.role === 'tool' && entry.id === 'step-dangling')
+    assert.ok(tool && tool.role === 'tool')
+    assert.equal(tool.status, 'error')
+    if (completedAt) {
+      assert.equal(tool.completedAt, completedAt)
+      assert.equal(tool.durationMs, 10_000)
+    }
+    const ended = messages.find((entry) => entry.role === 'run' && entry.id === `${item.id}:ended`)
+    assert.ok(ended && ended.role === 'run')
+    assert.equal(ended.event, 'interrupted')
+
+    setUiLanguage('en')
+    const enHtml = render({
+      ...baseCancelled,
+      ...(completedAt ? { completedAt } : { completedAt: undefined })
+    })
+    assert.match(enHtml, /Interrupted after 12 s/)
+    assert.doesNotMatch(enHtml, /Processing, elapsed/)
+    assert.doesNotMatch(
+      enHtml,
+      /MuiCircularProgress|aria-label="Executing"|data-phi-agent-run-loader=/
+    )
+
+    setUiLanguage('zh-CN')
+    const zhHtml = render({
+      ...baseCancelled,
+      ...(completedAt ? { completedAt } : { completedAt: undefined })
+    })
+    assert.match(zhHtml, /已中断，总共用时 12 秒/)
+    assert.doesNotMatch(zhHtml, /正在处理，已耗时/)
+    assert.doesNotMatch(
+      zhHtml,
+      /MuiCircularProgress|aria-label="正在执行"|data-phi-agent-run-loader=/
+    )
+  }
+  setUiLanguage('en')
+})

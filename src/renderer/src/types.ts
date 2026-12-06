@@ -318,7 +318,7 @@ export interface RunLifecycleItem {
   role: 'run'
   event: 'started' | 'completed' | 'failed' | 'interrupted'
   runId?: string
-  createdAt: string
+  createdAt?: string
   durationMs?: number
 }
 

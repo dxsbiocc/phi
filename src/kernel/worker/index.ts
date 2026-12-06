@@ -567,7 +567,7 @@ export function createWorkerKernelAdapter(
       const stopChildren = plans
         .interruptRunningSteps(sessionId)
         .catch(() => undefined)
-        .then(() => agentRuns.stopAll(sessionId))
+        .then(() => agentRuns.stopAll(sessionId, { actor: 'session_abort' }))
       const [childAbort, mainAbort] = await Promise.allSettled([
         raceAbortGrace(stopChildren, KERNEL_ABORT_CHILDREN_TIMEOUT_MS),
         callWorker('session.abort', { sessionId })
@@ -684,7 +684,7 @@ export function createWorkerKernelAdapter(
               }
             }
             try {
-              await agentRuns.stopAll(sessionId)
+              await agentRuns.stopAll(sessionId, { actor: 'session_dispose' })
             } catch (error) {
               failures.push(error)
             }

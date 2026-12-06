@@ -4,6 +4,7 @@ import test from 'node:test'
 import {
   activeProcessingGroupIndex,
   groupMessages,
+  processingGroupStatus,
   processingStatusText,
   type ProcessingItem
 } from '../src/renderer/src/lib/chatRenderGroups'
@@ -997,4 +998,142 @@ test('an active continuation run infers earliest start when the first run_starte
       }),
     '正在处理，已耗时 5 分钟 20 秒'
   )
+})
+
+test('settled turns mark settled true and ignore dangling running tools in processingGroupStatus', () => {
+  const groupsWithTool = groupMessages([
+    { id: 'user-1', role: 'user', content: '执行命令' },
+    {
+      id: 'run-1',
+      role: 'run',
+      event: 'started',
+      runId: 'run-1',
+      createdAt: '2026-12-06T00:00:00.000Z'
+    },
+    {
+      id: 'tool-1',
+      role: 'tool',
+      toolName: 'bash',
+      argsPreview: 'sleep 120',
+      argsJson: '{}',
+      output: '',
+      status: 'running'
+    },
+    {
+      id: 'run-1-end',
+      role: 'run',
+      event: 'interrupted',
+      runId: 'run-1',
+      createdAt: '2026-12-06T00:00:20.000Z',
+      durationMs: 20_000
+    }
+  ])
+  const groupWithTool = groupsWithTool.find((candidate) => candidate.kind === 'processing-group')
+  assert.ok(groupWithTool && groupWithTool.kind === 'processing-group')
+  assert.equal(groupWithTool.settled, true)
+  assert.equal(
+    processingGroupStatus(groupWithTool.items, false, { settled: groupWithTool.settled }),
+    null
+  )
+
+  const groupsWithoutTool = groupMessages([
+    { id: 'user-1', role: 'user', content: '你好' },
+    {
+      id: 'run-1',
+      role: 'run',
+      event: 'started',
+      runId: 'run-1',
+      createdAt: '2026-12-06T00:00:00.000Z'
+    },
+    { id: 'assistant-1', role: 'assistant', content: '你好！' },
+    {
+      id: 'run-1-end',
+      role: 'run',
+      event: 'completed',
+      runId: 'run-1',
+      createdAt: '2026-12-06T00:00:02.000Z',
+      durationMs: 2_000
+    }
+  ])
+  const groupWithoutTool = groupsWithoutTool.find(
+    (candidate) => candidate.kind === 'processing-group'
+  )
+  assert.ok(groupWithoutTool && groupWithoutTool.kind === 'processing-group')
+  assert.equal(groupWithoutTool.settled, true)
+})
+
+test('unsettled continuation runs leave settled falsy and keep running tools active', () => {
+  const groups = groupMessages([
+    { id: 'user-1', role: 'user', content: '继续分析' },
+    {
+      id: 'run-1-start',
+      role: 'run',
+      event: 'started',
+      runId: 'run-1',
+      createdAt: '2026-12-06T00:00:00.000Z'
+    },
+    {
+      id: 'run-1-done',
+      role: 'run',
+      event: 'completed',
+      runId: 'run-1',
+      createdAt: '2026-12-06T00:00:10.000Z'
+    },
+    {
+      id: 'run-2-start',
+      role: 'run',
+      event: 'started',
+      runId: 'run-2',
+      createdAt: '2026-12-06T00:01:00.000Z'
+    },
+    {
+      id: 'tool-2',
+      role: 'tool',
+      toolName: 'bash',
+      argsPreview: 'run',
+      argsJson: '{}',
+      output: '',
+      status: 'running'
+    }
+  ])
+  const group = groups.find((candidate) => candidate.kind === 'processing-group')
+  assert.ok(group && group.kind === 'processing-group')
+  assert.equal(Boolean(group.settled), false)
+  assert.equal(processingGroupStatus(group.items, false, { settled: group.settled }), 'running')
+})
+
+test('settled main-chat turns with a still-running background agent execution stay running', () => {
+  const groups = groupMessages([
+    { id: 'user-1', role: 'user', content: '后台委派' },
+    {
+      id: 'run-1-start',
+      role: 'run',
+      event: 'started',
+      runId: 'run-1',
+      createdAt: '2026-12-06T00:00:00.000Z'
+    },
+    {
+      id: 'agent-1',
+      role: 'agent_execution',
+      agentName: 'General',
+      task: 'Long task',
+      argsPreview: 'Long task',
+      argsJson: '{}',
+      status: 'running',
+      background: true,
+      steps: []
+    },
+    { id: 'assistant-1', role: 'assistant', content: '已在后台启动。' },
+    {
+      id: 'run-1-done',
+      role: 'run',
+      event: 'completed',
+      runId: 'run-1',
+      createdAt: '2026-12-06T00:00:05.000Z'
+    }
+  ])
+  const group = groups.find((candidate) => candidate.kind === 'processing-group')
+  assert.ok(group && group.kind === 'processing-group')
+  assert.equal(group.settled, true)
+  assert.equal(processingGroupStatus(group.items, false, { settled: group.settled }), 'running')
 })

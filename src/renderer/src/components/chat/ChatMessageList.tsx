@@ -721,6 +721,7 @@ const ChatMessageList = memo(function ChatMessageList({
             onOpenPlanStepSession={handleOpenPlanStepSession}
             isActive={isActiveProcessingGroup}
             failed={group.failed === true}
+            settled={group.settled === true}
             startedAtMs={(() => {
               if (!isActiveProcessingGroup) return group.startedAtMs
               const runStart = timestampMs(currentRunStartedAt)

@@ -247,7 +247,7 @@ export function createAgentRunner(deps: {
     let successfulTool = false
     let cancelled = false
     let timedOut = false
-    const startedAtByToolCallId = new Map<string, string | undefined>()
+    const openSteps = new Map<string, { toolName: string; createdAt?: string }>()
     const unresolvedBlock = (): PlanCapabilityBlock | undefined =>
       session.getUnresolvedPlanHostBlock?.()
 
@@ -261,7 +261,7 @@ export function createAgentRunner(deps: {
         const toolName = String(event.toolName ?? 'tool')
         const id = eventToolCallId(event, `${toolName}-${toolCalls}`)
         const createdAt = eventString(event.createdAt) ?? now()
-        startedAtByToolCallId.set(id, createdAt)
+        openSteps.set(id, { toolName, createdAt })
         usage.toolStarted(id, toolName, event.args)
         if (onToolStep) {
           onToolStep({
@@ -280,7 +280,7 @@ export function createAgentRunner(deps: {
       if (isPhiEventType(event, 'tool_execution_update')) {
         sawToolEvent = true
         const toolName = String(event.toolName ?? 'tool')
-        const id = eventToolCallId(event, `${toolName}-${toolCalls + 1}`)
+        const id = eventToolCallId(event, `${toolName}-${toolCalls}`)
         const output = extractToolText(event.partialResult)
         if (!output || !onToolStep) return
         onToolStep({
@@ -288,18 +288,20 @@ export function createAgentRunner(deps: {
           toolName,
           status: 'running',
           output,
-          ...optionalCreatedAt(startedAtByToolCallId.get(id))
+          ...optionalCreatedAt(openSteps.get(id)?.createdAt)
         })
         return
       }
 
       if (isPhiEventType(event, 'tool_execution_end')) {
         const toolName = String(event.toolName ?? 'tool')
-        const id = eventToolCallId(event, `${toolName}-${toolCalls + 1}`)
+        const id = eventToolCallId(event, `${toolName}-${toolCalls}`)
         const output = extractToolText(event.result)
         const isError = event.isError === true
         sawToolEvent = true
         if (!isError) successfulTool = true
+        const createdAt = openSteps.get(id)?.createdAt
+        openSteps.delete(id)
         const completedAt = eventString(event.createdAt) ?? now()
         usage.toolEnded(id, {
           resultChars: output.length,
@@ -312,7 +314,7 @@ export function createAgentRunner(deps: {
           status: isError ? 'error' : 'done',
           output,
           ...(isError ? { error: errorTextFromToolResult(event.result) || output } : {}),
-          ...optionalCreatedAt(startedAtByToolCallId.get(id)),
+          ...optionalCreatedAt(createdAt),
           ...(completedAt ? { completedAt } : {})
         })
       }
@@ -389,14 +391,41 @@ export function createAgentRunner(deps: {
       if (block) throw new PlanHostBlockedError(block.reason)
       throw error
     } finally {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
+      unsubscribe()
+      if (openSteps.size > 0 && onToolStep) {
+        const closedAt = now()
+        const closedStatus: AgentToolStepStatus = status === 'completed' ? 'done' : 'error'
+        const closedError =
+          status !== 'completed'
+            ? cancelled
+              ? 'Cancelled'
+              : timedOut
+                ? 'Timed out'
+                : 'Interrupted'
+            : undefined
+        for (const [id, entry] of openSteps) {
+          try {
+            onToolStep({
+              id,
+              toolName: entry.toolName,
+              status: closedStatus,
+              ...(closedError ? { error: closedError } : {}),
+              ...optionalCreatedAt(entry.createdAt),
+              ...(closedAt ? { completedAt: closedAt } : {})
+            })
+          } catch {
+            // Synthetically closing open steps must not skip cleanup or mask run errors.
+          }
+        }
+      }
+      openSteps.clear()
       try {
         deps.onUsage?.(usage.finish(status, reportText))
       } catch {
         // Recording usage must not change how the run ends.
       }
-      clearTimeout(timer)
-      signal?.removeEventListener('abort', onAbort)
-      unsubscribe()
       await Promise.resolve(session.dispose()).catch(() => undefined)
     }
   }

@@ -17,7 +17,9 @@ import {
 } from '../src/main/agent/session/session-store'
 import {
   applyAgentBackgroundTimelineEvent,
-  applyAgentCompletedTimelineEvent
+  applyAgentCompletedTimelineEvent,
+  applyAgentStepTimelineEvent,
+  settleOpenAgentSteps
 } from '../src/renderer/src/lib/agentExecutionRestore'
 import { runningAgentRuns } from '../src/renderer/src/lib/agentRunsOverview'
 import {
@@ -301,4 +303,113 @@ test('recovery keeps session ordering and leaves untouched manifests alone', () 
     recoverInterruptedPhiSessions()
     assert.equal(readFileSync(manifestPath, 'utf-8'), settled)
   })
+})
+
+test('restoring agent_execution_completed settles dangling running steps and preserves finished steps', () => {
+  const items: ChatItem[] = []
+  applyAgentBackgroundTimelineEvent(items, {
+    toolCallId: 'call-restore-1',
+    agentName: 'General',
+    runId: 'run-1',
+    createdAt: '2026-11-01T00:00:00.000Z'
+  })
+  applyAgentStepTimelineEvent(items, {
+    toolCallId: 'call-restore-1',
+    runId: 'run-1',
+    step: {
+      id: 'step-done',
+      toolName: 'read',
+      status: 'done',
+      output: 'ok',
+      createdAt: '2026-11-01T00:00:10.000Z',
+      completedAt: '2026-11-01T00:00:12.000Z',
+      durationMs: 2000
+    }
+  })
+  applyAgentStepTimelineEvent(items, {
+    toolCallId: 'call-restore-1',
+    runId: 'run-1',
+    step: {
+      id: 'step-open',
+      toolName: 'bash',
+      status: 'running',
+      createdAt: '2026-11-01T00:01:00.000Z'
+    }
+  })
+  const beforeCard = items[0]
+  assert.ok(beforeCard && beforeCard.role === 'agent_execution')
+  const doneStepBefore = beforeCard.steps[0]
+
+  applyAgentCompletedTimelineEvent(items, {
+    toolCallId: 'call-restore-1',
+    agentName: 'General',
+    isError: true,
+    cancelled: true,
+    error: 'app_restarted',
+    createdAt: '2026-11-01T00:05:00.000Z'
+  })
+
+  const settledCard = items[0]
+  assert.ok(settledCard && settledCard.role === 'agent_execution')
+  assert.equal(settledCard.steps[0], doneStepBefore)
+  assert.equal(settledCard.steps[1]?.status, 'error')
+  assert.equal(settledCard.steps[1]?.completedAt, '2026-11-01T00:05:00.000Z')
+  assert.equal(settledCard.steps[1]?.durationMs, 240_000)
+  assert.equal(
+    settleOpenAgentSteps(settledCard.steps, '2026-11-01T00:06:00.000Z'),
+    settledCard.steps
+  )
+
+  applyAgentStepTimelineEvent(items, {
+    toolCallId: 'call-restore-1',
+    runId: 'run-1',
+    step: {
+      id: 'step-late',
+      toolName: 'bash',
+      status: 'running',
+      createdAt: '2026-11-01T00:05:10.000Z'
+    }
+  })
+  applyAgentStepTimelineEvent(items, {
+    toolCallId: 'call-restore-1',
+    runId: 'run-1',
+    step: {
+      id: 'step-open',
+      toolName: 'bash',
+      status: 'running',
+      output: 'stale'
+    }
+  })
+  assert.equal(items[0], settledCard)
+  assert.equal(settledCard.steps.length, 2)
+})
+
+test('processingGroupStatus with settled true ignores dangling running tools while preserving running agents', () => {
+  const runningTool: ProcessingItem = {
+    id: 'tool-stale',
+    role: 'tool',
+    toolName: 'bash',
+    argsPreview: 'sleep 60',
+    argsJson: '{}',
+    output: '',
+    status: 'running'
+  }
+  const runningAgent: ProcessingItem = {
+    id: 'agent-bg',
+    role: 'agent_execution',
+    agentName: 'General',
+    task: 'Analyze in background',
+    argsPreview: 'Analyze in background',
+    argsJson: '{}',
+    status: 'running',
+    background: true,
+    steps: []
+  }
+
+  assert.equal(processingGroupStatus([runningTool], false, { settled: true }), null)
+  assert.equal(processingGroupStatus([runningTool], false, { settled: false }), 'running')
+  assert.equal(
+    processingGroupStatus([runningTool, runningAgent], false, { settled: true }),
+    'running'
+  )
 })

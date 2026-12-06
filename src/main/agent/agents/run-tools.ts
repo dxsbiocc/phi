@@ -3,6 +3,7 @@ import type { PhiTool } from '../engine/types'
 import {
   agentRunDisplayName,
   isFinalAgentRunState,
+  type AgentRunCancelCause,
   type AgentRunSnapshot,
   type AgentWaitOptions,
   type AgentWaitResult
@@ -16,7 +17,7 @@ import { errorMessage } from '../../../shared/errorCodes'
 export interface AgentRunToolRegistry {
   get(id: string): AgentRunSnapshot | undefined | Promise<AgentRunSnapshot | undefined>
   list(): readonly AgentRunSnapshot[] | Promise<readonly AgentRunSnapshot[]>
-  stop(id: string): boolean | Promise<boolean>
+  stop(id: string, cause?: AgentRunCancelCause): boolean | Promise<boolean>
   markReported(id: string): boolean | void | Promise<boolean | void>
   steer(id: string, message: string): Promise<void>
   wait(ids: string[] | undefined, options: AgentWaitOptions): Promise<AgentWaitResult>
@@ -254,14 +255,21 @@ function buildAgentStopTool(registry: AgentRunToolRegistry): PhiTool {
     {
       type: 'object',
       required: ['id'],
-      properties: { id: { type: 'string', description: 'The run id.' } }
+      properties: {
+        id: { type: 'string', description: 'The run id.' },
+        reason: {
+          type: 'string',
+          description: 'Concise reason why the run is being cancelled (optional).'
+        }
+      }
     },
     async (params) => {
       const id = stringParam(params, 'id')
       if (!id) return errorResult('Missing required parameter: id')
+      const reason = stringParam(params, 'reason')
       const run = await registry.get(id)
       if (!isToolOriginRun(run)) return errorResult(`Unknown run: ${id}.`)
-      if (!(await registry.stop(id)))
+      if (!(await registry.stop(id, { actor: 'main_agent', ...(reason ? { reason } : {}) })))
         return errorResult(`Run ${id} has already finished (${run.state}).`)
       return text(`Stopping ${id} (${agentRunDisplayName(run)}).`)
     }

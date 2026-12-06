@@ -77,8 +77,23 @@ for (const origin of ['tool', 'host'] as const) {
   })
 }
 
+for (const state of ['accepted', 'started', 'queued', 'running'] as const) {
+  test(`work-mode activity recognizes ${state} background agents as active`, async () => {
+    const activity = await activityFor([
+      { agentRunId: `run-${state}`, state, background: true, origin: 'tool' }
+    ])
+
+    assert.equal(await activity.hasActiveAgentRuns('phi-1'), true)
+  })
+}
+
 test('work-mode activity ignores terminal kernel agent runs', async () => {
-  const activity = await activityFor([{ state: 'done', background: true, origin: 'tool' }])
+  const activity = await activityFor([
+    { state: 'done', background: true, origin: 'tool' },
+    { state: 'error', background: true, origin: 'tool' },
+    { state: 'cancelled', background: true, origin: 'tool' },
+    { state: 'unknown', background: true, origin: 'tool' }
+  ])
 
   assert.equal(await activity.hasActiveAgentRuns('phi-1'), false)
   assert.equal(await activity.hasActiveAgentRuns('phi-missing'), false)

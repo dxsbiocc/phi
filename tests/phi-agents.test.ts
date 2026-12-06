@@ -34,8 +34,10 @@ import {
   createAgentRunner,
   describeToolStart,
   extractAssistantText,
+  type AgentRunToolStep,
   type AgentSessionLike
 } from '../src/main/agent/agents/runner'
+import type { AgentRunUsageRecord } from '../src/main/agent/agents/usage'
 import { resolveAgentTools } from '../src/main/agent/agents/tool-resolution'
 import { buildAgentTool, type AgentRunner } from '../src/main/agent/agents/tool'
 import { AgentRunRegistry } from '../src/main/agent/agents/registry'
@@ -1547,4 +1549,206 @@ test('the runner aborts and throws a timeout error when the run exceeds timeoutM
   )
   assert.equal(session.aborted, 1)
   assert.equal(session.disposed, 1)
+})
+
+test('the runner closes open tool steps before rejecting on abort without inflating usage toolErrors', async () => {
+  const controller = new AbortController()
+  const times = ['2026-09-20T10:00:00.000Z', '2026-09-20T10:00:05.000Z']
+  let tick = 0
+  let lateEmit: Listener | undefined
+  const session = fakeSession({
+    onPrompt: async (emit) => {
+      lateEmit = emit
+      emit({
+        type: 'tool_execution_start',
+        toolCallId: 'call-1',
+        toolName: 'bash',
+        args: { command: 'sleep 10' }
+      })
+      controller.abort()
+      await new Promise((resolve) => setTimeout(resolve, 5))
+    }
+  })
+
+  const steps: AgentRunToolStep[] = []
+  let usageRecord: AgentRunUsageRecord | undefined
+  let stepsAtRejection: AgentRunToolStep[] = []
+
+  await createAgentRunner({
+    agent: 'Wrapper',
+    now: () => times[Math.min(tick++, times.length - 1)],
+    onUsage: (record) => {
+      usageRecord = record
+    },
+    createSession: async () => session
+  })({
+    task: 'go',
+    signal: controller.signal,
+    onToolStep: (step) => steps.push(step)
+  }).then(
+    () => {
+      assert.fail('expected abort rejection')
+    },
+    (error) => {
+      assert.ok(error instanceof AgentCancelledError)
+      stepsAtRejection = [...steps]
+    }
+  )
+
+  // Late SDK events after unsubscribe must not emit after synthetic closure.
+  lateEmit?.({
+    type: 'tool_execution_end',
+    toolCallId: 'call-1',
+    toolName: 'bash',
+    result: 'late',
+    isError: false
+  })
+
+  assert.deepEqual(stepsAtRejection, [
+    {
+      id: 'call-1',
+      toolName: 'bash',
+      status: 'running',
+      args: { command: 'sleep 10' },
+      createdAt: '2026-09-20T10:00:00.000Z'
+    },
+    {
+      id: 'call-1',
+      toolName: 'bash',
+      status: 'error',
+      error: 'Cancelled',
+      createdAt: '2026-09-20T10:00:00.000Z',
+      completedAt: '2026-09-20T10:00:05.000Z'
+    }
+  ])
+  assert.deepEqual(steps, stepsAtRejection)
+  assert.ok(usageRecord)
+  assert.equal(usageRecord.status, 'cancelled')
+  assert.equal(usageRecord.toolErrors, 0)
+  assert.equal(usageRecord.tools[0]?.unfinished, true)
+})
+
+test('the runner closes open steps on timeout, failure, and missing end event, and tolerates throwing onToolStep', async () => {
+  // 1. Timeout -> status: 'error', error: 'Timed out'
+  const timeoutSteps: AgentRunToolStep[] = []
+  const timeoutSession = fakeSession({
+    onPrompt: async (emit) => {
+      emit({
+        type: 'tool_execution_start',
+        toolCallId: 't-timeout',
+        toolName: 'bash',
+        args: { command: 'slow' },
+        createdAt: '2026-09-20T10:00:00.000Z'
+      })
+      await new Promise((resolve) => setTimeout(resolve, 60))
+    }
+  })
+  await assert.rejects(
+    createAgentRunner({
+      agent: 'Wrapper',
+      timeoutMs: 10,
+      now: () => '2026-09-20T10:00:10.000Z',
+      createSession: async () => timeoutSession
+    })({ task: 'go', onToolStep: (step) => timeoutSteps.push(step) }),
+    AgentTimeoutError
+  )
+  assert.deepEqual(timeoutSteps.at(-1), {
+    id: 't-timeout',
+    toolName: 'bash',
+    status: 'error',
+    error: 'Timed out',
+    createdAt: '2026-09-20T10:00:00.000Z',
+    completedAt: '2026-09-20T10:00:10.000Z'
+  })
+
+  // 2. Prompt failure -> status: 'error', error: 'Interrupted', throwing callback does not mask error or skip dispose
+  let calls = 0
+  const failingSession = fakeSession({
+    onPrompt: async (emit) => {
+      emit({
+        type: 'tool_execution_start',
+        toolCallId: 't-fail',
+        toolName: 'read',
+        args: { path: 'a' }
+      })
+      throw new Error('upstream crash')
+    }
+  })
+  const failureSteps: AgentRunToolStep[] = []
+  await assert.rejects(
+    createAgentRunner({
+      agent: 'Wrapper',
+      now: () => '2026-09-20T10:00:20.000Z',
+      createSession: async () => failingSession
+    })({
+      task: 'go',
+      onToolStep: (step) => {
+        failureSteps.push(step)
+        calls += 1
+        if (calls === 2) throw new Error('callback exploded')
+      }
+    }),
+    /upstream crash/
+  )
+  assert.equal(failingSession.disposed, 1)
+  assert.equal(failureSteps.at(-1)?.status, 'error')
+  assert.equal(failureSteps.at(-1)?.error, 'Interrupted')
+
+  // 3. Completed without tool_execution_end -> status: 'done', no error
+  const doneSteps: AgentRunToolStep[] = []
+  const missingEndSession = fakeSession({
+    onPrompt: (emit) => {
+      emit({
+        type: 'tool_execution_start',
+        toolCallId: 't-missing-end',
+        toolName: 'read',
+        args: { path: 'b' },
+        createdAt: '2026-09-20T10:00:00.000Z'
+      })
+    }
+  })
+  await createAgentRunner({
+    agent: 'Wrapper',
+    now: () => '2026-09-20T10:00:03.000Z',
+    createSession: async () => missingEndSession
+  })({ task: 'go', onToolStep: (step) => doneSteps.push(step) })
+  assert.deepEqual(doneSteps.at(-1), {
+    id: 't-missing-end',
+    toolName: 'read',
+    status: 'done',
+    createdAt: '2026-09-20T10:00:00.000Z',
+    completedAt: '2026-09-20T10:00:03.000Z'
+  })
+})
+
+test('the runner aligns fallback step IDs across start, update, and end without off-by-one drift', async () => {
+  const times = ['2026-09-20T10:00:00.000Z', '2026-09-20T10:00:02.000Z', '2026-09-20T10:00:09.000Z']
+  let tick = 0
+  const steps: AgentRunToolStep[] = []
+  const session = fakeSession({
+    onPrompt: (emit) => {
+      emit({ type: 'tool_execution_start', toolName: 'bash', args: { command: 'echo hi' } })
+      emit({ type: 'tool_execution_update', toolName: 'bash', partialResult: 'h' })
+      emit({ type: 'tool_execution_end', toolName: 'bash', result: 'hi', isError: false })
+    }
+  })
+
+  await createAgentRunner({
+    agent: 'Wrapper',
+    now: () => times[Math.min(tick++, times.length - 1)],
+    createSession: async () => session
+  })({ task: 'go', onToolStep: (step) => steps.push(step) })
+
+  assert.equal(
+    steps.length,
+    3,
+    'step closed cleanly on tool_execution_end with no extra synthetic close'
+  )
+  assert.deepEqual(
+    steps.map((step) => step.id),
+    ['bash-1', 'bash-1', 'bash-1']
+  )
+  assert.equal(steps[1].createdAt, '2026-09-20T10:00:00.000Z')
+  assert.equal(steps[2].createdAt, '2026-09-20T10:00:00.000Z')
+  assert.equal(steps[2].completedAt, '2026-09-20T10:00:02.000Z')
 })

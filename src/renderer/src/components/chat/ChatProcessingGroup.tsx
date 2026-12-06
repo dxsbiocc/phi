@@ -61,6 +61,8 @@ export type ChatProcessingGroupProps = {
   isActive?: boolean
   /** The turn this fold summarizes ended with a run failure instead of a result. */
   failed?: boolean
+  /** The turn's run lifecycle reached a terminal event. */
+  settled?: boolean
   startedAtMs?: number
   completedAtMs?: number
   durationMs?: number
@@ -108,6 +110,7 @@ function processingGroupPropsEqual(
     prev.cwd === next.cwd &&
     prev.isActive === next.isActive &&
     prev.failed === next.failed &&
+    prev.settled === next.settled &&
     prev.startedAtMs === next.startedAtMs &&
     prev.completedAtMs === next.completedAtMs &&
     prev.durationMs === next.durationMs &&
@@ -128,6 +131,7 @@ export const ChatProcessingGroup = memo(function ChatProcessingGroup({
   cwd = '',
   isActive = false,
   failed: runFailed = false,
+  settled = false,
   startedAtMs,
   completedAtMs,
   durationMs,
@@ -160,7 +164,7 @@ export const ChatProcessingGroup = memo(function ChatProcessingGroup({
   }
   const groupedItems = groupProcessingItems(items)
   const runningThinkingId = isActive && items.at(-1)?.role === 'thinking' ? items.at(-1)?.id : null
-  const status = processingGroupStatus(items, isActive)
+  const status = processingGroupStatus(items, isActive, { settled })
   const isProcessingActive = status === 'running'
   const nowMs = useWallClockNow(isProcessingActive)
   // The turn lifecycle decides failure. An error card inside the fold (for example a denied
@@ -275,6 +279,7 @@ export const ChatProcessingGroup = memo(function ChatProcessingGroup({
                     onArchiveFindings={onArchiveFindings}
                     onOpenPlanStepSession={onOpenPlanStepSession}
                     isActive={false}
+                    settled={group.settled === true}
                     startedAtMs={group.startedAtMs}
                     completedAtMs={group.completedAtMs}
                     durationMs={group.durationMs}

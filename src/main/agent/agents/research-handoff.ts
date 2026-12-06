@@ -9,6 +9,7 @@ import {
   type HypothesisVerdictStatus,
   type ScientificKeyMetricRecord
 } from '../../../shared/planRunTypes'
+import type { AgentRunCancelActor } from '../../../shared/agentRunNotice'
 import type { AgentReport, AgentReportStatus } from './report'
 
 export {
@@ -188,14 +189,30 @@ export function summarizeSpecialistRuntimeError(errorMessage?: string): string |
   return firstOperationalErrorMatch(clamped) ? clamped : undefined
 }
 
+function cancelledResearchAnswer(cancelActor?: AgentRunCancelActor): string {
+  switch (cancelActor) {
+    case 'user':
+      return 'The specialist was cancelled by the user before a scientific answer could be returned.'
+    case 'main_agent':
+      return 'The specialist was cancelled by the main agent before a scientific answer could be returned.'
+    case 'session_abort':
+    case 'session_dispose':
+    case 'parent_signal':
+      return 'The specialist was cancelled because the parent session stopped before a scientific answer could be returned.'
+    default:
+      return 'The specialist was cancelled before a scientific answer could be returned.'
+  }
+}
+
 export function failedResearchReport(
   originalQuestion: string,
   cancelled: boolean,
-  diagnosticReason?: string
+  diagnosticReason?: string,
+  cancelActor?: AgentRunCancelActor
 ): AgentReport {
   const safeReason = cancelled ? undefined : summarizeSpecialistRuntimeError(diagnosticReason)
   const answer = cancelled
-    ? 'The specialist was cancelled before a scientific answer could be returned.'
+    ? cancelledResearchAnswer(cancelActor)
     : safeReason
       ? `${RUNTIME_FAILURE_PREFIX}${safeReason}`
       : 'The specialist failed before a scientific answer could be returned.'
@@ -514,13 +531,22 @@ export function extractStructuredScientificPayload(
   return { ...baseFields, ...extensions.fields }
 }
 
+const CANCELLED_REPLAY_ACTORS: ReadonlyArray<AgentRunCancelActor | undefined> = [
+  undefined,
+  'user',
+  'main_agent',
+  'session_abort'
+]
+
 function replayFailedResearchReport(
   text: string,
   question: string,
   answer: unknown
 ): AgentReport | undefined {
-  const cancelled = failedResearchReport(question, true)
-  if (cancelled.text === text) return cancelled
+  for (const actor of CANCELLED_REPLAY_ACTORS) {
+    const cancelled = failedResearchReport(question, true, undefined, actor)
+    if (cancelled.text === text) return cancelled
+  }
   const failed = failedResearchReport(question, false)
   if (failed.text === text) return failed
   if (typeof answer === 'string' && answer.startsWith(RUNTIME_FAILURE_PREFIX)) {

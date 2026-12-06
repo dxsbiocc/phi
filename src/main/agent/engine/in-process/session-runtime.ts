@@ -718,7 +718,7 @@ export async function abortSession(
     // Kill owner-scoped native work and local specialist children immediately; the SDK
     // abort below cannot reach Cursor's signal-less exec bridge or stuck child shells.
     entry.activePromptAbort?.abort()
-    entry.agentRuns?.stopAll()
+    entry.agentRuns?.stopAll({ actor: 'session_abort' })
     cancelPendingToolApprovals({ sessionId, reason: 'Session aborted' })
     cancelSessionAsyncJobs(entry, 'Session aborted')
     await awaitWithGraceTimeout(
@@ -739,7 +739,7 @@ function stopSessionOwnedWork(sessionId: string, entry: SessionEntry | undefined
   entry.stopAgentRunNotices?.()
   entry.stopNativeTaskRunNotices?.()
   entry.stopKernelAgentRunNotices?.()
-  entry.agentRuns?.stopAll()
+  entry.agentRuns?.stopAll({ actor: 'session_dispose' })
   cancelPendingToolApprovals({ sessionId, reason: 'Session disposed' })
   cancelSessionAsyncJobs(entry, 'Session disposed')
   entry.browserTextVault?.clear()

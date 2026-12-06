@@ -1734,3 +1734,159 @@ test('a restored General card takes its name from the persisted named event', ()
   const card = state.messages.find((item) => item.id === 'general-call-2')
   assert.equal(card?.role === 'agent_execution' ? card.agentName : undefined, 'Delta')
 })
+
+test('completing or cancelling an agent execution settles running steps while keeping finished steps by reference', () => {
+  const beforeComplete = reduceAll([
+    STARTED,
+    {
+      type: 'agent_execution_step',
+      runId: 'run-1',
+      toolCallId: 'call-1',
+      agentName: 'Wrapper',
+      agentRunId: 'run_3',
+      step: {
+        id: 's-done',
+        toolName: 'read',
+        status: 'done',
+        output: 'ok',
+        createdAt: '2026-09-20T10:00:10.000Z',
+        completedAt: '2026-09-20T10:00:12.000Z',
+        durationMs: 2000
+      }
+    },
+    {
+      type: 'agent_execution_step',
+      runId: 'run-1',
+      toolCallId: 'call-1',
+      agentName: 'Wrapper',
+      agentRunId: 'run_3',
+      step: {
+        id: 's-running',
+        toolName: 'bash',
+        status: 'running',
+        createdAt: '2026-09-20T10:01:00.000Z'
+      }
+    }
+  ])
+  const beforeCard = beforeComplete.messages.find((item) => item.role === 'agent_execution')
+  assert.ok(beforeCard && beforeCard.role === 'agent_execution')
+  const doneStepBefore = beforeCard.steps[0]
+
+  const completed = reduceAgentEventState(beforeComplete, {
+    type: 'agent_execution_completed',
+    toolCallId: 'call-1',
+    agentName: 'Wrapper',
+    agentRunId: 'run_3',
+    isError: true,
+    cancelled: true,
+    createdAt: '2026-09-20T10:03:00.000Z'
+  })
+  const afterCard = completed.messages.find((item) => item.role === 'agent_execution')
+  assert.ok(afterCard && afterCard.role === 'agent_execution')
+  assert.equal(afterCard.steps.length, 2)
+  assert.equal(afterCard.steps[0], doneStepBefore)
+  assert.equal(afterCard.steps[1]?.status, 'error')
+  assert.equal(afterCard.steps[1]?.completedAt, '2026-09-20T10:03:00.000Z')
+  assert.equal(afterCard.steps[1]?.durationMs, 120_000)
+
+  const succeeded = reduceAgentEventState(beforeComplete, {
+    type: 'agent_execution_completed',
+    toolCallId: 'call-1',
+    agentName: 'Wrapper',
+    agentRunId: 'run_3',
+    isError: false,
+    finalReport: 'Done',
+    createdAt: '2026-09-20T10:03:00.000Z'
+  })
+  const succeededCard = succeeded.messages.find((item) => item.role === 'agent_execution')
+  assert.ok(succeededCard && succeededCard.role === 'agent_execution')
+  assert.equal(succeededCard.steps[0], doneStepBefore)
+  assert.equal(succeededCard.steps[1]?.status, 'done')
+  assert.equal(succeededCard.steps[1]?.completedAt, '2026-09-20T10:03:00.000Z')
+})
+
+test('late running step updates after agent completion are ignored without mutating the card', () => {
+  const completed = reduceAll([
+    STARTED,
+    {
+      type: 'agent_execution_completed',
+      toolCallId: 'call-1',
+      agentName: 'Wrapper',
+      isError: false,
+      finalReport: 'Finished',
+      createdAt: '2026-09-20T10:03:00.000Z'
+    }
+  ])
+  const settledCard = completed.messages.find((item) => item.role === 'agent_execution')
+  assert.ok(settledCard && settledCard.role === 'agent_execution')
+
+  const afterLateStep = reduceAgentEventState(completed, {
+    type: 'agent_execution_step',
+    toolCallId: 'call-1',
+    agentName: 'Wrapper',
+    step: { id: 'late-step', toolName: 'bash', status: 'running', output: 'late' }
+  })
+  const afterLatePartial = reduceAgentEventState(afterLateStep, {
+    type: 'tool_execution_update',
+    toolCallId: 'call-1',
+    toolName: 'Wrapper',
+    partialResult: {
+      details: {
+        kind: 'agent_step',
+        step: { id: 'late-partial', toolName: 'bash', status: 'running', output: 'late' }
+      }
+    }
+  })
+
+  const finalCard = afterLatePartial.messages.find((item) => item.role === 'agent_execution')
+  assert.ok(finalCard && finalCard.role === 'agent_execution')
+  assert.equal(finalCard, settledCard)
+  assert.equal(finalCard.steps, settledCard.steps)
+  assert.equal(finalCard.steps.length, 0)
+})
+
+test('a late running update on an already-done step is ignored and keeps step identity', () => {
+  const withDoneStep = reduceAll([
+    STARTED,
+    {
+      type: 'agent_execution_step',
+      runId: 'run-1',
+      toolCallId: 'call-1',
+      agentName: 'Wrapper',
+      agentRunId: 'run_3',
+      step: {
+        id: 's1',
+        toolName: 'read',
+        status: 'done',
+        output: 'final output',
+        createdAt: '2026-09-20T10:00:01.000Z',
+        completedAt: '2026-09-20T10:00:03.000Z',
+        durationMs: 2000
+      }
+    }
+  ])
+  const beforeCard = withDoneStep.messages.find((item) => item.role === 'agent_execution')
+  assert.ok(beforeCard && beforeCard.role === 'agent_execution')
+  const beforeSteps = beforeCard.steps
+  const beforeStep = beforeCard.steps[0]
+
+  const afterLateRunning = reduceAgentEventState(withDoneStep, {
+    type: 'agent_execution_step',
+    runId: 'run-1',
+    toolCallId: 'call-1',
+    agentName: 'Wrapper',
+    agentRunId: 'run_3',
+    step: {
+      id: 's1',
+      toolName: 'read',
+      status: 'running',
+      output: 'stale partial output'
+    }
+  })
+  const afterCard = afterLateRunning.messages.find((item) => item.role === 'agent_execution')
+  assert.ok(afterCard && afterCard.role === 'agent_execution')
+  assert.equal(afterCard.steps, beforeSteps)
+  assert.equal(afterCard.steps[0], beforeStep)
+  assert.equal(afterCard.steps[0]?.status, 'done')
+  assert.equal(afterCard.steps[0]?.output, 'final output')
+})

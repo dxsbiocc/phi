@@ -8,6 +8,7 @@ import {
 } from '../../shared/kernel-protocol'
 import type {
   AgentRunAdmission,
+  AgentRunCancelCause,
   AgentRunListener,
   AgentRunSnapshot
 } from '../../main/agent/agents/registry'
@@ -164,21 +165,34 @@ export class KernelAgentRunCoordinator implements KernelAgentRunRuntime {
     return { ok: true }
   }
 
-  async stop(sessionId: string, runId: string): Promise<{ ok: boolean }> {
+  async stop(
+    sessionId: string,
+    runId: string,
+    cause?: AgentRunCancelCause
+  ): Promise<{ ok: boolean }> {
     this.core?.cancelAgentRunInteractions(sessionId, runId, 'agent run stopped')
-    const result = (await this.callWorker('agentRun.stop', { sessionId, runId })) as {
+    const result = (await this.callWorker('agentRun.stop', {
+      sessionId,
+      runId,
+      ...(cause
+        ? {
+            cancelActor: cause.actor,
+            ...(cause.reason ? { cancelReason: cause.reason } : {})
+          }
+        : {})
+    })) as {
       ok?: unknown
     }
     return { ok: result?.ok === true }
   }
 
-  async stopAll(sessionId: string): Promise<void> {
+  async stopAll(sessionId: string, cause?: AgentRunCancelCause): Promise<void> {
     if (!this.receipts.hasUnfinished(sessionId)) return
     const runs = await this.list(sessionId)
     const active = runs.filter(
       (run) => run.runId && ['started', 'queued', 'running'].includes(run.state)
     )
-    await Promise.all(active.map((run) => this.stop(sessionId, run.runId!)))
+    await Promise.all(active.map((run) => this.stop(sessionId, run.runId!, cause)))
     const settled = await Promise.all(active.map((run) => this.wait(sessionId, run.runId!, 30_000)))
     if (settled.some((result) => result.timedOut)) {
       throw new Error('An agent run did not reach a proven terminal state after cancellation.')

@@ -21,6 +21,43 @@ export function agentControlErrorText(error: unknown): string {
   return message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 }
 
+function projectSubagentStep(
+  step: AgentExecutionItem['steps'][number],
+  item: Pick<AgentExecutionItem, 'status' | 'completedAt' | 'cancelled'>,
+  runId: string
+): ChatItem {
+  const tool = stepAsToolCall(step)
+  if (item.status === 'running' || step.status !== 'running') {
+    return { ...tool, runId }
+  }
+  const completedAt = step.completedAt ?? item.completedAt
+  const startMs = step.createdAt ? Date.parse(step.createdAt) : Number.NaN
+  const endMs = completedAt ? Date.parse(completedAt) : Number.NaN
+  const durationMs =
+    step.durationMs ??
+    (Number.isFinite(startMs) && Number.isFinite(endMs) ? Math.max(0, endMs - startMs) : undefined)
+  return {
+    ...tool,
+    status: item.status === 'error' || item.cancelled === true ? 'error' : 'done',
+    ...(completedAt ? { completedAt } : {}),
+    ...(durationMs !== undefined ? { durationMs } : {}),
+    runId
+  }
+}
+
+function subagentEndedItem(item: AgentExecutionItem, runId: string): ChatItem | null {
+  if (item.status === 'running') return null
+  if (!item.completedAt && !item.createdAt && item.steps.length === 0) return null
+  return {
+    id: `${item.id}:ended`,
+    role: 'run',
+    event: item.cancelled ? 'interrupted' : item.status === 'error' ? 'failed' : 'completed',
+    runId,
+    ...(item.completedAt ? { createdAt: item.completedAt } : {}),
+    ...(item.durationMs !== undefined ? { durationMs: item.durationMs } : {})
+  }
+}
+
 /** Project an execution into the same timeline model consumed by ordinary conversations. */
 export function subagentSessionMessages(item: AgentExecutionItem): ChatItem[] {
   const runId = item.agentRunId ?? item.id
@@ -41,10 +78,7 @@ export function subagentSessionMessages(item: AgentExecutionItem): ChatItem[] {
       runId,
       createdAt: item.createdAt
     })
-  const progress: ChatItem[] = item.steps.map((step): ChatItem => ({
-    ...stepAsToolCall(step),
-    runId
-  }))
+  const progress: ChatItem[] = item.steps.map((step) => projectSubagentStep(step, item, runId))
   for (const [index, steer] of (item.steers ?? []).entries())
     progress.push({
       id: `${item.id}:steer:${index}`,
@@ -58,15 +92,8 @@ export function subagentSessionMessages(item: AgentExecutionItem): ChatItem[] {
     progress.sort((a, b) => Date.parse(a.createdAt!) - Date.parse(b.createdAt!))
   }
   messages.push(...progress)
-  if (item.status !== 'running' && item.completedAt)
-    messages.push({
-      id: `${item.id}:ended`,
-      role: 'run',
-      event: item.cancelled ? 'interrupted' : item.status === 'error' ? 'failed' : 'completed',
-      runId,
-      createdAt: item.completedAt,
-      durationMs: item.durationMs
-    })
+  const ended = subagentEndedItem(item, runId)
+  if (ended) messages.push(ended)
   if (item.finalReport)
     messages.push({
       id: `${item.id}:report`,

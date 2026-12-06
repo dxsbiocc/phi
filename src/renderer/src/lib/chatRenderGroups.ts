@@ -38,6 +38,8 @@ export type RenderGroup =
       items: ProcessingItem[]
       /** The turn ended in a terminal run failure rather than a result. */
       failed?: boolean
+      /** The turn's run lifecycle reached a terminal event. */
+      settled?: boolean
       startedAtMs?: number
       completedAtMs?: number
       durationMs?: number
@@ -198,6 +200,7 @@ function turnRunTiming(items: ChatItem[]): {
   startedAtMs?: number
   completedAtMs?: number
   durationMs?: number
+  settled: boolean
 } {
   const lifecycleItems = items.filter(isRunLifecycleItem)
   const startedAtMs = firstRunStartedAtMs(lifecycleItems)
@@ -211,14 +214,16 @@ function turnRunTiming(items: ChatItem[]): {
     return {
       startedAtMs: earliestStart ?? startedAtMs,
       completedAtMs: undefined,
-      durationMs: undefined
+      durationMs: undefined,
+      settled: false
     }
   }
 
   const startedCount = lifecycleItems.filter((item) => item.event === 'started').length
   const terminalItems = lifecycleItems.filter((item) => item.event !== 'started')
+  const settled = !hasUnclosedRun && terminalItems.length > 0
   if (terminalItems.length === 0) {
-    return { startedAtMs, completedAtMs, durationMs: undefined }
+    return { startedAtMs, completedAtMs, durationMs: undefined, settled }
   }
 
   // A single-run turn can trust its stored terminal durationMs directly (including when
@@ -231,14 +236,14 @@ function turnRunTiming(items: ChatItem[]): {
       typeof singleDuration === 'number' && Number.isFinite(singleDuration)
         ? Math.max(0, singleDuration)
         : undefined
-    return { startedAtMs, completedAtMs, durationMs }
+    return { startedAtMs, completedAtMs, durationMs, settled }
   }
 
   const durationMs =
     earliestStart !== undefined && completedAtMs !== undefined
       ? Math.max(0, completedAtMs - earliestStart)
       : undefined
-  return { startedAtMs: earliestStart ?? startedAtMs, completedAtMs, durationMs }
+  return { startedAtMs: earliestStart ?? startedAtMs, completedAtMs, durationMs, settled }
 }
 
 function itemCompletedAtMs(item: ChatItem): number | null {
@@ -282,7 +287,8 @@ export function groupMessages(
     const {
       startedAtMs: runStartedAtMs,
       completedAtMs: runCompletedAtMs,
-      durationMs: runDurationMs
+      durationMs: runDurationMs,
+      settled: runSettled
     } = turnRunTiming(turnItems)
     // A run that failed or was interrupted never produced a result, so the fold must not claim
     // completion. The terminal lifecycle item and the error card both render outside the fold.
@@ -298,6 +304,7 @@ export function groupMessages(
             key: processingGroupKey(turnItems, []),
             items: [],
             ...(runFailed ? { failed: true } : {}),
+            ...(runSettled ? { settled: true } : {}),
             startedAtMs: runStartedAtMs,
             completedAtMs: runCompletedAtMs ?? maxTimestamp(turnItems),
             durationMs: runDurationMs
@@ -353,6 +360,7 @@ export function groupMessages(
         key: processingGroupKey(turnItems, processingItems),
         items: foldedItems,
         ...(runFailed ? { failed: true } : {}),
+        ...(runSettled ? { settled: true } : {}),
         startedAtMs: runStartedAtMs ?? minTimestamp(processingItems),
         completedAtMs: runCompletedAtMs ?? maxTimestamp(turnItems),
         durationMs: runDurationMs
@@ -402,18 +410,14 @@ export function groupProcessingItems(items: ProcessingItem[]): RenderGroup[] {
 
 export function processingGroupStatus(
   items: ProcessingItem[],
-  isActive: boolean
+  isActive: boolean,
+  options?: { settled?: boolean }
 ): ToolCallItem['status'] | null {
-  const tools = items.filter((item): item is ToolCallItem => item.role === 'tool')
-  const agentExecutions = items.filter(
-    (item): item is AgentExecutionItem => item.role === 'agent_execution'
-  )
-  if (
-    isActive ||
-    tools.some((item) => item.status === 'running') ||
-    agentExecutions.some((item) => item.status === 'running')
-  ) {
-    return 'running'
+  if (isActive) return 'running'
+  const settled = options?.settled === true
+  for (const item of items) {
+    if (item.role === 'agent_execution' && item.status === 'running') return 'running'
+    if (!settled && item.role === 'tool' && item.status === 'running') return 'running'
   }
   return null
 }

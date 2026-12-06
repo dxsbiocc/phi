@@ -2,6 +2,7 @@ import type { PersistedToolOutput } from '../session/session-store'
 import type { UiLanguage } from '../../../shared/uiLanguage'
 import {
   agentRunNotice,
+  isAgentRunCancelActor,
   isAgentRunEndState,
   type AgentRunFinishedEvent
 } from '../../../shared/agentRunNotice'
@@ -35,6 +36,7 @@ export type AgentRunHostCompletion = Pick<AgentRunSnapshot, 'id' | 'state'> &
 
 const MAX_REPORT_LENGTH = 20000
 const MAX_TASK_LENGTH = 500
+const MAX_CANCEL_REASON_LENGTH = 240
 const REPORT_STATUSES = new Set<AgentReportStatus>([
   'completed',
   'partial',
@@ -179,6 +181,26 @@ function capReport(report: string): string {
     : report
 }
 
+function parseCancelAttribution(
+  run: Record<string, unknown>,
+  state: AgentRunFinishedEvent['state'],
+  redact: (text: string) => string
+): Pick<AgentRunFinishedEvent, 'cancelActor' | 'cancelReason'> {
+  if (state !== 'cancelled') return {}
+  const cancelActor = isAgentRunCancelActor(run.cancelActor) ? run.cancelActor : undefined
+  const rawCancelReason = optionalString(run, 'cancelReason')
+  const cleaned = rawCancelReason ? redact(rawCancelReason).replace(/\s+/g, ' ').trim() : ''
+  const cancelReason = cleaned
+    ? cleaned.length > MAX_CANCEL_REASON_LENGTH
+      ? `${cleaned.slice(0, MAX_CANCEL_REASON_LENGTH - 1)}…`
+      : cleaned
+    : undefined
+  return {
+    ...(cancelActor ? { cancelActor } : {}),
+    ...(cancelReason ? { cancelReason } : {})
+  }
+}
+
 function parseFinished(
   params: unknown,
   redact: (text: string) => string
@@ -196,6 +218,7 @@ function parseFinished(
   const report = optionalString(run, 'report')
   const error = optionalString(run, 'error')
   const toolCallId = optionalString(run, 'toolCallId')
+  const cancelAttribution = parseCancelAttribution(run, state, redact)
   return {
     originSessionId,
     ...(toolCallId ? { toolCallId } : {}),
@@ -208,7 +231,8 @@ function parseFinished(
       elapsedSeconds: seconds(run),
       ...(typeof run.toolCalls === 'number' ? { toolCalls: run.toolCalls } : {}),
       ...(report ? { report: redact(capReport(report)) } : {}),
-      ...(error ? { error: redact(error) } : {})
+      ...(error ? { error: redact(error) } : {}),
+      ...cancelAttribution
     }
   }
 }
@@ -488,6 +512,12 @@ function finishSession(
         // A run somebody stopped did not fail: the card says "cancelled", not an error.
         isError: event.state === 'error',
         ...(event.state === 'cancelled' ? { cancelled: true } : {}),
+        ...(event.state === 'cancelled' && event.cancelActor
+          ? { cancelActor: event.cancelActor }
+          : {}),
+        ...(event.state === 'cancelled' && event.cancelReason
+          ? { cancelReason: event.cancelReason }
+          : {}),
         ...(event.report ? { finalReport: event.report } : {}),
         ...(event.toolCalls !== undefined ? { toolCalls: event.toolCalls } : {}),
         ...(event.state === 'error' && event.error ? { error: event.error } : {})
