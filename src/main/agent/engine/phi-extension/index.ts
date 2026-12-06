@@ -89,10 +89,14 @@ export {
   type SpecialistExecutionGuardOptions
 } from './extensions/specialist-execution-guard'
 export {
+  extractBashCommandTerms,
+  extractEnvRequestPackageNames,
+  extractMissingDependencyTerms,
   inspectPrematureStop,
   inspectToolPreflight,
   inspectToolResultGuidance,
   isPhiCapabilityDiscoveryTool,
+  midRunWrapperBlockReason,
   preRoutedCapabilityBlockReason,
   toolPreflightReason,
   unmanagedPackageInstallReason,

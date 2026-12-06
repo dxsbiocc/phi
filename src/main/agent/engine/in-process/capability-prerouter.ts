@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import {
+  isSafeToolPrefixMatch,
+  normalizeToolFamilyAlias,
   prepareCapabilityQuery,
   scorePreparedCapabilityMatch,
   type CapabilityMatchEntry
@@ -272,6 +274,183 @@ function upsertCandidate(
   }
 }
 
+function resolveInstalledWrappers(
+  options: PrerouteCapabilitiesOptions
+): readonly PrerouterInstalledWrapper[] {
+  if (options.catalogSnapshot !== undefined) return options.catalogSnapshot.installedWrappers
+  return options.agentDir ? collectInstalledWrappersFromDisk(options.agentDir, options.cwd) : []
+}
+
+function resolveRegistries(
+  options: PrerouteCapabilitiesOptions
+): readonly PrerouterCachedRegistry[] {
+  if (options.cachedRegistries !== undefined) return options.cachedRegistries
+  if (options.catalogSnapshot !== undefined) {
+    return [{ packages: options.catalogSnapshot.catalogPackages }]
+  }
+  return options.agentDir ? readDiskCachedRegistries(options.agentDir) : []
+}
+
+function rankCandidates(
+  candidates: Map<string, ScoredCandidate>,
+  maxResults: number
+): PreRoutedCapabilityHint[] {
+  return [...candidates.values()]
+    .sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score
+      if (a.hint.installed !== b.hint.installed) return a.hint.installed ? -1 : 1
+      return a.hint.id.localeCompare(b.hint.id)
+    })
+    .slice(0, maxResults)
+    .map((item) => item.hint)
+}
+
+const CHANNEL_PREFIX_RE = /^[a-z0-9._-]+::/
+const CONDA_CONSTRAINT_RE = /[\s=<>!~[].*$/
+const SCRIPT_SUFFIX_RE = /\.(?:pl|py|sh)$/
+
+function normalizeWrapperTerm(rawTerm: string): string {
+  return rawTerm
+    .trim()
+    .toLowerCase()
+    .replace(CHANNEL_PREFIX_RE, '')
+    .replace(CONDA_CONSTRAINT_RE, '')
+    .replace(SCRIPT_SUFFIX_RE, '')
+}
+
+const GENERIC_WRAPPER_SEGMENTS = new Set(
+  (
+    'nf core run cli seq app tool tools bio data mod module pipe pipeline workflow wrapper ' +
+    'utils util plot stats stat test check view index sort merge filter convert extract build ' +
+    'create update export import report summary query search align count counts'
+  ).split(' ')
+)
+
+function matchesWrapperSegment(id: string, needle: string | undefined): boolean {
+  if (!needle || needle.length < 3 || GENERIC_WRAPPER_SEGMENTS.has(needle)) return false
+  return id.split(/[-/]/).includes(needle)
+}
+
+function scoreWrapperTermMatch(
+  term: string,
+  alias: string | undefined,
+  entry: { id: string; packageId?: string; tags?: readonly string[] }
+): number {
+  const id = entry.id.toLowerCase()
+  const pkgId = entry.packageId?.toLowerCase()
+  if (id === term || pkgId === term) return 100
+  if (alias && (id === alias || pkgId === alias)) return 90
+  if (isSafeToolPrefixMatch(term, id)) return 75
+  if (matchesWrapperSegment(id, term)) return 70
+  if (matchesWrapperSegment(id, alias)) return 65
+  const tags = entry.tags?.map((tag) => tag.toLowerCase())
+  if (!tags) return 0
+  return tags.includes(term) || (alias !== undefined && tags.includes(alias)) ? 60 : 0
+}
+
+function bestWrapperTermScore(
+  normalizedTerms: ReadonlyArray<{ term: string; alias?: string }>,
+  entry: { id: string; packageId?: string; tags?: readonly string[] }
+): number {
+  let best = 0
+  for (const { term, alias } of normalizedTerms) {
+    const score = scoreWrapperTermMatch(term, alias, entry)
+    if (score > best) best = score
+  }
+  return best
+}
+
+function prepareWrapperMatchTerms(
+  terms: readonly string[]
+): Array<{ term: string; alias?: string }> {
+  const normalizedTerms: Array<{ term: string; alias?: string }> = []
+  const seenTerms = new Set<string>()
+  for (const raw of terms) {
+    if (typeof raw !== 'string') continue
+    const term = normalizeWrapperTerm(raw)
+    if (!term || seenTerms.has(term)) continue
+    seenTerms.add(term)
+    normalizedTerms.push({ term, alias: normalizeToolFamilyAlias(term) })
+  }
+  return normalizedTerms
+}
+
+function collectInstalledWrapperTermMatches(
+  options: PrerouteCapabilitiesOptions,
+  normalizedTerms: ReadonlyArray<{ term: string; alias?: string }>,
+  candidates: Map<string, ScoredCandidate>
+): Set<string> {
+  const installedWrapperPackageIds = new Set<string>()
+  for (const wrapper of resolveInstalledWrappers(options)) {
+    if (!wrapper?.id) continue
+    if (wrapper.packageId) installedWrapperPackageIds.add(wrapper.packageId)
+    const bestScore = bestWrapperTermScore(normalizedTerms, wrapper)
+    if (bestScore === 0) continue
+    upsertCandidate(
+      candidates,
+      {
+        type: 'wrapper',
+        id: wrapper.id,
+        title: wrapper.title || wrapper.id,
+        installed: true,
+        action: `delegate to Wrapper (wrapper id: ${wrapper.id})`
+      },
+      bestScore
+    )
+  }
+  return installedWrapperPackageIds
+}
+
+function collectCatalogWrapperTermMatches(
+  options: PrerouteCapabilitiesOptions,
+  normalizedTerms: ReadonlyArray<{ term: string; alias?: string }>,
+  installedWrapperPackageIds: ReadonlySet<string>,
+  candidates: Map<string, ScoredCandidate>
+): void {
+  const packages = resolveRegistries(options).flatMap((registry) => registry.packages)
+  for (const pkg of packages) {
+    if (!pkg || pkg.type !== 'wrapper' || !pkg.id || installedWrapperPackageIds.has(pkg.id)) {
+      continue
+    }
+    const bestScore = bestWrapperTermScore(normalizedTerms, { id: pkg.id })
+    if (bestScore === 0) continue
+    upsertCandidate(
+      candidates,
+      {
+        type: 'wrapper',
+        id: pkg.id,
+        title: pkg.title || pkg.id,
+        installed: false,
+        action: `call capability_search(query="${pkg.id}") then capability_install`
+      },
+      bestScore
+    )
+  }
+}
+
+/**
+ * Zero-network wrapper matcher for mid-run package requests, bash commands, and missing-dep errors.
+ * Matches only `wrapper` capabilities using installed wrappers and cached catalog registries.
+ */
+export function matchWrapperCapabilitiesForTerms(
+  terms: readonly string[],
+  options: PrerouteCapabilitiesOptions = {}
+): PreRoutedCapabilityHint[] {
+  try {
+    const maxResults = options.maxResults ?? DEFAULT_MAX_RESULTS
+    if (terms.length === 0 || maxResults <= 0) return []
+    const normalizedTerms = prepareWrapperMatchTerms(terms)
+    if (normalizedTerms.length === 0) return []
+
+    const candidates = new Map<string, ScoredCandidate>()
+    const installedIds = collectInstalledWrapperTermMatches(options, normalizedTerms, candidates)
+    collectCatalogWrapperTermMatches(options, normalizedTerms, installedIds, candidates)
+    return rankCandidates(candidates, maxResults)
+  } catch {
+    return []
+  }
+}
+
 export function prerouteCapabilitiesForPrompt(
   prompt: string,
   options: PrerouteCapabilitiesOptions = {}
@@ -341,12 +520,7 @@ export function prerouteCapabilitiesForPrompt(
     }
 
     // 3. Installed wrappers (host-provided snapshot for remote parity, or local disk discovery)
-    const installedWrappers: readonly PrerouterInstalledWrapper[] =
-      options.catalogSnapshot !== undefined
-        ? options.catalogSnapshot.installedWrappers
-        : options.agentDir
-          ? collectInstalledWrappersFromDisk(options.agentDir, options.cwd)
-          : []
+    const installedWrappers = resolveInstalledWrappers(options)
     const installedWrapperPackageIds = new Set<string>()
     for (const wrapper of installedWrappers) {
       if (!wrapper?.id) continue
@@ -403,14 +577,7 @@ export function prerouteCapabilitiesForPrompt(
     }
 
     // 5. Cached official registries (host-provided snapshot for remote parity, explicit override, or local disk cache)
-    const registries: readonly PrerouterCachedRegistry[] =
-      options.cachedRegistries !== undefined
-        ? options.cachedRegistries
-        : options.catalogSnapshot !== undefined
-          ? [{ packages: options.catalogSnapshot.catalogPackages }]
-          : options.agentDir
-            ? readDiskCachedRegistries(options.agentDir)
-            : []
+    const registries = resolveRegistries(options)
 
     for (const registry of registries) {
       for (const pkg of registry.packages) {
@@ -440,14 +607,7 @@ export function prerouteCapabilitiesForPrompt(
       }
     }
 
-    return [...candidates.values()]
-      .sort((a, b) => {
-        if (b.score !== a.score) return b.score - a.score
-        if (a.hint.installed !== b.hint.installed) return a.hint.installed ? -1 : 1
-        return a.hint.id.localeCompare(b.hint.id)
-      })
-      .slice(0, maxResults)
-      .map((item) => item.hint)
+    return rankCandidates(candidates, maxResults)
   } catch {
     return []
   }

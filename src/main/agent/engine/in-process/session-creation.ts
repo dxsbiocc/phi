@@ -71,6 +71,7 @@ import { serializeSessionState } from './tool-support'
 import { installAutoWorkModeBatchGuard } from './auto-work-mode-guard'
 import { createResearchReadExtension } from './research-read-extension'
 import { createLiveResourcePromptExtension, liveResourceBlock } from './live-resource-prompt'
+import { matchWrapperCapabilitiesForTerms } from './capability-prerouter'
 import {
   bindSessionEnvironment,
   sessionCapabilityCatalog,
@@ -288,7 +289,14 @@ export async function createSession(
         }),
         ...createMainSessionExtensions(extensionConfig, extensionHost, {
           executionHarness: {
-            getPreRoutedCapabilities: () => latestPreRoutedCapabilities
+            getPreRoutedCapabilities: () => latestPreRoutedCapabilities,
+            matchCapabilitiesForTerms: (terms) =>
+              matchWrapperCapabilitiesForTerms(terms, {
+                agentDir,
+                cwd,
+                snapshot: resourceSnapshot,
+                catalogSnapshot: resourceSnapshot.capabilityCatalog
+              })
           }
         }),
         createResearchReadExtension(agentRuns),

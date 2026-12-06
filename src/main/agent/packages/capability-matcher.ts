@@ -117,9 +117,138 @@ const DOMAIN_CONCEPTS: readonly DomainConcept[] = [
   { zh: ['生存分析', '生存曲线'], en: ['survival', 'kaplan', 'cox'] },
   { zh: ['系统发育', '进化树', '进化'], en: ['phylogeny', 'evolution', 'iqtree', 'raxml'] },
   { zh: ['基因组组装', '组装'], en: ['assembly', 'spades', 'megahit'] },
+  {
+    zh: [
+      '细菌',
+      '菌种',
+      '菌种鉴定',
+      '物种鉴定',
+      '菌株',
+      '微生物鉴定',
+      '16s',
+      '同源比对',
+      '序列检索'
+    ],
+    en: [
+      'bacteria',
+      'bacterial',
+      'species',
+      'taxonomy',
+      'taxonomic',
+      '16s',
+      'rrna',
+      'blast',
+      'blastn',
+      'blastp',
+      'makeblastdb',
+      'update_blastdb',
+      'homology',
+      'homolog',
+      'kraken',
+      'kraken2',
+      'ani',
+      'fastani',
+      'isolate',
+      'microbe',
+      'microbial'
+    ]
+  },
   { zh: ['免疫组库', '免疫'], en: ['immune', 'tcr', 'bcr', 'airr'] },
   { zh: ['序列'], en: ['sequence', 'fasta', 'biopython'] }
 ]
+
+const TOOL_SCRIPT_SUFFIX_RE = /\.(?:pl|py|sh)$/
+
+const TOOL_SUBCOMMAND_TO_FAMILY: Readonly<Record<string, string>> = {
+  blast: 'blast',
+  blastn: 'blast',
+  blastp: 'blast',
+  blastx: 'blast',
+  tblastn: 'blast',
+  tblastx: 'blast',
+  makeblastdb: 'blast',
+  blastdbcmd: 'blast',
+  update_blastdb: 'blast',
+  rpsblast: 'blast',
+  rpstblastn: 'blast',
+  psiblast: 'blast',
+  deltablast: 'blast',
+  blast_formatter: 'blast',
+  'blast-plus': 'blast',
+  'blast+': 'blast',
+  samtools: 'samtools',
+  bcftools: 'bcftools',
+  plot_vcfstats: 'bcftools',
+  'plot-vcfstats': 'bcftools',
+  vcfutils: 'bcftools',
+  bedtools: 'bedtools',
+  intersectbed: 'bedtools',
+  mergebed: 'bedtools',
+  coveragebed: 'bedtools',
+  bamtobed: 'bedtools',
+  bedtobam: 'bedtools',
+  bamtofastq: 'bedtools',
+  fastafrombed: 'bedtools',
+  genomecoveragebed: 'bedtools',
+  bowtie2: 'bowtie2',
+  'bowtie2-build': 'bowtie2',
+  'bowtie2-align': 'bowtie2',
+  'bowtie2-align-s': 'bowtie2',
+  'bowtie2-align-l': 'bowtie2',
+  'bowtie2-inspect': 'bowtie2',
+  fastqc: 'fastqc',
+  multiqc: 'multiqc',
+  minimap2: 'minimap2',
+  paftools: 'minimap2',
+  kraken2: 'kraken2',
+  'kraken2-build': 'kraken2',
+  'kraken2-inspect': 'kraken2',
+  spades: 'spades',
+  metaspades: 'spades',
+  rnaspades: 'spades',
+  plasmidspades: 'spades',
+  coronaspades: 'spades',
+  prokka: 'prokka',
+  fastp: 'fastp',
+  bwa: 'bwa',
+  'bwa-mem2': 'bwa',
+  salmon: 'salmon',
+  star: 'star',
+  'star-fusion': 'star',
+  hisat2: 'hisat2',
+  'hisat2-build': 'hisat2',
+  'hisat2-inspect': 'hisat2',
+  hisat2_extract_splice_sites: 'hisat2',
+  hisat2_extract_exons: 'hisat2',
+  iqtree: 'iqtree',
+  iqtree2: 'iqtree',
+  iqtree3: 'iqtree',
+  featurecounts: 'subread',
+  'subread-align': 'subread',
+  fastani: 'fastani'
+}
+
+/**
+ * Return true only when `token` extends `id` as a delimited or versioned tool variant rather than
+ * an unrelated English word (for example `star-fusion`, `iqtree2`, `blast+` match, while `start`
+ * and `learning` do not).
+ */
+export function isSafeToolPrefixMatch(token: string, id: string): boolean {
+  if (token.length <= id.length || !token.startsWith(id)) return false
+  return id.length >= 3 && /^[-_+\d]/.test(token.slice(id.length))
+}
+
+/**
+ * Resolve a bioinformatics tool/subcommand token (e.g. `blastn`, `update_blastdb.pl`)
+ * to its canonical wrapper family ID when known.
+ */
+export function normalizeToolFamilyAlias(token: string): string | undefined {
+  const cleaned = token.trim().toLowerCase().replace(TOOL_SCRIPT_SUFFIX_RE, '')
+  if (!cleaned) return undefined
+  return Object.hasOwn(TOOL_SUBCOMMAND_TO_FAMILY, cleaned)
+    ? TOOL_SUBCOMMAND_TO_FAMILY[cleaned]
+    : undefined
+}
 
 const ZH_ENTRIES: ReadonlyArray<{ phrase: string; concept: DomainConcept }> =
   DOMAIN_CONCEPTS.flatMap((concept) => concept.zh.map((phrase) => ({ phrase, concept }))).sort(
@@ -201,24 +330,26 @@ export interface PreparedCapabilityQuery {
   readonly cjkPhraseToConcept: ReadonlyMap<string, DomainConcept>
 }
 
-export function normalizeCapabilityQuery(query: string): NormalizedCapabilityQuery {
+function extractAsciiTokens(query: string, hasCjkPhrases: boolean): string[] {
   const lower = query.toLowerCase()
-  const compoundMatches = lower.match(/[a-z0-9]+(?:-[a-z0-9]+)*/g) ?? []
+  const compoundMatches = lower.match(/[a-z0-9]+(?:[-_][a-z0-9]+)*/g) ?? []
   const expandedRaw: string[] = []
   for (const token of compoundMatches) {
     if (token.length >= 2 && !HARD_STOP_WORDS.has(token)) expandedRaw.push(token)
-    if (token.includes('-')) {
-      for (const part of token.split('-')) {
+    if (token.includes('-') || token.includes('_')) {
+      for (const part of token.split(/[-_]/)) {
         if (part.length >= 2 && !HARD_STOP_WORDS.has(part)) expandedRaw.push(part)
       }
     }
   }
-  const { phrases: cjkPhrases, concepts: cjkConcepts } = extractCjkMatches(query)
-
   const substantiveAscii = expandedRaw.filter((token) => !SOFT_STOP_WORDS.has(token))
-  const chosenAscii =
-    substantiveAscii.length > 0 || cjkPhrases.length > 0 ? substantiveAscii : expandedRaw
-  const asciiTokens = [...new Set(chosenAscii)]
+  const chosenAscii = substantiveAscii.length > 0 || hasCjkPhrases ? substantiveAscii : expandedRaw
+  return [...new Set(chosenAscii)]
+}
+
+export function normalizeCapabilityQuery(query: string): NormalizedCapabilityQuery {
+  const { phrases: cjkPhrases, concepts: cjkConcepts } = extractCjkMatches(query)
+  const asciiTokens = extractAsciiTokens(query, cjkPhrases.length > 0)
 
   const conceptSet = new Set<DomainConcept>(cjkConcepts)
   for (const token of asciiTokens) {
@@ -234,22 +365,8 @@ export function prepareCapabilityQuery(query: string): PreparedCapabilityQuery {
   if (!trimmed) {
     return { trimmed: '', asciiTokens: [], cjkPhrases: [], cjkPhraseToConcept: new Map() }
   }
-  const lower = query.toLowerCase()
-  const compoundMatches = lower.match(/[a-z0-9]+(?:-[a-z0-9]+)*/g) ?? []
-  const expandedRaw: string[] = []
-  for (const token of compoundMatches) {
-    if (token.length >= 2 && !HARD_STOP_WORDS.has(token)) expandedRaw.push(token)
-    if (token.includes('-')) {
-      for (const part of token.split('-')) {
-        if (part.length >= 2 && !HARD_STOP_WORDS.has(part)) expandedRaw.push(part)
-      }
-    }
-  }
   const { phrases: cjkPhrases, concepts: cjkConcepts } = extractCjkMatches(query)
-  const substantiveAscii = expandedRaw.filter((token) => !SOFT_STOP_WORDS.has(token))
-  const chosenAscii =
-    substantiveAscii.length > 0 || cjkPhrases.length > 0 ? substantiveAscii : expandedRaw
-  const asciiTokens = [...new Set(chosenAscii)]
+  const asciiTokens = extractAsciiTokens(query, cjkPhrases.length > 0)
   const cjkPhraseToConcept = new Map<string, DomainConcept>()
   for (const concept of cjkConcepts) {
     for (const zh of concept.zh) cjkPhraseToConcept.set(zh, concept)
@@ -308,7 +425,12 @@ export function scorePreparedCapabilityMatch(
   let matchedUnits = 0
 
   for (const token of prepared.asciiTokens) {
-    const direct = scoreTerms(fields, [token])
+    const alias = normalizeToolFamilyAlias(token)
+    const prefixMatch = isSafeToolPrefixMatch(token, fields.id)
+    const directTerms = [token]
+    if (alias && alias !== token) directTerms.push(alias)
+    if (prefixMatch && !directTerms.includes(fields.id)) directTerms.push(fields.id)
+    const direct = scoreTerms(fields, directTerms)
     if (direct > 0) {
       rawScore += direct
       matchedUnits += 1

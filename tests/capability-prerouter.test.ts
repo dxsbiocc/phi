@@ -9,9 +9,11 @@ import {
   buildCapabilityCatalogSnapshot,
   CAPABILITY_HINT_PREFIX,
   formatCapabilityHintBlock,
+  matchWrapperCapabilitiesForTerms,
   prerouteCapabilitiesForPrompt,
   type PrerouterCachedRegistry
 } from '../src/main/agent/engine/in-process/capability-prerouter'
+import { normalizeToolFamilyAlias } from '../src/main/agent/packages/capability-matcher'
 import { createLiveResourcePromptExtension } from '../src/main/agent/engine/in-process/live-resource-prompt'
 import {
   sessionCapabilityCatalog,
@@ -499,4 +501,209 @@ test('warmOfficialRegistryCachesInBackground runs both syncs and swallows failur
 
   assert.deepEqual(calls.sort(), ['connectors:/tmp/phi-test-agent', 'website:/tmp/phi-test-agent'])
   assert.deepEqual(failures, [{ registry: 'official_connectors', message: 'offline' }])
+})
+
+test('normalizeToolFamilyAlias resolves bioinformatics subcommands and script suffixes', () => {
+  assert.equal(normalizeToolFamilyAlias('blastn'), 'blast')
+  assert.equal(normalizeToolFamilyAlias('makeblastdb'), 'blast')
+  assert.equal(normalizeToolFamilyAlias('  update_blastdb.pl  '), 'blast')
+  assert.equal(normalizeToolFamilyAlias('TBLASTX'), 'blast')
+  assert.equal(normalizeToolFamilyAlias('bowtie2-build'), 'bowtie2')
+  assert.equal(normalizeToolFamilyAlias('hisat2-build'), 'hisat2')
+  assert.equal(normalizeToolFamilyAlias('spades.py'), 'spades')
+  assert.equal(normalizeToolFamilyAlias('iqtree2'), 'iqtree')
+  assert.equal(normalizeToolFamilyAlias('samtools'), 'samtools')
+  assert.equal(normalizeToolFamilyAlias('unknown-cli-tool'), undefined)
+  assert.equal(normalizeToolFamilyAlias('constructor'), undefined)
+})
+
+test('prerouteCapabilitiesForPrompt routes BLAST subcommands and 16S microbiology prompts to blast wrapper', () => {
+  const registries: readonly PrerouterCachedRegistry[] = [
+    {
+      packages: [
+        {
+          type: 'wrapper',
+          id: 'blast',
+          title: 'NCBI BLAST+',
+          summary: 'Sequence homology search and database indexing.',
+          category: 'sequence'
+        },
+        {
+          type: 'wrapper',
+          id: 'kraken2',
+          title: 'Kraken2 Taxonomic Classification',
+          summary: 'Taxonomic classification of metagenomic and microbial reads.',
+          category: 'microbiome'
+        }
+      ]
+    }
+  ]
+
+  for (const prompt of [
+    'What bacteria is found in this sequenced dataset?',
+    'run blastn against nt',
+    'makeblastdb -in ref.fa -dbtype nucl',
+    'run update_blastdb.pl --decompress 16S_ribosomal_RNA',
+    '帮我做细菌16S菌种鉴定和同源比对'
+  ]) {
+    const hints = prerouteCapabilitiesForPrompt(prompt, {
+      snapshot: SAMPLE_SNAPSHOT,
+      cachedRegistries: registries
+    })
+    assert.ok(
+      hints.some((h) => h.type === 'wrapper' && h.id === 'blast'),
+      `expected blast wrapper to match prompt: ${prompt}`
+    )
+  }
+
+  // Unrelated update prompt must not false-match
+  assert.deepEqual(
+    prerouteCapabilitiesForPrompt('update the README file please', {
+      snapshot: SAMPLE_SNAPSHOT,
+      cachedRegistries: registries
+    }),
+    []
+  )
+})
+
+test('matchWrapperCapabilitiesForTerms matches wrappers only, respects priority, and normalizes specs', () => {
+  const catalogSnapshot = {
+    installedWrappers: [
+      {
+        id: 'blast-wrapper',
+        packageId: 'blast',
+        title: 'Installed BLAST+ Wrapper',
+        summary: 'Local BLAST wrapper',
+        tags: ['blast', 'ncbi-blast']
+      },
+      {
+        id: 'samtools',
+        title: 'SAMtools Wrapper',
+        summary: 'Installed SAMtools wrapper',
+        tags: ['bam']
+      }
+    ],
+    catalogPackages: [
+      {
+        type: 'wrapper',
+        id: 'blast',
+        title: 'Catalog BLAST+',
+        summary: 'Should be deduped by installed packageId'
+      },
+      {
+        type: 'wrapper',
+        id: 'fastqc',
+        title: 'FastQC Wrapper',
+        summary: 'Quality control for FASTQ'
+      },
+      {
+        type: 'wrapper',
+        id: 'blast-blastn',
+        title: 'BLASTN Subcommand Wrapper',
+        summary: 'Nucleotide BLAST'
+      },
+      {
+        type: 'skill',
+        id: 'fastp',
+        title: 'Fastp Skill',
+        summary: 'Non-wrapper skill must be ignored'
+      },
+      {
+        type: 'wrapper',
+        id: 'bwa',
+        title: 'BWA Wrapper',
+        summary: 'Short read aligner'
+      }
+    ]
+  }
+
+  // Matches installed wrapper via alias + conda prefix/version + script suffix, dedupes catalog `blast`
+  const blastMatches = matchWrapperCapabilitiesForTerms(
+    ['bioconda::update_blastdb.pl>=2.14', 'blastn'],
+    { catalogSnapshot }
+  )
+  assert.ok(blastMatches.some((m) => m.id === 'blast-wrapper' && m.installed === true))
+  assert.equal(
+    blastMatches.some((m) => m.id === 'blast' && m.installed === false),
+    false
+  )
+  assert.ok(blastMatches.some((m) => m.id === 'blast-blastn' && m.installed === false))
+
+  // Ignores non-wrapper `skill` (`fastp`) and matches wrapper `fastqc` and `samtools`
+  const multiMatches = matchWrapperCapabilitiesForTerms(
+    ['conda-forge::fastp=0.23', 'bioconda::fastqc>=0.12', 'samtools=1.19'],
+    { catalogSnapshot }
+  )
+  assert.equal(
+    multiMatches.some((m) => m.id === 'fastp'),
+    false
+  )
+  assert.ok(multiMatches.some((m) => m.id === 'samtools' && m.installed === true))
+  assert.ok(multiMatches.some((m) => m.id === 'fastqc' && m.installed === false))
+
+  // Respects maxResults cap and handles empty/unrelated terms
+  assert.equal(
+    matchWrapperCapabilitiesForTerms(['blastn', 'samtools', 'fastqc', 'bwa'], {
+      catalogSnapshot,
+      maxResults: 2
+    }).length,
+    2
+  )
+  assert.deepEqual(
+    matchWrapperCapabilitiesForTerms(['', 'nonexistent-pkg'], { catalogSnapshot }),
+    []
+  )
+
+  // False-positive boundary: generic/short/English words must not match tool IDs by substring/prefix
+  const boundaryCatalog = {
+    installedWrappers: [
+      { id: 'star', title: 'STAR Aligner', summary: 'Spliced read alignment' },
+      { id: 'samtools-view', title: 'SAMtools view', summary: 'Filter BAM files' },
+      { id: 'nf-core-rnaseq', title: 'nf-core/rnaseq', summary: 'RNA-seq pipeline' }
+    ],
+    catalogPackages: [
+      { type: 'wrapper', id: 'blast-blastn', title: 'BLASTN', summary: 'Nucleotide BLAST' }
+    ]
+  }
+  assert.deepEqual(
+    matchWrapperCapabilitiesForTerms(['bl', 'core', 'view', 'start'], {
+      catalogSnapshot: boundaryCatalog
+    }),
+    []
+  )
+  assert.equal(
+    prerouteCapabilitiesForPrompt('start the analysis now', {
+      snapshot: SAMPLE_SNAPSHOT,
+      catalogSnapshot: boundaryCatalog
+    }).some((hint) => hint.id === 'star'),
+    false
+  )
+  assert.equal(
+    prerouteCapabilitiesForPrompt('run star-fusion on reads', {
+      snapshot: SAMPLE_SNAPSHOT,
+      catalogSnapshot: boundaryCatalog
+    }).some((hint) => hint.id === 'star'),
+    true
+  )
+
+  // >=5-char English-word prefix extensions must not false-match tool IDs
+  const wordCatalog = {
+    installedWrappers: [
+      { id: 'check', title: 'Check Tool', summary: 'Check wrapper' },
+      { id: 'learn', title: 'Learn Wrapper', summary: 'Learn wrapper' },
+      { id: 'iqtree', title: 'IQ-TREE', summary: 'Phylogeny inference' }
+    ],
+    catalogPackages: []
+  }
+  assert.deepEqual(
+    matchWrapperCapabilitiesForTerms(['checkpoint', 'learning', 'learned'], {
+      catalogSnapshot: wordCatalog
+    }),
+    []
+  )
+  assert.ok(
+    matchWrapperCapabilitiesForTerms(['iqtree2'], { catalogSnapshot: wordCatalog }).some(
+      (hint) => hint.id === 'iqtree'
+    )
+  )
 })

@@ -10,23 +10,30 @@ import type {
 } from '@oh-my-pi/pi-coding-agent'
 
 import {
+  MISSING_DEP_ERROR_RE,
   ToolLoopGuard,
+  extractBashCommandTerms,
+  extractEnvRequestPackageNames,
+  extractMissingDependencyTerms,
   inspectPrematureStop,
   inspectToolResultGuidance,
   isAdHocCodeOrDownloadCall,
   isBackgroundToolInvocation,
   isPhiCapabilityDiscoveryTool,
   isUserWaitOrReviewTool,
+  midRunWrapperBlockReason,
   preRoutedCapabilityBlockReason,
   toolPreflightReason,
   unmanagedPackageInstallReason,
   type PreRoutedCapabilityHint
 } from '../lib/execution-harness'
 import { classifyXdevCall } from '../lib/rpc-xdev'
+import { normalizeToolFamilyAlias } from '../../../packages/capability-matcher'
 
 export interface ExecutionHarnessOptions {
   now?: () => number
   getPreRoutedCapabilities?: () => readonly PreRoutedCapabilityHint[]
+  matchCapabilitiesForTerms?: (terms: readonly string[]) => readonly PreRoutedCapabilityHint[]
 }
 
 function extractMessageText(message: unknown): {
@@ -70,6 +77,30 @@ function extractResultText(content: unknown): string {
     .join('\n')
 }
 
+function unwrapXdevArgs(
+  toolName: string,
+  args: unknown
+): {
+  effectiveToolName: string
+  effectiveArgs: unknown
+} {
+  const xdev = classifyXdevCall(toolName, args)
+  if (xdev?.kind !== 'dispatch') return { effectiveToolName: toolName, effectiveArgs: args }
+  let effectiveArgs: unknown = args
+  if (
+    args &&
+    typeof args === 'object' &&
+    typeof (args as { content?: unknown }).content === 'string'
+  ) {
+    try {
+      effectiveArgs = JSON.parse((args as { content: string }).content) as unknown
+    } catch {
+      effectiveArgs = args
+    }
+  }
+  return { effectiveToolName: xdev.name, effectiveArgs }
+}
+
 function isMainAgentContext(ctx: unknown): boolean {
   if (!ctx || typeof ctx !== 'object') return true
   const agent = (ctx as { agent?: { kind?: unknown } }).agent
@@ -89,10 +120,15 @@ class HarnessTracker {
   private totalContinuations = 0
   private readonly toolStartTimes = new Map<string, number>()
   private readonly loopGuard = new ToolLoopGuard()
+  private readonly nudgedWrapperIds = new Set<string>()
+  private readonly checkedCapabilityTerms = new Set<string>()
 
   constructor(
     private readonly now: () => number,
-    private readonly getPreRoutedCapabilities?: () => readonly PreRoutedCapabilityHint[]
+    private readonly getPreRoutedCapabilities?: () => readonly PreRoutedCapabilityHint[],
+    private readonly matchCapabilitiesForTerms?: (
+      terms: readonly string[]
+    ) => readonly PreRoutedCapabilityHint[]
   ) {}
 
   resetRun(): void {
@@ -108,6 +144,8 @@ class HarnessTracker {
     this.totalContinuations = 0
     this.toolStartTimes.clear()
     this.loopGuard.reset()
+    this.nudgedWrapperIds.clear()
+    this.checkedCapabilityTerms.clear()
   }
 
   startTurn(): void {
@@ -143,9 +181,14 @@ class HarnessTracker {
     })
     if (preRoutedReason) {
       this.preCallGateBlockedInRun = true
+      for (const hint of preRoutedCapabilities.slice(0, 3)) {
+        if (hint.type === 'wrapper') this.nudgedWrapperIds.add(hint.id.toLowerCase())
+      }
       this.loopGuard.markCallBlocked(event.toolCallId)
       return { block: true, reason: preRoutedReason }
     }
+    const midRunWrapperResult = this.checkMidRunWrapperGate(event, activeTools)
+    if (midRunWrapperResult) return midRunWrapperResult
     const loopReason = this.loopGuard.checkBeforeToolCall({
       toolCallId: event.toolCallId,
       toolName: event.toolName,
@@ -155,12 +198,64 @@ class HarnessTracker {
     return loopReason ? { block: true, reason: loopReason } : undefined
   }
 
+  private checkMidRunWrapperGate(
+    event: ToolCallEvent,
+    activeTools: ReadonlySet<string>
+  ): ToolCallEventResult | undefined {
+    if (!this.matchCapabilitiesForTerms) return undefined
+    const source =
+      event.toolName === 'env_request'
+        ? ('env_request' as const)
+        : event.toolName === 'bash'
+          ? ('bash' as const)
+          : undefined
+    if (!source) return undefined
+
+    const rawTerms =
+      source === 'env_request'
+        ? extractEnvRequestPackageNames(event.input)
+        : extractBashCommandTerms(
+            event.input &&
+              typeof event.input === 'object' &&
+              typeof (event.input as { command?: unknown }).command === 'string'
+              ? (event.input as { command: string }).command
+              : ''
+          )
+    const terms = rawTerms.filter((term) => {
+      if (this.checkedCapabilityTerms.has(term)) return false
+      const alias = normalizeToolFamilyAlias(term)
+      return !alias || !this.checkedCapabilityTerms.has(alias)
+    })
+    if (terms.length === 0) return undefined
+
+    const matched = this.matchCapabilitiesForTerms(terms).filter((hint) => {
+      const id = hint.id.toLowerCase()
+      return !this.nudgedWrapperIds.has(id) && !this.checkedCapabilityTerms.has(id)
+    })
+    if (matched.length === 0) return undefined
+
+    const actionable = matched.filter((hint) =>
+      hint.installed ? activeTools.has('Wrapper') : activeTools.has('capability_search')
+    )
+    if (actionable.length === 0) return undefined
+
+    const reason = midRunWrapperBlockReason({
+      source,
+      matchedCapabilities: actionable,
+      activeTools
+    })
+    if (!reason) return undefined
+
+    for (const hint of actionable.slice(0, 3)) this.nudgedWrapperIds.add(hint.id.toLowerCase())
+    this.loopGuard.markCallBlocked(event.toolCallId)
+    return { block: true, reason }
+  }
+
   onToolStart(event: ToolExecutionStartEvent): void {
     this.toolCallsInRun += 1
     this.toolCallsInTurn += 1
     this.toolStartTimes.set(event.toolCallId, this.now())
-    const xdev = classifyXdevCall(event.toolName, event.args)
-    const effectiveToolName = xdev?.kind === 'dispatch' ? xdev.name : event.toolName
+    const { effectiveToolName, effectiveArgs } = unwrapXdevArgs(event.toolName, event.args)
     const readPath =
       event.toolName === 'read' && event.args && typeof event.args === 'object'
         ? (event.args as { path?: unknown }).path
@@ -169,6 +264,7 @@ class HarnessTracker {
     if (isPhiCapabilityDiscoveryTool(effectiveToolName) || isSkillRead) {
       this.discoveredCapabilities = true
     }
+    this.recordCheckedCapabilityArgs(effectiveToolName, effectiveArgs)
     if (isAdHocCodeOrDownloadCall(event.toolName, event.args)) this.adHocExecutionCount += 1
     if (isUserWaitOrReviewTool(effectiveToolName)) {
       this.awaitingUserOrBackground = true
@@ -180,6 +276,65 @@ class HarnessTracker {
     }
   }
 
+  private recordCheckedCapabilityArgs(toolName: string, args: unknown): void {
+    if (!args || typeof args !== 'object') return
+    const record = args as {
+      query?: unknown
+      reason?: unknown
+      task?: unknown
+      candidateId?: unknown
+      id?: unknown
+      wrapperId?: unknown
+      wrapper?: unknown
+    }
+    if (toolName === 'capability_search') this.recordCheckedText(record.query)
+    else if (toolName === 'capability_install') {
+      this.recordCheckedText(record.reason)
+      this.recordCheckedText(record.id)
+      this.recordCheckedText(record.candidateId)
+    } else if (toolName === 'Wrapper') {
+      this.recordCheckedText(record.task)
+      this.recordCheckedText(record.wrapperId)
+      this.recordCheckedText(record.wrapper)
+    }
+  }
+
+  private recordCheckedCandidates(candidates: unknown): void {
+    if (!Array.isArray(candidates)) return
+    for (const candidate of candidates) {
+      if (!candidate || typeof candidate !== 'object') continue
+      this.recordCheckedText((candidate as { id?: unknown }).id)
+      this.recordCheckedText((candidate as { packageId?: unknown }).packageId)
+    }
+  }
+
+  private recordCheckedResultCapabilities(toolName: string, resultText: string): void {
+    if (toolName !== 'capability_search' && toolName !== 'capability_install') return
+    const trimmed = resultText.trim()
+    if (!trimmed.startsWith('{')) return
+    try {
+      const parsed: unknown = JSON.parse(trimmed)
+      if (!parsed || typeof parsed !== 'object') return
+      const record = parsed as { id?: unknown; packageId?: unknown; candidates?: unknown }
+      this.recordCheckedText(record.id)
+      this.recordCheckedText(record.packageId)
+      this.recordCheckedCandidates(record.candidates)
+    } catch {
+      // Non-JSON tool output is ignored.
+    }
+  }
+
+  private recordCheckedText(text: unknown): void {
+    if (typeof text !== 'string') return
+    for (const raw of text.toLowerCase().match(/[a-z0-9._-]+/g) ?? []) {
+      this.checkedCapabilityTerms.add(raw)
+      const stripped = raw.replace(/\.(?:pl|py|sh)$/, '')
+      if (stripped) this.checkedCapabilityTerms.add(stripped)
+      const alias = normalizeToolFamilyAlias(stripped)
+      if (alias) this.checkedCapabilityTerms.add(alias)
+    }
+  }
+
   onToolResult(
     event: ToolResultEvent,
     activeTools: ReadonlySet<string>
@@ -188,6 +343,8 @@ class HarnessTracker {
     this.toolStartTimes.delete(event.toolCallId)
     const durationMs = startedAt !== undefined ? Math.max(0, this.now() - startedAt) : 0
     const resultText = extractResultText(event.content)
+    const { effectiveToolName } = unwrapXdevArgs(event.toolName, event.input)
+    this.recordCheckedResultCapabilities(effectiveToolName, resultText)
     if (isBackgroundToolInvocation(event.toolName, event.input, resultText)) {
       this.awaitingUserOrBackground = true
       this.backgroundJobStarted = true
@@ -200,6 +357,17 @@ class HarnessTracker {
       isError: event.isError,
       activeTools
     })
+    let matchedMissingCapabilities: readonly PreRoutedCapabilityHint[] | undefined
+    if (
+      this.matchCapabilitiesForTerms &&
+      (event.toolName === 'eval' || event.toolName === 'bash') &&
+      MISSING_DEP_ERROR_RE.test(resultText)
+    ) {
+      const missingTerms = extractMissingDependencyTerms(resultText)
+      if (missingTerms.length > 0) {
+        matchedMissingCapabilities = this.matchCapabilitiesForTerms(missingTerms)
+      }
+    }
     const outcome = inspectToolResultGuidance({
       toolName: event.toolName,
       args: event.input,
@@ -210,7 +378,8 @@ class HarnessTracker {
       discoveredCapabilitiesOrEnv: this.discoveredCapabilities,
       adHocExecutionCount: this.adHocExecutionCount,
       capabilityNudgeCount: this.capabilityNudgeCount,
-      loopNotice
+      loopNotice,
+      matchedMissingCapabilities
     })
     if (outcome.incrementCapabilityNudge) this.capabilityNudgeCount += 1
     return outcome.guidance ? { additionalContext: outcome.guidance } : undefined
@@ -242,7 +411,11 @@ export function createExecutionHarnessExtension(
 ): ExtensionFactory {
   const now = options.now ?? Date.now
   return (pi) => {
-    const tracker = new HarnessTracker(now, options.getPreRoutedCapabilities)
+    const tracker = new HarnessTracker(
+      now,
+      options.getPreRoutedCapabilities,
+      options.matchCapabilitiesForTerms
+    )
     const activeToolSet = (): ReadonlySet<string> => {
       try {
         return new Set(pi.getActiveTools?.() ?? [])

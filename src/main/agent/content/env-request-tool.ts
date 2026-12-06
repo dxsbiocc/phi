@@ -8,7 +8,7 @@ import { isRecord } from '../../../shared/guards'
 import { errorMessage } from '../../../shared/errorCodes'
 
 export const PHI_ENV_REQUEST_DESCRIPTION =
-  'Ask the user to add conda packages to an environment in this project. On confirmation Phi solves a project environment, installs it, and (in a bound session) switches the session to it. Does not modify the original environment. Each call triggers a user approval prompt and a full conda solve, so plan ahead and bundle all packages needed for the task into a single call (up to 20 specs) instead of making incremental or channel-split calls. On Linux/macOS both conda-forge and bioconda are searched automatically. If a solve fails, identify the offending spec and retry once with the complete corrected package list.'
+  'Ask the user to add conda packages to an environment in this project. On confirmation Phi solves a project environment, installs it, and (in a bound session) switches the session to it. Does not modify the original environment. Each call triggers a user approval prompt and a full conda solve, so plan ahead and bundle all packages needed for the task into a single call (up to 20 specs) instead of making incremental or channel-split calls. On Linux/macOS both conda-forge and bioconda are searched automatically. If a solve fails, identify the offending spec and retry once with the complete corrected package list. Before requesting standalone bioinformatics CLI tools (e.g. BLAST, FastQC, SAMtools, aligners, assemblers), check `capability_search` first for an official Phi Wrapper.'
 
 /** Live session binding. `env_request` replaces `ref` and `variables` after a successful rebind. */
 export interface EnvRequestBinding {

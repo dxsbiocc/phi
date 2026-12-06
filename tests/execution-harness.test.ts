@@ -11,8 +11,13 @@ import {
   type PhiExtensionHost
 } from '../src/main/agent/engine/phi-extension'
 import {
+  extractBashCommandTerms,
+  extractEnvRequestPackageNames,
+  extractMissingDependencyTerms,
+  inspectToolResultGuidance,
   isPhiCapabilityDiscoveryTool,
   isPhiEcosystemDiscoveryTool,
+  midRunWrapperBlockReason,
   preRoutedCapabilityBlockReason,
   type PreRoutedCapabilityHint
 } from '../src/main/agent/engine/phi-extension/lib/execution-harness'
@@ -1499,4 +1504,360 @@ test('Bug B & P1 pre-call soft gate: blocks once per run, resets on new run, and
     }) ?? '',
     /\[installed\] wrapper: Bar \(bar\) -> delegate to Wrapper/
   )
+})
+
+test('extractEnvRequestPackageNames, extractBashCommandTerms, and extractMissingDependencyTerms parse terms accurately', () => {
+  assert.deepEqual(
+    extractEnvRequestPackageNames({
+      packages: [
+        'bioconda::blast>=2.15.0',
+        'conda-forge::samtools =1.19',
+        'fastqc!=0.11.9',
+        'BLAST',
+        ''
+      ]
+    }),
+    ['blast', 'samtools', 'fastqc']
+  )
+  assert.deepEqual(extractEnvRequestPackageNames(null), [])
+
+  // Strips heredoc bodies, skips utilities/env assignments/variables, keeps executables and which/command -v/type targets
+  const bashScript = [
+    'export PATH=/opt/bin:$PATH',
+    "cat <<'EOF' > script.sh",
+    'prokka --outdir out contigs.fa',
+    'EOF',
+    'FOO=bar env -u BAR sudo -u root nice -n 5 "/opt/blast/bin/blastn" -query q.fa | sort -u',
+    'which update_blastdb.pl && command -v samtools fastqc; type bowtie2',
+    '"$BLASTN" -version',
+    '# comment mentioning spades',
+    'ls -la && python3 analyze.py'
+  ].join('\n')
+  assert.deepEqual(extractBashCommandTerms(bashScript), [
+    'blastn',
+    'update_blastdb',
+    'samtools',
+    'fastqc',
+    'bowtie2'
+  ])
+
+  assert.deepEqual(
+    extractMissingDependencyTerms(
+      [
+        'bash: line 1: update_blastdb.pl: command not found',
+        '/bin/sh: 1: samtools: not found',
+        'zsh:1: command not found: blastp',
+        "ModuleNotFoundError: No module named 'Bio.Seq'",
+        'Error in library(DESeq2) : there is no package called ‘DESeq2’'
+      ].join('\n')
+    ),
+    ['update_blastdb', 'blastp', 'samtools', 'bio.seq', 'bio', 'deseq2']
+  )
+})
+
+test('midRunWrapperBlockReason and HarnessTracker enforce one-shot mid-run wrapper routing and missing-dep wrapper hints', async () => {
+  const blastCatalogHint: PreRoutedCapabilityHint = {
+    type: 'wrapper',
+    id: 'blast',
+    title: 'NCBI BLAST+',
+    installed: false,
+    action: 'call capability_search(query="blast") then capability_install'
+  }
+  const samtoolsInstalledHint: PreRoutedCapabilityHint = {
+    type: 'wrapper',
+    id: 'samtools',
+    title: 'SAMtools',
+    installed: true,
+    action: 'delegate to Wrapper (wrapper id: samtools)'
+  }
+
+  // midRunWrapperBlockReason returns undefined if no discovery/Wrapper tool and nothing installed
+  assert.equal(
+    midRunWrapperBlockReason({
+      source: 'bash',
+      matchedCapabilities: [blastCatalogHint],
+      activeTools: new Set(['bash', 'eval'])
+    }),
+    undefined
+  )
+  assert.match(
+    midRunWrapperBlockReason({
+      source: 'env_request',
+      matchedCapabilities: [blastCatalogHint],
+      activeTools: new Set(['env_request', 'capability_search'])
+    }) ?? '',
+    /capability_search[\s\S]*retry this tool call to proceed/i
+  )
+
+  const matchCapabilitiesForTerms = (terms: readonly string[]): PreRoutedCapabilityHint[] => {
+    const out: PreRoutedCapabilityHint[] = []
+    if (terms.some((t) => ['blast', 'blastn', 'makeblastdb', 'update_blastdb'].includes(t))) {
+      out.push(blastCatalogHint)
+    }
+    if (terms.includes('samtools')) {
+      out.push(samtoolsInstalledHint)
+    }
+    return out
+  }
+
+  const handlers = new Map<string, AnyHandler>()
+  createExecutionHarnessExtension({ matchCapabilitiesForTerms })({
+    on: (name: string, handler: AnyHandler) => handlers.set(name, handler),
+    getActiveTools: () => [
+      'bash',
+      'eval',
+      'env_request',
+      'capability_search',
+      'capability_install',
+      'Wrapper'
+    ]
+  } as never)
+  const mainCtx = { agent: { kind: 'main' as const } }
+  const specialistCtx = { agent: { kind: 'specialist' as const } }
+
+  // Run 1: env_request for bioconda::blast is blocked once, then allowed on retry
+  await handlers.get('before_agent_start')?.(
+    { prompt: 'Identify bacteria', systemPrompt: [] },
+    mainCtx
+  )
+  const envBlock1 = (await handlers.get('tool_call')?.(
+    {
+      toolCallId: 'env-1',
+      toolName: 'env_request',
+      input: { packages: ['bioconda::blast>=2.14'] }
+    },
+    mainCtx
+  )) as { block?: boolean; reason?: string } | undefined
+  assert.equal(envBlock1?.block, true)
+  assert.match(envBlock1?.reason ?? '', /NCBI BLAST\+ \(blast\)/)
+
+  // Retry succeeds because 'blast' was recorded in nudgedWrapperIds
+  assert.equal(
+    await handlers.get('tool_call')?.(
+      {
+        toolCallId: 'env-2',
+        toolName: 'env_request',
+        input: { packages: ['bioconda::blast>=2.14'] }
+      },
+      mainCtx
+    ),
+    undefined
+  )
+
+  // Another subcommand of already-nudged 'blast' in bash is also NOT blocked again
+  assert.equal(
+    await handlers.get('tool_call')?.(
+      {
+        toolCallId: 'bash-blast-1',
+        toolName: 'bash',
+        input: { command: 'makeblastdb -in ref.fa' }
+      },
+      mainCtx
+    ),
+    undefined
+  )
+
+  // Un-nudged wrapper 'samtools' in bash IS blocked once, then allowed on retry
+  const samBlock = (await handlers.get('tool_call')?.(
+    { toolCallId: 'bash-sam-1', toolName: 'bash', input: { command: 'samtools view a.bam' } },
+    mainCtx
+  )) as { block?: boolean; reason?: string } | undefined
+  assert.equal(samBlock?.block, true)
+  assert.match(samBlock?.reason ?? '', /delegate to Wrapper \(wrapper id: samtools\)/)
+  assert.equal(
+    await handlers.get('tool_call')?.(
+      { toolCallId: 'bash-sam-2', toolName: 'bash', input: { command: 'samtools view a.bam' } },
+      mainCtx
+    ),
+    undefined
+  )
+
+  // Missing dependency in tool_result includes matched Phi Wrapper(s)
+  await handlers.get('tool_execution_start')?.(
+    { toolCallId: 'bash-miss-1', toolName: 'bash', args: { command: 'blastn -version' } },
+    mainCtx
+  )
+  const missRes = (await handlers.get('tool_result')?.(
+    {
+      toolCallId: 'bash-miss-1',
+      toolName: 'bash',
+      input: { command: 'blastn -version' },
+      content: [{ type: 'text', text: 'bash: blastn: command not found' }],
+      isError: true
+    },
+    mainCtx
+  )) as { additionalContext?: string } | undefined
+  assert.match(
+    missRes?.additionalContext ?? '',
+    /Matched official Phi Wrapper\(s\):[\s\S]*NCBI BLAST\+ \(blast\)/
+  )
+
+  // Run 2: before_agent_start resets state; capability_search('blastn') suppresses blast/makeblastdb gating
+  await handlers.get('before_agent_start')?.({ prompt: 'Run 2', systemPrompt: [] }, mainCtx)
+  await handlers.get('tool_execution_start')?.(
+    { toolCallId: 'cs-1', toolName: 'capability_search', args: { query: 'blastn' } },
+    mainCtx
+  )
+  assert.equal(
+    await handlers.get('tool_call')?.(
+      { toolCallId: 'bash-r2', toolName: 'bash', input: { command: 'makeblastdb -in a.fa' } },
+      mainCtx
+    ),
+    undefined
+  )
+
+  // Run 3: unrelated capability_install must NOT suppress blast wrapper gating;
+  // Wrapper delegation mentioning blast DOES suppress subsequent blast gating.
+  await handlers.get('before_agent_start')?.({ prompt: 'Run 3', systemPrompt: [] }, mainCtx)
+  await handlers.get('tool_execution_start')?.(
+    {
+      toolCallId: 'install-pubmed',
+      toolName: 'capability_install',
+      args: { candidateId: 'cand-pubmed', reason: 'Need pubmed connector' }
+    },
+    mainCtx
+  )
+  const blastAfterUnrelatedInstall = (await handlers.get('tool_call')?.(
+    { toolCallId: 'env-r3-blast', toolName: 'env_request', input: { packages: ['blast'] } },
+    mainCtx
+  )) as { block?: boolean } | undefined
+  assert.equal(blastAfterUnrelatedInstall?.block, true)
+
+  await handlers.get('tool_execution_start')?.(
+    { toolCallId: 'wrap-r3', toolName: 'Wrapper', args: { task: 'run samtools view on a.bam' } },
+    mainCtx
+  )
+  assert.equal(
+    await handlers.get('tool_call')?.(
+      { toolCallId: 'env-r3', toolName: 'env_request', input: { packages: ['samtools'] } },
+      mainCtx
+    ),
+    undefined
+  )
+
+  // Run 4: specialist context is never blocked
+  await handlers.get('before_agent_start')?.({ prompt: 'Run 4', systemPrompt: [] }, mainCtx)
+  assert.equal(
+    await handlers.get('tool_call')?.(
+      { toolCallId: 'spec-bash', toolName: 'bash', input: { command: 'blastn -version' } },
+      specialistCtx
+    ),
+    undefined
+  )
+
+  // Direct unit check on inspectToolResultGuidance with matchedMissingCapabilities
+  const directGuidance = inspectToolResultGuidance({
+    toolName: 'bash',
+    args: { command: 'blastn' },
+    resultText: 'blastn: command not found',
+    isError: true,
+    durationMs: 100,
+    activeTools: new Set(['bash', 'capability_search', 'env_request']),
+    discoveredCapabilitiesOrEnv: true,
+    adHocExecutionCount: 1,
+    capabilityNudgeCount: 0,
+    matchedMissingCapabilities: [blastCatalogHint]
+  })
+  assert.match(directGuidance.guidance ?? '', /Matched official Phi Wrapper\(s\):[\s\S]*blast/)
+
+  // Adversarial regression: timeout flags before duration, bash -c, and $VAR/bin/<tool> basenames
+  assert.deepEqual(
+    extractBashCommandTerms(
+      [
+        'timeout -s KILL 30 blastn -query q.fa',
+        'bash -ce "makeblastdb -in ref.fa -dbtype nucl"',
+        '"$CONDA_PREFIX/bin/samtools" view a.bam',
+        '"$DYNAMIC_TOOL" --version'
+      ].join('\n')
+    ),
+    ['blastn', 'makeblastdb', 'samtools']
+  )
+
+  // Adversarial regression: midRunWrapperBlockReason filters to actionable active tools only
+  assert.equal(
+    midRunWrapperBlockReason({
+      source: 'bash',
+      matchedCapabilities: [blastCatalogHint],
+      activeTools: new Set(['bash', 'Wrapper'])
+    }),
+    undefined,
+    'uninstalled wrapper must not block when capability_search is inactive'
+  )
+  assert.equal(
+    midRunWrapperBlockReason({
+      source: 'bash',
+      matchedCapabilities: [samtoolsInstalledHint],
+      activeTools: new Set(['bash', 'capability_search'])
+    }),
+    undefined,
+    'installed wrapper must not block when Wrapper is inactive'
+  )
+
+  // Adversarial regression: /bin/sh: 1: blastn: not found triggers wrapper hint
+  await handlers.get('before_agent_start')?.({ prompt: 'Run dash test', systemPrompt: [] }, mainCtx)
+  await handlers.get('tool_execution_start')?.(
+    { toolCallId: 'dash-miss-1', toolName: 'bash', args: { command: 'blastn -version' } },
+    mainCtx
+  )
+  const dashMiss = (await handlers.get('tool_result')?.(
+    {
+      toolCallId: 'dash-miss-1',
+      toolName: 'bash',
+      input: { command: 'blastn -version' },
+      content: [{ type: 'text', text: '/bin/sh: 1: blastn: not found' }],
+      isError: true
+    },
+    mainCtx
+  )) as { additionalContext?: string } | undefined
+  assert.match(dashMiss?.additionalContext ?? '', /Matched official Phi Wrapper\(s\):[\s\S]*blast/)
+
+  // Adversarial regression: CJK capability_search returning candidate id "blast" suppresses later blast gate
+  await handlers.get('before_agent_start')?.(
+    { prompt: 'Run CJK search', systemPrompt: [] },
+    mainCtx
+  )
+  await handlers.get('tool_execution_start')?.(
+    { toolCallId: 'cs-cjk', toolName: 'capability_search', args: { query: '菌种鉴定' } },
+    mainCtx
+  )
+  await handlers.get('tool_result')?.(
+    {
+      toolCallId: 'cs-cjk',
+      toolName: 'capability_search',
+      input: { query: '菌种鉴定' },
+      content: [
+        { type: 'text', text: JSON.stringify({ candidates: [{ id: 'blast', type: 'wrapper' }] }) }
+      ],
+      isError: false
+    },
+    mainCtx
+  )
+  assert.equal(
+    await handlers.get('tool_call')?.(
+      { toolCallId: 'env-after-cjk', toolName: 'env_request', input: { packages: ['blast'] } },
+      mainCtx
+    ),
+    undefined
+  )
+
+  // Adversarial regression: no double-block when pre-routed capability gate already nudged the same wrapper
+  const dualHandlers = new Map<string, AnyHandler>()
+  createExecutionHarnessExtension({
+    getPreRoutedCapabilities: () => [blastCatalogHint],
+    matchCapabilitiesForTerms
+  })({
+    on: (name: string, handler: AnyHandler) => dualHandlers.set(name, handler),
+    getActiveTools: () => ['bash', 'env_request', 'capability_search', 'Wrapper']
+  } as never)
+  await dualHandlers.get('before_agent_start')?.({ prompt: '16S', systemPrompt: [] }, mainCtx)
+  const firstDual = (await dualHandlers.get('tool_call')?.(
+    { toolCallId: 'dual-1', toolName: 'bash', input: { command: 'blastn -version\necho ok' } },
+    mainCtx
+  )) as { block?: boolean } | undefined
+  assert.equal(firstDual?.block, true)
+  const secondDual = await dualHandlers.get('tool_call')?.(
+    { toolCallId: 'dual-2', toolName: 'bash', input: { command: 'blastn -version\necho ok' } },
+    mainCtx
+  )
+  assert.equal(secondDual, undefined, 'same wrapper must not double-block after pre-routed gate')
 })

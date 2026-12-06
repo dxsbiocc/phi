@@ -18,6 +18,12 @@ export {
   type ToolPreflightKind,
   type ToolPreflightResult
 } from './tool-preflight'
+export {
+  extractBashCommandTerms,
+  extractEnvRequestPackageNames,
+  extractMissingDependencyTerms,
+  midRunWrapperBlockReason
+} from './midrun-wrapper-gate'
 
 export const MAX_CONSECUTIVE_HARNESS_CONTINUATIONS = 3
 export const MAX_PROMPT_HARNESS_CONTINUATIONS = 6
@@ -61,8 +67,8 @@ const BASH_PACKAGE_INSTALL_RE =
   /(?:^|[;&|\n]\s*)(?:(?:sudo\s+)?(?:python\d*(?:\.\d+)?\s+-m\s+)?(?:uv\s+)?pip\d*\s+install|(?:conda|mamba|micromamba)\s+(?:install|create)|Rscript\b[^\n]*(?:install\.packages|BiocManager::install)\s*\()/u
 const INSTALL_DRY_FLAG_RE = /\s(?:--help|-h|--version|-V|--dry-run)\b/u
 
-const MISSING_DEP_ERROR_RE =
-  /\b(?:ModuleNotFoundError|ImportError|No module named|command not found|not recognized as an internal or external command)\b|there is no package called/iu
+export const MISSING_DEP_ERROR_RE =
+  /\b(?:ModuleNotFoundError|ImportError|No module named|command not found|not recognized as an internal or external command)\b|there is no package called|\/bin\/(?:ba|da|z)?sh:\s*(?:\d+:\s*)?[^\s:'"`]+:\s*not found\b/iu
 
 const AD_HOC_BASH_SCRIPT_RE =
   /\b(?:python\d*(?:\.\d+)?|Rscript|perl|ruby|curl|wget|aria2c)\b|<<['"]?EOF/u
@@ -131,6 +137,7 @@ export interface ToolResultGuidanceInput {
   adHocExecutionCount: number
   capabilityNudgeCount: number
   loopNotice?: string
+  matchedMissingCapabilities?: readonly PreRoutedCapabilityHint[]
 }
 
 function stringField(record: unknown, key: string): string {
@@ -371,10 +378,22 @@ function capabilityOrMissingDepNotice(input: ToolResultGuidanceInput): string | 
       : hasEnvRequest
         ? 'extend a managed environment via `env_request` (e.g. `phi:python@1` or `phi:r@1`).'
         : 'verify available runtimes and packages.'
+    const matchedWrappers =
+      input.matchedMissingCapabilities && input.matchedMissingCapabilities.length > 0
+        ? '\nMatched official Phi Wrapper(s):\n' +
+          input.matchedMissingCapabilities
+            .slice(0, 3)
+            .map((cap) => {
+              const status = cap.installed ? 'installed' : 'available'
+              const action = cap.action.trim()
+              return `- [${status}] ${cap.type}: ${cap.title} (${cap.id})${action ? ` -> ${action}` : ''}`
+            })
+            .join('\n')
+        : ''
     return (
       'Missing library or command detected in ad-hoc execution. Do NOT hack around missing dependencies with raw scripts: ' +
       '(1) call `capability_search` to check whether an official Phi Wrapper, Skill, Plugin, or MCP Connector already solves this step (and `capability_install` if appropriate); ' +
-      `(2) otherwise run ${inspectTools}, then ${envAction}`
+      `(2) otherwise run ${inspectTools}, then ${envAction}${matchedWrappers}`
     )
   }
   if (
