@@ -16,7 +16,7 @@ import {
 import type { PromptImageInput } from '../../../../shared/promptImageTypes'
 import type { PlanRunState } from '../../../../shared/planRunTypes'
 import type { SaveEmpiricalMemoryInput } from '../../../../shared/projectMemoryTypes'
-import type { SessionMode } from '../../../../shared/sessionMode'
+import type { SessionPermissionMode, WorkMode } from '../../../../shared/sessionMode'
 import { PastedImagePreview } from './components/PastedImagePreview'
 import { LegacyRemoteSessionNotice } from './components/LegacyRemoteSessionNotice'
 import { ContextUsageIndicator } from './components/ContextUsageIndicator'
@@ -134,9 +134,12 @@ type ViewProps = {
   onGoSettings: () => void
   onOpenBackgroundJobs: () => void
   onOpenAgentSession?: (item: AgentExecutionItem, options?: { title?: string }) => void
-  sessionMode: SessionMode
-  onSelectSessionMode: (mode: SessionMode) => void
-  disableSessionModeSelect?: boolean
+  permissionMode: SessionPermissionMode
+  onSelectPermissionMode: (mode: SessionPermissionMode) => void
+  disablePermissionModeSelect?: boolean
+  workMode: WorkMode
+  onSelectWorkMode: (mode: WorkMode) => void
+  disableWorkModeSelect?: boolean
   disableModelControls?: boolean
   compactComposerControls?: boolean
   placement?: ChatPlacement
@@ -220,9 +223,12 @@ function ChatView({
   onGoSettings,
   onOpenBackgroundJobs,
   onOpenAgentSession,
-  sessionMode,
-  onSelectSessionMode,
-  disableSessionModeSelect = false,
+  permissionMode,
+  onSelectPermissionMode,
+  disablePermissionModeSelect = false,
+  workMode,
+  onSelectWorkMode,
+  disableWorkModeSelect = false,
   disableModelControls = false,
   compactComposerControls = false,
   placement = 'tab',
@@ -712,9 +718,12 @@ function ChatView({
               onStop={() => {
                 void onStopGeneration()
               }}
-              sessionMode={sessionMode}
-              onSelectSessionMode={onSelectSessionMode}
-              disableSessionModeSelect={disableSessionModeSelect}
+              permissionMode={permissionMode}
+              onSelectPermissionMode={onSelectPermissionMode}
+              disablePermissionModeSelect={disablePermissionModeSelect}
+              workMode={workMode}
+              onSelectWorkMode={onSelectWorkMode}
+              disableWorkModeSelect={disableWorkModeSelect}
               models={models}
               selectedModel={selectedModel}
               onSelectModel={onSelectModel}

@@ -2,17 +2,26 @@ import type { ProjectLocation } from '../../../shared/projectLocation'
 import {
   fieldsFromMode,
   type SessionMode,
-  type SessionModeFields
+  type SessionModeFields,
+  type WorkMode
 } from '../../../shared/sessionMode'
 import { validateSessionPermissionModeUpdate } from '../session/permission-mode-control'
 
 const SESSION_MODES = new Set<SessionMode>(['auto', 'ask', 'plan', 'plan_execute', 'full'])
+const WORK_MODES = new Set<WorkMode>(['auto', 'direct', 'plan', 'plan_execute'])
 
 export function validateSessionMode(mode: unknown): SessionMode {
   if (typeof mode !== 'string' || !SESSION_MODES.has(mode as SessionMode)) {
     throw new Error('会话模式无效')
   }
   return mode as SessionMode
+}
+
+export function validateWorkMode(mode: unknown): WorkMode {
+  if (typeof mode !== 'string' || !WORK_MODES.has(mode as WorkMode)) {
+    throw new Error('任务模式无效')
+  }
+  return mode as WorkMode
 }
 
 export function validateSessionModeUpdate(
@@ -29,6 +38,21 @@ export function validateSessionModeUpdate(
   const fields = fieldsFromMode(sessionMode)
   validateSessionPermissionModeUpdate(fields.permissionMode, target, current)
   return fields
+}
+
+export function validateWorkModeUpdate(
+  mode: unknown,
+  target: unknown,
+  current: {
+    path: string | null
+    phiSessionId?: string
+    sessionGeneration: number
+    projectLocation?: ProjectLocation
+  }
+): WorkMode {
+  const workMode = validateWorkMode(mode)
+  validateSessionPermissionModeUpdate('auto', target, current)
+  return workMode
 }
 
 export function planModeRequest(
@@ -77,7 +101,7 @@ export interface WorkModeControlDeps<TCurrent extends WorkModeCurrent, TRecord> 
     notifySessionChanged(): void
   }
   activity: WorkModeActivity
-  updateManifest(sessionId: string, fields: SessionModeFields): void
+  updateManifest(sessionId: string, fields: Partial<SessionModeFields>): void
 }
 
 const ACTIVE_WORK_ERROR = '计划或后台智能体仍在运行，请先暂停或等待结束后再切换模式'
@@ -105,9 +129,27 @@ function hasImmediateActiveWork<TCurrent extends WorkModeCurrent, TRecord>(
   )
 }
 
+async function assertNoActiveWorkForModeChange<TCurrent extends WorkModeCurrent, TRecord>(
+  deps: WorkModeControlDeps<TCurrent, TRecord>,
+  sessionId: string
+): Promise<void> {
+  if (
+    hasImmediateActiveWork(deps, sessionId) ||
+    (await deps.activity.hasActivePlanWork(sessionId)) ||
+    (await deps.activity.hasActiveAgentRuns(sessionId)) ||
+    hasImmediateActiveWork(deps, sessionId) ||
+    (await deps.activity.hasActivePlanWork(sessionId))
+  ) {
+    throw new Error(ACTIVE_WORK_ERROR)
+  }
+}
+
 export function createWorkModeControl<TCurrent extends WorkModeCurrent, TRecord>(
   deps: WorkModeControlDeps<TCurrent, TRecord>
-): { update(mode: unknown, target: unknown): Promise<TCurrent> } {
+): {
+  update(mode: unknown, target: unknown): Promise<TCurrent>
+  updateWorkMode(mode: unknown, target: unknown): Promise<TCurrent>
+} {
   return {
     update: async (mode, target) => {
       const current = deps.reads.getCurrentSessionPayload()
@@ -116,15 +158,7 @@ export function createWorkModeControl<TCurrent extends WorkModeCurrent, TRecord>
       if (!sessionId) throw new Error('会话模式只能用于 Phi 会话')
       const workModeChanged = fields.workMode !== current.workMode
       if (workModeChanged) {
-        if (
-          hasImmediateActiveWork(deps, sessionId) ||
-          (await deps.activity.hasActivePlanWork(sessionId)) ||
-          (await deps.activity.hasActiveAgentRuns(sessionId)) ||
-          hasImmediateActiveWork(deps, sessionId) ||
-          (await deps.activity.hasActivePlanWork(sessionId))
-        ) {
-          throw new Error(ACTIVE_WORK_ERROR)
-        }
+        await assertNoActiveWorkForModeChange(deps, sessionId)
         validateSessionModeUpdate(mode, target, deps.reads.getCurrentSessionPayload())
       }
       const key = deps.state.getCurrentSessionKey()
@@ -134,6 +168,25 @@ export function createWorkModeControl<TCurrent extends WorkModeCurrent, TRecord>
         deps.identity.resolveSessionKeyAlias(key),
         fields.permissionMode
       )
+      if (workModeChanged) {
+        const record = deps.lifecycle.getLifecycleForKey(key).advance()
+        await deps.lifecycle.cleanupSessionRecord(record, { cancelApprovals: true })
+      }
+      deps.status.notifySessionChanged()
+      return deps.reads.getCurrentSessionPayload()
+    },
+    updateWorkMode: async (mode, target) => {
+      const current = deps.reads.getCurrentSessionPayload()
+      const workMode = validateWorkModeUpdate(mode, target, current)
+      const sessionId = currentPhiSessionId(deps)
+      if (!sessionId) throw new Error('任务模式只能用于 Phi 会话')
+      const workModeChanged = workMode !== current.workMode
+      if (workModeChanged) {
+        await assertNoActiveWorkForModeChange(deps, sessionId)
+        validateWorkModeUpdate(mode, target, deps.reads.getCurrentSessionPayload())
+      }
+      const key = deps.state.getCurrentSessionKey()
+      deps.updateManifest(sessionId, { workMode })
       if (workModeChanged) {
         const record = deps.lifecycle.getLifecycleForKey(key).advance()
         await deps.lifecycle.cleanupSessionRecord(record, { cancelApprovals: true })

@@ -1003,6 +1003,10 @@ type RendererAuthApi = PreloadApiBase & {
     mode: SessionMode,
     target: ManualCompactionTarget
   ) => Promise<CurrentSession>
+  updateCurrentSessionWorkMode: (
+    workMode: WorkMode,
+    target: ManualCompactionTarget
+  ) => Promise<CurrentSession>
   createSession: () => Promise<CurrentSession>
   forkSession: (
     sourceId: string,
@@ -1740,6 +1744,10 @@ const api: RendererAuthApi = {
     mode: SessionMode,
     target: ManualCompactionTarget
   ): Promise<CurrentSession> => ipcRenderer.invoke(IPC.sessions.updateMode, mode, target),
+  updateCurrentSessionWorkMode: (
+    workMode: WorkMode,
+    target: ManualCompactionTarget
+  ): Promise<CurrentSession> => ipcRenderer.invoke(IPC.sessions.updateWorkMode, workMode, target),
   createSession: (): Promise<CurrentSession> => ipcRenderer.invoke(IPC.sessions.create),
   forkSession: (
     sourceId: string,

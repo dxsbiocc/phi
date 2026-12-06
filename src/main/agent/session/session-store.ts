@@ -19,7 +19,7 @@ import { StringDecoder } from 'node:string_decoder'
 import type { ProjectLocation } from '../../../shared/projectLocation'
 import type { AutoCompactionOverrides } from '../../../shared/contextUsageTypes'
 import { messageContentTitleText } from '../../../shared/sessionTitle'
-import { fieldsFromMode, modeFromFields, type WorkMode } from '../../../shared/sessionMode'
+import type { WorkMode } from '../../../shared/sessionMode'
 import { getPhiAgentDir } from '../runtime-paths'
 import {
   clearSessionManifestCache,
@@ -252,9 +252,7 @@ export function createPhiSession(input: CreatePhiSessionInput): PhiSessionRecord
     ...(input.runtimeSessionPath ? { runtimeSessionPath: input.runtimeSessionPath } : {}),
     ...(input.remoteRuntime ? { remoteRuntime: input.remoteRuntime } : {}),
     permissionMode: input.permissionMode,
-    workMode:
-      input.workMode ??
-      fieldsFromMode(modeFromFields({ permissionMode: input.permissionMode })).workMode,
+    workMode: input.workMode ?? 'auto',
     ...(input.model !== undefined ? { model: input.model } : {}),
     ...(input.thinkingLevel ? { thinkingLevel: input.thinkingLevel } : {}),
     ...(input.autoCompaction ? { autoCompaction: input.autoCompaction } : {}),

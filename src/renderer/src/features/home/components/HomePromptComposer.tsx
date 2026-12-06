@@ -9,7 +9,7 @@ import { useInputInvocationReferenceMenu } from '../../../components/chat/useInp
 import type { ChatResourceMention } from '../../../lib/chatResourceMentions'
 import { inlineReferenceInsertion } from '../../../lib/composerReferences'
 import { findActiveInputInvocationReference } from '../../../lib/inputReferences'
-import type { SessionMode } from '../../../../../shared/sessionMode'
+import type { SessionPermissionMode, WorkMode } from '../../../../../shared/sessionMode'
 import type { ModelOption, Project, ThinkingLevel } from '../../../types'
 import { HomeProjectMenu } from './HomeProjectMenu'
 import type { HomeComposerResources } from './HomePrompt'
@@ -18,7 +18,8 @@ type HomePromptComposerProps = {
   projects: Project[]
   selectedProject: Project | null
   draft: string
-  mode: SessionMode
+  permissionMode: SessionPermissionMode
+  workMode: WorkMode
   disabled: boolean
   canSend: boolean
   models: ModelOption[]
@@ -26,7 +27,8 @@ type HomePromptComposerProps = {
   thinkingLevel: ThinkingLevel
   onDraftChange: (value: string) => void
   onSelectProject: (projectId: string | null) => void
-  onSelectMode: (mode: SessionMode) => void
+  onSelectPermissionMode: (mode: SessionPermissionMode) => void
+  onSelectWorkMode: (mode: WorkMode) => void
   onSelectModel: (model: ModelOption | null) => void
   onSelectThinkingLevel: (level: ThinkingLevel) => void
   onNewProject: () => void
@@ -157,9 +159,12 @@ export function HomePromptComposer(props: HomePromptComposerProps): React.JSX.El
           editorMinHeight={48}
           markHomeSend
           sendDisabled={!props.canSend}
-          sessionMode={props.mode}
-          onSelectSessionMode={props.onSelectMode}
-          disableSessionModeSelect={props.disabled}
+          permissionMode={props.permissionMode}
+          onSelectPermissionMode={props.onSelectPermissionMode}
+          disablePermissionModeSelect={props.disabled}
+          workMode={props.workMode}
+          onSelectWorkMode={props.onSelectWorkMode}
+          disableWorkModeSelect={props.disabled}
           models={props.models}
           selectedModel={props.selectedModel}
           onSelectModel={props.onSelectModel}

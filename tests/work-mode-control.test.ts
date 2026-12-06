@@ -4,7 +4,9 @@ import test from 'node:test'
 import {
   createWorkModeControl,
   validateSessionMode,
-  validateSessionModeUpdate
+  validateSessionModeUpdate,
+  validateWorkMode,
+  validateWorkModeUpdate
 } from '../src/main/agent/plan/work-mode-control'
 import type { PermissionMode } from '../src/main/agent/projects'
 import type { WorkMode } from '../src/shared/sessionMode'
@@ -80,7 +82,10 @@ interface ControlPayload {
 }
 
 interface ControlHarness {
-  control: { update(mode: unknown, target: unknown): Promise<ControlPayload> }
+  control: {
+    update(mode: unknown, target: unknown): Promise<ControlPayload>
+    updateWorkMode(mode: unknown, target: unknown): Promise<ControlPayload>
+  }
   cleaned: string[]
   checks(): { plan: number; agent: number }
   payload(): ControlPayload
@@ -221,4 +226,35 @@ test('work-mode changes recheck plans started during the asynchronous agent quer
   )
   assert.deepEqual(harness.cleaned, [])
   assert.equal(harness.payload().workMode, 'direct')
+})
+
+test('independent workMode updates preserve permissionMode without coupling', async () => {
+  assert.equal(validateWorkMode('auto'), 'auto')
+  assert.equal(validateWorkModeUpdate('plan_execute', target, current), 'plan_execute')
+  for (const invalid of ['ask', 'full', '', null]) {
+    assert.throws(() => validateWorkMode(invalid), /任务模式无效/)
+  }
+
+  const harness = createControlHarness({ workMode: 'auto', permissionMode: 'ask' })
+  await harness.control.updateWorkMode('plan_execute', target)
+
+  assert.deepEqual(harness.cleaned, ['record-1'])
+  assert.equal(harness.payload().workMode, 'plan_execute')
+  assert.equal(harness.payload().permissionMode, 'ask')
+})
+
+test('independent workMode update rejects active plans while preserving state', async () => {
+  const harness = createControlHarness({
+    workMode: 'auto',
+    permissionMode: 'full',
+    activePlan: true
+  })
+
+  await assert.rejects(
+    harness.control.updateWorkMode('direct', target),
+    new Error('计划或后台智能体仍在运行，请先暂停或等待结束后再切换模式')
+  )
+  assert.deepEqual(harness.cleaned, [])
+  assert.equal(harness.payload().workMode, 'auto')
+  assert.equal(harness.payload().permissionMode, 'full')
 })

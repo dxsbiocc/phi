@@ -47,7 +47,6 @@ import type { WrapperCompositionCatalogItem } from '../../shared/wrapperComposit
 import type { RemoteProjectCreateInput } from '../../shared/projectLocation'
 import type { SaveEmpiricalMemoryInput } from '../../shared/projectMemoryTypes'
 import { MAX_PROMPT_IMAGES, type PromptImageInput } from '../../shared/promptImageTypes'
-import { modeFromFields } from '../../shared/sessionMode'
 import type { PackageRegistryEntryView } from '../../shared/packageManagerTypes'
 import { sidebarStateForFileOpenConversationLayout } from './features/chat/lib/fileOpenConversationLayout'
 import { AppResizeSeparator } from './components/app-shell/AppResizeSeparator'
@@ -82,7 +81,7 @@ import { useSessionEventBridge } from './features/chat/hooks/useSessionEventBrid
 import { usePromptSend } from './features/chat/hooks/usePromptSend'
 import { useQueuedPromptDrain } from './features/chat/hooks/useQueuedPromptDrain'
 import type { QueuedPrompt, SendPromptOptions } from './features/chat/lib/promptQueue'
-import { useSessionMode } from './features/plan/hooks/useSessionMode'
+import { usePermissionMode, useWorkMode } from './features/plan/hooks/useSessionMode'
 import { HomeView } from './features/home/HomeView'
 import type { HomePromptRequest } from './features/home/components/HomePrompt'
 import { restoreCachedRemoteRunStopNotices } from './features/chat/lib/restoreRemoteRunStopNotices'
@@ -1714,25 +1713,37 @@ function App(): React.JSX.Element {
     sessionGeneration: activeSessionGeneration
   })
   const input = draftInputs[activeDraftKey] ?? ''
-  const activeSessionMode = modeFromFields({
-    workMode: currentWorkMode,
-    permissionMode: currentPermissionMode
-  })
-  const sessionMode = useSessionMode({
-    api: rendererApi,
-    mode: activeSessionMode,
-    target: {
-      sessionPath: activeSessionPath,
-      phiSessionId: activePhiSessionId,
-      sessionGeneration: activeSessionGeneration
-    },
-    onUpdated: (current) => {
+  const sessionModeTarget = {
+    sessionPath: activeSessionPath,
+    phiSessionId: activePhiSessionId,
+    sessionGeneration: activeSessionGeneration
+  }
+  const onModeUpdated = useCallback(
+    (current: CurrentSession) => {
       applyCurrentSession(current, undefined, {
         onCwdChanged: resetAnalysisJupyterRuntimeForCwdChange
       })
       setProjectSessionRefreshKey((key) => key + 1)
     },
-    onError: (error) => showSnackbarError(error, appCopy.permissionsFailed)
+    [applyCurrentSession, resetAnalysisJupyterRuntimeForCwdChange, setProjectSessionRefreshKey]
+  )
+  const onModeError = useCallback(
+    (error: unknown) => showSnackbarError(error, appCopy.permissionsFailed),
+    [showSnackbarError]
+  )
+  const permissionModeControl = usePermissionMode({
+    api: rendererApi,
+    mode: currentPermissionMode,
+    target: sessionModeTarget,
+    onUpdated: onModeUpdated,
+    onError: onModeError
+  })
+  const workModeControl = useWorkMode({
+    api: rendererApi,
+    mode: currentWorkMode,
+    target: sessionModeTarget,
+    onUpdated: onModeUpdated,
+    onError: onModeError
   })
   const [draftImagesBySession, setDraftImagesBySession] = useState<
     Record<string, PromptImageInput[]>
@@ -2051,11 +2062,20 @@ function App(): React.JSX.Element {
         if (project?.location?.kind === 'ssh' && request.model) {
           await rendererApi.selectModel(request.model.providerId, request.model.modelId, 'session')
         }
-        target = await rendererApi.updateCurrentSessionMode(request.mode, {
-          sessionPath: created.path,
-          phiSessionId: created.phiSessionId ?? null,
-          sessionGeneration: created.sessionGeneration
-        })
+        if (request.permissionMode !== target.permissionMode) {
+          target = await rendererApi.updateCurrentSessionPermissionMode(request.permissionMode, {
+            sessionPath: target.path,
+            phiSessionId: target.phiSessionId ?? null,
+            sessionGeneration: target.sessionGeneration
+          })
+        }
+        if (request.workMode !== target.workMode) {
+          target = await rendererApi.updateCurrentSessionWorkMode(request.workMode, {
+            sessionPath: target.path,
+            phiSessionId: target.phiSessionId ?? null,
+            sessionGeneration: target.sessionGeneration
+          })
+        }
         applyCurrentSession(target, undefined, {
           onCwdChanged: resetAnalysisJupyterRuntimeForCwdChange
         })
@@ -3984,15 +4004,22 @@ function App(): React.JSX.Element {
             onAcknowledgeActiveSession={acknowledgeActiveSessionInteraction}
             onGoSettings={onGoProviderSettings}
             onOpenBackgroundJobs={onOpenBackgroundJobs}
-            sessionMode={sessionMode.mode}
-            onSelectSessionMode={(mode) => {
-              void sessionMode.selectMode(mode)
+            permissionMode={permissionModeControl.mode}
+            onSelectPermissionMode={(mode) => {
+              void permissionModeControl.selectMode(mode)
             }}
-            disableSessionModeSelect={
+            disablePermissionModeSelect={
+              isSessionChanging || currentSessionIsCompacting || permissionModeControl.updating
+            }
+            workMode={workModeControl.mode}
+            onSelectWorkMode={(mode) => {
+              void workModeControl.selectMode(mode)
+            }}
+            disableWorkModeSelect={
               isSessionChanging ||
               currentSessionIsBusy ||
               currentSessionIsCompacting ||
-              sessionMode.updating
+              workModeControl.updating
             }
             disableModelControls={
               isSessionChanging || currentSessionIsCompacting || remoteControlsUnavailable

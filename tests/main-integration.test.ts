@@ -7808,6 +7808,7 @@ const expectedStartupRegistrationOrder = [
   'sessions:compact',
   'sessions:updateMode',
   'sessions:updatePermissionMode',
+  'sessions:updateWorkMode',
   'sessions:create',
   'sessions:fork',
   'sessions:switch',

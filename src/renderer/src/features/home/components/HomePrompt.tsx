@@ -12,7 +12,7 @@ import type {
 } from '../../../types'
 import { useHomePrompt, type HomeProjectSelection } from '../hooks/useHomePrompt'
 import { resolveHomePromptModel } from '../lib/homePromptModel'
-import type { SessionMode } from '../../../../../shared/sessionMode'
+import type { SessionPermissionMode, WorkMode } from '../../../../../shared/sessionMode'
 import { HomePromptComposer } from './HomePromptComposer'
 import { PhiMark } from './PhiMark'
 import { HOME_COLUMN_MAX_WIDTH } from '../lib/homeColumn'
@@ -20,7 +20,8 @@ import { HOME_COLUMN_MAX_WIDTH } from '../lib/homeColumn'
 export type HomePromptRequest = {
   text: string
   projectId: string | null
-  mode: SessionMode
+  permissionMode: SessionPermissionMode
+  workMode: WorkMode
   model?: { providerId: string; modelId: string } | null
 }
 
@@ -93,7 +94,8 @@ export function HomePrompt(props: HomePromptProps): React.JSX.Element {
         projects={props.projects}
         selectedProject={prompt.selectedProject}
         draft={prompt.draft}
-        mode={prompt.mode}
+        permissionMode={prompt.permissionMode}
+        workMode={prompt.workMode}
         disabled={prompt.disabled}
         canSend={prompt.canSend}
         models={resolved.models}
@@ -101,7 +103,8 @@ export function HomePrompt(props: HomePromptProps): React.JSX.Element {
         thinkingLevel={props.thinkingLevel}
         onDraftChange={prompt.setDraft}
         onSelectProject={prompt.setProjectId}
-        onSelectMode={prompt.selectMode}
+        onSelectPermissionMode={prompt.selectPermissionMode}
+        onSelectWorkMode={prompt.selectWorkMode}
         onSelectModel={props.onSelectModel}
         onSelectThinkingLevel={props.onSelectThinkingLevel}
         onNewProject={props.onNewProject}

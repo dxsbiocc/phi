@@ -5,12 +5,24 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { createTheme, ThemeProvider } from '@mui/material'
 
 import { setUiLanguage } from '../src/renderer/src/lib/i18n'
-import { SessionModeSelector } from '../src/renderer/src/features/plan/components/SessionModeSelector'
 import {
+  PermissionModeSelector,
+  SessionModeSelector,
+  WorkModeSelector
+} from '../src/renderer/src/features/plan/components/SessionModeSelector'
+import {
+  applyPermissionModeUpdate,
   applySessionModeUpdate,
-  requestSessionModeUpdate
+  applyWorkModeUpdate,
+  requestPermissionModeUpdate,
+  requestSessionModeUpdate,
+  requestWorkModeUpdate
 } from '../src/renderer/src/features/plan/hooks/useSessionMode'
-import { availableSessionModes } from '../src/renderer/src/features/plan/lib/sessionModeView'
+import {
+  availablePermissionModes,
+  availableSessionModes,
+  availableWorkModes
+} from '../src/renderer/src/features/plan/lib/sessionModeView'
 import type { CurrentSession } from '../src/renderer/src/types'
 
 test('session mode selector exposes all five modes for local and SSH sessions alike', () => {
@@ -154,4 +166,118 @@ test('a late confirmed update from a replaced session is not applied to the new 
   })
 
   assert.deepEqual(applied, [])
+})
+
+test('permission mode and work mode selectors expose independent orthogonal options', () => {
+  assert.deepEqual(availablePermissionModes(), ['ask', 'auto', 'full'])
+  assert.deepEqual(availableWorkModes(), ['auto', 'direct', 'plan', 'plan_execute'])
+
+  setUiLanguage('zh-CN')
+  const permissionMarkup = renderToStaticMarkup(
+    createElement(
+      ThemeProvider,
+      { theme: createTheme() },
+      createElement(PermissionModeSelector, {
+        mode: 'ask',
+        onSelectMode: () => undefined
+      })
+    )
+  )
+  assert.match(permissionMarkup, /data-testid="gui-e2e-permission-mode-trigger"/)
+  assert.match(permissionMarkup, /aria-label="选择权限模式：询问"/)
+  assert.match(permissionMarkup, />询问</)
+
+  const workMarkup = renderToStaticMarkup(
+    createElement(
+      ThemeProvider,
+      { theme: createTheme() },
+      createElement(WorkModeSelector, {
+        mode: 'plan_execute',
+        onSelectMode: () => undefined
+      })
+    )
+  )
+  assert.match(workMarkup, /data-testid="gui-e2e-work-mode-trigger"/)
+  assert.match(workMarkup, /aria-label="选择任务模式：规划并执行"/)
+  assert.match(workMarkup, />规划并执行</)
+
+  setUiLanguage('en')
+  const directMarkup = renderToStaticMarkup(
+    createElement(
+      ThemeProvider,
+      { theme: createTheme() },
+      createElement(WorkModeSelector, {
+        mode: 'direct',
+        onSelectMode: () => undefined
+      })
+    )
+  )
+  assert.match(directMarkup, /aria-label="Choose task mode: Direct"/)
+  assert.match(directMarkup, />Direct</)
+})
+
+test('permission mode and work mode updates call their independent APIs', async () => {
+  const target = {
+    sessionPath: 'phi-session:session-a',
+    phiSessionId: 'session-a',
+    sessionGeneration: 5
+  }
+  const current = {
+    path: target.sessionPath,
+    phiSessionId: target.phiSessionId,
+    cwd: '/project',
+    sessionGeneration: target.sessionGeneration,
+    permissionMode: 'ask',
+    workMode: 'plan_execute',
+    status: 'idle',
+    unreadKind: null
+  } satisfies CurrentSession
+
+  const permissionCalls: unknown[][] = []
+  const workCalls: unknown[][] = []
+
+  const permResult = await requestPermissionModeUpdate(
+    {
+      updateCurrentSessionPermissionMode: async (...args) => {
+        permissionCalls.push(args)
+        return current
+      }
+    },
+    'ask',
+    target
+  )
+  assert.equal(permResult, current)
+  assert.deepEqual(permissionCalls, [['ask', target]])
+
+  const workResult = await requestWorkModeUpdate(
+    {
+      updateCurrentSessionWorkMode: async (...args) => {
+        workCalls.push(args)
+        return current
+      }
+    },
+    'plan_execute',
+    target
+  )
+  assert.equal(workResult, current)
+  assert.deepEqual(workCalls, [['plan_execute', target]])
+
+  const updated: CurrentSession[] = []
+  await applyPermissionModeUpdate({
+    api: { updateCurrentSessionPermissionMode: async () => current },
+    mode: 'ask',
+    target,
+    isCurrentTarget: () => true,
+    onUpdated: (session) => updated.push(session),
+    onError: (error) => assert.fail(String(error))
+  })
+  await applyWorkModeUpdate({
+    api: { updateCurrentSessionWorkMode: async () => current },
+    mode: 'plan_execute',
+    target,
+    isCurrentTarget: () => true,
+    onUpdated: (session) => updated.push(session),
+    onError: (error) => assert.fail(String(error))
+  })
+  assert.equal(updated.length, 2)
 })

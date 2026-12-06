@@ -109,9 +109,12 @@ export default function SubagentSessionView({
         thinkingLevel="minimal"
         onSelectThinkingLevel={unchanged}
         disableModelControls
-        sessionMode="auto"
-        onSelectSessionMode={unchanged}
-        disableSessionModeSelect
+        permissionMode="auto"
+        onSelectPermissionMode={unchanged}
+        disablePermissionModeSelect
+        workMode="auto"
+        onSelectWorkMode={unchanged}
+        disableWorkModeSelect
         onChatSubmit={submit}
         onStopGeneration={() => control('stop')}
         onGoSettings={unchanged}

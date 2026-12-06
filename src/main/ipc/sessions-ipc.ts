@@ -250,6 +250,10 @@ export function registerSessionsIpc(options: SessionsIpcOptions): void {
     options.windows.requireMainWindowRenderer(event)
     return workModeControl.update(value, target)
   })
+  ipcMain.handle(IPC.sessions.updateWorkMode, async (event, value: unknown, target: unknown) => {
+    options.windows.requireMainWindowRenderer(event)
+    return workModeControl.updateWorkMode(value, target)
+  })
   ipcMain.handle(
     IPC.sessions.updatePermissionMode,
     async (event, value: unknown, target: unknown) => {

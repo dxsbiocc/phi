@@ -1074,6 +1074,21 @@ declare global {
         permissionMode: PreloadPermissionMode
         workMode: PreloadWorkMode
       }>
+      updateCurrentSessionWorkMode: (
+        workMode: PreloadWorkMode,
+        target: ManualCompactionTarget
+      ) => Promise<{
+        path: string | null
+        phiSessionId?: string
+        cwd: string
+        displayCwd?: string
+        projectId?: string
+        projectLocation?: ProjectLocation
+        legacyRemoteSession?: boolean
+        sessionGeneration: number
+        permissionMode: PreloadPermissionMode
+        workMode: PreloadWorkMode
+      }>
       createSession: () => Promise<{
         path: string | null
         phiSessionId?: string

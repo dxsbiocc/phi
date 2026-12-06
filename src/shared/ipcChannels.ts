@@ -305,7 +305,8 @@ export const IPC = {
     rename: 'sessions:rename',
     switch: 'sessions:switch',
     updateMode: 'sessions:updateMode',
-    updatePermissionMode: 'sessions:updatePermissionMode'
+    updatePermissionMode: 'sessions:updatePermissionMode',
+    updateWorkMode: 'sessions:updateWorkMode'
   },
   settings: {
     get: 'settings:get',
