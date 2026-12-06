@@ -1,6 +1,6 @@
 {
   "name": "phi",
-  "version": "0.2.9",
+  "version": "0.2.10",
   "description": "A local desktop workbench for scientific AI workflows",
   "type": "module",
   "main": "./out/main/index.mjs",
