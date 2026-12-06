@@ -1,6 +1,6 @@
 import { chatCopy } from '../../features/chat/lib/chatCopy'
 import { useUiLanguage } from '../../lib/i18n'
-import { Box, Button, IconButton, Paper, Typography } from '@mui/material'
+import { Box, Button, IconButton, Paper } from '@mui/material'
 import { alpha } from '@mui/material/styles'
 import { useEffect, useRef, useState } from 'react'
 import { PhiIcons } from '../../icons'
@@ -8,7 +8,7 @@ import { parseInputFileReferences } from '../../lib/inputReferences'
 import type { ChatMessage } from '../../types'
 import { FileReferenceCards } from './FileReferenceCards'
 import { ChatUserImage } from '../../features/chat/components/ChatUserImage'
-import { ResourceMentionText } from '../ResourceMention'
+import { UserMessageMarkdown } from './UserMessageMarkdown'
 import { composerSurfaceSx, REGULAR_COMPOSER_ACTION_SIZE } from './composerControlStyles'
 import { ComposerTextEditor, type ComposerTextEditorHandle } from './ComposerTextEditor'
 
@@ -24,12 +24,14 @@ export function ChatUserMessage({
   message,
   state = 'normal',
   onEdit,
-  onRetry
+  onRetry,
+  onOpenWebUrl
 }: {
   message: ChatMessage
   state?: UserMessageState
   onEdit?: (message: UserMessageRetryTarget) => Promise<void> | void
   onRetry?: (message: UserMessageRetryTarget) => Promise<void> | void
+  onOpenWebUrl?: (url: string) => void
 }): React.JSX.Element {
   useUiLanguage()
   const [copied, setCopied] = useState(false)
@@ -183,6 +185,8 @@ export function ChatUserMessage({
           <Box
             sx={{
               minWidth: 0,
+              maxWidth: '100%',
+              boxSizing: 'border-box',
               px: 2,
               py: 1.25,
               bgcolor: (theme) =>
@@ -195,17 +199,7 @@ export function ChatUserMessage({
               <ChatUserImage image={image} index={index} key={index} />
             ))}
             {parsedMessage.body && (
-              <Typography
-                variant="body1"
-                sx={{
-                  whiteSpace: 'pre-wrap',
-                  overflowWrap: 'anywhere',
-                  lineHeight: 1.6,
-                  fontSize: '0.95rem'
-                }}
-              >
-                <ResourceMentionText text={parsedMessage.body} inheritColor protectCode />
-              </Typography>
+              <UserMessageMarkdown text={parsedMessage.body} onOpenWebUrl={onOpenWebUrl} />
             )}
           </Box>
           {(failed || parsedMessage.body || !message.images?.length) && (

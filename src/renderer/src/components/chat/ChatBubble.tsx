@@ -239,6 +239,7 @@ export const ChatBubble = memo(function ChatBubble({
         state={userMessageState}
         onEdit={onEditUserMessage}
         onRetry={onRetryUserMessage}
+        onOpenWebUrl={onOpenWebUrl}
       />
     )
   }

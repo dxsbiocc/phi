@@ -15,10 +15,17 @@ function resourceLink(resource: ChatResourceMention): MarkdownNode {
   }
 }
 
+export type ResourceMentionRemarkOptions = {
+  /** Whether exact-matching inline code spans (e.g. `` `salmon` ``) become resource mentions. */
+  matchInlineCode?: boolean
+}
+
 /** Work on prose nodes so links, images, math and fenced code keep their own semantics. */
 export function createResourceMentionRemarkPlugin(
-  matcher: ReturnType<typeof createChatResourceMatcher>
+  matcher: ReturnType<typeof createChatResourceMatcher>,
+  options: ResourceMentionRemarkOptions = {}
 ): () => (tree: MarkdownNode) => void {
+  const { matchInlineCode = true } = options
   return () => {
     const visit = (node: MarkdownNode): void => {
       if (
@@ -45,7 +52,7 @@ export function createResourceMentionRemarkPlugin(
                 : { ...child, value: token.text }
             )
         }
-        if (child.type === 'inlineCode' && child.value) {
+        if (matchInlineCode && child.type === 'inlineCode' && child.value) {
           const resource = matcher.resolveExact(child.value)
           if (resource) return [resourceLink(resource)]
         }
