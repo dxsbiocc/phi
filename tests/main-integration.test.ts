@@ -75,6 +75,7 @@ import * as notebookAiGenerationJobs from '../src/main/agent/notebook/notebook-a
 import type { NotebookAiGenerationJob } from '../src/shared/notebookAiJobTypes'
 import * as appUpdateCheck from '../src/main/app-update-check'
 import * as appUpdater from '../src/main/app-updater'
+import * as appUpdaterMacos from '../src/main/app-updater-macos'
 import * as phiPluginDetails from '../src/main/agent/plugins/details'
 import type { WorkspaceChangeSummary } from '../src/shared/workspaceChangeTypes'
 import type { ContextUsageSnapshot } from '../src/shared/contextUsageTypes'
@@ -1758,6 +1759,7 @@ async function harness(
     './agent/notebook/notebook-ai-generation-jobs': notebookAiGenerationJobs,
     './app-update-check': appUpdateCheck,
     './app-updater': appUpdater,
+    './app-updater-macos': appUpdaterMacos,
     './agent/plugins/details': phiPluginDetails,
 
     '../shared/guards': sharedGuards,
@@ -4967,6 +4969,7 @@ async function harness(
   ])
   const mockProcess = {
     platform: process.platform,
+    execPath: process.execPath,
     env: {
       PI_CODING_AGENT_DIR: '/isolated',
       ELECTRON_RENDERER_URL: 'https://phi.internal'
