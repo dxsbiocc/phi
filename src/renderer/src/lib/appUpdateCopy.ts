@@ -56,6 +56,8 @@ const english = {
     `Checksum for ${assetName} not found in SHA256SUMS.txt`,
   errorDownloadStreamUnavailable: 'Download stream is unavailable',
   errorMissingAppImagePath: 'Running AppImage path was not detected',
+  errorMacAppNotWritable: 'Current Phi.app location is not writable for automatic replacement',
+  errorMacBundleInvalid: 'Downloaded macOS update archive does not contain a valid Phi.app bundle',
   errorUntrustedDownloadUrl: 'Update package download URL is untrusted',
   errorDownloadInstallerFailed: (status: number) => `Failed to download installer (HTTP ${status})`,
   errorSha256Mismatch: 'Installer SHA-256 verification failed; corrupted file discarded',
@@ -116,6 +118,8 @@ export const appUpdateCopy = defineCopy(english, {
   errorChecksumEntryMissing: (assetName) => `SHA256SUMS.txt 中未找到 ${assetName} 的校验值`,
   errorDownloadStreamUnavailable: '下载流不可用',
   errorMissingAppImagePath: '未检测到运行中的 AppImage 路径',
+  errorMacAppNotWritable: '当前 Phi.app 所在目录不可写，无法自动替换安装',
+  errorMacBundleInvalid: '下载的 macOS 更新压缩包中未包含有效的 Phi.app 应用包',
   errorUntrustedDownloadUrl: '更新包下载地址不受信任',
   errorDownloadInstallerFailed: (status) => `下载安装包失败（HTTP ${status}）`,
   errorSha256Mismatch: '安装包 SHA-256 校验失败，已丢弃损坏文件',
@@ -137,6 +141,12 @@ const STATIC_UPDATE_ERROR_KEYS: Readonly<Record<string, () => string>> = {
   下载流不可用: () => appUpdateCopy.errorDownloadStreamUnavailable,
   'Running AppImage path was not detected': () => appUpdateCopy.errorMissingAppImagePath,
   '未检测到运行中的 AppImage 路径': () => appUpdateCopy.errorMissingAppImagePath,
+  'Current Phi.app location is not writable for automatic replacement': () =>
+    appUpdateCopy.errorMacAppNotWritable,
+  '当前 Phi.app 所在目录不可写，无法自动替换安装': () => appUpdateCopy.errorMacAppNotWritable,
+  'Downloaded macOS update archive does not contain a valid Phi.app bundle': () =>
+    appUpdateCopy.errorMacBundleInvalid,
+  '下载的 macOS 更新压缩包中未包含有效的 Phi.app 应用包': () => appUpdateCopy.errorMacBundleInvalid,
   'Update package download URL is untrusted': () => appUpdateCopy.errorUntrustedDownloadUrl,
   更新包下载地址不受信任: () => appUpdateCopy.errorUntrustedDownloadUrl,
   'Installer SHA-256 verification failed; corrupted file discarded': () =>

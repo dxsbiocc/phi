@@ -1,13 +1,23 @@
 import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { promisify } from 'node:util'
 
 import type { AppUpdateDownloadState } from '../src/shared/appUpdateTypes'
 import type { UiLanguage } from '../src/shared/uiLanguage'
 import { createAppUpdateManager, parseSha256Sums } from '../src/main/app-updater'
+import {
+  buildMacAppReplaceCommand,
+  prepareMacAppAutoReplace,
+  resolveWritableMacAppBundlePath
+} from '../src/main/app-updater-macos'
+import { nativeUiCopy } from '../src/main/native-ui-copy'
+
+const execFileAsync = promisify(execFile)
 
 function sha256Hex(payload: Buffer | string): string {
   return createHash('sha256').update(payload).digest('hex').toLowerCase()
@@ -462,4 +472,187 @@ test('createAppUpdateManager localizes check and download errors using getUiLang
   currentLanguage = 'zh-CN'
   const zhDownload = await manager.download()
   assert.equal(zhDownload.error, '安装包 SHA-256 校验失败，已丢弃损坏文件')
+})
+
+test('resolveWritableMacAppBundlePath allows writable packaged .app bundles and rejects unsafe locations', () => {
+  assert.equal(
+    resolveWritableMacAppBundlePath('/Applications/Phi.app/Contents/MacOS/Phi', {
+      isPackaged: true,
+      checkWritable: () => true
+    }),
+    '/Applications/Phi.app'
+  )
+  assert.equal(
+    resolveWritableMacAppBundlePath('/Users/alice/Applications/Phi.app/Contents/MacOS/Phi', {
+      isPackaged: true,
+      checkWritable: () => true
+    }),
+    '/Users/alice/Applications/Phi.app'
+  )
+  assert.equal(
+    resolveWritableMacAppBundlePath('/Applications/Phi.app/Contents/MacOS/Phi', {
+      isPackaged: false,
+      checkWritable: () => true
+    }),
+    undefined
+  )
+  assert.equal(
+    resolveWritableMacAppBundlePath(
+      '/Users/dev/project/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron',
+      { isPackaged: true, checkWritable: () => true }
+    ),
+    undefined
+  )
+  assert.equal(
+    resolveWritableMacAppBundlePath('/Volumes/Phi 0.2.10/Phi.app/Contents/MacOS/Phi', {
+      isPackaged: true,
+      checkWritable: () => true
+    }),
+    undefined
+  )
+  assert.equal(
+    resolveWritableMacAppBundlePath(
+      '/private/var/folders/xx/yy/T/AppTranslocation/1234/d/Phi.app/Contents/MacOS/Phi',
+      { isPackaged: true, checkWritable: () => true }
+    ),
+    undefined
+  )
+  assert.equal(
+    resolveWritableMacAppBundlePath('/Applications/Phi.app/Contents/MacOS/Phi', {
+      isPackaged: true,
+      checkWritable: () => false
+    }),
+    undefined
+  )
+})
+
+test('macOS zip auto-replace stages verified Phi.app before quit and spawns swap helper on will-quit', async (t) => {
+  const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'phi-updater-mac-replace-'))
+  t.after(async () => {
+    await rm(tempRoot, { recursive: true, force: true })
+  })
+
+  const installedApp = path.join(tempRoot, 'Applications', 'Phi.app')
+  await mkdir(path.join(installedApp, 'Contents', 'MacOS'), { recursive: true })
+  await writeFile(path.join(installedApp, 'Contents', 'Info.plist'), 'old-v0.2.10')
+
+  const zipPayload = Buffer.from('fake-mac-zip-payload-v0.2.11')
+  const zipHash = sha256Hex(zipPayload)
+  const spawned: Array<{ command: string; args: string[] }> = []
+  const willQuitListeners: Array<() => void> = []
+  let quitCalls = 0
+
+  const fetchImpl = (async (input: string | URL | Request): Promise<Response> => {
+    const url = String(input)
+    if (url.endsWith('/releases/latest')) {
+      return new Response(
+        JSON.stringify({
+          tag_name: 'v0.2.11',
+          assets: [
+            {
+              name: 'Phi-0.2.11-arm64-mac.zip',
+              browser_download_url:
+                'https://github.com/dxsbiocc/phi/releases/download/v0.2.11/Phi-0.2.11-arm64-mac.zip',
+              size: zipPayload.byteLength
+            },
+            {
+              name: 'phi-0.2.11.dmg',
+              browser_download_url:
+                'https://github.com/dxsbiocc/phi/releases/download/v0.2.11/phi-0.2.11.dmg',
+              size: zipPayload.byteLength
+            },
+            {
+              name: 'SHA256SUMS.txt',
+              browser_download_url:
+                'https://github.com/dxsbiocc/phi/releases/download/v0.2.11/SHA256SUMS.txt',
+              size: 120
+            }
+          ]
+        }),
+        { status: 200 }
+      )
+    }
+    if (url.endsWith('/SHA256SUMS.txt')) {
+      return new Response(`${zipHash}  Phi-0.2.11-arm64-mac.zip\n`, { status: 200 })
+    }
+    return new Response(makeChunkedStream([zipPayload]), { status: 200 })
+  }) as typeof globalThis.fetch
+
+  const manager = createAppUpdateManager({
+    updatesDir: path.join(tempRoot, 'updates'),
+    getVersion: () => '0.2.10',
+    platform: 'darwin',
+    arch: 'arm64',
+    env: {},
+    macAppBundlePath: installedApp,
+    extractMacZip: async (_zipPath, destinationDir) => {
+      const stagedApp = path.join(destinationDir, 'Phi.app')
+      await mkdir(path.join(stagedApp, 'Contents', 'MacOS'), { recursive: true })
+      await writeFile(path.join(stagedApp, 'Contents', 'Info.plist'), 'new-v0.2.11')
+    },
+    fetchImpl,
+    openPath: async () => '',
+    quitApp: () => {
+      quitCalls += 1
+    },
+    onWillQuit: (listener) => willQuitListeners.push(listener),
+    spawnDetached: (command, args) => spawned.push({ command, args }),
+    scheduleQuit: (run) => run()
+  })
+
+  const checkResult = await manager.check()
+  assert.equal(checkResult.asset?.name, 'Phi-0.2.11-arm64-mac.zip')
+  assert.equal(checkResult.asset?.installMode, 'auto-replace')
+
+  const downloaded = await manager.download()
+  assert.equal(downloaded.stage, 'downloaded')
+  assert.equal(downloaded.installMode, 'auto-replace')
+
+  await manager.install()
+  assert.equal(quitCalls, 1)
+  assert.equal(spawned.length, 0, 'macOS replace helper waits for will-quit')
+  for (const listener of willQuitListeners) listener()
+  assert.equal(spawned.length, 1)
+  assert.equal(spawned[0]?.command, '/bin/sh')
+  assert.equal(spawned[0]?.args[4], installedApp)
+  assert.match(spawned[0]?.args[5] ?? '', /\.staging-mac-app\/Phi\.app$/)
+})
+
+test('macOS replace helper swaps real ditto-extracted bundle in place and cleans up staging', async (t) => {
+  if (process.platform !== 'darwin') {
+    t.skip('macOS ditto and /bin/sh swap test runs on darwin')
+    return
+  }
+  const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'phi-updater-mac-real-'))
+  t.after(async () => {
+    await rm(tempRoot, { recursive: true, force: true })
+  })
+
+  const targetApp = path.join(tempRoot, 'Applications', 'Phi.app')
+  await mkdir(path.join(targetApp, 'Contents', 'MacOS'), { recursive: true })
+  await writeFile(path.join(targetApp, 'Contents', 'Info.plist'), 'v0.2.10')
+
+  const sourceRoot = path.join(tempRoot, 'source')
+  const newApp = path.join(sourceRoot, 'Phi.app')
+  await mkdir(path.join(newApp, 'Contents', 'MacOS'), { recursive: true })
+  await writeFile(path.join(newApp, 'Contents', 'Info.plist'), 'v0.2.11')
+
+  const updatesVersionDir = path.join(tempRoot, 'updates', '0.2.11')
+  await mkdir(updatesVersionDir, { recursive: true })
+  const zipPath = path.join(updatesVersionDir, 'Phi-0.2.11-arm64-mac.zip')
+  await execFileAsync('/usr/bin/ditto', ['-c', '-k', '--keepParent', newApp, zipPath])
+
+  const prepared = await prepareMacAppAutoReplace({
+    zipPath,
+    targetAppPath: targetApp,
+    pid: 999_999,
+    copy: nativeUiCopy('en'),
+    skipQuarantineClear: true
+  })
+  const helper = buildMacAppReplaceCommand(prepared, { pid: 999_999, skipRelaunch: true })
+  await execFileAsync(helper.command, helper.args)
+
+  assert.equal(await readFile(path.join(targetApp, 'Contents', 'Info.plist'), 'utf8'), 'v0.2.11')
+  assert.equal(await stat(prepared.backupAppPath).catch(() => null), null)
+  assert.equal(await stat(prepared.stagingDir).catch(() => null), null)
 })

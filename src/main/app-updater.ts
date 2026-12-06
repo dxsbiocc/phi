@@ -16,6 +16,11 @@ import {
   RELEASE_DOWNLOAD_PREFIX,
   type AppUpdatePlatformContext
 } from './app-update-check'
+import {
+  buildMacAppReplaceCommand,
+  prepareMacAppAutoReplace,
+  type ExtractMacZipFn
+} from './app-updater-macos'
 import { nativeUiCopy, type NativeUiCopy } from './native-ui-copy'
 
 const PROGRESS_THROTTLE_MS = 80
@@ -36,6 +41,7 @@ export interface AppUpdateManagerOptions extends AppUpdatePlatformContext {
   quitApp: () => void
   onWillQuit: (listener: () => void) => void
   getUiLanguage?: () => UiLanguage
+  extractMacZip?: ExtractMacZipFn
   spawnDetached?: (command: string, args: string[]) => void
   scheduleQuit?: (run: () => void) => void
   onStateChange?: (state: AppUpdateDownloadState) => void
@@ -237,6 +243,8 @@ async function executeVerifiedInstall(input: {
   targetMode: AppUpdateAsset['installMode']
   platform: NodeJS.Platform
   env: NodeJS.ProcessEnv
+  macAppBundlePath?: string | null
+  extractMacZip?: ExtractMacZipFn
   copy: NativeUiCopy
   registerQuitHookOnce: (hook: () => void) => void
   spawnDetached: (command: string, args: string[]) => void
@@ -244,6 +252,23 @@ async function executeVerifiedInstall(input: {
   scheduleQuit: (run: () => void) => void
   quitApp: () => void
 }): Promise<void> {
+  if (input.targetMode === 'auto-replace' && input.platform === 'darwin') {
+    const bundlePath = input.macAppBundlePath?.trim()
+    if (!bundlePath) throw new Error(input.copy.updateMacAppNotWritable)
+    const prepared = await prepareMacAppAutoReplace({
+      zipPath: input.targetPath,
+      targetAppPath: bundlePath,
+      copy: input.copy,
+      extractZip: input.extractMacZip
+    })
+    const helper = buildMacAppReplaceCommand(prepared)
+    input.registerQuitHookOnce(() => {
+      input.spawnDetached(helper.command, helper.args)
+    })
+    input.scheduleQuit(input.quitApp)
+    return
+  }
+
   if (input.targetMode === 'auto-replace' && input.platform === 'win32') {
     input.registerQuitHookOnce(() => {
       input.spawnDetached(input.targetPath, ['--updated', '--force-run', '/S'])
@@ -454,6 +479,8 @@ async function performInstall(rt: ManagerRuntime): Promise<void> {
       targetMode,
       platform: rt.platform,
       env: rt.env,
+      macAppBundlePath: rt.options.macAppBundlePath,
+      extractMacZip: rt.options.extractMacZip,
       copy,
       registerQuitHookOnce: (hook) => {
         if (rt.installQuitRegistered) return
@@ -497,7 +524,8 @@ export function createAppUpdateManager(options: AppUpdateManagerOptions): AppUpd
       platform: rt.platform,
       arch: rt.arch,
       env: rt.env,
-      language: options.getUiLanguage?.() ?? options.language
+      language: options.getUiLanguage?.() ?? options.language,
+      macAppBundlePath: options.macAppBundlePath
     })
     rt.latestCheck = result
     const staleVersion =

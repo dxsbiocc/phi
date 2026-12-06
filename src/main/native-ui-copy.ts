@@ -44,6 +44,8 @@ const english = {
     `Checksum for ${assetName} not found in SHA256SUMS.txt`,
   updateDownloadStreamUnavailable: 'Download stream is unavailable',
   updateMissingAppImagePath: 'Running AppImage path was not detected',
+  updateMacAppNotWritable: 'Current Phi.app location is not writable for automatic replacement',
+  updateMacBundleInvalid: 'Downloaded macOS update archive does not contain a valid Phi.app bundle',
   updateUntrustedDownloadUrl: 'Update package download URL is untrusted',
   updateDownloadInstallerFailed: (status: number): string =>
     `Failed to download installer (HTTP ${status})`,
@@ -103,6 +105,8 @@ const chinese: NativeUiCopy = {
     `SHA256SUMS.txt 中未找到 ${assetName} 的校验值`,
   updateDownloadStreamUnavailable: '下载流不可用',
   updateMissingAppImagePath: '未检测到运行中的 AppImage 路径',
+  updateMacAppNotWritable: '当前 Phi.app 所在目录不可写，无法自动替换安装',
+  updateMacBundleInvalid: '下载的 macOS 更新压缩包中未包含有效的 Phi.app 应用包',
   updateUntrustedDownloadUrl: '更新包下载地址不受信任',
   updateDownloadInstallerFailed: (status: number): string => `下载安装包失败（HTTP ${status}）`,
   updateSha256Mismatch: '安装包 SHA-256 校验失败，已丢弃损坏文件',

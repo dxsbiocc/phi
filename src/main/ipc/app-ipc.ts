@@ -7,6 +7,7 @@ import type { UiLanguage } from '../../shared/uiLanguage'
 import { readAppUiLanguage } from '../agent/app-settings'
 import { RELEASES_PAGE_URL, RELEASES_REPOSITORY } from '../app-update-check'
 import { createAppUpdateManager } from '../app-updater'
+import { resolveWritableMacAppBundlePath } from '../app-updater-macos'
 import { browserPolicyContext, externalBrowserUrl } from '../browser/browser-policy'
 import { desktopFetch } from '../agent/desktop-fetch'
 
@@ -16,6 +17,7 @@ export interface AppIpcOptions {
   getUiLanguage?: () => UiLanguage
   openExternal?: (url: string) => Promise<void>
   app?: {
+    isPackaged?: boolean
     getVersion: () => string
     quit: () => void
     once: (event: 'will-quit', listener: () => void) => unknown
@@ -47,10 +49,16 @@ export function registerAppIpc(options: AppIpcOptions): void {
     }
   }
 
+  const macAppBundlePath =
+    process.platform === 'darwin' && options.app?.isPackaged === true
+      ? resolveWritableMacAppBundlePath(process.execPath, { isPackaged: true })
+      : undefined
+
   const updater = createAppUpdateManager({
     updatesDir: options.updatesDir ?? path.resolve('.phi-updates'),
     getVersion,
     getUiLanguage,
+    macAppBundlePath,
     // Chromium networking, so the system proxy applies to checks and downloads too.
     fetchImpl: desktopFetch(),
     openPath,

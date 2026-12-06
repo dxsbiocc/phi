@@ -45,6 +45,12 @@ function respond(
 
 const SAMPLE_RELEASE_ASSETS = [
   {
+    name: 'Phi-0.2.1-arm64-mac.zip',
+    browser_download_url:
+      'https://github.com/dxsbiocc/phi/releases/download/v0.2.1/Phi-0.2.1-arm64-mac.zip',
+    size: 145_000_000
+  },
+  {
     name: 'phi-0.2.1.dmg',
     browser_download_url: 'https://github.com/dxsbiocc/phi/releases/download/v0.2.1/phi-0.2.1.dmg',
     size: 148_897_792
@@ -124,6 +130,27 @@ test('release notes and platform installer assets are attached when available', 
   })
   assert.equal(macAsset?.name, 'phi-0.2.1.dmg')
   assert.equal(macAsset?.installMode, 'open-installer')
+
+  const macAutoReplaceAsset = selectReleaseUpdateAsset(SAMPLE_RELEASE_ASSETS, {
+    platform: 'darwin',
+    arch: 'arm64',
+    env: {},
+    macAppBundlePath: '/Applications/Phi.app'
+  })
+  assert.equal(macAutoReplaceAsset?.name, 'Phi-0.2.1-arm64-mac.zip')
+  assert.equal(macAutoReplaceAsset?.installMode, 'auto-replace')
+
+  const macDmgOnlyFallback = selectReleaseUpdateAsset(
+    SAMPLE_RELEASE_ASSETS.filter((item) => !item.name.endsWith('.zip')),
+    {
+      platform: 'darwin',
+      arch: 'arm64',
+      env: {},
+      macAppBundlePath: '/Applications/Phi.app'
+    }
+  )
+  assert.equal(macDmgOnlyFallback?.name, 'phi-0.2.1.dmg')
+  assert.equal(macDmgOnlyFallback?.installMode, 'open-installer')
 
   const appImageAsset = selectReleaseUpdateAsset(SAMPLE_RELEASE_ASSETS, {
     platform: 'linux',

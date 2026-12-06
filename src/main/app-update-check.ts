@@ -40,6 +40,8 @@ export interface AppUpdatePlatformContext {
   arch?: string
   env?: NodeJS.ProcessEnv
   language?: UiLanguage
+  /** Writable `.app` bundle path on macOS when in-place auto-replace is supported. */
+  macAppBundlePath?: string | null
 }
 
 interface ParsedGithubAsset {
@@ -95,6 +97,23 @@ function parseTrustedAssets(raw: unknown): ParsedGithubAsset[] {
   return parsed
 }
 
+function pickMacInstaller(
+  assets: readonly ParsedGithubAsset[],
+  macAppBundlePath: string | null | undefined
+): { matched?: ParsedGithubAsset; installMode: AppUpdateInstallMode } {
+  const canAutoReplace = typeof macAppBundlePath === 'string' && macAppBundlePath.trim().length > 0
+  if (canAutoReplace) {
+    const zipAsset = assets.find((item) => /^phi-[\w.-]+-arm64-mac\.zip$/i.test(item.name))
+    if (zipAsset) {
+      return { matched: zipAsset, installMode: 'auto-replace' }
+    }
+  }
+  return {
+    matched: assets.find((item) => /^phi-[\w.-]+\.dmg$/i.test(item.name)),
+    installMode: 'open-installer'
+  }
+}
+
 function pickLinuxInstaller(
   assets: readonly ParsedGithubAsset[],
   env: NodeJS.ProcessEnv
@@ -133,7 +152,9 @@ export function selectReleaseUpdateAsset(
   let installMode: AppUpdateInstallMode = 'open-installer'
 
   if (platform === 'darwin' && arch === 'arm64') {
-    matched = assets.find((item) => /^phi-[\w.-]+\.dmg$/i.test(item.name))
+    const macChoice = pickMacInstaller(assets, context.macAppBundlePath)
+    matched = macChoice.matched
+    installMode = macChoice.installMode
   } else if (platform === 'win32' && arch === 'x64') {
     matched = assets.find((item) => /^phi-[\w.-]+-setup\.exe$/i.test(item.name))
     installMode = 'auto-replace'
