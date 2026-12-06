@@ -930,3 +930,189 @@ test('matcher produces zero false positives for unrelated and pure stop-word que
     f.cleanup()
   }
 })
+
+test('concurrent unrelated installs both succeed without false plan-change errors', async () => {
+  const f = fixture()
+  try {
+    const first = skill(f.registry, 'analysis-alpha')
+    const second = skill(f.registry, 'analysis-beta')
+    const decisions = new Map<string, ReturnType<typeof deferred<boolean>>>()
+    const requested = new Map<string, ReturnType<typeof deferred<void>>>()
+    for (const id of [first.id, second.id]) {
+      decisions.set(id, deferred<boolean>())
+      requested.set(id, deferred<void>())
+    }
+    const service = createCapabilityService({
+      ...f.deps,
+      confirm: async (request) => {
+        requested.get(request.root.id)?.resolve()
+        return decisions.get(request.root.id)!.promise
+      }
+    })
+    const { candidates } = await service.search({ ...session, query: 'analysis' }, context)
+    const firstCandidate = candidates.find((item) => item.id === first.id)!
+    const secondCandidate = candidates.find((item) => item.id === second.id)!
+
+    const installFirst = service.install(
+      { ...session, candidateId: firstCandidate.candidateId, reason: 'Need alpha' },
+      { ...context, toolCallId: 'call-1' }
+    )
+    const installSecond = service.install(
+      { ...session, candidateId: secondCandidate.candidateId, reason: 'Need beta' },
+      { ...context, toolCallId: 'call-2' }
+    )
+    await Promise.all([requested.get(first.id)!.promise, requested.get(second.id)!.promise])
+
+    decisions.get(first.id)!.resolve(true)
+    const firstResult = await installFirst
+    assert.equal(firstResult.ok, true)
+
+    decisions.get(second.id)!.resolve(true)
+    const secondResult = await installSecond
+    assert.equal(secondResult.ok, true)
+    assert.deepEqual(
+      listInstalledPackages({ agentDir: f.agentDir })
+        .map((item) => item.id)
+        .sort(),
+      [first.id, second.id]
+    )
+  } finally {
+    f.cleanup()
+  }
+})
+
+test('concurrent install does not re-enable an unrelated package installed and disabled during approval', async () => {
+  const f = fixture()
+  try {
+    const unrelated = skill(f.registry, 'analysis-unrelated')
+    const target = skill(f.registry, 'analysis-target')
+    const targetDecision = deferred<boolean>()
+    const targetRequested = deferred<void>()
+    const service = createCapabilityService({
+      ...f.deps,
+      confirm: async (request) => {
+        if (request.root.id === target.id) {
+          targetRequested.resolve()
+          return targetDecision.promise
+        }
+        return true
+      }
+    })
+    const { candidates } = await service.search({ ...session, query: 'analysis' }, context)
+    const targetCandidate = candidates.find((item) => item.id === target.id)!
+
+    const installing = service.install(
+      { ...session, candidateId: targetCandidate.candidateId, reason: 'Need target' },
+      context
+    )
+    await targetRequested.promise
+
+    await runPackageMutation(() =>
+      installPackages(planInstall(f.registry, unrelated, f.deps), { agentDir: f.agentDir })
+    )
+    setEnabled(`skill:${unrelated.id}`, false, { agentDir: f.agentDir, logger: silentLogger })
+
+    targetDecision.resolve(true)
+    const result = await installing
+    assert.equal(result.ok, true)
+    assert.equal(
+      isEnabled(
+        { key: `skill:${unrelated.id}`, source: 'installed-package' },
+        { agentDir: f.agentDir, logger: silentLogger }
+      ),
+      false,
+      'an unrelated disabled package must stay disabled'
+    )
+    assert.equal(
+      isEnabled(
+        { key: `skill:${target.id}`, source: 'installed-package' },
+        { agentDir: f.agentDir, logger: silentLogger }
+      ),
+      true
+    )
+  } finally {
+    f.cleanup()
+  }
+})
+
+test('concurrent installs still reject when a shared dependency changes between approval and install', async () => {
+  const f = fixture()
+  try {
+    const shared = skill(f.registry, 'analysis-shared')
+    const first = skill(f.registry, 'analysis-first', [
+      { type: 'skill', id: shared.id, version: '^1.0.0' }
+    ])
+    const second = skill(f.registry, 'analysis-second', [
+      { type: 'skill', id: shared.id, version: '^1.0.0' }
+    ])
+    const decisions = new Map<string, ReturnType<typeof deferred<boolean>>>()
+    const requested = new Map<string, ReturnType<typeof deferred<void>>>()
+    for (const id of [first.id, second.id]) {
+      decisions.set(id, deferred<boolean>())
+      requested.set(id, deferred<void>())
+    }
+    const service = createCapabilityService({
+      ...f.deps,
+      confirm: async (request) => {
+        requested.get(request.root.id)?.resolve()
+        return decisions.get(request.root.id)!.promise
+      }
+    })
+    const { candidates } = await service.search({ ...session, query: 'analysis' }, context)
+    const firstCandidate = candidates.find((item) => item.id === first.id)!
+    const secondCandidate = candidates.find((item) => item.id === second.id)!
+
+    const installFirst = service.install(
+      { ...session, candidateId: firstCandidate.candidateId, reason: 'Need first' },
+      { ...context, toolCallId: 'call-1' }
+    )
+    const installSecond = service.install(
+      { ...session, candidateId: secondCandidate.candidateId, reason: 'Need second' },
+      { ...context, toolCallId: 'call-2' }
+    )
+    await Promise.all([requested.get(first.id)!.promise, requested.get(second.id)!.promise])
+
+    decisions.get(first.id)!.resolve(true)
+    assert.equal((await installFirst).ok, true)
+
+    decisions.get(second.id)!.resolve(true)
+    await assert.rejects(installSecond, /审批后发生变化/)
+  } finally {
+    f.cleanup()
+  }
+})
+
+test('installation rejects when an already-installed dependency is mutated during approval', async () => {
+  const f = fixture()
+  try {
+    const dep = skill(f.registry, 'analysis-dep')
+    const root = skill(f.registry, 'analysis-leaf', [
+      { type: 'skill', id: dep.id, version: '^1.0.0' }
+    ])
+    await installPackages(planInstall(f.registry, dep, f.deps), { agentDir: f.agentDir })
+    let depSha = listInstalledPackages({ agentDir: f.agentDir }).find(
+      (item) => item.id === dep.id
+    )!.sha256
+    const service = createCapabilityService({
+      ...f.deps,
+      listInstalled: () =>
+        listInstalledPackages({ agentDir: f.agentDir }).map((item) =>
+          item.id === dep.id ? { ...item, sha256: depSha } : item
+        ),
+      confirm: async () => {
+        depSha = 'f'.repeat(64)
+        return true
+      }
+    })
+    const { candidates } = await service.search({ ...session, query: root.id }, context)
+    await assert.rejects(
+      service.install(
+        { ...session, candidateId: candidates[0].candidateId, reason: 'Need leaf' },
+        context
+      ),
+      /审批后发生变化/
+    )
+  } finally {
+    f.cleanup()
+  }
+})

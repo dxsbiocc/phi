@@ -9,7 +9,7 @@ import {
   type PhiExtensionConfig,
   type PhiExtensionEnvironmentBinding
 } from '../phi-extension'
-import { toOmpCustomTool } from '../tool-adapter'
+import { applyCustomToolConcurrency, toOmpCustomTool } from '../tool-adapter'
 import { adaptOmpSessionEvents } from '../events'
 import { mainSkillEnablementOptions } from '../main-skill-enablement'
 import { type PhiAgentDefinition } from '../../agents/definition'
@@ -502,6 +502,7 @@ export async function createPhiAgentSession(
     enableLsp: false
   })
   childSessionRef.current = result.session
+  applyCustomToolConcurrency(result.session, phiCustomTools)
 
   injectNativeToolAbortSignal(
     result.session,

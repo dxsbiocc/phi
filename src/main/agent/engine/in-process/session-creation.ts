@@ -14,7 +14,7 @@ import {
   type PhiExtensionConfig,
   type PreRoutedCapabilityHint
 } from '../phi-extension'
-import { toOmpCustomTool } from '../tool-adapter'
+import { applyCustomToolConcurrency, toOmpCustomTool } from '../tool-adapter'
 import { registerNativeProxyFetchRoute } from './native-wire-stream'
 import { createModelAccessStreamFn } from './cursor-stream-reconnect'
 import {
@@ -436,6 +436,7 @@ export async function createSession(
         : {})
     })
     created = result
+    applyCustomToolConcurrency(result.session, customTools)
     const access = dependencies.modelAccess
     if (access?.requestFetch || access?.cursorBaseUrl || access?.waitUntilReady) {
       const upstream = result.session.agent.streamFn

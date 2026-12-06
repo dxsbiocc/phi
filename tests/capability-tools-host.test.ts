@@ -86,10 +86,13 @@ test('capability builders bind session and call identity and normalize connector
   const f = fixture()
   assert.equal(f.tools[0].name, 'capability_search')
   assert.equal(f.tools[0].loadMode, 'essential')
+  assert.equal(f.tools[0].concurrency, undefined)
   assert.equal(f.tools[1].name, 'capability_install')
   assert.equal(f.tools[1].loadMode, 'essential')
+  assert.equal(f.tools[1].concurrency, 'exclusive')
   assert.equal(f.tools[2].name, 'find_skills')
   assert.equal(f.tools[2].loadMode, 'discoverable')
+  assert.equal(f.tools[2].concurrency, undefined)
   const output = await f.tools[0].execute(
     'tool-1',
     {

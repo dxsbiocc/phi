@@ -147,6 +147,7 @@ function capabilityExtensionTool(tool: PhiTool): ToolDefinition {
     ...(tool.hidden === undefined ? {} : { hidden: tool.hidden }),
     ...(tool.loadMode === undefined ? {} : { loadMode: tool.loadMode }),
     ...(tool.approval === undefined ? {} : { approval: tool.approval }),
+    ...(tool.concurrency === undefined ? {} : { concurrency: tool.concurrency }),
     execute: async (id, input, signal, onUpdate, ctx) =>
       tool.execute(
         id,

@@ -145,6 +145,8 @@ export interface PhiToolContext {
 
 export type PhiToolUpdate<TDetails = unknown> = (partial: PhiToolResult<TDetails>) => void
 
+export type PhiToolConcurrency = 'shared' | 'exclusive'
+
 export interface PhiTool<TParams = Record<string, unknown>, TDetails = unknown> {
   name: string
   label: string
@@ -158,6 +160,8 @@ export interface PhiTool<TParams = Record<string, unknown>, TDetails = unknown> 
   hidden?: boolean
   loadMode?: PhiToolLoadMode
   approval?: PhiToolApproval
+  /** OMP tool scheduler concurrency mode (`shared` by default when omitted). */
+  concurrency?: PhiToolConcurrency
   /** OMP-recognized metadata, preserved even where its current SDK bridge omits it. */
   lenientArgValidation?: boolean
   execute(

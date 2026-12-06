@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { toOmpCustomTool } from '../src/main/agent/engine/tool-adapter'
+import { applyCustomToolConcurrency, toOmpCustomTool } from '../src/main/agent/engine/tool-adapter'
 import type {
   PhiTool,
   PhiToolContext,
@@ -56,6 +56,7 @@ test('toOmpCustomTool maps every OMP field, omits Phi metadata, and preserves ab
       hidden: false,
       loadMode: 'essential',
       approval: 'write',
+      concurrency: 'exclusive',
       lenientArgValidation: true
     })
   )
@@ -69,6 +70,7 @@ test('toOmpCustomTool maps every OMP field, omits Phi metadata, and preserves ab
   assert.equal(mapped.hidden, false)
   assert.equal(mapped.loadMode, 'essential')
   assert.equal(mapped.approval, 'write')
+  assert.equal((mapped as unknown as { concurrency?: string }).concurrency, 'exclusive')
   assert.equal((mapped as unknown as { lenientArgValidation?: boolean }).lenientArgValidation, true)
   assert.equal('site' in mapped, false)
 
@@ -79,6 +81,7 @@ test('toOmpCustomTool maps every OMP field, omits Phi metadata, and preserves ab
     'hidden',
     'loadMode',
     'approval',
+    'concurrency',
     'lenientArgValidation'
   ]) {
     assert.equal(field in minimal, false, `${field} should be absent when undefined`)
@@ -321,4 +324,29 @@ test('adapter preserves script tool nested arguments and explicitly declared int
     envId: 'env-test',
     warnings: []
   })
+})
+
+test('applyCustomToolConcurrency propagates explicit concurrency onto live registered tools', () => {
+  const exclusiveTool: Record<string, unknown> = { name: 'capability_install' }
+  const sharedTool: Record<string, unknown> = { name: 'capability_search' }
+  const getterTool: Record<string, unknown> = { name: 'getter_tool' }
+  Object.defineProperty(getterTool, 'concurrency', {
+    get: () => 'shared',
+    enumerable: true,
+    configurable: true
+  })
+  const registry = new Map<string, unknown>([
+    ['capability_install', exclusiveTool],
+    ['capability_search', sharedTool],
+    ['getter_tool', getterTool]
+  ])
+  applyCustomToolConcurrency({ getToolByName: (name) => registry.get(name) }, [
+    { name: 'capability_install', concurrency: 'exclusive' },
+    { name: 'capability_search' },
+    { name: 'getter_tool', concurrency: 'exclusive' },
+    { name: 'missing_tool', concurrency: 'exclusive' }
+  ])
+  assert.equal(exclusiveTool.concurrency, 'exclusive')
+  assert.equal('concurrency' in sharedTool, false)
+  assert.equal(getterTool.concurrency, 'exclusive')
 })

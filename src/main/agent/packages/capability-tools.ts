@@ -52,7 +52,8 @@ export function buildCapabilityTools(
         candidateId: { type: 'string', minLength: 1, maxLength: 200 },
         reason: { type: 'string', minLength: 1, maxLength: 500 }
       },
-      'essential'
+      'essential',
+      'exclusive'
     ),
     tool(
       'find_skills',
@@ -72,7 +73,8 @@ export function buildCapabilityTools(
     method: string,
     required: string[],
     properties: Record<string, unknown>,
-    loadMode: PhiTool['loadMode']
+    loadMode: PhiTool['loadMode'],
+    concurrency?: PhiTool['concurrency']
   ): PhiTool {
     return {
       name,
@@ -82,6 +84,7 @@ export function buildCapabilityTools(
       loadMode,
       // Installation has its own mandatory, plan-specific confirmation in the host.
       approval: 'read',
+      ...(concurrency === undefined ? {} : { concurrency }),
       parameters: { type: 'object', additionalProperties: false, required, properties },
       async execute(toolCallId, params, _update, _ctx, signal) {
         if (signal?.aborted) return failure('操作已取消')

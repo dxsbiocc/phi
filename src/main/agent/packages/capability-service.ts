@@ -211,7 +211,9 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
     }
     const plan = planInstall(candidate.registry, request, planningOptions)
     const before = listInstalled()
-    const fingerprint = planFingerprint(plan, before)
+    const approvedPackages = approvalPackages(plan, candidate.entry, before)
+    const relevantKeys = relevantPackageKeys(plan, approvedPackages)
+    const fingerprint = planFingerprint(plan, before, relevantKeys)
     const existingRoot = before.find(
       (item) =>
         item.type === request.type && item.id === request.id && item.version === request.version
@@ -234,7 +236,7 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
         reason: input.reason,
         source: existingRoot?.registry ?? sourceLabel(candidate.registry),
         trust: existingRoot?.trust ?? candidate.registry.trust,
-        packages: approvalPackages(plan, candidate.entry, before),
+        packages: approvedPackages,
         totalSize: plan.totalSize,
         environments: plan.environments
       }
@@ -256,7 +258,7 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
       assertCurrent(context)
       const checkPlan = (registry: LocalRegistry): InstallPlan => {
         const current = planInstall(registry, request, planningOptions)
-        if (planFingerprint(current, listInstalled()) !== fingerprint) {
+        if (planFingerprint(current, listInstalled(), relevantKeys) !== fingerprint) {
           throw new Error('安装计划已在审批后发生变化；请重新搜索并请求批准')
         }
         return current
@@ -287,6 +289,7 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
       if (context.signal?.aborted) return cancelled()
       assertCurrent(context)
       const currentPlan = checkPlan(prepared)
+      const beforeInstall = listInstalled()
       if (currentPlan.packages.length > 0) {
         try {
           await (deps.installPackages ?? installPackages)(currentPlan, options)
@@ -300,7 +303,7 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
       const installed = listInstalled()
       for (const item of installed) {
         const isRoot = item.type === request.type && item.id === request.id
-        const isNew = !before.some(
+        const isNew = !beforeInstall.some(
           (previous) => previous.type === item.type && previous.id === item.id
         )
         if (isRoot || isNew) enablePackage(item, options)
@@ -588,13 +591,31 @@ function approvalPackages(
   return [...result.values()]
 }
 
-function planFingerprint(plan: InstallPlan, installed: InstalledPackage[]): string {
+function relevantPackageKeys(
+  plan: InstallPlan,
+  packages: readonly CapabilityApprovalPackage[]
+): Set<string> {
+  const keys = new Set<string>([`${plan.root.type}:${plan.root.id}`])
+  for (const entry of plan.packages) keys.add(`${entry.type}:${entry.id}`)
+  for (const entry of packages) keys.add(`${entry.type}:${entry.id}`)
+  return keys
+}
+
+function planFingerprint(
+  plan: InstallPlan,
+  installed: InstalledPackage[],
+  relevantKeys: ReadonlySet<string>
+): string {
+  const keys = new Set(relevantKeys)
+  keys.add(`${plan.root.type}:${plan.root.id}`)
+  for (const entry of plan.packages) keys.add(`${entry.type}:${entry.id}`)
   return createHash('sha256')
     .update(
       stableJson({
         root: plan.root,
         packages: plan.packages.map((entry) => ({ ...entry, sourceRegistry: undefined })),
         installed: installed
+          .filter((item) => keys.has(`${item.type}:${item.id}`))
           .map((item) => ({
             type: item.type,
             id: item.id,

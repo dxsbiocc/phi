@@ -116,6 +116,7 @@ export function toOmpCustomTool(tool: PhiTool): CustomTool {
     ...(tool.hidden === undefined ? {} : { hidden: tool.hidden }),
     ...(tool.loadMode === undefined ? {} : { loadMode: tool.loadMode }),
     ...(tool.approval === undefined ? {} : { approval: tool.approval }),
+    ...(tool.concurrency === undefined ? {} : { concurrency: tool.concurrency }),
     ...(tool.lenientArgValidation === undefined
       ? {}
       : { lenientArgValidation: tool.lenientArgValidation }),
@@ -129,4 +130,24 @@ export function toOmpCustomTool(tool: PhiTool): CustomTool {
       ) as Promise<PhiToolResult>
     }
   } as CustomTool
+}
+
+/**
+ * OMP's `customToolToDefinition` drops `concurrency` when converting SDK `CustomTool`
+ * instances, so preserve explicit concurrency on the registered live tool object.
+ */
+export function applyCustomToolConcurrency(
+  session: { getToolByName: (name: string) => unknown },
+  tools: readonly Pick<PhiTool, 'name' | 'concurrency'>[]
+): void {
+  for (const tool of tools) {
+    if (tool.concurrency === undefined) continue
+    const registered = session.getToolByName(tool.name)
+    if (!isRecord(registered) || registered.concurrency === tool.concurrency) continue
+    Object.defineProperty(registered, 'concurrency', {
+      value: tool.concurrency,
+      enumerable: true,
+      configurable: true
+    })
+  }
 }
