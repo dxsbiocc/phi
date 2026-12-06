@@ -298,7 +298,7 @@ export function BackgroundJobsPanel({
             <Typography
               variant="body2"
               color="text.secondary"
-              sx={{ ...workspacePanelText.body, py: 1 }}
+              sx={{ ...workspacePanelText.body, px: 1, py: 1 }}
             >
               {jobsCopy.loadingJobs}
             </Typography>
