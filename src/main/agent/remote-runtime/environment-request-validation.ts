@@ -1,6 +1,4 @@
-import { parseEnvironmentRef } from '../envs'
-
-const MATCH_SPEC = /^[A-Za-z0-9_][A-Za-z0-9_.-]*(\s*[=<>!~]=?[^\s,;]+(,[<>=!~]=?[^\s,;]+)*)?$/
+import { normalizeCondaMatchSpec, parseEnvironmentRef } from '../envs'
 
 export interface ValidRemoteEnvironmentRequest {
   requestId?: string
@@ -57,15 +55,7 @@ function validPackages(value: unknown): string[] {
   if (!Array.isArray(value) || value.length < 1 || value.length > 20) {
     throw new Error('packages must contain 1 to 20 conda match specs')
   }
-  return value.map((item) => {
-    if (typeof item !== 'string' || item.includes('::') || !MATCH_SPEC.test(item)) {
-      throw new Error(`invalid conda match spec '${String(item)}'`)
-    }
-    if ((item.split(/[\s=<>!~]/, 1)[0] ?? '').toLowerCase() === 'pip') {
-      throw new Error('pip packages are not allowed')
-    }
-    return item
-  })
+  return value.map((item) => normalizeCondaMatchSpec(item))
 }
 
 function requireRecord(value: unknown): Record<string, unknown> {

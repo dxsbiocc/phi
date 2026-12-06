@@ -724,3 +724,67 @@ test('remote env_request cancellation terminates the server command', async () =
     fixture.cleanup()
   }
 })
+
+test('remote env_request normalizes allowlisted channel prefixes and rejects disallowed prefixes or pip', async () => {
+  const fixture = createRemoteRuntimeFixture()
+  try {
+    installFakeMicromamba(fixture)
+    let seenConfirmPackages: readonly string[] = []
+    const service = new RemoteEnvironmentService({
+      micromambaVersion: 'test',
+      openWorkspace: async () => fixture.workspace,
+      confirm: async (req) => {
+        seenConfirmPackages = req.packages
+        return true
+      },
+      resolveBasePackages: async () => ['python=3.12', 'six']
+    })
+
+    for (const [bad, pattern] of [
+      [['defaults::numpy'], /channel prefixes/u],
+      [['anaconda::numpy'], /channel prefixes/u],
+      [['https://example.com::pkg'], /channel prefixes/u],
+      [['::numpy'], /channel prefixes/u],
+      [['conda-forge::bioconda::pkg'], /invalid conda match spec/u],
+      [['conda-forge::'], /invalid conda match spec/u],
+      [['conda-forge::pip'], /pip/u],
+      [['bioconda::pip'], /pip/u],
+      [['conda-forge::pip>=24'], /pip/u],
+      [['PIP'], /pip/u],
+      [[''], /invalid conda match spec/u],
+      [['   '], /invalid conda match spec/u]
+    ] as const) {
+      const rejected = await service.request(request({ requestId: `bad-${bad[0]}`, packages: bad }))
+      assert.ok('error' in rejected, JSON.stringify({ bad, rejected }))
+      assert.match(rejected.error, pattern)
+    }
+    assert.equal(existsSync(join(fixture.runtimeRoot, 'micromamba-invocations.log')), false)
+
+    const ok = await service.request(
+      request({
+        requestId: 'normalized-ok',
+        packages: [
+          '  conda-forge::openpyxl  ',
+          'bioconda::bioconductor-deseq2',
+          'CONDA-FORGE::numpy>=1.26',
+          'six'
+        ]
+      })
+    )
+    assert.ok('envId' in ok, JSON.stringify(ok))
+    assert.deepEqual(seenConfirmPackages, ['openpyxl', 'bioconductor-deseq2', 'numpy>=1.26', 'six'])
+    assert.deepEqual(ok.added, ['openpyxl', 'bioconductor-deseq2', 'numpy>=1.26', 'six'])
+    const [invocation] = readFakeMicromambaInvocations(fixture)
+    assert.ok(invocation)
+    assert.equal(
+      invocation.argv.some((arg) => arg.includes('::')),
+      false
+    )
+    assert.deepEqual(
+      invocation.argv.slice(-4),
+      ['python=3.12', 'six', 'openpyxl', 'bioconductor-deseq2', 'numpy>=1.26'].slice(-4)
+    )
+  } finally {
+    fixture.cleanup()
+  }
+})

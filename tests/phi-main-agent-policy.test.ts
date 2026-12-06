@@ -604,3 +604,34 @@ test('resolveMainPromptActiveTools preserves startup tools before session bindin
   assert.match(restoredPrompt, /notebook_run_cell/)
   assert.doesNotMatch(restoredPrompt, /render_blocks/)
 })
+
+test('main and remote system prompts omit env_build when inactive and guide toward env_diagnose / env_request', () => {
+  const remoteActiveTools = new Set([
+    'bash',
+    'read',
+    'write',
+    'edit',
+    'glob',
+    'grep',
+    'capability_search',
+    'capability_install',
+    'env_diagnose',
+    'env_request'
+  ])
+
+  const withoutEnvBuild = buildPhiMainSystemPrompt([], { activeTools: remoteActiveTools }).join(
+    '\n\n'
+  )
+  assert.doesNotMatch(withoutEnvBuild, /env_build|env_setup_wsl/)
+  assert.match(withoutEnvBuild, /env_diagnose[\s\S]*env_request/)
+
+  const remotePrompt = buildPhiRemoteProjectSystemPrompt([], '/local/anchor', '/remote/study', {
+    activeTools: remoteActiveTools
+  }).join('\n\n')
+  assert.doesNotMatch(remotePrompt, /env_build|env_setup_wsl/)
+  assert.match(remotePrompt, /env_diagnose[\s\S]*env_request/)
+
+  const localActiveTools = new Set([...remoteActiveTools, 'env_build'])
+  const withEnvBuild = buildPhiMainSystemPrompt([], { activeTools: localActiveTools }).join('\n\n')
+  assert.match(withEnvBuild, /env_build/)
+})

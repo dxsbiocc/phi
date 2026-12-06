@@ -236,6 +236,7 @@ export function sessionResources(params: PhiSessionCreateParams): JsonValue {
     ['mcpServers', params.mcpServers],
     ['desktopMcp', params.desktopMcp],
     ['environment', params.environment],
+    ['executionHost', params.remoteProject ? 'ssh' : undefined],
     ['noTools', params.noTools]
   ]
   for (const [key, value] of entries) {

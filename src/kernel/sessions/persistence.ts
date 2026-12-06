@@ -21,6 +21,7 @@ const ALLOWED_PERSISTED_SESSION_POLICY_FIELDS = new Set([
   'noTools',
   'workMode',
   'enableToolApproval',
+  'executionHost',
   'resourceVersion',
   'autoCompaction'
 ])
@@ -77,6 +78,9 @@ function validPersistedSessionPolicy(policy: Record<string, unknown>): boolean {
     typeof policy.workMode === 'string' &&
     workModes.has(policy.workMode) &&
     typeof policy.enableToolApproval === 'boolean' &&
+    (policy.executionHost === undefined ||
+      policy.executionHost === 'local' ||
+      policy.executionHost === 'ssh') &&
     (policy.resourceVersion === undefined ||
       (typeof policy.resourceVersion === 'string' &&
         RESOURCE_VERSION_PATTERN.test(policy.resourceVersion)))
@@ -125,6 +129,9 @@ function persistedSessionPolicy(
     noTools: policy.noTools as 'all' | boolean,
     workMode: policy.workMode as 'direct' | 'plan' | 'plan_execute' | 'auto',
     enableToolApproval: policy.enableToolApproval as boolean,
+    ...(policy.executionHost === 'local' || policy.executionHost === 'ssh'
+      ? { executionHost: policy.executionHost }
+      : {}),
     ...(typeof policy.resourceVersion === 'string'
       ? { resourceVersion: policy.resourceVersion }
       : {}),

@@ -2,9 +2,10 @@ import {
   adaptPackagesForWindowsNative,
   cloneCondaDependency,
   isSolverUnsatisfiableError,
-  needsBiocondaChannel,
+  normalizeCondaMatchSpec,
   parseEnvironmentRef,
   probeWsl,
+  resolveEnvRequestChannels,
   type EnvironmentSpec,
   type HostRequirement,
   type PhiPlatform,
@@ -40,8 +41,6 @@ import { isRecord } from '../../../shared/guards'
 import { errorMessage } from '../../../shared/errorCodes'
 
 export const ADD_PACKAGES = '添加'
-
-const MATCH_SPEC = /^[A-Za-z0-9_.-]+(\s*[=<>!~]=?[^\s,;]+(,[<>=!~]=?[^\s,;]+)*)?$/
 
 export interface EnvironmentRequestConfirm {
   runtimeSessionId: string
@@ -425,17 +424,9 @@ function validatePackages(value: unknown): string[] {
     if (typeof item !== 'string') {
       throw new Error('packages must contain 1 to 20 conda match specs')
     }
-    assertMatchSpec(item)
-    packages.push(item)
+    packages.push(normalizeCondaMatchSpec(item))
   }
   return packages
-}
-
-function assertMatchSpec(spec: string): void {
-  if (spec.includes('::')) throw new Error(`channel prefixes are not allowed: '${spec}'`)
-  const name = spec.split(/[\s=<>!~]/, 1)[0] ?? spec
-  if (name.toLowerCase() === 'pip') throw new Error('pip packages are not allowed')
-  if (!MATCH_SPEC.test(spec)) throw new Error(`invalid conda match spec '${spec}'`)
 }
 
 function validateReason(value: unknown): string {
@@ -464,14 +455,10 @@ function extendSpec(
   packages: readonly string[],
   platform: PhiPlatform
 ): EnvironmentSpec {
-  const channels = [...base.channels]
-  if (
-    platform !== 'win32-x64' &&
-    needsBiocondaChannel(packages) &&
-    !channels.includes('bioconda')
-  ) {
-    channels.push('bioconda')
-  }
+  const channels = resolveEnvRequestChannels(base.channels, {
+    includeBioconda: platform !== 'win32-x64',
+    fallbackDefault: ['conda-forge']
+  })
   const spec: EnvironmentSpec = {
     name,
     channels,

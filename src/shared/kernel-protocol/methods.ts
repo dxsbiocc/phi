@@ -208,6 +208,7 @@ export const sessionPolicyParamsSchema = z
       .object({ ref: z.string().min(1), pluginId: z.string().min(1).optional() })
       .strict()
       .optional(),
+    executionHost: z.enum(['local', 'ssh']).optional(),
     noTools: z.union([z.literal('all'), z.boolean()]).optional()
   })
   .strict()

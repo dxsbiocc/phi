@@ -55,6 +55,10 @@ export interface EnvBuildRpcResult {
   guidance?: Extract<EnvironmentReady, { status: 'notReady' }>['guidance']
 }
 
+export function shouldRegisterEnvBuildTool(executionHost: string | undefined = 'local'): boolean {
+  return executionHost !== 'ssh'
+}
+
 export function buildEnvBuildTool(
   request: SkillHostRequest,
   options: EnvBuildToolOptions

@@ -835,16 +835,24 @@ test('eval suite: shouldRegisterWslSetupTool gates Windows-only env_setup_wsl sc
     /shouldRegisterWslSetupTool\(\)[\s\S]*buildEnvSetupWslTool\(/,
     'tool-registry.ts must gate buildEnvSetupWslTool behind shouldRegisterWslSetupTool()'
   )
+  assert.match(
+    registrySource,
+    /shouldRegisterEnvBuildTool\(executionHost\)[\s\S]*buildEnvBuildTool\(/,
+    'tool-registry.ts must gate buildEnvBuildTool behind shouldRegisterEnvBuildTool(executionHost)'
+  )
 
   const moduleUrl = pathToFileURL(registryPath).href
   const script = `
 import assert from 'node:assert/strict'
-import { shouldRegisterWslSetupTool } from ${JSON.stringify(moduleUrl)}
+import { shouldRegisterEnvBuildTool, shouldRegisterWslSetupTool } from ${JSON.stringify(moduleUrl)}
 
 assert.equal(shouldRegisterWslSetupTool('win32'), true)
 assert.equal(shouldRegisterWslSetupTool('darwin'), false)
 assert.equal(shouldRegisterWslSetupTool('linux'), false)
 assert.equal(shouldRegisterWslSetupTool('freebsd'), false)
+assert.equal(shouldRegisterEnvBuildTool('local'), true)
+assert.equal(shouldRegisterEnvBuildTool(undefined), true)
+assert.equal(shouldRegisterEnvBuildTool('ssh'), false)
 `
   const run = spawnSync('bun', ['-e', script], { cwd: process.cwd(), encoding: 'utf8' })
   assert.equal(run.status, 0, run.stderr || run.stdout)

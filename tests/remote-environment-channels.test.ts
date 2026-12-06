@@ -31,10 +31,12 @@ test('an empty trusted base channel list retains the legacy default and ignores 
     assert.ok('envId' in created)
     const call = readFakeMicromambaInvocations(f).at(-1)!
     const at = call.argv.indexOf('--override-channels')
-    assert.deepEqual(call.argv.slice(at, at + 4), [
+    assert.deepEqual(call.argv.slice(at, at + 6), [
       '--override-channels',
       '-c',
       'conda-forge',
+      '-c',
+      'bioconda',
       '--yes'
     ])
     assert.equal(
@@ -44,7 +46,7 @@ test('an empty trusted base channel list retains the legacy default and ignores 
     const marker = JSON.parse(
       readFileSync(join(f.runtimeRoot, 'envs', created.envId, '.phi-remote-env.json'), 'utf8')
     )
-    assert.deepEqual(marker.channels, ['conda-forge'])
+    assert.deepEqual(marker.channels, ['conda-forge', 'bioconda'])
   } finally {
     f.cleanup()
   }
@@ -134,6 +136,79 @@ test('stored environment channels retain their priority and identity during reus
       readFileSync(join(f.runtimeRoot, 'envs', extended.envId, '.phi-remote-env.json'), 'utf8')
     )
     assert.deepEqual(marker.channels, channels)
+  } finally {
+    f.cleanup()
+  }
+})
+
+test('remote env_request includes bioconda after conda-forge on non-Windows hosts without duplicates or mutating base channels', async () => {
+  const f = createRemoteRuntimeFixture()
+  try {
+    installFakeMicromamba(f)
+    const baseChannels = Object.freeze(['conda-forge', 'nodefaults'])
+    const service = new RemoteEnvironmentService({
+      micromambaVersion: 'test',
+      openWorkspace: async () => f.workspace,
+      confirm: async () => true,
+      resolveBaseEnvironment: async () => ({
+        packages: ['python=3.12'],
+        channels: baseChannels
+      })
+    })
+    const created = await service.request({
+      runtimeSessionId: 'runtime',
+      requestId: 'bioconda-after-forge',
+      environment: 'phi:python@1',
+      packages: ['bioconductor-deseq2'],
+      reason: 'DESeq2 support'
+    })
+    assert.ok('envId' in created)
+    const call = readFakeMicromambaInvocations(f).at(-1)!
+    const at = call.argv.indexOf('--override-channels')
+    assert.deepEqual(call.argv.slice(at, at + 8), [
+      '--override-channels',
+      '-c',
+      'conda-forge',
+      '-c',
+      'bioconda',
+      '-c',
+      'nodefaults',
+      '--yes'
+    ])
+    assert.deepEqual(baseChannels, ['conda-forge', 'nodefaults'])
+
+    // A Windows target platform preserves base channels without appending bioconda.
+    const winService = new RemoteEnvironmentService({
+      micromambaVersion: 'test',
+      openWorkspace: async () => ({
+        ...f.workspace,
+        runtimeHost: {
+          ...f.workspace.runtimeHost,
+          capabilities: () => ({
+            ...f.workspace.runtimeHost.capabilities(),
+            platform: { os: 'win32', arch: 'x64' }
+          })
+        }
+      }),
+      confirm: async () => true,
+      resolveBasePackages: async () => ['r-base=4.4']
+    })
+    const winCreated = await winService.request({
+      runtimeSessionId: 'runtime-win',
+      requestId: 'win-channels',
+      environment: 'phi:r@1',
+      packages: ['six'],
+      reason: 'six'
+    })
+    assert.ok('envId' in winCreated)
+    const winCall = readFakeMicromambaInvocations(f).at(-1)!
+    const winAt = winCall.argv.indexOf('--override-channels')
+    assert.deepEqual(winCall.argv.slice(winAt, winAt + 4), [
+      '--override-channels',
+      '-c',
+      'conda-forge',
+      '--yes'
+    ])
   } finally {
     f.cleanup()
   }

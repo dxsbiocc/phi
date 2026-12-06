@@ -181,12 +181,17 @@ export function unmanagedPackageInstallReason(
 }
 
 function unmanagedInstallMessage(activeTools: ReadonlySet<string>): string {
+  const step3 = activeTools.has('env_build')
+    ? '(3) prepare or extend reproducible managed environments via `env_build` (e.g. `phi:python@1`, `phi:r@1`, `phi:nextflow@1`) or `env_request`.'
+    : activeTools.has('env_request')
+      ? '(3) extend reproducible managed environments via `env_request` (e.g. against `phi:python@1` or `phi:r@1`) after checking `env_diagnose`.'
+      : '(3) confirm available runtimes with `env_diagnose` before running domain code.'
   return (
     'Phi blocked unmanaged host package installation (`%pip`, `pip install`, `conda/mamba install`, or `install.packages`) in `eval`/`bash`. ' +
     'Follow Phi’s capability and environment workflow instead: ' +
     '(1) call `capability_search` first to check for official Phi Wrappers, Skills, Plugins, or MCP Connectors (and `capability_install` if one fits); ' +
     `(2) inspect runtimes with ${envInspectionToolNames(activeTools)}; ` +
-    '(3) prepare or extend reproducible managed environments via `env_build` (e.g. `phi:python@1`, `phi:r@1`, `phi:nextflow@1`) or `env_request`.'
+    step3
   )
 }
 
@@ -297,14 +302,21 @@ export function inspectPrematureStop(input: PrematureStopInput): PrematureStopDe
 function capabilityOrMissingDepNotice(input: ToolResultGuidanceInput): string | undefined {
   if (!hasManagedEcosystemTools(input.activeTools)) return undefined
   const inspectTools = envInspectionToolNames(input.activeTools)
+  const hasEnvBuild = input.activeTools.has('env_build')
+  const hasEnvRequest = input.activeTools.has('env_request')
   if (
     (input.toolName === 'eval' || input.toolName === 'bash') &&
     MISSING_DEP_ERROR_RE.test(input.resultText)
   ) {
+    const envAction = hasEnvBuild
+      ? 'prepare or extend a managed environment via `env_build` (`phi:python@1`, `phi:r@1`, `phi:nextflow@1`) or `env_request`.'
+      : hasEnvRequest
+        ? 'extend a managed environment via `env_request` (e.g. `phi:python@1` or `phi:r@1`).'
+        : 'verify available runtimes and packages.'
     return (
       'Missing library or command detected in ad-hoc execution. Do NOT hack around missing dependencies with raw scripts: ' +
       '(1) call `capability_search` to check whether an official Phi Wrapper, Skill, Plugin, or MCP Connector already solves this step (and `capability_install` if appropriate); ' +
-      `(2) otherwise run ${inspectTools}, then prepare or extend a managed environment via \`env_build\` (\`phi:python@1\`, \`phi:r@1\`, \`phi:nextflow@1\`) or \`env_request\`.`
+      `(2) otherwise run ${inspectTools}, then ${envAction}`
     )
   }
   if (
@@ -313,10 +325,15 @@ function capabilityOrMissingDepNotice(input: ToolResultGuidanceInput): string | 
     input.adHocExecutionCount >= 1 &&
     isAdHocCodeOrDownloadCall(input.toolName, input.args)
   ) {
+    const envAction = hasEnvBuild
+      ? ' + `env_build` / `env_request`'
+      : hasEnvRequest
+        ? ' + `env_request`'
+        : ''
     return (
       'Capability & environment check: you ran ad-hoc code/commands without checking Phi’s tool or environment ecosystem. ' +
       'Before writing further custom scripts: (1) check loaded `<skills>` and `<phi_agents>` (`Wrapper`, etc.) or call `capability_search` for matching Wrappers, Skills, Plugins, or Connectors; ' +
-      `(2) use \`download_file\` for direct file downloads and ${inspectTools} + \`env_build\` / \`env_request\` when domain packages are needed; ` +
+      `(2) use \`download_file\` for direct file downloads and ${inspectTools}${envAction} when domain packages are needed; ` +
       '(3) maintain `todo` steps for multi-step work so progress is verified end-to-end.'
     )
   }

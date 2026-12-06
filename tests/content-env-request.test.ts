@@ -176,7 +176,17 @@ test('env_request rejects invalid packages, reasons, and references', async () =
         },
         /1 to 20/
       ],
-      [{ packages: ['conda-forge::six'], reason: 'because' }, /channel prefixes/],
+      [{ packages: ['defaults::six'], reason: 'because' }, /channel prefixes/],
+      [{ packages: ['anaconda::numpy'], reason: 'because' }, /channel prefixes/],
+      [{ packages: ['https://example.com::pkg'], reason: 'because' }, /channel prefixes/],
+      [{ packages: ['::numpy'], reason: 'because' }, /channel prefixes/],
+      [{ packages: ['conda-forge::bioconda::pkg'], reason: 'because' }, /invalid conda match spec/],
+      [{ packages: ['conda-forge::'], reason: 'because' }, /invalid conda match spec/],
+      [{ packages: ['   '], reason: 'because' }, /invalid conda match spec/],
+      [{ packages: ['conda-forge::pip'], reason: 'because' }, /pip/],
+      [{ packages: ['bioconda::pip'], reason: 'because' }, /pip/],
+      [{ packages: ['conda-forge::pip>=24'], reason: 'because' }, /pip/],
+      [{ packages: ['PIP'], reason: 'because' }, /pip/],
       [{ packages: ['pip'], reason: 'because' }, /pip/],
       [{ packages: ['pip=24'], reason: 'because' }, /pip/],
       [{ packages: ['six;rm'], reason: 'because' }, /invalid conda match spec/],
@@ -241,7 +251,9 @@ test('env_request writes a project environment, then builds it, and a second req
     assert.ok(solved)
     assert.equal(solved.condaOverrides, undefined)
     assert.equal(solved.spec.name, 'python-x1')
-    assert.deepEqual(solved.spec.channels, ['conda-forge'])
+    const expectedChannels =
+      state.platform === 'win32-x64' ? ['conda-forge'] : ['conda-forge', 'bioconda']
+    assert.deepEqual(solved.spec.channels, expectedChannels)
     assert.deepEqual(solved.spec.dependencies, ['python=3.12', 'six'])
     assert.equal(solved.spec.description, 'base python')
     assert.deepEqual(solved.spec.host, [{ name: 'python', description: 'CPython' }])
@@ -251,7 +263,7 @@ test('env_request writes a project environment, then builds it, and a second req
     const spec = readProjectSpec(state.project, 'python-x1')
     assert.equal(spec.name, 'python-x1')
     assert.deepEqual(spec.dependencies, ['python=3.12', 'six'])
-    assert.deepEqual(spec.channels, ['conda-forge'])
+    assert.deepEqual(spec.channels, expectedChannels)
     assert.equal(spec.description, 'base python')
     assert.deepEqual(spec.host, [{ name: 'python', description: 'CPython' }])
     assert.equal(spec.sourcePackages?.[0]?.name, 'ggplot2')
@@ -284,7 +296,7 @@ test('env_request writes a project environment, then builds it, and a second req
     const extended = state.solved[1]
     assert.ok(extended)
     assert.deepEqual(extended.spec.dependencies, ['python=3.12', 'six', 'requests'])
-    assert.deepEqual(extended.spec.channels, ['conda-forge'])
+    assert.deepEqual(extended.spec.channels, expectedChannels)
     assert.equal(extended.spec.sourcePackages?.[0]?.name, 'ggplot2')
     assert.equal(
       existsSync(join(state.project, '.phi', 'environments', 'python-x1', 'environment.yml')),
@@ -826,6 +838,76 @@ test('Windows env_request returns structured guidance instead of raw solver erro
     if (!('error' in solverFail)) return
     assert.equal(solverFail.guidance?.code, 'windows_bioconda_unsupported')
     assert.match(solverFail.error, /wsl --install/)
+  } finally {
+    remove(state.project)
+  }
+})
+
+test('local env_request includes bioconda after conda-forge on non-Windows platforms even for unlisted bio packages', async () => {
+  const state = harness()
+  try {
+    writeFileSync(
+      join(state.environmentsDir, 'phi-python', 'locks', 'win32-x64.txt'),
+      lockText('linux-x64')
+    )
+    const baseSpecBefore = readFileSync(
+      join(state.environmentsDir, 'phi-python', 'environment.yml'),
+      'utf8'
+    )
+    for (const targetPlatform of ['linux-x64', 'darwin-arm64'] as const) {
+      const iter = harness()
+      try {
+        iter.platform = targetPlatform
+        const result = await request(iter, {
+          packages: ['pydeseq2', 'gseapy', 'pysradb'],
+          reason: 'differential expression and GEO retrieval'
+        })
+        assert.ok('ref' in result, JSON.stringify(result))
+        assert.deepEqual(iter.solved[0]?.spec.channels, ['conda-forge', 'bioconda'])
+      } finally {
+        remove(iter.project)
+      }
+    }
+    assert.equal(
+      readFileSync(join(state.environmentsDir, 'phi-python', 'environment.yml'), 'utf8'),
+      baseSpecBefore
+    )
+
+    // Native Windows (without WSL) keeps conda-forge only and preserves Windows guardrails.
+    state.platform = 'win32-x64'
+    const nativeWin = await request(state, {
+      packages: ['scipy'],
+      reason: 'stats'
+    })
+    assert.ok('ref' in nativeWin, JSON.stringify(nativeWin))
+    assert.deepEqual(state.solved[0]?.spec.channels, ['conda-forge'])
+  } finally {
+    remove(state.project)
+  }
+})
+
+test('local env_request normalizes allowlisted channel prefixes and whitespace across solve and approval UI', async () => {
+  const state = harness()
+  try {
+    const result = await request(state, {
+      packages: [
+        '  conda-forge::openpyxl  ',
+        'Bioconda::bioconductor-deseq2>=1.42',
+        'CONDA-FORGE::numpy=1.26'
+      ],
+      reason: 'excel and RNA-seq'
+    })
+    assert.ok('ref' in result, JSON.stringify(result))
+    if (!('ref' in result)) return
+    assert.deepEqual(result.added, ['openpyxl', 'bioconductor-deseq2>=1.42', 'numpy=1.26'])
+    assert.match(state.questions[0] ?? '', /openpyxl、bioconductor-deseq2>=1\.42、numpy=1\.26/)
+    assert.doesNotMatch(state.questions[0] ?? '', /::/)
+    assert.deepEqual(state.solved[0]?.spec.dependencies, [
+      'python=3.12',
+      'openpyxl',
+      'bioconductor-deseq2>=1.42',
+      'numpy=1.26'
+    ])
   } finally {
     remove(state.project)
   }

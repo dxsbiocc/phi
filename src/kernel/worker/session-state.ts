@@ -23,7 +23,8 @@ export function hasTrustedSessionResources(params: Partial<SessionCreateParams>)
     params.contextFiles !== undefined ||
     params.mcpServers !== undefined ||
     params.desktopMcp !== undefined ||
-    params.environment !== undefined
+    params.environment !== undefined ||
+    params.executionHost !== undefined
   )
 }
 

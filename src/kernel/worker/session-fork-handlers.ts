@@ -33,10 +33,12 @@ function requiredSessionId(sessionId: string | undefined): string {
 }
 
 function persistentCreateInput(source: PersistentSession): Record<string, unknown> {
+  const executionHost = source.manifest.policy?.sessionPolicy?.executionHost
   return {
     cwd: source.manifest.cwd,
     ...(source.manifest.model ? { model: source.manifest.model } : {}),
     ...(source.manifest.thinkingLevel ? { thinkingLevel: source.manifest.thinkingLevel } : {}),
+    ...(executionHost ? { executionHost } : {}),
     sessionManager: { kind: 'persistent' }
   }
 }

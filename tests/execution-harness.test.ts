@@ -1179,3 +1179,78 @@ test('execution harness loop guard matches pre-rewrite tool_call input against r
   assert.equal(pre3?.block, true)
   assert.match(pre3?.reason ?? '', /Phi loop guard blocked/)
 })
+
+test('execution harness and loop guard omit env_build when inactive and guide toward env_diagnose / env_request', async () => {
+  const harness = await mountMainHarness([
+    'bash',
+    'eval',
+    'read',
+    'edit',
+    'write',
+    'capability_search',
+    'capability_install',
+    'env_diagnose',
+    'env_request'
+  ])
+  await harness.emit('before_agent_start', { prompt: '在远程会话分析样本', systemPrompt: [] })
+
+  const [blockedPip] = (await harness.emit('tool_call', {
+    toolCallId: 'ssh-pip-1',
+    toolName: 'bash',
+    input: { command: 'pip install pydeseq2' }
+  })) as Array<{ block?: boolean; reason?: string }>
+  assert.equal(blockedPip?.block, true)
+  assert.doesNotMatch(blockedPip?.reason ?? '', /env_build/)
+  assert.match(blockedPip?.reason ?? '', /env_diagnose[\s\S]*env_request/)
+
+  await harness.emit('tool_execution_start', {
+    toolCallId: 'ssh-eval-1',
+    toolName: 'eval',
+    args: { lang: 'py', code: 'import pydeseq2' }
+  })
+  const missingDepRes = (await harness.emit('tool_result', {
+    toolCallId: 'ssh-eval-1',
+    toolName: 'eval',
+    input: { lang: 'py', code: 'import pydeseq2' },
+    content: [{ type: 'text', text: "ModuleNotFoundError: No module named 'pydeseq2'" }],
+    isError: true
+  })) as Array<{ additionalContext?: string }>
+  const missingDepText = missingDepRes.map((r) => r.additionalContext ?? '').join('\n')
+  assert.doesNotMatch(missingDepText, /env_build/)
+  assert.match(missingDepText, /env_diagnose[\s\S]*env_request/)
+
+  await harness.emit('tool_execution_start', {
+    toolCallId: 'ssh-bash-adhoc',
+    toolName: 'bash',
+    args: { command: 'python analyze.py' }
+  })
+  const adhocRes = (await harness.emit('tool_result', {
+    toolCallId: 'ssh-bash-adhoc',
+    toolName: 'bash',
+    input: { command: 'python analyze.py' },
+    content: [{ type: 'text', text: 'ok' }],
+    isError: false
+  })) as Array<{ additionalContext?: string }>
+  const adhocText = adhocRes.map((r) => r.additionalContext ?? '').join('\n')
+  assert.doesNotMatch(adhocText, /env_build/)
+  assert.match(adhocText, /env_diagnose[\s\S]*env_request/)
+
+  for (const id of ['ssh-loop-1', 'ssh-loop-2']) {
+    await harness.emit('tool_result', {
+      toolCallId: id,
+      toolName: 'bash',
+      input: { command: 'python broken.py' },
+      content: [{ type: 'text', text: 'ImportError: missing pkg' }],
+      isError: true
+    })
+  }
+  const [loopBlock] = (await harness.emit('tool_call', {
+    toolCallId: 'ssh-loop-3',
+    toolName: 'bash',
+    input: { command: 'python broken.py' }
+  })) as Array<{ block?: boolean; reason?: string }>
+  assert.equal(loopBlock?.block, true)
+  assert.doesNotMatch(loopBlock?.reason ?? '', /env_build/)
+  assert.match(loopBlock?.reason ?? '', /edit[\s\S]*write[\s\S]*env_request/)
+  assert.match(loopBlock?.reason ?? '', /env_diagnose/)
+})
