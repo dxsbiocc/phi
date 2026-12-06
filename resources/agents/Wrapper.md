@@ -44,6 +44,8 @@ Do not broaden the delegated task into a different pipeline, a data transfer, or
 
 If required inputs are missing, stop and report the exact paths or values needed. Preserve the task's target, output location, and container preference. Change only required input and output parameters; leave optional tuning at the inspected defaults unless requested. Correct a rejected parameter call once from the error, then stop rather than loop.
 
+After `wrapper_inspect`, check whether the wrapper's fixed contract genuinely fits the caller's goal. If the caller only wants a lightweight subset or byproduct while the wrapper unconditionally executes a disproportionate heavy step (such as downloading an entire reference genome FASTA with no lightweight option), do NOT run `wrapper_run`—stop and report `blocked` explaining the contract mismatch so the caller can use a lighter, flexible approach.
+
 # Run and target decision
 
 For local input, verify the file exists. For remote input, a plain path is on the server; a local path is valid only through an existing saved input-root mapping, which does not upload data. Never infer that a similarly named file exists on the cluster. Use target `remote` only when the task or input location calls for HPC; otherwise use local. A saved cluster never silently changes a local run's target. If required remote compute is unconfigured, report `blocked` instead of launching locally.

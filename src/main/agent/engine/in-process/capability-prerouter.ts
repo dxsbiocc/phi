@@ -2,10 +2,12 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import {
+  analyzePreparedCapabilityMatch,
   isSafeToolPrefixMatch,
   normalizeToolFamilyAlias,
   prepareCapabilityQuery,
   scorePreparedCapabilityMatch,
+  type CapabilityMatchDetail,
   type CapabilityMatchEntry
 } from '../../packages/capability-matcher'
 import { officialConnectorRegistryDirectory } from '../../packages/official-connector-cache'
@@ -16,11 +18,70 @@ import type { PreRoutedCapabilityHint } from '../phi-extension/lib/execution-har
 import type { SessionResourceSnapshot } from './session-resource-input'
 
 export const MIN_PREROUTE_SCORE = 12
+export const WRAPPER_PREROUTE_MIN_SCORE = 16
 export const CAPABILITY_HINT_PREFIX = '<phi_capability_hint>'
 
 const GENERIC_INTERNAL_SKILL_MIN_SCORE = 24
 const DEFAULT_MAX_RESULTS = 3
 const GENERATION_HASH_RE = /^[a-f0-9]{64}$/
+
+const WRAPPER_ID_PREFIX_SEGMENTS = new Set([
+  'module',
+  'modules',
+  'subworkflow',
+  'subworkflows',
+  'workflow',
+  'workflows',
+  'pipeline',
+  'pipelines',
+  'nf',
+  'core',
+  'local'
+])
+
+function extractWrapperIdentitySegments(wrapperId: string): string[] {
+  const rawSegments = wrapperId
+    .toLowerCase()
+    .split(/[-/_]+/)
+    .filter(Boolean)
+  let start = 0
+  while (start < rawSegments.length && WRAPPER_ID_PREFIX_SEGMENTS.has(rawSegments[start])) {
+    start += 1
+  }
+  return rawSegments.slice(start)
+}
+
+const NF_CORE_MODULE_ID_RE = /^(?:module-nf-core-|nf-core\/modules\/)/i
+
+function passesWrapperPrerouteThreshold(wrapperId: string, detail: CapabilityMatchDetail): boolean {
+  const meetsScore =
+    detail.score >= WRAPPER_PREROUTE_MIN_SCORE
+      ? detail.matchedId || detail.matchedTitleOrMeta
+      : detail.score >= MIN_PREROUTE_SCORE && detail.matchedId
+  if (!meetsScore) return false
+  if (detail.exactIdMatch) return true
+
+  const segments = extractWrapperIdentitySegments(wrapperId)
+  if (segments.length < 2) return true
+  const primary = segments[0]
+
+  // nf-core modules follow `<tool>/<subcommand>` (`module-nf-core-<tool>-<subcommand>`):
+  // never route on a trailing subcommand + generic summary word unless the tool itself matched.
+  if (NF_CORE_MODULE_ID_RE.test(wrapperId)) {
+    return detail.matchedIdTerms.some(
+      (term) =>
+        term === primary ||
+        normalizeToolFamilyAlias(term) === primary ||
+        (normalizeToolFamilyAlias(primary) !== undefined &&
+          normalizeToolFamilyAlias(term) === normalizeToolFamilyAlias(primary))
+    )
+  }
+
+  if (detail.distinctiveMatchedUnits >= 2) return true
+  return detail.matchedIdTerms.some(
+    (term) => term === primary || normalizeToolFamilyAlias(term) !== undefined
+  )
+}
 
 const GENERIC_INTERNAL_SKILLS = new Set(['learn', 'create-wrapper', 'environment-setup'])
 const SKIPPED_BUILTIN_AGENTS = new Set([
@@ -533,8 +594,8 @@ export function prerouteCapabilitiesForPrompt(
         ...(wrapper.tags && wrapper.tags.length > 0 ? { tags: wrapper.tags } : {}),
         type: 'wrapper'
       }
-      const score = scorePreparedCapabilityMatch(prepared, matchEntry)
-      if (score >= MIN_PREROUTE_SCORE) {
+      const detail = analyzePreparedCapabilityMatch(prepared, matchEntry)
+      if (passesWrapperPrerouteThreshold(wrapper.id, detail)) {
         upsertCandidate(
           candidates,
           {
@@ -544,7 +605,7 @@ export function prerouteCapabilitiesForPrompt(
             installed: true,
             action: `delegate to Wrapper (wrapper id: ${wrapper.id})`
           },
-          score
+          detail.score
         )
       }
     }
@@ -590,8 +651,12 @@ export function prerouteCapabilitiesForPrompt(
           ...(pkg.category ? { category: pkg.category } : {}),
           type: pkg.type
         }
-        const score = scorePreparedCapabilityMatch(prepared, entry)
-        if (score >= MIN_PREROUTE_SCORE) {
+        const detail = analyzePreparedCapabilityMatch(prepared, entry)
+        const passes =
+          pkg.type === 'wrapper'
+            ? passesWrapperPrerouteThreshold(pkg.id, detail)
+            : detail.score >= MIN_PREROUTE_SCORE
+        if (passes) {
           upsertCandidate(
             candidates,
             {
@@ -601,7 +666,7 @@ export function prerouteCapabilitiesForPrompt(
               installed: false,
               action: `call capability_search(query="${pkg.id}") then capability_install`
             },
-            score
+            detail.score
           )
         }
       }
@@ -623,7 +688,7 @@ export function formatCapabilityHintBlock(
   })
   return [
     CAPABILITY_HINT_PREFIX,
-    'Pre-matched Phi capabilities for this request (use or verify before writing custom scripts):',
+    'Optional pre-matched Phi capabilities (heuristic candidates — inspect workspace data first and weigh fixed pipeline cost/rigidity vs. a flexible custom script before choosing any wrapper; ignore candidates that do not fit the exact subtask):',
     ...lines,
     '</phi_capability_hint>'
   ].join('\n')

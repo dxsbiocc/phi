@@ -928,6 +928,69 @@ test('a background start tells the agent not to poll', async () => {
   )
   const result = await executeTool(tool, 'call', { task: 'go', background: true })
   assert.match(JSON.stringify(result.content), /do not poll/)
+  assert.match(JSON.stringify(result.content), /agent_stop/)
+  registry.stopAll()
+})
+
+test('duplicate active Wrapper dispatch is blocked for same wrapper id or task while allowing different wrappers in parallel', async () => {
+  const registry = new AgentRunRegistry()
+  const control = controlledRunner()
+  const tool = buildAgentTool(WRAPPER, control.runner, registry)
+
+  const first = await executeTool(tool, 'call-1', {
+    task: 'Run nf-core/modules/fastqc on sampleA.fq.gz with outdir results/fastqc',
+    background: true
+  })
+  assert.equal(first.isError, undefined)
+  const firstRunId = (first.details as { runId: string }).runId
+
+  // Duplicate targeting the same explicit wrapper id is rejected with the active run id
+  const dupByWrapperId = await executeTool(tool, 'call-2', {
+    task: 'Please run nf-core/modules/fastqc again on sampleA.fq.gz',
+    background: true
+  })
+  assert.equal(dupByWrapperId.isError, true)
+  assert.match(textOf(dupByWrapperId), new RegExp(firstRunId))
+  assert.match(textOf(dupByWrapperId), /agent_status[\s\S]*agent_stop/)
+
+  // Package-style alias (module-nf-core-fastqc) maps to the same canonical wrapper id and is rejected
+  const dupByPackageId = await executeTool(tool, 'call-2b', {
+    task: 'Run module-nf-core-fastqc on sampleA.fq.gz',
+    background: true
+  })
+  assert.equal(dupByPackageId.isError, true)
+  assert.match(textOf(dupByPackageId), new RegExp(firstRunId))
+
+  // Duplicate with identical normalized task (even without wrapper id) is rejected
+  const plainFirst = await executeTool(tool, 'call-3', {
+    task: 'Inspect installed annotation wrappers',
+    background: true
+  })
+  assert.equal(plainFirst.isError, undefined)
+  const dupByTask = await executeTool(tool, 'call-4', {
+    task: '  inspect   installed ANNOTATION wrappers ',
+    background: true
+  })
+  assert.equal(dupByTask.isError, true)
+  assert.match(textOf(dupByTask), /already/)
+
+  // A genuinely different wrapper runs cleanly in parallel
+  const differentWrapper = await executeTool(tool, 'call-5', {
+    task: 'Run nf-core/modules/multiqc on results/fastqc with outdir results/multiqc',
+    background: true
+  })
+  assert.equal(differentWrapper.isError, undefined)
+  assert.equal(control.started.length, 3)
+
+  // Once the first run finishes, launching nf-core/modules/fastqc again succeeds
+  control.finish(0, 'fastqc done')
+  await registry.wait([firstRunId], { timeoutMs: 1000 })
+  const rerunAfterDone = await executeTool(tool, 'call-6', {
+    task: 'Run nf-core/modules/fastqc on sampleB.fq.gz with outdir results/fastqc_b',
+    background: true
+  })
+  assert.equal(rerunAfterDone.isError, undefined)
+
   registry.stopAll()
 })
 

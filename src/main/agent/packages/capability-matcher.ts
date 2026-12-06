@@ -18,54 +18,37 @@ interface DomainConcept {
   en: readonly string[]
 }
 
-const HARD_STOP_WORDS = new Set([
-  'the',
-  'for',
-  'and',
-  'with',
-  'use',
-  'run',
-  'make',
-  'do',
-  'help',
-  'please',
-  'to',
-  'of',
-  'in',
-  'on',
-  'at',
-  'by',
-  'from',
-  'is',
-  'are',
-  'was',
-  'be',
-  'this',
-  'that',
-  'my',
-  'me',
-  'can',
-  'you',
-  'want',
-  'need',
-  'how',
-  'about'
-])
+const HARD_STOP_WORDS = new Set(
+  (
+    'the for and with use run make do help please to of in on at by from is are was be this that ' +
+    'my me can you want need how about or not no nor only all any as if it its an so up but into ' +
+    'out your our their than then also just such must should may will would could have has had ' +
+    'using used code standard rule rules task output outputs input inputs result results'
+  ).split(' ')
+)
 
-const SOFT_STOP_WORDS = new Set([
-  'data',
-  'file',
-  'files',
-  'analysis',
-  'analyze',
-  'tool',
-  'tools',
-  'package',
-  'module',
-  'skill',
-  'workflow',
-  'seq'
-])
+const SOFT_STOP_WORDS = new Set(
+  'data file files analysis analyze bioinformatics tool tools package module skill workflow seq'.split(
+    ' '
+  )
+)
+
+/**
+ * Generic structural/action/metadata words that frequently appear in both user prompts and
+ * compound capability IDs/titles (e.g. `reference-genome-fetch`, `refsolver-identify`,
+ * `samplesheetparser-info`). They may add bounded supporting score only when at least one
+ * distinctive domain/tool term also matches.
+ */
+const GENERIC_SUPPORT_WORDS = new Set(
+  (
+    'reference references identify info sample samples format formats local module modules fetch ' +
+    'split merge filter filters check checks find clean custom query queries lookup convert ' +
+    'conversion report reports table tables matrix matrices parse parser name names list lists ' +
+    'group groups control controls test tests study studies source sources model models score ' +
+    'scores value values type types status summary update create build prepare preprocess ' +
+    'upgrade download annotation annotations general primary default'
+  ).split(' ')
+)
 
 const DOMAIN_CONCEPTS: readonly DomainConcept[] = [
   {
@@ -323,11 +306,42 @@ function extractCjkMatches(query: string): { phrases: string[]; concepts: Domain
   return { phrases, concepts }
 }
 
+const PARENTHETICAL_EXAMPLE_ASCII_RE =
+  /\(\s*(?:such\s+as\b|e\.g\.?(?=\s|,|:|$)|for\s+example\b|for\s+instance\b|例如|比如|如(?!果))(?:\([^()]*\)|[^()])*\)/gi
+
+const PARENTHETICAL_EXAMPLE_CJK_RE =
+  /（\s*(?:such\s+as\b|e\.g\.?(?=\s|,|:|$)|for\s+example\b|for\s+instance\b|例如|比如|如(?!果))(?:（[^（）]*）|\([^()]*\)|[^（）])*）/gi
+
+const NEGATED_CLAUSE_RE =
+  /(?:\b(?:do\s+not|don['’]t|must\s+not|mustn['’]t|should\s+not|shouldn['’]t|never|avoid|without)\s+|(?:不要重新|不要|禁止|无需|不用|请勿|切勿))[^,.;:!?\n，。；：！？]*(?:\.[a-z0-9][^,.;:!?\n，。；：！？]*)*/gi
+
+/**
+ * Strip non-requested illustrative example parentheticals and negated prohibition clauses before
+ * tokenizing so prohibitions (e.g. "Don't run STAR") and examples (e.g. "(such as BLAST)") do not
+ * trigger capability matches while preserving non-negated clauses and non-example parentheses.
+ */
+function preprocessCapabilityQuery(query: string): string {
+  return query
+    .replace(PARENTHETICAL_EXAMPLE_ASCII_RE, ' ')
+    .replace(PARENTHETICAL_EXAMPLE_CJK_RE, ' ')
+    .replace(NEGATED_CLAUSE_RE, ' ')
+}
+
 export interface PreparedCapabilityQuery {
   readonly trimmed: string
   readonly asciiTokens: readonly string[]
   readonly cjkPhrases: readonly string[]
   readonly cjkPhraseToConcept: ReadonlyMap<string, DomainConcept>
+}
+
+export interface CapabilityMatchDetail {
+  readonly score: number
+  readonly distinctiveScore: number
+  readonly distinctiveMatchedUnits: number
+  readonly matchedId: boolean
+  readonly matchedTitleOrMeta: boolean
+  readonly exactIdMatch: boolean
+  readonly matchedIdTerms: readonly string[]
 }
 
 function extractAsciiTokens(query: string, hasCjkPhrases: boolean): string[] {
@@ -348,8 +362,9 @@ function extractAsciiTokens(query: string, hasCjkPhrases: boolean): string[] {
 }
 
 export function normalizeCapabilityQuery(query: string): NormalizedCapabilityQuery {
-  const { phrases: cjkPhrases, concepts: cjkConcepts } = extractCjkMatches(query)
-  const asciiTokens = extractAsciiTokens(query, cjkPhrases.length > 0)
+  const cleaned = preprocessCapabilityQuery(query)
+  const { phrases: cjkPhrases, concepts: cjkConcepts } = extractCjkMatches(cleaned)
+  const asciiTokens = extractAsciiTokens(cleaned, cjkPhrases.length > 0)
 
   const conceptSet = new Set<DomainConcept>(cjkConcepts)
   for (const token of asciiTokens) {
@@ -365,8 +380,9 @@ export function prepareCapabilityQuery(query: string): PreparedCapabilityQuery {
   if (!trimmed) {
     return { trimmed: '', asciiTokens: [], cjkPhrases: [], cjkPhraseToConcept: new Map() }
   }
-  const { phrases: cjkPhrases, concepts: cjkConcepts } = extractCjkMatches(query)
-  const asciiTokens = extractAsciiTokens(query, cjkPhrases.length > 0)
+  const cleaned = preprocessCapabilityQuery(query)
+  const { phrases: cjkPhrases, concepts: cjkConcepts } = extractCjkMatches(cleaned)
+  const asciiTokens = extractAsciiTokens(cleaned, cjkPhrases.length > 0)
   const cjkPhraseToConcept = new Map<string, DomainConcept>()
   for (const concept of cjkConcepts) {
     for (const zh of concept.zh) cjkPhraseToConcept.set(zh, concept)
@@ -380,7 +396,7 @@ function isAsciiWordChar(code: number): boolean {
 
 function fieldContainsTerm(haystack: string, term: string): boolean {
   if (!haystack || !term) return false
-  if (term.length > 3 || /[\u4e00-\u9fff]/.test(term)) return haystack.includes(term)
+  if (/[\u4e00-\u9fff]/.test(term)) return haystack.includes(term)
   let from = 0
   while (from <= haystack.length - term.length) {
     const idx = haystack.indexOf(term, from)
@@ -394,23 +410,70 @@ function fieldContainsTerm(haystack: string, term: string): boolean {
   return false
 }
 
+interface TermFieldScore {
+  score: number
+  matchedId: boolean
+  matchedTitleOrMeta: boolean
+  matchedIdTerms: readonly string[]
+}
+
 function scoreTerms(
   fields: { id: string; meta: string; title: string; summary: string },
   terms: readonly string[]
-): number {
+): TermFieldScore {
   let score = 0
-  if (terms.some((term) => fieldContainsTerm(fields.id, term))) score += 12
-  if (terms.some((term) => fieldContainsTerm(fields.meta, term))) score += 8
-  if (terms.some((term) => fieldContainsTerm(fields.title, term))) score += 8
-  if (terms.some((term) => fieldContainsTerm(fields.summary, term))) score += 3
-  return score
+  const matchedIdTerms = terms.filter((term) => fieldContainsTerm(fields.id, term))
+  const matchedId = matchedIdTerms.length > 0
+  const matchedMeta = terms.some((term) => fieldContainsTerm(fields.meta, term))
+  const matchedTitle = terms.some((term) => fieldContainsTerm(fields.title, term))
+  const matchedSummary = terms.some((term) => fieldContainsTerm(fields.summary, term))
+  if (matchedId) score += 12
+  if (matchedMeta) score += 8
+  if (matchedTitle) score += 8
+  if (matchedSummary) score += 3
+  return { score, matchedId, matchedTitleOrMeta: matchedMeta || matchedTitle, matchedIdTerms }
 }
 
-export function scorePreparedCapabilityMatch(
+const ZERO_MATCH_DETAIL: CapabilityMatchDetail = {
+  score: 0,
+  distinctiveScore: 0,
+  distinctiveMatchedUnits: 0,
+  matchedId: false,
+  matchedTitleOrMeta: false,
+  exactIdMatch: false,
+  matchedIdTerms: []
+}
+
+const ZERO_TERM_SCORE: TermFieldScore = {
+  score: 0,
+  matchedId: false,
+  matchedTitleOrMeta: false,
+  matchedIdTerms: []
+}
+
+function scoreDistinctiveAsciiToken(
+  fields: { id: string; meta: string; title: string; summary: string },
+  token: string
+): TermFieldScore {
+  const alias = normalizeToolFamilyAlias(token)
+  const prefixMatch = isSafeToolPrefixMatch(token, fields.id)
+  const directTerms = [token]
+  if (alias && alias !== token) directTerms.push(alias)
+  if (prefixMatch && !directTerms.includes(fields.id)) directTerms.push(fields.id)
+  const direct = scoreTerms(fields, directTerms)
+  if (direct.score > 0) return direct
+
+  const synonyms = EN_CONCEPT_MAP.get(token)?.flatMap((concept) => concept.en)
+  if (!synonyms || synonyms.length === 0) return ZERO_TERM_SCORE
+  const syn = scoreTerms(fields, synonyms)
+  return syn.score > 0 ? { ...syn, score: syn.score * 0.5 } : ZERO_TERM_SCORE
+}
+
+export function analyzePreparedCapabilityMatch(
   prepared: PreparedCapabilityQuery,
   entry: CapabilityMatchEntry
-): number {
-  if (!prepared.trimmed) return 0
+): CapabilityMatchDetail {
+  if (!prepared.trimmed) return ZERO_MATCH_DETAIL
 
   const fields = {
     id: entry.id.toLowerCase(),
@@ -421,44 +484,60 @@ export function scorePreparedCapabilityMatch(
 
   const exactIdBonus = fields.id === prepared.trimmed ? 100 : 0
 
-  let rawScore = 0
-  let matchedUnits = 0
+  let distinctiveRawScore = 0
+  let distinctiveMatchedUnits = 0
+  let genericRawScore = 0
+  let matchedId = exactIdBonus > 0
+  let matchedTitleOrMeta = false
+  const matchedIdTermSet = new Set<string>()
+
+  const recordDistinctive = (unit: TermFieldScore): void => {
+    if (unit.score <= 0) return
+    distinctiveRawScore += unit.score
+    distinctiveMatchedUnits += 1
+    matchedId ||= unit.matchedId
+    matchedTitleOrMeta ||= unit.matchedTitleOrMeta
+    for (const term of unit.matchedIdTerms) matchedIdTermSet.add(term)
+  }
 
   for (const token of prepared.asciiTokens) {
-    const alias = normalizeToolFamilyAlias(token)
-    const prefixMatch = isSafeToolPrefixMatch(token, fields.id)
-    const directTerms = [token]
-    if (alias && alias !== token) directTerms.push(alias)
-    if (prefixMatch && !directTerms.includes(fields.id)) directTerms.push(fields.id)
-    const direct = scoreTerms(fields, directTerms)
-    if (direct > 0) {
-      rawScore += direct
-      matchedUnits += 1
+    if (GENERIC_SUPPORT_WORDS.has(token)) {
+      genericRawScore += scoreTerms(fields, [token]).score
       continue
     }
-    const synonyms = EN_CONCEPT_MAP.get(token)?.flatMap((concept) => concept.en)
-    if (synonyms && synonyms.length > 0) {
-      const synScore = scoreTerms(fields, synonyms) * 0.5
-      if (synScore > 0) {
-        rawScore += synScore
-        matchedUnits += 1
-      }
-    }
+    recordDistinctive(scoreDistinctiveAsciiToken(fields, token))
   }
 
   for (const phrase of prepared.cjkPhrases) {
     const concept = prepared.cjkPhraseToConcept.get(phrase)
-    const terms = concept ? [phrase, ...concept.en] : [phrase]
-    const unitScore = scoreTerms(fields, terms)
-    if (unitScore > 0) {
-      rawScore += unitScore
-      matchedUnits += 1
-    }
+    recordDistinctive(scoreTerms(fields, concept ? [phrase, ...concept.en] : [phrase]))
   }
 
-  if (exactIdBonus === 0 && matchedUnits === 0) return 0
-  const coverageMultiplier = matchedUnits > 1 ? 1 + 0.25 * (matchedUnits - 1) : 1
-  return exactIdBonus + Math.round(rawScore * coverageMultiplier)
+  if (exactIdBonus === 0 && distinctiveMatchedUnits === 0) return ZERO_MATCH_DETAIL
+
+  const supportScore =
+    distinctiveRawScore > 0
+      ? Math.min(genericRawScore * 0.35, distinctiveRawScore * 0.5)
+      : genericRawScore * 0.35
+  const coverageMultiplier =
+    distinctiveMatchedUnits > 1 ? Math.min(2, 1 + 0.2 * (distinctiveMatchedUnits - 1)) : 1
+  const score = exactIdBonus + Math.round((distinctiveRawScore + supportScore) * coverageMultiplier)
+  return {
+    score,
+    distinctiveScore: Math.round(distinctiveRawScore),
+    distinctiveMatchedUnits,
+    matchedId,
+    matchedTitleOrMeta,
+    exactIdMatch: exactIdBonus > 0,
+    matchedIdTerms: [...matchedIdTermSet]
+  }
+}
+
+export function scorePreparedCapabilityMatch(
+  prepared: PreparedCapabilityQuery,
+  entry: CapabilityMatchEntry
+): number {
+  return analyzePreparedCapabilityMatch(prepared, entry).score
 }
 
 export function scoreCapabilityMatch(query: string, entry: CapabilityMatchEntry): number {

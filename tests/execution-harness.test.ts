@@ -11,14 +11,18 @@ import {
   type PhiExtensionHost
 } from '../src/main/agent/engine/phi-extension'
 import {
+  activeWrapperOverlapBlockReason,
+  extractActiveWrapperTargets,
   extractBashCommandTerms,
   extractEnvRequestPackageNames,
   extractMissingDependencyTerms,
+  inspectOrphanWrapperOnStop,
   inspectToolResultGuidance,
   isPhiCapabilityDiscoveryTool,
   isPhiEcosystemDiscoveryTool,
   midRunWrapperBlockReason,
   preRoutedCapabilityBlockReason,
+  type ActiveWrapperRunInfo,
   type PreRoutedCapabilityHint
 } from '../src/main/agent/engine/phi-extension/lib/execution-harness'
 import {
@@ -1298,11 +1302,11 @@ test('Bug A: check_environment, General, and download_file do not suppress capab
 
   const preRouted: PreRoutedCapabilityHint[] = [
     {
-      type: 'wrapper',
-      id: 'nf-core/scrnaseq',
-      title: 'Single-cell RNA-seq pipeline',
+      type: 'skill',
+      id: 'scrnaseq-qc',
+      title: 'Single-cell RNA-seq QC skill',
       installed: true,
-      action: 'delegate to Wrapper'
+      action: 'read skill://scrnaseq-qc'
     }
   ]
   const handlers = new Map<string, AnyHandler>()
@@ -1340,13 +1344,30 @@ test('Bug A: check_environment, General, and download_file do not suppress capab
     )
   }
 
-  // Pre-call gate still fires once when agent tries ad-hoc eval
+  // Exploratory eval is never blocked by lexical pre-routing
+  assert.equal(
+    await handlers.get('tool_call')?.(
+      {
+        toolCallId: 'eval-allowed',
+        toolName: 'eval',
+        input: { lang: 'py', code: 'import scanpy' }
+      },
+      ctx
+    ),
+    undefined
+  )
+
+  // Pre-call gate still fires once when agent tries ad-hoc bash script for a pre-routed non-wrapper skill
   const gateBlock = (await handlers.get('tool_call')?.(
-    { toolCallId: 'eval-gate-1', toolName: 'eval', input: { lang: 'py', code: 'import scanpy' } },
+    {
+      toolCallId: 'bash-gate-1',
+      toolName: 'bash',
+      input: { command: 'python run_scrna_qc.py' }
+    },
     ctx
   )) as { block?: boolean; reason?: string } | undefined
   assert.equal(gateBlock?.block, true)
-  assert.match(gateBlock?.reason ?? '', /\[installed\] wrapper: Single-cell RNA-seq pipeline/)
+  assert.match(gateBlock?.reason ?? '', /\[installed\] skill: Single-cell RNA-seq QC skill/)
 
   // And after the one-shot gate, ad-hoc eval still receives the capability nudge in tool_result
   await handlers.get('tool_execution_start')?.(
@@ -1366,7 +1387,7 @@ test('Bug A: check_environment, General, and download_file do not suppress capab
   assert.match(nudgeRes?.additionalContext ?? '', /Capability & environment check/)
 })
 
-test('Bug B & P1 pre-call soft gate: blocks once per run, resets on new run, and skips when empty or discovered', async () => {
+test('Bug B & P1 pre-call soft gate: ignores wrapper hints and eval, blocks non-wrapper bash once per run, resets on new run', async () => {
   let preRouted: PreRoutedCapabilityHint[] = [
     {
       type: 'wrapper',
@@ -1390,6 +1411,13 @@ test('Bug B & P1 pre-call soft gate: blocks once per run, resets on new run, and
       action: 'use mcp__ensembl'
     },
     {
+      type: 'plugin',
+      id: 'diff-expr',
+      title: 'Differential Expression Plugin',
+      installed: true,
+      action: 'delegate to DifferentialExpression'
+    },
+    {
       type: 'skill',
       id: 'extra-fourth',
       title: 'Should Not Appear Beyond Cap Of 3',
@@ -1405,7 +1433,7 @@ test('Bug B & P1 pre-call soft gate: blocks once per run, resets on new run, and
   } as never)
   const ctx = { agent: { kind: 'main' as const } }
 
-  // Run 1: non-ad-hoc bash command is NOT blocked
+  // Run 1: non-ad-hoc bash command and eval are NOT blocked
   await handlers.get('before_agent_start')?.({ prompt: 'Run RNA-seq', systemPrompt: [] }, ctx)
   assert.equal(
     await handlers.get('tool_call')?.(
@@ -1414,16 +1442,25 @@ test('Bug B & P1 pre-call soft gate: blocks once per run, resets on new run, and
     ),
     undefined
   )
+  assert.equal(
+    await handlers.get('tool_call')?.(
+      { toolCallId: 'eval-r1', toolName: 'eval', input: { lang: 'py', code: 'import pandas' } },
+      ctx
+    ),
+    undefined,
+    'eval must never be blocked by lexical pre-routing'
+  )
 
-  // First ad-hoc bash python call IS blocked once, listing at most 3 capabilities
+  // First ad-hoc bash python call IS blocked once, excluding wrapper hints and listing at most 3 non-wrapper capabilities
   const block1 = (await handlers.get('tool_call')?.(
     { toolCallId: 'py-1', toolName: 'bash', input: { command: 'python run_de.py' } },
     ctx
   )) as { block?: boolean; reason?: string } | undefined
   assert.equal(block1?.block, true)
-  assert.match(block1?.reason ?? '', /nf-core\/rnaseq/)
+  assert.doesNotMatch(block1?.reason ?? '', /nf-core\/rnaseq/)
   assert.match(block1?.reason ?? '', /deseq2-analysis/)
   assert.match(block1?.reason ?? '', /ensembl/)
+  assert.match(block1?.reason ?? '', /diff-expr/)
   assert.doesNotMatch(block1?.reason ?? '', /extra-fourth/)
 
   // Second ad-hoc call in the same run is NOT blocked
@@ -1444,7 +1481,7 @@ test('Bug B & P1 pre-call soft gate: blocks once per run, resets on new run, and
   // Run 2 (before_agent_start): resets BOTH discoveredCapabilities and preCallGateBlockedInRun!
   await handlers.get('before_agent_start')?.({ prompt: 'Second prompt', systemPrompt: [] }, ctx)
   const blockRun2 = (await handlers.get('tool_call')?.(
-    { toolCallId: 'eval-r2', toolName: 'eval', input: { lang: 'py', code: 'import pandas' } },
+    { toolCallId: 'bash-r2', toolName: 'bash', input: { command: 'python analyze.py' } },
     ctx
   )) as { block?: boolean; reason?: string } | undefined
   assert.equal(blockRun2?.block, true, 'resetRun must reset discoveredCapabilities and gate flag')
@@ -1457,52 +1494,94 @@ test('Bug B & P1 pre-call soft gate: blocks once per run, resets on new run, and
   )
   assert.equal(
     await handlers.get('tool_call')?.(
-      { toolCallId: 'eval-r3', toolName: 'eval', input: { lang: 'py', code: 'import pandas' } },
+      { toolCallId: 'bash-r3', toolName: 'bash', input: { command: 'python analyze.py' } },
       ctx
     ),
     undefined,
     'gate must not fire after capability_search'
   )
 
-  // Run 4: empty preRoutedCapabilities never blocks
-  preRouted = []
+  // Run 4: wrapper-only preRoutedCapabilities never blocks bash or eval
+  preRouted = [
+    {
+      type: 'wrapper',
+      id: 'nf-core/rnaseq',
+      title: 'Bulk RNA-seq',
+      installed: true,
+      action: 'delegate to Wrapper'
+    }
+  ]
   await handlers.get('before_agent_start')?.({ prompt: 'Fourth prompt', systemPrompt: [] }, ctx)
   assert.equal(
     await handlers.get('tool_call')?.(
-      { toolCallId: 'eval-r4', toolName: 'eval', input: { lang: 'py', code: 'print(1)' } },
+      { toolCallId: 'bash-r4', toolName: 'bash', input: { command: 'python script.py' } },
       ctx
     ),
-    undefined
+    undefined,
+    'wrapper-only pre-routed hints must not block ad-hoc bash'
   )
 
-  // Pure helper edge case: no managed tools + only uninstalled capability => no block; installed capability => blocks
-  const uninstalledOnly: PreRoutedCapabilityHint[] = [
+  // Pure helper edge cases
+  const uninstalledSkillOnly: PreRoutedCapabilityHint[] = [
     { type: 'skill', id: 'foo', title: 'Foo', installed: false, action: '' }
   ]
   assert.equal(
     preRoutedCapabilityBlockReason({
-      toolName: 'eval',
-      input: { code: '1+1' },
+      toolName: 'bash',
+      input: { command: 'python run.py' },
       activeTools: new Set(['bash', 'eval']),
-      preRoutedCapabilities: uninstalledOnly,
+      preRoutedCapabilities: uninstalledSkillOnly,
       discoveredCapabilities: false,
       preCallGateBlockedInRun: false
     }),
     undefined
   )
-  const installedOnly: PreRoutedCapabilityHint[] = [
+  const installedWrapperOnly: PreRoutedCapabilityHint[] = [
     { type: 'wrapper', id: 'bar', title: 'Bar', installed: true, action: 'delegate to Wrapper' }
   ]
-  assert.match(
+  assert.equal(
+    preRoutedCapabilityBlockReason({
+      toolName: 'bash',
+      input: { command: 'python run.py' },
+      activeTools: new Set(['bash', 'eval', 'capability_search', 'Wrapper']),
+      preRoutedCapabilities: installedWrapperOnly,
+      discoveredCapabilities: false,
+      preCallGateBlockedInRun: false
+    }),
+    undefined,
+    'preRoutedCapabilityBlockReason must never block for wrapper hints'
+  )
+  const installedSkillOnly: PreRoutedCapabilityHint[] = [
+    {
+      type: 'skill',
+      id: 'bar-skill',
+      title: 'Bar Skill',
+      installed: true,
+      action: 'read skill://bar-skill'
+    }
+  ]
+  assert.equal(
     preRoutedCapabilityBlockReason({
       toolName: 'eval',
       input: { code: '1+1' },
       activeTools: new Set(['bash', 'eval']),
-      preRoutedCapabilities: installedOnly,
+      preRoutedCapabilities: installedSkillOnly,
+      discoveredCapabilities: false,
+      preCallGateBlockedInRun: false
+    }),
+    undefined,
+    'preRoutedCapabilityBlockReason must never block eval'
+  )
+  assert.match(
+    preRoutedCapabilityBlockReason({
+      toolName: 'bash',
+      input: { command: 'python run.py' },
+      activeTools: new Set(['bash', 'eval']),
+      preRoutedCapabilities: installedSkillOnly,
       discoveredCapabilities: false,
       preCallGateBlockedInRun: false
     }) ?? '',
-    /\[installed\] wrapper: Bar \(bar\) -> delegate to Wrapper/
+    /\[installed\] skill: Bar Skill \(bar-skill\) -> read skill:\/\/bar-skill/
   )
 })
 
@@ -1860,4 +1939,349 @@ test('midRunWrapperBlockReason and HarnessTracker enforce one-shot mid-run wrapp
     mainCtx
   )
   assert.equal(secondDual, undefined, 'same wrapper must not double-block after pre-routed gate')
+})
+
+test('activeWrapperOverlapBlockReason prevents same-target/same-tool parallelism while preserving independent parallel work', async () => {
+  const activeRun: ActiveWrapperRunInfo = {
+    id: 'run_7',
+    task: 'Run nf-core/modules/fastqc on data/reads.fq.gz and write outputs under results/fastqc_qc'
+  }
+  const targets = extractActiveWrapperTargets(activeRun)
+  assert.deepEqual(targets.outDirs, ['results/fastqc_qc'])
+  assert.ok(targets.toolTerms.includes('fastqc'))
+  assert.ok(targets.toolTerms.includes('nf-core/modules/fastqc'))
+
+  // Broad single-segment directories like `.` or `results` are NOT extracted
+  const broad = extractActiveWrapperTargets({
+    id: 'run_broad',
+    task: 'Run alignment with --outdir results and save to .'
+  })
+  assert.deepEqual(broad.outDirs, [])
+
+  // Case 1: output directory collisions are blocked for write, download_file, writing bash, and writing eval
+  const writeHit = activeWrapperOverlapBlockReason({
+    toolName: 'write',
+    args: { path: 'results/fastqc_qc/summary.tsv', content: 'x' },
+    activeWrapperRuns: [activeRun],
+    alreadyWarnedRunIds: new Set()
+  })
+  assert.equal(writeHit?.runId, 'run_7')
+  assert.match(writeHit?.reason ?? '', /agent_stop\(id="run_7"\)/)
+
+  const downloadHit = activeWrapperOverlapBlockReason({
+    toolName: 'download_file',
+    args: { url: 'https://example.org/x.gz', outputPath: '/work/proj/results/fastqc_qc/x.gz' },
+    activeWrapperRuns: [activeRun],
+    alreadyWarnedRunIds: new Set()
+  })
+  assert.equal(downloadHit?.runId, 'run_7')
+
+  const bashWriteHit = activeWrapperOverlapBlockReason({
+    toolName: 'bash',
+    args: { command: 'python gen.py --out results/fastqc_qc/report.html' },
+    activeWrapperRuns: [activeRun],
+    alreadyWarnedRunIds: new Set()
+  })
+  assert.equal(bashWriteHit?.runId, 'run_7')
+
+  const evalWriteHit = activeWrapperOverlapBlockReason({
+    toolName: 'eval',
+    args: { lang: 'py', code: "df.to_csv('results/fastqc_qc/metrics.csv')" },
+    activeWrapperRuns: [activeRun],
+    alreadyWarnedRunIds: new Set()
+  })
+  assert.equal(evalWriteHit?.runId, 'run_7')
+
+  // Case 2: same tool family in bash / env_request is blocked
+  const bashToolHit = activeWrapperOverlapBlockReason({
+    toolName: 'bash',
+    args: { command: 'fastqc data/reads.fq.gz -o results/other_dir' },
+    activeWrapperRuns: [activeRun],
+    alreadyWarnedRunIds: new Set()
+  })
+  assert.equal(bashToolHit?.runId, 'run_7')
+
+  const envToolHit = activeWrapperOverlapBlockReason({
+    toolName: 'env_request',
+    args: { packages: ['bioconda::fastqc>=0.12'] },
+    activeWrapperRuns: [activeRun],
+    alreadyWarnedRunIds: new Set()
+  })
+  assert.equal(envToolHit?.runId, 'run_7')
+
+  // True independent parallelism is ALWAYS preserved: unrelated eval, bash, download_file, write, and read-only checks
+  for (const [toolName, args] of [
+    ['eval', { lang: 'py', code: "import pandas as pd\ndf = pd.read_csv('data/metadata.csv')" }],
+    ['eval', { lang: 'py', code: "df.to_csv('results/clinical_summary/table.csv')" }],
+    ['bash', { command: 'samtools flagstat data/sample.bam' }],
+    ['bash', { command: 'ls -la results/fastqc_qc' }],
+    ['download_file', { url: 'https://example.org/clinical.tsv', outputPath: 'data/clinical.tsv' }],
+    ['write', { path: 'results/other_step/notes.md', content: 'independent work' }]
+  ] as const) {
+    assert.equal(
+      activeWrapperOverlapBlockReason({
+        toolName,
+        args,
+        activeWrapperRuns: [activeRun],
+        alreadyWarnedRunIds: new Set()
+      }),
+      undefined,
+      `independent ${toolName} call must remain allowed while Wrapper runs`
+    )
+  }
+
+  // Integration via HarnessTracker: combines research_question snapshot with recorded Wrapper task, blocks once per runId, clears when stopped
+  let activeRuns: ActiveWrapperRunInfo[] = []
+  const handlers = new Map<string, AnyHandler>()
+  createExecutionHarnessExtension({ getActiveWrapperRuns: () => activeRuns })({
+    on: (name: string, handler: AnyHandler) => handlers.set(name, handler),
+    getActiveTools: () => ['bash', 'eval', 'write', 'download_file', 'Wrapper', 'agent_stop']
+  } as never)
+  const ctx = { agent: { kind: 'main' as const } }
+  await handlers.get('before_agent_start')?.(
+    { prompt: 'Run QC and analyze metadata', systemPrompt: [] },
+    ctx
+  )
+
+  await handlers.get('tool_execution_start')?.(
+    {
+      toolCallId: 'wrap-start-1',
+      toolName: 'Wrapper',
+      args: {
+        task: 'Run nf-core/modules/fastqc with --outdir results/fastqc_out',
+        research_question: 'Assess read quality',
+        background: true
+      }
+    },
+    ctx
+  )
+  await handlers.get('tool_result')?.(
+    {
+      toolCallId: 'wrap-start-1',
+      toolName: 'Wrapper',
+      input: {
+        task: 'Run nf-core/modules/fastqc with --outdir results/fastqc_out',
+        research_question: 'Assess read quality',
+        background: true
+      },
+      content: [
+        { type: 'text', text: 'Started the Wrapper agent in the background as run run_9.' }
+      ],
+      details: { kind: 'agent_started', agent: 'Wrapper', runId: 'run_9' },
+      isError: false
+    },
+    ctx
+  )
+  // Snapshot from AgentRunRegistry only has research_question in `task`
+  activeRuns = [{ id: 'run_9', task: 'Assess read quality' }]
+
+  // Independent eval succeeds
+  assert.equal(
+    await handlers.get('tool_call')?.(
+      { toolCallId: 'indep-eval', toolName: 'eval', input: { lang: 'py', code: 'print(42)' } },
+      ctx
+    ),
+    undefined
+  )
+
+  // Overlapping write into results/fastqc_out is blocked once, then allowed on retry (no infinite loop)
+  const blockedOnce = (await handlers.get('tool_call')?.(
+    {
+      toolCallId: 'dup-write-1',
+      toolName: 'write',
+      input: { path: 'results/fastqc_out/manual.tsv', content: 'dup' }
+    },
+    ctx
+  )) as { block?: boolean; reason?: string } | undefined
+  assert.equal(blockedOnce?.block, true)
+  assert.match(blockedOnce?.reason ?? '', /run_9[\s\S]*agent_stop\(id="run_9"\)/)
+
+  assert.equal(
+    await handlers.get('tool_call')?.(
+      {
+        toolCallId: 'dup-write-2',
+        toolName: 'write',
+        input: { path: 'results/fastqc_out/manual.tsv', content: 'dup' }
+      },
+      ctx
+    ),
+    undefined,
+    'overlap guard must be one-shot per active runId'
+  )
+
+  // Clearing activeRuns immediately stops any further overlap checks on a new turn
+  activeRuns = []
+  await handlers.get('before_agent_start')?.({ prompt: 'Next turn', systemPrompt: [] }, ctx)
+  assert.equal(
+    await handlers.get('tool_call')?.(
+      {
+        toolCallId: 'after-stop',
+        toolName: 'write',
+        input: { path: 'results/fastqc_out/final.tsv', content: 'ok' }
+      },
+      ctx
+    ),
+    undefined
+  )
+})
+
+test('inspectOrphanWrapperOnStop emits one-shot reminder when finishing with active Wrapper run and skips when waiting', async () => {
+  const activeRuns: ActiveWrapperRunInfo[] = [
+    { id: 'run_12', task: 'Run nf-core/modules/star --outdir results/star' }
+  ]
+
+  // Unit check: skips when mentioning run id or waiting/background wording
+  assert.deepEqual(
+    inspectOrphanWrapperOnStop({
+      text: 'Wrapper run run_12 is in progress; I will summarize once it finishes.',
+      hasToolCalls: false,
+      awaitingUserOrBackground: false,
+      signalAborted: false,
+      orphanWrapperNoticeSent: false,
+      consecutiveContinuations: 0,
+      totalContinuations: 0,
+      activeWrapperRuns: activeRuns
+    }),
+    { continue: false }
+  )
+  assert.deepEqual(
+    inspectOrphanWrapperOnStop({
+      text: '任务正在后台运行，完成后我会继续处理。',
+      hasToolCalls: false,
+      awaitingUserOrBackground: false,
+      signalAborted: false,
+      orphanWrapperNoticeSent: false,
+      consecutiveContinuations: 0,
+      totalContinuations: 0,
+      activeWrapperRuns: activeRuns
+    }),
+    { continue: false }
+  )
+
+  // Integration check via HarnessTracker
+  const handlers = new Map<string, AnyHandler>()
+  createExecutionHarnessExtension({ getActiveWrapperRuns: () => activeRuns })({
+    on: (name: string, handler: AnyHandler) => handlers.set(name, handler),
+    getActiveTools: () => ['eval', 'Wrapper', 'agent_stop']
+  } as never)
+  const ctx = { agent: { kind: 'main' as const } }
+  await handlers.get('before_agent_start')?.({ prompt: 'Compute summary', systemPrompt: [] }, ctx)
+
+  // Start background Wrapper, then run an eval that clears awaitingUserOrBackground
+  await handlers.get('tool_execution_start')?.(
+    {
+      toolCallId: 'w-1',
+      toolName: 'Wrapper',
+      args: { task: activeRuns[0].task, background: true }
+    },
+    ctx
+  )
+  await handlers.get('tool_execution_start')?.(
+    { toolCallId: 'e-1', toolName: 'eval', args: { lang: 'py', code: 'print("done")' } },
+    ctx
+  )
+  await handlers.get('tool_result')?.(
+    {
+      toolCallId: 'e-1',
+      toolName: 'eval',
+      input: { lang: 'py', code: 'print("done")' },
+      content: [{ type: 'text', text: 'done' }],
+      isError: false
+    },
+    ctx
+  )
+
+  const completeWithoutMention = {
+    role: 'assistant',
+    stopReason: 'stop',
+    content: [{ type: 'text', text: 'Here is the complete final summary of the dataset.' }]
+  }
+  const firstStop = (await handlers.get('session_stop')?.(
+    {
+      messages: [completeWithoutMention],
+      last_assistant_message: completeWithoutMention,
+      signal: new AbortController().signal
+    },
+    ctx
+  )) as { continue?: boolean; additionalContext?: string } | undefined
+  assert.equal(firstStop?.continue, true)
+  assert.match(firstStop?.additionalContext ?? '', /run_12[\s\S]*agent_stop/)
+
+  // One-shot: does not loop on second stop
+  const secondStop = await handlers.get('session_stop')?.(
+    {
+      messages: [completeWithoutMention],
+      last_assistant_message: completeWithoutMention,
+      signal: new AbortController().signal
+    },
+    ctx
+  )
+  assert.equal(secondStop, undefined, 'orphan wrapper reminder must not loop')
+})
+
+test('activeWrapperOverlapBlockReason catches compound bash writes and package-style wrapper ids, and HarnessTracker falls back to text runId', async () => {
+  // Compound bash command starting with ls but writing to outDir must still be caught
+  const compoundHit = activeWrapperOverlapBlockReason({
+    toolName: 'bash',
+    args: { command: 'ls -la && python3 overwrite.py --out results/annotation/gene_map.tsv' },
+    activeWrapperRuns: [
+      { id: 'run_21', task: 'Run local/modules/reference-genome-fetch --outdir results/annotation' }
+    ],
+    alreadyWarnedRunIds: new Set()
+  })
+  assert.equal(compoundHit?.runId, 'run_21')
+
+  // Package-style wrapper ID (module-nf-core-blast-blastn) resolves tool family `blast`
+  const pkgIdHit = activeWrapperOverlapBlockReason({
+    toolName: 'bash',
+    args: { command: 'blastn -query q.fa -db nt' },
+    activeWrapperRuns: [{ id: 'run_22', task: 'Run module-nf-core-blast-blastn on q.fa' }],
+    alreadyWarnedRunIds: new Set()
+  })
+  assert.equal(pkgIdHit?.runId, 'run_22')
+
+  // HarnessTracker recovers delegated task from text-only Wrapper result when `details` is omitted
+  const activeRuns: ActiveWrapperRunInfo[] = [
+    { id: 'run_23', task: 'What bacteria is in sample 1?' }
+  ]
+  const handlers = new Map<string, AnyHandler>()
+  createExecutionHarnessExtension({ getActiveWrapperRuns: () => activeRuns })({
+    on: (name: string, handler: AnyHandler) => handlers.set(name, handler),
+    getActiveTools: () => ['bash', 'Wrapper', 'agent_stop']
+  } as never)
+  const ctx = { agent: { kind: 'main' as const } }
+  await handlers.get('before_agent_start')?.({ prompt: 'Identify bacteria', systemPrompt: [] }, ctx)
+  await handlers.get('tool_execution_start')?.(
+    {
+      toolCallId: 'w-text-only',
+      toolName: 'Wrapper',
+      args: { task: 'Run module-nf-core-blast-blastn --outdir results/blast_out', background: true }
+    },
+    ctx
+  )
+  await handlers.get('tool_result')?.(
+    {
+      toolCallId: 'w-text-only',
+      toolName: 'Wrapper',
+      input: {
+        task: 'Run module-nf-core-blast-blastn --outdir results/blast_out',
+        background: true
+      },
+      content: [
+        { type: 'text', text: 'Started the Wrapper agent in the background as run run_23.' }
+      ],
+      isError: false
+    },
+    ctx
+  )
+  const textFallbackBlock = (await handlers.get('tool_call')?.(
+    {
+      toolCallId: 'b-text-only',
+      toolName: 'bash',
+      input: { command: 'blastn -query a.fa -db nt' }
+    },
+    ctx
+  )) as { block?: boolean; reason?: string } | undefined
+  assert.equal(textFallbackBlock?.block, true)
+  assert.match(textFallbackBlock?.reason ?? '', /run_23/)
 })

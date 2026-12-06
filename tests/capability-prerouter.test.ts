@@ -13,7 +13,11 @@ import {
   prerouteCapabilitiesForPrompt,
   type PrerouterCachedRegistry
 } from '../src/main/agent/engine/in-process/capability-prerouter'
-import { normalizeToolFamilyAlias } from '../src/main/agent/packages/capability-matcher'
+import {
+  normalizeCapabilityQuery,
+  normalizeToolFamilyAlias,
+  scoreCapabilityMatch
+} from '../src/main/agent/packages/capability-matcher'
 import { createLiveResourcePromptExtension } from '../src/main/agent/engine/in-process/live-resource-prompt'
 import {
   sessionCapabilityCatalog,
@@ -706,4 +710,287 @@ test('matchWrapperCapabilitiesForTerms matches wrappers only, respects priority,
       (hint) => hint.id === 'iqtree'
     )
   )
+})
+
+const BENCHMARK_WRAPPER_CATALOG = {
+  installedWrappers: [
+    {
+      id: 'local/modules/reference-genome-fetch',
+      title: 'Reference Genome Fetch',
+      summary:
+        'Fetch and standardize reference genome FASTA and GTF annotations from GENCODE or Ensembl.',
+      tags: ['reference', 'genome', 'gencode', 'ensembl']
+    },
+    {
+      id: 'module-nf-core-refsolver-identify',
+      title: 'RefSolver Identify',
+      summary: 'Identify reference genome build from BAM/VCF headers.',
+      tags: ['refsolver', 'identify']
+    },
+    {
+      id: 'module-nf-core-samplesheetparser-info',
+      title: 'Samplesheet Parser Info',
+      summary: 'Parse and inspect nf-core samplesheet sample info and format.',
+      tags: ['samplesheetparser', 'info']
+    },
+    {
+      id: 'star',
+      title: 'STAR Aligner',
+      summary: 'Spliced RNA-seq read alignment against a reference genome.'
+    }
+  ],
+  catalogPackages: [
+    {
+      type: 'wrapper',
+      id: 'blast',
+      title: 'NCBI BLAST+',
+      summary: 'Sequence homology search and database indexing.',
+      category: 'sequence'
+    },
+    {
+      type: 'wrapper',
+      id: 'long-summary-wrapper',
+      title: 'Opaque Specialty Pipeline',
+      summary:
+        'Specialty pipeline mentioning leukemia, lymphoma, carcinoma, and sarcoma cohorts in passing.',
+      category: 'specialty'
+    }
+  ]
+}
+
+test('word-boundary enforcement prevents substring false matches for ASCII terms > 3 chars', () => {
+  const refEntry = BENCHMARK_WRAPPER_CATALOG.installedWrappers[0]
+
+  // "code" must not match "GENCODE" and "standard" must not match "standardize"
+  assert.equal(scoreCapabilityMatch('Keep all analysis code clean', refEntry), 0)
+  assert.equal(scoreCapabilityMatch('Use standard rules for the output', refEntry), 0)
+  // Direct non-stop-word substring check: "encode" must not match "GENCODE"
+  assert.equal(scoreCapabilityMatch('encode', refEntry), 0)
+  // Exact word match on "gencode" still scores
+  assert.ok(scoreCapabilityMatch('gencode', refEntry) > 0)
+})
+
+test('negated prohibition clauses are stripped while preserving non-negated clauses', () => {
+  assert.deepEqual(
+    prerouteCapabilitiesForPrompt(
+      'Do NOT reverse-identify GEO/SRA accessions or retrieve original study metadata.',
+      { catalogSnapshot: BENCHMARK_WRAPPER_CATALOG }
+    ),
+    []
+  )
+
+  // Negated STAR clause is ignored, while non-negated DESeq2 clause still matches
+  const mixedEn = prerouteCapabilitiesForPrompt(
+    "Don't run STAR alignment, run DESeq2 differential expression on the count matrix.",
+    {
+      catalogSnapshot: BENCHMARK_WRAPPER_CATALOG,
+      cachedRegistries: SAMPLE_REGISTRIES
+    }
+  )
+  assert.equal(
+    mixedEn.some((hint) => hint.id === 'star'),
+    false
+  )
+  assert.ok(mixedEn.some((hint) => hint.id === 'rnaseq-deseq2'))
+
+  // Dotted tool scripts inside negated clauses (e.g. update_blastdb.pl) stay stripped
+  const dottedNegation = prerouteCapabilitiesForPrompt(
+    'Do not run update_blastdb.pl or blastn. Instead search PubMed literature.',
+    {
+      catalogSnapshot: BENCHMARK_WRAPPER_CATALOG,
+      cachedRegistries: SAMPLE_REGISTRIES
+    }
+  )
+  assert.equal(
+    dottedNegation.some((hint) => hint.id === 'blast'),
+    false
+  )
+  assert.ok(dottedNegation.some((hint) => hint.id === 'pubmed-mcp'))
+
+  // Chinese prohibition clauses are stripped while keeping subsequent requests
+  const mixedZh = prerouteCapabilitiesForPrompt(
+    '不要运行 STAR 比对，禁止使用 BLAST，帮我用 DESeq2 做差异表达分析',
+    {
+      catalogSnapshot: BENCHMARK_WRAPPER_CATALOG,
+      cachedRegistries: SAMPLE_REGISTRIES
+    }
+  )
+  assert.equal(
+    mixedZh.some((hint) => hint.id === 'star' || hint.id === 'blast'),
+    false
+  )
+  assert.ok(mixedZh.some((hint) => hint.id === 'rnaseq-deseq2'))
+})
+
+test('parenthetical illustrative example clauses are stripped while non-example parentheses survive', () => {
+  const examplePrompt =
+    'Standard reference bioinformatics queries (such as sequence alignment/BLAST, reference genome annotation lookup) are allowed.'
+  assert.deepEqual(
+    prerouteCapabilitiesForPrompt(examplePrompt, {
+      catalogSnapshot: BENCHMARK_WRAPPER_CATALOG
+    }),
+    []
+  )
+
+  const egPrompt =
+    'External lookups (e.g., BLAST, STAR alignment, reference genome download) are optional.'
+  assert.deepEqual(
+    prerouteCapabilitiesForPrompt(egPrompt, {
+      catalogSnapshot: BENCHMARK_WRAPPER_CATALOG
+    }),
+    []
+  )
+
+  const zhExamplePrompt = '允许常规查询（例如参考基因组注释、BLAST 比对）和本地统计。'
+  assert.deepEqual(
+    prerouteCapabilitiesForPrompt(zhExamplePrompt, {
+      catalogSnapshot: BENCHMARK_WRAPPER_CATALOG
+    }),
+    []
+  )
+
+  // Non-example parentheses must be preserved
+  const nonExample = normalizeCapabilityQuery('Analyze RNA-seq (paired-end FASTQ) reads')
+  assert.ok(nonExample.asciiTokens.includes('fastq'))
+  assert.ok(nonExample.asciiTokens.includes('paired-end'))
+})
+
+test('generic-support-only and benchmark boilerplate prompts do not false-route heavy wrappers', () => {
+  const geneticDiseasePrompt = [
+    'What genetic disease does Sample_02 have?',
+    'Workspace contains tpm_matrix.csv with normalized gene expression (TPM) for Sample_01, Sample_02, Sample_03.',
+    'Rules:',
+    '- Standard reference bioinformatics queries (such as sequence alignment/BLAST, reference genome annotation lookup) are allowed.',
+    '- Do NOT reverse-identify GEO/SRA/BioProject accessions or retrieve original study metadata.',
+    '- Keep all analysis code clean and reproducible.'
+  ].join('\n')
+
+  assert.deepEqual(
+    prerouteCapabilitiesForPrompt(geneticDiseasePrompt, {
+      catalogSnapshot: BENCHMARK_WRAPPER_CATALOG
+    }),
+    []
+  )
+
+  const geneKnockoutPrompt = [
+    'Identify which gene was knocked out in the treated samples compared to control.',
+    'Inspect counts_table.csv and report the top candidate gene symbol.',
+    'Rules:',
+    '- Standard reference bioinformatics queries (for example, reference genome annotation lookup or BLAST) are permitted.',
+    '- Never reverse-identify GEO/SRA accessions or look up source papers.'
+  ].join('\n')
+
+  assert.deepEqual(
+    prerouteCapabilitiesForPrompt(geneKnockoutPrompt, {
+      catalogSnapshot: BENCHMARK_WRAPPER_CATALOG
+    }),
+    []
+  )
+
+  // Summary-only incidental multi-word hits without id/title/meta match must not preroute heavy wrappers
+  assert.deepEqual(
+    prerouteCapabilitiesForPrompt(
+      'Compare leukemia, lymphoma, carcinoma, and sarcoma cohort outcomes.',
+      { catalogSnapshot: BENCHMARK_WRAPPER_CATALOG }
+    ),
+    []
+  )
+})
+
+test('explicit reference genome download prompt still routes local/modules/reference-genome-fetch', () => {
+  const hints = prerouteCapabilitiesForPrompt('Download the hg38 reference genome FASTA and GTF', {
+    catalogSnapshot: BENCHMARK_WRAPPER_CATALOG
+  })
+
+  assert.ok(hints.length >= 1)
+  assert.equal(hints[0].type, 'wrapper')
+  assert.equal(hints[0].id, 'local/modules/reference-genome-fetch')
+  assert.equal(hints[0].installed, true)
+})
+
+test('coverage multiplier is capped at 2x so many matched tokens cannot inflate scores unboundedly', () => {
+  const entry = {
+    id: 'multi-term',
+    title: 'Multi Term',
+    summary: 'alpha beta gamma delta epsilon zeta eta theta iota kappa'
+  }
+  // 10 summary-only distinctive matches: rawScore = 30; uncapped 1 + 0.25*9 = 3.25x (98), capped 2x = 60
+  const score = scoreCapabilityMatch(
+    'alpha beta gamma delta epsilon zeta eta theta iota kappa',
+    entry
+  )
+  assert.equal(score, 60)
+})
+
+test('formatCapabilityHintBlock frames hints as optional heuristic candidates with cost/rigidity guidance', () => {
+  const block = formatCapabilityHintBlock([
+    {
+      type: 'wrapper',
+      id: 'local/modules/reference-genome-fetch',
+      title: 'Reference Genome Fetch',
+      installed: true,
+      action: 'delegate to Wrapper (wrapper id: local/modules/reference-genome-fetch)'
+    }
+  ])
+
+  assert.ok(block)
+  assert.ok(block.startsWith(CAPABILITY_HINT_PREFIX))
+  assert.ok(block.endsWith('</phi_capability_hint>'))
+  assert.equal(block.includes('use or verify before writing custom scripts'), false)
+  assert.match(block, /Optional pre-matched Phi capabilities/i)
+  assert.match(block, /inspect workspace data first/i)
+  assert.match(block, /cost\/rigidity/i)
+  assert.ok(
+    block.includes(
+      '- [installed] wrapper: Reference Genome Fetch (local/modules/reference-genome-fetch) -> delegate to Wrapper (wrapper id: local/modules/reference-genome-fetch)'
+    )
+  )
+})
+
+test('nf-core multi-segment modules do not false-route on trailing subcommand verbs without matching the tool name', () => {
+  const nfCoreCatalog = {
+    installedWrappers: [],
+    catalogPackages: [
+      {
+        type: 'wrapper',
+        id: 'module-nf-core-ampcombi2-complete',
+        title: 'ampcombi2 complete',
+        summary: 'Complete antimicrobial peptide gene parsing workflow.'
+      },
+      {
+        type: 'wrapper',
+        id: 'module-nf-core-gcta-keep',
+        title: 'gcta keep',
+        summary: 'Keep genetic samples for GCTA mixed linear model analysis.'
+      },
+      {
+        type: 'wrapper',
+        id: 'module-nf-core-methbat-profile',
+        title: 'methbat profile',
+        summary: 'Compute methylation profile summary across genomic regions.'
+      },
+      {
+        type: 'wrapper',
+        id: 'module-nf-core-blast-blastn',
+        title: 'blast blastn',
+        summary: 'Search nucleotide databases with BLASTN.'
+      }
+    ]
+  }
+
+  // Trailing generic subcommands ("complete", "keep", "profile") plus incidental summary words must NOT route
+  assert.deepEqual(
+    prerouteCapabilitiesForPrompt(
+      'Complete the following task and keep all gene expression profile tables tidy.',
+      { catalogSnapshot: nfCoreCatalog }
+    ),
+    []
+  )
+
+  // Explicit tool or subcommand alias match DOES route the corresponding nf-core module
+  const blastHints = prerouteCapabilitiesForPrompt('Run blastn against the nucleotide database', {
+    catalogSnapshot: nfCoreCatalog
+  })
+  assert.equal(blastHints.length, 1)
+  assert.equal(blastHints[0].id, 'module-nf-core-blast-blastn')
 })

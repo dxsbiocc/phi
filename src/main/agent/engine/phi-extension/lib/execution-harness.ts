@@ -18,12 +18,45 @@ export {
   type ToolPreflightKind,
   type ToolPreflightResult
 } from './tool-preflight'
-export {
+import {
   extractBashCommandTerms,
   extractEnvRequestPackageNames,
   extractMissingDependencyTerms,
   midRunWrapperBlockReason
 } from './midrun-wrapper-gate'
+import {
+  inspectOrphanWrapperOnStop as inspectOrphanWrapperOnStopCore,
+  type OrphanWrapperStopInput as ActiveOrphanWrapperStopInput
+} from './active-wrapper-guard'
+
+export {
+  extractBashCommandTerms,
+  extractEnvRequestPackageNames,
+  extractMissingDependencyTerms,
+  midRunWrapperBlockReason
+}
+export {
+  activeWrapperOverlapBlockReason,
+  extractActiveWrapperTargets,
+  type ActiveWrapperOverlapInput,
+  type ActiveWrapperRunInfo,
+  type ActiveWrapperTargets
+} from './active-wrapper-guard'
+
+export type OrphanWrapperStopInput = Omit<
+  ActiveOrphanWrapperStopInput,
+  'maxConsecutiveContinuations' | 'maxPromptContinuations'
+>
+
+export function inspectOrphanWrapperOnStop(
+  input: OrphanWrapperStopInput
+): { continue: false } | { continue: true; additionalContext: string } {
+  return inspectOrphanWrapperOnStopCore({
+    ...input,
+    maxConsecutiveContinuations: MAX_CONSECUTIVE_HARNESS_CONTINUATIONS,
+    maxPromptContinuations: MAX_PROMPT_HARNESS_CONTINUATIONS
+  })
+}
 
 export const MAX_CONSECUTIVE_HARNESS_CONTINUATIONS = 3
 export const MAX_PROMPT_HARNESS_CONTINUATIONS = 6
@@ -231,18 +264,16 @@ function unmanagedInstallMessage(activeTools: ReadonlySet<string>): string {
 export function preRoutedCapabilityBlockReason(
   input: PreRoutedCapabilityGateInput
 ): string | undefined {
-  if (
-    input.preRoutedCapabilities.length === 0 ||
-    input.discoveredCapabilities ||
-    input.preCallGateBlockedInRun
-  ) {
+  if (input.toolName === 'eval') return undefined
+  const actionable = input.preRoutedCapabilities.filter((cap) => cap.type !== 'wrapper')
+  if (actionable.length === 0 || input.discoveredCapabilities || input.preCallGateBlockedInRun) {
     return undefined
   }
   if (!isAdHocCodeOrDownloadCall(input.toolName, input.input)) return undefined
-  const hasInstalledMatch = input.preRoutedCapabilities.some((cap) => cap.installed)
+  const hasInstalledMatch = actionable.some((cap) => cap.installed)
   if (!hasManagedEcosystemTools(input.activeTools) && !hasInstalledMatch) return undefined
 
-  const listed = input.preRoutedCapabilities
+  const listed = actionable
     .slice(0, 3)
     .map((cap) => {
       const status = cap.installed ? 'installed' : 'available'
@@ -409,7 +440,7 @@ function capabilityOrMissingDepNotice(input: ToolResultGuidanceInput): string | 
         : ''
     return (
       'Capability & environment check: you ran ad-hoc code/commands without checking Phi’s tool or environment ecosystem. ' +
-      'Before writing further custom scripts: (1) check loaded `<skills>` and `<phi_agents>` (`Wrapper`, etc.) or call `capability_search` for matching Wrappers, Skills, Plugins, or Connectors; ' +
+      'Before writing further custom scripts: (1) check whether a loaded `<skills>`, `<phi_agents>` specialist, or `capability_search` module genuinely fits the exact subtask (weigh fixed-contract pipeline cost/rigidity against custom script flexibility—skip heavy Wrappers for lightweight queries or exploratory scripts); ' +
       `(2) use \`download_file\` for direct file downloads and ${inspectTools}${envAction} when domain packages are needed; ` +
       '(3) maintain `todo` steps for multi-step work so progress is verified end-to-end.'
     )

@@ -28,6 +28,11 @@ test('only bundled Wrapper is enabled for an SSH project with a remote-safe tool
   assert.match(definition.systemPrompt, /wrapper_run for remote submission/)
   assert.match(definition.systemPrompt, /Explicit target: local is rejected/)
   assert.match(definition.systemPrompt, /Never launch Nextflow or Slurm through Bash/)
+  assert.match(definition.systemPrompt, /contract fits[\s\S]*blocked/i)
+  assert.match(definition.systemPrompt, /Fail fast[\s\S]*failed.*blocked/i)
+  assert.match(definition.systemPrompt, /Never probe outside-project host paths/i)
+  assert.match(definition.systemPrompt, /never modify `~\/\.nextflow`/i)
+  assert.match(definition.systemPrompt, /never automatically retry a failed `wrapper_run`/i)
 })
 
 test('a missing bundled definition never enables a local or project Wrapper substitute', () => {

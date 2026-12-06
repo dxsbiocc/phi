@@ -161,8 +161,35 @@ function runIdParam(params: unknown): string | undefined {
     : undefined
 }
 
+interface WrapperDelegationGuardState {
+  runIdToWrapperId: Map<string, string>
+  lastRunIdByWrapperId: Map<string, string>
+  failedRunsByWrapperId: Map<string, string>
+}
+
+function createWrapperDelegationGuardState(): WrapperDelegationGuardState {
+  return {
+    runIdToWrapperId: new Map(),
+    lastRunIdByWrapperId: new Map(),
+    failedRunsByWrapperId: new Map()
+  }
+}
+
+function recordObservedWrapperFailure(
+  guardState: WrapperDelegationGuardState | undefined,
+  runId: string,
+  status: { state: string; wrapperId?: string }
+): void {
+  if (!guardState || status.state !== 'failed') return
+  const wrapperId = status.wrapperId?.trim() || guardState.runIdToWrapperId.get(runId)
+  if (wrapperId) guardState.failedRunsByWrapperId.set(wrapperId, runId)
+}
+
 /** Starts a run in the background and returns at once with its run id. */
-export function buildWrapperCompositionRunTool(jobs: WrapperJobClient): PhiTool {
+export function buildWrapperCompositionRunTool(
+  jobs: WrapperJobClient,
+  guardState?: WrapperDelegationGuardState
+): PhiTool {
   return {
     name: WRAPPER_COMPOSITION_TOOL_NAMES[2],
     loadMode: 'essential',
@@ -235,8 +262,23 @@ export function buildWrapperCompositionRunTool(jobs: WrapperJobClient): PhiTool 
     },
     approval: 'write',
     async execute(_toolCallId, params) {
-      const id = isRecord(params) && typeof params.id === 'string' ? params.id : undefined
+      const rawId = isRecord(params) && typeof params.id === 'string' ? params.id.trim() : undefined
+      const id = rawId || undefined
       if (!id) return errorResult('Missing required parameter: id')
+      if (guardState && !guardState.failedRunsByWrapperId.has(id)) {
+        const previousRunId = guardState.lastRunIdByWrapperId.get(id)
+        if (previousRunId && typeof jobs.status === 'function') {
+          const previousStatus = await jobs.status(previousRunId)
+          if (previousStatus)
+            recordObservedWrapperFailure(guardState, previousRunId, previousStatus)
+        }
+      }
+      const failedRunId = guardState?.failedRunsByWrapperId.get(id)
+      if (failedRunId) {
+        return errorResult(
+          `Wrapper ${id} already failed in this delegation (${failedRunId}). Stop and report the observed cause to the main agent as failed/blocked instead of retrying automatically.`
+        )
+      }
       const overrides = isRecord(params) && isRecord(params.params) ? params.params : {}
       const profile =
         isRecord(params) && typeof params.profile === 'string' ? params.profile : undefined
@@ -263,6 +305,8 @@ export function buildWrapperCompositionRunTool(jobs: WrapperJobClient): PhiTool 
       })
       if (!started.ok) return errorResult(started.error)
       const { runId, outDir, remote } = started.status
+      guardState?.runIdToWrapperId.set(runId, id)
+      guardState?.lastRunIdByWrapperId.set(id, runId)
       const where = remote ? ` on ${remote.host}` : ''
       return {
         content: [
@@ -282,7 +326,10 @@ export function buildWrapperCompositionRunTool(jobs: WrapperJobClient): PhiTool 
 }
 
 /** One run in detail, or the list of recent runs when no run id is given. */
-export function buildWrapperCompositionStatusTool(jobs: WrapperJobClient): PhiTool {
+export function buildWrapperCompositionStatusTool(
+  jobs: WrapperJobClient,
+  guardState?: WrapperDelegationGuardState
+): PhiTool {
   return {
     name: WRAPPER_COMPOSITION_TOOL_NAMES[3],
     loadMode: 'essential',
@@ -302,9 +349,20 @@ export function buildWrapperCompositionStatusTool(jobs: WrapperJobClient): PhiTo
     approval: 'read',
     async execute(_toolCallId, params) {
       const runId = runIdParam(params)
-      if (!runId) return textResult(formatJobList(await jobs.list(10)))
+      if (!runId) {
+        const recent = await jobs.list(10)
+        if (guardState) {
+          for (const item of recent) {
+            if (guardState.runIdToWrapperId.has(item.runId)) {
+              recordObservedWrapperFailure(guardState, item.runId, item)
+            }
+          }
+        }
+        return textResult(formatJobList(recent))
+      }
       const status = await jobs.status(runId)
       if (!status) return errorResult(`Run not found: ${runId}`)
+      recordObservedWrapperFailure(guardState, runId, status)
       return {
         ...textResult(formatJobStatus(status)),
         details: { kind: 'wrapper_run_status', runId, state: status.state }
@@ -314,7 +372,10 @@ export function buildWrapperCompositionStatusTool(jobs: WrapperJobClient): PhiTo
 }
 
 /** Blocks (up to a limit) until a run ends. Aborting the call stops the wait, never the run. */
-export function buildWrapperCompositionWaitTool(jobs: WrapperJobClient): PhiTool {
+export function buildWrapperCompositionWaitTool(
+  jobs: WrapperJobClient,
+  guardState?: WrapperDelegationGuardState
+): PhiTool {
   return {
     name: WRAPPER_COMPOSITION_TOOL_NAMES[4],
     loadMode: 'essential',
@@ -349,6 +410,7 @@ export function buildWrapperCompositionWaitTool(jobs: WrapperJobClient): PhiTool
       const outcome = await Promise.race([jobs.wait(runId, seconds * 1000), aborted])
       const status = outcome === 'aborted' ? await jobs.status(runId) : outcome
       if (!status) return errorResult(`Run not found: ${runId}`)
+      recordObservedWrapperFailure(guardState, runId, status)
 
       const stillRunning = status.state === 'running' || status.state === 'cancelling'
       const prefix = stillRunning
@@ -396,12 +458,13 @@ export function buildWrapperCompositionTools(
   discovery: WrapperCompositionDiscoveryOptions = {}
 ): PhiTool[] {
   const catalog = isWrapperCatalogClient(jobs) ? jobs : undefined
+  const guardState = createWrapperDelegationGuardState()
   return [
     buildWrapperCompositionSearchTool(discovery, catalog),
     buildWrapperCompositionInspectTool(discovery, catalog),
-    buildWrapperCompositionRunTool(jobs),
-    buildWrapperCompositionStatusTool(jobs),
-    buildWrapperCompositionWaitTool(jobs),
+    buildWrapperCompositionRunTool(jobs, guardState),
+    buildWrapperCompositionStatusTool(jobs, guardState),
+    buildWrapperCompositionWaitTool(jobs, guardState),
     buildWrapperCompositionCancelTool(jobs)
   ]
 }

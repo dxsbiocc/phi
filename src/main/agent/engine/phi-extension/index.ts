@@ -89,9 +89,12 @@ export {
   type SpecialistExecutionGuardOptions
 } from './extensions/specialist-execution-guard'
 export {
+  activeWrapperOverlapBlockReason,
+  extractActiveWrapperTargets,
   extractBashCommandTerms,
   extractEnvRequestPackageNames,
   extractMissingDependencyTerms,
+  inspectOrphanWrapperOnStop,
   inspectPrematureStop,
   inspectToolPreflight,
   inspectToolResultGuidance,
@@ -103,6 +106,10 @@ export {
   LONG_FOREGROUND_TOOL_THRESHOLD_MS,
   MAX_CONSECUTIVE_HARNESS_CONTINUATIONS,
   MAX_PROMPT_HARNESS_CONTINUATIONS,
+  type ActiveWrapperOverlapInput,
+  type ActiveWrapperRunInfo,
+  type ActiveWrapperTargets,
+  type OrphanWrapperStopInput,
   type PreRoutedCapabilityHint,
   type PrematureStopDecision,
   type PrematureStopKind,

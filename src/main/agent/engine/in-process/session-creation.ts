@@ -296,7 +296,15 @@ export async function createSession(
                 cwd,
                 snapshot: resourceSnapshot,
                 catalogSnapshot: resourceSnapshot.capabilityCatalog
-              })
+              }),
+            getActiveWrapperRuns: () =>
+              agentRuns
+                .list()
+                .filter(
+                  (run) =>
+                    run.agent === 'Wrapper' && (run.state === 'running' || run.state === 'queued')
+                )
+                .map((run) => ({ id: run.id, task: run.task }))
           }
         }),
         createResearchReadExtension(agentRuns),

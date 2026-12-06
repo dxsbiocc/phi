@@ -12,9 +12,11 @@ import type {
 import {
   MISSING_DEP_ERROR_RE,
   ToolLoopGuard,
+  activeWrapperOverlapBlockReason,
   extractBashCommandTerms,
   extractEnvRequestPackageNames,
   extractMissingDependencyTerms,
+  inspectOrphanWrapperOnStop,
   inspectPrematureStop,
   inspectToolResultGuidance,
   isAdHocCodeOrDownloadCall,
@@ -25,6 +27,7 @@ import {
   preRoutedCapabilityBlockReason,
   toolPreflightReason,
   unmanagedPackageInstallReason,
+  type ActiveWrapperRunInfo,
   type PreRoutedCapabilityHint
 } from '../lib/execution-harness'
 import { classifyXdevCall } from '../lib/rpc-xdev'
@@ -34,6 +37,7 @@ export interface ExecutionHarnessOptions {
   now?: () => number
   getPreRoutedCapabilities?: () => readonly PreRoutedCapabilityHint[]
   matchCapabilitiesForTerms?: (terms: readonly string[]) => readonly PreRoutedCapabilityHint[]
+  getActiveWrapperRuns?: () => readonly ActiveWrapperRunInfo[]
 }
 
 function extractMessageText(message: unknown): {
@@ -118,17 +122,22 @@ class HarnessTracker {
   private backgroundJobStarted = false
   private consecutiveContinuations = 0
   private totalContinuations = 0
+  private orphanWrapperNoticeSent = false
   private readonly toolStartTimes = new Map<string, number>()
   private readonly loopGuard = new ToolLoopGuard()
   private readonly nudgedWrapperIds = new Set<string>()
   private readonly checkedCapabilityTerms = new Set<string>()
+  private readonly warnedActiveWrapperRunIds = new Set<string>()
+  private readonly pendingWrapperToolTasks = new Map<string, string>()
+  private readonly delegatedWrapperTaskByRunId = new Map<string, string>()
 
   constructor(
     private readonly now: () => number,
     private readonly getPreRoutedCapabilities?: () => readonly PreRoutedCapabilityHint[],
     private readonly matchCapabilitiesForTerms?: (
       terms: readonly string[]
-    ) => readonly PreRoutedCapabilityHint[]
+    ) => readonly PreRoutedCapabilityHint[],
+    private readonly getActiveWrapperRuns?: () => readonly ActiveWrapperRunInfo[]
   ) {}
 
   resetRun(): void {
@@ -142,10 +151,26 @@ class HarnessTracker {
     this.backgroundJobStarted = false
     this.consecutiveContinuations = 0
     this.totalContinuations = 0
+    this.orphanWrapperNoticeSent = false
     this.toolStartTimes.clear()
     this.loopGuard.reset()
     this.nudgedWrapperIds.clear()
     this.checkedCapabilityTerms.clear()
+    this.warnedActiveWrapperRunIds.clear()
+    this.pendingWrapperToolTasks.clear()
+  }
+
+  private resolveActiveWrapperRuns(): ActiveWrapperRunInfo[] {
+    const active = this.getActiveWrapperRuns?.() ?? []
+    const activeIds = new Set(active.map((run) => run.id))
+    for (const trackedId of this.delegatedWrapperTaskByRunId.keys()) {
+      if (!activeIds.has(trackedId)) this.delegatedWrapperTaskByRunId.delete(trackedId)
+    }
+    return active.map((run) => {
+      const delegated = this.delegatedWrapperTaskByRunId.get(run.id)
+      if (!delegated || delegated === run.task) return run
+      return { id: run.id, task: `${run.task}\n${delegated}` }
+    })
   }
 
   startTurn(): void {
@@ -170,6 +195,17 @@ class HarnessTracker {
       this.loopGuard.markCallBlocked(event.toolCallId)
       return { block: true, reason: preflightReason }
     }
+    const overlap = activeWrapperOverlapBlockReason({
+      toolName: event.toolName,
+      args: event.input,
+      activeWrapperRuns: this.resolveActiveWrapperRuns(),
+      alreadyWarnedRunIds: this.warnedActiveWrapperRunIds
+    })
+    if (overlap) {
+      this.warnedActiveWrapperRunIds.add(overlap.runId)
+      this.loopGuard.markCallBlocked(event.toolCallId)
+      return { block: true, reason: overlap.reason }
+    }
     const preRoutedCapabilities = this.getPreRoutedCapabilities?.() ?? []
     const preRoutedReason = preRoutedCapabilityBlockReason({
       toolName: event.toolName,
@@ -181,9 +217,6 @@ class HarnessTracker {
     })
     if (preRoutedReason) {
       this.preCallGateBlockedInRun = true
-      for (const hint of preRoutedCapabilities.slice(0, 3)) {
-        if (hint.type === 'wrapper') this.nudgedWrapperIds.add(hint.id.toLowerCase())
-      }
       this.loopGuard.markCallBlocked(event.toolCallId)
       return { block: true, reason: preRoutedReason }
     }
@@ -256,6 +289,14 @@ class HarnessTracker {
     this.toolCallsInTurn += 1
     this.toolStartTimes.set(event.toolCallId, this.now())
     const { effectiveToolName, effectiveArgs } = unwrapXdevArgs(event.toolName, event.args)
+    if (
+      effectiveToolName === 'Wrapper' &&
+      effectiveArgs &&
+      typeof effectiveArgs === 'object' &&
+      typeof (effectiveArgs as { task?: unknown }).task === 'string'
+    ) {
+      this.pendingWrapperToolTasks.set(event.toolCallId, (effectiveArgs as { task: string }).task)
+    }
     const readPath =
       event.toolName === 'read' && event.args && typeof event.args === 'object'
         ? (event.args as { path?: unknown }).path
@@ -344,6 +385,23 @@ class HarnessTracker {
     const durationMs = startedAt !== undefined ? Math.max(0, this.now() - startedAt) : 0
     const resultText = extractResultText(event.content)
     const { effectiveToolName } = unwrapXdevArgs(event.toolName, event.input)
+    const pendingWrapperTask = this.pendingWrapperToolTasks.get(event.toolCallId)
+    this.pendingWrapperToolTasks.delete(event.toolCallId)
+    if (pendingWrapperTask && !event.isError) {
+      const details = (event as { details?: unknown }).details
+      const runIdFromDetails =
+        details &&
+        typeof details === 'object' &&
+        (details as { kind?: unknown }).kind === 'agent_started' &&
+        typeof (details as { runId?: unknown }).runId === 'string'
+          ? (details as { runId: string }).runId
+          : undefined
+      const runIdFromText = resultText.match(/\bas run (run_\d+)\b/)?.[1]
+      const startedRunId = runIdFromDetails ?? runIdFromText
+      if (startedRunId) {
+        this.delegatedWrapperTaskByRunId.set(startedRunId, pendingWrapperTask)
+      }
+    }
     this.recordCheckedResultCapabilities(effectiveToolName, resultText)
     if (isBackgroundToolInvocation(event.toolName, event.input, resultText)) {
       this.awaitingUserOrBackground = true
@@ -399,10 +457,26 @@ class HarnessTracker {
       totalContinuations: this.totalContinuations,
       signalAborted: Boolean(event.signal?.aborted)
     })
-    if (!decision.continue) return undefined
+    if (decision.continue) {
+      this.consecutiveContinuations += 1
+      this.totalContinuations += 1
+      return { continue: true, additionalContext: decision.additionalContext }
+    }
+    const orphanDecision = inspectOrphanWrapperOnStop({
+      text: extracted.text,
+      hasToolCalls: extracted.hasToolCalls,
+      awaitingUserOrBackground: this.awaitingUserOrBackground,
+      signalAborted: Boolean(event.signal?.aborted),
+      orphanWrapperNoticeSent: this.orphanWrapperNoticeSent,
+      consecutiveContinuations: this.consecutiveContinuations,
+      totalContinuations: this.totalContinuations,
+      activeWrapperRuns: this.resolveActiveWrapperRuns()
+    })
+    if (!orphanDecision.continue) return undefined
+    this.orphanWrapperNoticeSent = true
     this.consecutiveContinuations += 1
     this.totalContinuations += 1
-    return { continue: true, additionalContext: decision.additionalContext }
+    return { continue: true, additionalContext: orphanDecision.additionalContext }
   }
 }
 
@@ -414,7 +488,8 @@ export function createExecutionHarnessExtension(
     const tracker = new HarnessTracker(
       now,
       options.getPreRoutedCapabilities,
-      options.matchCapabilitiesForTerms
+      options.matchCapabilitiesForTerms,
+      options.getActiveWrapperRuns
     )
     const activeToolSet = (): ReadonlySet<string> => {
       try {

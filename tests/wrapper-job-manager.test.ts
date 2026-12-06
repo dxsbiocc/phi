@@ -1161,3 +1161,90 @@ test('scoped job list filters ownership before limiting newer peer records', asy
     m.shutdown()
   })
 })
+
+test('per-delegation failed wrapper_run retry guard blocks automatic retry of a failed wrapper id while allowing other wrappers', async () => {
+  const startedIds: string[] = []
+  const statuses = new Map<string, WrapperJobStatus>()
+  let seq = 0
+  const fakeJobs = {
+    async start(input: { id: string; overrides: Record<string, unknown> }) {
+      startedIds.push(input.id)
+      const runId = `wrun_guard_${++seq}`
+      const status: WrapperJobStatus = {
+        runId,
+        wrapperId: input.id,
+        state: 'running',
+        profile: 'docker',
+        outDir: '/tmp/out',
+        elapsedSeconds: 1,
+        progress: { started: 1, total: 1 },
+        logTail: ''
+      }
+      statuses.set(runId, status)
+      return { ok: true as const, status }
+    },
+    async status(runId: string) {
+      return statuses.get(runId)
+    },
+    async wait(runId: string) {
+      return statuses.get(runId)
+    },
+    async list() {
+      return []
+    },
+    async cancel(runId: string) {
+      const st = statuses.get(runId)!
+      return { ok: true as const, status: { ...st, state: 'cancelled' as const } }
+    }
+  }
+
+  const tools = Object.fromEntries(
+    buildWrapperCompositionTools(fakeJobs as never).map((tool) => [tool.name, tool])
+  )
+
+  // 1. Start wrapper A, observe failure via wrapper_wait -> automatic retry of wrapper A is blocked
+  const startA = await executeTool(tools.wrapper_run, 'run-a-1', { id: 'nf-core/modules/fastqc' })
+  assert.equal(startA.isError, undefined)
+  const runIdA = (startA.details as { runId: string }).runId
+  statuses.set(runIdA, { ...statuses.get(runIdA)!, state: 'failed', exitCode: 1, logTail: 'boom' })
+
+  const waitA = await executeTool(tools.wrapper_wait, 'wait-a', { run_id: runIdA })
+  assert.equal(waitA.isError, undefined)
+  assert.match(text(waitA), /failed/)
+
+  const retryA = await executeTool(tools.wrapper_run, 'run-a-2', { id: 'nf-core/modules/fastqc' })
+  assert.equal(retryA.isError, true)
+  assert.match(text(retryA), /already failed in this delegation[\s\S]*failed\/blocked/i)
+  assert.deepEqual(startedIds, ['nf-core/modules/fastqc'])
+
+  // 2. A DIFFERENT wrapper ID in the same delegation is still allowed; observing failure via wrapper_status also guards it
+  const startB = await executeTool(tools.wrapper_run, 'run-b-1', { id: 'nf-core/modules/multiqc' })
+  assert.equal(startB.isError, undefined)
+  const runIdB = (startB.details as { runId: string }).runId
+  statuses.set(runIdB, { ...statuses.get(runIdB)!, state: 'failed', exitCode: 1, logTail: 'err' })
+
+  await executeTool(tools.wrapper_status, 'status-b', { run_id: runIdB })
+  const retryB = await executeTool(tools.wrapper_run, 'run-b-2', { id: 'nf-core/modules/multiqc' })
+  assert.equal(retryB.isError, true)
+  assert.match(text(retryB), new RegExp(runIdB))
+
+  // 3. Direct retry of another failed wrapper is STILL blocked even if wrapper_status/wait was skipped
+  const startC = await executeTool(tools.wrapper_run, 'run-c-1', { id: 'nf-core/modules/salmon' })
+  assert.equal(startC.isError, undefined)
+  const runIdC = (startC.details as { runId: string }).runId
+  statuses.set(runIdC, { ...statuses.get(runIdC)!, state: 'failed', exitCode: 1, logTail: 'err' })
+  const directRetryC = await executeTool(tools.wrapper_run, 'run-c-2', {
+    id: 'nf-core/modules/salmon'
+  })
+  assert.equal(directRetryC.isError, true)
+  assert.match(text(directRetryC), /already failed in this delegation/)
+
+  // 4. A fresh delegation toolset starts with a clean state and may run wrapper A again
+  const freshTools = Object.fromEntries(
+    buildWrapperCompositionTools(fakeJobs as never).map((tool) => [tool.name, tool])
+  )
+  const freshA = await executeTool(freshTools.wrapper_run, 'fresh-a', {
+    id: 'nf-core/modules/fastqc'
+  })
+  assert.equal(freshA.isError, undefined)
+})

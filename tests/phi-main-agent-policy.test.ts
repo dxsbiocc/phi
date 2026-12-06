@@ -652,7 +652,7 @@ test('main prompts and plan prompts never reference phantom wrapper_search and e
   const autoPrompt = buildPhiMainSystemPrompt([], { workMode: 'auto' }).join('\n\n')
   assert.match(
     autoPrompt,
-    /Execution priority: \(1\) matched installed Wrapper\/specialist\/skill\/MCP or <phi_capability_hint>, \(2\) capability_search \(\+ capability_install with user approval\) before custom scientific\/bioinformatics scripts, \(3\) managed environment \+ custom eval\/bash\./
+    /Route selection: \(1\) inspect workspace files\/schema first[\s\S]*weigh Wrapper\/pipeline cost & rigidity vs\. custom script flexibility[\s\S]*commit to one route per subtask/
   )
 
   const rpcPlan = rpcWorkModePrompt('plan', ['propose_plan_markdown'], ['propose_plan_markdown'])
@@ -678,10 +678,10 @@ test('main prompts and plan prompts never reference phantom wrapper_search and e
   ])
   assert.match(
     leader,
-    /installed analysis plugin or the task matches an installed domain specialist \(or <phi_capability_hint>\) and supplies data files/
+    /explicitly names an installed analysis plugin or a domain specialist whose stated remit directly covers the task and supplied data files \(not merely a heuristic `<phi_capability_hint>` or generic `Wrapper`\)/
   )
   assert.match(
     leader,
-    /for scientific or bioinformatics work that matches an installed specialist, Wrapper, or <phi_capability_hint>, delegate to that specialist first/
+    /weigh Wrapper\/pipeline cost and rigidity against custom script flexibility/
   )
 })
