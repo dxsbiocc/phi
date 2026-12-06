@@ -1,5 +1,5 @@
 import { useUiLanguage } from '../../lib/i18n'
-import { Box, Button, Divider, Stack } from '@mui/material'
+import { Box, Button, Divider, IconButton, Stack } from '@mui/material'
 
 import { PhiIcons } from '../../icons'
 import { resourceCatalogCopy } from '../../lib/resourceUi'
@@ -15,6 +15,9 @@ export function CatalogDetailFrame({
   action,
   headerDivider = true,
   onBack,
+  onClose,
+  closeLabel,
+  closeDisabled = false,
   children
 }: {
   entryId: string
@@ -24,6 +27,9 @@ export function CatalogDetailFrame({
   /** The divider under the top bar belongs to the default shell. */
   headerDivider?: boolean
   onBack: () => void
+  onClose?: () => void
+  closeLabel?: string
+  closeDisabled?: boolean
   children: React.ReactNode
 }): React.JSX.Element {
   useUiLanguage()
@@ -46,7 +52,14 @@ export function CatalogDetailFrame({
         >
           {resourceCatalogCopy.back}
         </Button>
-        {action}
+        <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+          {action}
+          {onClose ? (
+            <IconButton aria-label={closeLabel} disabled={closeDisabled} onClick={onClose}>
+              <PhiIcons.action.close size={20} />
+            </IconButton>
+          ) : null}
+        </Stack>
       </Stack>
       {headerDivider ? <Divider data-phi-catalog-detail-divider="true" /> : null}
       <Box sx={{ flex: 1, minHeight: 0, display: 'flex' }}>{children}</Box>

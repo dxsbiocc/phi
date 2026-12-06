@@ -446,17 +446,21 @@ export function SkillCatalogDialog({
           detail={websiteDetail}
           installed={installedPackageIds.has(websiteDetail.slug)}
           action={renderAction(websiteDetail.slug, websiteDetail.title, officialDetailPackage)}
+          closeDisabled={installing.any}
           onBack={() => {
             setDetailId(null)
             setWebsiteDetail(null)
           }}
+          onClose={close}
         />
       ) : detailEntry && websiteUnavailable ? (
         <SkillPackageDetailPage
           entry={detailEntry}
           installed={installedPackageIds.has(detailEntry.id)}
           action={renderAction(detailEntry.id, detailEntry.title, detailEntry)}
+          closeDisabled={installing.any}
           onBack={() => setDetailId(null)}
+          onClose={close}
         />
       ) : (
         <CatalogBrowseLayout

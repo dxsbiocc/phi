@@ -14,13 +14,17 @@ export function SkillPackageDetailPage({
   entry,
   installed,
   action,
-  onBack
+  closeDisabled,
+  onBack,
+  onClose
 }: {
   entry: SkillCatalogPackage
   installed: boolean
   /** The install / update / uninstall controls, shared with the catalog table. */
   action: React.ReactNode
+  closeDisabled?: boolean
   onBack: () => void
+  onClose?: () => void
 }): React.JSX.Element {
   useUiLanguage()
 
@@ -32,6 +36,9 @@ export function SkillPackageDetailPage({
       backLabel={skillCopy.backToCatalog}
       action={action}
       onBack={onBack}
+      onClose={onClose}
+      closeLabel={skillCopy.closeCatalog}
+      closeDisabled={closeDisabled}
     >
       <SkillDetailBody
         name={entry.title}

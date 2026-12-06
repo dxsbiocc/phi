@@ -13,12 +13,16 @@ export function OfficialSkillDetailPage({
   detail,
   installed,
   action,
-  onBack
+  closeDisabled,
+  onBack,
+  onClose
 }: {
   detail: PhiSkillCatalogDetail
   installed: boolean
   action: React.ReactNode
+  closeDisabled?: boolean
   onBack: () => void
+  onClose?: () => void
 }): React.JSX.Element {
   useUiLanguage()
 
@@ -30,6 +34,9 @@ export function OfficialSkillDetailPage({
       backLabel={skillCopy.backToCatalog}
       action={action}
       onBack={onBack}
+      onClose={onClose}
+      closeLabel={skillCopy.closeCatalog}
+      closeDisabled={closeDisabled}
     >
       <SkillDetailBody
         name={detail.title}
