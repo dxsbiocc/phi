@@ -347,3 +347,21 @@ test('structured review shows the shared default agent for a step that omits one
   })
   assert.match(content, /agent: PlanStep/)
 })
+
+test('leaving plan mode clears planModeState before restoring tools so prompt rebuilds see exited state', async () => {
+  const session = fakeSession()
+  const statesDuringToolRestore: Array<ReturnType<PlanReviewSession['getPlanModeState']>> = []
+  const baseSetActiveTools = session.setActiveToolsByName.bind(session)
+  session.setActiveToolsByName = async (names) => {
+    statesDuringToolRestore.push(session.getPlanModeState())
+    await baseSetActiveTools(names)
+  }
+  await enterPlanReviewMode(
+    session,
+    async () => ({ title: 'plan', content: '# Plan', planFilePath: 'local://PLAN.md' }),
+    async () => ({ decision: 'approve' })
+  )
+  assert.equal(statesDuringToolRestore.at(-1)?.enabled, true)
+  await session.handler!('plan')
+  assert.equal(statesDuringToolRestore.at(-1), undefined)
+})

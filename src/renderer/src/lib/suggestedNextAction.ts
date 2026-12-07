@@ -88,28 +88,43 @@ function stripTrailingSuggestedActionSection(
   return stripped.length > 0 ? stripped : null
 }
 
+const DELIVERABLES_COMMENT_LINE_RE = /^<!--\s*phi:deliverables\b[\s\S]*?-->$/
+
 /**
  * Removes a trailing suggested-next-action line or section from final assistant replies
  * because the same suggestion is already surfaced in the chat composer placeholder.
+ * Ignores any trailing `<!-- phi:deliverables [...] -->` HTML comment so both markers coexist.
  */
 export function stripSuggestedNextActionFromText(content: string): string {
   const lines = content.split(/\r?\n/)
-  let lastNonEmptyIndex = lines.length - 1
-  while (lastNonEmptyIndex >= 0 && !lines[lastNonEmptyIndex].trim()) {
-    lastNonEmptyIndex -= 1
+  let lastVisibleIndex = lines.length - 1
+  while (
+    lastVisibleIndex >= 0 &&
+    (!lines[lastVisibleIndex].trim() ||
+      DELIVERABLES_COMMENT_LINE_RE.test(lines[lastVisibleIndex].trim()))
+  ) {
+    lastVisibleIndex -= 1
   }
-  if (lastNonEmptyIndex < 0) return content
+  if (lastVisibleIndex < 0) return content
 
-  const trailingLine = lines[lastNonEmptyIndex].trim()
+  const trailingSuffix = lines
+    .slice(lastVisibleIndex + 1)
+    .join('\n')
+    .trim()
+  const reattachSuffix = (stripped: string): string =>
+    trailingSuffix ? `${stripped}\n\n${trailingSuffix}` : stripped
+
+  const trailingLine = lines[lastVisibleIndex].trim()
   if (STANDALONE_INLINE_SUGGESTED_ACTION_RE.test(trailingLine)) {
     const inline = inlineSuggestedActionText(trailingLine)
     if (inline && isUsableSuggestedAction(inline)) {
-      const stripped = lines.slice(0, lastNonEmptyIndex).join('\n').trimEnd()
-      if (stripped.length > 0) return stripped
+      const stripped = lines.slice(0, lastVisibleIndex).join('\n').trimEnd()
+      if (stripped.length > 0) return reattachSuffix(stripped)
     }
   }
 
-  return stripTrailingSuggestedActionSection(lines, lastNonEmptyIndex) ?? content
+  const sectionStripped = stripTrailingSuggestedActionSection(lines, lastVisibleIndex)
+  return sectionStripped ? reattachSuffix(sectionStripped) : content
 }
 
 export function suggestedNextActionPlaceholderFromMessages(

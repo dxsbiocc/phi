@@ -4,6 +4,7 @@ import {
   buildPhiRemoteProjectSystemPrompt,
   filterPersonaContextFile
 } from '../lib/phi-main-system-prompt'
+import type { PhiWorkMode } from '../host'
 import { loadRpcPromptPolicy } from '../lib/rpc-prompt-policy-reader'
 import type { RpcRuntimeConfig } from '../lib/rpc-runtime-config'
 import { rpcWorkModePrompt } from '../lib/rpc-plan-prompt'
@@ -11,17 +12,16 @@ import { rpcWorkModePrompt } from '../lib/rpc-plan-prompt'
 /** The one trusted main-prompt transform. Persona/context never enables a tool or child. */
 export function createRpcPromptExtension(
   runtime: RpcRuntimeConfig,
-  signal: AbortSignal
+  signal: AbortSignal,
+  options?: { getActiveWorkMode?: () => PhiWorkMode | undefined }
 ): {
   extension: ExtensionFactory
   assertInstalled(ctx: ExtensionContext): void
 } {
   const policy = loadRpcPromptPolicy(runtime)
-  const workModePrompt = rpcWorkModePrompt(
-    policy?.workMode,
-    runtime.activeTools,
-    runtime.execution.tools.filter((tool) => tool.site === 'host').map((tool) => tool.name)
-  )
+  const hostTools = runtime.execution.tools
+    .filter((tool) => tool.site === 'host')
+    .map((tool) => tool.name)
   let installed = false
   let api: Parameters<ExtensionFactory>[0] | undefined
   const current = (ctx: ExtensionContext): void => {
@@ -69,6 +69,8 @@ export function createRpcPromptExtension(
         current(ctx)
         if (pi.pi.AgentRegistry.global().get(ctx.agent.id)?.session !== session)
           throw new Error('Phi prompt session changed during preparation')
+        const effectiveWorkMode = options?.getActiveWorkMode?.() ?? policy.workMode
+        const workModePrompt = rpcWorkModePrompt(effectiveWorkMode, activeToolNames, hostTools)
         return {
           systemPrompt: [
             ...buildPhiRemoteProjectSystemPrompt(

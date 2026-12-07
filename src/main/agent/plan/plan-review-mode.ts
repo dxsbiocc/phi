@@ -86,6 +86,7 @@ const PLAN_TOOLS = new Set([
   'web_search',
   'capability_search',
   'find_skills',
+  'env_diagnose',
   CHECK_ENVIRONMENT_TOOL_NAME,
   INSPECT_DATASET_TOOL_NAME,
   PLAN_STEPS_TOOL_NAME
@@ -96,11 +97,13 @@ async function leavePlanMode(
   previousTools: string[],
   options: PlanExecuteModeOptions
 ): Promise<void> {
-  await session.setActiveToolsByName(previousTools)
+  // Clear plan state before restoring tools so any system-prompt rebuild
+  // triggered by `setActiveToolsByName` immediately sees the exited state.
   session.setPlanProposalHandler(null)
   options.setProposalHandler?.(null)
   session.setPlanModeState(undefined)
   planModeRestorations.delete(session)
+  await session.setActiveToolsByName(previousTools)
 }
 
 /** Roll back only the replan mode opened for this exact request. */

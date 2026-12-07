@@ -133,6 +133,7 @@ export type { EnvironmentBinding, ToolCallRewrite } from './lib/environment'
 export { evaluateSpecialistFallback } from './lib/fallback'
 export type { SpecialistFallbackDecision, SpecialistToolCall } from './lib/fallback'
 export {
+  resolveEffectiveMainWorkMode,
   resolveMainPromptActiveTools,
   type MainPromptExtensionResources,
   type MainPromptToolSession

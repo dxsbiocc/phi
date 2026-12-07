@@ -16,6 +16,7 @@ const structuredPlanningTools = new Set([
   'web_search',
   'capability_search',
   'find_skills',
+  'env_diagnose',
   'check_environment',
   'inspect_dataset',
   'propose_plan_steps'

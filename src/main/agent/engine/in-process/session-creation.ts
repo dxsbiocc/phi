@@ -10,6 +10,7 @@ import {
   createPlanStepRetryExtension,
   createPlanStepsExtension,
   createProcessOwnershipExtension,
+  resolveEffectiveMainWorkMode,
   resolveMainPromptActiveTools,
   type PhiExtensionConfig,
   type PreRoutedCapabilityHint
@@ -300,11 +301,8 @@ export async function createSession(
             getActiveWrapperRuns: () =>
               agentRuns
                 .list()
-                .filter(
-                  (run) =>
-                    run.agent === 'Wrapper' && (run.state === 'running' || run.state === 'queued')
-                )
-                .map((run) => ({ id: run.id, task: run.task }))
+                .filter((run) => run.state === 'running' || run.state === 'queued')
+                .map((run) => ({ id: run.id, task: run.task, agentName: run.agent }))
           }
         }),
         createResearchReadExtension(agentRuns),
@@ -410,19 +408,27 @@ export async function createSession(
       thinkingLevel: runtimeThinkingLevel(record.thinkingLevel),
       systemPrompt: noTools
         ? () => [PHI_TOOL_LESS_SYSTEM_PROMPT]
-        : (defaultPrompt) => [
-            ...buildPhiMainSystemPrompt(defaultPrompt, {
+        : (defaultPrompt) => {
+            const liveSession = created?.session ?? parentRef.current?.session
+            const effectiveWorkMode = resolveEffectiveMainWorkMode(
               workMode,
-              allowMemoryUrl: Boolean(memoryTarget && !desktopServices),
-              activeTools: resolveMainPromptActiveTools({
-                session: created?.session ?? parentRef.current?.session,
-                customTools,
-                resources
-              })
-            }),
-            ...(memoryBlock ? [memoryBlock] : []),
-            ...(resources ? [liveResourceBlock(resources, resourceSnapshot, true)] : [])
-          ],
+              liveSession?.getPlanModeState?.(),
+              liveSession !== undefined
+            )
+            return [
+              ...buildPhiMainSystemPrompt(defaultPrompt, {
+                workMode: effectiveWorkMode,
+                allowMemoryUrl: Boolean(memoryTarget && !desktopServices),
+                activeTools: resolveMainPromptActiveTools({
+                  session: liveSession,
+                  customTools,
+                  resources
+                })
+              }),
+              ...(memoryBlock ? [memoryBlock] : []),
+              ...(resources ? [liveResourceBlock(resources, resourceSnapshot, true)] : [])
+            ]
+          },
       ...(selectedModel ? { model: selectedModel } : {}),
       ...(resources ? { resourceLoader: resources } : {}),
       // Snapshot-owned skills/context are injected by the live resource extension so a

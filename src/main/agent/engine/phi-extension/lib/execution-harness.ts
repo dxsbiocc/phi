@@ -107,7 +107,7 @@ const AD_HOC_BASH_SCRIPT_RE =
   /\b(?:python\d*(?:\.\d+)?|Rscript|perl|ruby|curl|wget|aria2c)\b|<<['"]?EOF/u
 
 const NEXT_ACTION_LINE_RE =
-  /(?:^|\n)\s*(?:推荐下一步|建议下一步|Suggested next(?: action| step)?)\s*[：:][^\n]*$/giu
+  /(?:^|\n)\s*(?:推荐下一步|建议下一步|Suggested next(?: action| step)?|(?:Recommended )?Next steps?)\s*[：:][^\n]*$/giu
 const PHI_NEXT_ACTION_TAG_RE = /<phi_next_action>[\s\S]*?<\/phi_next_action>/giu
 const FENCED_CODE_BLOCK_RE = /```[\s\S]*?```/gu
 
@@ -438,11 +438,16 @@ function capabilityOrMissingDepNotice(input: ToolResultGuidanceInput): string | 
       : hasEnvRequest
         ? ' + `env_request`'
         : ''
+    const downloadAction = input.activeTools.has('download_file')
+      ? 'use `download_file` for direct file downloads and '
+      : ''
+    const todoClause = input.activeTools.has('todo')
+      ? '; (3) use `todo` only for lightweight direct-mode multi-step tracking (use `enter_plan_mode` when upfront approval, isolated contexts, or formal audit contracts are needed)'
+      : ''
     return (
       'Capability & environment check: you ran ad-hoc code/commands without checking Phi’s tool or environment ecosystem. ' +
       'Before writing further custom scripts: (1) check whether a loaded `<skills>`, `<phi_agents>` specialist, or `capability_search` module genuinely fits the exact subtask (weigh fixed-contract pipeline cost/rigidity against custom script flexibility—skip heavy Wrappers for lightweight queries or exploratory scripts); ' +
-      `(2) use \`download_file\` for direct file downloads and ${inspectTools}${envAction} when domain packages are needed; ` +
-      '(3) maintain `todo` steps for multi-step work so progress is verified end-to-end.'
+      `(2) ${downloadAction}use ${inspectTools}${envAction} when domain packages are needed${todoClause}.`
     )
   }
   return undefined

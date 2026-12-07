@@ -93,7 +93,10 @@ export function createSpecialistExecutionGuardExtension(
 ): ExtensionFactory {
   const subagentOnly = options.subagentOnly === true
   return (pi) => {
-    const defaultGuard = new ToolLoopGuard(options.onHardBlockChange)
+    const defaultGuard = new ToolLoopGuard({
+      onHardBlockChange: options.onHardBlockChange,
+      isSubagent: true
+    })
     const guardsBySession = new WeakMap<object, ToolLoopGuard>()
 
     const guardFor = (ctx: unknown): ToolLoopGuard => {
@@ -101,7 +104,10 @@ export function createSpecialistExecutionGuardExtension(
       if (!key) return defaultGuard
       let guard = guardsBySession.get(key)
       if (!guard) {
-        guard = new ToolLoopGuard(options.onHardBlockChange)
+        guard = new ToolLoopGuard({
+          onHardBlockChange: options.onHardBlockChange,
+          isSubagent: true
+        })
         guardsBySession.set(key, guard)
       }
       return guard

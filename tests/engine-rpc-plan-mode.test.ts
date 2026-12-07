@@ -135,9 +135,10 @@ test('remote mode guidance appears only with the matching authenticated host too
 })
 
 test('remote structured planning cannot write a draft or dispatch a child', () => {
-  for (const name of ['read', 'glob', 'grep', 'propose_plan_steps']) {
+  for (const name of ['read', 'glob', 'grep', 'env_diagnose', 'propose_plan_steps']) {
     assert.equal(rpcPlanningToolDecision('plan_execute', name, {}).allowed, true)
   }
+  assert.equal(rpcPlanningToolDecision('plan', 'env_diagnose', {}).allowed, true)
   for (const [name, input] of [
     ['write', { path: 'local://PLAN.md' }],
     ['write', { path: 'xd://propose' }],

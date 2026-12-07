@@ -75,6 +75,8 @@ async function mountMainHarness(
     'bash',
     'eval',
     'read',
+    'write',
+    'edit',
     'todo',
     'capability_search',
     'capability_install',

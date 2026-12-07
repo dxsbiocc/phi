@@ -256,6 +256,8 @@ test('specialist loop guard warns on 2nd identical failure, blocks 3rd repeat, a
   })
   assert.equal(pre3?.block, true)
   assert.match(pre3?.reason ?? '', /Phi loop guard blocked[\s\S]*`bash`/)
+  assert.doesNotMatch(pre3?.reason ?? '', /ask_user_question/)
+  assert.match(pre3?.reason ?? '', /status: "blocked"/)
 
   // Editing the script clears the loop block so the specialist can re-run cleanly
   await mounted.emit('tool_result', {

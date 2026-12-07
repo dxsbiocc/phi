@@ -86,13 +86,18 @@ function envInspectionToolNames(activeTools: ReadonlySet<string>): string {
 }
 
 function loopRecoveryFixExamples(activeTools: ReadonlySet<string>): string {
-  const candidates = ['`edit`', '`write`']
+  const unrestricted = activeTools.size === 0
+  const candidates: string[] = []
+  if (unrestricted || activeTools.has('edit')) candidates.push('`edit`')
+  if (unrestricted || activeTools.has('write')) candidates.push('`write`')
   if (activeTools.has('env_build')) {
     candidates.push('`env_build`')
   } else if (activeTools.has('env_request')) {
     candidates.push('`env_request`')
   }
-  candidates.push('`capability_install`')
+  if (unrestricted || activeTools.has('capability_install')) candidates.push('`capability_install`')
+  if (candidates.length === 0) return 'a different strategy or tool'
+  if (candidates.length === 1) return candidates[0]
   return `${candidates.slice(0, -1).join(', ')}, or ${candidates[candidates.length - 1]}`
 }
 
@@ -258,15 +263,38 @@ export interface ToolLoopHardBlock {
   toolCallId: string
 }
 
+export interface ToolLoopGuardOptions {
+  onHardBlockChange?: (block: ToolLoopHardBlock | undefined) => void
+  /** Subagents cannot ask the user questions; direct them to report `status: "blocked"` instead. */
+  isSubagent?: boolean
+}
+
 export class ToolLoopGuard {
   // Track only when a caller needs terminal run classification. Exact successful
   // retries can resolve a block; unrelated tool successes cannot.
   private readonly unresolvedHardBlocks = new Map<string, ToolLoopHardBlock>()
   private readonly hardBlockRecoveryCandidates = new Map<string, ToolLoopHardBlock>()
   private hardBlockOverflow = false
+  private readonly onHardBlockChange?: (block: ToolLoopHardBlock | undefined) => void
+  private readonly isSubagent: boolean
   constructor(
-    private readonly onHardBlockChange?: (block: ToolLoopHardBlock | undefined) => void
-  ) {}
+    optionsOrCallback?: ((block: ToolLoopHardBlock | undefined) => void) | ToolLoopGuardOptions
+  ) {
+    if (typeof optionsOrCallback === 'function') {
+      this.onHardBlockChange = optionsOrCallback
+      this.isSubagent = false
+    } else {
+      this.onHardBlockChange = optionsOrCallback?.onHardBlockChange
+      this.isSubagent = optionsOrCallback?.isSubagent === true
+    }
+  }
+
+  private blockedFallbackClause(activeTools: ReadonlySet<string>): string {
+    if (this.isSubagent && !activeTools.has('ask_user_question')) {
+      return 'or return your final report with `status: "blocked"` naming the exact blocker'
+    }
+    return 'or ask the user via `ask_user_question` if blocked'
+  }
 
   private markHardBlocked(input: LoopGuardCheckInput): void {
     this.markCallBlocked(input.toolCallId)
@@ -353,7 +381,7 @@ export class ToolLoopGuard {
       return (
         `Phi loop guard blocked further read-only blind scanning (\`${input.toolName}\` after ${this.readOnlyBlindScanErrors} path/search failures): ` +
         'this read-only session has no `bash`, Python/R execution, or `write` tools.' +
-        `${inspectHint} stop probing missing/outside paths immediately and return your final report with \`status: "blocked"\` naming the required execution capability or missing input (or call \`ask_user_question\` if available).`
+        `${inspectHint} stop probing missing/outside paths immediately and return your final report with \`status: "blocked"\` naming the required execution capability or missing input${this.isSubagent && !input.activeTools.has('ask_user_question') ? '.' : ' (or call `ask_user_question` if available).'}`
       )
     }
     const callKey = toolCallFingerprint(input.toolName, input.args)
@@ -371,7 +399,7 @@ export class ToolLoopGuard {
       `${priorFailures} times in this run with no intervening state-modifying step. ` +
       'Do NOT retry the same call verbatim. Inspect the root cause, change parameters or strategy, ' +
       `apply a fix first (e.g. ${loopRecoveryFixExamples(input.activeTools)}), ` +
-      `run ${envTools} if the issue is environmental, or ask the user via \`ask_user_question\` if blocked.`
+      `run ${envTools} if the issue is environmental, ${this.blockedFallbackClause(input.activeTools)}.`
     )
   }
 
@@ -441,14 +469,14 @@ export class ToolLoopGuard {
       return (
         `Loop guard warning: \`${input.toolName}\` has failed ${nextCallCount} times with identical arguments. ` +
         `${blockNote} Inspect the root cause, change your parameters or approach, ` +
-        `run ${envTools} if environmental, or ask the user via \`ask_user_question\` if blocked.`
+        `run ${envTools} if environmental, ${this.blockedFallbackClause(input.activeTools)}.`
       )
     }
 
     return (
       `Loop guard warning: \`${input.toolName}\` has failed ${nextErrorCount} consecutive times with the same error signature. ` +
       'Stop blind retries and do NOT repeat the same failing pattern—inspect the root cause, switch strategy, ' +
-      `run ${envTools} if environmental, or ask the user via \`ask_user_question\` if blocked.`
+      `run ${envTools} if environmental, ${this.blockedFallbackClause(input.activeTools)}.`
     )
   }
 }

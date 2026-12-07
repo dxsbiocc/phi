@@ -19,6 +19,7 @@ import {
   inspectToolResultGuidance,
   projectToolBoundaryDecision,
   remoteUrlGuardDecision,
+  resolveEffectiveMainWorkMode,
   resolveMainPromptActiveTools,
   unmanagedPackageInstallReason
 } from '../src/main/agent/engine/phi-extension'
@@ -49,7 +50,7 @@ test('Phi owns the main system identity while retaining OMP runtime instructions
   assert.match(rendered, /render_blocks/)
   assert.match(
     rendered,
-    /use capability_search.*Phi-provided wrappers, connectors, skills or plugins first/
+    /use `capability_search`.*Phi-provided wrappers, connectors, skills or plugins first/
   )
   assert.match(rendered, /explicit user approval.*automatic permission mode/)
   assert.match(rendered, /Only when the application catalog has no suitable module.*find_skills/)
@@ -199,10 +200,11 @@ test('remote project prompt presents the server root without exposing the SDK an
 
 test('automatic work mode alone receives routing criteria and preserves user review', () => {
   const automatic = buildPhiMainSystemPrompt([], { workMode: 'auto' }).join('\n')
-  assert.match(automatic, /Default to direct execution/i)
+  assert.match(automatic, /do NOT default blindly to direct execution/i)
+  assert.match(automatic, /Never use `todo` in direct mode to bypass these guarantees/i)
   assert.match(
     automatic,
-    /without entering plan mode for straightforward questions, direct edits, or single-step data analyses and scripts/i
+    /lightweight, low-cost, reversible multi-step tasks whose method is already clear/i
   )
   assert.match(automatic, /execute=false/)
   assert.match(automatic, /execute=true/)
@@ -646,19 +648,23 @@ test('main prompts and plan prompts never reference phantom wrapper_search and e
       /\bwrapper_search\b/,
       `main system prompt (${workMode}) must not reference specialist-only wrapper_search`
     )
-    assert.match(rendered, /`capability_search`, `Wrapper` \(delegation\), and `env_diagnose`/)
+    assert.match(
+      rendered,
+      /`capability_search`, `Wrapper` \(delegation, outside read-only planning\), and `env_diagnose`/
+    )
   }
 
   const autoPrompt = buildPhiMainSystemPrompt([], { workMode: 'auto' }).join('\n\n')
   assert.match(
     autoPrompt,
-    /Route selection: \(1\) inspect workspace files\/schema first[\s\S]*weigh Wrapper\/pipeline cost & rigidity vs\. custom script flexibility[\s\S]*commit to one route per subtask/
+    /inspect workspace files\/schema first[\s\S]*weigh Wrapper\/pipeline cost & rigidity vs\. custom script flexibility[\s\S]*commit to one route per subtask/
   )
 
   const rpcPlan = rpcWorkModePrompt('plan', ['propose_plan_markdown'], ['propose_plan_markdown'])
   assert.ok(rpcPlan)
   assert.doesNotMatch(rpcPlan, /\bwrapper_search\b/)
-  assert.match(rpcPlan, /capability_search, Wrapper \(delegation\), and env_diagnose/)
+  assert.match(rpcPlan, /capability_search, check_environment, and env_diagnose/)
+  assert.match(rpcPlan, /do not invoke subagents or bash while planning/)
 
   const rpcPlanExecute = rpcWorkModePrompt(
     'plan_execute',
@@ -667,7 +673,8 @@ test('main prompts and plan prompts never reference phantom wrapper_search and e
   )
   assert.ok(rpcPlanExecute)
   assert.doesNotMatch(rpcPlanExecute, /\bwrapper_search\b/)
-  assert.match(rpcPlanExecute, /capability_search, Wrapper \(delegation\), and env_diagnose/)
+  assert.match(rpcPlanExecute, /capability_search, check_environment, and env_diagnose/)
+  assert.match(rpcPlanExecute, /do not invoke subagents or bash while planning/)
 
   const leader = buildAgentLeaderPrompt([
     {
@@ -684,4 +691,30 @@ test('main prompts and plan prompts never reference phantom wrapper_search and e
     leader,
     /weigh Wrapper\/pipeline cost and rigidity against custom script flexibility/
   )
+})
+
+test('resolveEffectiveMainWorkMode switches prompts dynamically across auto plan entry, replan, and plan exit', () => {
+  // Initial creation before live session exists keeps base mode
+  assert.equal(resolveEffectiveMainWorkMode('auto', undefined, false), 'auto')
+  assert.equal(resolveEffectiveMainWorkMode('plan', undefined, false), 'plan')
+  assert.equal(resolveEffectiveMainWorkMode('plan_execute', undefined, false), 'plan_execute')
+
+  // Auto mode entering plan_execute or plan immediately switches the system prompt mode
+  assert.equal(
+    resolveEffectiveMainWorkMode('auto', { enabled: true, execute: true }, true),
+    'plan_execute'
+  )
+  assert.equal(resolveEffectiveMainWorkMode('auto', { enabled: true }, true), 'plan')
+
+  // Replan inside a direct session switches to plan_execute while active
+  assert.equal(
+    resolveEffectiveMainWorkMode('direct', { enabled: true, execute: true }, true),
+    'plan_execute'
+  )
+
+  // Exiting plan mode in plan / plan_execute drops stale read-only planning prompts
+  assert.equal(resolveEffectiveMainWorkMode('plan', undefined, true), 'direct')
+  assert.equal(resolveEffectiveMainWorkMode('plan_execute', undefined, true), 'direct')
+  // Exiting auto-triggered plan mode returns to auto
+  assert.equal(resolveEffectiveMainWorkMode('auto', undefined, true), 'auto')
 })

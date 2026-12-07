@@ -8,6 +8,8 @@ import {
 import { MAX_DELIVERABLE_CANDIDATES } from '../src/shared/presentedFileTypes'
 import { buildPhiMainSystemPrompt } from '../src/main/agent/engine/phi-extension/lib/phi-main-system-prompt'
 
+import { stripSuggestedNextActionFromText } from '../src/renderer/src/lib/suggestedNextAction'
+
 const marker = (paths: unknown): string => `<!-- phi:deliverables ${JSON.stringify(paths)} -->`
 const answer = (paths: unknown): string => `Final results attached.\n\n${marker(paths)}`
 
@@ -105,4 +107,21 @@ test('the main prompt advertises declaration only when present_files is active',
     buildPhiMainSystemPrompt([], { activeTools: new Set(['read']) }).join('\n'),
     /phi:deliverables/
   )
+})
+
+test('suggested next action and trailing deliverables comment coexist without breaking either parser', () => {
+  const paths = ['results/summary.tsv', 'results/volcano.pdf']
+  const zhReply = `分析已完成，共检出 42 个差异基因。\n\n推荐下一步：运行通路富集分析\n\n${marker(paths)}`
+  assert.deepEqual(parseFinalDeliverablePaths(zhReply), paths)
+  const zhStripped = stripSuggestedNextActionFromText(zhReply)
+  assert.doesNotMatch(zhStripped, /推荐下一步/)
+  assert.match(zhStripped, /分析已完成/)
+  assert.deepEqual(parseFinalDeliverablePaths(zhStripped), paths)
+
+  const enReply = `Analysis complete with 42 DEGs.\n\nNext step: Run pathway enrichment on results/summary.tsv\n\n${marker(paths)}`
+  assert.deepEqual(parseFinalDeliverablePaths(enReply), paths)
+  const enStripped = stripSuggestedNextActionFromText(enReply)
+  assert.doesNotMatch(enStripped, /Next step:/)
+  assert.match(enStripped, /Analysis complete/)
+  assert.deepEqual(parseFinalDeliverablePaths(enStripped), paths)
 })

@@ -45,7 +45,7 @@ export function createAutoWorkModeExtension(host: PhiExtensionHost): ExtensionFa
       name: ENTER_PLAN_MODE_TOOL_NAME,
       label: 'Enter plan mode',
       description:
-        'Switch this automatic-mode turn into read-only planning. Inspect the workspace read-only first—do NOT call this for straightforward questions, direct edits, or single-step scripts/analyses. Call this tool alone only when the task genuinely needs upfront review or multi-step orchestration (2+ distinct steps, parallel branches, competing scientific hypotheses requiring user choice before expensive compute, or high-risk changes). Use execute=false for a Markdown plan review; use execute=true for structured verifiable multi-step workflows (2+ substantive steps; 1-step auto plans exit back to direct execution).',
+        'Switch this automatic-mode turn into read-only planning before writing code or launching compute. Use execute=true for 2+ substantive stages needing upfront user approval before costly/branching work (heavy compute, Wrapper pipelines, competing scientific hypotheses), isolated per-step contexts / parallel branches / DAG retry recovery, or a formal auditable research contract (1-step auto plans exit back to direct execution). Use execute=false for design/protocol proposals or high-risk changes where Markdown plan review fits better. Skip this tool for straightforward questions, targeted edits, 1-step scripts, or lightweight reversible multi-step work that fits cleanly in one context with todo. Must be the sole tool call in its assistant response.',
       parameters,
       loadMode: 'essential',
       approval: 'read',

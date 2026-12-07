@@ -305,7 +305,9 @@ const rpcExtension: ExtensionFactory = async (pi) => {
 
   if (runtime) {
     const lifetime = new AbortController()
-    const prompt = createRpcPromptExtension(runtime, lifetime.signal)
+    const prompt = createRpcPromptExtension(runtime, lifetime.signal, {
+      getActiveWorkMode: () => planning?.phase.mode(planReadiness())
+    })
     await prompt.extension(pi)
     const compaction = createRpcCompactionExtension(runtime, lifetime.signal)
     await compaction.extension(pi)
