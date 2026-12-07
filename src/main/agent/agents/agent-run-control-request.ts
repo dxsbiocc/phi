@@ -1,3 +1,4 @@
+import type { AgentRunCancelActor } from '../../../shared/agentRunNotice'
 import type { PhiSessionManifest } from '../session/session-store'
 
 export const MAX_AGENT_STEER_LENGTH = 4000
@@ -14,7 +15,12 @@ interface AgentRunControlDependencies {
   hasEngineSession: (sessionId: string) => boolean
   currentRuntimeOriginScope: (manifest: PhiSessionManifest) => unknown
   steer: (params: { sessionId: string; runId: string; message: string }) => Promise<unknown>
-  stop: (params: { sessionId: string; runId: string }) => Promise<unknown>
+  stop: (params: {
+    sessionId: string
+    runId: string
+    cancelActor?: AgentRunCancelActor
+    cancelReason?: string
+  }) => Promise<unknown>
 }
 
 // eslint-disable-next-line complexity -- Preserves the remote ownership validation order.
@@ -42,14 +48,19 @@ export async function requestAgentRunControl(
     )
       throw new Error('远程专家任务当前没有可控制的连接；旧任务不会在本机重新启动。')
   }
-  const params = {
-    sessionId: agentSessionId,
-    runId: agentRunId,
-    ...(message !== undefined ? { message } : {})
+  if (method === 'agentRun.steer') {
+    await dependencies.steer({
+      sessionId: agentSessionId,
+      runId: agentRunId,
+      message: message as string
+    })
+  } else {
+    await dependencies.stop({
+      sessionId: agentSessionId,
+      runId: agentRunId,
+      cancelActor: 'user'
+    })
   }
-  if (method === 'agentRun.steer')
-    await dependencies.steer(params as { sessionId: string; runId: string; message: string })
-  else await dependencies.stop(params)
 }
 
 interface AgentSteerPersistenceDependencies {

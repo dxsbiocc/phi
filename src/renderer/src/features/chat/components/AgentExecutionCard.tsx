@@ -14,15 +14,66 @@ import { chatCopy } from '../lib/chatCopy'
 const ChevronRightIcon = PhiIcons.action.back
 const StopIcon = PhiIcons.action.stop
 
+function AgentLeadingIcon({
+  agentName,
+  leadingIconKind,
+  status
+}: {
+  agentName: string
+  leadingIconKind: 'cancelled' | 'status' | 'type'
+  status: AgentExecutionItem['status']
+}): React.JSX.Element {
+  return (
+    <Box
+      data-phi-agent-leading-icon={leadingIconKind}
+      sx={{
+        width: 18,
+        height: 18,
+        position: 'relative',
+        flexShrink: 0,
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center'
+      }}
+    >
+      <AgentAvatar displayName={agentName} decorative size={18} />
+      {leadingIconKind !== 'type' ? (
+        <Box
+          sx={{
+            position: 'absolute',
+            right: -5,
+            bottom: -5,
+            width: 14,
+            height: 14,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            borderRadius: '50%',
+            bgcolor: 'background.paper'
+          }}
+        >
+          {leadingIconKind === 'cancelled' ? (
+            <StopIcon sx={{ fontSize: 12 }} aria-label={chatCopy.cancelled} />
+          ) : (
+            <StatusIndicator status={status} />
+          )}
+        </Box>
+      ) : null}
+    </Box>
+  )
+}
+
 function AgentExecutionCard({
   item,
+  settled = false,
   onOpen
 }: {
   item: AgentExecutionItem
+  settled?: boolean
   onOpen: (item: AgentExecutionItem) => void
 }): React.JSX.Element {
   useUiLanguage()
-  const { lost, isRunning, elapsed } = useAgentRunStatus(item)
+  const { lost, isRunning, elapsed } = useAgentRunStatus(item, { settled })
   const displayName = agentDisplayLabel(item.agentName)
   const statusText = agentRunStatusText(item, { lost })
   const leadingIconKind = item.cancelled
@@ -53,42 +104,11 @@ function AgentExecutionCard({
         '&:focus-visible': { outline: '2px solid', outlineColor: 'primary.main' }
       }}
     >
-      <Box
-        data-phi-agent-leading-icon={leadingIconKind}
-        sx={{
-          width: 18,
-          height: 18,
-          position: 'relative',
-          flexShrink: 0,
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center'
-        }}
-      >
-        <AgentAvatar displayName={item.agentName} decorative size={18} />
-        {leadingIconKind !== 'type' ? (
-          <Box
-            sx={{
-              position: 'absolute',
-              right: -5,
-              bottom: -5,
-              width: 14,
-              height: 14,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              borderRadius: '50%',
-              bgcolor: 'background.paper'
-            }}
-          >
-            {leadingIconKind === 'cancelled' ? (
-              <StopIcon sx={{ fontSize: 12 }} aria-label={chatCopy.cancelled} />
-            ) : (
-              <StatusIndicator status={lost ? 'error' : item.status} />
-            )}
-          </Box>
-        ) : null}
-      </Box>
+      <AgentLeadingIcon
+        agentName={item.agentName}
+        leadingIconKind={leadingIconKind}
+        status={lost ? 'error' : item.status}
+      />
       <Box sx={{ flex: 1, minWidth: 0 }}>
         <Typography
           component="div"

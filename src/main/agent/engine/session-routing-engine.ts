@@ -1,4 +1,5 @@
 import type { ContextUsageSnapshot } from '../../../shared/contextUsageTypes'
+import type { AgentRunCancelActor } from '../../../shared/agentRunNotice'
 import type { PlanRunReplanRequest, PlanRunState } from '../../../shared/planRunTypes'
 import type {
   AutoCompactionDefaults,
@@ -60,7 +61,10 @@ export interface RoutedSessionDriver {
       runId: string
     ): { readonly toolOwner: string; readonly allowedSkills: readonly string[] } | undefined
     steer(runId: string, message: string): Promise<void>
-    stop(runId: string): Promise<unknown>
+    stop(
+      runId: string,
+      options?: { cancelActor?: AgentRunCancelActor; cancelReason?: string }
+    ): Promise<unknown>
     wait(options: {
       ids?: readonly string[]
       mode?: 'all' | 'any'
@@ -664,7 +668,14 @@ export class SessionRoutingEngine implements PhiEngine {
       const driver = this.agentRunDriver(params.sessionId)
       if (driver) {
         if (!driver.agentRuns) throw new RemoteSessionCapabilityError('agentRuns.stop')
-        return driver.agentRuns.stop(params.runId).then(() => ({ ok: true }))
+        const options =
+          params.cancelActor || params.cancelReason
+            ? {
+                ...(params.cancelActor ? { cancelActor: params.cancelActor } : {}),
+                ...(params.cancelReason ? { cancelReason: params.cancelReason } : {})
+              }
+            : undefined
+        return driver.agentRuns.stop(params.runId, options).then(() => ({ ok: true }))
       }
       throw new RemoteSessionCapabilityError('agentRuns.stop')
     }

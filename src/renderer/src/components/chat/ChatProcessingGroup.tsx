@@ -302,6 +302,7 @@ export const ChatProcessingGroup = memo(function ChatProcessingGroup({
                   <AgentExecutionCard
                     key={group.key}
                     item={group.item}
+                    settled={settled}
                     onOpen={(item) => onOpenAgentSession?.(item)}
                   />
                 )

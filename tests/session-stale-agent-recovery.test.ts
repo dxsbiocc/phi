@@ -22,6 +22,7 @@ import {
   settleOpenAgentSteps
 } from '../src/renderer/src/lib/agentExecutionRestore'
 import { runningAgentRuns } from '../src/renderer/src/lib/agentRunsOverview'
+import { chatItemsFromSessionMessages } from '../src/renderer/src/lib/chatItems'
 import {
   processingGroupStatus,
   type ProcessingItem
@@ -384,7 +385,7 @@ test('restoring agent_execution_completed settles dangling running steps and pre
   assert.equal(settledCard.steps.length, 2)
 })
 
-test('processingGroupStatus with settled true ignores dangling running tools while preserving running agents', () => {
+test('processingGroupStatus with settled true ignores dangling running tools and foreground agents while preserving running background agents', () => {
   const runningTool: ProcessingItem = {
     id: 'tool-stale',
     role: 'tool',
@@ -394,7 +395,22 @@ test('processingGroupStatus with settled true ignores dangling running tools whi
     output: '',
     status: 'running'
   }
-  const runningAgent: ProcessingItem = {
+  const runningForegroundAgent: ProcessingItem = {
+    id: 'agent-fg',
+    role: 'agent_execution',
+    agentName: 'General',
+    task: 'Dangling foreground task',
+    argsPreview: 'Dangling foreground task',
+    argsJson: '{}',
+    status: 'running',
+    steps: []
+  }
+  const runningForegroundExplicitFalse: ProcessingItem = {
+    ...runningForegroundAgent,
+    id: 'agent-fg-false',
+    background: false
+  }
+  const runningBackgroundAgent: ProcessingItem = {
     id: 'agent-bg',
     role: 'agent_execution',
     agentName: 'General',
@@ -408,8 +424,144 @@ test('processingGroupStatus with settled true ignores dangling running tools whi
 
   assert.equal(processingGroupStatus([runningTool], false, { settled: true }), null)
   assert.equal(processingGroupStatus([runningTool], false, { settled: false }), 'running')
+  assert.equal(processingGroupStatus([runningForegroundAgent], false, { settled: true }), null)
   assert.equal(
-    processingGroupStatus([runningTool, runningAgent], false, { settled: true }),
+    processingGroupStatus([runningForegroundExplicitFalse], false, { settled: true }),
+    null
+  )
+  assert.equal(
+    processingGroupStatus([runningForegroundAgent], false, { settled: false }),
     'running'
   )
+  assert.equal(
+    processingGroupStatus([runningTool, runningForegroundAgent, runningBackgroundAgent], false, {
+      settled: true
+    }),
+    'running'
+  )
+})
+
+test('restoring terminal run events settles open foreground agent steps while leaving background agents running', () => {
+  const baseEvents = [
+    {
+      source: 'phi',
+      type: 'agent_execution_started',
+      eventId: 'e-fg-start',
+      runId: 'run-1',
+      toolCallId: 'call-fg',
+      agentName: 'Wrapper',
+      task: 'Run foreground analysis',
+      createdAt: '2026-11-01T00:00:00.000Z'
+    },
+    {
+      source: 'phi',
+      type: 'agent_execution_step',
+      eventId: 'e-fg-done',
+      runId: 'run-1',
+      toolCallId: 'call-fg',
+      agentName: 'Wrapper',
+      step: {
+        id: 'step-done',
+        toolName: 'read',
+        status: 'done',
+        output: 'ok',
+        createdAt: '2026-11-01T00:00:01.000Z',
+        completedAt: '2026-11-01T00:00:02.000Z',
+        durationMs: 1000
+      }
+    },
+    {
+      source: 'phi',
+      type: 'agent_execution_step',
+      eventId: 'e-fg-open',
+      runId: 'run-1',
+      toolCallId: 'call-fg',
+      agentName: 'Wrapper',
+      step: {
+        id: 'step-open',
+        toolName: 'bash',
+        status: 'running',
+        createdAt: '2026-11-01T00:00:03.000Z'
+      }
+    },
+    {
+      source: 'phi',
+      type: 'agent_execution_started',
+      eventId: 'e-bg-start',
+      runId: 'run-1',
+      toolCallId: 'call-bg',
+      agentName: 'General',
+      task: 'Run background analysis',
+      createdAt: '2026-11-01T00:00:01.000Z'
+    },
+    {
+      source: 'phi',
+      type: 'agent_execution_background',
+      eventId: 'e-bg-flag',
+      runId: 'run-1',
+      toolCallId: 'call-bg',
+      agentName: 'General',
+      agentRunId: 'run_bg',
+      createdAt: '2026-11-01T00:00:02.000Z'
+    },
+    {
+      source: 'phi',
+      type: 'agent_execution_step',
+      eventId: 'e-bg-open',
+      runId: 'run-1',
+      toolCallId: 'call-bg',
+      agentName: 'General',
+      step: {
+        id: 'bg-step-open',
+        toolName: 'bash',
+        status: 'running',
+        createdAt: '2026-11-01T00:00:04.000Z'
+      }
+    }
+  ]
+
+  const cases = [
+    { type: 'run_completed', expected: 'done' as const, createdAt: '2026-11-01T00:00:10.000Z' },
+    { type: 'run_failed', expected: 'error' as const, createdAt: '2026-11-01T00:00:10.000Z' },
+    { type: 'run_interrupted', expected: 'error' as const, createdAt: '2026-11-01T00:00:10.000Z' },
+    { type: 'run_interrupted', expected: 'error' as const, createdAt: undefined }
+  ]
+
+  for (const { type, expected, createdAt } of cases) {
+    const items = chatItemsFromSessionMessages([
+      ...baseEvents,
+      {
+        source: 'phi',
+        type,
+        eventId: `e-end-${type}`,
+        runId: 'run-1',
+        ...(createdAt ? { createdAt } : {})
+      }
+    ])
+    const fg = items.find((item) => item.role === 'agent_execution' && item.id === 'call-fg')
+    const bg = items.find((item) => item.role === 'agent_execution' && item.id === 'call-bg')
+    assert.ok(fg && fg.role === 'agent_execution')
+    assert.ok(bg && bg.role === 'agent_execution')
+
+    assert.equal(fg.status, expected)
+    assert.equal(fg.steps[0]?.status, 'done')
+    assert.equal(fg.steps[0]?.durationMs, 1000)
+    assert.equal(fg.steps[1]?.status, expected)
+    if (createdAt) {
+      assert.equal(fg.completedAt, createdAt)
+      assert.equal(fg.steps[1]?.completedAt, createdAt)
+      assert.equal(fg.steps[1]?.durationMs, 7_000)
+    } else {
+      assert.equal(fg.completedAt, undefined)
+      assert.equal(fg.steps[1]?.completedAt, undefined)
+      assert.equal(fg.steps[1]?.durationMs, undefined)
+    }
+    assert.equal(
+      fg.steps.some((step) => step.status === 'running'),
+      false
+    )
+
+    assert.equal(bg.status, 'running')
+    assert.equal(bg.steps[0]?.status, 'running')
+  }
 })

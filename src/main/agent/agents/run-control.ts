@@ -45,10 +45,12 @@ export async function controlAgentRun(
   const rawActor = isRecord(params) ? params.cancelActor : undefined
   const rawReason = isRecord(params) ? params.cancelReason : undefined
   const reason = typeof rawReason === 'string' && rawReason.trim() ? rawReason.trim() : undefined
-  const cause: AgentRunCancelCause = {
-    actor: isAgentRunCancelActor(rawActor) ? rawActor : 'user',
-    ...(reason ? { reason } : {})
-  }
+  const cause: AgentRunCancelCause | undefined = isAgentRunCancelActor(rawActor)
+    ? {
+        actor: rawActor,
+        ...(reason ? { reason } : {})
+      }
+    : undefined
   registry.stop(runId, cause)
   return { ok: true }
 }

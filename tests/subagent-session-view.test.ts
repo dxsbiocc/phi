@@ -391,3 +391,58 @@ test('cancelled subagent with dangling running step renders interrupted without 
   }
   setUiLanguage('en')
 })
+
+test('AgentExecutionCard stops spinning for a dangling foreground execution in a settled turn but keeps spinning for background executions', () => {
+  setUiLanguage('en')
+  const renderCard = (overrides: Partial<AgentExecutionItem>, settled: boolean): string =>
+    renderToStaticMarkup(
+      createElement(
+        ThemeProvider,
+        { theme: createTheme() },
+        createElement(AgentExecutionCard, {
+          item: { ...item, ...overrides },
+          settled,
+          onOpen: () => undefined
+        })
+      )
+    )
+
+  const settledForeground = renderCard({ background: undefined, status: 'running' }, true)
+  assert.match(settledForeground, /data-agent-status="lost"/)
+  assert.match(settledForeground, /Interrupted/)
+  assert.doesNotMatch(settledForeground, /data-phi-agent-run-loader=/)
+
+  const unsettledForeground = renderCard({ background: undefined, status: 'running' }, false)
+  assert.match(unsettledForeground, /data-agent-status="running"/)
+  assert.match(unsettledForeground, /data-phi-agent-run-loader="true"/)
+
+  const settledBackground = renderCard({ background: true, status: 'running' }, true)
+  assert.match(settledBackground, /data-agent-status="running"/)
+  assert.match(settledBackground, /data-phi-agent-run-loader="true"/)
+  assert.match(settledBackground, /aria-label="Running in background"/)
+})
+
+test('SubagentSessionView mirrors settled foreground lost state and keeps background controls active', () => {
+  setUiLanguage('en')
+  const renderSession = (overrides: Partial<AgentExecutionItem>, settled: boolean): string =>
+    renderToStaticMarkup(
+      createElement(
+        ThemeProvider,
+        { theme: createTheme() },
+        createElement(SubagentSessionView, {
+          item: { ...item, ...overrides },
+          settled,
+          cwd: '/project'
+        })
+      )
+    )
+
+  const settledForeground = renderSession({ background: undefined, status: 'running' }, true)
+  assert.match(settledForeground, /Interrupted/)
+  assert.doesNotMatch(settledForeground, /data-phi-agent-run-loader=/)
+  assert.doesNotMatch(settledForeground, /data-phi-composer-action="stop"/)
+
+  const settledBackground = renderSession({ background: true, status: 'running' }, true)
+  assert.match(settledBackground, /data-phi-agent-run-loader="true"/)
+  assert.match(settledBackground, /data-phi-composer-action="stop"/)
+})

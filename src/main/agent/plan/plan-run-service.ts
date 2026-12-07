@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 
+import type { AgentRunCancelCause } from '../agents/registry'
 import type {
   PlanReplanParallelImpact,
   PlanRunFinishedEvent,
@@ -319,7 +320,11 @@ class PlanRunServiceImplementation<
     return this.mutateRun(phiSessionId, runId, () => this.executor.resume(runId))
   }
 
-  async stop(phiSessionId: string, runId: string): Promise<PlanRunState> {
+  async stop(
+    phiSessionId: string,
+    runId: string,
+    cause?: AgentRunCancelCause
+  ): Promise<PlanRunState> {
     this.stopAdmissions.set(phiSessionId, (this.stopAdmissions.get(phiSessionId) ?? 0) + 1)
     let admitting = true
     const releaseAdmission = (): void => {
@@ -332,7 +337,7 @@ class PlanRunServiceImplementation<
     try {
       if (this.executor.get(runId)?.sessionId !== phiSessionId)
         await this.requireActive(phiSessionId, runId)
-      const stop = this.executor.stop(runId)
+      const stop = this.executor.stop(runId, cause)
       this.dropReplanForStop(phiSessionId, runId)
       releaseAdmission()
       return await stop
@@ -693,8 +698,8 @@ class PlanRunServiceImplementation<
     await this.executor.suspendSession(phiSessionId)
   }
 
-  async interruptRunningSteps(phiSessionId: string): Promise<void> {
-    await this.executor.interruptRunningSteps(phiSessionId)
+  async interruptRunningSteps(phiSessionId: string, cause?: AgentRunCancelCause): Promise<void> {
+    await this.executor.interruptRunningSteps(phiSessionId, cause)
   }
 
   async releaseSettledLaunches(

@@ -1,6 +1,7 @@
 import { RemoteProjectFileContext } from '../../../lib/remoteProjectFileContext'
 import { useCallback, useMemo, useSyncExternalStore } from 'react'
 import type { LocalPathKind } from '../../../components/MarkdownContent'
+import { isAgentExecutionTurnSettled } from '../../../lib/chatRenderGroups'
 import type { WorkspaceSubagentTab } from '../../../lib/workspaceResourceTabs'
 import { sessionAgentEventStates, subscribeSessionEvents } from '../../../stores/sessionStore'
 import SubagentSessionView from '../SubagentSessionView'
@@ -17,13 +18,22 @@ export function SubagentSessionTabPanel({
     (listener: () => void) => subscribeSessionEvents(tab.parentStateKey, listener),
     [tab.parentStateKey]
   )
-  const snapshot = useCallback(() => {
-    const item = sessionAgentEventStates
+  const itemSnapshot = useCallback(() => {
+    const found = sessionAgentEventStates
       .get(tab.parentStateKey)
       ?.messages.find((message) => message.id === tab.itemId && message.role === 'agent_execution')
-    return item?.role === 'agent_execution' ? item : tab.initialItem
+    return found?.role === 'agent_execution' ? found : tab.initialItem
   }, [tab.parentStateKey, tab.itemId, tab.initialItem])
-  const liveItem = useSyncExternalStore(subscribe, snapshot, snapshot)
+  const settledSnapshot = useCallback(
+    () =>
+      isAgentExecutionTurnSettled(
+        sessionAgentEventStates.get(tab.parentStateKey)?.messages,
+        tab.itemId
+      ),
+    [tab.parentStateKey, tab.itemId]
+  )
+  const liveItem = useSyncExternalStore(subscribe, itemSnapshot, itemSnapshot)
+  const settled = useSyncExternalStore(subscribe, settledSnapshot, settledSnapshot)
   const item = useMemo(() => {
     if (
       liveItem !== tab.initialItem &&
@@ -52,7 +62,12 @@ export function SubagentSessionTabPanel({
   )
   return (
     <RemoteProjectFileContext.Provider value={remoteFiles}>
-      <SubagentSessionView item={item} cwd={tab.cwd} onOpenLocalPath={onOpenLocalPath} />
+      <SubagentSessionView
+        item={item}
+        settled={settled}
+        cwd={tab.cwd}
+        onOpenLocalPath={onOpenLocalPath}
+      />
     </RemoteProjectFileContext.Provider>
   )
 }

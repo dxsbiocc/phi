@@ -11,6 +11,7 @@ export type {
   PhiAgentEventSummary,
   PhiMessageUpdateSummary
 } from './event-types'
+import type { AgentRunCancelActor } from '../../../shared/agentRunNotice'
 import type {
   AutoCompactionDefaults,
   AutoCompactionOverrides,
@@ -645,7 +646,12 @@ export interface PhiEngine {
       signal?: AbortSignal
     ): Promise<unknown>
     steer(params: { sessionId: string; runId: string; message?: string }): Promise<unknown>
-    stop(params: { sessionId: string; runId: string }): Promise<unknown>
+    stop(params: {
+      sessionId: string
+      runId: string
+      cancelActor?: AgentRunCancelActor
+      cancelReason?: string
+    }): Promise<unknown>
   }
   shellJobs: {
     list(params: Record<string, never>): Promise<unknown>

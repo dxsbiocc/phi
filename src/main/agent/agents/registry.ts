@@ -205,24 +205,23 @@ function isFailedAttemptSnapshot(snapshot: AgentRunSnapshot): boolean {
   )
 }
 
-function summarizePriorFailure(record: RunRecord, researchQuestion?: string): string | undefined {
+function summarizeResearchFailure(record: RunRecord, researchQuestion: string): string {
   const { snapshot } = record
-  if (researchQuestion !== undefined) {
-    if (snapshot.report && record.input.researchQuestion === researchQuestion) {
-      const handoff = readScientificHandoff(
-        snapshot.report,
-        researchQuestion,
-        snapshot.reportStatus
-      )
-      if (handoff.structured) {
-        const parsed = JSON.parse(handoff.text) as { answer?: string; rationale?: string }
-        const detail = [parsed.answer, parsed.rationale].filter(Boolean).join(' ')
-        if (detail) return detail.slice(0, PRIOR_FAILURE_LINE_MAX_CHARS)
-      }
+  if (snapshot.report && record.input.researchQuestion === researchQuestion) {
+    const handoff = readScientificHandoff(snapshot.report, researchQuestion, snapshot.reportStatus)
+    if (handoff.structured) {
+      const parsed = JSON.parse(handoff.text) as { answer?: string; rationale?: string }
+      const detail = [parsed.answer, parsed.rationale].filter(Boolean).join(' ')
+      if (detail) return detail.slice(0, PRIOR_FAILURE_LINE_MAX_CHARS)
     }
-    const safeErr = summarizeSpecialistRuntimeError(snapshot.error)
-    return safeErr ?? 'Previous attempt did not produce a valid verified scientific handoff.'
   }
+  const safeErr = summarizeSpecialistRuntimeError(snapshot.error)
+  return safeErr ?? 'Previous attempt did not produce a valid verified scientific handoff.'
+}
+
+function summarizePriorFailure(record: RunRecord, researchQuestion?: string): string | undefined {
+  if (researchQuestion !== undefined) return summarizeResearchFailure(record, researchQuestion)
+  const { snapshot } = record
   const raw = (snapshot.error || snapshot.report || '').replace(/\s+/g, ' ').trim()
   if (!raw) return undefined
   return raw.length > PRIOR_FAILURE_LINE_MAX_CHARS
@@ -471,7 +470,7 @@ export class AgentRunRegistry {
     const record = this.runs.get(id)
     if (!record || isFinalAgentRunState(record.snapshot.state)) return false
 
-    if (cause && !record.cancelCause && !record.controller.signal.aborted) {
+    if (cause && !record.cancelCause) {
       record.cancelCause = cause
     }
 

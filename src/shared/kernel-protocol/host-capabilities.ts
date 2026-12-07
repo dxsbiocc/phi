@@ -1168,6 +1168,7 @@ export const KERNEL_HOST_CAPABILITY_REGISTRY = {
           .object({
             id: boundedIdSchema,
             agent: nonEmptyStringSchema,
+            displayName: nonEmptyStringSchema.max(512).optional(),
             toolCallId: boundedIdSchema.optional()
           })
           .strict(),

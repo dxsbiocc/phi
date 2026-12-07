@@ -141,7 +141,7 @@ function hostRunSnapshot(
   if (!hasValidHostRunFields(value)) {
     return { id, state: 'error', origin: 'host', error: 'Invalid completion from agent runtime' }
   }
-  const state = value.state as AgentRunSnapshot['state']
+  const state = value.state as AgentRunFinishedEvent['state']
   const report = optionalString(value, 'report')
   const error = optionalString(value, 'error')
   const reportStatus = REPORT_STATUSES.has(value.reportStatus as AgentReportStatus)
@@ -165,7 +165,8 @@ function hostRunSnapshot(
     ...(report ? { report: redact(report) } : {}),
     ...(reportStatus ? { reportStatus } : {}),
     ...(missingInputs ? { missingInputs } : {}),
-    ...(error ? { error: redact(error) } : {})
+    ...(error ? { error: redact(error) } : {}),
+    ...parseCancelAttribution(value, state, redact)
   }
 }
 

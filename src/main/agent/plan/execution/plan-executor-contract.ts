@@ -6,6 +6,7 @@ import type {
   PlanStepReportSummary,
   PlanStepVerificationResult
 } from '../../../../shared/planRunTypes'
+import type { AgentRunCancelCause } from '../../agents/registry'
 import type { StepOutcome, StepRunner } from './step-runner'
 
 export type Awaitable<T> = T | Promise<T>
@@ -64,7 +65,7 @@ export interface PlanExecutor {
   start(spec: PlanSpec, sessionId: string, assertCurrent?: () => void): Promise<PlanRunState>
   pause(runId: string): Promise<PlanRunState>
   resume(runId: string): Promise<PlanRunState>
-  stop(runId: string): Promise<PlanRunState>
+  stop(runId: string, cause?: AgentRunCancelCause): Promise<PlanRunState>
   retryStep(
     runId: string,
     stepId: string,
@@ -77,7 +78,7 @@ export interface PlanExecutor {
   /** Stops launches for a session whose runtime is shutting down. */
   suspendSession(sessionId: string): Promise<void>
   /** Pauses plans for cancellation and keeps durable child ownership until confirmed terminal. */
-  interruptRunningSteps(sessionId: string): Promise<void>
+  interruptRunningSteps(sessionId: string, cause?: AgentRunCancelCause): Promise<void>
   /** Records that an unknown launch provably has no live child, making it interrupted. */
   confirmLaunchQuiescent(runId: string, stepId: string, requestId: string): Promise<PlanRunState>
   reconcileRequestedStop(

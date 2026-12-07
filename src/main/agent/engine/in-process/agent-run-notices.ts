@@ -388,14 +388,15 @@ export function subscribeToAgentRunNotices(options: {
     },
     onStep: (run, step) => {
       if (!run.background || isHostRun(run)) return
+      const displayName = run.displayName ? agentRunDisplayName(run).trim().slice(0, 512) : ''
       enqueue(run.id, () =>
         options.requestHost(AGENT_RUN_HOST_METHODS.step, {
           originSessionId: options.sessionId,
           run: {
             id: run.id,
             agent: run.agent,
-            ...(run.displayName ? { displayName: agentRunDisplayName(run) } : {}),
-            toolCallId: run.toolCallId
+            ...(displayName ? { displayName } : {}),
+            ...(run.toolCallId ? { toolCallId: run.toolCallId } : {})
           },
           step
         })

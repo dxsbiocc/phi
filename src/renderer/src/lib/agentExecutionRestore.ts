@@ -233,12 +233,39 @@ export function mergeAgentStep(
   }
 }
 
+export function terminalToolStatusForRunEvent(eventType?: string): 'done' | 'error' | null {
+  if (eventType === 'run_completed') return 'done'
+  if (eventType === 'run_failed' || eventType === 'run_interrupted') return 'error'
+  return null
+}
+
+export function finalizeRunningChatItem<
+  T extends Extract<ChatItem, { role: 'tool' | 'wrapper_plan' | 'agent_execution' }>
+>(item: T, status: 'done' | 'error', completedAt?: string, durationMs?: number): T {
+  const completed = {
+    status,
+    ...completedAtField(completedAt),
+    ...(durationMs !== undefined ? { durationMs } : {})
+  }
+  if (item.role === 'agent_execution') {
+    return {
+      ...item,
+      ...completed,
+      steps: settleOpenAgentSteps(item.steps, completedAt, status)
+    }
+  }
+  return {
+    ...item,
+    ...completed
+  }
+}
+
 export function settleOpenAgentSteps(
   steps: AgentExecutionStep[],
   completedAt?: string,
   terminalStatus: 'done' | 'error' = 'error'
 ): AgentExecutionStep[] {
-  if (!steps.some((step) => step.status === 'running')) return steps
+  if (!Array.isArray(steps) || !steps.some((step) => step.status === 'running')) return steps
   return steps.map((step) => {
     if (step.status !== 'running') return step
     const stepCompletedAt = step.completedAt ?? completedAt

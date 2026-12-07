@@ -1,3 +1,5 @@
+import type { AgentRunCancelActor } from '../../../shared/agentRunNotice'
+import type { AgentRunCancelCause } from '../agents/registry'
 import type { AgentRunCompletion, AgentRunCompletions } from './execution/agent-run-completions'
 import type { PlanExecutorClock, PlanExecutorIds } from './execution/plan-executor'
 import type { RemotePlanWorkspaceTarget } from './execution/workspace-step-verifier'
@@ -42,7 +44,12 @@ export interface PlanRunServiceDependencies<StoredEvent extends Record<string, u
         task: string
         requestId?: string
       }): Promise<{ runId: string }>
-      stop(params: { sessionId: string; runId: string }): Promise<unknown>
+      stop(params: {
+        sessionId: string
+        runId: string
+        cancelActor?: AgentRunCancelActor
+        cancelReason?: string
+      }): Promise<unknown>
     }
   }
   resolveRuntimeSessionId(phiSessionId: string): string | null
@@ -84,7 +91,7 @@ export interface PlanRunService {
   get(phiSessionId: string, runId: string): Promise<PlanRunState | null>
   pause(phiSessionId: string, runId: string): Promise<PlanRunState>
   resume(phiSessionId: string, runId: string): Promise<PlanRunState>
-  stop(phiSessionId: string, runId: string): Promise<PlanRunState>
+  stop(phiSessionId: string, runId: string, cause?: AgentRunCancelCause): Promise<PlanRunState>
   retryStep(
     phiSessionId: string,
     runId: string,
@@ -127,7 +134,7 @@ export interface PlanRunService {
   /** Prevents new launches while the session runtime is shutting down. */
   suspendSession(phiSessionId: string): Promise<void>
   /** Pauses running/launching steps while still awaiting terminal confirmation. */
-  interruptRunningSteps(phiSessionId: string): Promise<void>
+  interruptRunningSteps(phiSessionId: string, cause?: AgentRunCancelCause): Promise<void>
   /** After recovery, releases unknown launches whose request is proven settled. */
   releaseSettledLaunches(
     phiSessionId: string,

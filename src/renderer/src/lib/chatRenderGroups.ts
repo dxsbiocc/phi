@@ -408,6 +408,22 @@ export function groupProcessingItems(items: ProcessingItem[]): RenderGroup[] {
   return groupConsecutiveTools(items)
 }
 
+export function isAgentExecutionTurnSettled(
+  messages: readonly ChatItem[] | undefined,
+  itemId: string
+): boolean {
+  if (!messages?.length) return false
+  const index = messages.findLastIndex(
+    (item) => item.role === 'agent_execution' && item.id === itemId
+  )
+  if (index < 0) return false
+  let start = index
+  while (start > 0 && messages[start - 1]?.role !== 'user') start -= 1
+  let end = index + 1
+  while (end < messages.length && messages[end]?.role !== 'user') end += 1
+  return turnRunTiming(messages.slice(start, end)).settled
+}
+
 export function processingGroupStatus(
   items: ProcessingItem[],
   isActive: boolean,
@@ -416,7 +432,13 @@ export function processingGroupStatus(
   if (isActive) return 'running'
   const settled = options?.settled === true
   for (const item of items) {
-    if (item.role === 'agent_execution' && item.status === 'running') return 'running'
+    if (
+      item.role === 'agent_execution' &&
+      item.status === 'running' &&
+      (!settled || item.background)
+    ) {
+      return 'running'
+    }
     if (!settled && item.role === 'tool' && item.status === 'running') return 'running'
   }
   return null

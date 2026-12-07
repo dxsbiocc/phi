@@ -4,6 +4,7 @@ import test from 'node:test'
 import {
   activeProcessingGroupIndex,
   groupMessages,
+  isAgentExecutionTurnSettled,
   processingGroupStatus,
   processingStatusText,
   type ProcessingItem
@@ -1136,4 +1137,112 @@ test('settled main-chat turns with a still-running background agent execution st
   assert.ok(group && group.kind === 'processing-group')
   assert.equal(group.settled, true)
   assert.equal(processingGroupStatus(group.items, false, { settled: group.settled }), 'running')
+})
+
+test('settled main-chat turns ignore dangling running foreground agent executions while unsettled turns keep them running', () => {
+  for (const background of [undefined, false] as const) {
+    const fgAgent: ChatItem = {
+      id: 'agent-fg',
+      role: 'agent_execution',
+      agentName: 'General',
+      task: 'Foreground task',
+      argsPreview: 'Foreground task',
+      argsJson: '{}',
+      status: 'running',
+      ...(background !== undefined ? { background } : {}),
+      steps: []
+    }
+    const settledGroups = groupMessages([
+      { id: 'user-1', role: 'user', content: '执行前台委派' },
+      {
+        id: 'run-1-start',
+        role: 'run',
+        event: 'started',
+        runId: 'run-1',
+        createdAt: '2026-12-06T00:00:00.000Z'
+      },
+      fgAgent,
+      {
+        id: 'run-1-end',
+        role: 'run',
+        event: 'interrupted',
+        runId: 'run-1',
+        createdAt: '2026-12-06T00:00:10.000Z'
+      }
+    ])
+    const settledGroup = settledGroups.find((candidate) => candidate.kind === 'processing-group')
+    assert.ok(settledGroup && settledGroup.kind === 'processing-group')
+    assert.equal(settledGroup.settled, true)
+    assert.equal(
+      processingGroupStatus(settledGroup.items, false, { settled: settledGroup.settled }),
+      null
+    )
+    assert.equal(processingGroupStatus(settledGroup.items, false, { settled: false }), 'running')
+    assert.equal(
+      isAgentExecutionTurnSettled(
+        [
+          { id: 'user-1', role: 'user', content: '执行前台委派' },
+          {
+            id: 'run-1-start',
+            role: 'run',
+            event: 'started',
+            runId: 'run-1',
+            createdAt: '2026-12-06T00:00:00.000Z'
+          },
+          fgAgent,
+          {
+            id: 'run-1-end',
+            role: 'run',
+            event: 'interrupted',
+            runId: 'run-1',
+            createdAt: '2026-12-06T00:00:10.000Z'
+          },
+          { id: 'user-2', role: 'user', content: '下一轮还在运行' },
+          {
+            id: 'run-2-start',
+            role: 'run',
+            event: 'started',
+            runId: 'run-2',
+            createdAt: '2026-12-06T00:00:20.000Z'
+          },
+          { ...fgAgent, id: 'agent-fg-active' }
+        ],
+        'agent-fg'
+      ),
+      true
+    )
+    assert.equal(
+      isAgentExecutionTurnSettled(
+        [
+          { id: 'user-1', role: 'user', content: '执行前台委派' },
+          {
+            id: 'run-1-start',
+            role: 'run',
+            event: 'started',
+            runId: 'run-1',
+            createdAt: '2026-12-06T00:00:00.000Z'
+          },
+          fgAgent,
+          {
+            id: 'run-1-end',
+            role: 'run',
+            event: 'interrupted',
+            runId: 'run-1',
+            createdAt: '2026-12-06T00:00:10.000Z'
+          },
+          { id: 'user-2', role: 'user', content: '下一轮还在运行' },
+          {
+            id: 'run-2-start',
+            role: 'run',
+            event: 'started',
+            runId: 'run-2',
+            createdAt: '2026-12-06T00:00:20.000Z'
+          },
+          { ...fgAgent, id: 'agent-fg-active' }
+        ],
+        'agent-fg-active'
+      ),
+      false
+    )
+  }
 })

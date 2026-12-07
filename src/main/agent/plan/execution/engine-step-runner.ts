@@ -1,3 +1,5 @@
+import type { AgentRunCancelActor } from '../../../../shared/agentRunNotice'
+import type { AgentRunCancelCause } from '../../agents/registry'
 import { parseAgentReport, type AgentReport } from '../../agents/report'
 import type { AgentRunCompletion, AgentRunCompletions } from './agent-run-completions'
 import type { StepOutcome, StepRunHandle, StepRunner, StepRunnerStartInput } from './step-runner'
@@ -11,7 +13,12 @@ interface EngineAgentRuns {
     researchQuestion?: string
     requestId?: string
   }): Promise<{ runId: string }>
-  stop(params: { sessionId: string; runId: string }): Promise<unknown>
+  stop(params: {
+    sessionId: string
+    runId: string
+    cancelActor?: AgentRunCancelActor
+    cancelReason?: string
+  }): Promise<unknown>
 }
 
 export interface EngineStepRunnerDependencies {
@@ -56,9 +63,22 @@ class EngineStepRunner implements StepRunner {
     return runtimeSessionId
   }
 
-  private async stopRuntimeRun(runtimeSessionId: string, runId: string): Promise<void> {
+  private async stopRuntimeRun(
+    runtimeSessionId: string,
+    runId: string,
+    cause?: AgentRunCancelCause
+  ): Promise<void> {
     try {
-      await this.deps.engine.agentRuns.stop({ sessionId: runtimeSessionId, runId })
+      await this.deps.engine.agentRuns.stop({
+        sessionId: runtimeSessionId,
+        runId,
+        ...(cause
+          ? {
+              cancelActor: cause.actor,
+              ...(cause.reason ? { cancelReason: cause.reason } : {})
+            }
+          : {})
+      })
     } catch (error) {
       if (!isFinishedStopError(error)) throw error
     }
@@ -86,8 +106,8 @@ class EngineStepRunner implements StepRunner {
     }
   }
 
-  async stop(phiSessionId: string, runId: string): Promise<void> {
-    await this.stopRuntimeRun(this.runtimeSessionId(phiSessionId), runId)
+  async stop(phiSessionId: string, runId: string, cause?: AgentRunCancelCause): Promise<void> {
+    await this.stopRuntimeRun(this.runtimeSessionId(phiSessionId), runId, cause)
   }
 
   observe(phiSessionId: string, runId: string): StepRunHandle {
@@ -98,7 +118,7 @@ class EngineStepRunner implements StepRunner {
     return {
       runId,
       done: this.deps.completions.expect(runtimeSessionId, runId).then(completionOutcome),
-      requestStop: () => this.stopRuntimeRun(runtimeSessionId, runId),
+      requestStop: (cause) => this.stopRuntimeRun(runtimeSessionId, runId, cause),
       observe: () => this.observeInRuntime(runtimeSessionId, runId)
     }
   }

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
+import { AgentRunRegistry } from '../src/main/agent/agents/registry'
+import { subscribeToAgentRunNotices } from '../src/main/agent/engine/in-process/agent-run-notices'
 import {
   KERNEL_HOST_CAPABILITIES,
   PHI_KERNEL_PROTOCOL_VERSION,
@@ -363,4 +365,67 @@ test('environment diagnose, build, and setupWsl capabilities validate worker req
     { platform: 'darwin' }
   )
   assert.equal(wslDef.result.safeParse(wslResult).success, true)
+})
+
+test('agentRun.step capability schema accepts displayName emitted by subscribeToAgentRunNotices', async () => {
+  const stepSchema = KERNEL_HOST_CAPABILITY_REGISTRY['agentRun.step'].params
+  const emitted: Array<{ method: string; params: unknown }> = []
+  const registry = new AgentRunRegistry()
+  const unsubscribe = subscribeToAgentRunNotices({
+    registry,
+    sessionId: 'runtime-1',
+    requestHost: async (method, params) => {
+      emitted.push({ method, params })
+      return { ok: true }
+    }
+  })
+
+  try {
+    const generalRun = registry.launch({
+      agent: 'General',
+      displayName: 'Alpha',
+      task: 'Inspect workspace',
+      background: true,
+      toolCallId: 'call-general',
+      runner: async ({ onToolStep }) => {
+        onToolStep?.({ id: 'step-1', toolName: 'read', status: 'running', args: { path: 'a.txt' } })
+        return { text: 'done', toolCalls: 1 }
+      }
+    })
+    const specialistRun = registry.launch({
+      agent: 'Wrapper',
+      task: 'Run qc',
+      background: true,
+      runner: async ({ onToolStep }) => {
+        onToolStep?.({ id: 'step-2', toolName: 'bash', status: 'done', output: 'ok' })
+        return { text: 'done', toolCalls: 1 }
+      }
+    })
+    await Promise.all([generalRun.done, specialistRun.done])
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  } finally {
+    unsubscribe()
+  }
+
+  const stepNotices = emitted.filter((entry) => entry.method === 'agentRun.step')
+  assert.equal(stepNotices.length, 2)
+  for (const notice of stepNotices) {
+    assert.equal(stepSchema.safeParse(notice.params).success, true)
+  }
+  assert.equal(
+    (stepNotices[0]!.params as { run: { displayName?: string } }).run.displayName,
+    'Alpha'
+  )
+  assert.equal(
+    'toolCallId' in (stepNotices[1]!.params as { run: Record<string, unknown> }).run,
+    false
+  )
+  assert.equal(
+    stepSchema.safeParse({
+      originSessionId: 'runtime-1',
+      run: { id: 'run_1', agent: 'General', displayName: 'Alpha', extraField: true },
+      step: { id: 'step-1', toolName: 'read', status: 'running' }
+    }).success,
+    false
+  )
 })

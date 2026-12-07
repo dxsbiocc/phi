@@ -364,6 +364,13 @@ export const planRunsReplanResultSchema = z
 export const planRunsStopParamsSchema = z.object({ runId: nonEmptyIdSchema }).strict()
 export const planRunsStopResultSchema = planRunStateSchema
 
+export const agentRunCancelActorSchema = z.enum([
+  'user',
+  'main_agent',
+  'session_abort',
+  'session_dispose',
+  'parent_signal'
+])
 export const agentRunStateSchema = z.enum([
   'accepted',
   'started',
@@ -391,6 +398,8 @@ export const agentRunSnapshotSchema = z
     reportStatus: z.enum(['completed', 'partial', 'not_found', 'blocked', 'failed']).optional(),
     missingInputs: z.array(z.string()).optional(),
     error: z.string().optional(),
+    cancelActor: agentRunCancelActorSchema.optional(),
+    cancelReason: z.string().max(240).optional(),
     lastStep: z.string().optional(),
     reported: z.boolean().optional(),
     toolCallId: nonEmptyIdSchema.optional()
@@ -436,7 +445,13 @@ export const agentRunsSteerParamsSchema = z
   })
   .strict()
 export const agentRunsSteerResultSchema = z.object({ ok: z.literal(true) }).strict()
-export const agentRunsStopParamsSchema = z.object({ runId: nonEmptyIdSchema }).strict()
+export const agentRunsStopParamsSchema = z
+  .object({
+    runId: nonEmptyIdSchema,
+    cancelActor: agentRunCancelActorSchema.optional(),
+    cancelReason: z.string().max(1024).optional()
+  })
+  .strict()
 export const agentRunsStopResultSchema = z.object({ ok: z.boolean() }).strict()
 
 export const planRunUpdatedPayloadSchema = z

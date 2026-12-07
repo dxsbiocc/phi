@@ -1213,12 +1213,17 @@ test('cancellation attribution records actor and trimmed bounded reason across a
   assert.ok(mainSnap.cancelReason && mainSnap.cancelReason.length <= 240)
   assert.match(mainSnap.cancelReason, /^superseded by new analysis/)
 
-  // 2. controlAgentRun defaults to 'user', accepts valid actor/reason, falls back to 'user' on unknown actor
-  const runUser = launch(registry, control.runner, { background: true })
+  // 2. controlAgentRun never fabricates 'user' when cancelActor is omitted or invalid, and preserves valid actor/reason
+  const runOmittedActor = launch(registry, control.runner, { background: true })
+  const runExplicitUser = launch(registry, control.runner, { background: true })
   const runSessionAbort = launch(registry, control.runner, { background: true })
   const runInvalidActor = launch(registry, control.runner, { background: true })
   await tick()
-  await controlAgentRun(registry, 'stop', { runId: runUser.id })
+  await controlAgentRun(registry, 'stop', {
+    runId: runOmittedActor.id,
+    cancelReason: 'orphan reason'
+  })
+  await controlAgentRun(registry, 'stop', { runId: runExplicitUser.id, cancelActor: 'user' })
   await controlAgentRun(registry, 'stop', {
     runId: runSessionAbort.id,
     cancelActor: 'session_abort',
@@ -1229,13 +1234,15 @@ test('cancellation attribution records actor and trimmed bounded reason across a
     cancelActor: 'bogus_actor',
     cancelReason: '  '
   })
-  assert.equal((await runUser.done).cancelActor, 'user')
-  assert.equal((await runUser.done).cancelReason, undefined)
+  assert.equal((await runOmittedActor.done).cancelActor, undefined)
+  assert.equal((await runOmittedActor.done).cancelReason, undefined)
+  assert.equal((await runExplicitUser.done).cancelActor, 'user')
+  assert.equal((await runExplicitUser.done).cancelReason, undefined)
   const abortSnap = await runSessionAbort.done
   assert.equal(abortSnap.cancelActor, 'session_abort')
   assert.equal(abortSnap.cancelReason, 'user hit stop')
   const fallbackSnap = await runInvalidActor.done
-  assert.equal(fallbackSnap.cancelActor, 'user')
+  assert.equal(fallbackSnap.cancelActor, undefined)
   assert.equal(fallbackSnap.cancelReason, undefined)
 
   // 3. stopAll propagates session_abort / session_dispose
@@ -1251,7 +1258,7 @@ test('cancellation attribution records actor and trimmed bounded reason across a
   ac.abort()
   assert.equal((await runParent.done).cancelActor, 'parent_signal')
 
-  // 5. first stop wins if called twice before settlement
+  // 5. first explicit cause wins, while an unattributed stop does not block a subsequent explicit cause before settlement
   let finishSlowAbort!: () => void
   const slowAbort = new Promise<void>((resolve) => {
     finishSlowAbort = resolve
@@ -1267,16 +1274,36 @@ test('cancellation attribution records actor and trimmed bounded reason across a
     },
     { background: true }
   )
+  let finishSlowUnattributed!: () => void
+  const slowUnattributed = new Promise<void>((resolve) => {
+    finishSlowUnattributed = resolve
+  })
+  const runUnattributedFirst = launch(
+    registry,
+    async ({ signal }) => {
+      await new Promise<void>((resolve) =>
+        signal?.addEventListener('abort', () => resolve(), { once: true })
+      )
+      await slowUnattributed
+      throw new AgentCancelledError('Wrapper')
+    },
+    { background: true }
+  )
   await tick()
   assert.equal(registry.stop(runFirstWins.id, { actor: 'user', reason: 'clicked stop' }), true)
   assert.equal(
     registry.stop(runFirstWins.id, { actor: 'session_dispose', reason: 'closing' }),
     true
   )
+  await controlAgentRun(registry, 'stop', { runId: runUnattributedFirst.id })
+  registry.stopAll({ actor: 'session_abort' })
   finishSlowAbort()
+  finishSlowUnattributed()
   const firstWinsSnap = await runFirstWins.done
   assert.equal(firstWinsSnap.cancelActor, 'user')
   assert.equal(firstWinsSnap.cancelReason, 'clicked stop')
+  const unattributedThenAbortSnap = await runUnattributedFirst.done
+  assert.equal(unattributedThenAbortSnap.cancelActor, 'session_abort')
 })
 
 test('leader prompt guides conservative agent_stop usage with a concise reason', () => {

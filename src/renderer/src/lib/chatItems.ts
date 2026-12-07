@@ -25,7 +25,9 @@ import {
   applyAgentCompletedTimelineEvent,
   applyAgentNamedTimelineEvent,
   applyAgentSteeredTimelineEvent,
-  applyAgentStepTimelineEvent
+  applyAgentStepTimelineEvent,
+  finalizeRunningChatItem,
+  terminalToolStatusForRunEvent
 } from './agentExecutionRestore'
 import { messagesForUserRetryTarget } from './chatRetry'
 import {
@@ -219,12 +221,6 @@ function runIdField(runId?: unknown): { runId: string } | Record<string, never> 
   return typeof runId === 'string' && runId ? { runId } : {}
 }
 
-function terminalToolStatusForRunEvent(type: string | undefined): 'done' | 'error' | null {
-  if (type === 'run_completed') return 'done'
-  if (type === 'run_failed' || type === 'run_interrupted') return 'error'
-  return null
-}
-
 function finalizeRestoredRunningToolsForRun(
   state: RestoreState,
   event: { type?: string; runId?: string; createdAt?: string }
@@ -238,13 +234,12 @@ function finalizeRestoredRunningToolsForRun(
       state.runIndex.track(index)
       continue
     }
-    const durationMs = durationBetween(item.createdAt, event.createdAt)
-    state.items[index] = {
-      ...item,
+    state.items[index] = finalizeRunningChatItem(
+      item,
       status,
-      ...completedAtField(event.createdAt),
-      ...(durationMs !== undefined ? { durationMs } : {})
-    }
+      event.createdAt,
+      durationBetween(item.createdAt, event.createdAt)
+    )
   }
 }
 
@@ -364,6 +359,8 @@ type RestoreState = {
   items: ChatItem[]
   runIndex: RestoredRunIndex
   toolCallIndexById: Map<string, number>
+  discardedToolCallRuns: Map<string, string | undefined>
+  discardedRunIds: Set<string>
   duplicateTextCounts: Map<string, number>
   phiToolCallIds: Set<string>
   runtimeToolRecovery: RuntimeToolRecovery
@@ -484,23 +481,59 @@ function removeRestoreRows(state: RestoreState, from: number, count: number): vo
   state.runIndex.rebuild()
 }
 
+function recordDiscardedRetryItems(
+  state: RestoreState,
+  from: number,
+  retryRunId: string | undefined
+): void {
+  for (let index = from; index < state.items.length; index += 1) {
+    const item = state.items[index]
+    const runId = 'runId' in item && typeof item.runId === 'string' ? item.runId : undefined
+    if (runId && runId !== retryRunId) state.discardedRunIds.add(runId)
+  }
+  for (const [id, index] of state.toolCallIndexById) {
+    if (index < from) continue
+    const item = state.items[index]
+    const runId = item && 'runId' in item && typeof item.runId === 'string' ? item.runId : undefined
+    state.discardedToolCallRuns.set(id, runId)
+  }
+}
+
+function isDiscardedToolEvent(
+  state: RestoreState,
+  toolCallId: string,
+  runId: string | undefined,
+  kind: 'started' | 'completed'
+): boolean {
+  if (runId && state.discardedRunIds.has(runId)) return true
+  if (!state.discardedToolCallRuns.has(toolCallId)) return false
+  const discardedRunId = state.discardedToolCallRuns.get(toolCallId)
+  const matchesDiscarded =
+    kind === 'completed'
+      ? !discardedRunId || !runId || discardedRunId === runId
+      : Boolean(discardedRunId && runId && discardedRunId === runId)
+  if (matchesDiscarded) return true
+  state.discardedToolCallRuns.delete(toolCallId)
+  return false
+}
+
 function appendPhiRunLifecycle(state: RestoreState, message: RestoredSessionMessage): void {
   const lifecycleItem = runLifecycleItemFromPhiTimelineEvent(message)
-  if (!lifecycleItem) return
+  const terminalStatus = terminalToolStatusForRunEvent(message.type)
+  if (!lifecycleItem && !terminalStatus) return
+  const runId = lifecycleItem?.runId ?? message.runId
   if (
-    lifecycleItem.event !== 'started' &&
-    state.runIndex.hasDeploymentProgress(lifecycleItem.runId)
+    (lifecycleItem ? lifecycleItem.event !== 'started' : Boolean(terminalStatus)) &&
+    state.runIndex.hasDeploymentProgress(runId)
   ) {
-    const at = state.items.findIndex(
-      (item) => item.id === deploymentProgressId(lifecycleItem.runId)
-    )
+    const at = state.items.findIndex((item) => item.id === deploymentProgressId(runId))
     if (at >= 0) {
       state.items.splice(at, 1)
       removeRestoreRows(state, at, 1)
     }
   }
-  finalizeRestoredRunningToolsForRun(state, message)
-  state.items.push(lifecycleItem)
+  if (terminalStatus) finalizeRestoredRunningToolsForRun(state, message)
+  if (lifecycleItem) state.items.push(lifecycleItem)
 }
 
 function applyPhiAgentExecutionEvent(
@@ -573,6 +606,12 @@ function appendPhiToolCallStarted(state: RestoreState, message: RestoredSessionM
   const existingIndex = state.toolCallIndexById.get(message.toolCallId)
   const existing = existingIndex !== undefined ? state.items[existingIndex] : undefined
   if (
+    existingIndex === undefined &&
+    isDiscardedToolEvent(state, message.toolCallId, message.runId, 'started')
+  ) {
+    return true
+  }
+  if (
     existing?.role === 'agent_execution' &&
     (!existing.runId || !message.runId || existing.runId === message.runId)
   )
@@ -634,33 +673,49 @@ function completedPhiToolItemFromMessage(
   }
 }
 
+function completeExistingPhiToolItem(
+  state: RestoreState,
+  index: number,
+  current: ToolCallItem,
+  message: RestoredSessionMessage,
+  outputArtifact: ReturnType<typeof toolOutputArtifactFrom>
+): void {
+  const durationMs = durationBetween(current.createdAt, message.createdAt)
+  state.items[index] = {
+    ...current,
+    output: message.output ?? current.output,
+    outputPath: message.outputPath ?? outputArtifact?.path,
+    outputBytes: message.outputBytes ?? outputArtifact?.bytes,
+    outputTruncated: message.outputTruncated,
+    outputArtifact,
+    ...restoredStructuredToolDetails(
+      current,
+      { details: message.details },
+      message.isError,
+      message.args,
+      latestTodoSnapshot(state.items.slice(0, index))
+    ),
+    status: message.isError ? 'error' : 'done',
+    ...completedAtField(message.createdAt),
+    ...optionalField('durationMs', durationMs)
+  }
+  state.runIndex.track(index)
+}
+
 function applyPhiToolCallCompleted(state: RestoreState, message: RestoredSessionMessage): boolean {
   if (typeof message.toolCallId !== 'string') return false
   const index = state.toolCallIndexById.get(message.toolCallId)
+  if (
+    index === undefined &&
+    isDiscardedToolEvent(state, message.toolCallId, message.runId, 'completed')
+  ) {
+    return true
+  }
   const outputArtifact = toolOutputArtifactFrom(message.outputArtifact)
   if (index !== undefined) {
     const current = state.items[index]
     if (current?.role === 'tool') {
-      const durationMs = durationBetween(current.createdAt, message.createdAt)
-      state.items[index] = {
-        ...current,
-        output: message.output ?? current.output,
-        outputPath: message.outputPath ?? outputArtifact?.path,
-        outputBytes: message.outputBytes ?? outputArtifact?.bytes,
-        outputTruncated: message.outputTruncated,
-        outputArtifact,
-        ...restoredStructuredToolDetails(
-          current,
-          { details: message.details },
-          message.isError,
-          message.args,
-          latestTodoSnapshot(state.items.slice(0, index))
-        ),
-        status: message.isError ? 'error' : 'done',
-        ...completedAtField(message.createdAt),
-        ...optionalField('durationMs', durationMs)
-      }
-      state.runIndex.track(index)
+      completeExistingPhiToolItem(state, index, current, message, outputArtifact)
     }
   } else {
     const newIndex = state.items.length
@@ -702,6 +757,7 @@ function applyPhiUserRetry(state: RestoreState, message: RestoredSessionMessage)
   })
   if (nextItems !== state.items) {
     const removed = state.items.length - nextItems.length
+    recordDiscardedRetryItems(state, nextItems.length, message.runId)
     state.items.length = nextItems.length
     // Retry preserves the prefix and can edit only its final user row.
     state.items[nextItems.length - 1] = nextItems[nextItems.length - 1]
@@ -792,10 +848,8 @@ function appendPhiTimelineMessage(state: RestoreState, message: RestoredSessionM
       : -1
     const beforeLength = state.items.length
     if (applyRemoteKernelDeploymentProgress(state.items, message)) {
-      if (at >= 0) {
-        if (state.items.length < beforeLength) removeRestoreRows(state, at, 1)
-        else state.runIndex.track(at)
-      }
+      if (at >= 0 && state.items.length < beforeLength) removeRestoreRows(state, at, 1)
+      else if (at >= 0) state.runIndex.track(at)
       return
     }
   }
@@ -906,6 +960,8 @@ export function chatItemsFromSessionMessages(messages: unknown[]): ChatItem[] {
     items,
     runIndex: new RestoredRunIndex(items),
     toolCallIndexById: new Map(),
+    discardedToolCallRuns: new Map(),
+    discardedRunIds: new Set(),
     duplicateTextCounts: coverage.duplicateTextCounts,
     phiToolCallIds: coverage.phiToolCallIds,
     runtimeToolRecovery: recoverMissingRuntimeTools(

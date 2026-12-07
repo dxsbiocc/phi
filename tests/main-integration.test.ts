@@ -4962,6 +4962,10 @@ async function harness(
     './local-file-previews',
     './team-pack-desktop',
     '../shared/hostAgentExecution',
+    '../shared/agentRunNotice',
+    '../shared/wrapperRunNotice',
+    '../shared/wrapperResearchQcTypes',
+    '../shared/agentAvatar',
     '../shared/presentedFileTypes',
     '../shared/kernel-protocol/deliverable-limits',
     '../shared/planRunTypes',
@@ -15445,7 +15449,10 @@ test('main IPC: the card’s steer and stop reach the run in the agent worker', 
       method: 'agentRun.steer',
       params: { sessionId: 'runtime-7', runId: 'run_3', message: 'use the mouse genome' }
     },
-    { method: 'agentRun.stop', params: { sessionId: 'runtime-7', runId: 'run_3' } }
+    {
+      method: 'agentRun.stop',
+      params: { sessionId: 'runtime-7', runId: 'run_3', cancelActor: 'user' }
+    }
   ])
 })
 

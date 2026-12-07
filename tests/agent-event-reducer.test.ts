@@ -1890,3 +1890,124 @@ test('a late running update on an already-done step is ignored and keeps step id
   assert.equal(afterCard.steps[0]?.status, 'done')
   assert.equal(afterCard.steps[0]?.output, 'final output')
 })
+
+test('run_completed, run_failed, and run_interrupted finalize foreground agent executions and settle open steps while leaving background agents untouched', () => {
+  const buildState = (): ReturnType<typeof createAgentEventReducerState> =>
+    reduceAll([
+      STARTED,
+      {
+        type: 'agent_execution_step',
+        runId: 'run-1',
+        toolCallId: 'call-1',
+        agentName: 'Wrapper',
+        agentRunId: 'run_fg',
+        step: {
+          id: 'fg-done',
+          toolName: 'read',
+          status: 'done',
+          output: 'ok',
+          createdAt: '2026-09-20T10:00:01.000Z',
+          completedAt: '2026-09-20T10:00:02.000Z',
+          durationMs: 1000
+        }
+      },
+      {
+        type: 'agent_execution_step',
+        runId: 'run-1',
+        toolCallId: 'call-1',
+        agentName: 'Wrapper',
+        agentRunId: 'run_fg',
+        step: {
+          id: 'fg-open',
+          toolName: 'bash',
+          status: 'running',
+          createdAt: '2026-09-20T10:00:03.000Z'
+        }
+      },
+      {
+        type: 'agent_execution_started',
+        runId: 'run-1',
+        toolCallId: 'call-bg',
+        agentName: 'General',
+        task: 'keep going in background',
+        background: true,
+        createdAt: '2026-09-20T10:00:01.000Z'
+      },
+      {
+        type: 'agent_execution_step',
+        runId: 'run-1',
+        toolCallId: 'call-bg',
+        agentName: 'General',
+        agentRunId: 'run_bg',
+        step: {
+          id: 'bg-open',
+          toolName: 'bash',
+          status: 'running',
+          createdAt: '2026-09-20T10:00:02.000Z'
+        }
+      }
+    ])
+
+  const cases = [
+    {
+      eventType: 'run_completed',
+      expectedStatus: 'done' as const,
+      createdAt: '2026-09-20T10:00:10.000Z'
+    },
+    {
+      eventType: 'run_failed',
+      expectedStatus: 'error' as const,
+      createdAt: '2026-09-20T10:00:10.000Z'
+    },
+    {
+      eventType: 'run_interrupted',
+      expectedStatus: 'error' as const,
+      createdAt: '2026-09-20T10:00:10.000Z'
+    },
+    { eventType: 'run_interrupted', expectedStatus: 'error' as const, createdAt: undefined }
+  ]
+
+  for (const { eventType, expectedStatus, createdAt } of cases) {
+    const initial = buildState()
+    const fgBefore = initial.messages.find(
+      (item) => item.role === 'agent_execution' && item.id === 'call-1'
+    )
+    assert.ok(fgBefore && fgBefore.role === 'agent_execution')
+    const doneStepBefore = fgBefore.steps[0]
+
+    const ended = reduceAgentEventState(initial, {
+      type: eventType,
+      runId: 'run-1',
+      ...(createdAt ? { createdAt } : {})
+    })
+    const fgAfter = ended.messages.find(
+      (item) => item.role === 'agent_execution' && item.id === 'call-1'
+    )
+    const bgAfter = ended.messages.find(
+      (item) => item.role === 'agent_execution' && item.id === 'call-bg'
+    )
+    assert.ok(fgAfter && fgAfter.role === 'agent_execution')
+    assert.ok(bgAfter && bgAfter.role === 'agent_execution')
+
+    assert.equal(fgAfter.status, expectedStatus)
+    assert.equal(fgAfter.steps.length, 2)
+    assert.equal(fgAfter.steps[0], doneStepBefore)
+    assert.equal(fgAfter.steps[1]?.status, expectedStatus)
+    if (createdAt) {
+      assert.equal(fgAfter.completedAt, createdAt)
+      assert.equal(fgAfter.steps[1]?.completedAt, createdAt)
+      assert.equal(fgAfter.steps[1]?.durationMs, 7_000)
+    } else {
+      assert.equal(fgAfter.completedAt, undefined)
+      assert.equal(fgAfter.steps[1]?.completedAt, undefined)
+      assert.equal(fgAfter.steps[1]?.durationMs, undefined)
+    }
+    assert.equal(
+      fgAfter.steps.some((step) => step.status === 'running'),
+      false
+    )
+
+    assert.equal(bgAfter.status, 'running')
+    assert.equal(bgAfter.steps[0]?.status, 'running')
+  }
+})

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 
+import type { AgentRunCancelActor } from '../../../shared/agentRunNotice'
 import {
   PLAN_EXECUTION_V2_PROTOCOL_MINOR,
   requiresPlanExecutionV2,
@@ -259,7 +260,15 @@ export class KernelRoutedSessionDriver implements RoutedSessionDriver {
     steer: async (runId: string, message: string): Promise<void> => {
       await this.request('agentRuns.steer', { runId, message })
     },
-    stop: (runId: string): Promise<unknown> => this.request('agentRuns.stop', { runId }),
+    stop: (
+      runId: string,
+      options?: { cancelActor?: AgentRunCancelActor; cancelReason?: string }
+    ): Promise<unknown> =>
+      this.request('agentRuns.stop', {
+        runId,
+        ...(options?.cancelActor ? { cancelActor: options.cancelActor } : {}),
+        ...(options?.cancelReason ? { cancelReason: options.cancelReason } : {})
+      }),
     wait: async (options: {
       ids?: readonly string[]
       mode?: 'all' | 'any'

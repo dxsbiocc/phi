@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { chmod, open, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
+import { isAgentRunCancelActor, type AgentRunCancelActor } from '../../shared/agentRunNotice'
 import type { AgentRunSnapshotDto } from '../../shared/kernel-protocol'
 import type { AgentLaunchInput, AgentRunSnapshot } from '../../main/agent/agents/registry'
 import { makeProtocolError } from '../protocol/errors'
@@ -10,6 +11,7 @@ import { pauseKernelTestPoint } from '../test-pause'
 const RECEIPT_FILE = 'agent-runs.jsonl'
 const MAX_RECEIPT_BYTES = 64 * 1024
 const MAX_REQUEST_ID_BYTES = 256
+const MAX_CANCEL_REASON_CHARS = 240
 
 type AcceptedReceipt = {
   state: 'accepted'
@@ -41,6 +43,8 @@ type TerminalReceipt = {
   reportStatus?: 'completed' | 'partial' | 'not_found' | 'blocked' | 'failed'
   missingInputs?: string[]
   error?: string
+  cancelActor?: AgentRunCancelActor
+  cancelReason?: string
   lastStep?: string
   reported?: boolean
   at: string
@@ -129,6 +133,29 @@ function parseReported(
   return runId ? { state: 'reported', ...base, runId } : undefined
 }
 
+function normalizeCancelReason(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.replace(/\s+/g, ' ').trim()
+  if (!trimmed) return undefined
+  return trimmed.length > MAX_CANCEL_REASON_CHARS
+    ? `${trimmed.slice(0, MAX_CANCEL_REASON_CHARS - 1)}…`
+    : trimmed
+}
+
+function cancelAttributionFields(
+  status: unknown,
+  rawActor: unknown,
+  rawReason: unknown
+): Pick<TerminalReceipt, 'cancelActor' | 'cancelReason'> {
+  if (status !== 'cancelled') return {}
+  const cancelActor = isAgentRunCancelActor(rawActor) ? rawActor : undefined
+  const cancelReason = normalizeCancelReason(rawReason)
+  return {
+    ...(cancelActor ? { cancelActor } : {}),
+    ...(cancelReason ? { cancelReason } : {})
+  }
+}
+
 function parseTerminal(
   input: Record<string, unknown>,
   base: ReceiptBase
@@ -137,7 +164,18 @@ function parseTerminal(
   if (status !== 'done' && status !== 'error' && status !== 'cancelled' && status !== 'unknown') {
     return undefined
   }
-  return { ...(input as unknown as TerminalReceipt), ...base, state: 'terminal', status }
+  const parsed: TerminalReceipt = {
+    ...(input as unknown as TerminalReceipt),
+    ...base,
+    state: 'terminal',
+    status
+  }
+  delete parsed.cancelActor
+  delete parsed.cancelReason
+  return {
+    ...parsed,
+    ...cancelAttributionFields(status, input.cancelActor, input.cancelReason)
+  }
 }
 
 function parseReceipt(value: unknown): AgentRunReceipt | undefined {
@@ -165,6 +203,32 @@ function runIdSequence(runId: string): number | undefined {
   return Number.isSafeInteger(sequence) ? sequence : undefined
 }
 
+function applyIndexedReceipt(
+  state: ReceiptState,
+  receipt: Exclude<AgentRunReceipt, AcceptedReceipt>,
+  runs: Map<string, ReceiptState>
+): void {
+  if (receipt.state === 'started') {
+    // A pre-fix journal may reuse run_1 after a restart under a different request.
+    // Keep accepting it; the run index points at the latest start for that id.
+    if (state.started || state.terminal) {
+      throw new Error('agent-run receipt repeats a child start')
+    }
+    state.started = receipt
+    runs.set(receipt.runId, state)
+    return
+  }
+  if (receipt.state === 'terminal') {
+    if (state.terminal) throw new Error('agent-run receipt repeats a terminal state')
+    state.terminal = receipt
+    return
+  }
+  if (!state.started || state.started.runId !== receipt.runId || state.reported) {
+    throw new Error('agent-run reported receipt is unmatched')
+  }
+  state.reported = receipt
+}
+
 function indexReceipts(receipts: readonly AgentRunReceipt[]): SessionReceipts {
   const requests = new Map<string, ReceiptState>()
   const runs = new Map<string, ReceiptState>()
@@ -184,23 +248,7 @@ function indexReceipts(receipts: readonly AgentRunReceipt[]): SessionReceipts {
     }
     const state = requests.get(receipt.requestId)
     if (!state) throw new Error('agent-run receipt has no accepted request')
-    if (receipt.state === 'started') {
-      // A pre-fix journal may reuse run_1 after a restart under a different request.
-      // Keep accepting it; the run index points at the latest start for that id.
-      if (state.started || state.terminal) {
-        throw new Error('agent-run receipt repeats a child start')
-      }
-      state.started = receipt
-      runs.set(receipt.runId, state)
-    } else if (receipt.state === 'terminal') {
-      if (state.terminal) throw new Error('agent-run receipt repeats a terminal state')
-      state.terminal = receipt
-    } else {
-      if (!state.started || state.started.runId !== receipt.runId || state.reported) {
-        throw new Error('agent-run reported receipt is unmatched')
-      }
-      state.reported = receipt
-    }
+    applyIndexedReceipt(state, receipt, runs)
   }
   return {
     requests,
@@ -289,6 +337,7 @@ function terminalReceipt(requestId: string, snapshot: AgentRunSnapshot): Termina
     ...(snapshot.reportStatus ? { reportStatus: snapshot.reportStatus } : {}),
     ...(snapshot.missingInputs?.length ? { missingInputs: [...snapshot.missingInputs] } : {}),
     ...(snapshot.error ? { error: snapshot.error } : {}),
+    ...cancelAttributionFields(snapshot.state, snapshot.cancelActor, snapshot.cancelReason),
     ...(snapshot.lastStep ? { lastStep: snapshot.lastStep } : {}),
     ...(snapshot.reported ? { reported: true } : {}),
     at: new Date().toISOString()
@@ -324,6 +373,17 @@ function timingFields(
   }
 }
 
+function resolvedCancelAttribution(
+  live: AgentRunSnapshot | undefined,
+  terminal: TerminalReceipt | undefined
+): Pick<TerminalReceipt, 'cancelActor' | 'cancelReason'> {
+  return cancelAttributionFields(
+    live ? live.state : terminal?.status,
+    firstDefined(live?.cancelActor, terminal?.cancelActor),
+    firstDefined(live?.cancelReason, terminal?.cancelReason)
+  )
+}
+
 function outcomeFields(
   live: AgentRunSnapshot | undefined,
   terminal: TerminalReceipt | undefined
@@ -335,6 +395,7 @@ function outcomeFields(
     ...optional('reportStatus', firstDefined(live?.reportStatus, terminal?.reportStatus)),
     ...optional('missingInputs', missingInputs ? [...missingInputs] : undefined),
     ...optional('error', firstDefined(live?.error, terminal?.error)),
+    ...resolvedCancelAttribution(live, terminal),
     ...optional('lastStep', firstDefined(live?.lastStep, terminal?.lastStep))
   }
 }

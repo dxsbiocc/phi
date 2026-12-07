@@ -565,7 +565,7 @@ export function createWorkerKernelAdapter(
       // Start the main abort concurrently and bound child cancellation waits so a
       // stuck child process cannot stall Stop for 30+ seconds.
       const stopChildren = plans
-        .interruptRunningSteps(sessionId)
+        .interruptRunningSteps(sessionId, { actor: 'session_abort' })
         .catch(() => undefined)
         .then(() => agentRuns.stopAll(sessionId, { actor: 'session_abort' }))
       const [childAbort, mainAbort] = await Promise.allSettled([
@@ -664,9 +664,11 @@ export function createWorkerKernelAdapter(
         const failures: unknown[] = []
         await Promise.all(
           [...sessionKinds].map(async ([sessionId, kind]) => {
-            await plans.interruptRunningSteps(sessionId).catch((error: unknown) => {
-              failures.push(error)
-            })
+            await plans
+              .interruptRunningSteps(sessionId, { actor: 'session_dispose' })
+              .catch((error: unknown) => {
+                failures.push(error)
+              })
             await plans.suspendSession(sessionId).catch((error: unknown) => {
               failures.push(error)
             })
@@ -674,7 +676,7 @@ export function createWorkerKernelAdapter(
             if (activeRunId) {
               cancelledRuns.add(activeRunId)
               try {
-                await callWorker('session.abort', { sessionId })
+                await callWorker('session.abort', { sessionId, cancelActor: 'session_dispose' })
                 await finishActiveRun(sessionId, activeRunId, 'cancelled')
               } catch (error) {
                 failures.push(error)

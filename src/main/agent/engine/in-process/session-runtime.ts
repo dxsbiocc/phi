@@ -718,7 +718,9 @@ export async function abortSession(
     // Kill owner-scoped native work and local specialist children immediately; the SDK
     // abort below cannot reach Cursor's signal-less exec bridge or stuck child shells.
     entry.activePromptAbort?.abort()
-    entry.agentRuns?.stopAll({ actor: 'session_abort' })
+    const cancelActor =
+      record.cancelActor === 'session_dispose' ? 'session_dispose' : 'session_abort'
+    entry.agentRuns?.stopAll({ actor: cancelActor })
     cancelPendingToolApprovals({ sessionId, reason: 'Session aborted' })
     cancelSessionAsyncJobs(entry, 'Session aborted')
     await awaitWithGraceTimeout(

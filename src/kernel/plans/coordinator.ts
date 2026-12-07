@@ -6,6 +6,7 @@ import {
   type PlanSpec
 } from '../../shared/planRunTypes'
 import { KERNEL_EVENT_PLAN_RUN_UPDATED, type JsonValue } from '../../shared/kernel-protocol'
+import type { AgentRunCancelCause } from '../../main/agent/agents/registry'
 import type { KernelPlanRuntime } from '../../main/agent/engine/in-process/kernel-services'
 import type { AgentRunCompletion } from '../../main/agent/plan/execution/agent-run-completions'
 import {
@@ -153,8 +154,8 @@ export class KernelPlanCoordinator implements KernelPlanRuntime {
     await this.service.suspendSession(sessionId)
   }
 
-  async interruptRunningSteps(sessionId: string): Promise<void> {
-    await this.service.interruptRunningSteps(sessionId)
+  async interruptRunningSteps(sessionId: string, cause?: AgentRunCancelCause): Promise<void> {
+    await this.service.interruptRunningSteps(sessionId, cause)
   }
 
   private async importAdoptedRuns(sessionId: string): Promise<void> {
@@ -234,7 +235,7 @@ export class KernelPlanCoordinator implements KernelPlanRuntime {
     return this.service.requestReplan(sessionId, runId)
   }
 
-  stop(sessionId: string, runId: string): Promise<PlanRunState> {
-    return this.service.stop(sessionId, runId)
+  stop(sessionId: string, runId: string, cause?: AgentRunCancelCause): Promise<PlanRunState> {
+    return this.service.stop(sessionId, runId, cause)
   }
 }

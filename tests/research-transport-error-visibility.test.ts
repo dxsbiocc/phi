@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { AgentRunRegistry, type AgentRunCancelActor } from '../src/main/agent/agents/registry'
+import { controlAgentRun } from '../src/main/agent/agents/run-control'
 import {
   failedResearchReport,
   readScientificHandoff,
@@ -458,5 +459,14 @@ test('AgentRunRegistry attributes cancelled research handoffs by cancelActor wit
   assert.equal(
     JSON.parse(parentSnap.report!).answer,
     'The specialist was cancelled because the parent session stopped before a scientific answer could be returned.'
+  )
+
+  const unattributed = startResearch()
+  await controlAgentRun(registry, 'stop', { runId: unattributed.id })
+  const unattributedSnap = await unattributed.done
+  assert.equal(unattributedSnap.cancelActor, undefined)
+  assert.equal(
+    JSON.parse(unattributedSnap.report!).answer,
+    'The specialist was cancelled before a scientific answer could be returned.'
   )
 })

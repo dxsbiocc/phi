@@ -55,7 +55,12 @@ import {
   tailToolOperation,
   type TailToolOperation
 } from '../features/chat/lib/plainToolOutputUpdate'
-import { agentTaskFromArgs, ensureAgentExecution } from './agentExecutionRestore'
+import {
+  agentTaskFromArgs,
+  ensureAgentExecution,
+  finalizeRunningChatItem,
+  terminalToolStatusForRunEvent
+} from './agentExecutionRestore'
 import { isAgentToolName } from '../../../shared/agentDisplayName'
 import {
   applyAssistantMessageError,
@@ -124,12 +129,6 @@ function runIdField(runId?: unknown): { runId: string } | Record<string, never> 
   return typeof runId === 'string' && runId ? { runId } : {}
 }
 
-function terminalToolStatusForRunEvent(eventType: string): 'done' | 'error' | null {
-  if (eventType === 'run_completed') return 'done'
-  if (eventType === 'run_failed' || eventType === 'run_interrupted') return 'error'
-  return null
-}
-
 function shouldFinalizeItemForRun(
   item: ChatItem,
   runId: string | undefined
@@ -145,20 +144,23 @@ function shouldFinalizeItemForRun(
   return !runId || !item.runId || item.runId === runId
 }
 
-function finalizeRunningItemsForRun(next: ChatItem[], event: AgentEventSummary): void {
+function finalizeRunningItemsForRun(
+  edit: () => ChatItem[],
+  items: readonly ChatItem[],
+  event: AgentEventSummary
+): void {
   const status = terminalToolStatusForRunEvent(event.type)
   if (!status) return
 
-  for (let index = next.length - 1; index >= 0; index -= 1) {
-    const item = next[index]
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const item = items[index]
     if (!shouldFinalizeItemForRun(item, event.runId)) continue
-    const durationMs = durationBetween(item.createdAt, event)
-    next[index] = {
-      ...item,
+    edit()[index] = finalizeRunningChatItem(
+      item,
       status,
-      ...completedAtField(event.createdAt),
-      ...(durationMs !== undefined ? { durationMs } : {})
-    }
+      event.createdAt,
+      durationBetween(item.createdAt, event)
+    )
   }
 }
 
@@ -583,12 +585,18 @@ function reduceAgentEvent(
     return finish()
   }
 
+  const terminalRunStatus = terminalToolStatusForRunEvent(event.type)
   const lifecycleItem = runLifecycleItemFromPhiTimelineEvent(event)
-  if (lifecycleItem) {
-    if (lifecycleItem.event !== 'started') {
-      clearRemoteKernelDeploymentProgress(edit(), lifecycleItem.runId)
+  if (lifecycleItem ? lifecycleItem.event !== 'started' : Boolean(terminalRunStatus)) {
+    const clearRunId = lifecycleItem?.runId ?? event.runId
+    if (
+      next.some((item) => item.role === 'warning' && item.noticeKind === 'remote_kernel_deployment')
+    ) {
+      clearRemoteKernelDeploymentProgress(edit(), clearRunId)
     }
-    finalizeRunningItemsForRun(edit(), event)
+  }
+  if (terminalRunStatus) {
+    finalizeRunningItemsForRun(edit, next, event)
   }
   if (lifecycleItem && !next.some((item) => item.id === lifecycleItem.id)) {
     edit().push(lifecycleItem)
@@ -736,14 +744,12 @@ function reduceAgentEvent(
       }
       return finish()
     }
-    if (current && current.role === 'tool') {
-      if (event.type === 'tool_execution_update') {
-        const partial = extractToolText(event.partialResult)
-        const output = partial ? outputPreviewText({ output: partial }) : current.output
-        if (output !== current.output) edit()[index] = { ...current, output }
-      } else {
-        edit()[index] = completeToolItem(current, event, latestTodoSnapshot(next.slice(0, index)))
-      }
+    if (current?.role === 'tool' && event.type === 'tool_execution_update') {
+      const partial = extractToolText(event.partialResult)
+      const output = partial ? outputPreviewText({ output: partial }) : current.output
+      if (output !== current.output) edit()[index] = { ...current, output }
+    } else if (current?.role === 'tool') {
+      edit()[index] = completeToolItem(current, event, latestTodoSnapshot(next.slice(0, index)))
     } else if (
       !current &&
       event.type === 'tool_execution_end' &&

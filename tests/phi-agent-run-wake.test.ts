@@ -12,6 +12,7 @@ import {
   agentRunHostHandlers,
   type AgentRunHostDeps
 } from '../src/main/agent/agents/run-host'
+import { persistHostAgentExecutionEvent } from '../src/main/agent/session/host-agent-execution-persistence'
 import {
   agentRunContinuationPrompt,
   continuationPrompt,
@@ -904,4 +905,67 @@ test('a cancelled run persists whitelisted cancelActor and redacted bounded canc
     .find((event) => event.type === 'agent_execution_completed')
   assert.equal(invalidCompletion?.cancelActor, undefined)
   assert.equal(invalidCompletion?.cancelReason, undefined)
+})
+
+test('host-agent-execution-persistence preserves whitelisted cancelActor and redacted bounded cancelReason on cancelled host runs', () => {
+  const appended: Array<Record<string, unknown>> = []
+  const deps = {
+    storage: {
+      appendSessionEvent: (_sessionId: string, event: Record<string, unknown>) => {
+        appended.push(event)
+        return event as never
+      },
+      persistToolOutput: () => ({
+        outputPreview: '',
+        outputBytes: 0,
+        truncated: false
+      }),
+      toolOutputInlineLimit: 4096
+    },
+    redactSensitiveText: (text: string) => text.replace(/sk-[a-z0-9]+/gi, '[REDACTED]'),
+    redactStructuredValue: (value: unknown) => value,
+    createdAtFromSummary: () => ({ createdAt: '2026-12-06T00:00:00.000Z' })
+  }
+
+  persistHostAgentExecutionEvent(
+    'phi-1',
+    'prompt-1',
+    {
+      type: 'agent_run_finished_host',
+      origin: 'host',
+      runId: 'run_host_1',
+      agent: 'PlanStep',
+      state: 'cancelled',
+      startedAt: 1000,
+      completedAt: 2000,
+      cancelActor: 'session_abort',
+      cancelReason: `Aborted with sk-secret123 ${'z'.repeat(300)}`
+    },
+    deps
+  )
+
+  persistHostAgentExecutionEvent(
+    'phi-1',
+    'prompt-1',
+    {
+      type: 'agent_run_finished_host',
+      origin: 'host',
+      runId: 'run_host_2',
+      agent: 'PlanStep',
+      state: 'cancelled',
+      cancelActor: 'untrusted',
+      cancelReason: '   '
+    },
+    deps
+  )
+
+  assert.equal(appended.length, 2)
+  assert.equal(appended[0]!.cancelled, true)
+  assert.equal(appended[0]!.cancelActor, 'session_abort')
+  assert.equal(typeof appended[0]!.cancelReason, 'string')
+  assert.doesNotMatch(String(appended[0]!.cancelReason), /sk-secret123/)
+  assert.ok(String(appended[0]!.cancelReason).length <= 240)
+  assert.equal(appended[1]!.cancelled, true)
+  assert.equal(appended[1]!.cancelActor, undefined)
+  assert.equal(appended[1]!.cancelReason, undefined)
 })

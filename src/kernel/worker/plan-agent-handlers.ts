@@ -1,3 +1,4 @@
+import type { AgentRunCancelActor } from '../../shared/agentRunNotice'
 import { PLAN_EXECUTION_V2_PROTOCOL_MINOR, type JsonValue } from '../../shared/kernel-protocol'
 import { LEGACY_PLAN_SPEC_VERSION, type PlanRunState } from '../../shared/planRunTypes'
 import type { KernelAgentRunCoordinator } from '../agent-runs/coordinator'
@@ -86,18 +87,26 @@ function createAgentRunHandlers(
       return agentRuns.steer(loaded(request.sessionId), input.runId, input.message)
     },
     async 'agentRuns.stop'(params, _context, request) {
-      return agentRuns.stop(loaded(request.sessionId), (params as { runId: string }).runId)
+      const input = params as {
+        runId: string
+        cancelActor?: AgentRunCancelActor
+        cancelReason?: string
+      }
+      const cause = input.cancelActor
+        ? {
+            actor: input.cancelActor,
+            ...(input.cancelReason ? { reason: input.cancelReason } : {})
+          }
+        : undefined
+      return agentRuns.stop(loaded(request.sessionId), input.runId, cause)
     }
   }
 }
 
-/** Additive K3-1 handlers kept out of the already-large worker composition root. */
-export function createPlanAgentHandlers(options: Options): KernelMethodHandlers {
-  const loaded = (value: string | undefined): string => {
-    const id = sessionId(value)
-    options.requireLoadedSession(id)
-    return id
-  }
+function createSessionPlanHandlers(
+  options: Options,
+  loaded: (value: string | undefined) => string
+): KernelMethodHandlers {
   return {
     async 'session.plan.enter'(params, _context, request) {
       const id = loaded(request.sessionId)
@@ -119,7 +128,19 @@ export function createPlanAgentHandlers(options: Options): KernelMethodHandlers 
         ...(input.replanRequestId ? { replanRequestId: input.replanRequestId } : {})
       })
       return { cancelled: cancelled === true }
-    },
+    }
+  }
+}
+
+/** Additive K3-1 handlers kept out of the already-large worker composition root. */
+export function createPlanAgentHandlers(options: Options): KernelMethodHandlers {
+  const loaded = (value: string | undefined): string => {
+    const id = sessionId(value)
+    options.requireLoadedSession(id)
+    return id
+  }
+  return {
+    ...createSessionPlanHandlers(options, loaded),
     async 'planRuns.list'(_params, context, request) {
       const runs = await options.plans.list(loaded(request.sessionId))
       return json(
@@ -167,7 +188,9 @@ export function createPlanAgentHandlers(options: Options): KernelMethodHandlers 
       const id = loaded(request.sessionId)
       const { runId } = params as { runId: string }
       if (isLegacyPeer(context)) assertLegacyPlanVersion(await options.plans.get(id, runId))
-      return withPlanActionError('stop', async () => json(await options.plans.stop(id, runId)))
+      const stop = async (): Promise<JsonValue> =>
+        json(await options.plans.stop(id, runId, { actor: 'user' }))
+      return withPlanActionError('stop', stop)
     },
     ...createAgentRunHandlers(options.agentRuns, loaded)
   }

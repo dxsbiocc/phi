@@ -115,3 +115,29 @@ test('retry removes stale tool index entries and handles late completion without
     [['new', 'done']]
   )
 })
+
+test('retry suppresses late out-of-order start and unmirrored completion from discarded runs while preserving active out-of-order tools', () => {
+  const messages = [
+    event('user_message', { content: 'retry me' }, 1),
+    event('tool_call_completed', { runId: 'a', toolCallId: 'discarded-ooo', toolName: 'todo' }, 2),
+    event('user_message_retry', { runId: 'b', userMessageId: 'event-1' }, 3),
+    event('tool_call_started', { runId: 'a', toolCallId: 'discarded-ooo', toolName: 'todo' }, 4),
+    event(
+      'tool_call_completed',
+      { runId: 'a', toolCallId: 'discarded-unmirrored', toolName: 'todo' },
+      5
+    ),
+    event('tool_call_completed', { runId: 'b', toolCallId: 'active-ooo', toolName: 'todo' }, 6),
+    event(
+      'tool_call_started',
+      { runId: 'b', toolCallId: 'active-ooo', toolName: 'todo', args: { ops: [] } },
+      7
+    ),
+    event('run_completed', { runId: 'b' }, 8)
+  ]
+  const rows = chatItemsFromSessionMessages(messages)
+  assert.deepEqual(
+    rows.filter((row) => row.role === 'tool').map((row) => [row.id, row.status]),
+    [['active-ooo', 'done']]
+  )
+})

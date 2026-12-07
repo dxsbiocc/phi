@@ -15,6 +15,7 @@ import { agentDisplayLabel } from '../../lib/agentAvatar'
 
 export type SubagentSessionViewProps = {
   item: AgentExecutionItem
+  settled?: boolean
   cwd?: string
   onOpenLocalPath?: (path: string, pathKind: LocalPathKind) => void
 }
@@ -24,11 +25,12 @@ const unchanged = (): void => undefined
 /** The ordinary conversation surface, backed by a parent's child-run record instead of a new session. */
 export default function SubagentSessionView({
   item,
+  settled = false,
   cwd = '',
   onOpenLocalPath
 }: SubagentSessionViewProps): React.JSX.Element {
   const language = useUiLanguage()
-  const { lost, isRunning, elapsed, controlTarget, markLost } = useAgentRunStatus(item)
+  const { lost, isRunning, elapsed, controlTarget, markLost } = useAgentRunStatus(item, { settled })
   const [input, setInput] = useState('')
   const [pending, setPending] = useState(false)
   const [controlError, setControlError] = useState('')

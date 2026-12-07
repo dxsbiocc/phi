@@ -1,3 +1,4 @@
+import type { AgentRunCancelCause } from '../../agents/registry'
 import type { AgentReport } from '../../agents/report'
 
 export type StepOutcome =
@@ -9,7 +10,7 @@ export interface StepRunHandle {
   /** Settles with a report or error; adapters should not reject, but the executor is defensive. */
   done: Promise<StepOutcome>
   /** Uses the runtime that actually launched this child, even if the session rebinds. */
-  requestStop?(): Promise<void>
+  requestStop?(cause?: AgentRunCancelCause): Promise<void>
   observe?(): StepRunHandle
 }
 
@@ -24,7 +25,7 @@ export interface StepRunnerStartInput {
 
 export interface StepRunner {
   start(input: StepRunnerStartInput): Promise<StepRunHandle>
-  stop(sessionId: string, runId: string): Promise<void> | void
+  stop(sessionId: string, runId: string, cause?: AgentRunCancelCause): Promise<void> | void
   /** Reattach completion observation without starting or stopping work. */
   observe?(sessionId: string, runId: string): StepRunHandle
 }

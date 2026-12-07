@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
 import {
+  agentRunSnapshotSchema,
+  agentRunsStopParamsSchema,
   approvalRequestedPayloadSchema,
   approvalRespondParamsSchema,
   approvalRespondResultSchema,
@@ -1055,6 +1057,47 @@ describe('kernel protocol DTOs', () => {
     assert.equal(approvalRequestedPayloadSchema.safeParse(approval).success, true)
     assert.equal(
       approvalRequestedPayloadSchema.safeParse({ ...approval, outsideProject: '' }).success,
+      false
+    )
+  })
+
+  it('accepts optional cancelActor and cancelReason on agentRun snapshots and agentRuns.stop params', () => {
+    const cancelledSnapshot = {
+      requestId: 'req-1',
+      runId: 'run_1',
+      agent: 'PlanStep',
+      task: 'Run qc',
+      state: 'cancelled' as const,
+      origin: 'host' as const,
+      background: true,
+      acceptedAt: '2026-12-06T00:00:00.000Z',
+      startedAt: 1000,
+      completedAt: 2000,
+      cancelActor: 'session_abort' as const,
+      cancelReason: 'session stopped'
+    }
+    assert.equal(agentRunSnapshotSchema.safeParse(cancelledSnapshot).success, true)
+    assert.equal(
+      agentRunSnapshotSchema.safeParse({ ...cancelledSnapshot, cancelActor: 'bogus' }).success,
+      false
+    )
+    assert.equal(
+      agentRunSnapshotSchema.safeParse({ ...cancelledSnapshot, cancelReason: 'x'.repeat(241) })
+        .success,
+      false
+    )
+
+    assert.equal(agentRunsStopParamsSchema.safeParse({ runId: 'run_1' }).success, true)
+    assert.equal(
+      agentRunsStopParamsSchema.safeParse({
+        runId: 'run_1',
+        cancelActor: 'user',
+        cancelReason: 'clicked stop'
+      }).success,
+      true
+    )
+    assert.equal(
+      agentRunsStopParamsSchema.safeParse({ runId: 'run_1', cancelActor: 'unknown_actor' }).success,
       false
     )
   })

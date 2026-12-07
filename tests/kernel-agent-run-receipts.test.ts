@@ -11,6 +11,7 @@ import {
   type AgentRunAdmission,
   type AgentRunSnapshot
 } from '../src/main/agent/agents/registry'
+import { agentRunSnapshotSchema } from '../src/shared/kernel-protocol'
 import { KernelAgentRunReceiptStore } from '../src/kernel/agent-runs/receipt-store'
 
 function fixture(): { root: string; agentDir: string; sessionDir: string } {
@@ -369,6 +370,110 @@ test('a request is settled when never accepted or terminal, not while it is open
   } finally {
     await first.closeSession('session-1')
     await second.closeSession('session-1')
+    rmSync(f.root, { recursive: true, force: true })
+  }
+})
+
+test('cancelled terminal receipts persist and restore cancelActor and cancelReason cleanly across restart', async () => {
+  const f = fixture()
+  const first = new KernelAgentRunReceiptStore(f.agentDir)
+  const second = new KernelAgentRunReceiptStore(f.agentDir)
+  try {
+    await first.openSession('session-1', f.sessionDir)
+    const registry = new AgentRunRegistry({ admission: admissionFor(first) })
+    const launch = input('request-cancelled-attribution')
+    launch.runner = async ({ signal }) =>
+      await new Promise((_, reject) => {
+        signal?.addEventListener('abort', () => reject(new AgentCancelledError('PlanStep')), {
+          once: true
+        })
+      })
+    const handle = await registry.start(launch)
+    assert.equal(
+      registry.stop(handle.id, { actor: 'session_abort', reason: '  user aborted session  ' }),
+      true
+    )
+    const finished = await handle.done
+    const dto = await first.finish('session-1', finished)
+    assert.ok(dto)
+    assert.equal(dto.cancelActor, 'session_abort')
+    assert.equal(dto.cancelReason, 'user aborted session')
+    assert.equal(agentRunSnapshotSchema.safeParse(dto).success, true)
+    await first.closeSession('session-1')
+
+    await second.openSession('session-1', f.sessionDir)
+    const restored = second.getByRequest('session-1', 'request-cancelled-attribution')
+    assert.ok(restored)
+    assert.equal(restored.state, 'cancelled')
+    assert.equal(restored.cancelActor, 'session_abort')
+    assert.equal(restored.cancelReason, 'user aborted session')
+    assert.equal(agentRunSnapshotSchema.safeParse(restored).success, true)
+  } finally {
+    await first.closeSession('session-1')
+    await second.closeSession('session-1')
+    rmSync(f.root, { recursive: true, force: true })
+  }
+})
+
+test('receipt store strips untrusted cancelActor and non-cancelled cancel attribution on reopen', async () => {
+  const f = fixture()
+  const store = new KernelAgentRunReceiptStore(f.agentDir)
+  const at = '2026-12-06T00:00:00.000Z'
+  writeReceipts(f.sessionDir, [
+    {
+      state: 'accepted',
+      requestId: 'req-bad-cancel',
+      agent: 'PlanStep',
+      task: 'Task',
+      origin: 'host',
+      background: true,
+      at
+    },
+    { state: 'started', requestId: 'req-bad-cancel', runId: 'run_1', startedAt: 1, at },
+    {
+      state: 'terminal',
+      requestId: 'req-bad-cancel',
+      runId: 'run_1',
+      status: 'cancelled',
+      cancelActor: 'untrusted_actor',
+      cancelReason: `   ${'a'.repeat(300)}   `,
+      at
+    },
+    {
+      state: 'accepted',
+      requestId: 'req-done-stray',
+      agent: 'PlanStep',
+      task: 'Task 2',
+      origin: 'host',
+      background: true,
+      at
+    },
+    { state: 'started', requestId: 'req-done-stray', runId: 'run_2', startedAt: 2, at },
+    {
+      state: 'terminal',
+      requestId: 'req-done-stray',
+      runId: 'run_2',
+      status: 'done',
+      cancelActor: 'user',
+      cancelReason: 'should be stripped',
+      at
+    }
+  ])
+  try {
+    await store.openSession('session-1', f.sessionDir)
+    const badCancel = store.getByRequest('session-1', 'req-bad-cancel')
+    assert.ok(badCancel)
+    assert.equal(badCancel.cancelActor, undefined)
+    assert.ok(badCancel.cancelReason && badCancel.cancelReason.length <= 240)
+    assert.equal(agentRunSnapshotSchema.safeParse(badCancel).success, true)
+
+    const doneStray = store.getByRequest('session-1', 'req-done-stray')
+    assert.ok(doneStray)
+    assert.equal(doneStray.cancelActor, undefined)
+    assert.equal(doneStray.cancelReason, undefined)
+    assert.equal(agentRunSnapshotSchema.safeParse(doneStray).success, true)
+  } finally {
+    await store.closeSession('session-1')
     rmSync(f.root, { recursive: true, force: true })
   }
 })

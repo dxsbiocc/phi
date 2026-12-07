@@ -1,3 +1,4 @@
+import { isAgentRunCancelActor } from '../../../shared/agentRunNotice'
 import { isRecord } from '../../../shared/guards'
 import { hostAgentExecutionId } from '../../../shared/hostAgentExecution'
 import type { PersistedToolOutput } from './session-store'
@@ -207,6 +208,27 @@ function isTerminalHostState(state: unknown): state is 'done' | 'error' | 'cance
   return state === 'done' || state === 'error' || state === 'cancelled' || state === 'unknown'
 }
 
+const MAX_CANCEL_REASON_LENGTH = 240
+
+function hostCancelAttribution(
+  summary: Record<string, unknown>,
+  deps: HostAgentExecutionPersistenceDeps
+): Record<string, unknown> {
+  if (summary.state !== 'cancelled') return {}
+  const cancelActor = isAgentRunCancelActor(summary.cancelActor) ? summary.cancelActor : undefined
+  const rawReason = nonEmptyString(summary.cancelReason)
+  const cleaned = rawReason ? deps.redactSensitiveText(rawReason).replace(/\s+/g, ' ').trim() : ''
+  const cancelReason = cleaned
+    ? cleaned.length > MAX_CANCEL_REASON_LENGTH
+      ? `${cleaned.slice(0, MAX_CANCEL_REASON_LENGTH - 1)}…`
+      : cleaned
+    : undefined
+  return {
+    ...(cancelActor ? { cancelActor } : {}),
+    ...(cancelReason ? { cancelReason } : {})
+  }
+}
+
 function persistHostCompleted(
   phiSessionId: string,
   promptRunId: string | undefined,
@@ -230,6 +252,7 @@ function persistHostCompleted(
     ...baseHostEventFields(identity, promptRunId, summary),
     isError,
     ...(summary.state === 'cancelled' ? { cancelled: true } : {}),
+    ...hostCancelAttribution(summary, deps),
     ...persistedReportFields(persisted),
     ...hostCompletionTiming(summary),
     ...(rawError ? { error: deps.redactSensitiveText(rawError) } : {}),
