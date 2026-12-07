@@ -82,7 +82,7 @@ export function ContextUsageBreakdownPanel({
     <Box
       data-phi-context-breakdown-panel="true"
       sx={{
-        width: { xs: 'min(360px, calc(100vw - 40px))', sm: 420 },
+        width: 'min(340px, calc(100vw - 40px))',
         maxWidth: 'calc(100vw - 40px)',
         p: 2,
         border: 1,
@@ -199,18 +199,18 @@ export function ContextUsageBreakdownPanel({
                 bgcolor: 'action.disabledBackground'
               }}
             />
-            <Typography variant="body2" sx={{ flex: 1 }}>
+            <Typography variant="body2" sx={{ flex: 1, minWidth: 0 }}>
               {chatCopy.unusedCapacity}
             </Typography>
             <Typography
               variant="body2"
               color="text.secondary"
-              sx={{ fontVariantNumeric: 'tabular-nums' }}
+              sx={{ fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}
             >
               {formatTokens(freeTokens)} · {freePercent.toFixed(1)}%
             </Typography>
           </Box>
-          {usage?.deferredMcpTokens !== undefined && (
+          {usage?.deferredMcpTokens !== undefined && usage.deferredMcpTokens > 0 && (
             <Box
               data-phi-context-deferred-mcp="true"
               title={chatCopy.potentialFullSchemaOverheadIsExcludedFromCurrentUsageCatalog}
@@ -233,13 +233,13 @@ export function ContextUsageBreakdownPanel({
                   bgcolor: 'text.disabled'
                 }}
               />
-              <Typography variant="body2" sx={{ flex: 1 }}>
+              <Typography variant="body2" sx={{ flex: 1, minWidth: 0 }}>
                 {chatCopy.mCPToolsNotInjected}
               </Typography>
               <Typography
                 variant="body2"
                 color="text.secondary"
-                sx={{ fontVariantNumeric: 'tabular-nums' }}
+                sx={{ fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}
               >
                 {formatTokens(usage.deferredMcpTokens)} · —
               </Typography>
