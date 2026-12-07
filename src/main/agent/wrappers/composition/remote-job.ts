@@ -57,13 +57,7 @@ import {
 import { getPhiAgentDir } from '../../runtime-paths'
 import { remoteTransferHostKey } from '../../transfer'
 import type { RemoteHelperReadyMarkerIdentity } from '../../remote-helper-marker'
-import {
-  commitRemoteSharedAssetsAfterRun,
-  formatReusedSharedAssetsLog,
-  listDeclaredSharedAssetOutputs,
-  prepareRemoteSharedAssetRun,
-  type SharedAssetPublishPlan
-} from './shared-assets'
+import * as sharedAssets from './shared-assets'
 
 import { errorMessage } from '../../../../shared/errorCodes'
 /**
@@ -134,6 +128,8 @@ interface CommonOptions {
   maxConsecutivePollFailures?: number
   /** Time between SIGTERM and SIGKILL on cancel. Default 10s. */
   killGraceMs?: number
+  hostProfileId?: string
+  agentDir?: string
 }
 
 export interface StartRemoteOptions extends CommonOptions {
@@ -147,12 +143,7 @@ export interface StartRemoteOptions extends CommonOptions {
   wrappersRoot: string
   /** Overrides the wrapper's own cpus/memory/time for every process of this run. */
   resources?: WrapperRunResources
-  /** Host profile ID for host-scoped shared reference store lookup/commit. */
-  hostProfileId?: string
-  /** Additional remote directories to bind-mount read-only inside containers. */
   readOnlyBindMounts?: readonly string[]
-  /** Phi state directory; falls back to `target.agentDir` or default agent dir. */
-  agentDir?: string
 }
 
 export interface AttachRemoteOptions extends CommonOptions {
@@ -415,7 +406,7 @@ interface WatchContext {
   control: Control
   snapshot: RemoteJobSnapshot
   layout: Pick<RemoteRunLayout, 'runDir'>
-  remoteSharedAssetPlan?: SharedAssetPublishPlan
+  remoteSharedAssetPlan?: sharedAssets.SharedAssetPublishPlan
 }
 
 function resolveCancelledWatchResult(
@@ -596,7 +587,7 @@ async function finish(
     })
   }
   const remote = await collectOutputs(session, entry, snapshot.params, snapshot.componentDir)
-  let published: Awaited<ReturnType<typeof commitRemoteSharedAssetsAfterRun>> = []
+  let published: Awaited<ReturnType<typeof sharedAssets.commitRemoteSharedAssetsAfterRun>> = []
   if (remote.missingOutputs.length === 0) {
     await emitRemoteWrapperOutputSidecars({
       session,
@@ -611,21 +602,18 @@ async function finish(
       params: snapshot.params
     })
     if (ctx.remoteSharedAssetPlan) {
-      published = await commitRemoteSharedAssetsAfterRun({
+      published = await sharedAssets.commitRemoteSharedAssetsAfterRun({
         session,
         plan: ctx.remoteSharedAssetPlan,
         remoteParams: snapshot.params,
-        onWarning: (warning) => options.onOutput?.(`[Phi] ${warning}\n`)
+        hostProfileId: options.hostProfileId,
+        agentDir: options.agentDir ?? ctx.target.agentDir ?? getPhiAgentDir(),
+        onWarning: (w) => options.onOutput?.(`[Phi] ${w}\n`)
       })
     }
   }
-  return {
-    success: true,
-    exitCode: 0,
-    output: '',
-    remote,
-    ...(published.length > 0 ? { sharedAssets: { published } } : {})
-  }
+  const summary = published.length > 0 ? { sharedAssets: { published } } : {}
+  return { success: true, exitCode: 0, output: '', remote, ...summary }
 }
 
 /**
@@ -782,31 +770,19 @@ async function launch(options: StartRemoteOptions, control: Control): Promise<Wr
   }
   try {
     if (control.cancelled) return failure('', { cancelled: true })
-    let remoteSharedAssetPlan: SharedAssetPublishPlan | undefined
-    if (options.hostProfileId && listDeclaredSharedAssetOutputs(entry.manifest).length > 0) {
-      const prep = await prepareRemoteSharedAssetRun({
-        session,
-        entry,
-        params: expectedParams,
-        profile: options.profile,
-        hostProfileId: options.hostProfileId,
-        remoteTarget: target,
-        agentDir: options.agentDir ?? target.agentDir ?? getPhiAgentDir()
-      })
-      if (prep.action === 'needs_confirmation') return reported(options, prep.message)
-      if (prep.action === 'reused') {
-        const msg = formatReusedSharedAssetsLog(prep.reused)
-        options.onOutput?.(`${msg}\n`)
-        return {
-          success: true,
-          exitCode: 0,
-          output: msg,
-          remote: { outputs: prep.outputs, missingOutputs: [] },
-          sharedAssets: { reused: prep.reused }
-        }
-      }
-      if (prep.action === 'publish') remoteSharedAssetPlan = prep
-    }
+    const sharedPrep = await sharedAssets.prepareRemoteLaunchSharedAssets({
+      session,
+      entry,
+      params: expectedParams,
+      inputReferences: remoteInputs(entry, expectedParams, options.inputReferences),
+      profile: options.profile,
+      hostProfileId: options.hostProfileId,
+      remoteTarget: target,
+      agentDir: options.agentDir ?? target.agentDir ?? getPhiAgentDir(),
+      onOutput: options.onOutput
+    })
+    if (sharedPrep.shortCircuit) return sharedPrep.shortCircuit
+    const remoteSharedAssetPlan = sharedPrep.plan
     let autoResourceLimits: RemoteAutoResourceLimits | undefined
     if (!target.skipPreflight) {
       const preflight = await runPreflight(session, options)

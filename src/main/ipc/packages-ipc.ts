@@ -40,6 +40,7 @@ import type { PluginInstallJobs } from '../agent/plugins/plugin-install-jobs'
 import { readResourceIcon } from '../agent/resource-icons'
 import { resetWrapperCompositionCatalogCache } from '../agent/wrappers/composition/discovery'
 import { nativeUiCopy } from '../native-ui-copy'
+import { registerSharedReferencesIpc } from './shared-references-ipc'
 
 type OfficialContentSourceOptions = InstallerOptions & {
   agentDir: string
@@ -87,6 +88,7 @@ export interface PackagesIpcOptions {
 
 export function registerResourceCatalogIpc(ipcMain: Pick<IpcMain, 'handle'>): void {
   ipcMain.handle(IPC.resources.readIcon, (_, key: unknown) => readResourceIcon(key))
+  registerSharedReferencesIpc(ipcMain)
 }
 
 /** Package changes share registries on disk, so they run one after another (see mutation-queue). */

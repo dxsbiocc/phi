@@ -1,6 +1,6 @@
-import { existsSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, dirname, join, posix, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
 
 import { isRecord } from './common'
 import { resolveInsideDirectory, resolveInsideProject } from './project-path'
@@ -70,6 +70,8 @@ function toolPaths(toolName: string, input: unknown): string[] {
 const WRITE_TOOLS = new Set(['write', 'edit', 'ast_edit'])
 const READ_ONLY_FILE_TOOLS = new Set(['read', 'glob', 'grep', 'ast_grep'])
 const PACKAGES_DIRECTORY = 'packages'
+const RESOURCE_STORES_FILE = 'resource-stores.json'
+const LOCAL_RESOURCE_HOST_ID = 'local'
 const SYSTEM_EXECUTABLE_PREFIXES = [
   '/bin',
   '/usr/bin',
@@ -142,6 +144,143 @@ export function isSystemExecutablePath(requested: string): boolean {
   )
 }
 
+function normalizeReadOnlyRoot(candidate: string): string | undefined {
+  const trimmed = candidate.trim()
+  if (!trimmed || trimmed.includes('\0')) return undefined
+  const resolved = resolve(expandHome(trimmed))
+  return resolved === sep ? undefined : resolved
+}
+
+function extractLocalResourceStoreRecord(parsed: unknown): Record<string, unknown> | undefined {
+  if (!isRecord(parsed)) return undefined
+  if (isRecord(parsed.entries) && isRecord(parsed.entries[LOCAL_RESOURCE_HOST_ID])) {
+    return parsed.entries[LOCAL_RESOURCE_HOST_ID]
+  }
+  if (isRecord(parsed.hosts) && isRecord(parsed.hosts[LOCAL_RESOURCE_HOST_ID])) {
+    return parsed.hosts[LOCAL_RESOURCE_HOST_ID]
+  }
+  if (isRecord(parsed.stores) && isRecord(parsed.stores[LOCAL_RESOURCE_HOST_ID])) {
+    return parsed.stores[LOCAL_RESOURCE_HOST_ID]
+  }
+  if (isRecord(parsed[LOCAL_RESOURCE_HOST_ID])) {
+    return parsed[LOCAL_RESOURCE_HOST_ID]
+  }
+  return undefined
+}
+
+/**
+ * Safely reads `<agentDir>/resource-stores.json` (when present) for the `local` host config
+ * and returns its read-only shared reference roots: `<writableRoot>/assets` (when sharing
+ * is enabled) plus any configured `readOnlyRoots`. When no explicit `local` config has been
+ * saved yet, defaults to `<agentDir>/resources/assets` (mirroring `resolveLocalResourceStoreConfig`).
+ * Pure `node:fs` only (safe for RPC/worker).
+ */
+export function sharedReferenceReadRoots(agentDir?: string): string[] {
+  const effectiveAgentDir = agentDir || process.env.PI_CODING_AGENT_DIR || ''
+  if (!effectiveAgentDir) return []
+  const resolvedAgentDir = resolve(effectiveAgentDir)
+  const storePath = join(resolvedAgentDir, RESOURCE_STORES_FILE)
+  const defaultAssetsRoot = normalizeReadOnlyRoot(join(resolvedAgentDir, 'resources', 'assets'))
+  if (!existsSync(storePath)) {
+    return defaultAssetsRoot ? [defaultAssetsRoot] : []
+  }
+
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(readFileSync(storePath, 'utf8'))
+  } catch {
+    return defaultAssetsRoot ? [defaultAssetsRoot] : []
+  }
+
+  const localConfig = extractLocalResourceStoreRecord(parsed)
+  if (!localConfig) {
+    return defaultAssetsRoot ? [defaultAssetsRoot] : []
+  }
+
+  const roots: string[] = []
+  const seen = new Set<string>()
+  const addRoot = (rawPath: string): void => {
+    const normalized = normalizeReadOnlyRoot(rawPath)
+    if (!normalized || seen.has(normalized)) return
+    seen.add(normalized)
+    roots.push(normalized)
+  }
+
+  if (
+    localConfig.sharingMode !== 'disabled' &&
+    typeof localConfig.writableRoot === 'string' &&
+    localConfig.writableRoot.trim()
+  ) {
+    addRoot(join(expandHome(localConfig.writableRoot.trim()), 'assets'))
+  }
+
+  if (Array.isArray(localConfig.readOnlyRoots)) {
+    for (const entry of localConfig.readOnlyRoots) {
+      if (typeof entry === 'string') addRoot(entry)
+    }
+  }
+
+  return roots
+}
+
+function collectSharedReferenceReadRoots(
+  agentDir?: string,
+  extraAllowedReadOnlyRoots?: readonly string[]
+): string[] {
+  const roots: string[] = []
+  const seen = new Set<string>()
+  const addRoot = (rawPath: string): void => {
+    const normalized = normalizeReadOnlyRoot(rawPath)
+    if (!normalized || seen.has(normalized)) return
+    seen.add(normalized)
+    roots.push(normalized)
+  }
+
+  for (const root of sharedReferenceReadRoots(agentDir)) addRoot(root)
+  for (const root of extraAllowedReadOnlyRoots ?? []) addRoot(root)
+  return roots
+}
+
+function isWithinNonExistentRoot(root: string, target: string): boolean {
+  try {
+    // Reject dangling symlinks at the configured root itself.
+    lstatSync(root)
+    return false
+  } catch {
+    // Root truly does not exist on disk; lexical containment after `resolve` is safe.
+  }
+  const rel = relative(root, target)
+  return rel === '' || (!rel.startsWith(`..${sep}`) && rel !== '..' && !isAbsolute(rel))
+}
+
+function matchesSharedReferenceRoot(root: string, target: string): boolean {
+  if (existsSync(root)) return resolveInsideDirectory(root, target, 'Shared reference path').ok
+  return isWithinNonExistentRoot(root, target)
+}
+
+function isSharedReferencePath(
+  cwd: string,
+  requested: string,
+  sharedRoots: readonly string[]
+): boolean {
+  if (sharedRoots.length === 0) return false
+  try {
+    const target = resolve(cwd, expandHome(requested))
+    return sharedRoots.some((root) => matchesSharedReferenceRoot(root, target))
+  } catch {
+    return false
+  }
+}
+
+function denySharedReferenceMutation(outsidePath: string): ProjectToolBoundaryDecision {
+  return {
+    allowed: false,
+    reason: `Path ${outsidePath} is inside a read-only shared reference store. Shared reference assets are immutable and cannot be modified by agent tools.`,
+    approvable: false,
+    outsidePath
+  }
+}
+
 /** Reads of Phi's installed packages are safe; only file tools, never shell or writes. */
 function isInstalledPackageRead(
   cwd: string,
@@ -205,24 +344,48 @@ function denyOutsideProject(
   }
 }
 
+function checkSharedReferenceShellViolation(
+  strippedCommand: string,
+  isSharedRefTarget: (word: string) => boolean,
+  hasSharedRoots: boolean
+): ProjectToolBoundaryDecision | undefined {
+  if (!hasSharedRoots) return undefined
+  const violation =
+    shellCommandWritesMatchingPath(strippedCommand, isSharedRefTarget) ??
+    shellCommandChangesDirToMatchingPath(strippedCommand, isSharedRefTarget)
+  return violation ? denySharedReferenceMutation(violation) : undefined
+}
+
 function evaluateShellBoundary(
   cwd: string,
   input: unknown,
-  agentDir?: string
+  agentDir: string | undefined,
+  sharedRoots: readonly string[]
 ): ProjectToolBoundaryDecision {
   if (!isRecord(input)) return { allowed: true }
   if (typeof input.cwd === 'string') {
+    if (isSharedReferencePath(cwd, input.cwd, sharedRoots)) {
+      return denySharedReferenceMutation(input.cwd)
+    }
     const cwdReason = outsideProjectReason(cwd, input.cwd)
     if (cwdReason) return denyOutsideProject(cwdReason, input.cwd, true)
   }
   if (typeof input.command !== 'string') return { allowed: true }
 
   const strippedCommand = stripHeredocBodiesQuoteAware(input.command)
-  const isAutoAllowedTarget = (word: string): boolean =>
+  const isSharedRefTarget = (word: string): boolean => isSharedReferencePath(cwd, word, sharedRoots)
+  const sharedRefViolation = checkSharedReferenceShellViolation(
+    strippedCommand,
+    isSharedRefTarget,
+    sharedRoots.length > 0
+  )
+  if (sharedRefViolation) return sharedRefViolation
+
+  const isRuntimeOrSystemTarget = (word: string): boolean =>
     isManagedRuntimePath(cwd, word, agentDir) || isSystemExecutablePath(word)
   const directViolation =
-    shellCommandChangesDirToMatchingPath(strippedCommand, isAutoAllowedTarget) ??
-    shellCommandWritesMatchingPath(strippedCommand, isAutoAllowedTarget)
+    shellCommandChangesDirToMatchingPath(strippedCommand, isRuntimeOrSystemTarget) ??
+    shellCommandWritesMatchingPath(strippedCommand, isRuntimeOrSystemTarget)
   if (directViolation) {
     const reason = outsideProjectReason(cwd, directViolation)
     if (reason) return denyOutsideProject(reason, directViolation, true)
@@ -231,7 +394,7 @@ function evaluateShellBoundary(
   for (const path of shellCommandPaths(strippedCommand)) {
     const reason = outsideProjectReason(cwd, path)
     if (!reason) continue
-    if (isAutoAllowedTarget(path)) continue
+    if (isRuntimeOrSystemTarget(path) || isSharedRefTarget(path)) continue
     return denyOutsideProject(reason, path, true)
   }
 
@@ -240,25 +403,34 @@ function evaluateShellBoundary(
 
 /**
  * Reading or searching outside the project needs approval; writing there is never allowed.
- * Read-only file tools may read Phi's installed package tree and managed runtime envs/bins without asking.
+ * Read-only file tools may read Phi's installed package tree, managed runtime envs/bins,
+ * and shared reference store roots without asking.
  * Shell commands may invoke tools inside managed runtime envs/bins and standard system executable
- * directories without asking, provided they do not `cd` into or write/mutate those paths.
+ * directories, or read shared reference store roots without asking, provided they do not `cd` into
+ * or write/mutate those paths. Any mutation targeting a shared reference root is hard-denied.
  */
 export function projectToolBoundaryDecision(
   cwd: string,
   toolName: string,
   input: unknown,
-  agentDir?: string
+  agentDir?: string,
+  extraAllowedReadOnlyRoots?: readonly string[]
 ): ProjectToolBoundaryDecision {
   const protectedWrite = protectedHomeWriteDecision(toolName, input)
   if (!protectedWrite.allowed) return protectedWrite
-  if (SHELL_TOOLS.has(toolName)) return evaluateShellBoundary(cwd, input, agentDir)
+  const sharedRoots = collectSharedReferenceReadRoots(agentDir, extraAllowedReadOnlyRoots)
+  if (SHELL_TOOLS.has(toolName)) return evaluateShellBoundary(cwd, input, agentDir, sharedRoots)
 
   for (const path of toolPaths(toolName, input)) {
+    if (WRITE_TOOLS.has(toolName) && isSharedReferencePath(cwd, path, sharedRoots)) {
+      return denySharedReferenceMutation(path)
+    }
     const reason = outsideProjectReason(cwd, path)
     if (!reason) continue
     if (agentDir && isInstalledPackageRead(cwd, agentDir, toolName, path)) continue
     if (READ_ONLY_FILE_TOOLS.has(toolName) && isManagedRuntimePath(cwd, path, agentDir)) continue
+    if (READ_ONLY_FILE_TOOLS.has(toolName) && isSharedReferencePath(cwd, path, sharedRoots))
+      continue
     return denyOutsideProject(reason, path, !WRITE_TOOLS.has(toolName))
   }
   return { allowed: true }

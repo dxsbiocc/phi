@@ -52,6 +52,8 @@ const EXPECTED_CAPABILITIES = [
   'capabilities.install',
   'capabilities.findSkills',
   'capabilities.cancel',
+  'resources.search',
+  'resources.configure',
   'wrapperCatalog.search',
   'wrapperCatalog.inspect',
   'wrapperJob.start',

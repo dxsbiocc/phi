@@ -87,6 +87,7 @@ const PLAN_TOOLS = new Set([
   'capability_search',
   'find_skills',
   'env_diagnose',
+  'resource_search',
   CHECK_ENVIRONMENT_TOOL_NAME,
   INSPECT_DATASET_TOOL_NAME,
   PLAN_STEPS_TOOL_NAME

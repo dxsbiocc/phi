@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
+import type { WrapperRunSharedAssetsSummary } from '../../../../shared/sharedReferenceTypes'
 import type { WrapperOutputRecord } from '../types'
 import { toWslPath, wslProcessEnvironment, type ReadyWsl } from '../../envs/wsl'
 import { prepareNextflowProfile } from './conda-profile'
@@ -49,6 +50,8 @@ export interface WrapperRunResult {
   detached?: boolean
   /** Remote runs only: outputs as found on the cluster (a local `existsSync` cannot see them). */
   remote?: { outputs: WrapperOutputRecord[]; missingOutputs: string[] }
+  /** Shared reference assets reused or published during this run. */
+  sharedAssets?: WrapperRunSharedAssetsSummary
 }
 
 export interface RunWrapperOptions {

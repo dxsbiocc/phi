@@ -35,6 +35,25 @@ function researchQcLines(status: WrapperJobStatus): string[] {
     : ['Research QC: verification pending until the run ends.']
 }
 
+function sharedAssetsLines(status: WrapperJobStatus): string[] {
+  const lines: string[] = []
+  if (status.sharedAssets?.reused?.length) {
+    lines.push(
+      `Reused shared assets: ${status.sharedAssets.reused
+        .map((ref) => `${ref.assetId} -> ${ref.path}`)
+        .join(', ')}`
+    )
+  }
+  if (status.sharedAssets?.published?.length) {
+    lines.push(
+      `Published shared assets: ${status.sharedAssets.published
+        .map((ref) => `${ref.assetId} -> ${ref.path}`)
+        .join(', ')}`
+    )
+  }
+  return lines
+}
+
 /** A compact report of one run for the agent: enough to act on, never the whole log. */
 export function formatJobStatus(status: WrapperJobStatus): string {
   const exit = status.exitCode !== undefined ? ` (exit ${status.exitCode})` : ''
@@ -58,6 +77,7 @@ export function formatJobStatus(status: WrapperJobStatus): string {
   if (status.missingOutputs && status.missingOutputs.length > 0) {
     lines.push(`Missing primary outputs: ${status.missingOutputs.join(', ')}`)
   }
+  lines.push(...sharedAssetsLines(status))
   lines.push(...researchQcLines(status))
   // QC-gated runs never surface the raw log: the verified summary is the report.
   const tail = isResearchQcGated(status) ? '' : status.logTail.trim()

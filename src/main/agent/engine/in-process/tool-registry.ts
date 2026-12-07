@@ -30,6 +30,7 @@ import { buildEnvRequestTool } from '../../content/env-request-tool'
 import { buildEnvSetupWslTool } from '../../content/env-setup-wsl-tool'
 import { buildScriptTools, buildSkillRunTool } from '../../content/skill-tools'
 import { buildCapabilityTools } from '../../packages/capability-tools'
+import { buildResourceTools } from '../../resources/resource-tools'
 import { readDirectSkills } from '../../runtime/direct-skills'
 import { filterEnabledMainSkills, filterMainScriptTools } from '../../enablement'
 import { RuntimeContext, UnknownRecord, isRecord } from './common'
@@ -434,6 +435,7 @@ export async function createSessionToolRegistry(deps: {
       runtimeSessionId: sessionId,
       onInstalled: onParentCapabilitiesInstalledRef.current
     }),
+    ...buildResourceTools(requestHost, { runtimeSessionId: sessionId }),
     ...(mainSkillTools
       ? [
           buildSkillRunTool(requestHost, {

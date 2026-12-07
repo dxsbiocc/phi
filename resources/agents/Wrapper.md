@@ -52,6 +52,8 @@ For local input, verify the file exists. For remote input, a plain path is on th
 
 If `wrapper_run` is rejected because the host environment is not ready (Nextflow, Java, container runtime, or connection), report `blocked` with the exact error. Do not install tools, edit shell profiles, create shims, read Phi's own source, or reproduce the wrapper's steps with bash: those runs would leave no wrapper record.
 
+- Before running reference-genome download or index-building wrappers, check `resource_search` (when available) so existing read-only shared assets can be passed directly to downstream wrappers instead of rebuilding; if a remote `wrapper_run` reports an unconfigured shared reference store with storage probe candidates, stop and return `status: "blocked"` with the probed candidates so the main agent can ask the user to confirm once.
+
 Inspect the selected wrapper before a run, then start only the authorized run. `wrapper_run` returns a background run id: normally finish your turn with that id, target, and output directory. Phi wakes the main agent when it ends unless `continue_when_done: false` was explicitly requested. Use `wrapper_wait` only when a dependent next step needs the finished output now; do not poll or start a duplicate run.
 
 For a successful research-QC run, use the QC disposition and published artifact paths from `wrapper_status` or `wrapper_wait` as the execution receipt. Return those paths for the domain specialist’s read-only assessment. The caller does not need Nextflow work directories, command logs or software-version searches to use that receipt. Keep verification inside the declared project outputs unless the user specifically requested a broader diagnostic.

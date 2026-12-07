@@ -114,6 +114,12 @@ import type { WrapperCompositionCatalogItem } from '../shared/wrapperComposition
 import type { WrapperModuleDetails } from '../shared/wrapperModuleDetailsTypes'
 import type { RemoteHpcSettings } from '../shared/wrapperRemoteTypes'
 import type {
+  HostResourceStoreConfig,
+  HostSharedResourceSnapshot,
+  HostStorageProbeResult,
+  ManagedResourceHostSummary
+} from '../shared/sharedReferenceTypes'
+import type {
   RemoteDoctorOptions,
   RemoteDoctorReport,
   RemoteNextflowInstallResult
@@ -892,6 +898,21 @@ type RendererAuthApi = PreloadApiBase & {
   openPath: (path: string) => Promise<void>
   getFileIcon: (path: string) => Promise<string | null>
   readResourceIcon: (key: string) => Promise<string | null>
+  sharedResourcesListHosts: () => Promise<ManagedResourceHostSummary[]>
+  sharedResourcesInspectHost: (
+    hostProfileId: string,
+    options?: { refresh?: boolean }
+  ) => Promise<HostSharedResourceSnapshot>
+  sharedResourcesProbeStorage: (hostProfileId: string) => Promise<HostStorageProbeResult>
+  sharedResourcesSaveConfig: (
+    hostProfileId: string,
+    config: HostResourceStoreConfig
+  ) => Promise<HostResourceStoreConfig>
+  sharedResourcesDeleteAsset: (
+    hostProfileId: string,
+    kind: string,
+    fingerprint: string
+  ) => Promise<{ deleted: boolean }>
   getWebLinkPreview: (url: string) => Promise<WebLinkPreview>
   pickInputFiles: () => Promise<string[]>
   pickLocalUploadFiles: () => Promise<string[]>
@@ -1535,6 +1556,26 @@ const api: RendererAuthApi = {
     ipcRenderer.invoke(IPC.files.getIcon, path),
   readResourceIcon: (key: string): Promise<string | null> =>
     ipcRenderer.invoke(IPC.resources.readIcon, key),
+  sharedResourcesListHosts: (): Promise<ManagedResourceHostSummary[]> =>
+    ipcRenderer.invoke(IPC.resources.listHosts),
+  sharedResourcesInspectHost: (
+    hostProfileId: string,
+    options?: { refresh?: boolean }
+  ): Promise<HostSharedResourceSnapshot> =>
+    ipcRenderer.invoke(IPC.resources.inspectHost, hostProfileId, options),
+  sharedResourcesProbeStorage: (hostProfileId: string): Promise<HostStorageProbeResult> =>
+    ipcRenderer.invoke(IPC.resources.probeHostStorage, hostProfileId),
+  sharedResourcesSaveConfig: (
+    hostProfileId: string,
+    config: HostResourceStoreConfig
+  ): Promise<HostResourceStoreConfig> =>
+    ipcRenderer.invoke(IPC.resources.saveHostConfig, hostProfileId, config),
+  sharedResourcesDeleteAsset: (
+    hostProfileId: string,
+    kind: string,
+    fingerprint: string
+  ): Promise<{ deleted: boolean }> =>
+    ipcRenderer.invoke(IPC.resources.deleteAsset, hostProfileId, kind, fingerprint),
   getWebLinkPreview: (url: string): Promise<WebLinkPreview> =>
     ipcRenderer.invoke(IPC.webLink.preview, url),
   pickInputFiles: (): Promise<string[]> => ipcRenderer.invoke(IPC.files.pickInput),

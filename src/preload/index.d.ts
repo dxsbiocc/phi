@@ -21,6 +21,12 @@ import type { WrapperCompositionCatalogItem } from '../shared/wrapperComposition
 import type { WrapperModuleDetails } from '../shared/wrapperModuleDetailsTypes'
 import type { RemoteHpcSettings } from '../shared/wrapperRemoteTypes'
 import type {
+  HostResourceStoreConfig,
+  HostSharedResourceSnapshot,
+  HostStorageProbeResult,
+  ManagedResourceHostSummary
+} from '../shared/sharedReferenceTypes'
+import type {
   RemoteDoctorOptions,
   RemoteDoctorReport,
   RemoteNextflowInstallResult
@@ -745,6 +751,21 @@ declare global {
       openPath: (path: string) => Promise<void>
       getFileIcon: (path: string) => Promise<string | null>
       readResourceIcon: (key: string) => Promise<string | null>
+      sharedResourcesListHosts: () => Promise<ManagedResourceHostSummary[]>
+      sharedResourcesInspectHost: (
+        hostProfileId: string,
+        options?: { refresh?: boolean }
+      ) => Promise<HostSharedResourceSnapshot>
+      sharedResourcesProbeStorage: (hostProfileId: string) => Promise<HostStorageProbeResult>
+      sharedResourcesSaveConfig: (
+        hostProfileId: string,
+        config: HostResourceStoreConfig
+      ) => Promise<HostResourceStoreConfig>
+      sharedResourcesDeleteAsset: (
+        hostProfileId: string,
+        kind: string,
+        fingerprint: string
+      ) => Promise<{ deleted: boolean }>
       getWebLinkPreview: (url: string) => Promise<WebLinkPreview>
       pickInputFiles: () => Promise<string[]>
       pickLocalUploadFiles: () => Promise<string[]>

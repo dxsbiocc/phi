@@ -1,6 +1,8 @@
 import type { WrapperOutputRecord, WrapperRunState, WrapperWorkflow } from '../types'
 import type { PhiToolResult } from '../../engine/types'
+import type { RemoteTarget } from './remote-job'
 import type { RunProgress } from './progress'
+import type { WrapperRunSharedAssetsSummary } from '../../../../shared/sharedReferenceTypes'
 import type { WrapperResearchQc } from '../../../../shared/wrapperResearchQcTypes'
 
 /**
@@ -34,6 +36,8 @@ export interface WrapperJobStatus {
   researchQcExpected?: true
   /** Host-verified research QC verdict; absent means no local verification happened. */
   researchQc?: WrapperResearchQc
+  /** Shared reference assets reused or published by this run. */
+  sharedAssets?: WrapperRunSharedAssetsSummary
 }
 
 export interface WrapperJobSummary {
@@ -103,6 +107,19 @@ export const WRAPPER_JOB_HOST_METHODS = {
   cancel: 'wrapperJob.cancel',
   wait: 'wrapperJob.wait'
 } as const
+
+export type ResourceHostContext =
+  | { agentDir: string; remote: false }
+  | {
+      agentDir: string
+      remote: true
+      hostProfileId: string
+      remoteTarget: RemoteTarget
+    }
+
+export interface ResourceHostContextProvider {
+  resolveResourceHostContext(originSessionId?: string): ResourceHostContext
+}
 
 /** States in which a run has ended for good. */
 export const TERMINAL_RUN_STATES: readonly WrapperRunState[] = [

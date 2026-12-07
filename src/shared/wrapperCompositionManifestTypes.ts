@@ -20,6 +20,8 @@ export interface WrapperCompositionParam {
   maximum?: number
   /** Allowed values, when declared. */
   enum?: string[]
+  /** Semantic shared-asset category for input discovery/matching, e.g. `star_index`. */
+  assetKind?: string
 }
 
 import type { MatrixValueSemantics } from './scientificContextTypes'
@@ -30,6 +32,15 @@ export interface WrapperOutputScientificContext {
   organismParam?: string
   referenceAssemblyParam?: string
   samplesheetParam?: string
+}
+
+export interface WrapperOutputSharedAsset {
+  /** Semantic asset category, e.g. `reference_genome`, `star_index`, `salmon_index`. */
+  kind: string
+  /** Declared param names that determine output semantic equivalence (excludes cpus/memory/time/outdir). */
+  keyParams: string[]
+  /** Optional declared param names used as human-readable discovery labels (e.g. species, assembly, release). */
+  labelParams?: string[]
 }
 
 export interface WrapperCompositionOutputAssertion {
@@ -46,6 +57,7 @@ export interface WrapperCompositionOutput {
   primary: boolean
   assertions?: WrapperCompositionOutputAssertion
   scientificContext?: WrapperOutputScientificContext
+  sharedAsset?: WrapperOutputSharedAsset
 }
 
 export interface WrapperCompositionManifest {

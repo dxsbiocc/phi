@@ -21,6 +21,8 @@ export const DESKTOP_CAPABILITY_ENV_SKILL_HOST_CAPABILITIES = [
   'capabilities.install',
   'capabilities.findSkills',
   'capabilities.cancel',
+  'resources.search',
+  'resources.configure',
   'environments.bindSession',
   'environments.diagnose',
   'environments.build',
@@ -381,6 +383,27 @@ function registerSkillServices(
   ]
 }
 
+function registerResourceServices(
+  client: KernelProtocolClient,
+  options: KernelDesktopServicesBrokerOptions,
+  serviceContext: ResolveBrokerServiceContext
+): Unregister[] {
+  const forward = <Name extends 'resources.search' | 'resources.configure'>(
+    method: Name
+  ): Unregister =>
+    client.registerHostCapability(method, async (params, context) => {
+      const scope = await serviceContext(options, context)
+      assertKernelIdentity(params.runtimeSessionId, scope.binding.kernelSessionId, 'resource')
+      return options.services.invoke(
+        method,
+        { ...params, runtimeSessionId: scope.binding.runtimeSessionId },
+        scope.legacy
+      ) as Promise<KernelHostCapabilityResult<Name>>
+    })
+
+  return [forward('resources.search'), forward('resources.configure')]
+}
+
 export function registerCapabilityEnvironmentAndSkillServices(
   client: KernelProtocolClient,
   options: KernelDesktopServicesBrokerOptions,
@@ -388,6 +411,7 @@ export function registerCapabilityEnvironmentAndSkillServices(
 ): Unregister[] {
   return [
     ...registerCapabilityServices(client, options, serviceContext),
+    ...registerResourceServices(client, options, serviceContext),
     ...registerEnvironmentServices(client, options, serviceContext),
     ...registerSkillServices(client, options, serviceContext)
   ]

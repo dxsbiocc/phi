@@ -1,6 +1,7 @@
 import { errorMessage } from '../../../../shared/errorCodes'
 import type { WrapperManifestEngineProfile } from '../../../../shared/wrapperManifestTypes'
 import type { RemoteHpcSettings } from '../../../../shared/wrapperRemoteTypes'
+import type { ResolvedRemoteTarget } from '../remote-connection-resolver'
 import type { WrapperTargetDoctorSnapshot } from '../target-policy'
 import type { WrapperExecutor } from '../types'
 import { WRAPPER_EXECUTION_PROFILES } from './executor'
@@ -48,4 +49,27 @@ export function remoteEnvironmentCheckError(error: unknown): string {
   return error instanceof WrapperEnvironmentBlockedError
     ? error.message
     : `远程环境检查失败：${errorMessage(error)}`
+}
+
+export function remoteRunMeta(resolved: ResolvedRemoteTarget | undefined): {
+  remote?: {
+    host: string
+    workspaceRoot: string
+    executor: WrapperExecutor
+    connectionId: string
+    projectId: string
+    hostProfileId: string
+  }
+} {
+  if (!resolved) return {}
+  return {
+    remote: {
+      host: resolved.target.connection.host,
+      workspaceRoot: resolved.target.workspaceRoot,
+      executor: remoteExecutorName(resolved.target.hpc),
+      connectionId: resolved.connectionId,
+      projectId: resolved.projectId,
+      hostProfileId: resolved.hostProfileId
+    }
+  }
 }

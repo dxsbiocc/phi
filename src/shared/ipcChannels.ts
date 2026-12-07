@@ -287,7 +287,12 @@ export const IPC = {
     statPaths: 'remoteWorkspace:statPaths'
   },
   resources: {
-    readIcon: 'resources:readIcon'
+    readIcon: 'resources:readIcon',
+    listHosts: 'resources:listHosts',
+    inspectHost: 'resources:inspectHost',
+    probeHostStorage: 'resources:probeHostStorage',
+    saveHostConfig: 'resources:saveHostConfig',
+    deleteAsset: 'resources:deleteAsset'
   },
   sessions: {
     acknowledge: 'sessions:acknowledge',

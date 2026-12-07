@@ -14,6 +14,12 @@ import type {
 } from '../../shared/customProviderTypes'
 import type { ModelSelectionScope } from '../../shared/modelSelectionScope'
 import type {
+  HostResourceStoreConfig,
+  HostSharedResourceSnapshot,
+  HostStorageProbeResult,
+  ManagedResourceHostSummary
+} from '../../shared/sharedReferenceTypes'
+import type {
   AnalysisNotebookRegistry,
   AnalysisProjectInitialization,
   AnalysisNotebookFile,
@@ -561,6 +567,21 @@ export interface RendererApi
   openPath: (path: string) => Promise<void>
   getFileIcon: (path: string) => Promise<string | null>
   readResourceIcon: (key: string) => Promise<string | null>
+  sharedResourcesListHosts: () => Promise<ManagedResourceHostSummary[]>
+  sharedResourcesInspectHost: (
+    hostProfileId: string,
+    options?: { refresh?: boolean }
+  ) => Promise<HostSharedResourceSnapshot>
+  sharedResourcesProbeStorage: (hostProfileId: string) => Promise<HostStorageProbeResult>
+  sharedResourcesSaveConfig: (
+    hostProfileId: string,
+    config: HostResourceStoreConfig
+  ) => Promise<HostResourceStoreConfig>
+  sharedResourcesDeleteAsset: (
+    hostProfileId: string,
+    kind: string,
+    fingerprint: string
+  ) => Promise<{ deleted: boolean }>
   getWebLinkPreview: (url: string) => Promise<WebLinkPreview>
   pickInputFiles: () => Promise<string[]>
   getPathForFile: (file: File) => string

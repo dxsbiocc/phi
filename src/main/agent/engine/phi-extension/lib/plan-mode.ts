@@ -14,6 +14,7 @@ export const CORE_PLANNING_READ_ONLY_TOOLS = [
   'find_skills',
   'check_environment',
   'inspect_dataset',
+  'resource_search',
   'env_diagnose',
   'propose_plan_steps'
 ] as const

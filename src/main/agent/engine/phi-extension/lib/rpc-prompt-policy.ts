@@ -19,6 +19,7 @@ const structuredPlanningTools = new Set([
   'env_diagnose',
   'check_environment',
   'inspect_dataset',
+  'resource_search',
   'propose_plan_steps'
 ])
 const manualPlanningTools = new Set(

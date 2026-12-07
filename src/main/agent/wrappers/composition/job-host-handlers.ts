@@ -1,6 +1,11 @@
 import type { WrapperRun } from '../types'
 import type { PhiHostRequestContext } from '../../engine/types'
-import { WRAPPER_CATALOG_HOST_METHODS, type WrapperJobControl } from './job-types'
+import {
+  WRAPPER_CATALOG_HOST_METHODS,
+  type ResourceHostContextProvider,
+  type WrapperJobControl
+} from './job-types'
+import { createResourceHostHandlers } from '../../resources/resource-host'
 import {
   WRAPPER_JOB_HOST_METHODS,
   type ScopedWrapperJobClient,
@@ -162,12 +167,27 @@ function owned(scope: WrapperJobHostScope | undefined, runId: string): void {
 }
 
 export function wrapperJobHostHandlers(
-  jobs: ScopedWrapperJobClient,
+  jobs: ScopedWrapperJobClient & Partial<ResourceHostContextProvider>,
   options: WrapperHostHandlerOptions = {}
 ): Record<string, WrapperHostHandler> {
   const scopeFor = validatedScopeFor(options)
+  const resourceHandlers = jobs.resolveResourceHostContext
+    ? createResourceHostHandlers({
+        resolveContext: (context) => {
+          const scope = scopeFor(context)
+          const resolved = jobs.resolveResourceHostContext!(
+            scope?.originSessionId ?? context?.originSessionId
+          )
+          if (scope?.executionHost === 'ssh' && !resolved.remote) {
+            throw new Error('An SSH project cannot access the desktop shared reference store')
+          }
+          return resolved
+        }
+      })
+    : {}
   return {
     ...catalogHostHandlers(scopeFor, options),
+    ...resourceHandlers,
     [WRAPPER_JOB_HOST_METHODS.start]: (params, context) => {
       const scope = scopeFor(context)
       if (scope?.executionHost === 'ssh' && isRecord(params) && params.target === 'local')

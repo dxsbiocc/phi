@@ -36,6 +36,7 @@ import { accentAt } from '../theme'
 import type { ThemePaletteId } from '../themePalettes'
 import { RemoteHostSettingsSection } from '../features/wrapper/components/RemoteHostSettings'
 import { EnvironmentSettingsPanel } from '../features/environment/EnvironmentSettingsPanel'
+import { SharedResourcesSettingsPanel } from '../features/shared-resources/SharedResourcesSettingsPanel'
 import { WebSearchSettingsPanel } from '../features/settings/WebSearchSettingsPanel'
 import { ProvidersSection } from '../features/settings/components/ProvidersSection'
 import { AppearanceSettingsSection } from '../features/settings/components/AppearanceSettingsSection'
@@ -55,11 +56,13 @@ const PsychologyIcon = PhiIcons.settings.persona
 const ShieldIcon = PhiIcons.settings.permissions
 const MemoryIcon = PhiIcons.settings.memory
 const RemoteExecutionIcon = PhiIcons.settings.remoteExecution
+const SharedReferencesIcon = PhiIcons.entity.directoryTree
 const GeneralIcon = PhiIcons.nav.settings
 
 export type SettingsCategory =
   | 'general'
   | 'environment'
+  | 'shared-resources'
   | 'persona'
   | 'providers'
   | 'web-search'
@@ -82,6 +85,13 @@ const CATEGORIES: Array<{ id: SettingsCategory; label: string; icon: React.JSX.E
       return settingsUi.environments
     },
     icon: <RemoteExecutionIcon fontSize="small" />
+  },
+  {
+    id: 'shared-resources',
+    get label() {
+      return settingsUi.sharedReferences
+    },
+    icon: <SharedReferencesIcon fontSize="small" />
   },
   {
     id: 'persona',
@@ -657,6 +667,7 @@ function SettingsDialog({
               onSavePath={onSetEnvironmentToolPath}
             />
           )}
+          {category === 'shared-resources' && <SharedResourcesSettingsPanel />}
           {category === 'persona' && (
             <PersonaSection
               personaMarkdown={personaMarkdown}

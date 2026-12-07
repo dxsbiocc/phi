@@ -34,6 +34,24 @@ function isWithinLocalRoot(root: string, target: string): boolean {
   return path === '' || (!path.startsWith(`..${sep}`) && path !== '..' && !isAbsolute(path))
 }
 
+function matchingRemoteSharedRoot(
+  sharedReadRoots: readonly string[] | undefined,
+  remotePath: string
+): string | undefined {
+  if (!sharedReadRoots?.length) return undefined
+  let best: string | undefined
+  for (const candidate of sharedReadRoots) {
+    if (!isRemoteAbsolutePath(candidate)) continue
+    const normalized = posix.normalize(candidate).replace(/\/+$/, '') || '/'
+    if (normalized === '/') continue
+    if (!isWithinRemoteRoot(normalized, remotePath)) continue
+    if (!best || normalized.length > best.length) {
+      best = normalized
+    }
+  }
+  return best
+}
+
 export function validateInputPathMapping(mapping: WrapperInputPathMapping): string[] {
   const errors: string[] = []
   if (!isAbsolute(mapping.localRoot) || mapping.localRoot.includes('\0')) {
@@ -77,7 +95,11 @@ export function parseWrapperInputReference(
 export function resolveRemoteInputPath(
   inputId: string,
   value: unknown,
-  context: { projectLocation?: ProjectLocation; mapping?: WrapperInputPathMapping }
+  context: {
+    projectLocation?: ProjectLocation
+    mapping?: WrapperInputPathMapping
+    sharedReadRoots?: readonly string[]
+  }
 ): PathResolutionResult {
   const parsed = parseWrapperInputReference(inputId, value, 'remote')
   if (!parsed.reference) return { errors: parsed.errors }
@@ -125,7 +147,13 @@ export function resolveRemoteInputPath(
     const remotePath = isRemoteAbsolutePath(path)
       ? posix.normalize(path)
       : posix.resolve(root, path)
-    if (!isWithinRemoteRoot(root, remotePath)) {
+    let allowedRemoteRoot: string | undefined
+    if (isWithinRemoteRoot(root, remotePath)) {
+      allowedRemoteRoot = root
+    } else {
+      allowedRemoteRoot = matchingRemoteSharedRoot(context.sharedReadRoots, remotePath)
+    }
+    if (!allowedRemoteRoot) {
       return { errors: [`Input "${inputId}" is outside the remote project directory: ${path}`] }
     }
     return {
@@ -136,7 +164,7 @@ export function resolveRemoteInputPath(
         userValue: path,
         localPaths: [],
         remotePaths: [remotePath],
-        allowedRemoteRoot: root
+        allowedRemoteRoot
       },
       errors: []
     }
@@ -190,6 +218,9 @@ export function resolveRemoteInputPath(
   if (remoteRoot && !isRemoteAbsolutePath(path) && !isWithinRemoteRoot(remoteRoot, remotePath)) {
     return { errors: [`Input "${inputId}" is outside the server mapping root: ${path}`] }
   }
+  const matchedSharedRoot = isRemoteAbsolutePath(remotePath)
+    ? matchingRemoteSharedRoot(context.sharedReadRoots, remotePath)
+    : undefined
   return {
     resolution: {
       id: inputId,
@@ -197,7 +228,8 @@ export function resolveRemoteInputPath(
       source,
       userValue: path,
       localPaths: [],
-      remotePaths: [remotePath]
+      remotePaths: [remotePath],
+      ...(matchedSharedRoot ? { allowedRemoteRoot: matchedSharedRoot } : {})
     },
     errors: []
   }
@@ -211,6 +243,7 @@ export function resolveCompositionInputParams(
     remote: boolean
     projectLocation?: ProjectLocation
     mapping?: WrapperInputPathMapping
+    sharedReadRoots?: readonly string[]
   }
 ): { params: Record<string, unknown>; inputs: WrapperInputResolution[]; errors: string[] } {
   const resolvedParams = { ...params }

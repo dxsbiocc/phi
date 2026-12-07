@@ -1,6 +1,7 @@
 import type { EnvironmentIssueGuidance } from './environmentTypes'
 import type { WrapperManifestInput, WrapperManifestStep } from './wrapperManifestTypes'
 import type { ProjectLocation } from './projectLocation'
+import type { WrapperRunSharedAssetsSummary } from './sharedReferenceTypes'
 import type { WrapperResearchQc } from './wrapperResearchQcTypes'
 
 // Phi Wrapper core types.
@@ -366,6 +367,8 @@ export interface WrapperRun {
   researchQcExpected?: true
   /** Host-verified research QC verdict (local runs only); a small sanitized summary, never rows. */
   researchQc?: WrapperResearchQc
+  /** Shared reference assets reused or published by this run. */
+  sharedAssets?: WrapperRunSharedAssetsSummary
   createdAt: string
   updatedAt: string
   startedAt?: string

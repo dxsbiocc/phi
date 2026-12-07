@@ -673,6 +673,8 @@ export const KERNEL_HOST_CAPABILITIES = [
   'capabilities.install',
   'capabilities.findSkills',
   'capabilities.cancel',
+  'resources.search',
+  'resources.configure',
   'wrapperCatalog.search',
   'wrapperCatalog.inspect',
   'wrapperJob.start',
@@ -1138,6 +1140,31 @@ export const KERNEL_HOST_CAPABILITY_REGISTRY = {
   'capabilities.cancel': {
     params: capabilityIdentitySchema,
     result: z.object({ cancelled: z.boolean() }).strict(),
+    ...service(DEFAULT_SERVICE_TIMEOUT_MS, true)
+  },
+  'resources.search': {
+    params: z
+      .object({
+        runtimeSessionId: boundedIdSchema,
+        kind: nonEmptyStringSchema.max(128).optional(),
+        query: nonEmptyStringSchema.max(500).optional(),
+        refresh: z.boolean().optional()
+      })
+      .strict(),
+    result: jsonObjectSchema,
+    ...service(NETWORK_SERVICE_TIMEOUT_MS, true)
+  },
+  'resources.configure': {
+    params: z
+      .object({
+        runtimeSessionId: boundedIdSchema,
+        hostProfileId: nonEmptyStringSchema.max(256).optional(),
+        sharingMode: z.enum(['user', 'group', 'disabled']),
+        writableRoot: nonEmptyStringSchema.max(4096).optional(),
+        readOnlyRoots: z.array(nonEmptyStringSchema.max(4096)).max(64).optional()
+      })
+      .strict(),
+    result: jsonObjectSchema,
     ...service(DEFAULT_SERVICE_TIMEOUT_MS, true)
   },
   'wrapperCatalog.search': {

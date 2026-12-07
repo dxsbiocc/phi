@@ -29,6 +29,7 @@ import { buildEnvDiagnoseTool } from '../../content/env-diagnose-tool'
 import { buildEnvRequestTool } from '../../content/env-request-tool'
 import { buildScriptTools, buildSkillRunTool } from '../../content/skill-tools'
 import { buildCapabilityTools } from '../../packages/capability-tools'
+import { buildResourceSearchTool, RESOURCE_SEARCH_TOOL_NAME } from '../../resources/resource-tools'
 import { readDirectSkills } from '../../runtime/direct-skills'
 import { specialistSkillFiles } from './specialist-skills'
 import { ScriptToolDescriptor } from '../../content/skill-tool-types'
@@ -421,12 +422,23 @@ export async function createPhiAgentSession(
     })
     availableTools.set(envRequest.name, envRequest)
   }
+  const attachResourceSearch = runtimeDefinition.name === 'Wrapper' || isPlanStep
+  if (attachResourceSearch) {
+    const resourceSearch = buildResourceSearchTool(requestHost, {
+      runtimeSessionId: sessionId,
+      ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {})
+    })
+    availableTools.set(resourceSearch.name, resourceSearch)
+  }
   const rawDeclaredTools = [...runtimeDefinition.tools]
   for (const tool of attachedScriptTools) {
     if (!rawDeclaredTools.includes(tool.name)) rawDeclaredTools.push(tool.name)
   }
   if (liveBinding && canExecuteArbitraryTools && !rawDeclaredTools.includes('env_request')) {
     rawDeclaredTools.push('env_request')
+  }
+  if (attachResourceSearch && !rawDeclaredTools.includes(RESOURCE_SEARCH_TOOL_NAME)) {
+    rawDeclaredTools.push(RESOURCE_SEARCH_TOOL_NAME)
   }
   const declaredTools = filterAgentDeclaredToolsForRole(runtimeDefinition.name, rawDeclaredTools)
   const { toolNames, customTools: phiCustomTools } = resolveAgentTools(

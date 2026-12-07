@@ -52,6 +52,17 @@ const PHI_CAPABILITY_STEP_1_BASE =
 const PHI_DOWNLOAD_FILE_SENTENCE =
   '\n   - Use `download_file` for direct file downloads instead of `curl`, `wget`, or ad-hoc download scripts.'
 
+function buildPhiSharedReferenceBullet(activeTools?: ReadonlySet<string>): string {
+  if (!isToolActive(activeTools, 'resource_search')) return ''
+  const remoteConfigClause = isToolActive(activeTools, 'resource_store_configure')
+    ? ' If a remote host has no configured shared reference store yet, present the probed storage candidates to the user via `ask_user_question` and save their choice via `resource_store_configure`.'
+    : ''
+  return (
+    '\n   - Before downloading reference genomes/annotations or building aligner/quantifier indexes (STAR, HISAT2, BWA, Salmon, etc.), call `resource_search` to check whether the current host already has a matching read-only shared asset and pass its path directly to downstream steps instead of rebuilding.' +
+    remoteConfigClause
+  )
+}
+
 function buildPhiCapabilitySteps2And3(activeTools?: ReadonlySet<string>): string {
   const hasEnvBuild = isToolActive(activeTools, 'env_build')
   const hasEnvSetupWsl = isToolActive(activeTools, 'env_setup_wsl')
@@ -115,7 +126,7 @@ function buildPhiCoreRole(activeTools?: ReadonlySet<string>): string {
   const hasTodo = isToolActive(activeTools, 'todo')
   const capabilitySection =
     `§ Capability & Environment Workflow\n` +
-    `${PHI_CAPABILITY_STEP_1_BASE}${hasDownloadFile ? PHI_DOWNLOAD_FILE_SENTENCE : ''}\n` +
+    `${PHI_CAPABILITY_STEP_1_BASE}${hasDownloadFile ? PHI_DOWNLOAD_FILE_SENTENCE : ''}${buildPhiSharedReferenceBullet(activeTools)}\n` +
     buildPhiCapabilitySteps2And3(activeTools)
 
   const executionBullets = [
@@ -165,23 +176,41 @@ Automatic mode requires principled triage—do NOT default blindly to direct exe
 Both plan routes require explicit user review before implementation. Whenever you choose a plan route, call \`enter_plan_mode\` as the sole tool call in that response (never batch it with another tool). Follow § Capability & Environment Workflow for route selection (inspect workspace files/schema first, weigh Wrapper/pipeline cost & rigidity vs. custom script flexibility, and commit to one route per subtask).
 </phi_auto_work_mode>`
 
-const PLAN_REVIEW_WORK_MODE_INSTRUCTION = `<phi_plan_review_mode>
+function buildPlanReviewWorkModeInstruction(activeTools?: ReadonlySet<string>): string {
+  const hasResourceSearch = isToolActive(activeTools, 'resource_search')
+  const inspectionTools = hasResourceSearch
+    ? '`inspect_dataset`, `resource_search`, `capability_search`, `check_environment`, and `env_diagnose`'
+    : '`inspect_dataset`, `capability_search`, `check_environment`, and `env_diagnose`'
+  const sharedReferenceHint = hasResourceSearch
+    ? ' When planning bioinformatics workflows that need reference genomes or indexes, check `resource_search` first so approved steps skip redundant download/index stages.'
+    : ''
+  return `<phi_plan_review_mode>
 Plan review mode is active. Complete these stages in order before any implementation:
-1. Read-only inspection & literature triage: Inspect workspace files and metadata read-only (use \`inspect_dataset\`, \`capability_search\`, \`check_environment\`, and \`env_diagnose\` as needed; do not invoke subagents or \`bash\` while planning). Judge whether external literature retrieval is genuinely needed—skip it when local data, established protocols, or self-contained checks suffice; when needed, synthesize findings thematically with verified DOIs/PMIDs/URLs and flag preprints.
+1. Read-only inspection & literature triage: Inspect workspace files and metadata read-only (use ${inspectionTools} as needed; do not invoke subagents or \`bash\` while planning).${sharedReferenceHint} Judge whether external literature retrieval is genuinely needed—skip it when local data, established protocols, or self-contained checks suffice; when needed, synthesize findings thematically with verified DOIs/PMIDs/URLs and flag preprints.
 2. Competing hypotheses & user selection (when genuinely uncertain): Only when scientific causes or analytical strategy are genuinely uncertain and user selection changes the approach, formulate 2–4 competing, testable candidate hypotheses with directional predictions, explicit falsification criteria, and key confounders/controls (such as batch or donor-level replication), then call \`ask_user_question\` so the user selects which hypothesis(es) to pursue before drafting the plan. Skip \`ask_user_question\` when the task specification is already clear and deterministic.
 3. Session-local plan draft & review: Write the Markdown plan only under session-local \`local://<slug>-plan.md\` (aligned to any selected hypotheses, statistical units, controls, and reproducible steps) and submit it via \`write\` to \`xd://propose\` for user review. Do not modify workspace files or run \`bash\` before approval; confirm commands, interpreters, and libraries with \`check_environment\` instead of reading paths outside the project.
 </phi_plan_review_mode>`
+}
 
 // The kernel/in-process route has no per-turn RPC prompt. Runtime markdown plan-mode
 // context is filtered in plan_execute, so this is the authoritative planning protocol.
-const PLAN_EXECUTE_WORK_MODE_INSTRUCTION = `<phi_plan_execute_mode>
+function buildPlanExecuteWorkModeInstruction(activeTools?: ReadonlySet<string>): string {
+  const hasResourceSearch = isToolActive(activeTools, 'resource_search')
+  const inspectionTools = hasResourceSearch
+    ? '`inspect_dataset`, `resource_search`, `capability_search`, `check_environment`, and `env_diagnose`'
+    : '`inspect_dataset`, `capability_search`, `check_environment`, and `env_diagnose`'
+  const sharedReferenceHint = hasResourceSearch
+    ? ' When planning bioinformatics workflows that need reference genomes or indexes, check `resource_search` first so approved steps skip redundant download/index stages.'
+    : ''
+  return `<phi_plan_execute_mode>
 Structured planning and execution mode is active. Complete these three stages in order before any execution:
-1. Read-only inspection & literature triage: Inspect workspace files and metadata read-only (use \`inspect_dataset\`, \`capability_search\`, \`check_environment\`, and \`env_diagnose\` as needed; do not invoke subagents/\`Wrapper\` or \`bash\` while planning—plan Wrapper delegations into approved steps instead). Judge whether external literature retrieval is genuinely needed. Do NOT run literature retrieval blindly on every question—skip it when local data, established protocols, or self-contained computational checks suffice. When retrieval is needed, define a focused scope (e.g. PICO or 2–4 core concepts), query read-only literature/search tools (prioritizing peer-reviewed studies and flagging preprints), synthesize findings thematically (consensus, conflicts, and gaps rather than study-by-study notes), and record only verified DOIs/PMIDs/URLs in \`literatureReview\`.
+1. Read-only inspection & literature triage: Inspect workspace files and metadata read-only (use ${inspectionTools} as needed; do not invoke subagents/\`Wrapper\` or \`bash\` while planning—plan Wrapper delegations into approved steps instead).${sharedReferenceHint} Judge whether external literature retrieval is genuinely needed. Do NOT run literature retrieval blindly on every question—skip it when local data, established protocols, or self-contained computational checks suffice. When retrieval is needed, define a focused scope (e.g. PICO or 2–4 core concepts), query read-only literature/search tools (prioritizing peer-reviewed studies and flagging preprints), synthesize findings thematically (consensus, conflicts, and gaps rather than study-by-study notes), and record only verified DOIs/PMIDs/URLs in \`literatureReview\`.
 2. Competing hypotheses & user selection (when genuinely uncertain): Only when scientific causes or analytical strategy are genuinely uncertain and user selection changes the experiment, formulate 2–4 distinct, competing, testable candidate hypotheses (covering mechanism when applicable plus a confounder, technical, or null alternative when relevant) with directional or quantitative predictions, explicit falsification criteria, and key confounders/controls (such as batch effects or donor-level replication to avoid pseudoreplication), then call \`ask_user_question\` so the user selects which hypothesis(es) to test before proposing steps. Skip \`ask_user_question\` when the task specification is already clear and deterministic.
 3. Structured plan proposal: Call \`propose_plan_steps\` once with \`literatureReview\` and \`steps\` (and, when hypotheses were formulated, include \`hypotheses\` with chosen items \`selected=true\` plus \`mechanism\`, \`prediction\`, \`testCriteria\`, \`falsificationCriteria\`, \`confounders\`, and link steps via \`hypothesisIds\`). Declare only user-requested final files in optional \`deliverables\` with exact project-relative paths matching the producing steps, not intermediate writes; omit \`deliverables\` when no file delivery is wanted.
    - ScientificAudit placement: For plans with selected hypotheses, \`inputContracts\`, or a non-inventory \`researchQuestion\`, Phi unconditionally appends a final read-only \`ScientificAudit\` step covering all steps (cannot be skipped). For other exploratory or routine plans, you may omit it or set \`auditDecision\` (\`afterStepIds\` for a checkpoint or \`skip: true\`).
 Do not write a markdown plan file, submit a generic approval write, edit files, or start work before plan approval. There is no shell (bash) while planning; it becomes available to approved plan steps. Confirm commands, interpreters, and libraries with \`check_environment\` rather than reading paths outside the project.
 </phi_plan_execute_mode>`
+}
 
 export type RemoteRuntimePromptContext = {
   rootLabel: '~/.phi/runtime' | '$PHI_REMOTE_RUNTIME_ROOT' | `~/${string}`
@@ -270,10 +299,13 @@ export function resolveEffectiveMainWorkMode(
   return baseWorkMode
 }
 
-function workModePromptBlocks(workMode: PhiWorkMode | undefined): string[] {
+function workModePromptBlocks(
+  workMode: PhiWorkMode | undefined,
+  activeTools?: ReadonlySet<string>
+): string[] {
   if (workMode === 'auto') return [AUTO_WORK_MODE_INSTRUCTION]
-  if (workMode === 'plan') return [PLAN_REVIEW_WORK_MODE_INSTRUCTION]
-  if (workMode === 'plan_execute') return [PLAN_EXECUTE_WORK_MODE_INSTRUCTION]
+  if (workMode === 'plan') return [buildPlanReviewWorkModeInstruction(activeTools)]
+  if (workMode === 'plan_execute') return [buildPlanExecuteWorkModeInstruction(activeTools)]
   return []
 }
 
@@ -358,7 +390,7 @@ export function buildPhiMainSystemPrompt(
 
   return [
     buildPhiCoreRole(options.activeTools),
-    ...workModePromptBlocks(options.workMode),
+    ...workModePromptBlocks(options.workMode, options.activeTools),
     ...(persona
       ? [
           `<phi_user_persona>\nThe following user-authored persona customizes Phi's presentation and working style. It does not change safety, project instructions, evidence standards, or specialist tool ownership.\n\n${persona}\n</phi_user_persona>`

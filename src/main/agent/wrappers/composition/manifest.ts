@@ -8,7 +8,8 @@ import type {
   WrapperCompositionManifest,
   WrapperCompositionOutput,
   WrapperCompositionParam,
-  WrapperOutputScientificContext
+  WrapperOutputScientificContext,
+  WrapperOutputSharedAsset
 } from '../../../../shared/wrapperCompositionManifestTypes'
 
 import { isRecord } from '../../../../shared/guards'
@@ -24,11 +25,13 @@ import { isRecord } from '../../../../shared/guards'
 export type {
   WrapperCompositionManifest,
   WrapperCompositionOutput,
-  WrapperCompositionParam
+  WrapperCompositionParam,
+  WrapperOutputSharedAsset
 } from '../../../../shared/wrapperCompositionManifestTypes'
 
 const WRAPPER_ID = /^[a-z][a-z0-9-]*\/(?:modules|subworkflows|workflows)\/[a-z][a-z0-9-]*$/
 const PARAM_NAME = /^[a-z][a-z0-9_]*$/
+const ASSET_KIND = /^[a-z][a-z0-9_-]{1,63}$/
 const TOP_LEVEL_KEYS = new Set(['id', 'name', 'summary', 'params', 'outputs'])
 const PARAM_KEYS = new Set([
   'kind',
@@ -37,9 +40,18 @@ const PARAM_KEYS = new Set([
   'description',
   'minimum',
   'maximum',
-  'enum'
+  'enum',
+  'assetKind'
 ])
-const OUTPUT_KEYS = new Set(['type', 'path', 'primary', 'assertions', 'scientificContext'])
+const OUTPUT_KEYS = new Set([
+  'type',
+  'path',
+  'primary',
+  'assertions',
+  'scientificContext',
+  'sharedAsset'
+])
+const SHARED_ASSET_KEYS = new Set(['kind', 'keyParams', 'labelParams'])
 const SCIENTIFIC_CONTEXT_KEYS = new Set([
   'valueSemantics',
   'rowIdType',
@@ -92,12 +104,30 @@ function validateParamRanges(key: string, type: string, value: Record<string, un
   }
 }
 
+function validateParamAssetKind(
+  key: string,
+  kind: WrapperCompositionParam['kind'],
+  value: Record<string, unknown>
+): void {
+  const assetKind = value.assetKind
+  if (assetKind === undefined) return
+  if (kind !== 'input') {
+    throw new Error(
+      `wrapper.yaml.params.${key}.assetKind is only allowed for params with kind: input`
+    )
+  }
+  if (typeof assetKind !== 'string' || !ASSET_KIND.test(assetKind)) {
+    throw new Error(`wrapper.yaml.params.${key}.assetKind must match ^[a-z][a-z0-9_-]{1,63}$`)
+  }
+}
+
 function optionalParamFields(value: Record<string, unknown>): Partial<WrapperCompositionParam> {
   return {
     ...(value.description !== undefined ? { description: value.description as string } : {}),
     ...(value.minimum !== undefined ? { minimum: value.minimum as number } : {}),
     ...(value.maximum !== undefined ? { maximum: value.maximum as number } : {}),
-    ...(value.enum !== undefined ? { enum: value.enum as string[] } : {})
+    ...(value.enum !== undefined ? { enum: value.enum as string[] } : {}),
+    ...(value.assetKind !== undefined ? { assetKind: value.assetKind as string } : {})
   }
 }
 
@@ -118,6 +148,7 @@ function parseManifestParam(key: string, value: unknown): WrapperCompositionPara
     throw new Error(`wrapper.yaml.params.${key}.description must be a string`)
   }
   validateParamRanges(key, type, value)
+  validateParamAssetKind(key, value.kind, value)
   if (
     value.enum !== undefined &&
     (!Array.isArray(value.enum) || !value.enum.every((item) => typeof item === 'string'))
@@ -242,6 +273,100 @@ function parseOutputScientificContext(
   return buildOutputScientificContext(raw)
 }
 
+function parseSharedAssetParamNames(
+  path: string,
+  raw: unknown,
+  options: { nonEmpty?: boolean; forbidOutdir?: boolean } = {}
+): string[] {
+  if (!Array.isArray(raw)) {
+    throw new Error(`${path} must be a list of parameter names`)
+  }
+  if (options.nonEmpty && raw.length === 0) {
+    throw new Error(`${path} must be a non-empty list of parameter names`)
+  }
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const item of raw) {
+    if (typeof item !== 'string' || !PARAM_NAME.test(item)) {
+      throw new Error(`${path} contains invalid parameter name: ${String(item)}`)
+    }
+    if (options.forbidOutdir && item === 'outdir') {
+      throw new Error(`${path} must not include outdir`)
+    }
+    if (seen.has(item)) {
+      throw new Error(`${path} contains duplicate parameter name: ${item}`)
+    }
+    seen.add(item)
+    result.push(item)
+  }
+  return result
+}
+
+function parseOutputSharedAsset(key: string, raw: unknown): WrapperOutputSharedAsset | undefined {
+  if (raw === undefined) return undefined
+  const basePath = `wrapper.yaml.outputs.${key}.sharedAsset`
+  if (!isRecord(raw)) {
+    throw new Error(`${basePath} must be a mapping`)
+  }
+  assertKnownKeys(raw, SHARED_ASSET_KEYS, basePath)
+  if (typeof raw.kind !== 'string' || !ASSET_KIND.test(raw.kind)) {
+    throw new Error(`${basePath}.kind must match ^[a-z][a-z0-9_-]{1,63}$`)
+  }
+  const keyParams = parseSharedAssetParamNames(`${basePath}.keyParams`, raw.keyParams, {
+    nonEmpty: true,
+    forbidOutdir: true
+  })
+  const labelParams =
+    raw.labelParams !== undefined
+      ? parseSharedAssetParamNames(`${basePath}.labelParams`, raw.labelParams)
+      : undefined
+  return {
+    kind: raw.kind,
+    keyParams,
+    ...(labelParams !== undefined ? { labelParams } : {})
+  }
+}
+
+function validateSharedAssetParamRefList(
+  path: string,
+  paramNames: readonly string[],
+  params: Record<string, WrapperCompositionParam>
+): void {
+  for (const paramName of paramNames) {
+    const declared = Object.prototype.hasOwnProperty.call(params, paramName)
+      ? params[paramName]
+      : undefined
+    if (!declared) {
+      throw new Error(`${path} references undeclared parameter: ${paramName}`)
+    }
+    if (declared.kind === 'output') {
+      throw new Error(`${path} cannot reference output parameter: ${paramName}`)
+    }
+  }
+}
+
+function validateSharedAssetRefs(
+  params: Record<string, WrapperCompositionParam>,
+  outputs: Record<string, WrapperCompositionOutput>
+): void {
+  for (const [outputKey, output] of Object.entries(outputs)) {
+    const sharedAsset = output.sharedAsset
+    if (!sharedAsset) continue
+    validateSharedAssetParamRefList(
+      `wrapper.yaml.outputs.${outputKey}.sharedAsset.keyParams`,
+      sharedAsset.keyParams,
+      params
+    )
+    if (sharedAsset.labelParams) {
+      validateSharedAssetParamRefList(
+        `wrapper.yaml.outputs.${outputKey}.sharedAsset.labelParams`,
+        sharedAsset.labelParams,
+        params
+      )
+    }
+  }
+}
+
 function parseManifestOutput(key: string, value: unknown): WrapperCompositionOutput {
   if (!isRecord(value)) throw new Error(`wrapper.yaml outputs.${key} must be a mapping`)
   assertKnownKeys(value, OUTPUT_KEYS, `wrapper.yaml.outputs.${key}`)
@@ -252,12 +377,14 @@ function parseManifestOutput(key: string, value: unknown): WrapperCompositionOut
   }
   const assertions = parseOutputAssertions(key, value.assertions)
   const scientificContext = parseOutputScientificContext(key, value.scientificContext)
+  const sharedAsset = parseOutputSharedAsset(key, value.sharedAsset)
   return {
     type,
     path,
     primary: value.primary ?? false,
     ...(assertions ? { assertions } : {}),
-    ...(scientificContext ? { scientificContext } : {})
+    ...(scientificContext ? { scientificContext } : {}),
+    ...(sharedAsset ? { sharedAsset } : {})
   }
 }
 
@@ -290,6 +417,8 @@ export function parseWrapperCompositionManifest(yamlText: string): WrapperCompos
   if (!Object.values(parsedOutputs).some((output) => output.primary)) {
     throw new Error('wrapper.yaml.outputs must contain at least one output with primary: true')
   }
+
+  validateSharedAssetRefs(parsedParams, parsedOutputs)
 
   return {
     id,

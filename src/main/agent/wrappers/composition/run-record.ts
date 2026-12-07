@@ -28,6 +28,7 @@ import type { RemoteJobSnapshot } from './remote-job'
 import { resolveRemoteOutputRoot } from '../remote-result-paths'
 import { inspectOutputPaths } from './validate'
 import { declaresResearchQc } from './research-qc'
+import type { WrapperRunSharedAssetsSummary } from '../../../../shared/sharedReferenceTypes'
 import type { WrapperResearchQc } from '../../../../shared/wrapperResearchQcTypes'
 
 /**
@@ -253,6 +254,16 @@ function outputRecords(
   return records
 }
 
+function nonEmptySharedAssets(
+  summary: WrapperRunSharedAssetsSummary | undefined
+): WrapperRunSharedAssetsSummary | undefined {
+  if (!summary) return undefined
+  const reused = summary.reused?.length ? summary.reused : undefined
+  const published = summary.published?.length ? summary.published : undefined
+  if (!reused && !published) return undefined
+  return { ...(reused ? { reused } : {}), ...(published ? { published } : {}) }
+}
+
 /** Moves a started run to its terminal state and stores its outputs, summary and log tail. */
 export function finishCompositionRun(input: {
   run: WrapperRun
@@ -267,12 +278,15 @@ export function finishCompositionRun(input: {
   outputs?: WrapperOutputRecord[]
   /** Host-verified research QC verdict for a QC-gated local run; a small sanitized summary, never rows. */
   researchQc?: WrapperResearchQc
+  /** Shared reference assets reused or published by this run. */
+  sharedAssets?: WrapperRunSharedAssetsSummary
   agentDir?: string
 }): WrapperRun {
   const { run, entry, params, outcome } = input
   const agentDir = input.agentDir ?? getPhiAgentDir()
   const outputs = input.outputs ?? outputRecords(entry, params)
   const completedAt = new Date().toISOString()
+  const sharedAssets = nonEmptySharedAssets(input.sharedAssets)
   // A QC-gated run's report is the verified summary; its raw log is not persisted as the report.
   const logTail = run.researchQcExpected || input.researchQc ? '' : input.output
 
@@ -304,6 +318,7 @@ export function finishCompositionRun(input: {
     missingOutputs: input.missingOutputs,
     logTail,
     ...(input.researchQc ? { researchQc: input.researchQc } : {}),
+    ...(sharedAssets ? { sharedAssets } : {}),
     // The composition manifest as it was when the run started (the legacy
     // export path only knows the older package manifest).
     manifest: entry.manifest,
@@ -315,6 +330,7 @@ export function finishCompositionRun(input: {
     outputs,
     missingOutputs: input.missingOutputs,
     ...(input.researchQc ? { researchQc: input.researchQc } : {}),
+    ...(sharedAssets ? { sharedAssets } : {}),
     ...(input.progress ? { progress: input.progress } : {})
   })
 }

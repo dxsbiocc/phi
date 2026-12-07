@@ -59,6 +59,7 @@ export function readStoredJobStatus(runId: string, agentDir: string): WrapperJob
     ...(run.outputs ? { outputs: run.outputs } : {}),
     ...(run.researchQc ? { researchQc: run.researchQc } : {}),
     ...(run.researchQcExpected ? { researchQcExpected: true } : {}),
+    ...(run.sharedAssets ? { sharedAssets: run.sharedAssets } : {}),
     ...(TERMINAL_RUN_STATES.includes(run.state)
       ? {
           missingOutputs: run.missingOutputs ?? readSummary(runsDir, run.runId).missingOutputs ?? []
