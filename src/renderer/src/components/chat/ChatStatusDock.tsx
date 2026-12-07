@@ -9,7 +9,7 @@ import {
   type SlideDirection
 } from '../../lib/carouselMotion'
 import { useUiLanguage } from '../../lib/i18n'
-import { todoPillLabel, todoProgress, type TodoProgress } from '../../lib/todoPanel'
+import { todoProgress, type TodoProgress } from '../../lib/todoPanel'
 import type { TodoSnapshot } from '../../lib/todoTypes'
 import { AgentRunsListContent, AgentRunsPillContent } from './AgentRunsOverview'
 import { TodoListContent, TodoPillContent } from './TodoStepPanel'
@@ -18,7 +18,8 @@ import { useHoverIntent } from './useHoverIntent'
 const HOVER_OPEN_DELAY_MS = 120
 const HOVER_CLOSE_DELAY_MS = 220
 const SLIDE_INTERVAL_MS = 7000
-const STATUS_DOCK_MAX_WIDTH = 420
+const STATUS_DOCK_PILL_WIDTH = 180
+const STATUS_DOCK_POPOVER_MAX_WIDTH = 420
 
 type StatusSlideKind = 'agents' | 'todo'
 
@@ -31,8 +32,6 @@ type StatusCarouselState = {
 }
 
 const slideTrackItemSx = {
-  gridColumn: 1,
-  gridRow: 1,
   width: '100%',
   minWidth: 0,
   maxHeight: '55vh',
@@ -126,41 +125,40 @@ function useStatusCarousel(count: number, paused: boolean): StatusCarouselState 
 function CarouselArrowButton({
   label,
   flip,
-  size,
   onClick,
-  sx
+  onMouseEnter,
+  onMouseLeave
 }: {
   label: string
   flip?: boolean
-  size: 'compact' | 'popover'
   onClick: () => void
-  sx?: object
+  onMouseEnter?: () => void
+  onMouseLeave?: () => void
 }): ReactNode {
-  const dimension = size === 'compact' ? 24 : 32
-  const iconSize = size === 'compact' ? 14 : 16
   return (
     <IconButton
       size="small"
       aria-label={label}
       onClick={onClick}
+      onMouseEnter={onMouseEnter}
+      onMouseLeave={onMouseLeave}
       sx={{
         pointerEvents: 'auto',
         flexShrink: 0,
-        width: dimension,
-        height: dimension,
+        width: 24,
+        height: 24,
         bgcolor: 'background.paper',
         border: 1,
         borderColor: 'divider',
-        boxShadow: size === 'compact' ? 1 : 2,
-        '&:hover': { bgcolor: 'action.hover', borderColor: 'primary.main' },
-        ...sx
+        boxShadow: 1,
+        '&:hover': { bgcolor: 'action.hover', borderColor: 'primary.main' }
       }}
     >
       <Box
         component="span"
         sx={{ display: 'inline-flex', transform: flip ? 'rotate(180deg)' : undefined }}
       >
-        <PhiIcons.action.back size={iconSize} />
+        <PhiIcons.action.back size={14} />
       </Box>
     </IconButton>
   )
@@ -169,24 +167,26 @@ function CarouselArrowButton({
 function CarouselDots({
   labels,
   active,
-  size,
-  onSelect
+  onSelect,
+  onMouseEnter,
+  onMouseLeave
 }: {
   labels: string[]
   active: number
-  size: 'compact' | 'popover'
   onSelect: (index: number) => void
+  onMouseEnter?: () => void
+  onMouseLeave?: () => void
 }): ReactNode {
-  const dotHeight = size === 'compact' ? 5 : 6
-  const activeWidth = size === 'compact' ? 16 : 22
   return (
     <Box
+      onMouseEnter={onMouseEnter}
+      onMouseLeave={onMouseLeave}
       sx={{
         pointerEvents: 'auto',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        gap: size === 'compact' ? 0.75 : 1
+        gap: 0.75
       }}
     >
       {labels.map((label, slideIndex) => (
@@ -199,8 +199,8 @@ function CarouselDots({
           onClick={() => onSelect(slideIndex)}
           sx={{
             ...dotBaseSx,
-            height: dotHeight,
-            width: slideIndex === active ? activeWidth : dotHeight,
+            height: 5,
+            width: slideIndex === active ? 16 : 5,
             bgcolor: slideIndex === active ? 'primary.main' : 'action.disabled'
           }}
         />
@@ -215,7 +215,9 @@ function pillAriaLabel(
   progress: TodoProgress | undefined
 ): string {
   if (kind === 'agents') return chatCopy.valueViewDetails(agentRunOverviewLabel(runCount))
-  return progress ? chatCopy.taskListValueCompletedViewDetails(todoPillLabel(progress)) : ''
+  return progress
+    ? chatCopy.taskListValueCompletedViewDetails(`${progress.completed}/${progress.total}`)
+    : ''
 }
 
 function StatusDockPillBar({
@@ -243,7 +245,8 @@ function StatusDockPillBar({
   onLeave: () => void
   onClick: () => void
 }): ReactNode {
-  const showCompactControls = hasCarousel && !open
+  const keepPopoverEnter = open ? onEnter : undefined
+  const keepPopoverLeave = open ? onLeave : undefined
   return (
     <>
       <Box
@@ -255,12 +258,13 @@ function StatusDockPillBar({
           maxWidth: '100%'
         }}
       >
-        {showCompactControls ? (
+        {hasCarousel ? (
           <CarouselArrowButton
-            size="compact"
             flip
             label={chatCopy.previous}
             onClick={() => carousel.show(carousel.active - 1, -1)}
+            onMouseEnter={keepPopoverEnter}
+            onMouseLeave={keepPopoverLeave}
           />
         ) : null}
         <ButtonBase
@@ -277,9 +281,10 @@ function StatusDockPillBar({
             minWidth: 0,
             display: 'flex',
             alignItems: 'center',
+            justifyContent: 'center',
             gap: 0.75,
+            width: `min(${STATUS_DOCK_PILL_WIDTH}px, calc(100vw - 180px))`,
             height: 28,
-            maxWidth: `min(${STATUS_DOCK_MAX_WIDTH}px, 100%)`,
             px: 1.25,
             borderRadius: 14,
             color: 'text.primary',
@@ -297,20 +302,22 @@ function StatusDockPillBar({
             <TodoPillContent progress={progress} />
           ) : null}
         </ButtonBase>
-        {showCompactControls ? (
+        {hasCarousel ? (
           <CarouselArrowButton
-            size="compact"
             label={chatCopy.next}
             onClick={() => carousel.show(carousel.active + 1, 1)}
+            onMouseEnter={keepPopoverEnter}
+            onMouseLeave={keepPopoverLeave}
           />
         ) : null}
       </Box>
-      {showCompactControls ? (
+      {hasCarousel ? (
         <CarouselDots
-          size="compact"
           labels={slideLabels}
           active={carousel.active}
           onSelect={(index) => carousel.show(index, index >= carousel.active ? 1 : -1)}
+          onMouseEnter={keepPopoverEnter}
+          onMouseLeave={keepPopoverLeave}
         />
       ) : null}
     </>
@@ -321,7 +328,6 @@ function StatusDockPopover({
   open,
   anchor,
   slides,
-  slideLabels,
   activeKind,
   runs,
   todoSnapshot,
@@ -334,7 +340,6 @@ function StatusDockPopover({
   open: boolean
   anchor: HTMLElement | null
   slides: StatusSlideKind[]
-  slideLabels: string[]
   activeKind: StatusSlideKind
   runs: AgentRunOverviewEntry[]
   todoSnapshot: TodoSnapshot | undefined
@@ -344,14 +349,13 @@ function StatusDockPopover({
   onLeave: () => void
   onOpenSession: (id: string) => void
 }): ReactNode {
-  const hasCarousel = slides.length > 1
   return (
     <Popper
       open={open}
       anchorEl={anchor}
       placement="top"
       disablePortal
-      modifiers={[{ name: 'offset', options: { offset: [0, 8] } }]}
+      modifiers={[{ name: 'offset', options: { offset: [0, 0] } }]}
       sx={{ zIndex: 4, pointerEvents: 'auto' }}
     >
       <Box
@@ -360,84 +364,49 @@ function StatusDockPopover({
         onMouseLeave={onLeave}
         sx={{
           position: 'relative',
-          width: hasCarousel
-            ? `min(${STATUS_DOCK_MAX_WIDTH}px, calc(100vw - 104px))`
-            : `min(${STATUS_DOCK_MAX_WIDTH}px, calc(100vw - 32px))`
+          pb: 1,
+          width: `min(${STATUS_DOCK_POPOVER_MAX_WIDTH}px, calc(100vw - 32px))`
         }}
       >
-        {hasCarousel ? (
-          <CarouselArrowButton
-            size="popover"
-            flip
-            label={chatCopy.previous}
-            onClick={() => carousel.show(carousel.active - 1, -1)}
-            sx={{
-              position: 'absolute',
-              top: '50%',
-              left: -40,
-              transform: 'translateY(-50%)',
-              zIndex: 2
-            }}
-          />
-        ) : null}
         <Paper elevation={8} sx={{ overflow: 'hidden', borderRadius: 2 }}>
-          <Box sx={{ display: 'grid', alignItems: 'stretch', overflow: 'hidden' }}>
-            {slides.map((kind, slideIndex) => (
-              <Box
-                key={kind}
-                data-phi-status-dock-slide={kind}
-                aria-hidden={slideIndex !== carousel.active}
-                inert={slideIndex === carousel.active ? undefined : true}
-                sx={{
-                  ...slideTrackItemSx,
-                  ...carouselSlideMotion(
-                    slideIndex,
-                    carousel.active,
-                    carousel.incoming,
-                    carousel.direction,
-                    carousel.animate
-                  ),
-                  zIndex: slideIndex === carousel.active ? 1 : 0,
-                  pointerEvents: slideIndex === carousel.active ? 'auto' : 'none'
-                }}
-              >
-                {kind === 'agents' ? (
-                  <AgentRunsListContent
-                    runs={runs}
-                    open={open && activeKind === 'agents'}
-                    onOpenSession={onOpenSession}
-                  />
-                ) : todoSnapshot && progress ? (
-                  <TodoListContent snapshot={todoSnapshot} progress={progress} />
-                ) : null}
-              </Box>
-            ))}
+          <Box sx={{ position: 'relative', overflow: 'hidden' }}>
+            {slides.map((kind, slideIndex) => {
+              const isActive = slideIndex === carousel.active
+              return (
+                <Box
+                  key={kind}
+                  data-phi-status-dock-slide={kind}
+                  aria-hidden={!isActive}
+                  inert={isActive ? undefined : true}
+                  sx={{
+                    ...slideTrackItemSx,
+                    position: isActive ? 'relative' : 'absolute',
+                    ...(isActive ? {} : { top: 0, left: 0, right: 0 }),
+                    ...carouselSlideMotion(
+                      slideIndex,
+                      carousel.active,
+                      carousel.incoming,
+                      carousel.direction,
+                      carousel.animate
+                    ),
+                    zIndex: isActive ? 1 : 0,
+                    pointerEvents: isActive ? 'auto' : 'none'
+                  }}
+                >
+                  {kind === 'agents' ? (
+                    <AgentRunsListContent
+                      runs={runs}
+                      open={open && activeKind === 'agents'}
+                      onOpenSession={onOpenSession}
+                    />
+                  ) : todoSnapshot && progress ? (
+                    <TodoListContent snapshot={todoSnapshot} progress={progress} />
+                  ) : null}
+                </Box>
+              )
+            })}
           </Box>
-          {hasCarousel ? (
-            <Box sx={{ pt: 0.25, pb: 1 }}>
-              <CarouselDots
-                size="popover"
-                labels={slideLabels}
-                active={carousel.active}
-                onSelect={(index) => carousel.show(index, index >= carousel.active ? 1 : -1)}
-              />
-            </Box>
-          ) : null}
         </Paper>
-        {hasCarousel ? (
-          <CarouselArrowButton
-            size="popover"
-            label={chatCopy.next}
-            onClick={() => carousel.show(carousel.active + 1, 1)}
-            sx={{
-              position: 'absolute',
-              top: '50%',
-              right: -40,
-              transform: 'translateY(-50%)',
-              zIndex: 2
-            }}
-          />
-        ) : null}
       </Box>
     </Popper>
   )
@@ -567,7 +536,6 @@ function ChatStatusDock({ runs, todoSnapshot, onOpenSession }: ChatStatusDockPro
             open={open}
             anchor={anchor}
             slides={slides}
-            slideLabels={slideLabels}
             activeKind={activeKind}
             runs={runs}
             todoSnapshot={todoSnapshot}

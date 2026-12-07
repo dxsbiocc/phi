@@ -126,19 +126,31 @@ function TodoPhaseSection({
 }
 
 export function TodoPillContent({ progress }: { progress: TodoProgress }): ReactNode {
-  const allDone = progress.completed === progress.total
+  useUiLanguage()
+  const allDone = progress.total > 0 && progress.completed === progress.total
+  const inProgress = !allDone && progress.currentTask?.status === 'in_progress'
+  const blocked = !allDone && (!progress.currentTask || progress.currentTask.status === 'blocked')
+  const PillIcon = inProgress
+    ? PhiIcons.state.inProgress
+    : blocked
+      ? PhiIcons.state.blocked
+      : TodoIcon
+  const iconColor = allDone ? 'success.main' : blocked ? 'warning.main' : 'primary.main'
   const label = todoPillLabel(progress)
   return (
     <>
-      <TodoIcon
-        sx={{ fontSize: 14, flexShrink: 0, color: allDone ? 'success.main' : 'primary.main' }}
+      <PillIcon
+        sx={{
+          fontSize: 14,
+          flexShrink: 0,
+          color: iconColor,
+          '@keyframes phi-todo-spin': { to: { transform: 'rotate(360deg)' } },
+          '@media (prefers-reduced-motion: no-preference)': {
+            animation: inProgress ? 'phi-todo-spin 1.1s linear infinite' : 'none'
+          }
+        }}
       />
-      <Typography
-        variant="caption"
-        noWrap
-        sx={{ fontWeight: 600, lineHeight: 1, minWidth: 0 }}
-        title={label}
-      >
+      <Typography variant="caption" noWrap sx={{ fontWeight: 600, lineHeight: 1, minWidth: 0 }}>
         {label}
       </Typography>
     </>
@@ -228,7 +240,9 @@ function TodoStepPanel({ snapshot }: TodoStepPanelProps): ReactNode {
           }}
           aria-haspopup="true"
           aria-expanded={open}
-          aria-label={chatCopy.taskListValueCompletedViewDetails(todoPillLabel(progress))}
+          aria-label={chatCopy.taskListValueCompletedViewDetails(
+            `${progress.completed}/${progress.total}`
+          )}
           sx={{
             pointerEvents: 'auto',
             minWidth: 0,

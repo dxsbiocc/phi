@@ -266,7 +266,12 @@ const TODO_STATUS_LABELS: Record<TodoTaskSnapshot['status'], string> = {
 
 export function todoPillLabel(progress: TodoProgress): string {
   const base = `${progress.completed}/${progress.total}`
-  return progress.currentTask ? `${base} · ${progress.currentTask.content}` : base
+  if (progress.total === 0) return base
+  if (progress.completed === progress.total) {
+    return `${base} · ${todoStatusLabel('completed')}`
+  }
+  const status = progress.currentTask?.status ?? 'blocked'
+  return `${base} · ${todoStatusLabel(status)}`
 }
 
 export function todoStatusLabel(status: TodoTaskSnapshot['status']): string {

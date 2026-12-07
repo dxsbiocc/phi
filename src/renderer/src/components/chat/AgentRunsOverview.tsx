@@ -89,25 +89,50 @@ export function AgentRunRow({
 
   return (
     <Box component="li" sx={{ listStyle: 'none', minWidth: 0 }}>
-      <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, minWidth: 0 }}>
+      <Box
+        data-phi-agent-run-row={run.id}
+        sx={{
+          position: 'relative',
+          display: 'flex',
+          alignItems: 'center',
+          minWidth: 0,
+          borderRadius: 1,
+          transition: 'background-color 120ms ease',
+          '&:hover, &:focus-within': {
+            bgcolor: 'action.hover',
+            '& [data-phi-agent-run-stop]': {
+              opacity: 1,
+              pointerEvents: 'auto'
+            },
+            ...(run.control
+              ? {
+                  '& [data-phi-agent-run-trigger]': {
+                    pr: 4.5
+                  }
+                }
+              : {})
+          }
+        }}
+      >
         <ButtonBase
+          data-phi-agent-run-trigger="true"
           onClick={() => onOpenSession(run.id)}
           aria-label={chatCopy.openAgentSession(run.agentName)}
           sx={{
-            flex: 1,
+            width: '100%',
             minWidth: 0,
             display: 'flex',
-            alignItems: 'flex-start',
+            alignItems: 'center',
             gap: 1,
             px: 1,
             py: 0.75,
+            pr: stopping && run.control ? 4.5 : 1,
             borderRadius: 1,
             textAlign: 'left',
-            '&:hover': { bgcolor: 'action.hover' },
             '&:focus-visible': { outline: '2px solid', outlineColor: 'primary.main' }
           }}
         >
-          <AgentAvatar displayName={run.agentName} decorative sx={{ mt: '1px' }} />
+          <AgentAvatar displayName={run.agentName} decorative />
           <Box sx={{ flex: 1, minWidth: 0 }}>
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, minWidth: 0 }}>
               <Typography
@@ -127,9 +152,6 @@ export function AgentRunRow({
                 />
               ) : null}
             </Box>
-            <Typography variant="caption" component="div" noWrap sx={{ color: 'text.secondary' }}>
-              {run.task || chatCopy.noTaskDescription}
-            </Typography>
             <Typography
               variant="caption"
               component="div"
@@ -152,11 +174,24 @@ export function AgentRunRow({
         </ButtonBase>
         {run.control ? (
           <IconButton
+            data-phi-agent-run-stop="true"
             size="small"
             aria-label={chatCopy.stopValue(run.agentName)}
             disabled={stopping}
             onClick={stop}
-            sx={{ width: 28, height: 28, color: 'error.main' }}
+            sx={{
+              position: 'absolute',
+              right: 6,
+              top: '50%',
+              transform: 'translateY(-50%)',
+              width: 26,
+              height: 26,
+              color: 'error.main',
+              opacity: stopping ? 1 : 0,
+              pointerEvents: stopping ? 'auto' : 'none',
+              transition: 'opacity 120ms ease, background-color 120ms ease',
+              '&:hover': { bgcolor: 'action.selected' }
+            }}
           >
             <StopIcon sx={{ fontSize: 14 }} />
           </IconButton>

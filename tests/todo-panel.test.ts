@@ -20,6 +20,7 @@ import {
   isClosedTodoTask,
   latestTodoSnapshot,
   nextActionableTodoTask,
+  todoPillLabel,
   todoProgress,
   todoStatusLabel
 } from '../src/renderer/src/lib/todoPanel'
@@ -215,6 +216,39 @@ test('todoStatusLabel covers every TodoTaskStatus', () => {
   assert.equal(todoStatusLabel('completed'), '已完成')
   assert.equal(todoStatusLabel('abandoned'), '已放弃')
   assert.equal(todoStatusLabel('blocked'), '已阻塞')
+})
+
+test('todoPillLabel shows compact progress and stage instead of full task prose', () => {
+  setUiLanguage('en')
+  assert.equal(
+    todoPillLabel({
+      total: 5,
+      completed: 0,
+      currentTask: { content: 'Bring GSE151309 FASTQs to dense-complete', status: 'in_progress' }
+    }),
+    '0/5 · In progress'
+  )
+  assert.equal(
+    todoPillLabel({
+      total: 5,
+      completed: 0,
+      currentTask: { content: 'Queued task', status: 'pending' }
+    }),
+    '0/5 · To do'
+  )
+  assert.equal(todoPillLabel({ total: 5, completed: 2 }), '2/5 · Blocked')
+  assert.equal(todoPillLabel({ total: 5, completed: 5 }), '5/5 · Completed')
+
+  setUiLanguage('zh-CN')
+  assert.equal(
+    todoPillLabel({
+      total: 5,
+      completed: 1,
+      currentTask: { content: '很长的任务描述', status: 'in_progress' }
+    }),
+    '1/5 · 进行中'
+  )
+  assert.equal(todoPillLabel({ total: 5, completed: 5 }), '5/5 · 已完成')
 })
 
 test('latestTodoSnapshot ignores errored todo calls so failed retries do not hide existing progress', () => {
