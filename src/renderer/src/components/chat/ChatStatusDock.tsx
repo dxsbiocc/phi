@@ -18,6 +18,7 @@ import { useHoverIntent } from './useHoverIntent'
 const HOVER_OPEN_DELAY_MS = 120
 const HOVER_CLOSE_DELAY_MS = 220
 const SLIDE_INTERVAL_MS = 7000
+const STATUS_DOCK_MAX_WIDTH = 420
 
 type StatusSlideKind = 'agents' | 'todo'
 
@@ -278,7 +279,7 @@ function StatusDockPillBar({
             alignItems: 'center',
             gap: 0.75,
             height: 28,
-            maxWidth: 'min(520px, 100%)',
+            maxWidth: `min(${STATUS_DOCK_MAX_WIDTH}px, 100%)`,
             px: 1.25,
             borderRadius: 14,
             color: 'text.primary',
@@ -359,7 +360,9 @@ function StatusDockPopover({
         onMouseLeave={onLeave}
         sx={{
           position: 'relative',
-          width: hasCarousel ? 'min(420px, calc(100vw - 104px))' : 'min(420px, calc(100vw - 32px))'
+          width: hasCarousel
+            ? `min(${STATUS_DOCK_MAX_WIDTH}px, calc(100vw - 104px))`
+            : `min(${STATUS_DOCK_MAX_WIDTH}px, calc(100vw - 32px))`
         }}
       >
         {hasCarousel ? (

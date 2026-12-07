@@ -22,6 +22,7 @@ import type { TodoPhaseSnapshot, TodoSnapshot, TodoTaskSnapshot } from '../../li
 import { useHoverIntent } from './useHoverIntent'
 
 const TodoIcon = PhiIcons.entity.todo
+const TODO_PANEL_MAX_WIDTH = 360
 
 const STATUS_ICON: Record<TodoTaskSnapshot['status'], PhiIconComponent> = {
   pending: PhiIcons.state.pending,
@@ -235,7 +236,7 @@ function TodoStepPanel({ snapshot }: TodoStepPanelProps): ReactNode {
             alignItems: 'center',
             gap: 0.75,
             height: 28,
-            maxWidth: 'min(520px, 100%)',
+            maxWidth: `min(${TODO_PANEL_MAX_WIDTH}px, 100%)`,
             px: 1.25,
             borderRadius: 14,
             color: 'text.primary',
@@ -262,7 +263,7 @@ function TodoStepPanel({ snapshot }: TodoStepPanelProps): ReactNode {
             onMouseEnter={hover.onEnter}
             onMouseLeave={hover.onLeave}
             sx={{
-              width: 'min(360px, calc(100vw - 32px))',
+              width: `min(${TODO_PANEL_MAX_WIDTH}px, calc(100vw - 32px))`,
               maxHeight: '60vh',
               overflowY: 'auto'
             }}
