@@ -57,6 +57,7 @@ export type WorkspaceSubagentTab = {
   subtitle?: string
   remoteFiles?: Omit<RemoteProjectFileContextValue, 'openPath'>
   parentStateKey: string
+  parentSessionId?: string | null
   parentSessionPath: string | null
   cwd: string
   initialItem: AgentExecutionItem

@@ -1,0 +1,883 @@
+import assert from 'node:assert/strict'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+
+import { recordAgentSteer } from '../src/main/agent/agents/agent-run-control-request'
+import { AgentRunRegistry } from '../src/main/agent/agents/registry'
+import { AGENT_RUN_HOST_METHODS, agentRunHostHandlers } from '../src/main/agent/agents/run-host'
+import { createAgentRunner, type AgentSessionLike } from '../src/main/agent/agents/runner'
+import {
+  subscribeToAgentRunNotices,
+  subscribeToNativeTaskRunNotices
+} from '../src/main/agent/engine/in-process/agent-run-notices'
+import { isPhiEventType } from '../src/main/agent/engine/events'
+import type { PhiAgentEvent } from '../src/main/agent/engine/types'
+import {
+  assertSafeChildRunKey,
+  getSubagentTranscriptPath,
+  SubagentTranscriptStore
+} from '../src/main/agent/session/subagent-transcript-store'
+import { registerSubagentTranscriptIpc } from '../src/main/ipc/agent-ipc'
+import { IPC } from '../src/shared/ipcChannels'
+
+function createTempAgentDir(): { dir: string; cleanup: () => void } {
+  const dir = mkdtempSync(join(tmpdir(), 'phi-subagent-transcript-'))
+  return {
+    dir,
+    cleanup: () => rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+test('SubagentTranscriptStore rejects path traversal and unsafe childRunKey values', () => {
+  const invalid = [
+    '',
+    '.',
+    '..',
+    '../escape',
+    'a/../b',
+    'a/b',
+    'a\\b',
+    'foo..bar',
+    'space key',
+    'key$bad',
+    'a'.repeat(201)
+  ]
+  for (const key of invalid) {
+    assert.throws(() => assertSafeChildRunKey(key), /Invalid child run key/, `key=${key}`)
+  }
+  for (const valid of ['run_1', 'call-abc_123:sub.1', 'native-task:xyz-9']) {
+    assert.doesNotThrow(() => assertSafeChildRunKey(valid))
+  }
+})
+
+test('SubagentTranscriptStore persists thinking, intermediate text, todo tool details, steer, and finish without writing per-token deltas', () => {
+  const temp = createTempAgentDir()
+  const toolOutputCalls: Array<{ sessionId: string; toolCallId: string; output: string }> = []
+  try {
+    const store = new SubagentTranscriptStore({
+      agentDir: temp.dir,
+      toolOutputInlineLimit: 50,
+      persistToolOutput: (sessionId, input) => {
+        toolOutputCalls.push({ sessionId, toolCallId: input.toolCallId, output: input.output })
+        const truncated = input.output.length > (input.inlineLimit ?? 50)
+        return {
+          outputPreview: truncated ? `${input.output.slice(0, 50)}...` : input.output,
+          outputBytes: Buffer.byteLength(input.output, 'utf-8'),
+          truncated,
+          ...(truncated ? { outputPath: `/tmp/${input.toolCallId}.txt` } : {})
+        }
+      }
+    })
+
+    const parentSessionId = 'parent-session-1'
+    const childRunKey = 'call_sub_1'
+
+    // Idempotent recordStart
+    store.recordStart(parentSessionId, childRunKey, {
+      task: 'Analyze with token sk-secret1234567890abcdef',
+      runId: 'run_1',
+      createdAt: '2026-01-01T00:00:00.000Z'
+    })
+    store.recordStart(parentSessionId, childRunKey, {
+      task: 'duplicate start should be ignored',
+      runId: 'run_1'
+    })
+    assert.equal(store.hasActiveRun(parentSessionId, childRunKey), true)
+
+    // Streaming thinking & text deltas should NOT be written to JSONL per token
+    store.recordEvent(parentSessionId, childRunKey, {
+      type: 'message_start',
+      createdAt: '2026-01-01T00:00:01.000Z',
+      message: { role: 'assistant' }
+    })
+    store.recordEvent(parentSessionId, childRunKey, {
+      type: 'message_update',
+      createdAt: '2026-01-01T00:00:01.100Z',
+      message: { role: 'assistant' },
+      assistantMessageEvent: { type: 'thinking_delta', contentIndex: 0, delta: 'Step 1 ' }
+    })
+    store.recordEvent(parentSessionId, childRunKey, {
+      type: 'message_update',
+      createdAt: '2026-01-01T00:00:01.200Z',
+      message: { role: 'assistant' },
+      assistantMessageEvent: { type: 'thinking_delta', contentIndex: 0, delta: 'verify data' }
+    })
+    store.recordEvent(parentSessionId, childRunKey, {
+      type: 'message_update',
+      createdAt: '2026-01-01T00:00:01.300Z',
+      message: { role: 'assistant' },
+      assistantMessageEvent: { type: 'text_delta', contentIndex: 1, delta: 'Checking files...' }
+    })
+
+    // Verify JSONL only has user_message + run_started so far
+    const transcriptPath = getSubagentTranscriptPath(parentSessionId, childRunKey, temp.dir)
+    const linesBeforeEnd = readFileSync(transcriptPath, 'utf-8').trim().split('\n')
+    assert.equal(linesBeforeEnd.length, 2)
+
+    // Message end commits thinking + intermediate assistant text
+    store.recordEvent(parentSessionId, childRunKey, {
+      type: 'message_end',
+      createdAt: '2026-01-01T00:00:02.000Z',
+      message: {
+        role: 'assistant',
+        stopReason: 'toolUse',
+        content: [
+          { type: 'thinking', thinking: 'Step 1 verify data' },
+          { type: 'text', text: 'Checking files...' }
+        ]
+      }
+    })
+
+    // Tool execution with todo snapshot details
+    store.recordEvent(parentSessionId, childRunKey, {
+      type: 'tool_execution_start',
+      createdAt: '2026-01-01T00:00:03.000Z',
+      toolCallId: 'tc_todo_1',
+      toolName: 'todo',
+      args: { ops: [{ op: 'add', content: 'Run QC' }] }
+    })
+    store.recordEvent(parentSessionId, childRunKey, {
+      type: 'tool_execution_end',
+      createdAt: '2026-01-01T00:00:04.000Z',
+      toolCallId: 'tc_todo_1',
+      toolName: 'todo',
+      isError: false,
+      result: {
+        content: [{ type: 'text', text: 'Updated todo list' }],
+        details: {
+          op: 'add',
+          phases: [
+            {
+              id: 'p1',
+              name: 'Phase 1',
+              tasks: [{ id: 't1', content: 'Run QC', status: 'in_progress' }]
+            }
+          ]
+        }
+      }
+    })
+
+    // Steer
+    store.recordSteer(
+      parentSessionId,
+      childRunKey,
+      'Focus on chr1 only',
+      '2026-01-01T00:00:05.000Z'
+    )
+
+    // Finish
+    store.recordFinish(parentSessionId, childRunKey, {
+      state: 'done',
+      durationMs: 6000,
+      createdAt: '2026-01-01T00:00:06.000Z'
+    })
+
+    // Memory cleaned up after finish
+    assert.equal(store.hasActiveRun(parentSessionId, childRunKey), false)
+
+    // Reopen from disk
+    const opened = store.openTranscript(parentSessionId, childRunKey, () => undefined)
+    opened.unsubscribe()
+    assert.equal(opened.hasTranscript, true)
+    assert.equal(opened.activeRun, false)
+    assert.deepEqual(opened.inFlightEvents, [])
+
+    const types = opened.events.map((e) => e.type)
+    assert.deepEqual(types, [
+      'user_message',
+      'run_started',
+      'assistant_thinking_completed',
+      'assistant_message_finalized',
+      'tool_call_started',
+      'tool_call_completed',
+      'user_message',
+      'run_completed'
+    ])
+
+    // Monotonic seq
+    const seqs = opened.events.map((e) => e.seq)
+    assert.deepEqual(seqs, [1, 2, 3, 4, 5, 6, 7, 8])
+
+    // Secret redacted in initial user_message
+    assert.ok(!String(opened.events[0].content).includes('sk-secret1234567890abcdef'))
+
+    // Thinking + intermediate assistant text preserved
+    assert.equal(opened.events[2].content, 'Step 1 verify data')
+    assert.equal(opened.events[3].content, 'Checking files...')
+
+    // Todo details preserved on tool_call_completed
+    const todoCompleted = opened.events[5]
+    assert.equal(todoCompleted.toolName, 'todo')
+    assert.deepEqual(todoCompleted.details, {
+      op: 'add',
+      phases: [{ name: 'Phase 1', tasks: [{ content: 'Run QC', status: 'in_progress' }] }]
+    })
+    assert.equal(toolOutputCalls.length, 1)
+    assert.equal(toolOutputCalls[0].sessionId, parentSessionId)
+
+    // Steer preserved
+    assert.equal(opened.events[6].content, 'Focus on chr1 only')
+    assert.equal(opened.events[6].steered, true)
+
+    // Finish duration preserved
+    assert.equal(opened.events[7].durationMs, 6000)
+  } finally {
+    temp.cleanup()
+  }
+})
+
+test('SubagentTranscriptStore returns in-flight thinking/text separately in inFlightEvents and broadcasts live forwarded shapes', () => {
+  const temp = createTempAgentDir()
+  try {
+    const store = new SubagentTranscriptStore({ agentDir: temp.dir })
+    const parentSessionId = 'parent-midstream'
+    const childRunKey = 'call_mid_1'
+
+    // Non-existent transcript
+    const missing = store.openTranscript(parentSessionId, 'nonexistent_run', () => undefined)
+    missing.unsubscribe()
+    assert.equal(missing.hasTranscript, false)
+    assert.equal(missing.activeRun, false)
+    assert.deepEqual(missing.events, [])
+    assert.deepEqual(missing.inFlightEvents, [])
+
+    store.recordStart(parentSessionId, childRunKey, { task: 'Inspect logs', runId: 'run_mid' })
+    store.recordEvent(parentSessionId, childRunKey, {
+      type: 'message_start',
+      message: { role: 'assistant' }
+    })
+    store.recordEvent(parentSessionId, childRunKey, {
+      type: 'message_update',
+      message: { role: 'assistant' },
+      assistantMessageEvent: { type: 'thinking_delta', contentIndex: 0, delta: 'Thinking part 1' }
+    })
+    store.recordEvent(parentSessionId, childRunKey, {
+      type: 'message_update',
+      message: { role: 'assistant' },
+      assistantMessageEvent: { type: 'text_delta', contentIndex: 1, delta: 'Partial answer' }
+    })
+
+    const live: Record<string, unknown>[] = []
+    const opened = store.openTranscript(parentSessionId, childRunKey, (evt) => live.push(evt))
+
+    assert.equal(opened.hasTranscript, true)
+    assert.equal(opened.activeRun, true)
+    assert.deepEqual(
+      opened.events.map((e) => e.type),
+      ['user_message', 'run_started']
+    )
+    assert.deepEqual(
+      opened.inFlightEvents.map((e) => e.type),
+      ['message_update', 'message_update']
+    )
+    assert.deepEqual(opened.inFlightEvents[0].assistantMessageEvent, {
+      type: 'thinking_delta',
+      contentIndex: 0,
+      delta: 'Thinking part 1'
+    })
+    assert.deepEqual(opened.inFlightEvents[1].assistantMessageEvent, {
+      type: 'text_delta',
+      contentIndex: 1,
+      delta: 'Partial answer'
+    })
+
+    // Live delta, message_end, tool_execution_start/end, and finish broadcast live forwarded shapes
+    store.recordEvent(parentSessionId, childRunKey, {
+      type: 'message_update',
+      message: { role: 'assistant' },
+      assistantMessageEvent: { type: 'text_delta', contentIndex: 1, delta: ' continued' }
+    })
+    store.recordEvent(parentSessionId, childRunKey, {
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        stopReason: 'toolUse',
+        content: [
+          { type: 'thinking', thinking: 'Thinking part 1' },
+          { type: 'text', text: 'Partial answer continued' }
+        ]
+      }
+    })
+    store.recordEvent(parentSessionId, childRunKey, {
+      type: 'tool_execution_start',
+      toolCallId: 'tc_1',
+      toolName: 'read',
+      args: { path: 'x.txt' }
+    })
+    store.recordEvent(parentSessionId, childRunKey, {
+      type: 'tool_execution_end',
+      toolCallId: 'tc_1',
+      toolName: 'read',
+      isError: false,
+      result: { content: [{ type: 'text', text: 'hello' }] }
+    })
+    store.recordFinish(parentSessionId, childRunKey, { state: 'error', error: 'Boom' })
+
+    assert.deepEqual(
+      live.map((e) => e.type),
+      [
+        'message_update',
+        'message_end',
+        'tool_execution_start',
+        'tool_execution_end',
+        'run_failed'
+      ]
+    )
+    assert.equal(live[1].runId, 'run_mid')
+    assert.equal(live[2].toolCallId, 'tc_1')
+    assert.equal(live[3].toolCallId, 'tc_1')
+    assert.equal(live[4].seq, 7)
+    assert.equal(live[4].errorMessage, 'Boom')
+
+    opened.unsubscribe()
+
+    // Reopening from disk still reads persisted JSONL event shapes
+    const reopened = store.openTranscript(parentSessionId, childRunKey, () => undefined)
+    reopened.unsubscribe()
+    assert.deepEqual(
+      reopened.events.map((e) => e.type),
+      [
+        'user_message',
+        'run_started',
+        'assistant_thinking_completed',
+        'assistant_message_finalized',
+        'tool_call_started',
+        'tool_call_completed',
+        'run_failed'
+      ]
+    )
+    assert.deepEqual(reopened.inFlightEvents, [])
+  } finally {
+    temp.cleanup()
+  }
+})
+
+test('createAgentRunner coalesces consecutive deltas and flushes synchronously before non-delta events and run end', async () => {
+  const received: PhiAgentEvent[] = []
+  let emit!: (event: PhiAgentEvent) => void
+
+  const session: AgentSessionLike = {
+    subscribe(listener) {
+      emit = listener
+      return () => undefined
+    },
+    async prompt() {
+      emit({ type: 'message_start', message: { role: 'assistant' } })
+      emit({
+        type: 'message_update',
+        message: { role: 'assistant' },
+        assistantMessageEvent: { type: 'thinking_delta', contentIndex: 0, delta: 'A' }
+      })
+      emit({
+        type: 'message_update',
+        message: { role: 'assistant' },
+        assistantMessageEvent: { type: 'thinking_delta', contentIndex: 0, delta: 'B' }
+      })
+      // Switching to text_delta must flush thinking_delta synchronously first
+      emit({
+        type: 'message_update',
+        message: { role: 'assistant' },
+        assistantMessageEvent: { type: 'text_delta', contentIndex: 1, delta: 'Hello ' }
+      })
+      emit({
+        type: 'message_update',
+        message: { role: 'assistant' },
+        assistantMessageEvent: { type: 'text_delta', contentIndex: 1, delta: 'world' }
+      })
+      // Non-delta event must flush buffered text_delta synchronously BEFORE tool_execution_start
+      emit({
+        type: 'tool_execution_start',
+        toolCallId: 't1',
+        toolName: 'read',
+        args: { path: 'a.txt' }
+      })
+      emit({
+        type: 'tool_execution_end',
+        toolCallId: 't1',
+        toolName: 'read',
+        isError: false,
+        result: { content: [{ type: 'text', text: 'ok' }] }
+      })
+      // Trailing delta at end of run must flush synchronously in finally
+      emit({
+        type: 'message_update',
+        message: { role: 'assistant' },
+        assistantMessageEvent: { type: 'text_delta', contentIndex: 2, delta: 'tail-1' }
+      })
+      emit({
+        type: 'message_update',
+        message: { role: 'assistant' },
+        assistantMessageEvent: { type: 'text_delta', contentIndex: 2, delta: '-tail-2' }
+      })
+    },
+    async abort() {},
+    dispose() {},
+    getLastAssistantMessage: () => ({
+      stopReason: 'stop',
+      content: [{ type: 'text', text: 'Done' }]
+    })
+  }
+
+  const runner = createAgentRunner({
+    agent: 'General',
+    deltaCoalesceMs: 1000,
+    createSession: async () => session
+  })
+
+  await runner({
+    task: 'test coalescing',
+    onSessionEvent: (event) => received.push(event)
+  })
+
+  assert.deepEqual(
+    received.map((e) =>
+      isPhiEventType(e, 'message_update')
+        ? `${String(e.assistantMessageEvent?.type)}:${String(e.assistantMessageEvent?.delta)}`
+        : e.type
+    ),
+    [
+      'message_start',
+      'thinking_delta:AB',
+      'text_delta:Hello world',
+      'tool_execution_start',
+      'tool_execution_end',
+      'text_delta:tail-1-tail-2'
+    ]
+  )
+})
+
+test('subscribeToAgentRunNotices forwards transcript events for foreground, background, and host runs into SubagentTranscriptStore', async () => {
+  const temp = createTempAgentDir()
+  try {
+    const store = new SubagentTranscriptStore({ agentDir: temp.dir })
+    const hostMethods: string[] = []
+    const handlers = agentRunHostHandlers({
+      resolveSession: (originSessionId) =>
+        originSessionId === 'runtime-1'
+          ? { phiSessionId: 'parent-1', cwd: '/tmp' }
+          : undefined,
+      appendToSession: (_id, event) => event,
+      sendToWindow: () => undefined,
+      isAppFocused: () => true,
+      showOsNotification: () => undefined,
+      redact: (t) => t,
+      persistStepOutput: () => null,
+      redactValue: (v) => v,
+      markReported: () => undefined,
+      clearReported: () => undefined,
+      deliverHostRun: () => true,
+      transcript: store
+    })
+
+    const registry = new AgentRunRegistry()
+    const unsubscribe = subscribeToAgentRunNotices({
+      registry,
+      sessionId: 'runtime-1',
+      requestHost: async (method, params) => {
+        hostMethods.push(method)
+        return handlers[method]?.(params)
+      }
+    })
+
+    try {
+      const makeRunner =
+        (reply: string) =>
+        async ({ onSessionEvent }: { onSessionEvent?: (e: PhiAgentEvent) => void }) => {
+          onSessionEvent?.({
+            type: 'message_end',
+            message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: reply }] }
+          })
+          return { text: reply, toolCalls: 0 }
+        }
+
+      // Foreground tool run
+      const fg = registry.launch({
+        agent: 'General',
+        task: 'fg task',
+        background: false,
+        toolCallId: 'call_fg',
+        runner: makeRunner('fg done')
+      })
+      await fg.done
+
+      // Host-dispatched run (no toolCallId)
+      const host = registry.launch({
+        agent: 'General',
+        task: 'host task',
+        background: true,
+        origin: 'host',
+        runner: makeRunner('host done')
+      })
+      await host.done
+
+      // Allow microtask queue to drain
+      await new Promise((r) => setTimeout(r, 20))
+
+      const fgTranscript = store.openTranscript('parent-1', 'call_fg', () => undefined)
+      fgTranscript.unsubscribe()
+      assert.equal(fgTranscript.hasTranscript, true)
+      assert.equal(fgTranscript.activeRun, false)
+      assert.deepEqual(
+        fgTranscript.events.map((e) => e.type),
+        ['user_message', 'run_started', 'assistant_message_finalized', 'run_completed']
+      )
+
+      const hostTranscript = store.openTranscript('parent-1', host.id, () => undefined)
+      hostTranscript.unsubscribe()
+      assert.equal(hostTranscript.hasTranscript, true)
+      assert.equal(hostTranscript.activeRun, false)
+      assert.deepEqual(
+        hostTranscript.events.map((e) => e.type),
+        ['user_message', 'run_started', 'assistant_message_finalized', 'run_completed']
+      )
+
+      // Foreground run must NOT have triggered agentRun.finished
+      const finishedCalls = hostMethods.filter((m) => m === AGENT_RUN_HOST_METHODS.finished)
+      assert.equal(finishedCalls.length, 1)
+    } finally {
+      unsubscribe()
+    }
+  } finally {
+    temp.cleanup()
+  }
+})
+
+test('registerSubagentTranscriptIpc streams events and cleans up subscriptions on close and webContents destroyed', async () => {
+  const temp = createTempAgentDir()
+  try {
+    const store = new SubagentTranscriptStore({ agentDir: temp.dir })
+    const handlers = new Map<string, (event: unknown, ...args: unknown[]) => Promise<unknown>>()
+    registerSubagentTranscriptIpc({
+      ipcMain: {
+        handle: (channel, listener) => {
+          handlers.set(channel, listener as (event: unknown, ...args: unknown[]) => Promise<unknown>)
+        }
+      },
+      store
+    })
+
+    const sent: Array<{ channel: string; payload: unknown }> = []
+    let destroyed = false
+    let onDestroyed: (() => void) | undefined
+    const fakeEvent = {
+      sender: {
+        id: 42,
+        isDestroyed: () => destroyed,
+        once: (name: string, cb: () => void) => {
+          if (name === 'destroyed') onDestroyed = cb
+        },
+        send: (channel: string, payload: unknown) => {
+          sent.push({ channel, payload })
+        }
+      }
+    }
+
+    store.recordStart('parent-ipc', 'call_ipc_1', { task: 'Run IPC test' })
+
+    const openHandler = handlers.get(IPC.agent.openSubagentTranscript)!
+    const closeHandler = handlers.get(IPC.agent.closeSubagentTranscript)!
+
+    const snapshot = (await openHandler(fakeEvent, 'parent-ipc', 'call_ipc_1')) as {
+      hasTranscript: boolean
+      events: Record<string, unknown>[]
+      inFlightEvents: Record<string, unknown>[]
+      activeRun: boolean
+    }
+    assert.equal(snapshot.hasTranscript, true)
+    assert.equal(snapshot.activeRun, true)
+    assert.equal(snapshot.events.length, 2)
+    assert.deepEqual(snapshot.inFlightEvents, [])
+
+    store.recordSteer('parent-ipc', 'call_ipc_1', 'steer 1')
+    assert.equal(sent.length, 1)
+    assert.equal(sent[0].channel, IPC.agent.subagentEvent)
+
+    // Close stops delivery
+    await closeHandler(fakeEvent, 'parent-ipc', 'call_ipc_1')
+    store.recordSteer('parent-ipc', 'call_ipc_1', 'steer 2')
+    assert.equal(sent.length, 1)
+
+    // Re-open, then destroy webContents -> cleans up all listeners
+    await openHandler(fakeEvent, 'parent-ipc', 'call_ipc_1')
+    destroyed = true
+    onDestroyed?.()
+    store.recordSteer('parent-ipc', 'call_ipc_1', 'steer 3')
+    assert.equal(sent.length, 1)
+  } finally {
+    temp.cleanup()
+  }
+})
+
+test('recordAgentSteer routes host-agent:<runId> steers into <runId> child transcript', () => {
+  const temp = createTempAgentDir()
+  try {
+    const store = new SubagentTranscriptStore({ agentDir: temp.dir })
+    const parentSessionId = 'parent-host-steer'
+    const runId = 'plan_run_42'
+
+    store.recordStart(parentSessionId, runId, { task: 'Execute plan step', runId })
+
+    const deps = {
+      resolveOriginSession: () => ({ phiSessionId: parentSessionId, cwd: '/tmp' }),
+      appendSessionEvent: (_id: string, event: Record<string, unknown>) => event,
+      redactSensitiveText: (text: string) => text,
+      sendRunEventToWindow: () => undefined,
+      logUnexpectedError: (err: unknown) => {
+        throw err
+      },
+      recordSubagentSteer: (parentId: string, childRunKey: string, text: string) =>
+        store.recordSteer(parentId, childRunKey, text)
+    }
+
+    // With both agentRunId and host-agent:<runId>
+    recordAgentSteer(deps, 'runtime-1', runId, `host-agent:${runId}`, 'steer one')
+    // Fallback when agentRunId is omitted: strips host-agent: prefix
+    recordAgentSteer(deps, 'runtime-1', undefined, `host-agent:${runId}`, 'steer two')
+
+    const opened = store.openTranscript(parentSessionId, runId, () => undefined)
+    opened.unsubscribe()
+    assert.equal(opened.hasTranscript, true)
+    const steers = opened.events.filter((e) => e.type === 'user_message' && e.steered === true)
+    assert.deepEqual(
+      steers.map((e) => e.content),
+      ['steer one', 'steer two']
+    )
+  } finally {
+    temp.cleanup()
+  }
+})
+
+test('NativeTaskNoticeProjector forwards transcriptStart, thinking/message/todo tool events, and transcriptFinish into SubagentTranscriptStore', async () => {
+  const temp = createTempAgentDir()
+  try {
+    const store = new SubagentTranscriptStore({ agentDir: temp.dir })
+    const appendedParent: Record<string, unknown>[] = []
+    const persistedStepOutputs: Array<{ stepId: string; output: string }> = []
+    const handlers = agentRunHostHandlers({
+      resolveSession: (originSessionId) =>
+        originSessionId === 'runtime-native'
+          ? { phiSessionId: 'parent-native', cwd: '/tmp' }
+          : undefined,
+      appendToSession: (_id, event) => {
+        appendedParent.push(event)
+        return event
+      },
+      sendToWindow: () => undefined,
+      isAppFocused: () => true,
+      showOsNotification: () => undefined,
+      redact: (t) => t,
+      persistStepOutput: (_id, _tc, stepId, output) => {
+        persistedStepOutputs.push({ stepId, output })
+        return { outputPreview: output, outputBytes: output.length, truncated: false }
+      },
+      redactValue: (v) => v,
+      markReported: () => undefined,
+      clearReported: () => undefined,
+      deliverHostRun: () => true,
+      transcript: store
+    })
+
+    const listeners = new Map<string, Set<(value: unknown) => void>>()
+    const eventBus = {
+      on(channel: string, listener: (value: unknown) => void) {
+        const set = listeners.get(channel) ?? new Set()
+        set.add(listener)
+        listeners.set(channel, set)
+        return () => set.delete(listener)
+      }
+    }
+    const emit = (channel: string, value: unknown): void => {
+      for (const l of listeners.get(channel) ?? []) l(value)
+    }
+
+    const stop = subscribeToNativeTaskRunNotices({
+      eventBus,
+      sessionId: 'runtime-native',
+      requestHost: async (method, params) => handlers[method]?.(params)
+    })
+
+    try {
+      // Event arrives before progress/start -> must buffer and flush after transcriptStart
+      emit('task:subagent:event', {
+        id: 'child-1',
+        event: {
+          type: 'message_update',
+          message: { role: 'assistant' },
+          assistantMessageEvent: { type: 'thinking_delta', contentIndex: 0, delta: 'Planning ' }
+        }
+      })
+      emit('task:subagent:event', {
+        id: 'child-1',
+        event: {
+          type: 'message_update',
+          message: { role: 'assistant' },
+          assistantMessageEvent: { type: 'thinking_delta', contentIndex: 0, delta: 'step' }
+        }
+      })
+      emit('task:subagent:event', {
+        id: 'child-1',
+        event: {
+          type: 'message_end',
+          message: {
+            role: 'assistant',
+            stopReason: 'toolUse',
+            content: [
+              { type: 'thinking', thinking: 'Planning step' },
+              { type: 'text', text: 'Updating checklist' }
+            ]
+          }
+        }
+      })
+      emit('task:subagent:progress', {
+        id: 'child-1',
+        agent: 'task',
+        task: 'Verify dataset',
+        parentToolCallId: 'outer-1',
+        detached: true,
+        progress: { id: 'child-1', durationMs: 320, toolCount: 1 }
+      })
+      emit('task:subagent:event', {
+        id: 'child-1',
+        event: {
+          type: 'tool_execution_start',
+          toolCallId: 'tc_todo',
+          toolName: 'todo',
+          args: { op: 'add' }
+        }
+      })
+      emit('task:subagent:event', {
+        id: 'child-1',
+        event: {
+          type: 'tool_execution_end',
+          toolCallId: 'tc_todo',
+          toolName: 'todo',
+          isError: false,
+          result: {
+            content: [{ type: 'text', text: 'Large native output'.repeat(20) }],
+            details: {
+              op: 'add',
+              phases: [{ name: 'Checks', tasks: [{ content: 'Verify', status: 'completed' }] }]
+            }
+          }
+        }
+      })
+      emit('task:subagent:lifecycle', {
+        id: 'child-1',
+        agent: 'task',
+        parentToolCallId: 'outer-1',
+        detached: true,
+        status: 'completed'
+      })
+
+      await new Promise((r) => setTimeout(r, 30))
+
+      const opened = store.openTranscript('parent-native', 'native-task:child-1', () => undefined)
+      opened.unsubscribe()
+      assert.equal(opened.hasTranscript, true)
+      assert.equal(opened.activeRun, false)
+      assert.deepEqual(
+        opened.events.map((e) => e.type),
+        [
+          'user_message',
+          'run_started',
+          'assistant_thinking_completed',
+          'assistant_message_finalized',
+          'tool_call_started',
+          'tool_call_completed',
+          'run_completed'
+        ]
+      )
+      assert.equal(opened.events[2].content, 'Planning step')
+      assert.equal(opened.events[3].content, 'Updating checklist')
+      assert.deepEqual(opened.events[5].details, {
+        op: 'add',
+        phases: [{ name: 'Checks', tasks: [{ content: 'Verify', status: 'completed' }] }]
+      })
+      assert.equal(opened.events[6].durationMs, 320)
+
+      // Parent session nativeTaskStep must be slimmed (no bulky output/args duplicated)
+      const parentSteps = appendedParent.filter((e) => e.type === 'agent_execution_step')
+      assert.equal(parentSteps.length, 2)
+      for (const entry of parentSteps) {
+        const step = entry.step as Record<string, unknown>
+        assert.equal(step.toolName, 'todo')
+        assert.equal(step.output, undefined)
+        assert.equal(step.args, undefined)
+      }
+      // Only final report is persisted by nativeTaskFinished; no step outputs are duplicated
+      assert.deepEqual(
+        persistedStepOutputs.map((entry) => entry.stepId),
+        ['child-1-final']
+      )
+    } finally {
+      stop()
+    }
+  } finally {
+    temp.cleanup()
+  }
+})
+
+test('run-host slims parent agent_execution_step when child transcript is active', async () => {
+  const temp = createTempAgentDir()
+  try {
+    const store = new SubagentTranscriptStore({ agentDir: temp.dir })
+    const appended: Record<string, unknown>[] = []
+    const persistedStepOutputs: string[] = []
+    const handlers = agentRunHostHandlers({
+      resolveSession: () => ({ phiSessionId: 'parent-slim', cwd: '/tmp' }),
+      appendToSession: (_id, event) => {
+        appended.push(event)
+        return event
+      },
+      sendToWindow: () => undefined,
+      isAppFocused: () => true,
+      showOsNotification: () => undefined,
+      redact: (t) => t,
+      persistStepOutput: (_id, _tc, _stepId, output) => {
+        persistedStepOutputs.push(output)
+        return { outputPreview: output, outputBytes: output.length, truncated: false }
+      },
+      redactValue: (v) => v,
+      markReported: () => undefined,
+      clearReported: () => undefined,
+      deliverHostRun: () => true,
+      transcript: store
+    })
+
+    await handlers[AGENT_RUN_HOST_METHODS.transcriptStart]({
+      originSessionId: 'runtime-1',
+      childRunKey: 'call-slim-1',
+      runId: 'run_1',
+      task: 'Run heavy tool'
+    })
+    await handlers[AGENT_RUN_HOST_METHODS.step]({
+      originSessionId: 'runtime-1',
+      run: { id: 'run_1', agent: 'General', toolCallId: 'call-slim-1' },
+      step: {
+        id: 's1',
+        toolName: 'bash',
+        status: 'done',
+        args: { command: 'cat huge.log' },
+        output: 'HUGE_OUTPUT'.repeat(100),
+        createdAt: '2026-01-01T00:00:01.000Z',
+        completedAt: '2026-01-01T00:00:02.000Z'
+      }
+    })
+
+    assert.equal(appended.length, 1)
+    assert.deepEqual(persistedStepOutputs, [])
+    const step = appended[0].step as Record<string, unknown>
+    assert.equal(step.id, 's1')
+    assert.equal(step.toolName, 'bash')
+    assert.equal(step.status, 'done')
+    assert.equal(step.createdAt, '2026-01-01T00:00:01.000Z')
+    assert.equal(step.completedAt, '2026-01-01T00:00:02.000Z')
+    assert.equal(step.args, undefined)
+    assert.equal(step.output, undefined)
+    assert.equal(step.outputPath, undefined)
+  } finally {
+    temp.cleanup()
+  }
+})

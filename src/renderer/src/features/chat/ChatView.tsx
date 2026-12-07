@@ -59,11 +59,11 @@ import {
   suggestedNextActionPlaceholderFromMessages,
   suggestedNextActionToAccept
 } from '../../lib/suggestedNextAction'
+import type { ChatTranscriptSource } from './lib/chatTranscriptSource'
 import type {
   AgentExecutionItem,
   AgentUserInteractionRequest,
   AgentUserInteractionResponse,
-  ChatItem,
   DirectoryListing,
   ModelOption,
   NotebookCellJumpTarget,
@@ -83,7 +83,7 @@ const SendIcon = PhiIcons.action.send
 type ViewProps = {
   sessionId?: string
   /** Omit for the active session; child-run views supply their own timeline. */
-  messages?: ChatItem[]
+  messages?: ChatTranscriptSource
   recoveryNotice?: ReactNode
   legacyRemoteSession?: boolean
   onCreateSessionInProject?: () => void

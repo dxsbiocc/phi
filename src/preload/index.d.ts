@@ -1343,6 +1343,23 @@ declare global {
         toolCallId?: string
       ) => Promise<void>
       stopAgentRun: (agentSessionId: string, agentRunId: string) => Promise<void>
+      openSubagentTranscript: (
+        parentSessionId: string,
+        childRunKey: string
+      ) => Promise<{
+        hasTranscript: boolean
+        events: Record<string, unknown>[]
+        inFlightEvents: Record<string, unknown>[]
+        activeRun: boolean
+      }>
+      closeSubagentTranscript: (parentSessionId: string, childRunKey: string) => Promise<void>
+      onSubagentEvent: (
+        cb: (payload: {
+          parentSessionId: string
+          childRunKey: string
+          event: Record<string, unknown>
+        }) => void
+      ) => () => void
       onAnalysisNotebookDraftChanged: (
         cb: (change: PreloadAnalysisNotebookDraftChange) => void
       ) => () => void

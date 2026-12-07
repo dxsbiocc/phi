@@ -5,6 +5,7 @@
  * work itself is an injected runner (see runner.ts), which keeps this testable
  * with fakes — see tests/phi-agent-runs.test.ts.
  */
+import type { PhiAgentEvent } from '../engine/types'
 import {
   verifiedWrapperPublication,
   relatedPublicationFiles,
@@ -80,6 +81,10 @@ export interface AgentRunSnapshot {
 }
 
 export interface AgentRunListener {
+  /** A run just started executing (foreground, background, or host-dispatched). */
+  onStart?: (run: AgentRunSnapshot, task: string) => void
+  /** A raw session event from the running subagent (delta-coalesced by runner). */
+  onSessionEvent?: (run: AgentRunSnapshot, event: PhiAgentEvent) => void
   /** A run ended: done, failed or cancelled. */
   onFinish?: (run: AgentRunSnapshot) => void
   /** The main agent has just been handed a finished run's outcome, for the first time. */
@@ -588,6 +593,7 @@ export class AgentRunRegistry {
         ? this.priorFailureMemory(input.agent, record.snapshot.id, question)
         : ''
     const baseTask = failureMemory ? `${input.task}\n\n${failureMemory}` : input.task
+    this.notify((listener) => listener.onStart?.({ ...record.snapshot }, record.snapshot.task))
     try {
       const result = await input.runner({
         task:
@@ -620,6 +626,9 @@ export class AgentRunRegistry {
           // never injected into the parent LLM context), so keep full args/output/timing
           // even for research runs.
           this.notify((listener) => listener.onStep?.({ ...record.snapshot }, rawStep))
+        },
+        onSessionEvent: (event) => {
+          this.notify((listener) => listener.onSessionEvent?.({ ...record.snapshot }, event))
         },
         onControl: (control) => {
           record.control = control

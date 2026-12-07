@@ -1,14 +1,17 @@
 export const IPC = {
   agent: {
+    closeSubagentTranscript: 'agent:closeSubagentTranscript',
     event: 'agent:event',
     interactionCancelled: 'agent:interaction-cancelled',
     interactionRequested: 'agent:interaction-request',
     interactionResponse: 'agent:interaction-response',
+    openSubagentTranscript: 'agent:openSubagentTranscript',
     prompt: 'agent:prompt',
     readPromptImage: 'agent:readPromptImage',
     steerRun: 'agent:steerRun',
     stop: 'agent:stop',
-    stopRun: 'agent:stopRun'
+    stopRun: 'agent:stopRun',
+    subagentEvent: 'agent:subagentEvent'
   },
   agents: {
     list: 'agents:list',

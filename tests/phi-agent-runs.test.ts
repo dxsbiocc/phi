@@ -233,11 +233,18 @@ test('host origin is retained and suppresses progress/report notices but not com
   await tick()
 
   assert.equal(hostSnapshot.origin, 'host')
-  assert.deepEqual(
-    notices.map((notice) => notice.method),
-    ['agentRun.step', 'agentRun.finished', 'agentRun.reported', 'agentRun.finished']
-  )
-  const completion = notices.at(-1)?.params as { run: AgentRunSnapshot }
+  const noticeMethods = notices
+    .map((notice) => notice.method)
+    .filter((method) => !method.startsWith('agentRun.transcript'))
+  assert.deepEqual(noticeMethods, [
+    'agentRun.step',
+    'agentRun.finished',
+    'agentRun.reported',
+    'agentRun.finished'
+  ])
+  const completion = notices.findLast((notice) => notice.method === 'agentRun.finished')?.params as {
+    run: AgentRunSnapshot
+  }
   assert.equal(completion.run.origin, 'host')
 })
 

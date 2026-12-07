@@ -12,6 +12,10 @@ import {
 import { stopActivePrompt, type ActivePromptStopOptions } from '../agent/session/active-prompt-stop'
 import { readPromptImage, validatePromptImages } from '../agent/session/prompt-images'
 import type { PromptTargetInput } from '../agent/session/prompt-target-control'
+import type {
+  OpenSubagentTranscriptResult,
+  SubagentTranscriptListener
+} from '../agent/session/subagent-transcript-store'
 
 interface PromptRunInput {
   sessionKey: string
@@ -58,6 +62,17 @@ export interface AgentInteractionIpcOptions {
     cancelled: boolean,
     webContentsId: number
   ) => void
+}
+
+export interface SubagentTranscriptIpcOptions {
+  ipcMain: Pick<IpcMain, 'handle'>
+  store: {
+    openTranscript: (
+      parentSessionId: string,
+      childRunKey: string,
+      listener: SubagentTranscriptListener
+    ) => OpenSubagentTranscriptResult
+  }
 }
 
 export function registerAgentPromptIpc(options: AgentIpcOptions): void {
@@ -150,6 +165,91 @@ export function registerAgentInteractionIpc(options: AgentInteractionIpcOptions)
         cancelled === true,
         window.webContents.id
       )
+    }
+  )
+}
+
+function subagentSubscriptionKey(parentSessionId: string, childRunKey: string): string {
+  return `${parentSessionId}\0${childRunKey}`
+}
+
+export function registerSubagentTranscriptIpc(options: SubagentTranscriptIpcOptions): void {
+  const ipcMain = options.ipcMain
+  const subscriptionsByWebContents = new Map<number, Map<string, () => void>>()
+
+  const cleanupWebContents = (webContentsId: number): void => {
+    const subs = subscriptionsByWebContents.get(webContentsId)
+    if (!subs) return
+    subscriptionsByWebContents.delete(webContentsId)
+    for (const unsubscribe of subs.values()) {
+      try {
+        unsubscribe()
+      } catch {
+        // Ignore cleanup errors for destroyed webContents.
+      }
+    }
+  }
+
+  ipcMain.handle(
+    IPC.agent.openSubagentTranscript,
+    async (event, parentSessionId: unknown, childRunKey: unknown) => {
+      if (typeof parentSessionId !== 'string' || !parentSessionId) {
+        throw new Error('Missing required parameter: parentSessionId')
+      }
+      if (typeof childRunKey !== 'string' || !childRunKey) {
+        throw new Error('Missing required parameter: childRunKey')
+      }
+
+      const sender = event.sender
+      const webContentsId = sender.id
+      let subs = subscriptionsByWebContents.get(webContentsId)
+      if (!subs) {
+        subs = new Map()
+        subscriptionsByWebContents.set(webContentsId, subs)
+        sender.once('destroyed', () => cleanupWebContents(webContentsId))
+      }
+
+      const key = subagentSubscriptionKey(parentSessionId, childRunKey)
+      const previous = subs.get(key)
+      if (previous) {
+        subs.delete(key)
+        previous()
+      }
+
+      const result = options.store.openTranscript(parentSessionId, childRunKey, (subagentEvent) => {
+        if (sender.isDestroyed()) {
+          cleanupWebContents(webContentsId)
+          return
+        }
+        sender.send(IPC.agent.subagentEvent, {
+          parentSessionId,
+          childRunKey,
+          event: subagentEvent
+        })
+      })
+      subs.set(key, result.unsubscribe)
+
+      return {
+        hasTranscript: result.hasTranscript,
+        events: result.events,
+        inFlightEvents: result.inFlightEvents,
+        activeRun: result.activeRun
+      }
+    }
+  )
+
+  ipcMain.handle(
+    IPC.agent.closeSubagentTranscript,
+    async (event, parentSessionId: unknown, childRunKey: unknown) => {
+      if (typeof parentSessionId !== 'string' || typeof childRunKey !== 'string') return
+      const webContentsId = event.sender.id
+      const subs = subscriptionsByWebContents.get(webContentsId)
+      if (!subs) return
+      const key = subagentSubscriptionKey(parentSessionId, childRunKey)
+      const unsubscribe = subs.get(key)
+      if (!unsubscribe) return
+      subs.delete(key)
+      unsubscribe()
     }
   )
 }

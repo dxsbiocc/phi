@@ -49,6 +49,8 @@ export interface AgentRunRequest {
   signal?: AbortSignal
   onProgress?: (line: string) => void
   onToolStep?: (step: AgentRunToolStep) => void
+  /** Called with raw PhiAgentEvents (with consecutive text/thinking deltas coalesced). */
+  onSessionEvent?: (event: PhiAgentEvent) => void
   /** Called once the session exists, so the caller can steer the run from then on. */
   onControl?: (control: AgentRunControl) => void
 }
@@ -91,7 +93,137 @@ export class AgentTimeoutError extends Error {
 // A backstop, not a run limit: stopping is reliable (wrapper_run kills Nextflow's process
 // group), and real pipelines such as nf-core/rnaseq routinely take hours.
 const DEFAULT_TIMEOUT_MS = 3 * 60 * 60 * 1000
+export const DEFAULT_DELTA_COALESCE_MS = 80
 const MAX_PROGRESS_LENGTH = 120
+
+const FORWARDED_SESSION_EVENT_TYPES = new Set<string>([
+  'message_start',
+  'message_update',
+  'message_end',
+  'tool_execution_start',
+  'tool_execution_update',
+  'tool_execution_end',
+  'auto_compaction_start',
+  'auto_compaction_end',
+  'auto_retry_start',
+  'auto_retry_end',
+  'turn_start',
+  'turn_end',
+  'notice'
+])
+
+type CoalesceableMessageUpdate = Extract<PhiAgentEvent, { type: 'message_update' }>
+
+interface PendingSessionDelta {
+  deltaType: 'thinking_delta' | 'text_delta'
+  contentIndex: number | undefined
+  chunks: string[]
+  latestEvent: CoalesceableMessageUpdate
+}
+
+export function createSessionEventForwarder(
+  onSessionEvent: ((event: PhiAgentEvent) => void) | undefined,
+  coalesceMs: number,
+  now: () => string
+): {
+  push: (event: PhiAgentEvent) => void
+  flush: () => void
+  dispose: () => void
+} {
+  if (!onSessionEvent) {
+    return { push: () => undefined, flush: () => undefined, dispose: () => undefined }
+  }
+
+  let pending: PendingSessionDelta | null = null
+  let timer: ReturnType<typeof setTimeout> | undefined
+
+  const safeEmit = (event: PhiAgentEvent): void => {
+    try {
+      onSessionEvent(event)
+    } catch {
+      // A failing transcript sink must not abort or alter the subagent run.
+    }
+  }
+
+  const clearPendingTimer = (): void => {
+    if (timer === undefined) return
+    clearTimeout(timer)
+    timer = undefined
+  }
+
+  const flush = (): void => {
+    clearPendingTimer()
+    const current = pending
+    if (!current) return
+    pending = null
+    if (current.chunks.length === 1) {
+      safeEmit(current.latestEvent)
+      return
+    }
+    safeEmit({
+      ...current.latestEvent,
+      assistantMessageEvent: {
+        ...current.latestEvent.assistantMessageEvent,
+        delta: current.chunks.join('')
+      }
+    })
+  }
+
+  const push = (rawEvent: PhiAgentEvent): void => {
+    if (!FORWARDED_SESSION_EVENT_TYPES.has(rawEvent.type)) return
+    const event = eventString(rawEvent.createdAt) ? rawEvent : { ...rawEvent, createdAt: now() }
+
+    if (
+      coalesceMs > 0 &&
+      isPhiEventType(event, 'message_update') &&
+      event.message.role === 'assistant'
+    ) {
+      const ame = event.assistantMessageEvent
+      if (
+        (ame?.type === 'thinking_delta' || ame?.type === 'text_delta') &&
+        typeof ame.delta === 'string'
+      ) {
+        const contentIndex =
+          typeof ame.contentIndex === 'number' && Number.isFinite(ame.contentIndex)
+            ? ame.contentIndex
+            : undefined
+        if (
+          pending &&
+          (pending.deltaType !== ame.type || pending.contentIndex !== contentIndex)
+        ) {
+          flush()
+        }
+        if (pending) {
+          pending.chunks.push(ame.delta)
+          pending.latestEvent = event
+        } else {
+          pending = {
+            deltaType: ame.type,
+            contentIndex,
+            chunks: [ame.delta],
+            latestEvent: event
+          }
+          timer = setTimeout(() => {
+            timer = undefined
+            flush()
+          }, coalesceMs)
+          timer.unref?.()
+        }
+        return
+      }
+    }
+
+    flush()
+    safeEmit(event)
+  }
+
+  const dispose = (): void => {
+    flush()
+    clearPendingTimer()
+  }
+
+  return { push, flush, dispose }
+}
 
 /** Concatenates the text parts of an assistant message, ignoring thinking and tool calls. */
 export function extractAssistantText(message: unknown): string {
@@ -197,8 +329,11 @@ export function createAgentRunner(deps: {
   onUsage?: (record: AgentRunUsageRecord) => void
   /** Milliseconds, for durations; defaults to `Date.now`. */
   clock?: () => number
+  /** Coalesce window for consecutive `thinking_delta` / `text_delta` session events. */
+  deltaCoalesceMs?: number
 }): (request: AgentRunRequest) => Promise<AgentRunResult> {
   const timeoutMs = deps.timeoutMs ?? DEFAULT_TIMEOUT_MS
+  const deltaCoalesceMs = deps.deltaCoalesceMs ?? DEFAULT_DELTA_COALESCE_MS
   const now = deps.now ?? ((): string => new Date().toISOString())
 
   return async ({
@@ -210,6 +345,7 @@ export function createAgentRunner(deps: {
     signal,
     onProgress,
     onToolStep,
+    onSessionEvent,
     onControl
   }) => {
     if (signal?.aborted) throw new AgentCancelledError(deps.agent)
@@ -250,8 +386,10 @@ export function createAgentRunner(deps: {
     const openSteps = new Map<string, { toolName: string; createdAt?: string }>()
     const unresolvedBlock = (): PlanCapabilityBlock | undefined =>
       session.getUnresolvedPlanHostBlock?.()
+    const sessionEvents = createSessionEventForwarder(onSessionEvent, deltaCoalesceMs, now)
 
     const unsubscribe = session.subscribe((event) => {
+      sessionEvents.push(event)
       if (isPhiEventType(event, 'message_end')) {
         usage.assistantMessage(event.message)
         return
@@ -394,6 +532,7 @@ export function createAgentRunner(deps: {
       clearTimeout(timer)
       signal?.removeEventListener('abort', onAbort)
       unsubscribe()
+      sessionEvents.dispose()
       if (openSteps.size > 0 && onToolStep) {
         const closedAt = now()
         const closedStatus: AgentToolStepStatus = status === 'completed' ? 'done' : 'error'

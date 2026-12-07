@@ -49,6 +49,7 @@ import {
   registerAgentInteractionIpc,
   registerAgentPromptIpc,
   registerAgentRunControlIpc,
+  registerSubagentTranscriptIpc,
   type AgentIpcOptions
 } from './ipc/agent-ipc'
 import { registerAgentsIpc } from './ipc/agents-ipc'
@@ -313,6 +314,7 @@ import { sameResearchPause } from './agent/plan/research-plan-pause'
 import { planRunTimelineSnapshot } from './agent/plan/plan-run-service'
 import { createKernelPlanRunCompletion } from './agent/plan/kernel-plan-run-completion'
 import { agentRunHostHandlers } from './agent/agents/run-host'
+import { SubagentTranscriptStore } from './agent/session/subagent-transcript-store'
 import { customMcpAuthUrl } from './agent/mcp/custom-auth-url'
 import { agentRunCompletions } from './agent/plan/execution/agent-run-completions'
 import { connectRemoteSshSession } from './agent/wrappers/remote-ssh-session'
@@ -735,6 +737,9 @@ function scheduleStartupPackageUpdateCheck(): void {
 }
 
 const TOOL_OUTPUT_INLINE_LIMIT = 20000
+const subagentTranscriptStore = new SubagentTranscriptStore({
+  toolOutputInlineLimit: TOOL_OUTPUT_INLINE_LIMIT
+})
 function modelSelectionLabel(selection: ModelSelection): string {
   return `${selection.providerId}/${selection.modelId}`
 }
@@ -1813,7 +1818,8 @@ for (const [method, handler] of Object.entries(
     redactValue: redactStructuredValue,
     markReported: (phiSessionId, agentRunId) => markAgentRunReported(phiSessionId, agentRunId),
     clearReported: (phiSessionId, agentRunId) => clearAgentRunReported(phiSessionId, agentRunId),
-    deliverHostRun: (runtimeSessionId, run) => agentRunCompletions.deliver(runtimeSessionId, run)
+    deliverHostRun: (runtimeSessionId, run) => agentRunCompletions.deliver(runtimeSessionId, run),
+    transcript: subagentTranscriptStore
   })
 )) {
   getPhiEngine().host.register(method, handler)
@@ -3393,13 +3399,16 @@ function registerAgentIpc(): void {
         appendSessionEvent: (phiSessionId, event) => appendSessionEvent(phiSessionId, event),
         redactSensitiveText,
         sendRunEventToWindow,
-        logUnexpectedError
+        logUnexpectedError,
+        recordSubagentSteer: (parentSessionId, childRunKey, text) =>
+          subagentTranscriptStore.recordSteer(parentSessionId, childRunKey, text)
       }
     }
   }
   registerAgentPromptIpc(agentIpcOptions)
   registerWorkspaceChangesIpc({ ipcMain })
   registerAgentRunControlIpc(agentIpcOptions)
+  registerSubagentTranscriptIpc({ ipcMain, store: subagentTranscriptStore })
   registerPlanRunIpcWithRestartRecovery()
 }
 

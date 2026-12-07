@@ -128,8 +128,9 @@ test('native task observer projects one read-only card lifecycle per OMP child',
   )
   stop()
 
+  const cardCalls = calls.filter((call) => !call.method.startsWith('agentRun.transcript'))
   assert.deepEqual(
-    calls.map((call) => call.method),
+    cardCalls.map((call) => call.method),
     [
       AGENT_RUN_HOST_METHODS.nativeTaskStarted,
       AGENT_RUN_HOST_METHODS.nativeTaskBackground,
@@ -138,11 +139,11 @@ test('native task observer projects one read-only card lifecycle per OMP child',
       AGENT_RUN_HOST_METHODS.nativeTaskFinished
     ]
   )
-  assert.equal(calls[0]?.params.task, 'Read README.md')
-  assert.equal(calls[0]?.params.parentToolCallId, 'outer-task')
-  assert.equal(calls.at(-1)?.params.report, '# Phi\nDesktop agent')
-  assert.equal(calls.at(-1)?.params.durationMs, 1250)
-  assert.equal(calls.at(-1)?.params.toolCalls, 2)
+  assert.equal(cardCalls[0]?.params.task, 'Read README.md')
+  assert.equal(cardCalls[0]?.params.parentToolCallId, 'outer-task')
+  assert.equal(cardCalls.at(-1)?.params.report, '# Phi\nDesktop agent')
+  assert.equal(cardCalls.at(-1)?.params.durationMs, 1250)
+  assert.equal(cardCalls.at(-1)?.params.toolCalls, 2)
 })
 
 test('native task host events persist a durable card without Phi run controls', async () => {

@@ -16,6 +16,7 @@ export function subagentSessionTab(
   item: AgentExecutionItem,
   parent: {
     stateKey: string
+    sessionId?: string | null
     sessionPath: string | null
     cwd: string
     remoteFiles?: WorkspaceSubagentTab['remoteFiles']
@@ -28,6 +29,7 @@ export function subagentSessionTab(
     itemId: item.id,
     title: parent.title ?? item.agentName,
     parentStateKey: parent.stateKey,
+    ...(parent.sessionId ? { parentSessionId: parent.sessionId } : {}),
     parentSessionPath: parent.sessionPath,
     cwd: parent.cwd,
     remoteFiles: parent.remoteFiles,

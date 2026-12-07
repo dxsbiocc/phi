@@ -1,4 +1,5 @@
 import type { AgentRunCancelActor } from '../../../shared/agentRunNotice'
+import { HOST_AGENT_EXECUTION_PREFIX, isHostAgentExecutionId } from '../../../shared/hostAgentExecution'
 import type { PhiSessionManifest } from '../session/session-store'
 
 export const MAX_AGENT_STEER_LENGTH = 4000
@@ -79,6 +80,7 @@ interface AgentSteerPersistenceDependencies {
   redactSensitiveText: (text: string) => string
   sendRunEventToWindow: (event: Record<string, unknown>) => void
   logUnexpectedError: (error: unknown) => void
+  recordSubagentSteer?: (parentSessionId: string, childRunKey: string, text: string) => void
 }
 
 export function recordAgentSteer(
@@ -88,24 +90,33 @@ export function recordAgentSteer(
   toolCallId: unknown,
   text: string
 ): void {
-  if (typeof toolCallId !== 'string' || !toolCallId) return
+  const validToolCallId = typeof toolCallId === 'string' && toolCallId ? toolCallId : undefined
+  const validRunId = typeof agentRunId === 'string' && agentRunId ? agentRunId : undefined
+  const childRunKey =
+    validToolCallId && isHostAgentExecutionId(validToolCallId)
+      ? (validRunId ?? validToolCallId.slice(HOST_AGENT_EXECUTION_PREFIX.length))
+      : (validToolCallId ?? validRunId)
+  if (!childRunKey) return
   try {
     const origin = dependencies.resolveOriginSession(
       typeof agentSessionId === 'string' ? agentSessionId : ''
     )
     if (!origin) return
-    const stored = dependencies.appendSessionEvent(origin.phiSessionId, {
-      type: 'agent_execution_steered',
-      toolCallId,
-      ...(typeof agentRunId === 'string' ? { agentRunId } : {}),
-      text: dependencies.redactSensitiveText(text)
-    })
-    dependencies.sendRunEventToWindow({
-      source: 'phi',
-      ...stored,
-      phiSessionId: origin.phiSessionId,
-      cwd: origin.cwd
-    })
+    if (validToolCallId) {
+      const stored = dependencies.appendSessionEvent(origin.phiSessionId, {
+        type: 'agent_execution_steered',
+        toolCallId: validToolCallId,
+        ...(validRunId ? { agentRunId: validRunId } : {}),
+        text: dependencies.redactSensitiveText(text)
+      })
+      dependencies.sendRunEventToWindow({
+        source: 'phi',
+        ...stored,
+        phiSessionId: origin.phiSessionId,
+        cwd: origin.cwd
+      })
+    }
+    dependencies.recordSubagentSteer?.(origin.phiSessionId, childRunKey, text)
   } catch (error) {
     dependencies.logUnexpectedError(error)
   }

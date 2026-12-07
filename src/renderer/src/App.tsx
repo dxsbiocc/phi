@@ -3267,6 +3267,7 @@ function App(): React.JSX.Element {
         })
       const tab = subagentSessionTab(item, {
         stateKey,
+        sessionId: parent.activePhiSessionId,
         sessionPath: parent.activeSessionPath,
         cwd: parent.activeDisplayCwd,
         title: options?.title,

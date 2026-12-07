@@ -640,6 +640,9 @@ export const KERNEL_HOST_CAPABILITIES = [
   'agentRun.finished',
   'agentRun.step',
   'agentRun.reported',
+  'agentRun.transcriptStart',
+  'agentRun.transcriptEvent',
+  'agentRun.transcriptFinish',
   'agentRun.nativeTaskStarted',
   'agentRun.nativeTaskBackground',
   'agentRun.nativeTaskStep',
@@ -1180,6 +1183,46 @@ export const KERNEL_HOST_CAPABILITY_REGISTRY = {
   },
   'agentRun.reported': {
     params: z.object({ originSessionId: boundedIdSchema, runId: boundedIdSchema }).strict(),
+    result: z.object({ ok: z.literal(true) }).strict(),
+    ...service(DEFAULT_SERVICE_TIMEOUT_MS, false)
+  },
+  'agentRun.transcriptStart': {
+    params: z
+      .object({
+        originSessionId: boundedIdSchema,
+        childRunKey: boundedIdSchema,
+        runId: boundedIdSchema.optional(),
+        task: z.string().max(64 * 1024),
+        createdAt: nonEmptyStringSchema.max(64).optional()
+      })
+      .strict(),
+    result: z.object({ ok: z.literal(true) }).strict(),
+    ...service(DEFAULT_SERVICE_TIMEOUT_MS, false)
+  },
+  'agentRun.transcriptEvent': {
+    params: z
+      .object({
+        originSessionId: boundedIdSchema,
+        childRunKey: boundedIdSchema,
+        runId: boundedIdSchema.optional(),
+        event: jsonObjectSchema
+      })
+      .strict(),
+    result: z.object({ ok: z.literal(true) }).strict(),
+    ...service(DEFAULT_SERVICE_TIMEOUT_MS, false)
+  },
+  'agentRun.transcriptFinish': {
+    params: z
+      .object({
+        originSessionId: boundedIdSchema,
+        childRunKey: boundedIdSchema,
+        runId: boundedIdSchema.optional(),
+        state: z.enum(['done', 'error', 'cancelled']),
+        error: z.string().max(64 * 1024).optional(),
+        durationMs: z.number().finite().min(0).optional(),
+        createdAt: nonEmptyStringSchema.max(64).optional()
+      })
+      .strict(),
     result: z.object({ ok: z.literal(true) }).strict(),
     ...service(DEFAULT_SERVICE_TIMEOUT_MS, false)
   },

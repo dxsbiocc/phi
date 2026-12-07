@@ -4,6 +4,7 @@ import type { LocalPathKind } from '../../components/MarkdownContent'
 import { agentRunStatusText, isAgentRunGoneError } from '../../lib/agentExecutionControl'
 import { useUiLanguage } from '../../lib/i18n'
 import type { AgentExecutionItem } from '../../types'
+import type { ChatTranscriptSource } from './lib/chatTranscriptSource'
 import ChatView from './ChatView'
 import { SavedFinalReportBlock } from './components/SavedFinalReportBlock'
 import { useAgentRunStatus } from './hooks/useAgentRunStatus'
@@ -13,10 +14,17 @@ import { AgentAvatar } from '../../components/AgentAvatar'
 import { AgentRunLoader } from '../../components/AgentRunLoader'
 import { agentDisplayLabel } from '../../lib/agentAvatar'
 
+export type SubagentSessionTranscriptProp = {
+  hasTranscript: boolean
+  messages: ChatTranscriptSource
+  activeRun: boolean
+}
+
 export type SubagentSessionViewProps = {
   item: AgentExecutionItem
   settled?: boolean
   cwd?: string
+  transcript?: SubagentSessionTranscriptProp
   onOpenLocalPath?: (path: string, pathKind: LocalPathKind) => void
 }
 
@@ -27,6 +35,7 @@ export default function SubagentSessionView({
   item,
   settled = false,
   cwd = '',
+  transcript,
   onOpenLocalPath
 }: SubagentSessionViewProps): React.JSX.Element {
   const language = useUiLanguage()
@@ -35,10 +44,12 @@ export default function SubagentSessionView({
   const [pending, setPending] = useState(false)
   const [controlError, setControlError] = useState('')
   const statusText = agentRunStatusText(item, { lost })
-  const messages = useMemo(() => {
+  const legacyMessages = useMemo(() => {
     void language // Output preview markers follow live interface-language changes.
     return subagentSessionMessages(item)
   }, [item, language])
+  const messages = transcript?.hasTranscript ? transcript.messages : legacyMessages
+  const isGenerating = transcript?.hasTranscript ? transcript.activeRun && !lost : isRunning
 
   const control = async (action: 'steer' | 'stop'): Promise<void> => {
     if (!controlTarget || pending || (action === 'steer' && !input.trim())) return
@@ -102,7 +113,7 @@ export default function SubagentSessionView({
         inputDisabled={!controlTarget || pending}
         scrollResetKey={`subagent:${item.agentSessionId ?? ''}:${item.id}`}
         canSend={Boolean(controlTarget) && !pending}
-        isGenerating={isRunning}
+        isGenerating={isGenerating}
         showStopControl={Boolean(controlTarget) && !input.trim()}
         currentRunStartedAt={item.createdAt}
         models={[]}

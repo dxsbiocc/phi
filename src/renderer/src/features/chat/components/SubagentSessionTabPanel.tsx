@@ -5,6 +5,11 @@ import { isAgentExecutionTurnSettled } from '../../../lib/chatRenderGroups'
 import type { WorkspaceSubagentTab } from '../../../lib/workspaceResourceTabs'
 import { sessionAgentEventStates, subscribeSessionEvents } from '../../../stores/sessionStore'
 import SubagentSessionView from '../SubagentSessionView'
+import { useSubagentTranscript } from '../hooks/useSubagentTranscript'
+import {
+  resolveSubagentChildRunKey,
+  resolveSubagentParentSessionId
+} from '../lib/subagentTranscriptReducer'
 
 /** Reads the same event cache as the parent chat, without activating or starting a session. */
 export function SubagentSessionTabPanel({
@@ -50,6 +55,9 @@ export function SubagentSessionTabPanel({
     }
     return liveItem
   }, [liveItem, tab.initialItem])
+  const parentSessionId = resolveSubagentParentSessionId(tab)
+  const childRunKey = resolveSubagentChildRunKey(item)
+  const transcript = useSubagentTranscript(parentSessionId, childRunKey)
   const remoteFiles = useMemo(
     () =>
       tab.remoteFiles
@@ -66,6 +74,7 @@ export function SubagentSessionTabPanel({
         item={item}
         settled={settled}
         cwd={tab.cwd}
+        transcript={transcript}
         onOpenLocalPath={onOpenLocalPath}
       />
     </RemoteProjectFileContext.Provider>

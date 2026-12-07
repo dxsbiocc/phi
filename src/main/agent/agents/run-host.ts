@@ -1,3 +1,4 @@
+import type { PhiAgentEvent } from '../engine/types'
 import type { PersistedToolOutput } from '../session/session-store'
 import type { UiLanguage } from '../../../shared/uiLanguage'
 import {
@@ -23,6 +24,9 @@ export const AGENT_RUN_HOST_METHODS = {
   finished: 'agentRun.finished',
   reported: 'agentRun.reported',
   step: 'agentRun.step',
+  transcriptStart: 'agentRun.transcriptStart',
+  transcriptEvent: 'agentRun.transcriptEvent',
+  transcriptFinish: 'agentRun.transcriptFinish',
   nativeTaskStarted: 'agentRun.nativeTaskStarted',
   nativeTaskBackground: 'agentRun.nativeTaskBackground',
   nativeTaskStep: 'agentRun.nativeTaskStep',
@@ -75,6 +79,26 @@ export interface AgentRunHostDeps {
   clearReported: (phiSessionId: string, agentRunId: string) => void
   /** Completes a plan step without creating a chat card, timeline event, wake-up, or notification. */
   deliverHostRun: (runtimeSessionId: string, run: AgentRunHostCompletion) => boolean
+  /** Persists isolated child transcripts for Phi subagent runs (foreground, background, host). */
+  transcript?: {
+    hasActiveRun?: (parentSessionId: string, childRunKey: string) => boolean
+    recordStart: (
+      parentSessionId: string,
+      childRunKey: string,
+      input: { task: string; runId?: string; createdAt?: string }
+    ) => void
+    recordEvent: (parentSessionId: string, childRunKey: string, event: PhiAgentEvent) => void
+    recordFinish: (
+      parentSessionId: string,
+      childRunKey: string,
+      input: {
+        state: 'done' | 'error' | 'cancelled'
+        error?: string
+        durationMs?: number
+        createdAt?: string
+      }
+    ) => void
+  }
 }
 
 function requireString(
@@ -342,11 +366,25 @@ function nativeTaskStepTimingFields(step: Record<string, unknown>): Record<strin
   }
 }
 
+function hasActiveChildTranscript(
+  deps: AgentRunHostDeps,
+  phiSessionId: string,
+  childRunKey: string
+): boolean {
+  if (!deps.transcript?.hasActiveRun) return false
+  try {
+    return deps.transcript.hasActiveRun(phiSessionId, childRunKey)
+  } catch {
+    return false
+  }
+}
+
 function nativeTaskStepEvent(
   deps: AgentRunHostDeps,
   parsed: ReturnType<typeof nativeTaskOrigin>,
   step: Record<string, unknown>,
-  persisted: PersistedToolOutput | null
+  persisted: PersistedToolOutput | null,
+  slim: boolean
 ): AgentRunHostEvent {
   const stepId = requireString(step, 'id', 'step.id')
   const status =
@@ -361,8 +399,8 @@ function nativeTaskStepEvent(
       id: stepId,
       toolName: requireString(step, 'toolName', 'step.toolName'),
       status,
-      ...(step.args !== undefined ? { args: deps.redactValue(step.args) } : {}),
-      ...nativeTaskPersistedStepFields(persisted),
+      ...(!slim && step.args !== undefined ? { args: deps.redactValue(step.args) } : {}),
+      ...(!slim ? nativeTaskPersistedStepFields(persisted) : {}),
       ...(typeof step.error === 'string' && step.error ? { error: deps.redact(step.error) } : {}),
       ...nativeTaskStepTimingFields(step)
     }
@@ -374,7 +412,8 @@ async function handleNativeTaskStep(deps: AgentRunHostDeps, params: unknown): Pr
   if (!parsed.origin || !isRecord(parsed.root.step)) return { ok: true }
   const step = parsed.root.step
   const stepId = requireString(step, 'id', 'step.id')
-  const output = typeof step.output === 'string' ? deps.redact(step.output) : ''
+  const slim = hasActiveChildTranscript(deps, parsed.origin.phiSessionId, parsed.toolCallId)
+  const output = !slim && typeof step.output === 'string' ? deps.redact(step.output) : ''
   const persisted = output
     ? deps.persistStepOutput(
         parsed.origin.phiSessionId,
@@ -387,7 +426,7 @@ async function handleNativeTaskStep(deps: AgentRunHostDeps, params: unknown): Pr
     deps,
     parsed.origin.phiSessionId,
     parsed.origin.cwd,
-    nativeTaskStepEvent(deps, parsed, step, persisted)
+    nativeTaskStepEvent(deps, parsed, step, persisted, slim)
   )
   return { ok: true }
 }
@@ -454,13 +493,13 @@ function stepEvent(
     agentRunId: string
     step: Record<string, unknown>
     stepId: string
+    slim: boolean
   }
 ): AgentRunHostEvent {
-  const { step, stepId } = input
+  const { step, stepId, slim } = input
   const output = typeof step.output === 'string' ? step.output : ''
-  const persisted = output
-    ? deps.persistStepOutput(phiSessionId, input.toolCallId, stepId, output)
-    : null
+  const persisted =
+    !slim && output ? deps.persistStepOutput(phiSessionId, input.toolCallId, stepId, output) : null
   const status =
     step.status === 'done' || step.status === 'error' || step.status === 'running'
       ? step.status
@@ -481,7 +520,7 @@ function stepEvent(
       id: stepId,
       toolName: typeof step.toolName === 'string' && step.toolName ? step.toolName : 'tool',
       status,
-      ...(step.args !== undefined ? { args: deps.redactValue(step.args) } : {}),
+      ...(!slim && step.args !== undefined ? { args: deps.redactValue(step.args) } : {}),
       ...(persisted ? { output: persisted.outputPreview } : {}),
       ...(persisted?.outputPath ? { outputPath: persisted.outputPath } : {}),
       ...(persisted ? { outputBytes: persisted.outputBytes } : {}),
@@ -575,6 +614,7 @@ async function handleStep(deps: AgentRunHostDeps, params: unknown): Promise<unkn
   const toolCallId = optionalString(run, 'toolCallId')
   const origin = deps.resolveSession(originSessionId)
   if (!origin || !toolCallId) return { ok: true }
+  const slim = hasActiveChildTranscript(deps, origin.phiSessionId, toolCallId)
   try {
     sessionEvent(
       deps,
@@ -586,7 +626,8 @@ async function handleStep(deps: AgentRunHostDeps, params: unknown): Promise<unkn
         agent: displayName,
         agentRunId,
         step,
-        stepId
+        stepId,
+        slim
       })
     )
   } catch {
@@ -604,6 +645,69 @@ async function handleReported(deps: AgentRunHostDeps, params: unknown): Promise<
   return { ok: true }
 }
 
+async function handleTranscriptStart(deps: AgentRunHostDeps, params: unknown): Promise<unknown> {
+  const root = isRecord(params) ? params : undefined
+  const originSessionId = requireString(root, 'originSessionId')
+  const childRunKey = requireString(root, 'childRunKey')
+  const task = typeof root?.task === 'string' ? root.task : ''
+  const runId = root ? optionalString(root, 'runId') : undefined
+  const createdAt = validTimestamp(root?.createdAt)
+  const origin = deps.resolveSession(originSessionId)
+  if (!origin || !deps.transcript) return { ok: true }
+  try {
+    deps.transcript.recordStart(origin.phiSessionId, childRunKey, {
+      task,
+      ...(runId ? { runId } : {}),
+      ...(createdAt ? { createdAt } : {})
+    })
+  } catch {
+    // Transcript persistence is best-effort; never disrupt the subagent run.
+  }
+  return { ok: true }
+}
+
+async function handleTranscriptEvent(deps: AgentRunHostDeps, params: unknown): Promise<unknown> {
+  const root = isRecord(params) ? params : undefined
+  const originSessionId = requireString(root, 'originSessionId')
+  const childRunKey = requireString(root, 'childRunKey')
+  const event = root?.event
+  if (!isRecord(event) || typeof event.type !== 'string' || !event.type) {
+    throw new Error('Missing required parameter: event')
+  }
+  const origin = deps.resolveSession(originSessionId)
+  if (!origin || !deps.transcript) return { ok: true }
+  try {
+    deps.transcript.recordEvent(origin.phiSessionId, childRunKey, event as PhiAgentEvent)
+  } catch {
+    // Transcript persistence is best-effort; never disrupt the subagent run.
+  }
+  return { ok: true }
+}
+
+async function handleTranscriptFinish(deps: AgentRunHostDeps, params: unknown): Promise<unknown> {
+  const root = isRecord(params) ? params : undefined
+  const originSessionId = requireString(root, 'originSessionId')
+  const childRunKey = requireString(root, 'childRunKey')
+  const state = root?.state
+  if (!isAgentRunEndState(state)) throw new Error(`Invalid transcript finish state: ${String(state)}`)
+  const error = root ? optionalString(root, 'error') : undefined
+  const durationMs = nonNegativeNumber(root?.durationMs)
+  const createdAt = validTimestamp(root?.createdAt)
+  const origin = deps.resolveSession(originSessionId)
+  if (!origin || !deps.transcript) return { ok: true }
+  try {
+    deps.transcript.recordFinish(origin.phiSessionId, childRunKey, {
+      state,
+      ...(error ? { error } : {}),
+      ...(durationMs !== undefined ? { durationMs } : {}),
+      ...(createdAt ? { createdAt } : {})
+    })
+  } catch {
+    // Transcript persistence is best-effort; never disrupt the subagent run.
+  }
+  return { ok: true }
+}
+
 export function agentRunHostHandlers(
   deps: AgentRunHostDeps
 ): Record<string, (params: unknown) => Promise<unknown>> {
@@ -611,6 +715,9 @@ export function agentRunHostHandlers(
     [AGENT_RUN_HOST_METHODS.finished]: (params) => handleFinished(deps, params),
     [AGENT_RUN_HOST_METHODS.step]: (params) => handleStep(deps, params),
     [AGENT_RUN_HOST_METHODS.reported]: (params) => handleReported(deps, params),
+    [AGENT_RUN_HOST_METHODS.transcriptStart]: (params) => handleTranscriptStart(deps, params),
+    [AGENT_RUN_HOST_METHODS.transcriptEvent]: (params) => handleTranscriptEvent(deps, params),
+    [AGENT_RUN_HOST_METHODS.transcriptFinish]: (params) => handleTranscriptFinish(deps, params),
     [AGENT_RUN_HOST_METHODS.nativeTaskStarted]: (params) => handleNativeTaskStarted(deps, params),
     [AGENT_RUN_HOST_METHODS.nativeTaskBackground]: (params) =>
       handleNativeTaskBackground(deps, params),

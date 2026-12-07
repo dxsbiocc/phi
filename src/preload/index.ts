@@ -212,6 +212,17 @@ import type {
 } from '../shared/mcpConnectorCatalog'
 
 type AgentEventSummary = Record<string, unknown>
+type SubagentTranscriptSnapshot = {
+  hasTranscript: boolean
+  events: AgentEventSummary[]
+  inFlightEvents: AgentEventSummary[]
+  activeRun: boolean
+}
+type SubagentTranscriptEventPayload = {
+  parentSessionId: string
+  childRunKey: string
+  event: AgentEventSummary
+}
 type Unsubscribe = () => void
 
 const INPUT_FILE_DROP_TARGET_ATTRIBUTE = 'data-phi-file-drop-target'
@@ -1208,6 +1219,12 @@ type RendererAuthApi = PreloadApiBase & {
   ) => Promise<void>
   /** Cancel a running agent shown on a delegation card. */
   stopAgentRun: (agentSessionId: string, agentRunId: string) => Promise<void>
+  openSubagentTranscript: (
+    parentSessionId: string,
+    childRunKey: string
+  ) => Promise<SubagentTranscriptSnapshot>
+  closeSubagentTranscript: (parentSessionId: string, childRunKey: string) => Promise<void>
+  onSubagentEvent: (cb: (payload: SubagentTranscriptEventPayload) => void) => Unsubscribe
   onAnalysisNotebookDraftChanged: (cb: (change: AnalysisNotebookDraftChange) => void) => Unsubscribe
   onAnalysisNotebookFileChanged: (cb: (change: AnalysisNotebookFileChange) => void) => Unsubscribe
   onWrapperRunsChanged: (cb: (change: { runId: string }) => void) => Unsubscribe
@@ -2035,6 +2052,24 @@ const api: RendererAuthApi = {
     ipcRenderer.invoke(IPC.agent.steerRun, agentSessionId, agentRunId, message, toolCallId),
   stopAgentRun: (agentSessionId: string, agentRunId: string): Promise<void> =>
     ipcRenderer.invoke(IPC.agent.stopRun, agentSessionId, agentRunId),
+  openSubagentTranscript: (
+    parentSessionId: string,
+    childRunKey: string
+  ): Promise<SubagentTranscriptSnapshot> =>
+    ipcRenderer.invoke(IPC.agent.openSubagentTranscript, parentSessionId, childRunKey),
+  closeSubagentTranscript: (parentSessionId: string, childRunKey: string): Promise<void> =>
+    ipcRenderer.invoke(IPC.agent.closeSubagentTranscript, parentSessionId, childRunKey),
+  onSubagentEvent: (cb: (payload: SubagentTranscriptEventPayload) => void): Unsubscribe => {
+    const handler = (_: unknown, payload: SubagentTranscriptEventPayload): void => {
+      cb(payload)
+    }
+
+    ipcRenderer.on(IPC.agent.subagentEvent, handler)
+
+    return () => {
+      ipcRenderer.removeListener(IPC.agent.subagentEvent, handler)
+    }
+  },
   onAnalysisNotebookDraftChanged: (
     cb: (change: AnalysisNotebookDraftChange) => void
   ): Unsubscribe => {

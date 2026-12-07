@@ -836,6 +836,7 @@ test('subscribeToAgentRunNotices isolates a rejected step request so finished st
       if (method === AGENT_RUN_HOST_METHODS.step) {
         throw new Error('transient IPC error')
       }
+      if (method.startsWith('agentRun.transcript')) return
       delivered.push(method)
       if (method === AGENT_RUN_HOST_METHODS.finished) finishedSeen()
     }
