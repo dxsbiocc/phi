@@ -12,7 +12,7 @@ const EXPLICIT_WRAPPER_ID_RES = [
 ] as const
 
 const OUTDIR_FLAG_RE =
-  /(?:--?(?:out(?:_?dir|put(?:_?dir)?)?|dest(?:_?dir|ination)?)|\boutdir|\boutput(?:_dir)?|\btarget_dir)\s*(?:=|:|\s+)\s*['"`]?([^\s'"`,;()]+)['"`]?/giu
+  /(?:--?(?:out(?:[_-]?dir|put(?:[_-]?dir)?)?|dest(?:[_-]?dir|ination)?)|\boutdir|\boutput(?:[_-]dir)?|\btarget[_-]dir)\s*(?:=|:|\s+)\s*['"`]?([^\s'"`,;()]+)['"`]?/giu
 
 const WRITE_ACTION_VERBS =
   'write|writing|save|saving|store|storing|put|putting|publish|publishing|outputs?|' +
@@ -115,7 +115,7 @@ function isWrapperRun(run: ActiveWrapperRunInfo): boolean {
   return (run.agentName ?? 'Wrapper') === 'Wrapper'
 }
 
-function cleanRawPath(raw: string, stripTrailingPunctuation: boolean): string | undefined {
+export function cleanRawPath(raw: string, stripTrailingPunctuation: boolean): string | undefined {
   const edge = stripTrailingPunctuation ? /^['"`(]+|[`'".,;:!?)]+$/g : /^['"`]+|['"`]+$/g
   const cleaned = raw
     .trim()
@@ -129,7 +129,7 @@ function cleanRawPath(raw: string, stripTrailingPunctuation: boolean): string | 
   return cleaned.toLowerCase()
 }
 
-function normalizeDeclaredOutDir(raw: string): string | undefined {
+export function normalizeDeclaredOutDir(raw: string): string | undefined {
   const cleaned = cleanRawPath(raw, true)
   if (!cleaned || /[$*?<>{}]/.test(cleaned)) return undefined
   if (/^(?:nf-core|local|phi|bioconda)\//.test(cleaned) || /^\/dev(?:\/|$)/.test(cleaned)) {
@@ -138,13 +138,13 @@ function normalizeDeclaredOutDir(raw: string): string | undefined {
   return cleaned.split('/').filter(Boolean).length >= 2 ? cleaned : undefined
 }
 
-function parentDirOfNormalized(normalizedPath: string): string | undefined {
+export function parentDirOfNormalized(normalizedPath: string): string | undefined {
   const leadingSlash = normalizedPath.startsWith('/') ? '/' : ''
   const segments = normalizedPath.split('/').filter(Boolean)
   return segments.length >= 3 ? `${leadingSlash}${segments.slice(0, -1).join('/')}` : undefined
 }
 
-function resolveDeclaredWriteTarget(
+export function resolveDeclaredWriteTarget(
   raw: string,
   allowExactTwoSegmentFile: boolean
 ): string | undefined {
@@ -271,7 +271,7 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
-function textReferencesOutDir(text: string, outDir: string): boolean {
+export function textReferencesOutDir(text: string, outDir: string): boolean {
   const normalizedText = text.replace(/\\/g, '/').toLowerCase()
   const pattern = new RegExp(
     `(?:^|[\\s'"\`(=:/,><\\[{;])${escapeRegExp(outDir)}(?=$|[\\s'"\`),;/:&|\\]}])`
@@ -279,7 +279,7 @@ function textReferencesOutDir(text: string, outDir: string): boolean {
   return pattern.test(normalizedText)
 }
 
-function pathWritesIntoOutDir(candidate: string, outDir: string): boolean {
+export function pathWritesIntoOutDir(candidate: string, outDir: string): boolean {
   if (!candidate || !outDir) return false
   if (candidate === outDir || candidate.startsWith(`${outDir}/`)) return true
   if (candidate.startsWith('/') && !outDir.startsWith('/')) {
@@ -298,7 +298,7 @@ function stripQuotedText(command: string): string {
   return command.replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, '""')
 }
 
-function isWriteCapableBashCommand(command: string): boolean {
+export function isWriteCapableBashCommand(command: string): boolean {
   const trimmed = command.trim()
   if (!trimmed) return false
   const unquoted = stripQuotedText(trimmed)
@@ -314,16 +314,8 @@ function isWriteCapableBashCommand(command: string): boolean {
 }
 
 const WRITE_PATH_KEYS = ['path', 'file_path', 'filePath', 'rename', 'move', 'target'] as const
-const DOWNLOAD_PATH_KEYS = [
-  'outputPath',
-  'output_path',
-  'destination',
-  'dest',
-  'path',
-  'file_path',
-  'filePath',
-  'output'
-] as const
+const DOWNLOAD_PATH_KEYS =
+  'outputPath output_path destination dest path file_path filePath output'.split(' ')
 
 function collectMultiEditPaths(
   edits: unknown,
@@ -337,7 +329,7 @@ function collectMultiEditPaths(
   }
 }
 
-function extractWriteToolTargetPaths(toolName: string, args: unknown): string[] {
+export function extractWriteToolTargetPaths(toolName: string, args: unknown): string[] {
   if (!args || typeof args !== 'object') return []
   const record = args as Record<string, unknown>
   const rawPaths: string[] = []
@@ -416,24 +408,85 @@ function collectTaskToolTerms(task: string, toolTermSet: Set<string>): void {
   }
 }
 
+function canonicalizeWrapperId(rawId: string): string {
+  const cleaned = rawId.replace(/[.,;:!?)]+$/, '').toLowerCase()
+  const pkg = cleaned.match(/^(module|subworkflow|workflow)-(nf-core|local)-(.+)$/)
+  if (pkg) return `${pkg[2]}/${pkg[1]}s/${pkg[3].replace(/[/_]+/g, '-')}`
+  const path = cleaned.match(/^(nf-core|local)\/(modules|subworkflows|workflows|pipelines)\/(.+)$/)
+  return path ? `${path[1]}/${path[2]}/${path[3].replace(/[/_]+/g, '-')}` : cleaned
+}
+
+export function extractExplicitWrapperIds(task: string): string[] {
+  const ids = new Set<string>()
+  const text = typeof task === 'string' ? task : ''
+  const marker = '\nDelegated task:\n'
+  const idx = text.indexOf(marker)
+  const body = idx >= 0 ? text.slice(idx + marker.length) : text
+  for (const re of EXPLICIT_WRAPPER_ID_RES) {
+    re.lastIndex = 0
+    for (const match of body.matchAll(re)) {
+      const id = match[1] ? canonicalizeWrapperId(match[1]) : ''
+      if (id) ids.add(id)
+    }
+  }
+  return [...ids]
+}
+
+export function extractExplicitOutDirs(task: string): string[] {
+  const outDirs = new Set<string>()
+  const masked = (typeof task === 'string' ? task : '').replace(URL_MASK_RE, ' ')
+  OUTDIR_FLAG_RE.lastIndex = 0
+  for (const match of masked.matchAll(OUTDIR_FLAG_RE)) {
+    if (isNegatedPrefix(masked.slice(0, match.index ?? 0))) continue
+    const resolved = match[1] ? resolveDeclaredWriteTarget(match[1], true) : undefined
+    if (resolved) outDirs.add(resolved)
+  }
+  return [...outDirs]
+}
+
+const MAX_TARGET_CACHE_ENTRIES = 64
+const targetCache = new Map<string, ActiveWrapperTargets>()
+
+function quickHash(text: string): number {
+  let hash = 0x811c9dc5
+  for (let i = 0; i < text.length; i += 1) hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193)
+  return hash >>> 0
+}
+
+function cachedActiveWrapperTargets(run: ActiveWrapperRunInfo): ActiveWrapperTargets {
+  const task = typeof run.task === 'string' ? run.task : ''
+  const key = `${run.id}\0${task.length}\0${quickHash(task)}`
+  const cached = targetCache.get(key)
+  if (cached) {
+    targetCache.delete(key)
+    targetCache.set(key, cached)
+    return cached
+  }
+  const outDirSet = new Set<string>()
+  const toolTermSet = new Set<string>()
+  collectExplicitClauseOutDirs(task.replace(URL_MASK_RE, ' '), outDirSet)
+  for (const dir of extractConcreteFileListOutDirs(task)) outDirSet.add(dir)
+  collectTaskToolTerms(task, toolTermSet)
+  const computed: ActiveWrapperTargets = { outDirs: [...outDirSet], toolTerms: [...toolTermSet] }
+  if (targetCache.size >= MAX_TARGET_CACHE_ENTRIES) {
+    const oldest = targetCache.keys().next().value
+    if (oldest !== undefined) targetCache.delete(oldest)
+  }
+  targetCache.set(key, computed)
+  return computed
+}
+
 /**
  * Conservatively extract declared writable/output directories and concrete wrapper/tool-family
  * identifiers from an active background run's delegated task. Never extracts generic English
  * words, negated/read-only paths, or broad single-segment directories like `.`, `data`, or `results`.
  */
 export function extractActiveWrapperTargets(run: ActiveWrapperRunInfo): ActiveWrapperTargets {
-  const outDirSet = new Set<string>()
-  const toolTermSet = new Set<string>()
-  const task = typeof run.task === 'string' ? run.task : ''
-
-  collectExplicitClauseOutDirs(task.replace(URL_MASK_RE, ' '), outDirSet)
-  for (const dir of extractConcreteFileListOutDirs(task)) outDirSet.add(dir)
-  collectTaskToolTerms(task, toolTermSet)
-
-  return { outDirs: [...outDirSet], toolTerms: [...toolTermSet] }
+  const cached = cachedActiveWrapperTargets(run)
+  return { outDirs: [...cached.outDirs], toolTerms: [...cached.toolTerms] }
 }
 
-interface ParsedOverlapCall {
+export interface ParsedOverlapCall {
   toolName: string
   isWriteFileTool: boolean
   isBashOrEnv: boolean
@@ -445,9 +498,25 @@ interface ParsedOverlapCall {
   normalizedCallTerms: Set<string>
 }
 
-const WRITE_FILE_TOOLS = new Set(['write', 'edit', 'multi_edit', 'ast_edit', 'download_file'])
+export const WRITE_FILE_TOOLS = new Set([
+  'write',
+  'edit',
+  'multi_edit',
+  'ast_edit',
+  'download_file'
+])
 
-function parseOverlapCall(toolName: string, args: unknown): ParsedOverlapCall | undefined {
+function normalizeCallTerms(rawTerms: readonly string[]): Set<string> {
+  const normalized = new Set<string>()
+  for (const term of rawTerms) {
+    normalized.add(term)
+    const alias = normalizeToolFamilyAlias(term)
+    if (alias) normalized.add(alias)
+  }
+  return normalized
+}
+
+export function parseOverlapCall(toolName: string, args: unknown): ParsedOverlapCall | undefined {
   const isWriteFileTool = WRITE_FILE_TOOLS.has(toolName)
   const isBash = toolName === 'bash'
   const isEval = toolName === 'eval'
@@ -461,12 +530,6 @@ function parseOverlapCall(toolName: string, args: unknown): ParsedOverlapCall | 
     : isEnvRequest
       ? extractEnvRequestPackageNames(args)
       : []
-  const normalizedCallTerms = new Set<string>()
-  for (const term of extractedTerms) {
-    normalizedCallTerms.add(term)
-    const alias = normalizeToolFamilyAlias(term)
-    if (alias) normalizedCallTerms.add(alias)
-  }
   return {
     toolName,
     isWriteFileTool,
@@ -476,18 +539,21 @@ function parseOverlapCall(toolName: string, args: unknown): ParsedOverlapCall | 
     evalCode,
     bashWrites: isBash && isWriteCapableBashCommand(bashCommand),
     evalWrites: isEval && evalCode.trim().length > 0 && EVAL_WRITE_OP_RE.test(evalCode),
-    normalizedCallTerms
+    normalizedCallTerms: normalizeCallTerms(extractedTerms)
   }
 }
 
-function findOutDirOverlap(
+export function findOutDirOverlap(
   call: ParsedOverlapCall,
-  outDirs: readonly string[]
+  outDirs: Iterable<string>
 ): string | undefined {
   for (const outDir of outDirs) {
     const fileCollision =
       call.isWriteFileTool &&
-      call.writePaths.some((candidate) => pathWritesIntoOutDir(candidate, outDir))
+      call.writePaths.some(
+        (candidate) =>
+          pathWritesIntoOutDir(candidate, outDir) || pathWritesIntoOutDir(outDir, candidate)
+      )
     const bashCollision = call.bashWrites && textReferencesOutDir(call.bashCommand, outDir)
     const evalCollision = call.evalWrites && textReferencesOutDir(call.evalCode, outDir)
     if (fileCollision || bashCollision || evalCollision) return outDir
@@ -511,7 +577,7 @@ export function activeWrapperOverlapBlockReason(
   if (!call) return undefined
 
   for (const run of activeRuns) {
-    const targets = extractActiveWrapperTargets(run)
+    const targets = cachedActiveWrapperTargets(run)
     const wrapperRun = isWrapperRun(run)
     const outDir = findOutDirOverlap(call, targets.outDirs)
     if (outDir) {
@@ -559,6 +625,38 @@ export function activeWrapperOverlapBlockReason(
   return undefined
 }
 
+function inspectOrphanRuns(
+  input: OrphanWrapperStopInput,
+  runs: readonly ActiveWrapperRunInfo[],
+  wrapperOnly: boolean
+): { continue: false } | { continue: true; additionalContext: string } {
+  const skip =
+    input.signalAborted ||
+    input.hasToolCalls ||
+    input.awaitingUserOrBackground ||
+    input.orphanWrapperNoticeSent ||
+    runs.length === 0 ||
+    input.consecutiveContinuations >= input.maxConsecutiveContinuations ||
+    input.totalContinuations >= input.maxPromptContinuations
+  if (skip) return { continue: false }
+  const lower = input.text.toLowerCase()
+  const mentionsRun = runs.some((run) => lower.includes(run.id.toLowerCase()))
+  if (mentionsRun || WAITING_ON_BACKGROUND_RE.test(input.text)) return { continue: false }
+  const formatRun = (run: ActiveWrapperRunInfo): string =>
+    !wrapperOnly && run.agentName && run.agentName !== 'Wrapper'
+      ? `\`${run.id}\` (${run.agentName})`
+      : `\`${run.id}\``
+  const runIds = runs.map(formatRun).join(', ')
+  const kindLabel = wrapperOnly ? 'Background Wrapper run(s)' : 'Background subagent run(s)'
+  return {
+    continue: true,
+    additionalContext:
+      `<phi_execution_harness>\n${kindLabel} ${runIds} are still active. ` +
+      'If your answer is already complete without needing them, call `agent_stop` to cancel them so they do not keep burning compute/disk; ' +
+      'otherwise explicitly tell the user which background run you are waiting for.\n</phi_execution_harness>'
+  }
+}
+
 /**
  * One-shot stop check when background Wrapper run(s) remain active as the main agent finishes
  * without indicating it is waiting on them, so orphaned compute/disk runs are either stopped or
@@ -567,31 +665,15 @@ export function activeWrapperOverlapBlockReason(
 export function inspectOrphanWrapperOnStop(
   input: OrphanWrapperStopInput
 ): { continue: false } | { continue: true; additionalContext: string } {
-  const wrapperRuns = input.activeWrapperRuns.filter(isWrapperRun)
-  if (
-    input.signalAborted ||
-    input.hasToolCalls ||
-    input.awaitingUserOrBackground ||
-    input.orphanWrapperNoticeSent ||
-    wrapperRuns.length === 0 ||
-    input.consecutiveContinuations >= input.maxConsecutiveContinuations ||
-    input.totalContinuations >= input.maxPromptContinuations
-  ) {
-    return { continue: false }
-  }
-  const lower = input.text.toLowerCase()
-  const mentionsRunId = wrapperRuns.some((run) => lower.includes(run.id.toLowerCase()))
-  if (mentionsRunId || WAITING_ON_BACKGROUND_RE.test(input.text)) {
-    return { continue: false }
-  }
-  const runIds = wrapperRuns.map((run) => `\`${run.id}\``).join(', ')
-  return {
-    continue: true,
-    additionalContext:
-      '<phi_execution_harness>\n' +
-      `Background Wrapper run(s) ${runIds} are still active. ` +
-      'If your answer is already complete without needing them, call `agent_stop` to cancel them so they do not keep burning compute/disk; ' +
-      'otherwise explicitly tell the user which background run you are waiting for.\n' +
-      '</phi_execution_harness>'
-  }
+  return inspectOrphanRuns(input, input.activeWrapperRuns.filter(isWrapperRun), true)
+}
+
+/**
+ * One-shot stop check across all active background subagents (Wrapper, General, and specialists)
+ * when the main agent finishes without acknowledging or waiting on them.
+ */
+export function inspectOrphanBackgroundRunsOnStop(
+  input: OrphanWrapperStopInput
+): { continue: false } | { continue: true; additionalContext: string } {
+  return inspectOrphanRuns(input, input.activeWrapperRuns, false)
 }

@@ -530,6 +530,8 @@ test('the bundled General agent has common tools and no delegation surface', () 
     false
   )
   assert.match(general.systemPrompt, /Do not delegate to another agent/i)
+  assert.match(general.systemPrompt, /bounded task worker, not a persistent daemon/i)
+  assert.match(general.systemPrompt, /<phi_agent_run_finished>/)
 })
 
 test('selectAgentModel uses the first selector that resolves', async () => {
@@ -878,6 +880,8 @@ test('the leader prompt lists agents by name and tells the main agent to delegat
     assert.match(prompt, /new and modified user-facing files separately/i)
     assert.match(prompt, /exact path and purpose/i)
     assert.match(prompt, /render_blocks.*tabular results.*QC metrics.*progress/i)
+    assert.match(prompt, /Never delegate indefinite watcher or polling daemons/i)
+    assert.match(prompt, /<phi_agent_run_finished>.*<phi_wrapper_run_finished>/)
     // The leader never learns the specialist's own tool functions.
     for (const name of ['wrapper_search', 'wrapper_inspect', 'wrapper_run']) {
       assert.ok(!new RegExp(`\\b${name}\\b`).test(prompt), `leader prompt must not mention ${name}`)
@@ -949,6 +953,7 @@ test('the General delegation tool takes only the task; Phi names the run', () =>
   }
   assert.deepEqual(parameters.required, ['task'])
   assert.equal(parameters.properties.name, undefined)
+  assert.equal(parameters.properties.write_paths?.type, 'array')
   assert.match(tool.description, /Greek-letter name/)
   assert.match(tool.description, /refer to.*symbol.*γ/i)
 })

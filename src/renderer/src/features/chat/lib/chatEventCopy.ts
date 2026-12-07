@@ -26,6 +26,7 @@ export const chatEventCopy = defineCopy(
       mcp_servers_skipped: 'Some connectors are unavailable',
       remote_skill_sync_failed: 'Some remote Skills were not synced',
       context_maintenance: 'Context maintenance notice',
+      continuation_paused: 'Automatic continuation paused',
       model_fallback: 'Switching to a fallback model',
       model_migrated: 'Model switched',
       warning: 'Notice',
@@ -59,6 +60,10 @@ export const chatEventCopy = defineCopy(
     imagesRemoved: (count: string) =>
       `The SDK removed ${count} historical images from model context to continue compaction; the images remain available in conversation history.`,
     maintenanceNotice: (detail: string) => `SDK context maintenance notice: ${detail}`,
+    continuationFailureLimit: (count: number) =>
+      `Background tasks failed ${count} times in a row. Phi paused automatic continuation — review the results and reply to continue.`,
+    continuationTotalLimit: (limit: number) =>
+      `Automatic continuation reached the limit of ${limit} wake-ups. Background tasks have finished — reply to continue.`,
     previousModel: 'Previous model',
     availableModel: 'Available model',
     modelFallback: (from: string, to: string) => `${from} request failed. Trying ${to}.`,
@@ -92,6 +97,7 @@ export const chatEventCopy = defineCopy(
       mcp_servers_skipped: '部分连接器未启用',
       remote_skill_sync_failed: '部分远端 Skill 未同步',
       context_maintenance: '上下文整理提示',
+      continuation_paused: '自动续跑已暂停',
       model_fallback: '正在切换备用模型',
       model_migrated: '模型已切换',
       warning: '提示',
@@ -123,6 +129,10 @@ export const chatEventCopy = defineCopy(
     imagesRemoved: (count: string) =>
       `SDK 为继续压缩，从模型上下文移除了 ${count} 张历史图片；聊天记录中的图片仍可查看。`,
     maintenanceNotice: (detail: string) => `SDK 上下文整理提示：${detail}`,
+    continuationFailureLimit: (count: number) =>
+      `已连续发生 ${count} 次后台任务失败，Phi 已暂停自动续跑，请查看结果后回复继续。`,
+    continuationTotalLimit: (limit: number) =>
+      `自动续跑已达 ${limit} 次上限，后台任务已完成，请回复继续。`,
     previousModel: '旧模型',
     availableModel: '可用模型',
     modelFallback: (from: string, to: string) => `${from} 请求失败，正在尝试 ${to}。`,

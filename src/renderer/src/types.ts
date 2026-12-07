@@ -251,6 +251,7 @@ export type ChatNoticeKind =
   | 'mcp_servers_skipped'
   | 'remote_skill_sync_failed'
   | 'context_maintenance'
+  | 'continuation_paused'
   | 'model_fallback'
   | 'model_migrated'
 export type MessageRole = 'user' | 'assistant' | 'error' | 'warning' | 'thinking'

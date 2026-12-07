@@ -32,9 +32,11 @@ export interface AgentImage {
   mimeType: string
 }
 
+export type AgentSteerSource = 'user' | 'main_agent'
+
 /** What a caller can do to a run while it is in flight. */
 export interface AgentRunControl {
-  steer(text: string): Promise<void>
+  steer(text: string, source?: AgentSteerSource): Promise<void>
 }
 
 export interface AgentRunRequest {
@@ -53,6 +55,13 @@ export interface AgentRunRequest {
   onSessionEvent?: (event: PhiAgentEvent) => void
   /** Called once the session exists, so the caller can steer the run from then on. */
   onControl?: (control: AgentRunControl) => void
+  /**
+   * Drains steers buffered while queued/starting so they can be folded atomically
+   * into the initial prompt instead of calling `session.steer()` on an idle session.
+   */
+  drainBufferedSteers?: () => Array<{ message: string; source: AgentSteerSource }>
+  /** Called when the session finishes consuming a steering user message. */
+  onSteerConsumed?: () => void
 }
 
 export interface AgentRunResult {
@@ -298,6 +307,21 @@ function optionalCreatedAt(
   return value ? { createdAt: value } : {}
 }
 
+/**
+ * Wraps a steer instruction so it never begins with `/` (which OMP's slash command
+ * and prompt template parsers could misinterpret when steering with file paths).
+ */
+export function formatAgentSteerPayload(
+  text: string,
+  source: AgentSteerSource = 'main_agent'
+): string {
+  return `<phi_steer source="${source}">\n${text}\n</phi_steer>`
+}
+
+function isConsumedSteeringMessage(message: unknown): boolean {
+  return isRecord(message) && message.role === 'user' && message.steering === true
+}
+
 function cancelSessionAsyncJobs(session: AgentSessionLike, reason: string): void {
   try {
     session.asyncJobManager?.cancelAll?.(undefined, reason)
@@ -343,7 +367,9 @@ export function createAgentRunner(deps: {
     onProgress,
     onToolStep,
     onSessionEvent,
-    onControl
+    onControl,
+    drainBufferedSteers,
+    onSteerConsumed
   }) => {
     if (signal?.aborted) throw new AgentCancelledError(deps.agent)
 
@@ -369,10 +395,19 @@ export function createAgentRunner(deps: {
         .catch(() => undefined)
       throw new AgentCancelledError(deps.agent)
     }
+    const prePromptSteers: Array<{ message: string; source: AgentSteerSource }> = [
+      ...(drainBufferedSteers?.() ?? [])
+    ]
+    let promptStarted = false
     onControl?.({
-      steer: async (text) => {
+      steer: async (text, source) => {
         if (!session.steer) throw new Error(`The ${deps.agent} agent cannot be steered.`)
-        await session.steer(text)
+        if (!promptStarted) {
+          prePromptSteers.push({ message: text, source: source ?? 'main_agent' })
+          onSteerConsumed?.()
+          return
+        }
+        await session.steer(formatAgentSteerPayload(text, source))
       }
     })
     let toolCalls = 0
@@ -389,6 +424,7 @@ export function createAgentRunner(deps: {
       sessionEvents.push(event)
       if (isPhiEventType(event, 'message_end')) {
         usage.assistantMessage(event.message)
+        if (isConsumedSteeringMessage(event.message)) onSteerConsumed?.()
         return
       }
       if (isPhiEventType(event, 'tool_execution_start')) {
@@ -478,6 +514,7 @@ export function createAgentRunner(deps: {
       if (cancelled) throw new AgentCancelledError(deps.agent)
       const prompt = async (text: string, options?: { images: AgentImage[] }): Promise<string> => {
         sessionSignal.throwIfAborted()
+        promptStarted = true
         await session.prompt(text, options)
         sessionSignal.throwIfAborted()
         const block = unresolvedBlock()
@@ -488,7 +525,11 @@ export function createAgentRunner(deps: {
         }
         return extractAssistantText(message)
       }
-      reportText = await prompt(task, images?.length ? { images } : undefined)
+      const initialTask =
+        prePromptSteers.length > 0
+          ? `${task}\n\n${prePromptSteers.map((entry) => formatAgentSteerPayload(entry.message, entry.source)).join('\n\n')}`
+          : task
+      reportText = await prompt(initialTask, images?.length ? { images } : undefined)
       if (researchQuestion && deps.cwd) {
         reportText = await checkScientificCompletion({
           cwd: deps.cwd,

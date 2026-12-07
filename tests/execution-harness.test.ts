@@ -11,6 +11,7 @@ import {
   type PhiExtensionHost
 } from '../src/main/agent/engine/phi-extension'
 import {
+  PollingCircuitBreaker,
   activeWrapperOverlapBlockReason,
   extractActiveWrapperTargets,
   extractBashCommandTerms,
@@ -20,11 +21,13 @@ import {
   inspectToolResultGuidance,
   isPhiCapabilityDiscoveryTool,
   isPhiEcosystemDiscoveryTool,
+  isReadOnlyBashProbe,
   midRunWrapperBlockReason,
   preRoutedCapabilityBlockReason,
   type ActiveWrapperRunInfo,
   type PreRoutedCapabilityHint
 } from '../src/main/agent/engine/phi-extension/lib/execution-harness'
+import { WriteLeaseStore } from '../src/main/agent/agents/write-leases'
 import {
   createCursorStreamRecoveryExtension,
   type CursorRecoveryAgent
@@ -2440,7 +2443,7 @@ test('generalized single-writer guard protects active non-Wrapper background sub
   }
 })
 
-test('execution harness guards non-Wrapper background subagents once per run and keeps orphanWrapperStop scoped to Wrapper runs', async () => {
+test('execution harness guards non-Wrapper background subagents once per run and generalizes orphan stop checks to all active subagents', async () => {
   let activeRuns: ActiveWrapperRunInfo[] = []
   const handlers = new Map<string, AnyHandler>()
   createExecutionHarnessExtension({ getActiveWrapperRuns: () => activeRuns })({
@@ -2495,7 +2498,7 @@ test('execution harness guards non-Wrapper background subagents once per run and
   // Simulate AgentRunRegistry storing only research_question in `task` while passing `agentName: 'General'`
   activeRuns = [{ id: 'run_51', task: 'Fetch GSE151309 FASTQ files', agentName: 'General' }]
 
-  // Concurrent edit on owned directory is blocked once
+  // Concurrent edit on owned directory is blocked once (legacy mode without writeLeases)
   const firstEditBlock = (await handlers.get('tool_call')?.(
     {
       toolCallId: 'edit-conflict-1',
@@ -2509,7 +2512,7 @@ test('execution harness guards non-Wrapper background subagents once per run and
   assert.match(firstEditBlock?.reason ?? '', /results\/upstream/)
   assert.match(firstEditBlock?.reason ?? '', /agent_steer\(id="run_51"/)
 
-  // One-shot per active runId: second attempt is not re-blocked
+  // One-shot per active runId in legacy mode: second attempt is not re-blocked
   assert.equal(
     await handlers.get('tool_call')?.(
       {
@@ -2538,12 +2541,24 @@ test('execution harness guards non-Wrapper background subagents once per run and
     ctx
   )
 
-  // Non-Wrapper active run must NOT trigger orphanWrapperStop reminder
+  // Active General run DOES trigger generalized orphan stop reminder when omitted from reply
   const finalMsg = {
     role: 'assistant',
     stopReason: 'stop',
     content: [{ type: 'text', text: 'I prepared the downstream analysis script.' }]
   }
+  const generalOrphanStop = (await handlers.get('session_stop')?.(
+    {
+      messages: [finalMsg],
+      last_assistant_message: finalMsg,
+      signal: new AbortController().signal
+    },
+    ctx
+  )) as { continue?: boolean; additionalContext?: string } | undefined
+  assert.equal(generalOrphanStop?.continue, true)
+  assert.match(generalOrphanStop?.additionalContext ?? '', /run_51[\s\S]*General[\s\S]*agent_stop/)
+
+  // One-shot per prompt: second stop in the same turn does not loop
   assert.equal(
     await handlers.get('session_stop')?.(
       {
@@ -2553,11 +2568,11 @@ test('execution harness guards non-Wrapper background subagents once per run and
       },
       ctx
     ),
-    undefined,
-    'orphanWrapperStop must remain scoped to Wrapper runs'
+    undefined
   )
 
-  // Adding an active Wrapper run DOES trigger orphanWrapperStop (and only names the Wrapper run)
+  // Fresh turn with both active General and Wrapper runs names BOTH in the orphan stop reminder
+  await handlers.get('before_agent_start')?.({ prompt: 'Follow-up turn', systemPrompt: [] }, ctx)
   activeRuns = [
     { id: 'run_51', task: 'Fetch GSE151309 FASTQ files', agentName: 'General' },
     {
@@ -2566,7 +2581,7 @@ test('execution harness guards non-Wrapper background subagents once per run and
       agentName: 'Wrapper'
     }
   ]
-  const wrapperOrphanStop = (await handlers.get('session_stop')?.(
+  const combinedOrphanStop = (await handlers.get('session_stop')?.(
     {
       messages: [finalMsg],
       last_assistant_message: finalMsg,
@@ -2574,7 +2589,407 @@ test('execution harness guards non-Wrapper background subagents once per run and
     },
     ctx
   )) as { continue?: boolean; additionalContext?: string } | undefined
-  assert.equal(wrapperOrphanStop?.continue, true)
-  assert.match(wrapperOrphanStop?.additionalContext ?? '', /run_52/)
-  assert.doesNotMatch(wrapperOrphanStop?.additionalContext ?? '', /run_51/)
+  assert.equal(combinedOrphanStop?.continue, true)
+  assert.match(combinedOrphanStop?.additionalContext ?? '', /run_51[\s\S]*General/)
+  assert.match(combinedOrphanStop?.additionalContext ?? '', /run_52/)
+})
+
+test('cross-turn session_stop honors active background runs without unbacked_background_claim false positive', async () => {
+  let activeRuns: ActiveWrapperRunInfo[] = [
+    { id: 'run_71', task: 'Download cohort FASTQs', agentName: 'General' }
+  ]
+  const handlers = new Map<string, AnyHandler>()
+  createExecutionHarnessExtension({ getActiveWrapperRuns: () => activeRuns })({
+    on: (name: string, handler: AnyHandler) => handlers.set(name, handler),
+    getActiveTools: () => ['bash', 'General', 'agent_status', 'agent_stop']
+  } as never)
+  const ctx = { agent: { kind: 'main' as const } }
+
+  // Follow-up turn starts fresh (backgroundJobStarted reset to false), while run_71 is still active
+  await handlers.get('before_agent_start')?.({ prompt: '现在进度如何？', systemPrompt: [] }, ctx)
+  const zhWaitingMsg = {
+    role: 'assistant',
+    stopReason: 'stop',
+    content: [{ type: 'text', text: 'Ψ（run_71）正在后台运行，完成后会自动汇报。' }]
+  }
+  assert.equal(
+    await handlers.get('session_stop')?.(
+      {
+        messages: [zhWaitingMsg],
+        last_assistant_message: zhWaitingMsg,
+        signal: new AbortController().signal
+      },
+      ctx
+    ),
+    undefined,
+    'active background run from prior turn must satisfy backgroundJobStarted'
+  )
+
+  const enWaitingMsg = {
+    role: 'assistant',
+    stopReason: 'stop',
+    content: [
+      { type: 'text', text: 'Run run_71 is running in the background; I will continue when done.' }
+    ]
+  }
+  assert.equal(
+    await handlers.get('session_stop')?.(
+      {
+        messages: [enWaitingMsg],
+        last_assistant_message: enWaitingMsg,
+        signal: new AbortController().signal
+      },
+      ctx
+    ),
+    undefined
+  )
+
+  // Once no background run is active, claiming background execution without launching one still triggers continuation
+  activeRuns = []
+  await handlers.get('before_agent_start')?.({ prompt: '开始新任务', systemPrompt: [] }, ctx)
+  const unbackedStop = (await handlers.get('session_stop')?.(
+    {
+      messages: [zhWaitingMsg],
+      last_assistant_message: zhWaitingMsg,
+      signal: new AbortController().signal
+    },
+    ctx
+  )) as { continue?: boolean; additionalContext?: string } | undefined
+  assert.equal(unbackedStop?.continue, true)
+  assert.match(unbackedStop?.additionalContext ?? '', /no background delegation/i)
+})
+
+test('execution harness wired with WriteLeaseStore enforces persistent Hard Leases and steer-coordinated Soft Leases', async () => {
+  const writeLeases = new WriteLeaseStore()
+  writeLeases.registerRun({
+    runId: 'run_hard',
+    agentName: 'General',
+    displayName: 'Psi',
+    task: 'Download cohort A FASTQs',
+    explicitWritePaths: ['data/hard_dir']
+  })
+  writeLeases.registerRun({
+    runId: 'run_soft',
+    agentName: 'General',
+    displayName: 'Gamma',
+    task: 'Download cohort B files into data/soft_dir'
+  })
+
+  const handlers = new Map<string, AnyHandler>()
+  createExecutionHarnessExtension({ writeLeases })({
+    on: (name: string, handler: AnyHandler) => handlers.set(name, handler),
+    getActiveTools: () => ['write', 'edit', 'agent_steer', 'agent_stop']
+  } as never)
+  const ctx = { agent: { kind: 'main' as const } }
+  await handlers.get('before_agent_start')?.({ prompt: 'Coordinate work', systemPrompt: [] }, ctx)
+
+  // Hard Lease blocks 1st and 2nd attempts persistently, even after agent_steer
+  for (const id of ['hard-1', 'hard-2']) {
+    const blocked = (await handlers.get('tool_call')?.(
+      { toolCallId: id, toolName: 'write', input: { path: 'data/hard_dir/a.txt', content: 'x' } },
+      ctx
+    )) as { block?: boolean; reason?: string } | undefined
+    assert.equal(blocked?.block, true)
+    assert.match(blocked?.reason ?? '', /exclusive write lease[\s\S]*run_hard/)
+  }
+  writeLeases.bumpSteerEpoch('run_hard')
+  await handlers.get('tool_result')?.(
+    {
+      toolCallId: 'steer-hard',
+      toolName: 'agent_steer',
+      input: { id: 'run_hard', message: 'pause' },
+      content: [{ type: 'text', text: 'Sent to run_hard' }],
+      isError: false
+    },
+    ctx
+  )
+  const stillHardBlocked = (await handlers.get('tool_call')?.(
+    {
+      toolCallId: 'hard-3',
+      toolName: 'write',
+      input: { path: 'data/hard_dir/b.txt', content: 'y' }
+    },
+    ctx
+  )) as { block?: boolean } | undefined
+  assert.equal(stillHardBlocked?.block, true)
+
+  // Releasing run_hard immediately allows sequential handoff
+  writeLeases.releaseRun('run_hard')
+  assert.equal(
+    await handlers.get('tool_call')?.(
+      {
+        toolCallId: 'hard-after',
+        toolName: 'write',
+        input: { path: 'data/hard_dir/c.txt', content: 'z' }
+      },
+      ctx
+    ),
+    undefined
+  )
+
+  // Soft Lease blocks blind retry, then unblocks after agent_steer succeeds and bumps steerEpoch
+  for (const id of ['soft-1', 'soft-2']) {
+    const blocked = (await handlers.get('tool_call')?.(
+      {
+        toolCallId: id,
+        toolName: 'write',
+        input: { path: 'data/soft_dir/notes.md', content: 'x' }
+      },
+      ctx
+    )) as { block?: boolean } | undefined
+    assert.equal(blocked?.block, true)
+  }
+  writeLeases.bumpSteerEpoch('run_soft')
+  await handlers.get('tool_result')?.(
+    {
+      toolCallId: 'steer-soft',
+      toolName: 'agent_steer',
+      input: { id: 'run_soft', message: 'skip notes.md' },
+      content: [{ type: 'text', text: 'Sent to run_soft' }],
+      isError: false
+    },
+    ctx
+  )
+  assert.equal(
+    await handlers.get('tool_call')?.(
+      {
+        toolCallId: 'soft-3',
+        toolName: 'write',
+        input: { path: 'data/soft_dir/notes.md', content: 'x' }
+      },
+      ctx
+    ),
+    undefined
+  )
+})
+
+test('O(1) PollingCircuitBreaker warns and soft-blocks repeated wait timeouts, unchanged status polls, and bash liveness probes, resetting on progress or intervention', async () => {
+  assert.equal(isReadOnlyBashProbe('bash', { command: 'sleep 10 && echo "=== LIVE ==="' }), true)
+  assert.equal(isReadOnlyBashProbe('bash', { command: 'ps aux | grep python' }), true)
+  assert.equal(isReadOnlyBashProbe('bash', { command: 'ls -la data/fastq' }), true)
+  assert.equal(isReadOnlyBashProbe('bash', { command: 'rm -rf data/tmp' }), false)
+  assert.equal(isReadOnlyBashProbe('bash', { command: 'python3 analyze.py' }), false)
+
+  // Unit check: PollingCircuitBreaker resets on finished agent_wait and changed status step
+  const breaker = new PollingCircuitBreaker()
+  assert.equal(
+    breaker.afterToolResult({
+      toolName: 'agent_wait',
+      args: { ids: ['run_1'] },
+      resultText: 'Timed out while run_1 is still running.',
+      isError: false,
+      hasActiveBackgroundRuns: true
+    }),
+    undefined
+  )
+  const waitWarn = breaker.afterToolResult({
+    toolName: 'agent_wait',
+    args: { ids: ['run_1'] },
+    resultText: 'Timed out while run_1 is still running.',
+    isError: false,
+    hasActiveBackgroundRuns: true
+  })
+  assert.match(waitWarn ?? '', /<phi_agent_run_finished>/)
+  assert.equal(
+    breaker.beforeToolCall({
+      toolName: 'agent_wait',
+      args: { ids: ['run_1'] },
+      hasActiveBackgroundRuns: true
+    })?.block,
+    true
+  )
+  // A finished agent_wait result resets the wait counter
+  breaker.afterToolResult({
+    toolName: 'agent_wait',
+    args: { ids: ['run_1'] },
+    resultText: 'run_1 (General): done — completed.',
+    isError: false,
+    hasActiveBackgroundRuns: false
+  })
+  assert.equal(
+    breaker.beforeToolCall({
+      toolName: 'agent_wait',
+      args: { ids: ['run_2'] },
+      hasActiveBackgroundRuns: true
+    }),
+    undefined
+  )
+
+  // Full HarnessTracker integration test
+  let activeRuns: ActiveWrapperRunInfo[] = [
+    { id: 'run_81', task: 'Download cohort FASTQs', agentName: 'General' }
+  ]
+  const handlers = new Map<string, AnyHandler>()
+  createExecutionHarnessExtension({ getActiveWrapperRuns: () => activeRuns })({
+    on: (name: string, handler: AnyHandler) => handlers.set(name, handler),
+    getActiveTools: () => [
+      'bash',
+      'write',
+      'agent_wait',
+      'agent_status',
+      'agent_steer',
+      'agent_stop'
+    ]
+  } as never)
+  const ctx = { agent: { kind: 'main' as const } }
+  await handlers.get('before_agent_start')?.({ prompt: 'Monitor download', systemPrompt: [] }, ctx)
+
+  // 1. Consecutive agent_wait timeouts: warn at 2, block at 3
+  for (let i = 1; i <= 2; i += 1) {
+    assert.equal(
+      await handlers.get('tool_call')?.(
+        { toolCallId: `w-${i}`, toolName: 'agent_wait', input: { ids: ['run_81'] } },
+        ctx
+      ),
+      undefined
+    )
+    const res = (await handlers.get('tool_result')?.(
+      {
+        toolCallId: `w-${i}`,
+        toolName: 'agent_wait',
+        input: { ids: ['run_81'] },
+        content: [
+          { type: 'text', text: 'run_81 is still running; do not call agent_wait in a loop.' }
+        ],
+        isError: false
+      },
+      ctx
+    )) as { additionalContext?: string } | undefined
+    if (i === 1) assert.equal(res, undefined)
+    else assert.match(res?.additionalContext ?? '', /Polling guard[\s\S]*<phi_agent_run_finished>/)
+  }
+  const waitBlock = (await handlers.get('tool_call')?.(
+    { toolCallId: 'w-3', toolName: 'agent_wait', input: { ids: ['run_81'] } },
+    ctx
+  )) as { block?: boolean; reason?: string } | undefined
+  assert.equal(waitBlock?.block, true)
+  assert.match(waitBlock?.reason ?? '', /<phi_agent_run_finished>/)
+
+  // Intervening agent_steer resets polling breaker
+  await handlers.get('tool_result')?.(
+    {
+      toolCallId: 'steer-reset',
+      toolName: 'agent_steer',
+      input: { id: 'run_81', message: 'prioritize sample 1' },
+      content: [{ type: 'text', text: 'Sent to run_81' }],
+      isError: false
+    },
+    ctx
+  )
+  assert.equal(
+    await handlers.get('tool_call')?.(
+      { toolCallId: 'w-after-steer', toolName: 'agent_wait', input: { ids: ['run_81'] } },
+      ctx
+    ),
+    undefined
+  )
+
+  // 2. Unchanged agent_status polls (only elapsed timer changes): warn at 4, block at 7th call
+  const elapsedSamples = ['1m10s', '1m40s', '2m10s', '2m40s', '3m10s', '3m40s']
+  for (let i = 0; i < elapsedSamples.length; i += 1) {
+    assert.equal(
+      await handlers.get('tool_call')?.(
+        { toolCallId: `st-${i}`, toolName: 'agent_status', input: { id: 'run_81' } },
+        ctx
+      ),
+      undefined
+    )
+    const res = (await handlers.get('tool_result')?.(
+      {
+        toolCallId: `st-${i}`,
+        toolName: 'agent_status',
+        input: { id: 'run_81' },
+        content: [
+          {
+            type: 'text',
+            text: `run_81 (Psi) running — doing: bash curl -O s1.fq.gz (running ${elapsedSamples[i]})`
+          }
+        ],
+        isError: false
+      },
+      ctx
+    )) as { additionalContext?: string } | undefined
+    if (i === 3) assert.match(res?.additionalContext ?? '', /4 consecutive status\/liveness probes/)
+    else assert.equal(res, undefined)
+  }
+  const statusBlock = (await handlers.get('tool_call')?.(
+    { toolCallId: 'st-block', toolName: 'agent_status', input: { id: 'run_81' } },
+    ctx
+  )) as { block?: boolean; reason?: string } | undefined
+  assert.equal(statusBlock?.block, true)
+  assert.match(statusBlock?.reason ?? '', /<phi_agent_run_finished>/)
+
+  // 3. New turn resets breaker; read-only bash sleep/echo liveness probes warn at 4 and block at 7th
+  await handlers.get('before_agent_start')?.({ prompt: 'Check live loop', systemPrompt: [] }, ctx)
+  for (let i = 0; i < 6; i += 1) {
+    assert.equal(
+      await handlers.get('tool_call')?.(
+        {
+          toolCallId: `live-${i}`,
+          toolName: 'bash',
+          input: { command: `sleep 5 && echo "=== LIVE ${i} ==="` }
+        },
+        ctx
+      ),
+      undefined
+    )
+    const res = (await handlers.get('tool_result')?.(
+      {
+        toolCallId: `live-${i}`,
+        toolName: 'bash',
+        input: { command: `sleep 5 && echo "=== LIVE ${i} ==="` },
+        content: [{ type: 'text', text: `=== LIVE ${i} ===` }],
+        isError: false
+      },
+      ctx
+    )) as { additionalContext?: string } | undefined
+    if (i === 3) assert.match(res?.additionalContext ?? '', /Polling guard/)
+  }
+  const bashProbeBlock = (await handlers.get('tool_call')?.(
+    { toolCallId: 'live-7', toolName: 'bash', input: { command: 'ls -la data/fastq' } },
+    ctx
+  )) as { block?: boolean } | undefined
+  assert.equal(bashProbeBlock?.block, true)
+
+  // State-modifying write resets the probe streak
+  await handlers.get('tool_result')?.(
+    {
+      toolCallId: 'write-reset',
+      toolName: 'write',
+      input: { path: 'scripts/downstream.py', content: 'print(1)' },
+      content: [{ type: 'text', text: 'Wrote scripts/downstream.py' }],
+      isError: false
+    },
+    ctx
+  )
+  assert.equal(
+    await handlers.get('tool_call')?.(
+      { toolCallId: 'ls-after-write', toolName: 'bash', input: { command: 'ls -la data/fastq' } },
+      ctx
+    ),
+    undefined
+  )
+
+  // 4. When no background runs are active, read-only bash never triggers polling breaker
+  activeRuns = []
+  for (let i = 0; i < 8; i += 1) {
+    assert.equal(
+      await handlers.get('tool_call')?.(
+        { toolCallId: `idle-ls-${i}`, toolName: 'bash', input: { command: 'ls -la results' } },
+        ctx
+      ),
+      undefined
+    )
+    const res = await handlers.get('tool_result')?.(
+      {
+        toolCallId: `idle-ls-${i}`,
+        toolName: 'bash',
+        input: { command: 'ls -la results' },
+        content: [{ type: 'text', text: 'report.md' }],
+        isError: false
+      },
+      ctx
+    )
+    assert.equal(res, undefined)
+  }
 })

@@ -2011,3 +2011,24 @@ test('run_completed, run_failed, and run_interrupted finalize foreground agent e
     assert.equal(bgAfter.steps[0]?.status, 'running')
   }
 })
+
+test('continuation_policy notice events render live warning items with localized copy', () => {
+  const next = reduceAgentEventState(createAgentEventReducerState(), {
+    source: 'phi',
+    type: 'notice',
+    eventId: 'notice-cont-1',
+    level: 'warning',
+    noticeSource: 'continuation_policy',
+    reason: 'failure_limit',
+    totalCount: 3,
+    consecutiveFailureCount: 3,
+    message: 'fallback'
+  } as AgentEventSummary)
+  assert.equal(next.messages.length, 1)
+  const item = next.messages[0]
+  assert.equal(item?.role, 'warning')
+  if (item?.role === 'warning') {
+    assert.equal(item.noticeKind, 'continuation_paused')
+    assert.match(item.content, /3/)
+  }
+})

@@ -16,6 +16,7 @@ import { type PhiAgentDefinition } from '../../agents/definition'
 import { selectAgentModel } from '../../agents/model-selection'
 import { controlAgentRun } from '../../agents/run-control'
 import { agentRunDisplayName, type AgentRunSnapshot } from '../../agents/registry'
+import type { WriteLeaseStore } from '../../agents/write-leases'
 import { type AgentSessionLike } from '../../agents/runner'
 import { filterAgentDeclaredToolsForRole, resolveAgentTools } from '../../agents/tool-resolution'
 import { isSystemReadOnlyPlanAgent } from '../../../../shared/planRunTypes'
@@ -150,6 +151,7 @@ export async function createPhiAgentSession(
     projectBound: boolean
     executionHost?: 'local' | 'ssh'
     agentRunId?: string
+    writeLeases?: WriteLeaseStore
     signal?: AbortSignal
     planStep?: true
     parentEnvironmentBinding?: PhiExtensionEnvironmentBinding
@@ -209,6 +211,7 @@ export async function createPhiAgentSession(
   let unresolvedLoopBlock: PlanCapabilityBlock | undefined
   const toolCallFactories = [
     ...createSpecialistExtensions(extensionConfig, extensionHost, {
+      ...(deps.writeLeases ? { writeLeases: deps.writeLeases } : {}),
       ...(deps.planStep === true
         ? {
             onHardBlockChange: (block) => {
@@ -581,7 +584,9 @@ export async function createPhiAgentSession(
   if (deps.signal && deps.agentRunId) {
     const runId = deps.agentRunId
     const onAbort = (): void => {
-      void cleanupSpecialistRunResources(sessionId, runId)
+      cancelPendingToolApprovals({ sessionId, agentRunId: runId, reason: 'Agent run stopped' })
+      const cleanup = cleanupSpecialistRunResources(sessionId, runId)
+      sessions.get(sessionId)?.agentRuns?.trackCleanup(runId, cleanup)
     }
     if (deps.signal.aborted) onAbort()
     else deps.signal.addEventListener('abort', onAbort, { once: true })

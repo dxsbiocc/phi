@@ -24,99 +24,21 @@ import { greekSymbolForRunName } from '../../../shared/agentAvatar'
 
 const MAX_TASK_LENGTH = 20000
 const MAX_FORWARDED_IMAGE_BYTES = 20 * 1024 * 1024
-const WRAPPER_TASK_REGISTRY = new WeakMap<AgentRunRegistry, Map<string, string>>()
-const EXPLICIT_WRAPPER_ID_RES = [
-  /(?:^|[\s'"`(,:])((?:nf-core|local)\/(?:modules|subworkflows|workflows|pipelines)\/[a-z0-9][a-z0-9._/-]*)/giu,
-  /(?:^|[\s'"`(,:])(nf-core\/(?!modules\b|subworkflows\b|workflows\b|pipelines\b)[a-z0-9][a-z0-9._-]*)(?![A-Za-z0-9._/-])/giu,
-  /(?:^|[\s'"`(,:])((?:module|subworkflow|workflow)-(?:nf-core|local)-[a-z0-9][a-z0-9._-]*)/giu,
-  /(?:^|[\s'"`(,:])(module-[a-z0-9][a-z0-9._-]*)/giu
-] as const
+const MAX_EXPLICIT_WRITE_PATHS = 32
 
-function stripExecutionContext(task: string): string {
-  const marker = '\nDelegated task:\n'
-  const idx = task.indexOf(marker)
-  return idx >= 0 ? task.slice(idx + marker.length) : task
+function writePathsFrom(params: Record<string, unknown>): string[] {
+  if (!Array.isArray(params.write_paths)) return []
+  const paths: string[] = []
+  for (const item of params.write_paths) {
+    if (typeof item !== 'string') continue
+    const trimmed = item.trim()
+    if (!trimmed) continue
+    paths.push(trimmed)
+    if (paths.length >= MAX_EXPLICIT_WRITE_PATHS) break
+  }
+  return paths
 }
 
-function normalizeWrapperTask(task: string): string {
-  return stripExecutionContext(task).replace(/\s+/g, ' ').trim().toLowerCase()
-}
-
-function canonicalizeWrapperId(rawId: string): string {
-  const cleaned = rawId.replace(/[.,;:!?)]+$/, '').toLowerCase()
-  const packageMatch = cleaned.match(/^(module|subworkflow|workflow)-(nf-core|local)-(.+)$/)
-  if (packageMatch) {
-    const [, kind, scope, rest] = packageMatch
-    return `${scope}/${kind}s/${rest.replace(/[/_]+/g, '-')}`
-  }
-  const pathMatch = cleaned.match(
-    /^(nf-core|local)\/(modules|subworkflows|workflows|pipelines)\/(.+)$/
-  )
-  if (pathMatch) {
-    const [, scope, kind, rest] = pathMatch
-    return `${scope}/${kind}/${rest.replace(/[/_]+/g, '-')}`
-  }
-  return cleaned
-}
-
-function extractExplicitWrapperIds(task: string): Set<string> {
-  const ids = new Set<string>()
-  const body = stripExecutionContext(task)
-  for (const re of EXPLICIT_WRAPPER_ID_RES) {
-    re.lastIndex = 0
-    for (const match of body.matchAll(re)) {
-      const id = match[1] ? canonicalizeWrapperId(match[1]) : ''
-      if (id) ids.add(id)
-    }
-  }
-  return ids
-}
-
-function findDuplicateActiveWrapperRun(
-  registry: AgentRunRegistry,
-  rawTask: string
-): { id: string; state: string; detail: string } | undefined {
-  const activeRuns = registry
-    .list()
-    .filter((run) => run.agent === 'Wrapper' && (run.state === 'queued' || run.state === 'running'))
-  const recorded = WRAPPER_TASK_REGISTRY.get(registry)
-  if (recorded) {
-    const activeIds = new Set(activeRuns.map((run) => run.id))
-    for (const runId of recorded.keys()) {
-      if (!activeIds.has(runId)) recorded.delete(runId)
-    }
-  }
-  if (activeRuns.length === 0) return undefined
-
-  const incomingNorm = normalizeWrapperTask(rawTask)
-  const incomingIds = extractExplicitWrapperIds(rawTask)
-
-  for (const run of activeRuns) {
-    const existingTask = recorded?.get(run.id) ?? run.task
-    const existingNorm = normalizeWrapperTask(existingTask)
-    if (incomingNorm && incomingNorm === existingNorm) {
-      return { id: run.id, state: run.state, detail: 'task' }
-    }
-    if (incomingIds.size > 0) {
-      const existingIds = extractExplicitWrapperIds(existingTask)
-      for (const id of incomingIds) {
-        if (existingIds.has(id)) {
-          return { id: run.id, state: run.state, detail: `wrapper (${id})` }
-        }
-      }
-    }
-  }
-  return undefined
-}
-
-function recordActiveWrapperTask(registry: AgentRunRegistry, runId: string, rawTask: string): void {
-  let map = WRAPPER_TASK_REGISTRY.get(registry)
-  if (!map) {
-    map = new Map()
-    WRAPPER_TASK_REGISTRY.set(registry, map)
-  }
-  map.set(runId, rawTask)
-}
 const IMAGE_MIME: Record<string, string> = {
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
@@ -330,6 +252,12 @@ export function buildAgentTool(
           type: 'boolean',
           description:
             'Start the run in the background and return its run id at once, so you can continue with other work. Phi hands you the report when it finishes. Use it for long or independent tasks.'
+        },
+        write_paths: {
+          type: 'array',
+          items: { type: 'string' },
+          description:
+            'Optional output directories or file paths this run exclusively writes to, so Phi prevents concurrent overlapping writes.'
         }
       }
     },
@@ -388,18 +316,13 @@ export function buildAgentTool(
           `The ${name} agent was not started because the delegation was cancelled.`
         )
       }
-      if (name === 'Wrapper') {
-        const duplicate = findDuplicateActiveWrapperRun(registry, task)
-        if (duplicate) {
-          return errorResult(
-            `An active Wrapper run (${duplicate.id}) is already ${duplicate.state} for the same ${duplicate.detail}. ` +
-              `Do not dispatch a duplicate Wrapper run: use agent_status(id="${duplicate.id}") to check progress, ` +
-              `agent_wait(ids=["${duplicate.id}"]) if you need its result now, ` +
-              `agent_steer(id="${duplicate.id}", ...) to adjust it, or ` +
-              `agent_stop(id="${duplicate.id}") first before starting a replacement.`
-          )
-        }
-      }
+      const explicitWritePaths = writePathsFrom(record)
+      const conflict = registry.writeLeases.findDispatchConflict({
+        agentName: name,
+        task,
+        ...(explicitWritePaths.length > 0 ? { explicitWritePaths } : {})
+      })
+      if (conflict) return errorResult(conflict.reason)
 
       // Picked and registered in the same tick, so parallel General calls never share a name.
       const displayName = general
@@ -415,6 +338,7 @@ export function buildAgentTool(
           ...(general ? { displayName } : {}),
           task: delegatedTask,
           ...(researchQuestion ? { researchQuestion } : {}),
+          ...(explicitWritePaths.length > 0 ? { explicitWritePaths } : {}),
           ...(images.length > 0 ? { images } : {}),
           runner,
           background,
@@ -440,7 +364,6 @@ export function buildAgentTool(
         if (error instanceof AgentRunLimitError) return errorResult(error.message)
         throw error
       }
-      if (name === 'Wrapper') recordActiveWrapperTask(registry, handle.id, task)
       // The call's arguments carry no name, so the card learns it from this update.
       if (general) {
         onUpdate?.({

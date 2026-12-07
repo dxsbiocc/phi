@@ -285,6 +285,7 @@ export async function createSessionToolRegistry(deps: {
           projectBound: Boolean(record.projectBound),
           ...(executionHost === 'ssh' ? { executionHost } : {}),
           ...(runId ? { agentRunId: runId } : {}),
+          writeLeases: agentRuns.writeLeases,
           ...(signal ? { signal } : {}),
           ...(planStep ? { planStep: true as const } : {}),
           ...(environmentBinding ? { parentEnvironmentBinding: environmentBinding } : {}),

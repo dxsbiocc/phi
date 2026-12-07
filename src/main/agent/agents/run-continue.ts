@@ -11,9 +11,18 @@ import type {
 } from '../../../shared/planRunTypes'
 import type { ShellJobFinishedEvent } from '../../../shared/backgroundJobTypes'
 import {
+  ContinuationScheduler,
   MAX_AUTOMATIC_CONTINUATIONS,
-  wrapperRunContinuationPrompt
-} from '../wrappers/composition/job-continue'
+  MAX_CONSECUTIVE_FAILURE_CONTINUATIONS,
+  checkContinuationBudget,
+  continuationLimitNoticeEvent,
+  continuationLimitNoticeMessage,
+  isFailureContinuationEvent,
+  type ContinuationEvent,
+  type ContinuationLimitReachedInfo,
+  type ContinuationLimitReason
+} from './continuation-policy'
+import { wrapperRunContinuationPrompt } from '../wrappers/composition/job-continue'
 
 /**
  * When a background agent run ends, Phi can wake the conversation that started
@@ -23,39 +32,52 @@ import {
  * background wrapper runs, so the two count against one wake-up cap.
  */
 
-export type ContinuationEvent =
-  | WrapperRunFinishedEvent
-  | AgentRunFinishedEvent
-  | PlanRunFinishedEvent
-  | ResearchPlanPausedEvent
-  | ShellJobFinishedEvent
+export {
+  ContinuationScheduler,
+  MAX_AUTOMATIC_CONTINUATIONS,
+  MAX_CONSECUTIVE_FAILURE_CONTINUATIONS,
+  continuationLimitNoticeEvent,
+  continuationLimitNoticeMessage,
+  isFailureContinuationEvent,
+  type ContinuationEvent,
+  type ContinuationLimitReachedInfo
+}
 
 export type AgentContinueDecision =
-  { continue: true } | { continue: false; reason: 'cancelled' | 'limit' }
+  { continue: true } | { continue: false; reason: 'cancelled' | ContinuationLimitReason }
 
 export function shouldContinueAfterAgentRun(input: {
   state: AgentRunEndState
   /** Automatic wake-ups since the user last wrote in this conversation. */
   automaticCount: number
+  /** Consecutive failure wake-ups since the last success or user message. */
+  consecutiveFailureCount?: number
 }): AgentContinueDecision {
   // A cancel is somebody's own doing; there is nothing new for the agent to react to.
   if (input.state === 'cancelled') return { continue: false, reason: 'cancelled' }
-  if (input.automaticCount >= MAX_AUTOMATIC_CONTINUATIONS) {
-    return { continue: false, reason: 'limit' }
-  }
+  const budget = checkContinuationBudget(input.automaticCount, input.consecutiveFailureCount)
+  if (!budget.allowed) return { continue: false, reason: budget.reason }
   return { continue: true }
 }
 
-export function shouldContinueAfterPlanRun(automaticCount: number): AgentContinueDecision {
-  return automaticCount >= MAX_AUTOMATIC_CONTINUATIONS
-    ? { continue: false, reason: 'limit' }
-    : { continue: true }
+export function shouldContinueAfterPlanRun(
+  automaticCount: number,
+  consecutiveFailureCount = 0
+): { continue: true } | { continue: false; reason: ContinuationLimitReason } {
+  const budget = checkContinuationBudget(automaticCount, consecutiveFailureCount)
+  return budget.allowed ? { continue: true } : { continue: false, reason: budget.reason }
 }
 
 export function createPlanRunContinuation(deps: {
   automaticCount(phiSessionId: string): number
+  consecutiveFailureCount?(phiSessionId: string): number
   wakeConversation(phiSessionId: string, event: PlanRunFinishedEvent): void
-  onLimit(phiSessionId: string, runId: string): void
+  onLimit(
+    phiSessionId: string,
+    runId: string,
+    reason?: ContinuationLimitReason,
+    event?: PlanRunFinishedEvent
+  ): void
 }): (phiSessionId: string, event: PlanRunFinishedEvent) => void {
   const receipts = new Set<string>()
   return (phiSessionId, event) => {
@@ -65,9 +87,12 @@ export function createPlanRunContinuation(deps: {
     if (receipts.has(receipt)) return
     receipts.add(receipt)
     while (receipts.size > 256) receipts.delete(receipts.values().next().value as string)
-    const decision = shouldContinueAfterPlanRun(deps.automaticCount(phiSessionId))
+    const decision = shouldContinueAfterPlanRun(
+      deps.automaticCount(phiSessionId),
+      deps.consecutiveFailureCount?.(phiSessionId)
+    )
     if (!decision.continue) {
-      deps.onLimit(phiSessionId, event.runId)
+      deps.onLimit(phiSessionId, event.runId, decision.reason, event)
       return
     }
     deps.wakeConversation(phiSessionId, event)

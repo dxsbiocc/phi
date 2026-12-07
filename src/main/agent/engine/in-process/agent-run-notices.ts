@@ -412,6 +412,22 @@ function childRunKeyFor(run: AgentRunSnapshot): string {
   return run.toolCallId ?? run.id
 }
 
+function buildSteeredNoticeParams(
+  sessionId: string,
+  run: AgentRunSnapshot,
+  entry: { text: string; source: 'user' | 'main_agent'; createdAt: string }
+): Record<string, unknown> {
+  return {
+    originSessionId: sessionId,
+    childRunKey: childRunKeyFor(run),
+    runId: run.id,
+    ...(run.toolCallId ? { toolCallId: run.toolCallId } : {}),
+    source: entry.source,
+    text: entry.text.slice(0, 16 * 1024),
+    createdAt: entry.createdAt
+  }
+}
+
 export function subscribeToAgentRunNotices(options: {
   registry: AgentRunRegistry
   sessionId: string
@@ -518,6 +534,18 @@ export function subscribeToAgentRunNotices(options: {
           originSessionId: options.sessionId,
           runId: run.id
         })
+      )
+    },
+    onSteered: (run, entry) => {
+      // User steers are recorded directly by the desktop IPC path (`recordAgentSteer` in
+      // `agent-ipc.ts`) on worker ack, keeping host-agent cards and legacy remote kernels intact
+      // without double-writing. Main-agent steers originate in the worker and sync via host RPC.
+      if (isHostRun(run) || entry.source !== 'main_agent') return
+      enqueueTranscript(run.id, () =>
+        options.requestHost(
+          AGENT_RUN_HOST_METHODS.steered,
+          buildSteeredNoticeParams(options.sessionId, run, entry)
+        )
       )
     }
   })

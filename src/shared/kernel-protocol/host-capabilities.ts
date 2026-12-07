@@ -685,6 +685,7 @@ export const KERNEL_HOST_CAPABILITIES = [
   'agentRun.finished',
   'agentRun.step',
   'agentRun.reported',
+  'agentRun.steered',
   'agentRun.transcriptStart',
   'agentRun.transcriptEvent',
   'agentRun.transcriptFinish',
@@ -1253,6 +1254,21 @@ export const KERNEL_HOST_CAPABILITY_REGISTRY = {
   },
   'agentRun.reported': {
     params: z.object({ originSessionId: boundedIdSchema, runId: boundedIdSchema }).strict(),
+    result: z.object({ ok: z.literal(true) }).strict(),
+    ...service(DEFAULT_SERVICE_TIMEOUT_MS, false)
+  },
+  'agentRun.steered': {
+    params: z
+      .object({
+        originSessionId: boundedIdSchema,
+        childRunKey: boundedIdSchema,
+        runId: boundedIdSchema,
+        toolCallId: boundedIdSchema.optional(),
+        source: z.enum(['user', 'main_agent']),
+        text: nonEmptyStringSchema.max(16 * 1024),
+        createdAt: nonEmptyStringSchema.max(64).optional()
+      })
+      .strict(),
     result: z.object({ ok: z.literal(true) }).strict(),
     ...service(DEFAULT_SERVICE_TIMEOUT_MS, false)
   },

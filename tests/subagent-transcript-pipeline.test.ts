@@ -6,7 +6,9 @@ import test from 'node:test'
 
 import { recordAgentSteer } from '../src/main/agent/agents/agent-run-control-request'
 import { AgentRunRegistry } from '../src/main/agent/agents/registry'
+import { controlAgentRun } from '../src/main/agent/agents/run-control'
 import { AGENT_RUN_HOST_METHODS, agentRunHostHandlers } from '../src/main/agent/agents/run-host'
+import { buildAgentRunTools } from '../src/main/agent/agents/run-tools'
 import { createAgentRunner, type AgentSessionLike } from '../src/main/agent/agents/runner'
 import {
   subscribeToAgentRunNotices,
@@ -876,6 +878,137 @@ test('run-host slims parent agent_execution_step when child transcript is active
     assert.equal(step.args, undefined)
     assert.equal(step.output, undefined)
     assert.equal(step.outputPath, undefined)
+  } finally {
+    temp.cleanup()
+  }
+})
+
+test('main-agent steer syncs into parent timeline and child transcript while user UI steer never double-records', async () => {
+  const temp = createTempAgentDir()
+  try {
+    const store = new SubagentTranscriptStore({ agentDir: temp.dir })
+    const appendedParent: Record<string, unknown>[] = []
+    const pushedToWindow: Record<string, unknown>[] = []
+    const handlers = agentRunHostHandlers({
+      resolveSession: (originSessionId) =>
+        originSessionId === 'runtime-steer'
+          ? { phiSessionId: 'parent-steer', cwd: '/tmp' }
+          : undefined,
+      appendToSession: (_id, event) => {
+        appendedParent.push(event)
+        return event
+      },
+      sendToWindow: (payload) => {
+        pushedToWindow.push(payload)
+      },
+      isAppFocused: () => true,
+      showOsNotification: () => undefined,
+      redact: (t) => t.replace(/sk-[a-z0-9]+/gi, '[REDACTED]'),
+      persistStepOutput: () => null,
+      redactValue: (v) => v,
+      markReported: () => undefined,
+      clearReported: () => undefined,
+      deliverHostRun: () => true,
+      transcript: store
+    })
+
+    const registry = new AgentRunRegistry()
+    const unsubscribe = subscribeToAgentRunNotices({
+      registry,
+      sessionId: 'runtime-steer',
+      requestHost: async (method, params) => handlers[method]?.(params)
+    })
+
+    try {
+      let releaseRun!: () => void
+      const run = registry.launch({
+        agent: 'General',
+        task: 'Download dataset',
+        background: true,
+        toolCallId: 'call-steer-1',
+        runner: async ({ onControl }) => {
+          onControl?.({ steer: async () => undefined })
+          await new Promise<void>((resolve) => {
+            releaseRun = resolve
+          })
+          return { text: 'done', toolCalls: 0 }
+        }
+      })
+      await new Promise((resolve) => setImmediate(resolve))
+
+      // 1. Main agent steers via agent_steer tool -> synced via agentRun.steered
+      const steerTool = buildAgentRunTools(registry).find((tool) => tool.name === 'agent_steer')!
+      const steerResult = await steerTool.execute(
+        'tc-steer',
+        { id: run.id, message: 'Use mirror instead of sk-secret999' },
+        undefined,
+        { cwd: '/tmp', recentUserImages: () => [] }
+      )
+      assert.equal(steerResult.isError, undefined)
+
+      // 2. User steers via UI controlAgentRun + desktop IPC recordAgentSteer -> recorded ONCE
+      await controlAgentRun(registry, 'steer', { runId: run.id, message: 'Keep logs verbose' })
+      recordAgentSteer(
+        {
+          resolveOriginSession: (originSessionId) =>
+            originSessionId === 'runtime-steer'
+              ? { phiSessionId: 'parent-steer', cwd: '/tmp' }
+              : undefined,
+          appendSessionEvent: (_id, event) => {
+            appendedParent.push(event)
+            return event
+          },
+          redactSensitiveText: (t) => t,
+          sendRunEventToWindow: (payload) => {
+            pushedToWindow.push(payload)
+          },
+          logUnexpectedError: (err) => {
+            throw err
+          },
+          recordSubagentSteer: (parentId, childRunKey, text) =>
+            store.recordSteer(parentId, childRunKey, text)
+        },
+        'runtime-steer',
+        run.id,
+        'call-steer-1',
+        'Keep logs verbose'
+      )
+
+      releaseRun()
+      await run.done
+      await new Promise((resolve) => setTimeout(resolve, 25))
+
+      const steeredEvents = appendedParent.filter((e) => e.type === 'agent_execution_steered')
+      assert.equal(steeredEvents.length, 2)
+      assert.equal(steeredEvents[0].source, 'main_agent')
+      assert.equal(steeredEvents[0].steerSource, 'main_agent')
+      assert.equal(steeredEvents[0].toolCallId, 'call-steer-1')
+      assert.equal(steeredEvents[0].agentRunId, run.id)
+      assert.equal(steeredEvents[0].text, 'Use mirror instead of [REDACTED]')
+      assert.equal(steeredEvents[1].source, 'user')
+      assert.equal(steeredEvents[1].steerSource, 'user')
+      assert.equal(steeredEvents[1].text, 'Keep logs verbose')
+
+      // Live window pushes MUST retain envelope `source: 'phi'` so the renderer reducer accepts them!
+      const pushedSteers = pushedToWindow.filter((e) => e.type === 'agent_execution_steered')
+      assert.equal(pushedSteers.length, 2)
+      assert.equal(pushedSteers[0].source, 'phi')
+      assert.equal(pushedSteers[0].steerSource, 'main_agent')
+      assert.equal(pushedSteers[1].source, 'phi')
+      assert.equal(pushedSteers[1].steerSource, 'user')
+
+      const opened = store.openTranscript('parent-steer', 'call-steer-1', () => undefined)
+      opened.unsubscribe()
+      const transcriptSteers = opened.events.filter(
+        (e) => e.type === 'user_message' && e.steered === true
+      )
+      assert.equal(transcriptSteers.length, 2)
+      assert.match(String(transcriptSteers[0].content), /^Use mirror instead of /)
+      assert.doesNotMatch(String(transcriptSteers[0].content), /sk-secret999/)
+      assert.equal(transcriptSteers[1].content, 'Keep logs verbose')
+    } finally {
+      unsubscribe()
+    }
   } finally {
     temp.cleanup()
   }

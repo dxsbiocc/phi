@@ -26,9 +26,20 @@ import {
   midRunWrapperBlockReason
 } from './midrun-wrapper-gate'
 import {
+  inspectOrphanBackgroundRunsOnStop as inspectOrphanBackgroundRunsOnStopCore,
   inspectOrphanWrapperOnStop as inspectOrphanWrapperOnStopCore,
   type OrphanWrapperStopInput as ActiveOrphanWrapperStopInput
 } from './active-wrapper-guard'
+export {
+  POLL_BLOCK_UNCHANGED_PROBES,
+  POLL_BLOCK_WAIT_TIMEOUTS,
+  POLL_WARN_UNCHANGED_PROBES,
+  POLL_WARN_WAIT_TIMEOUTS,
+  PollingCircuitBreaker,
+  isReadOnlyBashProbe,
+  type PollingAfterToolResultInput,
+  type PollingBeforeToolCallInput
+} from './polling-breaker'
 
 export {
   extractBashCommandTerms,
@@ -54,6 +65,16 @@ export function inspectOrphanWrapperOnStop(
   input: OrphanWrapperStopInput
 ): { continue: false } | { continue: true; additionalContext: string } {
   return inspectOrphanWrapperOnStopCore({
+    ...input,
+    maxConsecutiveContinuations: MAX_CONSECUTIVE_HARNESS_CONTINUATIONS,
+    maxPromptContinuations: MAX_PROMPT_HARNESS_CONTINUATIONS
+  })
+}
+
+export function inspectOrphanBackgroundRunsOnStop(
+  input: OrphanWrapperStopInput
+): { continue: false } | { continue: true; additionalContext: string } {
+  return inspectOrphanBackgroundRunsOnStopCore({
     ...input,
     maxConsecutiveContinuations: MAX_CONSECUTIVE_HARNESS_CONTINUATIONS,
     maxPromptContinuations: MAX_PROMPT_HARNESS_CONTINUATIONS
@@ -172,6 +193,7 @@ export interface ToolResultGuidanceInput {
   adHocExecutionCount: number
   capabilityNudgeCount: number
   loopNotice?: string
+  pollingNotice?: string
   matchedMissingCapabilities?: readonly PreRoutedCapabilityHint[]
 }
 
@@ -479,6 +501,7 @@ export function inspectToolResultGuidance(input: ToolResultGuidanceInput): {
   const slowNotice = longForegroundNotice(input)
   if (slowNotice) notices.push(slowNotice)
   if (input.loopNotice) notices.push(input.loopNotice)
+  if (input.pollingNotice) notices.push(input.pollingNotice)
   if (notices.length === 0) return {}
   return {
     guidance: `<phi_execution_harness>\n${notices.join('\n')}\n</phi_execution_harness>`,

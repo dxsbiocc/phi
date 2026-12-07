@@ -301,8 +301,12 @@ export async function createSession(
             getActiveWrapperRuns: () =>
               agentRuns
                 .list()
-                .filter((run) => run.state === 'running' || run.state === 'queued')
-                .map((run) => ({ id: run.id, task: run.task, agentName: run.agent }))
+                .filter(
+                  (run) =>
+                    run.origin !== 'host' && (run.state === 'running' || run.state === 'queued')
+                )
+                .map((run) => ({ id: run.id, task: run.task, agentName: run.agent })),
+            writeLeases: agentRuns.writeLeases
           }
         }),
         createResearchReadExtension(agentRuns),

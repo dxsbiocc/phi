@@ -23,6 +23,7 @@ interface BackgroundJobOperationsOptions {
   sendToWindow: (event: Record<string, unknown>) => void
   continueConversation: (sessionId: string, event: ShellJobFinishedEvent) => void
   automaticCount: (sessionId: string) => number
+  onContinueLimit?: (sessionId: string, event: ShellJobFinishedEvent) => void
   onError: (error: unknown) => void
 }
 
@@ -44,12 +45,12 @@ export function createBackgroundJobOperations(
       if (!findPhiSessionById(phiSessionId)) return
       const stored = appendSessionEvent(phiSessionId, { ...event })
       options.sendToWindow({ ...stored, phiSessionId })
-      if (
-        event.type === 'shell_job_finished' &&
-        event.shellJob.state !== 'cancelled' &&
-        options.automaticCount(phiSessionId) < MAX_AUTOMATIC_CONTINUATIONS
-      ) {
-        options.continueConversation(phiSessionId, event)
+      if (event.type === 'shell_job_finished' && event.shellJob.state !== 'cancelled') {
+        if (options.automaticCount(phiSessionId) < MAX_AUTOMATIC_CONTINUATIONS) {
+          options.continueConversation(phiSessionId, event)
+        } else {
+          options.onContinueLimit?.(phiSessionId, event)
+        }
       }
     },
     storeOutput: (job, output) => {

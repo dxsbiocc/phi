@@ -14,6 +14,16 @@ import {
 } from '../src/main/agent/agents/run-host'
 import { persistHostAgentExecutionEvent } from '../src/main/agent/session/host-agent-execution-persistence'
 import {
+  ContinuationScheduler,
+  MAX_AUTOMATIC_CONTINUATIONS,
+  MAX_CONSECUTIVE_FAILURE_CONTINUATIONS,
+  continuationLimitNoticeEvent,
+  continuationLimitNoticeMessage,
+  isFailureContinuationEvent,
+  type ContinuationEvent,
+  type ContinuationLimitReachedInfo
+} from '../src/main/agent/agents/continuation-policy'
+import {
   agentRunContinuationPrompt,
   continuationPrompt,
   createPlanRunContinuation,
@@ -21,7 +31,6 @@ import {
   shouldContinueAfterPlanRun,
   shouldContinueAfterAgentRun
 } from '../src/main/agent/agents/run-continue'
-import { MAX_AUTOMATIC_CONTINUATIONS } from '../src/main/agent/wrappers/composition/job-continue'
 import { agentRunNotice, type AgentRunFinishedEvent } from '../src/shared/agentRunNotice'
 import type { WrapperRunFinishedEvent } from '../src/shared/wrapperRunNotice'
 import type { PlanRunFinishedEvent } from '../src/shared/planRunTypes'
@@ -969,4 +978,196 @@ test('host-agent-execution-persistence preserves whitelisted cancelActor and red
   assert.equal(appended[1]!.cancelled, true)
   assert.equal(appended[1]!.cancelActor, undefined)
   assert.equal(appended[1]!.cancelReason, undefined)
+})
+
+// ── dual-budget continuation policy & idle coalescing ────────────────────
+
+test('dual-budget policy distinguishes consecutive failures from total automatic wake-ups', () => {
+  assert.equal(MAX_AUTOMATIC_CONTINUATIONS, 12)
+  assert.equal(MAX_CONSECUTIVE_FAILURE_CONTINUATIONS, 3)
+
+  assert.deepEqual(
+    shouldContinueAfterAgentRun({
+      state: 'error',
+      automaticCount: 3,
+      consecutiveFailureCount: MAX_CONSECUTIVE_FAILURE_CONTINUATIONS
+    }),
+    { continue: false, reason: 'failure_limit' }
+  )
+  assert.deepEqual(shouldContinueAfterPlanRun(3, MAX_CONSECUTIVE_FAILURE_CONTINUATIONS), {
+    continue: false,
+    reason: 'failure_limit'
+  })
+  assert.equal(isFailureContinuationEvent(DONE), false)
+  assert.equal(isFailureContinuationEvent(FAILED), true)
+  assert.equal(
+    isFailureContinuationEvent({
+      type: 'wrapper_run_finished',
+      wrapperRunId: 'w1',
+      wrapperId: 'fastqc',
+      state: 'failed',
+      outDir: '/data/qc',
+      elapsedSeconds: 1
+    }),
+    true
+  )
+  assert.equal(
+    isFailureContinuationEvent({
+      type: 'shell_job_finished',
+      shellJob: {
+        agentSessionId: 'rt-1',
+        jobId: 'j1',
+        sessionId: 'phi-1',
+        sessionPath: '/p',
+        sessionTitle: 't',
+        command: 'false',
+        state: 'failed',
+        startedAt: '2026-12-07T00:00:00.000Z'
+      }
+    }),
+    true
+  )
+  assert.equal(
+    isFailureContinuationEvent({
+      type: 'plan_run_finished',
+      runId: 'p1',
+      state: { status: 'failed' } as unknown as PlanRunFinishedEvent['state']
+    }),
+    true
+  )
+  assert.equal(
+    isFailureContinuationEvent({
+      type: 'research_plan_paused',
+      runId: 'p1',
+      stepId: 's1',
+      attempt: 1,
+      reason: 'needs_input',
+      originalQuestion: 'q'
+    }),
+    false
+  )
+})
+
+test('ContinuationScheduler pauses after 3 consecutive failures, emits localized notice once, and resets on success or user message', () => {
+  const delivered: ContinuationEvent[][] = []
+  const limits: Array<{ sessionId: string; info: ContinuationLimitReachedInfo }> = []
+  const scheduler = new ContinuationScheduler({
+    coalesceMs: 0,
+    isSessionBusy: () => false,
+    deliver: (_id, events) => {
+      delivered.push([...events])
+      return true
+    },
+    onLimitReached: (sessionId, info) => limits.push({ sessionId, info })
+  })
+
+  try {
+    // 2 failures then 1 success resets consecutiveFailureCount to 0.
+    assert.equal(scheduler.schedule('phi-1', FAILED), true)
+    assert.equal(scheduler.schedule('phi-1', FAILED), true)
+    assert.equal(scheduler.getBudget('phi-1').consecutiveFailureCount, 2)
+    assert.equal(scheduler.schedule('phi-1', DONE), true)
+    assert.equal(scheduler.getBudget('phi-1').consecutiveFailureCount, 0)
+    assert.equal(scheduler.getBudget('phi-1').totalCount, 3)
+
+    // 3 consecutive failures trigger failure_limit on the next event.
+    assert.equal(scheduler.schedule('phi-1', FAILED), true)
+    assert.equal(scheduler.schedule('phi-1', FAILED), true)
+    assert.equal(scheduler.schedule('phi-1', FAILED), true)
+    assert.equal(scheduler.getBudget('phi-1').consecutiveFailureCount, 3)
+    assert.equal(scheduler.schedule('phi-1', FAILED), false)
+    assert.equal(scheduler.schedule('phi-1', DONE), false)
+    assert.equal(limits.length, 1, 'limit notice is sent only once per silent cycle')
+    assert.equal(limits[0]!.info.reason, 'failure_limit')
+
+    const zhNotice = continuationLimitNoticeEvent(limits[0]!.info, 'zh-CN')
+    const enNotice = continuationLimitNoticeEvent(limits[0]!.info, 'en')
+    assert.equal(zhNotice.type, 'notice')
+    assert.equal(zhNotice.level, 'warning')
+    assert.match(zhNotice.message, /3 次后台任务失败/)
+    assert.match(enNotice.message, /failed 3 times in a row/)
+
+    // A user message resets both counters and the notice latch, allowing 12 successful wake-ups.
+    scheduler.recordUserMessage('phi-1')
+    assert.deepEqual(scheduler.checkBudget('phi-1'), { allowed: true })
+    for (let i = 0; i < MAX_AUTOMATIC_CONTINUATIONS; i += 1) {
+      assert.equal(scheduler.schedule('phi-1', { ...DONE, agentRunId: `ok_${i}` }), true)
+    }
+    assert.equal(scheduler.schedule('phi-1', { ...DONE, agentRunId: 'over_cap' }), false)
+    assert.equal(scheduler.schedule('phi-1', { ...DONE, agentRunId: 'over_cap_2' }), false)
+    assert.equal(limits.length, 2)
+    assert.equal(limits[1]!.info.reason, 'limit')
+    assert.match(continuationLimitNoticeMessage(limits[1]!.info, 'zh-CN'), /12 次上限/)
+    assert.match(continuationLimitNoticeMessage(limits[1]!.info, 'en'), /limit of 12 wake-ups/)
+  } finally {
+    scheduler.dispose()
+  }
+})
+
+test('ContinuationScheduler coalesces parallel idle completions into one wake-up consuming one credit', async () => {
+  const delivered: ContinuationEvent[][] = []
+  const scheduler = new ContinuationScheduler({
+    coalesceMs: 25,
+    isSessionBusy: () => false,
+    deliver: (_id, events) => {
+      delivered.push([...events])
+      return true
+    }
+  })
+
+  try {
+    scheduler.schedule('phi-1', { ...FAILED, agentRunId: 'run_a' })
+    scheduler.schedule('phi-1', { ...DONE, agentRunId: 'run_b' })
+    scheduler.schedule('phi-1', { ...FAILED, agentRunId: 'run_c' })
+    assert.equal(delivered.length, 0, 'buffered during idle coalescing window')
+
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    assert.equal(delivered.length, 1, 'three parallel completions merged into one wake-up')
+    assert.equal(delivered[0]!.length, 3)
+    assert.equal(scheduler.getBudget('phi-1').totalCount, 1)
+    assert.equal(
+      scheduler.getBudget('phi-1').consecutiveFailureCount,
+      0,
+      'mixed batch with any success resets consecutive failure count'
+    )
+  } finally {
+    scheduler.dispose()
+  }
+})
+
+test('ContinuationScheduler drains coalescing buffer into pending if session becomes busy before timer fires', async () => {
+  let busy = false
+  const delivered: ContinuationEvent[][] = []
+  const scheduler = new ContinuationScheduler({
+    coalesceMs: 25,
+    isSessionBusy: () => busy,
+    deliver: (_id, events) => {
+      delivered.push([...events])
+      return true
+    }
+  })
+
+  try {
+    scheduler.schedule('phi-1', { ...DONE, agentRunId: 'run_1' })
+    busy = true
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    assert.equal(delivered.length, 0, 'must not deliver while session is busy')
+
+    scheduler.schedule('phi-1', { ...DONE, agentRunId: 'run_2' })
+    busy = false
+    scheduler.flushPending('phi-1', false)
+    assert.equal(delivered.length, 1)
+    assert.deepEqual(
+      delivered[0]!.map((event) => (event as AgentRunFinishedEvent).agentRunId),
+      ['run_1', 'run_2']
+    )
+
+    // dispose cancels pending timers so no stray delivery fires afterwards.
+    scheduler.schedule('phi-2', { ...DONE, agentRunId: 'run_3' })
+    scheduler.clearSession('phi-2')
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    assert.equal(delivered.length, 1)
+  } finally {
+    scheduler.dispose()
+  }
 })

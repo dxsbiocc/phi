@@ -89,6 +89,19 @@ export {
   type SpecialistExecutionGuardOptions
 } from './extensions/specialist-execution-guard'
 export {
+  MAX_HARD_TARGETS_PER_RUN,
+  WriteLeaseStore,
+  type ActiveWriteLease,
+  type DispatchConflict,
+  type DispatchConflictInput,
+  type MainOverlapConflict,
+  type MainOverlapConflictInput,
+  type RegisterRunLeaseInput,
+  type SiblingOverlapConflict,
+  type SiblingOverlapConflictInput
+} from '../../agents/write-leases'
+export { inspectOrphanBackgroundRunsOnStop } from './lib/active-wrapper-guard'
+export {
   activeWrapperOverlapBlockReason,
   extractActiveWrapperTargets,
   extractBashCommandTerms,
@@ -216,7 +229,10 @@ export function createSpecialistExtensions(
     createReadOffsetCompatExtension(),
     createRemoteUrlGuardExtension(),
     createPlanReviewToolGuardExtension(host),
-    createSpecialistExecutionGuardExtension(guardOptions),
+    createSpecialistExecutionGuardExtension({
+      ...(config.agentRunId ? { agentRunId: config.agentRunId } : {}),
+      ...guardOptions
+    }),
     ...(config.projectBound
       ? [createOutsideProjectBoundary(config, host, approvedOutsideProject)]
       : []),

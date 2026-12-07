@@ -359,7 +359,7 @@ test('a signal that is already aborted cancels the run before it starts', async 
   assert.equal(control.started.length, 0)
 })
 
-test('steer reaches a running run and is refused for queued, finished or unknown runs', async () => {
+test('steer reaches a running run, buffers queued runs until they start, and refuses finished/stopping/unknown runs', async () => {
   const registry = new AgentRunRegistry({ limits: { maxConcurrent: 1 } })
   const control = controlledRunner()
   const running = launch(registry, control.runner)
@@ -368,20 +368,54 @@ test('steer reaches a running run and is refused for queued, finished or unknown
 
   await registry.steer(running.id, 'use the mouse genome')
   assert.deepEqual(control.steered, ['use the mouse genome'])
-  await assert.rejects(registry.steer(queued.id, 'x'), /not started/i)
+
+  // Queued run buffers the steer and delivers it once promoted to running.
+  await registry.steer(queued.id, 'queued instruction')
+  assert.equal(registry.get(queued.id)?.pendingSteerCount, 1)
+  assert.equal(registry.get(queued.id)?.steerEpoch, 1)
+  assert.deepEqual(control.steered, ['use the mouse genome'])
+
   await assert.rejects(registry.steer('run_missing', 'x'), /Unknown run/)
 
   control.finish(0)
   await running.done
+  await tick()
+  assert.deepEqual(control.steered, ['use the mouse genome', 'queued instruction'])
   await assert.rejects(registry.steer(running.id, 'x'), /already finished/i)
+
+  control.finish(1)
+  await queued.done
 })
 
-test('steer explains when the run cannot be steered', async () => {
+test('steer buffers during startup before onControl binds and rolls back pendingSteerCount on error', async () => {
   const registry = new AgentRunRegistry()
   const gate = deferred<AgentRunResult>()
-  const run = launch(registry, () => gate.promise)
+  const delivered: Array<{ text: string; source?: string }> = []
+  let bindControl!: (control: { steer: (text: string, source?: string) => Promise<void> }) => void
+  const run = launch(registry, ({ onControl }) => {
+    bindControl = (control) => onControl?.(control)
+    return gate.promise
+  })
   await tick()
-  await assert.rejects(registry.steer(run.id, 'x'), /cannot be steered/i)
+
+  await registry.steer(run.id, 'buffered before control', 'user')
+  assert.equal(registry.get(run.id)?.pendingSteerCount, 1)
+  assert.equal(registry.get(run.id)?.steerEpoch, 1)
+
+  let failNext = false
+  bindControl({
+    steer: async (text, source) => {
+      if (failNext) throw new Error('transport error')
+      delivered.push({ text, source })
+    }
+  })
+  await tick()
+  assert.deepEqual(delivered, [{ text: 'buffered before control', source: 'user' }])
+
+  failNext = true
+  await assert.rejects(registry.steer(run.id, 'will fail'), /transport error/)
+  assert.equal(registry.get(run.id)?.pendingSteerCount, 1)
+
   gate.resolve({ text: 'ok', toolCalls: 0 })
   await run.done
 })
@@ -807,16 +841,25 @@ test('the runner gives specialist session creation the agent-run abort signal', 
   assert.equal(received.aborted, true)
 })
 
-test('the runner hands its session’s steer to the caller once the session exists', async () => {
+test('the runner wraps steered text in <phi_steer> so leading slashes cannot trigger commands', async () => {
   const session = steerableSession()
-  const controls: Array<{ steer: (text: string) => Promise<void> }> = []
+  const controls: Array<{
+    steer: (text: string, source?: 'user' | 'main_agent') => Promise<void>
+  }> = []
   await createAgentRunner({ agent: 'Wrapper', createSession: async () => session })({
     task: 'go',
     onControl: (control) => controls.push(control)
   })
   assert.equal(controls.length, 1)
-  await controls[0].steer('change course')
-  assert.deepEqual(session.steered, ['change course'])
+  await controls[0].steer('/Users/alice/data.fastq')
+  await controls[0].steer('/help check output', 'user')
+  assert.deepEqual(session.steered, [
+    '<phi_steer source="main_agent">\n/Users/alice/data.fastq\n</phi_steer>',
+    '<phi_steer source="user">\n/help check output\n</phi_steer>'
+  ])
+  for (const payload of session.steered) {
+    assert.equal(payload.startsWith('/'), false)
+  }
 })
 
 test('a session without steer support rejects steering with a clear message', async () => {
@@ -1350,4 +1393,348 @@ test('KernelAgentRunCoordinator forwards optional cancel cause to worker agentRu
       }
     }
   ])
+})
+
+// ── Module 1 & Module 3 hardening ────────────────────────────────────────
+
+test('stop fires onCancelling synchronously before abort, sets isStopping, and stopAndSettle reports settled vs still terminating', async () => {
+  const registry = new AgentRunRegistry()
+  const order: string[] = []
+  let onCancellingCount = 0
+  registry.subscribe({
+    onCancelling: (run) => {
+      onCancellingCount += 1
+      order.push(`onCancelling:${run.id}:${run.state}`)
+      assert.equal(registry.isStopping(run.id), true)
+    }
+  })
+
+  // 1. Run that cancels quickly and settles with cleanupPromise
+  const cleanupGate = deferred<void>()
+  const fastRun = launch(
+    registry,
+    async ({ signal, runId }) => {
+      signal?.addEventListener(
+        'abort',
+        () => {
+          order.push(`abort:${runId}`)
+          registry.trackCleanup(runId!, cleanupGate.promise)
+        },
+        { once: true }
+      )
+      await new Promise<void>((resolve) => signal?.addEventListener('abort', () => resolve()))
+      throw new AgentCancelledError('Wrapper')
+    },
+    { background: true }
+  )
+  await tick()
+
+  const settlePromise = registry.stopAndSettle(fastRun.id, { actor: 'main_agent' }, 500)
+  // Calling stop a second time while stopping must not re-fire onCancelling.
+  registry.stop(fastRun.id, { actor: 'user' })
+  assert.equal(onCancellingCount, 1)
+  assert.deepEqual(order, [`onCancelling:${fastRun.id}:running`, `abort:${fastRun.id}`])
+  await assert.rejects(registry.steer(fastRun.id, 'too late'), /stopping/i)
+  cleanupGate.resolve()
+  const fastResult = await settlePromise
+  assert.deepEqual(fastResult, { stopped: true, settled: true, state: 'cancelled' })
+  assert.equal(registry.isStopping(fastRun.id), false)
+
+  // 2. Stubborn run that ignores abort longer than graceMs -> settled: false
+  const stuckGate = deferred<AgentRunResult>()
+  const slowRun = launch(registry, () => stuckGate.promise, { background: true })
+  await tick()
+  const slowResult = await registry.stopAndSettle(slowRun.id, { actor: 'main_agent' }, 25)
+  assert.deepEqual(slowResult, { stopped: true, settled: false, state: 'running' })
+  assert.equal(registry.isStopping(slowRun.id), true)
+  stuckGate.reject(new AgentCancelledError('Wrapper'))
+  await slowRun.done
+  assert.equal(registry.isStopping(slowRun.id), false)
+})
+
+test('agent_stop returns honest settled vs still-terminating messages', async () => {
+  const registry = new AgentRunRegistry()
+  const control = controlledRunner()
+  const fast = launch(registry, control.runner, { background: true })
+  await tick()
+
+  const stopTool = toolByName(registry, 'agent_stop')
+  const fastText = textOf(await executeTool(stopTool, 'c-fast', { id: fast.id }))
+  assert.match(fastText, /confirmed cancelled and cleaned up/i)
+
+  const stuckGate = deferred<AgentRunResult>()
+  const stuck = launch(registry, () => stuckGate.promise, { background: true })
+  await tick()
+  const fakeShortGraceRegistry = {
+    get: (id: string) => registry.get(id),
+    list: () => registry.list(),
+    stop: (id: string, cause?: { actor: 'main_agent'; reason?: string }) =>
+      registry.stop(id, cause),
+    stopAndSettle: (id: string, cause?: { actor: 'main_agent'; reason?: string }) =>
+      registry.stopAndSettle(id, cause, 15),
+    markReported: (id: string) => registry.markReported(id),
+    steer: (id: string, message: string, source?: 'user' | 'main_agent') =>
+      registry.steer(id, message, source),
+    wait: (ids: string[] | undefined, opts: { timeoutMs: number }) => registry.wait(ids, opts)
+  }
+  const shortGraceStop = buildAgentRunTools(fakeShortGraceRegistry).find(
+    (candidate) => candidate.name === 'agent_stop'
+  )!
+  const stuckText = textOf(await executeTool(shortGraceStop, 'c-stuck', { id: stuck.id }))
+  assert.match(stuckText, /still terminating in-flight processes/i)
+  stuckGate.reject(new AgentCancelledError('Wrapper'))
+  await stuck.done
+})
+
+test('KernelAgentRunCoordinator listener cancels pending interactions when agent_stop stops a run directly', async () => {
+  const cancelled: Array<{ sessionId: string; agentRunId: string; reason: string }> = []
+  const coordinator = new KernelAgentRunCoordinator(
+    '/tmp/phi-coord-deadlock-test',
+    async () => ({ ok: true }),
+    () => undefined
+  )
+  coordinator.bind({
+    cancelAgentRunInteractions(sessionId: string, agentRunId: string, reason: string) {
+      cancelled.push({ sessionId, agentRunId, reason })
+    },
+    emitEvent: () => undefined
+  } as never)
+
+  const registry = new AgentRunRegistry()
+  registry.subscribe(coordinator.listener('sess-kernel'))
+
+  const approvalGate = deferred<void>()
+  const run = launch(
+    registry,
+    async ({ signal, runId }) => {
+      // Simulate a specialist blocked on a kernel interaction that only unblocks when
+      // cancelAgentRunInteractions runs.
+      const unblocked = new Promise<void>((resolve) => {
+        const poll = setInterval(() => {
+          if (cancelled.some((entry) => entry.agentRunId === runId)) {
+            clearInterval(poll)
+            resolve()
+          }
+        }, 5)
+        poll.unref?.()
+      })
+      await Promise.race([approvalGate.promise, unblocked])
+      if (signal?.aborted) throw new AgentCancelledError('Wrapper')
+      return { text: 'unexpected', toolCalls: 0 }
+    },
+    { background: true }
+  )
+  await tick()
+
+  const stopTool = toolByName(registry, 'agent_stop')
+  const response = textOf(await executeTool(stopTool, 'c-stop', { id: run.id }))
+  assert.match(response, /confirmed cancelled/i)
+  assert.equal((await run.done).state, 'cancelled')
+  assert.ok(
+    cancelled.some(
+      (entry) =>
+        entry.sessionId === 'sess-kernel' &&
+        entry.agentRunId === run.id &&
+        entry.reason === 'agent run stopped'
+    )
+  )
+})
+
+test('agent_status shows step elapsed time and pending steers, agent_steer warns on long-running tools, and message_end(steering) decrements pendingSteerCount', async () => {
+  let now = Date.now()
+  const registry = new AgentRunRegistry({ now: () => now })
+  let emit!: (event: PhiAgentEvent) => void
+  const promptGate = deferred<void>()
+  const session: AgentSessionLike = {
+    subscribe(listener) {
+      emit = listener
+      return () => undefined
+    },
+    prompt: async () => promptGate.promise,
+    steer: async () => undefined,
+    abort: async () => undefined,
+    dispose: async () => undefined,
+    getLastAssistantMessage: () => ({ stopReason: 'stop', content: [{ type: 'text', text: 'ok' }] })
+  }
+
+  const run = launch(
+    registry,
+    createAgentRunner({ agent: 'Wrapper', createSession: async () => session }),
+    { background: true }
+  )
+  await tick()
+
+  // Simulate a tool that started 2m15s ago so agent_status and agent_steer both observe it.
+  now = Date.now() - 135_000
+  emit({
+    type: 'tool_execution_start',
+    toolCallId: 'step-long',
+    toolName: 'bash',
+    args: { command: 'curl -O huge.fastq.gz' }
+  })
+  const startedAt = registry.get(run.id)?.currentStepStartedAt
+  assert.equal(startedAt, now)
+
+  // Streaming update on the same step id preserves currentStepStartedAt.
+  now += 20_000
+  emit({
+    type: 'tool_execution_update',
+    toolCallId: 'step-long',
+    toolName: 'bash',
+    partialResult: '50%'
+  })
+  assert.equal(registry.get(run.id)?.currentStepStartedAt, startedAt)
+
+  // Steer while tool has been running > 30s -> explicit blocking warning + pendingSteerCount = 1.
+  const steerTool = toolByName(registry, 'agent_steer')
+  const steerText = textOf(
+    await executeTool(steerTool, 'c-steer', { id: run.id, message: 'switch to chr1' })
+  )
+  assert.match(steerText, /will NOT interrupt the running command/i)
+  assert.match(steerText, /agent_stop/)
+  assert.equal(registry.get(run.id)?.pendingSteerCount, 1)
+
+  const statusText = textOf(
+    await executeTool(toolByName(registry, 'agent_status'), 'c-status', { id: run.id })
+  )
+  assert.match(statusText, /doing: bash curl -O huge\.fastq\.gz \(running 2m15s\)/)
+  assert.match(statusText, /pending steers: 1 \(queued until current tool finishes\)/)
+
+  // Tool finishes -> currentStepStartedAt cleared.
+  emit({
+    type: 'tool_execution_end',
+    toolCallId: 'step-long',
+    toolName: 'bash',
+    result: 'done'
+  })
+  assert.equal(registry.get(run.id)?.currentStepStartedAt, undefined)
+
+  // Steering user message consumed -> pendingSteerCount decrements to 0.
+  emit({
+    type: 'message_end',
+    message: { role: 'user', steering: true, content: 'switch to chr1' } as never
+  })
+  assert.equal(registry.get(run.id)?.pendingSteerCount, 0)
+
+  promptGate.resolve()
+  const finished = await run.done
+  assert.equal(finished.pendingSteerCount, undefined)
+  assert.equal(finished.currentStepStartedAt, undefined)
+})
+
+test('agent_wait description and timeout output discourage polling loops in favor of <phi_agent_run_finished>', async () => {
+  const registry = new AgentRunRegistry()
+  const control = controlledRunner()
+  const run = launch(registry, control.runner, { background: true })
+  await tick()
+
+  const waitTool = toolByName(registry, 'agent_wait')
+  assert.match(waitTool.description, /<phi_agent_run_finished>/)
+  assert.doesNotMatch(waitTool.description, /you can wait again/i)
+
+  const timedOutText = textOf(
+    await executeTool(waitTool, 'c-wait', { ids: [run.id], timeout_seconds: 0.01 })
+  )
+  assert.match(timedOutText, /<phi_agent_run_finished>/)
+  assert.match(timedOutText, /do not call agent_wait in a loop/i)
+  assert.doesNotMatch(timedOutText, /Wait again/i)
+
+  control.finish(0)
+  await run.done
+})
+
+test('AgentRunRegistry writeLeases lifecycle and buildAgentTool write_paths block overlapping General dispatches and stay synced with steerEpoch', async () => {
+  const GENERAL: PhiAgentDefinition = {
+    name: 'General',
+    description: 'General-purpose agent.',
+    tools: ['read', 'bash', 'write'],
+    skills: [],
+    systemPrompt: 'You are General.',
+    source: 'phi',
+    filePath: '/agents/General.md',
+    visibility: 'entry',
+    warnings: []
+  }
+  const registry = new AgentRunRegistry()
+  const control = controlledRunner()
+  const generalTool = buildAgentTool(GENERAL, control.runner, registry, { random: () => 0 })
+
+  const first = await executeTool(generalTool, 'g-1', {
+    task: 'Download cohort A FASTQs',
+    write_paths: ['  data/cohort_a  ', '', 'results/cohort_a'],
+    background: true
+  })
+  assert.equal(first.isError, undefined)
+  const firstId = (first.details as { runId: string }).runId
+  assert.ok(registry.writeLeases.get(firstId)?.hardTargets.has('data/cohort_a'))
+  assert.ok(registry.writeLeases.get(firstId)?.hardTargets.has('results/cohort_a'))
+
+  // Overlapping General dispatch via write_paths is blocked naming the active run and control tools
+  const overlapPath = await executeTool(generalTool, 'g-2', {
+    task: 'Repair cohort A sample 1',
+    write_paths: ['data/cohort_a/srr1'],
+    background: true
+  })
+  assert.equal(overlapPath.isError, true)
+  assert.match(textOf(overlapPath), new RegExp(firstId))
+  assert.match(textOf(overlapPath), /agent_status[\s\S]*agent_steer[\s\S]*agent_stop/)
+
+  // Identical General task is also blocked
+  const dupTask = await executeTool(generalTool, 'g-3', {
+    task: '  download   cohort A fastqs ',
+    background: true
+  })
+  assert.equal(dupTask.isError, true)
+  assert.match(textOf(dupTask), new RegExp(firstId))
+
+  // Disjoint General dispatch succeeds in parallel
+  const disjoint = await executeTool(generalTool, 'g-4', {
+    task: 'Download cohort B FASTQs',
+    write_paths: ['data/cohort_b'],
+    background: true
+  })
+  assert.equal(disjoint.isError, undefined)
+  const secondId = (disjoint.details as { runId: string }).runId
+
+  // registry.steer keeps lease.steerEpoch in lockstep with snapshot.steerEpoch
+  await registry.steer(firstId, 'skip low-quality sample')
+  assert.equal(registry.get(firstId)?.steerEpoch, 1)
+  assert.equal(registry.writeLeases.get(firstId)?.steerEpoch, 1)
+
+  // Finishing releases the write lease immediately so sequential handoff succeeds
+  control.finish(0, 'cohort A complete')
+  await registry.wait([firstId], { timeoutMs: 1000 })
+  assert.equal(registry.writeLeases.get(firstId), undefined)
+
+  const sequentialHandoff = await executeTool(generalTool, 'g-5', {
+    task: 'QC cohort A FASTQs',
+    write_paths: ['data/cohort_a'],
+    background: true
+  })
+  assert.equal(sequentialHandoff.isError, undefined)
+
+  // Admission failure in start() rolls back and releases the write lease
+  const admissionRegistry = new AgentRunRegistry({
+    admission: {
+      accept: async () => {
+        throw new Error('disk full')
+      },
+      started: async () => undefined,
+      unknown: async () => undefined
+    }
+  })
+  await assert.rejects(
+    admissionRegistry.start({
+      agent: 'General',
+      task: 'Will fail admission',
+      explicitWritePaths: ['data/rolled_back'],
+      runner: control.runner,
+      background: true
+    }),
+    /disk full/
+  )
+  assert.equal(admissionRegistry.writeLeases.list().length, 0)
+
+  registry.stop(secondId)
+  registry.stopAll()
 })

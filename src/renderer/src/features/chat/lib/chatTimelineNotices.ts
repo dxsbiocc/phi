@@ -28,6 +28,46 @@ function runIdField(runId?: unknown): { runId: string } | Record<string, never> 
   return typeof runId === 'string' && runId ? { runId } : {}
 }
 
+function genericNoticeItem(
+  id: string,
+  event: {
+    type?: string
+    level?: unknown
+    message?: unknown
+    noticeSource?: unknown
+    reason?: unknown
+    totalCount?: unknown
+    consecutiveFailureCount?: unknown
+    createdAt?: string
+  }
+): ChatItem | null {
+  if (event.type !== 'notice') return null
+  if (event.noticeSource === 'continuation_policy') {
+    const failureCount = boundedInteger(event.consecutiveFailureCount, 1, 100) ?? 3
+    const totalLimit = boundedInteger(event.totalCount, 1, 100) ?? 12
+    const isFailureLimit = event.reason === 'failure_limit'
+    return {
+      id,
+      role: 'warning',
+      noticeKind: 'continuation_paused',
+      get content() {
+        return isFailureLimit
+          ? chatEventCopy.continuationFailureLimit(failureCount)
+          : chatEventCopy.continuationTotalLimit(totalLimit)
+      },
+      ...createdAtField(event.createdAt)
+    }
+  }
+  const message = typeof event.message === 'string' ? event.message.trim() : ''
+  if (!message) return null
+  return {
+    id,
+    role: event.level === 'error' ? 'error' : 'warning',
+    content: message,
+    ...createdAtField(event.createdAt)
+  }
+}
+
 function workModeSelectionItem(event: {
   type?: string
   eventId?: string
@@ -109,6 +149,11 @@ export function chatItemFromPhiTimelineEvent(event: {
   tokensAfter?: unknown
   noticeText?: unknown
   noticeLevel?: unknown
+  level?: unknown
+  message?: unknown
+  noticeSource?: unknown
+  totalCount?: unknown
+  consecutiveFailureCount?: unknown
   skippedMcpServers?: unknown
   skippedMcpOmitted?: unknown
   remoteSkillSyncNotice?: unknown
@@ -129,6 +174,8 @@ export function chatItemFromPhiTimelineEvent(event: {
   const workModeSelection = workModeSelectionItem(event)
   if (workModeSelection) return workModeSelection
   const id = event.eventId ?? `${event.type ?? 'phi'}-${event.runId ?? event.approvalId ?? 'event'}`
+  const notice = genericNoticeItem(id, event)
+  if (notice) return notice
   if (event.type === 'plan_run_updated') return null
   if (event.type === 'plan_run_finished') {
     const run = planRunSnapshotFromUnknown(event.state)
