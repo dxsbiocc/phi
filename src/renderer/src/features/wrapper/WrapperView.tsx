@@ -1,7 +1,21 @@
 import { getUiLocale, useUiLanguage } from '../../lib/i18n'
 import { wrapperCopy } from './lib/wrapperCopy'
 import { resourceUi } from '../../lib/resourceUi'
-import { Alert, Box, Button, Chip, IconButton, Stack, Tooltip, Typography } from '@mui/material'
+import {
+  Alert,
+  Box,
+  Chip,
+  IconButton,
+  Stack,
+  Table,
+  TableBody,
+  TableCell,
+  TableContainer,
+  TableHead,
+  TableRow,
+  Tooltip,
+  Typography
+} from '@mui/material'
 import { useMemo, type MouseEvent, type ReactNode } from 'react'
 import type { WrapperCompositionCatalogItem } from '../../../../shared/wrapperCompositionManifestTypes'
 import type { WrapperRun } from '../../../../shared/wrapperTypes'
@@ -27,6 +41,7 @@ import { WrapperSidebar } from './components/WrapperSidebar'
 export { WrapperSidebar, type WrapperSidebarProps } from './components/WrapperSidebar'
 
 const ExportIcon = PhiIcons.action.download
+const CancelRunIcon = PhiIcons.action.cancel
 
 const macTitlebarHeight = 44
 export interface WrapperDetailProps {
@@ -237,68 +252,166 @@ export function WrapperDetail({
                   {wrapperCopy.noRuns}
                 </Typography>
               ) : (
-                <Stack spacing={0.75}>
-                  {selectedRuns
+                (() => {
+                  const hasRemoteRuns = selectedRuns.some((item) => Boolean(item.remote))
+                  const hasCancellableRuns = selectedRuns.some((item) =>
+                    canCancelBackgroundRun(item)
+                  )
+                  const actionColWidth = (hasRemoteRuns ? 108 : 76) + (hasCancellableRuns ? 32 : 0)
+                  const sortedRuns = selectedRuns
                     .slice()
                     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-                    .map((run) => (
-                      <Stack
-                        key={run.runId}
-                        direction="row"
-                        spacing={1}
-                        sx={{ alignItems: 'center' }}
+                  return (
+                    <TableContainer
+                      sx={{
+                        border: 1,
+                        borderColor: 'divider',
+                        borderRadius: 1.5,
+                        overflowX: 'auto'
+                      }}
+                    >
+                      <Table
+                        size="small"
+                        sx={{
+                          tableLayout: 'fixed',
+                          width: '100%',
+                          minWidth: hasRemoteRuns ? 620 : 540,
+                          '& th, & td': { px: 1.25 }
+                        }}
                       >
-                        <Chip
-                          size="small"
-                          label={runStateLabel(run.state)}
-                          color={runStateColor(run.state)}
-                        />
-                        <Typography variant="body2" color="text.secondary">
-                          {run.runId}
-                        </Typography>
-                        {run.remote ? (
-                          <Typography variant="caption" color="text.secondary">
-                            SSH {run.remote.host}
-                          </Typography>
-                        ) : null}
-                        <Typography variant="caption" color="text.secondary">
-                          {new Date(run.createdAt).toLocaleString(getUiLocale())}
-                        </Typography>
-                        {runProgressLabel(run) ? (
-                          <Typography variant="caption" color="text.secondary">
-                            {runProgressLabel(run)}
-                          </Typography>
-                        ) : null}
-                        <Box sx={{ flex: 1 }} />
-                        {canCancelBackgroundRun(run) ? (
-                          <Button
-                            size="small"
-                            color="error"
-                            aria-label={wrapperCopy.cancelRun}
-                            onClick={() => onCancelRun?.(run.runId)}
-                          >
-                            {wrapperCopy.cancelRun}
-                          </Button>
-                        ) : null}
-                        <Tooltip title={wrapperCopy.exportReproducibility}>
-                          <span>
-                            <IconButton
-                              aria-label={wrapperCopy.exportReproducibility}
-                              size="small"
-                              onClick={() => onExportReproducibility?.(run.runId)}
+                        <TableHead>
+                          <TableRow>
+                            <TableCell sx={{ width: 108, py: 0.75, fontWeight: 600 }}>
+                              {wrapperCopy.runStatus}
+                            </TableCell>
+                            <TableCell sx={{ py: 0.75, fontWeight: 600 }}>
+                              {wrapperCopy.runId}
+                            </TableCell>
+                            {hasRemoteRuns ? (
+                              <TableCell sx={{ width: 88, py: 0.75, fontWeight: 600 }}>
+                                {wrapperCopy.runTarget}
+                              </TableCell>
+                            ) : null}
+                            <TableCell sx={{ width: 164, py: 0.75, fontWeight: 600 }}>
+                              {wrapperCopy.runTime}
+                            </TableCell>
+                            <TableCell
+                              align="right"
+                              sx={{ width: actionColWidth, py: 0.75, fontWeight: 600 }}
                             >
-                              <ExportIcon fontSize="small" />
-                            </IconButton>
-                          </span>
-                        </Tooltip>
-                        <WrapperRunResultActions
-                          run={run}
-                          onOpenLocalPath={onOpenLocalPath}
-                          onOpenRemoteResult={onOpenRemoteResult}
-                        />
-                      </Stack>
-                    ))}
-                </Stack>
+                              {wrapperCopy.runActions}
+                            </TableCell>
+                          </TableRow>
+                        </TableHead>
+                        <TableBody>
+                          {sortedRuns.map((run) => {
+                            const progress = runProgressLabel(run)
+                            const createdLabel = new Date(run.createdAt).toLocaleString(
+                              getUiLocale()
+                            )
+                            return (
+                              <TableRow
+                                key={run.runId}
+                                data-phi-wrapper-run-row={run.runId}
+                                hover
+                                sx={{ '&:last-child td': { borderBottom: 0 } }}
+                              >
+                                <TableCell sx={{ py: 0.75 }}>
+                                  <Chip
+                                    size="small"
+                                    label={runStateLabel(run.state)}
+                                    color={runStateColor(run.state)}
+                                  />
+                                </TableCell>
+                                <TableCell sx={{ py: 0.75, overflow: 'hidden' }}>
+                                  <Tooltip title={run.runId}>
+                                    <Typography
+                                      variant="body2"
+                                      color="text.secondary"
+                                      noWrap
+                                      sx={{ fontFamily: 'monospace', fontSize: '0.8125rem' }}
+                                    >
+                                      {run.runId}
+                                    </Typography>
+                                  </Tooltip>
+                                  {progress ? (
+                                    <Tooltip title={progress}>
+                                      <Typography
+                                        variant="caption"
+                                        color="text.secondary"
+                                        noWrap
+                                        component="div"
+                                      >
+                                        {progress}
+                                      </Typography>
+                                    </Tooltip>
+                                  ) : null}
+                                </TableCell>
+                                {hasRemoteRuns ? (
+                                  <TableCell sx={{ py: 0.75, overflow: 'hidden' }}>
+                                    <Tooltip title={run.remote ? `SSH ${run.remote.host}` : ''}>
+                                      <Typography variant="caption" color="text.secondary" noWrap>
+                                        {run.remote ? `SSH ${run.remote.host}` : '—'}
+                                      </Typography>
+                                    </Tooltip>
+                                  </TableCell>
+                                ) : null}
+                                <TableCell sx={{ py: 0.75 }}>
+                                  <Typography
+                                    variant="caption"
+                                    color="text.secondary"
+                                    noWrap
+                                    sx={{ fontVariantNumeric: 'tabular-nums' }}
+                                  >
+                                    {createdLabel}
+                                  </Typography>
+                                </TableCell>
+                                <TableCell align="right" sx={{ py: 0.5 }}>
+                                  <Stack
+                                    direction="row"
+                                    spacing={0.25}
+                                    sx={{ alignItems: 'center', justifyContent: 'flex-end' }}
+                                  >
+                                    {canCancelBackgroundRun(run) ? (
+                                      <Tooltip title={wrapperCopy.cancelRun}>
+                                        <span>
+                                          <IconButton
+                                            size="small"
+                                            color="error"
+                                            aria-label={wrapperCopy.cancelRun}
+                                            onClick={() => onCancelRun?.(run.runId)}
+                                          >
+                                            <CancelRunIcon fontSize="small" />
+                                          </IconButton>
+                                        </span>
+                                      </Tooltip>
+                                    ) : null}
+                                    <Tooltip title={wrapperCopy.exportReproducibility}>
+                                      <span>
+                                        <IconButton
+                                          aria-label={wrapperCopy.exportReproducibility}
+                                          size="small"
+                                          onClick={() => onExportReproducibility?.(run.runId)}
+                                        >
+                                          <ExportIcon fontSize="small" />
+                                        </IconButton>
+                                      </span>
+                                    </Tooltip>
+                                    <WrapperRunResultActions
+                                      run={run}
+                                      onOpenLocalPath={onOpenLocalPath}
+                                      onOpenRemoteResult={onOpenRemoteResult}
+                                    />
+                                  </Stack>
+                                </TableCell>
+                              </TableRow>
+                            )
+                          })}
+                        </TableBody>
+                      </Table>
+                    </TableContainer>
+                  )
+                })()
               )}
             </WrapperDetailBody>
           </Box>

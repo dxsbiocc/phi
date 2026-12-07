@@ -28,7 +28,7 @@ const WRAPPER_KINDS = {
 export type OfficialCatalogApiOptions = Omit<OfficialWebsiteRequestOptions, 'signal'>
 
 export interface OfficialCatalogSearchResult {
-  matches: Array<{ type: PackageType; id: string }>
+  matches: Array<{ type: PackageType; id: string; suite?: string }>
   available: boolean
   notice?: string
 }
@@ -76,7 +76,13 @@ export async function searchOfficialCatalog(
       if (result.status === 'rejected') {
         available = false
       } else {
-        matches.push(...result.value.ids.map((id) => ({ type: types[index], id })))
+        matches.push(
+          ...result.value.items.map((item) => ({
+            type: types[index],
+            id: item.id,
+            ...(item.suite ? { suite: item.suite } : {})
+          }))
+        )
         truncated ||= result.value.truncated
       }
     }
@@ -112,8 +118,8 @@ async function searchType(
   type: PackageType,
   signal: AbortSignal,
   options: OfficialCatalogApiOptions
-): Promise<{ ids: string[]; truncated: boolean }> {
-  const ids = new Set<string>()
+): Promise<{ items: Array<{ id: string; suite?: string }>; truncated: boolean }> {
+  const byId = new Map<string, string | undefined>()
   for (let currentPage = 1; currentPage <= MAX_PAGES; currentPage += 1) {
     signal.throwIfAborted()
     const params = new URLSearchParams({
@@ -129,6 +135,13 @@ async function searchType(
     const page = parsePage(value, currentPage)
     for (const item of page.items) {
       if (type === 'mcp' && item.catalogInstallable === false) continue
+      const suite =
+        type === 'wrapper' &&
+        typeof item.suite === 'string' &&
+        item.suite.trim().length > 0 &&
+        item.suite.length <= 160
+          ? item.suite.trim()
+          : undefined
       const itemIds =
         type === 'wrapper'
           ? wrapperPackageIds(item)
@@ -136,12 +149,22 @@ async function searchType(
             ? skillPackageIds(item)
             : [item.id]
       for (const id of itemIds) {
-        if (typeof id === 'string' && PACKAGE_ID.test(id)) ids.add(id)
+        if (typeof id === 'string' && PACKAGE_ID.test(id)) {
+          if (!byId.has(id) || (suite && !byId.get(id))) byId.set(id, suite)
+        }
       }
     }
-    if (currentPage >= page.pageCount) return { ids: [...ids], truncated: false }
+    if (currentPage >= page.pageCount) {
+      return {
+        items: [...byId.entries()].map(([id, suite]) => ({ id, ...(suite ? { suite } : {}) })),
+        truncated: false
+      }
+    }
   }
-  return { ids: [...ids], truncated: true }
+  return {
+    items: [...byId.entries()].map(([id, suite]) => ({ id, ...(suite ? { suite } : {}) })),
+    truncated: true
+  }
 }
 
 export function skillPackageIds(item: Record<string, unknown>): string[] {
@@ -195,7 +218,7 @@ function parsePage(value: unknown, expectedPage: number): CatalogPage {
   return { items: value.items as Record<string, unknown>[], pageCount: value.pageCount as number }
 }
 
-function wrapperPackageIds(item: Record<string, unknown>): string[] {
+export function wrapperPackageIds(item: Record<string, unknown>): string[] {
   if (typeof item.id !== 'string') return []
   if (PACKAGE_ID.test(item.id)) return [item.id]
   const parts = item.id.split('/')

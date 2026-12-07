@@ -115,10 +115,19 @@ export interface CapabilityServiceDependencies {
     type?: PackageType,
     signal?: AbortSignal
   ) => Promise<{
-    matches: readonly { type: PackageType; id: string }[]
+    matches: readonly { type: PackageType; id: string; suite?: string }[]
     available: boolean
     notice?: string
   }>
+  /** Optional authoritative tool-suite lookup so installing a wrapper subcommand installs the whole tool. */
+  resolveWrapperSuite?: (
+    params: {
+      registry: LocalRegistry
+      entry: RegistryPackageEntry
+      suite?: string
+    },
+    signal?: AbortSignal
+  ) => Promise<readonly string[] | undefined>
   inspectMcpAuth?: (
     params: {
       registry: LocalRegistry

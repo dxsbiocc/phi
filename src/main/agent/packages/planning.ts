@@ -26,37 +26,60 @@ export function planInstall(
   request: PackageRequest,
   options: Pick<InstallerOptions, 'agentDir' | 'appVersion'> = {}
 ): InstallPlan {
-  validateRequest(request)
+  return planInstallMany(registry, [request], options)
+}
+
+export function planInstallMany(
+  registry: LocalRegistry,
+  requests: readonly PackageRequest[],
+  options: Pick<InstallerOptions, 'agentDir' | 'appVersion'> = {}
+): InstallPlan {
+  if (requests.length === 0) throw new Error('至少需要一个软件包安装请求')
+  const uniqueRequests: PackageRequest[] = []
+  const seenKeys = new Set<string>()
+  for (const request of requests) {
+    validateRequest(request)
+    const key = packageKey(request)
+    if (seenKeys.has(key)) continue
+    seenKeys.add(key)
+    uniqueRequests.push(request)
+  }
   const agentDir = options.agentDir ?? getPhiAgentDir()
   const installed = packagesAvailableForPlanning(agentDir)
-  const rootRange = request.version ?? '*'
-  const roots = [{ key: packageKey(request), range: rootRange }]
+  const roots = uniqueRequests.map((request) => ({
+    key: packageKey(request),
+    range: request.version ?? '*'
+  }))
   const assignments = solveDependencies(registry, roots, installed)
-  const rootEntry = assignments.get(packageKey(request))
-  if (!rootEntry) throw new Error(`注册表中找不到软件包 ${request.type}:${request.id}`)
-  const installedRoot = installed.find(
-    (item) => item.type === rootEntry.type && item.id === rootEntry.id
-  )
-  if (installedRoot && semver.gt(installedRoot.version, rootEntry.version)) {
-    throw new Error(
-      `拒绝降级 ${rootEntry.type}:${rootEntry.id}：已安装 ${installedRoot.version}，请求 ${rootEntry.version}`
+  const rootEntries: RegistryPackageEntry[] = []
+  for (const request of uniqueRequests) {
+    const rootEntry = assignments.get(packageKey(request))
+    if (!rootEntry) throw new Error(`注册表中找不到软件包 ${request.type}:${request.id}`)
+    const installedRoot = installed.find(
+      (item) => item.type === rootEntry.type && item.id === rootEntry.id
     )
+    if (installedRoot && semver.gt(installedRoot.version, rootEntry.version)) {
+      throw new Error(
+        `拒绝降级 ${rootEntry.type}:${rootEntry.id}：已安装 ${installedRoot.version}，请求 ${rootEntry.version}`
+      )
+    }
+    rootEntries.push(rootEntry)
   }
+  const primaryRoot = rootEntries[0]
 
   const appVersion = options.appVersion ?? readAppVersion()
   if (!semver.valid(appVersion)) throw new Error(`应用版本无效: ${appVersion}`)
   for (const entry of assignments.values()) checkPackageCompatibility(entry, appVersion)
-  const ordered = dependencyOrder(assignments, rootEntry)
+  const ordered = dependencyOrder(assignments, rootEntries)
   const planned = ordered
     .filter((entry) => !isInstalledVersion(installed, entry))
     .map<PlannedPackage>((entry) => ({
       ...entry,
-      installedBy:
-        entry.type === rootEntry.type && entry.id === rootEntry.id ? 'user' : 'dependency'
+      installedBy: seenKeys.has(packageKey(entry)) ? 'user' : 'dependency'
     }))
   return {
     registry,
-    root: { type: rootEntry.type, id: rootEntry.id, version: rootEntry.version },
+    root: { type: primaryRoot.type, id: primaryRoot.id, version: primaryRoot.version },
     packages: planned,
     totalSize: planned.reduce((sum, entry) => sum + entry.size, 0),
     environments: declaredEnvironments(registry, planned),
@@ -127,7 +150,7 @@ function solveDependencies(
 
 function dependencyOrder(
   assignments: Map<string, RegistryPackageEntry>,
-  root: RegistryPackageEntry
+  roots: readonly RegistryPackageEntry[]
 ): RegistryPackageEntry[] {
   const ordered: RegistryPackageEntry[] = []
   const visited = new Set<string>()
@@ -145,7 +168,7 @@ function dependencyOrder(
     visited.add(key)
     ordered.push(entry)
   }
-  visit(root)
+  for (const root of roots) visit(root)
   return ordered
 }
 

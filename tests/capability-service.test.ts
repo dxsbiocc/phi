@@ -1116,3 +1116,73 @@ test('installation rejects when an already-installed dependency is mutated durin
     f.cleanup()
   }
 })
+
+test('installing a subcommand wrapper module expands to all sibling subcommands of the tool', async () => {
+  const f = fixture()
+  try {
+    f.registry.packages.push(
+      { ...metadata('wrapper', 'module-nf-core-samtools-sort'), title: 'SAMtools sort' },
+      { ...metadata('wrapper', 'module-nf-core-samtools-view'), title: 'SAMtools view' },
+      { ...metadata('wrapper', 'module-nf-core-samtools-index'), title: 'SAMtools index' },
+      { ...metadata('wrapper', 'module-nf-core-abra2'), title: 'ABRA2' },
+      { ...metadata('wrapper', 'module-nf-core-abra2fixprefix'), title: 'abra2fixprefix' }
+    )
+    let approvedRequest: CapabilityApprovalRequest | undefined
+    const installedIds: string[] = []
+    const service = createCapabilityService({
+      ...f.deps,
+      confirm: async (request) => {
+        approvedRequest = request
+        return true
+      },
+      prepare: async (registry) => registry,
+      installPackages: async (plan) => {
+        installedIds.push(...plan.packages.map((entry) => entry.id))
+        return []
+      }
+    })
+    const { candidates } = await service.search(
+      { ...session, query: 'samtools sort', type: 'wrapper' },
+      context
+    )
+    const sortCandidate = candidates.find((item) => item.id === 'module-nf-core-samtools-sort')
+    assert.ok(sortCandidate)
+    const result = await service.install(
+      { ...session, candidateId: sortCandidate.candidateId, reason: 'Sort BAM alignments' },
+      context
+    )
+    assert.equal(result.ok, true)
+    assert.deepEqual(
+      approvedRequest?.packages.map((item) => item.id),
+      [
+        'module-nf-core-samtools-sort',
+        'module-nf-core-samtools-index',
+        'module-nf-core-samtools-view'
+      ]
+    )
+    assert.deepEqual(installedIds, [
+      'module-nf-core-samtools-sort',
+      'module-nf-core-samtools-index',
+      'module-nf-core-samtools-view'
+    ])
+
+    // Unrelated prefix-sharing tools (abra2 vs abra2fixprefix) must never merge.
+    approvedRequest = undefined
+    installedIds.length = 0
+    const abraSearch = await service.search({ ...session, query: 'abra2', type: 'wrapper' }, context)
+    const abraCandidate = abraSearch.candidates.find((item) => item.id === 'module-nf-core-abra2')
+    assert.ok(abraCandidate)
+    const abraResult = await service.install(
+      { ...session, candidateId: abraCandidate.candidateId, reason: 'Run ABRA2' },
+      context
+    )
+    assert.equal(abraResult.ok, true)
+    assert.deepEqual(
+      approvedRequest?.packages.map((item) => item.id),
+      ['module-nf-core-abra2']
+    )
+    assert.deepEqual(installedIds, ['module-nf-core-abra2'])
+  } finally {
+    f.cleanup()
+  }
+})

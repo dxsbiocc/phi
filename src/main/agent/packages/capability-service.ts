@@ -24,7 +24,8 @@ import { isRecord } from './installer-utils'
 import { installPackages } from './lifecycle'
 import type { PackageType } from './manifest'
 import { runPackageMutation } from './mutation-queue'
-import { planInstall } from './planning'
+import { planInstallMany } from './planning'
+import { resolveWrapperSuiteEntries } from './wrapper-suite-resolution'
 import type {
   CapabilityApprovalPackage,
   CapabilityApprovalRequest,
@@ -62,6 +63,7 @@ interface RememberedCandidate {
   createdAt: number
   registry: LocalRegistry
   entry: RegistryPackageEntry
+  suite?: string
   prepare?: CapabilityPrepare
 }
 
@@ -77,7 +79,8 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
     registry: LocalRegistry,
     entry: RegistryPackageEntry,
     installed: InstalledPackage[],
-    prepare?: CapabilityPrepare
+    prepare?: CapabilityPrepare,
+    suite?: string
   ): CapabilityCandidate {
     pruneCandidates()
     while (remembered.size >= MAX_CANDIDATES) remembered.delete(remembered.keys().next().value!)
@@ -91,6 +94,7 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
       createdAt: Date.now(),
       registry: snapshot,
       entry: fixedEntry,
+      ...(suite ? { suite } : {}),
       ...(prepare ? { prepare } : {})
     })
     const current = installed.find((item) => item.type === entry.type && item.id === entry.id)
@@ -139,8 +143,8 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
     const installed = listInstalled()
     const selected = selectEntries(loaded.registries, input, official.matches)
     const candidates = await Promise.all(
-      selected.map(async ({ registry, entry }) => {
-        const base = remember(input.runtimeSessionId, registry, entry, installed)
+      selected.map(async ({ registry, entry, suite }) => {
+        const base = remember(input.runtimeSessionId, registry, entry, installed, undefined, suite)
         if (entry.type !== 'mcp' || !deps.inspectMcpAuth) {
           return { ...base, nextAction: computeNextAction(base) }
         }
@@ -204,14 +208,35 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
       throw new Error('安装候选无效或已过期；请在当前会话重新搜索')
     }
     remembered.delete(input.candidateId)
-    const request = {
-      type: candidate.entry.type,
-      id: candidate.entry.id,
-      version: candidate.entry.version
+    let authoritativeSuiteIds: readonly string[] | undefined
+    if (candidate.entry.type === 'wrapper' && deps.resolveWrapperSuite) {
+      authoritativeSuiteIds = await deps
+        .resolveWrapperSuite(
+          {
+            registry: candidate.registry,
+            entry: candidate.entry,
+            ...(candidate.suite ? { suite: candidate.suite } : {})
+          },
+          context.signal
+        )
+        .catch(() => undefined)
+      if (context.signal?.aborted) return cancelled()
+      assertCurrent(context)
     }
-    const plan = planInstall(candidate.registry, request, planningOptions)
+    const targetEntries = resolveWrapperSuiteEntries(
+      candidate.registry,
+      candidate.entry,
+      authoritativeSuiteIds
+    )
+    const requests: PackageRequest[] = targetEntries.map((entry) => ({
+      type: entry.type,
+      id: entry.id,
+      version: entry.version
+    }))
+    const request = requests[0]
+    const plan = planInstallMany(candidate.registry, requests, planningOptions)
     const before = listInstalled()
-    const approvedPackages = approvalPackages(plan, candidate.entry, before)
+    const approvedPackages = approvalPackages(plan, targetEntries, before)
     const relevantKeys = relevantPackageKeys(plan, approvedPackages)
     const fingerprint = planFingerprint(plan, before, relevantKeys)
     const existingRoot = before.find(
@@ -257,7 +282,7 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
       if (context.signal?.aborted) return cancelled()
       assertCurrent(context)
       const checkPlan = (registry: LocalRegistry): InstallPlan => {
-        const current = planInstall(registry, request, planningOptions)
+        const current = planInstallMany(registry, requests, planningOptions)
         if (planFingerprint(current, listInstalled(), relevantKeys) !== fingerprint) {
           throw new Error('安装计划已在审批后发生变化；请重新搜索并请求批准')
         }
@@ -279,8 +304,14 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
       let prepared = candidate.registry
       if (plan.packages.length > 0) {
         const prepare = candidate.prepare ?? deps.prepare ?? prepareApprovedContent
+        const plannedKeys = new Set(plan.packages.map((entry) => `${entry.type}:${entry.id}`))
+        const requestsToPrepare = requests.filter(
+          (req, index) => index === 0 || plannedKeys.has(`${req.type}:${req.id}`)
+        )
         try {
-          prepared = await prepare(candidate.registry, request, options, context.signal)
+          for (const req of requestsToPrepare) {
+            prepared = await prepare(prepared, req, options, context.signal)
+          }
         } catch (error) {
           if (context.signal?.aborted) return cancelled()
           throw error
@@ -302,7 +333,7 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
       assertCurrent(context)
       const installed = listInstalled()
       for (const item of installed) {
-        const isRoot = item.type === request.type && item.id === request.id
+        const isRoot = requests.some((req) => req.type === item.type && req.id === item.id)
         const isNew = !beforeInstall.some(
           (previous) => previous.type === item.type && previous.id === item.id
         )
@@ -318,7 +349,7 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
         usage: packages
           .filter(
             (item) =>
-              (item.type === request.type && item.id === request.id) ||
+              requests.some((req) => req.type === item.type && req.id === item.id) ||
               currentPlan.packages.some((entry) => entry.type === item.type && entry.id === item.id)
           )
           .map((item) => ({
@@ -419,9 +450,9 @@ function validSession(value: unknown): value is string {
 function selectEntries(
   registries: LocalRegistry[],
   input: ReturnType<typeof searchInput>,
-  officialMatches: readonly { type: PackageType; id: string }[],
+  officialMatches: readonly { type: PackageType; id: string; suite?: string }[],
   includeAll = false
-): Array<{ registry: LocalRegistry; entry: RegistryPackageEntry }> {
+): Array<{ registry: LocalRegistry; entry: RegistryPackageEntry; suite?: string }> {
   const preferred = new Map<string, { registry: LocalRegistry; entry: RegistryPackageEntry }>()
   for (const registry of registries)
     for (const entry of registry.packages) {
@@ -437,26 +468,30 @@ function selectEntries(
         preferred.set(key, { registry, entry })
       }
     }
-  const apiMatch = ({
+  const officialMatchFor = ({
     registry,
     entry
   }: {
     registry: LocalRegistry
     entry: RegistryPackageEntry
-  }): boolean =>
-    isOfficialSource(registry) &&
-    officialMatches.some(
-      (match) =>
-        match.type === entry.type &&
-        (match.id === entry.id || (entry.type === 'wrapper' && match.id.startsWith(`${entry.id}-`)))
-    )
+  }): { type: PackageType; id: string; suite?: string } | undefined =>
+    isOfficialSource(registry)
+      ? officialMatches.find(
+          (match) =>
+            match.type === entry.type &&
+            (match.id === entry.id ||
+              (entry.type === 'wrapper' && match.id.startsWith(`${entry.id}-`)))
+        )
+      : undefined
   const preparedQuery = prepareCapabilityQuery(input.query)
   return [...preferred.values()]
     .map((candidate) => {
-      const matchedApi = apiMatch(candidate)
+      const apiHit = officialMatchFor(candidate)
+      const matchedApi = Boolean(apiHit)
       const localScore = scorePreparedCapabilityMatch(preparedQuery, candidate.entry)
       return {
         ...candidate,
+        ...(apiHit?.suite ? { suite: apiHit.suite } : {}),
         matchedApi,
         score: localScore + (matchedApi ? 25 : 0)
       }
@@ -470,7 +505,7 @@ function selectEntries(
         left.entry.id.localeCompare(right.entry.id)
     )
     .slice(0, input.limit)
-    .map(({ registry, entry }) => ({ registry, entry }))
+    .map(({ registry, entry, suite }) => ({ registry, entry, ...(suite ? { suite } : {}) }))
 }
 
 function computeNextAction(
@@ -536,7 +571,7 @@ function enablePackage(item: InstalledPackage, options: InstallerOptions): void 
 
 function approvalPackages(
   plan: InstallPlan,
-  root: RegistryPackageEntry,
+  roots: readonly RegistryPackageEntry[],
   installed: InstalledPackage[]
 ): CapabilityApprovalPackage[] {
   const selected = new Map(plan.packages.map((entry) => [`${entry.type}:${entry.id}`, entry]))
@@ -587,7 +622,7 @@ function approvalPackages(
         })
     }
   }
-  visit(root)
+  for (const root of roots) visit(root)
   return [...result.values()]
 }
 

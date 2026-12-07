@@ -34,7 +34,8 @@ import type {
 import { localArchivePath, sha256 } from './installer-utils'
 import { parsePackageManifestText, readPackageManifest, type McpPackageManifest } from './manifest'
 import { readRegistryManifestAsset } from './manifest-assets'
-import { searchOfficialCatalog } from './official-catalog-api'
+import { searchOfficialCatalog, wrapperPackageIds } from './official-catalog-api'
+import { getOfficialWebsiteWrapperTools } from './official-website-catalog'
 import type { LoadedKnownRegistries } from './registries'
 
 export interface AppCapabilityWiringOptions {
@@ -325,6 +326,31 @@ async function promptInstalledMcpAuth(
   if (receipts.length > 0) result.authentication = receipts
 }
 
+async function resolveOfficialWrapperSuiteIds(
+  suite: string | undefined,
+  fetchImpl: typeof fetch,
+  signal?: AbortSignal
+): Promise<readonly string[] | undefined> {
+  if (!suite) return undefined
+  const ids = new Set<string>()
+  const pageSize = 100
+  const maxPages = 5
+  for (let page = 1; page <= maxPages; page += 1) {
+    const result = await getOfficialWebsiteWrapperTools(
+      { group: suite, page, pageSize },
+      { fetch: fetchImpl, signal, timeoutMs: 2_500 }
+    )
+    if (result.status !== 'available') return undefined
+    for (const tool of result.data.items) {
+      for (const id of wrapperPackageIds({ id: tool.id, path: tool.path })) {
+        ids.add(id)
+      }
+    }
+    if (page >= result.data.pageCount) return ids.size > 0 ? [...ids] : undefined
+  }
+  return ids.size > 0 ? [...ids] : undefined
+}
+
 export function createAppCapabilityWiring(options: AppCapabilityWiringOptions): {
   capabilityHost: CapabilityHost
 } {
@@ -343,6 +369,8 @@ export function createAppCapabilityWiring(options: AppCapabilityWiringOptions): 
     loadRegistries: options.loadPackageRegistries,
     searchOfficial: (query, type, signal) =>
       searchOfficial(query, type, signal, { fetch: options.officialRegistryFetch }),
+    resolveWrapperSuite: ({ suite }, signal) =>
+      resolveOfficialWrapperSuiteIds(suite, options.officialRegistryFetch, signal),
     inspectMcpAuth: (params) => inspectConnectorAuthStatus(params, options, checkApiKeyVerified),
     confirm: (request, context) =>
       options.confirmAgentModuleInstallation(

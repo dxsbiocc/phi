@@ -106,19 +106,26 @@ test('result buttons send the saved remote paths and never invoke local open', (
   }
   renderToStaticMarkup(createElement(Probe))
   const items = Children.toArray(actions.props.children) as ReactElement[]
-  const outputButton = (
-    items[0].props as {
-      children: ReactElement<{ children: ReactElement<{ onClick: () => void }> }>
+  const unwrapButton = (
+    tooltip: ReactElement
+  ): { title: string; button: ReactElement<{ onClick: () => void; 'aria-label'?: string }> } => {
+    const props = tooltip.props as {
+      title: string
+      children: ReactElement<{
+        children: ReactElement<{ onClick: () => void; 'aria-label'?: string }>
+      }>
     }
-  ).children.props.children
-  const runButton = items[1] as ReactElement<{ onClick: () => void }>
-  const reportButton = items[2] as ReactElement<{ onClick: () => void }>
-  outputButton.props.onClick()
-  runButton.props.onClick()
-  reportButton.props.onClick()
+    return { title: props.title, button: props.children.props.children }
+  }
+  const outputAction = unwrapButton(items[0])
+  const runAction = unwrapButton(items[1])
+  assert.equal(items.length, 2)
+  assert.ok(outputAction.title.length > 0)
+  assert.ok(runAction.title.length > 0)
+  outputAction.button.props.onClick()
+  runAction.button.props.onClick()
   assert.deepEqual(calls, [
     { path: '/scratch/results-a', kind: 'directory' },
-    { path: '/cluster/work/wrappers/runs/wrun_a', kind: 'directory' },
-    { path: '/scratch/results-a/report.html', kind: 'file' }
+    { path: '/cluster/work/wrappers/runs/wrun_a', kind: 'directory' }
   ])
 })
