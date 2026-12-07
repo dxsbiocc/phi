@@ -1,4 +1,6 @@
+import type { ContextUsageSnapshot } from '../../shared/contextUsageTypes'
 import type { PhiAgentEvent } from '../agent/engine/types'
+import { captureAndPersistSessionContextUsage } from '../agent/session/context-usage-persistence'
 import type { SessionSnapshot } from '../agent/session/session-lifecycle'
 import {
   persistSessionEvent as persistSessionEventWithDeps,
@@ -31,6 +33,7 @@ export interface CreatedSessionContext {
 export interface CreatedSessionInstance<TEvent extends PhiAgentEvent = PhiAgentEvent> {
   sessionFile?: string
   subscribe(listener: (event: TEvent) => void): () => void
+  getContextUsage?(): Promise<ContextUsageSnapshot | null>
 }
 
 export interface CreatedSessionResult<
@@ -53,6 +56,7 @@ export interface CreatedSessionEventsDeps<
     storage: SessionEventPersistenceDeps['storage']
     extractAssistantText(message: unknown): string
     redactStructuredValue(value: unknown): unknown
+    persistContextUsage?(phiSessionId: string, usage: ContextUsageSnapshot): void
   }
   runtime: {
     redactSensitiveText(message: string): string
@@ -97,6 +101,11 @@ class CreatedSessionEventsService<
 > {
   private readonly sessionEventPersistenceDeps: SessionEventPersistenceDeps
   private readonly coalescer: StreamingEventCoalescer
+  private readonly capturingContextUsageSessions = new Set<string>()
+  private readonly pendingContextUsageCaptures = new Map<
+    string,
+    { context: CreatedSessionContext; session: TSession }
+  >()
 
   constructor(private readonly deps: CreatedSessionEventsDeps<TRun, TSession, TEvent>) {
     this.sessionEventPersistenceDeps = {
@@ -235,6 +244,47 @@ class CreatedSessionEventsService<
     }
   }
 
+  private readonly runContextUsageCapture = (
+    phiSessionId: string,
+    context: CreatedSessionContext,
+    session: TSession
+  ): void => {
+    this.capturingContextUsageSessions.add(phiSessionId)
+    void captureAndPersistSessionContextUsage(phiSessionId, session, {
+      shouldPersist: () => context.lifecycle.isCurrentGeneration(context.generation),
+      persist: this.deps.persistence.persistContextUsage
+    }).finally(() => {
+      this.capturingContextUsageSessions.delete(phiSessionId)
+      const pending = this.pendingContextUsageCaptures.get(phiSessionId)
+      if (!pending) return
+      this.pendingContextUsageCaptures.delete(phiSessionId)
+      if (!pending.context.lifecycle.isCurrentGeneration(pending.context.generation)) return
+      this.runContextUsageCapture(phiSessionId, pending.context, pending.session)
+    })
+  }
+
+  private readonly captureContextUsageIfSettled = (
+    phiSessionId: string | undefined,
+    summary: PhiAgentEvent,
+    context: CreatedSessionContext,
+    session: TSession
+  ): void => {
+    if (
+      !phiSessionId ||
+      typeof session.getContextUsage !== 'function' ||
+      (summary.type !== 'turn_end' &&
+        summary.type !== 'agent_end' &&
+        summary.type !== 'auto_compaction_end')
+    ) {
+      return
+    }
+    if (this.capturingContextUsageSessions.has(phiSessionId)) {
+      this.pendingContextUsageCaptures.set(phiSessionId, { context, session })
+      return
+    }
+    this.runContextUsageCapture(phiSessionId, context, session)
+  }
+
   readonly handleCreatedSessionEvent = (
     context: CreatedSessionContext,
     result: CreatedSessionResult<TSession, TEvent>,
@@ -266,6 +316,7 @@ class CreatedSessionEventsService<
             this.persistSdkShakeEvent(phiSessionId, undefined, summary) ??
             summary)
           : summary)
+    this.captureContextUsageIfSettled(phiSessionId, summary, context, result.session)
     this.coalescer.publish(
       this.buildPublishPayload(persistedSummary, phiSessionId, context, result),
       context.sessionKey

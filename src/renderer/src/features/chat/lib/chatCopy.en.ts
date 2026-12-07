@@ -42,6 +42,7 @@ export const chatEnglish = {
   restoreSDKDefault: 'Restore SDK default',
   retry: 'Retry',
   compactTheCurrentConversationContext: 'Compact the current conversation context',
+  compactContext: 'Compact context',
   compacting: 'Compacting…',
   compactNow: 'Compact now',
   compactThisConversationNow: 'Compact this conversation now',

@@ -25,6 +25,7 @@ import {
   type StoredSessionEvent
 } from './session-store'
 import { phiOnlySessionPath } from './sessions'
+import { captureAndPersistSessionContextUsage } from './context-usage-persistence'
 import type { CurrentSessionPayload } from './current-session-reads'
 import type { SessionSnapshot } from './session-lifecycle'
 
@@ -342,13 +343,26 @@ export async function compactCurrentSession(
     const { session } = resolved
     operation.session = session
     let result: Awaited<ReturnType<typeof session.compact>>
+    const isStillCurrent = (): boolean => {
+      try {
+        control.assertCurrent()
+        return true
+      } catch {
+        return false
+      }
+    }
     try {
       captured.acceptManual()
       result = await session.compact(control)
       control.assertCurrent()
     } catch (error) {
       const failureMessage = errorMessage(error)
-      if (isCompactionNoOpError(error)) throw new Error(COMPACTION_NOT_NEEDED_MESSAGE)
+      if (isCompactionNoOpError(error)) {
+        void captureAndPersistSessionContextUsage(phiSessionId, session, {
+          shouldPersist: isStillCurrent
+        })
+        throw new Error(COMPACTION_NOT_NEEDED_MESSAGE)
+      }
       try {
         broadcast(
           appendSessionEvent(phiSessionId, {
@@ -364,6 +378,9 @@ export async function compactCurrentSession(
       throw error
     }
 
+    await captureAndPersistSessionContextUsage(phiSessionId, session, {
+      shouldPersist: isStillCurrent
+    })
     broadcast(
       appendSessionEvent(phiSessionId, {
         type: 'context_compacted',

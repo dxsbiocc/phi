@@ -3863,6 +3863,21 @@ function App(): React.JSX.Element {
       openRemoteWorkspacePath
     ]
   )
+  const compactContextDisabled =
+    !activeSessionPath ||
+    currentSessionIsBusy ||
+    isSessionChanging ||
+    isBusy ||
+    !selectedModel ||
+    !hasMessages ||
+    activeLegacyRemoteSession
+  const handleCompactCurrentContext = (): void => {
+    void onCompactContext({
+      sessionPath: activeSessionPath,
+      phiSessionId: activePhiSessionId ?? null,
+      sessionGeneration: activeSessionGeneration
+    })
+  }
   const activeChatView = (
     <RemoteProjectFileContext.Provider value={remoteProjectFileContext}>
       <Box
@@ -3959,6 +3974,8 @@ function App(): React.JSX.Element {
             }}
             contextUsageRefreshKey={contextUsageRefreshKey}
             contextCompacting={currentSessionIsCompacting}
+            compactDisabled={compactContextDisabled}
+            onCompactContext={handleCompactCurrentContext}
             skills={skills}
             resourceMentions={chatResourceMentions}
             promptAgents={promptAgents}
@@ -4963,16 +4980,8 @@ function App(): React.JSX.Element {
             currentSessionIsBusy || currentSessionIsCompacting || isSessionChanging
           }
           contextCompacting={currentSessionIsCompacting}
-          compactDisabled={
-            currentSessionIsBusy || isSessionChanging || isBusy || !selectedModel || !hasMessages
-          }
-          onCompactContext={() => {
-            void onCompactContext({
-              sessionPath: activeSessionPath,
-              phiSessionId: activePhiSessionId ?? null,
-              sessionGeneration: activeSessionGeneration
-            })
-          }}
+          compactDisabled={compactContextDisabled}
+          onCompactContext={handleCompactCurrentContext}
           environmentSnapshot={environmentSnapshot}
           isLoadingEnvironment={isLoadingEnvironment}
           isRedetectingEnvironment={isRedetectingEnvironment}

@@ -1,18 +1,73 @@
 import { chatCopy } from '../lib/chatCopy'
 import { useUiLanguage } from '../../../lib/i18n'
-import { Box, IconButton, Typography } from '@mui/material'
+import { alpha, Box, Button, IconButton, Typography } from '@mui/material'
 import type { ContextUsageSnapshot } from '../../../../../shared/contextUsageTypes'
 import { PhiIcons } from '../../../icons'
 import { contextUsageCategories } from '../lib/contextUsageBreakdown'
 import { contextUsagePresentation, formatTokens } from '../lib/contextUsagePresentation'
 
+function ContextCompactButton({
+  compacting,
+  disabled,
+  onCompact
+}: {
+  compacting: boolean
+  disabled: boolean
+  onCompact: () => void
+}): React.JSX.Element {
+  return (
+    <Button
+      type="button"
+      fullWidth
+      data-phi-context-compact="true"
+      aria-label={chatCopy.compactTheCurrentConversationContext}
+      aria-busy={compacting || undefined}
+      disabled={disabled || compacting}
+      onClick={onCompact}
+      startIcon={<PhiIcons.action.compact size={16} aria-hidden />}
+      sx={(theme) => {
+        const isDark = theme.palette.mode === 'dark'
+        return {
+          mt: 2,
+          minHeight: 38,
+          py: 0.875,
+          px: 1.5,
+          borderRadius: 1.5,
+          fontWeight: 500,
+          color: 'text.primary',
+          bgcolor: alpha(theme.palette.text.primary, isDark ? 0.08 : 0.05),
+          border: 1,
+          borderColor: alpha(theme.palette.text.primary, 0.08),
+          '&:hover': {
+            bgcolor: alpha(theme.palette.text.primary, isDark ? 0.14 : 0.09),
+            borderColor: alpha(theme.palette.text.primary, 0.14)
+          },
+          '&.Mui-disabled': {
+            color: 'text.disabled',
+            bgcolor: alpha(theme.palette.text.primary, isDark ? 0.05 : 0.035),
+            borderColor: alpha(theme.palette.text.primary, 0.06)
+          }
+        }
+      }}
+    >
+      {compacting ? chatCopy.compacting : chatCopy.compactContext}
+    </Button>
+  )
+}
+
 export function ContextUsageBreakdownPanel({
   usage,
   loading,
+  compacting = false,
+  compactDisabled = false,
+  onCompact,
   onClose
 }: {
   usage: ContextUsageSnapshot | null
   loading: boolean
+  compacting?: boolean
+  compactDisabled?: boolean
+  onCompact?: () => void
   onClose?: () => void
 }): React.JSX.Element {
   useUiLanguage()
@@ -197,6 +252,13 @@ export function ContextUsageBreakdownPanel({
             ? chatCopy.theCurrentRuntimeProvidesTotalsOnlyCategoryDetailsAreUnavailable
             : presentation.detail}
         </Typography>
+      )}
+      {onCompact && (
+        <ContextCompactButton
+          compacting={compacting}
+          disabled={compactDisabled}
+          onCompact={onCompact}
+        />
       )}
     </Box>
   )

@@ -189,6 +189,7 @@ import {
 import type { IconType } from 'react-icons'
 import {
   TbBrain,
+  TbFileZip,
   TbFolderOpen,
   TbGauge,
   TbHistory,
@@ -825,6 +826,7 @@ export const PhiIcons = {
     cancel: createPhiIcon('Cancel', FiXCircle),
     close: createPhiIcon('Close', FiX),
     collapse: createPhiIcon('Collapse', FiChevronUp),
+    compact: createPhiIcon('Compact', TbFileZip),
     copy: createPhiIcon('Copy', FiCopy),
     delete: createPhiIcon('Delete', FiTrash2),
     download: createPhiIcon('Download', FiDownload),
@@ -1022,6 +1024,7 @@ export const PHI_ICON_META = {
   'action.bell': localizedIconMeta('action.bell', PhiIcons.action.bell),
   'action.cancel': localizedIconMeta('action.cancel', PhiIcons.action.cancel, 'error.main'),
   'action.close': localizedIconMeta('action.close', PhiIcons.action.close),
+  'action.compact': localizedIconMeta('action.compact', PhiIcons.action.compact),
   'action.copy': localizedIconMeta('action.copy', PhiIcons.action.copy),
   'action.delete': localizedIconMeta('action.delete', PhiIcons.action.delete, 'error.main'),
   'action.download': localizedIconMeta('action.download', PhiIcons.action.download),

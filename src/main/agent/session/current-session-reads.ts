@@ -1,8 +1,13 @@
-import type { CurrentContextUsage } from '../../../shared/contextUsageTypes'
+import {
+  sanitizeContextUsageSnapshot,
+  type ContextUsageSnapshot,
+  type CurrentContextUsage
+} from '../../../shared/contextUsageTypes'
 import type { ProjectLocation } from '../../../shared/projectLocation'
 import type { WorkMode } from '../../../shared/sessionMode'
 import type { PermissionMode } from '../projects'
 import type { CreateAgentSessionResult } from '../runtime/runtime-adapter'
+import { persistSessionContextUsage } from './context-usage-persistence'
 import type { PhiSessionManifest } from './session-store'
 import {
   isStaleSessionError,
@@ -53,6 +58,7 @@ export interface CurrentContextUsageOptions {
     sessionKey: string,
     snapshot: SessionSnapshot
   ) => Promise<CreateAgentSessionResult>
+  persistContextUsage?: (phiSessionId: string, usage: ContextUsageSnapshot) => void
 }
 
 export interface CurrentSessionPayloadMessagesOptions {
@@ -169,6 +175,51 @@ async function readKernelBackedRemoteContextUsage(
   }
 }
 
+async function readLiveContextUsage(input: {
+  options: CurrentContextUsageOptions
+  sessionKey: string
+  snapshot: SessionSnapshot
+  remote: boolean
+  kernelBackedRemote: boolean
+  hasPersistedUsage: boolean
+}): Promise<ContextUsageSnapshot | null> {
+  const { options, sessionKey, snapshot, remote, kernelBackedRemote, hasPersistedUsage } = input
+  if (kernelBackedRemote) {
+    return readKernelBackedRemoteContextUsage(options)
+  }
+  if (remote) {
+    const result = await getCurrentResolvedSessionIfReady(options.getCurrentLifecycle)
+    return result ? result.session.getContextUsage() : null
+  }
+  try {
+    const result = await options.getAgentSession(sessionKey, snapshot)
+    return result ? await result.session.getContextUsage() : null
+  } catch (error) {
+    if (hasPersistedUsage) return null
+    throw error
+  }
+}
+
+function resolveAndPersistUsage(
+  options: CurrentContextUsageOptions,
+  identity: { sessionPath: string | null; phiSessionId: string | null; sessionGeneration: number },
+  liveUsage: ContextUsageSnapshot | null,
+  persistedUsage: ContextUsageSnapshot | null
+): CurrentContextUsage {
+  if (!isSameContextIdentity(options.getCurrentPayload(), identity)) {
+    return { ...identity, usage: null }
+  }
+  const sanitizedLive = sanitizeContextUsageSnapshot(liveUsage) ?? null
+  if (sanitizedLive) {
+    if (identity.phiSessionId) {
+      const persist = options.persistContextUsage ?? persistSessionContextUsage
+      persist(identity.phiSessionId, sanitizedLive)
+    }
+    return { ...identity, usage: sanitizedLive }
+  }
+  return { ...identity, usage: persistedUsage }
+}
+
 export async function getCurrentContextUsage(
   options: CurrentContextUsageOptions
 ): Promise<CurrentContextUsage> {
@@ -185,30 +236,26 @@ export async function getCurrentContextUsage(
     permissionMode: options.getCurrentPermissionMode()
   }
   const manifest = options.findPhiManifestForSession(sessionKey, snapshot.path, snapshot.cwd)
+  const persistedUsage = sanitizeContextUsageSnapshot(manifest?.contextUsage) ?? null
   const remote = manifest?.projectLocation?.kind === 'ssh'
   if (
     !hasContextUsageSource(options, sessionKey, snapshot, manifest, remote) ||
     isLegacyRemoteSessionBusy(manifest, remote, current.status)
   ) {
-    return { ...identity, usage: null }
+    return { ...identity, usage: persistedUsage }
   }
 
   const kernelBackedRemote =
     remote && (Boolean(manifest?.kernelRuntimeRef) || !manifest?.runtimeRef)
-  let usage: CurrentContextUsage['usage']
-  if (kernelBackedRemote) {
-    usage = await readKernelBackedRemoteContextUsage(options)
-    if (!usage) return { ...identity, usage: null }
-  } else {
-    const result = remote
-      ? await getCurrentResolvedSessionIfReady(options.getCurrentLifecycle)
-      : await options.getAgentSession(sessionKey, snapshot)
-    if (!result) return { ...identity, usage: null }
-    usage = await result.session.getContextUsage()
-  }
-  return isSameContextIdentity(options.getCurrentPayload(), identity)
-    ? { ...identity, usage }
-    : { ...identity, usage: null }
+  const usage = await readLiveContextUsage({
+    options,
+    sessionKey,
+    snapshot,
+    remote,
+    kernelBackedRemote,
+    hasPersistedUsage: persistedUsage !== null
+  })
+  return resolveAndPersistUsage(options, identity, usage, persistedUsage)
 }
 
 export async function getCurrentSessionPayloadWithMessages(

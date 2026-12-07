@@ -65,9 +65,9 @@ export function useContextUsage(
   const sessionPath = target?.sessionPath ?? null
   const phiSessionId = target?.phiSessionId ?? null
   const sessionGeneration = target?.sessionGeneration ?? 0
-  const key = JSON.stringify([sessionPath, phiSessionId, sessionGeneration, modelKey])
+  const key = JSON.stringify([sessionPath, phiSessionId, sessionGeneration])
   const [state, setState] = useState<UsageState | null>(null)
-  const available = Boolean(sessionPath && modelKey)
+  const available = Boolean(sessionPath)
 
   useEffect(() => {
     if (!available) return undefined
@@ -128,7 +128,16 @@ export function useContextUsage(
       window.clearInterval(timer)
       unsubscribe()
     }
-  }, [available, isGenerating, key, phiSessionId, refreshKey, sessionGeneration, sessionPath])
+  }, [
+    available,
+    isGenerating,
+    key,
+    modelKey,
+    phiSessionId,
+    refreshKey,
+    sessionGeneration,
+    sessionPath
+  ])
 
   if (!available) return { usage: null, loading: false }
   if (state?.key !== key) return { usage: null, loading: true }

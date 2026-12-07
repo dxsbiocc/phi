@@ -135,6 +135,93 @@ test('created-session events ignore stale generations before persistence or broa
   listener?.({ type: 'message_update' })
 })
 
+test('created-session events coalesce follow-up context usage captures and skip stale generations', async () => {
+  const flush = (): Promise<void> => new Promise((resolve) => setImmediate(resolve))
+  let listener: ((event: TestEvent) => void) | undefined
+  let currentGeneration = true
+  let resolveFirst!: (value: { tokens: number; contextWindow: number; percent: number }) => void
+  let callCount = 0
+  const persisted: Array<{ sessionId: string; tokens: number }> = []
+  const session = {
+    subscribe: (next: (event: TestEvent) => void) => {
+      listener = next
+      return () => undefined
+    },
+    getContextUsage: async () => {
+      callCount += 1
+      if (callCount === 1) {
+        return new Promise<{ tokens: number; contextWindow: number; percent: number }>(
+          (resolve) => {
+            resolveFirst = resolve
+          }
+        )
+      }
+      return { tokens: 12_000, contextWindow: 256_000, percent: 4.7 }
+    }
+  }
+  const events = createCreatedSessionEvents({
+    state: {
+      promptRuns: { activeRun: () => undefined },
+      sessionKeys: { phiSessionIdFor: () => 'phi-1' }
+    },
+    persistence: {
+      storage: {
+        appendSessionEvent: (_sessionId, event) => ({
+          ...event,
+          eventId: 'e1',
+          sessionId: 'phi-1',
+          createdAt: '2026-12-07T00:00:00.000Z'
+        }),
+        persistToolOutput: () => ({ outputPreview: '', outputBytes: 0, truncated: false }),
+        toolOutputInlineLimit: 20_000
+      },
+      extractAssistantText: () => '',
+      redactStructuredValue: (value) => value,
+      persistContextUsage: (sessionId, usage) => {
+        persisted.push({ sessionId, tokens: usage.tokens })
+      }
+    },
+    runtime: {
+      redactSensitiveText: String,
+      abortSessionWithoutCancellingApprovals: async () => undefined,
+      phiOnlySessionPath: (sessionId) => `phi-session:${sessionId}`
+    },
+    events: {
+      publish: () => undefined,
+      logUnexpectedError: () => undefined
+    }
+  })
+  const context = {
+    sessionKey: 'session-key',
+    generation: 3,
+    snapshot: { path: undefined, cwd: '/work', permissionMode: 'auto' },
+    lifecycle: { isCurrentGeneration: () => currentGeneration }
+  }
+
+  events.subscribeToCreatedSession(context, { session })
+  listener?.({ type: 'turn_end' })
+  listener?.({ type: 'auto_compaction_end', action: 'compaction', skipped: false })
+  resolveFirst({ tokens: 180_000, contextWindow: 256_000, percent: 70.3 })
+  await flush()
+  await flush()
+
+  assert.equal(callCount, 2)
+  assert.deepEqual(persisted, [
+    { sessionId: 'phi-1', tokens: 180_000 },
+    { sessionId: 'phi-1', tokens: 12_000 }
+  ])
+
+  // If the generation becomes stale before the async query settles, never persist it.
+  persisted.length = 0
+  callCount = 0
+  listener?.({ type: 'turn_end' })
+  currentGeneration = false
+  resolveFirst({ tokens: 99_000, contextWindow: 256_000, percent: 38.7 })
+  await flush()
+  await flush()
+  assert.deepEqual(persisted, [])
+})
+
 interface TestEvent {
   type: string
   errorMessage?: string

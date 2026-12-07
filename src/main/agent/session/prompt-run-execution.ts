@@ -3,6 +3,7 @@ import { getPhiEngine, ownsRemoteRuntimeSession } from '../engine/in-process-eng
 import { redactSensitiveText } from '../redaction'
 import type { ModelRuntime, RuntimeAgentSession, RuntimeModel } from '../runtime/runtime-adapter'
 import { promptWithAutomaticModelFallback } from './automatic-model-fallback'
+import { captureAndPersistSessionContextUsage } from './context-usage-persistence'
 import { isStaleSessionError, StaleSessionError, type SessionSnapshot } from './session-lifecycle'
 import { appendSessionEvent, findPhiSessionById, type StoredSessionEvent } from './session-store'
 import type { WorkMode } from '../../../shared/sessionMode'
@@ -194,6 +195,8 @@ async function promptAgentForRun<TContext extends PromptRunExecutionContext>(
   execution: PromptRunExecution<TContext>
 ): Promise<void> {
   const { context, deps, signal, session } = execution
+  const isCurrentRunGeneration = (): boolean =>
+    context.runLifecycle.isCurrentGeneration(context.promptRun.sessionGeneration)
   try {
     await promptWithAutomaticModelFallback(promptRunFallbackInput(execution))
   } catch (error) {
@@ -202,10 +205,18 @@ async function promptAgentForRun<TContext extends PromptRunExecutionContext>(
       signal.aborted ||
       context.promptRun.cancelled ||
       context.promptRun.generation !== deps.lifecycle.getPromptGeneration(context.runSessionKey) ||
-      !context.runLifecycle.isCurrentGeneration(context.promptRun.sessionGeneration)
+      !isCurrentRunGeneration()
     ) {
+      if (isCurrentRunGeneration()) {
+        void captureAndPersistSessionContextUsage(context.phiSessionId, session, {
+          shouldPersist: isCurrentRunGeneration
+        })
+      }
       return
     }
+    await captureAndPersistSessionContextUsage(context.phiSessionId, session, {
+      shouldPersist: isCurrentRunGeneration
+    })
     throw error
   }
   deps.session.linkRuntimeSessionPath(context, session)
@@ -214,10 +225,18 @@ async function promptAgentForRun<TContext extends PromptRunExecutionContext>(
     signal.aborted ||
     context.promptRun.cancelled ||
     context.promptRun.generation !== deps.lifecycle.getPromptGeneration(context.runSessionKey) ||
-    !context.runLifecycle.isCurrentGeneration(context.promptRun.sessionGeneration)
+    !isCurrentRunGeneration()
   ) {
+    if (isCurrentRunGeneration()) {
+      void captureAndPersistSessionContextUsage(context.phiSessionId, session, {
+        shouldPersist: isCurrentRunGeneration
+      })
+    }
     return
   }
+  await captureAndPersistSessionContextUsage(context.phiSessionId, session, {
+    shouldPersist: isCurrentRunGeneration
+  })
   recordPromptRunMaterialization(execution)
   await finalizePromptRunDeliverables(execution)
 }

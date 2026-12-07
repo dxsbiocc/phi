@@ -16,7 +16,9 @@ import { persistPromptImages } from '../src/main/agent/session/prompt-images'
 
 import {
   appendSessionEvent,
+  clearSessionManifestCache,
   createPhiSession,
+  findPhiSessionById,
   forkPhiSession,
   createRunId,
   getSessionDir,
@@ -618,5 +620,54 @@ test('recovery closes an unanswered plan review instead of leaving its card pend
     assert.equal(readSessionEvents(session.sessionId)[1].decision, 'cancel')
     recoverInterruptedPhiSessions()
     assert.equal(readSessionEvents(session.sessionId).length, 3)
+  })
+})
+
+test('persisted contextUsage survives manifest reload, strips corrupt data, and is not copied on fork', () => {
+  withPhiDir(() => {
+    const session = createPhiSession({
+      kind: 'ordinary',
+      cwd: '/workspace',
+      cwdRealPath: '/workspace',
+      permissionMode: 'auto'
+    })
+    const snapshot = {
+      tokens: 91_000,
+      contextWindow: 256_000,
+      percent: 35.5,
+      deferredMcpTokens: 1200,
+      categories: [
+        { id: 'conversation' as const, tokens: 80_000 },
+        { id: 'systemTools' as const, tokens: 11_000 }
+      ]
+    }
+    updateSessionManifest(session.sessionId, { contextUsage: snapshot })
+    clearSessionManifestCache()
+    assert.deepEqual(findPhiSessionById(session.sessionId)?.contextUsage, snapshot)
+
+    const turn = appendSessionEvent(session.sessionId, { type: 'user_message', content: 'hi' })
+    const forked = forkPhiSession(session.sessionId, turn.eventId, '/runtime/fork-usage.jsonl')
+    assert.equal(forked.manifest.contextUsage, undefined)
+
+    const manifestPath = join(session.dir, 'manifest.json')
+    const raw = JSON.parse(readFileSync(manifestPath, 'utf-8')) as Record<string, unknown>
+    raw.contextUsage = { tokens: -5, contextWindow: 0, percent: Number.NaN }
+    writeFileSync(manifestPath, `${JSON.stringify(raw, null, 2)}\n`)
+    clearSessionManifestCache()
+    assert.equal(findPhiSessionById(session.sessionId)?.contextUsage, undefined)
+
+    updateSessionManifest(session.sessionId, {
+      contextUsage: {
+        tokens: 1000,
+        contextWindow: 10_000,
+        percent: 10,
+        categories: [
+          { id: 'conversation', tokens: 500 },
+          { id: 'conversation', tokens: 500 }
+        ]
+      }
+    })
+    clearSessionManifestCache()
+    assert.equal(findPhiSessionById(session.sessionId)?.contextUsage, undefined)
   })
 })

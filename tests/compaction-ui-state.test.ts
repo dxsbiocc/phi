@@ -517,6 +517,37 @@ test('context usage preserves last valid snapshot across transient nulls/errors 
   assert.equal(switchedSettled.loading, false)
 })
 
+test('context usage still loads persisted usage before modelKey settles and refreshes in place when modelKey changes', async () => {
+  let modelKey: string | null = null
+  let usageTokens = 91_000
+  const api = {
+    getCurrentContextUsage: async () => ({
+      ...first,
+      usage: { tokens: usageTokens, contextWindow: 256_000, percent: (usageTokens / 256_000) * 100 }
+    }),
+    onAgentEvent: () => () => {}
+  }
+  const read = rendererHarness<{ usage: { tokens: number } | null; loading: boolean }>(
+    'src/renderer/src/features/chat/hooks/useContextUsage.ts',
+    'useContextUsage',
+    api,
+    () => [first, modelKey, false]
+  )
+
+  read()
+  await flush()
+  assert.equal(read().usage?.tokens, 91_000)
+  assert.equal(read().loading, false)
+
+  modelKey = 'cursor/cursor-grok-4.6-fast'
+  usageTokens = 92_000
+  const whileModelSettling = read()
+  assert.equal(whileModelSettling.usage?.tokens, 91_000)
+  assert.equal(whileModelSettling.loading, false)
+  await flush()
+  assert.equal(read().usage?.tokens, 92_000)
+})
+
 /** Run control moved out of App.tsx; the assertions follow it to its owners. */
 const runControlPath = 'src/renderer/src/features/chat/hooks/useChatRunControl.ts'
 const manualCompactionPath = 'src/renderer/src/features/chat/hooks/useManualCompaction.ts'

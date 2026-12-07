@@ -44,6 +44,7 @@ export const chatChinese: LocalizedCopy<typeof chatEnglish> = {
   restoreSDKDefault: '恢复 SDK 默认',
   retry: '重试',
   compactTheCurrentConversationContext: '压缩当前会话上下文',
+  compactContext: '压缩上下文',
   compacting: '正在压缩…',
   compactNow: '立即压缩',
   compactThisConversationNow: '立即压缩当前会话',

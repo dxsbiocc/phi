@@ -147,4 +147,63 @@ test('context breakdown offers a close action for the clicked popover', () => {
     )
   )
   assert.match(markup, /aria-label="关闭上下文详情"/)
+  assert.doesNotMatch(markup, /data-phi-context-compact=/)
+})
+
+test('context breakdown renders the compact button at the bottom across idle, disabled, compacting, and language states', () => {
+  const usage = {
+    tokens: 10000,
+    contextWindow: 20000,
+    percent: 50,
+    deferredMcpTokens: 0,
+    categories: [{ id: 'conversation' as const, tokens: 10000 }]
+  }
+  const renderPanel = (
+    extra: Partial<Parameters<typeof ContextUsageBreakdownPanel>[0]> = {}
+  ): string =>
+    renderToStaticMarkup(
+      createElement(
+        ThemeProvider,
+        { theme: createTheme() },
+        createElement(ContextUsageBreakdownPanel, {
+          usage,
+          loading: false,
+          onCompact: () => undefined,
+          ...extra
+        })
+      )
+    )
+
+  setUiLanguage('zh-CN')
+  const idleZh = renderPanel()
+  assert.match(idleZh, /data-phi-context-compact="true"/)
+  assert.match(idleZh, /aria-label="压缩当前会话上下文"/)
+  assert.match(idleZh, /压缩上下文/)
+  assert.ok(
+    idleZh.indexOf('data-phi-context-deferred-mcp="true"') <
+      idleZh.indexOf('data-phi-context-compact="true"')
+  )
+  assert.doesNotMatch(idleZh, /data-phi-context-compact="true"[^>]*disabled/)
+
+  const disabledZh = renderPanel({ compactDisabled: true })
+  assert.match(
+    disabledZh,
+    /disabled=""[^>]*data-phi-context-compact="true"|data-phi-context-compact="true"[^>]*disabled=""/
+  )
+  assert.match(disabledZh, /压缩上下文/)
+
+  const compactingZh = renderPanel({ compacting: true })
+  assert.match(compactingZh, /aria-busy="true"/)
+  assert.match(compactingZh, /正在压缩…/)
+
+  setUiLanguage('en')
+  try {
+    const idleEn = renderPanel()
+    assert.match(idleEn, /aria-label="Compact the current conversation context"/)
+    assert.match(idleEn, /Compact context/)
+    const compactingEn = renderPanel({ compacting: true })
+    assert.match(compactingEn, /Compacting…/)
+  } finally {
+    setUiLanguage('zh-CN')
+  }
 })

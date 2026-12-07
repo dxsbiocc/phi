@@ -70,6 +70,12 @@ test('manual compaction routes a live local kernel session and publishes its tim
     const order: string[] = []
     let captureArgs: unknown[] | undefined
     let flushes = 0
+    const postCompactUsage = {
+      tokens: 3000,
+      contextWindow: 128000,
+      percent: 2.34,
+      categories: [{ id: 'conversation' as const, tokens: 3000 }]
+    }
     const routedSession = {
       compact: async (control?: { assertCurrent(): void }) => {
         order.push('compact')
@@ -80,7 +86,8 @@ test('manual compaction routes a live local kernel session and publishes its tim
           tokensBefore: 12000,
           tokensAfter: 3000
         }
-      }
+      },
+      getContextUsage: async () => postCompactUsage
     }
     const options: SessionCompactionControlOptions = {
       workspace: { agentDir },
@@ -142,6 +149,7 @@ test('manual compaction routes a live local kernel session and publishes its tim
     assert.equal(manualCompactionOperations.size, 0)
     assert.equal(flushes, 1)
     assert.equal(broadcasts.length, 1)
+    assert.deepEqual(findPhiSessionById(phi.sessionId)?.contextUsage, postCompactUsage)
     assert.deepEqual(
       readSessionEvents(phi.sessionId).map((stored) => {
         const event: Record<string, unknown> = { ...stored }

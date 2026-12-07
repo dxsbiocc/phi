@@ -17,7 +17,10 @@ import { isAbsolute, join, relative, sep } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 
 import type { ProjectLocation } from '../../../shared/projectLocation'
-import type { AutoCompactionOverrides } from '../../../shared/contextUsageTypes'
+import type {
+  AutoCompactionOverrides,
+  ContextUsageSnapshot
+} from '../../../shared/contextUsageTypes'
 import { messageContentTitleText } from '../../../shared/sessionTitle'
 import type { WorkMode } from '../../../shared/sessionMode'
 import { getPhiAgentDir } from '../runtime-paths'
@@ -91,6 +94,7 @@ export interface PhiSessionManifest {
   model?: ModelSelection | null
   thinkingLevel?: ThinkingLevel
   autoCompaction?: AutoCompactionOverrides
+  contextUsage?: ContextUsageSnapshot
   status: SessionStatus
   unreadKind: UnreadKind | null
   currentRunId?: string

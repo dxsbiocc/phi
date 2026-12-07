@@ -107,6 +107,8 @@ type ViewProps = {
   contextUsageTarget?: ContextUsageTarget
   contextUsageRefreshKey?: number
   contextCompacting?: boolean
+  compactDisabled?: boolean
+  onCompactContext?: () => void
   skills?: SkillSummary[]
   resourceMentions?: readonly ChatResourceMention[]
   promptAgents?: PromptAgentSummary[]
@@ -201,6 +203,8 @@ function ChatView({
   contextUsageTarget,
   contextUsageRefreshKey = 0,
   contextCompacting = false,
+  compactDisabled = false,
+  onCompactContext,
   skills = [],
   resourceMentions,
   promptAgents = [],
@@ -848,6 +852,9 @@ function ChatView({
                   <ContextUsageIndicator
                     usage={contextUsage.usage}
                     loading={contextUsage.loading}
+                    compacting={contextCompacting}
+                    compactDisabled={compactDisabled}
+                    onCompact={onCompactContext}
                   />
                 ) : null
               }

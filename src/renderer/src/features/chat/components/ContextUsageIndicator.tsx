@@ -12,10 +12,16 @@ import { ContextUsageBreakdownPanel } from './ContextUsageBreakdownPanel'
 
 export function ContextUsageIndicator({
   usage,
-  loading
+  loading,
+  compacting = false,
+  compactDisabled = false,
+  onCompact
 }: {
   usage: ContextUsageSnapshot | null
   loading: boolean
+  compacting?: boolean
+  compactDisabled?: boolean
+  onCompact?: () => void
 }): React.JSX.Element {
   useUiLanguage()
   const presentation = contextUsagePresentation(usage, loading)
@@ -90,6 +96,9 @@ export function ContextUsageIndicator({
         <ContextUsageBreakdownPanel
           usage={usage}
           loading={loading}
+          compacting={compacting}
+          compactDisabled={compactDisabled}
+          onCompact={onCompact}
           onClose={() => setAnchorEl(null)}
         />
       </Popover>

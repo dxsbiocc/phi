@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { PhiSessionManifest } from './session-store'
+import { sanitizeContextUsageSnapshot } from '../../../shared/contextUsageTypes'
 import { fieldsFromMode, modeFromFields } from '../../../shared/sessionMode'
 import { SessionManifestCache, statManifestFile, type ManifestStatStamp } from './manifest-cache'
 import {
@@ -110,6 +111,11 @@ function parseManifestJson(rawJson: string, sessionId: string): ReadManifest {
   if (Object.hasOwn(manifest, 'kernelRuntimeRef')) {
     validateKernelRuntimeRefField(manifest)
   }
+  if (Object.hasOwn(manifest, 'contextUsage')) {
+    const sanitized = sanitizeContextUsageSnapshot(manifest.contextUsage)
+    if (sanitized) manifest.contextUsage = sanitized
+    else delete manifest.contextUsage
+  }
   return manifest
 }
 
@@ -161,6 +167,11 @@ export function prepareManifestWrite(manifest: PhiSessionManifest): PreparedMani
   }
   const document: Record<string | symbol, unknown> = { ...manifest }
   delete document.runtimeRecoveryError
+  if (Object.hasOwn(document, 'contextUsage')) {
+    const sanitized = sanitizeContextUsageSnapshot(document.contextUsage)
+    if (sanitized) document.contextUsage = sanitized
+    else delete document.contextUsage
+  }
   if (manifest.kernelRuntimeRef?.host.kind === 'ssh') {
     document.runtimeRef = manifest.kernelRuntimeRef
     delete document.kernelRuntimeRef
