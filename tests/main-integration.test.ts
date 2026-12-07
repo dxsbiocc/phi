@@ -1726,6 +1726,28 @@ async function harness(
     './agent/packages/startup-registry-warmup': {
       warmOfficialRegistryCachesInBackground: async (): Promise<void> => undefined
     },
+    './agent/environment/remote-diagnose': {
+      clearRemoteDiagnoseCache: (): void => undefined
+    },
+    './agent/resources/index': {
+      assertValidAssetFingerprint: (value: string): string => value,
+      assertValidAssetKind: (value: string): string => value,
+      inspectHostSharedResources: async () => ({
+        hostProfileId: 'local',
+        config: { sharingMode: 'private', readOnlyRoots: [] },
+        assets: []
+      }),
+      listManagedResourceHosts: async () => [],
+      normalizeHostResourceStoreConfig: (value: unknown) => value,
+      probeHostSharedStorage: async (input: { hostProfileId: string }) => ({
+        hostProfileId: input.hostProfileId,
+        candidates: [],
+        readOnlyRoots: [],
+        probedAt: '2026-01-01T00:00:00.000Z'
+      }),
+      removeHostSharedAsset: async () => ({ removed: false }),
+      saveHostSharedResourceConfig: async (input: { config: unknown }) => input.config
+    },
     './native-ui-copy': nativeUiCopy,
     './startup-splash': {
       createStartupSplashWindow: async () => {
@@ -4912,6 +4934,7 @@ async function harness(
     './agent/notebook/remote-notebook-runtime',
     './agent/persona-generation',
     './agent/packages/content-package-runtime',
+    './agent/packages/startup-update-check',
     './agent/plan/model/plan-audit-step',
     './agent/plan/model/utf8-truncate',
     './agent/plan/retry-guidance',
@@ -4933,6 +4956,7 @@ async function harness(
     './agent/session/active-prompt-stop',
     './agent/session/agent-delegation-event-persistence',
     './agent/session/assistant-message-event-persistence',
+    './agent/session/context-usage-persistence',
     './agent/session/current-session-reads',
     './agent/session/host-agent-execution-persistence',
     './agent/session/legacy-remote-session',
@@ -4953,6 +4977,7 @@ async function harness(
     './agent/session/session-creation-resources',
     './agent/session/session-compaction-control',
     './agent/session/session-event-persistence',
+    './agent/session/subagent-transcript-store',
     './agent/deliverables/final-declaration',
     './agent/session/session-event-payload-projection',
     './agent/wrappers/composition/job-host-scope',
@@ -4966,10 +4991,12 @@ async function harness(
     '../shared/wrapperRunNotice',
     '../shared/wrapperResearchQcTypes',
     '../shared/agentAvatar',
+    '../shared/contextUsageTypes',
     '../shared/presentedFileTypes',
     '../shared/kernel-protocol/deliverable-limits',
     '../shared/planRunTypes',
-    '../shared/kernel-protocol/plan-capabilities'
+    '../shared/kernel-protocol/plan-capabilities',
+    '../shared/sharedReferenceTypes'
   ])
   const mockProcess = {
     platform: process.platform,
@@ -7719,6 +7746,11 @@ const expectedStartupRegistrationOrder = [
   'files:openPath',
   'files:getIcon',
   'resources:readIcon',
+  'resources:listHosts',
+  'resources:inspectHost',
+  'resources:probeHostStorage',
+  'resources:saveHostConfig',
+  'resources:deleteAsset',
   'web-link:preview',
   'files:pickInput',
   'files:pickLocalUpload',
@@ -7754,6 +7786,8 @@ const expectedStartupRegistrationOrder = [
   'agent:stop',
   'agent:steerRun',
   'agent:stopRun',
+  'agent:openSubagentTranscript',
+  'agent:closeSubagentTranscript',
   'planRuns:list',
   'planRuns:get',
   'planRuns:getPendingReplan',

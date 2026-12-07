@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync
@@ -49,9 +50,35 @@ test('buildRemoteStorageProbeScript is strictly O(1) with no find command and wr
   assert.ok(script.includes('/data/projects/rnaseq'))
 })
 
+/**
+ * Creates a temporary directory whose canonical path does not match volatile-storage
+ * heuristics (`scratch` or `/tmp`), so probe tests remain deterministic on Linux and
+ * under isolated CI test runners where `TMPDIR` points to `.../tmp`.
+ */
+function createNonVolatileTempDir(t: test.TestContext, prefix: string): string {
+  const candidates = [
+    tmpdir(),
+    process.env.XDG_RUNTIME_DIR,
+    process.env.XDG_CACHE_HOME,
+    process.cwd()
+  ].filter((dir): dir is string => Boolean(dir))
+
+  for (const base of candidates) {
+    try {
+      const realBase = realpathSync(base)
+      if (/scratch|\/tmp\b/i.test(realBase)) continue
+      const dir = mkdtempSync(join(realBase, prefix))
+      t.after(() => rmSync(dir, { recursive: true, force: true }))
+      return dir
+    } catch {
+      // Try next writable non-volatile base directory.
+    }
+  }
+  throw new Error(`Could not create a non-volatile temporary directory for ${prefix}`)
+}
+
 test('buildRemoteStorageProbeScript executes cleanly under /bin/sh, cleans up probe files, and detects group hints and read-only roots', (t) => {
-  const root = mkdtempSync(join(tmpdir(), 'phi-storage-probe-sh-'))
-  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const root = createNonVolatileTempDir(t, 'phi-storage-probe-sh-')
 
   const workDir = join(root, 'work')
   const homeDir = join(root, 'home')
@@ -204,8 +231,7 @@ test('probeRemoteStorage executes script via session.exec and probeLocalStorage 
   assert.equal(remoteResult.candidates[0]?.sharedFs, true)
   assert.equal(remoteResult.candidates[0]?.recommended, true)
 
-  const localRoot = mkdtempSync(join(tmpdir(), 'phi-local-probe-'))
-  t.after(() => rmSync(localRoot, { recursive: true, force: true }))
+  const localRoot = createNonVolatileTempDir(t, 'phi-local-probe-')
   const agentDir = join(localRoot, 'agent')
   const extraDir = join(localRoot, 'external-disk')
   mkdirSync(agentDir, { recursive: true })

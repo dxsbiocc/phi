@@ -224,7 +224,7 @@ test('wrapper view run history shows state and links to the output directory', (
   assert.match(markup, /Open output directory/)
 })
 
-test('remote run history opens its scoped directory and primary report without local reveal', () => {
+test('remote run history opens its scoped output and run directories without local reveal', () => {
   const remoteRun = sampleRun({
     executor: 'remote-background',
     outDir: '/scratch/results-a',
@@ -254,14 +254,14 @@ test('remote run history opens its scoped directory and primary report without l
   })
   assert.match(markup, /SSH cluster-a/)
   assert.match(markup, /Open output directory/)
-  assert.match(markup, /View report/)
+  assert.match(markup, /View run files/)
   const older = renderView({
     runs: [
       sampleRun({ ...remoteRun, remote: { host: 'cluster-a', runDir: remoteRun.remote!.runDir } })
     ]
   })
   assert.match(older, /This older run has no remote result authorization information/)
-  assert.doesNotMatch(older, /View report/)
+  assert.doesNotMatch(older, /View run files/)
 })
 
 test('wrapper view run history exposes a reproducibility export action', () => {

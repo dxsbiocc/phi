@@ -986,12 +986,14 @@ test('wrapper_run tells the agent whether the conversation will be woken when th
 
 // ── per-run resources ─────────────────────────────────────────────────────
 
-/** The stand-in nextflow, also recording its argv, the -c config it got and its env. */
+/** The stand-in nextflow, also recording its argv, all -c configs it got and its env. */
 const RECORDING_NEXTFLOW = FAKE_NEXTFLOW.replace(
   'const args = process.argv.slice(2)\n',
   'const args = process.argv.slice(2)\n' +
-    "const ci = args.indexOf('-c')\n" +
-    "fs.writeFileSync(process.env.FAKE_NF_RECORD, JSON.stringify({ args, config: ci >= 0 ? fs.readFileSync(args[ci + 1], 'utf8') : null, noVersionCheck: process.env.NXF_DISABLE_CHECK_LATEST }))\n"
+    'const configs = []\n' +
+    "for (let i = 0; i < args.length; i += 1) { if (args[i] === '-c' && args[i + 1]) configs.push({ name: path.basename(args[i + 1]), content: fs.readFileSync(args[i + 1], 'utf8') }) }\n" +
+    "const resourceConfig = configs.find((c) => c.name === 'resources.config')?.content ?? null\n" +
+    'fs.writeFileSync(process.env.FAKE_NF_RECORD, JSON.stringify({ args, configs, config: resourceConfig, noVersionCheck: process.env.NXF_DISABLE_CHECK_LATEST }))\n'
 )
 
 test('wrapper_run resources reach Nextflow as a run config and are kept on the run record', async () => {
@@ -1091,8 +1093,18 @@ test('a run without resources passes no extra config, and invalid resources star
       const m = manager(sb)
       const { runId } = await startJob(m, sb)
       assert.equal((await m.wait(runId, 20_000))?.state, 'completed')
-      const call = JSON.parse(readFileSync(recordPath, 'utf-8')) as { args: string[] }
-      assert.equal(call.args.includes('-c'), false)
+      const call = JSON.parse(readFileSync(recordPath, 'utf-8')) as {
+        args: string[]
+        configs: Array<{ name: string; content: string }>
+        config: string | null
+      }
+      assert.equal(call.config, null)
+      assert.equal(
+        call.configs.some(
+          (c) => c.name === 'resources.config' || /withName: '\.\*'/.test(c.content)
+        ),
+        false
+      )
       assert.equal(readWrapperRun(runId, sb.agentDir)?.resources, undefined)
 
       const before = listWrapperRuns(sb.agentDir).length
