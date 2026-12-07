@@ -1,9 +1,13 @@
-import type { KernelEventFrame } from '../../../shared/kernel-protocol'
+import {
+  KERNEL_EVENT_CONTROLLER_SUPERSEDED,
+  type KernelEventFrame
+} from '../../../shared/kernel-protocol'
 import { reportConnection } from '../connection-events'
 import type { PhiHostRequestHandler, PhiSessionCreateParams } from './types'
 import { subscribeReportingReplayGap } from './kernel-client'
 import type { KernelSessionFactory } from './kernel-session-factory'
 import {
+  KernelEngineError,
   engineError,
   pendingRun,
   record,
@@ -36,7 +40,8 @@ const NON_RETRYABLE_RECONNECT_CODES = new Set<string>([
   'AUTH_REQUIRED',
   'PROTOCOL_MISMATCH',
   'VERSION_UNSUPPORTED',
-  'INVALID_PARAMS'
+  'INVALID_PARAMS',
+  'NOT_CONTROLLER'
 ])
 
 function isNonRetryableReconnectError(error: unknown): boolean {
@@ -77,6 +82,7 @@ export class KernelExecutionHost {
   private recovering?: Promise<void>
   private cleanup: Array<() => void> = []
   private stopped = false
+  private superseded = false
   private lastSeq = 0
   private kernelInstanceId?: string
   private launchParams?: PhiSessionCreateParams
@@ -165,6 +171,7 @@ export class KernelExecutionHost {
   private connect(params: PhiSessionCreateParams): Promise<KernelSessionConnection> {
     if (this.connection) return Promise.resolve(this.connection)
     if (this.connecting) return this.connecting
+    this.superseded = false
     this.launchParams = structuredClone(params)
     const configured = new WeakSet<object>()
     const configureClient = (client: KernelSessionClient): void => {
@@ -194,13 +201,16 @@ export class KernelExecutionHost {
         this.factory.assertConnectionIdentity(params, connection)
         this.connection = connection
         reportConnection({ layer: 'kernel', change: 'opened', target: this.key })
-        const replayFrom =
-          this.kernelInstanceId === connection.greeting.kernelInstanceId ? this.lastSeq : 0
+        const sameInstance = this.kernelInstanceId === connection.greeting.kernelInstanceId
+        const replayFrom = sameInstance ? this.lastSeq : 0
         if (replayFrom === 0) this.lastSeq = 0
         this.kernelInstanceId = connection.greeting.kernelInstanceId
         // reopenHostSessions below rebuilds every session from a snapshot, which covers a gap.
-        await subscribeReportingReplayGap(connection.client, replayFrom)
-        await this.factory.reopenHostSessions(this, connection.client)
+        const replayGap = await subscribeReportingReplayGap(connection.client, replayFrom)
+        await this.factory.reopenHostSessions(this, connection.client, {
+          sameInstance,
+          replayGap
+        })
         return connection
       })
       .catch((error) => {
@@ -233,8 +243,27 @@ export class KernelExecutionHost {
 
   private onClose(client: KernelSessionClient): void {
     if (!this.isCurrent(client)) return
-    reportConnection({ layer: 'kernel', change: 'closed', target: this.key, reason: 'lost' })
+    const wasSuperseded = this.superseded
+    this.superseded = false
+    reportConnection({
+      layer: 'kernel',
+      change: 'closed',
+      target: this.key,
+      reason: wasSuperseded ? 'superseded' : 'lost'
+    })
     this.clearConnection()
+    if (wasSuperseded) {
+      if (!this.shouldAbortRecovery()) {
+        this.factory.interruptHost(
+          this.key,
+          new KernelEngineError(
+            'NOT_CONTROLLER',
+            'Another connection took over this remote kernel instance.'
+          )
+        )
+      }
+      return
+    }
     if (this.shouldAbortRecovery() || !this.launchParams) return
     this.startRecovery(this.launchParams)
   }
@@ -304,6 +333,10 @@ export class KernelExecutionHost {
   }
 
   private onEvent(event: KernelEventFrame): void {
+    if (event.type === KERNEL_EVENT_CONTROLLER_SUPERSEDED) {
+      this.superseded = true
+      return
+    }
     this.lastSeq = Math.max(this.lastSeq, event.seq)
     const payload = record(event.payload)
     if (event.type === 'run.completed' && payload) {

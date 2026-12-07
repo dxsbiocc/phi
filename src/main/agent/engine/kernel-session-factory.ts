@@ -766,39 +766,59 @@ export class KernelSessionFactory implements RoutedSessionFactory {
     this.options.onDiagnostic?.(error)
   }
 
-  async reopenHostSessions(host: KernelExecutionHost, client: KernelSessionClient): Promise<void> {
+  async reopenHostSessions(
+    host: KernelExecutionHost,
+    client: KernelSessionClient,
+    options?: { readonly sameInstance?: boolean; readonly replayGap?: boolean }
+  ): Promise<void> {
     const bindings = [...this.bindingsByLogical.values()].filter(
       (binding) => binding.hostKey === host.key && !binding.disposed
     )
     for (const binding of bindings) {
-      const result = record(
-        await client.request('session.open', {
-          sessionId: binding.kernelSessionId,
-          resources: binding.resources
-        })
-      )
-      if (stringValue(result?.sessionId) !== binding.kernelSessionId) {
-        throw new TypeError('Kernel reopened a different session.')
+      let snapshot: JsonValue | undefined
+      if (options?.sameInstance) {
+        try {
+          snapshot = await client.request(
+            'session.snapshot',
+            {},
+            { sessionId: binding.kernelSessionId }
+          )
+        } catch (error) {
+          if (!host.isCurrent(client)) throw error
+          // Fall back to full reopen + resource sync if the session is no longer loaded in memory.
+          snapshot = undefined
+        }
       }
-      const synced = await host
-        .currentConnection()
-        ?.syncSessionResources?.(
-          binding.kernelSessionId,
-          binding.params,
-          new AbortController().signal
+      if (snapshot === undefined) {
+        const result = record(
+          await client.request('session.open', {
+            sessionId: binding.kernelSessionId,
+            resources: binding.resources
+          })
         )
-      binding.enabledSkillNames =
-        synced?.enabledSkillNames ??
-        discoverLocalEnabledSkillNames(
-          binding.params.cwd,
-          binding.params.agentDir,
-          binding.params.resourceOptions?.noSkills === true || Boolean(binding.params.noTools)
+        if (stringValue(result?.sessionId) !== binding.kernelSessionId) {
+          throw new TypeError('Kernel reopened a different session.')
+        }
+        const synced = await host
+          .currentConnection()
+          ?.syncSessionResources?.(
+            binding.kernelSessionId,
+            binding.params,
+            new AbortController().signal
+          )
+        binding.enabledSkillNames =
+          synced?.enabledSkillNames ??
+          discoverLocalEnabledSkillNames(
+            binding.params.cwd,
+            binding.params.agentDir,
+            binding.params.resourceOptions?.noSkills === true || Boolean(binding.params.noTools)
+          )
+        snapshot = await client.request(
+          'session.snapshot',
+          {},
+          { sessionId: binding.kernelSessionId }
         )
-      const snapshot = await client.request(
-        'session.snapshot',
-        {},
-        { sessionId: binding.kernelSessionId }
-      )
+      }
       host.settleRunFromSnapshot(snapshot)
       binding.state = stateFromKernel(snapshot, binding)
       binding.sink.state(structuredClone(binding.state))

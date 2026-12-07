@@ -70,6 +70,31 @@ export interface AppRemoteSessionRoutingOptions {
 export interface AppRemoteSessionRoutingDependencies {
   resolveBinding?: typeof resolveRemoteWorkspaceHostBinding
   openWorkspace?: typeof openRemoteRuntimeWorkspace
+  getProject?: (projectId: string) => Project | undefined
+  openModelProxy?: (
+    params: import('./engine/types').PhiSessionCreateParams,
+    target: {
+      remote: NonNullable<import('./engine/types').PhiSessionCreateParams['remoteProject']>
+      binding: ReturnType<typeof resolveRemoteWorkspaceHostBinding>
+      session: Awaited<
+        ReturnType<ReturnType<typeof resolveRemoteWorkspaceHostBinding>['config']['connect']>
+      >
+    },
+    signal: AbortSignal
+  ) => Promise<{
+    gateway: {
+      localPort: number
+      bearerToken: string
+      models: import('../../shared/kernel-protocol').ModelAccessConfigureParams['models']
+      cursor?: { localPort: number; bearerToken: string }
+      closed?: Promise<void>
+      close(): Promise<void>
+    }
+    tunnel: import('./wrappers/remote-ssh-session').RemoteReverseTunnel
+    cursorTunnel: import('./wrappers/remote-ssh-session').RemoteReverseTunnel | undefined
+  }>
+  launchRemoteKernel?: typeof import('./engine/kernel-client/remote').launchRemoteKernel
+  reattachRemoteKernel?: typeof import('./engine/kernel-client/remote').reattachRemoteKernel
 }
 
 export function installAppRemoteSessionRouting(

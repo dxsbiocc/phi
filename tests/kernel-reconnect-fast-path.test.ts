@@ -1,0 +1,486 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { PassThrough } from 'node:stream'
+import { createInterface } from 'node:readline'
+
+import { KernelProtocolCore, type FrameTransport } from '../src/kernel/protocol'
+import { createAppKernelSessionLaunchers } from '../src/main/agent/app-kernel-session-launchers'
+import {
+  reattachRemoteKernel,
+  type LaunchedRemoteKernel,
+  type LaunchRemoteKernelOptions,
+  type ReattachRemoteKernelOptions
+} from '../src/main/agent/engine/kernel-client/remote'
+import { KernelSessionFactory } from '../src/main/agent/engine/kernel-session-factory'
+import type {
+  KernelSessionClient,
+  KernelSessionConnection
+} from '../src/main/agent/engine/kernel-session-support'
+import type { PhiSessionCreateParams } from '../src/main/agent/engine/types'
+import { remoteHelperReadyMarkerSha256 } from '../src/main/agent/remote-helper-marker'
+import type { RemoteStdioProcess } from '../src/main/agent/wrappers/remote-ssh-session'
+import type { JsonValue, KernelHelloResult } from '../src/shared/kernel-protocol'
+
+const helperMarker = {
+  schema: 1,
+  kind: 'remote-helper',
+  version: '0.4.0',
+  sha256: 'b'.repeat(64)
+} as const
+
+function fakeLaunchedRemote(id: string): LaunchedRemoteKernel {
+  const greeting: KernelHelloResult = {
+    protocol: { major: 1, minor: 2 },
+    kernel: { version: '0.2.13', ompVersion: '18.10.3' },
+    kernelInstanceId: id,
+    controllerGeneration: 1,
+    capabilities: [],
+    lastSeq: 0,
+    runtime: { home: '/srv/phi/home', agentDir: '/srv/phi/agent' }
+  }
+  return {
+    client: {
+      request: async () => ({ reloaded: true }),
+      subscribe: async () => ({ subscribed: true, lastSeq: 0 }),
+      onEvent: () => () => undefined,
+      onClose: () => () => undefined,
+      registerHostHandler: () => () => undefined
+    } as never,
+    greeting,
+    attach: { state: 'attached' },
+    helper: {
+      managedRoot: '/srv/phi-helper',
+      remotePath: '/srv/phi-helper/0.4.0/phi-helper',
+      remoteDirectory: '/srv/phi-helper/0.4.0',
+      readyMarkerPath: '/srv/phi-helper/0.4.0/.phi-ready.json',
+      markerIdentity: helperMarker,
+      readyMarkerSha256: remoteHelperReadyMarkerSha256(helperMarker)
+    },
+    deployment: {
+      phiVersion: '0.2.13',
+      kernelSha256: 'a'.repeat(64),
+      runtimeRoot: '/srv/phi-runtime',
+      executablePath: '/srv/phi-runtime/kernel/0.2.13/phi-kernel',
+      nativePath: '/srv/phi-runtime/kernel/0.2.13/native.node',
+      homePath: '/srv/phi/home',
+      agentDir: '/srv/phi/agent',
+      profile: { os: 'linux', arch: 'x64', libc: 'glibc', variant: 'modern' },
+      variant: 'modern',
+      reused: true,
+      remoteCommandCount: 1
+    },
+    profile: { os: 'linux', arch: 'x64', libc: 'glibc', variant: 'modern' },
+    homePath: '/srv/phi/home',
+    agentDir: '/srv/phi/agent',
+    readyMs: 12,
+    remoteCommandCount: 1,
+    close: async () => undefined
+  }
+}
+
+function fakeRemoteParams(overrides: Partial<PhiSessionCreateParams> = {}): PhiSessionCreateParams {
+  return {
+    sessionId: 'logical-remote-1',
+    phiSessionId: 'phi-remote-1',
+    cwd: '/srv/project',
+    agentDir: '/tmp/phi-agent',
+    model: { provider: 'openai', id: 'gpt-4.1', name: 'GPT-4.1', reasoning: false },
+    sessionManager: { kind: 'memory' },
+    noTools: true,
+    resourceOptions: { noSkills: true },
+    remoteProject: {
+      phiSessionId: 'phi-remote-1',
+      projectId: 'proj-ssh-1',
+      location: {
+        kind: 'ssh',
+        hostProfileId: 'host-profile-1',
+        remoteRoot: '/srv/project',
+        canonicalRoot: '/srv/project'
+      }
+    },
+    ...overrides
+  }
+}
+
+function createLauncherHarness(options?: {
+  bindingCacheKey?: () => string
+  reattachImpl?: (opts: ReattachRemoteKernelOptions) => Promise<LaunchedRemoteKernel>
+}) {
+  let openWorkspaceCalls = 0
+  let launchCalls = 0
+  let reattachCalls = 0
+  let proxyClosedCount = 0
+  let sessionClosedCount = 0
+  const launchHellos: Array<LaunchRemoteKernelOptions['hello']> = []
+  const reattachOptions: ReattachRemoteKernelOptions[] = []
+
+  const sshProject = {
+    id: 'proj-ssh-1',
+    name: 'Remote Project',
+    path: '/tmp/anchor',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    location: {
+      kind: 'ssh' as const,
+      hostProfileId: 'host-profile-1',
+      remoteRoot: '/srv/project',
+      canonicalRoot: '/srv/project'
+    }
+  }
+
+  const launchers = createAppKernelSessionLaunchers(
+    {
+      runners: { reportRemoteKernelDeployment: () => undefined } as never,
+      appPaths: () => ({
+        appPath: '/app',
+        resourcesPath: '/resources',
+        isPackaged: false,
+        version: '0.2.13'
+      }),
+      configuredRoot: () => '/srv/phi-runtime'
+    },
+    {
+      getProject: (id) => (id === 'proj-ssh-1' ? (sshProject as never) : undefined),
+      resolveBinding: () => ({
+        sessionId: 'phi-remote-1',
+        projectId: 'proj-ssh-1',
+        hostAlias: 'gpu-box',
+        remoteRoot: '/srv/project',
+        canonicalRoot: '/srv/project',
+        cacheKey: options?.bindingCacheKey?.() ?? 'binding-v1',
+        config: {
+          remoteRoot: '/srv/project',
+          canonicalRoot: '/srv/project',
+          connect: async () =>
+            ({
+              openStdio: async () => ({}) as never,
+              openReverseTunnel: async () => ({}) as never,
+              close: async () => {
+                sessionClosedCount += 1
+              }
+            }) as never
+        }
+      }),
+      openWorkspace: async () => {
+        openWorkspaceCalls += 1
+        return {
+          projectHost: {} as never,
+          runtimeHost: {} as never,
+          projectRoot: '/srv/project',
+          runtimeRoot: '/srv/phi-runtime',
+          execWithInput: async () => ({ stdout: '', stderr: '', code: 0, signal: null, truncated: false }),
+          close: async () => undefined
+        }
+      },
+      openModelProxy: async () => ({
+        gateway: {
+          localPort: 41001,
+          bearerToken: 'a'.repeat(43),
+          models: [],
+          close: async () => {
+            proxyClosedCount += 1
+          }
+        },
+        tunnel: {
+          remotePort: 51001,
+          closed: new Promise<void>(() => undefined),
+          close: async () => {
+            proxyClosedCount += 1
+          }
+        },
+        cursorTunnel: undefined
+      }),
+      launchRemoteKernel: async (opts) => {
+        launchCalls += 1
+        launchHellos.push(opts.hello)
+        return fakeLaunchedRemote(`kernel-full-${launchCalls}`)
+      },
+      reattachRemoteKernel: async (opts) => {
+        reattachCalls += 1
+        reattachOptions.push(opts)
+        if (options?.reattachImpl) {
+          return (await options.reattachImpl(opts)) as never
+        }
+        return fakeLaunchedRemote('kernel-full-1') as never
+      }
+    }
+  )
+
+  return {
+    launchers,
+    stats: () => ({
+      openWorkspaceCalls,
+      launchCalls,
+      reattachCalls,
+      proxyClosedCount,
+      sessionClosedCount,
+      launchHellos,
+      reattachOptions
+    })
+  }
+}
+
+test('app remote launcher uses takeover on cold launch and fast reattach path on reconnect', async () => {
+  const harness = createLauncherHarness()
+  const params = fakeRemoteParams()
+  const context = {
+    hostCapabilities: ['desktop.openPath'],
+    afterSeq: 0,
+    configureClient: () => undefined
+  }
+
+  // 1. Cold launch: opens workspace, runs launchRemoteKernel with takeover: true even when afterSeq === 0.
+  const first = await harness.launchers.launchRemote(params, context, new AbortController().signal)
+  assert.equal(harness.stats().openWorkspaceCalls, 1)
+  assert.equal(harness.stats().launchCalls, 1)
+  assert.equal(harness.stats().reattachCalls, 0)
+  assert.equal(harness.stats().launchHellos[0]?.takeover, true)
+  await first.close()
+
+  // 2. Reconnect: hits fast reattachRemoteKernel path with skipSubscribe: true and skips openWorkspace.
+  const second = await harness.launchers.launchRemote(
+    params,
+    { ...context, afterSeq: 5 },
+    new AbortController().signal
+  )
+  assert.equal(harness.stats().openWorkspaceCalls, 1, 'fast reattach must skip openWorkspace')
+  assert.equal(harness.stats().launchCalls, 1, 'fast reattach must skip full launchRemoteKernel')
+  assert.equal(harness.stats().reattachCalls, 1)
+  assert.equal(harness.stats().reattachOptions[0]?.skipSubscribe, true)
+  assert.equal(harness.stats().reattachOptions[0]?.lastSeen, 5)
+
+  // 3. Calling syncSessionResources on a fast-reattached connection lazily opens the workspace.
+  await second.syncSessionResources?.('k-session-1', params, new AbortController().signal)
+  assert.equal(harness.stats().openWorkspaceCalls, 2, 'workspace opens lazily only when needed')
+  await second.close()
+})
+
+test('app remote launcher clears cache, cleans up resources, and falls back to cold launch when fast reattach fails', async () => {
+  const harness = createLauncherHarness({
+    reattachImpl: async () => {
+      throw new Error('remote helper missing after server reboot')
+    }
+  })
+  const params = fakeRemoteParams()
+  const context = {
+    hostCapabilities: [],
+    afterSeq: 0,
+    configureClient: () => undefined
+  }
+
+  const first = await harness.launchers.launchRemote(params, context, new AbortController().signal)
+  await first.close()
+
+  const beforeCloseCounts = {
+    proxy: harness.stats().proxyClosedCount,
+    session: harness.stats().sessionClosedCount
+  }
+
+  const recovered = await harness.launchers.launchRemote(
+    params,
+    { ...context, afterSeq: 12 },
+    new AbortController().signal
+  )
+  assert.equal(harness.stats().reattachCalls, 1, 'must attempt fast reattach first')
+  assert.equal(harness.stats().launchCalls, 2, 'must fall back to full launchRemoteKernel')
+  assert.equal(harness.stats().openWorkspaceCalls, 2, 'fallback must re-open remote workspace')
+  assert.ok(
+    harness.stats().proxyClosedCount > beforeCloseCounts.proxy,
+    'failed fast reattach must close its half-open proxy and tunnel'
+  )
+  assert.ok(
+    harness.stats().sessionClosedCount > beforeCloseCounts.session,
+    'failed fast reattach must close its SSH session'
+  )
+  assert.equal(recovered.greeting.kernelInstanceId, 'kernel-full-2')
+  await recovered.close()
+})
+
+test('app remote launcher invalidates fast reattach cache when binding hash changes', async () => {
+  let cacheKey = 'binding-v1'
+  const harness = createLauncherHarness({ bindingCacheKey: () => cacheKey })
+  const params = fakeRemoteParams()
+  const context = { hostCapabilities: [], afterSeq: 0, configureClient: () => undefined }
+
+  const first = await harness.launchers.launchRemote(params, context, new AbortController().signal)
+  await first.close()
+
+  cacheKey = 'binding-v2'
+  const second = await harness.launchers.launchRemote(params, context, new AbortController().signal)
+  assert.equal(harness.stats().reattachCalls, 0, 'binding hash mismatch must bypass fast reattach')
+  assert.equal(harness.stats().launchCalls, 2)
+  await second.close()
+})
+
+test('reattachRemoteKernel with skipSubscribe: true skips redundant events.subscribe round-trip', async () => {
+  let subscribeCalls = 0
+  const core = new KernelProtocolCore({
+    kernelVersion: '0.2.13',
+    ompVersion: '18.10.3',
+    kernelInstanceId: 'stable-kernel',
+    disconnectPolicy: 'wait-for-reconnect',
+    handlers: {
+      'events.subscribe': () => {
+        subscribeCalls += 1
+        return { subscribed: true, lastSeq: 0 }
+      }
+    }
+  })
+
+  const makeProcess = (): RemoteStdioProcess => {
+    const stdin = new PassThrough()
+    const stdout = new PassThrough()
+    const stderr = new PassThrough()
+    let finish!: () => void
+    const closed = new Promise<{ code: number | null; signal: string | null }>((resolve) => {
+      finish = () => resolve({ code: 0, signal: null })
+    })
+    const lines = createInterface({ input: stdin, crlfDelay: Infinity })
+    const lineListeners = new Set<(line: string) => void>()
+    const closeListeners = new Set<() => void>()
+    const transport: FrameTransport = {
+      send: (line) => stdout.write(line),
+      onLine: (cb) => lineListeners.add(cb),
+      onClose: (cb) => closeListeners.add(cb)
+    }
+    lines.on('line', (line) => {
+      for (const listener of lineListeners) listener(line)
+    })
+    lines.once('close', () => {
+      for (const listener of closeListeners) listener()
+      stdout.end()
+      stderr.end()
+      finish()
+    })
+    core.attachTransport(transport, { trusted: true })
+    queueMicrotask(() => stderr.write('PHI_HELPER_ATTACH_STATUS={"state":"attached"}\n'))
+    return {
+      stdin,
+      stdout,
+      stderr,
+      closed,
+      close: async () => {
+        stdin.end()
+        await closed
+      }
+    }
+  }
+
+  const previous = fakeLaunchedRemote('stable-kernel')
+  const reattached = await reattachRemoteKernel({
+    session: { openStdio: async () => makeProcess() },
+    previous,
+    lastSeen: 0,
+    skipSubscribe: true
+  })
+
+  assert.equal(reattached.greeting.kernelInstanceId, 'stable-kernel')
+  assert.equal(reattached.snapshotRequired, false)
+  assert.equal(subscribeCalls, 0, 'skipSubscribe: true must not send events.subscribe')
+  await reattached.close()
+})
+
+test('KernelSessionFactory.reopenHostSessions skips session.open and syncSessionResources on same-instance reconnect, and falls back when snapshot fails', async () => {
+  const calls: string[] = []
+  let syncCalls = 0
+  let failFirstSnapshot = false
+
+  const makeClient = (label: string): KernelSessionClient => ({
+    request: async (method) => {
+      calls.push(`${label}:${method}`)
+      if (method === 'session.create') {
+        return { sessionId: 'ks-1' } as JsonValue
+      }
+      if (method === 'session.open') {
+        return { sessionId: 'ks-1' } as JsonValue
+      }
+      if (method === 'session.snapshot') {
+        if (failFirstSnapshot) {
+          failFirstSnapshot = false
+          throw new Error('session not loaded')
+        }
+        return { sessionId: 'ks-1', messages: [], cwd: '/srv/project' } as JsonValue
+      }
+      return {} as JsonValue
+    },
+    subscribe: async () => ({ subscribed: true, lastSeq: 0 }),
+    onEvent: () => () => undefined,
+    onClose: () => () => undefined,
+    registerHostHandler: () => () => undefined
+  })
+
+  let instanceId = 'kernel-inst-1'
+  let launchIndex = 0
+  let closeTrigger: (() => void) | undefined
+
+  const factory = new KernelSessionFactory({
+    launchRemote: async () => {
+      launchIndex += 1
+      const label = `c${launchIndex}`
+      const closeListeners = new Set<() => void>()
+      const baseClient = makeClient(label)
+      const client: KernelSessionClient = {
+        ...baseClient,
+        onClose: (listener) => {
+          closeListeners.add(listener)
+          return () => closeListeners.delete(listener)
+        }
+      }
+      closeTrigger = () => {
+        for (const listener of [...closeListeners]) listener()
+      }
+      const connection: KernelSessionConnection = {
+        client,
+        greeting: {
+          protocol: { major: 1, minor: 2 },
+          kernel: { version: '0.2.13', ompVersion: '18.10.3' },
+          kernelInstanceId: instanceId,
+          controllerGeneration: launchIndex,
+          capabilities: [],
+          lastSeq: 0,
+          runtime: { home: '/srv/phi/home', agentDir: '/srv/phi/agent' }
+        },
+        runtimeRoot: '/srv/phi-runtime',
+        syncSessionResources: async () => {
+          syncCalls += 1
+          return { enabledSkillNames: [] }
+        },
+        close: async () => undefined
+      }
+      return connection
+    }
+  })
+
+  const driver = await factory.create(
+    fakeRemoteParams({ phiSessionId: undefined }),
+    new AbortController().signal,
+    { event: () => undefined, state: () => undefined }
+  )
+  assert.equal(syncCalls, 1, 'initial create syncs session resources once')
+  calls.length = 0
+
+  // 1. Same-instance reconnect: should run only session.snapshot (skipping session.open & syncSessionResources).
+  closeTrigger?.()
+  await new Promise<void>((resolve) => setTimeout(resolve, 20))
+  assert.deepEqual(calls, ['c2:session.snapshot'])
+  assert.equal(syncCalls, 1, 'same-instance reconnect must skip syncSessionResources')
+
+  // 2. Same-instance reconnect where session.snapshot throws: must fall back to session.open + syncSessionResources + session.snapshot.
+  calls.length = 0
+  failFirstSnapshot = true
+  closeTrigger?.()
+  await new Promise<void>((resolve) => setTimeout(resolve, 20))
+  assert.deepEqual(calls, ['c3:session.snapshot', 'c3:session.open', 'c3:session.snapshot'])
+  assert.equal(syncCalls, 2, 'snapshot failure fallback must re-sync session resources')
+
+  // 3. New kernel instance reconnect (kernel restarted): must run session.open + syncSessionResources + session.snapshot directly.
+  calls.length = 0
+  instanceId = 'kernel-inst-2'
+  closeTrigger?.()
+  await new Promise<void>((resolve) => setTimeout(resolve, 20))
+  assert.deepEqual(calls, ['c4:session.open', 'c4:session.snapshot'])
+  assert.equal(syncCalls, 3, 'new kernel instance must run full session.open + syncSessionResources')
+
+  await driver.dispose()
+  await factory.stop()
+})

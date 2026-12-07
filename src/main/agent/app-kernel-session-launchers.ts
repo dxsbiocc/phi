@@ -25,7 +25,11 @@ import {
   localKernelBuildTarget,
   type LocalKernelPackageTarget
 } from './engine/kernel-client/local-package'
-import { launchRemoteKernel } from './engine/kernel-client/remote'
+import {
+  launchRemoteKernel,
+  reattachRemoteKernel,
+  type LaunchedRemoteKernel
+} from './engine/kernel-client/remote'
 import {
   createDesktopModelAccessOwner,
   type DesktopModelAccessOwner
@@ -217,7 +221,7 @@ async function openRemoteTarget(
 ): Promise<RemoteTarget> {
   const remote = params.remoteProject
   if (!remote) throw new Error('Remote kernel launch requires a trusted SSH project.')
-  const project = getProject(remote.projectId)
+  const project = (dependencies.getProject ?? getProject)(remote.projectId)
   if (!project || project.location.kind !== 'ssh') {
     throw new Error('Remote kernel project is unavailable.')
   }
@@ -354,16 +358,284 @@ function remoteHistoryPlan(
   })
 }
 
+type CachedRemoteLaunch = {
+  readonly bindingHash: string
+  readonly runtimeRoot: string
+  readonly previous: LaunchedRemoteKernel
+}
+
+function buildRemoteKernelConnection(input: {
+  launched: LaunchedRemoteKernel
+  proxy: RemoteModelProxy
+  remote: NonNullable<PhiSessionCreateParams['remoteProject']>
+  binding: ReturnType<typeof resolveRemoteWorkspaceHostBinding>
+  session: RemoteTarget['session']
+  runtimeRoot: string
+  ensureWorkspace: (signal: AbortSignal) => Promise<Awaited<ReturnType<typeof openRemoteRuntimeWorkspace>>>
+  closeWorkspace: () => Promise<void> | undefined
+  active: Set<() => Promise<void>>
+  notifySkillSync: ReturnType<typeof createRemoteSkillSyncNotifier>
+  signal: AbortSignal
+}): KernelSessionConnection {
+  const close = async (): Promise<void> => {
+    input.active.delete(close)
+    await Promise.allSettled([
+      input.launched.close(),
+      input.proxy.tunnel.close(),
+      input.proxy.cursorTunnel?.close(),
+      input.proxy.gateway.close(),
+      input.session.close(),
+      input.closeWorkspace()
+    ])
+  }
+  input.active.add(close)
+  // A dropped forward or lease would leave the kernel calling a dead port; ending the connection
+  // lets the execution host reconnect with fresh ones.
+  for (const ended of [
+    input.proxy.tunnel.closed,
+    input.proxy.cursorTunnel?.closed,
+    input.proxy.gateway.closed
+  ]) {
+    void ended?.then(() => input.launched.close()).catch(() => undefined)
+  }
+  return {
+    client: input.launched.client,
+    greeting: input.launched.greeting,
+    configuredBeforeHello: true,
+    runtimeRoot: input.runtimeRoot,
+    planHistory: async (candidate) =>
+      remoteHistoryPlan(
+        {
+          remote: input.remote,
+          binding: input.binding,
+          workspace: await input.ensureWorkspace(input.signal),
+          session: input.session
+        },
+        input.signal,
+        candidate
+      ),
+    syncSessionResources: async (sessionId, candidate, syncSignal, syncOptions) => {
+      const workspace = await input.ensureWorkspace(syncSignal)
+      const remote = candidate.remoteProject ?? input.remote
+      const noTools = candidate.noTools === 'all' || candidate.noTools === true
+      const noSkills = candidate.resourceOptions?.noSkills === true || noTools
+      const staged = await stageRemoteKernelSkills({
+        agentDir: candidate.agentDir,
+        workspace,
+        remoteProject: {
+          sessionId: remote.phiSessionId,
+          projectId: remote.projectId,
+          cwd: remote.location.canonicalRoot
+        },
+        noSkills,
+        signal: syncSignal
+      })
+      let reloadedAgents: JsonValue | undefined
+      if (syncOptions?.reloadAgents && !noTools) {
+        try {
+          const scan = await loadRemoteAgentCatalog({
+            sessionId: remote.phiSessionId,
+            projectId: remote.projectId,
+            cwd: remote.location.canonicalRoot,
+            agentDir: candidate.agentDir,
+            bundledDir: getBundledAgentsDir()
+          })
+          reloadedAgents = jsonSafeResourceSnapshot(scan.agents) as unknown as JsonValue
+        } catch (error) {
+          syncSignal.throwIfAborted()
+          writeAppLog({
+            level: 'warn',
+            event: 'remote_kernel_agent_rescan_failed',
+            metadata: { message: error instanceof Error ? error.message : String(error) }
+          })
+        }
+      }
+      const capabilityCatalog =
+        !noTools && candidate.agentDir
+          ? (jsonSafeResourceSnapshot(
+              buildCapabilityCatalogSnapshot(candidate.agentDir)
+            ) as unknown as JsonValue)
+          : undefined
+      if (!noSkills || reloadedAgents !== undefined || capabilityCatalog !== undefined) {
+        await input.launched.client.request(
+          'resources.reload',
+          {
+            cwd: remote.location.canonicalRoot,
+            additionalSkillFiles: staged.skillFiles,
+            ...(reloadedAgents !== undefined ? { phiAgents: reloadedAgents } : {}),
+            ...(capabilityCatalog !== undefined ? { capabilityCatalog } : {})
+          },
+          { sessionId }
+        )
+      }
+      syncSignal.throwIfAborted()
+      input.notifySkillSync(candidate, remote.phiSessionId, staged.syncNotice)
+      return { enabledSkillNames: staged.skillNames }
+    },
+    close
+  }
+}
+
+async function tryFastReattachRemoteKernel(input: {
+  options: AppRemoteSessionRoutingOptions
+  dependencies: AppRemoteSessionRoutingDependencies
+  params: PhiSessionCreateParams
+  context: KernelSessionLaunchContext
+  signal: AbortSignal
+  cached: CachedRemoteLaunch
+}): Promise<
+  | {
+      readonly remote: NonNullable<PhiSessionCreateParams['remoteProject']>
+      readonly binding: ReturnType<typeof resolveRemoteWorkspaceHostBinding>
+      readonly session: RemoteTarget['session']
+      readonly proxy: RemoteModelProxy
+      readonly launched: LaunchedRemoteKernel
+    }
+  | undefined
+> {
+  const remote = input.params.remoteProject
+  if (!remote) return undefined
+  const project = (input.dependencies.getProject ?? getProject)(remote.projectId)
+  if (!project || project.location.kind !== 'ssh') return undefined
+  const binding = (input.dependencies.resolveBinding ?? resolveRemoteWorkspaceHostBinding)({
+    sessionId: remote.phiSessionId,
+    projectId: remote.projectId
+  })
+  if (remoteWorkspaceBindingHash(binding) !== input.cached.bindingHash) return undefined
+
+  let session: RemoteTarget['session'] | undefined
+  let proxy: RemoteModelProxy | undefined
+  let reattached: LaunchedRemoteKernel | undefined
+  try {
+    session = await binding.config.connect()
+    if (!session.openStdio || !session.openReverseTunnel) {
+      await session.close().catch(() => undefined)
+      return undefined
+    }
+    proxy = (await (input.dependencies.openModelProxy ?? openRemoteModelProxy)(
+      input.params,
+      { remote, binding, workspace: undefined as never, session },
+      input.signal
+    )) as RemoteModelProxy
+    const paths = input.options.appPaths()
+    reattached = await (input.dependencies.reattachRemoteKernel ?? reattachRemoteKernel)({
+      session,
+      previous: input.cached.previous,
+      lastSeen: input.context.afterSeq,
+      signal: input.signal,
+      environment: { PHI_KERNEL_ADOPT_ROOTS: input.cached.runtimeRoot },
+      configureClient: input.context.configureClient,
+      onDiagnostic: (text: string) => logKernelDiagnostic('remote', text),
+      hello: {
+        client: { name: 'phi-desktop', version: paths.version ?? '0.0.0' },
+        hostCapabilities: [...input.context.hostCapabilities]
+      },
+      modelAccess: remoteModelAccess(proxy),
+      skipSubscribe: true
+    })
+    return { remote, binding, session, proxy, launched: reattached }
+  } catch (error) {
+    await Promise.allSettled([
+      reattached?.close(),
+      proxy?.tunnel.close(),
+      proxy?.cursorTunnel?.close(),
+      proxy?.gateway.close(),
+      session?.close()
+    ])
+    if (input.signal.aborted) throw error
+    writeAppLog({
+      level: 'warn',
+      event: 'remote_kernel_fast_reattach_fallback',
+      metadata: { message: error instanceof Error ? error.message : String(error) }
+    })
+    return undefined
+  }
+}
+
 async function launchAppRemoteKernel(input: {
   options: AppRemoteSessionRoutingOptions
   notifySkillSync: ReturnType<typeof createRemoteSkillSyncNotifier>
   dependencies: AppRemoteSessionRoutingDependencies
   active: Set<() => Promise<void>>
+  cachedLaunches: Map<string, CachedRemoteLaunch>
   params: PhiSessionCreateParams
   context: KernelSessionLaunchContext
   signal: AbortSignal
 }): Promise<KernelSessionConnection> {
   input.signal.throwIfAborted()
+  const hostProfileId = input.params.remoteProject?.location.hostProfileId
+  const cached = hostProfileId ? input.cachedLaunches.get(hostProfileId) : undefined
+  if (cached && hostProfileId) {
+    const fast = await tryFastReattachRemoteKernel({
+      options: input.options,
+      dependencies: input.dependencies,
+      params: input.params,
+      context: input.context,
+      signal: input.signal,
+      cached
+    })
+    if (fast) {
+      input.cachedLaunches.set(hostProfileId, {
+        bindingHash: cached.bindingHash,
+        runtimeRoot: cached.runtimeRoot,
+        previous: fast.launched
+      })
+      let lazyWorkspace: Awaited<ReturnType<typeof openRemoteRuntimeWorkspace>> | undefined
+      let lazyWorkspacePromise:
+        | Promise<Awaited<ReturnType<typeof openRemoteRuntimeWorkspace>>>
+        | undefined
+      let connectionClosed = false
+      return buildRemoteKernelConnection({
+        launched: fast.launched,
+        proxy: fast.proxy,
+        remote: fast.remote,
+        binding: fast.binding,
+        session: fast.session,
+        runtimeRoot: cached.runtimeRoot,
+        ensureWorkspace: async (syncSignal) => {
+          if (lazyWorkspace) return lazyWorkspace
+          if (!lazyWorkspacePromise) {
+            const project = (input.dependencies.getProject ?? getProject)(fast.remote.projectId)
+            if (!project || project.location.kind !== 'ssh') {
+              throw new Error('Remote kernel project is unavailable.')
+            }
+            lazyWorkspacePromise = (input.dependencies.openWorkspace ?? openRemoteRuntimeWorkspace)(
+              {
+                runtimeSessionId: input.params.sessionId,
+                sessionId: fast.remote.phiSessionId,
+                projectId: fast.remote.projectId,
+                configuredRoot: input.options.configuredRoot(project)
+              },
+              syncSignal,
+              () => fast.binding
+            )
+              .then(async (opened) => {
+                if (connectionClosed) {
+                  await opened.close?.().catch(() => undefined)
+                  throw new Error('Remote kernel connection closed.')
+                }
+                lazyWorkspace = opened
+                return opened
+              })
+              .catch((error) => {
+                lazyWorkspacePromise = undefined
+                throw error
+              })
+          }
+          return lazyWorkspacePromise
+        },
+        closeWorkspace: () => {
+          connectionClosed = true
+          return lazyWorkspace?.close?.()
+        },
+        active: input.active,
+        notifySkillSync: input.notifySkillSync,
+        signal: input.signal
+      })
+    }
+    input.cachedLaunches.delete(hostProfileId)
+  }
+
   const target = await openRemoteTarget(
     input.options,
     input.dependencies,
@@ -373,9 +645,13 @@ async function launchAppRemoteKernel(input: {
   let proxy: RemoteModelProxy | undefined
   let launched: Awaited<ReturnType<typeof launchRemoteKernel>> | undefined
   try {
-    proxy = await openRemoteModelProxy(input.params, target, input.signal)
+    proxy = (await (input.dependencies.openModelProxy ?? openRemoteModelProxy)(
+      input.params,
+      target,
+      input.signal
+    )) as RemoteModelProxy
     const paths = input.options.appPaths()
-    launched = await launchRemoteKernel({
+    launched = await (input.dependencies.launchRemoteKernel ?? launchRemoteKernel)({
       session: target.session,
       runtimeHost: target.workspace.runtimeHost,
       runtimeRoot: target.workspace.runtimeRoot,
@@ -393,92 +669,30 @@ async function launchAppRemoteKernel(input: {
       hello: {
         client: { name: 'phi-desktop', version: paths.version ?? '0.0.0' },
         hostCapabilities: [...input.context.hostCapabilities],
-        ...(input.context.afterSeq > 0 ? { takeover: true } : {})
+        takeover: true
       },
       modelAccess: remoteModelAccess(proxy)
     })
-    const close = async (): Promise<void> => {
-      input.active.delete(close)
-      await Promise.allSettled([
-        launched!.close(),
-        proxy!.tunnel.close(),
-        proxy!.cursorTunnel?.close(),
-        proxy!.gateway.close(),
-        target.session.close(),
-        target.workspace.close?.()
-      ])
+    if (hostProfileId) {
+      input.cachedLaunches.set(hostProfileId, {
+        bindingHash: remoteWorkspaceBindingHash(target.binding),
+        runtimeRoot: target.workspace.runtimeRoot,
+        previous: launched
+      })
     }
-    input.active.add(close)
-    // A dropped forward or lease would leave the kernel calling a dead port; ending the connection
-    // lets the execution host reconnect with fresh ones.
-    for (const ended of [proxy.tunnel.closed, proxy.cursorTunnel?.closed, proxy.gateway.closed]) {
-      void ended?.then(() => launched?.close()).catch(() => undefined)
-    }
-    return {
-      client: launched.client,
-      greeting: launched.greeting,
-      configuredBeforeHello: true,
+    return buildRemoteKernelConnection({
+      launched,
+      proxy,
+      remote: target.remote,
+      binding: target.binding,
+      session: target.session,
       runtimeRoot: launched.deployment.runtimeRoot,
-      planHistory: (candidate) => remoteHistoryPlan(target, input.signal, candidate),
-      syncSessionResources: async (sessionId, candidate, syncSignal, syncOptions) => {
-        const remote = candidate.remoteProject ?? target.remote
-        const noTools = candidate.noTools === 'all' || candidate.noTools === true
-        const noSkills = candidate.resourceOptions?.noSkills === true || noTools
-        const staged = await stageRemoteKernelSkills({
-          agentDir: candidate.agentDir,
-          workspace: target.workspace,
-          remoteProject: {
-            sessionId: remote.phiSessionId,
-            projectId: remote.projectId,
-            cwd: remote.location.canonicalRoot
-          },
-          noSkills,
-          signal: syncSignal
-        })
-        let reloadedAgents: JsonValue | undefined
-        if (syncOptions?.reloadAgents && !noTools) {
-          try {
-            const scan = await loadRemoteAgentCatalog({
-              sessionId: remote.phiSessionId,
-              projectId: remote.projectId,
-              cwd: remote.location.canonicalRoot,
-              agentDir: candidate.agentDir,
-              bundledDir: getBundledAgentsDir()
-            })
-            reloadedAgents = jsonSafeResourceSnapshot(scan.agents) as unknown as JsonValue
-          } catch (error) {
-            syncSignal.throwIfAborted()
-            writeAppLog({
-              level: 'warn',
-              event: 'remote_kernel_agent_rescan_failed',
-              metadata: { message: error instanceof Error ? error.message : String(error) }
-            })
-          }
-        }
-        const capabilityCatalog =
-          !noTools && candidate.agentDir
-            ? (jsonSafeResourceSnapshot(
-                buildCapabilityCatalogSnapshot(candidate.agentDir)
-              ) as unknown as JsonValue)
-            : undefined
-        if (!noSkills || reloadedAgents !== undefined || capabilityCatalog !== undefined) {
-          await launched!.client.request(
-            'resources.reload',
-            {
-              cwd: remote.location.canonicalRoot,
-              additionalSkillFiles: staged.skillFiles,
-              ...(reloadedAgents !== undefined ? { phiAgents: reloadedAgents } : {}),
-              ...(capabilityCatalog !== undefined ? { capabilityCatalog } : {})
-            },
-            { sessionId }
-          )
-        }
-        syncSignal.throwIfAborted()
-        input.notifySkillSync(candidate, remote.phiSessionId, staged.syncNotice)
-        return { enabledSkillNames: staged.skillNames }
-      },
-      close
-    }
+      ensureWorkspace: async () => target.workspace,
+      closeWorkspace: () => target.workspace.close?.(),
+      active: input.active,
+      notifySkillSync: input.notifySkillSync,
+      signal: input.signal
+    })
   } catch (error) {
     await Promise.allSettled([
       launched?.close(),
@@ -577,6 +791,7 @@ export function createAppKernelSessionLaunchers(
 } {
   const modelAccess: { owner?: DesktopModelAccessOwner } = {}
   const active = new Set<() => Promise<void>>()
+  const cachedLaunches = new Map<string, CachedRemoteLaunch>()
   const desktopServices = new AppKernelDesktopServices(options, getPhiEngineBridge())
   const launchLocal = createAppLocalKernelLauncher(options, active, modelAccess)
 
@@ -587,6 +802,7 @@ export function createAppKernelSessionLaunchers(
       notifySkillSync,
       dependencies,
       active,
+      cachedLaunches,
       params,
       context,
       signal

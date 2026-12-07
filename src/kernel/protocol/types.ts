@@ -9,6 +9,7 @@ export interface FrameTransport {
   send(line: string): void
   onLine(callback: (line: string) => void): void
   onClose(callback: () => void): void
+  close?(): void
 }
 
 /**
@@ -93,6 +94,8 @@ export interface KernelProtocolOptions {
   kernelInstanceId?: string
   log?: KernelProtocolLogger
   disconnectPolicy?: 'fail-pending' | 'wait-for-reconnect'
+  /** Close the previous transport when a trusted takeover replaces it (e.g. remote Unix socket). */
+  closeSupersededTransport?: boolean
   /** Test-only override for registry-declared service capability timeouts. */
   hostRequestTimeoutMs?: number
   controllerLifecycle?: KernelControllerLifecycle

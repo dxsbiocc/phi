@@ -96,6 +96,8 @@ export interface ReattachRemoteKernelOptions {
     | ModelAccessConfigureParams
     | (() => ModelAccessConfigureParams | Promise<ModelAccessConfigureParams>)
   readonly helloTimeoutMs?: number
+  /** Skip internal events.subscribe when the execution host performs subscription itself. */
+  readonly skipSubscribe?: boolean
 }
 
 export interface ReattachedRemoteKernel extends LaunchedRemoteKernel {
@@ -495,7 +497,7 @@ export async function reattachRemoteKernel(
     let snapshotRequired =
       opened.attach.state === 'spawned' ||
       opened.greeting.kernelInstanceId !== options.previous.greeting.kernelInstanceId
-    if (!snapshotRequired) {
+    if (!snapshotRequired && !options.skipSubscribe) {
       snapshotRequired = await subscribeReportingReplayGap(opened.client, options.lastSeen)
     }
     return {

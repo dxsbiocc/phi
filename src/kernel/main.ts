@@ -207,6 +207,7 @@ export async function startKernelSocket(
     runtimeIdentity: runtimeIdentity(process.env.PI_CODING_AGENT_DIR ?? ''),
     handlers: worker.handlers,
     disconnectPolicy: 'wait-for-reconnect',
+    closeSupersededTransport: true,
     controllerLifecycle: remoteControllerLifecycle(modelAccess, graceRef),
     log: stderrLogger
   })

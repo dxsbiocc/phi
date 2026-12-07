@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import {
+  KERNEL_EVENT_CONTROLLER_SUPERSEDED,
   PHI_KERNEL_PROTOCOL_VERSION,
   encodeFrame,
   parseFrame,
@@ -659,4 +660,40 @@ test('a run that finishes during grace replays its completion after reconnect', 
       .filter((frame) => frame.kind === 'event' && frame.type === 'approval.requested').length,
     1
   )
+})
+
+test('takeover with closeSupersededTransport notifies and closes the stale transport immediately', async () => {
+  let closedCount = 0
+  const first = new MemoryTransport()
+  const originalClose = first.close.bind(first)
+  first.close = () => {
+    closedCount += 1
+    originalClose()
+  }
+  const second = new MemoryTransport()
+  const attached: number[] = []
+  const detached: number[] = []
+  const core = new KernelProtocolCore({
+    kernelVersion: 'lifecycle-test-kernel',
+    ompVersion: 'lifecycle-test-omp',
+    kernelInstanceId: 'lifecycle-kernel-instance',
+    disconnectPolicy: 'wait-for-reconnect',
+    closeSupersededTransport: true,
+    controllerLifecycle: {
+      onControllerAttached: (gen) => attached.push(gen),
+      onControllerDetached: (gen) => detached.push(gen)
+    }
+  })
+  core.attachTransport(first, { trusted: true, connectionId: 'stale-half-open' })
+  core.attachTransport(second, { trusted: true, connectionId: 'fresh-reconnect' })
+
+  assert.equal(generationFrom(await hello(first)), 1)
+  assert.equal(generationFrom(await hello(second, { takeover: true })), 2)
+  assert.equal(closedCount, 1)
+  assert.deepEqual(attached, [1, 2])
+  assert.deepEqual(detached, [1])
+  const supersededEvents = first.sent
+    .map(decode)
+    .filter((frame) => frame.kind === 'event' && frame.type === KERNEL_EVENT_CONTROLLER_SUPERSEDED)
+  assert.equal(supersededEvents.length, 1)
 })

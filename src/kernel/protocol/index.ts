@@ -1,5 +1,6 @@
 import {
   KERNEL_EVENT_APPROVAL_REQUESTED,
+  KERNEL_EVENT_CONTROLLER_SUPERSEDED,
   KERNEL_EVENT_INTERACTION_CANCELLED,
   KERNEL_EVENT_PLAN_RUN_UPDATED,
   KERNEL_V1_METHODS,
@@ -604,6 +605,24 @@ export class KernelProtocolCore {
       }
       if (previousGeneration !== undefined) {
         this.notifyControllerGenerationDetached(previousGeneration)
+      }
+      if (previous !== state && this.options.closeSupersededTransport) {
+        this.sendEncoded(
+          previous,
+          encodeFrame({
+            kind: 'event',
+            seq: Math.max(1, this.lastSeq),
+            type: KERNEL_EVENT_CONTROLLER_SUPERSEDED,
+            payload: { generation: this.controllerGeneration }
+          })
+        )
+        try {
+          previous.transport.close?.()
+        } catch {
+          this.log.warn?.('Failed to close superseded controller transport.', {
+            connectionId: previous.id
+          })
+        }
       }
     }
 

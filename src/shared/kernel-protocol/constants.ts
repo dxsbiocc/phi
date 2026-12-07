@@ -88,6 +88,7 @@ export const KERNEL_EVENT_AGENT_RUN_STARTED = 'agentRun.started'
 export const KERNEL_EVENT_AGENT_RUN_STEP = 'agentRun.step'
 export const KERNEL_EVENT_AGENT_RUN_FINISHED = 'agentRun.finished'
 export const KERNEL_EVENT_AGENT_RUN_REPORTED = 'agentRun.reported'
+export const KERNEL_EVENT_CONTROLLER_SUPERSEDED = 'controller.superseded'
 
 export const KERNEL_V1_EVENT_TYPES = [
   KERNEL_EVENT_SESSION_EVENT,
