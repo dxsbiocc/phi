@@ -46,6 +46,61 @@ const COMMON_SHELL_UTILITIES = new Set(
 const SHELL_INTERPRETER_BINS = new Set(['bash', 'sh', 'zsh', 'dash'])
 const MAX_BASH_EXTRACT_DEPTH = 4
 
+const NEXTFLOW_GLOBAL_VALUE_FLAGS = new Set(['-c', '-C', '-config', '-log', '-trace'])
+const NEXTFLOW_RUN_VALUE_FLAGS = new Set([
+  '-r',
+  '-revision',
+  '-profile',
+  '-params-file',
+  '-c',
+  '-config',
+  '-w',
+  '-work-dir',
+  '-name',
+  '-entry',
+  '-hub',
+  '-user',
+  '-lib',
+  '-bucket-dir',
+  '-output-dir',
+  '-plugins',
+  '-N',
+  '-qs',
+  '-queue-size',
+  '-poll-interval',
+  '-cache'
+])
+const NEXTFLOW_WRAPPER_TREE_RE =
+  /(?:^|\/)(modules|subworkflows|workflows)\/([a-z0-9][a-z0-9._-]*)\/([a-z0-9][a-z0-9._/-]*)$/i
+const NEXTFLOW_FLAT_TREE_RE = /(?:^|\/)(modules|subworkflows|workflows)\/([a-z0-9][a-z0-9._-]*)$/i
+const NEXTFLOW_HUB_TARGET_RE = /^([a-z0-9][a-z0-9._-]*)\/([a-z0-9][a-z0-9._-]*)$/i
+const NEXTFLOW_GENERIC_DIR_NAMES = new Set([
+  'wrapper',
+  'wrappers',
+  'workflow',
+  'workflows',
+  'module',
+  'modules',
+  'subworkflow',
+  'subworkflows',
+  'pipeline',
+  'pipelines',
+  'scripts',
+  'src',
+  'bin',
+  'tmp',
+  'work',
+  'tree',
+  'custom',
+  'nf-core',
+  'local'
+])
+const NEXTFLOW_TREE_KIND_SINGULAR: Record<string, string> = {
+  modules: 'module',
+  subworkflows: 'subworkflow',
+  workflows: 'workflow'
+}
+
 function normalizeCommandBasename(raw: string): string {
   const base = raw.split(/[\\/]/).pop() ?? ''
   return base.toLowerCase().replace(TOOL_SCRIPT_SUFFIX_RE, '')
@@ -374,10 +429,197 @@ function skipPrefixTokens(tokens: readonly ParsedBashToken[], startIdx: number):
   return idx
 }
 
+function findNextflowRunTarget(
+  tokens: readonly ParsedBashToken[],
+  startIdx: number
+): ParsedBashToken | undefined {
+  let idx = startIdx + 1
+  while (idx < tokens.length) {
+    const arg = tokens[idx]
+    if (REDIRECTION_PREFIX_RE.test(arg.raw)) {
+      idx += STANDALONE_REDIRECTION_RE.test(arg.raw) ? 2 : 1
+      continue
+    }
+    if (arg.unquoted.startsWith('-')) {
+      idx += NEXTFLOW_GLOBAL_VALUE_FLAGS.has(arg.unquoted) ? 2 : 1
+      continue
+    }
+    break
+  }
+  if (idx >= tokens.length || tokens[idx].unquoted !== 'run') return undefined
+  idx += 1
+  while (idx < tokens.length) {
+    const arg = tokens[idx]
+    if (REDIRECTION_PREFIX_RE.test(arg.raw)) {
+      idx += STANDALONE_REDIRECTION_RE.test(arg.raw) ? 2 : 1
+      continue
+    }
+    if (arg.unquoted === '--') {
+      return tokens[idx + 1]
+    }
+    if (arg.unquoted.startsWith('-')) {
+      idx += NEXTFLOW_RUN_VALUE_FLAGS.has(arg.unquoted) ? 2 : 1
+      continue
+    }
+    return arg
+  }
+  return undefined
+}
+
+function slugifyNextflowComponent(raw: string): string {
+  return raw
+    .toLowerCase()
+    .replace(/[/_]+/g, '-')
+    .replace(/[^a-z0-9-]/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '')
+}
+
+function resolveNextflowTargetPath(rawTarget: string, currentDir: string): string {
+  if (!currentDir || rawTarget.startsWith('/') || rawTarget.startsWith('~')) return rawTarget
+  const isLocalPath =
+    rawTarget === '.' ||
+    rawTarget.startsWith('./') ||
+    rawTarget.startsWith('../') ||
+    rawTarget.endsWith('.nf') ||
+    rawTarget === 'wrapper' ||
+    rawTarget.startsWith('wrapper/')
+  if (!isLocalPath) return rawTarget
+  const base = currentDir.replace(/\/+$/, '')
+  if (rawTarget === '.') return base
+  return `${base}/${rawTarget.replace(/^\.\//, '')}`
+}
+
+function tryExtractWrapperTreeTerms(
+  componentBase: string,
+  pushExactTerm: (term: string) => void
+): boolean {
+  const treeMatch = NEXTFLOW_WRAPPER_TREE_RE.exec(componentBase)
+  if (treeMatch) {
+    const treeKind = treeMatch[1].toLowerCase()
+    const provider = treeMatch[2].toLowerCase()
+    const rest = treeMatch[3].replace(/\.nf$/i, '').toLowerCase()
+    const slug = !rest.includes('$') && !rest.includes('`') ? slugifyNextflowComponent(rest) : ''
+    const singular = NEXTFLOW_TREE_KIND_SINGULAR[treeKind]
+    if (!slug || !singular) return false
+    pushExactTerm(`${provider}/${treeKind}/${slug}`)
+    pushExactTerm(`${singular}-${provider}-${slug}`)
+    pushExactTerm(slug)
+    const family = rest.includes('/') ? slugifyNextflowComponent(rest.split('/')[0] ?? '') : ''
+    if (family) pushExactTerm(family)
+    return true
+  }
+  const flatTreeMatch = NEXTFLOW_FLAT_TREE_RE.exec(componentBase)
+  if (!flatTreeMatch) return false
+  const slug = slugifyNextflowComponent(flatTreeMatch[2].replace(/\.nf$/i, ''))
+  if (!slug) return false
+  pushExactTerm(slug)
+  return true
+}
+
+function tryExtractHubTargetTerms(
+  normalizedTarget: string,
+  componentBase: string,
+  endedWithNf: boolean,
+  pushExactTerm: (term: string) => void
+): boolean {
+  if (endedWithNf || /^[/~.]/.test(normalizedTarget)) return false
+  const hubMatch = NEXTFLOW_HUB_TARGET_RE.exec(componentBase)
+  if (!hubMatch) return false
+  const provider = hubMatch[1].toLowerCase()
+  const slug = slugifyNextflowComponent(hubMatch[2])
+  if (!slug) return false
+  pushExactTerm(`${provider}/workflows/${slug}`)
+  pushExactTerm(`workflow-${provider}-${slug}`)
+  pushExactTerm(slug)
+  return true
+}
+
+function extractNextflowRunTargetTerms(
+  rawTarget: string,
+  currentDir: string,
+  pushExactTerm: (term: string) => void
+): void {
+  const normalizedTarget = rawTarget
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^https?:\/\/(?:github\.com|gitlab\.com)\//i, '')
+    .replace(/\.git$/i, '')
+  if (!normalizedTarget || normalizedTarget.startsWith('-')) return
+
+  const resolved = resolveNextflowTargetPath(normalizedTarget, currentDir).replace(/\/+$/, '')
+  const endedWithNf = /\.nf$/i.test(resolved)
+  const fileStem = endedWithNf
+    ? (resolved.split('/').pop() ?? '').replace(/\.nf$/i, '').toLowerCase()
+    : ''
+  const componentBase = resolved
+    .replace(/\/wrapper\/main\.nf$/i, '')
+    .replace(/\/main\.nf$/i, '')
+    .replace(/\/wrapper$/i, '')
+
+  if (tryExtractWrapperTreeTerms(componentBase, pushExactTerm)) return
+  if (tryExtractHubTargetTerms(normalizedTarget, componentBase, endedWithNf, pushExactTerm)) return
+
+  if (endedWithNf && fileStem && fileStem !== 'main') {
+    const slug = slugifyNextflowComponent(fileStem)
+    if (slug) pushExactTerm(slug)
+    return
+  }
+
+  const fallback = slugifyNextflowComponent((componentBase.split('/').pop() ?? '').toLowerCase())
+  if (fallback && !NEXTFLOW_GENERIC_DIR_NAMES.has(fallback)) {
+    pushExactTerm(fallback)
+  }
+}
+
+function updateCurrentDirFromCd(
+  tokens: readonly ParsedBashToken[],
+  startIdx: number,
+  state: { currentDir: string }
+): void {
+  const dir = findCdTarget(tokens, startIdx)
+  if (!dir) return
+  const cleaned = dir.replace(/\\/g, '/')
+  state.currentDir =
+    cleaned.startsWith('/') || cleaned.startsWith('~') || !state.currentDir
+      ? cleaned
+      : `${state.currentDir.replace(/\/+$/, '')}/${cleaned.replace(/^\.\//, '')}`
+}
+
+function handleNextflowSegment(
+  tokens: readonly ParsedBashToken[],
+  startIdx: number,
+  state: { currentDir: string },
+  pushExactTerm: (term: string) => void
+): boolean {
+  const target = findNextflowRunTarget(tokens, startIdx)
+  if (!target) return false
+  if (!target.hasExpansion) {
+    extractNextflowRunTargetTerms(target.unquoted, state.currentDir, pushExactTerm)
+  }
+  return true
+}
+
+function findCdTarget(tokens: readonly ParsedBashToken[], startIdx: number): string | undefined {
+  for (let i = startIdx + 1; i < tokens.length; i += 1) {
+    const arg = tokens[i]
+    if (REDIRECTION_PREFIX_RE.test(arg.raw)) {
+      if (STANDALONE_REDIRECTION_RE.test(arg.raw)) i += 1
+      continue
+    }
+    if (arg.unquoted === '--') return tokens[i + 1]?.unquoted
+    if (arg.unquoted.startsWith('-')) continue
+    return arg.unquoted
+  }
+  return undefined
+}
+
 function extractSegmentCommandTerms(
   tokens: readonly ParsedBashToken[],
   pushTerm: (rawToken: string) => void,
-  depth: number
+  pushExactTerm: (term: string) => void,
+  depth: number,
+  state: { currentDir: string }
 ): void {
   let idx = 0
   while (idx < tokens.length) {
@@ -392,7 +634,18 @@ function extractSegmentCommandTerms(
     }
     if (SHELL_INTERPRETER_BINS.has(lower)) {
       const nested = depth < MAX_BASH_EXTRACT_DEPTH ? findInlineShellScript(tokens, idx) : undefined
-      if (nested) extractBashTermsRecursive(nested, pushTerm, depth + 1)
+      if (nested) {
+        extractBashTermsRecursive(nested, pushTerm, pushExactTerm, depth + 1, {
+          currentDir: state.currentDir
+        })
+      }
+      return
+    }
+    if (lower === 'cd') {
+      updateCurrentDirFromCd(tokens, idx, state)
+      return
+    }
+    if (lower === 'nextflow' && handleNextflowSegment(tokens, idx, state, pushExactTerm)) {
       return
     }
     if (lower === 'which' || lower === 'type') {
@@ -416,32 +669,73 @@ function extractSegmentCommandTerms(
 function extractBashTermsRecursive(
   command: string,
   pushTerm: (rawToken: string) => void,
-  depth: number
+  pushExactTerm: (term: string) => void,
+  depth: number,
+  state: { currentDir: string } = { currentDir: '' }
 ): void {
   for (const segment of splitCommandSegments(stripHeredocs(command))) {
-    extractSegmentCommandTerms(tokenizeCommandSegment(segment), pushTerm, depth)
+    extractSegmentCommandTerms(
+      tokenizeCommandSegment(segment),
+      pushTerm,
+      pushExactTerm,
+      depth,
+      state
+    )
   }
 }
 
 /**
  * Extract normalized candidate bioinformatics command/tool basenames from a `bash` command string.
  * Strips heredocs, skips shell builtins/utilities and dynamic basenames, inspects nested `sh -c`,
- * and inspects `which`/`command -v`/`type` targets.
+ * inspects `which`/`command -v`/`type` targets, and extracts wrapper identities from `nextflow run`.
  */
 export function extractBashCommandTerms(command: string): string[] {
   if (typeof command !== 'string' || !command.trim()) return []
   const seen = new Set<string>()
   const terms: string[] = []
 
-  const pushTerm = (rawToken: string): void => {
-    const normalized = normalizeCommandBasename(rawToken)
+  const pushExactTerm = (rawTerm: string): void => {
+    const normalized = rawTerm.trim().toLowerCase()
     if (!isUsableExecutableTerm(normalized) || seen.has(normalized)) return
     seen.add(normalized)
     terms.push(normalized)
   }
 
-  extractBashTermsRecursive(command, pushTerm, 0)
+  const pushTerm = (rawToken: string): void => {
+    pushExactTerm(normalizeCommandBasename(rawToken))
+  }
+
+  extractBashTermsRecursive(command, pushTerm, pushExactTerm, 0)
   return terms
+}
+
+const SHELL_SCRIPT_PATH_RE = /\.(?:sh|bash|zsh|ksh)$/i
+const SHELL_SCRIPT_SHEBANG_RE = /^#!\s*(?:\/usr\/bin\/env\s+(?:-S\s+)?(?:ba|z|da|k)?sh\b|\/\S*\/(?:ba|z|da|k)?sh\b)/i
+
+/**
+ * Extract candidate bioinformatics/Nextflow wrapper terms from a `write` tool call when writing
+ * a shell script (`.sh`/`.bash`/`.zsh`/`.ksh` or POSIX/bash shebang). Ignores Python, R, Markdown,
+ * JSON, and data files so analysis code and documentation are never falsely gated.
+ */
+export function extractWriteScriptCommandTerms(input: unknown): string[] {
+  if (!input || typeof input !== 'object') return []
+  const record = input as Record<string, unknown>
+  const content = typeof record.content === 'string' ? record.content : ''
+  if (!content.trim()) return []
+  const rawPath =
+    typeof record.path === 'string'
+      ? record.path
+      : typeof record.file_path === 'string'
+        ? record.file_path
+        : typeof record.filePath === 'string'
+          ? record.filePath
+          : ''
+  const trimmedPath = rawPath.trim()
+  const isShellScript =
+    (trimmedPath.length > 0 && SHELL_SCRIPT_PATH_RE.test(trimmedPath)) ||
+    SHELL_SCRIPT_SHEBANG_RE.test(content.trimStart())
+  if (!isShellScript) return []
+  return extractBashCommandTerms(content)
 }
 
 const CMD_NOT_FOUND_BEFORE_RE = /([^\s:'"`]+):\s*command not found\b/giu
@@ -495,7 +789,7 @@ export function extractMissingDependencyTerms(resultText: string): string[] {
  * official Phi Wrappers that have not yet been checked in the current run.
  */
 export function midRunWrapperBlockReason(input: {
-  source: 'env_request' | 'bash'
+  source: 'env_request' | 'bash' | 'write'
   matchedCapabilities: readonly MidRunWrapperCapabilityHint[]
   activeTools: ReadonlySet<string>
 }): string | undefined {
@@ -521,7 +815,9 @@ export function midRunWrapperBlockReason(input: {
   const sourceLabel =
     input.source === 'env_request'
       ? 'requesting standalone packages via `env_request`'
-      : 'running a standalone tool via `bash`'
+      : input.source === 'write'
+        ? 'writing a shell script via `write`'
+        : 'running a standalone tool via `bash`'
 
   return (
     `Phi paused ${sourceLabel} once because matching official Phi Wrapper(s) exist:\n` +

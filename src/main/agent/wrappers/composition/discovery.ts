@@ -142,8 +142,11 @@ function scanCompositionRoot(
         const familyParts = relative(rootDir, componentDir).split(/[\\/]/)
         const familyDir =
           familyParts.length >= 2 ? join(rootDir, ...familyParts.slice(0, 2)) : undefined
+        // Only multi-subcommand module directories (`modules/<provider>/<family>/<subcommand>`)
+        // have a parent tool-family folder; flat single-module directories (`modules/local/reference_genome_fetch`)
+        // fall back to their normalized package id so sidebar names stay consistent with the catalog.
         const toolFamily =
-          componentRoot === 'modules' && familyParts.length >= 2 ? familyParts[1] : undefined
+          componentRoot === 'modules' && familyParts.length >= 3 ? familyParts[1] : undefined
         const familyIconKey =
           componentRoot === 'modules' && familyParts.length >= 2
             ? `module-${familyParts[0]}-${familyParts[1]}`

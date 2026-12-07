@@ -89,11 +89,17 @@ export function parseWrapperRunResources(value: unknown): ParsedResources {
 
 /**
  * The Nextflow config lines for a run's resources, or '' when there are none.
- * `withName: '.*'` rather than plain `process.cpus`: a wrapper's own
- * `withName` selector would otherwise still win over a generic setting.
+ * Emits both `resourceLimits` (to lift any conservative laptop caps shipped in
+ * a wrapper's own `wrapper/nextflow.config`) and `withName: '.*'` (to override
+ * per-process selectors).
  */
 export function buildResourceConfig(resources: WrapperRunResources | undefined): string {
   if (!resources) return ''
+  const limitEntries = [
+    resources.cpus !== undefined ? `        cpus: ${resources.cpus}` : '',
+    resources.memory !== undefined ? `        memory: '${resources.memory}'` : '',
+    resources.time !== undefined ? `        time: '${resources.time}'` : ''
+  ].filter(Boolean)
   const lines = [
     resources.cpus !== undefined ? `        cpus = ${resources.cpus}` : '',
     resources.memory !== undefined ? `        memory = '${resources.memory}'` : '',
@@ -101,8 +107,11 @@ export function buildResourceConfig(resources: WrapperRunResources | undefined):
   ].filter(Boolean)
   if (lines.length === 0) return ''
   return [
-    '// Resources requested for this run; they override every process own setting.',
+    '// Resources requested for this run; they lift wrapper resourceLimits and override every process own setting.',
     'process {',
+    '    resourceLimits = [',
+    limitEntries.join(',\n'),
+    '    ]',
     "    withName: '.*' {",
     ...lines,
     '    }',

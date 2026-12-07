@@ -160,8 +160,19 @@ export function WrapperCatalogDialog({
       .finally(() => {
         if (active) setLoading(false)
       })
+    const unsubscribe =
+      typeof window.api.onPackageResourcesChanged === 'function'
+        ? window.api.onPackageResourcesChanged(() => {
+            void readCatalog()
+              .then((data) => {
+                if (active) applySnapshot(data)
+              })
+              .catch(() => undefined)
+          })
+        : undefined
     return () => {
       active = false
+      unsubscribe?.()
     }
   }, [applySnapshot, open, readCatalog])
 

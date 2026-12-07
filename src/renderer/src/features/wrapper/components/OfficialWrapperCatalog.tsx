@@ -21,6 +21,7 @@ import {
   officialWrapperGroupChoices,
   officialWrapperGroupIcon,
   officialWrapperGroupRowDetails,
+  officialWrapperGroupTitle,
   officialWrapperGroupsQuery,
   officialWrapperToolChoices,
   shouldResetOfficialWrapperCatalog,
@@ -174,7 +175,7 @@ export function OfficialWrapperGroupsView({
                     tier={group.category || group.categoryLabel}
                   />
                 ),
-                title: group.suite,
+                title: officialWrapperGroupTitle(group, resolved.choices),
                 summary: '',
                 metadata: group.categoryLabel,
                 details: officialWrapperGroupRowDetails(group),

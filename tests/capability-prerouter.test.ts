@@ -994,3 +994,191 @@ test('nf-core multi-segment modules do not false-route on trailing subcommand ve
   assert.equal(blastHints.length, 1)
   assert.equal(blastHints[0].id, 'module-nf-core-blast-blastn')
 })
+
+test('prerouteCapabilitiesForPrompt surfaces module-local-pysradb for SRA/GEO download and metadata prompts', () => {
+  const sraCatalog = {
+    installedWrappers: [],
+    catalogPackages: [
+      {
+        type: 'wrapper',
+        id: 'module-local-pysradb',
+        title: 'pysradb',
+        summary: 'Query SRA metadata (or search/download) with pysradb and save the result table.',
+        category: 'modules'
+      }
+    ]
+  }
+
+  for (const prompt of [
+    'Download SRA FASTQ reads and metadata for GEO: GSE151309 (SRA: SRP264991)',
+    'Query SRA metadata for SRP264991',
+    '从 GEO 和 SRA 下载测序数据'
+  ]) {
+    const hints = prerouteCapabilitiesForPrompt(prompt, { catalogSnapshot: sraCatalog })
+    assert.ok(
+      hints.some((h) => h.type === 'wrapper' && h.id === 'module-local-pysradb'),
+      `expected module-local-pysradb to match prompt: ${prompt}`
+    )
+  }
+
+  // Negated GEO/SRA prohibition clauses must still not route pysradb
+  assert.deepEqual(
+    prerouteCapabilitiesForPrompt(
+      'Do NOT reverse-identify GEO/SRA accessions or retrieve original study metadata.',
+      { catalogSnapshot: sraCatalog }
+    ),
+    []
+  )
+})
+
+test('prerouteCapabilitiesForPrompt cleanly differentiates the 4 data/fetch wrapper roles across EN, ZH, accessions, and negations', () => {
+  const dataFetchCatalog = {
+    installedWrappers: [],
+    catalogPackages: [
+      {
+        type: 'wrapper',
+        id: 'module-local-sra-fastq-fetch',
+        title: 'SRA / ENA FASTQ Bulk Fetch (Resumable Multi-Mirror)',
+        summary:
+          'Bulk resumable sequencing-reads (FASTQ) download from GEO/SRA/ENA (GSE/SRP/SRR/ERR, 10x scRNA-seq raw reads) via ENA HTTPS, AWS S3 ODP, and NCBI fallback.',
+        category: 'modules'
+      },
+      {
+        type: 'wrapper',
+        id: 'module-local-pysradb',
+        title: 'SRA / GEO Metadata Query (pysradb)',
+        summary:
+          'Query SRA, GEO, and ENA study metadata and accession mapping tables (GSE/SRP/SRX/SRR, sample attributes TSV) with pysradb. Metadata tables only; not for FASTQ read downloads.',
+        category: 'modules'
+      },
+      {
+        type: 'wrapper',
+        id: 'module-local-reference-genome-fetch',
+        title: 'Reference Genome & Annotation Fetch (GENCODE / NCBI)',
+        summary:
+          'Download reference genome FASTA, GTF/GFF3 annotations, tx2gene.tsv, and chrom.sizes from GENCODE, Ensembl, or NCBI Datasets (hg38, mm10, mm39, hg19).',
+        category: 'modules'
+      },
+      {
+        type: 'wrapper',
+        id: 'subworkflow-nf-core-fastq-download-prefetch-fasterqdump-sratools',
+        title: 'NCBI SRA Single-Run Prefetch & Fasterq-Dump (dbGaP / sra-tools)',
+        summary:
+          'Download single-run NCBI SRA FASTQ reads with sra-tools prefetch and fasterq-dump, supporting controlled-access dbGaP .cart, .ngc, and .jwt credentials.',
+        category: 'subworkflows'
+      },
+      {
+        type: 'wrapper',
+        id: 'module-nf-core-sratools-prefetch',
+        title: 'sratools prefetch',
+        summary: 'Prefetch single-run NCBI SRA archives with sra-tools (supports dbGaP .ngc/.cart).',
+        category: 'modules'
+      }
+    ]
+  }
+
+  // 1. Metadata queries rank module-local-pysradb #1 ahead of module-local-sra-fastq-fetch
+  for (const prompt of [
+    'Query SRA/GEO metadata table for GSE151309',
+    'Query SRA metadata for SRP264991',
+    'Get SRA metadata for SRR11859573',
+    '查询 GSE151309 的 SRA 元数据和样本表',
+    '查询 GSE151309 元数据'
+  ]) {
+    const hints = prerouteCapabilitiesForPrompt(prompt, {
+      catalogSnapshot: dataFetchCatalog,
+      maxResults: 5
+    })
+    assert.ok(hints.length >= 1, `expected hints for metadata prompt: ${prompt}`)
+    assert.equal(
+      hints[0].id,
+      'module-local-pysradb',
+      `expected module-local-pysradb #1 for "${prompt}", got: ${hints.map((h) => h.id).join(', ')}`
+    )
+  }
+
+  // 2. Bulk sequencing read downloads (including accession-only prompts) rank module-local-sra-fastq-fetch #1
+  for (const prompt of [
+    'Download raw 10x FASTQ reads for GSE151309 from SRA/ENA',
+    '下载 GSE151309 的 SRA/ENA FASTQ 原始测序数据',
+    '下载 GSE151309 测序数据',
+    '下载 GSE151309 的原始测序数据',
+    'Download SRR11859573 FASTQ reads'
+  ]) {
+    const hints = prerouteCapabilitiesForPrompt(prompt, {
+      catalogSnapshot: dataFetchCatalog,
+      maxResults: 5
+    })
+    assert.ok(hints.length >= 1, `expected hints for FASTQ download prompt: ${prompt}`)
+    assert.equal(
+      hints[0].id,
+      'module-local-sra-fastq-fetch',
+      `expected module-local-sra-fastq-fetch #1 for "${prompt}", got: ${hints.map((h) => h.id).join(', ')}`
+    )
+  }
+
+  // 3. Reference genome & annotation fetches (including NCBI assembly accessions) rank module-local-reference-genome-fetch #1
+  for (const prompt of [
+    'Download mm10 reference genome FASTA and GTF annotation',
+    '下载 mm10 参考基因组和 GTF 注释',
+    '下载 GCF_000001635.26 参考基因组',
+    'Download GCF_000001635.26 reference genome'
+  ]) {
+    const hints = prerouteCapabilitiesForPrompt(prompt, {
+      catalogSnapshot: dataFetchCatalog,
+      maxResults: 5
+    })
+    assert.ok(hints.length >= 1, `expected hints for reference genome prompt: ${prompt}`)
+    assert.equal(
+      hints[0].id,
+      'module-local-reference-genome-fetch',
+      `expected module-local-reference-genome-fetch #1 for "${prompt}", got: ${hints.map((h) => h.id).join(', ')}`
+    )
+  }
+
+  // 4. Controlled-access dbGaP / explicit sra-tools prefetch prompts surface the sratools subworkflow #1
+  for (const prompt of [
+    'Download controlled-access dbGaP SRA run with .ngc key using prefetch',
+    '用 prefetch 和 .ngc 密钥下载受控访问的 dbGaP SRA 数据'
+  ]) {
+    const hints = prerouteCapabilitiesForPrompt(prompt, {
+      catalogSnapshot: dataFetchCatalog,
+      maxResults: 5
+    })
+    assert.ok(hints.length >= 1, `expected hints for dbGaP/sra-tools prompt: ${prompt}`)
+    assert.equal(
+      hints[0].id,
+      'subworkflow-nf-core-fastq-download-prefetch-fasterqdump-sratools',
+      `expected sratools subworkflow #1 for "${prompt}", got: ${hints.map((h) => h.id).join(', ')}`
+    )
+  }
+
+  // 5. Negated accession clauses must never bypass negation
+  for (const negatedPrompt of [
+    'Do NOT download GSE151309 or SRR11859573 or GCF_000001635.26.',
+    '不要下载 GSE151309 或 GCF_000001635.26。'
+  ]) {
+    assert.deepEqual(
+      prerouteCapabilitiesForPrompt(negatedPrompt, { catalogSnapshot: dataFetchCatalog }),
+      [],
+      `expected negated accession prompt to return empty hints: ${negatedPrompt}`
+    )
+  }
+
+  // Mixed negated download + positive metadata query still routes pysradb #1
+  const mixedHints = prerouteCapabilitiesForPrompt(
+    'Do not download GSE151309 FASTQ reads. Instead query SRA metadata for SRP264991.',
+    { catalogSnapshot: dataFetchCatalog, maxResults: 5 }
+  )
+  assert.ok(mixedHints.length >= 1)
+  assert.equal(mixedHints[0].id, 'module-local-pysradb')
+
+  // 6. Tool family aliases resolve local fetch wrappers and sra-tools variants cleanly
+  assert.equal(normalizeToolFamilyAlias('sra-fastq-fetch'), 'sra-fastq-fetch')
+  assert.equal(normalizeToolFamilyAlias('sra_fastq_fetch'), 'sra-fastq-fetch')
+  assert.equal(normalizeToolFamilyAlias('reference-genome-fetch'), 'reference-genome-fetch')
+  assert.equal(normalizeToolFamilyAlias('reference_genome_fetch'), 'reference-genome-fetch')
+  assert.equal(normalizeToolFamilyAlias('fasterqdump'), 'sratools')
+  assert.equal(normalizeToolFamilyAlias('fasterq-dump'), 'sratools')
+  assert.equal(normalizeToolFamilyAlias('prefetch'), 'sratools')
+})

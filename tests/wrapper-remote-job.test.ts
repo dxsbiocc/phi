@@ -1062,3 +1062,66 @@ test('a remote zero-exit run flags unresolvable primary outputs as missing and i
     })
   })
 })
+
+test('non-Slurm preflight host resources populate auto resourceLimits without leaking probe output, and explicit resources override them', async () => {
+  await withSandbox(async (sb) => {
+    await withHarness(
+      sb,
+      async (h) => {
+        const realExec = h.session.exec.bind(h.session)
+        h.session.exec = async (command) => {
+          if (command.includes('PHI_REMOTE_HOST_RESOURCES=')) {
+            return {
+              stdout: 'PHI_REMOTE_HOST_RESOURCES=16 46137344\n',
+              stderr: '',
+              code: 0,
+              signal: null
+            }
+          }
+          return realExec(command)
+        }
+        h.session.execBounded = async (command) => h.session.exec(command)
+
+        // 1. Without explicit resources -> auto resourceLimits from preflight are written to phi_remote.config
+        const autoRun = await start(h, {}, 'wrun_auto_limits', 'docker').done
+        assert.equal(autoRun.success, true, autoRun.output)
+        const autoConfig = readFileSync(
+          `${h.remoteRoot}/wrappers/runs/wrun_auto_limits/phi_remote.config`,
+          'utf-8'
+        )
+        assert.match(autoConfig, /process\.resourceLimits = \[cpus: 15, memory: '35 GB'\]/)
+        assert.doesNotMatch(
+          h.output.join(''),
+          /PHI_REMOTE_HOST_RESOURCES/,
+          'probe line must not be echoed into visible run logs'
+        )
+
+        // 2. With explicit resources -> explicit resources override auto limits
+        const explicitRun = await startRemoteWrapperComposition({
+          runId: 'wrun_explicit_limits',
+          entry: bundledEntry(),
+          params: { gff: 'tests/data/genome.gff3', outdir: 'results' },
+          profile: 'docker',
+          resources: { cpus: 8, memory: '40 GB' },
+          target: h.target,
+          wrappersRoot: h.wrappersRoot,
+          onOutput: (chunk) => h.output.push(chunk),
+          onSnapshot: (snapshot) => h.snapshots.push(snapshot),
+          killGraceMs: 500
+        }).done
+        assert.equal(explicitRun.success, true, explicitRun.output)
+        const explicitConfig = readFileSync(
+          `${h.remoteRoot}/wrappers/runs/wrun_explicit_limits/phi_remote.config`,
+          'utf-8'
+        )
+        assert.match(explicitConfig, /process\.resourceLimits = \[:\]/)
+        assert.doesNotMatch(explicitConfig, /memory: '35 GB'/)
+        assert.match(explicitConfig, /memory = '40 GB'/)
+      },
+      (nextflowBin) => ({
+        skipPreflight: false,
+        hpc: { scheduler: 'local', runtime: 'docker', nextflowBin }
+      })
+    )
+  })
+})

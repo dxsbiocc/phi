@@ -277,6 +277,13 @@ export function usePhiPlugins(): PhiPluginsState {
     })
   }, [])
 
+  useEffect(() => {
+    if (typeof window.api.onPackageResourcesChanged !== 'function') return undefined
+    return window.api.onPackageResourcesChanged(() => {
+      void load(false, true)
+    })
+  }, [load])
+
   const runMutation = useCallback(
     async ({
       busyId,

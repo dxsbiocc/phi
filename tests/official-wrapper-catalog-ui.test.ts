@@ -22,6 +22,7 @@ import {
   officialWrapperDetailManifest,
   officialWrapperGroupChoices,
   officialWrapperGroupIcon,
+  officialWrapperGroupTitle,
   officialWrapperGroupsQuery,
   officialWrapperRegistryId,
   officialWrapperToolChoices,
@@ -702,4 +703,68 @@ test('official wrapper catalog keeps detail view mounted while closing and reset
     }),
     false
   )
+})
+
+test('single-tool official groups display the canonical package name when the website suite is truncated', () => {
+  const referenceGroup = {
+    suite: 'reference',
+    count: 1,
+    category: 'modules',
+    categories: { modules: 1 },
+    categoryLabel: '模块'
+  }
+  const referenceChoice: WrapperCatalogChoice = {
+    id: 'module-local-reference-genome-fetch',
+    title: 'reference-genome-fetch',
+    summary: 'Fetch reference genomes.',
+    metadata: 'local',
+    category: '模块',
+    installed: true,
+    selected: true,
+    enabled: true
+  }
+  const resolved = officialWrapperGroupChoices(referenceGroup, [referenceChoice])
+  assert.equal(officialWrapperGroupTitle(referenceGroup, resolved.choices), 'reference-genome-fetch')
+  assert.equal(officialWrapperGroupTitle(referenceGroup, undefined), 'reference')
+  assert.equal(
+    officialWrapperGroupTitle({ suite: 'samtools', count: 2 }, resolved.choices),
+    'samtools'
+  )
+
+  const sraGroup = {
+    suite: 'sra',
+    count: 1,
+    category: 'modules',
+    categories: { modules: 1 },
+    categoryLabel: '模块'
+  }
+  const sraFastqFetchChoice: WrapperCatalogChoice = {
+    id: 'module-local-sra-fastq-fetch',
+    title: 'sra-fastq-fetch',
+    summary: 'Bulk resumable FASTQ read fetch from GEO/SRA/ENA.',
+    metadata: 'local',
+    category: '模块',
+    installed: true,
+    selected: true,
+    enabled: true
+  }
+  const sratoolsSiblingChoice: WrapperCatalogChoice = {
+    id: 'module-nf-core-sratools-prefetch',
+    title: 'sratools-prefetch',
+    summary: 'Prefetch SRA runs with sra-tools.',
+    metadata: 'nf-core',
+    category: '模块',
+    installed: false,
+    selected: false,
+    enabled: false
+  }
+  const resolvedSra = officialWrapperGroupChoices(sraGroup, [
+    sraFastqFetchChoice,
+    sratoolsSiblingChoice
+  ])
+  assert.deepEqual(
+    resolvedSra.choices?.map(({ choice }) => choice.id),
+    ['module-local-sra-fastq-fetch']
+  )
+  assert.equal(officialWrapperGroupTitle(sraGroup, resolvedSra.choices), 'sra-fastq-fetch')
 })

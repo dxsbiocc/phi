@@ -40,8 +40,13 @@ import {
   buildRemoteLaunchScript,
   buildRemoteNextflowConfig,
   buildRemotePreflightScript,
+  computeRemoteHostResourceLimits,
+  parseRemotePreflightHostResources,
   remoteRunLayout,
   resolveRemoteOutDir,
+  stripRemotePreflightMachineLines,
+  type RemoteAutoResourceLimits,
+  type RemoteNextflowConfigOptions,
   type RemoteRunLayout
 } from './remote-config'
 import { inspectOutputPaths, missingPrimaryOutputs, type PrimaryOutputRecord } from './validate'
@@ -52,6 +57,13 @@ import {
 import { getPhiAgentDir } from '../../runtime-paths'
 import { remoteTransferHostKey } from '../../transfer'
 import type { RemoteHelperReadyMarkerIdentity } from '../../remote-helper-marker'
+import {
+  commitRemoteSharedAssetsAfterRun,
+  formatReusedSharedAssetsLog,
+  listDeclaredSharedAssetOutputs,
+  prepareRemoteSharedAssetRun,
+  type SharedAssetPublishPlan
+} from './shared-assets'
 
 import { errorMessage } from '../../../../shared/errorCodes'
 /**
@@ -135,6 +147,12 @@ export interface StartRemoteOptions extends CommonOptions {
   wrappersRoot: string
   /** Overrides the wrapper's own cpus/memory/time for every process of this run. */
   resources?: WrapperRunResources
+  /** Host profile ID for host-scoped shared reference store lookup/commit. */
+  hostProfileId?: string
+  /** Additional remote directories to bind-mount read-only inside containers. */
+  readOnlyBindMounts?: readonly string[]
+  /** Phi state directory; falls back to `target.agentDir` or default agent dir. */
+  agentDir?: string
 }
 
 export interface AttachRemoteOptions extends CommonOptions {
@@ -397,6 +415,7 @@ interface WatchContext {
   control: Control
   snapshot: RemoteJobSnapshot
   layout: Pick<RemoteRunLayout, 'runDir'>
+  remoteSharedAssetPlan?: SharedAssetPublishPlan
 }
 
 function resolveCancelledWatchResult(
@@ -577,6 +596,7 @@ async function finish(
     })
   }
   const remote = await collectOutputs(session, entry, snapshot.params, snapshot.componentDir)
+  let published: Awaited<ReturnType<typeof commitRemoteSharedAssetsAfterRun>> = []
   if (remote.missingOutputs.length === 0) {
     await emitRemoteWrapperOutputSidecars({
       session,
@@ -590,18 +610,32 @@ async function finish(
       ),
       params: snapshot.params
     })
+    if (ctx.remoteSharedAssetPlan) {
+      published = await commitRemoteSharedAssetsAfterRun({
+        session,
+        plan: ctx.remoteSharedAssetPlan,
+        remoteParams: snapshot.params,
+        onWarning: (warning) => options.onOutput?.(`[Phi] ${warning}\n`)
+      })
+    }
   }
-  return { success: true, exitCode: 0, output: '', remote }
+  return {
+    success: true,
+    exitCode: 0,
+    output: '',
+    remote,
+    ...(published.length > 0 ? { sharedAssets: { published } } : {})
+  }
 }
 
 /**
  * Checks the host can run the wrapper at all. Returns a failure result to stop the launch, or
- * undefined to go on (delivering any warnings to the run log).
+ * parsed host resource limits to apply on non-Slurm hosts (delivering any warnings to the run log).
  */
 async function runPreflight(
   session: RemoteSshSession,
   options: StartRemoteOptions
-): Promise<WrapperRunResult | undefined> {
+): Promise<{ failure?: WrapperRunResult; autoResourceLimits?: RemoteAutoResourceLimits }> {
   const script = buildRemotePreflightScript({
     hpc: options.target.hpc,
     profile: options.profile,
@@ -616,14 +650,21 @@ async function runPreflight(
       })
     : await session.exec(command)
   if (result.code !== 0) {
-    const reason = (result.stderr || result.stdout).trim()
-    return reported(
-      options,
-      `The cluster check failed on ${options.target.connection.host}: ${reason}`
-    )
+    const reason = (result.stderr || stripRemotePreflightMachineLines(result.stdout)).trim()
+    return {
+      failure: reported(
+        options,
+        `The cluster check failed on ${options.target.connection.host}: ${reason}`
+      )
+    }
   }
-  if (result.stdout.trim()) options.onOutput?.(`${result.stdout.trimEnd()}\n`)
-  return undefined
+  const hostResources = parseRemotePreflightHostResources(result.stdout)
+  const autoResourceLimits = hostResources
+    ? computeRemoteHostResourceLimits(hostResources)
+    : undefined
+  const visibleOutput = stripRemotePreflightMachineLines(result.stdout)
+  if (visibleOutput.trim()) options.onOutput?.(`${visibleOutput}\n`)
+  return { autoResourceLimits }
 }
 
 /**
@@ -741,9 +782,36 @@ async function launch(options: StartRemoteOptions, control: Control): Promise<Wr
   }
   try {
     if (control.cancelled) return failure('', { cancelled: true })
+    let remoteSharedAssetPlan: SharedAssetPublishPlan | undefined
+    if (options.hostProfileId && listDeclaredSharedAssetOutputs(entry.manifest).length > 0) {
+      const prep = await prepareRemoteSharedAssetRun({
+        session,
+        entry,
+        params: expectedParams,
+        profile: options.profile,
+        hostProfileId: options.hostProfileId,
+        remoteTarget: target,
+        agentDir: options.agentDir ?? target.agentDir ?? getPhiAgentDir()
+      })
+      if (prep.action === 'needs_confirmation') return reported(options, prep.message)
+      if (prep.action === 'reused') {
+        const msg = formatReusedSharedAssetsLog(prep.reused)
+        options.onOutput?.(`${msg}\n`)
+        return {
+          success: true,
+          exitCode: 0,
+          output: msg,
+          remote: { outputs: prep.outputs, missingOutputs: [] },
+          sharedAssets: { reused: prep.reused }
+        }
+      }
+      if (prep.action === 'publish') remoteSharedAssetPlan = prep
+    }
+    let autoResourceLimits: RemoteAutoResourceLimits | undefined
     if (!target.skipPreflight) {
-      const failed = await runPreflight(session, options)
-      if (failed) return failed
+      const preflight = await runPreflight(session, options)
+      if (preflight.failure) return preflight.failure
+      autoResourceLimits = preflight.autoResourceLimits
     }
     const controller = controllerFor(target.hpc)
     const prior = await handleObserved(
@@ -821,9 +889,20 @@ async function launch(options: StartRemoteOptions, control: Control): Promise<Wr
       await session.mkdirp(joinRemote(layout.runDir, 'logs'))
       await session.writeTextFile(joinRemote(layout.runDir, LAUNCH_META_FILE), JSON.stringify(meta))
       await session.writeTextFile(layout.paramsFile, JSON.stringify(params, null, 2))
+      const configOptions: RemoteNextflowConfigOptions = {
+        ...(options.profile === 'docker' ? { dockerBundleDir: layout.bundleDir } : {}),
+        ...(options.readOnlyBindMounts?.length
+          ? { readOnlyBindMounts: options.readOnlyBindMounts }
+          : {}),
+        ...(autoResourceLimits ? { autoResourceLimits } : {})
+      }
       await session.writeTextFile(
         layout.configFile,
-        buildRemoteNextflowConfig(target.hpc ?? { scheduler: 'local' }, options.resources)
+        buildRemoteNextflowConfig(
+          target.hpc ?? { scheduler: 'local' },
+          options.resources,
+          Object.keys(configOptions).length > 0 ? configOptions : undefined
+        )
       )
       await session.writeTextFile(
         joinRemote(layout.runDir, 'launch.sh'),
@@ -855,7 +934,10 @@ async function launch(options: StartRemoteOptions, control: Control): Promise<Wr
       profile: options.profile
     }
     options.onSnapshot?.(snapshot)
-    return await watch({ entry, target, options, control, snapshot, layout }, session)
+    return await watch(
+      { entry, target, options, control, snapshot, layout, remoteSharedAssetPlan },
+      session
+    )
   } finally {
     await session.close().catch(() => undefined)
   }

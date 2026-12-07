@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -13,17 +14,31 @@ import { describeEnvironment } from '../src/main/agent/content/environment-refs'
 import {
   buildNextflowWindowsProfileGuidance,
   buildWslRemediationGuidance,
+  clearRemoteDiagnoseCache,
   diagnoseEnvironmentIssue,
   diagnoseLocalEnvironment,
   formatDiagnosticReportSummary,
   type EnvironmentDiagnosticReport
 } from '../src/main/agent/environment/diagnose'
 import {
+  buildRemoteHostProbeScript,
+  extractToolVersion,
+  parseRemoteHostProbeOutput,
+  probeRemoteHostEnvironment,
+  REMOTE_DIAGNOSE_BEGIN_SENTINEL,
+  REMOTE_DIAGNOSE_CACHE_MAX_ENTRIES,
+  REMOTE_DIAGNOSE_CACHE_TTL_MS,
+  REMOTE_DIAGNOSE_END_SENTINEL,
+  remoteDiagnoseCacheSize
+} from '../src/main/agent/environment/remote-diagnose'
+import {
   parseWslConfigMemoryBytes,
   probeHostHealth
 } from '../src/main/agent/environment/host-health'
+import type { RemoteSshSession } from '../src/main/agent/wrappers/remote-ssh-session'
 import { resolveNextflowLaunch } from '../src/main/agent/wrappers/composition/nextflow-launch'
 import { CORE_TOOLS } from '../src/main/agent/core-tools'
+import { KERNEL_HOST_CAPABILITY_REGISTRY } from '../src/shared/kernel-protocol'
 
 test('CORE_TOOLS includes built-in env_diagnose', () => {
   assert.equal(CORE_TOOLS.has('env_diagnose'), true)
@@ -408,4 +423,398 @@ test('remote SSH sessions keep remote cwd out of local probes and block local en
   })
   assert.equal(buildResult.status, 'notReady')
   assert.match(buildResult.message, /远程 SSH/u)
+})
+
+function makeFakeSshSession(
+  execImpl: (command: string) => Promise<{ stdout: string; stderr: string; code: number | null; signal: string | null }>
+): RemoteSshSession {
+  return {
+    exec: execImpl,
+    readTextFile: async () => '',
+    writeTextFile: async () => undefined,
+    mkdirp: async () => undefined,
+    exists: async () => false,
+    uploadFile: async () => undefined,
+    close: async () => undefined
+  }
+}
+
+const SAMPLE_LINUX_PROBE_STDOUT = [
+  'Welcome to Ubuntu 22.04 LTS (MOTD banner noise)',
+  REMOTE_DIAGNOSE_BEGIN_SENTINEL,
+  'OS=Linux',
+  'ARCH=x86_64',
+  'CPU_COUNT=64',
+  'MEM_MemTotal_KB=268435456',
+  'MEM_MemAvailable_KB=201326592',
+  'MEM_MemFree_KB=16777216',
+  'WS_DISK_TOTAL_KB=4294967296',
+  'WS_DISK_AVAIL_KB=1073741824',
+  'RUNTIME_ROOT=/home/alice/.phi/runtime',
+  'TOOL=nextflow\t1\t/usr/local/bin/nextflow\tN E X T F L O W  ~  version 24.10.4 build 5934',
+  'TOOL=docker\t0\t\t',
+  'TOOL=singularity\t0\t\t',
+  'TOOL=apptainer\t1\t/usr/bin/apptainer\tapptainer version 1.3.4-1.el9',
+  'TOOL=conda\t1\t/opt/conda/bin/conda\tconda 24.9.2',
+  'TOOL=mamba\t0\t\t',
+  'TOOL=micromamba\t1\t/home/alice/.phi/runtime/bin/micromamba-2.0.5/micromamba\t2.0.5',
+  'ENV=a1b2c3d4e5f60001\tremote-a1b2c3d4e5f60001\tproject:remote-a1b2c3d4e5f60001\t/home/alice/.phi/runtime/envs/a1b2c3d4e5f60001\tpython,R',
+  'ENV=phi-nextflow\t\t\t/home/alice/.phi/runtime/envs/phi-nextflow\tnextflow',
+  REMOTE_DIAGNOSE_END_SENTINEL,
+  'trailing noise ignored'
+].join('\n')
+
+test('parseRemoteHostProbeOutput parses normal Linux probe output, tools, and remote managed envs', () => {
+  const parsed = parseRemoteHostProbeOutput(
+    SAMPLE_LINUX_PROBE_STDOUT,
+    {
+      hostProfileId: 'ssh:gpu-01',
+      hostAlias: 'gpu-01',
+      hostLabel: 'Lab GPU',
+      workspacePath: '/data2/alice/Fig2',
+      configuredRuntimeRoot: '~/.phi/runtime'
+    },
+    '2026-12-07T07:00:00.000Z'
+  )
+
+  assert.equal(parsed.probeError, undefined)
+  assert.equal(parsed.os, 'Linux')
+  assert.equal(parsed.arch, 'x86_64')
+  assert.equal(parsed.cpuCount, 64)
+  assert.equal(parsed.totalMemoryBytes, 268435456 * 1024)
+  assert.equal(parsed.availableMemoryBytes, 201326592 * 1024)
+  assert.deepEqual(parsed.workspaceDisk, {
+    path: '/data2/alice/Fig2',
+    freeBytes: 1073741824 * 1024,
+    totalBytes: 4294967296 * 1024
+  })
+  assert.equal(parsed.resolvedRuntimeRoot, '/home/alice/.phi/runtime')
+
+  const byId = new Map(parsed.tools.map((t) => [t.id, t]))
+  assert.equal(byId.get('nextflow')?.status, 'ready')
+  assert.equal(byId.get('nextflow')?.version, '24.10.4')
+  assert.equal(byId.get('docker')?.status, 'missing')
+  assert.equal(byId.get('apptainer')?.status, 'ready')
+  assert.equal(byId.get('apptainer')?.version, '1.3.4-1.el9')
+  assert.equal(byId.get('micromamba')?.status, 'ready')
+  assert.equal(byId.get('micromamba')?.version, '2.0.5')
+  assert.equal(byId.get('micromamba')?.path, '/home/alice/.phi/runtime/bin/micromamba-2.0.5/micromamba')
+  assert.equal(byId.get('conda')?.version, '24.9.2')
+  assert.equal(byId.get('mamba')?.status, 'missing')
+
+  assert.equal(parsed.managedEnvironments.length, 2)
+  assert.deepEqual(parsed.managedEnvironments[0], {
+    dirName: 'a1b2c3d4e5f60001',
+    name: 'remote-a1b2c3d4e5f60001',
+    ref: 'project:remote-a1b2c3d4e5f60001',
+    path: '/home/alice/.phi/runtime/envs/a1b2c3d4e5f60001',
+    interpreters: ['python', 'R']
+  })
+  assert.deepEqual(parsed.managedEnvironments[1], {
+    dirName: 'phi-nextflow',
+    name: 'phi-nextflow',
+    path: '/home/alice/.phi/runtime/envs/phi-nextflow',
+    interpreters: ['nextflow']
+  })
+})
+
+test('parseRemoteHostProbeOutput handles missing tools, partial /proc/meminfo, and malformed output', () => {
+  const partialStdout = [
+    REMOTE_DIAGNOSE_BEGIN_SENTINEL,
+    'OS=Linux',
+    'ARCH=aarch64',
+    'CPU_COUNT=16',
+    'MEM_MemTotal_KB=33554432',
+    'MEM_MemFree_KB=8388608',
+    'TOOL=nextflow\t0\t\t',
+    'TOOL=docker\t0\t\t',
+    'TOOL=singularity\t0\t\t',
+    'TOOL=apptainer\t0\t\t',
+    'TOOL=micromamba\t0\t\t',
+    'TOOL=conda\t0\t\t',
+    'TOOL=mamba\t0\t\t',
+    REMOTE_DIAGNOSE_END_SENTINEL
+  ].join('\n')
+
+  const partial = parseRemoteHostProbeOutput(
+    partialStdout,
+    { hostProfileId: 'h2', hostAlias: 'arm-node' },
+    '2026-12-07T07:00:00.000Z'
+  )
+  assert.equal(partial.probeError, undefined)
+  assert.equal(partial.totalMemoryBytes, 33554432 * 1024)
+  assert.equal(partial.availableMemoryBytes, 8388608 * 1024)
+  assert.equal(partial.workspaceDisk, undefined)
+  assert.equal(partial.tools.every((tool) => tool.status === 'missing'), true)
+  assert.deepEqual(partial.managedEnvironments, [])
+
+  const memTotalOnly = parseRemoteHostProbeOutput(
+    [REMOTE_DIAGNOSE_BEGIN_SENTINEL, 'MEM_MemTotal_KB=16777216', REMOTE_DIAGNOSE_END_SENTINEL].join('\n'),
+    { hostProfileId: 'h2', hostAlias: 'arm-node' },
+    '2026-12-07T07:00:00.000Z'
+  )
+  assert.equal(memTotalOnly.totalMemoryBytes, 16777216 * 1024)
+  assert.equal(memTotalOnly.availableMemoryBytes, undefined)
+
+  const missingSentinel = parseRemoteHostProbeOutput(
+    'Permission denied',
+    { hostProfileId: 'h2', hostAlias: 'arm-node' },
+    '2026-12-07T07:00:00.000Z'
+  )
+  assert.match(missingSentinel.probeError ?? '', /sentinel/i)
+
+  assert.equal(extractToolVersion('Docker version 27.3.1, build ce12230'), '27.3.1')
+  assert.equal(
+    extractToolVersion('dyld: Library not loaded: /opt/homebrew/Cellar/micromamba/2.1.1/bin/mamba'),
+    undefined
+  )
+})
+
+test('probeRemoteHostEnvironment caches successful probes for 30s, expires cleanly, and bounds cache size', async () => {
+  clearRemoteDiagnoseCache()
+  let nowMs = 1_700_000_000_000
+  let connectCount = 0
+  let execCount = 0
+
+  const target = {
+    hostProfileId: 'ssh:gpu-cache',
+    hostAlias: 'gpu-cache',
+    hostLabel: 'GPU Cache',
+    workspacePath: '/data/proj',
+    configuredRuntimeRoot: '~/.phi/runtime',
+    connection: { host: 'gpu-cache' }
+  }
+
+  const connectImpl = async (): Promise<RemoteSshSession> => {
+    connectCount += 1
+    return makeFakeSshSession(async () => {
+      execCount += 1
+      return { stdout: SAMPLE_LINUX_PROBE_STDOUT, stderr: '', code: 0, signal: null }
+    })
+  }
+
+  const first = await probeRemoteHostEnvironment(target, { now: () => nowMs, connectImpl })
+  assert.equal(first.cached, false)
+  assert.equal(connectCount, 1)
+  assert.equal(execCount, 1)
+
+  // Within 30s TTL: must hit cache with 0 SSH calls.
+  nowMs += REMOTE_DIAGNOSE_CACHE_TTL_MS - 1
+  const second = await probeRemoteHostEnvironment(target, { now: () => nowMs, connectImpl })
+  assert.equal(second.cached, true)
+  assert.equal(second.cpuCount, 64)
+  assert.equal(connectCount, 1)
+  assert.equal(execCount, 1)
+
+  // At/past 30s TTL: cache expires and triggers a fresh probe.
+  nowMs += 1
+  const third = await probeRemoteHostEnvironment(target, { now: () => nowMs, connectImpl })
+  assert.equal(third.cached, false)
+  assert.equal(connectCount, 2)
+  assert.equal(execCount, 2)
+
+  // Bounded cache size never exceeds REMOTE_DIAGNOSE_CACHE_MAX_ENTRIES.
+  clearRemoteDiagnoseCache()
+  for (let idx = 0; idx < REMOTE_DIAGNOSE_CACHE_MAX_ENTRIES + 5; idx += 1) {
+    await probeRemoteHostEnvironment(
+      { ...target, hostProfileId: `ssh:host-${idx}`, hostAlias: `host-${idx}` },
+      { now: () => nowMs, connectImpl }
+    )
+  }
+  assert.equal(remoteDiagnoseCacheSize(), REMOTE_DIAGNOSE_CACHE_MAX_ENTRIES)
+  clearRemoteDiagnoseCache()
+})
+
+test('probeRemoteHostEnvironment falls back gracefully without throwing on SSH error or timeout and never caches failures', async () => {
+  clearRemoteDiagnoseCache()
+  let attempts = 0
+  const target = {
+    hostProfileId: 'ssh:flaky',
+    hostAlias: 'flaky-host',
+    workspacePath: '/data/work',
+    configuredRuntimeRoot: '~/.phi/runtime',
+    connection: { host: 'flaky-host' }
+  }
+
+  const failedConnect = await probeRemoteHostEnvironment(target, {
+    connectImpl: async () => {
+      attempts += 1
+      throw new Error('ssh: connect to host flaky-host port 22: Connection refused')
+    }
+  })
+  assert.match(failedConnect.probeError ?? '', /Connection refused/)
+  assert.equal(remoteDiagnoseCacheSize(), 0)
+
+  const timedOut = await probeRemoteHostEnvironment(target, {
+    timeoutMs: 500,
+    connectImpl: async () => {
+      attempts += 1
+      return makeFakeSshSession(
+        () =>
+          new Promise(() => {
+            // Never resolves; bounded by probe timeout.
+          })
+      )
+    }
+  })
+  assert.match(timedOut.probeError ?? '', /timed out/i)
+  assert.equal(attempts, 2)
+  assert.equal(remoteDiagnoseCacheSize(), 0)
+
+  const missingConnection = await probeRemoteHostEnvironment({
+    hostProfileId: 'ssh:no-conn',
+    hostAlias: 'no-conn'
+  })
+  assert.match(missingConnection.probeError ?? '', /unavailable/i)
+})
+
+test('handleEnvironmentDiagnoseRequest formats target-aware remote SSH summary and validates against kernel protocol schema', async () => {
+  clearRemoteDiagnoseCache()
+  const report = await handleEnvironmentDiagnoseRequest(
+    {
+      runtimeSessionId: 'sess-remote-2',
+      cwd: '/data2/alice/Fig2',
+      topic: 'all',
+      remoteSessionId: 'phi-remote-2',
+      projectId: 'proj-remote-2'
+    },
+    {
+      hostPlatform: 'darwin',
+      arch: 'arm64',
+      platform: 'darwin-arm64',
+      detectHost: () => [{ id: 'docker', label: 'Docker', status: 'missing' }],
+      listManaged: async () => [
+        {
+          ref: 'phi:python@1',
+          label: 'phi-python',
+          source: 'official',
+          state: 'absent',
+          runtime: 'native',
+          envId: 'phi-python-local',
+          referrers: [],
+          consumers: []
+        }
+      ],
+      listRemoteHosts: () => [{ id: 'ssh:gpu-01', label: 'Lab GPU', hostAlias: 'gpu-01' }],
+      probeHealth: () => ({
+        resources: { cpuCount: 8, totalMemoryBytes: 16 * 1024 ** 3, freeMemoryBytes: 4 * 1024 ** 3 },
+        issues: []
+      }),
+      remoteTarget: {
+        projectId: 'proj-remote-2',
+        hostProfileId: 'ssh:gpu-01',
+        hostAlias: 'gpu-01',
+        hostLabel: 'Lab GPU',
+        workspacePath: '/data2/alice/Fig2',
+        configuredRoot: '~/.phi/runtime',
+        connection: { host: 'gpu-01' }
+      },
+      remoteProbeOptions: {
+        connectImpl: async () =>
+          makeFakeSshSession(async () => ({
+            stdout: SAMPLE_LINUX_PROBE_STDOUT,
+            stderr: '',
+            code: 0,
+            signal: null
+          }))
+      }
+    }
+  )
+
+  // Strict kernel protocol schema MUST accept the remote-probed diagnostic report cleanly.
+  const schemaParsed = KERNEL_HOST_CAPABILITY_REGISTRY['environments.diagnose'].result.safeParse(report)
+  assert.equal(schemaParsed.success, true)
+
+  const summary = formatDiagnosticReportSummary(report)
+  assert.match(summary, /远程 SSH 主机 Lab GPU \(gpu-01\)/u)
+  assert.match(summary, /远程平台：Linux\/x86_64/u)
+  assert.match(summary, /64 核 CPU/u)
+  assert.match(summary, /256\.0 GB.*192\.0 GB/u)
+  assert.match(summary, /\/data2\/alice\/Fig2.*1024\.0 GB/u)
+  assert.match(summary, /Nextflow=ready\(24\.10\.4/u)
+  assert.match(summary, /Apptainer=ready\(1\.3\.4-1\.el9\)/u)
+  assert.match(summary, /micromamba=ready\(2\.0\.5/u)
+  assert.match(summary, /project:remote-a1b2c3d4e5f60001/u)
+  assert.match(summary, /\[python, R\]/u)
+  assert.match(summary, /桌面控制端：darwin\/arm64/u)
+  // Desktop-only local managed env noise must NOT mislead the model.
+  assert.doesNotMatch(summary, /phi:python@1.*absent/u)
+
+  // Failure fallback summary also parses strictly and avoids desktop env noise.
+  const errorReport: EnvironmentDiagnosticReport = {
+    ...report,
+    remoteHost: {
+      hostProfileId: 'ssh:gpu-01',
+      hostAlias: 'gpu-01',
+      hostLabel: 'Lab GPU',
+      workspacePath: '/data2/alice/Fig2',
+      configuredRuntimeRoot: '~/.phi/runtime',
+      tools: [],
+      managedEnvironments: [],
+      probeError: 'SSH connection timed out',
+      probedAt: '2026-12-07T07:05:00.000Z'
+    }
+  }
+  assert.equal(
+    KERNEL_HOST_CAPABILITY_REGISTRY['environments.diagnose'].result.safeParse(errorReport).success,
+    true
+  )
+  const errorSummary = formatDiagnosticReportSummary(errorReport)
+  assert.match(errorSummary, /远程主机探测失败：SSH connection timed out/u)
+  assert.doesNotMatch(errorSummary, /phi:python@1.*absent/u)
+  clearRemoteDiagnoseCache()
+})
+
+test('buildRemoteHostProbeScript runs cleanly in POSIX /bin/sh and discovers envs while skipping aliases', { skip: process.platform === 'win32' }, () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'phi-remote-diag-sh-'))
+  try {
+    const rt = join(tmp, '.phi', 'runtime')
+    mkdirSync(join(rt, 'envs', 'deadbeef1234', 'bin'), { recursive: true })
+    writeFileSync(
+      join(rt, 'envs', 'deadbeef1234', '.phi-remote-env.json'),
+      JSON.stringify({
+        baseRef: 'phi:python@1',
+        ref: 'project:remote-deadbeef1234',
+        envId: 'deadbeef1234',
+        name: 'remote-deadbeef1234'
+      })
+    )
+    writeFileSync(join(rt, 'envs', 'deadbeef1234', 'bin', 'python'), '#!/bin/sh\nexit 0\n')
+    chmodSync(join(rt, 'envs', 'deadbeef1234', 'bin', 'python'), 0o755)
+    writeFileSync(join(rt, 'envs', 'deadbeef1234', 'bin', 'Rscript'), '#!/bin/sh\nexit 0\n')
+    chmodSync(join(rt, 'envs', 'deadbeef1234', 'bin', 'Rscript'), 0o755)
+    mkdirSync(join(rt, 'envs', 'aliases', 'proj-hash'), { recursive: true })
+
+    const script = buildRemoteHostProbeScript({
+      workspacePath: tmp,
+      configuredRuntimeRoot: '~/.phi/runtime'
+    })
+    const stdout = execFileSync('sh', ['-c', script], {
+      encoding: 'utf-8',
+      env: { ...process.env, HOME: tmp }
+    })
+    const parsed = parseRemoteHostProbeOutput(
+      stdout,
+      {
+        hostProfileId: 'ssh:local-sh',
+        hostAlias: 'local-sh',
+        workspacePath: tmp,
+        configuredRuntimeRoot: '~/.phi/runtime'
+      },
+      new Date().toISOString()
+    )
+
+    assert.equal(parsed.probeError, undefined)
+    assert.ok(parsed.os)
+    assert.ok(parsed.arch)
+    assert.ok((parsed.cpuCount ?? 0) > 0)
+    assert.ok(parsed.workspaceDisk && parsed.workspaceDisk.totalBytes > 0)
+    assert.ok(parsed.resolvedRuntimeRoot?.endsWith('/.phi/runtime'))
+    assert.equal(parsed.managedEnvironments.length, 1)
+    assert.equal(parsed.managedEnvironments[0]?.name, 'remote-deadbeef1234')
+    assert.equal(parsed.managedEnvironments[0]?.ref, 'project:remote-deadbeef1234')
+    assert.deepEqual(parsed.managedEnvironments[0]?.interpreters, ['python', 'R'])
+  } finally {
+    rmSync(tmp, { recursive: true, force: true })
+  }
 })

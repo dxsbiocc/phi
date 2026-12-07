@@ -88,7 +88,63 @@ const DOMAIN_CONCEPTS: readonly DomainConcept[] = [
   },
   { zh: ['药物', '化合物', '小分子'], en: ['drug', 'chembl', 'pubchem', 'compound', 'rdkit'] },
   { zh: ['基因'], en: ['gene', 'ensembl', 'ncbi', 'entrez'] },
-  { zh: ['数据获取', '下载'], en: ['sra', 'geo', 'download', 'prefetch'] },
+  {
+    zh: ['测序数据下载', '原始数据下载', '数据下载', '数据获取', '下载'],
+    en: [
+      'sra-fastq-fetch',
+      'sra_fastq_fetch',
+      'sra',
+      'ena',
+      'fastq',
+      'download',
+      'prefetch',
+      'sratools',
+      'fasterqdump',
+      'fasterq-dump'
+    ]
+  },
+  {
+    zh: ['测序元数据', '元数据', '元信息', '样本表', '样本信息'],
+    en: ['metadata', 'pysradb', 'accession', 'accessions', 'srx', 'gsm']
+  },
+  {
+    zh: [],
+    en: ['geo', 'pysradb', 'gse', 'srp']
+  },
+  {
+    zh: ['参考基因组', '基因组注释', '参考序列'],
+    en: [
+      'reference-genome-fetch',
+      'reference_genome_fetch',
+      'gencode',
+      'ensembl',
+      'hg38',
+      'hg19',
+      'mm10',
+      'mm39',
+      'grch38',
+      'grcm38',
+      'grcm39',
+      'gtf',
+      'gff3',
+      'tx2gene'
+    ]
+  },
+  {
+    zh: ['受控访问', '受控数据'],
+    en: [
+      'dbgap',
+      'ngc',
+      'cart',
+      'jwt',
+      'prefetch',
+      'fasterq-dump',
+      'fasterqdump',
+      'fastq-dump',
+      'sra-tools',
+      'sratools'
+    ]
+  },
   { zh: ['分子对接', '对接'], en: ['docking', 'vina', 'ligand'] },
   { zh: ['分子动力学'], en: ['gromacs', 'openmm', 'molecular dynamics'] },
   { zh: ['宏基因组', '微生物组'], en: ['metagenomics', 'microbiome', 'kraken', 'qiime'] },
@@ -208,7 +264,19 @@ const TOOL_SUBCOMMAND_TO_FAMILY: Readonly<Record<string, string>> = {
   iqtree3: 'iqtree',
   featurecounts: 'subread',
   'subread-align': 'subread',
-  fastani: 'fastani'
+  fastani: 'fastani',
+  'fasterq-dump': 'sratools',
+  fasterqdump: 'sratools',
+  'fastq-dump': 'sratools',
+  fastqdump: 'sratools',
+  prefetch: 'sratools',
+  'sra-tools': 'sratools',
+  sratools: 'sratools',
+  'sra-fastq-fetch': 'sra-fastq-fetch',
+  sra_fastq_fetch: 'sra-fastq-fetch',
+  'reference-genome-fetch': 'reference-genome-fetch',
+  reference_genome_fetch: 'reference-genome-fetch',
+  pysradb: 'pysradb'
 }
 
 /**
@@ -444,11 +512,17 @@ const ZERO_MATCH_DETAIL: CapabilityMatchDetail = {
   matchedIdTerms: []
 }
 
-const ZERO_TERM_SCORE: TermFieldScore = {
-  score: 0,
-  matchedId: false,
-  matchedTitleOrMeta: false,
-  matchedIdTerms: []
+const GEO_ACCESSION_RE = /^(?:gse|gsm)\d+$/
+const SRA_STUDY_ACCESSION_RE = /^(?:srp|srx|erp|erx|drp|drx|prjna|prjeb|prjdb)\d+$/
+const SRA_RUN_ACCESSION_RE = /^(?:srr|err|drr)\d+$/
+const NCBI_ASSEMBLY_ACCESSION_RE = /^gc[af]_\d+$/
+
+function resolveAccessionConceptTerms(token: string): readonly string[] | undefined {
+  if (GEO_ACCESSION_RE.test(token)) return ['geo', 'sra', 'gse']
+  if (SRA_STUDY_ACCESSION_RE.test(token)) return ['sra', 'ena', 'srp']
+  if (SRA_RUN_ACCESSION_RE.test(token)) return ['sra', 'ena', 'fastq']
+  if (NCBI_ASSEMBLY_ACCESSION_RE.test(token)) return ['reference-genome-fetch', 'ncbi', 'genome']
+  return undefined
 }
 
 function scoreDistinctiveAsciiToken(
@@ -461,12 +535,28 @@ function scoreDistinctiveAsciiToken(
   if (alias && alias !== token) directTerms.push(alias)
   if (prefixMatch && !directTerms.includes(fields.id)) directTerms.push(fields.id)
   const direct = scoreTerms(fields, directTerms)
-  if (direct.score > 0) return direct
+  if (direct.matchedId) return direct
 
-  const synonyms = EN_CONCEPT_MAP.get(token)?.flatMap((concept) => concept.en)
-  if (!synonyms || synonyms.length === 0) return ZERO_TERM_SCORE
+  const conceptSynonyms = EN_CONCEPT_MAP.get(token)?.flatMap((concept) => concept.en)
+  if (direct.matchedTitleOrMeta) {
+    if (
+      conceptSynonyms &&
+      conceptSynonyms.length > 0 &&
+      scoreTerms(fields, conceptSynonyms).matchedId
+    ) {
+      return { ...direct, score: direct.score + 6 }
+    }
+    return direct
+  }
+
+  const synonyms =
+    conceptSynonyms && conceptSynonyms.length > 0
+      ? conceptSynonyms
+      : resolveAccessionConceptTerms(token)
+  if (!synonyms || synonyms.length === 0) return direct
   const syn = scoreTerms(fields, synonyms)
-  return syn.score > 0 ? { ...syn, score: syn.score * 0.5 } : ZERO_TERM_SCORE
+  const synScore = syn.score * 0.5
+  return synScore > direct.score ? { ...syn, score: synScore } : direct
 }
 
 export function analyzePreparedCapabilityMatch(

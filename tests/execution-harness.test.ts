@@ -2287,3 +2287,294 @@ test('activeWrapperOverlapBlockReason catches compound bash writes and package-s
   assert.equal(textFallbackBlock?.block, true)
   assert.match(textFallbackBlock?.reason ?? '', /run_23/)
 })
+
+test('generalized single-writer guard protects active non-Wrapper background subagent directories with zero false positives', () => {
+  // 1. GSE151309-style task listing sibling FASTQ files promotes shared 2-segment root `data/fastq`
+  const fastqRun: ActiveWrapperRunInfo = {
+    id: 'run_41',
+    agentName: 'General',
+    task:
+      'Bring all 10 FASTQ files to dense-complete status (read accessions from data/meta/accessions.tsv; do NOT touch data/references/hg38.fa).\n' +
+      'Files:\n' +
+      '- data/fastq/SRR11858773/SRR11858773_1.fastq.gz\n' +
+      '- data/fastq/SRR11858773/SRR11858773_2.fastq.gz\n' +
+      '- data/fastq/SRR11858774/SRR11858774_1.fastq.gz\n' +
+      '- data/fastq/SRR11858774/SRR11858774_2.fastq.gz'
+  }
+  const fastqTargets = extractActiveWrapperTargets(fastqRun)
+  assert.ok(fastqTargets.outDirs.includes('data/fastq'))
+  assert.ok(fastqTargets.outDirs.includes('data/fastq/srr11858773'))
+  assert.ok(fastqTargets.outDirs.includes('data/fastq/srr11858774'))
+  assert.ok(!fastqTargets.outDirs.includes('data/meta'))
+  assert.ok(!fastqTargets.outDirs.includes('data/references'))
+  assert.ok(!fastqTargets.outDirs.includes('data'))
+
+  // 2. Download + status file clause extracts both directory root and file's parent directory
+  const downloadRun: ActiveWrapperRunInfo = {
+    id: 'run_42',
+    agentName: 'Agent',
+    task: 'Download files into data/fastq and write status to results/upstream/prefetch_status.json (do NOT touch data/references; read data/samples.tsv)'
+  }
+  const downloadTargets = extractActiveWrapperTargets(downloadRun)
+  assert.deepEqual(downloadTargets.outDirs, ['data/fastq', 'results/upstream'])
+
+  // 3. Single-subdirectory file list locks that subdirectory without locking unrelated siblings
+  const singleSampleTargets = extractActiveWrapperTargets({
+    id: 'run_43',
+    agentName: 'General',
+    task: 'Bring FASTQ files to dense-complete status. Files: - data/fastq/SRR11858773/SRR11858773_1.fastq.gz'
+  })
+  assert.deepEqual(singleSampleTargets.outDirs, ['data/fastq/srr11858773'])
+
+  // 4. Negated, read-only, URL, source-bridge, and broad single-segment paths are NEVER extracted
+  for (const task of [
+    'Do NOT touch data/references and do NOT modify data/references/hg38.fa',
+    'Read data/samples.tsv and inspect data/fastq/SRR11858773/SRR11858773_1.fastq.gz',
+    'Generate a summary of files in data/raw and produce a plot for samples in data/qc',
+    'Download files into data and write outputs to results',
+    'Check integrity of:\n- data/fastq/SRR11858773/SRR11858773_1.fastq.gz\n- data/fastq/SRR11858774/SRR11858774_1.fastq.gz'
+  ]) {
+    const res = extractActiveWrapperTargets({ id: 'run_ro', agentName: 'General', task })
+    assert.deepEqual(res.outDirs, [], `must not claim owned dirs for task: ${task}`)
+  }
+
+  const urlAndSourceTargets = extractActiveWrapperTargets({
+    id: 'run_44',
+    agentName: 'General',
+    task:
+      'Download FASTQ files listed in data/meta/manifest.tsv from https://ftp.sra.ebi.ac.uk/vol1/fastq/SRR118/073/SRR11858773/SRR11858773_1.fastq.gz into data/fastq\n' +
+      'Do NOT touch:\n' +
+      '- data/references/hg38.fa\n' +
+      'Read-only inputs:\n' +
+      '- data/raw/existing.fastq.gz'
+  })
+  assert.deepEqual(urlAndSourceTargets.outDirs, ['data/fastq'])
+
+  // 5. Concurrent main-agent mutations on `data/fastq` are blocked across bash, write, edit, download_file, and eval
+  for (const [toolName, args] of [
+    ['bash', { command: 'curl -sL https://example.org/a.fq.gz > data/fastq/SRR11858775/a.fq.gz' }],
+    ['bash', { command: 'curl -sL https://example.org/a.fq.gz >data/fastq/a.fq.gz' }],
+    ['bash', { command: `python3 -c "open('data/fastq/x','w').write('hi')"` }],
+    ['bash', { command: 'find data/fastq -name "*.part" -delete' }],
+    ['write', { path: 'data/fastq/foo', content: 'conflict' }],
+    ['edit', { path: 'data/fastq/foo', oldText: 'a', newText: 'b' }],
+    ['edit', { edits: [{ path: 'data/fastq/SRR11858773/status.json' }] }],
+    ['download_file', { url: 'https://example.org/a.fq.gz', outputPath: 'data/fastq/a.fq.gz' }],
+    ['eval', { lang: 'py', code: "with open('data/fastq/x.txt', 'w') as f: f.write('1')" }],
+    ['eval', { lang: 'py', code: "import os\nos.remove('data/fastq/stale.fq.gz')" }]
+  ] as const) {
+    const blocked = activeWrapperOverlapBlockReason({
+      toolName,
+      args,
+      activeWrapperRuns: [fastqRun],
+      alreadyWarnedRunIds: new Set()
+    })
+    assert.equal(blocked?.runId, 'run_41', `expected ${toolName} mutation on data/fastq to block`)
+    assert.match(blocked?.reason ?? '', /General subagent `run_41`/)
+    assert.match(blocked?.reason ?? '', /agent_steer\(id="run_41"/)
+    assert.match(blocked?.reason ?? '', /agent_stop\(id="run_41"\)/)
+    assert.doesNotMatch(blocked?.reason ?? '', /active Wrapper run/)
+  }
+
+  // 6. Read-only inspections of `data/fastq` are NEVER blocked
+  for (const command of [
+    'ls -la data/fastq',
+    'stat data/fastq/SRR11858773/SRR11858773_1.fastq.gz',
+    'cat data/fastq/status.txt',
+    'head -n 5 data/fastq/status.txt',
+    'tail -n 20 data/fastq/status.txt',
+    'wc -l data/fastq/status.txt',
+    'du -sh data/fastq',
+    'find data/fastq -name "*.fastq.gz"',
+    'grep SRR11858773 data/fastq/status.txt',
+    'grep -E "SRR11858773|SRR11858774" data/fastq/status.txt',
+    'grep "size > 0" data/fastq/status.txt',
+    'pgrep -af data/fastq',
+    'ps aux | grep data/fastq'
+  ]) {
+    assert.equal(
+      activeWrapperOverlapBlockReason({
+        toolName: 'bash',
+        args: { command },
+        activeWrapperRuns: [fastqRun],
+        alreadyWarnedRunIds: new Set()
+      }),
+      undefined,
+      `read-only bash command must not be blocked: ${command}`
+    )
+  }
+
+  assert.equal(
+    activeWrapperOverlapBlockReason({
+      toolName: 'eval',
+      args: { lang: 'py', code: "import os\nprint(sorted(os.listdir('data/fastq')))" },
+      activeWrapperRuns: [fastqRun],
+      alreadyWarnedRunIds: new Set()
+    }),
+    undefined
+  )
+
+  // 7. Non-overlapping writes and unrelated tool-family commands are NEVER blocked for non-Wrapper subagents
+  const generalMentioningTool: ActiveWrapperRunInfo = {
+    id: 'run_45',
+    agentName: 'General',
+    task: 'Download FASTQ files into data/fastq (we will run fastqc after download finishes)'
+  }
+  for (const [toolName, args] of [
+    ['write', { path: 'scripts/analyze.py', content: 'print(1)' }],
+    ['write', { path: 'results/reports/summary.md', content: '# Summary' }],
+    ['edit', { path: 'scripts/analyze.py', oldText: '1', newText: '2' }],
+    ['bash', { command: 'python3 scripts/analyze.py --out results/reports/summary.md' }],
+    ['bash', { command: 'fastqc data/other/sample.fq.gz -o results/other_qc' }]
+  ] as const) {
+    assert.equal(
+      activeWrapperOverlapBlockReason({
+        toolName,
+        args,
+        activeWrapperRuns: [fastqRun, generalMentioningTool],
+        alreadyWarnedRunIds: new Set()
+      }),
+      undefined,
+      `non-overlapping ${toolName} must remain allowed`
+    )
+  }
+})
+
+test('execution harness guards non-Wrapper background subagents once per run and keeps orphanWrapperStop scoped to Wrapper runs', async () => {
+  let activeRuns: ActiveWrapperRunInfo[] = []
+  const handlers = new Map<string, AnyHandler>()
+  createExecutionHarnessExtension({ getActiveWrapperRuns: () => activeRuns })({
+    on: (name: string, handler: AnyHandler) => handlers.set(name, handler),
+    getActiveTools: () => [
+      'bash',
+      'edit',
+      'write',
+      'General',
+      'Wrapper',
+      'agent_steer',
+      'agent_stop'
+    ]
+  } as never)
+  const ctx = { agent: { kind: 'main' as const } }
+  await handlers.get('before_agent_start')?.(
+    { prompt: 'Download GSE151309 FASTQs and prepare scripts', systemPrompt: [] },
+    ctx
+  )
+
+  const delegatedTask =
+    'Download files into data/fastq and write status to results/upstream/prefetch_status.json'
+  await handlers.get('tool_execution_start')?.(
+    {
+      toolCallId: 'gen-start-1',
+      toolName: 'General',
+      args: {
+        task: delegatedTask,
+        research_question: 'Fetch GSE151309 FASTQ files',
+        background: true
+      }
+    },
+    ctx
+  )
+  await handlers.get('tool_result')?.(
+    {
+      toolCallId: 'gen-start-1',
+      toolName: 'General',
+      input: {
+        task: delegatedTask,
+        research_question: 'Fetch GSE151309 FASTQ files',
+        background: true
+      },
+      content: [
+        { type: 'text', text: 'Started ψ (Psi, General) in the background as run run_51.' }
+      ],
+      details: { kind: 'agent_started', agent: 'Psi', runId: 'run_51' },
+      isError: false
+    },
+    ctx
+  )
+  // Simulate AgentRunRegistry storing only research_question in `task` while passing `agentName: 'General'`
+  activeRuns = [{ id: 'run_51', task: 'Fetch GSE151309 FASTQ files', agentName: 'General' }]
+
+  // Concurrent edit on owned directory is blocked once
+  const firstEditBlock = (await handlers.get('tool_call')?.(
+    {
+      toolCallId: 'edit-conflict-1',
+      toolName: 'edit',
+      input: { path: 'results/upstream/prefetch_status.json', oldText: 'a', newText: 'b' }
+    },
+    ctx
+  )) as { block?: boolean; reason?: string } | undefined
+  assert.equal(firstEditBlock?.block, true)
+  assert.match(firstEditBlock?.reason ?? '', /General subagent `run_51`/)
+  assert.match(firstEditBlock?.reason ?? '', /results\/upstream/)
+  assert.match(firstEditBlock?.reason ?? '', /agent_steer\(id="run_51"/)
+
+  // One-shot per active runId: second attempt is not re-blocked
+  assert.equal(
+    await handlers.get('tool_call')?.(
+      {
+        toolCallId: 'edit-conflict-2',
+        toolName: 'edit',
+        input: { path: 'results/upstream/prefetch_status.json', oldText: 'a', newText: 'b' }
+      },
+      ctx
+    ),
+    undefined
+  )
+
+  // Clear awaitingUserOrBackground with an unrelated read-only tool call
+  await handlers.get('tool_execution_start')?.(
+    { toolCallId: 'ls-ro', toolName: 'bash', args: { command: 'ls -la data/fastq' } },
+    ctx
+  )
+  await handlers.get('tool_result')?.(
+    {
+      toolCallId: 'ls-ro',
+      toolName: 'bash',
+      input: { command: 'ls -la data/fastq' },
+      content: [{ type: 'text', text: 'SRR11858773' }],
+      isError: false
+    },
+    ctx
+  )
+
+  // Non-Wrapper active run must NOT trigger orphanWrapperStop reminder
+  const finalMsg = {
+    role: 'assistant',
+    stopReason: 'stop',
+    content: [{ type: 'text', text: 'I prepared the downstream analysis script.' }]
+  }
+  assert.equal(
+    await handlers.get('session_stop')?.(
+      {
+        messages: [finalMsg],
+        last_assistant_message: finalMsg,
+        signal: new AbortController().signal
+      },
+      ctx
+    ),
+    undefined,
+    'orphanWrapperStop must remain scoped to Wrapper runs'
+  )
+
+  // Adding an active Wrapper run DOES trigger orphanWrapperStop (and only names the Wrapper run)
+  activeRuns = [
+    { id: 'run_51', task: 'Fetch GSE151309 FASTQ files', agentName: 'General' },
+    {
+      id: 'run_52',
+      task: 'Run nf-core/modules/fastqc --outdir results/fastqc',
+      agentName: 'Wrapper'
+    }
+  ]
+  const wrapperOrphanStop = (await handlers.get('session_stop')?.(
+    {
+      messages: [finalMsg],
+      last_assistant_message: finalMsg,
+      signal: new AbortController().signal
+    },
+    ctx
+  )) as { continue?: boolean; additionalContext?: string } | undefined
+  assert.equal(wrapperOrphanStop?.continue, true)
+  assert.match(wrapperOrphanStop?.additionalContext ?? '', /run_52/)
+  assert.doesNotMatch(wrapperOrphanStop?.additionalContext ?? '', /run_51/)
+})

@@ -16,6 +16,7 @@ import {
   extractBashCommandTerms,
   extractEnvRequestPackageNames,
   extractMissingDependencyTerms,
+  extractWriteScriptCommandTerms,
   inspectOrphanWrapperOnStop,
   inspectPrematureStop,
   inspectToolResultGuidance,
@@ -169,7 +170,7 @@ class HarnessTracker {
     return active.map((run) => {
       const delegated = this.delegatedWrapperTaskByRunId.get(run.id)
       if (!delegated || delegated === run.task) return run
-      return { id: run.id, task: `${run.task}\n${delegated}` }
+      return { ...run, task: `${run.task}\n${delegated}` }
     })
   }
 
@@ -241,19 +242,23 @@ class HarnessTracker {
         ? ('env_request' as const)
         : event.toolName === 'bash'
           ? ('bash' as const)
-          : undefined
+          : event.toolName === 'write'
+            ? ('write' as const)
+            : undefined
     if (!source) return undefined
 
     const rawTerms =
       source === 'env_request'
         ? extractEnvRequestPackageNames(event.input)
-        : extractBashCommandTerms(
-            event.input &&
-              typeof event.input === 'object' &&
-              typeof (event.input as { command?: unknown }).command === 'string'
-              ? (event.input as { command: string }).command
-              : ''
-          )
+        : source === 'write'
+          ? extractWriteScriptCommandTerms(event.input)
+          : extractBashCommandTerms(
+              event.input &&
+                typeof event.input === 'object' &&
+                typeof (event.input as { command?: unknown }).command === 'string'
+                ? (event.input as { command: string }).command
+                : ''
+            )
     const terms = rawTerms.filter((term) => {
       if (this.checkedCapabilityTerms.has(term)) return false
       const alias = normalizeToolFamilyAlias(term)
@@ -290,7 +295,7 @@ class HarnessTracker {
     this.toolStartTimes.set(event.toolCallId, this.now())
     const { effectiveToolName, effectiveArgs } = unwrapXdevArgs(event.toolName, event.args)
     if (
-      effectiveToolName === 'Wrapper' &&
+      /^[A-Z][A-Za-z0-9_-]*$/.test(effectiveToolName) &&
       effectiveArgs &&
       typeof effectiveArgs === 'object' &&
       typeof (effectiveArgs as { task?: unknown }).task === 'string'
@@ -462,6 +467,9 @@ class HarnessTracker {
       this.totalContinuations += 1
       return { continue: true, additionalContext: decision.additionalContext }
     }
+    const activeWrapperOnlyRuns = this.resolveActiveWrapperRuns().filter(
+      (run) => (run.agentName ?? 'Wrapper') === 'Wrapper'
+    )
     const orphanDecision = inspectOrphanWrapperOnStop({
       text: extracted.text,
       hasToolCalls: extracted.hasToolCalls,
@@ -470,7 +478,7 @@ class HarnessTracker {
       orphanWrapperNoticeSent: this.orphanWrapperNoticeSent,
       consecutiveContinuations: this.consecutiveContinuations,
       totalContinuations: this.totalContinuations,
-      activeWrapperRuns: this.resolveActiveWrapperRuns()
+      activeWrapperRuns: activeWrapperOnlyRuns
     })
     if (!orphanDecision.continue) return undefined
     this.orphanWrapperNoticeSent = true

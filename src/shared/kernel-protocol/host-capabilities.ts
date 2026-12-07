@@ -299,6 +299,48 @@ const hostDiskSpaceSchema = z
   })
   .strict()
 
+const remoteHostRuntimeToolStatusSchema = z
+  .object({
+    id: z.enum(['nextflow', 'docker', 'singularity', 'apptainer', 'micromamba', 'conda', 'mamba']),
+    label: z.string(),
+    status: z.enum(['ready', 'missing']),
+    version: z.string().optional(),
+    path: z.string().optional()
+  })
+  .strict()
+
+const remoteHostManagedEnvironmentSchema = z
+  .object({
+    dirName: nonEmptyStringSchema,
+    name: nonEmptyStringSchema,
+    ref: nonEmptyStringSchema.optional(),
+    path: nonEmptyStringSchema,
+    interpreters: z.array(nonEmptyStringSchema)
+  })
+  .strict()
+
+const environmentDiagnosticRemoteHostProbeSchema = z
+  .object({
+    hostProfileId: nonEmptyStringSchema,
+    hostAlias: nonEmptyStringSchema,
+    hostLabel: z.string().optional(),
+    workspacePath: z.string().optional(),
+    configuredRuntimeRoot: z.string().optional(),
+    resolvedRuntimeRoot: z.string().optional(),
+    os: z.string().optional(),
+    arch: z.string().optional(),
+    cpuCount: z.number().optional(),
+    totalMemoryBytes: z.number().optional(),
+    availableMemoryBytes: z.number().optional(),
+    workspaceDisk: hostDiskSpaceSchema.optional(),
+    tools: z.array(remoteHostRuntimeToolStatusSchema),
+    managedEnvironments: z.array(remoteHostManagedEnvironmentSchema),
+    probeError: z.string().optional(),
+    probedAt: nonEmptyStringSchema,
+    cached: z.boolean().optional()
+  })
+  .strict()
+
 const environmentDiagnosticReportSchema = z
   .object({
     platform: z
@@ -388,7 +430,8 @@ const environmentDiagnosticReportSchema = z
         micromambaPath: z.string().optional()
       })
       .strict()
-      .optional()
+      .optional(),
+    remoteHost: environmentDiagnosticRemoteHostProbeSchema.optional()
   })
   .strict()
 

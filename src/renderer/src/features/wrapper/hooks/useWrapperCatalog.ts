@@ -18,6 +18,7 @@ export type WrapperCatalogState = {
   busyPackageId: string | null
   setSelectedWrapperId: (id: string | null) => void
   refreshWrappers: () => Promise<void>
+  refreshWrappersForNavigation: () => Promise<void>
   /** Reloads only the run list — no loading flag, no catalog swap, so nothing but the run views re-render. */
   refreshRuns: () => Promise<void>
   cancelWrapperRun: (runId: string) => Promise<void>
@@ -58,15 +59,32 @@ export function useWrapperCatalog(): WrapperCatalogState {
   const [wrapperError, setWrapperError] = useState<string | null>(null)
   const [busyPackageId, setBusyPackageId] = useState<string | null>(null)
   const mutationRef = useRef<string | null>(null)
+  const requestRef = useRef(0)
+  const navRefreshRef = useRef<Promise<void> | null>(null)
 
   const loadWrappers = useCallback(async (forceRuns = true): Promise<void> => {
+    const request = ++requestRef.current
     const [catalogList] = await Promise.all([
       window.api.listWrapperCompositionCatalog(),
       refreshBackgroundWrapperRuns(forceRuns)
     ])
+    if (request !== requestRef.current) return
     setCatalog(catalogList)
     setSelectedWrapperId((current) => retainSelectedCatalogId(current, catalogList))
   }, [])
+
+  const refreshWrappersForNavigation = useCallback((): Promise<void> => {
+    if (navRefreshRef.current) return navRefreshRef.current
+    const promise = loadWrappers(false)
+      .catch((err) => {
+        setWrapperError(errorMessage(err))
+      })
+      .finally(() => {
+        if (navRefreshRef.current === promise) navRefreshRef.current = null
+      })
+    navRefreshRef.current = promise
+    return promise
+  }, [loadWrappers])
 
   const refreshWrappers = useCallback(
     async (forceRuns = true): Promise<void> => {
@@ -122,6 +140,13 @@ export function useWrapperCatalog(): WrapperCatalogState {
     void Promise.resolve().then(() => refreshWrappers(false))
   }, [refreshWrappers])
 
+  useEffect(() => {
+    if (typeof window.api.onPackageResourcesChanged !== 'function') return undefined
+    return window.api.onPackageResourcesChanged(() => {
+      void loadWrappers(false).catch(() => undefined)
+    })
+  }, [loadWrappers])
+
   return {
     catalog,
     runs,
@@ -132,6 +157,7 @@ export function useWrapperCatalog(): WrapperCatalogState {
     busyPackageId,
     setSelectedWrapperId,
     refreshWrappers,
+    refreshWrappersForNavigation,
     refreshRuns,
     cancelWrapperRun,
     exportWrapperReproducibility,

@@ -1,7 +1,13 @@
 import type { RemoteDoctorReport } from '../../../shared/remoteDoctorTypes'
 import { DEFAULT_REMOTE_RUNTIME, type RemoteHpcSettings } from '../../../shared/wrapperRemoteTypes'
 import { remoteDoctor } from '../remote-doctor'
-import { buildRemotePreflightScript } from './composition/remote-config'
+import {
+  buildRemotePreflightScript,
+  computeRemoteHostResourceLimits,
+  parseRemotePreflightHostResources,
+  stripRemotePreflightMachineLines,
+  type RemoteAutoResourceLimits
+} from './composition/remote-config'
 import type { RemoteSubmitOptions } from './remote-connection-resolver'
 import type { WrapperManifest } from './manifest-types'
 import { shellQuote, type RemoteSshSession } from './remote-ssh-session'
@@ -19,7 +25,11 @@ export async function executeRemoteLaunchPreflight(
   session: RemoteSshSession,
   hpc: RemoteHpcSettings,
   workspaceRoot: string
-): Promise<{ warnings: string[]; error?: string }> {
+): Promise<{
+  warnings: string[]
+  autoResourceLimits?: RemoteAutoResourceLimits
+  error?: string
+}> {
   const script = buildRemotePreflightScript({
     hpc,
     profile: hpc.runtime ?? DEFAULT_REMOTE_RUNTIME,
@@ -30,9 +40,22 @@ export async function executeRemoteLaunchPreflight(
     .split('\n')
     .map((line) => line.trim())
     .filter((line) => line.startsWith('WARN:'))
-  return result.code === 0
-    ? { warnings }
-    : { warnings, error: (result.stderr || result.stdout).trim() || '服务器预检失败' }
+  if (result.code !== 0) {
+    return {
+      warnings,
+      error:
+        (result.stderr || stripRemotePreflightMachineLines(result.stdout)).trim() ||
+        '服务器预检失败'
+    }
+  }
+  const hostResources = parseRemotePreflightHostResources(result.stdout)
+  const autoResourceLimits = hostResources
+    ? computeRemoteHostResourceLimits(hostResources)
+    : undefined
+  return {
+    warnings,
+    ...(autoResourceLimits ? { autoResourceLimits } : {})
+  }
 }
 
 /** Checks the saved host and runtime immediately before a legacy remote runner can submit. */

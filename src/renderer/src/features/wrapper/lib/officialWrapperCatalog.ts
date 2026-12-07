@@ -9,6 +9,7 @@ import type {
   PhiWrapperToolsQuery
 } from '../../../../../shared/phiWebsiteCatalogTypes'
 import type { ResourceIconRef } from '../../../../../shared/resourceIconTypes'
+import { wrapperFamilyName } from '../../../../../shared/wrapperPackageNames'
 import type { WrapperCompositionManifest } from '../../../../../shared/wrapperCompositionManifestTypes'
 import type { CatalogBrowseGroup } from '../../../components/catalog/CatalogBrowseLayout'
 import type { WrapperFlowGraph } from './wrapperFlow'
@@ -265,6 +266,23 @@ export function officialWrapperDetailGraph(detail: PhiWrapperCatalogDetail): Wra
 
 export function officialWrapperGroupRowDetails(group: PhiWrapperCatalogGroup): string {
   return wrapperCopy.toolCount(group.count)
+}
+
+/**
+ * Canonical display title for a catalog group row. Multi-tool suites keep `group.suite`;
+ * single-tool groups whose website suite is a truncated prefix of the sole package
+ * (e.g. suite `reference` for `module-local-reference-genome-fetch`) display the canonical
+ * package family name so Discover matches the Wrappers sidebar.
+ */
+export function officialWrapperGroupTitle(
+  group: Pick<PhiWrapperCatalogGroup, 'suite' | 'count'>,
+  choices?: readonly OfficialWrapperToolChoice[]
+): string {
+  if (group.count === 1 && choices?.length === 1) {
+    const family = wrapperFamilyName(choices[0]!.choice.id)
+    if (family && family !== choices[0]!.choice.id) return family
+  }
+  return group.suite
 }
 
 const CONVENTIONAL_WRAPPER_PACKAGE_ID = /^(module|subworkflow|workflow)-(nf-core|local)-(.+)$/

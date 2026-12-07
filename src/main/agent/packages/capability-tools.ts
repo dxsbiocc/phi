@@ -1,6 +1,10 @@
 import { randomUUID } from 'node:crypto'
 
 import type { PhiHostRequestContext, PhiTool, PhiToolResult } from '../engine/types'
+import {
+  listWrapperCompositionCatalog,
+  resetWrapperCompositionCatalogCache
+} from '../wrappers/composition/discovery'
 
 import { isRecord } from '../../../shared/guards'
 import { errorMessage } from '../../../shared/errorCodes'
@@ -111,7 +115,7 @@ export function buildCapabilityTools(
           if (isInstalled(result)) {
             if (!options.onInstalled) {
               const receipt = {
-                ...result,
+                ...enrichInstalledWrapperReceipt(result),
                 requiresSessionRefresh: true,
                 notice: '模块已安装。请重新打开当前会话后使用新模块。'
               }
@@ -129,9 +133,10 @@ export function buildCapabilityTools(
               )
             }
           }
+          const payload = isInstalled(result) ? enrichInstalledWrapperReceipt(result) : result
           return {
-            content: [{ type: 'text', text: JSON.stringify(result) }],
-            details: result,
+            content: [{ type: 'text', text: JSON.stringify(payload) }],
+            details: payload,
             ...(isRecord(result) && result.ok === false ? { isError: true } : {})
           }
         } catch (error) {
@@ -142,6 +147,55 @@ export function buildCapabilityTools(
       }
     }
   }
+}
+
+export interface WrapperInvokeHint {
+  tool: 'Wrapper'
+  wrapperId?: string
+  nextStep: string
+}
+
+const CANONICAL_WRAPPER_ID_RE =
+  /^[a-z][a-z0-9-]*\/(?:modules|subworkflows|workflows)\/[a-z][a-z0-9-]*$/
+const WRAPPER_PACKAGE_ID_RE =
+  /^(module|subworkflow|workflow)-(nf-core|local|[a-z][a-z0-9]*)-([a-z0-9][a-z0-9-]*)$/
+const WRAPPER_KIND_PLURAL: Record<string, string> = {
+  module: 'modules',
+  subworkflow: 'subworkflows',
+  workflow: 'workflows'
+}
+
+export function resolveCanonicalWrapperId(packageOrWrapperId: string): string | undefined {
+  const trimmed = packageOrWrapperId.trim()
+  if (!trimmed) return undefined
+  if (CANONICAL_WRAPPER_ID_RE.test(trimmed)) return trimmed
+  try {
+    resetWrapperCompositionCatalogCache()
+    const matches = listWrapperCompositionCatalog().filter((entry) => entry.packageId === trimmed)
+    if (matches.length === 1 && matches[0]?.manifest.id) return matches[0].manifest.id
+  } catch {
+    // Catalog inspection is best-effort; fall back to deterministic package ID mapping.
+  }
+  const match = WRAPPER_PACKAGE_ID_RE.exec(trimmed)
+  if (!match) return undefined
+  const [, kind, provider, name] = match
+  const plural = WRAPPER_KIND_PLURAL[kind]
+  return plural ? `${provider}/${plural}/${name}` : undefined
+}
+
+function enrichInstalledWrapperReceipt(result: Record<string, unknown>): Record<string, unknown> {
+  const root = isRecord(result.root) ? result.root : undefined
+  if (!root || root.type !== 'wrapper') return result
+  const rootId = typeof root.id === 'string' ? root.id : ''
+  const wrapperId = rootId ? resolveCanonicalWrapperId(rootId) : undefined
+  const invokeHint: WrapperInvokeHint = {
+    tool: 'Wrapper',
+    ...(wrapperId ? { wrapperId } : {}),
+    nextStep: wrapperId
+      ? `Delegate execution to the \`Wrapper\` tool for \`${wrapperId}\` (\`wrapper_inspect\` then \`wrapper_run\`). Pass \`resources\` (\`cpus\`, \`memory\`, \`time\`) to \`wrapper_run\` to override default limits instead of calling \`nextflow run\` via \`bash\`.`
+      : 'Delegate execution to the `Wrapper` tool (`wrapper_search`, `wrapper_inspect`, then `wrapper_run`). Pass `resources` (`cpus`, `memory`, `time`) to `wrapper_run` to override default limits instead of calling `nextflow run` via `bash`.'
+  }
+  return { ...result, invokeHint }
 }
 
 function isInstalled(value: unknown): value is Record<string, unknown> {

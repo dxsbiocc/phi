@@ -566,6 +566,7 @@ function App(): React.JSX.Element {
     busyPackageId: busyWrapperPackageId,
     setSelectedWrapperId,
     refreshWrappers,
+    refreshWrappersForNavigation,
     refreshRuns: refreshWrapperRuns,
     cancelWrapperRun,
     exportWrapperReproducibility,
@@ -1692,6 +1693,9 @@ function App(): React.JSX.Element {
       if (workspaceSidebarMode === 'mcp') {
         void refreshMcpServersForNavigation()
       }
+      if (workspaceSidebarMode === 'wrappers') {
+        void refreshWrappersForNavigation()
+      }
       if (activeView === 'analysis') {
         void refreshAnalysisNotebooks()
         void refreshAnalysisKernels()
@@ -1709,6 +1713,7 @@ function App(): React.JSX.Element {
     refreshPhiPluginsForNavigation,
     refreshProjects,
     refreshSkillsForNavigation,
+    refreshWrappersForNavigation,
     workspaceSidebarMode
   ])
 
@@ -4632,6 +4637,7 @@ function App(): React.JSX.Element {
           refreshPhiPlugins={refreshPhiPluginsForNavigation}
           refreshSkills={refreshSkillsForNavigation}
           refreshMcpServers={refreshMcpServersForNavigation}
+          refreshWrappers={refreshWrappersForNavigation}
           setIsSettingsOpen={setSettingsOpenWithBrowserGate}
           isWorkspaceSidebarPreviewOpen={isWorkspaceSidebarPreviewOpen}
           isWorkspaceSidebarPreviewBlocked={isWorkspaceSidebarPreviewBlocked}

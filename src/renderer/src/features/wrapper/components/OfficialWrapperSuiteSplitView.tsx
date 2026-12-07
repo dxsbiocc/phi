@@ -3,7 +3,10 @@ import type { PhiWrapperCatalogDetail } from '../../../../../shared/phiWebsiteCa
 import { CatalogDetailFrame } from '../../../components/catalog/CatalogDetailFrame'
 import { PhiIcons } from '../../../icons'
 import { useUiLanguage } from '../../../lib/i18n'
-import type { OfficialWrapperToolChoice } from '../lib/officialWrapperCatalog'
+import {
+  officialWrapperGroupTitle,
+  type OfficialWrapperToolChoice
+} from '../lib/officialWrapperCatalog'
 import { wrapperCopy } from '../lib/wrapperCopy'
 import { OfficialWrapperDetailContent } from './OfficialWrapperDetailContent'
 import { OfficialWrapperToolList } from './OfficialWrapperToolList'
@@ -58,6 +61,9 @@ export function OfficialWrapperSuiteSplitView({
   useUiLanguage()
   const selected = choices.find(({ tool }) => tool.id === selectedToolId)
   const selectedDetail = detail?.id === selectedToolId ? detail : undefined
+  const headerTitle = loading
+    ? suite
+    : officialWrapperGroupTitle({ suite, count: choices.length }, choices)
 
   return (
     <CatalogDetailFrame
@@ -78,7 +84,7 @@ export function OfficialWrapperSuiteSplitView({
         >
           <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 1, minWidth: 0, flex: 1 }}>
             <Typography variant="h5" noWrap sx={{ fontWeight: 700 }}>
-              {suite}
+              {headerTitle}
             </Typography>
             {loading ? null : (
               <Typography variant="body2" color="text.secondary" sx={{ flexShrink: 0 }}>

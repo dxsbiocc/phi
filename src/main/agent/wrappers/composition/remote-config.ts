@@ -2,6 +2,7 @@ import type { RemoteHpcSettings } from '../../../../shared/wrapperRemoteTypes'
 import { MIN_NEXTFLOW_VERSION, nextflowTooOldMessage } from './nextflow-version'
 import { buildResourceConfig, type WrapperRunResources } from './resources'
 import { LOG_STDERR, LOG_STDOUT } from '../executor-remote'
+import { formatNextflowMemoryCap } from '../local-preflight'
 import { shellQuote } from '../remote-ssh-session'
 
 /**
@@ -61,6 +62,158 @@ function groovyString(value: string): string {
   return `'${value.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`
 }
 
+export const REMOTE_HOST_RESOURCES_PREFIX = 'PHI_REMOTE_HOST_RESOURCES='
+
+export interface RemoteHostResources {
+  cpuCount: number
+  memAvailableBytes: number
+}
+
+export interface RemoteAutoResourceLimits {
+  cpus: number
+  memory: string
+}
+
+export interface RemoteNextflowConfigOptions {
+  /**
+   * When running under the `docker` profile, mount the staged wrapper bundle
+   * read-only at the same path inside containers so modules invoking
+   * `"${moduleDir}/bin/..."` (such as `reference_genome_fetch`) can access
+   * their bundled scripts.
+   */
+  dockerBundleDir?: string
+  /**
+   * Additional remote directories to bind-mount read-only at the same path inside
+   * Docker (`-v ...:ro`) and Singularity (`-B ...:ro`) containers (e.g. shared reference roots).
+   */
+  readOnlyBindMounts?: readonly string[]
+  /**
+   * Host-probed resource ceiling for direct non-Slurm remote hosts (`scheduler: 'local'`),
+   * applied when the caller did not pass explicit per-run `resources`.
+   */
+  autoResourceLimits?: RemoteAutoResourceLimits
+}
+
+/** Parses the piggybacked `PHI_REMOTE_HOST_RESOURCES=<cpus> <memAvailableKb>` line from preflight stdout. */
+export function parseRemotePreflightHostResources(stdout: string): RemoteHostResources | undefined {
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line.startsWith(REMOTE_HOST_RESOURCES_PREFIX)) continue
+    const match = /^PHI_REMOTE_HOST_RESOURCES=(\d+)\s+(\d+)$/.exec(line)
+    if (!match) continue
+    const cpuCount = Number(match[1])
+    const memAvailableKb = Number(match[2])
+    if (
+      !Number.isSafeInteger(cpuCount) ||
+      cpuCount < 1 ||
+      !Number.isFinite(memAvailableKb) ||
+      memAvailableKb <= 0
+    ) {
+      continue
+    }
+    return { cpuCount, memAvailableBytes: memAvailableKb * 1024 }
+  }
+  return undefined
+}
+
+/** Strips internal machine-readable probe lines from preflight stdout before displaying logs. */
+export function stripRemotePreflightMachineLines(stdout: string): string {
+  return stdout
+    .split(/\r?\n/)
+    .filter((line) => !line.trimStart().startsWith(REMOTE_HOST_RESOURCES_PREFIX))
+    .join('\n')
+    .trimEnd()
+}
+
+/** Computes safe per-process ceilings for a direct non-Slurm remote host (leaving CPU/RAM headroom). */
+export function computeRemoteHostResourceLimits(
+  host: RemoteHostResources
+): RemoteAutoResourceLimits | undefined {
+  if (
+    !Number.isFinite(host.cpuCount) ||
+    host.cpuCount < 1 ||
+    !Number.isFinite(host.memAvailableBytes) ||
+    host.memAvailableBytes <= 0
+  ) {
+    return undefined
+  }
+  const cpuCount = Math.floor(host.cpuCount)
+  const cpus = Math.max(1, cpuCount > 2 ? cpuCount - 1 : cpuCount)
+  const memory = formatNextflowMemoryCap(Math.floor(host.memAvailableBytes * 0.8))
+  return { cpus, memory }
+}
+
+function hasExplicitRunResources(resources: WrapperRunResources | undefined): boolean {
+  return (
+    resources !== undefined &&
+    (resources.cpus !== undefined || resources.memory !== undefined || resources.time !== undefined)
+  )
+}
+
+function remoteResourceLimitsLine(
+  hpc: RemoteHpcSettings,
+  resources: WrapperRunResources | undefined,
+  options: RemoteNextflowConfigOptions | undefined
+): string {
+  const autoLimits =
+    hpc.scheduler !== 'slurm' && !hasExplicitRunResources(resources)
+      ? options?.autoResourceLimits
+      : undefined
+  return autoLimits
+    ? `process.resourceLimits = [cpus: ${Math.max(1, Math.floor(autoLimits.cpus))}, memory: ${groovyString(autoLimits.memory)}]`
+    : 'process.resourceLimits = [:]'
+}
+
+function uniqueBindMounts(paths: readonly (string | undefined)[]): string[] {
+  const unique: string[] = []
+  const seen = new Set<string>()
+  for (const raw of paths) {
+    if (!raw) continue
+    const trimmed = raw.trim()
+    if (!trimmed || /[\0\r\n]/.test(trimmed)) continue
+    const normalized = trimmed.length > 1 ? trimTrailingSlashes(trimmed) : trimmed
+    if (seen.has(normalized)) continue
+    seen.add(normalized)
+    unique.push(normalized)
+  }
+  return unique
+}
+
+function escapeDoubleQuotedShellPath(path: string): string {
+  return path.replace(/(["\\$`])/g, '\\$1')
+}
+
+function containerBindMountLines(
+  hpc: RemoteHpcSettings,
+  options: RemoteNextflowConfigOptions | undefined
+): string[] {
+  const lines: string[] = []
+  const readOnlyMounts = uniqueBindMounts(options?.readOnlyBindMounts ?? [])
+  const useDocker = Boolean(options?.dockerBundleDir) || hpc.runtime === 'docker'
+  const dockerMounts = useDocker
+    ? uniqueBindMounts([options?.dockerBundleDir, ...readOnlyMounts])
+    : []
+  if (dockerMounts.length > 0) {
+    const volumeFlags = dockerMounts
+      .map((dir) => {
+        const escapedPath = escapeDoubleQuotedShellPath(dir)
+        return `-v "${escapedPath}:${escapedPath}:ro"`
+      })
+      .join(' ')
+    lines.push(`docker.runOptions = ${groovyString(`-u $(id -u):$(id -g) ${volumeFlags}`)}`)
+  }
+  if (hpc.runtime !== 'docker' && readOnlyMounts.length > 0) {
+    const bindFlags = readOnlyMounts
+      .map((dir) => {
+        const escapedPath = escapeDoubleQuotedShellPath(dir)
+        return `-B "${escapedPath}:${escapedPath}:ro"`
+      })
+      .join(' ')
+    lines.push(`singularity.runOptions = ${groovyString(bindFlags)}`)
+  }
+  return lines
+}
+
 /**
  * The run-level config passed with `-c`. It outranks the wrapper's own
  * nextflow.config, so it decides *where* tasks run without touching the
@@ -68,11 +221,17 @@ function groovyString(value: string): string {
  */
 export function buildRemoteNextflowConfig(
   hpc: RemoteHpcSettings,
-  resources?: WrapperRunResources
+  resources?: WrapperRunResources,
+  options?: RemoteNextflowConfigOptions
 ): string {
   const lines = [
     '// Generated by Phi for this run. Do not edit.',
-    `process.executor = ${groovyString(hpc.scheduler === 'slurm' ? 'slurm' : 'local')}`
+    `process.executor = ${groovyString(hpc.scheduler === 'slurm' ? 'slurm' : 'local')}`,
+    // Clear conservative laptop resourceLimits shipped in vendored workflow configs
+    // (or apply host-probed limits on direct non-Slurm hosts);
+    // site nextflowConfig or per-run resources below can still set explicit caps.
+    remoteResourceLimitsLine(hpc, resources, options),
+    ...containerBindMountLines(hpc, options)
   ]
   if (hpc.scheduler === 'slurm') {
     if (hpc.queue) lines.push(`process.queue = ${groovyString(hpc.queue)}`)
@@ -338,7 +497,23 @@ export function buildRemotePreflightScript(input: {
       `echo ${shellQuote('WARN: Nextflow 控制进程将在登录节点持续运行；若集群禁止，请选择 sbatch 控制方式。')}`
     )
   }
+  if (hpc?.scheduler !== 'slurm') {
+    lines.push(...remoteHostResourcesProbeLines())
+  }
   return `${lines.join('\n')}\n`
+}
+
+function remoteHostResourcesProbeLines(): string[] {
+  return [
+    "phi_cpus=$( (command -v nproc >/dev/null 2>&1 && nproc) || (command -v getconf >/dev/null 2>&1 && getconf _NPROCESSORS_ONLN) || (test -r /proc/cpuinfo && grep -c '^processor' /proc/cpuinfo) || true ) 2>/dev/null || true",
+    'phi_mem_kb=""',
+    'if [ -r /proc/meminfo ]; then',
+    "  phi_mem_kb=$(awk '/^MemAvailable:/ { print $2; found=1; exit } /^MemTotal:/ { total=$2 } END { if (!found && total) print total }' /proc/meminfo 2>/dev/null) || true",
+    'fi',
+    'if [ -n "$phi_cpus" ] && [ -n "$phi_mem_kb" ]; then',
+    `  printf '${REMOTE_HOST_RESOURCES_PREFIX}%s %s\\n' "$phi_cpus" "$phi_mem_kb"`,
+    'fi'
+  ]
 }
 
 /** Shared tool selection for launch preflight and the read-only remote doctor. */

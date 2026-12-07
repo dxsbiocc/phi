@@ -54,6 +54,7 @@ export interface PackagesIpcOptions {
   lifecycle: {
     getAppVersion: () => string
     invalidateAgentSession: () => Promise<void>
+    notifyResourcesChanged?: () => void
   }
   workspace: {
     agentDir: string
@@ -323,6 +324,7 @@ function registerPackageInstallIpc(context: PackagesIpcContext): void {
             }
             job?.succeed()
             await invalidateAgentSession()
+            options.lifecycle.notifyResourcesChanged?.()
             return result
           } catch (error) {
             if (job) {
@@ -380,6 +382,7 @@ async function executeTrackedPackageUninstall(
     if (type === 'mcp') setEnabled(`mcp:${id}`, null, { agentDir: AGENT_DIR })
     job?.succeed()
     await options.lifecycle.invalidateAgentSession()
+    options.lifecycle.notifyResourcesChanged?.()
     return result
   } catch (error) {
     job?.fail('uninstall-failed')
@@ -417,6 +420,7 @@ function registerPackageRemovalIpc(context: PackagesIpcContext): void {
         })
         resetWrapperCompositionCatalogCache()
         await invalidateAgentSession()
+        options.lifecycle.notifyResourcesChanged?.()
         return result
       } catch (error) {
         throw new Error(errorMessage(error))
@@ -510,6 +514,7 @@ function registerOfflinePackageIpc(context: PackagesIpcContext): void {
           resetWrapperCompositionCatalogCache()
         }
         await invalidateAgentSession()
+        options.lifecycle.notifyResourcesChanged?.()
         return result
       } catch (error) {
         throw new Error(`Could not import package: ${errorMessage(error)}`)
@@ -583,6 +588,7 @@ function registerPackageUpdateIpc(context: PackagesIpcContext): void {
         )
         job?.succeed()
         await invalidateAgentSession()
+        options.lifecycle.notifyResourcesChanged?.()
         return result
       } catch (error) {
         if (job) {
@@ -637,6 +643,7 @@ function registerAllPackageUpdatesIpc(context: PackagesIpcContext): void {
         })
       )
       await invalidateAgentSession()
+      options.lifecycle.notifyResourcesChanged?.()
       return result
     })
   )

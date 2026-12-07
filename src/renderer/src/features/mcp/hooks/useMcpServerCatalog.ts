@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { McpServerSummary } from '../../../types'
 import { retainSelectedCatalogId } from '../../../lib/catalogSelection'
 
@@ -43,6 +43,13 @@ export function useMcpServerCatalog(getActiveCwd: () => string): McpServerCatalo
 
   const refreshMcpServers = useCallback(() => readMcpServers(true), [readMcpServers])
   const refreshMcpServersForNavigation = useCallback(() => readMcpServers(), [readMcpServers])
+
+  useEffect(() => {
+    if (typeof window.api.onPackageResourcesChanged !== 'function') return undefined
+    return window.api.onPackageResourcesChanged(() => {
+      void refreshMcpServers().catch(() => undefined)
+    })
+  }, [refreshMcpServers])
 
   return {
     mcpServers,

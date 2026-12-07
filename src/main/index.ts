@@ -226,6 +226,7 @@ import {
   environmentBuildQuestion
 } from './agent/content/environment-build-prompt'
 import { handleEnvironmentBuildRequest } from './agent/content/env-build-tool'
+import { clearRemoteDiagnoseCache } from './agent/environment/remote-diagnose'
 import { handleEnvironmentDiagnoseRequest } from './agent/content/env-diagnose-tool'
 import { confirmedEnvironmentRequest, requestProjectEnvironment } from './agent/content/env-request'
 import { handleWslSetupRequest } from './agent/content/env-setup-wsl-tool'
@@ -1394,18 +1395,51 @@ getPhiEngine().host.register('skills.cancel', (params, context) => {
     return remoteRuntimeController.skills.cancel(params)
   return skillHost.cancel(params)
 })
-getPhiEngine().host.register('environments.bindSession', (params, context) => {
+getPhiEngine().host.register('environments.bindSession', async (params, context) => {
   const control = remoteRuntimeDispatchControl(params, context)
-  return remoteRuntimeController.owns(params)
-    ? remoteRuntimeController.bindEnvironment(params, control)
-    : bindAgentSession(params, {
-        builds: environmentBuilds,
-        confirmBuild: (request) => confirmEnvironmentBuild(request)
-      })
+  if (remoteRuntimeController.owns(params)) {
+    try {
+      return await remoteRuntimeController.bindEnvironment(params, control)
+    } finally {
+      clearRemoteDiagnoseCache()
+    }
+  }
+  return bindAgentSession(params, {
+    builds: environmentBuilds,
+    confirmBuild: (request) => confirmEnvironmentBuild(request)
+  })
 })
-getPhiEngine().host.register('environments.diagnose', (params) =>
-  handleEnvironmentDiagnoseRequest(params, { remoteTarget: directRemoteRuntimeTarget(params) })
-)
+getPhiEngine().host.register('environments.diagnose', (params, context) => {
+  const remoteTarget = directRemoteRuntimeTarget(params)
+  const remoteProject = remoteTarget ? getProject(remoteTarget.projectId) : undefined
+  const remoteLocation =
+    remoteProject?.location.kind === 'ssh' ? remoteProject.location : undefined
+  const remoteProfile = remoteLocation
+    ? getRemoteHostProfile(remoteLocation.hostProfileId, AGENT_DIR)
+    : undefined
+  return handleEnvironmentDiagnoseRequest(params, {
+    agentDir: AGENT_DIR,
+    remoteTarget: remoteTarget
+      ? {
+          ...remoteTarget,
+          ...(remoteLocation
+            ? {
+                hostProfileId: remoteLocation.hostProfileId,
+                workspacePath: remoteLocation.canonicalRoot || remoteLocation.remoteRoot
+              }
+            : {}),
+          ...(remoteProfile
+            ? {
+                hostLabel: remoteProfile.label,
+                hostAlias: remoteProfile.hostAlias,
+                connection: remoteConnectionConfigForProfile(remoteProfile)
+              }
+            : {})
+        }
+      : undefined,
+    signal: context.signal
+  })
+})
 getPhiEngine().host.register('environments.build', (params, context) =>
   handleEnvironmentBuildRequest(params, {
     builds: environmentBuilds,
@@ -1419,15 +1453,20 @@ getPhiEngine().host.register('environments.setupWsl', (params, context) =>
       confirmHostToolApproval(runtimeSessionId, 'env_setup_wsl', summary, context)
   })
 )
-getPhiEngine().host.register('environments.request', (params, context) => {
+getPhiEngine().host.register('environments.request', async (params, context) => {
   const control = remoteRuntimeDispatchControl(params, context)
-  return remoteRuntimeController.owns(params)
-    ? remoteRuntimeController.requestEnvironment(params, control)
-    : requestProjectEnvironment(params, {
-        builds: environmentBuilds,
-        confirm: (request) => confirmEnvironmentRequest(request),
-        signal: context.signal
-      })
+  if (remoteRuntimeController.owns(params)) {
+    try {
+      return await remoteRuntimeController.requestEnvironment(params, control)
+    } finally {
+      clearRemoteDiagnoseCache()
+    }
+  }
+  return requestProjectEnvironment(params, {
+    builds: environmentBuilds,
+    confirm: (request) => confirmEnvironmentRequest(request),
+    signal: context.signal
+  })
 })
 getPhiEngine().host.register('environments.cancel', (params, context) =>
   isRemoteRuntimeCancellation(params, context)
@@ -3739,7 +3778,11 @@ function registerPluginAndPackageIpc(): void {
   })
   const packagesIpcOptions = {
     ipcMain,
-    lifecycle: { getAppVersion: () => app.getVersion(), invalidateAgentSession },
+    lifecycle: {
+      getAppVersion: () => app.getVersion(),
+      invalidateAgentSession,
+      notifyResourcesChanged: () => sendToAllWindows(IPC.packages.resourcesChanged)
+    },
     workspace: { agentDir: AGENT_DIR },
     windows: { getActiveWindow },
     plugins: { installedPluginNamespace, environmentBuilds, installJobs: pluginInstallJobs },

@@ -62,6 +62,8 @@ export interface StartWrapperOptions extends RunWrapperOptions {
   onOutput?: (chunk: string) => void
   /** Overrides the wrapper's own cpus/memory/time for every process of this run. */
   resources?: WrapperRunResources
+  /** Additional host directories to bind-mount read-only inside containers (e.g. shared reference roots). */
+  readOnlyBindMounts?: readonly string[]
   /** The `nextflow` to spawn and its environment, from `resolveNextflowLaunch`. */
   launch: NextflowLaunch
 }
@@ -109,6 +111,20 @@ function signalGroup(pid: number, signal: NodeJS.Signals): void {
 export function killAllWrapperProcesses(): void {
   for (const pid of activeGroups) signalGroup(pid, 'SIGTERM')
   stopWslNextflowProcesses()
+}
+
+function uniqueBindMounts(paths: readonly string[]): string[] {
+  const unique: string[] = []
+  const seen = new Set<string>()
+  for (const raw of paths) {
+    const trimmed = raw.trim()
+    if (!trimmed || /[\0\r\n]/.test(trimmed)) continue
+    const normalized = trimmed.length > 1 ? trimmed.replace(/\/+$/, '') : trimmed
+    if (seen.has(normalized)) continue
+    seen.add(normalized)
+    unique.push(normalized)
+  }
+  return unique
 }
 
 function installExitHook(): void {
@@ -176,6 +192,24 @@ export function startWrapperComposition(
     const configPath = join(tmpDir, 'conda.config')
     writeFileSync(configPath, preparedProfile.config)
     args.push('-c', configPath)
+  }
+  if (profile === 'docker') {
+    const mounts = uniqueBindMounts([componentDir, ...(options.readOnlyBindMounts ?? [])])
+    const volumeFlags = mounts
+      .map((dir) => {
+        const escapedDir = dir.replace(/(["\\$`])/g, '\\$1')
+        return `-v "${escapedDir}:${escapedDir}:ro"`
+      })
+      .join(' ')
+    const groovyLiteral = `-u $(id -u):$(id -g) ${volumeFlags}`
+      .replace(/\\/g, '\\\\')
+      .replace(/'/g, "\\'")
+    const dockerConfigPath = join(tmpDir, 'docker-bundle.config')
+    writeFileSync(
+      dockerConfigPath,
+      `// Mount wrapper component directory and shared reference roots read-only inside Docker.\ndocker.runOptions = '${groovyLiteral}'\n`
+    )
+    args.push('-c', dockerConfigPath)
   }
   const resourceConfig = buildResourceConfig(options.resources)
   if (resourceConfig) {

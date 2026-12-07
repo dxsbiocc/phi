@@ -1,0 +1,596 @@
+import { errorMessage } from '../../../shared/errorCodes'
+import { DEFAULT_REMOTE_RUNTIME_ROOT } from '../remote-runtime-root'
+import {
+  shellQuote,
+  type RemoteConnectionConfig,
+  type RemoteExecResult,
+  type RemoteSshSession
+} from '../wrappers/remote-ssh-session'
+import { connectSharedSshSession } from '../wrappers/shared-ssh-connection'
+
+export const REMOTE_DIAGNOSE_BEGIN_SENTINEL = '__PHI_REMOTE_DIAGNOSE_BEGIN__'
+export const REMOTE_DIAGNOSE_END_SENTINEL = '__PHI_REMOTE_DIAGNOSE_END__'
+
+export const DEFAULT_REMOTE_PROBE_TIMEOUT_MS = 8_000
+export const REMOTE_DIAGNOSE_CACHE_TTL_MS = 30_000
+export const REMOTE_DIAGNOSE_CACHE_MAX_ENTRIES = 32
+const REMOTE_PROBE_MAX_OUTPUT_BYTES = 64 * 1024
+
+export type RemoteHostRuntimeToolId =
+  'nextflow' | 'docker' | 'singularity' | 'apptainer' | 'micromamba' | 'conda' | 'mamba'
+
+const TOOL_LABELS: Record<RemoteHostRuntimeToolId, string> = {
+  nextflow: 'Nextflow',
+  docker: 'Docker',
+  singularity: 'Singularity',
+  apptainer: 'Apptainer',
+  micromamba: 'micromamba',
+  conda: 'conda',
+  mamba: 'mamba'
+}
+
+const TOOL_ORDER = Object.keys(TOOL_LABELS) as readonly RemoteHostRuntimeToolId[]
+
+export interface RemoteHostRuntimeToolStatus {
+  id: RemoteHostRuntimeToolId
+  label: string
+  status: 'ready' | 'missing'
+  version?: string
+  path?: string
+}
+
+export interface RemoteHostManagedEnvironmentEntry {
+  dirName: string
+  name: string
+  ref?: string
+  path: string
+  interpreters: string[]
+}
+
+export interface EnvironmentDiagnosticRemoteHostProbe {
+  hostProfileId: string
+  hostAlias: string
+  hostLabel?: string
+  workspacePath?: string
+  configuredRuntimeRoot?: string
+  resolvedRuntimeRoot?: string
+  os?: string
+  arch?: string
+  cpuCount?: number
+  totalMemoryBytes?: number
+  availableMemoryBytes?: number
+  workspaceDisk?: { path: string; freeBytes: number; totalBytes: number }
+  tools: RemoteHostRuntimeToolStatus[]
+  managedEnvironments: RemoteHostManagedEnvironmentEntry[]
+  probeError?: string
+  probedAt: string
+  cached?: boolean
+}
+
+export interface RemoteHostProbeTarget {
+  hostProfileId: string
+  hostAlias: string
+  hostLabel?: string
+  workspacePath?: string
+  configuredRuntimeRoot?: string
+  micromambaPath?: string
+  connection?: RemoteConnectionConfig
+}
+
+export interface ProbeRemoteHostOptions {
+  timeoutMs?: number
+  signal?: AbortSignal
+  now?: () => number
+  bypassCache?: boolean
+  connectImpl?: (config: RemoteConnectionConfig) => Promise<RemoteSshSession>
+}
+
+const probeCache = new Map<
+  string,
+  { readonly expiresAt: number; readonly report: EnvironmentDiagnosticRemoteHostProbe }
+>()
+
+export const clearRemoteDiagnoseCache = (): void => {
+  probeCache.clear()
+}
+
+export const remoteDiagnoseCacheSize = (): number => probeCache.size
+
+function remoteDiagnoseCacheKey(target: RemoteHostProbeTarget): string {
+  return JSON.stringify([
+    target.hostProfileId,
+    target.workspacePath ?? '',
+    target.configuredRuntimeRoot ?? DEFAULT_REMOTE_RUNTIME_ROOT,
+    target.micromambaPath ?? ''
+  ])
+}
+
+function cloneProbe(
+  probe: EnvironmentDiagnosticRemoteHostProbe,
+  cached: boolean
+): EnvironmentDiagnosticRemoteHostProbe {
+  return {
+    ...probe,
+    ...(probe.workspaceDisk ? { workspaceDisk: { ...probe.workspaceDisk } } : {}),
+    tools: probe.tools.map((tool) => ({ ...tool })),
+    managedEnvironments: probe.managedEnvironments.map((env) => ({
+      ...env,
+      interpreters: [...env.interpreters]
+    })),
+    cached
+  }
+}
+
+function readCachedProbe(
+  key: string,
+  nowMs: number
+): EnvironmentDiagnosticRemoteHostProbe | undefined {
+  const entry = probeCache.get(key)
+  if (!entry) return undefined
+  if (nowMs >= entry.expiresAt) {
+    probeCache.delete(key)
+    return undefined
+  }
+  probeCache.delete(key)
+  probeCache.set(key, entry)
+  return cloneProbe(entry.report, true)
+}
+
+function writeCachedProbe(
+  key: string,
+  report: EnvironmentDiagnosticRemoteHostProbe,
+  nowMs: number
+): void {
+  if (report.probeError) return
+  if (probeCache.has(key)) probeCache.delete(key)
+  else if (probeCache.size >= REMOTE_DIAGNOSE_CACHE_MAX_ENTRIES) {
+    const oldestKey = probeCache.keys().next().value
+    if (oldestKey !== undefined) probeCache.delete(oldestKey)
+  }
+  probeCache.set(key, {
+    expiresAt: nowMs + REMOTE_DIAGNOSE_CACHE_TTL_MS,
+    report: cloneProbe(report, false)
+  })
+}
+
+function safeShellPath(value: string | undefined): string {
+  if (!value) return ''
+  const trimmed = value.trim()
+  if (!trimmed || /[\0\r\n]/.test(trimmed)) return ''
+  return trimmed
+}
+
+/**
+ * Builds ONE read-only POSIX shell script to gather remote host OS/arch, CPU,
+ * memory, workspace disk, container/workflow/package runtimes, and managed envs.
+ */
+export function buildRemoteHostProbeScript(input: {
+  workspacePath?: string
+  configuredRuntimeRoot?: string
+  micromambaPath?: string
+}): string {
+  const workspacePath = safeShellPath(input.workspacePath)
+  const runtimeRoot = safeShellPath(input.configuredRuntimeRoot) || DEFAULT_REMOTE_RUNTIME_ROOT
+  const micromambaPath = safeShellPath(input.micromambaPath)
+
+  return [
+    `printf '%s\\n' ${shellQuote(REMOTE_DIAGNOSE_BEGIN_SENTINEL)}`,
+    `printf 'OS=%s\\n' "$(uname -s 2>/dev/null || true)"`,
+    `printf 'ARCH=%s\\n' "$(uname -m 2>/dev/null || true)"`,
+    `phi_cpus=$(nproc 2>/dev/null || grep -c '^processor' /proc/cpuinfo 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || true)`,
+    `printf 'CPU_COUNT=%s\\n' "$phi_cpus"`,
+    'if [ -r /proc/meminfo ]; then',
+    `  awk '/^(MemTotal|MemAvailable|MemFree):/ { sub(/:/, "", $1); printf "MEM_%s_KB=%s\\n", $1, $2 }' /proc/meminfo 2>/dev/null || true`,
+    'fi',
+    `phi_ws=${shellQuote(workspacePath)}`,
+    'case "$phi_ws" in',
+    '  /*)',
+    '    if [ -e "$phi_ws" ]; then',
+    `      df -Pk "$phi_ws" 2>/dev/null | awk 'NR > 1 && $2 ~ /^[0-9]+$/ && $4 ~ /^[0-9]+$/ { total=$2; avail=$4 } END { if (total != "") printf "WS_DISK_TOTAL_KB=%s\\nWS_DISK_AVAIL_KB=%s\\n", total, avail }' || true`,
+    '    fi',
+    '    ;;',
+    'esac',
+    `phi_rt_cfg=${shellQuote(runtimeRoot)}`,
+    'phi_rt=""',
+    'case "$phi_rt_cfg" in',
+    '  /*) phi_rt=$phi_rt_cfg ;;',
+    `  '~/'*) [ -n "\${HOME:-}" ] && phi_rt="\${HOME}/\${phi_rt_cfg#\\~/}" ;;`,
+    `  '~') [ -n "\${HOME:-}" ] && phi_rt="$HOME" ;;`,
+    'esac',
+    'if [ -n "$phi_rt" ] && [ -d "$phi_rt" ]; then',
+    `  phi_rt_real=$(CDPATH= cd -P -- "$phi_rt" 2>/dev/null && printf '%s' "$PWD" || printf '%s' "$phi_rt")`,
+    '  phi_rt=$phi_rt_real',
+    'fi',
+    'if [ -n "$phi_rt" ]; then',
+    `  printf 'RUNTIME_ROOT=%s\\n' "$phi_rt"`,
+    'fi',
+    'phi_has_timeout=0',
+    'if command -v timeout >/dev/null 2>&1; then phi_has_timeout=1; fi',
+    'phi_ver() {',
+    '  phi_sec=$1',
+    '  shift',
+    '  if [ "$phi_has_timeout" -eq 1 ]; then',
+    '    phi_raw=$(timeout "$phi_sec" "$@" 2>&1) || return 1',
+    '  else',
+    '    phi_raw=$("$@" 2>&1) || return 1',
+    '  fi',
+    `  printf '%s\\n' "$phi_raw" | head -n 5 | tr '\\t\\r\\n' '   '`,
+    '}',
+    'phi_check_tool() {',
+    '  phi_id=$1',
+    '  phi_bin=$2',
+    '  shift 2',
+    '  if [ -n "$phi_bin" ]; then',
+    '    phi_ver_raw=$(phi_ver 2 "$phi_bin" "$@" || true)',
+    `    printf 'TOOL=%s\\t1\\t%s\\t%s\\n' "$phi_id" "$phi_bin" "$phi_ver_raw"`,
+    '  else',
+    `    printf 'TOOL=%s\\t0\\t\\t\\n' "$phi_id"`,
+    '  fi',
+    '}',
+    'phi_nf=$(command -v nextflow 2>/dev/null || true)',
+    'if [ -z "$phi_nf" ] && [ -n "${HOME:-}" ] && [ -x "$HOME/.local/bin/nextflow" ]; then',
+    '  phi_nf="$HOME/.local/bin/nextflow"',
+    'fi',
+    'if [ -n "$phi_nf" ]; then',
+    '  phi_nf_ver=$(NXF_OFFLINE=true NXF_ANSI_LOG=false phi_ver 4 "$phi_nf" -version || true)',
+    `  printf 'TOOL=nextflow\\t1\\t%s\\t%s\\n' "$phi_nf" "$phi_nf_ver"`,
+    'else',
+    `  printf 'TOOL=nextflow\\t0\\t\\t\\n'`,
+    'fi',
+    'for phi_t in docker singularity apptainer conda mamba; do',
+    '  phi_p=$(command -v "$phi_t" 2>/dev/null || true)',
+    '  phi_check_tool "$phi_t" "$phi_p" --version',
+    'done',
+    `phi_mm_cfg=${shellQuote(micromambaPath)}`,
+    'phi_mm=""',
+    'case "$phi_mm_cfg" in',
+    '  /*) [ -x "$phi_mm_cfg" ] && phi_mm="$phi_mm_cfg" ;;',
+    `  '~/'*) [ -n "\${HOME:-}" ] && [ -x "\${HOME}/\${phi_mm_cfg#\\~/}" ] && phi_mm="\${HOME}/\${phi_mm_cfg#\\~/}" ;;`,
+    'esac',
+    'if [ -z "$phi_mm" ] && [ -n "$phi_rt" ]; then',
+    '  for phi_cand in "$phi_rt"/bin/micromamba-*/micromamba "$phi_rt"/bin/micromamba; do',
+    '    if [ -x "$phi_cand" ]; then phi_mm="$phi_cand"; fi',
+    '  done',
+    'fi',
+    'if [ -z "$phi_mm" ]; then',
+    '  phi_mm=$(command -v micromamba 2>/dev/null || true)',
+    'fi',
+    'phi_check_tool micromamba "$phi_mm" --version',
+    'if [ -n "$phi_rt" ] && [ -d "$phi_rt/envs" ]; then',
+    '  phi_env_count=0',
+    '  for phi_ed in "$phi_rt"/envs/*; do',
+    '    [ -d "$phi_ed" ] || continue',
+    '    phi_ename=${phi_ed##*/}',
+    '    [ "$phi_ename" = "aliases" ] && continue',
+    '    [ "$phi_ename" = ".tmp" ] && continue',
+    '    case "$phi_ename" in .*) continue ;; esac',
+    '    phi_has_marker=0',
+    '    if [ -f "$phi_ed/.phi-remote-env.json" ]; then phi_has_marker=1; fi',
+    '    phi_bins=""',
+    '    if [ -x "$phi_ed/bin/python" ] || [ -x "$phi_ed/bin/python3" ]; then phi_bins="${phi_bins}python,"; fi',
+    '    if [ -x "$phi_ed/bin/R" ] || [ -x "$phi_ed/bin/Rscript" ]; then phi_bins="${phi_bins}R,"; fi',
+    '    if [ -x "$phi_ed/bin/nextflow" ]; then phi_bins="${phi_bins}nextflow,"; fi',
+    '    if [ "$phi_has_marker" -eq 0 ] && [ ! -d "$phi_ed/bin" ] && [ -z "$phi_bins" ]; then continue; fi',
+    '    phi_mname=""',
+    '    phi_mref=""',
+    '    if [ "$phi_has_marker" -eq 1 ]; then',
+    `      phi_mname=$(sed -n 's/.*"name"[[:space:]]*:[[:space:]]*"\\([^"]*\\)".*/\\1/p' "$phi_ed/.phi-remote-env.json" 2>/dev/null | head -n 1 || true)`,
+    `      phi_mref=$(sed -n 's/.*"ref"[[:space:]]*:[[:space:]]*"\\([^"]*\\)".*/\\1/p' "$phi_ed/.phi-remote-env.json" 2>/dev/null | head -n 1 || true)`,
+    '    fi',
+    `    printf 'ENV=%s\\t%s\\t%s\\t%s\\t%s\\n' "$phi_ename" "$phi_mname" "$phi_mref" "$phi_ed" "\${phi_bins%,}"`,
+    '    phi_env_count=$((phi_env_count + 1))',
+    '    [ "$phi_env_count" -ge 64 ] && break',
+    '  done',
+    'fi',
+    `printf '%s\\n' ${shellQuote(REMOTE_DIAGNOSE_END_SENTINEL)}`
+  ].join('\n')
+}
+
+export function extractToolVersion(raw: string): string | undefined {
+  const cleaned = raw.trim()
+  if (!cleaned) return undefined
+  const afterVersion = /\bversion\s+v?(\d+\.\d+(?:\.\d+)*(?:-[A-Za-z0-9._]+)?)(?![/\w])/i.exec(
+    cleaned
+  )
+  if (afterVersion?.[1]) return afterVersion[1]
+  for (const token of cleaned.split(/[\s,;]+/)) {
+    if (token.includes('/')) continue
+    const match = /^v?(\d+\.\d+(?:\.\d+)*(?:-[A-Za-z0-9._]+)?)$/.exec(token)
+    if (match?.[1]) return match[1]
+  }
+  return undefined
+}
+
+function parseIntField(value: string | undefined, allowZero: boolean): number | undefined {
+  const trimmed = value?.trim()
+  if (!trimmed || !/^\d+$/.test(trimmed)) return undefined
+  const parsed = Number(trimmed)
+  return Number.isSafeInteger(parsed) && (allowZero ? parsed >= 0 : parsed > 0) ? parsed : undefined
+}
+
+function isToolId(value: string): value is RemoteHostRuntimeToolId {
+  return (TOOL_ORDER as readonly string[]).includes(value)
+}
+
+type RemoteHostProbeIdentity = Pick<
+  RemoteHostProbeTarget,
+  'hostProfileId' | 'hostAlias' | 'hostLabel' | 'workspacePath' | 'configuredRuntimeRoot'
+>
+
+function baseProbeFields(
+  target: RemoteHostProbeIdentity,
+  probedAt: string
+): RemoteHostProbeIdentity & { probedAt: string } {
+  return {
+    hostProfileId: target.hostProfileId,
+    hostAlias: target.hostAlias,
+    ...(target.hostLabel ? { hostLabel: target.hostLabel } : {}),
+    ...(target.workspacePath ? { workspacePath: target.workspacePath } : {}),
+    ...(target.configuredRuntimeRoot
+      ? { configuredRuntimeRoot: target.configuredRuntimeRoot }
+      : {}),
+    probedAt
+  }
+}
+
+function parseToolRow(value: string): RemoteHostRuntimeToolStatus | undefined {
+  const [rawId = '', rawPresent = '0', rawPath = '', rawVersion = ''] = value.split('\t')
+  const id = rawId.trim()
+  if (!isToolId(id)) return undefined
+  const present = rawPresent.trim() === '1'
+  const path = rawPath.trim()
+  const version = present ? extractToolVersion(rawVersion) : undefined
+  return {
+    id,
+    label: TOOL_LABELS[id],
+    status: present ? 'ready' : 'missing',
+    ...(version ? { version } : {}),
+    ...(present && path ? { path } : {})
+  }
+}
+
+function parseEnvRow(value: string): RemoteHostManagedEnvironmentEntry | undefined {
+  const [rawDir = '', rawName = '', rawRef = '', rawPath = '', rawBins = ''] = value.split('\t')
+  const dirName = rawDir.trim()
+  const path = rawPath.trim()
+  if (!dirName || !path) return undefined
+  const markerRef = rawRef.trim()
+  return {
+    dirName,
+    name: rawName.trim() || dirName,
+    ...(markerRef ? { ref: markerRef } : {}),
+    path,
+    interpreters: rawBins
+      .split(',')
+      .map((item) => item.trim())
+      .filter(Boolean)
+  }
+}
+
+export function parseRemoteHostProbeOutput(
+  stdout: string,
+  target: RemoteHostProbeIdentity,
+  probedAt: string
+): EnvironmentDiagnosticRemoteHostProbe {
+  const lines = stdout.split(/\r?\n/)
+  const beginIndex = lines.findIndex((line) => line.trim() === REMOTE_DIAGNOSE_BEGIN_SENTINEL)
+  const endIndex =
+    beginIndex >= 0
+      ? lines.findIndex(
+          (line, idx) => idx > beginIndex && line.trim() === REMOTE_DIAGNOSE_END_SENTINEL
+        )
+      : -1
+
+  if (beginIndex < 0) {
+    return buildProbeErrorResult(target, 'Remote probe output missing sentinel header', probedAt)
+  }
+
+  const bodyLines =
+    endIndex > beginIndex ? lines.slice(beginIndex + 1, endIndex) : lines.slice(beginIndex + 1)
+
+  let os: string | undefined
+  let arch: string | undefined
+  let cpuCount: number | undefined
+  let memTotalKb: number | undefined
+  let memAvailableKb: number | undefined
+  let memFreeKb: number | undefined
+  let wsDiskTotalKb: number | undefined
+  let wsDiskAvailKb: number | undefined
+  let resolvedRuntimeRoot: string | undefined
+
+  const toolMap = new Map<RemoteHostRuntimeToolId, RemoteHostRuntimeToolStatus>()
+  const managedEnvironments: RemoteHostManagedEnvironmentEntry[] = []
+
+  for (const rawLine of bodyLines) {
+    const eqIndex = rawLine.indexOf('=')
+    if (eqIndex <= 0) continue
+    const key = rawLine.slice(0, eqIndex).trim()
+    const value = rawLine.slice(eqIndex + 1)
+
+    if (key === 'OS') os = value.trim() || os
+    else if (key === 'ARCH') arch = value.trim() || arch
+    else if (key === 'CPU_COUNT') cpuCount = parseIntField(value, false)
+    else if (key === 'MEM_MemTotal_KB') memTotalKb = parseIntField(value, false)
+    else if (key === 'MEM_MemAvailable_KB') memAvailableKb = parseIntField(value, true)
+    else if (key === 'MEM_MemFree_KB') memFreeKb = parseIntField(value, true)
+    else if (key === 'WS_DISK_TOTAL_KB') wsDiskTotalKb = parseIntField(value, false)
+    else if (key === 'WS_DISK_AVAIL_KB') wsDiskAvailKb = parseIntField(value, true)
+    else if (key === 'RUNTIME_ROOT') resolvedRuntimeRoot = value.trim() || resolvedRuntimeRoot
+    else if (key === 'TOOL') {
+      const tool = parseToolRow(value)
+      if (tool) toolMap.set(tool.id, tool)
+    } else if (key === 'ENV') {
+      const env = parseEnvRow(value)
+      if (env) managedEnvironments.push(env)
+    }
+  }
+
+  const tools = TOOL_ORDER.flatMap((id) => {
+    const entry = toolMap.get(id)
+    return entry ? [entry] : []
+  })
+  const totalMemoryBytes = memTotalKb !== undefined ? memTotalKb * 1024 : undefined
+  const effectiveAvailKb = memAvailableKb ?? memFreeKb
+  const availableMemoryBytes = effectiveAvailKb !== undefined ? effectiveAvailKb * 1024 : undefined
+  const workspaceDisk =
+    target.workspacePath && wsDiskTotalKb !== undefined && wsDiskAvailKb !== undefined
+      ? {
+          path: target.workspacePath,
+          freeBytes: wsDiskAvailKb * 1024,
+          totalBytes: wsDiskTotalKb * 1024
+        }
+      : undefined
+
+  return {
+    ...baseProbeFields(target, probedAt),
+    ...(resolvedRuntimeRoot ? { resolvedRuntimeRoot } : {}),
+    ...(os ? { os } : {}),
+    ...(arch ? { arch } : {}),
+    ...(cpuCount !== undefined ? { cpuCount } : {}),
+    ...(totalMemoryBytes !== undefined ? { totalMemoryBytes } : {}),
+    ...(availableMemoryBytes !== undefined ? { availableMemoryBytes } : {}),
+    ...(workspaceDisk ? { workspaceDisk } : {}),
+    tools,
+    managedEnvironments
+  }
+}
+
+function conciseErrorMessage(error: unknown): string {
+  const raw = errorMessage(error).replace(/\s+/g, ' ').trim()
+  if (!raw) return 'Remote host probe failed'
+  return raw.length > 240 ? `${raw.slice(0, 237)}...` : raw
+}
+
+function buildProbeErrorResult(
+  target: RemoteHostProbeIdentity,
+  probeError: string,
+  probedAt: string
+): EnvironmentDiagnosticRemoteHostProbe {
+  return {
+    ...baseProbeFields(target, probedAt),
+    tools: [],
+    managedEnvironments: [],
+    probeError
+  }
+}
+
+async function runWithTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  signal?: AbortSignal
+): Promise<T> {
+  if (signal?.aborted) throw new Error('Remote host probe aborted')
+  return new Promise<T>((resolve, reject) => {
+    let settled = false
+    const finish = (cb: () => void): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
+      cb()
+    }
+    const onAbort = (): void => finish(() => reject(new Error('Remote host probe aborted')))
+    const timer = setTimeout(
+      () => finish(() => reject(new Error(`Remote host probe timed out after ${timeoutMs}ms`))),
+      timeoutMs
+    )
+    timer.unref?.()
+    signal?.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      (value) => finish(() => resolve(value)),
+      (error: unknown) => finish(() => reject(error))
+    )
+  })
+}
+
+async function execProbeScript(
+  session: RemoteSshSession,
+  command: string,
+  timeoutMs: number,
+  signal?: AbortSignal
+): Promise<RemoteExecResult> {
+  const execPromise = session.execBounded
+    ? session.execBounded(command, {
+        timeoutMs,
+        maxOutputBytes: REMOTE_PROBE_MAX_OUTPUT_BYTES,
+        ...(signal ? { signal } : {})
+      })
+    : session.exec(command)
+  return runWithTimeout(execPromise, timeoutMs, signal)
+}
+
+/**
+ * Executes a single lightweight read-only POSIX shell probe on the remote SSH host,
+ * cached for 30s per (hostProfileId, workspacePath, runtimeRoot). Never throws.
+ */
+export async function probeRemoteHostEnvironment(
+  target: RemoteHostProbeTarget,
+  options: ProbeRemoteHostOptions = {}
+): Promise<EnvironmentDiagnosticRemoteHostProbe> {
+  const now = options.now ?? Date.now
+  const nowMs = now()
+  const probedAt = new Date(nowMs).toISOString()
+  const cacheKey = remoteDiagnoseCacheKey(target)
+
+  if (!options.bypassCache) {
+    const cached = readCachedProbe(cacheKey, nowMs)
+    if (cached) return cached
+  }
+
+  if (!target.connection) {
+    return buildProbeErrorResult(
+      target,
+      'SSH connection profile unavailable for remote project',
+      probedAt
+    )
+  }
+
+  const timeoutMs = Math.max(500, options.timeoutMs ?? DEFAULT_REMOTE_PROBE_TIMEOUT_MS)
+  const connect = options.connectImpl ?? connectSharedSshSession
+  const startedAt = now()
+
+  let session: RemoteSshSession | undefined
+  try {
+    const connectPromise = connect({
+      ...target.connection,
+      readyTimeoutMs: timeoutMs,
+      execTimeoutMs: timeoutMs
+    })
+    // Ensure a late-settling session is closed cleanly if timeout/abort wins the race.
+    connectPromise.catch(() => undefined)
+    try {
+      session = await runWithTimeout(connectPromise, timeoutMs, options.signal)
+    } catch (error) {
+      void connectPromise.then((lateSession) => lateSession.close()).catch(() => undefined)
+      throw error
+    }
+
+    const remainingMs = Math.max(500, timeoutMs - Math.max(0, now() - startedAt))
+    const script = buildRemoteHostProbeScript({
+      workspacePath: target.workspacePath,
+      configuredRuntimeRoot: target.configuredRuntimeRoot,
+      micromambaPath: target.micromambaPath
+    })
+    const command = `sh -c ${shellQuote(script)}`
+    const result = await execProbeScript(session, command, remainingMs, options.signal)
+    const parsed = parseRemoteHostProbeOutput(result.stdout, target, probedAt)
+
+    if (parsed.probeError) {
+      const detail = result.stderr.trim()
+      return buildProbeErrorResult(
+        target,
+        detail ? conciseErrorMessage(detail) : parsed.probeError,
+        probedAt
+      )
+    }
+
+    writeCachedProbe(cacheKey, parsed, now())
+    return { ...parsed, cached: false }
+  } catch (error) {
+    return buildProbeErrorResult(target, conciseErrorMessage(error), probedAt)
+  } finally {
+    if (session) {
+      await session.close().catch(() => undefined)
+    }
+  }
+}

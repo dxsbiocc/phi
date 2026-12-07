@@ -1,5 +1,10 @@
 import { formatBytesGiB } from './host-health'
-import type { EnvironmentDiagnosticReport, EnvironmentIssueGuidance } from './diagnose'
+import type {
+  EnvironmentDiagnosticRemoteHostProbe,
+  EnvironmentDiagnosticReport,
+  EnvironmentIssueGuidance,
+  RemoteHostRuntimeToolStatus
+} from './diagnose'
 
 export function formatEnvironmentGuidanceText(guidance: EnvironmentIssueGuidance): string {
   const lines = [guidance.detail, '', `建议处理方式（${guidance.summary}）：`]
@@ -70,7 +75,105 @@ function formatWslStatusLines(report: EnvironmentDiagnosticReport): string[] {
   return [`WSL2 状态：${detail}${report.wsl.message ? ` — ${report.wsl.message}` : ''}`]
 }
 
+function formatRemoteToolItem(tool: RemoteHostRuntimeToolStatus): string {
+  if (tool.status !== 'ready') return `${tool.label}=${tool.status}`
+  const includePath = (tool.id === 'micromamba' || tool.id === 'nextflow') && tool.path
+  if (tool.version && includePath) {
+    return `${tool.label}=ready(${tool.version}, ${tool.path})`
+  }
+  if (tool.version) return `${tool.label}=ready(${tool.version})`
+  if (tool.path) return `${tool.label}=ready(${tool.path})`
+  return `${tool.label}=ready`
+}
+
+function formatRemoteHostReportSummary(
+  report: EnvironmentDiagnosticReport,
+  remote: EnvironmentDiagnosticRemoteHostProbe
+): string {
+  const targetLabel =
+    remote.hostLabel && remote.hostLabel !== remote.hostAlias
+      ? `${remote.hostLabel} (${remote.hostAlias})`
+      : remote.hostAlias
+  const runtimeRoot = remote.resolvedRuntimeRoot ?? remote.configuredRuntimeRoot
+  const lines: string[] = [`当前执行目标：远程 SSH 主机 ${targetLabel}`]
+
+  if (remote.probeError) {
+    lines.push(`远程主机探测失败：${remote.probeError}（请检查 SSH 连接状态或稍后重试）`)
+    if (remote.workspacePath) {
+      lines.push(`远程工作区：${remote.workspacePath}`)
+    }
+    if (runtimeRoot) {
+      lines.push(`远程运行时目录：${runtimeRoot}`)
+    }
+    lines.push(
+      `桌面控制端：${report.platform.os}/${report.platform.arch}（仅本地控制平面，已省略桌面本机指标与受管理环境）`
+    )
+    return lines.join('\n')
+  }
+
+  if (remote.os || remote.arch) {
+    lines.push(`远程平台：${[remote.os, remote.arch].filter(Boolean).join('/')}`)
+  }
+
+  const hardwareParts: string[] = []
+  if (remote.cpuCount !== undefined) {
+    hardwareParts.push(`${remote.cpuCount} 核 CPU`)
+  }
+  if (remote.totalMemoryBytes !== undefined) {
+    const availText =
+      remote.availableMemoryBytes !== undefined
+        ? `（当前可用 ${formatBytesGiB(remote.availableMemoryBytes)}）`
+        : ''
+    hardwareParts.push(`内存 ${formatBytesGiB(remote.totalMemoryBytes)}${availText}`)
+  } else if (remote.availableMemoryBytes !== undefined) {
+    hardwareParts.push(`当前可用内存 ${formatBytesGiB(remote.availableMemoryBytes)}`)
+  }
+  if (hardwareParts.length > 0) {
+    lines.push(`远程硬件：${hardwareParts.join('，')}`)
+  }
+
+  if (remote.workspacePath) {
+    const diskText = remote.workspaceDisk
+      ? `（所在盘可用 ${formatBytesGiB(remote.workspaceDisk.freeBytes)} / 共 ${formatBytesGiB(remote.workspaceDisk.totalBytes)}）`
+      : ''
+    lines.push(`远程工作区：${remote.workspacePath}${diskText}`)
+  }
+
+  if (runtimeRoot) {
+    lines.push(`远程运行时目录：${runtimeRoot}`)
+  }
+
+  if (remote.tools.length > 0) {
+    lines.push(
+      `远程运行时工具：${remote.tools.map((tool) => formatRemoteToolItem(tool)).join('，')}`
+    )
+  }
+
+  if (remote.managedEnvironments.length > 0) {
+    lines.push(`远程受管理环境（${remote.managedEnvironments.length}）：`)
+    for (const env of remote.managedEnvironments) {
+      const label =
+        env.ref && !env.ref.includes(env.name) ? `${env.ref} (${env.name})` : (env.ref ?? env.name)
+      const interpreters = env.interpreters.length > 0 ? ` [${env.interpreters.join(', ')}]` : ''
+      lines.push(`- ${label}: ${env.path}${interpreters}`)
+    }
+  } else {
+    const envDirHint = runtimeRoot
+      ? `（目录 ${runtimeRoot}/envs；如需额外包请调用 env_request）`
+      : ''
+    lines.push(`远程受管理环境：无${envDirHint}`)
+  }
+
+  lines.push(
+    `桌面控制端：${report.platform.os}/${report.platform.arch}（仅本地控制平面，计算与受管理环境均在上方远程 SSH 主机执行）`
+  )
+  return lines.join('\n')
+}
+
 export function formatDiagnosticReportSummary(report: EnvironmentDiagnosticReport): string {
+  if (report.remoteHost) {
+    return formatRemoteHostReportSummary(report, report.remoteHost)
+  }
   const lines: string[] = [
     ...formatRemoteSessionLines(report),
     `运行平台：${report.platform.os}/${report.platform.arch}` +

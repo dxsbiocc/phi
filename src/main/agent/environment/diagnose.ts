@@ -12,7 +12,20 @@ import { getPhiAgentDir } from '../runtime-paths'
 import { detectHostDependencies } from './detect'
 import { probeHostHealth } from './host-health'
 import { listManagedEnvironments } from './managed'
+import type {
+  EnvironmentDiagnosticRemoteHostProbe,
+  RemoteHostManagedEnvironmentEntry,
+  RemoteHostRuntimeToolId,
+  RemoteHostRuntimeToolStatus
+} from './remote-diagnose'
 export { formatDiagnosticReportSummary, formatEnvironmentGuidanceText } from './diagnose-format'
+export { clearRemoteDiagnoseCache } from './remote-diagnose'
+export type {
+  EnvironmentDiagnosticRemoteHostProbe,
+  RemoteHostManagedEnvironmentEntry,
+  RemoteHostRuntimeToolId,
+  RemoteHostRuntimeToolStatus
+}
 
 import type {
   EnvironmentBlockerCode,
@@ -79,6 +92,7 @@ export interface EnvironmentDiagnosticReport {
   healthIssues?: HostHealthIssue[]
   guidance?: EnvironmentIssueGuidance
   remoteSession?: EnvironmentDiagnosticRemoteSession
+  remoteHost?: EnvironmentDiagnosticRemoteHostProbe
 }
 
 export interface DiagnoseEnvironmentIssueInput {
@@ -344,6 +358,7 @@ export interface DiagnoseLocalEnvironmentOptions {
   listManaged?: typeof listManagedEnvironments
   listRemoteHosts?: () => RemoteHostProfile[]
   remoteSession?: EnvironmentDiagnosticRemoteSession
+  remoteHost?: EnvironmentDiagnosticRemoteHostProbe
 }
 
 function buildHostHealthGuidance(
@@ -554,6 +569,7 @@ export async function diagnoseLocalEnvironment(
       ? { hostResources: healthResult.resources, healthIssues: healthResult.issues }
       : {}),
     ...(guidance ? { guidance } : {}),
-    ...(options.remoteSession ? { remoteSession: options.remoteSession } : {})
+    ...(options.remoteSession ? { remoteSession: options.remoteSession } : {}),
+    ...(options.remoteHost ? { remoteHost: options.remoteHost } : {})
   }
 }

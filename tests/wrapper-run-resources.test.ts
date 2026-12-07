@@ -47,6 +47,10 @@ test('resources that Nextflow would misread are rejected with the reason', () =>
 
 test('the run config applies the resources to every process, over the wrapper own selectors', () => {
   const config = buildResourceConfig({ cpus: 8, memory: '40 GB', time: '4h' })
+  assert.match(config, /resourceLimits = \[/)
+  assert.match(config, /cpus: 8/)
+  assert.match(config, /memory: '40 GB'/)
+  assert.match(config, /time: '4h'/)
   assert.match(config, /withName: '\.\*'/)
   assert.match(config, /cpus = 8/)
   assert.match(config, /memory = '40 GB'/)

@@ -7,7 +7,9 @@ import { remoteDoctor } from '../remote-doctor'
 import { findWrapperCatalogEntry } from './catalog'
 import {
   buildRemoteConfiguredLaunchScript,
-  buildRemoteNextflowConfig
+  buildRemoteNextflowConfig,
+  type RemoteAutoResourceLimits,
+  type RemoteNextflowConfigOptions
 } from './composition/remote-config'
 import {
   joinRemote,
@@ -151,6 +153,7 @@ export async function runRemoteBackgroundWrapperExecution(
     return failRun(run, agentDir, `连接远程主机失败: ${errorMessage(error)}`)
   }
 
+  let autoResourceLimits: RemoteAutoResourceLimits | undefined
   if (plan.targetSelection?.target === 'remote') {
     try {
       const checked = await executeRemoteLaunchPreflight(
@@ -166,6 +169,7 @@ export async function runRemoteBackgroundWrapperExecution(
           checked.error
         )
       }
+      autoResourceLimits = checked.autoResourceLimits
       if (checked.warnings.length > 0) {
         provisioning = {
           ...provisioning,
@@ -217,6 +221,10 @@ export async function runRemoteBackgroundWrapperExecution(
   }
 
   const launch = buildRemoteNextflowLaunch(entry.manifest, plan, remoteWrapperDir, remoteOutDir)
+  const remoteConfigOptions: RemoteNextflowConfigOptions = {
+    ...(run.profile === 'docker' ? { dockerBundleDir: remoteWrapperDir } : {}),
+    ...(autoResourceLimits ? { autoResourceLimits } : {})
+  }
   const launchSpec: RemoteLaunchSpec = {
     remoteRunDir,
     // The shared script records the exit code even when setup fails, which is
@@ -227,7 +235,11 @@ export async function runRemoteBackgroundWrapperExecution(
       setupCommands: environment.hpc.setupCommands
     }),
     paramsJson: launch.paramsJson,
-    nextflowConfig: buildRemoteNextflowConfig(environment.hpc)
+    nextflowConfig: buildRemoteNextflowConfig(
+      environment.hpc,
+      undefined,
+      Object.keys(remoteConfigOptions).length > 0 ? remoteConfigOptions : undefined
+    )
   }
 
   const running = transition(provisioning, agentDir, 'running', {

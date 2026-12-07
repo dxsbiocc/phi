@@ -11,7 +11,10 @@ import {
   buildRemotePreflightScript,
   buildRemoteSbatchScript,
   buildRemoteNextflowConfig,
-  remoteRunLayout
+  computeRemoteHostResourceLimits,
+  parseRemotePreflightHostResources,
+  remoteRunLayout,
+  stripRemotePreflightMachineLines
 } from '../src/main/agent/wrappers/composition/remote-config'
 import { controllerFor } from '../src/main/agent/wrappers/composition/remote-controller'
 
@@ -460,9 +463,23 @@ test('the remote run config carries per-run resources after the site settings', 
     { cpus: 12, memory: '48 GB', time: '8h' }
   )
   assert.ok(config.indexOf("process.queue = 'cpu'") < config.indexOf("withName: '.*'"))
+  assert.match(config, /process\.resourceLimits = \[:\]/)
   assert.match(config, /cpus = 12/)
   assert.match(config, /memory = '48 GB'/)
   assert.doesNotMatch(buildRemoteNextflowConfig({ scheduler: 'slurm' }), /withName/)
+})
+
+test('docker remote config mounts the staged bundle directory read-only for moduleDir/bin scripts', () => {
+  const config = buildRemoteNextflowConfig(
+    { scheduler: 'local' },
+    undefined,
+    { dockerBundleDir: '/data/lab/wrappers/bundles/abc123' }
+  )
+  assert.match(
+    config,
+    /docker\.runOptions = '-u \$\(id -u\):\$\(id -g\) -v "\/data\/lab\/wrappers\/bundles\/abc123:\/data\/lab\/wrappers\/bundles\/abc123:ro"'/
+  )
+  assert.doesNotMatch(buildRemoteNextflowConfig({ scheduler: 'local' }), /docker\.runOptions/)
 })
 
 test('connection-level Nextflow config comes after the site settings and before run resources', () => {
@@ -505,4 +522,81 @@ test('preflight refuses a Nextflow too old for the wrappers, and lets an unreada
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('non-Slurm preflight piggybacks a non-failing host resource probe while Slurm preflight omits it', () => {
+  const localScript = buildRemotePreflightScript({
+    hpc: { scheduler: 'local', nextflowBin: CURRENT_NEXTFLOW },
+    profile: 'docker'
+  })
+  assert.match(localScript, /PHI_REMOTE_HOST_RESOURCES=/)
+  assert.match(localScript, /\/proc\/meminfo/)
+
+  const slurmScript = buildRemotePreflightScript({
+    hpc: { scheduler: 'slurm', nextflowBin: CURRENT_NEXTFLOW },
+    profile: 'singularity'
+  })
+  assert.doesNotMatch(slurmScript, /PHI_REMOTE_HOST_RESOURCES=/)
+})
+
+test('parseRemotePreflightHostResources and computeRemoteHostResourceLimits compute safe caps and strip probe lines', () => {
+  const stdout = ['WARN: some warning line', 'PHI_REMOTE_HOST_RESOURCES=16 46137344', ''].join('\n')
+
+  const parsed = parseRemotePreflightHostResources(stdout)
+  assert.deepEqual(parsed, {
+    cpuCount: 16,
+    memAvailableBytes: 46137344 * 1024
+  })
+  assert.deepEqual(computeRemoteHostResourceLimits(parsed!), {
+    cpus: 15,
+    memory: '35 GB'
+  })
+
+  // Small-host boundary checks: 2 CPUs stay 2, 1.5 GB available -> MB label
+  assert.deepEqual(
+    computeRemoteHostResourceLimits({
+      cpuCount: 2,
+      memAvailableBytes: Math.floor(1.5 * 1024 ** 3)
+    }),
+    { cpus: 2, memory: '1024 MB' }
+  )
+
+  assert.equal(parseRemotePreflightHostResources('WARN: nothing here\n'), undefined)
+  assert.equal(parseRemotePreflightHostResources('PHI_REMOTE_HOST_RESOURCES=0 0\n'), undefined)
+  assert.equal(stripRemotePreflightMachineLines(stdout), 'WARN: some warning line')
+})
+
+test('buildRemoteNextflowConfig applies autoResourceLimits on non-Slurm hosts before site config, while explicit resources or Slurm override it', () => {
+  const autoLimits = { cpus: 15, memory: '35 GB' }
+
+  // 1. Direct non-Slurm host with no explicit resources -> uses autoResourceLimits before site config
+  const localAuto = buildRemoteNextflowConfig(
+    { scheduler: 'local', nextflowConfig: "process.resourceLimits = [memory: '64 GB']" },
+    undefined,
+    { autoResourceLimits: autoLimits }
+  )
+  assert.match(localAuto, /process\.resourceLimits = \[cpus: 15, memory: '35 GB'\]/)
+  assert.ok(
+    localAuto.indexOf("process.resourceLimits = [cpus: 15, memory: '35 GB']") <
+      localAuto.indexOf("process.resourceLimits = [memory: '64 GB']"),
+    'site nextflowConfig comes after autoResourceLimits so site caps win'
+  )
+
+  // 2. Explicit per-run resources always override autoResourceLimits
+  const localExplicit = buildRemoteNextflowConfig(
+    { scheduler: 'local' },
+    { cpus: 8, memory: '40 GB' },
+    { autoResourceLimits: autoLimits }
+  )
+  assert.match(localExplicit, /process\.resourceLimits = \[:\]/)
+  assert.doesNotMatch(localExplicit, /memory: '35 GB'/)
+  assert.match(localExplicit, /cpus = 8/)
+  assert.match(localExplicit, /memory = '40 GB'/)
+
+  // 3. Slurm ignores autoResourceLimits
+  const slurmAuto = buildRemoteNextflowConfig({ scheduler: 'slurm', queue: 'cpu' }, undefined, {
+    autoResourceLimits: autoLimits
+  })
+  assert.match(slurmAuto, /process\.resourceLimits = \[:\]/)
+  assert.doesNotMatch(slurmAuto, /memory: '35 GB'/)
 })

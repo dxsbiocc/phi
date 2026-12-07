@@ -63,8 +63,33 @@ test('composition discovery scans all three component tiers and isolates malform
     )
     const found = findWrapperCompositionEntry('nf-core/modules/gffread', options)
     assert.ok(found)
+    assert.equal(found.toolFamily, undefined)
     assert.equal(found.manifest.params.gff.kind, 'input')
     assert.equal(findWrapperCompositionEntry('acme/modules/missing', options), undefined)
+
+    const nested = join(options.sourceRoot, 'modules/nf-core/samtools/sort/wrapper')
+    mkdirSync(nested, { recursive: true })
+    writeFileSync(
+      join(nested, 'wrapper.yaml'),
+      [
+        'id: nf-core/modules/samtools-sort',
+        'name: SAMtools sort',
+        'summary: Sort BAM files.',
+        'params:',
+        '  outdir:',
+        '    kind: output',
+        '    type: directory',
+        '    required: true',
+        'outputs:',
+        '  bam:',
+        '    type: file',
+        '    path: "*.bam"',
+        '    primary: true'
+      ].join('\n')
+    )
+    resetWrapperCompositionCatalogCache()
+    const nestedFound = findWrapperCompositionEntry('nf-core/modules/samtools-sort', options)
+    assert.equal(nestedFound?.toolFamily, 'samtools')
   })
 })
 

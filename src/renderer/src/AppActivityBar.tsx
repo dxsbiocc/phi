@@ -260,6 +260,7 @@ export type AppActivityBarProps = {
   refreshPhiPlugins: () => Promise<void>
   refreshSkills: () => Promise<void>
   refreshMcpServers: () => Promise<void>
+  refreshWrappers: () => Promise<void>
   setIsSettingsOpen: (open: boolean) => void
 
   isWorkspaceSidebarPreviewOpen: boolean
@@ -291,6 +292,7 @@ function AppActivityBarImpl({
   refreshPhiPlugins,
   refreshSkills,
   refreshMcpServers,
+  refreshWrappers,
   setIsSettingsOpen,
   isWorkspaceSidebarPreviewOpen,
   isWorkspaceSidebarPreviewBlocked = false,
@@ -440,7 +442,8 @@ function AppActivityBarImpl({
     runtime: refreshAnalysisJupyterRuntimeStatus,
     plugins: refreshPhiPlugins,
     skills: refreshSkills,
-    mcp: refreshMcpServers
+    mcp: refreshMcpServers,
+    wrappers: refreshWrappers
   }
   const refreshForMode = (mode: WorkspaceSidebarMode): (() => Promise<void>) | undefined =>
     previewRefreshers[mode]

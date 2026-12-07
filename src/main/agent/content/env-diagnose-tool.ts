@@ -4,15 +4,22 @@ import {
   formatDiagnosticReportSummary,
   type DiagnoseLocalEnvironmentOptions,
   type EnvironmentDiagnoseTopic,
+  type EnvironmentDiagnosticRemoteHostProbe,
   type EnvironmentDiagnosticReport
 } from '../environment/diagnose'
+import {
+  probeRemoteHostEnvironment,
+  type ProbeRemoteHostOptions,
+  type RemoteHostProbeTarget
+} from '../environment/remote-diagnose'
+import type { RemoteConnectionConfig } from '../wrappers/remote-ssh-session'
 import type { SkillHostRequest } from './skill-tools'
 
 import { isRecord } from '../../../shared/guards'
 import { errorMessage } from '../../../shared/errorCodes'
 
 export const PHI_ENV_DIAGNOSE_DESCRIPTION =
-  'Read-only diagnostic of Phi runtime environments on this machine: OS/platform, WSL2 readiness on Windows, host container runtimes (Docker/Singularity), managed environments (phi-python, phi-r, phi-nextflow, plugin environments), configured remote SSH/HPC hosts, and actionable remediation steps for WSL2 or Nextflow blockers.'
+  'Read-only diagnostic of Phi runtime environments on the active execution target (local machine or connected remote SSH host): OS/arch, CPU/memory/disk resources, WSL2 readiness on Windows, container and workflow runtimes (Nextflow, Docker, Singularity/Apptainer, micromamba, conda/mamba), existing managed environments, configured remote SSH/HPC hosts, and actionable remediation steps.'
 
 const TOPICS: readonly EnvironmentDiagnoseTopic[] = ['all', 'nextflow', 'wsl', 'managed', 'remote']
 
@@ -132,12 +139,25 @@ async function runEnvDiagnose(
   }
 }
 
+export interface HandleEnvironmentDiagnoseRemoteTarget {
+  projectId: string
+  configuredRoot?: string
+  micromambaPath?: string
+  hostProfileId?: string
+  hostAlias?: string
+  hostLabel?: string
+  workspacePath?: string
+  connection?: RemoteConnectionConfig
+}
+
 export interface HandleEnvironmentDiagnoseOptions extends DiagnoseLocalEnvironmentOptions {
-  remoteTarget?: {
-    projectId: string
-    configuredRoot?: string
-    micromambaPath?: string
-  }
+  remoteTarget?: HandleEnvironmentDiagnoseRemoteTarget
+  signal?: AbortSignal
+  probeRemoteHost?: (
+    target: RemoteHostProbeTarget,
+    options?: ProbeRemoteHostOptions
+  ) => Promise<EnvironmentDiagnosticRemoteHostProbe>
+  remoteProbeOptions?: Omit<ProbeRemoteHostOptions, 'signal'>
 }
 
 function resolveRemoteDiagnoseSession(
@@ -165,9 +185,26 @@ function resolveRemoteDiagnoseSession(
     isRemoteSession,
     remoteSession: {
       projectId: remoteProjectId,
+      ...(target?.hostLabel ? { hostLabel: target.hostLabel } : {}),
       ...(target?.configuredRoot ? { configuredRuntimeRoot: target.configuredRoot } : {}),
       ...(target?.micromambaPath ? { micromambaPath: target.micromambaPath } : {})
     }
+  }
+}
+
+function buildRemoteProbeTarget(
+  target: HandleEnvironmentDiagnoseRemoteTarget | undefined,
+  cwd: string | undefined
+): RemoteHostProbeTarget | undefined {
+  if (!target?.hostProfileId) return undefined
+  return {
+    hostProfileId: target.hostProfileId,
+    hostAlias: target.hostAlias ?? target.hostLabel ?? target.hostProfileId,
+    ...(target.hostLabel ? { hostLabel: target.hostLabel } : {}),
+    ...(target.workspacePath || cwd ? { workspacePath: target.workspacePath ?? cwd } : {}),
+    ...(target.configuredRoot ? { configuredRuntimeRoot: target.configuredRoot } : {}),
+    ...(target.micromambaPath ? { micromambaPath: target.micromambaPath } : {}),
+    ...(target.connection ? { connection: target.connection } : {})
   }
 }
 
@@ -182,16 +219,49 @@ export async function handleEnvironmentDiagnoseRequest(
   const profile = optionalNonEmptyString(input.profile)
   const cwd = optionalNonEmptyString(input.cwd)
   const { isRemoteSession, remoteSession } = resolveRemoteDiagnoseSession(input, overrides)
-  const localOverrides: DiagnoseLocalEnvironmentOptions = { ...overrides }
-  delete (localOverrides as HandleEnvironmentDiagnoseOptions).remoteTarget
-  return diagnoseLocalEnvironment({
-    ...localOverrides,
-    ...(cwd && !isRemoteSession && !localOverrides.projectDir ? { projectDir: cwd } : {}),
-    ...(remoteSession ? { remoteSession } : {}),
-    ...(topic ? { topic } : {}),
-    ...(ref ? { ref } : {}),
-    ...(profile ? { profile } : {})
-  })
+  const { remoteTarget, signal, probeRemoteHost, remoteProbeOptions, ...localOverrides } = overrides
+  const probeTarget = !localOverrides.remoteHost
+    ? buildRemoteProbeTarget(remoteTarget, cwd)
+    : undefined
+
+  const runRemoteProbe = async (): Promise<EnvironmentDiagnosticRemoteHostProbe | undefined> => {
+    if (localOverrides.remoteHost) return localOverrides.remoteHost
+    if (!probeTarget) return undefined
+    try {
+      return await (probeRemoteHost ?? probeRemoteHostEnvironment)(probeTarget, {
+        ...remoteProbeOptions,
+        ...(signal ? { signal } : {})
+      })
+    } catch (error) {
+      return {
+        hostProfileId: probeTarget.hostProfileId,
+        hostAlias: probeTarget.hostAlias,
+        ...(probeTarget.hostLabel ? { hostLabel: probeTarget.hostLabel } : {}),
+        ...(probeTarget.workspacePath ? { workspacePath: probeTarget.workspacePath } : {}),
+        ...(probeTarget.configuredRuntimeRoot
+          ? { configuredRuntimeRoot: probeTarget.configuredRuntimeRoot }
+          : {}),
+        tools: [],
+        managedEnvironments: [],
+        probeError: errorMessage(error),
+        probedAt: new Date().toISOString()
+      }
+    }
+  }
+
+  const [report, remoteHost] = await Promise.all([
+    diagnoseLocalEnvironment({
+      ...localOverrides,
+      ...(cwd && !isRemoteSession && !localOverrides.projectDir ? { projectDir: cwd } : {}),
+      ...(remoteSession ? { remoteSession } : {}),
+      ...(topic ? { topic } : {}),
+      ...(ref ? { ref } : {}),
+      ...(profile ? { profile } : {})
+    }),
+    runRemoteProbe()
+  ])
+
+  return remoteHost ? { ...report, remoteHost } : report
 }
 
 function optionalNonEmptyString(value: unknown): string | undefined {

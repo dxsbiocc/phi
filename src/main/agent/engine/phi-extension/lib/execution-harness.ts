@@ -22,6 +22,7 @@ import {
   extractBashCommandTerms,
   extractEnvRequestPackageNames,
   extractMissingDependencyTerms,
+  extractWriteScriptCommandTerms,
   midRunWrapperBlockReason
 } from './midrun-wrapper-gate'
 import {
@@ -33,6 +34,7 @@ export {
   extractBashCommandTerms,
   extractEnvRequestPackageNames,
   extractMissingDependencyTerms,
+  extractWriteScriptCommandTerms,
   midRunWrapperBlockReason
 }
 export {

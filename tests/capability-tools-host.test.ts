@@ -6,7 +6,10 @@ import { planModeToolDecision } from '../src/main/agent/engine/phi-extension'
 import { capabilityApprovalSummary } from '../src/main/agent/packages/capability-approval'
 import { createCapabilityHost } from '../src/main/agent/packages/capability-host'
 import type { CapabilitySearchResult } from '../src/main/agent/packages/capability-service'
-import { buildCapabilityTools } from '../src/main/agent/packages/capability-tools'
+import {
+  buildCapabilityTools,
+  resolveCanonicalWrapperId
+} from '../src/main/agent/packages/capability-tools'
 
 const toolContext: PhiToolContext = { cwd: '/workspace', recentUserImages: () => [] }
 const empty = (): CapabilitySearchResult => ({
@@ -349,4 +352,80 @@ test('runtimes without live refresh return an explicit installation receipt requ
     requiresSessionRefresh: true,
     notice: '模块已安装。请重新打开当前会话后使用新模块。'
   })
+})
+
+test('resolveCanonicalWrapperId maps workflow, module, and subworkflow package IDs cleanly', () => {
+  assert.equal(resolveCanonicalWrapperId('workflow-nf-core-scrnaseq'), 'nf-core/workflows/scrnaseq')
+  assert.equal(
+    resolveCanonicalWrapperId('module-local-reference-genome-fetch'),
+    'local/modules/reference-genome-fetch'
+  )
+  assert.equal(
+    resolveCanonicalWrapperId('subworkflow-nf-core-bam-sort-stats-samtools'),
+    'nf-core/subworkflows/bam-sort-stats-samtools'
+  )
+  assert.equal(
+    resolveCanonicalWrapperId('nf-core/workflows/scrnaseq'),
+    'nf-core/workflows/scrnaseq'
+  )
+  assert.equal(resolveCanonicalWrapperId('support-nf-core-assets'), undefined)
+})
+
+test('capability_install enriches installed wrapper receipts with invokeHint while preserving legacy fields', async () => {
+  const rawReceipt = {
+    ok: true,
+    installed: true,
+    root: { type: 'wrapper', id: 'workflow-nf-core-scrnaseq', version: '1.0.0' },
+    packages: [{ type: 'wrapper', id: 'workflow-nf-core-scrnaseq', version: '1.0.0' }],
+    usage: [{ type: 'wrapper', id: 'workflow-nf-core-scrnaseq', path: '/tmp/wrappers/tree' }]
+  }
+  const tools = buildCapabilityTools(async () => rawReceipt, {
+    runtimeSessionId: 'runtime-1',
+    onInstalled: async () => undefined
+  })
+  const result = await tools[1].execute(
+    'tool-1',
+    { candidateId: 'candidate', reason: 'run scRNA-seq pipeline' },
+    undefined,
+    toolContext
+  )
+  assert.equal(result.isError, undefined)
+  const details = result.details as Record<string, unknown>
+  assert.equal(details.ok, true)
+  assert.equal(details.installed, true)
+  assert.deepEqual(details.root, rawReceipt.root)
+  assert.deepEqual(details.packages, rawReceipt.packages)
+  assert.deepEqual(details.usage, rawReceipt.usage)
+  const invokeHint = details.invokeHint as {
+    tool: string
+    wrapperId?: string
+    nextStep: string
+  }
+  assert.equal(invokeHint.tool, 'Wrapper')
+  assert.equal(invokeHint.wrapperId, 'nf-core/workflows/scrnaseq')
+  assert.match(invokeHint.nextStep, /wrapper_inspect[\s\S]*wrapper_run/)
+  assert.match(invokeHint.nextStep, /resources[\s\S]*cpus[\s\S]*memory[\s\S]*time/)
+  assert.match(invokeHint.nextStep, /nextflow run/)
+  assert.deepEqual(JSON.parse((result.content[0] as { text: string }).text), details)
+})
+
+test('capability_install leaves non-wrapper receipts unchanged without invokeHint', async () => {
+  const skillReceipt = {
+    ok: true,
+    installed: true,
+    root: { type: 'skill', id: 'scanpy-qc', version: '1.0.0' },
+    packages: []
+  }
+  const tools = buildCapabilityTools(async () => skillReceipt, {
+    runtimeSessionId: 'runtime-1',
+    onInstalled: async () => undefined
+  })
+  const result = await tools[1].execute(
+    'tool-1',
+    { candidateId: 'candidate', reason: 'qc skill' },
+    undefined,
+    toolContext
+  )
+  assert.equal(result.isError, undefined)
+  assert.deepEqual(result.details, skillReceipt)
 })

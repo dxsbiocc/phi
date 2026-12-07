@@ -12,28 +12,72 @@ const EXPLICIT_WRAPPER_ID_RES = [
 ] as const
 
 const OUTDIR_FLAG_RE =
-  /(?:--?out(?:_?dir|put(?:_?dir)?)?|\boutdir|\boutput(?:_dir)?)\s*(?:=|:|\s+)\s*['"`]?([^\s'"`,;()]+)['"`]?/giu
+  /(?:--?(?:out(?:_?dir|put(?:_?dir)?)?|dest(?:_?dir|ination)?)|\boutdir|\boutput(?:_dir)?|\btarget_dir)\s*(?:=|:|\s+)\s*['"`]?([^\s'"`,;()]+)['"`]?/giu
 
-const OUTDIR_EN_CLAUSE_RE =
-  /\b(?:write|save|store|put|publish|outputs?)\b[^.\n;]{0,40}\b(?:to|into|under|in)\s+['"`]?([./~A-Za-z0-9_-]+(?:\/[A-Za-z0-9._-]+)+)['"`]?/giu
+const WRITE_ACTION_VERBS =
+  'write|writing|save|saving|store|storing|put|putting|publish|publishing|outputs?|' +
+  'download(?:ing)?|redownload(?:ing)?|re-download(?:ing)?|fetch(?:ing)?|prefetch(?:ing)?|' +
+  'extract(?:ing)?|decompress(?:ing)?|unpack(?:ing)?|generate|generating|create|creating|' +
+  'produce|producing|export(?:ing)?|place|placing|stage|staging|sync(?:ing)?|' +
+  'populate|populating|materialize|materializing|dump(?:ing)?|copy(?:ing)?|move|moving|' +
+  'render(?:ing)?|emit(?:ting)?|record(?:ing)?|update|updating|repair(?:ing)?'
+
+const OUTDIR_EN_DEST_RE = new RegExp(
+  `\\b(?:${WRITE_ACTION_VERBS})\\b(?:(?!\\.(?:\\s|$))[^\\n;,]){0,100}?\\b(?:to|into|under)\\s+['"\`]?([./~A-Za-z0-9_-]+(?:\\/[A-Za-z0-9._-]+)+)['"\`]?`,
+  'giu'
+)
+
+const OUTDIR_EN_IN_AT_RE = new RegExp(
+  `\\b(?:${WRITE_ACTION_VERBS})\\b((?:(?!\\.(?:\\s|$))[^\\n;,]){0,60}?)\\b(?:in|at)\\s+['"\`]?([./~A-Za-z0-9_-]+(?:\\/[A-Za-z0-9._-]+)+)['"\`]?`,
+  'giu'
+)
+
+const IN_AT_SOURCE_BRIDGE_RE =
+  /\b(?:from|of|for|about|on|using|with|based\s+on|against|listed|specified|defined|described|found|located|referenced|mentioned|present|stored)\b/iu
+
+const OUTDIR_EN_DIRECT_RE =
+  /\b(?:write|overwrite|rewrite|create|update|modify|edit|populate|fill|download|fetch|prefetch|redownload|re-download|repair|fix|resume|decompress|extract|delete|remove|clean(?:\s+up)?|replace|regenerate|rebuild)\b\s+(?:(?:the|all|any|missing|truncated|incomplete|remaining|target|output)\s+){0,3}['"`]?([./~A-Za-z0-9_-]+(?:\/[A-Za-z0-9._-]+)+)['"`]?/giu
 
 const OUTDIR_ZH_CLAUSE_RE =
-  /(?:输出目录|输出路径|输出到|保存至|保存到|写入到?)\s*[：:\s]*['"`]?([./~A-Za-z0-9_-]+(?:\/[A-Za-z0-9._-]+)+)['"`]?/giu
+  /(?:输出目录|输出路径|目标目录|保存目录|下载目录|输出到|输出至|保存至|保存到|写入到?|下载到|下载至|拉取到|解压到|导出到|生成到|存放到|放到|更新到)\s*[：:\s]*['"`]?([./~A-Za-z0-9_-]+(?:\/[A-Za-z0-9._-]+)+)['"`]?/giu
+
+const NEGATION_TOKEN_RE =
+  /\b(?:do\s+not|don't|must\s+not|mustn't|should\s+not|shouldn't|cannot|can't|never|avoid|without|not\s+to|no\s+longer)\b|(?:不要|切勿|禁止|不得|勿|别|不能|不可)/giu
+
+const POSITIVE_CONTRAST_RE = /\b(?:only|instead|rather|but)\b|(?:而是|改为|改而|只需|只)/giu
+
+const WRITABLE_TASK_INTENT_RE =
+  /(?:\b(?:download(?:ing)?|redownload(?:ing)?|re-download(?:ing)?|fetch(?:ing)?|prefetch(?:ing)?|write|writing|overwrite|overwriting|create|creating|generate|generating|produce|producing|save|saving|store|storing|populate|populating|materialize|materializing|repair(?:ing)?|fix(?:ing)?|resume|resuming|decompress(?:ing)?|extract(?:ing)?|unpack(?:ing)?|convert(?:ing)?|stage|staging|sync(?:ing)?|update|updating|rebuild(?:ing)?|regenerate|regenerating|build(?:ing)?)\b|\b(?:bring|get|make|ensure|keep)\b[^.\n;]{0,60}\b(?:complete|dense-complete|downloaded|present|intact|ready|valid|populated|materialized|up\s+to\s+date|status)\b|(?:下载|续传|拉取|补齐|补全|写入|保存|生成|创建|更新|修复|恢复|解压|导出|构建|转换|覆盖|整理到|确保[^。\n；]{0,20}(?:完整|下载完成|齐全|就绪)))/iu
+
+const CLAUSE_CUE_RE =
+  /(?<neg>(?:\b(?:do\s+not|don't|must\s+not|mustn't|should\s+not|shouldn't|cannot|can't|never|avoid|without|not\s+to|no\s+longer)\b|(?:不要|切勿|禁止|不得|勿|别|不能|不可))(?:\s+[a-z_-]+){0,2})|(?<write>\b(?:download(?:ing)?|redownload(?:ing)?|re-download(?:ing)?|fetch(?:ing)?|prefetch(?:ing)?|write|writing|overwrite|overwriting|create|creating|generate|generating|produce|producing|save|saving|store|storing|populate|populating|materialize|materializing|repair(?:ing)?|fix(?:ing)?|resume|resuming|decompress(?:ing)?|extract(?:ing)?|unpack(?:ing)?|stage|staging|sync(?:ing)?|update|updating|outputs?|targets?)\b|(?:下载|续传|拉取|补齐|补全|写入|保存|生成|创建|更新|修复|恢复|解压|导出|输出|目标))|(?<read>\b(?:read-?only|read(?:ing)?|load(?:ing)?|inspect(?:ing)?|check(?:ing)?|verify(?:ing)?|parse|parsing|scan(?:ning)?|open(?:ing)?|view(?:ing)?|compare(?:\s+against)?|refer(?:ence)?s?|using|use|from|inputs?|sources?|metadata|based\s+on|given|existing|against|on|run(?:ning)?|execute|executing|invoke|invoking|call(?:ing)?|listed|specified|defined|described|found|located|referenced|mentioned|ignore|skip)\b|(?:只读|读取|查看|检查|参考|输入|来源|基于|对比|忽略|跳过))/giu
+
+const URL_MASK_RE = /\b(?:https?|ftp|ftps|sftp|s3|gs|ssh|file|xd):\/\/[^\s'"`)\]]+/giu
+
+const CONCRETE_PATH_TOKEN_RE =
+  /(?:^|[\s'"`(,;[\]{}:=])([./~A-Za-z0-9_-]+(?:\/[A-Za-z0-9._-]+){2,})(?=$|[\s'"`),;\]}])/gu
+
+const FILE_EXT_RE =
+  /\.(?:(?:fastq|fq|fasta|fa|fna|faa|tar|vcf|bcf|bed|gtf|gff3?|tsv|csv|txt|json|jsonl|ndjson|log|mtx)\.(?:gz|bz2|xz|zst|bgz)|fastq|fq|fasta|fa|fna|faa|bam|sam|cram|bai|csi|sra|vcf|bcf|bed|bigwig|bw|gtf|gff3?|h5|h5ad|hdf5|loom|rds|rda|rdata|csv|tsv|txt|md|json|jsonl|yaml|yml|toml|ini|cfg|conf|xml|html|htm|pdf|png|jpg|jpeg|svg|tiff?|eps|py|r|sh|bash|zsh|pl|js|ts|ipynb|rmd|qmd|log|out|err|zip|tar|gz|bz2|xz|zst|tgz|parquet|feather|arrow|pkl|pickle|xlsx|xls|db|sqlite|sqlite3|mtx|barcodes|features|genes|index|idx|stats|flagstat|counts|matrix|summary|manifest|status|lock|tmp|part|partial)$/iu
 
 const STANDALONE_TASK_TOKEN_RE =
   /(?:^|[\s'"`(,:;[\]{}])([A-Za-z0-9][A-Za-z0-9._+-]*)(?=$|[\s'"`),:;[\]{}])/gu
 
 const READ_ONLY_BASH_SEGMENT_RE =
-  /^\s*(?:(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*)?(?:ls|ll|dir|cat|head|tail|wc|stat|file|find|grep|egrep|fgrep|rg|du|df|test|\[|echo|printf|pwd|which|type|true|false)\b/u
+  /^\s*(?:(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*)?(?:ls|ll|dir|cat|zcat|gzcat|bzcat|xzcat|head|tail|wc|stat|file|find|grep|egrep|fgrep|rg|zgrep|du|df|test|\[\[?|echo|printf|pwd|which|type|true|false|pgrep|ps|realpath|readlink|dirname|basename|md5sum|sha256sum|shasum|cksum|sort|uniq|cut|tr|tree|id|whoami|uname|date|env|printenv)\b/u
+
+const MUTATING_FIND_SEGMENT_RE =
+  /^\s*(?:(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*)?find\b.*\s-(?:delete|exec|execdir|ok|okdir)\b/u
 
 const BASH_REDIRECTION_WRITE_RE = /(?:^|[^0-9&])>>?\s*(?!\/dev\/null\b|&\d)/u
 
 const EVAL_WRITE_OP_RE =
-  /\b(?:open\s*\([^)]*,\s*['"][^'"]*[wax+]|to_csv|to_parquet|to_excel|to_feather|to_pickle|to_json|savefig|write_text|write_bytes|write\.csv|write\.table|write_tsv|write_csv|ggsave|saveRDS|urlretrieve|makedirs|mkdir)\s*\(|\.(?:write|dump)\s*\(|shutil\.(?:copy|move)/u
+  /\b(?:open\s*\([^)]*,\s*(?:mode\s*=\s*)?['"][^'"]*[wax+]|to_csv|to_parquet|to_excel|to_feather|to_pickle|to_json|savefig|write_text|write_bytes|write\.csv|write\.table|write_tsv|write_csv|ggsave|saveRDS|urlretrieve|download\.file|makedirs|mkdir|remove|unlink|rename|replace|rmtree|file\.remove)\s*\(|\.(?:write|dump)\s*\(|shutil\.(?:copy|copy2|copyfile|copytree|move|rmtree)|subprocess\.(?:run|Popen|check_call|call)\s*\(|os\.system\s*\(/u
 
 export interface ActiveWrapperRunInfo {
   id: string
   task: string
+  agentName?: string
 }
 
 export interface ActiveWrapperTargets {
@@ -67,26 +111,15 @@ function stringField(record: unknown, key: string): string {
   return typeof value === 'string' ? value : ''
 }
 
-function normalizeDeclaredOutDir(raw: string): string | undefined {
-  const cleaned = raw
-    .trim()
-    .replace(/^['"`(]+|[`'".,;:!?)]+$/g, '')
-    .replace(/\\/g, '/')
-    .replace(/\/+/g, '/')
-    .replace(/^\.\//, '')
-    .replace(/\/$/, '')
-  if (!cleaned || cleaned === '.' || cleaned === '..' || cleaned === '/') return undefined
-  if (cleaned.includes('://') || /[$*?<>{}]/.test(cleaned)) return undefined
-  if (/^(?:nf-core|local|phi|bioconda)\//i.test(cleaned)) return undefined
-  const segments = cleaned.split('/').filter(Boolean)
-  if (segments.length < 2) return undefined
-  return cleaned.toLowerCase()
+function isWrapperRun(run: ActiveWrapperRunInfo): boolean {
+  return (run.agentName ?? 'Wrapper') === 'Wrapper'
 }
 
-function normalizeCandidatePath(raw: string): string | undefined {
+function cleanRawPath(raw: string, stripTrailingPunctuation: boolean): string | undefined {
+  const edge = stripTrailingPunctuation ? /^['"`(]+|[`'".,;:!?)]+$/g : /^['"`]+|['"`]+$/g
   const cleaned = raw
     .trim()
-    .replace(/^['"`]+|['"`]+$/g, '')
+    .replace(edge, '')
     .replace(/\\/g, '/')
     .replace(/\/+/g, '/')
     .replace(/^\.\//, '')
@@ -96,13 +129,153 @@ function normalizeCandidatePath(raw: string): string | undefined {
   return cleaned.toLowerCase()
 }
 
+function normalizeDeclaredOutDir(raw: string): string | undefined {
+  const cleaned = cleanRawPath(raw, true)
+  if (!cleaned || /[$*?<>{}]/.test(cleaned)) return undefined
+  if (/^(?:nf-core|local|phi|bioconda)\//.test(cleaned) || /^\/dev(?:\/|$)/.test(cleaned)) {
+    return undefined
+  }
+  return cleaned.split('/').filter(Boolean).length >= 2 ? cleaned : undefined
+}
+
+function parentDirOfNormalized(normalizedPath: string): string | undefined {
+  const leadingSlash = normalizedPath.startsWith('/') ? '/' : ''
+  const segments = normalizedPath.split('/').filter(Boolean)
+  return segments.length >= 3 ? `${leadingSlash}${segments.slice(0, -1).join('/')}` : undefined
+}
+
+function resolveDeclaredWriteTarget(
+  raw: string,
+  allowExactTwoSegmentFile: boolean
+): string | undefined {
+  const normalized = normalizeDeclaredOutDir(raw)
+  if (!normalized) return undefined
+  const lastSegment = normalized.split('/').filter(Boolean).at(-1)
+  if (lastSegment && FILE_EXT_RE.test(lastSegment)) {
+    return parentDirOfNormalized(normalized) ?? (allowExactTwoSegmentFile ? normalized : undefined)
+  }
+  return normalized
+}
+
+function isNegatedPrefix(prefix: string): boolean {
+  const clause = prefix.split(/[.;!?\n,，。；]/).at(-1) ?? prefix
+  let lastNegEnd = -1
+  NEGATION_TOKEN_RE.lastIndex = 0
+  for (const match of clause.matchAll(NEGATION_TOKEN_RE)) {
+    lastNegEnd = (match.index ?? 0) + match[0].length
+  }
+  if (lastNegEnd < 0) return false
+  const afterNeg = clause.slice(lastNegEnd)
+  POSITIVE_CONTRAST_RE.lastIndex = 0
+  return !POSITIVE_CONTRAST_RE.test(afterNeg)
+}
+
+function stripNegatedSpans(text: string): string {
+  const kept: string[] = []
+  for (const clause of text.split(/[.;!?\n()（）,，。；]/)) {
+    NEGATION_TOKEN_RE.lastIndex = 0
+    const negMatch = NEGATION_TOKEN_RE.exec(clause)
+    if (!negMatch) {
+      kept.push(clause)
+      continue
+    }
+    const beforeNeg = clause.slice(0, negMatch.index)
+    const afterNeg = clause.slice(negMatch.index + negMatch[0].length)
+    POSITIVE_CONTRAST_RE.lastIndex = 0
+    const contrastMatch = POSITIVE_CONTRAST_RE.exec(afterNeg)
+    if (beforeNeg.trim()) kept.push(beforeNeg)
+    if (contrastMatch) kept.push(afterNeg.slice(contrastMatch.index + contrastMatch[0].length))
+  }
+  return kept.join('\n')
+}
+
+type ClauseCue = 'neg' | 'write' | 'read'
+
+function lastClauseCue(prefix: string): ClauseCue | undefined {
+  let last: ClauseCue | undefined
+  CLAUSE_CUE_RE.lastIndex = 0
+  for (const match of prefix.matchAll(CLAUSE_CUE_RE)) {
+    const groups = match.groups as { neg?: string; write?: string; read?: string } | undefined
+    if (groups?.neg) last = 'neg'
+    else if (groups?.write) {
+      last = isNegatedPrefix(prefix.slice(0, match.index ?? 0)) ? 'neg' : 'write'
+    } else if (groups?.read) last = 'read'
+  }
+  return last
+}
+
+function collectClauseFileParentDirs(
+  clause: string,
+  sectionCue: ClauseCue | 'neutral',
+  out: Set<string>
+): void {
+  CONCRETE_PATH_TOKEN_RE.lastIndex = 0
+  for (const match of clause.matchAll(CONCRETE_PATH_TOKEN_RE)) {
+    const rawPath = match[1]
+    const normalized = rawPath ? normalizeDeclaredOutDir(rawPath) : undefined
+    if (!normalized) continue
+    const lastSegment = normalized.split('/').filter(Boolean).at(-1)
+    if (!lastSegment || !FILE_EXT_RE.test(lastSegment)) continue
+    const parentDir = parentDirOfNormalized(normalized)
+    if (!parentDir) continue
+    const pathStart = (match.index ?? 0) + match[0].length - rawPath.length
+    const prefix = clause.slice(0, Math.max(0, pathStart))
+    if (isNegatedPrefix(prefix)) continue
+    const cue = lastClauseCue(prefix) ?? sectionCue
+    if (cue !== 'neg' && cue !== 'read') out.add(parentDir)
+  }
+}
+
+function promoteSharedSiblingParents(fileParentDirs: ReadonlySet<string>): string[] {
+  const childrenByParent = new Map<string, Set<string>>()
+  for (const dir of fileParentDirs) {
+    const sharedParent = parentDirOfNormalized(dir)
+    if (!sharedParent) continue
+    const children = childrenByParent.get(sharedParent) ?? new Set<string>()
+    children.add(dir)
+    childrenByParent.set(sharedParent, children)
+  }
+  return [...childrenByParent.entries()]
+    .filter(([, children]) => children.size >= 2)
+    .map(([sharedParent]) => sharedParent)
+}
+
+function extractConcreteFileListOutDirs(task: string): string[] {
+  if (!WRITABLE_TASK_INTENT_RE.test(stripNegatedSpans(task))) return []
+  const fileParentDirs = new Set<string>()
+  let sectionCue: ClauseCue | 'neutral' = 'neutral'
+
+  for (const rawLine of task.split(/\r?\n/)) {
+    const maskedLine = rawLine.replace(URL_MASK_RE, ' ')
+    const trimmed = maskedLine.trim()
+    if (!trimmed) {
+      sectionCue = 'neutral'
+      continue
+    }
+    const isHeadingLine =
+      /^#+\s/.test(trimmed) || (/[:：]\s*$/.test(trimmed) && !CONCRETE_PATH_TOKEN_RE.test(trimmed))
+    CONCRETE_PATH_TOKEN_RE.lastIndex = 0
+    if (isHeadingLine) {
+      sectionCue = lastClauseCue(trimmed) ?? 'neutral'
+      continue
+    }
+    for (const clause of maskedLine.split(/(?:[.!?。！？](?=\s|$)|[;；()（）])/u)) {
+      collectClauseFileParentDirs(clause, sectionCue, fileParentDirs)
+    }
+  }
+
+  return [...promoteSharedSiblingParents(fileParentDirs), ...fileParentDirs]
+}
+
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
 function textReferencesOutDir(text: string, outDir: string): boolean {
   const normalizedText = text.replace(/\\/g, '/').toLowerCase()
-  const pattern = new RegExp(`(?:^|[\\s'"\`(=:/])${escapeRegExp(outDir)}(?=$|[\\s'"\`),;/])`)
+  const pattern = new RegExp(
+    `(?:^|[\\s'"\`(=:/,><\\[{;])${escapeRegExp(outDir)}(?=$|[\\s'"\`),;/:&|\\]}])`
+  )
   return pattern.test(normalizedText)
 }
 
@@ -121,17 +294,36 @@ function pathWritesIntoOutDir(candidate: string, outDir: string): boolean {
   return false
 }
 
+function stripQuotedText(command: string): string {
+  return command.replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, '""')
+}
+
 function isWriteCapableBashCommand(command: string): boolean {
   const trimmed = command.trim()
   if (!trimmed) return false
-  if (BASH_REDIRECTION_WRITE_RE.test(trimmed)) return true
-  const segments = trimmed
+  const unquoted = stripQuotedText(trimmed)
+  if (BASH_REDIRECTION_WRITE_RE.test(unquoted)) return true
+  const segments = unquoted
     .split(/(?:&&|\|\||;|\||\r?\n)/)
     .map((segment) => segment.trim())
     .filter(Boolean)
   if (segments.length === 0) return false
-  return segments.some((segment) => !READ_ONLY_BASH_SEGMENT_RE.test(segment))
+  return segments.some(
+    (segment) => MUTATING_FIND_SEGMENT_RE.test(segment) || !READ_ONLY_BASH_SEGMENT_RE.test(segment)
+  )
 }
+
+const WRITE_PATH_KEYS = ['path', 'file_path', 'filePath', 'rename', 'move', 'target'] as const
+const DOWNLOAD_PATH_KEYS = [
+  'outputPath',
+  'output_path',
+  'destination',
+  'dest',
+  'path',
+  'file_path',
+  'filePath',
+  'output'
+] as const
 
 function collectMultiEditPaths(
   edits: unknown,
@@ -140,7 +332,7 @@ function collectMultiEditPaths(
   if (!Array.isArray(edits)) return
   for (const edit of edits) {
     if (edit && typeof edit === 'object') {
-      pushField(edit as Record<string, unknown>, ['path', 'file_path', 'filePath'])
+      pushField(edit as Record<string, unknown>, WRITE_PATH_KEYS)
     }
   }
 }
@@ -156,23 +348,16 @@ function extractWriteToolTargetPaths(toolName: string, args: unknown): string[] 
     }
   }
   if (toolName === 'download_file') {
-    pushField(record, [
-      'outputPath',
-      'output_path',
-      'destination',
-      'dest',
-      'path',
-      'file_path',
-      'filePath',
-      'output'
-    ])
+    pushField(record, DOWNLOAD_PATH_KEYS)
   } else {
-    pushField(record, ['path', 'file_path', 'filePath'])
-    if (toolName === 'multi_edit') collectMultiEditPaths(record.edits, pushField)
+    pushField(record, WRITE_PATH_KEYS)
+    if (toolName === 'edit' || toolName === 'multi_edit' || toolName === 'ast_edit') {
+      collectMultiEditPaths(record.edits, pushField)
+    }
   }
   const normalized: string[] = []
   for (const raw of rawPaths) {
-    const cleaned = normalizeCandidatePath(raw)
+    const cleaned = cleanRawPath(raw, false)
     if (cleaned) normalized.push(cleaned)
   }
   return normalized
@@ -196,24 +381,26 @@ function addExplicitWrapperTerms(rawId: string, toolTermSet: Set<string>): void 
   }
 }
 
-/**
- * Conservatively extract declared output directories and concrete wrapper/tool-family identifiers
- * from an active Wrapper run's delegated task. Never extracts generic English words or broad
- * single-segment directories like `.` or `results`.
- */
-export function extractActiveWrapperTargets(run: ActiveWrapperRunInfo): ActiveWrapperTargets {
-  const outDirSet = new Set<string>()
-  const toolTermSet = new Set<string>()
-  const task = typeof run.task === 'string' ? run.task : ''
-
-  for (const re of [OUTDIR_FLAG_RE, OUTDIR_EN_CLAUSE_RE, OUTDIR_ZH_CLAUSE_RE]) {
+function collectExplicitClauseOutDirs(maskedTask: string, outDirSet: Set<string>): void {
+  for (const re of [OUTDIR_FLAG_RE, OUTDIR_EN_DEST_RE, OUTDIR_EN_DIRECT_RE, OUTDIR_ZH_CLAUSE_RE]) {
     re.lastIndex = 0
-    for (const match of task.matchAll(re)) {
-      const normalized = match[1] ? normalizeDeclaredOutDir(match[1]) : undefined
-      if (normalized) outDirSet.add(normalized)
+    for (const match of maskedTask.matchAll(re)) {
+      if (isNegatedPrefix(maskedTask.slice(0, match.index ?? 0))) continue
+      const resolved = match[1] ? resolveDeclaredWriteTarget(match[1], true) : undefined
+      if (resolved) outDirSet.add(resolved)
     }
   }
 
+  OUTDIR_EN_IN_AT_RE.lastIndex = 0
+  for (const match of maskedTask.matchAll(OUTDIR_EN_IN_AT_RE)) {
+    const prefix = maskedTask.slice(0, match.index ?? 0)
+    if (isNegatedPrefix(prefix) || IN_AT_SOURCE_BRIDGE_RE.test(match[1] ?? '')) continue
+    const resolved = match[2] ? resolveDeclaredWriteTarget(match[2], true) : undefined
+    if (resolved) outDirSet.add(resolved)
+  }
+}
+
+function collectTaskToolTerms(task: string, toolTermSet: Set<string>): void {
   for (const re of EXPLICIT_WRAPPER_ID_RES) {
     re.lastIndex = 0
     for (const match of task.matchAll(re)) {
@@ -227,6 +414,21 @@ export function extractActiveWrapperTargets(run: ActiveWrapperRunInfo): ActiveWr
     const alias = match[1] ? normalizeToolFamilyAlias(match[1]) : undefined
     if (alias) toolTermSet.add(alias)
   }
+}
+
+/**
+ * Conservatively extract declared writable/output directories and concrete wrapper/tool-family
+ * identifiers from an active background run's delegated task. Never extracts generic English
+ * words, negated/read-only paths, or broad single-segment directories like `.`, `data`, or `results`.
+ */
+export function extractActiveWrapperTargets(run: ActiveWrapperRunInfo): ActiveWrapperTargets {
+  const outDirSet = new Set<string>()
+  const toolTermSet = new Set<string>()
+  const task = typeof run.task === 'string' ? run.task : ''
+
+  collectExplicitClauseOutDirs(task.replace(URL_MASK_RE, ' '), outDirSet)
+  for (const dir of extractConcreteFileListOutDirs(task)) outDirSet.add(dir)
+  collectTaskToolTerms(task, toolTermSet)
 
   return { outDirs: [...outDirSet], toolTerms: [...toolTermSet] }
 }
@@ -243,12 +445,10 @@ interface ParsedOverlapCall {
   normalizedCallTerms: Set<string>
 }
 
+const WRITE_FILE_TOOLS = new Set(['write', 'edit', 'multi_edit', 'ast_edit', 'download_file'])
+
 function parseOverlapCall(toolName: string, args: unknown): ParsedOverlapCall | undefined {
-  const isWriteFileTool =
-    toolName === 'write' ||
-    toolName === 'edit' ||
-    toolName === 'multi_edit' ||
-    toolName === 'download_file'
+  const isWriteFileTool = WRITE_FILE_TOOLS.has(toolName)
   const isBash = toolName === 'bash'
   const isEval = toolName === 'eval'
   const isEnvRequest = toolName === 'env_request'
@@ -296,9 +496,10 @@ function findOutDirOverlap(
 }
 
 /**
- * One-shot guard preventing the main agent from running the same subtask (same output directory
- * write target or same tool family) in parallel with an active background Wrapper run, while
- * preserving full parallelism for unrelated subtasks.
+ * One-shot single-writer guard preventing the main agent from concurrently mutating an owned
+ * target directory of any active background subagent (Wrapper, General, Agent, or specialist), or
+ * running the same Wrapper tool family in parallel, while preserving full parallelism for
+ * read-only inspections and unrelated subtasks.
  */
 export function activeWrapperOverlapBlockReason(
   input: ActiveWrapperOverlapInput
@@ -311,18 +512,36 @@ export function activeWrapperOverlapBlockReason(
 
   for (const run of activeRuns) {
     const targets = extractActiveWrapperTargets(run)
+    const wrapperRun = isWrapperRun(run)
     const outDir = findOutDirOverlap(call, targets.outDirs)
     if (outDir) {
+      if (wrapperRun) {
+        return {
+          runId: run.id,
+          reason:
+            `Phi paused \`${call.toolName}\` because active Wrapper run \`${run.id}\` already owns output target \`${outDir}\`. ` +
+            'Do not run the same subtask or concurrently write to the same directory in parallel with an active Wrapper run: ' +
+            `either work on a genuinely independent subtask with different outputs, coordinate via \`agent_steer(id="${run.id}", ...)\`, ` +
+            `end your turn to wait for \`${run.id}\` to finish, or call \`agent_stop(id="${run.id}")\` first if switching to a custom script or lighter approach.`
+        }
+      }
+      const agentLabel = run.agentName?.trim() || 'subagent'
       return {
         runId: run.id,
         reason:
-          `Phi paused \`${call.toolName}\` because active Wrapper run \`${run.id}\` already owns output target \`${outDir}\`. ` +
-          'Do not run the same subtask in parallel with an active Wrapper run: either work on a genuinely independent subtask with different outputs, ' +
-          `end your turn to wait for \`${run.id}\` to finish, or call \`agent_stop(id="${run.id}")\` first if switching to a custom script or lighter approach.`
+          `Phi paused \`${call.toolName}\` because active background ${agentLabel} subagent \`${run.id}\` already owns writable target \`${outDir}\`. ` +
+          'Only one agent should mutate a directory at a time: do not concurrently write, download, edit, or delete files there. ' +
+          `Either coordinate with \`${run.id}\` via \`agent_steer(id="${run.id}", ...)\`, work on an unrelated directory, ` +
+          `end your turn to wait for \`${run.id}\` to finish, or call \`agent_stop(id="${run.id}")\` first before taking over.`
       }
     }
 
-    if (call.isBashOrEnv && call.normalizedCallTerms.size > 0 && targets.toolTerms.length > 0) {
+    if (
+      wrapperRun &&
+      call.isBashOrEnv &&
+      call.normalizedCallTerms.size > 0 &&
+      targets.toolTerms.length > 0
+    ) {
       const matchedTerm = targets.toolTerms.find((term) => call.normalizedCallTerms.has(term))
       if (matchedTerm) {
         return {
@@ -330,7 +549,8 @@ export function activeWrapperOverlapBlockReason(
           reason:
             `Phi paused \`${call.toolName}\` because active Wrapper run \`${run.id}\` already owns the \`${matchedTerm}\` subtask. ` +
             'Do not run the same tool family/subtask in parallel with an active Wrapper run: either work on a genuinely independent subtask, ' +
-            `end your turn to wait for \`${run.id}\` to finish, or call \`agent_stop(id="${run.id}")\` first if switching to a custom script or lighter approach.`
+            `coordinate via \`agent_steer(id="${run.id}", ...)\`, end your turn to wait for \`${run.id}\` to finish, ` +
+            `or call \`agent_stop(id="${run.id}")\` first if switching to a custom script or lighter approach.`
         }
       }
     }
@@ -347,23 +567,24 @@ export function activeWrapperOverlapBlockReason(
 export function inspectOrphanWrapperOnStop(
   input: OrphanWrapperStopInput
 ): { continue: false } | { continue: true; additionalContext: string } {
+  const wrapperRuns = input.activeWrapperRuns.filter(isWrapperRun)
   if (
     input.signalAborted ||
     input.hasToolCalls ||
     input.awaitingUserOrBackground ||
     input.orphanWrapperNoticeSent ||
-    input.activeWrapperRuns.length === 0 ||
+    wrapperRuns.length === 0 ||
     input.consecutiveContinuations >= input.maxConsecutiveContinuations ||
     input.totalContinuations >= input.maxPromptContinuations
   ) {
     return { continue: false }
   }
   const lower = input.text.toLowerCase()
-  const mentionsRunId = input.activeWrapperRuns.some((run) => lower.includes(run.id.toLowerCase()))
+  const mentionsRunId = wrapperRuns.some((run) => lower.includes(run.id.toLowerCase()))
   if (mentionsRunId || WAITING_ON_BACKGROUND_RE.test(input.text)) {
     return { continue: false }
   }
-  const runIds = input.activeWrapperRuns.map((run) => `\`${run.id}\``).join(', ')
+  const runIds = wrapperRuns.map((run) => `\`${run.id}\``).join(', ')
   return {
     continue: true,
     additionalContext:
