@@ -56,10 +56,7 @@ test('resolveSubagentChildRunKey matches tool-dispatched and host-dispatched run
     'plan-run-42'
   )
   // Host-dispatched fallback when agentRunId is absent
-  assert.equal(
-    resolveSubagentChildRunKey({ id: 'host-agent:plan-run-99' }),
-    'plan-run-99'
-  )
+  assert.equal(resolveSubagentChildRunKey({ id: 'host-agent:plan-run-99' }), 'plan-run-99')
 })
 
 test('initializeSubagentTranscriptState returns empty state when hasTranscript is false', () => {

@@ -1,5 +1,8 @@
 import type { AgentRunCancelActor } from '../../../shared/agentRunNotice'
-import { HOST_AGENT_EXECUTION_PREFIX, isHostAgentExecutionId } from '../../../shared/hostAgentExecution'
+import {
+  HOST_AGENT_EXECUTION_PREFIX,
+  isHostAgentExecutionId
+} from '../../../shared/hostAgentExecution'
 import type { PhiSessionManifest } from '../session/session-store'
 
 export const MAX_AGENT_STEER_LENGTH = 4000

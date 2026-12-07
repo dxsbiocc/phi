@@ -724,7 +724,10 @@ test('single-tool official groups display the canonical package name when the we
     enabled: true
   }
   const resolved = officialWrapperGroupChoices(referenceGroup, [referenceChoice])
-  assert.equal(officialWrapperGroupTitle(referenceGroup, resolved.choices), 'reference-genome-fetch')
+  assert.equal(
+    officialWrapperGroupTitle(referenceGroup, resolved.choices),
+    'reference-genome-fetch'
+  )
   assert.equal(officialWrapperGroupTitle(referenceGroup, undefined), 'reference')
   assert.equal(
     officialWrapperGroupTitle({ suite: 'samtools', count: 2 }, resolved.choices),

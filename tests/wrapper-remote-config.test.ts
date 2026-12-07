@@ -470,11 +470,9 @@ test('the remote run config carries per-run resources after the site settings', 
 })
 
 test('docker remote config mounts the staged bundle directory read-only for moduleDir/bin scripts', () => {
-  const config = buildRemoteNextflowConfig(
-    { scheduler: 'local' },
-    undefined,
-    { dockerBundleDir: '/data/lab/wrappers/bundles/abc123' }
-  )
+  const config = buildRemoteNextflowConfig({ scheduler: 'local' }, undefined, {
+    dockerBundleDir: '/data/lab/wrappers/bundles/abc123'
+  })
   assert.match(
     config,
     /docker\.runOptions = '-u \$\(id -u\):\$\(id -g\) -v "\/data\/lab\/wrappers\/bundles\/abc123:\/data\/lab\/wrappers\/bundles\/abc123:ro"'/

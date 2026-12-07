@@ -710,7 +710,8 @@ export function extractBashCommandTerms(command: string): string[] {
 }
 
 const SHELL_SCRIPT_PATH_RE = /\.(?:sh|bash|zsh|ksh)$/i
-const SHELL_SCRIPT_SHEBANG_RE = /^#!\s*(?:\/usr\/bin\/env\s+(?:-S\s+)?(?:ba|z|da|k)?sh\b|\/\S*\/(?:ba|z|da|k)?sh\b)/i
+const SHELL_SCRIPT_SHEBANG_RE =
+  /^#!\s*(?:\/usr\/bin\/env\s+(?:-S\s+)?(?:ba|z|da|k)?sh\b|\/\S*\/(?:ba|z|da|k)?sh\b)/i
 
 /**
  * Extract candidate bioinformatics/Nextflow wrapper terms from a `write` tool call when writing

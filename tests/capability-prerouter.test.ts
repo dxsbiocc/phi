@@ -1071,7 +1071,8 @@ test('prerouteCapabilitiesForPrompt cleanly differentiates the 4 data/fetch wrap
         type: 'wrapper',
         id: 'module-nf-core-sratools-prefetch',
         title: 'sratools prefetch',
-        summary: 'Prefetch single-run NCBI SRA archives with sra-tools (supports dbGaP .ngc/.cart).',
+        summary:
+          'Prefetch single-run NCBI SRA archives with sra-tools (supports dbGaP .ngc/.cart).',
         category: 'modules'
       }
     ]

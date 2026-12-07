@@ -48,7 +48,9 @@ export function WrapperRunResultActions({
   return (
     <>
       <Tooltip
-        title={outputScope ? wrapperCopy.openOutputDirectory : wrapperCopy.missingResultAuthorization}
+        title={
+          outputScope ? wrapperCopy.openOutputDirectory : wrapperCopy.missingResultAuthorization
+        }
       >
         <span>
           <IconButton

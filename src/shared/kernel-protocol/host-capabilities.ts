@@ -1288,7 +1288,10 @@ export const KERNEL_HOST_CAPABILITY_REGISTRY = {
         childRunKey: boundedIdSchema,
         runId: boundedIdSchema.optional(),
         state: z.enum(['done', 'error', 'cancelled']),
-        error: z.string().max(64 * 1024).optional(),
+        error: z
+          .string()
+          .max(64 * 1024)
+          .optional(),
         durationMs: z.number().finite().min(0).optional(),
         createdAt: nonEmptyStringSchema.max(64).optional()
       })

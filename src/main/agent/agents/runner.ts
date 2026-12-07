@@ -187,10 +187,7 @@ export function createSessionEventForwarder(
           typeof ame.contentIndex === 'number' && Number.isFinite(ame.contentIndex)
             ? ame.contentIndex
             : undefined
-        if (
-          pending &&
-          (pending.deltaType !== ame.type || pending.contentIndex !== contentIndex)
-        ) {
+        if (pending && (pending.deltaType !== ame.type || pending.contentIndex !== contentIndex)) {
           flush()
         }
         if (pending) {

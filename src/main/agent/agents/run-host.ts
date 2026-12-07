@@ -689,7 +689,8 @@ async function handleTranscriptFinish(deps: AgentRunHostDeps, params: unknown): 
   const originSessionId = requireString(root, 'originSessionId')
   const childRunKey = requireString(root, 'childRunKey')
   const state = root?.state
-  if (!isAgentRunEndState(state)) throw new Error(`Invalid transcript finish state: ${String(state)}`)
+  if (!isAgentRunEndState(state))
+    throw new Error(`Invalid transcript finish state: ${String(state)}`)
   const error = root ? optionalString(root, 'error') : undefined
   const durationMs = nonNegativeNumber(root?.durationMs)
   const createdAt = validTimestamp(root?.createdAt)

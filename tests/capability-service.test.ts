@@ -1169,7 +1169,10 @@ test('installing a subcommand wrapper module expands to all sibling subcommands 
     // Unrelated prefix-sharing tools (abra2 vs abra2fixprefix) must never merge.
     approvedRequest = undefined
     installedIds.length = 0
-    const abraSearch = await service.search({ ...session, query: 'abra2', type: 'wrapper' }, context)
+    const abraSearch = await service.search(
+      { ...session, query: 'abra2', type: 'wrapper' },
+      context
+    )
     const abraCandidate = abraSearch.candidates.find((item) => item.id === 'module-nf-core-abra2')
     assert.ok(abraCandidate)
     const abraResult = await service.install(

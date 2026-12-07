@@ -268,6 +268,7 @@ import {
   createContentPackageRuntime,
   packageUpdateViews
 } from './agent/packages/content-package-runtime'
+import { scheduleStartupPackageUpdateCheck } from './agent/packages/startup-update-check'
 import {
   listConnectorCatalog,
   mcpOAuthAuthorizationOrigin,
@@ -718,24 +719,6 @@ const terminalIpcCoordinator = new TerminalIpcCoordinator({
 // apply to catalog metadata and package archives. The transport remains usable in Node/tests.
 const officialRegistryFetch: typeof fetch = (input, init) =>
   net.fetch(input instanceof URL ? input.toString() : input, init)
-
-function scheduleStartupPackageUpdateCheck(): void {
-  setImmediate(async () => {
-    try {
-      const updates = await refreshCachedPackageUpdates()
-      const mainWindow = runtime.window.mainWindow
-      if (updates.length > 0 && mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send(IPC.packages.updatesAvailable, packageUpdateViews(updates))
-      }
-    } catch (error) {
-      writeAppLog({
-        level: 'warn',
-        event: 'package_update_check_failed',
-        metadata: { error: errorMessage(error) }
-      })
-    }
-  })
-}
 
 const TOOL_OUTPUT_INLINE_LIMIT = 20000
 const subagentTranscriptStore = new SubagentTranscriptStore({
@@ -1412,8 +1395,7 @@ getPhiEngine().host.register('environments.bindSession', async (params, context)
 getPhiEngine().host.register('environments.diagnose', (params, context) => {
   const remoteTarget = directRemoteRuntimeTarget(params)
   const remoteProject = remoteTarget ? getProject(remoteTarget.projectId) : undefined
-  const remoteLocation =
-    remoteProject?.location.kind === 'ssh' ? remoteProject.location : undefined
+  const remoteLocation = remoteProject?.location.kind === 'ssh' ? remoteProject.location : undefined
   const remoteProfile = remoteLocation
     ? getRemoteHostProfile(remoteLocation.hostProfileId, AGENT_DIR)
     : undefined
@@ -3908,7 +3890,10 @@ function registerWrapperJobsAndPersonaIpc(
 function openInitialWindow(): void {
   if (mainWindowRetention.isQuitting()) return
   createWindow()
-  scheduleStartupPackageUpdateCheck()
+  scheduleStartupPackageUpdateCheck({
+    refreshCachedPackageUpdates,
+    getMainWindow: () => runtime.window.mainWindow
+  })
 }
 
 function registerAppActivationHandler(): void {

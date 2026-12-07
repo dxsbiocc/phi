@@ -426,7 +426,9 @@ test('remote SSH sessions keep remote cwd out of local probes and block local en
 })
 
 function makeFakeSshSession(
-  execImpl: (command: string) => Promise<{ stdout: string; stderr: string; code: number | null; signal: string | null }>
+  execImpl: (
+    command: string
+  ) => Promise<{ stdout: string; stderr: string; code: number | null; signal: string | null }>
 ): RemoteSshSession {
   return {
     exec: execImpl,
@@ -498,7 +500,10 @@ test('parseRemoteHostProbeOutput parses normal Linux probe output, tools, and re
   assert.equal(byId.get('apptainer')?.version, '1.3.4-1.el9')
   assert.equal(byId.get('micromamba')?.status, 'ready')
   assert.equal(byId.get('micromamba')?.version, '2.0.5')
-  assert.equal(byId.get('micromamba')?.path, '/home/alice/.phi/runtime/bin/micromamba-2.0.5/micromamba')
+  assert.equal(
+    byId.get('micromamba')?.path,
+    '/home/alice/.phi/runtime/bin/micromamba-2.0.5/micromamba'
+  )
   assert.equal(byId.get('conda')?.version, '24.9.2')
   assert.equal(byId.get('mamba')?.status, 'missing')
 
@@ -545,11 +550,16 @@ test('parseRemoteHostProbeOutput handles missing tools, partial /proc/meminfo, a
   assert.equal(partial.totalMemoryBytes, 33554432 * 1024)
   assert.equal(partial.availableMemoryBytes, 8388608 * 1024)
   assert.equal(partial.workspaceDisk, undefined)
-  assert.equal(partial.tools.every((tool) => tool.status === 'missing'), true)
+  assert.equal(
+    partial.tools.every((tool) => tool.status === 'missing'),
+    true
+  )
   assert.deepEqual(partial.managedEnvironments, [])
 
   const memTotalOnly = parseRemoteHostProbeOutput(
-    [REMOTE_DIAGNOSE_BEGIN_SENTINEL, 'MEM_MemTotal_KB=16777216', REMOTE_DIAGNOSE_END_SENTINEL].join('\n'),
+    [REMOTE_DIAGNOSE_BEGIN_SENTINEL, 'MEM_MemTotal_KB=16777216', REMOTE_DIAGNOSE_END_SENTINEL].join(
+      '\n'
+    ),
     { hostProfileId: 'h2', hostAlias: 'arm-node' },
     '2026-12-07T07:00:00.000Z'
   )
@@ -697,7 +707,11 @@ test('handleEnvironmentDiagnoseRequest formats target-aware remote SSH summary a
       ],
       listRemoteHosts: () => [{ id: 'ssh:gpu-01', label: 'Lab GPU', hostAlias: 'gpu-01' }],
       probeHealth: () => ({
-        resources: { cpuCount: 8, totalMemoryBytes: 16 * 1024 ** 3, freeMemoryBytes: 4 * 1024 ** 3 },
+        resources: {
+          cpuCount: 8,
+          totalMemoryBytes: 16 * 1024 ** 3,
+          freeMemoryBytes: 4 * 1024 ** 3
+        },
         issues: []
       }),
       remoteTarget: {
@@ -722,7 +736,8 @@ test('handleEnvironmentDiagnoseRequest formats target-aware remote SSH summary a
   )
 
   // Strict kernel protocol schema MUST accept the remote-probed diagnostic report cleanly.
-  const schemaParsed = KERNEL_HOST_CAPABILITY_REGISTRY['environments.diagnose'].result.safeParse(report)
+  const schemaParsed =
+    KERNEL_HOST_CAPABILITY_REGISTRY['environments.diagnose'].result.safeParse(report)
   assert.equal(schemaParsed.success, true)
 
   const summary = formatDiagnosticReportSummary(report)
@@ -765,56 +780,60 @@ test('handleEnvironmentDiagnoseRequest formats target-aware remote SSH summary a
   clearRemoteDiagnoseCache()
 })
 
-test('buildRemoteHostProbeScript runs cleanly in POSIX /bin/sh and discovers envs while skipping aliases', { skip: process.platform === 'win32' }, () => {
-  const tmp = mkdtempSync(join(tmpdir(), 'phi-remote-diag-sh-'))
-  try {
-    const rt = join(tmp, '.phi', 'runtime')
-    mkdirSync(join(rt, 'envs', 'deadbeef1234', 'bin'), { recursive: true })
-    writeFileSync(
-      join(rt, 'envs', 'deadbeef1234', '.phi-remote-env.json'),
-      JSON.stringify({
-        baseRef: 'phi:python@1',
-        ref: 'project:remote-deadbeef1234',
-        envId: 'deadbeef1234',
-        name: 'remote-deadbeef1234'
-      })
-    )
-    writeFileSync(join(rt, 'envs', 'deadbeef1234', 'bin', 'python'), '#!/bin/sh\nexit 0\n')
-    chmodSync(join(rt, 'envs', 'deadbeef1234', 'bin', 'python'), 0o755)
-    writeFileSync(join(rt, 'envs', 'deadbeef1234', 'bin', 'Rscript'), '#!/bin/sh\nexit 0\n')
-    chmodSync(join(rt, 'envs', 'deadbeef1234', 'bin', 'Rscript'), 0o755)
-    mkdirSync(join(rt, 'envs', 'aliases', 'proj-hash'), { recursive: true })
+test(
+  'buildRemoteHostProbeScript runs cleanly in POSIX /bin/sh and discovers envs while skipping aliases',
+  { skip: process.platform === 'win32' },
+  () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'phi-remote-diag-sh-'))
+    try {
+      const rt = join(tmp, '.phi', 'runtime')
+      mkdirSync(join(rt, 'envs', 'deadbeef1234', 'bin'), { recursive: true })
+      writeFileSync(
+        join(rt, 'envs', 'deadbeef1234', '.phi-remote-env.json'),
+        JSON.stringify({
+          baseRef: 'phi:python@1',
+          ref: 'project:remote-deadbeef1234',
+          envId: 'deadbeef1234',
+          name: 'remote-deadbeef1234'
+        })
+      )
+      writeFileSync(join(rt, 'envs', 'deadbeef1234', 'bin', 'python'), '#!/bin/sh\nexit 0\n')
+      chmodSync(join(rt, 'envs', 'deadbeef1234', 'bin', 'python'), 0o755)
+      writeFileSync(join(rt, 'envs', 'deadbeef1234', 'bin', 'Rscript'), '#!/bin/sh\nexit 0\n')
+      chmodSync(join(rt, 'envs', 'deadbeef1234', 'bin', 'Rscript'), 0o755)
+      mkdirSync(join(rt, 'envs', 'aliases', 'proj-hash'), { recursive: true })
 
-    const script = buildRemoteHostProbeScript({
-      workspacePath: tmp,
-      configuredRuntimeRoot: '~/.phi/runtime'
-    })
-    const stdout = execFileSync('sh', ['-c', script], {
-      encoding: 'utf-8',
-      env: { ...process.env, HOME: tmp }
-    })
-    const parsed = parseRemoteHostProbeOutput(
-      stdout,
-      {
-        hostProfileId: 'ssh:local-sh',
-        hostAlias: 'local-sh',
+      const script = buildRemoteHostProbeScript({
         workspacePath: tmp,
         configuredRuntimeRoot: '~/.phi/runtime'
-      },
-      new Date().toISOString()
-    )
+      })
+      const stdout = execFileSync('sh', ['-c', script], {
+        encoding: 'utf-8',
+        env: { ...process.env, HOME: tmp }
+      })
+      const parsed = parseRemoteHostProbeOutput(
+        stdout,
+        {
+          hostProfileId: 'ssh:local-sh',
+          hostAlias: 'local-sh',
+          workspacePath: tmp,
+          configuredRuntimeRoot: '~/.phi/runtime'
+        },
+        new Date().toISOString()
+      )
 
-    assert.equal(parsed.probeError, undefined)
-    assert.ok(parsed.os)
-    assert.ok(parsed.arch)
-    assert.ok((parsed.cpuCount ?? 0) > 0)
-    assert.ok(parsed.workspaceDisk && parsed.workspaceDisk.totalBytes > 0)
-    assert.ok(parsed.resolvedRuntimeRoot?.endsWith('/.phi/runtime'))
-    assert.equal(parsed.managedEnvironments.length, 1)
-    assert.equal(parsed.managedEnvironments[0]?.name, 'remote-deadbeef1234')
-    assert.equal(parsed.managedEnvironments[0]?.ref, 'project:remote-deadbeef1234')
-    assert.deepEqual(parsed.managedEnvironments[0]?.interpreters, ['python', 'R'])
-  } finally {
-    rmSync(tmp, { recursive: true, force: true })
+      assert.equal(parsed.probeError, undefined)
+      assert.ok(parsed.os)
+      assert.ok(parsed.arch)
+      assert.ok((parsed.cpuCount ?? 0) > 0)
+      assert.ok(parsed.workspaceDisk && parsed.workspaceDisk.totalBytes > 0)
+      assert.ok(parsed.resolvedRuntimeRoot?.endsWith('/.phi/runtime'))
+      assert.equal(parsed.managedEnvironments.length, 1)
+      assert.equal(parsed.managedEnvironments[0]?.name, 'remote-deadbeef1234')
+      assert.equal(parsed.managedEnvironments[0]?.ref, 'project:remote-deadbeef1234')
+      assert.deepEqual(parsed.managedEnvironments[0]?.interpreters, ['python', 'R'])
+    } finally {
+      rmSync(tmp, { recursive: true, force: true })
+    }
   }
-})
+)

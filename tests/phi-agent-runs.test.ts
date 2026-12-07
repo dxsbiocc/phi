@@ -242,7 +242,8 @@ test('host origin is retained and suppresses progress/report notices but not com
     'agentRun.reported',
     'agentRun.finished'
   ])
-  const completion = notices.findLast((notice) => notice.method === 'agentRun.finished')?.params as {
+  const completion = notices.findLast((notice) => notice.method === 'agentRun.finished')
+    ?.params as {
     run: AgentRunSnapshot
   }
   assert.equal(completion.run.origin, 'host')

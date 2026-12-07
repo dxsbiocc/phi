@@ -124,10 +124,7 @@ export function getSubagentTranscriptPath(
   return join(sessionDir, SUBAGENTS_DIR, childRunKey, MESSAGES_FILE)
 }
 
-function createPersistenceRun(
-  parentSessionId: string,
-  runId: string
-): SessionEventPersistenceRun {
+function createPersistenceRun(parentSessionId: string, runId: string): SessionEventPersistenceRun {
   return {
     phiSessionId: parentSessionId,
     runId,
@@ -285,7 +282,10 @@ export class SubagentTranscriptStore {
       if (ame?.type === 'text_delta' && typeof ame.delta === 'string' && ame.delta.length > 0) {
         const contentIndex = typeof ame.contentIndex === 'number' ? ame.contentIndex : 0
         const prev = activeRun.streamingTextBlocks.get(contentIndex)
-        activeRun.streamingTextBlocks.set(contentIndex, prev === undefined ? ame.delta : `${prev}${ame.delta}`)
+        activeRun.streamingTextBlocks.set(
+          contentIndex,
+          prev === undefined ? ame.delta : `${prev}${ame.delta}`
+        )
       }
     }
 
@@ -455,10 +455,8 @@ export class SubagentTranscriptStore {
   }
 
   private createPersistenceDeps(activeRun: ActiveSubagentRun): SessionEventPersistenceDeps {
-    const appendChildEvent = (
-      _sessionId: string,
-      event: SessionEventInput
-    ): StoredSubagentEvent => this.appendForActiveRun(activeRun, event)
+    const appendChildEvent = (_sessionId: string, event: SessionEventInput): StoredSubagentEvent =>
+      this.appendForActiveRun(activeRun, event)
 
     return {
       storage: {

@@ -317,13 +317,7 @@ test('SubagentTranscriptStore returns in-flight thinking/text separately in inFl
 
     assert.deepEqual(
       live.map((e) => e.type),
-      [
-        'message_update',
-        'message_end',
-        'tool_execution_start',
-        'tool_execution_end',
-        'run_failed'
-      ]
+      ['message_update', 'message_end', 'tool_execution_start', 'tool_execution_end', 'run_failed']
     )
     assert.equal(live[1].runId, 'run_mid')
     assert.equal(live[2].toolCallId, 'tc_1')
@@ -412,8 +406,8 @@ test('createAgentRunner coalesces consecutive deltas and flushes synchronously b
         assistantMessageEvent: { type: 'text_delta', contentIndex: 2, delta: '-tail-2' }
       })
     },
-    async abort() {},
-    dispose() {},
+    abort: async () => undefined,
+    dispose: () => undefined,
     getLastAssistantMessage: () => ({
       stopReason: 'stop',
       content: [{ type: 'text', text: 'Done' }]
@@ -455,9 +449,7 @@ test('subscribeToAgentRunNotices forwards transcript events for foreground, back
     const hostMethods: string[] = []
     const handlers = agentRunHostHandlers({
       resolveSession: (originSessionId) =>
-        originSessionId === 'runtime-1'
-          ? { phiSessionId: 'parent-1', cwd: '/tmp' }
-          : undefined,
+        originSessionId === 'runtime-1' ? { phiSessionId: 'parent-1', cwd: '/tmp' } : undefined,
       appendToSession: (_id, event) => event,
       sendToWindow: () => undefined,
       isAppFocused: () => true,
@@ -487,7 +479,11 @@ test('subscribeToAgentRunNotices forwards transcript events for foreground, back
         async ({ onSessionEvent }: { onSessionEvent?: (e: PhiAgentEvent) => void }) => {
           onSessionEvent?.({
             type: 'message_end',
-            message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: reply }] }
+            message: {
+              role: 'assistant',
+              stopReason: 'stop',
+              content: [{ type: 'text', text: reply }]
+            }
           })
           return { text: reply, toolCalls: 0 }
         }
@@ -552,7 +548,10 @@ test('registerSubagentTranscriptIpc streams events and cleans up subscriptions o
     registerSubagentTranscriptIpc({
       ipcMain: {
         handle: (channel, listener) => {
-          handlers.set(channel, listener as (event: unknown, ...args: unknown[]) => Promise<unknown>)
+          handlers.set(
+            channel,
+            listener as (event: unknown, ...args: unknown[]) => Promise<unknown>
+          )
         }
       },
       store

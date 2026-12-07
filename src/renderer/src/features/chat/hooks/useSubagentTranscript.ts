@@ -14,17 +14,24 @@ export type UseSubagentTranscriptResult = {
   activeRun: boolean
 }
 
+const EMPTY_TRANSCRIPT_STATE = createEmptySubagentTranscriptState()
+
 export function useSubagentTranscript(
   parentSessionId: string | null,
   childRunKey: string | null
 ): UseSubagentTranscriptResult {
-  const [state, setState] = useState<SubagentTranscriptState>(createEmptySubagentTranscriptState)
+  const key = parentSessionId && childRunKey ? `${parentSessionId}\u0000${childRunKey}` : null
+  const [state, setState] = useState<{ key: string | null; value: SubagentTranscriptState }>(
+    () => ({
+      key: null,
+      value: EMPTY_TRANSCRIPT_STATE
+    })
+  )
 
   useEffect(() => {
-    setState(createEmptySubagentTranscriptState())
-
     const api = typeof window !== 'undefined' ? window.api : undefined
     if (
+      !key ||
       !parentSessionId ||
       !childRunKey ||
       typeof api?.openSubagentTranscript !== 'function' ||
@@ -49,7 +56,13 @@ export function useSubagentTranscript(
         bufferedEvents.push(payload.event)
         return
       }
-      setState((prev) => applySubagentTranscriptEvents(prev, [payload.event]))
+      setState((prev) => ({
+        key,
+        value: applySubagentTranscriptEvents(
+          prev.key === key ? prev.value : EMPTY_TRANSCRIPT_STATE,
+          [payload.event]
+        )
+      }))
     })
 
     void api
@@ -62,13 +75,13 @@ export function useSubagentTranscript(
           const pending = bufferedEvents.splice(0, bufferedEvents.length)
           nextState = applySubagentTranscriptEvents(nextState, pending)
         }
-        setState(nextState)
+        setState({ key, value: nextState })
       })
       .catch(() => {
         if (disposed) return
         initialized = true
         bufferedEvents.length = 0
-        setState(createEmptySubagentTranscriptState())
+        setState({ key, value: createEmptySubagentTranscriptState() })
       })
 
     return () => {
@@ -78,11 +91,12 @@ export function useSubagentTranscript(
         void api.closeSubagentTranscript(parentSessionId, childRunKey).catch(() => undefined)
       }
     }
-  }, [parentSessionId, childRunKey])
+  }, [key, parentSessionId, childRunKey])
 
+  const active = key && state.key === key ? state.value : EMPTY_TRANSCRIPT_STATE
   return {
-    hasTranscript: state.hasTranscript,
-    messages: agentEventTranscript(state.reducerState),
-    activeRun: state.activeRun
+    hasTranscript: active.hasTranscript,
+    messages: agentEventTranscript(active.reducerState),
+    activeRun: active.activeRun
   }
 }
