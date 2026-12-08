@@ -1,6 +1,7 @@
 import { posix } from 'node:path'
 
 import { errorMessage } from '../../../../shared/errorCodes'
+import { abortErrorFromSignal, raceWithAbort } from '../../host-requests/missing-tool-prompt'
 import type {
   HostStorageProbeResult,
   WrapperRunSharedAssetRef
@@ -107,16 +108,31 @@ export async function probeUnconfiguredRemoteHostForSharedAssets(input: {
   hostProfileId: string
   remoteTarget: RemoteTarget
   agentDir: string
+  signal?: AbortSignal
 }): Promise<{ probe?: HostStorageProbeResult; message: string } | undefined> {
+  const signal = input.signal
+  signal?.throwIfAborted()
   if (resources.readHostResourceStoreConfig(input.hostProfileId, input.agentDir)) return undefined
   const connect = input.remoteTarget.connectImpl ?? connectRemoteSshSession
   let session: RemoteSshSession | undefined
   try {
-    session = await connect(input.remoteTarget.connection)
+    const connectPromise = connect(input.remoteTarget.connection)
+    session = await raceWithAbort(connectPromise, signal, () => {
+      void connectPromise.then((late) => late.close().catch(() => undefined)).catch(() => undefined)
+    })
+    signal?.throwIfAborted()
     const anchors = buildRemoteProbeAnchors(input.remoteTarget, input.agentDir)
-    const probe = await resources.probeRemoteStorage(session, input.hostProfileId, { anchors })
+    const probe = await raceWithAbort(
+      resources.probeRemoteStorage(session, input.hostProfileId, { anchors }),
+      signal,
+      () => {
+        void session?.close().catch(() => undefined)
+      }
+    )
+    signal?.throwIfAborted()
     return { probe, message: formatRemoteStorageRecommendation(input.hostProfileId, probe) }
   } catch (error) {
+    if (signal?.aborted) throw abortErrorFromSignal(signal)
     return {
       message: `Shared reference store is not configured for remote host "${input.hostProfileId}", and storage probing failed: ${errorMessage(error)}`
     }

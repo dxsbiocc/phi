@@ -10,6 +10,7 @@ import { collectArtifacts, type ReadArtifactOk } from './artifacts'
 import type { ScriptTool, ValidatedSkill } from './skill'
 import type { EnvironmentBuilds } from './environment-builds'
 import { ensureEnvironmentReady, isBuilding, type ConfirmBuildRequest } from './environment-gate'
+import { validateSkillRunTimeoutMs } from './skill-run'
 import {
   EnvironmentNotReadyError,
   describeEnvironment,
@@ -44,10 +45,19 @@ export interface PresentArtifactsRequest {
   envId: string
 }
 
+export interface SkillHostRunOptions {
+  signal?: AbortSignal
+  /** Bounds the machine script execution stage only; never cuts off environment confirmation. */
+  timeoutMs?: number
+}
+
 export interface SkillHost {
   scriptTools(params: unknown): Promise<{ tools: ScriptToolDescriptor[]; problems: string[] }>
-  run(params: unknown): Promise<SkillRunResult | SkillNotReady>
-  scriptTool(params: unknown): Promise<ScriptToolResult>
+  run(params: unknown, options?: SkillHostRunOptions): Promise<SkillRunResult | SkillNotReady>
+  scriptTool(
+    params: unknown,
+    options?: Pick<SkillHostRunOptions, 'signal'>
+  ): Promise<ScriptToolResult>
   cancel(params: unknown): void
   approvalFor(toolName: string, input: unknown): 'exec' | 'read' | 'write' | undefined
 }
@@ -67,6 +77,8 @@ type EnvironmentGate =
   | { action: 'continue'; warnings: string[] }
   | { action: 'notReady'; notReady: SkillNotReady['notReady']; warnings: string[] }
   | { action: 'aborted'; envId: string; warnings: string[] }
+
+const MAX_CANCELLED_REQUEST_IDS = 512
 
 /**
  * Main-process handlers for `skills.*`. A missing environment is not replaced by the host.
@@ -272,7 +284,7 @@ export function createSkillHost({
       return { tools, problems }
     },
 
-    async run(params) {
+    async run(params, options) {
       const record = requireRecord(params)
       const requestId = requireString(record, 'requestId')
       const cwd = requireString(record, 'cwd')
@@ -284,11 +296,18 @@ export function createSkillHost({
       const runtimeSessionId = optionalSessionId(record)
       const allowedSkills = optionalStringArray(record, 'allowedSkills')
       const requestedPluginId = optionalString(record, 'pluginId')
+      if (options?.timeoutMs !== undefined) validateSkillRunTimeoutMs(options.timeoutMs)
+      if (options?.signal?.aborted) {
+        cancelled.delete(requestId)
+        return abortedRun('', [])
+      }
       const resolved = await resolveSkill(cwd, skillName, allowedSkills, requestedPluginId)
       const skill = resolved.skill
       const pluginId = resolved.pluginId ?? requestedPluginId
       const controller = begin(requestId)
+      const unlinkSignal = linkAbortSignal(controller, options?.signal)
       try {
+        if (controller.signal.aborted) return abortedRun('', [])
         const gate = await gateEnvironment({
           skill,
           projectDir: cwd,
@@ -299,6 +318,7 @@ export function createSkillHost({
         })
         if (gate.action === 'aborted') return abortedRun(gate.envId, gate.warnings)
         if (gate.action === 'notReady') return { notReady: gate.notReady }
+        if (controller.signal.aborted) return abortedRun('', gate.warnings)
         return await runSkillScript({
           root: runtimeRoot,
           projectDir: cwd,
@@ -311,6 +331,7 @@ export function createSkillHost({
           ...(agentDir !== undefined ? { agentDir } : {}),
           ...(environmentsDir ? { environmentsDir } : {}),
           ...(platform ? { platform } : {}),
+          ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
           signal: controller.signal
         })
       } catch (error) {
@@ -328,11 +349,12 @@ export function createSkillHost({
         }
         throw error
       } finally {
+        unlinkSignal()
         end(requestId, controller)
       }
     },
 
-    async scriptTool(params) {
+    async scriptTool(params, options) {
       const record = requireRecord(params)
       const requestId = requireString(record, 'requestId')
       const cwd = requireString(record, 'cwd')
@@ -344,8 +366,14 @@ export function createSkillHost({
       const pluginId = entry.pluginId ?? optionalString(record, 'pluginId')
       const runtimeSessionId = optionalSessionId(record)
       const toolCallId = optionalString(record, 'toolCallId')
+      if (options?.signal?.aborted) {
+        cancelled.delete(requestId)
+        return { ok: false, error: 'aborted', warnings: [] }
+      }
       const controller = begin(requestId)
+      const unlinkSignal = linkAbortSignal(controller, options?.signal)
       try {
+        if (controller.signal.aborted) return { ok: false, error: 'aborted', warnings: [] }
         const gate = await gateEnvironment({
           skill: entry.skill,
           projectDir: cwd,
@@ -365,6 +393,9 @@ export function createSkillHost({
             warnings: gate.warnings
           }
         }
+        if (controller.signal.aborted) {
+          return { ok: false, error: 'aborted', warnings: gate.warnings }
+        }
         const result = await runScriptTool({
           root: runtimeRoot,
           projectDir: cwd,
@@ -379,6 +410,9 @@ export function createSkillHost({
           signal: controller.signal
         })
         if (!result.ok) return result
+        if (controller.signal.aborted) {
+          return { ok: false, error: 'aborted', envId: result.envId, warnings: result.warnings }
+        }
         const collected = collectArtifacts(cwd, result.output)
         const presentWarnings: string[] = []
         if (collected.artifacts.length > 0 && runtimeSessionId && toolCallId && presentArtifacts) {
@@ -407,6 +441,7 @@ export function createSkillHost({
           }))
         }
       } finally {
+        unlinkSignal()
         end(requestId, controller)
       }
     },
@@ -418,7 +453,12 @@ export function createSkillHost({
         controller.abort()
         return
       }
+      cancelled.delete(requestId)
       cancelled.add(requestId)
+      if (cancelled.size > MAX_CANCELLED_REQUEST_IDS) {
+        const oldest = cancelled.values().next().value
+        if (oldest !== undefined) cancelled.delete(oldest)
+      }
     },
 
     approvalFor(toolName, input) {
@@ -427,6 +467,21 @@ export function createSkillHost({
       if (!entry) return undefined
       return scriptToolApproval(entry.tool, input)
     }
+  }
+}
+
+function linkAbortSignal(controller: AbortController, signal: AbortSignal | undefined): () => void {
+  if (!signal) return () => undefined
+  if (signal.aborted) {
+    controller.abort(signal.reason)
+    return () => undefined
+  }
+  const onAbort = (): void => {
+    controller.abort(signal.reason)
+  }
+  signal.addEventListener('abort', onAbort, { once: true })
+  return () => {
+    signal.removeEventListener('abort', onAbort)
   }
 }
 

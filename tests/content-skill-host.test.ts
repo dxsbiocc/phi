@@ -821,3 +821,78 @@ test('script tools present one valid artifact and warn about the invalid one', a
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('skills.cancel entries are cleaned on pre-aborted runs and bounded to 512 FIFO entries', async () => {
+  await withFixture(
+    async ({ host, projectDir }) => {
+      await host.scriptTools({ cwd: projectDir })
+
+      // 1. Pre-aborted run() and scriptTool() clean their requestId from the cancelled set.
+      const preAborted = new AbortController()
+      preAborted.abort(new Error('already aborted'))
+      host.cancel({ requestId: 'reuse-run' })
+      const abortedRunResult = await host.run(
+        { requestId: 'reuse-run', cwd: projectDir, skill: 'echo', script: 'echo.py' },
+        { signal: preAborted.signal }
+      )
+      assert.equal(isNotReady(abortedRunResult), false)
+      if (!isNotReady(abortedRunResult)) assert.equal(abortedRunResult.terminated, 'aborted')
+
+      const reusedRun = await host.run({
+        requestId: 'reuse-run',
+        cwd: projectDir,
+        skill: 'echo',
+        script: 'echo.py'
+      })
+      assert.equal(isNotReady(reusedRun), false)
+      if (!isNotReady(reusedRun)) {
+        assert.equal(reusedRun.terminated, undefined)
+        assert.equal(reusedRun.exitCode, 0)
+      }
+
+      host.cancel({ requestId: 'reuse-tool' })
+      const abortedToolResult = await host.scriptTool(
+        { requestId: 'reuse-tool', cwd: projectDir, tool: 'echo_echo', args: { message: 'hi' } },
+        { signal: preAborted.signal }
+      )
+      assert.equal(abortedToolResult.ok, false)
+
+      const reusedTool = await host.scriptTool({
+        requestId: 'reuse-tool',
+        cwd: projectDir,
+        tool: 'echo_echo',
+        args: { message: 'hi' }
+      })
+      assert.equal(reusedTool.ok, true)
+
+      // 2. FIFO capacity of 512 evicts the oldest unclaimed cancel id while retaining the newest.
+      host.cancel({ requestId: 'evict-0' })
+      for (let i = 1; i <= 512; i += 1) host.cancel({ requestId: `evict-${i}` })
+
+      const evictedRun = await host.run({
+        requestId: 'evict-0',
+        cwd: projectDir,
+        skill: 'echo',
+        script: 'echo.py'
+      })
+      assert.equal(isNotReady(evictedRun), false)
+      if (!isNotReady(evictedRun)) {
+        assert.equal(evictedRun.terminated, undefined)
+        assert.equal(evictedRun.exitCode, 0)
+      }
+
+      const retainedRun = await host.run({
+        requestId: 'evict-512',
+        cwd: projectDir,
+        skill: 'echo',
+        script: 'echo.py'
+      })
+      assert.equal(isNotReady(retainedRun), false)
+      if (!isNotReady(retainedRun)) {
+        assert.equal(retainedRun.terminated, 'aborted')
+        assert.equal(retainedRun.exitCode, null)
+      }
+    },
+    { ready: true }
+  )
+})

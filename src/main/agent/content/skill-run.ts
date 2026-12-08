@@ -6,6 +6,20 @@ import { applyOverrides } from '../envs/project-environments'
 import type { ValidatedSkill } from './skill'
 import { describeEnvironment, readyEnvironment, resolveSkillEnvironment } from './environment-refs'
 
+/** Matches remote skill execution (`RemoteSkillService`) and `script-tools.ts` (10 min). */
+export const DEFAULT_SKILL_RUN_TIMEOUT_MS = 10 * 60_000
+const MAX_SKILL_RUN_TIMEOUT_MS = 2_147_483_647
+
+export function validateSkillRunTimeoutMs(timeoutMs: number | undefined): number {
+  if (timeoutMs === undefined) return DEFAULT_SKILL_RUN_TIMEOUT_MS
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > MAX_SKILL_RUN_TIMEOUT_MS) {
+    throw new RangeError(
+      `Invalid skill script timeoutMs: expected a finite number in (0, ${MAX_SKILL_RUN_TIMEOUT_MS}]`
+    )
+  }
+  return timeoutMs
+}
+
 const INTERPRETERS: Readonly<Record<string, string>> = {
   '.py': 'python',
   '.R': 'Rscript',
@@ -46,6 +60,7 @@ export interface RunSkillScriptInput {
 }
 
 export async function runSkillScript(input: RunSkillScriptInput): Promise<SkillRunResult> {
+  const timeoutMs = validateSkillRunTimeoutMs(input.timeoutMs)
   const scriptPath = resolveSkillScript(input.skill.dir, input.script)
   const interpreter = interpreterFor(input.script)
   const cwd = resolveProjectCwd(input.projectDir, input.cwd)
@@ -64,7 +79,7 @@ export async function runSkillScript(input: RunSkillScriptInput): Promise<SkillR
     cwd,
     signal: input.signal,
     onOutput: input.onOutput,
-    timeoutMs: input.timeoutMs
+    timeoutMs
   })
   return toSkillRunResult(run, [...choice.warnings, ...applied.warnings])
 }

@@ -1260,3 +1260,66 @@ test('per-delegation failed wrapper_run retry guard blocks automatic retry of a 
   })
   assert.equal(freshA.isError, undefined)
 })
+
+test('start() captures runtime provenance before final assertJobControlActive and never launches a dangling job on abort', async () => {
+  await withSandbox(async (sb) => {
+    sb.useFake()
+
+    // 1. Abort while captureRuntimeProvenance is in flight -> rejects promptly without recording or launching.
+    let notifyCaptureStarted!: () => void
+    const captureStarted = new Promise<void>((resolve) => {
+      notifyCaptureStarted = resolve
+    })
+    const m1 = manager(sb, {
+      captureRuntimeProvenance: () => {
+        notifyCaptureStarted()
+        return new Promise(() => undefined)
+      }
+    })
+    const abortController = new AbortController()
+    const startPromise = m1.start(
+      {
+        id: WRAPPER_ID,
+        overrides: { gff: FIXTURE_GFF, outdir: sb.outdir },
+        profile: 'docker'
+      },
+      { signal: abortController.signal }
+    )
+    await captureStarted
+    abortController.abort(new Error('aborted during provenance capture'))
+    await assert.rejects(startPromise, /aborted during provenance capture/)
+    assert.deepEqual(listWrapperRuns(sb.agentDir), [])
+    assert.equal(existsSync(sb.pidFile), false)
+
+    // 2. Stale control (assertCurrent throws) after captureRuntimeProvenance completes -> never launches.
+    let stale = false
+    const m2 = manager(sb, {
+      captureRuntimeProvenance: async () => {
+        stale = true
+        return {
+          capturedAt: '2026-01-01T00:00:00.000Z',
+          host: { platform: process.platform, arch: process.arch, release: 'test' },
+          nextflow: { source: 'host', version: '25.04.0', resolvedCommand: FAKE_NEXTFLOW },
+          containerRuntime: { engine: 'docker', images: [] }
+        }
+      }
+    })
+    await assert.rejects(
+      m2.start(
+        {
+          id: WRAPPER_ID,
+          overrides: { gff: FIXTURE_GFF, outdir: sb.outdir },
+          profile: 'docker'
+        },
+        {
+          assertCurrent: () => {
+            if (stale) throw new Error('controller generation became stale')
+          }
+        }
+      ),
+      /controller generation became stale/
+    )
+    assert.deepEqual(listWrapperRuns(sb.agentDir), [])
+    assert.equal(existsSync(sb.pidFile), false)
+  })
+})

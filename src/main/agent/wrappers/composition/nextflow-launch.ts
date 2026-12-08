@@ -132,6 +132,9 @@ export function hostNextflowRejection(path: string, version: string | undefined)
 export async function resolveNextflowLaunch(
   context: NextflowLaunchContext = {}
 ): Promise<NextflowLaunchResult> {
+  if (context.signal?.aborted) {
+    return { ok: false, error: `environment ${NEXTFLOW_ENVIRONMENT_REF} is not ready; aborted` }
+  }
   const runtimeRoot = context.runtimeRoot ?? getRuntimeRoot()
   const hostPath = (context.hostNextflowPath ?? configuredHostNextflow)()
   if (hostPath) return resolveHostLaunch(hostPath, runtimeRoot, context)
@@ -155,6 +158,9 @@ async function resolveHostLaunch(
     return { ok: false, error: `已设置的本机 Nextflow 路径不存在：${path}` }
   }
   const version = await (context.readVersion ?? readLocalNextflowVersion)(path)
+  if (context.signal?.aborted) {
+    return { ok: false, error: `environment ${NEXTFLOW_ENVIRONMENT_REF} is not ready; aborted` }
+  }
   if (!version || !isNextflowVersionSupported(version)) {
     return { ok: false, error: hostNextflowRejection(path, version) }
   }
@@ -196,6 +202,7 @@ async function resolveManagedLaunch(
       error: `环境 ${NEXTFLOW_ENVIRONMENT_REF} 不可用：${errorMessage(error)}`
     }
   }
+  const confirmBuild = context.confirmBuild
   const outcome = await ensureEnvironmentReady({
     root: runtimeRoot,
     descriptor,
@@ -204,7 +211,15 @@ async function resolveManagedLaunch(
     requester: context.wrapperId ? { wrapper: context.wrapperId } : {},
     ...(context.runtimeSessionId ? { runtimeSessionId: context.runtimeSessionId } : {}),
     ...(context.builds ? { builds: context.builds } : {}),
-    ...(context.confirmBuild ? { confirmBuild: context.confirmBuild } : {}),
+    ...(confirmBuild
+      ? {
+          confirmBuild: (request) =>
+            confirmBuild({
+              ...request,
+              ...(context.signal ? { signal: request.signal ?? context.signal } : {})
+            })
+        }
+      : {}),
     signal: context.signal ?? new AbortController().signal
   })
   if (outcome.status === 'aborted') {

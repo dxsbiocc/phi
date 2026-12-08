@@ -34,6 +34,7 @@ export interface ConfirmBuildRequest {
   /** A wrapper run (Nextflow environment), named in the build prompt. */
   wrapper?: string
   estimate: BuildEstimate
+  signal?: AbortSignal
 }
 
 export type EnvironmentReady =
@@ -181,7 +182,7 @@ function confirmEnvironmentPreparation(
   const { root, descriptor, requester, runtimeSessionId, confirmBuild, signal } = input
   if (!runtimeSessionId || !confirmBuild) return true
   const estimate = estimateBuild(root, descriptor.lockText, descriptor.runtime)
-  return untilAbort(confirmBuild({ ...requester, runtimeSessionId, ref, estimate }), signal)
+  return untilAbort(confirmBuild({ ...requester, runtimeSessionId, ref, estimate, signal }), signal)
 }
 
 /**

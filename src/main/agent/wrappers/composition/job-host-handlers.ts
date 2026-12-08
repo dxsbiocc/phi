@@ -166,6 +166,14 @@ function owned(scope: WrapperJobHostScope | undefined, runId: string): void {
     throw new Error('Wrapper run is not owned by this Phi session/project')
 }
 
+function controlFor(
+  scope: WrapperJobHostScope | undefined,
+  context: PhiHostRequestContext | undefined
+): WrapperJobControl | undefined {
+  if (scope) return scope
+  return context?.signal ? { signal: context.signal } : undefined
+}
+
 export function wrapperJobHostHandlers(
   jobs: ScopedWrapperJobClient & Partial<ResourceHostContextProvider>,
   options: WrapperHostHandlerOptions = {}
@@ -223,7 +231,7 @@ export function wrapperJobHostHandlers(
             : {}),
           ...(workflow ? { workflow } : {})
         },
-        scope
+        controlFor(scope, context)
       )
     },
     [WRAPPER_JOB_HOST_METHODS.status]: (params, context) => {
@@ -234,17 +242,19 @@ export function wrapperJobHostHandlers(
     },
     [WRAPPER_JOB_HOST_METHODS.list]: async (params, context) => {
       const scope = scopeFor(context)
+      const control = controlFor(scope, context)
+      control?.signal?.throwIfAborted()
       const limit = isRecord(params) && typeof params.limit === 'number' ? params.limit : undefined
       const runs = await jobs.list(limit, scope?.ownsRun)
-      scope?.signal?.throwIfAborted()
-      scope?.assertCurrent?.()
+      control?.signal?.throwIfAborted()
+      control?.assertCurrent?.()
       return runs
     },
     [WRAPPER_JOB_HOST_METHODS.cancel]: (params, context) => {
       const scope = scopeFor(context),
         runId = requireString(params, 'runId')
       owned(scope, runId)
-      return jobs.cancel(runId, scope)
+      return jobs.cancel(runId, controlFor(scope, context))
     },
     [WRAPPER_JOB_HOST_METHODS.cancelScope]: cancelScopeHostHandler(jobs, scopeFor),
     [WRAPPER_JOB_HOST_METHODS.wait]: (params, context) => {
@@ -253,7 +263,11 @@ export function wrapperJobHostHandlers(
       owned(scope, runId)
       const requested =
         isRecord(params) && typeof params.timeoutMs === 'number' ? params.timeoutMs : 0
-      return jobs.wait(runId, Math.min(Math.max(0, requested), MAX_WAIT_MS), scope)
+      return jobs.wait(
+        runId,
+        Math.min(Math.max(0, requested), MAX_WAIT_MS),
+        controlFor(scope, context)
+      )
     }
   }
 }

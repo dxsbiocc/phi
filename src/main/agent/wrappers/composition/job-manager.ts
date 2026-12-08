@@ -8,6 +8,7 @@ import { resolveCompositionInputParams } from '../path-mapping'
 import type { ResolvedRemoteTarget } from '../remote-connection-resolver'
 import { chooseWrapperTarget, type WrapperTargetDoctorSnapshot } from '../target-policy'
 import { captureLocalRuntimeProvenance } from '../runtime-provenance'
+import { raceWithAbort } from '../../host-requests/missing-tool-prompt'
 import * as wrapperStore from '../store'
 import type { WrapperRun } from '../types'
 import * as jobHelpers from './job-helpers'
@@ -94,10 +95,12 @@ export interface WrapperJobManagerOptions {
     resolved: ResolvedRemoteTarget
     profile: WrapperExecutionProfile
     runtimeSessionId?: string
+    signal?: AbortSignal
   }) => Promise<WrapperTargetDoctorSnapshot | { blocked: string }>
   checkLocalEnvironment?: (input: {
     profile: WrapperExecutionProfile
     runtimeSessionId?: string
+    signal?: AbortSignal
   }) => Promise<void | { blocked: string }>
   /** Local root the remote bundle is built from. Defaults to the assembled wrapper tree. */
   wrappersRoot?: () => string
@@ -117,6 +120,7 @@ export interface WrapperJobManagerOptions {
     nfLaunch.NextflowLaunchContext,
     'profile' | 'runtimeSessionId' | 'wrapperId' | 'signal'
   >
+  captureRuntimeProvenance?: typeof captureLocalRuntimeProvenance
 }
 
 interface LiveJob {
@@ -154,6 +158,7 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
   private readonly killGraceMs: number | undefined
   private readonly progressThrottleMs: number
   private readonly nextflowLaunch: WrapperJobManagerOptions['nextflowLaunch']
+  private readonly captureRuntimeProvenance: typeof captureLocalRuntimeProvenance
 
   constructor(options: WrapperJobManagerOptions = {}) {
     this.agentDir = options.agentDir ?? getPhiAgentDir
@@ -169,6 +174,8 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
     this.killGraceMs = options.killGraceMs
     this.progressThrottleMs = options.progressThrottleMs ?? DEFAULT_PROGRESS_THROTTLE_MS
     this.nextflowLaunch = options.nextflowLaunch
+    this.captureRuntimeProvenance =
+      options.captureRuntimeProvenance ?? captureLocalRuntimeProvenance
   }
 
   onChange(listener: (runId: string) => void): () => void {
@@ -242,8 +249,7 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
     },
     control?: WrapperJobControl
   ): Promise<StartJobResult> {
-    control?.signal?.throwIfAborted()
-    control?.assertCurrent?.()
+    jobHelpers.assertJobControlActive(control)
     const { id, overrides } = input
     const requestedWorkflow =
       input.workflow === undefined ? undefined : parseWrapperWorkflow(input.workflow)
@@ -302,76 +308,29 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
     if (wslNextflow && profile !== 'conda') {
       return { ok: false, error: nfLaunch.wslNextflowProfileError(profile) }
     }
+    const envCheckScope = jobHelpers.jobEnvironmentCheckScope(input.originSessionId, control)
     if (!resolved && this.checkLocalEnvironment) {
       const checked = await this.checkLocalEnvironment({
         profile: profile as WrapperExecutionProfile,
-        ...(input.originSessionId ? { runtimeSessionId: input.originSessionId } : {})
+        ...envCheckScope
       })
+      jobHelpers.assertJobControlActive(control)
       if (checked && 'blocked' in checked) return { ok: false, error: checked.blocked }
     }
     if (project) {
-      const hostProfileId = resolved
-        ? project.location.kind === 'ssh'
-          ? project.location.hostProfileId
-          : project.remoteConnections?.find((connection) => connection.id === resolved.connectionId)
-              ?.hostProfileId
-        : undefined
-      const remoteCandidate =
-        resolved && hostProfileId
-          ? {
-              hostProfileId,
-              hostAlias: resolved.target.connection.host,
-              connectionId: resolved.connectionId,
-              workspaceRoot: resolved.target.workspaceRoot,
-              hpc: {
-                ...resolved.target.hpc,
-                scheduler: resolved.target.hpc?.scheduler ?? 'local',
-                runtime: profile as WrapperExecutionProfile
-              }
-            }
-          : undefined
-      const policyInput = {
-        projectLocation: project.location,
+      const evaluated = await jobHelpers.evaluateProjectWrapperTarget({
+        project,
+        resolved,
         explicitTarget: input.target,
-        selectedProfileId: profile,
-        resourceClass: 'standard' as const,
-        profiles: jobHelpers.compositionProfiles(remote, resolved?.target.hpc),
-        remote: remoteCandidate
-      }
-      const preliminary = chooseWrapperTarget(policyInput)
-      if (preliminary.kind === 'blocked' && preliminary.code !== 'doctor_unavailable') {
-        return { ok: false, error: preliminary.reason }
-      }
-      let doctor: WrapperTargetDoctorSnapshot | undefined
-      if (resolved && this.checkRemoteEnvironment) {
-        try {
-          doctor = jobHelpers.checkedRemoteDoctor(
-            await this.checkRemoteEnvironment({
-              project,
-              resolved,
-              profile: profile as WrapperExecutionProfile,
-              ...(input.originSessionId ? { runtimeSessionId: input.originSessionId } : {})
-            })
-          )
-        } catch (error) {
-          return { ok: false, error: jobHelpers.remoteEnvironmentCheckError(error) }
-        }
-      }
-      const decision = chooseWrapperTarget({ ...policyInput, doctor })
-      if (decision.kind === 'blocked') return { ok: false, error: decision.reason }
-      environmentWarnings =
-        doctor?.report.checks
-          .filter(
-            (check) =>
-              check.status === 'warning' &&
-              ['nextflow', 'java', 'runtime', 'login_controller'].includes(check.id)
-          )
-          .map((check) => `${check.message}${check.suggestion ? `；${check.suggestion}` : ''}`) ??
-        []
-      targetReason = decision.reason
-      if ((decision.target === 'remote') !== remote) {
-        return { ok: false, error: 'Wrapper 执行目标与项目策略不一致，已停止提交。' }
-      }
+        profile: profile as WrapperExecutionProfile,
+        remote,
+        envCheckScope,
+        control,
+        checkRemoteEnvironment: this.checkRemoteEnvironment
+      })
+      if (!evaluated.ok) return evaluated
+      environmentWarnings = evaluated.environmentWarnings
+      targetReason = evaluated.targetReason
     }
     const agentDir = this.agentDir()
     const sharedReadRoots = sharedAssets.resolveSharedReadRootsForRun({
@@ -448,8 +407,9 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
         ...this.nextflowLaunch,
         profile,
         wrapperId: id,
-        ...(input.originSessionId ? { runtimeSessionId: input.originSessionId } : {})
+        ...envCheckScope
       })
+      jobHelpers.assertJobControlActive(control)
       if (!found.ok) return { ok: false, error: found.error }
       launch = found.launch
       if (launch.source === 'host') {
@@ -460,9 +420,26 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
       }
     }
 
+    let localRuntimeProvenance:
+      Awaited<ReturnType<typeof captureLocalRuntimeProvenance>> | undefined
+    if (launch) {
+      try {
+        localRuntimeProvenance = await raceWithAbort(
+          this.captureRuntimeProvenance({
+            launch,
+            profile,
+            wrapperMainNf: join(entry.wrapperDir, 'main.nf')
+          }),
+          control?.signal
+        )
+      } catch (error) {
+        if (control?.signal?.aborted) throw error
+        // Runtime provenance is best-effort and must never block execution.
+      }
+    }
+
     // Last synchronous gate before accepting and persisting an independent background job.
-    control?.signal?.throwIfAborted()
-    control?.assertCurrent?.()
+    jobHelpers.assertJobControlActive(control)
     if (!resolved) {
       try {
         const live = [...this.live.values()]
@@ -499,14 +476,9 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
       return { ok: false, error: `Could not record the run: ${errorMessage(error)}` }
     }
 
-    if (launch) {
+    if (localRuntimeProvenance) {
       try {
-        const runtime = await captureLocalRuntimeProvenance({
-          launch,
-          profile,
-          wrapperMainNf: join(entry.wrapperDir, 'main.nf')
-        })
-        wrapperStore.writeWrapperRuntimeProvenance(run.runId, runtime, agentDir)
+        wrapperStore.writeWrapperRuntimeProvenance(run.runId, localRuntimeProvenance, agentDir)
       } catch {
         // Runtime provenance is best-effort and must never block execution.
       }
@@ -865,8 +837,7 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
   }
 
   async cancel(runId: string, control?: WrapperJobControl): Promise<CancelJobResult> {
-    control?.signal?.throwIfAborted()
-    control?.assertCurrent?.()
+    jobHelpers.assertJobControlActive(control)
     let job = this.live.get(runId)
     if (!job) {
       const stored = wrapperStore.readWrapperRun(runId, this.agentDir())
@@ -888,8 +859,7 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
           : `Run not found: ${runId}`
       }
     }
-    control?.signal?.throwIfAborted()
-    control?.assertCurrent?.()
+    jobHelpers.assertJobControlActive(control)
     if (!job.cancelRequested) {
       job.cancelRequested = true
       try {
@@ -931,8 +901,7 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
     timeoutMs: number,
     control?: WrapperJobControl
   ): Promise<WrapperJobStatus | undefined> {
-    control?.signal?.throwIfAborted()
-    control?.assertCurrent?.()
+    jobHelpers.assertJobControlActive(control)
     const job = this.live.get(runId)
     if (!job) return this.noteReported(this.statusSync(runId))
 
@@ -949,8 +918,7 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
     if (control?.signal?.aborted) onAbort()
     try {
       const outcome = await Promise.race([job.finished, timeout, aborted])
-      control?.signal?.throwIfAborted()
-      control?.assertCurrent?.()
+      jobHelpers.assertJobControlActive(control)
       return this.noteReported(outcome === 'timeout' ? this.statusSync(runId) : outcome)
     } finally {
       if (timer) clearTimeout(timer)

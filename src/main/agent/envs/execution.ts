@@ -297,6 +297,21 @@ function spawnCommand(
   options: RunOptions
 ): Promise<RunResult> {
   const resolved = plan.resolvedCommand
+  if (options.signal?.aborted) {
+    return Promise.resolve({
+      envId: env.envId,
+      argv: [...argv],
+      resolvedCommand: resolved,
+      cwd: options.cwd,
+      exitCode: null,
+      signal: null,
+      terminated: 'aborted',
+      stdout: '',
+      stderr: '',
+      truncated: { stdout: false, stderr: false },
+      durationMs: 0
+    })
+  }
   let child: ChildProcess
   let wslProcess: WslProcess | undefined
   try {
@@ -397,6 +412,7 @@ function spawnCommand(
       killTimer = setTimeout(() => {
         if (!settled) signalGroup('SIGKILL')
       }, KILL_GRACE_MS)
+      killTimer.unref?.()
     }
 
     const onAbort = (): void => {
@@ -421,7 +437,11 @@ function spawnCommand(
       if (error.code === 'EPIPE' || error.code === 'ERR_STREAM_DESTROYED') return
     })
     child.on('error', (error: Error) => {
-      if (termination || settled) return
+      if (settled) return
+      if (termination) {
+        if (child.pid === undefined) finish(null, null)
+        return
+      }
       fail(new Error(`failed to spawn ${resolved}: ${error.message}`))
     })
     child.on('close', (code, signal) => {
@@ -435,6 +455,7 @@ function spawnCommand(
       timer = setTimeout(() => {
         terminate('timeout')
       }, options.timeoutMs)
+      timer.unref?.()
     }
     if (options.signal) {
       if (options.signal.aborted) terminate('aborted')
