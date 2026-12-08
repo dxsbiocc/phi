@@ -8,10 +8,13 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { createTheme, ThemeProvider } from '@mui/material'
 import YAML from 'yaml'
 import {
+  DEFAULT_CUSTOM_CONTEXT_WINDOW,
+  DEFAULT_CUSTOM_MAX_TOKENS,
   defaultDiscoveryTypeForProvider,
   normalizeCustomProviderInput
 } from '../src/shared/customProviderTypes'
 import {
+  getCustomProviderMetaPath,
   getModelsConfigPath,
   listRemovedLocalProviders,
   listSavedCustomProviderConfigs,
@@ -224,6 +227,7 @@ test('ProviderCard shows Edit and Remove for custom providers and Edit dialog pr
     baseUrl: 'http://localhost:8080/v1',
     api: 'openai-completions' as const,
     hasApiKey: false,
+    models: [],
     discoveryType: 'llama.cpp' as const,
     contextWindow: 32_768,
     maxTokens: 8_192
@@ -357,4 +361,107 @@ test('probeRunningLocalModelServers detects active loopback servers while respec
   })
   assert.deepEqual(addedOnRefresh, ['lm-studio'])
   assert.equal(listRemovedLocalProviders(tempDir).has('lm-studio'), false)
+})
+
+test('saveCustomProviderConfig supports multiple models, display names, reasoning, custom contextWindow, and anthropic-messages', () => {
+  const saved = saveCustomProviderConfig(
+    {
+      providerId: 'company-claude',
+      displayName: '公司 Claude 中转',
+      baseUrl: 'https://relay.example.com',
+      api: 'anthropic-messages',
+      apiKey: 'sk-ant-test',
+      models: [
+        {
+          id: 'claude-sonnet-4-6',
+          name: 'Claude Sonnet 4.6',
+          reasoning: true,
+          supportsImage: true,
+          contextWindow: 200_000,
+          maxTokens: 32_000
+        },
+        {
+          id: 'deepseek-v4.1-flash',
+          reasoning: true
+        }
+      ]
+    },
+    tempDir
+  )
+
+  assert.equal(saved.displayName, '公司 Claude 中转')
+  assert.equal(saved.api, 'anthropic-messages')
+  assert.equal(saved.models.length, 2)
+  assert.equal(saved.models[1]?.contextWindow, DEFAULT_CUSTOM_CONTEXT_WINDOW)
+  assert.equal(saved.models[1]?.maxTokens, DEFAULT_CUSTOM_MAX_TOKENS)
+
+  // models.yml keeps anthropic baseUrl without injecting /v1 and stores full model list cleanly
+  const parsed = YAML.parse(fs.readFileSync(getModelsConfigPath(tempDir), 'utf8')) as {
+    providers: Record<string, Record<string, unknown>>
+  }
+  const entry = parsed.providers['company-claude']
+  assert.ok(entry)
+  assert.equal(entry.baseUrl, 'https://relay.example.com')
+  assert.equal(entry.api, 'anthropic-messages')
+  assert.equal('displayName' in entry, false)
+  const models = entry.models as Array<Record<string, unknown>>
+  assert.equal(models.length, 2)
+  assert.equal(models[0]?.id, 'claude-sonnet-4-6')
+  assert.equal(models[0]?.name, 'Claude Sonnet 4.6')
+  assert.equal(models[0]?.reasoning, true)
+  assert.deepEqual(models[0]?.input, ['text', 'image'])
+  assert.equal(models[0]?.contextWindow, 200_000)
+  assert.equal(models[0]?.maxTokens, 32_000)
+  assert.equal(models[1]?.reasoning, true)
+  assert.deepEqual(models[1]?.input, ['text'])
+
+  // listSavedCustomProviderConfigs restores displayName and all models
+  const loaded = listSavedCustomProviderConfigs(tempDir).get('company-claude')
+  assert.ok(loaded)
+  assert.equal(loaded.displayName, '公司 Claude 中转')
+  assert.equal(loaded.api, 'anthropic-messages')
+  assert.equal(loaded.models.length, 2)
+  assert.equal(loaded.models[0]?.name, 'Claude Sonnet 4.6')
+  assert.equal(loaded.models[0]?.reasoning, true)
+  assert.equal(loaded.models[0]?.supportsImage, true)
+  assert.equal(loaded.models[1]?.id, 'deepseek-v4.1-flash')
+  assert.equal(loaded.models[1]?.reasoning, true)
+
+  // Edit dialog pre-fills display name, anthropic protocol, and multiple models
+  const theme = createTheme({
+    components: { MuiDialog: { defaultProps: { disablePortal: true } } }
+  })
+  const editMarkup = renderToStaticMarkup(
+    createElement(
+      ThemeProvider,
+      { theme },
+      createElement(AddProviderDialog, {
+        open: true,
+        providers: [],
+        initialProviderId: null,
+        editingCustomProvider: loaded,
+        activePrompts: [],
+        providerHint: '',
+        isProcessing: false,
+        onClose: () => undefined,
+        onSelectProvider: () => undefined,
+        onBackToList: () => undefined,
+        onSubmitApiKey: async () => undefined,
+        onSaveCustomProvider: async () => undefined,
+        onStartOAuth: async () => undefined,
+        onSubmitPrompt: async () => undefined,
+        onUpdatePromptValue: () => undefined
+      })
+    )
+  )
+  assert.match(editMarkup, /公司 Claude 中转/)
+  assert.match(editMarkup, /claude-sonnet-4-6/)
+  assert.match(editMarkup, /deepseek-v4\.1-flash/)
+  assert.match(editMarkup, /anthropic-messages/)
+  assert.match(editMarkup, /200000/)
+
+  // Removing cleans up custom-provider-meta.json too
+  assert.equal(fs.existsSync(getCustomProviderMetaPath(tempDir)), true)
+  assert.equal(removeCustomProviderConfig('company-claude', tempDir), true)
+  assert.equal(fs.existsSync(getCustomProviderMetaPath(tempDir)), false)
 })

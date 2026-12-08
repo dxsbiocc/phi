@@ -28,11 +28,10 @@ import {
 } from '@mui/material'
 import { useRef, useState } from 'react'
 import type {
-  CustomProviderApi,
   CustomProviderConfigInput,
-  CustomProviderDiscoveryType,
   SavedCustomProviderConfig
 } from '../../../shared/customProviderTypes'
+import { CUSTOM_PROVIDER_FORM_ID, CustomProviderForm } from './CustomProviderForm'
 import { PhiIcons } from '../icons'
 import type { ActiveAuthPrompt, ProviderAuthStatus } from '../types'
 
@@ -65,52 +64,6 @@ const footerButtonSx = {
 } as const
 
 type PendingAuthAction = 'oauth' | 'device' | 'api_key' | 'custom' | null
-
-type CustomProviderPreset = {
-  id: string
-  label: string
-  providerId: string
-  baseUrl: string
-  api: CustomProviderApi
-  discoveryType: CustomProviderDiscoveryType
-}
-
-function customProviderPresets(): CustomProviderPreset[] {
-  return [
-    {
-      id: 'llama.cpp',
-      label: 'llama.cpp',
-      providerId: 'llama.cpp',
-      baseUrl: 'http://localhost:8080/v1',
-      api: 'openai-completions',
-      discoveryType: 'llama.cpp'
-    },
-    {
-      id: 'ollama',
-      label: 'Ollama',
-      providerId: 'ollama',
-      baseUrl: 'http://localhost:11434/v1',
-      api: 'openai-completions',
-      discoveryType: 'ollama'
-    },
-    {
-      id: 'lm-studio',
-      label: 'LM Studio',
-      providerId: 'lm-studio',
-      baseUrl: 'http://localhost:1234/v1',
-      api: 'openai-completions',
-      discoveryType: 'lm-studio'
-    },
-    {
-      id: 'custom-local',
-      label: settingsUi.customPresetOpenAiCompatible,
-      providerId: 'custom-local',
-      baseUrl: 'http://localhost:8000/v1',
-      api: 'openai-completions',
-      discoveryType: 'openai-models-list'
-    }
-  ]
-}
 
 type AddProviderDialogProps = {
   open: boolean
@@ -324,30 +277,17 @@ function AddProviderDialogContent({
   const [apiKey, setApiKey] = useState('')
   const [providerQuery, setProviderQuery] = useState('')
   const [pendingAction, setPendingAction] = useState<PendingAuthAction>(null)
-  const [customProviderId, setCustomProviderId] = useState(
-    editingCustomProvider?.providerId ?? 'llama.cpp'
-  )
-  const [customBaseUrl, setCustomBaseUrl] = useState(
-    editingCustomProvider?.baseUrl ?? 'http://localhost:8080/v1'
-  )
-  const [customApi, setCustomApi] = useState<CustomProviderApi>(
-    editingCustomProvider?.api ?? 'openai-completions'
-  )
-  const [customDiscoveryType, setCustomDiscoveryType] = useState<CustomProviderDiscoveryType>(
-    editingCustomProvider?.discoveryType ?? 'llama.cpp'
-  )
-  const [customModelId, setCustomModelId] = useState(editingCustomProvider?.modelId ?? '')
-  const [customApiKey, setCustomApiKey] = useState('')
+  const [canSubmitCustom, setCanSubmitCustom] = useState(true)
   const providerListRef = useRef<HTMLUListElement>(null)
 
   const selectedProvider = providers.find((item) => item.providerId === selectedProviderId) ?? null
   const visibleProviders = filterProviders(providers, providerQuery)
-  const presets = customProviderPresets()
   const effectiveAction = isProcessing ? pendingAction : null
   const apiKeyLoading =
     isProcessing &&
     (effectiveAction === 'api_key' || (effectiveAction === null && !selectedProvider?.hasOAuth))
   const customLoading = isProcessing && effectiveAction === 'custom'
+  const isCustomStep = step === 'custom'
 
   const focusProviderOption = (index: number): void => {
     const options = providerListRef.current?.querySelectorAll<HTMLButtonElement>('button')
@@ -363,13 +303,39 @@ function AddProviderDialogContent({
   }
 
   return (
-    <Dialog open={open} onClose={onClose} fullWidth maxWidth="sm">
-      <DialogTitle sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-        <CheckCircleIcon />
-        {isEditingCustom ? settingsUi.editCustomProviderTitle : settingsUi.addProvider}
+    <Dialog
+      open={open}
+      onClose={onClose}
+      fullWidth
+      maxWidth={isCustomStep ? 'md' : 'sm'}
+      slotProps={{
+        paper: {
+          sx: {
+            borderRadius: 3,
+            ...(isCustomStep ? { maxWidth: 680 } : {})
+          }
+        }
+      }}
+    >
+      <DialogTitle component="div" sx={{ px: 3, pt: 3, pb: 1.5 }}>
+        <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+          <CheckCircleIcon />
+          <Typography variant="h6" sx={{ fontWeight: 700 }}>
+            {isEditingCustom
+              ? settingsUi.editCustomProviderTitle
+              : isCustomStep
+                ? settingsUi.customLocalProviderTitle
+                : settingsUi.addProvider}
+          </Typography>
+        </Stack>
+        {isCustomStep ? (
+          <Typography variant="body2" color="text.secondary" sx={{ mt: 0.75 }}>
+            {settingsUi.customLocalProviderSubtitle}
+          </Typography>
+        ) : null}
       </DialogTitle>
 
-      <DialogContent sx={{ pt: 1.5, pb: 1.5 }}>
+      <DialogContent sx={{ px: 3, pt: 1.5, pb: isCustomStep ? 3 : 1.5 }}>
         {step === 'select' ? (
           <Stack spacing={1.5}>
             <Box>
@@ -475,163 +441,13 @@ function AddProviderDialogContent({
         ) : null}
 
         {step === 'custom' && onSaveCustomProvider ? (
-          <form
-            onSubmit={(event) => {
-              event.preventDefault()
-              if (!customProviderId.trim() || !customBaseUrl.trim()) return
-              setPendingAction('custom')
-              void onSaveCustomProvider({
-                providerId: customProviderId.trim(),
-                ...(editingCustomProvider
-                  ? { previousProviderId: editingCustomProvider.providerId }
-                  : {}),
-                baseUrl: customBaseUrl.trim(),
-                api: customApi,
-                discoveryType: customDiscoveryType,
-                ...(editingCustomProvider
-                  ? {
-                      contextWindow: editingCustomProvider.contextWindow,
-                      maxTokens: editingCustomProvider.maxTokens
-                    }
-                  : {}),
-                ...(customModelId.trim() ? { modelId: customModelId.trim() } : {}),
-                ...(customApiKey.trim()
-                  ? { apiKey: customApiKey.trim() }
-                  : editingCustomProvider?.hasApiKey
-                    ? { keepExistingApiKey: true }
-                    : {})
-              }).catch(() => {
-                setPendingAction(null)
-              })
-            }}
-          >
-            <Stack spacing={1.5}>
-              <Box>
-                <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
-                  {settingsUi.customLocalProviderTitle}
-                </Typography>
-                <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
-                  {settingsUi.customLocalProviderSubtitle}
-                </Typography>
-              </Box>
-
-              <Box>
-                <Typography
-                  variant="caption"
-                  color="text.secondary"
-                  sx={{ display: 'block', mb: 0.75 }}
-                >
-                  {settingsUi.customPresetLabel}
-                </Typography>
-                <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
-                  {presets.map((preset) => (
-                    <Chip
-                      key={preset.id}
-                      label={preset.label}
-                      size="small"
-                      clickable
-                      color={customProviderId === preset.providerId ? 'primary' : 'default'}
-                      variant={customProviderId === preset.providerId ? 'filled' : 'outlined'}
-                      onClick={() => {
-                        setCustomProviderId(preset.providerId)
-                        setCustomBaseUrl(preset.baseUrl)
-                        setCustomApi(preset.api)
-                        setCustomDiscoveryType(preset.discoveryType)
-                      }}
-                    />
-                  ))}
-                </Stack>
-              </Box>
-
-              <TextField
-                size="small"
-                fullWidth
-                required
-                label={settingsUi.customProviderIdLabel}
-                value={customProviderId}
-                onChange={(event) => setCustomProviderId(event.target.value)}
-                placeholder={settingsUi.customProviderIdPlaceholder}
-                sx={fieldSx}
-                slotProps={{ input: { sx: { fontFamily: 'var(--font-mono)' } } }}
-              />
-
-              <TextField
-                size="small"
-                fullWidth
-                required
-                label={settingsUi.customBaseUrlLabel}
-                value={customBaseUrl}
-                onChange={(event) => setCustomBaseUrl(event.target.value)}
-                placeholder={settingsUi.customBaseUrlPlaceholder}
-                sx={fieldSx}
-                slotProps={{ input: { sx: { fontFamily: 'var(--font-mono)' } } }}
-              />
-
-              <Box>
-                <Typography
-                  variant="caption"
-                  color="text.secondary"
-                  sx={{ display: 'block', mb: 0.5 }}
-                >
-                  {settingsUi.customApiFormatLabel}
-                </Typography>
-                <Select
-                  size="small"
-                  fullWidth
-                  value={customApi}
-                  onChange={(event) => setCustomApi(event.target.value as CustomProviderApi)}
-                  sx={{ height: CONTROL_HEIGHT, fontFamily: 'var(--font-mono)' }}
-                >
-                  <MenuItem value="openai-completions">openai-completions</MenuItem>
-                  <MenuItem value="openai-responses">openai-responses</MenuItem>
-                </Select>
-              </Box>
-
-              <TextField
-                size="small"
-                fullWidth
-                label={settingsUi.customModelIdLabel}
-                value={customModelId}
-                onChange={(event) => setCustomModelId(event.target.value)}
-                placeholder={settingsUi.customModelIdPlaceholder}
-                helperText={settingsUi.customModelIdHint}
-                sx={fieldSx}
-                slotProps={{ input: { sx: { fontFamily: 'var(--font-mono)' } } }}
-              />
-
-              <TextField
-                size="small"
-                fullWidth
-                type="password"
-                label={settingsUi.customApiKeyLabel}
-                value={customApiKey}
-                onChange={(event) => setCustomApiKey(event.target.value)}
-                placeholder={
-                  editingCustomProvider?.hasApiKey
-                    ? settingsUi.customApiKeyKeepPlaceholder
-                    : settingsUi.customApiKeyPlaceholder
-                }
-                sx={fieldSx}
-                slotProps={{ input: { sx: { fontFamily: 'var(--font-mono)' } } }}
-              />
-
-              <Button
-                type="submit"
-                fullWidth
-                variant="contained"
-                sx={actionButtonSx}
-                disabled={isProcessing || !customProviderId.trim() || !customBaseUrl.trim()}
-              >
-                {customLoading ? (
-                  <CircularProgress size={18} color="inherit" />
-                ) : isEditingCustom ? (
-                  settingsUi.saveChanges
-                ) : (
-                  settingsUi.saveCustomProvider
-                )}
-              </Button>
-            </Stack>
-          </form>
+          <CustomProviderForm
+            editingCustomProvider={editingCustomProvider}
+            onStartSubmit={() => setPendingAction('custom')}
+            onSubmitFailed={() => setPendingAction(null)}
+            onSaveCustomProvider={onSaveCustomProvider}
+            onCanSubmitChange={setCanSubmitCustom}
+          />
         ) : null}
 
         {step === 'configure' && selectedProvider ? (
@@ -722,7 +538,13 @@ function AddProviderDialogContent({
         ) : null}
       </DialogContent>
 
-      <DialogActions sx={{ px: 3, pb: 2.5, pt: 1 }}>
+      <DialogActions
+        sx={{
+          px: 3,
+          py: isCustomStep ? 2 : 1.5,
+          ...(isCustomStep ? { borderTop: 1, borderColor: 'divider' } : {})
+        }}
+      >
         {(step === 'configure' || step === 'custom') && !isEditingCustom ? (
           <Button
             onClick={() => {
@@ -739,6 +561,23 @@ function AddProviderDialogContent({
         <Button onClick={onClose} sx={footerButtonSx}>
           {settingsUi.close}
         </Button>
+        {isCustomStep && onSaveCustomProvider ? (
+          <Button
+            type="submit"
+            form={CUSTOM_PROVIDER_FORM_ID}
+            variant="contained"
+            disabled={isProcessing || !canSubmitCustom}
+            sx={footerButtonSx}
+          >
+            {customLoading ? (
+              <CircularProgress size={16} color="inherit" />
+            ) : isEditingCustom ? (
+              settingsUi.saveChanges
+            ) : (
+              settingsUi.saveCustomProvider
+            )}
+          </Button>
+        ) : null}
       </DialogActions>
     </Dialog>
   )
@@ -748,7 +587,7 @@ function AddProviderDialog(props: AddProviderDialogProps): React.JSX.Element {
   useUiLanguage()
   const dialogSessionKey = props.open
     ? props.editingCustomProvider
-      ? `edit:${props.editingCustomProvider.providerId}:${props.editingCustomProvider.baseUrl}`
+      ? `edit:${props.editingCustomProvider.providerId}:${props.editingCustomProvider.baseUrl}:${props.editingCustomProvider.displayName ?? ''}:${props.editingCustomProvider.models.length}`
       : (props.initialProviderId ?? 'select')
     : 'closed'
   return <AddProviderDialogContent key={dialogSessionKey} {...props} />
