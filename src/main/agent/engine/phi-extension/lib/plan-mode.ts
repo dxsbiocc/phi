@@ -24,7 +24,13 @@ const ACTIVE_PLAN_READ_ONLY_TOOLS = new Set<string>([
   ...CORE_PLANNING_READ_ONLY_TOOLS.filter((name) => name !== 'propose_plan_steps'),
   'retry_plan_step'
 ])
-const BLOCKED_PLANNING_AGENT_RUN_TOOLS = new Set(['agent_wait', 'agent_steer', 'agent_stop'])
+export const BLOCKED_PLANNING_CUSTOM_TOOLS: ReadonlySet<string> = new Set([
+  'agent_wait',
+  'agent_steer',
+  'agent_stop',
+  'capability_install',
+  'capability_activate'
+])
 
 export interface PlanningCustomToolDescriptor {
   name: string
@@ -34,11 +40,10 @@ export interface PlanningCustomToolDescriptor {
 
 export function isBlockedPlanningCustomTool(
   toolName: string,
-  agents: readonly { name: string }[]
+  agents: readonly { name: string }[] = []
 ): boolean {
   return (
-    BLOCKED_PLANNING_AGENT_RUN_TOOLS.has(toolName) ||
-    agents.some((agent) => agent.name === toolName)
+    BLOCKED_PLANNING_CUSTOM_TOOLS.has(toolName) || agents.some((agent) => agent.name === toolName)
   )
 }
 
@@ -195,6 +200,10 @@ function isPlanDraftToolAllowed(toolName: string, input: unknown): boolean {
   return toolName === 'edit' && targetPath.startsWith('local://')
 }
 
+function isPlanningToolBlocked(toolName: string, blockedTool?: string): boolean {
+  return toolName === blockedTool || BLOCKED_PLANNING_CUSTOM_TOOLS.has(toolName)
+}
+
 function isAllowedReadOnlyTool(
   toolName: string,
   input: unknown,
@@ -202,18 +211,17 @@ function isAllowedReadOnlyTool(
   isReadOnlyCustomTool?: (toolName: string, input: unknown) => boolean,
   blockedTool?: string
 ): boolean {
-  if (
-    toolName !== blockedTool &&
-    (allowedTools.has(toolName) || isReadOnlyCustomTool?.(toolName, input) === true)
-  ) {
-    return true
+  if (toolName === 'write') {
+    const xdev = classifyXdevCall(toolName, input)
+    return (
+      xdev?.kind === 'dispatch' &&
+      !isPlanningToolBlocked(xdev.name, blockedTool) &&
+      (allowedTools.has(xdev.name) || isReadOnlyCustomTool?.(xdev.name, input) === true)
+    )
   }
-  if (toolName !== 'write') return false
-  const xdev = classifyXdevCall(toolName, input)
   return (
-    xdev?.kind === 'dispatch' &&
-    xdev.name !== blockedTool &&
-    (allowedTools.has(xdev.name) || isReadOnlyCustomTool?.(xdev.name, input) === true)
+    !isPlanningToolBlocked(toolName, blockedTool) &&
+    (allowedTools.has(toolName) || isReadOnlyCustomTool?.(toolName, input) === true)
   )
 }
 

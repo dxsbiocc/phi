@@ -1,4 +1,5 @@
 import { PLAN_SPEC_VERSION, type PlanSpec } from '../../../shared/planRunTypes'
+import { isBlockedPlanningCustomTool } from '../engine/phi-extension/lib/plan-mode'
 
 export type PlanReviewDecision = 'approve' | 'revise' | 'cancel'
 
@@ -52,6 +53,9 @@ export interface PlanExecuteModeOptions {
   isReadOnlyTool?: (name: string) => boolean
   reviewSteps?: (input: unknown) => Promise<PlanStepsReviewResult>
   setProposalHandler?: (handler: ((input: unknown) => Promise<PlanStepsToolResult>) | null) => void
+  snapshotActivatedCapabilities?: () => string[]
+  restoreActivatedCapabilities?: (names: readonly string[]) => Promise<void>
+  filterRestoredTools?: (names: readonly string[]) => string[]
 }
 
 export type PlanReviewSession = {
@@ -68,10 +72,14 @@ export type PlanReviewSession = {
 export const PLAN_STEPS_TOOL_NAME = 'propose_plan_steps'
 export const CHECK_ENVIRONMENT_TOOL_NAME = 'check_environment'
 export const INSPECT_DATASET_TOOL_NAME = 'inspect_dataset'
-const planModeRestorations = new WeakMap<
-  PlanReviewSession,
-  { requestId?: string; previousTools: string[]; options: PlanExecuteModeOptions }
->()
+type PlanModeRestoration = {
+  requestId?: string
+  previousTools: string[]
+  activatedCapabilities: string[]
+  options: PlanExecuteModeOptions
+}
+
+const planModeRestorations = new WeakMap<PlanReviewSession, PlanModeRestoration>()
 const PLAN_TOOLS = new Set([
   'read',
   'glob',
@@ -95,16 +103,22 @@ const PLAN_TOOLS = new Set([
 
 async function leavePlanMode(
   session: PlanReviewSession,
-  previousTools: string[],
-  options: PlanExecuteModeOptions
+  restoration: PlanModeRestoration
 ): Promise<void> {
+  const { previousTools, activatedCapabilities, options } = restoration
   // Clear plan state before restoring tools so any system-prompt rebuild
   // triggered by `setActiveToolsByName` immediately sees the exited state.
   session.setPlanProposalHandler(null)
   options.setProposalHandler?.(null)
   session.setPlanModeState(undefined)
   planModeRestorations.delete(session)
-  await session.setActiveToolsByName(previousTools)
+  const restoredTools = options.filterRestoredTools
+    ? options.filterRestoredTools(previousTools)
+    : previousTools
+  await session.setActiveToolsByName(restoredTools)
+  if (options.restoreActivatedCapabilities) {
+    await options.restoreActivatedCapabilities(activatedCapabilities)
+  }
 }
 
 /** Roll back only the replan mode opened for this exact request. */
@@ -119,7 +133,7 @@ export async function cancelPlanReviewReplanMode(
     session.getPlanModeState()?.replanRequestId !== requestId
   )
     return false
-  await leavePlanMode(session, restoration.previousTools, restoration.options)
+  await leavePlanMode(session, restoration)
   return true
 }
 
@@ -127,7 +141,7 @@ export async function cancelPlanReviewReplanMode(
 export async function cancelPlanReviewMode(session: PlanReviewSession): Promise<boolean> {
   const restoration = planModeRestorations.get(session)
   if (!restoration || !session.getPlanModeState()?.enabled) return false
-  await leavePlanMode(session, restoration.previousTools, restoration.options)
+  await leavePlanMode(session, restoration)
   return true
 }
 
@@ -160,9 +174,9 @@ function isSingleSubstantiveStepProposal(input: unknown): boolean {
 
 function installStructuredProposalHandler(
   session: PlanReviewSession,
-  previousTools: string[],
-  options: PlanExecuteModeOptions
+  restoration: PlanModeRestoration
 ): void {
+  const { options } = restoration
   if (!options.reviewSteps || !options.setProposalHandler) {
     throw new Error('Plan execution mode requires a structured proposal handler')
   }
@@ -173,7 +187,7 @@ function installStructuredProposalHandler(
       !options.replanRequestId &&
       isSingleSubstantiveStepProposal(input)
     ) {
-      await leavePlanMode(session, previousTools, options)
+      await leavePlanMode(session, restoration)
       return {
         content: [{ type: 'text', text: SINGLE_STEP_AUTO_EXIT_MESSAGE }],
         details: { decision: 'direct' }
@@ -201,7 +215,7 @@ function installStructuredProposalHandler(
         details: { decision: reviewed.choice.decision, plan: reviewed.spec }
       }
     }
-    await leavePlanMode(session, previousTools, options)
+    await leavePlanMode(session, restoration)
     const approved = reviewed.choice.decision === 'approve'
     return {
       content: [
@@ -233,11 +247,10 @@ async function applyMarkdownDecision(
   session: PlanReviewSession,
   proposal: PlanReviewProposal,
   choice: PlanReviewChoice,
-  previousTools: string[],
-  options: PlanExecuteModeOptions
+  restoration: PlanModeRestoration
 ): Promise<PlanToolResult> {
   if (choice.decision === 'cancel') {
-    await leavePlanMode(session, previousTools, options)
+    await leavePlanMode(session, restoration)
     return {
       content: [
         {
@@ -249,7 +262,7 @@ async function applyMarkdownDecision(
     }
   }
   if (choice.decision === 'approve') {
-    await leavePlanMode(session, previousTools, options)
+    await leavePlanMode(session, restoration)
     session.setPlanReferencePath(proposal.planFilePath)
     return {
       content: [
@@ -276,23 +289,16 @@ async function applyMarkdownDecision(
 
 function installMarkdownProposalHandler(
   session: PlanReviewSession,
-  previousTools: string[],
+  restoration: PlanModeRestoration,
   resolveProposal: (title: string, planFilePath: string) => Promise<PlanReviewProposal>,
-  requestDecision: (proposal: PlanReviewProposal) => Promise<PlanReviewChoice>,
-  options: PlanExecuteModeOptions
+  requestDecision: (proposal: PlanReviewProposal) => Promise<PlanReviewChoice>
 ): void {
   session.setPlanProposalHandler(async (title) => {
     const state = session.getPlanModeState()
     if (!state?.enabled) throw new Error('Plan mode is not active')
     if (state.execute) return executeMarkdownResult(title, state.planFilePath)
     const proposal = await resolveProposal(title, state.planFilePath)
-    return applyMarkdownDecision(
-      session,
-      proposal,
-      await requestDecision(proposal),
-      previousTools,
-      options
-    )
+    return applyMarkdownDecision(session, proposal, await requestDecision(proposal), restoration)
   })
 }
 
@@ -314,11 +320,14 @@ export async function enterPlanReviewMode(
     throw new Error('Plan execution mode requires a structured proposal handler')
   }
   const previousTools = snapshotEnabledTools(session)
+  const activatedCapabilities = [...(options.snapshotActivatedCapabilities?.() ?? [])]
   const hasInspectDataset = previousTools.includes(INSPECT_DATASET_TOOL_NAME)
   const planTools = [
     ...new Set([
       ...previousTools.filter(
-        (name) => PLAN_TOOLS.has(name) || options.isReadOnlyTool?.(name) === true
+        (name) =>
+          !isBlockedPlanningCustomTool(name) &&
+          (PLAN_TOOLS.has(name) || options.isReadOnlyTool?.(name) === true)
       ),
       'write',
       ...(options.execute ? [PLAN_STEPS_TOOL_NAME] : []),
@@ -341,12 +350,14 @@ export async function enterPlanReviewMode(
     throw error
   }
 
-  if (options.execute) installStructuredProposalHandler(session, previousTools, options)
-  installMarkdownProposalHandler(session, previousTools, resolveProposal, requestDecision, options)
-  planModeRestorations.set(session, {
+  const restoration: PlanModeRestoration = {
     ...(options.replanRequestId ? { requestId: options.replanRequestId } : {}),
     previousTools,
+    activatedCapabilities,
     options
-  })
+  }
+  if (options.execute) installStructuredProposalHandler(session, restoration)
+  installMarkdownProposalHandler(session, restoration, resolveProposal, requestDecision)
+  planModeRestorations.set(session, restoration)
   return true
 }

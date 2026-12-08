@@ -167,6 +167,7 @@ function buildLibraryTool(
   return {
     ...definition,
     site: 'host',
+    loadMode: definition.loadMode ?? 'essential',
     async execute(_toolCallId, params, _onUpdate, ctx: PhiToolContext, signal) {
       try {
         const result = await executeAction(action, recordValue(params), ctx, signal)

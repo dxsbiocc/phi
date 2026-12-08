@@ -33,6 +33,7 @@ import {
   ContextUsageSnapshot
 } from '../../../../shared/contextUsageTypes'
 import { contextUsageSnapshot, partitionMcpTools } from '../context-usage-snapshot'
+import { filterPlanRestoredTools } from './capability-activation'
 import { extractLiveSkillsPromptSection } from './live-resource-prompt'
 import { withBrowserTextVaultCleanup } from '../../browser/browser-text-vault'
 import { compactedTokensAfter } from '../events'
@@ -606,6 +607,13 @@ export async function enterSessionPlanMode(params: unknown): Promise<{ enabled: 
         if (!entry) return
         if (handler) entry.planStepsProposal = handler
         else delete entry.planStepsProposal
+      },
+      snapshotActivatedCapabilities: () =>
+        entry?.capabilityController?.snapshotActivatedNames() ?? [],
+      filterRestoredTools: (tools) => filterPlanRestoredTools(tools, entry?.capabilityController),
+      restoreActivatedCapabilities: async (names) => {
+        if (!entry || entry.disposing || sessions.get(runtimeSessionId) !== entry) return
+        await entry.capabilityController?.restoreActivatedNames(names)
       }
     }
   )

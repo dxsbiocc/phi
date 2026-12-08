@@ -139,6 +139,7 @@ export function buildScriptTools(
       label: descriptor.name,
       description: descriptor.description,
       site: 'host',
+      loadMode: 'essential',
       parameters: descriptor.parameters as PhiTool['parameters'],
       approval: descriptor.approval,
       async execute(toolCallId, params, _onUpdate, ctx, signal) {

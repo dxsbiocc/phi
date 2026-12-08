@@ -44,6 +44,7 @@ import {
   recordMcpServerFailure,
   recordMcpServerSuccess
 } from './mcp-failure-backoff'
+import type { CapabilityActivationController } from './capability-activation'
 import {
   RemoteMcpAccess,
   SessionEntry,
@@ -52,11 +53,40 @@ import {
   sessions
 } from './state'
 
+function connectResultHasError(result: unknown, serverName: string): boolean {
+  if (!isRecord(result)) return false
+  const errors = result.errors
+  if (errors instanceof Map) return errors.has(serverName)
+  if (isRecord(errors)) return typeof errors[serverName] === 'string'
+  return false
+}
+
+export function updateUnavailableMcpServer(
+  capabilityController: CapabilityActivationController | undefined,
+  serverName: string,
+  unavailable: boolean
+): void {
+  if (!capabilityController) return
+  const normalized = serverName.trim()
+  if (!normalized) return
+  const current = new Set(capabilityController.listUnavailableMcpServers())
+  const had = current.has(normalized)
+  if (unavailable) {
+    if (had) return
+    current.add(normalized)
+  } else {
+    if (!had) return
+    current.delete(normalized)
+  }
+  capabilityController.setUnavailableMcpServers([...current])
+}
+
 export async function syncFeaturedApiKeysForSession(
   result: CreateAgentSessionResult,
   agentDir: string,
   id?: string,
-  remoteMcpAccess?: RemoteMcpAccess
+  remoteMcpAccess?: RemoteMcpAccess,
+  capabilityController?: CapabilityActivationController
 ): Promise<void> {
   const manager = result.mcpManager
   if (!manager) return
@@ -67,24 +97,49 @@ export async function syncFeaturedApiKeysForSession(
     // Never replace an unrelated project server that happens to use the same name.
     if (existing && (existing.type !== 'http' || existing.url !== connector.url)) continue
     if (existing) await manager.disconnectServer(connectorId)
-    if (!isFeaturedMcpApiKeyInstalled(connectorId, agentDir)) continue
-    if (isMcpConnectorUserDisabled(connectorId, agentDir)) continue
+    if (!isFeaturedMcpApiKeyInstalled(connectorId, agentDir)) {
+      updateUnavailableMcpServer(capabilityController, connectorId, false)
+      continue
+    }
+    if (isMcpConnectorUserDisabled(connectorId, agentDir)) {
+      updateUnavailableMcpServer(capabilityController, connectorId, false)
+      continue
+    }
     const key = await requestHost('mcp.featuredApiKey', { id: connectorId })
-    if (typeof key !== 'string' || !key) continue
+    if (typeof key !== 'string' || !key) {
+      updateUnavailableMcpServer(capabilityController, connectorId, false)
+      continue
+    }
     const config = featuredApiKeyMcpConfig(connectorId, key)
     const fingerprint = mcpConfigFingerprint(config)
     // An explicit sync for one connector (key saved, enabled) is a user action: always try it.
-    if (!id && isMcpServerBackedOff(agentDir, connectorId, fingerprint)) continue
+    if (!id && isMcpServerBackedOff(agentDir, connectorId, fingerprint)) {
+      updateUnavailableMcpServer(capabilityController, connectorId, true)
+      continue
+    }
     try {
-      await manager.connectServers({ [connectorId]: config }, {})
-      recordMcpServerSuccess(agentDir, connectorId)
+      const connected = await manager.connectServers({ [connectorId]: config }, {})
+      if (connectResultHasError(connected, connectorId)) {
+        recordMcpServerFailure(agentDir, connectorId, fingerprint)
+        updateUnavailableMcpServer(capabilityController, connectorId, true)
+      } else {
+        recordMcpServerSuccess(agentDir, connectorId)
+        updateUnavailableMcpServer(capabilityController, connectorId, false)
+      }
     } catch {
       // A failed connector must not prevent the ordinary chat session from starting.
       recordMcpServerFailure(agentDir, connectorId, fingerprint)
+      updateUnavailableMcpServer(capabilityController, connectorId, true)
     }
   }
   if (remoteMcpAccess) refreshRemoteMcpAccess(remoteMcpAccess, agentDir, manager.getTools())
-  await result.session.refreshMCPTools(manager.getTools())
+  if (capabilityController) {
+    await capabilityController.syncLeasedMcp(manager.getTools(), {
+      promoteNewlyAdded: Boolean(id)
+    })
+  } else {
+    await result.session.refreshMCPTools(manager.getTools())
+  }
 }
 
 export function refreshRemoteMcpAccess(
@@ -196,25 +251,41 @@ export async function applyConnectorEnabledForSession(
   const { result, agentDir } = session
   if (session.disposing) return
   if (API_KEY_CONNECTOR_IDS.includes(name as (typeof API_KEY_CONNECTOR_IDS)[number])) {
-    await syncFeaturedApiKeysForSession(result, agentDir, name, session.remoteMcpAccess)
+    await syncFeaturedApiKeysForSession(
+      result,
+      agentDir,
+      name,
+      session.remoteMcpAccess,
+      session.capabilityController
+    )
     return
   }
   const manager = liveMcpManager(result)
   if (!manager) return
   if (session.remoteMcpAccess?.projectPolicy?.allowedServerNames.has(name)) {
     refreshRemoteMcpAccess(session.remoteMcpAccess, agentDir, manager.getTools())
-    await result.session.refreshMCPTools(manager.getTools() as never)
+    if (session.capabilityController) {
+      await session.capabilityController.syncLeasedMcp(manager.getTools() as never)
+    } else {
+      await result.session.refreshMCPTools(manager.getTools() as never)
+    }
     return
   }
   const entry = readMcpServerEntry(name, agentDir)
   const disabled = isMcpConnectorUserDisabled(name, agentDir) || entry?.enabled === false
   if (disabled || !entry) {
     await disconnectSessionMcpServer(session, name, manager)
+    updateUnavailableMcpServer(session.capabilityController, name, false)
   } else {
     const prepared = connectorConfigForSession(session, entry, manager)
     if (prepared.reason) {
       await disconnectSessionMcpServer(session, name, manager)
-      await result.session.refreshMCPTools(manager.getTools() as never)
+      updateUnavailableMcpServer(session.capabilityController, name, true)
+      if (session.capabilityController) {
+        await session.capabilityController.syncLeasedMcp(manager.getTools() as never)
+      } else {
+        await result.session.refreshMCPTools(manager.getTools() as never)
+      }
       throw new Error(`${name}：${prepared.reason}`)
     }
     const config = prepared.config
@@ -235,16 +306,26 @@ export async function applyConnectorEnabledForSession(
           })
         }
         if (session.disposing) return
-        await manager.connectServers({ [name]: config }, {})
+        const connected = await manager.connectServers({ [name]: config }, {})
         if (session.disposing) {
           await manager.disconnectServer(name)
           return
         }
-        if (lease) {
-          session.mcpLeases ??= new Map()
-          session.mcpLeases.set(name, lease)
-          lease = undefined
+        if (connectResultHasError(connected, name)) {
+          updateUnavailableMcpServer(session.capabilityController, name, true)
+        } else {
+          updateUnavailableMcpServer(session.capabilityController, name, false)
+          if (lease) {
+            session.mcpLeases ??= new Map()
+            session.mcpLeases.set(name, lease)
+            lease = undefined
+          }
         }
+      } catch (error) {
+        if (!session.disposing) {
+          updateUnavailableMcpServer(session.capabilityController, name, true)
+        }
+        throw error
       } finally {
         if (lease) {
           const transports = session.ownedStdioTransports?.get(name)
@@ -263,7 +344,13 @@ export async function applyConnectorEnabledForSession(
   if (session.remoteMcpAccess) {
     refreshRemoteMcpAccess(session.remoteMcpAccess, agentDir, manager.getTools())
   }
-  await result.session.refreshMCPTools(manager.getTools() as never)
+  if (session.capabilityController) {
+    await session.capabilityController.syncLeasedMcp(manager.getTools() as never, {
+      promoteNewlyAdded: !disabled && Boolean(entry)
+    })
+  } else {
+    await result.session.refreshMCPTools(manager.getTools() as never)
+  }
 }
 
 export async function applyConnectorEnabled(name: string): Promise<void> {
@@ -276,7 +363,13 @@ export async function syncFeaturedApiKeys(id?: string): Promise<void> {
   if (id && !API_KEY_CONNECTOR_IDS.includes(id as (typeof API_KEY_CONNECTOR_IDS)[number])) return
   await Promise.all(
     [...sessions.values()].map((entry) =>
-      syncFeaturedApiKeysForSession(entry.result, entry.agentDir, id, entry.remoteMcpAccess)
+      syncFeaturedApiKeysForSession(
+        entry.result,
+        entry.agentDir,
+        id,
+        entry.remoteMcpAccess,
+        entry.capabilityController
+      )
     )
   )
 }

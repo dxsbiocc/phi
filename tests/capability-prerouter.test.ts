@@ -23,7 +23,6 @@ import {
   sessionCapabilityCatalog,
   type SessionResourceSnapshot
 } from '../src/main/agent/engine/in-process/session-resource-input'
-import type { PreRoutedCapabilityHint } from '../src/main/agent/engine/phi-extension'
 import { warmOfficialRegistryCachesInBackground } from '../src/main/agent/packages/startup-registry-warmup'
 import {
   resourcesReloadParamsSchema,
@@ -231,7 +230,7 @@ test('connected MCP tools match and format xd:// action', () => {
   assert.equal(hints[0].action, 'use xd://mcp__pubmed__search_articles')
 })
 
-test('createLiveResourcePromptExtension replaces stale capability hint and clears on unrelated follow-up', () => {
+test('createLiveResourcePromptExtension strips legacy capability hints and never injects heuristic hints', () => {
   const snapshot: SessionResourceSnapshot = {
     personaMarkdown: '',
     skills: [
@@ -245,7 +244,6 @@ test('createLiveResourcePromptExtension replaces stale capability hint and clear
   const loader = {
     getAgentsFiles: () => ({ agentsFiles: [] })
   }
-  const recordedHints: Array<readonly PreRoutedCapabilityHint[]> = []
   let beforeAgentStart:
     | ((event: { type: 'before_agent_start'; prompt: string; systemPrompt: string[] }) =>
         | {
@@ -257,10 +255,7 @@ test('createLiveResourcePromptExtension replaces stale capability hint and clear
   const factory = createLiveResourcePromptExtension({
     snapshot,
     loader: () => loader as never,
-    includeSkills: true,
-    onPreRoutedCapabilities: (hints) => {
-      recordedHints.push(hints)
-    }
+    includeSkills: true
   })
 
   factory({
@@ -271,42 +266,21 @@ test('createLiveResourcePromptExtension replaces stale capability hint and clear
 
   assert.ok(beforeAgentStart)
 
-  // Turn 1: domain prompt produces capability hint block
   const turn1 = beforeAgentStart({
     type: 'before_agent_start',
     prompt: '帮我做单细胞差异表达分析',
-    systemPrompt: ['base system prompt']
+    systemPrompt: [
+      'base system prompt',
+      `${CAPABILITY_HINT_PREFIX}\nstale hint\n</phi_capability_hint>`
+    ]
   })
   assert.ok(turn1?.systemPrompt)
-  assert.equal(recordedHints.length, 1)
-  assert.ok(recordedHints[0].length >= 1)
-  const turn1HintBlocks = turn1.systemPrompt.filter((b) => b.startsWith(CAPABILITY_HINT_PREFIX))
-  assert.equal(turn1HintBlocks.length, 1)
-  assert.ok(turn1HintBlocks[0].includes('scanpy-qc'))
-
-  // Turn 2: another domain prompt replaces previous hint block instead of accumulating
-  const turn2 = beforeAgentStart({
-    type: 'before_agent_start',
-    prompt: 'run scanpy single-cell differential expression',
-    systemPrompt: turn1.systemPrompt
-  })
-  assert.ok(turn2?.systemPrompt)
-  const turn2HintBlocks = turn2.systemPrompt.filter((b) => b.startsWith(CAPABILITY_HINT_PREFIX))
-  assert.equal(turn2HintBlocks.length, 1)
-
-  // Turn 3: unrelated follow-up strips stale hint block and resets callback to []
-  const turn3 = beforeAgentStart({
-    type: 'before_agent_start',
-    prompt: 'thanks, fix a typo in README.md',
-    systemPrompt: turn2.systemPrompt
-  })
-  assert.ok(turn3?.systemPrompt)
-  assert.equal(recordedHints.length, 3)
-  assert.deepEqual(recordedHints[2], [])
   assert.equal(
-    turn3.systemPrompt.some((b) => b.includes(CAPABILITY_HINT_PREFIX)),
-    false
+    turn1.systemPrompt.some((b) => b.includes(CAPABILITY_HINT_PREFIX)),
+    false,
+    'live resource extension must not inject heuristic capability hints'
   )
+  assert.ok(turn1.systemPrompt.some((b) => b.includes('scanpy-qc')))
 })
 
 test('missing or corrupt agentDir cache never throws and valid disk cache works', () => {
@@ -449,7 +423,6 @@ test('remote session catalogSnapshot produces identical pre-routing results to l
       capabilityCatalog: parsedInput
     }
     const loader = { getAgentsFiles: () => ({ agentsFiles: [] }) }
-    const observed: Array<readonly PreRoutedCapabilityHint[]> = []
     let beforeAgentStart:
       | ((event: { type: 'before_agent_start'; prompt: string; systemPrompt: string[] }) =>
           | {
@@ -460,9 +433,7 @@ test('remote session catalogSnapshot produces identical pre-routing results to l
     const ext = createLiveResourcePromptExtension({
       snapshot,
       loader: () => loader as never,
-      includeSkills: true,
-      agentDir: remoteEmptyAgentDir,
-      onPreRoutedCapabilities: (hints) => observed.push(hints)
+      includeSkills: true
     })
     ext({
       on: (name: string, handler: typeof beforeAgentStart) => {
@@ -475,9 +446,10 @@ test('remote session catalogSnapshot produces identical pre-routing results to l
       prompt,
       systemPrompt: ['base']
     })
-    assert.ok(out?.systemPrompt?.some((block) => block.includes('nf-core-rnaseq')))
-    assert.equal(observed.length, 1)
-    assert.equal(observed[0][0].id, 'nf-core-rnaseq')
+    assert.equal(
+      out?.systemPrompt?.some((block) => block.includes(CAPABILITY_HINT_PREFIX)),
+      false
+    )
   } finally {
     rmSync(desktopAgentDir, { recursive: true, force: true })
     rmSync(remoteEmptyAgentDir, { recursive: true, force: true })

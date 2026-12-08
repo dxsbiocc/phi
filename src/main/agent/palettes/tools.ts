@@ -122,6 +122,7 @@ export function buildPaletteRecommendationTool(
     description:
       'Recommend named Phi-bundled palettes for color-scheme requests without delegating a figure task. Choose use= categorical for groups, heatmap for continuous cool values, diverging for signed values, sequential_warm for warm magnitudes, or product for Phi product branding. Return each palette ID and ordered hex colors to the user so the chat can show swatches. Do not invent colors or claim that a palette alone guarantees readable UI contrast. Use id to retrieve one exact recommended palette.',
     site: 'host',
+    loadMode: 'essential',
     parameters: {
       type: 'object',
       properties: {

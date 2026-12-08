@@ -90,49 +90,137 @@ export function isInstalledCapabilitySkillFile(filePath: string, agentDir: strin
 type RuntimeSession = Pick<
   CreateAgentSessionResult['session'],
   'getAllToolInfos' | 'getEnabledToolNames' | 'runToolRegistryMutation'
->
+> &
+  Partial<Pick<CreateAgentSessionResult['session'], 'setActiveToolsByName'>>
 
 /** A live extension adds tools without replacing SDK tools or another resource owner. */
 export function createCapabilityToolRegistrar(current: () => RuntimeSession | undefined): {
   extension: ExtensionFactory
-  register(tools: readonly PhiTool[], signal?: AbortSignal): Promise<string[]>
+  claimOwned(names: readonly string[]): void
+  register(
+    tools: readonly PhiTool[],
+    signal?: AbortSignal,
+    options?: { replaceOwned?: boolean }
+  ): Promise<string[]>
+  retire(names: readonly string[], signal?: AbortSignal): Promise<void>
 } {
   let api: ExtensionAPI | undefined
   const owned = new Set<string>()
+  const retired = new Set<string>()
   return {
     extension: (pi) => {
       // Reloading the discovery loader also evaluates inline factories. The session
       // owns the first loaded instance; later loader snapshots must not replace it.
       api ??= pi
     },
-    async register(tools, signal) {
+    claimOwned(names) {
+      for (const name of names) {
+        if (!name) continue
+        owned.add(name)
+        retired.delete(name)
+      }
+    },
+    async register(tools, signal, options) {
       signal?.throwIfAborted()
       const session = current()
       if (!api || !session) throw new Error('当前任务的模块工具注册器不可用')
       const existing = new Set(session.getAllToolInfos().map((tool) => tool.name))
       const previouslyEnabled = new Set(session.getEnabledToolNames())
+      const previousOwned = new Set(owned)
+      const previousRetired = new Set(retired)
       const added: string[] = []
-      for (const tool of tools) {
+      try {
+        for (const tool of tools) {
+          signal?.throwIfAborted()
+          if (existing.has(tool.name) && !owned.has(tool.name) && !retired.has(tool.name)) continue
+          if (
+            owned.has(tool.name) &&
+            existing.has(tool.name) &&
+            previouslyEnabled.has(tool.name) &&
+            options?.replaceOwned !== true
+          ) {
+            continue
+          }
+          api.registerTool(capabilityExtensionTool(tool))
+          owned.add(tool.name)
+          retired.delete(tool.name)
+          existing.add(tool.name)
+          added.push(tool.name)
+        }
+        // SDK registerTool schedules its registry mutation synchronously. This public
+        // barrier waits for both registration and presentation before the next turn.
+        await session.runToolRegistryMutation(async () => undefined, signal)
         signal?.throwIfAborted()
-        if (existing.has(tool.name) && !owned.has(tool.name)) continue
-        if (owned.has(tool.name) && existing.has(tool.name) && previouslyEnabled.has(tool.name))
-          continue
-        api.registerTool(capabilityExtensionTool(tool))
-        owned.add(tool.name)
-        existing.add(tool.name)
-        added.push(tool.name)
+        let registered = new Set(session.getAllToolInfos().map((tool) => tool.name))
+        let enabled = new Set(session.getEnabledToolNames())
+        // Re-registering a previously retired tool updates OMP's toolRegistry entry,
+        // but OMP sdk.ts intentionally does not auto-re-enable an existing disabled tool.
+        const toEnable = added.filter((name) => registered.has(name) && !enabled.has(name))
+        if (toEnable.length > 0 && session.setActiveToolsByName) {
+          await session.runToolRegistryMutation(async () => {
+            signal?.throwIfAborted()
+            const currentEnabled = session.getEnabledToolNames()
+            const nextEnabled = [...new Set([...currentEnabled, ...toEnable])]
+            if (nextEnabled.length !== currentEnabled.length) {
+              await session.setActiveToolsByName!(nextEnabled)
+            }
+          }, signal)
+          signal?.throwIfAborted()
+          registered = new Set(session.getAllToolInfos().map((tool) => tool.name))
+          enabled = new Set(session.getEnabledToolNames())
+        }
+        const missing = added.filter((name) => !registered.has(name) || !enabled.has(name))
+        if (missing.length > 0) {
+          throw new Error(`模块工具尚未在当前任务生效：${missing.join('、')}`)
+        }
+        return added
+      } catch (error) {
+        const rollbackNames = added.filter((name) => !previouslyEnabled.has(name))
+        if (rollbackNames.length > 0 && session.setActiveToolsByName) {
+          const rollbackSet = new Set(rollbackNames)
+          await session
+            .runToolRegistryMutation(async () => {
+              const currentEnabled = session.getEnabledToolNames()
+              const nextEnabled = currentEnabled.filter((name) => !rollbackSet.has(name))
+              if (nextEnabled.length !== currentEnabled.length) {
+                await session.setActiveToolsByName!(nextEnabled)
+              }
+            })
+            .catch(() => undefined)
+        }
+        owned.clear()
+        for (const name of previousOwned) owned.add(name)
+        retired.clear()
+        for (const name of previousRetired) retired.add(name)
+        const registeredNow = new Set(session.getAllToolInfos().map((tool) => tool.name))
+        for (const name of rollbackNames) {
+          if (registeredNow.has(name) && !previousOwned.has(name)) {
+            retired.add(name)
+          }
+        }
+        throw error
       }
-      // SDK registerTool schedules its registry mutation synchronously. This public
-      // barrier waits for both registration and presentation before the next turn.
-      await session.runToolRegistryMutation(async () => undefined, signal)
+    },
+    async retire(names, signal) {
       signal?.throwIfAborted()
-      const registered = new Set(session.getAllToolInfos().map((tool) => tool.name))
-      const enabled = new Set(session.getEnabledToolNames())
-      const missing = added.filter((name) => !registered.has(name) || !enabled.has(name))
-      if (missing.length > 0) {
-        throw new Error(`模块工具尚未在当前任务生效：${missing.join('、')}`)
+      const retireSet = new Set(names.filter((name) => name.length > 0))
+      if (retireSet.size === 0) return
+      const session = current()
+      if (session) {
+        await session.runToolRegistryMutation(async () => {
+          signal?.throwIfAborted()
+          if (!session.setActiveToolsByName) return
+          const currentEnabled = session.getEnabledToolNames()
+          const nextEnabled = currentEnabled.filter((name) => !retireSet.has(name))
+          if (nextEnabled.length !== currentEnabled.length) {
+            await session.setActiveToolsByName(nextEnabled)
+          }
+        }, signal)
       }
-      return added
+      for (const name of retireSet) {
+        owned.delete(name)
+        retired.add(name)
+      }
     }
   }
 }

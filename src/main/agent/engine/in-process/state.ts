@@ -13,6 +13,7 @@ import type { DefaultResourceLoader } from './session-factory'
 import type { SessionResourceSnapshot } from './session-resource-input'
 import type { PhiAgentDefinition } from '../../agents/definition'
 import type { KernelPlanRuntime } from './kernel-services'
+import type { CapabilityActivationController } from './capability-activation'
 
 export type RemoteMcpAccess = {
   localProjectAnchor: string
@@ -50,6 +51,7 @@ export type SessionEntry = {
   ownedMcpManager?: MCPManager
   ownedStdioTransports?: Map<string, OwnedStdioTransportScope>
   closeDesktopMcp?: () => Promise<void>
+  capabilityController?: CapabilityActivationController
   resourceLoader?: DefaultResourceLoader
   resourceSnapshot?: SessionResourceSnapshot
   applyResourceReload?: (params: unknown) => void

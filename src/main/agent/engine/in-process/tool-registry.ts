@@ -55,6 +55,7 @@ import { subscribeToAgentRunNotices } from './agent-run-notices'
 import { buildSessionAgentDelegationTools, supportsDelegationTool } from './session-agent-tools'
 import { buildInspectDatasetTool, type PhiExtensionEnvironmentBinding } from '../phi-extension'
 import type { SessionResourceSnapshot } from './session-resource-input'
+import type { CapabilityActivationController } from './capability-activation'
 
 export { shouldRegisterEnvBuildTool }
 
@@ -80,9 +81,11 @@ export async function createSessionToolRegistry(deps: {
   agentRuns: AgentRunRegistry
   phiAgents: PhiAgentDefinition[]
   onAgentsChanged?: () => void
+  capabilityController?: CapabilityActivationController
 }): Promise<{
   resources: DefaultResourceLoader | undefined
   customTools: PhiTool[]
+  capabilityRegistrar: ReturnType<typeof createCapabilityToolRegistrar>
   agentRunners: ReadonlyMap<string, AgentRunFn>
   stopAgentRunNotices: () => void
   applyResourceReload(params: unknown): void
@@ -110,7 +113,8 @@ export async function createSessionToolRegistry(deps: {
     memoryTarget,
     agentRuns,
     phiAgents,
-    onAgentsChanged
+    onAgentsChanged,
+    capabilityController
   } = deps
   const liveSkills = createLiveSkillSnapshot<
     ReturnType<DefaultResourceLoader['getSkills']>['skills'][number]
@@ -391,7 +395,9 @@ export async function createSessionToolRegistry(deps: {
       skillTools = next
       resourceSnapshot.skillScriptToolsAvailable = next !== undefined
     },
-    onAgentsChanged
+    onAgentsChanged,
+    resourceSnapshot,
+    capabilityController
   })
   customTools.push(
     buildDecisionTool(decide),
@@ -431,11 +437,12 @@ export async function createSessionToolRegistry(deps: {
         ? { runtimeSessionId: sessionId, binding: environmentBinding, agent: 'Main' }
         : { runtimeSessionId: sessionId, requireEnvironment: true }
     ),
-    buildInspectDatasetTool({ cwd, loadMode: 'discoverable' }),
+    buildInspectDatasetTool({ cwd, loadMode: 'essential' }),
     ...buildCapabilityTools(requestHost, {
       runtimeSessionId: sessionId,
       onInstalled: onParentCapabilitiesInstalledRef.current
     }),
+    ...(capabilityController ? [capabilityController.buildActivateTool()] : []),
     ...buildResourceTools(requestHost, { runtimeSessionId: sessionId }),
     ...(mainSkillTools
       ? [
@@ -537,6 +544,7 @@ export async function createSessionToolRegistry(deps: {
   return {
     resources,
     customTools,
+    capabilityRegistrar,
     agentRunners,
     stopAgentRunNotices,
     reloadAgents,
