@@ -18,9 +18,17 @@ export function stripSavedOutputMarker(output: string): string {
   return output.replace(SAVED_OUTPUT_MARKER, '').trimEnd()
 }
 
+export function sliceUtf16Safe(text: string, limit: number): string {
+  if (limit <= 0) return ''
+  if (text.length <= limit) return text
+  const lastCode = text.charCodeAt(limit - 1)
+  const cut = lastCode >= 0xd800 && lastCode <= 0xdbff ? limit - 1 : limit
+  return text.slice(0, cut)
+}
+
 function truncatePreviewText(text: string, limit: number): string {
   if (text.length <= limit) return text
-  return chatCopy.valuePreviewTruncated(text.slice(0, limit))
+  return chatCopy.valuePreviewTruncated(sliceUtf16Safe(text, limit))
 }
 
 export function outputPreviewText({
@@ -53,10 +61,43 @@ export function isOutputPreviewTruncated({
   return cleanOutput.length > limit
 }
 
+function isSurrogatePairAt(text: string, index: number, highCode: number): boolean {
+  if (highCode < 0xd800 || highCode > 0xdbff || index + 1 >= text.length) return false
+  const lowCode = text.charCodeAt(index + 1)
+  return lowCode >= 0xdc00 && lowCode <= 0xdfff
+}
+
+export function utf8ByteLength(text: string): number {
+  let bytes = 0
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i)
+    if (code <= 0x7f) {
+      bytes += 1
+    } else if (code <= 0x7ff) {
+      bytes += 2
+    } else if (isSurrogatePairAt(text, i, code)) {
+      bytes += 4
+      i += 1
+    } else {
+      bytes += 3
+    }
+  }
+  return bytes
+}
+
 export function toolArgsPreviewText(argsJson: string): string {
   return truncatePreviewText(argsJson, TOOL_ARGS_PREVIEW_CHARS)
 }
 
 export function isToolArgsPreviewTruncated(argsJson: string): boolean {
   return argsJson.length > TOOL_ARGS_PREVIEW_CHARS
+}
+
+export function toolStreamingArgsPreviewText(previewHead: string, receivedBytes?: number): string {
+  if (!previewHead) return ''
+  const previewBytes = utf8ByteLength(previewHead)
+  if (receivedBytes !== undefined && receivedBytes > previewBytes) {
+    return chatCopy.valuePreviewTruncated(previewHead)
+  }
+  return previewHead
 }

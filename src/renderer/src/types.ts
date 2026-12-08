@@ -285,6 +285,8 @@ export interface ToolCallItem {
   toolName: string
   argsPreview: string
   argsJson: string
+  streamingArgsPreview?: string
+  streamingArgsBytes?: number
   output: string
   status: 'running' | 'done' | 'error'
   createdAt?: string

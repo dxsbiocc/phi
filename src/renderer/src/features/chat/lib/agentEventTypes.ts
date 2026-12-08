@@ -48,6 +48,16 @@ export interface AgentEventSummary {
     type?: string
     delta?: string
     contentIndex?: number
+    toolCallId?: string
+    toolName?: string
+    receivedBytes?: number
+    previewHead?: string
+    toolCall?: {
+      type?: string
+      id?: string
+      name?: string
+      arguments?: unknown
+    }
     partial?: { content?: AgentMessage['content'] }
   }
   toolCallId?: string

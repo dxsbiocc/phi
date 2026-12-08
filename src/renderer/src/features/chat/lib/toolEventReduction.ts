@@ -4,10 +4,17 @@ import {
   extractToolText,
   isNotebookToolName,
   isTodoToolName,
+  isWrapperToolName,
   toolArgsPreview
 } from '../../../lib/chatItems'
-import { latestTodoSnapshot, resolveTodoSnapshot } from '../../../lib/todoPanel'
+import {
+  extractTodoSnapshotFromArgs,
+  latestTodoSnapshot,
+  resolveTodoSnapshot
+} from '../../../lib/todoPanel'
 import type { TodoSnapshot } from '../../../lib/todoTypes'
+import { isAgentToolName } from '../../../../../shared/agentDisplayName'
+import { agentTaskFromArgs } from '../../../lib/agentExecutionRestore'
 import { completedAtField, createdAtField, durationBetween } from './agentEventTiming'
 
 function runIdField(runId?: unknown): { runId: string } | Record<string, never> {
@@ -86,32 +93,229 @@ export function createOrdinaryToolItem(
   }
 }
 
+export function clearStreamingToolArgs(
+  item: Extract<ChatItem, { role: 'tool' }>
+): Extract<ChatItem, { role: 'tool' }> {
+  if (item.streamingArgsPreview === undefined && item.streamingArgsBytes === undefined) {
+    return item
+  }
+  const next = { ...item }
+  delete next.streamingArgsPreview
+  delete next.streamingArgsBytes
+  return next
+}
+
+export function startExistingToolItem(
+  existing: Extract<ChatItem, { role: 'tool' }>,
+  event: AgentEventSummary
+): Extract<ChatItem, { role: 'tool' }> {
+  const base = clearStreamingToolArgs(existing)
+  const needsArgsBackfill = event.args !== undefined && (!base.argsJson || base.argsJson === '{}')
+  if (!needsArgsBackfill) return { ...base, status: 'running' }
+  return {
+    ...base,
+    argsPreview: toolArgsPreview(event.args),
+    argsJson: serializeArgsJson(event.args),
+    status: 'running'
+  }
+}
+
 export function completeToolItem(
   current: Extract<ChatItem, { role: 'tool' }>,
   event: AgentEventSummary,
   previousTodo?: TodoSnapshot
 ): Extract<ChatItem, { role: 'tool' }> {
+  const base = clearStreamingToolArgs(current)
   const output = extractToolText(event.result)
   const outputMetadata = toolOutputMetadataFrom(event.result)
-  const durationMs = durationBetween(current.createdAt, event)
+  const durationMs = durationBetween(base.createdAt, event)
   return {
-    ...current,
-    output: output || current.output,
+    ...base,
+    output: output || base.output,
     ...outputMetadata,
-    ...(isNotebookToolName(current.toolName)
-      ? { notebook: extractNotebookToolSummary(event.result) ?? current.notebook }
+    ...(isNotebookToolName(base.toolName)
+      ? { notebook: extractNotebookToolSummary(event.result) ?? base.notebook }
       : {}),
-    ...(isTodoToolName(current.toolName) && !event.isError
+    ...(isTodoToolName(base.toolName) && !event.isError
       ? {
           todo:
-            resolveTodoSnapshot(event.result, event.args ?? current.argsJson, previousTodo) ??
-            current.todo
+            resolveTodoSnapshot(event.result, event.args ?? base.argsJson, previousTodo) ??
+            base.todo
         }
       : {}),
     status: event.isError ? 'error' : 'done',
     ...completedAtField(event.createdAt),
     ...(durationMs !== undefined ? { durationMs } : {})
   }
+}
+
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined
+}
+
+function finiteNonNegative(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined
+}
+
+function findItemIndexReverse(items: readonly ChatItem[], id: string): number {
+  for (let i = items.length - 1; i >= 0; i -= 1) {
+    if (items[i].id === id) return i
+  }
+  return -1
+}
+
+export interface ParsedStreamingToolCallDelta {
+  readonly toolCallId: string
+  readonly previewHead: string | undefined
+  readonly receivedBytes: number | undefined
+}
+
+export function parseStreamingToolCallDelta(
+  ame: NonNullable<AgentEventSummary['assistantMessageEvent']>
+): ParsedStreamingToolCallDelta | null {
+  const toolCallId = nonEmptyString(ame.toolCallId)
+  const previewHead = typeof ame.previewHead === 'string' ? ame.previewHead : undefined
+  const receivedBytes = finiteNonNegative(ame.receivedBytes)
+  if (!toolCallId || (previewHead === undefined && receivedBytes === undefined)) return null
+  return { toolCallId, previewHead, receivedBytes }
+}
+
+export function updateExistingStreamingToolCall(
+  existing: ChatItem,
+  previewHead: string | undefined,
+  receivedBytes: number | undefined
+): Extract<ChatItem, { role: 'tool' }> | null {
+  if (existing.role !== 'tool' || existing.status !== 'running') return null
+  const nextPreview = previewHead ?? existing.streamingArgsPreview
+  const nextBytes = receivedBytes ?? existing.streamingArgsBytes
+  if (existing.streamingArgsPreview === nextPreview && existing.streamingArgsBytes === nextBytes) {
+    return null
+  }
+  const updated: Extract<ChatItem, { role: 'tool' }> = { ...existing }
+  if (nextPreview !== undefined) updated.streamingArgsPreview = nextPreview
+  if (nextBytes !== undefined) updated.streamingArgsBytes = nextBytes
+  return updated
+}
+
+function applyStreamingToolCallDelta(
+  next: readonly ChatItem[],
+  edit: () => ChatItem[],
+  event: AgentEventSummary,
+  ame: NonNullable<AgentEventSummary['assistantMessageEvent']>
+): void {
+  const parsed = parseStreamingToolCallDelta(ame)
+  if (!parsed) return
+
+  const existingIndex = findItemIndexReverse(next, parsed.toolCallId)
+  if (existingIndex >= 0) {
+    const updated = updateExistingStreamingToolCall(
+      next[existingIndex],
+      parsed.previewHead,
+      parsed.receivedBytes
+    )
+    if (updated) edit()[existingIndex] = updated
+    return
+  }
+
+  const toolName = nonEmptyString(ame.toolName)
+  if (!toolName || isWrapperToolName(toolName) || isAgentToolName(toolName)) return
+  const created: Extract<ChatItem, { role: 'tool' }> = {
+    id: parsed.toolCallId,
+    role: 'tool',
+    ...runIdField(event.runId),
+    toolName,
+    argsPreview: '',
+    argsJson: '',
+    output: '',
+    status: 'running',
+    ...createdAtField(event.createdAt)
+  }
+  if (parsed.previewHead !== undefined) created.streamingArgsPreview = parsed.previewHead
+  if (parsed.receivedBytes !== undefined) created.streamingArgsBytes = parsed.receivedBytes
+  edit().push(created)
+}
+
+function resolveBoundaryToolCall(
+  event: AgentEventSummary,
+  ame: NonNullable<AgentEventSummary['assistantMessageEvent']>
+): { id: string; name: string; arguments?: unknown } | null {
+  const contentIndex = ame.contentIndex ?? 0
+  const call =
+    (ame.type === 'toolcall_end' ? ame.toolCall : undefined) ??
+    ame.partial?.content?.[contentIndex] ??
+    event.message?.content?.[contentIndex]
+  if (call?.type !== 'toolCall' || typeof call.id !== 'string') return null
+  return { id: call.id, name: call.name ?? 'tool', arguments: call.arguments }
+}
+
+function shouldSkipToolCard(toolName: string, ameType: string | undefined, args: unknown): boolean {
+  if (isWrapperToolName(toolName)) return true
+  if (!isAgentToolName(toolName)) return false
+  return ameType === 'toolcall_start' || agentTaskFromArgs(args) !== undefined
+}
+
+function applyStreamingToolCallBoundary(
+  next: readonly ChatItem[],
+  edit: () => ChatItem[],
+  event: AgentEventSummary,
+  ame: NonNullable<AgentEventSummary['assistantMessageEvent']>
+): void {
+  const call = resolveBoundaryToolCall(event, ame)
+  if (!call || shouldSkipToolCard(call.name, ame.type, call.arguments)) return
+
+  const argsJson = serializeArgsJson(call.arguments)
+  const argsPreview = toolArgsPreview(call.arguments)
+  const existingIndex = next.findIndex((item) => item.id === call.id)
+  if (existingIndex < 0) {
+    edit().push({
+      id: call.id,
+      role: 'tool',
+      ...runIdField(event.runId),
+      toolName: call.name,
+      argsPreview,
+      argsJson,
+      output: '',
+      status: 'running',
+      ...createdAtField(event.createdAt)
+    })
+    return
+  }
+
+  const existing = next[existingIndex]
+  if (existing.role !== 'tool') return
+  const base = ame.type === 'toolcall_end' ? clearStreamingToolArgs(existing) : existing
+  const updated: Extract<ChatItem, { role: 'tool' }> = {
+    ...base,
+    toolName: call.name,
+    argsPreview,
+    argsJson
+  }
+  if (base.status === 'done' && isTodoToolName(call.name) && !base.todo) {
+    const todo = extractTodoSnapshotFromArgs(
+      call.arguments,
+      latestTodoSnapshot(next.slice(0, existingIndex))
+    )
+    if (todo) updated.todo = todo
+  }
+  edit()[existingIndex] = updated
+}
+
+export function applyStreamingToolCallEvent(
+  next: readonly ChatItem[],
+  edit: () => ChatItem[],
+  event: AgentEventSummary
+): boolean {
+  const ame = event.assistantMessageEvent
+  if (!ame) return false
+  if (ame.type === 'toolcall_delta') {
+    applyStreamingToolCallDelta(next, edit, event, ame)
+    return true
+  }
+  if (ame.type === 'toolcall_start' || ame.type === 'toolcall_end') {
+    applyStreamingToolCallBoundary(next, edit, event, ame)
+    return true
+  }
+  return false
 }
 
 function providerTodoField(
@@ -136,16 +340,17 @@ export function applyProviderToolCallCompleted(
   const existingIndex = next.findIndex((item) => item.id === event.toolCallId)
   const existing = existingIndex >= 0 ? next[existingIndex] : null
   if (existing?.role === 'tool') {
+    const base = clearStreamingToolArgs(existing)
     edit()[existingIndex] = {
-      ...existing,
-      output: event.output ?? existing.output,
+      ...base,
+      output: event.output ?? base.output,
       ...providerOutputFields(event),
       ...providerTodoField(
-        existing.toolName,
+        base.toolName,
         event,
-        event.args ?? existing.argsJson,
+        event.args ?? base.argsJson,
         next.slice(0, existingIndex),
-        existing.todo
+        base.todo
       ),
       status: event.isError ? 'error' : 'done',
       ...completedAtField(event.createdAt)

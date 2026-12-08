@@ -10,19 +10,26 @@ export interface StreamingEventCoalescerOptions {
   clearTimer?: (timer: ReturnType<typeof setTimeout>) => void
 }
 
+type CoalesceableDeltaType = 'text_delta' | 'thinking_delta' | 'toolcall_delta'
+
 interface CoalesceableDeltaInfo {
-  deltaType: 'text_delta' | 'thinking_delta'
+  deltaType: CoalesceableDeltaType
   delta: string
   contentIndexKey: string
+  toolCallId: string
   assistantMessageEvent: Record<string, unknown>
 }
 
 interface PendingDeltaBuffer {
+  deltaType: CoalesceableDeltaType
   sessionKey: string
   phiSessionId: string
   sessionGeneration: number | undefined
   streamKey: string
+  chunkCount: number
   chunks: string[]
+  toolCallId?: string
+  toolName?: string
   latestPayload: Record<string, unknown>
   latestAssistantMessageEvent: Record<string, unknown>
 }
@@ -32,7 +39,60 @@ interface LastEmittedStream {
   phiSessionId: string
   sessionGeneration: number | undefined
   streamKey: string
+  toolName?: string
   atMs: number
+}
+
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined
+}
+
+function finiteNonNegativeNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined
+}
+
+function compactToolcallDeltaPayload(
+  payload: Record<string, unknown>,
+  ame: Record<string, unknown>,
+  fallbackMeta?: { toolCallId?: string; toolName?: string }
+): Record<string, unknown> {
+  const assistantMessageEvent: Record<string, unknown> = {
+    type: 'toolcall_delta',
+    delta: ''
+  }
+  if (typeof ame.contentIndex === 'number' && Number.isFinite(ame.contentIndex)) {
+    assistantMessageEvent.contentIndex = ame.contentIndex
+  }
+  const toolCallId = nonEmptyString(ame.toolCallId) ?? fallbackMeta?.toolCallId
+  const toolName = nonEmptyString(ame.toolName) ?? fallbackMeta?.toolName
+  const receivedBytes = finiteNonNegativeNumber(ame.receivedBytes)
+  if (toolCallId) assistantMessageEvent.toolCallId = toolCallId
+  if (toolName) assistantMessageEvent.toolName = toolName
+  if (receivedBytes !== undefined) assistantMessageEvent.receivedBytes = receivedBytes
+  if (typeof ame.previewHead === 'string') assistantMessageEvent.previewHead = ame.previewHead
+
+  const rawMessage = isRecord(payload.message) ? payload.message : undefined
+  const message: Record<string, unknown> = { role: 'assistant', content: [] }
+  if (rawMessage && typeof rawMessage.timestamp === 'number') {
+    message.timestamp = rawMessage.timestamp
+  }
+
+  return { ...payload, message, assistantMessageEvent }
+}
+
+function isCoalesceableDeltaType(value: unknown): value is CoalesceableDeltaType {
+  return value === 'text_delta' || value === 'thinking_delta' || value === 'toolcall_delta'
+}
+
+function hasValidDeltaPayload(
+  deltaType: CoalesceableDeltaType,
+  ame: Record<string, unknown>
+): boolean {
+  if (typeof ame.delta === 'string') return true
+  if (deltaType !== 'toolcall_delta') return false
+  return (
+    finiteNonNegativeNumber(ame.receivedBytes) !== undefined || typeof ame.previewHead === 'string'
+  )
 }
 
 function extractCoalesceableDelta(payload: Record<string, unknown>): CoalesceableDeltaInfo | null {
@@ -44,21 +104,19 @@ function extractCoalesceableDelta(payload: Record<string, unknown>): Coalesceabl
   ) {
     return null
   }
-  const assistantMessageEvent = payload.assistantMessageEvent
-  if (!isRecord(assistantMessageEvent)) return null
-  const deltaType = assistantMessageEvent.type
-  if (deltaType !== 'text_delta' && deltaType !== 'thinking_delta') return null
-  if (typeof assistantMessageEvent.delta !== 'string') return null
+  const ame = payload.assistantMessageEvent
+  if (!isRecord(ame) || !isCoalesceableDeltaType(ame.type)) return null
+  if (!hasValidDeltaPayload(ame.type, ame)) return null
   const contentIndexKey =
-    typeof assistantMessageEvent.contentIndex === 'number' &&
-    Number.isFinite(assistantMessageEvent.contentIndex)
-      ? String(assistantMessageEvent.contentIndex)
+    typeof ame.contentIndex === 'number' && Number.isFinite(ame.contentIndex)
+      ? String(ame.contentIndex)
       : ''
   return {
-    deltaType,
-    delta: assistantMessageEvent.delta,
+    deltaType: ame.type,
+    delta: typeof ame.delta === 'string' ? ame.delta : '',
     contentIndexKey,
-    assistantMessageEvent
+    toolCallId: ame.type === 'toolcall_delta' ? (nonEmptyString(ame.toolCallId) ?? '') : '',
+    assistantMessageEvent: ame
   }
 }
 
@@ -81,9 +139,10 @@ function buildStreamKey(parts: {
   sessionGeneration: number | undefined
   runId: string
   contentIndexKey: string
-  deltaType: 'text_delta' | 'thinking_delta'
+  toolCallId: string
+  deltaType: CoalesceableDeltaType
 }): string {
-  return `${parts.sessionKey}\0${parts.phiSessionId}\0${parts.sessionGeneration ?? ''}\0${parts.runId}\0${parts.contentIndexKey}\0${parts.deltaType}`
+  return `${parts.sessionKey}\0${parts.phiSessionId}\0${parts.sessionGeneration ?? ''}\0${parts.runId}\0${parts.contentIndexKey}\0${parts.toolCallId}\0${parts.deltaType}`
 }
 
 function matchesSessionTarget(
@@ -99,6 +158,12 @@ function matchesSessionTarget(
 }
 
 function materializePendingPayload(pending: PendingDeltaBuffer): Record<string, unknown> {
+  if (pending.deltaType === 'toolcall_delta') {
+    return compactToolcallDeltaPayload(pending.latestPayload, pending.latestAssistantMessageEvent, {
+      toolCallId: pending.toolCallId,
+      toolName: pending.toolName
+    })
+  }
   if (pending.chunks.length === 1) return pending.latestPayload
   return {
     ...pending.latestPayload,
@@ -143,7 +208,7 @@ export class StreamingEventCoalescer {
   }
 
   get pendingChunkCount(): number {
-    return this.pending ? this.pending.chunks.length : 0
+    return this.pending ? this.pending.chunkCount : 0
   }
 
   get pendingTimerCount(): number {
@@ -179,6 +244,50 @@ export class StreamingEventCoalescer {
     this.onEmit(payload)
   }
 
+  private appendToPending(
+    pending: PendingDeltaBuffer,
+    payload: Record<string, unknown>,
+    deltaInfo: CoalesceableDeltaInfo
+  ): void {
+    pending.chunkCount += 1
+    if (deltaInfo.deltaType === 'toolcall_delta') {
+      pending.toolCallId =
+        nonEmptyString(deltaInfo.assistantMessageEvent.toolCallId) ?? pending.toolCallId
+      pending.toolName =
+        nonEmptyString(deltaInfo.assistantMessageEvent.toolName) ?? pending.toolName
+    } else {
+      pending.chunks.push(deltaInfo.delta)
+    }
+    pending.latestPayload = payload
+    pending.latestAssistantMessageEvent = deltaInfo.assistantMessageEvent
+  }
+
+  private createPendingBuffer(
+    stream: Omit<LastEmittedStream, 'atMs'>,
+    payload: Record<string, unknown>,
+    deltaInfo: CoalesceableDeltaInfo
+  ): PendingDeltaBuffer {
+    const isToolCall = deltaInfo.deltaType === 'toolcall_delta'
+    const inheritedToolName =
+      isToolCall && this.lastEmitted?.streamKey === stream.streamKey
+        ? this.lastEmitted.toolName
+        : undefined
+    return {
+      ...stream,
+      deltaType: deltaInfo.deltaType,
+      chunkCount: 1,
+      chunks: isToolCall ? [] : [deltaInfo.delta],
+      ...(isToolCall
+        ? {
+            toolCallId: nonEmptyString(deltaInfo.assistantMessageEvent.toolCallId),
+            toolName: nonEmptyString(deltaInfo.assistantMessageEvent.toolName) ?? inheritedToolName
+          }
+        : {}),
+      latestPayload: payload,
+      latestAssistantMessageEvent: deltaInfo.assistantMessageEvent
+    }
+  }
+
   publish(payload: Record<string, unknown>, sessionKey?: string): void {
     if (this.intervalMs <= 0) {
       this.onEmit(payload)
@@ -203,14 +312,22 @@ export class StreamingEventCoalescer {
       sessionGeneration,
       runId,
       contentIndexKey: deltaInfo.contentIndexKey,
+      toolCallId: deltaInfo.toolCallId,
       deltaType: deltaInfo.deltaType
     })
+    const stream: Omit<LastEmittedStream, 'atMs'> = {
+      sessionKey: resolvedSessionKey,
+      phiSessionId,
+      sessionGeneration,
+      streamKey,
+      ...(deltaInfo.deltaType === 'toolcall_delta'
+        ? { toolName: nonEmptyString(deltaInfo.assistantMessageEvent.toolName) }
+        : {})
+    }
 
     if (this.pending !== null) {
       if (this.pending.streamKey === streamKey) {
-        this.pending.chunks.push(deltaInfo.delta)
-        this.pending.latestPayload = payload
-        this.pending.latestAssistantMessageEvent = deltaInfo.assistantMessageEvent
+        this.appendToPending(this.pending, payload, deltaInfo)
         return
       }
       this.flush()
@@ -223,28 +340,15 @@ export class StreamingEventCoalescer {
         : this.intervalMs
 
     if (elapsed < 0 || elapsed >= this.intervalMs) {
-      this.emitImmediateDelta(
-        payload,
-        {
-          sessionKey: resolvedSessionKey,
-          phiSessionId,
-          sessionGeneration,
-          streamKey
-        },
-        nowMs
-      )
+      const immediatePayload =
+        deltaInfo.deltaType === 'toolcall_delta'
+          ? compactToolcallDeltaPayload(payload, deltaInfo.assistantMessageEvent)
+          : payload
+      this.emitImmediateDelta(immediatePayload, stream, nowMs)
       return
     }
 
-    this.pending = {
-      sessionKey: resolvedSessionKey,
-      phiSessionId,
-      sessionGeneration,
-      streamKey,
-      chunks: [deltaInfo.delta],
-      latestPayload: payload,
-      latestAssistantMessageEvent: deltaInfo.assistantMessageEvent
-    }
+    this.pending = this.createPendingBuffer(stream, payload, deltaInfo)
     this.scheduleFlush(this.intervalMs - elapsed)
   }
 
@@ -258,6 +362,7 @@ export class StreamingEventCoalescer {
       phiSessionId: current.phiSessionId,
       sessionGeneration: current.sessionGeneration,
       streamKey: current.streamKey,
+      ...(current.toolName ? { toolName: current.toolName } : {}),
       atMs: this.now()
     }
     this.onEmit(materializePendingPayload(current))

@@ -259,6 +259,7 @@ export const chatEnglish = {
   revealInFolder: 'Reveal in folder',
   fullOutputSaved: 'Full output saved',
   arguments: 'Arguments',
+  valueReceived: (value0: string | number) => `${value0} received`,
   collapsed: ' · Collapsed',
   collapseArguments: 'Collapse arguments',
   showFullArguments: 'Show full arguments',

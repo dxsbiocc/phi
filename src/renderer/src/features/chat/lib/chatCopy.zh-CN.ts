@@ -250,6 +250,7 @@ export const chatChinese: LocalizedCopy<typeof chatEnglish> = {
   revealInFolder: '在文件夹显示',
   fullOutputSaved: '完整输出已保存',
   arguments: '参数',
+  valueReceived: (value0: string | number) => `已接收 ${value0}`,
   collapsed: ' · 已折叠',
   collapseArguments: '收起参数',
   showFullArguments: '显示完整参数',

@@ -197,7 +197,7 @@ test('tool detail folds long args behind an explicit control', () => {
     createElement(ThemeProvider, { theme: createTheme() }, createElement(ToolCallDetail, { item }))
   )
 
-  assert.match(markup, /参数 · 已折叠/)
+  assert.match(markup, /参数 · 4\.0 KB · 已折叠/)
   assert.match(markup, /显示完整参数/)
   assert.match(markup, /预览已截断/)
   assert.doesNotMatch(markup, /ARGS_TAIL_SHOULD_NOT_RENDER_BY_DEFAULT/)
