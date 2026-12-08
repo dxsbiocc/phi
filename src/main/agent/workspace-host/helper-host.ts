@@ -2,7 +2,7 @@ import { posix } from 'node:path'
 
 import { isRemotePathInside } from '../remote-path-containment'
 import { shellQuote, type RemoteSshSession } from '../wrappers/remote-ssh-session'
-import { HelperRpcClient } from './helper-rpc'
+import { HelperRpcCancelledError, HelperRpcClient, type HelperRpcClientOptions } from './helper-rpc'
 import { WORKSPACE_ATOMIC_WRITE_MAX_BYTES, WorkspaceHostError } from './types'
 import type {
   AtomicWriteOptions,
@@ -25,6 +25,44 @@ import type {
   WorkspaceStat
 } from './types'
 
+const DEFAULT_HELPER_RPC_TIMEOUT_MS = 60_000
+const HELPER_LARGE_FS_RPC_TIMEOUT_MS = 5 * 60_000
+
+type HelperHostRpcOptions = Pick<
+  HelperRpcClientOptions,
+  'maxFrameBytes' | 'defaultTimeoutMs' | 'cancelTimeoutMs'
+>
+
+type HelperStdioProcess = Awaited<ReturnType<NonNullable<RemoteSshSession['openStdio']>>>
+
+export interface HelperWorkspaceHostInit {
+  session: RemoteSshSession
+  process: HelperStdioProcess
+  profile: HostCapabilityProfile
+  glob: WorkspaceHost['fs']['glob']
+  onDisconnect?: (error: Error) => void
+  roots: { remoteRoot: string; canonicalRoot: string }
+  rpcOptions?: HelperHostRpcOptions
+}
+
+type HelperWorkspaceHostLegacyArgs = [
+  session: RemoteSshSession,
+  process: HelperStdioProcess,
+  profile: HostCapabilityProfile,
+  glob: WorkspaceHost['fs']['glob'],
+  onDisconnect: ((error: Error) => void) | undefined,
+  roots: { remoteRoot: string; canonicalRoot: string },
+  rpcOptions?: HelperHostRpcOptions
+]
+
+function normalizeHostInit(
+  args: [HelperWorkspaceHostInit] | HelperWorkspaceHostLegacyArgs
+): HelperWorkspaceHostInit {
+  if (args.length === 1) return args[0]
+  const [session, process, profile, glob, onDisconnect, roots, rpcOptions] = args
+  return { session, process, profile, glob, onDisconnect, roots, rpcOptions }
+}
+
 interface HelperProcessOptions {
   session: RemoteSshSession
   remotePath: string
@@ -33,6 +71,7 @@ interface HelperProcessOptions {
   profile: HostCapabilityProfile
   glob: WorkspaceHost['fs']['glob']
   onDisconnect?: (error: Error) => void
+  rpcOptions?: HelperHostRpcOptions
 }
 
 interface EncodedReadRange extends Omit<ReadRangeResult, 'content'> {
@@ -108,18 +147,27 @@ function decodeContent(content: string): Buffer {
 export class HelperWorkspaceHost implements WorkspaceHost {
   readonly fs: WorkspaceHost['fs']
   readonly exec: WorkspaceHost['exec']
+  private readonly session: RemoteSshSession
+  private readonly profile: HostCapabilityProfile
+  private readonly roots: { remoteRoot: string; canonicalRoot: string }
   private readonly client: HelperRpcClient
+  private readonly largeFsRpcTimeoutMs?: number
 
-  constructor(
-    private readonly session: RemoteSshSession,
-    process: Awaited<ReturnType<NonNullable<RemoteSshSession['openStdio']>>>,
-    private readonly profile: HostCapabilityProfile,
-    glob: WorkspaceHost['fs']['glob'],
-    onDisconnect: ((error: Error) => void) | undefined,
-    private readonly roots: { remoteRoot: string; canonicalRoot: string }
-  ) {
-    this.client = new HelperRpcClient(process, { onDisconnect })
-    this.fs = this.fileSystem(glob)
+  constructor(init: HelperWorkspaceHostInit)
+  constructor(...args: HelperWorkspaceHostLegacyArgs)
+  constructor(...args: [HelperWorkspaceHostInit] | HelperWorkspaceHostLegacyArgs) {
+    const init = normalizeHostInit(args)
+    this.session = init.session
+    this.profile = init.profile
+    this.roots = init.roots
+    this.largeFsRpcTimeoutMs =
+      init.rpcOptions?.defaultTimeoutMs === undefined ? HELPER_LARGE_FS_RPC_TIMEOUT_MS : undefined
+    this.client = new HelperRpcClient(init.process, {
+      ...init.rpcOptions,
+      defaultTimeoutMs: init.rpcOptions?.defaultTimeoutMs ?? DEFAULT_HELPER_RPC_TIMEOUT_MS,
+      onDisconnect: init.onDisconnect
+    })
+    this.fs = this.fileSystem(init.glob)
     this.exec = this.execution()
   }
 
@@ -156,12 +204,18 @@ export class HelperWorkspaceHost implements WorkspaceHost {
           )
         }
         return this.client
-          .request<AtomicWriteResult>('fs.writeAtomic', {
-            path: path(value),
-            content: encodedContent(content),
-            ...(options.expectedHash !== undefined ? { expectedHash: options.expectedHash } : {}),
-            ...(options.ifAbsent ? { ifAbsent: true } : {})
-          })
+          .request<AtomicWriteResult>(
+            'fs.writeAtomic',
+            {
+              path: path(value),
+              content: encodedContent(content),
+              ...(options.expectedHash !== undefined ? { expectedHash: options.expectedHash } : {}),
+              ...(options.ifAbsent ? { ifAbsent: true } : {})
+            },
+            this.largeFsRpcTimeoutMs !== undefined
+              ? { timeoutMs: this.largeFsRpcTimeoutMs }
+              : undefined
+          )
           .catch((error: unknown) => {
             if (
               options.ifAbsent &&
@@ -181,7 +235,13 @@ export class HelperWorkspaceHost implements WorkspaceHost {
         await this.client.request('fs.mkdirp', { path: path(value) })
       },
       remove: async (value: string, options: RemoveOptions = {}) => {
-        await this.client.request('fs.remove', { path: path(value), ...options })
+        await this.client.request(
+          'fs.remove',
+          { path: path(value), ...options },
+          options.recursive === true && this.largeFsRpcTimeoutMs !== undefined
+            ? { timeoutMs: this.largeFsRpcTimeoutMs }
+            : undefined
+        )
       }
     }
   }
@@ -198,10 +258,14 @@ export class HelperWorkspaceHost implements WorkspaceHost {
           submitted = true
           return await this.client.request<CommandResult>('exec.run', params, {
             signal: options.signal,
-            cancellable: true
+            cancellable: true,
+            timeoutMs: null
           })
         } catch (error) {
-          if (!submitted && options.signal?.aborted && error === options.signal.reason)
+          if (
+            (!submitted && options.signal?.aborted && error === options.signal.reason) ||
+            (error instanceof HelperRpcCancelledError && error.stage === 'before-send')
+          )
             return {
               stdout: '',
               stderr: '',
@@ -217,13 +281,59 @@ export class HelperWorkspaceHost implements WorkspaceHost {
         options.signal?.throwIfAborted()
         options.beforeExec?.()
         options.signal?.throwIfAborted()
-        const spawned = await this.client.request<SpawnResult>(
-          'exec.spawnBackground',
-          commandParams(command, options, this.path(options.cwd))
-        )
+        const params = commandParams(command, options, this.path(options.cwd))
+        options.signal?.throwIfAborted()
+        const spawned = await this.spawnBackgroundWithAbortCleanup(params, options.signal)
         return this.backgroundHandle(spawned)
       }
     }
+  }
+
+  private spawnBackgroundWithAbortCleanup(
+    params: Record<string, unknown>,
+    signal?: AbortSignal
+  ): Promise<SpawnResult> {
+    const rpc = this.client.request<SpawnResult>('exec.spawnBackground', params)
+    if (!signal) return rpc
+    let aborted = false
+    void rpc.then(
+      (result) => {
+        if (aborted && result?.handleId) {
+          void this.client
+            .request('exec.terminate', { handleId: result.handleId })
+            .catch(() => undefined)
+        }
+      },
+      () => undefined
+    )
+    return new Promise<SpawnResult>((resolve, reject) => {
+      let settled = false
+      const onAbort = (): void => {
+        if (settled) return
+        settled = true
+        aborted = true
+        reject(new HelperRpcCancelledError('in-flight', signal.reason))
+      }
+      if (signal.aborted) {
+        onAbort()
+        return
+      }
+      signal.addEventListener('abort', onAbort, { once: true })
+      rpc.then(
+        (result) => {
+          if (settled) return
+          settled = true
+          signal.removeEventListener('abort', onAbort)
+          resolve(result)
+        },
+        (error: unknown) => {
+          if (settled) return
+          settled = true
+          signal.removeEventListener('abort', onAbort)
+          reject(error)
+        }
+      )
+    })
   }
 
   private path(value: string): string {
@@ -249,12 +359,13 @@ export async function openHelperWorkspaceHost(
   if (!options.session.openStdio) throw new Error('SSH transport does not support helper stdio')
   const command = `${shellQuote(options.remotePath)} serve --root ${shellQuote(options.root)}`
   const process = await options.session.openStdio(command)
-  return new HelperWorkspaceHost(
-    options.session,
+  return new HelperWorkspaceHost({
+    session: options.session,
     process,
-    options.profile,
-    options.glob,
-    options.onDisconnect,
-    { remoteRoot: options.remoteRoot, canonicalRoot: options.root }
-  )
+    profile: options.profile,
+    glob: options.glob,
+    onDisconnect: options.onDisconnect,
+    roots: { remoteRoot: options.remoteRoot, canonicalRoot: options.root },
+    rpcOptions: options.rpcOptions
+  })
 }
