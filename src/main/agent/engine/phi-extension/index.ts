@@ -119,7 +119,6 @@ export {
   preRoutedCapabilityBlockReason,
   toolPreflightReason,
   unmanagedPackageInstallReason,
-  LONG_FOREGROUND_TOOL_THRESHOLD_MS,
   MAX_CONSECUTIVE_HARNESS_CONTINUATIONS,
   MAX_PROMPT_HARNESS_CONTINUATIONS,
   type ActiveWrapperOverlapInput,

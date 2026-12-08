@@ -33,6 +33,49 @@ interface NormalizedOwner {
   agentRunId?: string
 }
 
+type ShellRewriteKind = 'bash' | 'powershell'
+type EvalLanguageGroup = 'python' | 'js'
+
+interface PreBoundBashSnapshot {
+  originalCommand: string
+  originalEnv: Record<string, unknown> | undefined
+  bindingFingerprint: string
+}
+
+interface ShellInjectedOwnershipState {
+  kind: ShellRewriteKind
+  originalCommand: string
+  originalEnv: Record<string, unknown> | undefined
+  appliedCommand: string
+  appliedEnv: Record<string, unknown> | undefined
+  owner: NormalizedOwner
+  extraEnv: ReadonlyArray<readonly [string, string]>
+  preBound?: PreBoundBashSnapshot
+}
+
+interface EvalInjectedOwnershipState {
+  kind: 'eval'
+  language: EvalLanguageGroup
+  originalCode: string
+  appliedCode: string
+  owner: NormalizedOwner
+}
+
+type InjectedOwnershipState = ShellInjectedOwnershipState | EvalInjectedOwnershipState
+
+/**
+ * Out-of-band trusted metadata for objects already rewritten by this module.
+ * Tool-provided command/code strings are ALWAYS untrusted: only objects tracked
+ * in these WeakMaps (whose current text still matches the exact applied output)
+ * are recognized as previously injected.
+ *
+ * - `directOwnershipState`: attached to each returned rewritten input object.
+ * - `derivedOwnershipState`: attached to the source input object so callers that
+ *   apply `Object.assign(event.input, rewritten)` in place remain idempotent.
+ */
+const directOwnershipState = new WeakMap<object, InjectedOwnershipState>()
+const derivedOwnershipState = new WeakMap<object, InjectedOwnershipState>()
+
 const STANDALONE_EVAL_MAGIC = /^%(?:load|pip|bun|environment)(?:[ \t]+|$)/
 const PYTHON_FUTURE_IMPORT = /^from[ \t]+__future__[ \t]+import(?=[ \t(])/
 const PYTHON_TRIPLE_QUOTE = /^(?:[rRuU]{1,2})?("""|''')/
@@ -72,43 +115,186 @@ function posixShellQuote(value: string): string {
 }
 
 function powershellQuote(value: string): string {
-  return "'" + value.replaceAll("'", "''") + "'"
+  return "'" + value.replace(/['\u2018\u2019\u201a\u201b]/g, '$&$&') + "'"
 }
 
 const SAFE_ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/
+
+function isPhiOwnerEnvKey(key: string): boolean {
+  return key.toUpperCase().startsWith('PHI_OWNER_')
+}
 
 function validExtraEnvEntries(
   extraEnv?: Readonly<Record<string, string>>
 ): Array<[string, string]> {
   if (!extraEnv) return []
-  const entries: Array<[string, string]> = []
-  for (const [key, value] of Object.entries(extraEnv)) {
-    if (!SAFE_ENV_KEY.test(key) || typeof value !== 'string') continue
-    if (key.startsWith('PHI_OWNER_')) continue
-    entries.push([key, value])
+  return Object.entries(extraEnv).filter(
+    ([key, value]) => SAFE_ENV_KEY.test(key) && typeof value === 'string' && !isPhiOwnerEnvKey(key)
+  )
+}
+
+function snapshotEnvRecord(value: unknown): Record<string, unknown> | undefined {
+  return isRecord(value) ? { ...value } : undefined
+}
+
+function envMatchesApplied(
+  currentEnv: unknown,
+  appliedEnv: Record<string, unknown> | undefined
+): boolean {
+  if (appliedEnv === undefined) return !isRecord(currentEnv)
+  if (!isRecord(currentEnv)) return false
+  const keys = Object.keys(currentEnv)
+  if (keys.length !== Object.keys(appliedEnv).length) return false
+  return keys.every(
+    (key) => Object.hasOwn(appliedEnv, key) && Object.is(currentEnv[key], appliedEnv[key])
+  )
+}
+
+function sameOwner(a: NormalizedOwner, b: NormalizedOwner): boolean {
+  return a.sessionId === b.sessionId && a.agentRunId === b.agentRunId
+}
+
+function sameKeyValueEntries(
+  a: ReadonlyArray<readonly [string, string]>,
+  b: ReadonlyArray<readonly [string, string]>
+): boolean {
+  return a.length === b.length && a.every(([k, v], i) => k === b[i]![0] && v === b[i]![1])
+}
+
+function fingerprintBoundBash(
+  binding: EnvironmentBinding,
+  hostEnvironment?: Readonly<Record<string, string | undefined>>,
+  extraEntries: ReadonlyArray<readonly [string, string]> = []
+): string {
+  const hostEnv = hostEnvironment ?? binding.hostEnv ?? process.env
+  const variables = Object.entries(binding.variables).sort(([a], [b]) => a.localeCompare(b))
+  const sortedExtra = [...extraEntries].sort(([a], [b]) => a.localeCompare(b))
+  const hostEnvKeys = Object.keys(hostEnv)
+    .filter((key) => SAFE_ENV_KEY.test(key) && !isPhiOwnerEnvKey(key))
+    .sort()
+  return JSON.stringify([binding.ref, variables, sortedExtra, hostEnvKeys])
+}
+
+function findTrackedState<T extends InjectedOwnershipState>(
+  input: Record<string, unknown>,
+  matches: (state: InjectedOwnershipState) => state is T
+): T | undefined {
+  const derived = derivedOwnershipState.get(input)
+  if (derived && matches(derived)) return derived
+  const direct = directOwnershipState.get(input)
+  return direct && matches(direct) ? direct : undefined
+}
+
+function findTrustedShellState(
+  input: Record<string, unknown>,
+  kind: ShellRewriteKind,
+  command: string
+): ShellInjectedOwnershipState | undefined {
+  let commandMatch: ShellInjectedOwnershipState | undefined
+  for (const candidate of [derivedOwnershipState.get(input), directOwnershipState.get(input)]) {
+    if (!candidate || candidate.kind !== kind || candidate.appliedCommand !== command) continue
+    if (envMatchesApplied(input.env, candidate.appliedEnv)) return candidate
+    commandMatch ??= candidate
   }
-  return entries
+  return commandMatch
+}
+
+function recordOwnershipState(
+  source: Record<string, unknown>,
+  result: Record<string, unknown>,
+  state: InjectedOwnershipState
+): void {
+  directOwnershipState.set(result, state)
+  derivedOwnershipState.set(source, state)
 }
 
 function withOwnedEnvRecord(
   input: Record<string, unknown>,
   owner: NormalizedOwner,
-  extraEnv?: Readonly<Record<string, string>>
+  extraEntries: ReadonlyArray<readonly [string, string]>
 ): Record<string, unknown> {
   if (!isRecord(input.env)) return input
   const env: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(input.env)) {
-    if (key.startsWith('PHI_OWNER_')) continue
-    env[key] = value
+    if (!isPhiOwnerEnvKey(key)) env[key] = value
   }
-  for (const [key, value] of validExtraEnvEntries(extraEnv)) {
-    env[key] = value
-  }
+  for (const [key, value] of extraEntries) env[key] = value
   env[PHI_OWNER_SESSION_ENV] = owner.sessionId
-  if (owner.agentRunId !== undefined) {
-    env[PHI_OWNER_AGENT_RUN_ENV] = owner.agentRunId
-  }
+  if (owner.agentRunId !== undefined) env[PHI_OWNER_AGENT_RUN_ENV] = owner.agentRunId
   return { ...input, env }
+}
+
+function buildShellHeaderLines(
+  kind: ShellRewriteKind,
+  normalized: NormalizedOwner,
+  extraEntries: ReadonlyArray<readonly [string, string]>
+): string[] {
+  if (kind === 'bash') {
+    return [
+      ...extraEntries.map(([key, value]) => `export ${key}=${posixShellQuote(value)}`),
+      `export ${PHI_OWNER_SESSION_ENV}=${posixShellQuote(normalized.sessionId)}`,
+      normalized.agentRunId !== undefined
+        ? `export ${PHI_OWNER_AGENT_RUN_ENV}=${posixShellQuote(normalized.agentRunId)}`
+        : `unset ${PHI_OWNER_AGENT_RUN_ENV}`
+    ]
+  }
+  return [
+    ...extraEntries.map(([key, value]) => `$env:${key} = ${powershellQuote(value)}`),
+    `$env:${PHI_OWNER_SESSION_ENV} = ${powershellQuote(normalized.sessionId)}`,
+    normalized.agentRunId !== undefined
+      ? `$env:${PHI_OWNER_AGENT_RUN_ENV} = ${powershellQuote(normalized.agentRunId)}`
+      : `Remove-Item Env:${PHI_OWNER_AGENT_RUN_ENV} -ErrorAction SilentlyContinue`
+  ]
+}
+
+function isReusableShellState(
+  trusted: ShellInjectedOwnershipState | undefined,
+  envIntact: boolean,
+  normalized: NormalizedOwner,
+  extraEntries: ReadonlyArray<readonly [string, string]>,
+  preBound?: PreBoundBashSnapshot
+): boolean {
+  if (!trusted || !envIntact) return false
+  if (!sameOwner(trusted.owner, normalized)) return false
+  if (!sameKeyValueEntries(trusted.extraEnv, extraEntries)) return false
+  return (
+    preBound === undefined || trusted.preBound?.bindingFingerprint === preBound.bindingFingerprint
+  )
+}
+
+function rewriteShellWithOwnership(
+  kind: ShellRewriteKind,
+  input: unknown,
+  owner: ProcessOwnershipOwner,
+  extraEnv?: Readonly<Record<string, string>>,
+  preBound?: PreBoundBashSnapshot
+): Record<string, unknown> | undefined {
+  const normalized = normalizeOwner(owner)
+  if (!isRecord(input) || typeof input.command !== 'string') return undefined
+  const extraEntries = validExtraEnvEntries(extraEnv)
+  const trusted = findTrustedShellState(input, kind, input.command)
+  const envIntact = Boolean(trusted && envMatchesApplied(input.env, trusted.appliedEnv))
+  if (isReusableShellState(trusted, envIntact, normalized, extraEntries, preBound)) return input
+
+  const originalCommand = trusted ? trusted.originalCommand : input.command
+  const originalEnv = envIntact ? trusted!.originalEnv : snapshotEnvRecord(input.env)
+  const sourceForEnv =
+    envIntact && originalEnv !== undefined ? { ...input, env: originalEnv } : input
+  const base = withOwnedEnvRecord(sourceForEnv, normalized, extraEntries)
+  const appliedCommand = `${buildShellHeaderLines(kind, normalized, extraEntries).join('\n')}\n${originalCommand}`
+  const result: Record<string, unknown> = { ...base, command: appliedCommand }
+  const nextPreBound = preBound ?? trusted?.preBound
+  recordOwnershipState(input, result, {
+    kind,
+    originalCommand,
+    originalEnv,
+    appliedCommand,
+    appliedEnv: snapshotEnvRecord(result.env),
+    owner: normalized,
+    extraEnv: extraEntries,
+    ...(nextPreBound ? { preBound: nextPreBound } : {})
+  })
+  return result
 }
 
 export function rewriteBashWithOwnership(
@@ -116,22 +302,7 @@ export function rewriteBashWithOwnership(
   owner: ProcessOwnershipOwner,
   extraEnv?: Readonly<Record<string, string>>
 ): Record<string, unknown> | undefined {
-  const normalized = normalizeOwner(owner)
-  if (!isRecord(input) || typeof input.command !== 'string') return undefined
-  const headerLines = [
-    ...validExtraEnvEntries(extraEnv).map(
-      ([key, value]) => `export ${key}=${posixShellQuote(value)}`
-    ),
-    `export ${PHI_OWNER_SESSION_ENV}=${posixShellQuote(normalized.sessionId)}`,
-    normalized.agentRunId !== undefined
-      ? `export ${PHI_OWNER_AGENT_RUN_ENV}=${posixShellQuote(normalized.agentRunId)}`
-      : `unset ${PHI_OWNER_AGENT_RUN_ENV}`
-  ]
-  const base = withOwnedEnvRecord(input, normalized, extraEnv)
-  return {
-    ...base,
-    command: `${headerLines.join('\n')}\n${input.command}`
-  }
+  return rewriteShellWithOwnership('bash', input, owner, extraEnv)
 }
 
 export function rewritePowershellWithOwnership(
@@ -139,22 +310,7 @@ export function rewritePowershellWithOwnership(
   owner: ProcessOwnershipOwner,
   extraEnv?: Readonly<Record<string, string>>
 ): Record<string, unknown> | undefined {
-  const normalized = normalizeOwner(owner)
-  if (!isRecord(input) || typeof input.command !== 'string') return undefined
-  const headerLines = [
-    ...validExtraEnvEntries(extraEnv).map(
-      ([key, value]) => `$env:${key} = ${powershellQuote(value)}`
-    ),
-    `$env:${PHI_OWNER_SESSION_ENV} = ${powershellQuote(normalized.sessionId)}`,
-    normalized.agentRunId !== undefined
-      ? `$env:${PHI_OWNER_AGENT_RUN_ENV} = ${powershellQuote(normalized.agentRunId)}`
-      : `Remove-Item Env:${PHI_OWNER_AGENT_RUN_ENV} -ErrorAction SilentlyContinue`
-  ]
-  const base = withOwnedEnvRecord(input, normalized, extraEnv)
-  return {
-    ...base,
-    command: `${headerLines.join('\n')}\n${input.command}`
-  }
+  return rewriteShellWithOwnership('powershell', input, owner, extraEnv)
 }
 
 function skipPythonBlankAndCommentLines(code: string, start: number): number {
@@ -237,7 +393,15 @@ function scanPythonFutureImport(code: string, start: number): number | undefined
     }
     if (ch === '(') parenDepth += 1
     else if (ch === ')' && parenDepth > 0) parenDepth -= 1
-    else if (ch === '\r' || ch === '\n') {
+    else if (ch === ';' && parenDepth === 0) {
+      pos += 1
+      while (pos < code.length && (code[pos] === ' ' || code[pos] === '\t')) pos += 1
+      const next = code[pos]
+      if (next === undefined || next === '#' || next === '\r' || next === '\n') {
+        return skipLineTailIfEmpty(code, pos) ?? pos
+      }
+      return pos
+    } else if (ch === '\r' || ch === '\n') {
       pos += ch === '\r' && code[pos + 1] === '\n' ? 2 : 1
       if (parenDepth === 0) return pos
       continue
@@ -253,7 +417,9 @@ function findPythonHeaderInsertionOffset(code: string): number {
 
   const afterTripleDoc = scanPythonTripleQuotedDocstring(code, pos)
   if (afterTripleDoc !== undefined) {
-    pos = afterTripleDoc
+    if (skipPythonBlankAndCommentLines(code, afterTripleDoc) < code.length) {
+      pos = afterTripleDoc
+    }
   } else {
     // Only treat a single-line string literal as a module docstring when followed
     // by a `from __future__ import`; otherwise leave it untouched so a REPL cell
@@ -346,59 +512,169 @@ function buildJsOwnershipHeader(owner: NormalizedOwner): string {
   return `if (typeof process !== 'undefined' && process.env) { process.env.${PHI_OWNER_SESSION_ENV} = ${JSON.stringify(owner.sessionId)}; ${runStatement} }\n`
 }
 
-export function rewriteEvalWithOwnership(
-  input: unknown,
-  owner: ProcessOwnershipOwner
-): Record<string, unknown> | undefined {
-  const normalized = normalizeOwner(owner)
-  if (!isRecord(input) || typeof input.code !== 'string') return undefined
-  const language = typeof input.language === 'string' ? input.language.trim().toLowerCase() : 'py'
-  const trimmed = input.code.trim()
-  if (STANDALONE_EVAL_MAGIC.test(trimmed)) return undefined
-
-  if (language === 'py' || language === 'python') {
-    if (trimmed.startsWith('%%')) return undefined
-    const offset = findPythonHeaderInsertionOffset(input.code)
-    return {
-      ...input,
-      code: insertHeaderAt(input.code, offset, buildPythonOwnershipHeader(normalized))
-    }
-  }
-
+function resolveEvalLanguageGroup(languageField: unknown): EvalLanguageGroup | undefined {
+  const language = typeof languageField === 'string' ? languageField.trim().toLowerCase() : 'py'
+  if (language === 'py' || language === 'python') return 'python'
   if (
     language === 'js' ||
     language === 'javascript' ||
     language === 'ts' ||
     language === 'typescript'
   ) {
-    const offset = findJsHeaderInsertionOffset(input.code)
-    return {
-      ...input,
-      code: insertHeaderAt(input.code, offset, buildJsOwnershipHeader(normalized))
-    }
+    return 'js'
   }
-
   return undefined
+}
+
+export function rewriteEvalWithOwnership(
+  input: unknown,
+  owner: ProcessOwnershipOwner
+): Record<string, unknown> | undefined {
+  const normalized = normalizeOwner(owner)
+  if (!isRecord(input) || typeof input.code !== 'string') return undefined
+  const languageGroup = resolveEvalLanguageGroup(input.language)
+  if (!languageGroup) return undefined
+
+  const trusted = findTrackedState(
+    input,
+    (s): s is EvalInjectedOwnershipState =>
+      s.kind === 'eval' && s.language === languageGroup && s.appliedCode === input.code
+  )
+  if (trusted && sameOwner(trusted.owner, normalized)) return input
+
+  const originalCode = trusted ? trusted.originalCode : input.code
+  const trimmed = originalCode.trim()
+  if (STANDALONE_EVAL_MAGIC.test(trimmed)) return undefined
+  if (languageGroup === 'python' && trimmed.startsWith('%%')) return undefined
+
+  const offset =
+    languageGroup === 'python'
+      ? findPythonHeaderInsertionOffset(originalCode)
+      : findJsHeaderInsertionOffset(originalCode)
+  const header =
+    languageGroup === 'python'
+      ? buildPythonOwnershipHeader(normalized)
+      : buildJsOwnershipHeader(normalized)
+  const appliedCode = insertHeaderAt(originalCode, offset, header)
+  const result: Record<string, unknown> = { ...input, code: appliedCode }
+  recordOwnershipState(input, result, {
+    kind: 'eval',
+    language: languageGroup,
+    originalCode,
+    appliedCode,
+    owner: normalized
+  })
+  return result
 }
 
 function isExtensionHost(value: PhiExtensionHost | EnvironmentBinding): value is PhiExtensionHost {
   return typeof (value as Partial<PhiExtensionHost>).environmentBinding === 'function'
 }
 
-function resolveEnvironmentBinding(source: PhiExtensionHost | EnvironmentBinding): {
+function linkDerivedState(
+  source: Record<string, unknown>,
+  rewritten: Record<string, unknown> | undefined
+): Record<string, unknown> | undefined {
+  const state = rewritten ? directOwnershipState.get(rewritten) : undefined
+  if (state) derivedOwnershipState.set(source, state)
+  return rewritten
+}
+
+function resolveBindingContext(
+  options: ProcessOwnershipExtensionOptions | undefined,
+  extraEntries: ReadonlyArray<readonly [string, string]>
+): {
   binding: EnvironmentBinding | undefined
   hostEnvironment: Readonly<Record<string, string | undefined>> | undefined
+  fingerprint: string | undefined
 } {
-  if (isExtensionHost(source)) {
+  const source = options?.environmentBinding
+  if (!source) {
+    return { binding: undefined, hostEnvironment: undefined, fingerprint: undefined }
+  }
+  const binding = isExtensionHost(source) ? source.environmentBinding() : source
+  const hostEnvironment = isExtensionHost(source) ? source.hostEnvironment() : source.hostEnv
+  return {
+    binding,
+    hostEnvironment,
+    fingerprint: binding ? fingerprintBoundBash(binding, hostEnvironment, extraEntries) : undefined
+  }
+}
+
+function resolveBashSource(
+  eventInput: Record<string, unknown>,
+  command: string,
+  trusted: ShellInjectedOwnershipState | undefined,
+  envIntact: boolean
+): {
+  sourceInput: Record<string, unknown>
+  originalCommand: string
+  originalEnv: Record<string, unknown> | undefined
+} {
+  if (!trusted) {
     return {
-      binding: source.environmentBinding(),
-      hostEnvironment: source.hostEnvironment()
+      sourceInput: eventInput,
+      originalCommand: command,
+      originalEnv: snapshotEnvRecord(eventInput.env)
     }
   }
-  return {
-    binding: source,
-    hostEnvironment: source.hostEnv
+  const originalCommand = trusted.preBound?.originalCommand ?? trusted.originalCommand
+  const savedEnv = trusted.preBound ? trusted.preBound.originalEnv : trusted.originalEnv
+  const originalEnv = envIntact ? savedEnv : snapshotEnvRecord(eventInput.env)
+  const sourceInput: Record<string, unknown> = { ...eventInput, command: originalCommand }
+  if (originalEnv !== undefined) sourceInput.env = { ...originalEnv }
+  else if (Object.hasOwn(eventInput, 'env')) sourceInput.env = undefined
+  else delete sourceInput.env
+  return { sourceInput, originalCommand, originalEnv }
+}
+
+function rewriteExtensionBashInput(
+  eventInput: unknown,
+  normalized: NormalizedOwner,
+  options?: ProcessOwnershipExtensionOptions
+): Record<string, unknown> | undefined {
+  if (!isRecord(eventInput) || typeof eventInput.command !== 'string') return undefined
+  const extraEntries = validExtraEnvEntries(options?.extraEnv)
+  const { binding, hostEnvironment, fingerprint } = resolveBindingContext(options, extraEntries)
+  const trusted = findTrustedShellState(eventInput, 'bash', eventInput.command)
+  const envIntact = Boolean(trusted && envMatchesApplied(eventInput.env, trusted.appliedEnv))
+
+  if (trusted && envIntact && trusted.preBound?.bindingFingerprint === fingerprint) {
+    return rewriteShellWithOwnership(
+      'bash',
+      eventInput,
+      normalized,
+      options?.extraEnv,
+      trusted.preBound
+    )
   }
+
+  const { sourceInput, originalCommand, originalEnv } = resolveBashSource(
+    eventInput,
+    eventInput.command,
+    trusted,
+    envIntact
+  )
+  if (!binding) {
+    return linkDerivedState(
+      eventInput,
+      rewriteShellWithOwnership('bash', sourceInput, normalized, options?.extraEnv)
+    )
+  }
+  const effectiveBinding: EnvironmentBinding =
+    extraEntries.length > 0
+      ? { ...binding, variables: { ...binding.variables, ...Object.fromEntries(extraEntries) } }
+      : binding
+  const boundInput =
+    rewriteBoundBashInput(sourceInput, effectiveBinding, hostEnvironment) ?? sourceInput
+  return linkDerivedState(
+    eventInput,
+    rewriteShellWithOwnership('bash', boundInput, normalized, options?.extraEnv, {
+      originalCommand,
+      originalEnv,
+      bindingFingerprint: fingerprint!
+    })
+  )
 }
 
 export function createProcessOwnershipExtension(
@@ -409,14 +685,7 @@ export function createProcessOwnershipExtension(
   return (pi) => {
     pi.on('tool_call', (event) => {
       if (event.toolName === 'bash') {
-        let baseInput: unknown = event.input
-        if (options?.environmentBinding) {
-          const { binding, hostEnvironment } = resolveEnvironmentBinding(options.environmentBinding)
-          if (binding) {
-            baseInput = rewriteBoundBashInput(event.input, binding, hostEnvironment) ?? event.input
-          }
-        }
-        const input = rewriteBashWithOwnership(baseInput, normalized, options?.extraEnv)
+        const input = rewriteExtensionBashInput(event.input, normalized, options)
         return input ? { input } : undefined
       }
       if (event.toolName === 'powershell') {

@@ -83,7 +83,6 @@ export function inspectOrphanBackgroundRunsOnStop(
 
 export const MAX_CONSECUTIVE_HARNESS_CONTINUATIONS = 3
 export const MAX_PROMPT_HARNESS_CONTINUATIONS = 6
-export const LONG_FOREGROUND_TOOL_THRESHOLD_MS = 25_000
 export const MAX_CAPABILITY_NUDGES_PER_PROMPT = 2
 
 const PHI_CAPABILITY_DISCOVERY_TOOLS = new Set([
