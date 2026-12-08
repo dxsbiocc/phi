@@ -1,3 +1,4 @@
+import type { CapabilityDiagnosticsCollector } from '../engine/phi-extension/lib/capability-diagnostics'
 import type { PhiHostRequestContext } from '../engine/types'
 import type {
   InstalledPackage,
@@ -80,7 +81,18 @@ export type CapabilityInstallResult =
       usage: Array<{ type: PackageType; id: string; path: string }>
       authentication?: CapabilityAuthReceipt[]
     }
-  | { ok: false; installed: false; status: 'denied' | 'cancelled'; message: string }
+  | {
+      ok: true
+      installed: false
+      status: 'already_ready'
+      message: string
+    }
+  | {
+      ok: false
+      installed: false
+      status: 'denied' | 'cancelled' | 'manual_enable_required'
+      message: string
+    }
 
 export type CapabilityPrepare = (
   registry: LocalRegistry,
@@ -105,10 +117,39 @@ export interface CapabilityService {
   ): CapabilitySearchResult
 }
 
+export interface LocalInstalledCapability {
+  type: PackageType
+  id: string
+  title: string
+  summary: string
+  enabled: boolean
+  source?: string
+  /** Registry package ID when this local entry corresponds to an installed catalog package (e.g. wrapper `module-nf-core-fastqc`). */
+  packageId?: string
+  /** True when `summary` was synthesized (e.g. from MCP URL/command) rather than author-provided; avoids overwriting richer catalog metadata. */
+  fallbackSummary?: boolean
+  category?: string
+  domain?: string
+  tags?: readonly string[]
+  keywords?: readonly string[]
+  aliases?: readonly string[]
+  tools?: readonly string[]
+  /** Higher precedence wins when multiple local scopes define the same (type, id) (e.g. project > user). */
+  precedence?: number
+}
+
 export interface CapabilityServiceDependencies {
   agentDir: string
   appVersion: string
   loadRegistries: (type?: PackageType) => Promise<LoadedKnownRegistries>
+  listLocalInstalledCapabilities?: (
+    params: { type?: PackageType; runtimeSessionId: string },
+    context: PhiHostRequestContext
+  ) => readonly LocalInstalledCapability[] | Promise<readonly LocalInstalledCapability[]>
+  /** Timeout budget for official catalog API queries before degrading to local + cached catalogs (default 2000ms). */
+  officialSearchTimeoutMs?: number
+  /** Optional non-blocking diagnostics collector for capability search telemetry. */
+  diagnostics?: CapabilityDiagnosticsCollector
   assertCurrent?: (context: PhiHostRequestContext) => void
   searchOfficial?: (
     query: string,
@@ -139,7 +180,7 @@ export interface CapabilityServiceDependencies {
   confirm: (request: CapabilityApprovalRequest, context: PhiHostRequestContext) => Promise<boolean>
   installerOptions?: (context: PhiHostRequestContext) => Promise<InstallerOptions>
   afterInstall?: (
-    result: Extract<CapabilityInstallResult, { ok: true }>,
+    result: Extract<CapabilityInstallResult, { ok: true; installed: true }>,
     context: PhiHostRequestContext
   ) => Promise<void>
   /** Test seams also keep discovery separate from network materialization. */

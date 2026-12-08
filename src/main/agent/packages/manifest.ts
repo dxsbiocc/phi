@@ -39,6 +39,25 @@ export const packageManifestSchema = {
     },
     title: { type: 'string', minLength: 1, maxLength: 80 },
     summary: { type: 'string', minLength: 1, maxLength: 300 },
+    domain: { type: 'string', minLength: 1, maxLength: 64 },
+    keywords: {
+      type: 'array',
+      maxItems: 32,
+      items: { type: 'string', minLength: 1, maxLength: 64 },
+      uniqueItems: true
+    },
+    aliases: {
+      type: 'array',
+      maxItems: 16,
+      items: { type: 'string', minLength: 1, maxLength: 64 },
+      uniqueItems: true
+    },
+    tools: {
+      type: 'array',
+      maxItems: 32,
+      items: { type: 'string', minLength: 1, maxLength: 80 },
+      uniqueItems: true
+    },
     minAppVersion: {
       type: 'string',
       pattern: '^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$'
@@ -215,6 +234,10 @@ export interface BasePackageManifest {
   version: string
   title: string
   summary: string
+  domain?: string
+  keywords?: string[]
+  aliases?: string[]
+  tools?: string[]
   minAppVersion?: string
   requires?: PackageRequirements
   dependsOn?: PackageDependency[]

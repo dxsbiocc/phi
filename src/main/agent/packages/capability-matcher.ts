@@ -3,7 +3,11 @@ export interface CapabilityMatchEntry {
   title: string
   summary: string
   category?: string
+  domain?: string
   tags?: readonly string[]
+  keywords?: readonly string[]
+  aliases?: readonly string[]
+  tools?: readonly string[]
   type?: string
 }
 
@@ -567,12 +571,24 @@ export function analyzePreparedCapabilityMatch(
 
   const fields = {
     id: entry.id.toLowerCase(),
-    meta: [entry.category ?? '', ...(entry.tags ?? [])].join(' ').toLowerCase(),
+    meta: [
+      entry.category ?? '',
+      entry.domain ?? '',
+      ...(entry.tags ?? []),
+      ...(entry.keywords ?? []),
+      ...(entry.aliases ?? []),
+      ...(entry.tools ?? [])
+    ]
+      .join(' ')
+      .toLowerCase(),
     title: entry.title.toLowerCase(),
     summary: entry.summary.toLowerCase()
   }
 
-  const exactIdBonus = fields.id === prepared.trimmed ? 100 : 0
+  const exactAliasMatch =
+    (entry.aliases ?? []).some((alias) => alias.toLowerCase() === prepared.trimmed) ||
+    (entry.tools ?? []).some((tool) => tool.toLowerCase() === prepared.trimmed)
+  const exactIdBonus = fields.id === prepared.trimmed ? 100 : exactAliasMatch ? 80 : 0
 
   let distinctiveRawScore = 0
   let distinctiveMatchedUnits = 0
@@ -632,4 +648,207 @@ export function scorePreparedCapabilityMatch(
 
 export function scoreCapabilityMatch(query: string, entry: CapabilityMatchEntry): number {
   return scorePreparedCapabilityMatch(prepareCapabilityQuery(query), entry)
+}
+
+export interface CapabilitySearchIndex<T extends CapabilityMatchEntry = CapabilityMatchEntry> {
+  readonly entries: readonly T[]
+  readonly docCount: number
+  readonly avgDocLength: number
+  readonly docLengths: readonly number[]
+  readonly postings: ReadonlyMap<string, ReadonlyMap<number, number>>
+}
+
+const INDEX_TOKEN_RE = /[a-z0-9]+(?:[/._+-][a-z0-9]+)*\+?|[\u4e00-\u9fff]{2,}/gu
+const ASCII_COMPOUND_QUERY_RE = /^[a-z0-9]+(?:[/._+-][a-z0-9]+)*\+?$/
+
+function cjkBigrams(run: string): string[] {
+  const grams: string[] = []
+  for (let i = 0; i <= run.length - 2; i += 1) {
+    grams.push(run.slice(i, i + 2))
+  }
+  return grams
+}
+
+function expandAsciiTokenForIndex(raw: string, out: Set<string>): void {
+  if (raw.length >= 2 && !HARD_STOP_WORDS.has(raw)) out.add(raw)
+  if (raw.endsWith('+') && raw.length >= 3) {
+    const base = raw.slice(0, -1)
+    if (!HARD_STOP_WORDS.has(base)) out.add(base)
+  }
+  if (raw.includes('/')) {
+    for (const seg of raw.split('/')) {
+      if (seg.length >= 2 && !HARD_STOP_WORDS.has(seg)) out.add(seg)
+    }
+  }
+  if (/[/\-_.]/.test(raw)) {
+    for (const sub of raw.split(/[/\-_.]+/)) {
+      if (sub.length >= 2 && !HARD_STOP_WORDS.has(sub)) out.add(sub)
+    }
+  }
+  const versionedMatch = /^([a-z][a-z0-9_-]*?)\d+$/.exec(raw)
+  if (versionedMatch) {
+    const base = versionedMatch[1]!
+    if (base.length >= 3 && !HARD_STOP_WORDS.has(base)) out.add(base)
+  }
+}
+
+function indexTokensForEntry(entry: CapabilityMatchEntry): string[] {
+  const weighted: string[] = []
+  const addTokens = (text: string | undefined, weight: number): void => {
+    if (!text) return
+    const normalized = text.toLowerCase()
+    const matches = normalized.match(INDEX_TOKEN_RE)
+    if (!matches) return
+    for (const raw of matches) {
+      const emitted = new Set<string>()
+      if (/^[\u4e00-\u9fff]/.test(raw)) {
+        emitted.add(raw)
+        if (raw.length > 2) {
+          for (const gram of cjkBigrams(raw)) emitted.add(gram)
+        }
+      } else {
+        expandAsciiTokenForIndex(raw, emitted)
+      }
+      for (const token of emitted) {
+        for (let i = 0; i < weight; i += 1) weighted.push(token)
+      }
+    }
+  }
+  addTokens(entry.id, 3)
+  for (const alias of entry.aliases ?? []) addTokens(alias, 3)
+  for (const tool of entry.tools ?? []) addTokens(tool, 3)
+  for (const kw of entry.keywords ?? []) addTokens(kw, 2)
+  for (const tag of entry.tags ?? []) addTokens(tag, 2)
+  addTokens(entry.domain, 2)
+  addTokens(entry.category, 1)
+  addTokens(entry.title, 2)
+  addTokens(entry.summary, 1)
+  return weighted
+}
+
+function expandSearchQueryTerms(prepared: PreparedCapabilityQuery): Set<string> {
+  const queryTerms = new Set<string>()
+  const addTermWithParts = (raw: string): void => {
+    const normalized = raw.trim().toLowerCase()
+    if (!normalized) return
+    if (/\s/.test(normalized)) {
+      for (const word of normalized.split(/\s+/)) {
+        expandAsciiTokenForIndex(word, queryTerms)
+      }
+      return
+    }
+    expandAsciiTokenForIndex(normalized, queryTerms)
+  }
+
+  if (ASCII_COMPOUND_QUERY_RE.test(prepared.trimmed)) {
+    addTermWithParts(prepared.trimmed)
+    const trimmedAlias = normalizeToolFamilyAlias(prepared.trimmed)
+    if (trimmedAlias) addTermWithParts(trimmedAlias)
+  }
+
+  for (const token of prepared.asciiTokens) {
+    addTermWithParts(token)
+    const alias = normalizeToolFamilyAlias(token)
+    if (alias) addTermWithParts(alias)
+    for (const concept of EN_CONCEPT_MAP.get(token) ?? []) {
+      for (const syn of concept.en) addTermWithParts(syn)
+    }
+    for (const accTerm of resolveAccessionConceptTerms(token) ?? []) {
+      addTermWithParts(accTerm)
+    }
+  }
+
+  for (const phrase of prepared.cjkPhrases) {
+    queryTerms.add(phrase)
+    if (phrase.length > 2) {
+      for (const gram of cjkBigrams(phrase)) queryTerms.add(gram)
+    }
+    const concept = prepared.cjkPhraseToConcept.get(phrase)
+    if (concept) {
+      for (const syn of concept.en) addTermWithParts(syn)
+    }
+  }
+
+  return queryTerms
+}
+
+/** Builds an in-memory inverted BM25 index over capability entries for O(K) search. */
+export function createCapabilitySearchIndex<T extends CapabilityMatchEntry>(
+  entries: readonly T[]
+): CapabilitySearchIndex<T> {
+  const postings = new Map<string, Map<number, number>>()
+  const docLengths: number[] = []
+  let totalLength = 0
+
+  for (let docIdx = 0; docIdx < entries.length; docIdx += 1) {
+    const tokens = indexTokensForEntry(entries[docIdx]!)
+    docLengths.push(tokens.length)
+    totalLength += tokens.length
+    for (const token of tokens) {
+      let docMap = postings.get(token)
+      if (!docMap) {
+        docMap = new Map()
+        postings.set(token, docMap)
+      }
+      docMap.set(docIdx, (docMap.get(docIdx) ?? 0) + 1)
+    }
+  }
+
+  return {
+    entries,
+    docCount: entries.length,
+    avgDocLength: entries.length > 0 ? totalLength / entries.length : 1,
+    docLengths,
+    postings
+  }
+}
+
+/**
+ * Ranks entries using manifest-driven BM25 inverted lookup combined with exact/domain
+ * capability matching. Runs in O(K) over matching posting lists rather than scanning all terms.
+ */
+export function searchCapabilityIndex<T extends CapabilityMatchEntry>(
+  index: CapabilitySearchIndex<T>,
+  query: string,
+  limit = 10
+): Array<{ entry: T; score: number }> {
+  const prepared = prepareCapabilityQuery(query)
+  if (!prepared.trimmed || index.docCount === 0) return []
+
+  const queryTerms = expandSearchQueryTerms(prepared)
+  const candidateDocs = new Set<number>()
+  for (const term of queryTerms) {
+    const posting = index.postings.get(term)
+    if (posting) {
+      for (const docIdx of posting.keys()) candidateDocs.add(docIdx)
+    }
+  }
+
+  const k1 = 1.2
+  const b = 0.75
+  const scored: Array<{ entry: T; score: number }> = []
+  const indicesToScore =
+    candidateDocs.size > 0 ? [...candidateDocs] : index.entries.map((_entry, idx) => idx)
+
+  for (const docIdx of indicesToScore) {
+    const entry = index.entries[docIdx]!
+    const detail = analyzePreparedCapabilityMatch(prepared, entry)
+    if (detail.score <= 0) continue
+    let bm25 = 0
+    const dl = index.docLengths[docIdx] ?? 1
+    for (const term of queryTerms) {
+      const posting = index.postings.get(term)
+      const tf = posting?.get(docIdx) ?? 0
+      if (tf <= 0 || !posting) continue
+      const df = posting.size
+      const idf = Math.log(1 + (index.docCount - df + 0.5) / (df + 0.5))
+      bm25 +=
+        idf * ((tf * (k1 + 1)) / (tf + k1 * (1 - b + (b * dl) / Math.max(1, index.avgDocLength))))
+    }
+    const combined = detail.score + Math.round(bm25 * 4)
+    if (combined > 0) scored.push({ entry, score: combined })
+  }
+
+  scored.sort((a, b) => b.score - a.score || a.entry.id.localeCompare(b.entry.id, 'en'))
+  return scored.slice(0, Math.max(1, limit))
 }

@@ -10,6 +10,7 @@ interface ExternalSkills {
 
 export interface CapabilityRunBinding {
   assertCurrent(): void
+  readonly cwd?: string
 }
 
 export interface CapabilityHost {

@@ -87,15 +87,13 @@ function fixture(): {
 
 test('capability builders bind session and call identity and normalize connector discovery', async () => {
   const f = fixture()
+  assert.equal(f.tools.length, 2)
   assert.equal(f.tools[0].name, 'capability_search')
   assert.equal(f.tools[0].loadMode, 'essential')
   assert.equal(f.tools[0].concurrency, undefined)
   assert.equal(f.tools[1].name, 'capability_install')
   assert.equal(f.tools[1].loadMode, 'essential')
   assert.equal(f.tools[1].concurrency, 'exclusive')
-  assert.equal(f.tools[2].name, 'find_skills')
-  assert.equal(f.tools[2].loadMode, 'discoverable')
-  assert.equal(f.tools[2].concurrency, undefined)
   const output = await f.tools[0].execute(
     'tool-1',
     {
@@ -121,11 +119,21 @@ test('capability builders bind session and call identity and normalize connector
 test('fallback cannot bypass application matches or an unavailable official source', async () => {
   const f = fixture()
   f.setResult({ ...empty(), canFindExternal: false })
-  await f.tools[2].execute('tool-1', { query: 'scanpy' }, undefined, toolContext)
+  await f.tools[0].execute(
+    'tool-1',
+    { query: 'scanpy', includeExternal: true },
+    undefined,
+    toolContext
+  )
   assert.equal(f.externalSearches(), 0)
   assert.equal((f.observed[0]?.params as Record<string, unknown>).type, 'skill')
   f.setResult(empty())
-  const result = await f.tools[2].execute('tool-1', { query: 'scanpy' }, undefined, toolContext)
+  const result = await f.tools[0].execute(
+    'tool-1',
+    { query: 'scanpy', includeExternal: true },
+    undefined,
+    toolContext
+  )
   assert.equal(f.externalSearches(), 1)
   assert.equal((f.observed[1]?.params as Record<string, unknown>).type, 'skill')
   assert.deepEqual(result.details, { candidates: ['external'], errors: [] })

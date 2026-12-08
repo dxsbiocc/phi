@@ -21,8 +21,10 @@ import {
   createCapabilityService,
   type CapabilityAuthKind,
   type CapabilityAuthReceipt,
-  type CapabilityInstallResult
+  type CapabilityInstallResult,
+  type CapabilityServiceDependencies
 } from './capability-service'
+import { listLocalInstalledCapabilities } from './local-installed-capabilities'
 import { prepareContentPackageInstall } from './content-source'
 import { createExternalSkillService } from './external-skills'
 import type {
@@ -71,6 +73,8 @@ export interface AppCapabilityWiringOptions {
   createCapabilityService?: typeof createCapabilityService
   prepareContentPackageInstall?: typeof prepareContentPackageInstall
   searchOfficialCatalog?: typeof searchOfficialCatalog
+  listLocalInstalledCapabilities?: CapabilityServiceDependencies['listLocalInstalledCapabilities']
+  officialSearchTimeoutMs?: number
 }
 
 function tryApiKeyConnector(id: string, url: string): ApiKeyConnectorConfig | undefined {
@@ -262,7 +266,7 @@ async function promptApiKeyConnector(
 }
 
 async function promptInstalledMcpAuth(
-  result: Extract<CapabilityInstallResult, { ok: true }>,
+  result: Extract<CapabilityInstallResult, { ok: true; installed: true }>,
   context: PhiHostRequestContext,
   options: AppCapabilityWiringOptions,
   checkApiKeyVerified: (id: string) => Promise<boolean>,
@@ -351,6 +355,19 @@ async function resolveOfficialWrapperSuiteIds(
   return ids.size > 0 ? [...ids] : undefined
 }
 
+function resolveRunCwd(
+  options: AppCapabilityWiringOptions,
+  runtimeSessionId: string,
+  context: PhiHostRequestContext
+): string | undefined {
+  try {
+    const binding = options.resolveRun(runtimeSessionId, context)
+    return typeof binding?.cwd === 'string' && binding.cwd.trim() ? binding.cwd : undefined
+  } catch {
+    return undefined
+  }
+}
+
 export function createAppCapabilityWiring(options: AppCapabilityWiringOptions): {
   capabilityHost: CapabilityHost
 } {
@@ -367,6 +384,17 @@ export function createAppCapabilityWiring(options: AppCapabilityWiringOptions): 
     agentDir: options.agentDir,
     appVersion: options.appVersion,
     loadRegistries: options.loadPackageRegistries,
+    listLocalInstalledCapabilities:
+      options.listLocalInstalledCapabilities ??
+      ((params, context) =>
+        listLocalInstalledCapabilities({
+          agentDir: options.agentDir,
+          cwd: resolveRunCwd(options, params.runtimeSessionId, context),
+          ...(params.type !== undefined ? { type: params.type } : {})
+        })),
+    ...(options.officialSearchTimeoutMs !== undefined
+      ? { officialSearchTimeoutMs: options.officialSearchTimeoutMs }
+      : {}),
     searchOfficial: (query, type, signal) =>
       searchOfficial(query, type, signal, { fetch: options.officialRegistryFetch }),
     resolveWrapperSuite: ({ suite }, signal) =>
@@ -427,7 +455,7 @@ export function createAppCapabilityWiring(options: AppCapabilityWiringOptions): 
         result.installed === true
       ) {
         await promptInstalledMcpAuth(
-          result as Extract<CapabilityInstallResult, { ok: true }>,
+          result as Extract<CapabilityInstallResult, { ok: true; installed: true }>,
           context,
           options,
           checkApiKeyVerified,

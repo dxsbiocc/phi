@@ -426,7 +426,7 @@ test('approval is mandatory and lists exact dependency versions before any prepa
     decision.resolve(true)
     const result = await installing
     assert.equal(result.ok, true)
-    if (!result.ok) throw new Error('expected installation')
+    if (!result.ok || !result.installed) throw new Error('expected installation')
     assert.equal(result.packages.length, 2)
     assert.equal(
       result.usage.find((item) => item.id === root.id)?.path,
@@ -1180,8 +1180,9 @@ test('installing a subcommand wrapper module expands to all sibling subcommands 
       context
     )
     assert.equal(abraResult.ok, true)
+    const abraApproved = approvedRequest as CapabilityApprovalRequest | undefined
     assert.deepEqual(
-      approvedRequest?.packages.map((item) => item.id),
+      abraApproved?.packages.map((item) => item.id),
       ['module-nf-core-abra2']
     )
     assert.deepEqual(installedIds, ['module-nf-core-abra2'])

@@ -37,19 +37,24 @@ export function buildCapabilityTools(
     tool(
       'capability_search',
       '查找应用模块',
-      'Search Phi wrappers, MCP connectors, skills, and plugins in official and verified catalogs. Reports install/enable/auth status and nextAction. Read-only; returns candidateId values for capability_install.',
+      'Search Phi wrappers, MCP connectors, skills, and plugins in official and verified catalogs. Reports install/enable/auth status and nextAction. Read-only; returns candidateId values for capability_install. Set includeExternal=true only when official catalogs have no suitable skill (asks explicit user approval before querying external registries).',
       CAPABILITY_HOST_METHODS.search,
       ['query'],
       {
         ...searchProperties,
-        type: { type: 'string', enum: ['wrapper', 'mcp', 'connector', 'skill', 'plugin'] }
+        type: { type: 'string', enum: ['wrapper', 'mcp', 'connector', 'skill', 'plugin'] },
+        includeExternal: {
+          type: 'boolean',
+          description:
+            'When true (for skills), also search external skill registries after checking official catalogs (requires user confirmation).'
+        }
       },
       'essential'
     ),
     tool(
       'capability_install',
       '请求安装模块',
-      'Install, enable, or authenticate a candidate from capability_search or find_skills. Explain why the task needs it. Always asks user approval (or inline OAuth/API key for MCP); respect any denial or cancellation.',
+      'Install, enable, or authenticate a candidate from capability_search. Explain why the task needs it. Always asks user approval (or inline OAuth/API key for MCP); respect any denial or cancellation.',
       CAPABILITY_HOST_METHODS.install,
       ['candidateId', 'reason'],
       {
@@ -58,15 +63,6 @@ export function buildCapabilityTools(
       },
       'essential',
       'exclusive'
-    ),
-    tool(
-      'find_skills',
-      '查找外部技能',
-      'Find external skills only when Phi application catalogs have no suitable skill. Phi checks the application catalogs first; matching application modules are returned instead. Querying external skill registries always asks the user for explicit approval with a security notice before sending the query, and capability_install asks a second time with a security warning before installing any external skill. Respect any denial or cancellation.',
-      CAPABILITY_HOST_METHODS.findSkills,
-      ['query'],
-      searchProperties,
-      'discoverable'
     )
   ]
 
@@ -105,17 +101,33 @@ export function buildCapabilityTools(
         signal?.addEventListener('abort', cancel, { once: true })
         let result: unknown
         try {
-          result = await request(
-            method,
-            { ...params, ...(params.type === 'connector' ? { type: 'mcp' } : {}), ...identity },
-            context
-          )
+          const isExternalSkillSearch =
+            name === 'capability_search' &&
+            params.includeExternal === true &&
+            (params.type === undefined || params.type === 'skill')
+          const resolvedMethod = isExternalSkillSearch ? CAPABILITY_HOST_METHODS.findSkills : method
+          const forwardedParams = isExternalSkillSearch
+            ? {
+                query: params.query,
+                ...(params.limit !== undefined ? { limit: params.limit } : {}),
+                ...identity
+              }
+            : (() => {
+                const rest = { ...params }
+                delete rest.includeExternal
+                return {
+                  ...rest,
+                  ...(rest.type === 'connector' ? { type: 'mcp' } : {}),
+                  ...identity
+                }
+              })()
+          result = await request(resolvedMethod, forwardedParams, context)
           if (signal?.aborted)
             return failure('操作已取消，请通过模块搜索确认当前安装状态。', result)
           if (isInstalled(result)) {
             if (!options.onInstalled) {
               const receipt = {
-                ...enrichInstalledWrapperReceipt(result),
+                ...enrichInstalledWrapperReceipt(result, { refreshCache: true }),
                 requiresSessionRefresh: true,
                 notice: '模块已安装。请重新打开当前会话后使用新模块。'
               }
@@ -133,7 +145,9 @@ export function buildCapabilityTools(
               )
             }
           }
-          const payload = isInstalled(result) ? enrichInstalledWrapperReceipt(result) : result
+          const payload = isInstalled(result)
+            ? enrichInstalledWrapperReceipt(result, { refreshCache: false })
+            : result
           return {
             content: [{ type: 'text', text: JSON.stringify(payload) }],
             details: payload,
@@ -165,12 +179,15 @@ const WRAPPER_KIND_PLURAL: Record<string, string> = {
   workflow: 'workflows'
 }
 
-export function resolveCanonicalWrapperId(packageOrWrapperId: string): string | undefined {
+export function resolveCanonicalWrapperId(
+  packageOrWrapperId: string,
+  options?: { refreshCache?: boolean }
+): string | undefined {
   const trimmed = packageOrWrapperId.trim()
   if (!trimmed) return undefined
   if (CANONICAL_WRAPPER_ID_RE.test(trimmed)) return trimmed
   try {
-    resetWrapperCompositionCatalogCache()
+    if (options?.refreshCache !== false) resetWrapperCompositionCatalogCache()
     const matches = listWrapperCompositionCatalog().filter((entry) => entry.packageId === trimmed)
     if (matches.length === 1 && matches[0]?.manifest.id) return matches[0].manifest.id
   } catch {
@@ -183,11 +200,14 @@ export function resolveCanonicalWrapperId(packageOrWrapperId: string): string | 
   return plural ? `${provider}/${plural}/${name}` : undefined
 }
 
-function enrichInstalledWrapperReceipt(result: Record<string, unknown>): Record<string, unknown> {
+function enrichInstalledWrapperReceipt(
+  result: Record<string, unknown>,
+  options?: { refreshCache?: boolean }
+): Record<string, unknown> {
   const root = isRecord(result.root) ? result.root : undefined
   if (!root || root.type !== 'wrapper') return result
   const rootId = typeof root.id === 'string' ? root.id : ''
-  const wrapperId = rootId ? resolveCanonicalWrapperId(rootId) : undefined
+  const wrapperId = rootId ? resolveCanonicalWrapperId(rootId, options) : undefined
   const invokeHint: WrapperInvokeHint = {
     tool: 'Wrapper',
     ...(wrapperId ? { wrapperId } : {}),
