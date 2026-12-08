@@ -141,7 +141,8 @@ test('the protocol core runs unchanged over the stdio transport adapter', async 
   assert.deepEqual(resultRecord(snapshot), {
     sessionId: 'session-over-stdio',
     messages: [],
-    cwd: '/tmp/stdio-contract'
+    cwd: '/tmp/stdio-contract',
+    pendingApprovalIds: []
   })
 
   input.end()

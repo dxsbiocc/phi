@@ -1,4 +1,5 @@
 import {
+  APPROVAL_RECONCILIATION_PROTOCOL_MINOR,
   KERNEL_EVENT_APPROVAL_REQUESTED,
   KERNEL_EVENT_CONTROLLER_SUPERSEDED,
   KERNEL_EVENT_INTERACTION_CANCELLED,
@@ -26,6 +27,7 @@ import { PLAN_SPEC_VERSION } from '../../shared/planRunTypes'
 import {
   KernelApprovalTracker,
   approvalCancellationPayload,
+  type ApprovalDecision,
   type PendingApproval
 } from '../host/approval-tracker'
 import { KernelHostRequestManager } from '../host/host-request-manager'
@@ -57,7 +59,7 @@ interface ConnectionState {
   negotiated: boolean
   protocolMinor?: number
   liveEventsEnabled: boolean
-  approvalIdsToReannounce: Set<string>
+  needsApprovalCatchup: boolean
   closed: boolean
 }
 
@@ -147,7 +149,7 @@ export class KernelProtocolCore {
       replayCapacity: this.replayCapacity,
       disconnectPolicy: this.disconnectPolicy,
       log: this.log,
-      timeoutMs: options.hostRequestTimeoutMs,
+      timeoutOverrideMs: options.hostRequestTimeoutMs,
       send: (connection, frame) => this.sendEncoded(connection, encodeFrame(frame)),
       isCurrent: (connection, generation) =>
         this.isCurrentController(connection) && generation === this.controllerGeneration,
@@ -174,7 +176,7 @@ export class KernelProtocolCore {
       requestIds: new Set(),
       negotiated: false,
       liveEventsEnabled: false,
-      approvalIdsToReannounce: new Set(),
+      needsApprovalCatchup: false,
       closed: false
     }
     this.connections.set(connectionId, state)
@@ -239,6 +241,10 @@ export class KernelProtocolCore {
   cancelAgentRunInteractions(sessionId: string, agentRunId: string, reason: string): void {
     this.hostRequests.cancelAgentRun(sessionId, agentRunId, reason)
     this.cancelApprovals(this.approvals.cancelAgentRun(sessionId, agentRunId), reason)
+  }
+
+  pendingApprovalIdsForSession(sessionId: string): string[] {
+    return this.approvals.pendingIdsForSession(sessionId)
   }
 
   private eventMetadata(type: string, payload: JsonValue): EventMetadata {
@@ -430,15 +436,19 @@ export class KernelProtocolCore {
     }
 
     const affectedRunId = this.affectedRunId(request)
-    if (!this.reserveApprovalResponse(state, request, method)) return
+    const approvalReservation = await this.reserveApprovalResponse(state, request, method)
+    if (approvalReservation === 'handled') return
     if (method === 'session.abort' && request.sessionId) {
       if (affectedRunId) this.cancelRunInteractions(request.sessionId, affectedRunId, 'run ended')
       else this.cancelSessionInteractions(request.sessionId, 'session aborted')
     }
     try {
       const result = await handler(request.params, this.contextFor(state), request)
-      this.handleMethodSuccess(state, request, method, result)
+      this.handleMethodSuccess(state, request, method, result, approvalReservation)
     } catch (error) {
+      if (approvalReservation) {
+        this.approvals.rollbackAnswer(approvalReservation.approvalId, approvalReservation.token)
+      }
       this.handleHandlerFailure(state, request, error)
     }
   }
@@ -521,38 +531,112 @@ export class KernelProtocolCore {
     return request.runId ?? (activeRun?.phase === 'running' ? activeRun.runId : undefined)
   }
 
-  private reserveApprovalResponse(
+  private async reserveApprovalResponse(
     state: ConnectionState,
     request: KernelRequestFrame,
     method: KernelBusinessMethod
-  ): boolean {
-    if (method !== 'approval.respond') return true
-    const approvalId = (request.params as { approvalId: string }).approvalId
-    const reservation = this.approvals.reserveAnswer(approvalId, request.sessionId)
-    if ('code' in reservation) {
-      this.sendError(state, request.id, reservation)
-      return false
+  ): Promise<
+    | { readonly approvalId: string; readonly decision: ApprovalDecision; readonly token: number }
+    | 'handled'
+    | undefined
+  > {
+    if (method !== 'approval.respond') return undefined
+    const params = request.params as { approvalId: string; decision: ApprovalDecision }
+    for (;;) {
+      if (state.closed) return 'handled'
+      if (!this.isCurrentController(state)) {
+        this.sendError(
+          state,
+          request.id,
+          makeProtocolError(
+            'STALE_GENERATION',
+            'Request belongs to an inactive controller generation.'
+          )
+        )
+        return 'handled'
+      }
+      const reservation = this.approvals.beginAnswer(params.approvalId, params.decision, {
+        sessionId: request.sessionId,
+        generation: request.generation,
+        allowIdempotentReplay: (state.protocolMinor ?? 0) >= APPROVAL_RECONCILIATION_PROTOCOL_MINOR
+      })
+      if ('code' in reservation) {
+        this.sendError(state, request.id, reservation)
+        return 'handled'
+      }
+      if (reservation.kind === 'idempotent') {
+        this.sendSuccess(state, request.id, { accepted: true }, method)
+        return 'handled'
+      }
+      if (reservation.kind === 'wait') {
+        await reservation.settled
+        continue
+      }
+      return {
+        approvalId: params.approvalId,
+        decision: params.decision,
+        token: reservation.token
+      }
     }
-    return true
   }
 
   private handleMethodSuccess(
     state: ConnectionState,
     request: KernelRequestFrame,
     method: KernelBusinessMethod,
-    result: JsonValue | SessionPromptRun
+    result: JsonValue | SessionPromptRun,
+    approvalReservation?: {
+      readonly approvalId: string
+      readonly decision: ApprovalDecision
+      readonly token: number
+    }
   ): void {
-    const parsedResult = kernelMethodResultSchemas[method].safeParse(result)
+    const candidateResult = this.enrichSnapshotResult(state, request, method, result)
+    const parsedResult = kernelMethodResultSchemas[method].safeParse(candidateResult)
     if (!parsedResult.success) {
       const paths = parsedResult.error.issues
         .slice(0, 5)
         .map((issue) => issue.path.join('.') || '<root>')
       throw new TypeError(`Kernel method returned an invalid result at: ${paths.join(', ')}`)
     }
+    if (approvalReservation) {
+      const completed = this.approvals.completeAnswer(
+        approvalReservation.approvalId,
+        approvalReservation.token,
+        approvalReservation.decision,
+        request.generation
+      )
+      if (!completed) {
+        this.sendError(
+          state,
+          request.id,
+          makeProtocolError('CANCELLED', 'The approval request was cancelled.')
+        )
+        return
+      }
+    }
     if (method === 'session.close' && request.sessionId) {
       this.cancelSessionInteractions(request.sessionId, 'session closed')
     }
     this.sendSuccess(state, request.id, parsedResult.data as JsonValue, method)
+  }
+
+  private enrichSnapshotResult(
+    state: ConnectionState,
+    request: KernelRequestFrame,
+    method: KernelBusinessMethod,
+    result: JsonValue | SessionPromptRun
+  ): JsonValue | SessionPromptRun {
+    if (
+      method !== 'session.snapshot' ||
+      !request.sessionId ||
+      (state.protocolMinor ?? 0) < APPROVAL_RECONCILIATION_PROTOCOL_MINOR ||
+      !isRecord(result) ||
+      result.pendingApprovalIds !== undefined
+    ) {
+      return result
+    }
+    return { ...result, pendingApprovalIds: this.approvals.pendingIdsForSession(request.sessionId) }
   }
 
   private handleHello(state: ConnectionState, request: KernelRequestFrame): void {
@@ -593,8 +677,7 @@ export class KernelProtocolCore {
     state.liveEventsEnabled =
       this.disconnectPolicy === 'fail-pending' || (!awaitingReplay && params.takeover !== true)
     if (!awaitingReplay) {
-      state.approvalIdsToReannounce =
-        this.disconnectPolicy === 'wait-for-reconnect' ? new Set(this.approvals.ids()) : new Set()
+      state.needsApprovalCatchup = this.disconnectPolicy === 'wait-for-reconnect'
     }
     this.controller = state
     if (previous) {
@@ -675,7 +758,7 @@ export class KernelProtocolCore {
         request.id,
         makeProtocolError('REPLAY_GAP', 'Requested events are no longer available.', { oldestSeq })
       )
-      this.enableLiveEventsAfterReplay(state)
+      this.enableLiveEventsAfterReplay(state, new Set(), true)
       return
     }
     if (afterSeq > this.lastSeq) {
@@ -689,12 +772,20 @@ export class KernelProtocolCore {
 
     const lastSeq = this.lastSeq
     this.sendSuccess(state, request.id, { subscribed: true, lastSeq }, 'events.subscribe')
+    const sentApprovalIds = new Set<string>()
     for (const event of this.replay) {
       if (event.seq > afterSeq && event.seq <= lastSeq && canReceiveEvent(state, event)) {
         this.sendEncoded(state, encodeFrame(event))
+        if (
+          event.type === KERNEL_EVENT_APPROVAL_REQUESTED &&
+          isRecord(event.payload) &&
+          typeof event.payload.approvalId === 'string'
+        ) {
+          sentApprovalIds.add(event.payload.approvalId)
+        }
       }
     }
-    this.enableLiveEventsAfterReplay(state)
+    this.enableLiveEventsAfterReplay(state, sentApprovalIds, false)
   }
 
   private async handlePrompt(
@@ -939,12 +1030,20 @@ export class KernelProtocolCore {
     }
   }
 
-  private enableLiveEventsAfterReplay(state: ConnectionState): void {
+  private enableLiveEventsAfterReplay(
+    state: ConnectionState,
+    sentApprovalIds: ReadonlySet<string>,
+    replayGap: boolean
+  ): void {
+    const shouldCatchup = state.needsApprovalCatchup || replayGap
     state.liveEventsEnabled = true
-    if (state.approvalIdsToReannounce.size === 0) return
-    const approvalIds = state.approvalIdsToReannounce
-    state.approvalIdsToReannounce = new Set()
-    this.reannouncePendingApprovals(approvalIds)
+    state.needsApprovalCatchup = false
+    if (!shouldCatchup) return
+    for (const [approvalId, pending] of this.approvals.entries()) {
+      if (sentApprovalIds.has(approvalId)) continue
+      if (!canReceiveEvent(state, pending.event)) continue
+      this.sendEncoded(state, encodeFrame(pending.event))
+    }
   }
 
   private cancelRunInteractions(sessionId: string, runId: string, reason: string): void {
@@ -1032,18 +1131,6 @@ export class KernelProtocolCore {
         ...(runId ? { runId } : {})
       })
       return 'unknown'
-    }
-  }
-
-  private reannouncePendingApprovals(approvalIds: ReadonlySet<string>): void {
-    for (const approvalId of approvalIds) {
-      const pending = this.approvals.get(approvalId)
-      if (!pending) continue
-      const { event } = pending
-      this.emitEvent(event.type, event.payload, {
-        ...(event.sessionId ? { sessionId: event.sessionId } : {}),
-        ...(event.runId ? { runId: event.runId } : {})
-      })
     }
   }
 

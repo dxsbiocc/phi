@@ -296,7 +296,8 @@ import {
 } from './agent/agents/background-approval'
 import {
   createSessionCreationApprovalDependencies,
-  createSessionCreationExtensionFactories
+  createSessionCreationExtensionFactories,
+  sharedDesktopMcpApprovalGate as mcpGate
 } from './agent/session/session-creation-approvals'
 import {
   ContinuationScheduler,
@@ -1365,13 +1366,13 @@ getPhiEngine().host.register('skills.run', (params, context) => {
   const control = remoteRuntimeDispatchControl(params, context)
   return remoteRuntimeController.owns(params)
     ? remoteRuntimeController.runSkill(params, control)
-    : skillHost.run(params)
+    : skillHost.run(params, context?.signal ? { signal: context.signal } : undefined)
 })
 getPhiEngine().host.register('skills.scriptTool', (params, context) => {
   const control = remoteRuntimeDispatchControl(params, context)
   return remoteRuntimeController.owns(params)
     ? remoteRuntimeController.runScriptTool(params, control)
-    : skillHost.scriptTool(params)
+    : skillHost.scriptTool(params, context?.signal ? { signal: context.signal } : undefined)
 })
 getPhiEngine().host.register('skills.cancel', (params, context) => {
   if (isRemoteRuntimeCancellation(params, context))
@@ -2238,6 +2239,7 @@ const sessionCreationContextDependencies = {
 }
 const sessionCreationApprovalDependencies = createSessionCreationApprovalDependencies({
   classifyLocal: (toolName, input) => skillHost.approvalFor(toolName, input),
+  desktopMcpGate: mcpGate,
   permissionMode: sessionResolution.resolveSessionPermissionMode,
   activeRun: promptRuns.activeRun.bind(promptRuns),
   sessionPath: phiOnlySessionPath,
@@ -2250,10 +2252,9 @@ const sessionCreationApprovalDependencies = createSessionCreationApprovalDepende
   runner: {
     requested: (sessionId, approvalId, metadata) =>
       runnerRegistry.markNeedsApproval(sessionId, approvalId, metadata),
-    approved: (sessionId, approvalId) => runnerRegistry.markApprovalApproved(sessionId, approvalId),
-    denied: (sessionId, approvalId) => runnerRegistry.markApprovalDenied(sessionId, approvalId),
-    cancelled: (sessionId, approvalId) =>
-      runnerRegistry.markApprovalCancelled(sessionId, approvalId)
+    approved: (id, approvalId, opts) => runnerRegistry.markApprovalApproved(id, approvalId, opts),
+    denied: (id, approvalId, opts) => runnerRegistry.markApprovalDenied(id, approvalId, opts),
+    cancelled: (id, approvalId, opts) => runnerRegistry.markApprovalCancelled(id, approvalId, opts)
   }
 })
 const { subscribeToCreatedSession } = createCreatedSessionEvents({

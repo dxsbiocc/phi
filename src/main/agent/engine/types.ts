@@ -367,6 +367,7 @@ export type WorkerCreateSessionResult = {
 export type ToolApprovalRequest = {
   requestId: string
   toolCallId?: string
+  readonly kernelSessionId?: string
   toolName?: string
   input?: Record<string, unknown>
   agentRunId?: string

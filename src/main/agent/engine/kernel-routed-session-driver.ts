@@ -11,19 +11,24 @@ import {
   type PlanRunReplanRequest,
   type PlanRunState
 } from '../../../shared/planRunTypes'
-import type { RoutedPlanRunOperations, RoutedSessionDriver } from './session-routing-engine'
+import type {
+  ApprovalDeliveryOutcome,
+  RoutedPlanRunOperations,
+  RoutedSessionDriver
+} from './session-routing-engine'
 import type {
   RuntimeModel,
   RuntimeSelectionControl,
   ThinkingLevel,
   WorkerSessionState
 } from './types'
-import { KernelClientError } from './kernel-client'
+import { KernelClientError, type KernelRequestOptions } from './kernel-client'
 import type { KernelSessionFactory } from './kernel-session-factory'
 import type { KernelExecutionHost } from './kernel-execution-host'
 import {
   KernelEngineError,
   engineError,
+  isKernelRpcTimeoutError,
   jsonSafeResourceSnapshot,
   promptWireOptions,
   record,
@@ -41,10 +46,23 @@ export class KernelRoutedSessionDriver implements RoutedSessionDriver {
     private readonly factory: KernelSessionFactory,
     private readonly host: KernelExecutionHost,
     private readonly binding: SessionBinding
-  ) {}
+  ) {
+    this.binding.onInterrupt = (error) => {
+      this.interrupt(error)
+      this.binding.sink.interrupted?.(error)
+    }
+  }
 
   get isLive(): boolean {
     return !this.binding.disposed && !this.interrupted
+  }
+
+  kernelInstanceId(): string | undefined {
+    return this.host.activeKernelInstanceId() ?? this.binding.kernelInstanceId
+  }
+
+  protocolMinor(): number {
+    return this.host.currentConnection()?.greeting.protocol.minor ?? 0
   }
 
   interruption(): Error | undefined {
@@ -63,8 +81,34 @@ export class KernelRoutedSessionDriver implements RoutedSessionDriver {
     return this.binding.activeAgentRuns > 0
   }
 
+  private recordHostRunId(kernelRunId: string, hostRunId: string | undefined): void {
+    if (!hostRunId || !this.binding.runIdMap) return
+    this.binding.runIdMap.set(kernelRunId, hostRunId)
+    if (this.binding.runIdMap.size > 64) {
+      const oldest = this.binding.runIdMap.keys().next().value
+      if (oldest !== undefined) this.binding.runIdMap.delete(oldest)
+    }
+  }
+
+  private async acceptTrackedPrompt(
+    payload: Record<string, JsonValue>,
+    hostRunId: string | undefined
+  ): Promise<{ runId: string; knownStatus?: RunCompletion['status']; kernelInstanceId?: string }> {
+    if (hostRunId) this.binding.pendingHostRunId = hostRunId
+    try {
+      const accepted = await this.acceptPrompt(payload)
+      this.recordHostRunId(accepted.runId, hostRunId)
+      return accepted
+    } finally {
+      if (hostRunId && this.binding.pendingHostRunId === hostRunId) {
+        this.binding.pendingHostRunId = undefined
+      }
+    }
+  }
+
   async prompt(text: string, raw?: Record<string, unknown>): Promise<WorkerSessionState> {
-    const clientRunKey = stringValue(raw?.hostRunId) ?? randomUUID()
+    const hostRunId = stringValue(raw?.hostRunId)
+    const clientRunKey = hostRunId ?? randomUUID()
     const payload: Record<string, JsonValue> = {
       text,
       options: promptWireOptions(raw),
@@ -73,8 +117,16 @@ export class KernelRoutedSessionDriver implements RoutedSessionDriver {
       ...(typeof raw?.synthetic === 'boolean' ? { synthetic: raw.synthetic } : {}),
       ...(typeof raw?.userInitiated === 'boolean' ? { userInitiated: raw.userInitiated } : {})
     }
-    const { runId, knownStatus } = await this.acceptPrompt(payload)
-    const completion = knownStatus ? { status: knownStatus } : await this.host.waitForRun(runId)
+    const { runId, knownStatus, kernelInstanceId } = await this.acceptTrackedPrompt(
+      payload,
+      hostRunId
+    )
+    const completion = knownStatus
+      ? { status: knownStatus }
+      : await this.host.waitForRun(runId, {
+          sessionId: this.binding.kernelSessionId,
+          ...(kernelInstanceId ? { kernelInstanceId } : {})
+        })
     if (completion.status === 'failed' || completion.status === 'unknown') {
       throw new KernelEngineError(
         'INTERNAL',
@@ -97,20 +149,32 @@ export class KernelRoutedSessionDriver implements RoutedSessionDriver {
 
   private async acceptPrompt(
     payload: Record<string, JsonValue>
-  ): Promise<{ runId: string; knownStatus?: RunCompletion['status'] }> {
+  ): Promise<{ runId: string; knownStatus?: RunCompletion['status']; kernelInstanceId?: string }> {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const client = await this.client()
+      const kernelInstanceId = this.host.currentConnection()?.greeting.kernelInstanceId
       try {
         const result = record(
-          await client.request('session.prompt', payload, {
-            sessionId: this.binding.kernelSessionId
-          })
+          await client.request(
+            'session.prompt',
+            payload,
+            { sessionId: this.binding.kernelSessionId },
+            this.requestOptions('session.prompt')
+          )
         )
         const runId = stringValue(result?.runId)
-        if (runId) return { runId }
+        if (runId) return { runId, ...(kernelInstanceId ? { kernelInstanceId } : {}) }
       } catch (error) {
         const duplicate = this.duplicateRun(error)
-        if (duplicate) return duplicate
+        if (duplicate) {
+          return { ...duplicate, ...(kernelInstanceId ? { kernelInstanceId } : {}) }
+        }
+        if (this.host.isSuperseded) {
+          throw new KernelEngineError(
+            'NOT_CONTROLLER',
+            'Another connection took over this remote kernel instance.'
+          )
+        }
         if (attempt === 0 && !this.host.isCurrent(client)) continue
         throw engineError(error)
       }
@@ -278,12 +342,33 @@ export class KernelRoutedSessionDriver implements RoutedSessionDriver {
       const ids = options.ids ?? []
       if (ids.length === 0) return []
       options.signal?.throwIfAborted()
-      const wait = (runId: string): Promise<JsonValue> =>
-        this.request('agentRuns.wait', {
-          runId,
-          ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs })
-        })
-      return options.mode === 'any' ? Promise.race(ids.map(wait)) : Promise.all(ids.map(wait))
+      const waitOne = (runId: string, signal?: AbortSignal): Promise<JsonValue> =>
+        this.request(
+          'agentRuns.wait',
+          {
+            runId,
+            ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs })
+          },
+          signal ? { signal } : undefined
+        )
+      if (ids.length === 1) {
+        const result = await waitOne(ids[0], options.signal)
+        return options.mode === 'any' ? result : [result]
+      }
+      const groupController = new AbortController()
+      const onParentAbort = (): void => {
+        groupController.abort(options.signal?.reason)
+      }
+      options.signal?.addEventListener('abort', onParentAbort, { once: true })
+      try {
+        const waits = ids.map((runId) => waitOne(runId, groupController.signal))
+        return options.mode === 'any' ? await Promise.race(waits) : await Promise.all(waits)
+      } finally {
+        options.signal?.removeEventListener('abort', onParentAbort)
+        if (!groupController.signal.aborted) {
+          groupController.abort(new Error('agentRuns.wait settled'))
+        }
+      }
     }
   }
 
@@ -318,29 +403,84 @@ export class KernelRoutedSessionDriver implements RoutedSessionDriver {
     }
   }
 
-  async respondToolApproval(requestId: string, result: unknown): Promise<void> {
+  private classifyApprovalError(
+    error: unknown,
+    client: KernelSessionClient
+  ): ApprovalDeliveryOutcome | undefined {
+    if (this.interrupted || this.binding.disposed) {
+      return { status: 'terminal', code: 'CANCELLED', reason: 'session_disposed_or_interrupted' }
+    }
+    const isTransportClose = (message: string): boolean =>
+      /\b(?:kernel\s+(?:stdio\s+)?)?(?:transport|client)\s+(?:is\s+)?closed\b|transport closed|connection closed|not connected/i.test(
+        message
+      )
+    if (error instanceof KernelEngineError) {
+      if (
+        error.code === 'CANCELLED' ||
+        error.code === 'DUPLICATE_REQUEST' ||
+        error.code === 'INVALID_PARAMS'
+      ) {
+        return { status: 'terminal', code: error.code, reason: error.message }
+      }
+      if (
+        error.code === 'STALE_GENERATION' ||
+        error.code === 'NOT_CONTROLLER' ||
+        isKernelRpcTimeoutError(error) ||
+        isTransportClose(error.message)
+      ) {
+        return { status: 'transient', reason: error.message }
+      }
+    }
+    if (!this.host.isCurrent(client)) {
+      return {
+        status: 'transient',
+        reason: error instanceof Error ? error.message : 'Kernel connection changed.'
+      }
+    }
+    if (error instanceof Error && isTransportClose(error.message)) {
+      return { status: 'transient', reason: error.message }
+    }
+    return undefined
+  }
+
+  private approvalPayload(requestId: string, result: unknown): Record<string, JsonValue> {
     const blocked =
       result && typeof result === 'object' && (result as { block?: unknown }).block === true
     const reason =
       blocked && typeof (result as { reason?: unknown }).reason === 'string'
         ? (result as { reason: string }).reason
         : undefined
+    return {
+      approvalId: requestId,
+      decision: blocked ? 'denied' : 'approved',
+      ...(reason ? { reason } : {})
+    }
+  }
+
+  async respondToolApproval(requestId: string, result: unknown): Promise<ApprovalDeliveryOutcome> {
+    if (this.interrupted || this.binding.disposed) {
+      return { status: 'terminal', code: 'CANCELLED', reason: 'session_disposed_or_interrupted' }
+    }
+    const client = this.host.currentConnection()?.client
+    if (!client || !this.host.isCurrent(client)) {
+      return { status: 'transient', reason: 'Kernel transport is not connected.' }
+    }
     try {
-      await this.request('approval.respond', {
-        approvalId: requestId,
-        decision: blocked ? 'denied' : 'approved',
-        ...(reason ? { reason } : {})
-      })
+      await client.request(
+        'approval.respond',
+        this.approvalPayload(requestId, result),
+        { sessionId: this.binding.kernelSessionId },
+        this.requestOptions('approval.respond')
+      )
+      return { status: 'confirmed' }
     } catch (error) {
-      if (
-        this.interrupted ||
-        this.binding.disposed ||
-        (error instanceof KernelEngineError &&
-          (error.code === 'CANCELLED' || /Kernel transport closed/i.test(error.message)))
-      ) {
-        return
+      const normalized = engineError(error)
+      if (isKernelRpcTimeoutError(normalized) && this.host.isCurrent(client)) {
+        this.host.reconnectOnWedged(client, 'approval_respond_timeout')
       }
-      throw error
+      const outcome = this.classifyApprovalError(normalized, client)
+      if (outcome) return outcome
+      throw normalized
     }
   }
 
@@ -353,20 +493,56 @@ export class KernelRoutedSessionDriver implements RoutedSessionDriver {
     if (this.binding.disposed) return
     this.binding.disposed = true
     try {
-      await this.request('session.close', {})
+      const client = this.host.currentConnection()?.client
+      if (client && this.host.isCurrent(client)) {
+        const reqOptions = this.requestOptions('session.close')
+        try {
+          await (reqOptions !== undefined
+            ? client.request(
+                'session.close',
+                {},
+                { sessionId: this.binding.kernelSessionId },
+                reqOptions
+              )
+            : client.request('session.close', {}, { sessionId: this.binding.kernelSessionId }))
+        } catch (error) {
+          throw engineError(error)
+        }
+      }
     } finally {
+      this.host.settleSessionWaiters(this.binding.kernelSessionId, {
+        status: 'unknown',
+        detail: 'Kernel session closed.'
+      })
       this.factory.removeBinding(this.binding)
     }
   }
 
-  private async client(): Promise<KernelSessionClient> {
+  private async client(signal?: AbortSignal): Promise<KernelSessionClient> {
     if (this.interrupted) throw this.interrupted
-    return this.host.client(this.binding.params, new AbortController().signal)
+    return this.host.client(this.binding.params, signal ?? new AbortController().signal)
   }
 
-  private async request(method: string, params: JsonValue): Promise<JsonValue> {
+  private requestOptions(
+    method: string,
+    options?: KernelRequestOptions
+  ): KernelRequestOptions | undefined {
+    const timeoutMs = options?.timeoutMs ?? this.factory.rpcTimeoutMs(method)
+    const signal = options?.signal
+    if (timeoutMs === undefined && signal === undefined) return undefined
+    return {
+      ...(timeoutMs === undefined ? {} : { timeoutMs }),
+      ...(signal === undefined ? {} : { signal })
+    }
+  }
+
+  private async request(
+    method: string,
+    params: JsonValue,
+    options?: KernelRequestOptions
+  ): Promise<JsonValue> {
     try {
-      const client = await this.client()
+      const client = await this.client(options?.signal)
       if (
         requiresPlanExecutionV2(method, params) &&
         (this.host.currentConnection()?.greeting.protocol.minor ?? 0) <
@@ -378,16 +554,25 @@ export class KernelRoutedSessionDriver implements RoutedSessionDriver {
           { reason: 'kernel_plan_v2_protocol_upgrade_required', action: 'reopen' }
         )
       }
-      return await client.request(method, params, {
-        sessionId: this.binding.kernelSessionId
-      })
+      const reqOptions = this.requestOptions(method, options)
+      return await (reqOptions !== undefined
+        ? client.request(method, params, { sessionId: this.binding.kernelSessionId }, reqOptions)
+        : client.request(method, params, { sessionId: this.binding.kernelSessionId }))
     } catch (error) {
       throw engineError(error)
     }
   }
 
   private async refreshState(): Promise<WorkerSessionState> {
-    return this.applyState(await this.request('session.snapshot', {}))
+    const maxWaiterSeq = this.host.currentWaiterSeq()
+    const snapshot = await this.request('session.snapshot', {})
+    const kernelInstanceId = this.kernelInstanceId()
+    this.host.settleRunFromSnapshot(snapshot, {
+      sessionId: this.binding.kernelSessionId,
+      ...(kernelInstanceId ? { kernelInstanceId } : {}),
+      maxWaiterSeq
+    })
+    return this.applyState(snapshot)
   }
 
   private applyState(value: unknown): WorkerSessionState {

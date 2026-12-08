@@ -23,11 +23,16 @@ import type {
 } from './types'
 import type { RoutedSessionSink } from './session-routing-engine'
 import {
+  KERNEL_RPC_ABORTED_REASON,
+  KERNEL_RPC_TIMEOUT_REASON,
   KernelClientError,
   type KernelHostRequestContext,
-  type KernelProtocolClient
+  type KernelProtocolClient,
+  type KernelRequestOptions
 } from './kernel-client'
 import { phiOnlySessionPath } from '../session/sessions'
+import type { PhiSessionManifest } from '../session/session-store'
+import type { KernelRuntimeRef } from '../session/runtime-reference'
 import { buildCapabilityCatalogSnapshot } from './in-process/capability-prerouter'
 import type { KernelHistoryPlan } from './kernel-history'
 
@@ -37,13 +42,259 @@ export function jsonSafeResourceSnapshot<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T
 }
 
+export interface KernelRpcTimeouts {
+  /** Short budget for control and recovery RPCs (subscribe, snapshot, approval, abort, etc.). */
+  readonly controlMs?: number
+  /** Medium budget for session open/create/adopt/fork/compact and prompt acceptance. */
+  readonly sessionLifecycleMs?: number
+}
+
+export const DEFAULT_KERNEL_RPC_TIMEOUTS: Required<KernelRpcTimeouts> = {
+  controlMs: 20_000,
+  sessionLifecycleMs: 90_000
+}
+
+const LONG_WAIT_RPC_METHODS = new Set<string>(['agentRuns.wait'])
+
+const SESSION_LIFECYCLE_RPC_METHODS = new Set<string>([
+  'session.create',
+  'session.open',
+  'session.adopt',
+  'session.fork',
+  'session.compact',
+  'session.prompt',
+  'resources.reload'
+])
+
+const POSITIVE_TIMEOUT = (value: number | undefined, fallback: number): number =>
+  typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : fallback
+
+export function resolveKernelRpcTimeouts(
+  overrides?: KernelRpcTimeouts
+): Required<KernelRpcTimeouts> {
+  return {
+    controlMs: POSITIVE_TIMEOUT(overrides?.controlMs, DEFAULT_KERNEL_RPC_TIMEOUTS.controlMs),
+    sessionLifecycleMs: POSITIVE_TIMEOUT(
+      overrides?.sessionLifecycleMs,
+      DEFAULT_KERNEL_RPC_TIMEOUTS.sessionLifecycleMs
+    )
+  }
+}
+
+/**
+ * Tiered machine RPC budgets by method category:
+ * - Explicit long-wait RPCs (`agentRuns.wait`) return `undefined` (governed by params/signal).
+ * - Session lifecycle / compaction / prompt acceptance use the medium lifecycle budget.
+ * - Control and recovery RPCs (`events.subscribe`, `session.snapshot`, `approval.respond`, etc.)
+ *   use the short control budget.
+ */
+export function kernelRpcTimeoutMs(
+  method: string,
+  overrides?: KernelRpcTimeouts
+): number | undefined {
+  if (LONG_WAIT_RPC_METHODS.has(method)) return undefined
+  const timeouts = resolveKernelRpcTimeouts(overrides)
+  if (SESSION_LIFECYCLE_RPC_METHODS.has(method)) return timeouts.sessionLifecycleMs
+  return timeouts.controlMs
+}
+
+export function kernelRequestOptions(
+  method: string,
+  overrides?: KernelRpcTimeouts,
+  signal?: AbortSignal
+): KernelRequestOptions | undefined {
+  const timeoutMs = kernelRpcTimeoutMs(method, overrides)
+  return timeoutMs === undefined && signal === undefined ? undefined : { timeoutMs, signal }
+}
+
+export const DEFAULT_SNAPSHOT_BUSY_RETRY_BACKOFF_MS: readonly number[] = [50, 100, 200]
+
+export function isSessionBusyError(error: unknown): boolean {
+  return (
+    (error instanceof KernelClientError || error instanceof KernelEngineError) &&
+    error.code === 'SESSION_BUSY'
+  )
+}
+
+function awaitWithAbortSignal<T>(
+  signal: AbortSignal,
+  operation: (signal: AbortSignal) => Promise<T>
+): Promise<T> {
+  if (signal.aborted) return Promise.reject(signal.reason)
+  return new Promise<T>((resolve, reject) => {
+    let settled = false
+    const onAbort = (): void => {
+      if (settled) return
+      settled = true
+      reject(signal.reason)
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    let pending: Promise<T>
+    try {
+      pending = Promise.resolve(operation(signal))
+    } catch (error) {
+      settled = true
+      signal.removeEventListener('abort', onAbort)
+      reject(error)
+      return
+    }
+    pending.then(
+      (value) => {
+        if (settled) return
+        settled = true
+        signal.removeEventListener('abort', onAbort)
+        resolve(value)
+      },
+      (error) => {
+        if (settled) return
+        settled = true
+        signal.removeEventListener('abort', onAbort)
+        reject(error)
+      }
+    )
+  })
+}
+
+export async function withRecoveryTimeoutSignal<T>(
+  timeoutMs: number | undefined,
+  parentSignal: AbortSignal | undefined,
+  operation: (signal: AbortSignal) => Promise<T>
+): Promise<T> {
+  parentSignal?.throwIfAborted()
+  const controller = new AbortController()
+  const onParentAbort = (): void => {
+    controller.abort(parentSignal?.reason ?? new Error('Kernel recovery aborted.'))
+  }
+  parentSignal?.addEventListener('abort', onParentAbort, { once: true })
+  let timer: ReturnType<typeof setTimeout> | undefined
+  if (timeoutMs !== undefined && Number.isFinite(timeoutMs) && timeoutMs > 0) {
+    timer = setTimeout(() => {
+      controller.abort(
+        new KernelEngineError(
+          'INTERNAL',
+          `Kernel session resource sync timed out after ${timeoutMs}ms.`,
+          { reason: KERNEL_RPC_TIMEOUT_REASON, method: 'syncSessionResources', timeoutMs }
+        )
+      )
+    }, timeoutMs)
+    timer.unref?.()
+  }
+  try {
+    return await awaitWithAbortSignal(controller.signal, operation)
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+    parentSignal?.removeEventListener('abort', onParentAbort)
+  }
+}
+
+async function sleepForClient(
+  isCurrent: () => boolean,
+  client: KernelSessionClient,
+  ms: number,
+  signal: AbortSignal | undefined,
+  sleep: (ms: number, signal: AbortSignal) => Promise<void>
+): Promise<void> {
+  if (!isCurrent()) {
+    throw new KernelEngineError('INTERNAL', 'Kernel connection closed during snapshot retry.')
+  }
+  if (signal?.aborted) throw signal.reason
+  const controller = new AbortController()
+  const onAbort = (): void => {
+    controller.abort(signal?.reason ?? new Error('Kernel recovery aborted.'))
+  }
+  const removeClose = client.onClose(() => {
+    controller.abort(
+      new KernelEngineError('INTERNAL', 'Kernel transport closed during snapshot retry.')
+    )
+  })
+  signal?.addEventListener('abort', onAbort, { once: true })
+  try {
+    await sleep(ms, controller.signal)
+  } finally {
+    removeClose()
+    signal?.removeEventListener('abort', onAbort)
+  }
+  if (!isCurrent()) {
+    throw new KernelEngineError('INTERNAL', 'Kernel connection changed during snapshot retry.')
+  }
+  signal?.throwIfAborted()
+}
+
+export async function snapshotSameInstanceWithRetry(input: {
+  readonly isCurrent: () => boolean
+  readonly client: KernelSessionClient
+  readonly kernelSessionId: string
+  readonly signal?: AbortSignal
+  readonly rpcTimeouts?: KernelRpcTimeouts
+  readonly backoffMs?: readonly number[]
+  readonly sleep?: (ms: number, signal: AbortSignal) => Promise<void>
+}): Promise<JsonValue | undefined> {
+  const backoffMs = input.backoffMs ?? DEFAULT_SNAPSHOT_BUSY_RETRY_BACKOFF_MS
+  const sleep = input.sleep ?? abortableSleep
+  const maxAttempts = backoffMs.length + 1
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    if (!input.isCurrent()) {
+      throw new KernelEngineError('INTERNAL', 'Kernel connection changed during recovery.')
+    }
+    input.signal?.throwIfAborted()
+    try {
+      return await input.client.request(
+        'session.snapshot',
+        {},
+        { sessionId: input.kernelSessionId },
+        kernelRequestOptions('session.snapshot', input.rpcTimeouts, input.signal)
+      )
+    } catch (error) {
+      if (
+        !input.isCurrent() ||
+        input.signal?.aborted ||
+        isKernelRpcTimeoutError(error) ||
+        isKernelRpcAbortedError(error)
+      ) {
+        throw error
+      }
+      if (!isSessionBusyError(error) || attempt >= maxAttempts - 1) {
+        return undefined
+      }
+      await sleepForClient(
+        input.isCurrent,
+        input.client,
+        backoffMs[attempt] ?? 0,
+        input.signal,
+        sleep
+      )
+    }
+  }
+  return undefined
+}
+
+export function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.reject(signal.reason)
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = (): void => {
+      clearTimeout(timer)
+      reject(signal.reason)
+    }
+    const timer = setTimeout(
+      () => {
+        signal.removeEventListener('abort', onAbort)
+        resolve()
+      },
+      Math.max(0, ms)
+    )
+    timer.unref?.()
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
 export interface KernelSessionClient {
   request(
     method: Exclude<KernelV1Method, 'kernel.hello'> | string,
     params: JsonValue,
-    context?: { sessionId?: string; runId?: string }
+    context?: { sessionId?: string; runId?: string },
+    options?: KernelRequestOptions
   ): Promise<JsonValue>
-  subscribe(afterSeq?: number): Promise<JsonValue>
+  subscribe(afterSeq?: number, options?: KernelRequestOptions): Promise<JsonValue>
   onEvent(listener: (event: KernelEventFrame) => void): () => void
   onClose(listener: () => void): () => void
   registerHostHandler(
@@ -94,6 +345,23 @@ export interface KernelSessionFactoryOptions {
     snapshot?: PlanRunTimelineSnapshot
   ) => void
   readonly hostCapabilities?: readonly string[]
+  readonly rpcTimeouts?: KernelRpcTimeouts
+  readonly reconnectMaxAttempts?: number
+  readonly reconnectBackoffMs?: readonly number[]
+  readonly snapshotBusyRetryBackoffMs?: readonly number[]
+  readonly earlyCompletionLimit?: number
+  readonly sleep?: (ms: number, signal: AbortSignal) => Promise<void>
+  readonly onBindingRegistered?: (binding: {
+    readonly hostKey: string
+    readonly kernelSessionId: string
+    readonly logicalSessionId: string
+    readonly params: PhiSessionCreateParams
+  }) => void
+  readonly onBindingRemoved?: (binding: {
+    readonly hostKey: string
+    readonly kernelSessionId: string
+    readonly logicalSessionId: string
+  }) => void
   readonly configureClient?: (
     client: KernelSessionClient,
     context: {
@@ -111,6 +379,19 @@ export interface KernelSessionFactoryOptions {
         signal: AbortSignal,
         options?: { reloadAgents?: boolean }
       ): Promise<void>
+      observeHostBindings?(observer: {
+        onBindingRegistered?: (binding: {
+          readonly hostKey: string
+          readonly kernelSessionId: string
+          readonly logicalSessionId: string
+          readonly params: PhiSessionCreateParams
+        }) => void
+        onBindingRemoved?: (binding: {
+          readonly hostKey: string
+          readonly kernelSessionId: string
+          readonly logicalSessionId: string
+        }) => void
+      }): void
     }
   ) => void | (() => void)
 }
@@ -128,12 +409,16 @@ export type SessionBinding = {
   readonly resources: JsonValue
   readonly sessionFile?: string
   readonly sink: RoutedSessionSink
+  kernelInstanceId?: string
   model?: RuntimeModel
   state: WorkerSessionState
   disposed: boolean
   activeAgentRuns: number
   readonly activeAgentRunOwners: Map<string, string>
+  readonly runIdMap?: Map<string, string>
+  pendingHostRunId?: string
   enabledSkillNames?: string[]
+  onInterrupt?: (error: Error) => void
 }
 
 export type PendingRun = {
@@ -180,6 +465,16 @@ export function engineError(error: unknown): Error {
     return new KernelEngineError(error.code, error.message, error.detail)
   }
   return errorFrom(error)
+}
+
+export function isKernelRpcTimeoutError(error: unknown): boolean {
+  if (!(error instanceof KernelClientError || error instanceof KernelEngineError)) return false
+  return record(error.detail)?.reason === KERNEL_RPC_TIMEOUT_REASON
+}
+
+export function isKernelRpcAbortedError(error: unknown): boolean {
+  if (!(error instanceof KernelClientError || error instanceof KernelEngineError)) return false
+  return error.code === 'CANCELLED' && record(error.detail)?.reason === KERNEL_RPC_ABORTED_REASON
 }
 
 export function promptWireOptions(raw: Record<string, unknown> | undefined): JsonValue {
@@ -320,14 +615,21 @@ export function stateFromKernel(
   }
 }
 
+export type ProjectedToolApprovalRequest = ToolApprovalRequest & {
+  runId?: string
+}
+
 export function approvalFromEvent(
-  payload: Record<string, JsonValue>
-): ToolApprovalRequest | undefined {
+  payload: Record<string, JsonValue>,
+  eventRunId?: string
+): ProjectedToolApprovalRequest | undefined {
   const requestId = stringValue(payload.approvalId)
   if (!requestId) return undefined
   const input = record(payload.input)
+  const runId = stringValue(eventRunId)
   return {
     requestId,
+    ...(runId ? { runId } : {}),
     ...(stringValue(payload.toolCallId) ? { toolCallId: String(payload.toolCallId) } : {}),
     ...(stringValue(payload.toolName) ? { toolName: String(payload.toolName) } : {}),
     ...(input ? { input: structuredClone(input) } : {}),
@@ -346,4 +648,75 @@ void _kernelClientCompatibility
 export type KernelHostHandlerEntry = {
   readonly method: string
   readonly handler: PhiHostRequestHandler
+}
+
+export type LocalKernelRuntimeRef = Omit<KernelRuntimeRef, 'host'> & {
+  host: { kind: 'local'; agentDir: string }
+}
+
+export function kernelForkSourceParams(
+  phiSessionId: string,
+  path: string,
+  manifest: PhiSessionManifest,
+  reference: LocalKernelRuntimeRef
+): PhiSessionCreateParams {
+  return {
+    sessionId: phiSessionId,
+    phiSessionId,
+    cwd: manifest.cwd,
+    agentDir: reference.host.agentDir,
+    ...(manifest.model
+      ? {
+          model: {
+            provider: manifest.model.providerId,
+            id: manifest.model.modelId,
+            name: manifest.model.modelId,
+            reasoning: false
+          }
+        }
+      : {}),
+    ...(manifest.thinkingLevel ? { thinkingLevel: manifest.thinkingLevel } : {}),
+    ...(manifest.autoCompaction ? { autoCompaction: manifest.autoCompaction } : {}),
+    sessionManager: { kind: 'open', cwd: manifest.cwd, path },
+    enableToolApproval: manifest.permissionMode === 'ask',
+    ...(manifest.workMode ? { workMode: manifest.workMode } : {})
+  }
+}
+
+export function rewriteLegacyHostParams(
+  params: JsonValue,
+  binding: Pick<SessionBinding, 'kernelSessionId' | 'logicalSessionId' | 'params'>
+): JsonValue {
+  const source = record(params)
+  if (!source) return params
+  const next: Record<string, JsonValue> = structuredClone(source)
+  for (const key of ['runtimeSessionId', 'originSessionId']) {
+    if (next[key] === binding.kernelSessionId) next[key] = binding.logicalSessionId
+  }
+  if (binding.params.remoteProject) {
+    next.remoteSessionId ??= binding.params.remoteProject.phiSessionId
+    next.projectId ??= binding.params.remoteProject.projectId
+  }
+  const nested = record(next.source)
+  if (nested?.sessionId === binding.kernelSessionId) {
+    next.source = { ...nested, sessionId: binding.logicalSessionId }
+  }
+  return next
+}
+
+export function assertKernelConnectionIdentity(
+  params: PhiSessionCreateParams,
+  connection: KernelSessionConnection
+): void {
+  const runtime = connection.greeting.runtime
+  if (!runtime) return
+  if (!params.remoteProject && runtime.agentDir !== params.agentDir) {
+    throw new KernelEngineError('STALE_GENERATION', 'Local kernel agent directory changed.')
+  }
+  if (params.remoteProject && (!runtime.home || !runtime.agentDir)) {
+    throw new KernelEngineError('STALE_GENERATION', 'Remote kernel identity is incomplete.')
+  }
+  if (params.remoteProject && !connection.runtimeRoot) {
+    throw new KernelEngineError('STALE_GENERATION', 'Remote kernel runtime root is missing.')
+  }
 }

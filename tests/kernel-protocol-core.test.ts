@@ -838,7 +838,10 @@ test('a pending handler does not block later requests on the same connection', a
     (frame) => frame.kind === 'response' && frame.id === 'fast-snapshot'
   )
   assert.equal(snapshot.kind, 'response')
-  assert.deepEqual(responseResult(snapshot), snapshotResult('session-1'))
+  assert.deepEqual(responseResult(snapshot), {
+    ...snapshotResult('session-1'),
+    pendingApprovalIds: []
+  })
   assert.equal(
     transport.sent
       .map(decode)
@@ -890,7 +893,10 @@ test('a handler can await a host response delivered on the same connection', asy
     (frame) => frame.kind === 'response' && frame.id === 'snapshot-via-host'
   )
   assert.equal(response.kind, 'response')
-  assert.deepEqual(responseResult(response), snapshotResult('session-from-host'))
+  assert.deepEqual(responseResult(response), {
+    ...snapshotResult('session-from-host'),
+    pendingApprovalIds: []
+  })
 })
 
 test('back-to-back hello and business frames observe the negotiated generation in order', async () => {
@@ -921,7 +927,10 @@ test('back-to-back hello and business frames observe the negotiated generation i
   assert.equal(greeting.kind, 'response')
   assert.equal(snapshot.kind, 'response')
   assert.equal(greeting.ok, true)
-  assert.deepEqual(responseResult(snapshot), snapshotResult('session-1'))
+  assert.deepEqual(responseResult(snapshot), {
+    ...snapshotResult('session-1'),
+    pendingApprovalIds: []
+  })
 })
 
 test('event sequence and bounded replay are ordered without re-executing a handler', async () => {

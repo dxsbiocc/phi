@@ -15,6 +15,7 @@ import { getPhiEngine, getPhiEngineBridge, type PhiEngineBridge } from './engine
 import { buildCapabilityCatalogSnapshot } from './engine/in-process/capability-prerouter'
 import {
   jsonSafeResourceSnapshot,
+  kernelRpcTimeoutMs,
   type KernelSessionConnection,
   type KernelSessionLaunchContext,
   type KernelSessionLauncher
@@ -369,24 +370,31 @@ function buildRemoteKernelConnection(input: {
   proxy: RemoteModelProxy
   remote: NonNullable<PhiSessionCreateParams['remoteProject']>
   binding: ReturnType<typeof resolveRemoteWorkspaceHostBinding>
+  resolveBinding: typeof resolveRemoteWorkspaceHostBinding
   session: RemoteTarget['session']
   runtimeRoot: string
-  ensureWorkspace: (signal: AbortSignal) => Promise<Awaited<ReturnType<typeof openRemoteRuntimeWorkspace>>>
+  ensureWorkspace: (
+    signal: AbortSignal
+  ) => Promise<Awaited<ReturnType<typeof openRemoteRuntimeWorkspace>>>
   closeWorkspace: () => Promise<void> | undefined
   active: Set<() => Promise<void>>
   notifySkillSync: ReturnType<typeof createRemoteSkillSyncNotifier>
   signal: AbortSignal
 }): KernelSessionConnection {
-  const close = async (): Promise<void> => {
-    input.active.delete(close)
-    await Promise.allSettled([
-      input.launched.close(),
-      input.proxy.tunnel.close(),
-      input.proxy.cursorTunnel?.close(),
-      input.proxy.gateway.close(),
-      input.session.close(),
-      input.closeWorkspace()
-    ])
+  let closing: Promise<void> | undefined
+  const close = (): Promise<void> => {
+    closing ??= (async () => {
+      input.active.delete(close)
+      await Promise.allSettled([
+        input.launched.close(),
+        input.proxy.tunnel.close(),
+        input.proxy.cursorTunnel?.close(),
+        input.proxy.gateway.close(),
+        input.session.close(),
+        input.closeWorkspace()
+      ])
+    })()
+    return closing
   }
   input.active.add(close)
   // A dropped forward or lease would leave the kernel calling a dead port; ending the connection
@@ -396,24 +404,35 @@ function buildRemoteKernelConnection(input: {
     input.proxy.cursorTunnel?.closed,
     input.proxy.gateway.closed
   ]) {
-    void ended?.then(() => input.launched.close()).catch(() => undefined)
+    void ended?.then(() => close()).catch(() => undefined)
   }
   return {
     client: input.launched.client,
     greeting: input.launched.greeting,
     configuredBeforeHello: true,
     runtimeRoot: input.runtimeRoot,
-    planHistory: async (candidate) =>
-      remoteHistoryPlan(
+    planHistory: async (candidate) => {
+      const remote = candidate.remoteProject ?? input.remote
+      const binding =
+        candidate.remoteProject &&
+        (candidate.remoteProject.projectId !== input.remote.projectId ||
+          candidate.remoteProject.phiSessionId !== input.remote.phiSessionId)
+          ? input.resolveBinding({
+              sessionId: remote.phiSessionId,
+              projectId: remote.projectId
+            })
+          : input.binding
+      return remoteHistoryPlan(
         {
-          remote: input.remote,
-          binding: input.binding,
+          remote,
+          binding,
           workspace: await input.ensureWorkspace(input.signal),
           session: input.session
         },
         input.signal,
         candidate
-      ),
+      )
+    },
     syncSessionResources: async (sessionId, candidate, syncSignal, syncOptions) => {
       const workspace = await input.ensureWorkspace(syncSignal)
       const remote = candidate.remoteProject ?? input.remote
@@ -465,7 +484,11 @@ function buildRemoteKernelConnection(input: {
             ...(reloadedAgents !== undefined ? { phiAgents: reloadedAgents } : {}),
             ...(capabilityCatalog !== undefined ? { capabilityCatalog } : {})
           },
-          { sessionId }
+          { sessionId },
+          {
+            timeoutMs: kernelRpcTimeoutMs('resources.reload'),
+            signal: syncSignal
+          }
         )
       }
       syncSignal.throwIfAborted()
@@ -582,14 +605,14 @@ async function launchAppRemoteKernel(input: {
       })
       let lazyWorkspace: Awaited<ReturnType<typeof openRemoteRuntimeWorkspace>> | undefined
       let lazyWorkspacePromise:
-        | Promise<Awaited<ReturnType<typeof openRemoteRuntimeWorkspace>>>
-        | undefined
+        Promise<Awaited<ReturnType<typeof openRemoteRuntimeWorkspace>>> | undefined
       let connectionClosed = false
       return buildRemoteKernelConnection({
         launched: fast.launched,
         proxy: fast.proxy,
         remote: fast.remote,
         binding: fast.binding,
+        resolveBinding: input.dependencies.resolveBinding ?? resolveRemoteWorkspaceHostBinding,
         session: fast.session,
         runtimeRoot: cached.runtimeRoot,
         ensureWorkspace: async (syncSignal) => {
@@ -685,6 +708,7 @@ async function launchAppRemoteKernel(input: {
       proxy,
       remote: target.remote,
       binding: target.binding,
+      resolveBinding: input.dependencies.resolveBinding ?? resolveRemoteWorkspaceHostBinding,
       session: target.session,
       runtimeRoot: launched.deployment.runtimeRoot,
       ensureWorkspace: async () => target.workspace,

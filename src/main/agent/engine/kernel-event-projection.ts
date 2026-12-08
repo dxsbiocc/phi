@@ -11,6 +11,7 @@ import {
 } from '../../../shared/planRunTypes'
 import { validatePlanRunState } from '../plan/model/plan-run-state'
 import { researchPlanPause } from '../plan/research-plan-pause'
+import { writeAppLog } from '../app-logger'
 import { phiEventFromWire } from './events'
 import type { PhiAgentEvent } from './types'
 import {
@@ -121,6 +122,45 @@ function projectPlanRunEvent(
   if (deliveryReplay !== true) binding.sink.event({ type, ...rendererPayload } as PhiAgentEvent)
 }
 
+function rememberMappedRunId(
+  binding: SessionBinding,
+  kernelRunId: string,
+  hostRunId: string
+): void {
+  if (!binding.runIdMap) return
+  binding.runIdMap.set(kernelRunId, hostRunId)
+  if (binding.runIdMap.size > 64) {
+    const oldest = binding.runIdMap.keys().next().value
+    if (oldest !== undefined) binding.runIdMap.delete(oldest)
+  }
+}
+
+function resolveApprovalRunId(
+  binding: SessionBinding,
+  payload: Record<string, JsonValue>,
+  eventRunId: string | undefined
+): string | undefined {
+  if (eventRunId === undefined) return undefined
+  const known = binding.runIdMap?.get(eventRunId)
+  if (known) return known
+  const isSubagent = Boolean(stringValue(payload.agentRunId))
+  if (!isSubagent && binding.pendingHostRunId) {
+    const claimedByDifferentRun =
+      binding.runIdMap !== undefined &&
+      [...binding.runIdMap.entries()].some(
+        ([kernelRunId, hostRunId]) =>
+          hostRunId === binding.pendingHostRunId && kernelRunId !== eventRunId
+      )
+    if (!claimedByDifferentRun) {
+      const hostRunId = binding.pendingHostRunId
+      rememberMappedRunId(binding, eventRunId, hostRunId)
+      binding.pendingHostRunId = undefined
+      return hostRunId
+    }
+  }
+  return eventRunId
+}
+
 export function projectKernelEvent(
   binding: SessionBinding,
   event: KernelEventFrame,
@@ -144,8 +184,25 @@ export function projectKernelEvent(
     return
   }
   if (event.type === 'approval.requested' && payload) {
-    const approval = approvalFromEvent(payload)
-    if (approval) binding.sink.approval?.(approval)
+    const mappedRunId = resolveApprovalRunId(binding, payload, event.runId)
+    const rawApproval = approvalFromEvent(payload, mappedRunId)
+    const approval = rawApproval
+      ? { ...rawApproval, kernelSessionId: binding.kernelSessionId }
+      : undefined
+    if (approval) {
+      writeAppLog({
+        event: 'approval_projected',
+        sessionId: phiSessionIdForBinding(binding),
+        ...(approval.runId ? { runId: approval.runId } : {}),
+        metadata: {
+          approvalId: approval.requestId,
+          stage: 'projected',
+          ...(approval.toolCallId ? { toolCallId: approval.toolCallId } : {}),
+          ...(approval.agentRunId ? { agentRunId: approval.agentRunId } : {})
+        }
+      })
+      binding.sink.approval?.(approval)
+    }
     return
   }
   if (event.type === 'agentRun.started') {

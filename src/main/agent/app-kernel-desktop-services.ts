@@ -18,9 +18,15 @@ import {
   createDesktopMcpHostBrokerState,
   DESKTOP_MCP_HOST_CAPABILITIES,
   NO_DESKTOP_MCP_SERVERS,
-  registerDesktopMcpHostBroker
+  registerDesktopMcpHostBroker,
+  type DesktopMcpBrokerSessionMetadata
 } from './engine/kernel-host/desktop-mcp-broker'
+import {
+  sharedDesktopMcpApprovalGate,
+  type DesktopMcpApprovalGate
+} from './engine/kernel-host/desktop-mcp-approval-gate'
 import type { DesktopMcpAdapter, DesktopMcpOptions } from './engine/rpc/desktop-mcp-types'
+import { getProject } from './projects'
 import { findPhiSessionById } from './session/session-store'
 import { buildProjectMemoryPromptBlock } from './memory/project-memory-files'
 import type {
@@ -42,8 +48,16 @@ class DesktopSessionResolver {
     return value
   }
 
+  find(kernelSessionId: string): ResolvedSession | undefined {
+    return this.session(kernelSessionId) ?? this.resolved.get(kernelSessionId)
+  }
+
+  evict(kernelSessionId: string): void {
+    this.resolved.delete(kernelSessionId)
+  }
+
   known(kernelSessionId: string): ResolvedSession {
-    const value = this.resolved.get(kernelSessionId) ?? this.session(kernelSessionId)
+    const value = this.find(kernelSessionId)
     if (!value) throw new Error('Desktop kernel session is unavailable.')
     return value
   }
@@ -249,7 +263,8 @@ export class AppKernelDesktopServices {
 
   constructor(
     private readonly options: AppRemoteSessionRoutingOptions,
-    private readonly bridge: PhiEngineBridge
+    private readonly bridge: PhiEngineBridge,
+    private readonly approvalGate: DesktopMcpApprovalGate = sharedDesktopMcpApprovalGate
   ) {
     this.scopes = new KernelMemoryScopes(bridge)
   }
@@ -287,6 +302,9 @@ export class AppKernelDesktopServices {
     mcpRef.current = registerDesktopMcpHostBroker(client as unknown as KernelProtocolClient, {
       state: this.mcpState,
       retainStateOnClose: true,
+      approvalGate: this.approvalGate,
+      describeSession: (kernelSessionId) =>
+        this.describeDesktopMcpSession(resolver, kernelSessionId),
       onSessionClosed: (kernelSessionId) => this.evictDesktopMcpResources(kernelSessionId),
       resolve: (input) => this.resolveDesktopMcp(resolver, input),
       createAdapter: async (mcpOptions) => {
@@ -296,12 +314,75 @@ export class AppKernelDesktopServices {
         return adapter
       }
     })
+    context.observeHostBindings?.({
+      onBindingRegistered: (binding) => {
+        resolver.session(binding.kernelSessionId)
+        const meta = this.describeDesktopMcpSessionFromValue(
+          resolver,
+          binding.kernelSessionId,
+          binding
+        )
+        this.approvalGate.updateSessionMetadata(binding.kernelSessionId, meta)
+      },
+      onBindingRemoved: (binding) => {
+        resolver.evict(binding.kernelSessionId)
+        void this.disposeSession(binding.kernelSessionId).catch(() => undefined)
+      }
+    })
     return () => {
       void Promise.allSettled([broker.close(), mcpRef.current?.close()])
     }
   }
 
+  async disposeSession(kernelSessionId: string): Promise<void> {
+    this.approvalGate.unregisterSession(kernelSessionId)
+    const current = this.mcpState.owned.get(kernelSessionId)
+    if (current) {
+      this.mcpState.owned.delete(kernelSessionId)
+      for (const controller of current.calls.values()) controller.abort(new Error('MCP closed'))
+      current.calls.clear()
+      current.seenCalls.clear()
+      current.adapter.retire(new Error('Kernel session closed'))
+      await current.adapter.close().catch(() => undefined)
+    }
+    await this.evictDesktopMcpResources(kernelSessionId)
+  }
+
+  private describeDesktopMcpSession(
+    resolver: DesktopSessionResolver,
+    kernelSessionId: string
+  ): DesktopMcpBrokerSessionMetadata | undefined {
+    const value = resolver.find(kernelSessionId)
+    if (!value) return undefined
+    return this.describeDesktopMcpSessionFromValue(resolver, kernelSessionId, value)
+  }
+
+  private describeDesktopMcpSessionFromValue(
+    resolver: DesktopSessionResolver,
+    kernelSessionId: string,
+    value: Pick<ResolvedSession, 'logicalSessionId' | 'params'>
+  ): DesktopMcpBrokerSessionMetadata {
+    const phiSessionId = value.params.phiSessionId ?? value.params.remoteProject?.phiSessionId
+    return {
+      logicalSessionId: value.logicalSessionId,
+      ...(phiSessionId ? { phiSessionId } : {}),
+      cwd: value.params.cwd,
+      approvalEnabled: value.params.enableToolApproval !== false,
+      resolvePermissionMode: () => {
+        const live = resolver.find(kernelSessionId) ?? value
+        const livePhiSessionId = live.params.phiSessionId ?? live.params.remoteProject?.phiSessionId
+        const liveProjectId = live.params.remoteProject?.projectId
+        if (livePhiSessionId) {
+          const manifest = findPhiSessionById(livePhiSessionId, { requireRegistryDirectory: true })
+          return manifest?.permissionMode
+        }
+        return liveProjectId ? getProject(liveProjectId)?.permissionMode : undefined
+      }
+    }
+  }
+
   private async evictDesktopMcpResources(kernelSessionId: string): Promise<void> {
+    this.approvalGate.unregisterSession(kernelSessionId)
     this.pendingMcpAdapters.delete(kernelSessionId)
     const resources = this.mcpResources.get(kernelSessionId)
     if (!resources) return
@@ -312,7 +393,7 @@ export class AppKernelDesktopServices {
   async close(): Promise<void> {
     await Promise.allSettled([
       this.scopes.close(),
-      closeDesktopMcpHostBrokerState(this.mcpState),
+      closeDesktopMcpHostBrokerState(this.mcpState, this.approvalGate),
       ...[...this.mcpResources.values()].map((resources) => resources.close?.())
     ])
     this.mcpResources.clear()

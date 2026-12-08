@@ -1,6 +1,7 @@
 import { IPC } from '../../shared/ipcChannels'
 import { createHash, randomUUID } from 'node:crypto'
 import { BrowserWindow } from 'electron'
+import { writeAppLog } from './app-logger'
 import type { InlineExtension } from './runtime/runtime-adapter'
 import { planModeToolDecision } from './engine/phi-extension'
 import { classifyXdevCall } from './engine/phi-extension/lib/rpc-xdev'
@@ -57,7 +58,16 @@ interface CreateApprovalExtensionOptions {
   signal?: AbortSignal
   shouldGate?: () => boolean
   getWindow?: () => ApprovalWindow | null
-  getContext?: (event: { agentRunId?: string }) => ToolApprovalContext | null
+  getContext?: (event: {
+    approvalId?: string
+    agentRunId?: string
+    runId?: string
+  }) => ToolApprovalContext | null
+  validateRequest?: (event: {
+    approvalId?: string
+    agentRunId?: string
+    runId?: string
+  }) => { valid: true } | { valid: false; reason: string }
   /**
    * Extra gate for tools the host classifies per call (`skill_run`, script tools).
    * `exec` and `write` are approved like `bash`. `read` and `undefined` leave the
@@ -65,10 +75,16 @@ interface CreateApprovalExtensionOptions {
    */
   classifyTool?: (
     toolName: string,
-    input: Record<string, unknown>
+    input: Record<string, unknown>,
+    meta?: { readonly kernelSessionId?: string }
   ) => 'exec' | 'read' | 'write' | undefined
   onApprovalRequested?: (request: ToolApprovalRequest) => void
-  onApprovalResolved?: (request: ToolApprovalRequest, approved: boolean) => void
+  onApprovalResolved?: (
+    request: ToolApprovalRequest,
+    approved: boolean,
+    input?: Record<string, unknown>,
+    meta?: { readonly kernelSessionId?: string }
+  ) => void
   onApprovalCancelled?: (request: ToolApprovalRequest) => void
 }
 
@@ -78,6 +94,7 @@ interface PendingApproval {
   responder: unknown
   detachWindow: () => void
   settle: (decision: ApprovalDecision) => void
+  promise: Promise<ApprovalDecision>
 }
 
 export interface ToolApprovalContext {
@@ -279,12 +296,14 @@ export function resolveToolApproval(
 }
 
 export function cancelToolApprovals(scope?: {
+  requestId?: string
   sessionId?: string
   runId?: string
   toolCallId?: string
 }): ToolApprovalRequest[] {
   const cancelled: ToolApprovalRequest[] = []
   for (const pending of [...pendingApprovals.values()]) {
+    if (scope?.requestId && pending.request.requestId !== scope.requestId) continue
     if (scope?.sessionId && pending.request.sessionId !== scope.sessionId) continue
     if (scope?.runId && pending.request.runId !== scope.runId) continue
     if (scope?.toolCallId && pending.request.toolCallId !== scope.toolCallId) continue
@@ -292,6 +311,28 @@ export function cancelToolApprovals(scope?: {
     pending.settle({ approved: false, cancelled: true })
   }
   return cancelled
+}
+
+export function cancelPendingApprovalById(approvalId: string): ToolApprovalRequest | undefined {
+  if (typeof approvalId !== 'string' || approvalId.length === 0 || approvalId.length > 256) {
+    return undefined
+  }
+  const pending = pendingApprovals.get(approvalId)
+  if (!pending) return undefined
+  const responder = pending.responder
+  pending.settle({ approved: false, cancelled: true })
+  notifyApprovalAutoDismissed(responder, approvalId)
+  writeAppLog({
+    event: 'approval_ui_cancelled',
+    sessionId: pending.request.sessionId,
+    runId: pending.request.runId,
+    metadata: {
+      approvalId,
+      stage: 'ui_cancel',
+      reason: 'cancelled_by_id'
+    }
+  })
+  return pending.request
 }
 
 /**
@@ -328,42 +369,62 @@ function waitForApproval(
   if (pendingApprovals.has(request.requestId)) {
     return Promise.resolve({ approved: false, cancelled: true })
   }
-  return new Promise<ApprovalDecision>((resolve) => {
-    let settled = false
-    const cleanupFns: Array<() => void> = []
-
-    const settle = (decision: ApprovalDecision): void => {
-      if (settled) return
-      settled = true
-      pendingApprovals.delete(request.requestId)
-      for (const cleanup of cleanupFns.splice(0)) {
-        cleanup()
-      }
-      resolve(decision)
-    }
-
-    const pending: PendingApproval = {
-      request,
-      responder: null,
-      detachWindow: () => undefined,
-      settle
-    }
-    pendingApprovals.set(request.requestId, pending)
-    cleanupFns.push(() => pending.detachWindow())
-
-    for (const signal of signals) {
-      if (!signal) continue
-      if (signal.aborted) {
-        settle({ approved: false, cancelled: true })
-        return
-      }
-      const onAbort = (): void => settle({ approved: false, cancelled: true })
-      signal.addEventListener('abort', onAbort, { once: true })
-      cleanupFns.push(() => signal.removeEventListener('abort', onAbort))
-    }
-
-    if (isUsableWindow(window)) showApproval(pending, window)
+  let resolveDecision!: (decision: ApprovalDecision) => void
+  const promise = new Promise<ApprovalDecision>((resolve) => {
+    resolveDecision = resolve
   })
+  let settled = false
+  const cleanupFns: Array<() => void> = []
+
+  const settle = (decision: ApprovalDecision): void => {
+    if (settled) return
+    settled = true
+    pendingApprovals.delete(request.requestId)
+    for (const cleanup of cleanupFns.splice(0)) {
+      cleanup()
+    }
+    resolveDecision(decision)
+  }
+
+  const pending: PendingApproval = {
+    request,
+    responder: null,
+    detachWindow: () => undefined,
+    settle,
+    promise
+  }
+  pendingApprovals.set(request.requestId, pending)
+  cleanupFns.push(() => pending.detachWindow())
+
+  for (const signal of signals) {
+    if (!signal) continue
+    if (signal.aborted) {
+      settle({ approved: false, cancelled: true })
+      return promise
+    }
+    const onAbort = (): void => {
+      const responder = pending.responder
+      settle({ approved: false, cancelled: true })
+      notifyApprovalAutoDismissed(responder, request.requestId)
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    cleanupFns.push(() => signal.removeEventListener('abort', onAbort))
+  }
+
+  if (isUsableWindow(window)) {
+    showApproval(pending, window)
+    writeAppLog({
+      event: 'approval_ui_displayed',
+      sessionId: request.sessionId,
+      runId: request.runId,
+      metadata: {
+        approvalId: request.requestId,
+        stage: 'ui_display',
+        ...(request.agentRunId ? { agentRunId: request.agentRunId } : {})
+      }
+    })
+  }
+  return promise
 }
 
 export interface RequestToolApprovalOptions {
@@ -374,7 +435,11 @@ export interface RequestToolApprovalOptions {
   toolCallId: string
   browser: NonNullable<ToolApprovalRequest['browser']>
   onApprovalRequested?: (request: ToolApprovalRequest) => void
-  onApprovalResolved?: (request: ToolApprovalRequest, approved: boolean) => void
+  onApprovalResolved?: (
+    request: ToolApprovalRequest,
+    approved: boolean,
+    input?: Record<string, unknown>
+  ) => void
   onApprovalCancelled?: (request: ToolApprovalRequest) => void
 }
 
@@ -557,6 +622,12 @@ function outsideProjectPath(event: unknown): string | undefined {
   return typeof path === 'string' && path ? path : undefined
 }
 
+function eventApprovalMeta(event: unknown): { readonly kernelSessionId?: string } | undefined {
+  if (typeof event !== 'object' || event === null) return undefined
+  const kernelSessionId = (event as { kernelSessionId?: unknown }).kernelSessionId
+  return typeof kernelSessionId === 'string' && kernelSessionId ? { kernelSessionId } : undefined
+}
+
 function approvalDigestFields(
   toolName: string,
   input: Record<string, unknown>
@@ -582,16 +653,24 @@ function buildToolApprovalRequest(input: {
   event: {
     toolName: string
     input: Record<string, unknown>
+    approvalId?: unknown
     toolCallId?: unknown
     agentRunId?: unknown
+    runId?: unknown
   }
   classified: 'exec' | 'read' | 'write' | undefined
   context: ToolApprovalContext | null
   outsideMeta?: OutsideProjectApprovalMetadata
 }): ToolApprovalRequest {
   const { event, classified, context, outsideMeta } = input
+  const protocolApprovalId =
+    typeof event.approvalId === 'string' &&
+    event.approvalId.length > 0 &&
+    event.approvalId.length <= 256
+      ? event.approvalId
+      : undefined
   return {
-    requestId: randomUUID(),
+    requestId: protocolApprovalId ?? randomUUID(),
     ...(typeof event.toolCallId === 'string' ? { toolCallId: event.toolCallId } : {}),
     ...(typeof event.agentRunId === 'string' ? { agentRunId: event.agentRunId } : {}),
     ...(context
@@ -605,7 +684,9 @@ function buildToolApprovalRequest(input: {
           cwd: context.cwd,
           ...(context.projectName ? { projectName: context.projectName } : {})
         }
-      : {}),
+      : typeof event.runId === 'string' && event.runId
+        ? { runId: event.runId }
+        : {}),
     toolName: event.toolName,
     ...(outsideMeta ? { outsideProject: outsideMeta } : {}),
     ...approvalDigestFields(event.toolName, event.input),
@@ -634,14 +715,24 @@ export function createApprovalExtension(
     hidden: true,
     factory: (pi) => {
       pi.on('tool_call', async (event, ctx) => {
-        const classified = options.classifyTool?.(event.toolName, event.input)
+        const approvalMeta = eventApprovalMeta(event)
+        const classified = options.classifyTool?.(event.toolName, event.input, approvalMeta)
         // A call reaching outside the project is asked about in every permission mode.
         const outsideProject = outsideProjectPath(event)
         const skipLocalApproval = shouldSkipLocalApproval(event, classified, options.shouldGate)
         if (!outsideProject && skipLocalApproval) return undefined
 
         if (options.signal?.aborted || ctx.signal?.aborted) {
-          return { block: true, reason: createAbortErrorMessage(options.signal ?? ctx.signal) }
+          ;(ctx as { markCancelled?: () => void }).markCancelled?.()
+          return {
+            block: true,
+            reason: createAbortErrorMessage(options.signal?.aborted ? options.signal : ctx.signal)
+          }
+        }
+
+        const validation = options.validateRequest?.(event)
+        if (validation && !validation.valid) {
+          return { block: true, reason: validation.reason }
         }
 
         const context = options.getContext?.(event) ?? null
@@ -669,14 +760,44 @@ export function createApprovalExtension(
           context,
           outsideMeta
         })
+        const existingPending = pendingApprovals.get(request.requestId)
+        if (existingPending) {
+          writeAppLog({
+            event: 'approval_ui_duplicate_suppressed',
+            sessionId: request.sessionId,
+            runId: request.runId,
+            metadata: {
+              approvalId: request.requestId,
+              stage: 'ui_display',
+              reason: 'already_pending'
+            }
+          })
+          const decision = await existingPending.promise
+          if (decision.cancelled) (ctx as { markCancelled?: () => void }).markCancelled?.()
+          return decision.approved
+            ? undefined
+            : {
+                block: true,
+                reason: createAbortErrorMessage(
+                  options.signal?.aborted ? options.signal : ctx.signal
+                )
+              }
+        }
         options.onApprovalRequested?.(request)
         const decision = await waitForApproval(request, window, [options.signal, ctx.signal])
-        if (decision.cancelled) options.onApprovalCancelled?.(request)
-        else options.onApprovalResolved?.(request, decision.approved)
+        if (decision.cancelled) {
+          ;(ctx as { markCancelled?: () => void }).markCancelled?.()
+          options.onApprovalCancelled?.(request)
+        } else {
+          options.onApprovalResolved?.(request, decision.approved, event.input, approvalMeta)
+        }
 
         return decision.approved
           ? undefined
-          : { block: true, reason: createAbortErrorMessage(options.signal ?? ctx.signal) }
+          : {
+              block: true,
+              reason: createAbortErrorMessage(options.signal?.aborted ? options.signal : ctx.signal)
+            }
       })
     }
   }

@@ -438,8 +438,11 @@ test('remote takeover re-announces a pending approval after replay', async () =>
     approvalEvents
       .filter((frame) => (frame.payload as { approvalId?: string }).approvalId === 'approval-1')
       .map((frame) => frame.seq),
-    [3]
+    [1]
   )
+  // Direct catch-up must not allocate a new sequence number or pollute the global replay buffer.
+  const nextEvent = core.emitEvent('test.event', { value: 'after-catchup' })
+  assert.equal(nextEvent?.seq, 3)
 
   const response = await sendRequest(
     second,
@@ -480,6 +483,17 @@ test('replay gap enables live events and re-announces snapshotted approvals', as
 
   core.attachTransport(second, { trusted: true, connectionId: 'gap-new' })
   const generation = generationFrom(await hello(second, { takeover: true }))
+  // An approval emitted between hello and subscribe must also be delivered on REPLAY_GAP.
+  core.emitEvent(
+    'approval.requested',
+    {
+      approvalId: 'approval-between-hello-and-subscribe',
+      toolCallId: 'tool-between',
+      toolName: 'bash',
+      input: {}
+    },
+    { sessionId: 'session-gap', runId: 'run-gap' }
+  )
   const afterHello = second.sent.length
   const gap = await sendRequest(
     second,
@@ -494,6 +508,15 @@ test('replay gap enables live events and re-announces snapshotted approvals', as
     afterHello
   )
   assert.equal(approval.kind, 'event')
+  const betweenApproval = await waitFor(
+    second,
+    (frame) =>
+      frame.kind === 'event' &&
+      (frame.payload as { approvalId?: string }).approvalId ===
+        'approval-between-hello-and-subscribe',
+    afterHello
+  )
+  assert.equal(betweenApproval.kind, 'event')
   const approvalResponse = await sendRequest(
     second,
     request('approve-after-gap', 'approval.respond', generation, {
@@ -502,6 +525,14 @@ test('replay gap enables live events and re-announces snapshotted approvals', as
     })
   )
   assert.deepEqual(responseResult(approvalResponse), { accepted: true })
+  const betweenResponse = await sendRequest(
+    second,
+    request('approve-between-after-gap', 'approval.respond', generation, {
+      approvalId: 'approval-between-hello-and-subscribe',
+      decision: 'approved'
+    })
+  )
+  assert.deepEqual(responseResult(betweenResponse), { accepted: true })
 
   core.emitEvent('test.live', { value: 4 })
   const live = await waitFor(

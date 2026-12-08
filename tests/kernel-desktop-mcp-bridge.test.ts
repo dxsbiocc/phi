@@ -4,9 +4,12 @@ import test from 'node:test'
 import type { JsonValue, ProtocolError } from '../src/shared/kernel-protocol'
 import { KernelProtocolCore, type FrameTransport } from '../src/kernel/protocol'
 import {
+  createDesktopMcpHostBrokerState,
+  closeDesktopMcpHostBrokerState,
   DESKTOP_MCP_HOST_CAPABILITIES,
   registerDesktopMcpHostBroker
 } from '../src/main/agent/engine/kernel-host/desktop-mcp-broker'
+import { DesktopMcpApprovalGate } from '../src/main/agent/engine/kernel-host/desktop-mcp-approval-gate'
 import {
   KernelProtocolClient,
   type KernelClientTransport
@@ -255,5 +258,183 @@ test('desktop MCP bridge cancels calls and rejects registered-name shadowing', a
   } finally {
     await f.broker.close()
     await f.client.close()
+  }
+})
+
+test('desktop MCP bridge enforces fail-closed approval tickets and blocks hostRequests.resume() reconnect replay', async () => {
+  const [clientTransport1, serverTransport1] = pair()
+  const core = new KernelProtocolCore({
+    kernelVersion: 'test',
+    ompVersion: 'test',
+    disconnectPolicy: 'wait-for-reconnect'
+  })
+  core.attachTransport(serverTransport1, { trusted: true, connectionId: 'desktop-1' })
+
+  const state = createDesktopMcpHostBrokerState()
+  const approvalGate = new DesktopMcpApprovalGate({ resolvePermissionMode: () => 'ask' })
+  let execCount = 0
+  let dropResponseAfterExecute = false
+  let onExecuteStarted: (() => void) | undefined
+
+  const signature = 'a'.repeat(64)
+  const toolName = 'mcp__alpha__mutate'
+  const adapter: DesktopMcpAdapter = {
+    identity: {
+      runtimeSessionId: 'kernel-a',
+      sessionId: 'phi-alpha',
+      projectId: 'project-alpha',
+      cwd: '/remote/alpha'
+    },
+    tools: [
+      {
+        name: toolName,
+        label: toolName,
+        description: 'Mutates remote desktop state',
+        parameters: {
+          type: 'object',
+          properties: { target: { type: 'string' }, mode: { type: 'string' } }
+        },
+        site: 'host',
+        async execute() {
+          execCount += 1
+          onExecuteStarted?.()
+          if (dropResponseAfterExecute) {
+            // Simulate disconnect right after side effect ran, before response reaches kernel.
+            clientTransport1.close()
+          }
+          return { content: [{ type: 'text', text: `ran-${execCount}` }] }
+        }
+      }
+    ],
+    catalog: [
+      {
+        name: toolName,
+        label: toolName,
+        description: 'Mutates remote desktop state',
+        parameters: {
+          type: 'object',
+          properties: { target: { type: 'string' }, mode: { type: 'string' } }
+        },
+        signature
+      }
+    ],
+    skipped: [],
+    approvalFor: () => 'write',
+    retire: () => {},
+    close: async () => {}
+  }
+
+  const brokerOptions = {
+    state,
+    retainStateOnClose: true,
+    approvalGate,
+    async resolve({
+      kernelSessionId,
+      cwd
+    }: {
+      bindingId: string
+      kernelSessionId: string
+      cwd: string
+    }) {
+      return {
+        identity: {
+          runtimeSessionId: kernelSessionId,
+          sessionId: 'phi-alpha',
+          projectId: 'project-alpha',
+          cwd
+        },
+        agentDir: '/desktop/agent',
+        resourceCwd: '/desktop/project',
+        serverNames: ['alpha'],
+        approvalFor: () => 'write' as const
+      }
+    },
+    createAdapter: async () => adapter
+  }
+
+  const client1 = new KernelProtocolClient(clientTransport1)
+  const broker1 = registerDesktopMcpHostBroker(client1, brokerOptions)
+  let client2: KernelProtocolClient | undefined
+  let broker2: ReturnType<typeof registerDesktopMcpHostBroker> | undefined
+  try {
+    await client1.hello({ hostCapabilities: [...DESKTOP_MCP_HOST_CAPABILITIES] })
+    await core.requestHost(
+      'mcp.desktop.list',
+      { bindingId: 'alpha', cwd: '/remote/alpha', registeredToolNames: ['read'] },
+      { sessionId: 'kernel-a' }
+    )
+
+    // Fail-closed without ticket in ask mode.
+    await assert.rejects(
+      core.requestHost(
+        'mcp.desktop.call',
+        {
+          bindingId: 'alpha',
+          toolCallId: 'call-no-ticket',
+          name: toolName,
+          signature,
+          input: { target: 'x' }
+        },
+        { sessionId: 'kernel-a', runId: 'run-a' }
+      ),
+      (error: ProtocolError) =>
+        error.code === 'CAPABILITY_UNAVAILABLE' &&
+        (error.detail as { reason?: unknown })?.reason === 'desktop_mcp_approval_required'
+    )
+    assert.equal(execCount, 0)
+
+    // Issue one-time permit ticket and simulate disconnect after execute starts -> hostRequests.resume() replays.
+    assert.equal(
+      approvalGate.issueTicket({
+        session: { phiSessionId: 'phi-alpha' },
+        toolCallId: 'call-reconnect-1',
+        toolName,
+        input: { target: 'file.txt', mode: 'write' }
+      }),
+      true
+    )
+
+    dropResponseAfterExecute = true
+    let executeStarted!: () => void
+    const startedPromise = new Promise<void>((resolve) => {
+      executeStarted = resolve
+    })
+    onExecuteStarted = executeStarted
+
+    const pendingCall = core.requestHost(
+      'mcp.desktop.call',
+      {
+        bindingId: 'alpha',
+        toolCallId: 'call-reconnect-1',
+        name: toolName,
+        signature,
+        input: { mode: 'write', target: 'file.txt' }
+      },
+      { sessionId: 'kernel-a', runId: 'run-a' }
+    )
+    await startedPromise
+    await broker1.close()
+    await client1.close()
+
+    // Reconnect a brand new KernelProtocolClient sharing broker state & gate;
+    // hello() triggers core.hostRequests.resume() which re-sends the exact mcp.desktop.call.
+    dropResponseAfterExecute = false
+    const [clientTransport2, serverTransport2] = pair()
+    core.attachTransport(serverTransport2, { trusted: true, connectionId: 'desktop-2' })
+    client2 = new KernelProtocolClient(clientTransport2)
+    broker2 = registerDesktopMcpHostBroker(client2, brokerOptions)
+    await client2.hello({ hostCapabilities: [...DESKTOP_MCP_HOST_CAPABILITIES] })
+
+    await assert.rejects(
+      pendingCall,
+      (error: ProtocolError) =>
+        error.code === 'DUPLICATE_REQUEST' &&
+        (error.detail as { reason?: unknown })?.reason === 'desktop_mcp_call_already_dispatched'
+    )
+    assert.equal(execCount, 1)
+  } finally {
+    await broker2?.close()
+    await client2?.close()
+    await closeDesktopMcpHostBrokerState(state, approvalGate)
   }
 })

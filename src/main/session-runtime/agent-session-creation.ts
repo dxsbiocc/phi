@@ -484,7 +484,8 @@ class AgentSessionCreationService<
   private readonly coordinateAgentSessionCreation = async (
     request: AgentSessionCreationRequest<TResult>,
     creationSnapshot: SessionSnapshot,
-    generation: number
+    generation: number,
+    onAbortController?: (controller: AbortController) => void
   ): Promise<TResult> => {
     const context = this.beginAgentSessionCreation(request, creationSnapshot, generation)
     context.assertCurrent()
@@ -498,6 +499,41 @@ class AgentSessionCreationService<
     const modelRuntime = await this.deps.runtime.getModelRuntime()
     context.assertCurrent()
     const modelPhase = this.prepareSessionCreationModelPhase(context, useRpc, modelRuntime)
+    onAbortController?.(modelPhase.runtime.abortController)
+    try {
+      return await this.completeAgentSessionCreation({
+        context,
+        useRpc,
+        modelPhase,
+        remoteContextFiles
+      })
+    } catch (error) {
+      modelPhase.runtime.abortController.abort(error)
+      const controllerKey = this.deps.cleanup.getSessionControllerKey(
+        context.snapshot,
+        context.generation
+      )
+      const lifecycles = this.deps.state.lifecycles as {
+        abortControllerFor?: (key: string) => AbortController | undefined
+        deleteAbortController?: (key: string) => void
+      }
+      if (
+        !lifecycles.abortControllerFor ||
+        lifecycles.abortControllerFor(controllerKey) === modelPhase.runtime.abortController
+      ) {
+        lifecycles.deleteAbortController?.(controllerKey)
+      }
+      throw error
+    }
+  }
+
+  private readonly completeAgentSessionCreation = async (input: {
+    context: SessionCreationContext
+    useRpc: boolean
+    modelPhase: SessionCreationModelPhase
+    remoteContextFiles: SessionCreationResources['remoteContextFiles']
+  }): Promise<TResult> => {
+    const { context, useRpc, modelPhase, remoteContextFiles } = input
     const notebookPrompt = context.remoteProject
       ? null
       : this.notebookAgentRuntimePrompt(context.snapshot.cwd)
@@ -568,11 +604,20 @@ class AgentSessionCreationService<
   ) => {
     const lifecycle = this.deps.state.lifecycles.forKey(sessionKey)
     const creationRequest = { sessionKey, lifecycle, control }
+    let createdAbortController: AbortController | undefined
     const record = lifecycle.getOrCreate(
       snapshot,
       (creationSnapshot, generation) =>
-        this.coordinateAgentSessionCreation(creationRequest, creationSnapshot, generation),
+        this.coordinateAgentSessionCreation(
+          creationRequest,
+          creationSnapshot,
+          generation,
+          (controller) => {
+            createdAbortController = controller
+          }
+        ),
       async ({ session }) => {
+        createdAbortController?.abort(new StaleSessionError())
         await this.deps.cleanup.abortAndDisposeSession(session, { cancelApprovals: false })
       }
     )

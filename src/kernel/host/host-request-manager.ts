@@ -1,12 +1,16 @@
 import {
+  HOST_REQUEST_UNCONFIRMED_AFTER_DISCONNECT_REASON,
   KERNEL_HOST_CAPABILITY_REGISTRY,
   PLAN_EXECUTION_V2_PROTOCOL_MINOR,
+  ProtocolEncodeError,
+  hostCapabilityReconnectPolicy,
   requiresPlanExecutionV2,
   type HostProgressFrame,
   type HostRequestFrame,
   type HostResponseFrame,
   type InteractionCancelledPayload,
   type JsonValue,
+  type KernelHostReconnectPolicy,
   type ProtocolError,
   type ProtocolErrorCode
 } from '../../shared/kernel-protocol'
@@ -26,10 +30,12 @@ export interface HostController<Connection> {
 interface PendingHostRequest<Connection> {
   readonly frame: HostRequestFrame
   readonly capability: keyof typeof KERNEL_HOST_CAPABILITY_REGISTRY
+  readonly reconnectPolicy: KernelHostReconnectPolicy
   readonly sessionId?: string
   readonly runId?: string
   readonly agentRunId?: string
   connection?: Connection
+  dispatched: boolean
   generation: number
   timer?: Timer
   onProgress?: KernelHostProgressHandler
@@ -41,6 +47,7 @@ type PreparedHostRequest = {
   readonly capability: keyof typeof KERNEL_HOST_CAPABILITY_REGISTRY
   readonly params: JsonValue
   readonly interaction: 'user' | 'service'
+  readonly reconnectPolicy: KernelHostReconnectPolicy
   readonly timeoutMs?: number
 }
 
@@ -54,6 +61,9 @@ type HostRequestManagerOptions<Connection> = {
   readonly replayCapacity: number
   readonly disconnectPolicy: 'fail-pending' | 'wait-for-reconnect'
   readonly log: KernelProtocolLogger
+  /** Test-only override for registry-declared service capability timeouts; omitted in production. */
+  readonly timeoutOverrideMs?: number
+  /** Compatibility alias for test callers passing `timeoutMs` directly. */
   readonly timeoutMs?: number
   send(connection: Connection, frame: HostRequestFrame): boolean
   isCurrent(connection: Connection, generation: number): boolean
@@ -80,6 +90,16 @@ class BoundedIds {
 
 function issuePaths(error: { issues: ReadonlyArray<{ path: PropertyKey[] }> }): string[] {
   return error.issues.slice(0, 5).map((issue) => issue.path.join('.') || '<root>')
+}
+
+function sendFailureError(error: unknown): ProtocolError {
+  if (error instanceof ProtocolEncodeError) {
+    return makeProtocolError(error.code, error.message)
+  }
+  return makeProtocolError(
+    'INTERNAL',
+    error instanceof Error && error.message ? error.message : 'Host request could not be sent.'
+  )
 }
 
 export class KernelHostRequestManager<Connection> {
@@ -153,6 +173,7 @@ export class KernelHostRequestManager<Connection> {
       capability: name,
       params: parsedParams.data as JsonValue,
       interaction: definition.interaction,
+      reconnectPolicy: hostCapabilityReconnectPolicy(name),
       ...('timeoutMs' in definition ? { timeoutMs: definition.timeoutMs } : {})
     }
   }
@@ -209,9 +230,11 @@ export class KernelHostRequestManager<Connection> {
       const pending: PendingHostRequest<Connection> = {
         frame,
         capability: prepared.capability,
+        reconnectPolicy: prepared.reconnectPolicy,
         ...(context.sessionId ? { sessionId: context.sessionId } : {}),
         ...(context.runId ? { runId: context.runId } : {}),
         ...(context.agentRunId ? { agentRunId: context.agentRunId } : {}),
+        dispatched: false,
         generation: controller?.generation ?? controllerGeneration,
         ...(onProgress ? { onProgress } : {}),
         resolve,
@@ -222,7 +245,8 @@ export class KernelHostRequestManager<Connection> {
       }
       this.pending.set(id, pending)
       if (prepared.interaction === 'service') {
-        const timeoutMs = this.options.timeoutMs ?? prepared.timeoutMs
+        const timeoutMs =
+          this.options.timeoutOverrideMs ?? this.options.timeoutMs ?? prepared.timeoutMs
         if (timeoutMs === undefined) {
           this.remove(id, pending)
           reject(makeProtocolError('INTERNAL', 'Service capability omitted its timeout.'))
@@ -235,10 +259,29 @@ export class KernelHostRequestManager<Connection> {
         pending.timer.unref?.()
       }
       if (!controller) return
-      if (this.options.send(controller.connection, frame)) return
-      this.remove(id, pending)
-      reject(makeProtocolError('INTERNAL', 'Host request could not be sent.'))
+      this.dispatchOnEnqueue(id, pending, controller)
     })
+  }
+
+  private dispatchOnEnqueue(
+    id: string,
+    pending: PendingHostRequest<Connection>,
+    controller: HostController<Connection>
+  ): void {
+    pending.dispatched = true
+    let sent = false
+    try {
+      sent = this.options.send(controller.connection, pending.frame)
+    } catch (error) {
+      pending.dispatched = false
+      this.remove(id, pending)
+      pending.reject(sendFailureError(error))
+      return
+    }
+    if (sent) return
+    pending.dispatched = false
+    this.remove(id, pending)
+    pending.reject(makeProtocolError('INTERNAL', 'Host request could not be sent.'))
   }
 
   handleResponse(
@@ -331,15 +374,23 @@ export class KernelHostRequestManager<Connection> {
   }
 
   detach(connection: Connection): void {
-    for (const pending of this.pending.values()) {
+    for (const [id, pending] of [...this.pending]) {
       if (pending.connection !== connection) continue
       pending.connection = undefined
+      if (pending.reconnectPolicy === 'fail-if-dispatched' && pending.dispatched) {
+        this.cancelUnconfirmedAfterDisconnect(id, pending)
+      }
     }
   }
 
   resume(controller: HostController<Connection>): void {
-    for (const [id, pending] of this.pending) {
+    for (const [id, pending] of [...this.pending]) {
+      if (this.pending.get(id) !== pending) continue
       if (pending.connection) continue
+      if (pending.reconnectPolicy === 'fail-if-dispatched' && pending.dispatched) {
+        this.cancelUnconfirmedAfterDisconnect(id, pending)
+        continue
+      }
       if (
         controller.protocolMinor < PLAN_EXECUTION_V2_PROTOCOL_MINOR &&
         requiresPlanExecutionV2(pending.frame.capability, pending.frame.params)
@@ -356,10 +407,23 @@ export class KernelHostRequestManager<Connection> {
         this.cancel(id, pending, 'reconnected host omitted capability', 'CAPABILITY_UNAVAILABLE')
         continue
       }
+      const wasDispatched = pending.dispatched
       pending.connection = controller.connection
       pending.generation = controller.generation
-      if (!this.options.send(controller.connection, pending.frame)) {
+      pending.dispatched = true
+      let sent = false
+      try {
+        sent = this.options.send(controller.connection, pending.frame)
+      } catch (error) {
+        if (this.pending.get(id) !== pending) continue
         pending.connection = undefined
+        pending.dispatched = false
+        this.failSendError(id, pending, error)
+        continue
+      }
+      if (!sent && this.pending.get(id) === pending) {
+        pending.connection = undefined
+        pending.dispatched = wasDispatched
       }
     }
   }
@@ -391,6 +455,37 @@ export class KernelHostRequestManager<Connection> {
     }
   }
 
+  private failSendError(id: string, pending: PendingHostRequest<Connection>, error: unknown): void {
+    this.remove(id, pending)
+    this.cancelledIds.add(id)
+    const protocolError = sendFailureError(error)
+    pending.reject(protocolError)
+    if (!pending.sessionId) return
+    this.options.onCancelled({
+      kind: 'host',
+      id,
+      sessionId: pending.sessionId,
+      ...(pending.runId ? { runId: pending.runId } : {}),
+      reason: protocolError.message
+    })
+  }
+
+  private cancelUnconfirmedAfterDisconnect(
+    id: string,
+    pending: PendingHostRequest<Connection>
+  ): void {
+    this.cancel(
+      id,
+      pending,
+      'Host request was dispatched before disconnect and cannot be replayed because its outcome is unconfirmed.',
+      'CAPABILITY_UNAVAILABLE',
+      {
+        reason: HOST_REQUEST_UNCONFIRMED_AFTER_DISCONNECT_REASON,
+        capability: pending.capability
+      }
+    )
+  }
+
   private cancel(
     id: string,
     pending: PendingHostRequest<Connection>,
@@ -398,11 +493,12 @@ export class KernelHostRequestManager<Connection> {
     code: Extract<
       ProtocolErrorCode,
       'CANCELLED' | 'CAPABILITY_UNAVAILABLE' | 'STALE_GENERATION'
-    > = 'CANCELLED'
+    > = 'CANCELLED',
+    detail?: JsonValue
   ): void {
     this.remove(id, pending)
     this.cancelledIds.add(id)
-    pending.reject(makeProtocolError(code, reason))
+    pending.reject(makeProtocolError(code, reason, detail))
     if (!pending.sessionId) return
     this.options.onCancelled({
       kind: 'host',

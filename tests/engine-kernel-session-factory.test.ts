@@ -264,6 +264,8 @@ test('approval emitted immediately after create is delivered and uses trusted se
   assert.deepEqual(approvals, [
     {
       requestId: 'approval-early',
+      kernelSessionId: 'kernel-1',
+      runId: 'run-early',
       toolCallId: 'tool-early',
       toolName: 'write',
       input: { path: '/project/a.txt' }
@@ -1060,4 +1062,125 @@ test('concurrent session.create calls cannot cross-wire trusted host identity', 
     factory.create(params('concurrent-b'), new AbortController().signal, sink)
   ])
   assert.deepEqual(identities, ['concurrent-a', 'concurrent-b'])
+})
+
+test('earlyEvents only buffers while pending, cleans up orphans, marks failed create disposed, and re-acquires fresh client across withHostCreation', async () => {
+  // 1. Orphan events outside pending creation are not buffered, and failed snapshot marks provisional disposed.
+  {
+    const client = new FakeKernelClient()
+    let failNextSnapshot = false
+    const origRequest = client.request.bind(client)
+    client.request = async (method, reqParams, context) => {
+      if (method === 'session.snapshot' && failNextSnapshot) {
+        failNextSnapshot = false
+        throw new Error('snapshot boom')
+      }
+      return origRequest(method, reqParams, context)
+    }
+    const factory = new KernelSessionFactory({
+      launchLocal: async () => ({
+        client,
+        greeting: {
+          protocol: { major: 1, minor: 0 },
+          kernel: { version: 'test', ompVersion: 'test' },
+          kernelInstanceId: 'inst-early-1',
+          controllerGeneration: 1,
+          capabilities: [],
+          lastSeq: 0,
+          runtime: { home: '/home/test', agentDir: '/agent' }
+        },
+        close: async () => undefined
+      })
+    })
+    const events1: unknown[] = []
+    const driver1 = await factory.create(params('s-init'), new AbortController().signal, {
+      event: (ev) => events1.push(ev),
+      state: () => undefined
+    })
+
+    // Emit an event for a future session id 'kernel-2' while NO creation is pending -> must NOT be buffered.
+    client.emit({
+      kind: 'event',
+      seq: 1,
+      type: 'approval.requested',
+      sessionId: 'kernel-2',
+      runId: 'run-stale',
+      payload: { approvalId: 'stale-orphan', toolCallId: 'tc-orphan', toolName: 'bash', input: {} }
+    })
+
+    const approvals2: unknown[] = []
+    const driver2 = await factory.create(params('s-second'), new AbortController().signal, {
+      event: () => undefined,
+      state: () => undefined,
+      approval: (req) => approvals2.push(req)
+    })
+    assert.deepEqual(approvals2, [], 'orphan event outside pending creation must not replay')
+
+    // Failed snapshot during create() must mark provisional disposed and remove binding so hasLiveSessions ignores it.
+    failNextSnapshot = true
+    await assert.rejects(
+      factory.create(params('s-fail-snap'), new AbortController().signal, {
+        event: () => undefined,
+        state: () => undefined
+      }),
+      /snapshot boom/
+    )
+    await driver1.dispose()
+    await driver2.dispose()
+    assert.equal(factory.hasLiveSessions('local:/agent'), false)
+    await factory.stop()
+  }
+
+  // 2. Queued create inside withHostCreation re-acquires fresh client after host reconnect.
+  {
+    const c1 = new FakeKernelClient()
+    const c2 = new FakeKernelClient()
+    const gate = Promise.withResolvers<void>()
+    let launchCount = 0
+    const origC1Req = c1.request.bind(c1)
+    c1.request = async (method, reqParams, context) => {
+      if (method === 'session.create') {
+        await gate.promise
+      }
+      return origC1Req(method, reqParams, context)
+    }
+    const factory = new KernelSessionFactory({
+      launchLocal: async () => {
+        launchCount += 1
+        const active = launchCount === 1 ? c1 : c2
+        return {
+          client: active,
+          greeting: {
+            protocol: { major: 1, minor: 0 },
+            kernel: { version: 'test', ompVersion: 'test' },
+            kernelInstanceId: `inst-q-${launchCount}`,
+            controllerGeneration: launchCount,
+            capabilities: [],
+            lastSeq: 0,
+            runtime: { home: '/home/test', agentDir: '/agent' }
+          },
+          close: async () => undefined
+        }
+      }
+    })
+    const sink = { event: () => undefined, state: () => undefined }
+    const p1 = factory.create(params('queued-1'), new AbortController().signal, sink)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    const p2 = factory.create(params('queued-2'), new AbortController().signal, sink)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+
+    // Drop c1 while queued-1 is in session.create and queued-2 is waiting on withHostCreation.
+    c1.emitClose()
+    gate.resolve()
+    await p1.catch(() => undefined)
+
+    const driver2 = await p2
+    assert.equal(launchCount >= 2, true)
+    assert.ok(
+      c2.requests.some((req) => req.method === 'session.create'),
+      'queued create must re-acquire fresh c2 client instead of using stale c1'
+    )
+    await driver2.dispose()
+    await factory.stop()
+  }
 })
