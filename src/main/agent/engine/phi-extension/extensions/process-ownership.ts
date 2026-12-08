@@ -20,6 +20,12 @@ export interface ProcessOwnershipExtensionOptions {
    * isolation and process ownership tags.
    */
   environmentBinding?: PhiExtensionHost | EnvironmentBinding
+  /**
+   * Optional extra environment variables (for example ScientificAudit's isolated
+   * scratch directory env when no managed environment binding is active) composed
+   * into the same returned `{ input }` so OMP's `emitToolCall` never overwrites them.
+   */
+  extraEnv?: Readonly<Record<string, string>>
 }
 
 interface NormalizedOwner {
@@ -69,14 +75,33 @@ function powershellQuote(value: string): string {
   return "'" + value.replaceAll("'", "''") + "'"
 }
 
+const SAFE_ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/
+
+function validExtraEnvEntries(
+  extraEnv?: Readonly<Record<string, string>>
+): Array<[string, string]> {
+  if (!extraEnv) return []
+  const entries: Array<[string, string]> = []
+  for (const [key, value] of Object.entries(extraEnv)) {
+    if (!SAFE_ENV_KEY.test(key) || typeof value !== 'string') continue
+    if (key.startsWith('PHI_OWNER_')) continue
+    entries.push([key, value])
+  }
+  return entries
+}
+
 function withOwnedEnvRecord(
   input: Record<string, unknown>,
-  owner: NormalizedOwner
+  owner: NormalizedOwner,
+  extraEnv?: Readonly<Record<string, string>>
 ): Record<string, unknown> {
   if (!isRecord(input.env)) return input
   const env: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(input.env)) {
     if (key.startsWith('PHI_OWNER_')) continue
+    env[key] = value
+  }
+  for (const [key, value] of validExtraEnvEntries(extraEnv)) {
     env[key] = value
   }
   env[PHI_OWNER_SESSION_ENV] = owner.sessionId
@@ -88,17 +113,21 @@ function withOwnedEnvRecord(
 
 export function rewriteBashWithOwnership(
   input: unknown,
-  owner: ProcessOwnershipOwner
+  owner: ProcessOwnershipOwner,
+  extraEnv?: Readonly<Record<string, string>>
 ): Record<string, unknown> | undefined {
   const normalized = normalizeOwner(owner)
   if (!isRecord(input) || typeof input.command !== 'string') return undefined
   const headerLines = [
+    ...validExtraEnvEntries(extraEnv).map(
+      ([key, value]) => `export ${key}=${posixShellQuote(value)}`
+    ),
     `export ${PHI_OWNER_SESSION_ENV}=${posixShellQuote(normalized.sessionId)}`,
     normalized.agentRunId !== undefined
       ? `export ${PHI_OWNER_AGENT_RUN_ENV}=${posixShellQuote(normalized.agentRunId)}`
       : `unset ${PHI_OWNER_AGENT_RUN_ENV}`
   ]
-  const base = withOwnedEnvRecord(input, normalized)
+  const base = withOwnedEnvRecord(input, normalized, extraEnv)
   return {
     ...base,
     command: `${headerLines.join('\n')}\n${input.command}`
@@ -107,17 +136,21 @@ export function rewriteBashWithOwnership(
 
 export function rewritePowershellWithOwnership(
   input: unknown,
-  owner: ProcessOwnershipOwner
+  owner: ProcessOwnershipOwner,
+  extraEnv?: Readonly<Record<string, string>>
 ): Record<string, unknown> | undefined {
   const normalized = normalizeOwner(owner)
   if (!isRecord(input) || typeof input.command !== 'string') return undefined
   const headerLines = [
+    ...validExtraEnvEntries(extraEnv).map(
+      ([key, value]) => `$env:${key} = ${powershellQuote(value)}`
+    ),
     `$env:${PHI_OWNER_SESSION_ENV} = ${powershellQuote(normalized.sessionId)}`,
     normalized.agentRunId !== undefined
       ? `$env:${PHI_OWNER_AGENT_RUN_ENV} = ${powershellQuote(normalized.agentRunId)}`
       : `Remove-Item Env:${PHI_OWNER_AGENT_RUN_ENV} -ErrorAction SilentlyContinue`
   ]
-  const base = withOwnedEnvRecord(input, normalized)
+  const base = withOwnedEnvRecord(input, normalized, extraEnv)
   return {
     ...base,
     command: `${headerLines.join('\n')}\n${input.command}`
@@ -383,11 +416,11 @@ export function createProcessOwnershipExtension(
             baseInput = rewriteBoundBashInput(event.input, binding, hostEnvironment) ?? event.input
           }
         }
-        const input = rewriteBashWithOwnership(baseInput, normalized)
+        const input = rewriteBashWithOwnership(baseInput, normalized, options?.extraEnv)
         return input ? { input } : undefined
       }
       if (event.toolName === 'powershell') {
-        const input = rewritePowershellWithOwnership(event.input, normalized)
+        const input = rewritePowershellWithOwnership(event.input, normalized, options?.extraEnv)
         return input ? { input } : undefined
       }
       if (event.toolName === 'eval') {

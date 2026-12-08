@@ -15,14 +15,17 @@ import {
   createSpecialistExecutionGuardExtension,
   type SpecialistExecutionGuardOptions
 } from './extensions/specialist-execution-guard'
-import { createSpecialistFallbackExtension } from './extensions/specialist-fallback'
 import { createBridgeToolApprovalExtension } from './extensions/tool-approval'
 import { createAutoWorkModeExtension } from './extensions/auto-work-mode'
-import type { PhiExtensionConfig, PhiExtensionHost } from './host'
+import type { PhiExtensionConfig as BasePhiExtensionConfig, PhiExtensionHost } from './host'
+
+export interface PhiExtensionConfig extends BasePhiExtensionConfig {
+  /** Extra directories outside `cwd` where tools and shell commands may read/write without outside-project gates. */
+  extraAllowedWriteRoots?: readonly string[]
+}
 
 export type {
   PhiExtensionAgentConfig,
-  PhiExtensionConfig,
   PhiExtensionEnvironmentBinding,
   PhiExtensionFallbackReadiness,
   PhiExtensionHost,
@@ -186,7 +189,8 @@ function createOutsideProjectBoundary(
       if (result === null || result === undefined) approvedCalls.add(event.toolCallId)
       return result
     },
-    config.agentDir
+    config.agentDir,
+    config.extraAllowedWriteRoots
   )
 }
 
@@ -206,9 +210,6 @@ export function createMainSessionExtensions(
     createExecutionHarnessExtension(options?.executionHarness),
     ...(config.projectBound
       ? [createOutsideProjectBoundary(config, host, approvedOutsideProject)]
-      : []),
-    ...(config.phiAgents.length > 0
-      ? [createSpecialistFallbackExtension(config.phiAgents, host)]
       : []),
     ...(config.enableToolApproval
       ? [createBridgeToolApprovalExtension(config, host, approvedOutsideProject)]

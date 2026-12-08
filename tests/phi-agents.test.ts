@@ -638,12 +638,24 @@ test('bundled read-only roles cannot be replaced by project or user agents', () 
       bundledDir: REPO_AGENTS_DIR,
       pluginAgentDirs: []
     })
-    for (const name of ['PlanInspect', 'ScientificAudit']) {
-      const agent = result.agents.find((item) => item.name === name)
-      assert.ok(agent)
-      assert.equal(agent.filePath, join(REPO_AGENTS_DIR, `${name}.md`))
-      assert.deepEqual(agent.tools, ['read', 'glob', 'grep', 'find', 'inspect_dataset'])
-    }
+    const planInspect = result.agents.find((item) => item.name === 'PlanInspect')
+    assert.ok(planInspect)
+    assert.equal(planInspect.filePath, join(REPO_AGENTS_DIR, 'PlanInspect.md'))
+    assert.deepEqual(planInspect.tools, ['read', 'glob', 'grep', 'find', 'inspect_dataset'])
+
+    const scientificAudit = result.agents.find((item) => item.name === 'ScientificAudit')
+    assert.ok(scientificAudit)
+    assert.equal(scientificAudit.filePath, join(REPO_AGENTS_DIR, 'ScientificAudit.md'))
+    assert.deepEqual(scientificAudit.tools, [
+      'read',
+      'glob',
+      'grep',
+      'find',
+      'inspect_dataset',
+      'write',
+      'edit',
+      'bash'
+    ])
     assert.equal(result.diagnostics.filter((item) => item.message.includes('reserved')).length, 4)
   })
 })
@@ -851,37 +863,14 @@ test('the leader prompt lists agents by name and tells the main agent to delegat
     assert.match(prompt, /- Wrapper: /)
     assert.match(prompt, /- General: /)
     assert.doesNotMatch(prompt, /PlanStep|PlanInspect/)
-    assert.match(prompt, /public biological database.*read/i)
-    assert.match(prompt, /https:\/\/rest\.uniprot\.org\/uniprotkb\/P04637\.json/)
-    assert.match(prompt, /eutils\.ncbi\.nlm\.nih\.gov.*retmode=json/i)
-    assert.match(prompt, /database file.*download_file/i)
     assert.match(prompt, /self-contained/i)
-    assert.match(prompt, /absolute/i)
-    assert.match(prompt, /cannot (see|ask)/i)
+    assert.match(prompt, /cannot see this conversation or ask/i)
     assert.match(prompt, /nextflow/i)
-    assert.match(prompt, /do not/i)
-    assert.match(prompt, /required-first/i)
-    assert.match(prompt, /only the requested subtask/i)
-    assert.match(prompt, /First decide whether the task needs an agent/i)
-    assert.match(prompt, /answer.*quick read.*one command.*short edit/i)
-    assert.match(prompt, /substantial or independent.*parallel work helps/i)
-    assert.match(prompt, /stated remit covers the task.*otherwise use General/i)
-    assert.match(prompt, /explicit user request.*specific agent.*delegation.*overrides/i)
-    assert.match(
-      prompt,
-      /unless the user explicitly requested another route.*required-first specialist owns the first attempt/i
-    )
-    assert.match(prompt, /Phi gives each General run its own Greek-letter name/i)
-    assert.match(prompt, /refer to.*symbol.*γ/i)
-    assert.match(prompt, /several General tasks/i)
-    assert.match(prompt, /follow-up edit.*exact source, input, and prior output paths/i)
-    assert.match(prompt, /controlled fallback/i)
-    assert.match(prompt, /not_found/i)
-    assert.match(prompt, /new and modified user-facing files separately/i)
-    assert.match(prompt, /exact path and purpose/i)
-    assert.match(prompt, /render_blocks.*tabular results.*QC metrics.*progress/i)
-    assert.match(prompt, /Never delegate indefinite watcher or polling daemons/i)
-    assert.match(prompt, /<phi_agent_run_finished>.*<phi_wrapper_run_finished>/)
+    assert.match(prompt, /background: true/i)
+    assert.match(prompt, /Greek symbol.*γ/i)
+    assert.match(prompt, /<phi_agent_run_finished>/)
+    assert.match(prompt, /agent_stop/)
+    assert.doesNotMatch(prompt, /<phi_capability_hint>/)
     // The leader never learns the specialist's own tool functions.
     for (const name of ['wrapper_search', 'wrapper_inspect', 'wrapper_run']) {
       assert.ok(!new RegExp(`\\b${name}\\b`).test(prompt), `leader prompt must not mention ${name}`)

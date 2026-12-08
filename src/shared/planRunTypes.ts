@@ -11,6 +11,7 @@ export {
   LEGACY_PLAN_SPEC_VERSION,
   PLAN_DEFAULT_STEP_AGENT,
   PLAN_INSPECT_STEP_AGENT,
+  isIsolatedAuditComputeAgent,
   isSystemReadOnlyPlanAgent,
   PLAN_STEP_CAPABILITIES,
   planStepAccessFromCapabilities,

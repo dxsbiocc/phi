@@ -11,6 +11,14 @@ import { AgentUsageCollector, type AgentRunStatus, type AgentRunUsageRecord } fr
 import { isRecord } from '../../../shared/guards'
 import { PlanHostBlockedError, type PlanCapabilityBlock } from './plan-host-block'
 
+export interface AuditWorkspaceDriftReport {
+  drifted: boolean
+  added: string[]
+  modified: string[]
+  removed: string[]
+  truncated: boolean
+}
+
 /** The Phi session contract used to drive a specialist. */
 export interface AgentSessionLike {
   subscribe(listener: (event: PhiAgentEvent) => void): () => void
@@ -21,6 +29,8 @@ export interface AgentSessionLike {
   dispose(): Promise<void> | void
   /** Trusted host capability denial; never inferred from model/tool prose. */
   getUnresolvedPlanHostBlock?(): PlanCapabilityBlock | undefined
+  /** Unexpected project workspace changes detected during an isolated audit run. */
+  getAuditWorkspaceDrift?(): AuditWorkspaceDriftReport | undefined
   asyncJobManager?: { cancelAll(filter?: unknown, reason?: unknown): void }
   getLastAssistantMessage():
     { stopReason?: string; errorMessage?: string; content?: unknown } | undefined
@@ -553,6 +563,22 @@ export function createAgentRunner(deps: {
         sessionSignal.throwIfAborted()
       }
       status = 'completed'
+      const drift = (() => {
+        try {
+          return session.getAuditWorkspaceDrift?.()
+        } catch {
+          return undefined
+        }
+      })()
+      if (drift?.drifted) {
+        const sample = [...drift.added, ...drift.modified, ...drift.removed].slice(0, 5)
+        const truncatedSuffix = drift.truncated ? ', truncated=true' : ''
+        const sampleSuffix = sample.length > 0 ? `: ${sample.join(', ')}` : ''
+        const warning =
+          `[Audit Boundary Warning] Unexpected project workspace changes were detected during ${deps.agent} ` +
+          `(added=${drift.added.length}, modified=${drift.modified.length}, removed=${drift.removed.length}${truncatedSuffix})${sampleSuffix}.`
+        reportText = reportText ? `${reportText}\n\n${warning}` : warning
+      }
       return { text: reportText, toolCalls }
     } catch (error) {
       if (cancelled) {

@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, readFileSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
 
@@ -69,6 +69,32 @@ function toolPaths(toolName: string, input: unknown): string[] {
 
 const WRITE_TOOLS = new Set(['write', 'edit', 'ast_edit'])
 const READ_ONLY_FILE_TOOLS = new Set(['read', 'glob', 'grep', 'ast_grep'])
+const PROTECTED_HOME_WRITE_ENTRIES = [
+  '.bashrc',
+  '.bash_profile',
+  '.bash_login',
+  '.bash_logout',
+  '.profile',
+  '.zshrc',
+  '.zprofile',
+  '.zshenv',
+  '.zlogin',
+  '.cshrc',
+  '.tcshrc',
+  '.kshrc',
+  '.condarc',
+  '.mambarc',
+  '.netrc',
+  '.gitconfig',
+  '.npmrc',
+  '.Rprofile',
+  '.ssh',
+  '.gnupg',
+  '.aws',
+  '.kube',
+  '.config',
+  '.phi'
+]
 const PACKAGES_DIRECTORY = 'packages'
 const RESOURCE_STORES_FILE = 'resource-stores.json'
 const LOCAL_RESOURCE_HOST_ID = 'local'
@@ -241,6 +267,66 @@ function collectSharedReferenceReadRoots(
   return roots
 }
 
+function isLexicallyWithin(root: string, target: string): boolean {
+  const rel = relative(root, target)
+  return rel === '' || (!rel.startsWith(`..${sep}`) && rel !== '..' && !isAbsolute(rel))
+}
+
+function resolveNearestRealPath(target: string): string {
+  const resolved = resolve(target)
+  const tail: string[] = []
+  let current = resolved
+  while (true) {
+    try {
+      const real = realpathSync(current)
+      return tail.length > 0 ? join(real, ...tail.reverse()) : real
+    } catch {
+      const parent = dirname(current)
+      if (parent === current) return resolved
+      tail.push(relative(parent, current))
+      current = parent
+    }
+  }
+}
+
+function isProtectedHomeWritePath(candidate: string): boolean {
+  const home = resolve(homedir())
+  const realHome = resolveNearestRealPath(home)
+  const resolvedCandidate = resolve(candidate)
+  const realCandidate = resolveNearestRealPath(resolvedCandidate)
+
+  for (const [h, c] of [
+    [home, resolvedCandidate],
+    [realHome, realCandidate]
+  ] as const) {
+    // Never allow `/`, ancestors of the home directory, or the home directory itself.
+    if (isLexicallyWithin(c, h)) return true
+    for (const entry of PROTECTED_HOME_WRITE_ENTRIES) {
+      if (isLexicallyWithin(join(h, entry), c)) return true
+    }
+  }
+  return false
+}
+
+function normalizeAllowedWriteRoot(candidate: string): string | undefined {
+  const normalized = normalizeReadOnlyRoot(candidate)
+  if (!normalized) return undefined
+  if (isProtectedHomeWritePath(normalized)) return undefined
+  return normalized
+}
+
+function collectExtraAllowedWriteRoots(extraAllowedWriteRoots?: readonly string[]): string[] {
+  const roots: string[] = []
+  const seen = new Set<string>()
+  for (const rawPath of extraAllowedWriteRoots ?? []) {
+    const normalized = normalizeAllowedWriteRoot(rawPath)
+    if (!normalized || seen.has(normalized)) continue
+    seen.add(normalized)
+    roots.push(normalized)
+  }
+  return roots
+}
+
 function isWithinNonExistentRoot(root: string, target: string): boolean {
   try {
     // Reject dangling symlinks at the configured root itself.
@@ -249,8 +335,27 @@ function isWithinNonExistentRoot(root: string, target: string): boolean {
   } catch {
     // Root truly does not exist on disk; lexical containment after `resolve` is safe.
   }
-  const rel = relative(root, target)
-  return rel === '' || (!rel.startsWith(`..${sep}`) && rel !== '..' && !isAbsolute(rel))
+  return isLexicallyWithin(root, target)
+}
+
+function matchesExtraWriteRoot(root: string, target: string): boolean {
+  if (existsSync(root)) return resolveInsideDirectory(root, target, 'Writable root path').ok
+  return isWithinNonExistentRoot(root, target)
+}
+
+function isExtraAllowedWritePath(
+  cwd: string,
+  requested: string,
+  extraWriteRoots: readonly string[]
+): boolean {
+  if (extraWriteRoots.length === 0) return false
+  try {
+    const target = resolve(cwd, expandHome(requested))
+    if (isProtectedHomeWritePath(target)) return false
+    return extraWriteRoots.some((root) => matchesExtraWriteRoot(root, target))
+  } catch {
+    return false
+  }
 }
 
 function matchesSharedReferenceRoot(root: string, target: string): boolean {
@@ -325,8 +430,12 @@ function outsideProjectReason(cwd: string, path: string): string | undefined {
   if (path.startsWith('~/')) {
     return `Path ${path} is outside the current project (${cwd}).`
   }
-  const resolved = resolveInsideProject(cwd, path, 'Tool path')
-  return resolved.ok ? undefined : resolved.error
+  try {
+    const resolved = resolveInsideProject(cwd, path, 'Tool path')
+    return resolved.ok ? undefined : resolved.error
+  } catch {
+    return `Path ${path} is outside the current project (${cwd}).`
+  }
 }
 
 function denyOutsideProject(
@@ -360,7 +469,8 @@ function evaluateShellBoundary(
   cwd: string,
   input: unknown,
   agentDir: string | undefined,
-  sharedRoots: readonly string[]
+  sharedRoots: readonly string[],
+  extraWriteRoots: readonly string[]
 ): ProjectToolBoundaryDecision {
   if (!isRecord(input)) return { allowed: true }
   if (typeof input.cwd === 'string') {
@@ -368,7 +478,9 @@ function evaluateShellBoundary(
       return denySharedReferenceMutation(input.cwd)
     }
     const cwdReason = outsideProjectReason(cwd, input.cwd)
-    if (cwdReason) return denyOutsideProject(cwdReason, input.cwd, true)
+    if (cwdReason && !isExtraAllowedWritePath(cwd, input.cwd, extraWriteRoots)) {
+      return denyOutsideProject(cwdReason, input.cwd, true)
+    }
   }
   if (typeof input.command !== 'string') return { allowed: true }
 
@@ -391,10 +503,15 @@ function evaluateShellBoundary(
     if (reason) return denyOutsideProject(reason, directViolation, true)
   }
 
+  const isExtraWriteTarget = (word: string): boolean =>
+    isExtraAllowedWritePath(cwd, word, extraWriteRoots)
+
   for (const path of shellCommandPaths(strippedCommand)) {
     const reason = outsideProjectReason(cwd, path)
     if (!reason) continue
-    if (isRuntimeOrSystemTarget(path) || isSharedRefTarget(path)) continue
+    if (isRuntimeOrSystemTarget(path) || isSharedRefTarget(path) || isExtraWriteTarget(path)) {
+      continue
+    }
     return denyOutsideProject(reason, path, true)
   }
 
@@ -402,24 +519,30 @@ function evaluateShellBoundary(
 }
 
 /**
- * Reading or searching outside the project needs approval; writing there is never allowed.
+ * Reading or searching outside the project needs approval; writing there is never allowed
+ * unless explicitly scoped inside `extraAllowedWriteRoots` (e.g. an isolated audit scratch dir).
  * Read-only file tools may read Phi's installed package tree, managed runtime envs/bins,
  * and shared reference store roots without asking.
  * Shell commands may invoke tools inside managed runtime envs/bins and standard system executable
- * directories, or read shared reference store roots without asking, provided they do not `cd` into
- * or write/mutate those paths. Any mutation targeting a shared reference root is hard-denied.
+ * directories, read shared reference store roots without asking (provided they do not `cd` into
+ * or write/mutate those paths), or read/write/cd inside `extraAllowedWriteRoots`.
+ * Any mutation targeting a shared reference root or protected home config path is hard-denied.
  */
 export function projectToolBoundaryDecision(
   cwd: string,
   toolName: string,
   input: unknown,
   agentDir?: string,
-  extraAllowedReadOnlyRoots?: readonly string[]
+  extraAllowedReadOnlyRoots?: readonly string[],
+  extraAllowedWriteRoots?: readonly string[]
 ): ProjectToolBoundaryDecision {
   const protectedWrite = protectedHomeWriteDecision(toolName, input)
   if (!protectedWrite.allowed) return protectedWrite
   const sharedRoots = collectSharedReferenceReadRoots(agentDir, extraAllowedReadOnlyRoots)
-  if (SHELL_TOOLS.has(toolName)) return evaluateShellBoundary(cwd, input, agentDir, sharedRoots)
+  const extraWriteRoots = collectExtraAllowedWriteRoots(extraAllowedWriteRoots)
+  if (SHELL_TOOLS.has(toolName)) {
+    return evaluateShellBoundary(cwd, input, agentDir, sharedRoots, extraWriteRoots)
+  }
 
   for (const path of toolPaths(toolName, input)) {
     if (WRITE_TOOLS.has(toolName) && isSharedReferencePath(cwd, path, sharedRoots)) {
@@ -427,6 +550,7 @@ export function projectToolBoundaryDecision(
     }
     const reason = outsideProjectReason(cwd, path)
     if (!reason) continue
+    if (isExtraAllowedWritePath(cwd, path, extraWriteRoots)) continue
     if (agentDir && isInstalledPackageRead(cwd, agentDir, toolName, path)) continue
     if (READ_ONLY_FILE_TOOLS.has(toolName) && isManagedRuntimePath(cwd, path, agentDir)) continue
     if (READ_ONLY_FILE_TOOLS.has(toolName) && isSharedReferencePath(cwd, path, sharedRoots))
