@@ -11,6 +11,10 @@ import { createSpecialistExecutionGuardExtension } from './extensions/specialist
 import { createRpcModelSelectionExtension } from './extensions/rpc-model-selection'
 import { createRpcCompactionExtension } from './extensions/rpc-compaction-control'
 import { createRpcPromptExtension } from './extensions/rpc-prompt'
+import {
+  createRpcCapabilityActivationExtension,
+  hasDeferredRpcMcpTools
+} from './extensions/rpc-capability-activation'
 import { createRpcExecutionAuthorityExtension } from './extensions/rpc-execution-authority'
 import { createRpcToolApprovalExtension } from './extensions/rpc-tool-approval'
 import { createRpcPlanningPolicyExtension } from './extensions/rpc-plan-policy'
@@ -64,6 +68,7 @@ import {
 } from './lib/rpc-runtime-config'
 import { loadRpcModelMetadata } from './lib/rpc-model-metadata'
 import { resolveInsideProject } from './lib/project-path'
+import { CAPABILITY_ACTIVATE_TOOL_NAME } from './lib/capabilities-block'
 import { rpcManualPlanDraftRead } from './lib/rpc-prompt-policy'
 import { isRpcPlanTransitionTool, type RpcPlanRunBinding } from './lib/rpc-plan-phase'
 import { classifyXdevCall } from './lib/rpc-xdev'
@@ -305,6 +310,7 @@ const rpcExtension: ExtensionFactory = async (pi) => {
 
   if (runtime) {
     const lifetime = new AbortController()
+    const hasDeferredMcp = hasDeferredRpcMcpTools(runtime)
     const prompt = createRpcPromptExtension(runtime, lifetime.signal, {
       getActiveWorkMode: () => planning?.phase.mode(planReadiness())
     })
@@ -465,6 +471,14 @@ const rpcExtension: ExtensionFactory = async (pi) => {
         }
       })
     }
+    const roster = executionRoster(runtime.execution.tools, {
+      allowNativeTask: childConfig !== undefined
+    })
+    const hostNames = new Set(
+      roster.tools.filter((tool) => tool.site === 'host').map((tool) => tool.name)
+    )
+    const enableLocalCapabilityActivate =
+      hasDeferredMcp && !hostNames.has(CAPABILITY_ACTIVATE_TOOL_NAME)
     const execution = createRpcExecutionAuthorityExtension({
       identity: {
         nonce: config.nonce,
@@ -476,16 +490,19 @@ const rpcExtension: ExtensionFactory = async (pi) => {
       capability: runtime.execution.capability,
       roster: runtime.execution.tools,
       allowNativeTask: childConfig !== undefined,
+      allowCapabilityActivate: enableLocalCapabilityActivate,
       admitTask: taskAdmission?.preflight,
       childPreflight
     })
     planReadiness = execution.readiness
-    const roster = executionRoster(runtime.execution.tools, {
-      allowNativeTask: childConfig !== undefined
-    })
-    const hostNames = new Set(
-      roster.tools.filter((tool) => tool.site === 'host').map((tool) => tool.name)
-    )
+    if (enableLocalCapabilityActivate) {
+      await createRpcCapabilityActivationExtension({
+        runtime,
+        signal: lifetime.signal,
+        getActiveWorkMode: () => planning?.phase.mode(planReadiness()),
+        isMainRunReady: () => Boolean(execution.readiness())
+      })(pi)
+    }
     const native = createRpcNativeStreamExtension(
       {
         generation: runtime.generation,
@@ -540,15 +557,17 @@ const rpcExtension: ExtensionFactory = async (pi) => {
       classifyTool: (name) =>
         name === 'task' && childConfig
           ? 'delegate'
-          : hostNames.has(name)
-            ? 'host'
-            : ['write', 'edit'].includes(name)
-              ? 'write'
-              : ['bash', 'powershell'].includes(name)
-                ? 'exec'
-                : roster.tools.some((tool) => tool.name === name && tool.site === 'native')
-                  ? 'read'
-                  : undefined
+          : enableLocalCapabilityActivate && name === CAPABILITY_ACTIVATE_TOOL_NAME
+            ? 'read'
+            : hostNames.has(name)
+              ? 'host'
+              : ['write', 'edit'].includes(name)
+                ? 'write'
+                : ['bash', 'powershell'].includes(name)
+                  ? 'exec'
+                  : roster.tools.some((tool) => tool.name === name && tool.site === 'native')
+                    ? 'read'
+                    : undefined
     })(pi)
     let cached: Readonly<RpcHostResultReadiness> | undefined
     const readiness = (): Readonly<RpcHostResultReadiness> | undefined => {
@@ -603,10 +622,15 @@ const rpcExtension: ExtensionFactory = async (pi) => {
           !ctx.isIdle()
         )
           throw new Error('Phi RPC runtime challenge refused')
-        await pi.setActiveTools([...runtime.activeTools])
+        const expectedActiveTools =
+          enableLocalCapabilityActivate &&
+          !runtime.activeTools.includes(CAPABILITY_ACTIVATE_TOOL_NAME)
+            ? [...runtime.activeTools, CAPABILITY_ACTIVATE_TOOL_NAME]
+            : [...runtime.activeTools]
+        await pi.setActiveTools(expectedActiveTools)
         if (
           JSON.stringify([...pi.getActiveTools()].sort()) !==
-          JSON.stringify([...runtime.activeTools].sort())
+          JSON.stringify([...expectedActiveTools].sort())
         )
           throw new Error('Phi RPC exact tool roster is not active')
         native.assertInstalled(ctx)

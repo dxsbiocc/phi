@@ -8,6 +8,11 @@ import type { PhiWorkMode } from '../host'
 import { loadRpcPromptPolicy } from '../lib/rpc-prompt-policy-reader'
 import type { RpcRuntimeConfig } from '../lib/rpc-runtime-config'
 import { rpcWorkModePrompt } from '../lib/rpc-plan-prompt'
+import {
+  parseMcpToolName,
+  renderCapabilitiesBlock,
+  type CapabilityMcpToolSummary
+} from '../lib/capabilities-block'
 
 /** The one trusted main-prompt transform. Persona/context never enables a tool or child. */
 export function createRpcPromptExtension(
@@ -71,6 +76,26 @@ export function createRpcPromptExtension(
           throw new Error('Phi prompt session changed during preparation')
         const effectiveWorkMode = options?.getActiveWorkMode?.() ?? policy.workMode
         const workModePrompt = rpcWorkModePrompt(effectiveWorkMode, activeToolNames, hostTools)
+        const activeToolSet = new Set(activeToolNames)
+        const toMcpSummary = (name: string, active: boolean): CapabilityMcpToolSummary => {
+          const { server, tool } = parseMcpToolName(name, session.getToolByName(name)?.label)
+          return { name, active, server, tool }
+        }
+        const remoteMcpTools = [
+          ...activeToolNames
+            .filter((name) => name.startsWith('mcp__'))
+            .map((name) => toMcpSummary(name, true)),
+          ...runtime.hiddenTools
+            .filter((name) => name.startsWith('mcp__') && !activeToolSet.has(name))
+            .map((name) => toMcpSummary(name, false))
+        ]
+        const capabilitiesBlock = renderCapabilitiesBlock({
+          mcpTools: remoteMcpTools,
+          unavailableMcpServers: policy.capabilities?.unavailableMcpServers,
+          wrappers: policy.capabilities?.wrappers,
+          skills: policy.capabilities?.skills,
+          specialists: policy.capabilities?.specialists
+        })
         return {
           systemPrompt: [
             ...buildPhiRemoteProjectSystemPrompt(
@@ -82,9 +107,10 @@ export function createRpcPromptExtension(
                 runtime: policy.runtime,
                 memoryBlock: policy.memoryBlock,
                 recoverySummary: policy.recoverySummary,
-                activeTools: new Set(activeToolNames)
+                activeTools: activeToolSet
               }
             ),
+            ...(capabilitiesBlock ? [capabilitiesBlock] : []),
             ...(workModePrompt ? [workModePrompt] : [])
           ]
         }
