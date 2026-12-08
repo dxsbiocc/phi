@@ -574,3 +574,68 @@ it('client proxy automatic fallback keeps one history and never saves a manual p
   assert.equal(selected.id, 'second')
   assert.equal(savedManualPreference, `${provider}/manual-model`)
 })
+
+it('client proxy preserves pi-native transport across full snapshot materialization and offline refresh', async (t) => {
+  const access = createClientProxyModelAccess()
+  t.after(() => access.close())
+  const provider = 'deepseek'
+  const modelId = 'deepseek-v4-flash'
+
+  await access.configure({
+    endpoint: 'http://127.0.0.1:44123/v1/pi/stream',
+    bearerToken: 'p'.repeat(43),
+    models: [
+      {
+        provider,
+        id: modelId,
+        name: 'DeepSeek V4 Flash',
+        reasoning: true,
+        input: ['text'],
+        contextWindow: 128000,
+        maxTokens: 8192
+      }
+    ]
+  })
+
+  // Before full snapshot materialization
+  const initial = access.modelRegistry.find(provider, modelId)
+  assert.equal(initial?.transport, 'pi-native')
+  assert.equal(initial?.baseUrl, 'http://127.0.0.1:44123')
+
+  // Materialize full snapshot (as session-creation's syncModelRoutes does via getAll())
+  const allModels = access.modelRegistry.getAll()
+  const fromAll = allModels.find((m) => m.provider === provider && m.id === modelId)
+  assert.equal(fromAll?.transport, 'pi-native')
+  assert.equal(fromAll?.baseUrl, 'http://127.0.0.1:44123')
+
+  // Subsequent find() (as a new session or Plan Mode switch does) must still be pi-native
+  const afterGetAll = access.modelRegistry.find(provider, modelId)
+  assert.equal(afterGetAll?.transport, 'pi-native')
+  assert.equal(afterGetAll?.baseUrl, 'http://127.0.0.1:44123')
+
+  // Offline static reload must also preserve pi-native and proxy baseUrl
+  await access.modelRegistry.refresh('offline')
+  const afterRefresh = access.modelRegistry.find(provider, modelId)
+  assert.equal(afterRefresh?.transport, 'pi-native')
+  assert.equal(afterRefresh?.baseUrl, 'http://127.0.0.1:44123')
+
+  // Reconfiguring with a new tunnel port updates baseUrl while preserving pi-native
+  await access.configure({
+    endpoint: 'http://127.0.0.1:44999/v1/pi/stream',
+    bearerToken: 'q'.repeat(43),
+    models: [
+      {
+        provider,
+        id: modelId,
+        name: 'DeepSeek V4 Flash',
+        reasoning: true,
+        input: ['text'],
+        contextWindow: 128000,
+        maxTokens: 8192
+      }
+    ]
+  })
+  const afterReconfigure = access.modelRegistry.find(provider, modelId)
+  assert.equal(afterReconfigure?.transport, 'pi-native')
+  assert.equal(afterReconfigure?.baseUrl, 'http://127.0.0.1:44999')
+})
