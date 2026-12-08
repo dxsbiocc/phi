@@ -2,8 +2,10 @@ import {
   KERNEL_EVENT_APPROVAL_REQUESTED,
   KERNEL_EVENT_SESSION_EVENT,
   KERNEL_EVENT_SESSION_STATE,
+  StreamingWireEncoder,
   type JsonValue
 } from '../../shared/kernel-protocol'
+import { toJsonSafe } from '../../main/agent/engine/in-process/common'
 import { setWorkerOutbound, type WorkerOutbound } from '../../main/agent/engine/in-process/ipc'
 import type { KernelProtocolCore } from '../protocol'
 import type { PersistentSession } from '../sessions'
@@ -22,6 +24,7 @@ type BindWorkerOutboundOptions = {
   ): JsonValue
   diagnoseDroppedEvent(name: string, reason: string): void
   rejectAuthPrompt(requestId: string): void
+  registerSessionCleanup?: (clearSession: (sessionId: string) => void) => void
 }
 
 function maybePauseAfterWriteResult(
@@ -84,6 +87,20 @@ function nonEmptyString(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined
 }
 
+function approvalPolicyFields(payload: Record<string, unknown>): {
+  readonly policyVersion?: number
+  readonly policyReason?: string
+} {
+  const version = payload.policyVersion
+  const policyVersion =
+    typeof version === 'number' && Number.isInteger(version) && version >= 1 ? version : undefined
+  const policyReason = nonEmptyString(payload.policyReason)
+  return {
+    ...(policyVersion !== undefined ? { policyVersion } : {}),
+    ...(policyReason ? { policyReason } : {})
+  }
+}
+
 function emitApproval(
   options: BindWorkerOutboundOptions,
   sessionId: string | undefined,
@@ -109,33 +126,63 @@ function emitApproval(
       toolName: nonEmptyString(payload.toolName) ?? '',
       input: (isRecord(payload.input) ? payload.input : {}) as JsonValue,
       ...(agentRunId ? { agentRunId } : {}),
-      ...(outsideProject ? { outsideProject } : {})
+      ...(outsideProject ? { outsideProject } : {}),
+      ...approvalPolicyFields(payload)
     },
     { sessionId, ...(approvalRunId ? { runId: approvalRunId } : {}) }
   )
 }
 
+function encodeSessionEventPayload(
+  encoders: Map<string, StreamingWireEncoder>,
+  sessionId: string | undefined,
+  payload: unknown
+): JsonValue {
+  const wireInput = payload as JsonValue
+  if (!sessionId) return wireInput
+  let encoder = encoders.get(sessionId)
+  if (!encoder) {
+    encoder = new StreamingWireEncoder()
+    encoders.set(sessionId, encoder)
+  }
+  const encoded = encoder.encode(wireInput)
+  if (isRecord(payload) && (payload.type === 'turn_end' || payload.type === 'agent_end')) {
+    encoders.delete(sessionId)
+  }
+  return encoded
+}
+
 function routeEvent(
   options: BindWorkerOutboundOptions,
+  streamingEncoders: Map<string, StreamingWireEncoder>,
   name: string,
   payload: unknown,
   extra: Record<string, unknown>
 ): void {
-  const sessionId = typeof extra.sessionId === 'string' ? extra.sessionId : undefined
+  const safeExtra = toJsonSafe(extra)
+  const extraRecord = isRecord(safeExtra) ? safeExtra : {}
+  const sessionId = typeof extraRecord.sessionId === 'string' ? extraRecord.sessionId : undefined
   const runId = sessionId ? options.activeRunId(sessionId) : undefined
   switch (name) {
-    case 'sessionEvent':
+    case 'sessionEvent': {
       if (sessionId) maybePauseAfterWriteResult(options, sessionId, payload)
-      options.core.emitEvent(KERNEL_EVENT_SESSION_EVENT, payload as JsonValue, { sessionId, runId })
+      // Compact streaming updates BEFORE toJsonSafe so O(n) deltas never serialize O(n^2) partials.
+      const compacted = encodeSessionEventPayload(streamingEncoders, sessionId, payload)
+      options.core.emitEvent(KERNEL_EVENT_SESSION_EVENT, toJsonSafe(compacted) as JsonValue, {
+        sessionId,
+        runId
+      })
       return
+    }
     case 'sessionState':
-      emitSessionState(options, sessionId, runId, payload)
+      emitSessionState(options, sessionId, runId, toJsonSafe(payload))
       return
     case 'toolApproval':
-      emitApproval(options, sessionId, runId, payload)
+      emitApproval(options, sessionId, runId, toJsonSafe(payload))
       return
     case 'authPrompt': {
-      const requestId = typeof extra.requestId === 'string' ? extra.requestId : undefined
+      const requestId =
+        typeof extraRecord.requestId === 'string' ? extraRecord.requestId : undefined
       if (requestId) options.rejectAuthPrompt(requestId)
       options.diagnoseDroppedEvent(name, 'authentication prompt unavailable in kernel v1')
       return
@@ -146,15 +193,21 @@ function routeEvent(
 }
 
 export function bindWorkerOutbound(options: BindWorkerOutboundOptions): () => void {
+  const streamingEncoders = new Map<string, StreamingWireEncoder>()
+  options.registerSessionCleanup?.((sessionId) => {
+    streamingEncoders.delete(sessionId)
+  })
   const outbound: WorkerOutbound = {
     send() {
       throw new Error('Raw legacy worker frames are unavailable on the kernel protocol')
     },
-    event: (name, payload, extra) => routeEvent(options, name, payload, extra),
+    event: (name, payload, extra) => routeEvent(options, streamingEncoders, name, payload, extra),
     hostRequest(method, params, context, onProgress) {
-      const record = isRecord(params) ? params : {}
+      const safeParams = toJsonSafe(params)
+      const safeContext = context ? (toJsonSafe(context) as typeof context) : undefined
+      const record = isRecord(safeParams) ? safeParams : {}
       const sessionId =
-        context?.originSessionId ??
+        safeContext?.originSessionId ??
         (typeof record.runtimeSessionId === 'string'
           ? record.runtimeSessionId
           : typeof record.originSessionId === 'string'
@@ -165,21 +218,26 @@ export function bindWorkerOutbound(options: BindWorkerOutboundOptions): () => vo
       // A host-origin plan step (or a background run that outlived its prompt) has no
       // active prompt run, so fall back to the child's own run id as the run binding.
       // Children of a live prompt keep that prompt's binding for approvals and cancellation.
-      const runId = (sessionId ? options.activeRunId(sessionId) : undefined) ?? context?.agentRunId
+      const runId =
+        (sessionId ? options.activeRunId(sessionId) : undefined) ?? safeContext?.agentRunId
       return options.core
         .requestHost(
           method,
-          params as JsonValue,
+          safeParams as JsonValue,
           {
             ...(sessionId ? { sessionId } : {}),
             ...(runId ? { runId } : {}),
-            ...(context?.agentRunId ? { agentRunId: context.agentRunId } : {})
+            ...(safeContext?.agentRunId ? { agentRunId: safeContext.agentRunId } : {})
           },
           onProgress as ((progress: JsonValue) => void) | undefined
         )
         .catch((error: unknown) => Promise.reject(hostRequestError(error)))
     }
   }
-  setWorkerOutbound(outbound)
-  return () => setWorkerOutbound(undefined)
+  // Pass through raw payloads in ipc.ts so sessionEvent compaction runs before toJsonSafe.
+  setWorkerOutbound(outbound, { toJsonSafe: (value) => value })
+  return () => {
+    streamingEncoders.clear()
+    setWorkerOutbound(undefined)
+  }
 }

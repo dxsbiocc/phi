@@ -166,6 +166,10 @@ export async function handleWorkerRequest(method: string, params: unknown): Prom
       if (method === 'sessions.fork') return history.forkSession(params)
       return history.renameSession(params)
     }
+    case 'session.policy.set': {
+      const { setSessionPolicyFromParams } = await import('./tool-policy-store')
+      return setSessionPolicyFromParams(params)
+    }
     case 'toolApproval.result': {
       const [{ isRecord, stringValue }, { pendingToolApprovals }] = await Promise.all([
         import('./common'),

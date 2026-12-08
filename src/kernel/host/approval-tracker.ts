@@ -199,6 +199,16 @@ export class KernelApprovalTracker {
     return this.cancelMatching(() => true)
   }
 
+  cancelById(approvalId: string): PendingApproval | undefined {
+    const tracked = this.pending.get(approvalId)
+    if (!tracked) return undefined
+    const settle = tracked.settleDelivery
+    this.pending.delete(approvalId)
+    this.remember(approvalId, { state: 'cancelled' })
+    settle?.()
+    return { event: tracked.event, generation: tracked.generation }
+  }
+
   *entries(): IterableIterator<[string, PendingApproval]> {
     for (const [approvalId, tracked] of this.pending) {
       if (tracked.status !== 'pending') continue
@@ -224,6 +234,20 @@ export class KernelApprovalTracker {
       }
     }
     return ids
+  }
+
+  deliveringIdsForSession(sessionId: string): string[] {
+    const ids: string[] = []
+    for (const [approvalId, tracked] of this.pending) {
+      if (tracked.status === 'delivering' && tracked.event.sessionId === sessionId) {
+        ids.push(approvalId)
+      }
+    }
+    return ids
+  }
+
+  sessionIdFor(approvalId: string): string | undefined {
+    return this.pending.get(approvalId)?.event.sessionId
   }
 
   get(approvalId: string): PendingApproval | undefined {

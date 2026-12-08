@@ -1,4 +1,4 @@
-import { classifyXdevCall } from './rpc-xdev'
+import { classifyXdevCall, isPlanDraftWriteAllowed } from '../../../../../shared/tool-policy'
 
 export const CORE_PLANNING_READ_ONLY_TOOLS = [
   'read',
@@ -184,20 +184,8 @@ export function suppressPlanExecutePromptContext<T>(messages: readonly T[]): T[]
   return changed ? next : undefined
 }
 
-function extractPlanTargetPath(input: unknown): string {
-  const path =
-    input && typeof input === 'object' && typeof (input as { path?: unknown }).path === 'string'
-      ? (input as { path: string }).path
-      : ''
-  return /^\[([^\]#]+)(?:#[A-Fa-f0-9]{4})?\]$/.exec(path)?.[1] ?? path
-}
-
 function isPlanDraftToolAllowed(toolName: string, input: unknown): boolean {
-  const targetPath = extractPlanTargetPath(input)
-  if (toolName === 'write') {
-    return targetPath.startsWith('local://') || targetPath === 'xd://propose'
-  }
-  return toolName === 'edit' && targetPath.startsWith('local://')
+  return isPlanDraftWriteAllowed(toolName, input)
 }
 
 function isPlanningToolBlocked(toolName: string, blockedTool?: string): boolean {

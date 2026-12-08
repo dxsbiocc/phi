@@ -1,13 +1,22 @@
+import { homedir } from 'node:os'
+
+import type { ToolPolicyCall } from '../../../../shared/tool-policy'
 import type { PhiAgentDefinition } from '../../agents/definition'
 import type { AgentRunRegistry } from '../../agents/registry'
 import type { BrowserTextVault } from '../../browser/browser-text-vault'
-import type {
-  PhiExtensionAgentConfig,
-  PhiExtensionEnvironmentBinding,
-  PhiExtensionHost
+import {
+  decideToolPolicyWithRealPath,
+  type PhiExtensionAgentConfig,
+  type PhiExtensionEnvironmentBinding,
+  type PhiExtensionHost
 } from '../phi-extension'
 import type { PlanStepsToolResult } from '../../plan/plan-review-mode'
-import { requestToolApproval } from './tool-support'
+import { isRecord } from './common'
+import {
+  getDeclaredToolClassification,
+  getSessionPolicySnapshot,
+  requestToolApproval
+} from './tool-policy-store'
 
 export interface InProcessExtensionHostOptions {
   cwd: string
@@ -48,6 +57,31 @@ export function createInProcessExtensionHost(
       }),
     ...(options.retryPlanStep ? { retryPlanStep: options.retryPlanStep } : {}),
     ...(options.enterAutoPlanMode ? { enterAutoPlanMode: options.enterAutoPlanMode } : {}),
+    evaluateToolPolicy: (request) => {
+      const snapshot = getSessionPolicySnapshot(request.sessionId)
+      const declaredClassification = getDeclaredToolClassification(
+        request.sessionId,
+        request.toolName
+      )
+      const call: ToolPolicyCall = {
+        toolName: request.toolName,
+        input: isRecord(request.input) ? request.input : {},
+        ...(request.outsideProject ? { outsideProject: request.outsideProject } : {}),
+        cwd: options.cwd,
+        planModeActive: options.planModeActive?.() === true,
+        ...(declaredClassification ? { declaredClassification } : {}),
+        ...(request.agentRunId ? { agentRunId: request.agentRunId } : {}),
+        homeDir: homedir()
+      }
+      const decision = decideToolPolicyWithRealPath(snapshot, call)
+      return {
+        decision,
+        ...(snapshot && Number.isInteger(snapshot.version) && snapshot.version >= 1
+          ? { policyVersion: snapshot.version }
+          : {}),
+        call
+      }
+    },
     requestToolApproval: (request) =>
       requestToolApproval(
         request.sessionId,
@@ -58,7 +92,16 @@ export function createInProcessExtensionHost(
           ...(request.outsideProject ? { outsideProject: request.outsideProject } : {})
         },
         request.agentRunId,
-        options.browserTextVault
+        options.browserTextVault,
+        request.policyVersion !== undefined || request.policyReason || request.policyCall
+          ? {
+              ...(request.policyVersion !== undefined
+                ? { policyVersion: request.policyVersion }
+                : {}),
+              ...(request.policyReason ? { policyReason: request.policyReason } : {}),
+              ...(request.policyCall ? { policyCall: request.policyCall } : {})
+            }
+          : undefined
       ),
     browserApprovalInput: (toolCallId, input) =>
       options.browserTextVault?.approvalInput(toolCallId, input) ?? input,

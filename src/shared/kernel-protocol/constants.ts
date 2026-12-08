@@ -1,9 +1,11 @@
 import type { JsonValue } from './json'
 
-export const PHI_KERNEL_PROTOCOL_VERSION = { major: 1, minor: 3 } as const
+export const PHI_KERNEL_PROTOCOL_VERSION = { major: 1, minor: 5 } as const
 export const SESSION_FORK_CUT_PROTOCOL_MINOR = 1
 export const PLAN_EXECUTION_V2_PROTOCOL_MINOR = 2
 export const APPROVAL_RECONCILIATION_PROTOCOL_MINOR = 3
+export const STREAMING_DELTA_PROTOCOL_MINOR = 4
+export const TOOL_POLICY_SNAPSHOT_PROTOCOL_MINOR = 5
 
 /** Gate requests that require V2 before dispatch. Reads and stops depend on the stored run version. */
 export function requiresPlanExecutionV2(method: string, params: JsonValue): boolean {
@@ -73,7 +75,8 @@ export const KERNEL_V1_METHODS = [
   'models.catalog',
   'modelAccess.configure',
   'events.subscribe',
-  'approval.respond'
+  'approval.respond',
+  'session.policy.set'
 ] as const
 
 export type KernelV1Method = (typeof KERNEL_V1_METHODS)[number]

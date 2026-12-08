@@ -25,6 +25,7 @@ import type {
 } from '../../../shared/projectMemoryTypes'
 import type { RemoteProjectMcpRuntimeServer } from '../../../shared/remoteProjectMcpTypes'
 import type { WorkMode } from '../../../shared/sessionMode'
+import type { ToolPolicySnapshot } from '../../../shared/tool-policy'
 import type { PhiAgentDefinition } from '../agents/definition'
 import type { KernelRuntimeRef } from '../session/runtime-reference'
 import type {
@@ -373,6 +374,9 @@ export type ToolApprovalRequest = {
   agentRunId?: string
   /** The path outside the project this call reaches; asked about in every permission mode. */
   outsideProject?: string
+  readonly policyVersion?: number
+  readonly policyReason?: string
+  readonly policyEnforcedByKernel?: boolean
 }
 
 export type PhiHostRequestContext = {
@@ -438,6 +442,8 @@ export type PhiSessionCreateParams = {
   /** Optional managed environment bound to the main session. */
   environment?: { ref: string; pluginId?: string }
   personaMarkdown?: string
+  /** Initial execution-point tool policy snapshot (sent only to kernels with minor >= 5). */
+  policySnapshot?: ToolPolicySnapshot
 }
 
 export type PhiHistoryForkParams = {

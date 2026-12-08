@@ -2,6 +2,21 @@ import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
 
+import {
+  decideToolPolicy,
+  isBlockedDirectoryScope,
+  isPathCoveredByOutsideDirectoryGrant,
+  isReadOnlyOutsideProjectTool,
+  isValidOutsideProjectGrant,
+  normalizeGrantedDirectory,
+  resolveStaticOutsidePath,
+  stripReadSuffix,
+  type OutsidePathStyle,
+  type OutsideProjectGrant,
+  type ToolPolicyCall,
+  type ToolPolicyDecision,
+  type ToolPolicySnapshot
+} from '../../../../../shared/tool-policy'
 import { isRecord } from './common'
 import { resolveInsideDirectory, resolveInsideProject } from './project-path'
 import { isXdevDevicePath } from './rpc-xdev'
@@ -289,6 +304,216 @@ function resolveNearestRealPath(target: string): string {
   }
 }
 
+function resolveRealPathNoDanglingSymlink(target: string): string | undefined {
+  const resolved = resolve(target)
+  const tail: string[] = []
+  let current = resolved
+  while (true) {
+    try {
+      const real = realpathSync(current)
+      return tail.length > 0 ? join(real, ...tail.reverse()) : real
+    } catch {
+      try {
+        if (lstatSync(current).isSymbolicLink()) return undefined
+      } catch {
+        // Component does not exist on disk; continue walking to nearest existing ancestor.
+      }
+      const parent = dirname(current)
+      if (parent === current) return resolved
+      tail.push(relative(parent, current))
+      current = parent
+    }
+  }
+}
+
+const RAW_GLOB_META_RE = /[*?[{]/
+
+/**
+ * Resolve a native-platform raw path left-to-right before lexical `..` collapse so a
+ * symlink followed by `..` (e.g. `<grant>/sub/../passwd` where `sub -> /etc/pam.d`)
+ * resolves to the same target the OS kernel opens rather than collapsing `sub/..` away.
+ */
+function resolveRawNativePathPreservingSymlinkDotDot(
+  cleaned: string,
+  cwd: string | undefined,
+  homeDir: string
+): string | undefined {
+  let raw = cleaned
+  if (raw === '~') {
+    if (!homeDir) return undefined
+    raw = homeDir
+  } else if (raw.startsWith('~/') || raw.startsWith('~\\')) {
+    if (!homeDir) return undefined
+    raw = join(homeDir, raw.slice(2))
+  }
+
+  const sepRe = process.platform === 'win32' ? /[\\/]+/ : /\/+/
+  let current: string
+  let rest: string
+
+  if (process.platform === 'win32') {
+    const driveMatch = /^([A-Za-z]:)[\\/]?(.*)$/.exec(raw)
+    if (driveMatch) {
+      current = `${driveMatch[1]}\\`
+      rest = driveMatch[2]
+    } else if (cwd) {
+      current = cwd
+      rest = raw
+    } else {
+      return undefined
+    }
+  } else if (raw.startsWith('/')) {
+    current = '/'
+    rest = raw.slice(1)
+  } else if (cwd) {
+    current = cwd
+    rest = raw
+  } else {
+    return undefined
+  }
+
+  for (const seg of rest.split(sepRe)) {
+    if (!seg || seg === '.') continue
+    if (RAW_GLOB_META_RE.test(seg)) break
+    if (seg === '..') {
+      const resolvedBeforeParent = resolveRealPathNoDanglingSymlink(current)
+      if (!resolvedBeforeParent) return undefined
+      current = dirname(resolvedBeforeParent)
+    } else {
+      current = join(current, seg)
+    }
+  }
+  return resolveRealPathNoDanglingSymlink(current)
+}
+
+function isWithinRealGrant(realGrant: string, realTarget: string, style: OutsidePathStyle): boolean {
+  if (style === 'win32') {
+    const grantLower = realGrant.toLowerCase().replace(/\\+$/, '')
+    const targetLower = realTarget.toLowerCase()
+    return targetLower === grantLower || targetLower.startsWith(`${grantLower}\\`)
+  }
+  return isLexicallyWithin(realGrant, realTarget)
+}
+
+/**
+ * Execution-point outside-project grant matcher that pairs the pure lexical check with
+ * realpath verification so symlinks inside a granted directory cannot escape it.
+ */
+export function matchesOutsideProjectGrantsRealPath(
+  grants: readonly OutsideProjectGrant[] | undefined,
+  toolName: string,
+  outsidePath: string,
+  options: { readonly cwd?: string; readonly homeDir?: string } = {}
+): boolean {
+  if (!Array.isArray(grants) || grants.length === 0 || !isReadOnlyOutsideProjectTool(toolName)) {
+    return false
+  }
+  if (typeof outsidePath !== 'string') return false
+  const homeDir = options.homeDir ?? ''
+  const cleaned = toolName === 'read' ? stripReadSuffix(outsidePath).path : outsidePath.trim()
+  if (!cleaned) return false
+
+  const resolvedTarget = resolveStaticOutsidePath(cleaned, options.cwd, homeDir)
+  if (!resolvedTarget) return false
+
+  const isNativePlatformStyle = (resolvedTarget.style === 'win32') === (process.platform === 'win32')
+  const realTarget = isNativePlatformStyle
+    ? resolveRealPathNoDanglingSymlink(resolvedTarget.normalized)
+    : resolvedTarget.normalized
+  if (!realTarget) return false
+
+  const realRawTarget = isNativePlatformStyle
+    ? resolveRawNativePathPreservingSymlinkDotDot(cleaned, options.cwd, homeDir)
+    : undefined
+  if (isNativePlatformStyle && !realRawTarget) return false
+
+  let realAltTarget: string | undefined
+  const isRelativeRequest =
+    !cleaned.startsWith('/') &&
+    !cleaned.startsWith('\\') &&
+    !cleaned.startsWith('~') &&
+    !/^[A-Za-z]:/.test(cleaned)
+  if (isNativePlatformStyle && isRelativeRequest && options.cwd) {
+    const realCwd = resolveRealPathNoDanglingSymlink(options.cwd)
+    if (!realCwd) return false
+    if (realCwd !== resolve(options.cwd)) {
+      const altStatic = resolveStaticOutsidePath(cleaned, realCwd, homeDir)
+      if (!altStatic || altStatic.style !== resolvedTarget.style) return false
+      realAltTarget = resolveRealPathNoDanglingSymlink(altStatic.normalized)
+      if (!realAltTarget) return false
+    }
+  }
+
+  const realHomeDir =
+    isNativePlatformStyle && homeDir
+      ? (resolveRealPathNoDanglingSymlink(homeDir) ?? homeDir)
+      : homeDir
+
+  for (const grant of grants) {
+    if (!isValidOutsideProjectGrant(grant)) continue
+    if (grant.toolName !== '*' && grant.toolName !== toolName) continue
+    if (
+      !isPathCoveredByOutsideDirectoryGrant(outsidePath, grant.directory, {
+        ...options,
+        toolName
+      })
+    ) {
+      continue
+    }
+    const normalizedGrant = normalizeGrantedDirectory(grant.directory, homeDir)
+    if (!normalizedGrant || normalizedGrant.style !== resolvedTarget.style) continue
+    if (!isNativePlatformStyle) return true
+
+    const realGrant = resolveRealPathNoDanglingSymlink(normalizedGrant.normalized)
+    if (!realGrant) continue
+    if (
+      isBlockedDirectoryScope(realGrant, normalizedGrant.style, homeDir) ||
+      isBlockedDirectoryScope(realGrant, normalizedGrant.style, realHomeDir)
+    ) {
+      continue
+    }
+    if (!isWithinRealGrant(realGrant, realTarget, normalizedGrant.style)) continue
+    if (realRawTarget && !isWithinRealGrant(realGrant, realRawTarget, normalizedGrant.style)) {
+      continue
+    }
+    if (realAltTarget && !isWithinRealGrant(realGrant, realAltTarget, normalizedGrant.style)) {
+      continue
+    }
+    return true
+  }
+  return false
+}
+
+/**
+ * Execution-point wrapper around pure `decideToolPolicy` that verifies outside-project
+ * directory grants against on-disk realpaths so symlinks cannot escape granted directories.
+ */
+export function decideToolPolicyWithRealPath(
+  snapshot: ToolPolicySnapshot | null | undefined,
+  call: ToolPolicyCall
+): ToolPolicyDecision {
+  const decision = decideToolPolicy(snapshot, call)
+  if (
+    decision.action === 'allow' &&
+    decision.reason === 'outside_project_session_grant' &&
+    snapshot &&
+    typeof call.outsideProject === 'string' &&
+    call.outsideProject.length > 0 &&
+    !matchesOutsideProjectGrantsRealPath(
+      snapshot.outsideProjectGrants,
+      call.toolName,
+      call.outsideProject,
+      {
+        cwd: call.cwd ?? snapshot.projectRoot,
+        homeDir: call.homeDir
+      }
+    )
+  ) {
+    return { action: 'ask', kind: 'outside_project', reason: 'outside_project' }
+  }
+  return decision
+}
+
 function isProtectedHomeWritePath(candidate: string): boolean {
   const home = resolve(homedir())
   const realHome = resolveNearestRealPath(home)
@@ -534,7 +759,8 @@ export function projectToolBoundaryDecision(
   input: unknown,
   agentDir?: string,
   extraAllowedReadOnlyRoots?: readonly string[],
-  extraAllowedWriteRoots?: readonly string[]
+  extraAllowedWriteRoots?: readonly string[],
+  isOutsidePathGranted?: (toolName: string, outsidePath: string) => boolean
 ): ProjectToolBoundaryDecision {
   const protectedWrite = protectedHomeWriteDecision(toolName, input)
   if (!protectedWrite.allowed) return protectedWrite
@@ -554,6 +780,8 @@ export function projectToolBoundaryDecision(
     if (agentDir && isInstalledPackageRead(cwd, agentDir, toolName, path)) continue
     if (READ_ONLY_FILE_TOOLS.has(toolName) && isManagedRuntimePath(cwd, path, agentDir)) continue
     if (READ_ONLY_FILE_TOOLS.has(toolName) && isSharedReferencePath(cwd, path, sharedRoots))
+      continue
+    if (READ_ONLY_FILE_TOOLS.has(toolName) && isOutsidePathGranted?.(toolName, path) === true)
       continue
     return denyOutsideProject(reason, path, !WRITE_TOOLS.has(toolName))
   }

@@ -34,6 +34,7 @@ interface ProjectPermissionModeCollaborators {
   resolveSessionKeyAlias: (sessionKey: string) => string
   sessionPermissionModes: SessionPreferenceTable<PermissionMode>
   notifySessionChanged: () => void
+  updatedSessionKeys?: readonly string[]
 }
 
 export class SessionState {
@@ -186,6 +187,12 @@ export class SessionState {
     permissionMode: PermissionMode,
     collaborators: ProjectPermissionModeCollaborators
   ): void {
+    for (const sessionKey of collaborators.updatedSessionKeys ?? []) {
+      collaborators.sessionPermissionModes.set(
+        collaborators.resolveSessionKeyAlias(sessionKey),
+        permissionMode
+      )
+    }
     const selected = collaborators.findPhiManifestForSession(
       this.currentSessionKey,
       this.currentSessionPath,

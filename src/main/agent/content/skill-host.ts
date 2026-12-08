@@ -60,6 +60,7 @@ export interface SkillHost {
   ): Promise<ScriptToolResult>
   cancel(params: unknown): void
   approvalFor(toolName: string, input: unknown): 'exec' | 'read' | 'write' | undefined
+  listToolClassifications(cwd?: string): Record<string, 'exec' | 'read' | 'write'>
 }
 
 interface RememberedTool {
@@ -79,6 +80,19 @@ type EnvironmentGate =
   | { action: 'aborted'; envId: string; warnings: string[] }
 
 const MAX_CANCELLED_REQUEST_IDS = 512
+
+const APPROVAL_SEVERITY: Readonly<Record<'read' | 'write' | 'exec', number>> = {
+  read: 1,
+  write: 2,
+  exec: 3
+}
+
+function stricterApproval(
+  a: 'read' | 'write' | 'exec',
+  b: 'read' | 'write' | 'exec'
+): 'read' | 'write' | 'exec' {
+  return APPROVAL_SEVERITY[a] >= APPROVAL_SEVERITY[b] ? a : b
+}
 
 /**
  * Main-process handlers for `skills.*`. A missing environment is not replaced by the host.
@@ -105,6 +119,7 @@ export function createSkillHost({
   agentDir?: string
 }): SkillHost {
   const remembered = new Map<string, RememberedTool>()
+  const rememberedByCwd = new Map<string, Map<string, RememberedTool>>()
   const runs = new Map<string, AbortController>()
   const cancelled = new Set<string>()
 
@@ -228,10 +243,12 @@ export function createSkillHost({
   return {
     async scriptTools(params) {
       const cwd = requireString(requireRecord(params), 'cwd')
+      const cwdKey = resolve(cwd)
       const dirs = await listSkillDirs(cwd)
       const tools: ScriptToolDescriptor[] = []
       const problems: string[] = []
       const seenNames = new Set<string>()
+      const cwdRemembered = new Map<string, RememberedTool>()
 
       for (const dir of dirs) {
         const plugin = owningPlugin(dir, cwd)
@@ -273,14 +290,17 @@ export function createSkillHost({
             skill: skill.name,
             approval: tool.approval
           })
-          remembered.set(tool.name, {
+          const rememberedEntry: RememberedTool = {
             skill,
             tool,
             ...(plugin ? { pluginId: plugin.id } : {})
-          })
+          }
+          cwdRemembered.set(tool.name, rememberedEntry)
+          remembered.set(tool.name, rememberedEntry)
         }
       }
 
+      rememberedByCwd.set(cwdKey, cwdRemembered)
       return { tools, problems }
     },
 
@@ -360,7 +380,7 @@ export function createSkillHost({
       const cwd = requireString(record, 'cwd')
       const toolName = requireString(record, 'tool')
       if (!Object.hasOwn(record, 'args')) throw new Error('args is required')
-      const entry = remembered.get(toolName)
+      const entry = rememberedByCwd.get(resolve(cwd))?.get(toolName) ?? remembered.get(toolName)
       if (!entry) throw new Error(`unknown script tool '${toolName}'`)
       const sessionEnvironment = optionalString(record, 'sessionEnvironment')
       const pluginId = entry.pluginId ?? optionalString(record, 'pluginId')
@@ -463,9 +483,38 @@ export function createSkillHost({
 
     approvalFor(toolName, input) {
       if (toolName === 'skill_run') return 'exec'
+      let strictest: 'exec' | 'read' | 'write' | undefined
+      for (const cwdTools of rememberedByCwd.values()) {
+        const entry = cwdTools.get(toolName)
+        if (!entry) continue
+        const next = scriptToolApproval(entry.tool, input)
+        strictest = strictest ? stricterApproval(strictest, next) : next
+      }
+      if (strictest !== undefined) return strictest
       const entry = remembered.get(toolName)
       if (!entry) return undefined
       return scriptToolApproval(entry.tool, input)
+    },
+
+    listToolClassifications(cwd) {
+      const classifications: Record<string, 'exec' | 'read' | 'write'> = { skill_run: 'exec' }
+      if (cwd) {
+        const cwdTools = rememberedByCwd.get(resolve(cwd))
+        if (cwdTools) {
+          for (const [toolName, entry] of cwdTools) {
+            classifications[toolName] = scriptToolApproval(entry.tool, {})
+          }
+          return classifications
+        }
+      }
+      for (const cwdTools of rememberedByCwd.values()) {
+        for (const [toolName, entry] of cwdTools) {
+          const next = scriptToolApproval(entry.tool, {})
+          const existing = classifications[toolName]
+          classifications[toolName] = existing ? stricterApproval(existing, next) : next
+        }
+      }
+      return classifications
     }
   }
 }

@@ -2238,7 +2238,7 @@ const sessionCreationContextDependencies = {
     resolveRemoteWorkspaceHostBinding(input).cacheKey
 }
 const sessionCreationApprovalDependencies = createSessionCreationApprovalDependencies({
-  classifyLocal: (toolName, input) => skillHost.approvalFor(toolName, input),
+  skillHost,
   desktopMcpGate: mcpGate,
   permissionMode: sessionResolution.resolveSessionPermissionMode,
   activeRun: promptRuns.activeRun.bind(promptRuns),
@@ -3619,7 +3619,8 @@ function createSessionsIpcOptions(
       setPhiSessionIdForKey: sessionKeys.setPhiSessionId.bind(sessionKeys),
       getPhiSessionIdForKey: sessionKeys.phiSessionIdFor.bind(sessionKeys),
       findPhiManifestForSession: sessionResolution.findPhiManifestForSession,
-      runtimeSessionPath: sessionKeyLinking.runtimeSessionPath
+      runtimeSessionPath: sessionKeyLinking.runtimeSessionPath,
+      originForRuntimeSession: sessionKeys.originFor.bind(sessionKeys)
     },
     lifecycle: {
       createPhiManagedSession,
@@ -3680,12 +3681,13 @@ function registerProjectAndAnalysisIpc(): void {
     },
     projects: {
       requireProject,
-      applyCurrentPermissionMode: (id, project, permissionMode) =>
+      applyCurrentPermissionMode: (id, project, permissionMode, updatedSessionKeys) =>
         sessionState.applyProjectPermissionMode(id, project, permissionMode, {
           findPhiManifestForSession: sessionResolution.findPhiManifestForSession,
           resolveSessionKeyAlias: sessionKeys.canonicalize.bind(sessionKeys),
           sessionPermissionModes: preferences.permissionModes,
-          notifySessionChanged
+          notifySessionChanged,
+          updatedSessionKeys
         }),
       resolveRuntimeModelSelection,
       remoteRuntimeRoot: projectRemoteRuntimeRoot

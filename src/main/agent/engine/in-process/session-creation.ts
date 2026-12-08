@@ -67,6 +67,13 @@ import { autoCompactionOverrides, enterSessionPlanMode } from './session-runtime
 import { sessions } from './state'
 import { isPureReadOnlyScriptToolSchema } from '../../content/script-tools'
 import { createSessionToolRegistry } from './tool-registry'
+import {
+  clearSessionDeclaredToolClassifications,
+  clearSessionPolicySnapshot,
+  installInheritedPolicySnapshot,
+  recordSessionDeclaredToolClassifications,
+  setSessionPolicySnapshot
+} from './tool-policy-store'
 import { serializeSessionState } from './tool-support'
 import { installAutoWorkModeBatchGuard } from './auto-work-mode-guard'
 import { createLiveResourcePromptExtension, liveResourceBlock } from './live-resource-prompt'
@@ -130,6 +137,46 @@ export async function createSession(
   const cwd = stringValue(record.cwd, process.cwd())
   const agentDir = stringValue(record.agentDir, process.env.PI_CODING_AGENT_DIR)
   assertInProcessLocalProject({ ...record, cwd, agentDir })
+  if (isRecord(record.policySnapshot)) {
+    if (record.policySnapshotInherited === true) {
+      installInheritedPolicySnapshot(sessionId, record.policySnapshot)
+    } else {
+      setSessionPolicySnapshot(sessionId, record.policySnapshot)
+    }
+  }
+  try {
+    return await createSessionBody({
+      record,
+      sessionId,
+      cwd,
+      agentDir,
+      preparedSessionManager,
+      dependencies
+    })
+  } catch (error) {
+    clearSessionPolicySnapshot(sessionId)
+    throw error
+  }
+}
+
+async function createSessionBody(input: {
+  record: Record<string, unknown>
+  sessionId: string
+  cwd: string
+  agentDir: string
+  preparedSessionManager?: SessionManager
+  dependencies: {
+    preparedSessionManager?: SessionManager
+    modelAccess?: Pick<RuntimeContext, 'authStorage' | 'modelRegistry'> & {
+      requestFetch?: typeof globalThis.fetch
+      cursorBaseUrl?: () => string | undefined
+      waitUntilReady?: (signal?: AbortSignal) => Promise<unknown>
+      onChange?: (listener: () => void) => () => void
+    }
+    kernelServices?: KernelRuntimeServices
+  }
+}): Promise<unknown> {
+  const { record, sessionId, cwd, agentDir, preparedSessionManager, dependencies } = input
   const ctx = dependencies.modelAccess
     ? contextForModelAccess(agentDir, dependencies.modelAccess)
     : await getContext(agentDir)
@@ -295,6 +342,7 @@ export async function createSession(
           ...deduped,
           ...tools.filter((tool) => addedSet.has(tool.name))
         )
+        recordSessionDeclaredToolClassifications(sessionId, customToolsRef.current)
         syncReadOnlyToolNames(readOnlyToolNames, customToolsRef.current, resourceSnapshot.phiAgents)
       }
       return added
@@ -304,6 +352,7 @@ export async function createSession(
       if (retireSet.size === 0) return
       const registrar = capabilityRegistrarRef.current
       if (registrar) await registrar.retire(names, signal)
+      clearSessionDeclaredToolClassifications(sessionId, retireSet)
       const remaining = customToolsRef.current.filter((tool) => !retireSet.has(tool.name))
       customToolsRef.current.splice(0, customToolsRef.current.length, ...remaining)
       syncReadOnlyToolNames(readOnlyToolNames, customToolsRef.current, resourceSnapshot.phiAgents)
@@ -431,6 +480,7 @@ export async function createSession(
       capabilityRegistrar.claimOwned(initialDesktopTools.map((tool) => tool.name))
       customTools.push(...initialDesktopTools)
     }
+    recordSessionDeclaredToolClassifications(sessionId, customTools)
     if (initialUnavailableMcpServers.length > 0) {
       capabilityController.setUnavailableMcpServers(initialUnavailableMcpServers)
     }
@@ -565,7 +615,9 @@ export async function createSession(
 
     result.session.subscribe((event) => {
       sendEvent('sessionEvent', translateOmpEvent(event, result.session), { sessionId })
-      sendEvent('sessionState', serializeSessionState(result), { sessionId })
+      if (event.type !== 'message_update') {
+        sendEvent('sessionState', serializeSessionState(result), { sessionId })
+      }
     })
     syncReadOnlyToolNames(readOnlyToolNames, customTools, resourceSnapshot.phiAgents)
     sessions.set(sessionId, {
@@ -599,6 +651,7 @@ export async function createSession(
       state: serializeSessionState(result)
     }
   } catch (error) {
+    clearSessionPolicySnapshot(sessionId)
     stopNativeTaskRunNotices?.()
     stopModelAccessSync?.()
     stopKernelAgentRunNotices?.()

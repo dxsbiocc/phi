@@ -1,3 +1,4 @@
+import type { SkillHost } from '../content/skill-host'
 import { writeAppLog } from '../app-logger'
 import {
   sharedDesktopMcpApprovalGate,
@@ -9,6 +10,7 @@ import type { PermissionMode, Project } from '../projects'
 import type { InlineExtension } from '../runtime/runtime-adapter'
 import { approvalDisplayCwd } from './approval-display-cwd'
 import type { SessionSnapshot } from './session-lifecycle'
+import { registerSkillToolClassificationsProvider } from './session-policy-snapshot'
 
 export { sharedDesktopMcpApprovalGate }
 
@@ -75,11 +77,12 @@ export interface SessionCreationApprovalDependencies {
 }
 
 export interface SessionCreationApprovalSources {
-  classifyLocal(
+  classifyLocal?: (
     toolName: string,
     input: Record<string, unknown>,
     context?: ToolClassificationSessionContext
-  ): ToolClassification
+  ) => ToolClassification
+  skillHost?: Pick<SkillHost, 'approvalFor' | 'listToolClassifications'>
   permissionMode(sessionKey: string, snapshot: SessionSnapshot): PermissionMode
   desktopMcpGate?: DesktopMcpApprovalGate
   activeRun(sessionKey: string): CreationPromptRun | undefined
@@ -97,9 +100,15 @@ export interface SessionCreationApprovalSources {
 export function createSessionCreationApprovalDependencies(
   sources: SessionCreationApprovalSources
 ): SessionCreationApprovalDependencies {
+  if (sources.skillHost) {
+    const skillHost = sources.skillHost
+    registerSkillToolClassificationsProvider(() => skillHost.listToolClassifications())
+  }
+  const classifyLocal: SessionCreationApprovalDependencies['policy']['classifyLocal'] =
+    sources.classifyLocal ?? ((toolName, input) => sources.skillHost?.approvalFor(toolName, input))
   return {
     policy: {
-      classifyLocal: sources.classifyLocal,
+      classifyLocal,
       permissionMode: sources.permissionMode
     },
     ...(sources.desktopMcpGate ? { desktopMcpGate: sources.desktopMcpGate } : {}),

@@ -1,3 +1,5 @@
+import type { ToolPolicyCall, ToolPolicyDecision } from '../../../../shared/tool-policy'
+
 export type PhiWorkMode = 'auto' | 'direct' | 'plan' | 'plan_execute'
 export interface PhiExtensionFallbackConfig {
   afterFailures: number
@@ -40,6 +42,15 @@ export interface PhiExtensionToolApprovalRequest {
   input: unknown
   /** Set when the call reaches this path outside the project; the user must approve it. */
   outsideProject?: string
+  policyVersion?: number
+  policyReason?: string
+  policyCall?: ToolPolicyCall
+}
+
+export interface PhiExtensionToolPolicyEvaluation {
+  readonly decision: ToolPolicyDecision
+  readonly policyVersion?: number
+  readonly call: ToolPolicyCall
 }
 
 export interface PhiExtensionFallbackReadiness {
@@ -72,6 +83,14 @@ export interface PhiExtensionHost {
     guidance: string
   }): Promise<PhiPlanStepsToolResult>
   enterAutoPlanMode?(input: { execute: boolean; reason: string }): Promise<void>
+  evaluateToolPolicy?(request: {
+    sessionId: string
+    agentRunId?: string
+    toolCallId: string
+    toolName: string
+    input: unknown
+    outsideProject?: string
+  }): PhiExtensionToolPolicyEvaluation
   requestToolApproval(request: PhiExtensionToolApprovalRequest): Promise<unknown>
   browserApprovalInput(toolCallId: string, input: unknown): unknown
   markBrowserTextDenied(toolCallId: string): void

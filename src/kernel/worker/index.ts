@@ -6,7 +6,9 @@ import {
   type JsonValue,
   type SessionCreateParams,
   type SessionOpenParams,
-  type SessionPolicyParams
+  type SessionPolicyParams,
+  type SessionPolicySetParams,
+  type ToolPolicySnapshotDto
 } from '../../shared/kernel-protocol'
 import { makeProtocolError, writerBusyProtocolError } from '../protocol/errors'
 import type { KernelModelAccess } from '../model-access'
@@ -73,7 +75,11 @@ async function raceAbortGrace(work: Promise<unknown>, timeoutMs: number): Promis
   }
 }
 
-type WorkerCall = (method: string, params: unknown) => Promise<unknown>
+type WorkerCall = (
+  method: string,
+  params: unknown,
+  services?: KernelRuntimeServices
+) => Promise<unknown>
 
 export type WorkerKernelAdapterOptions = {
   agentDir: string
@@ -122,9 +128,10 @@ export function createWorkerKernelAdapter(
     options.diagnostic ??
     ((message: string) => process.stderr.write(`[kernel-worker] ${message}\n`))
   const kernelServices: KernelRuntimeServices = {}
-  const callWorker =
-    options.callWorker ??
-    ((method, params) => callKernelRuntime(method, params, options.modelAccess, kernelServices))
+  const callWorker = options.callWorker
+    ? (method: string, params: unknown) => options.callWorker!(method, params, kernelServices)
+    : (method: string, params: unknown) =>
+        callKernelRuntime(method, params, options.modelAccess, kernelServices)
   const agentRuns = new KernelAgentRunCoordinator(options.agentDir, callWorker, diagnostic)
   const plans = new KernelPlanCoordinator(
     options.agentDir,
@@ -183,8 +190,10 @@ export function createWorkerKernelAdapter(
   const sessionCreateInputs = new Map<string, Record<string, unknown>>()
   const memoryClientRuns = new Map<string, Map<string, DuplicateRun>>()
   const openingSessions = new Map<string, Promise<PersistentSession>>()
+  const sessionApprovalChains = new Map<string, Promise<void>>()
   const admissions = new Set<Promise<void>>()
   let boundCore: KernelProtocolCore | undefined
+  let clearOutboundSession: ((sessionId: string) => void) | undefined
   let closing = false
   let closeAllPromise: Promise<void> | undefined
 
@@ -215,13 +224,80 @@ export function createWorkerKernelAdapter(
     return kind
   }
 
+  const serializeSessionApprovalOp = async <T>(
+    sessionId: string,
+    operation: () => Promise<T>
+  ): Promise<T> => {
+    const previous = sessionApprovalChains.get(sessionId) ?? Promise.resolve()
+    let release!: () => void
+    const current = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const tail = previous.then(() => current)
+    sessionApprovalChains.set(sessionId, tail)
+    await previous
+    try {
+      return await operation()
+    } finally {
+      release()
+      if (sessionApprovalChains.get(sessionId) === tail) {
+        sessionApprovalChains.delete(sessionId)
+      }
+    }
+  }
+
+  const applySessionPolicySnapshot = async (
+    sessionId: string,
+    snapshot: ToolPolicySnapshotDto
+  ): Promise<{ accepted: boolean; version: number; resolvedApprovalIds?: string[] }> =>
+    serializeSessionApprovalOp(sessionId, async () => {
+      requireLoadedSession(sessionId)
+      const skipApprovalIds = boundCore?.deliveringApprovalIdsForSession(sessionId) ?? []
+      const shouldSkipApprovalId = (approvalId: string): boolean =>
+        boundCore?.deliveringApprovalIdsForSession(sessionId).includes(approvalId) === true
+      const raw = await callWorker('session.policy.set', {
+        sessionId,
+        snapshot,
+        ...(skipApprovalIds.length > 0 ? { skipApprovalIds } : {}),
+        ...(boundCore ? { shouldSkipApprovalId } : {})
+      })
+      const resultRecord =
+        raw && typeof raw === 'object' && !Array.isArray(raw)
+          ? (raw as Record<string, unknown>)
+          : {}
+      const accepted = resultRecord.accepted === true
+      const version =
+        typeof resultRecord.version === 'number' && Number.isInteger(resultRecord.version)
+          ? resultRecord.version
+          : 0
+      const resolvedApprovalIds = Array.isArray(resultRecord.resolvedApprovalIds)
+        ? resultRecord.resolvedApprovalIds.filter(
+            (id): id is string => typeof id === 'string' && id.length > 0
+          )
+        : []
+      if (accepted && resolvedApprovalIds.length > 0) {
+        for (const approvalId of resolvedApprovalIds) {
+          boundCore?.cancelApprovalById(approvalId, 'policy_updated_allow')
+        }
+      }
+      return {
+        accepted,
+        version,
+        ...(resolvedApprovalIds.length > 0 ? { resolvedApprovalIds } : {})
+      }
+    })
+
   const openPersistentSession = async (
     sessionId: string,
     resources?: SessionPolicyParams,
-    hostCapabilities: ReadonlySet<string> = new Set()
+    hostCapabilities: ReadonlySet<string> = new Set(),
+    policySnapshot?: ToolPolicySnapshotDto
   ): Promise<PersistentSession> => {
     const loaded = durableSessions.get(sessionId)
     if (loaded && sessionKinds.get(sessionId) === 'persistent') {
+      if (policySnapshot) {
+        await applySessionPolicySnapshot(sessionId, policySnapshot)
+      }
       if (resources) {
         const input = sessionCreateInputs.get(sessionId)
         if (
@@ -234,7 +310,8 @@ export function createWorkerKernelAdapter(
           activeRuns.has(sessionId) ||
           admittingRuns.has(sessionId) ||
           forkingSessions.has(sessionId) ||
-          plans.hasActiveWork(sessionId)
+          plans.hasActiveWork(sessionId) ||
+          (await agentRuns.hasActive(sessionId))
         ) {
           // Never refuse to reopen a busy session; the next open retries the refresh.
           return loaded
@@ -260,7 +337,13 @@ export function createWorkerKernelAdapter(
       return loaded
     }
     const pending = openingSessions.get(sessionId)
-    if (pending) return pending
+    if (pending) {
+      const opened = await pending
+      if (policySnapshot && sessionKinds.get(sessionId) === 'persistent') {
+        await applySessionPolicySnapshot(sessionId, policySnapshot)
+      }
+      return opened
+    }
     const opening = (async () => {
       const session = await durableSessions.open(sessionId)
       const persistedPolicy = session.manifest.policy?.sessionPolicy
@@ -293,6 +376,7 @@ export function createWorkerKernelAdapter(
         await agentRuns.openSession(sessionId, session.directory)
         const created = await callWorker('session.create', {
           ...createInput,
+          ...(policySnapshot ? { policySnapshot } : {}),
           desktopServices: true,
           desktopHostCapabilities: [...hostCapabilities],
           sessionId,
@@ -387,6 +471,7 @@ export function createWorkerKernelAdapter(
     runId: string,
     status: RunCompletionStatus
   ): Promise<void> => {
+    clearOutboundSession?.(sessionId)
     const persistent = durableSessions.get(sessionId)
     if (persistent) {
       await durableSessions.finishRun(persistent, runId, status)
@@ -515,8 +600,8 @@ export function createWorkerKernelAdapter(
     },
     'session.open'(params, callContext) {
       return withAdmission(async () => {
-        const { sessionId, resources } = params as SessionOpenParams
-        if (resources && !callContext.trusted) {
+        const { sessionId, resources, policySnapshot } = params as SessionOpenParams
+        if ((resources || policySnapshot) && !callContext.trusted) {
           throw makeProtocolError(
             'CAPABILITY_UNAVAILABLE',
             'Session resources require a trusted host connection.',
@@ -525,7 +610,12 @@ export function createWorkerKernelAdapter(
         }
         try {
           const wasLoaded = sessionKinds.get(sessionId) === 'persistent'
-          await openPersistentSession(sessionId, resources, callContext.hostCapabilities)
+          await openPersistentSession(
+            sessionId,
+            resources,
+            callContext.hostCapabilities,
+            policySnapshot
+          )
           // A warm rebind may have lost an earlier event before desktop binding.
           // The desktop's durable receipt index suppresses already delivered plans.
           if (wasLoaded) await plans.replayRecoverableEvents(sessionId)
@@ -582,6 +672,7 @@ export function createWorkerKernelAdapter(
       if (activeRunId && callContext.connectionId === 'kernel-lifecycle') {
         await finishActiveRun(sessionId, activeRunId, 'cancelled')
       }
+      clearOutboundSession?.(sessionId)
       if (childAbort.status === 'rejected') throw childAbort.reason
       return { cancelled: true }
     },
@@ -611,44 +702,70 @@ export function createWorkerKernelAdapter(
         ) {
           throw makeProtocolError('SESSION_BUSY', 'The session has an active operation.')
         }
-        await callWorker('session.dispose', { sessionId })
-        plans.closeSession(sessionId)
-        await agentRuns.closeSession(sessionId)
-        await durableSessions.close(sessionId)
-        activeRuns.delete(sessionId)
-        sessionKinds.delete(sessionId)
-        sessionCreateInputs.delete(sessionId)
-        memoryClientRuns.delete(sessionId)
-        return { closed: true }
+        return serializeSessionApprovalOp(sessionId, async () => {
+          requireLoadedSession(sessionId)
+          if (
+            activeRuns.has(sessionId) ||
+            admittingRuns.has(sessionId) ||
+            forkingSessions.has(sessionId) ||
+            plans.hasActiveWork(sessionId) ||
+            (await agentRuns.hasActive(sessionId))
+          ) {
+            throw makeProtocolError('SESSION_BUSY', 'The session has an active operation.')
+          }
+          await callWorker('session.dispose', { sessionId })
+          plans.closeSession(sessionId)
+          await agentRuns.closeSession(sessionId)
+          await durableSessions.close(sessionId)
+          activeRuns.delete(sessionId)
+          sessionKinds.delete(sessionId)
+          sessionCreateInputs.delete(sessionId)
+          memoryClientRuns.delete(sessionId)
+          clearOutboundSession?.(sessionId)
+          return { closed: true }
+        })
       })
     },
     'events.subscribe': () => ({ subscribed: true, lastSeq: 0 }),
+    async 'session.policy.set'(params, _callContext, request) {
+      const sessionId = requiredSessionId(request.sessionId)
+      requireLoadedSession(sessionId)
+      const { snapshot } = params as SessionPolicySetParams
+      return (await applySessionPolicySnapshot(sessionId, snapshot)) as JsonValue
+    },
     async 'approval.respond'(params, callContext, request) {
       const response = params as ApprovalRespondParams & { reason?: unknown }
       if (callContext.connectionId === 'kernel-lifecycle' && request.runId) {
         cancelledRuns.add(request.runId)
       }
-      const result =
-        response.decision === 'approved'
-          ? null
-          : {
-              block: true,
-              reason:
-                typeof response.reason === 'string' && response.reason
-                  ? response.reason
-                  : 'User denied tool execution'
-            }
-      const accepted = await callWorker('toolApproval.result', {
-        requestId: response.approvalId,
-        result
-      })
-      if (accepted !== true) {
-        throw makeProtocolError('INVALID_PARAMS', 'The approval is unknown or already answered.')
+      const deliver = async (): Promise<{ accepted: true }> => {
+        const result =
+          response.decision === 'approved'
+            ? null
+            : {
+                block: true,
+                reason:
+                  typeof response.reason === 'string' && response.reason
+                    ? response.reason
+                    : 'User denied tool execution'
+              }
+        const accepted = await callWorker('toolApproval.result', {
+          requestId: response.approvalId,
+          result
+        })
+        if (accepted !== true) {
+          throw makeProtocolError('INVALID_PARAMS', 'The approval is unknown or already answered.')
+        }
+        return { accepted: true }
       }
-      return { accepted: true }
+      const sessionId = request.sessionId ?? boundCore?.sessionIdForApproval(response.approvalId)
+      return sessionId ? serializeSessionApprovalOp(sessionId, deliver) : deliver()
     },
     runCompletionMetadata: (sessionId) =>
       kernelRunCompletionMetadata(sessionCreateInputs, sessionId),
+    onRunCompleted(sessionId) {
+      clearOutboundSession?.(sessionId)
+    },
     onControllerDetached() {
       // A controller detaching is not an approval decision or a cancellation request.
       options.modelAccess?.controllerDetached?.()
@@ -690,25 +807,28 @@ export function createWorkerKernelAdapter(
             } catch (error) {
               failures.push(error)
             }
-            try {
-              await callWorker('session.dispose', { sessionId })
-            } catch (error) {
-              failures.push(error)
-            } finally {
-              plans.closeSession(sessionId)
-              await agentRuns.closeSession(sessionId).catch((error: unknown) => {
+            await serializeSessionApprovalOp(sessionId, async () => {
+              try {
+                await callWorker('session.dispose', { sessionId })
+              } catch (error) {
                 failures.push(error)
-              })
-              if (kind === 'persistent') {
-                await durableSessions.close(sessionId).catch((error: unknown) => {
+              } finally {
+                plans.closeSession(sessionId)
+                await agentRuns.closeSession(sessionId).catch((error: unknown) => {
                   failures.push(error)
                 })
+                if (kind === 'persistent') {
+                  await durableSessions.close(sessionId).catch((error: unknown) => {
+                    failures.push(error)
+                  })
+                }
+                activeRuns.delete(sessionId)
+                sessionKinds.delete(sessionId)
+                sessionCreateInputs.delete(sessionId)
+                memoryClientRuns.delete(sessionId)
+                clearOutboundSession?.(sessionId)
               }
-              activeRuns.delete(sessionId)
-              sessionKinds.delete(sessionId)
-              sessionCreateInputs.delete(sessionId)
-              memoryClientRuns.delete(sessionId)
-            }
+            })
           })
         )
         await agentRuns.flush().catch((error: unknown) => failures.push(error))
@@ -728,7 +848,10 @@ export function createWorkerKernelAdapter(
         persistentSession: (sessionId) => durableSessions.get(sessionId),
         projectSessionState,
         diagnoseDroppedEvent,
-        rejectAuthPrompt: (requestId) => rejectKernelAuthPrompt(requestId, diagnostic)
+        rejectAuthPrompt: (requestId) => rejectKernelAuthPrompt(requestId, diagnostic),
+        registerSessionCleanup: (clearSession) => {
+          clearOutboundSession = clearSession
+        }
       })
       const unbindModelAccess = options.modelAccess?.onChange(() => {
         try {
@@ -739,6 +862,7 @@ export function createWorkerKernelAdapter(
       })
       return () => {
         if (boundCore === core) boundCore = undefined
+        clearOutboundSession = undefined
         unbindModelAccess?.()
         unbindOutbound()
         durableSessions.releaseAllSync()

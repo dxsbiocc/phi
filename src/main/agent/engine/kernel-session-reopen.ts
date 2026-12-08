@@ -1,11 +1,19 @@
-import type { JsonValue } from '../../../shared/kernel-protocol'
+import {
+  TOOL_POLICY_SNAPSHOT_PROTOCOL_MINOR,
+  type JsonValue
+} from '../../../shared/kernel-protocol'
 import { discoverLocalEnabledSkillNames } from '../remote-kernel-skills'
 import type { KernelExecutionHost } from './kernel-execution-host'
+import {
+  pushPolicySnapshotWithRetry,
+  resolvePolicySnapshotForKernel
+} from './kernel-session-policy'
 import {
   KernelEngineError,
   kernelRequestOptions,
   kernelRpcTimeoutMs,
   record,
+  sessionOpenParams,
   snapshotSameInstanceWithRetry,
   stateFromKernel,
   stringValue,
@@ -83,6 +91,7 @@ function finishReopenedSession(input: ReopenedSessionResult): void {
   } = input
   if (binding.disposed) return
   if (kernelInstanceId) binding.kernelInstanceId = kernelInstanceId
+  binding.protocolMinor = protocolMinor
   const snapshotRecord = record(snapshot)
   rememberActiveRunMapping(binding, stringValue(snapshotRecord?.activeRunId))
   host.settleRunFromSnapshot(snapshot, {
@@ -111,15 +120,21 @@ async function reopenSessionFull(input: {
   readonly client: KernelSessionClient
   readonly connection: KernelSessionConnection | undefined
   readonly binding: SessionBinding
+  readonly protocolMinor: number
   readonly signal: AbortSignal | undefined
   readonly factoryOptions: KernelSessionFactoryOptions
 }): Promise<{ readonly snapshot: JsonValue; readonly maxWaiterSeq: number }> {
-  const { host, client, connection, binding, signal, factoryOptions } = input
+  const { host, client, connection, binding, protocolMinor, signal, factoryOptions } = input
   assertRecoveryClient(host, client, signal)
+  const policySnapshot = resolvePolicySnapshotForKernel(protocolMinor, factoryOptions, {
+    logicalSessionId: binding.logicalSessionId,
+    kernelSessionId: binding.kernelSessionId,
+    params: binding.params
+  })
   const result = record(
     await client.request(
       'session.open',
-      { sessionId: binding.kernelSessionId, resources: binding.resources },
+      sessionOpenParams(binding.kernelSessionId, binding.resources, policySnapshot),
       {},
       kernelRequestOptions('session.open', factoryOptions.rpcTimeouts, signal)
     )
@@ -158,13 +173,20 @@ async function fetchBindingSnapshot(input: {
   readonly connection: KernelSessionConnection | undefined
   readonly binding: SessionBinding
   readonly sameInstance: boolean
+  readonly protocolMinor: number
   readonly signal: AbortSignal | undefined
   readonly factoryOptions: KernelSessionFactoryOptions
 }): Promise<
   | { readonly lost: true }
-  | { readonly lost: false; readonly snapshot: JsonValue; readonly maxWaiterSeq: number }
+  | {
+      readonly lost: false
+      readonly snapshot: JsonValue
+      readonly maxWaiterSeq: number
+      readonly reopenedFull: boolean
+    }
 > {
-  const { host, client, connection, binding, sameInstance, signal, factoryOptions } = input
+  const { host, client, connection, binding, sameInstance, protocolMinor, signal, factoryOptions } =
+    input
   if (binding.params.sessionManager.kind === 'memory') {
     if (sameInstance) {
       const maxWaiterSeq = host.currentWaiterSeq()
@@ -177,7 +199,9 @@ async function fetchBindingSnapshot(input: {
         backoffMs: factoryOptions.snapshotBusyRetryBackoffMs,
         sleep: factoryOptions.sleep
       })
-      if (snapshot !== undefined) return { lost: false, snapshot, maxWaiterSeq }
+      if (snapshot !== undefined) {
+        return { lost: false, snapshot, maxWaiterSeq, reopenedFull: false }
+      }
     }
     return { lost: true }
   }
@@ -192,17 +216,43 @@ async function fetchBindingSnapshot(input: {
       backoffMs: factoryOptions.snapshotBusyRetryBackoffMs,
       sleep: factoryOptions.sleep
     })
-    if (snapshot !== undefined) return { lost: false, snapshot, maxWaiterSeq }
+    if (snapshot !== undefined) {
+      return { lost: false, snapshot, maxWaiterSeq, reopenedFull: false }
+    }
   }
   const reopened = await reopenSessionFull({
     host,
     client,
     connection,
     binding,
+    protocolMinor,
     signal,
     factoryOptions
   })
-  return { lost: false, ...reopened }
+  return { lost: false, ...reopened, reopenedFull: true }
+}
+
+async function syncReconnectedPolicySnapshot(input: {
+  readonly host: KernelExecutionHost
+  readonly client: KernelSessionClient
+  readonly binding: SessionBinding
+  readonly protocolMinor: number
+  readonly signal: AbortSignal | undefined
+  readonly factoryOptions: KernelSessionFactoryOptions
+}): Promise<boolean> {
+  const { host, client, binding, protocolMinor, signal, factoryOptions } = input
+  if (protocolMinor < TOOL_POLICY_SNAPSHOT_PROTOCOL_MINOR) return true
+  await pushPolicySnapshotWithRetry({
+    client,
+    kernelSessionId: binding.kernelSessionId,
+    logicalSessionId: binding.logicalSessionId,
+    params: binding.params,
+    protocolMinor,
+    factoryOptions,
+    signal
+  })
+  assertRecoveryClient(host, client, signal)
+  return !binding.disposed
 }
 
 export async function reopenHostSessionsForFactory(input: {
@@ -219,8 +269,13 @@ export async function reopenHostSessionsForFactory(input: {
   const protocolMinor = connection?.greeting.protocol.minor ?? 0
   const signal = options?.signal
   const sameInstance = options?.sameInstance === true
+  const shouldResetStreaming = options?.replayGap === true || !sameInstance
   const reopened: ReopenedSessionResult[] = []
   const lostBindings: SessionBinding[] = []
+
+  if (shouldResetStreaming) {
+    for (const binding of bindings) binding.streamingAccumulator?.reset()
+  }
 
   for (const binding of bindings) {
     assertRecoveryClient(host, client, signal)
@@ -233,6 +288,7 @@ export async function reopenHostSessionsForFactory(input: {
       connection,
       binding,
       sameInstance,
+      protocolMinor,
       signal,
       factoryOptions
     })
@@ -240,6 +296,18 @@ export async function reopenHostSessionsForFactory(input: {
     if (binding.disposed) continue
     if (fetched.lost) {
       lostBindings.push(binding)
+      continue
+    }
+    if (
+      !(await syncReconnectedPolicySnapshot({
+        host,
+        client,
+        binding,
+        protocolMinor,
+        signal,
+        factoryOptions
+      }))
+    ) {
       continue
     }
     const { snapshot, maxWaiterSeq } = fetched
@@ -261,6 +329,7 @@ export async function reopenHostSessionsForFactory(input: {
     for (const entry of reopened) finishReopenedSession(entry)
     for (const binding of lostBindings) {
       if (binding.disposed) continue
+      binding.streamingAccumulator?.reset()
       const lostError = new KernelEngineError(
         'SESSION_NOT_FOUND',
         'In-memory kernel session was lost after kernel reconnect.'

@@ -32,6 +32,7 @@ import {
 } from '../host/approval-tracker'
 import { KernelHostRequestManager } from '../host/host-request-manager'
 import { makeProtocolError, normalizeHandlerError, sanitizedRunFailureDetail } from './errors'
+import { LegacyStreamingBridge } from './legacy-streaming'
 import { rejectsHostInternalFields } from './trusted-fields'
 import type {
   AttachTransportOptions,
@@ -61,6 +62,10 @@ interface ConnectionState {
   liveEventsEnabled: boolean
   needsApprovalCatchup: boolean
   closed: boolean
+  legacyStreamingAccumulators?: Map<
+    string,
+    import('../../shared/kernel-protocol').StreamingMessageAccumulator
+  >
 }
 
 type EventMetadata = {
@@ -120,6 +125,7 @@ export class KernelProtocolCore {
   private readonly terminalRuns = new Set<string>()
   private readonly hostRequests: KernelHostRequestManager<ConnectionState>
   private readonly approvals: KernelApprovalTracker
+  private readonly legacyStreaming = new LegacyStreamingBridge()
   private readonly expiredPendingPrompts = new Set<number>()
   private readonly expiringRunIds = new Set<string>()
   private controller?: ConnectionState
@@ -216,7 +222,10 @@ export class KernelProtocolCore {
     const encoded = encodeFrame(event)
     this.lastSeq = event.seq
     this.replay.push(event)
-    if (this.replay.length > this.replayCapacity) this.replay.shift()
+    if (this.replay.length > this.replayCapacity) {
+      const evicted = this.replay.shift()
+      if (evicted) this.legacyStreaming.onReplayEvicted(evicted)
+    }
     if (approvalId) {
       this.approvals.add(
         approvalId,
@@ -232,7 +241,13 @@ export class KernelProtocolCore {
       this.isCurrentController(controller) &&
       canReceiveEvent(controller, event)
     ) {
-      this.sendEncoded(controller, encoded)
+      this.sendEncoded(
+        controller,
+        this.legacyStreaming.encodeEventForConnection(controller, event, encoded)
+      )
+    }
+    if (terminalRunId && routing.sessionId) {
+      this.legacyStreaming.clearConnectionSession(routing.sessionId, this.connections.values())
     }
     return event
   }
@@ -243,8 +258,34 @@ export class KernelProtocolCore {
     this.cancelApprovals(this.approvals.cancelAgentRun(sessionId, agentRunId), reason)
   }
 
+  /**
+   * Cancels a single tracked approval already settled internally by the worker (for example,
+   * a live `session.policy.set` update). Marks it cancelled to reject late desktop responses
+   * and emits `interaction.cancelled` to dismiss UI without sending a denied answer to the worker.
+   */
+  cancelApprovalById(approvalId: string, reason: string): boolean {
+    const pending = this.approvals.cancelById(approvalId)
+    if (!pending) return false
+    const payload = approvalCancellationPayload(approvalId, pending, reason)
+    if (payload) {
+      this.emitEvent(KERNEL_EVENT_INTERACTION_CANCELLED, payload, {
+        sessionId: payload.sessionId,
+        ...(payload.runId ? { runId: payload.runId } : {})
+      })
+    }
+    return true
+  }
+
   pendingApprovalIdsForSession(sessionId: string): string[] {
     return this.approvals.pendingIdsForSession(sessionId)
+  }
+
+  deliveringApprovalIdsForSession(sessionId: string): string[] {
+    return this.approvals.deliveringIdsForSession(sessionId)
+  }
+
+  sessionIdForApproval(approvalId: string): string | undefined {
+    return this.approvals.sessionIdFor(approvalId)
   }
 
   private eventMetadata(type: string, payload: JsonValue): EventMetadata {
@@ -617,6 +658,11 @@ export class KernelProtocolCore {
     }
     if (method === 'session.close' && request.sessionId) {
       this.cancelSessionInteractions(request.sessionId, 'session closed')
+      this.legacyStreaming.clearClosedSession(
+        request.sessionId,
+        this.connections.values(),
+        this.replay.some((entry) => entry.sessionId === request.sessionId)
+      )
     }
     this.sendSuccess(state, request.id, parsedResult.data as JsonValue, method)
   }
@@ -676,6 +722,11 @@ export class KernelProtocolCore {
     state.hostCapabilities = new Set(params.hostCapabilities ?? [])
     state.liveEventsEnabled =
       this.disconnectPolicy === 'fail-pending' || (!awaitingReplay && params.takeover !== true)
+    if (state.liveEventsEnabled) {
+      this.legacyStreaming.seedForSubscribe(state, this.replay, this.lastSeq)
+    } else {
+      this.legacyStreaming.resetConnection(state)
+    }
     if (!awaitingReplay) {
       state.needsApprovalCatchup = this.disconnectPolicy === 'wait-for-reconnect'
     }
@@ -753,6 +804,7 @@ export class KernelProtocolCore {
     const { afterSeq } = request.params as { afterSeq: number }
     const oldestSeq = this.replay[0]?.seq ?? this.lastSeq + 1
     if (afterSeq < oldestSeq - 1) {
+      this.legacyStreaming.seedForSubscribe(state, this.replay, this.lastSeq)
       this.sendError(
         state,
         request.id,
@@ -772,10 +824,11 @@ export class KernelProtocolCore {
 
     const lastSeq = this.lastSeq
     this.sendSuccess(state, request.id, { subscribed: true, lastSeq }, 'events.subscribe')
+    this.legacyStreaming.seedForSubscribe(state, this.replay, afterSeq)
     const sentApprovalIds = new Set<string>()
     for (const event of this.replay) {
       if (event.seq > afterSeq && event.seq <= lastSeq && canReceiveEvent(state, event)) {
-        this.sendEncoded(state, encodeFrame(event))
+        this.sendEncoded(state, this.legacyStreaming.encodeEventForConnection(state, event))
         if (
           event.type === KERNEL_EVENT_APPROVAL_REQUESTED &&
           isRecord(event.payload) &&
@@ -996,6 +1049,7 @@ export class KernelProtocolCore {
   private closeConnection(state: ConnectionState): void {
     if (state.closed) return
     state.closed = true
+    this.legacyStreaming.resetConnection(state)
     this.connections.delete(state.id)
     if (this.disconnectPolicy === 'fail-pending') this.hostRequests.rejectForConnection(state)
     else this.hostRequests.detach(state)

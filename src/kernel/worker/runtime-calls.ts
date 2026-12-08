@@ -88,6 +88,11 @@ async function callWorkerSessionRuntime(
       return (await runtime()).cancelSessionShellJob(params)
     case 'session.abort':
       return (await runtime()).abortSession(params)
+    case 'session.policy.set': {
+      const { setSessionPolicyFromParams } =
+        await import('../../main/agent/engine/in-process/tool-policy-store')
+      return setSessionPolicyFromParams(params)
+    }
     case 'toolApproval.result': {
       const [{ pendingToolApprovals }, { isRecord, stringValue }] = await Promise.all([
         import('../../main/agent/engine/in-process/state'),

@@ -72,6 +72,7 @@ import type { RuntimeThinkingLevel } from './state'
 import { createSessionModelAvailability } from './session-model-availability'
 import { injectNativeToolAbortSignal } from './native-tool-abort'
 import { terminateOwnedBackgroundProcesses } from './process-cleanup'
+import { recordSessionDeclaredToolClassifications } from './tool-policy-store'
 import { cancelPendingToolApprovals, phiToolFunctions } from './tool-support'
 
 /**
@@ -390,6 +391,7 @@ export async function createPhiAgentSession(
               ],
               installSignal
             )
+            recordSessionDeclaredToolClassifications(sessionId, nextScriptTools)
           }
         }
       })
@@ -447,6 +449,7 @@ export async function createPhiAgentSession(
         skillHost
       )
   for (const tool of attachedScriptTools) availableTools.set(tool.name, tool)
+  recordSessionDeclaredToolClassifications(sessionId, attachedScriptTools)
   if (liveBinding && !isPlanStep && canExecuteArbitraryTools) {
     const envRequest = buildEnvRequestTool(requestHost, {
       runtimeSessionId: sessionId,
@@ -479,6 +482,7 @@ export async function createPhiAgentSession(
     declaredTools,
     availableTools
   )
+  recordSessionDeclaredToolClassifications(sessionId, phiCustomTools)
   const customTools = phiCustomTools.map(toOmpCustomTool)
   const parentSession = deps.parent()?.session
   const modelPolicy = createSessionModelAvailability(ctx.modelRegistry, agentDir)

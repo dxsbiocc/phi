@@ -12,7 +12,8 @@ export function createProjectToolBoundaryExtension(
   cwd: string,
   approveOutsideProject?: OutsideProjectApproval,
   agentDir?: string,
-  extraAllowedWriteRoots?: readonly string[]
+  extraAllowedWriteRoots?: readonly string[],
+  isOutsidePathGranted?: (toolName: string, outsidePath: string) => boolean
 ): ExtensionFactory {
   return (pi) => {
     pi.on('tool_call', async (event) => {
@@ -22,7 +23,8 @@ export function createProjectToolBoundaryExtension(
         event.input,
         agentDir,
         undefined,
-        extraAllowedWriteRoots
+        extraAllowedWriteRoots,
+        isOutsidePathGranted
       )
       if (decision.allowed) return undefined
       if (!decision.approvable || !approveOutsideProject)

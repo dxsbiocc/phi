@@ -483,6 +483,7 @@ export class KernelExecutionHost {
     if (replayFrom === 0) this.lastSeq = 0
     this.currentActiveKernelInstanceId = connection.greeting.kernelInstanceId
     if (previousCommittedInstanceId !== undefined && !sameInstance) {
+      this.factory.resetHostStreamingAccumulators?.(this.key)
       this.settleInstanceWaiters(previousCommittedInstanceId, {
         status: 'unknown',
         detail: `Kernel instance changed from ${previousCommittedInstanceId} to ${connection.greeting.kernelInstanceId}; in-flight run outcome is unconfirmed.`
@@ -494,6 +495,7 @@ export class KernelExecutionHost {
       replayFrom,
       this.requestOptions('events.subscribe', this.lifetime.signal)
     )
+    if (replayGap) this.factory.resetHostStreamingAccumulators?.(this.key)
     const commitReopened = await this.factory.reopenHostSessions(this, connection.client, {
       sameInstance,
       replayGap,

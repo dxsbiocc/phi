@@ -42,6 +42,7 @@ import { requestHost, sendEvent } from './ipc'
 import { disconnectLeasedMcpManager } from './mcp-profile'
 import { getContext, modelBySelector, runtimeThinkingLevel } from './runtime-context'
 import { WorkerAgentSession, mcpUsageCache, sessions, type SessionEntry } from './state'
+import { clearSessionPolicySnapshot } from './tool-policy-store'
 import { cancelPendingToolApprovals, serializeSessionState } from './tool-support'
 import { injectNativeToolAbortSignal } from './native-tool-abort'
 import { terminateOwnedBackgroundProcesses } from './process-cleanup'
@@ -787,6 +788,7 @@ export async function disposeSession(params: unknown): Promise<void> {
   // Background runs outlive their tool call, not their conversation. Stopping them is the
   // session going away, not news, so it is not announced.
   const entry = sessions.get(sessionId)
+  clearSessionPolicySnapshot(sessionId)
   stopSessionOwnedWork(sessionId, entry)
   sessions.delete(sessionId)
   mcpUsageCache.delete(result.session)

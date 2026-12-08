@@ -158,7 +158,11 @@ export {
   sanitizePlanReviewPromptContext,
   suppressPlanExecutePromptContext
 } from './lib/plan-mode'
-export { projectToolBoundaryDecision } from './lib/project-boundary'
+export {
+  decideToolPolicyWithRealPath,
+  matchesOutsideProjectGrantsRealPath,
+  projectToolBoundaryDecision
+} from './lib/project-boundary'
 export { resolveInsideProject } from './lib/project-path'
 export {
   REMOTE_MCP_PROJECT_DEPENDENCY_REASON,
@@ -172,12 +176,23 @@ export { remoteUrlGuardDecision } from './lib/remote-url'
 function createOutsideProjectBoundary(
   config: PhiExtensionConfig,
   host: PhiExtensionHost,
-  approvedCalls: Set<string>
+  approvedCalls?: Set<string>
 ): ExtensionFactory {
+  const isOutsidePathGranted = host.evaluateToolPolicy
+    ? (toolName: string, outsidePath: string): boolean =>
+        host.evaluateToolPolicy?.({
+          sessionId: config.sessionId,
+          ...(config.agentRunId ? { agentRunId: config.agentRunId } : {}),
+          toolCallId: '',
+          toolName,
+          input: {},
+          outsideProject: outsidePath
+        })?.decision.action === 'allow'
+    : undefined
   return createProjectToolBoundaryExtension(
     config.cwd,
     async (event, outsidePath) => {
-      const result = await host.requestToolApproval({
+      const evaluated = host.evaluateToolPolicy?.({
         sessionId: config.sessionId,
         ...(config.agentRunId ? { agentRunId: config.agentRunId } : {}),
         toolCallId: event.toolCallId,
@@ -185,11 +200,31 @@ function createOutsideProjectBoundary(
         input: event.input,
         outsideProject: outsidePath
       })
-      if (result === null || result === undefined) approvedCalls.add(event.toolCallId)
+      if (evaluated?.decision.action === 'allow') {
+        approvedCalls?.add(event.toolCallId)
+        return undefined
+      }
+      if (evaluated?.decision.action === 'deny') {
+        return { block: true, reason: evaluated.decision.reason }
+      }
+      const result = await host.requestToolApproval({
+        sessionId: config.sessionId,
+        ...(config.agentRunId ? { agentRunId: config.agentRunId } : {}),
+        toolCallId: event.toolCallId,
+        toolName: event.toolName,
+        input: event.input,
+        outsideProject: outsidePath,
+        ...(evaluated?.policyVersion !== undefined
+          ? { policyVersion: evaluated.policyVersion, policyReason: evaluated.decision.reason }
+          : {}),
+        ...(evaluated ? { policyCall: evaluated.call } : {})
+      })
+      if (result === null || result === undefined) approvedCalls?.add(event.toolCallId)
       return result
     },
     config.agentDir,
-    config.extraAllowedWriteRoots
+    config.extraAllowedWriteRoots,
+    isOutsidePathGranted
   )
 }
 
@@ -198,7 +233,7 @@ export function createMainSessionExtensions(
   host: PhiExtensionHost,
   options?: { executionHarness?: ExecutionHarnessOptions }
 ): ExtensionFactory[] {
-  const approvedOutsideProject = new Set<string>()
+  const approvedOutsideProject = config.enableToolApproval ? new Set<string>() : undefined
   return [
     ...(config.workMode === 'auto' ? [createAutoWorkModeExtension(host)] : []),
     createNextActionInstructionExtension(host),
@@ -224,7 +259,7 @@ export function createSpecialistExtensions(
 ): ExtensionFactory[] {
   // A specialist is a child of its project-bound conversation, so it gets the
   // same boundary; the child run id routes approvals back to that conversation.
-  const approvedOutsideProject = new Set<string>()
+  const approvedOutsideProject = config.enableToolApproval ? new Set<string>() : undefined
   return [
     createReadOffsetCompatExtension(),
     createRemoteUrlGuardExtension(),

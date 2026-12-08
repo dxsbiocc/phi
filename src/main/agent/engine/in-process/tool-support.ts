@@ -1,8 +1,6 @@
-import { randomUUID } from 'node:crypto'
 import type { CreateAgentSessionResult } from '@oh-my-pi/pi-coding-agent'
 import { buildInspectDatasetTool } from '../phi-extension'
 import { PhiTool } from '../types'
-import { BrowserTextVault } from '../../browser/browser-text-vault'
 import {
   buildScopedPhiToolMap,
   supportsScopedInspectionTools,
@@ -11,68 +9,13 @@ import {
 import { ScriptToolDescriptor } from '../../content/skill-tool-types'
 import { createHostJobClient } from '../../wrappers/composition/job-host-client'
 import { buildWrapperCompositionTools } from '../../wrappers/composition/tools'
-import { UnknownRecord, isRecord, stringValue } from './common'
-import { requestHost, sendEvent } from './ipc'
+import { isRecord } from './common'
+import { requestHost } from './ipc'
 import { serializeModel } from './runtime-context'
-import { pendingToolApprovalScopes, pendingToolApprovals, sessions } from './state'
+import { sessions } from './state'
+export { cancelPendingToolApprovals, requestToolApproval } from './tool-policy-store'
 
 import { errorMessage } from '../../../../shared/errorCodes'
-export function requestToolApproval(
-  sessionId: string,
-  event: UnknownRecord,
-  agentRunId?: string,
-  browserTextVault?: BrowserTextVault
-): Promise<unknown> {
-  const requestId = randomUUID()
-  sendEvent(
-    'toolApproval',
-    {
-      requestId,
-      toolCallId: stringValue(event.toolCallId, requestId),
-      toolName: stringValue(event.toolName),
-      input:
-        browserTextVault && stringValue(event.toolName) === 'browser'
-          ? browserTextVault.approvalInput(stringValue(event.toolCallId), event.input)
-          : isRecord(event.input)
-            ? event.input
-            : {},
-      ...(agentRunId ? { agentRunId } : {}),
-      ...(stringValue(event.outsideProject)
-        ? { outsideProject: stringValue(event.outsideProject) }
-        : {})
-    },
-    { sessionId }
-  )
-  return new Promise<unknown>((resolve) => {
-    pendingToolApprovalScopes.set(requestId, {
-      sessionId,
-      ...(agentRunId ? { agentRunId } : {})
-    })
-    pendingToolApprovals.set(requestId, (result) => {
-      pendingToolApprovalScopes.delete(requestId)
-      resolve(result)
-    })
-  })
-}
-
-export function cancelPendingToolApprovals(scope: {
-  sessionId: string
-  agentRunId?: string
-  reason: string
-}): number {
-  let cancelled = 0
-  for (const [requestId, entry] of [...pendingToolApprovalScopes.entries()]) {
-    if (entry.sessionId !== scope.sessionId) continue
-    if (scope.agentRunId !== undefined && entry.agentRunId !== scope.agentRunId) continue
-    pendingToolApprovalScopes.delete(requestId)
-    const resolve = pendingToolApprovals.get(requestId)
-    pendingToolApprovals.delete(requestId)
-    if (!resolve) continue
-    cancelled += 1
-    resolve({ block: true, reason: scope.reason })
-  }
-  return cancelled
-}
 
 export function serializeSessionState(result: CreateAgentSessionResult): unknown {
   const session = result.session

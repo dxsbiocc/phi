@@ -215,12 +215,30 @@ export class DesktopMcpApprovalGate {
   private readonly kernelByLogicalSessionId = new Map<string, Set<string>>()
   private readonly kernelByBindingId = new Map<string, Set<string>>()
   private readonly tickets = new Map<string, DesktopMcpPermitTicket>()
+  private readonly catalogListeners = new Set<(session: DesktopMcpRegisteredSession) => void>()
 
   constructor(options: DesktopMcpApprovalGateOptions = {}) {
     this.now = options.now ?? Date.now
     this.ticketTtlMs = options.ticketTtlMs ?? DEFAULT_TICKET_TTL_MS
     this.maxTickets = options.maxTickets ?? DEFAULT_MAX_TICKETS
     this.explicitPermissionModeResolver = options.resolvePermissionMode
+  }
+
+  onSessionCatalogChanged(listener: (session: DesktopMcpRegisteredSession) => void): () => void {
+    this.catalogListeners.add(listener)
+    return () => {
+      this.catalogListeners.delete(listener)
+    }
+  }
+
+  private notifyCatalogChanged(session: DesktopMcpRegisteredSession): void {
+    for (const listener of this.catalogListeners) {
+      try {
+        listener(session)
+      } catch {
+        // Policy publisher observers must never disrupt MCP registration.
+      }
+    }
   }
 
   registerSession(registration: DesktopMcpRegisteredSession): void {
@@ -235,6 +253,7 @@ export class DesktopMcpApprovalGate {
     }
     this.sessionsByKernel.set(registration.kernelSessionId, registration)
     this.addSecondaryIndexes(registration)
+    this.notifyCatalogChanged(registration)
   }
 
   updateSessionMetadata(
@@ -273,6 +292,7 @@ export class DesktopMcpApprovalGate {
     }
     this.sessionsByKernel.set(kernelSessionId, updated)
     this.addSecondaryIndexes(updated)
+    this.notifyCatalogChanged(updated)
     return true
   }
 
@@ -295,6 +315,24 @@ export class DesktopMcpApprovalGate {
     return combineClassifications(
       candidates.map((registered) => classifyDesktopMcpTool(registered.adapter, toolName, input))
     )
+  }
+
+  listSessionToolClassifications(
+    session: DesktopMcpSessionLookup | undefined
+  ): Record<string, PhiToolApproval> {
+    const candidates = this.resolveCandidateSessions(session)
+    if (candidates.length === 0) return {}
+    const classifications: Record<string, PhiToolApproval> = {}
+    for (const registered of candidates) {
+      for (const tool of registered.adapter.catalog) {
+        const classified = classifyDesktopMcpTool(registered.adapter, tool.name, {})
+        if (!classified) continue
+        const existing = classifications[tool.name]
+        if (existing === 'exec' || existing === 'write') continue
+        classifications[tool.name] = classified
+      }
+    }
+    return classifications
   }
 
   issueTicket(input: DesktopMcpTicketIssueInput): boolean {

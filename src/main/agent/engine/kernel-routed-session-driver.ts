@@ -3,9 +3,11 @@ import { randomUUID } from 'node:crypto'
 import type { AgentRunCancelActor } from '../../../shared/agentRunNotice'
 import {
   PLAN_EXECUTION_V2_PROTOCOL_MINOR,
+  TOOL_POLICY_SNAPSHOT_PROTOCOL_MINOR,
   requiresPlanExecutionV2,
   type JsonValue
 } from '../../../shared/kernel-protocol'
+import type { ToolPolicySnapshot } from '../../../shared/tool-policy'
 import {
   isSystemReadOnlyPlanAgent,
   type PlanRunReplanRequest,
@@ -25,6 +27,11 @@ import type {
 import { KernelClientError, type KernelRequestOptions } from './kernel-client'
 import type { KernelSessionFactory } from './kernel-session-factory'
 import type { KernelExecutionHost } from './kernel-execution-host'
+import {
+  parseToolPolicySetOutcome,
+  serializePolicySnapshot,
+  shouldRetryRejectedPolicySnapshot
+} from './kernel-session-policy'
 import {
   KernelEngineError,
   engineError,
@@ -61,8 +68,12 @@ export class KernelRoutedSessionDriver implements RoutedSessionDriver {
     return this.host.activeKernelInstanceId() ?? this.binding.kernelInstanceId
   }
 
+  kernelSessionId(): string {
+    return this.binding.kernelSessionId
+  }
+
   protocolMinor(): number {
-    return this.host.currentConnection()?.greeting.protocol.minor ?? 0
+    return this.host.currentConnection()?.greeting.protocol.minor ?? this.binding.protocolMinor ?? 0
   }
 
   interruption(): Error | undefined {
@@ -455,6 +466,63 @@ export class KernelRoutedSessionDriver implements RoutedSessionDriver {
       decision: blocked ? 'denied' : 'approved',
       ...(reason ? { reason } : {})
     }
+  }
+
+  async setToolPolicy(
+    snapshot: ToolPolicySnapshot,
+    rebuild?: () => ToolPolicySnapshot | undefined
+  ): Promise<{ accepted: boolean; version: number; resolvedApprovalIds?: string[] }> {
+    if (
+      this.interrupted ||
+      this.binding.disposed ||
+      this.protocolMinor() < TOOL_POLICY_SNAPSHOT_PROTOCOL_MINOR
+    ) {
+      return { accepted: false, version: 0 }
+    }
+    const send = async (
+      candidate: ToolPolicySnapshot
+    ): Promise<{ accepted: boolean; version: number; resolvedApprovalIds?: string[] }> =>
+      parseToolPolicySetOutcome(
+        await this.request('session.policy.set', {
+          snapshot: serializePolicySnapshot(candidate)
+        })
+      )
+    const first = await send(snapshot)
+    if (first.accepted || first.version < snapshot.version) {
+      return first
+    }
+    const previousFloor = this.factory.currentPolicyVersion(
+      this.binding.logicalSessionId,
+      this.binding.params
+    )
+    if (!rebuild && previousFloor && snapshot.version !== previousFloor) {
+      return first
+    }
+    const floorAdvanced = this.factory.advancePolicyVersionFloor(
+      this.binding.logicalSessionId,
+      this.binding.params,
+      first.version
+    )
+    if (
+      !shouldRetryRejectedPolicySnapshot({
+        snapshotVersion: snapshot.version,
+        kernelVersion: first.version,
+        previousFloor,
+        floorAdvanced
+      })
+    ) {
+      return first
+    }
+    const rebuilt = rebuild?.()
+    const candidate = rebuilt ?? snapshot
+    const retrySnapshot: ToolPolicySnapshot =
+      candidate.version > first.version ? candidate : { ...candidate, version: first.version + 1 }
+    this.factory.advancePolicyVersionFloor(
+      this.binding.logicalSessionId,
+      this.binding.params,
+      retrySnapshot.version
+    )
+    return send(retrySnapshot)
   }
 
   async respondToolApproval(requestId: string, result: unknown): Promise<ApprovalDeliveryOutcome> {

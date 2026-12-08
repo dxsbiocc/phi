@@ -46,8 +46,9 @@ import {
 } from '../agent/remote-runtime-root-settings'
 import type { ModelRuntime } from '../agent/runtime/runtime-adapter'
 import { validatePermissionMode } from '../agent/session/permission-mode-control'
+import { pushProjectToolPolicy } from '../agent/session/session-policy-snapshot'
 import { listPhiSessions, updateSessionManifest } from '../agent/session/session-store'
-import { listSessions } from '../agent/session/sessions'
+import { listSessions, phiOnlySessionPath } from '../agent/session/sessions'
 import { StaleSessionError } from '../agent/session/session-lifecycle'
 import type { TerminalManager } from '../terminal/terminal-manager'
 import { listOpenSshHosts } from '../agent/ssh-config-discovery'
@@ -72,7 +73,8 @@ export interface ProjectsIpcOptions {
     applyCurrentPermissionMode: (
       id: string,
       project: Project,
-      permissionMode: PermissionMode
+      permissionMode: PermissionMode,
+      updatedSessionKeys?: readonly string[]
     ) => void
     resolveRuntimeModelSelection: (
       runtime: ModelRuntime,
@@ -173,12 +175,18 @@ export function registerProjectsIpc(options: ProjectsIpcOptions): void {
     requireMainWindowRenderer(event)
     const permissionMode = validatePermissionMode(value)
     const project = updateProjectPermissionMode(id, permissionMode)
+    const updatedSessionKeys: string[] = []
     for (const manifest of listPhiSessions()) {
       if (manifest.projectId === id) {
         updateSessionManifest(manifest.sessionId, { permissionMode })
+        updatedSessionKeys.push(`path:${phiOnlySessionPath(manifest.sessionId)}`)
+        if (manifest.runtimeSessionPath) {
+          updatedSessionKeys.push(`path:${manifest.runtimeSessionPath}`)
+        }
       }
     }
-    options.projects.applyCurrentPermissionMode(id, project, permissionMode)
+    options.projects.applyCurrentPermissionMode(id, project, permissionMode, updatedSessionKeys)
+    void pushProjectToolPolicy(id, project.workingDirectory)
     return project
   })
   ipcMain.handle(

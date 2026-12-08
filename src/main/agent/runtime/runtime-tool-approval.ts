@@ -15,6 +15,9 @@ export interface ToolCallApprovalEvent {
   input: Record<string, unknown>
   agentRunId?: string
   outsideProject?: string
+  policyVersion?: number
+  policyReason?: string
+  policyEnforcedByKernel?: boolean
 }
 
 export interface ToolCallApprovalContext {
@@ -65,7 +68,10 @@ function buildApprovalEvent(request: ToolApprovalRequest & { runId?: string }): 
       toolName: request.toolName ?? '',
       input: request.input ?? {},
       ...(request.agentRunId ? { agentRunId: request.agentRunId } : {}),
-      ...(request.outsideProject ? { outsideProject: request.outsideProject } : {})
+      ...(request.outsideProject ? { outsideProject: request.outsideProject } : {}),
+      ...(request.policyVersion !== undefined ? { policyVersion: request.policyVersion } : {}),
+      ...(request.policyReason ? { policyReason: request.policyReason } : {}),
+      ...(request.policyEnforcedByKernel === true ? { policyEnforcedByKernel: true } : {})
     }
   }
 }

@@ -1,7 +1,34 @@
-import type { ExtensionFactory } from '@oh-my-pi/pi-coding-agent'
+import type { ExtensionFactory, ToolCallEventResult } from '@oh-my-pi/pi-coding-agent'
 
 import type { PhiExtensionConfig, PhiExtensionHost } from '../host'
 import { isRecord } from '../lib/common'
+
+function isBrowserTypeText(config: PhiExtensionConfig, toolName: string, input: unknown): boolean {
+  return (
+    config.useBrowserTextVault &&
+    toolName === 'browser' &&
+    isRecord(input) &&
+    input.action === 'typeText'
+  )
+}
+
+function finalizeApprovalOutcome(
+  host: PhiExtensionHost,
+  browserTypeText: boolean,
+  toolCallId: string,
+  rawInput: unknown,
+  result: unknown
+): ToolCallEventResult | undefined {
+  if (browserTypeText) {
+    const input = host.browserApprovalInput(toolCallId, rawInput)
+    if (isRecord(result) && result.block === true) {
+      host.markBrowserTextDenied(toolCallId)
+      return result as ToolCallEventResult
+    }
+    return { input } as ToolCallEventResult
+  }
+  return (result === null ? undefined : result) as ToolCallEventResult | undefined
+}
 
 export function createBridgeToolApprovalExtension(
   config: PhiExtensionConfig,
@@ -12,27 +39,33 @@ export function createBridgeToolApprovalExtension(
   return (pi) => {
     pi.on('tool_call', async (event) => {
       if (approvedCalls?.delete(event.toolCallId)) return undefined
-      const browserTypeText =
-        config.useBrowserTextVault &&
-        event.toolName === 'browser' &&
-        isRecord(event.input) &&
-        event.input.action === 'typeText'
-      const result = await host.requestToolApproval({
+      const browserTypeText = isBrowserTypeText(config, event.toolName, event.input)
+      const evaluated = host.evaluateToolPolicy?.({
         sessionId: config.sessionId,
         ...(config.agentRunId ? { agentRunId: config.agentRunId } : {}),
         toolCallId: event.toolCallId,
         toolName: event.toolName,
         input: event.input
       })
-      if (browserTypeText) {
-        const input = host.browserApprovalInput(event.toolCallId, event.input)
-        if (isRecord(result) && result.block === true) {
-          host.markBrowserTextDenied(event.toolCallId)
-          return result
-        }
-        return { input }
+      if (evaluated?.decision.action === 'allow') {
+        return finalizeApprovalOutcome(host, browserTypeText, event.toolCallId, event.input, null)
       }
-      return result === null ? undefined : result
+      if (evaluated?.decision.action === 'deny') {
+        const denied = { block: true, reason: evaluated.decision.reason }
+        return finalizeApprovalOutcome(host, browserTypeText, event.toolCallId, event.input, denied)
+      }
+      const result = await host.requestToolApproval({
+        sessionId: config.sessionId,
+        ...(config.agentRunId ? { agentRunId: config.agentRunId } : {}),
+        toolCallId: event.toolCallId,
+        toolName: event.toolName,
+        input: event.input,
+        ...(evaluated?.policyVersion !== undefined
+          ? { policyVersion: evaluated.policyVersion, policyReason: evaluated.decision.reason }
+          : {}),
+        ...(evaluated ? { policyCall: evaluated.call } : {})
+      })
+      return finalizeApprovalOutcome(host, browserTypeText, event.toolCallId, event.input, result)
     })
   }
 }

@@ -69,6 +69,7 @@ interface WorkModeCurrent {
   phiSessionId?: string
   sessionGeneration: number
   projectLocation?: ProjectLocation
+  permissionMode?: SessionModeFields['permissionMode']
   workMode: SessionModeFields['workMode']
 }
 
@@ -102,6 +103,7 @@ export interface WorkModeControlDeps<TCurrent extends WorkModeCurrent, TRecord> 
   }
   activity: WorkModeActivity
   updateManifest(sessionId: string, fields: Partial<SessionModeFields>): void
+  pushSessionPolicy?(sessionId: string, cwd: string): void | Promise<void>
 }
 
 const ACTIVE_WORK_ERROR = '计划或后台智能体仍在运行，请先暂停或等待结束后再切换模式'
@@ -157,6 +159,8 @@ export function createWorkModeControl<TCurrent extends WorkModeCurrent, TRecord>
       const sessionId = currentPhiSessionId(deps)
       if (!sessionId) throw new Error('会话模式只能用于 Phi 会话')
       const workModeChanged = fields.workMode !== current.workMode
+      const permissionModeChanged =
+        current.permissionMode === undefined || fields.permissionMode !== current.permissionMode
       if (workModeChanged) {
         await assertNoActiveWorkForModeChange(deps, sessionId)
         validateSessionModeUpdate(mode, target, deps.reads.getCurrentSessionPayload())
@@ -171,6 +175,15 @@ export function createWorkModeControl<TCurrent extends WorkModeCurrent, TRecord>
       if (workModeChanged) {
         const record = deps.lifecycle.getLifecycleForKey(key).advance()
         await deps.lifecycle.cleanupSessionRecord(record, { cancelApprovals: true })
+      } else if (permissionModeChanged) {
+        const cwd = deps.state.getCurrentCwd()
+        if (deps.pushSessionPolicy) {
+          void Promise.resolve(deps.pushSessionPolicy(sessionId, cwd)).catch(() => undefined)
+        } else {
+          void import('../session/session-policy-snapshot')
+            .then(({ pushSessionToolPolicy }) => pushSessionToolPolicy(sessionId))
+            .catch(() => undefined)
+        }
       }
       deps.status.notifySessionChanged()
       return deps.reads.getCurrentSessionPayload()

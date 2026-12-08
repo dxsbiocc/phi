@@ -15,6 +15,12 @@ import { resolveRemoteWorkspaceHostBinding } from './remote-workspace-boundary'
 import { openRemoteRuntimeWorkspace } from './remote-runtime/workspace'
 import { createAppKernelSessionLaunchers } from './app-kernel-session-launchers'
 import { getPhiAgentDir } from './runtime-paths'
+import {
+  advancePolicySnapshotVersionFloor,
+  buildSessionToolPolicySnapshot,
+  currentPolicySnapshotVersion,
+  installLiveSessionPolicyListeners
+} from './session/session-policy-snapshot'
 
 export interface AppRemoteDesktopResources {
   readonly desktopMcp?: DesktopMcpAdapter
@@ -102,12 +108,16 @@ export function installAppRemoteSessionRouting(
   dependencies: AppRemoteSessionRoutingDependencies = {}
 ): () => void {
   const kernelInstall = createAppKernelSessionLaunchers(options, dependencies)
+  const removePolicyListeners = installLiveSessionPolicyListeners()
   const removeKernel = installKernelSessionRouting({
     launchLocal: kernelInstall.launchLocal,
     launchRemote: kernelInstall.launchRemote,
     localAgentDir: getPhiAgentDir,
     hostCapabilities: kernelInstall.hostCapabilities,
     configureClient: kernelInstall.configureClient,
+    buildPolicySnapshot: buildSessionToolPolicySnapshot,
+    currentPolicyVersion: currentPolicySnapshotVersion,
+    advancePolicyVersionFloor: advancePolicySnapshotVersionFloor,
     ...(options.onPlanRunFinished ? { onPlanRunFinished: options.onPlanRunFinished } : {}),
     onResearchPlanUpdate: options.onResearchPlanUpdate,
     onDiagnostic: (error) =>
@@ -126,6 +136,7 @@ export function installAppRemoteSessionRouting(
       })
   })
   return () => {
+    removePolicyListeners()
     removeKernel()
     void kernelInstall.close()
   }

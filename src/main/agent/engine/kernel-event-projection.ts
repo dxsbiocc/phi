@@ -1,4 +1,9 @@
-import type { JsonValue, KernelEventFrame } from '../../../shared/kernel-protocol'
+import {
+  StreamingMessageAccumulator,
+  TOOL_POLICY_SNAPSHOT_PROTOCOL_MINOR,
+  type JsonValue,
+  type KernelEventFrame
+} from '../../../shared/kernel-protocol'
 import {
   PLAN_RUN_STATUSES,
   PLAN_STEP_STATUSES,
@@ -174,8 +179,14 @@ export function projectKernelEvent(
   ) => void
 ): void {
   if (event.type === 'session.event') {
-    const projected = phiEventFromWire(event.payload)
+    binding.streamingAccumulator ??= new StreamingMessageAccumulator()
+    const payloadForDesktop = binding.streamingAccumulator.projectForDesktop(event.payload)
+    const projected = phiEventFromWire(payloadForDesktop)
     if (projected) binding.sink.event(projected)
+    return
+  }
+  if (event.type === 'run.completed') {
+    binding.streamingAccumulator?.reset()
     return
   }
   if (event.type === 'session.state') {
@@ -186,8 +197,14 @@ export function projectKernelEvent(
   if (event.type === 'approval.requested' && payload) {
     const mappedRunId = resolveApprovalRunId(binding, payload, event.runId)
     const rawApproval = approvalFromEvent(payload, mappedRunId)
+    const policyEnforcedByKernel =
+      (binding.protocolMinor ?? 0) >= TOOL_POLICY_SNAPSHOT_PROTOCOL_MINOR
     const approval = rawApproval
-      ? { ...rawApproval, kernelSessionId: binding.kernelSessionId }
+      ? {
+          ...rawApproval,
+          kernelSessionId: binding.kernelSessionId,
+          ...(policyEnforcedByKernel ? { policyEnforcedByKernel: true as const } : {})
+        }
       : undefined
     if (approval) {
       writeAppLog({

@@ -1,4 +1,5 @@
 import type { ContextUsageSnapshot } from '../../../shared/contextUsageTypes'
+import type { ToolPolicySnapshot } from '../../../shared/tool-policy'
 import type { AgentRunCancelActor } from '../../../shared/agentRunNotice'
 import type { PlanRunReplanRequest, PlanRunState } from '../../../shared/planRunTypes'
 import type {
@@ -64,6 +65,12 @@ export interface RoutedPlanRunOperations {
   cancelReplan(requestId: string): Promise<boolean>
 }
 
+export type ToolPolicySetOutcome = {
+  readonly accepted: boolean
+  readonly version: number
+  readonly resolvedApprovalIds?: string[]
+}
+
 export interface RoutedSessionDriver {
   hasActiveAgentRuns?(): boolean
   readonly agentRuns?: {
@@ -105,6 +112,7 @@ export interface RoutedSessionDriver {
   ): Promise<AutoCompactionDefaults>
   readonly isLive: boolean
   kernelInstanceId?(): string | undefined
+  kernelSessionId?(): string
   protocolMinor?(): number
   interruption?(): Error | undefined
   state(): WorkerSessionState
@@ -119,6 +127,10 @@ export interface RoutedSessionDriver {
   ): Promise<WorkerSessionState>
   enterPlanMode?(execute?: boolean): Promise<unknown>
   cancelPlanMode?(replanRequestId?: string): Promise<boolean>
+  setToolPolicy?(
+    snapshot: ToolPolicySnapshot,
+    rebuild?: () => ToolPolicySnapshot | undefined
+  ): Promise<ToolPolicySetOutcome>
   respondToolApproval?(requestId: string, result: unknown): Promise<void | ApprovalDeliveryOutcome>
   abort(): Promise<WorkerSessionState>
   dispose(): Promise<void>
@@ -150,6 +162,13 @@ export interface RoutedSessionFactory {
     control?: RuntimeSelectionControl
   ): Promise<RoutedSessionDriver>
 }
+export interface SessionPolicyMatchTarget {
+  readonly logicalSessionId: string
+  readonly kernelSessionId?: string
+  readonly phiSessionId: string
+  readonly projectId: string
+  readonly params: PhiSessionCreateParams
+}
 interface Owner {
   readonly phiSessionId: string
   readonly projectId: string
@@ -157,6 +176,7 @@ interface Owner {
   readonly controller: AbortController
   driver?: RoutedSessionDriver
   pending?: Promise<RoutedSessionDriver>
+  pendingPolicyRebuild?: (target: SessionPolicyMatchTarget) => ToolPolicySnapshot | undefined
   retired: boolean
 }
 /** Routes main sessions through the kernel while retaining explicit auxiliary no-tools calls. */
@@ -226,6 +246,55 @@ export class SessionRoutingEngine implements PhiEngine {
   owns(sessionId: string): boolean {
     return this.owners.has(sessionId)
   }
+  async setSessionToolPolicy(
+    sessionId: string,
+    snapshot: ToolPolicySnapshot
+  ): Promise<ToolPolicySetOutcome> {
+    const owner = this.owned(sessionId)
+    if (!owner || owner.retired || !owner.driver?.isLive || !owner.driver.setToolPolicy) {
+      return { accepted: false, version: 0 }
+    }
+    return owner.driver.setToolPolicy(snapshot)
+  }
+  async pushToolPolicyForMatchingSessions(
+    predicate: (target: SessionPolicyMatchTarget) => boolean,
+    buildSnapshot: (target: SessionPolicyMatchTarget) => ToolPolicySnapshot | undefined
+  ): Promise<void> {
+    const updates: Promise<unknown>[] = []
+    for (const [logicalSessionId, owner] of this.owners) {
+      if (owner.retired) continue
+      if (!owner.driver) {
+        if (!owner.pending) continue
+        const target: SessionPolicyMatchTarget = {
+          logicalSessionId,
+          phiSessionId: owner.phiSessionId,
+          projectId: owner.projectId,
+          params: owner.params
+        }
+        if (predicate(target)) {
+          owner.pendingPolicyRebuild = buildSnapshot
+        }
+        continue
+      }
+      if (!owner.driver.isLive || !owner.driver.setToolPolicy) continue
+      const target: SessionPolicyMatchTarget = {
+        logicalSessionId,
+        ...(owner.driver.kernelSessionId
+          ? { kernelSessionId: owner.driver.kernelSessionId() }
+          : {}),
+        phiSessionId: owner.phiSessionId,
+        projectId: owner.projectId,
+        params: owner.params
+      }
+      if (!predicate(target)) continue
+      const snapshot = buildSnapshot(target)
+      if (!snapshot) continue
+      updates.push(
+        owner.driver.setToolPolicy(snapshot, () => buildSnapshot(target)).catch(() => undefined)
+      )
+    }
+    if (updates.length > 0) await Promise.allSettled(updates)
+  }
   private owned(sessionId: string): Owner | undefined {
     return this.owners.get(sessionId)
   }
@@ -285,6 +354,27 @@ export class SessionRoutingEngine implements PhiEngine {
     return result
   }
 
+  private async flushPendingPolicyUpdate(
+    logicalSessionId: string,
+    owner: Owner,
+    driver: RoutedSessionDriver
+  ): Promise<void> {
+    const rebuild = owner.pendingPolicyRebuild
+    owner.pendingPolicyRebuild = undefined
+    if (!rebuild || !driver.isLive || !driver.setToolPolicy) return
+    const target: SessionPolicyMatchTarget = {
+      logicalSessionId,
+      ...(driver.kernelSessionId ? { kernelSessionId: driver.kernelSessionId() } : {}),
+      phiSessionId: owner.phiSessionId,
+      projectId: owner.projectId,
+      params: owner.params
+    }
+    const snapshot = rebuild(target)
+    if (snapshot) {
+      await driver.setToolPolicy(snapshot, () => rebuild(target)).catch(() => undefined)
+    }
+  }
+
   private async createRoutedSession(
     input: PhiSessionCreateParams,
     control: RuntimeSelectionControl | undefined,
@@ -336,12 +426,17 @@ export class SessionRoutingEngine implements PhiEngine {
         throw new RuntimeReferenceError('CANCELLED', '远程会话创建已取消')
       }
       owner.driver = driver
+      await this.flushPendingPolicyUpdate(params.sessionId, owner, driver)
+      if (!live()) {
+        throw new RuntimeReferenceError('CANCELLED', '远程会话创建已取消')
+      }
       control?.assertCurrent()
       const state = driver.state()
       sink.state(state)
       return { sessionId: params.sessionId, state }
     } catch (error) {
       owner.retired = true
+      owner.pendingPolicyRebuild = undefined
       this.retireSessionApprovals(params.sessionId)
       owner.controller.abort(error)
       await owner.driver?.dispose().catch(() => undefined)

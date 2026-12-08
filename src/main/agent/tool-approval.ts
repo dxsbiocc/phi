@@ -1,10 +1,15 @@
 import { IPC } from '../../shared/ipcChannels'
 import { createHash, randomUUID } from 'node:crypto'
+import { homedir } from 'node:os'
 import { BrowserWindow } from 'electron'
+import {
+  BUILTIN_READ_ONLY_TOOL_CLASSIFICATIONS,
+  decideToolPolicy,
+  type ToolClassification,
+  type ToolPolicySnapshot
+} from '../../shared/tool-policy'
 import { writeAppLog } from './app-logger'
 import type { InlineExtension } from './runtime/runtime-adapter'
-import { planModeToolDecision } from './engine/phi-extension'
-import { classifyXdevCall } from './engine/phi-extension/lib/rpc-xdev'
 import {
   describeOutsideProjectApproval,
   inferOutsideProjectDirectoryScope,
@@ -30,6 +35,9 @@ export interface ToolApprovalRequest {
   toolName: string
   command?: string
   summary: string
+  policyVersion?: number
+  policyReason?: string
+  policyEnforcedByKernel?: boolean
   outsideProject?: OutsideProjectApprovalMetadata
   browser?: {
     origin: string
@@ -38,19 +46,6 @@ export interface ToolApprovalRequest {
     reason: 'external_origin' | 'form_submission' | 'irreversible'
   }
 }
-
-const RISKY_TOOLS = new Set([
-  'bash',
-  // Runs arbitrary Python/JS, so it can mutate the project just like bash.
-  'eval',
-  'powershell',
-  'edit',
-  'write',
-  'mcp__composio_multi_execute_tool',
-  'mcp__composio_manage_connections',
-  'mcp__composio_remote_workbench',
-  'mcp__composio_remote_bash_tool'
-])
 
 type ApprovalWindow = BrowserWindow
 
@@ -115,9 +110,33 @@ interface ApprovalDecision {
 
 const pendingApprovals = new Map<string, PendingApproval>()
 const sessionOutsideProjectGrants = new SessionOutsideProjectGrantStore()
+const outsideProjectGrantListeners = new Set<(sessionId: string) => void>()
 
 export function clearSessionOutsideProjectGrants(sessionId: string): void {
   sessionOutsideProjectGrants.clearSession(sessionId)
+}
+
+export function listSessionOutsideProjectGrants(sessionId: string): string[] {
+  return sessionOutsideProjectGrants.list(sessionId)
+}
+
+export function onSessionOutsideProjectGrantChanged(
+  listener: (sessionId: string) => void
+): () => void {
+  outsideProjectGrantListeners.add(listener)
+  return () => {
+    outsideProjectGrantListeners.delete(listener)
+  }
+}
+
+function notifyOutsideProjectGrantChanged(sessionId: string): void {
+  for (const listener of outsideProjectGrantListeners) {
+    try {
+      listener(sessionId)
+    } catch {
+      // Policy publisher observers must never fail an approval resolution.
+    }
+  }
 }
 
 export function hasSessionOutsideProjectGrant(
@@ -242,6 +261,9 @@ function notifyApprovalAutoDismissed(responder: unknown, requestId: string): voi
 
 function autoApproveMatchingOutsideProjectPendings(sessionId: string, responder: unknown): void {
   for (const other of [...pendingApprovals.values()]) {
+    // Kernel-authoritative (`minor >= 5`) approvals are settled by the kernel via `session.policy.set`.
+    if (other.request.policyVersion !== undefined || other.request.policyEnforcedByKernel === true)
+      continue
     const outside = other.request.outsideProject
     if (
       other.responder !== responder ||
@@ -291,8 +313,18 @@ export function resolveToolApproval(
     options
   )
   pending.settle({ approved, cancelled: false })
-  if (grantedSessionId) autoApproveMatchingOutsideProjectPendings(grantedSessionId, responder)
+  if (grantedSessionId) {
+    autoApproveMatchingOutsideProjectPendings(grantedSessionId, responder)
+    notifyOutsideProjectGrantChanged(grantedSessionId)
+  }
   return true
+}
+
+export function hasPendingToolApprovals(sessionId: string): boolean {
+  for (const pending of pendingApprovals.values()) {
+    if (pending.request.sessionId === sessionId) return true
+  }
+  return false
 }
 
 export function cancelToolApprovals(scope?: {
@@ -584,36 +616,81 @@ function addWindowUnavailableListener(window: ApprovalWindow, callback: () => vo
   }
 }
 
-// OMP handles these plain-text xd:// devices directly in XdProtocolHandler.write without
-// invoking ExtensionToolWrapper (so no nested tool_call is ever emitted for them).
-// `xd://propose` is auto-approved via planModeToolDecision; the rest stay gated.
-const XDEV_DIRECT_DEVICES = new Set(['resolve', 'reject', 'report_issue'])
-
-function isXdevToolTransportCall(toolName: string, input: unknown): boolean {
-  if (toolName !== 'write') return false
-  const xdev = classifyXdevCall(toolName, input)
-  return xdev?.kind === 'dispatch' && !XDEV_DIRECT_DEVICES.has(xdev.name.toLowerCase())
+function eventPolicyMetadata(event: unknown): {
+  readonly policyVersion?: number
+  readonly policyReason?: string
+  readonly kernelAuthoritativeAsk: boolean
+} {
+  if (typeof event !== 'object' || event === null) {
+    return { kernelAuthoritativeAsk: false }
+  }
+  const record = event as {
+    policyVersion?: unknown
+    policyReason?: unknown
+    policyEnforcedByKernel?: unknown
+  }
+  const policyVersion =
+    typeof record.policyVersion === 'number' &&
+    Number.isInteger(record.policyVersion) &&
+    record.policyVersion >= 1
+      ? record.policyVersion
+      : undefined
+  const policyReason =
+    typeof record.policyReason === 'string' && record.policyReason.length > 0
+      ? record.policyReason
+      : undefined
+  return {
+    ...(policyVersion !== undefined ? { policyVersion } : {}),
+    ...(policyReason ? { policyReason } : {}),
+    kernelAuthoritativeAsk: policyVersion !== undefined || record.policyEnforcedByKernel === true
+  }
 }
 
-function shouldSkipLocalApproval(
-  event: { toolName: string; input: Record<string, unknown> },
-  classified: 'exec' | 'read' | 'write' | undefined,
+/**
+ * @deprecated Legacy fallback for kernels with `protocolMinor < 5` (or direct local unit tests).
+ * Delegates to the shared pure `decideToolPolicy` engine so Local and SSH evaluate identical rules.
+ * Remove once the minimum supported kernel protocol minor is >= 5.
+ */
+function evaluateLegacyLocalPolicy(input: {
+  event: { toolName: string; input: Record<string, unknown> }
+  classified: ToolClassification | undefined
   shouldGate?: () => boolean
-): boolean {
-  if (classified !== 'exec' && classified !== 'write' && !RISKY_TOOLS.has(event.toolName)) {
-    return true
+  outsideProject?: string
+  sessionId?: string
+  cwd?: string
+}): boolean {
+  const { event, classified, shouldGate, outsideProject, sessionId, cwd } = input
+  const toolClassifications: Record<string, ToolClassification> = {
+    ...BUILTIN_READ_ONLY_TOOL_CLASSIFICATIONS,
+    ...(classified ? { [event.toolName]: classified } : {})
   }
-  if (
-    (event.toolName === 'write' || event.toolName === 'edit') &&
-    planModeToolDecision(true, event.toolName, event.input).allowed
-  ) {
-    return true
+  const grantDirs = sessionId ? sessionOutsideProjectGrants.list(sessionId) : []
+  const snapshot: ToolPolicySnapshot = {
+    version: 1,
+    permissionMode: shouldGate && !shouldGate() ? 'auto' : 'ask',
+    ...(cwd ? { projectRoot: cwd } : {}),
+    toolClassifications,
+    ...(grantDirs.length > 0
+      ? {
+          outsideProjectGrants: grantDirs.map((directory) => ({
+            toolName: '*',
+            directory,
+            readOnly: true as const
+          }))
+        }
+      : {})
   }
-  // OMP's `write xd://<tool>` is only a transport; `dispatchXdevTool` runs the target
-  // through `ExtensionToolWrapper`, emitting a nested `tool_call` with the real tool
-  // name and validated inner args where approval runs once.
-  if (isXdevToolTransportCall(event.toolName, event.input)) return true
-  return Boolean(shouldGate && !shouldGate())
+  const decision = decideToolPolicy(snapshot, {
+    toolName: event.toolName,
+    input: event.input,
+    ...(outsideProject ? { outsideProject } : {}),
+    ...(cwd ? { cwd } : {}),
+    // Legacy `minor < 5` kernels do not convey remote `planModeActive`; preserve pre-Wave-2
+    // local:// and xd://propose pass-through for legacy fallback only.
+    planModeActive: true,
+    homeDir: homedir()
+  })
+  return decision.action === 'allow'
 }
 
 function outsideProjectPath(event: unknown): string | undefined {
@@ -661,8 +738,19 @@ function buildToolApprovalRequest(input: {
   classified: 'exec' | 'read' | 'write' | undefined
   context: ToolApprovalContext | null
   outsideMeta?: OutsideProjectApprovalMetadata
+  policyVersion?: number
+  policyReason?: string
+  policyEnforcedByKernel?: boolean
 }): ToolApprovalRequest {
-  const { event, classified, context, outsideMeta } = input
+  const {
+    event,
+    classified,
+    context,
+    outsideMeta,
+    policyVersion,
+    policyReason,
+    policyEnforcedByKernel
+  } = input
   const protocolApprovalId =
     typeof event.approvalId === 'string' &&
     event.approvalId.length > 0 &&
@@ -688,6 +776,9 @@ function buildToolApprovalRequest(input: {
         ? { runId: event.runId }
         : {}),
     toolName: event.toolName,
+    ...(policyVersion !== undefined ? { policyVersion } : {}),
+    ...(policyReason ? { policyReason } : {}),
+    ...(policyEnforcedByKernel ? { policyEnforcedByKernel: true } : {}),
     ...(outsideMeta ? { outsideProject: outsideMeta } : {}),
     ...approvalDigestFields(event.toolName, event.input),
     summary: [
@@ -716,11 +807,24 @@ export function createApprovalExtension(
     factory: (pi) => {
       pi.on('tool_call', async (event, ctx) => {
         const approvalMeta = eventApprovalMeta(event)
+        const policyMeta = eventPolicyMetadata(event)
         const classified = options.classifyTool?.(event.toolName, event.input, approvalMeta)
         // A call reaching outside the project is asked about in every permission mode.
         const outsideProject = outsideProjectPath(event)
-        const skipLocalApproval = shouldSkipLocalApproval(event, classified, options.shouldGate)
-        if (!outsideProject && skipLocalApproval) return undefined
+
+        if (!policyMeta.kernelAuthoritativeAsk) {
+          // @deprecated Legacy fallback (`protocolMinor < 5`): evaluate locally before prompting.
+          if (
+            !outsideProject &&
+            evaluateLegacyLocalPolicy({
+              event,
+              classified,
+              shouldGate: options.shouldGate
+            })
+          ) {
+            return undefined
+          }
+        }
 
         if (options.signal?.aborted || ctx.signal?.aborted) {
           ;(ctx as { markCancelled?: () => void }).markCancelled?.()
@@ -740,15 +844,16 @@ export function createApprovalExtension(
           ? describeOutsideProjectApproval(event.toolName, outsideProject, context?.cwd)
           : undefined
         if (
-          outsideMeta?.readOnly &&
-          skipLocalApproval &&
-          context?.sessionId &&
-          sessionOutsideProjectGrants.isAllowed(
-            context.sessionId,
-            event.toolName,
-            outsideMeta.path,
-            context.cwd
-          )
+          !policyMeta.kernelAuthoritativeAsk &&
+          outsideProject &&
+          evaluateLegacyLocalPolicy({
+            event,
+            classified,
+            shouldGate: options.shouldGate,
+            outsideProject,
+            sessionId: context?.sessionId,
+            cwd: context?.cwd
+          })
         ) {
           return undefined
         }
@@ -758,7 +863,12 @@ export function createApprovalExtension(
           event,
           classified,
           context,
-          outsideMeta
+          outsideMeta,
+          ...(policyMeta.policyVersion !== undefined
+            ? { policyVersion: policyMeta.policyVersion }
+            : {}),
+          ...(policyMeta.policyReason ? { policyReason: policyMeta.policyReason } : {}),
+          ...(policyMeta.kernelAuthoritativeAsk ? { policyEnforcedByKernel: true } : {})
         })
         const existingPending = pendingApprovals.get(request.requestId)
         if (existingPending) {

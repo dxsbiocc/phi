@@ -6,13 +6,15 @@ import type {
 } from '../../../shared/planRunTypes'
 import { isAbsolute, relative, sep } from 'node:path'
 
-import type {
-  JsonValue,
-  KernelEventFrame,
-  KernelHelloResult,
-  KernelV1Method,
-  ProtocolErrorCode
+import {
+  StreamingMessageAccumulator,
+  type JsonValue,
+  type KernelEventFrame,
+  type KernelHelloResult,
+  type KernelV1Method,
+  type ProtocolErrorCode
 } from '../../../shared/kernel-protocol'
+import type { ToolPolicySnapshot } from '../../../shared/tool-policy'
 import type {
   PhiHostRequestHandler,
   PhiSessionCreateParams,
@@ -362,6 +364,14 @@ export interface KernelSessionFactoryOptions {
     readonly kernelSessionId: string
     readonly logicalSessionId: string
   }) => void
+  readonly buildPolicySnapshot?: (input: {
+    readonly logicalSessionId: string
+    readonly kernelSessionId?: string
+    readonly params: PhiSessionCreateParams
+    readonly peekVersion?: boolean
+  }) => ToolPolicySnapshot | undefined
+  readonly currentPolicyVersion?: (sessionKey: string) => number
+  readonly advancePolicyVersionFloor?: (sessionKey: string, floorVersion: number) => boolean
   readonly configureClient?: (
     client: KernelSessionClient,
     context: {
@@ -410,6 +420,7 @@ export type SessionBinding = {
   readonly sessionFile?: string
   readonly sink: RoutedSessionSink
   kernelInstanceId?: string
+  protocolMinor?: number
   model?: RuntimeModel
   state: WorkerSessionState
   disposed: boolean
@@ -418,6 +429,7 @@ export type SessionBinding = {
   readonly runIdMap?: Map<string, string>
   pendingHostRunId?: string
   enabledSkillNames?: string[]
+  streamingAccumulator?: StreamingMessageAccumulator
   onInterrupt?: (error: Error) => void
 }
 
@@ -550,7 +562,8 @@ export function sessionResources(params: PhiSessionCreateParams): JsonValue {
 
 export function sessionCreateParams(
   params: PhiSessionCreateParams,
-  resources: JsonValue
+  resources: JsonValue,
+  policySnapshot?: ToolPolicySnapshot
 ): JsonValue {
   const resourceRecord = record(resources) ?? {}
   const cwd = params.remoteProject?.location.canonicalRoot ?? params.cwd
@@ -559,8 +572,58 @@ export function sessionCreateParams(
     model: { provider: params.model!.provider, id: params.model!.id },
     ...(params.thinkingLevel ? { thinkingLevel: params.thinkingLevel } : {}),
     sessionManager: { kind: params.sessionManager.kind === 'memory' ? 'memory' : 'persistent' },
+    ...(policySnapshot
+      ? { policySnapshot: jsonSafeResourceSnapshot(policySnapshot) as unknown as JsonValue }
+      : {}),
     ...resourceRecord
   }
+}
+
+export function createSessionBinding(input: {
+  readonly params: PhiSessionCreateParams
+  readonly kernelSessionId: string
+  readonly hostKey: string
+  readonly resources: JsonValue
+  readonly sessionFile?: string
+  readonly sink: RoutedSessionSink
+  readonly connection: KernelSessionConnection | undefined
+}): SessionBinding {
+  const { params, kernelSessionId, hostKey, resources, sessionFile, sink, connection } = input
+  return {
+    logicalSessionId: params.sessionId,
+    kernelSessionId,
+    hostKey,
+    params: structuredClone(params),
+    resources,
+    ...(sessionFile ? { sessionFile } : {}),
+    sink,
+    ...(connection?.greeting.kernelInstanceId
+      ? { kernelInstanceId: connection.greeting.kernelInstanceId }
+      : {}),
+    protocolMinor: connection?.greeting.protocol.minor ?? 0,
+    ...(params.sessionManager.kind === 'open' ? {} : { model: structuredClone(params.model) }),
+    state: {},
+    disposed: false,
+    activeAgentRuns: 0,
+    activeAgentRunOwners: new Map(),
+    runIdMap: new Map(),
+    streamingAccumulator: new StreamingMessageAccumulator()
+  }
+}
+
+export function directKernelSessionFromParams(
+  params: PhiSessionCreateParams,
+  connection: KernelSessionConnection | undefined
+): { sessionId: string; sessionFile: string } | undefined {
+  const sessionFile = params.sessionManager.path
+  if (params.sessionManager.kind !== 'open' || !sessionFile) return undefined
+  const runtimeAgentDir = params.remoteProject
+    ? connection?.greeting.runtime.agentDir
+    : params.agentDir
+  const sessionId = runtimeAgentDir
+    ? kernelSessionIdFromJournalPath(sessionFile, runtimeAgentDir)
+    : undefined
+  return sessionId ? { sessionId, sessionFile } : undefined
 }
 
 export function kernelSessionIdFromJournalPath(
@@ -627,6 +690,13 @@ export function approvalFromEvent(
   if (!requestId) return undefined
   const input = record(payload.input)
   const runId = stringValue(eventRunId)
+  const policyVersion =
+    typeof payload.policyVersion === 'number' &&
+    Number.isInteger(payload.policyVersion) &&
+    payload.policyVersion >= 1
+      ? payload.policyVersion
+      : undefined
+  const policyReason = stringValue(payload.policyReason)
   return {
     requestId,
     ...(runId ? { runId } : {}),
@@ -636,7 +706,9 @@ export function approvalFromEvent(
     ...(stringValue(payload.agentRunId) ? { agentRunId: String(payload.agentRunId) } : {}),
     ...(stringValue(payload.outsideProject)
       ? { outsideProject: String(payload.outsideProject) }
-      : {})
+      : {}),
+    ...(policyVersion !== undefined ? { policyVersion } : {}),
+    ...(policyReason ? { policyReason } : {})
   }
 }
 
@@ -702,6 +774,73 @@ export function rewriteLegacyHostParams(
     next.source = { ...nested, sessionId: binding.logicalSessionId }
   }
   return next
+}
+
+export function sessionOpenParams(
+  sessionId: string,
+  resources: JsonValue,
+  policySnapshot?: ToolPolicySnapshot
+): JsonValue {
+  return {
+    sessionId,
+    resources,
+    ...(policySnapshot
+      ? { policySnapshot: jsonSafeResourceSnapshot(policySnapshot) as unknown as JsonValue }
+      : {})
+  }
+}
+
+export function runtimeReferenceMatchesConnection(
+  params: PhiSessionCreateParams,
+  connection: KernelSessionConnection | undefined,
+  reference: KernelRuntimeRef
+): boolean {
+  if (!params.remoteProject) {
+    return reference.host.kind === 'local' && reference.host.agentDir === params.agentDir
+  }
+  return Boolean(
+    connection?.runtimeRoot &&
+    reference.host.kind === 'ssh' &&
+    reference.host.hostProfileId === params.remoteProject.location.hostProfileId &&
+    reference.host.projectId === params.remoteProject.projectId &&
+    reference.host.projectRoot === params.remoteProject.location.canonicalRoot &&
+    reference.host.runtimeRoot === connection.runtimeRoot &&
+    reference.host.home === connection.greeting.runtime.home &&
+    reference.host.agentDir === connection.greeting.runtime.agentDir
+  )
+}
+
+export function buildKernelRuntimeReference(
+  params: PhiSessionCreateParams,
+  connection: KernelSessionConnection | undefined,
+  kernelSessionId: string
+): KernelRuntimeRef {
+  if (!connection) throw new Error('Kernel connection disappeared before identity publication.')
+  const runtimeRoot = connection.runtimeRoot
+  if (params.remoteProject && !runtimeRoot) {
+    throw new Error('Remote kernel runtime root disappeared before identity publication.')
+  }
+  return params.remoteProject
+    ? {
+        kind: 'phi-kernel',
+        version: 1,
+        kernelSessionId,
+        host: {
+          kind: 'ssh',
+          hostProfileId: params.remoteProject.location.hostProfileId,
+          projectId: params.remoteProject.projectId,
+          projectRoot: params.remoteProject.location.canonicalRoot,
+          runtimeRoot: runtimeRoot!,
+          home: connection.greeting.runtime.home,
+          agentDir: connection.greeting.runtime.agentDir
+        }
+      }
+    : {
+        kind: 'phi-kernel',
+        version: 1,
+        kernelSessionId,
+        host: { kind: 'local', agentDir: params.agentDir }
+      }
 }
 
 export function assertKernelConnectionIdentity(

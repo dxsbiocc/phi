@@ -12,6 +12,7 @@ import { requestHost } from './ipc'
 import { DefaultResourceLoader } from './session-factory'
 import { sessions } from './state'
 import { loadSkillScriptTools } from './tool-support'
+import { recordSessionDeclaredToolClassifications } from './tool-policy-store'
 import { loadWorkerMcpRuntime } from './worker-subsystems'
 import {
   coreBundledSkillFiles,
@@ -142,6 +143,7 @@ export function createSessionCapabilityRefreshHandler(deps: {
           ]
           const added = new Set(await capabilityRegistrar.register(tools, refreshSignal))
           customTools.push(...tools.filter((tool) => added.has(tool.name)))
+          recordSessionDeclaredToolClassifications(sessionId, tools)
           const accepted = discovered.filter(
             (agent) => agent.invocation === 'host' || added.has(agent.name)
           )
@@ -219,6 +221,7 @@ export function createSessionCapabilityRefreshHandler(deps: {
             }
             const added = new Set(await capabilityRegistrar.register(refreshed.tools, signal))
             customTools.push(...refreshed.tools.filter((tool) => added.has(tool.name)))
+            recordSessionDeclaredToolClassifications(sessionId, refreshed.tools)
             return
           }
           const { applyConnectorEnabledForSession } = await loadWorkerMcpRuntime()
