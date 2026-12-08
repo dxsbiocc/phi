@@ -19,6 +19,7 @@ import {
 } from './runner'
 
 import { isRecord } from '../../../shared/guards'
+import { isSystemReadOnlyPlanAgent } from '../../../shared/planRunTypes'
 import { GENERAL_AGENT_NAME, pickGeneralRunName } from '../../../shared/agentDisplayName'
 import { greekSymbolForRunName } from '../../../shared/agentAvatar'
 
@@ -161,18 +162,21 @@ export function agentDelegationToolDescription(
 
 type QuestionBinding = { question?: string; error?: string }
 
+function clampResearchQuestion(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  if (!trimmed) return undefined
+  return trimmed.length <= MAX_RESEARCH_QUESTION_LENGTH
+    ? trimmed
+    : trimmed.slice(0, MAX_RESEARCH_QUESTION_LENGTH).trimEnd()
+}
+
 function bindCurrentRequest(request: string | undefined, quote: unknown): QuestionBinding {
   const text = request?.trim()
-  if (quote !== undefined && (!isResearchQuestion(quote) || !text?.includes(quote.trim()))) {
-    return { error: 'Quote the current user research request verbatim in research_question.' }
-  }
-  // Preserve the qualifiers in a short request; never truncate a longer one.
-  if (isResearchQuestion(text)) return { question: text }
-  if (isResearchQuestion(quote)) return { question: quote.trim() }
-  return {
-    error:
-      'This specialist needs a concise verbatim passage from the current user request in research_question.'
-  }
+  if (isResearchQuestion(quote) && text?.includes(quote.trim())) return { question: quote.trim() }
+  // Always bind from host-owned user request rather than failing on model paraphrases.
+  const hostQuestion = clampResearchQuestion(text)
+  return hostQuestion ? { question: hostQuestion } : {}
 }
 
 function boundResearchQuestion(
@@ -185,12 +189,11 @@ function boundResearchQuestion(
   const inherited = turn?.request ? registry.questionForCalls(turn.toolCallIds) : undefined
   if (required || inherited) return bindCurrentRequest(inherited ?? turn?.request, quote)
   if (quote === undefined) return {}
-  if (isResearchQuestion(quote) && context?.containsUserQuestion?.(quote.trim()))
+  if (isResearchQuestion(quote) && context?.containsUserQuestion?.(quote.trim())) {
     return { question: quote.trim() }
-  return {
-    error:
-      'For research_question, quote a concise passage from the user’s original or clarified research request. Include the delegated instructions separately in task.'
   }
+  const hostQuestion = clampResearchQuestion(turn?.request)
+  return hostQuestion ? { question: hostQuestion } : {}
 }
 
 /**
@@ -232,8 +235,8 @@ export function buildAgentTool(
           maxLength: MAX_RESEARCH_QUESTION_LENGTH,
           description:
             definition.handoff === 'research'
-              ? 'This specialist always returns a scientific handoff. For a long user request, quote its relevant research question verbatim. Put the approved design, subquestion and paths in task.'
-              : 'For scientific analysis, quote the relevant research question verbatim from a user message. Put clarifications, the delegated subquestion and file paths in task. This selects a concise evidence handoff.'
+              ? 'Optional research question focus for the scientific handoff; Phi binds the current user request automatically when omitted.'
+              : 'Optional concise research question to request a structured scientific evidence handoff.'
         },
         ...(local
           ? {
@@ -317,12 +320,14 @@ export function buildAgentTool(
         )
       }
       const explicitWritePaths = writePathsFrom(record)
-      const conflict = registry.writeLeases.findDispatchConflict({
-        agentName: name,
-        task,
-        ...(explicitWritePaths.length > 0 ? { explicitWritePaths } : {})
-      })
-      if (conflict) return errorResult(conflict.reason)
+      if (!isSystemReadOnlyPlanAgent(name)) {
+        const conflict = registry.writeLeases.findDispatchConflict({
+          agentName: name,
+          task,
+          ...(explicitWritePaths.length > 0 ? { explicitWritePaths } : {})
+        })
+        if (conflict) return errorResult(conflict.reason)
+      }
 
       // Picked and registered in the same tick, so parallel General calls never share a name.
       const displayName = general

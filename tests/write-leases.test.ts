@@ -90,14 +90,15 @@ test('Hard Lease persistently blocks Main mutations across repeated attempts unt
   assert.equal(stillHardBlocked?.tier, 'hard')
   assert.equal(stillHardBlocked?.runId, 'run_1')
 
-  // Wrapper --outdir / --output-dir flags automatically become Hard Leases
+  // Explicit write_paths become Hard Leases for Wrapper as well
   const wrapperLease = store.registerRun({
     runId: 'run_wrap',
     agentName: 'Wrapper',
-    task: 'Run nf-core/modules/fastqc --output-dir results/fastqc_qc'
+    task: 'Run nf-core/modules/fastqc',
+    explicitWritePaths: ['results/fastqc_qc']
   })
   assert.ok(wrapperLease.hardTargets.has('results/fastqc_qc'))
-  assert.ok(!wrapperLease.softTargets.has('results/fastqc_qc'))
+  assert.equal(wrapperLease.softTargets.size, 0)
   assert.equal(
     store.findMainOverlapConflict({
       toolName: 'write',
@@ -135,63 +136,50 @@ test('Hard Lease persistently blocks Main mutations across repeated attempts unt
   )
 })
 
-test('Soft Lease blocks Main on blind retries and unblocks cleanly only after bumpSteerEpoch coordination', () => {
+test('read-only roles (ScientificAudit, PlanInspect) never acquire write leases or trigger dispatch conflicts', () => {
+  const store = new WriteLeaseStore()
+  store.registerRun({
+    runId: 'run_writer',
+    agentName: 'General',
+    task: 'Write results into results/de',
+    explicitWritePaths: ['results/de']
+  })
+  for (const agentName of ['ScientificAudit', 'PlanInspect']) {
+    assert.equal(
+      store.findDispatchConflict({
+        agentName,
+        task: 'Audit outputs under results/de --outdir results/de',
+        explicitWritePaths: ['results/de']
+      }),
+      undefined,
+      `${agentName} must never be blocked by write leases`
+    )
+    store.registerRun({
+      runId: `run_${agentName}`,
+      agentName,
+      task: 'Audit outputs under results/de',
+      explicitWritePaths: ['results/de']
+    })
+    assert.equal(store.get(`run_${agentName}`), undefined)
+  }
+})
+
+test('prose task text never creates heuristic soft targets', () => {
   const store = new WriteLeaseStore()
   const lease = store.registerRun({
-    runId: 'run_soft',
+    runId: 'run_prose',
     agentName: 'General',
     displayName: 'Gamma',
     task: 'Download cohort files into data/cohort_fastq and save logs to results/download_logs/run.log'
   })
   assert.equal(lease.hardTargets.size, 0)
-  assert.ok(lease.softTargets.has('data/cohort_fastq'))
-  assert.ok(lease.softTargets.has('results/download_logs'))
-
-  const ack = new Map<string, number>()
-
-  // 1st attempt blocks with tier 'soft' and steerEpoch 0
-  const hit1 = store.findMainOverlapConflict({
-    toolName: 'write',
-    args: { path: 'data/cohort_fastq/extra.tsv', content: '1' },
-    acknowledgedSoftEpochs: ack
-  })
-  assert.equal(hit1?.runId, 'run_soft')
-  assert.equal(hit1?.tier, 'soft')
-  assert.equal(hit1?.steerEpoch, 0)
-
-  // Blind retry without agent_steer (even if caller records epoch 0) STILL blocks
-  ack.set('run_soft', 0)
-  const hit2 = store.findMainOverlapConflict({
-    toolName: 'write',
-    args: { path: 'data/cohort_fastq/extra.tsv', content: '1' },
-    acknowledgedSoftEpochs: ack
-  })
-  assert.equal(hit2?.runId, 'run_soft')
-  assert.equal(hit2?.tier, 'soft')
-
-  // Main coordinates via agent_steer -> bumpSteerEpoch increments to 1, harness records ack[run_soft] = 1
-  const epoch1 = store.bumpSteerEpoch('run_soft')
-  assert.equal(epoch1, 1)
-  ack.set('run_soft', epoch1)
+  assert.equal(lease.softTargets.size, 0)
   assert.equal(
     store.findMainOverlapConflict({
       toolName: 'write',
-      args: { path: 'data/cohort_fastq/extra.tsv', content: '1' },
-      acknowledgedSoftEpochs: ack
+      args: { path: 'data/cohort_fastq/extra.tsv', content: '1' }
     }),
     undefined
-  )
-
-  // Another steer bump without fresh acknowledgement re-arms the check
-  const epoch2 = store.bumpSteerEpoch('run_soft')
-  assert.equal(epoch2, 2)
-  assert.equal(
-    store.findMainOverlapConflict({
-      toolName: 'write',
-      args: { path: 'data/cohort_fastq/extra.tsv', content: '1' },
-      acknowledgedSoftEpochs: ack
-    })?.tier,
-    'soft'
   )
 })
 
@@ -200,7 +188,8 @@ test('findDispatchConflict blocks overlapping Wrapper and General runs while all
   store.registerRun({
     runId: 'run_w1',
     agentName: 'Wrapper',
-    task: 'Run nf-core/modules/fastqc on data/reads.fq.gz --outdir results/fastqc_a'
+    task: 'Run nf-core/modules/fastqc on data/reads.fq.gz',
+    explicitWritePaths: ['results/fastqc_a']
   })
   store.registerRun({
     runId: 'run_g1',
@@ -218,10 +207,11 @@ test('findDispatchConflict blocks overlapping Wrapper and General runs while all
   assert.equal(dupWrapId?.runId, 'run_w1')
   assert.match(dupWrapId?.reason ?? '', /agent_status\(id="run_w1"\)/)
 
-  // Duplicate Wrapper by overlapping outdir
+  // Duplicate Wrapper by overlapping explicit write_paths
   const dupWrapOut = store.findDispatchConflict({
     agentName: 'Wrapper',
-    task: 'Run nf-core/modules/multiqc --outdir results/fastqc_a/sub'
+    task: 'Run nf-core/modules/multiqc',
+    explicitWritePaths: ['results/fastqc_a/sub']
   })
   assert.equal(dupWrapOut?.runId, 'run_w1')
 
@@ -352,7 +342,7 @@ test('bidirectional sibling guard blocks Hard Lease collisions, warns once on So
   assert.equal(observedBlock?.block, true)
   assert.match(observedBlock?.reason ?? '', /alpha_out\.tsv/)
 
-  // Subagent A writing into Subagent B's Soft Lease is NOT blocked, emits additionalContext ONCE
+  // Subagent A writing into a path only mentioned in Subagent B's prose (no Hard Lease) is NOT blocked or nagged
   assert.equal(
     (
       await guardA.emit('tool_call', {
@@ -363,29 +353,14 @@ test('bidirectional sibling guard blocks Hard Lease collisions, warns once on So
     ).length,
     0
   )
-  const [softRes1] = (await guardA.emit('tool_result', {
+  const softRes1 = await guardA.emit('tool_result', {
     toolCallId: 'a-soft-1',
     toolName: 'write',
     input: { path: 'data/sample_b/helper.txt', content: '1' },
     content: [{ type: 'text', text: 'wrote file' }],
     isError: false
-  })) as Array<{ additionalContext?: string }>
-  assert.match(softRes1?.additionalContext ?? '', /Heads up[\s\S]*run_b[\s\S]*data\/sample_b/)
-
-  // 2nd Soft Lease write to same sibling does NOT repeat the warning
-  await guardA.emit('tool_call', {
-    toolCallId: 'a-soft-2',
-    toolName: 'write',
-    input: { path: 'data/sample_b/helper2.txt', content: '2' }
   })
-  const softRes2 = await guardA.emit('tool_result', {
-    toolCallId: 'a-soft-2',
-    toolName: 'write',
-    input: { path: 'data/sample_b/helper2.txt', content: '2' },
-    content: [{ type: 'text', text: 'wrote file' }],
-    isError: false
-  })
-  assert.equal(softRes2.length, 0)
+  assert.equal(softRes1.length, 0)
 
   // Historical sequential handoff: once run_a releases, run_b can immediately write to data/sample_a
   store.releaseRun('run_a')
@@ -537,7 +512,12 @@ test('20 KB task checked 1000 times executes fast via cached targets (< 50 ms)',
 
   // 1. WriteLeaseStore hot path
   const store = new WriteLeaseStore()
-  store.registerRun({ runId: 'run_perf', agentName: 'Wrapper', task: bigTask })
+  store.registerRun({
+    runId: 'run_perf',
+    agentName: 'Wrapper',
+    task: bigTask,
+    explicitWritePaths: ['results/fastqc_bench']
+  })
   const t0 = performance.now()
   for (let i = 0; i < 1000; i += 1) {
     const hit = store.findMainOverlapConflict({
@@ -581,7 +561,7 @@ test('20 KB task checked 1000 times executes fast via cached targets (< 50 ms)',
   )
 })
 
-test('WriteLeaseStore strips Phi execution context header so forwarded image paths never lease the project root', () => {
+test('WriteLeaseStore ignores prose paths and never leases the project root from forwarded image headers', () => {
   const store = new WriteLeaseStore()
   const delegatedTask = [
     'Phi execution context:',
@@ -596,8 +576,8 @@ test('WriteLeaseStore strips Phi execution context header so forwarded image pat
     agentName: 'General',
     task: delegatedTask
   })
-  assert.equal(lease.softTargets.has('/users/alice/proj'), false)
-  assert.ok(lease.softTargets.has('results/figures'))
+  assert.equal(lease.hardTargets.size, 0)
+  assert.equal(lease.softTargets.size, 0)
   assert.equal(
     store.findMainOverlapConflict({
       toolName: 'write',

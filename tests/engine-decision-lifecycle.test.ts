@@ -33,19 +33,13 @@ const params = { agentDir: '/trusted/profile', sessionId: 'trusted-session', mod
 
 test('main prompt keeps evidence review and recovery decisions advisory', () => {
   const prompt = buildPhiMainSystemPrompt([]).join('\n')
-  assert.match(prompt, /phi_decide.*consequential ambiguous choices/)
+  assert.match(prompt, /phi_decide/)
   assert.match(prompt, /evidence_review.*recovery/)
   assert.doesNotMatch(
     prompt,
     /task_routing|specialist suitability|unsuitable specialist assessment/
   )
-  assert.match(prompt, /exact user constraints.*explicit uncertain option/)
-  assert.match(prompt, /Trivial deterministic steps do not need a judgment/)
-  assert.match(
-    prompt,
-    /cannot authorize actions, bypass approvals or task limits, override a stop request, or certify success/
-  )
-  assert.match(prompt, /never automatically resume a stopped or failed task/)
+  assert.match(prompt, /advisory.*cannot bypass approvals or certify success/i)
 })
 
 test('decision boundary rejects oversized, ambiguous and authority-bearing input and output', () => {

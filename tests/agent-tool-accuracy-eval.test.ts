@@ -686,11 +686,11 @@ test('eval suite: ToolLoopGuard isolates markCallBlocked and bounds pendingCallA
   )
 })
 
-test('eval suite: inspectPrematureStop detects truncation, empty turns, unbacked claims, and unfinished narration', () => {
+test('eval suite: inspectPrematureStop continues only on deterministic truncation or empty reply', () => {
   const continueCases: ReadonlyArray<{
     label: string
     input: PrematureStopInput
-    kind: 'truncated_turn' | 'unfinished_narration' | 'unbacked_background_claim'
+    kind: 'truncated_turn'
   }> = [
     {
       label: 'length stopReason truncation',
@@ -706,30 +706,6 @@ test('eval suite: inspectPrematureStop detects truncation, empty turns, unbacked
       label: 'empty assistant reply without non-text output',
       input: prematureStopInput({ text: '   ' }),
       kind: 'truncated_turn'
-    },
-    {
-      label: 'unclosed code fence',
-      input: prematureStopInput({ text: 'Summary:\n```python\nprint(1)' }),
-      kind: 'truncated_turn'
-    },
-    {
-      label: 'English promise without action',
-      input: prematureStopInput({
-        text: 'I found the counts matrix. Next, I will inspect the QC metrics.'
-      }),
-      kind: 'unfinished_narration'
-    },
-    {
-      label: 'Chinese promise without action',
-      input: prematureStopInput({ text: '已找到样本表。我先核对每个批次的测序深度。' }),
-      kind: 'unfinished_narration'
-    },
-    {
-      label: 'unbacked background execution claim',
-      input: prematureStopInput({
-        text: 'The alignment pipeline is now running in the background.'
-      }),
-      kind: 'unbacked_background_claim'
     }
   ]
 
@@ -742,19 +718,16 @@ test('eval suite: inspectPrematureStop detects truncation, empty turns, unbacked
   const stopCases: ReadonlyArray<{ label: string; input: PrematureStopInput }> = [
     { label: 'normal completed summary', input: prematureStopInput() },
     {
+      label: 'prose narration without heuristic continuation',
+      input: prematureStopInput({ text: '已找到样本表。我先核对每个批次的测序深度。' })
+    },
+    {
       label: 'question awaiting user confirmation',
       input: prematureStopInput({ text: 'Would you like me to run pathway enrichment next?' })
     },
     {
       label: 'image-only reply without text',
       input: prematureStopInput({ text: '', hasNonTextOutput: true })
-    },
-    {
-      label: 'backed background job claim',
-      input: prematureStopInput({
-        text: 'The alignment pipeline is now running in the background.',
-        backgroundJobStarted: true
-      })
     },
     {
       label: 'aborted signal',
@@ -781,20 +754,18 @@ test('eval suite: main and remote system prompts prune inactive tool clauses acc
   assert.ok(prunedMain.length < fullMain.length)
   assert.doesNotMatch(
     prunedMain,
-    /phi_decide|present_files|render_blocks|download_file|notebook_create|notebook_run_cell|1 MiB size limit/
+    /phi_decide|present_files|render_blocks|download_file|notebook_\*|localhost:8888/
   )
-  assert.match(prunedMain, /§ Phi Role[\s\S]*Verifiable file handoff[\s\S]*read xd:\/\/<name>/)
-  assert.match(fullMain, /notebook_create/)
+  assert.match(prunedMain, /§ Phi Role[\s\S]*File handoff[\s\S]*§ Tool Contract/)
+  assert.doesNotMatch(prunedMain, /read xd:\/\/<name>/)
+  assert.match(fullMain, /notebook_\*/)
   assert.match(fullMain, /Default to standalone scripts/)
-  assert.match(fullMain, /1 MiB size limit/)
-  assert.match(fullMain, /distill it into a standalone script run from scratch/)
 
   const selectiveMain = buildPhiMainSystemPrompt([], {
     activeTools: new Set(['bash', 'present_files', 'notebook_read'])
   }).join('\n\n')
   assert.match(selectiveMain, /present_files/)
-  assert.match(selectiveMain, /notebook_create/)
-  assert.match(selectiveMain, /notebook_run_cell/)
+  assert.match(selectiveMain, /notebook_\*/)
   assert.doesNotMatch(selectiveMain, /render_blocks|phi_decide|download_file/)
 
   const fullRemote = buildPhiRemoteProjectSystemPrompt([], '/local/anchor', '/hpc/study').join(

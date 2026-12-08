@@ -41,30 +41,23 @@ test('Phi owns the main system identity while retaining OMP runtime instructions
 
   assert.match(prompt[0], /^§ Phi Role/)
   assert.match(prompt[2], /Keep this operational tool contract/)
-  assert.match(rendered, /You are the assistant running in Phi/i)
-  assert.match(rendered, /scientific research assistant/i)
-  assert.match(rendered, /interpret the user's request before choosing tools or delegation/i)
+  assert.match(rendered, /You are Phi/i)
+  assert.match(rendered, /scientific research and data-analysis assistant/i)
   assert.match(rendered, /名字叫星河/)
   assert.match(rendered, /Keep this operational tool contract/)
   assert.match(rendered, /present_files/)
   assert.match(rendered, /render_blocks/)
-  assert.match(
-    rendered,
-    /use `capability_search`.*Phi-provided wrappers, connectors, skills or plugins first/
-  )
-  assert.match(rendered, /explicit user approval.*automatic permission mode/)
-  assert.match(rendered, /Only when the application catalog has no suitable module.*find_skills/)
-  assert.match(rendered, /tabular results.*QC metrics.*progress/i)
+  assert.match(rendered, /capability_search/)
+  assert.match(rendered, /capability_install/)
+  assert.match(rendered, /capability_activate/)
+  assert.match(rendered, /includeExternal: true/)
+  assert.match(rendered, /<phi_capabilities>/)
   assert.match(rendered, /otherwise use Markdown/i)
-  assert.match(rendered, /A parent directory alone is not a file list/)
-  assert.match(rendered, /delivery card supplements the closing reply/)
-  assert.match(rendered, /In plan review and planning modes `bash` is withheld/)
-  assert.match(
-    rendered,
-    /confirm commands, interpreters and libraries with `check_environment` instead of searching paths outside the project/
-  )
+  assert.match(rendered, /In planning modes `bash` is withheld/)
+  assert.match(rendered, /check_environment/)
   assert.doesNotMatch(rendered, /assistant for load-bearing changes in Oh My Pi/i)
   assert.doesNotMatch(rendered, /\bOh My Pi\b|\bOMP\b/)
+  assert.doesNotMatch(rendered, /<phi_capability_hint>/)
   assert.ok(rendered.indexOf('Phi') < rendered.indexOf('名字叫星河'))
 })
 
@@ -200,16 +193,11 @@ test('remote project prompt presents the server root without exposing the SDK an
 
 test('automatic work mode alone receives routing criteria and preserves user review', () => {
   const automatic = buildPhiMainSystemPrompt([], { workMode: 'auto' }).join('\n')
-  assert.match(automatic, /do NOT default blindly to direct execution/i)
-  assert.match(automatic, /Never use `todo` in direct mode to bypass these guarantees/i)
-  assert.match(
-    automatic,
-    /lightweight, low-cost, reversible multi-step tasks whose method is already clear/i
-  )
+  assert.match(automatic, /Structured plan & execute/i)
+  assert.match(automatic, /Direct execution/i)
   assert.match(automatic, /execute=false/)
   assert.match(automatic, /execute=true/)
-  assert.match(automatic, /explicit user review/i)
-  assert.match(automatic, /alone/)
+  assert.match(automatic, /sole tool call/i)
   for (const workMode of ['direct', 'plan', 'plan_execute'] as const) {
     assert.doesNotMatch(buildPhiMainSystemPrompt([], { workMode }).join('\n'), /execute=false/)
   }
@@ -398,18 +386,18 @@ test('Phi core role encodes scientific rigor pillars, notebook contract, and cle
   const rendered = buildPhiMainSystemPrompt([]).join('\n\n')
   assert.match(rendered, /pseudoreplication/)
   assert.match(rendered, /multiple-testing-adjusted statistics/)
-  assert.match(rendered, /flag preprints explicitly/)
-  assert.match(rendered, /raw count matrices.*read-only/)
-  assert.match(rendered, /\.h5ad.*\.mtx|\.mtx.*\.h5ad/)
+  assert.match(rendered, /flag preprints/)
+  assert.match(rendered, /raw inputs read-only/)
+  assert.match(rendered, /inspect_dataset/)
   assert.match(rendered, /random seeds/)
-  assert.match(rendered, /notebook_run_cell/)
+  assert.match(rendered, /notebook_\*/)
   assert.match(rendered, /localhost:8888/)
 
   assert.doesNotMatch(PHI_TOOL_LESS_SYSTEM_PROMPT, /capability_search|推荐下一步|\bomp\b/i)
   assert.match(PHI_TOOL_LESS_SYSTEM_PROMPT, /never append follow-up action suggestions/)
 })
 
-test('execution harness only recommends check_environment when that tool is active', () => {
+test('execution harness recommends managed env tools cleanly without check_environment', () => {
   const normalActiveTools = new Set([
     'bash',
     'eval',
@@ -423,7 +411,7 @@ test('execution harness only recommends check_environment when that tool is acti
     normalActiveTools
   )
   assert.ok(blocked)
-  assert.match(blocked, /`env_diagnose`/)
+  assert.match(blocked, /`env_build`/)
   assert.doesNotMatch(blocked, /`check_environment`/)
 
   const missingDep = inspectToolResultGuidance({
@@ -437,7 +425,7 @@ test('execution harness only recommends check_environment when that tool is acti
     adHocExecutionCount: 1,
     capabilityNudgeCount: 0
   })
-  assert.match(missingDep.guidance ?? '', /`env_diagnose`/)
+  assert.match(missingDep.guidance ?? '', /`env_build`/)
   assert.doesNotMatch(missingDep.guidance ?? '', /`check_environment`/)
 })
 
@@ -458,9 +446,9 @@ test('main and remote system prompts prune inapplicable tool instructions when a
   assert.match(prunedMain, /^§ Phi Role/)
   assert.match(prunedMain, /§ Capability & Environment Workflow/)
   assert.match(prunedMain, /§ Execution & Judgment/)
-  assert.match(prunedMain, /Verifiable file handoff/)
-  assert.match(prunedMain, /read xd:\/\/<name>/)
-  assert.match(prunedMain, /ssh:\/\/` source label/)
+  assert.match(prunedMain, /File handoff/)
+  assert.doesNotMatch(prunedMain, /read xd:\/\/<name>/)
+  assert.match(prunedMain, /ssh:\/\/` headers/)
 
   // Selective tool activation restores only the matching instructions
   const withDecideAndDownload = buildPhiMainSystemPrompt([], {
@@ -468,7 +456,7 @@ test('main and remote system prompts prune inapplicable tool instructions when a
   }).join('\n\n')
   assert.match(withDecideAndDownload, /phi_decide/)
   assert.match(withDecideAndDownload, /download_file/)
-  assert.doesNotMatch(withDecideAndDownload, /present_files|render_blocks|notebook_run_cell/)
+  assert.doesNotMatch(withDecideAndDownload, /present_files|render_blocks|notebook_\*/)
 
   const withPresentOnly = buildPhiMainSystemPrompt([], {
     activeTools: new Set(['bash', 'present_files'])
@@ -485,7 +473,7 @@ test('main and remote system prompts prune inapplicable tool instructions when a
   const withNotebook = buildPhiMainSystemPrompt([], {
     activeTools: new Set(['bash', 'notebook_read'])
   }).join('\n\n')
-  assert.match(withNotebook, /notebook_run_cell[\s\S]*localhost:8888/)
+  assert.match(withNotebook, /notebook_\*[\s\S]*localhost:8888/)
 
   // Remote project prompt also prunes server-side notebook clause when no notebook_* tool is active
   const fullRemote = buildPhiRemoteProjectSystemPrompt([], '/anchor', '/remote/study').join('\n\n')
@@ -546,7 +534,7 @@ test('resolveMainPromptActiveTools preserves startup tools before session bindin
   assert.match(initialPrompt, /present_files/)
   assert.match(initialPrompt, /render_blocks/)
   assert.match(initialPrompt, /download_file/)
-  assert.match(initialPrompt, /notebook_run_cell/)
+  assert.match(initialPrompt, /notebook_\*/)
 
   // 2. When optional custom tools are absent at startup, their clauses are pruned cleanly
   const minimalInitial = resolveMainPromptActiveTools({
@@ -557,7 +545,7 @@ test('resolveMainPromptActiveTools preserves startup tools before session bindin
   const minimalPrompt = buildPhiMainSystemPrompt([], { activeTools: minimalInitial }).join('\n\n')
   assert.doesNotMatch(
     minimalPrompt,
-    /phi_decide|present_files|render_blocks|download_file|notebook_run_cell/
+    /phi_decide|present_files|render_blocks|download_file|notebook_\*/
   )
 
   // 3. Once the live session exists (e.g. entering plan mode), live getEnabledToolNames drives pruning
@@ -584,7 +572,7 @@ test('resolveMainPromptActiveTools preserves startup tools before session bindin
   const planModePrompt = buildPhiMainSystemPrompt([], { activeTools: planModeTools }).join('\n\n')
   assert.doesNotMatch(
     planModePrompt,
-    /phi_decide|present_files|render_blocks|download_file|notebook_run_cell/
+    /phi_decide|present_files|render_blocks|download_file|notebook_\*/
   )
 
   // 4. Restoring tools (including xd://-mounted tools reported via getEnabledToolNames) restores clauses
@@ -605,7 +593,7 @@ test('resolveMainPromptActiveTools preserves startup tools before session bindin
   assert.match(restoredPrompt, /phi_decide/)
   assert.match(restoredPrompt, /present_files/)
   assert.match(restoredPrompt, /download_file/)
-  assert.match(restoredPrompt, /notebook_run_cell/)
+  assert.match(restoredPrompt, /notebook_\*/)
   assert.doesNotMatch(restoredPrompt, /render_blocks/)
 })
 
@@ -640,7 +628,7 @@ test('main and remote system prompts omit env_build when inactive and guide towa
   assert.match(withEnvBuild, /env_build/)
 })
 
-test('main prompts and plan prompts never reference phantom wrapper_search and encode execution priority', () => {
+test('main prompts and plan prompts never reference phantom wrapper_search and stay concise without heuristic hints', () => {
   for (const workMode of ['auto', 'direct', 'plan', 'plan_execute'] as const) {
     const rendered = buildPhiMainSystemPrompt([], { workMode }).join('\n\n')
     assert.doesNotMatch(
@@ -648,17 +636,13 @@ test('main prompts and plan prompts never reference phantom wrapper_search and e
       /\bwrapper_search\b/,
       `main system prompt (${workMode}) must not reference specialist-only wrapper_search`
     )
-    assert.match(
-      rendered,
-      /`capability_search`, `Wrapper` \(delegation, outside read-only planning\), and `env_diagnose`/
-    )
+    assert.doesNotMatch(rendered, /<phi_capability_hint>/)
+    assert.match(rendered, /`capability_search`/)
+    assert.match(rendered, /`env_diagnose`/)
   }
 
   const autoPrompt = buildPhiMainSystemPrompt([], { workMode: 'auto' }).join('\n\n')
-  assert.match(
-    autoPrompt,
-    /inspect workspace files\/schema first[\s\S]*weigh Wrapper\/pipeline cost & rigidity vs\. custom script flexibility[\s\S]*commit to one route per subtask/
-  )
+  assert.match(autoPrompt, /commit to one route per subtask/i)
 
   const rpcPlan = rpcWorkModePrompt('plan', ['propose_plan_markdown'], ['propose_plan_markdown'])
   assert.ok(rpcPlan)
@@ -683,14 +667,8 @@ test('main prompts and plan prompts never reference phantom wrapper_search and e
       systemPrompt: 'Wrapper prompt'
     } as never
   ])
-  assert.match(
-    leader,
-    /explicitly names an installed analysis plugin or a domain specialist whose stated remit directly covers the task and supplied data files \(not merely a heuristic `<phi_capability_hint>` or generic `Wrapper`\)/
-  )
-  assert.match(
-    leader,
-    /weigh Wrapper\/pipeline cost and rigidity against custom script flexibility/
-  )
+  assert.doesNotMatch(leader, /<phi_capability_hint>/)
+  assert.match(leader, /- Wrapper: Run installed bioinformatics pipelines/)
 })
 
 test('resolveEffectiveMainWorkMode switches prompts dynamically across auto plan entry, replan, and plan exit', () => {

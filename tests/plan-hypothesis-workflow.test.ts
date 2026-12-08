@@ -135,8 +135,8 @@ test('buildStepPrompt, planReviewContent, and replanPrompt propagate synthesis, 
 
 test('system and RPC work-mode prompts avoid 1-step planning in auto mode and enforce falsifiable hypotheses in plan_execute', () => {
   const autoBlocks = buildPhiMainSystemPrompt([], { workMode: 'auto' }).join('\n')
-  assert.match(autoBlocks, /never enter plan mode just to produce a 1-step plan/iu)
-  assert.match(autoBlocks, /competing scientific hypotheses/iu)
+  assert.match(autoBlocks, /Multi-stage workflows \(2\+ stages\)/iu)
+  assert.match(autoBlocks, /single-step scripts/iu)
 
   const planExecuteBlocks = buildPhiMainSystemPrompt([], { workMode: 'plan_execute' }).join('\n')
   assert.match(planExecuteBlocks, /Do NOT run literature retrieval blindly/u)

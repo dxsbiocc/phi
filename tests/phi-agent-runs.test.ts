@@ -877,13 +877,11 @@ test('a session without steer support rejects steering with a clear message', as
 
 // ── leader prompt ────────────────────────────────────────────────────────
 
-test('the leader prompt teaches parallel and background delegation and the run tools', () => {
+test('the leader prompt teaches background delegation and stop coordination', () => {
   const prompt = buildAgentLeaderPrompt([WRAPPER])
-  assert.match(prompt, /background/)
-  assert.match(prompt, /same turn|in parallel/i)
-  for (const name of ['agent_status', 'agent_wait', 'agent_steer', 'agent_stop']) {
-    assert.match(prompt, new RegExp(name))
-  }
+  assert.match(prompt, /background: true/)
+  assert.match(prompt, /<phi_agent_run_finished>/)
+  assert.match(prompt, /agent_stop/)
 })
 
 // ── listeners and read receipts (drive the automatic wake-up) ────────────
@@ -1357,10 +1355,9 @@ test('cancellation attribution records actor and trimmed bounded reason across a
   assert.equal(unattributedThenAbortSnap.cancelActor, 'session_abort')
 })
 
-test('leader prompt guides conservative agent_stop usage with a concise reason', () => {
+test('leader prompt teaches agent_stop before switching routes', () => {
   const prompt = buildAgentLeaderPrompt([WRAPPER])
-  assert.match(prompt, /agent_stop.*no longer needed|stuck without progress/i)
-  assert.match(prompt, /reason/i)
+  assert.match(prompt, /switching routes, call `agent_stop` first/i)
 })
 
 test('KernelAgentRunCoordinator forwards optional cancel cause to worker agentRun.stop', async () => {

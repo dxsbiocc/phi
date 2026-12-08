@@ -1,8 +1,7 @@
+import { isSystemReadOnlyPlanAgent } from '../../../shared/planRunTypes'
 import {
   WRITE_FILE_TOOLS,
   cleanRawPath,
-  extractActiveWrapperTargets,
-  extractExplicitOutDirs,
   extractExplicitWrapperIds,
   extractWriteToolTargetPaths,
   findOutDirOverlap,
@@ -154,18 +153,11 @@ function addHardTarget(targets: Set<string>, candidate: string): void {
   targets.add(candidate)
 }
 
-function collectHardTargets(
-  explicitWritePaths: readonly string[] | undefined,
-  task: string,
-  includeOutDirFlags: boolean
-): Set<string> {
+function collectHardTargets(explicitWritePaths: readonly string[] | undefined): Set<string> {
   const hardTargets = new Set<string>()
   for (const raw of explicitWritePaths ?? []) {
     const normalized = normalizeExplicitWritePath(raw)
     if (normalized) addHardTarget(hardTargets, normalized)
-  }
-  if (includeOutDirFlags) {
-    for (const outDir of extractExplicitOutDirs(task)) addHardTarget(hardTargets, outDir)
   }
   return hardTargets
 }
@@ -227,7 +219,7 @@ function buildSiblingConflict(
 function matchLeaseForDispatch(
   lease: MutableWriteLease,
   agentName: string,
-  incoming: { normTask: string; wrapperIds: string[]; hard: Set<string>; soft: Set<string> }
+  incoming: { normTask: string; wrapperIds: string[]; hard: Set<string> }
 ): DispatchConflict | undefined {
   if (
     lease.agentName === agentName &&
@@ -241,35 +233,8 @@ function matchLeaseForDispatch(
     const dupId = incoming.wrapperIds.find((id) => lease.explicitWrapperIds.has(id))
     if (dupId) return buildDispatchConflict(lease, `wrapper \`${dupId}\``)
   }
-  const hardHit =
-    findOverlappingPair(incoming.hard, lease.hardTargets) ??
-    findOverlappingPair(incoming.hard, lease.softTargets) ??
-    findOverlappingPair(incoming.soft, lease.hardTargets)
+  const hardHit = findOverlappingPair(incoming.hard, lease.hardTargets)
   if (hardHit) return buildDispatchConflict(lease, `write target \`${hardHit}\``)
-  if (bothWrapper) {
-    const softHit = findOverlappingPair(incoming.soft, lease.softTargets)
-    if (softHit) return buildDispatchConflict(lease, `output target \`${softHit}\``)
-  }
-  return undefined
-}
-
-function findSoftMainOverlap(
-  lease: MutableWriteLease,
-  call: ParsedOverlapCall,
-  mutating: boolean
-): MainOverlapConflict | undefined {
-  if (mutating) {
-    const softHit = findOutDirOverlap(call, lease.softTargets)
-    if (softHit) return buildMainConflict(lease, call.toolName, softHit, 'soft')
-  }
-  if (lease.agentName !== 'Wrapper' || !call.isBashOrEnv || call.normalizedCallTerms.size === 0) {
-    return undefined
-  }
-  for (const term of lease.toolTerms) {
-    if (call.normalizedCallTerms.has(term)) {
-      return buildMainConflict(lease, call.toolName, term, 'soft', true)
-    }
-  }
   return undefined
 }
 
@@ -288,31 +253,21 @@ export class WriteLeaseStore {
   registerRun(input: RegisterRunLeaseInput): ActiveWriteLease {
     const rawTask = typeof input.task === 'string' ? input.task : ''
     const task = stripExecutionContext(rawTask)
-    const hardTargets = collectHardTargets(
-      input.explicitWritePaths,
-      task,
-      input.agentName === 'Wrapper'
-    )
-    const extracted = extractActiveWrapperTargets({
-      id: input.runId,
-      task,
-      agentName: input.agentName
-    })
-    const softTargets = new Set(
-      extracted.outDirs.filter((dir) => !hasCoveringTarget(hardTargets, dir))
-    )
+    const readOnly = isSystemReadOnlyPlanAgent(input.agentName)
+    const hardTargets = readOnly ? new Set<string>() : collectHardTargets(input.explicitWritePaths)
     const lease: MutableWriteLease = {
       runId: input.runId,
       agentName: input.agentName,
       ...(input.displayName ? { displayName: input.displayName } : {}),
       hardTargets,
-      softTargets,
-      toolTerms: new Set(extracted.toolTerms),
-      explicitWrapperIds: new Set(extractExplicitWrapperIds(task)),
+      softTargets: new Set<string>(),
+      toolTerms: new Set<string>(),
+      explicitWrapperIds:
+        input.agentName === 'Wrapper' ? new Set(extractExplicitWrapperIds(task)) : new Set(),
       normalizedTask: normalizeTaskForDedup(task),
       steerEpoch: 0
     }
-    this.leases.set(input.runId, lease)
+    if (!readOnly) this.leases.set(input.runId, lease)
     return lease
   }
 
@@ -345,20 +300,14 @@ export class WriteLeaseStore {
   }
 
   findDispatchConflict(input: DispatchConflictInput): DispatchConflict | undefined {
-    if (this.leases.size === 0) return undefined
+    if (this.leases.size === 0 || isSystemReadOnlyPlanAgent(input.agentName)) return undefined
     const rawTask = typeof input.task === 'string' ? input.task : ''
     const task = stripExecutionContext(rawTask)
-    const hard = collectHardTargets(input.explicitWritePaths, task, true)
-    const extracted = extractActiveWrapperTargets({
-      id: '__dispatch__',
-      task,
-      agentName: input.agentName
-    })
+    const hard = collectHardTargets(input.explicitWritePaths)
     const incoming = {
       normTask: normalizeTaskForDedup(task),
       wrapperIds: input.agentName === 'Wrapper' ? extractExplicitWrapperIds(task) : [],
-      hard,
-      soft: new Set(extracted.outDirs.filter((dir) => !hard.has(dir)))
+      hard
     }
     for (const lease of this.leases.values()) {
       const conflict = matchLeaseForDispatch(lease, input.agentName, incoming)
@@ -370,20 +319,10 @@ export class WriteLeaseStore {
   findMainOverlapConflict(input: MainOverlapConflictInput): MainOverlapConflict | undefined {
     if (this.leases.size === 0) return undefined
     const call = parseOverlapCall(input.toolName, input.args)
-    if (!call) return undefined
-    const mutating = isMutatingCall(call)
-    if (mutating) {
-      for (const lease of this.leases.values()) {
-        const hardHit = findOutDirOverlap(call, lease.hardTargets)
-        if (hardHit) return buildMainConflict(lease, call.toolName, hardHit, 'hard')
-      }
-    }
+    if (!call || !isMutatingCall(call)) return undefined
     for (const lease of this.leases.values()) {
-      const coordinated =
-        lease.steerEpoch > 0 && input.acknowledgedSoftEpochs?.get(lease.runId) === lease.steerEpoch
-      if (coordinated) continue
-      const soft = findSoftMainOverlap(lease, call, mutating)
-      if (soft) return soft
+      const hardHit = findOutDirOverlap(call, lease.hardTargets)
+      if (hardHit) return buildMainConflict(lease, call.toolName, hardHit, 'hard')
     }
     return undefined
   }
@@ -398,11 +337,6 @@ export class WriteLeaseStore {
       if (lease.runId === input.selfRunId) continue
       const hardHit = findOutDirOverlap(call, lease.hardTargets)
       if (hardHit) return buildSiblingConflict(lease, call.toolName, hardHit, 'hard')
-    }
-    for (const lease of this.leases.values()) {
-      if (lease.runId === input.selfRunId || input.warnedSoftRunIds?.has(lease.runId)) continue
-      const softHit = findOutDirOverlap(call, lease.softTargets)
-      if (softHit) return buildSiblingConflict(lease, call.toolName, softHit, 'soft')
     }
     return undefined
   }
