@@ -1,3 +1,6 @@
+import { mkdirSync } from 'node:fs'
+import { join } from 'node:path'
+
 import type { Locator, Page } from 'playwright-core'
 
 import type { DryRunProbe, RemoteProject } from './types'
@@ -98,6 +101,125 @@ export async function openProjectHome(page: Page, project: RemoteProject): Promi
   const prompt = page.locator('[data-phi-home-prompt="true"]:visible').last()
   await prompt.waitFor({ state: 'visible', timeout: 15_000 })
   await waitForProjectHomeScope(prompt, project)
+}
+
+export async function createLocalProject(
+  page: Page,
+  name: string,
+  workingDirectory: string,
+  permissionMode: 'auto' | 'ask' = 'auto'
+): Promise<RemoteProject> {
+  const created = await page.evaluate(
+    async ({ projectName, cwd, mode }) => {
+      const api = (
+        window as unknown as {
+          api: {
+            createProject: (
+              name: string,
+              workingDirectory: string,
+              permissionMode: 'auto' | 'ask'
+            ) => Promise<{ id: string; name: string; workingDirectory: string }>
+          }
+        }
+      ).api
+      return await api.createProject(projectName, cwd, mode)
+    },
+    { projectName: name, cwd: workingDirectory, mode: permissionMode }
+  )
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await page.locator('.app-activity-bar').waitFor({ state: 'visible', timeout: 30_000 })
+  await dismissUiOverlays(page)
+  return {
+    id: created.id,
+    name: created.name,
+    workingDirectory: created.workingDirectory,
+    hostAlias: 'local',
+    hostProfileId: 'local'
+  }
+}
+
+export async function installLocalPlugin(
+  page: Page,
+  pluginDir: string
+): Promise<{
+  ok: boolean
+  problems: Array<{ level: string; path: string; message: string }>
+}> {
+  return await page.evaluate(async (dir) => {
+    const api = (
+      window as unknown as {
+        api: {
+          installPhiPluginFromDirectory: (path: string) => Promise<{
+            ok: boolean
+            problems: Array<{ level: string; path: string; message: string }>
+          }>
+        }
+      }
+    ).api
+    return await api.installPhiPluginFromDirectory(dir)
+  }, pluginDir)
+}
+
+export async function listInstalledPhiPlugins(
+  page: Page
+): Promise<Array<{ id: string; version: string; enabled: boolean; title?: string }>> {
+  return await page.evaluate(async () => {
+    const api = (
+      window as unknown as {
+        api: {
+          listPhiPlugins: () => Promise<
+            Array<{ id: string; version: string; enabled: boolean; title?: string }>
+          >
+        }
+      }
+    ).api
+    return await api.listPhiPlugins()
+  })
+}
+
+export async function listShellJobs(page: Page): Promise<
+  Array<{
+    jobId: string
+    agentSessionId?: string
+    sessionId?: string
+    state: string
+    command?: string
+  }>
+> {
+  return await page.evaluate(async () => {
+    const api = (
+      window as unknown as {
+        api: {
+          listShellJobs: () => Promise<
+            Array<{
+              jobId: string
+              agentSessionId?: string
+              sessionId?: string
+              state: string
+              command?: string
+            }>
+          >
+        }
+      }
+    ).api
+    return await api.listShellJobs()
+  })
+}
+
+export async function saveScenarioScreenshot(
+  page: Page,
+  reportDir: string,
+  name: string
+): Promise<string | undefined> {
+  const dir = join(reportDir, 'screenshots')
+  mkdirSync(dir, { recursive: true })
+  const path = join(dir, `${name}.png`)
+  try {
+    await page.screenshot({ path, fullPage: true })
+    return path
+  } catch {
+    return undefined
+  }
 }
 
 export async function selectModel(page: Page, model: string): Promise<void> {

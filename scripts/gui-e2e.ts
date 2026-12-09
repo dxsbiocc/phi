@@ -256,7 +256,9 @@ function safeLogEvidence(home: string, since: string): string[] {
       return (
         Number.isFinite(timestamp) &&
         timestamp >= cutoff &&
-        (entry.event.startsWith('run_') || entry.event.startsWith('remote_connection_'))
+        (entry.event.startsWith('run_') ||
+          entry.event.startsWith('remote_connection_') ||
+          entry.event === 'session_invalidation_deferred')
       )
     })
     .slice(-12)

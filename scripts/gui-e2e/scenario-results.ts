@@ -188,3 +188,137 @@ export function evaluateDryRun(input: {
   if (input.remoteConnections > 0) return failure('dry-run opened a remote connection', evidence)
   return { passed: true, evidence }
 }
+
+export function evaluateInstallDuringTurn(input: {
+  pluginInstalled: boolean
+  invalidationDeferredLogged: boolean
+  ledgerLastRunEvent: string | null
+  ledgerHasApprovalCancelled: boolean
+  ledgerHasRunInterrupted: boolean
+  cancelledChipVisible: boolean
+  doneMarkerVisible: boolean
+  followUpTerminalEvent: string | null
+  followUpSucceeded: boolean
+  pluginVisibleInFollowUp: boolean
+  extraEvidence?: string[]
+}): ScenarioEvaluation {
+  const evidence = [
+    `plugin installed: ${input.pluginInstalled ? 'yes' : 'no'}`,
+    `session_invalidation_deferred logged: ${input.invalidationDeferredLogged ? 'yes' : 'no'}`,
+    `ledger last run event: ${input.ledgerLastRunEvent ?? 'missing'}`,
+    `ledger approval_cancelled: ${input.ledgerHasApprovalCancelled ? 'yes' : 'no'}`,
+    `ledger run_interrupted: ${input.ledgerHasRunInterrupted ? 'yes' : 'no'}`,
+    `cancelled chip visible: ${input.cancelledChipVisible ? 'yes' : 'no'}`,
+    `DONE_MARKER visible: ${input.doneMarkerVisible ? 'yes' : 'no'}`,
+    `follow-up terminal event: ${input.followUpTerminalEvent ?? 'missing'}`,
+    `follow-up succeeded: ${input.followUpSucceeded ? 'yes' : 'no'}`,
+    `new plugin agent visible in follow-up: ${input.pluginVisibleInFollowUp ? 'yes' : 'no'}`,
+    ...(input.extraEvidence ?? [])
+  ]
+  if (!input.pluginInstalled) return failure('local plugin install failed', evidence)
+  if (input.cancelledChipVisible || input.ledgerHasApprovalCancelled) {
+    return failure('cancelled approval or tool chip appeared during turn', evidence)
+  }
+  if (input.ledgerHasRunInterrupted || input.ledgerLastRunEvent !== 'run_completed') {
+    return failure('turn did not end with run_completed in session ledger', evidence)
+  }
+  if (!input.doneMarkerVisible) return failure('DONE_MARKER was missing from final reply', evidence)
+  if (!input.invalidationDeferredLogged) {
+    return failure('session_invalidation_deferred was not logged', evidence)
+  }
+  if (input.followUpTerminalEvent !== 'run_completed' || !input.followUpSucceeded) {
+    return failure('follow-up prompt in same session failed', evidence)
+  }
+  return { passed: true, evidence }
+}
+
+export function evaluateInstallDuringApproval(input: {
+  approvalRequested: boolean
+  pluginInstalled: boolean
+  invalidationDeferredLogged: boolean
+  approvalStillPendingAfterInstall: boolean
+  cancelledChipVisible: boolean
+  approvalApproved: boolean
+  ledgerLastRunEvent: string | null
+  ledgerHasApprovalCancelled: boolean
+  ledgerHasRunInterrupted: boolean
+  fileContentVisible: boolean
+  followUpTerminalEvent: string | null
+  extraEvidence?: string[]
+}): ScenarioEvaluation {
+  const evidence = [
+    `approval requested: ${input.approvalRequested ? 'yes' : 'no'}`,
+    `plugin installed: ${input.pluginInstalled ? 'yes' : 'no'}`,
+    `session_invalidation_deferred logged: ${input.invalidationDeferredLogged ? 'yes' : 'no'}`,
+    `approval still pending after install: ${input.approvalStillPendingAfterInstall ? 'yes' : 'no'}`,
+    `cancelled chip visible: ${input.cancelledChipVisible ? 'yes' : 'no'}`,
+    `approval approved: ${input.approvalApproved ? 'yes' : 'no'}`,
+    `ledger last run event: ${input.ledgerLastRunEvent ?? 'missing'}`,
+    `ledger approval_cancelled: ${input.ledgerHasApprovalCancelled ? 'yes' : 'no'}`,
+    `ledger run_interrupted: ${input.ledgerHasRunInterrupted ? 'yes' : 'no'}`,
+    `outside file content visible: ${input.fileContentVisible ? 'yes' : 'no'}`,
+    `follow-up terminal event: ${input.followUpTerminalEvent ?? 'missing'}`,
+    ...(input.extraEvidence ?? [])
+  ]
+  if (!input.approvalRequested) return failure('outside read approval was not requested', evidence)
+  if (!input.pluginInstalled) return failure('local plugin install failed', evidence)
+  if (input.cancelledChipVisible || input.ledgerHasApprovalCancelled) {
+    return failure('pending approval was cancelled after plugin install', evidence)
+  }
+  if (!input.approvalStillPendingAfterInstall) {
+    return failure('approval card did not remain pending after plugin install', evidence)
+  }
+  if (!input.approvalApproved) return failure('approval decision was not recorded', evidence)
+  if (input.ledgerHasRunInterrupted || input.ledgerLastRunEvent !== 'run_completed') {
+    return failure('approved run did not end with run_completed in session ledger', evidence)
+  }
+  if (!input.fileContentVisible) {
+    return failure('outside file content was missing after approval', evidence)
+  }
+  if (!input.invalidationDeferredLogged) {
+    return failure('session_invalidation_deferred was not logged', evidence)
+  }
+  if (input.followUpTerminalEvent !== 'run_completed') {
+    return failure('follow-up prompt after approval did not complete', evidence)
+  }
+  return { passed: true, evidence }
+}
+
+export function evaluateInstallDuringAsyncJob(input: {
+  initialRunTerminalEvent: string | null
+  asyncJobActiveBeforeInstall: boolean
+  pluginInstalled: boolean
+  invalidationDeferredLogged: boolean
+  asyncFileCreated: boolean
+  followUpTerminalEvent: string | null
+  followUpHasMarker: boolean
+  extraEvidence?: string[]
+}): ScenarioEvaluation {
+  const evidence = [
+    `initial run terminal event: ${input.initialRunTerminalEvent ?? 'missing'}`,
+    `async job active before install: ${input.asyncJobActiveBeforeInstall ? 'yes' : 'no'}`,
+    `plugin installed: ${input.pluginInstalled ? 'yes' : 'no'}`,
+    `session_invalidation_deferred logged: ${input.invalidationDeferredLogged ? 'yes' : 'no'}`,
+    `async.txt created with ASYNC_DONE: ${input.asyncFileCreated ? 'yes' : 'no'}`,
+    `follow-up terminal event: ${input.followUpTerminalEvent ?? 'missing'}`,
+    `follow-up observed ASYNC_DONE: ${input.followUpHasMarker ? 'yes' : 'no'}`,
+    ...(input.extraEvidence ?? [])
+  ]
+  if (input.initialRunTerminalEvent !== 'run_completed') {
+    return failure('initial async-job turn did not end with run_completed', evidence)
+  }
+  if (!input.asyncJobActiveBeforeInstall) {
+    return failure('async bash job was not observed active before plugin install', evidence)
+  }
+  if (!input.pluginInstalled) return failure('local plugin install failed', evidence)
+  if (!input.invalidationDeferredLogged) {
+    return failure('session_invalidation_deferred was not logged', evidence)
+  }
+  if (!input.asyncFileCreated) {
+    return failure('async job was killed or did not write async.txt', evidence)
+  }
+  if (input.followUpTerminalEvent !== 'run_completed' || !input.followUpHasMarker) {
+    return failure('follow-up turn after async job failed to complete with marker', evidence)
+  }
+  return { passed: true, evidence }
+}
