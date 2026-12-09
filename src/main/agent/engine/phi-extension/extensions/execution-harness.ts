@@ -4,18 +4,22 @@ import type {
   SessionStopEventResult,
   ToolCallEvent,
   ToolCallEventResult,
+  ToolExecutionEndEvent,
   ToolExecutionStartEvent,
   ToolResultEvent,
-  ToolResultEventResult
+  ToolResultEventResult,
+  TurnEndEvent
 } from '@oh-my-pi/pi-coding-agent'
 
 import {
   PollingCircuitBreaker,
   ToolLoopGuard,
+  classifyBeforeAgentStartPrompt,
   extractIncompleteTodosFromToolResult,
   inspectPrematureStop,
   inspectToolResultGuidance,
   isBackgroundToolInvocation,
+  isUserDeniedOrDeferredToolOutcome,
   isUserWaitOrReviewTool,
   toolPreflightReason,
   unmanagedPackageInstallReason,
@@ -120,6 +124,7 @@ class HarnessTracker {
   private lastToolTurnHadWaitTool = false
   private backgroundStartedInCurrentTurn = false
   private lastToolTurnStartedBackground = false
+  private todoTouchedInRun = false
   private incompleteTodos: string[] = []
   private consecutiveContinuations = 0
   private totalContinuations = 0
@@ -144,11 +149,26 @@ class HarnessTracker {
     this.lastToolTurnHadWaitTool = false
     this.backgroundStartedInCurrentTurn = false
     this.lastToolTurnStartedBackground = false
+    this.todoTouchedInRun = false
     this.incompleteTodos = []
     this.consecutiveContinuations = 0
     this.totalContinuations = 0
     this.loopGuard.reset()
     this.pollingBreaker.reset()
+  }
+
+  onBeforeAgentStart(prompt: unknown): void {
+    const kind = classifyBeforeAgentStartPrompt(prompt)
+    if (kind === 'user_prompt') {
+      this.resetRun()
+      return
+    }
+    if (kind === 'background_or_system_wakeup') {
+      this.consecutiveContinuations = 0
+      this.lastToolTurnHadWaitTool = false
+      this.lastToolTurnStartedBackground = false
+    }
+    this.startTurn()
   }
 
   private hasActiveBackgroundRuns(ctx?: unknown): boolean {
@@ -164,6 +184,7 @@ class HarnessTracker {
   }
 
   private resolveIncompleteTodos(ctx?: unknown): readonly string[] {
+    if (!this.todoTouchedInRun) return []
     if (this.getTodoPhases) {
       const canonical = extractIncompleteTodosFromToolResult({
         phases: this.getTodoPhases(ctx)
@@ -179,13 +200,44 @@ class HarnessTracker {
       : this.lastToolTurnHadWaitTool
   }
 
+  private inspectOutcomeForUserDenial(outcome: {
+    isError: boolean
+    content?: unknown
+    details?: unknown
+  }): void {
+    const resultText = extractResultText(outcome.content)
+    if (
+      isUserDeniedOrDeferredToolOutcome({
+        isError: outcome.isError,
+        resultText,
+        details: outcome.details
+      })
+    ) {
+      this.toolCallsInRun = Math.max(1, this.toolCallsInRun)
+      this.toolCallsInTurn = Math.max(1, this.toolCallsInTurn)
+      this.waitToolCalledInCurrentTurn = true
+    }
+  }
+
   startTurn(): void {
     this.toolCallsInTurn = 0
     this.waitToolCalledInCurrentTurn = false
     this.backgroundStartedInCurrentTurn = false
   }
 
-  endTurn(): void {
+  endTurn(event?: TurnEndEvent): void {
+    const toolResults = (event as { toolResults?: unknown } | undefined)?.toolResults
+    if (Array.isArray(toolResults)) {
+      for (const item of toolResults) {
+        if (!item || typeof item !== 'object') continue
+        const record = item as { isError?: unknown; content?: unknown; details?: unknown }
+        this.inspectOutcomeForUserDenial({
+          isError: record.isError === true,
+          content: record.content,
+          details: record.details
+        })
+      }
+    }
     if (this.toolCallsInTurn > 0) {
       this.consecutiveContinuations = 0
       this.lastToolTurnHadWaitTool = this.waitToolCalledInCurrentTurn
@@ -239,6 +291,9 @@ class HarnessTracker {
     this.toolCallsInRun += 1
     this.toolCallsInTurn += 1
     const { effectiveToolName } = unwrapXdevArgs(event.toolName, event.args)
+    if (effectiveToolName === 'todo') {
+      this.todoTouchedInRun = true
+    }
     if (isUserWaitOrReviewTool(effectiveToolName)) {
       this.waitToolCalledInCurrentTurn = true
     } else if (isBackgroundToolInvocation(event.toolName, event.args)) {
@@ -247,18 +302,41 @@ class HarnessTracker {
     }
   }
 
+  onToolEnd(event: ToolExecutionEndEvent): void {
+    const rawResult = (event as { result?: unknown }).result
+    const record =
+      rawResult && typeof rawResult === 'object'
+        ? (rawResult as { content?: unknown; details?: unknown })
+        : undefined
+    this.inspectOutcomeForUserDenial({
+      isError: event.isError === true,
+      content:
+        record?.content ??
+        (typeof rawResult === 'string' ? [{ type: 'text', text: rawResult }] : undefined),
+      details: record?.details
+    })
+  }
+
   onToolResult(
     event: ToolResultEvent,
     activeTools: ReadonlySet<string>,
     ctx?: unknown
   ): ToolResultEventResult | undefined {
+    this.toolCallsInRun = Math.max(1, this.toolCallsInRun)
+    this.toolCallsInTurn = Math.max(1, this.toolCallsInTurn)
     const resultText = extractResultText(event.content)
     const { effectiveToolName, effectiveArgs } = unwrapXdevArgs(event.toolName, event.input)
     if (isBackgroundToolInvocation(event.toolName, event.input, resultText)) {
       this.waitToolCalledInCurrentTurn = true
       this.backgroundStartedInCurrentTurn = true
     }
+    this.inspectOutcomeForUserDenial({
+      isError: event.isError,
+      content: event.content,
+      details: (event as { details?: unknown }).details
+    })
     if (effectiveToolName === 'todo' && !event.isError) {
+      this.todoTouchedInRun = true
       const incomplete = extractIncompleteTodosFromToolResult(
         (event as { details?: unknown }).details
       )
@@ -335,17 +413,26 @@ export function createExecutionHarnessExtension(
       }
     }
 
-    pi.on('before_agent_start', () => {
-      tracker.resetRun()
+    pi.on('before_agent_start', (event, ctx) => {
+      if (isMainAgentContext(ctx)) {
+        tracker.onBeforeAgentStart((event as { prompt?: unknown } | undefined)?.prompt)
+      }
       return undefined
     })
-    pi.on('turn_start', () => tracker.startTurn())
-    pi.on('turn_end', () => tracker.endTurn())
+    pi.on('turn_start', (_event, ctx) => {
+      if (isMainAgentContext(ctx)) tracker.startTurn()
+    })
+    pi.on('turn_end', (event, ctx) => {
+      if (isMainAgentContext(ctx)) tracker.endTurn(event)
+    })
     pi.on('tool_call', (event, ctx) =>
       isMainAgentContext(ctx) ? tracker.onToolCall(event, activeToolSet(), ctx) : undefined
     )
     pi.on('tool_execution_start', (event, ctx) => {
       if (isMainAgentContext(ctx)) tracker.onToolStart(event)
+    })
+    pi.on('tool_execution_end', (event, ctx) => {
+      if (isMainAgentContext(ctx)) tracker.onToolEnd(event)
     })
     pi.on('tool_result', (event, ctx) =>
       isMainAgentContext(ctx) ? tracker.onToolResult(event, activeToolSet(), ctx) : undefined

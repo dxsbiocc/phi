@@ -132,9 +132,11 @@ test('a research delegation binds the authentic user request and never substitut
 
 test('the scientific leader checks coverage and authorization before delivery, continuation or clarification', () => {
   const prompt = buildAgentLeaderPrompt([specialist])
-  assert.match(prompt, /compare its answer, limits, and evidence with the user request/i)
-  assert.match(prompt, /deliver supported answers/i)
-  assert.match(prompt, /ask_user_question/i)
+  assert.match(prompt, /original user question and current clarifications/)
+  assert.match(prompt, /deliver the supported answer/)
+  assert.match(prompt, /continue an already approved, applicable step/)
+  assert.match(prompt, /ask_user_question` with concrete choices/)
+  assert.match(prompt, /Treat a valid empty result as an answer/)
 })
 
 test('an opted-in specialist binds deterministically from a long user request without fast-failing', async () => {

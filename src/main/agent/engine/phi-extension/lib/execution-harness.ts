@@ -109,12 +109,17 @@ const USER_WAIT_OR_REVIEW_TOOLS = new Set([
   'enter_plan_mode',
   'propose',
   'propose_plan_steps',
-  'propose_plan_markdown',
-  'capability_install',
-  'env_build',
-  'env_request',
-  'env_setup_wsl'
+  'propose_plan_markdown'
 ])
+
+const NON_ERROR_USER_DENIED_OR_DEFERRED_RE =
+  /"requiresSessionRefresh"\s*:\s*true|用户(?:拒绝|取消)|操作已取消|\buser\s+(?:denied|declined|rejected|cancelled|canceled)\b|\b(?:denied|declined|rejected)\s+by\s+(?:the\s+)?user\b/iu
+
+const ERROR_USER_DENIED_OR_DEFERRED_RE =
+  /requiresSessionRefresh|\b(?:policy_updated_deny|tool_policy_denied)\b|用户(?:拒绝|取消)|操作已取消|构建已中止|\buser\s+(?:denied|declined|rejected|cancelled|canceled|must\s+build\s+it\s+first)\b|\b(?:denied|declined|rejected)\s+by\s+(?:the\s+)?user\b|\bapproval\s+(?:is\s+unavailable\s+or\s+)?(?:denied|declined|rejected|cancelled|canceled)\b|\bpreparation\s+was\s+declined\b/iu
+
+const BACKGROUND_WAKEUP_PROMPT_RE =
+  /^<phi_(?:agent_run_finished|wrapper_run_finished|plan_run_finished|research_plan_paused|shell_jobs?_finished)>/u
 
 const INCOMPLETE_TODO_STATUSES = new Set(['pending', 'in_progress'])
 
@@ -208,8 +213,67 @@ export function isPhiEcosystemDiscoveryTool(toolName: string): boolean {
   return isPhiCapabilityDiscoveryTool(toolName)
 }
 
+export type BeforeAgentStartPromptKind =
+  'user_prompt' | 'stop_continuation' | 'background_or_system_wakeup'
+
+export function classifyBeforeAgentStartPrompt(prompt: unknown): BeforeAgentStartPromptKind {
+  if (typeof prompt !== 'string') return 'user_prompt'
+  const trimmed = prompt.trimStart()
+  if (
+    trimmed.startsWith('<phi_execution_harness>') ||
+    trimmed.startsWith('The previous response was interrupted by the provider connection.') ||
+    trimmed.startsWith('<system-reminder>\nYou stopped with ')
+  ) {
+    return 'stop_continuation'
+  }
+  if (
+    BACKGROUND_WAKEUP_PROMPT_RE.test(trimmed) ||
+    trimmed.startsWith(
+      "Resume the user's latest intent. Re-read kept recent messages above the summary"
+    )
+  ) {
+    return 'background_or_system_wakeup'
+  }
+  return 'user_prompt'
+}
+
 export function isUserWaitOrReviewTool(toolName: string): boolean {
   return USER_WAIT_OR_REVIEW_TOOLS.has(toolName)
+}
+
+export function isUserDeniedOrDeferredToolOutcome(input: {
+  isError: boolean
+  resultText: string
+  details?: unknown
+}): boolean {
+  const { isError, resultText, details } = input
+  if (details && typeof details === 'object') {
+    const record = details as {
+      requiresSessionRefresh?: unknown
+      declined?: unknown
+      status?: unknown
+      message?: unknown
+    }
+    if (record.requiresSessionRefresh === true || record.declined === true) return true
+    if (
+      record.status === 'declined' ||
+      record.status === 'aborted' ||
+      record.status === 'cancelled' ||
+      record.status === 'denied'
+    ) {
+      return true
+    }
+    if (
+      record.status === 'notReady' &&
+      typeof record.message === 'string' &&
+      ERROR_USER_DENIED_OR_DEFERRED_RE.test(record.message)
+    ) {
+      return true
+    }
+  }
+  return isError
+    ? ERROR_USER_DENIED_OR_DEFERRED_RE.test(resultText)
+    : NON_ERROR_USER_DENIED_OR_DEFERRED_RE.test(resultText)
 }
 
 export function isBackgroundToolInvocation(
@@ -282,7 +346,6 @@ function shouldSkipPrematureStop(input: PrematureStopInput): boolean {
     input.signalAborted ||
     (input.stopReason !== 'stop' && !isLengthStopReason(input.stopReason)) ||
     input.hasToolCalls ||
-    input.awaitingUserOrBackground ||
     input.consecutiveContinuations >= MAX_CONSECUTIVE_HARNESS_CONTINUATIONS ||
     input.totalContinuations >= MAX_PROMPT_HARNESS_CONTINUATIONS
   )
@@ -333,6 +396,8 @@ export function inspectPrematureStop(input: PrematureStopInput): PrematureStopDe
         '</phi_execution_harness>'
     }
   }
+
+  if (input.awaitingUserOrBackground) return { continue: false }
 
   if (!input.hasNonTextOutput && input.text.trim().length === 0) {
     return {

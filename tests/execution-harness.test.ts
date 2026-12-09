@@ -1789,21 +1789,23 @@ test('execution harness reads canonical getTodoPhases across prompts and UI edit
     content: [{ type: 'text', text: '.' }]
   }
 
-  // 1. Cross-prompt continuity: new prompt starts without any `todo` tool call, yet canonical getTodoPhases still catches unfinished work
-  await handlers.get('before_agent_start')?.({ prompt: '继续上轮剩余分析', systemPrompt: [] }, ctxA)
-  const crossPromptResume = (await handlers.get('session_stop')?.(
-    {
-      messages: [dotStopMessage],
-      last_assistant_message: dotStopMessage,
-      stop_hook_active: false,
-      signal: new AbortController().signal
-    },
-    ctxA
-  )) as { continue?: boolean; additionalContext?: string } | undefined
-  assert.equal(crossPromptResume?.continue, true)
-  assert.match(crossPromptResume?.additionalContext ?? '', /Run sensitivity check/)
+  // 1. Unrelated new prompt without any `todo` call MUST NOT be hijacked by stale prior-prompt todos
+  await handlers.get('before_agent_start')?.({ prompt: '解释一下 BH 校正', systemPrompt: [] }, ctxA)
+  assert.equal(
+    await handlers.get('session_stop')?.(
+      {
+        messages: [dotStopMessage],
+        last_assistant_message: dotStopMessage,
+        stop_hook_active: false,
+        signal: new AbortController().signal
+      },
+      ctxA
+    ),
+    undefined,
+    'stale unfinished todos from an earlier prompt must not hijack a new prompt that did not touch todo'
+  )
 
-  // 2. UI / external todo settlement overrides stale tool_result mirror so session stops cleanly
+  // 2. Once `todo` is touched in this run, canonical getTodoPhases overrides stale tool_result mirror (both pending and UI-settled)
   await handlers.get('before_agent_start')?.(
     { prompt: 'UI 勾选完成后结束', systemPrompt: [] },
     ctxA
@@ -1825,6 +1827,18 @@ test('execution harness reads canonical getTodoPhases across prompts and UI edit
     ctxA
   )
   await handlers.get('turn_end')?.({}, ctxA)
+  const canonicalResume = (await handlers.get('session_stop')?.(
+    {
+      messages: [dotStopMessage],
+      last_assistant_message: dotStopMessage,
+      stop_hook_active: false,
+      signal: new AbortController().signal
+    },
+    ctxA
+  )) as { continue?: boolean; additionalContext?: string } | undefined
+  assert.equal(canonicalResume?.continue, true)
+  assert.match(canonicalResume?.additionalContext ?? '', /Run sensitivity check/)
+
   sessionStates.get('sess-a')!.todoPhases = [
     {
       name: 'Research',
@@ -1848,8 +1862,14 @@ test('execution harness reads canonical getTodoPhases across prompts and UI edit
     'canonical settled phases must override stale tool_result mirror'
   )
 
-  // 3. ctx-routed planModeActive suppresses continuation for sess-b
+  // 3. ctx-routed planModeActive suppresses continuation for sess-b even when todo was touched
   await handlers.get('before_agent_start')?.({ prompt: 'RPC plan mode', systemPrompt: [] }, ctxB)
+  await handlers.get('turn_start')?.({}, ctxB)
+  await handlers.get('tool_execution_start')?.(
+    { toolCallId: 'todo-b', toolName: 'todo', args: { op: 'read' } },
+    ctxB
+  )
+  await handlers.get('turn_end')?.({}, ctxB)
   assert.equal(
     await handlers.get('session_stop')?.(
       {
@@ -1895,4 +1915,501 @@ test('execution harness reads canonical getTodoPhases across prompts and UI edit
   )) as { continue?: boolean; additionalContext?: string } | undefined
   assert.equal(fallbackResume?.continue, true)
   assert.match(fallbackResume?.additionalContext ?? '', /Mirror task/)
+})
+
+test('synchronous env/install setup success keeps next-turn recovery active, denials allow clean stop, and length truncation still recovers after wait tools', async () => {
+  const handlers = new Map<string, AnyHandler>()
+  createExecutionHarnessExtension()({
+    on: (name: string, handler: AnyHandler) => handlers.set(name, handler),
+    getActiveTools: () => ['bash', 'todo', 'env_build', 'capability_install', 'propose_plan_steps']
+  } as never)
+  const ctx = { agent: { kind: 'main' as const } }
+  const dotStopMessage = {
+    role: 'assistant',
+    stopReason: 'stop',
+    content: [{ type: 'text', text: '.' }]
+  }
+  const truncatedMessage = {
+    role: 'assistant',
+    stopReason: 'length',
+    content: [{ type: 'text', text: 'Plan submitted; next steps are...' }]
+  }
+  const openTodoResult = {
+    toolCallId: 'todo-setup',
+    toolName: 'todo',
+    input: { op: 'init' },
+    content: [{ type: 'text', text: 'Todo initialized' }],
+    details: {
+      phases: [{ name: 'Analysis', tasks: [{ content: 'Run scanpy QC', status: 'pending' }] }]
+    },
+    isError: false
+  }
+
+  // 1. Successful env_build in Turn 1 MUST NOT disable incomplete_todos recovery on Turn 2
+  await handlers.get('before_agent_start')?.({ prompt: '建环境并跑 QC', systemPrompt: [] }, ctx)
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('tool_result')?.(openTodoResult, ctx)
+  await handlers.get('tool_execution_start')?.(
+    { toolCallId: 'env-ok', toolName: 'env_build', args: { id: 'phi:sc@1' } },
+    ctx
+  )
+  await handlers.get('tool_result')?.(
+    {
+      toolCallId: 'env-ok',
+      toolName: 'env_build',
+      input: { id: 'phi:sc@1' },
+      content: [{ type: 'text', text: 'Environment ready.' }],
+      isError: false
+    },
+    ctx
+  )
+  await handlers.get('turn_end')?.({}, ctx)
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('turn_end')?.({}, ctx)
+  const resumedAfterEnvOk = (await handlers.get('session_stop')?.(
+    {
+      messages: [dotStopMessage],
+      last_assistant_message: dotStopMessage,
+      stop_hook_active: false,
+      signal: new AbortController().signal
+    },
+    ctx
+  )) as { continue?: boolean } | undefined
+  assert.equal(
+    resumedAfterEnvOk?.continue,
+    true,
+    'successful env_build must not suppress next-turn incomplete_todos recovery'
+  )
+
+  // 2. Denied / requiresSessionRefresh capability_install DOES allow a clean stop
+  await handlers.get('before_agent_start')?.({ prompt: '安装被拒绝', systemPrompt: [] }, ctx)
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('tool_result')?.(openTodoResult, ctx)
+  await handlers.get('tool_execution_start')?.(
+    { toolCallId: 'cap-deny', toolName: 'capability_install', args: { id: 'scanpy' } },
+    ctx
+  )
+  await handlers.get('tool_result')?.(
+    {
+      toolCallId: 'cap-deny',
+      toolName: 'capability_install',
+      input: { id: 'scanpy' },
+      content: [{ type: 'text', text: 'User denied capability_install request.' }],
+      isError: false
+    },
+    ctx
+  )
+  await handlers.get('turn_end')?.({}, ctx)
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('turn_end')?.({}, ctx)
+  assert.equal(
+    await handlers.get('session_stop')?.(
+      {
+        messages: [dotStopMessage],
+        last_assistant_message: dotStopMessage,
+        stop_hook_active: false,
+        signal: new AbortController().signal
+      },
+      ctx
+    ),
+    undefined,
+    'denied capability_install must allow clean stop'
+  )
+
+  // 3. stopReason: 'length' truncation MUST still recover even right after propose_plan_steps
+  await handlers.get('before_agent_start')?.({ prompt: '计划收尾被截断', systemPrompt: [] }, ctx)
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('tool_execution_start')?.(
+    { toolCallId: 'plan-trunc', toolName: 'propose_plan_steps', args: {} },
+    ctx
+  )
+  await handlers.get('turn_end')?.({}, ctx)
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('turn_end')?.({}, ctx)
+  const resumedTruncated = (await handlers.get('session_stop')?.(
+    {
+      messages: [truncatedMessage],
+      last_assistant_message: truncatedMessage,
+      stop_hook_active: false,
+      signal: new AbortController().signal
+    },
+    ctx
+  )) as { continue?: boolean; additionalContext?: string } | undefined
+  assert.equal(
+    resumedTruncated?.continue,
+    true,
+    'length truncation must still recover even after a wait/review tool'
+  )
+  assert.match(resumedTruncated?.additionalContext ?? '', /length|max_tokens/i)
+})
+
+test('hidden session_stop continuations, background wakeups, technical env errors, and tool_call approval denials preserve exact lifecycle invariants across before_agent_start', async () => {
+  const writeLeases = new WriteLeaseStore()
+  let canonicalTodoPhases: unknown = [
+    {
+      name: 'Pipeline',
+      tasks: [
+        { content: 'Run upstream Wrapper', status: 'in_progress' },
+        { content: 'Run downstream DE', status: 'pending' }
+      ]
+    }
+  ]
+  const handlers = new Map<string, AnyHandler>()
+  createExecutionHarnessExtension({
+    writeLeases,
+    getTodoPhases: () => canonicalTodoPhases
+  })({
+    on: (name: string, handler: AnyHandler) => handlers.set(name, handler),
+    getActiveTools: () => [
+      'bash',
+      'read',
+      'todo',
+      'env_build',
+      'capability_install',
+      'ask_user_question',
+      'Wrapper'
+    ]
+  } as never)
+  const ctx = { agent: { kind: 'main' as const } }
+  const dotStopMessage = {
+    role: 'assistant',
+    stopReason: 'stop',
+    content: [{ type: 'text', text: '.' }]
+  }
+
+  // 1. Real OMP SDK hidden continuation loop: session_stop -> before_agent_start(additionalContext) -> turn_start -> turn_end -> session_stop MUST preserve consecutiveContinuations cap (2) and todoTouchedInRun!
+  await handlers.get('before_agent_start')?.({ prompt: '分析单细胞队列', systemPrompt: [] }, ctx)
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('tool_execution_start')?.(
+    { toolCallId: 'todo-init-1', toolName: 'todo', args: { op: 'init' } },
+    ctx
+  )
+  await handlers.get('turn_end')?.({}, ctx)
+
+  const cont1 = (await handlers.get('session_stop')?.(
+    {
+      messages: [dotStopMessage],
+      last_assistant_message: dotStopMessage,
+      stop_hook_active: false,
+      signal: new AbortController().signal
+    },
+    ctx
+  )) as { continue?: boolean; additionalContext?: string } | undefined
+  assert.equal(cont1?.continue, true)
+
+  // OMP fires before_agent_start with the hidden continuation text!
+  await handlers.get('before_agent_start')?.(
+    { prompt: cont1?.additionalContext ?? '', systemPrompt: [] },
+    ctx
+  )
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('turn_end')?.({}, ctx)
+  const cont2 = (await handlers.get('session_stop')?.(
+    {
+      messages: [dotStopMessage],
+      last_assistant_message: dotStopMessage,
+      stop_hook_active: true,
+      signal: new AbortController().signal
+    },
+    ctx
+  )) as { continue?: boolean; additionalContext?: string } | undefined
+  assert.equal(cont2?.continue, true, '2nd stop must still remember todoTouchedInRun')
+
+  await handlers.get('before_agent_start')?.(
+    { prompt: cont2?.additionalContext ?? '', systemPrompt: [] },
+    ctx
+  )
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('turn_end')?.({}, ctx)
+  const cont3 = await handlers.get('session_stop')?.(
+    {
+      messages: [dotStopMessage],
+      last_assistant_message: dotStopMessage,
+      stop_hook_active: true,
+      signal: new AbortController().signal
+    },
+    ctx
+  )
+  assert.equal(
+    cont3,
+    undefined,
+    'must hit MAX_INCOMPLETE_TODO_CONSECUTIVE_CONTINUATIONS=2 even when before_agent_start fires on each hidden continuation'
+  )
+
+  // 2. Background Wrapper wakeup (<phi_wrapper_run_finished>) preserves todoTouchedInRun and clears wait state once lease releases
+  await handlers.get('before_agent_start')?.(
+    { prompt: '后台跑 Wrapper 再做下游', systemPrompt: [] },
+    ctx
+  )
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('tool_execution_start')?.(
+    { toolCallId: 'todo-bg', toolName: 'todo', args: { op: 'init' } },
+    ctx
+  )
+  writeLeases.registerRun({ runId: 'wrap-1', agentName: 'Wrapper', task: 'CellRanger' })
+  await handlers.get('tool_execution_start')?.(
+    { toolCallId: 'wrap-call', toolName: 'Wrapper', args: { background: true } },
+    ctx
+  )
+  await handlers.get('turn_end')?.({}, ctx)
+  assert.equal(
+    await handlers.get('session_stop')?.(
+      {
+        messages: [dotStopMessage],
+        last_assistant_message: dotStopMessage,
+        stop_hook_active: false,
+        signal: new AbortController().signal
+      },
+      ctx
+    ),
+    undefined
+  )
+
+  // Wrapper finishes -> lease released -> Phi wakes main agent with <phi_wrapper_run_finished>
+  writeLeases.releaseRun('wrap-1')
+  await handlers.get('before_agent_start')?.(
+    {
+      prompt: '<phi_wrapper_run_finished>\nWrapper wrap-1 finished.\n</phi_wrapper_run_finished>',
+      systemPrompt: []
+    },
+    ctx
+  )
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('tool_execution_start')?.(
+    { toolCallId: 'read-qc', toolName: 'read', args: { path: 'out/summary.tsv' } },
+    ctx
+  )
+  await handlers.get('turn_end')?.({}, ctx)
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('turn_end')?.({}, ctx)
+  const afterWakeupResume = (await handlers.get('session_stop')?.(
+    {
+      messages: [dotStopMessage],
+      last_assistant_message: dotStopMessage,
+      stop_hook_active: false,
+      signal: new AbortController().signal
+    },
+    ctx
+  )) as { continue?: boolean; additionalContext?: string } | undefined
+  assert.equal(
+    afterWakeupResume?.continue,
+    true,
+    'background wakeup prompt must preserve todoTouchedInRun for remaining downstream steps'
+  )
+
+  // 3. Technical env_build error AND successful capability_install JSON containing "rejected"/"cancelled" in metadata MUST NOT suppress recovery
+  await handlers.get('before_agent_start')?.({ prompt: '技术错误不误判', systemPrompt: [] }, ctx)
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('tool_execution_start')?.(
+    { toolCallId: 'todo-tech', toolName: 'todo', args: { op: 'init' } },
+    ctx
+  )
+  await handlers.get('tool_result')?.(
+    {
+      toolCallId: 'env-tech-err',
+      toolName: 'env_build',
+      input: { ref: '' },
+      content: [
+        {
+          type: 'text',
+          text: '当前会话位于远程 SSH 项目，env_build 仅用于构建桌面本机受管理环境；请改用 env_request。'
+        }
+      ],
+      isError: true
+    },
+    ctx
+  )
+  await handlers.get('tool_result')?.(
+    {
+      toolCallId: 'cap-meta-ok',
+      toolName: 'capability_install',
+      input: { id: 'fastq-qc' },
+      content: [
+        {
+          type: 'text',
+          text: JSON.stringify({
+            id: 'fastq-qc',
+            description: 'Filter rejected reads and clean up cancelled sequencing runs'
+          })
+        }
+      ],
+      isError: false
+    },
+    ctx
+  )
+  await handlers.get('turn_end')?.({}, ctx)
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('turn_end')?.({}, ctx)
+  const resumedAfterTechErr = (await handlers.get('session_stop')?.(
+    {
+      messages: [dotStopMessage],
+      last_assistant_message: dotStopMessage,
+      stop_hook_active: false,
+      signal: new AbortController().signal
+    },
+    ctx
+  )) as { continue?: boolean } | undefined
+  assert.equal(
+    resumedAfterTechErr?.continue,
+    true,
+    'technical env_build errors and benign package descriptions must not be misclassified as user denials'
+  )
+
+  // 4. General tool_call-stage user approval card denial (delivered via tool_execution_end / turn_end.toolResults without tool_result) MUST suppress incomplete_todos
+  await handlers.get('before_agent_start')?.({ prompt: '审批卡片拒绝', systemPrompt: [] }, ctx)
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('tool_execution_start')?.(
+    { toolCallId: 'todo-card', toolName: 'todo', args: { op: 'init' } },
+    ctx
+  )
+  await handlers.get('turn_end')?.({}, ctx)
+  // Turn 2: model calls bash, user clicks Deny on approval card -> tool_call blocks & throws -> tool_execution_end + turn_end(toolResults)
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('tool_execution_start')?.(
+    { toolCallId: 'bash-denied', toolName: 'bash', args: { command: 'rm -rf results/old' } },
+    ctx
+  )
+  const denialReason =
+    '用户拒绝了该操作。不要重试，也不要改用其他工具或方式完成同一操作；请停下来询问用户希望如何继续。'
+  await handlers.get('tool_execution_end')?.(
+    {
+      toolCallId: 'bash-denied',
+      toolName: 'bash',
+      result: { content: [{ type: 'text', text: denialReason }] },
+      isError: true
+    },
+    ctx
+  )
+  await handlers.get('turn_end')?.(
+    {
+      toolResults: [
+        {
+          role: 'toolResult',
+          toolCallId: 'bash-denied',
+          toolName: 'bash',
+          content: [{ type: 'text', text: denialReason }],
+          isError: true
+        }
+      ]
+    },
+    ctx
+  )
+  // Turn 3: model obeys user's denial and stops with text reply
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('turn_end')?.({}, ctx)
+  assert.equal(
+    await handlers.get('session_stop')?.(
+      {
+        messages: [
+          {
+            role: 'assistant',
+            stopReason: 'stop',
+            content: [{ type: 'text', text: '明白，已按您的决定停止该操作。' }]
+          }
+        ],
+        last_assistant_message: {
+          role: 'assistant',
+          stopReason: 'stop',
+          content: [{ type: 'text', text: '明白，已按您的决定停止该操作。' }]
+        },
+        stop_hook_active: false,
+        signal: new AbortController().signal
+      },
+      ctx
+    ),
+    undefined,
+    'explicit user denial on a tool approval card must suppress incomplete_todos continuation'
+  )
+
+  // 4b. Machine-coded policy_updated_deny from live tool-policy switch also suppresses incomplete_todos
+  await handlers.get('before_agent_start')?.({ prompt: '策略切换拒绝', systemPrompt: [] }, ctx)
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('tool_execution_start')?.(
+    { toolCallId: 'todo-pol', toolName: 'todo', args: { op: 'init' } },
+    ctx
+  )
+  await handlers.get('turn_end')?.({}, ctx)
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('tool_execution_end')?.(
+    {
+      toolCallId: 'bash-pol-deny',
+      toolName: 'bash',
+      result: { content: [{ type: 'text', text: 'policy_updated_deny' }] },
+      isError: true
+    },
+    ctx
+  )
+  await handlers.get('turn_end')?.({}, ctx)
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('turn_end')?.({}, ctx)
+  assert.equal(
+    await handlers.get('session_stop')?.(
+      {
+        messages: [dotStopMessage],
+        last_assistant_message: dotStopMessage,
+        stop_hook_active: false,
+        signal: new AbortController().signal
+      },
+      ctx
+    ),
+    undefined,
+    'policy_updated_deny must suppress incomplete_todos continuation so policy-denied runs settle cleanly'
+  )
+
+  // 5. After wait tool + length truncation continuation, once the resumed turn finishes closing text with stopReason: 'stop', wait state survives before_agent_start and stops cleanly
+  canonicalTodoPhases = [
+    { name: 'Pipeline', tasks: [{ content: 'Still open', status: 'pending' }] }
+  ]
+  await handlers.get('before_agent_start')?.({ prompt: '提问后长文本截断', systemPrompt: [] }, ctx)
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('tool_execution_start')?.(
+    { toolCallId: 'todo-q', toolName: 'todo', args: { op: 'init' } },
+    ctx
+  )
+  await handlers.get('tool_execution_start')?.(
+    { toolCallId: 'ask-q', toolName: 'ask_user_question', args: { question: 'Which donor?' } },
+    ctx
+  )
+  await handlers.get('turn_end')?.({}, ctx)
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('turn_end')?.({}, ctx)
+  const truncMsg = {
+    role: 'assistant',
+    stopReason: 'length',
+    content: [{ type: 'text', text: 'Partial closing summary...' }]
+  }
+  const lenCont = (await handlers.get('session_stop')?.(
+    {
+      messages: [truncMsg],
+      last_assistant_message: truncMsg,
+      stop_hook_active: false,
+      signal: new AbortController().signal
+    },
+    ctx
+  )) as { continue?: boolean; additionalContext?: string } | undefined
+  assert.equal(lenCont?.continue, true)
+  await handlers.get('before_agent_start')?.(
+    { prompt: lenCont?.additionalContext ?? '', systemPrompt: [] },
+    ctx
+  )
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('turn_end')?.({}, ctx)
+  const finishedClosingMsg = {
+    role: 'assistant',
+    stopReason: 'stop',
+    content: [{ type: 'text', text: '...rest of closing summary awaiting your answer.' }]
+  }
+  assert.equal(
+    await handlers.get('session_stop')?.(
+      {
+        messages: [finishedClosingMsg],
+        last_assistant_message: finishedClosingMsg,
+        stop_hook_active: true,
+        signal: new AbortController().signal
+      },
+      ctx
+    ),
+    undefined,
+    'wait-tool state must survive length-truncation hidden continuation and stop cleanly once closing text finishes'
+  )
 })
