@@ -97,6 +97,7 @@ interface ApprovalOwnerRecord {
   readonly sessionId: string
   readonly kernelInstanceId?: string
   readonly epoch: number
+  delivered: boolean
 }
 
 interface PendingApprovalDecision {
@@ -107,6 +108,8 @@ interface PendingApprovalDecision {
   cancelled: boolean
   reconciling: boolean
   inFlight: boolean
+  inFlightPromise?: Promise<void>
+  reconcilingPromise?: Promise<void>
   pendingReconcileInfo?: RoutedSessionReconnectInfo
 }
 
@@ -115,8 +118,10 @@ const APPROVAL_TRACKING_LIMIT = 500
 export class RoutedApprovalCoordinator {
   private readonly approvalOwners = new Map<string, ApprovalOwnerRecord>()
   private readonly pendingDecisions = new Map<string, PendingApprovalDecision>()
+  private readonly bufferedApprovals = new Map<string, Map<string, unknown>>()
   private readonly settledApprovals = new Set<string>()
   private readonly cancelledApprovals = new Set<string>()
+  private readonly retiredApprovals = new Set<string>()
   private readonly reconnectEpochs = new Map<string, number>()
 
   constructor(
@@ -138,40 +143,86 @@ export class RoutedApprovalCoordinator {
     }
   }
 
-  onApproval(sessionId: string, requestId: string | undefined): boolean {
+  private approvalSuppressionReason(
+    sessionId: string,
+    requestId: string,
+    existingOwner: ApprovalOwnerRecord | undefined
+  ): string | undefined {
+    if (this.settledApprovals.has(requestId)) return 'already_settled'
+    if (this.cancelledApprovals.has(requestId)) return 'already_cancelled'
+    if (this.pendingDecisions.has(requestId)) return 'decision_pending'
+    if (existingOwner?.sessionId === sessionId && existingOwner.delivered) {
+      return 'already_delivered'
+    }
+    return undefined
+  }
+
+  onApproval(sessionId: string, requestId: string | undefined, delivered = true): boolean {
     if (!requestId) return true
-    if (this.settledApprovals.has(requestId)) {
+    const existingOwner = this.approvalOwners.get(requestId)
+    const suppressedReason = this.approvalSuppressionReason(sessionId, requestId, existingOwner)
+    if (suppressedReason) {
       writeAppLog({
         event: 'approval_routed_suppressed',
         sessionId,
-        metadata: { approvalId: requestId, stage: 'routing', reason: 'already_settled' }
+        metadata: { approvalId: requestId, stage: 'routing', reason: suppressedReason }
       })
       return false
     }
-    if (this.cancelledApprovals.has(requestId)) {
-      writeAppLog({
-        event: 'approval_routed_suppressed',
-        sessionId,
-        metadata: { approvalId: requestId, stage: 'routing', reason: 'already_cancelled' }
-      })
-      return false
-    }
-    if (this.pendingDecisions.has(requestId)) {
-      writeAppLog({
-        event: 'approval_routed_suppressed',
-        sessionId,
-        metadata: { approvalId: requestId, stage: 'routing', reason: 'decision_pending' }
-      })
-      return false
+    if (existingOwner && existingOwner.sessionId !== sessionId) {
+      this.removeBufferedApproval(existingOwner.sessionId, requestId)
     }
     const kernelInstanceId = this.lookupOwner(sessionId)?.driver?.kernelInstanceId?.()
     const epoch = this.reconnectEpochs.get(sessionId) ?? 0
+    this.retiredApprovals.delete(requestId)
     this.rememberApprovalOwner(requestId, {
       sessionId,
       ...(kernelInstanceId ? { kernelInstanceId } : {}),
-      epoch
+      epoch,
+      delivered
     })
     return true
+  }
+
+  deliverOrBufferApproval(
+    sessionId: string,
+    requestId: string | undefined,
+    request: unknown,
+    listeners: Set<(value: unknown) => void> | undefined
+  ): void {
+    const hasListeners = Boolean(listeners && listeners.size > 0)
+    if (!this.onApproval(sessionId, requestId, hasListeners)) return
+    if (hasListeners) {
+      if (requestId) this.removeBufferedApproval(sessionId, requestId)
+      observeRouted(listeners, request)
+      return
+    }
+    if (!requestId) return
+    this.bufferApproval(sessionId, requestId, request)
+  }
+
+  flushBufferedApprovals(sessionId: string, listener: (request: unknown) => void): void {
+    const pending = this.bufferedApprovals.get(sessionId)
+    if (!pending || pending.size === 0) return
+    const entries = [...pending.entries()]
+    this.bufferedApprovals.delete(sessionId)
+    for (const [requestId, request] of entries) {
+      if (
+        this.settledApprovals.has(requestId) ||
+        this.cancelledApprovals.has(requestId) ||
+        this.pendingDecisions.has(requestId)
+      ) {
+        continue
+      }
+      const ownerRecord = this.approvalOwners.get(requestId)
+      if (!ownerRecord || ownerRecord.sessionId !== sessionId || ownerRecord.delivered) continue
+      ownerRecord.delivered = true
+      try {
+        listener(request)
+      } catch {
+        // One UI observer cannot change session authority.
+      }
+    }
   }
 
   beginReconnect(sessionId: string): number {
@@ -186,9 +237,12 @@ export class RoutedApprovalCoordinator {
     options?: {
       readonly excludeKernelInstanceId?: string
       readonly cancelOpenOwners?: boolean
+      readonly retireInsteadOfCancel?: boolean
     }
   ): void {
     const excludeInstanceId = options?.excludeKernelInstanceId
+    const retireLocally = options?.retireInsteadOfCancel === true || reason === 'host_interrupted'
+    const targetSet = retireLocally ? this.retiredApprovals : this.cancelledApprovals
     for (const [requestId, pending] of [...this.pendingDecisions]) {
       if (pending.sessionId !== sessionId) continue
       if (
@@ -201,7 +255,8 @@ export class RoutedApprovalCoordinator {
       pending.cancelled = true
       this.pendingDecisions.delete(requestId)
       this.approvalOwners.delete(requestId)
-      this.rememberBoundedSet(this.cancelledApprovals, requestId)
+      this.removeBufferedApproval(sessionId, requestId)
+      this.rememberBoundedSet(targetSet, requestId)
       writeAppLog({
         event: 'approval_decision_discarded',
         sessionId,
@@ -209,33 +264,71 @@ export class RoutedApprovalCoordinator {
       })
     }
     if (options?.cancelOpenOwners) {
-      for (const [requestId, ownerRecord] of [...this.approvalOwners]) {
-        if (ownerRecord.sessionId !== sessionId) continue
-        if (
-          excludeInstanceId &&
-          ownerRecord.kernelInstanceId &&
-          ownerRecord.kernelInstanceId === excludeInstanceId
-        ) {
-          continue
-        }
-        this.markCancelled(requestId, sessionId, reason)
-        this.emitSessionEvent(sessionId, {
-          type: 'interaction_cancelled',
-          kind: 'approval',
-          id: requestId,
-          sessionId,
-          reason
-        } as PhiAgentEvent)
+      this.cancelOpenSessionOwners(sessionId, reason, excludeInstanceId, retireLocally)
+    }
+  }
+
+  private cancelOpenSessionOwners(
+    sessionId: string,
+    reason: string,
+    excludeInstanceId: string | undefined,
+    retireLocally: boolean
+  ): void {
+    for (const [requestId, ownerRecord] of [...this.approvalOwners]) {
+      if (ownerRecord.sessionId !== sessionId) continue
+      if (
+        excludeInstanceId &&
+        ownerRecord.kernelInstanceId &&
+        ownerRecord.kernelInstanceId === excludeInstanceId
+      ) {
+        continue
       }
+      if (retireLocally) {
+        this.approvalOwners.delete(requestId)
+        this.removeBufferedApproval(sessionId, requestId)
+        this.rememberBoundedSet(this.retiredApprovals, requestId)
+      } else {
+        this.markCancelled(requestId, sessionId, reason)
+      }
+      this.emitSessionEvent(sessionId, {
+        type: 'interaction_cancelled',
+        kind: 'approval',
+        id: requestId,
+        sessionId,
+        reason
+      } as PhiAgentEvent)
     }
   }
 
   retireSession(sessionId: string): void {
-    this.cancelSessionPendingDecisions(sessionId, 'session_retired', { cancelOpenOwners: true })
-    this.reconnectEpochs.delete(sessionId)
-    for (const [requestId, ownerRecord] of [...this.approvalOwners]) {
-      if (ownerRecord.sessionId === sessionId) this.markSettled(requestId)
+    for (const [requestId, pending] of [...this.pendingDecisions]) {
+      if (pending.sessionId !== sessionId) continue
+      pending.cancelled = true
+      this.pendingDecisions.delete(requestId)
+      this.approvalOwners.delete(requestId)
+      this.removeBufferedApproval(sessionId, requestId)
+      this.rememberBoundedSet(this.retiredApprovals, requestId)
+      writeAppLog({
+        event: 'approval_decision_discarded',
+        sessionId,
+        metadata: { approvalId: requestId, stage: 'reconcile_cancel', reason: 'session_retired' }
+      })
     }
+    for (const [requestId, ownerRecord] of [...this.approvalOwners]) {
+      if (ownerRecord.sessionId !== sessionId) continue
+      this.approvalOwners.delete(requestId)
+      this.removeBufferedApproval(sessionId, requestId)
+      this.rememberBoundedSet(this.retiredApprovals, requestId)
+      this.emitSessionEvent(sessionId, {
+        type: 'interaction_cancelled',
+        kind: 'approval',
+        id: requestId,
+        sessionId,
+        reason: 'session_retired'
+      } as PhiAgentEvent)
+    }
+    this.bufferedApprovals.delete(sessionId)
+    this.reconnectEpochs.delete(sessionId)
   }
 
   onReconnected(sessionId: string, info: RoutedSessionReconnectInfo): void {
@@ -348,7 +441,10 @@ export class RoutedApprovalCoordinator {
     const existing = this.pendingDecisions.get(requestId)
     if (existing && (existing.inFlight || existing.reconciling)) return { kind: 'skip' }
     const ownerRecord = this.approvalOwners.get(requestId)
-    if (!ownerRecord) throw this.unknownApprovalError()
+    if (!ownerRecord) {
+      if (this.retiredApprovals.has(requestId)) return { kind: 'skip' }
+      throw this.unknownApprovalError()
+    }
     const owner = this.lookupOwner(ownerRecord.sessionId)
     if (!owner || owner.retired) {
       this.markSettled(requestId)
@@ -380,6 +476,10 @@ export class RoutedApprovalCoordinator {
       return
     }
     if (!owner.driver.respondToolApproval) throw this.missingRespondError()
+    let settleInFlight!: () => void
+    const inFlightPromise = new Promise<void>((resolve) => {
+      settleInFlight = resolve
+    })
     const pending: PendingApprovalDecision = {
       sessionId,
       result,
@@ -387,18 +487,48 @@ export class RoutedApprovalCoordinator {
       ...(kernelInstanceId ? { kernelInstanceId } : {}),
       cancelled: false,
       reconciling: false,
-      inFlight: true
+      inFlight: true,
+      inFlightPromise
     }
     this.rememberPendingDecision(requestId, pending)
     try {
       const outcome = await owner.driver.respondToolApproval(requestId, result)
       pending.inFlight = false
+      pending.inFlightPromise = undefined
       this.applyDeliveryOutcome(sessionId, requestId, pending, owner, outcome)
     } catch (error) {
       pending.inFlight = false
+      pending.inFlightPromise = undefined
       this.pendingDecisions.delete(requestId)
       throw error
+    } finally {
+      settleInFlight()
     }
+  }
+
+  private isKernelSettledOutcome(outcome: void | ApprovalDeliveryOutcome): boolean {
+    if (outcome === undefined || outcome.status === 'confirmed') return true
+    return outcome.status === 'terminal' && outcome.reason !== 'session_disposed_or_interrupted'
+  }
+
+  private finalizeRetiredDelivery(
+    sessionId: string,
+    requestId: string,
+    outcome: void | ApprovalDeliveryOutcome
+  ): void {
+    this.pendingDecisions.delete(requestId)
+    if (this.cancelledApprovals.has(requestId)) return
+    if (this.isKernelSettledOutcome(outcome)) {
+      this.markSettled(requestId)
+      return
+    }
+    // Transient or local-detach failure did NOT settle the approval on the kernel;
+    // record in retiredApprovals (not settledApprovals) so reopening can still surface it.
+    if (this.approvalOwners.get(requestId)?.sessionId === sessionId) {
+      this.approvalOwners.delete(requestId)
+    }
+    this.removeBufferedApproval(sessionId, requestId)
+    this.rememberBoundedSet(this.retiredApprovals, requestId)
   }
 
   private applyDeliveryOutcome(
@@ -409,8 +539,7 @@ export class RoutedApprovalCoordinator {
     outcome: void | ApprovalDeliveryOutcome
   ): void {
     if (pending.cancelled || this.cancelledApprovals.has(requestId) || owner.retired) {
-      this.pendingDecisions.delete(requestId)
-      if (!this.cancelledApprovals.has(requestId)) this.markSettled(requestId)
+      this.finalizeRetiredDelivery(sessionId, requestId, outcome)
       return
     }
     if (outcome === undefined || outcome.status === 'confirmed') {
@@ -461,6 +590,82 @@ export class RoutedApprovalCoordinator {
     })
   }
 
+  private resolveBeforePolicyRespond(
+    owner: RoutedApprovalOwnerLookup,
+    deliver?: (requestId: string, result: unknown) => Promise<ApprovalDeliveryOutcome>
+  ): NonNullable<RoutedSessionDriver['respondToolApproval']> | undefined {
+    if (deliver) return deliver
+    const driver = owner.driver
+    if (!driver || !driver.isLive || !driver.respondToolApproval) return undefined
+    return (requestId, result) => driver.respondToolApproval!(requestId, result)
+  }
+
+  private isDecisionActiveForReconcile(
+    requestId: string,
+    pending: PendingApprovalDecision
+  ): boolean {
+    return (
+      !pending.cancelled &&
+      !this.cancelledApprovals.has(requestId) &&
+      !this.settledApprovals.has(requestId) &&
+      this.pendingDecisions.has(requestId)
+    )
+  }
+
+  private hasUndeliveredDecisions(sessionId: string): boolean {
+    for (const pending of this.pendingDecisions.values()) {
+      if (pending.sessionId === sessionId && !pending.cancelled) return true
+    }
+    return false
+  }
+
+  private async waitForActiveDelivery(pending: PendingApprovalDecision): Promise<void> {
+    while (
+      (pending.inFlight && pending.inFlightPromise) ||
+      (pending.reconciling && pending.reconcilingPromise)
+    ) {
+      const wait = pending.inFlight ? pending.inFlightPromise : pending.reconcilingPromise
+      if (!wait) break
+      await wait.catch(() => undefined)
+    }
+  }
+
+  async reconcileBeforePolicySync(
+    sessionId: string,
+    info: RoutedSessionReconnectInfo,
+    deliver?: (requestId: string, result: unknown) => Promise<ApprovalDeliveryOutcome>
+  ): Promise<boolean> {
+    if (!info.sameInstance) return true
+    const owner = this.lookupOwner(sessionId)
+    if (!owner || owner.retired) return true
+    const respond = this.resolveBeforePolicyRespond(owner, deliver)
+    if (!respond) return true
+
+    const attempted = new Set<string>()
+    for (;;) {
+      const entries = [...this.pendingDecisions].filter(
+        ([requestId, pending]) => pending.sessionId === sessionId && !attempted.has(requestId)
+      )
+      if (entries.length === 0) break
+      for (const [requestId, pending] of entries) {
+        attempted.add(requestId)
+        await this.waitForActiveDelivery(pending)
+        if (!this.isDecisionActiveForReconcile(requestId, pending)) continue
+        await this.reconcilePendingDecision({
+          sessionId,
+          requestId,
+          pending,
+          owner,
+          respond,
+          info,
+          useDirectDeliver: Boolean(deliver)
+        })
+      }
+    }
+
+    return !this.hasUndeliveredDecisions(sessionId)
+  }
+
   private async reconcileSession(
     sessionId: string,
     info: RoutedSessionReconnectInfo
@@ -484,8 +689,9 @@ export class RoutedApprovalCoordinator {
     owner: RoutedApprovalOwnerLookup
     respond: NonNullable<RoutedSessionDriver['respondToolApproval']>
     info: RoutedSessionReconnectInfo
+    useDirectDeliver?: boolean
   }): Promise<void> {
-    const { sessionId, requestId, pending, owner, respond, info } = context
+    const { sessionId, requestId, pending, owner, respond, info, useDirectDeliver } = context
     if (
       pending.cancelled ||
       this.cancelledApprovals.has(requestId) ||
@@ -506,8 +712,13 @@ export class RoutedApprovalCoordinator {
       pending.pendingReconcileInfo = info
       return
     }
-    if (!owner.driver) return
+    if (!useDirectDeliver && !owner.driver) return
+    let settleReconciling!: () => void
+    const reconcilingPromise = new Promise<void>((resolve) => {
+      settleReconciling = resolve
+    })
     pending.reconciling = true
+    pending.reconcilingPromise = reconcilingPromise
     writeAppLog({
       event: 'approval_reconcile_attempt',
       sessionId,
@@ -519,17 +730,23 @@ export class RoutedApprovalCoordinator {
       }
     })
     try {
-      const outcome = await respond.call(owner.driver, requestId, pending.result)
+      const outcome = useDirectDeliver
+        ? await respond(requestId, pending.result)
+        : await respond.call(owner.driver, requestId, pending.result)
       pending.reconciling = false
+      pending.reconcilingPromise = undefined
       this.applyReconcileOutcome({ sessionId, requestId, pending, owner, info, outcome })
     } catch {
       pending.reconciling = false
+      pending.reconcilingPromise = undefined
       writeAppLog({
         level: 'warn',
         event: 'approval_reconcile_failed',
         sessionId,
         metadata: { approvalId: requestId, stage: 'reconcile', reason: 'unexpected_error' }
       })
+    } finally {
+      settleReconciling()
     }
   }
 
@@ -543,7 +760,7 @@ export class RoutedApprovalCoordinator {
   }): void {
     const { sessionId, requestId, pending, owner, info, outcome } = context
     if (pending.cancelled || this.cancelledApprovals.has(requestId) || owner.retired) {
-      this.pendingDecisions.delete(requestId)
+      this.finalizeRetiredDelivery(sessionId, requestId, outcome)
       return
     }
     if (outcome === undefined || outcome.status === 'confirmed') {
@@ -582,8 +799,12 @@ export class RoutedApprovalCoordinator {
   }
 
   private markSettled(requestId: string): void {
+    const sessionId =
+      this.approvalOwners.get(requestId)?.sessionId ??
+      this.pendingDecisions.get(requestId)?.sessionId
     this.pendingDecisions.delete(requestId)
     this.approvalOwners.delete(requestId)
+    if (sessionId) this.removeBufferedApproval(sessionId, requestId)
     this.rememberBoundedSet(this.settledApprovals, requestId)
   }
 
@@ -594,12 +815,38 @@ export class RoutedApprovalCoordinator {
       this.pendingDecisions.delete(requestId)
     }
     this.approvalOwners.delete(requestId)
+    this.removeBufferedApproval(sessionId, requestId)
     this.rememberBoundedSet(this.cancelledApprovals, requestId)
     writeAppLog({
       event: 'approval_cancelled_routed',
       sessionId,
       metadata: { approvalId: requestId, stage: 'cancelled', reason }
     })
+  }
+
+  private bufferApproval(sessionId: string, requestId: string, request: unknown): void {
+    let entries = this.bufferedApprovals.get(sessionId)
+    if (!entries) {
+      entries = new Map()
+      this.bufferedApprovals.set(sessionId, entries)
+    }
+    // Keyed by approvalId so duplicate replays before listener attach collapse to one entry.
+    if (entries.has(requestId)) {
+      entries.set(requestId, request)
+      return
+    }
+    entries.set(requestId, request)
+    if (entries.size > APPROVAL_TRACKING_LIMIT) {
+      const oldest = entries.keys().next().value
+      if (oldest !== undefined) entries.delete(oldest)
+    }
+  }
+
+  private removeBufferedApproval(sessionId: string, requestId: string): void {
+    const entries = this.bufferedApprovals.get(sessionId)
+    if (!entries) return
+    entries.delete(requestId)
+    if (entries.size === 0) this.bufferedApprovals.delete(sessionId)
   }
 
   private rememberBoundedSet(target: Set<string>, value: string): void {
@@ -617,8 +864,10 @@ export class RoutedApprovalCoordinator {
     if (this.approvalOwners.size > APPROVAL_TRACKING_LIMIT) {
       const oldest = this.approvalOwners.keys().next().value
       if (oldest !== undefined) {
+        const evicted = this.approvalOwners.get(oldest)
         this.approvalOwners.delete(oldest)
         this.pendingDecisions.delete(oldest)
+        if (evicted) this.removeBufferedApproval(evicted.sessionId, oldest)
       }
     }
   }
@@ -641,7 +890,16 @@ export function createRoutedSink(input: {
   approvals: Map<string, Set<(value: unknown) => void>>
   onEvent?: (event: import('./event-types').PhiAgentEvent) => void
   onApproval?: (requestId: string | undefined, request: unknown) => boolean
+  deliverApproval?: (
+    requestId: string | undefined,
+    request: unknown,
+    listeners: Set<(value: unknown) => void> | undefined
+  ) => void
   onBeginReconnect?: () => number
+  onReconcileApprovals?: (
+    info: RoutedSessionReconnectInfo,
+    deliver?: (requestId: string, result: unknown) => Promise<ApprovalDeliveryOutcome>
+  ) => Promise<boolean>
   onReconnected?: (info: RoutedSessionReconnectInfo) => void
   onInterrupted?: (error: Error) => void
 }): RoutedSessionSink {
@@ -661,10 +919,18 @@ export function createRoutedSink(input: {
         request && typeof request === 'object' && 'requestId' in request
           ? String((request as { requestId: unknown }).requestId)
           : undefined
+      if (input.deliverApproval) {
+        input.deliverApproval(requestId, request, input.approvals.get(id))
+        return
+      }
       if (input.onApproval && !input.onApproval(requestId, request)) return
       observeRouted(input.approvals.get(id), request)
     },
     beginReconnect: () => (input.live() ? (input.onBeginReconnect?.() ?? 0) : 0),
+    reconcileApprovals: async (info, deliver) => {
+      if (!input.live()) return true
+      return (await input.onReconcileApprovals?.(info, deliver)) ?? true
+    },
     reconnected: (info) => {
       if (!input.live()) return
       input.onReconnected?.(info)

@@ -1,6 +1,10 @@
 import type { BrowserWindow, IpcMain, IpcMainInvokeEvent, WebContents } from 'electron'
 
 import { IPC } from '../../shared/ipcChannels'
+import {
+  sessionIdForOutsideGrantRequest,
+  waitForOutsideProjectGrantSync
+} from '../agent/outside-project-session-grants'
 
 export interface ToolIpcOptions {
   ipcMain: Pick<IpcMain, 'handle'>
@@ -34,9 +38,16 @@ export function registerToolIpc(options: ToolIpcOptions): void {
         typeof rawOptions === 'object' &&
         rawOptions !== null &&
         (rawOptions as { alwaysAllowInSession?: unknown }).alwaysAllowInSession === true
-      return alwaysAllowInSession
+      const resolved = alwaysAllowInSession
         ? resolveToolApproval(requestId, approved, event.sender, { alwaysAllowInSession: true })
         : resolveToolApproval(requestId, approved, event.sender)
+      if (resolved && approved && alwaysAllowInSession) {
+        const targetSessionId = sessionIdForOutsideGrantRequest(requestId)
+        if (targetSessionId) {
+          await waitForOutsideProjectGrantSync(targetSessionId)
+        }
+      }
+      return resolved
     }
   )
   ipcMain.handle(IPC.tool.showPending, (event) => {

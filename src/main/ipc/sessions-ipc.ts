@@ -328,10 +328,17 @@ export function registerSessionsIpc(options: SessionsIpcOptions): void {
       if (phiSessionId) {
         updateSessionManifest(phiSessionId, { permissionMode })
       }
-      void pushSessionToolPolicy(
+      await pushSessionToolPolicy(
         phiSessionId ?? identity.resolveSessionKeyAlias(state.getCurrentSessionKey()),
         phiSessionId ? undefined : { cwd: state.getCurrentCwd() }
-      )
+      ).catch((error) => {
+        writeAppLog({
+          level: 'warn',
+          event: 'session_tool_policy_push_failed',
+          ...(phiSessionId ? { sessionId: phiSessionId } : {}),
+          metadata: { reason: error instanceof Error ? error.message : String(error) }
+        })
+      })
       status.notifySessionChanged()
       return reads.getCurrentSessionPayload()
     }

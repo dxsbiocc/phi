@@ -2,6 +2,7 @@ import { statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { posix, win32 } from 'node:path'
 
+import { writeAppLog } from './app-logger'
 import {
   READ_ONLY_OUTSIDE_PROJECT_TOOLS,
   isBlockedDirectoryScope,
@@ -216,4 +217,104 @@ export class SessionOutsideProjectGrantStore {
   list(sessionId: string): string[] {
     return [...(this.grants.get(sessionId) ?? [])]
   }
+}
+
+export type OutsideProjectGrantListener = (sessionId: string) => void | Promise<void>
+
+export const sharedSessionOutsideProjectGrants = new SessionOutsideProjectGrantStore()
+const outsideProjectGrantListeners = new Set<OutsideProjectGrantListener>()
+const pendingOutsideGrantSyncs = new Map<string, Promise<void>>()
+const MAX_GRANT_REQUEST_MAPPINGS = 256
+const grantedSessionByRequestId = new Map<string, string>()
+
+export function clearSessionOutsideProjectGrants(sessionId: string): void {
+  sharedSessionOutsideProjectGrants.clearSession(sessionId)
+}
+
+export function listSessionOutsideProjectGrants(sessionId: string): string[] {
+  return sharedSessionOutsideProjectGrants.list(sessionId)
+}
+
+export function hasSessionOutsideProjectGrant(
+  sessionId: string,
+  toolName: string,
+  outsidePath: string,
+  cwd?: string
+): boolean {
+  return sharedSessionOutsideProjectGrants.isAllowed(sessionId, toolName, outsidePath, cwd)
+}
+
+export function onSessionOutsideProjectGrantChanged(
+  listener: OutsideProjectGrantListener
+): () => void {
+  outsideProjectGrantListeners.add(listener)
+  return () => {
+    outsideProjectGrantListeners.delete(listener)
+  }
+}
+
+export function sessionIdForOutsideGrantRequest(requestId: string): string | undefined {
+  const sessionId = grantedSessionByRequestId.get(requestId)
+  if (sessionId !== undefined) grantedSessionByRequestId.delete(requestId)
+  return sessionId
+}
+
+export async function waitForOutsideProjectGrantSync(sessionId?: string): Promise<void> {
+  if (sessionId) {
+    await pendingOutsideGrantSyncs.get(sessionId)
+    return
+  }
+  if (pendingOutsideGrantSyncs.size === 0) return
+  await Promise.allSettled([...pendingOutsideGrantSyncs.values()])
+}
+
+export function notifyOutsideProjectGrantChanged(
+  sessionId: string,
+  requestId?: string
+): Promise<void> {
+  if (requestId) {
+    grantedSessionByRequestId.delete(requestId)
+    grantedSessionByRequestId.set(requestId, sessionId)
+    if (grantedSessionByRequestId.size > MAX_GRANT_REQUEST_MAPPINGS) {
+      const oldest = grantedSessionByRequestId.keys().next().value
+      if (oldest !== undefined) grantedSessionByRequestId.delete(oldest)
+    }
+  }
+  const pending: Promise<unknown>[] = []
+  for (const listener of outsideProjectGrantListeners) {
+    try {
+      const result = listener(sessionId)
+      if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
+        pending.push(
+          Promise.resolve(result).catch((error) => {
+            writeAppLog({
+              level: 'warn',
+              event: 'outside_project_grant_policy_push_failed',
+              sessionId,
+              metadata: { reason: error instanceof Error ? error.message : String(error) }
+            })
+          })
+        )
+      }
+    } catch (error) {
+      writeAppLog({
+        level: 'warn',
+        event: 'outside_project_grant_policy_push_failed',
+        sessionId,
+        metadata: { reason: error instanceof Error ? error.message : String(error) }
+      })
+    }
+  }
+  if (pending.length === 0) return Promise.resolve()
+  const tracked = Promise.allSettled(pending).then(() => undefined)
+  pendingOutsideGrantSyncs.set(sessionId, tracked)
+  void tracked.finally(() => {
+    if (pendingOutsideGrantSyncs.get(sessionId) === tracked) {
+      pendingOutsideGrantSyncs.delete(sessionId)
+    }
+    if (requestId && grantedSessionByRequestId.get(requestId) === sessionId) {
+      grantedSessionByRequestId.delete(requestId)
+    }
+  })
+  return tracked
 }

@@ -186,7 +186,13 @@ export function registerProjectsIpc(options: ProjectsIpcOptions): void {
       }
     }
     options.projects.applyCurrentPermissionMode(id, project, permissionMode, updatedSessionKeys)
-    void pushProjectToolPolicy(id, project.workingDirectory)
+    await pushProjectToolPolicy(id, project.workingDirectory).catch((error) => {
+      writeAppLog({
+        level: 'warn',
+        event: 'project_tool_policy_push_failed',
+        metadata: { projectId: id, reason: error instanceof Error ? error.message : String(error) }
+      })
+    })
     return project
   })
   ipcMain.handle(

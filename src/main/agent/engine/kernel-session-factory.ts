@@ -53,6 +53,7 @@ import {
   buildKernelRuntimeReference,
   createSessionBinding,
   directKernelSessionFromParams,
+  enqueueEarlySessionEvent,
   engineError,
   errorFrom,
   kernelForkSourceParams,
@@ -463,9 +464,14 @@ export class KernelSessionFactory implements RoutedSessionFactory {
             ? { originSessionId: context.sessionId }
             : {}),
         ...(context.agentRunId ? { agentRunId: context.agentRunId } : {}),
-        ...(toolCallId ? { toolCallId } : {})
+        ...(toolCallId ? { toolCallId } : {}),
+        ...(context.frameId ? { frameId: context.frameId } : {})
       })
     })
+  }
+
+  get policySnapshotOptions(): Pick<KernelSessionFactoryOptions, 'buildPolicySnapshot'> {
+    return this.options
   }
 
   currentPolicyVersion(
@@ -959,7 +965,7 @@ export class KernelSessionFactory implements RoutedSessionFactory {
         if (oldest !== undefined) this.earlyEvents.delete(oldest)
       }
       const pending = this.earlyEvents.get(event.sessionId) ?? []
-      if (pending.length < 128) pending.push({ host, event, ...(payload ? { payload } : {}) })
+      enqueueEarlySessionEvent(pending, { host, event, ...(payload ? { payload } : {}) })
       this.earlyEvents.set(event.sessionId, pending)
       return
     }

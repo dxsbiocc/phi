@@ -21,6 +21,7 @@ import type {
   ThinkingLevel
 } from './types'
 import type { RuntimeAutoCompactionReceipt } from './types'
+import { writeAppLog } from '../app-logger'
 import {
   findPhiSessionById,
   listPhiSessions,
@@ -135,6 +136,11 @@ export interface RoutedSessionDriver {
     snapshot: ToolPolicySnapshot,
     rebuild?: () => ToolPolicySnapshot | undefined
   ): Promise<ToolPolicySetOutcome>
+  syncToolPolicyNow?(
+    snapshot?: ToolPolicySnapshot,
+    rebuild?: () => ToolPolicySnapshot | undefined
+  ): Promise<ToolPolicySetOutcome>
+  flushPendingPolicySync?(): Promise<void>
   respondToolApproval?(requestId: string, result: unknown): Promise<void | ApprovalDeliveryOutcome>
   abort(): Promise<WorkerSessionState>
   dispose(): Promise<void>
@@ -144,6 +150,10 @@ export interface RoutedSessionSink {
   state(state: WorkerSessionState): void
   approval?(request: unknown): void
   beginReconnect?(): number
+  reconcileApprovals?(
+    info: RoutedSessionReconnectInfo,
+    deliver?: (requestId: string, result: unknown) => Promise<ApprovalDeliveryOutcome>
+  ): Promise<boolean>
   reconnected?(info: RoutedSessionReconnectInfo): void
   interrupted?(error: Error): void
 }
@@ -294,7 +304,17 @@ export class SessionRoutingEngine implements PhiEngine {
       const snapshot = buildSnapshot(target)
       if (!snapshot) continue
       updates.push(
-        owner.driver.setToolPolicy(snapshot, () => buildSnapshot(target)).catch(() => undefined)
+        owner.driver
+          .setToolPolicy(snapshot, () => buildSnapshot(target))
+          .catch((error) => {
+            writeAppLog({
+              level: 'warn',
+              event: 'routed_session_policy_push_failed',
+              sessionId: logicalSessionId,
+              metadata: { reason: error instanceof Error ? error.message : String(error) }
+            })
+            return undefined
+          })
       )
     }
     if (updates.length > 0) await Promise.allSettled(updates)
@@ -375,7 +395,17 @@ export class SessionRoutingEngine implements PhiEngine {
     }
     const snapshot = rebuild(target)
     if (snapshot) {
-      await driver.setToolPolicy(snapshot, () => rebuild(target)).catch(() => undefined)
+      await driver
+        .setToolPolicy(snapshot, () => rebuild(target))
+        .catch((error) => {
+          writeAppLog({
+            level: 'warn',
+            event: 'routed_session_policy_flush_failed',
+            sessionId: logicalSessionId,
+            metadata: { reason: error instanceof Error ? error.message : String(error) }
+          })
+          return undefined
+        })
     }
   }
 
@@ -408,14 +438,22 @@ export class SessionRoutingEngine implements PhiEngine {
       states: this.statesById,
       approvals: this.approvalsById,
       onEvent: (event) => this.approvalCoordinator.onEvent(params.sessionId, event),
-      onApproval: (requestId) => this.approvalCoordinator.onApproval(params.sessionId, requestId),
+      deliverApproval: (requestId, request, listeners) =>
+        this.approvalCoordinator.deliverOrBufferApproval(
+          params.sessionId,
+          requestId,
+          request,
+          listeners
+        ),
       onBeginReconnect: () => this.approvalCoordinator.beginReconnect(params.sessionId),
+      onReconcileApprovals: (info, deliver) =>
+        this.approvalCoordinator.reconcileBeforePolicySync(params.sessionId, info, deliver),
       onReconnected: (info) => this.approvalCoordinator.onReconnected(params.sessionId, info),
       onInterrupted: () =>
         this.approvalCoordinator.cancelSessionPendingDecisions(
           params.sessionId,
           'host_interrupted',
-          { cancelOpenOwners: true }
+          { cancelOpenOwners: true, retireInsteadOfCancel: true }
         )
     })
     try {
@@ -733,6 +771,7 @@ export class SessionRoutingEngine implements PhiEngine {
       const detach = this.legacy.events.onToolApproval(id, (request) => {
         if (this.auxiliarySessions.has(id)) listener(request)
       })
+      this.approvalCoordinator.flushBufferedApprovals(id, listener)
       return () => {
         entries.delete(listener)
         if (!entries.size) this.approvalsById.delete(id)

@@ -47,23 +47,27 @@ export function jsonSafeResourceSnapshot<T>(value: T): T {
 export interface KernelRpcTimeouts {
   /** Short budget for control and recovery RPCs (subscribe, snapshot, approval, abort, etc.). */
   readonly controlMs?: number
-  /** Medium budget for session open/create/adopt/fork/compact and prompt acceptance. */
+  /** Medium budget for session open/create/adopt/fork and prompt acceptance. */
   readonly sessionLifecycleMs?: number
+  /** Extended budget for context compaction (large-context LLM summarization). */
+  readonly compactMs?: number
 }
 
 export const DEFAULT_KERNEL_RPC_TIMEOUTS: Required<KernelRpcTimeouts> = {
   controlMs: 20_000,
-  sessionLifecycleMs: 90_000
+  sessionLifecycleMs: 90_000,
+  compactMs: 300_000
 }
 
 const LONG_WAIT_RPC_METHODS = new Set<string>(['agentRuns.wait'])
+
+const COMPACT_RPC_METHODS = new Set<string>(['session.compact'])
 
 const SESSION_LIFECYCLE_RPC_METHODS = new Set<string>([
   'session.create',
   'session.open',
   'session.adopt',
   'session.fork',
-  'session.compact',
   'session.prompt',
   'resources.reload'
 ])
@@ -79,23 +83,50 @@ export function resolveKernelRpcTimeouts(
     sessionLifecycleMs: POSITIVE_TIMEOUT(
       overrides?.sessionLifecycleMs,
       DEFAULT_KERNEL_RPC_TIMEOUTS.sessionLifecycleMs
-    )
+    ),
+    compactMs: POSITIVE_TIMEOUT(overrides?.compactMs, DEFAULT_KERNEL_RPC_TIMEOUTS.compactMs)
   }
 }
 
 /**
  * Tiered machine RPC budgets by method category:
  * - Explicit long-wait RPCs (`agentRuns.wait`) return `undefined` (governed by params/signal).
- * - Session lifecycle / compaction / prompt acceptance use the medium lifecycle budget.
+ * - Context compaction (`session.compact`) uses the extended compaction budget (`compactMs`).
+ * - Session lifecycle / prompt acceptance use the medium lifecycle budget.
  * - Control and recovery RPCs (`events.subscribe`, `session.snapshot`, `approval.respond`, etc.)
  *   use the short control budget.
  */
+export function isApprovalLifecycleKernelEvent(event: KernelEventFrame): boolean {
+  return event.type === 'approval.requested' || event.type === 'interaction.cancelled'
+}
+
+/**
+ * Buffers an early event before a session binding is registered. Ordinary noisy events stop at
+ * `limit`, while approval lifecycle events (`approval.requested`, `interaction.cancelled`) are
+ * never dropped (evicting the oldest non-approval event first when full).
+ */
+export function enqueueEarlySessionEvent<T extends { readonly event: KernelEventFrame }>(
+  pending: T[],
+  entry: T,
+  limit = 128
+): void {
+  if (pending.length < limit) {
+    pending.push(entry)
+    return
+  }
+  if (!isApprovalLifecycleKernelEvent(entry.event)) return
+  const evictIndex = pending.findIndex((item) => !isApprovalLifecycleKernelEvent(item.event))
+  if (evictIndex >= 0) pending.splice(evictIndex, 1)
+  pending.push(entry)
+}
+
 export function kernelRpcTimeoutMs(
   method: string,
   overrides?: KernelRpcTimeouts
 ): number | undefined {
   if (LONG_WAIT_RPC_METHODS.has(method)) return undefined
   const timeouts = resolveKernelRpcTimeouts(overrides)
+  if (COMPACT_RPC_METHODS.has(method)) return timeouts.compactMs
   if (SESSION_LIFECYCLE_RPC_METHODS.has(method)) return timeouts.sessionLifecycleMs
   return timeouts.controlMs
 }
@@ -109,7 +140,7 @@ export function kernelRequestOptions(
   return timeoutMs === undefined && signal === undefined ? undefined : { timeoutMs, signal }
 }
 
-export const DEFAULT_SNAPSHOT_BUSY_RETRY_BACKOFF_MS: readonly number[] = [50, 100, 200]
+export const DEFAULT_SNAPSHOT_BUSY_RETRY_BACKOFF_MS: readonly number[] = [50, 100, 200, 400, 800]
 
 export function isSessionBusyError(error: unknown): boolean {
   return (
@@ -431,6 +462,7 @@ export type SessionBinding = {
   enabledSkillNames?: string[]
   streamingAccumulator?: StreamingMessageAccumulator
   onInterrupt?: (error: Error) => void
+  onPolicySynced?: (version: number) => void
 }
 
 export type PendingRun = {

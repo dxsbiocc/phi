@@ -11,11 +11,25 @@ import {
 import { writeAppLog } from './app-logger'
 import type { InlineExtension } from './runtime/runtime-adapter'
 import {
+  clearSessionOutsideProjectGrants,
   describeOutsideProjectApproval,
+  hasSessionOutsideProjectGrant,
   inferOutsideProjectDirectoryScope,
-  SessionOutsideProjectGrantStore,
+  listSessionOutsideProjectGrants,
+  notifyOutsideProjectGrantChanged,
+  onSessionOutsideProjectGrantChanged,
+  sharedSessionOutsideProjectGrants,
+  waitForOutsideProjectGrantSync,
   type OutsideProjectApprovalMetadata
 } from './outside-project-session-grants'
+
+export {
+  clearSessionOutsideProjectGrants,
+  hasSessionOutsideProjectGrant,
+  listSessionOutsideProjectGrants,
+  onSessionOutsideProjectGrantChanged,
+  waitForOutsideProjectGrantSync
+}
 
 export interface ToolApprovalResponseOptions {
   alwaysAllowInSession?: boolean
@@ -109,44 +123,7 @@ interface ApprovalDecision {
 }
 
 const pendingApprovals = new Map<string, PendingApproval>()
-const sessionOutsideProjectGrants = new SessionOutsideProjectGrantStore()
-const outsideProjectGrantListeners = new Set<(sessionId: string) => void>()
-
-export function clearSessionOutsideProjectGrants(sessionId: string): void {
-  sessionOutsideProjectGrants.clearSession(sessionId)
-}
-
-export function listSessionOutsideProjectGrants(sessionId: string): string[] {
-  return sessionOutsideProjectGrants.list(sessionId)
-}
-
-export function onSessionOutsideProjectGrantChanged(
-  listener: (sessionId: string) => void
-): () => void {
-  outsideProjectGrantListeners.add(listener)
-  return () => {
-    outsideProjectGrantListeners.delete(listener)
-  }
-}
-
-function notifyOutsideProjectGrantChanged(sessionId: string): void {
-  for (const listener of outsideProjectGrantListeners) {
-    try {
-      listener(sessionId)
-    } catch {
-      // Policy publisher observers must never fail an approval resolution.
-    }
-  }
-}
-
-export function hasSessionOutsideProjectGrant(
-  sessionId: string,
-  toolName: string,
-  outsidePath: string,
-  cwd?: string
-): boolean {
-  return sessionOutsideProjectGrants.isAllowed(sessionId, toolName, outsidePath, cwd)
-}
+const sessionOutsideProjectGrants = sharedSessionOutsideProjectGrants
 
 // Without the instruction models retry the denied action or route around it.
 export const TOOL_DENIED_REASON =
@@ -322,10 +299,14 @@ export function resolveToolApproval(
     approved,
     options
   )
+  if (grantedSessionId) {
+    // Trigger policy push BEFORE settling pending approvals so downstream `approval.respond`
+    // and tool continuation await the updated outside-project grant on the kernel.
+    void notifyOutsideProjectGrantChanged(grantedSessionId, requestId)
+  }
   pending.settle({ approved, cancelled: false })
   if (grantedSessionId) {
     autoApproveMatchingOutsideProjectPendings(grantedSessionId, responder)
-    notifyOutsideProjectGrantChanged(grantedSessionId)
   }
   return true
 }
@@ -600,6 +581,9 @@ export async function requestRuntimeToolApproval(
   )
     return 'approved'
   const decision = await waitForApproval(normalizeRuntimeRequest(request), getWindow(), [signal])
+  if (decision.approved) {
+    await waitForOutsideProjectGrantSync(request.sessionId)
+  }
   return decision.cancelled ? 'cancelled' : decision.approved ? 'approved' : 'denied'
 }
 
@@ -657,6 +641,48 @@ function eventPolicyMetadata(event: unknown): {
 }
 
 /**
+ * Verified read-only Phi custom tools (`approval: 'read'`) used by the legacy `protocolMinor < 5`
+ * local fallback so fail-closed `decideToolPolicy` does not spuriously prompt on known read-only
+ * Phi tools while still failing closed on unknown or mutating tools.
+ */
+const LEGACY_PHI_READ_ONLY_TOOL_CLASSIFICATIONS: Readonly<Record<string, ToolClassification>> =
+  Object.freeze({
+    agent_status: 'read',
+    agent_steer: 'read',
+    agent_stop: 'read',
+    agent_wait: 'read',
+    ask_user_question: 'read',
+    browser: 'read',
+    capability_activate: 'read',
+    capability_install: 'read',
+    capability_search: 'read',
+    check_environment: 'read',
+    enter_plan_mode: 'read',
+    env_build: 'read',
+    env_diagnose: 'read',
+    env_request: 'read',
+    env_setup_wsl: 'read',
+    inspect_dataset: 'read',
+    learn: 'read',
+    lib_audit: 'read',
+    lib_find: 'read',
+    lib_list: 'read',
+    notebook_list: 'read',
+    notebook_read: 'read',
+    palette_suggest: 'read',
+    phi_decide: 'read',
+    present_files: 'read',
+    propose_plan_steps: 'read',
+    render_blocks: 'read',
+    resource_search: 'read',
+    retry_plan_step: 'read',
+    wrapper_inspect: 'read',
+    wrapper_search: 'read',
+    wrapper_status: 'read',
+    wrapper_wait: 'read'
+  })
+
+/**
  * @deprecated Legacy fallback for kernels with `protocolMinor < 5` (or direct local unit tests).
  * Delegates to the shared pure `decideToolPolicy` engine so Local and SSH evaluate identical rules.
  * Remove once the minimum supported kernel protocol minor is >= 5.
@@ -672,6 +698,7 @@ function evaluateLegacyLocalPolicy(input: {
   const { event, classified, shouldGate, outsideProject, sessionId, cwd } = input
   const toolClassifications: Record<string, ToolClassification> = {
     ...BUILTIN_READ_ONLY_TOOL_CLASSIFICATIONS,
+    ...LEGACY_PHI_READ_ONLY_TOOL_CLASSIFICATIONS,
     ...(classified ? { [event.toolName]: classified } : {})
   }
   const grantDirs = sessionId ? sessionOutsideProjectGrants.list(sessionId) : []
@@ -905,6 +932,9 @@ export function createApprovalExtension(
         }
         options.onApprovalRequested?.(request)
         const decision = await waitForApproval(request, window, [options.signal, ctx.signal])
+        if (decision.approved && request.sessionId) {
+          await waitForOutsideProjectGrantSync(request.sessionId)
+        }
         if (decision.cancelled) {
           ;(ctx as { markCancelled?: () => void }).markCancelled?.()
           const cancelledByUserStop =

@@ -5,10 +5,15 @@ import {
 import type { ToolPolicySnapshot } from '../../../shared/tool-policy'
 import { sharedDesktopMcpApprovalGate } from './kernel-host/desktop-mcp-approval-gate'
 import type { PhiSessionCreateParams } from './types'
+import type { ApprovalDeliveryOutcome } from './session-routing-engine'
 import {
+  KernelEngineError,
+  engineError,
+  isKernelRpcTimeoutError,
   jsonSafeResourceSnapshot,
   kernelRequestOptions,
   record,
+  type KernelRpcTimeouts,
   type KernelSessionClient,
   type KernelSessionFactoryOptions
 } from './kernel-session-support'
@@ -84,6 +89,7 @@ export async function pushPolicySnapshotWithRetry(input: {
   >
   readonly initialSnapshot?: ToolPolicySnapshot
   readonly rebuildSnapshot?: () => ToolPolicySnapshot | undefined
+  readonly beforeSend?: () => Promise<boolean | void>
   readonly signal?: AbortSignal
 }): Promise<{ accepted: boolean; version: number; resolvedApprovalIds?: string[] }> {
   const {
@@ -93,6 +99,7 @@ export async function pushPolicySnapshotWithRetry(input: {
     params,
     protocolMinor,
     factoryOptions,
+    beforeSend,
     signal
   } = input
   if (protocolMinor < TOOL_POLICY_SNAPSHOT_PROTOCOL_MINOR) {
@@ -109,8 +116,11 @@ export async function pushPolicySnapshotWithRetry(input: {
   if (!firstSnapshot) return { accepted: false, version: 0 }
   const send = async (
     snapshot: ToolPolicySnapshot
-  ): Promise<{ accepted: boolean; version: number; resolvedApprovalIds?: string[] }> =>
-    parseToolPolicySetOutcome(
+  ): Promise<{ accepted: boolean; version: number; resolvedApprovalIds?: string[] }> => {
+    if (beforeSend && (await beforeSend()) === false) {
+      return { accepted: false, version: 0 }
+    }
+    return parseToolPolicySetOutcome(
       await client.request(
         'session.policy.set',
         { snapshot: serializePolicySnapshot(snapshot) },
@@ -118,6 +128,7 @@ export async function pushPolicySnapshotWithRetry(input: {
         kernelRequestOptions('session.policy.set', factoryOptions.rpcTimeouts, signal)
       )
     )
+  }
   const firstOutcome = await send(firstSnapshot)
   if (firstOutcome.accepted || firstOutcome.version < firstSnapshot.version) {
     return firstOutcome
@@ -219,4 +230,137 @@ export async function reconcileInitialPolicySnapshot(input: {
     initialSnapshot: candidate,
     signal
   })
+}
+
+export function buildApprovalRespondPayload(
+  requestId: string,
+  result: unknown
+): Record<string, JsonValue> {
+  const blocked =
+    result && typeof result === 'object' && (result as { block?: unknown }).block === true
+  const reason =
+    blocked && typeof (result as { reason?: unknown }).reason === 'string'
+      ? (result as { reason: string }).reason
+      : undefined
+  return {
+    approvalId: requestId,
+    decision: blocked ? 'denied' : 'approved',
+    ...(reason ? { reason } : {})
+  }
+}
+
+const TRANSIENT_SOCKET_ERROR_CODES = new Set<string>([
+  'EPIPE',
+  'ECONNRESET',
+  'ECONNABORTED',
+  'ETIMEDOUT',
+  'ENOTCONN',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'ERR_IPC_CHANNEL_CLOSED',
+  'ERR_SOCKET_CLOSED',
+  'ERR_STREAM_DESTROYED',
+  'ERR_STREAM_WRITE_AFTER_END'
+])
+
+const TRANSIENT_TRANSPORT_MESSAGE_RE =
+  /\b(?:kernel\s+(?:stdio\s+)?)?(?:transport|client)\s+(?:is\s+)?closed\b|transport closed|connection closed|not connected|broken pipe|socket hang up|channel closed|\b(?:EPIPE|ECONNRESET|ECONNABORTED|ETIMEDOUT|ENOTCONN|ERR_IPC_CHANNEL_CLOSED|ERR_SOCKET_CLOSED|ERR_STREAM_DESTROYED|ERR_STREAM_WRITE_AFTER_END)\b/i
+
+function hasTransientTransportErrorCode(error: unknown): boolean {
+  let current: unknown = error
+  for (let depth = 0; depth < 4; depth += 1) {
+    if (!current || typeof current !== 'object') return false
+    const code = Reflect.get(current, 'code')
+    if (typeof code === 'string' && TRANSIENT_SOCKET_ERROR_CODES.has(code)) {
+      return true
+    }
+    current = Reflect.get(current, 'cause')
+  }
+  return false
+}
+
+export function isTransientTransportError(error: unknown): boolean {
+  return (
+    hasTransientTransportErrorCode(error) ||
+    (error instanceof Error && TRANSIENT_TRANSPORT_MESSAGE_RE.test(error.message))
+  )
+}
+
+const TERMINAL_APPROVAL_ERROR_CODES = new Set(['CANCELLED', 'DUPLICATE_REQUEST', 'INVALID_PARAMS'])
+const TRANSIENT_APPROVAL_ERROR_CODES = new Set(['STALE_GENERATION', 'NOT_CONTROLLER'])
+
+export function classifyKernelApprovalDeliveryError(
+  error: unknown,
+  options: {
+    readonly isSessionInactive: boolean
+    readonly isClientCurrent: boolean
+  }
+): ApprovalDeliveryOutcome | undefined {
+  if (options.isSessionInactive) {
+    return { status: 'terminal', code: 'CANCELLED', reason: 'session_disposed_or_interrupted' }
+  }
+  if (error instanceof KernelEngineError) {
+    if (TERMINAL_APPROVAL_ERROR_CODES.has(error.code)) {
+      return { status: 'terminal', code: error.code, reason: error.message }
+    }
+    if (
+      TRANSIENT_APPROVAL_ERROR_CODES.has(error.code) ||
+      isKernelRpcTimeoutError(error) ||
+      isTransientTransportError(error)
+    ) {
+      return { status: 'transient', reason: error.message }
+    }
+  }
+  if (!options.isClientCurrent) {
+    return {
+      status: 'transient',
+      reason: error instanceof Error ? error.message : 'Kernel connection changed.'
+    }
+  }
+  if (isTransientTransportError(error)) {
+    return {
+      status: 'transient',
+      reason: error instanceof Error ? error.message : String(error)
+    }
+  }
+  return undefined
+}
+
+export async function deliverApprovalResponseOnClient(input: {
+  readonly client: KernelSessionClient
+  readonly kernelSessionId: string
+  readonly requestId: string
+  readonly result: unknown
+  readonly isSessionInactive: () => boolean
+  readonly isClientCurrent: () => boolean
+  readonly onTimeout?: () => void
+  readonly rpcTimeouts?: KernelRpcTimeouts
+  readonly signal?: AbortSignal
+}): Promise<ApprovalDeliveryOutcome> {
+  if (input.isSessionInactive()) {
+    return { status: 'terminal', code: 'CANCELLED', reason: 'session_disposed_or_interrupted' }
+  }
+  if (!input.isClientCurrent()) {
+    return { status: 'transient', reason: 'Kernel transport is not connected.' }
+  }
+  try {
+    await input.client.request(
+      'approval.respond',
+      buildApprovalRespondPayload(input.requestId, input.result),
+      { sessionId: input.kernelSessionId },
+      kernelRequestOptions('approval.respond', input.rpcTimeouts, input.signal)
+    )
+    return { status: 'confirmed' }
+  } catch (error) {
+    const normalized = engineError(error)
+    if (isKernelRpcTimeoutError(normalized) && input.isClientCurrent()) {
+      input.onTimeout?.()
+    }
+    const outcome = classifyKernelApprovalDeliveryError(normalized, {
+      isSessionInactive: input.isSessionInactive(),
+      isClientCurrent: input.isClientCurrent()
+    })
+    if (outcome) return outcome
+    throw normalized
+  }
 }

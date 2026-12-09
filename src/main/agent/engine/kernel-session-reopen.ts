@@ -5,6 +5,7 @@ import {
 import { discoverLocalEnabledSkillNames } from '../remote-kernel-skills'
 import type { KernelExecutionHost } from './kernel-execution-host'
 import {
+  deliverApprovalResponseOnClient,
   pushPolicySnapshotWithRetry,
   resolvePolicySnapshotForKernel
 } from './kernel-session-policy'
@@ -120,17 +121,32 @@ async function reopenSessionFull(input: {
   readonly client: KernelSessionClient
   readonly connection: KernelSessionConnection | undefined
   readonly binding: SessionBinding
+  readonly includePolicySnapshot: boolean
   readonly protocolMinor: number
   readonly signal: AbortSignal | undefined
   readonly factoryOptions: KernelSessionFactoryOptions
 }): Promise<{ readonly snapshot: JsonValue; readonly maxWaiterSeq: number }> {
-  const { host, client, connection, binding, protocolMinor, signal, factoryOptions } = input
+  const {
+    host,
+    client,
+    connection,
+    binding,
+    includePolicySnapshot,
+    protocolMinor,
+    signal,
+    factoryOptions
+  } = input
   assertRecoveryClient(host, client, signal)
-  const policySnapshot = resolvePolicySnapshotForKernel(protocolMinor, factoryOptions, {
-    logicalSessionId: binding.logicalSessionId,
-    kernelSessionId: binding.kernelSessionId,
-    params: binding.params
-  })
+  // On same-instance reconnect, omit `policySnapshot` from `session.open` so deferred
+  // `approval.respond` decisions settle BEFORE `syncReconnectedPolicySnapshot` sends
+  // `session.policy.set`. Fresh/restarted kernel instances attach it directly on open.
+  const policySnapshot = includePolicySnapshot
+    ? resolvePolicySnapshotForKernel(protocolMinor, factoryOptions, {
+        logicalSessionId: binding.logicalSessionId,
+        kernelSessionId: binding.kernelSessionId,
+        params: binding.params
+      })
+    : undefined
   const result = record(
     await client.request(
       'session.open',
@@ -225,6 +241,7 @@ async function fetchBindingSnapshot(input: {
     client,
     connection,
     binding,
+    includePolicySnapshot: !sameInstance,
     protocolMinor,
     signal,
     factoryOptions
@@ -237,22 +254,92 @@ async function syncReconnectedPolicySnapshot(input: {
   readonly client: KernelSessionClient
   readonly binding: SessionBinding
   readonly protocolMinor: number
+  readonly beforeSend?: () => Promise<boolean | void>
   readonly signal: AbortSignal | undefined
   readonly factoryOptions: KernelSessionFactoryOptions
 }): Promise<boolean> {
-  const { host, client, binding, protocolMinor, signal, factoryOptions } = input
+  const { host, client, binding, protocolMinor, beforeSend, signal, factoryOptions } = input
   if (protocolMinor < TOOL_POLICY_SNAPSHOT_PROTOCOL_MINOR) return true
-  await pushPolicySnapshotWithRetry({
+  const outcome = await pushPolicySnapshotWithRetry({
     client,
     kernelSessionId: binding.kernelSessionId,
     logicalSessionId: binding.logicalSessionId,
     params: binding.params,
     protocolMinor,
     factoryOptions,
+    ...(beforeSend ? { beforeSend } : {}),
     signal
   })
   assertRecoveryClient(host, client, signal)
+  if (outcome.accepted && outcome.version > 0) {
+    binding.onPolicySynced?.(outcome.version)
+  }
   return !binding.disposed
+}
+
+async function reconcileReconnectedApprovals(input: {
+  readonly host: KernelExecutionHost
+  readonly client: KernelSessionClient
+  readonly binding: SessionBinding
+  readonly snapshot: JsonValue
+  readonly sameInstance: boolean
+  readonly kernelInstanceId: string | undefined
+  readonly protocolMinor: number
+  readonly snapshotEpoch: number | undefined
+  readonly signal: AbortSignal | undefined
+  readonly factoryOptions: KernelSessionFactoryOptions
+}): Promise<boolean> {
+  const {
+    host,
+    client,
+    binding,
+    snapshot,
+    sameInstance,
+    kernelInstanceId,
+    protocolMinor,
+    snapshotEpoch,
+    signal,
+    factoryOptions
+  } = input
+  if (!sameInstance || !binding.sink.reconcileApprovals) return true
+  const snapshotRecord = record(snapshot)
+  const pendingApprovalIds = Array.isArray(snapshotRecord?.pendingApprovalIds)
+    ? snapshotRecord.pendingApprovalIds.filter(
+        (id): id is string => typeof id === 'string' && id.length > 0
+      )
+    : undefined
+  // On same-instance reconnect, deliver and settle deferred approval responses (especially
+  // `denied`) BEFORE `session.policy.set` pushes any updated mode (`auto`/`full`) so a
+  // policy update can never auto-approve a tool call the user already denied while offline.
+  const settled = await binding.sink.reconcileApprovals(
+    {
+      sameInstance,
+      ...(kernelInstanceId ? { kernelInstanceId } : {}),
+      protocolMinor,
+      ...(pendingApprovalIds ? { pendingApprovalIds } : {}),
+      ...(snapshotEpoch !== undefined ? { snapshotEpoch } : {})
+    },
+    (requestId, result) =>
+      deliverApprovalResponseOnClient({
+        client,
+        kernelSessionId: binding.kernelSessionId,
+        requestId,
+        result,
+        isSessionInactive: () => binding.disposed,
+        isClientCurrent: () => host.isCurrent(client),
+        rpcTimeouts: factoryOptions.rpcTimeouts,
+        signal
+      })
+  )
+  assertRecoveryClient(host, client, signal)
+  if (binding.disposed) return false
+  if (!settled) {
+    throw new KernelEngineError(
+      'INTERNAL',
+      'Pending approval reconciliation did not settle before policy sync.'
+    )
+  }
+  return true
 }
 
 export async function reopenHostSessionsForFactory(input: {
@@ -298,19 +385,36 @@ export async function reopenHostSessionsForFactory(input: {
       lostBindings.push(binding)
       continue
     }
+    const { snapshot, maxWaiterSeq } = fetched
+    const ensureApprovalsSettled = (): Promise<boolean> =>
+      reconcileReconnectedApprovals({
+        host,
+        client,
+        binding,
+        snapshot,
+        sameInstance,
+        kernelInstanceId,
+        protocolMinor,
+        snapshotEpoch,
+        signal,
+        factoryOptions
+      })
+    if (!(await ensureApprovalsSettled())) {
+      continue
+    }
     if (
       !(await syncReconnectedPolicySnapshot({
         host,
         client,
         binding,
         protocolMinor,
+        ...(sameInstance ? { beforeSend: ensureApprovalsSettled } : {}),
         signal,
         factoryOptions
       }))
     ) {
       continue
     }
-    const { snapshot, maxWaiterSeq } = fetched
     const state = stateFromKernel(snapshot, binding)
     reopened.push({
       binding,

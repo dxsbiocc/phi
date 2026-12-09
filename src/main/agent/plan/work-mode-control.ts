@@ -178,9 +178,9 @@ export function createWorkModeControl<TCurrent extends WorkModeCurrent, TRecord>
       } else if (permissionModeChanged) {
         const cwd = deps.state.getCurrentCwd()
         if (deps.pushSessionPolicy) {
-          void Promise.resolve(deps.pushSessionPolicy(sessionId, cwd)).catch(() => undefined)
+          await Promise.resolve(deps.pushSessionPolicy(sessionId, cwd)).catch(() => undefined)
         } else {
-          void import('../session/session-policy-snapshot')
+          await import('../session/session-policy-snapshot')
             .then(({ pushSessionToolPolicy }) => pushSessionToolPolicy(sessionId))
             .catch(() => undefined)
         }
