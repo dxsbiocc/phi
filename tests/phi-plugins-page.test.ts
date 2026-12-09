@@ -391,7 +391,11 @@ test('plugin detail contains management, components, environment state and sourc
   assert.match(markup, /Approval: Read-only/)
   assert.match(markup, /Approval: Write/)
   assert.match(markup, /Needs repair/)
-  assert.match(markup, /Not built/)
+  assert.match(markup, />Repair</)
+  assert.match(markup, />Delete</)
+  assert.match(markup, />Build</)
+  assert.doesNotMatch(markup, />Not built</)
+  assert.doesNotMatch(markup, /Private to plugin/)
   assert.match(markup, /\/plugins\/visualization\/1\.2\.0/)
   assert.match(markup, /Uninstall/)
 })
@@ -628,6 +632,7 @@ test('plugin detail shows builtin and private environments in ready, absent and 
       pluginEnvironmentStatus({
         name: 'phi-python',
         ref: 'phi:python@1',
+        envId: 'phi-python-0123456789ab',
         description: '运行办公文档脚本。',
         scope: 'builtin',
         skillNames: ['xlsx', 'docx'],
@@ -673,13 +678,15 @@ test('plugin detail shows builtin and private environments in ready, absent and 
   assert.match(markup, /Built-in Python Environment · phi-python/)
   assert.match(markup, /Built-in R Environment · phi-r/)
   assert.match(markup, /Shared with other built-in skills/)
-  assert.match(markup, /Private to plugin/)
+  assert.doesNotMatch(markup, /Private to plugin/)
   assert.match(markup, /Used by skills: xlsx, docx/)
   assert.match(markup, /Used by agents: Visualization/)
   assert.match(markup, /skill docx declares no environment/)
   assert.match(markup, /运行办公文档脚本/)
   assert.match(markup, /Ready/)
-  assert.match(markup, /Not built/)
+  assert.match(markup, />Rebuild</)
+  assert.match(markup, />Delete</)
+  assert.doesNotMatch(markup, />Not built</)
   assert.match(markup, /Building/)
   assert.match(markup, /Review estimate and build/)
 })

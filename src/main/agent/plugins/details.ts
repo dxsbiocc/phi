@@ -69,16 +69,26 @@ function agentDetails(agents: readonly PhiAgentDefinition[]): PhiPluginAgentDeta
     .sort(byName)
 }
 
+function skillEnvironmentUsage(
+  skill: ValidatedSkill
+): { ref: string; warnings: string[] } | undefined {
+  const hasDeclaredEnvironment =
+    typeof skill.phi?.environment === 'string' && skill.phi.environment.length > 0
+  const hasScripts = (skill.phi?.scripts?.length ?? 0) > 0
+  if (!hasDeclaredEnvironment && !hasScripts) return undefined
+  return resolveSkillEnvironment(skill)
+}
+
 function skillDetails(plugin: LoadedPlugin, options: DetailOptions): PhiPluginSkillDetail[] {
   return plugin.skills
     .map((skill) => {
-      const environment = resolveSkillEnvironment(skill)
+      const environment = skillEnvironmentUsage(skill)
       return {
         name: identifier(skill.name),
         description: description(skill.description),
         enabled: plugin.enabled && (options.isSkillEnabled?.(skill.name) ?? true),
-        environmentRef: environmentRef(environment.ref),
-        ...(environment.warnings[0]
+        ...(environment ? { environmentRef: environmentRef(environment.ref) } : {}),
+        ...(environment?.warnings[0]
           ? {
               environmentWarning: bounded(
                 environment.warnings[0],
@@ -186,7 +196,8 @@ function addSkillEnvironments(
   plugin: LoadedPlugin
 ): void {
   for (const skill of plugin.skills) {
-    const resolved = resolveSkillEnvironment(skill)
+    const resolved = skillEnvironmentUsage(skill)
+    if (!resolved) continue
     const entry = environmentEntry(environments, plugin, resolved.ref, skill)
     entry.skillNames.add(identifier(skill.name))
     for (const warning of resolved.warnings) {

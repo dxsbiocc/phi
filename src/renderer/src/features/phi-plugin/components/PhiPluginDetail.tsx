@@ -77,10 +77,14 @@ export function PhiPluginDetail({
     pluginId: string
     environment: PhiPluginEnvironmentStatus
   } | null>(null)
+  const [pendingRemoveState, setPendingRemove] = useState<{
+    pluginId: string
+    environment: PhiPluginEnvironmentStatus
+  } | null>(null)
   const [busyEnvironmentState, setBusyEnvironment] = useState<{
     pluginId: string
     envId: string
-    kind: 'build' | 'rebuild'
+    kind: 'build' | 'rebuild' | 'remove'
   } | null>(null)
   const [environmentErrorState, setEnvironmentActionError] = useState<{
     pluginId: string
@@ -90,6 +94,10 @@ export function PhiPluginDetail({
   const pendingBuild =
     pendingBuildState && pendingBuildState.pluginId === plugin?.id
       ? pendingBuildState.environment
+      : null
+  const pendingRemove =
+    pendingRemoveState && pendingRemoveState.pluginId === plugin?.id
+      ? pendingRemoveState.environment
       : null
   const busyEnvironment =
     busyEnvironmentState && busyEnvironmentState.pluginId === plugin?.id
@@ -151,6 +159,30 @@ export function PhiPluginDetail({
         pluginId: plugin.id,
         message: pluginCopy.rebuildFailed(errorMessage(cause))
       })
+    } finally {
+      setBusyEnvironment(null)
+    }
+  }
+
+  async function confirmRemoveEnvironment(): Promise<void> {
+    const envId = pendingRemove?.envId
+    if (!plugin || !envId) return
+    setEnvironmentActionError(null)
+    setBusyEnvironment({
+      pluginId: plugin.id,
+      envId,
+      kind: 'remove'
+    })
+    try {
+      await window.api.removeManagedEnvironment(envId, { force: true })
+      setPendingRemove(null)
+      await onRefresh()
+    } catch (cause) {
+      setEnvironmentActionError({
+        pluginId: plugin.id,
+        message: pluginCopy.removeFailed(errorMessage(cause))
+      })
+      setPendingRemove(null)
     } finally {
       setBusyEnvironment(null)
     }
@@ -332,6 +364,9 @@ export function PhiPluginDetail({
                     onDismissError={() => setEnvironmentActionError(null)}
                     onBuild={(environment) => setPendingBuild({ pluginId: plugin.id, environment })}
                     onRebuild={(environment) => void rebuildEnvironment(environment)}
+                    onRemove={(environment) =>
+                      setPendingRemove({ pluginId: plugin.id, environment })
+                    }
                   />
 
                   <Divider />
@@ -415,6 +450,43 @@ export function PhiPluginDetail({
         onClose={() => setPendingBuild(null)}
         onConfirm={() => void confirmBuild()}
       />
+      <ConfirmationDialog
+        open={pendingRemove !== null}
+        onClose={busyEnvironment ? undefined : () => setPendingRemove(null)}
+        data-phi-plugin-environment-remove-dialog="true"
+      >
+        <DialogTitle>
+          {pluginCopy.removeEnvironmentTitle(pendingRemove?.name ?? pendingRemove?.ref ?? '')}
+        </DialogTitle>
+        <DialogContent>
+          <Stack spacing={1}>
+            <DialogContentText>{pluginCopy.removeEnvironmentDescription}</DialogContentText>
+            {pendingRemove ? (
+              <Typography
+                component="code"
+                variant="caption"
+                sx={{ fontFamily: 'var(--font-mono)' }}
+              >
+                {pendingRemove.ref}
+              </Typography>
+            ) : null}
+          </Stack>
+        </DialogContent>
+        <DialogActions>
+          <Button disabled={Boolean(busyEnvironment)} onClick={() => setPendingRemove(null)}>
+            {resourceUi.cancel}
+          </Button>
+          <Button
+            color="error"
+            variant="contained"
+            disabled={Boolean(busyEnvironment)}
+            startIcon={busyEnvironment ? <CircularProgress size={14} color="inherit" /> : undefined}
+            onClick={() => void confirmRemoveEnvironment()}
+          >
+            {busyEnvironment ? pluginCopy.removing : pluginCopy.deleteEnvironment}
+          </Button>
+        </DialogActions>
+      </ConfirmationDialog>
     </Box>
   )
 }

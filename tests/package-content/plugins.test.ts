@@ -45,13 +45,12 @@ test('the public Visualization plugin validates without errors', () => {
 test('visualization details attribute plugin:viz to its skill and agent', () => {
   const item = buildPhiPluginListItem(publicVisualization())
 
-  // create-template declares no environment and runs in the default Python runtime.
+  // Prompt-only skills without a declared environment (such as create-template) do not
+  // pull the shared phi:python@1 runtime into the plugin's environment list.
   assert.deepEqual(
     item.usedEnvironments?.map((entry) => entry.ref),
-    ['phi:python@1', 'plugin:viz']
+    ['plugin:viz']
   )
-  const python = item.usedEnvironments?.find((entry) => entry.ref === 'phi:python@1')
-  assert.deepEqual(python?.skillNames, ['create-template'])
   const environment = item.usedEnvironments?.find((entry) => entry.ref === 'plugin:viz')
   assert.equal(environment?.name, 'viz')
   assert.equal(environment?.scope, 'private')

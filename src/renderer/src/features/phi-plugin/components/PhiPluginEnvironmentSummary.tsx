@@ -116,6 +116,7 @@ export function PhiPluginEnvironmentSummary({
   description,
   sharedNote,
   scopeLabel,
+  headerActions,
   channels,
   usedBySkills,
   usedByAgents,
@@ -126,6 +127,7 @@ export function PhiPluginEnvironmentSummary({
   description?: string
   sharedNote?: string
   scopeLabel?: string
+  headerActions?: React.ReactNode
   channels: readonly string[]
   usedBySkills: readonly string[]
   usedByAgents: readonly string[]
@@ -135,10 +137,23 @@ export function PhiPluginEnvironmentSummary({
 
   return (
     <Box sx={{ flex: 1, minWidth: 0 }}>
-      <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: 'wrap' }}>
-        <Typography sx={{ fontWeight: 650 }}>{title}</Typography>
-        {scopeLabel ? <Chip size="small" variant="outlined" label={scopeLabel} /> : null}
-        {sharedNote ? <Chip size="small" variant="outlined" label={sharedNote} /> : null}
+      <Stack
+        direction="row"
+        spacing={1}
+        useFlexGap
+        sx={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}
+      >
+        <Stack
+          direction="row"
+          spacing={0.75}
+          useFlexGap
+          sx={{ alignItems: 'center', flexWrap: 'wrap', minWidth: 0 }}
+        >
+          <Typography sx={{ fontWeight: 650 }}>{title}</Typography>
+          {scopeLabel ? <Chip size="small" variant="outlined" label={scopeLabel} /> : null}
+          {sharedNote ? <Chip size="small" variant="outlined" label={sharedNote} /> : null}
+        </Stack>
+        {headerActions}
       </Stack>
       <Typography
         variant="caption"

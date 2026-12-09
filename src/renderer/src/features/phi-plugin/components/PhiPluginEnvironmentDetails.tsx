@@ -18,7 +18,7 @@ import { PhiPluginEnvironmentSummary } from './PhiPluginEnvironmentSummary'
 
 export type PhiPluginEnvironmentBusyState = {
   envId: string
-  kind: 'build' | 'rebuild'
+  kind: 'build' | 'rebuild' | 'remove'
 }
 
 export type PhiPluginEnvironmentDetailsProps = {
@@ -29,6 +29,7 @@ export type PhiPluginEnvironmentDetailsProps = {
   onDismissError: () => void
   onBuild: (environment: PhiPluginEnvironmentStatus) => void
   onRebuild: (environment: PhiPluginEnvironmentStatus) => void
+  onRemove?: (environment: PhiPluginEnvironmentStatus) => void
 }
 
 function environmentColor(
@@ -60,33 +61,46 @@ function environmentTitle(environment: PhiPluginEnvironmentStatus): string {
   return `${pluginCopy.builtInEnvironment} · ${environment.name}`
 }
 
-function environmentScopeLabel(environment: PhiPluginEnvironmentStatus): string {
+function environmentScopeLabel(environment: PhiPluginEnvironmentStatus): string | undefined {
+  if (environment.scope === 'private') return undefined
   return pluginCopy.environmentScopes[environment.scope]
 }
 
 type EnvironmentCardProps = Pick<
   PhiPluginEnvironmentDetailsProps,
-  'busyEnvironment' | 'busyPluginId' | 'onBuild' | 'onRebuild'
+  'busyEnvironment' | 'busyPluginId' | 'onBuild' | 'onRebuild' | 'onRemove'
 > & { environment: PhiPluginEnvironmentStatus }
+
+type EnvironmentActionState = {
+  building: boolean
+  removing: boolean
+  rebuildable: boolean
+  removable: boolean
+  showBuildAction: boolean
+}
+
+const BUILT_ENV_STATES = new Set<ManagedEnvironmentState>(['ready', 'failed', 'drifted'])
 
 function environmentActionState(
   environment: PhiPluginEnvironmentStatus,
   busyEnvironment: PhiPluginEnvironmentBusyState | null
-): { building: boolean; rebuildable: boolean; showBuildAction: boolean } {
+): EnvironmentActionState {
   const actionBusy =
     busyEnvironment !== null &&
     (busyEnvironment.envId === environment.envId || busyEnvironment.envId === environment.ref)
+  const kind = actionBusy ? busyEnvironment?.kind : undefined
+  const removing = kind === 'remove'
   const building =
     environment.state === 'building' ||
-    (actionBusy && (busyEnvironment?.kind === 'rebuild' || environment.state === 'absent'))
-  const rebuildable =
-    (environment.state === 'failed' || environment.state === 'drifted') &&
+    kind === 'rebuild' ||
+    (actionBusy && environment.state === 'absent')
+  const hasBuiltEnv =
+    environment.state !== undefined &&
+    BUILT_ENV_STATES.has(environment.state) &&
     Boolean(environment.envId)
   const showBuildAction =
-    environment.state === 'absent' ||
-    environment.state === 'building' ||
-    (actionBusy && busyEnvironment?.kind === 'build')
-  return { building, rebuildable, showBuildAction }
+    environment.state === 'absent' || environment.state === 'building' || kind === 'build'
+  return { building, removing, rebuildable: hasBuiltEnv, removable: hasBuiltEnv, showBuildAction }
 }
 
 function EnvironmentMessages({
@@ -117,30 +131,26 @@ function EnvironmentMessages({
   )
 }
 
-function EnvironmentCardContent({
-  environment,
+function EnvironmentStateChip({
+  state,
   building
 }: {
-  environment: PhiPluginEnvironmentStatus
+  state: ManagedEnvironmentState | undefined
   building: boolean
-}): React.JSX.Element {
-  useUiLanguage()
-
+}): React.JSX.Element | null {
+  if (!building && (state === undefined || state === 'absent')) return null
+  const label = building
+    ? phiPluginEnvironmentStateLabel('building')
+    : state
+      ? phiPluginEnvironmentStateLabel(state)
+      : pluginCopy.unknownState
   return (
-    <Box sx={{ flex: 1, minWidth: 0 }}>
-      <PhiPluginEnvironmentSummary
-        title={environmentTitle(environment)}
-        id={environment.ref}
-        description={environment.description}
-        sharedNote={environment.sharedNote}
-        scopeLabel={environmentScopeLabel(environment)}
-        channels={environment.channels ?? []}
-        usedBySkills={environment.skillNames}
-        usedByAgents={environment.agentNames}
-        dependencyManifest={environment.dependencyManifest ?? { dependencies: [], lookedFor: [] }}
-      />
-      <EnvironmentMessages environment={environment} building={building} />
-    </Box>
+    <Chip
+      size="small"
+      color={environmentColor(building ? 'building' : state)}
+      variant="outlined"
+      label={label}
+    />
   )
 }
 
@@ -148,34 +158,36 @@ function EnvironmentCardActions({
   environment,
   busyPluginId,
   building,
+  removing,
   rebuildable,
+  removable,
   showBuildAction,
   onBuild,
-  onRebuild
+  onRebuild,
+  onRemove
 }: Omit<EnvironmentCardProps, 'busyEnvironment'> &
-  ReturnType<typeof environmentActionState>): React.JSX.Element {
+  EnvironmentActionState): React.JSX.Element | null {
   useUiLanguage()
 
-  const stateLabel = building
-    ? phiPluginEnvironmentStateLabel('building')
-    : environment.state
-      ? phiPluginEnvironmentStateLabel(environment.state)
-      : pluginCopy.unknownState
+  const showStateChip =
+    building || (environment.state !== undefined && environment.state !== 'absent')
+  const showRemoveAction = removable && Boolean(onRemove)
+  const busy = building || removing || busyPluginId !== null
+
+  if (!showStateChip && !showBuildAction && !rebuildable && !showRemoveAction) {
+    return null
+  }
+
   return (
     <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexShrink: 0 }}>
-      <Chip
-        size="small"
-        color={environmentColor(building ? 'building' : environment.state)}
-        variant="outlined"
-        label={stateLabel}
-      />
+      <EnvironmentStateChip state={environment.state} building={building} />
       {showBuildAction ? (
         <Tooltip title={pluginCopy.estimateAndBuild} enterDelay={400}>
           <span>
             <Button
               size="small"
               variant="contained"
-              disabled={building || busyPluginId !== null}
+              disabled={busy}
               startIcon={building ? <CircularProgress size={14} color="inherit" /> : undefined}
               onClick={() => onBuild(environment)}
             >
@@ -186,20 +198,34 @@ function EnvironmentCardActions({
       ) : null}
       {rebuildable ? (
         <Tooltip
-          title={environment.state === 'failed' ? pluginCopy.rebuild : pluginCopy.repairEnvironment}
+          title={
+            environment.state === 'drifted' ? pluginCopy.repairEnvironment : pluginCopy.rebuild
+          }
           enterDelay={400}
         >
           <span>
             <Button
               size="small"
               variant="outlined"
-              disabled={building || busyPluginId !== null}
+              disabled={busy}
               onClick={() => onRebuild(environment)}
             >
-              {environment.state === 'failed' ? pluginCopy.rebuild : pluginCopy.repair}
+              {environment.state === 'drifted' ? pluginCopy.repair : pluginCopy.rebuild}
             </Button>
           </span>
         </Tooltip>
+      ) : null}
+      {showRemoveAction && onRemove ? (
+        <Button
+          size="small"
+          variant="outlined"
+          color="error"
+          disabled={busy}
+          startIcon={removing ? <CircularProgress size={14} color="inherit" /> : undefined}
+          onClick={() => onRemove(environment)}
+        >
+          {removing ? pluginCopy.removing : pluginCopy.deleteEnvironment}
+        </Button>
       ) : null}
     </Stack>
   )
@@ -209,21 +235,30 @@ function EnvironmentCard(props: EnvironmentCardProps): React.JSX.Element {
   const { environment, busyEnvironment } = props
   const actionState = environmentActionState(environment, busyEnvironment)
   return (
-    <Stack
-      direction={{ xs: 'column', md: 'row' }}
-      spacing={1.5}
+    <Box
       data-phi-plugin-environment={environment.ref}
       sx={{
-        alignItems: { xs: 'stretch', md: 'center' },
         p: 1.5,
         border: 1,
         borderColor: 'divider',
-        borderRadius: 1.5
+        borderRadius: 1.5,
+        minWidth: 0
       }}
     >
-      <EnvironmentCardContent environment={environment} building={actionState.building} />
-      <EnvironmentCardActions {...props} {...actionState} />
-    </Stack>
+      <PhiPluginEnvironmentSummary
+        title={environmentTitle(environment)}
+        id={environment.ref}
+        description={environment.description}
+        sharedNote={environment.sharedNote}
+        scopeLabel={environmentScopeLabel(environment)}
+        headerActions={<EnvironmentCardActions {...props} {...actionState} />}
+        channels={environment.channels ?? []}
+        usedBySkills={environment.skillNames}
+        usedByAgents={environment.agentNames}
+        dependencyManifest={environment.dependencyManifest ?? { dependencies: [], lookedFor: [] }}
+      />
+      <EnvironmentMessages environment={environment} building={actionState.building} />
+    </Box>
   )
 }
 
@@ -267,7 +302,7 @@ export function PhiPluginEnvironmentDetails({
       data-phi-plugin-environment-details="true"
       sx={{
         display: 'grid',
-        gridTemplateColumns: { xs: 'minmax(0, 1fr)', sm: '160px minmax(0, 1fr)' },
+        gridTemplateColumns: { xs: 'minmax(0, 1fr)', sm: '104px minmax(0, 1fr)' },
         columnGap: 2,
         rowGap: 0.75,
         alignItems: 'start'
