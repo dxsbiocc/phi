@@ -31,6 +31,8 @@ test('core research tools are essential in the shared kernel runtime', () => {
     'notebook_update_cell',
     'notebook_delete_cell',
     'notebook_run_cell',
+    'notebook_exec',
+    'notebook_run_all',
     'notebook_save',
     'skill_run',
     'env_request',

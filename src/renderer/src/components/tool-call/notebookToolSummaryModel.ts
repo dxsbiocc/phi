@@ -12,26 +12,33 @@ export function notebookCellLabel(notebook: NotebookToolSummary): string {
   return notebook.cellId ?? ''
 }
 
+type NotebookVerbCopyKeys = readonly [done: keyof typeof chatCopy, running: keyof typeof chatCopy]
+
+const NOTEBOOK_VERB_KEYS: Readonly<Record<string, NotebookVerbCopyKeys>> = {
+  notebook_list: ['notebooksListed', 'listNotebooks'],
+  notebook_created: ['notebookCreated', 'createNotebook'],
+  notebook_document: ['notebookRead', 'readNotebook'],
+  notebook_cell_inserted: ['cellInserted', 'insertCell'],
+  notebook_cell_updated: ['cellUpdated', 'updateCell'],
+  notebook_cell_deleted: ['cellDeleted', 'deleteCell'],
+  notebook_cell_executed: ['cellExecuted', 'runCell'],
+  notebook_run_all: ['notebookAllCellsExecuted', 'runAllNotebookCells'],
+  notebook_saved: ['notebookSaved', 'saveNotebook']
+}
+
 export function notebookVerb(kind: string, status: ToolCallItem['status']): string {
   const done = status !== 'running'
-  switch (kind) {
-    case 'notebook_list':
-      return done ? chatCopy.notebooksListed : chatCopy.listNotebooks
-    case 'notebook_document':
-      return done ? chatCopy.notebookRead : chatCopy.readNotebook
-    case 'notebook_cell_inserted':
-      return done ? chatCopy.cellInserted : chatCopy.insertCell
-    case 'notebook_cell_updated':
-      return done ? chatCopy.cellUpdated : chatCopy.updateCell
-    case 'notebook_cell_deleted':
-      return done ? chatCopy.cellDeleted : chatCopy.deleteCell
-    case 'notebook_cell_executed':
-      return done ? chatCopy.cellExecuted : chatCopy.runCell
-    case 'notebook_saved':
-      return done ? chatCopy.notebookSaved : chatCopy.saveNotebook
-    default:
-      return done ? chatCopy.notebookOperationCompleted : chatCopy.notebookOperation
-  }
+  const keys = Object.prototype.hasOwnProperty.call(NOTEBOOK_VERB_KEYS, kind)
+    ? NOTEBOOK_VERB_KEYS[kind]
+    : undefined
+  const key = keys
+    ? done
+      ? keys[0]
+      : keys[1]
+    : done
+      ? 'notebookOperationCompleted'
+      : 'notebookOperation'
+  return String(chatCopy[key])
 }
 
 export function notebookHeadline(item: ToolCallItem): string | undefined {

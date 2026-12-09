@@ -9,6 +9,23 @@ import { errorMessage } from '../../../shared/errorCodes'
 import type { JupyterServerConnection } from './analysis-jupyter-server'
 import { beginJupyterConnectionActivity } from './jupyter-idle-reaper'
 import { jupyterConnectionIdentity, jupyterWebSocketToken } from './jupyter-runtime-backend'
+import {
+  buildKernelSummaryIntrospectionCode,
+  parseKernelSummaryIntrospectionResult,
+  parseNotebookVariableIntrospectionResult,
+  resolveIntrospectionLanguage,
+  type IntrospectKernelSummaryInput,
+  type NotebookKernelVariableSummary
+} from './kernel-summary-introspection'
+
+export {
+  buildKernelSummaryIntrospectionCode,
+  parseKernelSummaryIntrospectionResult,
+  parseNotebookVariableIntrospectionResult,
+  resolveIntrospectionLanguage,
+  type IntrospectKernelSummaryInput,
+  type NotebookKernelVariableSummary
+}
 
 export type AnalysisCellExecutionState = 'idle' | 'error'
 
@@ -51,6 +68,7 @@ export interface JupyterKernelExecuteRequest {
   code: string
   silent?: boolean
   storeHistory?: boolean
+  timeoutMs?: number
 }
 
 export interface JupyterKernelExecuteResult {
@@ -535,54 +553,6 @@ export function buildNotebookVariableIntrospectionCode(
     : buildPythonNotebookVariableIntrospectionCode(names)
 }
 
-export function parseNotebookVariableIntrospectionResult(
-  result: JupyterKernelExecuteResult
-): NotebookVariableIntrospection[] {
-  if (result.status === 'error') return []
-  const text = result.outputs
-    .filter((output) => output.outputType === 'stream')
-    .map((output) => output.text ?? '')
-    .join('\n')
-  const line = text.split(/\r?\n/).find((item) => item.startsWith(VARIABLE_INTROSPECTION_SENTINEL))
-  if (!line) return []
-  try {
-    const parsed = JSON.parse(line.slice(VARIABLE_INTROSPECTION_SENTINEL.length)) as unknown
-    const record = jsonObject(parsed)
-    const variables = Array.isArray(record?.variables) ? record.variables : []
-    return variables
-      .map((item) => notebookVariableIntrospectionValue(item))
-      .filter((item): item is NotebookVariableIntrospection => Boolean(item))
-  } catch {
-    return []
-  }
-}
-
-function notebookVariableIntrospectionValue(value: unknown): NotebookVariableIntrospection | null {
-  const record = jsonObject(value)
-  const name = stringValue(record?.name)
-  if (!record || !name) return null
-  const columns = Array.isArray(record.columns)
-    ? record.columns
-        .map((column) => {
-          const columnRecord = jsonObject(column)
-          const columnName = stringValue(columnRecord?.name)
-          if (!columnRecord || !columnName) return null
-          const columnType = stringValue(columnRecord.type)
-          return { name: columnName, ...(columnType ? { type: columnType } : {}) }
-        })
-        .filter((column): column is { name: string; type?: string } => Boolean(column))
-    : undefined
-  return {
-    name,
-    exists: record.exists === true,
-    datatype: stringValue(record.datatype),
-    shape: stringValue(record.shape),
-    columns,
-    preview: stringValue(record.preview),
-    error: stringValue(record.error)
-  }
-}
-
 function kernelChannelsUrl(
   connection: JupyterServerConnection,
   kernelId: string,
@@ -631,11 +601,13 @@ export class WebSocketJupyterKernelClient implements JupyterKernelClient {
     const socket = this.openSocket(request.connection, request.kernelId, request.sessionId)
     let sawIdle = false
     let sawReply = false
+    const timeoutMs =
+      request.timeoutMs !== undefined ? positiveTimeout(request.timeoutMs) : this.executionTimeoutMs
     return collectKernelMessages(
       socket,
       executeRequestMessage(msgId, request),
       msgId,
-      this.executionTimeoutMs,
+      timeoutMs,
       'Notebook cell execution timed out',
       'Jupyter kernel WebSocket closed before execution completed',
       (messages, message) => {
@@ -975,6 +947,40 @@ export class AnalysisNotebookExecutor {
       })
       return parseNotebookVariableIntrospectionResult(result)
     })
+  }
+
+  async introspectKernelSummary(
+    input: IntrospectKernelSummaryInput,
+    control?: JupyterKernelExecutionControl
+  ): Promise<NotebookKernelVariableSummary[]> {
+    if (control?.signal?.aborted || this.isExecuting(input)) return []
+    const limit = typeof input.limit === 'number' && Number.isFinite(input.limit) ? input.limit : 20
+    const probeTimeout = AbortSignal.timeout(5_000)
+    const signal = control?.signal ? AbortSignal.any([control.signal, probeTimeout]) : probeTimeout
+    const probeControl: JupyterKernelExecutionControl = {
+      signal,
+      checkCurrent: control?.checkCurrent,
+      interrupt: control?.interrupt ?? (async () => undefined)
+    }
+    try {
+      return await this.executeLocked(input, async () => {
+        const result = await this.client.executeCode(
+          {
+            connection: input.connection,
+            sessionId: input.sessionId,
+            kernelId: input.kernelId,
+            code: buildKernelSummaryIntrospectionCode(input.language, limit),
+            storeHistory: false,
+            timeoutMs: 6_500
+          },
+          probeControl
+        )
+        return parseKernelSummaryIntrospectionResult(result)
+      })
+    } catch (error) {
+      if (error instanceof JupyterKernelExecutionUnconfirmedError) throw error
+      return []
+    }
   }
 
   async completeCode(input: CompleteNotebookCodeInput): Promise<JupyterKernelCompletionResult> {

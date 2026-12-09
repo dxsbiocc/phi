@@ -150,6 +150,8 @@ test('core research, capability, execution, delivery, interaction, and browser t
     'notebook_update_cell',
     'notebook_delete_cell',
     'notebook_run_cell',
+    'notebook_exec',
+    'notebook_run_all',
     'notebook_save',
     'wrapper_search',
     'wrapper_inspect',

@@ -25,7 +25,7 @@ test('buildNotebookCustomTools exposes live notebook operations', () => {
   )
   assert.deepEqual(
     tools.map((tool) => tool.approval),
-    ['read', 'write', 'read', 'write', 'write', 'write', 'write', 'write']
+    ['read', 'write', 'read', 'write', 'write', 'write', 'write', 'write', 'write', 'write']
   )
 })
 

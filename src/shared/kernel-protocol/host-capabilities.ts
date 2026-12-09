@@ -800,6 +800,8 @@ export const KERNEL_HOST_CAPABILITY_REGISTRY = {
           'update_cell',
           'delete_cell',
           'run_cell',
+          'exec',
+          'run_all',
           'save'
         ]),
         cwd: nonEmptyStringSchema,

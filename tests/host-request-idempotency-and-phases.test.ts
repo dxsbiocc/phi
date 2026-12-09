@@ -608,7 +608,7 @@ test('AppKernelDesktopServices: notebookTool.execute deduplicates mutating actio
   const conn1 = connectClient()
 
   // Mutating actions with explicit requestId:
-  for (const action of ['create', 'insert_cell', 'save', 'run_cell'] as const) {
+  for (const action of ['create', 'insert_cell', 'save', 'run_cell', 'exec', 'run_all'] as const) {
     const res1 = await conn1.transport.dispatchHostRequest(
       hostFrame(`f-${action}-1`, 'notebookTool.execute', {
         action,
@@ -656,7 +656,7 @@ test('AppKernelDesktopServices: notebookTool.execute deduplicates mutating actio
   const conn2 = connectClient()
 
   // Replaying mutating actions on client 2 returns cached results with zero extra executions.
-  for (const action of ['create', 'insert_cell', 'save', 'run_cell'] as const) {
+  for (const action of ['create', 'insert_cell', 'save', 'run_cell', 'exec', 'run_all'] as const) {
     const res2 = await conn2.transport.dispatchHostRequest(
       hostFrame(`f-${action}-2`, 'notebookTool.execute', {
         action,

@@ -93,7 +93,7 @@ const PHI_TOOL_CONTRACT_PREFIX =
   'Core tools are `bash`, `read`, `write`, `edit`, `glob`, and `grep`. In planning modes `bash` is withheld; use `check_environment` to inspect interpreters/libraries.'
 
 const PHI_NOTEBOOK_TOOL_SENTENCE =
-  ' Operate `.ipynb` files via `notebook_*` tools (app-managed Jupyter; never hand-edit `.ipynb` JSON or probe `localhost:8888`), and keep cell outputs compact.'
+  ' Operate `.ipynb` files via `notebook_*` tools (prefer `notebook_exec` for single-step create/append/replace-last execution with auto-save and live kernel variable snapshots, and `notebook_run_all` for clean top-to-bottom verification; app-managed Jupyter; never hand-edit `.ipynb` JSON or probe `localhost:8888`), and keep cell outputs compact.'
 
 const PHI_NOTEBOOK_VS_SCRIPT_SECTION = `
 ## Choosing between notebook cells and scripts
@@ -472,7 +472,7 @@ export function buildPhiRemoteProjectSystemPrompt(
   } = {}
 ): string[] {
   const remoteNotebookClause = hasActiveNotebookTool(options.activeTools)
-    ? 'The notebook_list, notebook_create, notebook_read, notebook_insert_cell, notebook_update_cell, notebook_delete_cell, notebook_run_cell, and notebook_save tools operate server-side notebooks. Jupyter and kernels run on the SSH login host through Phi-managed routing only after the user explicitly starts the remote Notebook runtime; never guess a port or token and never use the local project anchor or local Jupyter as fallback. '
+    ? 'The notebook_exec, notebook_run_all, notebook_list, notebook_create, notebook_read, notebook_insert_cell, notebook_update_cell, notebook_delete_cell, notebook_run_cell, and notebook_save tools operate server-side notebooks. Jupyter and kernels run on the SSH login host through Phi-managed routing only after the user explicitly starts the remote Notebook runtime; never guess a port or token and never use the local project anchor or local Jupyter as fallback. '
     : ''
   return [
     ...buildPhiMainSystemPrompt(

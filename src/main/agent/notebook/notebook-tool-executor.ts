@@ -1,74 +1,78 @@
-import { readdirSync } from 'node:fs'
-import { dirname, join } from 'node:path'
 import {
-  buildNotebookEnvironmentProvenance,
   deleteNotebookCell,
   insertNotebookCell,
-  notebookMetadataWithEnvironmentProvenance,
   updateNotebookCell,
-  updateNotebookMetadata,
-  type NotebookCell,
-  type NotebookCellType,
-  type NotebookDocument
+  type NotebookCell
 } from '../../../shared/notebookDocument'
-import {
-  notebookCellMetadataWithExecutionDuration,
-  notebookDocumentMetadataWithExecutionEnvironment
-} from '../../../shared/notebookExecutionMetadata'
-import { jupyterConnectionIdentity } from './jupyter-runtime-backend'
 import { detectConfiguredAnalysisKernels } from '../environment/index'
-import { notebookExecutionEnvironmentForKernel } from './analysis-kernels'
 import {
   AnalysisNotebookExecutor,
-  JupyterKernelExecutionStoppedError
+  JupyterKernelExecutionStoppedError,
+  JupyterKernelExecutionUnconfirmedError,
+  resolveIntrospectionLanguage,
+  type JupyterKernelExecutionControl,
+  type NotebookKernelVariableSummary
 } from './analysis-jupyter-execution'
 import { AnalysisNotebookSessionRegistry } from './analysis-jupyter-sessions'
-import { openProjectNotebook, type AnalysisNotebookFile } from './analysis-notebook-files'
-import { createLocalNotebookWorkspace, type NotebookWorkspace } from './notebook-workspace'
+import type { AnalysisNotebookFile } from './analysis-notebook-files'
+import {
+  NotebookDraftStore,
+  type NotebookDraftChange,
+  type NotebookDraftChangeSource,
+  type NotebookWorkspaceRef,
+  type NotebookWorkspaceState
+} from './notebook-draft-store'
+import type { NotebookWorkspace } from './notebook-workspace'
 import type {
   NotebookToolAction,
   NotebookToolDispatchControl,
   NotebookToolRequest
 } from './notebook-tools'
+import {
+  applyExecCellMutation,
+  applyExecutedCellMetadata,
+  buildCellMutationToolResult,
+  buildExecutedCellToolResult,
+  buildNotebookListToolResult,
+  buildNotebookSnapshotToolResult,
+  buildRunAllCellEntry,
+  buildRunAllToolResult,
+  cellLabel,
+  cellTypeValue,
+  execModeValue,
+  isNotebookMissingError,
+  isSameExecutionTarget,
+  optionalBoolean,
+  optionalCellNumber,
+  optionalString,
+  resolveCellInsertIndex,
+  runBoundedNotebookAction,
+  stringValue,
+  validateMachineActionTimeoutMs,
+  type NotebookExecution
+} from './notebook-tool-helpers'
 
 import { isRecord } from '../../../shared/guards'
 import { errorMessage } from '../../../shared/errorCodes'
-type NotebookWorkspaceRef = {
-  workingDirectory: string
-  name?: string
-}
 
-type NotebookWorkspaceState = {
-  file: AnalysisNotebookFile
-  document: NotebookDocument
-  savedRevision: string
-}
+export type { NotebookDraftChange, NotebookDraftChangeSource }
 
-type NotebookExecution = Awaited<ReturnType<AnalysisNotebookExecutor['executeCell']>>
 type NotebookExecutionTarget = NonNullable<
   ReturnType<AnalysisNotebookSessionRegistry['executionTarget']>
 >
 type NotebookSessionStatus = Awaited<ReturnType<AnalysisNotebookSessionRegistry['ensureSession']>>
+type ConfiguredAnalysisKernels = ReturnType<typeof detectConfiguredAnalysisKernels>
 
-export type NotebookDraftChangeSource = 'agent' | 'renderer'
-
-export type NotebookDraftChange = {
-  source: NotebookDraftChangeSource
-  projectCwd: string
-  path: string
-  relativePath: string
-  document: NotebookDocument
-  savedRevision: string
-  contentHash?: string
-  changeKind?: 'synced' | 'inserted' | 'updated' | 'deleted' | 'executed' | 'saved'
-  changedCellId?: string
-  focusCellId?: string
+type ResolvedExecutionTarget = {
+  kernels: ConfiguredAnalysisKernels
+  sessionStatus: NotebookSessionStatus
+  target: NotebookExecutionTarget
 }
 
-type NotebookDraftChangeMetadata = Pick<
-  NotebookDraftChange,
-  'changeKind' | 'changedCellId' | 'focusCellId'
->
+type ExecutedCellOutcome = ResolvedExecutionTarget & {
+  result: NotebookToolResult
+  execution: NotebookExecution
+}
 
 type NotebookToolResult = {
   summary: string
@@ -89,109 +93,29 @@ type ConstructorOptions = {
   notebookSessionRegistry: AnalysisNotebookSessionRegistry
   notebookExecutor: AnalysisNotebookExecutor
   onDraftChanged?: (change: NotebookDraftChange) => void
-  /** Bounds pure-machine non-`run_cell` actions; never cuts off `run_cell` human approval/build waits. */
+  /** Bounds pure-machine actions; never cuts off execution human approval/build waits. */
   machineActionTimeoutMs?: number
 }
 
-function stringValue(value: unknown, name: string): string {
-  if (typeof value === 'string' && value.trim()) return value
-  throw new Error(`缺少必填参数: ${name}`)
-}
-
-function optionalString(value: unknown): string | undefined {
-  return typeof value === 'string' && value.trim() ? value : undefined
-}
-
-function optionalBoolean(value: unknown, fallback: boolean): boolean {
-  return typeof value === 'boolean' ? value : fallback
-}
-
-function optionalIndex(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value) ? Math.trunc(value) : undefined
-}
-
-function optionalCellNumber(value: unknown): number | undefined {
-  if (value === undefined || value === null) return undefined
-  if (typeof value !== 'number' || !Number.isFinite(value)) {
-    throw new Error('cellNumber 必须是从 1 开始的数字')
-  }
-  const cellNumber = Math.trunc(value)
-  if (cellNumber < 1) {
-    throw new Error('cellNumber 必须从 1 开始')
-  }
-  return cellNumber
-}
-
-function cellTypeValue(value: unknown): NotebookCellType {
-  if (value === 'markdown' || value === 'raw' || value === 'code') return value
-  return 'code'
-}
-
-function truncate(value: string, maxLength = 1200): string {
-  if (value.length <= maxLength) return value
-  return `${value.slice(0, maxLength - 1)}…`
-}
-
-function outputSummary(cell: NotebookCell): string[] {
-  return cell.outputs
-    .map((output) => {
-      if (output.outputType === 'stream') return truncate(output.text ?? '', 600)
-      if (output.outputType === 'error') {
-        return truncate(`${output.ename ?? 'Error'}: ${output.evalue ?? ''}`, 600)
-      }
-      const data = output.data['text/plain']
-      if (typeof data === 'string') return truncate(data, 600)
-      if (Array.isArray(data))
-        return truncate(data.filter((item) => typeof item === 'string').join(''), 600)
-      return output.outputType
-    })
-    .filter((text) => text.length > 0)
-}
-
-function cellNumberForIndex(index: number): number {
-  return index + 1
-}
-
-function cellLabel(index: number): string {
-  return `Cell ${cellNumberForIndex(index)}`
-}
-
-function summarizeCell(
-  cell: NotebookCell,
-  index: number,
-  includeOutputs: boolean
-): Record<string, unknown> {
-  return {
-    cellNumber: cellNumberForIndex(index),
-    id: cell.id,
-    cellType: cell.cellType,
-    executionCount: cell.executionCount,
-    source: cell.source,
-    ...(includeOutputs ? { outputs: outputSummary(cell) } : {})
-  }
-}
-
 export class AnalysisNotebookToolExecutor {
-  private readonly resolveWorkspaceByCwd: ConstructorOptions['resolveWorkspaceByCwd']
-  private readonly resolveNotebookWorkspaceByCwd?: ConstructorOptions['resolveNotebookWorkspaceByCwd']
+  private readonly drafts: NotebookDraftStore
   private readonly resolveKernelsByCwd: NonNullable<ConstructorOptions['resolveKernelsByCwd']>
   private readonly ensureJupyterServerReady: ConstructorOptions['ensureJupyterServerReady']
   private readonly notebookSessionRegistry: AnalysisNotebookSessionRegistry
   private readonly notebookExecutor: AnalysisNotebookExecutor
-  private readonly onDraftChanged?: ConstructorOptions['onDraftChanged']
   private readonly machineActionTimeoutMs: number
-  private readonly states = new Map<string, NotebookWorkspaceState>()
-  private readonly aliases = new Map<string, string>()
-  private readonly localWorkspaces = new Map<string, NotebookWorkspace>()
+  private readonly activeNotebookOps = new Set<string>()
 
   constructor(options: ConstructorOptions) {
-    this.resolveWorkspaceByCwd = options.resolveWorkspaceByCwd
-    this.resolveNotebookWorkspaceByCwd = options.resolveNotebookWorkspaceByCwd
+    this.drafts = new NotebookDraftStore({
+      resolveWorkspaceByCwd: options.resolveWorkspaceByCwd,
+      resolveNotebookWorkspaceByCwd: options.resolveNotebookWorkspaceByCwd,
+      onDraftChanged: options.onDraftChanged
+    })
     this.resolveKernelsByCwd = options.resolveKernelsByCwd ?? detectConfiguredAnalysisKernels
     this.ensureJupyterServerReady = options.ensureJupyterServerReady
     this.notebookSessionRegistry = options.notebookSessionRegistry
     this.notebookExecutor = options.notebookExecutor
-    this.onDraftChanged = options.onDraftChanged
     this.machineActionTimeoutMs = validateMachineActionTimeoutMs(
       options.machineActionTimeoutMs ?? DEFAULT_MACHINE_ACTION_TIMEOUT_MS
     )
@@ -202,7 +126,7 @@ export class AnalysisNotebookToolExecutor {
     control: NotebookToolDispatchControl = {}
   ): Promise<NotebookToolResult> {
     this.checkDispatch(control)
-    const project = this.workspaceForCwd(request.cwd)
+    const project = this.drafts.workspaceForCwd(request.cwd)
     const params = isRecord(request.params) ? request.params : {}
     switch (request.action) {
       case 'list':
@@ -229,6 +153,10 @@ export class AnalysisNotebookToolExecutor {
         )
       case 'run_cell':
         return this.runCell(project, params, control)
+      case 'exec':
+        return this.exec(project, params, control)
+      case 'run_all':
+        return this.runAll(project, params, control)
       case 'save':
         return this.runBoundedMachineAction('save', control.signal, (phaseSignal) =>
           this.save(project, params, phaseSignal, control)
@@ -238,128 +166,13 @@ export class AnalysisNotebookToolExecutor {
     }
   }
 
-  syncDraft(input: {
-    cwd: string
-    path: string
-    file?: AnalysisNotebookFile
-    document: NotebookDocument
-    savedRevision?: string
-    refreshFileBasis?: boolean
-    source?: NotebookDraftChangeSource
-  }): NotebookDraftChange {
-    const project = this.workspaceForCwd(input.cwd)
-    const existing = this.existingStateFor(project, input.path)
-    const state =
-      existing ??
-      (input.file
-        ? this.storeState(project, input.path, input.file)
-        : this.localStateForSync(project, input.path))
-    if (input.file && input.refreshFileBasis) state.file = input.file
-    state.document = input.document
-    if (input.savedRevision) state.savedRevision = input.savedRevision
-    return this.emitDraftChanged(project, state, input.source ?? 'renderer', {
-      changeKind: 'synced'
-    })
-  }
-
-  private workspaceForCwd(cwd: string): NotebookWorkspaceRef {
-    const workspace = this.resolveWorkspaceByCwd(cwd)
-    if (!workspace) throw new Error('请选择一个已添加的项目或当前 workspace')
-    return workspace
-  }
-
-  private aliasKey(projectCwd: string, notebookPath: string): string {
-    return `${projectCwd}\0${notebookPath}`
-  }
-
-  private stateKey(projectCwd: string, notebookPath: string): string {
-    return `${projectCwd}\0${notebookPath}`
-  }
-
-  private existingStateFor(
-    project: NotebookWorkspaceRef,
-    notebookPath: string
-  ): NotebookWorkspaceState | undefined {
-    const alias = this.aliases.get(this.aliasKey(project.workingDirectory, notebookPath))
-    if (alias) {
-      const existing = this.states.get(alias)
-      if (existing) return existing
-    }
-    return undefined
-  }
-
-  private storeState(
-    project: NotebookWorkspaceRef,
-    notebookPath: string,
-    file: AnalysisNotebookFile
-  ): NotebookWorkspaceState {
-    const key = this.stateKey(project.workingDirectory, file.path)
-    const existing = this.states.get(key)
-    if (existing) {
-      this.aliases.set(this.aliasKey(project.workingDirectory, notebookPath), key)
-      return existing
-    }
-    const state = { file, document: file.document, savedRevision: file.savedRevision }
-    this.states.set(key, state)
-    for (const alias of [notebookPath, file.path, file.relativePath]) {
-      this.aliases.set(this.aliasKey(project.workingDirectory, alias), key)
-    }
-    return state
-  }
-
-  private async stateFor(
-    project: NotebookWorkspaceRef,
-    notebookPath: string,
-    phaseSignal?: AbortSignal
-  ): Promise<NotebookWorkspaceState> {
-    const existing = this.existingStateFor(project, notebookPath)
-    if (existing) return existing
-    const file = await this.notebookWorkspace(project).open(notebookPath)
-    phaseSignal?.throwIfAborted()
-    return this.storeState(project, notebookPath, file)
-  }
-
-  private localStateForSync(
-    project: NotebookWorkspaceRef,
-    notebookPath: string
-  ): NotebookWorkspaceState {
-    const existing = this.existingStateFor(project, notebookPath)
-    if (existing) return existing
-    if (this.resolveNotebookWorkspaceByCwd?.(project.workingDirectory)) {
-      throw new Error('请先打开 notebook 后再同步草稿')
-    }
-    const file = openProjectNotebook(project.workingDirectory, notebookPath)
-    return this.storeState(project, notebookPath, file)
-  }
-
-  private notebookWorkspace(project: NotebookWorkspaceRef): NotebookWorkspace {
-    const injected = this.resolveNotebookWorkspaceByCwd?.(project.workingDirectory)
-    if (injected) return injected
-    let workspace = this.localWorkspaces.get(project.workingDirectory)
-    if (!workspace) {
-      workspace = createLocalNotebookWorkspace(project.workingDirectory)
-      this.localWorkspaces.set(project.workingDirectory, workspace)
-    }
-    return workspace
+  syncDraft(input: Parameters<NotebookDraftStore['syncDraft']>[0]): NotebookDraftChange {
+    return this.drafts.syncDraft(input)
   }
 
   private async list(project: NotebookWorkspaceRef): Promise<NotebookToolResult> {
-    const registry = await this.notebookWorkspace(project).list()
-    return {
-      kind: 'notebook_list',
-      summary:
-        registry.notebooks.length > 0
-          ? `找到 ${registry.notebooks.length} 个 notebook。`
-          : '当前项目没有找到 .ipynb notebook。',
-      projectCwd: project.workingDirectory,
-      truncated: registry.truncated,
-      notebooks: registry.notebooks.map((notebook) => ({
-        path: notebook.path,
-        relativePath: notebook.relativePath,
-        name: notebook.name,
-        modifiedAt: notebook.modifiedAt
-      }))
-    }
+    const registry = await this.drafts.notebookWorkspace(project).list()
+    return buildNotebookListToolResult(project.workingDirectory, registry)
   }
 
   private async create(
@@ -370,23 +183,25 @@ export class AnalysisNotebookToolExecutor {
   ): Promise<NotebookToolResult> {
     const requestedPath = optionalString(params.path)
     const initialCode = typeof params.initialCode === 'string' ? params.initialCode : undefined
-    const created = await this.notebookWorkspace(project).create(requestedPath, initialCode)
+    const created = await this.drafts
+      .notebookWorkspace(project)
+      .create(requestedPath, initialCode)
     this.assertPhaseLive(phaseSignal, control)
-    const state = this.storeState(project, requestedPath ?? created.path, created)
+    const state = this.drafts.storeState(project, requestedPath ?? created.path, created)
     const firstCellId = state.document.cells[0]?.id
-    this.emitDraftChanged(project, state, 'agent', {
+    this.drafts.emitDraftChanged(project, state, 'agent', {
       changeKind: 'saved',
       ...(firstCellId ? { focusCellId: firstCellId } : {})
     })
-    return {
+    return buildNotebookSnapshotToolResult({
       kind: 'notebook_created',
       summary: `已创建 ${state.file.relativePath}（${state.document.cells.length} 个 cell）。`,
       path: state.file.path,
       relativePath: state.file.relativePath,
-      revision: state.document.revision,
+      document: state.document,
       savedRevision: state.savedRevision,
-      cells: state.document.cells.map((cell, index) => summarizeCell(cell, index, false))
-    }
+      includeOutputs: false
+    })
   }
 
   private async read(
@@ -394,17 +209,17 @@ export class AnalysisNotebookToolExecutor {
     params: Record<string, unknown>,
     phaseSignal: AbortSignal
   ): Promise<NotebookToolResult> {
-    const state = await this.stateFor(project, stringValue(params.path, 'path'), phaseSignal)
+    const state = await this.drafts.stateFor(project, stringValue(params.path, 'path'), phaseSignal)
     const includeOutputs = optionalBoolean(params.includeOutputs, true)
-    return {
+    return buildNotebookSnapshotToolResult({
       kind: 'notebook_document',
       summary: `${state.file.relativePath}: ${state.document.cells.length} 个 cell，当前草稿 revision ${state.document.revision}。`,
       path: state.file.path,
       relativePath: state.file.relativePath,
-      revision: state.document.revision,
+      document: state.document,
       savedRevision: state.savedRevision,
-      cells: state.document.cells.map((cell, index) => summarizeCell(cell, index, includeOutputs))
-    }
+      includeOutputs
+    })
   }
 
   private async insertCell(
@@ -413,44 +228,29 @@ export class AnalysisNotebookToolExecutor {
     phaseSignal: AbortSignal,
     control: NotebookToolDispatchControl
   ): Promise<NotebookToolResult> {
-    const state = await this.stateFor(project, stringValue(params.path, 'path'), phaseSignal)
+    const state = await this.drafts.stateFor(project, stringValue(params.path, 'path'), phaseSignal)
     this.assertPhaseLive(phaseSignal, control)
-    const beforeCellId = optionalString(params.beforeCellId)
-    const afterCellId = optionalString(params.afterCellId)
-    const cellNumber = optionalCellNumber(params.cellNumber)
-    let index =
-      cellNumber !== undefined
-        ? cellNumber - 1
-        : (optionalIndex(params.index) ?? state.document.cells.length)
-    if (beforeCellId) {
-      index = state.document.cells.findIndex((cell) => cell.id === beforeCellId)
-      if (index < 0) throw new Error(`Notebook cell not found: ${beforeCellId}`)
-    } else if (afterCellId) {
-      index = state.document.cells.findIndex((cell) => cell.id === afterCellId)
-      if (index < 0) throw new Error(`Notebook cell not found: ${afterCellId}`)
-      index += 1
-    }
-
+    const index = resolveCellInsertIndex(state.document.cells, params)
     const boundedIndex = Math.max(0, Math.min(index, state.document.cells.length))
     state.document = insertNotebookCell(state.document, index, {
       cellType: cellTypeValue(params.cellType),
       source: stringValue(params.source, 'source')
     })
     const cell = state.document.cells[boundedIndex]
-    this.emitDraftChanged(project, state, 'agent', {
+    this.drafts.emitDraftChanged(project, state, 'agent', {
       changeKind: 'inserted',
       changedCellId: cell.id,
       focusCellId: cell.id
     })
-    return {
+    return buildCellMutationToolResult({
       kind: 'notebook_cell_inserted',
       summary: `已在 ${state.file.relativePath} 插入 ${cell.cellType} ${cellLabel(boundedIndex)}。`,
       path: state.file.path,
       relativePath: state.file.relativePath,
       revision: state.document.revision,
-      cellNumber: cellNumberForIndex(boundedIndex),
-      cell: summarizeCell(cell, boundedIndex, false)
-    }
+      cellIndex: boundedIndex,
+      cell
+    })
   }
 
   private async updateCell(
@@ -459,7 +259,7 @@ export class AnalysisNotebookToolExecutor {
     phaseSignal: AbortSignal,
     control: NotebookToolDispatchControl
   ): Promise<NotebookToolResult> {
-    const state = await this.stateFor(project, stringValue(params.path, 'path'), phaseSignal)
+    const state = await this.drafts.stateFor(project, stringValue(params.path, 'path'), phaseSignal)
     this.assertPhaseLive(phaseSignal, control)
     const cellId = stringValue(params.cellId, 'cellId')
     const patch: Parameters<typeof updateNotebookCell>[2] = {
@@ -469,12 +269,12 @@ export class AnalysisNotebookToolExecutor {
     state.document = updateNotebookCell(state.document, cellId, patch)
     const cell = state.document.cells.find((item) => item.id === cellId)
     const cellIndex = cell ? state.document.cells.indexOf(cell) : -1
-    this.emitDraftChanged(project, state, 'agent', {
+    this.drafts.emitDraftChanged(project, state, 'agent', {
       changeKind: 'updated',
       changedCellId: cellId,
       focusCellId: cell?.id
     })
-    return {
+    return buildCellMutationToolResult({
       kind: 'notebook_cell_updated',
       summary: `已更新 ${state.file.relativePath} 的 ${
         cellIndex >= 0 ? cellLabel(cellIndex) : `cell: ${cellId}`
@@ -482,9 +282,9 @@ export class AnalysisNotebookToolExecutor {
       path: state.file.path,
       relativePath: state.file.relativePath,
       revision: state.document.revision,
-      ...(cellIndex >= 0 ? { cellNumber: cellNumberForIndex(cellIndex) } : {}),
-      cell: cell && cellIndex >= 0 ? summarizeCell(cell, cellIndex, false) : undefined
-    }
+      cellIndex,
+      cell
+    })
   }
 
   private async deleteCell(
@@ -493,25 +293,25 @@ export class AnalysisNotebookToolExecutor {
     phaseSignal: AbortSignal,
     control: NotebookToolDispatchControl
   ): Promise<NotebookToolResult> {
-    const state = await this.stateFor(project, stringValue(params.path, 'path'), phaseSignal)
+    const state = await this.drafts.stateFor(project, stringValue(params.path, 'path'), phaseSignal)
     this.assertPhaseLive(phaseSignal, control)
     const cellId = stringValue(params.cellId, 'cellId')
     const cellIndex = state.document.cells.findIndex((item) => item.id === cellId)
     if (cellIndex < 0) throw new Error(`Notebook cell not found: ${cellId}`)
     state.document = deleteNotebookCell(state.document, cellId)
-    this.emitDraftChanged(project, state, 'agent', {
+    this.drafts.emitDraftChanged(project, state, 'agent', {
       changeKind: 'deleted',
       changedCellId: cellId
     })
-    return {
+    return buildCellMutationToolResult({
       kind: 'notebook_cell_deleted',
       summary: `已删除 ${state.file.relativePath} 的 ${cellLabel(cellIndex)}。`,
       path: state.file.path,
       relativePath: state.file.relativePath,
       revision: state.document.revision,
-      cellNumber: cellNumberForIndex(cellIndex),
+      cellIndex,
       cellId
-    }
+    })
   }
 
   private checkDispatch(control: NotebookToolDispatchControl): void {
@@ -525,52 +325,71 @@ export class AnalysisNotebookToolExecutor {
   }
 
   private runBoundedMachineAction<T>(
-    action: Exclude<NotebookToolAction, 'run_cell'>,
+    action: Exclude<NotebookToolAction, 'run_cell' | 'exec' | 'run_all'>,
     signal: AbortSignal | undefined,
     operation: (phaseSignal: AbortSignal) => Promise<T>
   ): Promise<T> {
-    signal?.throwIfAborted()
-    const phaseController = new AbortController()
-    return new Promise<T>((resolve, reject) => {
-      let settled = false
-      let timer: ReturnType<typeof setTimeout> | undefined
-      const cleanup = (): void => {
-        if (timer !== undefined) {
-          clearTimeout(timer)
-          timer = undefined
+    return runBoundedNotebookAction(action, this.machineActionTimeoutMs, signal, operation)
+  }
+
+  private async stateForOrCreate(
+    project: NotebookWorkspaceRef,
+    notebookPath: string,
+    initialCode: string | undefined,
+    control: NotebookToolDispatchControl
+  ): Promise<{ state: NotebookWorkspaceState; created: boolean }> {
+    const existing = this.drafts.existingStateFor(project, notebookPath)
+    if (existing) return { state: existing, created: false }
+    try {
+      const state = await this.runBoundedMachineAction('read', control.signal, (phaseSignal) =>
+        this.drafts.stateFor(project, notebookPath, phaseSignal)
+      )
+      return { state, created: false }
+    } catch (error) {
+      if (control.signal?.aborted || !isNotebookMissingError(error)) throw error
+      const state = await this.runBoundedMachineAction(
+        'create',
+        control.signal,
+        async (phaseSignal) => {
+          const created = await this.drafts
+            .notebookWorkspace(project)
+            .create(notebookPath, initialCode)
+          this.assertPhaseLive(phaseSignal, control)
+          const nextState = this.drafts.storeState(project, notebookPath, created)
+          const firstCellId = nextState.document.cells[0]?.id
+          this.drafts.emitDraftChanged(project, nextState, 'agent', {
+            changeKind: 'saved',
+            ...(firstCellId ? { focusCellId: firstCellId } : {})
+          })
+          return nextState
         }
-        signal?.removeEventListener('abort', onAbort)
+      )
+      return { state, created: true }
+    }
+  }
+
+  private async withExclusiveNotebookExecution<T>(
+    project: NotebookWorkspaceRef,
+    requestedPath: string,
+    operation: (claimCanonicalPath: (canonicalPath: string) => void) => Promise<T>
+  ): Promise<T> {
+    const initialPath = this.drafts.existingStateFor(project, requestedPath)?.file.path ?? requestedPath
+    const heldKeys: string[] = []
+    const claim = (path: string): void => {
+      const key = this.drafts.stateKey(project.workingDirectory, path)
+      if (heldKeys.includes(key)) return
+      if (this.activeNotebookOps.has(key)) {
+        throw new Error('Notebook kernel 正在执行，不能重叠运行 cell')
       }
-      const finishResolve = (value: T): void => {
-        if (settled) return
-        settled = true
-        cleanup()
-        resolve(value)
-      }
-      const finishReject = (error: unknown): void => {
-        if (settled) return
-        settled = true
-        cleanup()
-        reject(error)
-      }
-      const onAbort = (): void => {
-        const abortError = abortErrorForSignal(signal!, action)
-        phaseController.abort(abortError)
-        finishReject(abortError)
-      }
-      timer = setTimeout(() => {
-        const timeoutError = new Error(
-          `Notebook action '${action}' timed out after ${this.machineActionTimeoutMs}ms.`
-        )
-        phaseController.abort(timeoutError)
-        finishReject(timeoutError)
-      }, this.machineActionTimeoutMs)
-      timer.unref?.()
-      signal?.addEventListener('abort', onAbort, { once: true })
-      Promise.resolve()
-        .then(() => operation(phaseController.signal))
-        .then(finishResolve, finishReject)
-    })
+      this.activeNotebookOps.add(key)
+      heldKeys.push(key)
+    }
+    claim(initialPath)
+    try {
+      return await operation(claim)
+    } finally {
+      for (const key of heldKeys) this.activeNotebookOps.delete(key)
+    }
   }
 
   private async runCell(
@@ -578,8 +397,207 @@ export class AnalysisNotebookToolExecutor {
     params: Record<string, unknown>,
     control: NotebookToolDispatchControl
   ): Promise<NotebookToolResult> {
-    const state = await this.stateFor(project, stringValue(params.path, 'path'))
+    const notebookPath = stringValue(params.path, 'path')
     const cellId = stringValue(params.cellId, 'cellId')
+    const includeVariables = optionalBoolean(params.includeVariables, false)
+    return this.withExclusiveNotebookExecution(project, notebookPath, async (claim) => {
+      const state = await this.runBoundedMachineAction('read', control.signal, (phaseSignal) =>
+        this.drafts.stateFor(project, notebookPath, phaseSignal)
+      )
+      claim(state.file.path)
+      const { result } = await this.runResolvedCell(project, state, cellId, control, {
+        includeVariables
+      })
+      return result
+    })
+  }
+
+  private async exec(
+    project: NotebookWorkspaceRef,
+    params: Record<string, unknown>,
+    control: NotebookToolDispatchControl
+  ): Promise<NotebookToolResult> {
+    const notebookPath = stringValue(params.path, 'path')
+    const code = stringValue(params.code, 'code')
+    const heading = optionalString(params.heading)
+    const mode = execModeValue(params.mode)
+    const autoSave = optionalBoolean(params.autoSave, true)
+    const includeVariables = optionalBoolean(params.includeVariables, true)
+
+    this.checkDispatch(control)
+    return this.withExclusiveNotebookExecution(project, notebookPath, async (claim) => {
+      const preExisting = this.drafts.existingStateFor(project, notebookPath)
+      if (preExisting) this.assertExternalKernelIdle(project, preExisting.file.path)
+
+      const { state, created } = await this.stateForOrCreate(project, notebookPath, '', control)
+      claim(state.file.path)
+      this.checkDispatch(control)
+      if (!created) this.assertExternalKernelIdle(project, state.file.path)
+      const previousDocument = state.document
+      const mutated = applyExecCellMutation({
+        document: state.document,
+        mode,
+        code,
+        heading
+      })
+      state.document = mutated.document
+      for (const change of mutated.changes) {
+        this.drafts.emitDraftChanged(project, state, 'agent', {
+          changeKind: change.changeKind,
+          changedCellId: change.cellId,
+          focusCellId: change.cellId
+        })
+      }
+
+      let result: NotebookToolResult
+      try {
+        ;({ result } = await this.runResolvedCell(project, state, mutated.targetCellId, control, {
+          includeVariables
+        }))
+      } catch (error) {
+        if (state.document === mutated.document) {
+          state.document = previousDocument
+          this.drafts.emitDraftChanged(project, state, 'agent', { changeKind: 'synced' })
+        }
+        throw error
+      }
+      const { saved, saveError } = autoSave
+        ? await this.autoSaveState(project, state, control)
+        : { saved: false, saveError: undefined }
+      return {
+        ...result,
+        revision: state.document.revision,
+        savedRevision: state.savedRevision,
+        created,
+        mode,
+        saved,
+        ...(saveError ? { saveError } : {})
+      }
+    })
+  }
+
+  private async runAll(
+    project: NotebookWorkspaceRef,
+    params: Record<string, unknown>,
+    control: NotebookToolDispatchControl
+  ): Promise<NotebookToolResult> {
+    const notebookPath = stringValue(params.path, 'path')
+    const startCellNumber = optionalCellNumber(params.startCellNumber, 'startCellNumber') ?? 1
+    const stopOnError = optionalBoolean(params.stopOnError, true)
+    const autoSave = optionalBoolean(params.autoSave, true)
+    const includeVariables = optionalBoolean(params.includeVariables, true)
+
+    return this.withExclusiveNotebookExecution(project, notebookPath, async (claim) => {
+      const state = await this.runBoundedMachineAction('read', control.signal, (phaseSignal) =>
+        this.drafts.stateFor(project, notebookPath, phaseSignal)
+      )
+      claim(state.file.path)
+      if (state.document.cells.length > 0 && startCellNumber > state.document.cells.length) {
+        throw new Error(
+          `startCellNumber 超出范围：当前 notebook 共有 ${state.document.cells.length} 个 cell`
+        )
+      }
+      const targetCellIds = state.document.cells
+        .slice(startCellNumber - 1)
+        .filter((cell) => cell.cellType === 'code')
+        .map((cell) => cell.id)
+
+      const results: Array<Record<string, unknown>> = []
+      let passedCount = 0
+      let failedCount = 0
+      let stoppedOnError = false
+      let lastRunContext: ResolvedExecutionTarget | undefined
+
+      for (const cellId of targetCellIds) {
+        this.checkDispatch(control)
+        const liveCell = state.document.cells.find((item) => item.id === cellId)
+        if (!liveCell || liveCell.cellType !== 'code') continue
+        const ran = await this.runResolvedCell(project, state, cellId, control, {
+          includeVariables: false
+        })
+        lastRunContext = ran
+        if (ran.execution.state === 'error') failedCount += 1
+        else passedCount += 1
+        results.push(buildRunAllCellEntry(state.document, cellId, ran.execution))
+        if (stopOnError && ran.execution.state === 'error') {
+          stoppedOnError = true
+          break
+        }
+      }
+
+      const kernelVariables =
+        includeVariables && lastRunContext && !control.signal?.aborted
+          ? await this.introspectAfterRunAll(project, state, lastRunContext, control)
+          : undefined
+
+      this.checkDispatch(control)
+      const { saved, saveError } =
+        autoSave && results.length > 0
+          ? await this.autoSaveState(project, state, control)
+          : { saved: false, saveError: undefined }
+      return buildRunAllToolResult({
+        path: state.file.path,
+        relativePath: state.file.relativePath,
+        revision: state.document.revision,
+        savedRevision: state.savedRevision,
+        saved,
+        saveError,
+        totalCodeCells: targetCellIds.length,
+        passedCount,
+        failedCount,
+        stoppedOnError,
+        results,
+        kernelVariables
+      })
+    })
+  }
+
+  private async introspectAfterRunAll(
+    project: NotebookWorkspaceRef,
+    state: NotebookWorkspaceState,
+    lastRunContext: ResolvedExecutionTarget,
+    control: NotebookToolDispatchControl
+  ): Promise<NotebookKernelVariableSummary[] | undefined> {
+    try {
+      return await this.introspectKernelVariables(project, state, lastRunContext, control)
+    } catch (error) {
+      if (error instanceof JupyterKernelExecutionUnconfirmedError) {
+        this.notebookSessionRegistry.updateSessionState(
+          project.workingDirectory,
+          state.file.path,
+          'error',
+          errorMessage(error),
+          lastRunContext.target
+        )
+      }
+      throw error
+    }
+  }
+
+  private async autoSaveState(
+    project: NotebookWorkspaceRef,
+    state: NotebookWorkspaceState,
+    control: NotebookToolDispatchControl
+  ): Promise<{ saved: boolean; saveError?: string }> {
+    this.checkDispatch(control)
+    try {
+      await this.runBoundedMachineAction('save', control.signal, (phaseSignal) =>
+        this.saveState(project, state, phaseSignal, control)
+      )
+      return { saved: true }
+    } catch (error) {
+      this.checkDispatch(control)
+      return { saved: false, saveError: errorMessage(error) }
+    }
+  }
+
+  private async runResolvedCell(
+    project: NotebookWorkspaceRef,
+    state: NotebookWorkspaceState,
+    cellId: string,
+    control: NotebookToolDispatchControl,
+    options: { includeVariables: boolean }
+  ): Promise<ExecutedCellOutcome> {
     const cell = state.document.cells.find((item) => item.id === cellId)
     if (!cell) throw new Error(`Notebook cell not found: ${cellId}`)
     if (cell.cellType !== 'code') throw new Error('只能运行 code cell')
@@ -592,11 +610,8 @@ export class AnalysisNotebookToolExecutor {
     if (existingTarget && this.notebookExecutor.isExecuting?.(existingTarget)) {
       throw new Error('Notebook kernel 正在执行，不能重叠运行 cell')
     }
-    const { kernels, sessionStatus, target } = await this.resolveExecutionTarget(
-      project,
-      state,
-      control
-    )
+    const resolved = await this.resolveExecutionTarget(project, state, control)
+    const { sessionStatus, target } = resolved
     this.checkDispatch(control)
     if (sessionStatus.state === 'disconnected') {
       throw new Error('Notebook kernel 尚未就绪，不能运行 cell')
@@ -621,16 +636,15 @@ export class AnalysisNotebookToolExecutor {
       target
     )
     try {
-      return await this.executeCodeCell(
+      return await this.executeCodeCell({
         project,
         state,
         cellId,
         cell,
-        target,
-        sessionStatus,
-        kernels,
-        control
-      )
+        resolved,
+        control,
+        includeVariables: options.includeVariables
+      })
     } catch (error) {
       this.notebookSessionRegistry.updateSessionState(
         project.workingDirectory,
@@ -647,55 +661,58 @@ export class AnalysisNotebookToolExecutor {
     project: NotebookWorkspaceRef,
     state: NotebookWorkspaceState,
     control: NotebookToolDispatchControl
-  ): Promise<{
-    kernels: ReturnType<typeof detectConfiguredAnalysisKernels>
-    sessionStatus: NotebookSessionStatus
-    target: NotebookExecutionTarget
-  }> {
-    let kernels = this.resolveKernelsByCwd(project.workingDirectory)
-    let sessionStatus = await this.notebookSessionRegistry.ensureSession({
-      projectCwd: project.workingDirectory,
-      notebookPath: state.file.path,
-      document: state.document,
-      kernels
-    })
-    this.checkDispatch(control)
-    let target = this.notebookSessionRegistry.executionTarget(
-      project.workingDirectory,
-      state.file.path
-    )
-    if (!target) {
-      this.checkDispatch(control)
-      await this.ensureJupyterServerReady(project.workingDirectory, control)
-      this.checkDispatch(control)
-      // A server started just now publishes its kernels only after it is ready.
-      kernels = this.resolveKernelsByCwd(project.workingDirectory)
-      sessionStatus = await this.notebookSessionRegistry.ensureSession({
+  ): Promise<ResolvedExecutionTarget> {
+    const attempt = async (): Promise<{
+      kernels: ConfiguredAnalysisKernels
+      sessionStatus: NotebookSessionStatus
+      target: NotebookExecutionTarget | null
+    }> => {
+      const kernels = this.resolveKernelsByCwd(project.workingDirectory)
+      const sessionStatus = await this.notebookSessionRegistry.ensureSession({
         projectCwd: project.workingDirectory,
         notebookPath: state.file.path,
         document: state.document,
         kernels
       })
       this.checkDispatch(control)
-      target = this.notebookSessionRegistry.executionTarget(
-        project.workingDirectory,
-        state.file.path
-      )
+      return {
+        kernels,
+        sessionStatus,
+        target: this.notebookSessionRegistry.executionTarget(
+          project.workingDirectory,
+          state.file.path
+        )
+      }
     }
-    if (!target) throw new Error(sessionStatus.message ?? '请先连接 notebook kernel')
-    return { kernels, sessionStatus, target }
+    let resolved = await attempt()
+    if (!resolved.target) {
+      this.checkDispatch(control)
+      await this.ensureJupyterServerReady(project.workingDirectory, control)
+      this.checkDispatch(control)
+      // A server started just now publishes its kernels only after it is ready.
+      resolved = await attempt()
+    }
+    if (!resolved.target) {
+      throw new Error(resolved.sessionStatus.message ?? '请先连接 notebook kernel')
+    }
+    return {
+      kernels: resolved.kernels,
+      sessionStatus: resolved.sessionStatus,
+      target: resolved.target
+    }
   }
 
-  private async executeCodeCell(
-    project: NotebookWorkspaceRef,
-    state: NotebookWorkspaceState,
-    cellId: string,
-    cell: NotebookCell,
-    target: NotebookExecutionTarget,
-    sessionStatus: NotebookSessionStatus,
-    kernels: ReturnType<typeof detectConfiguredAnalysisKernels>,
+  private async executeCodeCell(input: {
+    project: NotebookWorkspaceRef
+    state: NotebookWorkspaceState
+    cellId: string
+    cell: NotebookCell
+    resolved: ResolvedExecutionTarget
     control: NotebookToolDispatchControl
-  ): Promise<NotebookToolResult> {
+    includeVariables: boolean
+  }): Promise<ExecutedCellOutcome> {
+    const { project, state, cellId, cell, resolved, control, includeVariables } = input
+    const { target, sessionStatus, kernels } = resolved
     const execution = await this.notebookExecutor.executeCell(
       {
         connection: target.connection,
@@ -703,87 +720,172 @@ export class AnalysisNotebookToolExecutor {
         kernelId: target.kernelId,
         cell
       },
-      {
-        signal: control.signal,
-        checkCurrent: () => {
-          this.checkDispatch(control)
-          const current = this.notebookSessionRegistry.executionTarget(
-            project.workingDirectory,
-            state.file.path
-          )
-          if (
-            !current ||
-            current.sessionId !== target.sessionId ||
-            current.kernelId !== target.kernelId ||
-            (current.connection !== target.connection &&
-              jupyterConnectionIdentity(current.connection) !==
-                jupyterConnectionIdentity(target.connection))
-          )
-            throw new Error('Notebook execution target changed')
-        },
-        interrupt: () => this.notebookSessionRegistry.interruptExecutionTarget(target)
-      }
+      this.executionControl(project, state, target, control)
     )
+    if (control.signal?.aborted) {
+      throw new JupyterKernelExecutionStoppedError(control.signal.reason)
+    }
     this.checkDispatch(control)
-    state.document = applyExecutedCellMetadata(
-      state.document,
-      cell,
+    if (state.document.cells.some((item) => item.id === cellId)) {
+      state.document = applyExecutedCellMetadata(
+        state.document,
+        cell,
+        execution,
+        {
+          sessionKernelName: sessionStatus.kernelName,
+          sessionDisplayName: sessionStatus.kernelDisplayName,
+          targetKernelName: target.kernelName
+        },
+        kernels
+      )
+      this.drafts.emitDraftChanged(project, state, 'agent', {
+        changeKind: 'executed',
+        changedCellId: cellId,
+        focusCellId: cellId
+      })
+    }
+    const kernelVariables =
+      includeVariables && !control.signal?.aborted
+        ? await this.introspectKernelVariables(project, state, resolved, control)
+        : undefined
+    if (control.signal?.aborted) {
+      throw new JupyterKernelExecutionStoppedError(control.signal.reason)
+    }
+    this.checkDispatch(control)
+    const result = this.executedCellResult({
+      project,
+      state,
+      cellId,
+      fallbackCell: cell,
       execution,
-      {
-        sessionKernelName: sessionStatus.kernelName,
-        sessionDisplayName: sessionStatus.kernelDisplayName,
-        targetKernelName: target.kernelName
-      },
-      kernels
-    )
-    this.emitDraftChanged(project, state, 'agent', {
-      changeKind: 'executed',
-      changedCellId: cellId,
-      focusCellId: cellId
+      sessionStatus,
+      target,
+      kernelVariables
     })
-    return this.executedCellResult(project, state, cellId, cell, execution, sessionStatus, target)
+    return { result, execution, target, sessionStatus, kernels }
   }
 
-  private executedCellResult(
+  private assertExternalKernelIdle(project: NotebookWorkspaceRef, notebookPath: string): void {
+    const busyTarget = this.notebookSessionRegistry.executionTarget(
+      project.workingDirectory,
+      notebookPath
+    )
+    if (busyTarget && this.notebookExecutor.isExecuting?.(busyTarget)) {
+      throw new Error('Notebook kernel 正在执行，不能重叠运行 cell')
+    }
+  }
+
+  private executionControl(
     project: NotebookWorkspaceRef,
     state: NotebookWorkspaceState,
-    cellId: string,
-    fallbackCell: NotebookCell,
-    execution: NotebookExecution,
-    sessionStatus: NotebookSessionStatus,
+    target: NotebookExecutionTarget,
+    control: NotebookToolDispatchControl
+  ): JupyterKernelExecutionControl {
+    return {
+      signal: control.signal,
+      checkCurrent: () => {
+        this.checkDispatch(control)
+        const current = this.notebookSessionRegistry.executionTarget(
+          project.workingDirectory,
+          state.file.path
+        )
+        if (!isSameExecutionTarget(current, target)) {
+          throw new Error('Notebook execution target changed')
+        }
+      },
+      interrupt: () => this.notebookSessionRegistry.interruptExecutionTarget(target)
+    }
+  }
+
+  private async introspectKernelVariables(
+    project: NotebookWorkspaceRef,
+    state: NotebookWorkspaceState,
+    resolved: ResolvedExecutionTarget,
+    control: NotebookToolDispatchControl
+  ): Promise<NotebookKernelVariableSummary[] | undefined> {
+    const { target, sessionStatus, kernels } = resolved
+    if (
+      control.signal?.aborted ||
+      typeof this.notebookExecutor.introspectKernelSummary !== 'function'
+    ) {
+      return undefined
+    }
+    const executedKernelName = sessionStatus.kernelName ?? target.kernelName
+    const executedKernel = kernels.kernels.find((item) => item.name === executedKernelName)
+    const language = resolveIntrospectionLanguage({
+      kernelLanguage: executedKernel?.language,
+      kernelRawLanguage: executedKernel?.rawLanguage,
+      kernelName: executedKernelName,
+      documentMetadata: state.document.metadata
+    })
+    if (!language) return undefined
+    try {
+      const variables = await this.notebookExecutor.introspectKernelSummary(
+        {
+          connection: target.connection,
+          sessionId: target.sessionId,
+          kernelId: target.kernelId,
+          language
+        },
+        this.executionControl(project, state, target, control)
+      )
+      return variables.length > 0 ? variables : undefined
+    } catch (error) {
+      if (error instanceof JupyterKernelExecutionUnconfirmedError) throw error
+      return undefined
+    }
+  }
+
+  private executedCellResult(input: {
+    project: NotebookWorkspaceRef
+    state: NotebookWorkspaceState
+    cellId: string
+    fallbackCell: NotebookCell
+    execution: NotebookExecution
+    sessionStatus: NotebookSessionStatus
     target: NotebookExecutionTarget
-  ): NotebookToolResult {
+    kernelVariables?: NotebookKernelVariableSummary[]
+  }): NotebookToolResult {
     const nextStatus =
       this.notebookSessionRegistry.updateSessionState(
-        project.workingDirectory,
-        state.file.path,
+        input.project.workingDirectory,
+        input.state.file.path,
         'idle',
-        execution.state === 'error' ? 'Cell 执行出错，kernel 仍可继续使用' : 'Cell 执行完成',
-        target
-      ) ?? sessionStatus
-    const cell = state.document.cells.find((item) => item.id === cellId) ?? fallbackCell
-    const index = state.document.cells.indexOf(cell)
-    return {
-      kind: 'notebook_cell_executed',
-      summary: `已运行 ${state.file.relativePath} 的 ${
-        index >= 0 ? cellLabel(index) : `cell: ${cellId}`
-      }，状态 ${execution.state}。`,
+        input.execution.state === 'error' ? 'Cell 执行出错，kernel 仍可继续使用' : 'Cell 执行完成',
+        input.target
+      ) ?? input.sessionStatus
+    return buildExecutedCellToolResult({
+      path: input.state.file.path,
+      relativePath: input.state.file.relativePath,
+      document: input.state.document,
+      cellId: input.cellId,
+      fallbackCell: input.fallbackCell,
+      execution: input.execution,
+      sessionStatus: nextStatus,
+      kernelVariables: input.kernelVariables
+    })
+  }
+
+  private async saveState(
+    project: NotebookWorkspaceRef,
+    state: NotebookWorkspaceState,
+    phaseSignal: AbortSignal,
+    control: NotebookToolDispatchControl
+  ): Promise<AnalysisNotebookFile> {
+    this.assertPhaseLive(phaseSignal, control)
+    const savedInputDoc = state.document
+    const saved = await this.drafts.notebookWorkspace(project).save({
       path: state.file.path,
-      relativePath: state.file.relativePath,
-      revision: state.document.revision,
-      cellId,
-      ...(index >= 0
-        ? { cellNumber: cellNumberForIndex(index), cell: summarizeCell(cell, index, false) }
-        : {}),
-      execution: {
-        state: execution.state,
-        executionCount: execution.executionCount,
-        startedAt: execution.startedAt,
-        completedAt: execution.completedAt,
-        outputs: outputSummary(cell)
-      },
-      sessionStatus: nextStatus
-    }
+      document: savedInputDoc,
+      expectedRevision: state.savedRevision,
+      ...(state.file.contentHash ? { expectedHash: state.file.contentHash } : {})
+    })
+    this.assertPhaseLive(phaseSignal, control)
+    state.file = saved
+    if (state.document === savedInputDoc) state.document = saved.document
+    state.savedRevision = saved.savedRevision
+    this.drafts.emitDraftChanged(project, state, 'agent', { changeKind: 'saved' })
+    return saved
   }
 
   private async save(
@@ -792,19 +894,8 @@ export class AnalysisNotebookToolExecutor {
     phaseSignal: AbortSignal,
     control: NotebookToolDispatchControl
   ): Promise<NotebookToolResult> {
-    const state = await this.stateFor(project, stringValue(params.path, 'path'), phaseSignal)
-    this.assertPhaseLive(phaseSignal, control)
-    const saved = await this.notebookWorkspace(project).save({
-      path: state.file.path,
-      document: state.document,
-      expectedRevision: state.savedRevision,
-      ...(state.file.contentHash ? { expectedHash: state.file.contentHash } : {})
-    })
-    this.assertPhaseLive(phaseSignal, control)
-    state.file = saved
-    state.document = saved.document
-    state.savedRevision = saved.savedRevision
-    this.emitDraftChanged(project, state, 'agent', { changeKind: 'saved' })
+    const state = await this.drafts.stateFor(project, stringValue(params.path, 'path'), phaseSignal)
+    const saved = await this.saveState(project, state, phaseSignal, control)
     return {
       kind: 'notebook_saved',
       summary: `已保存 ${saved.relativePath}。`,
@@ -814,124 +905,6 @@ export class AnalysisNotebookToolExecutor {
       savedRevision: saved.savedRevision
     }
   }
-
-  private emitDraftChanged(
-    project: NotebookWorkspaceRef,
-    state: NotebookWorkspaceState,
-    source: NotebookDraftChangeSource,
-    metadata: NotebookDraftChangeMetadata = {}
-  ): NotebookDraftChange {
-    const change: NotebookDraftChange = {
-      source,
-      projectCwd: project.workingDirectory,
-      path: state.file.path,
-      relativePath: state.file.relativePath,
-      document: state.document,
-      savedRevision: state.savedRevision,
-      ...(state.file.contentHash ? { contentHash: state.file.contentHash } : {}),
-      ...metadata
-    }
-    this.onDraftChanged?.(change)
-    return change
-  }
-}
-
-function applyExecutedCellMetadata(
-  document: NotebookDocument,
-  cell: NotebookCell,
-  execution: NotebookExecution,
-  kernelContext: {
-    sessionKernelName?: string
-    sessionDisplayName?: string
-    targetKernelName: string
-  },
-  kernels: ReturnType<typeof detectConfiguredAnalysisKernels>
-): NotebookDocument {
-  const executionEnvironment = notebookExecutionEnvironmentForKernel(
-    kernelContext.sessionKernelName,
-    kernels
-  )
-  const executedKernelName = kernelContext.sessionKernelName ?? kernelContext.targetKernelName
-  const executedKernel = kernels.kernels.find((item) => item.name === executedKernelName)
-  const environmentProvenance = buildNotebookEnvironmentProvenance({
-    kernelName: executedKernelName,
-    kernelDisplayName: kernelContext.sessionDisplayName,
-    kernel: executedKernel,
-    interpreterVersion: condaMetaInterpreterVersion(
-      executedKernel?.executable,
-      executedKernel?.language
-    ),
-    documentMetadata: document.metadata
-  })
-  let nextDocument = updateNotebookCell(document, cell.id, {
-    executionCount: execution.executionCount,
-    outputs: execution.outputs,
-    metadata: notebookCellMetadataWithExecutionDuration(
-      cell.metadata,
-      execution,
-      executionEnvironment
-    )
-  })
-  if (executionEnvironment || environmentProvenance) {
-    let nextMetadata = nextDocument.metadata
-    if (executionEnvironment) {
-      nextMetadata = notebookDocumentMetadataWithExecutionEnvironment(
-        nextMetadata,
-        executionEnvironment,
-        execution.completedAt
-      )
-    }
-    if (environmentProvenance) {
-      nextMetadata = notebookMetadataWithEnvironmentProvenance(nextMetadata, environmentProvenance)
-    }
-    nextDocument = updateNotebookMetadata(nextDocument, nextMetadata)
-  }
-  return nextDocument
-}
-
-function condaMetaInterpreterVersion(
-  executable: string | undefined,
-  language: string | undefined
-): string | undefined {
-  if (!executable || (language !== 'python' && language !== 'r')) return undefined
-  const pattern =
-    language === 'python' ? /^python-(\d[^-]*)-.*\.json$/ : /^r-base-(\d[^-]*)-.*\.json$/
-  const label = language === 'python' ? 'Python' : 'R'
-  let dir = dirname(executable)
-  for (let depth = 0; depth < 5; depth += 1) {
-    try {
-      const record = readdirSync(join(dir, 'conda-meta')).find((file) => pattern.test(file))
-      const match = record?.match(pattern)
-      if (match?.[1]) return `${label} ${match[1]}`
-    } catch {
-      // Not a conda prefix at this directory depth.
-    }
-    const parent = dirname(dir)
-    if (parent === dir) break
-    dir = parent
-  }
-  return undefined
-}
-
-function validateMachineActionTimeoutMs(timeoutMs: number): number {
-  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
-    throw new RangeError(
-      `machineActionTimeoutMs must be a positive finite number, got ${String(timeoutMs)}`
-    )
-  }
-  return timeoutMs
-}
-
-function abortErrorForSignal(signal: AbortSignal, action: NotebookToolAction): Error {
-  const reason = signal.reason
-  if (reason instanceof Error) return reason
-  const error = new Error(
-    typeof reason === 'string' && reason.length > 0
-      ? reason
-      : `Notebook action '${action}' was aborted.`
-  )
-  error.name = 'AbortError'
-  return error
 }
 
 function assertNever(action: never): never {

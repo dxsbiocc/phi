@@ -679,6 +679,8 @@ test('Fix #6 [P1]: legacy createApprovalExtension allows known read-only Phi cus
     'ast_edit',
     'lib_save',
     'notebook_run_cell',
+    'notebook_exec',
+    'notebook_run_all',
     'wrapper_run',
     'future_mutator'
   ]) {

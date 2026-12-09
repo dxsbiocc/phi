@@ -177,21 +177,21 @@ class AgentSessionCreationService<
     return [
       '<phi_notebook_runtime>',
       'This Phi project can operate .ipynb notebooks through the built-in notebook_* tools.',
-      'When the user asks to create, read, edit, save, or run a notebook—or when multi-round interactive exploration of large in-memory objects warrants a persistent kernel—use notebook_list, notebook_create, notebook_read, notebook_insert_cell, notebook_update_cell, notebook_delete_cell, notebook_run_cell, and notebook_save instead of hand-writing or shell-editing the .ipynb JSON.',
-      'Notebook execution must use the Phi app-managed Jupyter Server registered for this project. Do not assume, probe, or instruct the user to restart JupyterLab on localhost:8888.',
+      'Prefer notebook_exec for single-step iterative work (auto-creates if missing, appends or replaces the last code cell, runs in the persistent kernel, auto-saves, and returns outputs plus live kernel variables) and notebook_run_all for clean top-to-bottom verification; lower-level notebook_list, notebook_create, notebook_read, notebook_insert_cell, notebook_update_cell, notebook_delete_cell, notebook_run_cell, and notebook_save remain available for targeted edits. Never hand-write or shell-edit .ipynb JSON.',
+      'Notebook execution uses the Phi app-managed Jupyter Server registered for this project. Do not assume, probe, or instruct the user to restart JupyterLab on localhost:8888.',
       `Project: ${project.name ?? project.workingDirectory}`,
       `Project cwd: ${project.workingDirectory}`,
       activeNotebookPath
         ? `Active notebook: ${relative(project.workingDirectory, activeNotebookPath).split(sep).join('/')}`
         : 'Active notebook: none selected',
-      `Jupyter server: ${status.state}${status.hasEndpoint ? `, app-managed port ${status.port ?? 'unknown'}` : ', no endpoint yet; notebook_run_cell may start or attach it'}`,
+      `Jupyter server: ${status.state}${status.hasEndpoint ? `, app-managed port ${status.port ?? 'unknown'}` : ', app-managed (starts automatically on first notebook_exec or notebook_run_cell)'}`,
       registry.notebooks.length > 0
         ? `Project notebooks:\n${notebooks}`
         : 'Project notebooks: none found',
       registry.truncated
         ? 'Project notebooks list is truncated; call notebook_list for the full tool view.'
         : '',
-      'If notebook_run_cell returns an error, report that tool error directly and do not invent an external JupyterLab port workaround.',
+      'If notebook_exec, notebook_run_all, or notebook_run_cell returns an error, report that tool error directly and do not invent an external JupyterLab port workaround.',
       '</phi_notebook_runtime>'
     ]
       .filter(Boolean)
