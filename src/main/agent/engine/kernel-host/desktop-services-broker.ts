@@ -198,6 +198,7 @@ function registerCoreServices(
       ) as Promise<KernelHostCapabilityResult<'agentInteraction.request'>>
     }),
     client.registerHostCapability('browser.execute', async (params, context) => {
+      context.signal.throwIfAborted()
       const scope = await serviceContext(options, context, params.toolCallId)
       assertKernelIdentity(params.originSessionId, scope.binding.kernelSessionId, 'browser')
       return options.services.invoke(
@@ -311,6 +312,7 @@ function registerLibraryAndPalette(
 ): Unregister[] {
   return [
     client.registerHostCapability('libraryTool.execute', async (params, context) => {
+      context.signal.throwIfAborted()
       const scope = await serviceContext(options, context)
       assertKernelIdentity(params.runtimeSessionId, scope.binding.kernelSessionId, 'Library')
       assertKernelIdentity(params.cwd, scope.binding.cwd, 'Library cwd')
@@ -328,8 +330,9 @@ function registerLibraryAndPalette(
           >)
         : (executeLibraryAction(
             action,
-            localLibraryStore({ cwd: scope.binding.cwd }),
-            input
+            localLibraryStore({ cwd: scope.binding.cwd }, context.signal),
+            input,
+            context.signal
           ) as Promise<KernelHostCapabilityResult<'libraryTool.execute'>>)
     }),
     client.registerHostCapability('palette.suggest', async (params, context) => {
@@ -367,6 +370,7 @@ function registerMemoryServices(
       return options.memory.read(scope.binding, context.signal)
     }),
     client.registerHostCapability('memory.learn', async (params, context) => {
+      context.signal.throwIfAborted()
       const scope = await serviceContext(options, context)
       assertKernelIdentity(params.runtimeSessionId, scope.binding.kernelSessionId, 'memory')
       assertKernelIdentity(params.cwd, scope.binding.cwd, 'memory cwd')

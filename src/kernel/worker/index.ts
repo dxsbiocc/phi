@@ -52,6 +52,8 @@ import { rejectKernelAuthPrompt } from './auth-prompt'
 import { readEnabledStepProceduralLessons } from '../../main/agent/memory/step-lessons'
 
 const KERNEL_ABORT_CHILDREN_TIMEOUT_MS = 3_500
+const KERNEL_ABORT_CONVERGENCE_TIMEOUT_MS = 5_000
+const MAX_TRACKED_CANCELLED_RUNS = 256
 
 async function raceAbortGrace(work: Promise<unknown>, timeoutMs: number): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -93,6 +95,10 @@ export type WorkerKernelAdapterOptions = {
   modelAccess?: KernelModelAccess
   /** Trusted roots `session.adopt` may copy journals from; empty refuses every adoption. */
   allowedSourceRoots?: readonly string[]
+  /** @internal Override child-abort grace timeout for deterministic tests. */
+  abortChildrenTimeoutMs?: number
+  /** @internal Override active-run convergence wait timeout for deterministic tests. */
+  abortConvergenceTimeoutMs?: number
 }
 
 export type WorkerKernelAdapter = {
@@ -183,7 +189,11 @@ export function createWorkerKernelAdapter(
       ? createHistoryHandlers({ repository: durableSessions, allowedSourceRoots: adoptRoots })
       : {}
   const activeRuns = new Map<string, string>()
+  const activeRunCompletions = new Map<string, Promise<unknown>>()
   const admittingRuns = new Set<string>()
+  const abortChildrenTimeoutMs = options.abortChildrenTimeoutMs ?? KERNEL_ABORT_CHILDREN_TIMEOUT_MS
+  const abortConvergenceTimeoutMs =
+    options.abortConvergenceTimeoutMs ?? KERNEL_ABORT_CONVERGENCE_TIMEOUT_MS
   const cancelledRuns = new Set<string>()
   const forkingSessions = new Set<string>()
   const sessionKinds = new Map<string, 'memory' | 'persistent'>()
@@ -459,6 +469,7 @@ export function createWorkerKernelAdapter(
     callWorker,
     repository: durableSessions,
     activeRuns,
+    activeRunCompletions,
     admittingRuns,
     cancelledRuns,
     forkingSessions,
@@ -489,8 +500,52 @@ export function createWorkerKernelAdapter(
     const clientRuns = memoryClientRuns.get(sessionId)
     if (!clientRuns) return
     for (const [clientRunKey, run] of clientRuns) {
-      if (run.runId === runId) clientRuns.set(clientRunKey, { runId, status })
+      if (run.runId === runId && run.status === 'running') {
+        clientRuns.set(clientRunKey, { runId, status })
+      }
     }
+  }
+
+  const markRunCancelled = (runId: string): void => {
+    cancelledRuns.delete(runId)
+    cancelledRuns.add(runId)
+    while (cancelledRuns.size > MAX_TRACKED_CANCELLED_RUNS) {
+      const oldest = cancelledRuns.values().next().value
+      if (oldest === undefined) break
+      cancelledRuns.delete(oldest)
+    }
+  }
+
+  const convergeAbortedRun = async (
+    sessionId: string,
+    activeRunId: string | undefined,
+    activeCompletion: Promise<unknown> | undefined
+  ): Promise<void> => {
+    if (!activeRunId) return
+    let settled = false
+    if (activeCompletion) {
+      const watched = activeCompletion.then(
+        () => {
+          settled = true
+        },
+        () => {
+          settled = true
+        }
+      )
+      await raceAbortGrace(watched, abortConvergenceTimeoutMs)
+    }
+    if (settled) {
+      // Allow KernelProtocolCore's completion handler microtask to emit run.completed and clear activeRuns.
+      await Promise.resolve()
+      return
+    }
+    if (!activeCompletion) cancelledRuns.delete(activeRunId)
+    if (activeRunCompletions.get(activeRunId) === activeCompletion) {
+      activeRunCompletions.delete(activeRunId)
+    }
+    await finishActiveRun(sessionId, activeRunId, 'cancelled')
+    if (activeRuns.get(sessionId) === activeRunId) activeRuns.delete(sessionId)
+    boundCore?.forceCompleteRun(sessionId, activeRunId, 'cancelled')
   }
 
   const diagnoseDroppedEvent = (name: string, reason: string): void => {
@@ -628,6 +683,9 @@ export function createWorkerKernelAdapter(
           // A warm rebind may have lost an earlier event before desktop binding.
           // The desktop's durable receipt index suppresses already delivered plans.
           if (wasLoaded) await plans.replayRecoverableEvents(sessionId)
+          // Cold-attach / reopen must also receive any still-pending approvals for this session
+          // directly on the opening connection without polluting the global replay buffer.
+          boundCore?.replayPendingApprovalsForSession(sessionId, callContext.connectionId)
           return { sessionId }
         } catch (error) {
           if (error instanceof SessionWriterBusyError) {
@@ -658,7 +716,8 @@ export function createWorkerKernelAdapter(
         callContext.connectionId === 'kernel-lifecycle' && request.runId
           ? request.runId
           : activeRuns.get(sessionId)
-      if (activeRunId) cancelledRuns.add(activeRunId)
+      const activeCompletion = activeRunId ? activeRunCompletions.get(activeRunId) : undefined
+      if (activeRunId) markRunCancelled(activeRunId)
       // Pause the Plan before requesting cancellation. Keep child ownership
       // until its terminal receipt so an unconfirmed stop cannot free the session.
       // Start the main abort concurrently and bound child cancellation waits so a
@@ -668,9 +727,14 @@ export function createWorkerKernelAdapter(
         .catch(() => undefined)
         .then(() => agentRuns.stopAll(sessionId, { actor: 'session_abort' }))
       const [childAbort, mainAbort] = await Promise.allSettled([
-        raceAbortGrace(stopChildren, KERNEL_ABORT_CHILDREN_TIMEOUT_MS),
+        raceAbortGrace(stopChildren, abortChildrenTimeoutMs),
         callWorker('session.abort', { sessionId })
       ])
+      if (childAbort.status === 'rejected') {
+        diagnostic(
+          `Child abort during session.abort failed for ${sessionId}: ${String(childAbort.reason)}`
+        )
+      }
       if (mainAbort.status === 'rejected') {
         if (activeRunId) cancelledRuns.delete(activeRunId)
         if (activeRunId && callContext.connectionId === 'kernel-lifecycle') {
@@ -678,11 +742,8 @@ export function createWorkerKernelAdapter(
         }
         throw mainAbort.reason
       }
-      if (activeRunId && callContext.connectionId === 'kernel-lifecycle') {
-        await finishActiveRun(sessionId, activeRunId, 'cancelled')
-      }
+      await convergeAbortedRun(sessionId, activeRunId, activeCompletion)
       clearOutboundSession?.(sessionId)
-      if (childAbort.status === 'rejected') throw childAbort.reason
       return { cancelled: true }
     },
     async 'session.snapshot'(_params, _context, request) {

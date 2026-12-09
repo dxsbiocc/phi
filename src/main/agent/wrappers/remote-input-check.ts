@@ -1,11 +1,14 @@
 import { posix } from 'node:path'
 
+import { raceWithAbort } from '../host-requests/missing-tool-prompt'
 import type { WrapperInputResolution } from './types'
 import { isWithinRemoteRoot } from './path-mapping'
 import { shellQuote, type RemoteSshSession } from './remote-ssh-session'
 
 const GLOB_CHARACTER = /[*?{[]/
 const REMOTE_URL = /^(https?|s3|gs):\/\//i
+const REMOTE_INPUT_PROBE_TIMEOUT_MS = 30_000
+const REMOTE_INPUT_PROBE_MAX_OUTPUT_BYTES = 64 * 1024
 
 export interface RemoteInputCheckResult {
   errors: string[]
@@ -37,9 +40,20 @@ export function buildRemoteInputProbeCommand(path: string, directoryOnly = false
 async function probe(
   session: RemoteSshSession,
   path: string,
-  directoryOnly: boolean
+  directoryOnly: boolean,
+  signal?: AbortSignal
 ): Promise<ProbeResult> {
-  const result = await session.exec(buildRemoteInputProbeCommand(path, directoryOnly))
+  signal?.throwIfAborted()
+  const command = buildRemoteInputProbeCommand(path, directoryOnly)
+  const result =
+    signal && session.execBounded
+      ? await session.execBounded(command, {
+          timeoutMs: REMOTE_INPUT_PROBE_TIMEOUT_MS,
+          maxOutputBytes: REMOTE_INPUT_PROBE_MAX_OUTPUT_BYTES,
+          signal
+        })
+      : await raceWithAbort(session.exec(command), signal)
+  signal?.throwIfAborted()
   if (result.code === 41) return { kind: 'missing' }
   if (result.code === 42) return { kind: 'permission' }
   if (result.code === 44) return { kind: 'other' }
@@ -78,17 +92,19 @@ function failure(
 export async function checkRemoteWrapperInputs(
   session: RemoteSshSession,
   inputs: readonly WrapperInputResolution[],
-  options: { relativeBase?: string } = {}
+  options: { relativeBase?: string; signal?: AbortSignal } = {}
 ): Promise<RemoteInputCheckResult> {
   const errors: string[] = []
   const warnings: string[] = []
   const roots = new Map<string, ProbeResult>()
   for (const input of inputs) {
+    options.signal?.throwIfAborted()
     if (!input.remotePaths?.length) {
       errors.push(`输入 "${input.id}" 缺少最终服务器路径: ${input.userValue}`)
       continue
     }
     for (const rawPath of input.remotePaths ?? []) {
+      options.signal?.throwIfAborted()
       if (REMOTE_URL.test(rawPath)) {
         warnings.push(`输入 "${input.id}" 是远端 URL，未检查其可用性: ${rawPath}`)
         continue
@@ -108,7 +124,7 @@ export async function checkRemoteWrapperInputs(
       }
       const glob = GLOB_CHARACTER.test(path)
       const target = glob ? fixedGlobPrefix(path) : path
-      const observation = await probe(session, target, glob)
+      const observation = await probe(session, target, glob, options.signal)
       if (observation.kind !== 'found') {
         errors.push(failure(input.id, target, observation.kind))
         continue
@@ -117,7 +133,7 @@ export async function checkRemoteWrapperInputs(
       if (root) {
         let rootObservation = roots.get(root)
         if (!rootObservation) {
-          rootObservation = await probe(session, root, true)
+          rootObservation = await probe(session, root, true, options.signal)
           roots.set(root, rootObservation)
         }
         if (rootObservation.kind !== 'found') {

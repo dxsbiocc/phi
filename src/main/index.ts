@@ -1410,7 +1410,8 @@ getPhiEngine().host.register('environments.bindSession', async (params, context)
   }
   return bindAgentSession(params, {
     builds: environmentBuilds,
-    confirmBuild: (request) => confirmEnvironmentBuild(request)
+    confirmBuild: (request) => confirmEnvironmentBuild(request),
+    signal: context?.signal
   })
 })
 getPhiEngine().host.register('environments.diagnose', (params, context) => {
@@ -1776,9 +1777,10 @@ function browserChildDispatchControl(
     assertCurrent: control.beforeDispatch
   }
 }
-getPhiEngine().host.register('browser.execute', (params, context) =>
-  browserToolHostCoordinator.execute(params, browserChildDispatchControl(params, context))
-)
+getPhiEngine().host.register('browser.execute', (params, context) => {
+  const childControl = browserChildDispatchControl(params, context)
+  return browserToolHostCoordinator.execute(params, childControl, context?.signal)
+})
 getPhiEngine().host.register('browser.cancel', (params, context) => {
   if (context?.agentRunId) {
     if (!isRecord(params) || context.originSessionId !== params.originSessionId)

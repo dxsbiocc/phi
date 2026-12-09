@@ -135,6 +135,7 @@ export const kernelHelloParamsSchema = z
       })
       .strict(),
     hostCapabilities: z.array(z.string().min(1)).optional(),
+    hostInstanceId: nonEmptyIdSchema.max(512).optional(),
     takeover: z.boolean().optional()
   })
   .strict()

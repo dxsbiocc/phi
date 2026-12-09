@@ -506,6 +506,7 @@ async function tryFastReattachRemoteKernel(input: {
   context: KernelSessionLaunchContext
   signal: AbortSignal
   cached: CachedRemoteLaunch
+  hostInstanceId: string
 }): Promise<
   | {
       readonly remote: NonNullable<PhiSessionCreateParams['remoteProject']>
@@ -551,7 +552,8 @@ async function tryFastReattachRemoteKernel(input: {
       onDiagnostic: (text: string) => logKernelDiagnostic('remote', text),
       hello: {
         client: { name: 'phi-desktop', version: paths.version ?? '0.0.0' },
-        hostCapabilities: [...input.context.hostCapabilities]
+        hostCapabilities: [...input.context.hostCapabilities],
+        hostInstanceId: input.hostInstanceId
       },
       modelAccess: remoteModelAccess(proxy),
       skipSubscribe: true
@@ -584,6 +586,7 @@ async function launchAppRemoteKernel(input: {
   params: PhiSessionCreateParams
   context: KernelSessionLaunchContext
   signal: AbortSignal
+  hostInstanceId: string
 }): Promise<KernelSessionConnection> {
   input.signal.throwIfAborted()
   const hostProfileId = input.params.remoteProject?.location.hostProfileId
@@ -595,7 +598,8 @@ async function launchAppRemoteKernel(input: {
       params: input.params,
       context: input.context,
       signal: input.signal,
-      cached
+      cached,
+      hostInstanceId: input.hostInstanceId
     })
     if (fast) {
       input.cachedLaunches.set(hostProfileId, {
@@ -692,6 +696,7 @@ async function launchAppRemoteKernel(input: {
       hello: {
         client: { name: 'phi-desktop', version: paths.version ?? '0.0.0' },
         hostCapabilities: [...input.context.hostCapabilities],
+        hostInstanceId: input.hostInstanceId,
         takeover: true
       },
       modelAccess: remoteModelAccess(proxy)
@@ -750,7 +755,8 @@ export function localKernelLaunchEnvironment(
 function createAppLocalKernelLauncher(
   options: AppRemoteSessionRoutingOptions,
   active: Set<() => Promise<void>>,
-  modelAccess: { owner?: DesktopModelAccessOwner }
+  modelAccess: { owner?: DesktopModelAccessOwner },
+  hostInstanceId: string
 ): KernelSessionLauncher {
   return async (params, context, signal) => {
     signal.throwIfAborted()
@@ -773,7 +779,8 @@ function createAppLocalKernelLauncher(
       modelAccessBroker: modelAccess.owner.broker,
       hello: {
         client: { name: 'phi-desktop', version: paths.version ?? '0.0.0' },
-        hostCapabilities: Array.from(context.hostCapabilities)
+        hostCapabilities: Array.from(context.hostCapabilities),
+        hostInstanceId
       }
     }
     const launched =
@@ -817,7 +824,12 @@ export function createAppKernelSessionLaunchers(
   const active = new Set<() => Promise<void>>()
   const cachedLaunches = new Map<string, CachedRemoteLaunch>()
   const desktopServices = new AppKernelDesktopServices(options, getPhiEngineBridge())
-  const launchLocal = createAppLocalKernelLauncher(options, active, modelAccess)
+  const launchLocal = createAppLocalKernelLauncher(
+    options,
+    active,
+    modelAccess,
+    desktopServices.hostInstanceId
+  )
 
   const notifySkillSync = createRemoteSkillSyncNotifier(options.onRemoteSkillSyncNotice)
   const launchRemote: KernelSessionLauncher = (params, context, signal) =>
@@ -829,7 +841,8 @@ export function createAppKernelSessionLaunchers(
       cachedLaunches,
       params,
       context,
-      signal
+      signal,
+      hostInstanceId: desktopServices.hostInstanceId
     })
 
   return {

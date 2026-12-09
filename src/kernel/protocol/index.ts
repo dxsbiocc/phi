@@ -55,6 +55,7 @@ interface ConnectionState {
   readonly transport: FrameTransport
   readonly trusted: boolean
   hostCapabilities: ReadonlySet<string>
+  hostInstanceId?: string
   readonly requestIds: Set<string>
   generation?: number
   negotiated: boolean
@@ -296,6 +297,32 @@ export class KernelProtocolCore {
     return this.approvals.sessionIdFor(approvalId)
   }
 
+  /**
+   * Replays unresolved (`pending`) approvals for `sessionId` directly to the opening controller
+   * connection (e.g. during cold-attach / `session.open`), without polluting the global replay
+   * buffer or emitting already-settled/delivering approvals.
+   */
+  replayPendingApprovalsForSession(sessionId: string, connectionId?: string): number {
+    const target = connectionId ? this.connections.get(connectionId) : this.controller
+    if (
+      !target ||
+      target.closed ||
+      !this.isCurrentController(target) ||
+      !target.liveEventsEnabled
+    ) {
+      return 0
+    }
+    let replayed = 0
+    for (const [, pending] of this.approvals.entries()) {
+      if (pending.event.sessionId !== sessionId) continue
+      if (!canReceiveEvent(target, pending.event)) continue
+      if (this.sendEncoded(target, encodeFrame(pending.event))) {
+        replayed += 1
+      }
+    }
+    return replayed
+  }
+
   private eventMetadata(type: string, payload: JsonValue): EventMetadata {
     let terminalRunId: string | undefined
     let approvalId: string | undefined
@@ -354,7 +381,8 @@ export class KernelProtocolCore {
               connection: controller,
               generation: controller.generation,
               capabilities: controller.hostCapabilities,
-              protocolMinor: controller.protocolMinor ?? 0
+              protocolMinor: controller.protocolMinor ?? 0,
+              ...(controller.hostInstanceId ? { hostInstanceId: controller.hostInstanceId } : {})
             }
           }),
       ...(onProgress ? { onProgress } : {})
@@ -697,6 +725,7 @@ export class KernelProtocolCore {
     const params = request.params as {
       protocol: { major: number; minor: number }
       hostCapabilities?: string[]
+      hostInstanceId?: string
       takeover?: boolean
     }
     if (params.protocol.major !== PHI_KERNEL_PROTOCOL_VERSION.major) {
@@ -728,6 +757,7 @@ export class KernelProtocolCore {
     state.protocolMinor = Math.min(params.protocol.minor, PHI_KERNEL_PROTOCOL_VERSION.minor)
     state.generation = this.controllerGeneration
     state.hostCapabilities = new Set(params.hostCapabilities ?? [])
+    state.hostInstanceId = params.hostInstanceId
     state.liveEventsEnabled =
       this.disconnectPolicy === 'fail-pending' || (!awaitingReplay && params.takeover !== true)
     if (state.liveEventsEnabled) {
@@ -794,7 +824,8 @@ export class KernelProtocolCore {
         connection: state,
         generation: this.controllerGeneration,
         capabilities: state.hostCapabilities,
-        protocolMinor: state.protocolMinor ?? 0
+        protocolMinor: state.protocolMinor ?? 0,
+        ...(state.hostInstanceId ? { hostInstanceId: state.hostInstanceId } : {})
       })
     }
     this.notifyControllerGenerationAttached(this.controllerGeneration)
@@ -959,13 +990,22 @@ export class KernelProtocolCore {
     return true
   }
 
+  forceCompleteRun(
+    sessionId: string,
+    runId: string,
+    status: RunCompletionStatus,
+    detail?: string
+  ): boolean {
+    return this.completeRun(sessionId, runId, status, detail)
+  }
+
   private completeRun(
     sessionId: string,
     runId: string,
     status: RunCompletionStatus,
     detail?: string
-  ): void {
-    if (this.expiringRunIds.has(runId)) return
+  ): boolean {
+    if (this.expiringRunIds.has(runId)) return false
     const metadata = this.handlers.runCompletionMetadata?.(sessionId) ?? {}
     const payload = { runId, status, ...(detail ? { detail } : {}), ...metadata }
     if (!runCompletedPayloadSchema.safeParse(payload).success) {
@@ -985,6 +1025,7 @@ export class KernelProtocolCore {
         this.log.error?.('Run completion host side effect failed.', { sessionId, runId })
       })
     }
+    return Boolean(emitted)
   }
 
   private completeRunAfterExpiry(
@@ -1260,6 +1301,12 @@ export class KernelProtocolCore {
       return true
     } catch {
       this.log.error?.('Kernel protocol transport send failed.', { connectionId: state.id })
+      this.closeConnection(state)
+      try {
+        void Promise.resolve(state.transport.close?.()).catch(() => undefined)
+      } catch {
+        // Transport close failure is non-fatal once the connection is detached.
+      }
       return false
     }
   }

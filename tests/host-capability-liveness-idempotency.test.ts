@@ -293,12 +293,8 @@ test('production HostRequestManager honors per-capability service timeouts witho
   assert.equal(settled.has('longWait:CANCELLED'), true)
 })
 
-test('reconnectPolicy marks unguarded side-effecting capabilities fail-if-dispatched while preserving resume for safe/deduped ones', () => {
+test('reconnectPolicy marks unguarded side-effecting capabilities fail-if-dispatched, ledger-backed ones resume-same-host, and safe ones resume', () => {
   for (const name of [
-    'skills.run',
-    'skills.scriptTool',
-    'notebookTool.execute',
-    'wrapperJob.start',
     'browser.execute',
     'deliverables.present',
     'libraryTool.execute',
@@ -306,6 +302,8 @@ test('reconnectPolicy marks unguarded side-effecting capabilities fail-if-dispat
     'memory.deleteLesson',
     'memory.clear',
     'resources.configure',
+    'environments.bindSession',
+    'environments.build',
     'environments.request',
     'environments.setupWsl',
     'capabilities.install',
@@ -313,6 +311,26 @@ test('reconnectPolicy marks unguarded side-effecting capabilities fail-if-dispat
     'mcp.openCustomAuthUrl'
   ] satisfies KernelHostCapabilityName[]) {
     assert.equal(hostCapabilityReconnectPolicy(name), 'fail-if-dispatched', name)
+  }
+
+  for (const name of [
+    'skills.run',
+    'skills.scriptTool',
+    'notebookTool.execute',
+    'wrapperJob.start',
+    'agentRun.finished',
+    'agentRun.step',
+    'agentRun.reported',
+    'agentRun.steered',
+    'agentRun.transcriptStart',
+    'agentRun.transcriptEvent',
+    'agentRun.transcriptFinish',
+    'agentRun.nativeTaskStarted',
+    'agentRun.nativeTaskBackground',
+    'agentRun.nativeTaskStep',
+    'agentRun.nativeTaskFinished'
+  ] satisfies KernelHostCapabilityName[]) {
+    assert.equal(hostCapabilityReconnectPolicy(name), 'resume-same-host', name)
   }
 
   for (const name of [

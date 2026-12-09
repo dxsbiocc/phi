@@ -201,6 +201,7 @@ export async function bindAgentSession(
     signal?: AbortSignal
   } = {}
 ): Promise<BoundSession> {
+  deps.signal?.throwIfAborted()
   const record = requireRecord(params)
   const runtimeSessionId = requireString(record, 'runtimeSessionId')
   const ref = requireString(record, 'ref')

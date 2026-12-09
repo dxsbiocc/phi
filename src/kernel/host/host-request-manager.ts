@@ -25,6 +25,7 @@ export interface HostController<Connection> {
   readonly generation: number
   readonly capabilities: ReadonlySet<string>
   readonly protocolMinor: number
+  readonly hostInstanceId?: string
 }
 
 interface PendingHostRequest<Connection> {
@@ -36,6 +37,7 @@ interface PendingHostRequest<Connection> {
   readonly agentRunId?: string
   connection?: Connection
   dispatched: boolean
+  dispatchedHostInstanceId?: string
   generation: number
   timer?: Timer
   onProgress?: KernelHostProgressHandler
@@ -276,18 +278,25 @@ export class KernelHostRequestManager<Connection> {
     pending: PendingHostRequest<Connection>,
     controller: HostController<Connection>
   ): void {
-    pending.dispatched = true
     let sent = false
     try {
       sent = this.options.send(controller.connection, pending.frame)
     } catch (error) {
+      if (this.pending.get(id) !== pending) return
       pending.dispatched = false
+      pending.dispatchedHostInstanceId = undefined
       this.remove(id, pending)
       pending.reject(sendFailureError(error))
       return
     }
-    if (sent) return
+    if (this.pending.get(id) !== pending) return
+    if (sent) {
+      pending.dispatched = true
+      pending.dispatchedHostInstanceId = controller.hostInstanceId
+      return
+    }
     pending.dispatched = false
+    pending.dispatchedHostInstanceId = undefined
     this.remove(id, pending)
     pending.reject(makeProtocolError('INTERNAL', 'Host request could not be sent.'))
   }
@@ -385,17 +394,34 @@ export class KernelHostRequestManager<Connection> {
     for (const [id, pending] of [...this.pending]) {
       if (pending.connection !== connection) continue
       pending.connection = undefined
-      if (pending.reconnectPolicy === 'fail-if-dispatched' && pending.dispatched) {
+      if (!pending.dispatched) continue
+      if (
+        pending.reconnectPolicy === 'fail-if-dispatched' ||
+        (pending.reconnectPolicy === 'resume-same-host' && !pending.dispatchedHostInstanceId)
+      ) {
         this.cancelUnconfirmedAfterDisconnect(id, pending)
       }
     }
+  }
+
+  private shouldFailDispatchedOnResume(
+    pending: PendingHostRequest<Connection>,
+    controller: HostController<Connection>
+  ): boolean {
+    if (!pending.dispatched) return false
+    if (pending.reconnectPolicy === 'fail-if-dispatched') return true
+    if (pending.reconnectPolicy !== 'resume-same-host') return false
+    return (
+      !pending.dispatchedHostInstanceId ||
+      controller.hostInstanceId !== pending.dispatchedHostInstanceId
+    )
   }
 
   resume(controller: HostController<Connection>): void {
     for (const [id, pending] of [...this.pending]) {
       if (this.pending.get(id) !== pending) continue
       if (pending.connection) continue
-      if (pending.reconnectPolicy === 'fail-if-dispatched' && pending.dispatched) {
+      if (this.shouldFailDispatchedOnResume(pending, controller)) {
         this.cancelUnconfirmedAfterDisconnect(id, pending)
         continue
       }
@@ -416,22 +442,28 @@ export class KernelHostRequestManager<Connection> {
         continue
       }
       const wasDispatched = pending.dispatched
+      const previousHostInstanceId = pending.dispatchedHostInstanceId
       pending.connection = controller.connection
       pending.generation = controller.generation
-      pending.dispatched = true
       let sent = false
       try {
         sent = this.options.send(controller.connection, pending.frame)
       } catch (error) {
         if (this.pending.get(id) !== pending) continue
         pending.connection = undefined
-        pending.dispatched = false
+        pending.dispatched = wasDispatched
+        pending.dispatchedHostInstanceId = previousHostInstanceId
         this.failSendError(id, pending, error)
         continue
       }
-      if (!sent && this.pending.get(id) === pending) {
+      if (this.pending.get(id) !== pending) continue
+      if (sent) {
+        pending.dispatched = true
+        pending.dispatchedHostInstanceId = controller.hostInstanceId
+      } else {
         pending.connection = undefined
         pending.dispatched = wasDispatched
+        pending.dispatchedHostInstanceId = previousHostInstanceId
       }
     }
   }

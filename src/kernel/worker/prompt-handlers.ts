@@ -15,6 +15,7 @@ export interface PromptHandlerOptions {
   callWorker: WorkerCall
   repository: KernelSessionRepository
   activeRuns: Map<string, string>
+  activeRunCompletions?: Map<string, Promise<unknown>>
   admittingRuns: Set<string>
   cancelledRuns: Set<string>
   forkingSessions: ReadonlySet<string>
@@ -137,8 +138,12 @@ export function createPromptHandlers(options: PromptHandlerOptions): KernelMetho
           () => {
             options.cancelledRuns.delete(runId)
             if (options.activeRuns.get(sessionId) === runId) options.activeRuns.delete(sessionId)
+            if (options.activeRunCompletions?.get(runId) === completion) {
+              options.activeRunCompletions.delete(runId)
+            }
           }
         )
+        options.activeRunCompletions?.set(runId, completion)
         return { runId, completion }
       })
     },

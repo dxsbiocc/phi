@@ -100,63 +100,74 @@ function toolResult(
 export async function executeLibraryAction(
   action: LibraryToolAction,
   store: LibraryToolStore,
-  params: Record<string, unknown>
+  params: Record<string, unknown>,
+  signal?: AbortSignal
 ): Promise<LibraryToolExecutionResult> {
+  signal?.throwIfAborted()
+  let output: LibraryToolExecutionResult
   switch (action) {
     case 'save': {
       const result = await store.save(params as SavePaperInput)
-      return {
+      output = {
         summary:
           result.action === 'created'
             ? `已保存文献：${result.paper.title}`
             : `已更新已有文献：${result.paper.title}`,
         details: { kind: 'library_save_result', ...result }
       }
+      break
     }
     case 'update': {
       const id = stringValue(params.id, 'id')
       const paper = await store.update(id, params as UpdatePaperInput)
-      return {
+      output = {
         summary: `已更新文献：${paper.title}`,
         details: { kind: 'library_paper', paper }
       }
+      break
     }
     case 'remove': {
       const id = stringValue(params.id, 'id')
       const result = await store.remove(id)
-      return {
+      output = {
         summary: result.removed ? `已移除文献：${result.paper?.title}` : `未找到文献：${id}`,
         details: { kind: 'library_remove_result', ...result }
       }
+      break
     }
     case 'list': {
       const papers = await store.list(filtersFrom(params))
-      return {
+      output = {
         summary: summarizePaperList(papers.length),
         details: { kind: 'library_paper_list', papers }
       }
+      break
     }
     case 'find': {
       const query = typeof params.query === 'string' ? params.query : ''
       const papers = await store.find(query, filtersFrom(params))
-      return {
+      output = {
         summary: summarizePaperList(papers.length),
         details: { kind: 'library_paper_list', query, papers }
       }
+      break
     }
     case 'audit': {
       const report = await store.audit()
-      return {
+      output = {
         summary:
           report.issueCount === 0
             ? `文献库审计通过，检查 ${report.paperCount} 篇文献。`
             : `文献库审计发现 ${report.issueCount} 个问题。`,
         details: { kind: 'library_audit_report', report }
       }
+      break
     }
     default:
       return assertNever(action)
   }
+  signal?.throwIfAborted()
+  return output
 }
 
 function buildLibraryTool(
@@ -183,7 +194,7 @@ export function buildLibraryCustomTools(
   storeFactory: LibraryToolStoreFactory = localLibraryStore
 ): PhiTool[] {
   return buildLibraryTools((action, params, context, signal) =>
-    executeLibraryAction(action, storeFactory(context, signal), params)
+    executeLibraryAction(action, storeFactory(context, signal), params, signal)
   )
 }
 
@@ -333,14 +344,20 @@ function assertNever(value: never): never {
   throw new Error(`Unexpected library tool action: ${value}`)
 }
 
-export function localLibraryStore(context: Pick<PhiToolContext, 'cwd'>): LibraryToolStore {
+export function localLibraryStore(
+  context: Pick<PhiToolContext, 'cwd'>,
+  signal?: AbortSignal
+): LibraryToolStore {
   const cwd = context.cwd
+  const guard = (): void => {
+    signal?.throwIfAborted()
+  }
   return {
-    save: (input) => savePaper(cwd, input),
-    update: (id, patch) => updatePaper(cwd, id, patch),
-    remove: (id) => removePaper(cwd, id),
-    list: (filters) => listPapers(cwd, filters),
-    find: (query, filters) => findPapers(cwd, query, filters),
-    audit: () => auditLibrary(cwd)
+    save: (input) => (guard(), savePaper(cwd, input)),
+    update: (id, patch) => (guard(), updatePaper(cwd, id, patch)),
+    remove: (id) => (guard(), removePaper(cwd, id)),
+    list: (filters) => (guard(), listPapers(cwd, filters)),
+    find: (query, filters) => (guard(), findPapers(cwd, query, filters)),
+    audit: () => (guard(), auditLibrary(cwd))
   }
 }

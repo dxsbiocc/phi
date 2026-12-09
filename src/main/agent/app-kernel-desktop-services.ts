@@ -27,8 +27,8 @@ import {
   type DesktopMcpApprovalGate
 } from './engine/kernel-host/desktop-mcp-approval-gate'
 import type { DesktopMcpAdapter, DesktopMcpOptions } from './engine/rpc/desktop-mcp-types'
-import { getProject } from './projects'
 import { findPhiSessionById } from './session/session-store'
+import { resolveExplicitLivePermissionMode } from './session/session-policy-snapshot'
 import { buildProjectMemoryPromptBlock } from './memory/project-memory-files'
 import type {
   AppRemoteDesktopResources,
@@ -173,13 +173,48 @@ class ConnectionMemoryService implements KernelDesktopMemoryService {
   ): Promise<{ stored: number }> {
     signal.throwIfAborted()
     const scope = await this.scopes.ensure(this.resolver, binding.kernelSessionId)
-    const learned = await this.bridge.request('memory.desktopLearn', {
-      scopeId: scope.scopeId,
-      requestId: randomUUID(),
-      input
-    })
     signal.throwIfAborted()
-    return learned as { stored: number }
+    const requestId = randomUUID()
+    const onAbort = (): void => {
+      void this.bridge
+        .request('memory.desktopCancel', { scopeId: scope.scopeId, requestId })
+        .catch(() => undefined)
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    try {
+      const pending = this.bridge.request('memory.desktopLearn', {
+        scopeId: scope.scopeId,
+        requestId,
+        input
+      })
+      const learned = await new Promise<unknown>((resolve, reject) => {
+        const rejectOnAbort = (): void => {
+          reject(
+            signal.reason instanceof Error ? signal.reason : new Error('Memory learn aborted.')
+          )
+        }
+        if (signal.aborted) {
+          void pending.catch(() => undefined)
+          rejectOnAbort()
+          return
+        }
+        signal.addEventListener('abort', rejectOnAbort, { once: true })
+        pending.then(
+          (value) => {
+            signal.removeEventListener('abort', rejectOnAbort)
+            resolve(value)
+          },
+          (error) => {
+            signal.removeEventListener('abort', rejectOnAbort)
+            reject(error)
+          }
+        )
+      })
+      signal.throwIfAborted()
+      return learned as { stored: number }
+    } finally {
+      signal.removeEventListener('abort', onAbort)
+    }
   }
 
   async ingest(
@@ -253,6 +288,8 @@ class ConnectionMemoryService implements KernelDesktopMemoryService {
 }
 
 export class AppKernelDesktopServices {
+  /** Stable per-desktop-process identity paired with the in-memory `HostRequestLedger`. */
+  readonly hostInstanceId = randomUUID()
   readonly hostCapabilities = [
     ...DESKTOP_SERVICE_HOST_CAPABILITIES,
     ...DESKTOP_MCP_HOST_CAPABILITIES
@@ -374,13 +411,7 @@ export class AppKernelDesktopServices {
       approvalEnabled: value.params.enableToolApproval !== false,
       resolvePermissionMode: () => {
         const live = resolver.find(kernelSessionId) ?? value
-        const livePhiSessionId = live.params.phiSessionId ?? live.params.remoteProject?.phiSessionId
-        const liveProjectId = live.params.remoteProject?.projectId
-        if (livePhiSessionId) {
-          const manifest = findPhiSessionById(livePhiSessionId, { requireRegistryDirectory: true })
-          return manifest?.permissionMode
-        }
-        return liveProjectId ? getProject(liveProjectId)?.permissionMode : undefined
+        return resolveExplicitLivePermissionMode(live.params, live.logicalSessionId)
       }
     }
   }

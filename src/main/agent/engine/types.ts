@@ -386,6 +386,8 @@ export type PhiHostRequestContext = {
   readonly originSessionId?: string
   readonly agentRunId?: string
   readonly toolCallId?: string
+  /** Kernel host.request frame id used for cross-connection deduplication. */
+  readonly frameId?: string
   /** Main-only proof from an authenticated remote host tool; never serialized from model input. */
   readonly remoteOriginAuthenticated?: true
   /** Main-only in-run RPC plan phase, proven by the signed enter_plan_mode host result. */

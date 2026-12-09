@@ -1094,3 +1094,356 @@ test('a newly uploaded kernel removes old builds in the background once it answe
   assert.ok(process)
   await process.closed
 })
+
+test('hanging modelAccess.configure rejects within helloTimeoutMs and closes transport', async (t) => {
+  const fixture = await createBuildFixture()
+  t.after(fixture.cleanup)
+  const host = new FakeDeploymentHost()
+  host.markerVariant = 'modern'
+  const core = new KernelProtocolCore({
+    kernelVersion: 'test-kernel',
+    ompVersion: '18.10.3',
+    kernelInstanceId: 'hanging-model-access-kernel',
+    handlers: {
+      'modelAccess.configure': () => new Promise(() => undefined)
+    }
+  })
+  let process: LoopbackKernelProcess | undefined
+  const startedAt = performance.now()
+  await assert.rejects(
+    launchRemoteKernel({
+      session: {
+        remoteHelper: helperInstallation,
+        async exec() {
+          return { stdout: '', stderr: '', code: 0, signal: null }
+        },
+        async uploadFile() {
+          return undefined
+        },
+        async openStdio() {
+          process = new LoopbackKernelProcess(core)
+          queueMicrotask(() =>
+            process?.writeDiagnostic('PHI_HELPER_ATTACH_STATUS={"state":"spawned","pid":404}\n')
+          )
+          return process
+        }
+      },
+      runtimeHost: host,
+      runtimeRoot: '/srv/phi-runtime',
+      buildDirectory: fixture.directory,
+      helloTimeoutMs: 80,
+      modelAccess: {
+        endpoint: 'http://127.0.0.1:43125/v1/pi/stream',
+        bearerToken: 'c'.repeat(43),
+        models: [
+          {
+            provider: 'fixture',
+            id: 'fixture-model',
+            name: 'Fixture model',
+            reasoning: false,
+            input: ['text'],
+            contextWindow: 32_000,
+            maxTokens: 4_000
+          }
+        ]
+      }
+    }),
+    (error: unknown) => {
+      assert.ok(error instanceof RemoteKernelError)
+      assert.equal(error.code, 'LAUNCH_FAILED')
+      assert.match(error.message, /timed out/i)
+      return true
+    }
+  )
+  const elapsedMs = performance.now() - startedAt
+  assert.ok(elapsedMs < 2_000, `expected prompt timeout, took ${elapsedMs}ms`)
+  assert.ok(process)
+  await process.closed
+})
+
+test('caller AbortSignal aborts hanging modelAccess.configure and cleans up transport', async (t) => {
+  const fixture = await createBuildFixture()
+  t.after(fixture.cleanup)
+  const host = new FakeDeploymentHost()
+  host.markerVariant = 'modern'
+  let configureStarted!: () => void
+  const configureReached = new Promise<void>((resolve) => {
+    configureStarted = resolve
+  })
+  const core = new KernelProtocolCore({
+    kernelVersion: 'test-kernel',
+    ompVersion: '18.10.3',
+    kernelInstanceId: 'abortable-model-access-kernel',
+    handlers: {
+      'modelAccess.configure': () => {
+        configureStarted()
+        return new Promise(() => undefined)
+      }
+    }
+  })
+  const controller = new AbortController()
+  let process: LoopbackKernelProcess | undefined
+  const launchPromise = launchRemoteKernel({
+    session: {
+      remoteHelper: helperInstallation,
+      async exec() {
+        return { stdout: '', stderr: '', code: 0, signal: null }
+      },
+      async uploadFile() {
+        return undefined
+      },
+      async openStdio() {
+        process = new LoopbackKernelProcess(core)
+        queueMicrotask(() =>
+          process?.writeDiagnostic('PHI_HELPER_ATTACH_STATUS={"state":"spawned","pid":405}\n')
+        )
+        return process
+      }
+    },
+    runtimeHost: host,
+    runtimeRoot: '/srv/phi-runtime',
+    buildDirectory: fixture.directory,
+    helloTimeoutMs: 30_000,
+    signal: controller.signal,
+    modelAccess: {
+      endpoint: 'http://127.0.0.1:43126/v1/pi/stream',
+      bearerToken: 'd'.repeat(43),
+      models: [
+        {
+          provider: 'fixture',
+          id: 'fixture-model',
+          name: 'Fixture model',
+          reasoning: false,
+          input: ['text'],
+          contextWindow: 32_000,
+          maxTokens: 4_000
+        }
+      ]
+    }
+  })
+
+  await configureReached
+  controller.abort(new Error('cancelled by user'))
+
+  await assert.rejects(launchPromise, (error: unknown) => {
+    assert.ok(error instanceof RemoteKernelError)
+    assert.equal(error.code, 'LAUNCH_FAILED')
+    assert.match(error.message, /cancelled by user/i)
+    return true
+  })
+  assert.ok(process)
+  await process.closed
+})
+
+test('successful remote kernel launch clears its startup timeout timer cleanly', async (t) => {
+  const fixture = await createBuildFixture()
+  t.after(fixture.cleanup)
+  const host = new FakeDeploymentHost()
+  host.markerVariant = 'modern'
+  const core = new KernelProtocolCore({
+    kernelVersion: 'test-kernel',
+    ompVersion: '18.10.3',
+    kernelInstanceId: 'clean-timer-remote-kernel',
+    handlers: {
+      'modelAccess.configure': () => ({ configured: true })
+    }
+  })
+  const originalSetTimeout = globalThis.setTimeout
+  const originalClearTimeout = globalThis.clearTimeout
+  const trackedTimers = new Set<ReturnType<typeof setTimeout>>()
+  const clearedTimers = new Set<ReturnType<typeof setTimeout>>()
+  globalThis.setTimeout = ((...args: Parameters<typeof setTimeout>) => {
+    const handle = originalSetTimeout(...args)
+    const delay = typeof args[1] === 'number' ? args[1] : 0
+    if (delay >= 30_000) trackedTimers.add(handle)
+    return handle
+  }) as typeof setTimeout
+  globalThis.clearTimeout = ((handle?: ReturnType<typeof setTimeout>) => {
+    if (handle !== undefined && trackedTimers.has(handle)) clearedTimers.add(handle)
+    return originalClearTimeout(handle)
+  }) as typeof clearTimeout
+
+  let launched: Awaited<ReturnType<typeof launchRemoteKernel>> | undefined
+  try {
+    launched = await launchRemoteKernel({
+      session: {
+        remoteHelper: helperInstallation,
+        async exec() {
+          return { stdout: '', stderr: '', code: 0, signal: null }
+        },
+        async uploadFile() {
+          return undefined
+        },
+        async openStdio() {
+          const process = new LoopbackKernelProcess(core)
+          queueMicrotask(() =>
+            process.writeDiagnostic('PHI_HELPER_ATTACH_STATUS={"state":"spawned","pid":406}\n')
+          )
+          return process
+        }
+      },
+      runtimeHost: host,
+      runtimeRoot: '/srv/phi-runtime',
+      buildDirectory: fixture.directory,
+      helloTimeoutMs: 45_000,
+      modelAccess: {
+        endpoint: 'http://127.0.0.1:43127/v1/pi/stream',
+        bearerToken: 'e'.repeat(43),
+        models: [
+          {
+            provider: 'fixture',
+            id: 'fixture-model',
+            name: 'Fixture model',
+            reasoning: false,
+            input: ['text'],
+            contextWindow: 32_000,
+            maxTokens: 4_000
+          }
+        ]
+      }
+    })
+  } finally {
+    globalThis.setTimeout = originalSetTimeout
+    globalThis.clearTimeout = originalClearTimeout
+  }
+
+  try {
+    assert.ok(trackedTimers.size > 0, 'expected startup timeout timer(s) to be registered')
+    for (const handle of trackedTimers) {
+      assert.equal(clearedTimers.has(handle), true, 'expected startup timer to be cleared')
+    }
+  } finally {
+    await launched?.close()
+  }
+})
+
+test('aborting during openStdio handles pre-aborted attachStatus rejection without unhandledRejection', async (t) => {
+  const fixture = await createBuildFixture()
+  t.after(fixture.cleanup)
+  const host = new FakeDeploymentHost()
+  host.markerVariant = 'modern'
+
+  const unhandled: unknown[] = []
+  const onUnhandled = (reason: unknown): void => {
+    unhandled.push(reason)
+  }
+  process.on('unhandledRejection', onUnhandled)
+  t.after(() => process.off('unhandledRejection', onUnhandled))
+
+  const controller = new AbortController()
+  let openStdioEntered!: () => void
+  const entered = new Promise<void>((resolve) => {
+    openStdioEntered = resolve
+  })
+  let releaseOpenStdio!: (proc: LoopbackKernelProcess) => void
+  const stdioPromise = new Promise<LoopbackKernelProcess>((resolve) => {
+    releaseOpenStdio = resolve
+  })
+
+  const launchPromise = launchRemoteKernel({
+    session: {
+      remoteHelper: helperInstallation,
+      async exec() {
+        return { stdout: '', stderr: '', code: 0, signal: null }
+      },
+      async uploadFile() {
+        return undefined
+      },
+      async openStdio() {
+        openStdioEntered()
+        return stdioPromise
+      }
+    },
+    runtimeHost: host,
+    runtimeRoot: '/srv/phi-runtime',
+    buildDirectory: fixture.directory,
+    helloTimeoutMs: 5_000,
+    signal: controller.signal
+  })
+
+  await entered
+  // Abort while openStdio is still pending so budget.signal is already aborted before racing attachStatus.
+  controller.abort(new Error('aborted during openStdio'))
+  const childProc = new LoopbackKernelProcess()
+  releaseOpenStdio(childProc)
+
+  await assert.rejects(launchPromise, (error: unknown) => {
+    assert.ok(error instanceof RemoteKernelError)
+    assert.equal(error.code, 'LAUNCH_FAILED')
+    assert.match(error.message, /aborted during openStdio/i)
+    return true
+  })
+  await childProc.closed
+  await new Promise<void>((resolve) => setTimeout(resolve, 20))
+  assert.deepEqual(unhandled, [])
+})
+
+test('startup timeout budget uses monotonic performance.now and ignores Date.now wall-clock jumps', async (t) => {
+  const fixture = await createBuildFixture()
+  t.after(fixture.cleanup)
+  const host = new FakeDeploymentHost()
+  host.markerVariant = 'modern'
+  const core = new KernelProtocolCore({
+    kernelVersion: 'test-kernel',
+    ompVersion: '18.10.3',
+    kernelInstanceId: 'monotonic-budget-remote-kernel',
+    handlers: {
+      'modelAccess.configure': () => ({ configured: true })
+    }
+  })
+
+  const originalDateNow = Date.now
+  let wallClockOffsetMs = 0
+  Date.now = () => originalDateNow() + wallClockOffsetMs
+  t.after(() => {
+    Date.now = originalDateNow
+  })
+
+  const launched = await launchRemoteKernel({
+    session: {
+      remoteHelper: helperInstallation,
+      async exec() {
+        return { stdout: '', stderr: '', code: 0, signal: null }
+      },
+      async uploadFile() {
+        return undefined
+      },
+      async openStdio() {
+        const proc = new LoopbackKernelProcess(core)
+        queueMicrotask(() =>
+          proc.writeDiagnostic('PHI_HELPER_ATTACH_STATUS={"state":"spawned","pid":407}\n')
+        )
+        return proc
+      }
+    },
+    runtimeHost: host,
+    runtimeRoot: '/srv/phi-runtime',
+    buildDirectory: fixture.directory,
+    helloTimeoutMs: 5_000,
+    modelAccess: () => {
+      // Simulate NTP step / laptop wake jumping wall clock forward by 10 minutes.
+      wallClockOffsetMs = 10 * 60 * 1000
+      return {
+        endpoint: 'http://127.0.0.1:43128/v1/pi/stream',
+        bearerToken: 'f'.repeat(43),
+        models: [
+          {
+            provider: 'fixture',
+            id: 'fixture-model',
+            name: 'Fixture model',
+            reasoning: false,
+            input: ['text'],
+            contextWindow: 32_000,
+            maxTokens: 4_000
+          }
+        ]
+      }
+    }
+  })
+
+  try {
+    assert.equal(launched.greeting.kernelInstanceId, 'monotonic-budget-remote-kernel')
+  } finally {
+    await launched.close()
+  }
+})

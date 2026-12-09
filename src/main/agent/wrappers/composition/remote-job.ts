@@ -47,6 +47,7 @@ import { getPhiAgentDir } from '../../runtime-paths'
 import { remoteTransferHostKey } from '../../transfer'
 import type { RemoteHelperReadyMarkerIdentity } from '../../remote-helper-marker'
 import * as sharedAssets from './shared-assets'
+import { raceWithAbort } from '../../host-requests/missing-tool-prompt'
 import { createRemoteLaunchHandshakeGuard, type RemoteLaunchHandshakeGuard } from './job-helpers'
 import { watchRemoteJob } from './remote-job-watch'
 
@@ -335,8 +336,12 @@ function remoteInputs(
  */
 async function runPreflight(
   session: RemoteSshSession,
-  options: StartRemoteOptions
+  options: StartRemoteOptions,
+  control: Control
 ): Promise<{ failure?: WrapperRunResult; autoResourceLimits?: RemoteAutoResourceLimits }> {
+  if (control.cancelled || control.signal.aborted) {
+    return { failure: failure('', { cancelled: true }) }
+  }
   const script = buildRemotePreflightScript({
     hpc: options.target.hpc,
     profile: options.profile,
@@ -347,9 +352,13 @@ async function runPreflight(
   const result = session.execBounded
     ? await session.execBounded(command, {
         timeoutMs: PREFLIGHT_TIMEOUT_MS,
-        maxOutputBytes: PREFLIGHT_MAX_OUTPUT
+        maxOutputBytes: PREFLIGHT_MAX_OUTPUT,
+        signal: control.signal
       })
-    : await session.exec(command)
+    : await raceWithAbort(session.exec(command), control.signal)
+  if (control.cancelled || control.signal.aborted) {
+    return { failure: failure('', { cancelled: true }) }
+  }
   if (result.code !== 0) {
     const reason = (result.stderr || stripRemotePreflightMachineLines(result.stdout)).trim()
     return {
@@ -378,6 +387,7 @@ async function stageImagesForRun(
   options: StartRemoteOptions,
   control: Control
 ): Promise<void> {
+  if (control.cancelled || control.signal.aborted) return
   const cacheDir = options.target.hpc?.singularityCacheDir
   if (options.profile !== 'singularity' || !cacheDir) return
   const images = collectWrapperSingularityImages(join(options.entry.wrapperDir, 'main.nf'))
@@ -526,11 +536,19 @@ async function recoverRemoteLaunch(state: LaunchState, error: unknown): Promise<
   }
 }
 
+function stoppedBeforeLaunch(state: LaunchState): WrapperRunResult | undefined {
+  if (state.handshake.timedOut) return failure('')
+  if (state.control.cancelled || state.control.signal.aborted) {
+    return failure('', { cancelled: true })
+  }
+  return undefined
+}
+
 async function prepareLaunchEnvironment(state: LaunchState): Promise<PreparedLaunchEnvironment> {
-  const { options, control, handshake } = state
+  const { options, control } = state
   const { entry, target } = options
-  if (handshake.timedOut) return { result: failure('') }
-  if (control.cancelled) return { result: failure('', { cancelled: true }) }
+  const initialStop = stoppedBeforeLaunch(state)
+  if (initialStop) return { result: initialStop }
   const sharedPrep = await sharedAssets.prepareRemoteLaunchSharedAssets({
     session: state.session,
     entry,
@@ -540,20 +558,28 @@ async function prepareLaunchEnvironment(state: LaunchState): Promise<PreparedLau
     hostProfileId: options.hostProfileId,
     remoteTarget: target,
     agentDir: options.agentDir ?? target.agentDir ?? getPhiAgentDir(),
-    onOutput: options.onOutput
+    onOutput: options.onOutput,
+    signal: control.signal
   })
+  const afterSharedStop = stoppedBeforeLaunch(state)
+  if (afterSharedStop) return { result: afterSharedStop }
   if (sharedPrep.shortCircuit) return { result: sharedPrep.shortCircuit }
   let autoResourceLimits: RemoteAutoResourceLimits | undefined
   if (!target.skipPreflight) {
-    const preflight = await runPreflight(state.session, options)
+    const preflight = await runPreflight(state.session, options, control)
     if (preflight.failure) return { result: preflight.failure }
     autoResourceLimits = preflight.autoResourceLimits
   }
+  const afterPreflightStop = stoppedBeforeLaunch(state)
+  if (afterPreflightStop) return { result: afterPreflightStop }
   const controller = controllerFor(target.hpc)
-  const prior = await handleObservedLaunch(
-    state,
-    await observeRemoteLaunch(state.session, state.remoteRunDir, options.runId, state.kind)
+  const observed = await raceWithAbort(
+    observeRemoteLaunch(state.session, state.remoteRunDir, options.runId, state.kind),
+    control.signal
   )
+  const afterObserveStop = stoppedBeforeLaunch(state)
+  if (afterObserveStop) return { result: afterObserveStop }
+  const prior = await handleObservedLaunch(state, observed)
   if (prior) return { result: prior }
   return {
     controller,
@@ -563,8 +589,10 @@ async function prepareLaunchEnvironment(state: LaunchState): Promise<PreparedLau
 }
 
 async function stageLaunchWorkspace(state: LaunchState): Promise<StagedLaunchWorkspace> {
-  const { options, control, handshake } = state
+  const { options, control } = state
   const { entry, target } = options
+  const initialStop = stoppedBeforeLaunch(state)
+  if (initialStop) return { result: initialStop }
   const transfer = transferContext(target)
   const bundle = await ensureRemoteBundle(state.session, {
     localRoot: options.wrappersRoot,
@@ -576,6 +604,8 @@ async function stageLaunchWorkspace(state: LaunchState): Promise<StagedLaunchWor
     helperIdentity: transfer.helperIdentity,
     agentDir: target.agentDir ?? getPhiAgentDir()
   })
+  const afterBundleStop = stoppedBeforeLaunch(state)
+  if (afterBundleStop) return { result: afterBundleStop }
   const layout = remoteRunLayout({
     workspaceRoot: target.workspaceRoot,
     runId: options.runId,
@@ -588,8 +618,10 @@ async function stageLaunchWorkspace(state: LaunchState): Promise<StagedLaunchWor
   const checked = await checkRemoteWrapperInputs(
     state.session,
     remoteInputs(entry, params, options.inputReferences),
-    { relativeBase: layout.componentDir }
+    { relativeBase: layout.componentDir, signal: control.signal }
   )
+  const afterInputsStop = stoppedBeforeLaunch(state)
+  if (afterInputsStop) return { result: afterInputsStop }
   for (const warning of checked.warnings) options.onOutput?.(`警告：${warning}\n`)
   if (checked.errors.length > 0) {
     return {
@@ -600,8 +632,8 @@ async function stageLaunchWorkspace(state: LaunchState): Promise<StagedLaunchWor
     }
   }
   await stageImagesForRun(state.session, options, control)
-  if (handshake.timedOut) return { result: failure('') }
-  if (control.cancelled) return { result: failure('', { cancelled: true }) }
+  const afterImagesStop = stoppedBeforeLaunch(state)
+  if (afterImagesStop) return { result: afterImagesStop }
   return { layout, params }
 }
 
@@ -610,7 +642,9 @@ async function claimLaunchSlot(
   layout: RemoteRunLayout,
   params: Record<string, unknown>
 ): Promise<WrapperRunResult | undefined> {
-  const { options, handshake } = state
+  const { options, control, handshake } = state
+  const stopped = stoppedBeforeLaunch(state)
+  if (stopped) return stopped
   options.onSnapshot?.(
     buildLaunchSnapshot(state, { remoteRunDir: layout.runDir, params, launchUnknown: true })
   )
@@ -622,10 +656,13 @@ async function claimLaunchSlot(
   }
   if (handshake.timedOut) return failure('')
   if (claimed) return undefined
-  const existing = await handleObservedLaunch(
-    state,
-    await observeRemoteLaunch(state.session, layout.runDir, options.runId, state.kind)
+  const observed = await raceWithAbort(
+    observeRemoteLaunch(state.session, layout.runDir, options.runId, state.kind),
+    control.signal
   )
+  const afterObserveStop = stoppedBeforeLaunch(state)
+  if (afterObserveStop) return afterObserveStop
+  const existing = await handleObservedLaunch(state, observed)
   return existing ?? reportUnknownLaunch(state, '另一提交已声明该运行')
 }
 
@@ -741,9 +778,23 @@ async function launch(
 ): Promise<WrapperRunResult> {
   const { entry, target } = options
   const connect = target.connectImpl ?? connectRemoteSshSession
-  const session = await connect(target.connection)
+  if (control.cancelled || control.signal.aborted) return failure('', { cancelled: true })
+  const connectPromise = connect(target.connection)
+  let session: RemoteSshSession
+  try {
+    session = await raceWithAbort(connectPromise, control.signal)
+  } catch (error) {
+    void connectPromise.then(
+      (late) => late.close().catch(() => undefined),
+      () => undefined
+    )
+    throw error
+  }
   onSession(session)
   if (handshake.timedOut) return (await session.close().catch(() => undefined), failure(''))
+  if (control.cancelled || control.signal.aborted) {
+    return (await session.close().catch(() => undefined), failure('', { cancelled: true }))
+  }
   const remoteRunDir = `${target.workspaceRoot.replace(/\/+$/, '')}/wrappers/runs/${options.runId}`
   const state: LaunchState = {
     options,

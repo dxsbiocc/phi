@@ -184,6 +184,7 @@ export class KernelProtocolClient {
     options: {
       client?: { name: string; version: string }
       hostCapabilities?: string[]
+      hostInstanceId?: string
       takeover?: boolean
       timeoutMs?: number
       signal?: AbortSignal
@@ -202,6 +203,7 @@ export class KernelProtocolClient {
         protocol: PHI_KERNEL_PROTOCOL_VERSION,
         client: options.client ?? { name: 'phi-kernel-client', version: '1.0.0' },
         ...(options.hostCapabilities ? { hostCapabilities: options.hostCapabilities } : {}),
+        ...(options.hostInstanceId ? { hostInstanceId: options.hostInstanceId } : {}),
         ...(options.takeover === undefined ? {} : { takeover: options.takeover })
       },
       {},

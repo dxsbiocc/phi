@@ -120,3 +120,47 @@ test('an already-present verified package launches without network access', asyn
     assert.equal(outcome.action, 'stdin-eof')
   }
 })
+
+test('successful local kernel launch clears its startup hello timeout timer cleanly', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'phi-local-package-timer-'))
+  const marker = join(root, 'executed.txt')
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  writePackage(root, marker, '0.1.0', true)
+
+  const originalSetTimeout = globalThis.setTimeout
+  const originalClearTimeout = globalThis.clearTimeout
+  const trackedTimers = new Set<ReturnType<typeof setTimeout>>()
+  const clearedTimers = new Set<ReturnType<typeof setTimeout>>()
+  globalThis.setTimeout = ((...args: Parameters<typeof setTimeout>) => {
+    const handle = originalSetTimeout(...args)
+    const delay = typeof args[1] === 'number' ? args[1] : 0
+    if (delay >= 30_000) trackedTimers.add(handle)
+    return handle
+  }) as typeof setTimeout
+  globalThis.clearTimeout = ((handle?: ReturnType<typeof setTimeout>) => {
+    if (handle !== undefined && trackedTimers.has(handle)) clearedTimers.add(handle)
+    return originalClearTimeout(handle)
+  }) as typeof clearTimeout
+
+  let kernel: Awaited<ReturnType<typeof launchLocalKernel>> | undefined
+  try {
+    kernel = await launchLocalKernel({
+      package: { directory: root, target: 'darwin-arm64', phiVersion: '0.1.0' },
+      agentDir: join(root, 'agent'),
+      helloTimeoutMs: 45_000,
+      env: { PATH: process.env.PATH, NO_PROXY: '*', no_proxy: '*' }
+    })
+  } finally {
+    globalThis.setTimeout = originalSetTimeout
+    globalThis.clearTimeout = originalClearTimeout
+  }
+
+  try {
+    assert.equal(trackedTimers.size, 1, 'expected one startup hello timeout timer')
+    for (const handle of trackedTimers) {
+      assert.equal(clearedTimers.has(handle), true, 'expected local startup timer to be cleared')
+    }
+  } finally {
+    await kernel?.close()
+  }
+})

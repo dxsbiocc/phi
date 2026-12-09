@@ -204,7 +204,8 @@ test('the headless Bun entry negotiates, exposes worker capabilities, and exits 
       'session.close',
       'models.catalog',
       'events.subscribe',
-      'approval.respond'
+      'approval.respond',
+      'session.policy.set'
     ])
     assert.equal(greetingResult.controllerGeneration, 1)
     assert.equal(greetingResult.lastSeq, 0)

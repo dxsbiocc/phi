@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 
 import type { PhiTool } from '../engine/types'
 
@@ -110,8 +110,8 @@ export function buildSkillRunTool(
     loadMode: 'essential',
     approval: 'exec',
     parameters: SKILL_RUN_PARAMETERS,
-    async execute(_toolCallId, params, _onUpdate, ctx, signal) {
-      return runSkillTool(request, params, ctx.cwd, signal, options)
+    async execute(toolCallId, params, _onUpdate, ctx, signal) {
+      return runSkillTool({ request, params, cwd: ctx.cwd, signal, options, toolCallId })
     }
   }
 }
@@ -159,13 +159,33 @@ export function buildScriptTools(
   })
 }
 
-async function runSkillTool(
-  request: SkillHostRequest,
-  params: unknown,
-  cwd: string,
-  signal: AbortSignal | undefined,
+const MAX_SKILL_REQUEST_ID_LENGTH = 512
+
+function deriveSkillRequestId(
+  kind: 'skill_run' | 'script_tool',
+  toolCallId: string | undefined,
+  options: SkillToolHostOptions,
+  target: string
+): string {
+  const normalizedToolCallId =
+    typeof toolCallId === 'string' && toolCallId.trim().length > 0 ? toolCallId.trim() : undefined
+  if (!normalizedToolCallId) return randomUUID()
+  const scope = options.runtimeSessionId?.trim() ?? ''
+  const raw = `${kind}:${scope}:${target}:${normalizedToolCallId}`
+  if (raw.length <= MAX_SKILL_REQUEST_ID_LENGTH) return raw
+  const digest = createHash('sha256').update(raw).digest('hex')
+  return `${kind}:${digest}`
+}
+
+async function runSkillTool(call: {
+  request: SkillHostRequest
+  params: unknown
+  cwd: string
+  signal: AbortSignal | undefined
   options: SkillToolHostOptions
-): Promise<ToolResult> {
+  toolCallId?: string
+}): Promise<ToolResult> {
+  const { request, params, cwd, signal, options, toolCallId } = call
   const input = isRecord(params) ? params : {}
   const skill = typeof input.skill === 'string' ? input.skill : ''
   const script = typeof input.script === 'string' ? input.script : ''
@@ -177,7 +197,7 @@ async function runSkillTool(
     return errorResult('cwd must be a string')
   }
 
-  const requestId = randomUUID()
+  const requestId = deriveSkillRequestId('skill_run', toolCallId, options, `${skill}/${script}`)
   const body: Record<string, unknown> = { requestId, cwd, skill, script }
   if (isStringArray(input.args)) body.args = input.args
   if (typeof input.cwd === 'string') body.runCwd = input.cwd
@@ -221,7 +241,7 @@ async function runScriptToolCall(
   options: SkillToolHostOptions,
   toolCallId: string
 ): Promise<ToolResult> {
-  const requestId = randomUUID()
+  const requestId = deriveSkillRequestId('script_tool', toolCallId, options, tool)
   try {
     const result = await callHost(
       request,

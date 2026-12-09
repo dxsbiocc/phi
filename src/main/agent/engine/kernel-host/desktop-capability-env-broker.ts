@@ -172,6 +172,7 @@ function registerEnvironmentServices(
 ): Unregister[] {
   return [
     client.registerHostCapability('environments.bindSession', async (params, context) => {
+      context.signal.throwIfAborted()
       const scope = await serviceContext(options, context)
       assertKernelIdentity(params.runtimeSessionId, scope.binding.kernelSessionId, 'environment')
       assertKernelIdentity(params.cwd, scope.binding.cwd, 'environment cwd')
