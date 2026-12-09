@@ -25,7 +25,11 @@ import {
 import { AnalysisNotebookSessionRegistry } from './analysis-jupyter-sessions'
 import { openProjectNotebook, type AnalysisNotebookFile } from './analysis-notebook-files'
 import { createLocalNotebookWorkspace, type NotebookWorkspace } from './notebook-workspace'
-import type { NotebookToolDispatchControl, NotebookToolRequest } from './notebook-tools'
+import type {
+  NotebookToolAction,
+  NotebookToolDispatchControl,
+  NotebookToolRequest
+} from './notebook-tools'
 
 import { isRecord } from '../../../shared/guards'
 import { errorMessage } from '../../../shared/errorCodes'
@@ -72,6 +76,8 @@ type NotebookToolResult = {
   [key: string]: unknown
 }
 
+const DEFAULT_MACHINE_ACTION_TIMEOUT_MS = 60_000
+
 type ConstructorOptions = {
   resolveWorkspaceByCwd: (cwd: string) => NotebookWorkspaceRef | null | undefined
   resolveNotebookWorkspaceByCwd?: (cwd: string) => NotebookWorkspace | null | undefined
@@ -83,6 +89,8 @@ type ConstructorOptions = {
   notebookSessionRegistry: AnalysisNotebookSessionRegistry
   notebookExecutor: AnalysisNotebookExecutor
   onDraftChanged?: (change: NotebookDraftChange) => void
+  /** Bounds pure-machine non-`run_cell` actions; never cuts off `run_cell` human approval/build waits. */
+  machineActionTimeoutMs?: number
 }
 
 function stringValue(value: unknown, name: string): string {
@@ -171,6 +179,7 @@ export class AnalysisNotebookToolExecutor {
   private readonly notebookSessionRegistry: AnalysisNotebookSessionRegistry
   private readonly notebookExecutor: AnalysisNotebookExecutor
   private readonly onDraftChanged?: ConstructorOptions['onDraftChanged']
+  private readonly machineActionTimeoutMs: number
   private readonly states = new Map<string, NotebookWorkspaceState>()
   private readonly aliases = new Map<string, string>()
   private readonly localWorkspaces = new Map<string, NotebookWorkspace>()
@@ -183,6 +192,9 @@ export class AnalysisNotebookToolExecutor {
     this.notebookSessionRegistry = options.notebookSessionRegistry
     this.notebookExecutor = options.notebookExecutor
     this.onDraftChanged = options.onDraftChanged
+    this.machineActionTimeoutMs = validateMachineActionTimeoutMs(
+      options.machineActionTimeoutMs ?? DEFAULT_MACHINE_ACTION_TIMEOUT_MS
+    )
   }
 
   async execute(
@@ -194,21 +206,33 @@ export class AnalysisNotebookToolExecutor {
     const params = isRecord(request.params) ? request.params : {}
     switch (request.action) {
       case 'list':
-        return this.list(project)
+        return this.runBoundedMachineAction('list', control.signal, () => this.list(project))
       case 'create':
-        return this.create(project, params)
+        return this.runBoundedMachineAction('create', control.signal, (phaseSignal) =>
+          this.create(project, params, phaseSignal, control)
+        )
       case 'read':
-        return this.read(project, params)
+        return this.runBoundedMachineAction('read', control.signal, (phaseSignal) =>
+          this.read(project, params, phaseSignal)
+        )
       case 'insert_cell':
-        return this.insertCell(project, params)
+        return this.runBoundedMachineAction('insert_cell', control.signal, (phaseSignal) =>
+          this.insertCell(project, params, phaseSignal, control)
+        )
       case 'update_cell':
-        return this.updateCell(project, params)
+        return this.runBoundedMachineAction('update_cell', control.signal, (phaseSignal) =>
+          this.updateCell(project, params, phaseSignal, control)
+        )
       case 'delete_cell':
-        return this.deleteCell(project, params)
+        return this.runBoundedMachineAction('delete_cell', control.signal, (phaseSignal) =>
+          this.deleteCell(project, params, phaseSignal, control)
+        )
       case 'run_cell':
         return this.runCell(project, params, control)
       case 'save':
-        return this.save(project, params)
+        return this.runBoundedMachineAction('save', control.signal, (phaseSignal) =>
+          this.save(project, params, phaseSignal, control)
+        )
       default:
         return assertNever(request.action)
     }
@@ -285,11 +309,13 @@ export class AnalysisNotebookToolExecutor {
 
   private async stateFor(
     project: NotebookWorkspaceRef,
-    notebookPath: string
+    notebookPath: string,
+    phaseSignal?: AbortSignal
   ): Promise<NotebookWorkspaceState> {
     const existing = this.existingStateFor(project, notebookPath)
     if (existing) return existing
     const file = await this.notebookWorkspace(project).open(notebookPath)
+    phaseSignal?.throwIfAborted()
     return this.storeState(project, notebookPath, file)
   }
 
@@ -338,11 +364,14 @@ export class AnalysisNotebookToolExecutor {
 
   private async create(
     project: NotebookWorkspaceRef,
-    params: Record<string, unknown>
+    params: Record<string, unknown>,
+    phaseSignal: AbortSignal,
+    control: NotebookToolDispatchControl
   ): Promise<NotebookToolResult> {
     const requestedPath = optionalString(params.path)
     const initialCode = typeof params.initialCode === 'string' ? params.initialCode : undefined
     const created = await this.notebookWorkspace(project).create(requestedPath, initialCode)
+    this.assertPhaseLive(phaseSignal, control)
     const state = this.storeState(project, requestedPath ?? created.path, created)
     const firstCellId = state.document.cells[0]?.id
     this.emitDraftChanged(project, state, 'agent', {
@@ -362,9 +391,10 @@ export class AnalysisNotebookToolExecutor {
 
   private async read(
     project: NotebookWorkspaceRef,
-    params: Record<string, unknown>
+    params: Record<string, unknown>,
+    phaseSignal: AbortSignal
   ): Promise<NotebookToolResult> {
-    const state = await this.stateFor(project, stringValue(params.path, 'path'))
+    const state = await this.stateFor(project, stringValue(params.path, 'path'), phaseSignal)
     const includeOutputs = optionalBoolean(params.includeOutputs, true)
     return {
       kind: 'notebook_document',
@@ -379,9 +409,12 @@ export class AnalysisNotebookToolExecutor {
 
   private async insertCell(
     project: NotebookWorkspaceRef,
-    params: Record<string, unknown>
+    params: Record<string, unknown>,
+    phaseSignal: AbortSignal,
+    control: NotebookToolDispatchControl
   ): Promise<NotebookToolResult> {
-    const state = await this.stateFor(project, stringValue(params.path, 'path'))
+    const state = await this.stateFor(project, stringValue(params.path, 'path'), phaseSignal)
+    this.assertPhaseLive(phaseSignal, control)
     const beforeCellId = optionalString(params.beforeCellId)
     const afterCellId = optionalString(params.afterCellId)
     const cellNumber = optionalCellNumber(params.cellNumber)
@@ -422,9 +455,12 @@ export class AnalysisNotebookToolExecutor {
 
   private async updateCell(
     project: NotebookWorkspaceRef,
-    params: Record<string, unknown>
+    params: Record<string, unknown>,
+    phaseSignal: AbortSignal,
+    control: NotebookToolDispatchControl
   ): Promise<NotebookToolResult> {
-    const state = await this.stateFor(project, stringValue(params.path, 'path'))
+    const state = await this.stateFor(project, stringValue(params.path, 'path'), phaseSignal)
+    this.assertPhaseLive(phaseSignal, control)
     const cellId = stringValue(params.cellId, 'cellId')
     const patch: Parameters<typeof updateNotebookCell>[2] = {
       source: stringValue(params.source, 'source')
@@ -453,9 +489,12 @@ export class AnalysisNotebookToolExecutor {
 
   private async deleteCell(
     project: NotebookWorkspaceRef,
-    params: Record<string, unknown>
+    params: Record<string, unknown>,
+    phaseSignal: AbortSignal,
+    control: NotebookToolDispatchControl
   ): Promise<NotebookToolResult> {
-    const state = await this.stateFor(project, stringValue(params.path, 'path'))
+    const state = await this.stateFor(project, stringValue(params.path, 'path'), phaseSignal)
+    this.assertPhaseLive(phaseSignal, control)
     const cellId = stringValue(params.cellId, 'cellId')
     const cellIndex = state.document.cells.findIndex((item) => item.id === cellId)
     if (cellIndex < 0) throw new Error(`Notebook cell not found: ${cellId}`)
@@ -478,6 +517,60 @@ export class AnalysisNotebookToolExecutor {
   private checkDispatch(control: NotebookToolDispatchControl): void {
     control.signal?.throwIfAborted()
     control.beforeDispatch?.()
+  }
+
+  private assertPhaseLive(phaseSignal: AbortSignal, control: NotebookToolDispatchControl): void {
+    phaseSignal.throwIfAborted()
+    this.checkDispatch(control)
+  }
+
+  private runBoundedMachineAction<T>(
+    action: Exclude<NotebookToolAction, 'run_cell'>,
+    signal: AbortSignal | undefined,
+    operation: (phaseSignal: AbortSignal) => Promise<T>
+  ): Promise<T> {
+    signal?.throwIfAborted()
+    const phaseController = new AbortController()
+    return new Promise<T>((resolve, reject) => {
+      let settled = false
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const cleanup = (): void => {
+        if (timer !== undefined) {
+          clearTimeout(timer)
+          timer = undefined
+        }
+        signal?.removeEventListener('abort', onAbort)
+      }
+      const finishResolve = (value: T): void => {
+        if (settled) return
+        settled = true
+        cleanup()
+        resolve(value)
+      }
+      const finishReject = (error: unknown): void => {
+        if (settled) return
+        settled = true
+        cleanup()
+        reject(error)
+      }
+      const onAbort = (): void => {
+        const abortError = abortErrorForSignal(signal!, action)
+        phaseController.abort(abortError)
+        finishReject(abortError)
+      }
+      timer = setTimeout(() => {
+        const timeoutError = new Error(
+          `Notebook action '${action}' timed out after ${this.machineActionTimeoutMs}ms.`
+        )
+        phaseController.abort(timeoutError)
+        finishReject(timeoutError)
+      }, this.machineActionTimeoutMs)
+      timer.unref?.()
+      signal?.addEventListener('abort', onAbort, { once: true })
+      Promise.resolve()
+        .then(() => operation(phaseController.signal))
+        .then(finishResolve, finishReject)
+    })
   }
 
   private async runCell(
@@ -695,15 +788,19 @@ export class AnalysisNotebookToolExecutor {
 
   private async save(
     project: NotebookWorkspaceRef,
-    params: Record<string, unknown>
+    params: Record<string, unknown>,
+    phaseSignal: AbortSignal,
+    control: NotebookToolDispatchControl
   ): Promise<NotebookToolResult> {
-    const state = await this.stateFor(project, stringValue(params.path, 'path'))
+    const state = await this.stateFor(project, stringValue(params.path, 'path'), phaseSignal)
+    this.assertPhaseLive(phaseSignal, control)
     const saved = await this.notebookWorkspace(project).save({
       path: state.file.path,
       document: state.document,
       expectedRevision: state.savedRevision,
       ...(state.file.contentHash ? { expectedHash: state.file.contentHash } : {})
     })
+    this.assertPhaseLive(phaseSignal, control)
     state.file = saved
     state.document = saved.document
     state.savedRevision = saved.savedRevision
@@ -814,6 +911,27 @@ function condaMetaInterpreterVersion(
     dir = parent
   }
   return undefined
+}
+
+function validateMachineActionTimeoutMs(timeoutMs: number): number {
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    throw new RangeError(
+      `machineActionTimeoutMs must be a positive finite number, got ${String(timeoutMs)}`
+    )
+  }
+  return timeoutMs
+}
+
+function abortErrorForSignal(signal: AbortSignal, action: NotebookToolAction): Error {
+  const reason = signal.reason
+  if (reason instanceof Error) return reason
+  const error = new Error(
+    typeof reason === 'string' && reason.length > 0
+      ? reason
+      : `Notebook action '${action}' was aborted.`
+  )
+  error.name = 'AbortError'
+  return error
 }
 
 function assertNever(action: never): never {

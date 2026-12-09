@@ -1,3 +1,4 @@
+import { raceWithAbort } from '../../host-requests/missing-tool-prompt'
 import { buildNotebookCustomTools } from '../../notebook/notebook-tools'
 import type { PhiTool } from '../types'
 import type { HostRequestContext } from './common'
@@ -19,7 +20,15 @@ export function buildSessionNotebookTools(
   remoteProjectIdentity?: { sessionId: string; projectId: string }
 ): PhiTool[] {
   return buildNotebookCustomTools(
-    async (request) => requestHost('notebookTool.execute', request, { originSessionId: sessionId }),
+    async (request, control) => {
+      control?.signal?.throwIfAborted()
+      const result = await raceWithAbort(
+        requestHost('notebookTool.execute', request, { originSessionId: sessionId }),
+        control?.signal
+      )
+      control?.signal?.throwIfAborted()
+      return result
+    },
     remoteProjectIdentity
       ? {
           remoteProject: {

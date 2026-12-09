@@ -787,9 +787,19 @@ export const KERNEL_HOST_CAPABILITY_REGISTRY = {
   'notebookTool.execute': {
     params: z
       .object({
-        action: nonEmptyStringSchema,
+        action: z.enum([
+          'list',
+          'create',
+          'read',
+          'insert_cell',
+          'update_cell',
+          'delete_cell',
+          'run_cell',
+          'save'
+        ]),
         cwd: nonEmptyStringSchema,
         params: jsonObjectSchema,
+        requestId: boundedIdSchema.optional(),
         remoteProject: remoteProjectIdentitySchema.optional()
       })
       .strict(),
@@ -1215,6 +1225,7 @@ export const KERNEL_HOST_CAPABILITY_REGISTRY = {
         profile: nonEmptyStringSchema.optional(),
         target: z.enum(['local', 'remote']).optional(),
         originSessionId: boundedIdSchema.optional(),
+        requestId: boundedIdSchema.optional(),
         workflow: jsonObjectSchema.optional(),
         continueWhenDone: z.boolean().optional(),
         resources: jsonValueSchema.optional()

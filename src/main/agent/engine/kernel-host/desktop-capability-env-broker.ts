@@ -327,14 +327,28 @@ function registerSkillServices(
         runtimeSessionId: scope.binding.runtimeSessionId,
         ...remoteIdentityFields(scope.binding)
       }
-      return withAbortCancel(
-        context.signal,
-        invokeCancelOnAbort(options.services, 'skills.cancel', cancelParams, scope.legacy),
-        () =>
-          options.services.invoke('skills.run', trusted, scope.legacy) as Promise<
-            KernelHostCapabilityResult<'skills.run'>
-          >
-      )
+      const invokeRun = (): Promise<KernelHostCapabilityResult<'skills.run'>> =>
+        withAbortCancel(
+          context.signal,
+          invokeCancelOnAbort(options.services, 'skills.cancel', cancelParams, scope.legacy),
+          () =>
+            options.services.invoke('skills.run', trusted, scope.legacy) as Promise<
+              KernelHostCapabilityResult<'skills.run'>
+            >
+        )
+      if (!options.hostRequestLedger) return invokeRun()
+      return options.hostRequestLedger.execute({
+        sessionId: context.sessionId,
+        capability: 'skills.run',
+        requestId: params.requestId,
+        frameId: context.frameId,
+        signal: context.signal,
+        execute: invokeRun,
+        classifyResult: (result) =>
+          'terminated' in result && result.terminated === 'aborted'
+            ? 'settled_unconfirmed'
+            : 'settled_ok'
+      })
     }),
     client.registerHostCapability('skills.scriptTool', async (params, context) => {
       const scope = await serviceContext(options, context, params.toolCallId)
@@ -354,14 +368,26 @@ function registerSkillServices(
         runtimeSessionId: scope.binding.runtimeSessionId,
         ...remoteIdentityFields(scope.binding)
       }
-      return withAbortCancel(
-        context.signal,
-        invokeCancelOnAbort(options.services, 'skills.cancel', cancelParams, scope.legacy),
-        () =>
-          options.services.invoke('skills.scriptTool', trusted, scope.legacy) as Promise<
-            KernelHostCapabilityResult<'skills.scriptTool'>
-          >
-      )
+      const invokeScriptTool = (): Promise<KernelHostCapabilityResult<'skills.scriptTool'>> =>
+        withAbortCancel(
+          context.signal,
+          invokeCancelOnAbort(options.services, 'skills.cancel', cancelParams, scope.legacy),
+          () =>
+            options.services.invoke('skills.scriptTool', trusted, scope.legacy) as Promise<
+              KernelHostCapabilityResult<'skills.scriptTool'>
+            >
+        )
+      if (!options.hostRequestLedger) return invokeScriptTool()
+      return options.hostRequestLedger.execute({
+        sessionId: context.sessionId,
+        capability: 'skills.scriptTool',
+        requestId: params.requestId,
+        frameId: context.frameId,
+        signal: context.signal,
+        execute: invokeScriptTool,
+        classifyResult: (result) =>
+          result.ok === false && result.error === 'aborted' ? 'settled_unconfirmed' : 'settled_ok'
+      })
     }),
     client.registerHostCapability('skills.cancel', async (params, context) => {
       const scope = await serviceContext(options, context)

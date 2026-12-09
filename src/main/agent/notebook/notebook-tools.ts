@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto'
+
 import type { PhiTool, PhiToolContext } from '../engine/types'
 
 import { isRecord } from '../../../shared/guards'
@@ -64,6 +66,7 @@ export type NotebookToolRequest = {
   action: NotebookToolAction
   cwd: string
   params: Record<string, unknown>
+  requestId?: string
   remoteProject?: NotebookRemoteProjectIdentity
 }
 
@@ -105,6 +108,15 @@ function resultDetails(result: unknown): Record<string, unknown> {
   return isRecord(result) ? result : { result }
 }
 
+const MAX_BOUNDED_TOOL_CALL_ID_LENGTH = 512
+
+function normalizedBoundedToolCallId(toolCallId: unknown): string | undefined {
+  if (typeof toolCallId !== 'string') return undefined
+  const trimmed = toolCallId.trim()
+  if (trimmed.length === 0 || trimmed.length > MAX_BOUNDED_TOOL_CALL_ID_LENGTH) return undefined
+  return trimmed
+}
+
 function buildNotebookTool(
   action: NotebookToolAction,
   definition: Omit<PhiTool, 'execute' | 'site'>,
@@ -116,14 +128,17 @@ function buildNotebookTool(
     site: 'host',
     // Core research tools: keep them in the model's tool list instead of behind xd://.
     loadMode: 'essential',
-    async execute(_toolCallId, params, _onUpdate, ctx: PhiToolContext) {
+    async execute(toolCallId, params, _onUpdate, ctx: PhiToolContext, signal?: AbortSignal) {
       try {
-        const result = await executeHost({
+        const requestId = normalizedBoundedToolCallId(toolCallId) ?? randomUUID()
+        const request: NotebookToolRequest = {
           action,
           cwd: ctx.cwd,
           params: recordValue(params),
+          requestId,
           ...(options.remoteProject ? { remoteProject: options.remoteProject } : {})
-        })
+        }
+        const result = signal ? await executeHost(request, { signal }) : await executeHost(request)
         return {
           content: [{ type: 'text', text: resultText(result) }],
           details: resultDetails(result)

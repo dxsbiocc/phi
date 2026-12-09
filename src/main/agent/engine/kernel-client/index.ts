@@ -44,6 +44,7 @@ export type KernelHostRequestContext = Pick<
   HostRequestFrame,
   'sessionId' | 'runId' | 'agentRunId'
 > & {
+  readonly frameId?: string
   readonly signal: AbortSignal
   readonly progress?: (progress: JsonValue) => void
 }
@@ -422,6 +423,7 @@ export class KernelProtocolClient {
     this.hostRequestControllers.set(frame.id, controller)
     try {
       const result = await handler(parsedParams.data as JsonValue, {
+        frameId: frame.id,
         ...(frame.sessionId ? { sessionId: frame.sessionId } : {}),
         ...(frame.runId ? { runId: frame.runId } : {}),
         ...(frame.agentRunId ? { agentRunId: frame.agentRunId } : {}),

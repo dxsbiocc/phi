@@ -13,6 +13,7 @@ import {
   type KernelDesktopMemoryService,
   type KernelDesktopServiceBinding
 } from './engine/kernel-host/desktop-services-broker'
+import { createHostRequestLedger } from './engine/kernel-host/host-request-ledger'
 import {
   closeDesktopMcpHostBrokerState,
   createDesktopMcpHostBrokerState,
@@ -257,6 +258,7 @@ export class AppKernelDesktopServices {
     ...DESKTOP_MCP_HOST_CAPABILITIES
   ]
   private readonly scopes: KernelMemoryScopes
+  private readonly hostRequestLedger = createHostRequestLedger()
   private readonly mcpState = createDesktopMcpHostBrokerState()
   private readonly mcpResources = new Map<string, AppRemoteDesktopResources>()
   private readonly pendingMcpAdapters = new Map<string, DesktopMcpAdapter>()
@@ -289,6 +291,7 @@ export class AppKernelDesktopServices {
           { signal, originSessionId: binding.runtimeSessionId }
         ) as Promise<{ summary: string; details: Record<string, unknown> }>,
       memory: new ConnectionMemoryService(this.bridge, resolver, this.scopes),
+      hostRequestLedger: this.hostRequestLedger,
       onCapabilitiesInstalled: async (binding, _result, signal) => {
         if (binding.executionHost === 'ssh') {
           await mcpRef.current?.closeSession(binding.kernelSessionId)
@@ -335,6 +338,7 @@ export class AppKernelDesktopServices {
   }
 
   async disposeSession(kernelSessionId: string): Promise<void> {
+    this.hostRequestLedger.clearSession(kernelSessionId)
     this.approvalGate.unregisterSession(kernelSessionId)
     const current = this.mcpState.owned.get(kernelSessionId)
     if (current) {
@@ -391,6 +395,7 @@ export class AppKernelDesktopServices {
   }
 
   async close(): Promise<void> {
+    this.hostRequestLedger.clear()
     await Promise.allSettled([
       this.scopes.close(),
       closeDesktopMcpHostBrokerState(this.mcpState, this.approvalGate),

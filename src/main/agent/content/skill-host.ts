@@ -80,6 +80,7 @@ type EnvironmentGate =
   | { action: 'aborted'; envId: string; warnings: string[] }
 
 const MAX_CANCELLED_REQUEST_IDS = 512
+const DEFAULT_POST_STEP_TIMEOUT_MS = 60_000
 
 const APPROVAL_SEVERITY: Readonly<Record<'read' | 'write' | 'exec', number>> = {
   read: 1,
@@ -106,6 +107,7 @@ export function createSkillHost({
   builds,
   confirmBuild,
   presentArtifacts,
+  presentArtifactsTimeoutMs = DEFAULT_POST_STEP_TIMEOUT_MS,
   agentDir
 }: {
   runtimeRoot?: string
@@ -115,20 +117,24 @@ export function createSkillHost({
   builds?: EnvironmentBuilds
   confirmBuild?: (request: ConfirmBuildRequest) => Promise<boolean>
   presentArtifacts?: (request: PresentArtifactsRequest) => Promise<void> | void
+  /** Bounds the post-execution artifact presentation machine step; never cuts off confirmBuild. */
+  presentArtifactsTimeoutMs?: number
   /** Phi agent directory override used by tests and isolated runtime instances. */
   agentDir?: string
 }): SkillHost {
+  const validatedPostStepTimeoutMs = validatePostStepTimeoutMs(presentArtifactsTimeoutMs)
   const remembered = new Map<string, RememberedTool>()
   const rememberedByCwd = new Map<string, Map<string, RememberedTool>>()
   const runs = new Map<string, AbortController>()
   const cancelled = new Set<string>()
 
   function begin(requestId: string): AbortController {
+    if (runs.has(requestId)) {
+      throw new Error(`Duplicate active skill request: ${requestId}`)
+    }
     const controller = new AbortController()
     if (cancelled.delete(requestId)) controller.abort()
-    const previous = runs.get(requestId)
     runs.set(requestId, controller)
-    previous?.abort()
     return controller
   }
 
@@ -430,25 +436,21 @@ export function createSkillHost({
           signal: controller.signal
         })
         if (!result.ok) return result
-        if (controller.signal.aborted) {
-          return { ok: false, error: 'aborted', envId: result.envId, warnings: result.warnings }
-        }
         const collected = collectArtifacts(cwd, result.output)
-        const presentWarnings: string[] = []
-        if (collected.artifacts.length > 0 && runtimeSessionId && toolCallId && presentArtifacts) {
-          try {
-            await presentArtifacts({
-              runtimeSessionId,
-              toolCallId,
-              artifacts: collected.artifacts,
-              envId: result.envId
-            })
-          } catch (error) {
-            // Artifact contract § 3: presentation problems are warnings; the call succeeded.
-            const message = errorMessage(error)
-            presentWarnings.push(`artifacts were not presented: ${message}`)
-          }
-        }
+        const presentWarnings =
+          collected.artifacts.length > 0 && runtimeSessionId && toolCallId && presentArtifacts
+            ? await presentCollectedArtifacts({
+                presentArtifacts,
+                timeoutMs: validatedPostStepTimeoutMs,
+                signal: controller.signal,
+                request: {
+                  runtimeSessionId,
+                  toolCallId,
+                  artifacts: collected.artifacts,
+                  envId: result.envId
+                }
+              })
+            : []
         return {
           ok: true,
           output: result.output,
@@ -517,6 +519,86 @@ export function createSkillHost({
       return classifications
     }
   }
+}
+
+async function presentCollectedArtifacts(input: {
+  presentArtifacts: (request: PresentArtifactsRequest) => Promise<void> | void
+  timeoutMs: number
+  signal: AbortSignal
+  request: PresentArtifactsRequest
+}): Promise<string[]> {
+  if (input.signal.aborted) {
+    return ['artifacts were not presented: aborted']
+  }
+  try {
+    await runBoundedPostStep(input.timeoutMs, input.signal, 'presenting skill artifacts', () =>
+      Promise.resolve(input.presentArtifacts(input.request))
+    )
+    return []
+  } catch (error) {
+    if (input.signal.aborted) {
+      return ['artifacts were not presented: aborted']
+    }
+    // Artifact contract § 3: presentation problems are warnings; the call succeeded.
+    const message = errorMessage(error)
+    return [`artifacts were not presented: ${message}`]
+  }
+}
+
+function validatePostStepTimeoutMs(timeoutMs: number): number {
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    throw new RangeError(
+      `presentArtifactsTimeoutMs must be a positive finite number, got ${String(timeoutMs)}`
+    )
+  }
+  return timeoutMs
+}
+
+function runBoundedPostStep<T>(
+  timeoutMs: number,
+  signal: AbortSignal,
+  label: string,
+  operation: () => Promise<T>
+): Promise<T> {
+  if (signal.aborted) {
+    const error = new Error(`Aborted while ${label}`)
+    error.name = 'AbortError'
+    return Promise.reject(error)
+  }
+  return new Promise<T>((resolve, reject) => {
+    let settled = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const cleanup = (): void => {
+      if (timer !== undefined) {
+        clearTimeout(timer)
+        timer = undefined
+      }
+      signal.removeEventListener('abort', onAbort)
+    }
+    const finishResolve = (value: T): void => {
+      if (settled) return
+      settled = true
+      cleanup()
+      resolve(value)
+    }
+    const finishReject = (error: unknown): void => {
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(error)
+    }
+    const onAbort = (): void => {
+      const error = new Error(`Aborted while ${label}`)
+      error.name = 'AbortError'
+      finishReject(error)
+    }
+    timer = setTimeout(() => {
+      finishReject(new Error(`Timed out after ${timeoutMs}ms while ${label}`))
+    }, timeoutMs)
+    timer.unref?.()
+    signal.addEventListener('abort', onAbort, { once: true })
+    Promise.resolve().then(operation).then(finishResolve, finishReject)
+  })
 }
 
 function linkAbortSignal(controller: AbortController, signal: AbortSignal | undefined): () => void {
