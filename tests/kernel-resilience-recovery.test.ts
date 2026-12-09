@@ -379,7 +379,11 @@ test('KernelExecutionHost does not auto-reconnect when superseded by another con
   c1.triggerClose()
   await flushMicrotasks()
 
-  assert.equal(harness.launchCount(), 1, 'superseded client must not start a takeover ping-pong loop')
+  assert.equal(
+    harness.launchCount(),
+    1,
+    'superseded client must not start a takeover ping-pong loop'
+  )
   assert.equal(harness.interrupted.length, 1)
   assert.match(harness.interrupted[0].message, /NOT_CONTROLLER/)
 })

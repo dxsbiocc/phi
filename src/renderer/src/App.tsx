@@ -1759,7 +1759,10 @@ function App(): React.JSX.Element {
   const [draftImagesBySession, setDraftImagesBySession] = useState<
     Record<string, PromptImageInput[]>
   >({})
-  const inputImages = draftImagesBySession[activeDraftKey] ?? []
+  const inputImages = useMemo(
+    () => draftImagesBySession[activeDraftKey] ?? [],
+    [activeDraftKey, draftImagesBySession]
+  )
   const addInputImages = useCallback(
     (images: PromptImageInput[]): void => {
       setDraftImagesBySession((prev) => ({
@@ -3134,6 +3137,7 @@ function App(): React.JSX.Element {
       onSelectWorkspaceFileTab,
       setActiveAnalysisNotebook,
       setActiveWorkspaceFilePath,
+      setFilePreview,
       showCachedOrLoadFilePreview,
       workspaceSidebarMode
     ]
