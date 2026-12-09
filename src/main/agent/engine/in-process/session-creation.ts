@@ -5,11 +5,13 @@ import {
   type SessionManager
 } from '@oh-my-pi/pi-coding-agent'
 import {
+  CHECK_ENVIRONMENT_TOOL_NAME,
+  ENTER_PLAN_MODE_TOOL_NAME,
   createCheckEnvironmentExtension,
   createMainSessionExtensions,
   createPlanStepRetryExtension,
   createPlanStepsExtension,
-  createProcessOwnershipExtension,
+  installProcessOwnershipToolWrapper,
   resolveEffectiveMainWorkMode,
   resolveMainPromptActiveTools,
   type PhiExtensionConfig
@@ -257,7 +259,9 @@ async function createSessionBody(input: {
     sessionId,
     useBrowserTextVault: true,
     workMode,
-    ...(environmentBinding ? { environmentBinding } : {}),
+    // Environment binding + process ownership are injected at tool execution time
+    // via installProcessOwnershipToolWrapper so beforeToolCall never writes
+    // injected shell headers back into OMP assistant history.
     phiAgents: agentPolicies
   }
   const readOnlyToolNames = new Set<string>()
@@ -388,8 +392,7 @@ async function createSessionBody(input: {
         }),
         createPlanStepRetryExtension(extensionHost),
         createCheckEnvironmentExtension(extensionHost, { cwd }),
-        createCursorStreamRecoveryExtension(() => parentRef.current?.session.agent),
-        createProcessOwnershipExtension({ sessionId }, { environmentBinding: extensionHost })
+        createCursorStreamRecoveryExtension(() => parentRef.current?.session.agent)
       ]
   const registry = await createSessionToolRegistry({
     record,
@@ -483,7 +486,20 @@ async function createSessionBody(input: {
       capabilityRegistrar.claimOwned(initialDesktopTools.map((tool) => tool.name))
       customTools.push(...initialDesktopTools)
     }
-    recordSessionDeclaredToolClassifications(sessionId, customTools)
+    const extensionDeclaredTools: ReadonlyArray<{
+      readonly name: string
+      readonly approval: 'read'
+    }> = noTools
+      ? []
+      : [
+          ...(workMode === 'auto'
+            ? [{ name: ENTER_PLAN_MODE_TOOL_NAME, approval: 'read' as const }]
+            : []),
+          { name: 'propose_plan_steps', approval: 'read' as const },
+          { name: 'retry_plan_step', approval: 'read' as const },
+          { name: CHECK_ENVIRONMENT_TOOL_NAME, approval: 'read' as const }
+        ]
+    recordSessionDeclaredToolClassifications(sessionId, [...extensionDeclaredTools, ...customTools])
     if (initialUnavailableMcpServers.length > 0) {
       capabilityController.setUnavailableMcpServers(initialUnavailableMcpServers)
     }
@@ -553,6 +569,13 @@ async function createSessionBody(input: {
     created = result
     parentRef.current = result
     applyCustomToolConcurrency(result.session, customTools)
+    if (!noTools) {
+      installProcessOwnershipToolWrapper(
+        result.session,
+        { sessionId },
+        { environmentBinding: extensionHost }
+      )
+    }
     const access = dependencies.modelAccess
     if (access?.requestFetch || access?.cursorBaseUrl || access?.waitUntilReady) {
       const upstream = result.session.agent.streamFn

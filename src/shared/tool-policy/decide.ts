@@ -15,10 +15,47 @@ export const RISKY_TOOLS: ReadonlySet<string> = new Set([
   'powershell',
   'edit',
   'write',
+  'ast_edit',
+  'memory_edit',
+  'manage_skill',
+  'rewind',
+  'notebook',
+  'new_context',
+  'retain',
+  'security_scan',
+  'task',
   'mcp__composio_multi_execute_tool',
   'mcp__composio_manage_connections',
   'mcp__composio_remote_workbench',
   'mcp__composio_remote_bash_tool'
+])
+
+/**
+ * Verified read-only built-in tools that never mutate workspace files, skills, memory,
+ * or external state (outside-project path access is still gated separately in step 2).
+ * Any tool not listed here AND not explicitly classified as `'read'` in the policy snapshot
+ * or worker-declared classifications fails closed in `ask` mode.
+ */
+export const VERIFIED_READ_ONLY_BUILTIN_TOOLS: ReadonlySet<string> = new Set([
+  // OMP read-only filesystem / code inspection tools
+  'read',
+  'glob',
+  'grep',
+  'find',
+  'ls',
+  'search',
+  'ast_grep',
+  // OMP read-only web / network fetch tools
+  'fetch',
+  'web_search',
+  // OMP read-only session coordination / memory query tools
+  'todo',
+  'ask',
+  'wait',
+  'think',
+  'yield',
+  'recall',
+  'reflect'
 ])
 
 /** Built-in read-only discovery tools published in Desktop's default classification table. */
@@ -123,6 +160,10 @@ function resolveToolClassification(
   }
   if (declared !== undefined) return declared
 
+  if (VERIFIED_READ_ONLY_BUILTIN_TOOLS.has(call.toolName)) {
+    return 'read'
+  }
+
   if (
     snapshot.failClosedUnknownTools?.includes(call.toolName) ||
     call.toolName.startsWith('mcp__')
@@ -150,7 +191,8 @@ function decideOutsideProject(
 
 /**
  * Pure, synchronous execution-point tool policy evaluation shared by Local and SSH sessions.
- * Fail-closed whenever the snapshot is missing/invalid or an MCP / `skill_run` tool is unclassified.
+ * Fail-closed whenever the snapshot is missing/invalid or any tool is not explicitly classified
+ * as read-only (neither on `VERIFIED_READ_ONLY_BUILTIN_TOOLS` nor declared `'read'`).
  */
 export function decideToolPolicy(
   snapshot: ToolPolicySnapshot | null | undefined,
@@ -184,10 +226,12 @@ export function decideToolPolicy(
     return { action: 'allow', reason: 'xdev_transport_passthrough' }
   }
 
-  // 5. Tool classification & gating check.
+  // 5. Tool classification & fail-closed gating check.
+  // Only tools explicitly classified as `'read'` (and not on `RISKY_TOOLS`) are allowed without
+  // checking permissionMode. Unknown / unclassified tools fail closed.
   const isRisky = RISKY_TOOLS.has(call.toolName)
   const classified = resolveToolClassification(snapshot, call)
-  if (classified !== 'exec' && classified !== 'write' && !isRisky) {
+  if (classified === 'read' && !isRisky) {
     return { action: 'allow', reason: 'read_only_tool' }
   }
 
@@ -196,9 +240,20 @@ export function decideToolPolicy(
     return { action: 'allow', reason: `permission_mode_${snapshot.permissionMode}` }
   }
 
+  if (isRisky) {
+    return {
+      action: 'ask',
+      kind: 'risky',
+      reason: 'risky_tool'
+    }
+  }
+
   return {
     action: 'ask',
-    kind: isRisky ? 'risky' : 'classified',
-    reason: isRisky ? 'risky_tool' : `classified_${classified}`
+    kind: 'classified',
+    reason:
+      classified === 'write' || classified === 'exec'
+        ? `classified_${classified}`
+        : 'unknown_tool_requires_approval'
   }
 }

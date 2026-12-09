@@ -4,6 +4,7 @@ export const READ_ONLY_OUTSIDE_PROJECT_TOOLS: ReadonlySet<string> = new Set([
   'read',
   'glob',
   'grep',
+  'find',
   'ast_grep'
 ])
 

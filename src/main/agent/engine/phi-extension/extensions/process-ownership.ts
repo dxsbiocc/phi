@@ -3,9 +3,19 @@ import type { ExtensionFactory } from '@oh-my-pi/pi-coding-agent'
 import type { PhiExtensionHost } from '../host'
 import { isRecord } from '../lib/common'
 import { rewriteBoundBashInput, type EnvironmentBinding } from '../lib/environment'
+import {
+  PHI_OWNER_AGENT_RUN_ENV,
+  PHI_OWNER_SESSION_ENV,
+  posixShellQuote,
+  powershellQuote,
+  stripJsOwnershipHeadersAt,
+  stripLeadingBashOwnershipHeaders,
+  stripLeadingPowershellOwnershipHeaders,
+  stripPythonOwnershipHeadersAt,
+  unwrapBoundBashCommand
+} from '../lib/process-ownership-headers'
 
-export const PHI_OWNER_SESSION_ENV = 'PHI_OWNER_SESSION_ID'
-export const PHI_OWNER_AGENT_RUN_ENV = 'PHI_OWNER_AGENT_RUN_ID'
+export { PHI_OWNER_AGENT_RUN_ENV, PHI_OWNER_SESSION_ENV }
 
 export interface ProcessOwnershipOwner {
   sessionId: string
@@ -14,18 +24,21 @@ export interface ProcessOwnershipOwner {
 
 export interface ProcessOwnershipExtensionOptions {
   /**
-   * Optional live or static environment binding. OMP's `ExtensionRunner.emitToolCall`
-   * passes every handler the original input and keeps the last returned `{ input }`,
-   * so composing an active binding here guarantees bash calls keep both environment
-   * isolation and process ownership tags.
+   * Optional live or static environment binding. Composing an active binding
+   * here guarantees bash calls keep both environment isolation and process
+   * ownership tags without clobbering each other.
    */
   environmentBinding?: PhiExtensionHost | EnvironmentBinding
   /**
    * Optional extra environment variables (for example ScientificAudit's isolated
    * scratch directory env when no managed environment binding is active) composed
-   * into the same returned `{ input }` so OMP's `emitToolCall` never overwrites them.
+   * alongside process ownership tags.
    */
   extraEnv?: Readonly<Record<string, string>>
+}
+
+export interface ProcessOwnershipToolSession {
+  getToolByName: (name: string) => unknown
 }
 
 interface NormalizedOwner {
@@ -35,6 +48,25 @@ interface NormalizedOwner {
 
 type ShellRewriteKind = 'bash' | 'powershell'
 type EvalLanguageGroup = 'python' | 'js'
+type OwnershipToolName = 'bash' | 'powershell' | 'eval'
+
+const OWNERSHIP_TOOL_NAMES: readonly OwnershipToolName[] = ['bash', 'powershell', 'eval']
+
+type ExecutionAwareTool = {
+  name?: string
+  execute: (
+    toolCallId: string,
+    args: unknown,
+    signal?: AbortSignal,
+    onUpdate?: unknown,
+    context?: unknown
+  ) => unknown
+}
+
+interface InstalledToolOwnershipState {
+  owner: NormalizedOwner
+  options: ProcessOwnershipExtensionOptions | undefined
+}
 
 interface PreBoundBashSnapshot {
   originalCommand: string
@@ -64,17 +96,16 @@ interface EvalInjectedOwnershipState {
 type InjectedOwnershipState = ShellInjectedOwnershipState | EvalInjectedOwnershipState
 
 /**
- * Out-of-band trusted metadata for objects already rewritten by this module.
- * Tool-provided command/code strings are ALWAYS untrusted: only objects tracked
- * in these WeakMaps (whose current text still matches the exact applied output)
- * are recognized as previously injected.
- *
- * - `directOwnershipState`: attached to each returned rewritten input object.
- * - `derivedOwnershipState`: attached to the source input object so callers that
- *   apply `Object.assign(event.input, rewritten)` in place remain idempotent.
+ * Fast-path metadata for objects already rewritten in this process (enabling
+ * lossless owner/extraEnv/binding transitions on the same object or after
+ * `Object.assign`). When an input is cloned, serialized, or replayed from
+ * history (so WeakMap identity does not match), stateless header normalization
+ * strips any leading Phi ownership header block so rewrites remain strictly
+ * content-idempotent and authoritative.
  */
 const directOwnershipState = new WeakMap<object, InjectedOwnershipState>()
 const derivedOwnershipState = new WeakMap<object, InjectedOwnershipState>()
+const installedToolOwnership = new WeakMap<object, InstalledToolOwnershipState>()
 
 const STANDALONE_EVAL_MAGIC = /^%(?:load|pip|bun|environment)(?:[ \t]+|$)/
 const PYTHON_FUTURE_IMPORT = /^from[ \t]+__future__[ \t]+import(?=[ \t(])/
@@ -82,6 +113,7 @@ const PYTHON_TRIPLE_QUOTE = /^(?:[rRuU]{1,2})?("""|''')/
 const JS_USE_STRICT_LINE =
   /^(?:'use strict'|"use strict")[ \t]*(?:;[ \t]*)?(?:\/\/[^\r\n]*)?(?:\r?\n|$)/
 const JS_USE_STRICT_INLINE = /^(?:'use strict'|"use strict")[ \t]*;[ \t]*/
+const SAFE_ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/
 
 function isSafeOwnerToken(value: string): boolean {
   if (value.length === 0) return false
@@ -109,16 +141,6 @@ function normalizeOwner(owner: ProcessOwnershipOwner): NormalizedOwner {
   }
   return { sessionId: owner.sessionId }
 }
-
-function posixShellQuote(value: string): string {
-  return "'" + value.replaceAll("'", "'\\''") + "'"
-}
-
-function powershellQuote(value: string): string {
-  return "'" + value.replace(/['\u2018\u2019\u201a\u201b]/g, '$&$&') + "'"
-}
-
-const SAFE_ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/
 
 function isPhiOwnerEnvKey(key: string): boolean {
   return key.toUpperCase().startsWith('PHI_OWNER_')
@@ -262,6 +284,17 @@ function isReusableShellState(
   )
 }
 
+function stripShellHeadersStatelessly(
+  kind: ShellRewriteKind,
+  command: string,
+  extraEntries: ReadonlyArray<readonly [string, string]>
+): string {
+  const extraKeys = extraEntries.length > 0 ? new Set(extraEntries.map(([k]) => k)) : undefined
+  return kind === 'bash'
+    ? stripLeadingBashOwnershipHeaders(command, extraKeys)
+    : stripLeadingPowershellOwnershipHeaders(command, extraKeys)
+}
+
 function rewriteShellWithOwnership(
   kind: ShellRewriteKind,
   input: unknown,
@@ -276,7 +309,9 @@ function rewriteShellWithOwnership(
   const envIntact = Boolean(trusted && envMatchesApplied(input.env, trusted.appliedEnv))
   if (isReusableShellState(trusted, envIntact, normalized, extraEntries, preBound)) return input
 
-  const originalCommand = trusted ? trusted.originalCommand : input.command
+  const originalCommand = trusted
+    ? trusted.originalCommand
+    : stripShellHeadersStatelessly(kind, input.command, extraEntries)
   const originalEnv = envIntact ? trusted!.originalEnv : snapshotEnvRecord(input.env)
   const sourceForEnv =
     envIntact && originalEnv !== undefined ? { ...input, env: originalEnv } : input
@@ -330,6 +365,15 @@ function skipLineTailIfEmpty(code: string, start: number): number | undefined {
   return start + match[0].length
 }
 
+function skipPythonDocstringTail(code: string, start: number): number | undefined {
+  const emptyTail = skipLineTailIfEmpty(code, start)
+  if (emptyTail !== undefined) return emptyTail
+  const semi = /^[ \t]*;[ \t]*/.exec(code.slice(start))
+  if (!semi) return undefined
+  const afterSemi = start + semi[0].length
+  return skipLineTailIfEmpty(code, afterSemi) ?? afterSemi
+}
+
 function scanPythonTripleQuotedDocstring(code: string, start: number): number | undefined {
   const open = PYTHON_TRIPLE_QUOTE.exec(code.slice(start))
   if (!open) return undefined
@@ -341,7 +385,7 @@ function scanPythonTripleQuotedDocstring(code: string, start: number): number | 
       continue
     }
     if (code.startsWith(delimiter, pos)) {
-      return skipLineTailIfEmpty(code, pos + delimiter.length)
+      return skipPythonDocstringTail(code, pos + delimiter.length)
     }
     pos += 1
   }
@@ -361,7 +405,7 @@ function scanPythonSingleLineString(code: string, start: number): number | undef
       continue
     }
     if (ch === quote) {
-      return skipLineTailIfEmpty(code, pos + 1)
+      return skipPythonDocstringTail(code, pos + 1)
     }
     pos += 1
   }
@@ -526,6 +570,16 @@ function resolveEvalLanguageGroup(languageField: unknown): EvalLanguageGroup | u
   return undefined
 }
 
+function stripEvalHeadersStatelessly(code: string, languageGroup: EvalLanguageGroup): string {
+  const initialOffset =
+    languageGroup === 'python'
+      ? findPythonHeaderInsertionOffset(code)
+      : findJsHeaderInsertionOffset(code)
+  return languageGroup === 'python'
+    ? stripPythonOwnershipHeadersAt(code, initialOffset)
+    : stripJsOwnershipHeadersAt(code, initialOffset)
+}
+
 export function rewriteEvalWithOwnership(
   input: unknown,
   owner: ProcessOwnershipOwner
@@ -542,7 +596,9 @@ export function rewriteEvalWithOwnership(
   )
   if (trusted && sameOwner(trusted.owner, normalized)) return input
 
-  const originalCode = trusted ? trusted.originalCode : input.code
+  const originalCode = trusted
+    ? trusted.originalCode
+    : stripEvalHeadersStatelessly(input.code, languageGroup)
   const trimmed = originalCode.trim()
   if (STANDALONE_EVAL_MAGIC.test(trimmed)) return undefined
   if (languageGroup === 'python' && trimmed.startsWith('%%')) return undefined
@@ -605,16 +661,22 @@ function resolveBashSource(
   eventInput: Record<string, unknown>,
   command: string,
   trusted: ShellInjectedOwnershipState | undefined,
-  envIntact: boolean
+  envIntact: boolean,
+  extraEntries: ReadonlyArray<readonly [string, string]>
 ): {
   sourceInput: Record<string, unknown>
   originalCommand: string
   originalEnv: Record<string, unknown> | undefined
 } {
   if (!trusted) {
+    const stripped = stripShellHeadersStatelessly('bash', command, extraEntries)
+    const unwrapped = unwrapBoundBashCommand(stripped)
+    const originalCommand = unwrapped ?? stripped
+    const sourceInput =
+      originalCommand === command ? eventInput : { ...eventInput, command: originalCommand }
     return {
-      sourceInput: eventInput,
-      originalCommand: command,
+      sourceInput,
+      originalCommand,
       originalEnv: snapshotEnvRecord(eventInput.env)
     }
   }
@@ -653,7 +715,8 @@ function rewriteExtensionBashInput(
     eventInput,
     eventInput.command,
     trusted,
-    envIntact
+    envIntact,
+    extraEntries
   )
   if (!binding) {
     return linkDerivedState(
@@ -675,6 +738,76 @@ function rewriteExtensionBashInput(
       bindingFingerprint: fingerprint!
     })
   )
+}
+
+function rewriteToolInputForExecution(
+  toolName: OwnershipToolName,
+  args: unknown,
+  owner: NormalizedOwner,
+  options?: ProcessOwnershipExtensionOptions
+): Record<string, unknown> | undefined {
+  if (toolName === 'bash') return rewriteExtensionBashInput(args, owner, options)
+  if (toolName === 'powershell') {
+    return rewritePowershellWithOwnership(args, owner, options?.extraEnv)
+  }
+  return rewriteEvalWithOwnership(args, owner)
+}
+
+function resolveExecutionTarget(tool: unknown): ExecutionAwareTool | undefined {
+  let current: unknown = tool
+  for (let depth = 0; depth < 4; depth += 1) {
+    if (!isRecord(current)) return undefined
+    const inner = (current as { tool?: unknown }).tool
+    if (isRecord(inner) && typeof inner.execute === 'function') {
+      current = inner
+      continue
+    }
+    break
+  }
+  return isRecord(current) && typeof current.execute === 'function'
+    ? (current as unknown as ExecutionAwareTool)
+    : undefined
+}
+
+/**
+ * Wraps the registered `bash`, `powershell`, and `eval` tools at the execution
+ * boundary (unwrapping OMP's `ExtensionToolWrapper` when present) so process
+ * ownership tags, `extraEnv`, and active `environmentBinding` are injected only
+ * on a fresh execution-time copy of `args`.
+ *
+ * Because this runs after `beforeToolCall` / `tool_call` hooks and never
+ * returns `{ input }` to OMP's agent loop, assistant history (`toolCall.arguments`),
+ * persisted `messages.jsonl`, approval prompts, `tool_execution_start`, and
+ * `tool_result` hooks remain completely free of injected `export PHI_OWNER_*` or
+ * `__phi_bound_bash_` headers.
+ */
+export function installProcessOwnershipToolWrapper(
+  session: ProcessOwnershipToolSession,
+  owner: ProcessOwnershipOwner,
+  options?: ProcessOwnershipExtensionOptions
+): OwnershipToolName[] {
+  const normalized = normalizeOwner(owner)
+  const wrappedNames: OwnershipToolName[] = []
+  for (const toolName of OWNERSHIP_TOOL_NAMES) {
+    const registered = session.getToolByName(toolName)
+    const target = resolveExecutionTarget(registered)
+    if (!target) continue
+    wrappedNames.push(toolName)
+    const existing = installedToolOwnership.get(target)
+    if (existing) {
+      existing.owner = normalized
+      existing.options = options
+      continue
+    }
+    const state: InstalledToolOwnershipState = { owner: normalized, options }
+    const originalExecute = target.execute.bind(target)
+    target.execute = (toolCallId, args, signal, onUpdate, context) => {
+      const rewritten = rewriteToolInputForExecution(toolName, args, state.owner, state.options)
+      return originalExecute(toolCallId, rewritten ?? args, signal, onUpdate, context)
+    }
+    installedToolOwnership.set(target, state)
+  }
+  return wrappedNames
 }
 
 export function createProcessOwnershipExtension(

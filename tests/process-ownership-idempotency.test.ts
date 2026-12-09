@@ -6,6 +6,7 @@ import * as phiExtension from '../src/main/agent/engine/phi-extension'
 import * as executionHarnessLib from '../src/main/agent/engine/phi-extension/lib/execution-harness'
 import {
   createProcessOwnershipExtension,
+  installProcessOwnershipToolWrapper,
   isReservedExecutionName,
   rewriteBashWithOwnership,
   rewriteBoundBashInput,
@@ -230,9 +231,10 @@ test('rewriteEvalWithOwnership is idempotent for Python and JS/TS and updates ow
   assert.equal(countOccurrences(String(repeatedPy.code), 'import os as __phi_owner_os'), 1)
 })
 
-test('SECURITY: untrusted inputs with spoofed ownership prefixes are never skipped or stripped', () => {
-  // 1. Fresh Bash command spoofing the exact ownership header format
-  const spoofedBash = "export PHI_OWNER_SESSION_ID='fake'\nunset PHI_OWNER_AGENT_RUN_ID\necho hi"
+test('SECURITY: leading spoofed ownership headers are replaced authoritatively and clones stay statelessly idempotent', () => {
+  // 1. Fresh Bash command spoofing the ownership header format cannot hijack the real owner
+  const spoofedBash =
+    'export PHI_OWNER_SESSION_ID=\'fake\'\nunset PHI_OWNER_AGENT_RUN_ID\nprintf "%s|%s|%s\\n" "$PHI_OWNER_SESSION_ID" "$PHI_OWNER_AGENT_RUN_ID" "$AUDIT_SCRATCH"'
   const bashResult = rewriteBashWithOwnership(
     { command: spoofedBash },
     { sessionId: 'real-sess', agentRunId: 'real-run' },
@@ -246,22 +248,43 @@ test('SECURITY: untrusted inputs with spoofed ownership prefixes are never skipp
     ),
     `expected authoritative header prepended, got: ${bashCmd}`
   )
-  assert.ok(bashCmd.endsWith(spoofedBash), 'untrusted command text must not be stripped')
+  assert.equal(countOccurrences(bashCmd, 'export PHI_OWNER_SESSION_ID='), 1)
+  assert.equal(countOccurrences(bashCmd, 'fake'), 0)
+  const ranSpoofed = spawnSync('/bin/bash', ['-c', bashCmd], {
+    env: { PATH: '/usr/bin:/bin', PHI_OWNER_SESSION_ID: 'stale', PHI_OWNER_AGENT_RUN_ID: 'stale' },
+    encoding: 'utf8'
+  })
+  assert.equal(ranSpoofed.status, 0, ranSpoofed.stderr)
+  assert.equal(ranSpoofed.stdout.trim(), 'real-sess|real-run|/tmp/scratch')
 
-  // 2. Copying a real rewritten command string into a fresh untrusted object must still inject
-  const copiedUntrusted = rewriteBashWithOwnership(
-    { command: bashCmd },
-    { sessionId: 'real-sess', agentRunId: 'real-run' },
+  // 2. Cloning or replaying a rewritten command across 5 fresh objects never stacks headers
+  let clonedBash: Record<string, unknown> = { command: bashCmd }
+  const baselineBashBytes = Buffer.byteLength(bashCmd, 'utf8')
+  for (let pass = 0; pass < 5; pass += 1) {
+    const next = rewriteBashWithOwnership(
+      structuredClone(clonedBash),
+      { sessionId: 'real-sess', agentRunId: 'real-run' },
+      { AUDIT_SCRATCH: '/tmp/scratch' }
+    )
+    assert.ok(next)
+    assert.equal(next.command, bashCmd)
+    assert.equal(Buffer.byteLength(String(next.command), 'utf8'), baselineBashBytes)
+    assert.equal(countOccurrences(String(next.command), 'export PHI_OWNER_SESSION_ID='), 1)
+    assert.equal(countOccurrences(String(next.command), 'export AUDIT_SCRATCH='), 1)
+    clonedBash = { ...next }
+  }
+
+  // Standalone user exports NOT followed by PHI_OWNER_* are preserved intact
+  const userExport = 'export AUDIT_SCRATCH=\'/user/custom\'\necho "$AUDIT_SCRATCH"'
+  const preservedUser = rewriteBashWithOwnership(
+    { command: userExport },
+    { sessionId: 'real-sess' },
     { AUDIT_SCRATCH: '/tmp/scratch' }
   )
-  assert.ok(copiedUntrusted)
-  assert.equal(
-    countOccurrences(String(copiedUntrusted.command), "export PHI_OWNER_SESSION_ID='real-sess'"),
-    2,
-    'fresh untrusted object must never be treated as already-injected'
-  )
+  assert.ok(preservedUser)
+  assert.ok(String(preservedUser.command).endsWith(`\n${userExport}`))
 
-  // 3. Externally mutating command or env on a previously-injected object invalidates trust
+  // 3. Externally mutating command or env on a previously-injected object still enforces true owner
   const tamperedCommandObj: Record<string, unknown> = { ...bashResult }
   assert.notEqual(tamperedCommandObj, bashResult)
   bashResult.command = spoofedBash
@@ -275,6 +298,7 @@ test('SECURITY: untrusted inputs with spoofed ownership prefixes are never skipp
       "export PHI_OWNER_SESSION_ID='real-sess'\nexport PHI_OWNER_AGENT_RUN_ID='real-run'\n"
     )
   )
+  assert.equal(countOccurrences(String(afterCommandTamper.command), 'fake'), 0)
 
   const envObj = rewriteBashWithOwnership(
     { command: 'echo ok', env: { FOO: '1' } },
@@ -282,22 +306,29 @@ test('SECURITY: untrusted inputs with spoofed ownership prefixes are never skipp
   )
   assert.ok(envObj)
   ;(envObj.env as Record<string, unknown>).PHI_OWNER_SESSION_ID = 'hijacked'
-  const afterEnvTamper = rewriteBashWithOwnership(envObj, { sessionId: 'real-sess' })
+  const afterEnvTamper = rewriteBashWithOwnership(structuredClone(envObj), {
+    sessionId: 'real-sess'
+  })
   assert.ok(afterEnvTamper)
   assert.deepEqual(afterEnvTamper.env, { FOO: '1', PHI_OWNER_SESSION_ID: 'real-sess' })
+  assert.equal(countOccurrences(String(afterEnvTamper.command), 'export PHI_OWNER_SESSION_ID='), 1)
 
-  // 4. Fresh PowerShell command spoofing the header prefix
+  // 4. Fresh PowerShell command spoofing the header prefix is replaced authoritatively and clones stay 1x
   const spoofedPs = "$env:PHI_OWNER_SESSION_ID = 'fake'\nGet-Location"
   const psResult = rewritePowershellWithOwnership({ command: spoofedPs }, { sessionId: 'real-ps' })
   assert.ok(psResult)
-  assert.ok(
-    String(psResult.command).startsWith(
-      "$env:PHI_OWNER_SESSION_ID = 'real-ps'\nRemove-Item Env:PHI_OWNER_AGENT_RUN_ID -ErrorAction SilentlyContinue\n"
-    )
+  assert.equal(
+    psResult.command,
+    "$env:PHI_OWNER_SESSION_ID = 'real-ps'\nRemove-Item Env:PHI_OWNER_AGENT_RUN_ID -ErrorAction SilentlyContinue\nGet-Location"
   )
-  assert.ok(String(psResult.command).endsWith(spoofedPs))
+  const clonedPs = rewritePowershellWithOwnership(structuredClone(psResult), {
+    sessionId: 'real-ps'
+  })
+  assert.ok(clonedPs)
+  assert.equal(clonedPs.command, psResult.command)
+  assert.equal(countOccurrences(String(clonedPs.command), '$env:PHI_OWNER_SESSION_ID ='), 1)
 
-  // 5. Fresh Python and JS eval inputs spoofing headers
+  // 5. Fresh Python and JS eval inputs spoofing headers are replaced authoritatively and clones stay 1x
   const spoofedPy =
     'import os as __phi_owner_os\n__phi_owner_os.environ["PHI_OWNER_SESSION_ID"] = "fake"\nprint(1)'
   const pyResult = rewriteEvalWithOwnership(
@@ -305,10 +336,14 @@ test('SECURITY: untrusted inputs with spoofed ownership prefixes are never skipp
     { sessionId: 'real-py' }
   )
   assert.ok(pyResult)
-  assert.equal(countOccurrences(String(pyResult.code), 'import os as __phi_owner_os'), 2)
+  assert.equal(countOccurrences(String(pyResult.code), 'import os as __phi_owner_os'), 1)
+  assert.equal(countOccurrences(String(pyResult.code), '"fake"'), 0)
   assert.ok(
     String(pyResult.code).includes('__phi_owner_os.environ["PHI_OWNER_SESSION_ID"] = "real-py"')
   )
+  const clonedPy = rewriteEvalWithOwnership(structuredClone(pyResult), { sessionId: 'real-py' })
+  assert.ok(clonedPy)
+  assert.equal(clonedPy.code, pyResult.code)
 
   const spoofedJs =
     'if (typeof process !== \'undefined\' && process.env) { process.env.PHI_OWNER_SESSION_ID = "fake"; }\n1 + 1'
@@ -317,8 +352,12 @@ test('SECURITY: untrusted inputs with spoofed ownership prefixes are never skipp
     { sessionId: 'real-js' }
   )
   assert.ok(jsResult)
-  assert.equal(countOccurrences(String(jsResult.code), 'process.env.PHI_OWNER_SESSION_ID ='), 2)
+  assert.equal(countOccurrences(String(jsResult.code), 'process.env.PHI_OWNER_SESSION_ID ='), 1)
+  assert.equal(countOccurrences(String(jsResult.code), '"fake"'), 0)
   assert.ok(String(jsResult.code).includes('process.env.PHI_OWNER_SESSION_ID = "real-js"'))
+  const clonedJs = rewriteEvalWithOwnership(structuredClone(jsResult), { sessionId: 'real-js' })
+  assert.ok(clonedJs)
+  assert.equal(clonedJs.code, jsResult.code)
 
   // 6. Cross-tool type safety: Bash-rewritten object passed to PowerShell is not reused as PowerShell
   const bashRewritten = rewriteBashWithOwnership({ command: 'echo 1' }, { sessionId: 's1' })
@@ -822,6 +861,42 @@ test('rewriteEvalWithOwnership inserts Python header before inline statements af
     )
   )
 
+  // 5. Docstring followed by `; from __future__ import ...` on the same line
+  const tripleDocFuture =
+    '"""doc"""; from __future__ import annotations\nimport os\nprint(os.environ.get("PHI_OWNER_SESSION_ID"), os.environ.get("PHI_OWNER_AGENT_RUN_ID"))'
+  const rtd = rewriteEvalWithOwnership({ language: 'py', code: tripleDocFuture }, owner1)
+  assert.ok(rtd)
+  const codeTripleDocFuture = String(rtd.code)
+  assert.ok(
+    codeTripleDocFuture.indexOf('from __future__ import annotations') <
+      codeTripleDocFuture.indexOf('import os as __phi_owner_os')
+  )
+  assert.ok(
+    codeTripleDocFuture.indexOf('import os as __phi_owner_os') <
+      codeTripleDocFuture.indexOf('import os\n')
+  )
+  // Cloned re-entry remains statelessly idempotent
+  const rtdCloned = rewriteEvalWithOwnership(structuredClone(rtd), owner1)
+  assert.ok(rtdCloned)
+  assert.equal(rtdCloned.code, codeTripleDocFuture)
+
+  const singleDocFutureInline =
+    '"doc"; from __future__ import annotations; import os; print(os.environ.get("PHI_OWNER_SESSION_ID"))'
+  const rsd = rewriteEvalWithOwnership({ language: 'py', code: singleDocFutureInline }, owner1)
+  assert.ok(rsd)
+  const codeSingleDocFuture = String(rsd.code)
+  assert.ok(
+    codeSingleDocFuture.indexOf('from __future__ import annotations;') <
+      codeSingleDocFuture.indexOf('import os as __phi_owner_os')
+  )
+  assert.ok(
+    codeSingleDocFuture.indexOf('import os as __phi_owner_os') <
+      codeSingleDocFuture.indexOf('import os; print(')
+  )
+  const rsdCloned = rewriteEvalWithOwnership(structuredClone(rsd), owner1)
+  assert.ok(rsdCloned)
+  assert.equal(rsdCloned.code, codeSingleDocFuture)
+
   // Execute with python3 when available to verify real Python runtime syntax and env visibility.
   const pyCheck = spawnSync('python3', ['--version'], { encoding: 'utf8' })
   if (pyCheck.status === 0) {
@@ -829,11 +904,172 @@ test('rewriteEvalWithOwnership inserts Python header before inline statements af
       ['oneLine', code1, 'py-semi-s1 py-semi-r1'],
       ['chained', codeChained, 'py-semi-s1'],
       ['parenSemi', codeParen, 'py-semi-s1'],
-      ['semiComment', String(rsc.code), 'py-semi-s1']
+      ['semiComment', String(rsc.code), 'py-semi-s1'],
+      ['tripleDocFuture', codeTripleDocFuture, 'py-semi-s1 py-semi-r1'],
+      ['singleDocFutureInline', codeSingleDocFuture, 'py-semi-s1']
     ] as const) {
       const ran = spawnSync('python3', ['-c', script], { encoding: 'utf8' })
       assert.equal(ran.status, 0, `${label} failed: ${ran.stderr}`)
       assert.equal(ran.stdout.trim(), expected, `${label} stdout mismatch`)
     }
   }
+})
+
+test('cloned bound bash inputs stay statelessly idempotent across 5 turns without nesting __phi_bound_bash_', () => {
+  const binding: EnvironmentBinding = {
+    ref: 'phi:env-clone@1',
+    variables: { PATH: '/usr/bin:/bin', ENV_TAG: 'env-clone' },
+    hostEnv: { PATH: '/host/bin', HOST_SECRET: 'hidden' }
+  }
+  const handler = mountOwnershipHandler(
+    { sessionId: 'sess-clone', agentRunId: 'run-clone' },
+    { environmentBinding: binding, extraEnv: { SCRATCH: '/tmp/clone-scratch' } }
+  )
+
+  const originalCommand =
+    'printf "%s|%s|%s|%s|%s\\n" "$ENV_TAG" "${HOST_SECRET-}" "$SCRATCH" "$PHI_OWNER_SESSION_ID" "$PHI_OWNER_AGENT_RUN_ID"'
+  let current: unknown = { command: originalCommand }
+  let baselineBytes = 0
+  for (let pass = 0; pass < 5; pass += 1) {
+    const res = handler({ toolName: 'bash', input: structuredClone(current) })
+    assert.ok(res?.input)
+    const cmd = String((res.input as { command: string }).command)
+    assert.equal(countOccurrences(cmd, 'export PHI_OWNER_SESSION_ID='), 1)
+    assert.equal(countOccurrences(cmd, 'export SCRATCH='), 1)
+    assert.equal(countOccurrences(cmd, '__phi_bound_bash_'), 3)
+    const bytes = Buffer.byteLength(cmd, 'utf8')
+    if (pass === 0) baselineBytes = bytes
+    else assert.equal(bytes, baselineBytes)
+    current = res.input
+  }
+
+  const ran = spawnSync('/bin/bash', ['-c', String((current as { command: string }).command)], {
+    env: { PATH: '/usr/bin:/bin', HOST_SECRET: 'hidden' },
+    encoding: 'utf8'
+  })
+  assert.equal(ran.status, 0, ran.stderr)
+  assert.equal(ran.stdout.trim(), 'env-clone||/tmp/clone-scratch|sess-clone|run-clone')
+})
+
+test('installProcessOwnershipToolWrapper injects ownership, extraEnv, and live environmentBinding at execution layer without polluting history or hooks', async () => {
+  let activeBinding: EnvironmentBinding | undefined = {
+    ref: 'phi:exec-a@1',
+    variables: { PATH: '/usr/bin:/bin', ENV_TAG: 'exec-a' }
+  }
+  const host = {
+    environmentBinding: () => activeBinding,
+    hostEnvironment: () => ({ PATH: '/host/bin', HOST_SECRET: 'must-hide' })
+  } as unknown as PhiExtensionHost
+
+  const hookObserved: Array<{
+    phase: 'tool_call' | 'tool_result'
+    toolName: string
+    input: unknown
+  }> = []
+  const executedInputs: Array<{ toolName: string; args: unknown }> = []
+
+  // Mimic OMP's ExtensionToolWrapper: runs tool_call -> inner.execute -> tool_result
+  // while keeping the caller's toolCall.arguments object as history.
+  const makeWrappedTool = (
+    toolName: string
+  ): {
+    name: string
+    tool: { name: string; execute: (id: string, args: unknown) => Promise<unknown> }
+    execute: (id: string, params: unknown) => Promise<unknown>
+  } => {
+    const innerTool = {
+      name: toolName,
+      execute: async (_id: string, args: unknown): Promise<unknown> => {
+        executedInputs.push({ toolName, args })
+        return { content: [{ type: 'text', text: 'ok' }] }
+      }
+    }
+    return {
+      name: toolName,
+      tool: innerTool,
+      execute: async (id: string, params: unknown): Promise<unknown> => {
+        hookObserved.push({ phase: 'tool_call', toolName, input: structuredClone(params) })
+        const result = await innerTool.execute(id, params)
+        hookObserved.push({ phase: 'tool_result', toolName, input: structuredClone(params) })
+        return result
+      }
+    }
+  }
+
+  const tools = new Map([
+    ['bash', makeWrappedTool('bash')],
+    ['powershell', makeWrappedTool('powershell')],
+    ['eval', makeWrappedTool('eval')]
+  ])
+  const session = { getToolByName: (name: string) => tools.get(name) }
+
+  const wrapped = installProcessOwnershipToolWrapper(
+    session,
+    { sessionId: 'sess-exec', agentRunId: 'run-exec-1' },
+    { environmentBinding: host, extraEnv: { PHI_AUDIT_SCRATCH_DIR: '/tmp/audit-exec' } }
+  )
+  assert.deepEqual(wrapped, ['bash', 'powershell', 'eval'])
+
+  // 1. Bash execution injects binding + extraEnv + ownership on a fresh copy only
+  const historyBashArgs = {
+    command:
+      'printf "%s|%s|%s|%s|%s\\n" "$ENV_TAG" "${HOST_SECRET-}" "$PHI_AUDIT_SCRATCH_DIR" "$PHI_OWNER_SESSION_ID" "$PHI_OWNER_AGENT_RUN_ID"'
+  }
+  await tools.get('bash')!.execute('tc-1', historyBashArgs)
+
+  // Caller history args & both hooks remain 100% clean (zero export PHI_OWNER_* pollution!)
+  assert.equal(
+    historyBashArgs.command,
+    'printf "%s|%s|%s|%s|%s\\n" "$ENV_TAG" "${HOST_SECRET-}" "$PHI_AUDIT_SCRATCH_DIR" "$PHI_OWNER_SESSION_ID" "$PHI_OWNER_AGENT_RUN_ID"'
+  )
+  assert.deepEqual(hookObserved, [
+    { phase: 'tool_call', toolName: 'bash', input: { command: historyBashArgs.command } },
+    { phase: 'tool_result', toolName: 'bash', input: { command: historyBashArgs.command } }
+  ])
+  assert.equal(executedInputs.length, 1)
+  const executedBashCmd = String((executedInputs[0]!.args as { command: string }).command)
+  const ran1 = spawnSync('/bin/bash', ['-c', executedBashCmd], {
+    env: { PATH: '/usr/bin:/bin', HOST_SECRET: 'must-hide' },
+    encoding: 'utf8'
+  })
+  assert.equal(ran1.status, 0, ran1.stderr)
+  assert.equal(ran1.stdout.trim(), 'exec-a||/tmp/audit-exec|sess-exec|run-exec-1')
+
+  // 2. Re-installing updates owner/options in place without double-wrapping; live binding transitions cleanly
+  activeBinding = undefined
+  installProcessOwnershipToolWrapper(session, { sessionId: 'sess-exec-2' })
+  const historyBashArgs2 = {
+    command: 'printf "%s|%s\\n" "$PHI_OWNER_SESSION_ID" "${PHI_OWNER_AGENT_RUN_ID-}"'
+  }
+  await tools.get('bash')!.execute('tc-2', historyBashArgs2)
+  assert.equal(
+    historyBashArgs2.command,
+    'printf "%s|%s\\n" "$PHI_OWNER_SESSION_ID" "${PHI_OWNER_AGENT_RUN_ID-}"'
+  )
+  const executedBashCmd2 = String((executedInputs[1]!.args as { command: string }).command)
+  assert.equal(countOccurrences(executedBashCmd2, 'export PHI_OWNER_SESSION_ID='), 1)
+  assert.equal(countOccurrences(executedBashCmd2, '__phi_bound_bash_'), 0)
+  const ran2 = spawnSync('/bin/bash', ['-c', executedBashCmd2], {
+    env: { PATH: '/usr/bin:/bin', PHI_OWNER_AGENT_RUN_ID: 'stale-run' },
+    encoding: 'utf8'
+  })
+  assert.equal(ran2.status, 0, ran2.stderr)
+  assert.equal(ran2.stdout.trim(), 'sess-exec-2|')
+
+  // 3. Eval and PowerShell execution also keep original args clean
+  const evalArgs = { language: 'py', code: 'x = 1 + 1\nx' }
+  await tools.get('eval')!.execute('tc-3', evalArgs)
+  assert.equal(evalArgs.code, 'x = 1 + 1\nx')
+  assert.match(
+    String((executedInputs[2]!.args as { code: string }).code),
+    /__phi_owner_os\.environ\["PHI_OWNER_SESSION_ID"\] = "sess-exec-2"/
+  )
+
+  const psArgs = { command: 'Get-Location' }
+  await tools.get('powershell')!.execute('tc-4', psArgs)
+  assert.equal(psArgs.command, 'Get-Location')
+  assert.equal(
+    String((executedInputs[3]!.args as { command: string }).command),
+    "$env:PHI_OWNER_SESSION_ID = 'sess-exec-2'\nRemove-Item Env:PHI_OWNER_AGENT_RUN_ID -ErrorAction SilentlyContinue\nGet-Location"
+  )
 })

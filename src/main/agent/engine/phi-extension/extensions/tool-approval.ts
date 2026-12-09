@@ -30,13 +30,15 @@ function finalizeApprovalOutcome(
   return (result === null ? undefined : result) as ToolCallEventResult | undefined
 }
 
-function notifyToolPolicyDenied(
-  config: PhiExtensionConfig,
-  host: PhiExtensionHost,
-  event: { toolCallId: string; toolName: string; input: unknown },
-  policyVersion: number | undefined,
-  reason: string
-): void {
+export function notifyToolPolicyDenied(input: {
+  readonly config: Pick<PhiExtensionConfig, 'sessionId' | 'agentRunId'>
+  readonly host: Pick<PhiExtensionHost, 'reportToolPolicyDenied'>
+  readonly event: { toolCallId: string; toolName: string; input: unknown }
+  readonly policyVersion?: number
+  readonly reason: string
+  readonly outsideProject?: string
+}): void {
+  const { config, host, event, policyVersion, reason, outsideProject } = input
   try {
     host.reportToolPolicyDenied?.({
       sessionId: config.sessionId,
@@ -44,6 +46,7 @@ function notifyToolPolicyDenied(
       toolCallId: event.toolCallId,
       toolName: event.toolName,
       input: event.input,
+      ...(outsideProject ? { outsideProject } : {}),
       ...(policyVersion !== undefined ? { policyVersion } : {}),
       reason
     })
@@ -73,13 +76,13 @@ export function createBridgeToolApprovalExtension(
         return finalizeApprovalOutcome(host, browserTypeText, event.toolCallId, event.input, null)
       }
       if (evaluated?.decision.action === 'deny') {
-        notifyToolPolicyDenied(
+        notifyToolPolicyDenied({
           config,
           host,
           event,
-          evaluated.policyVersion,
-          evaluated.decision.reason
-        )
+          policyVersion: evaluated.policyVersion,
+          reason: evaluated.decision.reason
+        })
         const denied = { block: true, reason: evaluated.decision.reason }
         return finalizeApprovalOutcome(host, browserTypeText, event.toolCallId, event.input, denied)
       }

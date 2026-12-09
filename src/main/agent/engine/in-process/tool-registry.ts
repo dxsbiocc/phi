@@ -49,6 +49,7 @@ import {
 import { createSessionCapabilityRefreshHandler } from './session-capability-refresh'
 import { createPhiAgentSession } from './subagents'
 import { loadSkillScriptTools } from './tool-support'
+import { recordSessionDeclaredToolClassifications } from './tool-policy-store'
 import { buildDecisionTool } from '../../decisions/tool'
 import { bindSessionDecisionEvaluator } from '../decision-evaluator'
 import { subscribeToAgentRunNotices } from './agent-run-notices'
@@ -536,6 +537,7 @@ export async function createSessionToolRegistry(deps: {
       }
     }
     customTools.push(...addedTools)
+    recordSessionDeclaredToolClassifications(sessionId, addedTools)
     phiAgents.push(...accepted)
     onAgentsChanged?.()
     return { applied: true, added: accepted.map((definition) => definition.name).sort() }

@@ -13,7 +13,7 @@ import { getProject, getProjectByCwd } from '../projects'
 import {
   listSessionOutsideProjectGrants,
   onSessionOutsideProjectGrantChanged
-} from '../tool-approval'
+} from '../outside-project-session-grants'
 import { findPhiSessionById } from './session-store'
 
 const MAX_TRACKED_POLICY_VERSIONS = 2048
@@ -121,12 +121,12 @@ function isPermissionMode(value: unknown): value is ToolPermissionMode {
 }
 
 function resolveProjectPermissionMode(
-  params: PhiSessionCreateParams
+  params: PhiSessionCreateParams,
+  manifestProjectId?: string
 ): ToolPermissionMode | undefined {
-  const remoteProjectMode = params.remoteProject?.projectId
-    ? getProject(params.remoteProject.projectId)?.permissionMode
-    : undefined
-  if (isPermissionMode(remoteProjectMode)) return remoteProjectMode
+  const projectId = params.remoteProject?.projectId ?? manifestProjectId
+  const projectMode = projectId ? getProject(projectId)?.permissionMode : undefined
+  if (isPermissionMode(projectMode)) return projectMode
   const cwdProjectMode = getProjectByCwd(params.cwd)?.permissionMode
   return isPermissionMode(cwdProjectMode) ? cwdProjectMode : undefined
 }
@@ -142,19 +142,25 @@ function resolveEffectivePhiSessionId(
   )
 }
 
-function resolveLivePermissionMode(
+/**
+ * Resolves the explicit live permission mode from session manifest -> in-memory session resolver
+ * -> project default -> explicit params policy snapshot, returning `undefined` when none is set.
+ * Shared between Worker policy snapshot builders and the Desktop MCP Broker so both evaluate
+ * inherited project modes (e.g. SSH project `auto`) identically.
+ */
+export function resolveExplicitLivePermissionMode(
   params: PhiSessionCreateParams,
   logicalSessionId: string,
   effectivePhiSessionId = resolveEffectivePhiSessionId(logicalSessionId, params)
-): ToolPermissionMode {
+): ToolPermissionMode | undefined {
   // 1. Persisted session manifest is authoritative when phiSessionId exists (kept in sync by
   //    both per-session updates and project-wide permission updates across background sessions).
-  if (effectivePhiSessionId) {
-    const manifestMode = findPhiSessionById(effectivePhiSessionId, {
-      requireRegistryDirectory: true
-    })?.permissionMode
-    if (isPermissionMode(manifestMode)) return manifestMode
-  }
+  const manifest = effectivePhiSessionId
+    ? findPhiSessionById(effectivePhiSessionId, {
+        requireRegistryDirectory: true
+      })
+    : undefined
+  if (isPermissionMode(manifest?.permissionMode)) return manifest.permissionMode
   // 2. Live in-memory resolver (unmaterialized/fresh sessions or sessions without a manifest yet).
   const live = livePermissionModeResolver?.({
     logicalSessionId,
@@ -162,13 +168,27 @@ function resolveLivePermissionMode(
     cwd: params.cwd
   })
   if (isPermissionMode(live)) return live
-  // 3. Project default (`remoteProject.projectId` or local `getProjectByCwd`).
-  const projectMode = resolveProjectPermissionMode(params)
+  // 3. Project default (`remoteProject.projectId`, manifest `projectId`, or local `getProjectByCwd`).
+  const projectMode = resolveProjectPermissionMode(params, manifest?.projectId ?? undefined)
   if (projectMode) return projectMode
   // 4. Explicit policy snapshot on params.
   if (isPermissionMode(params.policySnapshot?.permissionMode)) {
     return params.policySnapshot.permissionMode
   }
+  return undefined
+}
+
+export function resolveLivePermissionMode(
+  params: PhiSessionCreateParams,
+  logicalSessionId: string,
+  effectivePhiSessionId = resolveEffectivePhiSessionId(logicalSessionId, params)
+): ToolPermissionMode {
+  const explicit = resolveExplicitLivePermissionMode(
+    params,
+    logicalSessionId,
+    effectivePhiSessionId
+  )
+  if (explicit) return explicit
   // 5. Fail closed when tool approval is enabled and no explicit permission mode can be resolved.
   return params.enableToolApproval === false ? 'auto' : 'ask'
 }
@@ -332,9 +352,9 @@ export async function pushProjectToolPolicy(projectId: string, projectCwd?: stri
 }
 
 export function installLiveSessionPolicyListeners(): () => void {
-  const offGrant = onSessionOutsideProjectGrantChanged((sessionId) => {
-    void pushSessionToolPolicy(sessionId)
-  })
+  const offGrant = onSessionOutsideProjectGrantChanged((sessionId) =>
+    pushSessionToolPolicy(sessionId)
+  )
   const offMcp = sharedDesktopMcpApprovalGate.onSessionCatalogChanged((session) => {
     const targetId = session.logicalSessionId ?? session.phiSessionId ?? session.kernelSessionId
     void pushSessionToolPolicy(targetId)

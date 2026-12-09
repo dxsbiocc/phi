@@ -6,6 +6,7 @@ import {
   decideToolPolicy,
   isBlockedDirectoryScope,
   isPathCoveredByOutsideDirectoryGrant,
+  isPlanDraftWriteAllowed,
   isReadOnlyOutsideProjectTool,
   isValidOutsideProjectGrant,
   normalizeGrantedDirectory,
@@ -18,8 +19,13 @@ import {
   type ToolPolicySnapshot
 } from '../../../../../shared/tool-policy'
 import { isRecord } from './common'
+import {
+  EVAL_PROTECTED_HOME_ENTRIES,
+  evaluateEvalPathsBoundary,
+  evaluateEvalProtectedHome
+} from './eval-boundary'
 import { resolveInsideDirectory, resolveInsideProject } from './project-path'
-import { isXdevDevicePath } from './rpc-xdev'
+import { classifyXdevCall, isXdevDevicePath } from './rpc-xdev'
 import { stripHeredocBodiesQuoteAware } from './shell-command-parse'
 import {
   protectedShellWrite,
@@ -27,8 +33,18 @@ import {
   shellCommandWritesMatchingPath
 } from './shell-protected-paths'
 
-const FILE_TOOLS = new Set(['read', 'write', 'edit', 'glob', 'grep', 'ast_edit', 'ast_grep'])
+const FILE_TOOLS = new Set([
+  'read',
+  'write',
+  'edit',
+  'glob',
+  'grep',
+  'find',
+  'ast_edit',
+  'ast_grep'
+])
 const SHELL_TOOLS = new Set(['bash', 'powershell'])
+const EVAL_TOOLS = new Set(['eval'])
 
 // Standard shell devices such as `2>/dev/null` hold no project data.
 const SHELL_DEVICE = /^\/dev\/(?:null|zero|u?random|tty|std(?:in|out|err)|fd\/\d+)$/
@@ -83,33 +99,8 @@ function toolPaths(toolName: string, input: unknown): string[] {
 }
 
 const WRITE_TOOLS = new Set(['write', 'edit', 'ast_edit'])
-const READ_ONLY_FILE_TOOLS = new Set(['read', 'glob', 'grep', 'ast_grep'])
-const PROTECTED_HOME_WRITE_ENTRIES = [
-  '.bashrc',
-  '.bash_profile',
-  '.bash_login',
-  '.bash_logout',
-  '.profile',
-  '.zshrc',
-  '.zprofile',
-  '.zshenv',
-  '.zlogin',
-  '.cshrc',
-  '.tcshrc',
-  '.kshrc',
-  '.condarc',
-  '.mambarc',
-  '.netrc',
-  '.gitconfig',
-  '.npmrc',
-  '.Rprofile',
-  '.ssh',
-  '.gnupg',
-  '.aws',
-  '.kube',
-  '.config',
-  '.phi'
-]
+const READ_ONLY_FILE_TOOLS = new Set(['read', 'glob', 'grep', 'find', 'ast_grep'])
+const PROTECTED_HOME_WRITE_ENTRIES = EVAL_PROTECTED_HOME_ENTRIES
 const PACKAGES_DIRECTORY = 'packages'
 const RESOURCE_STORES_FILE = 'resource-stores.json'
 const LOCAL_RESOURCE_HOST_ID = 'local'
@@ -124,7 +115,10 @@ const SYSTEM_EXECUTABLE_PREFIXES = [
 
 function expandHome(requested: string): string {
   if (requested === '~') return homedir()
-  return requested.startsWith('~/') ? join(homedir(), requested.slice(2)) : requested
+  if (requested.startsWith('~/') || requested.startsWith('~\\')) {
+    return join(homedir(), requested.slice(2))
+  }
+  return requested
 }
 
 /**
@@ -578,23 +572,32 @@ export function decideToolPolicyWithRealPath(
   return decision
 }
 
-function isProtectedHomeWritePath(candidate: string): boolean {
+function homePathPairs(candidate: string): readonly (readonly [string, string])[] {
   const home = resolve(homedir())
   const realHome = resolveNearestRealPath(home)
   const resolvedCandidate = resolve(candidate)
   const realCandidate = resolveNearestRealPath(resolvedCandidate)
-
-  for (const [h, c] of [
+  return [
     [home, resolvedCandidate],
     [realHome, realCandidate]
-  ] as const) {
-    // Never allow `/`, ancestors of the home directory, or the home directory itself.
-    if (isLexicallyWithin(c, h)) return true
+  ]
+}
+
+function isProtectedHomeEntryPath(candidate: string): boolean {
+  for (const [h, c] of homePathPairs(candidate)) {
     for (const entry of PROTECTED_HOME_WRITE_ENTRIES) {
       if (isLexicallyWithin(join(h, entry), c)) return true
     }
   }
   return false
+}
+
+function isProtectedHomeWritePath(candidate: string): boolean {
+  for (const [h, c] of homePathPairs(candidate)) {
+    // Never allow `/`, ancestors of the home directory, or the home directory itself.
+    if (isLexicallyWithin(c, h)) return true
+  }
+  return isProtectedHomeEntryPath(candidate)
 }
 
 function normalizeAllowedWriteRoot(candidate: string): string | undefined {
@@ -698,29 +701,62 @@ export type ProjectToolBoundaryDecision =
   /** `approvable` calls only reach outside the project; the user may let them through. */
   | { allowed: false; reason: string; approvable: boolean; outsidePath: string }
 
-/** Shell commands never change shell profiles or credentials in the home directory, in any session. */
+/**
+ * Shell commands never change shell profiles or credentials in the home directory, and `eval`
+ * code never references protected home profiles/credentials/config in any session.
+ */
 export function protectedHomeWriteDecision(
   toolName: string,
-  input: unknown
+  input: unknown,
+  cwd?: string,
+  agentDir?: string,
+  sharedRoots?: readonly string[]
 ): ProjectToolBoundaryDecision {
-  if (!SHELL_TOOLS.has(toolName) || !isRecord(input) || typeof input.command !== 'string')
-    return { allowed: true }
-  const target = protectedShellWrite(stripHeredocBodiesQuoteAware(input.command))
-  if (!target) return { allowed: true }
-  return {
-    allowed: false,
-    reason: `The command would change ${target}. Phi never lets commands change shell profiles, credentials or tool configuration in the home directory; ask the user to make this change themselves.`,
-    approvable: false,
-    outsidePath: target
+  if (!isRecord(input)) return { allowed: true }
+  if (SHELL_TOOLS.has(toolName)) {
+    if (typeof input.command !== 'string') return { allowed: true }
+    const target = protectedShellWrite(stripHeredocBodiesQuoteAware(input.command))
+    if (!target) return { allowed: true }
+    return {
+      allowed: false,
+      reason: `The command would change ${target}. Phi never lets commands change shell profiles, credentials or tool configuration in the home directory; ask the user to make this change themselves.`,
+      approvable: false,
+      outsidePath: target
+    }
   }
+  if (EVAL_TOOLS.has(toolName)) {
+    const effectiveCwd = cwd ?? process.cwd()
+    const effectiveSharedRoots = sharedRoots ?? collectSharedReferenceReadRoots(agentDir)
+    const knownRoots = [
+      ...(cwd ? [cwd] : []),
+      ...(agentDir ? [agentDir] : []),
+      ...effectiveSharedRoots
+    ]
+    const isRuntimeOrShared = (candidate: string): boolean =>
+      isManagedRuntimePath(effectiveCwd, candidate, agentDir) ||
+      isSharedReferencePath(effectiveCwd, candidate, effectiveSharedRoots)
+    return evaluateEvalProtectedHome({
+      record: input,
+      cwd,
+      knownRoots,
+      isProtectedHomePath: isProtectedHomeEntryPath,
+      isAllowedPhiSubpath: isRuntimeOrShared,
+      isImmutableReadOnlySubpath: isRuntimeOrShared
+    })
+  }
+  return { allowed: true }
 }
 
 function outsideProjectReason(cwd: string, path: string): string | undefined {
-  if (path.startsWith('~/')) {
+  if (path === '~' || path.startsWith('~/') || path.startsWith('~\\')) {
     return `Path ${path} is outside the current project (${cwd}).`
   }
+  if (/^[A-Za-z]:[\\/]/.test(path) && process.platform !== 'win32') {
+    return `Path ${path} is outside the current project (${cwd}).`
+  }
+  const normalizedTarget = path.startsWith('..\\') ? path.replace(/\\/g, '/') : path
   try {
-    const resolved = resolveInsideProject(cwd, path, 'Tool path')
+    const resolved = resolveInsideProject(cwd, normalizedTarget, 'Tool path')
     return resolved.ok ? undefined : resolved.error
   } catch {
     return `Path ${path} is outside the current project (${cwd}).`
@@ -839,16 +875,66 @@ function isAllowedOutsideFileToolPath(params: {
   )
 }
 
+function evaluateEvalBoundary(
+  cwd: string,
+  input: unknown,
+  agentDir: string | undefined,
+  sharedRoots: readonly string[],
+  extraWriteRoots: readonly string[]
+): ProjectToolBoundaryDecision {
+  if (!isRecord(input)) return { allowed: true }
+  const knownRoots = [cwd, ...(agentDir ? [agentDir] : []), ...sharedRoots, ...extraWriteRoots]
+  return evaluateEvalPathsBoundary({
+    record: input,
+    knownRoots,
+    checkCwd: (requestedCwd) =>
+      evaluateShellCwdBoundary(cwd, requestedCwd, sharedRoots, extraWriteRoots),
+    isSharedReference: (path) => isSharedReferencePath(cwd, path, sharedRoots),
+    denySharedReference: denySharedReferenceMutation,
+    outsideReason: (path) => outsideProjectReason(cwd, path),
+    isExtraWriteAllowed: (path) => isExtraAllowedWritePath(cwd, path, extraWriteRoots),
+    isReadOnlyRuntimeOrSystem: (path) =>
+      isManagedRuntimePath(cwd, path, agentDir) || isSystemExecutablePath(path),
+    denyOutside: (reason, path) => denyOutsideProject(reason, path, true),
+    allow: { allowed: true }
+  })
+}
+
 /**
  * Reading or searching outside the project needs approval; writing there is never allowed
  * unless explicitly scoped inside `extraAllowedWriteRoots` (e.g. an isolated audit scratch dir).
  * Read-only file tools may read Phi's installed package tree, managed runtime envs/bins,
  * and shared reference store roots without asking.
- * Shell commands may invoke tools inside managed runtime envs/bins and standard system executable
- * directories, read shared reference store roots without asking (provided they do not `cd` into
- * or write/mutate those paths), or read/write/cd inside `extraAllowedWriteRoots`.
- * Any mutation targeting a shared reference root or protected home config path is hard-denied.
+ * Shell commands (`bash`/`powershell`) and `eval` (Python/JS) may invoke tools inside managed
+ * runtime envs/bins and standard system executable directories, read shared reference store roots
+ * without asking (provided they do not `cd` into or write/mutate those paths), or read/write/cd
+ * inside `extraAllowedWriteRoots`. Any mutation targeting a shared reference root, non-canonical
+ * `xd://` device call, or protected home config/credential path is hard-denied.
+ *
+ * Static lexical boundary: both `bash` and `eval` checks rely on static lexical scanning of
+ * commands and string literals; dynamic variable expansion, runtime path construction, or
+ * deliberate obfuscation cannot be exhaustively proven by static analysis alone.
  */
+function refusedXdevDecision(
+  toolName: string,
+  input: unknown
+): ProjectToolBoundaryDecision | undefined {
+  if (classifyXdevCall(toolName, input)?.kind !== 'refused') return undefined
+  if (isPlanDraftWriteAllowed(toolName, input)) return undefined
+  const outsidePath =
+    isRecord(input) && typeof input.path === 'string'
+      ? input.path
+      : isRecord(input) && typeof input.file_path === 'string'
+        ? input.file_path
+        : 'xd://'
+  return {
+    allowed: false,
+    reason: `Phi refuses non-canonical xd:// device call on ${outsidePath}.`,
+    approvable: false,
+    outsidePath
+  }
+}
+
 export function projectToolBoundaryDecision(
   cwd: string,
   toolName: string,
@@ -858,12 +944,17 @@ export function projectToolBoundaryDecision(
   extraAllowedWriteRoots?: readonly string[],
   isOutsidePathGranted?: (toolName: string, outsidePath: string) => boolean
 ): ProjectToolBoundaryDecision {
-  const protectedWrite = protectedHomeWriteDecision(toolName, input)
-  if (!protectedWrite.allowed) return protectedWrite
   const sharedRoots = collectSharedReferenceReadRoots(agentDir, extraAllowedReadOnlyRoots)
+  const protectedWrite = protectedHomeWriteDecision(toolName, input, cwd, agentDir, sharedRoots)
+  if (!protectedWrite.allowed) return protectedWrite
+  const xdevDenied = refusedXdevDecision(toolName, input)
+  if (xdevDenied) return xdevDenied
   const extraWriteRoots = collectExtraAllowedWriteRoots(extraAllowedWriteRoots)
   if (SHELL_TOOLS.has(toolName)) {
     return evaluateShellBoundary(cwd, input, agentDir, sharedRoots, extraWriteRoots)
+  }
+  if (EVAL_TOOLS.has(toolName)) {
+    return evaluateEvalBoundary(cwd, input, agentDir, sharedRoots, extraWriteRoots)
   }
 
   for (const path of toolPaths(toolName, input)) {

@@ -84,12 +84,14 @@ export function createInProcessExtensionHost(
       }
     },
     reportToolPolicyDenied: (request) => {
+      const policyVersion =
+        request.policyVersion ?? getSessionPolicySnapshot(request.sessionId)?.version
       emitToolPolicyDenied({
         sessionId: request.sessionId,
         toolCallId: request.toolCallId,
         toolName: request.toolName,
         reason: request.reason,
-        ...(request.policyVersion !== undefined ? { policyVersion: request.policyVersion } : {}),
+        ...(policyVersion !== undefined ? { policyVersion } : {}),
         ...(request.agentRunId ? { agentRunId: request.agentRunId } : {}),
         ...(request.outsideProject ? { outsideProject: request.outsideProject } : {})
       })

@@ -3,9 +3,8 @@ import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { SessionManager, Settings, type CreateAgentSessionResult } from '@oh-my-pi/pi-coding-agent'
 import {
-  createEnvironmentBindingExtension,
-  createProcessOwnershipExtension,
   createSpecialistExtensions,
+  installProcessOwnershipToolWrapper,
   type PhiExtensionConfig,
   type PhiExtensionEnvironmentBinding
 } from '../phi-extension'
@@ -223,7 +222,9 @@ export async function createPhiAgentSession(
     sessionId,
     ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {}),
     useBrowserTextVault: false,
-    ...(liveBinding ? { environmentBinding: liveBinding } : {}),
+    // Environment binding + process ownership + audit scratch env are composed
+    // at tool execution time via installProcessOwnershipToolWrapper so
+    // beforeToolCall never pollutes OMP assistant history.
     ...(auditScratchDir ? { extraAllowedWriteRoots: [auditScratchDir] } : {}),
     phiAgents: []
   }
@@ -232,8 +233,9 @@ export async function createPhiAgentSession(
     planModeActive: () => deps.parent()?.session.getPlanModeState()?.enabled === true,
     environmentBinding: () => liveBinding
   })
-  // Order matters: guards and approval see the model input; process ownership
-  // composes with the live environment binding last so its rewrite is the input that executes.
+  // Guards and approval run via tool_call hooks against the clean model input;
+  // process ownership, active environmentBinding, and audit scratch env are
+  // applied non-mutatingly at tool execution time via installProcessOwnershipToolWrapper.
   let lastPlanCapabilityBlock: PlanCapabilityBlock | undefined
   let unresolvedLoopBlock: PlanCapabilityBlock | undefined
   const toolCallFactories = [
@@ -249,18 +251,6 @@ export async function createPhiAgentSession(
           }
         : {})
     }),
-    ...(!liveBinding && isPlanStep && canExecuteArbitraryTools
-      ? [createEnvironmentBindingExtension(extensionHost)]
-      : []),
-    createProcessOwnershipExtension(
-      { sessionId, ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {}) },
-      {
-        environmentBinding: extensionHost,
-        ...(auditScratchDir && !liveBinding
-          ? { extraEnv: buildAuditScratchEnv(auditScratchDir) }
-          : {})
-      }
-    ),
     ...(capabilityRegistrar ? [capabilityRegistrar.extension] : [])
   ]
   const skillHost: {
@@ -559,6 +549,16 @@ export async function createPhiAgentSession(
   })
   childSessionRef.current = result.session
   applyCustomToolConcurrency(result.session, phiCustomTools)
+  installProcessOwnershipToolWrapper(
+    result.session,
+    { sessionId, ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {}) },
+    {
+      environmentBinding: extensionHost,
+      ...(auditScratchDir && !liveBinding
+        ? { extraEnv: buildAuditScratchEnv(auditScratchDir) }
+        : {})
+    }
+  )
 
   injectNativeToolAbortSignal(
     result.session,

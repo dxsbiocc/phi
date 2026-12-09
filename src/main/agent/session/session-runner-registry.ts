@@ -19,6 +19,7 @@ import {
   type RemoteOmpFailureDetail
 } from '../../../shared/errorCodes'
 import { remoteOmpFailureDetailForPersistence } from './session-event-payload-projection'
+import { claimApprovalDeniedPersistence } from './session-event-persistence'
 import {
   clearPendingRemoteAutoPlanAfterTurn,
   readPendingRemoteAutoPlan
@@ -537,6 +538,13 @@ export class SessionRunnerRegistry {
     const state = this.approvalStates.get(run)
     state?.mainPending.delete(approvalId)
     const patch = this.approvalManifestPatch(run, state)
+    if (
+      type === 'approval_denied' &&
+      !claimApprovalDeniedPersistence(sessionId, run.runId, approvalId)
+    ) {
+      if (patch) updateSessionManifest(sessionId, patch)
+      return
+    }
     this.appendEvent(
       sessionId,
       {

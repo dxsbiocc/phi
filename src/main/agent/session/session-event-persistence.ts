@@ -115,6 +115,33 @@ function policyVersionValue(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isInteger(value) && value >= 1 ? value : undefined
 }
 
+const MAX_RECORDED_APPROVAL_DENIED_KEYS = 2048
+const recordedApprovalDeniedKeys = new Set<string>()
+
+function approvalDeniedRecordKey(sessionId: string, runId: string, approvalId: string): string {
+  return `${sessionId}\0${runId}\0${approvalId}`
+}
+
+/**
+ * Claims exactly-once persistence for an `approval_denied` timeline entry across both
+ * `SessionRunnerRegistry.markApprovalDenied` and `persistToolPolicyDeniedEvent`.
+ */
+export function claimApprovalDeniedPersistence(
+  sessionId: string,
+  runId: string,
+  approvalId: string
+): boolean {
+  if (!sessionId || !runId || !approvalId) return true
+  const key = approvalDeniedRecordKey(sessionId, runId, approvalId)
+  if (recordedApprovalDeniedKeys.has(key)) return false
+  recordedApprovalDeniedKeys.add(key)
+  if (recordedApprovalDeniedKeys.size > MAX_RECORDED_APPROVAL_DENIED_KEYS) {
+    const oldest = recordedApprovalDeniedKeys.values().next().value
+    if (oldest !== undefined) recordedApprovalDeniedKeys.delete(oldest)
+  }
+  return true
+}
+
 function claimPolicyDenialDedupeKey(
   run: SessionEventPersistenceRun,
   dedupeKey: string | undefined
@@ -164,8 +191,15 @@ function persistToolPolicyDeniedEvent(
   run.policyDeniedFailureMessage ??= redactedReason
   run.recordedFailureMessage = run.policyDeniedFailureMessage
   delete run.finalDeliverablePaths
-  const dedupeKey = nonEmptyString(summary.approvalId) ?? nonEmptyString(summary.toolCallId)
-  if (summary.fromPendingApproval === true || !claimPolicyDenialDedupeKey(run, dedupeKey)) {
+  const approvalId = nonEmptyString(summary.approvalId)
+  const toolCallId = nonEmptyString(summary.toolCallId)
+  const dedupeKey = approvalId ?? toolCallId
+  const effectiveApprovalId = approvalId ?? (toolCallId ? `policy-deny:${toolCallId}` : undefined)
+  if (
+    !claimPolicyDenialDedupeKey(run, dedupeKey) ||
+    (effectiveApprovalId &&
+      !claimApprovalDeniedPersistence(run.phiSessionId, run.runId, effectiveApprovalId))
+  ) {
     return withRunId(run, { ...summary, reason: redactedReason })
   }
   const stored = deps.storage.appendSessionEvent(

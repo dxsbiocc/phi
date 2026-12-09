@@ -15,7 +15,10 @@ import {
   createSpecialistExecutionGuardExtension,
   type SpecialistExecutionGuardOptions
 } from './extensions/specialist-execution-guard'
-import { createBridgeToolApprovalExtension } from './extensions/tool-approval'
+import {
+  createBridgeToolApprovalExtension,
+  notifyToolPolicyDenied
+} from './extensions/tool-approval'
 import { createAutoWorkModeExtension } from './extensions/auto-work-mode'
 import type { PhiExtensionConfig as BasePhiExtensionConfig, PhiExtensionHost } from './host'
 
@@ -78,11 +81,13 @@ export {
   PHI_OWNER_AGENT_RUN_ENV,
   PHI_OWNER_SESSION_ENV,
   createProcessOwnershipExtension,
+  installProcessOwnershipToolWrapper,
   rewriteBashWithOwnership,
   rewriteEvalWithOwnership,
   rewritePowershellWithOwnership,
   type ProcessOwnershipExtensionOptions,
-  type ProcessOwnershipOwner
+  type ProcessOwnershipOwner,
+  type ProcessOwnershipToolSession
 } from './extensions/process-ownership'
 export {
   createExecutionHarnessExtension,
@@ -173,29 +178,6 @@ export {
 } from './lib/remote-mcp'
 export { remoteUrlGuardDecision } from './lib/remote-url'
 
-function notifyOutsidePolicyDenied(
-  config: PhiExtensionConfig,
-  host: PhiExtensionHost,
-  event: { toolCallId: string; toolName: string; input: unknown },
-  outsidePath: string,
-  evaluated: { policyVersion?: number; decision: { reason: string } }
-): void {
-  try {
-    host.reportToolPolicyDenied?.({
-      sessionId: config.sessionId,
-      ...(config.agentRunId ? { agentRunId: config.agentRunId } : {}),
-      toolCallId: event.toolCallId,
-      toolName: event.toolName,
-      input: event.input,
-      outsideProject: outsidePath,
-      ...(evaluated.policyVersion !== undefined ? { policyVersion: evaluated.policyVersion } : {}),
-      reason: evaluated.decision.reason
-    })
-  } catch {
-    // Reporting failures must never bypass policy denial.
-  }
-}
-
 /** Reads outside the project go through the user; one approval covers the whole call. */
 function createOutsideProjectBoundary(
   config: PhiExtensionConfig,
@@ -229,7 +211,14 @@ function createOutsideProjectBoundary(
         return undefined
       }
       if (evaluated?.decision.action === 'deny') {
-        notifyOutsidePolicyDenied(config, host, event, outsidePath, evaluated)
+        notifyToolPolicyDenied({
+          config,
+          host,
+          event,
+          policyVersion: evaluated.policyVersion,
+          reason: evaluated.decision.reason,
+          outsideProject: outsidePath
+        })
         return { block: true, reason: evaluated.decision.reason }
       }
       const result = await host.requestToolApproval({
@@ -249,7 +238,18 @@ function createOutsideProjectBoundary(
     },
     config.agentDir,
     config.extraAllowedWriteRoots,
-    isOutsidePathGranted
+    {
+      ...(isOutsidePathGranted ? { isOutsidePathGranted } : {}),
+      onHardDeny: (event, decision) => {
+        notifyToolPolicyDenied({
+          config,
+          host,
+          event,
+          reason: decision.reason,
+          outsideProject: decision.outsidePath
+        })
+      }
+    }
   )
 }
 
@@ -259,13 +259,29 @@ export function createMainSessionExtensions(
   options?: { executionHarness?: ExecutionHarnessOptions }
 ): ExtensionFactory[] {
   const approvedOutsideProject = config.enableToolApproval ? new Set<string>() : undefined
+  const onProtectedHomeHardDeny = (
+    event: { toolCallId: string; toolName: string; input: unknown },
+    decision: { readonly reason: string; readonly outsidePath: string }
+  ): void => {
+    notifyToolPolicyDenied({
+      config,
+      host,
+      event,
+      reason: decision.reason,
+      outsideProject: decision.outsidePath
+    })
+  }
   return [
     ...(config.workMode === 'auto' ? [createAutoWorkModeExtension(host)] : []),
     createNextActionInstructionExtension(host),
     createPlanReviewToolGuardExtension(host),
     createReadOffsetCompatExtension(),
     createTodoCompatExtension(),
-    createRemoteUrlGuardExtension(),
+    createRemoteUrlGuardExtension({
+      cwd: config.cwd,
+      agentDir: config.agentDir,
+      onHardDeny: onProtectedHomeHardDeny
+    }),
     createExecutionHarnessExtension(options?.executionHarness),
     ...(config.projectBound
       ? [createOutsideProjectBoundary(config, host, approvedOutsideProject)]
@@ -285,9 +301,25 @@ export function createSpecialistExtensions(
   // A specialist is a child of its project-bound conversation, so it gets the
   // same boundary; the child run id routes approvals back to that conversation.
   const approvedOutsideProject = config.enableToolApproval ? new Set<string>() : undefined
+  const onProtectedHomeHardDeny = (
+    event: { toolCallId: string; toolName: string; input: unknown },
+    decision: { readonly reason: string; readonly outsidePath: string }
+  ): void => {
+    notifyToolPolicyDenied({
+      config,
+      host,
+      event,
+      reason: decision.reason,
+      outsideProject: decision.outsidePath
+    })
+  }
   return [
     createReadOffsetCompatExtension(),
-    createRemoteUrlGuardExtension(),
+    createRemoteUrlGuardExtension({
+      cwd: config.cwd,
+      agentDir: config.agentDir,
+      onHardDeny: onProtectedHomeHardDeny
+    }),
     createPlanReviewToolGuardExtension(host),
     createSpecialistExecutionGuardExtension({
       ...(config.agentRunId ? { agentRunId: config.agentRunId } : {}),
