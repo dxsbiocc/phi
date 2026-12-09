@@ -511,6 +511,44 @@ function assignedPathVariable(stmt: string): string | undefined {
   return /^(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*=/.exec(stmt)?.[1]
 }
 
+const EVAL_READ_HINT_RE =
+  /\b(?:open|read_text|read_bytes|readFile(?:Sync)?|createReadStream|readlink(?:Sync)?|copyfile|copy2?|copyFile(?:Sync)?|load_source|getlines)\s*\(/
+
+function statementReadsVariable(statement: string, varName: string): boolean {
+  const escaped = escapeRegExp(varName)
+  const methodRead = new RegExp(`\\b${escaped}\\.(?:read_text|read_bytes|open)\\s*\\(`)
+  if (methodRead.test(statement)) return true
+  const callRead = new RegExp(
+    `\\b(?:open|readFile(?:Sync)?|createReadStream|copyfile|copy2?|copyFile(?:Sync)?)\\s*\\(\\s*${escaped}\\b`
+  )
+  return callRead.test(statement)
+}
+
+/**
+ * Target-scoped static check for whether `eval` code reads/copies `candidate` as a file
+ * (rather than executing it via `subprocess`/`spawn`), preventing data reads of `$PATH` bins.
+ */
+export function evalReadsPath(code: string, candidate: string): boolean {
+  if (!EVAL_READ_HINT_RE.test(code)) return false
+  const statements = code
+    .split(/[\n;]+/)
+    .map((part) => part.trim())
+    .filter(Boolean)
+  const pathVars = new Set<string>()
+  for (const stmt of statements) {
+    if (statementReferencesPath(stmt, candidate)) {
+      if (EVAL_READ_HINT_RE.test(stmt)) return true
+      const assigned = assignedPathVariable(stmt)
+      if (assigned) pathVars.add(assigned)
+      continue
+    }
+    for (const varName of pathVars) {
+      if (statementReadsVariable(stmt, varName)) return true
+    }
+  }
+  return false
+}
+
 export function evalMutatesPath(code: string, candidate: string): boolean {
   if (!EVAL_WRITE_HINT_RE.test(code)) return false
   const statements = code
@@ -639,6 +677,7 @@ export function evaluateEvalPathsBoundary<TDecision>(input: {
   readonly outsideReason: (path: string) => string | undefined
   readonly isExtraWriteAllowed: (path: string) => boolean
   readonly isReadOnlyRuntimeOrSystem: (path: string) => boolean
+  readonly isReadOnlyExecutable?: (path: string) => boolean
   readonly denyOutside: (reason: string, path: string) => TDecision
   readonly allow: TDecision
 }): TDecision {
@@ -658,6 +697,13 @@ export function evaluateEvalPathsBoundary<TDecision>(input: {
     if (!reason) continue
     if (input.isExtraWriteAllowed(path)) continue
     if (!mutatesThisPath && input.isReadOnlyRuntimeOrSystem(path)) continue
+    if (
+      !mutatesThisPath &&
+      !evalReadsPath(code, path) &&
+      input.isReadOnlyExecutable?.(path) === true
+    ) {
+      continue
+    }
     return input.denyOutside(reason, path)
   }
   return input.allow

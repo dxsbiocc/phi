@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 import {
   decideToolPolicy,
@@ -20,13 +20,19 @@ import {
 } from '../../../../../shared/tool-policy'
 import { isRecord } from './common'
 import {
+  analyzeShellExecutableUses,
+  isEnvPathExecutable,
+  isShellPathAllowedExecutableUse,
+  isSystemExecutablePath
+} from './executable-boundary'
+import {
   EVAL_PROTECTED_HOME_ENTRIES,
   evaluateEvalPathsBoundary,
   evaluateEvalProtectedHome
 } from './eval-boundary'
 import { resolveInsideDirectory, resolveInsideProject } from './project-path'
 import { classifyXdevCall, isXdevDevicePath } from './rpc-xdev'
-import { stripHeredocBodiesQuoteAware } from './shell-command-parse'
+import { extractShellCommandPaths, stripHeredocBodiesQuoteAware } from './shell-command-parse'
 import {
   protectedShellWrite,
   shellCommandChangesDirToMatchingPath,
@@ -45,40 +51,6 @@ const FILE_TOOLS = new Set([
 ])
 const SHELL_TOOLS = new Set(['bash', 'powershell'])
 const EVAL_TOOLS = new Set(['eval'])
-
-// Standard shell devices such as `2>/dev/null` hold no project data.
-const SHELL_DEVICE = /^\/dev\/(?:null|zero|u?random|tty|std(?:in|out|err)|fd\/\d+)$/
-
-// Operators such as Python's `//` or `///` are not paths; a lone `/` (cd /) still is.
-function looksLikePath(token: string): boolean {
-  return !/^\/{2,}$/.test(token) && !SHELL_DEVICE.test(token)
-}
-
-function pushShellPathToken(paths: string[], token: string): void {
-  if (token.includes(':')) {
-    for (const segment of token.split(':')) {
-      if (
-        (segment.startsWith('/') || segment.startsWith('~/') || segment.startsWith('../')) &&
-        looksLikePath(segment)
-      ) {
-        paths.push(segment)
-      }
-    }
-    return
-  }
-  if (looksLikePath(token)) paths.push(token)
-}
-
-function shellCommandPaths(strippedCommand: string): string[] {
-  const paths: string[] = []
-  if (/(?:^|[\s'"=<>])\.\.(?=$|[\s'"/])/.test(strippedCommand)) paths.push('..')
-  for (const match of strippedCommand.matchAll(
-    /(?:^|[\s=<>]|=["'])(?:(?:\$\{?[A-Za-z_]\w*\}?|\.)[^:\s'"<>|;&]*:)*((?:\/|~\/|\.\.\/)[^\s'"<>|;&]*)/g
-  )) {
-    pushShellPathToken(paths, match[1])
-  }
-  return paths
-}
 
 function toolPaths(toolName: string, input: unknown): string[] {
   if (!isRecord(input)) return []
@@ -104,14 +76,8 @@ const PROTECTED_HOME_WRITE_ENTRIES = EVAL_PROTECTED_HOME_ENTRIES
 const PACKAGES_DIRECTORY = 'packages'
 const RESOURCE_STORES_FILE = 'resource-stores.json'
 const LOCAL_RESOURCE_HOST_ID = 'local'
-const SYSTEM_EXECUTABLE_PREFIXES = [
-  '/bin',
-  '/usr/bin',
-  '/usr/local/bin',
-  '/opt/homebrew/bin',
-  '/sbin',
-  '/usr/sbin'
-]
+
+export { isEnvPathExecutable, isSystemExecutablePath }
 
 function expandHome(requested: string): string {
   if (requested === '~') return homedir()
@@ -167,16 +133,6 @@ export function isManagedRuntimePath(cwd: string, requested: string, agentDir?: 
     return false
   }
   return false
-}
-
-/** Whether `requested` is a lexical POSIX path under standard system executable directories. */
-export function isSystemExecutablePath(requested: string): boolean {
-  if (!requested.startsWith('/')) return false
-  if (requested.split('/').includes('..')) return false
-  const normalized = posix.normalize(requested)
-  return SYSTEM_EXECUTABLE_PREFIXES.some(
-    (prefix) => normalized === prefix || normalized.startsWith(`${prefix}/`)
-  )
 }
 
 function normalizeReadOnlyRoot(candidate: string): string | undefined {
@@ -806,6 +762,32 @@ function evaluateShellCwdBoundary(
   return undefined
 }
 
+function firstDisallowedShellPath(params: {
+  cwd: string
+  strippedCommand: string
+  agentDir: string | undefined
+  sharedRoots: readonly string[]
+  extraWriteRoots: readonly string[]
+}): ProjectToolBoundaryDecision | undefined {
+  const { cwd, strippedCommand, agentDir, sharedRoots, extraWriteRoots } = params
+  let executableUseReport: ReturnType<typeof analyzeShellExecutableUses> | undefined
+  for (const path of extractShellCommandPaths(strippedCommand)) {
+    const reason = outsideProjectReason(cwd, path)
+    if (!reason) continue
+    if (
+      isManagedRuntimePath(cwd, path, agentDir) ||
+      isSharedReferencePath(cwd, path, sharedRoots) ||
+      isExtraAllowedWritePath(cwd, path, extraWriteRoots)
+    ) {
+      continue
+    }
+    executableUseReport ??= analyzeShellExecutableUses(strippedCommand)
+    if (isShellPathAllowedExecutableUse(path, executableUseReport)) continue
+    return denyOutsideProject(reason, path, true)
+  }
+  return undefined
+}
+
 function evaluateShellBoundary(
   cwd: string,
   input: unknown,
@@ -821,16 +803,17 @@ function evaluateShellBoundary(
   if (typeof input.command !== 'string') return { allowed: true }
 
   const strippedCommand = stripHeredocBodiesQuoteAware(input.command)
-  const isSharedRefTarget = (word: string): boolean => isSharedReferencePath(cwd, word, sharedRoots)
   const sharedRefViolation = checkSharedReferenceShellViolation(
     strippedCommand,
-    isSharedRefTarget,
+    (word) => isSharedReferencePath(cwd, word, sharedRoots),
     sharedRoots.length > 0
   )
   if (sharedRefViolation) return sharedRefViolation
 
   const isRuntimeOrSystemTarget = (word: string): boolean =>
-    isManagedRuntimePath(cwd, word, agentDir) || isSystemExecutablePath(word)
+    isManagedRuntimePath(cwd, word, agentDir) ||
+    isSystemExecutablePath(word, { allowActivateScript: true }) ||
+    isEnvPathExecutable(word, process.env.PATH, { allowActivateScript: true })
   const directViolation =
     shellCommandChangesDirToMatchingPath(strippedCommand, isRuntimeOrSystemTarget) ??
     shellCommandWritesMatchingPath(strippedCommand, isRuntimeOrSystemTarget)
@@ -839,19 +822,11 @@ function evaluateShellBoundary(
     if (reason) return denyOutsideProject(reason, directViolation, true)
   }
 
-  const isExtraWriteTarget = (word: string): boolean =>
-    isExtraAllowedWritePath(cwd, word, extraWriteRoots)
-
-  for (const path of shellCommandPaths(strippedCommand)) {
-    const reason = outsideProjectReason(cwd, path)
-    if (!reason) continue
-    if (isRuntimeOrSystemTarget(path) || isSharedRefTarget(path) || isExtraWriteTarget(path)) {
-      continue
+  return (
+    firstDisallowedShellPath({ cwd, strippedCommand, agentDir, sharedRoots, extraWriteRoots }) ?? {
+      allowed: true
     }
-    return denyOutsideProject(reason, path, true)
-  }
-
-  return { allowed: true }
+  )
 }
 
 function isAllowedOutsideFileToolPath(params: {
@@ -893,8 +868,8 @@ function evaluateEvalBoundary(
     denySharedReference: denySharedReferenceMutation,
     outsideReason: (path) => outsideProjectReason(cwd, path),
     isExtraWriteAllowed: (path) => isExtraAllowedWritePath(cwd, path, extraWriteRoots),
-    isReadOnlyRuntimeOrSystem: (path) =>
-      isManagedRuntimePath(cwd, path, agentDir) || isSystemExecutablePath(path),
+    isReadOnlyRuntimeOrSystem: (path) => isManagedRuntimePath(cwd, path, agentDir),
+    isReadOnlyExecutable: (path) => isSystemExecutablePath(path) || isEnvPathExecutable(path),
     denyOutside: (reason, path) => denyOutsideProject(reason, path, true),
     allow: { allowed: true }
   })

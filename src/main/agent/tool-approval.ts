@@ -9,6 +9,10 @@ import {
   type ToolPolicySnapshot
 } from '../../shared/tool-policy'
 import { writeAppLog } from './app-logger'
+import {
+  stripLeadingBashOwnershipHeaders,
+  stripLeadingPowershellOwnershipHeaders
+} from './engine/phi-extension'
 import type { InlineExtension } from './runtime/runtime-adapter'
 import {
   clearSessionOutsideProjectGrants,
@@ -143,11 +147,19 @@ function summarizeClassifiedToolCall(toolName: string, input: Record<string, unk
   return JSON.stringify(input)
 }
 
+function displayShellCommand(toolName: 'bash' | 'powershell', command: string): string {
+  const stripped =
+    toolName === 'bash'
+      ? stripLeadingBashOwnershipHeaders(command)
+      : stripLeadingPowershellOwnershipHeaders(command)
+  return stripped.trim().length > 0 ? stripped : command
+}
+
 function summarizeToolCall(toolName: string, input: Record<string, unknown>): string {
   if (toolName === 'bash' || toolName === 'powershell') {
     if (typeof input.command !== 'string') return JSON.stringify(input)
     return [
-      input.command,
+      displayShellCommand(toolName, input.command),
       ...(typeof input.cwd === 'string' ? [`cwd: ${input.cwd}`] : []),
       ...(typeof input.timeout === 'number' ? [`timeout: ${input.timeout}s`] : []),
       ...(input.env && typeof input.env === 'object' && !Array.isArray(input.env)

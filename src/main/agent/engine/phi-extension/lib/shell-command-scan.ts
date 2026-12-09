@@ -275,6 +275,7 @@ const SPECIAL_WRITE_HANDLERS: Record<string, (args: string[]) => string[]> = {
   unzip: (args) => extractOptionTargets(args, new Set(['-d']), new Set()),
   curl: (args) =>
     extractOptionTargets(args, new Set(['-o']), new Set(['--output', '--output-dir'])),
+  strace: (args) => extractOptionTargets(args, new Set(['-o']), new Set(['--output'])),
   wget: (args) =>
     extractOptionTargets(
       args,

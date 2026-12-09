@@ -321,34 +321,45 @@ function isNonEmptyToken(token: { value: string; quoted: boolean }): boolean {
   return token.value.length > 0 || token.quoted
 }
 
+interface SimpleCommandBuffers {
+  readonly words: string[]
+  readonly outputRedirectionTargets: string[]
+  readonly inputRedirectionTargets: string[]
+}
+
 function recordRedirection(
   segment: string,
   index: number,
   token: { value: string; quoted: boolean },
-  words: string[],
-  outputRedirectionTargets: string[]
+  buffers: SimpleCommandBuffers
 ): number {
   const ch = segment[index]
-  if (!isRedirectionPrefix(token, ch) && isNonEmptyToken(token)) words.push(token.value)
+  if (!isRedirectionPrefix(token, ch) && isNonEmptyToken(token)) buffers.words.push(token.value)
   const op = consumeRedirectionOperator(segment, index)
   const target = readShellToken(segment, op.nextIndex, true)
   const isFdDup = op.allowFdTarget && (/^\d+$/.test(target.value) || target.value === '-')
-  if (op.isOutput && target.value.length > 0 && !isFdDup) {
-    outputRedirectionTargets.push(target.value)
+  if (target.value.length > 0 && !isFdDup) {
+    ;(op.isOutput ? buffers.outputRedirectionTargets : buffers.inputRedirectionTargets).push(
+      target.value
+    )
   }
   return target.nextIndex
 }
 
 /**
- * Parse a single shell command stage into unquoted command words and output/read-write
- * redirection targets (e.g. `>`, `>>`, `>|`, `1>`, `2>`, `&>`, `<>`).
+ * Parse a single shell command stage into unquoted command words, output/read-write
+ * redirection targets (`>`, `>>`, `>|`, `1>`, `2>`, `&>`, `<>`), and input redirection targets (`<`).
  */
 export function parseSimpleCommand(segment: string): {
   words: string[]
   outputRedirectionTargets: string[]
+  inputRedirectionTargets: string[]
 } {
-  const words: string[] = []
-  const outputRedirectionTargets: string[] = []
+  const buffers: SimpleCommandBuffers = {
+    words: [],
+    outputRedirectionTargets: [],
+    inputRedirectionTargets: []
+  }
   let i = 0
 
   while (i < segment.length) {
@@ -358,13 +369,13 @@ export function parseSimpleCommand(segment: string): {
     i = token.nextIndex
     const ch = segment[i] ?? ''
     if (ch === '<' || ch === '>') {
-      i = recordRedirection(segment, i, token, words, outputRedirectionTargets)
+      i = recordRedirection(segment, i, token, buffers)
     } else if (isNonEmptyToken(token)) {
-      words.push(token.value)
+      buffers.words.push(token.value)
     }
   }
 
-  return { words, outputRedirectionTargets }
+  return buffers
 }
 
 export const COMMAND_WRAPPERS = new Set([
@@ -394,6 +405,7 @@ const WRAPPER_ARG_FLAGS: Record<string, Set<string>> = {
     '-C'
   ]),
   nice: new Set(['-n', '--adjustment']),
+  time: new Set(['-f', '--format', '-o', '--output']),
   exec: new Set(['-a'])
 }
 
@@ -474,4 +486,138 @@ export function extractOptionTargets(
     }
   }
   return targets
+}
+
+// Standard shell devices such as `2>/dev/null` hold no project data.
+const SHELL_DEVICE_RE = /^\/dev\/(?:null|zero|u?random|tty|std(?:in|out|err)|fd\/\d+)$/
+
+const PATTERN_SCRIPT_COMMANDS = new Set([
+  'sed',
+  'awk',
+  'gawk',
+  'mawk',
+  'grep',
+  'egrep',
+  'fgrep',
+  'rg',
+  'perl'
+])
+
+// Operators such as Python's `//` or `///` are not paths; a lone `/` (cd /) still is.
+function looksLikeShellPath(token: string): boolean {
+  return !/^\/{2,}$/.test(token) && !SHELL_DEVICE_RE.test(token)
+}
+
+function pushShellPathToken(paths: string[], token: string): void {
+  if (token.includes(':')) {
+    for (const segment of token.split(':')) {
+      if (
+        (segment.startsWith('/') || segment.startsWith('~/') || segment.startsWith('../')) &&
+        looksLikeShellPath(segment)
+      ) {
+        paths.push(segment)
+      }
+    }
+    return
+  }
+  if (looksLikeShellPath(token)) paths.push(token)
+}
+
+function isPathLikeToken(token: string): boolean {
+  return (
+    token === '..' || token.startsWith('/') || token.startsWith('~/') || token.startsWith('../')
+  )
+}
+
+function hasExplicitScriptOption(args: string[]): boolean {
+  return args.some(
+    (w) => w === '-e' || w === '-f' || w.startsWith('--expression') || w.startsWith('--file')
+  )
+}
+
+const NESTED_SHELL_COMMANDS = new Set(['bash', 'sh', 'zsh', 'dash'])
+const NESTED_SHELL_VALUE_FLAGS = new Set(['-o', '+o', '-O', '+O', '--rcfile', '--init-file'])
+
+function isShortFlagWithC(arg: string): boolean {
+  return (
+    arg.startsWith('-') && arg.length > 1 && /^[A-Za-z]+$/.test(arg.slice(1)) && arg.includes('c')
+  )
+}
+
+function findNestedCScriptIndex(words: string[]): number {
+  if (!NESTED_SHELL_COMMANDS.has(commandBasename(words[0]))) return -1
+  let sawC = false
+  for (let i = 1; i < words.length; i++) {
+    const arg = words[i]!
+    if (arg === '--') return sawC && i + 1 < words.length ? i + 1 : -1
+    if (NESTED_SHELL_VALUE_FLAGS.has(arg)) {
+      i++
+      continue
+    }
+    if (isShortFlagWithC(arg)) {
+      sawC = true
+      continue
+    }
+    if (arg.startsWith('-') || arg.startsWith('+')) continue
+    return sawC ? i : -1
+  }
+  return -1
+}
+
+function collectNestedCommandPaths(script: string, paths: string[], depth: number): void {
+  for (const nestedPipeline of splitShellPipelines(script)) {
+    for (const nestedStage of nestedPipeline) {
+      collectParsedStagePaths(nestedStage, paths, depth + 1)
+    }
+  }
+}
+
+function collectParsedStageWords(words: string[], paths: string[], depth: number): void {
+  const nestedCIndex = findNestedCScriptIndex(words)
+  const hasPatternScript = PATTERN_SCRIPT_COMMANDS.has(commandBasename(words[0]))
+  let skippedScriptOperand = !hasPatternScript || hasExplicitScriptOption(words.slice(1))
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i]!
+    if (i === nestedCIndex) {
+      collectNestedCommandPaths(word, paths, depth)
+      continue
+    }
+    if (i > 0 && hasPatternScript && !skippedScriptOperand && !word.startsWith('-')) {
+      skippedScriptOperand = true
+      continue
+    }
+    if (i > 0 && hasPatternScript && (word === '-e' || word === '--expression')) {
+      i++
+      continue
+    }
+    if (isPathLikeToken(word)) pushShellPathToken(paths, word)
+  }
+}
+
+function collectParsedStagePaths(stage: string, paths: string[], depth = 0): void {
+  if (depth > 8) return
+  const { words, outputRedirectionTargets, inputRedirectionTargets } = parseSimpleCommand(stage)
+  for (const target of [...outputRedirectionTargets, ...inputRedirectionTargets]) {
+    if (isPathLikeToken(target)) pushShellPathToken(paths, target)
+  }
+  collectParsedStageWords(words, paths, depth)
+}
+
+/**
+ * Extracts filesystem path candidates from a heredoc-stripped shell command, covering both
+ * unquoted/assignment paths and standalone quoted path operands (while skipping regex/script
+ * operands of `sed`/`awk`/`grep`/`perl` such as `sed -n '/error/p' output.log`).
+ */
+export function extractShellCommandPaths(strippedCommand: string): string[] {
+  const paths: string[] = []
+  if (/(?:^|[\s'"=<>])\.\.(?=$|[\s'"/])/.test(strippedCommand)) paths.push('..')
+  for (const match of strippedCommand.matchAll(
+    /(?:^|[\s=<>]|=["'])(?:(?:\$\{?[A-Za-z_]\w*\}?|\.)[^:\s'"<>|;&]*:)*((?:\/|~\/|\.\.\/)[^\s'"<>|;&]*)/g
+  )) {
+    pushShellPathToken(paths, match[1])
+  }
+  for (const pipeline of splitShellPipelines(strippedCommand)) {
+    for (const stage of pipeline) collectParsedStagePaths(stage, paths)
+  }
+  return paths
 }

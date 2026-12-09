@@ -39,11 +39,40 @@ function scanDoubleQuotedSingleLine(text: string, start: number): number | undef
   while (pos < text.length) {
     const ch = text[pos]
     if (ch === '\r' || ch === '\n') return undefined
+    // Never treat double-quoted values containing shell expansion/substitution as inert headers.
+    if (ch === '$' || ch === '`') return undefined
     if (ch === '\\') {
       pos += 2
       continue
     }
     if (ch === '"') return pos + 1
+    pos += 1
+  }
+  return undefined
+}
+
+function scanPowershellDoubleQuotedSingleLine(text: string, start: number): number | undefined {
+  if (text[start] !== '"') return undefined
+  let pos = start + 1
+  while (pos < text.length) {
+    const ch = text[pos]
+    if (ch === '\r' || ch === '\n') return undefined
+    // PowerShell expands `$...` / `$(...)` inside double quotes and escapes with backtick, not `\`.
+    if (ch === '$') return undefined
+    if (ch === '`') {
+      if (pos + 1 >= text.length) return undefined
+      const escaped = text[pos + 1]
+      if (escaped === '\r' || escaped === '\n') return undefined
+      pos += 2
+      continue
+    }
+    if (ch === '"') {
+      if (text[pos + 1] === '"') {
+        pos += 2
+        continue
+      }
+      return pos + 1
+    }
     pos += 1
   }
   return undefined
@@ -243,7 +272,7 @@ function scanPowershellValueToLineEnd(text: string, start: number): number | und
     return end !== undefined ? scanLineEnd(text, end) : undefined
   }
   if (ch === '"') {
-    const end = scanDoubleQuotedSingleLine(text, start)
+    const end = scanPowershellDoubleQuotedSingleLine(text, start)
     return end !== undefined ? scanLineEnd(text, end) : undefined
   }
   let pos = start

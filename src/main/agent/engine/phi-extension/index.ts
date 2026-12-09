@@ -165,7 +165,13 @@ export {
   suppressPlanExecutePromptContext
 } from './lib/plan-mode'
 export {
+  stripLeadingBashOwnershipHeaders,
+  stripLeadingPowershellOwnershipHeaders
+} from './lib/process-ownership-headers'
+export {
   decideToolPolicyWithRealPath,
+  isEnvPathExecutable,
+  isSystemExecutablePath,
   matchesOutsideProjectGrantsRealPath,
   projectToolBoundaryDecision
 } from './lib/project-boundary'
