@@ -649,3 +649,300 @@ test('only the final successful assistant reply contributes run-local declared d
   messageEnd('stop', text)
   assert.equal(currentRun.finalDeliverablePaths, undefined)
 })
+
+test('message_end prefers authoritative part.thinking over truncated run.thinkingBlocks after REPLAY_GAP', () => {
+  const f = harness()
+  const currentRun = run()
+  persistSessionEvent(
+    currentRun,
+    phiEvent({ type: 'message_start', message: { role: 'assistant' } }),
+    f.deps
+  )
+  // Simulate partial thinking_delta before REPLAY_GAP dropped the rest.
+  persistSessionEvent(
+    currentRun,
+    phiEvent({
+      type: 'message_update',
+      createdAt: '2026-10-20T00:00:01.000Z',
+      message: { role: 'assistant' },
+      assistantMessageEvent: { type: 'thinking_delta', contentIndex: 0, delta: 'Truncated' }
+    }),
+    f.deps
+  )
+  persistSessionEvent(
+    currentRun,
+    phiEvent({
+      type: 'message_end',
+      createdAt: '2026-10-20T00:00:05.000Z',
+      message: {
+        role: 'assistant',
+        stopReason: 'stop',
+        content: [
+          { type: 'thinking', thinking: 'Truncated + complete authoritative reasoning.' },
+          { type: 'text', text: 'Complete authoritative answer.' }
+        ]
+      }
+    }),
+    f.deps
+  )
+
+  assert.deepEqual(
+    f.appended.map(({ event }) => event),
+    [
+      {
+        type: 'assistant_thinking_completed',
+        runId: 'run-1',
+        content: 'Truncated + complete authoritative reasoning.',
+        createdAt: '2026-10-20T00:00:05.000Z',
+        durationMs: 4000
+      },
+      {
+        type: 'assistant_message_finalized',
+        runId: 'run-1',
+        content: 'Complete authoritative answer.',
+        createdAt: '2026-10-20T00:00:05.000Z'
+      }
+    ]
+  )
+})
+
+test('error-ended message_end also prefers authoritative part.thinking over truncated run.thinkingBlocks', () => {
+  const f = harness()
+  const currentRun = run()
+  persistSessionEvent(
+    currentRun,
+    phiEvent({ type: 'message_start', message: { role: 'assistant' } }),
+    f.deps
+  )
+  persistSessionEvent(
+    currentRun,
+    phiEvent({
+      type: 'message_update',
+      createdAt: '2026-10-20T00:00:02.000Z',
+      message: { role: 'assistant' },
+      assistantMessageEvent: { type: 'thinking_delta', contentIndex: 0, delta: 'Partial' }
+    }),
+    f.deps
+  )
+  persistSessionEvent(
+    currentRun,
+    phiEvent({
+      type: 'message_end',
+      createdAt: '2026-10-20T00:00:07.000Z',
+      message: {
+        role: 'assistant',
+        stopReason: 'error',
+        errorMessage: 'upstream timeout',
+        content: [{ type: 'thinking', thinking: 'Partial + full authoritative thought.' }]
+      }
+    }),
+    f.deps
+  )
+
+  assert.deepEqual(
+    f.appended.map(({ event }) => event),
+    [
+      {
+        type: 'assistant_thinking_completed',
+        runId: 'run-1',
+        content: 'Partial + full authoritative thought.',
+        createdAt: '2026-10-20T00:00:07.000Z',
+        durationMs: 5000
+      }
+    ]
+  )
+})
+
+test('message_end falls back to run.thinkingBlocks when authoritative part.thinking is missing or empty', () => {
+  const f = harness()
+  const currentRun = run()
+
+  // Normal message_end with empty part.thinking.
+  persistSessionEvent(
+    currentRun,
+    phiEvent({ type: 'message_start', message: { role: 'assistant' } }),
+    f.deps
+  )
+  persistSessionEvent(
+    currentRun,
+    phiEvent({
+      type: 'message_update',
+      createdAt: '2026-10-20T00:00:01.000Z',
+      message: { role: 'assistant' },
+      assistantMessageEvent: { type: 'thinking_delta', contentIndex: 0, delta: 'Streamed fallback' }
+    }),
+    f.deps
+  )
+  persistSessionEvent(
+    currentRun,
+    phiEvent({
+      type: 'message_end',
+      createdAt: '2026-10-20T00:00:03.000Z',
+      message: {
+        role: 'assistant',
+        stopReason: 'stop',
+        content: [
+          { type: 'thinking', thinking: '' },
+          { type: 'text', text: 'Answer.' }
+        ]
+      }
+    }),
+    f.deps
+  )
+
+  // Error message_end with missing part.thinking.
+  persistSessionEvent(
+    currentRun,
+    phiEvent({ type: 'message_start', message: { role: 'assistant' } }),
+    f.deps
+  )
+  persistSessionEvent(
+    currentRun,
+    phiEvent({
+      type: 'message_update',
+      createdAt: '2026-10-20T00:00:10.000Z',
+      message: { role: 'assistant' },
+      assistantMessageEvent: { type: 'thinking_delta', contentIndex: 0, delta: 'Error fallback' }
+    }),
+    f.deps
+  )
+  persistSessionEvent(
+    currentRun,
+    phiEvent({
+      type: 'message_end',
+      createdAt: '2026-10-20T00:00:12.000Z',
+      message: {
+        role: 'assistant',
+        stopReason: 'error',
+        errorMessage: 'stream interrupted',
+        content: [{ type: 'thinking' }]
+      }
+    }),
+    f.deps
+  )
+
+  assert.deepEqual(
+    f.appended.map(({ event }) => event),
+    [
+      {
+        type: 'assistant_thinking_completed',
+        runId: 'run-1',
+        content: 'Streamed fallback',
+        createdAt: '2026-10-20T00:00:03.000Z',
+        durationMs: 2000
+      },
+      {
+        type: 'assistant_message_finalized',
+        runId: 'run-1',
+        content: 'Answer.',
+        createdAt: '2026-10-20T00:00:03.000Z'
+      },
+      {
+        type: 'assistant_thinking_completed',
+        runId: 'run-1',
+        content: 'Error fallback',
+        createdAt: '2026-10-20T00:00:12.000Z',
+        durationMs: 2000
+      }
+    ]
+  )
+})
+
+test('shifted thinking contentIndex in message_end persists one authoritative event with preserved durationMs and no duplicate orphan', () => {
+  const f = harness()
+  const currentRun = run()
+
+  // Normal message_end where thinking shifted from contentIndex 0 -> 1 (e.g. redacted_thinking at 0).
+  persistSessionEvent(
+    currentRun,
+    phiEvent({ type: 'message_start', message: { role: 'assistant' } }),
+    f.deps
+  )
+  persistSessionEvent(
+    currentRun,
+    phiEvent({
+      type: 'message_update',
+      createdAt: '2026-10-20T00:00:01.000Z',
+      message: { role: 'assistant' },
+      assistantMessageEvent: { type: 'thinking_delta', contentIndex: 0, delta: 'Partial' }
+    }),
+    f.deps
+  )
+  persistSessionEvent(
+    currentRun,
+    phiEvent({
+      type: 'message_end',
+      createdAt: '2026-10-20T00:00:05.000Z',
+      message: {
+        role: 'assistant',
+        stopReason: 'stop',
+        content: [
+          { type: 'redacted_thinking', data: 'opaque' },
+          { type: 'thinking', thinking: 'Partial + complete shifted thought.' },
+          { type: 'text', text: 'Final answer.' }
+        ]
+      }
+    }),
+    f.deps
+  )
+
+  // Error message_end with shifted thinking contentIndex.
+  persistSessionEvent(
+    currentRun,
+    phiEvent({ type: 'message_start', message: { role: 'assistant' } }),
+    f.deps
+  )
+  persistSessionEvent(
+    currentRun,
+    phiEvent({
+      type: 'message_update',
+      createdAt: '2026-10-20T00:00:10.000Z',
+      message: { role: 'assistant' },
+      assistantMessageEvent: { type: 'thinking_delta', contentIndex: 0, delta: 'Partial err' }
+    }),
+    f.deps
+  )
+  persistSessionEvent(
+    currentRun,
+    phiEvent({
+      type: 'message_end',
+      createdAt: '2026-10-20T00:00:13.000Z',
+      message: {
+        role: 'assistant',
+        stopReason: 'error',
+        errorMessage: 'upstream failed',
+        content: [
+          { type: 'redacted_thinking', data: 'opaque' },
+          { type: 'thinking', thinking: 'Partial err + full shifted thought.' }
+        ]
+      }
+    }),
+    f.deps
+  )
+
+  assert.deepEqual(
+    f.appended.map(({ event }) => event),
+    [
+      {
+        type: 'assistant_thinking_completed',
+        runId: 'run-1',
+        content: 'Partial + complete shifted thought.',
+        createdAt: '2026-10-20T00:00:05.000Z',
+        durationMs: 4000
+      },
+      {
+        type: 'assistant_message_finalized',
+        runId: 'run-1',
+        content: 'Final answer.',
+        createdAt: '2026-10-20T00:00:05.000Z'
+      },
+      {
+        type: 'assistant_thinking_completed',
+        runId: 'run-1',
+        content: 'Partial err + full shifted thought.',
+        createdAt: '2026-10-20T00:00:13.000Z',
+        durationMs: 3000
+      }
+    ]
+  )
+})

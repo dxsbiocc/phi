@@ -184,25 +184,94 @@ function safeErrorEvent(
   }
 }
 
+export interface GatewayStreamOptions {
+  readonly coalesceCompactDeltas?: boolean
+}
+
+const COALESCABLE_DELTA_TYPES = new Set<string>(['text_delta', 'thinking_delta', 'toolcall_delta'])
+type CoalescableDeltaType = 'text_delta' | 'thinking_delta' | 'toolcall_delta'
+type SafeEventResult =
+  | { readonly kind: 'raw'; readonly bytes: Uint8Array; readonly terminal: boolean }
+  | {
+      readonly kind: 'delta'
+      readonly type: CoalescableDeltaType
+      readonly contentIndex: number
+      readonly delta: string
+      readonly terminal: false
+    }
+type QueuedFrame =
+  | { readonly kind: 'raw'; readonly bytes: Uint8Array }
+  | {
+      readonly kind: 'delta'
+      readonly type: CoalescableDeltaType
+      readonly contentIndex: number
+      readonly deltas: string[]
+      byteLength: number
+    }
+
+function isCoalescableCompactDelta(
+  value: Record<string, unknown>
+): value is { type: CoalescableDeltaType; contentIndex: number; delta: string } {
+  return (
+    typeof value.type === 'string' &&
+    COALESCABLE_DELTA_TYPES.has(value.type) &&
+    typeof value.contentIndex === 'number' &&
+    Number.isSafeInteger(value.contentIndex) &&
+    value.contentIndex >= 0 &&
+    typeof value.delta === 'string' &&
+    Object.keys(value).length === 3
+  )
+}
+
+function encodeCompactDeltaFrame(
+  type: CoalescableDeltaType,
+  contentIndex: number,
+  delta: string
+): Uint8Array {
+  return encoder.encode(`data: ${JSON.stringify({ type, contentIndex, delta })}\n\n`)
+}
+
+function compactDeltaChunkBytes(delta: string): number {
+  return encoder.encode(JSON.stringify(delta)).byteLength - 2
+}
+
 function safeEvent(
   json: string,
   identity: GatewayModelIdentity,
-  project?: GatewayEventProjector
-): { bytes: Uint8Array; terminal: boolean } {
+  project?: GatewayEventProjector,
+  coalesceCompactDeltas = false
+): SafeEventResult {
   let value: unknown = JSON.parse(json)
   if (!record(value) || typeof value.type !== 'string' || !eventTypes.has(value.type))
     throw new Error('Invalid model stream')
   if (project) {
     const projected = project(value)
     if (!projected)
-      return { bytes: new Uint8Array(), terminal: value.type === 'done' || value.type === 'error' }
+      return {
+        kind: 'raw',
+        bytes: new Uint8Array(),
+        terminal: value.type === 'done' || value.type === 'error'
+      }
     value = projected
   }
   if (!record(value)) throw new Error('Invalid model projection')
-  if (value.type === 'error') return safeErrorEvent(value, identity)
+  if (value.type === 'error') {
+    const errored = safeErrorEvent(value, identity)
+    return { kind: 'raw', bytes: errored.bytes, terminal: errored.terminal }
+  }
   if (value.partial !== undefined) value.partial = safeAssistant(value.partial)
   if (value.message !== undefined) value.message = safeAssistant(value.message)
+  if (coalesceCompactDeltas && isCoalescableCompactDelta(value)) {
+    return {
+      kind: 'delta',
+      type: value.type,
+      contentIndex: value.contentIndex,
+      delta: value.delta,
+      terminal: false
+    }
+  }
   return {
+    kind: 'raw',
     bytes: encoder.encode(`data: ${JSON.stringify(value)}\n\n`),
     terminal: value.type === 'done'
   }
@@ -224,6 +293,7 @@ interface BoundedGatewayStreamOptions {
   onFinish: () => void
   limits: GatewayStreamLimits
   project?: GatewayEventProjector
+  coalesceCompactDeltas?: boolean
 }
 
 class BoundedGatewayStream {
@@ -235,7 +305,9 @@ class BoundedGatewayStream {
   private readonly onFinish: () => void
   private readonly limits: GatewayStreamLimits
   private readonly project?: GatewayEventProjector
-  private readonly queue: Uint8Array[] = []
+  private readonly coalesceCompactDeltas: boolean
+  private readonly queue: QueuedFrame[] = []
+  private queueHead = 0
   private queuedBytes = 0
   private pendingText = ''
   private pendingBytes = 0
@@ -258,6 +330,7 @@ class BoundedGatewayStream {
     this.onFinish = options.onFinish
     this.limits = options.limits
     this.project = options.project
+    this.coalesceCompactDeltas = options.coalesceCompactDeltas === true
   }
 
   createStream(): ReadableStream<Uint8Array> {
@@ -315,12 +388,38 @@ class BoundedGatewayStream {
     }
   }
 
+  private queuedCount(): number {
+    return this.queue.length - this.queueHead
+  }
+
+  private clearQueue(): void {
+    this.queue.length = 0
+    this.queueHead = 0
+    this.queuedBytes = 0
+  }
+
+  private dequeue(): QueuedFrame | undefined {
+    if (this.queueHead >= this.queue.length) return undefined
+    const next = this.queue[this.queueHead]
+    if (this.queueHead + 1 === this.queue.length) {
+      this.queue.length = 0
+      this.queueHead = 0
+      return next
+    }
+    this.queue[this.queueHead] = undefined as unknown as QueuedFrame
+    this.queueHead += 1
+    if (this.queueHead >= 64 && this.queueHead * 2 >= this.queue.length) {
+      this.queue.splice(0, this.queueHead)
+      this.queueHead = 0
+    }
+    return next
+  }
+
   private fail(errorOutput = true, reason = 'Model stream stopped'): void {
     if (this.stopped) return
     this.stopped = true
     this.clearIdleTimer()
-    this.queue.length = 0
-    this.queuedBytes = 0
+    this.clearQueue()
     if (!this.abortController.signal.aborted) this.abortController.abort(new Error(reason))
     void this.reader.cancel().catch(() => undefined)
     this.closeOrErrorOutput(errorOutput, reason)
@@ -338,7 +437,7 @@ class BoundedGatewayStream {
     }, this.idleTimeoutMs)
   }
 
-  private push(bytes: Uint8Array): void {
+  private pushRaw(bytes: Uint8Array): void {
     if (this.stopped || bytes.byteLength === 0) return
     if (bytes.byteLength > this.limits.maxEventBytes) {
       this.fail()
@@ -353,13 +452,59 @@ class BoundedGatewayStream {
     }
     if (
       this.queuedBytes + bytes.byteLength > this.limits.maxQueuedBytes ||
-      this.queue.length >= this.limits.maxQueuedEvents
+      this.queuedCount() >= this.limits.maxQueuedEvents
     ) {
       this.fail()
       return
     }
-    this.queue.push(bytes)
+    this.queue.push({ kind: 'raw', bytes })
     this.queuedBytes += bytes.byteLength
+  }
+
+  private pushCompactDelta(type: CoalescableDeltaType, contentIndex: number, delta: string): void {
+    if (this.stopped) return
+    const chunkBytes = compactDeltaChunkBytes(delta)
+    const singleBytes = encodeCompactDeltaFrame(type, contentIndex, '').byteLength + chunkBytes
+    if (singleBytes > this.limits.maxEventBytes) {
+      this.fail()
+      return
+    }
+    if (this.demand) {
+      const waiting = this.demand
+      this.demand = undefined
+      waiting.controller.enqueue(encodeCompactDeltaFrame(type, contentIndex, delta))
+      waiting.resolve()
+      return
+    }
+    const count = this.queuedCount()
+    if (count > 0) {
+      const tail = this.queue[this.queue.length - 1]
+      if (
+        tail.kind === 'delta' &&
+        tail.type === type &&
+        tail.contentIndex === contentIndex &&
+        tail.byteLength + chunkBytes <= this.limits.maxEventBytes
+      ) {
+        if (delta.length === 0) return
+        if (this.queuedBytes + chunkBytes > this.limits.maxQueuedBytes) {
+          this.fail()
+          return
+        }
+        tail.deltas.push(delta)
+        tail.byteLength += chunkBytes
+        this.queuedBytes += chunkBytes
+        return
+      }
+    }
+    if (
+      this.queuedBytes + singleBytes > this.limits.maxQueuedBytes ||
+      count >= this.limits.maxQueuedEvents
+    ) {
+      this.fail()
+      return
+    }
+    this.queue.push({ kind: 'delta', type, contentIndex, deltas: [delta], byteLength: singleBytes })
+    this.queuedBytes += singleBytes
   }
 
   private handleDone(): void {
@@ -367,7 +512,7 @@ class BoundedGatewayStream {
     this.pendingText += this.decoder.decode()
     if (this.pendingText.trim() || !this.seenDone) throw new Error('Incomplete model stream')
     this.ended = true
-    if (!this.queue.length) {
+    if (this.queuedCount() === 0) {
       this.output.close()
       this.demand?.resolve()
       this.demand = undefined
@@ -389,13 +534,17 @@ class BoundedGatewayStream {
     if (payload === '[DONE]') {
       if (!this.seenTerminal) throw new Error('Incomplete model stream')
       this.seenDone = true
-      this.push(encoder.encode('data: [DONE]\n\n'))
+      this.pushRaw(encoder.encode('data: [DONE]\n\n'))
       return true
     }
     if (this.seenTerminal) throw new Error('Invalid model stream')
-    const event = safeEvent(payload, this.identity, this.project)
+    const event = safeEvent(payload, this.identity, this.project, this.coalesceCompactDeltas)
     this.seenTerminal = event.terminal
-    this.push(event.bytes)
+    if (event.kind === 'delta') {
+      this.pushCompactDelta(event.type, event.contentIndex, event.delta)
+    } else {
+      this.pushRaw(event.bytes)
+    }
     return true
   }
 
@@ -443,11 +592,17 @@ class BoundedGatewayStream {
   }
 
   private pull(controller: ReadableStreamDefaultController<Uint8Array>): Promise<void> | void {
-    const next = this.queue.shift()
+    const next = this.dequeue()
     if (next) {
-      this.queuedBytes -= next.byteLength
-      controller.enqueue(next)
-      if (this.ended && !this.queue.length) {
+      if (next.kind === 'raw') {
+        this.queuedBytes -= next.bytes.byteLength
+        controller.enqueue(next.bytes)
+      } else {
+        this.queuedBytes -= next.byteLength
+        const delta = next.deltas.length === 1 ? next.deltas[0] : next.deltas.join('')
+        controller.enqueue(encodeCompactDeltaFrame(next.type, next.contentIndex, delta))
+      }
+      if (this.ended && this.queuedCount() === 0) {
         controller.close()
         this.finish()
       }
@@ -471,7 +626,8 @@ export function boundedGatewayStream(
   identity: { provider: string; id: string; api: string },
   onFinish: () => void,
   limits: GatewayStreamLimits = GATEWAY_STREAM_LIMITS,
-  project?: (event: Record<string, unknown>) => Record<string, unknown> | undefined
+  project?: (event: Record<string, unknown>) => Record<string, unknown> | undefined,
+  options?: GatewayStreamOptions
 ): ReadableStream<Uint8Array> {
   return new BoundedGatewayStream({
     source,
@@ -479,6 +635,7 @@ export function boundedGatewayStream(
     identity,
     onFinish,
     limits,
-    project
+    project,
+    coalesceCompactDeltas: options?.coalesceCompactDeltas
   }).createStream()
 }

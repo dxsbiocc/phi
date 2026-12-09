@@ -91,6 +91,15 @@ function setOptionalString(target: JsonRecord, key: string, value: string | unde
   if (value) target[key] = value
 }
 
+function stripToolCallPartialJson(toolCall: JsonRecord): JsonRecord {
+  if (!Object.hasOwn(toolCall, 'partialJson')) return toolCall
+  const clean: JsonRecord = {}
+  for (const [key, value] of Object.entries(toolCall)) {
+    if (key !== 'partialJson') clean[key] = value
+  }
+  return clean
+}
+
 function wrapWireUpdate(
   createdAt: string | undefined,
   assistantMessageEvent: JsonRecord
@@ -263,7 +272,7 @@ export class StreamingWireEncoder {
     setOptionalString(compact, 'toolCallId', toolCallId)
     setOptionalString(compact, 'toolName', toolName)
     setOptionalString(compact, 'intent', intent)
-    if (source) compact.toolCall = source
+    if (source) compact.toolCall = stripToolCallPartialJson(source)
     if (reusableSlot) {
       reusableSlot.finalized = true
     } else {

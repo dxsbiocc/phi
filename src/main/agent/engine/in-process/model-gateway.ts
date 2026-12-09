@@ -23,6 +23,11 @@ import {
   type GatewayStreamLimits
 } from './model-gateway-stream'
 import {
+  PHI_STREAM_WIRE_COMPACT_V1,
+  PHI_STREAM_WIRE_HEADER,
+  projectCompactPiNativeEvent
+} from './pi-native-compact-wire'
+import {
   createGatewayHttpListener,
   type GatewayHttpListener,
   type GatewayRequestHead
@@ -581,13 +586,23 @@ export class ModelGatewayManager {
         await response.body?.cancel().catch(() => undefined)
         return failure(gatewayFailureStatus(response))
       }
-      const body = boundedGatewayStream(response.body, controller, model, finish, this.streamLimits)
+      const compactWire = request.headers.get(PHI_STREAM_WIRE_HEADER) === PHI_STREAM_WIRE_COMPACT_V1
+      const body = boundedGatewayStream(
+        response.body,
+        controller,
+        model,
+        finish,
+        this.streamLimits,
+        compactWire ? projectCompactPiNativeEvent : undefined,
+        compactWire ? { coalesceCompactDeltas: true } : undefined
+      )
       streamOwnsRequest = true
       return new Response(body, {
         headers: {
           'content-type': 'text/event-stream; charset=utf-8',
           'cache-control': 'no-store',
-          'x-content-type-options': 'nosniff'
+          'x-content-type-options': 'nosniff',
+          ...(compactWire ? { [PHI_STREAM_WIRE_HEADER]: PHI_STREAM_WIRE_COMPACT_V1 } : {})
         }
       })
     } catch (error) {

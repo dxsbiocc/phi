@@ -70,6 +70,7 @@ import {
   assistantMessageWasRecovered,
   removeRetryErrorItems
 } from './assistantMessageError'
+import { reconcileAssistantMessageContent } from '../features/chat/lib/assistantMessageReconciliation'
 export interface AgentEventReducerState {
   readonly messages: ChatItem[]
   textBlockIds: Map<number, string>
@@ -107,21 +108,6 @@ function createSegmentedState(
   }
   segmentedTranscripts.set(next, source)
   return next
-}
-
-function extractTextFromMessage(message: AgentEventSummary['message']): string {
-  if (!message || !Array.isArray(message.content)) {
-    return ''
-  }
-
-  return message.content
-    .map((part) => {
-      if (part.type === 'text' && typeof part.text === 'string') {
-        return part.text
-      }
-      return ''
-    })
-    .join('')
 }
 
 function createBlockId(prefix: string, contentIndex: number, nextId: number): string {
@@ -842,7 +828,17 @@ function reduceAgentEvent(
   if (event.type === 'message_end' && event.message?.role === 'assistant') {
     const isError = event.message.stopReason === 'error'
     const recovered = isError && assistantMessageWasRecovered(event.message)
-    const textIds = [...textBlockIds.values()]
+
+    nextId = reconcileAssistantMessageContent({
+      getMessages: () => next,
+      edit,
+      event,
+      textBlockIds,
+      thinkingBlockIds,
+      nextId,
+      isError,
+      recovered
+    })
 
     if (isError) {
       if (recovered) {
@@ -852,17 +848,6 @@ function reduceAgentEvent(
         removeRetryErrorItems(edit(), event.runId, event.message)
       } else {
         nextId = applyAssistantMessageError(edit(), event, textBlockIds, nextId)
-      }
-    } else if (textIds.length === 0) {
-      const finalMessage = extractTextFromMessage(event.message)
-      if (isDisplayableAssistantText(finalMessage)) {
-        edit().push({
-          id: createBlockId('assistant', 0, nextId),
-          role: 'assistant',
-          content: finalMessage,
-          ...createdAtField(event.createdAt)
-        })
-        nextId += 1
       }
     }
 

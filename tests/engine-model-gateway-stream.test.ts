@@ -437,3 +437,70 @@ test('canceling or aborting a stream clears its idle timer cleanly without doubl
   assert.equal(controller.signal.aborted, true)
   assert.equal(finished, 1)
 })
+
+test('compact delta coalescing absorbs slow-consumer bursts without merging across types or indices', async () => {
+  const deltaCount = 20_000
+  const expectedToolJson = Array.from({ length: deltaCount }, (_, i) => String(i % 10)).join('')
+  let finished = 0
+  const input = new ReadableStream<Uint8Array>({
+    start(upstream) {
+      upstream.enqueue(frame({ type: 'start', partial: { role: 'assistant', content: [] } }))
+      upstream.enqueue(frame({ type: 'text_delta', contentIndex: 0, delta: 'a' }))
+      upstream.enqueue(frame({ type: 'text_delta', contentIndex: 0, delta: 'b' }))
+      upstream.enqueue(frame({ type: 'thinking_delta', contentIndex: 0, delta: 't1' }))
+      upstream.enqueue(frame({ type: 'thinking_delta', contentIndex: 0, delta: 't2' }))
+      upstream.enqueue(frame({ type: 'text_delta', contentIndex: 1, delta: 'c' }))
+      upstream.enqueue(frame({ type: 'text_delta', contentIndex: 1, delta: 'd' }))
+      for (let i = 0; i < deltaCount; i++) {
+        upstream.enqueue(frame({ type: 'toolcall_delta', contentIndex: 2, delta: String(i % 10) }))
+      }
+      upstream.enqueue(frame({ type: 'text_delta', contentIndex: 0, delta: 'z' }))
+      upstream.enqueue(
+        frame({ type: 'done', reason: 'stop', message: { role: 'assistant', content: [] } })
+      )
+      upstream.enqueue(done)
+      upstream.close()
+    }
+  })
+
+  const controller = new AbortController()
+  const output = boundedGatewayStream(
+    input,
+    controller,
+    identity,
+    () => {
+      finished++
+    },
+    { maxEventBytes: 64 * 1024 * 1024, maxQueuedBytes: 64 * 1024 * 1024, maxQueuedEvents: 64 },
+    undefined,
+    { coalesceCompactDeltas: true }
+  )
+
+  // Hold off reading so all 20,000+ frames drain under backpressure into the 64-event queue.
+  await new Promise((resolve) => setTimeout(resolve, 40))
+  assert.equal(controller.signal.aborted, false)
+
+  const body = await text(output)
+  assert.equal(controller.signal.aborted, false)
+  assert.equal(finished, 1)
+
+  const events = body
+    .trim()
+    .split('\n\n')
+    .map((part) => part.slice(6))
+    .filter((part) => part !== '[DONE]')
+    .map((part) => JSON.parse(part) as Record<string, unknown>)
+
+  // All adjacent same-type + same-index deltas coalesced cleanly in exact order.
+  assert.equal(events.length, 7)
+  assert.deepEqual(events[1], { type: 'text_delta', contentIndex: 0, delta: 'ab' })
+  assert.deepEqual(events[2], { type: 'thinking_delta', contentIndex: 0, delta: 't1t2' })
+  assert.deepEqual(events[3], { type: 'text_delta', contentIndex: 1, delta: 'cd' })
+  assert.deepEqual(events[4], {
+    type: 'toolcall_delta',
+    contentIndex: 2,
+    delta: expectedToolJson
+  })
+  assert.deepEqual(events[5], { type: 'text_delta', contentIndex: 0, delta: 'z' })
+  assert.equal(events[6].type, 'done')
+})
