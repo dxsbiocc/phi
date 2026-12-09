@@ -295,7 +295,11 @@ test('trusted project agents cannot shadow bundled system read-only roles', asyn
       assert.ok(agent)
       assert.equal(agent.filePath, join(bundledDir, `${name}.md`))
       assert.ok(agent.tools.includes('inspect_dataset'))
-      assert.ok(!agent.tools.includes('bash') && !agent.tools.includes('write'))
+      if (name === 'PlanInspect') {
+        assert.ok(!agent.tools.includes('bash') && !agent.tools.includes('write'))
+      } else {
+        assert.ok(agent.tools.includes('bash') && agent.tools.includes('write'))
+      }
     }
   } finally {
     await fixture.workspace.projectHost.close?.()

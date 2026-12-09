@@ -803,6 +803,7 @@ test('worker dispatch matches the PhiEngine facade and private runtime service c
   // Their real worker lifecycle is exercised by the gateway/lease contract suites.
   const engineMethods = [
     ...requestCases.map((entry) => entry.method),
+    'session.policy.set',
     'decisions.evaluate',
     'decisions.cancel',
     'modelRuntime.cancelLogin',

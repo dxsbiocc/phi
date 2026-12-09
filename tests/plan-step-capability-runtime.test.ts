@@ -34,9 +34,13 @@ test('ordinary plan/specialist tools remain declared; only system inspection rol
   for (const agent of ['PlanStep', 'General', 'Wrapper', 'Specialist']) {
     assert.deepEqual(filterAgentDeclaredToolsForRole(agent, declared), declared)
   }
-  for (const agent of ['ScientificAudit', 'PlanInspect']) {
-    assert.deepEqual(filterAgentDeclaredToolsForRole(agent, declared), readTools)
-  }
+  assert.deepEqual(filterAgentDeclaredToolsForRole('PlanInspect', declared), readTools)
+  assert.deepEqual(filterAgentDeclaredToolsForRole('ScientificAudit', declared), [
+    ...readTools,
+    'write',
+    'edit',
+    'bash'
+  ])
 })
 
 test('read-only roles check tool/device calls against the actual restricted toolbox', () => {

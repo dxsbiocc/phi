@@ -803,45 +803,47 @@ test('ExecutionHarness onToolStart unwraps xd:// capability discovery and user-w
   })) as { additionalContext?: string } | undefined
   assert.equal(withoutNudge, undefined)
 
-  // 2. write xd://env_build, xd://env_setup_wsl, and xd://capability_install mark awaitingUserOrBackground,
-  //    preventing continuation when pausing for user confirmation.
-  const truncatedMsg = {
+  // 2. write xd://ask_user_question, xd://enter_plan_mode, and xd://propose_plan_steps mark
+  //    awaitingUserOrBackground, suppressing empty-stop continuation while waiting for user input.
+  const emptyStopMsg = {
     role: 'assistant',
-    stopReason: 'length',
-    content: [{ type: 'text', text: 'Waiting for confirmation...' }]
+    stopReason: 'stop',
+    content: []
   }
   for (const [device, content] of [
-    ['env_build', '{"ref":"phi:python@1"}'],
-    ['env_setup_wsl', '{"action":"install_wsl"}'],
-    ['capability_install', '{"candidateId":"c1","reason":"qc"}']
+    ['ask_user_question', '{"question":"Which donor?"}'],
+    ['enter_plan_mode', '{}'],
+    ['propose_plan_steps', '{"goal":"QC","steps":[]}']
   ] as const) {
     const waitHarness = await mountHarness()
-    await waitHarness.emit('before_agent_start', { prompt: 'Prepare env', systemPrompt: [] })
+    await waitHarness.emit('before_agent_start', { prompt: 'Prepare plan', systemPrompt: [] })
+    await waitHarness.emit('turn_start', {})
     await waitHarness.emit('tool_execution_start', {
       toolCallId: `xd-${device}`,
       toolName: 'write',
       args: { path: `xd://${device}`, content }
     })
     const stopWhileWaiting = await waitHarness.emit('session_stop', {
-      messages: [truncatedMsg],
+      messages: [emptyStopMsg],
       turn_id: 1,
-      last_assistant_message: truncatedMsg,
+      last_assistant_message: emptyStopMsg,
       session_id: 's1',
       stop_hook_active: false,
       signal: new AbortController().signal
     })
     assert.equal(stopWhileWaiting, undefined, `xd://${device} must mark awaitingUserOrBackground`)
 
-    // A normal filesystem write clears awaitingUserOrBackground again.
+    // A normal filesystem write in a fresh turn clears awaitingUserOrBackground again.
+    await waitHarness.emit('turn_start', {})
     await waitHarness.emit('tool_execution_start', {
       toolCallId: `fs-write-${device}`,
       toolName: 'write',
       args: { path: 'notes.md', content: 'draft' }
     })
     const stopAfterPlainWrite = (await waitHarness.emit('session_stop', {
-      messages: [truncatedMsg],
+      messages: [emptyStopMsg],
       turn_id: 2,
-      last_assistant_message: truncatedMsg,
+      last_assistant_message: emptyStopMsg,
       session_id: 's1',
       stop_hook_active: false,
       signal: new AbortController().signal

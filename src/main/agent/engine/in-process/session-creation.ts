@@ -78,6 +78,7 @@ import {
 } from './tool-policy-store'
 import { serializeSessionState } from './tool-support'
 import { installAutoWorkModeBatchGuard } from './auto-work-mode-guard'
+import { createResearchReadExtension } from './research-read-extension'
 import { createLiveResourcePromptExtension, liveResourceBlock } from './live-resource-prompt'
 import { createCapabilityActivationController } from './capability-activation'
 import {
@@ -392,6 +393,7 @@ async function createSessionBody(input: {
         }),
         createPlanStepRetryExtension(extensionHost),
         createCheckEnvironmentExtension(extensionHost, { cwd }),
+        createResearchReadExtension(agentRuns),
         createCursorStreamRecoveryExtension(() => parentRef.current?.session.agent)
       ]
   const registry = await createSessionToolRegistry({

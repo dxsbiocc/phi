@@ -744,6 +744,9 @@ export function createWorkerKernelAdapter(
       }
       await convergeAbortedRun(sessionId, activeRunId, activeCompletion)
       clearOutboundSession?.(sessionId)
+      if (!activeRunId && childAbort.status === 'rejected') {
+        throw childAbort.reason
+      }
       return { cancelled: true }
     },
     async 'session.snapshot'(_params, _context, request) {
@@ -833,8 +836,9 @@ export function createWorkerKernelAdapter(
     },
     runCompletionMetadata: (sessionId) =>
       kernelRunCompletionMetadata(sessionCreateInputs, sessionId),
-    onRunCompleted(sessionId) {
+    async onRunCompleted(sessionId, runId, status) {
       clearOutboundSession?.(sessionId)
+      await desktopMemoryHandlers.onRunCompleted?.(sessionId, runId, status)
     },
     onControllerDetached() {
       // A controller detaching is not an approval decision or a cancellation request.

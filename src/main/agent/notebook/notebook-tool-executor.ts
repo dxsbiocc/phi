@@ -104,7 +104,7 @@ export class AnalysisNotebookToolExecutor {
   private readonly notebookSessionRegistry: AnalysisNotebookSessionRegistry
   private readonly notebookExecutor: AnalysisNotebookExecutor
   private readonly machineActionTimeoutMs: number
-  private readonly activeNotebookOps = new Set<string>()
+  private readonly activeNotebookOps = new Map<string, { isBindingLive(): boolean }>()
 
   constructor(options: ConstructorOptions) {
     this.drafts = new NotebookDraftStore({
@@ -183,9 +183,7 @@ export class AnalysisNotebookToolExecutor {
   ): Promise<NotebookToolResult> {
     const requestedPath = optionalString(params.path)
     const initialCode = typeof params.initialCode === 'string' ? params.initialCode : undefined
-    const created = await this.drafts
-      .notebookWorkspace(project)
-      .create(requestedPath, initialCode)
+    const created = await this.drafts.notebookWorkspace(project).create(requestedPath, initialCode)
     this.assertPhaseLive(phaseSignal, control)
     const state = this.drafts.storeState(project, requestedPath ?? created.path, created)
     const firstCellId = state.document.cells[0]?.id
@@ -371,24 +369,41 @@ export class AnalysisNotebookToolExecutor {
   private async withExclusiveNotebookExecution<T>(
     project: NotebookWorkspaceRef,
     requestedPath: string,
+    control: NotebookToolDispatchControl,
     operation: (claimCanonicalPath: (canonicalPath: string) => void) => Promise<T>
   ): Promise<T> {
-    const initialPath = this.drafts.existingStateFor(project, requestedPath)?.file.path ?? requestedPath
+    const initialPath =
+      this.drafts.existingStateFor(project, requestedPath)?.file.path ?? requestedPath
+    const holder = {
+      isBindingLive: (): boolean => {
+        try {
+          control.beforeDispatch?.()
+          return true
+        } catch {
+          return false
+        }
+      }
+    }
     const heldKeys: string[] = []
     const claim = (path: string): void => {
       const key = this.drafts.stateKey(project.workingDirectory, path)
       if (heldKeys.includes(key)) return
-      if (this.activeNotebookOps.has(key)) {
+      const existing = this.activeNotebookOps.get(key)
+      if (existing && existing.isBindingLive()) {
         throw new Error('Notebook kernel 正在执行，不能重叠运行 cell')
       }
-      this.activeNotebookOps.add(key)
+      this.activeNotebookOps.set(key, holder)
       heldKeys.push(key)
     }
     claim(initialPath)
     try {
       return await operation(claim)
     } finally {
-      for (const key of heldKeys) this.activeNotebookOps.delete(key)
+      for (const key of heldKeys) {
+        if (this.activeNotebookOps.get(key) === holder) {
+          this.activeNotebookOps.delete(key)
+        }
+      }
     }
   }
 
@@ -400,7 +415,7 @@ export class AnalysisNotebookToolExecutor {
     const notebookPath = stringValue(params.path, 'path')
     const cellId = stringValue(params.cellId, 'cellId')
     const includeVariables = optionalBoolean(params.includeVariables, false)
-    return this.withExclusiveNotebookExecution(project, notebookPath, async (claim) => {
+    return this.withExclusiveNotebookExecution(project, notebookPath, control, async (claim) => {
       const state = await this.runBoundedMachineAction('read', control.signal, (phaseSignal) =>
         this.drafts.stateFor(project, notebookPath, phaseSignal)
       )
@@ -425,7 +440,7 @@ export class AnalysisNotebookToolExecutor {
     const includeVariables = optionalBoolean(params.includeVariables, true)
 
     this.checkDispatch(control)
-    return this.withExclusiveNotebookExecution(project, notebookPath, async (claim) => {
+    return this.withExclusiveNotebookExecution(project, notebookPath, control, async (claim) => {
       const preExisting = this.drafts.existingStateFor(project, notebookPath)
       if (preExisting) this.assertExternalKernelIdle(project, preExisting.file.path)
 
@@ -487,7 +502,7 @@ export class AnalysisNotebookToolExecutor {
     const autoSave = optionalBoolean(params.autoSave, true)
     const includeVariables = optionalBoolean(params.includeVariables, true)
 
-    return this.withExclusiveNotebookExecution(project, notebookPath, async (claim) => {
+    return this.withExclusiveNotebookExecution(project, notebookPath, control, async (claim) => {
       const state = await this.runBoundedMachineAction('read', control.signal, (phaseSignal) =>
         this.drafts.stateFor(project, notebookPath, phaseSignal)
       )

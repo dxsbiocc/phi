@@ -256,10 +256,15 @@ test('capability labels and search recognize decision providers in both language
   assert.doesNotMatch(markup, /用于决策的模型|使用当前对话模型<\/button>/)
 })
 
-test('providers without a brand mark use the Dependabot icon', () => {
-  const markup = render(createElement(ProviderModelIcon, { providerId: 'custom-lab' }))
-  assert.match(markup, /data-phi-provider-icon="generic"/)
-  assert.match(markup, /M8\.75 11a\.75\.75 0 0 1 \.75\.75v3\.5/)
+test('named custom providers get deterministic geometric emblems while unnamed providers fall back to the Dependabot icon', () => {
+  const customMarkup = render(createElement(ProviderModelIcon, { providerId: 'custom-lab' }))
+  assert.match(customMarkup, /data-phi-provider-icon="custom-[a-z]+"/)
+  assert.match(customMarkup, /data-phi-custom-mark="[a-z]+"/)
+  assert.equal(customMarkup, render(createElement(ProviderModelIcon, { providerId: 'custom-lab' })))
+
+  const genericMarkup = render(createElement(ProviderModelIcon, {}))
+  assert.match(genericMarkup, /data-phi-provider-icon="generic"/)
+  assert.match(genericMarkup, /M8\.75 11a\.75\.75 0 0 1 \.75\.75v3\.5/)
 })
 
 test('providers section reflects loading state on the header refresh button without layout-shifting status text', () => {

@@ -85,7 +85,7 @@ export function createRpcPromptExtension(
           ...activeToolNames
             .filter((name) => name.startsWith('mcp__'))
             .map((name) => toMcpSummary(name, true)),
-          ...runtime.hiddenTools
+          ...(runtime.hiddenTools ?? [])
             .filter((name) => name.startsWith('mcp__') && !activeToolSet.has(name))
             .map((name) => toMcpSummary(name, false))
         ]

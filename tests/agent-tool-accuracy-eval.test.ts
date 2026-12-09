@@ -754,12 +754,12 @@ test('eval suite: main and remote system prompts prune inactive tool clauses acc
   assert.ok(prunedMain.length < fullMain.length)
   assert.doesNotMatch(
     prunedMain,
-    /phi_decide|present_files|render_blocks|download_file|notebook_\*|localhost:8888/
+    /phi_decide|present_files|render_blocks|download_file|notebook_\*|localhost:8888|Choosing between notebook cells and scripts/
   )
   assert.match(prunedMain, /§ Phi Role[\s\S]*File handoff[\s\S]*§ Tool Contract/)
   assert.doesNotMatch(prunedMain, /read xd:\/\/<name>/)
   assert.match(fullMain, /notebook_\*/)
-  assert.match(fullMain, /Default to standalone scripts/)
+  assert.match(fullMain, /Choosing between notebook cells and scripts[\s\S]*default to scripts/)
 
   const selectiveMain = buildPhiMainSystemPrompt([], {
     activeTools: new Set(['bash', 'present_files', 'notebook_read'])

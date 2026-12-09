@@ -674,6 +674,7 @@ const LEGACY_PHI_READ_ONLY_TOOL_CLASSIFICATIONS: Readonly<Record<string, ToolCla
     env_diagnose: 'read',
     env_request: 'read',
     env_setup_wsl: 'read',
+    find_skills: 'read',
     inspect_dataset: 'read',
     learn: 'read',
     lib_audit: 'read',
