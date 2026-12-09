@@ -45,42 +45,32 @@ function stricterClassification(a: ToolClassification, b: ToolClassification): T
   return CLASSIFICATION_SEVERITY[a] >= CLASSIFICATION_SEVERITY[b] ? a : b
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+}
+
+function isPositiveInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1
+}
+
+function isOptionalStringArray(value: unknown): boolean {
+  return (
+    value === undefined || (Array.isArray(value) && value.every((item) => typeof item === 'string'))
+  )
+}
+
+function isOptionalGrantArray(value: unknown): boolean {
+  return value === undefined || (Array.isArray(value) && value.every(isValidOutsideProjectGrant))
+}
+
 export function isValidToolPolicySnapshot(snapshot: unknown): snapshot is ToolPolicySnapshot {
-  if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) return false
-  const record = snapshot as Record<string, unknown>
-  if (
-    typeof record.version !== 'number' ||
-    !Number.isInteger(record.version) ||
-    record.version < 1
-  ) {
-    return false
-  }
-  if (!isValidPermissionMode(record.permissionMode)) return false
-  if (
-    !record.toolClassifications ||
-    typeof record.toolClassifications !== 'object' ||
-    Array.isArray(record.toolClassifications)
-  ) {
-    return false
-  }
-  if (record.projectRoot !== undefined && typeof record.projectRoot !== 'string') {
-    return false
-  }
-  if (
-    record.failClosedUnknownTools !== undefined &&
-    (!Array.isArray(record.failClosedUnknownTools) ||
-      !record.failClosedUnknownTools.every((item) => typeof item === 'string'))
-  ) {
-    return false
-  }
-  if (
-    record.outsideProjectGrants !== undefined &&
-    (!Array.isArray(record.outsideProjectGrants) ||
-      !record.outsideProjectGrants.every(isValidOutsideProjectGrant))
-  ) {
-    return false
-  }
-  return true
+  if (!isPlainObject(snapshot)) return false
+  if (!isPositiveInteger(snapshot.version)) return false
+  if (!isValidPermissionMode(snapshot.permissionMode)) return false
+  if (!isPlainObject(snapshot.toolClassifications)) return false
+  if (snapshot.projectRoot !== undefined && typeof snapshot.projectRoot !== 'string') return false
+  if (!isOptionalStringArray(snapshot.failClosedUnknownTools)) return false
+  return isOptionalGrantArray(snapshot.outsideProjectGrants)
 }
 
 function lookupClassification(
@@ -93,26 +83,31 @@ function lookupClassification(
   return isValidClassification(value) ? value : 'write'
 }
 
+function resolveSkillRunClassification(
+  snapshot: ToolPolicySnapshot,
+  call: ToolPolicyCall
+): ToolClassification {
+  const skill = typeof call.input.skill === 'string' ? call.input.skill : ''
+  const script = typeof call.input.script === 'string' ? call.input.script : ''
+  if (skill && script) {
+    const specific = lookupClassification(
+      snapshot.toolClassifications,
+      `skill_run:${skill}/${script}`
+    )
+    if (specific !== undefined) return specific
+  }
+  const generic = lookupClassification(snapshot.toolClassifications, 'skill_run')
+  if (generic !== undefined) return generic
+  if (isValidClassification(call.declaredClassification)) return call.declaredClassification
+  // Fail closed when skill_run classification is unknown.
+  return 'write'
+}
+
 function resolveToolClassification(
   snapshot: ToolPolicySnapshot,
   call: ToolPolicyCall
 ): ToolClassification | undefined {
-  if (call.toolName === 'skill_run') {
-    const skill = typeof call.input.skill === 'string' ? call.input.skill : ''
-    const script = typeof call.input.script === 'string' ? call.input.script : ''
-    if (skill && script) {
-      const specific = lookupClassification(
-        snapshot.toolClassifications,
-        `skill_run:${skill}/${script}`
-      )
-      if (specific !== undefined) return specific
-    }
-    const generic = lookupClassification(snapshot.toolClassifications, 'skill_run')
-    if (generic !== undefined) return generic
-    if (isValidClassification(call.declaredClassification)) return call.declaredClassification
-    // Fail closed when skill_run classification is unknown.
-    return 'write'
-  }
+  if (call.toolName === 'skill_run') return resolveSkillRunClassification(snapshot, call)
 
   const fromSnapshot = lookupClassification(snapshot.toolClassifications, call.toolName)
   const declared = isValidClassification(call.declaredClassification)

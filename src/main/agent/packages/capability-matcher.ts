@@ -322,60 +322,78 @@ for (const concept of DOMAIN_CONCEPTS) {
 const CJK_FILLER_RE =
   /帮我|请问|请|一下|做个|做一个|进行|使用|分析|数据|文件|工具|怎么|如何|查找|搜索|安装|一个|这个|那个|我的|的|做|用/g
 
+interface CjkMatchState {
+  phrases: string[]
+  concepts: DomainConcept[]
+  seenPhrases: Set<string>
+  seenConcepts: Set<DomainConcept>
+  covered: Uint8Array
+}
+
+function isRangeCovered(covered: Uint8Array, start: number, length: number): boolean {
+  for (let i = start; i < start + length; i += 1) {
+    if (!covered[i]) return false
+  }
+  return true
+}
+
+function hasAnyCovered(covered: Uint8Array, start: number, length: number): boolean {
+  for (let i = start; i < start + length; i += 1) {
+    if (covered[i]) return true
+  }
+  return false
+}
+
+function matchZhEntry(
+  query: string,
+  phrase: string,
+  concept: DomainConcept,
+  state: CjkMatchState
+): void {
+  let from = 0
+  while (from < query.length) {
+    const idx = query.indexOf(phrase, from)
+    if (idx === -1) break
+    from = idx + phrase.length
+    if (isRangeCovered(state.covered, idx, phrase.length)) continue
+    state.covered.fill(1, idx, idx + phrase.length)
+    if (!state.seenPhrases.has(phrase)) {
+      state.seenPhrases.add(phrase)
+      state.phrases.push(phrase)
+    }
+    if (!state.seenConcepts.has(concept)) {
+      state.seenConcepts.add(concept)
+      state.concepts.push(concept)
+    }
+  }
+}
+
 function extractCjkMatches(query: string): { phrases: string[]; concepts: DomainConcept[] } {
-  const phrases: string[] = []
-  const concepts: DomainConcept[] = []
-  const seenPhrases = new Set<string>()
-  const seenConcepts = new Set<DomainConcept>()
-  const covered = new Uint8Array(query.length)
+  const state: CjkMatchState = {
+    phrases: [],
+    concepts: [],
+    seenPhrases: new Set<string>(),
+    seenConcepts: new Set<DomainConcept>(),
+    covered: new Uint8Array(query.length)
+  }
 
   for (const { phrase, concept } of ZH_ENTRIES) {
-    let from = 0
-    while (from < query.length) {
-      const idx = query.indexOf(phrase, from)
-      if (idx === -1) break
-      let alreadyCovered = true
-      for (let i = idx; i < idx + phrase.length; i += 1) {
-        if (!covered[i]) {
-          alreadyCovered = false
-          break
-        }
-      }
-      if (!alreadyCovered) {
-        for (let i = idx; i < idx + phrase.length; i += 1) covered[i] = 1
-        if (!seenPhrases.has(phrase)) {
-          seenPhrases.add(phrase)
-          phrases.push(phrase)
-        }
-        if (!seenConcepts.has(concept)) {
-          seenConcepts.add(concept)
-          concepts.push(concept)
-        }
-      }
-      from = idx + phrase.length
-    }
+    matchZhEntry(query, phrase, concept, state)
   }
 
   for (const match of query.matchAll(/[\u4e00-\u9fff]+/g)) {
     const run = match[0]
     const start = match.index ?? 0
-    let hasHit = false
-    for (let i = start; i < start + run.length; i += 1) {
-      if (covered[i]) {
-        hasHit = true
-        break
-      }
-    }
-    if (hasHit) continue
+    if (hasAnyCovered(state.covered, start, run.length)) continue
     for (const chunk of run.split(CJK_FILLER_RE)) {
-      if (chunk.length >= 2 && !seenPhrases.has(chunk)) {
-        seenPhrases.add(chunk)
-        phrases.push(chunk)
+      if (chunk.length >= 2 && !state.seenPhrases.has(chunk)) {
+        state.seenPhrases.add(chunk)
+        state.phrases.push(chunk)
       }
     }
   }
 
-  return { phrases, concepts }
+  return { phrases: state.phrases, concepts: state.concepts }
 }
 
 const PARENTHETICAL_EXAMPLE_ASCII_RE =
@@ -420,13 +438,13 @@ function extractAsciiTokens(query: string, hasCjkPhrases: boolean): string[] {
   const lower = query.toLowerCase()
   const compoundMatches = lower.match(/[a-z0-9]+(?:[-_][a-z0-9]+)*/g) ?? []
   const expandedRaw: string[] = []
+  const pushValid = (part: string): void => {
+    if (part.length >= 2 && !HARD_STOP_WORDS.has(part)) expandedRaw.push(part)
+  }
   for (const token of compoundMatches) {
-    if (token.length >= 2 && !HARD_STOP_WORDS.has(token)) expandedRaw.push(token)
-    if (token.includes('-') || token.includes('_')) {
-      for (const part of token.split(/[-_]/)) {
-        if (part.length >= 2 && !HARD_STOP_WORDS.has(part)) expandedRaw.push(part)
-      }
-    }
+    pushValid(token)
+    if (!token.includes('-') && !token.includes('_')) continue
+    for (const part of token.split(/[-_]/)) pushValid(part)
   }
   const substantiveAscii = expandedRaw.filter((token) => !SOFT_STOP_WORDS.has(token))
   const chosenAscii = substantiveAscii.length > 0 || hasCjkPhrases ? substantiveAscii : expandedRaw
@@ -529,16 +547,21 @@ function resolveAccessionConceptTerms(token: string): readonly string[] | undefi
   return undefined
 }
 
+function collectDirectAsciiTerms(token: string, entryId: string): string[] {
+  const alias = normalizeToolFamilyAlias(token)
+  const directTerms = [token]
+  if (alias && alias !== token) directTerms.push(alias)
+  if (isSafeToolPrefixMatch(token, entryId) && !directTerms.includes(entryId)) {
+    directTerms.push(entryId)
+  }
+  return directTerms
+}
+
 function scoreDistinctiveAsciiToken(
   fields: { id: string; meta: string; title: string; summary: string },
   token: string
 ): TermFieldScore {
-  const alias = normalizeToolFamilyAlias(token)
-  const prefixMatch = isSafeToolPrefixMatch(token, fields.id)
-  const directTerms = [token]
-  if (alias && alias !== token) directTerms.push(alias)
-  if (prefixMatch && !directTerms.includes(fields.id)) directTerms.push(fields.id)
-  const direct = scoreTerms(fields, directTerms)
+  const direct = scoreTerms(fields, collectDirectAsciiTerms(token, fields.id))
   if (direct.matchedId) return direct
 
   const conceptSynonyms = EN_CONCEPT_MAP.get(token)?.flatMap((concept) => concept.en)
@@ -563,13 +586,13 @@ function scoreDistinctiveAsciiToken(
   return synScore > direct.score ? { ...syn, score: synScore } : direct
 }
 
-export function analyzePreparedCapabilityMatch(
-  prepared: PreparedCapabilityQuery,
-  entry: CapabilityMatchEntry
-): CapabilityMatchDetail {
-  if (!prepared.trimmed) return ZERO_MATCH_DETAIL
-
-  const fields = {
+function buildEntryMatchFields(entry: CapabilityMatchEntry): {
+  id: string
+  meta: string
+  title: string
+  summary: string
+} {
+  return {
     id: entry.id.toLowerCase(),
     meta: [
       entry.category ?? '',
@@ -584,11 +607,28 @@ export function analyzePreparedCapabilityMatch(
     title: entry.title.toLowerCase(),
     summary: entry.summary.toLowerCase()
   }
+}
 
+function computeExactMatchBonus(
+  entry: CapabilityMatchEntry,
+  entryId: string,
+  trimmedQuery: string
+): number {
+  if (entryId === trimmedQuery) return 100
   const exactAliasMatch =
-    (entry.aliases ?? []).some((alias) => alias.toLowerCase() === prepared.trimmed) ||
-    (entry.tools ?? []).some((tool) => tool.toLowerCase() === prepared.trimmed)
-  const exactIdBonus = fields.id === prepared.trimmed ? 100 : exactAliasMatch ? 80 : 0
+    (entry.aliases ?? []).some((alias) => alias.toLowerCase() === trimmedQuery) ||
+    (entry.tools ?? []).some((tool) => tool.toLowerCase() === trimmedQuery)
+  return exactAliasMatch ? 80 : 0
+}
+
+export function analyzePreparedCapabilityMatch(
+  prepared: PreparedCapabilityQuery,
+  entry: CapabilityMatchEntry
+): CapabilityMatchDetail {
+  if (!prepared.trimmed) return ZERO_MATCH_DETAIL
+
+  const fields = buildEntryMatchFields(entry)
+  const exactIdBonus = computeExactMatchBonus(entry, fields.id, prepared.trimmed)
 
   let distinctiveRawScore = 0
   let distinctiveMatchedUnits = 0
@@ -669,27 +709,34 @@ function cjkBigrams(run: string): string[] {
   return grams
 }
 
+function addIndexToken(token: string, out: Set<string>, minLength = 2): void {
+  if (token.length >= minLength && !HARD_STOP_WORDS.has(token)) out.add(token)
+}
+
 function expandAsciiTokenForIndex(raw: string, out: Set<string>): void {
-  if (raw.length >= 2 && !HARD_STOP_WORDS.has(raw)) out.add(raw)
-  if (raw.endsWith('+') && raw.length >= 3) {
-    const base = raw.slice(0, -1)
-    if (!HARD_STOP_WORDS.has(base)) out.add(base)
-  }
+  addIndexToken(raw, out)
+  if (raw.endsWith('+') && raw.length >= 3) addIndexToken(raw.slice(0, -1), out)
   if (raw.includes('/')) {
-    for (const seg of raw.split('/')) {
-      if (seg.length >= 2 && !HARD_STOP_WORDS.has(seg)) out.add(seg)
-    }
+    for (const seg of raw.split('/')) addIndexToken(seg, out)
   }
   if (/[/\-_.]/.test(raw)) {
-    for (const sub of raw.split(/[/\-_.]+/)) {
-      if (sub.length >= 2 && !HARD_STOP_WORDS.has(sub)) out.add(sub)
-    }
+    for (const sub of raw.split(/[/\-_.]+/)) addIndexToken(sub, out)
   }
   const versionedMatch = /^([a-z][a-z0-9_-]*?)\d+$/.exec(raw)
-  if (versionedMatch) {
-    const base = versionedMatch[1]!
-    if (base.length >= 3 && !HARD_STOP_WORDS.has(base)) out.add(base)
+  if (versionedMatch) addIndexToken(versionedMatch[1]!, out, 3)
+}
+
+function collectEmittedIndexTokens(raw: string): Set<string> {
+  const emitted = new Set<string>()
+  if (/^[\u4e00-\u9fff]/.test(raw)) {
+    emitted.add(raw)
+    if (raw.length > 2) {
+      for (const gram of cjkBigrams(raw)) emitted.add(gram)
+    }
+    return emitted
   }
+  expandAsciiTokenForIndex(raw, emitted)
+  return emitted
 }
 
 function indexTokensForEntry(entry: CapabilityMatchEntry): string[] {
@@ -700,16 +747,7 @@ function indexTokensForEntry(entry: CapabilityMatchEntry): string[] {
     const matches = normalized.match(INDEX_TOKEN_RE)
     if (!matches) return
     for (const raw of matches) {
-      const emitted = new Set<string>()
-      if (/^[\u4e00-\u9fff]/.test(raw)) {
-        emitted.add(raw)
-        if (raw.length > 2) {
-          for (const gram of cjkBigrams(raw)) emitted.add(gram)
-        }
-      } else {
-        expandAsciiTokenForIndex(raw, emitted)
-      }
-      for (const token of emitted) {
+      for (const token of collectEmittedIndexTokens(raw)) {
         for (let i = 0; i < weight; i += 1) weighted.push(token)
       }
     }
@@ -803,6 +841,40 @@ export function createCapabilitySearchIndex<T extends CapabilityMatchEntry>(
   }
 }
 
+function collectCandidateDocIndices<T extends CapabilityMatchEntry>(
+  index: CapabilitySearchIndex<T>,
+  queryTerms: ReadonlySet<string>
+): number[] {
+  const candidateDocs = new Set<number>()
+  for (const term of queryTerms) {
+    const posting = index.postings.get(term)
+    if (!posting) continue
+    for (const docIdx of posting.keys()) candidateDocs.add(docIdx)
+  }
+  return candidateDocs.size > 0 ? [...candidateDocs] : index.entries.map((_entry, idx) => idx)
+}
+
+function computeBm25Score<T extends CapabilityMatchEntry>(
+  index: CapabilitySearchIndex<T>,
+  docIdx: number,
+  queryTerms: ReadonlySet<string>
+): number {
+  const k1 = 1.2
+  const b = 0.75
+  let bm25 = 0
+  const dl = index.docLengths[docIdx] ?? 1
+  for (const term of queryTerms) {
+    const posting = index.postings.get(term)
+    const tf = posting?.get(docIdx) ?? 0
+    if (tf <= 0 || !posting) continue
+    const df = posting.size
+    const idf = Math.log(1 + (index.docCount - df + 0.5) / (df + 0.5))
+    bm25 +=
+      idf * ((tf * (k1 + 1)) / (tf + k1 * (1 - b + (b * dl) / Math.max(1, index.avgDocLength))))
+  }
+  return bm25
+}
+
 /**
  * Ranks entries using manifest-driven BM25 inverted lookup combined with exact/domain
  * capability matching. Runs in O(K) over matching posting lists rather than scanning all terms.
@@ -816,36 +888,14 @@ export function searchCapabilityIndex<T extends CapabilityMatchEntry>(
   if (!prepared.trimmed || index.docCount === 0) return []
 
   const queryTerms = expandSearchQueryTerms(prepared)
-  const candidateDocs = new Set<number>()
-  for (const term of queryTerms) {
-    const posting = index.postings.get(term)
-    if (posting) {
-      for (const docIdx of posting.keys()) candidateDocs.add(docIdx)
-    }
-  }
-
-  const k1 = 1.2
-  const b = 0.75
   const scored: Array<{ entry: T; score: number }> = []
-  const indicesToScore =
-    candidateDocs.size > 0 ? [...candidateDocs] : index.entries.map((_entry, idx) => idx)
+  const indicesToScore = collectCandidateDocIndices(index, queryTerms)
 
   for (const docIdx of indicesToScore) {
     const entry = index.entries[docIdx]!
     const detail = analyzePreparedCapabilityMatch(prepared, entry)
     if (detail.score <= 0) continue
-    let bm25 = 0
-    const dl = index.docLengths[docIdx] ?? 1
-    for (const term of queryTerms) {
-      const posting = index.postings.get(term)
-      const tf = posting?.get(docIdx) ?? 0
-      if (tf <= 0 || !posting) continue
-      const df = posting.size
-      const idf = Math.log(1 + (index.docCount - df + 0.5) / (df + 0.5))
-      bm25 +=
-        idf * ((tf * (k1 + 1)) / (tf + k1 * (1 - b + (b * dl) / Math.max(1, index.avgDocLength))))
-    }
-    const combined = detail.score + Math.round(bm25 * 4)
+    const combined = detail.score + Math.round(computeBm25Score(index, docIdx, queryTerms) * 4)
     if (combined > 0) scored.push({ entry, score: combined })
   }
 

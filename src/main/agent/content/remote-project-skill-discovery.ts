@@ -262,6 +262,158 @@ function validateSnapshot(
   }
 }
 
+function decodeSkillText(
+  file: RemoteSkillBundleFile
+): { ok: true; content: string } | { ok: false; message: string } {
+  try {
+    return { ok: true, content: textOf(file) }
+  } catch (error) {
+    return { ok: false, message: errorMessage(error) }
+  }
+}
+
+function trustDiagnosticMessage(trustState: RemoteAgentTrustState): string | undefined {
+  if (trustState === 'trusted') return undefined
+  if (trustState === 'changed') return '来自服务器项目，内容已变化，需要重新信任'
+  return '来自服务器项目，未信任'
+}
+
+function registerTrustedSkillSource(params: {
+  skillName: string
+  relativePath: string
+  directory: string
+  files: readonly RemoteSkillBundleFile[]
+  entry: RemoteProjectSkillEntry
+  sources: RemoteProjectSkillSource[]
+}): void {
+  if (params.sources.some((source) => source.name === params.skillName)) {
+    params.entry.available = false
+    params.entry.diagnostics.push('同名的更高优先级服务器项目 Skill 已生效')
+    return
+  }
+  params.sources.push({
+    name: params.skillName,
+    filePath: params.relativePath,
+    dir: params.directory,
+    insidePlugin: false,
+    files: params.files,
+    remoteProject: true
+  })
+}
+
+type ValidatedSkillParams = Readonly<{
+  options: RemoteProjectSkillDiscoveryOptions
+  directoryName: string
+  directory: string
+  relativePath: string
+  projectFilePath: string
+  contentHash: string
+  content: string
+  files: readonly RemoteSkillBundleFile[]
+  sources: RemoteProjectSkillSource[]
+  entries: RemoteProjectSkillEntry[]
+  diagnostics: RemoteProjectSkillDiagnostic[]
+}>
+
+function recordValidatedSkill(params: ValidatedSkillParams): void {
+  const { options, directoryName, directory, relativePath, projectFilePath, contentHash } = params
+  const { content, files, sources, entries, diagnostics } = params
+  const validation = validateSnapshot(directoryName, files)
+  const problems = [...validation.errors, ...validation.warnings]
+  const messages = problems.map((problem) => `${problem.path}: ${problem.message}`)
+  for (const problem of problems) {
+    diagnostics.push({
+      filePath: projectFilePath,
+      level: problem.level,
+      message: `${problem.path}: ${problem.message}`
+    })
+  }
+  if (!validation.ok || !validation.skill) {
+    entries.push(invalidEntry({ directoryName, relativePath, contentHash, content, messages }))
+    return
+  }
+  const trustState = remoteAgentTrustState(
+    { hostAlias: options.hostAlias, projectRoot: options.projectRoot, relativePath, contentHash },
+    options.agentDir
+  )
+  const trustMessage = trustDiagnosticMessage(trustState)
+  const entry: RemoteProjectSkillEntry = {
+    id: `remote-project:${relativePath}:${contentHash}`,
+    name: validation.skill.name,
+    description: validation.skill.description,
+    relativePath,
+    contentHash,
+    trustState,
+    available: trustState === 'trusted',
+    diagnostics: [...messages, ...(trustMessage ? [trustMessage] : [])],
+    content,
+    ...(validation.skill.frontmatter['disable-model-invocation'] === true
+      ? { disableModelInvocation: true }
+      : {})
+  }
+  entries.push(entry)
+  if (trustState === 'trusted') {
+    registerTrustedSkillSource({
+      skillName: validation.skill.name,
+      relativePath,
+      directory,
+      files,
+      entry,
+      sources
+    })
+  }
+}
+
+async function discoverSkillDirectory(params: {
+  options: RemoteProjectSkillDiscoveryOptions
+  root: string
+  directoryEntry: WorkspaceEntry
+  sources: RemoteProjectSkillSource[]
+  entries: RemoteProjectSkillEntry[]
+  diagnostics: RemoteProjectSkillDiagnostic[]
+}): Promise<void> {
+  const { options, root, directoryEntry, sources, entries, diagnostics } = params
+  if (directoryEntry.kind !== 'directory') return
+  const directory = posix.join(root, directoryEntry.name)
+  const relativePath = posix.join(directory, 'SKILL.md')
+  const projectFilePath = posix.join(options.projectRoot, relativePath)
+  try {
+    const files = await readSkillSnapshot(options.host, directory)
+    const skillFile = files.find((file) => file.relativePath === 'SKILL.md')
+    if (!skillFile) throw new Error('SKILL.md is required')
+    const contentHash = bundleHash(files)
+    const decoded = decodeSkillText(skillFile)
+    if (!decoded.ok) {
+      diagnostics.push(diagnostic(projectFilePath, decoded.message))
+      entries.push(
+        invalidEntry({
+          directoryName: directoryEntry.name,
+          relativePath,
+          contentHash,
+          content: '',
+          messages: [decoded.message]
+        })
+      )
+      return
+    }
+    recordValidatedSkill({
+      options,
+      directoryName: directoryEntry.name,
+      directory,
+      relativePath,
+      projectFilePath,
+      contentHash,
+      content: decoded.content,
+      files,
+      sources,
+      entries,
+      diagnostics
+    })
+  } catch (error) {
+    diagnostics.push(diagnostic(projectFilePath, errorMessage(error)))
+  }
+}
+
 export async function discoverRemoteProjectSkills(
   options: RemoteProjectSkillDiscoveryOptions
 ): Promise<RemoteProjectSkillDiscoveryResult> {
@@ -271,104 +423,14 @@ export async function discoverRemoteProjectSkills(
 
   for (const root of ROOTS) {
     for (const directoryEntry of await rootEntries(options.host, root, diagnostics)) {
-      if (directoryEntry.kind !== 'directory') continue
-      const directory = posix.join(root, directoryEntry.name)
-      const relativePath = posix.join(directory, 'SKILL.md')
-      try {
-        const files = await readSkillSnapshot(options.host, directory)
-        const skillFile = files.find((file) => file.relativePath === 'SKILL.md')
-        if (!skillFile) throw new Error('SKILL.md is required')
-        const contentHash = bundleHash(files)
-        let content: string
-        try {
-          content = textOf(skillFile)
-        } catch (error) {
-          const message = errorMessage(error)
-          diagnostics.push(diagnostic(posix.join(options.projectRoot, relativePath), message))
-          entries.push(
-            invalidEntry({
-              directoryName: directoryEntry.name,
-              relativePath,
-              contentHash,
-              content: '',
-              messages: [message]
-            })
-          )
-          continue
-        }
-        const validation = validateSnapshot(directoryEntry.name, files)
-        const messages = [...validation.errors, ...validation.warnings].map(
-          (problem) => `${problem.path}: ${problem.message}`
-        )
-        for (const problem of [...validation.errors, ...validation.warnings]) {
-          diagnostics.push({
-            filePath: posix.join(options.projectRoot, relativePath),
-            level: problem.level,
-            message: `${problem.path}: ${problem.message}`
-          })
-        }
-        if (!validation.ok || !validation.skill) {
-          entries.push(
-            invalidEntry({
-              directoryName: directoryEntry.name,
-              relativePath,
-              contentHash,
-              content,
-              messages
-            })
-          )
-          continue
-        }
-        const trustState = remoteAgentTrustState(
-          {
-            hostAlias: options.hostAlias,
-            projectRoot: options.projectRoot,
-            relativePath,
-            contentHash
-          },
-          options.agentDir
-        )
-        const trustMessage =
-          trustState === 'trusted'
-            ? undefined
-            : trustState === 'changed'
-              ? '来自服务器项目，内容已变化，需要重新信任'
-              : '来自服务器项目，未信任'
-        const entry: RemoteProjectSkillEntry = {
-          id: `remote-project:${relativePath}:${contentHash}`,
-          name: validation.skill.name,
-          description: validation.skill.description,
-          relativePath,
-          contentHash,
-          trustState,
-          available: trustState === 'trusted',
-          diagnostics: [...messages, ...(trustMessage ? [trustMessage] : [])],
-          content,
-          ...(validation.skill.frontmatter['disable-model-invocation'] === true
-            ? { disableModelInvocation: true }
-            : {})
-        }
-        entries.push(entry)
-        if (trustState === 'trusted') {
-          if (sources.some((source) => source.name === validation.skill!.name)) {
-            entry.available = false
-            entry.diagnostics.push('同名的更高优先级服务器项目 Skill 已生效')
-          } else {
-            sources.push({
-              name: validation.skill.name,
-              filePath: relativePath,
-              dir: directory,
-              insidePlugin: false,
-              files,
-              remoteProject: true
-            })
-          }
-        }
-      } catch (error) {
-        diagnostics.push(
-          diagnostic(posix.join(options.projectRoot, relativePath), errorMessage(error))
-        )
-      }
+      await discoverSkillDirectory({
+        options,
+        root,
+        directoryEntry,
+        sources,
+        entries,
+        diagnostics
+      })
     }
   }
 

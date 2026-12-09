@@ -620,17 +620,24 @@ export class StreamingMessageAccumulator {
     return slot
   }
 
+  private prepareActiveToolCallSlot(
+    contentIndex: number,
+    incomingId?: string
+  ): ToolCallAccumulatedSlot {
+    const slot = this.ensureToolCallSlot(contentIndex)
+    if (!slot.finalized && (!incomingId || !slot.id || incomingId === slot.id)) return slot
+    const fresh = this.createToolCallSlot()
+    this.slots.set(contentIndex, fresh)
+    return fresh
+  }
+
   private appendToolCallDelta(
     contentIndex: number,
     delta: string,
     ame: JsonRecord
   ): ToolCallAccumulatedSlot {
-    let slot = this.ensureToolCallSlot(contentIndex)
     const incomingId = nonEmptyString(ame.toolCallId)
-    if (slot.finalized || (incomingId && slot.id && incomingId !== slot.id)) {
-      slot = this.createToolCallSlot()
-      this.slots.set(contentIndex, slot)
-    }
+    const slot = this.prepareActiveToolCallSlot(contentIndex, incomingId)
     slot.id = slot.id ?? incomingId
     slot.name = slot.name ?? nonEmptyString(ame.toolName)
     if (delta.length > 0) {
@@ -644,13 +651,9 @@ export class StreamingMessageAccumulator {
   }
 
   private finalizeToolCallSlot(contentIndex: number, ame: JsonRecord): JsonRecord {
-    let slot = this.ensureToolCallSlot(contentIndex)
     const wireToolCall = isJsonRecord(ame.toolCall) ? ame.toolCall : undefined
     const incomingId = nonEmptyString(ame.toolCallId) ?? nonEmptyString(wireToolCall?.id)
-    if (slot.finalized || (incomingId && slot.id && incomingId !== slot.id)) {
-      slot = this.createToolCallSlot()
-      this.slots.set(contentIndex, slot)
-    }
+    const slot = this.prepareActiveToolCallSlot(contentIndex, incomingId)
     slot.id = incomingId ?? slot.id
     slot.name = nonEmptyString(ame.toolName) ?? nonEmptyString(wireToolCall?.name) ?? slot.name
     slot.intent = nonEmptyString(ame.intent) ?? nonEmptyString(wireToolCall?.intent) ?? slot.intent
@@ -660,13 +663,11 @@ export class StreamingMessageAccumulator {
     slot.jsonChunks = []
     slot.pendingHighSurrogate = false
     slot.pendingPreviewHighSurrogate = ''
-    return {
-      type: 'toolCall',
-      ...(slot.id ? { id: slot.id } : {}),
-      ...(slot.name ? { name: slot.name } : {}),
-      arguments: parsedArgs,
-      ...(slot.intent ? { intent: slot.intent } : {})
-    }
+    const block: JsonRecord = { type: 'toolCall', arguments: parsedArgs }
+    if (slot.id) block.id = slot.id
+    if (slot.name) block.name = slot.name
+    if (slot.intent) block.intent = slot.intent
+    return block
   }
 
   private buildLegacyMessage(stopReason?: string): JsonRecord {

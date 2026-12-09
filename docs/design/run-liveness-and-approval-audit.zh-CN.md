@@ -236,10 +236,10 @@ Worker 对每个工具调用都无条件调用 `host.requestToolApproval`，发�
   - 30KB `write` 真实 O(n²) 膨胀输入（10.9 MB → 60KB 43.7 MB，`3.99x`）经协议压缩后跨端 NDJSON 字节为 `191 KB → 382 KB`（`1.999x` 严格线性，约 114 倍压缩）；
   - `auto`/`full` 模式下项目内写入跨端审批帧数 = `0`，桌面审批处理器调用次数 = `0`；
   - `ask` 模式 1:1 弹窗，`ask -> auto` 实时切换在 Kernel 结算并撤下卡片，工具恰好执行 1 次，最终 Kernel/桌面 pending 均归零。
-- **静态与架构闸门**：双端 `tsc --noEmit`（`tsconfig.node.json` / `tsconfig.web.json`）零错误；5 项架构与边界检查（frontend/main/engine/resources/asar-unpack）全部通过；所有本次修改与新增文件 ESLint 零错误、零 `prettier/prettier` 警告。
+- **静态与架构闸门**：双端与脚本 `tsc --noEmit`（`tsconfig.node.json` / `tsconfig.web.json` / `tsconfig.scripts.json`）零错误；全部 8 项架构与内容边界检查（frontend/main/engine/resources/asar-unpack/plugins/skills/agents）通过；全仓 ESLint 告警由 1537 压降至 **1406**（低于 `--max-warnings 1434` 阈值 28 条，0 错误、全仓 0 `prettier/prettier`、全仓 0 `react-hooks/exhaustive-deps`、未新增任何 `eslint-disable`）。
 
 ### 9.3 明确延后与未覆盖项
 
 - **旧 Kernel（`protocol.minor < 5`）降级往返路径**：按 §8.7 约定保留，待最低支持 Kernel 版本提升后作为独立变更删除。
 - **循环守卫只读停滞指标（§4 P2）**：按原方案先依托现有异步边界收敛，后续视真实运行观测决定是否引入。
-- **环境/仓库外部项**：真实远端 SSH 主机的 30KB 写入实机演练、全仓既有历史 ESLint warning 基线清理（仓库历史存量仍高于 `--max-warnings 1434`），以及依赖安全公告查询（受内网注册表/证书环境限制）。
+- **环境外部项**：真实远端 SSH 主机的 30KB 写入实机演练，以及依赖安全公告查询（受内网注册表/证书环境限制）。

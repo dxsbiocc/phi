@@ -49,6 +49,15 @@ export function isScriptToolDescriptor(value: unknown): value is ScriptToolDescr
   return value.approval === 'read' || value.approval === 'write'
 }
 
+function reportSkillToolProblems(problems: unknown): void {
+  if (!Array.isArray(problems)) return
+  for (const problem of problems) {
+    if (typeof problem === 'string' && problem.length > 0) {
+      process.stderr.write(`Phi skill tool: ${problem}\n`)
+    }
+  }
+}
+
 export async function loadSkillScriptTools(
   cwd: string,
   remote?: { runtimeSessionId: string; sessionId: string; projectId: string },
@@ -82,13 +91,7 @@ export async function loadSkillScriptTools(
       }
       tools.push(entry)
     }
-    if (Array.isArray(result.problems)) {
-      for (const problem of result.problems) {
-        if (typeof problem === 'string' && problem.length > 0) {
-          process.stderr.write(`Phi skill tool: ${problem}\n`)
-        }
-      }
-    }
+    reportSkillToolProblems(result.problems)
     return tools
   } catch (error) {
     const message = errorMessage(error)

@@ -81,6 +81,68 @@ export function updateUnavailableMcpServer(
   capabilityController.setUnavailableMcpServers([...current])
 }
 
+async function refreshSessionMcpTools(
+  result: CreateAgentSessionResult,
+  capabilityController: CapabilityActivationController | undefined,
+  tools: ReturnType<MCPManager['getTools']>,
+  promoteNewlyAdded?: boolean
+): Promise<void> {
+  if (!capabilityController) {
+    await result.session.refreshMCPTools(tools as never)
+    return
+  }
+  await (promoteNewlyAdded === undefined
+    ? capabilityController.syncLeasedMcp(tools as never)
+    : capabilityController.syncLeasedMcp(tools as never, { promoteNewlyAdded }))
+}
+
+async function syncSingleFeaturedApiKey(
+  manager: NonNullable<CreateAgentSessionResult['mcpManager']>,
+  agentDir: string,
+  connectorId: string,
+  explicit: boolean,
+  capabilityController?: CapabilityActivationController
+): Promise<void> {
+  const connector = apiKeyConnector(connectorId)
+  const existing = manager.getServerConfig(connectorId)
+  // Never replace an unrelated project server that happens to use the same name.
+  if (existing && (existing.type !== 'http' || existing.url !== connector.url)) return
+  if (existing) await manager.disconnectServer(connectorId)
+  if (
+    !isFeaturedMcpApiKeyInstalled(connectorId, agentDir) ||
+    isMcpConnectorUserDisabled(connectorId, agentDir)
+  ) {
+    updateUnavailableMcpServer(capabilityController, connectorId, false)
+    return
+  }
+  const key = await requestHost('mcp.featuredApiKey', { id: connectorId })
+  if (typeof key !== 'string' || !key) {
+    updateUnavailableMcpServer(capabilityController, connectorId, false)
+    return
+  }
+  const config = featuredApiKeyMcpConfig(connectorId, key)
+  const fingerprint = mcpConfigFingerprint(config)
+  // An explicit sync for one connector (key saved, enabled) is a user action: always try it.
+  if (!explicit && isMcpServerBackedOff(agentDir, connectorId, fingerprint)) {
+    updateUnavailableMcpServer(capabilityController, connectorId, true)
+    return
+  }
+  try {
+    const connected = await manager.connectServers({ [connectorId]: config }, {})
+    if (connectResultHasError(connected, connectorId)) {
+      recordMcpServerFailure(agentDir, connectorId, fingerprint)
+      updateUnavailableMcpServer(capabilityController, connectorId, true)
+    } else {
+      recordMcpServerSuccess(agentDir, connectorId)
+      updateUnavailableMcpServer(capabilityController, connectorId, false)
+    }
+  } catch {
+    // A failed connector must not prevent the ordinary chat session from starting.
+    recordMcpServerFailure(agentDir, connectorId, fingerprint)
+    updateUnavailableMcpServer(capabilityController, connectorId, true)
+  }
+}
+
 export async function syncFeaturedApiKeysForSession(
   result: CreateAgentSessionResult,
   agentDir: string,
@@ -92,54 +154,16 @@ export async function syncFeaturedApiKeysForSession(
   if (!manager) return
   const ids = id ? [id] : API_KEY_CONNECTOR_IDS
   for (const connectorId of ids) {
-    const connector = apiKeyConnector(connectorId)
-    const existing = manager.getServerConfig(connectorId)
-    // Never replace an unrelated project server that happens to use the same name.
-    if (existing && (existing.type !== 'http' || existing.url !== connector.url)) continue
-    if (existing) await manager.disconnectServer(connectorId)
-    if (!isFeaturedMcpApiKeyInstalled(connectorId, agentDir)) {
-      updateUnavailableMcpServer(capabilityController, connectorId, false)
-      continue
-    }
-    if (isMcpConnectorUserDisabled(connectorId, agentDir)) {
-      updateUnavailableMcpServer(capabilityController, connectorId, false)
-      continue
-    }
-    const key = await requestHost('mcp.featuredApiKey', { id: connectorId })
-    if (typeof key !== 'string' || !key) {
-      updateUnavailableMcpServer(capabilityController, connectorId, false)
-      continue
-    }
-    const config = featuredApiKeyMcpConfig(connectorId, key)
-    const fingerprint = mcpConfigFingerprint(config)
-    // An explicit sync for one connector (key saved, enabled) is a user action: always try it.
-    if (!id && isMcpServerBackedOff(agentDir, connectorId, fingerprint)) {
-      updateUnavailableMcpServer(capabilityController, connectorId, true)
-      continue
-    }
-    try {
-      const connected = await manager.connectServers({ [connectorId]: config }, {})
-      if (connectResultHasError(connected, connectorId)) {
-        recordMcpServerFailure(agentDir, connectorId, fingerprint)
-        updateUnavailableMcpServer(capabilityController, connectorId, true)
-      } else {
-        recordMcpServerSuccess(agentDir, connectorId)
-        updateUnavailableMcpServer(capabilityController, connectorId, false)
-      }
-    } catch {
-      // A failed connector must not prevent the ordinary chat session from starting.
-      recordMcpServerFailure(agentDir, connectorId, fingerprint)
-      updateUnavailableMcpServer(capabilityController, connectorId, true)
-    }
+    await syncSingleFeaturedApiKey(
+      manager,
+      agentDir,
+      connectorId,
+      Boolean(id),
+      capabilityController
+    )
   }
   if (remoteMcpAccess) refreshRemoteMcpAccess(remoteMcpAccess, agentDir, manager.getTools())
-  if (capabilityController) {
-    await capabilityController.syncLeasedMcp(manager.getTools(), {
-      promoteNewlyAdded: Boolean(id)
-    })
-  } else {
-    await result.session.refreshMCPTools(manager.getTools())
-  }
+  await refreshSessionMcpTools(result, capabilityController, manager.getTools(), Boolean(id))
 }
 
 export function refreshRemoteMcpAccess(
@@ -210,7 +234,7 @@ export function injectableServerConfig(
   }
 }
 
-export async function disconnectSessionMcpServer(
+async function drainAndDisconnectServer(
   session: SessionEntry,
   name: string,
   manager: LiveMcpManager
@@ -222,6 +246,14 @@ export async function disconnectSessionMcpServer(
   } finally {
     await transports?.drain()
   }
+}
+
+export async function disconnectSessionMcpServer(
+  session: SessionEntry,
+  name: string,
+  manager: LiveMcpManager
+): Promise<void> {
+  await drainAndDisconnectServer(session, name, manager)
   session.mcpLeases?.get(name)?.release()
   session.mcpLeases?.delete(name)
   session.ownedStdioTransports?.delete(name)
@@ -244,6 +276,82 @@ export function connectorConfigForSession(
     : { reason: decision.reason }
 }
 
+async function acquireManagedLease(
+  agentDir: string,
+  marker: ReturnType<typeof readManagedMarker>,
+  existing: EnvironmentLease | undefined
+): Promise<EnvironmentLease | undefined> {
+  if (!marker || existing) return undefined
+  if (marker.pending) throw new Error('MCP environment is not ready')
+  return acquireEnvironmentLease({ root: getRuntimeRoot(agentDir), envId: marker.envId })
+}
+
+function resolveManagedMarker(
+  entry: Record<string, unknown>
+): ReturnType<typeof readManagedMarker> {
+  const marker = readManagedMarker(entry)
+  if (!marker && entry.phiManaged !== undefined)
+    throw new Error('MCP managed environment metadata is invalid')
+  return marker
+}
+
+async function connectConfiguredMcpServer(
+  session: SessionEntry,
+  name: string,
+  entry: Record<string, unknown>,
+  config: Record<string, unknown>,
+  manager: LiveMcpManager
+): Promise<boolean> {
+  const marker = resolveManagedMarker(entry)
+  const existing = session.mcpLeases?.get(name)
+  // A running session keeps its original installation across package upgrades.
+  if (existing && marker && existing.envId !== marker.envId) return false
+  let lease: EnvironmentLease | undefined
+  try {
+    lease = await acquireManagedLease(session.agentDir, marker, existing)
+    if (session.disposing) return false
+    const connected = await manager.connectServers({ [name]: config }, {})
+    if (session.disposing) {
+      await manager.disconnectServer(name)
+      return false
+    }
+    const failed = connectResultHasError(connected, name)
+    updateUnavailableMcpServer(session.capabilityController, name, failed)
+    if (!failed && lease) {
+      session.mcpLeases ??= new Map()
+      session.mcpLeases.set(name, lease)
+      lease = undefined
+    }
+    return true
+  } catch (error) {
+    if (!session.disposing) updateUnavailableMcpServer(session.capabilityController, name, true)
+    throw error
+  } finally {
+    if (lease) {
+      await drainAndDisconnectServer(session, name, manager)
+      session.ownedStdioTransports?.delete(name)
+      lease.release()
+    }
+  }
+}
+
+async function enableConnectorForSession(
+  session: SessionEntry,
+  name: string,
+  entry: Record<string, unknown>,
+  manager: LiveMcpManager
+): Promise<boolean> {
+  const prepared = connectorConfigForSession(session, entry, manager)
+  if (prepared.reason) {
+    await disconnectSessionMcpServer(session, name, manager)
+    updateUnavailableMcpServer(session.capabilityController, name, true)
+    await refreshSessionMcpTools(session.result, session.capabilityController, manager.getTools())
+    throw new Error(`${name}：${prepared.reason}`)
+  }
+  if (!prepared.config) return true
+  return connectConfiguredMcpServer(session, name, entry, prepared.config, manager)
+}
+
 export async function applyConnectorEnabledForSession(
   session: SessionEntry,
   name: string
@@ -264,11 +372,7 @@ export async function applyConnectorEnabledForSession(
   if (!manager) return
   if (session.remoteMcpAccess?.projectPolicy?.allowedServerNames.has(name)) {
     refreshRemoteMcpAccess(session.remoteMcpAccess, agentDir, manager.getTools())
-    if (session.capabilityController) {
-      await session.capabilityController.syncLeasedMcp(manager.getTools() as never)
-    } else {
-      await result.session.refreshMCPTools(manager.getTools() as never)
-    }
+    await refreshSessionMcpTools(result, session.capabilityController, manager.getTools())
     return
   }
   const entry = readMcpServerEntry(name, agentDir)
@@ -276,81 +380,18 @@ export async function applyConnectorEnabledForSession(
   if (disabled || !entry) {
     await disconnectSessionMcpServer(session, name, manager)
     updateUnavailableMcpServer(session.capabilityController, name, false)
-  } else {
-    const prepared = connectorConfigForSession(session, entry, manager)
-    if (prepared.reason) {
-      await disconnectSessionMcpServer(session, name, manager)
-      updateUnavailableMcpServer(session.capabilityController, name, true)
-      if (session.capabilityController) {
-        await session.capabilityController.syncLeasedMcp(manager.getTools() as never)
-      } else {
-        await result.session.refreshMCPTools(manager.getTools() as never)
-      }
-      throw new Error(`${name}：${prepared.reason}`)
-    }
-    const config = prepared.config
-    if (config) {
-      const marker = readManagedMarker(entry)
-      if (!marker && entry.phiManaged !== undefined)
-        throw new Error('MCP managed environment metadata is invalid')
-      const existing = session.mcpLeases?.get(name)
-      // A running session keeps its original installation across package upgrades.
-      if (existing && marker && existing.envId !== marker.envId) return
-      let lease: EnvironmentLease | undefined
-      try {
-        if (marker && !existing) {
-          if (marker.pending) throw new Error('MCP environment is not ready')
-          lease = await acquireEnvironmentLease({
-            root: getRuntimeRoot(agentDir),
-            envId: marker.envId
-          })
-        }
-        if (session.disposing) return
-        const connected = await manager.connectServers({ [name]: config }, {})
-        if (session.disposing) {
-          await manager.disconnectServer(name)
-          return
-        }
-        if (connectResultHasError(connected, name)) {
-          updateUnavailableMcpServer(session.capabilityController, name, true)
-        } else {
-          updateUnavailableMcpServer(session.capabilityController, name, false)
-          if (lease) {
-            session.mcpLeases ??= new Map()
-            session.mcpLeases.set(name, lease)
-            lease = undefined
-          }
-        }
-      } catch (error) {
-        if (!session.disposing) {
-          updateUnavailableMcpServer(session.capabilityController, name, true)
-        }
-        throw error
-      } finally {
-        if (lease) {
-          const transports = session.ownedStdioTransports?.get(name)
-          if (transports) transports.stopping = true
-          try {
-            await manager.disconnectServer(name)
-          } finally {
-            await transports?.drain()
-          }
-          session.ownedStdioTransports?.delete(name)
-          lease.release()
-        }
-      }
-    }
+  } else if (!(await enableConnectorForSession(session, name, entry, manager))) {
+    return
   }
   if (session.remoteMcpAccess) {
     refreshRemoteMcpAccess(session.remoteMcpAccess, agentDir, manager.getTools())
   }
-  if (session.capabilityController) {
-    await session.capabilityController.syncLeasedMcp(manager.getTools() as never, {
-      promoteNewlyAdded: !disabled && Boolean(entry)
-    })
-  } else {
-    await result.session.refreshMCPTools(manager.getTools() as never)
-  }
+  await refreshSessionMcpTools(
+    result,
+    session.capabilityController,
+    manager.getTools(),
+    !disabled && Boolean(entry)
+  )
 }
 
 export async function applyConnectorEnabled(name: string): Promise<void> {
@@ -374,207 +415,200 @@ export async function syncFeaturedApiKeys(id?: string): Promise<void> {
   )
 }
 
+const BACKOFF_CLEAR_METHODS = new Set([
+  'mcp.syncFeaturedApiKeys',
+  'mcp.applyConnectorEnabled',
+  'mcp.featuredTools',
+  'mcp.authorizeFeatured',
+  'mcp.authorizeRemote'
+])
+
 /** User-initiated connector actions retry a server at once instead of waiting out its back-off. */
 function clearBackoffForRequest(method: string, params: unknown): void {
-  if (!isRecord(params)) return
-  if (
-    ['mcp.syncFeaturedApiKeys', 'mcp.applyConnectorEnabled', 'mcp.featuredTools'].includes(
-      method
-    ) ||
-    ['mcp.authorizeFeatured', 'mcp.authorizeRemote'].includes(method)
-  ) {
-    const name = stringValue(params.name) || stringValue(params.id)
-    if (name) clearMcpServerBackoff(name)
-  }
+  if (!isRecord(params) || !BACKOFF_CLEAR_METHODS.has(method)) return
+  const name = stringValue(params.name) || stringValue(params.id)
+  if (name) clearMcpServerBackoff(name)
 }
+
+function paramsRecord(params: unknown): Record<string, unknown> {
+  return isRecord(params) ? params : {}
+}
+
+async function handleFeaturedToolsRequest(params: unknown): Promise<unknown> {
+  const record = paramsRecord(params)
+  const id = stringValue(record.id)
+  const url = stringValue(record.url)
+  const auth = stringValue(record.auth)
+  if (!id || !url.startsWith('https://') || !['none', 'oauth', 'header'].includes(auth)) {
+    throw new Error('This Connector requires authorization before its tools can be read')
+  }
+  if (auth === 'oauth' && !mcpOAuthAuthorizationOrigin(id, url)) {
+    throw new Error('This Connector does not support sign-in status checks')
+  }
+  const context = auth === 'oauth' ? await getContext() : undefined
+  if (context && !context.auth.hasMcpOAuth(url)) throw new Error(`Sign in to ${id} first`)
+  const apiKey = auth === 'header' ? await requestHost('mcp.featuredApiKey', { id }) : undefined
+  if (auth === 'header' && (typeof apiKey !== 'string' || !apiKey)) {
+    throw new Error(`Save the ${id} API key and add the Connector first`)
+  }
+  return listFeaturedMcpTools(
+    id,
+    url,
+    context?.authStorage,
+    typeof apiKey === 'string' ? apiKey : undefined
+  )
+}
+
+async function handleFeaturedAuthStatus(params: unknown): Promise<boolean> {
+  const record = paramsRecord(params)
+  const id = stringValue(record.id)
+  const url = stringValue(record.url)
+  if (!mcpOAuthAuthorizationOrigin(id, url)) {
+    throw new Error('This Connector does not support sign-in status checks')
+  }
+  const { auth } = await getContext()
+  return auth.hasMcpOAuthToken(url)
+}
+
+async function handleAuthorizeFeatured(params: unknown): Promise<undefined> {
+  const record = paramsRecord(params)
+  const id = stringValue(record.id)
+  const url = stringValue(record.url)
+  if (!mcpOAuthAuthorizationOrigin(id, url)) {
+    throw new Error('This Connector does not support OAuth authorization')
+  }
+  const ctx = await getContext()
+  const cancel = new AbortController()
+  featuredAuthAbort.set(id, cancel)
+  try {
+    await authorizeFeaturedMcp(
+      url,
+      ctx.auth,
+      (authUrl) => requestHost('mcp.openAuthUrl', { id, url: authUrl }) as Promise<void>,
+      cancel.signal,
+      readRemoteMcpOAuthCredentials(id, url, ctx.agentDir || undefined)
+    )
+  } finally {
+    featuredAuthAbort.delete(id)
+  }
+  return undefined
+}
+
+const MCP_REQUEST_HANDLERS: Record<string, (params: unknown) => Promise<unknown> | unknown> = {
+  'mcp.configuredStdioTools': (params) => listConfiguredStdioMcpTools(params),
+  'mcp.cancelConfiguredStdioTools': (params) => cancelConfiguredStdioMcpTools(params),
+  'mcp.featuredTools': handleFeaturedToolsRequest,
+  'mcp.syncFeaturedApiKeys': async (params) => {
+    const id = stringValue(paramsRecord(params).id)
+    await syncFeaturedApiKeys(id || undefined)
+    return undefined
+  },
+  'mcp.applyConnectorEnabled': async (params) => {
+    const name = stringValue(paramsRecord(params).name)
+    if (name) await applyConnectorEnabled(name)
+    return undefined
+  },
+  'mcp.featuredAuthStatus': handleFeaturedAuthStatus,
+  'mcp.cancelFeaturedAuth': (params) => {
+    featuredAuthAbort.get(stringValue(paramsRecord(params).id))?.abort('Authorization cancelled')
+    return undefined
+  },
+  'mcp.authorizeFeatured': handleAuthorizeFeatured
+}
+
+const DESKTOP_MCP_METHODS = new Set([
+  'mcp.desktopCreate',
+  'mcp.desktopCall',
+  'mcp.desktopCancel',
+  'mcp.desktopClose'
+])
+
+function dispatchMcpRequest(method: string, params: unknown): Promise<unknown> | unknown {
+  if (DESKTOP_MCP_METHODS.has(method)) return handleDesktopMcpRequest(method, params)
+  if (Object.hasOwn(MCP_REQUEST_HANDLERS, method)) return MCP_REQUEST_HANDLERS[method](params)
+  throw new Error(`Unknown OMP worker method: ${method}`)
+}
+
+type CustomOAuthEndpoints = Awaited<ReturnType<typeof discoverCustomMcpOAuthEndpoints>>
 
 export async function handleMcpRequest(method: string, params: unknown): Promise<unknown> {
   clearBackoffForRequest(method, params)
   switch (method) {
-    case 'mcp.desktopCreate':
-    case 'mcp.desktopCall':
-    case 'mcp.desktopCancel':
-    case 'mcp.desktopClose':
-      return handleDesktopMcpRequest(method, params)
-    case 'mcp.configuredStdioTools':
-      return listConfiguredStdioMcpTools(params)
-    case 'mcp.cancelConfiguredStdioTools':
-      return cancelConfiguredStdioMcpTools(params)
-    case 'mcp.featuredTools': {
-      const record = isRecord(params) ? params : {}
-      const id = stringValue(record.id)
-      const url = stringValue(record.url)
-      const auth = stringValue(record.auth)
-      if (!id || !url.startsWith('https://') || !['none', 'oauth', 'header'].includes(auth)) {
-        throw new Error('This Connector requires authorization before its tools can be read')
-      }
-      if (auth === 'oauth' && !mcpOAuthAuthorizationOrigin(id, url)) {
-        throw new Error('This Connector does not support sign-in status checks')
-      }
-      const context = auth === 'oauth' ? await getContext() : undefined
-      if (context && !context.auth.hasMcpOAuth(url)) {
-        throw new Error(`Sign in to ${id} first`)
-      }
-      const apiKey = auth === 'header' ? await requestHost('mcp.featuredApiKey', { id }) : undefined
-      if (auth === 'header' && (typeof apiKey !== 'string' || !apiKey)) {
-        throw new Error(`Save the ${id} API key and add the Connector first`)
-      }
-      return listFeaturedMcpTools(
-        id,
-        url,
-        context?.authStorage,
-        typeof apiKey === 'string' ? apiKey : undefined
-      )
-    }
-    case 'mcp.syncFeaturedApiKeys': {
-      const id = isRecord(params) ? stringValue(params.id) : ''
-      await syncFeaturedApiKeys(id || undefined)
-      return undefined
-    }
-    case 'mcp.applyConnectorEnabled': {
-      const name = isRecord(params) ? stringValue(params.name) : ''
-      if (!name) return undefined
-      await applyConnectorEnabled(name)
-      return undefined
-    }
-    case 'mcp.prepareRemoteAuth': {
-      const record = isRecord(params) ? params : {}
-      const connector = readCustomRemoteMcpConnector(stringValue(record.name))
-      const attemptId = stringValue(record.attemptId)
-      if (!attemptId || attemptId.length > 100)
-        throw new Error('Invalid Connector authorization request')
-      if (pendingCustomMcpAuth.has(connector.name))
-        throw new Error('Authorization for this Connector is already in progress')
-      const pending = {
-        attemptId,
-        connector,
-        cancel: new AbortController(),
-        endpoints: undefined as
-          Awaited<ReturnType<typeof discoverCustomMcpOAuthEndpoints>> | undefined
-      }
-      pendingCustomMcpAuth.set(connector.name, pending)
-      try {
-        pending.endpoints = await discoverCustomMcpOAuthEndpoints(
-          connector.url,
-          pending.cancel.signal
-        )
-        return { serverUrl: connector.url, authorizationUrl: pending.endpoints.authorizationUrl }
-      } catch (error) {
-        if (pendingCustomMcpAuth.get(connector.name) === pending)
-          pendingCustomMcpAuth.delete(connector.name)
-        throw error
-      }
-    }
+    case 'mcp.prepareRemoteAuth':
+      return (async () => {
+        const rec = isRecord(params) ? params : {}
+        const connector = readCustomRemoteMcpConnector(stringValue(rec.name))
+        const attemptId = stringValue(rec.attemptId)
+        if (!attemptId || attemptId.length > 100)
+          throw new Error('Invalid Connector authorization request')
+        if (pendingCustomMcpAuth.has(connector.name))
+          throw new Error('Authorization for this Connector is already in progress')
+        const cancel = new AbortController()
+        let endpoints: CustomOAuthEndpoints | undefined
+        const pending = { attemptId, connector, cancel, endpoints }
+        pendingCustomMcpAuth.set(connector.name, pending)
+        try {
+          endpoints = await discoverCustomMcpOAuthEndpoints(connector.url, cancel.signal)
+          pending.endpoints = endpoints
+          return { serverUrl: connector.url, authorizationUrl: endpoints.authorizationUrl }
+        } catch (error) {
+          const key = connector.name
+          if (pendingCustomMcpAuth.get(key) === pending) pendingCustomMcpAuth.delete(key)
+          throw error
+        }
+      })()
     case 'mcp.cancelRemoteAuth': {
-      const record = isRecord(params) ? params : {}
-      const name = stringValue(record.name)
+      const rec = isRecord(params) ? params : {}
+      const name = stringValue(rec.name)
       const pending = pendingCustomMcpAuth.get(name)
-      if (pending?.attemptId === stringValue(record.attemptId)) {
+      if (pending?.attemptId === stringValue(rec.attemptId)) {
         pending.cancel.abort('Authorization cancelled')
         pendingCustomMcpAuth.delete(name)
       }
       return undefined
     }
-    case 'mcp.authorizeRemote': {
-      const record = isRecord(params) ? params : {}
-      const name = stringValue(record.name)
-      const pending = pendingCustomMcpAuth.get(name)
-      if (!pending?.endpoints || pending.attemptId !== stringValue(record.attemptId)) {
-        throw new Error('Connector authorization preparation expired. Try again.')
-      }
-      try {
-        const connector = readCustomRemoteMcpConnector(name)
-        if (
-          JSON.stringify(connector) !== JSON.stringify(pending.connector) ||
-          connector.url !== record.serverUrl
-        ) {
-          throw new Error('Connector configuration changed. Authorize again.')
+    case 'mcp.authorizeRemote':
+      return (async () => {
+        const rec = isRecord(params) ? params : {}
+        const name = stringValue(rec.name)
+        const pending = pendingCustomMcpAuth.get(name)
+        if (!pending?.endpoints || pending.attemptId !== stringValue(rec.attemptId))
+          throw new Error('Connector authorization preparation expired. Try again.')
+        const CHANGED = 'Connector configuration changed. Authorize again.'
+        const FAIL = 'Connector authorization failed. Check the client details and try again.'
+        const prev = JSON.stringify(pending.connector)
+        const { attemptId, endpoints } = pending
+        const sig = pending.cancel.signal
+        const mapError = (error: unknown): Error => {
+          const m = error instanceof Error ? error.message : typeof error === 'string' ? error : ''
+          if (sig.aborted || /Authorization cancelled|授权已取消/.test(m))
+            return new Error('Authorization cancelled')
+          if (/Authorization timed out|授权已超时/.test(m))
+            return new Error('Authorization timed out')
+          if (m === CHANGED || m === '连接器配置已变化，请重新授权') return new Error(CHANGED)
+          // Provider errors can echo submitted client credentials. Keep those in neither IPC nor logs.
+          return new Error(FAIL)
         }
-        if (pending.cancel.signal.aborted) throw new Error('Authorization cancelled')
-        const ctx = await getContext()
-        await authorizeFeaturedMcp(
-          connector.url,
-          ctx.auth,
-          (url) =>
-            requestHost('mcp.openCustomAuthUrl', {
-              name,
-              attemptId: pending.attemptId,
-              url
-            }) as Promise<void>,
-          pending.cancel.signal,
-          connector.oauth,
-          pending.endpoints,
-          () => {
-            if (
-              JSON.stringify(readCustomRemoteMcpConnector(name)) !==
-              JSON.stringify(pending.connector)
-            ) {
-              throw new Error('Connector configuration changed. Authorize again.')
-            }
+        try {
+          const c = readCustomRemoteMcpConnector(name)
+          if (JSON.stringify(c) !== prev || c.url !== rec.serverUrl) throw new Error(CHANGED)
+          if (sig.aborted) throw new Error('Authorization cancelled')
+          const { auth } = await getContext()
+          const open = (url: string): Promise<void> =>
+            requestHost('mcp.openCustomAuthUrl', { name, attemptId, url }) as Promise<void>
+          const onStore = (): void => {
+            if (JSON.stringify(readCustomRemoteMcpConnector(name)) !== prev)
+              throw new Error(CHANGED)
           }
-        )
-      } catch (error) {
-        const message =
-          error instanceof Error ? error.message : typeof error === 'string' ? error : ''
-        if (
-          pending.cancel.signal.aborted ||
-          message.includes('Authorization cancelled') ||
-          message.includes('授权已取消')
-        )
-          throw new Error('Authorization cancelled')
-        if (message.includes('Authorization timed out') || message.includes('授权已超时'))
-          throw new Error('Authorization timed out')
-        if (
-          message === 'Connector configuration changed. Authorize again.' ||
-          message === '连接器配置已变化，请重新授权'
-        )
-          throw new Error('Connector configuration changed. Authorize again.')
-        // Provider errors can echo submitted client credentials. Keep those in neither IPC nor logs.
-        throw new Error('Connector authorization failed. Check the client details and try again.')
-      } finally {
-        if (pendingCustomMcpAuth.get(name) === pending) pendingCustomMcpAuth.delete(name)
-      }
-      return undefined
-    }
-    case 'mcp.featuredAuthStatus': {
-      const record = isRecord(params) ? params : {}
-      const id = stringValue(record.id)
-      const url = stringValue(record.url)
-      if (!mcpOAuthAuthorizationOrigin(id, url)) {
-        throw new Error('This Connector does not support sign-in status checks')
-      }
-      const { auth } = await getContext()
-      return auth.hasMcpOAuthToken(url)
-    }
-    case 'mcp.cancelFeaturedAuth': {
-      const id = isRecord(params) ? stringValue(params.id) : ''
-      featuredAuthAbort.get(id)?.abort('Authorization cancelled')
-      return undefined
-    }
-    case 'mcp.authorizeFeatured': {
-      const record = isRecord(params) ? params : {}
-      const id = stringValue(record.id)
-      const url = stringValue(record.url)
-      if (!mcpOAuthAuthorizationOrigin(id, url)) {
-        throw new Error('This Connector does not support OAuth authorization')
-      }
-      const ctx = await getContext()
-      const cancel = new AbortController()
-      featuredAuthAbort.set(id, cancel)
-      try {
-        await authorizeFeaturedMcp(
-          url,
-          ctx.auth,
-          (url) => requestHost('mcp.openAuthUrl', { id, url }) as Promise<void>,
-          cancel.signal,
-          readRemoteMcpOAuthCredentials(id, url, ctx.agentDir || undefined)
-        )
-      } finally {
-        featuredAuthAbort.delete(id)
-      }
-      return undefined
-    }
+          await authorizeFeaturedMcp(c.url, auth, open, sig, c.oauth, endpoints, onStore)
+        } catch (error) {
+          throw mapError(error)
+        } finally {
+          if (pendingCustomMcpAuth.get(name) === pending) pendingCustomMcpAuth.delete(name)
+        }
+        return undefined
+      })()
     default:
-      throw new Error(`Unknown OMP worker method: ${method}`)
+      return dispatchMcpRequest(method, params)
   }
 }

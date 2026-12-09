@@ -230,45 +230,47 @@ function resolveWin32StaticPath(absolute: string): ResolvedOutsideStaticPath | u
   }
 }
 
+function resolveNonEmptyPosixStaticPath(absolute: string): ResolvedOutsideStaticPath | undefined {
+  const resolved = resolvePosixStaticPath(absolute)
+  return resolved.normalized ? resolved : undefined
+}
+
+function resolveRelativeOutsidePath(
+  expanded: string,
+  cwd: string | undefined
+): ResolvedOutsideStaticPath | undefined {
+  if (!cwd) return undefined
+  if (cwd.startsWith('/')) return resolveNonEmptyPosixStaticPath(`${cwd}/${expanded}`)
+  if (!isWindowsStylePath(cwd) || WINDOWS_UNC_RE.test(cwd)) return undefined
+  const base = stripTrailingSeparatorsWin32(cwd)
+  const suffix = expanded.replace(/\//g, '\\')
+  const combined = base.endsWith('\\') ? `${base}${suffix}` : `${base}\\${suffix}`
+  return resolveWin32StaticPath(combined)
+}
+
 export function resolveStaticOutsidePath(
   cleanedPath: string,
   cwd: string | undefined,
   homeDir: string
 ): ResolvedOutsideStaticPath | undefined {
-  if (!cleanedPath || cleanedPath.includes('\0')) return undefined
-  if (cwd && cwd.includes('\0')) return undefined
+  if (!cleanedPath || cleanedPath.includes('\0') || cwd?.includes('\0')) return undefined
   const expanded = expandHomePrefix(cleanedPath, homeDir)
   if (expanded.includes('\0')) return undefined
 
-  if (expanded.startsWith('/')) {
-    const resolved = resolvePosixStaticPath(expanded)
-    return resolved.normalized ? resolved : undefined
-  }
+  if (expanded.startsWith('/')) return resolveNonEmptyPosixStaticPath(expanded)
   // Check UNC (`\\server\share`, bare `\\`, `\\server`) before rejecting root-relative (`\...`)
   // and drive-relative (`D:foo`) paths so none of them can fall through as relative to `cwd`.
-  if (WINDOWS_UNC_RE.test(expanded)) {
-    return undefined
-  }
-  if (WINDOWS_DRIVE_RELATIVE_RE.test(expanded) || expanded.startsWith('\\')) {
+  if (
+    WINDOWS_UNC_RE.test(expanded) ||
+    WINDOWS_DRIVE_RELATIVE_RE.test(expanded) ||
+    expanded.startsWith('\\')
+  ) {
     return undefined
   }
   if (isWindowsStylePath(expanded)) {
     return resolveWin32StaticPath(expanded.replace(/\//g, '\\'))
   }
-  if (cwd && cwd.startsWith('/')) {
-    const combined = `${cwd}/${expanded}`
-    const resolved = resolvePosixStaticPath(combined)
-    return resolved.normalized ? resolved : undefined
-  }
-  if (cwd && isWindowsStylePath(cwd)) {
-    if (WINDOWS_UNC_RE.test(cwd)) return undefined
-    const base = stripTrailingSeparatorsWin32(cwd)
-    const combined = base.endsWith('\\')
-      ? `${base}${expanded.replace(/\//g, '\\')}`
-      : `${base}\\${expanded.replace(/\//g, '\\')}`
-    return resolveWin32StaticPath(combined)
-  }
-  return undefined
+  return resolveRelativeOutsidePath(expanded, cwd)
 }
 
 function normalizeHomeDirForStyle(homeDir: string, style: OutsidePathStyle): string | undefined {

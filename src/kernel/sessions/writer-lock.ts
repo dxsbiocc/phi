@@ -71,48 +71,49 @@ async function defaultDarwinProcessStartProbe(pid: number): Promise<string> {
   return stdout
 }
 
+async function linuxProcessStartedAt(pid: number): Promise<string | undefined> {
+  try {
+    return linuxStartTime(await readFile(`/proc/${pid}/stat`, 'utf8'))
+  } catch (error) {
+    if (fsCode(error) === 'ENOENT') return undefined
+    throw error
+  }
+}
+
+async function darwinProcessStartedAt(
+  pid: number,
+  darwinProbe: DarwinProcessStartProbe
+): Promise<string | undefined> {
+  // Our own token comes from ps too: a clock-derived value can differ from
+  // ps lstart by a second and make a live holder look like a reused PID.
+  if (pid !== process.pid && unverifiedProcessIsProvablyDead(pid)) return undefined
+  try {
+    // lstart follows the caller's locale (e.g. "二 10月/27 ..." under zh_CN),
+    // which Date.parse cannot read; pin it to C.
+    const stdout = await darwinProbe(pid)
+    const startedAt = stdout.trim()
+    const epochSeconds = Date.parse(startedAt) / 1_000
+    if (startedAt && Number.isFinite(epochSeconds)) {
+      return `darwin:${Math.floor(epochSeconds)}`
+    }
+    return pid === process.pid ? unverifiedDarwinSelfToken(pid) : undefined
+  } catch (error) {
+    // Some packaged/sandboxed hosts permit the kernel subprocess but deny spawning ps.
+    // A fresh self-only token is sufficient to own and release the new lock. It is
+    // deliberately never comparable with a later verified process-start timestamp.
+    if (pid === process.pid) return unverifiedDarwinSelfToken(pid)
+    const code = (error as { code?: unknown }).code
+    if (typeof code === 'number' && code !== 0) return undefined
+    throw error
+  }
+}
+
 async function processStartedAt(
   pid: number,
   darwinProbe: DarwinProcessStartProbe = defaultDarwinProcessStartProbe
 ): Promise<string | undefined> {
-  if (process.platform === 'linux') {
-    try {
-      return linuxStartTime(await readFile(`/proc/${pid}/stat`, 'utf8'))
-    } catch (error) {
-      if (fsCode(error) === 'ENOENT') return undefined
-      throw error
-    }
-  }
-  if (process.platform === 'darwin') {
-    // Our own token comes from ps too: a clock-derived value can differ from
-    // ps lstart by a second and make a live holder look like a reused PID.
-    if (pid !== process.pid) {
-      try {
-        process.kill(pid, 0)
-      } catch (error) {
-        if (fsCode(error) === 'ESRCH') return undefined
-      }
-    }
-    try {
-      // lstart follows the caller's locale (e.g. "二 10月/27 ..." under zh_CN),
-      // which Date.parse cannot read; pin it to C.
-      const stdout = await darwinProbe(pid)
-      const startedAt = stdout.trim()
-      const epochSeconds = Date.parse(startedAt) / 1_000
-      if (startedAt && Number.isFinite(epochSeconds)) {
-        return `darwin:${Math.floor(epochSeconds)}`
-      }
-      return pid === process.pid ? unverifiedDarwinSelfToken(pid) : undefined
-    } catch (error) {
-      // Some packaged/sandboxed hosts permit the kernel subprocess but deny spawning ps.
-      // A fresh self-only token is sufficient to own and release the new lock. It is
-      // deliberately never comparable with a later verified process-start timestamp.
-      if (pid === process.pid) return unverifiedDarwinSelfToken(pid)
-      const code = (error as { code?: unknown }).code
-      if (typeof code === 'number' && code !== 0) return undefined
-      throw error
-    }
-  }
+  if (process.platform === 'linux') return linuxProcessStartedAt(pid)
+  if (process.platform === 'darwin') return darwinProcessStartedAt(pid, darwinProbe)
   try {
     process.kill(pid, 0)
     return pid === process.pid ? `pid:${pid}` : `live:${pid}`
@@ -230,6 +231,68 @@ async function acquireProcessGuard(options: {
   throw new SessionWriterBusyError()
 }
 
+async function tryCreateLock(path: string, body: SessionWriterLockBody): Promise<boolean> {
+  try {
+    await createLock(path, body)
+    return true
+  } catch (error) {
+    if (fsCode(error) === 'EEXIST') return false
+    throw error
+  }
+}
+
+function lockFileDisappeared(path: string): boolean {
+  try {
+    accessSync(path)
+    return false
+  } catch (error) {
+    return fsCode(error) === 'ENOENT'
+  }
+}
+
+async function renameLockToQuarantine(path: string, quarantined: string): Promise<boolean> {
+  try {
+    await rename(path, quarantined)
+    return true
+  } catch (error) {
+    if (fsCode(error) === 'ENOENT') return false
+    throw error
+  }
+}
+
+function buildSessionWriterLock(
+  path: string,
+  body: SessionWriterLockBody,
+  releaseGuard: () => void
+): SessionWriterLock {
+  let released = false
+  return {
+    body: Object.freeze({ ...body }),
+    path,
+    async release() {
+      if (released) return
+      released = true
+      try {
+        if (ownedBy(path, body)) await rm(path, { force: true })
+      } finally {
+        releaseGuard()
+      }
+    },
+    releaseSync() {
+      if (released) return
+      released = true
+      if (ownedBy(path, body)) {
+        try {
+          unlinkSync(path)
+        } catch {
+          // Teardown is best effort; stale detection handles an interrupted release.
+        }
+      }
+      releaseGuard()
+    }
+  }
+}
+
 export async function acquireSessionWriterLock(options: {
   path: string
   kernelInstanceId: string
@@ -252,51 +315,18 @@ export async function acquireSessionWriterLock(options: {
       quarantined = undefined
     }
     for (let attempt = 0; attempt < 8; attempt += 1) {
-      try {
-        await createLock(options.path, body)
+      if (await tryCreateLock(options.path, body)) {
         await clearQuarantine()
-        let released = false
-        const releaseGuard = (): void => {
+        return buildSessionWriterLock(options.path, body, () => {
           guard?.release()
           guard = undefined
-        }
-        return {
-          body: Object.freeze({ ...body }),
-          path: options.path,
-          async release() {
-            if (released) return
-            released = true
-            try {
-              if (ownedBy(options.path, body)) await rm(options.path, { force: true })
-            } finally {
-              releaseGuard()
-            }
-          },
-          releaseSync() {
-            if (released) return
-            released = true
-            if (ownedBy(options.path, body)) {
-              try {
-                unlinkSync(options.path)
-              } catch {
-                // Teardown is best effort; stale detection handles an interrupted release.
-              }
-            }
-            releaseGuard()
-          }
-        }
-      } catch (error) {
-        if (fsCode(error) !== 'EEXIST') throw error
+        })
       }
 
       const incumbent = await readLockBody(options.path)
+      if (!incumbent && lockFileDisappeared(options.path)) continue
       if (!incumbent) {
         // An incomplete lock is fail-closed unless it disappeared during the read.
-        try {
-          accessSync(options.path)
-        } catch (error) {
-          if (fsCode(error) === 'ENOENT') continue
-        }
         await clearQuarantine()
         throw new SessionWriterBusyError('The session writer lock cannot be verified.')
       }
@@ -306,12 +336,7 @@ export async function acquireSessionWriterLock(options: {
       }
 
       quarantined = `${options.path}.stale.${options.kernelInstanceId}.${randomUUID()}`
-      try {
-        await rename(options.path, quarantined)
-      } catch (error) {
-        if (fsCode(error) === 'ENOENT') continue
-        throw error
-      }
+      if (!(await renameLockToQuarantine(options.path, quarantined))) continue
     }
     await clearQuarantine()
     throw new SessionWriterBusyError('The session writer lock changed during takeover.')

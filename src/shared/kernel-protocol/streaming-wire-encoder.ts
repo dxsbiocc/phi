@@ -59,6 +59,38 @@ function firstNonEmptyString(...values: unknown[]): string | undefined {
   return undefined
 }
 
+function payloadBlockAt(
+  payload: JsonRecord,
+  ame: JsonRecord,
+  contentIndex: number
+): JsonRecord | undefined {
+  return contentAt(ame.partial, contentIndex) ?? contentAt(payload.message, contentIndex)
+}
+
+function createToolCallSlot(options?: {
+  finalized?: boolean
+  toolCallId?: string
+  toolName?: string
+}): EncoderSlot {
+  const slot: EncoderSlot = { kind: 'toolCall', sawDelta: false }
+  if (options?.finalized) slot.finalized = true
+  if (options?.toolCallId) slot.toolCallId = options.toolCallId
+  if (options?.toolName) slot.toolName = options.toolName
+  return slot
+}
+
+function isReusableToolCallSlot(
+  slot: EncoderSlot | undefined,
+  incomingId: string | undefined
+): slot is EncoderSlot {
+  if (!slot || slot.kind !== 'toolCall' || slot.finalized) return false
+  return !incomingId || !slot.toolCallId || incomingId === slot.toolCallId
+}
+
+function setOptionalString(target: JsonRecord, key: string, value: string | undefined): void {
+  if (value) target[key] = value
+}
+
 function wrapWireUpdate(
   createdAt: string | undefined,
   assistantMessageEvent: JsonRecord
@@ -187,30 +219,32 @@ export class StreamingWireEncoder {
     }
   }
 
+  private ensureToolCallSlot(contentIndex: number): EncoderSlot {
+    const existing = this.slots.get(contentIndex)
+    if (existing && existing.kind === 'toolCall') return existing
+    const fresh = createToolCallSlot()
+    this.slots.set(contentIndex, fresh)
+    return fresh
+  }
+
   private encodeToolCallDelta(payload: JsonRecord, ame: JsonRecord): JsonRecord {
     const contentIndex = finiteIndex(ame.contentIndex)
     const delta = typeof ame.delta === 'string' ? ame.delta : ''
-    let slot = this.slots.get(contentIndex)
-    if (!slot || slot.kind !== 'toolCall') {
-      slot = { kind: 'toolCall', sawDelta: false }
-      this.slots.set(contentIndex, slot)
-    }
-    let block =
-      slot.finalized || !slot.toolCallId || !slot.toolName
-        ? (contentAt(ame.partial, contentIndex) ?? contentAt(payload.message, contentIndex))
-        : undefined
+    let slot = this.ensureToolCallSlot(contentIndex)
+    const needsBlock = slot.finalized || !slot.toolCallId || !slot.toolName
+    let block = needsBlock ? payloadBlockAt(payload, ame, contentIndex) : undefined
     const incomingId = firstNonEmptyString(ame.toolCallId, block?.id)
-    if (slot.finalized || (incomingId && slot.toolCallId && incomingId !== slot.toolCallId)) {
-      slot = { kind: 'toolCall', sawDelta: false }
+    if (!isReusableToolCallSlot(slot, incomingId)) {
+      slot = createToolCallSlot()
       this.slots.set(contentIndex, slot)
-      block ??= contentAt(ame.partial, contentIndex) ?? contentAt(payload.message, contentIndex)
+      block ??= payloadBlockAt(payload, ame, contentIndex)
     }
     slot.toolCallId = firstNonEmptyString(ame.toolCallId, slot.toolCallId, block?.id)
     slot.toolName = firstNonEmptyString(ame.toolName, slot.toolName, block?.name)
     if (delta.length > 0) slot.sawDelta = true
     const compact: JsonRecord = { type: 'toolcall_delta', contentIndex, delta }
-    if (slot.toolCallId) compact.toolCallId = slot.toolCallId
-    if (slot.toolName) compact.toolName = slot.toolName
+    setOptionalString(compact, 'toolCallId', slot.toolCallId)
+    setOptionalString(compact, 'toolName', slot.toolName)
     return compact
   }
 
@@ -219,33 +253,21 @@ export class StreamingWireEncoder {
     const slot = this.slots.get(contentIndex)
     const source = isJsonRecord(ame.toolCall)
       ? ame.toolCall
-      : (contentAt(ame.partial, contentIndex) ?? contentAt(payload.message, contentIndex))
+      : payloadBlockAt(payload, ame, contentIndex)
     const incomingId = firstNonEmptyString(ame.toolCallId, source?.id)
-    const reusableSlot =
-      slot &&
-      slot.kind === 'toolCall' &&
-      !slot.finalized &&
-      (!incomingId || !slot.toolCallId || incomingId === slot.toolCallId)
-        ? slot
-        : undefined
+    const reusableSlot = isReusableToolCallSlot(slot, incomingId) ? slot : undefined
     const compact: JsonRecord = { type: 'toolcall_end', contentIndex }
     const toolCallId = firstNonEmptyString(ame.toolCallId, source?.id, reusableSlot?.toolCallId)
     const toolName = firstNonEmptyString(ame.toolName, source?.name, reusableSlot?.toolName)
     const intent = firstNonEmptyString(ame.intent, source?.intent)
-    if (toolCallId) compact.toolCallId = toolCallId
-    if (toolName) compact.toolName = toolName
-    if (intent) compact.intent = intent
+    setOptionalString(compact, 'toolCallId', toolCallId)
+    setOptionalString(compact, 'toolName', toolName)
+    setOptionalString(compact, 'intent', intent)
     if (source) compact.toolCall = source
     if (reusableSlot) {
       reusableSlot.finalized = true
     } else {
-      this.slots.set(contentIndex, {
-        kind: 'toolCall',
-        sawDelta: false,
-        finalized: true,
-        ...(toolCallId ? { toolCallId } : {}),
-        ...(toolName ? { toolName } : {})
-      })
+      this.slots.set(contentIndex, createToolCallSlot({ finalized: true, toolCallId, toolName }))
     }
     return compact
   }

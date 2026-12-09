@@ -136,43 +136,50 @@ export async function readGatewayJson(request: Request, signal: AbortSignal): Pr
   }
 }
 
+const contentBlockValidators: Record<string, (block: Record<string, unknown>) => void> = {
+  text(block) {
+    if (!text(block.text)) reject()
+  },
+  thinking(block) {
+    if (
+      !text(block.thinking) ||
+      (block.thinkingSignature !== undefined && !text(block.thinkingSignature))
+    )
+      reject()
+  },
+  redactedThinking(block) {
+    if (!text(block.data)) reject()
+  },
+  image(block) {
+    if (
+      !text(block.data, MAX_GATEWAY_BODY_BYTES) ||
+      !text(block.mimeType, 128) ||
+      block.url !== undefined ||
+      block.providerFile !== undefined
+    )
+      reject()
+  },
+  toolCall(block) {
+    if (!text(block.id, 512) || !text(block.name, 256) || !record(block.arguments)) reject()
+  },
+  fallback() {
+    // Native in-band provider replay metadata; not a Model or transport hook.
+  },
+  anthropicServerTool() {
+    // Native in-band provider replay metadata; not a Model or transport hook.
+  }
+}
+
 function validateContent(value: unknown): void {
   if (!Array.isArray(value) || value.length > 4096) reject()
   for (const block of value) {
-    if (!record(block) || !text(block.type, 64)) reject()
-    switch (block.type) {
-      case 'text':
-        if (!text(block.text)) reject()
-        break
-      case 'thinking':
-        if (
-          !text(block.thinking) ||
-          (block.thinkingSignature !== undefined && !text(block.thinkingSignature))
-        )
-          reject()
-        break
-      case 'redactedThinking':
-        if (!text(block.data)) reject()
-        break
-      case 'image':
-        if (
-          !text(block.data, MAX_GATEWAY_BODY_BYTES) ||
-          !text(block.mimeType, 128) ||
-          block.url !== undefined ||
-          block.providerFile !== undefined
-        )
-          reject()
-        break
-      case 'toolCall':
-        if (!text(block.id, 512) || !text(block.name, 256) || !record(block.arguments)) reject()
-        break
-      case 'fallback':
-      case 'anthropicServerTool':
-        // Native in-band provider replay metadata; not a Model or transport hook.
-        break
-      default:
-        reject()
-    }
+    if (
+      !record(block) ||
+      !text(block.type, 64) ||
+      !Object.hasOwn(contentBlockValidators, block.type)
+    )
+      reject()
+    contentBlockValidators[block.type](block)
   }
 }
 function validateTools(value: unknown): void {
@@ -187,6 +194,44 @@ function validateTools(value: unknown): void {
       reject()
   }
 }
+function validateSystemPrompt(systemPrompt: unknown): void {
+  if (systemPrompt === undefined || text(systemPrompt)) return
+  if (
+    !Array.isArray(systemPrompt) ||
+    systemPrompt.length > 64 ||
+    systemPrompt.some((part) => !text(part))
+  )
+    reject()
+}
+function validateMessageRoleFields(message: Record<string, unknown>): void {
+  if (
+    message.role === 'toolResult' &&
+    (!text(message.toolCallId, 512) ||
+      !text(message.toolName, 256) ||
+      typeof message.isError !== 'boolean')
+  )
+    reject()
+  if (
+    message.role === 'assistant' &&
+    (!text(message.provider, 256) || !text(message.model, 256) || !text(message.api, 128))
+  )
+    reject()
+  if (message.fallbackCreditHandle !== undefined) reject()
+}
+function validateContextMessage(message: unknown): void {
+  if (
+    !record(message) ||
+    !['user', 'developer', 'assistant', 'toolResult'].includes(String(message.role)) ||
+    !number(message.timestamp, 0, Number.MAX_SAFE_INTEGER)
+  )
+    reject()
+  if (typeof message.content === 'string') {
+    if (!['user', 'developer'].includes(String(message.role)) || !text(message.content)) reject()
+  } else {
+    validateContent(message.content)
+  }
+  validateMessageRoleFields(message)
+}
 function validateContext(value: unknown): Context {
   if (!record(value)) reject('context_invalid_shape', 'context')
   const unknown = Object.keys(value).find(
@@ -195,39 +240,11 @@ function validateContext(value: unknown): Context {
   if (unknown) reject('context_invalid_shape', unknown)
   if (!Array.isArray(value.messages) || value.messages.length > 4096)
     reject('context_invalid_shape', 'messages')
-  if (
-    value.systemPrompt !== undefined &&
-    !text(value.systemPrompt) &&
-    (!Array.isArray(value.systemPrompt) ||
-      value.systemPrompt.length > 64 ||
-      value.systemPrompt.some((part) => !text(part)))
-  )
-    reject()
+  validateSystemPrompt(value.systemPrompt)
   if (value.tools !== undefined) validateTools(value.tools)
   if (value.inactiveTools !== undefined) validateTools(value.inactiveTools)
   for (const message of value.messages) {
-    if (
-      !record(message) ||
-      !['user', 'developer', 'assistant', 'toolResult'].includes(String(message.role)) ||
-      !number(message.timestamp, 0, Number.MAX_SAFE_INTEGER)
-    )
-      reject()
-    if (typeof message.content === 'string') {
-      if (!['user', 'developer'].includes(String(message.role)) || !text(message.content)) reject()
-    } else validateContent(message.content)
-    if (
-      message.role === 'toolResult' &&
-      (!text(message.toolCallId, 512) ||
-        !text(message.toolName, 256) ||
-        typeof message.isError !== 'boolean')
-    )
-      reject()
-    if (
-      message.role === 'assistant' &&
-      (!text(message.provider, 256) || !text(message.model, 256) || !text(message.api, 128))
-    )
-      reject()
-    if (message.fallbackCreditHandle !== undefined) reject()
+    validateContextMessage(message)
   }
   return value as unknown as Context
 }
@@ -303,82 +320,112 @@ const localAgentOptions = new Set([
   'credentialId'
 ])
 
+function validateToolChoice(item: unknown): void {
+  if (typeof item === 'string') {
+    if (!['auto', 'any', 'none', 'required'].includes(item)) reject()
+    return
+  }
+  if (!record(item)) reject()
+  if (item.type === 'computer') {
+    keys(item, ['type'])
+    return
+  }
+  if (item.type === 'function' && record(item.function)) {
+    keys(item, ['type', 'function'])
+    keys(item.function, ['name'])
+    if (!text(item.function.name, 256)) reject()
+    return
+  }
+  keys(item, ['type', 'name'])
+  if (!['tool', 'function'].includes(String(item.type)) || !text(item.name, 256)) reject()
+}
+
+const structuredOptionValidators: Record<string, (item: unknown) => void> = {
+  toolChoice: validateToolChoice,
+  stopSequences(item) {
+    if (!Array.isArray(item) || item.length > 64 || item.some((part) => !text(part, 4096))) reject()
+  },
+  thinkingBudgets(item) {
+    if (
+      !record(item) ||
+      Object.entries(item).some(
+        ([effort, budget]) =>
+          !enums.reasoning.includes(effort) || !number(budget, 0, 10_000_000, true)
+      )
+    )
+      reject()
+  },
+  metadata(item) {
+    if (!record(item)) reject()
+  },
+  requestMetadata(item) {
+    if (
+      !record(item) ||
+      Object.keys(item).length > 128 ||
+      Object.values(item).some((part) => !text(part, 4096))
+    )
+      reject()
+  },
+  loopGuard(item) {
+    if (!record(item)) reject()
+    keys(item, ['enabled', 'checkAssistantContent'])
+    if (Object.values(item).some((part) => typeof part !== 'boolean')) reject()
+  },
+  promptCache(item) {
+    if (!record(item)) reject()
+    keys(item, ['mode', 'ttl', 'breakpoint'])
+    if (
+      !['implicit', 'explicit'].includes(String(item.mode)) ||
+      (item.ttl !== undefined && item.ttl !== '30m') ||
+      (item.breakpoint !== undefined &&
+        !['latest-stable-message', 'none'].includes(String(item.breakpoint)))
+    )
+      reject()
+  },
+  anthropicCompaction(item) {
+    if (!record(item)) reject()
+    keys(item, ['instructions', 'filesDueBefore'])
+    if (
+      (item.instructions !== undefined && !text(item.instructions)) ||
+      (item.filesDueBefore !== undefined &&
+        !number(item.filesDueBefore, 0, Number.MAX_SAFE_INTEGER))
+    )
+      reject()
+  }
+}
+
+function validateOptionField(key: string, item: unknown): void {
+  if (Object.hasOwn(numeric, key)) {
+    const [min, max, integer] = numeric[key]
+    if (!number(item, min, max, integer)) reject()
+    return
+  }
+  if (booleans.has(key)) {
+    if (typeof item !== 'boolean') reject()
+    return
+  }
+  if (Object.hasOwn(enums, key)) {
+    if (typeof item !== 'string' || !enums[key].includes(item)) reject()
+    return
+  }
+  if (strings.has(key)) {
+    if (!text(item, 1024)) reject()
+    return
+  }
+  if (Object.hasOwn(structuredOptionValidators, key)) {
+    structuredOptionValidators[key](item)
+    return
+  }
+  reject('options_unknown_field', key) // Includes API keys, endpoints, fetch and provider transport hooks.
+}
+
 function validateOptions(value: unknown, sessionKey: string): SimpleStreamOptions {
   if (value === undefined) value = {}
   if (!record(value)) reject('options_invalid_shape', 'options')
   const result: Record<string, unknown> = {}
   for (const [key, item] of Object.entries(value)) {
     if (localAgentOptions.has(key) || key === 'headers') continue
-    if (Object.hasOwn(numeric, key)) {
-      const [min, max, integer] = numeric[key]
-      if (!number(item, min, max, integer)) reject()
-    } else if (booleans.has(key)) {
-      if (typeof item !== 'boolean') reject()
-    } else if (Object.hasOwn(enums, key)) {
-      if (typeof item !== 'string' || !enums[key].includes(item)) reject()
-    } else if (strings.has(key)) {
-      if (!text(item, 1024)) reject()
-    } else if (key === 'toolChoice') {
-      if (typeof item === 'string') {
-        if (!['auto', 'any', 'none', 'required'].includes(item)) reject()
-      } else {
-        if (!record(item)) reject()
-        if (item.type === 'computer') {
-          keys(item, ['type'])
-        } else if (item.type === 'function' && record(item.function)) {
-          keys(item, ['type', 'function'])
-          keys(item.function, ['name'])
-          if (!text(item.function.name, 256)) reject()
-        } else {
-          keys(item, ['type', 'name'])
-          if (!['tool', 'function'].includes(String(item.type)) || !text(item.name, 256)) reject()
-        }
-      }
-    } else if (key === 'stopSequences') {
-      if (!Array.isArray(item) || item.length > 64 || item.some((part) => !text(part, 4096)))
-        reject()
-    } else if (key === 'thinkingBudgets') {
-      if (
-        !record(item) ||
-        Object.entries(item).some(
-          ([effort, budget]) =>
-            !enums.reasoning.includes(effort) || !number(budget, 0, 10_000_000, true)
-        )
-      )
-        reject()
-    } else if (key === 'metadata') {
-      if (!record(item)) reject()
-    } else if (key === 'requestMetadata') {
-      if (
-        !record(item) ||
-        Object.keys(item).length > 128 ||
-        Object.values(item).some((part) => !text(part, 4096))
-      )
-        reject()
-    } else if (key === 'loopGuard') {
-      if (!record(item)) reject()
-      keys(item, ['enabled', 'checkAssistantContent'])
-      if (Object.values(item).some((part) => typeof part !== 'boolean')) reject()
-    } else if (key === 'promptCache') {
-      if (!record(item)) reject()
-      keys(item, ['mode', 'ttl', 'breakpoint'])
-      if (
-        !['implicit', 'explicit'].includes(String(item.mode)) ||
-        (item.ttl !== undefined && item.ttl !== '30m') ||
-        (item.breakpoint !== undefined &&
-          !['latest-stable-message', 'none'].includes(String(item.breakpoint)))
-      )
-        reject()
-    } else if (key === 'anthropicCompaction') {
-      if (!record(item)) reject()
-      keys(item, ['instructions', 'filesDueBefore'])
-      if (
-        (item.instructions !== undefined && !text(item.instructions)) ||
-        (item.filesDueBefore !== undefined &&
-          !number(item.filesDueBefore, 0, Number.MAX_SAFE_INTEGER))
-      )
-        reject()
-    } else reject('options_unknown_field', key) // Includes API keys, endpoints, fetch and provider transport hooks.
+    validateOptionField(key, item)
     result[key] = item
   }
   return {
