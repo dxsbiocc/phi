@@ -66,8 +66,11 @@ const HOME_BUILDER_CODE_RE =
 const EMBEDDED_PATH_TOKEN_RE =
   /(?:^|[\s=<>'"([{,:])((?:~[\\/]|(?:\.\.[\\/])|\$HOME[\\/]|\$\{HOME\}[\\/]|[A-Za-z]:[\\/]|\/(?:etc|Users|home|var|tmp|opt|usr|bin|sbin|root|Volumes|mnt|media|proc|sys|dev|private|Library|System|Applications|srv|run|boot|lib|lib64|nix)(?:\/|$))[^\s'"`<>|;&)\]},]*)/g
 
+const EVAL_WRITE_NON_OPEN_RE =
+  /(?:\.|\b)(?:write_text|write_bytes|writeFile(?:Sync)?|appendFile(?:Sync)?|createWriteStream|unlink(?:Sync)?|remove|rmdir(?:Sync)?|rm(?:Sync)?|rmtree|rename(?:Sync)?|replace|chmod(?:Sync)?|chown(?:Sync)?|truncate(?:Sync)?|mkdir(?:Sync)?|makedirs|copyfile|copyFile(?:Sync)?|copy2?|move)\s*\(/
+
 const EVAL_WRITE_HINT_RE =
-  /(?:\bopen\s*\([^)]*,\s*['"][^'"]*[wax+]|(?:\.|\b)(?:write_text|write_bytes|writeFile(?:Sync)?|appendFile(?:Sync)?|createWriteStream|unlink(?:Sync)?|remove|rmdir(?:Sync)?|rm(?:Sync)?|rmtree|rename(?:Sync)?|replace|chmod(?:Sync)?|chown(?:Sync)?|truncate(?:Sync)?|mkdir(?:Sync)?|makedirs|copyfile|copy2?|move)\s*\()/
+  /(?:\bopen\s*\(|(?:\.|\b)(?:write_text|write_bytes|writeFile(?:Sync)?|appendFile(?:Sync)?|createWriteStream|unlink(?:Sync)?|remove|rmdir(?:Sync)?|rm(?:Sync)?|rmtree|rename(?:Sync)?|replace|chmod(?:Sync)?|chown(?:Sync)?|truncate(?:Sync)?|mkdir(?:Sync)?|makedirs|copyfile|copyFile(?:Sync)?|copy2?|move)\s*\()/
 
 const READ_ONLY_RESULT_RE =
   /(?:\.read(?:_text|_bytes|lines|line)?\s*\(|\breadFile(?:Sync)?\s*\(|\bstat(?:Sync)?\s*\(|\bexists(?:Sync)?\s*\()/
@@ -489,39 +492,298 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
-function statementMutatesVariable(statement: string, varName: string): boolean {
-  const escaped = escapeRegExp(varName)
-  const methodWrite = new RegExp(
-    `\\b${escaped}\\.(?:write_text|write_bytes|unlink|rmdir|rename|replace|chmod|mkdir)\\s*\\(`
-  )
-  if (methodWrite.test(statement)) return true
-  const callWrite = new RegExp(
-    `(?:\\bopen\\s*\\(\\s*${escaped}\\b[^)]*,\\s*['"][^'"]*[wax+]|\\b(?:writeFile(?:Sync)?|appendFile(?:Sync)?|createWriteStream|unlink(?:Sync)?|remove|rmdir(?:Sync)?|rm(?:Sync)?|rmtree|rename(?:Sync)?|replace|chmod(?:Sync)?|chown(?:Sync)?|truncate(?:Sync)?|mkdir(?:Sync)?|makedirs)\\s*\\(\\s*${escaped}\\b)`
-  )
-  return callWrite.test(statement)
+const EVAL_READ_HINT_RE =
+  /\b(?:open|read_text|read_bytes|readFile(?:Sync)?|createReadStream|readlink(?:Sync)?|copyfile|copy2?|copyFile(?:Sync)?|load_source|getlines)\s*\(/
+
+const METHOD_WRITE_NAMES = new Set([
+  'write_text',
+  'write_bytes',
+  'unlink',
+  'rmdir',
+  'rename',
+  'replace',
+  'chmod',
+  'mkdir'
+])
+const SINGLE_TARGET_WRITE_NAMES = new Set([
+  'writeFile',
+  'writeFileSync',
+  'appendFile',
+  'appendFileSync',
+  'createWriteStream',
+  'unlink',
+  'unlinkSync',
+  'remove',
+  'rmdir',
+  'rmdirSync',
+  'rm',
+  'rmSync',
+  'rmtree',
+  'chmod',
+  'chmodSync',
+  'chown',
+  'chownSync',
+  'truncate',
+  'truncateSync',
+  'mkdir',
+  'mkdirSync',
+  'makedirs'
+])
+const EITHER_ARG_WRITE_NAMES = new Set(['rename', 'renameSync', 'replace', 'move'])
+const COPY_DEST_WRITE_NAMES = new Set(['copyfile', 'copyFile', 'copyFileSync', 'copy', 'copy2'])
+const METHOD_READ_NAMES = new Set(['read_text', 'read_bytes', 'open'])
+const CALL_READ_NAMES = new Set([
+  'open',
+  'readFile',
+  'readFileSync',
+  'createReadStream',
+  'readlink',
+  'readlinkSync',
+  'copyfile',
+  'copy',
+  'copy2',
+  'copyFile',
+  'copyFileSync',
+  'load_source',
+  'getlines'
+])
+const CALL_IDENT_RE = /\b([A-Za-z_]\w*)\s*\(/g
+const WRITABLE_MODE_LITERAL_RE = /['"][^'"]*[wax+]/
+
+interface ParsedEvalCall {
+  readonly fnName: string
+  readonly receiver: string
+  readonly args: readonly string[]
+  readonly fullArgs: string
 }
 
-/**
- * Target-scoped static check for whether `eval` code mutates `candidate` (directly in the same
- * statement or via a path variable assigned from `candidate`), avoiding false positives when a
- * script reads `candidate` in one statement and writes an unrelated in-project file in another.
- */
+function advanceEvalQuote(
+  text: string,
+  index: number,
+  quote: "'" | '"' | null
+): {
+  quote: "'" | '"' | null
+  nextIndex: number
+} {
+  const ch = text[index]
+  if (quote !== null) {
+    if (ch === '\\') return { quote, nextIndex: index + 1 }
+    if (ch === quote) return { quote: null, nextIndex: index }
+    return { quote, nextIndex: index }
+  }
+  if (ch === "'" || ch === '"') return { quote: ch, nextIndex: index }
+  return { quote: null, nextIndex: index }
+}
+
+function splitEvalStatements(code: string): string[] {
+  const statements: string[] = []
+  let start = 0
+  let depth = 0
+  let quote: "'" | '"' | null = null
+  for (let i = 0; i < code.length; i++) {
+    const ch = code[i]
+    const nextQ = advanceEvalQuote(code, i, quote)
+    quote = nextQ.quote
+    i = nextQ.nextIndex
+    if (quote !== null) continue
+    if (ch === '(' || ch === '[' || ch === '{') depth++
+    else if ((ch === ')' || ch === ']' || ch === '}') && depth > 0) depth--
+    else if ((ch === '\n' || ch === ';') && depth === 0) {
+      const part = code.slice(start, i).trim()
+      if (part) statements.push(part)
+      start = i + 1
+    }
+  }
+  const tail = code.slice(start).trim()
+  if (tail) statements.push(tail)
+  return statements
+}
+
+function findMatchingParen(text: string, openIndex: number): number {
+  let depth = 1
+  let quote: "'" | '"' | null = null
+  for (let i = openIndex + 1; i < text.length; i++) {
+    const ch = text[i]
+    const nextQ = advanceEvalQuote(text, i, quote)
+    quote = nextQ.quote
+    i = nextQ.nextIndex
+    if (quote !== null) continue
+    if (ch === '(') depth++
+    else if (ch === ')') {
+      depth--
+      if (depth === 0) return i
+    }
+  }
+  return text.length
+}
+
+function splitCallArgs(argText: string): string[] {
+  const args: string[] = []
+  let start = 0
+  let depth = 0
+  let quote: "'" | '"' | null = null
+  for (let i = 0; i < argText.length; i++) {
+    const ch = argText[i]
+    const nextQ = advanceEvalQuote(argText, i, quote)
+    quote = nextQ.quote
+    i = nextQ.nextIndex
+    if (quote !== null) continue
+    if (ch === '(' || ch === '[' || ch === '{') depth++
+    else if ((ch === ')' || ch === ']' || ch === '}') && depth > 0) depth--
+    else if (ch === ',' && depth === 0) {
+      args.push(argText.slice(start, i).trim())
+      start = i + 1
+    }
+  }
+  const last = argText.slice(start).trim()
+  if (last) args.push(last)
+  return args
+}
+
+function stepReceiverChar(
+  statement: string,
+  index: number,
+  state: { depth: number; quote: "'" | '"' | null }
+): boolean {
+  const ch = statement[index]!
+  if (state.quote !== null) {
+    if (ch === state.quote && statement[index - 1] !== '\\') state.quote = null
+    return true
+  }
+  if (ch === "'" || ch === '"') {
+    state.quote = ch
+    return true
+  }
+  if (ch === ')' || ch === ']') {
+    state.depth++
+    return true
+  }
+  if (ch === '(' || ch === '[') {
+    if (state.depth === 0) return false
+    state.depth--
+    return true
+  }
+  return state.depth > 0 || /[A-Za-z0-9_$.]/.test(ch)
+}
+
+function extractReceiverBeforeDot(statement: string, dotIndex: number): string {
+  let i = dotIndex - 1
+  while (i >= 0 && /\s/.test(statement[i]!)) i--
+  const end = i + 1
+  const state: { depth: number; quote: "'" | '"' | null } = { depth: 0, quote: null }
+  for (; i >= 0; i--) {
+    if (!stepReceiverChar(statement, i, state)) break
+  }
+  return statement.slice(i + 1, end).trim()
+}
+
+function parseEvalCalls(statement: string): ParsedEvalCall[] {
+  const calls: ParsedEvalCall[] = []
+  for (const match of statement.matchAll(CALL_IDENT_RE)) {
+    const fnName = match[1]!
+    const matchStart = match.index ?? 0
+    const openIndex = statement.indexOf('(', matchStart + fnName.length)
+    if (openIndex < 0) continue
+    const closeIndex = findMatchingParen(statement, openIndex)
+    const fullArgs = statement.slice(openIndex + 1, closeIndex)
+    let prev = matchStart - 1
+    while (prev >= 0 && /\s/.test(statement[prev]!)) prev--
+    const receiver =
+      prev >= 0 && statement[prev] === '.' ? extractReceiverBeforeDot(statement, prev) : ''
+    calls.push({ fnName, receiver, args: splitCallArgs(fullArgs), fullArgs })
+  }
+  return calls
+}
+
+function isKeywordArg(arg: string): boolean {
+  return /^[A-Za-z_]\w*\s*=/.test(arg)
+}
+
+function keywordArgValue(args: readonly string[], key: string): string | undefined {
+  const re = new RegExp(`^${key}\\s*=\\s*(.+)$`, 's')
+  for (const arg of args) {
+    const m = re.exec(arg)
+    if (m?.[1]) return m[1].trim()
+  }
+  return undefined
+}
+
+function openCallIsWritable(args: readonly string[], isMethod: boolean): boolean {
+  const modeKwarg = keywordArgValue(args, 'mode')
+  if (modeKwarg !== undefined) return WRITABLE_MODE_LITERAL_RE.test(modeKwarg)
+  const modeIndex = isMethod ? 0 : 1
+  const modePositional = args[modeIndex]
+  return Boolean(
+    modePositional && !isKeywordArg(modePositional) && WRITABLE_MODE_LITERAL_RE.test(modePositional)
+  )
+}
+
+function openCallMutatesTarget(
+  call: ParsedEvalCall,
+  matchesTarget: (expr: string) => boolean
+): boolean {
+  if (call.receiver && openCallIsWritable(call.args, true) && matchesTarget(call.receiver)) {
+    return true
+  }
+  const targetArg = keywordArgValue(call.args, 'file') ?? call.args[0]
+  return Boolean(targetArg && openCallIsWritable(call.args, false) && matchesTarget(targetArg))
+}
+
+function callMutatesTarget(
+  call: ParsedEvalCall,
+  matchesTarget: (expr: string) => boolean
+): boolean {
+  const { fnName, receiver, args, fullArgs } = call
+  if (receiver && METHOD_WRITE_NAMES.has(fnName) && matchesTarget(receiver)) return true
+  if (fnName === 'open') return openCallMutatesTarget(call, matchesTarget)
+  if (COPY_DEST_WRITE_NAMES.has(fnName)) {
+    const destArg = keywordArgValue(args, 'dst') ?? args[1]
+    return Boolean(destArg && matchesTarget(destArg))
+  }
+  if (EITHER_ARG_WRITE_NAMES.has(fnName)) return matchesTarget(fullArgs)
+  return SINGLE_TARGET_WRITE_NAMES.has(fnName) && Boolean(args[0] && matchesTarget(args[0]))
+}
+
+function callReadsTarget(call: ParsedEvalCall, matchesTarget: (expr: string) => boolean): boolean {
+  const { fnName, receiver, fullArgs } = call
+  if (receiver && METHOD_READ_NAMES.has(fnName) && matchesTarget(receiver)) return true
+  if (CALL_READ_NAMES.has(fnName) && matchesTarget(fullArgs)) return true
+  return false
+}
+
+function hasWordReference(text: string, varName: string): boolean {
+  return new RegExp(`\\b${escapeRegExp(varName)}\\b`).test(text)
+}
+
 function assignedPathVariable(stmt: string): string | undefined {
   if (READ_ONLY_RESULT_RE.test(stmt)) return undefined
   return /^(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*=/.exec(stmt)?.[1]
 }
 
-const EVAL_READ_HINT_RE =
-  /\b(?:open|read_text|read_bytes|readFile(?:Sync)?|createReadStream|readlink(?:Sync)?|copyfile|copy2?|copyFile(?:Sync)?|load_source|getlines)\s*\(/
+function buildTargetMatcher(
+  candidate: string,
+  pathVars: ReadonlySet<string>
+): (expr: string) => boolean {
+  return (expr: string): boolean => {
+    if (statementReferencesPath(expr, candidate)) return true
+    for (const varName of pathVars) {
+      if (hasWordReference(expr, varName)) return true
+    }
+    return false
+  }
+}
 
-function statementReadsVariable(statement: string, varName: string): boolean {
-  const escaped = escapeRegExp(varName)
-  const methodRead = new RegExp(`\\b${escaped}\\.(?:read_text|read_bytes|open)\\s*\\(`)
-  if (methodRead.test(statement)) return true
-  const callRead = new RegExp(
-    `\\b(?:open|readFile(?:Sync)?|createReadStream|copyfile|copy2?|copyFile(?:Sync)?)\\s*\\(\\s*${escaped}\\b`
-  )
-  return callRead.test(statement)
+function trackAssignedPathAlias(
+  stmt: string,
+  matchesTarget: (expr: string) => boolean,
+  pathVars: Set<string>
+): void {
+  const assigned = assignedPathVariable(stmt)
+  if (!assigned) return
+  const eqIndex = stmt.indexOf('=')
+  if (eqIndex < 0) return
+  const rhs = stmt.slice(eqIndex + 1)
+  if (matchesTarget(rhs)) pathVars.add(assigned)
 }
 
 /**
@@ -530,42 +792,33 @@ function statementReadsVariable(statement: string, varName: string): boolean {
  */
 export function evalReadsPath(code: string, candidate: string): boolean {
   if (!EVAL_READ_HINT_RE.test(code)) return false
-  const statements = code
-    .split(/[\n;]+/)
-    .map((part) => part.trim())
-    .filter(Boolean)
   const pathVars = new Set<string>()
-  for (const stmt of statements) {
-    if (statementReferencesPath(stmt, candidate)) {
-      if (EVAL_READ_HINT_RE.test(stmt)) return true
-      const assigned = assignedPathVariable(stmt)
-      if (assigned) pathVars.add(assigned)
-      continue
+  const matchesTarget = buildTargetMatcher(candidate, pathVars)
+  for (const stmt of splitEvalStatements(code)) {
+    if (!matchesTarget(stmt)) continue
+    for (const call of parseEvalCalls(stmt)) {
+      if (callReadsTarget(call, matchesTarget)) return true
     }
-    for (const varName of pathVars) {
-      if (statementReadsVariable(stmt, varName)) return true
-    }
+    trackAssignedPathAlias(stmt, matchesTarget, pathVars)
   }
   return false
 }
 
+/**
+ * Target-scoped static check for whether `eval` code mutates `candidate` (directly, across
+ * multi-line calls, or via transitive path variables), avoiding false positives when copying
+ * from a read-only shared reference into the workspace.
+ */
 export function evalMutatesPath(code: string, candidate: string): boolean {
   if (!EVAL_WRITE_HINT_RE.test(code)) return false
-  const statements = code
-    .split(/[\n;]+/)
-    .map((part) => part.trim())
-    .filter(Boolean)
   const pathVars = new Set<string>()
-  for (const stmt of statements) {
-    if (statementReferencesPath(stmt, candidate)) {
-      if (EVAL_WRITE_HINT_RE.test(stmt)) return true
-      const assigned = assignedPathVariable(stmt)
-      if (assigned) pathVars.add(assigned)
-      continue
+  const matchesTarget = buildTargetMatcher(candidate, pathVars)
+  for (const stmt of splitEvalStatements(code)) {
+    if (!matchesTarget(stmt)) continue
+    for (const call of parseEvalCalls(stmt)) {
+      if (callMutatesTarget(call, matchesTarget)) return true
     }
-    for (const varName of pathVars) {
-      if (statementMutatesVariable(stmt, varName)) return true
-    }
+    trackAssignedPathAlias(stmt, matchesTarget, pathVars)
   }
   return false
 }
@@ -607,7 +860,16 @@ export function protectedEvalHomeTarget(input: {
 
 /** Best-effort static check for whether `eval` code contains filesystem mutation calls. */
 export function evalCodeLooksMutating(code: string): boolean {
-  return EVAL_WRITE_HINT_RE.test(code)
+  if (EVAL_WRITE_NON_OPEN_RE.test(code)) return true
+  if (!/\bopen\s*\(/.test(code)) return false
+  for (const stmt of splitEvalStatements(code)) {
+    for (const call of parseEvalCalls(stmt)) {
+      if (call.fnName === 'open' && openCallIsWritable(call.args, Boolean(call.receiver))) {
+        return true
+      }
+    }
+  }
+  return false
 }
 
 export function evalInputCode(input: Record<string, unknown>): string | undefined {

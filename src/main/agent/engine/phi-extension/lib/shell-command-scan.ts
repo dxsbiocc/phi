@@ -1,12 +1,13 @@
 import {
-  COMMAND_WRAPPERS,
   collectOperands,
   commandBasename,
+  evalCommandArgs,
   extractCommandSubstitutions,
   extractOptionTargets,
   parseSimpleCommand,
   splitShellPipelines,
-  unwrapCommandPrefix
+  unwrapCommandPrefix,
+  unwrapCommandPrefixWithMetadata
 } from './shell-command-parse'
 
 const SHELL_INTERPRETERS = new Set(['bash', 'sh', 'zsh', 'dash'])
@@ -315,20 +316,8 @@ function unwrapXargsCommand(words: string[]): string[] | undefined {
   return unwrapCommandPrefix(words.slice(i))
 }
 
-function dirChangeTargets(rawWords: string[], unwrapped: string[]): string[] {
-  const targets: string[] = []
-  for (let i = 0; i < rawWords.length; i++) {
-    const current = rawWords[i]
-    if (/^[A-Za-z_]\w*=/.test(current)) continue
-    const base = commandBasename(current)
-    if (base === 'env') {
-      targets.push(
-        ...extractOptionTargets(rawWords.slice(i + 1), new Set(['-C']), new Set(['--chdir']))
-      )
-      break
-    }
-    if (!COMMAND_WRAPPERS.has(base)) break
-  }
+function dirChangeTargets(unwrapped: string[], envChdirTargets: readonly string[]): string[] {
+  const targets: string[] = [...envChdirTargets]
   const name = commandBasename(unwrapped[0])
   if (name === 'cd' || name === 'pushd') {
     const target = collectOperands(unwrapped.slice(1))[0]
@@ -438,8 +427,9 @@ function withPositionalTaints(
 
 function matchStageDirect(input: {
   mode: 'write' | 'chdir'
-  rawWords: string[]
   unwrapped: string[]
+  timeOutputTargets: readonly string[]
+  envChdirTargets: readonly string[]
   outputRedirectionTargets: string[]
   pipelineTaintedTarget: string | undefined
   taintedVars: ReadonlyMap<string, string>
@@ -447,18 +437,21 @@ function matchStageDirect(input: {
 }): string | undefined {
   const {
     mode,
-    rawWords,
     unwrapped,
+    timeOutputTargets,
+    envChdirTargets,
     outputRedirectionTargets,
     pipelineTaintedTarget,
     taintedVars,
     isTarget
   } = input
   if (mode === 'chdir') {
-    return firstResolvedTarget(dirChangeTargets(rawWords, unwrapped), taintedVars, isTarget)
+    return firstResolvedTarget(dirChangeTargets(unwrapped, envChdirTargets), taintedVars, isTarget)
   }
   const redirected = firstResolvedTarget(outputRedirectionTargets, taintedVars, isTarget)
   if (redirected) return redirected
+  const wrapperWritten = firstResolvedTarget(timeOutputTargets, taintedVars, isTarget)
+  if (wrapperWritten) return wrapperWritten
   const mutated = firstResolvedTarget(mutatingCommandTargets(unwrapped), taintedVars, isTarget)
   if (mutated) return mutated
   const xargsCmd = unwrapXargsCommand(unwrapped)
@@ -482,11 +475,16 @@ function scanStage(input: {
   const { words: rawWords, outputRedirectionTargets } = parseSimpleCommand(stage)
   recordTargetAssignments(rawWords, isTarget, taintedVars)
 
-  const unwrapped = unwrapCommandPrefix(rawWords)
+  const {
+    commandWords: unwrapped,
+    timeOutputTargets,
+    envChdirTargets
+  } = unwrapCommandPrefixWithMetadata(rawWords)
   const direct = matchStageDirect({
     mode,
-    rawWords,
     unwrapped,
+    timeOutputTargets,
+    envChdirTargets,
     outputRedirectionTargets,
     pipelineTaintedTarget,
     taintedVars,
@@ -494,15 +492,12 @@ function scanStage(input: {
   })
   if (direct) return { match: direct }
 
-  if (commandBasename(unwrapped[0]) === 'eval' && unwrapped.length > 1) {
-    const evalMatch = scanCommand(
-      unwrapped.slice(1).join(' '),
-      mode,
-      isTarget,
-      depth + 1,
-      taintedVars
-    )
-    if (evalMatch) return { match: evalMatch }
+  if (commandBasename(unwrapped[0]) === 'eval') {
+    const evalArgs = evalCommandArgs(unwrapped.slice(1))
+    if (evalArgs.length > 0) {
+      const evalMatch = scanCommand(evalArgs.join(' '), mode, isTarget, depth + 1, taintedVars)
+      if (evalMatch) return { match: evalMatch }
+    }
   }
 
   const nested = findNestedShellInvocation(unwrapped)

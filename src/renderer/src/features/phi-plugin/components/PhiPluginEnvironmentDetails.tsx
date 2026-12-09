@@ -18,12 +18,14 @@ import { PhiPluginEnvironmentSummary } from './PhiPluginEnvironmentSummary'
 
 export type PhiPluginEnvironmentBusyState = {
   envId: string
+  ref?: string
   kind: 'build' | 'rebuild' | 'remove'
 }
 
 export type PhiPluginEnvironmentDetailsProps = {
   environments: readonly PhiPluginEnvironmentStatus[]
   busyEnvironment: PhiPluginEnvironmentBusyState | null
+  busyEnvironments?: readonly PhiPluginEnvironmentBusyState[]
   busyPluginId: string | null
   actionError: string | null
   onDismissError: () => void
@@ -68,7 +70,7 @@ function environmentScopeLabel(environment: PhiPluginEnvironmentStatus): string 
 
 type EnvironmentCardProps = Pick<
   PhiPluginEnvironmentDetailsProps,
-  'busyEnvironment' | 'busyPluginId' | 'onBuild' | 'onRebuild' | 'onRemove'
+  'busyEnvironment' | 'busyEnvironments' | 'busyPluginId' | 'onBuild' | 'onRebuild' | 'onRemove'
 > & { environment: PhiPluginEnvironmentStatus }
 
 type EnvironmentActionState = {
@@ -81,19 +83,32 @@ type EnvironmentActionState = {
 
 const BUILT_ENV_STATES = new Set<ManagedEnvironmentState>(['ready', 'failed', 'drifted'])
 
+function findMatchingBusyEnvironment(
+  environment: PhiPluginEnvironmentStatus,
+  busyEnvironment: PhiPluginEnvironmentBusyState | null,
+  busyEnvironments?: readonly PhiPluginEnvironmentBusyState[]
+): PhiPluginEnvironmentBusyState | undefined {
+  const candidates = busyEnvironments ?? (busyEnvironment ? [busyEnvironment] : [])
+  return candidates.find(
+    (entry) =>
+      (environment.envId !== undefined && entry.envId === environment.envId) ||
+      entry.envId === environment.ref ||
+      entry.ref === environment.ref
+  )
+}
+
 function environmentActionState(
   environment: PhiPluginEnvironmentStatus,
-  busyEnvironment: PhiPluginEnvironmentBusyState | null
+  busyEnvironment: PhiPluginEnvironmentBusyState | null,
+  busyEnvironments?: readonly PhiPluginEnvironmentBusyState[]
 ): EnvironmentActionState {
-  const actionBusy =
-    busyEnvironment !== null &&
-    (busyEnvironment.envId === environment.envId || busyEnvironment.envId === environment.ref)
-  const kind = actionBusy ? busyEnvironment?.kind : undefined
+  const matchedBusy = findMatchingBusyEnvironment(environment, busyEnvironment, busyEnvironments)
+  const kind = matchedBusy?.kind
   const removing = kind === 'remove'
   const building =
     environment.state === 'building' ||
     kind === 'rebuild' ||
-    (actionBusy && environment.state === 'absent')
+    (kind === 'build' && environment.state === 'absent')
   const hasBuiltEnv =
     environment.state !== undefined &&
     BUILT_ENV_STATES.has(environment.state) &&
@@ -232,8 +247,8 @@ function EnvironmentCardActions({
 }
 
 function EnvironmentCard(props: EnvironmentCardProps): React.JSX.Element {
-  const { environment, busyEnvironment } = props
-  const actionState = environmentActionState(environment, busyEnvironment)
+  const { environment, busyEnvironment, busyEnvironments } = props
+  const actionState = environmentActionState(environment, busyEnvironment, busyEnvironments)
   return (
     <Box
       data-phi-plugin-environment={environment.ref}

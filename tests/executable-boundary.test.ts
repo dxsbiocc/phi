@@ -571,3 +571,229 @@ test('approval dialog summary strips safe PHI_OWNER headers without allowing UI 
   assert.equal(resolveToolApproval(psReq.requestId, true, window.webContents), true)
   assert.equal(await pPs, undefined)
 })
+
+test('regression: blocks env -S, eval substitution, quoted nested paths, wrapper/builtin flags, and eval copy/read bypasses', () => {
+  const cwd = '/data/projects/demo'
+  const sharedRoot = '/data/shared-refs'
+  const agentDir = '/Users/me/.phi'
+  const condaPython = '/opt/conda/bin/python'
+  const sharedFa = `${sharedRoot}/hg38.fa`
+  const runtimePython = `${agentDir}/runtime/envs/bio/bin/python`
+
+  // #1: env -S / --split-string / combined -iS must not shift operands to command position or hide writes
+  for (const cmd of [
+    `env -S 'cat' ${condaPython}`,
+    `env -S 'rm -f' ${condaPython}`,
+    `env --split-string='cat' ${condaPython}`,
+    `env --split-string 'rm -f' ${condaPython}`,
+    `${condaPython} --version; env -iS 'cat ${condaPython}'`,
+    `env -vScat ${condaPython}`
+  ]) {
+    assert.equal(
+      projectToolBoundaryDecision(cwd, 'bash', { command: cmd }).allowed,
+      false,
+      `expected blocked: ${cmd}`
+    )
+  }
+  // Legitimate env -uSHELL (where S belongs to -u's value) and env -S 'FOO=1' still allow command position
+  assert.equal(
+    projectToolBoundaryDecision(cwd, 'bash', { command: `env -uSHELL ${condaPython} --version` })
+      .allowed,
+    true
+  )
+  assert.equal(
+    projectToolBoundaryDecision(cwd, 'bash', { command: `env -S 'FOO=1' ${condaPython} --version` })
+      .allowed,
+    true
+  )
+
+  // #2: eval substitution bypasses (mixed args, single-quoted, wrapped, split substitutions)
+  for (const cmd of [
+    `eval "$(echo cat)" ${condaPython}`,
+    `eval "$(echo rm)" ${condaPython}`,
+    `eval "$(echo cat) ${condaPython} $(echo hi)"`,
+    `${condaPython} --version; eval '$(cat ${condaPython} )'`,
+    `${condaPython} --version; builtin eval "$(cat ${condaPython} )"`
+  ]) {
+    assert.equal(
+      projectToolBoundaryDecision(cwd, 'bash', { command: cmd }).allowed,
+      false,
+      `expected blocked: ${cmd}`
+    )
+  }
+  // Legitimate conda hook eval remains allowed
+  assert.equal(
+    projectToolBoundaryDecision(cwd, 'bash', {
+      command: `eval "$(/opt/conda/bin/conda shell.bash hook)"`
+    }).allowed,
+    true
+  )
+
+  // #4: quoted outside-project paths inside $(), wrapped/prefixed bash -c, eval, env -S
+  for (const cmd of [
+    'echo "$(cat "/etc/passwd")"',
+    '$(cat "/etc/passwd")',
+    'X=$(cat "/etc/passwd")',
+    `env bash -c 'cat "/etc/passwd"'`,
+    `FOO=1 bash -c 'cat "/etc/passwd"'`,
+    `eval "cat '/etc/passwd'"`,
+    `env -S "cat '/etc/passwd'"`
+  ]) {
+    assert.equal(
+      projectToolBoundaryDecision(cwd, 'bash', { command: cmd }).allowed,
+      false,
+      `expected blocked: ${cmd}`
+    )
+  }
+
+  // #5: unscanned wrapper flags (including writable time --output= / -o), positional args, cmdWord, builtins, mixed RHS
+  for (const cmd of [
+    `${condaPython} --version; time --output=${condaPython} true`,
+    `${condaPython} --version; time -o${condaPython} true`,
+    `time --output=${sharedFa} true`,
+    `time -o${sharedFa} true`,
+    `${condaPython} --version; timeout "$(cat ${condaPython} )" true`,
+    `${condaPython} --version; $(cat ${condaPython} )`,
+    `${condaPython} --version; \`cat ${condaPython} \``,
+    `${condaPython} --version; [ -x "$(cat ${condaPython} )" ]`,
+    `${condaPython} --version; which "-$(cat ${condaPython} )"`,
+    `${condaPython} --version; export "-$(cat ${condaPython} )"`,
+    `${condaPython} --version; source "$(cat ${condaPython} )"`,
+    `${condaPython} --version; X="$(echo hi):${condaPython}"; cat "\${X#*:}"`
+  ]) {
+    assert.equal(
+      projectToolBoundaryDecision(cwd, 'bash', { command: cmd }, agentDir, [sharedRoot]).allowed,
+      false,
+      `expected blocked: ${cmd}`
+    )
+  }
+  // Legitimate command substitution assignment still works
+  assert.equal(
+    projectToolBoundaryDecision(cwd, 'bash', { command: `VER=$(${condaPython} --version)` })
+      .allowed,
+    true
+  )
+
+  // #6: evalMutatesPath catches copy/move/2nd-arg rename/replace/copyFileSync/open(mode=)
+  for (const code of [
+    `import shutil\ndst = "${sharedFa}"\nshutil.copy("evil.fa", dst)`,
+    `import shutil\ndst = "${sharedFa}"\nshutil.copy2("evil.fa", dst)`,
+    `import shutil\ndst = "${sharedFa}"\nshutil.move("evil.fa", dst)`,
+    `import os\ndst = "${runtimePython}"\nos.replace("evil.py", dst)`,
+    `import os\ndst = "${condaPython}"\nos.rename("evil.py", dst)`,
+    `fs.copyFileSync("evil", "${sharedFa}")`,
+    `open("${sharedFa}", mode="w").write("corrupted")`,
+    `p = "${sharedFa}"\nopen(mode="w", file=p).write("corrupted")`
+  ]) {
+    const decision = projectToolBoundaryDecision(cwd, 'eval', { code }, agentDir, [sharedRoot])
+    assert.equal(decision.allowed, false, `expected eval mutation blocked: ${code}`)
+  }
+  // Reading from a read-only shared reference via shutil.copy(src, local) remains allowed (direct & via var)
+  for (const code of [
+    `import shutil\nref = "${sharedFa}"\nshutil.copy(ref, "work/hg38.fa")`,
+    `import shutil\nshutil.copy("${sharedFa}", "work/hg38.fa")`,
+    `import shutil\nshutil.copy2("${sharedFa}", "work/hg38.fa")`,
+    `import shutil\nshutil.copyfile("${sharedFa}", "work/hg38.fa")`,
+    `fs.copyFileSync("${sharedFa}", "work/hg38.fa")`
+  ]) {
+    assert.equal(
+      projectToolBoundaryDecision(cwd, 'eval', { code }, agentDir, [sharedRoot]).allowed,
+      true,
+      `expected read-only copy allowed: ${code}`
+    )
+  }
+
+  // Adversarial follow-ups: env -S hiding time/chdir, >8 -S expansions, combined flags, eval --, attached short flags,
+  // key=path, double-quoted backticks, nested-paren eval calls, multi-line calls, and 2-hop aliasing
+  for (const cmd of [
+    `env -S "time -o ${sharedFa} true"`,
+    `env --split-string="time -o ${sharedFa} true"`,
+    `env -iS "time -o ${sharedFa} true"`,
+    `env -S "time -o${condaPython} true"`,
+    `env -S "-C ${sharedRoot} ls"`,
+    `env -S "--chdir=${sharedRoot} ls"`,
+    `env -S "" -S "" -S "" -S "" -S "" -S "" -S "" -S "" -S "rm -f" ${sharedFa}`,
+    `env -S "" -S "" -S "" -S "" -S "" -S "" -S "" -S "" -S 'cat "/etc/passwd"'`,
+    `env -iu PATH rm -f ${sharedFa}`,
+    `env -iC ${sharedRoot} ls`,
+    `time -ao ${sharedFa} true`,
+    `time -ao${sharedFa} true`,
+    `eval -- rm -f ${sharedFa}`,
+    `bash -c 'eval -- rm -f ${sharedFa}'`,
+    `eval -- 'bash -c "cat \\"/etc/passwd\\""'`,
+    `eval -- 'eval "cat \\"/etc/passwd\\""'`,
+    'time -o/etc/passwd true',
+    'time -o"/etc/passwd" true',
+    'env -C"/etc" ls',
+    'env -S "-C/etc ls"',
+    'curl -o"/etc/passwd" https://example.com',
+    'grep -f"/etc/passwd" file',
+    'tar -C"/etc" -xf archive.tar',
+    'git -C"/etc" status',
+    `dd of=''"/etc/passwd"`,
+    'eval "curl --output=\\"/etc/passwd\\" http://example.com"',
+    'eval "export VAR=\\"/etc/passwd\\"; cat \\"\\$VAR\\""',
+    'bash -c "export VAR=\\"/etc/passwd\\"; cat \\"\\$VAR\\""',
+    'echo "`cat \\"/etc/passwd\\"`"'
+  ]) {
+    assert.equal(
+      projectToolBoundaryDecision(cwd, 'bash', { command: cmd }, agentDir, [sharedRoot]).allowed,
+      false,
+      `expected adversarial bash blocked: ${cmd}`
+    )
+  }
+  // eval -- with safe executable remains allowed
+  assert.equal(
+    projectToolBoundaryDecision(cwd, 'bash', { command: `eval -- ${condaPython} --version` })
+      .allowed,
+    true
+  )
+  // subprocess.run with executable var + unrelated local open() remains allowed
+  assert.equal(
+    projectToolBoundaryDecision(cwd, 'eval', {
+      code: `import subprocess\npy = "${condaPython}"\nsubprocess.run([py, "script.py"], stdin=open("input.txt"))`
+    }).allowed,
+    true
+  )
+  // Adversarial eval mutations & reads: nested parens, kwarg order, Path.open("w"), multi-line, 2-hop aliases
+  for (const code of [
+    `import shutil\ndst = "${sharedFa}"\nshutil.copy(str("evil.fa"), dst)`,
+    `import shutil\ndst = "${sharedFa}"\nshutil.copy(dst=dst, src="evil.fa")`,
+    `import os\ndst = "${sharedFa}"\nos.replace(str("evil"), dst)`,
+    `import shutil\ndst = "${sharedFa}"\nshutil.move(str("evil"), dst)`,
+    `dst = "${sharedFa}"\nopen(str(dst), "w").write("pwned")`,
+    `open(str("${sharedFa}"), "w").write("pwned")`,
+    `from pathlib import Path\nPath("${sharedFa}").open("w").write("pwned")`,
+    `from pathlib import Path\ndst = "${sharedFa}"\nPath(dst).open("w").write("pwned")`,
+    `import io\ndst = "${sharedFa}"\nio.open(dst, "w").write("pwned")`,
+    `import shutil\nshutil.copy(\n  "evil.fa",\n  "${sharedFa}"\n)`,
+    `print(open(\n  "${condaPython}"\n).read())`,
+    `from pathlib import Path\np = "${sharedFa}"\nq = Path(p)\nq.write_text("pwned")`,
+    `from pathlib import Path\np = "${condaPython}"\nq = Path(p)\nprint(q.read_text())`
+  ]) {
+    assert.equal(
+      projectToolBoundaryDecision(cwd, 'eval', { code }, agentDir, [sharedRoot]).allowed,
+      false,
+      `expected adversarial eval blocked: ${code}`
+    )
+  }
+
+  // #7: evalReadsPath catches Path(p).read_text(), open(str(p)), os.readlink(p), linecache.getlines(p)
+  for (const code of [
+    `from pathlib import Path\np = '${condaPython}'\nprint(Path(p).read_text())`,
+    `import os\np = '${condaPython}'\nprint(os.readlink(p))`,
+    `p = '${condaPython}'\nprint(open(str(p)).read())`,
+    `import linecache\np = '${condaPython}'\nprint(linecache.getlines(p))`
+  ]) {
+    assert.equal(
+      projectToolBoundaryDecision(cwd, 'eval', { code }).allowed,
+      false,
+      `expected eval read blocked: ${code}`
+    )
+  }
+
+  // #8: Homebrew versioned @formula keg-only paths
+  assert.equal(isSystemExecutablePath('/opt/homebrew/opt/python@3.12/bin/python3'), true)
+  assert.equal(isSystemExecutablePath('/opt/homebrew/opt/openjdk@17/bin/java'), true)
+  assert.equal(isSystemExecutablePath('/usr/local/opt/python@3.11/bin/python3'), true)
+})

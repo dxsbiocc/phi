@@ -1428,10 +1428,48 @@ test('adversarial fixes: probe timeout/unconfirmed error, chunked streams, langu
   )
   assert.equal(
     resolveIntrospectionLanguage({
+      kernelLanguage: 'other',
+      kernelRawLanguage: 'julia',
+      kernelName: 'julia-1.10',
+      documentMetadata: {
+        kernelspec: { language: 'python', name: 'python3' },
+        language_info: { name: 'python' }
+      }
+    }),
+    null
+  )
+  assert.equal(
+    resolveIntrospectionLanguage({
+      kernelName: 'ir',
+      documentMetadata: {
+        kernelspec: { language: 'python', name: 'python3' },
+        language_info: { name: 'python' }
+      }
+    }),
+    'r'
+  )
+  assert.equal(
+    resolveIntrospectionLanguage({
+      kernelLanguage: 'other',
+      kernelRawLanguage: 'unknown',
+      kernelName: 'custom-conda-env',
+      documentMetadata: { kernelspec: { language: 'python' } }
+    }),
+    'python'
+  )
+  assert.equal(
+    resolveIntrospectionLanguage({
       kernelName: 'custom-r',
       documentMetadata: { kernelspec: { language: 'R' } }
     }),
     'r'
+  )
+  assert.equal(
+    resolveIntrospectionLanguage({
+      kernelLanguage: 'julia',
+      documentMetadata: { kernelspec: { language: 'python' } }
+    }),
+    null
   )
   assert.equal(resolveIntrospectionLanguage({}), 'python')
 

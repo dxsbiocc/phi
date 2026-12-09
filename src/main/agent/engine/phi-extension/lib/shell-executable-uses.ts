@@ -8,9 +8,13 @@ import {
 import {
   COMMAND_WRAPPERS,
   commandBasename,
+  evalCommandArgs,
   extractCommandSubstitutions,
+  extractEnvSplitString,
   parseSimpleCommand,
-  splitShellPipelines
+  shortOptionConsumesNextArg,
+  splitShellPipelines,
+  stripCommandSubstitutions
 } from './shell-command-parse'
 
 const SHELL_KEYWORDS = new Set(['if', 'then', 'elif', 'else', 'do', 'while', 'until', '!', '{'])
@@ -94,6 +98,8 @@ function taintEmbeddedPathsInText(text: string, state: MutableShellUseState): vo
     const varName = match[1] ?? match[2]
     if (varName) taintVarByName(varName, state)
   }
+  const attachedFlagPath = /^-[A-Za-z]+(\/[^\s'"<>|;&`)]+)$/.exec(text)
+  if (attachedFlagPath?.[1]) addPathVariant(state.disallowedUsePaths, attachedFlagPath[1])
   for (const match of text.matchAll(EMBEDDED_POSIX_PATH_RE)) {
     if (match[1]) addPathVariant(state.disallowedUsePaths, match[1])
   }
@@ -143,7 +149,7 @@ function recordComplexAssignmentRhs(
   for (const nested of extractCommandSubstitutions(value)) {
     scanCommandExecutableUses(nested, state, depth + 1, false)
   }
-  if (!value.includes('$(') && !value.includes('`')) taintEmbeddedPathsInText(value, state)
+  taintEmbeddedPathsInText(stripCommandSubstitutions(value), state)
 }
 
 function recordAssignmentWord(
@@ -206,28 +212,78 @@ function parseCommandProbeOperands(args: string[]): string[] | undefined {
   return isProbe ? args.slice(i) : undefined
 }
 
-function tryConsumeEnvSpecialArg(
-  words: string[],
-  index: number,
-  state: MutableShellUseState,
-  depth: number,
-  taintAll: boolean
-): number {
-  const arg = words[index]!
-  if (recordAssignmentWord(arg, state, depth, { persistToParent: false, taintAll })) return 1
-  if (arg === '-S' || arg === '--split-string') {
-    if (words[index + 1]) scanCommandExecutableUses(words[index + 1]!, state, depth + 1, taintAll)
-    return 2
+function expandEnvSplitWords(params: {
+  readonly payload: string
+  readonly trailingWords: readonly string[]
+  readonly state: MutableShellUseState
+  readonly depth: number
+  readonly splitCount: number
+}): { readonly words: string[]; readonly aborted: boolean } {
+  const { payload, trailingWords, state, depth, splitCount } = params
+  if (splitCount >= MAX_SHELL_SCAN_DEPTH) {
+    state.depthExceeded = true
+    for (const word of trailingWords) recordDisallowedArgWord(word, state, depth)
+    return { words: [], aborted: true }
   }
-  if (arg.startsWith('--split-string=')) {
-    scanCommandExecutableUses(arg.slice('--split-string='.length), state, depth + 1, taintAll)
-    return 1
+  const parsed = parseSimpleCommand(payload)
+  for (const redir of parsed.outputRedirectionTargets) recordDisallowedArgWord(redir, state, depth)
+  for (const redir of parsed.inputRedirectionTargets) recordDisallowedArgWord(redir, state, depth)
+  if (parsed.words.length === 0 && payload.trim().length > 0) {
+    for (const word of trailingWords) recordDisallowedArgWord(word, state, depth)
+    return { words: [], aborted: true }
   }
-  return 0
+  return { words: [...parsed.words, ...trailingWords], aborted: false }
 }
 
 function isTasksetCpuListFlag(arg: string): boolean {
   return arg === '-c' || arg === '--cpu-list' || arg.startsWith('--cpu-list=')
+}
+
+function tryStepEnvOption(params: {
+  readonly currentWords: string[]
+  readonly index: number
+  readonly state: MutableShellUseState
+  readonly depth: number
+  readonly taintAll: boolean
+  readonly splitCount: number
+}):
+  | { readonly kind: 'next'; readonly nextIndex: number }
+  | { readonly kind: 'splice'; readonly words: string[]; readonly aborted: boolean }
+  | undefined {
+  const { currentWords, index, state, depth, taintAll, splitCount } = params
+  const arg = currentWords[index]!
+  if (recordAssignmentWord(arg, state, depth, { persistToParent: false, taintAll })) {
+    return { kind: 'next', nextIndex: index + 1 }
+  }
+  const splitSpec = extractEnvSplitString(currentWords, index)
+  if (!splitSpec) return undefined
+  const expanded = expandEnvSplitWords({
+    payload: splitSpec.payload,
+    trailingWords: currentWords.slice(splitSpec.nextIndex),
+    state,
+    depth,
+    splitCount
+  })
+  return { kind: 'splice', words: expanded.words, aborted: expanded.aborted }
+}
+
+function consumeWrapperFlagToken(params: {
+  readonly currentWords: readonly string[]
+  readonly index: number
+  readonly valueFlags: Set<string> | undefined
+  readonly state: MutableShellUseState
+  readonly depth: number
+}): number {
+  const { currentWords, index, valueFlags, state, depth } = params
+  const arg = currentWords[index]!
+  recordDisallowedArgWord(arg, state, depth)
+  const consumesNext = Boolean(valueFlags?.has(arg) || shortOptionConsumesNextArg(arg, valueFlags))
+  let next = index + 1
+  if (consumesNext && next < currentWords.length) {
+    recordDisallowedArgWord(currentWords[next]!, state, depth)
+    next++
+  }
+  return next
 }
 
 function scanWrapperOptions(params: {
@@ -237,28 +293,35 @@ function scanWrapperOptions(params: {
   readonly state: MutableShellUseState
   readonly depth: number
   readonly taintAll: boolean
-}): { readonly nextIndex: number; readonly sawTasksetListFlag: boolean } {
-  const { base, words, valueFlags, state, depth, taintAll } = params
+}): { readonly remainingWords: string[]; readonly sawTasksetListFlag: boolean } {
+  const { base, valueFlags, state, depth, taintAll } = params
+  let currentWords = params.words
   let i = 1
+  let splitCount = 0
   let sawTasksetListFlag = false
-  while (i < words.length) {
-    const arg = words[i]!
-    if (arg === '--') return { nextIndex: i + 1, sawTasksetListFlag }
-    const envConsumed =
-      base === 'env' ? tryConsumeEnvSpecialArg(words, i, state, depth, taintAll) : 0
-    if (envConsumed > 0) {
-      i += envConsumed
+  while (i < currentWords.length) {
+    const arg = currentWords[i]!
+    if (arg === '--') return { remainingWords: currentWords.slice(i + 1), sawTasksetListFlag }
+    const envStep =
+      base === 'env'
+        ? tryStepEnvOption({ currentWords, index: i, state, depth, taintAll, splitCount })
+        : undefined
+    if (envStep?.kind === 'next') {
+      i = envStep.nextIndex
+      continue
+    }
+    if (envStep?.kind === 'splice') {
+      if (envStep.aborted) return { remainingWords: [], sawTasksetListFlag }
+      currentWords = envStep.words
+      i = 0
+      splitCount++
       continue
     }
     if (!arg.startsWith('-') || arg === '-') break
     if (base === 'taskset' && isTasksetCpuListFlag(arg)) sawTasksetListFlag = true
-    i++
-    if (valueFlags?.has(arg) && i < words.length) {
-      recordDisallowedArgWord(words[i]!, state, depth)
-      i++
-    }
+    i = consumeWrapperFlagToken({ currentWords, index: i, valueFlags, state, depth })
   }
-  return { nextIndex: i, sawTasksetListFlag }
+  return { remainingWords: currentWords.slice(i), sawTasksetListFlag }
 }
 
 function consumeSingleWrapper(
@@ -276,7 +339,7 @@ function consumeSingleWrapper(
   if (wrapperCmd) {
     addPathVariant(taintAll ? state.disallowedUsePaths : state.invokedPaths, wrapperCmd)
   }
-  const { nextIndex, sawTasksetListFlag } = scanWrapperOptions({
+  const { remainingWords, sawTasksetListFlag } = scanWrapperOptions({
     base,
     words,
     valueFlags: WRAPPER_VALUE_FLAGS[base],
@@ -285,8 +348,11 @@ function consumeSingleWrapper(
     taintAll
   })
   const needsPositional = base === 'timeout' || (base === 'taskset' && !sawTasksetListFlag)
-  const cmdStart = needsPositional && nextIndex < words.length ? nextIndex + 1 : nextIndex
-  return words.slice(cmdStart)
+  if (needsPositional && remainingWords.length > 0) {
+    recordDisallowedArgWord(remainingWords[0]!, state, depth)
+    return remainingWords.slice(1)
+  }
+  return remainingWords
 }
 
 function unwrapAllCommandWrappers(
@@ -352,7 +418,10 @@ function handleDeclarationBuiltin(
   taintAll: boolean
 ): void {
   for (const arg of args) {
-    if (arg.startsWith('-')) continue
+    if (arg.startsWith('-')) {
+      recordDisallowedArgWord(arg, state, depth)
+      continue
+    }
     if (!recordAssignmentWord(arg, state, depth, { persistToParent: !taintAll, taintAll })) {
       recordDisallowedArgWord(arg, state, depth)
     }
@@ -392,6 +461,7 @@ function handleSourceBuiltin(
   if (targetIndex >= 0) {
     const resolvedTarget = resolvePathOrAssignedVar(args[targetIndex]!, state)
     if (resolvedTarget) recordSourceTarget(resolvedTarget, state, taintAll)
+    else recordDisallowedArgWord(args[targetIndex]!, state, depth)
   }
   for (let i = 0; i < args.length; i++) {
     if (i !== targetIndex) recordDisallowedArgWord(args[i]!, state, depth)
@@ -407,13 +477,16 @@ function recordTestBuiltinPaths(
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!
     if (TEST_FILE_FLAGS.has(arg) && i + 1 < args.length) {
-      const target = resolvePathOrAssignedVar(args[++i]!, state)
+      const operand = args[++i]!
+      const target = resolvePathOrAssignedVar(operand, state)
       if (target) {
         addPathVariant(taintAll ? state.disallowedUsePaths : state.invokedPaths, target)
+      } else {
+        recordDisallowedArgWord(operand, state, depth)
       }
       continue
     }
-    if (arg !== ']' && arg !== ']]' && !arg.startsWith('-')) {
+    if (arg !== ']' && arg !== ']]') {
       recordDisallowedArgWord(arg, state, depth)
     }
   }
@@ -426,14 +499,23 @@ function handleProbeCommand(
   depth: number,
   taintProbe: boolean
 ): boolean {
-  const probeTargets = PROBE_COMMANDS.has(base)
-    ? args.filter((arg) => !arg.startsWith('-'))
-    : base === 'command'
-      ? parseCommandProbeOperands(args)
-      : undefined
-  if (probeTargets) {
+  if (PROBE_COMMANDS.has(base)) {
     const dest = taintProbe ? state.disallowedUsePaths : state.invokedPaths
-    for (const arg of probeTargets) {
+    for (const arg of args) {
+      if (arg.startsWith('-')) {
+        recordDisallowedArgWord(arg, state, depth)
+        continue
+      }
+      const resolved = resolvePathOrAssignedVar(arg, state)
+      if (resolved) addPathVariant(dest, resolved)
+      else recordDisallowedArgWord(arg, state, depth)
+    }
+    return true
+  }
+  const commandTargets = base === 'command' ? parseCommandProbeOperands(args) : undefined
+  if (commandTargets) {
+    const dest = taintProbe ? state.disallowedUsePaths : state.invokedPaths
+    for (const arg of commandTargets) {
       const resolved = resolvePathOrAssignedVar(arg, state)
       if (resolved) addPathVariant(dest, resolved)
       else recordDisallowedArgWord(arg, state, depth)
@@ -449,10 +531,30 @@ function handleProbeCommand(
 
 function isPureSubstitutionArg(arg: string): boolean {
   const trimmed = arg.trim()
-  return (
-    (trimmed.startsWith('$(') && trimmed.endsWith(')')) ||
-    (trimmed.startsWith('`') && trimmed.endsWith('`'))
-  )
+  const subs = extractCommandSubstitutions(trimmed)
+  if (subs.length !== 1) return false
+  return trimmed === `$(${subs[0]!})` || trimmed === `\`${subs[0]!}\``
+}
+
+function handleEvalBuiltin(
+  rawArgs: string[],
+  state: MutableShellUseState,
+  depth: number,
+  taintAll: boolean
+): void {
+  const args = evalCommandArgs(rawArgs)
+  if (args.length === 0) return
+  if (args.length === 1 && isPureSubstitutionArg(args[0]!)) {
+    for (const nested of extractCommandSubstitutions(args[0]!)) {
+      scanCommandExecutableUses(nested, state, depth + 1, taintAll)
+    }
+    return
+  }
+  if (args.some((arg) => arg.includes('$(') || arg.includes('`'))) {
+    for (const arg of args) recordDisallowedArgWord(arg, state, depth)
+    return
+  }
+  scanCommandExecutableUses(args.join(' '), state, depth + 1, taintAll)
 }
 
 function scanUnwrappedCommand(
@@ -468,6 +570,8 @@ function scanUnwrappedCommand(
   const resolvedCmd = resolvePathOrAssignedVar(cmdWord, state)
   if (resolvedCmd) {
     addPathVariant(options.taintAll ? state.disallowedUsePaths : state.invokedPaths, resolvedCmd)
+  } else {
+    recordDisallowedArgWord(cmdWord, state, depth)
   }
 
   if (SOURCE_BUILTINS.has(cmdBase)) {
@@ -480,10 +584,7 @@ function scanUnwrappedCommand(
     return
   }
   if (cmdBase === 'eval') {
-    const literalArgs = args.filter((arg) => !isPureSubstitutionArg(arg))
-    if (literalArgs.length > 0) {
-      scanCommandExecutableUses(literalArgs.join(' '), state, depth + 1, options.taintAll)
-    }
+    handleEvalBuiltin(args, state, depth, options.taintAll)
     return
   }
 
@@ -539,12 +640,6 @@ function scanStageExecutableUses(
   ) {
     return
   }
-  if (firstBase === 'eval') {
-    for (const nested of extractCommandSubstitutions(stage)) {
-      scanCommandExecutableUses(nested, state, depth + 1, options.taintAll)
-    }
-  }
-
   const unwrapped = unwrapAllCommandWrappers(rawCommand, state, depth, options.taintAll)
   if (unwrapped.length > 0) scanUnwrappedCommand(unwrapped, state, depth, options)
 }

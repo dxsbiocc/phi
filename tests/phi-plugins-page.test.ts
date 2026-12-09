@@ -11,6 +11,7 @@ import type { ManagedEnvironmentEntry } from '../src/shared/environmentTypes'
 import type { PackageUpdateView } from '../src/shared/packageManagerTypes'
 import type { PhiPluginProblemView } from '../src/shared/phiPluginTypes'
 import { EnvironmentBuildConfirmDialog } from '../src/renderer/src/components/EnvironmentBuildConfirmDialog'
+import { PhiPluginEnvironmentDetails } from '../src/renderer/src/features/phi-plugin/components/PhiPluginEnvironmentDetails'
 import { cacheResourceIconFixture } from './helpers/resourceIconFixture'
 import PhiPluginsView, {
   PhiPluginCatalogContent,
@@ -1104,4 +1105,67 @@ test('plugin selection uses resource tabs, preserves sidebar visibility, and uni
   assert.match(detailSource, /onClick=\{\(\) => setPendingUninstall\(plugin\)\}/)
   assert.match(detailSource, /open=\{pendingUninstall !== null\}/)
   assert.match(detailSource, /pluginCopy.confirmUninstall/)
+})
+
+test('plugin environment remove state does not flicker as building and detail dialogs scope busy flags', () => {
+  const removingAbsentMarkup = themed(
+    createElement(PhiPluginEnvironmentDetails, {
+      environments: [
+        pluginEnvironmentStatus({
+          envId: 'env-1',
+          state: 'absent'
+        })
+      ],
+      busyEnvironment: { envId: 'env-1', kind: 'remove' },
+      busyPluginId: null,
+      actionError: null,
+      onDismissError: () => undefined,
+      onBuild: () => undefined,
+      onRebuild: () => undefined,
+      onRemove: () => undefined
+    })
+  )
+  assert.doesNotMatch(removingAbsentMarkup, /Starting environment build/)
+  assert.doesNotMatch(removingAbsentMarkup, />Building</)
+
+  // Absent env keeps building state during refresh window even after envId updates before refresh finishes
+  const absentRefMatchMarkup = themed(
+    createElement(PhiPluginEnvironmentDetails, {
+      environments: [
+        pluginEnvironmentStatus({
+          envId: undefined,
+          ref: 'plugin:demo',
+          state: 'absent'
+        })
+      ],
+      busyEnvironment: null,
+      busyEnvironments: [{ envId: 'env-created-1', ref: 'plugin:demo', kind: 'build' }],
+      busyPluginId: null,
+      actionError: null,
+      onDismissError: () => undefined,
+      onBuild: () => undefined,
+      onRebuild: () => undefined,
+      onRemove: () => undefined
+    })
+  )
+  assert.match(absentRefMatchMarkup, />Building</)
+
+  const detailSource = readFileSync(
+    'src/renderer/src/features/phi-plugin/components/PhiPluginDetail.tsx',
+    'utf8'
+  )
+  const confirmBuildBlock = detailSource.slice(
+    detailSource.indexOf('async function confirmBuild()'),
+    detailSource.indexOf('async function rebuildEnvironment(')
+  )
+  assert.match(
+    confirmBuildBlock,
+    /finally\s*\{\s*setBusyEnvironments\(\(list\) => list\.filter\(\(entry\) => entry\.token !== token\)\)\s*\}/
+  )
+  assert.match(detailSource, /working=\{isBuildingPending\}/)
+  assert.match(
+    detailSource,
+    /onClose=\{isRemovingPending \? undefined : \(\) => setPendingRemove\(null\)\}/
+  )
+  assert.match(detailSource, /disabled=\{isRemovingPending\}/)
 })

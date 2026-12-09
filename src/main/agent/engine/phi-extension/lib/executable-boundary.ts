@@ -9,7 +9,7 @@ const USER_WRITABLE_SYSTEM_PREFIXES = ['/usr/local/bin', '/opt/homebrew/bin']
 
 // Standard system and scientific software bin trees (depth-1 child binary or bin dir itself).
 const SYSTEM_SOFTWARE_BIN_PATTERNS: readonly RegExp[] = [
-  /^\/(?:opt|usr\/local)\/[A-Za-z0-9._+-]+(?:\/(?:envs\/[A-Za-z0-9._+-]+|opt\/[A-Za-z0-9._+-]+|[A-Za-z0-9._+-]+))?\/(?:bin|sbin|condabin)(?:\/[^/]+)?$/,
+  /^\/(?:opt|usr\/local)\/[A-Za-z0-9._+-]+(?:\/(?:envs\/[A-Za-z0-9._+-]+|opt\/[A-Za-z0-9._@+-]+|[A-Za-z0-9._@+-]+))?\/(?:bin|sbin|condabin)(?:\/[^/]+)?$/,
   /^\/(?:opt\/homebrew|usr\/local)\/(?:Caskroom|Cellar)\/[A-Za-z0-9._@+-]+\/[A-Za-z0-9._+-]+(?:\/envs\/[A-Za-z0-9._+-]+)?\/(?:bin|sbin|condabin)(?:\/[^/]+)?$/,
   /^\/Library\/Frameworks\/R\.framework(?:\/Versions\/[A-Za-z0-9._+-]+)?\/Resources\/bin(?:\/[^/]+)?$/
 ]

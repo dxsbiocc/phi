@@ -33,28 +33,58 @@ function classifyLanguageToken(token: string | undefined): 'python' | 'r' | 'oth
   return 'other'
 }
 
+function isExplicitUnsupportedLanguage(
+  token: string | undefined,
+  ignoreTokens: ReadonlySet<string>
+): boolean {
+  const normalized = token?.trim().toLocaleLowerCase()
+  if (!normalized || ignoreTokens.has(normalized)) return false
+  return classifyLanguageToken(normalized) === 'other'
+}
+
+const RAW_LANGUAGE_UNKNOWN = new Set(['unknown'])
+const KERNEL_LANGUAGE_GENERIC = new Set(['unknown', 'other'])
+
+function resolveCandidateList(candidates: readonly (string | undefined)[]): {
+  matched?: 'python' | 'r'
+  sawOther: boolean
+} {
+  let sawOther = false
+  for (const candidate of candidates) {
+    const kind = classifyLanguageToken(candidate)
+    if (kind === 'python' || kind === 'r') return { matched: kind, sawOther }
+    if (kind === 'other') sawOther = true
+  }
+  return { sawOther }
+}
+
 export function resolveIntrospectionLanguage(input: {
   kernelLanguage?: string
   kernelRawLanguage?: string
   kernelName?: string
   documentMetadata?: Record<string, unknown>
 }): 'python' | 'r' | null {
-  const kernelspec = jsonObject(input.documentMetadata?.kernelspec)
-  const languageInfo = jsonObject(input.documentMetadata?.language_info)
-  const candidates = [
+  if (
+    isExplicitUnsupportedLanguage(input.kernelRawLanguage, RAW_LANGUAGE_UNKNOWN) ||
+    isExplicitUnsupportedLanguage(input.kernelLanguage, KERNEL_LANGUAGE_GENERIC)
+  ) {
+    return null
+  }
+  const live = resolveCandidateList([
     input.kernelLanguage,
     input.kernelRawLanguage,
-    stringValue(kernelspec?.language),
-    stringValue(languageInfo?.name),
     input.kernelName
-  ]
-  let sawOther = false
-  for (const candidate of candidates) {
-    const kind = classifyLanguageToken(candidate)
-    if (kind === 'python' || kind === 'r') return kind
-    if (kind === 'other') sawOther = true
-  }
-  return sawOther ? null : 'python'
+  ])
+  if (live.matched) return live.matched
+
+  const kernelspec = jsonObject(input.documentMetadata?.kernelspec)
+  const languageInfo = jsonObject(input.documentMetadata?.language_info)
+  const metadata = resolveCandidateList([
+    stringValue(kernelspec?.language),
+    stringValue(languageInfo?.name)
+  ])
+  if (metadata.matched) return metadata.matched
+  return live.sawOther || metadata.sawOther ? null : 'python'
 }
 
 function isRNotebookLanguage(language: string | undefined): boolean {
