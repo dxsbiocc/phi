@@ -3100,6 +3100,7 @@ async function harness(
       writeApprovalDigest: fakeWriteApprovalDigest,
       editApprovalDigest: fakeEditApprovalDigest,
       cancelToolApprovals: (): unknown[] => [],
+      hasPendingToolApprovals: (): boolean => false,
       requestToolApproval: async (): Promise<'cancelled'> => 'cancelled',
       resolveToolApproval: (requestId: string, approved: boolean, responder: unknown): boolean => {
         const trusted = responder === Window.getAllWindows()[0]?.webContents
@@ -3117,7 +3118,8 @@ async function harness(
     },
     './agent/user-interaction': {
       canRequestAgentUserInteraction: (): boolean => true,
-      cancelAgentUserInteractions: noop,
+      cancelAgentUserInteractions: (): unknown[] => [],
+      hasPendingAgentUserInteractions: (): boolean => false,
       resolveAgentUserInteraction: (
         requestId: string,
         response: unknown,
@@ -4900,6 +4902,7 @@ async function harness(
     './session-runtime/session-origins',
     './session-runtime/session-resolution',
     './session-runtime/session-cleanup',
+    './session-runtime/session-invalidation-guards',
     './session-runtime/session-switching',
     './session-runtime/session-control-target',
     './session-runtime/prompt-run-stop',

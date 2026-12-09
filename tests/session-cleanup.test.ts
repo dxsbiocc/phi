@@ -102,6 +102,51 @@ test('abortAndDisposeSession always aborts before disposal and preserves approva
   assert.deepEqual(log, ['abort:preserve', 'session.dispose', 'abort:cancel', 'session.dispose'])
 })
 
+test('cleanupSessionRecord with abort=false disposes without calling controller or session abort', async () => {
+  const log: string[] = []
+  const session: TestSession = {
+    sessionFile: '/idle.jsonl',
+    abort: async () => {
+      log.push('abort')
+    },
+    dispose: async () => {
+      log.push('dispose')
+    }
+  }
+  const cleanup = createSessionCleanup({
+    lifecycles: {
+      ...inertLifecycles(),
+      abortControllerFor: () => ({
+        signal: new AbortController().signal,
+        abort: () => {
+          log.push('controller.abort')
+        }
+      }),
+      deleteAbortController: () => log.push('controller.delete')
+    },
+    sessions: {
+      abortSession: async () => {
+        log.push('sessions.abort')
+      },
+      abortSessionWithoutCancellingApprovals: async () => {
+        log.push('sessions.abortPreserve')
+      }
+    },
+    errors: inertErrors()
+  })
+
+  await cleanup.cleanupSessionRecord(
+    {
+      generation: 1,
+      snapshot: { path: '/idle.jsonl', cwd: '/work', permissionMode: 'auto' },
+      promise: Promise.resolve({ session })
+    },
+    { cancelApprovals: false, abort: false }
+  )
+
+  assert.deepEqual(log, ['dispose', 'controller.delete'])
+})
+
 interface TestSession {
   sessionFile?: string
   abort(): Promise<void>

@@ -16,6 +16,8 @@ import type {
   WorkerSessionState,
   RuntimeModel,
   RuntimeSelectionControl,
+  SessionResourceReloadInput,
+  SessionResourceReloadOutcome,
   ThinkingLevel
 } from './types'
 import type { RuntimeAutoCompactionReceipt } from './types'
@@ -73,6 +75,8 @@ export type ToolPolicySetOutcome = {
 
 export interface RoutedSessionDriver {
   hasActiveAgentRuns?(): boolean
+  hasActiveAsyncWork?(): Promise<boolean>
+  reloadResourcesInPlace?(input?: SessionResourceReloadInput): Promise<SessionResourceReloadOutcome>
   readonly agentRuns?: {
     start?(params: {
       agent?: string
@@ -467,6 +471,28 @@ export class SessionRoutingEngine implements PhiEngine {
       const owner = this.owned(id)
       if (!owner || owner.retired) return false
       return owner.driver ? (owner.driver.hasActiveAgentRuns?.() ?? false) : !!owner.pending
+    },
+    hasActiveAsyncWork: async (id) => {
+      const matching = [...this.owners.entries()].filter(
+        ([ownerId, owner]) => !owner.retired && (ownerId === id || owner.phiSessionId === id)
+      )
+      for (const [, owner] of matching) {
+        if (owner.pending && !owner.driver) return true
+        if (owner.driver && (await owner.driver.hasActiveAsyncWork?.()) === true) return true
+      }
+      if (this.auxiliarySessions.has(id) && this.legacy.sessions.hasActiveAsyncWork) {
+        return this.legacy.sessions.hasActiveAsyncWork(id)
+      }
+      return false
+    },
+    reloadResourcesInPlace: async (id, input) => {
+      const match = [...this.owners.entries()].find(
+        ([ownerId, owner]) => !owner.retired && (ownerId === id || owner.phiSessionId === id)
+      )?.[1]
+      if (!match?.driver?.reloadResourcesInPlace) {
+        return { appliedInPlace: false, requiresSessionRefresh: true }
+      }
+      return match.driver.reloadResourcesInPlace(input)
     },
     create: async (params, control) => {
       control?.assertCurrent()

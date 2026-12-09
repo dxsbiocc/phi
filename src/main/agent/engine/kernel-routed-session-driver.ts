@@ -21,9 +21,12 @@ import type {
 import type {
   RuntimeModel,
   RuntimeSelectionControl,
+  SessionResourceReloadInput,
+  SessionResourceReloadOutcome,
   ThinkingLevel,
   WorkerSessionState
 } from './types'
+import { hasOwnedBackgroundProcesses } from './in-process/process-cleanup'
 import { KernelClientError, type KernelRequestOptions } from './kernel-client'
 import type { KernelSessionFactory } from './kernel-session-factory'
 import type { KernelExecutionHost } from './kernel-execution-host'
@@ -92,6 +95,87 @@ export class KernelRoutedSessionDriver implements RoutedSessionDriver {
     return this.binding.activeAgentRuns > 0
   }
 
+  async hasActiveAsyncWork(): Promise<boolean> {
+    if (!this.isLive) return false
+    if (this.binding.activeAgentRuns > 0) return true
+    try {
+      const snapshot = record(await this.request('session.snapshot', {}))
+      if (snapshot?.hasPendingAsyncWork === true || typeof snapshot?.activeRunId === 'string') {
+        return true
+      }
+    } catch {
+      return this.isLive
+    }
+    const jobs = await this.shellJobs.list().catch(() => [])
+    if (
+      jobs.some(
+        (job) =>
+          job.agentSessionId === this.binding.kernelSessionId &&
+          (job.state === 'running' || job.state === 'queued')
+      )
+    ) {
+      return true
+    }
+    if (!this.binding.params.remoteProject) {
+      return hasOwnedBackgroundProcesses({ sessionId: this.binding.kernelSessionId }).catch(
+        () => false
+      )
+    }
+    return false
+  }
+
+  private buildInPlaceReloadPayload(
+    input: SessionResourceReloadInput | undefined
+  ): Record<string, JsonValue> {
+    const noTools = this.binding.params.noTools === 'all' || this.binding.params.noTools === true
+    const noSkills = this.binding.params.resourceOptions?.noSkills === true || noTools
+    const cwd = this.binding.params.remoteProject?.location.canonicalRoot ?? this.binding.params.cwd
+    return {
+      cwd,
+      ...(noSkills ? { noSkills: true } : {}),
+      ...(input?.personaMarkdown !== undefined ? { personaMarkdown: input.personaMarkdown } : {}),
+      ...(!noTools && input?.phiAgents !== undefined
+        ? { phiAgents: jsonSafeResourceSnapshot(input.phiAgents) as unknown as JsonValue }
+        : {}),
+      ...(!noTools && input?.capabilityCatalog !== undefined
+        ? {
+            capabilityCatalog: jsonSafeResourceSnapshot(
+              input.capabilityCatalog
+            ) as unknown as JsonValue
+          }
+        : {})
+    }
+  }
+
+  async reloadResourcesInPlace(
+    input?: SessionResourceReloadInput
+  ): Promise<SessionResourceReloadOutcome> {
+    if (!this.isLive) return { appliedInPlace: false, requiresSessionRefresh: true }
+    const connection = this.host.currentConnection()
+    if (!connection) return { appliedInPlace: false, requiresSessionRefresh: true }
+    if (this.binding.params.remoteProject && connection.syncSessionResources) {
+      const synced = await connection.syncSessionResources(
+        this.binding.kernelSessionId,
+        this.binding.params,
+        new AbortController().signal,
+        { reloadAgents: true }
+      )
+      if (synced?.enabledSkillNames) this.binding.enabledSkillNames = synced.enabledSkillNames
+      return { appliedInPlace: true }
+    }
+    const raw = record(
+      await this.request('resources.reload', this.buildInPlaceReloadPayload(input))
+    )
+    const skills = record(raw?.skills)
+    if (Array.isArray(skills?.skills)) {
+      this.binding.enabledSkillNames = skills.skills
+        .map((skill) => stringValue(record(skill)?.name))
+        .filter((name): name is string => Boolean(name))
+    }
+    const requiresSessionRefresh = record(raw?.agents)?.applied === false
+    return { appliedInPlace: !requiresSessionRefresh, requiresSessionRefresh }
+  }
+
   private recordHostRunId(kernelRunId: string, hostRunId: string | undefined): void {
     if (!hostRunId || !this.binding.runIdMap) return
     this.binding.runIdMap.set(kernelRunId, hostRunId)
@@ -144,7 +228,8 @@ export class KernelRoutedSessionDriver implements RoutedSessionDriver {
         completion.detail ?? `Kernel run ended with ${completion.status}.`
       )
     }
-    return this.refreshState()
+    const state = await this.refreshState()
+    return completion.status === 'cancelled' ? { ...state, runStatus: 'cancelled' } : state
   }
 
   async followUp(text: string, raw?: Record<string, unknown>): Promise<WorkerSessionState> {

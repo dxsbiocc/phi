@@ -147,7 +147,10 @@ async function runQueuedPrompt(
       ? { researchPauses: context.input.researchPauses }
       : {}),
     getRecordedFailure: () =>
-      context.promptRun.cancelled ? undefined : context.promptRun.recordedFailureMessage,
+      context.promptRun.cancelled || context.promptRun.interrupted
+        ? undefined
+        : context.promptRun.recordedFailureMessage,
+    wasInterrupted: () => Boolean(context.promptRun.cancelled || context.promptRun.interrupted),
     execute: ({ signal }) =>
       deps.execution.execute(context, signal, (result) => {
         promptResult = result
@@ -171,7 +174,7 @@ async function runQueuedPrompt(
     })
     persistWorkspaceChanges(deps, context, changes)
   }
-  return context.promptRun.cancelled ? null : promptResult
+  return context.promptRun.cancelled || context.promptRun.interrupted ? null : promptResult
 }
 
 function trackPromptRunSettlement(
@@ -184,17 +187,19 @@ function trackPromptRunSettlement(
     context.runSessionKey,
     run.then(
       (result) => {
+        const stopped = Boolean(context.promptRun.cancelled || context.promptRun.interrupted)
         deps.cleanup.deleteActiveRun(context.runSessionKey, context.promptRun)
         deps.events.notifySessionChanged()
-        deps.events.flushContinuations(context.phiSessionId, context.promptRun.cancelled)
-        if (result && !context.promptRun.cancelled && !context.promptRun.recordedFailureMessage) {
+        deps.events.flushContinuations(context.phiSessionId, stopped)
+        if (result && !stopped && !context.promptRun.recordedFailureMessage) {
           deps.events.scheduleTitle(context.phiSessionId)
         }
       },
       () => {
+        const stopped = Boolean(context.promptRun.cancelled || context.promptRun.interrupted)
         deps.cleanup.deleteActiveRun(context.runSessionKey, context.promptRun)
         deps.events.notifySessionChanged()
-        deps.events.flushContinuations(context.phiSessionId, context.promptRun.cancelled)
+        deps.events.flushContinuations(context.phiSessionId, stopped)
       }
     )
   )

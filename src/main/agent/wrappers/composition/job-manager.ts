@@ -813,6 +813,19 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
     return this.reported.has(runId)
   }
 
+  hasActiveForOrigin(matchesOriginSession: (originSessionId: string) => boolean): boolean {
+    for (const job of this.live.values()) {
+      if (
+        !job.finalized &&
+        job.run.originSessionId &&
+        matchesOriginSession(job.run.originSessionId)
+      ) {
+        return true
+      }
+    }
+    return false
+  }
+
   private noteReported(status: WrapperJobStatus | undefined): WrapperJobStatus | undefined {
     if (status && TERMINAL_RUN_STATES.includes(status.state)) this.reported.add(status.runId)
     return status

@@ -72,10 +72,25 @@ export function resolveAgentUserInteraction(
   pending.settle({ ...response, requestId, cancelled })
 }
 
-export function cancelAgentUserInteractions(): void {
+export function hasPendingAgentUserInteractions(sessionId: string): boolean {
+  for (const pending of pendingInteractions.values()) {
+    if (pending.request.sessionId === sessionId) return true
+  }
+  return false
+}
+
+export function cancelAgentUserInteractions(scope?: {
+  sessionId?: string
+  runId?: string
+}): AgentUserInteractionRequest[] {
+  const cancelled: AgentUserInteractionRequest[] = []
   for (const [requestId, pending] of [...pendingInteractions.entries()]) {
+    if (scope?.sessionId && pending.request.sessionId !== scope.sessionId) continue
+    if (scope?.runId && pending.request.runId !== scope.runId) continue
+    cancelled.push(pending.request)
     pending.settle({ requestId, answers: [], cancelled: true })
   }
+  return cancelled
 }
 
 /**

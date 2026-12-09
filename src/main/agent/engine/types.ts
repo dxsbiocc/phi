@@ -358,6 +358,7 @@ export type WorkerSessionState = {
   model?: RuntimeModel
   thinkingLevel?: ThinkingLevel
   cwd?: string
+  runStatus?: 'completed' | 'cancelled'
 }
 
 export type WorkerCreateSessionResult = {
@@ -458,6 +459,30 @@ export type PhiHistoryForkResult = {
   kernelRuntimeRef?: KernelRuntimeRef
 }
 
+export interface SessionResourceReloadInput {
+  personaMarkdown?: string
+  phiAgents?: readonly PhiAgentDefinition[]
+  capabilityCatalog?: {
+    installedWrappers: ReadonlyArray<{
+      id: string
+      title: string
+      summary: string
+      packageId?: string
+    }>
+    catalogPackages: ReadonlyArray<{
+      id: string
+      title: string
+      summary: string
+      kind?: string
+    }>
+  }
+}
+
+export interface SessionResourceReloadOutcome {
+  appliedInPlace: boolean
+  requiresSessionRefresh?: boolean
+}
+
 export interface PhiEngine {
   /** Internal desktop capability; renderer IPC may list models but never submit decisions. */
   decisions: {
@@ -478,6 +503,11 @@ export interface PhiEngine {
       control?: RuntimeSelectionControl
     ): Promise<WorkerCreateSessionResult>
     hasActiveAgentRuns?(sessionId: string): boolean
+    hasActiveAsyncWork?(sessionId: string): Promise<boolean>
+    reloadResourcesInPlace?(
+      sessionId: string,
+      input?: SessionResourceReloadInput
+    ): Promise<SessionResourceReloadOutcome>
     prompt(params: {
       sessionId: string
       text: string

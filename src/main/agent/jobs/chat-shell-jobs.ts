@@ -101,6 +101,13 @@ export class ChatShellJobs {
     return [...Array.from(this.active.values(), ({ job }) => job), ...this.recent]
   }
 
+  hasActiveForSession(sessionId: string): boolean {
+    for (const active of this.active.values()) {
+      if (active.job.sessionId === sessionId) return true
+    }
+    return false
+  }
+
   async stop(agentSessionId: unknown, jobId: unknown): Promise<boolean> {
     if (typeof jobId !== 'string') return false
     const active = this.active.get(jobId)

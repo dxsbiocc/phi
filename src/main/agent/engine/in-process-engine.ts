@@ -7,6 +7,7 @@ import type { RoutedSessionFactory } from './session-routing-engine'
 import type { PhiEngine, ResolvedRuntimeCompactionPolicy } from './types'
 import type { AutoCompactionOverrides } from '../../../shared/contextUsageTypes'
 import { assertInProcessLocalProject } from './in-process/local-project-boundary'
+import { hasOwnedBackgroundProcesses } from './in-process/process-cleanup'
 import { KernelSessionFactory, type KernelSessionFactoryOptions } from './kernel-session-factory'
 
 /** Engine-owned access to the legacy runtime bridge for desktop composition adapters. */
@@ -53,7 +54,24 @@ export function createInProcessEngine(bridge: OmpBridge): PhiEngine {
         bridge.request('session.setAutoCompactionSettings', params),
       enterPlanMode: (params) => bridge.request('session.plan.enter', params),
       cancelPlanMode: (params) => bridge.request('session.plan.cancel', params),
-      has: (sessionId) => bridge.hasSession(sessionId)
+      has: (sessionId) => bridge.hasSession(sessionId),
+      hasActiveAsyncWork: async (sessionId) => {
+        if (!bridge.hasSession(sessionId)) return false
+        const jobs = (await bridge.request('shellJobs.list', {}).catch(() => [])) as Array<
+          Record<string, unknown>
+        >
+        if (
+          Array.isArray(jobs) &&
+          jobs.some(
+            (job) =>
+              job.agentSessionId === sessionId &&
+              (job.state === 'running' || job.state === 'queued')
+          )
+        ) {
+          return true
+        }
+        return hasOwnedBackgroundProcesses({ sessionId }).catch(() => false)
+      }
     },
     history: {
       list: (params) => bridge.request('sessions.list', params),

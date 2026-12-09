@@ -1487,3 +1487,141 @@ test('worker adapter forwards executionHost=ssh across session.create, reopen, a
     rmSync(cwd, { recursive: true, force: true })
   }
 })
+
+test('session.open skips resources.reload while a background agent run is active', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'phi-kernel-open-busy-agent-'))
+  const cwd = join(root, 'project')
+  const agentDir = join(root, 'agent')
+  const { mkdirSync } = await import('node:fs')
+  mkdirSync(cwd)
+  const workerCalls: Array<{ method: string; params: unknown }> = []
+  let activeAgentRun = true
+  const adapter = createWorkerKernelAdapter({
+    agentDir,
+    processStartedAt: 'darwin:test-process',
+    acquireSessionLockGuard: acquireTestGuard,
+    callWorker: async (method, params, services) => {
+      workerCalls.push({ method, params })
+      if (method === 'agentRun.start') {
+        const input = params as {
+          sessionId: string
+          requestId: string
+          agent?: string
+          task: string
+        }
+        const admission = services!.agentRuns!.admission(input.sessionId)
+        const runId = admission.nextRunId?.() ?? 'run_1'
+        await admission.accept(runId, {
+          requestId: input.requestId,
+          agent: input.agent ?? 'Specialist',
+          task: input.task,
+          runner: async () => ({ text: '', toolCalls: 0 }),
+          background: true,
+          origin: 'tool'
+        })
+        await admission.started(runId, {
+          id: runId,
+          agent: input.agent ?? 'Specialist',
+          task: input.task,
+          state: 'running',
+          startedAt: Date.now(),
+          toolCalls: 0,
+          background: true
+        })
+        return { runId, agent: input.agent ?? 'Specialist' }
+      }
+      if (method === 'agentRuns.list') {
+        return activeAgentRun
+          ? [
+              {
+                id: 'run_1',
+                agent: 'Specialist',
+                task: 'work in background',
+                state: 'running',
+                startedAt: Date.now(),
+                toolCalls: 0,
+                background: true
+              }
+            ]
+          : []
+      }
+      if (method === 'agentRuns.wait') {
+        return {
+          run: {
+            id: 'run_1',
+            agent: 'Specialist',
+            task: 'work in background',
+            state: activeAgentRun ? 'running' : 'done',
+            startedAt: Date.now(),
+            ...(activeAgentRun ? {} : { completedAt: Date.now() }),
+            toolCalls: 0,
+            background: true
+          },
+          timedOut: false
+        }
+      }
+      return undefined
+    }
+  })
+  try {
+    const created = (await handler(adapter.handlers, 'session.create')(
+      {
+        cwd,
+        model: { provider: 'provider', id: 'model' },
+        sessionManager: { kind: 'persistent' },
+        resourceVersion: 'a'.repeat(64)
+      },
+      context,
+      request('session.create')
+    )) as { sessionId: string }
+
+    await handler(adapter.handlers, 'agentRuns.start')(
+      {
+        agent: 'Specialist',
+        task: 'work in background',
+        requestId: '11111111-1111-4111-8111-111111111111'
+      },
+      context,
+      request('agentRuns.start', created.sessionId)
+    )
+
+    await handler(adapter.handlers, 'session.open')(
+      {
+        sessionId: created.sessionId,
+        resources: { resourceVersion: 'b'.repeat(64) }
+      },
+      context,
+      request('session.open', created.sessionId)
+    )
+
+    assert.equal(
+      workerCalls.some((call) => call.method === 'resources.reload'),
+      false,
+      'session.open must not reload resources while an agent run is active'
+    )
+
+    // Once the background agent run settles, the next reopen refreshes resources.
+    activeAgentRun = false
+    await handler(adapter.handlers, 'agentRuns.wait')(
+      { runId: 'run_1' },
+      context,
+      request('agentRuns.wait', created.sessionId)
+    )
+    await handler(adapter.handlers, 'session.open')(
+      {
+        sessionId: created.sessionId,
+        resources: { resourceVersion: 'b'.repeat(64) }
+      },
+      context,
+      request('session.open', created.sessionId)
+    )
+    assert.equal(
+      workerCalls.filter((call) => call.method === 'resources.reload').length,
+      1,
+      'session.open reloads resources once the background agent run is no longer active'
+    )
+  } finally {
+    await adapter.closeAll()
+    rmSync(root, { recursive: true, force: true })
+  }
+})

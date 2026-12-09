@@ -64,6 +64,7 @@ export function projectSessionState(
       : {}),
     cwd,
     ...(activeRunId ? { activeRunId } : {}),
-    ...(lastRun ? { lastRun } : {})
+    ...(lastRun ? { lastRun } : {}),
+    ...(state.hasPendingAsyncWork === true ? { hasPendingAsyncWork: true } : {})
   }
 }

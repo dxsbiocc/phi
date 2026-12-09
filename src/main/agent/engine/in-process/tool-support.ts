@@ -19,12 +19,22 @@ import { errorMessage } from '../../../../shared/errorCodes'
 
 export function serializeSessionState(result: CreateAgentSessionResult): unknown {
   const session = result.session
+  const manager = session.asyncJobManager
+  const hasRunningJobs = Boolean(
+    manager && typeof manager.getRunningJobs === 'function' && manager.getRunningJobs().length > 0
+  )
+  const hasPendingDeliveries = Boolean(
+    manager && typeof manager.hasPendingDeliveries === 'function' && manager.hasPendingDeliveries()
+  )
+  const hasPendingAsyncWork =
+    Boolean(session.hasPendingAsyncWork?.()) || hasRunningJobs || hasPendingDeliveries
   return {
     sessionFile: session.sessionFile,
     messages: session.messages,
     model: session.model ? serializeModel(session.model) : undefined,
     thinkingLevel: session.thinkingLevel,
-    cwd: session.sessionManager.getCwd()
+    cwd: session.sessionManager.getCwd(),
+    ...(hasPendingAsyncWork ? { hasPendingAsyncWork: true } : {})
   }
 }
 

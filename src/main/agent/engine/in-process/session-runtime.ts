@@ -173,13 +173,15 @@ export async function promptSession(params: unknown): Promise<unknown> {
     } else {
       await prompt()
     }
+    const cancelled = promptAbort.signal.aborted
+    const state = serializeSessionState(entry.result)
+    return cancelled && isRecord(state) ? { ...state, runStatus: 'cancelled' as const } : state
   } finally {
     if (entry.activePromptAbort === promptAbort) {
       entry.activePromptAbort = undefined
       if (entry.activeHostRunId === hostRunId) entry.activeHostRunId = undefined
     }
   }
-  return serializeSessionState(entry.result)
 }
 
 function streamContextTokens(message: unknown): number {

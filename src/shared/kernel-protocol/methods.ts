@@ -625,7 +625,8 @@ export const sessionSnapshotResultSchema = z
     cwd: z.string().min(1),
     activeRunId: nonEmptyIdSchema.optional(),
     lastRun: sessionLastRunSchema.optional(),
-    pendingApprovalIds: z.array(nonEmptyIdSchema).optional()
+    pendingApprovalIds: z.array(nonEmptyIdSchema).optional(),
+    hasPendingAsyncWork: z.boolean().optional()
   })
   .strict()
 

@@ -40,6 +40,7 @@ export interface StartSessionRunInput {
   researchPauses?: readonly ResearchPauseIdentity[]
   execute: (context: SessionRunContext) => Promise<void>
   getRecordedFailure?: () => string | null | undefined
+  wasInterrupted?: () => boolean
 }
 
 export interface SessionRun {
@@ -232,7 +233,9 @@ export class SessionRunnerRegistry {
     run: MutableSessionRun
   ): StoredSessionEvent {
     this.flushDeploymentProgress(run)
-    const recordedFailure = run.signal.aborted ? undefined : input.getRecordedFailure?.()
+    const interrupted = !run.signal.aborted && input.wasInterrupted?.() === true
+    const recordedFailure =
+      run.signal.aborted || interrupted ? undefined : input.getRecordedFailure?.()
     if (recordedFailure) {
       const failedAtMs = Date.now()
       const failedAt = new Date(failedAtMs).toISOString()
@@ -267,11 +270,12 @@ export class SessionRunnerRegistry {
 
     const completedAtMs = Date.now()
     const completedAt = new Date(completedAtMs).toISOString()
-    run.outcome = run.signal.aborted ? 'stopped' : 'completed'
+    run.outcome = run.signal.aborted ? 'stopped' : interrupted ? 'interrupted' : 'completed'
+    const isInterrupted = run.outcome === 'stopped' || run.outcome === 'interrupted'
     const terminalEvent = this.appendEvent(
       input.sessionId,
       {
-        type: run.outcome === 'stopped' ? 'run_interrupted' : 'run_completed',
+        type: isInterrupted ? 'run_interrupted' : 'run_completed',
         runId: input.runId,
         createdAt: completedAt,
         durationMs: runDurationMs(run, completedAtMs)
@@ -285,7 +289,7 @@ export class SessionRunnerRegistry {
       }
     )
     writeAppLog({
-      event: run.outcome === 'stopped' ? 'run_interrupted' : 'run_completed',
+      event: isInterrupted ? 'run_interrupted' : 'run_completed',
       sessionId: input.sessionId,
       runId: input.runId
     })
@@ -301,11 +305,13 @@ export class SessionRunnerRegistry {
     const completedAtMs = Date.now()
     const completedAt = new Date(completedAtMs).toISOString()
     const errorText = redactedErrorMessage(error)
-    run.outcome = run.signal.aborted ? 'stopped' : 'failed'
+    const interrupted = !run.signal.aborted && input.wasInterrupted?.() === true
+    run.outcome = run.signal.aborted ? 'stopped' : interrupted ? 'interrupted' : 'failed'
+    const isInterrupted = run.outcome === 'stopped' || run.outcome === 'interrupted'
     const terminalEvent = this.appendEvent(
       input.sessionId,
       {
-        type: run.outcome === 'stopped' ? 'run_interrupted' : 'run_failed',
+        type: isInterrupted ? 'run_interrupted' : 'run_failed',
         runId: input.runId,
         createdAt: completedAt,
         durationMs: runDurationMs(run, completedAtMs),
@@ -322,7 +328,7 @@ export class SessionRunnerRegistry {
     )
     writeAppLog({
       level: run.outcome === 'failed' ? 'error' : 'info',
-      event: run.outcome === 'stopped' ? 'run_interrupted' : 'run_failed',
+      event: isInterrupted ? 'run_interrupted' : 'run_failed',
       sessionId: input.sessionId,
       runId: input.runId,
       metadata: run.outcome === 'failed' ? { error: errorText } : undefined

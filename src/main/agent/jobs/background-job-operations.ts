@@ -32,6 +32,7 @@ export interface BackgroundJobOperations {
   listShellJobs: () => Promise<BackgroundShellJob[]>
   startShellJob: (request: unknown) => BackgroundShellJob
   stopShellJob: (agentSessionId: unknown, jobId: unknown) => Promise<void>
+  hasActiveShellJob?: (phiSessionId: string) => boolean
   dispose: () => Promise<void>
 }
 
@@ -81,6 +82,7 @@ export function createBackgroundJobOperations(
       if (await chatShellJobs.stop(agentSessionId, jobId)) return
       await stopBackgroundShellJob(agentSessionId, jobId)
     },
+    hasActiveShellJob: (phiSessionId: string) => chatShellJobs.hasActiveForSession(phiSessionId),
     dispose: () => chatShellJobs.dispose()
   }
 }

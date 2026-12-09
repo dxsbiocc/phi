@@ -78,6 +78,11 @@ export class BackgroundAgentApprovalTracker {
 
   constructor(private readonly dependencies: BackgroundApprovalDependencies) {}
 
+  hasPending(sessionId: string): boolean {
+    const session = this.pendingBySession.get(sessionId)
+    return Boolean(session && session.approvals.size > 0)
+  }
+
   requested(request: BackgroundApprovalRequest): void {
     if (this.pendingById.has(request.approvalId)) return
     const manifest = this.dependencies.readManifest(request.sessionId)

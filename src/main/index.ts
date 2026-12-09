@@ -207,7 +207,6 @@ import {
   remoteProjectAnchorPath
 } from './agent/remote-project-anchor'
 import {
-  cancelToolApprovals,
   requestToolApproval,
   requestRuntimeToolApproval,
   resolveToolApproval,
@@ -231,7 +230,6 @@ import { handleEnvironmentDiagnoseRequest } from './agent/content/env-diagnose-t
 import { confirmedEnvironmentRequest, requestProjectEnvironment } from './agent/content/env-request'
 import { handleWslSetupRequest } from './agent/content/env-setup-wsl-tool'
 import {
-  cancelAgentUserInteractions,
   resolveAgentUserInteraction,
   showPendingAgentUserInteractions,
   waitForAgentUserInteraction
@@ -391,6 +389,10 @@ import { createSessionOrigins } from './session-runtime/session-origins'
 import { createSessionResolution, rejectsRoutedChange } from './session-runtime/session-resolution'
 import { createCurrentSessionPayload } from './session-runtime/current-session-payload'
 import { createSessionSwitching } from './session-runtime/session-switching'
+import {
+  createSessionInvalidationControls,
+  createSessionWaitCanceller
+} from './session-runtime/session-invalidation-guards'
 import { createSessionCleanup } from './session-runtime/session-cleanup'
 import { createCreatedSessionEvents } from './session-runtime/created-session-events'
 import { createAgentSessionCreation } from './session-runtime/agent-session-creation'
@@ -1018,13 +1020,31 @@ const {
     loadedSkillNamesBySession,
     cancelBrowserRun,
     cleanupBrowserRunTabs,
-    cancelPendingRunWaits,
+    cancelPendingRunWaits: (scope) => cancelPendingRunWaits(scope),
     hasActiveBackgroundWork: async (phiSessionId) =>
       Boolean(
         planWorkActivity.current &&
         ((await planWorkActivity.current.hasActivePlanWork(phiSessionId)) ||
           (await planWorkActivity.current.hasActiveAgentRuns(phiSessionId)))
       ),
+    ...createSessionInvalidationControls({
+      agentDir: AGENT_DIR,
+      getBundledAgentsDir,
+      hasActivePromptRun: (key) => Boolean(promptRuns.activeRun(key)),
+      hasActivePromptRunForPhi: (id) => promptRuns.activeRuns().some((r) => r.phiSessionId === id),
+      hasActiveRunnerRun: (id) => Boolean(runnerRegistry.getActiveRun(id)),
+      hasManualCompaction: (id) => promptRuns.manualCompactionIds.has(id),
+      hasPendingBackgroundApproval: (id) => backgroundAgentApprovals.hasPending(id),
+      hasActiveShellJob: (id) => backgroundJobOperations.hasActiveShellJob?.(id) === true,
+      hasActiveWrapperJob: (id) =>
+        wrapperJobs.hasActiveForOrigin?.(
+          (originId) => sessionOrigins.resolveRecoverableJobOrigin(originId)?.phiSessionId === id
+        ) === true,
+      hasPendingWakeup: (id) => continuationScheduler.hasPendingForSession?.(id) === true,
+      resolveSessionCandidate: (key) => lifecycles.forKey(key).currentResolvedResult?.(),
+      getEngineSessions: () => getPhiEngine().sessions,
+      notifyResourcesChanged: () => sendToAllWindows(IPC.packages.resourcesChanged)
+    }),
     isCleanupStarted: () => runtime.window.cleanupStarted,
     cleanupSessionRecord
   },
@@ -2692,14 +2712,6 @@ function getActiveWindow(): BrowserWindow | null {
   return BrowserWindow.getAllWindows().find((window) => isUsableWindow(window)) ?? null
 }
 
-function notifyToolApprovalsCancelled(): void {
-  sendToAllWindows(IPC.tool.approvalCancelled)
-}
-
-function notifyAgentUserInteractionsCancelled(): void {
-  sendToAllWindows(IPC.agent.interactionCancelled)
-}
-
 function notifyAnalysisNotebookDraftChanged(change: {
   source: string
   projectCwd: string
@@ -2719,26 +2731,11 @@ function notifyAnalysisNotebookFileChanged(change: unknown): void {
   sendToAllWindows(IPC.analysis.notebookFileChanged, change)
 }
 
-function cancelPendingToolApprovals(scope?: { sessionId: string; runId: string }): void {
-  const cancelled = cancelToolApprovals(scope) ?? []
-  if (!scope) {
-    notifyToolApprovalsCancelled()
-    return
-  }
-  for (const request of cancelled) {
-    sendToAllWindows(IPC.tool.approvalCancelled, request.requestId)
-  }
+function cancelPendingRunWaits(scope?: { sessionId: string; runId?: string }): void {
+  cancelSessionRunWaits(scope)
 }
 
-function cancelPendingAgentUserInteractions(): void {
-  cancelAgentUserInteractions()
-  notifyAgentUserInteractionsCancelled()
-}
-
-function cancelPendingRunWaits(scope?: { sessionId: string; runId: string }): void {
-  cancelPendingToolApprovals(scope)
-  cancelPendingAgentUserInteractions()
-}
+const cancelSessionRunWaits = createSessionWaitCanceller(sendToAllWindows)
 
 async function abortSession(session: AgentSessionInstance): Promise<void> {
   cancelPendingRunWaits()

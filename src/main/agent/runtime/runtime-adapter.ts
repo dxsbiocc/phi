@@ -144,6 +144,7 @@ export interface ModelRuntime {
 export type AgentSessionEvent = PhiAgentEvent
 export type RuntimePromptOptions = {
   preflightResult?: (accepted: boolean) => void
+  onCancelled?: () => void
   hostRunId?: string
   streamingBehavior?: 'followUp'
   images?: Array<{ type: 'image'; data: string; mimeType: string }>
@@ -873,6 +874,9 @@ class RuntimeAgentSessionProxy implements RuntimeAgentSession {
       options: runtimePromptOptionsForWorker(options)
     })
     applySessionState(this, state)
+    if (state.runStatus === 'cancelled') {
+      options?.onCancelled?.()
+    }
   }
 
   async getContextUsage(): Promise<ContextUsageSnapshot | null> {

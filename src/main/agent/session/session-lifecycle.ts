@@ -24,6 +24,7 @@ export function isStaleSessionError(error: unknown): error is StaleSessionError 
 export class SessionLifecycle<TResult> {
   private generation = 0
   private current: SessionLifecycleRecord<TResult> | null = null
+  private resolved: { record: SessionLifecycleRecord<TResult>; result: TResult } | null = null
 
   get currentGeneration(): number {
     return this.generation
@@ -33,10 +34,15 @@ export class SessionLifecycle<TResult> {
     return this.current
   }
 
+  currentResolvedResult(): TResult | undefined {
+    return this.resolved && this.current === this.resolved.record ? this.resolved.result : undefined
+  }
+
   advance(): SessionLifecycleRecord<TResult> | null {
     const previous = this.current
     this.generation += 1
     this.current = null
+    this.resolved = null
     return previous
   }
 
@@ -61,11 +67,15 @@ export class SessionLifecycle<TResult> {
             await onStaleResult?.(result)
             throw new StaleSessionError()
           }
+          this.resolved = { record, result }
           return result
         })
         .catch((error) => {
           if (this.current === record) {
             this.current = null
+          }
+          if (this.resolved?.record === record) {
+            this.resolved = null
           }
           throw error
         })

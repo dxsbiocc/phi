@@ -48,7 +48,7 @@ export interface SessionCleanup<
   abortAndDisposeSession(session: TSession, options: { cancelApprovals: boolean }): Promise<void>
   cleanupSessionRecord(
     record: SessionLifecycleRecord<TResult> | null,
-    options?: { cancelApprovals: boolean }
+    options?: { cancelApprovals?: boolean; abort?: boolean }
   ): Promise<void>
 }
 
@@ -76,14 +76,18 @@ export function createSessionCleanup<
 
   const cleanupSessionRecord = async (
     record: SessionLifecycleRecord<TResult> | null,
-    options: { cancelApprovals: boolean } = { cancelApprovals: false }
+    options: { cancelApprovals?: boolean; abort?: boolean } = {}
   ): Promise<void> => {
     if (!record) return
+    const cancelApprovals = options.cancelApprovals === true
+    const shouldAbort = options.abort !== false
 
     const controller = deps.lifecycles.abortControllerFor(
       getSessionControllerKey(record.snapshot, record.generation)
     )
-    controller?.abort()
+    if (shouldAbort) {
+      controller?.abort()
+    }
 
     const barrier: { promise: Promise<void> | null } = { promise: null }
     barrier.promise = (async (): Promise<void> => {
@@ -94,7 +98,11 @@ export function createSessionCleanup<
         if (resolvedPath && barrier.promise) {
           deps.lifecycles.replaceCleanupForPathIfDifferent(resolvedPath, barrier.promise)
         }
-        await abortAndDisposeSession(session, options)
+        if (shouldAbort) {
+          await abortAndDisposeSession(session, { cancelApprovals })
+        } else {
+          await session.dispose()
+        }
       } catch (error) {
         if (
           !isStaleSessionError(error) &&

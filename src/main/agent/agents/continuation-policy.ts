@@ -190,6 +190,10 @@ export class ContinuationScheduler {
     if (events.length > 0) this.deliverFiltered(phiSessionId, events)
   }
 
+  hasPendingForSession(phiSessionId: string): boolean {
+    return this.pending.has(phiSessionId) || this.coalescing.has(phiSessionId)
+  }
+
   hasQueued(phiSessionId: string, predicate: (event: ContinuationEvent) => boolean): boolean {
     return (
       this.pending.get(phiSessionId)?.some(predicate) === true ||
