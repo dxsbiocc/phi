@@ -1,3 +1,4 @@
+import { raceWithAbort } from '../../host-requests/missing-tool-prompt'
 import {
   WRAPPER_CATALOG_HOST_METHODS,
   WRAPPER_JOB_HOST_METHODS as BASE_WRAPPER_JOB_HOST_METHODS,
@@ -17,6 +18,7 @@ export const WRAPPER_JOB_HOST_METHODS = {
 
 export type WrapperJobStartInput = Parameters<WrapperJobClient['start']>[0] & {
   originAgentRunId?: string
+  requestId?: string
 }
 
 export interface WrapperJobCancelScopeInput {
@@ -71,11 +73,24 @@ export function createHostJobClient(
     return status
   }
   return {
-    start: (input) =>
-      call(WRAPPER_JOB_HOST_METHODS.start, {
-        ...input,
+    start: async (input, control) => {
+      control?.signal?.throwIfAborted()
+      control?.assertCurrent?.()
+      const { requestId, ...rest } = input
+      const normalizedRequestId =
+        typeof requestId === 'string' && requestId.trim()
+          ? requestId.trim().slice(0, 512)
+          : undefined
+      const pending = call(WRAPPER_JOB_HOST_METHODS.start, {
+        ...rest,
+        ...(normalizedRequestId ? { requestId: normalizedRequestId } : {}),
         ...(options.originSessionId ? { originSessionId: options.originSessionId } : {})
-      }) as Promise<StartJobResult>,
+      }) as Promise<StartJobResult>
+      const result = await raceWithAbort(pending, control?.signal)
+      control?.signal?.throwIfAborted()
+      control?.assertCurrent?.()
+      return result
+    },
     status: (runId) => observedStatus(runId, call(WRAPPER_JOB_HOST_METHODS.status, { runId })),
     list: (limit) => call(WRAPPER_JOB_HOST_METHODS.list, { limit }) as Promise<WrapperJobSummary[]>,
     cancel: (runId) => call(WRAPPER_JOB_HOST_METHODS.cancel, { runId }) as Promise<CancelJobResult>,

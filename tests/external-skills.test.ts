@@ -225,7 +225,8 @@ test('external installation requires approval and pins both download and provena
   )
   assert.deepEqual(readdirSync(join(agentDir, '.staging')), [])
   assert.equal(service.ownsCandidate(id, SESSION), false)
-  if (result.ok) assert.equal(result.usage[0]!.path, join(installed[0]!.dir, 'SKILL.md'))
+  if (result.ok && result.installed)
+    assert.equal(result.usage[0]!.path, join(installed[0]!.dir, 'SKILL.md'))
 })
 
 test('denial consumes the candidate without downloading or writing to the agent directory', async (t) => {

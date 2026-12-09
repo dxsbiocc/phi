@@ -7,6 +7,7 @@ import {
   type JsonValue,
   type KernelEventFrame
 } from '../../../shared/kernel-protocol'
+import type { ToolPolicySnapshot } from '../../../shared/tool-policy'
 import type {
   PhiHostRequestHandler,
   PhiHistoryForkParams,
@@ -29,6 +30,7 @@ import type { PhiSessionManifest } from '../session/session-store'
 import type { KernelRuntimeRef } from '../session/runtime-reference'
 import { KernelRoutedSessionDriver } from './kernel-routed-session-driver'
 import { KernelExecutionHost } from './kernel-execution-host'
+import { type KernelRequestOptions } from './kernel-client'
 import { projectKernelEvent } from './kernel-event-projection'
 import { discoverLocalEnabledSkillNames } from '../remote-kernel-skills'
 import {
@@ -37,22 +39,47 @@ import {
   verifiedKernelAdoption
 } from './kernel-session-history'
 import {
+  reopenHostSessionsForFactory,
+  type ReopenHostSessionsOptions
+} from './kernel-session-reopen'
+import {
+  policyVersionKey,
+  reconcileInitialPolicySnapshot,
+  resolvePolicySnapshotForKernel
+} from './kernel-session-policy'
+import {
   KernelEngineError,
+  assertKernelConnectionIdentity,
+  buildKernelRuntimeReference,
+  createSessionBinding,
+  directKernelSessionFromParams,
+  enqueueEarlySessionEvent,
   engineError,
   errorFrom,
+  kernelForkSourceParams,
+  kernelRequestOptions,
+  kernelRpcTimeoutMs,
   kernelSessionIdFromJournalPath,
   record,
+  rewriteLegacyHostParams,
+  runtimeReferenceMatchesConnection,
   sessionCreateParams,
+  sessionOpenParams,
   sessionResources,
   stateFromKernel,
   stringValue,
   type KernelSessionClient,
   type KernelSessionConnection,
   type KernelSessionFactoryOptions,
+  type LocalKernelRuntimeRef,
   type SessionBinding
 } from './kernel-session-support'
 
-export { KernelEngineError, jsonSafeResourceSnapshot } from './kernel-session-support'
+export {
+  KernelEngineError,
+  jsonSafeResourceSnapshot,
+  kernelRpcTimeoutMs
+} from './kernel-session-support'
 export type {
   KernelSessionClient,
   KernelSessionConnection,
@@ -61,37 +88,20 @@ export type {
   KernelSessionLauncher
 } from './kernel-session-support'
 
-type LocalKernelRuntimeRef = Omit<KernelRuntimeRef, 'host'> & {
-  host: { kind: 'local'; agentDir: string }
-}
+const MAX_EARLY_EVENT_SESSIONS = 64
 
-function kernelForkSourceParams(
-  phiSessionId: string,
-  path: string,
-  manifest: PhiSessionManifest,
-  reference: LocalKernelRuntimeRef
-): PhiSessionCreateParams {
-  return {
-    sessionId: phiSessionId,
-    phiSessionId,
-    cwd: manifest.cwd,
-    agentDir: reference.host.agentDir,
-    ...(manifest.model
-      ? {
-          model: {
-            provider: manifest.model.providerId,
-            id: manifest.model.modelId,
-            name: manifest.model.modelId,
-            reasoning: false
-          }
-        }
-      : {}),
-    ...(manifest.thinkingLevel ? { thinkingLevel: manifest.thinkingLevel } : {}),
-    ...(manifest.autoCompaction ? { autoCompaction: manifest.autoCompaction } : {}),
-    sessionManager: { kind: 'open', cwd: manifest.cwd, path },
-    enableToolApproval: manifest.permissionMode === 'ask',
-    ...(manifest.workMode ? { workMode: manifest.workMode } : {})
-  }
+type HostBindingLifecycleObserver = {
+  onBindingRegistered?: (binding: {
+    readonly hostKey: string
+    readonly kernelSessionId: string
+    readonly logicalSessionId: string
+    readonly params: PhiSessionCreateParams
+  }) => void
+  onBindingRemoved?: (binding: {
+    readonly hostKey: string
+    readonly kernelSessionId: string
+    readonly logicalSessionId: string
+  }) => void
 }
 
 export class KernelSessionFactory implements RoutedSessionFactory {
@@ -101,6 +111,7 @@ export class KernelSessionFactory implements RoutedSessionFactory {
   /** The host of each remote fork, so a fork the desktop fails to adopt can be closed there. */
   private readonly remoteForkHosts = new Map<string, string>()
   private readonly hostHandlers = new Map<string, PhiHostRequestHandler>()
+  private readonly hostBindingObservers = new Map<string, HostBindingLifecycleObserver>()
   private readonly pendingByHost = new Map<
     string,
     {
@@ -120,6 +131,14 @@ export class KernelSessionFactory implements RoutedSessionFactory {
   >()
 
   constructor(private readonly options: KernelSessionFactoryOptions) {}
+
+  rpcTimeoutMs(method: string): number | undefined {
+    return kernelRpcTimeoutMs(method, this.options.rpcTimeouts)
+  }
+
+  private requestOptions(method: string, signal?: AbortSignal): KernelRequestOptions | undefined {
+    return kernelRequestOptions(method, this.options.rpcTimeouts, signal)
+  }
 
   async historyOpen(params: {
     agentDir: string
@@ -174,11 +193,13 @@ export class KernelSessionFactory implements RoutedSessionFactory {
           await client.request(
             'session.fork',
             { cut: { userMessages: params.userMessages, selectedIndex: params.selectedIndex } },
-            { sessionId: reference.kernelSessionId }
+            { sessionId: reference.kernelSessionId },
+            this.requestOptions('session.fork')
           )
         )
       } finally {
         this.pendingByHost.delete(host.key)
+        this.clearEarlyEventsForHost(host.key)
       }
     })
     const forkedSessionId = stringValue(result?.sessionId)
@@ -190,7 +211,12 @@ export class KernelSessionFactory implements RoutedSessionFactory {
     ) {
       if (forkedSessionId) {
         await client
-          .request('session.close', {}, { sessionId: forkedSessionId })
+          .request(
+            'session.close',
+            {},
+            { sessionId: forkedSessionId },
+            this.requestOptions('session.close')
+          )
           .catch(() => undefined)
         if (reference.host.kind === 'local')
           this.removeLocalKernelFork(reference.host.agentDir, forkedSessionId)
@@ -284,7 +310,12 @@ export class KernelSessionFactory implements RoutedSessionFactory {
       await this.hosts
         .get(hostKey)
         ?.currentConnection()
-        ?.client.request('session.close', {}, { sessionId: reference.kernelSessionId })
+        ?.client.request(
+          'session.close',
+          {},
+          { sessionId: reference.kernelSessionId },
+          this.requestOptions('session.close')
+        )
         .catch(() => undefined)
       return true
     }
@@ -302,7 +333,12 @@ export class KernelSessionFactory implements RoutedSessionFactory {
     const host = this.hosts.get(`local:${agentDir}`)
     await host
       ?.currentConnection()
-      ?.client.request('session.close', {}, { sessionId: reference.kernelSessionId })
+      ?.client.request(
+        'session.close',
+        {},
+        { sessionId: reference.kernelSessionId },
+        this.requestOptions('session.close')
+      )
       .catch(() => undefined)
     return true
   }
@@ -332,10 +368,17 @@ export class KernelSessionFactory implements RoutedSessionFactory {
       .sort()
   }
 
-  configureClient(client: KernelSessionClient, hostKey?: string): () => void {
-    const cleanup = [...this.hostHandlers.entries()].map(([method, handler]) =>
-      this.bindHostHandler(client, method, handler, hostKey)
-    )
+  configureClient(
+    client: KernelSessionClient,
+    hostKey?: string,
+    onHostHandlerDisposer?: (method: string, dispose: () => void) => void
+  ): () => void {
+    const cleanup: Array<() => void> = []
+    for (const [method, handler] of this.hostHandlers.entries()) {
+      const dispose = this.bindHostHandler(client, method, handler, hostKey)
+      if (onHostHandlerDisposer) onHostHandlerDisposer(method, dispose)
+      else cleanup.push(dispose)
+    }
     const configured = hostKey
       ? this.options.configureClient?.(client, {
           hostKey,
@@ -358,6 +401,9 @@ export class KernelSessionFactory implements RoutedSessionFactory {
                 binding.params.agentDir,
                 binding.params.resourceOptions?.noSkills === true || Boolean(binding.params.noTools)
               )
+          },
+          observeHostBindings: (observer) => {
+            this.hostBindingObservers.set(hostKey, observer)
           }
         })
       : undefined
@@ -404,7 +450,7 @@ export class KernelSessionFactory implements RoutedSessionFactory {
           ? this.resolveDesktopSession(hostKey, context.sessionId)
           : this.bindingsByKernel.get(context.sessionId)
         : undefined
-      const trustedParams = binding ? this.legacyHostParams(params, binding) : params
+      const trustedParams = binding ? rewriteLegacyHostParams(params, binding) : params
       const toolCallId = stringValue(record(params)?.toolCallId)
       return handler(trustedParams, {
         signal: context.signal,
@@ -418,30 +464,34 @@ export class KernelSessionFactory implements RoutedSessionFactory {
             ? { originSessionId: context.sessionId }
             : {}),
         ...(context.agentRunId ? { agentRunId: context.agentRunId } : {}),
-        ...(toolCallId ? { toolCallId } : {})
+        ...(toolCallId ? { toolCallId } : {}),
+        ...(context.frameId ? { frameId: context.frameId } : {})
       })
     })
   }
 
-  private legacyHostParams(
-    params: JsonValue,
-    binding: Pick<SessionBinding, 'kernelSessionId' | 'logicalSessionId' | 'params'>
-  ): JsonValue {
-    const source = record(params)
-    if (!source) return params
-    const next: Record<string, JsonValue> = structuredClone(source)
-    for (const key of ['runtimeSessionId', 'originSessionId']) {
-      if (next[key] === binding.kernelSessionId) next[key] = binding.logicalSessionId
-    }
-    if (binding.params.remoteProject) {
-      next.remoteSessionId ??= binding.params.remoteProject.phiSessionId
-      next.projectId ??= binding.params.remoteProject.projectId
-    }
-    const nested = record(next.source)
-    if (nested?.sessionId === binding.kernelSessionId) {
-      next.source = { ...nested, sessionId: binding.logicalSessionId }
-    }
-    return next
+  get policySnapshotOptions(): Pick<KernelSessionFactoryOptions, 'buildPolicySnapshot'> {
+    return this.options
+  }
+
+  currentPolicyVersion(
+    logicalSessionId: string,
+    params: PhiSessionCreateParams
+  ): number | undefined {
+    return this.options.currentPolicyVersion?.(policyVersionKey(logicalSessionId, params))
+  }
+
+  advancePolicyVersionFloor(
+    logicalSessionId: string,
+    params: PhiSessionCreateParams,
+    floorVersion: number
+  ): boolean {
+    return (
+      this.options.advancePolicyVersionFloor?.(
+        policyVersionKey(logicalSessionId, params),
+        floorVersion
+      ) === true
+    )
   }
 
   async create(
@@ -459,42 +509,58 @@ export class KernelSessionFactory implements RoutedSessionFactory {
       )
     }
     const host = this.hostFor(params)
-    const client = await host.client(params, signal)
+    await host.client(params, signal)
     control?.assertCurrent()
     signal.throwIfAborted()
     const resources = sessionResources(params)
-    const provisional = await this.withHostCreation(host.key, async () => {
+    const {
+      provisional,
+      client: currentClient,
+      wasOpened,
+      initialPolicySnapshot
+    } = await this.withHostCreation(host.key, async () => {
+      control?.assertCurrent()
+      signal.throwIfAborted()
+      const activeClient = await host.client(params, signal)
+      control?.assertCurrent()
+      signal.throwIfAborted()
       this.pendingByHost.set(host.key, {
         logicalSessionId: params.sessionId,
         params: structuredClone(params)
       })
       try {
-        const resolved = await this.resolveKernelSession(params, host, client, resources)
+        const resolved = await this.resolveKernelSession(
+          params,
+          host,
+          activeClient,
+          resources,
+          signal
+        )
         const kernelSessionId = resolved.sessionId
-        const binding: SessionBinding = {
-          logicalSessionId: params.sessionId,
+        const binding = createSessionBinding({
+          params,
           kernelSessionId,
           hostKey: host.key,
-          params: structuredClone(params),
           resources,
           ...(resolved.sessionFile ? { sessionFile: resolved.sessionFile } : {}),
           sink,
-          ...(params.sessionManager.kind === 'open'
-            ? {}
-            : { model: structuredClone(params.model) }),
-          state: {},
-          disposed: false,
-          activeAgentRuns: 0,
-          activeAgentRunOwners: new Map()
-        }
+          connection: host.currentConnection()
+        })
         this.bindingsByLogical.set(params.sessionId, binding)
         this.bindingsByKernel.set(kernelSessionId, binding)
+        this.notifyBindingRegistered(binding)
         const early = this.earlyEvents.get(kernelSessionId) ?? []
         this.earlyEvents.delete(kernelSessionId)
         for (const item of early) this.projectEvent(item.host, item.event, item.payload)
-        return binding
+        return {
+          provisional: binding,
+          client: activeClient,
+          wasOpened: resolved.wasOpened === true,
+          initialPolicySnapshot: resolved.initialPolicySnapshot
+        }
       } finally {
         this.pendingByHost.delete(host.key)
+        this.clearEarlyEventsForHost(host.key)
       }
     })
     const kernelSessionId = provisional.kernelSessionId
@@ -509,16 +575,40 @@ export class KernelSessionFactory implements RoutedSessionFactory {
           params.agentDir,
           params.resourceOptions?.noSkills === true || Boolean(params.noTools)
         )
+      const snapshotClient = host.currentConnection()?.client ?? currentClient
       provisional.state = stateFromKernel(
-        await client.request('session.snapshot', {}, { sessionId: kernelSessionId }),
+        await snapshotClient.request(
+          'session.snapshot',
+          {},
+          { sessionId: kernelSessionId },
+          this.requestOptions('session.snapshot', signal)
+        ),
         provisional
       )
+      await reconcileInitialPolicySnapshot({
+        client: host.currentConnection()?.client ?? snapshotClient,
+        kernelSessionId,
+        logicalSessionId: provisional.logicalSessionId,
+        params,
+        protocolMinor: provisional.protocolMinor ?? 0,
+        factoryOptions: this.options,
+        initialSnapshot: initialPolicySnapshot,
+        wasOpened,
+        signal
+      })
       this.recordRuntimeReference(params, host, kernelSessionId)
       return new KernelRoutedSessionDriver(this, host, provisional)
     } catch (error) {
+      provisional.disposed = true
       this.removeBinding(provisional)
-      await client
-        .request('session.close', {}, { sessionId: kernelSessionId })
+      const closeClient = host.currentConnection()?.client ?? currentClient
+      await closeClient
+        .request(
+          'session.close',
+          {},
+          { sessionId: kernelSessionId },
+          this.requestOptions('session.close')
+        )
         .catch(() => undefined)
       throw engineError(error)
     }
@@ -542,17 +632,35 @@ export class KernelSessionFactory implements RoutedSessionFactory {
     params: PhiSessionCreateParams,
     host: KernelExecutionHost,
     client: KernelSessionClient,
-    resources: JsonValue
-  ): Promise<{ sessionId: string; sessionFile?: string }> {
+    resources: JsonValue,
+    signal?: AbortSignal
+  ): Promise<{
+    sessionId: string
+    sessionFile?: string
+    wasOpened?: boolean
+    initialPolicySnapshot?: ToolPolicySnapshot
+  }> {
+    const protocolMinor = host.currentConnection()?.greeting.protocol.minor ?? 0
+    const policySnapshot = resolvePolicySnapshotForKernel(protocolMinor, this.options, {
+      logicalSessionId: params.sessionId,
+      params
+    })
     const manifest = params.phiSessionId ? findPhiSessionById(params.phiSessionId) : null
     const existing = manifest?.kernelRuntimeRef
-    const recorded = await this.openRecordedKernelSession(params, host, client, existing, resources)
-    if (recorded) return { sessionId: recorded }
+    const recorded = await this.openRecordedKernelSession(params, host, client, {
+      reference: existing,
+      resources,
+      policySnapshot,
+      signal
+    })
+    if (recorded) {
+      return { sessionId: recorded, wasOpened: true, initialPolicySnapshot: policySnapshot }
+    }
 
-    const direct = this.directKernelSession(params, host)
+    const direct = directKernelSessionFromParams(params, host.currentConnection())
     if (direct) {
-      await this.openKernelSession(client, direct.sessionId, resources)
-      return direct
+      await this.openKernelSession(client, direct.sessionId, resources, signal, policySnapshot)
+      return { ...direct, wasOpened: true, initialPolicySnapshot: policySnapshot }
     }
 
     if (params.sessionManager.kind === 'open' && manifest && params.phiSessionId) {
@@ -561,14 +669,20 @@ export class KernelSessionFactory implements RoutedSessionFactory {
           params as PhiSessionCreateParams & { phiSessionId: string },
           host,
           client,
-          resources,
-          manifest
-        )
+          { resources, manifest, policySnapshot, signal }
+        ),
+        wasOpened: true,
+        initialPolicySnapshot: policySnapshot
       }
     }
 
     const created = record(
-      await client.request('session.create', sessionCreateParams(params, resources))
+      await client.request(
+        'session.create',
+        sessionCreateParams(params, resources, policySnapshot),
+        {},
+        this.requestOptions('session.create', signal)
+      )
     )
     const createdId = stringValue(created?.sessionId)
     if (!createdId) throw new TypeError('Kernel create result omitted sessionId.')
@@ -576,7 +690,11 @@ export class KernelSessionFactory implements RoutedSessionFactory {
     if (params.sessionManager.kind !== 'memory' && !sessionFile) {
       throw new TypeError('Persistent kernel create result omitted sessionFile.')
     }
-    return { sessionId: createdId, ...(sessionFile ? { sessionFile } : {}) }
+    return {
+      sessionId: createdId,
+      ...(sessionFile ? { sessionFile } : {}),
+      initialPolicySnapshot: policySnapshot
+    }
   }
 
   /** Opens the session the manifest recorded; undefined when there is none to reattach. */
@@ -584,19 +702,36 @@ export class KernelSessionFactory implements RoutedSessionFactory {
     params: PhiSessionCreateParams,
     host: KernelExecutionHost,
     client: KernelSessionClient,
-    reference: KernelRuntimeRef | undefined,
-    resources: JsonValue
+    options: {
+      readonly reference: KernelRuntimeRef | undefined
+      readonly resources: JsonValue
+      readonly policySnapshot?: import('../../../shared/tool-policy').ToolPolicySnapshot
+      readonly signal?: AbortSignal
+    }
   ): Promise<string | undefined> {
+    const { reference, resources, policySnapshot, signal } = options
     if (!reference) return undefined
     if (this.runtimeReferenceMatches(params, host, reference)) {
-      await this.openKernelSession(client, reference.kernelSessionId, resources)
+      await this.openKernelSession(
+        client,
+        reference.kernelSessionId,
+        resources,
+        signal,
+        policySnapshot
+      )
       return reference.kernelSessionId
     }
     // A local data directory that moved keeps its kernel sessions under the new agent
     // directory: reattach by id, and never fall back to adopting or starting empty.
     if (params.remoteProject || reference.host.kind !== 'local') return undefined
     try {
-      await this.openKernelSession(client, reference.kernelSessionId, resources)
+      await this.openKernelSession(
+        client,
+        reference.kernelSessionId,
+        resources,
+        signal,
+        policySnapshot
+      )
     } catch (error) {
       throw new KernelEngineError(
         'CAPABILITY_UNAVAILABLE',
@@ -607,27 +742,21 @@ export class KernelSessionFactory implements RoutedSessionFactory {
     return reference.kernelSessionId
   }
 
-  private directKernelSession(
-    params: PhiSessionCreateParams,
-    host: KernelExecutionHost
-  ): { sessionId: string; sessionFile: string } | undefined {
-    const sessionFile = params.sessionManager.path
-    if (params.sessionManager.kind !== 'open' || !sessionFile) return undefined
-    const runtimeAgentDir = params.remoteProject
-      ? host.currentConnection()?.greeting.runtime.agentDir
-      : params.agentDir
-    const sessionId = runtimeAgentDir
-      ? kernelSessionIdFromJournalPath(sessionFile, runtimeAgentDir)
-      : undefined
-    return sessionId ? { sessionId, sessionFile } : undefined
-  }
-
   private async openKernelSession(
     client: KernelSessionClient,
     sessionId: string,
-    resources: JsonValue
+    resources: JsonValue,
+    signal?: AbortSignal,
+    policySnapshot?: ToolPolicySnapshot
   ): Promise<void> {
-    const opened = record(await client.request('session.open', { sessionId, resources }))
+    const opened = record(
+      await client.request(
+        'session.open',
+        sessionOpenParams(sessionId, resources, policySnapshot),
+        {},
+        this.requestOptions('session.open', signal)
+      )
+    )
     if (stringValue(opened?.sessionId) !== sessionId) {
       throw new TypeError('Kernel opened a different persistent session.')
     }
@@ -637,9 +766,14 @@ export class KernelSessionFactory implements RoutedSessionFactory {
     params: PhiSessionCreateParams & { phiSessionId: string },
     host: KernelExecutionHost,
     client: KernelSessionClient,
-    resources: JsonValue,
-    manifest: PhiSessionManifest
+    options: {
+      readonly resources: JsonValue
+      readonly manifest: PhiSessionManifest
+      readonly policySnapshot?: import('../../../shared/tool-policy').ToolPolicySnapshot
+      readonly signal?: AbortSignal
+    }
   ): Promise<string> {
+    const { resources, manifest, policySnapshot, signal } = options
     const plan = params.remoteProject
       ? await host.currentConnection()?.planHistory?.(params)
       : await readAndPlanKernelHistory({
@@ -660,9 +794,14 @@ export class KernelSessionFactory implements RoutedSessionFactory {
       })
     }
     const { adoptedId, sourceSha256 } = verifiedKernelAdoption(
-      await client.request('session.adopt', kernelHistoryAdoptionRequest(params, manifest, plan))
+      await client.request(
+        'session.adopt',
+        kernelHistoryAdoptionRequest(params, manifest, plan),
+        {},
+        this.requestOptions('session.adopt', signal)
+      )
     )
-    await this.openKernelSession(client, adoptedId, resources)
+    await this.openKernelSession(client, adoptedId, resources, signal, policySnapshot)
     const connection = host.currentConnection()
     const runtimeAgentDir = connection?.greeting.runtime.agentDir
     if (!runtimeAgentDir) throw new Error('Kernel adoption runtime identity is incomplete.')
@@ -681,20 +820,7 @@ export class KernelSessionFactory implements RoutedSessionFactory {
     host: KernelExecutionHost,
     reference: KernelRuntimeRef
   ): boolean {
-    const connection = host.currentConnection()
-    if (!params.remoteProject) {
-      return reference.host.kind === 'local' && reference.host.agentDir === params.agentDir
-    }
-    return Boolean(
-      connection?.runtimeRoot &&
-      reference.host.kind === 'ssh' &&
-      reference.host.hostProfileId === params.remoteProject.location.hostProfileId &&
-      reference.host.projectId === params.remoteProject.projectId &&
-      reference.host.projectRoot === params.remoteProject.location.canonicalRoot &&
-      reference.host.runtimeRoot === connection.runtimeRoot &&
-      reference.host.home === connection.greeting.runtime.home &&
-      reference.host.agentDir === connection.greeting.runtime.agentDir
-    )
+    return runtimeReferenceMatchesConnection(params, host.currentConnection(), reference)
   }
 
   private recordRuntimeReference(
@@ -703,47 +829,49 @@ export class KernelSessionFactory implements RoutedSessionFactory {
     kernelSessionId: string
   ): void {
     if (!params.phiSessionId) return
-    const connection = host.currentConnection()
-    if (!connection) throw new Error('Kernel connection disappeared before identity publication.')
-    const runtimeRoot = connection.runtimeRoot
-    if (params.remoteProject && !runtimeRoot) {
-      throw new Error('Remote kernel runtime root disappeared before identity publication.')
-    }
-    const value: KernelRuntimeRef = params.remoteProject
-      ? {
-          kind: 'phi-kernel',
-          version: 1,
-          kernelSessionId,
-          host: {
-            kind: 'ssh',
-            hostProfileId: params.remoteProject.location.hostProfileId,
-            projectId: params.remoteProject.projectId,
-            projectRoot: params.remoteProject.location.canonicalRoot,
-            runtimeRoot: runtimeRoot!,
-            home: connection.greeting.runtime.home,
-            agentDir: connection.greeting.runtime.agentDir
-          }
-        }
-      : {
-          kind: 'phi-kernel',
-          version: 1,
-          kernelSessionId,
-          host: { kind: 'local', agentDir: params.agentDir }
-        }
-    recordKernelRuntimeReference(params.phiSessionId, value)
+    recordKernelRuntimeReference(
+      params.phiSessionId,
+      buildKernelRuntimeReference(params, host.currentConnection(), kernelSessionId)
+    )
   }
 
   async stop(): Promise<void> {
     await Promise.allSettled([...this.hosts.values()].map((host) => host.close()))
     this.hosts.clear()
+    this.earlyEvents.clear()
+    this.hostBindingObservers.clear()
+  }
+
+  private notifyBindingRegistered(binding: SessionBinding): void {
+    const info = {
+      hostKey: binding.hostKey,
+      kernelSessionId: binding.kernelSessionId,
+      logicalSessionId: binding.logicalSessionId,
+      params: binding.params
+    }
+    this.options.onBindingRegistered?.(info)
+    this.hostBindingObservers.get(binding.hostKey)?.onBindingRegistered?.(info)
   }
 
   removeBinding(binding: SessionBinding): void {
+    binding.streamingAccumulator?.reset()
+    let removed = false
     if (this.bindingsByLogical.get(binding.logicalSessionId) === binding) {
       this.bindingsByLogical.delete(binding.logicalSessionId)
+      removed = true
     }
     if (this.bindingsByKernel.get(binding.kernelSessionId) === binding) {
       this.bindingsByKernel.delete(binding.kernelSessionId)
+      removed = true
+    }
+    if (removed) {
+      const info = {
+        hostKey: binding.hostKey,
+        kernelSessionId: binding.kernelSessionId,
+        logicalSessionId: binding.logicalSessionId
+      }
+      this.options.onBindingRemoved?.(info)
+      this.hostBindingObservers.get(binding.hostKey)?.onBindingRemoved?.(info)
     }
   }
 
@@ -753,9 +881,18 @@ export class KernelSessionFactory implements RoutedSessionFactory {
     )
   }
 
+  resetHostStreamingAccumulators(hostKey: string): void {
+    for (const binding of this.bindingsByLogical.values()) {
+      if (binding.hostKey === hostKey) binding.streamingAccumulator?.reset()
+    }
+  }
+
   interruptHost(hostKey: string, error: Error): void {
     for (const binding of this.bindingsByLogical.values()) {
       if (binding.hostKey !== hostKey || binding.disposed) continue
+      binding.streamingAccumulator?.reset()
+      if (binding.onInterrupt) binding.onInterrupt(error)
+      else binding.sink.interrupted?.(error)
       binding.sink.event({
         type: 'notice',
         level: 'error',
@@ -766,59 +903,48 @@ export class KernelSessionFactory implements RoutedSessionFactory {
     this.options.onDiagnostic?.(error)
   }
 
-  async reopenHostSessions(host: KernelExecutionHost, client: KernelSessionClient): Promise<void> {
+  async reopenHostSessions(
+    host: KernelExecutionHost,
+    client: KernelSessionClient,
+    options?: ReopenHostSessionsOptions
+  ): Promise<(() => void) | undefined> {
     const bindings = [...this.bindingsByLogical.values()].filter(
       (binding) => binding.hostKey === host.key && !binding.disposed
     )
-    for (const binding of bindings) {
-      const result = record(
-        await client.request('session.open', {
-          sessionId: binding.kernelSessionId,
-          resources: binding.resources
+    return reopenHostSessionsForFactory({
+      host,
+      client,
+      bindings,
+      factoryOptions: this.options,
+      options,
+      onLostBinding: (binding, error) => {
+        if (binding.disposed) return
+        if (binding.onInterrupt) binding.onInterrupt(error)
+        else binding.sink.interrupted?.(error)
+        binding.sink.event({
+          type: 'notice',
+          level: 'error',
+          message: error.message,
+          source: 'kernel'
         })
-      )
-      if (stringValue(result?.sessionId) !== binding.kernelSessionId) {
-        throw new TypeError('Kernel reopened a different session.')
+        binding.disposed = true
+        this.removeBinding(binding)
       }
-      const synced = await host
-        .currentConnection()
-        ?.syncSessionResources?.(
-          binding.kernelSessionId,
-          binding.params,
-          new AbortController().signal
-        )
-      binding.enabledSkillNames =
-        synced?.enabledSkillNames ??
-        discoverLocalEnabledSkillNames(
-          binding.params.cwd,
-          binding.params.agentDir,
-          binding.params.resourceOptions?.noSkills === true || Boolean(binding.params.noTools)
-        )
-      const snapshot = await client.request(
-        'session.snapshot',
-        {},
-        { sessionId: binding.kernelSessionId }
-      )
-      host.settleRunFromSnapshot(snapshot)
-      binding.state = stateFromKernel(snapshot, binding)
-      binding.sink.state(structuredClone(binding.state))
-    }
+    })
   }
 
   assertConnectionIdentity(
     params: PhiSessionCreateParams,
     connection: KernelSessionConnection
   ): void {
-    const runtime = connection.greeting.runtime
-    if (!runtime) return
-    if (!params.remoteProject && runtime.agentDir !== params.agentDir) {
-      throw new KernelEngineError('STALE_GENERATION', 'Local kernel agent directory changed.')
-    }
-    if (params.remoteProject && (!runtime.home || !runtime.agentDir)) {
-      throw new KernelEngineError('STALE_GENERATION', 'Remote kernel identity is incomplete.')
-    }
-    if (params.remoteProject && !connection.runtimeRoot) {
-      throw new KernelEngineError('STALE_GENERATION', 'Remote kernel runtime root is missing.')
+    assertKernelConnectionIdentity(params, connection)
+  }
+
+  private clearEarlyEventsForHost(hostKey: string): void {
+    for (const [sessionId, entries] of this.earlyEvents) {
+      const remaining = entries.filter((entry) => entry.host.key !== hostKey)
+      if (remaining.length === 0) this.earlyEvents.delete(sessionId)
+      else if (remaining.length !== entries.length) this.earlyEvents.set(sessionId, remaining)
     }
   }
 
@@ -830,8 +956,16 @@ export class KernelSessionFactory implements RoutedSessionFactory {
     if (!event.sessionId) return
     const binding = this.bindingsByKernel.get(event.sessionId)
     if (!binding) {
+      if (!this.pendingByHost.has(host.key)) return
+      if (
+        !this.earlyEvents.has(event.sessionId) &&
+        this.earlyEvents.size >= MAX_EARLY_EVENT_SESSIONS
+      ) {
+        const oldest = this.earlyEvents.keys().next().value
+        if (oldest !== undefined) this.earlyEvents.delete(oldest)
+      }
       const pending = this.earlyEvents.get(event.sessionId) ?? []
-      if (pending.length < 128) pending.push({ host, event, ...(payload ? { payload } : {}) })
+      enqueueEarlySessionEvent(pending, { host, event, ...(payload ? { payload } : {}) })
       this.earlyEvents.set(event.sessionId, pending)
       return
     }
@@ -853,7 +987,13 @@ export class KernelSessionFactory implements RoutedSessionFactory {
     const launcher = remote ? this.options.launchRemote : this.options.launchLocal
     if (!launcher)
       throw new Error(`Kernel launcher is unavailable for ${remote ? 'remote' : 'local'}.`)
-    const host = new KernelExecutionHost(key, this, launcher)
+    const host = new KernelExecutionHost(key, this, launcher, {
+      reconnectMaxAttempts: this.options.reconnectMaxAttempts,
+      reconnectBackoffMs: this.options.reconnectBackoffMs,
+      sleep: this.options.sleep,
+      rpcTimeouts: this.options.rpcTimeouts,
+      earlyCompletionLimit: this.options.earlyCompletionLimit
+    })
     this.hosts.set(key, host)
     return host
   }

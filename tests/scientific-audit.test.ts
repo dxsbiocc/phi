@@ -761,7 +761,7 @@ test('buildScientificAuditDelegationPrompt renders neutral EN and zh-CN audit pr
   assert.match(zh, /Critical \/ Major \/ Minor \/ Verified/)
 })
 
-test('bundled ScientificAudit specialist validates cleanly and is discovered in local and remote-local scopes with strictly read-only tools', () => {
+test('bundled ScientificAudit specialist validates cleanly and is discovered in local and remote-local scopes with isolated-audit verification tools', () => {
   const validation = validateAgent(join(REPO_AGENTS_DIR, 'ScientificAudit.md'))
   assert.equal(
     validation.ok,
@@ -771,7 +771,7 @@ test('bundled ScientificAudit specialist validates cleanly and is discovered in 
   assert.deepEqual(validation.errors, [])
   assert.deepEqual(validation.warnings, [])
 
-  const forbidden = new Set(['bash', 'write', 'edit', 'eval', 'powershell', 'todo'])
+  const forbidden = new Set(['eval', 'powershell', 'todo', 'capability_install'])
 
   for (const scope of ['local', 'remote-local'] as const) {
     const { agents, diagnostics } = discoverPhiAgents({
@@ -786,7 +786,16 @@ test('bundled ScientificAudit specialist validates cleanly and is discovered in 
     const auditor = agents.find((a) => a.name === 'ScientificAudit')
     assert.ok(auditor, `ScientificAudit should be discovered in scope=${scope}`)
     assert.equal(auditor.source, 'phi')
-    assert.deepEqual(auditor.tools, ['read', 'glob', 'grep', 'find', 'inspect_dataset'])
+    assert.deepEqual(auditor.tools, [
+      'read',
+      'glob',
+      'grep',
+      'find',
+      'inspect_dataset',
+      'write',
+      'edit',
+      'bash'
+    ])
     for (const tool of auditor.tools) {
       assert.equal(forbidden.has(tool), false, `Forbidden tool ${tool} in scope=${scope}`)
     }

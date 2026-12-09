@@ -210,6 +210,14 @@ const methodParams = {
     ]
   },
   'events.subscribe': { afterSeq: 4 },
+  'session.policy.set': {
+    snapshot: {
+      version: 2,
+      permissionMode: 'ask',
+      projectRoot: '/tmp/phi-project',
+      toolClassifications: { read: 'read' }
+    }
+  },
   'approval.respond': {
     approvalId: 'approval-1',
     decision: 'denied',
@@ -368,6 +376,11 @@ const methodResults = {
   },
   'modelAccess.configure': { configured: true },
   'events.subscribe': { subscribed: true, lastSeq: 7 },
+  'session.policy.set': {
+    accepted: true,
+    version: 2,
+    resolvedApprovalIds: ['approval-1']
+  },
   'approval.respond': { accepted: true }
 } as const
 

@@ -33,6 +33,7 @@ import {
   ContextUsageSnapshot
 } from '../../../../shared/contextUsageTypes'
 import { contextUsageSnapshot, partitionMcpTools } from '../context-usage-snapshot'
+import { filterPlanRestoredTools } from './capability-activation'
 import { extractLiveSkillsPromptSection } from './live-resource-prompt'
 import { withBrowserTextVaultCleanup } from '../../browser/browser-text-vault'
 import { compactedTokensAfter } from '../events'
@@ -41,6 +42,7 @@ import { requestHost, sendEvent } from './ipc'
 import { disconnectLeasedMcpManager } from './mcp-profile'
 import { getContext, modelBySelector, runtimeThinkingLevel } from './runtime-context'
 import { WorkerAgentSession, mcpUsageCache, sessions, type SessionEntry } from './state'
+import { clearSessionPolicySnapshot } from './tool-policy-store'
 import { cancelPendingToolApprovals, serializeSessionState } from './tool-support'
 import { injectNativeToolAbortSignal } from './native-tool-abort'
 import { terminateOwnedBackgroundProcesses } from './process-cleanup'
@@ -171,13 +173,15 @@ export async function promptSession(params: unknown): Promise<unknown> {
     } else {
       await prompt()
     }
+    const cancelled = promptAbort.signal.aborted
+    const state = serializeSessionState(entry.result)
+    return cancelled && isRecord(state) ? { ...state, runStatus: 'cancelled' as const } : state
   } finally {
     if (entry.activePromptAbort === promptAbort) {
       entry.activePromptAbort = undefined
       if (entry.activeHostRunId === hostRunId) entry.activeHostRunId = undefined
     }
   }
-  return serializeSessionState(entry.result)
 }
 
 function streamContextTokens(message: unknown): number {
@@ -606,6 +610,13 @@ export async function enterSessionPlanMode(params: unknown): Promise<{ enabled: 
         if (!entry) return
         if (handler) entry.planStepsProposal = handler
         else delete entry.planStepsProposal
+      },
+      snapshotActivatedCapabilities: () =>
+        entry?.capabilityController?.snapshotActivatedNames() ?? [],
+      filterRestoredTools: (tools) => filterPlanRestoredTools(tools, entry?.capabilityController),
+      restoreActivatedCapabilities: async (names) => {
+        if (!entry || entry.disposing || sessions.get(runtimeSessionId) !== entry) return
+        await entry.capabilityController?.restoreActivatedNames(names)
       }
     }
   )
@@ -779,6 +790,7 @@ export async function disposeSession(params: unknown): Promise<void> {
   // Background runs outlive their tool call, not their conversation. Stopping them is the
   // session going away, not news, so it is not announced.
   const entry = sessions.get(sessionId)
+  clearSessionPolicySnapshot(sessionId)
   stopSessionOwnedWork(sessionId, entry)
   sessions.delete(sessionId)
   mcpUsageCache.delete(result.session)

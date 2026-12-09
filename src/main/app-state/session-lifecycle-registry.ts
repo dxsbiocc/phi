@@ -28,6 +28,19 @@ export class SessionLifecycleRegistry<TResult> {
     }
   }
 
+  entries(): Array<[string, SessionLifecycle<TResult>]> {
+    const seen = new Set<SessionLifecycle<TResult>>()
+    const result: Array<[string, SessionLifecycle<TResult>]> = []
+    for (const [key, lifecycle] of this.lifecycles) {
+      const canonicalKey = this.canonicalize(key)
+      const canonicalLifecycle = this.lifecycles.get(canonicalKey) ?? lifecycle
+      if (seen.has(canonicalLifecycle)) continue
+      seen.add(canonicalLifecycle)
+      result.push([canonicalKey, canonicalLifecycle])
+    }
+    return result
+  }
+
   abortControllerFor(key: string): AbortController | undefined {
     return this.abortControllers.get(key)
   }

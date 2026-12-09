@@ -175,7 +175,21 @@ test('details group agents and skills sharing the same declared environment', ()
 })
 
 test('fallback warnings, unused private declarations and empty references stay truthful', () => {
-  const fallback = skill('fallback')
+  const promptOnly = skill('prompt-only')
+  const fallback: ValidatedSkill = {
+    ...skill('fallback'),
+    phi: {
+      scripts: [
+        {
+          name: 'run',
+          description: 'Script without declared environment',
+          approval: 'read',
+          run: ['python', './scripts/run.py'],
+          args: { type: 'object', additionalProperties: false }
+        }
+      ]
+    }
+  }
   const unusedPrivate = {
     name: 'private-env',
     spec: 'environments/private-env/environment.yml',
@@ -191,7 +205,7 @@ test('fallback warnings, unused private declarations and empty references stay t
   const item = buildPhiPluginListItem(
     barePlugin({
       agents: [agent('Zulu'), agent('Alpha')],
-      skills: [fallback],
+      skills: [promptOnly, fallback],
       environments: { 'private-env': unusedPrivate }
     })
   )
@@ -207,6 +221,11 @@ test('fallback warnings, unused private declarations and empty references stay t
       enabled: true,
       environmentRef: 'phi:python@1',
       environmentWarning: 'skill fallback declares no environment'
+    },
+    {
+      name: 'prompt-only',
+      description: 'prompt-only description',
+      enabled: true
     }
   ])
   assert.deepEqual(environmentIdentities(item.usedEnvironments), [
@@ -228,17 +247,27 @@ test('fallback warnings, unused private declarations and empty references stay t
     }
   ])
 
-  const noReferences = buildPhiPluginListItem(barePlugin({ agents: [agent('Solo')] }))
+  const noReferences = buildPhiPluginListItem(
+    barePlugin({ agents: [agent('Solo')], skills: [promptOnly] })
+  )
   assert.deepEqual(environmentIdentities(noReferences.usedEnvironments), [])
 })
 
 test('details are stable, bounded and disabled with their plugin', () => {
   const longDescription = 'd'.repeat(PLUGIN_DETAIL_IPC_STRING_LIMITS.description + 25)
+  const zeta: ValidatedSkill = {
+    ...skill('zeta', longDescription),
+    phi: { environment: 'phi:python@1' }
+  }
+  const alpha: ValidatedSkill = {
+    ...skill('alpha'),
+    phi: { environment: 'phi:python@1' }
+  }
   const item = buildPhiPluginListItem(
     barePlugin({
       enabled: false,
       agents: [agent('Zulu'), agent('Alpha')],
-      skills: [skill('zeta', longDescription), skill('alpha')]
+      skills: [zeta, alpha]
     }),
     { isSkillEnabled: () => true }
   )

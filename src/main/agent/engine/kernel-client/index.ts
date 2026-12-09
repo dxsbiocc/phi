@@ -32,10 +32,19 @@ export type KernelRequestContext = Pick<
   'sessionId' | 'runId' | 'conversationId' | 'taskId'
 >
 
+export interface KernelRequestOptions {
+  readonly timeoutMs?: number
+  readonly signal?: AbortSignal
+}
+
+export const KERNEL_RPC_TIMEOUT_REASON = 'kernel_rpc_timeout'
+export const KERNEL_RPC_ABORTED_REASON = 'kernel_rpc_aborted'
+
 export type KernelHostRequestContext = Pick<
   HostRequestFrame,
   'sessionId' | 'runId' | 'agentRunId'
 > & {
+  readonly frameId?: string
   readonly signal: AbortSignal
   readonly progress?: (progress: JsonValue) => void
 }
@@ -67,11 +76,12 @@ export class KernelClientError extends Error {
  * case, so the caller only has to rebuild its state from a snapshot.
  */
 export async function subscribeReportingReplayGap(
-  client: { subscribe(afterSeq?: number): Promise<unknown> },
-  afterSeq: number
+  client: { subscribe(afterSeq?: number, options?: KernelRequestOptions): Promise<unknown> },
+  afterSeq: number,
+  options?: KernelRequestOptions
 ): Promise<boolean> {
   try {
-    await client.subscribe(afterSeq)
+    await (options !== undefined ? client.subscribe(afterSeq, options) : client.subscribe(afterSeq))
     return false
   } catch (error) {
     if (error instanceof KernelClientError && error.code === 'REPLAY_GAP') return true
@@ -86,6 +96,50 @@ type PendingRequest = {
 
 function internalError(message: string): KernelClientError {
   return new KernelClientError({ code: 'INTERNAL', message })
+}
+
+function rpcTimeoutError(method: KernelV1Method, timeoutMs: number): KernelClientError {
+  return new KernelClientError({
+    code: 'INTERNAL',
+    message: `Kernel RPC '${method}' timed out after ${timeoutMs}ms.`,
+    detail: { reason: KERNEL_RPC_TIMEOUT_REASON, method, timeoutMs }
+  })
+}
+
+function rpcAbortError(method: KernelV1Method, signal: AbortSignal): KernelClientError {
+  const reason = signal.reason
+  const message =
+    reason instanceof Error && reason.message
+      ? reason.message
+      : typeof reason === 'string' && reason.length > 0
+        ? reason
+        : `Kernel RPC '${method}' was aborted.`
+  return new KernelClientError({
+    code: 'CANCELLED',
+    message,
+    detail: { reason: KERNEL_RPC_ABORTED_REASON, method }
+  })
+}
+
+function validateTimeoutMs(
+  method: KernelV1Method,
+  timeoutMs: number | undefined
+):
+  | { readonly ok: true; readonly timeoutMs: number | undefined }
+  | { readonly ok: false; readonly error: KernelClientError } {
+  if (timeoutMs === undefined) return { ok: true, timeoutMs: undefined }
+  if (timeoutMs === 0) return { ok: false, error: rpcTimeoutError(method, 0) }
+  if (!Number.isFinite(timeoutMs) || timeoutMs < 0) {
+    return {
+      ok: false,
+      error: new KernelClientError({
+        code: 'INVALID_PARAMS',
+        message: `Invalid Kernel RPC timeoutMs for '${method}': ${String(timeoutMs)}`,
+        detail: { reason: 'invalid_rpc_timeout', method }
+      })
+    }
+  }
+  return { ok: true, timeoutMs }
 }
 
 function protocolError(error: unknown): ProtocolError {
@@ -111,6 +165,7 @@ export class KernelProtocolClient {
   private requestCounter = 0
   private generation = 0
   private closed = false
+  private transportClosePromise?: Promise<void>
 
   constructor(private readonly transport: KernelClientTransport) {
     transport.onLine((line) => this.handleLine(line))
@@ -121,23 +176,39 @@ export class KernelProtocolClient {
     return this.generation
   }
 
+  get pendingRequestCount(): number {
+    return this.pending.size
+  }
+
   async hello(
     options: {
       client?: { name: string; version: string }
       hostCapabilities?: string[]
+      hostInstanceId?: string
       takeover?: boolean
+      timeoutMs?: number
+      signal?: AbortSignal
     } = {}
   ): Promise<KernelHelloResult> {
+    const requestOptions: KernelRequestOptions | undefined =
+      options.timeoutMs !== undefined || options.signal !== undefined
+        ? {
+            ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+            ...(options.signal === undefined ? {} : { signal: options.signal })
+          }
+        : undefined
     const result = await this.sendRequest(
       'kernel.hello',
       {
         protocol: PHI_KERNEL_PROTOCOL_VERSION,
         client: options.client ?? { name: 'phi-kernel-client', version: '1.0.0' },
         ...(options.hostCapabilities ? { hostCapabilities: options.hostCapabilities } : {}),
+        ...(options.hostInstanceId ? { hostInstanceId: options.hostInstanceId } : {}),
         ...(options.takeover === undefined ? {} : { takeover: options.takeover })
       },
       {},
-      0
+      0,
+      requestOptions
     )
     const greeting = result as KernelHelloResult
     this.generation = greeting.controllerGeneration
@@ -147,16 +218,17 @@ export class KernelProtocolClient {
   request(
     method: Exclude<KernelV1Method, 'kernel.hello'>,
     params: JsonValue,
-    context: KernelRequestContext = {}
+    context: KernelRequestContext = {},
+    options?: KernelRequestOptions
   ): Promise<JsonValue> {
     if (this.generation === 0) {
       return Promise.reject(internalError('Kernel hello must complete before business requests.'))
     }
-    return this.sendRequest(method, params, context, this.generation)
+    return this.sendRequest(method, params, context, this.generation, options)
   }
 
-  subscribe(afterSeq = 0): Promise<JsonValue> {
-    return this.request('events.subscribe', { afterSeq })
+  subscribe(afterSeq = 0, options?: KernelRequestOptions): Promise<JsonValue> {
+    return this.request('events.subscribe', { afterSeq }, {}, options)
   }
 
   onEvent(listener: (event: KernelEventFrame) => void): () => void {
@@ -196,20 +268,43 @@ export class KernelProtocolClient {
   }
 
   async close(): Promise<void> {
-    if (this.closed) return
-    this.closed = true
-    this.abortHostRequests('Kernel client closed.')
-    await this.transport.close?.()
-    this.rejectPending(internalError('Kernel client closed.'))
+    if (!this.closed) {
+      this.closed = true
+      this.abortHostRequests('Kernel client closed.')
+      this.rejectPending(internalError('Kernel client closed.'))
+      this.notifyCloseListeners()
+    }
+    await this.closeTransport()
+  }
+
+  private closeTransport(): Promise<void> {
+    if (!this.transportClosePromise) {
+      try {
+        this.transportClosePromise = Promise.resolve(this.transport.close?.())
+      } catch (error) {
+        this.transportClosePromise = Promise.reject(error)
+      }
+    }
+    return this.transportClosePromise
   }
 
   private sendRequest(
     method: KernelV1Method,
     params: JsonValue,
     context: KernelRequestContext,
-    generation: number
+    generation: number,
+    options?: KernelRequestOptions
   ): Promise<JsonValue> {
     if (this.closed) return Promise.reject(internalError('Kernel client is closed.'))
+    const signal = options?.signal
+    if (signal?.aborted) {
+      return Promise.reject(rpcAbortError(method, signal))
+    }
+    const validatedTimeout = validateTimeoutMs(method, options?.timeoutMs)
+    if (!validatedTimeout.ok) {
+      return Promise.reject(validatedTimeout.error)
+    }
+    const timeoutMs = validatedTimeout.timeoutMs
     const id = `client-${++this.requestCounter}`
     const frame: KernelRequestFrame = {
       kind: 'request',
@@ -220,12 +315,44 @@ export class KernelProtocolClient {
       ...context
     }
     return new Promise<JsonValue>((resolve, reject) => {
-      this.pending.set(id, { resolve, reject })
+      let settled = false
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const onAbort = (): void => {
+        fail(rpcAbortError(method, signal!))
+      }
+      const cleanup = (): void => {
+        if (timer !== undefined) {
+          clearTimeout(timer)
+          timer = undefined
+        }
+        signal?.removeEventListener('abort', onAbort)
+      }
+      const succeed = (value: JsonValue): void => {
+        if (settled) return
+        settled = true
+        this.pending.delete(id)
+        cleanup()
+        resolve(value)
+      }
+      const fail = (error: Error): void => {
+        if (settled) return
+        settled = true
+        this.pending.delete(id)
+        cleanup()
+        reject(error)
+      }
+      this.pending.set(id, { resolve: succeed, reject: fail })
+      if (timeoutMs !== undefined) {
+        timer = setTimeout(() => {
+          fail(rpcTimeoutError(method, timeoutMs))
+        }, timeoutMs)
+        timer.unref?.()
+      }
+      signal?.addEventListener('abort', onAbort, { once: true })
       try {
         this.transport.send(encodeFrame(frame))
       } catch (error) {
-        this.pending.delete(id)
-        reject(error instanceof Error ? error : internalError(String(error)))
+        fail(error instanceof Error ? error : internalError(String(error)))
       }
     })
   }
@@ -262,6 +389,7 @@ export class KernelProtocolClient {
   }
 
   private async handleHostRequest(frame: HostRequestFrame): Promise<void> {
+    if (this.closed) return
     if (!isKernelHostCapabilityName(frame.capability)) {
       this.sendHostError(
         frame.id,
@@ -297,21 +425,22 @@ export class KernelProtocolClient {
     this.hostRequestControllers.set(frame.id, controller)
     try {
       const result = await handler(parsedParams.data as JsonValue, {
+        frameId: frame.id,
         ...(frame.sessionId ? { sessionId: frame.sessionId } : {}),
         ...(frame.runId ? { runId: frame.runId } : {}),
         ...(frame.agentRunId ? { agentRunId: frame.agentRunId } : {}),
         signal: controller.signal,
         ...this.hostProgressContext(frame, controller)
       })
-      if (controller.signal.aborted) return
+      if (controller.signal.aborted || this.closed) return
       // Existing desktop handlers use `undefined` for void and absent optional values. The wire
       // format is JSON, so normalize those established results to the registry's explicit null.
-      this.transport.send(
+      this.trySendHostFrame(
         encodeFrame({ kind: 'host.response', id: frame.id, ok: true, result: result ?? null })
       )
     } catch (error) {
-      if (controller.signal.aborted) return
-      this.transport.send(
+      if (controller.signal.aborted || this.closed) return
+      this.trySendHostFrame(
         encodeFrame({ kind: 'host.response', id: frame.id, ok: false, error: protocolError(error) })
       )
     } finally {
@@ -329,13 +458,13 @@ export class KernelProtocolClient {
     if (!('progress' in definition) || definition.progress !== true) return {}
     return {
       progress: (progress: JsonValue) => {
-        if (controller.signal.aborted) return
+        if (controller.signal.aborted || this.closed) return
         const progressFrame: HostProgressFrame = {
           kind: 'host.progress',
           id: frame.id,
           progress
         }
-        this.transport.send(encodeFrame(progressFrame))
+        this.trySendHostFrame(encodeFrame(progressFrame))
       }
     }
   }
@@ -346,7 +475,7 @@ export class KernelProtocolClient {
     message: string,
     detail?: JsonValue
   ): void {
-    this.transport.send(
+    this.trySendHostFrame(
       encodeFrame({
         kind: 'host.response',
         id,
@@ -356,13 +485,33 @@ export class KernelProtocolClient {
     )
   }
 
+  private trySendHostFrame(line: string): void {
+    if (this.closed) return
+    try {
+      this.transport.send(line)
+    } catch {
+      // Transport closed mid-send; host request cannot be answered.
+    }
+  }
+
   private handleClose(): void {
     if (this.closed) return
     this.closed = true
     this.abortHostRequests('Kernel transport closed.')
     this.rejectPending(internalError('Kernel transport closed.'))
-    for (const listener of this.closeListeners) listener()
+    this.notifyCloseListeners()
+  }
+
+  private notifyCloseListeners(): void {
+    const listeners = [...this.closeListeners]
     this.closeListeners.clear()
+    for (const listener of listeners) {
+      try {
+        listener()
+      } catch {
+        // One close listener must not break other listeners or transport teardown.
+      }
+    }
   }
 
   private abortHostRequests(reason: string): void {
@@ -373,8 +522,9 @@ export class KernelProtocolClient {
   }
 
   private rejectPending(error: Error): void {
-    for (const pending of this.pending.values()) pending.reject(error)
+    const entries = [...this.pending.values()]
     this.pending.clear()
+    for (const pending of entries) pending.reject(error)
   }
 }
 

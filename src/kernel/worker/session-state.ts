@@ -24,7 +24,8 @@ export function hasTrustedSessionResources(params: Partial<SessionCreateParams>)
     params.mcpServers !== undefined ||
     params.desktopMcp !== undefined ||
     params.environment !== undefined ||
-    params.executionHost !== undefined
+    params.executionHost !== undefined ||
+    params.policySnapshot !== undefined
   )
 }
 
@@ -63,6 +64,7 @@ export function projectSessionState(
       : {}),
     cwd,
     ...(activeRunId ? { activeRunId } : {}),
-    ...(lastRun ? { lastRun } : {})
+    ...(lastRun ? { lastRun } : {}),
+    ...(state.hasPendingAsyncWork === true ? { hasPendingAsyncWork: true } : {})
   }
 }

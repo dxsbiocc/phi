@@ -1,6 +1,23 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { Api, Model } from '@oh-my-pi/pi-ai'
 import { projectNativeWireBody } from '../phi-extension/lib/rpc-native-wire'
+import { PHI_STREAM_WIRE_COMPACT_V1, PHI_STREAM_WIRE_HEADER } from './pi-native-compact-wire'
+
+export interface NativeWireProjectionOptions {
+  readonly compactWire?: boolean
+}
+
+function withCompactWireHeader(
+  input: RequestInfo | URL,
+  headers: HeadersInit | undefined
+): Headers {
+  const base =
+    headers ??
+    (typeof Request !== 'undefined' && input instanceof Request ? input.headers : undefined)
+  const merged = new Headers(base)
+  merged.set(PHI_STREAM_WIRE_HEADER, PHI_STREAM_WIRE_COMPACT_V1)
+  return merged
+}
 
 const activeProxyDispatch = new AsyncLocalStorage<boolean>()
 const projectedInits = new WeakSet<RequestInit>()
@@ -109,12 +126,15 @@ export function registerNativeProxyFetchRoute(requestFetch: typeof globalThis.fe
  */
 export function withNativeWireProjection(
   requestFetch: typeof globalThis.fetch,
-  model: Model<Api>
+  model: Model<Api>,
+  options?: NativeWireProjectionOptions
 ): typeof globalThis.fetch {
   if (model.transport !== 'pi-native') return requestFetch
+  const compactWire = options?.compactWire === true
   return (input, init) => {
     const nextInit: RequestInit = {
       ...init,
+      ...(compactWire ? { headers: withCompactWireHeader(input, init?.headers) } : {}),
       body: projectNativeWireBody(init?.body, `${model.provider}/${model.id}`)
     }
     projectedInits.add(nextInit)

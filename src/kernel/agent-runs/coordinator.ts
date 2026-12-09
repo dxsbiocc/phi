@@ -72,6 +72,8 @@ export class KernelAgentRunCoordinator implements KernelAgentRunRuntime {
 
   listener(sessionId: string): AgentRunListener {
     return {
+      onCancelling: (run) =>
+        this.core?.cancelAgentRunInteractions(sessionId, run.id, 'agent run stopped'),
       onFinish: (run) => void this.finish(sessionId, run),
       onStep: (run, step) => {
         const state = this.receipts.getByRun(sessionId, run.id, run)

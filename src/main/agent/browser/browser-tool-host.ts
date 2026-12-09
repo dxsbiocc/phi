@@ -308,10 +308,18 @@ export class BrowserToolHostCoordinator {
         : 256
   }
 
-  async execute(input: unknown, control?: BrowserToolDispatchControl): Promise<BrowserOutcome> {
+  async execute(
+    input: unknown,
+    control?: BrowserToolDispatchControl,
+    signal?: AbortSignal
+  ): Promise<BrowserOutcome> {
+    const externalSignal =
+      control?.signal && signal && control.signal !== signal
+        ? AbortSignal.any([control.signal, signal])
+        : (control?.signal ?? signal)
     const request = parseRequest(input)
     control?.assertCurrent()
-    control?.signal.throwIfAborted()
+    externalSignal?.throwIfAborted()
     if (control && request.command.type === 'typeText')
       throw new Error('Expert browser text input is unavailable')
     const run = control
@@ -340,9 +348,9 @@ export class BrowserToolHostCoordinator {
       runId: run.runId,
       originSessionId: request.originSessionId
     })
-    const cancel = (): void => controller.abort(control?.signal.reason)
-    control?.signal.addEventListener('abort', cancel, { once: true })
-    if (control?.signal.aborted) cancel()
+    const cancel = (): void => controller.abort(externalSignal?.reason)
+    externalSignal?.addEventListener('abort', cancel, { once: true })
+    if (externalSignal?.aborted) cancel()
     try {
       control?.assertCurrent()
       return await this.#executeAgent(
@@ -356,7 +364,7 @@ export class BrowserToolHostCoordinator {
         control
       )
     } finally {
-      control?.signal.removeEventListener('abort', cancel)
+      externalSignal?.removeEventListener('abort', cancel)
       if (this.#controllers.get(key)?.controller === controller) this.#controllers.delete(key)
       this.#remember(this.#completed, key)
     }

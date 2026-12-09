@@ -11,7 +11,7 @@ import { phiSessionIdFromPath } from '../agent/session/sessions'
 import {
   findPhiSessionById,
   findPhiSessionByRuntimePath,
-  listPhiSessions,
+  type listPhiSessions,
   type PhiSessionManifest
 } from '../agent/session/session-store'
 import type { PromptRunRegistry } from '../app-state/prompt-run-registry'
@@ -23,7 +23,7 @@ interface PhiSessionPromptRun {
 }
 
 export interface SessionResolutionStores {
-  listPhiSessions: typeof listPhiSessions
+  listPhiSessions?: typeof listPhiSessions
   findPhiSessionById: typeof findPhiSessionById
   findPhiSessionByRuntimePath: typeof findPhiSessionByRuntimePath
   getProject: typeof getProject
@@ -31,7 +31,6 @@ export interface SessionResolutionStores {
 }
 
 const defaultStores: SessionResolutionStores = {
-  listPhiSessions,
   findPhiSessionById,
   findPhiSessionByRuntimePath,
   getProject,
@@ -99,15 +98,15 @@ export function createSessionResolution<TPromptRun extends PhiSessionPromptRun>(
       deps.promptRuns.activeRun(sessionKey)?.phiSessionId ??
       deps.sessionKeys.phiSessionIdFor(sessionKey)
     if (phiSessionId) {
-      const remembered = stores
-        .listPhiSessions()
-        .find((manifest) => manifest.sessionId === phiSessionId)
+      const remembered = stores.findPhiSessionById(phiSessionId, {
+        requireRegistryDirectory: true
+      })
       if (remembered) return remembered
     }
     if (!path) return null
     const phiOnlySessionId = phiSessionIdFromPath(path)
     return phiOnlySessionId
-      ? stores.findPhiSessionById(phiOnlySessionId)
+      ? stores.findPhiSessionById(phiOnlySessionId, { requireRegistryDirectory: true })
       : stores.findPhiSessionByRuntimePath(path, cwd)
   }
 

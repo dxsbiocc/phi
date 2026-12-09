@@ -205,6 +205,7 @@ export async function reloadResources(params: unknown): Promise<unknown> {
     entry.applyResourceReload?.(record)
     await entry.resourceLoader.reload()
     await entry.result.session.refreshSkills()
+    entry.capabilityController?.markChanged()
     return {
       ...(serializeResources(
         entry.resourceLoader,

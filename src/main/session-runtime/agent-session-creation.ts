@@ -177,21 +177,21 @@ class AgentSessionCreationService<
     return [
       '<phi_notebook_runtime>',
       'This Phi project can operate .ipynb notebooks through the built-in notebook_* tools.',
-      'When the user asks to create, read, edit, save, or run a notebook—or when multi-round interactive exploration of large in-memory objects warrants a persistent kernel—use notebook_list, notebook_create, notebook_read, notebook_insert_cell, notebook_update_cell, notebook_delete_cell, notebook_run_cell, and notebook_save instead of hand-writing or shell-editing the .ipynb JSON.',
-      'Notebook execution must use the Phi app-managed Jupyter Server registered for this project. Do not assume, probe, or instruct the user to restart JupyterLab on localhost:8888.',
+      'Prefer notebook_exec for single-step iterative work (auto-creates if missing, appends or replaces the last code cell, runs in the persistent kernel, auto-saves, and returns outputs plus live kernel variables) and notebook_run_all for clean top-to-bottom verification; lower-level notebook_list, notebook_create, notebook_read, notebook_insert_cell, notebook_update_cell, notebook_delete_cell, notebook_run_cell, and notebook_save remain available for targeted edits. Never hand-write or shell-edit .ipynb JSON.',
+      'Notebook execution uses the Phi app-managed Jupyter Server registered for this project. Do not assume, probe, or instruct the user to restart JupyterLab on localhost:8888.',
       `Project: ${project.name ?? project.workingDirectory}`,
       `Project cwd: ${project.workingDirectory}`,
       activeNotebookPath
         ? `Active notebook: ${relative(project.workingDirectory, activeNotebookPath).split(sep).join('/')}`
         : 'Active notebook: none selected',
-      `Jupyter server: ${status.state}${status.hasEndpoint ? `, app-managed port ${status.port ?? 'unknown'}` : ', no endpoint yet; notebook_run_cell may start or attach it'}`,
+      `Jupyter server: ${status.state}${status.hasEndpoint ? `, app-managed port ${status.port ?? 'unknown'}` : ', app-managed (starts automatically on first notebook_exec or notebook_run_cell)'}`,
       registry.notebooks.length > 0
         ? `Project notebooks:\n${notebooks}`
         : 'Project notebooks: none found',
       registry.truncated
         ? 'Project notebooks list is truncated; call notebook_list for the full tool view.'
         : '',
-      'If notebook_run_cell returns an error, report that tool error directly and do not invent an external JupyterLab port workaround.',
+      'If notebook_exec, notebook_run_all, or notebook_run_cell returns an error, report that tool error directly and do not invent an external JupyterLab port workaround.',
       '</phi_notebook_runtime>'
     ]
       .filter(Boolean)
@@ -484,7 +484,8 @@ class AgentSessionCreationService<
   private readonly coordinateAgentSessionCreation = async (
     request: AgentSessionCreationRequest<TResult>,
     creationSnapshot: SessionSnapshot,
-    generation: number
+    generation: number,
+    onAbortController?: (controller: AbortController) => void
   ): Promise<TResult> => {
     const context = this.beginAgentSessionCreation(request, creationSnapshot, generation)
     context.assertCurrent()
@@ -498,6 +499,41 @@ class AgentSessionCreationService<
     const modelRuntime = await this.deps.runtime.getModelRuntime()
     context.assertCurrent()
     const modelPhase = this.prepareSessionCreationModelPhase(context, useRpc, modelRuntime)
+    onAbortController?.(modelPhase.runtime.abortController)
+    try {
+      return await this.completeAgentSessionCreation({
+        context,
+        useRpc,
+        modelPhase,
+        remoteContextFiles
+      })
+    } catch (error) {
+      modelPhase.runtime.abortController.abort(error)
+      const controllerKey = this.deps.cleanup.getSessionControllerKey(
+        context.snapshot,
+        context.generation
+      )
+      const lifecycles = this.deps.state.lifecycles as {
+        abortControllerFor?: (key: string) => AbortController | undefined
+        deleteAbortController?: (key: string) => void
+      }
+      if (
+        !lifecycles.abortControllerFor ||
+        lifecycles.abortControllerFor(controllerKey) === modelPhase.runtime.abortController
+      ) {
+        lifecycles.deleteAbortController?.(controllerKey)
+      }
+      throw error
+    }
+  }
+
+  private readonly completeAgentSessionCreation = async (input: {
+    context: SessionCreationContext
+    useRpc: boolean
+    modelPhase: SessionCreationModelPhase
+    remoteContextFiles: SessionCreationResources['remoteContextFiles']
+  }): Promise<TResult> => {
+    const { context, useRpc, modelPhase, remoteContextFiles } = input
     const notebookPrompt = context.remoteProject
       ? null
       : this.notebookAgentRuntimePrompt(context.snapshot.cwd)
@@ -568,11 +604,20 @@ class AgentSessionCreationService<
   ) => {
     const lifecycle = this.deps.state.lifecycles.forKey(sessionKey)
     const creationRequest = { sessionKey, lifecycle, control }
+    let createdAbortController: AbortController | undefined
     const record = lifecycle.getOrCreate(
       snapshot,
       (creationSnapshot, generation) =>
-        this.coordinateAgentSessionCreation(creationRequest, creationSnapshot, generation),
+        this.coordinateAgentSessionCreation(
+          creationRequest,
+          creationSnapshot,
+          generation,
+          (controller) => {
+            createdAbortController = controller
+          }
+        ),
       async ({ session }) => {
+        createdAbortController?.abort(new StaleSessionError())
         await this.deps.cleanup.abortAndDisposeSession(session, { cancelApprovals: false })
       }
     )

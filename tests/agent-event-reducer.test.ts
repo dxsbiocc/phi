@@ -2011,3 +2011,210 @@ test('run_completed, run_failed, and run_interrupted finalize foreground agent e
     assert.equal(bgAfter.steps[0]?.status, 'running')
   }
 })
+
+test('continuation_policy notice events render live warning items with localized copy', () => {
+  const next = reduceAgentEventState(createAgentEventReducerState(), {
+    source: 'phi',
+    type: 'notice',
+    eventId: 'notice-cont-1',
+    level: 'warning',
+    noticeSource: 'continuation_policy',
+    reason: 'failure_limit',
+    totalCount: 3,
+    consecutiveFailureCount: 3,
+    message: 'fallback'
+  } as AgentEventSummary)
+  assert.equal(next.messages.length, 1)
+  const item = next.messages[0]
+  assert.equal(item?.role, 'warning')
+  if (item?.role === 'warning') {
+    assert.equal(item.noticeKind, 'continuation_paused')
+    assert.match(item.content, /3/)
+  }
+})
+
+test('authoritative message_end reconciles truncated thinking and text after mid-stream REPLAY_GAP without duplicating items', () => {
+  let state = reduceAgentEventState(createAgentEventReducerState(), {
+    type: 'message_start',
+    createdAt: '2026-12-09T00:00:00.000Z',
+    message: { role: 'assistant' }
+  })
+  state = reduceAgentEventState(state, {
+    type: 'message_update',
+    createdAt: '2026-12-09T00:00:01.000Z',
+    message: { role: 'assistant' },
+    assistantMessageEvent: { type: 'thinking_delta', contentIndex: 0, delta: 'Step 1: ' }
+  })
+  state = reduceAgentEventState(state, {
+    type: 'message_update',
+    createdAt: '2026-12-09T00:00:02.000Z',
+    message: { role: 'assistant' },
+    assistantMessageEvent: { type: 'text_delta', contentIndex: 1, delta: 'Hel' }
+  })
+  const thinkingIdBefore = state.messages[0]?.id
+  const textIdBefore = state.messages[1]?.id
+  assert.equal(thinkingIdBefore, 'thinking-0-0')
+  assert.equal(textIdBefore, 'assistant-1-1')
+
+  // Simulate REPLAY_GAP dropping remaining deltas; message_end carries authoritative content.
+  state = reduceAgentEventState(state, {
+    type: 'message_end',
+    createdAt: '2026-12-09T00:00:05.000Z',
+    message: {
+      role: 'assistant',
+      stopReason: 'stop',
+      content: [
+        { type: 'thinking', thinking: 'Step 1: check logs and verify output.' },
+        { type: 'text', text: 'Hello complete world!' }
+      ]
+    }
+  })
+
+  assert.deepEqual(state.messages, [
+    {
+      id: thinkingIdBefore,
+      role: 'thinking',
+      content: 'Step 1: check logs and verify output.',
+      createdAt: '2026-12-09T00:00:01.000Z',
+      completedAt: '2026-12-09T00:00:05.000Z',
+      durationMs: 4000
+    },
+    {
+      id: textIdBefore,
+      role: 'assistant',
+      content: 'Hello complete world!',
+      createdAt: '2026-12-09T00:00:02.000Z'
+    }
+  ])
+})
+
+test('authoritative message_end restores completely dropped blocks in order across interleaved thinking, toolCall, and text', () => {
+  let state = reduceAgentEventState(createAgentEventReducerState(), {
+    type: 'message_start',
+    createdAt: '2026-12-09T00:00:00.000Z',
+    message: { role: 'assistant' }
+  })
+  // Block 0 (thinking) deltas were completely dropped during REPLAY_GAP.
+  // Block 1 (toolCall) arrived via tool_execution_start.
+  state = reduceAgentEventState(state, {
+    type: 'tool_execution_start',
+    createdAt: '2026-12-09T00:00:01.000Z',
+    toolCallId: 'tool-gap-1',
+    toolName: 'read',
+    args: { path: 'README.md' }
+  })
+  // Block 2 (thinking) received only a partial delta before gap.
+  state = reduceAgentEventState(state, {
+    type: 'message_update',
+    createdAt: '2026-12-09T00:00:02.000Z',
+    message: { role: 'assistant' },
+    assistantMessageEvent: { type: 'thinking_delta', contentIndex: 2, delta: 'After tool ' }
+  })
+  const secondThinkingId = state.messages[1]?.id
+  assert.equal(secondThinkingId, 'thinking-0-2')
+
+  // Block 3 (text) deltas were completely dropped during REPLAY_GAP.
+  state = reduceAgentEventState(state, {
+    type: 'message_end',
+    createdAt: '2026-12-09T00:00:06.000Z',
+    message: {
+      role: 'assistant',
+      stopReason: 'stop',
+      content: [
+        { type: 'thinking', thinking: 'Before tool thought' },
+        { type: 'toolCall', id: 'tool-gap-1', name: 'read', arguments: { path: 'README.md' } },
+        { type: 'thinking', thinking: 'After tool thought complete' },
+        { type: 'text', text: 'Final reconciled answer.' }
+      ]
+    }
+  })
+
+  assert.deepEqual(
+    state.messages.map((item) => item.role),
+    ['thinking', 'tool', 'thinking', 'assistant']
+  )
+  assert.equal(
+    state.messages[0]?.role === 'thinking' && state.messages[0].content,
+    'Before tool thought'
+  )
+  assert.equal(state.messages[1]?.id, 'tool-gap-1')
+  assert.equal(state.messages[2]?.id, secondThinkingId)
+  assert.equal(
+    state.messages[2]?.role === 'thinking' && state.messages[2].content,
+    'After tool thought complete'
+  )
+  assert.equal(state.messages[2]?.role === 'thinking' && state.messages[2].durationMs, 4000)
+  assert.equal(
+    state.messages[3]?.role === 'assistant' && state.messages[3].content,
+    'Final reconciled answer.'
+  )
+})
+
+test('authoritative message_end reconciles shifted contentIndex blocks without duplicates and preserves streamed thinking when part.thinking is empty', () => {
+  // Shifted contentIndex: streamed text at index 0, final message has [thinking(0), text(1)].
+  let shifted = reduceAgentEventState(createAgentEventReducerState(), {
+    type: 'message_start',
+    message: { role: 'assistant' }
+  })
+  shifted = reduceAgentEventState(shifted, {
+    type: 'message_update',
+    message: { role: 'assistant' },
+    assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'Part' }
+  })
+  const streamedTextId = shifted.messages[0]?.id
+  shifted = reduceAgentEventState(shifted, {
+    type: 'message_end',
+    createdAt: '2026-12-09T00:00:03.000Z',
+    message: {
+      role: 'assistant',
+      stopReason: 'stop',
+      content: [
+        { type: 'thinking', thinking: 'Recovered thought' },
+        { type: 'text', text: 'Partial turned complete' }
+      ]
+    }
+  })
+  assert.deepEqual(
+    shifted.messages.map((item) => item.role),
+    ['thinking', 'assistant']
+  )
+  assert.equal(shifted.messages[1]?.id, streamedTextId)
+  assert.equal(
+    shifted.messages[1]?.role === 'assistant' && shifted.messages[1].content,
+    'Partial turned complete'
+  )
+
+  // Empty authoritative part.thinking falls back to streamed thinking content.
+  let emptyThinking = reduceAgentEventState(createAgentEventReducerState(), {
+    type: 'message_start',
+    message: { role: 'assistant' }
+  })
+  emptyThinking = reduceAgentEventState(emptyThinking, {
+    type: 'message_update',
+    createdAt: '2026-12-09T00:00:01.000Z',
+    message: { role: 'assistant' },
+    assistantMessageEvent: { type: 'thinking_delta', contentIndex: 0, delta: 'Streamed thought' }
+  })
+  emptyThinking = reduceAgentEventState(emptyThinking, {
+    type: 'message_end',
+    createdAt: '2026-12-09T00:00:04.000Z',
+    message: {
+      role: 'assistant',
+      stopReason: 'stop',
+      content: [
+        { type: 'thinking', thinking: '' },
+        { type: 'text', text: 'Done.' }
+      ]
+    }
+  })
+  assert.deepEqual(
+    emptyThinking.messages.map((item) => ({
+      role: item.role,
+      content: 'content' in item ? item.content : undefined
+    })),
+    [
+      { role: 'thinking', content: 'Streamed thought' },
+      { role: 'assistant', content: 'Done.' }
+    ]
+  )
+})

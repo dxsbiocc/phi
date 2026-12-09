@@ -60,6 +60,7 @@ function makeCore(
     diagnostics?: Diagnostic[]
     disconnectPolicy?: KernelProtocolOptions['disconnectPolicy']
     hostRequestTimeoutMs?: number
+    hostRequestTimeoutOverrideMs?: number
   } = {}
 ): KernelProtocolCore {
   return new KernelProtocolCore({
@@ -69,6 +70,7 @@ function makeCore(
     handlers,
     disconnectPolicy: options.disconnectPolicy,
     hostRequestTimeoutMs: options.hostRequestTimeoutMs,
+    hostRequestTimeoutOverrideMs: options.hostRequestTimeoutOverrideMs,
     log: {
       warn(message, details) {
         options.diagnostics?.push({ level: 'warn', message, details })
@@ -528,7 +530,7 @@ test('model credential rows resolve without entering replay events or diagnostic
 })
 
 test('a service host capability timeout rejects with CANCELLED', async () => {
-  const core = makeCore({}, { hostRequestTimeoutMs: 10 })
+  const core = makeCore({}, { hostRequestTimeoutOverrideMs: 10 })
   const transport = new MemoryTransport()
   core.attachTransport(transport, { trusted: true })
   await hello(transport, { hostCapabilities: ['settings.nextActionSuggestionsEnabled'] })
@@ -537,7 +539,10 @@ test('a service host capability timeout rejects with CANCELLED', async () => {
 })
 
 test('a user interaction has no service timeout while disconnected in grace', async () => {
-  const core = makeCore({}, { disconnectPolicy: 'wait-for-reconnect', hostRequestTimeoutMs: 10 })
+  const core = makeCore(
+    {},
+    { disconnectPolicy: 'wait-for-reconnect', hostRequestTimeoutOverrideMs: 10 }
+  )
   const first = new MemoryTransport()
   core.attachTransport(first, { trusted: true, connectionId: 'before-grace' })
   await hello(first, { hostCapabilities: ['planReview.request'] })
@@ -983,7 +988,7 @@ test('late responses to a cancelled host request have no effect and log once', a
 
 test('duplicate responses to an answered host request have no effect and log once', async () => {
   const diagnostics: Diagnostic[] = []
-  const core = makeCore({}, { diagnostics, hostRequestTimeoutMs: 1_000 })
+  const core = makeCore({}, { diagnostics, hostRequestTimeoutOverrideMs: 1_000 })
   const transport = new MemoryTransport()
   core.attachTransport(transport, { trusted: true })
   await hello(transport, { hostCapabilities: ['settings.nextActionSuggestionsEnabled'] })
@@ -1098,4 +1103,65 @@ test('an approval response from a non-controller is rejected with NOT_CONTROLLER
 
   assert.equal(responseError(response).code, 'NOT_CONTROLLER')
   assert.equal(calls, 0)
+})
+
+test('hostRequestTimeoutMs does not override capability-declared service timeouts while hostRequestTimeoutOverrideMs does', async () => {
+  const fallbackCore = makeCore({}, { hostRequestTimeoutMs: 10 })
+  const fallbackTransport = new MemoryTransport()
+  fallbackCore.attachTransport(fallbackTransport, { trusted: true })
+  await hello(fallbackTransport, { hostCapabilities: ['settings.nextActionSuggestionsEnabled'] })
+
+  let fallbackSettled = false
+  const fallbackRequest = fallbackCore
+    .requestHost('settings.nextActionSuggestionsEnabled', {})
+    .finally(() => {
+      fallbackSettled = true
+    })
+  const outbound = await waitFor(
+    fallbackTransport,
+    (frame): frame is HostRequestFrame => frame.kind === 'host.request'
+  )
+  await new Promise<void>((resolve) => setTimeout(resolve, 30))
+  assert.equal(
+    fallbackSettled,
+    false,
+    'hostRequestTimeoutMs must NOT clobber capability-declared timeoutMs'
+  )
+  fallbackTransport.receive({ kind: 'host.response', id: outbound.id, ok: true, result: true })
+  assert.equal(await fallbackRequest, true)
+
+  const overrideCore = makeCore({}, { hostRequestTimeoutOverrideMs: 10 })
+  const overrideTransport = new MemoryTransport()
+  overrideCore.attachTransport(overrideTransport, { trusted: true })
+  await hello(overrideTransport, {
+    hostCapabilities: ['settings.nextActionSuggestionsEnabled', 'planReview.request']
+  })
+
+  await rejectsWithCode(
+    overrideCore.requestHost('settings.nextActionSuggestionsEnabled', {}),
+    'CANCELLED'
+  )
+  let userSettled = false
+  const userRequest = overrideCore
+    .requestHost('planReview.request', planReviewParams, {
+      sessionId: 'session-1',
+      runId: 'run-1'
+    })
+    .finally(() => {
+      userSettled = true
+    })
+  const userOutbound = await waitFor(
+    overrideTransport,
+    (frame): frame is HostRequestFrame =>
+      frame.kind === 'host.request' && frame.capability === 'planReview.request'
+  )
+  await new Promise<void>((resolve) => setTimeout(resolve, 30))
+  assert.equal(userSettled, false, 'user capability must never time out under timeout override')
+  overrideTransport.receive({
+    kind: 'host.response',
+    id: userOutbound.id,
+    ok: true,
+    result: { decision: 'approve' }
+  })
+  assert.deepEqual(await userRequest, { decision: 'approve' })
 })

@@ -12,6 +12,7 @@ import { requestHost } from './ipc'
 import { DefaultResourceLoader } from './session-factory'
 import { sessions } from './state'
 import { loadSkillScriptTools } from './tool-support'
+import { recordSessionDeclaredToolClassifications } from './tool-policy-store'
 import { loadWorkerMcpRuntime } from './worker-subsystems'
 import {
   coreBundledSkillFiles,
@@ -20,6 +21,12 @@ import {
   refreshInstalledCapabilities
 } from './capability-refresh'
 import { buildSessionAgentDelegationTools, supportsDelegationTool } from './session-agent-tools'
+import type { CapabilityActivationController } from './capability-activation'
+import type { SessionResourceSnapshot } from './session-resource-input'
+import {
+  listWrapperCompositionCatalog,
+  resetWrapperCompositionCatalogCache
+} from '../../wrappers/composition/discovery'
 
 export function createSessionCapabilityRefreshHandler(deps: {
   record: UnknownRecord
@@ -36,11 +43,17 @@ export function createSessionCapabilityRefreshHandler(deps: {
   runnerFor: (definition: PhiAgentDefinition) => AgentRunFn
   agentRuns: AgentRunRegistry
   capabilityRegistrar: {
-    register(tools: readonly PhiTool[], signal?: AbortSignal): Promise<string[]>
+    register(
+      tools: readonly PhiTool[],
+      signal?: AbortSignal,
+      options?: { replaceOwned?: boolean }
+    ): Promise<string[]>
   }
   customTools: PhiTool[]
   setSkillTools: (next: ScriptToolDescriptor[]) => void
   onAgentsChanged?: () => void
+  resourceSnapshot?: SessionResourceSnapshot
+  capabilityController?: CapabilityActivationController
 }): (result: unknown, signal?: AbortSignal) => Promise<void> {
   const {
     record,
@@ -59,7 +72,9 @@ export function createSessionCapabilityRefreshHandler(deps: {
     capabilityRegistrar,
     customTools,
     setSkillTools,
-    onAgentsChanged
+    onAgentsChanged,
+    resourceSnapshot,
+    capabilityController
   } = deps
 
   return (result, signal) =>
@@ -128,6 +143,7 @@ export function createSessionCapabilityRefreshHandler(deps: {
           ]
           const added = new Set(await capabilityRegistrar.register(tools, refreshSignal))
           customTools.push(...tools.filter((tool) => added.has(tool.name)))
+          recordSessionDeclaredToolClassifications(sessionId, tools)
           const accepted = discovered.filter(
             (agent) => agent.invocation === 'host' || added.has(agent.name)
           )
@@ -135,7 +151,25 @@ export function createSessionCapabilityRefreshHandler(deps: {
             if (!accepted.includes(agent)) agentRunners.delete(agent.name)
           }
           phiAgents.push(...accepted)
+          if (resourceSnapshot) {
+            try {
+              resetWrapperCompositionCatalogCache()
+              const wrappers = listWrapperCompositionCatalog().map((entry) => ({
+                id: entry.manifest.id,
+                title: entry.manifest.name,
+                summary: entry.manifest.summary,
+                ...(entry.packageId ? { packageId: entry.packageId } : {})
+              }))
+              resourceSnapshot.capabilityCatalog = {
+                installedWrappers: wrappers,
+                catalogPackages: resourceSnapshot.capabilityCatalog?.catalogPackages ?? []
+              }
+            } catch {
+              // Wrapper catalog refresh is best-effort on remote/restricted runtimes.
+            }
+          }
           onAgentsChanged?.()
+          capabilityController?.markChanged()
         },
         refreshConnector: async (name) => {
           const entry = sessions.get(sessionId)
@@ -144,21 +178,50 @@ export function createSessionCapabilityRefreshHandler(deps: {
             ? stringValue(record.desktopMcp.bindingId)
             : ''
           if (desktopBindingId) {
-            await requestHost(
-              'mcp.desktop.close',
-              { bindingId: desktopBindingId },
-              { originSessionId: sessionId }
-            )
-            const refreshed = await loadDesktopMcpHostTools({
-              sessionId,
-              cwd,
-              bindingId: desktopBindingId,
-              registeredToolNames: customTools
-                .filter((tool) => !tool.name.startsWith('mcp__'))
-                .map((tool) => tool.name)
-            })
+            if (capabilityController) {
+              await capabilityController.closeDesktopMcp().catch(() => undefined)
+            } else {
+              await requestHost(
+                'mcp.desktop.close',
+                { bindingId: desktopBindingId },
+                { originSessionId: sessionId }
+              )
+            }
+            let refreshed: Awaited<ReturnType<typeof loadDesktopMcpHostTools>>
+            try {
+              refreshed = await loadDesktopMcpHostTools({
+                sessionId,
+                cwd,
+                bindingId: desktopBindingId,
+                registeredToolNames: customTools
+                  .filter((tool) => !tool.name.startsWith('mcp__'))
+                  .map((tool) => tool.name)
+              })
+            } catch (error) {
+              if (capabilityController) {
+                // Previous desktop binding was closed; retire stale desktop tools cleanly.
+                await capabilityController.syncDesktopMcp(undefined).catch(() => undefined)
+              }
+              throw error
+            }
+            if (capabilityController) {
+              try {
+                // `syncDesktopMcp` stores `refreshed` (including `refreshed.skipped`) so
+                // `listUnavailableMcpServers()` stays reconciled without overwriting leased errors.
+                await capabilityController.syncDesktopMcp(refreshed, {
+                  promoteNewlyAdded: true,
+                  signal
+                })
+              } catch (error) {
+                await refreshed.close().catch(() => undefined)
+                await capabilityController.syncDesktopMcp(undefined).catch(() => undefined)
+                throw error
+              }
+              return
+            }
             const added = new Set(await capabilityRegistrar.register(refreshed.tools, signal))
             customTools.push(...refreshed.tools.filter((tool) => added.has(tool.name)))
+            recordSessionDeclaredToolClassifications(sessionId, refreshed.tools)
             return
           }
           const { applyConnectorEnabledForSession } = await loadWorkerMcpRuntime()

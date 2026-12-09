@@ -263,7 +263,7 @@ export function buildInspectDatasetTool(
     description: INSPECT_DATASET_DESCRIPTION,
     parameters: parameters as unknown as Record<string, unknown>,
     site: 'runtime',
-    loadMode: options.loadMode ?? 'discoverable',
+    loadMode: options.loadMode ?? 'essential',
     approval: 'read',
     strict: true,
     lenientArgValidation: true,

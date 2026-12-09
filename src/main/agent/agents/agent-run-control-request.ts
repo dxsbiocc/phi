@@ -77,6 +77,8 @@ interface AgentSteerPersistenceDependencies {
       type: 'agent_execution_steered'
       toolCallId: string
       agentRunId?: string
+      source?: 'user' | 'main_agent'
+      steerSource?: 'user' | 'main_agent'
       text: string
     }
   ) => Record<string, unknown>
@@ -84,6 +86,16 @@ interface AgentSteerPersistenceDependencies {
   sendRunEventToWindow: (event: Record<string, unknown>) => void
   logUnexpectedError: (error: unknown) => void
   recordSubagentSteer?: (parentSessionId: string, childRunKey: string, text: string) => void
+}
+
+function resolveSteerChildRunKey(
+  validToolCallId: string | undefined,
+  validRunId: string | undefined
+): string | undefined {
+  if (validToolCallId && isHostAgentExecutionId(validToolCallId)) {
+    return validRunId ?? validToolCallId.slice(HOST_AGENT_EXECUTION_PREFIX.length)
+  }
+  return validToolCallId ?? validRunId
 }
 
 export function recordAgentSteer(
@@ -95,10 +107,7 @@ export function recordAgentSteer(
 ): void {
   const validToolCallId = typeof toolCallId === 'string' && toolCallId ? toolCallId : undefined
   const validRunId = typeof agentRunId === 'string' && agentRunId ? agentRunId : undefined
-  const childRunKey =
-    validToolCallId && isHostAgentExecutionId(validToolCallId)
-      ? (validRunId ?? validToolCallId.slice(HOST_AGENT_EXECUTION_PREFIX.length))
-      : (validToolCallId ?? validRunId)
+  const childRunKey = resolveSteerChildRunKey(validToolCallId, validRunId)
   if (!childRunKey) return
   try {
     const origin = dependencies.resolveOriginSession(
@@ -110,11 +119,13 @@ export function recordAgentSteer(
         type: 'agent_execution_steered',
         toolCallId: validToolCallId,
         ...(validRunId ? { agentRunId: validRunId } : {}),
+        source: 'user',
+        steerSource: 'user',
         text: dependencies.redactSensitiveText(text)
       })
       dependencies.sendRunEventToWindow({
-        source: 'phi',
         ...stored,
+        source: 'phi',
         phiSessionId: origin.phiSessionId,
         cwd: origin.cwd
       })

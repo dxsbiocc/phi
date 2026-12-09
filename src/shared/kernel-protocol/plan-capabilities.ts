@@ -3,10 +3,20 @@ export const PLAN_SPEC_VERSION = 2 as const
 export const LEGACY_PLAN_SPEC_VERSION = 1 as const
 export const PLAN_DEFAULT_STEP_AGENT = 'PlanStep'
 export const PLAN_INSPECT_STEP_AGENT = 'PlanInspect'
+export const SCIENTIFIC_AUDIT_AGENT_NAME = 'ScientificAudit'
 
-/** These role identifiers have a fixed read-only toolbox, not model-granted permissions. */
+/**
+ * Roles that must never declare or modify project workspace writes.
+ * `PlanInspect` is strictly read-only; `ScientificAudit` keeps the project workspace
+ * read-only while allowing verification scripts inside an isolated audit scratch directory.
+ */
 export function isSystemReadOnlyPlanAgent(agent: string | undefined): boolean {
-  return agent === PLAN_INSPECT_STEP_AGENT || agent === 'ScientificAudit'
+  return agent === PLAN_INSPECT_STEP_AGENT || agent === SCIENTIFIC_AUDIT_AGENT_NAME
+}
+
+/** True for ScientificAudit, which runs verification code inside an isolated scratch directory. */
+export function isIsolatedAuditComputeAgent(agent: string | undefined): boolean {
+  return agent === SCIENTIFIC_AUDIT_AGENT_NAME
 }
 
 export type PlanStepAccess = 'read' | 'write'

@@ -137,7 +137,7 @@ export class AuthManager {
 
       return {
         providerId: provider.id,
-        name: provider.name || provider.id,
+        name: savedCustomConfig?.displayName || provider.name || provider.id,
         ...(provider.modelKinds ? { modelKinds: [...provider.modelKinds] } : {}),
         configured,
         source: baseStatus.source,
@@ -166,11 +166,11 @@ export class AuthManager {
     const runtime = await this.getRuntime()
     await runtime.refresh?.()
     const statuses = await this.getProviderStatuses()
-    if (!saved.modelId) {
+    if (saved.models.length === 0) {
       const matched = statuses.find((item) => item.providerId === saved.providerId)
       if (!matched) {
         throw new Error(
-          `已保存 ${saved.providerId}，但未从 ${saved.baseUrl} 发现可用模型。请确认本地服务已启动，或手动填写模型 ID。`
+          `已保存 ${saved.providerId}，但未从 ${saved.baseUrl} 发现可用模型。请确认服务已启动，或手动添加模型 ID。`
         )
       }
     }

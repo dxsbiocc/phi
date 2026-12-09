@@ -26,6 +26,11 @@ import { readPhiTimelineMessages } from '../agent/session/phi-timeline-messages'
 import { canPageSessionHistory, SessionHistoryPager } from '../agent/session/session-history-page'
 import { validateSessionPermissionModeUpdate } from '../agent/session/permission-mode-control'
 import {
+  pushSessionToolPolicy,
+  registerLivePermissionModeResolver,
+  registerLiveSessionIdentityResolver
+} from '../agent/session/session-policy-snapshot'
+import {
   findPhiSessionById,
   findPhiSessionByRuntimePath,
   getMessagesPath,
@@ -131,6 +136,9 @@ export interface SessionsIpcOptions {
       cwd: string
     ) => PhiSessionManifest | null
     runtimeSessionPath: (path: string | undefined) => string | undefined
+    originForRuntimeSession?: (
+      runtimeSessionId: string
+    ) => { sessionKey: string; cwd: string } | undefined
   }
   lifecycle: {
     createPhiManagedSession: (
@@ -205,6 +213,45 @@ export function registerSessionsIpc(options: SessionsIpcOptions): void {
   const status = options.status
   const getActiveWindow = options.windows.getActiveWindow
   const historyPager = new SessionHistoryPager()
+  registerLiveSessionIdentityResolver((logicalSessionId) => {
+    const origin = identity.originForRuntimeSession?.(logicalSessionId)
+    if (!origin?.sessionKey) return undefined
+    const canonicalKey = identity.resolveSessionKeyAlias(origin.sessionKey)
+    const phiSessionId =
+      identity.getPhiSessionIdForKey(canonicalKey) ??
+      (canonicalKey.startsWith('path:')
+        ? (phiSessionIdFromPath(canonicalKey.slice('path:'.length)) ?? undefined)
+        : undefined)
+    return {
+      sessionKey: canonicalKey,
+      ...(phiSessionId ? { phiSessionId } : {})
+    }
+  })
+  registerLivePermissionModeResolver(({ logicalSessionId, phiSessionId, cwd }) => {
+    if (phiSessionId) {
+      const phiKey = identity.createSessionKey(phiOnlySessionPath(phiSessionId), cwd)
+      const byPhi = state.sessionPermissionModes.get(identity.resolveSessionKeyAlias(phiKey))
+      if (byPhi) return byPhi
+    }
+    const origin = identity.originForRuntimeSession?.(logicalSessionId)
+    if (origin?.sessionKey) {
+      const byOrigin = state.sessionPermissionModes.get(
+        identity.resolveSessionKeyAlias(origin.sessionKey)
+      )
+      if (byOrigin) return byOrigin
+    }
+    if (!phiSessionId && !origin?.sessionKey && cwd === state.getCurrentCwd()) {
+      const currentKey = identity.resolveSessionKeyAlias(state.getCurrentSessionKey())
+      const currentHasPhiId = Boolean(
+        identity.getPhiSessionIdForKey(currentKey) ||
+        (currentKey.startsWith('path:') && phiSessionIdFromPath(currentKey.slice('path:'.length)))
+      )
+      if (!currentHasPhiId) {
+        return state.sessionPermissionModes.get(currentKey) ?? state.getCurrentPermissionMode()
+      }
+    }
+    return undefined
+  })
   const workModeControl = createWorkModeControl({
     state,
     reads,
@@ -212,7 +259,8 @@ export function registerSessionsIpc(options: SessionsIpcOptions): void {
     lifecycle,
     status,
     activity: options.workModeActivity,
-    updateManifest: updateSessionManifest
+    updateManifest: updateSessionManifest,
+    pushSessionPolicy: (sessionId) => pushSessionToolPolicy(sessionId)
   })
 
   ipcMain.handle(IPC.sessions.list, async () => listSessions(reads.getNoProjectTaskFolder()))
@@ -280,6 +328,17 @@ export function registerSessionsIpc(options: SessionsIpcOptions): void {
       if (phiSessionId) {
         updateSessionManifest(phiSessionId, { permissionMode })
       }
+      await pushSessionToolPolicy(
+        phiSessionId ?? identity.resolveSessionKeyAlias(state.getCurrentSessionKey()),
+        phiSessionId ? undefined : { cwd: state.getCurrentCwd() }
+      ).catch((error) => {
+        writeAppLog({
+          level: 'warn',
+          event: 'session_tool_policy_push_failed',
+          ...(phiSessionId ? { sessionId: phiSessionId } : {}),
+          metadata: { reason: error instanceof Error ? error.message : String(error) }
+        })
+      })
       status.notifySessionChanged()
       return reads.getCurrentSessionPayload()
     }
@@ -428,6 +487,7 @@ export function registerSessionsIpc(options: SessionsIpcOptions): void {
     const cwd = (await lifecycle.openRuntimeSessionManager(path)).getCwd()
     const targetKey = identity.createSessionKey(path, cwd)
     const permissionMode = lifecycle.resolveSessionPermissionMode(targetKey, { path, cwd })
+    state.sessionPermissionModes.set(identity.resolveSessionKeyAlias(targetKey), permissionMode)
     const shouldBecomeCurrent = request === state.getSessionSwitchRequest()
     const target = shouldBecomeCurrent
       ? await lifecycle.disposeAndSwitchSession(path, cwd, permissionMode, { notify: false })

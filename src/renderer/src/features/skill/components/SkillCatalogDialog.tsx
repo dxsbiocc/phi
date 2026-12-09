@@ -395,8 +395,11 @@ export function SkillCatalogDialog({
       : undefined
   const websiteDetailSlug = websiteDetailItem?.slug
 
+  const { markUnavailable: markWebsiteCatalogUnavailable, status: websiteCatalogStatus } =
+    websiteCatalog
+
   useEffect(() => {
-    if (!open || websiteCatalog.status !== 'available' || !websiteDetailSlug) return undefined
+    if (!open || websiteCatalogStatus !== 'available' || !websiteDetailSlug) return undefined
     let active = true
     void Promise.resolve()
       .then(() => {
@@ -407,7 +410,7 @@ export function SkillCatalogDialog({
         if (!active) return
         if (result.status === 'unavailable') {
           setDetailId(null)
-          websiteCatalog.markUnavailable()
+          markWebsiteCatalogUnavailable()
           return
         }
         setWebsiteDetail(result.data)
@@ -415,12 +418,12 @@ export function SkillCatalogDialog({
       .catch(() => {
         if (!active) return
         setDetailId(null)
-        websiteCatalog.markUnavailable()
+        markWebsiteCatalogUnavailable()
       })
     return () => {
       active = false
     }
-  }, [open, websiteCatalog.markUnavailable, websiteCatalog.status, websiteDetailSlug])
+  }, [markWebsiteCatalogUnavailable, open, websiteCatalogStatus, websiteDetailSlug])
 
   const officialDetailPackage = websiteDetailItem
     ? registryPackageForOfficialSkill(websiteDetailItem, packages)

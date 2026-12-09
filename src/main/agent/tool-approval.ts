@@ -1,15 +1,39 @@
 import { IPC } from '../../shared/ipcChannels'
 import { createHash, randomUUID } from 'node:crypto'
+import { homedir } from 'node:os'
 import { BrowserWindow } from 'electron'
-import type { InlineExtension } from './runtime/runtime-adapter'
-import { planModeToolDecision } from './engine/phi-extension'
-import { classifyXdevCall } from './engine/phi-extension/lib/rpc-xdev'
 import {
+  BUILTIN_READ_ONLY_TOOL_CLASSIFICATIONS,
+  decideToolPolicy,
+  type ToolClassification,
+  type ToolPolicySnapshot
+} from '../../shared/tool-policy'
+import { writeAppLog } from './app-logger'
+import {
+  stripLeadingBashOwnershipHeaders,
+  stripLeadingPowershellOwnershipHeaders
+} from './engine/phi-extension'
+import type { InlineExtension } from './runtime/runtime-adapter'
+import {
+  clearSessionOutsideProjectGrants,
   describeOutsideProjectApproval,
+  hasSessionOutsideProjectGrant,
   inferOutsideProjectDirectoryScope,
-  SessionOutsideProjectGrantStore,
+  listSessionOutsideProjectGrants,
+  notifyOutsideProjectGrantChanged,
+  onSessionOutsideProjectGrantChanged,
+  sharedSessionOutsideProjectGrants,
+  waitForOutsideProjectGrantSync,
   type OutsideProjectApprovalMetadata
 } from './outside-project-session-grants'
+
+export {
+  clearSessionOutsideProjectGrants,
+  hasSessionOutsideProjectGrant,
+  listSessionOutsideProjectGrants,
+  onSessionOutsideProjectGrantChanged,
+  waitForOutsideProjectGrantSync
+}
 
 export interface ToolApprovalResponseOptions {
   alwaysAllowInSession?: boolean
@@ -29,6 +53,9 @@ export interface ToolApprovalRequest {
   toolName: string
   command?: string
   summary: string
+  policyVersion?: number
+  policyReason?: string
+  policyEnforcedByKernel?: boolean
   outsideProject?: OutsideProjectApprovalMetadata
   browser?: {
     origin: string
@@ -38,26 +65,22 @@ export interface ToolApprovalRequest {
   }
 }
 
-const RISKY_TOOLS = new Set([
-  'bash',
-  // Runs arbitrary Python/JS, so it can mutate the project just like bash.
-  'eval',
-  'powershell',
-  'edit',
-  'write',
-  'mcp__composio_multi_execute_tool',
-  'mcp__composio_manage_connections',
-  'mcp__composio_remote_workbench',
-  'mcp__composio_remote_bash_tool'
-])
-
 type ApprovalWindow = BrowserWindow
 
 interface CreateApprovalExtensionOptions {
   signal?: AbortSignal
   shouldGate?: () => boolean
   getWindow?: () => ApprovalWindow | null
-  getContext?: (event: { agentRunId?: string }) => ToolApprovalContext | null
+  getContext?: (event: {
+    approvalId?: string
+    agentRunId?: string
+    runId?: string
+  }) => ToolApprovalContext | null
+  validateRequest?: (event: {
+    approvalId?: string
+    agentRunId?: string
+    runId?: string
+  }) => { valid: true } | { valid: false; reason: string }
   /**
    * Extra gate for tools the host classifies per call (`skill_run`, script tools).
    * `exec` and `write` are approved like `bash`. `read` and `undefined` leave the
@@ -65,10 +88,16 @@ interface CreateApprovalExtensionOptions {
    */
   classifyTool?: (
     toolName: string,
-    input: Record<string, unknown>
+    input: Record<string, unknown>,
+    meta?: { readonly kernelSessionId?: string }
   ) => 'exec' | 'read' | 'write' | undefined
   onApprovalRequested?: (request: ToolApprovalRequest) => void
-  onApprovalResolved?: (request: ToolApprovalRequest, approved: boolean) => void
+  onApprovalResolved?: (
+    request: ToolApprovalRequest,
+    approved: boolean,
+    input?: Record<string, unknown>,
+    meta?: { readonly kernelSessionId?: string }
+  ) => void
   onApprovalCancelled?: (request: ToolApprovalRequest) => void
 }
 
@@ -78,6 +107,7 @@ interface PendingApproval {
   responder: unknown
   detachWindow: () => void
   settle: (decision: ApprovalDecision) => void
+  promise: Promise<ApprovalDecision>
 }
 
 export interface ToolApprovalContext {
@@ -97,20 +127,7 @@ interface ApprovalDecision {
 }
 
 const pendingApprovals = new Map<string, PendingApproval>()
-const sessionOutsideProjectGrants = new SessionOutsideProjectGrantStore()
-
-export function clearSessionOutsideProjectGrants(sessionId: string): void {
-  sessionOutsideProjectGrants.clearSession(sessionId)
-}
-
-export function hasSessionOutsideProjectGrant(
-  sessionId: string,
-  toolName: string,
-  outsidePath: string,
-  cwd?: string
-): boolean {
-  return sessionOutsideProjectGrants.isAllowed(sessionId, toolName, outsidePath, cwd)
-}
+const sessionOutsideProjectGrants = sharedSessionOutsideProjectGrants
 
 // Without the instruction models retry the denied action or route around it.
 export const TOOL_DENIED_REASON =
@@ -130,11 +147,19 @@ function summarizeClassifiedToolCall(toolName: string, input: Record<string, unk
   return JSON.stringify(input)
 }
 
+function displayShellCommand(toolName: 'bash' | 'powershell', command: string): string {
+  const stripped =
+    toolName === 'bash'
+      ? stripLeadingBashOwnershipHeaders(command)
+      : stripLeadingPowershellOwnershipHeaders(command)
+  return stripped.trim().length > 0 ? stripped : command
+}
+
 function summarizeToolCall(toolName: string, input: Record<string, unknown>): string {
   if (toolName === 'bash' || toolName === 'powershell') {
     if (typeof input.command !== 'string') return JSON.stringify(input)
     return [
-      input.command,
+      displayShellCommand(toolName, input.command),
       ...(typeof input.cwd === 'string' ? [`cwd: ${input.cwd}`] : []),
       ...(typeof input.timeout === 'number' ? [`timeout: ${input.timeout}s`] : []),
       ...(input.env && typeof input.env === 'object' && !Array.isArray(input.env)
@@ -206,7 +231,17 @@ function isUsableWindow(window: ApprovalWindow | null): window is ApprovalWindow
   return Boolean(window && !window.isDestroyed() && !window.webContents.isDestroyed?.())
 }
 
+const POLICY_UPDATED_DENY_REASON = 'policy_updated_deny'
+
+function isPolicyUpdatedDenyAbort(signal: AbortSignal | undefined): boolean {
+  if (!signal?.aborted) return false
+  const reason: unknown = signal.reason
+  if (reason === POLICY_UPDATED_DENY_REASON) return true
+  return reason instanceof Error && reason.message === POLICY_UPDATED_DENY_REASON
+}
+
 function createAbortErrorMessage(signal: AbortSignal | undefined): string {
+  if (isPolicyUpdatedDenyAbort(signal)) return '操作被策略拒绝'
   return signal?.aborted ? '操作已取消' : TOOL_DENIED_REASON
 }
 
@@ -225,6 +260,9 @@ function notifyApprovalAutoDismissed(responder: unknown, requestId: string): voi
 
 function autoApproveMatchingOutsideProjectPendings(sessionId: string, responder: unknown): void {
   for (const other of [...pendingApprovals.values()]) {
+    // Kernel-authoritative (`minor >= 5`) approvals are settled by the kernel via `session.policy.set`.
+    if (other.request.policyVersion !== undefined || other.request.policyEnforcedByKernel === true)
+      continue
     const outside = other.request.outsideProject
     if (
       other.responder !== responder ||
@@ -273,18 +311,34 @@ export function resolveToolApproval(
     approved,
     options
   )
+  if (grantedSessionId) {
+    // Trigger policy push BEFORE settling pending approvals so downstream `approval.respond`
+    // and tool continuation await the updated outside-project grant on the kernel.
+    void notifyOutsideProjectGrantChanged(grantedSessionId, requestId)
+  }
   pending.settle({ approved, cancelled: false })
-  if (grantedSessionId) autoApproveMatchingOutsideProjectPendings(grantedSessionId, responder)
+  if (grantedSessionId) {
+    autoApproveMatchingOutsideProjectPendings(grantedSessionId, responder)
+  }
   return true
 }
 
+export function hasPendingToolApprovals(sessionId: string): boolean {
+  for (const pending of pendingApprovals.values()) {
+    if (pending.request.sessionId === sessionId) return true
+  }
+  return false
+}
+
 export function cancelToolApprovals(scope?: {
+  requestId?: string
   sessionId?: string
   runId?: string
   toolCallId?: string
 }): ToolApprovalRequest[] {
   const cancelled: ToolApprovalRequest[] = []
   for (const pending of [...pendingApprovals.values()]) {
+    if (scope?.requestId && pending.request.requestId !== scope.requestId) continue
     if (scope?.sessionId && pending.request.sessionId !== scope.sessionId) continue
     if (scope?.runId && pending.request.runId !== scope.runId) continue
     if (scope?.toolCallId && pending.request.toolCallId !== scope.toolCallId) continue
@@ -292,6 +346,28 @@ export function cancelToolApprovals(scope?: {
     pending.settle({ approved: false, cancelled: true })
   }
   return cancelled
+}
+
+export function cancelPendingApprovalById(approvalId: string): ToolApprovalRequest | undefined {
+  if (typeof approvalId !== 'string' || approvalId.length === 0 || approvalId.length > 256) {
+    return undefined
+  }
+  const pending = pendingApprovals.get(approvalId)
+  if (!pending) return undefined
+  const responder = pending.responder
+  pending.settle({ approved: false, cancelled: true })
+  notifyApprovalAutoDismissed(responder, approvalId)
+  writeAppLog({
+    event: 'approval_ui_cancelled',
+    sessionId: pending.request.sessionId,
+    runId: pending.request.runId,
+    metadata: {
+      approvalId,
+      stage: 'ui_cancel',
+      reason: 'cancelled_by_id'
+    }
+  })
+  return pending.request
 }
 
 /**
@@ -328,42 +404,62 @@ function waitForApproval(
   if (pendingApprovals.has(request.requestId)) {
     return Promise.resolve({ approved: false, cancelled: true })
   }
-  return new Promise<ApprovalDecision>((resolve) => {
-    let settled = false
-    const cleanupFns: Array<() => void> = []
-
-    const settle = (decision: ApprovalDecision): void => {
-      if (settled) return
-      settled = true
-      pendingApprovals.delete(request.requestId)
-      for (const cleanup of cleanupFns.splice(0)) {
-        cleanup()
-      }
-      resolve(decision)
-    }
-
-    const pending: PendingApproval = {
-      request,
-      responder: null,
-      detachWindow: () => undefined,
-      settle
-    }
-    pendingApprovals.set(request.requestId, pending)
-    cleanupFns.push(() => pending.detachWindow())
-
-    for (const signal of signals) {
-      if (!signal) continue
-      if (signal.aborted) {
-        settle({ approved: false, cancelled: true })
-        return
-      }
-      const onAbort = (): void => settle({ approved: false, cancelled: true })
-      signal.addEventListener('abort', onAbort, { once: true })
-      cleanupFns.push(() => signal.removeEventListener('abort', onAbort))
-    }
-
-    if (isUsableWindow(window)) showApproval(pending, window)
+  let resolveDecision!: (decision: ApprovalDecision) => void
+  const promise = new Promise<ApprovalDecision>((resolve) => {
+    resolveDecision = resolve
   })
+  let settled = false
+  const cleanupFns: Array<() => void> = []
+
+  const settle = (decision: ApprovalDecision): void => {
+    if (settled) return
+    settled = true
+    pendingApprovals.delete(request.requestId)
+    for (const cleanup of cleanupFns.splice(0)) {
+      cleanup()
+    }
+    resolveDecision(decision)
+  }
+
+  const pending: PendingApproval = {
+    request,
+    responder: null,
+    detachWindow: () => undefined,
+    settle,
+    promise
+  }
+  pendingApprovals.set(request.requestId, pending)
+  cleanupFns.push(() => pending.detachWindow())
+
+  for (const signal of signals) {
+    if (!signal) continue
+    if (signal.aborted) {
+      settle({ approved: false, cancelled: true })
+      return promise
+    }
+    const onAbort = (): void => {
+      const responder = pending.responder
+      settle({ approved: false, cancelled: true })
+      notifyApprovalAutoDismissed(responder, request.requestId)
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    cleanupFns.push(() => signal.removeEventListener('abort', onAbort))
+  }
+
+  if (isUsableWindow(window)) {
+    showApproval(pending, window)
+    writeAppLog({
+      event: 'approval_ui_displayed',
+      sessionId: request.sessionId,
+      runId: request.runId,
+      metadata: {
+        approvalId: request.requestId,
+        stage: 'ui_display',
+        ...(request.agentRunId ? { agentRunId: request.agentRunId } : {})
+      }
+    })
+  }
+  return promise
 }
 
 export interface RequestToolApprovalOptions {
@@ -374,7 +470,11 @@ export interface RequestToolApprovalOptions {
   toolCallId: string
   browser: NonNullable<ToolApprovalRequest['browser']>
   onApprovalRequested?: (request: ToolApprovalRequest) => void
-  onApprovalResolved?: (request: ToolApprovalRequest, approved: boolean) => void
+  onApprovalResolved?: (
+    request: ToolApprovalRequest,
+    approved: boolean,
+    input?: Record<string, unknown>
+  ) => void
   onApprovalCancelled?: (request: ToolApprovalRequest) => void
 }
 
@@ -493,6 +593,9 @@ export async function requestRuntimeToolApproval(
   )
     return 'approved'
   const decision = await waitForApproval(normalizeRuntimeRequest(request), getWindow(), [signal])
+  if (decision.approved) {
+    await waitForOutsideProjectGrantSync(request.sessionId)
+  }
   return decision.cancelled ? 'cancelled' : decision.approved ? 'approved' : 'denied'
 }
 
@@ -519,42 +622,137 @@ function addWindowUnavailableListener(window: ApprovalWindow, callback: () => vo
   }
 }
 
-// OMP handles these plain-text xd:// devices directly in XdProtocolHandler.write without
-// invoking ExtensionToolWrapper (so no nested tool_call is ever emitted for them).
-// `xd://propose` is auto-approved via planModeToolDecision; the rest stay gated.
-const XDEV_DIRECT_DEVICES = new Set(['resolve', 'reject', 'report_issue'])
-
-function isXdevToolTransportCall(toolName: string, input: unknown): boolean {
-  if (toolName !== 'write') return false
-  const xdev = classifyXdevCall(toolName, input)
-  return xdev?.kind === 'dispatch' && !XDEV_DIRECT_DEVICES.has(xdev.name.toLowerCase())
+function eventPolicyMetadata(event: unknown): {
+  readonly policyVersion?: number
+  readonly policyReason?: string
+  readonly kernelAuthoritativeAsk: boolean
+} {
+  if (typeof event !== 'object' || event === null) {
+    return { kernelAuthoritativeAsk: false }
+  }
+  const record = event as {
+    policyVersion?: unknown
+    policyReason?: unknown
+    policyEnforcedByKernel?: unknown
+  }
+  const policyVersion =
+    typeof record.policyVersion === 'number' &&
+    Number.isInteger(record.policyVersion) &&
+    record.policyVersion >= 1
+      ? record.policyVersion
+      : undefined
+  const policyReason =
+    typeof record.policyReason === 'string' && record.policyReason.length > 0
+      ? record.policyReason
+      : undefined
+  return {
+    ...(policyVersion !== undefined ? { policyVersion } : {}),
+    ...(policyReason ? { policyReason } : {}),
+    kernelAuthoritativeAsk: policyVersion !== undefined || record.policyEnforcedByKernel === true
+  }
 }
 
-function shouldSkipLocalApproval(
-  event: { toolName: string; input: Record<string, unknown> },
-  classified: 'exec' | 'read' | 'write' | undefined,
+/**
+ * Verified read-only Phi custom tools (`approval: 'read'`) used by the legacy `protocolMinor < 5`
+ * local fallback so fail-closed `decideToolPolicy` does not spuriously prompt on known read-only
+ * Phi tools while still failing closed on unknown or mutating tools.
+ */
+const LEGACY_PHI_READ_ONLY_TOOL_CLASSIFICATIONS: Readonly<Record<string, ToolClassification>> =
+  Object.freeze({
+    agent_status: 'read',
+    agent_steer: 'read',
+    agent_stop: 'read',
+    agent_wait: 'read',
+    ask_user_question: 'read',
+    browser: 'read',
+    capability_activate: 'read',
+    capability_install: 'read',
+    capability_search: 'read',
+    check_environment: 'read',
+    enter_plan_mode: 'read',
+    env_build: 'read',
+    env_diagnose: 'read',
+    env_request: 'read',
+    env_setup_wsl: 'read',
+    find_skills: 'read',
+    inspect_dataset: 'read',
+    learn: 'read',
+    lib_audit: 'read',
+    lib_find: 'read',
+    lib_list: 'read',
+    notebook_list: 'read',
+    notebook_read: 'read',
+    palette_suggest: 'read',
+    phi_decide: 'read',
+    present_files: 'read',
+    propose_plan_steps: 'read',
+    render_blocks: 'read',
+    resource_search: 'read',
+    retry_plan_step: 'read',
+    wrapper_inspect: 'read',
+    wrapper_search: 'read',
+    wrapper_status: 'read',
+    wrapper_wait: 'read'
+  })
+
+/**
+ * @deprecated Legacy fallback for kernels with `protocolMinor < 5` (or direct local unit tests).
+ * Delegates to the shared pure `decideToolPolicy` engine so Local and SSH evaluate identical rules.
+ * Remove once the minimum supported kernel protocol minor is >= 5.
+ */
+function evaluateLegacyLocalPolicy(input: {
+  event: { toolName: string; input: Record<string, unknown> }
+  classified: ToolClassification | undefined
   shouldGate?: () => boolean
-): boolean {
-  if (classified !== 'exec' && classified !== 'write' && !RISKY_TOOLS.has(event.toolName)) {
-    return true
+  outsideProject?: string
+  sessionId?: string
+  cwd?: string
+}): boolean {
+  const { event, classified, shouldGate, outsideProject, sessionId, cwd } = input
+  const toolClassifications: Record<string, ToolClassification> = {
+    ...BUILTIN_READ_ONLY_TOOL_CLASSIFICATIONS,
+    ...LEGACY_PHI_READ_ONLY_TOOL_CLASSIFICATIONS,
+    ...(classified ? { [event.toolName]: classified } : {})
   }
-  if (
-    (event.toolName === 'write' || event.toolName === 'edit') &&
-    planModeToolDecision(true, event.toolName, event.input).allowed
-  ) {
-    return true
+  const grantDirs = sessionId ? sessionOutsideProjectGrants.list(sessionId) : []
+  const snapshot: ToolPolicySnapshot = {
+    version: 1,
+    permissionMode: shouldGate && !shouldGate() ? 'auto' : 'ask',
+    ...(cwd ? { projectRoot: cwd } : {}),
+    toolClassifications,
+    ...(grantDirs.length > 0
+      ? {
+          outsideProjectGrants: grantDirs.map((directory) => ({
+            toolName: '*',
+            directory,
+            readOnly: true as const
+          }))
+        }
+      : {})
   }
-  // OMP's `write xd://<tool>` is only a transport; `dispatchXdevTool` runs the target
-  // through `ExtensionToolWrapper`, emitting a nested `tool_call` with the real tool
-  // name and validated inner args where approval runs once.
-  if (isXdevToolTransportCall(event.toolName, event.input)) return true
-  return Boolean(shouldGate && !shouldGate())
+  const decision = decideToolPolicy(snapshot, {
+    toolName: event.toolName,
+    input: event.input,
+    ...(outsideProject ? { outsideProject } : {}),
+    ...(cwd ? { cwd } : {}),
+    // Legacy `minor < 5` kernels do not convey remote `planModeActive`; preserve pre-Wave-2
+    // local:// and xd://propose pass-through for legacy fallback only.
+    planModeActive: true,
+    homeDir: homedir()
+  })
+  return decision.action === 'allow'
 }
 
 function outsideProjectPath(event: unknown): string | undefined {
   if (typeof event !== 'object' || event === null) return undefined
   const path = (event as { outsideProject?: unknown }).outsideProject
   return typeof path === 'string' && path ? path : undefined
+}
+
+function eventApprovalMeta(event: unknown): { readonly kernelSessionId?: string } | undefined {
+  if (typeof event !== 'object' || event === null) return undefined
+  const kernelSessionId = (event as { kernelSessionId?: unknown }).kernelSessionId
+  return typeof kernelSessionId === 'string' && kernelSessionId ? { kernelSessionId } : undefined
 }
 
 function approvalDigestFields(
@@ -582,16 +780,35 @@ function buildToolApprovalRequest(input: {
   event: {
     toolName: string
     input: Record<string, unknown>
+    approvalId?: unknown
     toolCallId?: unknown
     agentRunId?: unknown
+    runId?: unknown
   }
   classified: 'exec' | 'read' | 'write' | undefined
   context: ToolApprovalContext | null
   outsideMeta?: OutsideProjectApprovalMetadata
+  policyVersion?: number
+  policyReason?: string
+  policyEnforcedByKernel?: boolean
 }): ToolApprovalRequest {
-  const { event, classified, context, outsideMeta } = input
+  const {
+    event,
+    classified,
+    context,
+    outsideMeta,
+    policyVersion,
+    policyReason,
+    policyEnforcedByKernel
+  } = input
+  const protocolApprovalId =
+    typeof event.approvalId === 'string' &&
+    event.approvalId.length > 0 &&
+    event.approvalId.length <= 256
+      ? event.approvalId
+      : undefined
   return {
-    requestId: randomUUID(),
+    requestId: protocolApprovalId ?? randomUUID(),
     ...(typeof event.toolCallId === 'string' ? { toolCallId: event.toolCallId } : {}),
     ...(typeof event.agentRunId === 'string' ? { agentRunId: event.agentRunId } : {}),
     ...(context
@@ -605,8 +822,13 @@ function buildToolApprovalRequest(input: {
           cwd: context.cwd,
           ...(context.projectName ? { projectName: context.projectName } : {})
         }
-      : {}),
+      : typeof event.runId === 'string' && event.runId
+        ? { runId: event.runId }
+        : {}),
     toolName: event.toolName,
+    ...(policyVersion !== undefined ? { policyVersion } : {}),
+    ...(policyReason ? { policyReason } : {}),
+    ...(policyEnforcedByKernel ? { policyEnforcedByKernel: true } : {}),
     ...(outsideMeta ? { outsideProject: outsideMeta } : {}),
     ...approvalDigestFields(event.toolName, event.input),
     summary: [
@@ -634,14 +856,37 @@ export function createApprovalExtension(
     hidden: true,
     factory: (pi) => {
       pi.on('tool_call', async (event, ctx) => {
-        const classified = options.classifyTool?.(event.toolName, event.input)
+        const approvalMeta = eventApprovalMeta(event)
+        const policyMeta = eventPolicyMetadata(event)
+        const classified = options.classifyTool?.(event.toolName, event.input, approvalMeta)
         // A call reaching outside the project is asked about in every permission mode.
         const outsideProject = outsideProjectPath(event)
-        const skipLocalApproval = shouldSkipLocalApproval(event, classified, options.shouldGate)
-        if (!outsideProject && skipLocalApproval) return undefined
+
+        if (!policyMeta.kernelAuthoritativeAsk) {
+          // @deprecated Legacy fallback (`protocolMinor < 5`): evaluate locally before prompting.
+          if (
+            !outsideProject &&
+            evaluateLegacyLocalPolicy({
+              event,
+              classified,
+              shouldGate: options.shouldGate
+            })
+          ) {
+            return undefined
+          }
+        }
 
         if (options.signal?.aborted || ctx.signal?.aborted) {
-          return { block: true, reason: createAbortErrorMessage(options.signal ?? ctx.signal) }
+          ;(ctx as { markCancelled?: () => void }).markCancelled?.()
+          return {
+            block: true,
+            reason: createAbortErrorMessage(options.signal?.aborted ? options.signal : ctx.signal)
+          }
+        }
+
+        const validation = options.validateRequest?.(event)
+        if (validation && !validation.valid) {
+          return { block: true, reason: validation.reason }
         }
 
         const context = options.getContext?.(event) ?? null
@@ -649,15 +894,16 @@ export function createApprovalExtension(
           ? describeOutsideProjectApproval(event.toolName, outsideProject, context?.cwd)
           : undefined
         if (
-          outsideMeta?.readOnly &&
-          skipLocalApproval &&
-          context?.sessionId &&
-          sessionOutsideProjectGrants.isAllowed(
-            context.sessionId,
-            event.toolName,
-            outsideMeta.path,
-            context.cwd
-          )
+          !policyMeta.kernelAuthoritativeAsk &&
+          outsideProject &&
+          evaluateLegacyLocalPolicy({
+            event,
+            classified,
+            shouldGate: options.shouldGate,
+            outsideProject,
+            sessionId: context?.sessionId,
+            cwd: context?.cwd
+          })
         ) {
           return undefined
         }
@@ -667,16 +913,63 @@ export function createApprovalExtension(
           event,
           classified,
           context,
-          outsideMeta
+          outsideMeta,
+          ...(policyMeta.policyVersion !== undefined
+            ? { policyVersion: policyMeta.policyVersion }
+            : {}),
+          ...(policyMeta.policyReason ? { policyReason: policyMeta.policyReason } : {}),
+          ...(policyMeta.kernelAuthoritativeAsk ? { policyEnforcedByKernel: true } : {})
         })
+        const existingPending = pendingApprovals.get(request.requestId)
+        if (existingPending) {
+          writeAppLog({
+            event: 'approval_ui_duplicate_suppressed',
+            sessionId: request.sessionId,
+            runId: request.runId,
+            metadata: {
+              approvalId: request.requestId,
+              stage: 'ui_display',
+              reason: 'already_pending'
+            }
+          })
+          const decision = await existingPending.promise
+          if (decision.cancelled) (ctx as { markCancelled?: () => void }).markCancelled?.()
+          return decision.approved
+            ? undefined
+            : {
+                block: true,
+                reason: createAbortErrorMessage(
+                  options.signal?.aborted ? options.signal : ctx.signal
+                )
+              }
+        }
         options.onApprovalRequested?.(request)
         const decision = await waitForApproval(request, window, [options.signal, ctx.signal])
-        if (decision.cancelled) options.onApprovalCancelled?.(request)
-        else options.onApprovalResolved?.(request, decision.approved)
+        if (decision.approved && request.sessionId) {
+          await waitForOutsideProjectGrantSync(request.sessionId)
+        }
+        if (decision.cancelled) {
+          ;(ctx as { markCancelled?: () => void }).markCancelled?.()
+          const cancelledByUserStop =
+            Boolean(options.signal?.aborted) && !isPolicyUpdatedDenyAbort(options.signal)
+          if (
+            !cancelledByUserStop &&
+            (isPolicyUpdatedDenyAbort(options.signal) || isPolicyUpdatedDenyAbort(ctx.signal))
+          ) {
+            options.onApprovalResolved?.(request, false, event.input, approvalMeta)
+          } else {
+            options.onApprovalCancelled?.(request)
+          }
+        } else {
+          options.onApprovalResolved?.(request, decision.approved, event.input, approvalMeta)
+        }
 
         return decision.approved
           ? undefined
-          : { block: true, reason: createAbortErrorMessage(options.signal ?? ctx.signal) }
+          : {
+              block: true,
+              reason: createAbortErrorMessage(options.signal?.aborted ? options.signal : ctx.signal)
+            }
       })
     }
   }

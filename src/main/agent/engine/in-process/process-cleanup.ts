@@ -375,28 +375,36 @@ function signalMatchedProcesses(
   return [...signalled]
 }
 
+async function discoverOwnedBackgroundProcesses(
+  options: Pick<OwnedProcessCleanupOptions, 'sessionId' | 'agentRunId' | 'macPsSnapshot'>
+): Promise<{ matched: MatchedProcess[]; protectedPgids: Set<number> }> {
+  if (!isSafeOwnershipToken(options.sessionId)) {
+    return { matched: [], protectedPgids: new Set() }
+  }
+  if (options.agentRunId !== undefined && !isSafeOwnershipToken(options.agentRunId)) {
+    return { matched: [], protectedPgids: new Set() }
+  }
+  if (process.platform === 'linux') {
+    return discoverLinuxOwnedProcesses(options.sessionId, options.agentRunId)
+  }
+  if (process.platform === 'darwin') {
+    return discoverMacOwnedProcesses(options.sessionId, options.agentRunId, options.macPsSnapshot)
+  }
+  return { matched: [], protectedPgids: new Set() }
+}
+
+/** True when any live OS child process still carries this session's ownership token. */
+export async function hasOwnedBackgroundProcesses(
+  options: Pick<OwnedProcessCleanupOptions, 'sessionId' | 'agentRunId' | 'macPsSnapshot'>
+): Promise<boolean> {
+  const discovered = await discoverOwnedBackgroundProcesses(options)
+  return discovered.matched.length > 0
+}
+
 export async function terminateOwnedBackgroundProcesses(
   options: OwnedProcessCleanupOptions
 ): Promise<OwnedProcessCleanupResult> {
-  if (!isSafeOwnershipToken(options.sessionId)) {
-    return { matchedPids: [], terminatedPids: [], forceKilledPids: [] }
-  }
-  if (options.agentRunId !== undefined && !isSafeOwnershipToken(options.agentRunId)) {
-    return { matchedPids: [], terminatedPids: [], forceKilledPids: [] }
-  }
-
-  let discovered: { matched: MatchedProcess[]; protectedPgids: Set<number> }
-  if (process.platform === 'linux') {
-    discovered = await discoverLinuxOwnedProcesses(options.sessionId, options.agentRunId)
-  } else if (process.platform === 'darwin') {
-    discovered = await discoverMacOwnedProcesses(
-      options.sessionId,
-      options.agentRunId,
-      options.macPsSnapshot
-    )
-  } else {
-    return { matchedPids: [], terminatedPids: [], forceKilledPids: [] }
-  }
+  const discovered = await discoverOwnedBackgroundProcesses(options)
 
   if (discovered.matched.length === 0) {
     return { matchedPids: [], terminatedPids: [], forceKilledPids: [] }

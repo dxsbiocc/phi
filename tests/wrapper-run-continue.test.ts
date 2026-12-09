@@ -3,6 +3,7 @@ import test from 'node:test'
 
 import {
   MAX_AUTOMATIC_CONTINUATIONS,
+  MAX_CONSECUTIVE_FAILURE_CONTINUATIONS,
   shouldContinueConversation,
   wrapperRunContinuationPrompt
 } from '../src/main/agent/wrappers/composition/job-continue'
@@ -92,7 +93,8 @@ test('a run started with continue_when_done false only notifies', () => {
 })
 
 test('chained automatic continuations are capped so a loop of runs cannot go on unattended', () => {
-  assert.equal(MAX_AUTOMATIC_CONTINUATIONS >= 2 && MAX_AUTOMATIC_CONTINUATIONS <= 10, true)
+  assert.equal(MAX_AUTOMATIC_CONTINUATIONS, 12)
+  assert.equal(MAX_CONSECUTIVE_FAILURE_CONTINUATIONS, 3)
   assert.equal(
     shouldContinueConversation({
       run: run(),
@@ -108,6 +110,15 @@ test('chained automatic continuations are capped so a loop of runs cannot go on 
       automaticCount: MAX_AUTOMATIC_CONTINUATIONS
     }),
     { continue: false, reason: 'limit' }
+  )
+  assert.deepEqual(
+    shouldContinueConversation({
+      run: run(),
+      state: 'failed',
+      automaticCount: MAX_CONSECUTIVE_FAILURE_CONTINUATIONS,
+      consecutiveFailureCount: MAX_CONSECUTIVE_FAILURE_CONTINUATIONS
+    }),
+    { continue: false, reason: 'failure_limit' }
   )
 })
 

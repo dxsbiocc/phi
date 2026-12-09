@@ -317,6 +317,15 @@ class ClientProxyModelAccessImpl implements ClientProxyModelAccess {
           maxTokens: model.maxTokens ?? DEFAULT_MAX_TOKENS
         }))
       })
+      // OMP's registerProvider early-returns when `models` is provided without
+      // persisting `transport` into `#runtimeProviderOverrides`, so a subsequent
+      // full-snapshot materialization or static reload drops `transport: 'pi-native'`.
+      // Register the transport override separately (without `models`) so OMP retains
+      // `pi-native` and the current proxy `baseUrl` across every catalog rebuild.
+      this.modelRegistry.registerProvider(provider, {
+        baseUrl,
+        transport: 'pi-native'
+      })
     }
   }
 

@@ -40,55 +40,60 @@ const STATUS_COLOR: Record<TodoTaskSnapshot['status'], string> = {
   blocked: 'warning.main'
 }
 
-function todoTaskTooltip(task: TodoTaskSnapshot): string {
-  return task.status === 'blocked' && task.blocker
-    ? chatCopy.blockedValue(task.blocker)
-    : todoStatusLabel(task.status)
+function todoTaskBlockerTooltip(task: TodoTaskSnapshot): string | undefined {
+  return task.status === 'blocked' && task.blocker ? chatCopy.blockedValue(task.blocker) : undefined
 }
 
 function TodoTaskRow({ task }: { task: TodoTaskSnapshot }): ReactNode {
   useUiLanguage()
   const StatusIcon = STATUS_ICON[task.status]
   const closed = isClosedTodoTask(task)
+  const blockerTooltip = todoTaskBlockerTooltip(task)
 
-  return (
-    <Tooltip title={todoTaskTooltip(task)} enterDelay={400} placement="left">
-      <Box
-        component="li"
+  const row = (
+    <Box
+      component="li"
+      sx={{
+        listStyle: 'none',
+        display: 'flex',
+        alignItems: 'flex-start',
+        gap: 0.75,
+        minWidth: 0
+      }}
+    >
+      <StatusIcon
+        aria-label={todoStatusLabel(task.status)}
         sx={{
-          listStyle: 'none',
-          display: 'flex',
-          alignItems: 'flex-start',
-          gap: 0.75,
-          minWidth: 0
+          fontSize: 14,
+          mt: '3px',
+          flexShrink: 0,
+          color: STATUS_COLOR[task.status],
+          '@media (prefers-reduced-motion: no-preference)': {
+            animation: task.status === 'in_progress' ? 'phi-todo-spin 1.1s linear infinite' : 'none'
+          }
+        }}
+      />
+      <Typography
+        variant="body2"
+        sx={{
+          minWidth: 0,
+          overflowWrap: 'anywhere',
+          color: closed ? 'text.disabled' : 'text.primary',
+          textDecoration: closed ? 'line-through' : 'none',
+          fontWeight: task.status === 'in_progress' ? 600 : 400
         }}
       >
-        <StatusIcon
-          sx={{
-            fontSize: 14,
-            mt: '3px',
-            flexShrink: 0,
-            color: STATUS_COLOR[task.status],
-            '@media (prefers-reduced-motion: no-preference)': {
-              animation:
-                task.status === 'in_progress' ? 'phi-todo-spin 1.1s linear infinite' : 'none'
-            }
-          }}
-        />
-        <Typography
-          variant="body2"
-          sx={{
-            minWidth: 0,
-            overflowWrap: 'anywhere',
-            color: closed ? 'text.disabled' : 'text.primary',
-            textDecoration: closed ? 'line-through' : 'none',
-            fontWeight: task.status === 'in_progress' ? 600 : 400
-          }}
-        >
-          {task.content}
-        </Typography>
-      </Box>
+        {task.content}
+      </Typography>
+    </Box>
+  )
+
+  return blockerTooltip ? (
+    <Tooltip title={blockerTooltip} enterDelay={400} placement="left">
+      {row}
     </Tooltip>
+  ) : (
+    row
   )
 }
 

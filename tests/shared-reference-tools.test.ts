@@ -379,11 +379,11 @@ test('wrapperJobHostHandlers exposes resources.search & resources.configure and 
     assert.equal(searchTool.name, RESOURCE_SEARCH_TOOL_NAME)
     assert.equal(searchTool.approval, 'read')
     assert.equal(searchTool.site, 'host')
-    assert.equal(searchTool.loadMode, 'discoverable')
+    assert.equal(searchTool.loadMode, 'essential')
     assert.equal(configureTool.name, RESOURCE_STORE_CONFIGURE_TOOL_NAME)
     assert.equal(configureTool.approval, 'write')
     assert.equal(configureTool.site, 'host')
-    assert.equal(configureTool.loadMode, 'discoverable')
+    assert.equal(configureTool.loadMode, 'essential')
 
     // Validation errors on tool inputs return isError: true
     const badMode = await configureTool.execute(

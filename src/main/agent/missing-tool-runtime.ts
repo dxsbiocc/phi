@@ -1,12 +1,12 @@
 import { dirname, join } from 'node:path'
 
-import type { MissingToolPrompt } from '../../shared/agentInteractionTypes'
+import type { MissingToolPrompt, MissingToolRejectReason } from '../../shared/agentInteractionTypes'
 import type { RemoteContainerRuntime } from '../../shared/wrapperRemoteTypes'
 import type { ConfirmBuildRequest } from './content/environment-gate'
 import { formatDownloadBytes } from './content/environment-build-prompt'
 import { getRuntimeRoot } from './envs/runtime'
 import { getCustomToolPath, setEnvironmentToolPath } from './environment'
-import type { ResolvedMissingToolChoice } from './host-requests/missing-tool-prompt'
+import { raceWithAbort, type ResolvedMissingToolChoice } from './host-requests/missing-tool-prompt'
 import type { ResolveMissingRemoteJupyter } from './notebook/remote-kernelspec-adapter'
 import type { Project } from './projects'
 import { remoteDoctor } from './remote-doctor'
@@ -26,7 +26,8 @@ import {
 import {
   discoverMissingToolCandidates,
   resolveMissingToolPath,
-  type MissingToolCandidate as HostMissingToolCandidate
+  type MissingToolCandidate as HostMissingToolCandidate,
+  type MissingToolHostExecution
 } from './workspace-host/missing-tool-discovery'
 import { LocalHost } from './workspace-host/local-host'
 import { remoteSessionMissingToolExecution } from './workspace-host/remote-session-execution'
@@ -41,7 +42,10 @@ type RuntimeRootResolution = { configured: string }
 
 export interface MissingToolRuntimeDependencies {
   agentDir: string
-  prompt(input: MissingToolPrompt): Promise<ResolvedMissingToolChoice>
+  prompt(
+    input: MissingToolPrompt,
+    options?: { signal?: AbortSignal }
+  ): Promise<ResolvedMissingToolChoice>
   confirmEnvironmentBuild(request: ConfirmBuildRequest): Promise<boolean>
   findActivePromptRun(runtimeSessionId: string): PromptRun | null
   getProject(projectId: string): Project | undefined
@@ -59,12 +63,14 @@ export interface MissingToolRuntime {
   checkLocalWrapperEnvironment(input: {
     profile: WrapperExecutionProfile
     runtimeSessionId?: string
+    signal?: AbortSignal
   }): Promise<void | { blocked: string }>
   checkRemoteWrapperEnvironment(input: {
     project: Project
     resolved: ResolvedRemoteTarget
     profile: WrapperExecutionProfile
     runtimeSessionId?: string
+    signal?: AbortSignal
   }): Promise<WrapperTargetDoctorSnapshot | { blocked: string }>
   resolveMissingJupyter: ResolveMissingRemoteJupyter
 }
@@ -99,17 +105,218 @@ function promptCandidates(
   return [...unique.values()]
 }
 
+function withExecutionSignal(
+  execution: MissingToolHostExecution,
+  signal: AbortSignal | undefined
+): MissingToolHostExecution {
+  if (!signal) return execution
+  return {
+    run: async (command, options) => {
+      signal.throwIfAborted()
+      const result = await execution.run(command, {
+        ...options,
+        signal: options.signal ?? signal
+      })
+      signal.throwIfAborted()
+      return result
+    }
+  }
+}
+
+function wrapAbortableSession(
+  session: RemoteSshSession,
+  signal: AbortSignal,
+  closeActive: () => void,
+  onClose: () => void
+): RemoteSshSession {
+  const originalClose = session.close.bind(session)
+  return {
+    ...session,
+    exec: async (command) => {
+      signal.throwIfAborted()
+      const result = await raceWithAbort(session.exec(command), signal, closeActive)
+      signal.throwIfAborted()
+      return result
+    },
+    ...(session.execWithInput
+      ? {
+          execWithInput: async (command, input, options) => {
+            signal.throwIfAborted()
+            const result = await raceWithAbort(
+              session.execWithInput!(command, input, {
+                ...options,
+                signal: options?.signal ?? signal
+              }),
+              signal,
+              closeActive
+            )
+            signal.throwIfAborted()
+            return result
+          }
+        }
+      : {}),
+    ...(session.execBounded
+      ? {
+          execBounded: async (command, options) => {
+            signal.throwIfAborted()
+            const result = await raceWithAbort(
+              session.execBounded!(command, {
+                ...options,
+                signal: options.signal ?? signal
+              }),
+              signal,
+              closeActive
+            )
+            signal.throwIfAborted()
+            return result
+          }
+        }
+      : {}),
+    close: async () => {
+      onClose()
+      await originalClose()
+    }
+  }
+}
+
+async function withAbortableRemoteConnect<T>(
+  baseConnect: typeof connectRemoteSshSession,
+  signal: AbortSignal | undefined,
+  operation: (connectImpl: typeof connectRemoteSshSession) => Promise<T>
+): Promise<T> {
+  if (!signal) return operation(baseConnect)
+  signal.throwIfAborted()
+  const activeSessions = new Set<RemoteSshSession>()
+  const closeActive = (): void => {
+    for (const session of activeSessions) {
+      activeSessions.delete(session)
+      void session.close().catch(() => undefined)
+    }
+  }
+  const onAbort = (): void => {
+    closeActive()
+  }
+  signal.addEventListener('abort', onAbort, { once: true })
+  const connectImpl: typeof connectRemoteSshSession = async (config) => {
+    signal.throwIfAborted()
+    const pending = baseConnect(config)
+    const session = await raceWithAbort(pending, signal, () => {
+      void pending.then((late) => late.close().catch(() => undefined)).catch(() => undefined)
+    })
+    if (signal.aborted) {
+      await session.close().catch(() => undefined)
+      signal.throwIfAborted()
+    }
+    activeSessions.add(session)
+    return wrapAbortableSession(session, signal, closeActive, () => {
+      activeSessions.delete(session)
+    })
+  }
+  try {
+    const result = await raceWithAbort(operation(connectImpl), signal, closeActive)
+    signal.throwIfAborted()
+    return result
+  } finally {
+    signal.removeEventListener('abort', onAbort)
+    if (signal.aborted) closeActive()
+  }
+}
+
 async function withRemoteExecution<T>(
   resolved: ResolvedRemoteTarget,
-  operation: (execution: ReturnType<typeof remoteSessionMissingToolExecution>) => Promise<T>
+  operation: (execution: ReturnType<typeof remoteSessionMissingToolExecution>) => Promise<T>,
+  signal?: AbortSignal
 ): Promise<T> {
+  signal?.throwIfAborted()
   const connect = resolved.target.connectImpl ?? connectRemoteSshSession
-  const session = await connect({ ...resolved.target.connection, execTimeoutMs: 15_000 })
+  let session: RemoteSshSession | undefined
+  const connectPromise = connect({ ...resolved.target.connection, execTimeoutMs: 15_000 })
   try {
-    return await operation(remoteSessionMissingToolExecution(session))
+    session = await raceWithAbort(connectPromise, signal, () => {
+      void connectPromise.then((late) => late.close().catch(() => undefined)).catch(() => undefined)
+    })
+    const execution = withExecutionSignal(remoteSessionMissingToolExecution(session), signal)
+    return await raceWithAbort(operation(execution), signal, () => {
+      void session?.close().catch(() => undefined)
+    })
   } finally {
-    await session.close().catch(() => undefined)
+    await session?.close().catch(() => undefined)
   }
+}
+
+async function resolveSelectedLocalToolPath(
+  names: readonly string[],
+  enteredPath: string,
+  cwd: string,
+  execution: MissingToolHostExecution,
+  signal?: AbortSignal
+): Promise<Awaited<ReturnType<typeof resolveMissingToolPath>> | undefined> {
+  let selected: Awaited<ReturnType<typeof resolveMissingToolPath>> | undefined
+  for (const name of names) {
+    signal?.throwIfAborted()
+    selected = await raceWithAbort(
+      resolveMissingToolPath({ enteredPath, tool: name, cwd, execution, timeoutMs: 10_000 }),
+      signal
+    )
+    if (selected.ok) break
+  }
+  return selected
+}
+
+async function hasSupportedRemoteJava(
+  nextflowPath: string,
+  cwd: string,
+  execution: ReturnType<typeof remoteSessionMissingToolExecution>,
+  signal?: AbortSignal
+): Promise<boolean> {
+  const java = await execution.run([join(dirname(nextflowPath), 'java'), '-version'], {
+    cwd,
+    timeoutMs: 10_000,
+    maxOutputBytes: 16 * 1024,
+    ...(signal ? { signal } : {})
+  })
+  const output = `${java.stdout}\n${java.stderr}`
+  const major = /(?:openjdk|java) version\s+"?(?:1\.)?(\d+)/i.exec(output)?.[1]
+  return java.code === 0 && Boolean(major) && Number(major) >= 17
+}
+
+async function validateRemoteToolChoice(
+  tool: 'nextflow' | 'docker' | 'singularity',
+  enteredPath: string,
+  cwd: string,
+  execution: ReturnType<typeof remoteSessionMissingToolExecution>,
+  signal?: AbortSignal
+): Promise<{ ok: true; path: string } | { ok: false; error: MissingToolRejectReason }> {
+  let selected: Awaited<ReturnType<typeof resolveMissingToolPath>> | undefined
+  for (const name of toolNames(tool)) {
+    signal?.throwIfAborted()
+    selected = await resolveMissingToolPath({
+      enteredPath,
+      tool: name,
+      cwd,
+      execution,
+      timeoutMs: 10_000
+    })
+    if (selected.ok) break
+  }
+  if (!selected?.ok) return { ok: false, error: selected?.reason ?? 'host-check-failed' }
+  const nextflowVersion = [
+    'sh',
+    '-c',
+    'PATH="$(dirname "$1"):$PATH" NXF_DISABLE_CHECK_LATEST=true NXF_ANSI_LOG=false "$1" -version',
+    'phi-nextflow-version',
+    selected.path
+  ] as const
+  const version = await execution.run(
+    tool === 'nextflow' ? nextflowVersion : ([selected.path, '--version'] as const),
+    { cwd, timeoutMs: 15_000, maxOutputBytes: 16 * 1024, ...(signal ? { signal } : {}) }
+  )
+  if (version.code !== 0 || version.terminationReason) return { ok: false, error: 'no-version' }
+  if (tool === 'nextflow') {
+    const javaOk = await hasSupportedRemoteJava(selected.path, cwd, execution, signal)
+    if (!javaOk) return { ok: false, error: 'java-too-old' }
+  }
+  return { ok: true, path: selected.path }
 }
 
 // This is a dependency-closing composition module; behavior lives in the tested discovery,
@@ -117,6 +324,8 @@ async function withRemoteExecution<T>(
 // eslint-disable-next-line max-lines-per-function
 export function createMissingToolRuntime(deps: MissingToolRuntimeDependencies): MissingToolRuntime {
   async function confirmManagedToolBuild(request: ConfirmBuildRequest): Promise<boolean> {
+    const signal = request.signal
+    signal?.throwIfAborted()
     const definition =
       request.ref === 'phi:nextflow@1'
         ? {
@@ -139,57 +348,75 @@ export function createMissingToolRuntime(deps: MissingToolRuntimeDependencies): 
     const run = deps.findActivePromptRun(request.runtimeSessionId)
     if (!run) return false
     const host = new LocalHost(run.cwd)
-    const discovered = await discoverMissingToolCandidates({
-      tool: definition.id,
-      cwd: run.cwd,
-      execution: host.exec,
-      savedPath: getCustomToolPath(definition.id, deps.agentDir),
-      phiRuntimeRoots: [getRuntimeRoot()]
-    })
+    const execution = withExecutionSignal(host.exec, signal)
+    const discovered = await raceWithAbort(
+      discoverMissingToolCandidates({
+        tool: definition.id,
+        cwd: run.cwd,
+        execution,
+        savedPath: getCustomToolPath(definition.id, deps.agentDir),
+        phiRuntimeRoots: [getRuntimeRoot()]
+      }),
+      signal
+    )
     const remaining = request.estimate.remainingBytes
-    const choice = await deps.prompt({
-      runtimeSessionId: request.runtimeSessionId,
-      tool: { id: definition.id, label: definition.label },
-      candidates: promptCandidates(discovered),
-      install: {
-        environment: definition.environment,
-        location: join(getRuntimeRoot(), 'envs'),
-        packages: definition.packages,
-        approximateSize:
-          remaining === undefined
-            ? 'download size unknown'
-            : `about ${formatDownloadBytes(remaining)}`
-      }
-    })
+    const choice = await raceWithAbort(
+      deps.prompt(
+        {
+          runtimeSessionId: request.runtimeSessionId,
+          tool: { id: definition.id, label: definition.label },
+          candidates: promptCandidates(discovered),
+          install: {
+            environment: definition.environment,
+            location: join(getRuntimeRoot(), 'envs'),
+            packages: definition.packages,
+            approximateSize:
+              remaining === undefined
+                ? 'download size unknown'
+                : `about ${formatDownloadBytes(remaining)}`
+          }
+        },
+        signal ? { signal } : undefined
+      ),
+      signal
+    )
     if (choice.action === 'install') return true
     if (choice.action !== 'path') return false
-    const selected = await resolveMissingToolPath({
-      enteredPath: choice.path,
-      tool: definition.id,
-      cwd: run.cwd,
-      execution: host.exec,
-      timeoutMs: 10_000
-    })
+    const selected = await raceWithAbort(
+      resolveMissingToolPath({
+        enteredPath: choice.path,
+        tool: definition.id,
+        cwd: run.cwd,
+        execution,
+        timeoutMs: 10_000
+      }),
+      signal
+    )
     if (!selected.ok) {
       throw new Error(`${definition.label} path is invalid: ${selected.reason}`)
     }
-    const version = await host.exec.run(
-      definition.id === 'nextflow'
-        ? [
-            'sh',
-            '-c',
-            'PATH="$(dirname "$1"):$PATH" NXF_DISABLE_CHECK_LATEST=true NXF_ANSI_LOG=false "$1" -version',
-            'phi-local-nextflow-version',
-            selected.path
-          ]
-        : [selected.path, ...definition.versionArgs],
-      { cwd: run.cwd, timeoutMs: 15_000, maxOutputBytes: 16 * 1024 }
+    const version = await raceWithAbort(
+      execution.run(
+        definition.id === 'nextflow'
+          ? [
+              'sh',
+              '-c',
+              'PATH="$(dirname "$1"):$PATH" NXF_DISABLE_CHECK_LATEST=true NXF_ANSI_LOG=false "$1" -version',
+              'phi-local-nextflow-version',
+              selected.path
+            ]
+          : [selected.path, ...definition.versionArgs],
+        { cwd: run.cwd, timeoutMs: 15_000, maxOutputBytes: 16 * 1024 }
+      ),
+      signal
     )
+    signal?.throwIfAborted()
     if (version.code !== 0 || version.terminationReason) {
       throw new Error(
         `${definition.label} path is invalid: the executable did not report a version`
       )
     }
+    signal?.throwIfAborted()
     setEnvironmentToolPath(definition.id, selected.path, deps.agentDir)
     return false
   }
@@ -199,7 +426,10 @@ export function createMissingToolRuntime(deps: MissingToolRuntimeDependencies): 
   async function checkLocalWrapperEnvironment(input: {
     profile: WrapperExecutionProfile
     runtimeSessionId?: string
+    signal?: AbortSignal
   }): Promise<void | { blocked: string }> {
+    const signal = input.signal
+    signal?.throwIfAborted()
     if (input.profile === 'conda') return undefined
     const tool = input.profile === 'docker' ? ('docker' as const) : ('singularity' as const)
     const label = tool === 'docker' ? 'Docker' : 'Singularity / Apptainer'
@@ -208,17 +438,21 @@ export function createMissingToolRuntime(deps: MissingToolRuntimeDependencies): 
       : undefined
     const cwd = run?.cwd ?? process.cwd()
     const host = new LocalHost(cwd)
+    const execution = withExecutionSignal(host.exec, signal)
     const names = toolNames(tool)
-    const groups = await Promise.all(
-      names.map((name) =>
-        discoverMissingToolCandidates({
-          tool: name,
-          cwd,
-          execution: host.exec,
-          savedPath: getCustomToolPath(tool, deps.agentDir),
-          phiRuntimeRoots: [getRuntimeRoot()]
-        })
-      )
+    const groups = await raceWithAbort(
+      Promise.all(
+        names.map((name) =>
+          discoverMissingToolCandidates({
+            tool: name,
+            cwd,
+            execution,
+            savedPath: getCustomToolPath(tool, deps.agentDir),
+            phiRuntimeRoots: [getRuntimeRoot()]
+          })
+        )
+      ),
+      signal
     )
     const discovered = groups.flat()
     if (discovered.some((candidate) => ['saved', 'login-path'].includes(candidate.source))) {
@@ -227,25 +461,21 @@ export function createMissingToolRuntime(deps: MissingToolRuntimeDependencies): 
     if (!input.runtimeSessionId) {
       return { blocked: `${label} is missing and no active chat can request a path.` }
     }
-    const choice = await deps.prompt({
-      runtimeSessionId: input.runtimeSessionId,
-      tool: { id: tool, label },
-      candidates: promptCandidates(discovered)
-    })
+    const choice = await raceWithAbort(
+      deps.prompt(
+        {
+          runtimeSessionId: input.runtimeSessionId,
+          tool: { id: tool, label },
+          candidates: promptCandidates(discovered)
+        },
+        signal ? { signal } : undefined
+      ),
+      signal
+    )
     if (choice.action !== 'path') {
       return { blocked: `${label} is missing and the user declined to choose it.` }
     }
-    let selected: Awaited<ReturnType<typeof resolveMissingToolPath>> | undefined
-    for (const name of names) {
-      selected = await resolveMissingToolPath({
-        enteredPath: choice.path,
-        tool: name,
-        cwd,
-        execution: host.exec,
-        timeoutMs: 10_000
-      })
-      if (selected.ok) break
-    }
+    const selected = await resolveSelectedLocalToolPath(names, choice.path, cwd, execution, signal)
     if (!selected?.ok) {
       return {
         blocked: `${label} path is invalid: ${selected?.reason ?? 'path could not be checked'}`
@@ -254,8 +484,10 @@ export function createMissingToolRuntime(deps: MissingToolRuntimeDependencies): 
     const version = await host.exec.run([selected.path, '--version'], {
       cwd,
       timeoutMs: 10_000,
-      maxOutputBytes: 16 * 1024
+      maxOutputBytes: 16 * 1024,
+      ...(signal ? { signal } : {})
     })
+    signal?.throwIfAborted()
     if (version.code !== 0 || version.terminationReason) {
       return { blocked: `${label} path is invalid: the executable did not report a version.` }
     }
@@ -273,72 +505,100 @@ export function createMissingToolRuntime(deps: MissingToolRuntimeDependencies): 
     const project = run?.projectId ? deps.getProject(run.projectId) : undefined
     if (!run || !project || project.location.kind !== 'ssh') return { choice: 'cancel' }
     signal?.throwIfAborted()
-    const session = await deps.connectRemoteWorkspaceHost({
+    const connectPromise = deps.connectRemoteWorkspaceHost({
       sessionId: run.phiSessionId,
       projectId: project.id,
       execTimeoutMs: 15_000
     })
+    let session: RemoteSshSession | undefined
     try {
-      const execution = remoteSessionMissingToolExecution(session)
+      session = await raceWithAbort(connectPromise, signal, () => {
+        void connectPromise
+          .then((late) => late.close().catch(() => undefined))
+          .catch(() => undefined)
+      })
+      const closeOnAbort = (): void => {
+        void session?.close().catch(() => undefined)
+      }
+      const execution = withExecutionSignal(remoteSessionMissingToolExecution(session), signal)
       const saved = readHostRemoteEnvironmentPaths(
         project.location.hostProfileId,
         deps.agentDir
       ).jupyter
       const root = deps.projectRemoteRuntimeRoot(project).configured
-      const candidates = await discoverMissingToolCandidates({
-        tool: 'jupyter',
-        cwd: project.location.canonicalRoot,
-        execution,
-        savedPath: saved,
-        ...(root.startsWith('/') ? { phiRuntimeRoots: [root] } : {})
-      })
-      const choice = await deps.prompt({
-        runtimeSessionId,
-        tool: { id: 'jupyter', label: 'Jupyter' },
-        candidates: promptCandidates(candidates),
-        install: {
-          environment: 'phi-jupyter',
-          location: `${root}/envs`,
-          packages: ['jupyter-server', 'ipykernel'],
-          approximateSize: 'about 75 MiB download'
-        }
-      })
+      const candidates = await raceWithAbort(
+        discoverMissingToolCandidates({
+          tool: 'jupyter',
+          cwd: project.location.canonicalRoot,
+          execution,
+          savedPath: saved,
+          ...(root.startsWith('/') ? { phiRuntimeRoots: [root] } : {})
+        }),
+        signal,
+        closeOnAbort
+      )
+      const choice = await raceWithAbort(
+        deps.prompt(
+          {
+            runtimeSessionId,
+            tool: { id: 'jupyter', label: 'Jupyter' },
+            candidates: promptCandidates(candidates),
+            install: {
+              environment: 'phi-jupyter',
+              location: `${root}/envs`,
+              packages: ['jupyter-server', 'ipykernel'],
+              approximateSize: 'about 75 MiB download'
+            }
+          },
+          signal ? { signal } : undefined
+        ),
+        signal
+      )
       if (choice.action === 'cancel') return { choice: 'cancel' }
       if (choice.action === 'install') return { choice: 'install' }
-      const selected = await resolveMissingToolPath({
-        enteredPath: choice.path,
-        tool: 'jupyter',
-        cwd: project.location.canonicalRoot,
-        execution,
-        timeoutMs: 10_000
-      })
-      if (!selected.ok) return { choice: 'path', path: choice.path }
-      const compatible = await execution.run(
-        [
-          'sh',
-          '-c',
-          [
-            'jupyter=$1',
-            '"$jupyter" server --version >/dev/null 2>&1 || exit 1',
-            'dir=$(dirname "$jupyter")',
-            'python="$dir/python"',
-            '[ -x "$python" ] || python="$dir/python3"',
-            '[ -x "$python" ] || exit 1',
-            '"$python" -c "import ipykernel" >/dev/null 2>&1'
-          ].join('\n'),
-          'phi-jupyter-version',
-          selected.path
-        ],
-        {
+      const selected = await raceWithAbort(
+        resolveMissingToolPath({
+          enteredPath: choice.path,
+          tool: 'jupyter',
           cwd: project.location.canonicalRoot,
-          timeoutMs: 15_000,
-          maxOutputBytes: 16 * 1024,
-          ...(signal ? { signal } : {})
-        }
+          execution,
+          timeoutMs: 10_000
+        }),
+        signal,
+        closeOnAbort
+      )
+      if (!selected.ok) return { choice: 'path', path: choice.path }
+      const compatible = await raceWithAbort(
+        execution.run(
+          [
+            'sh',
+            '-c',
+            [
+              'jupyter=$1',
+              '"$jupyter" server --version >/dev/null 2>&1 || exit 1',
+              'dir=$(dirname "$jupyter")',
+              'python="$dir/python"',
+              '[ -x "$python" ] || python="$dir/python3"',
+              '[ -x "$python" ] || exit 1',
+              '"$python" -c "import ipykernel" >/dev/null 2>&1'
+            ].join('\n'),
+            'phi-jupyter-version',
+            selected.path
+          ],
+          {
+            cwd: project.location.canonicalRoot,
+            timeoutMs: 15_000,
+            maxOutputBytes: 16 * 1024,
+            ...(signal ? { signal } : {})
+          }
+        ),
+        signal,
+        closeOnAbort
       )
       if (compatible.code !== 0 || compatible.terminationReason) {
         return { choice: 'path', path: selected.path }
       }
+      signal?.throwIfAborted()
       const paths = readHostRemoteEnvironmentPaths(project.location.hostProfileId, deps.agentDir)
       const runtimeRootSetting = readHostRuntimeRoot(project.location.hostProfileId, deps.agentDir)
       saveRemoteEnvironmentSetting(
@@ -351,18 +611,21 @@ export function createMissingToolRuntime(deps: MissingToolRuntimeDependencies): 
       )
       return { choice: 'path', path: selected.path }
     } finally {
-      await session.close().catch(() => undefined)
+      await session?.close().catch(() => undefined)
     }
   }
 
   // The recovery transaction deliberately keeps doctor → prompt → save → doctor in one scope.
-  // eslint-disable-next-line max-lines-per-function
+  // eslint-disable-next-line max-lines-per-function, complexity
   async function checkRemoteWrapperEnvironment(input: {
     project: Project
     resolved: ResolvedRemoteTarget
     profile: WrapperExecutionProfile
     runtimeSessionId?: string
+    signal?: AbortSignal
   }): Promise<WrapperTargetDoctorSnapshot | { blocked: string }> {
+    const signal = input.signal
+    signal?.throwIfAborted()
     const remoteConnection = input.project.remoteConnections?.find(
       (connection) => connection.id === input.resolved.connectionId
     )
@@ -374,24 +637,33 @@ export function createMissingToolRuntime(deps: MissingToolRuntimeDependencies): 
     const runtimeRootOverride = remoteConnection?.runtimeRoot
       ? { source: 'project' as const, configured: remoteConnection.runtimeRoot }
       : undefined
+    const baseConnect = input.resolved.target.connectImpl ?? connectRemoteSshSession
     const runDoctor = async (): Promise<Awaited<ReturnType<typeof remoteDoctor>>> => {
+      signal?.throwIfAborted()
       const hpc = input.resolved.target.hpc ?? { scheduler: 'local' as const }
-      return remoteDoctor(
-        hostProfileId,
-        input.resolved.target.workspaceRoot,
-        {
-          scope: 'full',
-          scheduler: hpc.scheduler,
-          controller: hpc.controller ?? 'login',
-          runtime: input.profile,
-          ...(runtimeRootOverride ? { runtimeRootOverride } : {}),
-          ...(hpc.nextflowBin ? { nextflowBin: hpc.nextflowBin } : {}),
-          ...(hpc.containerRuntimeBin ? { containerRuntimeBin: hpc.containerRuntimeBin } : {})
-        },
-        { deferToolChecksToLaunch: Boolean(hpc.setupCommands?.length) }
+      return withAbortableRemoteConnect(baseConnect, signal, (connectImpl) =>
+        remoteDoctor(
+          hostProfileId,
+          input.resolved.target.workspaceRoot,
+          {
+            scope: 'full',
+            scheduler: hpc.scheduler,
+            controller: hpc.controller ?? 'login',
+            runtime: input.profile,
+            ...(runtimeRootOverride ? { runtimeRootOverride } : {}),
+            ...(hpc.nextflowBin ? { nextflowBin: hpc.nextflowBin } : {}),
+            ...(hpc.containerRuntimeBin ? { containerRuntimeBin: hpc.containerRuntimeBin } : {})
+          },
+          {
+            agentDir: deps.agentDir,
+            connectImpl,
+            deferToolChecksToLaunch: Boolean(hpc.setupCommands?.length)
+          }
+        )
       )
     }
     let report = await runDoctor()
+    signal?.throwIfAborted()
     if (input.runtimeSessionId) {
       const runtimeRoot = report.runtimeRootCheck?.expandedPath
       const recovery = await recoverRemoteWrapperTools(
@@ -404,76 +676,43 @@ export function createMissingToolRuntime(deps: MissingToolRuntimeDependencies): 
         },
         {
           search: async (tool) => {
+            signal?.throwIfAborted()
             const saved = readHostRemoteEnvironmentPaths(hostProfileId, deps.agentDir)
-            const groups = await withRemoteExecution(input.resolved, (execution) =>
-              Promise.all(
-                toolNames(tool).map((name) =>
-                  discoverMissingToolCandidates({
-                    tool: name,
-                    cwd: input.resolved.target.workspaceRoot,
-                    execution,
-                    savedPath: saved[tool],
-                    ...(runtimeRoot ? { phiRuntimeRoots: [runtimeRoot] } : {})
-                  })
-                )
-              )
+            const groups = await withRemoteExecution(
+              input.resolved,
+              (execution) =>
+                Promise.all(
+                  toolNames(tool).map((name) =>
+                    discoverMissingToolCandidates({
+                      tool: name,
+                      cwd: input.resolved.target.workspaceRoot,
+                      execution,
+                      savedPath: saved[tool],
+                      ...(runtimeRoot ? { phiRuntimeRoots: [runtimeRoot] } : {})
+                    })
+                  )
+                ),
+              signal
             )
             return promptCandidates(groups.flat())
           },
-          prompt: deps.prompt,
+          prompt: (promptInput) =>
+            raceWithAbort(deps.prompt(promptInput, signal ? { signal } : undefined), signal),
           validate: async (tool, enteredPath) =>
-            withRemoteExecution(input.resolved, async (execution) => {
-              let selected: Awaited<ReturnType<typeof resolveMissingToolPath>> | undefined
-              for (const name of toolNames(tool)) {
-                selected = await resolveMissingToolPath({
+            withRemoteExecution(
+              input.resolved,
+              (execution) =>
+                validateRemoteToolChoice(
+                  tool,
                   enteredPath,
-                  tool: name,
-                  cwd: input.resolved.target.workspaceRoot,
+                  input.resolved.target.workspaceRoot,
                   execution,
-                  timeoutMs: 10_000
-                })
-                if (selected.ok) break
-              }
-              if (!selected?.ok) {
-                return { ok: false as const, error: selected?.reason ?? 'host-check-failed' }
-              }
-              const version = await execution.run(
-                tool === 'nextflow'
-                  ? [
-                      'sh',
-                      '-c',
-                      // The env's own bin goes first, as at launch, so its Java 17+ is used.
-                      'PATH="$(dirname "$1"):$PATH" NXF_DISABLE_CHECK_LATEST=true NXF_ANSI_LOG=false "$1" -version',
-                      'phi-nextflow-version',
-                      selected.path
-                    ]
-                  : [selected.path, '--version'],
-                {
-                  cwd: input.resolved.target.workspaceRoot,
-                  timeoutMs: 15_000,
-                  maxOutputBytes: 16 * 1024
-                }
-              )
-              if (version.code !== 0 || version.terminationReason) {
-                return { ok: false as const, error: 'no-version' as const }
-              }
-              if (tool === 'nextflow') {
-                const javaPath = join(dirname(selected.path), 'java')
-                const java = await execution.run([javaPath, '-version'], {
-                  cwd: input.resolved.target.workspaceRoot,
-                  timeoutMs: 10_000,
-                  maxOutputBytes: 16 * 1024
-                })
-                const major = `${java.stdout}\n${java.stderr}`.match(
-                  /(?:openjdk|java) version\s+"?(?:1\.)?(\d+)/i
-                )?.[1]
-                if (java.code !== 0 || !major || Number(major) < 17) {
-                  return { ok: false as const, error: 'java-too-old' as const }
-                }
-              }
-              return { ok: true as const, path: selected.path }
-            }),
+                  signal
+                ),
+              signal
+            ),
           save: async (tool, path) => {
+            signal?.throwIfAborted()
             const paths = readHostRemoteEnvironmentPaths(hostProfileId, deps.agentDir)
             const runtimeRootSetting = readHostRuntimeRoot(hostProfileId, deps.agentDir)
             saveRemoteEnvironmentSetting(
@@ -491,21 +730,24 @@ export function createMissingToolRuntime(deps: MissingToolRuntimeDependencies): 
             }
           },
           installNextflow: async () => {
+            signal?.throwIfAborted()
             if (!runtimeRoot) {
               throw new Error('The remote Phi runtime root could not be resolved for installation.')
             }
-            const installed = await installRemoteNextflow(hostProfileId, {
-              agentDir: deps.agentDir,
-              ...(input.resolved.target.connectImpl
-                ? { connectImpl: input.resolved.target.connectImpl }
-                : {}),
-              resolveRuntimeRoot: async () => runtimeRoot
-            })
+            const installed = await withAbortableRemoteConnect(baseConnect, signal, (connectImpl) =>
+              installRemoteNextflow(hostProfileId, {
+                agentDir: deps.agentDir,
+                connectImpl,
+                resolveRuntimeRoot: async () => runtimeRoot
+              })
+            )
+            signal?.throwIfAborted()
             return installed.path
           },
           rerun: runDoctor
         }
       )
+      signal?.throwIfAborted()
       if (recovery.status === 'blocked') return { blocked: recovery.error }
       report = recovery.report
     }

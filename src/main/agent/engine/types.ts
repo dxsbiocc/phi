@@ -25,6 +25,7 @@ import type {
 } from '../../../shared/projectMemoryTypes'
 import type { RemoteProjectMcpRuntimeServer } from '../../../shared/remoteProjectMcpTypes'
 import type { WorkMode } from '../../../shared/sessionMode'
+import type { ToolPolicySnapshot } from '../../../shared/tool-policy'
 import type { PhiAgentDefinition } from '../agents/definition'
 import type { KernelRuntimeRef } from '../session/runtime-reference'
 import type {
@@ -357,6 +358,7 @@ export type WorkerSessionState = {
   model?: RuntimeModel
   thinkingLevel?: ThinkingLevel
   cwd?: string
+  runStatus?: 'completed' | 'cancelled'
 }
 
 export type WorkerCreateSessionResult = {
@@ -367,11 +369,15 @@ export type WorkerCreateSessionResult = {
 export type ToolApprovalRequest = {
   requestId: string
   toolCallId?: string
+  readonly kernelSessionId?: string
   toolName?: string
   input?: Record<string, unknown>
   agentRunId?: string
   /** The path outside the project this call reaches; asked about in every permission mode. */
   outsideProject?: string
+  readonly policyVersion?: number
+  readonly policyReason?: string
+  readonly policyEnforcedByKernel?: boolean
 }
 
 export type PhiHostRequestContext = {
@@ -380,6 +386,8 @@ export type PhiHostRequestContext = {
   readonly originSessionId?: string
   readonly agentRunId?: string
   readonly toolCallId?: string
+  /** Kernel host.request frame id used for cross-connection deduplication. */
+  readonly frameId?: string
   /** Main-only proof from an authenticated remote host tool; never serialized from model input. */
   readonly remoteOriginAuthenticated?: true
   /** Main-only in-run RPC plan phase, proven by the signed enter_plan_mode host result. */
@@ -437,6 +445,8 @@ export type PhiSessionCreateParams = {
   /** Optional managed environment bound to the main session. */
   environment?: { ref: string; pluginId?: string }
   personaMarkdown?: string
+  /** Initial execution-point tool policy snapshot (sent only to kernels with minor >= 5). */
+  policySnapshot?: ToolPolicySnapshot
 }
 
 export type PhiHistoryForkParams = {
@@ -449,6 +459,30 @@ export type PhiHistoryForkParams = {
 export type PhiHistoryForkResult = {
   path: string
   kernelRuntimeRef?: KernelRuntimeRef
+}
+
+export interface SessionResourceReloadInput {
+  personaMarkdown?: string
+  phiAgents?: readonly PhiAgentDefinition[]
+  capabilityCatalog?: {
+    installedWrappers: ReadonlyArray<{
+      id: string
+      title: string
+      summary: string
+      packageId?: string
+    }>
+    catalogPackages: ReadonlyArray<{
+      id: string
+      title: string
+      summary: string
+      kind?: string
+    }>
+  }
+}
+
+export interface SessionResourceReloadOutcome {
+  appliedInPlace: boolean
+  requiresSessionRefresh?: boolean
 }
 
 export interface PhiEngine {
@@ -471,6 +505,11 @@ export interface PhiEngine {
       control?: RuntimeSelectionControl
     ): Promise<WorkerCreateSessionResult>
     hasActiveAgentRuns?(sessionId: string): boolean
+    hasActiveAsyncWork?(sessionId: string): Promise<boolean>
+    reloadResourcesInPlace?(
+      sessionId: string,
+      input?: SessionResourceReloadInput
+    ): Promise<SessionResourceReloadOutcome>
     prompt(params: {
       sessionId: string
       text: string

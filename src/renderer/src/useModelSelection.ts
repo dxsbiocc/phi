@@ -177,10 +177,15 @@ export function useModelSelection(
     return selectableModels.filter((model) => configuredIds.has(model.providerId))
   }, [selectableModels, providerStatuses])
 
-  const effectiveSelectedModel = useMemo(
-    () => selectedModel ?? pickDefaultModelOption(availableModels),
-    [availableModels, selectedModel]
-  )
+  const effectiveSelectedModel = useMemo(() => {
+    if (!selectedModel) return pickDefaultModelOption(availableModels)
+    return (
+      selectableModels.find(
+        (item) =>
+          item.providerId === selectedModel.providerId && item.modelId === selectedModel.modelId
+      ) ?? selectedModel
+    )
+  }, [availableModels, selectableModels, selectedModel])
 
   const beginSelection = useCallback(
     (sessionKey: string, scope: ModelSelectionScope): PendingSelections => {

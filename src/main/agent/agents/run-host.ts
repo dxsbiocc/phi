@@ -23,6 +23,7 @@ import type { AgentReportStatus } from './report'
 export const AGENT_RUN_HOST_METHODS = {
   finished: 'agentRun.finished',
   reported: 'agentRun.reported',
+  steered: 'agentRun.steered',
   step: 'agentRun.step',
   transcriptStart: 'agentRun.transcriptStart',
   transcriptEvent: 'agentRun.transcriptEvent',
@@ -88,6 +89,12 @@ export interface AgentRunHostDeps {
       input: { task: string; runId?: string; createdAt?: string }
     ) => void
     recordEvent: (parentSessionId: string, childRunKey: string, event: PhiAgentEvent) => void
+    recordSteer?: (
+      parentSessionId: string,
+      childRunKey: string,
+      text: string,
+      createdAt?: string
+    ) => void
     recordFinish: (
       parentSessionId: string,
       childRunKey: string,
@@ -269,7 +276,7 @@ function sessionEvent(
   event: AgentRunHostEvent
 ): void {
   const stored = deps.appendToSession(phiSessionId, event)
-  deps.sendToWindow({ source: 'phi', ...stored, phiSessionId, cwd })
+  deps.sendToWindow({ ...stored, source: 'phi', phiSessionId, cwd })
 }
 
 function nativeTaskCardId(nativeTaskId: string): string {
@@ -645,6 +652,43 @@ async function handleReported(deps: AgentRunHostDeps, params: unknown): Promise<
   return { ok: true }
 }
 
+async function handleSteered(deps: AgentRunHostDeps, params: unknown): Promise<unknown> {
+  const root = isRecord(params) ? params : undefined
+  const originSessionId = requireString(root, 'originSessionId')
+  const childRunKey = requireString(root, 'childRunKey')
+  const agentRunId = requireString(root, 'runId')
+  const text = requireString(root, 'text')
+  const source = root?.source
+  if (source !== 'user' && source !== 'main_agent') {
+    throw new Error(`Invalid steer source: ${String(source)}`)
+  }
+  const toolCallId = root ? optionalString(root, 'toolCallId') : undefined
+  const createdAt = validTimestamp(root?.createdAt)
+  const origin = deps.resolveSession(originSessionId)
+  if (!origin) return { ok: true }
+  if (toolCallId) {
+    try {
+      sessionEvent(deps, origin.phiSessionId, origin.cwd, {
+        type: 'agent_execution_steered',
+        toolCallId,
+        agentRunId,
+        source,
+        steerSource: source,
+        text: deps.redact(text),
+        ...(createdAt ? { createdAt } : {})
+      })
+    } catch {
+      // Timeline persistence is best-effort; child transcript recording remains independent.
+    }
+  }
+  try {
+    deps.transcript?.recordSteer?.(origin.phiSessionId, childRunKey, text, createdAt)
+  } catch {
+    // Transcript persistence is best-effort; never disrupt the subagent run.
+  }
+  return { ok: true }
+}
+
 async function handleTranscriptStart(deps: AgentRunHostDeps, params: unknown): Promise<unknown> {
   const root = isRecord(params) ? params : undefined
   const originSessionId = requireString(root, 'originSessionId')
@@ -709,20 +753,90 @@ async function handleTranscriptFinish(deps: AgentRunHostDeps, params: unknown): 
   return { ok: true }
 }
 
+const DEFAULT_NOTICE_DEDUP_CAPACITY = 2048
+
+class BoundedNoticeDedup {
+  private readonly seen = new Set<string>()
+
+  constructor(private readonly capacity: number) {}
+
+  claim(key: string): boolean {
+    if (this.seen.has(key)) {
+      this.seen.delete(key)
+      this.seen.add(key)
+      return false
+    }
+    this.seen.add(key)
+    if (this.seen.size > this.capacity) {
+      const oldest = this.seen.values().next().value
+      if (oldest !== undefined) this.seen.delete(oldest)
+    }
+    return true
+  }
+}
+
+export type AgentRunHostHandlerContext = {
+  readonly frameId?: string
+}
+
 export function agentRunHostHandlers(
   deps: AgentRunHostDeps
-): Record<string, (params: unknown) => Promise<unknown>> {
+): Record<string, (params: unknown, context?: AgentRunHostHandlerContext) => Promise<unknown>> {
+  const dedup = new BoundedNoticeDedup(DEFAULT_NOTICE_DEDUP_CAPACITY)
+  const wrap = (
+    method: string,
+    handler: (params: unknown) => Promise<unknown>
+  ): ((params: unknown, context?: AgentRunHostHandlerContext) => Promise<unknown>) => {
+    return async (params, context) => {
+      const frameId =
+        typeof context?.frameId === 'string' && context.frameId.length > 0
+          ? context.frameId
+          : undefined
+      if (frameId && !dedup.claim(`${method}\0${frameId}`)) {
+        return { ok: true }
+      }
+      return handler(params)
+    }
+  }
   return {
-    [AGENT_RUN_HOST_METHODS.finished]: (params) => handleFinished(deps, params),
-    [AGENT_RUN_HOST_METHODS.step]: (params) => handleStep(deps, params),
-    [AGENT_RUN_HOST_METHODS.reported]: (params) => handleReported(deps, params),
-    [AGENT_RUN_HOST_METHODS.transcriptStart]: (params) => handleTranscriptStart(deps, params),
-    [AGENT_RUN_HOST_METHODS.transcriptEvent]: (params) => handleTranscriptEvent(deps, params),
-    [AGENT_RUN_HOST_METHODS.transcriptFinish]: (params) => handleTranscriptFinish(deps, params),
-    [AGENT_RUN_HOST_METHODS.nativeTaskStarted]: (params) => handleNativeTaskStarted(deps, params),
-    [AGENT_RUN_HOST_METHODS.nativeTaskBackground]: (params) =>
-      handleNativeTaskBackground(deps, params),
-    [AGENT_RUN_HOST_METHODS.nativeTaskStep]: (params) => handleNativeTaskStep(deps, params),
-    [AGENT_RUN_HOST_METHODS.nativeTaskFinished]: (params) => handleNativeTaskFinished(deps, params)
+    [AGENT_RUN_HOST_METHODS.finished]: wrap(AGENT_RUN_HOST_METHODS.finished, (params) =>
+      handleFinished(deps, params)
+    ),
+    [AGENT_RUN_HOST_METHODS.step]: wrap(AGENT_RUN_HOST_METHODS.step, (params) =>
+      handleStep(deps, params)
+    ),
+    [AGENT_RUN_HOST_METHODS.reported]: wrap(AGENT_RUN_HOST_METHODS.reported, (params) =>
+      handleReported(deps, params)
+    ),
+    [AGENT_RUN_HOST_METHODS.steered]: wrap(AGENT_RUN_HOST_METHODS.steered, (params) =>
+      handleSteered(deps, params)
+    ),
+    [AGENT_RUN_HOST_METHODS.transcriptStart]: wrap(
+      AGENT_RUN_HOST_METHODS.transcriptStart,
+      (params) => handleTranscriptStart(deps, params)
+    ),
+    [AGENT_RUN_HOST_METHODS.transcriptEvent]: wrap(
+      AGENT_RUN_HOST_METHODS.transcriptEvent,
+      (params) => handleTranscriptEvent(deps, params)
+    ),
+    [AGENT_RUN_HOST_METHODS.transcriptFinish]: wrap(
+      AGENT_RUN_HOST_METHODS.transcriptFinish,
+      (params) => handleTranscriptFinish(deps, params)
+    ),
+    [AGENT_RUN_HOST_METHODS.nativeTaskStarted]: wrap(
+      AGENT_RUN_HOST_METHODS.nativeTaskStarted,
+      (params) => handleNativeTaskStarted(deps, params)
+    ),
+    [AGENT_RUN_HOST_METHODS.nativeTaskBackground]: wrap(
+      AGENT_RUN_HOST_METHODS.nativeTaskBackground,
+      (params) => handleNativeTaskBackground(deps, params)
+    ),
+    [AGENT_RUN_HOST_METHODS.nativeTaskStep]: wrap(AGENT_RUN_HOST_METHODS.nativeTaskStep, (params) =>
+      handleNativeTaskStep(deps, params)
+    ),
+    [AGENT_RUN_HOST_METHODS.nativeTaskFinished]: wrap(
+      AGENT_RUN_HOST_METHODS.nativeTaskFinished,
+      (params) => handleNativeTaskFinished(deps, params)
+    )
   }
 }

@@ -4,41 +4,46 @@ import type {
   SessionStopEventResult,
   ToolCallEvent,
   ToolCallEventResult,
+  ToolExecutionEndEvent,
   ToolExecutionStartEvent,
   ToolResultEvent,
-  ToolResultEventResult
+  ToolResultEventResult,
+  TurnEndEvent
 } from '@oh-my-pi/pi-coding-agent'
 
 import {
-  MISSING_DEP_ERROR_RE,
+  PollingCircuitBreaker,
   ToolLoopGuard,
-  activeWrapperOverlapBlockReason,
-  extractBashCommandTerms,
-  extractEnvRequestPackageNames,
-  extractMissingDependencyTerms,
-  extractWriteScriptCommandTerms,
-  inspectOrphanWrapperOnStop,
+  classifyBeforeAgentStartPrompt,
+  extractIncompleteTodosFromToolResult,
   inspectPrematureStop,
   inspectToolResultGuidance,
-  isAdHocCodeOrDownloadCall,
   isBackgroundToolInvocation,
-  isPhiCapabilityDiscoveryTool,
+  isUserDeniedOrDeferredToolOutcome,
   isUserWaitOrReviewTool,
-  midRunWrapperBlockReason,
-  preRoutedCapabilityBlockReason,
   toolPreflightReason,
   unmanagedPackageInstallReason,
   type ActiveWrapperRunInfo,
   type PreRoutedCapabilityHint
 } from '../lib/execution-harness'
+import type { WriteLeaseStore } from '../../../agents/write-leases'
 import { classifyXdevCall } from '../lib/rpc-xdev'
-import { normalizeToolFamilyAlias } from '../../../packages/capability-matcher'
 
 export interface ExecutionHarnessOptions {
   now?: () => number
+  /** @deprecated Heuristic pre-routing removed; kept optional for caller compatibility. */
   getPreRoutedCapabilities?: () => readonly PreRoutedCapabilityHint[]
+  /** @deprecated Heuristic mid-run wrapper gate removed; kept optional for caller compatibility. */
   matchCapabilitiesForTerms?: (terms: readonly string[]) => readonly PreRoutedCapabilityHint[]
+  /** @deprecated Heuristic prose overlap removed; kept optional for caller compatibility. */
   getActiveWrapperRuns?: () => readonly ActiveWrapperRunInfo[]
+  writeLeases?: WriteLeaseStore
+  /** Live check for whether the owning session is currently inside plan mode. */
+  isPlanModeActive?: (ctx?: unknown) => boolean
+  /** Live check for whether the owning session has pending async jobs/deliveries. */
+  hasPendingAsyncWork?: (ctx?: unknown) => boolean
+  /** Live reader for canonical session todo phases (falls back to tool_result mirror when undefined). */
+  getTodoPhases?: (ctx?: unknown) => unknown
 }
 
 function extractMessageText(message: unknown): {
@@ -113,78 +118,137 @@ function isMainAgentContext(ctx: unknown): boolean {
 }
 
 class HarnessTracker {
-  private discoveredCapabilities = false
-  private preCallGateBlockedInRun = false
   private toolCallsInRun = 0
   private toolCallsInTurn = 0
-  private adHocExecutionCount = 0
-  private capabilityNudgeCount = 0
-  private awaitingUserOrBackground = false
-  private backgroundJobStarted = false
+  private waitToolCalledInCurrentTurn = false
+  private lastToolTurnHadWaitTool = false
+  private backgroundStartedInCurrentTurn = false
+  private lastToolTurnStartedBackground = false
+  private todoTouchedInRun = false
+  private incompleteTodos: string[] = []
   private consecutiveContinuations = 0
   private totalContinuations = 0
-  private orphanWrapperNoticeSent = false
-  private readonly toolStartTimes = new Map<string, number>()
   private readonly loopGuard = new ToolLoopGuard()
-  private readonly nudgedWrapperIds = new Set<string>()
-  private readonly checkedCapabilityTerms = new Set<string>()
-  private readonly warnedActiveWrapperRunIds = new Set<string>()
-  private readonly pendingWrapperToolTasks = new Map<string, string>()
-  private readonly delegatedWrapperTaskByRunId = new Map<string, string>()
+  private readonly pollingBreaker = new PollingCircuitBreaker()
+  private readonly writeLeases?: WriteLeaseStore
+  private readonly isPlanModeActive?: (ctx?: unknown) => boolean
+  private readonly hasPendingAsyncWork?: (ctx?: unknown) => boolean
+  private readonly getTodoPhases?: (ctx?: unknown) => unknown
 
-  constructor(
-    private readonly now: () => number,
-    private readonly getPreRoutedCapabilities?: () => readonly PreRoutedCapabilityHint[],
-    private readonly matchCapabilitiesForTerms?: (
-      terms: readonly string[]
-    ) => readonly PreRoutedCapabilityHint[],
-    private readonly getActiveWrapperRuns?: () => readonly ActiveWrapperRunInfo[]
-  ) {}
-
-  resetRun(): void {
-    this.discoveredCapabilities = false
-    this.preCallGateBlockedInRun = false
-    this.toolCallsInRun = 0
-    this.toolCallsInTurn = 0
-    this.adHocExecutionCount = 0
-    this.capabilityNudgeCount = 0
-    this.awaitingUserOrBackground = false
-    this.backgroundJobStarted = false
-    this.consecutiveContinuations = 0
-    this.totalContinuations = 0
-    this.orphanWrapperNoticeSent = false
-    this.toolStartTimes.clear()
-    this.loopGuard.reset()
-    this.nudgedWrapperIds.clear()
-    this.checkedCapabilityTerms.clear()
-    this.warnedActiveWrapperRunIds.clear()
-    this.pendingWrapperToolTasks.clear()
+  constructor(options: ExecutionHarnessOptions = {}) {
+    this.writeLeases = options.writeLeases
+    this.isPlanModeActive = options.isPlanModeActive
+    this.hasPendingAsyncWork = options.hasPendingAsyncWork
+    this.getTodoPhases = options.getTodoPhases
   }
 
-  private resolveActiveWrapperRuns(): ActiveWrapperRunInfo[] {
-    const active = this.getActiveWrapperRuns?.() ?? []
-    const activeIds = new Set(active.map((run) => run.id))
-    for (const trackedId of this.delegatedWrapperTaskByRunId.keys()) {
-      if (!activeIds.has(trackedId)) this.delegatedWrapperTaskByRunId.delete(trackedId)
+  resetRun(): void {
+    this.toolCallsInRun = 0
+    this.toolCallsInTurn = 0
+    this.waitToolCalledInCurrentTurn = false
+    this.lastToolTurnHadWaitTool = false
+    this.backgroundStartedInCurrentTurn = false
+    this.lastToolTurnStartedBackground = false
+    this.todoTouchedInRun = false
+    this.incompleteTodos = []
+    this.consecutiveContinuations = 0
+    this.totalContinuations = 0
+    this.loopGuard.reset()
+    this.pollingBreaker.reset()
+  }
+
+  onBeforeAgentStart(prompt: unknown): void {
+    const kind = classifyBeforeAgentStartPrompt(prompt)
+    if (kind === 'user_prompt') {
+      this.resetRun()
+      return
     }
-    return active.map((run) => {
-      const delegated = this.delegatedWrapperTaskByRunId.get(run.id)
-      if (!delegated || delegated === run.task) return run
-      return { ...run, task: `${run.task}\n${delegated}` }
-    })
+    if (kind === 'background_or_system_wakeup') {
+      this.consecutiveContinuations = 0
+      this.lastToolTurnHadWaitTool = false
+      this.lastToolTurnStartedBackground = false
+    }
+    this.startTurn()
+  }
+
+  private hasActiveBackgroundRuns(ctx?: unknown): boolean {
+    if (this.writeLeases || this.hasPendingAsyncWork) {
+      return (
+        (this.writeLeases !== undefined && this.writeLeases.list().length > 0) ||
+        this.hasPendingAsyncWork?.(ctx) === true
+      )
+    }
+    return this.toolCallsInTurn > 0
+      ? this.backgroundStartedInCurrentTurn
+      : this.lastToolTurnStartedBackground
+  }
+
+  private resolveIncompleteTodos(ctx?: unknown): readonly string[] {
+    if (!this.todoTouchedInRun) return []
+    if (this.getTodoPhases) {
+      const canonical = extractIncompleteTodosFromToolResult({
+        phases: this.getTodoPhases(ctx)
+      })
+      if (canonical !== undefined) return canonical
+    }
+    return this.incompleteTodos
+  }
+
+  private isAwaitingUserOrBackground(): boolean {
+    return this.toolCallsInTurn > 0
+      ? this.waitToolCalledInCurrentTurn
+      : this.lastToolTurnHadWaitTool
+  }
+
+  private inspectOutcomeForUserDenial(outcome: {
+    isError: boolean
+    content?: unknown
+    details?: unknown
+  }): void {
+    const resultText = extractResultText(outcome.content)
+    if (
+      isUserDeniedOrDeferredToolOutcome({
+        isError: outcome.isError,
+        resultText,
+        details: outcome.details
+      })
+    ) {
+      this.toolCallsInRun = Math.max(1, this.toolCallsInRun)
+      this.toolCallsInTurn = Math.max(1, this.toolCallsInTurn)
+      this.waitToolCalledInCurrentTurn = true
+    }
   }
 
   startTurn(): void {
     this.toolCallsInTurn = 0
+    this.waitToolCalledInCurrentTurn = false
+    this.backgroundStartedInCurrentTurn = false
   }
 
-  endTurn(): void {
-    if (this.toolCallsInTurn > 0) this.consecutiveContinuations = 0
+  endTurn(event?: TurnEndEvent): void {
+    const toolResults = (event as { toolResults?: unknown } | undefined)?.toolResults
+    if (Array.isArray(toolResults)) {
+      for (const item of toolResults) {
+        if (!item || typeof item !== 'object') continue
+        const record = item as { isError?: unknown; content?: unknown; details?: unknown }
+        this.inspectOutcomeForUserDenial({
+          isError: record.isError === true,
+          content: record.content,
+          details: record.details
+        })
+      }
+    }
+    if (this.toolCallsInTurn > 0) {
+      this.consecutiveContinuations = 0
+      this.lastToolTurnHadWaitTool = this.waitToolCalledInCurrentTurn
+      this.lastToolTurnStartedBackground = this.backgroundStartedInCurrentTurn
+    }
   }
 
   onToolCall(
     event: ToolCallEvent,
-    activeTools: ReadonlySet<string>
+    activeTools: ReadonlySet<string>,
+    ctx?: unknown
   ): ToolCallEventResult | undefined {
     const installReason = unmanagedPackageInstallReason(event.toolName, event.input, activeTools)
     if (installReason) {
@@ -196,33 +260,24 @@ class HarnessTracker {
       this.loopGuard.markCallBlocked(event.toolCallId)
       return { block: true, reason: preflightReason }
     }
-    const overlap = activeWrapperOverlapBlockReason({
+    const overlapReason = this.writeLeases?.findMainOverlapConflict({
       toolName: event.toolName,
-      args: event.input,
-      activeWrapperRuns: this.resolveActiveWrapperRuns(),
-      alreadyWarnedRunIds: this.warnedActiveWrapperRunIds
-    })
-    if (overlap) {
-      this.warnedActiveWrapperRunIds.add(overlap.runId)
+      args: event.input
+    })?.reason
+    if (overlapReason) {
       this.loopGuard.markCallBlocked(event.toolCallId)
-      return { block: true, reason: overlap.reason }
+      return { block: true, reason: overlapReason }
     }
-    const preRoutedCapabilities = this.getPreRoutedCapabilities?.() ?? []
-    const preRoutedReason = preRoutedCapabilityBlockReason({
-      toolName: event.toolName,
-      input: event.input,
-      activeTools,
-      preRoutedCapabilities,
-      discoveredCapabilities: this.discoveredCapabilities,
-      preCallGateBlockedInRun: this.preCallGateBlockedInRun
+    const { effectiveToolName, effectiveArgs } = unwrapXdevArgs(event.toolName, event.input)
+    const pollBlock = this.pollingBreaker.beforeToolCall({
+      toolName: effectiveToolName,
+      args: effectiveArgs,
+      hasActiveBackgroundRuns: this.hasActiveBackgroundRuns(ctx)
     })
-    if (preRoutedReason) {
-      this.preCallGateBlockedInRun = true
+    if (pollBlock) {
       this.loopGuard.markCallBlocked(event.toolCallId)
-      return { block: true, reason: preRoutedReason }
+      return pollBlock
     }
-    const midRunWrapperResult = this.checkMidRunWrapperGate(event, activeTools)
-    if (midRunWrapperResult) return midRunWrapperResult
     const loopReason = this.loopGuard.checkBeforeToolCall({
       toolCallId: event.toolCallId,
       toolName: event.toolName,
@@ -232,185 +287,62 @@ class HarnessTracker {
     return loopReason ? { block: true, reason: loopReason } : undefined
   }
 
-  private checkMidRunWrapperGate(
-    event: ToolCallEvent,
-    activeTools: ReadonlySet<string>
-  ): ToolCallEventResult | undefined {
-    if (!this.matchCapabilitiesForTerms) return undefined
-    const source =
-      event.toolName === 'env_request'
-        ? ('env_request' as const)
-        : event.toolName === 'bash'
-          ? ('bash' as const)
-          : event.toolName === 'write'
-            ? ('write' as const)
-            : undefined
-    if (!source) return undefined
-
-    const rawTerms =
-      source === 'env_request'
-        ? extractEnvRequestPackageNames(event.input)
-        : source === 'write'
-          ? extractWriteScriptCommandTerms(event.input)
-          : extractBashCommandTerms(
-              event.input &&
-                typeof event.input === 'object' &&
-                typeof (event.input as { command?: unknown }).command === 'string'
-                ? (event.input as { command: string }).command
-                : ''
-            )
-    const terms = rawTerms.filter((term) => {
-      if (this.checkedCapabilityTerms.has(term)) return false
-      const alias = normalizeToolFamilyAlias(term)
-      return !alias || !this.checkedCapabilityTerms.has(alias)
-    })
-    if (terms.length === 0) return undefined
-
-    const matched = this.matchCapabilitiesForTerms(terms).filter((hint) => {
-      const id = hint.id.toLowerCase()
-      return !this.nudgedWrapperIds.has(id) && !this.checkedCapabilityTerms.has(id)
-    })
-    if (matched.length === 0) return undefined
-
-    const actionable = matched.filter((hint) =>
-      hint.installed ? activeTools.has('Wrapper') : activeTools.has('capability_search')
-    )
-    if (actionable.length === 0) return undefined
-
-    const reason = midRunWrapperBlockReason({
-      source,
-      matchedCapabilities: actionable,
-      activeTools
-    })
-    if (!reason) return undefined
-
-    for (const hint of actionable.slice(0, 3)) this.nudgedWrapperIds.add(hint.id.toLowerCase())
-    this.loopGuard.markCallBlocked(event.toolCallId)
-    return { block: true, reason }
-  }
-
   onToolStart(event: ToolExecutionStartEvent): void {
     this.toolCallsInRun += 1
     this.toolCallsInTurn += 1
-    this.toolStartTimes.set(event.toolCallId, this.now())
-    const { effectiveToolName, effectiveArgs } = unwrapXdevArgs(event.toolName, event.args)
-    if (
-      /^[A-Z][A-Za-z0-9_-]*$/.test(effectiveToolName) &&
-      effectiveArgs &&
-      typeof effectiveArgs === 'object' &&
-      typeof (effectiveArgs as { task?: unknown }).task === 'string'
-    ) {
-      this.pendingWrapperToolTasks.set(event.toolCallId, (effectiveArgs as { task: string }).task)
+    const { effectiveToolName } = unwrapXdevArgs(event.toolName, event.args)
+    if (effectiveToolName === 'todo') {
+      this.todoTouchedInRun = true
     }
-    const readPath =
-      event.toolName === 'read' && event.args && typeof event.args === 'object'
-        ? (event.args as { path?: unknown }).path
-        : undefined
-    const isSkillRead = typeof readPath === 'string' && readPath.startsWith('skill://')
-    if (isPhiCapabilityDiscoveryTool(effectiveToolName) || isSkillRead) {
-      this.discoveredCapabilities = true
-    }
-    this.recordCheckedCapabilityArgs(effectiveToolName, effectiveArgs)
-    if (isAdHocCodeOrDownloadCall(event.toolName, event.args)) this.adHocExecutionCount += 1
     if (isUserWaitOrReviewTool(effectiveToolName)) {
-      this.awaitingUserOrBackground = true
+      this.waitToolCalledInCurrentTurn = true
     } else if (isBackgroundToolInvocation(event.toolName, event.args)) {
-      this.awaitingUserOrBackground = true
-      this.backgroundJobStarted = true
-    } else {
-      this.awaitingUserOrBackground = false
+      this.waitToolCalledInCurrentTurn = true
+      this.backgroundStartedInCurrentTurn = true
     }
   }
 
-  private recordCheckedCapabilityArgs(toolName: string, args: unknown): void {
-    if (!args || typeof args !== 'object') return
-    const record = args as {
-      query?: unknown
-      reason?: unknown
-      task?: unknown
-      candidateId?: unknown
-      id?: unknown
-      wrapperId?: unknown
-      wrapper?: unknown
-    }
-    if (toolName === 'capability_search') this.recordCheckedText(record.query)
-    else if (toolName === 'capability_install') {
-      this.recordCheckedText(record.reason)
-      this.recordCheckedText(record.id)
-      this.recordCheckedText(record.candidateId)
-    } else if (toolName === 'Wrapper') {
-      this.recordCheckedText(record.task)
-      this.recordCheckedText(record.wrapperId)
-      this.recordCheckedText(record.wrapper)
-    }
-  }
-
-  private recordCheckedCandidates(candidates: unknown): void {
-    if (!Array.isArray(candidates)) return
-    for (const candidate of candidates) {
-      if (!candidate || typeof candidate !== 'object') continue
-      this.recordCheckedText((candidate as { id?: unknown }).id)
-      this.recordCheckedText((candidate as { packageId?: unknown }).packageId)
-    }
-  }
-
-  private recordCheckedResultCapabilities(toolName: string, resultText: string): void {
-    if (toolName !== 'capability_search' && toolName !== 'capability_install') return
-    const trimmed = resultText.trim()
-    if (!trimmed.startsWith('{')) return
-    try {
-      const parsed: unknown = JSON.parse(trimmed)
-      if (!parsed || typeof parsed !== 'object') return
-      const record = parsed as { id?: unknown; packageId?: unknown; candidates?: unknown }
-      this.recordCheckedText(record.id)
-      this.recordCheckedText(record.packageId)
-      this.recordCheckedCandidates(record.candidates)
-    } catch {
-      // Non-JSON tool output is ignored.
-    }
-  }
-
-  private recordCheckedText(text: unknown): void {
-    if (typeof text !== 'string') return
-    for (const raw of text.toLowerCase().match(/[a-z0-9._-]+/g) ?? []) {
-      this.checkedCapabilityTerms.add(raw)
-      const stripped = raw.replace(/\.(?:pl|py|sh)$/, '')
-      if (stripped) this.checkedCapabilityTerms.add(stripped)
-      const alias = normalizeToolFamilyAlias(stripped)
-      if (alias) this.checkedCapabilityTerms.add(alias)
-    }
+  onToolEnd(event: ToolExecutionEndEvent): void {
+    const rawResult = (event as { result?: unknown }).result
+    const record =
+      rawResult && typeof rawResult === 'object'
+        ? (rawResult as { content?: unknown; details?: unknown })
+        : undefined
+    this.inspectOutcomeForUserDenial({
+      isError: event.isError === true,
+      content:
+        record?.content ??
+        (typeof rawResult === 'string' ? [{ type: 'text', text: rawResult }] : undefined),
+      details: record?.details
+    })
   }
 
   onToolResult(
     event: ToolResultEvent,
-    activeTools: ReadonlySet<string>
+    activeTools: ReadonlySet<string>,
+    ctx?: unknown
   ): ToolResultEventResult | undefined {
-    const startedAt = this.toolStartTimes.get(event.toolCallId)
-    this.toolStartTimes.delete(event.toolCallId)
-    const durationMs = startedAt !== undefined ? Math.max(0, this.now() - startedAt) : 0
+    this.toolCallsInRun = Math.max(1, this.toolCallsInRun)
+    this.toolCallsInTurn = Math.max(1, this.toolCallsInTurn)
     const resultText = extractResultText(event.content)
-    const { effectiveToolName } = unwrapXdevArgs(event.toolName, event.input)
-    const pendingWrapperTask = this.pendingWrapperToolTasks.get(event.toolCallId)
-    this.pendingWrapperToolTasks.delete(event.toolCallId)
-    if (pendingWrapperTask && !event.isError) {
-      const details = (event as { details?: unknown }).details
-      const runIdFromDetails =
-        details &&
-        typeof details === 'object' &&
-        (details as { kind?: unknown }).kind === 'agent_started' &&
-        typeof (details as { runId?: unknown }).runId === 'string'
-          ? (details as { runId: string }).runId
-          : undefined
-      const runIdFromText = resultText.match(/\bas run (run_\d+)\b/)?.[1]
-      const startedRunId = runIdFromDetails ?? runIdFromText
-      if (startedRunId) {
-        this.delegatedWrapperTaskByRunId.set(startedRunId, pendingWrapperTask)
-      }
-    }
-    this.recordCheckedResultCapabilities(effectiveToolName, resultText)
+    const { effectiveToolName, effectiveArgs } = unwrapXdevArgs(event.toolName, event.input)
     if (isBackgroundToolInvocation(event.toolName, event.input, resultText)) {
-      this.awaitingUserOrBackground = true
-      this.backgroundJobStarted = true
+      this.waitToolCalledInCurrentTurn = true
+      this.backgroundStartedInCurrentTurn = true
+    }
+    this.inspectOutcomeForUserDenial({
+      isError: event.isError,
+      content: event.content,
+      details: (event as { details?: unknown }).details
+    })
+    if (effectiveToolName === 'todo' && !event.isError) {
+      this.todoTouchedInRun = true
+      const incomplete = extractIncompleteTodosFromToolResult(
+        (event as { details?: unknown }).details
+      )
+      if (incomplete !== undefined) {
+        this.incompleteTodos = incomplete
+      }
     }
     const loopNotice = this.loopGuard.recordToolResult({
       toolCallId: event.toolCallId,
@@ -420,85 +352,59 @@ class HarnessTracker {
       isError: event.isError,
       activeTools
     })
-    let matchedMissingCapabilities: readonly PreRoutedCapabilityHint[] | undefined
-    if (
-      this.matchCapabilitiesForTerms &&
-      (event.toolName === 'eval' || event.toolName === 'bash') &&
-      MISSING_DEP_ERROR_RE.test(resultText)
-    ) {
-      const missingTerms = extractMissingDependencyTerms(resultText)
-      if (missingTerms.length > 0) {
-        matchedMissingCapabilities = this.matchCapabilitiesForTerms(missingTerms)
-      }
-    }
+    const pollingNotice = this.pollingBreaker.afterToolResult({
+      toolName: effectiveToolName,
+      args: effectiveArgs,
+      resultText,
+      isError: event.isError,
+      hasActiveBackgroundRuns: this.hasActiveBackgroundRuns(ctx)
+    })
     const outcome = inspectToolResultGuidance({
       toolName: event.toolName,
       args: event.input,
       resultText,
       isError: event.isError,
-      durationMs,
+      durationMs: 0,
       activeTools,
-      discoveredCapabilitiesOrEnv: this.discoveredCapabilities,
-      adHocExecutionCount: this.adHocExecutionCount,
-      capabilityNudgeCount: this.capabilityNudgeCount,
+      discoveredCapabilitiesOrEnv: true,
+      adHocExecutionCount: 0,
+      capabilityNudgeCount: 0,
       loopNotice,
-      matchedMissingCapabilities
+      pollingNotice
     })
-    if (outcome.incrementCapabilityNudge) this.capabilityNudgeCount += 1
     return outcome.guidance ? { additionalContext: outcome.guidance } : undefined
   }
 
-  onSessionStop(event: SessionStopEvent): SessionStopEventResult | undefined {
+  onSessionStop(event: SessionStopEvent, ctx?: unknown): SessionStopEventResult | undefined {
     const extracted = extractMessageText(event.last_assistant_message)
+    const incompleteTodos = this.resolveIncompleteTodos(ctx)
     const decision = inspectPrematureStop({
       text: extracted.text,
       stopReason: extracted.stopReason,
       hasToolCalls: extracted.hasToolCalls,
       hasNonTextOutput: extracted.hasNonTextOutput,
       toolCallsInRun: this.toolCallsInRun,
-      awaitingUserOrBackground: this.awaitingUserOrBackground,
-      backgroundJobStarted: this.backgroundJobStarted,
+      awaitingUserOrBackground: this.isAwaitingUserOrBackground(),
+      backgroundJobStarted: this.hasActiveBackgroundRuns(ctx),
+      planModeActive: this.isPlanModeActive?.(ctx) === true,
+      incompleteTodoCount: incompleteTodos.length,
+      incompleteTodoSamples: incompleteTodos.slice(0, 5),
       consecutiveContinuations: this.consecutiveContinuations,
       totalContinuations: this.totalContinuations,
       signalAborted: Boolean(event.signal?.aborted)
     })
-    if (decision.continue) {
-      this.consecutiveContinuations += 1
-      this.totalContinuations += 1
-      return { continue: true, additionalContext: decision.additionalContext }
-    }
-    const activeWrapperOnlyRuns = this.resolveActiveWrapperRuns().filter(
-      (run) => (run.agentName ?? 'Wrapper') === 'Wrapper'
-    )
-    const orphanDecision = inspectOrphanWrapperOnStop({
-      text: extracted.text,
-      hasToolCalls: extracted.hasToolCalls,
-      awaitingUserOrBackground: this.awaitingUserOrBackground,
-      signalAborted: Boolean(event.signal?.aborted),
-      orphanWrapperNoticeSent: this.orphanWrapperNoticeSent,
-      consecutiveContinuations: this.consecutiveContinuations,
-      totalContinuations: this.totalContinuations,
-      activeWrapperRuns: activeWrapperOnlyRuns
-    })
-    if (!orphanDecision.continue) return undefined
-    this.orphanWrapperNoticeSent = true
+    if (!decision.continue) return undefined
     this.consecutiveContinuations += 1
     this.totalContinuations += 1
-    return { continue: true, additionalContext: orphanDecision.additionalContext }
+    return { continue: true, additionalContext: decision.additionalContext }
   }
 }
 
 export function createExecutionHarnessExtension(
   options: ExecutionHarnessOptions = {}
 ): ExtensionFactory {
-  const now = options.now ?? Date.now
   return (pi) => {
-    const tracker = new HarnessTracker(
-      now,
-      options.getPreRoutedCapabilities,
-      options.matchCapabilitiesForTerms,
-      options.getActiveWrapperRuns
-    )
+    const tracker = new HarnessTracker(options)
     const activeToolSet = (): ReadonlySet<string> => {
       try {
         return new Set(pi.getActiveTools?.() ?? [])
@@ -507,23 +413,32 @@ export function createExecutionHarnessExtension(
       }
     }
 
-    pi.on('before_agent_start', () => {
-      tracker.resetRun()
+    pi.on('before_agent_start', (event, ctx) => {
+      if (isMainAgentContext(ctx)) {
+        tracker.onBeforeAgentStart((event as { prompt?: unknown } | undefined)?.prompt)
+      }
       return undefined
     })
-    pi.on('turn_start', () => tracker.startTurn())
-    pi.on('turn_end', () => tracker.endTurn())
+    pi.on('turn_start', (_event, ctx) => {
+      if (isMainAgentContext(ctx)) tracker.startTurn()
+    })
+    pi.on('turn_end', (event, ctx) => {
+      if (isMainAgentContext(ctx)) tracker.endTurn(event)
+    })
     pi.on('tool_call', (event, ctx) =>
-      isMainAgentContext(ctx) ? tracker.onToolCall(event, activeToolSet()) : undefined
+      isMainAgentContext(ctx) ? tracker.onToolCall(event, activeToolSet(), ctx) : undefined
     )
     pi.on('tool_execution_start', (event, ctx) => {
       if (isMainAgentContext(ctx)) tracker.onToolStart(event)
     })
+    pi.on('tool_execution_end', (event, ctx) => {
+      if (isMainAgentContext(ctx)) tracker.onToolEnd(event)
+    })
     pi.on('tool_result', (event, ctx) =>
-      isMainAgentContext(ctx) ? tracker.onToolResult(event, activeToolSet()) : undefined
+      isMainAgentContext(ctx) ? tracker.onToolResult(event, activeToolSet(), ctx) : undefined
     )
     pi.on('session_stop', (event, ctx) =>
-      isMainAgentContext(ctx) ? tracker.onSessionStop(event) : undefined
+      isMainAgentContext(ctx) ? tracker.onSessionStop(event, ctx) : undefined
     )
   }
 }

@@ -21,7 +21,9 @@ export interface PromptRunExecutionState {
   generation: number
   sessionGeneration: number
   cancelled: boolean
+  interrupted?: boolean
   recordedFailureMessage?: string
+  policyDeniedFailureMessage?: string
   stoppingPermanentProviderError?: boolean
   finalDeliverablePaths?: string[]
   sessionPath?: string | null
@@ -101,9 +103,13 @@ function promptRunFallbackInput<TContext extends PromptRunExecutionContext>(
     isCurrent: () =>
       !signal.aborted &&
       !context.promptRun.cancelled &&
+      !context.promptRun.interrupted &&
       context.promptRun.generation === deps.lifecycle.getPromptGeneration(context.runSessionKey) &&
       context.runLifecycle.isCurrentGeneration(context.promptRun.sessionGeneration),
-    recordedFailure: () => context.promptRun.recordedFailureMessage,
+    recordedFailure: () =>
+      context.promptRun.policyDeniedFailureMessage
+        ? undefined
+        : context.promptRun.recordedFailureMessage,
     clearFailure: () => {
       delete context.promptRun.recordedFailureMessage
       delete context.promptRun.stoppingPermanentProviderError
@@ -134,6 +140,9 @@ function promptRunFallbackInput<TContext extends PromptRunExecutionContext>(
             }))
           }
         : {}),
+      onCancelled: () => {
+        context.promptRun.interrupted = true
+      },
       preflightResult: (success) => {
         if (
           success &&
@@ -179,6 +188,7 @@ async function finalizePromptRunDeliverables<TContext extends PromptRunExecution
   if (
     paths?.length &&
     !context.promptRun.recordedFailureMessage &&
+    !context.promptRun.policyDeniedFailureMessage &&
     !context.promptRun.stoppingPermanentProviderError &&
     deps.finalizeDeliverables
   ) {
@@ -204,9 +214,13 @@ async function promptAgentForRun<TContext extends PromptRunExecutionContext>(
     if (
       signal.aborted ||
       context.promptRun.cancelled ||
+      context.promptRun.interrupted ||
       context.promptRun.generation !== deps.lifecycle.getPromptGeneration(context.runSessionKey) ||
       !isCurrentRunGeneration()
     ) {
+      if (!signal.aborted && !context.promptRun.cancelled) {
+        context.promptRun.interrupted = true
+      }
       if (isCurrentRunGeneration()) {
         void captureAndPersistSessionContextUsage(context.phiSessionId, session, {
           shouldPersist: isCurrentRunGeneration
@@ -224,9 +238,13 @@ async function promptAgentForRun<TContext extends PromptRunExecutionContext>(
   if (
     signal.aborted ||
     context.promptRun.cancelled ||
+    context.promptRun.interrupted ||
     context.promptRun.generation !== deps.lifecycle.getPromptGeneration(context.runSessionKey) ||
     !isCurrentRunGeneration()
   ) {
+    if (!signal.aborted && !context.promptRun.cancelled) {
+      context.promptRun.interrupted = true
+    }
     if (isCurrentRunGeneration()) {
       void captureAndPersistSessionContextUsage(context.phiSessionId, session, {
         shouldPersist: isCurrentRunGeneration
@@ -278,9 +296,13 @@ async function configurePromptRunSession<TContext extends PromptRunExecutionCont
   if (
     signal.aborted ||
     context.promptRun.cancelled ||
+    context.promptRun.interrupted ||
     context.promptRun.generation !== deps.lifecycle.getPromptGeneration(context.runSessionKey) ||
     !context.runLifecycle.isCurrentGeneration(context.promptRun.sessionGeneration)
   ) {
+    if (!signal.aborted && !context.promptRun.cancelled) {
+      context.promptRun.interrupted = true
+    }
     await deps.session.abortSession(session)
     return
   }
@@ -306,6 +328,9 @@ export async function executePromptRun<TContext extends PromptRunExecutionContex
       signal.aborted ||
       !context.runLifecycle.isCurrentGeneration(context.promptRun.sessionGeneration)
     ) {
+      if (!signal.aborted && !context.promptRun.cancelled) {
+        context.promptRun.interrupted = true
+      }
       return
     }
     throw error

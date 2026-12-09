@@ -1,6 +1,7 @@
 import { posix } from 'node:path'
 
 import type { EnvironmentRequestConfirm } from '../content/env-request'
+import { raceWithAbort } from '../host-requests/missing-tool-prompt'
 import {
   RemoteEnvironmentService,
   type RemoteEnvironmentServiceOptions
@@ -68,6 +69,7 @@ export class RemoteNotebookRuntimeController {
   private approval?: Promise<boolean>
   private waiters = 0
   private lastError?: string
+  private agentInitiatedStart = false
 
   constructor(
     private readonly options: {
@@ -134,7 +136,10 @@ export class RemoteNotebookRuntimeController {
           }
         )
       const tracked = pending.finally(() => {
-        if (this.starting === tracked) this.starting = undefined
+        if (this.starting === tracked) {
+          this.starting = undefined
+          this.agentInitiatedStart = false
+        }
       })
       this.starting = tracked
     }
@@ -147,6 +152,7 @@ export class RemoteNotebookRuntimeController {
 
   async stop(options: { abandonUnconfirmed?: boolean } = {}): Promise<RemoteNotebookServerStatus> {
     const pending = this.starting
+    this.agentInitiatedStart = false
     if (pending) this.job?.cancel()
     await this.options.runtime.stop(this.options.projectCwd, options)
     await pending
@@ -172,7 +178,6 @@ export class RemoteNotebookRuntimeController {
         'Remote Jupyter is checking whether the old process has exited. Check the Runtime panel, resolve the status, and try again. Phi did not fall back to local Jupyter.'
       )
     }
-    let initiated = false
     if (!this.starting) {
       const approve = control.approveRemoteJupyterStart
       if (!approve) {
@@ -186,7 +191,7 @@ export class RemoteNotebookRuntimeController {
       }).finally(() => {
         this.approval = undefined
       })
-      const approved = await this.approval
+      const approved = await raceWithAbort(this.approval, signal)
       signal?.throwIfAborted()
       if (!approved) {
         throw new Error(
@@ -195,14 +200,14 @@ export class RemoteNotebookRuntimeController {
       }
       if (!this.starting && !this.status().hasEndpoint) {
         this.start(control.runtimeSessionId)
-        initiated = true
+        if (this.starting) this.agentInitiatedStart = true
       }
     }
     this.waiters += 1
     try {
       await this.waitUntilReady(signal, options.timeoutMs ?? REMOTE_JUPYTER_AUTO_START_TIMEOUT_MS)
     } catch (error) {
-      if (signal?.aborted && initiated && this.waiters === 1 && this.starting) {
+      if (signal?.aborted && this.agentInitiatedStart && this.waiters === 1 && this.starting) {
         await this.stop().catch(() => undefined)
       }
       throw error
@@ -267,8 +272,10 @@ export class RemoteNotebookRuntimeController {
 }
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve()
   return new Promise((resolve) => {
     const timer = setTimeout(done, ms)
+    timer.unref?.()
     function done(): void {
       clearTimeout(timer)
       signal?.removeEventListener('abort', done)

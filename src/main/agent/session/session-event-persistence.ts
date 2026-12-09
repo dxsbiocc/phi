@@ -45,6 +45,8 @@ export interface SessionEventPersistenceRun {
   runId: string
   cancelled?: boolean
   recordedFailureMessage?: string
+  policyDeniedFailureMessage?: string
+  persistedPolicyDenialIds?: Set<string>
   stoppingPermanentProviderError?: boolean
   finalDeliverablePaths?: string[]
   thinkingBlocks: Map<number, string>
@@ -103,6 +105,108 @@ function withRunId(
   event: Record<string, unknown>
 ): Record<string, unknown> {
   return typeof event.runId === 'string' ? event : { ...event, runId: run.runId }
+}
+
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined
+}
+
+function policyVersionValue(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1 ? value : undefined
+}
+
+const MAX_RECORDED_APPROVAL_DENIED_KEYS = 2048
+const recordedApprovalDeniedKeys = new Set<string>()
+
+function approvalDeniedRecordKey(sessionId: string, runId: string, approvalId: string): string {
+  return `${sessionId}\0${runId}\0${approvalId}`
+}
+
+/**
+ * Claims exactly-once persistence for an `approval_denied` timeline entry across both
+ * `SessionRunnerRegistry.markApprovalDenied` and `persistToolPolicyDeniedEvent`.
+ */
+export function claimApprovalDeniedPersistence(
+  sessionId: string,
+  runId: string,
+  approvalId: string
+): boolean {
+  if (!sessionId || !runId || !approvalId) return true
+  const key = approvalDeniedRecordKey(sessionId, runId, approvalId)
+  if (recordedApprovalDeniedKeys.has(key)) return false
+  recordedApprovalDeniedKeys.add(key)
+  if (recordedApprovalDeniedKeys.size > MAX_RECORDED_APPROVAL_DENIED_KEYS) {
+    const oldest = recordedApprovalDeniedKeys.values().next().value
+    if (oldest !== undefined) recordedApprovalDeniedKeys.delete(oldest)
+  }
+  return true
+}
+
+function claimPolicyDenialDedupeKey(
+  run: SessionEventPersistenceRun,
+  dedupeKey: string | undefined
+): boolean {
+  if (!dedupeKey) return true
+  run.persistedPolicyDenialIds ??= new Set()
+  if (run.persistedPolicyDenialIds.has(dedupeKey)) return false
+  run.persistedPolicyDenialIds.add(dedupeKey)
+  return true
+}
+
+function buildPolicyDeniedEventInput(
+  run: SessionEventPersistenceRun,
+  summary: PhiAgentEvent,
+  redactedReason: string,
+  deps: SessionEventPersistenceDeps
+): SessionEventInput {
+  const approvalId = nonEmptyString(summary.approvalId)
+  const toolCallId = nonEmptyString(summary.toolCallId)
+  const toolName = nonEmptyString(summary.toolName)
+  const policyVersion = policyVersionValue(summary.policyVersion)
+  const effectiveApprovalId = approvalId ?? (toolCallId ? `policy-deny:${toolCallId}` : undefined)
+  return {
+    type: 'approval_denied',
+    runId: run.runId,
+    ...(effectiveApprovalId ? { approvalId: effectiveApprovalId } : {}),
+    ...(toolCallId ? { toolCallId } : {}),
+    ...(toolName ? { toolName } : {}),
+    summary: redactedReason,
+    policyDenied: true,
+    ...(policyVersion !== undefined ? { policyVersion } : {}),
+    ...deps.shared.createdAtFromSummary(summary)
+  }
+}
+
+function persistToolPolicyDeniedEvent(
+  run: SessionEventPersistenceRun,
+  summary: PhiAgentEvent,
+  deps: SessionEventPersistenceDeps
+): HandlerResult {
+  if (summary.type !== 'tool_policy_denied') return undefined
+  const rawReason = nonEmptyString(summary.reason)
+  const redactedReason = redactSensitiveText(rawReason?.trim() ? rawReason : '操作被策略拒绝')
+  if (nonEmptyString(summary.agentRunId)) {
+    return withRunId(run, { ...summary, reason: redactedReason })
+  }
+  run.policyDeniedFailureMessage ??= redactedReason
+  run.recordedFailureMessage = run.policyDeniedFailureMessage
+  delete run.finalDeliverablePaths
+  const approvalId = nonEmptyString(summary.approvalId)
+  const toolCallId = nonEmptyString(summary.toolCallId)
+  const dedupeKey = approvalId ?? toolCallId
+  const effectiveApprovalId = approvalId ?? (toolCallId ? `policy-deny:${toolCallId}` : undefined)
+  if (
+    !claimPolicyDenialDedupeKey(run, dedupeKey) ||
+    (effectiveApprovalId &&
+      !claimApprovalDeniedPersistence(run.phiSessionId, run.runId, effectiveApprovalId))
+  ) {
+    return withRunId(run, { ...summary, reason: redactedReason })
+  }
+  const stored = deps.storage.appendSessionEvent(
+    run.phiSessionId,
+    buildPolicyDeniedEventInput(run, summary, redactedReason, deps)
+  )
+  return { source: 'phi', ...stored }
 }
 
 const UNEXPECTED_ASSISTANT_ABORT_MESSAGE = '模型响应意外中断，未完成当前任务；请继续或重试。'
@@ -197,7 +301,13 @@ function persistCompactionEvent(
       : null
   if (notice) return notice
   if (isPhiEventType(summary, 'auto_retry_end')) {
-    if (summary.success && !run.stoppingPermanentProviderError) delete run.recordedFailureMessage
+    if (summary.success && !run.stoppingPermanentProviderError) {
+      if (run.policyDeniedFailureMessage) {
+        run.recordedFailureMessage = run.policyDeniedFailureMessage
+      } else {
+        delete run.recordedFailureMessage
+      }
+    }
     return withRunId(run, summary)
   }
   if (summary.type === 'auto_compaction_start' && typeof summary.action === 'string') {
@@ -226,14 +336,22 @@ function reconcileSettledAssistantFailure(
     stopReason === 'stop' &&
     isCursorStreamEndError(run.recordedFailureMessage)
   ) {
-    delete run.recordedFailureMessage
+    if (run.policyDeniedFailureMessage) {
+      run.recordedFailureMessage = run.policyDeniedFailureMessage
+    } else {
+      delete run.recordedFailureMessage
+    }
     return
   }
   if (
     (stopReason === 'stop' || stopReason === 'toolUse') &&
     run.recordedFailureMessage === UNEXPECTED_ASSISTANT_ABORT_MESSAGE
   ) {
-    delete run.recordedFailureMessage
+    if (run.policyDeniedFailureMessage) {
+      run.recordedFailureMessage = run.policyDeniedFailureMessage
+    } else {
+      delete run.recordedFailureMessage
+    }
   }
 }
 
@@ -270,7 +388,12 @@ function persistAssistantMessageEnd(
     }
     persistAssistantContentInOrder(run, summary, deps)
     reconcileSettledAssistantFailure(run, assistantMessage.api, assistantMessage.stopReason)
-    if (!run.cancelled && !run.recordedFailureMessage && !run.stoppingPermanentProviderError) {
+    if (
+      !run.cancelled &&
+      !run.recordedFailureMessage &&
+      !run.policyDeniedFailureMessage &&
+      !run.stoppingPermanentProviderError
+    ) {
       const paths = finalDeliverablePathsFromMessage(summary.message)
       if (paths.length > 0) run.finalDeliverablePaths = paths
     }
@@ -583,6 +706,7 @@ function persistToolExecutionEnd(
 }
 
 const orderedHandlers: EventHandler[] = [
+  persistToolPolicyDeniedEvent,
   persistCompactionEvent,
   persistAssistantMessageEvent,
   persistToolResultMessage,

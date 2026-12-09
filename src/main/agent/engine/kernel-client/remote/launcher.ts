@@ -96,6 +96,8 @@ export interface ReattachRemoteKernelOptions {
     | ModelAccessConfigureParams
     | (() => ModelAccessConfigureParams | Promise<ModelAccessConfigureParams>)
   readonly helloTimeoutMs?: number
+  /** Skip internal events.subscribe when the execution host performs subscription itself. */
+  readonly skipSubscribe?: boolean
 }
 
 export interface ReattachedRemoteKernel extends LaunchedRemoteKernel {
@@ -107,6 +109,7 @@ interface OpenRemoteKernelClientOptions {
   readonly command: string
   readonly hello: Parameters<KernelProtocolClient['hello']>[0]
   readonly helloTimeoutMs: number
+  readonly signal?: AbortSignal
   readonly onDiagnostic?: (text: string) => void
   readonly configureClient?: (client: KernelProtocolClient) => void
   readonly modelAccess?:
@@ -337,9 +340,115 @@ function assertHelloTimeout(helloTimeoutMs: number): void {
   }
 }
 
+function abortReasonError(signal: AbortSignal): Error {
+  const reason = signal.reason
+  if (reason instanceof Error) return reason
+  if (typeof reason === 'string' && reason.length > 0) return new Error(reason)
+  return new Error('Remote kernel startup was aborted.')
+}
+
+function raceWithAbortSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    void promise.catch(() => undefined)
+    return Promise.reject(abortReasonError(signal))
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => {
+      reject(abortReasonError(signal))
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(value)
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort)
+        reject(error)
+      }
+    )
+  })
+}
+
+type StartupPhase = 'hello' | 'modelAccess.configure'
+
+interface StartupBudget {
+  readonly signal: AbortSignal
+  setPhase(phase: StartupPhase): void
+  remainingTimeoutMs(): number
+  dispose(): void
+}
+
+function createStartupBudget(timeoutMs: number, callerSignal?: AbortSignal): StartupBudget {
+  const controller = new AbortController()
+  let phase: StartupPhase = 'hello'
+  const onCallerAbort = (): void => {
+    if (!controller.signal.aborted) {
+      controller.abort(abortReasonError(callerSignal!))
+    }
+  }
+  if (callerSignal?.aborted) {
+    onCallerAbort()
+  } else {
+    callerSignal?.addEventListener('abort', onCallerAbort, { once: true })
+  }
+  const deadlineMs = performance.now() + timeoutMs
+  let timer: ReturnType<typeof setTimeout> | undefined = setTimeout(() => {
+    if (!controller.signal.aborted) {
+      controller.abort(new Error(`Kernel ${phase} timed out after ${timeoutMs} ms.`))
+    }
+  }, timeoutMs)
+  timer.unref?.()
+
+  return {
+    signal: controller.signal,
+    setPhase(nextPhase) {
+      phase = nextPhase
+    },
+    remainingTimeoutMs() {
+      const remaining = deadlineMs - performance.now()
+      if (remaining <= 0) {
+        throw new Error(`Kernel ${phase} timed out after ${timeoutMs} ms.`)
+      }
+      return Math.max(1, Math.ceil(remaining))
+    },
+    dispose() {
+      if (timer !== undefined) {
+        clearTimeout(timer)
+        timer = undefined
+      }
+      callerSignal?.removeEventListener('abort', onCallerAbort)
+    }
+  }
+}
+
+async function configureRemoteModelAccess(
+  client: KernelProtocolClient,
+  modelAccess: NonNullable<OpenRemoteKernelClientOptions['modelAccess']>,
+  budget: StartupBudget
+): Promise<void> {
+  budget.setPhase('modelAccess.configure')
+  if (budget.signal.aborted) throw abortReasonError(budget.signal)
+  const configuration =
+    typeof modelAccess === 'function'
+      ? await raceWithAbortSignal(Promise.resolve(modelAccess()), budget.signal)
+      : modelAccess
+  if (budget.signal.aborted) throw abortReasonError(budget.signal)
+  await client.request(
+    'modelAccess.configure',
+    modelAccessWireParams(configuration),
+    {},
+    {
+      timeoutMs: budget.remainingTimeoutMs(),
+      signal: budget.signal
+    }
+  )
+}
+
 async function openRemoteKernelClient(
   options: OpenRemoteKernelClientOptions
 ): Promise<OpenedRemoteKernelClient> {
+  options.signal?.throwIfAborted()
   if (!options.session.openStdio) {
     throw new RemoteKernelError(
       'STDIO_UNAVAILABLE',
@@ -355,25 +464,19 @@ async function openRemoteKernelClient(
   }
   const transport = new RemoteKernelTransport(channel, options.onDiagnostic)
   const client = new KernelProtocolClient(transport)
-  let timeout: ReturnType<typeof setTimeout> | undefined
+  const budget = createStartupBudget(options.helloTimeoutMs, options.signal)
   try {
     options.configureClient?.(client)
-    const opened = await Promise.race([
-      Promise.all([client.hello(options.hello), transport.attachStatus]),
-      new Promise<never>((_resolve, reject) => {
-        timeout = setTimeout(
-          () => reject(new Error(`Kernel hello timed out after ${options.helloTimeoutMs} ms.`)),
-          options.helloTimeoutMs
-        )
-        timeout.unref()
-      })
+    const opened = await Promise.all([
+      client.hello({
+        ...options.hello,
+        timeoutMs: budget.remainingTimeoutMs(),
+        signal: budget.signal
+      }),
+      raceWithAbortSignal(transport.attachStatus, budget.signal)
     ])
     if (options.modelAccess) {
-      const configuration =
-        typeof options.modelAccess === 'function'
-          ? await options.modelAccess()
-          : options.modelAccess
-      await client.request('modelAccess.configure', modelAccessWireParams(configuration))
+      await configureRemoteModelAccess(client, options.modelAccess, budget)
     }
     return {
       client,
@@ -388,7 +491,7 @@ async function openRemoteKernelClient(
       cause: error
     })
   } finally {
-    if (timeout) clearTimeout(timeout)
+    budget.dispose()
   }
 }
 
@@ -428,6 +531,7 @@ export async function launchRemoteKernel(
     command,
     hello: options.hello ?? {},
     helloTimeoutMs,
+    signal: options.signal,
     onDiagnostic: options.onDiagnostic,
     configureClient: options.configureClient,
     modelAccess: options.modelAccess,
@@ -478,6 +582,7 @@ export async function reattachRemoteKernel(
     command,
     hello: { ...options.hello, takeover: true },
     helloTimeoutMs,
+    signal: options.signal,
     onDiagnostic: options.onDiagnostic,
     configureClient(client) {
       options.configureClient?.(client)
@@ -495,8 +600,11 @@ export async function reattachRemoteKernel(
     let snapshotRequired =
       opened.attach.state === 'spawned' ||
       opened.greeting.kernelInstanceId !== options.previous.greeting.kernelInstanceId
-    if (!snapshotRequired) {
-      snapshotRequired = await subscribeReportingReplayGap(opened.client, options.lastSeen)
+    if (!snapshotRequired && !options.skipSubscribe) {
+      snapshotRequired = await subscribeReportingReplayGap(opened.client, options.lastSeen, {
+        timeoutMs: helloTimeoutMs,
+        ...(options.signal ? { signal: options.signal } : {})
+      })
     }
     return {
       client: opened.client,

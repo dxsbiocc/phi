@@ -23,7 +23,7 @@ const STATE_MODIFYING_TOOLS = new Set(
   (
     'edit write multi_edit ast_edit patch apply_patch ' +
     'notebook_insert_cell notebook_update_cell notebook_delete_cell notebook_save ' +
-    'notebook_edit notebook_write notebook_create notebook_run_cell ' +
+    'notebook_edit notebook_write notebook_create notebook_run_cell notebook_exec notebook_run_all ' +
     'env_build env_request env_setup_wsl capability_install download_file skill_run eval Wrapper General'
   ).split(' ')
 )

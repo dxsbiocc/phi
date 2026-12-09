@@ -19,6 +19,7 @@ import {
 } from 'react-icons/si'
 import { TbBrandOpenai } from 'react-icons/tb'
 import { GoDependabot } from 'react-icons/go'
+import { accentAt } from '../../theme'
 import { COMPOSER_ICON_SIZE } from './composerControlStyles'
 
 /** Home mark from typesafe.ai, kept monochrome so it follows the surrounding text color. */
@@ -166,8 +167,208 @@ const PROVIDER_ICON_RULES: Array<ProviderIconMeta & { matches: string[] }> = [
   }
 ]
 
+/** Dedicated abstract geometric marks for custom providers — never reused from app UI icons. */
+function createGeometricMark(key: string, renderPaths: () => React.JSX.Element): IconType {
+  const GeometricMark = ({
+    size = '1em',
+    color = 'currentColor',
+    ...props
+  }: IconBaseProps): React.JSX.Element => (
+    <svg
+      viewBox="0 0 24 24"
+      width={size}
+      height={size}
+      fill="none"
+      color={color}
+      aria-hidden
+      data-phi-custom-mark={key}
+      {...props}
+    >
+      {renderPaths()}
+    </svg>
+  )
+  return GeometricMark
+}
+
+const CUSTOM_PROVIDER_ICON_POOL: ReadonlyArray<{ key: string; Icon: IconType }> = [
+  {
+    key: 'custom-prism',
+    Icon: createGeometricMark('prism', () => (
+      <>
+        <path
+          d="M12 2.5L21 19.5H3L12 2.5Z"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinejoin="round"
+        />
+        <path d="M12 2.5V19.5M7.5 11.2L16.5 11.2" stroke="currentColor" strokeWidth="1.6" />
+      </>
+    ))
+  },
+  {
+    key: 'custom-hex-core',
+    Icon: createGeometricMark('hex-core', () => (
+      <>
+        <polygon
+          points="12,2.5 20,7.2 20,16.8 12,21.5 4,16.8 4,7.2"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinejoin="round"
+        />
+        <circle cx="12" cy="12" r="3" fill="currentColor" />
+      </>
+    ))
+  },
+  {
+    key: 'custom-orbit',
+    Icon: createGeometricMark('orbit', () => (
+      <>
+        <ellipse
+          cx="12"
+          cy="12"
+          rx="9.2"
+          ry="4.2"
+          transform="rotate(-35 12 12)"
+          stroke="currentColor"
+          strokeWidth="1.9"
+        />
+        <ellipse
+          cx="12"
+          cy="12"
+          rx="9.2"
+          ry="4.2"
+          transform="rotate(35 12 12)"
+          stroke="currentColor"
+          strokeWidth="1.9"
+        />
+        <circle cx="12" cy="12" r="2.2" fill="currentColor" />
+      </>
+    ))
+  },
+  {
+    key: 'custom-diamond-grid',
+    Icon: createGeometricMark('diamond-grid', () => (
+      <>
+        <rect
+          x="7"
+          y="7"
+          width="10"
+          height="10"
+          rx="1.5"
+          transform="rotate(45 12 12)"
+          stroke="currentColor"
+          strokeWidth="2"
+        />
+        <circle cx="12" cy="12" r="2.4" fill="currentColor" />
+      </>
+    ))
+  },
+  {
+    key: 'custom-aperture',
+    Icon: createGeometricMark('aperture', () => (
+      <>
+        <circle cx="12" cy="12" r="8.8" stroke="currentColor" strokeWidth="2" />
+        <path
+          d="M12 3.5L15.8 12L12 20.5L8.2 12L12 3.5Z"
+          stroke="currentColor"
+          strokeWidth="1.7"
+          strokeLinejoin="round"
+        />
+      </>
+    ))
+  },
+  {
+    key: 'custom-interlock',
+    Icon: createGeometricMark('interlock', () => (
+      <>
+        <circle cx="9.2" cy="12" r="5.6" stroke="currentColor" strokeWidth="2" />
+        <circle cx="14.8" cy="12" r="5.6" stroke="currentColor" strokeWidth="2" />
+      </>
+    ))
+  },
+  {
+    key: 'custom-triad',
+    Icon: createGeometricMark('triad', () => (
+      <>
+        <circle cx="12" cy="6.2" r="3.2" stroke="currentColor" strokeWidth="2" />
+        <circle cx="6.8" cy="16.4" r="3.2" stroke="currentColor" strokeWidth="2" />
+        <circle cx="17.2" cy="16.4" r="3.2" stroke="currentColor" strokeWidth="2" />
+      </>
+    ))
+  },
+  {
+    key: 'custom-wave-bar',
+    Icon: createGeometricMark('wave-bar', () => (
+      <>
+        <path
+          d="M3.5 9C6 5.5 9 5.5 12 9C15 12.5 18 12.5 20.5 9"
+          stroke="currentColor"
+          strokeWidth="2.2"
+          strokeLinecap="round"
+        />
+        <path
+          d="M3.5 15C6 11.5 9 11.5 12 15C15 18.5 18 18.5 20.5 15"
+          stroke="currentColor"
+          strokeWidth="2.2"
+          strokeLinecap="round"
+        />
+      </>
+    ))
+  },
+  {
+    key: 'custom-facet',
+    Icon: createGeometricMark('facet', () => (
+      <>
+        <path
+          d="M12 2.5L21 9.5L17.5 20.5H6.5L3 9.5L12 2.5Z"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinejoin="round"
+        />
+        <path d="M3 9.5H21M12 2.5L9 20.5M12 2.5L15 20.5" stroke="currentColor" strokeWidth="1.5" />
+      </>
+    ))
+  },
+  {
+    key: 'custom-quad-node',
+    Icon: createGeometricMark('quad-node', () => (
+      <>
+        <rect x="4" y="4" width="6.5" height="6.5" rx="2" fill="currentColor" />
+        <rect
+          x="13.5"
+          y="4"
+          width="6.5"
+          height="6.5"
+          rx="2"
+          stroke="currentColor"
+          strokeWidth="1.9"
+        />
+        <rect
+          x="4"
+          y="13.5"
+          width="6.5"
+          height="6.5"
+          rx="2"
+          stroke="currentColor"
+          strokeWidth="1.9"
+        />
+        <rect x="13.5" y="13.5" width="6.5" height="6.5" rx="2" fill="currentColor" />
+      </>
+    ))
+  }
+]
+
+function hashProviderId(value: string): number {
+  let hash = 2166136261
+  for (let index = 0; index < value.length; index += 1) {
+    hash ^= value.charCodeAt(index)
+    hash = Math.imul(hash, 16777619)
+  }
+  return hash >>> 0
+}
+
 function providerIconMeta(providerId?: string): ProviderIconMeta {
-  const normalizedProviderId = providerId?.toLowerCase() ?? ''
+  const normalizedProviderId = providerId?.trim().toLowerCase() ?? ''
   const matched = PROVIDER_ICON_RULES.find((rule) =>
     rule.matches.some((match) => normalizedProviderId.includes(match))
   )
@@ -177,6 +378,16 @@ function providerIconMeta(providerId?: string): ProviderIconMeta {
       label: matched.label,
       color: matched.color,
       Icon: matched.Icon
+    }
+  }
+  if (normalizedProviderId) {
+    const hash = hashProviderId(normalizedProviderId)
+    const picked = CUSTOM_PROVIDER_ICON_POOL[hash % CUSTOM_PROVIDER_ICON_POOL.length]
+    return {
+      key: picked.key,
+      label: providerId!.trim(),
+      color: accentAt(hash),
+      Icon: picked.Icon
     }
   }
   return {

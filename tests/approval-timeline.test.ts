@@ -202,3 +202,16 @@ test('pending approval retains the approve and refuse actions', () => {
   assert.equal(openSessionButton, undefined)
   assert.deepEqual(actions, ['approval-1', true, 'approval-1', false])
 })
+
+test('replayed duplicate approval_requested events with the same canonical approvalId collapse to one item before settlement', () => {
+  const replayed = { ...requested, eventId: 'requested-replayed' }
+  const settled = terminal('cancelled')
+  for (const items of [
+    live([requested, replayed, settled]),
+    chatItemsFromSessionMessages([requested, replayed, settled]) as ChatMessage[]
+  ]) {
+    assert.equal(items.length, 1)
+    assert.equal(items[0].approval?.approvalId, 'approval-1')
+    assert.equal(items[0].approval?.status, 'cancelled')
+  }
+})

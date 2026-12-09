@@ -71,44 +71,48 @@ interface PhiAssistantEventFields extends PhiEventFields {
   delta?: string
   contentIndex?: number
   content?: string | PhiToolImage
+  toolCallId?: string
+  toolName?: string
+  receivedBytes?: number
+  previewHead?: string
 }
 
 export type PhiKnownAssistantMessageEvent = PhiAssistantEventFields &
   (
-    | { type: 'start'; partial: PhiAssistantMessage; contentIndex?: undefined }
+    | { type: 'start'; partial?: PhiAssistantMessage; contentIndex?: undefined }
     | {
         type: 'text_start' | 'thinking_start' | 'toolcall_start'
         contentIndex: number
-        partial: PhiAssistantMessage
+        partial?: PhiAssistantMessage
       }
     | {
         type: 'text_delta' | 'thinking_delta' | 'toolcall_delta'
         contentIndex: number
         delta: string
-        partial: PhiAssistantMessage
+        partial?: PhiAssistantMessage
       }
     | {
         type: 'text_end' | 'thinking_end'
         contentIndex: number
         content: string
-        partial: PhiAssistantMessage
+        partial?: PhiAssistantMessage
       }
     | {
         type: 'image_end'
         contentIndex: number
         content: PhiToolImage
-        partial: PhiAssistantMessage
+        partial?: PhiAssistantMessage
       }
     | {
         type: 'toolcall_end'
         contentIndex: number
         toolCall: PhiEventToolCall
-        partial: PhiAssistantMessage
+        partial?: PhiAssistantMessage
       }
     | {
         type: 'done'
         reason: 'stop' | 'length' | 'toolUse'
-        message: PhiAssistantMessage
+        message?: PhiAssistantMessage
         contentIndex?: undefined
       }
     | {

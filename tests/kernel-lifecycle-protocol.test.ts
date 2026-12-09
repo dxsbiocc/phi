@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import {
+  KERNEL_EVENT_CONTROLLER_SUPERSEDED,
   PHI_KERNEL_PROTOCOL_VERSION,
   encodeFrame,
   parseFrame,
@@ -437,8 +438,11 @@ test('remote takeover re-announces a pending approval after replay', async () =>
     approvalEvents
       .filter((frame) => (frame.payload as { approvalId?: string }).approvalId === 'approval-1')
       .map((frame) => frame.seq),
-    [3]
+    [1]
   )
+  // Direct catch-up must not allocate a new sequence number or pollute the global replay buffer.
+  const nextEvent = core.emitEvent('test.event', { value: 'after-catchup' })
+  assert.equal(nextEvent?.seq, 3)
 
   const response = await sendRequest(
     second,
@@ -479,6 +483,17 @@ test('replay gap enables live events and re-announces snapshotted approvals', as
 
   core.attachTransport(second, { trusted: true, connectionId: 'gap-new' })
   const generation = generationFrom(await hello(second, { takeover: true }))
+  // An approval emitted between hello and subscribe must also be delivered on REPLAY_GAP.
+  core.emitEvent(
+    'approval.requested',
+    {
+      approvalId: 'approval-between-hello-and-subscribe',
+      toolCallId: 'tool-between',
+      toolName: 'bash',
+      input: {}
+    },
+    { sessionId: 'session-gap', runId: 'run-gap' }
+  )
   const afterHello = second.sent.length
   const gap = await sendRequest(
     second,
@@ -493,6 +508,15 @@ test('replay gap enables live events and re-announces snapshotted approvals', as
     afterHello
   )
   assert.equal(approval.kind, 'event')
+  const betweenApproval = await waitFor(
+    second,
+    (frame) =>
+      frame.kind === 'event' &&
+      (frame.payload as { approvalId?: string }).approvalId ===
+        'approval-between-hello-and-subscribe',
+    afterHello
+  )
+  assert.equal(betweenApproval.kind, 'event')
   const approvalResponse = await sendRequest(
     second,
     request('approve-after-gap', 'approval.respond', generation, {
@@ -501,6 +525,14 @@ test('replay gap enables live events and re-announces snapshotted approvals', as
     })
   )
   assert.deepEqual(responseResult(approvalResponse), { accepted: true })
+  const betweenResponse = await sendRequest(
+    second,
+    request('approve-between-after-gap', 'approval.respond', generation, {
+      approvalId: 'approval-between-hello-and-subscribe',
+      decision: 'approved'
+    })
+  )
+  assert.deepEqual(responseResult(betweenResponse), { accepted: true })
 
   core.emitEvent('test.live', { value: 4 })
   const live = await waitFor(
@@ -659,4 +691,40 @@ test('a run that finishes during grace replays its completion after reconnect', 
       .filter((frame) => frame.kind === 'event' && frame.type === 'approval.requested').length,
     1
   )
+})
+
+test('takeover with closeSupersededTransport notifies and closes the stale transport immediately', async () => {
+  let closedCount = 0
+  const first = new MemoryTransport()
+  const originalClose = first.close.bind(first)
+  first.close = () => {
+    closedCount += 1
+    originalClose()
+  }
+  const second = new MemoryTransport()
+  const attached: number[] = []
+  const detached: number[] = []
+  const core = new KernelProtocolCore({
+    kernelVersion: 'lifecycle-test-kernel',
+    ompVersion: 'lifecycle-test-omp',
+    kernelInstanceId: 'lifecycle-kernel-instance',
+    disconnectPolicy: 'wait-for-reconnect',
+    closeSupersededTransport: true,
+    controllerLifecycle: {
+      onControllerAttached: (gen) => attached.push(gen),
+      onControllerDetached: (gen) => detached.push(gen)
+    }
+  })
+  core.attachTransport(first, { trusted: true, connectionId: 'stale-half-open' })
+  core.attachTransport(second, { trusted: true, connectionId: 'fresh-reconnect' })
+
+  assert.equal(generationFrom(await hello(first)), 1)
+  assert.equal(generationFrom(await hello(second, { takeover: true })), 2)
+  assert.equal(closedCount, 1)
+  assert.deepEqual(attached, [1, 2])
+  assert.deepEqual(detached, [1])
+  const supersededEvents = first.sent
+    .map(decode)
+    .filter((frame) => frame.kind === 'event' && frame.type === KERNEL_EVENT_CONTROLLER_SUPERSEDED)
+  assert.equal(supersededEvents.length, 1)
 })

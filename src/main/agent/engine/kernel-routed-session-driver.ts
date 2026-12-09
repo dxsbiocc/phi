@@ -3,27 +3,47 @@ import { randomUUID } from 'node:crypto'
 import type { AgentRunCancelActor } from '../../../shared/agentRunNotice'
 import {
   PLAN_EXECUTION_V2_PROTOCOL_MINOR,
+  TOOL_POLICY_SNAPSHOT_PROTOCOL_MINOR,
   requiresPlanExecutionV2,
   type JsonValue
 } from '../../../shared/kernel-protocol'
+import type { ToolPolicySnapshot } from '../../../shared/tool-policy'
 import {
   isSystemReadOnlyPlanAgent,
   type PlanRunReplanRequest,
   type PlanRunState
 } from '../../../shared/planRunTypes'
-import type { RoutedPlanRunOperations, RoutedSessionDriver } from './session-routing-engine'
+import type {
+  ApprovalDeliveryOutcome,
+  RoutedPlanRunOperations,
+  RoutedSessionDriver,
+  ToolPolicySetOutcome
+} from './session-routing-engine'
+import { writeAppLog } from '../app-logger'
 import type {
   RuntimeModel,
   RuntimeSelectionControl,
+  SessionResourceReloadInput,
+  SessionResourceReloadOutcome,
   ThinkingLevel,
   WorkerSessionState
 } from './types'
-import { KernelClientError } from './kernel-client'
+import { hasOwnedBackgroundProcesses } from './in-process/process-cleanup'
+import { KernelClientError, type KernelRequestOptions } from './kernel-client'
 import type { KernelSessionFactory } from './kernel-session-factory'
 import type { KernelExecutionHost } from './kernel-execution-host'
 import {
+  deliverApprovalResponseOnClient,
+  isTransientTransportError,
+  parseToolPolicySetOutcome,
+  resolvePolicySnapshotForKernel,
+  serializePolicySnapshot,
+  shouldRetryRejectedPolicySnapshot
+} from './kernel-session-policy'
+import {
   KernelEngineError,
   engineError,
+  isKernelRpcTimeoutError,
   jsonSafeResourceSnapshot,
   promptWireOptions,
   record,
@@ -34,17 +54,69 @@ import {
   type SessionBinding
 } from './kernel-session-support'
 
+type PolicyPushWaiter = {
+  resolve(outcome: ToolPolicySetOutcome): void
+  reject(error: unknown): void
+}
+
+type QueuedPolicyPush = {
+  snapshot: ToolPolicySnapshot
+  rebuild?: () => ToolPolicySnapshot | undefined
+  waiters: PolicyPushWaiter[]
+}
+
+function isBlockedApprovalResult(result: unknown): boolean {
+  return Boolean(
+    result && typeof result === 'object' && (result as { block?: unknown }).block === true
+  )
+}
+
 export class KernelRoutedSessionDriver implements RoutedSessionDriver {
   private interrupted?: Error
+  private policyDirty = false
+  private lastPolicySnapshot?: ToolPolicySnapshot
+  private lastPolicyRebuild?: () => ToolPolicySnapshot | undefined
+  private activePolicyPush?: Promise<void>
+  private queuedPolicyPush?: QueuedPolicyPush
 
   constructor(
     private readonly factory: KernelSessionFactory,
     private readonly host: KernelExecutionHost,
     private readonly binding: SessionBinding
-  ) {}
+  ) {
+    this.binding.onInterrupt = (error) => {
+      this.interrupt(error)
+      this.binding.sink.interrupted?.(error)
+    }
+    this.binding.onPolicySynced = (version) => {
+      if (
+        !this.activePolicyPush &&
+        !this.queuedPolicyPush &&
+        (this.lastPolicySnapshot === undefined || version >= this.lastPolicySnapshot.version)
+      ) {
+        this.policyDirty = false
+      }
+    }
+  }
+
+  get isPolicyDirty(): boolean {
+    return this.policyDirty
+  }
 
   get isLive(): boolean {
     return !this.binding.disposed && !this.interrupted
+  }
+
+  kernelInstanceId(): string | undefined {
+    return this.host.activeKernelInstanceId() ?? this.binding.kernelInstanceId
+  }
+
+  kernelSessionId(): string {
+    return this.binding.kernelSessionId
+  }
+
+  protocolMinor(): number {
+    return this.host.currentConnection()?.greeting.protocol.minor ?? this.binding.protocolMinor ?? 0
   }
 
   interruption(): Error | undefined {
@@ -63,8 +135,119 @@ export class KernelRoutedSessionDriver implements RoutedSessionDriver {
     return this.binding.activeAgentRuns > 0
   }
 
+  async hasActiveAsyncWork(): Promise<boolean> {
+    if (!this.isLive) return false
+    if (this.binding.activeAgentRuns > 0) return true
+    try {
+      const maxWaiterSeq = this.host.currentWaiterSeq()
+      const rawSnapshot = await this.request('session.snapshot', {})
+      this.settleSnapshot(rawSnapshot, maxWaiterSeq)
+      const snapshot = record(rawSnapshot)
+      if (snapshot?.hasPendingAsyncWork === true || typeof snapshot?.activeRunId === 'string') {
+        return true
+      }
+    } catch {
+      return this.isLive
+    }
+    const jobs = await this.shellJobs.list().catch(() => [])
+    if (
+      jobs.some(
+        (job) =>
+          job.agentSessionId === this.binding.kernelSessionId &&
+          (job.state === 'running' || job.state === 'queued')
+      )
+    ) {
+      return true
+    }
+    if (!this.binding.params.remoteProject) {
+      return hasOwnedBackgroundProcesses({ sessionId: this.binding.kernelSessionId }).catch(
+        () => false
+      )
+    }
+    return false
+  }
+
+  private buildInPlaceReloadPayload(
+    input: SessionResourceReloadInput | undefined
+  ): Record<string, JsonValue> {
+    const noTools = this.binding.params.noTools === 'all' || this.binding.params.noTools === true
+    const noSkills = this.binding.params.resourceOptions?.noSkills === true || noTools
+    const cwd = this.binding.params.remoteProject?.location.canonicalRoot ?? this.binding.params.cwd
+    return {
+      cwd,
+      ...(noSkills ? { noSkills: true } : {}),
+      ...(input?.personaMarkdown !== undefined ? { personaMarkdown: input.personaMarkdown } : {}),
+      ...(!noTools && input?.phiAgents !== undefined
+        ? { phiAgents: jsonSafeResourceSnapshot(input.phiAgents) as unknown as JsonValue }
+        : {}),
+      ...(!noTools && input?.capabilityCatalog !== undefined
+        ? {
+            capabilityCatalog: jsonSafeResourceSnapshot(
+              input.capabilityCatalog
+            ) as unknown as JsonValue
+          }
+        : {})
+    }
+  }
+
+  async reloadResourcesInPlace(
+    input?: SessionResourceReloadInput
+  ): Promise<SessionResourceReloadOutcome> {
+    if (!this.isLive) return { appliedInPlace: false, requiresSessionRefresh: true }
+    const connection = this.host.currentConnection()
+    if (!connection) return { appliedInPlace: false, requiresSessionRefresh: true }
+    if (this.binding.params.remoteProject && connection.syncSessionResources) {
+      const synced = await connection.syncSessionResources(
+        this.binding.kernelSessionId,
+        this.binding.params,
+        new AbortController().signal,
+        { reloadAgents: true }
+      )
+      if (synced?.enabledSkillNames) this.binding.enabledSkillNames = synced.enabledSkillNames
+      return { appliedInPlace: true }
+    }
+    const raw = record(
+      await this.request('resources.reload', this.buildInPlaceReloadPayload(input))
+    )
+    const skills = record(raw?.skills)
+    if (Array.isArray(skills?.skills)) {
+      this.binding.enabledSkillNames = skills.skills
+        .map((skill) => stringValue(record(skill)?.name))
+        .filter((name): name is string => Boolean(name))
+    }
+    const requiresSessionRefresh = record(raw?.agents)?.applied === false
+    return { appliedInPlace: !requiresSessionRefresh, requiresSessionRefresh }
+  }
+
+  private recordHostRunId(kernelRunId: string, hostRunId: string | undefined): void {
+    if (!hostRunId || !this.binding.runIdMap) return
+    this.binding.runIdMap.set(kernelRunId, hostRunId)
+    if (this.binding.runIdMap.size > 64) {
+      const oldest = this.binding.runIdMap.keys().next().value
+      if (oldest !== undefined) this.binding.runIdMap.delete(oldest)
+    }
+  }
+
+  private async acceptTrackedPrompt(
+    payload: Record<string, JsonValue>,
+    hostRunId: string | undefined
+  ): Promise<{ runId: string; knownStatus?: RunCompletion['status']; kernelInstanceId?: string }> {
+    if (hostRunId) this.binding.pendingHostRunId = hostRunId
+    try {
+      const accepted = await this.acceptPrompt(payload)
+      this.recordHostRunId(accepted.runId, hostRunId)
+      return accepted
+    } finally {
+      if (hostRunId && this.binding.pendingHostRunId === hostRunId) {
+        this.binding.pendingHostRunId = undefined
+      }
+    }
+  }
+
   async prompt(text: string, raw?: Record<string, unknown>): Promise<WorkerSessionState> {
-    const clientRunKey = stringValue(raw?.hostRunId) ?? randomUUID()
+    await this.flushPendingPolicySync()
+    const hostRunId = stringValue(raw?.hostRunId)
+    const clientRunKey = hostRunId ?? randomUUID()
     const payload: Record<string, JsonValue> = {
       text,
       options: promptWireOptions(raw),
@@ -73,20 +256,30 @@ export class KernelRoutedSessionDriver implements RoutedSessionDriver {
       ...(typeof raw?.synthetic === 'boolean' ? { synthetic: raw.synthetic } : {}),
       ...(typeof raw?.userInitiated === 'boolean' ? { userInitiated: raw.userInitiated } : {})
     }
-    const { runId, knownStatus } = await this.acceptPrompt(payload)
-    const completion = knownStatus ? { status: knownStatus } : await this.host.waitForRun(runId)
+    const { runId, knownStatus, kernelInstanceId } = await this.acceptTrackedPrompt(
+      payload,
+      hostRunId
+    )
+    const completion = knownStatus
+      ? { status: knownStatus }
+      : await this.host.waitForRun(runId, {
+          sessionId: this.binding.kernelSessionId,
+          ...(kernelInstanceId ? { kernelInstanceId } : {})
+        })
     if (completion.status === 'failed' || completion.status === 'unknown') {
       throw new KernelEngineError(
         'INTERNAL',
         completion.detail ?? `Kernel run ended with ${completion.status}.`
       )
     }
-    return this.refreshState()
+    const state = await this.refreshState()
+    return completion.status === 'cancelled' ? { ...state, runStatus: 'cancelled' } : state
   }
 
   async followUp(text: string, raw?: Record<string, unknown>): Promise<WorkerSessionState> {
     const clientRunKey = stringValue(raw?.hostRunId)
     if (!clientRunKey) throw new Error('A follow-up requires its active run identifier.')
+    await this.flushPendingPolicySync()
     await this.request('session.followUp', {
       text,
       clientRunKey,
@@ -97,20 +290,32 @@ export class KernelRoutedSessionDriver implements RoutedSessionDriver {
 
   private async acceptPrompt(
     payload: Record<string, JsonValue>
-  ): Promise<{ runId: string; knownStatus?: RunCompletion['status'] }> {
+  ): Promise<{ runId: string; knownStatus?: RunCompletion['status']; kernelInstanceId?: string }> {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const client = await this.client()
+      const kernelInstanceId = this.host.currentConnection()?.greeting.kernelInstanceId
       try {
         const result = record(
-          await client.request('session.prompt', payload, {
-            sessionId: this.binding.kernelSessionId
-          })
+          await client.request(
+            'session.prompt',
+            payload,
+            { sessionId: this.binding.kernelSessionId },
+            this.requestOptions('session.prompt')
+          )
         )
         const runId = stringValue(result?.runId)
-        if (runId) return { runId }
+        if (runId) return { runId, ...(kernelInstanceId ? { kernelInstanceId } : {}) }
       } catch (error) {
         const duplicate = this.duplicateRun(error)
-        if (duplicate) return duplicate
+        if (duplicate) {
+          return { ...duplicate, ...(kernelInstanceId ? { kernelInstanceId } : {}) }
+        }
+        if (this.host.isSuperseded) {
+          throw new KernelEngineError(
+            'NOT_CONTROLLER',
+            'Another connection took over this remote kernel instance.'
+          )
+        }
         if (attempt === 0 && !this.host.isCurrent(client)) continue
         throw engineError(error)
       }
@@ -278,12 +483,33 @@ export class KernelRoutedSessionDriver implements RoutedSessionDriver {
       const ids = options.ids ?? []
       if (ids.length === 0) return []
       options.signal?.throwIfAborted()
-      const wait = (runId: string): Promise<JsonValue> =>
-        this.request('agentRuns.wait', {
-          runId,
-          ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs })
-        })
-      return options.mode === 'any' ? Promise.race(ids.map(wait)) : Promise.all(ids.map(wait))
+      const waitOne = (runId: string, signal?: AbortSignal): Promise<JsonValue> =>
+        this.request(
+          'agentRuns.wait',
+          {
+            runId,
+            ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs })
+          },
+          signal ? { signal } : undefined
+        )
+      if (ids.length === 1) {
+        const result = await waitOne(ids[0], options.signal)
+        return options.mode === 'any' ? result : [result]
+      }
+      const groupController = new AbortController()
+      const onParentAbort = (): void => {
+        groupController.abort(options.signal?.reason)
+      }
+      options.signal?.addEventListener('abort', onParentAbort, { once: true })
+      try {
+        const waits = ids.map((runId) => waitOne(runId, groupController.signal))
+        return options.mode === 'any' ? await Promise.race(waits) : await Promise.all(waits)
+      } finally {
+        options.signal?.removeEventListener('abort', onParentAbort)
+        if (!groupController.signal.aborted) {
+          groupController.abort(new Error('agentRuns.wait settled'))
+        }
+      }
     }
   }
 
@@ -318,34 +544,304 @@ export class KernelRoutedSessionDriver implements RoutedSessionDriver {
     }
   }
 
-  async respondToolApproval(requestId: string, result: unknown): Promise<void> {
-    const blocked =
-      result && typeof result === 'object' && (result as { block?: unknown }).block === true
-    const reason =
-      blocked && typeof (result as { reason?: unknown }).reason === 'string'
-        ? (result as { reason: string }).reason
-        : undefined
-    try {
-      await this.request('approval.respond', {
-        approvalId: requestId,
-        decision: blocked ? 'denied' : 'approved',
-        ...(reason ? { reason } : {})
-      })
-    } catch (error) {
-      if (
-        this.interrupted ||
-        this.binding.disposed ||
-        (error instanceof KernelEngineError &&
-          (error.code === 'CANCELLED' || /Kernel transport closed/i.test(error.message)))
-      ) {
-        return
-      }
-      throw error
+  private canSyncToolPolicy(): boolean {
+    return (
+      !this.interrupted &&
+      !this.binding.disposed &&
+      this.protocolMinor() >= TOOL_POLICY_SNAPSHOT_PROTOCOL_MINOR
+    )
+  }
+
+  private async awaitPolicyPushQueue(): Promise<void> {
+    while (this.activePolicyPush) {
+      await this.activePolicyPush.catch(() => undefined)
     }
   }
 
+  private resolveLatestPolicySnapshot(
+    snapshot?: ToolPolicySnapshot,
+    rebuild?: () => ToolPolicySnapshot | undefined
+  ): ToolPolicySnapshot | undefined {
+    if (snapshot) return snapshot
+    const effectiveRebuild = rebuild ?? this.lastPolicyRebuild
+    return (
+      effectiveRebuild?.() ??
+      resolvePolicySnapshotForKernel(this.protocolMinor(), this.factory.policySnapshotOptions, {
+        logicalSessionId: this.binding.logicalSessionId,
+        kernelSessionId: this.binding.kernelSessionId,
+        params: this.binding.params
+      }) ??
+      this.lastPolicySnapshot
+    )
+  }
+
+  async syncToolPolicyNow(
+    snapshot?: ToolPolicySnapshot,
+    rebuild?: () => ToolPolicySnapshot | undefined
+  ): Promise<ToolPolicySetOutcome> {
+    if (!this.canSyncToolPolicy()) {
+      return { accepted: false, version: 0 }
+    }
+    const effectiveRebuild = rebuild ?? this.lastPolicyRebuild
+    const candidate = this.resolveLatestPolicySnapshot(snapshot, effectiveRebuild)
+    if (!candidate) return { accepted: false, version: 0 }
+    return this.setToolPolicy(candidate, effectiveRebuild)
+  }
+
+  async flushPendingPolicySync(): Promise<void> {
+    if (!this.canSyncToolPolicy()) return
+    await this.awaitPolicyPushQueue()
+    if (!this.policyDirty) return
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await this.client()
+      await this.awaitPolicyPushQueue()
+      if (!this.policyDirty) return
+      await this.syncToolPolicyNow()
+      await this.awaitPolicyPushQueue()
+      if (!this.policyDirty) return
+    }
+    if (this.policyDirty) {
+      throw new KernelEngineError(
+        'INTERNAL',
+        'Failed to synchronize tool policy with kernel before continuing.'
+      )
+    }
+  }
+
+  setToolPolicy(
+    snapshot: ToolPolicySnapshot,
+    rebuild?: () => ToolPolicySnapshot | undefined
+  ): Promise<ToolPolicySetOutcome> {
+    if (!this.canSyncToolPolicy()) {
+      return Promise.resolve({ accepted: false, version: 0 })
+    }
+    this.lastPolicySnapshot = snapshot
+    if (rebuild) this.lastPolicyRebuild = rebuild
+    if (this.activePolicyPush) {
+      return new Promise<ToolPolicySetOutcome>((resolve, reject) => {
+        if (this.queuedPolicyPush) {
+          this.queuedPolicyPush.snapshot = snapshot
+          if (rebuild) this.queuedPolicyPush.rebuild = rebuild
+          this.queuedPolicyPush.waiters.push({ resolve, reject })
+        } else {
+          this.queuedPolicyPush = {
+            snapshot,
+            ...(rebuild ? { rebuild } : {}),
+            waiters: [{ resolve, reject }]
+          }
+        }
+      })
+    }
+    return new Promise<ToolPolicySetOutcome>((resolve, reject) => {
+      const first: QueuedPolicyPush = {
+        snapshot,
+        ...(rebuild ? { rebuild } : {}),
+        waiters: [{ resolve, reject }]
+      }
+      this.activePolicyPush = this.drainPolicyPushQueue(first)
+    })
+  }
+
+  private async settleQueuedPolicyPush(entry: QueuedPolicyPush): Promise<void> {
+    try {
+      const outcome = await this.executeToolPolicyPush(entry.snapshot, entry.rebuild)
+      for (const waiter of entry.waiters) waiter.resolve(outcome)
+    } catch (error) {
+      for (const waiter of entry.waiters) waiter.reject(error)
+    }
+  }
+
+  private async drainPolicyPushQueue(initial: QueuedPolicyPush): Promise<void> {
+    let current: QueuedPolicyPush | undefined = initial
+    try {
+      while (current) {
+        await this.settleQueuedPolicyPush(current)
+        current = this.queuedPolicyPush
+        this.queuedPolicyPush = undefined
+      }
+    } finally {
+      this.activePolicyPush = undefined
+    }
+  }
+
+  private async sendPolicySnapshotOnClient(
+    client: KernelSessionClient,
+    candidate: ToolPolicySnapshot
+  ): Promise<ToolPolicySetOutcome> {
+    const reqOptions = this.requestOptions('session.policy.set')
+    const raw = await (reqOptions !== undefined
+      ? client.request(
+          'session.policy.set',
+          { snapshot: serializePolicySnapshot(candidate) },
+          { sessionId: this.binding.kernelSessionId },
+          reqOptions
+        )
+      : client.request(
+          'session.policy.set',
+          { snapshot: serializePolicySnapshot(candidate) },
+          { sessionId: this.binding.kernelSessionId }
+        ))
+    return parseToolPolicySetOutcome(raw)
+  }
+
+  private handlePolicyPushError(client: KernelSessionClient, error: unknown): ToolPolicySetOutcome {
+    const normalized = engineError(error)
+    this.policyDirty = true
+    const timedOut = isKernelRpcTimeoutError(normalized)
+    const wedgedTransport = timedOut || isTransientTransportError(normalized)
+    if (wedgedTransport && this.host.isCurrent(client)) {
+      this.host.reconnectOnWedged(
+        client,
+        timedOut ? 'policy_set_timeout' : 'policy_set_transport_error'
+      )
+    }
+    writeAppLog({
+      level: 'warn',
+      event: 'session_policy_set_failed',
+      sessionId: this.binding.logicalSessionId,
+      metadata: {
+        kernelSessionId: this.binding.kernelSessionId,
+        reason: normalized.message,
+        timedOut,
+        wedgedTransport
+      }
+    })
+    return { accepted: false, version: 0 }
+  }
+
+  private async retryRejectedPolicyPush(
+    client: KernelSessionClient,
+    snapshot: ToolPolicySnapshot,
+    first: ToolPolicySetOutcome,
+    rebuild?: () => ToolPolicySnapshot | undefined
+  ): Promise<ToolPolicySetOutcome> {
+    const previousFloor = this.factory.currentPolicyVersion(
+      this.binding.logicalSessionId,
+      this.binding.params
+    )
+    if (!rebuild && previousFloor && snapshot.version !== previousFloor) {
+      return first
+    }
+    const floorAdvanced = this.factory.advancePolicyVersionFloor(
+      this.binding.logicalSessionId,
+      this.binding.params,
+      first.version
+    )
+    if (
+      !shouldRetryRejectedPolicySnapshot({
+        snapshotVersion: snapshot.version,
+        kernelVersion: first.version,
+        previousFloor,
+        floorAdvanced
+      })
+    ) {
+      return first
+    }
+    const candidate = rebuild?.() ?? snapshot
+    const retrySnapshot: ToolPolicySnapshot =
+      candidate.version > first.version ? candidate : { ...candidate, version: first.version + 1 }
+    this.factory.advancePolicyVersionFloor(
+      this.binding.logicalSessionId,
+      this.binding.params,
+      retrySnapshot.version
+    )
+    const retried = await this.sendPolicySnapshotOnClient(client, retrySnapshot)
+    if (retried.accepted) {
+      if (!this.queuedPolicyPush) this.policyDirty = false
+    } else {
+      this.policyDirty = true
+    }
+    return retried
+  }
+
+  private async executeToolPolicyPush(
+    snapshot: ToolPolicySnapshot,
+    rebuild?: () => ToolPolicySnapshot | undefined
+  ): Promise<ToolPolicySetOutcome> {
+    if (!this.canSyncToolPolicy()) {
+      return { accepted: false, version: 0 }
+    }
+    const client = this.host.currentConnection()?.client
+    if (!client || !this.host.isCurrent(client)) {
+      this.policyDirty = true
+      return { accepted: false, version: 0 }
+    }
+    try {
+      const first = await this.sendPolicySnapshotOnClient(client, snapshot)
+      if (first.accepted) {
+        if (!this.queuedPolicyPush) this.policyDirty = false
+        return first
+      }
+      if (first.version < snapshot.version) {
+        this.policyDirty = true
+        return first
+      }
+      return await this.retryRejectedPolicyPush(client, snapshot, first, rebuild)
+    } catch (error) {
+      return this.handlePolicyPushError(client, error)
+    }
+  }
+
+  private async syncPolicyBeforeApprovalRespond(result: unknown): Promise<void> {
+    if (isBlockedApprovalResult(result)) return
+    if (this.activePolicyPush || this.queuedPolicyPush) {
+      await this.awaitPolicyPushQueue()
+    }
+    if (!this.policyDirty) return
+    const liveClient = this.host.currentConnection()?.client
+    if (liveClient && this.host.isCurrent(liveClient)) {
+      await this.syncToolPolicyNow()
+    }
+  }
+
+  async respondToolApproval(requestId: string, result: unknown): Promise<ApprovalDeliveryOutcome> {
+    if (this.interrupted || this.binding.disposed) {
+      return { status: 'terminal', code: 'CANCELLED', reason: 'session_disposed_or_interrupted' }
+    }
+    await this.syncPolicyBeforeApprovalRespond(result)
+    if (this.interrupted || this.binding.disposed) {
+      return { status: 'terminal', code: 'CANCELLED', reason: 'session_disposed_or_interrupted' }
+    }
+    const client = this.host.currentConnection()?.client
+    if (!client || !this.host.isCurrent(client)) {
+      return { status: 'transient', reason: 'Kernel transport is not connected.' }
+    }
+    const timeoutMs = this.factory.rpcTimeoutMs('approval.respond')
+    return deliverApprovalResponseOnClient({
+      client,
+      kernelSessionId: this.binding.kernelSessionId,
+      requestId,
+      result,
+      isSessionInactive: () => Boolean(this.interrupted || this.binding.disposed),
+      isClientCurrent: () => this.host.isCurrent(client),
+      onTimeout: () => this.host.reconnectOnWedged(client, 'approval_respond_timeout'),
+      ...(timeoutMs !== undefined ? { rpcTimeouts: { controlMs: timeoutMs } } : {})
+    })
+  }
+
   async abort(): Promise<WorkerSessionState> {
-    await this.request('session.abort', {})
+    const client = await this.client()
+    try {
+      const reqOptions = this.requestOptions('session.abort')
+      await (reqOptions !== undefined
+        ? client.request(
+            'session.abort',
+            {},
+            { sessionId: this.binding.kernelSessionId },
+            reqOptions
+          )
+        : client.request('session.abort', {}, { sessionId: this.binding.kernelSessionId }))
+    } catch (error) {
+      const normalized = engineError(error)
+      const timedOut = isKernelRpcTimeoutError(normalized)
+      if ((timedOut || isTransientTransportError(normalized)) && this.host.isCurrent(client)) {
+        this.host.reconnectOnWedged(
+          client,
+          timedOut ? 'session_abort_timeout' : 'session_abort_transport_error'
+        )
+      }
+      throw normalized
+    }
     return this.refreshState()
   }
 
@@ -353,20 +849,56 @@ export class KernelRoutedSessionDriver implements RoutedSessionDriver {
     if (this.binding.disposed) return
     this.binding.disposed = true
     try {
-      await this.request('session.close', {})
+      const client = this.host.currentConnection()?.client
+      if (client && this.host.isCurrent(client)) {
+        const reqOptions = this.requestOptions('session.close')
+        try {
+          await (reqOptions !== undefined
+            ? client.request(
+                'session.close',
+                {},
+                { sessionId: this.binding.kernelSessionId },
+                reqOptions
+              )
+            : client.request('session.close', {}, { sessionId: this.binding.kernelSessionId }))
+        } catch (error) {
+          throw engineError(error)
+        }
+      }
     } finally {
+      this.host.settleSessionWaiters(this.binding.kernelSessionId, {
+        status: 'unknown',
+        detail: 'Kernel session closed.'
+      })
       this.factory.removeBinding(this.binding)
     }
   }
 
-  private async client(): Promise<KernelSessionClient> {
+  private async client(signal?: AbortSignal): Promise<KernelSessionClient> {
     if (this.interrupted) throw this.interrupted
-    return this.host.client(this.binding.params, new AbortController().signal)
+    return this.host.client(this.binding.params, signal ?? new AbortController().signal)
   }
 
-  private async request(method: string, params: JsonValue): Promise<JsonValue> {
+  private requestOptions(
+    method: string,
+    options?: KernelRequestOptions
+  ): KernelRequestOptions | undefined {
+    const timeoutMs = options?.timeoutMs ?? this.factory.rpcTimeoutMs(method)
+    const signal = options?.signal
+    if (timeoutMs === undefined && signal === undefined) return undefined
+    return {
+      ...(timeoutMs === undefined ? {} : { timeoutMs }),
+      ...(signal === undefined ? {} : { signal })
+    }
+  }
+
+  private async request(
+    method: string,
+    params: JsonValue,
+    options?: KernelRequestOptions
+  ): Promise<JsonValue> {
     try {
-      const client = await this.client()
+      const client = await this.client(options?.signal)
       if (
         requiresPlanExecutionV2(method, params) &&
         (this.host.currentConnection()?.greeting.protocol.minor ?? 0) <
@@ -378,16 +910,29 @@ export class KernelRoutedSessionDriver implements RoutedSessionDriver {
           { reason: 'kernel_plan_v2_protocol_upgrade_required', action: 'reopen' }
         )
       }
-      return await client.request(method, params, {
-        sessionId: this.binding.kernelSessionId
-      })
+      const reqOptions = this.requestOptions(method, options)
+      return await (reqOptions !== undefined
+        ? client.request(method, params, { sessionId: this.binding.kernelSessionId }, reqOptions)
+        : client.request(method, params, { sessionId: this.binding.kernelSessionId }))
     } catch (error) {
       throw engineError(error)
     }
   }
 
+  private settleSnapshot(snapshot: JsonValue, maxWaiterSeq: number): void {
+    const kernelInstanceId = this.kernelInstanceId()
+    this.host.settleRunFromSnapshot(snapshot, {
+      sessionId: this.binding.kernelSessionId,
+      ...(kernelInstanceId ? { kernelInstanceId } : {}),
+      maxWaiterSeq
+    })
+  }
+
   private async refreshState(): Promise<WorkerSessionState> {
-    return this.applyState(await this.request('session.snapshot', {}))
+    const maxWaiterSeq = this.host.currentWaiterSeq()
+    const snapshot = await this.request('session.snapshot', {})
+    this.settleSnapshot(snapshot, maxWaiterSeq)
+    return this.applyState(snapshot)
   }
 
   private applyState(value: unknown): WorkerSessionState {

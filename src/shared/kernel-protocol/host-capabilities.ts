@@ -489,7 +489,7 @@ const skillNotReadySchema = z
     notReady: z
       .object({
         ref: nonEmptyStringSchema,
-        envId: nonEmptyStringSchema,
+        envId: z.string(),
         message: nonEmptyStringSchema
       })
       .strict()
@@ -498,7 +498,7 @@ const skillNotReadySchema = z
 
 const skillRunResultSchema = z
   .object({
-    envId: nonEmptyStringSchema,
+    envId: z.string(),
     resolvedCommand: z.string(),
     exitCode: z.number().int().nullable(),
     terminated: z.enum(['timeout', 'aborted']).optional(),
@@ -685,6 +685,7 @@ export const KERNEL_HOST_CAPABILITIES = [
   'agentRun.finished',
   'agentRun.step',
   'agentRun.reported',
+  'agentRun.steered',
   'agentRun.transcriptStart',
   'agentRun.transcriptEvent',
   'agentRun.transcriptFinish',
@@ -696,12 +697,31 @@ export const KERNEL_HOST_CAPABILITIES = [
 
 export type KernelHostCapabilityName = (typeof KERNEL_HOST_CAPABILITIES)[number]
 
+/**
+ * Controls whether an in-flight host request may be re-sent to a reconnected controller after
+ * transport disconnect or takeover.
+ * - `'resume'`: safe to re-send across any reconnect (user prompts, read-only queries, globally
+ *   idempotent calls).
+ * - `'resume-same-host'`: side-effecting or notification calls backed by an in-memory desktop
+ *   idempotency ledger / dedup table; safe to re-send ONLY when the reconnected controller proves
+ *   it is the same host instance (`hostInstanceId` matches). Fails closed with
+ *   `CAPABILITY_UNAVAILABLE` if the host restarted or omitted `hostInstanceId`.
+ * - `'fail-if-dispatched'`: side-effecting calls without cross-connection anti-replay; once
+ *   dispatched to a controller, a disconnect fails with `CAPABILITY_UNAVAILABLE` instead of
+ *   re-executing on reconnect. Requests queued while offline (`dispatched === false`) still send.
+ */
+export type KernelHostReconnectPolicy = 'resume' | 'resume-same-host' | 'fail-if-dispatched'
+
+export const HOST_REQUEST_UNCONFIRMED_AFTER_DISCONNECT_REASON =
+  'host_request_unconfirmed_after_disconnect'
+
 type KernelHostCapabilityDefinition = {
   readonly params: z.ZodType
   readonly result: z.ZodType
   readonly interaction: 'user' | 'service'
   readonly timeoutMs?: number
   readonly runScoped: boolean | 'optional'
+  readonly reconnectPolicy?: KernelHostReconnectPolicy
   readonly sensitiveResult?: boolean
   readonly progress?: boolean
 }
@@ -741,7 +761,8 @@ export const KERNEL_HOST_CAPABILITY_REGISTRY = {
   'browser.execute': {
     params: browserRequestIdentitySchema.extend({ command: jsonObjectSchema }).strict(),
     result: jsonObjectSchema,
-    ...user()
+    ...user(),
+    reconnectPolicy: 'fail-if-dispatched'
   },
   'browser.cancel': {
     params: browserRequestIdentitySchema,
@@ -765,19 +786,33 @@ export const KERNEL_HOST_CAPABILITY_REGISTRY = {
           .optional()
       })
       .strict(),
-    ...service(DEFAULT_SERVICE_TIMEOUT_MS, true)
+    ...service(DEFAULT_SERVICE_TIMEOUT_MS, true),
+    reconnectPolicy: 'fail-if-dispatched'
   },
   'notebookTool.execute': {
     params: z
       .object({
-        action: nonEmptyStringSchema,
+        action: z.enum([
+          'list',
+          'create',
+          'read',
+          'insert_cell',
+          'update_cell',
+          'delete_cell',
+          'run_cell',
+          'exec',
+          'run_all',
+          'save'
+        ]),
         cwd: nonEmptyStringSchema,
         params: jsonObjectSchema,
+        requestId: boundedIdSchema.optional(),
         remoteProject: remoteProjectIdentitySchema.optional()
       })
       .strict(),
     result: jsonValueSchema,
-    ...user()
+    ...user(),
+    reconnectPolicy: 'resume-same-host'
   },
   'decisions.evaluate': {
     params: z
@@ -798,7 +833,8 @@ export const KERNEL_HOST_CAPABILITY_REGISTRY = {
       })
       .strict(),
     result: z.object({ summary: z.string(), details: jsonObjectSchema }).strict(),
-    ...service(DEFAULT_SERVICE_TIMEOUT_MS, true)
+    ...service(DEFAULT_SERVICE_TIMEOUT_MS, true),
+    reconnectPolicy: 'fail-if-dispatched'
   },
   'palette.suggest': {
     params: z
@@ -839,7 +875,8 @@ export const KERNEL_HOST_CAPABILITY_REGISTRY = {
       })
       .strict(),
     result: z.object({ stored: z.number().int().nonnegative() }).strict(),
-    ...service(DEFAULT_SERVICE_TIMEOUT_MS, true)
+    ...service(DEFAULT_SERVICE_TIMEOUT_MS, true),
+    reconnectPolicy: 'fail-if-dispatched'
   },
   'memory.ingest': {
     params: desktopServiceSessionSchema
@@ -857,17 +894,20 @@ export const KERNEL_HOST_CAPABILITY_REGISTRY = {
       .extend({ index: z.number().int().nonnegative(), text: z.string().max(2000) })
       .strict(),
     result: z.object({ snapshot: projectMemorySnapshotSchema }).strict(),
-    ...service(DEFAULT_SERVICE_TIMEOUT_MS, false)
+    ...service(DEFAULT_SERVICE_TIMEOUT_MS, false),
+    reconnectPolicy: 'fail-if-dispatched'
   },
   'memory.clear': {
     params: desktopServiceSessionSchema,
     result: nullResultSchema,
-    ...service(DEFAULT_SERVICE_TIMEOUT_MS, false)
+    ...service(DEFAULT_SERVICE_TIMEOUT_MS, false),
+    reconnectPolicy: 'fail-if-dispatched'
   },
   'environments.bindSession': {
     params: environmentBindingParamsSchema,
     result: environmentBindingResultSchema,
-    ...user('optional')
+    ...user('optional'),
+    reconnectPolicy: 'fail-if-dispatched'
   },
   'environments.diagnose': {
     params: z
@@ -897,7 +937,8 @@ export const KERNEL_HOST_CAPABILITY_REGISTRY = {
       })
       .strict(),
     result: environmentBuildResultSchema,
-    ...user()
+    ...user(),
+    reconnectPolicy: 'fail-if-dispatched'
   },
   'environments.setupWsl': {
     params: z
@@ -911,7 +952,8 @@ export const KERNEL_HOST_CAPABILITY_REGISTRY = {
       })
       .strict(),
     result: environmentSetupWslResultSchema,
-    ...user()
+    ...user(),
+    reconnectPolicy: 'fail-if-dispatched'
   },
   'environments.request': {
     params: z
@@ -929,7 +971,8 @@ export const KERNEL_HOST_CAPABILITY_REGISTRY = {
       })
       .strict(),
     result: environmentRequestResultSchema,
-    ...user()
+    ...user(),
+    reconnectPolicy: 'fail-if-dispatched'
   },
   'environments.cancel': {
     params: environmentRequestIdentitySchema,
@@ -987,7 +1030,8 @@ export const KERNEL_HOST_CAPABILITY_REGISTRY = {
       })
       .strict(),
     result: z.union([skillRunResultSchema, skillNotReadySchema]),
-    ...user()
+    ...user(),
+    reconnectPolicy: 'resume-same-host'
   },
   'skills.scriptTool': {
     params: z
@@ -1005,7 +1049,8 @@ export const KERNEL_HOST_CAPABILITY_REGISTRY = {
       })
       .strict(),
     result: scriptToolResultSchema,
-    ...user()
+    ...user(),
+    reconnectPolicy: 'resume-same-host'
   },
   'skills.cancel': {
     params: skillRequestIdentitySchema,
@@ -1021,7 +1066,8 @@ export const KERNEL_HOST_CAPABILITY_REGISTRY = {
   'mcp.openAuthUrl': {
     params: z.object({ id: nonEmptyStringSchema, url: z.string().url() }).strict(),
     result: nullResultSchema,
-    ...service(DEFAULT_SERVICE_TIMEOUT_MS, false)
+    ...service(DEFAULT_SERVICE_TIMEOUT_MS, false),
+    reconnectPolicy: 'fail-if-dispatched'
   },
   'mcp.openCustomAuthUrl': {
     params: z
@@ -1032,7 +1078,8 @@ export const KERNEL_HOST_CAPABILITY_REGISTRY = {
       })
       .strict(),
     result: nullResultSchema,
-    ...service(DEFAULT_SERVICE_TIMEOUT_MS, false)
+    ...service(DEFAULT_SERVICE_TIMEOUT_MS, false),
+    reconnectPolicy: 'fail-if-dispatched'
   },
   'mcp.desktop.list': {
     params: z
@@ -1125,7 +1172,8 @@ export const KERNEL_HOST_CAPABILITY_REGISTRY = {
       })
       .strict(),
     result: jsonObjectSchema,
-    ...user()
+    ...user(),
+    reconnectPolicy: 'fail-if-dispatched'
   },
   'capabilities.findSkills': {
     params: capabilityIdentitySchema
@@ -1165,7 +1213,8 @@ export const KERNEL_HOST_CAPABILITY_REGISTRY = {
       })
       .strict(),
     result: jsonObjectSchema,
-    ...service(DEFAULT_SERVICE_TIMEOUT_MS, true)
+    ...service(DEFAULT_SERVICE_TIMEOUT_MS, true),
+    reconnectPolicy: 'fail-if-dispatched'
   },
   'wrapperCatalog.search': {
     params: z.object({ query: z.string().max(500) }).strict(),
@@ -1185,6 +1234,7 @@ export const KERNEL_HOST_CAPABILITY_REGISTRY = {
         profile: nonEmptyStringSchema.optional(),
         target: z.enum(['local', 'remote']).optional(),
         originSessionId: boundedIdSchema.optional(),
+        requestId: boundedIdSchema.optional(),
         workflow: jsonObjectSchema.optional(),
         continueWhenDone: z.boolean().optional(),
         resources: jsonValueSchema.optional()
@@ -1194,7 +1244,8 @@ export const KERNEL_HOST_CAPABILITY_REGISTRY = {
       z.object({ ok: z.literal(true), status: wrapperStatusSchema }).strict(),
       z.object({ ok: z.literal(false), error: nonEmptyStringSchema }).strict()
     ]),
-    ...user()
+    ...user(),
+    reconnectPolicy: 'resume-same-host'
   },
   'wrapperJob.status': {
     params: z.object({ runId: wrapperRunIdSchema }).strict(),
@@ -1231,7 +1282,8 @@ export const KERNEL_HOST_CAPABILITY_REGISTRY = {
   'agentRun.finished': {
     params: z.object({ originSessionId: boundedIdSchema, run: jsonObjectSchema }).strict(),
     result: z.object({ ok: z.literal(true) }).strict(),
-    ...service(DEFAULT_SERVICE_TIMEOUT_MS, false)
+    ...service(DEFAULT_SERVICE_TIMEOUT_MS, false),
+    reconnectPolicy: 'resume-same-host'
   },
   'agentRun.step': {
     params: z
@@ -1249,12 +1301,30 @@ export const KERNEL_HOST_CAPABILITY_REGISTRY = {
       })
       .strict(),
     result: z.object({ ok: z.literal(true) }).strict(),
-    ...service(DEFAULT_SERVICE_TIMEOUT_MS, false)
+    ...service(DEFAULT_SERVICE_TIMEOUT_MS, false),
+    reconnectPolicy: 'resume-same-host'
   },
   'agentRun.reported': {
     params: z.object({ originSessionId: boundedIdSchema, runId: boundedIdSchema }).strict(),
     result: z.object({ ok: z.literal(true) }).strict(),
-    ...service(DEFAULT_SERVICE_TIMEOUT_MS, false)
+    ...service(DEFAULT_SERVICE_TIMEOUT_MS, false),
+    reconnectPolicy: 'resume-same-host'
+  },
+  'agentRun.steered': {
+    params: z
+      .object({
+        originSessionId: boundedIdSchema,
+        childRunKey: boundedIdSchema,
+        runId: boundedIdSchema,
+        toolCallId: boundedIdSchema.optional(),
+        source: z.enum(['user', 'main_agent']),
+        text: nonEmptyStringSchema.max(16 * 1024),
+        createdAt: nonEmptyStringSchema.max(64).optional()
+      })
+      .strict(),
+    result: z.object({ ok: z.literal(true) }).strict(),
+    ...service(DEFAULT_SERVICE_TIMEOUT_MS, false),
+    reconnectPolicy: 'resume-same-host'
   },
   'agentRun.transcriptStart': {
     params: z
@@ -1267,7 +1337,8 @@ export const KERNEL_HOST_CAPABILITY_REGISTRY = {
       })
       .strict(),
     result: z.object({ ok: z.literal(true) }).strict(),
-    ...service(DEFAULT_SERVICE_TIMEOUT_MS, false)
+    ...service(DEFAULT_SERVICE_TIMEOUT_MS, false),
+    reconnectPolicy: 'resume-same-host'
   },
   'agentRun.transcriptEvent': {
     params: z
@@ -1279,7 +1350,8 @@ export const KERNEL_HOST_CAPABILITY_REGISTRY = {
       })
       .strict(),
     result: z.object({ ok: z.literal(true) }).strict(),
-    ...service(DEFAULT_SERVICE_TIMEOUT_MS, false)
+    ...service(DEFAULT_SERVICE_TIMEOUT_MS, false),
+    reconnectPolicy: 'resume-same-host'
   },
   'agentRun.transcriptFinish': {
     params: z
@@ -1297,7 +1369,8 @@ export const KERNEL_HOST_CAPABILITY_REGISTRY = {
       })
       .strict(),
     result: z.object({ ok: z.literal(true) }).strict(),
-    ...service(DEFAULT_SERVICE_TIMEOUT_MS, false)
+    ...service(DEFAULT_SERVICE_TIMEOUT_MS, false),
+    reconnectPolicy: 'resume-same-host'
   },
   'agentRun.nativeTaskStarted': {
     params: nativeTaskNoticeParamsSchema
@@ -1307,17 +1380,20 @@ export const KERNEL_HOST_CAPABILITY_REGISTRY = {
       })
       .strict(),
     result: z.object({ ok: z.literal(true) }).strict(),
-    ...service(DEFAULT_SERVICE_TIMEOUT_MS, false)
+    ...service(DEFAULT_SERVICE_TIMEOUT_MS, false),
+    reconnectPolicy: 'resume-same-host'
   },
   'agentRun.nativeTaskBackground': {
     params: nativeTaskNoticeParamsSchema,
     result: z.object({ ok: z.literal(true) }).strict(),
-    ...service(DEFAULT_SERVICE_TIMEOUT_MS, false)
+    ...service(DEFAULT_SERVICE_TIMEOUT_MS, false),
+    reconnectPolicy: 'resume-same-host'
   },
   'agentRun.nativeTaskStep': {
     params: nativeTaskNoticeParamsSchema.extend({ step: nativeTaskStepSchema }).strict(),
     result: z.object({ ok: z.literal(true) }).strict(),
-    ...service(DEFAULT_SERVICE_TIMEOUT_MS, false)
+    ...service(DEFAULT_SERVICE_TIMEOUT_MS, false),
+    reconnectPolicy: 'resume-same-host'
   },
   'agentRun.nativeTaskFinished': {
     params: nativeTaskNoticeParamsSchema
@@ -1336,7 +1412,8 @@ export const KERNEL_HOST_CAPABILITY_REGISTRY = {
       })
       .strict(),
     result: z.object({ ok: z.literal(true) }).strict(),
-    ...service(DEFAULT_SERVICE_TIMEOUT_MS, false)
+    ...service(DEFAULT_SERVICE_TIMEOUT_MS, false),
+    reconnectPolicy: 'resume-same-host'
   }
 } as const satisfies Record<KernelHostCapabilityName, KernelHostCapabilityDefinition>
 
@@ -1352,4 +1429,11 @@ const kernelHostCapabilityNames = new Set<string>(KERNEL_HOST_CAPABILITIES)
 
 export function isKernelHostCapabilityName(value: string): value is KernelHostCapabilityName {
   return kernelHostCapabilityNames.has(value)
+}
+
+export function hostCapabilityReconnectPolicy(
+  capability: KernelHostCapabilityName
+): KernelHostReconnectPolicy {
+  const definition: KernelHostCapabilityDefinition = KERNEL_HOST_CAPABILITY_REGISTRY[capability]
+  return definition.reconnectPolicy ?? 'resume'
 }

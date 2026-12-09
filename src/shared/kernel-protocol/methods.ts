@@ -135,6 +135,7 @@ export const kernelHelloParamsSchema = z
       })
       .strict(),
     hostCapabilities: z.array(z.string().min(1)).optional(),
+    hostInstanceId: nonEmptyIdSchema.max(512).optional(),
     takeover: z.boolean().optional()
   })
   .strict()
@@ -245,6 +246,27 @@ const sessionPolicyParamsSchema = z
   })
   .strict()
 
+export const toolPolicyClassificationSchema = z.enum(['read', 'write', 'exec'])
+
+export const toolPolicyOutsideProjectGrantSchema = z
+  .object({
+    toolName: z.string().min(1).max(256),
+    directory: z.string().min(1).max(4096),
+    readOnly: z.literal(true)
+  })
+  .strict()
+
+export const toolPolicySnapshotSchema = z
+  .object({
+    version: z.number().int().positive(),
+    permissionMode: z.enum(['ask', 'auto', 'full']),
+    projectRoot: z.string().min(1).max(4096).optional(),
+    toolClassifications: z.record(z.string().min(1).max(512), toolPolicyClassificationSchema),
+    failClosedUnknownTools: z.array(z.string().min(1).max(512)).max(1024).optional(),
+    outsideProjectGrants: z.array(toolPolicyOutsideProjectGrantSchema).max(256).optional()
+  })
+  .strict()
+
 export const sessionCreateParamsSchema = z
   .object({
     cwd: z.string().min(1),
@@ -255,6 +277,7 @@ export const sessionCreateParamsSchema = z
         kind: z.enum(['memory', 'persistent'])
       })
       .strict(),
+    policySnapshot: toolPolicySnapshotSchema.optional(),
     ...sessionPolicyParamsSchema.shape
   })
   .strict()
@@ -265,10 +288,25 @@ export const sessionCreateResultSchema = z
 export const sessionOpenParamsSchema = z
   .object({
     sessionId: nonEmptyIdSchema,
-    resources: sessionPolicyParamsSchema.optional()
+    resources: sessionPolicyParamsSchema.optional(),
+    policySnapshot: toolPolicySnapshotSchema.optional()
   })
   .strict()
 export const sessionOpenResultSchema = sessionCreateResultSchema
+
+export const sessionPolicySetParamsSchema = z
+  .object({
+    snapshot: toolPolicySnapshotSchema
+  })
+  .strict()
+
+export const sessionPolicySetResultSchema = z
+  .object({
+    accepted: z.boolean(),
+    version: z.number().int().nonnegative(),
+    resolvedApprovalIds: z.array(nonEmptyIdSchema).optional()
+  })
+  .strict()
 
 export const sessionLastRunSchema = z
   .object({
@@ -587,7 +625,9 @@ export const sessionSnapshotResultSchema = z
     thinkingLevel: thinkingLevelSchema.optional(),
     cwd: z.string().min(1),
     activeRunId: nonEmptyIdSchema.optional(),
-    lastRun: sessionLastRunSchema.optional()
+    lastRun: sessionLastRunSchema.optional(),
+    pendingApprovalIds: z.array(nonEmptyIdSchema).optional(),
+    hasPendingAsyncWork: z.boolean().optional()
   })
   .strict()
 
@@ -761,7 +801,9 @@ export const approvalRequestedPayloadSchema = z
     input: jsonValueSchema,
     agentRunId: nonEmptyIdSchema.optional(),
     // The path a read or search reaches outside the project, shown in the approval dialog.
-    outsideProject: z.string().min(1).max(4096).optional()
+    outsideProject: z.string().min(1).max(4096).optional(),
+    policyVersion: z.number().int().positive().optional(),
+    policyReason: z.string().min(1).max(256).optional()
   })
   .strict()
 
@@ -827,6 +869,9 @@ export type EventsSubscribeParams = z.infer<typeof eventsSubscribeParamsSchema>
 export type EventsSubscribeResult = z.infer<typeof eventsSubscribeResultSchema>
 export type ApprovalRespondParams = z.infer<typeof approvalRespondParamsSchema>
 export type ApprovalRespondResult = z.infer<typeof approvalRespondResultSchema>
+export type ToolPolicySnapshotDto = z.infer<typeof toolPolicySnapshotSchema>
+export type SessionPolicySetParams = z.infer<typeof sessionPolicySetParamsSchema>
+export type SessionPolicySetResult = z.infer<typeof sessionPolicySetResultSchema>
 export type RunCompletedPayload = z.infer<typeof runCompletedPayloadSchema>
 export type ApprovalRequestedPayload = z.infer<typeof approvalRequestedPayloadSchema>
 
@@ -870,7 +915,8 @@ export const kernelMethodParamsSchemas = {
   'models.catalog': modelsCatalogParamsSchema,
   'modelAccess.configure': modelAccessConfigureParamsSchema,
   'events.subscribe': eventsSubscribeParamsSchema,
-  'approval.respond': approvalRespondParamsSchema
+  'approval.respond': approvalRespondParamsSchema,
+  'session.policy.set': sessionPolicySetParamsSchema
 } satisfies Record<KernelV1Method, z.ZodType>
 
 export const kernelMethodResultSchemas = {
@@ -913,5 +959,6 @@ export const kernelMethodResultSchemas = {
   'models.catalog': modelsCatalogResultSchema,
   'modelAccess.configure': modelAccessConfigureResultSchema,
   'events.subscribe': eventsSubscribeResultSchema,
-  'approval.respond': approvalRespondResultSchema
+  'approval.respond': approvalRespondResultSchema,
+  'session.policy.set': sessionPolicySetResultSchema
 } satisfies Record<KernelV1Method, z.ZodType>

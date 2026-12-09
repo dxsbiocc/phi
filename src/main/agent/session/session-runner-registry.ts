@@ -19,6 +19,7 @@ import {
   type RemoteOmpFailureDetail
 } from '../../../shared/errorCodes'
 import { remoteOmpFailureDetailForPersistence } from './session-event-payload-projection'
+import { claimApprovalDeniedPersistence } from './session-event-persistence'
 import {
   clearPendingRemoteAutoPlanAfterTurn,
   readPendingRemoteAutoPlan
@@ -40,6 +41,7 @@ export interface StartSessionRunInput {
   researchPauses?: readonly ResearchPauseIdentity[]
   execute: (context: SessionRunContext) => Promise<void>
   getRecordedFailure?: () => string | null | undefined
+  wasInterrupted?: () => boolean
 }
 
 export interface SessionRun {
@@ -232,7 +234,9 @@ export class SessionRunnerRegistry {
     run: MutableSessionRun
   ): StoredSessionEvent {
     this.flushDeploymentProgress(run)
-    const recordedFailure = run.signal.aborted ? undefined : input.getRecordedFailure?.()
+    const interrupted = !run.signal.aborted && input.wasInterrupted?.() === true
+    const recordedFailure =
+      run.signal.aborted || interrupted ? undefined : input.getRecordedFailure?.()
     if (recordedFailure) {
       const failedAtMs = Date.now()
       const failedAt = new Date(failedAtMs).toISOString()
@@ -267,11 +271,12 @@ export class SessionRunnerRegistry {
 
     const completedAtMs = Date.now()
     const completedAt = new Date(completedAtMs).toISOString()
-    run.outcome = run.signal.aborted ? 'stopped' : 'completed'
+    run.outcome = run.signal.aborted ? 'stopped' : interrupted ? 'interrupted' : 'completed'
+    const isInterrupted = run.outcome === 'stopped' || run.outcome === 'interrupted'
     const terminalEvent = this.appendEvent(
       input.sessionId,
       {
-        type: run.outcome === 'stopped' ? 'run_interrupted' : 'run_completed',
+        type: isInterrupted ? 'run_interrupted' : 'run_completed',
         runId: input.runId,
         createdAt: completedAt,
         durationMs: runDurationMs(run, completedAtMs)
@@ -285,7 +290,7 @@ export class SessionRunnerRegistry {
       }
     )
     writeAppLog({
-      event: run.outcome === 'stopped' ? 'run_interrupted' : 'run_completed',
+      event: isInterrupted ? 'run_interrupted' : 'run_completed',
       sessionId: input.sessionId,
       runId: input.runId
     })
@@ -301,11 +306,13 @@ export class SessionRunnerRegistry {
     const completedAtMs = Date.now()
     const completedAt = new Date(completedAtMs).toISOString()
     const errorText = redactedErrorMessage(error)
-    run.outcome = run.signal.aborted ? 'stopped' : 'failed'
+    const interrupted = !run.signal.aborted && input.wasInterrupted?.() === true
+    run.outcome = run.signal.aborted ? 'stopped' : interrupted ? 'interrupted' : 'failed'
+    const isInterrupted = run.outcome === 'stopped' || run.outcome === 'interrupted'
     const terminalEvent = this.appendEvent(
       input.sessionId,
       {
-        type: run.outcome === 'stopped' ? 'run_interrupted' : 'run_failed',
+        type: isInterrupted ? 'run_interrupted' : 'run_failed',
         runId: input.runId,
         createdAt: completedAt,
         durationMs: runDurationMs(run, completedAtMs),
@@ -322,7 +329,7 @@ export class SessionRunnerRegistry {
     )
     writeAppLog({
       level: run.outcome === 'failed' ? 'error' : 'info',
-      event: run.outcome === 'stopped' ? 'run_interrupted' : 'run_failed',
+      event: isInterrupted ? 'run_interrupted' : 'run_failed',
       sessionId: input.sessionId,
       runId: input.runId,
       metadata: run.outcome === 'failed' ? { error: errorText } : undefined
@@ -443,12 +450,54 @@ export class SessionRunnerRegistry {
     return run
   }
 
+  private resolveAttributedRun(
+    sessionId: string,
+    approvalId: string,
+    stage: 'approval_requested' | 'approval_approved' | 'approval_denied' | 'approval_cancelled',
+    requestRunId?: string
+  ): MutableSessionRun | undefined {
+    const run = this.activeRuns.get(sessionId)
+    if (!run) {
+      writeAppLog({
+        level: 'warn',
+        event: 'approval_attribution_skipped',
+        sessionId,
+        ...(requestRunId ? { runId: requestRunId } : {}),
+        metadata: {
+          approvalId,
+          stage,
+          reason: 'no_active_run',
+          ...(requestRunId ? { requestRunId } : {})
+        }
+      })
+      return undefined
+    }
+    if (requestRunId && requestRunId !== run.runId) {
+      writeAppLog({
+        level: 'warn',
+        event: 'approval_attribution_mismatch',
+        sessionId,
+        runId: run.runId,
+        metadata: {
+          approvalId,
+          stage,
+          reason: 'run_id_mismatch',
+          requestRunId,
+          activeRunId: run.runId
+        }
+      })
+      return undefined
+    }
+    return run
+  }
+
   markNeedsApproval(
     sessionId: string,
     approvalId: string,
-    metadata: { toolName?: string; summary?: string } = {}
+    metadata: { toolName?: string; summary?: string; runId?: string } = {}
   ): void {
-    const run = this.activeRuns.get(sessionId)
+    const { runId: requestRunId, ...eventMetadata } = metadata
+    const run = this.resolveAttributedRun(sessionId, approvalId, 'approval_requested', requestRunId)
     if (!run) return
     this.flushDeploymentProgress(run)
 
@@ -461,7 +510,7 @@ export class SessionRunnerRegistry {
         type: 'approval_requested',
         runId: run.runId,
         approvalId,
-        ...metadata
+        ...eventMetadata
       },
       patch
     )
@@ -471,8 +520,8 @@ export class SessionRunnerRegistry {
       runId: run.runId,
       metadata: {
         approvalId,
-        toolName: metadata.toolName,
-        summary: metadata.summary
+        toolName: eventMetadata.toolName,
+        stage: 'ledger'
       }
     })
   }
@@ -481,13 +530,21 @@ export class SessionRunnerRegistry {
     sessionId: string,
     approvalId: string,
     type: 'approval_approved' | 'approval_denied' | 'approval_cancelled',
-    level?: 'warn'
+    level?: 'warn',
+    requestRunId?: string
   ): void {
-    const run = this.activeRuns.get(sessionId)
+    const run = this.resolveAttributedRun(sessionId, approvalId, type, requestRunId)
     if (!run) return
     const state = this.approvalStates.get(run)
     state?.mainPending.delete(approvalId)
     const patch = this.approvalManifestPatch(run, state)
+    if (
+      type === 'approval_denied' &&
+      !claimApprovalDeniedPersistence(sessionId, run.runId, approvalId)
+    ) {
+      if (patch) updateSessionManifest(sessionId, patch)
+      return
+    }
     this.appendEvent(
       sessionId,
       {
@@ -502,20 +559,32 @@ export class SessionRunnerRegistry {
       event: type,
       sessionId,
       runId: run.runId,
-      metadata: { approvalId }
+      metadata: { approvalId, stage: 'ledger' }
     })
   }
 
-  markApprovalApproved(sessionId: string, approvalId: string): void {
-    this.resolveApprovalDecision(sessionId, approvalId, 'approval_approved')
+  markApprovalApproved(sessionId: string, approvalId: string, options?: { runId?: string }): void {
+    this.resolveApprovalDecision(
+      sessionId,
+      approvalId,
+      'approval_approved',
+      undefined,
+      options?.runId
+    )
   }
 
-  markApprovalDenied(sessionId: string, approvalId: string): void {
-    this.resolveApprovalDecision(sessionId, approvalId, 'approval_denied', 'warn')
+  markApprovalDenied(sessionId: string, approvalId: string, options?: { runId?: string }): void {
+    this.resolveApprovalDecision(sessionId, approvalId, 'approval_denied', 'warn', options?.runId)
   }
 
-  markApprovalCancelled(sessionId: string, approvalId: string): void {
-    this.resolveApprovalDecision(sessionId, approvalId, 'approval_cancelled')
+  markApprovalCancelled(sessionId: string, approvalId: string, options?: { runId?: string }): void {
+    this.resolveApprovalDecision(
+      sessionId,
+      approvalId,
+      'approval_cancelled',
+      undefined,
+      options?.runId
+    )
   }
 
   markNeedsInput(

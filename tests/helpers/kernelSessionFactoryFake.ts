@@ -172,6 +172,10 @@ export class FakeKernelClient implements KernelSessionClient {
   emit(event: KernelEventFrame): void {
     for (const listener of this.listeners) listener(event)
   }
+
+  emitClose(): void {
+    for (const listener of [...this.closeListeners]) listener()
+  }
 }
 
 export function legacyEngine(): PhiEngine {

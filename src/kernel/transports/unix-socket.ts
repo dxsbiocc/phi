@@ -40,7 +40,13 @@ export class UnixSocketFrameTransport implements FrameTransport {
   }
 
   close(): void {
-    this.socket.destroy()
+    if (this.socket.destroyed) return
+    this.notifyClosed()
+    this.socket.end()
+    const force = setTimeout(() => {
+      if (!this.socket.destroyed) this.socket.destroy()
+    }, 50)
+    force.unref()
   }
 
   receive(chunk: string): void {

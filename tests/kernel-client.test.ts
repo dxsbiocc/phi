@@ -15,6 +15,8 @@ import {
 } from '../src/shared/kernel-protocol'
 import { KernelProtocolCore, type FrameTransport } from '../src/kernel/protocol'
 import {
+  KERNEL_RPC_ABORTED_REASON,
+  KERNEL_RPC_TIMEOUT_REASON,
   KernelClientError,
   KernelProtocolClient,
   launchLocalKernel,
@@ -97,7 +99,8 @@ test('kernel client negotiates, correlates requests, events, and contextual host
   assert.deepEqual(snapshot, {
     sessionId: 'session-1',
     messages: [false],
-    cwd: '/tmp/client-test'
+    cwd: '/tmp/client-test',
+    pendingApprovalIds: []
   })
   core.emitEvent('session.event', { type: 'agent_start' }, { sessionId: 'session-1' })
   await new Promise<void>((resolve) => setImmediate(resolve))
@@ -484,3 +487,422 @@ lines.once('line', (line) => {
     }
   }
 )
+
+test('kernel client enforces per-request timeoutMs, ignores late responses, and applies no blanket timeout when omitted', async () => {
+  const [clientTransport, serverTransport] = pair()
+  const receivedFrames: Array<{ id: string; method: string }> = []
+  serverTransport.onLine((line) => {
+    const frame = parseFrame(line)
+    if (!('kind' in frame) || frame.kind !== 'request') return
+    receivedFrames.push({ id: frame.id, method: frame.method })
+    if (frame.method === 'kernel.hello') {
+      serverTransport.send(
+        encodeFrame({
+          kind: 'response',
+          id: frame.id,
+          ok: true,
+          result: {
+            protocol: { major: 1, minor: 2 },
+            kernel: { version: 'test', ompVersion: 'test' },
+            kernelInstanceId: 'inst-timeout-test',
+            controllerGeneration: 1,
+            capabilities: [],
+            lastSeq: 0,
+            runtime: { home: '/tmp', agentDir: '/tmp/agent' }
+          }
+        })
+      )
+      return
+    }
+    if (frame.method === 'session.snapshot') {
+      // Deliberately reply AFTER the 25ms client timeout to verify late response is ignored.
+      const timer = setTimeout(() => {
+        serverTransport.send(
+          encodeFrame({
+            kind: 'response',
+            id: frame.id,
+            ok: true,
+            result: { sessionId: 's1', cwd: '/tmp', messages: [] }
+          })
+        )
+      }, 60)
+      timer.unref?.()
+      return
+    }
+    if (frame.method === 'agentRuns.wait') {
+      // No timeoutMs passed: must wait without blanket cutoff and succeed.
+      const timer = setTimeout(() => {
+        serverTransport.send(
+          encodeFrame({
+            kind: 'response',
+            id: frame.id,
+            ok: true,
+            result: { run: { runId: 'r1', state: 'done' }, timedOut: false }
+          })
+        )
+      }, 50)
+      timer.unref?.()
+    }
+  })
+
+  const client = new KernelProtocolClient(clientTransport)
+  await client.hello({ timeoutMs: 200 })
+
+  // 1. Timed-out control RPC rejects with typed KernelClientError and cleans pending map.
+  await assert.rejects(
+    client.request('session.snapshot', {}, { sessionId: 's1' }, { timeoutMs: 25 }),
+    (error: unknown) => {
+      assert.ok(error instanceof KernelClientError)
+      assert.equal(error.code, 'INTERNAL')
+      assert.deepEqual(error.detail, {
+        reason: KERNEL_RPC_TIMEOUT_REASON,
+        method: 'session.snapshot',
+        timeoutMs: 25
+      })
+      return true
+    }
+  )
+  assert.equal(client.pendingRequestCount, 0)
+
+  // 2. Late response arriving after timeout must be silently ignored, and omitting timeoutMs has no blanket cutoff.
+  const waited = await client.request('agentRuns.wait', { runId: 'r1' }, { sessionId: 's1' })
+  assert.deepEqual(waited, { run: { runId: 'r1', state: 'done' }, timedOut: false })
+  await new Promise<void>((resolve) => setTimeout(resolve, 30))
+  assert.equal(client.pendingRequestCount, 0)
+
+  // 3. subscribe() honors per-request timeoutMs as well.
+  await assert.rejects(client.subscribe(0, { timeoutMs: 20 }), (error: unknown) => {
+    assert.ok(error instanceof KernelClientError)
+    assert.equal(error.code, 'INTERNAL')
+    assert.deepEqual(error.detail, {
+      reason: KERNEL_RPC_TIMEOUT_REASON,
+      method: 'events.subscribe',
+      timeoutMs: 20
+    })
+    return true
+  })
+  assert.equal(client.pendingRequestCount, 0)
+
+  // 4. hello() also honors timeoutMs on a wedged peer.
+  const [wedgedClientTransport] = pair()
+  const wedgedClient = new KernelProtocolClient(wedgedClientTransport)
+  await assert.rejects(wedgedClient.hello({ timeoutMs: 20 }), (error: unknown) => {
+    assert.ok(error instanceof KernelClientError)
+    assert.equal(error.code, 'INTERNAL')
+    assert.deepEqual(error.detail, {
+      reason: KERNEL_RPC_TIMEOUT_REASON,
+      method: 'kernel.hello',
+      timeoutMs: 20
+    })
+    return true
+  })
+  assert.equal(wedgedClient.pendingRequestCount, 0)
+
+  await client.close()
+  await wedgedClient.close()
+})
+
+test('kernel client pre-aborted signal sends zero frames and post-settle cleans abort listeners', async () => {
+  const [clientTransport, serverTransport] = pair()
+  const sentMethods: string[] = []
+  let pendingResponseId: string | undefined
+  serverTransport.onLine((line) => {
+    const frame = parseFrame(line)
+    if (!('kind' in frame) || frame.kind !== 'request') return
+    sentMethods.push(frame.method)
+    if (frame.method === 'kernel.hello') {
+      serverTransport.send(
+        encodeFrame({
+          kind: 'response',
+          id: frame.id,
+          ok: true,
+          result: {
+            protocol: { major: 1, minor: 2 },
+            kernel: { version: 'test', ompVersion: 'test' },
+            kernelInstanceId: 'inst-abort-test',
+            controllerGeneration: 1,
+            capabilities: [],
+            lastSeq: 0,
+            runtime: { home: '/tmp', agentDir: '/tmp/agent' }
+          }
+        })
+      )
+      return
+    }
+    if (frame.method === 'sessions.list') {
+      serverTransport.send(
+        encodeFrame({ kind: 'response', id: frame.id, ok: true, result: { sessions: [] } })
+      )
+      return
+    }
+    pendingResponseId = frame.id
+  })
+
+  const client = new KernelProtocolClient(clientTransport)
+  await client.hello()
+  sentMethods.length = 0
+
+  // 1. Pre-aborted signal sends 0 frames.
+  const preAborted = new AbortController()
+  preAborted.abort(new Error('already cancelled'))
+  await assert.rejects(
+    client.request('sessions.list', {}, {}, { signal: preAborted.signal }),
+    (error: unknown) => {
+      assert.ok(error instanceof KernelClientError)
+      assert.equal(error.code, 'CANCELLED')
+      assert.equal(error.message, 'already cancelled')
+      assert.deepEqual(error.detail, {
+        reason: KERNEL_RPC_ABORTED_REASON,
+        method: 'sessions.list'
+      })
+      return true
+    }
+  )
+  assert.deepEqual(sentMethods, [])
+  assert.equal(client.pendingRequestCount, 0)
+
+  // 2. Normal settlement removes its AbortSignal listener cleanly.
+  const trackedController = new AbortController()
+  let activeListeners = 0
+  const originalAdd = trackedController.signal.addEventListener.bind(trackedController.signal)
+  const originalRemove = trackedController.signal.removeEventListener.bind(trackedController.signal)
+  trackedController.signal.addEventListener = ((...args: Parameters<typeof originalAdd>) => {
+    activeListeners += 1
+    return originalAdd(...args)
+  }) as typeof originalAdd
+  trackedController.signal.removeEventListener = ((...args: Parameters<typeof originalRemove>) => {
+    activeListeners -= 1
+    return originalRemove(...args)
+  }) as typeof originalRemove
+
+  await client.request(
+    'sessions.list',
+    {},
+    {},
+    { timeoutMs: 60_000, signal: trackedController.signal }
+  )
+  assert.equal(activeListeners, 0, 'normal settlement must remove abort listener')
+  assert.equal(client.pendingRequestCount, 0)
+
+  // 3. Mid-flight abort rejects cleanly, removes pending entry, and ignores late reply.
+  const inflightAbort = new AbortController()
+  const inflight = client.request(
+    'agentRuns.wait',
+    { runId: 'r-abort' },
+    { sessionId: 's1' },
+    { signal: inflightAbort.signal }
+  )
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  assert.equal(client.pendingRequestCount, 1)
+  inflightAbort.abort(new Error('caller stopped waiting'))
+  await assert.rejects(inflight, (error: unknown) => {
+    assert.ok(error instanceof KernelClientError)
+    assert.equal(error.code, 'CANCELLED')
+    assert.equal(error.message, 'caller stopped waiting')
+    return true
+  })
+  assert.equal(client.pendingRequestCount, 0)
+  if (pendingResponseId) {
+    serverTransport.send(
+      encodeFrame({
+        kind: 'response',
+        id: pendingResponseId,
+        ok: true,
+        result: { run: { runId: 'r-abort', state: 'done' }, timedOut: false }
+      })
+    )
+    await new Promise<void>((resolve) => setImmediate(resolve))
+  }
+  assert.equal(client.pendingRequestCount, 0)
+
+  await client.close()
+})
+
+test('kernel client fails closed on invalid timeoutMs (0, negative, NaN, Infinity) sending zero frames', async () => {
+  const [clientTransport, serverTransport] = pair()
+  const sentMethods: string[] = []
+  serverTransport.onLine((line) => {
+    const frame = parseFrame(line)
+    if (!('kind' in frame) || frame.kind !== 'request') return
+    sentMethods.push(frame.method)
+    if (frame.method === 'kernel.hello') {
+      serverTransport.send(
+        encodeFrame({
+          kind: 'response',
+          id: frame.id,
+          ok: true,
+          result: {
+            protocol: { major: 1, minor: 2 },
+            kernel: { version: 'test', ompVersion: 'test' },
+            kernelInstanceId: 'inst-invalid-timeout',
+            controllerGeneration: 1,
+            capabilities: [],
+            lastSeq: 0,
+            runtime: { home: '/tmp', agentDir: '/tmp/agent' }
+          }
+        })
+      )
+    }
+  })
+
+  const client = new KernelProtocolClient(clientTransport)
+  await client.hello()
+  sentMethods.length = 0
+
+  await assert.rejects(
+    client.request('sessions.list', {}, {}, { timeoutMs: 0 }),
+    (error: unknown) => {
+      assert.ok(error instanceof KernelClientError)
+      assert.equal(error.code, 'INTERNAL')
+      assert.deepEqual(error.detail, {
+        reason: KERNEL_RPC_TIMEOUT_REASON,
+        method: 'sessions.list',
+        timeoutMs: 0
+      })
+      return true
+    }
+  )
+
+  for (const invalid of [
+    -1,
+    -100,
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    Number.NEGATIVE_INFINITY
+  ]) {
+    await assert.rejects(
+      client.request('sessions.list', {}, {}, { timeoutMs: invalid }),
+      (error: unknown) => {
+        assert.ok(error instanceof KernelClientError)
+        assert.equal(error.code, 'INVALID_PARAMS')
+        assert.deepEqual(error.detail, {
+          reason: 'invalid_rpc_timeout',
+          method: 'sessions.list'
+        })
+        return true
+      }
+    )
+  }
+
+  assert.deepEqual(sentMethods, [], 'invalid timeoutMs must fail closed before sending any frame')
+  assert.equal(client.pendingRequestCount, 0)
+  await client.close()
+})
+
+test('KernelProtocolClient.close fires closeListeners safely, memoizes transport.close even after handleClose, and guards mid-send host errors', async () => {
+  // 1. close() invokes closeListeners even if one throws, and concurrent close() awaits the same transport.close() promise.
+  {
+    const closeGate = Promise.withResolvers<void>()
+    let transportCloseCalls = 0
+    const transport: KernelClientTransport = {
+      send: () => undefined,
+      onLine: () => undefined,
+      onClose: () => undefined,
+      close: () => {
+        transportCloseCalls += 1
+        return closeGate.promise
+      }
+    }
+    const client = new KernelProtocolClient(transport)
+    const fired: string[] = []
+    client.onClose(() => {
+      fired.push('throwing')
+      throw new Error('listener boom')
+    })
+    client.onClose(() => {
+      fired.push('second')
+    })
+    const c1 = client.close()
+    const c2 = client.close()
+    assert.deepEqual(fired, ['throwing', 'second'])
+    assert.equal(transportCloseCalls, 1)
+    let settled = false
+    void Promise.all([c1, c2]).then(() => {
+      settled = true
+    })
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    assert.equal(settled, false, 'both concurrent close() calls must await transport.close()')
+    closeGate.resolve()
+    await Promise.all([c1, c2])
+    assert.equal(settled, true)
+    assert.equal(transportCloseCalls, 1)
+  }
+
+  // 2. close() called AFTER handleClose() still awaits transport.close().
+  {
+    const closeGate = Promise.withResolvers<void>()
+    let onCloseCb: (() => void) | undefined
+    let transportCloseCalls = 0
+    const transport: KernelClientTransport = {
+      send: () => undefined,
+      onLine: () => undefined,
+      onClose: (cb) => {
+        onCloseCb = cb
+      },
+      close: () => {
+        transportCloseCalls += 1
+        return closeGate.promise
+      }
+    }
+    const client = new KernelProtocolClient(transport)
+    let listenerCount = 0
+    client.onClose(() => {
+      listenerCount += 1
+    })
+    onCloseCb?.()
+    assert.equal(listenerCount, 1)
+    assert.equal(transportCloseCalls, 0)
+    const closing = client.close()
+    assert.equal(transportCloseCalls, 1)
+    closeGate.resolve()
+    await closing
+    assert.equal(listenerCount, 1, 'close listener must only fire once')
+  }
+
+  // 3. handleHostRequest and sendHostError never emit unhandled rejections when transport.send throws or client closes.
+  {
+    let onLineCb: ((line: string) => void) | undefined
+    const transport: KernelClientTransport = {
+      send: () => {
+        throw new Error('Kernel stdio transport is closed.')
+      },
+      onLine: (cb) => {
+        onLineCb = cb
+      },
+      onClose: () => undefined
+    }
+    const client = new KernelProtocolClient(transport)
+    client.registerHostCapability('browser.cancel', async () => null)
+
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason)
+    }
+    process.on('unhandledRejection', onUnhandled)
+    try {
+      // Valid capability where send throws when delivering result
+      onLineCb?.(
+        encodeFrame({
+          kind: 'host.request',
+          id: 'hr-1',
+          capability: 'browser.cancel',
+          params: {}
+        })
+      )
+      // Unknown capability where sendHostError triggers throwing transport.send
+      onLineCb?.(
+        encodeFrame({
+          kind: 'host.request',
+          id: 'hr-2',
+          capability: 'unknown.capability' as never,
+          params: {}
+        })
+      )
+      await new Promise<void>((resolve) => setTimeout(resolve, 20))
+      assert.deepEqual(unhandled, [])
+    } finally {
+      process.off('unhandledRejection', onUnhandled)
+    }
+    await client.close()
+  }
+})

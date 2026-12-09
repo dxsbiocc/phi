@@ -131,17 +131,54 @@ test('buildStepPrompt, planReviewContent, and replanPrompt propagate synthesis, 
   const replan = replanPrompt(state)
   assert.match(replan, /"literatureReview"/u)
   assert.match(replan, /"falsificationCriteria"/u)
+  assert.match(
+    replan,
+    /separate technical\/execution failures[\s\S]*scientific\/directional failures/iu
+  )
+  assert.match(replan, /add or select revised competing hypotheses/iu)
+  assert.match(replan, /exploratory\/hypothesis-generating/iu)
+
+  const stateWithRq = createPlanRunState({
+    id: 'run-hyp-rq',
+    sessionId: 'sess-1',
+    spec: {
+      ...spec,
+      researchQuestion: 'Does Condition A upregulate pathway X in donor monocytes?'
+    },
+    now: '2026-11-23T00:00:00.000Z'
+  })
+  const replanWithRq = replanPrompt(stateWithRq)
+  assert.match(replanWithRq, /falsifies or invalidates the approved researchQuestion itself/iu)
 })
 
-test('system and RPC work-mode prompts avoid 1-step planning in auto mode and enforce falsifiable hypotheses in plan_execute', () => {
+test('system and RPC work-mode prompts share one scientific research workflow across all modes and enforce mode interaction boundaries', () => {
+  for (const workMode of ['direct', 'auto', 'plan', 'plan_execute'] as const) {
+    const rendered = buildPhiMainSystemPrompt([], { workMode }).join('\n')
+    assert.match(rendered, /§ Scientific Research Workflow/u)
+    assert.match(rendered, /Ordinary \/ deterministic tasks/u)
+    assert.match(rendered, /Fixed-method scientific analyses/u)
+    assert.match(rendered, /Open-ended scientific research \/ exploratory tasks/u)
+    assert.match(rendered, /skip literature review, competing hypotheses, and `ScientificAudit`/u)
+    assert.match(rendered, /Do NOT run literature retrieval blindly/u)
+    assert.match(rendered, /If no external literature\/search tool is active/u)
+    assert.match(rendered, /synthesize findings thematically/u)
+    assert.match(rendered, /falsification criteria/iu)
+    assert.match(rendered, /backtrack to revise or generate new competing hypotheses/iu)
+    assert.match(rendered, /exploratory \/ hypothesis-generating/iu)
+    assert.match(rendered, /Post-analysis verification & hypothesis alignment/iu)
+  }
+
   const autoBlocks = buildPhiMainSystemPrompt([], { workMode: 'auto' }).join('\n')
   assert.match(autoBlocks, /never enter plan mode just to produce a 1-step plan/iu)
   assert.match(autoBlocks, /competing scientific hypotheses/iu)
+  assert.match(autoBlocks, /Never use `todo` in direct mode to bypass these guarantees/iu)
+
+  for (const planMode of ['plan', 'plan_execute'] as const) {
+    const blocks = buildPhiMainSystemPrompt([], { workMode: planMode }).join('\n')
+    assert.match(blocks, /skip literature review and competing hypotheses when not applicable/iu)
+  }
 
   const planExecuteBlocks = buildPhiMainSystemPrompt([], { workMode: 'plan_execute' }).join('\n')
-  assert.match(planExecuteBlocks, /Do NOT run literature retrieval blindly/u)
-  assert.match(planExecuteBlocks, /synthesize findings thematically/u)
-  assert.match(planExecuteBlocks, /falsification criteria/iu)
   assert.match(planExecuteBlocks, /pseudoreplication/iu)
   assert.match(planExecuteBlocks, /ask_user_question/u)
   assert.match(planExecuteBlocks, /hypothesisIds/u)
@@ -149,6 +186,8 @@ test('system and RPC work-mode prompts avoid 1-step planning in auto mode and en
   const rpcAuto = rpcWorkModePrompt('auto', ['enter_plan_mode'], ['enter_plan_mode']) ?? ''
   assert.match(rpcAuto, /never enter plan mode just to produce a 1-step plan/iu)
   assert.match(rpcAuto, /competing scientific hypotheses/iu)
+  assert.match(rpcAuto, /fixed-method scientific analyses/iu)
+  assert.match(rpcAuto, /failure backtracking\/hypothesis revision/iu)
 
   const rpcPlanExec =
     rpcWorkModePrompt('plan_execute', ['propose_plan_steps'], ['propose_plan_steps']) ?? ''

@@ -5,17 +5,19 @@ import {
   type SessionManager
 } from '@oh-my-pi/pi-coding-agent'
 import {
+  CHECK_ENVIRONMENT_TOOL_NAME,
+  ENTER_PLAN_MODE_TOOL_NAME,
   createCheckEnvironmentExtension,
   createMainSessionExtensions,
   createPlanStepRetryExtension,
   createPlanStepsExtension,
-  createProcessOwnershipExtension,
+  installProcessOwnershipToolWrapper,
   resolveEffectiveMainWorkMode,
   resolveMainPromptActiveTools,
-  type PhiExtensionConfig,
-  type PreRoutedCapabilityHint
+  type PhiExtensionConfig
 } from '../phi-extension'
 import { applyCustomToolConcurrency, toOmpCustomTool } from '../tool-adapter'
+import type { PhiTool } from '../types'
 import { registerNativeProxyFetchRoute } from './native-wire-stream'
 import { createModelAccessStreamFn } from './cursor-stream-reconnect'
 import {
@@ -40,7 +42,6 @@ import { AgentRunRegistry } from '../../agents/registry'
 import { PHI_TOOL_LESS_SYSTEM_PROMPT, buildPhiMainSystemPrompt } from '../../main-system-prompt'
 import { translateOmpEvent } from '../events'
 import { createCursorStreamRecoveryExtension } from '../phi-extension/extensions/cursor-stream-recovery'
-import { createSpecialistFallbackExtension } from '../phi-extension/extensions/specialist-fallback'
 import {
   filterReadOnlyPlanningToolNames,
   isBlockedPlanningCustomTool,
@@ -68,11 +69,18 @@ import { autoCompactionOverrides, enterSessionPlanMode } from './session-runtime
 import { sessions } from './state'
 import { isPureReadOnlyScriptToolSchema } from '../../content/script-tools'
 import { createSessionToolRegistry } from './tool-registry'
+import {
+  clearSessionDeclaredToolClassifications,
+  clearSessionPolicySnapshot,
+  installInheritedPolicySnapshot,
+  recordSessionDeclaredToolClassifications,
+  setSessionPolicySnapshot
+} from './tool-policy-store'
 import { serializeSessionState } from './tool-support'
 import { installAutoWorkModeBatchGuard } from './auto-work-mode-guard'
 import { createResearchReadExtension } from './research-read-extension'
 import { createLiveResourcePromptExtension, liveResourceBlock } from './live-resource-prompt'
-import { matchWrapperCapabilitiesForTerms } from './capability-prerouter'
+import { createCapabilityActivationController } from './capability-activation'
 import {
   bindSessionEnvironment,
   sessionCapabilityCatalog,
@@ -132,6 +140,46 @@ export async function createSession(
   const cwd = stringValue(record.cwd, process.cwd())
   const agentDir = stringValue(record.agentDir, process.env.PI_CODING_AGENT_DIR)
   assertInProcessLocalProject({ ...record, cwd, agentDir })
+  if (isRecord(record.policySnapshot)) {
+    if (record.policySnapshotInherited === true) {
+      installInheritedPolicySnapshot(sessionId, record.policySnapshot)
+    } else {
+      setSessionPolicySnapshot(sessionId, record.policySnapshot)
+    }
+  }
+  try {
+    return await createSessionBody({
+      record,
+      sessionId,
+      cwd,
+      agentDir,
+      preparedSessionManager,
+      dependencies
+    })
+  } catch (error) {
+    clearSessionPolicySnapshot(sessionId)
+    throw error
+  }
+}
+
+async function createSessionBody(input: {
+  record: Record<string, unknown>
+  sessionId: string
+  cwd: string
+  agentDir: string
+  preparedSessionManager?: SessionManager
+  dependencies: {
+    preparedSessionManager?: SessionManager
+    modelAccess?: Pick<RuntimeContext, 'authStorage' | 'modelRegistry'> & {
+      requestFetch?: typeof globalThis.fetch
+      cursorBaseUrl?: () => string | undefined
+      waitUntilReady?: (signal?: AbortSignal) => Promise<unknown>
+      onChange?: (listener: () => void) => () => void
+    }
+    kernelServices?: KernelRuntimeServices
+  }
+}): Promise<unknown> {
+  const { record, sessionId, cwd, agentDir, preparedSessionManager, dependencies } = input
   const ctx = dependencies.modelAccess
     ? contextForModelAccess(agentDir, dependencies.modelAccess)
     : await getContext(agentDir)
@@ -212,7 +260,9 @@ export async function createSession(
     sessionId,
     useBrowserTextVault: true,
     workMode,
-    ...(environmentBinding ? { environmentBinding } : {}),
+    // Environment binding + process ownership are injected at tool execution time
+    // via installProcessOwnershipToolWrapper so beforeToolCall never writes
+    // injected shell headers back into OMP assistant history.
     phiAgents: agentPolicies
   }
   const readOnlyToolNames = new Set<string>()
@@ -271,9 +321,54 @@ export async function createSession(
     agentRuns,
     environmentBinding: () => environmentBinding
   })
-  let desktopMcp: Awaited<ReturnType<typeof loadDesktopMcpHostTools>> | undefined
-  let leasedMcpTools: readonly { name: string; description: string }[] = []
-  let latestPreRoutedCapabilities: readonly PreRoutedCapabilityHint[] = []
+  const capabilityRegistrarRef: {
+    current?: {
+      register(
+        tools: readonly PhiTool[],
+        signal?: AbortSignal,
+        options?: { replaceOwned?: boolean }
+      ): Promise<string[]>
+      retire(names: readonly string[], signal?: AbortSignal): Promise<void>
+    }
+  } = {}
+  const customToolsRef: { current: PhiTool[] } = { current: [] }
+  const capabilityController = createCapabilityActivationController({
+    isPlanModeActive: () => parentRef.current?.session.getPlanModeState()?.enabled === true,
+    registerDesktopTools: async (tools, signal) => {
+      const registrar = capabilityRegistrarRef.current
+      if (!registrar) return []
+      const added = await registrar.register(tools, signal, { replaceOwned: true })
+      const addedSet = new Set(added)
+      if (addedSet.size > 0) {
+        const deduped = customToolsRef.current.filter((tool) => !addedSet.has(tool.name))
+        customToolsRef.current.splice(
+          0,
+          customToolsRef.current.length,
+          ...deduped,
+          ...tools.filter((tool) => addedSet.has(tool.name))
+        )
+        recordSessionDeclaredToolClassifications(sessionId, customToolsRef.current)
+        syncReadOnlyToolNames(readOnlyToolNames, customToolsRef.current, resourceSnapshot.phiAgents)
+      }
+      return added
+    },
+    retireDesktopTools: async (names, signal) => {
+      const retireSet = new Set(names)
+      if (retireSet.size === 0) return
+      const registrar = capabilityRegistrarRef.current
+      if (registrar) await registrar.retire(names, signal)
+      clearSessionDeclaredToolClassifications(sessionId, retireSet)
+      const remaining = customToolsRef.current.filter((tool) => !retireSet.has(tool.name))
+      customToolsRef.current.splice(0, customToolsRef.current.length, ...remaining)
+      syncReadOnlyToolNames(readOnlyToolNames, customToolsRef.current, resourceSnapshot.phiAgents)
+    },
+    refreshLeasedMcpTools: async (tools, signal) => {
+      signal?.throwIfAborted()
+      const session = parentRef.current?.session
+      if (!session) throw new Error('Session is not initialized for MCP tool refresh')
+      await scheduleMcpToolRefresh(session, tools)
+    }
+  })
   const extensionFactories = noTools
     ? [createCursorStreamRecoveryExtension(() => parentRef.current?.session.agent)]
     : [
@@ -281,42 +376,25 @@ export async function createSession(
           snapshot: resourceSnapshot,
           loader: () => sessionResourceLoader.current,
           includeSkills: true,
-          agentDir,
-          cwd,
-          getMcpTools: () => [...(desktopMcp?.tools ?? []), ...leasedMcpTools],
-          onPreRoutedCapabilities: (hints) => {
-            latestPreRoutedCapabilities = hints
-          }
+          listMcpSummaries: () => capabilityController.listMcpSummaries(),
+          listUnavailableMcpServers: () => capabilityController.listUnavailableMcpServers(),
+          getRevision: () => capabilityController.getRevision()
         }),
         ...createMainSessionExtensions(extensionConfig, extensionHost, {
           executionHarness: {
-            getPreRoutedCapabilities: () => latestPreRoutedCapabilities,
-            matchCapabilitiesForTerms: (terms) =>
-              matchWrapperCapabilitiesForTerms(terms, {
-                agentDir,
-                cwd,
-                snapshot: resourceSnapshot,
-                catalogSnapshot: resourceSnapshot.capabilityCatalog
-              }),
-            getActiveWrapperRuns: () =>
-              agentRuns
-                .list()
-                .filter((run) => run.state === 'running' || run.state === 'queued')
-                .map((run) => ({ id: run.id, task: run.task, agentName: run.agent }))
+            writeLeases: agentRuns.writeLeases,
+            isPlanModeActive: () => parentRef.current?.session.getPlanModeState()?.enabled === true,
+            hasPendingAsyncWork: () => parentRef.current?.session.hasPendingAsyncWork() === true,
+            getTodoPhases: () => parentRef.current?.session.getTodoPhases()
           }
         }),
-        createResearchReadExtension(agentRuns),
         createPlanStepsExtension(extensionHost, {
           availableAgents: phiAgents.map((agent) => agent.name)
         }),
         createPlanStepRetryExtension(extensionHost),
         createCheckEnvironmentExtension(extensionHost, { cwd }),
-        // Keep a policy guard even when a later approved plugin supplies the first specialist.
-        ...(agentPolicies.length === 0
-          ? [createSpecialistFallbackExtension(agentPolicies, extensionHost)]
-          : []),
-        createCursorStreamRecoveryExtension(() => parentRef.current?.session.agent),
-        createProcessOwnershipExtension({ sessionId }, { environmentBinding: extensionHost })
+        createResearchReadExtension(agentRuns),
+        createCursorStreamRecoveryExtension(() => parentRef.current?.session.agent)
       ]
   const registry = await createSessionToolRegistry({
     record,
@@ -335,20 +413,25 @@ export async function createSession(
     memoryTarget,
     agentRuns,
     phiAgents,
+    capabilityController,
     onAgentsChanged: () => {
       agentPolicies.splice(0, agentPolicies.length, ...phiExtensionAgents(phiAgents))
       syncReadOnlyToolNames(readOnlyToolNames, registeredCustomTools, resourceSnapshot.phiAgents)
+      capabilityController.markChanged()
     }
   })
   sessionResourceLoader.current = registry.resources
   const {
     resources,
     customTools,
+    capabilityRegistrar,
     agentRunners,
     stopAgentRunNotices,
     reloadAgents,
     applyResourceReload
   } = registry
+  capabilityRegistrarRef.current = capabilityRegistrar
+  customToolsRef.current = customTools
   registeredCustomTools = customTools
 
   const selectedModel = await modelBySelector(ctx, record.model)
@@ -376,13 +459,22 @@ export async function createSession(
   let stopNativeTaskRunNotices: (() => void) | undefined
   let stopModelAccessSync: (() => void) | undefined
   try {
-    const mcpTools = leasedMcp ? (await leasedMcp.manager.discoverAndConnect()).tools : undefined
-    leasedMcpTools = (mcpTools ?? []).map((tool) => ({
-      name: tool.name,
-      description: tool.description ?? ''
-    }))
+    const initialUnavailableMcpServers: string[] = [
+      ...(leasedMcp?.skipped.map((entry) => entry.name) ?? [])
+    ]
+    const leasedDiscovery = leasedMcp ? await leasedMcp.manager.discoverAndConnect() : undefined
+    const mcpTools = leasedDiscovery?.tools
+    const leasedErrors: unknown = leasedDiscovery?.errors
+    if (leasedErrors instanceof Map) {
+      for (const serverName of leasedErrors.keys()) {
+        if (typeof serverName === 'string') initialUnavailableMcpServers.push(serverName)
+      }
+    } else if (isRecord(leasedErrors)) {
+      initialUnavailableMcpServers.push(...Object.keys(leasedErrors))
+    }
+    if (mcpTools) capabilityController.setInitialLeasedMcp(mcpTools)
     if (!noTools && desktopMcpBinding) {
-      desktopMcp = await loadDesktopMcpHostTools({
+      const desktopMcp = await loadDesktopMcpHostTools({
         sessionId,
         cwd,
         bindingId: desktopMcpBinding,
@@ -391,7 +483,27 @@ export async function createSession(
           ...(mcpTools ?? []).map((tool) => tool.name)
         ]
       })
-      customTools.push(...desktopMcp.tools)
+      capabilityController.setInitialDesktopMcp(desktopMcp)
+      const initialDesktopTools = capabilityController.getInitialActiveDesktopTools()
+      capabilityRegistrar.claimOwned(initialDesktopTools.map((tool) => tool.name))
+      customTools.push(...initialDesktopTools)
+    }
+    const extensionDeclaredTools: ReadonlyArray<{
+      readonly name: string
+      readonly approval: 'read'
+    }> = noTools
+      ? []
+      : [
+          ...(workMode === 'auto'
+            ? [{ name: ENTER_PLAN_MODE_TOOL_NAME, approval: 'read' as const }]
+            : []),
+          { name: 'propose_plan_steps', approval: 'read' as const },
+          { name: 'retry_plan_step', approval: 'read' as const },
+          { name: CHECK_ENVIRONMENT_TOOL_NAME, approval: 'read' as const }
+        ]
+    recordSessionDeclaredToolClassifications(sessionId, [...extensionDeclaredTools, ...customTools])
+    if (initialUnavailableMcpServers.length > 0) {
+      capabilityController.setUnavailableMcpServers(initialUnavailableMcpServers)
     }
     const result = await createAgentSession({
       agentId: `phi-main-${sessionId}`,
@@ -426,7 +538,14 @@ export async function createSession(
                 })
               }),
               ...(memoryBlock ? [memoryBlock] : []),
-              ...(resources ? [liveResourceBlock(resources, resourceSnapshot, true)] : [])
+              ...(resources
+                ? [
+                    liveResourceBlock(resources, resourceSnapshot, true, {
+                      mcpTools: capabilityController.listMcpSummaries(),
+                      unavailableMcpServers: capabilityController.listUnavailableMcpServers()
+                    })
+                  ]
+                : [])
             ]
           },
       ...(selectedModel ? { model: selectedModel } : {}),
@@ -450,7 +569,15 @@ export async function createSession(
         : {})
     })
     created = result
+    parentRef.current = result
     applyCustomToolConcurrency(result.session, customTools)
+    if (!noTools) {
+      installProcessOwnershipToolWrapper(
+        result.session,
+        { sessionId },
+        { environmentBinding: extensionHost }
+      )
+    }
     const access = dependencies.modelAccess
     if (access?.requestFetch || access?.cursorBaseUrl || access?.waitUntilReady) {
       const upstream = result.session.agent.streamFn
@@ -487,33 +614,25 @@ export async function createSession(
     }
     installAutoWorkModeBatchGuard(result.session.agent, workMode === 'auto')
     if (leasedMcp) {
-      const desktopToolNames = new Set(desktopMcp?.tools.map((tool) => tool.name) ?? [])
-      const withoutDesktopConflicts = <T extends { name: string }>(tools: readonly T[]): T[] =>
-        tools.filter((tool) => !desktopToolNames.has(tool.name))
-      const activeLeased = withoutDesktopConflicts(mcpTools ?? [])
-      leasedMcpTools = activeLeased.map((tool) => ({
-        name: tool.name,
-        description: tool.description ?? ''
-      }))
-      await result.session.refreshMCPTools(activeLeased)
-      leasedMcp.manager.setOnToolsChanged((tools) => {
-        const nextLeased = withoutDesktopConflicts(tools)
-        leasedMcpTools = nextLeased.map((tool) => ({
-          name: tool.name,
-          description: tool.description ?? ''
-        }))
-        return scheduleMcpToolRefresh(result.session, nextLeased)
-      })
+      await result.session.refreshMCPTools(capabilityController.getInitialActiveLeasedTools())
+      leasedMcp.manager.setOnToolsChanged((tools) =>
+        capabilityController.syncLeasedMcp(tools).then(() => undefined)
+      )
     }
 
     if (!noTools) {
       const { syncFeaturedApiKeysForSession } = await loadWorkerMcpRuntime()
-      await syncFeaturedApiKeysForSession(result, agentDir)
+      await syncFeaturedApiKeysForSession(
+        result,
+        agentDir,
+        undefined,
+        undefined,
+        capabilityController
+      )
     }
 
     installBrowserTextPreDispatchRedaction(result.session, browserTextVault)
 
-    parentRef.current = result
     followSessionModelForSubagents(result.session, settings)
 
     stopNativeTaskRunNotices = subscribeToNativeTaskRunNotices({
@@ -524,7 +643,9 @@ export async function createSession(
 
     result.session.subscribe((event) => {
       sendEvent('sessionEvent', translateOmpEvent(event, result.session), { sessionId })
-      sendEvent('sessionState', serializeSessionState(result), { sessionId })
+      if (event.type !== 'message_update') {
+        sendEvent('sessionState', serializeSessionState(result), { sessionId })
+      }
     })
     syncReadOnlyToolNames(readOnlyToolNames, customTools, resourceSnapshot.phiAgents)
     sessions.set(sessionId, {
@@ -545,7 +666,8 @@ export async function createSession(
         : {}),
       browserTextVault,
       mcpLeases,
-      ...(desktopMcp ? { closeDesktopMcp: () => desktopMcp!.close() } : {}),
+      closeDesktopMcp: () => capabilityController.closeDesktopMcp(),
+      capabilityController,
       ...(resources ? { resourceLoader: resources } : {}),
       resourceSnapshot,
       ...(leasedMcp
@@ -557,6 +679,7 @@ export async function createSession(
       state: serializeSessionState(result)
     }
   } catch (error) {
+    clearSessionPolicySnapshot(sessionId)
     stopNativeTaskRunNotices?.()
     stopModelAccessSync?.()
     stopKernelAgentRunNotices?.()
@@ -565,7 +688,7 @@ export async function createSession(
     } catch {
       /* Preserve the original creation error while completing owned cleanup. */
     } finally {
-      await desktopMcp?.close().catch(() => undefined)
+      await capabilityController.closeDesktopMcp().catch(() => undefined)
       await disconnectLeasedMcpManager(leasedMcp?.manager, leasedMcp?.transports)
       for (const lease of mcpLeases.values()) lease.release()
       if (!created && preparedSessionManager) {

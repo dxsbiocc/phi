@@ -64,6 +64,7 @@ const EXPECTED_CAPABILITIES = [
   'agentRun.finished',
   'agentRun.step',
   'agentRun.reported',
+  'agentRun.steered',
   'agentRun.transcriptStart',
   'agentRun.transcriptEvent',
   'agentRun.transcriptFinish',
@@ -430,6 +431,59 @@ test('agentRun.step capability schema accepts displayName emitted by subscribeTo
       originSessionId: 'runtime-1',
       run: { id: 'run_1', agent: 'General', displayName: 'Alpha', extraField: true },
       step: { id: 'step-1', toolName: 'read', status: 'running' }
+    }).success,
+    false
+  )
+})
+
+test('agentRun.steered capability schema accepts main_agent steers emitted by subscribeToAgentRunNotices', async () => {
+  const steeredSchema = KERNEL_HOST_CAPABILITY_REGISTRY['agentRun.steered'].params
+  const emitted: Array<{ method: string; params: unknown }> = []
+  const registry = new AgentRunRegistry()
+  const unsubscribe = subscribeToAgentRunNotices({
+    registry,
+    sessionId: 'runtime-1',
+    requestHost: async (method, params) => {
+      emitted.push({ method, params })
+      return { ok: true }
+    }
+  })
+
+  try {
+    let finish!: () => void
+    const run = registry.launch({
+      agent: 'General',
+      task: 'Inspect workspace',
+      background: false,
+      toolCallId: 'call-fg-steer',
+      runner: async ({ onControl }) => {
+        onControl?.({ steer: async () => undefined })
+        await new Promise<void>((resolve) => {
+          finish = resolve
+        })
+        return { text: 'done', toolCalls: 0 }
+      }
+    })
+    await new Promise((resolve) => setImmediate(resolve))
+    await registry.steer(run.id, 'Focus on chr1 only', 'main_agent')
+    await registry.steer(run.id, 'User UI steer should not emit agentRun.steered', 'user')
+    finish()
+    await run.done
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  } finally {
+    unsubscribe()
+  }
+
+  const steerNotices = emitted.filter((entry) => entry.method === 'agentRun.steered')
+  assert.equal(steerNotices.length, 1)
+  assert.equal(steeredSchema.safeParse(steerNotices[0]!.params).success, true)
+  assert.equal(
+    steeredSchema.safeParse({
+      originSessionId: 'runtime-1',
+      childRunKey: 'call-fg-steer',
+      runId: 'run_1',
+      source: 'unknown_source',
+      text: 'hi'
     }).success,
     false
   )

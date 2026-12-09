@@ -5,6 +5,8 @@ import {
   isFinalAgentRunState,
   type AgentRunCancelCause,
   type AgentRunSnapshot,
+  type AgentRunState,
+  type AgentSteerSource,
   type AgentWaitOptions,
   type AgentWaitResult
 } from './registry'
@@ -18,8 +20,13 @@ export interface AgentRunToolRegistry {
   get(id: string): AgentRunSnapshot | undefined | Promise<AgentRunSnapshot | undefined>
   list(): readonly AgentRunSnapshot[] | Promise<readonly AgentRunSnapshot[]>
   stop(id: string, cause?: AgentRunCancelCause): boolean | Promise<boolean>
+  stopAndSettle?(
+    id: string,
+    cause?: AgentRunCancelCause,
+    graceMs?: number
+  ): Promise<{ stopped: boolean; settled: boolean; state: AgentRunState }>
   markReported(id: string): boolean | void | Promise<boolean | void>
-  steer(id: string, message: string): Promise<void>
+  steer(id: string, message: string, source?: AgentSteerSource): Promise<void>
   wait(ids: string[] | undefined, options: AgentWaitOptions): Promise<AgentWaitResult>
 }
 
@@ -27,6 +34,7 @@ const DEFAULT_WAIT_SECONDS = 120
 const MAX_WAIT_SECONDS = 600
 const MAX_REPORT_LENGTH = 20000
 const MAX_TASK_PREVIEW = 100
+const LONG_STEP_WARNING_MS = 30_000
 
 type ToolResult = { content: Array<{ type: 'text'; text: string }>; isError?: true }
 
@@ -43,8 +51,8 @@ function stringParam(params: unknown, key: string): string {
   return typeof value === 'string' ? value.trim() : ''
 }
 
-function elapsed(run: AgentRunSnapshot, now: number): string {
-  const seconds = Math.max(0, Math.round(((run.completedAt ?? now) - run.startedAt) / 1000))
+function formatDuration(ms: number): string {
+  const seconds = Math.max(0, Math.round(ms / 1000))
   if (seconds < 60) return `${seconds}s`
   const minutes = Math.floor(seconds / 60)
   return minutes < 60
@@ -52,9 +60,26 @@ function elapsed(run: AgentRunSnapshot, now: number): string {
     : `${Math.floor(minutes / 60)}h${minutes % 60}m`
 }
 
+function elapsed(run: AgentRunSnapshot, now: number): string {
+  return formatDuration((run.completedAt ?? now) - run.startedAt)
+}
+
 function oneLine(value: string, limit: number): string {
   const flat = value.replace(/\s+/g, ' ').trim()
   return flat.length > limit ? `${flat.slice(0, limit - 1)}…` : flat
+}
+
+function appendRunProgressLines(lines: string[], run: AgentRunSnapshot, now: number): void {
+  if (run.state === 'running' && run.lastStep) {
+    const stepSuffix =
+      run.currentStepStartedAt !== undefined
+        ? ` (running ${formatDuration(now - run.currentStepStartedAt)})`
+        : ''
+    lines.push(`  doing: ${run.lastStep}${stepSuffix}`)
+  }
+  if ((run.pendingSteerCount ?? 0) > 0) {
+    lines.push(`  pending steers: ${run.pendingSteerCount} (queued until current tool finishes)`)
+  }
 }
 
 function describeRun(run: AgentRunSnapshot, now: number): string {
@@ -62,7 +87,7 @@ function describeRun(run: AgentRunSnapshot, now: number): string {
     `- ${run.id} · ${agentRunDisplayName(run)} · ${run.state}${run.background ? ' (background)' : ''} · ${elapsed(run, now)}`,
     `  task: ${oneLine(run.task, MAX_TASK_PREVIEW)}`
   ]
-  if (run.state === 'running' && run.lastStep) lines.push(`  doing: ${run.lastStep}`)
+  appendRunProgressLines(lines, run, now)
   if (run.reportStatus && run.reportStatus !== 'completed') {
     lines.push(`  outcome: ${run.reportStatus}`)
   }
@@ -71,6 +96,22 @@ function describeRun(run: AgentRunSnapshot, now: number): string {
   if (run.fallbackReason) lines.push(`  fallback reason: ${run.fallbackReason}`)
   if (run.error) lines.push(`  ${run.error}`)
   return lines.join('\n')
+}
+
+function formatSteerResponse(id: string, run: AgentRunSnapshot | undefined, now: number): string {
+  if (run?.state === 'queued') {
+    return `Buffered your message for ${id}. It will be delivered as soon as the run starts.`
+  }
+  const base = `Sent your message to ${id}. It will read it after its current tool call.`
+  if (run?.state !== 'running' || run.currentStepStartedAt === undefined) return base
+  const stepMs = now - run.currentStepStartedAt
+  if (stepMs < LONG_STEP_WARNING_MS) return base
+  const stepLabel = oneLine(run.lastStep ?? 'a tool call', 80)
+  return (
+    `${base} Note: ${id} has been inside \`${stepLabel}\` for ${formatDuration(stepMs)}; ` +
+    `this steer is queued and will NOT interrupt the running command. ` +
+    `Call agent_stop(id="${id}") if you need immediate cancellation.`
+  )
 }
 
 function withReport(run: AgentRunSnapshot, now: number): string {
@@ -169,7 +210,7 @@ function buildAgentStatusTool(registry: AgentRunToolRegistry): PhiTool {
 function buildAgentWaitTool(registry: AgentRunToolRegistry): PhiTool {
   return tool(
     'agent_wait',
-    'Waits for agent runs to finish and returns their reports. Use it to collect background runs. Gives up after `timeout_seconds` (default 120, at most 600) and tells you which runs are still running; the runs keep going, so you can wait again.',
+    'Waits for agent runs to finish and returns their reports (default 120s, at most 600s). Only use when you strictly need a brief synchronous barrier; for long-running background runs, end your turn and let Phi wake you automatically with `<phi_agent_run_finished>` instead of calling `agent_wait` in a loop.',
     {
       type: 'object',
       properties: {
@@ -211,7 +252,7 @@ function buildAgentWaitTool(registry: AgentRunToolRegistry): PhiTool {
       const pending = runs.filter((run) => !isFinalAgentRunState(run.state))
       if (pending.length > 0) {
         lines.push(
-          `${pending.length} run(s) still running (${pending.map((run) => run.id).join(', ')}). Wait again, or carry on with other work.`
+          `${pending.length} run(s) still running (${pending.map((run) => run.id).join(', ')}). End your turn now to let Phi automatically wake you via <phi_agent_run_finished> when it finishes (do not call agent_wait in a loop), or continue on an unrelated independent subtask.`
         )
       }
       return text(lines.join('\n'))
@@ -239,11 +280,12 @@ function buildAgentSteerTool(registry: AgentRunToolRegistry): PhiTool {
       const run = await registry.get(id)
       if (!isToolOriginRun(run)) return errorResult(`Unknown run: ${id}.`)
       try {
-        await registry.steer(id, message)
+        await registry.steer(id, message, 'main_agent')
       } catch (error) {
         return errorResult(errorMessage(error))
       }
-      return text(`Sent your message to ${id}. It will read it after its current tool call.`)
+      const updated = await registry.get(id)
+      return text(formatSteerResponse(id, updated, Date.now()))
     }
   )
 }
@@ -269,9 +311,21 @@ function buildAgentStopTool(registry: AgentRunToolRegistry): PhiTool {
       const reason = stringParam(params, 'reason')
       const run = await registry.get(id)
       if (!isToolOriginRun(run)) return errorResult(`Unknown run: ${id}.`)
-      if (!(await registry.stop(id, { actor: 'main_agent', ...(reason ? { reason } : {}) })))
+      const cause: AgentRunCancelCause = { actor: 'main_agent', ...(reason ? { reason } : {}) }
+      const displayName = agentRunDisplayName(run)
+      if (registry.stopAndSettle) {
+        const result = await registry.stopAndSettle(id, cause)
+        if (!result.stopped) return errorResult(`Run ${id} has already finished (${result.state}).`)
+        return text(
+          result.settled
+            ? `Stopped ${id} (${displayName}) — confirmed cancelled and cleaned up. Safe to take over its target paths.`
+            : `Cancellation sent to ${id} (${displayName}), still terminating in-flight processes. Check agent_status(id="${id}") before mutating its target paths.`
+        )
+      }
+      if (!(await registry.stop(id, cause))) {
         return errorResult(`Run ${id} has already finished (${run.state}).`)
-      return text(`Stopping ${id} (${agentRunDisplayName(run)}).`)
+      }
+      return text(`Stopping ${id} (${displayName}).`)
     }
   )
 }

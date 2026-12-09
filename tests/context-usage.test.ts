@@ -117,6 +117,19 @@ test('MCP breakdown distinguishes current window occupancy from deferred schema 
   assert.match(markup, /data-phi-context-deferred-mcp="true"[\s\S]*8K · —/)
   assert.match(markup, /title="完整 schema 的潜在开销，不计入当前用量；目录提示可能计入系统上下文"/)
   assert.doesNotMatch(markup, /未注入 MCP 是完整 schema 的潜在开销/)
+
+  const zeroDeferredMarkup = renderToStaticMarkup(
+    createElement(
+      ThemeProvider,
+      { theme: createTheme() },
+      createElement(ContextUsageBreakdownPanel, {
+        usage: { ...usage, deferredMcpTokens: 0 },
+        loading: false
+      })
+    )
+  )
+  assert.doesNotMatch(zeroDeferredMarkup, /data-phi-context-deferred-mcp="true"/)
+  assert.doesNotMatch(zeroDeferredMarkup, /MCP 工具（未注入）/)
 })
 
 test('context breakdown names unavailable category data without guessing values', () => {
@@ -155,7 +168,7 @@ test('context breakdown renders the compact button at the bottom across idle, di
     tokens: 10000,
     contextWindow: 20000,
     percent: 50,
-    deferredMcpTokens: 0,
+    deferredMcpTokens: 1200,
     categories: [{ id: 'conversation' as const, tokens: 10000 }]
   }
   const renderPanel = (

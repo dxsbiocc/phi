@@ -1,4 +1,5 @@
 import type { ContextUsageSnapshot } from '../../../shared/contextUsageTypes'
+import type { ToolPolicySnapshot } from '../../../shared/tool-policy'
 import type { AgentRunCancelActor } from '../../../shared/agentRunNotice'
 import type { PlanRunReplanRequest, PlanRunState } from '../../../shared/planRunTypes'
 import type {
@@ -15,9 +16,12 @@ import type {
   WorkerSessionState,
   RuntimeModel,
   RuntimeSelectionControl,
+  SessionResourceReloadInput,
+  SessionResourceReloadOutcome,
   ThinkingLevel
 } from './types'
 import type { RuntimeAutoCompactionReceipt } from './types'
+import { writeAppLog } from '../app-logger'
 import {
   findPhiSessionById,
   listPhiSessions,
@@ -26,7 +30,25 @@ import {
 import { phiSessionIdFromPath } from '../session/sessions'
 import { excludesManifestLocalJournalPath } from '../session/manifest-file'
 import { RuntimeReferenceError } from '../session/runtime-reference'
-import { createRoutedSink, RoutedHostRegistry } from './routed-host-registry'
+import {
+  createRoutedSink,
+  observeRouted,
+  RoutedApprovalCoordinator,
+  RoutedHostRegistry
+} from './routed-host-registry'
+
+export type ApprovalDeliveryOutcome =
+  | { readonly status: 'confirmed' }
+  | { readonly status: 'transient'; readonly reason: string }
+  | { readonly status: 'terminal'; readonly code: string; readonly reason: string }
+
+export interface RoutedSessionReconnectInfo {
+  readonly sameInstance: boolean
+  readonly kernelInstanceId?: string
+  readonly protocolMinor: number
+  readonly pendingApprovalIds?: readonly string[]
+  readonly snapshotEpoch?: number
+}
 
 export class RemoteSessionCapabilityError extends Error {
   constructor(readonly operation: string) {
@@ -46,8 +68,16 @@ export interface RoutedPlanRunOperations {
   cancelReplan(requestId: string): Promise<boolean>
 }
 
+export type ToolPolicySetOutcome = {
+  readonly accepted: boolean
+  readonly version: number
+  readonly resolvedApprovalIds?: string[]
+}
+
 export interface RoutedSessionDriver {
   hasActiveAgentRuns?(): boolean
+  hasActiveAsyncWork?(): Promise<boolean>
+  reloadResourcesInPlace?(input?: SessionResourceReloadInput): Promise<SessionResourceReloadOutcome>
   readonly agentRuns?: {
     start?(params: {
       agent?: string
@@ -86,6 +116,9 @@ export interface RoutedSessionDriver {
     control?: RuntimeSelectionControl
   ): Promise<AutoCompactionDefaults>
   readonly isLive: boolean
+  kernelInstanceId?(): string | undefined
+  kernelSessionId?(): string
+  protocolMinor?(): number
   interruption?(): Error | undefined
   state(): WorkerSessionState
   prompt(text: string, options?: Record<string, unknown>): Promise<WorkerSessionState>
@@ -99,7 +132,16 @@ export interface RoutedSessionDriver {
   ): Promise<WorkerSessionState>
   enterPlanMode?(execute?: boolean): Promise<unknown>
   cancelPlanMode?(replanRequestId?: string): Promise<boolean>
-  respondToolApproval?(requestId: string, result: unknown): Promise<void>
+  setToolPolicy?(
+    snapshot: ToolPolicySnapshot,
+    rebuild?: () => ToolPolicySnapshot | undefined
+  ): Promise<ToolPolicySetOutcome>
+  syncToolPolicyNow?(
+    snapshot?: ToolPolicySnapshot,
+    rebuild?: () => ToolPolicySnapshot | undefined
+  ): Promise<ToolPolicySetOutcome>
+  flushPendingPolicySync?(): Promise<void>
+  respondToolApproval?(requestId: string, result: unknown): Promise<void | ApprovalDeliveryOutcome>
   abort(): Promise<WorkerSessionState>
   dispose(): Promise<void>
 }
@@ -107,6 +149,13 @@ export interface RoutedSessionSink {
   event(event: PhiAgentEvent): void
   state(state: WorkerSessionState): void
   approval?(request: unknown): void
+  beginReconnect?(): number
+  reconcileApprovals?(
+    info: RoutedSessionReconnectInfo,
+    deliver?: (requestId: string, result: unknown) => Promise<ApprovalDeliveryOutcome>
+  ): Promise<boolean>
+  reconnected?(info: RoutedSessionReconnectInfo): void
+  interrupted?(error: Error): void
 }
 /** Privileged main-process factory. Renderer create parameters do not select execution authority. */
 export interface RoutedSessionFactory {
@@ -127,6 +176,13 @@ export interface RoutedSessionFactory {
     control?: RuntimeSelectionControl
   ): Promise<RoutedSessionDriver>
 }
+export interface SessionPolicyMatchTarget {
+  readonly logicalSessionId: string
+  readonly kernelSessionId?: string
+  readonly phiSessionId: string
+  readonly projectId: string
+  readonly params: PhiSessionCreateParams
+}
 interface Owner {
   readonly phiSessionId: string
   readonly projectId: string
@@ -134,6 +190,7 @@ interface Owner {
   readonly controller: AbortController
   driver?: RoutedSessionDriver
   pending?: Promise<RoutedSessionDriver>
+  pendingPolicyRebuild?: (target: SessionPolicyMatchTarget) => ToolPolicySnapshot | undefined
   retired: boolean
 }
 /** Routes main sessions through the kernel while retaining explicit auxiliary no-tools calls. */
@@ -143,8 +200,7 @@ export class SessionRoutingEngine implements PhiEngine {
   private readonly eventsById = new Map<string, Set<(event: PhiAgentEvent) => void>>()
   private readonly statesById = new Map<string, Set<(state: unknown) => void>>()
   private readonly approvalsById = new Map<string, Set<(request: unknown) => void>>()
-  private readonly approvalOwners = new Map<string, string>()
-  private readonly settledApprovals = new Set<string>()
+  private readonly approvalCoordinator: RoutedApprovalCoordinator
   private readonly hostRegistry: RoutedHostRegistry
   readonly models: PhiEngine['models']
   readonly decisions: PhiEngine['decisions']
@@ -166,6 +222,12 @@ export class SessionRoutingEngine implements PhiEngine {
     this.mcp = legacy.mcp
     this.memory = legacy.memory
     this.settings = legacy.settings
+    this.approvalCoordinator = new RoutedApprovalCoordinator(
+      (sessionId) => this.owned(sessionId),
+      (sessionId, event) => observeRouted(this.eventsById.get(sessionId), event),
+      () => new RemoteSessionCapabilityError('tool approval'),
+      () => new RemoteSessionCapabilityError('respondToolApproval')
+    )
     this.hostRegistry = new RoutedHostRegistry(legacy.host, this.factory)
     this.host = this.hostRegistry.host
     this.hostRegistry.registerRouted('decisions.evaluate', (params, context) => {
@@ -198,21 +260,70 @@ export class SessionRoutingEngine implements PhiEngine {
   owns(sessionId: string): boolean {
     return this.owners.has(sessionId)
   }
+  async setSessionToolPolicy(
+    sessionId: string,
+    snapshot: ToolPolicySnapshot
+  ): Promise<ToolPolicySetOutcome> {
+    const owner = this.owned(sessionId)
+    if (!owner || owner.retired || !owner.driver?.isLive || !owner.driver.setToolPolicy) {
+      return { accepted: false, version: 0 }
+    }
+    return owner.driver.setToolPolicy(snapshot)
+  }
+  async pushToolPolicyForMatchingSessions(
+    predicate: (target: SessionPolicyMatchTarget) => boolean,
+    buildSnapshot: (target: SessionPolicyMatchTarget) => ToolPolicySnapshot | undefined
+  ): Promise<void> {
+    const updates: Promise<unknown>[] = []
+    for (const [logicalSessionId, owner] of this.owners) {
+      if (owner.retired) continue
+      if (!owner.driver) {
+        if (!owner.pending) continue
+        const target: SessionPolicyMatchTarget = {
+          logicalSessionId,
+          phiSessionId: owner.phiSessionId,
+          projectId: owner.projectId,
+          params: owner.params
+        }
+        if (predicate(target)) {
+          owner.pendingPolicyRebuild = buildSnapshot
+        }
+        continue
+      }
+      if (!owner.driver.isLive || !owner.driver.setToolPolicy) continue
+      const target: SessionPolicyMatchTarget = {
+        logicalSessionId,
+        ...(owner.driver.kernelSessionId
+          ? { kernelSessionId: owner.driver.kernelSessionId() }
+          : {}),
+        phiSessionId: owner.phiSessionId,
+        projectId: owner.projectId,
+        params: owner.params
+      }
+      if (!predicate(target)) continue
+      const snapshot = buildSnapshot(target)
+      if (!snapshot) continue
+      updates.push(
+        owner.driver
+          .setToolPolicy(snapshot, () => buildSnapshot(target))
+          .catch((error) => {
+            writeAppLog({
+              level: 'warn',
+              event: 'routed_session_policy_push_failed',
+              sessionId: logicalSessionId,
+              metadata: { reason: error instanceof Error ? error.message : String(error) }
+            })
+            return undefined
+          })
+      )
+    }
+    if (updates.length > 0) await Promise.allSettled(updates)
+  }
   private owned(sessionId: string): Owner | undefined {
     return this.owners.get(sessionId)
   }
-  private markApprovalSettled(requestId: string): void {
-    this.approvalOwners.delete(requestId)
-    this.settledApprovals.add(requestId)
-    if (this.settledApprovals.size > 500) {
-      const oldest = this.settledApprovals.values().next().value
-      if (oldest !== undefined) this.settledApprovals.delete(oldest)
-    }
-  }
   private retireSessionApprovals(sessionId: string): void {
-    for (const [requestId, ownerSessionId] of this.approvalOwners) {
-      if (ownerSessionId === sessionId) this.markApprovalSettled(requestId)
-    }
+    this.approvalCoordinator.retireSession(sessionId)
   }
   private driver(sessionId: string): RoutedSessionDriver {
     const owner = this.owned(sessionId)
@@ -267,6 +378,37 @@ export class SessionRoutingEngine implements PhiEngine {
     return result
   }
 
+  private async flushPendingPolicyUpdate(
+    logicalSessionId: string,
+    owner: Owner,
+    driver: RoutedSessionDriver
+  ): Promise<void> {
+    const rebuild = owner.pendingPolicyRebuild
+    owner.pendingPolicyRebuild = undefined
+    if (!rebuild || !driver.isLive || !driver.setToolPolicy) return
+    const target: SessionPolicyMatchTarget = {
+      logicalSessionId,
+      ...(driver.kernelSessionId ? { kernelSessionId: driver.kernelSessionId() } : {}),
+      phiSessionId: owner.phiSessionId,
+      projectId: owner.projectId,
+      params: owner.params
+    }
+    const snapshot = rebuild(target)
+    if (snapshot) {
+      await driver
+        .setToolPolicy(snapshot, () => rebuild(target))
+        .catch((error) => {
+          writeAppLog({
+            level: 'warn',
+            event: 'routed_session_policy_flush_failed',
+            sessionId: logicalSessionId,
+            metadata: { reason: error instanceof Error ? error.message : String(error) }
+          })
+          return undefined
+        })
+    }
+  }
+
   private async createRoutedSession(
     input: PhiSessionCreateParams,
     control: RuntimeSelectionControl | undefined,
@@ -295,7 +437,24 @@ export class SessionRoutingEngine implements PhiEngine {
       events: this.eventsById,
       states: this.statesById,
       approvals: this.approvalsById,
-      approvalOwners: this.approvalOwners
+      onEvent: (event) => this.approvalCoordinator.onEvent(params.sessionId, event),
+      deliverApproval: (requestId, request, listeners) =>
+        this.approvalCoordinator.deliverOrBufferApproval(
+          params.sessionId,
+          requestId,
+          request,
+          listeners
+        ),
+      onBeginReconnect: () => this.approvalCoordinator.beginReconnect(params.sessionId),
+      onReconcileApprovals: (info, deliver) =>
+        this.approvalCoordinator.reconcileBeforePolicySync(params.sessionId, info, deliver),
+      onReconnected: (info) => this.approvalCoordinator.onReconnected(params.sessionId, info),
+      onInterrupted: () =>
+        this.approvalCoordinator.cancelSessionPendingDecisions(
+          params.sessionId,
+          'host_interrupted',
+          { cancelOpenOwners: true, retireInsteadOfCancel: true }
+        )
     })
     try {
       owner.pending = Promise.resolve().then(() => {
@@ -309,12 +468,17 @@ export class SessionRoutingEngine implements PhiEngine {
         throw new RuntimeReferenceError('CANCELLED', '远程会话创建已取消')
       }
       owner.driver = driver
+      await this.flushPendingPolicyUpdate(params.sessionId, owner, driver)
+      if (!live()) {
+        throw new RuntimeReferenceError('CANCELLED', '远程会话创建已取消')
+      }
       control?.assertCurrent()
       const state = driver.state()
       sink.state(state)
       return { sessionId: params.sessionId, state }
     } catch (error) {
       owner.retired = true
+      owner.pendingPolicyRebuild = undefined
       this.retireSessionApprovals(params.sessionId)
       owner.controller.abort(error)
       await owner.driver?.dispose().catch(() => undefined)
@@ -345,6 +509,28 @@ export class SessionRoutingEngine implements PhiEngine {
       const owner = this.owned(id)
       if (!owner || owner.retired) return false
       return owner.driver ? (owner.driver.hasActiveAgentRuns?.() ?? false) : !!owner.pending
+    },
+    hasActiveAsyncWork: async (id) => {
+      const matching = [...this.owners.entries()].filter(
+        ([ownerId, owner]) => !owner.retired && (ownerId === id || owner.phiSessionId === id)
+      )
+      for (const [, owner] of matching) {
+        if (owner.pending && !owner.driver) return true
+        if (owner.driver && (await owner.driver.hasActiveAsyncWork?.()) === true) return true
+      }
+      if (this.auxiliarySessions.has(id) && this.legacy.sessions.hasActiveAsyncWork) {
+        return this.legacy.sessions.hasActiveAsyncWork(id)
+      }
+      return false
+    },
+    reloadResourcesInPlace: async (id, input) => {
+      const match = [...this.owners.entries()].find(
+        ([ownerId, owner]) => !owner.retired && (ownerId === id || owner.phiSessionId === id)
+      )?.[1]
+      if (!match?.driver?.reloadResourcesInPlace) {
+        return { appliedInPlace: false, requiresSessionRefresh: true }
+      }
+      return match.driver.reloadResourcesInPlace(input)
     },
     create: async (params, control) => {
       control?.assertCurrent()
@@ -377,12 +563,14 @@ export class SessionRoutingEngine implements PhiEngine {
       return this.auxiliarySession(params.sessionId).sessions.prompt(params)
     },
     abort: async (params) => {
+      this.approvalCoordinator.cancelSessionPendingDecisions(params.sessionId, 'session_aborted')
       const owner = this.owned(params.sessionId)
       if (!owner) {
         return this.auxiliarySession(params.sessionId).sessions.abort(params)
       }
       if (!owner.driver) {
         owner.retired = true
+        this.retireSessionApprovals(params.sessionId)
         owner.controller.abort(new Error('Remote initialization stopped'))
         await owner.pending?.catch(() => undefined)
         throw new RuntimeReferenceError('CANCELLED', '远程初始化已停止')
@@ -583,23 +771,14 @@ export class SessionRoutingEngine implements PhiEngine {
       const detach = this.legacy.events.onToolApproval(id, (request) => {
         if (this.auxiliarySessions.has(id)) listener(request)
       })
+      this.approvalCoordinator.flushBufferedApprovals(id, listener)
       return () => {
         entries.delete(listener)
         if (!entries.size) this.approvalsById.delete(id)
         detach()
       }
     },
-    respondToolApproval: async (requestId, result) => {
-      if (this.settledApprovals.has(requestId)) return
-      const sessionId = this.approvalOwners.get(requestId)
-      if (!sessionId) throw new RemoteSessionCapabilityError('tool approval')
-      this.markApprovalSettled(requestId)
-      const owner = this.owned(sessionId)
-      if (!owner || owner.retired || !owner.driver || !owner.driver.isLive) return
-      if (!owner.driver.respondToolApproval)
-        throw new RemoteSessionCapabilityError('respondToolApproval')
-      return owner.driver.respondToolApproval(requestId, result)
-    }
+    respondToolApproval: (requestId, result) => this.approvalCoordinator.respond(requestId, result)
   }
   readonly agentRuns: PhiEngine['agentRuns'] = {
     start: (params) => {

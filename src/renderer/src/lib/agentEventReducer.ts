@@ -9,14 +9,17 @@ import {
   isDisplayableAssistantText,
   isTodoToolName,
   isWrapperToolName,
-  runLifecycleItemFromPhiTimelineEvent,
-  toolArgsPreview
+  runLifecycleItemFromPhiTimelineEvent
 } from './chatItems'
-import { extractTodoSnapshotFromArgs, latestTodoSnapshot } from './todoPanel'
+import { latestTodoSnapshot } from './todoPanel'
 import {
   applyProviderToolCallCompleted,
+  applyStreamingToolCallEvent,
   completeToolItem,
-  createOrdinaryToolItem
+  createOrdinaryToolItem,
+  parseStreamingToolCallDelta,
+  startExistingToolItem,
+  updateExistingStreamingToolCall
 } from '../features/chat/lib/toolEventReduction'
 import { workspaceChangesItemFromPhiTimelineEvent } from '../features/chat/lib/workspaceChanges'
 import { presentedFilesItemFromPhiTimelineEvent } from '../features/chat/lib/presentedFiles'
@@ -67,6 +70,7 @@ import {
   assistantMessageWasRecovered,
   removeRetryErrorItems
 } from './assistantMessageError'
+import { reconcileAssistantMessageContent } from '../features/chat/lib/assistantMessageReconciliation'
 export interface AgentEventReducerState {
   readonly messages: ChatItem[]
   textBlockIds: Map<number, string>
@@ -104,21 +108,6 @@ function createSegmentedState(
   }
   segmentedTranscripts.set(next, source)
   return next
-}
-
-function extractTextFromMessage(message: AgentEventSummary['message']): string {
-  if (!message || !Array.isArray(message.content)) {
-    return ''
-  }
-
-  return message.content
-    .map((part) => {
-      if (part.type === 'text' && typeof part.text === 'string') {
-        return part.text
-      }
-      return ''
-    })
-    .join('')
 }
 
 function createBlockId(prefix: string, contentIndex: number, nextId: number): string {
@@ -306,6 +295,28 @@ function reduceExistingStreamingDelta(
   return next === state.messages ? state : { ...state, messages: next }
 }
 
+function reduceToolCallDeltaFastPath(
+  state: AgentEventReducerState,
+  ame: NonNullable<AgentEventSummary['assistantMessageEvent']>,
+  editMessages: () => ChatItem[],
+  markContentChange: (index: number) => void
+): AgentEventReducerState | null {
+  const parsed = parseStreamingToolCallDelta(ame)
+  if (!parsed) return state
+  const existingIndex = findMessageIndexReverse(state.messages, parsed.toolCallId)
+  if (existingIndex < 0) return null
+  const updated = updateExistingStreamingToolCall(
+    state.messages[existingIndex],
+    parsed.previewHead,
+    parsed.receivedBytes
+  )
+  if (!updated) return state
+  markContentChange(existingIndex)
+  const next = editMessages()
+  next[existingIndex] = updated
+  return { ...state, messages: next }
+}
+
 function reduceAssistantDeltaFastPath(
   state: AgentEventReducerState,
   event: AgentEventSummary,
@@ -314,6 +325,9 @@ function reduceAssistantDeltaFastPath(
 ): AgentEventReducerState | null {
   if (event.type !== 'message_update' || event.message?.role !== 'assistant') return null
   const ame = event.assistantMessageEvent
+  if (ame?.type === 'toolcall_delta') {
+    return reduceToolCallDeltaFastPath(state, ame, editMessages, markContentChange)
+  }
   if (ame?.type !== 'text_delta' && ame?.type !== 'thinking_delta') return null
 
   const isThinking = ame.type === 'thinking_delta'
@@ -391,9 +405,26 @@ function editTailToolItem(
     index,
     item:
       operation.kind === 'start'
-        ? { ...current, status: 'running' }
+        ? startExistingToolItem(current, event)
         : completeToolItem(current, event)
   }
+}
+
+function tailStreamingToolCallDeltaEdit(
+  source: ChatTranscriptSource,
+  tailStart: number,
+  tail: readonly ChatItem[],
+  ame: NonNullable<AgentEventSummary['assistantMessageEvent']>
+): TailToolEdit | undefined | null {
+  const parsed = parseStreamingToolCallDelta(ame)
+  if (!parsed) return undefined
+  const absoluteIndex = firstToolIndexInBatch(source, tailStart, tail, parsed.toolCallId)
+  if (absoluteIndex < 0 || absoluteIndex < tailStart) return null
+  const index = absoluteIndex - tailStart
+  const current = tail[index]
+  if (current?.id !== parsed.toolCallId) return null
+  const updated = updateExistingStreamingToolCall(current, parsed.previewHead, parsed.receivedBytes)
+  return updated ? { index, item: updated } : undefined
 }
 
 /** Only selected existing content blocks, plain tools, and thinking appends may use tail storage.
@@ -455,6 +486,16 @@ function reduceSegmentedDeltaBatch(
     }
     if (event.type !== 'message_update' || event.message?.role !== 'assistant') return null
     const ame = event.assistantMessageEvent
+    if (ame?.type === 'toolcall_delta') {
+      if (!prepareTail()) return null
+      const edit = tailStreamingToolCallDeltaEdit(source, tailStart, nextTail ?? tail, ame)
+      if (edit === null) return null
+      if (!edit) continue
+      nextTail ??= tail.slice()
+      nextTail[edit.index] = edit.item
+      firstChangedIndex = Math.min(firstChangedIndex, tailStart + edit.index)
+      continue
+    }
     if (ame?.type !== 'text_delta' && ame?.type !== 'thinking_delta') return null
     const isThinking = ame.type === 'thinking_delta'
     const contentIndex = ame.contentIndex ?? 0
@@ -703,7 +744,7 @@ function reduceAgentEvent(
     if (existingIndex >= 0 && next[existingIndex].role === 'tool') {
       const existing = next[existingIndex]
       if (!isTodoToolName(existing.toolName) || existing.status === 'running') {
-        edit()[existingIndex] = { ...existing, status: 'running' }
+        edit()[existingIndex] = startExistingToolItem(existing, event)
       }
       return finish()
     }
@@ -780,65 +821,24 @@ function reduceAgentEvent(
   }
 
   if (event.type === 'message_update' && event.message?.role === 'assistant') {
-    const ame = event.assistantMessageEvent
-    if (ame?.type === 'toolcall_start' || ame?.type === 'toolcall_end') {
-      const contentIndex = ame.contentIndex ?? 0
-      const call = ame.partial?.content?.[contentIndex] ?? event.message.content?.[contentIndex]
-      if (call?.type === 'toolCall' && typeof call.id === 'string') {
-        const toolName = call.name ?? 'tool'
-        if (
-          isWrapperToolName(toolName) ||
-          (isAgentToolName(toolName) &&
-            (ame.type === 'toolcall_start' || agentTaskFromArgs(call.arguments) !== undefined))
-        ) {
-          return finish()
-        }
-        let argsJson = ''
-        try {
-          argsJson = JSON.stringify(call.arguments, null, 2) ?? ''
-        } catch {
-          argsJson = ''
-        }
-        const existingIndex = next.findIndex((item) => item.id === call.id)
-        if (existingIndex >= 0 && next[existingIndex].role === 'tool') {
-          const existing = next[existingIndex]
-          const fallbackTodo =
-            existing.status === 'done' && isTodoToolName(toolName) && !existing.todo
-              ? extractTodoSnapshotFromArgs(
-                  call.arguments,
-                  latestTodoSnapshot(next.slice(0, existingIndex))
-                )
-              : undefined
-          edit()[existingIndex] = {
-            ...existing,
-            toolName,
-            argsPreview: toolArgsPreview(call.arguments),
-            argsJson,
-            ...(fallbackTodo ? { todo: fallbackTodo } : {})
-          }
-        } else if (existingIndex < 0) {
-          edit().push({
-            id: call.id,
-            role: 'tool',
-            ...runIdField(event.runId),
-            toolName,
-            argsPreview: toolArgsPreview(call.arguments),
-            argsJson,
-            output: '',
-            status: 'running',
-            ...createdAtField(event.createdAt)
-          })
-        }
-      }
-      return finish()
-    }
+    applyStreamingToolCallEvent(next, edit, event)
     return finish()
   }
 
   if (event.type === 'message_end' && event.message?.role === 'assistant') {
     const isError = event.message.stopReason === 'error'
     const recovered = isError && assistantMessageWasRecovered(event.message)
-    const textIds = [...textBlockIds.values()]
+
+    nextId = reconcileAssistantMessageContent({
+      getMessages: () => next,
+      edit,
+      event,
+      textBlockIds,
+      thinkingBlockIds,
+      nextId,
+      isError,
+      recovered
+    })
 
     if (isError) {
       if (recovered) {
@@ -848,17 +848,6 @@ function reduceAgentEvent(
         removeRetryErrorItems(edit(), event.runId, event.message)
       } else {
         nextId = applyAssistantMessageError(edit(), event, textBlockIds, nextId)
-      }
-    } else if (textIds.length === 0) {
-      const finalMessage = extractTextFromMessage(event.message)
-      if (isDisplayableAssistantText(finalMessage)) {
-        edit().push({
-          id: createBlockId('assistant', 0, nextId),
-          role: 'assistant',
-          content: finalMessage,
-          ...createdAtField(event.createdAt)
-        })
-        nextId += 1
       }
     }
 

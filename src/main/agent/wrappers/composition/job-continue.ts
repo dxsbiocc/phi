@@ -1,3 +1,9 @@
+import {
+  checkContinuationBudget,
+  MAX_AUTOMATIC_CONTINUATIONS,
+  MAX_CONSECUTIVE_FAILURE_CONTINUATIONS,
+  type ContinuationLimitReason
+} from '../../agents/continuation-policy'
 import { restoreResearchQc } from './research-qc'
 import type {
   WrapperRunEndState,
@@ -13,27 +19,25 @@ import { isResearchQcGated, researchQcSummaryLine } from '../../../../shared/wra
  * plumbing that actually submits the prompt lives in the main process.
  */
 
-/**
- * How many times in a row Phi may wake one conversation on its own before a real
- * user message is needed. An agent that keeps starting a run whenever it is woken
- * would otherwise loop for as long as runs keep ending.
- */
-export const MAX_AUTOMATIC_CONTINUATIONS = 5
+export { MAX_AUTOMATIC_CONTINUATIONS, MAX_CONSECUTIVE_FAILURE_CONTINUATIONS }
 
 export type ContinueDecision =
-  { continue: true } | { continue: false; reason: 'disabled' | 'cancelled' | 'limit' }
+  | { continue: true }
+  | { continue: false; reason: 'disabled' | 'cancelled' | ContinuationLimitReason }
 
 export function shouldContinueConversation(input: {
   run: WrapperRun
   state: WrapperRunEndState
   /** Automatic wake-ups since the user last wrote in this conversation. */
   automaticCount: number
+  /** Consecutive failure wake-ups since the last success or user message. */
+  consecutiveFailureCount?: number
 }): ContinueDecision {
   if (input.run.continueWhenDone === false) return { continue: false, reason: 'disabled' }
   // A cancel is the user's own doing; there is nothing new for the agent to react to.
   if (input.state === 'cancelled') return { continue: false, reason: 'cancelled' }
-  if (input.automaticCount >= MAX_AUTOMATIC_CONTINUATIONS)
-    return { continue: false, reason: 'limit' }
+  const budget = checkContinuationBudget(input.automaticCount, input.consecutiveFailureCount)
+  if (!budget.allowed) return { continue: false, reason: budget.reason }
   return { continue: true }
 }
 

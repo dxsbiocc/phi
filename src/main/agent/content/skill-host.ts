@@ -10,6 +10,7 @@ import { collectArtifacts, type ReadArtifactOk } from './artifacts'
 import type { ScriptTool, ValidatedSkill } from './skill'
 import type { EnvironmentBuilds } from './environment-builds'
 import { ensureEnvironmentReady, isBuilding, type ConfirmBuildRequest } from './environment-gate'
+import { validateSkillRunTimeoutMs } from './skill-run'
 import {
   EnvironmentNotReadyError,
   describeEnvironment,
@@ -44,12 +45,22 @@ export interface PresentArtifactsRequest {
   envId: string
 }
 
+export interface SkillHostRunOptions {
+  signal?: AbortSignal
+  /** Bounds the machine script execution stage only; never cuts off environment confirmation. */
+  timeoutMs?: number
+}
+
 export interface SkillHost {
   scriptTools(params: unknown): Promise<{ tools: ScriptToolDescriptor[]; problems: string[] }>
-  run(params: unknown): Promise<SkillRunResult | SkillNotReady>
-  scriptTool(params: unknown): Promise<ScriptToolResult>
+  run(params: unknown, options?: SkillHostRunOptions): Promise<SkillRunResult | SkillNotReady>
+  scriptTool(
+    params: unknown,
+    options?: Pick<SkillHostRunOptions, 'signal'>
+  ): Promise<ScriptToolResult>
   cancel(params: unknown): void
   approvalFor(toolName: string, input: unknown): 'exec' | 'read' | 'write' | undefined
+  listToolClassifications(cwd?: string): Record<string, 'exec' | 'read' | 'write'>
 }
 
 interface RememberedTool {
@@ -68,6 +79,22 @@ type EnvironmentGate =
   | { action: 'notReady'; notReady: SkillNotReady['notReady']; warnings: string[] }
   | { action: 'aborted'; envId: string; warnings: string[] }
 
+const MAX_CANCELLED_REQUEST_IDS = 512
+const DEFAULT_POST_STEP_TIMEOUT_MS = 60_000
+
+const APPROVAL_SEVERITY: Readonly<Record<'read' | 'write' | 'exec', number>> = {
+  read: 1,
+  write: 2,
+  exec: 3
+}
+
+function stricterApproval(
+  a: 'read' | 'write' | 'exec',
+  b: 'read' | 'write' | 'exec'
+): 'read' | 'write' | 'exec' {
+  return APPROVAL_SEVERITY[a] >= APPROVAL_SEVERITY[b] ? a : b
+}
+
 /**
  * Main-process handlers for `skills.*`. A missing environment is not replaced by the host.
  * With a `runtimeSessionId`, the user can confirm a build; otherwise the call stays not-ready.
@@ -80,6 +107,7 @@ export function createSkillHost({
   builds,
   confirmBuild,
   presentArtifacts,
+  presentArtifactsTimeoutMs = DEFAULT_POST_STEP_TIMEOUT_MS,
   agentDir
 }: {
   runtimeRoot?: string
@@ -89,19 +117,24 @@ export function createSkillHost({
   builds?: EnvironmentBuilds
   confirmBuild?: (request: ConfirmBuildRequest) => Promise<boolean>
   presentArtifacts?: (request: PresentArtifactsRequest) => Promise<void> | void
+  /** Bounds the post-execution artifact presentation machine step; never cuts off confirmBuild. */
+  presentArtifactsTimeoutMs?: number
   /** Phi agent directory override used by tests and isolated runtime instances. */
   agentDir?: string
 }): SkillHost {
+  const validatedPostStepTimeoutMs = validatePostStepTimeoutMs(presentArtifactsTimeoutMs)
   const remembered = new Map<string, RememberedTool>()
+  const rememberedByCwd = new Map<string, Map<string, RememberedTool>>()
   const runs = new Map<string, AbortController>()
   const cancelled = new Set<string>()
 
   function begin(requestId: string): AbortController {
+    if (runs.has(requestId)) {
+      throw new Error(`Duplicate active skill request: ${requestId}`)
+    }
     const controller = new AbortController()
     if (cancelled.delete(requestId)) controller.abort()
-    const previous = runs.get(requestId)
     runs.set(requestId, controller)
-    previous?.abort()
     return controller
   }
 
@@ -216,10 +249,12 @@ export function createSkillHost({
   return {
     async scriptTools(params) {
       const cwd = requireString(requireRecord(params), 'cwd')
+      const cwdKey = resolve(cwd)
       const dirs = await listSkillDirs(cwd)
       const tools: ScriptToolDescriptor[] = []
       const problems: string[] = []
       const seenNames = new Set<string>()
+      const cwdRemembered = new Map<string, RememberedTool>()
 
       for (const dir of dirs) {
         const plugin = owningPlugin(dir, cwd)
@@ -261,18 +296,21 @@ export function createSkillHost({
             skill: skill.name,
             approval: tool.approval
           })
-          remembered.set(tool.name, {
+          const rememberedEntry: RememberedTool = {
             skill,
             tool,
             ...(plugin ? { pluginId: plugin.id } : {})
-          })
+          }
+          cwdRemembered.set(tool.name, rememberedEntry)
+          remembered.set(tool.name, rememberedEntry)
         }
       }
 
+      rememberedByCwd.set(cwdKey, cwdRemembered)
       return { tools, problems }
     },
 
-    async run(params) {
+    async run(params, options) {
       const record = requireRecord(params)
       const requestId = requireString(record, 'requestId')
       const cwd = requireString(record, 'cwd')
@@ -284,11 +322,18 @@ export function createSkillHost({
       const runtimeSessionId = optionalSessionId(record)
       const allowedSkills = optionalStringArray(record, 'allowedSkills')
       const requestedPluginId = optionalString(record, 'pluginId')
+      if (options?.timeoutMs !== undefined) validateSkillRunTimeoutMs(options.timeoutMs)
+      if (options?.signal?.aborted) {
+        cancelled.delete(requestId)
+        return abortedRun('', [])
+      }
       const resolved = await resolveSkill(cwd, skillName, allowedSkills, requestedPluginId)
       const skill = resolved.skill
       const pluginId = resolved.pluginId ?? requestedPluginId
       const controller = begin(requestId)
+      const unlinkSignal = linkAbortSignal(controller, options?.signal)
       try {
+        if (controller.signal.aborted) return abortedRun('', [])
         const gate = await gateEnvironment({
           skill,
           projectDir: cwd,
@@ -299,6 +344,7 @@ export function createSkillHost({
         })
         if (gate.action === 'aborted') return abortedRun(gate.envId, gate.warnings)
         if (gate.action === 'notReady') return { notReady: gate.notReady }
+        if (controller.signal.aborted) return abortedRun('', gate.warnings)
         return await runSkillScript({
           root: runtimeRoot,
           projectDir: cwd,
@@ -311,6 +357,7 @@ export function createSkillHost({
           ...(agentDir !== undefined ? { agentDir } : {}),
           ...(environmentsDir ? { environmentsDir } : {}),
           ...(platform ? { platform } : {}),
+          ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
           signal: controller.signal
         })
       } catch (error) {
@@ -328,24 +375,31 @@ export function createSkillHost({
         }
         throw error
       } finally {
+        unlinkSignal()
         end(requestId, controller)
       }
     },
 
-    async scriptTool(params) {
+    async scriptTool(params, options) {
       const record = requireRecord(params)
       const requestId = requireString(record, 'requestId')
       const cwd = requireString(record, 'cwd')
       const toolName = requireString(record, 'tool')
       if (!Object.hasOwn(record, 'args')) throw new Error('args is required')
-      const entry = remembered.get(toolName)
+      const entry = rememberedByCwd.get(resolve(cwd))?.get(toolName) ?? remembered.get(toolName)
       if (!entry) throw new Error(`unknown script tool '${toolName}'`)
       const sessionEnvironment = optionalString(record, 'sessionEnvironment')
       const pluginId = entry.pluginId ?? optionalString(record, 'pluginId')
       const runtimeSessionId = optionalSessionId(record)
       const toolCallId = optionalString(record, 'toolCallId')
+      if (options?.signal?.aborted) {
+        cancelled.delete(requestId)
+        return { ok: false, error: 'aborted', warnings: [] }
+      }
       const controller = begin(requestId)
+      const unlinkSignal = linkAbortSignal(controller, options?.signal)
       try {
+        if (controller.signal.aborted) return { ok: false, error: 'aborted', warnings: [] }
         const gate = await gateEnvironment({
           skill: entry.skill,
           projectDir: cwd,
@@ -365,6 +419,9 @@ export function createSkillHost({
             warnings: gate.warnings
           }
         }
+        if (controller.signal.aborted) {
+          return { ok: false, error: 'aborted', warnings: gate.warnings }
+        }
         const result = await runScriptTool({
           root: runtimeRoot,
           projectDir: cwd,
@@ -380,21 +437,20 @@ export function createSkillHost({
         })
         if (!result.ok) return result
         const collected = collectArtifacts(cwd, result.output)
-        const presentWarnings: string[] = []
-        if (collected.artifacts.length > 0 && runtimeSessionId && toolCallId && presentArtifacts) {
-          try {
-            await presentArtifacts({
-              runtimeSessionId,
-              toolCallId,
-              artifacts: collected.artifacts,
-              envId: result.envId
-            })
-          } catch (error) {
-            // Artifact contract § 3: presentation problems are warnings; the call succeeded.
-            const message = errorMessage(error)
-            presentWarnings.push(`artifacts were not presented: ${message}`)
-          }
-        }
+        const presentWarnings =
+          collected.artifacts.length > 0 && runtimeSessionId && toolCallId && presentArtifacts
+            ? await presentCollectedArtifacts({
+                presentArtifacts,
+                timeoutMs: validatedPostStepTimeoutMs,
+                signal: controller.signal,
+                request: {
+                  runtimeSessionId,
+                  toolCallId,
+                  artifacts: collected.artifacts,
+                  envId: result.envId
+                }
+              })
+            : []
         return {
           ok: true,
           output: result.output,
@@ -407,6 +463,7 @@ export function createSkillHost({
           }))
         }
       } finally {
+        unlinkSignal()
         end(requestId, controller)
       }
     },
@@ -418,15 +475,144 @@ export function createSkillHost({
         controller.abort()
         return
       }
+      cancelled.delete(requestId)
       cancelled.add(requestId)
+      if (cancelled.size > MAX_CANCELLED_REQUEST_IDS) {
+        const oldest = cancelled.values().next().value
+        if (oldest !== undefined) cancelled.delete(oldest)
+      }
     },
 
     approvalFor(toolName, input) {
       if (toolName === 'skill_run') return 'exec'
+      let strictest: 'exec' | 'read' | 'write' | undefined
+      for (const cwdTools of rememberedByCwd.values()) {
+        const entry = cwdTools.get(toolName)
+        if (!entry) continue
+        const next = scriptToolApproval(entry.tool, input)
+        strictest = strictest ? stricterApproval(strictest, next) : next
+      }
+      if (strictest !== undefined) return strictest
       const entry = remembered.get(toolName)
       if (!entry) return undefined
       return scriptToolApproval(entry.tool, input)
+    },
+
+    listToolClassifications(cwd) {
+      const classifications: Record<string, 'exec' | 'read' | 'write'> = { skill_run: 'exec' }
+      if (cwd) {
+        const cwdTools = rememberedByCwd.get(resolve(cwd))
+        if (cwdTools) {
+          for (const [toolName, entry] of cwdTools) {
+            classifications[toolName] = scriptToolApproval(entry.tool, {})
+          }
+          return classifications
+        }
+      }
+      for (const cwdTools of rememberedByCwd.values()) {
+        for (const [toolName, entry] of cwdTools) {
+          const next = scriptToolApproval(entry.tool, {})
+          const existing = classifications[toolName]
+          classifications[toolName] = existing ? stricterApproval(existing, next) : next
+        }
+      }
+      return classifications
     }
+  }
+}
+
+async function presentCollectedArtifacts(input: {
+  presentArtifacts: (request: PresentArtifactsRequest) => Promise<void> | void
+  timeoutMs: number
+  signal: AbortSignal
+  request: PresentArtifactsRequest
+}): Promise<string[]> {
+  if (input.signal.aborted) {
+    return ['artifacts were not presented: aborted']
+  }
+  try {
+    await runBoundedPostStep(input.timeoutMs, input.signal, 'presenting skill artifacts', () =>
+      Promise.resolve(input.presentArtifacts(input.request))
+    )
+    return []
+  } catch (error) {
+    if (input.signal.aborted) {
+      return ['artifacts were not presented: aborted']
+    }
+    // Artifact contract § 3: presentation problems are warnings; the call succeeded.
+    const message = errorMessage(error)
+    return [`artifacts were not presented: ${message}`]
+  }
+}
+
+function validatePostStepTimeoutMs(timeoutMs: number): number {
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    throw new RangeError(
+      `presentArtifactsTimeoutMs must be a positive finite number, got ${String(timeoutMs)}`
+    )
+  }
+  return timeoutMs
+}
+
+function runBoundedPostStep<T>(
+  timeoutMs: number,
+  signal: AbortSignal,
+  label: string,
+  operation: () => Promise<T>
+): Promise<T> {
+  if (signal.aborted) {
+    const error = new Error(`Aborted while ${label}`)
+    error.name = 'AbortError'
+    return Promise.reject(error)
+  }
+  return new Promise<T>((resolve, reject) => {
+    let settled = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const cleanup = (): void => {
+      if (timer !== undefined) {
+        clearTimeout(timer)
+        timer = undefined
+      }
+      signal.removeEventListener('abort', onAbort)
+    }
+    const finishResolve = (value: T): void => {
+      if (settled) return
+      settled = true
+      cleanup()
+      resolve(value)
+    }
+    const finishReject = (error: unknown): void => {
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(error)
+    }
+    const onAbort = (): void => {
+      const error = new Error(`Aborted while ${label}`)
+      error.name = 'AbortError'
+      finishReject(error)
+    }
+    timer = setTimeout(() => {
+      finishReject(new Error(`Timed out after ${timeoutMs}ms while ${label}`))
+    }, timeoutMs)
+    timer.unref?.()
+    signal.addEventListener('abort', onAbort, { once: true })
+    Promise.resolve().then(operation).then(finishResolve, finishReject)
+  })
+}
+
+function linkAbortSignal(controller: AbortController, signal: AbortSignal | undefined): () => void {
+  if (!signal) return () => undefined
+  if (signal.aborted) {
+    controller.abort(signal.reason)
+    return () => undefined
+  }
+  const onAbort = (): void => {
+    controller.abort(signal.reason)
+  }
+  signal.addEventListener('abort', onAbort, { once: true })
+  return () => {
+    signal.removeEventListener('abort', onAbort)
   }
 }
 

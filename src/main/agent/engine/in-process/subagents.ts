@@ -3,9 +3,8 @@ import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { SessionManager, Settings, type CreateAgentSessionResult } from '@oh-my-pi/pi-coding-agent'
 import {
-  createEnvironmentBindingExtension,
-  createProcessOwnershipExtension,
   createSpecialistExtensions,
+  installProcessOwnershipToolWrapper,
   type PhiExtensionConfig,
   type PhiExtensionEnvironmentBinding
 } from '../phi-extension'
@@ -16,9 +15,22 @@ import { type PhiAgentDefinition } from '../../agents/definition'
 import { selectAgentModel } from '../../agents/model-selection'
 import { controlAgentRun } from '../../agents/run-control'
 import { agentRunDisplayName, type AgentRunSnapshot } from '../../agents/registry'
+import type { WriteLeaseStore } from '../../agents/write-leases'
 import { type AgentSessionLike } from '../../agents/runner'
 import { filterAgentDeclaredToolsForRole, resolveAgentTools } from '../../agents/tool-resolution'
-import { isSystemReadOnlyPlanAgent } from '../../../../shared/planRunTypes'
+import {
+  isIsolatedAuditComputeAgent,
+  isSystemReadOnlyPlanAgent
+} from '../../../../shared/planRunTypes'
+import {
+  buildAuditScratchEnv,
+  captureWorkspaceDriftSnapshot,
+  createAuditScratchDir,
+  createAuditScratchGuardExtension,
+  detectWorkspaceDrift,
+  recordAuditBoundaryDiagnostic,
+  type WorkspaceDriftReport
+} from './audit-scratch-guard'
 import { createPlanStepCapabilityGuardExtension } from './plan-step-capability-guard'
 import { PlanHostBlockedError, type PlanCapabilityBlock } from '../../agents/plan-host-block'
 import { installSpecialistToolCallExtensions } from './specialist-tool-call-extensions'
@@ -59,6 +71,7 @@ import type { RuntimeThinkingLevel } from './state'
 import { createSessionModelAvailability } from './session-model-availability'
 import { injectNativeToolAbortSignal } from './native-tool-abort'
 import { terminateOwnedBackgroundProcesses } from './process-cleanup'
+import { recordSessionDeclaredToolClassifications } from './tool-policy-store'
 import { cancelPendingToolApprovals, phiToolFunctions } from './tool-support'
 
 /**
@@ -150,6 +163,7 @@ export async function createPhiAgentSession(
     projectBound: boolean
     executionHost?: 'local' | 'ssh'
     agentRunId?: string
+    writeLeases?: WriteLeaseStore
     signal?: AbortSignal
     planStep?: true
     parentEnvironmentBinding?: PhiExtensionEnvironmentBinding
@@ -165,20 +179,33 @@ export async function createPhiAgentSession(
   const runtimeDefinition = definition
   const sessionCwd = cwd
   const isPlanStep = runtimeDefinition.name === 'PlanStep'
+  const isIsolatedAudit = isIsolatedAuditComputeAgent(runtimeDefinition.name)
   const canExecuteArbitraryTools = !isSystemReadOnlyPlanAgent(runtimeDefinition.name)
-  // Restricted roles never bind or create environments or receive executable
-  // skill tools. Their read-only boundary is enforced even for changed definitions.
+  // Remote Kernel SSH sessions execute subagents.ts directly on the remote SSH host,
+  // so createAuditScratchDir creates /tmp/phi-audit-runs/<agentRunId> directly on the remote host.
+  const auditScratchDir = isIsolatedAudit ? createAuditScratchDir(deps.agentRunId) : undefined
+  const preAuditWorkspaceSnapshot = auditScratchDir
+    ? captureWorkspaceDriftSnapshot(sessionCwd)
+    : undefined
+  // PlanInspect never binds environments. ScientificAudit inherits the parent's
+  // read-only environment binding so verification scripts can use the same Python/R
+  // packages while keeping the project workspace strictly read-only.
   const binding = canExecuteArbitraryTools
     ? await resolveSpecialistEnvironmentBinding(
         runtimeDefinition,
         deps,
         deps.parentEnvironmentBinding
       )
-    : undefined
+    : isIsolatedAudit
+      ? deps.parentEnvironmentBinding
+      : undefined
   let liveBinding: PhiExtensionEnvironmentBinding | undefined = binding
     ? {
         ref: binding.ref,
-        variables: { ...binding.variables },
+        variables: {
+          ...binding.variables,
+          ...(auditScratchDir ? buildAuditScratchEnv(auditScratchDir) : {})
+        },
         ...(binding.pluginId ? { pluginId: binding.pluginId } : {})
       }
     : undefined
@@ -195,7 +222,10 @@ export async function createPhiAgentSession(
     sessionId,
     ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {}),
     useBrowserTextVault: false,
-    ...(liveBinding ? { environmentBinding: liveBinding } : {}),
+    // Environment binding + process ownership + audit scratch env are composed
+    // at tool execution time via installProcessOwnershipToolWrapper so
+    // beforeToolCall never pollutes OMP assistant history.
+    ...(auditScratchDir ? { extraAllowedWriteRoots: [auditScratchDir] } : {}),
     phiAgents: []
   }
   const extensionHost = createInProcessExtensionHost({
@@ -203,12 +233,14 @@ export async function createPhiAgentSession(
     planModeActive: () => deps.parent()?.session.getPlanModeState()?.enabled === true,
     environmentBinding: () => liveBinding
   })
-  // Order matters: guards and approval see the model input; process ownership
-  // composes with the live environment binding last so its rewrite is the input that executes.
+  // Guards and approval run via tool_call hooks against the clean model input;
+  // process ownership, active environmentBinding, and audit scratch env are
+  // applied non-mutatingly at tool execution time via installProcessOwnershipToolWrapper.
   let lastPlanCapabilityBlock: PlanCapabilityBlock | undefined
   let unresolvedLoopBlock: PlanCapabilityBlock | undefined
   const toolCallFactories = [
     ...createSpecialistExtensions(extensionConfig, extensionHost, {
+      ...(deps.writeLeases ? { writeLeases: deps.writeLeases } : {}),
       ...(deps.planStep === true
         ? {
             onHardBlockChange: (block) => {
@@ -219,13 +251,6 @@ export async function createPhiAgentSession(
           }
         : {})
     }),
-    ...(!liveBinding && isPlanStep && canExecuteArbitraryTools
-      ? [createEnvironmentBindingExtension(extensionHost)]
-      : []),
-    createProcessOwnershipExtension(
-      { sessionId, ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {}) },
-      { environmentBinding: extensionHost }
-    ),
     ...(capabilityRegistrar ? [capabilityRegistrar.extension] : [])
   ]
   const skillHost: {
@@ -356,6 +381,7 @@ export async function createPhiAgentSession(
               ],
               installSignal
             )
+            recordSessionDeclaredToolClassifications(sessionId, nextScriptTools)
           }
         }
       })
@@ -413,6 +439,7 @@ export async function createPhiAgentSession(
         skillHost
       )
   for (const tool of attachedScriptTools) availableTools.set(tool.name, tool)
+  recordSessionDeclaredToolClassifications(sessionId, attachedScriptTools)
   if (liveBinding && !isPlanStep && canExecuteArbitraryTools) {
     const envRequest = buildEnvRequestTool(requestHost, {
       runtimeSessionId: sessionId,
@@ -445,6 +472,7 @@ export async function createPhiAgentSession(
     declaredTools,
     availableTools
   )
+  recordSessionDeclaredToolClassifications(sessionId, phiCustomTools)
   const customTools = phiCustomTools.map(toOmpCustomTool)
   const parentSession = deps.parent()?.session
   const modelPolicy = createSessionModelAvailability(ctx.modelRegistry, agentDir)
@@ -500,11 +528,17 @@ export async function createPhiAgentSession(
     ...(loader ? { resourceLoader: loader } : { contextFiles: [] }),
     ...(skills ? { skills } : {}),
     systemPrompt: (defaultPrompt) =>
-      buildPhiSpecialistSystemPrompt(defaultPrompt, runtimeDefinition.systemPrompt, {
-        ...(runtimeDefinition.invocation === 'host'
-          ? {}
-          : { reportProtocol: AGENT_REPORT_PROTOCOL })
-      }),
+      buildPhiSpecialistSystemPrompt(
+        defaultPrompt,
+        auditScratchDir
+          ? `${runtimeDefinition.systemPrompt}\n\n# Isolated Audit Scratch Directory\nYour isolated writable scratch directory for verification scripts and recomputed outputs is \`${auditScratchDir}\` (\`$PHI_AUDIT_SCRATCH_DIR\`). You may write and execute Python/R/shell verification scripts there to empirically verify numbers, statistics, and binary files (.h5ad, .rds, .bam, .parquet). Never modify, overwrite, or delete any file in the project workspace (\`${sessionCwd}\`).`
+          : runtimeDefinition.systemPrompt,
+        {
+          ...(runtimeDefinition.invocation === 'host'
+            ? {}
+            : { reportProtocol: AGENT_REPORT_PROTOCOL })
+        }
+      ),
     ...(customTools.length > 0 ? { customTools } : {}),
     toolNames,
     restrictToolNames: true,
@@ -515,12 +549,23 @@ export async function createPhiAgentSession(
   })
   childSessionRef.current = result.session
   applyCustomToolConcurrency(result.session, phiCustomTools)
+  installProcessOwnershipToolWrapper(
+    result.session,
+    { sessionId, ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {}) },
+    {
+      environmentBinding: extensionHost,
+      ...(auditScratchDir && !liveBinding
+        ? { extraEnv: buildAuditScratchEnv(auditScratchDir) }
+        : {})
+    }
+  )
 
   injectNativeToolAbortSignal(
     result.session,
     deps.signal,
     attachedScriptTools.map((tool) => tool.name)
   )
+  let auditWriteEditBlockedCount = 0
   // The installer disposes the session and rethrows when the guards cannot be installed.
   try {
     const registeredToolNames = canExecuteArbitraryTools
@@ -533,10 +578,23 @@ export async function createPhiAgentSession(
       canExecuteArbitraryTools
         ? []
         : [
+            ...(auditScratchDir
+              ? [
+                  createAuditScratchGuardExtension({
+                    scratchDir: auditScratchDir,
+                    cwd: sessionCwd,
+                    injectBashEnv: false,
+                    agentRunId: deps.agentRunId,
+                    onBlocked: (count) => {
+                      auditWriteEditBlockedCount = count
+                    }
+                  })
+                ]
+              : []),
             createPlanStepCapabilityGuardExtension(
               new Set(declaredTools.filter((name) => registeredToolNames?.has(name))),
               (block) => {
-                lastPlanCapabilityBlock = block
+                if (deps.planStep === true) lastPlanCapabilityBlock = block
               }
             )
           ]
@@ -565,11 +623,53 @@ export async function createPhiAgentSession(
     })
   }
   const adapted = adaptOmpSessionEvents(result.session)
+  let auditWorkspaceDrift: WorkspaceDriftReport | undefined
+  let auditWorkspaceDisposed = false
+  let auditWorkspaceDriftWarned = false
+  const evaluateAuditWorkspaceDrift = (freeze = false): WorkspaceDriftReport | undefined => {
+    if (!preAuditWorkspaceSnapshot) return undefined
+    if (auditWorkspaceDisposed && auditWorkspaceDrift) return auditWorkspaceDrift
+    const report = detectWorkspaceDrift(preAuditWorkspaceSnapshot, sessionCwd)
+    auditWorkspaceDrift = report
+    if (freeze) auditWorkspaceDisposed = true
+    return report
+  }
   // The only source of this fact is the synchronous host guard, never the tool's
   // result text. Expose it to the runner without adding an RPC or report schema.
   const scopedSession = Object.assign(adapted, {
-    getUnresolvedPlanHostBlock: () => lastPlanCapabilityBlock ?? unresolvedLoopBlock
+    getUnresolvedPlanHostBlock: () => lastPlanCapabilityBlock ?? unresolvedLoopBlock,
+    getAuditWorkspaceDrift: () => evaluateAuditWorkspaceDrift(false)
   })
+  if (preAuditWorkspaceSnapshot) {
+    let auditDiagnosticRecorded = false
+    const disposeBeforeDrift = adapted.dispose.bind(adapted)
+    adapted.dispose = async (): Promise<void> => {
+      try {
+        const drift = evaluateAuditWorkspaceDrift(true)
+        if (!auditDiagnosticRecorded && auditScratchDir) {
+          auditDiagnosticRecorded = true
+          recordAuditBoundaryDiagnostic({
+            ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {}),
+            writeEditBlockedCount: auditWriteEditBlockedCount,
+            scratchDir: auditScratchDir,
+            workspaceDriftDetected: Boolean(drift?.drifted)
+          })
+        }
+        if (drift?.drifted && !auditWorkspaceDriftWarned) {
+          auditWorkspaceDriftWarned = true
+          const sample = [...drift.added, ...drift.modified, ...drift.removed].slice(0, 5)
+          console.warn(
+            `[ScientificAudit] Detected workspace drift in ${sessionCwd} ` +
+              `(added=${drift.added.length}, modified=${drift.modified.length}, removed=${drift.removed.length}` +
+              `${drift.truncated ? ', truncated=true' : ''}): ${sample.join(', ')}`
+          )
+        }
+      } catch {
+        // Best-effort drift check; never fail session disposal.
+      }
+      await disposeBeforeDrift()
+    }
+  }
   if (unbindSubagentModelAccess) {
     const disposeAdapted = adapted.dispose.bind(adapted)
     adapted.dispose = async (): Promise<void> => {
@@ -581,7 +681,9 @@ export async function createPhiAgentSession(
   if (deps.signal && deps.agentRunId) {
     const runId = deps.agentRunId
     const onAbort = (): void => {
-      void cleanupSpecialistRunResources(sessionId, runId)
+      cancelPendingToolApprovals({ sessionId, agentRunId: runId, reason: 'Agent run stopped' })
+      const cleanup = cleanupSpecialistRunResources(sessionId, runId)
+      sessions.get(sessionId)?.agentRuns?.trackCleanup(runId, cleanup)
     }
     if (deps.signal.aborted) onAbort()
     else deps.signal.addEventListener('abort', onAbort, { once: true })

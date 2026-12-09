@@ -3,9 +3,9 @@ import { sessionStateKeyFromAgentEvent } from '../../../stores/sessionStore'
 import type { AgentEventSummary } from '../../../types'
 import { isPlainToolOutputUpdate } from './plainToolOutputUpdate'
 
-export const DEFAULT_AGENT_EVENT_BATCH_WINDOW_MS = 32
+export const DEFAULT_AGENT_EVENT_BATCH_WINDOW_MS = 100
 
-type CoalesceKind = 'text_delta' | 'thinking_delta' | 'tool_update'
+type CoalesceKind = 'text_delta' | 'thinking_delta' | 'toolcall_delta' | 'tool_update'
 
 interface QueuedDeltaEntry {
   event: AgentEventSummary
@@ -49,6 +49,14 @@ function coalesceKindOf(event: AgentEventSummary): CoalesceKind | null {
     ) {
       return ame.type
     }
+    if (
+      ame?.type === 'toolcall_delta' &&
+      (typeof ame.delta === 'string' ||
+        typeof ame.receivedBytes === 'number' ||
+        typeof ame.previewHead === 'string')
+    ) {
+      return 'toolcall_delta'
+    }
     return null
   }
 
@@ -69,6 +77,10 @@ function slotKeyFor(sessionKey: string, kind: CoalesceKind, event: AgentEventSum
     return `${sessionKey}\0tool\0${event.toolCallId ?? ''}`
   }
   const contentIndex = event.assistantMessageEvent?.contentIndex ?? 0
+  if (kind === 'toolcall_delta') {
+    const toolCallId = event.assistantMessageEvent?.toolCallId ?? ''
+    return `${sessionKey}\0toolcall_delta\0${contentIndex}\0${toolCallId}`
+  }
   return `${sessionKey}\0${kind}\0${contentIndex}`
 }
 
@@ -88,6 +100,26 @@ function mergeDeltaEvent(
       ...existing.assistantMessageEvent,
       ...incoming.assistantMessageEvent,
       delta: `${prevDelta}${nextDelta}`
+    }
+  }
+}
+
+function mergeToolCallDeltaEvent(
+  existing: AgentEventSummary,
+  incoming: AgentEventSummary
+): AgentEventSummary {
+  const prevAme = existing.assistantMessageEvent ?? {}
+  const nextAme = incoming.assistantMessageEvent ?? {}
+  return {
+    ...existing,
+    assistantMessageEvent: {
+      ...prevAme,
+      ...nextAme,
+      toolCallId: nextAme.toolCallId ?? prevAme.toolCallId,
+      toolName: nextAme.toolName ?? prevAme.toolName,
+      receivedBytes: nextAme.receivedBytes ?? prevAme.receivedBytes,
+      previewHead: nextAme.previewHead ?? prevAme.previewHead,
+      delta: ''
     }
   }
 }
@@ -140,6 +172,11 @@ function coalesceIntoQueue(
     return false
   }
 
+  if (kind === 'toolcall_delta') {
+    existing.event = mergeToolCallDeltaEvent(existing.event, event)
+    return false
+  }
+
   // Plain tool_execution_update carries cumulative partial output. Replace the buffered event
   // when the newer update has non-empty text (or when the buffered one also had no text).
   const incomingText = extractToolText(event.partialResult)
@@ -152,8 +189,9 @@ function coalesceIntoQueue(
 
 /**
  * Coalesces high-frequency streaming agent events (`text_delta`, `thinking_delta`,
- * and plain `tool_execution_update`) per session within a short frame window while
- * flushing synchronously before any non-delta lifecycle/boundary event.
+ * `toolcall_delta`, and plain `tool_execution_update`) per session within a short frame
+ * window (<= 10Hz by default) while flushing synchronously before any non-delta
+ * lifecycle/boundary event.
  */
 export function createAgentEventBatcher(options: AgentEventBatcherOptions): AgentEventBatcher {
   const windowMs = options.windowMs ?? DEFAULT_AGENT_EVENT_BATCH_WINDOW_MS

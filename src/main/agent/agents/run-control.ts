@@ -33,7 +33,7 @@ export async function controlAgentRun(
   if (!registry) throw new Error(`Run ${runId} is no longer running.`)
 
   if (action === 'steer') {
-    await registry.steer(runId, message as string)
+    await registry.steer(runId, message as string, 'user')
     return { ok: true }
   }
 

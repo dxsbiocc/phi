@@ -58,14 +58,11 @@ const dummyExtensionHost: PhiExtensionHost = {
   hostEnvironment: () => ({})
 }
 
-function buildDiscoverableTools(): PhiTool[] {
+function buildElevatedFirstClassTools(): PhiTool[] {
   return [
     buildEnvDiagnoseTool(noRequest, { runtimeSessionId: 'sess-1' }),
     buildEnvBuildTool(noRequest, { runtimeSessionId: 'sess-1' }),
     buildEnvSetupWslTool(noRequest, { runtimeSessionId: 'sess-1' }),
-    ...buildCapabilityTools(noRequest, { runtimeSessionId: 'sess-1' }).filter(
-      (tool) => tool.name === 'find_skills'
-    ),
     buildProjectLearnTool(async () => ({ stored: 1 }))
   ]
 }
@@ -93,49 +90,31 @@ function catalogEntryBytes(tool: PhiTool): number {
   return Buffer.byteLength(`- xd://${tool.name} — ${capped}\n`, 'utf8')
 }
 
-test('secondary remediation, external skill fallback, and learn tools declare loadMode discoverable through toOmpCustomTool', () => {
-  const tools = buildDiscoverableTools()
+test('environment remediation and learn tools declare loadMode essential through toOmpCustomTool (first-class parity)', () => {
+  const tools = buildElevatedFirstClassTools()
   assert.deepEqual(
     tools.map((tool) => tool.name),
-    ['env_diagnose', 'env_build', 'env_setup_wsl', 'find_skills', 'learn']
+    ['env_diagnose', 'env_build', 'env_setup_wsl', 'learn']
   )
 
   for (const tool of tools) {
     assert.equal(tool.site, 'host', `${tool.name} must remain host-executed`)
     assert.equal(tool.approval, 'read', `${tool.name} must preserve its approval mode`)
-    assert.equal(tool.loadMode, 'discoverable', `${tool.name} PhiTool must be discoverable`)
+    assert.equal(tool.loadMode, 'essential', `${tool.name} PhiTool must be essential`)
     const adapted = toOmpCustomTool(tool)
-    assert.equal(
-      adapted.loadMode,
-      'discoverable',
-      `${tool.name} adapted CustomTool must be discoverable`
-    )
+    assert.equal(adapted.loadMode, 'essential', `${tool.name} adapted CustomTool must be essential`)
     assert.equal(adapted.name, tool.name)
     assert.equal(adapted.description, tool.description)
     assert.deepEqual(adapted.parameters, tool.parameters)
   }
 })
 
-test('demoting the 5 secondary tools removes > 2,000 bytes of per-turn top-level tool schemas', () => {
-  const tools = buildDiscoverableTools()
+test('first-class environment and learn tools keep compact wire schemas', () => {
+  const tools = buildElevatedFirstClassTools()
   const totalBytes = tools.reduce((sum, tool) => sum + wireSchemaBytes(tool), 0)
-  const nonWindowsBytes = tools
-    .filter((tool) => tool.name !== 'env_setup_wsl')
-    .reduce((sum, tool) => sum + wireSchemaBytes(tool), 0)
   const totalCatalogBytes = tools.reduce((sum, tool) => sum + catalogEntryBytes(tool), 0)
-
-  assert.ok(
-    totalBytes > 2000,
-    `expected > 2,000 top-level schema bytes removed across 5 tools, got ${totalBytes}`
-  )
-  assert.ok(
-    nonWindowsBytes > 1800,
-    `expected > 1,800 top-level schema bytes removed across 4 non-Windows tools, got ${nonWindowsBytes}`
-  )
-  assert.ok(
-    totalBytes - totalCatalogBytes > 1500,
-    `expected substantial net savings over compact xd:// catalog lines, got ${totalBytes - totalCatalogBytes}`
-  )
+  assert.ok(totalBytes > 0 && totalBytes < 8000, `expected bounded schema bytes, got ${totalBytes}`)
+  assert.ok(totalCatalogBytes > 0)
 })
 
 test('core research, capability, execution, delivery, interaction, and browser tools remain strictly essential', () => {
@@ -171,6 +150,8 @@ test('core research, capability, execution, delivery, interaction, and browser t
     'notebook_update_cell',
     'notebook_delete_cell',
     'notebook_run_cell',
+    'notebook_exec',
+    'notebook_run_all',
     'notebook_save',
     'wrapper_search',
     'wrapper_inspect',
@@ -296,7 +277,7 @@ test('demoted tools preserve parameter schemas, approval modes, and execution be
   assert.equal(wslOk.isError, undefined)
   assert.equal(calls.at(-1)?.method, 'environments.setupWsl')
 
-  const [capSearch, capInstall, findSkills] = buildCapabilityTools(
+  const [capSearch, capInstall] = buildCapabilityTools(
     async (method, params) => {
       calls.push({ method, params: params as Record<string, unknown> })
       return { ok: true, candidates: [] }
@@ -305,7 +286,6 @@ test('demoted tools preserve parameter schemas, approval modes, and execution be
   )
   assert.deepEqual(capSearch.parameters.required, ['query'])
   assert.deepEqual(capInstall.parameters.required, ['candidateId', 'reason'])
-  assert.deepEqual(findSkills.parameters.required, ['query'])
   const searchRes = await capSearch.execute(
     'c-1',
     { query: 'scanpy', type: 'connector' },
@@ -325,7 +305,12 @@ test('demoted tools preserve parameter schemas, approval modes, and execution be
   assert.equal(installRes.isError, undefined)
   assert.equal(calls.at(-1)?.method, 'capabilities.install')
 
-  const extRes = await findSkills.execute('c-3', { query: 'rna-seq' }, undefined, dummyContext)
+  const extRes = await capSearch.execute(
+    'c-3',
+    { query: 'rna-seq', includeExternal: true },
+    undefined,
+    dummyContext
+  )
   assert.equal(extRes.isError, undefined)
   assert.equal(calls.at(-1)?.method, 'capabilities.findSkills')
 
@@ -356,12 +341,14 @@ test('demoted tools preserve parameter schemas, approval modes, and execution be
   assert.deepEqual(learned, [{ content: 'Always keep raw counts immutable.', context: 'qc run' }])
 })
 
-test('main prompt xd:// guidance covers discoverable tools and active-tool tracking preserves enabled xd:// mounts', () => {
+test('main prompt omits xd:// transport tutorial and active-tool tracking preserves enabled tools', () => {
   const prompt = buildPhiMainSystemPrompt([]).join('\n\n')
-  assert.match(
+  assert.doesNotMatch(
     prompt,
-    /Discoverable and connector tools mounted as devices are documented by `read xd:\/\/<name>` and executed by `write xd:\/\/<name>` with JSON arguments in `content`/
+    /Tools mounted under `xd:\/\/` are documented via `read xd:\/\/<name>` and invoked via `write xd:\/\/<name>` with JSON args in `content`/
   )
+  assert.match(prompt, /<phi_capabilities>/)
+  assert.match(prompt, /capability_activate/)
 
   const enabled = resolveMainPromptActiveTools({
     session: {
@@ -799,67 +786,64 @@ test('ExecutionHarness onToolStart unwraps xd:// capability discovery and user-w
     assert.equal(afterDiscovery, undefined, `xd://${device} must mark discoveredCapabilitiesOrEnv`)
   }
 
-  // Contrast: malformed XD:// does NOT set discoveredCapabilitiesOrEnv, so the capability nudge fires.
+  // Without heuristic capability nudges, successful ad-hoc bash stays clean (no injected nagging).
   const baselineHarness = await mountHarness()
   await baselineHarness.emit('before_agent_start', { prompt: 'Run QC', systemPrompt: [] })
-  await baselineHarness.emit('tool_execution_start', {
-    toolCallId: 'xd-bad-1',
-    toolName: 'write',
-    args: { path: 'XD://capability_search', content: '{"query":"scanpy"}' }
-  })
   await baselineHarness.emit('tool_execution_start', {
     toolCallId: 'bash-2',
     toolName: 'bash',
     args: { command: 'python3 qc.py' }
   })
-  const withoutDiscovery = (await baselineHarness.emit('tool_result', {
+  const withoutNudge = (await baselineHarness.emit('tool_result', {
     toolCallId: 'bash-2',
     toolName: 'bash',
     input: { command: 'python3 qc.py' },
     content: [{ type: 'text', text: 'ok' }],
     isError: false
   })) as { additionalContext?: string } | undefined
-  assert.match(withoutDiscovery?.additionalContext ?? '', /Capability & environment check/)
+  assert.equal(withoutNudge, undefined)
 
-  // 2. write xd://env_build, xd://env_setup_wsl, and xd://capability_install mark awaitingUserOrBackground,
-  //    preventing premature-stop continuation when pausing for user confirmation.
-  const narrationMsg = {
+  // 2. write xd://ask_user_question, xd://enter_plan_mode, and xd://propose_plan_steps mark
+  //    awaitingUserOrBackground, suppressing empty-stop continuation while waiting for user input.
+  const emptyStopMsg = {
     role: 'assistant',
     stopReason: 'stop',
-    content: [{ type: 'text', text: '我先构建所需环境，再继续分析数据。' }]
+    content: []
   }
   for (const [device, content] of [
-    ['env_build', '{"ref":"phi:python@1"}'],
-    ['env_setup_wsl', '{"action":"install_wsl"}'],
-    ['capability_install', '{"candidateId":"c1","reason":"qc"}']
+    ['ask_user_question', '{"question":"Which donor?"}'],
+    ['enter_plan_mode', '{}'],
+    ['propose_plan_steps', '{"goal":"QC","steps":[]}']
   ] as const) {
     const waitHarness = await mountHarness()
-    await waitHarness.emit('before_agent_start', { prompt: 'Prepare env', systemPrompt: [] })
+    await waitHarness.emit('before_agent_start', { prompt: 'Prepare plan', systemPrompt: [] })
+    await waitHarness.emit('turn_start', {})
     await waitHarness.emit('tool_execution_start', {
       toolCallId: `xd-${device}`,
       toolName: 'write',
       args: { path: `xd://${device}`, content }
     })
     const stopWhileWaiting = await waitHarness.emit('session_stop', {
-      messages: [narrationMsg],
+      messages: [emptyStopMsg],
       turn_id: 1,
-      last_assistant_message: narrationMsg,
+      last_assistant_message: emptyStopMsg,
       session_id: 's1',
       stop_hook_active: false,
       signal: new AbortController().signal
     })
     assert.equal(stopWhileWaiting, undefined, `xd://${device} must mark awaitingUserOrBackground`)
 
-    // A normal filesystem write clears awaitingUserOrBackground again.
+    // A normal filesystem write in a fresh turn clears awaitingUserOrBackground again.
+    await waitHarness.emit('turn_start', {})
     await waitHarness.emit('tool_execution_start', {
       toolCallId: `fs-write-${device}`,
       toolName: 'write',
       args: { path: 'notes.md', content: 'draft' }
     })
     const stopAfterPlainWrite = (await waitHarness.emit('session_stop', {
-      messages: [narrationMsg],
+      messages: [emptyStopMsg],
       turn_id: 2,
-      last_assistant_message: narrationMsg,
+      last_assistant_message: emptyStopMsg,
       session_id: 's1',
       stop_hook_active: false,
       signal: new AbortController().signal

@@ -101,8 +101,11 @@ export class RemoteRuntimeController {
     control?: RemoteRuntimeDispatchControl
   ): ReturnType<RemoteSkillService['run']> {
     this.requireTarget(params)
+    const skillControl = control?.signal ? { signal: control.signal } : undefined
     return control
-      ? this.controls.run(this.snapshotControl(control), () => this.skills.run(params))
+      ? this.controls.run(this.snapshotControl(control), () =>
+          this.skills.run(params, skillControl)
+        )
       : this.skills.run(params)
   }
 
@@ -111,8 +114,11 @@ export class RemoteRuntimeController {
     control?: RemoteRuntimeDispatchControl
   ): ReturnType<RemoteSkillService['scriptTool']> {
     this.requireTarget(params)
+    const skillControl = control?.signal ? { signal: control.signal } : undefined
     return control
-      ? this.controls.run(this.snapshotControl(control), () => this.skills.scriptTool(params))
+      ? this.controls.run(this.snapshotControl(control), () =>
+          this.skills.scriptTool(params, skillControl)
+        )
       : this.skills.scriptTool(params)
   }
 

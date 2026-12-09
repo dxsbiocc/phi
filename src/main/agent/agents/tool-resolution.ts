@@ -1,5 +1,9 @@
 import type { PhiTool } from '../engine/types'
-import { isSystemReadOnlyPlanAgent, PLAN_DEFAULT_STEP_AGENT } from '../../../shared/planRunTypes'
+import {
+  isIsolatedAuditComputeAgent,
+  isSystemReadOnlyPlanAgent,
+  PLAN_DEFAULT_STEP_AGENT
+} from '../../../shared/planRunTypes'
 import { WRAPPER_COMPOSITION_TOOL_NAMES } from '../wrappers/composition/tools'
 
 /**
@@ -19,15 +23,29 @@ export function resolveAgentTools(
   return { toolNames, customTools }
 }
 
-// System inspection/audit roles share the same enforced toolbox. Other agents
-// use their declared tools and the existing session/tool approval policies.
+// PlanInspect uses a strict read-only toolbox; ScientificAudit keeps the project
+// workspace strictly read-only while allowing verification code inside an isolated
+// host-enforced scratch directory.
 const SYSTEM_READ_ONLY_TOOLS = new Set(['read', 'glob', 'grep', 'find', 'inspect_dataset'])
+const SCIENTIFIC_AUDIT_TOOLS = new Set([
+  'read',
+  'glob',
+  'grep',
+  'find',
+  'inspect_dataset',
+  'write',
+  'edit',
+  'bash'
+])
 
 export function filterAgentDeclaredToolsForRole(
   agentName: string,
   declared: readonly string[]
 ): string[] {
   const unique = [...new Set(declared)]
+  if (isIsolatedAuditComputeAgent(agentName)) {
+    return unique.filter((name) => SCIENTIFIC_AUDIT_TOOLS.has(name))
+  }
   return isSystemReadOnlyPlanAgent(agentName)
     ? unique.filter((name) => SYSTEM_READ_ONLY_TOOLS.has(name))
     : unique

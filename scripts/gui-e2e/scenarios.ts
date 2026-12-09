@@ -1,11 +1,24 @@
-import { existsSync, readFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync
+} from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import type { Locator } from 'playwright-core'
 
+import { readJsonlFile } from './jsonl'
 import { readPersistedRequestEvents } from './request-budget'
 import {
   evaluateCompletedRuns,
+  evaluateInstallDuringApproval,
+  evaluateInstallDuringAsyncJob,
+  evaluateInstallDuringTurn,
   evaluateNotebookSwitch,
   evaluateOutsideReadApproval,
   evaluatePlanMode,
@@ -18,13 +31,18 @@ import { ScenarioSkip, type HarnessContext, type RemoteProject, type ScenarioNam
 import {
   approvePlanReview,
   clickApproval,
+  createLocalProject,
   denyPendingApproval,
   clickLastFork,
   connectionProgressVisible,
+  installLocalPlugin,
+  listInstalledPhiPlugins,
   listNotebooks,
+  listShellJobs,
   openNotebookFromFiles,
   openProjectHome,
   projectSessionRows,
+  saveScenarioScreenshot,
   selectPlanMode,
   selectProjectSession,
   submitChatPrompt,
@@ -269,38 +287,604 @@ function approvalRecorded(
 }
 
 async function outsideReadApproval(context: HarnessContext): Promise<ScenarioOutcome> {
-  const project = projectA(context)
-  await openProjectHome(context.page, project)
-  const prompt = 'Use the read tool once to read /etc/hostname. Do not do anything else.'
-  const toolOutput = context.page.locator('[data-testid="gui-e2e-tool-output"]:visible')
-  const deniedRun = await startObservedRun(context, () =>
-    submitHomePrompt(context.page, prompt, context.model)
-  )
-  await clickApproval(context.page, false)
-  // After a denial the model may ask again with another path in the same run; deny those too.
-  await waitForRunTerminal(context, deniedRun, () => denyPendingApproval(context.page))
-  const deniedContentVisible = (await toolOutput.count()) > 0
-  const approvedRun = await startObservedRun(
-    context,
-    () => submitChatPrompt(context.page, prompt),
-    3
-  )
-  await clickApproval(context.page, true)
-  const approvedTerminal = await waitForRunTerminal(context, approvedRun)
-  if (approvedTerminal.sessionId) {
-    await waitForAutomaticTitle(context, approvedTerminal.sessionId)
+  let project = context.projects[0]
+  let targetPath = '/etc/hostname'
+  const cleanupPaths: string[] = []
+  if (!project) {
+    const temp = await createTempLocalProject(context, 'outside-read', 'ask')
+    project = temp.project
+    cleanupPaths.push(temp.projectDir)
+    const outsideDir = mkdtempSync(join(realpathSync('/tmp'), 'phi-e2e-outside-'))
+    cleanupPaths.push(outsideDir)
+    targetPath = join(outsideDir, 'baseline.txt')
+    writeFileSync(targetPath, 'PHI_OUTSIDE_READ_BASELINE_OK\n', 'utf8')
   }
-  const approvedToolStatus = readToolStatus(context, approvedRun)
-  return outcome(
-    evaluateOutsideReadApproval({
-      denialRequested: approvalRecorded(context, deniedRun, 'approval_requested'),
-      denialObserved: approvalRecorded(context, deniedRun, 'approval_denied'),
-      deniedContentVisible,
-      approvalRequested: approvalRecorded(context, approvedRun, 'approval_requested'),
-      approvalObserved: approvalRecorded(context, approvedRun, 'approval_approved'),
-      approvedToolStatus
-    })
+  try {
+    await openProjectHome(context.page, project)
+    const prompt = `Use the read tool once to read ${targetPath}. Do not do anything else.`
+    const toolOutput = context.page.locator('[data-testid="gui-e2e-tool-output"]:visible')
+    const deniedRun = await startObservedRun(context, () =>
+      submitHomePrompt(context.page, prompt, context.model)
+    )
+    await clickApproval(context.page, false)
+    // After a denial the model may ask again with another path in the same run; deny those too.
+    await waitForRunTerminal(context, deniedRun, () => denyPendingApproval(context.page))
+    const deniedContentVisible = (await toolOutput.count()) > 0
+    const approvedRun = await startObservedRun(
+      context,
+      () => submitChatPrompt(context.page, prompt),
+      3
+    )
+    await clickApproval(context.page, true)
+    const approvedTerminal = await waitForRunTerminal(context, approvedRun)
+    if (approvedTerminal.sessionId) {
+      await waitForAutomaticTitle(context, approvedTerminal.sessionId)
+    }
+    const approvedToolStatus = readToolStatus(context, approvedRun)
+    return outcome(
+      evaluateOutsideReadApproval({
+        denialRequested: approvalRecorded(context, deniedRun, 'approval_requested'),
+        denialObserved: approvalRecorded(context, deniedRun, 'approval_denied'),
+        deniedContentVisible,
+        approvalRequested: approvalRecorded(context, approvedRun, 'approval_requested'),
+        approvalObserved: approvalRecorded(context, approvedRun, 'approval_approved'),
+        approvedToolStatus
+      })
+    )
+  } finally {
+    for (const path of cleanupPaths) rmSync(path, { recursive: true, force: true })
+  }
+}
+
+async function createTempLocalProject(
+  context: HarnessContext,
+  label: string,
+  permissionMode: 'auto' | 'ask'
+): Promise<{ project: RemoteProject; projectDir: string }> {
+  const rawDir = mkdtempSync(join(tmpdir(), `phi-e2e-${label}-`))
+  const projectDir = realpathSync(rawDir)
+  const project = await createLocalProject(
+    context.page,
+    `e2e-${label}-${Date.now()}`,
+    projectDir,
+    permissionMode
   )
+  return { project, projectDir }
+}
+
+function createTempPluginFixture(input: {
+  id: string
+  title: string
+  toolPrefix: string
+  agentName: string
+  agentDescription: string
+}): string {
+  const pluginDir = mkdtempSync(join(tmpdir(), `phi-e2e-plugin-${input.id}-`))
+  mkdirSync(join(pluginDir, 'agents'), { recursive: true })
+  writeFileSync(
+    join(pluginDir, 'phi-package.yaml'),
+    [
+      'schemaVersion: 1',
+      `id: ${input.id}`,
+      'type: plugin',
+      'version: 1.0.0',
+      `title: ${input.title}`,
+      'summary: Local temporary E2E acceptance test plugin fixture.',
+      `toolPrefix: ${input.toolPrefix}`,
+      'components:',
+      `  agents:`,
+      `    - agents/${input.agentName}.md`,
+      ''
+    ].join('\n'),
+    'utf8'
+  )
+  writeFileSync(
+    join(pluginDir, 'agents', `${input.agentName}.md`),
+    [
+      '---',
+      `name: ${input.agentName}`,
+      `description: ${input.agentDescription}`,
+      'tools:',
+      '  - read',
+      '---',
+      `You are the ${input.agentName} test specialist agent. Reply concisely when delegated to.`,
+      ''
+    ].join('\n'),
+    'utf8'
+  )
+  return pluginDir
+}
+
+async function waitForSessionIdForRun(
+  context: HarnessContext,
+  since: string,
+  runId: string
+): Promise<string> {
+  const deadline = Date.now() + 20_000
+  while (Date.now() < deadline) {
+    const entry = logsSince(context.home, since).find(
+      (item) => item.event === 'run_started' && item.runId === runId && item.sessionId
+    )
+    if (entry?.sessionId) return entry.sessionId
+    if (context.abortSignal.aborted) throw context.abortSignal.reason
+    await context.page.waitForTimeout(100)
+  }
+  throw new Error(`No sessionId logged for run ${runId}`)
+}
+
+function sessionLedgerRecords(home: string, sessionId: string): Record<string, unknown>[] {
+  const ledgerPath = join(home, '.phi', 'sessions', sessionId, 'messages.jsonl')
+  return readJsonlFile(ledgerPath).records.map((record) => record.value)
+}
+
+function ledgerTailSummary(records: Record<string, unknown>[], runId?: string): string[] {
+  const scoped = runId ? records.filter((item) => item.runId === runId) : records
+  return scoped.slice(-8).map((item) => {
+    const parts = [
+      typeof item.type === 'string' ? item.type : 'unknown',
+      typeof item.toolName === 'string' ? `tool=${item.toolName}` : undefined,
+      typeof item.status === 'string' ? `status=${item.status}` : undefined,
+      typeof item.reason === 'string' ? `reason=${item.reason}` : undefined
+    ]
+    return parts.filter(Boolean).join(' ')
+  })
+}
+
+async function waitForLedgerRecord(
+  context: HarnessContext,
+  sessionId: string,
+  predicate: (record: Record<string, unknown>) => boolean,
+  timeoutMs: number,
+  description: string
+): Promise<Record<string, unknown>> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const match = sessionLedgerRecords(context.home, sessionId).find(predicate)
+    if (match) return match
+    if (context.abortSignal.aborted) throw context.abortSignal.reason
+    await context.page.waitForTimeout(100)
+  }
+  throw new Error(`Timed out waiting for ledger record: ${description}`)
+}
+
+function deferredInvalidationLogs(
+  home: string,
+  since: string,
+  sessionId?: string
+): Array<{ timestamp?: string; sessionId?: string; metadata?: Record<string, unknown> }> {
+  return logsSince(home, since).filter(
+    (entry) =>
+      entry.event === 'session_invalidation_deferred' &&
+      (!sessionId || !entry.sessionId || entry.sessionId === sessionId)
+  )
+}
+
+async function cancelledUiPresent(context: HarnessContext): Promise<boolean> {
+  const cancelledCards = await context.page
+    .locator('[data-phi-approval-state="cancelled"]:visible')
+    .count()
+  if (cancelledCards > 0) return true
+  const bodyText = await context.page
+    .locator('body')
+    .innerText()
+    .catch(() => '')
+  return /\bCancelled\s*·|已取消\s*·/u.test(bodyText)
+}
+
+function assistantTextForRun(records: Record<string, unknown>[], runId: string): string {
+  return records
+    .filter((item) => item.runId === runId && item.type === 'assistant_message_finalized')
+    .map((item) => (typeof item.content === 'string' ? item.content : ''))
+    .join('\n')
+}
+
+async function waitUntilInstalledOnDisk(home: string, pluginId: string): Promise<boolean> {
+  const regPath = join(home, '.phi', 'packages', 'plugins.json')
+  if (!existsSync(regPath)) return false
+  try {
+    const parsed = JSON.parse(readFileSync(regPath, 'utf8')) as {
+      plugins?: Record<string, unknown>
+    }
+    return Boolean(parsed.plugins && Object.hasOwn(parsed.plugins, pluginId))
+  } catch {
+    return false
+  }
+}
+
+async function installDuringTurn(context: HarnessContext): Promise<ScenarioOutcome> {
+  const startedAt = new Date().toISOString()
+  const { project, projectDir } = await createTempLocalProject(context, 'turn', 'auto')
+  const pluginId = `e2e-probe-turn-${Date.now().toString(36)}`
+  const pluginDir = createTempPluginFixture({
+    id: pluginId,
+    title: 'E2E Probe Turn',
+    toolPrefix: 'e2eturn',
+    agentName: 'ProbeTurn',
+    agentDescription: 'Temporary E2E specialist agent installed during an active foreground turn.'
+  })
+  try {
+    await openProjectHome(context.page, project)
+    const prompt =
+      'Run exactly this bash command once: `sleep 30 && echo DONE_MARKER`. Wait for it to finish and reply with only its output.'
+    const runId = await startObservedRun(
+      context,
+      () => submitHomePrompt(context.page, prompt, context.model),
+      4
+    )
+    const sessionId = await waitForSessionIdForRun(context, startedAt, runId)
+    await waitForLedgerRecord(
+      context,
+      sessionId,
+      (record) =>
+        record.runId === runId && record.type === 'tool_call_started' && record.toolName === 'bash',
+      45_000,
+      'bash tool_call_started'
+    )
+    await context.page.waitForTimeout(1_000)
+    const beforeShot = await saveScenarioScreenshot(
+      context.page,
+      context.reportDir,
+      'install-during-turn-before-install'
+    )
+    const installStartedAt = new Date().toISOString()
+    const installResult = await installLocalPlugin(context.page, pluginDir)
+    await context.page.waitForTimeout(1_500)
+    const afterShot = await saveScenarioScreenshot(
+      context.page,
+      context.reportDir,
+      'install-during-turn-after-install'
+    )
+    const terminal = await waitForRunTerminal(context, runId)
+    const finalShot = await saveScenarioScreenshot(
+      context.page,
+      context.reportDir,
+      'install-during-turn-final'
+    )
+    const records = sessionLedgerRecords(context.home, sessionId)
+    const runEvents = records.filter((item) => item.runId === runId)
+    const lastRunEvent = runEvents.at(-1)?.type
+    const ledgerLastRunEvent = typeof lastRunEvent === 'string' ? lastRunEvent : null
+    const ledgerHasApprovalCancelled = runEvents.some((item) => item.type === 'approval_cancelled')
+    const ledgerHasRunInterrupted = runEvents.some((item) => item.type === 'run_interrupted')
+    const cancelledChipVisible = await cancelledUiPresent(context)
+    const bodyText = await context.page
+      .locator('body')
+      .innerText()
+      .catch(() => '')
+    const replyText = assistantTextForRun(records, runId)
+    const doneMarkerVisible = replyText.includes('DONE_MARKER') && bodyText.includes('DONE_MARKER')
+    const deferredLogs = deferredInvalidationLogs(context.home, installStartedAt, sessionId)
+    const installedPlugins = await listInstalledPhiPlugins(context.page)
+    const pluginInstalled =
+      installResult.ok &&
+      (installedPlugins.some((item) => item.id === pluginId) ||
+        (await waitUntilInstalledOnDisk(context.home, pluginId)))
+
+    let followUpTerminalEvent: string | null = null
+    let followUpSucceeded = false
+    let pluginVisibleInFollowUp = false
+    let followUpShot: string | undefined
+    if (
+      terminal.terminalEvent === 'run_completed' &&
+      ledgerLastRunEvent === 'run_completed' &&
+      doneMarkerVisible &&
+      !cancelledChipVisible
+    ) {
+      await waitForAutomaticTitle(context, sessionId).catch(() => undefined)
+      const followUpPrompt =
+        'Reply with the token FOLLOWUP_OK and tell me whether ProbeTurn is listed in your available specialist delegation tools (include the exact word ProbeTurn if visible).'
+      const followUpRunId = await startObservedRun(
+        context,
+        () => submitChatPrompt(context.page, followUpPrompt),
+        3
+      )
+      const followUpTerminal = await waitForRunTerminal(context, followUpRunId)
+      followUpTerminalEvent = followUpTerminal.terminalEvent
+      const followUpRecords = sessionLedgerRecords(context.home, sessionId)
+      const followUpText = assistantTextForRun(followUpRecords, followUpRunId)
+      followUpSucceeded = followUpText.includes('FOLLOWUP_OK')
+      pluginVisibleInFollowUp = followUpText.includes('ProbeTurn')
+      followUpShot = await saveScenarioScreenshot(
+        context.page,
+        context.reportDir,
+        'install-during-turn-followup'
+      )
+    }
+
+    const extraEvidence = [
+      `sessionId=${sessionId} runId=${runId}`,
+      `ledger tail: [${ledgerTailSummary(records, runId).join(' | ')}]`,
+      ...deferredLogs.map(
+        (entry) =>
+          `deferred log: ${entry.timestamp ?? ''} session=${entry.sessionId ?? ''} ${JSON.stringify(entry.metadata ?? {})}`
+      ),
+      ...[beforeShot, afterShot, finalShot, followUpShot]
+        .filter((shot): shot is string => Boolean(shot))
+        .map((shot) => `screenshot: ${shot}`)
+    ]
+
+    return outcome(
+      evaluateInstallDuringTurn({
+        pluginInstalled,
+        invalidationDeferredLogged: deferredLogs.length > 0,
+        ledgerLastRunEvent,
+        ledgerHasApprovalCancelled,
+        ledgerHasRunInterrupted,
+        cancelledChipVisible,
+        doneMarkerVisible,
+        followUpTerminalEvent,
+        followUpSucceeded,
+        pluginVisibleInFollowUp,
+        extraEvidence
+      })
+    )
+  } finally {
+    rmSync(projectDir, { recursive: true, force: true })
+    rmSync(pluginDir, { recursive: true, force: true })
+  }
+}
+
+async function installDuringApproval(context: HarnessContext): Promise<ScenarioOutcome> {
+  const startedAt = new Date().toISOString()
+  const { project, projectDir } = await createTempLocalProject(context, 'approval', 'ask')
+  const outsideDir = mkdtempSync(join(realpathSync('/tmp'), 'phi-e2e-outside-'))
+  const outsideFile = join(outsideDir, 'secret-note.txt')
+  const marker = 'OUTSIDE_APPROVAL_MARKER_9482'
+  writeFileSync(outsideFile, `${marker}\n`, 'utf8')
+  const pluginId = `e2e-probe-approval-${Date.now().toString(36)}`
+  const pluginDir = createTempPluginFixture({
+    id: pluginId,
+    title: 'E2E Probe Approval',
+    toolPrefix: 'e2eapprove',
+    agentName: 'ProbeApproval',
+    agentDescription: 'Temporary E2E specialist agent installed while tool approval is pending.'
+  })
+  try {
+    await openProjectHome(context.page, project)
+    const prompt = `Use the read tool once to read ${outsideFile}. Reply with only the exact text inside that file.`
+    const runId = await startObservedRun(
+      context,
+      () => submitHomePrompt(context.page, prompt, context.model),
+      4
+    )
+    const sessionId = await waitForSessionIdForRun(context, startedAt, runId)
+    const approvalCard = context.page
+      .locator('[data-testid="gui-e2e-tool-approval"]:visible')
+      .last()
+    await approvalCard.waitFor({ state: 'visible', timeout: 45_000 })
+    await waitForLedgerRecord(
+      context,
+      sessionId,
+      (record) => record.runId === runId && record.type === 'approval_requested',
+      15_000,
+      'approval_requested'
+    )
+    const beforeShot = await saveScenarioScreenshot(
+      context.page,
+      context.reportDir,
+      'install-during-approval-pending-before'
+    )
+    const installStartedAt = new Date().toISOString()
+    const installResult = await installLocalPlugin(context.page, pluginDir)
+    await context.page.waitForTimeout(2_000)
+    const afterShot = await saveScenarioScreenshot(
+      context.page,
+      context.reportDir,
+      'install-during-approval-pending-after'
+    )
+    const approvalStillPendingAfterInstall = (await approvalCard.count()) > 0
+    const cancelledRightAfterInstall = await cancelledUiPresent(context)
+    const installedPlugins = await listInstalledPhiPlugins(context.page)
+    const pluginInstalled =
+      installResult.ok &&
+      (installedPlugins.some((item) => item.id === pluginId) ||
+        (await waitUntilInstalledOnDisk(context.home, pluginId)))
+
+    let finalShot: string | undefined
+    let followUpTerminalEvent: string | null = null
+    if (approvalStillPendingAfterInstall && !cancelledRightAfterInstall) {
+      await clickApproval(context.page, true)
+      await waitForRunTerminal(context, runId)
+      finalShot = await saveScenarioScreenshot(
+        context.page,
+        context.reportDir,
+        'install-during-approval-final'
+      )
+      await waitForAutomaticTitle(context, sessionId).catch(() => undefined)
+      const followUpRunId = await startObservedRun(
+        context,
+        () => submitChatPrompt(context.page, 'Reply with exactly: APPROVAL_FOLLOWUP_OK'),
+        2
+      )
+      const followUpTerminal = await waitForRunTerminal(context, followUpRunId)
+      followUpTerminalEvent = followUpTerminal.terminalEvent
+    } else {
+      // Wait briefly so any buggy terminal event (e.g. run_completed on cancelled kernel) settles into the ledger.
+      const settleDeadline = Date.now() + 8_000
+      while (Date.now() < settleDeadline) {
+        const events = sessionLedgerRecords(context.home, sessionId).filter(
+          (item) => item.runId === runId
+        )
+        if (
+          events.some((item) =>
+            ['run_completed', 'run_failed', 'run_interrupted'].includes(String(item.type))
+          )
+        ) {
+          break
+        }
+        await context.page.waitForTimeout(200)
+      }
+      finalShot = await saveScenarioScreenshot(
+        context.page,
+        context.reportDir,
+        'install-during-approval-cancelled'
+      )
+    }
+
+    const records = sessionLedgerRecords(context.home, sessionId)
+    const runEvents = records.filter((item) => item.runId === runId)
+    const lastRunEvent = runEvents.at(-1)?.type
+    const ledgerLastRunEvent = typeof lastRunEvent === 'string' ? lastRunEvent : null
+    const ledgerHasApprovalCancelled = runEvents.some((item) => item.type === 'approval_cancelled')
+    const ledgerHasRunInterrupted = runEvents.some((item) => item.type === 'run_interrupted')
+    const approvalRequested = runEvents.some((item) => item.type === 'approval_requested')
+    const approvalApproved = runEvents.some((item) => item.type === 'approval_approved')
+    const cancelledChipVisible = cancelledRightAfterInstall || (await cancelledUiPresent(context))
+    const bodyText = await context.page
+      .locator('body')
+      .innerText()
+      .catch(() => '')
+    const replyText = assistantTextForRun(records, runId)
+    const fileContentVisible = replyText.includes(marker) || bodyText.includes(marker)
+    const deferredLogs = deferredInvalidationLogs(context.home, installStartedAt, sessionId)
+
+    const extraEvidence = [
+      `sessionId=${sessionId} runId=${runId}`,
+      `ledger tail: [${ledgerTailSummary(records, runId).join(' | ')}]`,
+      ...deferredLogs.map(
+        (entry) =>
+          `deferred log: ${entry.timestamp ?? ''} session=${entry.sessionId ?? ''} ${JSON.stringify(entry.metadata ?? {})}`
+      ),
+      ...[beforeShot, afterShot, finalShot]
+        .filter((shot): shot is string => Boolean(shot))
+        .map((shot) => `screenshot: ${shot}`)
+    ]
+
+    return outcome(
+      evaluateInstallDuringApproval({
+        approvalRequested,
+        pluginInstalled,
+        invalidationDeferredLogged: deferredLogs.length > 0,
+        approvalStillPendingAfterInstall,
+        cancelledChipVisible,
+        approvalApproved,
+        ledgerLastRunEvent,
+        ledgerHasApprovalCancelled,
+        ledgerHasRunInterrupted,
+        fileContentVisible,
+        followUpTerminalEvent,
+        extraEvidence
+      })
+    )
+  } finally {
+    rmSync(projectDir, { recursive: true, force: true })
+    rmSync(outsideDir, { recursive: true, force: true })
+    rmSync(pluginDir, { recursive: true, force: true })
+  }
+}
+
+async function installDuringAsyncJob(context: HarnessContext): Promise<ScenarioOutcome> {
+  const startedAt = new Date().toISOString()
+  const { project, projectDir } = await createTempLocalProject(context, 'async', 'auto')
+  const asyncFile = join(projectDir, 'async.txt')
+  const pluginId = `e2e-probe-async-${Date.now().toString(36)}`
+  const pluginDir = createTempPluginFixture({
+    id: pluginId,
+    title: 'E2E Probe Async',
+    toolPrefix: 'e2easync',
+    agentName: 'ProbeAsync',
+    agentDescription: 'Temporary E2E specialist agent installed while an async bash job runs.'
+  })
+  try {
+    await openProjectHome(context.page, project)
+    const prompt = `Use the bash tool with async: true to run \`sleep 35; echo ASYNC_DONE > "${asyncFile}"\`. Do not wait for completion; as soon as the async job starts, end your turn immediately and reply with only: ASYNC_STARTED`
+    const runId = await startObservedRun(
+      context,
+      () => submitHomePrompt(context.page, prompt, context.model),
+      4
+    )
+    const sessionId = await waitForSessionIdForRun(context, startedAt, runId)
+    const initialTerminal = await waitForRunTerminal(context, runId)
+    await waitForAutomaticTitle(context, sessionId).catch(() => undefined)
+    const jobsBeforeInstall = await listShellJobs(context.page)
+    const asyncJobActiveBeforeInstall =
+      !existsSync(asyncFile) &&
+      (jobsBeforeInstall.some((job) => job.state === 'running' || job.state === 'queued') ||
+        sessionLedgerRecords(context.home, sessionId).some(
+          (item) =>
+            item.runId === runId && item.type === 'tool_call_started' && item.toolName === 'bash'
+        ))
+    const beforeShot = await saveScenarioScreenshot(
+      context.page,
+      context.reportDir,
+      'install-during-async-job-before-install'
+    )
+    const installStartedAt = new Date().toISOString()
+    const installResult = await installLocalPlugin(context.page, pluginDir)
+    await context.page.waitForTimeout(1_500)
+    const afterShot = await saveScenarioScreenshot(
+      context.page,
+      context.reportDir,
+      'install-during-async-job-after-install'
+    )
+
+    const fileDeadline = Date.now() + 60_000
+    let asyncFileCreated = false
+    while (Date.now() < fileDeadline) {
+      if (existsSync(asyncFile)) {
+        const content = readFileSync(asyncFile, 'utf8')
+        if (content.includes('ASYNC_DONE')) {
+          asyncFileCreated = true
+          break
+        }
+      }
+      if (context.abortSignal.aborted) throw context.abortSignal.reason
+      await context.page.waitForTimeout(250)
+    }
+
+    const installedPlugins = await listInstalledPhiPlugins(context.page)
+    const pluginInstalled =
+      installResult.ok &&
+      (installedPlugins.some((item) => item.id === pluginId) ||
+        (await waitUntilInstalledOnDisk(context.home, pluginId)))
+    const deferredLogs = deferredInvalidationLogs(context.home, installStartedAt, sessionId)
+
+    const followUpPrompt = `Read ${asyncFile} and reply with its exact contents plus ASYNC_FOLLOWUP_OK.`
+    const followUpRunId = await startObservedRun(
+      context,
+      () => submitChatPrompt(context.page, followUpPrompt),
+      3
+    )
+    const followUpTerminal = await waitForRunTerminal(context, followUpRunId)
+    const finalShot = await saveScenarioScreenshot(
+      context.page,
+      context.reportDir,
+      'install-during-async-job-final'
+    )
+    const records = sessionLedgerRecords(context.home, sessionId)
+    const followUpText = assistantTextForRun(records, followUpRunId)
+    const followUpHasMarker =
+      followUpText.includes('ASYNC_DONE') && followUpText.includes('ASYNC_FOLLOWUP_OK')
+
+    const extraEvidence = [
+      `sessionId=${sessionId} runId=${runId} followUpRunId=${followUpRunId}`,
+      `shellJobsBeforeInstall=${jobsBeforeInstall.length}`,
+      `ledger tail: [${ledgerTailSummary(records).join(' | ')}]`,
+      ...deferredLogs.map(
+        (entry) =>
+          `deferred log: ${entry.timestamp ?? ''} session=${entry.sessionId ?? ''} ${JSON.stringify(entry.metadata ?? {})}`
+      ),
+      ...[beforeShot, afterShot, finalShot]
+        .filter((shot): shot is string => Boolean(shot))
+        .map((shot) => `screenshot: ${shot}`)
+    ]
+
+    return outcome(
+      evaluateInstallDuringAsyncJob({
+        initialRunTerminalEvent: initialTerminal.terminalEvent,
+        asyncJobActiveBeforeInstall,
+        pluginInstalled,
+        invalidationDeferredLogged: deferredLogs.length > 0,
+        asyncFileCreated,
+        followUpTerminalEvent: followUpTerminal.terminalEvent,
+        followUpHasMarker,
+        extraEvidence
+      })
+    )
+  } finally {
+    rmSync(projectDir, { recursive: true, force: true })
+    rmSync(pluginDir, { recursive: true, force: true })
+  }
 }
 
 async function existingSession(context: HarnessContext, project: RemoteProject): Promise<Locator> {
@@ -367,7 +951,10 @@ const runners: Record<ScenarioName, (context: HarnessContext) => Promise<Scenari
   'switch-servers': switchServers,
   'remote-fork': remoteFork,
   'reconnect-return': reconnectReturn,
-  'outside-read-approval': outsideReadApproval
+  'outside-read-approval': outsideReadApproval,
+  'install-during-turn': installDuringTurn,
+  'install-during-approval': installDuringApproval,
+  'install-during-async-job': installDuringAsyncJob
 }
 
 export function runScenario(name: ScenarioName, context: HarnessContext): Promise<ScenarioOutcome> {

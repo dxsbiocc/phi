@@ -1,20 +1,30 @@
 import type { ExtensionFactory } from '@oh-my-pi/pi-coding-agent'
 
-import type { PreRoutedCapabilityHint } from '../phi-extension/lib/execution-harness'
-import {
-  CAPABILITY_HINT_PREFIX,
-  formatCapabilityHintBlock,
-  prerouteCapabilitiesForPrompt
-} from './capability-prerouter'
 import type { DefaultResourceLoader } from './session-factory'
 import type { SessionResourceSnapshot } from './session-resource-input'
 import { buildAgentLeaderPrompt } from '../../agents/leader-prompt'
+import { supportsDelegationTool } from './session-agent-tools'
+import {
+  parseMcpToolName,
+  renderCapabilitiesBlock,
+  type CapabilityMcpToolSummary,
+  type CapabilitySkillSummary
+} from '../phi-extension/lib/capabilities-block'
+import {
+  getDefaultCapabilityDiagnostics,
+  nowHighResMs,
+  recordCapabilityDiagnostic,
+  type CapabilityDiagnosticsCollector
+} from '../phi-extension/lib/capability-diagnostics'
 
 const LIVE_RESOURCE_PREFIX = '<phi_live_resource_snapshot>'
+const CAPABILITY_HINT_PREFIX = '<phi_capability_hint>'
 const EMBEDDED_PHI_AGENTS_BLOCK = /<phi_agents>[\s\S]*?<\/phi_agents>\s*/g
 const EMBEDDED_CAPABILITY_HINT_BLOCK = /<phi_capability_hint>[\s\S]*?<\/phi_capability_hint>\s*/g
+const EMBEDDED_SKILLS_BLOCK =
+  /(?:Matching skill → MUST read `skill:\/\/<name>` first\.\s*)?<skills>[\s\S]*?<\/skills>\s*/g
 
-function skillLine(skill: unknown): string | undefined {
+function toSkillSummary(skill: unknown): CapabilitySkillSummary | undefined {
   if (!skill || typeof skill !== 'object') return undefined
   const value = skill as {
     name?: unknown
@@ -23,37 +33,237 @@ function skillLine(skill: unknown): string | undefined {
     hide?: unknown
   }
   if (value.hide === true || typeof value.name !== 'string' || !value.name) return undefined
-  const description = typeof value.description === 'string' ? ` — ${value.description}` : ''
-  const path = typeof value.filePath === 'string' ? ` (${value.filePath})` : ''
-  return `- ${value.name}${description}${path}`
+  return {
+    name: value.name,
+    ...(typeof value.description === 'string' ? { description: value.description } : {}),
+    ...(typeof value.filePath === 'string' ? { filePath: value.filePath } : {}),
+    hide: false
+  }
 }
 
-export function liveResourceBlock(
+export interface LiveResourceBlockOptions {
+  readonly mcpTools?: readonly CapabilityMcpToolSummary[]
+  readonly unavailableMcpServers?: readonly string[]
+}
+
+const FNV_OFFSET_1 = 0x811c9dc5
+const FNV_PRIME_1 = 0x01000193
+const FNV_OFFSET_2 = 0x9e3779b9
+const FNV_PRIME_2 = 0x85ebca6b
+
+interface FingerprintHasher {
+  feedString(value: string): void
+  feedNumber(value: number): void
+  digest(): string
+}
+
+function createFingerprintHasher(): FingerprintHasher {
+  let h1 = FNV_OFFSET_1
+  let h2 = FNV_OFFSET_2
+  let totalChars = 0
+
+  const feedCode = (code: number): void => {
+    h1 ^= code & 0xffff
+    h1 = Math.imul(h1, FNV_PRIME_1)
+    h2 ^= (code ^ (code >>> 8)) & 0xffff
+    h2 = Math.imul(h2, FNV_PRIME_2)
+  }
+
+  return {
+    feedString(value: string): void {
+      const len = value.length
+      totalChars += len
+      feedCode(len & 0xffff)
+      feedCode((len >>> 16) & 0xffff)
+      for (let i = 0; i < len; i += 1) {
+        feedCode(value.charCodeAt(i))
+      }
+      feedCode(0xfffe)
+    },
+    feedNumber(value: number): void {
+      feedCode(value & 0xffff)
+      feedCode((value >>> 16) & 0xffff)
+      feedCode(0xfffd)
+    },
+    digest(): string {
+      return `${(h1 >>> 0).toString(16)}:${(h2 >>> 0).toString(16)}:${totalChars}`
+    }
+  }
+}
+
+function stableCompare(a: string, b: string): number {
+  return a.localeCompare(b, 'en')
+}
+
+function computeLiveResourceFingerprint(input: {
+  revision: number
+  includeSkills: boolean
+  agentsFiles: readonly { path: string; content: string }[]
+  snapshot: SessionResourceSnapshot
+  unavailableMcpServers?: readonly string[]
+  mcpTools?: readonly CapabilityMcpToolSummary[]
+}): string {
+  const hasher = createFingerprintHasher()
+  hasher.feedNumber(input.revision)
+  hasher.feedNumber(input.includeSkills ? 1 : 0)
+  hasher.feedString(input.snapshot.personaMarkdown ?? '')
+
+  hasher.feedNumber(input.agentsFiles.length)
+  for (const file of input.agentsFiles) {
+    hasher.feedString(file.path)
+    hasher.feedString(file.content)
+  }
+
+  const skills = input.includeSkills ? (input.snapshot.skills ?? []) : []
+  hasher.feedNumber(skills.length)
+  for (const rawSkill of skills) {
+    if (!rawSkill || typeof rawSkill !== 'object') {
+      hasher.feedNumber(0)
+      continue
+    }
+    const skill = rawSkill as { name?: unknown; description?: unknown; hide?: unknown }
+    hasher.feedNumber(1)
+    hasher.feedString(typeof skill.name === 'string' ? skill.name : '')
+    hasher.feedString(typeof skill.description === 'string' ? skill.description : '')
+    hasher.feedNumber(skill.hide === true ? 1 : 0)
+  }
+
+  const phiAgents = input.snapshot.phiAgents ?? []
+  hasher.feedNumber(phiAgents.length)
+  for (const agent of phiAgents) {
+    hasher.feedString(agent.name)
+    hasher.feedString(agent.description)
+    hasher.feedString(agent.delegation ?? '')
+    hasher.feedString(agent.invocation ?? '')
+  }
+
+  const wrappers = input.snapshot.capabilityCatalog?.installedWrappers ?? []
+  hasher.feedNumber(wrappers.length)
+  for (const wrapper of wrappers) {
+    hasher.feedString(wrapper.id)
+    hasher.feedString(wrapper.title ?? '')
+    hasher.feedString(wrapper.summary ?? '')
+  }
+
+  const sortedUnavailable = [
+    ...new Set(
+      (input.unavailableMcpServers ?? [])
+        .map((server) => server.trim())
+        .filter((server) => server.length > 0)
+    )
+  ].sort(stableCompare)
+  hasher.feedNumber(sortedUnavailable.length)
+  for (const server of sortedUnavailable) {
+    hasher.feedString(server)
+  }
+
+  if (input.mcpTools !== undefined) {
+    const sortedMcp = [...input.mcpTools].sort((a, b) => stableCompare(a.name, b.name))
+    hasher.feedNumber(sortedMcp.length)
+    for (const tool of sortedMcp) {
+      hasher.feedString(tool.name)
+      hasher.feedNumber(tool.active ? 1 : 0)
+      hasher.feedString(tool.server ?? '')
+      hasher.feedString(tool.tool ?? '')
+    }
+  }
+
+  return hasher.digest()
+}
+
+interface LiveResourceBlockStats {
+  readonly capabilitiesChars: number
+  readonly activeMcpCount: number
+  readonly deferredMcpCount: number
+  readonly unavailableMcpCount: number
+}
+
+function summarizeMcpTelemetry(
+  mcpTools: readonly CapabilityMcpToolSummary[] | undefined,
+  unavailableMcpServers: readonly string[] | undefined
+): Pick<LiveResourceBlockStats, 'activeMcpCount' | 'deferredMcpCount' | 'unavailableMcpCount'> {
+  let activeMcpCount = 0
+  let deferredMcpCount = 0
+  const connectedServers = new Set<string>()
+  for (const item of mcpTools ?? []) {
+    if (!item.name) continue
+    if (item.active) activeMcpCount += 1
+    else deferredMcpCount += 1
+    const explicitServer = item.server?.trim()
+    const explicitTool = item.tool?.trim()
+    const server =
+      explicitServer && explicitTool ? explicitServer : parseMcpToolName(item.name).server
+    if (server) connectedServers.add(server)
+  }
+  const unavailableSet = new Set(
+    (unavailableMcpServers ?? [])
+      .map((name) => name.trim())
+      .filter((name) => name.length > 0 && !connectedServers.has(name))
+  )
+  return {
+    activeMcpCount,
+    deferredMcpCount,
+    unavailableMcpCount: unavailableSet.size
+  }
+}
+
+function buildLiveResourceBlockWithStats(
   loader: DefaultResourceLoader,
   snapshot: SessionResourceSnapshot,
-  includeSkills: boolean
-): string {
+  includeSkills: boolean,
+  options: LiveResourceBlockOptions = {}
+): { block: string; stats: LiveResourceBlockStats } {
   const skills = (includeSkills ? (snapshot.skills ?? []) : []).flatMap((skill) => {
-    const line = skillLine(skill)
-    return line ? [line] : []
+    const summary = toSkillSummary(skill)
+    return summary ? [summary] : []
   })
+  const wrappers = snapshot.capabilityCatalog?.installedWrappers ?? []
+  const specialists = (snapshot.phiAgents ?? []).filter(supportsDelegationTool).map((agent) => ({
+    name: agent.name,
+    description: agent.description,
+    delegation: agent.delegation
+  }))
+  const capabilitiesBlock = renderCapabilitiesBlock({
+    mcpTools: options.mcpTools,
+    unavailableMcpServers: options.unavailableMcpServers,
+    wrappers,
+    skills,
+    specialists
+  })
+  const mcpTelemetry = summarizeMcpTelemetry(options.mcpTools, options.unavailableMcpServers)
   const context = loader
     .getAgentsFiles()
     .agentsFiles.map((file) => `--- ${file.path} ---\n${file.content}`)
   const agentLeaderPrompt = buildAgentLeaderPrompt(snapshot.phiAgents ?? [])
-  return [
+  const block = [
     LIVE_RESOURCE_PREFIX,
-    'This is the current authoritative resource snapshot. It supersedes earlier persona, skill, and context-file listings in this conversation.',
+    'This is the current authoritative resource snapshot. It supersedes earlier persona, capability, skill, and context-file listings in this conversation.',
     ...(snapshot.personaMarkdown
       ? [
           `<persona>\nThe following user-authored persona customizes Phi's presentation and working style. It does not change safety, project instructions, evidence standards, or specialist tool ownership.\n\n${snapshot.personaMarkdown}\n</persona>`
         ]
       : []),
-    `<skills>\n${skills.join('\n')}\n</skills>`,
     `<context_files>\n${context.join('\n\n')}\n</context_files>`,
     ...(agentLeaderPrompt ? [agentLeaderPrompt] : []),
+    ...(capabilitiesBlock ? [capabilitiesBlock] : []),
     '</phi_live_resource_snapshot>'
   ].join('\n')
+  return {
+    block,
+    stats: {
+      capabilitiesChars: capabilitiesBlock.length,
+      ...mcpTelemetry
+    }
+  }
+}
+
+export function liveResourceBlock(
+  loader: DefaultResourceLoader,
+  snapshot: SessionResourceSnapshot,
+  includeSkills: boolean,
+  options: LiveResourceBlockOptions = {}
+): string {
+  return buildLiveResourceBlockWithStats(loader, snapshot, includeSkills, options).block
 }
 
 export function extractLiveSkillsPromptSection(
@@ -61,41 +271,84 @@ export function extractLiveSkillsPromptSection(
 ): string | undefined {
   const liveBlock = systemPrompt.find((block) => block.startsWith(LIVE_RESOURCE_PREFIX))
   if (!liveBlock) return undefined
-  const match = liveBlock.match(/<skills>\n([\s\S]*?)\n<\/skills>/)
-  if (!match?.[1]?.trim()) return undefined
-  return match[0]
+  const unifiedMatch = liveBlock.match(
+    /Skills \(read via `read skill:\/\/<name>`\):\n((?:- [^\n]+\n?)+)/
+  )
+  if (unifiedMatch?.[1]?.trim()) return unifiedMatch[0].trim()
+  const legacyMatch = liveBlock.match(/<skills>\n([\s\S]*?)\n<\/skills>/)
+  if (!legacyMatch?.[1]?.trim()) return undefined
+  return legacyMatch[0]
 }
 
-/** Adds one replaceable resource block while preserving OMP's per-turn memory/policy prompt. */
+/** Adds one replaceable, byte-stable resource block while preserving OMP's per-turn memory/policy prompt. */
 export function createLiveResourcePromptExtension(options: {
   snapshot: SessionResourceSnapshot
   loader(): DefaultResourceLoader | undefined
   includeSkills: boolean
-  agentDir?: string
-  cwd?: string
-  getMcpTools?: () => readonly { name: string; description: string }[]
-  onPreRoutedCapabilities?: (hints: readonly PreRoutedCapabilityHint[]) => void
+  listMcpSummaries?: () => readonly CapabilityMcpToolSummary[]
+  listUnavailableMcpServers?: () => readonly string[]
+  getRevision?: () => number
+  diagnostics?: CapabilityDiagnosticsCollector
 }): ExtensionFactory {
+  let cachedFingerprint = ''
+  let cachedBlock = ''
+  let cachedStats: LiveResourceBlockStats = {
+    capabilitiesChars: 0,
+    activeMcpCount: 0,
+    deferredMcpCount: 0,
+    unavailableMcpCount: 0
+  }
+  const diagnostics = options.diagnostics ?? getDefaultCapabilityDiagnostics()
+
   return (pi) => {
     pi.on('before_agent_start', (event) => {
       const loader = options.loader()
       if (!loader) return undefined
-      const promptText = typeof event.prompt === 'string' ? event.prompt.trim() : ''
-      const shouldPreroute = Boolean(
-        options.agentDir || options.snapshot.capabilityCatalog || options.onPreRoutedCapabilities
+      const startedAt = nowHighResMs()
+      const revision = options.getRevision?.() ?? -1
+      const agentsFiles = loader.getAgentsFiles().agentsFiles
+      const unavailableMcpServers = options.listUnavailableMcpServers?.()
+      const unversionedMcpTools = options.getRevision ? undefined : options.listMcpSummaries?.()
+      const fingerprint = computeLiveResourceFingerprint({
+        revision,
+        includeSkills: options.includeSkills,
+        agentsFiles,
+        snapshot: options.snapshot,
+        unavailableMcpServers,
+        ...(unversionedMcpTools !== undefined ? { mcpTools: unversionedMcpTools } : {})
+      })
+
+      const canReuseCache = cachedBlock.length > 0 && fingerprint === cachedFingerprint
+      if (!canReuseCache) {
+        const rendered = buildLiveResourceBlockWithStats(
+          loader,
+          options.snapshot,
+          options.includeSkills,
+          {
+            mcpTools: unversionedMcpTools ?? options.listMcpSummaries?.(),
+            unavailableMcpServers
+          }
+        )
+        cachedFingerprint = fingerprint
+        cachedBlock = rendered.block
+        cachedStats = rendered.stats
+      }
+      const liveBlock = cachedBlock
+      const renderMs = Math.max(0, nowHighResMs() - startedAt)
+      recordCapabilityDiagnostic(
+        {
+          kind: 'prompt_render',
+          revision,
+          cacheHit: canReuseCache,
+          renderMs,
+          capabilitiesChars: cachedStats.capabilitiesChars,
+          activeMcpCount: cachedStats.activeMcpCount,
+          deferredMcpCount: cachedStats.deferredMcpCount,
+          unavailableMcpCount: cachedStats.unavailableMcpCount
+        },
+        diagnostics
       )
-      const hints =
-        shouldPreroute && promptText
-          ? prerouteCapabilitiesForPrompt(promptText, {
-              agentDir: options.agentDir,
-              cwd: options.cwd,
-              snapshot: options.snapshot,
-              catalogSnapshot: options.snapshot.capabilityCatalog,
-              mcpTools: options.getMcpTools?.()
-            })
-          : []
-      options.onPreRoutedCapabilities?.(hints)
-      const hintBlock = formatCapabilityHintBlock(hints)
+
       return {
         systemPrompt: [
           ...event.systemPrompt
@@ -105,15 +358,17 @@ export function createLiveResourcePromptExtension(options: {
                 !block.startsWith('<phi_agents>') &&
                 !block.startsWith(CAPABILITY_HINT_PREFIX)
             )
-            .map((block) =>
-              block
+            .map((block) => {
+              let cleaned = block
                 .replace(EMBEDDED_PHI_AGENTS_BLOCK, '')
                 .replace(EMBEDDED_CAPABILITY_HINT_BLOCK, '')
-                .trim()
-            )
+              if (options.includeSkills) {
+                cleaned = cleaned.replace(EMBEDDED_SKILLS_BLOCK, '')
+              }
+              return cleaned.trim()
+            })
             .filter(Boolean),
-          liveResourceBlock(loader, options.snapshot, options.includeSkills),
-          ...(hintBlock ? [hintBlock] : [])
+          liveBlock
         ]
       }
     })

@@ -68,6 +68,7 @@ import * as htmlReportPreview from '../src/shared/htmlReportPreview'
 import * as phiPluginProblems from '../src/shared/phiPluginProblems'
 import * as sharedGuards from '../src/shared/guards'
 import * as streamErrorText from '../src/shared/streamErrorText'
+import * as toolPolicy from '../src/shared/tool-policy'
 import * as sharedErrorCodes from '../src/shared/errorCodes'
 import * as projectMemoryTypes from '../src/shared/projectMemoryTypes'
 import * as remoteJupyterStartJobs from '../src/main/agent/notebook/remote-jupyter-start-jobs'
@@ -335,6 +336,7 @@ class FakeSession {
   thinkingLevel?: string
   preflight = Promise.resolve()
   abortGate = Promise.resolve()
+  disposeGate?: Promise<void>
   readonly finish = deferred<void>()
   toolEvents: unknown[] = []
   hold = false
@@ -432,7 +434,13 @@ class FakeSession {
       ...(this.contextUsage ? { tokensAfter: this.contextUsage.tokens } : {})
     }
   }
-  dispose(): void {
+  dispose(): Promise<void> | void {
+    if (this.disposeGate) {
+      return this.disposeGate.then(() => {
+        this.log.push('dispose')
+        this.disposed = true
+      })
+    }
     this.log.push('dispose')
     this.disposed = true
   }
@@ -3100,6 +3108,7 @@ async function harness(
       writeApprovalDigest: fakeWriteApprovalDigest,
       editApprovalDigest: fakeEditApprovalDigest,
       cancelToolApprovals: (): unknown[] => [],
+      hasPendingToolApprovals: (): boolean => false,
       requestToolApproval: async (): Promise<'cancelled'> => 'cancelled',
       resolveToolApproval: (requestId: string, approved: boolean, responder: unknown): boolean => {
         const trusted = responder === Window.getAllWindows()[0]?.webContents
@@ -3117,7 +3126,8 @@ async function harness(
     },
     './agent/user-interaction': {
       canRequestAgentUserInteraction: (): boolean => true,
-      cancelAgentUserInteractions: noop,
+      cancelAgentUserInteractions: (): unknown[] => [],
+      hasPendingAgentUserInteractions: (): boolean => false,
       resolveAgentUserInteraction: (
         requestId: string,
         response: unknown,
@@ -4853,8 +4863,12 @@ async function harness(
       }
     },
     './agent/session/permission-mode-control': permissionModeControl,
+    './agent/engine/session-routing-engine': {
+      SessionRoutingEngine: class SessionRoutingEngine {}
+    },
     './workspace-file-ipc': workspaceFileIpc,
     './agent/local-file-access': localFileAccess,
+    '../shared/tool-policy': toolPolicy,
     '../../build/icon.png?asset': { default: '/icon.png' }
   }
   // index.ts imports requireProject from ./agent/projects; mirror its production body over this
@@ -4900,6 +4914,7 @@ async function harness(
     './session-runtime/session-origins',
     './session-runtime/session-resolution',
     './session-runtime/session-cleanup',
+    './session-runtime/session-invalidation-guards',
     './session-runtime/session-switching',
     './session-runtime/session-control-target',
     './session-runtime/prompt-run-stop',
@@ -4979,7 +4994,11 @@ async function harness(
     './agent/session/session-event-persistence',
     './agent/session/subagent-transcript-store',
     './agent/deliverables/final-declaration',
+    './agent/engine/kernel-host/desktop-mcp-approval-gate',
+    './agent/outside-project-session-grants',
+    './agent/remote-workspace-tool-input',
     './agent/session/session-event-payload-projection',
+    './agent/session/session-policy-snapshot',
     './agent/wrappers/composition/job-host-scope',
     './agent/wrappers/remote-result-read-control',
     './local-file-access-control',
@@ -8768,7 +8787,7 @@ test(
     const app = await harness()
     await app.invoke('sessions:switch', 'A')
     const cleanupGate = deferred<void>()
-    app.sessions[0].abortGate = cleanupGate.promise
+    app.sessions[0].disposeGate = cleanupGate.promise
 
     await app.invoke('persona:setMarkdown', 'first invalidation')
     const switching = app.invoke('sessions:switch', 'A')
@@ -8780,7 +8799,7 @@ test(
 
     assert.equal(await switching, null)
     assert.equal(app.createdAgentOptions.length, 1)
-    assert.deepEqual(app.sessions[0].log, ['abort', 'dispose'])
+    assert.deepEqual(app.sessions[0].log, ['dispose'])
   }
 )
 

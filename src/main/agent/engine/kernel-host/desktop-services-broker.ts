@@ -27,6 +27,7 @@ import {
   DESKTOP_CAPABILITY_ENV_SKILL_HOST_CAPABILITIES,
   registerCapabilityEnvironmentAndSkillServices
 } from './desktop-capability-env-broker'
+import type { HostRequestLedger } from './host-request-ledger'
 
 export const DESKTOP_SERVICE_HOST_CAPABILITIES = [
   'agentInteraction.request',
@@ -114,6 +115,7 @@ export interface KernelDesktopServicesBrokerOptions {
   ): Promise<Palette[]>
   paletteCatalogPath?: string
   memory: KernelDesktopMemoryService
+  hostRequestLedger?: HostRequestLedger
   onCapabilitiesInstalled?(
     binding: KernelDesktopServiceBinding,
     result: KernelHostCapabilityResult<'capabilities.install'>,
@@ -196,6 +198,7 @@ function registerCoreServices(
       ) as Promise<KernelHostCapabilityResult<'agentInteraction.request'>>
     }),
     client.registerHostCapability('browser.execute', async (params, context) => {
+      context.signal.throwIfAborted()
       const scope = await serviceContext(options, context, params.toolCallId)
       assertKernelIdentity(params.originSessionId, scope.binding.kernelSessionId, 'browser')
       return options.services.invoke(
@@ -226,6 +229,27 @@ function registerCoreServices(
   ]
 }
 
+const READ_ONLY_NOTEBOOK_TOOL_ACTIONS = new Set(['list', 'read'])
+
+function isExplicitPreCommitAbort(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  const candidate = error as {
+    isPreCommitAbort?: unknown
+    preCommitAbort?: unknown
+    detail?: unknown
+  }
+  if (candidate.isPreCommitAbort === true || candidate.preCommitAbort === true) return true
+  if (
+    candidate.detail &&
+    typeof candidate.detail === 'object' &&
+    !Array.isArray(candidate.detail)
+  ) {
+    const detail = candidate.detail as { isPreCommitAbort?: unknown; preCommitAbort?: unknown }
+    if (detail.isPreCommitAbort === true || detail.preCommitAbort === true) return true
+  }
+  return false
+}
+
 function registerNotebookAndDecision(
   client: KernelProtocolClient,
   options: KernelDesktopServicesBrokerOptions
@@ -240,22 +264,34 @@ function registerNotebookAndDecision(
           'Kernel Notebook requests cannot select a desktop project.'
         )
       }
-      return options.services.invoke(
-        'notebookTool.execute',
-        {
-          ...params,
-          cwd: scope.binding.cwd,
-          ...(scope.binding.remoteProject
-            ? {
-                remoteProject: {
-                  runtimeSessionId: scope.binding.runtimeSessionId,
-                  ...scope.binding.remoteProject
+      const invokeNotebook = (): Promise<KernelHostCapabilityResult<'notebookTool.execute'>> =>
+        options.services.invoke(
+          'notebookTool.execute',
+          {
+            ...params,
+            cwd: scope.binding.cwd,
+            ...(scope.binding.remoteProject
+              ? {
+                  remoteProject: {
+                    runtimeSessionId: scope.binding.runtimeSessionId,
+                    ...scope.binding.remoteProject
+                  }
                 }
-              }
-            : {})
-        },
-        scope.legacy
-      ) as Promise<KernelHostCapabilityResult<'notebookTool.execute'>>
+              : {})
+          },
+          scope.legacy
+        ) as Promise<KernelHostCapabilityResult<'notebookTool.execute'>>
+      if (!options.hostRequestLedger || READ_ONLY_NOTEBOOK_TOOL_ACTIONS.has(params.action)) {
+        return invokeNotebook()
+      }
+      return options.hostRequestLedger.execute({
+        sessionId: context.sessionId,
+        capability: 'notebookTool.execute',
+        requestId: params.requestId,
+        frameId: context.frameId,
+        signal: context.signal,
+        execute: invokeNotebook
+      })
     }),
     client.registerHostCapability('decisions.evaluate', async (params, context) => {
       const scope = await serviceContext(options, context)
@@ -276,6 +312,7 @@ function registerLibraryAndPalette(
 ): Unregister[] {
   return [
     client.registerHostCapability('libraryTool.execute', async (params, context) => {
+      context.signal.throwIfAborted()
       const scope = await serviceContext(options, context)
       assertKernelIdentity(params.runtimeSessionId, scope.binding.kernelSessionId, 'Library')
       assertKernelIdentity(params.cwd, scope.binding.cwd, 'Library cwd')
@@ -293,8 +330,9 @@ function registerLibraryAndPalette(
           >)
         : (executeLibraryAction(
             action,
-            localLibraryStore({ cwd: scope.binding.cwd }),
-            input
+            localLibraryStore({ cwd: scope.binding.cwd }, context.signal),
+            input,
+            context.signal
           ) as Promise<KernelHostCapabilityResult<'libraryTool.execute'>>)
     }),
     client.registerHostCapability('palette.suggest', async (params, context) => {
@@ -332,6 +370,7 @@ function registerMemoryServices(
       return options.memory.read(scope.binding, context.signal)
     }),
     client.registerHostCapability('memory.learn', async (params, context) => {
+      context.signal.throwIfAborted()
       const scope = await serviceContext(options, context)
       assertKernelIdentity(params.runtimeSessionId, scope.binding.kernelSessionId, 'memory')
       assertKernelIdentity(params.cwd, scope.binding.cwd, 'memory cwd')
@@ -372,6 +411,57 @@ function registerMemoryServices(
   ]
 }
 
+async function executeWrapperJobStart(
+  options: KernelDesktopServicesBrokerOptions,
+  params: KernelHostCapabilityParams<'wrapperJob.start'>,
+  context: KernelHostRequestContext
+): Promise<KernelHostCapabilityResult<'wrapperJob.start'>> {
+  const scope = await serviceContext(options, context)
+  if (
+    params.originSessionId !== undefined &&
+    params.originSessionId !== scope.binding.kernelSessionId
+  ) {
+    throw unavailable('session_binding_mismatch', 'Wrapper origin binding changed.')
+  }
+  const requestId = params.requestId ?? context.frameId
+  const invokeStart = (): Promise<KernelHostCapabilityResult<'wrapperJob.start'>> =>
+    options.services.invoke(
+      'wrapperJob.start',
+      {
+        ...params,
+        originSessionId: scope.binding.runtimeSessionId,
+        ...(requestId ? { requestId } : {})
+      },
+      scope.legacy
+    ) as Promise<KernelHostCapabilityResult<'wrapperJob.start'>>
+  if (!options.hostRequestLedger) return invokeStart()
+  return options.hostRequestLedger.execute({
+    sessionId: context.sessionId,
+    capability: 'wrapperJob.start',
+    requestId: params.requestId,
+    frameId: context.frameId,
+    signal: context.signal,
+    execute: invokeStart,
+    isPreCommitAbort: isExplicitPreCommitAbort,
+    classifyResult: (result) => (result.ok === true ? 'settled_ok' : 'release'),
+    reconcileSettled: async (cached) => {
+      const runId = cached.ok === true ? cached.status.runId : undefined
+      if (typeof runId !== 'string' || runId.length === 0) return cached
+      try {
+        const latest = (await options.services.invoke(
+          'wrapperJob.status',
+          { runId },
+          scope.legacy
+        )) as KernelHostCapabilityResult<'wrapperJob.status'>
+        return latest ? { ok: true, status: latest } : cached
+      } catch {
+        // Best-effort status refresh failed; return the cached committed start result.
+        return cached
+      }
+    }
+  })
+}
+
 function registerWrapperServices(
   client: KernelProtocolClient,
   options: KernelDesktopServicesBrokerOptions
@@ -389,20 +479,9 @@ function registerWrapperServices(
         KernelHostCapabilityResult<'wrapperCatalog.inspect'>
       >
     }),
-    client.registerHostCapability('wrapperJob.start', async (params, context) => {
-      const scope = await serviceContext(options, context)
-      if (
-        params.originSessionId !== undefined &&
-        params.originSessionId !== scope.binding.kernelSessionId
-      ) {
-        throw unavailable('session_binding_mismatch', 'Wrapper origin binding changed.')
-      }
-      return options.services.invoke(
-        'wrapperJob.start',
-        { ...params, originSessionId: scope.binding.runtimeSessionId },
-        scope.legacy
-      ) as Promise<KernelHostCapabilityResult<'wrapperJob.start'>>
-    }),
+    client.registerHostCapability('wrapperJob.start', (params, context) =>
+      executeWrapperJobStart(options, params, context)
+    ),
     client.registerHostCapability('wrapperJob.status', async (params, context) => {
       const scope = await serviceContext(options, context)
       return options.services.invoke('wrapperJob.status', params, scope.legacy) as Promise<

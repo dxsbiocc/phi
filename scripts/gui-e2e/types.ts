@@ -8,6 +8,9 @@ export const SCENARIO_NAMES = [
   'remote-fork',
   'reconnect-return',
   'outside-read-approval',
+  'install-during-turn',
+  'install-during-approval',
+  'install-during-async-job',
   'notebook-switch'
 ] as const
 

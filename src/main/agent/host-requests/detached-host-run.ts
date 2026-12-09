@@ -56,6 +56,7 @@ export function createDetachedHostRunResolver<TRun extends DetachedHostRun>(
     const active = deps.findActivePromptRunByRuntimeSessionId(runtimeSessionId)
     if (active && !active.cancelled) {
       return {
+        cwd: active.cwd,
         assertCurrent: () => {
           if (
             active.cancelled ||
@@ -69,6 +70,7 @@ export function createDetachedHostRunResolver<TRun extends DetachedHostRun>(
     const detached = context?.agentRunId ? findDetached(runtimeSessionId) : null
     if (!detached) throw new Error('模块操作所属任务已结束')
     return {
+      cwd: detached.cwd,
       assertCurrent: () => {
         context?.signal?.throwIfAborted()
         const current = findDetached(runtimeSessionId)

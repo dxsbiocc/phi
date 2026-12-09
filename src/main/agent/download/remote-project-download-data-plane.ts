@@ -14,7 +14,7 @@ import {
   buildUploadPreflightScript,
   buildUploadRangeHashScript
 } from '../transfer/ssh-data-plane-scripts'
-import type { TransferRequest, TransferSourceIdentity } from '../transfer/types'
+import type { TransferProgress, TransferRequest, TransferSourceIdentity } from '../transfer/types'
 import { shellQuote } from '../wrappers/remote-ssh-session'
 import {
   copyCommand,
@@ -53,6 +53,31 @@ export type { RemoteProjectDownloadContext } from './remote-project-download-dat
 const CONTROL_BYTES = 160 * 1024
 const CONTROL_TIMEOUT_MS = 30 * 60 * 1000
 const SHA256 = /^[a-f0-9]{64}$/u
+
+type CopyStreamState = { finalSize?: number; finalDigest?: string; remoteError?: string }
+
+function parseProgressLine(line: string, expectedSize: number): TransferProgress | null {
+  const progress = /^PHI_PROGRESS_V1\t([0-9]+)\t([0-9]+)\t([0-9]+)\t([a-f0-9]{64})$/u.exec(line)
+  if (!progress) return null
+  const [offset, chunkOffset, chunkSize] = progress.slice(1, 4).map(Number)
+  const safe = [offset, chunkOffset, chunkSize].every(Number.isSafeInteger)
+  if (!safe || chunkSize < 1 || chunkOffset + chunkSize !== offset || offset > expectedSize) {
+    throw new TransferError('TRANSFER_FAILED', 'Remote download progress is invalid')
+  }
+  return { offset, chunkOffset, chunkSize, chunkSha256: progress[4] }
+}
+
+function applyCompletedLine(line: string, stream: CopyStreamState): boolean {
+  const completed = /^PHI_REMOTE_DOWNLOAD_V2\t([0-9]+)\t([a-f0-9]{64})$/u.exec(line)
+  if (!completed) return false
+  stream.finalSize = Number(completed[1])
+  stream.finalDigest = completed[2]
+  return true
+}
+
+function execFailed(result: RemoteExecBoundedResult): boolean {
+  return result.code !== 0 || result.stdoutTruncated || result.stderrTruncated
+}
 
 export class RemoteProjectDownloadDataPlane implements TransferDataPlane {
   readonly id = 'remote-http-direct'
@@ -295,103 +320,33 @@ class RemoteProjectDownloadSession implements TransferDataPlaneSession {
     options.signal.throwIfAborted()
     const state = this.requireState()
     const identity = this.identity
-    const httpIdentity = this.httpIdentity
-    if (!identity || !httpIdentity) {
+    if (!identity || !this.httpIdentity) {
       throw new TransferError('TRANSFER_FAILED', 'Remote HTTP identity is unavailable')
     }
     if (options.offset === identity.size) {
       this.digest = await this.hashPartial()
       return
     }
-    if (options.offset > 0 && !httpIdentity.ifRange) {
-      throw new TransferError('SOURCE_CHANGED', 'Remote HTTP source has no safe resume validator')
-    }
-    if (!this.context.session.openStdio) {
-      throw new TransferError('TRANSFER_FAILED', '服务器下载流后端不可用')
-    }
-    const channel = await this.context.session.openStdio(
-      copyCommand(
-        this.context,
-        this.paths,
-        options.offset,
-        identity.size,
-        httpIdentity.ifRange ?? '',
-        state.hashTool
-      )
-    )
+    const channel = await this.openCopyChannel(options.offset, state.hashTool)
     channel.stdin.end()
-    let pending = ''
-    let finalSize: number | undefined
-    let finalDigest: string | undefined
-    let remoteError: string | undefined
     const stderr = drainBounded(channel.stderr)
     const closeOnAbort = (): void => void channel.close()
     options.signal.addEventListener('abort', closeOnAbort, { once: true })
     try {
       assertRemoteDownloadCurrent(this.context.control)
       options.signal.throwIfAborted()
-      for await (const value of channel.stdout) {
-        pending += Buffer.from(value).toString('utf8')
-        if (Buffer.byteLength(pending) > CONTROL_BYTES) {
-          throw new TransferError('TRANSFER_FAILED', 'Remote download progress exceeded its bound')
-        }
-        const lines = pending.split('\n')
-        pending = lines.pop() ?? ''
-        for (const line of lines) {
-          const progress = /^PHI_PROGRESS_V1\t([0-9]+)\t([0-9]+)\t([0-9]+)\t([a-f0-9]{64})$/u.exec(
-            line
-          )
-          if (progress) {
-            const offset = Number(progress[1])
-            const chunkOffset = Number(progress[2])
-            const chunkSize = Number(progress[3])
-            if (
-              !Number.isSafeInteger(offset) ||
-              !Number.isSafeInteger(chunkOffset) ||
-              !Number.isSafeInteger(chunkSize) ||
-              chunkSize < 1 ||
-              chunkOffset + chunkSize !== offset ||
-              offset > identity.size
-            ) {
-              throw new TransferError('TRANSFER_FAILED', 'Remote download progress is invalid')
-            }
-            this.partial = { ...this.partial, size: offset }
-            const update = {
-              offset,
-              chunkOffset,
-              chunkSize,
-              chunkSha256: progress[4]
-            }
-            if (await options.onChunk(update)) await options.onCheckpoint(update)
-            continue
-          }
-          const completed = /^PHI_REMOTE_DOWNLOAD_V2\t([0-9]+)\t([a-f0-9]{64})$/u.exec(line)
-          if (completed) {
-            finalSize = Number(completed[1])
-            finalDigest = completed[2]
-            continue
-          }
-          const failure = /^PHI_ERROR=([A-Z_]+)$/u.exec(line)
-          if (failure) remoteError = failure[1]
-        }
-      }
-      if (pending) {
-        const completed = /^PHI_REMOTE_DOWNLOAD_V2\t([0-9]+)\t([a-f0-9]{64})$/u.exec(pending)
-        if (completed) {
-          finalSize = Number(completed[1])
-          finalDigest = completed[2]
-        }
-      }
+      const stream = await this.readCopyStdout(channel.stdout, identity.size, options)
       const closed = await channel.closed
       await stderr
       if (options.signal.aborted) throw new TransferError('ABORTED', 'Transfer cancelled')
       assertRemoteDownloadCurrent(this.context.control)
-      if (closed.code !== 0) throw this.copyError(remoteError)
-      if (finalSize !== identity.size || !finalDigest || !SHA256.test(finalDigest)) {
+      if (closed.code !== 0) throw this.copyError(stream.remoteError)
+      const validDigest = stream.finalDigest && SHA256.test(stream.finalDigest)
+      if (stream.finalSize !== identity.size || !validDigest) {
         throw new TransferError('TRANSFER_FAILED', '服务器下载结果格式无效')
       }
-      this.digest = finalDigest
-      this.partial = { ...this.partial, size: finalSize }
+      this.digest = stream.finalDigest
+      this.partial = { ...this.partial, size: stream.finalSize }
     } catch (error) {
       await channel.close().catch(() => undefined)
       if (options.signal.aborted) throw new TransferError('ABORTED', 'Transfer cancelled')
@@ -399,6 +354,66 @@ class RemoteProjectDownloadSession implements TransferDataPlaneSession {
     } finally {
       options.signal.removeEventListener('abort', closeOnAbort)
     }
+  }
+
+  private openCopyChannel(
+    offset: number,
+    hashTool: PreflightState['hashTool']
+  ): ReturnType<NonNullable<RemoteSshSession['openStdio']>> {
+    const httpIdentity = this.httpIdentity!
+    if (offset > 0 && !httpIdentity.ifRange) {
+      throw new TransferError('SOURCE_CHANGED', 'Remote HTTP source has no safe resume validator')
+    }
+    if (!this.context.session.openStdio) {
+      throw new TransferError('TRANSFER_FAILED', '服务器下载流后端不可用')
+    }
+    return this.context.session.openStdio(
+      copyCommand(
+        this.context,
+        this.paths,
+        offset,
+        this.identity!.size,
+        httpIdentity.ifRange ?? '',
+        hashTool
+      )
+    )
+  }
+
+  private async readCopyStdout(
+    stdout: AsyncIterable<Buffer | Uint8Array | string>,
+    expectedSize: number,
+    options: TransferCopyOptions
+  ): Promise<CopyStreamState> {
+    let pending = ''
+    const stream: CopyStreamState = {}
+    for await (const value of stdout) {
+      pending += Buffer.from(value).toString('utf8')
+      if (Buffer.byteLength(pending) > CONTROL_BYTES) {
+        throw new TransferError('TRANSFER_FAILED', 'Remote download progress exceeded its bound')
+      }
+      const lines = pending.split('\n')
+      pending = lines.pop() ?? ''
+      for (const line of lines) await this.handleCopyLine(line, expectedSize, options, stream)
+    }
+    if (pending) applyCompletedLine(pending, stream)
+    return stream
+  }
+
+  private async handleCopyLine(
+    line: string,
+    expectedSize: number,
+    options: TransferCopyOptions,
+    stream: CopyStreamState
+  ): Promise<void> {
+    const update = parseProgressLine(line, expectedSize)
+    if (update) {
+      this.partial = { ...this.partial, size: update.offset }
+      if (await options.onChunk(update)) await options.onCheckpoint(update)
+      return
+    }
+    if (applyCompletedLine(line, stream)) return
+    const failure = /^PHI_ERROR=([A-Z_]+)$/u.exec(line)
+    if (failure) stream.remoteError = failure[1]
   }
 
   private copyError(code: string | undefined): TransferError {
@@ -550,7 +565,7 @@ export async function remoteDownloadFreeBytes(
   )
   assertRemoteDownloadCurrent(context.control)
   const freeBytes = checkedNumber(lineValue(result.stdout, 'PHI_SPACE'), 'Remote free space')
-  if (result.code !== 0 || result.stdoutTruncated || result.stderrTruncated) {
+  if (execFailed(result)) {
     throw new TransferError('TRANSFER_FAILED', 'Remote free-space check failed')
   }
   return freeBytes
@@ -571,13 +586,13 @@ export async function removeOwnedRemoteDownloadState(
   ) {
     throw new TransferError('INVALID_PARTIAL', 'Remote download registry locators do not match')
   }
-  const name = posix.basename(partial.path)
-  const match = /^\.(.+)\.phi-transfer-(remote_http_[a-f0-9]{48})\.part$/u.exec(name)
+  const match = /^\.(.+)\.phi-transfer-(remote_http_[a-f0-9]{48})\.part$/u.exec(
+    posix.basename(partial.path)
+  )
   if (!match || match[1].includes('/')) {
     throw new TransferError('INVALID_PARTIAL', 'Remote download registry partial is invalid')
   }
-  const parent = posix.dirname(partial.path)
-  const paths = pathsForValues(posix.join(parent, match[1]), match[2])
+  const paths = pathsForValues(posix.join(posix.dirname(partial.path), match[1]), match[2])
   if (paths.partial !== partial.path || paths.manifest !== manifest.path) {
     throw new TransferError('INVALID_PARTIAL', 'Remote download registry paths are invalid')
   }
@@ -597,7 +612,7 @@ export async function removeOwnedRemoteDownloadState(
     ].join('\n'),
     { timeoutMs: CONTROL_TIMEOUT_MS, maxOutputBytes: CONTROL_BYTES }
   )
-  if (inspected.code !== 0 || inspected.stdoutTruncated || inspected.stderrTruncated) {
+  if (execFailed(inspected)) {
     throw mappedControlError(inspected.stdout, 'Remote retained download validation failed')
   }
   const encodedManifest = lineValue(inspected.stdout, 'PHI_MANIFEST_HEX') ?? ''
@@ -610,7 +625,7 @@ export async function removeOwnedRemoteDownloadState(
     removeStateCommand({ canonicalRoot: partial.canonicalRoot }, paths, manifestJson),
     { timeoutMs: CONTROL_TIMEOUT_MS, maxOutputBytes: CONTROL_BYTES }
   )
-  if (removed.code !== 0 || removed.stdoutTruncated || removed.stderrTruncated) {
+  if (execFailed(removed)) {
     throw mappedControlError(removed.stdout, 'Remote retained download cleanup failed')
   }
 }

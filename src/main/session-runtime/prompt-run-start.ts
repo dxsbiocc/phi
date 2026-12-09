@@ -16,7 +16,10 @@ export interface PromptRunState {
   generation: number
   sessionGeneration: number
   cancelled: boolean
+  interrupted?: boolean
   recordedFailureMessage?: string
+  policyDeniedFailureMessage?: string
+  persistedPolicyDenialIds?: Set<string>
   stoppingPermanentProviderError?: boolean
   finalDeliverablePaths?: string[]
   priorPresentedDeliverables?: ReadonlySet<string>

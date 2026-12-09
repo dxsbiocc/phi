@@ -28,7 +28,12 @@ import {
   type ScriptTool,
   type ValidatedSkill
 } from '../src/main/agent/content'
-import { currentPlatform, removeTree, type PhiPlatform } from '../src/main/agent/envs'
+import {
+  currentPlatform,
+  removeTree,
+  runInEnvironment,
+  type PhiPlatform
+} from '../src/main/agent/envs'
 import { getMicromambaPath } from '../src/main/agent/envs/paths'
 import {
   argvShell,
@@ -888,5 +893,35 @@ test(
     } finally {
       removeTree(root)
     }
+  }
+)
+
+test(
+  'runInEnvironment settles cleanly when async spawn error arrives after abort sets termination',
+  { timeout: 10_000 },
+  async () => {
+    await withTemp('spawn-error-after-abort', async (root) => {
+      const platform = currentPlatform()
+      const skillDir = join(root, 'echo')
+      const projectDir = join(root, 'project')
+      mkdirSync(projectDir, { recursive: true })
+      copyMinimal(skillDir)
+      const skill = skillStub(skillDir, 'echo', './environment.yml')
+      const descriptor = describeEnvironment('./environment.yml', { skill, platform })
+      installReady(root, descriptor, {
+        'bad-shebang': '#!/definitely-nonexistent-phi-interpreter-path\nexit 0\n'
+      })
+      const env = readyEnvironment(root, descriptor)
+      const controller = new AbortController()
+      const pending = runInEnvironment(env, ['bad-shebang'], {
+        cwd: projectDir,
+        signal: controller.signal
+      })
+      // Abort synchronously before libuv emits the async ENOENT 'error' event (child.pid === undefined).
+      controller.abort()
+      const result = await pending
+      assert.equal(result.terminated, 'aborted')
+      assert.equal(result.exitCode, null)
+    })
   }
 )

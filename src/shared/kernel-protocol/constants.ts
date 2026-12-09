@@ -1,8 +1,11 @@
 import type { JsonValue } from './json'
 
-export const PHI_KERNEL_PROTOCOL_VERSION = { major: 1, minor: 2 } as const
+export const PHI_KERNEL_PROTOCOL_VERSION = { major: 1, minor: 5 } as const
 export const SESSION_FORK_CUT_PROTOCOL_MINOR = 1
 export const PLAN_EXECUTION_V2_PROTOCOL_MINOR = 2
+export const APPROVAL_RECONCILIATION_PROTOCOL_MINOR = 3
+export const STREAMING_DELTA_PROTOCOL_MINOR = 4
+export const TOOL_POLICY_SNAPSHOT_PROTOCOL_MINOR = 5
 
 /** Gate requests that require V2 before dispatch. Reads and stops depend on the stored run version. */
 export function requiresPlanExecutionV2(method: string, params: JsonValue): boolean {
@@ -72,7 +75,8 @@ export const KERNEL_V1_METHODS = [
   'models.catalog',
   'modelAccess.configure',
   'events.subscribe',
-  'approval.respond'
+  'approval.respond',
+  'session.policy.set'
 ] as const
 
 export type KernelV1Method = (typeof KERNEL_V1_METHODS)[number]
@@ -88,6 +92,7 @@ export const KERNEL_EVENT_AGENT_RUN_STARTED = 'agentRun.started'
 export const KERNEL_EVENT_AGENT_RUN_STEP = 'agentRun.step'
 export const KERNEL_EVENT_AGENT_RUN_FINISHED = 'agentRun.finished'
 export const KERNEL_EVENT_AGENT_RUN_REPORTED = 'agentRun.reported'
+export const KERNEL_EVENT_CONTROLLER_SUPERSEDED = 'controller.superseded'
 
 export const KERNEL_V1_EVENT_TYPES = [
   KERNEL_EVENT_SESSION_EVENT,

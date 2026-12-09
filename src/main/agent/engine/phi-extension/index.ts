@@ -15,20 +15,27 @@ import {
   createSpecialistExecutionGuardExtension,
   type SpecialistExecutionGuardOptions
 } from './extensions/specialist-execution-guard'
-import { createSpecialistFallbackExtension } from './extensions/specialist-fallback'
-import { createBridgeToolApprovalExtension } from './extensions/tool-approval'
+import {
+  createBridgeToolApprovalExtension,
+  notifyToolPolicyDenied
+} from './extensions/tool-approval'
 import { createAutoWorkModeExtension } from './extensions/auto-work-mode'
-import type { PhiExtensionConfig, PhiExtensionHost } from './host'
+import type { PhiExtensionConfig as BasePhiExtensionConfig, PhiExtensionHost } from './host'
+
+export interface PhiExtensionConfig extends BasePhiExtensionConfig {
+  /** Extra directories outside `cwd` where tools and shell commands may read/write without outside-project gates. */
+  extraAllowedWriteRoots?: readonly string[]
+}
 
 export type {
   PhiExtensionAgentConfig,
-  PhiExtensionConfig,
   PhiExtensionEnvironmentBinding,
   PhiExtensionFallbackReadiness,
   PhiExtensionHost,
   PhiWorkMode,
   PhiPlanStepsToolResult,
-  PhiExtensionToolApprovalRequest
+  PhiExtensionToolApprovalRequest,
+  PhiExtensionToolPolicyDeniedReport
 } from './host'
 export {
   createCheckEnvironmentExtension,
@@ -74,11 +81,13 @@ export {
   PHI_OWNER_AGENT_RUN_ENV,
   PHI_OWNER_SESSION_ENV,
   createProcessOwnershipExtension,
+  installProcessOwnershipToolWrapper,
   rewriteBashWithOwnership,
   rewriteEvalWithOwnership,
   rewritePowershellWithOwnership,
   type ProcessOwnershipExtensionOptions,
-  type ProcessOwnershipOwner
+  type ProcessOwnershipOwner,
+  type ProcessOwnershipToolSession
 } from './extensions/process-ownership'
 export {
   createExecutionHarnessExtension,
@@ -88,6 +97,19 @@ export {
   createSpecialistExecutionGuardExtension,
   type SpecialistExecutionGuardOptions
 } from './extensions/specialist-execution-guard'
+export {
+  MAX_HARD_TARGETS_PER_RUN,
+  WriteLeaseStore,
+  type ActiveWriteLease,
+  type DispatchConflict,
+  type DispatchConflictInput,
+  type MainOverlapConflict,
+  type MainOverlapConflictInput,
+  type RegisterRunLeaseInput,
+  type SiblingOverlapConflict,
+  type SiblingOverlapConflictInput
+} from '../../agents/write-leases'
+export { inspectOrphanBackgroundRunsOnStop } from './lib/active-wrapper-guard'
 export {
   activeWrapperOverlapBlockReason,
   extractActiveWrapperTargets,
@@ -103,7 +125,6 @@ export {
   preRoutedCapabilityBlockReason,
   toolPreflightReason,
   unmanagedPackageInstallReason,
-  LONG_FOREGROUND_TOOL_THRESHOLD_MS,
   MAX_CONSECUTIVE_HARNESS_CONTINUATIONS,
   MAX_PROMPT_HARNESS_CONTINUATIONS,
   type ActiveWrapperOverlapInput,
@@ -143,7 +164,17 @@ export {
   sanitizePlanReviewPromptContext,
   suppressPlanExecutePromptContext
 } from './lib/plan-mode'
-export { projectToolBoundaryDecision } from './lib/project-boundary'
+export {
+  stripLeadingBashOwnershipHeaders,
+  stripLeadingPowershellOwnershipHeaders
+} from './lib/process-ownership-headers'
+export {
+  decideToolPolicyWithRealPath,
+  isEnvPathExecutable,
+  isSystemExecutablePath,
+  matchesOutsideProjectGrantsRealPath,
+  projectToolBoundaryDecision
+} from './lib/project-boundary'
 export { resolveInsideProject } from './lib/project-path'
 export {
   REMOTE_MCP_PROJECT_DEPENDENCY_REASON,
@@ -157,12 +188,23 @@ export { remoteUrlGuardDecision } from './lib/remote-url'
 function createOutsideProjectBoundary(
   config: PhiExtensionConfig,
   host: PhiExtensionHost,
-  approvedCalls: Set<string>
+  approvedCalls?: Set<string>
 ): ExtensionFactory {
+  const isOutsidePathGranted = host.evaluateToolPolicy
+    ? (toolName: string, outsidePath: string): boolean =>
+        host.evaluateToolPolicy?.({
+          sessionId: config.sessionId,
+          ...(config.agentRunId ? { agentRunId: config.agentRunId } : {}),
+          toolCallId: '',
+          toolName,
+          input: {},
+          outsideProject: outsidePath
+        })?.decision.action === 'allow'
+    : undefined
   return createProjectToolBoundaryExtension(
     config.cwd,
     async (event, outsidePath) => {
-      const result = await host.requestToolApproval({
+      const evaluated = host.evaluateToolPolicy?.({
         sessionId: config.sessionId,
         ...(config.agentRunId ? { agentRunId: config.agentRunId } : {}),
         toolCallId: event.toolCallId,
@@ -170,10 +212,50 @@ function createOutsideProjectBoundary(
         input: event.input,
         outsideProject: outsidePath
       })
-      if (result === null || result === undefined) approvedCalls.add(event.toolCallId)
+      if (evaluated?.decision.action === 'allow') {
+        approvedCalls?.add(event.toolCallId)
+        return undefined
+      }
+      if (evaluated?.decision.action === 'deny') {
+        notifyToolPolicyDenied({
+          config,
+          host,
+          event,
+          policyVersion: evaluated.policyVersion,
+          reason: evaluated.decision.reason,
+          outsideProject: outsidePath
+        })
+        return { block: true, reason: evaluated.decision.reason }
+      }
+      const result = await host.requestToolApproval({
+        sessionId: config.sessionId,
+        ...(config.agentRunId ? { agentRunId: config.agentRunId } : {}),
+        toolCallId: event.toolCallId,
+        toolName: event.toolName,
+        input: event.input,
+        outsideProject: outsidePath,
+        ...(evaluated?.policyVersion !== undefined
+          ? { policyVersion: evaluated.policyVersion, policyReason: evaluated.decision.reason }
+          : {}),
+        ...(evaluated ? { policyCall: evaluated.call } : {})
+      })
+      if (result === null || result === undefined) approvedCalls?.add(event.toolCallId)
       return result
     },
-    config.agentDir
+    config.agentDir,
+    config.extraAllowedWriteRoots,
+    {
+      ...(isOutsidePathGranted ? { isOutsidePathGranted } : {}),
+      onHardDeny: (event, decision) => {
+        notifyToolPolicyDenied({
+          config,
+          host,
+          event,
+          reason: decision.reason,
+          outsideProject: decision.outsidePath
+        })
+      }
+    }
   )
 }
 
@@ -182,20 +264,33 @@ export function createMainSessionExtensions(
   host: PhiExtensionHost,
   options?: { executionHarness?: ExecutionHarnessOptions }
 ): ExtensionFactory[] {
-  const approvedOutsideProject = new Set<string>()
+  const approvedOutsideProject = config.enableToolApproval ? new Set<string>() : undefined
+  const onProtectedHomeHardDeny = (
+    event: { toolCallId: string; toolName: string; input: unknown },
+    decision: { readonly reason: string; readonly outsidePath: string }
+  ): void => {
+    notifyToolPolicyDenied({
+      config,
+      host,
+      event,
+      reason: decision.reason,
+      outsideProject: decision.outsidePath
+    })
+  }
   return [
     ...(config.workMode === 'auto' ? [createAutoWorkModeExtension(host)] : []),
     createNextActionInstructionExtension(host),
     createPlanReviewToolGuardExtension(host),
     createReadOffsetCompatExtension(),
     createTodoCompatExtension(),
-    createRemoteUrlGuardExtension(),
+    createRemoteUrlGuardExtension({
+      cwd: config.cwd,
+      agentDir: config.agentDir,
+      onHardDeny: onProtectedHomeHardDeny
+    }),
     createExecutionHarnessExtension(options?.executionHarness),
     ...(config.projectBound
       ? [createOutsideProjectBoundary(config, host, approvedOutsideProject)]
-      : []),
-    ...(config.phiAgents.length > 0
-      ? [createSpecialistFallbackExtension(config.phiAgents, host)]
       : []),
     ...(config.enableToolApproval
       ? [createBridgeToolApprovalExtension(config, host, approvedOutsideProject)]
@@ -211,12 +306,31 @@ export function createSpecialistExtensions(
 ): ExtensionFactory[] {
   // A specialist is a child of its project-bound conversation, so it gets the
   // same boundary; the child run id routes approvals back to that conversation.
-  const approvedOutsideProject = new Set<string>()
+  const approvedOutsideProject = config.enableToolApproval ? new Set<string>() : undefined
+  const onProtectedHomeHardDeny = (
+    event: { toolCallId: string; toolName: string; input: unknown },
+    decision: { readonly reason: string; readonly outsidePath: string }
+  ): void => {
+    notifyToolPolicyDenied({
+      config,
+      host,
+      event,
+      reason: decision.reason,
+      outsideProject: decision.outsidePath
+    })
+  }
   return [
     createReadOffsetCompatExtension(),
-    createRemoteUrlGuardExtension(),
+    createRemoteUrlGuardExtension({
+      cwd: config.cwd,
+      agentDir: config.agentDir,
+      onHardDeny: onProtectedHomeHardDeny
+    }),
     createPlanReviewToolGuardExtension(host),
-    createSpecialistExecutionGuardExtension(guardOptions),
+    createSpecialistExecutionGuardExtension({
+      ...(config.agentRunId ? { agentRunId: config.agentRunId } : {}),
+      ...guardOptions
+    }),
     ...(config.projectBound
       ? [createOutsideProjectBoundary(config, host, approvedOutsideProject)]
       : []),

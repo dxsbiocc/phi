@@ -20,7 +20,8 @@ import {
   type AgentRunControl,
   type AgentRunRequest,
   type AgentRunResult,
-  type AgentRunToolStep
+  type AgentRunToolStep,
+  type AgentSteerSource
 } from './runner'
 import { parseAgentReport, requireDeclaredCompletion, type AgentReportStatus } from './report'
 import {
@@ -35,8 +36,10 @@ import { PLAN_INSPECT_STEP_AGENT } from '../../../shared/planRunTypes'
 import { errorMessage } from '../../../shared/errorCodes'
 import { isAgentRunCancelActor, type AgentRunCancelActor } from '../../../shared/agentRunNotice'
 import { hostBlockedReport, PlanHostBlockedError } from './plan-host-block'
+import { WriteLeaseStore } from './write-leases'
 
 export { isAgentRunCancelActor, type AgentRunCancelActor }
+export type { AgentSteerSource }
 
 export interface AgentRunCancelCause {
   actor: AgentRunCancelActor
@@ -74,6 +77,12 @@ export interface AgentRunSnapshot {
   cancelReason?: string
   /** The latest tool call the agent made, as one short line. */
   lastStep?: string
+  /** Epoch ms when the currently running tool step started. */
+  currentStepStartedAt?: number
+  /** Number of steers queued/buffered and not yet consumed by the child session. */
+  pendingSteerCount?: number
+  /** Monotonically incremented each time a steer is accepted for this run. */
+  steerEpoch?: number
   /** The main agent has been handed this run's outcome (agent_wait / agent_status). */
   reported?: boolean
   /** The delegation tool call that started it: the card in the chat that shows this run. */
@@ -85,6 +94,13 @@ export interface AgentRunListener {
   onStart?: (run: AgentRunSnapshot, task: string) => void
   /** A raw session event from the running subagent (delta-coalesced by runner). */
   onSessionEvent?: (run: AgentRunSnapshot, event: PhiAgentEvent) => void
+  /** Fired synchronously before controller.abort() so listeners can cancel blocking approvals. */
+  onCancelling?: (run: AgentRunSnapshot) => void
+  /** A steer instruction was accepted (or buffered while queued/starting) for this run. */
+  onSteered?: (
+    run: AgentRunSnapshot,
+    entry: { text: string; source: AgentSteerSource; createdAt: string }
+  ) => void
   /** A run ended: done, failed or cancelled. */
   onFinish?: (run: AgentRunSnapshot) => void
   /** The main agent has just been handed a finished run's outcome, for the first time. */
@@ -120,6 +136,8 @@ export interface AgentLaunchInput {
   task: string
   /** Opt-in to a bounded scientific report for this caller-owned question. */
   researchQuestion?: string
+  /** Optional exclusive output directories or file paths declared at dispatch time. */
+  explicitWritePaths?: readonly string[]
   images?: AgentImage[]
   runner: AgentRunFn
   background: boolean
@@ -175,10 +193,31 @@ interface RunRecord {
   input: AgentLaunchInput
   controller: AbortController
   control?: AgentRunControl
+  stopping?: boolean
+  cleanupPromise?: Promise<void>
+  currentStepId?: string
+  bufferedSteers: Array<{ message: string; source: AgentSteerSource }>
+  flushingSteers?: Promise<void>
   cancelCause?: AgentRunCancelCause
   done: Promise<AgentRunSnapshot>
   settle: (snapshot: AgentRunSnapshot) => void
   detachSignal?: () => void
+}
+
+async function raceWithGrace(work: Promise<unknown>, graceMs: number): Promise<boolean> {
+  const clamped = Math.max(0, graceMs)
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      work.then(() => true),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), clamped)
+        timer.unref?.()
+      })
+    ])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
 }
 
 const MAX_CANCEL_REASON_CHARS = 240
@@ -241,6 +280,7 @@ function taskForParent(input: AgentLaunchInput): string {
 }
 
 export class AgentRunRegistry {
+  readonly writeLeases = new WriteLeaseStore()
   private readonly limits: AgentRunLimits
   private readonly now: () => number
   private readonly runs = new Map<string, RunRecord>()
@@ -290,6 +330,7 @@ export class AgentRunRegistry {
         const index = this.queue.indexOf(record)
         if (index >= 0) this.queue.splice(index, 1)
         this.runs.delete(handle.id)
+        this.writeLeases.releaseRun(handle.id)
         if ((input.origin ?? 'tool') === 'tool') this.toolRuns -= 1
       }
       await this.admission.unknown(handle.id, error).catch(() => undefined)
@@ -329,11 +370,13 @@ export class AgentRunRegistry {
       },
       input,
       controller: new AbortController(),
+      bufferedSteers: [],
       done,
       settle
     }
     this.runs.set(id, record)
     this.queue.push(record)
+    this.registerWriteLease(id, input)
 
     if (input.signal && !input.background) {
       const { signal } = input
@@ -350,6 +393,16 @@ export class AgentRunRegistry {
 
     if (pump) this.pump()
     return { id, done }
+  }
+
+  private registerWriteLease(runId: string, input: AgentLaunchInput): void {
+    this.writeLeases.registerRun({
+      runId,
+      agentName: input.agent,
+      ...(input.displayName ? { displayName: input.displayName } : {}),
+      task: input.task,
+      ...(input.explicitWritePaths ? { explicitWritePaths: input.explicitWritePaths } : {})
+    })
   }
 
   get(id: string): AgentRunSnapshot | undefined {
@@ -470,6 +523,22 @@ export class AgentRunRegistry {
     return true
   }
 
+  /** True when cancellation was requested for a still-running run. */
+  isStopping(id: string): boolean {
+    const record = this.runs.get(id)
+    return record?.stopping === true && !isFinalAgentRunState(record.snapshot.state)
+  }
+
+  /** Associates an async resource cleanup promise (e.g. child processes) with a run for stopAndSettle. */
+  trackCleanup(id: string, cleanup: Promise<void>): void {
+    const record = this.runs.get(id)
+    if (!record) return
+    const safe = cleanup.catch(() => undefined)
+    record.cleanupPromise = record.cleanupPromise
+      ? Promise.all([record.cleanupPromise, safe]).then(() => undefined)
+      : safe
+  }
+
   /** Stops one run. False when there is no such run or it has already ended. */
   stop(id: string, cause?: AgentRunCancelCause): boolean {
     const record = this.runs.get(id)
@@ -487,30 +556,133 @@ export class AgentRunRegistry {
         error: new AgentCancelledError(agentRunDisplayName(record.snapshot)).message
       })
     } else {
+      if (!record.stopping) {
+        record.stopping = true
+        this.notify((listener) => listener.onCancelling?.({ ...record.snapshot }))
+      }
       // The runner ends the session and rejects; finish() happens when it does.
       record.controller.abort()
     }
     return true
   }
 
+  /**
+   * Requests cancellation and waits up to `graceMs` for the run (and any tracked cleanup)
+   * to reach a final state before returning.
+   */
+  async stopAndSettle(
+    id: string,
+    cause?: AgentRunCancelCause,
+    graceMs = 1500
+  ): Promise<{ stopped: boolean; settled: boolean; state: AgentRunState }> {
+    const stopped = this.stop(id, cause)
+    const record = this.runs.get(id)
+    if (!stopped) {
+      return { stopped: false, settled: true, state: record?.snapshot.state ?? 'done' }
+    }
+    if (!record || isFinalAgentRunState(record.snapshot.state)) {
+      return { stopped: true, settled: true, state: record?.snapshot.state ?? 'cancelled' }
+    }
+    const settleWork = record.done.then(() => record.cleanupPromise?.catch(() => undefined))
+    const finishedInTime = await raceWithGrace(settleWork, graceMs)
+    const state = record.snapshot.state
+    return { stopped: true, settled: finishedInTime && isFinalAgentRunState(state), state }
+  }
+
   stopAll(cause?: AgentRunCancelCause): void {
     for (const id of [...this.runs.keys()]) this.stop(id, cause)
   }
 
-  /** Delivers a message to a running agent; it reads it after its current tool call. */
-  async steer(id: string, message: string): Promise<void> {
+  /** Delivers a message to a running agent (or buffers it while queued/starting). */
+  async steer(id: string, message: string, source: AgentSteerSource = 'main_agent'): Promise<void> {
     const record = this.require(id)
     const { state, agent } = record.snapshot
     if (isFinalAgentRunState(state)) {
       throw new Error(`Run ${id} (${agent}) has already finished, so it cannot be steered.`)
     }
-    if (state === 'queued') {
-      throw new Error(`Run ${id} (${agent}) has not started yet; steer it once it is running.`)
+    if (record.stopping) {
+      throw new Error(`Run ${id} (${agent}) is stopping, so it cannot be steered.`)
     }
-    if (!record.control) {
-      throw new Error(`Run ${id} (${agent}) cannot be steered.`)
+    if (state === 'queued' || !record.control) {
+      this.bufferSteer(record, message, source)
+      return
     }
-    await record.control.steer(message)
+    if (record.flushingSteers) {
+      await record.flushingSteers
+      if (isFinalAgentRunState(record.snapshot.state) || record.stopping) {
+        throw new Error(`Run ${id} (${agent}) is no longer active, so it cannot be steered.`)
+      }
+    }
+    this.incrementSteerCounters(record)
+    try {
+      await record.control.steer(message, source)
+    } catch (error) {
+      this.decrementPendingSteer(record)
+      throw error
+    }
+    this.emitSteered(record, message, source)
+  }
+
+  private bufferSteer(record: RunRecord, message: string, source: AgentSteerSource): void {
+    record.bufferedSteers.push({ message, source })
+    this.incrementSteerCounters(record)
+    this.emitSteered(record, message, source)
+  }
+
+  private incrementSteerCounters(record: RunRecord): void {
+    this.patch(record, {
+      pendingSteerCount: (record.snapshot.pendingSteerCount ?? 0) + 1,
+      steerEpoch: (record.snapshot.steerEpoch ?? 0) + 1
+    })
+    this.writeLeases.bumpSteerEpoch(record.snapshot.id)
+  }
+
+  private decrementPendingSteer(record: RunRecord): void {
+    if (isFinalAgentRunState(record.snapshot.state)) return
+    this.patch(record, {
+      pendingSteerCount: Math.max(0, (record.snapshot.pendingSteerCount ?? 0) - 1)
+    })
+  }
+
+  private emitSteered(record: RunRecord, text: string, source: AgentSteerSource): void {
+    const createdAt = new Date(this.now()).toISOString()
+    this.notify((listener) =>
+      listener.onSteered?.({ ...record.snapshot }, { text, source, createdAt })
+    )
+  }
+
+  private drainBufferedSteersForInitialPrompt(
+    record: RunRecord
+  ): Array<{ message: string; source: AgentSteerSource }> {
+    if (record.bufferedSteers.length === 0) return []
+    const drained = record.bufferedSteers.splice(0, record.bufferedSteers.length)
+    this.patch(record, {
+      pendingSteerCount: Math.max(0, (record.snapshot.pendingSteerCount ?? 0) - drained.length)
+    })
+    return drained
+  }
+
+  private flushBufferedSteers(record: RunRecord): Promise<void> {
+    if (record.bufferedSteers.length === 0 || !record.control) return Promise.resolve()
+    const runFlush = async (): Promise<void> => {
+      while (record.bufferedSteers.length > 0) {
+        if (record.stopping || isFinalAgentRunState(record.snapshot.state) || !record.control) {
+          record.bufferedSteers.length = 0
+          return
+        }
+        const item = record.bufferedSteers.shift()!
+        try {
+          await record.control.steer(item.message, item.source)
+        } catch {
+          this.decrementPendingSteer(record)
+        }
+      }
+    }
+    const promise = runFlush().finally(() => {
+      if (record.flushingSteers === promise) record.flushingSteers = undefined
+    })
+    record.flushingSteers = promise
+    return promise
   }
 
   async wait(
@@ -612,26 +784,18 @@ export class AgentRunRegistry {
           input.onProgress?.(line, record.snapshot.id)
         },
         onToolStep: (rawStep) => {
-          const parentStep: AgentRunToolStep =
-            question === undefined
-              ? rawStep
-              : { id: rawStep.id, toolName: rawStep.toolName, status: rawStep.status }
-          if (parentStep.status === 'running' && parentStep.args !== undefined) {
-            this.patch(record, {
-              lastStep: describeToolStart(parentStep.toolName, parentStep.args)
-            })
-          }
-          input.onToolStep?.(parentStep, record.snapshot.id)
-          // `onStep` feeds the user-facing SubagentSessionView timeline (redacted and
-          // never injected into the parent LLM context), so keep full args/output/timing
-          // even for research runs.
-          this.notify((listener) => listener.onStep?.({ ...record.snapshot }, rawStep))
+          this.handleToolStep(record, rawStep, question)
         },
         onSessionEvent: (event) => {
           this.notify((listener) => listener.onSessionEvent?.({ ...record.snapshot }, event))
         },
         onControl: (control) => {
           record.control = control
+          void this.flushBufferedSteers(record)
+        },
+        drainBufferedSteers: () => this.drainBufferedSteersForInitialPrompt(record),
+        onSteerConsumed: () => {
+          this.decrementPendingSteer(record)
         }
       })
       const parsed = parseAgentReport(result.text, question)
@@ -683,8 +847,44 @@ export class AgentRunRegistry {
     }
   }
 
+  private handleToolStep(record: RunRecord, rawStep: AgentRunToolStep, question?: string): void {
+    const parentStep: AgentRunToolStep =
+      question === undefined
+        ? rawStep
+        : { id: rawStep.id, toolName: rawStep.toolName, status: rawStep.status }
+    const changes: Partial<AgentRunSnapshot> = {}
+    if (parentStep.status === 'running' && parentStep.args !== undefined) {
+      changes.lastStep = describeToolStart(parentStep.toolName, parentStep.args)
+    }
+    if (rawStep.status === 'running') {
+      if (
+        record.currentStepId !== rawStep.id ||
+        record.snapshot.currentStepStartedAt === undefined
+      ) {
+        record.currentStepId = rawStep.id
+        changes.currentStepStartedAt = this.now()
+      }
+    } else if (record.currentStepId === rawStep.id) {
+      record.currentStepId = undefined
+      changes.currentStepStartedAt = undefined
+    }
+    if (Object.keys(changes).length > 0) this.patch(record, changes)
+    record.input.onToolStep?.(parentStep, record.snapshot.id)
+    // `onStep` feeds the user-facing SubagentSessionView timeline (redacted and
+    // never injected into the parent LLM context), so keep full args/output/timing
+    // even for research runs.
+    this.notify((listener) => listener.onStep?.({ ...record.snapshot }, rawStep))
+  }
+
   private patch(record: RunRecord, changes: Partial<AgentRunSnapshot>): void {
-    record.snapshot = { ...record.snapshot, ...changes }
+    const next: AgentRunSnapshot = { ...record.snapshot, ...changes }
+    if ('currentStepStartedAt' in changes && changes.currentStepStartedAt === undefined) {
+      delete next.currentStepStartedAt
+    }
+    if ('pendingSteerCount' in changes && changes.pendingSteerCount === undefined) {
+      delete next.pendingSteerCount
+    }
+    record.snapshot = next
   }
 
   private finish(
@@ -717,7 +917,18 @@ export class AgentRunRegistry {
       ).text
       outcome = { ...outcome, report: unavailable, error: unavailable, reportStatus: 'failed' }
     }
-    record.snapshot = { ...record.snapshot, ...outcome, completedAt: this.now() }
+    record.stopping = false
+    record.bufferedSteers.length = 0
+    record.currentStepId = undefined
+    const finalSnapshot: AgentRunSnapshot = {
+      ...record.snapshot,
+      ...outcome,
+      completedAt: this.now()
+    }
+    delete finalSnapshot.currentStepStartedAt
+    delete finalSnapshot.pendingSteerCount
+    record.snapshot = finalSnapshot
+    this.writeLeases.releaseRun(record.snapshot.id)
     record.detachSignal?.()
     if (wasRunning) this.active -= 1
     record.settle({ ...record.snapshot })

@@ -31,6 +31,8 @@ test('core research tools are essential in the shared kernel runtime', () => {
     'notebook_update_cell',
     'notebook_delete_cell',
     'notebook_run_cell',
+    'notebook_exec',
+    'notebook_run_all',
     'notebook_save',
     'skill_run',
     'env_request',
@@ -46,8 +48,8 @@ test('core research tools are essential in the shared kernel runtime', () => {
   }
 })
 
-test('the retained MCP host adapter keeps its tools discoverable', () => {
+test('the retained MCP host adapter exposes all tools as essential without discoverable fallback', () => {
   const source = readFileSync('src/main/agent/engine/rpc/desktop-mcp-adapter.ts', 'utf8')
-  assert.match(source, /loadMode: 'discoverable'/)
-  assert.doesNotMatch(source, /loadMode: 'essential'/)
+  assert.match(source, /loadMode: 'essential'/)
+  assert.doesNotMatch(source, /loadMode: 'discoverable'/)
 })

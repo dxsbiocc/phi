@@ -421,7 +421,8 @@ export async function precheckSharedAssetsForJobStart(input: {
     const probe = await probeUnconfiguredRemoteHostForSharedAssets({
       hostProfileId: resolved.hostProfileId,
       remoteTarget: resolved.target,
-      agentDir: baseRunInput.agentDir
+      agentDir: baseRunInput.agentDir,
+      signal: control?.signal
     })
     control?.signal?.throwIfAborted()
     control?.assertCurrent?.()

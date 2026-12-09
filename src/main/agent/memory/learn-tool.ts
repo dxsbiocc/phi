@@ -167,8 +167,7 @@ export function buildProjectLearnTool(
     label: '记录经验',
     description: PHI_LEARN_DESCRIPTION,
     site: 'host',
-    // Explicit discoverable overrides OMP's ESSENTIAL_BUILTIN_TOOL_NAMES default for "learn".
-    loadMode: 'discoverable',
+    loadMode: 'essential',
     parameters: LEARN_TOOL_PARAMETERS,
     approval: 'read',
     async execute(_toolCallId, params, _onUpdate, _ctx, signal) {

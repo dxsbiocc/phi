@@ -347,6 +347,22 @@
       "specifiers": ["@oh-my-pi/pi-coding-agent", "@oh-my-pi/pi-agent-core/compaction"],
       "purpose": "R7 private actual CLI oracle uses ExtensionAPI types and public DEFAULT_SHAKE_CONFIG to create genuine SDK-pruned messages and shake artifacts for strict restoration validation",
       "plan": "keep"
+    },
+    {
+      "file": "src/main/agent/engine/in-process/pi-native-compact-wire.ts",
+      "specifiers": ["@oh-my-pi/pi-ai/utils/block-symbols", "@oh-my-pi/pi-utils/json-parse"],
+      "purpose": "Compact-v1 pi-native wire reconstruction uses the exact kStreamingPartialJson symbol carrier expected by agent-loop.ts and pure-JS throttled/repaired streaming JSON parsing without pulling Bun-only package barrels into Node test imports",
+      "plan": "keep"
+    },
+    {
+      "file": "tests/pi-native-compact-wire.test.ts",
+      "specifiers": [
+        "@oh-my-pi/pi-ai",
+        "@oh-my-pi/pi-ai/utils/block-symbols",
+        "@oh-my-pi/pi-ai/utils/event-stream"
+      ],
+      "purpose": "Regression and linear-scaling benchmark oracle verifying compact-v1 pi-native projection, getStreamingPartialJson fidelity, and AssistantMessageEventStream reconstruction; no production SDK import outside the engine",
+      "plan": "keep"
     }
   ]
 }

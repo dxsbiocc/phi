@@ -13,15 +13,22 @@ import {
   type KernelDesktopMemoryService,
   type KernelDesktopServiceBinding
 } from './engine/kernel-host/desktop-services-broker'
+import { createHostRequestLedger } from './engine/kernel-host/host-request-ledger'
 import {
   closeDesktopMcpHostBrokerState,
   createDesktopMcpHostBrokerState,
   DESKTOP_MCP_HOST_CAPABILITIES,
   NO_DESKTOP_MCP_SERVERS,
-  registerDesktopMcpHostBroker
+  registerDesktopMcpHostBroker,
+  type DesktopMcpBrokerSessionMetadata
 } from './engine/kernel-host/desktop-mcp-broker'
+import {
+  sharedDesktopMcpApprovalGate,
+  type DesktopMcpApprovalGate
+} from './engine/kernel-host/desktop-mcp-approval-gate'
 import type { DesktopMcpAdapter, DesktopMcpOptions } from './engine/rpc/desktop-mcp-types'
 import { findPhiSessionById } from './session/session-store'
+import { resolveExplicitLivePermissionMode } from './session/session-policy-snapshot'
 import { buildProjectMemoryPromptBlock } from './memory/project-memory-files'
 import type {
   AppRemoteDesktopResources,
@@ -42,8 +49,16 @@ class DesktopSessionResolver {
     return value
   }
 
+  find(kernelSessionId: string): ResolvedSession | undefined {
+    return this.session(kernelSessionId) ?? this.resolved.get(kernelSessionId)
+  }
+
+  evict(kernelSessionId: string): void {
+    this.resolved.delete(kernelSessionId)
+  }
+
   known(kernelSessionId: string): ResolvedSession {
-    const value = this.resolved.get(kernelSessionId) ?? this.session(kernelSessionId)
+    const value = this.find(kernelSessionId)
     if (!value) throw new Error('Desktop kernel session is unavailable.')
     return value
   }
@@ -158,13 +173,48 @@ class ConnectionMemoryService implements KernelDesktopMemoryService {
   ): Promise<{ stored: number }> {
     signal.throwIfAborted()
     const scope = await this.scopes.ensure(this.resolver, binding.kernelSessionId)
-    const learned = await this.bridge.request('memory.desktopLearn', {
-      scopeId: scope.scopeId,
-      requestId: randomUUID(),
-      input
-    })
     signal.throwIfAborted()
-    return learned as { stored: number }
+    const requestId = randomUUID()
+    const onAbort = (): void => {
+      void this.bridge
+        .request('memory.desktopCancel', { scopeId: scope.scopeId, requestId })
+        .catch(() => undefined)
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    try {
+      const pending = this.bridge.request('memory.desktopLearn', {
+        scopeId: scope.scopeId,
+        requestId,
+        input
+      })
+      const learned = await new Promise<unknown>((resolve, reject) => {
+        const rejectOnAbort = (): void => {
+          reject(
+            signal.reason instanceof Error ? signal.reason : new Error('Memory learn aborted.')
+          )
+        }
+        if (signal.aborted) {
+          void pending.catch(() => undefined)
+          rejectOnAbort()
+          return
+        }
+        signal.addEventListener('abort', rejectOnAbort, { once: true })
+        pending.then(
+          (value) => {
+            signal.removeEventListener('abort', rejectOnAbort)
+            resolve(value)
+          },
+          (error) => {
+            signal.removeEventListener('abort', rejectOnAbort)
+            reject(error)
+          }
+        )
+      })
+      signal.throwIfAborted()
+      return learned as { stored: number }
+    } finally {
+      signal.removeEventListener('abort', onAbort)
+    }
   }
 
   async ingest(
@@ -238,18 +288,22 @@ class ConnectionMemoryService implements KernelDesktopMemoryService {
 }
 
 export class AppKernelDesktopServices {
+  /** Stable per-desktop-process identity paired with the in-memory `HostRequestLedger`. */
+  readonly hostInstanceId = randomUUID()
   readonly hostCapabilities = [
     ...DESKTOP_SERVICE_HOST_CAPABILITIES,
     ...DESKTOP_MCP_HOST_CAPABILITIES
   ]
   private readonly scopes: KernelMemoryScopes
+  private readonly hostRequestLedger = createHostRequestLedger()
   private readonly mcpState = createDesktopMcpHostBrokerState()
   private readonly mcpResources = new Map<string, AppRemoteDesktopResources>()
   private readonly pendingMcpAdapters = new Map<string, DesktopMcpAdapter>()
 
   constructor(
     private readonly options: AppRemoteSessionRoutingOptions,
-    private readonly bridge: PhiEngineBridge
+    private readonly bridge: PhiEngineBridge,
+    private readonly approvalGate: DesktopMcpApprovalGate = sharedDesktopMcpApprovalGate
   ) {
     this.scopes = new KernelMemoryScopes(bridge)
   }
@@ -274,6 +328,7 @@ export class AppKernelDesktopServices {
           { signal, originSessionId: binding.runtimeSessionId }
         ) as Promise<{ summary: string; details: Record<string, unknown> }>,
       memory: new ConnectionMemoryService(this.bridge, resolver, this.scopes),
+      hostRequestLedger: this.hostRequestLedger,
       onCapabilitiesInstalled: async (binding, _result, signal) => {
         if (binding.executionHost === 'ssh') {
           await mcpRef.current?.closeSession(binding.kernelSessionId)
@@ -287,6 +342,9 @@ export class AppKernelDesktopServices {
     mcpRef.current = registerDesktopMcpHostBroker(client as unknown as KernelProtocolClient, {
       state: this.mcpState,
       retainStateOnClose: true,
+      approvalGate: this.approvalGate,
+      describeSession: (kernelSessionId) =>
+        this.describeDesktopMcpSession(resolver, kernelSessionId),
       onSessionClosed: (kernelSessionId) => this.evictDesktopMcpResources(kernelSessionId),
       resolve: (input) => this.resolveDesktopMcp(resolver, input),
       createAdapter: async (mcpOptions) => {
@@ -296,12 +354,70 @@ export class AppKernelDesktopServices {
         return adapter
       }
     })
+    context.observeHostBindings?.({
+      onBindingRegistered: (binding) => {
+        resolver.session(binding.kernelSessionId)
+        const meta = this.describeDesktopMcpSessionFromValue(
+          resolver,
+          binding.kernelSessionId,
+          binding
+        )
+        this.approvalGate.updateSessionMetadata(binding.kernelSessionId, meta)
+      },
+      onBindingRemoved: (binding) => {
+        resolver.evict(binding.kernelSessionId)
+        void this.disposeSession(binding.kernelSessionId).catch(() => undefined)
+      }
+    })
     return () => {
       void Promise.allSettled([broker.close(), mcpRef.current?.close()])
     }
   }
 
+  async disposeSession(kernelSessionId: string): Promise<void> {
+    this.hostRequestLedger.clearSession(kernelSessionId)
+    this.approvalGate.unregisterSession(kernelSessionId)
+    const current = this.mcpState.owned.get(kernelSessionId)
+    if (current) {
+      this.mcpState.owned.delete(kernelSessionId)
+      for (const controller of current.calls.values()) controller.abort(new Error('MCP closed'))
+      current.calls.clear()
+      current.seenCalls.clear()
+      current.adapter.retire(new Error('Kernel session closed'))
+      await current.adapter.close().catch(() => undefined)
+    }
+    await this.evictDesktopMcpResources(kernelSessionId)
+  }
+
+  private describeDesktopMcpSession(
+    resolver: DesktopSessionResolver,
+    kernelSessionId: string
+  ): DesktopMcpBrokerSessionMetadata | undefined {
+    const value = resolver.find(kernelSessionId)
+    if (!value) return undefined
+    return this.describeDesktopMcpSessionFromValue(resolver, kernelSessionId, value)
+  }
+
+  private describeDesktopMcpSessionFromValue(
+    resolver: DesktopSessionResolver,
+    kernelSessionId: string,
+    value: Pick<ResolvedSession, 'logicalSessionId' | 'params'>
+  ): DesktopMcpBrokerSessionMetadata {
+    const phiSessionId = value.params.phiSessionId ?? value.params.remoteProject?.phiSessionId
+    return {
+      logicalSessionId: value.logicalSessionId,
+      ...(phiSessionId ? { phiSessionId } : {}),
+      cwd: value.params.cwd,
+      approvalEnabled: value.params.enableToolApproval !== false,
+      resolvePermissionMode: () => {
+        const live = resolver.find(kernelSessionId) ?? value
+        return resolveExplicitLivePermissionMode(live.params, live.logicalSessionId)
+      }
+    }
+  }
+
   private async evictDesktopMcpResources(kernelSessionId: string): Promise<void> {
+    this.approvalGate.unregisterSession(kernelSessionId)
     this.pendingMcpAdapters.delete(kernelSessionId)
     const resources = this.mcpResources.get(kernelSessionId)
     if (!resources) return
@@ -310,9 +426,10 @@ export class AppKernelDesktopServices {
   }
 
   async close(): Promise<void> {
+    this.hostRequestLedger.clear()
     await Promise.allSettled([
       this.scopes.close(),
-      closeDesktopMcpHostBrokerState(this.mcpState),
+      closeDesktopMcpHostBrokerState(this.mcpState, this.approvalGate),
       ...[...this.mcpResources.values()].map((resources) => resources.close?.())
     ])
     this.mcpResources.clear()

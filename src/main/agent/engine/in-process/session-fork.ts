@@ -7,6 +7,7 @@ import { isRecord, stringValue } from './common'
 import { createSession } from './session-creation'
 import { userMessageText } from './session-history'
 import { getSession } from './session-runtime'
+import { getSessionPolicySnapshot } from './tool-policy-store'
 import type { KernelRuntimeServices } from './kernel-services'
 
 export type SessionForkTarget = { kind: 'memory' } | { kind: 'persistent'; path: string }
@@ -113,10 +114,14 @@ export async function forkWorkerSession(
 
   const source = getSession(sourceSessionId).session.sessionManager
   const fork = await cloneSessionManagerForFork(source, target, cut)
+  const { policySnapshot: _stalePolicySnapshot, ...forkCreate } = create
+  void _stalePolicySnapshot
+  const sourcePolicy = getSessionPolicySnapshot(sourceSessionId)
   try {
     return await createSession(
       {
-        ...create,
+        ...forkCreate,
+        ...(sourcePolicy ? { policySnapshot: sourcePolicy, policySnapshotInherited: true } : {}),
         sessionId: targetSessionId,
         agentDir,
         sessionManager: managerInput

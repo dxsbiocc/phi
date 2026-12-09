@@ -109,3 +109,101 @@ test('remote runtime stop cancels an in-flight explicit start', async () => {
   assert.equal(stopped.state, 'stopped')
   assert.equal(cancelled, true)
 })
+
+test('ensureReady unblocks a second waiter immediately if its signal aborts while approval is pending', async () => {
+  const startGate = deferred()
+  let resolveApproval!: (approved: boolean) => void
+  const approvalPromise = new Promise<boolean>((resolve) => {
+    resolveApproval = resolve
+  })
+  const controller = new RemoteNotebookRuntimeController({
+    projectCwd: '/server/project',
+    serverLabel: 'cluster-login',
+    runtime: fakeRuntime(startGate.promise)
+  })
+
+  const c1 = new AbortController()
+  const c2 = new AbortController()
+  const caller1 = controller.ensureReady({
+    signal: c1.signal,
+    approveRemoteJupyterStart: () => approvalPromise
+  })
+  const caller2 = controller.ensureReady({
+    signal: c2.signal,
+    approveRemoteJupyterStart: () => approvalPromise
+  })
+
+  c2.abort(new Error('caller 2 cancelled during approval'))
+  await assert.rejects(caller2, /caller 2 cancelled during approval/)
+
+  // Caller 1 can still approve and complete cleanly after Caller 2 left.
+  resolveApproval(true)
+  startGate.resolve()
+  await caller1
+  assert.equal(controller.status().state, 'ready')
+})
+
+test('ensureReady stops agent-initiated start when the last concurrent waiter aborts even if caller 1 aborted first', async () => {
+  const startGate = deferred()
+  let stopCalls = 0
+  const runtime = fakeRuntime(startGate.promise)
+  runtime.stop = async () => {
+    stopCalls += 1
+    startGate.resolve()
+    runtime.state = { ...runtime.state, state: 'stopped', hasConnection: false }
+  }
+  const controller = new RemoteNotebookRuntimeController({
+    projectCwd: '/server/project',
+    serverLabel: 'cluster-login',
+    runtime
+  })
+
+  const c1 = new AbortController()
+  const c2 = new AbortController()
+  const caller1 = controller.ensureReady({
+    signal: c1.signal,
+    approveRemoteJupyterStart: async () => true
+  })
+  // Wait for caller 1 to initiate start() and enter waitUntilReady.
+  await new Promise<void>((resolve) => setTimeout(resolve, 10))
+  const caller2 = controller.ensureReady({
+    signal: c2.signal,
+    approveRemoteJupyterStart: async () => true
+  })
+  await new Promise<void>((resolve) => setTimeout(resolve, 10))
+
+  // Caller 1 aborts while Caller 2 is still waiting -> must NOT stop yet.
+  c1.abort(new Error('caller 1 cancelled'))
+  await assert.rejects(caller1, /caller 1 cancelled/)
+  assert.equal(stopCalls, 0)
+
+  // Caller 2 (the last waiter) aborts -> MUST stop the agent-initiated start.
+  c2.abort(new Error('caller 2 cancelled'))
+  await assert.rejects(caller2, /caller 2 cancelled/)
+  assert.equal(stopCalls, 1)
+})
+
+test('ensureReady does not stop a user-initiated start when an agent waiter aborts', async () => {
+  const startGate = deferred()
+  let stopCalls = 0
+  const runtime = fakeRuntime(startGate.promise)
+  runtime.stop = async () => {
+    stopCalls += 1
+    runtime.state = { ...runtime.state, state: 'stopped', hasConnection: false }
+  }
+  const controller = new RemoteNotebookRuntimeController({
+    projectCwd: '/server/project',
+    serverLabel: 'cluster-login',
+    runtime
+  })
+
+  controller.start()
+  const c1 = new AbortController()
+  const waiter = controller.ensureReady({ signal: c1.signal })
+  await new Promise<void>((resolve) => setTimeout(resolve, 10))
+  c1.abort(new Error('agent waiter cancelled'))
+  await assert.rejects(waiter, /agent waiter cancelled/)
+  assert.equal(stopCalls, 0)
+  startGate.resolve()
+  await controller.waitForStart()
+})

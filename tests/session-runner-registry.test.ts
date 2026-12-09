@@ -531,3 +531,61 @@ test('an exhausted remote kernel transfer persists a localized structured failur
     assert.equal(failed?.retryable, true)
   })
 })
+
+test('runner records run_interrupted instead of run_completed when a run is interrupted by the system', async () => {
+  await withPhiDir(async () => {
+    const registry = new SessionRunnerRegistry()
+    const sessionId = createTestSession()
+    const runId = createRunId()
+    let interrupted = false
+    const run = registry.startRun({
+      sessionId,
+      runId,
+      wasInterrupted: () => interrupted,
+      getRecordedFailure: () => 'should be ignored on interrupted runs',
+      execute: async () => {
+        interrupted = true
+      }
+    })
+
+    await run.done
+
+    assert.equal(run.outcome, 'interrupted')
+    const events = readSessionEvents(sessionId)
+    assert.deepEqual(
+      events.map((event) => event.type),
+      ['run_started', 'run_interrupted']
+    )
+    const [manifest] = listPhiSessions()
+    assert.equal(manifest.status, 'idle')
+    assert.equal(manifest.unreadKind, null)
+    assert.equal(manifest.lastRunOutcome, 'interrupted')
+  })
+})
+
+test('runner records run_interrupted instead of run_failed when an interrupted run throws', async () => {
+  await withPhiDir(async () => {
+    const registry = new SessionRunnerRegistry()
+    const sessionId = createTestSession()
+    const runId = createRunId()
+    const run = registry.startRun({
+      sessionId,
+      runId,
+      wasInterrupted: () => true,
+      execute: async () => {
+        throw new Error('Request was aborted')
+      }
+    })
+
+    await run.done
+
+    assert.equal(run.outcome, 'interrupted')
+    assert.deepEqual(
+      readSessionEvents(sessionId).map((event) => event.type),
+      ['run_started', 'run_interrupted']
+    )
+    const [manifest] = listPhiSessions()
+    assert.equal(manifest.status, 'idle')
+    assert.equal(manifest.lastRunOutcome, 'interrupted')
+  })
+})

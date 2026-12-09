@@ -106,16 +106,40 @@ function persistWorkspaceChanges(
   }
 }
 
+function isStaleOrCancelledPromptRun(deps: PromptRunQueueDeps, context: PromptRunContext): boolean {
+  return (
+    context.promptRun.cancelled ||
+    context.promptRun.generation !== deps.runs.generationFor(context.runSessionKey) ||
+    !context.runLifecycle.isCurrentGeneration(context.promptRun.sessionGeneration)
+  )
+}
+
+async function resolveLoadedSkillsForPrompt(
+  deps: PromptRunQueueDeps,
+  context: PromptRunContext
+): Promise<string[]> {
+  const cached = deps.skills.get(context.phiSessionId)
+  if (cached) return cached
+  let loadedSkills: string[]
+  try {
+    loadedSkills = (await deps.skills.resolve(context.runSnapshot.cwd))
+      .filter((skill) => skill.enabled)
+      .map((skill) => skill.name)
+      .sort()
+  } catch (error) {
+    loadedSkills = []
+    deps.timeline.logSkillLookupFailure(context.phiSessionId, error)
+  }
+  deps.skills.set(context.phiSessionId, loadedSkills)
+  return loadedSkills
+}
+
 async function runQueuedPrompt(
   deps: PromptRunQueueDeps,
   context: PromptRunContext
 ): Promise<PromptRunResult> {
   let promptResult: PromptRunResult = null
-  if (
-    context.promptRun.cancelled ||
-    context.promptRun.generation !== deps.runs.generationFor(context.runSessionKey) ||
-    !context.runLifecycle.isCurrentGeneration(context.promptRun.sessionGeneration)
-  ) {
+  if (isStaleOrCancelledPromptRun(deps, context)) {
     if (context.promptRun.cancelled) context.input.onCancelledBeforeStart?.()
     return null
   }
@@ -125,19 +149,7 @@ async function runQueuedPrompt(
       ? null
       : await beginWorkspaceChangeCapture(context.runSnapshot.cwd)
 
-  let loadedSkills = deps.skills.get(context.phiSessionId)
-  if (!loadedSkills) {
-    try {
-      loadedSkills = (await deps.skills.resolve(context.runSnapshot.cwd))
-        .filter((skill) => skill.enabled)
-        .map((skill) => skill.name)
-        .sort()
-    } catch (error) {
-      loadedSkills = []
-      deps.timeline.logSkillLookupFailure(context.phiSessionId, error)
-    }
-    deps.skills.set(context.phiSessionId, loadedSkills)
-  }
+  const loadedSkills = await resolveLoadedSkillsForPrompt(deps, context)
 
   const registryRun = deps.execution.runner.startRun({
     sessionId: context.phiSessionId,
@@ -147,7 +159,11 @@ async function runQueuedPrompt(
       ? { researchPauses: context.input.researchPauses }
       : {}),
     getRecordedFailure: () =>
-      context.promptRun.cancelled ? undefined : context.promptRun.recordedFailureMessage,
+      context.promptRun.cancelled || context.promptRun.interrupted
+        ? undefined
+        : (context.promptRun.policyDeniedFailureMessage ??
+          context.promptRun.recordedFailureMessage),
+    wasInterrupted: () => Boolean(context.promptRun.cancelled || context.promptRun.interrupted),
     execute: ({ signal }) =>
       deps.execution.execute(context, signal, (result) => {
         promptResult = result
@@ -171,7 +187,7 @@ async function runQueuedPrompt(
     })
     persistWorkspaceChanges(deps, context, changes)
   }
-  return context.promptRun.cancelled ? null : promptResult
+  return context.promptRun.cancelled || context.promptRun.interrupted ? null : promptResult
 }
 
 function trackPromptRunSettlement(
@@ -184,17 +200,24 @@ function trackPromptRunSettlement(
     context.runSessionKey,
     run.then(
       (result) => {
+        const stopped = Boolean(context.promptRun.cancelled || context.promptRun.interrupted)
         deps.cleanup.deleteActiveRun(context.runSessionKey, context.promptRun)
         deps.events.notifySessionChanged()
-        deps.events.flushContinuations(context.phiSessionId, context.promptRun.cancelled)
-        if (result && !context.promptRun.cancelled && !context.promptRun.recordedFailureMessage) {
+        deps.events.flushContinuations(context.phiSessionId, stopped)
+        if (
+          result &&
+          !stopped &&
+          !context.promptRun.policyDeniedFailureMessage &&
+          !context.promptRun.recordedFailureMessage
+        ) {
           deps.events.scheduleTitle(context.phiSessionId)
         }
       },
       () => {
+        const stopped = Boolean(context.promptRun.cancelled || context.promptRun.interrupted)
         deps.cleanup.deleteActiveRun(context.runSessionKey, context.promptRun)
         deps.events.notifySessionChanged()
-        deps.events.flushContinuations(context.phiSessionId, context.promptRun.cancelled)
+        deps.events.flushContinuations(context.phiSessionId, stopped)
       }
     )
   )

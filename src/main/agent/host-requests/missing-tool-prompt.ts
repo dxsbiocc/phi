@@ -7,8 +7,48 @@ import type {
 export type ResolvedMissingToolChoice =
   { action: 'path'; path: string } | { action: 'install' } | { action: 'cancel' }
 
+export function abortErrorFromSignal(signal: AbortSignal): Error {
+  const reason = signal.reason
+  if (reason instanceof Error) return reason
+  const error = new Error(typeof reason === 'string' && reason ? reason : 'aborted')
+  error.name = 'AbortError'
+  return error
+}
+
+export async function raceWithAbort<T>(
+  promise: Promise<T>,
+  signal: AbortSignal | undefined,
+  onAbort?: () => void
+): Promise<T> {
+  if (!signal) return promise
+  if (signal.aborted) {
+    onAbort?.()
+    promise.catch(() => undefined)
+    throw abortErrorFromSignal(signal)
+  }
+  return new Promise<T>((resolve, reject) => {
+    const handleAbort = (): void => {
+      onAbort?.()
+      reject(abortErrorFromSignal(signal))
+    }
+    signal.addEventListener('abort', handleAbort, { once: true })
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', handleAbort)
+        if (signal.aborted) reject(abortErrorFromSignal(signal))
+        else resolve(value)
+      },
+      (error: unknown) => {
+        signal.removeEventListener('abort', handleAbort)
+        if (signal.aborted) reject(abortErrorFromSignal(signal))
+        else reject(error)
+      }
+    )
+  })
+}
+
 interface MissingToolPromptDependencies {
-  request(params: unknown): Promise<unknown>
+  request(params: unknown, context?: { signal?: AbortSignal }): Promise<unknown>
 }
 
 function fallbackOptions(input: MissingToolPrompt): Array<{
@@ -41,10 +81,14 @@ function normalizedChoice(response: unknown): ResolvedMissingToolChoice {
 
 export function createMissingToolPrompt(
   dependencies: MissingToolPromptDependencies
-): (input: MissingToolPrompt) => Promise<ResolvedMissingToolChoice> {
-  return async (input) =>
-    normalizedChoice(
-      await dependencies.request({
+): (
+  input: MissingToolPrompt,
+  options?: { signal?: AbortSignal }
+) => Promise<ResolvedMissingToolChoice> {
+  return async (input, options) => {
+    options?.signal?.throwIfAborted()
+    const response = await dependencies.request(
+      {
         runtimeSessionId: input.runtimeSessionId,
         questions: [
           {
@@ -54,6 +98,10 @@ export function createMissingToolPrompt(
           }
         ],
         missingTool: input
-      })
+      },
+      options?.signal ? { signal: options.signal } : undefined
     )
+    options?.signal?.throwIfAborted()
+    return normalizedChoice(response)
+  }
 }

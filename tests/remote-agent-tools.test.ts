@@ -145,13 +145,26 @@ test('only role-scoped inspection tools are admitted by the remote catalog', () 
       .agent.tools,
     ['read', 'inspect_dataset']
   )
-  for (const name of ['PlanInspect', 'ScientificAudit']) {
-    const result = resolveRemoteAgentTools(
-      { ...agent(['read', 'inspect_dataset', 'find', 'todo', 'write', 'env_request']), name },
+  assert.deepEqual(
+    resolveRemoteAgentTools(
+      {
+        ...agent(['read', 'inspect_dataset', 'find', 'todo', 'write', 'env_request']),
+        name: 'PlanInspect'
+      },
       available
-    )
-    assert.deepEqual(result.agent.tools, ['read', 'inspect_dataset', 'find'])
-  }
+    ).agent.tools,
+    ['read', 'inspect_dataset', 'find']
+  )
+  assert.deepEqual(
+    resolveRemoteAgentTools(
+      {
+        ...agent(['read', 'inspect_dataset', 'find', 'todo', 'write', 'env_request']),
+        name: 'ScientificAudit'
+      },
+      available
+    ).agent.tools,
+    ['read', 'inspect_dataset', 'find', 'write']
+  )
   assert.deepEqual(
     resolveRemoteAgentTools(agent(['read', 'inspect_dataset']), available).agent.tools,
     ['read']

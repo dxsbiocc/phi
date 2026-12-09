@@ -6,6 +6,9 @@ import { activeRunIds } from '../scripts/gui-e2e/run-observer'
 import {
   evaluateCompletedRuns,
   evaluateDryRun,
+  evaluateInstallDuringApproval,
+  evaluateInstallDuringAsyncJob,
+  evaluateInstallDuringTurn,
   evaluateNotebookSwitch,
   evaluateOutsideReadApproval,
   evaluatePlanMode,
@@ -173,4 +176,80 @@ test('dry-run evaluation requires selectors, clean request budget, and no remote
   )
   assert.equal(evaluateDryRun({ probes, modelRequests: 1, remoteConnections: 0 }).passed, false)
   assert.equal(evaluateDryRun({ probes, modelRequests: 0, remoteConnections: 1 }).passed, false)
+})
+
+test('install-during-turn requires completion without cancellation, deferred log, and working follow-up', () => {
+  const base = {
+    pluginInstalled: true,
+    invalidationDeferredLogged: true,
+    ledgerLastRunEvent: 'run_completed',
+    ledgerHasApprovalCancelled: false,
+    ledgerHasRunInterrupted: false,
+    cancelledChipVisible: false,
+    doneMarkerVisible: true,
+    followUpTerminalEvent: 'run_completed',
+    followUpSucceeded: true,
+    pluginVisibleInFollowUp: true
+  }
+  assert.equal(evaluateInstallDuringTurn(base).passed, true)
+  assert.equal(evaluateInstallDuringTurn({ ...base, cancelledChipVisible: true }).passed, false)
+  assert.equal(
+    evaluateInstallDuringTurn({
+      ...base,
+      ledgerLastRunEvent: 'run_interrupted',
+      ledgerHasRunInterrupted: true
+    }).passed,
+    false
+  )
+  assert.equal(
+    evaluateInstallDuringTurn({ ...base, invalidationDeferredLogged: false }).passed,
+    false
+  )
+})
+
+test('install-during-approval detects cancelled approvals and requires run_completed after approve', () => {
+  const base = {
+    approvalRequested: true,
+    pluginInstalled: true,
+    invalidationDeferredLogged: true,
+    approvalStillPendingAfterInstall: true,
+    cancelledChipVisible: false,
+    approvalApproved: true,
+    ledgerLastRunEvent: 'run_completed',
+    ledgerHasApprovalCancelled: false,
+    ledgerHasRunInterrupted: false,
+    fileContentVisible: true,
+    followUpTerminalEvent: 'run_completed'
+  }
+  assert.equal(evaluateInstallDuringApproval(base).passed, true)
+  assert.equal(
+    evaluateInstallDuringApproval({ ...base, approvalStillPendingAfterInstall: false }).passed,
+    false
+  )
+  assert.equal(
+    evaluateInstallDuringApproval({
+      ...base,
+      cancelledChipVisible: true,
+      ledgerHasApprovalCancelled: true
+    }).passed,
+    false
+  )
+})
+
+test('install-during-async-job requires deferred invalidation, surviving job output, and follow-up completion', () => {
+  const base = {
+    initialRunTerminalEvent: 'run_completed',
+    asyncJobActiveBeforeInstall: true,
+    pluginInstalled: true,
+    invalidationDeferredLogged: true,
+    asyncFileCreated: true,
+    followUpTerminalEvent: 'run_completed',
+    followUpHasMarker: true
+  }
+  assert.equal(evaluateInstallDuringAsyncJob(base).passed, true)
+  assert.equal(evaluateInstallDuringAsyncJob({ ...base, asyncFileCreated: false }).passed, false)
+  assert.equal(
+    evaluateInstallDuringAsyncJob({ ...base, invalidationDeferredLogged: false }).passed,
+    false
+  )
 })

@@ -25,7 +25,7 @@ test('buildNotebookCustomTools exposes live notebook operations', () => {
   )
   assert.deepEqual(
     tools.map((tool) => tool.approval),
-    ['read', 'write', 'read', 'write', 'write', 'write', 'write', 'write']
+    ['read', 'write', 'read', 'write', 'write', 'write', 'write', 'write', 'write', 'write']
   )
 })
 
@@ -57,7 +57,8 @@ test('notebook create tool exposes optional path and initialCode and forwards cr
     {
       action: 'create',
       cwd: '/tmp/project',
-      params: { path: 'notebooks/explore.ipynb', initialCode: 'import scanpy as sc\n' }
+      params: { path: 'notebooks/explore.ipynb', initialCode: 'import scanpy as sc\n' },
+      requestId: 'call-create-1'
     }
   ])
 })
@@ -98,7 +99,8 @@ test('notebook tools forward the session cwd, action, and params to the host exe
     {
       action: 'update_cell',
       cwd: '/tmp/project',
-      params: { path: 'analysis.ipynb', cellId: 'cell-1', source: 'x = 2' }
+      params: { path: 'analysis.ipynb', cellId: 'cell-1', source: 'x = 2' },
+      requestId: 'call-1'
     }
   ])
   assert.deepEqual(result.details, { summary: 'ok', kind: 'test_result', value: 42 })
@@ -147,6 +149,7 @@ test('remote notebook tools attach trusted routing identity outside model params
       action: 'read',
       cwd: '/local/private/remote-project-anchor',
       params: { path: 'analysis.ipynb', remoteProject: { projectId: 'forged' } },
+      requestId: 'call-1',
       remoteProject: {
         runtimeSessionId: 'runtime-1',
         sessionId: 'phi-session-1',

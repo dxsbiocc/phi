@@ -14,10 +14,15 @@ import {
   type CustomProviderConfigInput,
   type CustomProviderDiscoveryType,
   type NormalizedCustomProviderConfig,
-  type SavedCustomProviderConfig
+  type SavedCustomProviderConfig,
+  type SavedCustomProviderModel
 } from '../../shared/customProviderTypes'
 import { isRecord } from '../../shared/guards'
 import { getPhiAgentDir } from './runtime-paths'
+
+interface CustomProviderMetaEntry {
+  displayName?: string
+}
 
 export function getModelsConfigPath(agentDir = getPhiAgentDir()): string {
   return join(agentDir, 'models.yml')
@@ -25,6 +30,10 @@ export function getModelsConfigPath(agentDir = getPhiAgentDir()): string {
 
 export function getRemovedLocalProvidersPath(agentDir = getPhiAgentDir()): string {
   return join(agentDir, 'removed-local-providers.json')
+}
+
+export function getCustomProviderMetaPath(agentDir = getPhiAgentDir()): string {
+  return join(agentDir, 'custom-provider-meta.json')
 }
 
 export function listRemovedLocalProviders(agentDir = getPhiAgentDir()): Set<string> {
@@ -51,6 +60,46 @@ function writeRemovedLocalProviders(ids: Set<string>, agentDir: string): void {
   const temporary = `${path}.${randomUUID()}.tmp`
   try {
     writeFileSync(temporary, JSON.stringify([...ids].sort(), null, 2), {
+      encoding: 'utf8',
+      mode: 0o600
+    })
+    renameSync(temporary, path)
+  } finally {
+    rmSync(temporary, { force: true })
+  }
+}
+
+function readCustomProviderMeta(agentDir: string): Record<string, CustomProviderMetaEntry> {
+  const path = getCustomProviderMetaPath(agentDir)
+  if (!existsSync(path)) return {}
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'))
+    if (!isRecord(parsed)) return {}
+    const result: Record<string, CustomProviderMetaEntry> = {}
+    for (const [providerId, raw] of Object.entries(parsed)) {
+      if (!isRecord(raw)) continue
+      const displayName = nonEmptyString(raw.displayName)
+      if (displayName) result[providerId] = { displayName }
+    }
+    return result
+  } catch {
+    return {}
+  }
+}
+
+function writeCustomProviderMeta(
+  meta: Record<string, CustomProviderMetaEntry>,
+  agentDir: string
+): void {
+  const path = getCustomProviderMetaPath(agentDir)
+  if (Object.keys(meta).length === 0) {
+    rmSync(path, { force: true })
+    return
+  }
+  mkdirSync(agentDir, { recursive: true })
+  const temporary = `${path}.${randomUUID()}.tmp`
+  try {
+    writeFileSync(temporary, JSON.stringify(meta, null, 2), {
       encoding: 'utf8',
       mode: 0o600
     })
@@ -105,28 +154,34 @@ function resolveEffectiveApiKey(
   return nonEmptyString(existingEntry?.apiKey)
 }
 
+function resolvePersistedBaseUrl(normalized: NormalizedCustomProviderConfig): string {
+  if (normalized.models.length === 0) return normalized.baseUrl
+  if (normalized.api === 'anthropic-messages') return normalized.baseUrl
+  return ensureV1BaseUrl(normalized.baseUrl)
+}
+
+function buildModelYamlEntry(model: SavedCustomProviderModel): Record<string, unknown> {
+  return {
+    id: model.id,
+    name: model.name || model.id,
+    reasoning: model.reasoning,
+    input: model.supportsImage ? ['text', 'image'] : ['text'],
+    contextWindow: model.contextWindow,
+    maxTokens: model.maxTokens,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+  }
+}
+
 function buildProviderYamlEntry(
   normalized: NormalizedCustomProviderConfig,
   effectiveApiKey: string | undefined
 ): Record<string, unknown> {
   return {
-    baseUrl: normalized.modelId ? ensureV1BaseUrl(normalized.baseUrl) : normalized.baseUrl,
+    baseUrl: resolvePersistedBaseUrl(normalized),
     api: normalized.api,
     ...(effectiveApiKey ? { apiKey: effectiveApiKey, auth: 'apiKey' } : { auth: 'none' }),
-    ...(normalized.modelId
-      ? {
-          models: [
-            {
-              id: normalized.modelId,
-              name: normalized.modelName || normalized.modelId,
-              reasoning: false,
-              input: ['text'],
-              contextWindow: normalized.contextWindow,
-              maxTokens: normalized.maxTokens,
-              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
-            }
-          ]
-        }
+    ...(normalized.models.length > 0
+      ? { models: normalized.models.map(buildModelYamlEntry) }
       : { discovery: { type: normalized.discoveryType } })
   }
 }
@@ -150,6 +205,26 @@ export function saveCustomProviderConfig(
 
   providers[normalized.providerId] = buildProviderYamlEntry(normalized, effectiveApiKey)
   writeModelsYaml({ ...doc, providers }, agentDir)
+
+  const meta = readCustomProviderMeta(agentDir)
+  let metaChanged = false
+  if (previousId && previousId !== normalized.providerId && Object.hasOwn(meta, previousId)) {
+    delete meta[previousId]
+    metaChanged = true
+  }
+  if (normalized.displayName) {
+    if (meta[normalized.providerId]?.displayName !== normalized.displayName) {
+      meta[normalized.providerId] = { displayName: normalized.displayName }
+      metaChanged = true
+    }
+  } else if (Object.hasOwn(meta, normalized.providerId)) {
+    delete meta[normalized.providerId]
+    metaChanged = true
+  }
+  if (metaChanged) {
+    writeCustomProviderMeta(meta, agentDir)
+  }
+
   const removed = listRemovedLocalProviders(agentDir)
   if (removed.delete(normalized.providerId)) {
     writeRemovedLocalProviders(removed, agentDir)
@@ -157,7 +232,11 @@ export function saveCustomProviderConfig(
   return normalized
 }
 
-const VALID_APIS = new Set<CustomProviderApi>(['openai-completions', 'openai-responses'])
+const VALID_APIS = new Set<CustomProviderApi>([
+  'openai-completions',
+  'openai-responses',
+  'anthropic-messages'
+])
 const VALID_DISCOVERY = new Set<CustomProviderDiscoveryType>([
   'llama.cpp',
   'ollama',
@@ -190,27 +269,54 @@ function parseProviderDiscoveryType(
     : defaultDiscoveryTypeForProvider(providerId)
 }
 
+function parseSavedModelEntry(rawModel: unknown): SavedCustomProviderModel | undefined {
+  if (!isRecord(rawModel)) return undefined
+  const id = nonEmptyString(rawModel.id)
+  if (!id) return undefined
+  const rawName = nonEmptyString(rawModel.name)
+  const contextWindow = positiveNumber(rawModel.contextWindow, DEFAULT_CUSTOM_CONTEXT_WINDOW)
+  const maxTokens = Math.min(
+    positiveNumber(rawModel.maxTokens, DEFAULT_CUSTOM_MAX_TOKENS),
+    contextWindow
+  )
+  const supportsImage = Array.isArray(rawModel.input) && rawModel.input.includes('image')
+  return {
+    id,
+    ...(rawName && rawName !== id ? { name: rawName } : {}),
+    reasoning: rawModel.reasoning === true,
+    contextWindow,
+    maxTokens,
+    supportsImage
+  }
+}
+
 function parseSavedProviderEntry(
   providerId: string,
-  rawEntry: unknown
+  rawEntry: unknown,
+  metaEntry?: CustomProviderMetaEntry
 ): SavedCustomProviderConfig | undefined {
   if (!isRecord(rawEntry)) return undefined
   const baseUrl = nonEmptyString(rawEntry.baseUrl)
   if (!baseUrl) return undefined
-  const firstModel =
-    Array.isArray(rawEntry.models) && isRecord(rawEntry.models[0]) ? rawEntry.models[0] : undefined
-  const modelId = nonEmptyString(firstModel?.id)
-  const modelName = nonEmptyString(firstModel?.name)
+  const models: SavedCustomProviderModel[] = Array.isArray(rawEntry.models)
+    ? rawEntry.models
+        .map(parseSavedModelEntry)
+        .filter((entry): entry is SavedCustomProviderModel => Boolean(entry))
+    : []
+  const firstModel = models[0]
+  const displayName = nonEmptyString(metaEntry?.displayName)
   return {
     providerId,
+    ...(displayName && displayName !== providerId ? { displayName } : {}),
     baseUrl,
     api: parseProviderApi(rawEntry.api),
     hasApiKey: Boolean(nonEmptyString(rawEntry.apiKey)),
-    ...(modelId ? { modelId } : {}),
-    ...(modelName ? { modelName } : {}),
+    models,
+    ...(firstModel?.id ? { modelId: firstModel.id } : {}),
+    ...(firstModel?.name ? { modelName: firstModel.name } : {}),
     discoveryType: parseProviderDiscoveryType(rawEntry, providerId),
-    contextWindow: positiveNumber(firstModel?.contextWindow, DEFAULT_CUSTOM_CONTEXT_WINDOW),
-    maxTokens: positiveNumber(firstModel?.maxTokens, DEFAULT_CUSTOM_MAX_TOKENS)
+    contextWindow: firstModel?.contextWindow ?? DEFAULT_CUSTOM_CONTEXT_WINDOW,
+    maxTokens: firstModel?.maxTokens ?? DEFAULT_CUSTOM_MAX_TOKENS
   }
 }
 
@@ -218,10 +324,11 @@ export function listSavedCustomProviderConfigs(
   agentDir = getPhiAgentDir()
 ): Map<string, SavedCustomProviderConfig> {
   const doc = readModelsYaml(agentDir)
+  const meta = readCustomProviderMeta(agentDir)
   const result = new Map<string, SavedCustomProviderConfig>()
   if (!isRecord(doc.providers)) return result
   for (const [providerId, rawEntry] of Object.entries(doc.providers)) {
-    const parsed = parseSavedProviderEntry(providerId, rawEntry)
+    const parsed = parseSavedProviderEntry(providerId, rawEntry, meta[providerId])
     if (parsed) result.set(providerId, parsed)
   }
   return result
@@ -241,6 +348,12 @@ export function removeCustomProviderConfig(
       writeModelsYaml({ ...doc, providers }, agentDir)
       changed = true
     }
+  }
+  const meta = readCustomProviderMeta(agentDir)
+  if (Object.hasOwn(meta, providerId)) {
+    delete meta[providerId]
+    writeCustomProviderMeta(meta, agentDir)
+    changed = true
   }
   if (defaultLocalProviderConfig(providerId)) {
     const removed = listRemovedLocalProviders(agentDir)

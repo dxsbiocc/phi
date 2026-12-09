@@ -4,12 +4,29 @@ import { join } from 'node:path'
 import semver from 'semver'
 
 import { isEnabled, setEnabled } from '../enablement'
+import {
+  getDefaultCapabilityDiagnostics,
+  nowHighResMs,
+  recordCapabilityDiagnostic
+} from '../engine/phi-extension/lib/capability-diagnostics'
 import type { PhiHostRequestContext } from '../engine/types'
 import { isMcpConnectorUserDisabled, setMcpConnectorEnabled } from '../mcp-connectors'
 import { setMcpPackageConfigEnabled } from '../mcp/package-config'
 import { setPluginEnabled } from '../plugins/loader'
 import { resetWrapperCompositionCatalogCache } from '../wrappers/composition/discovery'
-import { prepareCapabilityQuery, scorePreparedCapabilityMatch } from './capability-matcher'
+import {
+  createCapabilitySearchIndex,
+  type CapabilityMatchEntry,
+  type CapabilitySearchIndex
+} from './capability-matcher'
+import {
+  collectPreferredRegistryEntries,
+  isOfficialSource,
+  registryGenerationFingerprint,
+  selectExternalEntries,
+  selectUnifiedEntries,
+  type IndexedRegistryEntry
+} from './capability-search-selection'
 import { prepareContentPackageInstall } from './content-source'
 import { listInstalledPackages } from './installed'
 import type {
@@ -21,6 +38,10 @@ import type {
   RegistryPackageEntry
 } from './installer-types'
 import { isRecord } from './installer-utils'
+import {
+  deduplicateLocalCapabilities,
+  localCapabilitiesFingerprint
+} from './local-installed-capabilities'
 import { installPackages } from './lifecycle'
 import type { PackageType } from './manifest'
 import { runPackageMutation } from './mutation-queue'
@@ -35,6 +56,7 @@ import type {
   CapabilitySearchResult,
   CapabilityServiceDependencies,
   CapabilityService,
+  LocalInstalledCapability,
   RememberExternalCapabilitiesParams
 } from './capability-service-types'
 import { errorMessage } from '../../../shared/errorCodes'
@@ -50,13 +72,24 @@ export type {
   CapabilitySearchResult,
   CapabilityServiceDependencies,
   CapabilityService,
+  LocalInstalledCapability,
   RememberExternalCapabilitiesParams
 } from './capability-service-types'
 
 const PACKAGE_TYPES = ['wrapper', 'skill', 'plugin', 'mcp'] as const
 const MAX_CANDIDATES = 256
 const CANDIDATE_LIFETIME_MS = 30 * 60_000
+const DEFAULT_OFFICIAL_SEARCH_TIMEOUT_MS = 2_000
 const silentLogger = { info: (): void => undefined, warn: (): void => undefined }
+
+type OfficialSearchResult = Awaited<
+  ReturnType<NonNullable<CapabilityServiceDependencies['searchOfficial']>>
+>
+
+interface CachedSearchIndex<T extends CapabilityMatchEntry> {
+  fingerprint: string
+  index: CapabilitySearchIndex<T>
+}
 
 interface RememberedCandidate {
   sessionId: string
@@ -67,12 +100,28 @@ interface RememberedCandidate {
   prepare?: CapabilityPrepare
 }
 
+interface RememberedLocalCandidate {
+  sessionId: string
+  createdAt: number
+  type: PackageType
+  id: string
+  enabled: boolean
+}
+
 /** The model can select only opaque candidates produced by a trusted registry search. */
 export function createCapabilityService(deps: CapabilityServiceDependencies): CapabilityService {
   const remembered = new Map<string, RememberedCandidate>()
+  const rememberedLocal = new Map<string, RememberedLocalCandidate>()
+  const registryIndexCache = new Map<string, CachedSearchIndex<IndexedRegistryEntry>>()
+  const localIndexCache = new Map<string, CachedSearchIndex<LocalInstalledCapability>>()
   const listInstalled =
     deps.listInstalled ?? (() => listInstalledPackages({ agentDir: deps.agentDir }))
   const planningOptions = { agentDir: deps.agentDir, appVersion: deps.appVersion }
+  const diagnostics = deps.diagnostics ?? getDefaultCapabilityDiagnostics()
+  const officialTimeoutMs = Math.max(
+    1,
+    deps.officialSearchTimeoutMs ?? DEFAULT_OFFICIAL_SEARCH_TIMEOUT_MS
+  )
 
   function remember(
     sessionId: string,
@@ -113,10 +162,156 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
     }
   }
 
-  function pruneCandidates(): void {
-    for (const [id, candidate] of remembered) {
-      if (Date.now() - candidate.createdAt > CANDIDATE_LIFETIME_MS) remembered.delete(id)
+  function localCandidateKey(sessionId: string, candidateId: string): string {
+    return `${sessionId}\0${candidateId}`
+  }
+
+  function rememberLocal(
+    sessionId: string,
+    localEntry: LocalInstalledCapability
+  ): CapabilityCandidate {
+    pruneCandidates()
+    const candidateId = `local:${localEntry.type}:${localEntry.id}`
+    const key = localCandidateKey(sessionId, candidateId)
+    rememberedLocal.delete(key)
+    while (rememberedLocal.size >= MAX_CANDIDATES) {
+      rememberedLocal.delete(rememberedLocal.keys().next().value!)
     }
+    rememberedLocal.set(key, {
+      sessionId,
+      createdAt: Date.now(),
+      type: localEntry.type,
+      id: localEntry.id,
+      enabled: localEntry.enabled
+    })
+    return {
+      candidateId,
+      type: localEntry.type,
+      id: localEntry.id,
+      version: 'local',
+      title: localEntry.title,
+      summary: localEntry.summary,
+      source: localEntry.source ?? 'local',
+      trust: 'imported',
+      installed: true,
+      enabled: localEntry.enabled,
+      size: 0,
+      nextAction: localEntry.enabled ? 'ready' : 'enable'
+    }
+  }
+
+  function pruneCandidates(): void {
+    const now = Date.now()
+    for (const [id, candidate] of remembered) {
+      if (now - candidate.createdAt > CANDIDATE_LIFETIME_MS) remembered.delete(id)
+    }
+    for (const [key, candidate] of rememberedLocal) {
+      if (now - candidate.createdAt > CANDIDATE_LIFETIME_MS) rememberedLocal.delete(key)
+    }
+  }
+
+  function runOfficialSearch(
+    input: ReturnType<typeof searchInput>,
+    context: PhiHostRequestContext
+  ): Promise<{ result: OfficialSearchResult; timedOut: boolean }> {
+    if (!deps.searchOfficial) {
+      return Promise.resolve({ result: { matches: [], available: false }, timedOut: false })
+    }
+    const controller = new AbortController()
+    const onParentAbort = (): void => controller.abort(context.signal?.reason)
+    if (context.signal?.aborted) {
+      controller.abort(context.signal.reason)
+    } else {
+      context.signal?.addEventListener('abort', onParentAbort, { once: true })
+    }
+    let searchPromise: Promise<OfficialSearchResult>
+    try {
+      searchPromise = deps.searchOfficial(input.query, input.type, controller.signal)
+    } catch (error) {
+      context.signal?.removeEventListener('abort', onParentAbort)
+      return Promise.resolve({
+        result: {
+          matches: [],
+          available: false,
+          notice: `官网目录暂不可用：${errorMessage(error)}`
+        },
+        timedOut: false
+      })
+    }
+    searchPromise.catch(() => undefined)
+
+    let timedOut = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timeoutPromise = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        timedOut = true
+        controller.abort(new Error('official search timeout'))
+        reject(new Error('official search timeout'))
+      }, officialTimeoutMs)
+      timer.unref?.()
+    })
+
+    return Promise.race([searchPromise, timeoutPromise])
+      .then((result) => ({ result, timedOut: false }))
+      .catch((error): { result: OfficialSearchResult; timedOut: boolean } => {
+        if (context.signal?.aborted) {
+          throw error
+        }
+        if (timedOut) {
+          return {
+            result: {
+              matches: [],
+              available: false,
+              notice: '官网目录响应超时，已展示本地与缓存目录结果'
+            },
+            timedOut: true
+          }
+        }
+        return {
+          result: {
+            matches: [],
+            available: false,
+            notice: `官网目录暂不可用：${errorMessage(error)}`
+          },
+          timedOut: false
+        }
+      })
+      .finally(() => {
+        if (timer !== undefined) clearTimeout(timer)
+        context.signal?.removeEventListener('abort', onParentAbort)
+      })
+  }
+
+  async function runLocalCapabilities(
+    input: Pick<ReturnType<typeof searchInput>, 'runtimeSessionId' | 'type'>,
+    context: PhiHostRequestContext
+  ): Promise<readonly LocalInstalledCapability[]> {
+    if (!deps.listLocalInstalledCapabilities) return []
+    try {
+      const items = await deps.listLocalInstalledCapabilities(
+        {
+          ...(input.type !== undefined ? { type: input.type } : {}),
+          runtimeSessionId: input.runtimeSessionId
+        },
+        context
+      )
+      return Array.isArray(items) ? items : []
+    } catch {
+      return []
+    }
+  }
+
+  function getCachedIndex<T extends CapabilityMatchEntry>(
+    cache: Map<string, CachedSearchIndex<T>>,
+    cacheKey: string,
+    fingerprint: string,
+    buildEntries: () => readonly T[]
+  ): CapabilitySearchIndex<T> {
+    const cached = cache.get(cacheKey)
+    if (cached && cached.fingerprint === fingerprint) return cached.index
+    const index = createCapabilitySearchIndex(buildEntries())
+    cache.set(cacheKey, { fingerprint, index })
+    return index
   }
 
   async function search(
@@ -125,38 +320,102 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
   ): Promise<CapabilitySearchResult> {
     const input = searchInput(params)
     assertCurrent(context)
-    let official: Awaited<ReturnType<NonNullable<typeof deps.searchOfficial>>> = {
-      matches: [],
-      available: false
-    }
-    if (deps.searchOfficial) {
-      try {
-        official = await deps.searchOfficial(input.query, input.type, context.signal)
-      } catch (error) {
-        assertCurrent(context)
-        official.notice = `官网目录暂不可用：${errorMessage(error)}`
-      }
-    }
-    assertCurrent(context)
-    const loaded = await deps.loadRegistries(input.type)
+    const startedAt = nowHighResMs()
+    const [officialOutcome, loaded, localCapabilities] = await Promise.all([
+      runOfficialSearch(input, context),
+      deps.loadRegistries(input.type),
+      runLocalCapabilities(input, context)
+    ])
+    const official = officialOutcome.result
     assertCurrent(context)
     const installed = listInstalled()
-    const selected = selectEntries(loaded.registries, input, official.matches)
+    const cacheKey = input.type ?? '*'
+    const preferred = collectPreferredRegistryEntries(loaded.registries, input.type)
+    const localByKey = deduplicateLocalCapabilities(localCapabilities, input.type)
+    const regIndex = getCachedIndex(
+      registryIndexCache,
+      cacheKey,
+      registryGenerationFingerprint(loaded.registries, preferred),
+      () => [...preferred.values()].map(({ registry, entry }) => ({ ...entry, registry, entry }))
+    )
+    const localList = [...localByKey.values()]
+    const localIndex =
+      localList.length > 0
+        ? getCachedIndex(
+            localIndexCache,
+            cacheKey,
+            localCapabilitiesFingerprint(localList),
+            () => localList
+          )
+        : undefined
+    const selected = selectUnifiedEntries({
+      preferred,
+      localByKey,
+      regIndex,
+      localIndex,
+      query: input.query,
+      limit: input.limit,
+      officialMatches: official.matches
+    })
     const candidates = await Promise.all(
-      selected.map(async ({ registry, entry, suite }) => {
-        const base = remember(input.runtimeSessionId, registry, entry, installed, undefined, suite)
-        if (entry.type !== 'mcp' || !deps.inspectMcpAuth) {
-          return { ...base, nextAction: computeNextAction(base) }
+      selected.map(async ({ registry, entry, suite, local }) => {
+        if (registry && entry) {
+          const base = remember(
+            input.runtimeSessionId,
+            registry,
+            entry,
+            installed,
+            undefined,
+            suite
+          )
+          const shadowed = local
+            ? {
+                ...base,
+                title:
+                  local.title.trim().length > 0 &&
+                  (local.type !== 'mcp' || !local.fallbackSummary || local.title !== local.id)
+                    ? local.title
+                    : base.title,
+                summary:
+                  !local.fallbackSummary && local.summary.trim().length > 0
+                    ? local.summary
+                    : base.summary,
+                installed: true,
+                enabled: local.enabled
+              }
+            : base
+          if (entry.type !== 'mcp' || !deps.inspectMcpAuth) {
+            return { ...shadowed, nextAction: computeNextAction(shadowed) }
+          }
+          const current = installed.find((item) => item.type === entry.type && item.id === entry.id)
+          const auth = await deps
+            .inspectMcpAuth({ registry, entry, installed: current }, context.signal)
+            .catch(() => undefined)
+          const candidate = auth ? { ...shadowed, ...auth } : shadowed
+          return { ...candidate, nextAction: computeNextAction(candidate) }
         }
-        const current = installed.find((item) => item.type === entry.type && item.id === entry.id)
-        const auth = await deps
-          .inspectMcpAuth({ registry, entry, installed: current }, context.signal)
-          .catch(() => undefined)
-        const candidate = auth ? { ...base, ...auth } : base
-        return { ...candidate, nextAction: computeNextAction(candidate) }
+        return rememberLocal(input.runtimeSessionId, local!)
       })
     )
     assertCurrent(context)
+    const localHitCount = selected.filter((item) => item.local !== undefined).length
+    const catalogHitCount = selected.filter(
+      (item) => item.registry !== undefined && item.entry !== undefined
+    ).length
+    const totalMs = Math.max(0, nowHighResMs() - startedAt)
+    recordCapabilityDiagnostic(
+      {
+        kind: 'capability_search',
+        queryLen: input.query.length,
+        type: input.type ?? 'all',
+        totalMs,
+        localHitCount,
+        catalogHitCount,
+        officialTimedOut: officialOutcome.timedOut,
+        usedBm25Index: regIndex.docCount > 0 || (localIndex?.docCount ?? 0) > 0
+      },
+      diagnostics
+    )
     const errors = [...loaded.errors, ...(loaded.stateError ? [loaded.stateError] : [])]
     return {
       candidates,
@@ -179,7 +438,12 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
     assertCurrent(context)
     const installed = listInstalled()
     return {
-      candidates: selectEntries(params.registries, input, [], true).map(({ registry, entry }) => {
+      candidates: selectExternalEntries(
+        params.registries,
+        input.query,
+        input.limit,
+        input.type
+      ).map(({ registry, entry }) => {
         const candidate = remember(
           input.runtimeSessionId,
           registry,
@@ -203,6 +467,56 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
     if (context.signal?.aborted) return cancelled()
     assertCurrent(context)
     pruneCandidates()
+    if (input.candidateId.startsWith('local:')) {
+      const rememberedEntry = rememberedLocal.get(
+        localCandidateKey(input.runtimeSessionId, input.candidateId)
+      )
+      let resolvedLocal: { type: PackageType; id: string; enabled: boolean } | undefined =
+        rememberedEntry && rememberedEntry.sessionId === input.runtimeSessionId
+          ? {
+              type: rememberedEntry.type,
+              id: rememberedEntry.id,
+              enabled: rememberedEntry.enabled
+            }
+          : undefined
+      if (!resolvedLocal) {
+        const parsed = parseLocalCandidateId(input.candidateId)
+        if (parsed && deps.listLocalInstalledCapabilities) {
+          const localCaps = await runLocalCapabilities(
+            { runtimeSessionId: input.runtimeSessionId, type: parsed.type },
+            context
+          )
+          if (context.signal?.aborted) return cancelled()
+          assertCurrent(context)
+          const deduped = deduplicateLocalCapabilities(localCaps, parsed.type)
+          const matched = deduped.get(`${parsed.type}:${parsed.id}`)
+          if (matched) {
+            resolvedLocal = {
+              type: matched.type,
+              id: matched.id,
+              enabled: matched.enabled
+            }
+          }
+        }
+      }
+      if (!resolvedLocal) {
+        throw new Error('安装候选无效或已过期；请在当前会话重新搜索')
+      }
+      if (resolvedLocal.enabled) {
+        return {
+          ok: true,
+          installed: false,
+          status: 'already_ready',
+          message: `本地能力 ${resolvedLocal.type}:${resolvedLocal.id} 已就绪，无需重复安装，请直接按其原生协议使用。`
+        }
+      }
+      return {
+        ok: false,
+        installed: false,
+        status: 'manual_enable_required',
+        message: `本地能力 ${resolvedLocal.type}:${resolvedLocal.id} 当前处于禁用状态，无法通过远程目录下载；请在 Phi 能力/连接器设置中手动启用后再使用。`
+      }
+    }
     const candidate = remembered.get(input.candidateId)
     if (!candidate || candidate.sessionId !== input.runtimeSessionId) {
       throw new Error('安装候选无效或已过期；请在当前会话重新搜索')
@@ -341,7 +655,7 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
       }
       if (installed.some((item) => item.type === 'wrapper')) resetWrapperCompositionCatalogCache()
       const packages = listInstalled()
-      const result: Extract<CapabilityInstallResult, { ok: true }> = {
+      const result: Extract<CapabilityInstallResult, { ok: true; installed: true }> = {
         ok: true,
         installed: true,
         root: currentPlan.root,
@@ -447,65 +761,15 @@ function validSession(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= 256
 }
 
-function selectEntries(
-  registries: LocalRegistry[],
-  input: ReturnType<typeof searchInput>,
-  officialMatches: readonly { type: PackageType; id: string; suite?: string }[],
-  includeAll = false
-): Array<{ registry: LocalRegistry; entry: RegistryPackageEntry; suite?: string }> {
-  const preferred = new Map<string, { registry: LocalRegistry; entry: RegistryPackageEntry }>()
-  for (const registry of registries)
-    for (const entry of registry.packages) {
-      if (input.type && input.type !== entry.type) continue
-      const key = `${entry.type}:${entry.id}`
-      const prior = preferred.get(key)
-      if (
-        !prior ||
-        sourceRank(registry) < sourceRank(prior.registry) ||
-        (sourceRank(registry) === sourceRank(prior.registry) &&
-          semver.gt(entry.version, prior.entry.version))
-      ) {
-        preferred.set(key, { registry, entry })
-      }
-    }
-  const officialMatchFor = ({
-    registry,
-    entry
-  }: {
-    registry: LocalRegistry
-    entry: RegistryPackageEntry
-  }): { type: PackageType; id: string; suite?: string } | undefined =>
-    isOfficialSource(registry)
-      ? officialMatches.find(
-          (match) =>
-            match.type === entry.type &&
-            (match.id === entry.id ||
-              (entry.type === 'wrapper' && match.id.startsWith(`${entry.id}-`)))
-        )
-      : undefined
-  const preparedQuery = prepareCapabilityQuery(input.query)
-  return [...preferred.values()]
-    .map((candidate) => {
-      const apiHit = officialMatchFor(candidate)
-      const matchedApi = Boolean(apiHit)
-      const localScore = scorePreparedCapabilityMatch(preparedQuery, candidate.entry)
-      return {
-        ...candidate,
-        ...(apiHit?.suite ? { suite: apiHit.suite } : {}),
-        matchedApi,
-        score: localScore + (matchedApi ? 25 : 0)
-      }
-    })
-    .filter((candidate) => includeAll || candidate.matchedApi || candidate.score > 0)
-    .sort(
-      (left, right) =>
-        right.score - left.score ||
-        sourceRank(left.registry) - sourceRank(right.registry) ||
-        Number(right.matchedApi) - Number(left.matchedApi) ||
-        left.entry.id.localeCompare(right.entry.id)
-    )
-    .slice(0, input.limit)
-    .map(({ registry, entry, suite }) => ({ registry, entry, ...(suite ? { suite } : {}) }))
+function parseLocalCandidateId(candidateId: string): { type: PackageType; id: string } | undefined {
+  if (!candidateId.startsWith('local:')) return undefined
+  const rest = candidateId.slice('local:'.length)
+  const sep = rest.indexOf(':')
+  if (sep <= 0 || sep === rest.length - 1) return undefined
+  const type = rest.slice(0, sep)
+  const id = rest.slice(sep + 1)
+  if (!PACKAGE_TYPES.includes(type as PackageType) || !id) return undefined
+  return { type: type as PackageType, id }
 }
 
 function computeNextAction(
@@ -515,18 +779,6 @@ function computeNextAction(
   if (!candidate.enabled) return 'enable'
   if (candidate.authRequired && candidate.authenticated === false) return 'authenticate'
   return 'ready'
-}
-
-/** A source identity is host-owned; it does not assert a cryptographic trust tier. */
-function isOfficialSource(registry: LocalRegistry): boolean {
-  return (
-    registry.trust === 'official' ||
-    (registry.kind === 'official' && registry.id === 'phi-packages')
-  )
-}
-
-function sourceRank(registry: LocalRegistry): number {
-  return isOfficialSource(registry) ? 0 : registry.trust === 'builtin' ? 1 : 2
 }
 
 function sourceLabel(registry: LocalRegistry): string {

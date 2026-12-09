@@ -6,6 +6,7 @@ import type {
   ToolResultEventResult
 } from '@oh-my-pi/pi-coding-agent'
 
+import type { WriteLeaseStore } from '../../../agents/write-leases'
 import { ToolLoopGuard, toolPreflightReason } from '../lib/execution-harness'
 import type { ToolLoopHardBlock } from '../lib/tool-loop-guard'
 
@@ -18,6 +19,21 @@ export interface SpecialistExecutionGuardOptions {
    */
   subagentOnly?: boolean
   onHardBlockChange?: (block: ToolLoopHardBlock | undefined) => void
+  /** Session-scoped active write lease store for bidirectional sibling write protection. */
+  writeLeases?: WriteLeaseStore
+  /** Current subagent runId used to exclude self leases and record observed write paths. */
+  agentRunId?: string
+}
+
+interface SpecialistGuardState {
+  guard: ToolLoopGuard
+  warnedSoftRunIds: Set<string>
+  pendingSoftNotices: Map<string, string>
+}
+
+interface SpecialistLeaseContext {
+  writeLeases: WriteLeaseStore
+  agentRunId: string
 }
 
 function extractResultText(content: unknown): string {
@@ -44,31 +60,62 @@ function sessionGuardKey(ctx: unknown): object | undefined {
   return manager && typeof manager === 'object' ? manager : undefined
 }
 
+function createGuardState(options: SpecialistExecutionGuardOptions): SpecialistGuardState {
+  return {
+    guard: new ToolLoopGuard({
+      onHardBlockChange: options.onHardBlockChange,
+      isSubagent: true
+    }),
+    warnedSoftRunIds: new Set<string>(),
+    pendingSoftNotices: new Map<string, string>()
+  }
+}
+
 function handleSpecialistToolCall(
-  guard: ToolLoopGuard,
+  state: SpecialistGuardState,
   event: ToolCallEvent,
-  activeTools: ReadonlySet<string>
+  activeTools: ReadonlySet<string>,
+  leaseContext?: SpecialistLeaseContext
 ): ToolCallEventResult | undefined {
   const preflightReason = toolPreflightReason(event.toolName, event.input)
   if (preflightReason) {
-    guard.markCallBlocked(event.toolCallId)
+    state.guard.markCallBlocked(event.toolCallId)
     return { block: true, reason: preflightReason }
   }
-  const loopReason = guard.checkBeforeToolCall({
+  const loopReason = state.guard.checkBeforeToolCall({
     toolCallId: event.toolCallId,
     toolName: event.toolName,
     args: event.input,
     activeTools
   })
-  return loopReason ? { block: true, reason: loopReason } : undefined
+  if (loopReason) return { block: true, reason: loopReason }
+  if (!leaseContext) return undefined
+
+  const conflict = leaseContext.writeLeases.findSiblingOverlapConflict({
+    selfRunId: leaseContext.agentRunId,
+    toolName: event.toolName,
+    args: event.input,
+    warnedSoftRunIds: state.warnedSoftRunIds
+  })
+  if (conflict?.block) {
+    state.guard.markCallBlocked(event.toolCallId)
+    return { block: true, reason: conflict.message }
+  }
+  if (conflict && !conflict.block) {
+    state.warnedSoftRunIds.add(conflict.runId)
+    state.pendingSoftNotices.set(event.toolCallId, conflict.message)
+  }
+  return undefined
 }
 
 function handleSpecialistToolResult(
-  guard: ToolLoopGuard,
+  state: SpecialistGuardState,
   event: ToolResultEvent,
   activeTools: ReadonlySet<string>
 ): ToolResultEventResult | undefined {
-  const loopNotice = guard.recordToolResult({
+  const softNotice = state.pendingSoftNotices.get(event.toolCallId)
+  state.pendingSoftNotices.delete(event.toolCallId)
+  const loopNotice = state.guard.recordToolResult({
     toolCallId: event.toolCallId,
     toolName: event.toolName,
     args: event.input,
@@ -76,41 +123,39 @@ function handleSpecialistToolResult(
     isError: event.isError,
     activeTools
   })
-  if (!loopNotice) return undefined
+  const notices = [softNotice, loopNotice].filter((entry): entry is string => Boolean(entry))
+  if (notices.length === 0) return undefined
   return {
-    additionalContext: `<phi_execution_harness>\n${loopNotice}\n</phi_execution_harness>`
+    additionalContext: `<phi_execution_harness>\n${notices.join('\n')}\n</phi_execution_harness>`
   }
 }
 
 /**
- * Isolated preflight + loop-guard extension for specialist subagent sessions.
- * Blocks deterministic argument errors and redundant failing retry loops without
- * triggering main-agent-only package-install gates, capability nudges, or
- * session_stop continuations.
+ * Isolated preflight + loop-guard + sibling write-lease extension for specialist subagent
+ * sessions. Blocks deterministic argument errors, redundant failing retry loops, and sibling
+ * hard write-lease collisions without triggering main-agent-only gates or continuations.
  */
 export function createSpecialistExecutionGuardExtension(
   options: SpecialistExecutionGuardOptions = {}
 ): ExtensionFactory {
   const subagentOnly = options.subagentOnly === true
+  const leaseContext: SpecialistLeaseContext | undefined =
+    options.writeLeases && options.agentRunId
+      ? { writeLeases: options.writeLeases, agentRunId: options.agentRunId }
+      : undefined
   return (pi) => {
-    const defaultGuard = new ToolLoopGuard({
-      onHardBlockChange: options.onHardBlockChange,
-      isSubagent: true
-    })
-    const guardsBySession = new WeakMap<object, ToolLoopGuard>()
+    const defaultState = createGuardState(options)
+    const statesBySession = new WeakMap<object, SpecialistGuardState>()
 
-    const guardFor = (ctx: unknown): ToolLoopGuard => {
+    const stateFor = (ctx: unknown): SpecialistGuardState => {
       const key = sessionGuardKey(ctx)
-      if (!key) return defaultGuard
-      let guard = guardsBySession.get(key)
-      if (!guard) {
-        guard = new ToolLoopGuard({
-          onHardBlockChange: options.onHardBlockChange,
-          isSubagent: true
-        })
-        guardsBySession.set(key, guard)
+      if (!key) return defaultState
+      let state = statesBySession.get(key)
+      if (!state) {
+        state = createGuardState(options)
+        statesBySession.set(key, state)
       }
-      return guard
+      return state
     }
 
     const activeToolSet = (): ReadonlySet<string> => {
@@ -122,26 +167,44 @@ export function createSpecialistExecutionGuardExtension(
     }
 
     pi.on('before_agent_start', (_event, ctx) => {
-      if (shouldGuardContext(ctx, subagentOnly)) guardFor(ctx).reset()
+      if (!shouldGuardContext(ctx, subagentOnly)) return undefined
+      const state = stateFor(ctx)
+      state.guard.reset()
+      state.pendingSoftNotices.clear()
       return undefined
     })
 
     pi.on('session_shutdown', (_event, ctx) => {
       if (!shouldGuardContext(ctx, subagentOnly)) return
       const key = sessionGuardKey(ctx)
-      if (key) guardsBySession.delete(key)
-      else defaultGuard.reset()
+      if (key) {
+        statesBySession.delete(key)
+      } else {
+        defaultState.guard.reset()
+        defaultState.warnedSoftRunIds.clear()
+        defaultState.pendingSoftNotices.clear()
+      }
     })
 
     pi.on('tool_call', (event, ctx) =>
       shouldGuardContext(ctx, subagentOnly)
-        ? handleSpecialistToolCall(guardFor(ctx), event, activeToolSet())
+        ? handleSpecialistToolCall(stateFor(ctx), event, activeToolSet(), leaseContext)
         : undefined
     )
 
+    pi.on('tool_execution_start', (event, ctx) => {
+      if (shouldGuardContext(ctx, subagentOnly) && leaseContext) {
+        leaseContext.writeLeases.observeWritePaths(
+          leaseContext.agentRunId,
+          event.toolName,
+          event.args
+        )
+      }
+    })
+
     pi.on('tool_result', (event, ctx) =>
       shouldGuardContext(ctx, subagentOnly)
-        ? handleSpecialistToolResult(guardFor(ctx), event, activeToolSet())
+        ? handleSpecialistToolResult(stateFor(ctx), event, activeToolSet())
         : undefined
     )
   }

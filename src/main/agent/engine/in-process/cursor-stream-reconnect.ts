@@ -7,6 +7,7 @@ import type { StreamFn } from '@oh-my-pi/pi-agent-core'
 import { isPreResponseConnectionFailure } from '../../../../kernel/model-access/reconnect'
 import { withCurrentCursorRoute } from '../cursor-model-routing'
 import { withNativeWireProjection } from './native-wire-stream'
+import { reconstructCompactPiNativeStream } from './pi-native-compact-wire'
 
 export interface CursorStreamReconnectAccess {
   cursorBaseUrl?: () => string | undefined
@@ -333,6 +334,14 @@ export function wrapStreamFnWithCursorReconnect(
   }
 }
 
+function isPromiseLike<T>(value: T | PromiseLike<T>): value is PromiseLike<T> {
+  return (
+    value !== null &&
+    (typeof value === 'object' || typeof value === 'function') &&
+    typeof (value as { then?: unknown }).then === 'function'
+  )
+}
+
 /**
  * Composes model-access routing for both pi-native proxy models (`requestFetch`)
  * and Cursor tunnel models (`cursorBaseUrl` + reconnect retry).
@@ -344,6 +353,15 @@ export function createModelAccessStreamFn(
   const requestFetch = access.requestFetch
   const baseStreamFn: StreamFn = (model, context, options) => {
     const routed = withCurrentCursorRoute(model, access.cursorBaseUrl?.())
+    if (requestFetch && routed.transport === 'pi-native') {
+      const result = upstream(routed, context, {
+        ...options,
+        fetch: withNativeWireProjection(requestFetch, routed, { compactWire: true })
+      })
+      return isPromiseLike(result)
+        ? Promise.resolve(result).then((inner) => reconstructCompactPiNativeStream(inner, routed))
+        : reconstructCompactPiNativeStream(result, routed)
+    }
     return upstream(
       routed,
       context,

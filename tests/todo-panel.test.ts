@@ -1,6 +1,10 @@
 import { setUiLanguage } from '../src/renderer/src/lib/i18n'
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { createTheme, ThemeProvider } from '@mui/material'
+import { TodoListContent } from '../src/renderer/src/components/chat/TodoStepPanel'
 import {
   createTodoCompatExtension,
   rewriteTodoInput
@@ -882,4 +886,40 @@ test('errored todo calls never fabricate a snapshot from args.todos or overwrite
     persistedEvents.map((event) => ({ source: 'phi', ...event }))
   )
   assert.deepEqual(latestTodoSnapshot(restored), { phases: snapshotA.phases })
+})
+
+test('TodoListContent omits hover tooltips on normal statuses and keeps blocker tooltip only for blocked tasks with a blocker', () => {
+  setUiLanguage('en')
+  try {
+    const snapshot: TodoSnapshot = {
+      phases: [
+        {
+          name: 'Tasks',
+          tasks: [
+            { content: 'Inspect metadata', status: 'in_progress' },
+            { content: 'Compute enrichment', status: 'pending' },
+            { content: 'Blocked step', status: 'blocked', blocker: 'Waiting for API key' },
+            { content: 'Blocked without reason', status: 'blocked' }
+          ]
+        }
+      ]
+    }
+    const markup = renderToStaticMarkup(
+      createElement(
+        ThemeProvider,
+        { theme: createTheme() },
+        createElement(TodoListContent, { snapshot, progress: todoProgress(snapshot) })
+      )
+    )
+    // Only the blocked task with an explicit blocker wraps its <li> in a MUI Tooltip (which adds aria-label on the <li>).
+    assert.doesNotMatch(markup, /<li[^>]*aria-label="To do"/)
+    assert.doesNotMatch(markup, /<li[^>]*aria-label="In progress"/)
+    assert.doesNotMatch(markup, /<li[^>]*aria-label="Blocked"/)
+    assert.match(markup, /<li[^>]*aria-label="Blocked: Waiting for API key"/)
+    // Status icons still expose accessible status labels.
+    assert.match(markup, /aria-label="To do"/)
+    assert.match(markup, /aria-label="In progress"/)
+  } finally {
+    setUiLanguage('zh-CN')
+  }
 })

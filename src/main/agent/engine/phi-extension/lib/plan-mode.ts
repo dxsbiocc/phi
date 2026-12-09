@@ -1,4 +1,4 @@
-import { classifyXdevCall } from './rpc-xdev'
+import { classifyXdevCall, isPlanDraftWriteAllowed } from '../../../../../shared/tool-policy'
 
 export const CORE_PLANNING_READ_ONLY_TOOLS = [
   'read',
@@ -24,7 +24,13 @@ const ACTIVE_PLAN_READ_ONLY_TOOLS = new Set<string>([
   ...CORE_PLANNING_READ_ONLY_TOOLS.filter((name) => name !== 'propose_plan_steps'),
   'retry_plan_step'
 ])
-const BLOCKED_PLANNING_AGENT_RUN_TOOLS = new Set(['agent_wait', 'agent_steer', 'agent_stop'])
+export const BLOCKED_PLANNING_CUSTOM_TOOLS: ReadonlySet<string> = new Set([
+  'agent_wait',
+  'agent_steer',
+  'agent_stop',
+  'capability_install',
+  'capability_activate'
+])
 
 export interface PlanningCustomToolDescriptor {
   name: string
@@ -34,11 +40,10 @@ export interface PlanningCustomToolDescriptor {
 
 export function isBlockedPlanningCustomTool(
   toolName: string,
-  agents: readonly { name: string }[]
+  agents: readonly { name: string }[] = []
 ): boolean {
   return (
-    BLOCKED_PLANNING_AGENT_RUN_TOOLS.has(toolName) ||
-    agents.some((agent) => agent.name === toolName)
+    BLOCKED_PLANNING_CUSTOM_TOOLS.has(toolName) || agents.some((agent) => agent.name === toolName)
   )
 }
 
@@ -179,20 +184,12 @@ export function suppressPlanExecutePromptContext<T>(messages: readonly T[]): T[]
   return changed ? next : undefined
 }
 
-function extractPlanTargetPath(input: unknown): string {
-  const path =
-    input && typeof input === 'object' && typeof (input as { path?: unknown }).path === 'string'
-      ? (input as { path: string }).path
-      : ''
-  return /^\[([^\]#]+)(?:#[A-Fa-f0-9]{4})?\]$/.exec(path)?.[1] ?? path
+function isPlanDraftToolAllowed(toolName: string, input: unknown): boolean {
+  return isPlanDraftWriteAllowed(toolName, input)
 }
 
-function isPlanDraftToolAllowed(toolName: string, input: unknown): boolean {
-  const targetPath = extractPlanTargetPath(input)
-  if (toolName === 'write') {
-    return targetPath.startsWith('local://') || targetPath === 'xd://propose'
-  }
-  return toolName === 'edit' && targetPath.startsWith('local://')
+function isPlanningToolBlocked(toolName: string, blockedTool?: string): boolean {
+  return toolName === blockedTool || BLOCKED_PLANNING_CUSTOM_TOOLS.has(toolName)
 }
 
 function isAllowedReadOnlyTool(
@@ -202,18 +199,17 @@ function isAllowedReadOnlyTool(
   isReadOnlyCustomTool?: (toolName: string, input: unknown) => boolean,
   blockedTool?: string
 ): boolean {
-  if (
-    toolName !== blockedTool &&
-    (allowedTools.has(toolName) || isReadOnlyCustomTool?.(toolName, input) === true)
-  ) {
-    return true
+  if (toolName === 'write') {
+    const xdev = classifyXdevCall(toolName, input)
+    return (
+      xdev?.kind === 'dispatch' &&
+      !isPlanningToolBlocked(xdev.name, blockedTool) &&
+      (allowedTools.has(xdev.name) || isReadOnlyCustomTool?.(xdev.name, input) === true)
+    )
   }
-  if (toolName !== 'write') return false
-  const xdev = classifyXdevCall(toolName, input)
   return (
-    xdev?.kind === 'dispatch' &&
-    xdev.name !== blockedTool &&
-    (allowedTools.has(xdev.name) || isReadOnlyCustomTool?.(xdev.name, input) === true)
+    !isPlanningToolBlocked(toolName, blockedTool) &&
+    (allowedTools.has(toolName) || isReadOnlyCustomTool?.(toolName, input) === true)
   )
 }
 

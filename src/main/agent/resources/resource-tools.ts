@@ -71,7 +71,7 @@ export function buildResourceSearchTool(
     description:
       'Search existing shared reference genomes, annotations, and aligner/quantifier indexes (STAR, HISAT2, BWA, Salmon, etc.) on the current host (local or remote cluster) before downloading or rebuilding them, returning ready-to-use read-only paths.',
     site: 'host',
-    loadMode: 'discoverable',
+    loadMode: 'essential',
     approval: 'read',
     parameters: {
       type: 'object',
@@ -127,7 +127,7 @@ export function buildResourceStoreConfigureTool(
     description:
       'Save the user-confirmed host shared reference store location and sharing mode ("user", "group", or "disabled") plus optional read-only reference roots. Only call AFTER asking the user to confirm via ask_user_question.',
     site: 'host',
-    loadMode: 'discoverable',
+    loadMode: 'essential',
     approval: 'write',
     parameters: {
       type: 'object',

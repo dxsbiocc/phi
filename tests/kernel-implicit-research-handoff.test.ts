@@ -149,6 +149,7 @@ test(
     assert.match(messageText(toolResult(second.messages, 'explicit-read')), marker)
 
     const startingRequests = f.provider.requests.length
+    const thirdQuestion = 'Is this new independent design estimable?'
     f.provider.enqueue(
       {
         tool: {
@@ -157,17 +158,34 @@ test(
           args: { task: 'Review the new request.', research_question: question }
         }
       },
-      { text: 'The old question was rejected.' }
+      {
+        text: `<phi_agent_result>\n${JSON.stringify({
+          status: 'completed',
+          research: {
+            subquestion: 'Is the new independent design estimable?',
+            answer: 'The new independent design is estimable.',
+            interpretation: 'No collinearity with batch in the updated design.',
+            rationale: 'Checked the design matrix rank directly.',
+            evidence: [sheet]
+          }
+        })}\n</phi_agent_result>`
+      },
+      { text: 'Bound to the current user request.' }
     )
     const third = await f.sessions.prompt({
       sessionId: id,
-      text: 'Is this new independent design estimable?'
+      text: thirdQuestion
     })
-    assert.equal(toolResult(third.messages, 'stale').isError, true)
-    assert.equal(
-      f.provider.requests.length - startingRequests,
-      2,
-      'A stale quote must be rejected before launching a child'
+    assert.equal(toolResult(third.messages, 'stale').isError, false)
+    const staleText = messageText(toolResult(third.messages, 'stale'))
+    const staleHandoff = JSON.parse(staleText.slice(staleText.indexOf('{')))
+    assert.equal(staleHandoff.originalQuestion, thirdQuestion)
+    const childReqBody = JSON.stringify(f.provider.requests[startingRequests + 1])
+    assert.match(childReqBody, /Is this new independent design estimable\?/)
+    assert.doesNotMatch(
+      childReqBody,
+      /Can we fit a paired comparison/,
+      'host must bind the current user request instead of forwarding a stale prior-turn quote'
     )
   }
 )

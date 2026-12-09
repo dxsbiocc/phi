@@ -260,6 +260,86 @@ export async function beginWorkspaceChangeCapture(
   }
 }
 
+function fileChangeStatus(
+  oldState: FileSnapshot,
+  newState: FileSnapshot
+): WorkspaceFileChange['status'] {
+  if (oldState.kind === 'missing') return 'added'
+  return newState.kind === 'missing' ? 'deleted' : 'modified'
+}
+
+async function captureTextDiff(
+  root: string,
+  name: string,
+  scratch: string,
+  onTextDiff: (name: string, patch: string) => Promise<WorkspaceDiffReference | null>
+): Promise<WorkspaceDiffReference | null> {
+  const patch = await unifiedDiff(root, scratch)
+  if (!patch) return null
+  try {
+    return await onTextDiff(name, patch)
+  } catch {
+    // A failed artifact write must not hide the file-change summary.
+    return null
+  }
+}
+
+async function inspectWorkspaceFileChange(params: {
+  baseline: WorkspaceChangeBaseline
+  name: string
+  budget: { remaining: number }
+  scratch: string
+  onTextDiff?: (name: string, patch: string) => Promise<WorkspaceDiffReference | null>
+}): Promise<WorkspaceFileChange | null> {
+  const { baseline, name, budget, scratch, onTextDiff } = params
+  const { root, scopeRoot, head, before } = baseline
+  const path = absoluteGitPath(root, scopeRoot, name)
+  if (!path) return null
+  const oldState = before.get(name) ?? (await readHeadSnapshot(root, head, name))
+  const newState = await readSnapshot(path, budget)
+  if (sameSnapshot(oldState, newState)) return null
+  const counts = await lineCounts(root, oldState, newState, scratch)
+  const diff = counts && onTextDiff ? await captureTextDiff(root, name, scratch, onTextDiff) : null
+  return {
+    path,
+    displayPath: name,
+    status: fileChangeStatus(oldState, newState),
+    added: counts?.added ?? null,
+    deleted: counts?.deleted ?? null,
+    ...(diff ? { diff } : {})
+  }
+}
+
+async function scanWorkspaceChanges(params: {
+  baseline: WorkspaceChangeBaseline
+  candidateNames: string[]
+  startedAt: number
+  onTextDiff?: (name: string, patch: string) => Promise<WorkspaceDiffReference | null>
+}): Promise<{ files: WorkspaceFileChange[]; scanned: number }> {
+  const { baseline, candidateNames, startedAt, onTextDiff } = params
+  let scanned = 0
+  const budget = { remaining: MAX_BASELINE_BYTES }
+  const files: WorkspaceFileChange[] = []
+  const scratch = await mkdtemp(join(tmpdir(), 'phi-workspace-changes-'))
+  try {
+    for (const name of candidateNames.slice(0, MAX_PATHS)) {
+      if (Date.now() - startedAt > MAX_CAPTURE_MS) break
+      scanned += 1
+      const change = await inspectWorkspaceFileChange({
+        baseline,
+        name,
+        budget,
+        scratch,
+        onTextDiff
+      })
+      if (change) files.push(change)
+    }
+  } finally {
+    await rm(scratch, { recursive: true, force: true })
+  }
+  return { files, scanned }
+}
+
 export async function finishWorkspaceChangeCapture(
   baseline: WorkspaceChangeBaseline | null,
   options: {
@@ -277,48 +357,12 @@ export async function finishWorkspaceChangeCapture(
     const candidateNames = [...new Set([...before.keys(), ...tracked, ...untracked])]
       .filter((name) => absoluteGitPath(root, scopeRoot, name))
       .sort()
-    let scanned = 0
-    const budget = { remaining: MAX_BASELINE_BYTES }
-    const files: WorkspaceFileChange[] = []
-    const scratch = await mkdtemp(join(tmpdir(), 'phi-workspace-changes-'))
-    try {
-      for (const name of candidateNames.slice(0, MAX_PATHS)) {
-        if (Date.now() - startedAt > MAX_CAPTURE_MS) break
-        scanned += 1
-        const path = absoluteGitPath(root, scopeRoot, name)
-        if (!path) continue
-        const oldState = before.get(name) ?? (await readHeadSnapshot(root, head, name))
-        const newState = await readSnapshot(path, budget)
-        if (sameSnapshot(oldState, newState)) continue
-        const counts = await lineCounts(root, oldState, newState, scratch)
-        let diff: WorkspaceDiffReference | null = null
-        if (counts && options.onTextDiff) {
-          const patch = await unifiedDiff(root, scratch)
-          if (patch) {
-            try {
-              diff = await options.onTextDiff(name, patch)
-            } catch {
-              // A failed artifact write must not hide the file-change summary.
-            }
-          }
-        }
-        files.push({
-          path,
-          displayPath: name,
-          status:
-            oldState.kind === 'missing'
-              ? 'added'
-              : newState.kind === 'missing'
-                ? 'deleted'
-                : 'modified',
-          added: counts?.added ?? null,
-          deleted: counts?.deleted ?? null,
-          ...(diff ? { diff } : {})
-        })
-      }
-    } finally {
-      await rm(scratch, { recursive: true, force: true })
-    }
+    const { files, scanned } = await scanWorkspaceChanges({
+      baseline,
+      candidateNames,
+      startedAt,
+      onTextDiff: options.onTextDiff
+    })
     if (files.length === 0 && scanned < candidateNames.length) return null
     return {
       files: files.slice(0, MAX_WORKSPACE_CHANGE_FILES),

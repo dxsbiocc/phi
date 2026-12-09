@@ -648,14 +648,12 @@ test('buildAgentLeaderPrompt and main/rpc prompts document non-blocking subagent
   const leaderPrompt = buildAgentLeaderPrompt([auditSpecialist])
   assert.match(leaderPrompt, /background: true/)
   assert.match(leaderPrompt, /<phi_agent_run_finished>/)
-  assert.match(leaderPrompt, /background: false/)
   assert.match(leaderPrompt, /Phi sends you a message with its report/)
-  assert.match(leaderPrompt, /todo/i)
   assert.match(leaderPrompt, /ScientificAudit/)
 
   const mainPlanPrompt = buildPhiMainSystemPrompt([], { workMode: 'plan_execute' }).join('\n')
   assert.match(mainPlanPrompt, /<phi_agent_run_finished>/)
-  assert.match(mainPlanPrompt, /todo.*ScientificAudit|ScientificAudit.*todo/i)
+  assert.match(mainPlanPrompt, /todo[\s\S]*ScientificAudit|ScientificAudit[\s\S]*todo/i)
   assert.match(mainPlanPrompt, /ScientificAudit/)
   assert.match(mainPlanPrompt, /auditDecision/)
 

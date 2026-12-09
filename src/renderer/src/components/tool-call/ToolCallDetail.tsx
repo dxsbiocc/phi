@@ -1,7 +1,7 @@
 import { chatCopy } from '../../features/chat/lib/chatCopy'
 import { useUiLanguage } from '../../lib/i18n'
 import { Box, Button, Divider, Typography } from '@mui/material'
-import { useState, type ReactNode } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { fileIconForPath } from '../../icons'
 import type { ToolCallItem } from '../../types'
 import { webToolSummary } from '../../features/chat/lib/webToolSummary'
@@ -13,14 +13,16 @@ import {
   isOutputPreviewTruncated,
   isToolArgsPreviewTruncated,
   outputPreviewText,
-  toolArgsPreviewText
+  toolArgsPreviewText,
+  toolStreamingArgsPreviewText,
+  utf8ByteLength
 } from '../../lib/toolOutputPresentation'
 import { TimelineRail } from '../chat/TimelineRail'
 import { NotebookToolSummaryBlock } from './NotebookToolSummary'
 import { DiffAwareOutput } from './ToolOutputText'
 
 export function ToolCallDetail({ item, cwd }: { item: ToolCallItem; cwd?: string }): ReactNode {
-  useUiLanguage()
+  const uiLanguage = useUiLanguage()
   const remoteProject = useRemoteProjectFileContext()
   const [showFullArgs, setShowFullArgs] = useState(false)
   const [showFullOutput, setShowFullOutput] = useState(false)
@@ -39,12 +41,30 @@ export function ToolCallDetail({ item, cwd }: { item: ToolCallItem; cwd?: string
   const hasSavedOutput = Boolean(item.outputTruncated && item.outputPath)
   const outputIcon = item.outputPath ? fileIconForPath(item.outputPath) : null
   const OutputFileIcon = outputIcon?.Icon
-  const argsCollapsedByPreview = item.argsJson ? isToolArgsPreviewTruncated(item.argsJson) : false
-  const argsText = item.argsJson
-    ? showFullArgs
-      ? item.argsJson
-      : toolArgsPreviewText(item.argsJson)
-    : ''
+  const hasStreamingArgs =
+    item.streamingArgsBytes !== undefined || Boolean(item.streamingArgsPreview)
+  const hasArgumentsSection = hasStreamingArgs || Boolean(item.argsJson)
+  const { argsCollapsedByPreview, argsTotalBytes, argsText } = useMemo(() => {
+    void uiLanguage
+    const collapsed =
+      !hasStreamingArgs && item.argsJson ? isToolArgsPreviewTruncated(item.argsJson) : false
+    const totalBytes = collapsed ? utf8ByteLength(item.argsJson) : 0
+    const text = hasStreamingArgs
+      ? toolStreamingArgsPreviewText(item.streamingArgsPreview ?? '', item.streamingArgsBytes)
+      : item.argsJson
+        ? showFullArgs
+          ? item.argsJson
+          : toolArgsPreviewText(item.argsJson)
+        : ''
+    return { argsCollapsedByPreview: collapsed, argsTotalBytes: totalBytes, argsText: text }
+  }, [
+    hasStreamingArgs,
+    item.argsJson,
+    item.streamingArgsPreview,
+    item.streamingArgsBytes,
+    showFullArgs,
+    uiLanguage
+  ])
   const outputCollapsedByPreview = item.output
     ? !hasSavedOutput &&
       isOutputPreviewTruncated({
@@ -186,7 +206,7 @@ export function ToolCallDetail({ item, cwd }: { item: ToolCallItem; cwd?: string
           </Button>
         </Box>
       ) : null}
-      {item.argsJson ? (
+      {hasArgumentsSection ? (
         <Box sx={{ mb: item.output ? 1.5 : 0, minWidth: 0 }}>
           <Box
             sx={{
@@ -204,6 +224,10 @@ export function ToolCallDetail({ item, cwd }: { item: ToolCallItem; cwd?: string
               sx={{ color: 'text.secondary', fontWeight: 600, minWidth: 0 }}
             >
               {chatCopy.arguments}
+              {hasStreamingArgs && item.streamingArgsBytes !== undefined
+                ? ` · ${chatCopy.valueReceived(formatBytes(item.streamingArgsBytes))}`
+                : ''}
+              {argsCollapsedByPreview ? ` · ${formatBytes(argsTotalBytes)}` : ''}
               {argsCollapsedByPreview && !showFullArgs ? chatCopy.collapsed : ''}
             </Typography>
             {argsCollapsedByPreview ? (
@@ -216,28 +240,30 @@ export function ToolCallDetail({ item, cwd }: { item: ToolCallItem; cwd?: string
               </Button>
             ) : null}
           </Box>
-          <Box
-            data-phi-tool-args-scroll="true"
-            sx={{ maxHeight: 220, overflowY: 'auto', overflowX: 'hidden', pr: 0.75 }}
-          >
-            <Typography
-              component="pre"
-              variant="body2"
-              sx={{
-                m: 0,
-                fontFamily: 'var(--font-mono)',
-                fontSize: '0.8rem',
-                whiteSpace: 'pre-wrap',
-                overflowWrap: 'anywhere',
-                color: 'text.secondary'
-              }}
+          {argsText ? (
+            <Box
+              data-phi-tool-args-scroll="true"
+              sx={{ maxHeight: 220, overflowY: 'auto', overflowX: 'hidden', pr: 0.75 }}
             >
-              {argsText}
-            </Typography>
-          </Box>
+              <Typography
+                component="pre"
+                variant="body2"
+                sx={{
+                  m: 0,
+                  fontFamily: 'var(--font-mono)',
+                  fontSize: '0.8rem',
+                  whiteSpace: 'pre-wrap',
+                  overflowWrap: 'anywhere',
+                  color: 'text.secondary'
+                }}
+              >
+                {argsText}
+              </Typography>
+            </Box>
+          ) : null}
         </Box>
       ) : null}
-      {item.argsJson && item.output ? <Divider sx={{ my: 1.25 }} /> : null}
+      {hasArgumentsSection && item.output ? <Divider sx={{ my: 1.25 }} /> : null}
       {outputPreview ? (
         <Box data-testid="gui-e2e-tool-output" sx={{ minWidth: 0 }}>
           <Box

@@ -94,6 +94,7 @@ export async function launchLocalKernel(
         onDiagnostic: options.onDiagnostic
       }
   const spawned = spawnKernelStdio(mode)
+  let timeout: ReturnType<typeof setTimeout> | undefined
   try {
     if (options.modelAccessBroker)
       registerModelAccessBroker(spawned.client, options.modelAccessBroker)
@@ -112,17 +113,22 @@ export async function launchLocalKernel(
     const greeting = await Promise.race([
       spawned.client.hello(hello),
       new Promise<never>((_resolve, reject) => {
-        const timeout = setTimeout(
+        timeout = setTimeout(
           () => reject(new Error(`Kernel hello timed out after ${helloTimeoutMs} ms.`)),
           helloTimeoutMs
         )
-        timeout.unref()
+        timeout.unref?.()
       })
     ])
     return { ...spawned, greeting }
   } catch (error) {
     await spawned.close()
     throw error
+  } finally {
+    if (timeout !== undefined) {
+      clearTimeout(timeout)
+      timeout = undefined
+    }
   }
 }
 

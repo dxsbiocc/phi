@@ -141,7 +141,8 @@ test('the protocol core runs unchanged over the stdio transport adapter', async 
   assert.deepEqual(resultRecord(snapshot), {
     sessionId: 'session-over-stdio',
     messages: [],
-    cwd: '/tmp/stdio-contract'
+    cwd: '/tmp/stdio-contract',
+    pendingApprovalIds: []
   })
 
   input.end()
@@ -203,7 +204,8 @@ test('the headless Bun entry negotiates, exposes worker capabilities, and exits 
       'session.close',
       'models.catalog',
       'events.subscribe',
-      'approval.respond'
+      'approval.respond',
+      'session.policy.set'
     ])
     assert.equal(greetingResult.controllerGeneration, 1)
     assert.equal(greetingResult.lastSeq, 0)

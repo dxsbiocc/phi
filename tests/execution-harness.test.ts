@@ -11,20 +11,11 @@ import {
   type PhiExtensionHost
 } from '../src/main/agent/engine/phi-extension'
 import {
-  activeWrapperOverlapBlockReason,
-  extractActiveWrapperTargets,
-  extractBashCommandTerms,
-  extractEnvRequestPackageNames,
-  extractMissingDependencyTerms,
-  inspectOrphanWrapperOnStop,
-  inspectToolResultGuidance,
-  isPhiCapabilityDiscoveryTool,
-  isPhiEcosystemDiscoveryTool,
-  midRunWrapperBlockReason,
-  preRoutedCapabilityBlockReason,
-  type ActiveWrapperRunInfo,
-  type PreRoutedCapabilityHint
+  PollingCircuitBreaker,
+  isReadOnlyBashProbe,
+  preRoutedCapabilityBlockReason
 } from '../src/main/agent/engine/phi-extension/lib/execution-harness'
+import { WriteLeaseStore } from '../src/main/agent/agents/write-leases'
 import {
   createCursorStreamRecoveryExtension,
   type CursorRecoveryAgent
@@ -161,55 +152,31 @@ function makePersistenceRun(): SessionEventPersistenceRun {
   }
 }
 
-test('a mid-task narration-only stop (GSE151309 exact symptom) is blocked from premature completion', async () => {
+test('prose narration stops are no longer intercepted by heuristic regexes', async () => {
   const harness = await mountMainHarness()
   await harness.emit('before_agent_start', {
     prompt: '复现 GSE151309 肝癌单细胞矩阵质控并还原有效细胞',
     systemPrompt: []
   })
-  await harness.emit('tool_execution_start', {
-    toolCallId: 'read-1',
-    toolName: 'read',
-    args: { path: 'pmc_methods.txt' }
-  })
-  await harness.emit('tool_result', {
-    toolCallId: 'read-1',
-    toolName: 'read',
-    input: { path: 'pmc_methods.txt' },
-    content: [{ type: 'text', text: 'Cell Ranger 3.1.0 filtered matrix' }],
-    isError: false
-  })
-
   const message = {
     role: 'assistant',
     stopReason: 'stop',
     content: [
       {
         type: 'text',
-        text: 'GEO 矩阵已到齐，但 barcodes 文件体积异常（约 21 MB，远大于 10x 条码表）。我先核对文件头和真实非零列，再决定能否按 Cell Ranger 口径还原细胞。'
+        text: 'GEO 矩阵已到齐，我先核对文件头和真实非零列，再决定下一步。'
       }
     ]
   }
-  const stopResults = (await harness.emit('session_stop', {
+  const stopResults = await harness.emit('session_stop', {
     messages: [message],
     turn_id: 1,
     last_assistant_message: message,
     session_id: 's1',
     stop_hook_active: false,
     signal: new AbortController().signal
-  })) as Array<{
-    continue?: boolean
-    decision?: string
-    additionalContext?: string
-    reason?: string
-  }>
-
-  const continued = stopResults.find((r) => r.continue === true || r.decision === 'block')
-  assert.ok(continued, 'premature narration-only stop must be intercepted and continued')
-  assert.match(
-    `${continued.additionalContext ?? ''} ${continued.reason ?? ''}`,
-    /unfinished|tool|complete|continue/i
-  )
+  })
+  assert.equal(stopResults.length, 0)
 })
 
 test('multi-turn Cursor sessions recover from a second stream drop after healthy intermediate turns', async () => {
@@ -318,7 +285,7 @@ test('system prompt strips OMP 18.10 coding role and enforces capability-first a
   assert.match(rendered, /capability_install/)
   assert.match(rendered, /env_build/)
   assert.match(rendered, /env_request/)
-  assert.match(rendered, /%pip|pip install|conda install/i)
+  assert.match(rendered, /pip.*conda|conda.*install/i)
   assert.match(rendered, /background:\s*true|async:\s*true/)
 })
 
@@ -372,117 +339,19 @@ test('main session harness blocks unmanaged pip/conda installs and nudges blind 
   )
 })
 
-test('harness allows legitimate completions, user questions, next-action footers, and real background jobs while capping continuations', async () => {
+test('harness caps deterministic length continuations and keeps user-cancelled aborts clean', async () => {
   const harness = await mountMainHarness()
-  await harness.emit('before_agent_start', {
-    prompt: '质控并汇报结果',
-    systemPrompt: []
-  })
-  await harness.emit('tool_execution_start', {
-    toolCallId: 'read-ok',
-    toolName: 'read',
-    args: { path: 'qc.tsv' }
-  })
-  await harness.emit('tool_result', {
-    toolCallId: 'read-ok',
-    toolName: 'read',
-    input: { path: 'qc.tsv' },
-    content: [{ type: 'text', text: 'cells\t12480' }],
-    isError: false
-  })
-
-  // 1. Completed answer with Phi next-action recommendation line must NOT trigger false continuation
-  const completedWithFooter = {
-    role: 'assistant',
-    stopReason: 'stop',
-    content: [
-      {
-        type: 'text',
-        text: '质控已完成，共保留 12,480 个高质量细胞，结果保存在 `results/qc_summary.tsv`。\n\n推荐下一步：我先检查聚类分辨率并绘制 UMAP 图'
-      }
-    ]
-  }
-  const completedStop = await harness.emit('session_stop', {
-    messages: [completedWithFooter],
-    turn_id: 1,
-    last_assistant_message: completedWithFooter,
-    session_id: 's1',
-    stop_hook_active: false,
-    signal: new AbortController().signal
-  })
-  assert.equal(completedStop.length, 0)
-
-  // 2. Explicit blocking question to user must NOT trigger continuation
-  const userQuestion = {
-    role: 'assistant',
-    stopReason: 'stop',
-    content: [
-      {
-        type: 'text',
-        text: '检测到样本同时包含原始矩阵与过滤后矩阵，需要我先按 Cell Ranger 默认阈值过滤吗？'
-      }
-    ]
-  }
-  const questionStop = await harness.emit('session_stop', {
-    messages: [userQuestion],
-    turn_id: 2,
-    last_assistant_message: userQuestion,
-    session_id: 's1',
-    stop_hook_active: false,
-    signal: new AbortController().signal
-  })
-  assert.equal(questionStop.length, 0)
-
-  // 3. Unbacked background claim IS intercepted, whereas a real background: true delegation is allowed to stop
-  const fakeBackground = {
-    role: 'assistant',
-    stopReason: 'stop',
-    content: [{ type: 'text', text: '比对任务已在后台运行，完成后我会汇报结果。' }]
-  }
-  const fakeBgStop = await harness.emit('session_stop', {
-    messages: [fakeBackground],
-    turn_id: 3,
-    last_assistant_message: fakeBackground,
-    session_id: 's1',
-    stop_hook_active: false,
-    signal: new AbortController().signal
-  })
-  assert.equal(fakeBgStop.length, 1)
-
-  await harness.emit('tool_execution_start', {
-    toolCallId: 'bg-1',
-    toolName: 'Wrapper',
-    args: { task: 'Run nf-core/scrnaseq', background: true }
-  })
-  await harness.emit('tool_result', {
-    toolCallId: 'bg-1',
-    toolName: 'Wrapper',
-    input: { task: 'Run nf-core/scrnaseq', background: true },
-    content: [{ type: 'text', text: 'Started run γ' }],
-    isError: false
-  })
-  const realBgStop = await harness.emit('session_stop', {
-    messages: [fakeBackground],
-    turn_id: 4,
-    last_assistant_message: fakeBackground,
-    session_id: 's1',
-    stop_hook_active: false,
-    signal: new AbortController().signal
-  })
-  assert.equal(realBgStop.length, 0)
-
-  // 4. Consecutive continuation cap prevents infinite loops on a stubborn model
   await harness.emit('before_agent_start', { prompt: '继续测试上限', systemPrompt: [] })
-  const stubbornMsg = {
+  const truncatedMsg = {
     role: 'assistant',
-    stopReason: 'stop',
-    content: [{ type: 'text', text: '我先核对文件头和真实非零列，再决定下一步。' }]
+    stopReason: 'length',
+    content: [{ type: 'text', text: 'partial output...' }]
   }
   for (let i = 0; i < 3; i += 1) {
     const res = await harness.emit('session_stop', {
-      messages: [stubbornMsg],
+      messages: [truncatedMsg],
       turn_id: i,
-      last_assistant_message: stubbornMsg,
+      last_assistant_message: truncatedMsg,
       session_id: 's1',
       stop_hook_active: i > 0,
       signal: new AbortController().signal
@@ -490,64 +359,35 @@ test('harness allows legitimate completions, user questions, next-action footers
     assert.equal(res.length, 1)
   }
   const capped = await harness.emit('session_stop', {
-    messages: [stubbornMsg],
+    messages: [truncatedMsg],
     turn_id: 4,
-    last_assistant_message: stubbornMsg,
+    last_assistant_message: truncatedMsg,
     session_id: 's1',
     stop_hook_active: true,
     signal: new AbortController().signal
   })
   assert.equal(capped.length, 0, 'must stop continuing after hitting the consecutive cap')
-})
 
-test('long foreground bash/eval calls emit backgrounding guidance and user-cancelled aborts stay clean', async () => {
-  const { createExecutionHarnessExtension } = await import('../src/main/agent/engine/phi-extension')
-  let clock = 1_000
-  const handlers = new Map<string, AnyHandler>()
-  createExecutionHarnessExtension({ now: () => clock })({
-    on: (name: string, handler: AnyHandler) => handlers.set(name, handler),
-    getActiveTools: () => ['bash', 'eval', 'capability_search', 'env_build', 'env_request']
-  } as never)
-  const ctx = { agent: { kind: 'main' as const } }
-  await handlers.get('before_agent_start')?.({ prompt: '下载并解压数据', systemPrompt: [] }, ctx)
-
-  // Consult capability_search first so only long-running guidance is tested here
-  await handlers.get('tool_execution_start')?.(
-    { toolCallId: 'cap-1', toolName: 'capability_search', args: { query: 'geo' } },
-    ctx
-  )
-  await handlers.get('tool_result')?.(
-    {
-      toolCallId: 'cap-1',
-      toolName: 'capability_search',
-      input: { query: 'geo' },
-      content: [{ type: 'text', text: '{"candidates":[]}' }],
-      isError: false
-    },
-    ctx
-  )
-
-  // Simulate a 45-second foreground bash command
-  await handlers.get('tool_execution_start')?.(
-    {
-      toolCallId: 'bash-slow',
+  // Heuristic pre-routing gate is completely disabled
+  assert.equal(
+    preRoutedCapabilityBlockReason({
       toolName: 'bash',
-      args: { command: 'gzip -dc matrix.mtx.gz | wc -l' }
-    },
-    ctx
+      input: { command: 'python3 analyze.py' },
+      activeTools: new Set(['bash', 'capability_search']),
+      preRoutedCapabilities: [
+        {
+          type: 'skill',
+          id: 'scanpy',
+          title: 'Scanpy',
+          installed: true,
+          action: 'read skill://scanpy'
+        }
+      ],
+      discoveredCapabilities: false,
+      preCallGateBlockedInRun: false
+    }),
+    undefined
   )
-  clock += 45_000
-  const slowRes = (await handlers.get('tool_result')?.(
-    {
-      toolCallId: 'bash-slow',
-      toolName: 'bash',
-      input: { command: 'gzip -dc matrix.mtx.gz | wc -l' },
-      content: [{ type: 'text', text: '98234120' }],
-      isError: false
-    },
-    ctx
-  )) as { additionalContext?: string } | undefined
-  assert.match(slowRes?.additionalContext ?? '', /45s[\s\S]*background:\s*true[\s\S]*async:\s*true/)
 
   // User-cancelled run must NOT record unexpected failure on aborted assistant message
   const deps = makePersistenceDeps()
@@ -1218,7 +1058,7 @@ test('execution harness and loop guard omit env_build when inactive and guide to
   })) as Array<{ block?: boolean; reason?: string }>
   assert.equal(blockedPip?.block, true)
   assert.doesNotMatch(blockedPip?.reason ?? '', /env_build/)
-  assert.match(blockedPip?.reason ?? '', /env_diagnose[\s\S]*env_request/)
+  assert.match(blockedPip?.reason ?? '', /capability_search[\s\S]*env_request/)
 
   await harness.emit('tool_execution_start', {
     toolCallId: 'ssh-eval-1',
@@ -1234,8 +1074,9 @@ test('execution harness and loop guard omit env_build when inactive and guide to
   })) as Array<{ additionalContext?: string }>
   const missingDepText = missingDepRes.map((r) => r.additionalContext ?? '').join('\n')
   assert.doesNotMatch(missingDepText, /env_build/)
-  assert.match(missingDepText, /env_diagnose[\s\S]*env_request/)
+  assert.match(missingDepText, /capability_search[\s\S]*env_request/)
 
+  // Successful ad-hoc bash stays silent (no capability nagging)
   await harness.emit('tool_execution_start', {
     toolCallId: 'ssh-bash-adhoc',
     toolName: 'bash',
@@ -1248,9 +1089,7 @@ test('execution harness and loop guard omit env_build when inactive and guide to
     content: [{ type: 'text', text: 'ok' }],
     isError: false
   })) as Array<{ additionalContext?: string }>
-  const adhocText = adhocRes.map((r) => r.additionalContext ?? '').join('\n')
-  assert.doesNotMatch(adhocText, /env_build/)
-  assert.match(adhocText, /env_diagnose[\s\S]*env_request/)
+  assert.equal(adhocRes.length, 0)
 
   for (const id of ['ssh-loop-1', 'ssh-loop-2']) {
     await harness.emit('tool_result', {
@@ -1272,1309 +1111,1305 @@ test('execution harness and loop guard omit env_build when inactive and guide to
   assert.match(loopBlock?.reason ?? '', /env_diagnose/)
 })
 
-test('Bug A: check_environment, General, and download_file do not suppress capability discovery nudge or pre-call gate', async () => {
-  assert.equal(isPhiCapabilityDiscoveryTool('capability_search'), true)
-  assert.equal(isPhiCapabilityDiscoveryTool('capability_install'), true)
-  assert.equal(isPhiCapabilityDiscoveryTool('find_skills'), true)
-  assert.equal(isPhiCapabilityDiscoveryTool('skill_run'), true)
-  assert.equal(isPhiCapabilityDiscoveryTool('Wrapper'), true)
-  assert.equal(isPhiCapabilityDiscoveryTool('mcp__ncbi_search'), true)
-  assert.equal(isPhiCapabilityDiscoveryTool('SingleCell'), true)
+test('O(1) PollingCircuitBreaker warns and soft-blocks repeated wait timeouts, unchanged status polls, and bash liveness probes, resetting on progress or intervention', async () => {
+  assert.equal(isReadOnlyBashProbe('bash', { command: 'sleep 10 && echo "=== LIVE ==="' }), true)
+  assert.equal(isReadOnlyBashProbe('bash', { command: 'ps aux | grep python' }), true)
+  assert.equal(isReadOnlyBashProbe('bash', { command: 'ls -la data/fastq' }), true)
+  assert.equal(isReadOnlyBashProbe('bash', { command: 'rm -rf data/tmp' }), false)
+  assert.equal(isReadOnlyBashProbe('bash', { command: 'python3 analyze.py' }), false)
 
-  for (const nonCapabilityTool of [
-    'check_environment',
-    'env_diagnose',
-    'env_build',
-    'env_request',
-    'env_setup_wsl',
-    'download_file',
-    'General'
-  ]) {
-    assert.equal(
-      isPhiCapabilityDiscoveryTool(nonCapabilityTool),
-      false,
-      `${nonCapabilityTool} must NOT count as capability discovery`
-    )
-    assert.equal(
-      isPhiEcosystemDiscoveryTool(nonCapabilityTool),
-      true,
-      `legacy isPhiEcosystemDiscoveryTool keeps backward compatibility for ${nonCapabilityTool}`
-    )
-  }
+  // Unit check: PollingCircuitBreaker resets on finished agent_wait and changed status step
+  const breaker = new PollingCircuitBreaker()
+  assert.equal(
+    breaker.afterToolResult({
+      toolName: 'agent_wait',
+      args: { ids: ['run_1'] },
+      resultText: 'Timed out while run_1 is still running.',
+      isError: false,
+      hasActiveBackgroundRuns: true
+    }),
+    undefined
+  )
+  const waitWarn = breaker.afterToolResult({
+    toolName: 'agent_wait',
+    args: { ids: ['run_1'] },
+    resultText: 'Timed out while run_1 is still running.',
+    isError: false,
+    hasActiveBackgroundRuns: true
+  })
+  assert.match(waitWarn ?? '', /<phi_agent_run_finished>/)
+  assert.equal(
+    breaker.beforeToolCall({
+      toolName: 'agent_wait',
+      args: { ids: ['run_1'] },
+      hasActiveBackgroundRuns: true
+    })?.block,
+    true
+  )
+  // A finished agent_wait result resets the wait counter
+  breaker.afterToolResult({
+    toolName: 'agent_wait',
+    args: { ids: ['run_1'] },
+    resultText: 'run_1 (General): done — completed.',
+    isError: false,
+    hasActiveBackgroundRuns: false
+  })
+  assert.equal(
+    breaker.beforeToolCall({
+      toolName: 'agent_wait',
+      args: { ids: ['run_2'] },
+      hasActiveBackgroundRuns: true
+    }),
+    undefined
+  )
 
-  const preRouted: PreRoutedCapabilityHint[] = [
-    {
-      type: 'skill',
-      id: 'scrnaseq-qc',
-      title: 'Single-cell RNA-seq QC skill',
-      installed: true,
-      action: 'read skill://scrnaseq-qc'
-    }
-  ]
+  // Full HarnessTracker integration test
+  const writeLeases = new WriteLeaseStore()
+  writeLeases.registerRun({
+    runId: 'run_81',
+    agentName: 'General',
+    task: 'Download cohort FASTQs',
+    explicitWritePaths: ['data/fastq']
+  })
   const handlers = new Map<string, AnyHandler>()
-  createExecutionHarnessExtension({ getPreRoutedCapabilities: () => preRouted })({
+  createExecutionHarnessExtension({ writeLeases })({
     on: (name: string, handler: AnyHandler) => handlers.set(name, handler),
     getActiveTools: () => [
       'bash',
-      'eval',
-      'capability_search',
-      'check_environment',
-      'download_file',
-      'General',
-      'Wrapper'
-    ]
-  } as never)
-  const ctx = { agent: { kind: 'main' as const } }
-  await handlers.get('before_agent_start')?.({ prompt: 'Run scRNA-seq QC', systemPrompt: [] }, ctx)
-
-  // Calling check_environment, download_file, and General must NOT set discoveredCapabilities
-  for (const [id, name, args] of [
-    ['env-1', 'check_environment', {}],
-    ['dl-1', 'download_file', { url: 'https://example.org/a.gz' }],
-    ['gen-1', 'General', { task: 'list files' }]
-  ] as const) {
-    await handlers.get('tool_execution_start')?.({ toolCallId: id, toolName: name, args }, ctx)
-    await handlers.get('tool_result')?.(
-      {
-        toolCallId: id,
-        toolName: name,
-        input: args,
-        content: [{ type: 'text', text: 'ok' }],
-        isError: false
-      },
-      ctx
-    )
-  }
-
-  // Exploratory eval is never blocked by lexical pre-routing
-  assert.equal(
-    await handlers.get('tool_call')?.(
-      {
-        toolCallId: 'eval-allowed',
-        toolName: 'eval',
-        input: { lang: 'py', code: 'import scanpy' }
-      },
-      ctx
-    ),
-    undefined
-  )
-
-  // Pre-call gate still fires once when agent tries ad-hoc bash script for a pre-routed non-wrapper skill
-  const gateBlock = (await handlers.get('tool_call')?.(
-    {
-      toolCallId: 'bash-gate-1',
-      toolName: 'bash',
-      input: { command: 'python run_scrna_qc.py' }
-    },
-    ctx
-  )) as { block?: boolean; reason?: string } | undefined
-  assert.equal(gateBlock?.block, true)
-  assert.match(gateBlock?.reason ?? '', /\[installed\] skill: Single-cell RNA-seq QC skill/)
-
-  // And after the one-shot gate, ad-hoc eval still receives the capability nudge in tool_result
-  await handlers.get('tool_execution_start')?.(
-    { toolCallId: 'eval-2', toolName: 'eval', args: { lang: 'py', code: 'print(1)' } },
-    ctx
-  )
-  const nudgeRes = (await handlers.get('tool_result')?.(
-    {
-      toolCallId: 'eval-2',
-      toolName: 'eval',
-      input: { lang: 'py', code: 'print(1)' },
-      content: [{ type: 'text', text: '1' }],
-      isError: false
-    },
-    ctx
-  )) as { additionalContext?: string } | undefined
-  assert.match(nudgeRes?.additionalContext ?? '', /Capability & environment check/)
-})
-
-test('Bug B & P1 pre-call soft gate: ignores wrapper hints and eval, blocks non-wrapper bash once per run, resets on new run', async () => {
-  let preRouted: PreRoutedCapabilityHint[] = [
-    {
-      type: 'wrapper',
-      id: 'nf-core/rnaseq',
-      title: 'Bulk RNA-seq',
-      installed: true,
-      action: 'delegate to Wrapper'
-    },
-    {
-      type: 'skill',
-      id: 'deseq2-analysis',
-      title: 'DESeq2 Differential Expression',
-      installed: false,
-      action: 'call capability_search'
-    },
-    {
-      type: 'mcp',
-      id: 'ensembl',
-      title: 'Ensembl REST',
-      installed: true,
-      action: 'use mcp__ensembl'
-    },
-    {
-      type: 'plugin',
-      id: 'diff-expr',
-      title: 'Differential Expression Plugin',
-      installed: true,
-      action: 'delegate to DifferentialExpression'
-    },
-    {
-      type: 'skill',
-      id: 'extra-fourth',
-      title: 'Should Not Appear Beyond Cap Of 3',
-      installed: false,
-      action: ''
-    }
-  ]
-
-  const handlers = new Map<string, AnyHandler>()
-  createExecutionHarnessExtension({ getPreRoutedCapabilities: () => preRouted })({
-    on: (name: string, handler: AnyHandler) => handlers.set(name, handler),
-    getActiveTools: () => ['bash', 'eval', 'read', 'capability_search', 'Wrapper']
-  } as never)
-  const ctx = { agent: { kind: 'main' as const } }
-
-  // Run 1: non-ad-hoc bash command and eval are NOT blocked
-  await handlers.get('before_agent_start')?.({ prompt: 'Run RNA-seq', systemPrompt: [] }, ctx)
-  assert.equal(
-    await handlers.get('tool_call')?.(
-      { toolCallId: 'ls-1', toolName: 'bash', input: { command: 'ls -la' } },
-      ctx
-    ),
-    undefined
-  )
-  assert.equal(
-    await handlers.get('tool_call')?.(
-      { toolCallId: 'eval-r1', toolName: 'eval', input: { lang: 'py', code: 'import pandas' } },
-      ctx
-    ),
-    undefined,
-    'eval must never be blocked by lexical pre-routing'
-  )
-
-  // First ad-hoc bash python call IS blocked once, excluding wrapper hints and listing at most 3 non-wrapper capabilities
-  const block1 = (await handlers.get('tool_call')?.(
-    { toolCallId: 'py-1', toolName: 'bash', input: { command: 'python run_de.py' } },
-    ctx
-  )) as { block?: boolean; reason?: string } | undefined
-  assert.equal(block1?.block, true)
-  assert.doesNotMatch(block1?.reason ?? '', /nf-core\/rnaseq/)
-  assert.match(block1?.reason ?? '', /deseq2-analysis/)
-  assert.match(block1?.reason ?? '', /ensembl/)
-  assert.match(block1?.reason ?? '', /diff-expr/)
-  assert.doesNotMatch(block1?.reason ?? '', /extra-fourth/)
-
-  // Second ad-hoc call in the same run is NOT blocked
-  assert.equal(
-    await handlers.get('tool_call')?.(
-      { toolCallId: 'py-2', toolName: 'bash', input: { command: 'python run_de.py' } },
-      ctx
-    ),
-    undefined
-  )
-
-  // Calling Wrapper marks discoveredCapabilities = true for Run 1
-  await handlers.get('tool_execution_start')?.(
-    { toolCallId: 'wrap-1', toolName: 'Wrapper', args: { task: 'run nf-core/rnaseq' } },
-    ctx
-  )
-
-  // Run 2 (before_agent_start): resets BOTH discoveredCapabilities and preCallGateBlockedInRun!
-  await handlers.get('before_agent_start')?.({ prompt: 'Second prompt', systemPrompt: [] }, ctx)
-  const blockRun2 = (await handlers.get('tool_call')?.(
-    { toolCallId: 'bash-r2', toolName: 'bash', input: { command: 'python analyze.py' } },
-    ctx
-  )) as { block?: boolean; reason?: string } | undefined
-  assert.equal(blockRun2?.block, true, 'resetRun must reset discoveredCapabilities and gate flag')
-
-  // Run 3: calling capability_search first skips the pre-call gate
-  await handlers.get('before_agent_start')?.({ prompt: 'Third prompt', systemPrompt: [] }, ctx)
-  await handlers.get('tool_execution_start')?.(
-    { toolCallId: 'cap-r3', toolName: 'capability_search', args: { query: 'rnaseq' } },
-    ctx
-  )
-  assert.equal(
-    await handlers.get('tool_call')?.(
-      { toolCallId: 'bash-r3', toolName: 'bash', input: { command: 'python analyze.py' } },
-      ctx
-    ),
-    undefined,
-    'gate must not fire after capability_search'
-  )
-
-  // Run 4: wrapper-only preRoutedCapabilities never blocks bash or eval
-  preRouted = [
-    {
-      type: 'wrapper',
-      id: 'nf-core/rnaseq',
-      title: 'Bulk RNA-seq',
-      installed: true,
-      action: 'delegate to Wrapper'
-    }
-  ]
-  await handlers.get('before_agent_start')?.({ prompt: 'Fourth prompt', systemPrompt: [] }, ctx)
-  assert.equal(
-    await handlers.get('tool_call')?.(
-      { toolCallId: 'bash-r4', toolName: 'bash', input: { command: 'python script.py' } },
-      ctx
-    ),
-    undefined,
-    'wrapper-only pre-routed hints must not block ad-hoc bash'
-  )
-
-  // Pure helper edge cases
-  const uninstalledSkillOnly: PreRoutedCapabilityHint[] = [
-    { type: 'skill', id: 'foo', title: 'Foo', installed: false, action: '' }
-  ]
-  assert.equal(
-    preRoutedCapabilityBlockReason({
-      toolName: 'bash',
-      input: { command: 'python run.py' },
-      activeTools: new Set(['bash', 'eval']),
-      preRoutedCapabilities: uninstalledSkillOnly,
-      discoveredCapabilities: false,
-      preCallGateBlockedInRun: false
-    }),
-    undefined
-  )
-  const installedWrapperOnly: PreRoutedCapabilityHint[] = [
-    { type: 'wrapper', id: 'bar', title: 'Bar', installed: true, action: 'delegate to Wrapper' }
-  ]
-  assert.equal(
-    preRoutedCapabilityBlockReason({
-      toolName: 'bash',
-      input: { command: 'python run.py' },
-      activeTools: new Set(['bash', 'eval', 'capability_search', 'Wrapper']),
-      preRoutedCapabilities: installedWrapperOnly,
-      discoveredCapabilities: false,
-      preCallGateBlockedInRun: false
-    }),
-    undefined,
-    'preRoutedCapabilityBlockReason must never block for wrapper hints'
-  )
-  const installedSkillOnly: PreRoutedCapabilityHint[] = [
-    {
-      type: 'skill',
-      id: 'bar-skill',
-      title: 'Bar Skill',
-      installed: true,
-      action: 'read skill://bar-skill'
-    }
-  ]
-  assert.equal(
-    preRoutedCapabilityBlockReason({
-      toolName: 'eval',
-      input: { code: '1+1' },
-      activeTools: new Set(['bash', 'eval']),
-      preRoutedCapabilities: installedSkillOnly,
-      discoveredCapabilities: false,
-      preCallGateBlockedInRun: false
-    }),
-    undefined,
-    'preRoutedCapabilityBlockReason must never block eval'
-  )
-  assert.match(
-    preRoutedCapabilityBlockReason({
-      toolName: 'bash',
-      input: { command: 'python run.py' },
-      activeTools: new Set(['bash', 'eval']),
-      preRoutedCapabilities: installedSkillOnly,
-      discoveredCapabilities: false,
-      preCallGateBlockedInRun: false
-    }) ?? '',
-    /\[installed\] skill: Bar Skill \(bar-skill\) -> read skill:\/\/bar-skill/
-  )
-})
-
-test('extractEnvRequestPackageNames, extractBashCommandTerms, and extractMissingDependencyTerms parse terms accurately', () => {
-  assert.deepEqual(
-    extractEnvRequestPackageNames({
-      packages: [
-        'bioconda::blast>=2.15.0',
-        'conda-forge::samtools =1.19',
-        'fastqc!=0.11.9',
-        'BLAST',
-        ''
-      ]
-    }),
-    ['blast', 'samtools', 'fastqc']
-  )
-  assert.deepEqual(extractEnvRequestPackageNames(null), [])
-
-  // Strips heredoc bodies, skips utilities/env assignments/variables, keeps executables and which/command -v/type targets
-  const bashScript = [
-    'export PATH=/opt/bin:$PATH',
-    "cat <<'EOF' > script.sh",
-    'prokka --outdir out contigs.fa',
-    'EOF',
-    'FOO=bar env -u BAR sudo -u root nice -n 5 "/opt/blast/bin/blastn" -query q.fa | sort -u',
-    'which update_blastdb.pl && command -v samtools fastqc; type bowtie2',
-    '"$BLASTN" -version',
-    '# comment mentioning spades',
-    'ls -la && python3 analyze.py'
-  ].join('\n')
-  assert.deepEqual(extractBashCommandTerms(bashScript), [
-    'blastn',
-    'update_blastdb',
-    'samtools',
-    'fastqc',
-    'bowtie2'
-  ])
-
-  assert.deepEqual(
-    extractMissingDependencyTerms(
-      [
-        'bash: line 1: update_blastdb.pl: command not found',
-        '/bin/sh: 1: samtools: not found',
-        'zsh:1: command not found: blastp',
-        "ModuleNotFoundError: No module named 'Bio.Seq'",
-        'Error in library(DESeq2) : there is no package called ‘DESeq2’'
-      ].join('\n')
-    ),
-    ['update_blastdb', 'blastp', 'samtools', 'bio.seq', 'bio', 'deseq2']
-  )
-})
-
-test('midRunWrapperBlockReason and HarnessTracker enforce one-shot mid-run wrapper routing and missing-dep wrapper hints', async () => {
-  const blastCatalogHint: PreRoutedCapabilityHint = {
-    type: 'wrapper',
-    id: 'blast',
-    title: 'NCBI BLAST+',
-    installed: false,
-    action: 'call capability_search(query="blast") then capability_install'
-  }
-  const samtoolsInstalledHint: PreRoutedCapabilityHint = {
-    type: 'wrapper',
-    id: 'samtools',
-    title: 'SAMtools',
-    installed: true,
-    action: 'delegate to Wrapper (wrapper id: samtools)'
-  }
-
-  // midRunWrapperBlockReason returns undefined if no discovery/Wrapper tool and nothing installed
-  assert.equal(
-    midRunWrapperBlockReason({
-      source: 'bash',
-      matchedCapabilities: [blastCatalogHint],
-      activeTools: new Set(['bash', 'eval'])
-    }),
-    undefined
-  )
-  assert.match(
-    midRunWrapperBlockReason({
-      source: 'env_request',
-      matchedCapabilities: [blastCatalogHint],
-      activeTools: new Set(['env_request', 'capability_search'])
-    }) ?? '',
-    /capability_search[\s\S]*retry this tool call to proceed/i
-  )
-
-  const matchCapabilitiesForTerms = (terms: readonly string[]): PreRoutedCapabilityHint[] => {
-    const out: PreRoutedCapabilityHint[] = []
-    if (terms.some((t) => ['blast', 'blastn', 'makeblastdb', 'update_blastdb'].includes(t))) {
-      out.push(blastCatalogHint)
-    }
-    if (terms.includes('samtools')) {
-      out.push(samtoolsInstalledHint)
-    }
-    return out
-  }
-
-  const handlers = new Map<string, AnyHandler>()
-  createExecutionHarnessExtension({ matchCapabilitiesForTerms })({
-    on: (name: string, handler: AnyHandler) => handlers.set(name, handler),
-    getActiveTools: () => [
-      'bash',
-      'eval',
-      'env_request',
-      'capability_search',
-      'capability_install',
-      'Wrapper'
-    ]
-  } as never)
-  const mainCtx = { agent: { kind: 'main' as const } }
-  const specialistCtx = { agent: { kind: 'specialist' as const } }
-
-  // Run 1: env_request for bioconda::blast is blocked once, then allowed on retry
-  await handlers.get('before_agent_start')?.(
-    { prompt: 'Identify bacteria', systemPrompt: [] },
-    mainCtx
-  )
-  const envBlock1 = (await handlers.get('tool_call')?.(
-    {
-      toolCallId: 'env-1',
-      toolName: 'env_request',
-      input: { packages: ['bioconda::blast>=2.14'] }
-    },
-    mainCtx
-  )) as { block?: boolean; reason?: string } | undefined
-  assert.equal(envBlock1?.block, true)
-  assert.match(envBlock1?.reason ?? '', /NCBI BLAST\+ \(blast\)/)
-
-  // Retry succeeds because 'blast' was recorded in nudgedWrapperIds
-  assert.equal(
-    await handlers.get('tool_call')?.(
-      {
-        toolCallId: 'env-2',
-        toolName: 'env_request',
-        input: { packages: ['bioconda::blast>=2.14'] }
-      },
-      mainCtx
-    ),
-    undefined
-  )
-
-  // Another subcommand of already-nudged 'blast' in bash is also NOT blocked again
-  assert.equal(
-    await handlers.get('tool_call')?.(
-      {
-        toolCallId: 'bash-blast-1',
-        toolName: 'bash',
-        input: { command: 'makeblastdb -in ref.fa' }
-      },
-      mainCtx
-    ),
-    undefined
-  )
-
-  // Un-nudged wrapper 'samtools' in bash IS blocked once, then allowed on retry
-  const samBlock = (await handlers.get('tool_call')?.(
-    { toolCallId: 'bash-sam-1', toolName: 'bash', input: { command: 'samtools view a.bam' } },
-    mainCtx
-  )) as { block?: boolean; reason?: string } | undefined
-  assert.equal(samBlock?.block, true)
-  assert.match(samBlock?.reason ?? '', /delegate to Wrapper \(wrapper id: samtools\)/)
-  assert.equal(
-    await handlers.get('tool_call')?.(
-      { toolCallId: 'bash-sam-2', toolName: 'bash', input: { command: 'samtools view a.bam' } },
-      mainCtx
-    ),
-    undefined
-  )
-
-  // Missing dependency in tool_result includes matched Phi Wrapper(s)
-  await handlers.get('tool_execution_start')?.(
-    { toolCallId: 'bash-miss-1', toolName: 'bash', args: { command: 'blastn -version' } },
-    mainCtx
-  )
-  const missRes = (await handlers.get('tool_result')?.(
-    {
-      toolCallId: 'bash-miss-1',
-      toolName: 'bash',
-      input: { command: 'blastn -version' },
-      content: [{ type: 'text', text: 'bash: blastn: command not found' }],
-      isError: true
-    },
-    mainCtx
-  )) as { additionalContext?: string } | undefined
-  assert.match(
-    missRes?.additionalContext ?? '',
-    /Matched official Phi Wrapper\(s\):[\s\S]*NCBI BLAST\+ \(blast\)/
-  )
-
-  // Run 2: before_agent_start resets state; capability_search('blastn') suppresses blast/makeblastdb gating
-  await handlers.get('before_agent_start')?.({ prompt: 'Run 2', systemPrompt: [] }, mainCtx)
-  await handlers.get('tool_execution_start')?.(
-    { toolCallId: 'cs-1', toolName: 'capability_search', args: { query: 'blastn' } },
-    mainCtx
-  )
-  assert.equal(
-    await handlers.get('tool_call')?.(
-      { toolCallId: 'bash-r2', toolName: 'bash', input: { command: 'makeblastdb -in a.fa' } },
-      mainCtx
-    ),
-    undefined
-  )
-
-  // Run 3: unrelated capability_install must NOT suppress blast wrapper gating;
-  // Wrapper delegation mentioning blast DOES suppress subsequent blast gating.
-  await handlers.get('before_agent_start')?.({ prompt: 'Run 3', systemPrompt: [] }, mainCtx)
-  await handlers.get('tool_execution_start')?.(
-    {
-      toolCallId: 'install-pubmed',
-      toolName: 'capability_install',
-      args: { candidateId: 'cand-pubmed', reason: 'Need pubmed connector' }
-    },
-    mainCtx
-  )
-  const blastAfterUnrelatedInstall = (await handlers.get('tool_call')?.(
-    { toolCallId: 'env-r3-blast', toolName: 'env_request', input: { packages: ['blast'] } },
-    mainCtx
-  )) as { block?: boolean } | undefined
-  assert.equal(blastAfterUnrelatedInstall?.block, true)
-
-  await handlers.get('tool_execution_start')?.(
-    { toolCallId: 'wrap-r3', toolName: 'Wrapper', args: { task: 'run samtools view on a.bam' } },
-    mainCtx
-  )
-  assert.equal(
-    await handlers.get('tool_call')?.(
-      { toolCallId: 'env-r3', toolName: 'env_request', input: { packages: ['samtools'] } },
-      mainCtx
-    ),
-    undefined
-  )
-
-  // Run 4: specialist context is never blocked
-  await handlers.get('before_agent_start')?.({ prompt: 'Run 4', systemPrompt: [] }, mainCtx)
-  assert.equal(
-    await handlers.get('tool_call')?.(
-      { toolCallId: 'spec-bash', toolName: 'bash', input: { command: 'blastn -version' } },
-      specialistCtx
-    ),
-    undefined
-  )
-
-  // Direct unit check on inspectToolResultGuidance with matchedMissingCapabilities
-  const directGuidance = inspectToolResultGuidance({
-    toolName: 'bash',
-    args: { command: 'blastn' },
-    resultText: 'blastn: command not found',
-    isError: true,
-    durationMs: 100,
-    activeTools: new Set(['bash', 'capability_search', 'env_request']),
-    discoveredCapabilitiesOrEnv: true,
-    adHocExecutionCount: 1,
-    capabilityNudgeCount: 0,
-    matchedMissingCapabilities: [blastCatalogHint]
-  })
-  assert.match(directGuidance.guidance ?? '', /Matched official Phi Wrapper\(s\):[\s\S]*blast/)
-
-  // Adversarial regression: timeout flags before duration, bash -c, and $VAR/bin/<tool> basenames
-  assert.deepEqual(
-    extractBashCommandTerms(
-      [
-        'timeout -s KILL 30 blastn -query q.fa',
-        'bash -ce "makeblastdb -in ref.fa -dbtype nucl"',
-        '"$CONDA_PREFIX/bin/samtools" view a.bam',
-        '"$DYNAMIC_TOOL" --version'
-      ].join('\n')
-    ),
-    ['blastn', 'makeblastdb', 'samtools']
-  )
-
-  // Adversarial regression: midRunWrapperBlockReason filters to actionable active tools only
-  assert.equal(
-    midRunWrapperBlockReason({
-      source: 'bash',
-      matchedCapabilities: [blastCatalogHint],
-      activeTools: new Set(['bash', 'Wrapper'])
-    }),
-    undefined,
-    'uninstalled wrapper must not block when capability_search is inactive'
-  )
-  assert.equal(
-    midRunWrapperBlockReason({
-      source: 'bash',
-      matchedCapabilities: [samtoolsInstalledHint],
-      activeTools: new Set(['bash', 'capability_search'])
-    }),
-    undefined,
-    'installed wrapper must not block when Wrapper is inactive'
-  )
-
-  // Adversarial regression: /bin/sh: 1: blastn: not found triggers wrapper hint
-  await handlers.get('before_agent_start')?.({ prompt: 'Run dash test', systemPrompt: [] }, mainCtx)
-  await handlers.get('tool_execution_start')?.(
-    { toolCallId: 'dash-miss-1', toolName: 'bash', args: { command: 'blastn -version' } },
-    mainCtx
-  )
-  const dashMiss = (await handlers.get('tool_result')?.(
-    {
-      toolCallId: 'dash-miss-1',
-      toolName: 'bash',
-      input: { command: 'blastn -version' },
-      content: [{ type: 'text', text: '/bin/sh: 1: blastn: not found' }],
-      isError: true
-    },
-    mainCtx
-  )) as { additionalContext?: string } | undefined
-  assert.match(dashMiss?.additionalContext ?? '', /Matched official Phi Wrapper\(s\):[\s\S]*blast/)
-
-  // Adversarial regression: CJK capability_search returning candidate id "blast" suppresses later blast gate
-  await handlers.get('before_agent_start')?.(
-    { prompt: 'Run CJK search', systemPrompt: [] },
-    mainCtx
-  )
-  await handlers.get('tool_execution_start')?.(
-    { toolCallId: 'cs-cjk', toolName: 'capability_search', args: { query: '菌种鉴定' } },
-    mainCtx
-  )
-  await handlers.get('tool_result')?.(
-    {
-      toolCallId: 'cs-cjk',
-      toolName: 'capability_search',
-      input: { query: '菌种鉴定' },
-      content: [
-        { type: 'text', text: JSON.stringify({ candidates: [{ id: 'blast', type: 'wrapper' }] }) }
-      ],
-      isError: false
-    },
-    mainCtx
-  )
-  assert.equal(
-    await handlers.get('tool_call')?.(
-      { toolCallId: 'env-after-cjk', toolName: 'env_request', input: { packages: ['blast'] } },
-      mainCtx
-    ),
-    undefined
-  )
-
-  // Adversarial regression: no double-block when pre-routed capability gate already nudged the same wrapper
-  const dualHandlers = new Map<string, AnyHandler>()
-  createExecutionHarnessExtension({
-    getPreRoutedCapabilities: () => [blastCatalogHint],
-    matchCapabilitiesForTerms
-  })({
-    on: (name: string, handler: AnyHandler) => dualHandlers.set(name, handler),
-    getActiveTools: () => ['bash', 'env_request', 'capability_search', 'Wrapper']
-  } as never)
-  await dualHandlers.get('before_agent_start')?.({ prompt: '16S', systemPrompt: [] }, mainCtx)
-  const firstDual = (await dualHandlers.get('tool_call')?.(
-    { toolCallId: 'dual-1', toolName: 'bash', input: { command: 'blastn -version\necho ok' } },
-    mainCtx
-  )) as { block?: boolean } | undefined
-  assert.equal(firstDual?.block, true)
-  const secondDual = await dualHandlers.get('tool_call')?.(
-    { toolCallId: 'dual-2', toolName: 'bash', input: { command: 'blastn -version\necho ok' } },
-    mainCtx
-  )
-  assert.equal(secondDual, undefined, 'same wrapper must not double-block after pre-routed gate')
-})
-
-test('activeWrapperOverlapBlockReason prevents same-target/same-tool parallelism while preserving independent parallel work', async () => {
-  const activeRun: ActiveWrapperRunInfo = {
-    id: 'run_7',
-    task: 'Run nf-core/modules/fastqc on data/reads.fq.gz and write outputs under results/fastqc_qc'
-  }
-  const targets = extractActiveWrapperTargets(activeRun)
-  assert.deepEqual(targets.outDirs, ['results/fastqc_qc'])
-  assert.ok(targets.toolTerms.includes('fastqc'))
-  assert.ok(targets.toolTerms.includes('nf-core/modules/fastqc'))
-
-  // Broad single-segment directories like `.` or `results` are NOT extracted
-  const broad = extractActiveWrapperTargets({
-    id: 'run_broad',
-    task: 'Run alignment with --outdir results and save to .'
-  })
-  assert.deepEqual(broad.outDirs, [])
-
-  // Case 1: output directory collisions are blocked for write, download_file, writing bash, and writing eval
-  const writeHit = activeWrapperOverlapBlockReason({
-    toolName: 'write',
-    args: { path: 'results/fastqc_qc/summary.tsv', content: 'x' },
-    activeWrapperRuns: [activeRun],
-    alreadyWarnedRunIds: new Set()
-  })
-  assert.equal(writeHit?.runId, 'run_7')
-  assert.match(writeHit?.reason ?? '', /agent_stop\(id="run_7"\)/)
-
-  const downloadHit = activeWrapperOverlapBlockReason({
-    toolName: 'download_file',
-    args: { url: 'https://example.org/x.gz', outputPath: '/work/proj/results/fastqc_qc/x.gz' },
-    activeWrapperRuns: [activeRun],
-    alreadyWarnedRunIds: new Set()
-  })
-  assert.equal(downloadHit?.runId, 'run_7')
-
-  const bashWriteHit = activeWrapperOverlapBlockReason({
-    toolName: 'bash',
-    args: { command: 'python gen.py --out results/fastqc_qc/report.html' },
-    activeWrapperRuns: [activeRun],
-    alreadyWarnedRunIds: new Set()
-  })
-  assert.equal(bashWriteHit?.runId, 'run_7')
-
-  const evalWriteHit = activeWrapperOverlapBlockReason({
-    toolName: 'eval',
-    args: { lang: 'py', code: "df.to_csv('results/fastqc_qc/metrics.csv')" },
-    activeWrapperRuns: [activeRun],
-    alreadyWarnedRunIds: new Set()
-  })
-  assert.equal(evalWriteHit?.runId, 'run_7')
-
-  // Case 2: same tool family in bash / env_request is blocked
-  const bashToolHit = activeWrapperOverlapBlockReason({
-    toolName: 'bash',
-    args: { command: 'fastqc data/reads.fq.gz -o results/other_dir' },
-    activeWrapperRuns: [activeRun],
-    alreadyWarnedRunIds: new Set()
-  })
-  assert.equal(bashToolHit?.runId, 'run_7')
-
-  const envToolHit = activeWrapperOverlapBlockReason({
-    toolName: 'env_request',
-    args: { packages: ['bioconda::fastqc>=0.12'] },
-    activeWrapperRuns: [activeRun],
-    alreadyWarnedRunIds: new Set()
-  })
-  assert.equal(envToolHit?.runId, 'run_7')
-
-  // True independent parallelism is ALWAYS preserved: unrelated eval, bash, download_file, write, and read-only checks
-  for (const [toolName, args] of [
-    ['eval', { lang: 'py', code: "import pandas as pd\ndf = pd.read_csv('data/metadata.csv')" }],
-    ['eval', { lang: 'py', code: "df.to_csv('results/clinical_summary/table.csv')" }],
-    ['bash', { command: 'samtools flagstat data/sample.bam' }],
-    ['bash', { command: 'ls -la results/fastqc_qc' }],
-    ['download_file', { url: 'https://example.org/clinical.tsv', outputPath: 'data/clinical.tsv' }],
-    ['write', { path: 'results/other_step/notes.md', content: 'independent work' }]
-  ] as const) {
-    assert.equal(
-      activeWrapperOverlapBlockReason({
-        toolName,
-        args,
-        activeWrapperRuns: [activeRun],
-        alreadyWarnedRunIds: new Set()
-      }),
-      undefined,
-      `independent ${toolName} call must remain allowed while Wrapper runs`
-    )
-  }
-
-  // Integration via HarnessTracker: combines research_question snapshot with recorded Wrapper task, blocks once per runId, clears when stopped
-  let activeRuns: ActiveWrapperRunInfo[] = []
-  const handlers = new Map<string, AnyHandler>()
-  createExecutionHarnessExtension({ getActiveWrapperRuns: () => activeRuns })({
-    on: (name: string, handler: AnyHandler) => handlers.set(name, handler),
-    getActiveTools: () => ['bash', 'eval', 'write', 'download_file', 'Wrapper', 'agent_stop']
-  } as never)
-  const ctx = { agent: { kind: 'main' as const } }
-  await handlers.get('before_agent_start')?.(
-    { prompt: 'Run QC and analyze metadata', systemPrompt: [] },
-    ctx
-  )
-
-  await handlers.get('tool_execution_start')?.(
-    {
-      toolCallId: 'wrap-start-1',
-      toolName: 'Wrapper',
-      args: {
-        task: 'Run nf-core/modules/fastqc with --outdir results/fastqc_out',
-        research_question: 'Assess read quality',
-        background: true
-      }
-    },
-    ctx
-  )
-  await handlers.get('tool_result')?.(
-    {
-      toolCallId: 'wrap-start-1',
-      toolName: 'Wrapper',
-      input: {
-        task: 'Run nf-core/modules/fastqc with --outdir results/fastqc_out',
-        research_question: 'Assess read quality',
-        background: true
-      },
-      content: [
-        { type: 'text', text: 'Started the Wrapper agent in the background as run run_9.' }
-      ],
-      details: { kind: 'agent_started', agent: 'Wrapper', runId: 'run_9' },
-      isError: false
-    },
-    ctx
-  )
-  // Snapshot from AgentRunRegistry only has research_question in `task`
-  activeRuns = [{ id: 'run_9', task: 'Assess read quality' }]
-
-  // Independent eval succeeds
-  assert.equal(
-    await handlers.get('tool_call')?.(
-      { toolCallId: 'indep-eval', toolName: 'eval', input: { lang: 'py', code: 'print(42)' } },
-      ctx
-    ),
-    undefined
-  )
-
-  // Overlapping write into results/fastqc_out is blocked once, then allowed on retry (no infinite loop)
-  const blockedOnce = (await handlers.get('tool_call')?.(
-    {
-      toolCallId: 'dup-write-1',
-      toolName: 'write',
-      input: { path: 'results/fastqc_out/manual.tsv', content: 'dup' }
-    },
-    ctx
-  )) as { block?: boolean; reason?: string } | undefined
-  assert.equal(blockedOnce?.block, true)
-  assert.match(blockedOnce?.reason ?? '', /run_9[\s\S]*agent_stop\(id="run_9"\)/)
-
-  assert.equal(
-    await handlers.get('tool_call')?.(
-      {
-        toolCallId: 'dup-write-2',
-        toolName: 'write',
-        input: { path: 'results/fastqc_out/manual.tsv', content: 'dup' }
-      },
-      ctx
-    ),
-    undefined,
-    'overlap guard must be one-shot per active runId'
-  )
-
-  // Clearing activeRuns immediately stops any further overlap checks on a new turn
-  activeRuns = []
-  await handlers.get('before_agent_start')?.({ prompt: 'Next turn', systemPrompt: [] }, ctx)
-  assert.equal(
-    await handlers.get('tool_call')?.(
-      {
-        toolCallId: 'after-stop',
-        toolName: 'write',
-        input: { path: 'results/fastqc_out/final.tsv', content: 'ok' }
-      },
-      ctx
-    ),
-    undefined
-  )
-})
-
-test('inspectOrphanWrapperOnStop emits one-shot reminder when finishing with active Wrapper run and skips when waiting', async () => {
-  const activeRuns: ActiveWrapperRunInfo[] = [
-    { id: 'run_12', task: 'Run nf-core/modules/star --outdir results/star' }
-  ]
-
-  // Unit check: skips when mentioning run id or waiting/background wording
-  assert.deepEqual(
-    inspectOrphanWrapperOnStop({
-      text: 'Wrapper run run_12 is in progress; I will summarize once it finishes.',
-      hasToolCalls: false,
-      awaitingUserOrBackground: false,
-      signalAborted: false,
-      orphanWrapperNoticeSent: false,
-      consecutiveContinuations: 0,
-      totalContinuations: 0,
-      activeWrapperRuns: activeRuns
-    }),
-    { continue: false }
-  )
-  assert.deepEqual(
-    inspectOrphanWrapperOnStop({
-      text: '任务正在后台运行，完成后我会继续处理。',
-      hasToolCalls: false,
-      awaitingUserOrBackground: false,
-      signalAborted: false,
-      orphanWrapperNoticeSent: false,
-      consecutiveContinuations: 0,
-      totalContinuations: 0,
-      activeWrapperRuns: activeRuns
-    }),
-    { continue: false }
-  )
-
-  // Integration check via HarnessTracker
-  const handlers = new Map<string, AnyHandler>()
-  createExecutionHarnessExtension({ getActiveWrapperRuns: () => activeRuns })({
-    on: (name: string, handler: AnyHandler) => handlers.set(name, handler),
-    getActiveTools: () => ['eval', 'Wrapper', 'agent_stop']
-  } as never)
-  const ctx = { agent: { kind: 'main' as const } }
-  await handlers.get('before_agent_start')?.({ prompt: 'Compute summary', systemPrompt: [] }, ctx)
-
-  // Start background Wrapper, then run an eval that clears awaitingUserOrBackground
-  await handlers.get('tool_execution_start')?.(
-    {
-      toolCallId: 'w-1',
-      toolName: 'Wrapper',
-      args: { task: activeRuns[0].task, background: true }
-    },
-    ctx
-  )
-  await handlers.get('tool_execution_start')?.(
-    { toolCallId: 'e-1', toolName: 'eval', args: { lang: 'py', code: 'print("done")' } },
-    ctx
-  )
-  await handlers.get('tool_result')?.(
-    {
-      toolCallId: 'e-1',
-      toolName: 'eval',
-      input: { lang: 'py', code: 'print("done")' },
-      content: [{ type: 'text', text: 'done' }],
-      isError: false
-    },
-    ctx
-  )
-
-  const completeWithoutMention = {
-    role: 'assistant',
-    stopReason: 'stop',
-    content: [{ type: 'text', text: 'Here is the complete final summary of the dataset.' }]
-  }
-  const firstStop = (await handlers.get('session_stop')?.(
-    {
-      messages: [completeWithoutMention],
-      last_assistant_message: completeWithoutMention,
-      signal: new AbortController().signal
-    },
-    ctx
-  )) as { continue?: boolean; additionalContext?: string } | undefined
-  assert.equal(firstStop?.continue, true)
-  assert.match(firstStop?.additionalContext ?? '', /run_12[\s\S]*agent_stop/)
-
-  // One-shot: does not loop on second stop
-  const secondStop = await handlers.get('session_stop')?.(
-    {
-      messages: [completeWithoutMention],
-      last_assistant_message: completeWithoutMention,
-      signal: new AbortController().signal
-    },
-    ctx
-  )
-  assert.equal(secondStop, undefined, 'orphan wrapper reminder must not loop')
-})
-
-test('activeWrapperOverlapBlockReason catches compound bash writes and package-style wrapper ids, and HarnessTracker falls back to text runId', async () => {
-  // Compound bash command starting with ls but writing to outDir must still be caught
-  const compoundHit = activeWrapperOverlapBlockReason({
-    toolName: 'bash',
-    args: { command: 'ls -la && python3 overwrite.py --out results/annotation/gene_map.tsv' },
-    activeWrapperRuns: [
-      { id: 'run_21', task: 'Run local/modules/reference-genome-fetch --outdir results/annotation' }
-    ],
-    alreadyWarnedRunIds: new Set()
-  })
-  assert.equal(compoundHit?.runId, 'run_21')
-
-  // Package-style wrapper ID (module-nf-core-blast-blastn) resolves tool family `blast`
-  const pkgIdHit = activeWrapperOverlapBlockReason({
-    toolName: 'bash',
-    args: { command: 'blastn -query q.fa -db nt' },
-    activeWrapperRuns: [{ id: 'run_22', task: 'Run module-nf-core-blast-blastn on q.fa' }],
-    alreadyWarnedRunIds: new Set()
-  })
-  assert.equal(pkgIdHit?.runId, 'run_22')
-
-  // HarnessTracker recovers delegated task from text-only Wrapper result when `details` is omitted
-  const activeRuns: ActiveWrapperRunInfo[] = [
-    { id: 'run_23', task: 'What bacteria is in sample 1?' }
-  ]
-  const handlers = new Map<string, AnyHandler>()
-  createExecutionHarnessExtension({ getActiveWrapperRuns: () => activeRuns })({
-    on: (name: string, handler: AnyHandler) => handlers.set(name, handler),
-    getActiveTools: () => ['bash', 'Wrapper', 'agent_stop']
-  } as never)
-  const ctx = { agent: { kind: 'main' as const } }
-  await handlers.get('before_agent_start')?.({ prompt: 'Identify bacteria', systemPrompt: [] }, ctx)
-  await handlers.get('tool_execution_start')?.(
-    {
-      toolCallId: 'w-text-only',
-      toolName: 'Wrapper',
-      args: { task: 'Run module-nf-core-blast-blastn --outdir results/blast_out', background: true }
-    },
-    ctx
-  )
-  await handlers.get('tool_result')?.(
-    {
-      toolCallId: 'w-text-only',
-      toolName: 'Wrapper',
-      input: {
-        task: 'Run module-nf-core-blast-blastn --outdir results/blast_out',
-        background: true
-      },
-      content: [
-        { type: 'text', text: 'Started the Wrapper agent in the background as run run_23.' }
-      ],
-      isError: false
-    },
-    ctx
-  )
-  const textFallbackBlock = (await handlers.get('tool_call')?.(
-    {
-      toolCallId: 'b-text-only',
-      toolName: 'bash',
-      input: { command: 'blastn -query a.fa -db nt' }
-    },
-    ctx
-  )) as { block?: boolean; reason?: string } | undefined
-  assert.equal(textFallbackBlock?.block, true)
-  assert.match(textFallbackBlock?.reason ?? '', /run_23/)
-})
-
-test('generalized single-writer guard protects active non-Wrapper background subagent directories with zero false positives', () => {
-  // 1. GSE151309-style task listing sibling FASTQ files promotes shared 2-segment root `data/fastq`
-  const fastqRun: ActiveWrapperRunInfo = {
-    id: 'run_41',
-    agentName: 'General',
-    task:
-      'Bring all 10 FASTQ files to dense-complete status (read accessions from data/meta/accessions.tsv; do NOT touch data/references/hg38.fa).\n' +
-      'Files:\n' +
-      '- data/fastq/SRR11858773/SRR11858773_1.fastq.gz\n' +
-      '- data/fastq/SRR11858773/SRR11858773_2.fastq.gz\n' +
-      '- data/fastq/SRR11858774/SRR11858774_1.fastq.gz\n' +
-      '- data/fastq/SRR11858774/SRR11858774_2.fastq.gz'
-  }
-  const fastqTargets = extractActiveWrapperTargets(fastqRun)
-  assert.ok(fastqTargets.outDirs.includes('data/fastq'))
-  assert.ok(fastqTargets.outDirs.includes('data/fastq/srr11858773'))
-  assert.ok(fastqTargets.outDirs.includes('data/fastq/srr11858774'))
-  assert.ok(!fastqTargets.outDirs.includes('data/meta'))
-  assert.ok(!fastqTargets.outDirs.includes('data/references'))
-  assert.ok(!fastqTargets.outDirs.includes('data'))
-
-  // 2. Download + status file clause extracts both directory root and file's parent directory
-  const downloadRun: ActiveWrapperRunInfo = {
-    id: 'run_42',
-    agentName: 'Agent',
-    task: 'Download files into data/fastq and write status to results/upstream/prefetch_status.json (do NOT touch data/references; read data/samples.tsv)'
-  }
-  const downloadTargets = extractActiveWrapperTargets(downloadRun)
-  assert.deepEqual(downloadTargets.outDirs, ['data/fastq', 'results/upstream'])
-
-  // 3. Single-subdirectory file list locks that subdirectory without locking unrelated siblings
-  const singleSampleTargets = extractActiveWrapperTargets({
-    id: 'run_43',
-    agentName: 'General',
-    task: 'Bring FASTQ files to dense-complete status. Files: - data/fastq/SRR11858773/SRR11858773_1.fastq.gz'
-  })
-  assert.deepEqual(singleSampleTargets.outDirs, ['data/fastq/srr11858773'])
-
-  // 4. Negated, read-only, URL, source-bridge, and broad single-segment paths are NEVER extracted
-  for (const task of [
-    'Do NOT touch data/references and do NOT modify data/references/hg38.fa',
-    'Read data/samples.tsv and inspect data/fastq/SRR11858773/SRR11858773_1.fastq.gz',
-    'Generate a summary of files in data/raw and produce a plot for samples in data/qc',
-    'Download files into data and write outputs to results',
-    'Check integrity of:\n- data/fastq/SRR11858773/SRR11858773_1.fastq.gz\n- data/fastq/SRR11858774/SRR11858774_1.fastq.gz'
-  ]) {
-    const res = extractActiveWrapperTargets({ id: 'run_ro', agentName: 'General', task })
-    assert.deepEqual(res.outDirs, [], `must not claim owned dirs for task: ${task}`)
-  }
-
-  const urlAndSourceTargets = extractActiveWrapperTargets({
-    id: 'run_44',
-    agentName: 'General',
-    task:
-      'Download FASTQ files listed in data/meta/manifest.tsv from https://ftp.sra.ebi.ac.uk/vol1/fastq/SRR118/073/SRR11858773/SRR11858773_1.fastq.gz into data/fastq\n' +
-      'Do NOT touch:\n' +
-      '- data/references/hg38.fa\n' +
-      'Read-only inputs:\n' +
-      '- data/raw/existing.fastq.gz'
-  })
-  assert.deepEqual(urlAndSourceTargets.outDirs, ['data/fastq'])
-
-  // 5. Concurrent main-agent mutations on `data/fastq` are blocked across bash, write, edit, download_file, and eval
-  for (const [toolName, args] of [
-    ['bash', { command: 'curl -sL https://example.org/a.fq.gz > data/fastq/SRR11858775/a.fq.gz' }],
-    ['bash', { command: 'curl -sL https://example.org/a.fq.gz >data/fastq/a.fq.gz' }],
-    ['bash', { command: `python3 -c "open('data/fastq/x','w').write('hi')"` }],
-    ['bash', { command: 'find data/fastq -name "*.part" -delete' }],
-    ['write', { path: 'data/fastq/foo', content: 'conflict' }],
-    ['edit', { path: 'data/fastq/foo', oldText: 'a', newText: 'b' }],
-    ['edit', { edits: [{ path: 'data/fastq/SRR11858773/status.json' }] }],
-    ['download_file', { url: 'https://example.org/a.fq.gz', outputPath: 'data/fastq/a.fq.gz' }],
-    ['eval', { lang: 'py', code: "with open('data/fastq/x.txt', 'w') as f: f.write('1')" }],
-    ['eval', { lang: 'py', code: "import os\nos.remove('data/fastq/stale.fq.gz')" }]
-  ] as const) {
-    const blocked = activeWrapperOverlapBlockReason({
-      toolName,
-      args,
-      activeWrapperRuns: [fastqRun],
-      alreadyWarnedRunIds: new Set()
-    })
-    assert.equal(blocked?.runId, 'run_41', `expected ${toolName} mutation on data/fastq to block`)
-    assert.match(blocked?.reason ?? '', /General subagent `run_41`/)
-    assert.match(blocked?.reason ?? '', /agent_steer\(id="run_41"/)
-    assert.match(blocked?.reason ?? '', /agent_stop\(id="run_41"\)/)
-    assert.doesNotMatch(blocked?.reason ?? '', /active Wrapper run/)
-  }
-
-  // 6. Read-only inspections of `data/fastq` are NEVER blocked
-  for (const command of [
-    'ls -la data/fastq',
-    'stat data/fastq/SRR11858773/SRR11858773_1.fastq.gz',
-    'cat data/fastq/status.txt',
-    'head -n 5 data/fastq/status.txt',
-    'tail -n 20 data/fastq/status.txt',
-    'wc -l data/fastq/status.txt',
-    'du -sh data/fastq',
-    'find data/fastq -name "*.fastq.gz"',
-    'grep SRR11858773 data/fastq/status.txt',
-    'grep -E "SRR11858773|SRR11858774" data/fastq/status.txt',
-    'grep "size > 0" data/fastq/status.txt',
-    'pgrep -af data/fastq',
-    'ps aux | grep data/fastq'
-  ]) {
-    assert.equal(
-      activeWrapperOverlapBlockReason({
-        toolName: 'bash',
-        args: { command },
-        activeWrapperRuns: [fastqRun],
-        alreadyWarnedRunIds: new Set()
-      }),
-      undefined,
-      `read-only bash command must not be blocked: ${command}`
-    )
-  }
-
-  assert.equal(
-    activeWrapperOverlapBlockReason({
-      toolName: 'eval',
-      args: { lang: 'py', code: "import os\nprint(sorted(os.listdir('data/fastq')))" },
-      activeWrapperRuns: [fastqRun],
-      alreadyWarnedRunIds: new Set()
-    }),
-    undefined
-  )
-
-  // 7. Non-overlapping writes and unrelated tool-family commands are NEVER blocked for non-Wrapper subagents
-  const generalMentioningTool: ActiveWrapperRunInfo = {
-    id: 'run_45',
-    agentName: 'General',
-    task: 'Download FASTQ files into data/fastq (we will run fastqc after download finishes)'
-  }
-  for (const [toolName, args] of [
-    ['write', { path: 'scripts/analyze.py', content: 'print(1)' }],
-    ['write', { path: 'results/reports/summary.md', content: '# Summary' }],
-    ['edit', { path: 'scripts/analyze.py', oldText: '1', newText: '2' }],
-    ['bash', { command: 'python3 scripts/analyze.py --out results/reports/summary.md' }],
-    ['bash', { command: 'fastqc data/other/sample.fq.gz -o results/other_qc' }]
-  ] as const) {
-    assert.equal(
-      activeWrapperOverlapBlockReason({
-        toolName,
-        args,
-        activeWrapperRuns: [fastqRun, generalMentioningTool],
-        alreadyWarnedRunIds: new Set()
-      }),
-      undefined,
-      `non-overlapping ${toolName} must remain allowed`
-    )
-  }
-})
-
-test('execution harness guards non-Wrapper background subagents once per run and keeps orphanWrapperStop scoped to Wrapper runs', async () => {
-  let activeRuns: ActiveWrapperRunInfo[] = []
-  const handlers = new Map<string, AnyHandler>()
-  createExecutionHarnessExtension({ getActiveWrapperRuns: () => activeRuns })({
-    on: (name: string, handler: AnyHandler) => handlers.set(name, handler),
-    getActiveTools: () => [
-      'bash',
-      'edit',
       'write',
-      'General',
-      'Wrapper',
+      'agent_wait',
+      'agent_status',
       'agent_steer',
       'agent_stop'
     ]
   } as never)
   const ctx = { agent: { kind: 'main' as const } }
-  await handlers.get('before_agent_start')?.(
-    { prompt: 'Download GSE151309 FASTQs and prepare scripts', systemPrompt: [] },
-    ctx
-  )
+  await handlers.get('before_agent_start')?.({ prompt: 'Monitor download', systemPrompt: [] }, ctx)
 
-  const delegatedTask =
-    'Download files into data/fastq and write status to results/upstream/prefetch_status.json'
-  await handlers.get('tool_execution_start')?.(
-    {
-      toolCallId: 'gen-start-1',
-      toolName: 'General',
-      args: {
-        task: delegatedTask,
-        research_question: 'Fetch GSE151309 FASTQ files',
-        background: true
-      }
-    },
+  // 1. Consecutive agent_wait timeouts: warn at 2, block at 3
+  for (let i = 1; i <= 2; i += 1) {
+    assert.equal(
+      await handlers.get('tool_call')?.(
+        { toolCallId: `w-${i}`, toolName: 'agent_wait', input: { ids: ['run_81'] } },
+        ctx
+      ),
+      undefined
+    )
+    const res = (await handlers.get('tool_result')?.(
+      {
+        toolCallId: `w-${i}`,
+        toolName: 'agent_wait',
+        input: { ids: ['run_81'] },
+        content: [
+          { type: 'text', text: 'run_81 is still running; do not call agent_wait in a loop.' }
+        ],
+        isError: false
+      },
+      ctx
+    )) as { additionalContext?: string } | undefined
+    if (i === 1) assert.equal(res, undefined)
+    else assert.match(res?.additionalContext ?? '', /Polling guard[\s\S]*<phi_agent_run_finished>/)
+  }
+  const waitBlock = (await handlers.get('tool_call')?.(
+    { toolCallId: 'w-3', toolName: 'agent_wait', input: { ids: ['run_81'] } },
     ctx
-  )
+  )) as { block?: boolean; reason?: string } | undefined
+  assert.equal(waitBlock?.block, true)
+  assert.match(waitBlock?.reason ?? '', /<phi_agent_run_finished>/)
+
+  // Intervening agent_steer resets polling breaker
   await handlers.get('tool_result')?.(
     {
-      toolCallId: 'gen-start-1',
-      toolName: 'General',
-      input: {
-        task: delegatedTask,
-        research_question: 'Fetch GSE151309 FASTQ files',
-        background: true
-      },
-      content: [
-        { type: 'text', text: 'Started ψ (Psi, General) in the background as run run_51.' }
-      ],
-      details: { kind: 'agent_started', agent: 'Psi', runId: 'run_51' },
+      toolCallId: 'steer-reset',
+      toolName: 'agent_steer',
+      input: { id: 'run_81', message: 'prioritize sample 1' },
+      content: [{ type: 'text', text: 'Sent to run_81' }],
       isError: false
     },
     ctx
   )
-  // Simulate AgentRunRegistry storing only research_question in `task` while passing `agentName: 'General'`
-  activeRuns = [{ id: 'run_51', task: 'Fetch GSE151309 FASTQ files', agentName: 'General' }]
-
-  // Concurrent edit on owned directory is blocked once
-  const firstEditBlock = (await handlers.get('tool_call')?.(
-    {
-      toolCallId: 'edit-conflict-1',
-      toolName: 'edit',
-      input: { path: 'results/upstream/prefetch_status.json', oldText: 'a', newText: 'b' }
-    },
-    ctx
-  )) as { block?: boolean; reason?: string } | undefined
-  assert.equal(firstEditBlock?.block, true)
-  assert.match(firstEditBlock?.reason ?? '', /General subagent `run_51`/)
-  assert.match(firstEditBlock?.reason ?? '', /results\/upstream/)
-  assert.match(firstEditBlock?.reason ?? '', /agent_steer\(id="run_51"/)
-
-  // One-shot per active runId: second attempt is not re-blocked
   assert.equal(
     await handlers.get('tool_call')?.(
+      { toolCallId: 'w-after-steer', toolName: 'agent_wait', input: { ids: ['run_81'] } },
+      ctx
+    ),
+    undefined
+  )
+
+  // 2. Unchanged agent_status polls (only elapsed timer changes): warn at 4, block at 7th call
+  const elapsedSamples = ['1m10s', '1m40s', '2m10s', '2m40s', '3m10s', '3m40s']
+  for (let i = 0; i < elapsedSamples.length; i += 1) {
+    assert.equal(
+      await handlers.get('tool_call')?.(
+        { toolCallId: `st-${i}`, toolName: 'agent_status', input: { id: 'run_81' } },
+        ctx
+      ),
+      undefined
+    )
+    const res = (await handlers.get('tool_result')?.(
       {
-        toolCallId: 'edit-conflict-2',
-        toolName: 'edit',
-        input: { path: 'results/upstream/prefetch_status.json', oldText: 'a', newText: 'b' }
+        toolCallId: `st-${i}`,
+        toolName: 'agent_status',
+        input: { id: 'run_81' },
+        content: [
+          {
+            type: 'text',
+            text: `run_81 (Psi) running — doing: bash curl -O s1.fq.gz (running ${elapsedSamples[i]})`
+          }
+        ],
+        isError: false
+      },
+      ctx
+    )) as { additionalContext?: string } | undefined
+    if (i === 3) assert.match(res?.additionalContext ?? '', /4 consecutive status\/liveness probes/)
+    else assert.equal(res, undefined)
+  }
+  const statusBlock = (await handlers.get('tool_call')?.(
+    { toolCallId: 'st-block', toolName: 'agent_status', input: { id: 'run_81' } },
+    ctx
+  )) as { block?: boolean; reason?: string } | undefined
+  assert.equal(statusBlock?.block, true)
+  assert.match(statusBlock?.reason ?? '', /<phi_agent_run_finished>/)
+
+  // 3. New turn resets breaker; read-only bash sleep/echo liveness probes warn at 4 and block at 7th
+  await handlers.get('before_agent_start')?.({ prompt: 'Check live loop', systemPrompt: [] }, ctx)
+  for (let i = 0; i < 6; i += 1) {
+    assert.equal(
+      await handlers.get('tool_call')?.(
+        {
+          toolCallId: `live-${i}`,
+          toolName: 'bash',
+          input: { command: `sleep 5 && echo "=== LIVE ${i} ==="` }
+        },
+        ctx
+      ),
+      undefined
+    )
+    const res = (await handlers.get('tool_result')?.(
+      {
+        toolCallId: `live-${i}`,
+        toolName: 'bash',
+        input: { command: `sleep 5 && echo "=== LIVE ${i} ==="` },
+        content: [{ type: 'text', text: `=== LIVE ${i} ===` }],
+        isError: false
+      },
+      ctx
+    )) as { additionalContext?: string } | undefined
+    if (i === 3) assert.match(res?.additionalContext ?? '', /Polling guard/)
+  }
+  const bashProbeBlock = (await handlers.get('tool_call')?.(
+    { toolCallId: 'live-7', toolName: 'bash', input: { command: 'ls -la data/fastq' } },
+    ctx
+  )) as { block?: boolean } | undefined
+  assert.equal(bashProbeBlock?.block, true)
+
+  // State-modifying write resets the probe streak
+  await handlers.get('tool_result')?.(
+    {
+      toolCallId: 'write-reset',
+      toolName: 'write',
+      input: { path: 'scripts/downstream.py', content: 'print(1)' },
+      content: [{ type: 'text', text: 'Wrote scripts/downstream.py' }],
+      isError: false
+    },
+    ctx
+  )
+  assert.equal(
+    await handlers.get('tool_call')?.(
+      { toolCallId: 'ls-after-write', toolName: 'bash', input: { command: 'ls -la data/fastq' } },
+      ctx
+    ),
+    undefined
+  )
+
+  // 4. When no background runs are active, read-only bash never triggers polling breaker
+  writeLeases.releaseRun('run_81')
+  for (let i = 0; i < 8; i += 1) {
+    assert.equal(
+      await handlers.get('tool_call')?.(
+        { toolCallId: `idle-ls-${i}`, toolName: 'bash', input: { command: 'ls -la results' } },
+        ctx
+      ),
+      undefined
+    )
+    const res = await handlers.get('tool_result')?.(
+      {
+        toolCallId: `idle-ls-${i}`,
+        toolName: 'bash',
+        input: { command: 'ls -la results' },
+        content: [{ type: 'text', text: 'report.md' }],
+        isError: false
+      },
+      ctx
+    )
+    assert.equal(res, undefined)
+  }
+})
+
+test('deterministic todo continuation resumes premature stops with unfinished todos, respects wait gates and caps, and stops once settled', async () => {
+  const writeLeases = new WriteLeaseStore()
+  const handlers = new Map<string, AnyHandler>()
+  createExecutionHarnessExtension({ writeLeases })({
+    on: (name: string, handler: AnyHandler) => handlers.set(name, handler),
+    getActiveTools: () => [
+      'bash',
+      'read',
+      'write',
+      'todo',
+      'ask_user_question',
+      'propose_plan_steps',
+      'Wrapper'
+    ]
+  } as never)
+  const ctx = { agent: { kind: 'main' as const } }
+
+  const dotStopMessage = {
+    role: 'assistant',
+    stopReason: 'stop',
+    content: [{ type: 'text', text: '.' }]
+  }
+
+  // 1. Initialize todo with pending/in_progress items; stopping with `.` triggers deterministic continuation
+  await handlers.get('before_agent_start')?.({ prompt: '完成多步生信分析', systemPrompt: [] }, ctx)
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('tool_execution_start')?.(
+    { toolCallId: 'todo-1', toolName: 'todo', args: { op: 'init', items: ['QC', 'DE', 'Audit'] } },
+    ctx
+  )
+  await handlers.get('tool_result')?.(
+    {
+      toolCallId: 'todo-1',
+      toolName: 'todo',
+      input: { op: 'init', items: ['QC', 'DE', 'Audit'] },
+      content: [{ type: 'text', text: 'Todo initialized' }],
+      details: {
+        op: 'init',
+        phases: [
+          {
+            name: 'Analysis',
+            tasks: [
+              { content: 'QC', status: 'in_progress' },
+              { content: 'DE', status: 'pending' },
+              { content: 'Audit', status: 'pending' }
+            ]
+          }
+        ]
+      },
+      isError: false
+    },
+    ctx
+  )
+  await handlers.get('turn_end')?.({}, ctx)
+
+  const cont1 = (await handlers.get('session_stop')?.(
+    {
+      messages: [dotStopMessage],
+      last_assistant_message: dotStopMessage,
+      stop_hook_active: false,
+      signal: new AbortController().signal
+    },
+    ctx
+  )) as { continue?: boolean; additionalContext?: string } | undefined
+  assert.equal(cont1?.continue, true)
+  assert.match(cont1?.additionalContext ?? '', /3 todo item\(s\) remain pending or in_progress/)
+  assert.match(cont1?.additionalContext ?? '', /QC; DE; Audit/)
+
+  // 2. Consecutive incomplete_todos continuation cap (2) prevents runaway loops on top of built-in TodoTracker
+  const second = (await handlers.get('session_stop')?.(
+    {
+      messages: [dotStopMessage],
+      last_assistant_message: dotStopMessage,
+      stop_hook_active: true,
+      signal: new AbortController().signal
+    },
+    ctx
+  )) as { continue?: boolean } | undefined
+  assert.equal(second?.continue, true)
+  const capped = await handlers.get('session_stop')?.(
+    {
+      messages: [dotStopMessage],
+      last_assistant_message: dotStopMessage,
+      stop_hook_active: true,
+      signal: new AbortController().signal
+    },
+    ctx
+  )
+  assert.equal(
+    capped,
+    undefined,
+    'must stop continuing after hitting MAX_INCOMPLETE_TODO_CONSECUTIVE_CONTINUATIONS'
+  )
+
+  // 3. Settling all todo items (completed / abandoned / blocked) allows clean stop
+  await handlers.get('before_agent_start')?.({ prompt: '完成并收尾', systemPrompt: [] }, ctx)
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('tool_result')?.(
+    {
+      toolCallId: 'todo-done',
+      toolName: 'todo',
+      input: { op: 'done' },
+      content: [{ type: 'text', text: 'All settled' }],
+      details: {
+        op: 'done',
+        phases: [
+          {
+            name: 'Analysis',
+            tasks: [
+              { content: 'QC', status: 'completed' },
+              { content: 'DE', status: 'abandoned' },
+              { content: 'Audit', status: 'blocked' }
+            ]
+          }
+        ]
+      },
+      isError: false
+    },
+    ctx
+  )
+  await handlers.get('turn_end')?.({}, ctx)
+  assert.equal(
+    await handlers.get('session_stop')?.(
+      {
+        messages: [dotStopMessage],
+        last_assistant_message: dotStopMessage,
+        stop_hook_active: false,
+        signal: new AbortController().signal
       },
       ctx
     ),
     undefined
   )
 
-  // Clear awaitingUserOrBackground with an unrelated read-only tool call
-  await handlers.get('tool_execution_start')?.(
-    { toolCallId: 'ls-ro', toolName: 'bash', args: { command: 'ls -la data/fastq' } },
-    ctx
-  )
-  await handlers.get('tool_result')?.(
+  // 4. Waiting on ask_user_question, plan review (propose_plan_steps / xd://propose), or background runs suppresses todo continuation
+  const suppressCases: Array<{
+    label: string
+    setup: () => Promise<void>
+  }> = [
     {
-      toolCallId: 'ls-ro',
-      toolName: 'bash',
-      input: { command: 'ls -la data/fastq' },
-      content: [{ type: 'text', text: 'SRR11858773' }],
-      isError: false
+      label: 'ask_user_question paired with todo in same turn',
+      setup: async () => {
+        await handlers.get('tool_execution_start')?.(
+          { toolCallId: 'ask-1', toolName: 'ask_user_question', args: { question: 'Choose?' } },
+          ctx
+        )
+        await handlers.get('tool_execution_start')?.(
+          { toolCallId: 'todo-ask', toolName: 'todo', args: { op: 'start' } },
+          ctx
+        )
+      }
     },
-    ctx
-  )
+    {
+      label: 'xd://propose markdown plan review',
+      setup: async () => {
+        await handlers.get('tool_execution_start')?.(
+          {
+            toolCallId: 'prop-1',
+            toolName: 'write',
+            args: { path: 'xd://propose', content: 'Analysis Plan' }
+          },
+          ctx
+        )
+      }
+    },
+    {
+      label: 'active background specialist run',
+      setup: async () => {
+        writeLeases.registerRun({
+          runId: 'bg-1',
+          agentName: 'Wrapper',
+          task: 'Run pipeline'
+        })
+      }
+    }
+  ]
 
-  // Non-Wrapper active run must NOT trigger orphanWrapperStop reminder
-  const finalMsg = {
+  for (const testCase of suppressCases) {
+    writeLeases.releaseRun('bg-1')
+    await handlers.get('before_agent_start')?.({ prompt: testCase.label, systemPrompt: [] }, ctx)
+    await handlers.get('turn_start')?.({}, ctx)
+    await handlers.get('tool_result')?.(
+      {
+        toolCallId: 'todo-open',
+        toolName: 'todo',
+        input: { op: 'init' },
+        content: [{ type: 'text', text: 'Todo initialized' }],
+        details: {
+          phases: [{ name: 'Work', tasks: [{ content: 'Step 1', status: 'pending' }] }]
+        },
+        isError: false
+      },
+      ctx
+    )
+    await testCase.setup()
+    await handlers.get('turn_end')?.({}, ctx)
+    const stopped = await handlers.get('session_stop')?.(
+      {
+        messages: [dotStopMessage],
+        last_assistant_message: dotStopMessage,
+        stop_hook_active: false,
+        signal: new AbortController().signal
+      },
+      ctx
+    )
+    assert.equal(stopped, undefined, `must not auto-continue when ${testCase.label}`)
+  }
+  writeLeases.releaseRun('bg-1')
+})
+
+test('execution harness preserves wait-tool stop across closing turn, clears after normal tool, honors plan mode and live async state, and caps todo continuations', async () => {
+  const writeLeases = new WriteLeaseStore()
+  let planModeActive = false
+  let pendingAsyncWork = false
+  const handlers = new Map<string, AnyHandler>()
+  createExecutionHarnessExtension({
+    writeLeases,
+    isPlanModeActive: () => planModeActive,
+    hasPendingAsyncWork: () => pendingAsyncWork
+  })({
+    on: (name: string, handler: AnyHandler) => handlers.set(name, handler),
+    getActiveTools: () => [
+      'bash',
+      'read',
+      'write',
+      'todo',
+      'ask_user_question',
+      'propose_plan_steps'
+    ]
+  } as never)
+  const ctx = { agent: { kind: 'main' as const } }
+  const closingMessage = {
     role: 'assistant',
     stopReason: 'stop',
-    content: [{ type: 'text', text: 'I prepared the downstream analysis script.' }]
+    content: [{ type: 'text', text: 'Plan approved. Handing off execution.' }]
   }
+  const dotStopMessage = {
+    role: 'assistant',
+    stopReason: 'stop',
+    content: [{ type: 'text', text: '.' }]
+  }
+  const openTodoEvent = {
+    toolCallId: 'todo-adv-1',
+    toolName: 'todo',
+    input: { op: 'init' },
+    content: [{ type: 'text', text: 'Todo initialized' }],
+    details: {
+      phases: [{ name: 'Work', tasks: [{ content: 'Run DE', status: 'in_progress' }] }]
+    },
+    isError: false
+  }
+
+  // 1. Multi-turn wait-tool survival: Turn 1 calls propose_plan_steps; Turn 2 (text-only closing turn) must NOT trigger incomplete_todos
+  await handlers.get('before_agent_start')?.({ prompt: 'plan handoff', systemPrompt: [] }, ctx)
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('tool_execution_start')?.(
+    { toolCallId: 'todo-adv-1', toolName: 'todo', args: { op: 'init' } },
+    ctx
+  )
+  await handlers.get('tool_result')?.(openTodoEvent, ctx)
+  await handlers.get('tool_execution_start')?.(
+    { toolCallId: 'plan-1', toolName: 'propose_plan_steps', args: {} },
+    ctx
+  )
+  await handlers.get('turn_end')?.({}, ctx)
+  // Turn 2: text-only closing turn after tool returned
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('turn_end')?.({}, ctx)
   assert.equal(
     await handlers.get('session_stop')?.(
       {
-        messages: [finalMsg],
-        last_assistant_message: finalMsg,
+        messages: [closingMessage],
+        last_assistant_message: closingMessage,
+        stop_hook_active: false,
         signal: new AbortController().signal
       },
       ctx
     ),
     undefined,
-    'orphanWrapperStop must remain scoped to Wrapper runs'
+    'must not auto-continue on closing text turn after propose_plan_steps'
   )
 
-  // Adding an active Wrapper run DOES trigger orphanWrapperStop (and only names the Wrapper run)
-  activeRuns = [
-    { id: 'run_51', task: 'Fetch GSE151309 FASTQ files', agentName: 'General' },
+  // 2. Normal foreground tool in Turn 3 clears the wait-tool state so a Turn 4 premature stop DOES continue
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('tool_execution_start')?.(
+    { toolCallId: 'read-1', toolName: 'read', args: { path: 'counts.csv' } },
+    ctx
+  )
+  await handlers.get('turn_end')?.({}, ctx)
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('turn_end')?.({}, ctx)
+  const resumedAfterNormalTool = (await handlers.get('session_stop')?.(
     {
-      id: 'run_52',
-      task: 'Run nf-core/modules/fastqc --outdir results/fastqc',
-      agentName: 'Wrapper'
-    }
-  ]
-  const wrapperOrphanStop = (await handlers.get('session_stop')?.(
-    {
-      messages: [finalMsg],
-      last_assistant_message: finalMsg,
+      messages: [dotStopMessage],
+      last_assistant_message: dotStopMessage,
+      stop_hook_active: false,
       signal: new AbortController().signal
     },
     ctx
   )) as { continue?: boolean; additionalContext?: string } | undefined
-  assert.equal(wrapperOrphanStop?.continue, true)
-  assert.match(wrapperOrphanStop?.additionalContext ?? '', /run_52/)
-  assert.doesNotMatch(wrapperOrphanStop?.additionalContext ?? '', /run_51/)
+  assert.equal(resumedAfterNormalTool?.continue, true)
+  assert.match(resumedAfterNormalTool?.additionalContext ?? '', /1 todo item\(s\) remain/u)
+
+  // 3. Consecutive incomplete_todos cap: 2nd consecutive stop continues, 3rd stops cleanly
+  const secondStop = (await handlers.get('session_stop')?.(
+    {
+      messages: [dotStopMessage],
+      last_assistant_message: dotStopMessage,
+      stop_hook_active: true,
+      signal: new AbortController().signal
+    },
+    ctx
+  )) as { continue?: boolean } | undefined
+  assert.equal(secondStop?.continue, true)
+  const thirdStop = await handlers.get('session_stop')?.(
+    {
+      messages: [dotStopMessage],
+      last_assistant_message: dotStopMessage,
+      stop_hook_active: true,
+      signal: new AbortController().signal
+    },
+    ctx
+  )
+  assert.equal(thirdStop, undefined, 'must cap consecutive incomplete_todos continuations at 2')
+
+  // 4. Finished background job must NOT permanently disable incomplete_todos protection
+  await handlers.get('before_agent_start')?.({ prompt: 'bg then finish', systemPrompt: [] }, ctx)
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('tool_execution_start')?.(
+    { toolCallId: 'todo-adv-1', toolName: 'todo', args: { op: 'init' } },
+    ctx
+  )
+  await handlers.get('tool_result')?.(openTodoEvent, ctx)
+  pendingAsyncWork = true
+  await handlers.get('tool_execution_start')?.(
+    { toolCallId: 'bg-bash-1', toolName: 'bash', args: { command: 'sleep 1', async: true } },
+    ctx
+  )
+  await handlers.get('turn_end')?.({}, ctx)
+  // While async work is pending, stop is suppressed
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('turn_end')?.({}, ctx)
+  assert.equal(
+    await handlers.get('session_stop')?.(
+      {
+        messages: [dotStopMessage],
+        last_assistant_message: dotStopMessage,
+        stop_hook_active: false,
+        signal: new AbortController().signal
+      },
+      ctx
+    ),
+    undefined
+  )
+  // Once async work finishes and a normal tool runs, premature stop MUST recover
+  pendingAsyncWork = false
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('tool_execution_start')?.(
+    { toolCallId: 'read-2', toolName: 'read', args: { path: 'result.tsv' } },
+    ctx
+  )
+  await handlers.get('turn_end')?.({}, ctx)
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('turn_end')?.({}, ctx)
+  const recoveredAfterBgDone = (await handlers.get('session_stop')?.(
+    {
+      messages: [dotStopMessage],
+      last_assistant_message: dotStopMessage,
+      stop_hook_active: false,
+      signal: new AbortController().signal
+    },
+    ctx
+  )) as { continue?: boolean } | undefined
+  assert.equal(
+    recoveredAfterBgDone?.continue,
+    true,
+    'completed background job must not permanently disable incomplete_todos continuation'
+  )
+
+  // 5. Plan mode suppresses incomplete_todos continuation
+  planModeActive = true
+  assert.equal(
+    await handlers.get('session_stop')?.(
+      {
+        messages: [dotStopMessage],
+        last_assistant_message: dotStopMessage,
+        stop_hook_active: false,
+        signal: new AbortController().signal
+      },
+      ctx
+    ),
+    undefined,
+    'plan mode must suppress incomplete_todos continuation'
+  )
+})
+
+test('execution harness reads canonical getTodoPhases across prompts and UI edits, passes ctx to live callbacks, and falls back when undefined', async () => {
+  type FakeCtx = { agent: { id: string; kind: 'main' }; sessionTag: string }
+  type FakeSessionState = { planMode: boolean; pendingAsync: boolean; todoPhases: unknown }
+  const sessionStates = new Map<string, FakeSessionState>()
+  sessionStates.set('sess-a', {
+    planMode: false,
+    pendingAsync: false,
+    todoPhases: [
+      {
+        name: 'Research',
+        tasks: [
+          { content: 'Literature scan', status: 'completed' },
+          { content: 'Run sensitivity check', status: 'pending' }
+        ]
+      }
+    ]
+  })
+  sessionStates.set('sess-b', {
+    planMode: true,
+    pendingAsync: false,
+    todoPhases: [{ name: 'Plan', tasks: [{ content: 'Draft analysis plan', status: 'pending' }] }]
+  })
+
+  const stateFor = (ctx: unknown): FakeSessionState | undefined => {
+    const tag = (ctx as FakeCtx | undefined)?.sessionTag
+    return tag ? sessionStates.get(tag) : undefined
+  }
+
+  const handlers = new Map<string, AnyHandler>()
+  createExecutionHarnessExtension({
+    isPlanModeActive: (ctx) => stateFor(ctx)?.planMode === true,
+    hasPendingAsyncWork: (ctx) => stateFor(ctx)?.pendingAsync === true,
+    getTodoPhases: (ctx) => stateFor(ctx)?.todoPhases
+  })({
+    on: (name: string, handler: AnyHandler) => handlers.set(name, handler),
+    getActiveTools: () => ['bash', 'read', 'todo']
+  } as never)
+
+  const ctxA: FakeCtx = { agent: { id: 'main-a', kind: 'main' }, sessionTag: 'sess-a' }
+  const ctxB: FakeCtx = { agent: { id: 'main-b', kind: 'main' }, sessionTag: 'sess-b' }
+  const ctxUnknown: FakeCtx = { agent: { id: 'main-u', kind: 'main' }, sessionTag: 'missing' }
+  const dotStopMessage = {
+    role: 'assistant',
+    stopReason: 'stop',
+    content: [{ type: 'text', text: '.' }]
+  }
+
+  // 1. Unrelated new prompt without any `todo` call MUST NOT be hijacked by stale prior-prompt todos
+  await handlers.get('before_agent_start')?.({ prompt: '解释一下 BH 校正', systemPrompt: [] }, ctxA)
+  assert.equal(
+    await handlers.get('session_stop')?.(
+      {
+        messages: [dotStopMessage],
+        last_assistant_message: dotStopMessage,
+        stop_hook_active: false,
+        signal: new AbortController().signal
+      },
+      ctxA
+    ),
+    undefined,
+    'stale unfinished todos from an earlier prompt must not hijack a new prompt that did not touch todo'
+  )
+
+  // 2. Once `todo` is touched in this run, canonical getTodoPhases overrides stale tool_result mirror (both pending and UI-settled)
+  await handlers.get('before_agent_start')?.(
+    { prompt: 'UI 勾选完成后结束', systemPrompt: [] },
+    ctxA
+  )
+  await handlers.get('turn_start')?.({}, ctxA)
+  await handlers.get('tool_result')?.(
+    {
+      toolCallId: 'todo-stale',
+      toolName: 'todo',
+      input: { op: 'init' },
+      content: [{ type: 'text', text: 'Todo initialized' }],
+      details: {
+        phases: [
+          { name: 'Research', tasks: [{ content: 'Stale pending item', status: 'pending' }] }
+        ]
+      },
+      isError: false
+    },
+    ctxA
+  )
+  await handlers.get('turn_end')?.({}, ctxA)
+  const canonicalResume = (await handlers.get('session_stop')?.(
+    {
+      messages: [dotStopMessage],
+      last_assistant_message: dotStopMessage,
+      stop_hook_active: false,
+      signal: new AbortController().signal
+    },
+    ctxA
+  )) as { continue?: boolean; additionalContext?: string } | undefined
+  assert.equal(canonicalResume?.continue, true)
+  assert.match(canonicalResume?.additionalContext ?? '', /Run sensitivity check/)
+
+  sessionStates.get('sess-a')!.todoPhases = [
+    {
+      name: 'Research',
+      tasks: [
+        { content: 'Literature scan', status: 'completed' },
+        { content: 'Run sensitivity check', status: 'completed' }
+      ]
+    }
+  ]
+  assert.equal(
+    await handlers.get('session_stop')?.(
+      {
+        messages: [dotStopMessage],
+        last_assistant_message: dotStopMessage,
+        stop_hook_active: false,
+        signal: new AbortController().signal
+      },
+      ctxA
+    ),
+    undefined,
+    'canonical settled phases must override stale tool_result mirror'
+  )
+
+  // 3. ctx-routed planModeActive suppresses continuation for sess-b even when todo was touched
+  await handlers.get('before_agent_start')?.({ prompt: 'RPC plan mode', systemPrompt: [] }, ctxB)
+  await handlers.get('turn_start')?.({}, ctxB)
+  await handlers.get('tool_execution_start')?.(
+    { toolCallId: 'todo-b', toolName: 'todo', args: { op: 'read' } },
+    ctxB
+  )
+  await handlers.get('turn_end')?.({}, ctxB)
+  assert.equal(
+    await handlers.get('session_stop')?.(
+      {
+        messages: [dotStopMessage],
+        last_assistant_message: dotStopMessage,
+        stop_hook_active: false,
+        signal: new AbortController().signal
+      },
+      ctxB
+    ),
+    undefined,
+    'ctx-based isPlanModeActive must suppress incomplete_todos in RPC plan mode'
+  )
+
+  // 4. When getTodoPhases(ctx) returns undefined, tracker falls back to tool_result mirror
+  await handlers.get('before_agent_start')?.(
+    { prompt: 'fallback mirror', systemPrompt: [] },
+    ctxUnknown
+  )
+  await handlers.get('turn_start')?.({}, ctxUnknown)
+  await handlers.get('tool_result')?.(
+    {
+      toolCallId: 'todo-fb',
+      toolName: 'todo',
+      input: { op: 'init' },
+      content: [{ type: 'text', text: 'Todo initialized' }],
+      details: {
+        phases: [{ name: 'Fallback', tasks: [{ content: 'Mirror task', status: 'in_progress' }] }]
+      },
+      isError: false
+    },
+    ctxUnknown
+  )
+  await handlers.get('turn_end')?.({}, ctxUnknown)
+  const fallbackResume = (await handlers.get('session_stop')?.(
+    {
+      messages: [dotStopMessage],
+      last_assistant_message: dotStopMessage,
+      stop_hook_active: false,
+      signal: new AbortController().signal
+    },
+    ctxUnknown
+  )) as { continue?: boolean; additionalContext?: string } | undefined
+  assert.equal(fallbackResume?.continue, true)
+  assert.match(fallbackResume?.additionalContext ?? '', /Mirror task/)
+})
+
+test('synchronous env/install setup success keeps next-turn recovery active, denials allow clean stop, and length truncation still recovers after wait tools', async () => {
+  const handlers = new Map<string, AnyHandler>()
+  createExecutionHarnessExtension()({
+    on: (name: string, handler: AnyHandler) => handlers.set(name, handler),
+    getActiveTools: () => ['bash', 'todo', 'env_build', 'capability_install', 'propose_plan_steps']
+  } as never)
+  const ctx = { agent: { kind: 'main' as const } }
+  const dotStopMessage = {
+    role: 'assistant',
+    stopReason: 'stop',
+    content: [{ type: 'text', text: '.' }]
+  }
+  const truncatedMessage = {
+    role: 'assistant',
+    stopReason: 'length',
+    content: [{ type: 'text', text: 'Plan submitted; next steps are...' }]
+  }
+  const openTodoResult = {
+    toolCallId: 'todo-setup',
+    toolName: 'todo',
+    input: { op: 'init' },
+    content: [{ type: 'text', text: 'Todo initialized' }],
+    details: {
+      phases: [{ name: 'Analysis', tasks: [{ content: 'Run scanpy QC', status: 'pending' }] }]
+    },
+    isError: false
+  }
+
+  // 1. Successful env_build in Turn 1 MUST NOT disable incomplete_todos recovery on Turn 2
+  await handlers.get('before_agent_start')?.({ prompt: '建环境并跑 QC', systemPrompt: [] }, ctx)
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('tool_result')?.(openTodoResult, ctx)
+  await handlers.get('tool_execution_start')?.(
+    { toolCallId: 'env-ok', toolName: 'env_build', args: { id: 'phi:sc@1' } },
+    ctx
+  )
+  await handlers.get('tool_result')?.(
+    {
+      toolCallId: 'env-ok',
+      toolName: 'env_build',
+      input: { id: 'phi:sc@1' },
+      content: [{ type: 'text', text: 'Environment ready.' }],
+      isError: false
+    },
+    ctx
+  )
+  await handlers.get('turn_end')?.({}, ctx)
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('turn_end')?.({}, ctx)
+  const resumedAfterEnvOk = (await handlers.get('session_stop')?.(
+    {
+      messages: [dotStopMessage],
+      last_assistant_message: dotStopMessage,
+      stop_hook_active: false,
+      signal: new AbortController().signal
+    },
+    ctx
+  )) as { continue?: boolean } | undefined
+  assert.equal(
+    resumedAfterEnvOk?.continue,
+    true,
+    'successful env_build must not suppress next-turn incomplete_todos recovery'
+  )
+
+  // 2. Denied / requiresSessionRefresh capability_install DOES allow a clean stop
+  await handlers.get('before_agent_start')?.({ prompt: '安装被拒绝', systemPrompt: [] }, ctx)
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('tool_result')?.(openTodoResult, ctx)
+  await handlers.get('tool_execution_start')?.(
+    { toolCallId: 'cap-deny', toolName: 'capability_install', args: { id: 'scanpy' } },
+    ctx
+  )
+  await handlers.get('tool_result')?.(
+    {
+      toolCallId: 'cap-deny',
+      toolName: 'capability_install',
+      input: { id: 'scanpy' },
+      content: [{ type: 'text', text: 'User denied capability_install request.' }],
+      isError: false
+    },
+    ctx
+  )
+  await handlers.get('turn_end')?.({}, ctx)
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('turn_end')?.({}, ctx)
+  assert.equal(
+    await handlers.get('session_stop')?.(
+      {
+        messages: [dotStopMessage],
+        last_assistant_message: dotStopMessage,
+        stop_hook_active: false,
+        signal: new AbortController().signal
+      },
+      ctx
+    ),
+    undefined,
+    'denied capability_install must allow clean stop'
+  )
+
+  // 3. stopReason: 'length' truncation MUST still recover even right after propose_plan_steps
+  await handlers.get('before_agent_start')?.({ prompt: '计划收尾被截断', systemPrompt: [] }, ctx)
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('tool_execution_start')?.(
+    { toolCallId: 'plan-trunc', toolName: 'propose_plan_steps', args: {} },
+    ctx
+  )
+  await handlers.get('turn_end')?.({}, ctx)
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('turn_end')?.({}, ctx)
+  const resumedTruncated = (await handlers.get('session_stop')?.(
+    {
+      messages: [truncatedMessage],
+      last_assistant_message: truncatedMessage,
+      stop_hook_active: false,
+      signal: new AbortController().signal
+    },
+    ctx
+  )) as { continue?: boolean; additionalContext?: string } | undefined
+  assert.equal(
+    resumedTruncated?.continue,
+    true,
+    'length truncation must still recover even after a wait/review tool'
+  )
+  assert.match(resumedTruncated?.additionalContext ?? '', /length|max_tokens/i)
+})
+
+test('hidden session_stop continuations, background wakeups, technical env errors, and tool_call approval denials preserve exact lifecycle invariants across before_agent_start', async () => {
+  const writeLeases = new WriteLeaseStore()
+  let canonicalTodoPhases: unknown = [
+    {
+      name: 'Pipeline',
+      tasks: [
+        { content: 'Run upstream Wrapper', status: 'in_progress' },
+        { content: 'Run downstream DE', status: 'pending' }
+      ]
+    }
+  ]
+  const handlers = new Map<string, AnyHandler>()
+  createExecutionHarnessExtension({
+    writeLeases,
+    getTodoPhases: () => canonicalTodoPhases
+  })({
+    on: (name: string, handler: AnyHandler) => handlers.set(name, handler),
+    getActiveTools: () => [
+      'bash',
+      'read',
+      'todo',
+      'env_build',
+      'capability_install',
+      'ask_user_question',
+      'Wrapper'
+    ]
+  } as never)
+  const ctx = { agent: { kind: 'main' as const } }
+  const dotStopMessage = {
+    role: 'assistant',
+    stopReason: 'stop',
+    content: [{ type: 'text', text: '.' }]
+  }
+
+  // 1. Real OMP SDK hidden continuation loop: session_stop -> before_agent_start(additionalContext) -> turn_start -> turn_end -> session_stop MUST preserve consecutiveContinuations cap (2) and todoTouchedInRun!
+  await handlers.get('before_agent_start')?.({ prompt: '分析单细胞队列', systemPrompt: [] }, ctx)
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('tool_execution_start')?.(
+    { toolCallId: 'todo-init-1', toolName: 'todo', args: { op: 'init' } },
+    ctx
+  )
+  await handlers.get('turn_end')?.({}, ctx)
+
+  const cont1 = (await handlers.get('session_stop')?.(
+    {
+      messages: [dotStopMessage],
+      last_assistant_message: dotStopMessage,
+      stop_hook_active: false,
+      signal: new AbortController().signal
+    },
+    ctx
+  )) as { continue?: boolean; additionalContext?: string } | undefined
+  assert.equal(cont1?.continue, true)
+
+  // OMP fires before_agent_start with the hidden continuation text!
+  await handlers.get('before_agent_start')?.(
+    { prompt: cont1?.additionalContext ?? '', systemPrompt: [] },
+    ctx
+  )
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('turn_end')?.({}, ctx)
+  const cont2 = (await handlers.get('session_stop')?.(
+    {
+      messages: [dotStopMessage],
+      last_assistant_message: dotStopMessage,
+      stop_hook_active: true,
+      signal: new AbortController().signal
+    },
+    ctx
+  )) as { continue?: boolean; additionalContext?: string } | undefined
+  assert.equal(cont2?.continue, true, '2nd stop must still remember todoTouchedInRun')
+
+  await handlers.get('before_agent_start')?.(
+    { prompt: cont2?.additionalContext ?? '', systemPrompt: [] },
+    ctx
+  )
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('turn_end')?.({}, ctx)
+  const cont3 = await handlers.get('session_stop')?.(
+    {
+      messages: [dotStopMessage],
+      last_assistant_message: dotStopMessage,
+      stop_hook_active: true,
+      signal: new AbortController().signal
+    },
+    ctx
+  )
+  assert.equal(
+    cont3,
+    undefined,
+    'must hit MAX_INCOMPLETE_TODO_CONSECUTIVE_CONTINUATIONS=2 even when before_agent_start fires on each hidden continuation'
+  )
+
+  // 2. Background Wrapper wakeup (<phi_wrapper_run_finished>) preserves todoTouchedInRun and clears wait state once lease releases
+  await handlers.get('before_agent_start')?.(
+    { prompt: '后台跑 Wrapper 再做下游', systemPrompt: [] },
+    ctx
+  )
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('tool_execution_start')?.(
+    { toolCallId: 'todo-bg', toolName: 'todo', args: { op: 'init' } },
+    ctx
+  )
+  writeLeases.registerRun({ runId: 'wrap-1', agentName: 'Wrapper', task: 'CellRanger' })
+  await handlers.get('tool_execution_start')?.(
+    { toolCallId: 'wrap-call', toolName: 'Wrapper', args: { background: true } },
+    ctx
+  )
+  await handlers.get('turn_end')?.({}, ctx)
+  assert.equal(
+    await handlers.get('session_stop')?.(
+      {
+        messages: [dotStopMessage],
+        last_assistant_message: dotStopMessage,
+        stop_hook_active: false,
+        signal: new AbortController().signal
+      },
+      ctx
+    ),
+    undefined
+  )
+
+  // Wrapper finishes -> lease released -> Phi wakes main agent with <phi_wrapper_run_finished>
+  writeLeases.releaseRun('wrap-1')
+  await handlers.get('before_agent_start')?.(
+    {
+      prompt: '<phi_wrapper_run_finished>\nWrapper wrap-1 finished.\n</phi_wrapper_run_finished>',
+      systemPrompt: []
+    },
+    ctx
+  )
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('tool_execution_start')?.(
+    { toolCallId: 'read-qc', toolName: 'read', args: { path: 'out/summary.tsv' } },
+    ctx
+  )
+  await handlers.get('turn_end')?.({}, ctx)
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('turn_end')?.({}, ctx)
+  const afterWakeupResume = (await handlers.get('session_stop')?.(
+    {
+      messages: [dotStopMessage],
+      last_assistant_message: dotStopMessage,
+      stop_hook_active: false,
+      signal: new AbortController().signal
+    },
+    ctx
+  )) as { continue?: boolean; additionalContext?: string } | undefined
+  assert.equal(
+    afterWakeupResume?.continue,
+    true,
+    'background wakeup prompt must preserve todoTouchedInRun for remaining downstream steps'
+  )
+
+  // 3. Technical env_build error AND successful capability_install JSON containing "rejected"/"cancelled" in metadata MUST NOT suppress recovery
+  await handlers.get('before_agent_start')?.({ prompt: '技术错误不误判', systemPrompt: [] }, ctx)
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('tool_execution_start')?.(
+    { toolCallId: 'todo-tech', toolName: 'todo', args: { op: 'init' } },
+    ctx
+  )
+  await handlers.get('tool_result')?.(
+    {
+      toolCallId: 'env-tech-err',
+      toolName: 'env_build',
+      input: { ref: '' },
+      content: [
+        {
+          type: 'text',
+          text: '当前会话位于远程 SSH 项目，env_build 仅用于构建桌面本机受管理环境；请改用 env_request。'
+        }
+      ],
+      isError: true
+    },
+    ctx
+  )
+  await handlers.get('tool_result')?.(
+    {
+      toolCallId: 'cap-meta-ok',
+      toolName: 'capability_install',
+      input: { id: 'fastq-qc' },
+      content: [
+        {
+          type: 'text',
+          text: JSON.stringify({
+            id: 'fastq-qc',
+            description: 'Filter rejected reads and clean up cancelled sequencing runs'
+          })
+        }
+      ],
+      isError: false
+    },
+    ctx
+  )
+  await handlers.get('turn_end')?.({}, ctx)
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('turn_end')?.({}, ctx)
+  const resumedAfterTechErr = (await handlers.get('session_stop')?.(
+    {
+      messages: [dotStopMessage],
+      last_assistant_message: dotStopMessage,
+      stop_hook_active: false,
+      signal: new AbortController().signal
+    },
+    ctx
+  )) as { continue?: boolean } | undefined
+  assert.equal(
+    resumedAfterTechErr?.continue,
+    true,
+    'technical env_build errors and benign package descriptions must not be misclassified as user denials'
+  )
+
+  // 4. General tool_call-stage user approval card denial (delivered via tool_execution_end / turn_end.toolResults without tool_result) MUST suppress incomplete_todos
+  await handlers.get('before_agent_start')?.({ prompt: '审批卡片拒绝', systemPrompt: [] }, ctx)
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('tool_execution_start')?.(
+    { toolCallId: 'todo-card', toolName: 'todo', args: { op: 'init' } },
+    ctx
+  )
+  await handlers.get('turn_end')?.({}, ctx)
+  // Turn 2: model calls bash, user clicks Deny on approval card -> tool_call blocks & throws -> tool_execution_end + turn_end(toolResults)
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('tool_execution_start')?.(
+    { toolCallId: 'bash-denied', toolName: 'bash', args: { command: 'rm -rf results/old' } },
+    ctx
+  )
+  const denialReason =
+    '用户拒绝了该操作。不要重试，也不要改用其他工具或方式完成同一操作；请停下来询问用户希望如何继续。'
+  await handlers.get('tool_execution_end')?.(
+    {
+      toolCallId: 'bash-denied',
+      toolName: 'bash',
+      result: { content: [{ type: 'text', text: denialReason }] },
+      isError: true
+    },
+    ctx
+  )
+  await handlers.get('turn_end')?.(
+    {
+      toolResults: [
+        {
+          role: 'toolResult',
+          toolCallId: 'bash-denied',
+          toolName: 'bash',
+          content: [{ type: 'text', text: denialReason }],
+          isError: true
+        }
+      ]
+    },
+    ctx
+  )
+  // Turn 3: model obeys user's denial and stops with text reply
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('turn_end')?.({}, ctx)
+  assert.equal(
+    await handlers.get('session_stop')?.(
+      {
+        messages: [
+          {
+            role: 'assistant',
+            stopReason: 'stop',
+            content: [{ type: 'text', text: '明白，已按您的决定停止该操作。' }]
+          }
+        ],
+        last_assistant_message: {
+          role: 'assistant',
+          stopReason: 'stop',
+          content: [{ type: 'text', text: '明白，已按您的决定停止该操作。' }]
+        },
+        stop_hook_active: false,
+        signal: new AbortController().signal
+      },
+      ctx
+    ),
+    undefined,
+    'explicit user denial on a tool approval card must suppress incomplete_todos continuation'
+  )
+
+  // 4b. Machine-coded policy_updated_deny from live tool-policy switch also suppresses incomplete_todos
+  await handlers.get('before_agent_start')?.({ prompt: '策略切换拒绝', systemPrompt: [] }, ctx)
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('tool_execution_start')?.(
+    { toolCallId: 'todo-pol', toolName: 'todo', args: { op: 'init' } },
+    ctx
+  )
+  await handlers.get('turn_end')?.({}, ctx)
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('tool_execution_end')?.(
+    {
+      toolCallId: 'bash-pol-deny',
+      toolName: 'bash',
+      result: { content: [{ type: 'text', text: 'policy_updated_deny' }] },
+      isError: true
+    },
+    ctx
+  )
+  await handlers.get('turn_end')?.({}, ctx)
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('turn_end')?.({}, ctx)
+  assert.equal(
+    await handlers.get('session_stop')?.(
+      {
+        messages: [dotStopMessage],
+        last_assistant_message: dotStopMessage,
+        stop_hook_active: false,
+        signal: new AbortController().signal
+      },
+      ctx
+    ),
+    undefined,
+    'policy_updated_deny must suppress incomplete_todos continuation so policy-denied runs settle cleanly'
+  )
+
+  // 5. After wait tool + length truncation continuation, once the resumed turn finishes closing text with stopReason: 'stop', wait state survives before_agent_start and stops cleanly
+  canonicalTodoPhases = [
+    { name: 'Pipeline', tasks: [{ content: 'Still open', status: 'pending' }] }
+  ]
+  await handlers.get('before_agent_start')?.({ prompt: '提问后长文本截断', systemPrompt: [] }, ctx)
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('tool_execution_start')?.(
+    { toolCallId: 'todo-q', toolName: 'todo', args: { op: 'init' } },
+    ctx
+  )
+  await handlers.get('tool_execution_start')?.(
+    { toolCallId: 'ask-q', toolName: 'ask_user_question', args: { question: 'Which donor?' } },
+    ctx
+  )
+  await handlers.get('turn_end')?.({}, ctx)
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('turn_end')?.({}, ctx)
+  const truncMsg = {
+    role: 'assistant',
+    stopReason: 'length',
+    content: [{ type: 'text', text: 'Partial closing summary...' }]
+  }
+  const lenCont = (await handlers.get('session_stop')?.(
+    {
+      messages: [truncMsg],
+      last_assistant_message: truncMsg,
+      stop_hook_active: false,
+      signal: new AbortController().signal
+    },
+    ctx
+  )) as { continue?: boolean; additionalContext?: string } | undefined
+  assert.equal(lenCont?.continue, true)
+  await handlers.get('before_agent_start')?.(
+    { prompt: lenCont?.additionalContext ?? '', systemPrompt: [] },
+    ctx
+  )
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('turn_end')?.({}, ctx)
+  const finishedClosingMsg = {
+    role: 'assistant',
+    stopReason: 'stop',
+    content: [{ type: 'text', text: '...rest of closing summary awaiting your answer.' }]
+  }
+  assert.equal(
+    await handlers.get('session_stop')?.(
+      {
+        messages: [finishedClosingMsg],
+        last_assistant_message: finishedClosingMsg,
+        stop_hook_active: true,
+        signal: new AbortController().signal
+      },
+      ctx
+    ),
+    undefined,
+    'wait-tool state must survive length-truncation hidden continuation and stop cleanly once closing text finishes'
+  )
 })

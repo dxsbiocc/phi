@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 
 import {
@@ -8,12 +11,25 @@ import {
   type ThinkingLevel
 } from '../src/main/agent/projects'
 import { phiOnlySessionPath } from '../src/main/agent/session/sessions'
-import type { PhiSessionManifest } from '../src/main/agent/session/session-store'
+import {
+  clearSessionManifestCache,
+  createPhiSession,
+  findPhiSessionById,
+  findPhiSessionByRuntimePath,
+  getPhiSessionsDir,
+  getSessionDir,
+  type PhiSessionManifest
+} from '../src/main/agent/session/session-store'
 import type { SessionPreferenceTable } from '../src/main/app-state/session-preferences'
 import {
   createSessionResolution,
   rejectsRoutedChange
 } from '../src/main/session-runtime/session-resolution'
+
+interface FindByIdCall {
+  sessionId: string
+  options: { requireRegistryDirectory?: boolean } | undefined
+}
 
 interface ResolutionHarness {
   resolution: ReturnType<typeof createSessionResolution>
@@ -22,6 +38,8 @@ interface ResolutionHarness {
   modelSelections: SessionPreferenceTable<ModelSelection | null>
   thinkingLevels: SessionPreferenceTable<ThinkingLevel>
   permissionModes: SessionPreferenceTable<PermissionMode>
+  listPhiSessionsCalls: () => number
+  findByIdCalls: FindByIdCall[]
   setSelectedModel: (selection: ModelSelection | null) => void
   setDefaultThinkingLevel: (level: ThinkingLevel) => void
 }
@@ -48,6 +66,7 @@ function createHarness(options?: {
   onActiveRun?: (key: string) => void
   onPhiSessionId?: (key: string) => void
   permissionModes?: SessionPreferenceTable<PermissionMode>
+  findPhiSessionById?: typeof findPhiSessionById
 }): ResolutionHarness {
   const activeRuns = new Map<string, { phiSessionId: string }>()
   const phiSessionIds = new Map<string, string>()
@@ -56,6 +75,8 @@ function createHarness(options?: {
   const permissionModes = options?.permissionModes ?? preferenceTable<PermissionMode>()
   let selectedModel: ModelSelection | null = null
   let defaultThinkingLevel: ThinkingLevel = 'high'
+  let listCalls = 0
+  const findByIdCalls: FindByIdCall[] = []
   const canonicalize = options?.canonicalize ?? ((key: string) => key)
 
   return {
@@ -79,8 +100,17 @@ function createHarness(options?: {
       getSelectedModel: () => selectedModel,
       getDefaultThinkingLevel: () => defaultThinkingLevel,
       stores: {
-        listPhiSessions: () => [...manifests.values()],
-        findPhiSessionById: (sessionId) => manifests.get(sessionId) ?? null,
+        listPhiSessions: () => {
+          listCalls += 1
+          return [...manifests.values()]
+        },
+        findPhiSessionById: (sessionId, findOptions) => {
+          findByIdCalls.push({ sessionId, options: findOptions })
+          if (options?.findPhiSessionById) {
+            return options.findPhiSessionById(sessionId, findOptions)
+          }
+          return manifests.get(sessionId) ?? null
+        },
         findPhiSessionByRuntimePath: (runtimeSessionPath, cwd) =>
           [...manifests.values()].find(
             (manifest) =>
@@ -97,12 +127,32 @@ function createHarness(options?: {
     modelSelections,
     thinkingLevels,
     permissionModes,
+    listPhiSessionsCalls: () => listCalls,
+    findByIdCalls,
     setSelectedModel: (selection) => {
       selectedModel = selection
     },
     setDefaultThinkingLevel: (level) => {
       defaultThinkingLevel = level
     }
+  }
+}
+
+function withPhiDir<T>(callback: (phiDir: string) => T): T {
+  const previous = process.env.PI_CODING_AGENT_DIR
+  const phiDir = mkdtempSync(join(tmpdir(), 'phi-session-resolution-'))
+  process.env.PI_CODING_AGENT_DIR = phiDir
+  clearSessionManifestCache()
+  try {
+    return callback(phiDir)
+  } finally {
+    clearSessionManifestCache()
+    if (previous === undefined) {
+      delete process.env.PI_CODING_AGENT_DIR
+    } else {
+      process.env.PI_CODING_AGENT_DIR = previous
+    }
+    rmSync(phiDir, { recursive: true, force: true })
   }
 }
 
@@ -465,4 +515,166 @@ test('rejectsRoutedChange lets kernel sessions on either host change model and t
     false
   )
   assert.equal(rejectsRoutedChange(undefined, oldRpc, owns), false)
+})
+
+test('known phiSessionId resolves via findPhiSessionById with requireRegistryDirectory and zero listPhiSessions calls', () => {
+  const harness = createHarness()
+  const activeManifest = createManifest({ cwd: '/hot-active', permissionMode: 'ask' })
+  const keyManifest = createManifest({ cwd: '/hot-key', permissionMode: 'full' })
+  harness.activeRuns.set('active-session', { phiSessionId: activeManifest.sessionId })
+  harness.phiSessionIds.set('key-session', keyManifest.sessionId)
+
+  assert.equal(
+    harness.resolution.findPhiManifestForSession('active-session', undefined, '/hot-active')
+      ?.sessionId,
+    activeManifest.sessionId
+  )
+  assert.equal(
+    harness.resolution.resolveSessionPermissionMode('key-session', {
+      path: undefined,
+      cwd: '/hot-key'
+    }),
+    'full'
+  )
+
+  assert.equal(harness.listPhiSessionsCalls(), 0)
+  assert.deepEqual(harness.findByIdCalls, [
+    { sessionId: activeManifest.sessionId, options: { requireRegistryDirectory: true } },
+    { sessionId: keyManifest.sessionId, options: { requireRegistryDirectory: true } }
+  ])
+})
+
+test('missing, corrupted, or non-directory remembered manifest falls back to path resolution without throwing', () => {
+  withPhiDir((phiDir) => {
+    const runtimePath = '/runtime/fallback.jsonl'
+    const fallbackSession = createPhiSession({
+      kind: 'ordinary',
+      cwd: '/fallback-workspace',
+      cwdRealPath: '/fallback-workspace',
+      runtimeSessionPath: runtimePath,
+      permissionMode: 'ask'
+    })
+
+    const corruptedSession = createPhiSession({
+      kind: 'ordinary',
+      cwd: '/corrupted-workspace',
+      cwdRealPath: '/corrupted-workspace',
+      permissionMode: 'full'
+    })
+    writeFileSync(join(getSessionDir(corruptedSession.sessionId), 'manifest.json'), '{not-json')
+
+    const mismatchedSession = createPhiSession({
+      kind: 'ordinary',
+      cwd: '/mismatched-workspace',
+      cwdRealPath: '/mismatched-workspace',
+      permissionMode: 'full'
+    })
+    writeFileSync(
+      join(getSessionDir(mismatchedSession.sessionId), 'manifest.json'),
+      JSON.stringify({ ...mismatchedSession.manifest, sessionId: 'other-session-id' })
+    )
+
+    const sessionsDir = getPhiSessionsDir()
+    const regularFileId = 'regular-file-session'
+    writeFileSync(join(sessionsDir, regularFileId), 'not-a-directory')
+
+    const symlinkTargetDir = join(phiDir, 'external-target')
+    mkdirSync(symlinkTargetDir, { recursive: true })
+    const symlinkId = 'symlink-session'
+    writeFileSync(
+      join(symlinkTargetDir, 'manifest.json'),
+      JSON.stringify({
+        ...fallbackSession.manifest,
+        sessionId: symlinkId,
+        permissionMode: 'full'
+      })
+    )
+    symlinkSync(symlinkTargetDir, join(sessionsDir, symlinkId))
+
+    let listCalls = 0
+    const phiSessionIds = new Map<string, string>()
+    const resolution = createSessionResolution({
+      promptRuns: { activeRun: () => undefined },
+      sessionKeys: {
+        canonicalize: (key) => key,
+        phiSessionIdFor: (key) => phiSessionIds.get(key)
+      },
+      modelSelections: preferenceTable<ModelSelection | null>(),
+      thinkingLevels: preferenceTable<ThinkingLevel>(),
+      permissionModes: preferenceTable<PermissionMode>(),
+      getSelectedModel: () => null,
+      getDefaultThinkingLevel: () => 'high',
+      stores: {
+        listPhiSessions: () => {
+          listCalls += 1
+          throw new Error('listPhiSessions must not be called by session resolution')
+        },
+        findPhiSessionById,
+        findPhiSessionByRuntimePath,
+        getProject: () => undefined,
+        getProjectByCwd: () => undefined
+      }
+    })
+
+    // Valid registry directory resolves directly without touching listPhiSessions.
+    phiSessionIds.set('valid', fallbackSession.sessionId)
+    assert.equal(
+      resolution.findPhiManifestForSession('valid', undefined, fallbackSession.manifest.cwd)
+        ?.sessionId,
+      fallbackSession.sessionId
+    )
+    assert.equal(listCalls, 0)
+
+    const invalidIds = [
+      'missing-session',
+      corruptedSession.sessionId,
+      mismatchedSession.sessionId,
+      regularFileId,
+      symlinkId,
+      '../escape'
+    ]
+    for (const invalidId of invalidIds) {
+      phiSessionIds.set('invalid', invalidId)
+      assert.equal(
+        resolution.findPhiManifestForSession('invalid', runtimePath, '/fallback-workspace')
+          ?.sessionId,
+        fallbackSession.sessionId,
+        `expected ${invalidId} to fall back to runtime path resolution`
+      )
+      assert.equal(
+        resolution.findPhiManifestForSession(
+          'invalid',
+          phiOnlySessionPath(fallbackSession.sessionId),
+          '/fallback-workspace'
+        )?.sessionId,
+        fallbackSession.sessionId,
+        `expected ${invalidId} to fall back to phi-only path resolution`
+      )
+      assert.equal(
+        resolution.findPhiManifestForSession('invalid', undefined, '/fallback-workspace'),
+        null,
+        `expected ${invalidId} without a path to return null`
+      )
+    }
+    // phi-session:<symlinkId> and phi-session:<regularFileId> must also enforce requireRegistryDirectory: true.
+    assert.equal(
+      resolution.findPhiManifestForSession(
+        'symlink-path',
+        phiOnlySessionPath(symlinkId),
+        '/fallback-workspace'
+      ),
+      null,
+      'phi-session:<symlinkId> must not bypass requireRegistryDirectory'
+    )
+    assert.equal(
+      resolution.findPhiManifestForSession(
+        'file-path',
+        phiOnlySessionPath(regularFileId),
+        '/fallback-workspace'
+      ),
+      null,
+      'phi-session:<regularFileId> must not bypass requireRegistryDirectory'
+    )
+    assert.equal(listCalls, 0)
+  })
 })

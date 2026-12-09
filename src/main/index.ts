@@ -207,7 +207,6 @@ import {
   remoteProjectAnchorPath
 } from './agent/remote-project-anchor'
 import {
-  cancelToolApprovals,
   requestToolApproval,
   requestRuntimeToolApproval,
   resolveToolApproval,
@@ -231,7 +230,6 @@ import { handleEnvironmentDiagnoseRequest } from './agent/content/env-diagnose-t
 import { confirmedEnvironmentRequest, requestProjectEnvironment } from './agent/content/env-request'
 import { handleWslSetupRequest } from './agent/content/env-setup-wsl-tool'
 import {
-  cancelAgentUserInteractions,
   resolveAgentUserInteraction,
   showPendingAgentUserInteractions,
   waitForAgentUserInteraction
@@ -284,7 +282,6 @@ import { migrateLegacyCustomWrappers, startLegacyBundledCleanup } from './agent/
 import { resetWrapperCompositionCatalogCache } from './agent/wrappers/composition/discovery'
 import { wrapperJobHostHandlers } from './agent/wrappers/composition/job-host-handlers'
 import { resolveWrapperJobHostScope } from './agent/wrappers/composition/job-host-scope'
-import { shouldContinueConversation } from './agent/wrappers/composition/job-continue'
 import { deliverWrapperRunFinished } from './agent/wrappers/composition/job-notify'
 import { WrapperJobManager } from './agent/wrappers/composition/job-manager'
 import { markInterruptedCompositionRuns } from './agent/wrappers/composition/run-record'
@@ -297,14 +294,16 @@ import {
 } from './agent/agents/background-approval'
 import {
   createSessionCreationApprovalDependencies,
-  createSessionCreationExtensionFactories
+  createSessionCreationExtensionFactories,
+  sharedDesktopMcpApprovalGate as mcpGate
 } from './agent/session/session-creation-approvals'
 import {
+  ContinuationScheduler,
+  continuationLimitNoticeEvent,
   continuationPrompt,
   createPlanRunContinuation,
-  shouldContinueAfterAgentRun,
-  shouldContinueAfterPlanRun,
-  type ContinuationEvent
+  type ContinuationEvent,
+  type ContinuationLimitReachedInfo
 } from './agent/agents/run-continue'
 import type {
   PlanRunFinishedEvent,
@@ -390,6 +389,10 @@ import { createSessionOrigins } from './session-runtime/session-origins'
 import { createSessionResolution, rejectsRoutedChange } from './session-runtime/session-resolution'
 import { createCurrentSessionPayload } from './session-runtime/current-session-payload'
 import { createSessionSwitching } from './session-runtime/session-switching'
+import {
+  createSessionInvalidationControls,
+  createSessionWaitCanceller
+} from './session-runtime/session-invalidation-guards'
 import { createSessionCleanup } from './session-runtime/session-cleanup'
 import { createCreatedSessionEvents } from './session-runtime/created-session-events'
 import { createAgentSessionCreation } from './session-runtime/agent-session-creation'
@@ -1017,13 +1020,31 @@ const {
     loadedSkillNamesBySession,
     cancelBrowserRun,
     cleanupBrowserRunTabs,
-    cancelPendingRunWaits,
+    cancelPendingRunWaits: (scope) => cancelPendingRunWaits(scope),
     hasActiveBackgroundWork: async (phiSessionId) =>
       Boolean(
         planWorkActivity.current &&
         ((await planWorkActivity.current.hasActivePlanWork(phiSessionId)) ||
           (await planWorkActivity.current.hasActiveAgentRuns(phiSessionId)))
       ),
+    ...createSessionInvalidationControls({
+      agentDir: AGENT_DIR,
+      getBundledAgentsDir,
+      hasActivePromptRun: (key) => Boolean(promptRuns.activeRun(key)),
+      hasActivePromptRunForPhi: (id) => promptRuns.activeRuns().some((r) => r.phiSessionId === id),
+      hasActiveRunnerRun: (id) => Boolean(runnerRegistry.getActiveRun(id)),
+      hasManualCompaction: (id) => promptRuns.manualCompactionIds.has(id),
+      hasPendingBackgroundApproval: (id) => backgroundAgentApprovals.hasPending(id),
+      hasActiveShellJob: (id) => backgroundJobOperations.hasActiveShellJob?.(id) === true,
+      hasActiveWrapperJob: (id) =>
+        wrapperJobs.hasActiveForOrigin?.(
+          (originId) => sessionOrigins.resolveRecoverableJobOrigin(originId)?.phiSessionId === id
+        ) === true,
+      hasPendingWakeup: (id) => continuationScheduler.hasPendingForSession?.(id) === true,
+      resolveSessionCandidate: (key) => lifecycles.forKey(key).currentResolvedResult?.(),
+      getEngineSessions: () => getPhiEngine().sessions,
+      notifyResourcesChanged: () => sendToAllWindows(IPC.packages.resourcesChanged)
+    }),
     isCleanupStarted: () => runtime.window.cleanupStarted,
     cleanupSessionRecord
   },
@@ -1365,13 +1386,13 @@ getPhiEngine().host.register('skills.run', (params, context) => {
   const control = remoteRuntimeDispatchControl(params, context)
   return remoteRuntimeController.owns(params)
     ? remoteRuntimeController.runSkill(params, control)
-    : skillHost.run(params)
+    : skillHost.run(params, context?.signal ? { signal: context.signal } : undefined)
 })
 getPhiEngine().host.register('skills.scriptTool', (params, context) => {
   const control = remoteRuntimeDispatchControl(params, context)
   return remoteRuntimeController.owns(params)
     ? remoteRuntimeController.runScriptTool(params, control)
-    : skillHost.scriptTool(params)
+    : skillHost.scriptTool(params, context?.signal ? { signal: context.signal } : undefined)
 })
 getPhiEngine().host.register('skills.cancel', (params, context) => {
   if (isRemoteRuntimeCancellation(params, context))
@@ -1389,7 +1410,8 @@ getPhiEngine().host.register('environments.bindSession', async (params, context)
   }
   return bindAgentSession(params, {
     builds: environmentBuilds,
-    confirmBuild: (request) => confirmEnvironmentBuild(request)
+    confirmBuild: (request) => confirmEnvironmentBuild(request),
+    signal: context?.signal
   })
 })
 getPhiEngine().host.register('environments.diagnose', (params, context) => {
@@ -1755,9 +1777,10 @@ function browserChildDispatchControl(
     assertCurrent: control.beforeDispatch
   }
 }
-getPhiEngine().host.register('browser.execute', (params, context) =>
-  browserToolHostCoordinator.execute(params, browserChildDispatchControl(params, context))
-)
+getPhiEngine().host.register('browser.execute', (params, context) => {
+  const childControl = browserChildDispatchControl(params, context)
+  return browserToolHostCoordinator.execute(params, childControl, context?.signal)
+})
 getPhiEngine().host.register('browser.cancel', (params, context) => {
   if (context?.agentRunId) {
     if (!isRecord(params) || context.originSessionId !== params.originSessionId)
@@ -1777,7 +1800,8 @@ const backgroundJobOperations = createBackgroundJobOperations({
   shell: { resolveOriginSession: sessionOrigins.resolveOriginSession, optionalStringField },
   sendToWindow: sendRunEventToWindow,
   continueConversation: wakeConversation,
-  automaticCount: (sessionId) => automaticContinuations.get(sessionId) ?? 0,
+  automaticCount: (sessionId) => continuationScheduler.getBudget(sessionId).totalCount,
+  onContinueLimit: (id, event) => continuationScheduler.notifyLimitReached(id, 'limit', event),
   onError: logUnexpectedError
 })
 
@@ -1950,15 +1974,71 @@ function uiSessionPathForKey(sessionKey: string, fallbackPath: string | undefine
 }
 
 // Wake the originating conversation when a wrapper, specialist agent, plan, or Bash job ends.
-// The policy and the message are in job-continue.ts and run-continue.ts;
-// this is the plumbing, shared by both so they count against one cap and can be reported in one
-// message. State is per Phi conversation.
-const automaticContinuations = new Map<string, number>()
-const pendingContinuations = new Map<string, ContinuationEvent[]>()
+// Policy, dual budgets, idle coalescing, and queueing live in continuation-policy.ts; prompts live
+// in job-continue.ts and run-continue.ts.
 const activePlanContinuationGate = createActivePlanContinuationGate()
 // Agent runs whose report the main agent was already handed (agent_wait / agent_status), so no
 // wake-up repeats it. Wrapper has the same in `wrapperJobs.hasBeenReported`.
 const reportedAgentRuns = new Map<string, Set<string>>()
+
+function handleContinuationLimitReached(
+  phiSessionId: string,
+  info: ContinuationLimitReachedInfo
+): void {
+  const { reason, totalCount, consecutiveFailureCount, event } = info
+  writeAppLog({
+    event: 'continuation_limit_reached',
+    sessionId: phiSessionId,
+    metadata: {
+      reason,
+      totalCount,
+      consecutiveFailureCount,
+      ...(event ? { type: event.type } : {})
+    }
+  })
+  const manifest = findPhiSessionById(phiSessionId)
+  if (!manifest) return
+  const stored = appendSessionEvent(
+    phiSessionId,
+    continuationLimitNoticeEvent(info, readAppSettings().uiLanguage)
+  )
+  sendRunEventToWindow({ ...stored, source: 'phi', phiSessionId, cwd: manifest.cwd })
+}
+
+const continuationScheduler = new ContinuationScheduler({
+  isSessionBusy: (id) => {
+    const manifest = findPhiSessionById(id)
+    if (!manifest) return false
+    return (
+      promptRuns.hasActiveRun(sessionKeys.createPhiKey(manifest.sessionId, manifest.cwd)) ||
+      promptRuns.manualCompactionIds.has(id)
+    )
+  },
+  filterDeliverable: (id, events) =>
+    events.filter(
+      (event) =>
+        !activePlanContinuationGate.shouldBlockAutomaticContinuation(id, event) &&
+        (event.type === 'agent_run_finished'
+          ? !hasAgentRunBeenReported(id, event.agentRunId)
+          : event.type !== 'wrapper_run_finished' ||
+            !wrapperJobs.hasBeenReported(event.wrapperRunId))
+    ),
+  deliver: (id, events) => {
+    try {
+      return startAutomaticContinuation(id, events)
+    } catch (error) {
+      logUnexpectedError(error)
+      return false
+    }
+  },
+  onDiscarded: (id, events) => {
+    for (const event of events) {
+      if (event.type === 'research_plan_paused')
+        kernelPlanRunCompletion.dismissResearchPause(id, event)
+    }
+  },
+  onLimitReached: handleContinuationLimitReached
+})
 
 function markAgentRunReported(phiSessionId: string, agentRunId: string): void {
   reportedAgentRuns.set(
@@ -1979,7 +2059,7 @@ function hasAgentRunBeenReported(phiSessionId: string, agentRunId: string): bool
 /** Persist the completed kernel plan card once, then start the normal automatic continuation. */
 function handleKernelPlanRunFinished(phiSessionId: string, event: PlanRunFinishedEvent): void {
   activePlanContinuationGate.recordPlanFinished(phiSessionId, event.runId)
-  if (event.state.status === 'stopped') pendingContinuations.delete(phiSessionId)
+  if (event.state.status === 'stopped') continuationScheduler.clearQueued(phiSessionId)
   kernelPlanRunCompletion.handleFinished(phiSessionId, event)
 }
 
@@ -1992,21 +2072,20 @@ function handleResearchPlanUpdate(
   if (snapshot) activePlanContinuationGate.recordPlanUpdate(phiSessionId, snapshot)
   // If an answer was already supplied or the plan was stopped while this chat was busy,
   // drop that pending question before it reaches the next conversation turn.
-  const queued = pendingContinuations.get(phiSessionId)
-  if (queued) {
-    const current = queued.filter(
-      (event) =>
-        event.type !== 'research_plan_paused' ||
-        event.runId !== runId ||
-        (pause && sameResearchPause(event, pause))
-    )
-    if (current.length) pendingContinuations.set(phiSessionId, current)
-    else pendingContinuations.delete(phiSessionId)
-  }
+  continuationScheduler.pruneQueued(
+    phiSessionId,
+    (event) =>
+      event.type !== 'research_plan_paused' ||
+      event.runId !== runId ||
+      (pause !== undefined && sameResearchPause(event, pause))
+  )
   if (!pause) return
-  if (queued?.some((e) => e.type === 'research_plan_paused' && sameResearchPause(e, pause))) return
-  if (!shouldContinueAfterPlanRun(automaticContinuations.get(phiSessionId) ?? 0).continue) {
-    writeAppLog({ event: 'plan_run_continue_limit', metadata: { phiSessionId, runId } })
+  if (
+    continuationScheduler.hasQueued(
+      phiSessionId,
+      (e) => e.type === 'research_plan_paused' && sameResearchPause(e, pause)
+    )
+  ) {
     return
   }
   wakeConversation(phiSessionId, pause)
@@ -2015,9 +2094,9 @@ function handleResearchPlanUpdate(
 function startAutomaticContinuation(
   phiSessionId: string,
   events: readonly ContinuationEvent[]
-): void {
+): boolean {
   const manifest = findPhiSessionById(phiSessionId)
-  if (!manifest) return
+  if (!manifest) return false
   const sessionKey = sessionKeys.createPhiKey(manifest.sessionId, manifest.cwd)
   sessionKeyLinking.linkPhiManagedSessionKey(sessionKey, manifest.cwd, manifest.sessionId)
   preferences.permissionModes.set(sessionKeys.canonicalize(sessionKey), manifest.permissionMode)
@@ -2026,7 +2105,7 @@ function startAutomaticContinuation(
       event.type !== 'research_plan_paused' ||
       kernelPlanRunCompletion.claimResearchPause(phiSessionId, event)
   )
-  if (!deliverable.length) return
+  if (!deliverable.length) return false
   const researchPauses = deliverable.filter((event) => event.type === 'research_plan_paused')
 
   void submitPromptRun({
@@ -2070,6 +2149,7 @@ function startAutomaticContinuation(
         kernelPlanRunCompletion.releaseResearchPause(phiSessionId, pause)
       }
     })
+  return true
 }
 
 function continueConversationAfterWrapperRun(
@@ -2077,72 +2157,36 @@ function continueConversationAfterWrapperRun(
   event: WrapperRunFinishedEvent,
   run: WrapperRun
 ): void {
-  const decision = shouldContinueConversation({
-    run,
-    state: event.state,
-    automaticCount: automaticContinuations.get(phiSessionId) ?? 0
-  })
-  if (!decision.continue) {
-    if (decision.reason === 'limit') {
-      writeAppLog({
-        event: 'wrapper_run_continue_limit',
-        metadata: { phiSessionId, wrapperRunId: event.wrapperRunId }
-      })
-    }
-    return
-  }
-  wakeConversation(phiSessionId, event)
+  if (run.continueWhenDone !== false && event.state !== 'cancelled')
+    wakeConversation(phiSessionId, event)
 }
 
 function continueConversationAfterAgentRun(
   phiSessionId: string,
   event: AgentRunFinishedEvent
 ): void {
-  const decision = shouldContinueAfterAgentRun({
-    state: event.state,
-    automaticCount: automaticContinuations.get(phiSessionId) ?? 0
-  })
-  if (!decision.continue) {
-    if (decision.reason === 'limit') {
-      writeAppLog({
-        event: 'agent_run_continue_limit',
-        metadata: { phiSessionId, agentRunId: event.agentRunId }
-      })
-    }
-    return
-  }
-  wakeConversation(phiSessionId, event)
+  if (event.state !== 'cancelled') wakeConversation(phiSessionId, event)
 }
 
 /** Wakes the conversation when its run or manual compaction has settled. */
 function wakeConversation(phiSessionId: string, event: ContinuationEvent): void {
   if (activePlanContinuationGate.shouldBlockAutomaticContinuation(phiSessionId, event)) {
-    const metadata = { continuationType: event.type }
-    writeAppLog({ event: 'plan_active_continuation_suppressed', sessionId: phiSessionId, metadata })
+    writeAppLog({
+      event: 'plan_active_continuation_suppressed',
+      sessionId: phiSessionId,
+      metadata: { continuationType: event.type }
+    })
     return
   }
-  const manifest = findPhiSessionById(phiSessionId)
-  if (!manifest) return
-  if (
-    promptRuns.hasActiveRun(sessionKeys.createPhiKey(manifest.sessionId, manifest.cwd)) ||
-    promptRuns.manualCompactionIds.has(phiSessionId)
-  ) {
-    // Keep the report for the next turn after the active run or compaction finishes.
-    // The queue is private to this synchronous producer/consumer; no immutable snapshot is
-    // published. Append in place instead of copying all waiting reports for each completion.
-    const pending = pendingContinuations.get(phiSessionId)
-    if (pending) pending.push(event)
-    else pendingContinuations.set(phiSessionId, [event])
-    return
-  }
-  startAutomaticContinuation(phiSessionId, [event])
+  if (findPhiSessionById(phiSessionId)) continuationScheduler.schedule(phiSessionId, event)
 }
 
 const continueCompletedPlanRun = createPlanRunContinuation({
-  automaticCount: (phiSessionId) => automaticContinuations.get(phiSessionId) ?? 0,
+  automaticCount: (id) => continuationScheduler.getBudget(id).totalCount,
+  consecutiveFailureCount: (id) => continuationScheduler.getBudget(id).consecutiveFailureCount,
   wakeConversation,
-  onLimit: (phiSessionId, runId) =>
-    writeAppLog({ event: 'plan_run_continue_limit', metadata: { phiSessionId, runId } })
+  onLimit: (id, _runId, reason, event) =>
+    continuationScheduler.notifyLimitReached(id, reason ?? 'limit', event)
 })
 
 const kernelPlanRunCompletion = createKernelPlanRunCompletion({
@@ -2161,33 +2205,8 @@ const kernelPlanRunCompletion = createKernelPlanRunCompletion({
   }
 })
 
-/** A prompt run just ended: deliver what came in meanwhile, unless the user stopped that run. */
-function flushPendingContinuations(phiSessionId: string, runWasCancelled: boolean): void {
-  const queued = pendingContinuations.get(phiSessionId)
-  if (!queued) return
-  pendingContinuations.delete(phiSessionId)
-  // A run whose outcome the agent was already handed during that turn (it waited for it) needs no announcement.
-  const events = queued.filter(
-    (event) =>
-      !activePlanContinuationGate.shouldBlockAutomaticContinuation(phiSessionId, event) &&
-      (event.type === 'agent_run_finished'
-        ? !hasAgentRunBeenReported(phiSessionId, event.agentRunId)
-        : event.type !== 'wrapper_run_finished' || !wrapperJobs.hasBeenReported(event.wrapperRunId))
-  )
-  if (runWasCancelled) {
-    for (const event of events) {
-      if (event.type === 'research_plan_paused')
-        kernelPlanRunCompletion.dismissResearchPause(phiSessionId, event)
-    }
-    return
-  }
-  if (events.length === 0) return
-  try {
-    startAutomaticContinuation(phiSessionId, events)
-  } catch (error) {
-    logUnexpectedError(error)
-  }
-}
+const flushPendingContinuations = (id: string, cancelled: boolean): void =>
+  continuationScheduler.flushPending(id, cancelled)
 
 const { resolveTarget: resolvePromptRunTarget, admit: admitPromptRun } =
   createPromptRunAdmission<AgentSessionResult>({
@@ -2216,7 +2235,9 @@ const promptRunStart = createPromptRunStart({
     setActiveRun: (key, run) => promptRuns.setActiveRun(key, run),
     activeRuns: () => promptRuns.activeRuns()
   },
-  continuations: { delete: (phiSessionId) => automaticContinuations.delete(phiSessionId) },
+  continuations: {
+    delete: (phiSessionId) => continuationScheduler.recordUserMessage(phiSessionId)
+  },
   images: { persist: (phiSessionId, images) => persistPromptImages(phiSessionId, images) },
   events: { append: (phiSessionId, event) => appendSessionEvent(phiSessionId, event) },
   cleanup: {
@@ -2239,7 +2260,8 @@ const sessionCreationContextDependencies = {
     resolveRemoteWorkspaceHostBinding(input).cacheKey
 }
 const sessionCreationApprovalDependencies = createSessionCreationApprovalDependencies({
-  classifyLocal: (toolName, input) => skillHost.approvalFor(toolName, input),
+  skillHost,
+  desktopMcpGate: mcpGate,
   permissionMode: sessionResolution.resolveSessionPermissionMode,
   activeRun: promptRuns.activeRun.bind(promptRuns),
   sessionPath: phiOnlySessionPath,
@@ -2252,10 +2274,9 @@ const sessionCreationApprovalDependencies = createSessionCreationApprovalDepende
   runner: {
     requested: (sessionId, approvalId, metadata) =>
       runnerRegistry.markNeedsApproval(sessionId, approvalId, metadata),
-    approved: (sessionId, approvalId) => runnerRegistry.markApprovalApproved(sessionId, approvalId),
-    denied: (sessionId, approvalId) => runnerRegistry.markApprovalDenied(sessionId, approvalId),
-    cancelled: (sessionId, approvalId) =>
-      runnerRegistry.markApprovalCancelled(sessionId, approvalId)
+    approved: (id, approvalId, opts) => runnerRegistry.markApprovalApproved(id, approvalId, opts),
+    denied: (id, approvalId, opts) => runnerRegistry.markApprovalDenied(id, approvalId, opts),
+    cancelled: (id, approvalId, opts) => runnerRegistry.markApprovalCancelled(id, approvalId, opts)
   }
 })
 const { subscribeToCreatedSession } = createCreatedSessionEvents({
@@ -2413,8 +2434,6 @@ const { submitPromptRun } = createPromptRunQueue({
       })
   },
   events: {
-    automaticPromptStarted: (id) =>
-      automaticContinuations.set(id, (automaticContinuations.get(id) ?? 0) + 1),
     notifySessionChanged: () => notifySessionChanged(),
     flushContinuations: (phiSessionId, cancelled) =>
       flushPendingContinuations(phiSessionId, cancelled),
@@ -2695,14 +2714,6 @@ function getActiveWindow(): BrowserWindow | null {
   return BrowserWindow.getAllWindows().find((window) => isUsableWindow(window)) ?? null
 }
 
-function notifyToolApprovalsCancelled(): void {
-  sendToAllWindows(IPC.tool.approvalCancelled)
-}
-
-function notifyAgentUserInteractionsCancelled(): void {
-  sendToAllWindows(IPC.agent.interactionCancelled)
-}
-
 function notifyAnalysisNotebookDraftChanged(change: {
   source: string
   projectCwd: string
@@ -2722,26 +2733,11 @@ function notifyAnalysisNotebookFileChanged(change: unknown): void {
   sendToAllWindows(IPC.analysis.notebookFileChanged, change)
 }
 
-function cancelPendingToolApprovals(scope?: { sessionId: string; runId: string }): void {
-  const cancelled = cancelToolApprovals(scope) ?? []
-  if (!scope) {
-    notifyToolApprovalsCancelled()
-    return
-  }
-  for (const request of cancelled) {
-    sendToAllWindows(IPC.tool.approvalCancelled, request.requestId)
-  }
+function cancelPendingRunWaits(scope?: { sessionId: string; runId?: string }): void {
+  cancelSessionRunWaits(scope)
 }
 
-function cancelPendingAgentUserInteractions(): void {
-  cancelAgentUserInteractions()
-  notifyAgentUserInteractionsCancelled()
-}
-
-function cancelPendingRunWaits(scope?: { sessionId: string; runId: string }): void {
-  cancelPendingToolApprovals(scope)
-  cancelPendingAgentUserInteractions()
-}
+const cancelSessionRunWaits = createSessionWaitCanceller(sendToAllWindows)
 
 async function abortSession(session: AgentSessionInstance): Promise<void> {
   cancelPendingRunWaits()
@@ -3622,7 +3618,8 @@ function createSessionsIpcOptions(
       setPhiSessionIdForKey: sessionKeys.setPhiSessionId.bind(sessionKeys),
       getPhiSessionIdForKey: sessionKeys.phiSessionIdFor.bind(sessionKeys),
       findPhiManifestForSession: sessionResolution.findPhiManifestForSession,
-      runtimeSessionPath: sessionKeyLinking.runtimeSessionPath
+      runtimeSessionPath: sessionKeyLinking.runtimeSessionPath,
+      originForRuntimeSession: sessionKeys.originFor.bind(sessionKeys)
     },
     lifecycle: {
       createPhiManagedSession,
@@ -3683,12 +3680,13 @@ function registerProjectAndAnalysisIpc(): void {
     },
     projects: {
       requireProject,
-      applyCurrentPermissionMode: (id, project, permissionMode) =>
+      applyCurrentPermissionMode: (id, project, permissionMode, updatedSessionKeys) =>
         sessionState.applyProjectPermissionMode(id, project, permissionMode, {
           findPhiManifestForSession: sessionResolution.findPhiManifestForSession,
           resolveSessionKeyAlias: sessionKeys.canonicalize.bind(sessionKeys),
           sessionPermissionModes: preferences.permissionModes,
-          notifySessionChanged
+          notifySessionChanged,
+          updatedSessionKeys
         }),
       resolveRuntimeModelSelection,
       remoteRuntimeRoot: projectRemoteRuntimeRoot
@@ -3955,6 +3953,9 @@ app.on(
       )
       // Stop local wrapper runs; detach remote runs so the next app launch can resume watching them.
       void safeCleanupStep('wrapper_shutdown_failed', () => wrapperJobs.shutdown())
+      void safeCleanupStep('continuation_scheduler_cleanup_failed', () =>
+        continuationScheduler.dispose()
+      )
       void safeCleanupStep('power_blocker_cleanup_failed', () => {
         const blockerId = runtime.caches.preventSleepBlockerId
         if (blockerId !== null && powerSaveBlocker.isStarted(blockerId)) {

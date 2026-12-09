@@ -56,7 +56,7 @@ import {
 } from '../../../shared/compiled-worker-selectors'
 import { resolveSessionCreateModel } from './runtime-model-selection'
 import { pickSessionManager } from './runtime-session-manager-selection'
-import { resolveRuntimeToolApproval } from './runtime-tool-approval'
+import { RuntimeToolApprovalCoordinator } from './runtime-tool-approval'
 export const AGENT_RUNTIME_ID = 'omp-sdk'
 export const AGENT_RUNTIME_PACKAGE = '@oh-my-pi/pi-coding-agent'
 const nodeRequire = createRequire(import.meta.url)
@@ -144,6 +144,7 @@ export interface ModelRuntime {
 export type AgentSessionEvent = PhiAgentEvent
 export type RuntimePromptOptions = {
   preflightResult?: (accepted: boolean) => void
+  onCancelled?: () => void
   hostRunId?: string
   streamingBehavior?: 'followUp'
   images?: Array<{ type: 'image'; data: string; mimeType: string }>
@@ -795,6 +796,7 @@ class RuntimeAgentSessionProxy implements RuntimeAgentSession {
   private readonly listeners = new Set<(event: AgentSessionEvent) => void>()
   private readonly cleanupFns: Array<() => void> = []
   private readonly approvalAbortController = new AbortController()
+  private readonly toolApprovals: RuntimeToolApprovalCoordinator
   private recovery: Promise<void> | null = null
   readonly sessionManager: RuntimeSessionManager
 
@@ -803,14 +805,21 @@ class RuntimeAgentSessionProxy implements RuntimeAgentSession {
     private readonly sessionId: string,
     sessionManager: RuntimeSessionManager,
     state: WorkerSessionState,
-    private readonly toolCallHandlers: ToolCallHandler[],
+    toolCallHandlers: ToolCallHandler[],
     private readonly recreate?: (current: RuntimeAgentSessionProxy) => Promise<WorkerSessionState>
   ) {
     this.runtimeSessionId = sessionId
+    this.toolApprovals = new RuntimeToolApprovalCoordinator(
+      engine,
+      sessionId,
+      toolCallHandlers,
+      this.approvalAbortController.signal
+    )
     this.sessionManager = new ActiveRuntimeSessionManagerProxy(sessionManager, engine, sessionId)
     applySessionState(this, state)
     this.cleanupFns.push(
       engine.events.onSessionEvent(sessionId, (event) => {
+        this.toolApprovals.handleSessionEvent(event)
         for (const listener of this.listeners) {
           listener(event)
         }
@@ -865,6 +874,9 @@ class RuntimeAgentSessionProxy implements RuntimeAgentSession {
       options: runtimePromptOptionsForWorker(options)
     })
     applySessionState(this, state)
+    if (state.runStatus === 'cancelled') {
+      options?.onCancelled?.()
+    }
   }
 
   async getContextUsage(): Promise<ContextUsageSnapshot | null> {
@@ -914,7 +926,7 @@ class RuntimeAgentSessionProxy implements RuntimeAgentSession {
   }
 
   async abort(options?: { preserveApprovals?: boolean }): Promise<void> {
-    if (!options?.preserveApprovals) this.approvalAbortController.abort()
+    if (!options?.preserveApprovals) this.toolApprovals.cancelInFlight('Session aborted')
     // A session the worker no longer holds has nothing running to abort.
     if (
       this.recreate &&
@@ -927,6 +939,7 @@ class RuntimeAgentSessionProxy implements RuntimeAgentSession {
   }
   async dispose(): Promise<void> {
     agentRunCompletions.abandonSession(this.runtimeSessionId, 'Runtime session disposed')
+    this.toolApprovals.dispose()
     this.approvalAbortController.abort()
     for (const cleanup of this.cleanupFns.splice(0)) cleanup()
     if (
@@ -970,13 +983,7 @@ class RuntimeAgentSessionProxy implements RuntimeAgentSession {
   }
 
   private resolveToolApproval(request: ToolApprovalRequest): Promise<void> {
-    return resolveRuntimeToolApproval({
-      engine: this.engine,
-      sessionId: this.sessionId,
-      request,
-      handlers: this.toolCallHandlers,
-      signal: this.approvalAbortController.signal
-    })
+    return this.toolApprovals.resolve(request)
   }
 }
 

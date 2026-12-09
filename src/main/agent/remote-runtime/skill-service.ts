@@ -48,9 +48,11 @@ import type {
 } from './types'
 
 const DEFAULT_TIMEOUT_MS = 10 * 60_000
+const DEFAULT_MACHINE_PHASE_TIMEOUT_MS = 60_000
 const DEFAULT_OUTPUT_BYTES = 1024 * 1024
 const WRITE_PROBE_TIMEOUT_MS = 10_000
 const WRITE_PROBE_OUTPUT_BYTES = 8 * 1024
+const MAX_CANCELLED_REQUEST_IDS = 512
 interface RememberedTool {
   skill: ValidatedSkill
   tool: ScriptTool
@@ -62,6 +64,22 @@ export interface RemoteSkillResourceOwner {
   readonly allowedSkills: readonly string[]
 }
 
+export interface RemoteSkillRunControl {
+  readonly signal?: AbortSignal
+}
+
+export class RemoteSkillPhaseTimeoutError extends Error {
+  readonly phase: string
+  readonly timeoutMs: number
+
+  constructor(phase: string, timeoutMs: number) {
+    super(`Remote skill phase '${phase}' timed out after ${timeoutMs}ms.`)
+    this.name = 'RemoteSkillPhaseTimeoutError'
+    this.phase = phase
+    this.timeoutMs = timeoutMs
+  }
+}
+
 export interface RemoteSkillServiceOptions {
   openWorkspace: OpenRemoteRuntimeWorkspace
   environments: RemoteEnvironmentService
@@ -69,6 +87,8 @@ export interface RemoteSkillServiceOptions {
   /** Desktop-captured authority; never selected from a tool's wire parameters. */
   resourceOwner?: () => RemoteSkillResourceOwner | undefined
   timeoutMs?: number
+  /** Bounds pure-machine pre-execution phases (`openWorkspace`, `prepareBundle`). */
+  machinePhaseTimeoutMs?: number
   maxOutputBytes?: number
 }
 
@@ -77,8 +97,13 @@ export class RemoteSkillService {
   private readonly latestRemembered = new Map<string, RememberedTool>()
   private readonly runs = new Map<string, AbortController>()
   private readonly cancelled = new Set<string>()
+  private readonly machinePhaseTimeoutMs: number
 
-  constructor(private readonly options: RemoteSkillServiceOptions) {}
+  constructor(private readonly options: RemoteSkillServiceOptions) {
+    this.machinePhaseTimeoutMs = validateMachinePhaseTimeoutMs(
+      options.machinePhaseTimeoutMs ?? DEFAULT_MACHINE_PHASE_TIMEOUT_MS
+    )
+  }
 
   async scriptTools(
     params?: unknown
@@ -125,18 +150,27 @@ export class RemoteSkillService {
     return { tools, problems }
   }
 
-  async run(params: unknown): Promise<SkillRunResult | SkillNotReady> {
+  async run(
+    params: unknown,
+    control?: RemoteSkillRunControl
+  ): Promise<SkillRunResult | SkillNotReady> {
     const input = validRunRequest(params)
+    if (control?.signal?.aborted) {
+      this.cancelled.delete(input.requestId)
+      return abortedSkillResult()
+    }
     const controller = this.begin(input.requestId)
+    const unlinkSignal = linkAbortSignal(controller, control?.signal)
     let workspace: RemoteRuntimeWorkspace | undefined
     try {
+      if (controller.signal.aborted) return abortedSkillResult()
       const resolved = await this.resolveSkill(
         input.skill,
         input.allowedSkills,
         input.runtimeSessionId
       )
-      workspace = await this.options.openWorkspace(input.runtimeSessionId, controller.signal)
-      const bundle = await this.prepareBundle(resolved.source, workspace, controller.signal)
+      workspace = await this.openWorkspaceBounded(input.runtimeSessionId, controller.signal)
+      const bundle = await this.prepareBundleBounded(resolved.source, workspace, controller.signal)
       const script = checkedScript(bundle, input.script)
       const cwd = await projectCwd(workspace, input.runCwd)
       const selected = await this.environmentFor(
@@ -169,28 +203,37 @@ export class RemoteSkillService {
       if (controller.signal.aborted) return abortedSkillResult()
       throw error
     } finally {
+      unlinkSignal()
       await workspace?.close?.().catch(() => undefined)
       this.end(input.requestId, controller)
     }
   }
 
-  async scriptTool(params: unknown): Promise<ScriptToolResult> {
+  async scriptTool(params: unknown, control?: RemoteSkillRunControl): Promise<ScriptToolResult> {
     const input = validScriptToolRequest(params)
+    if (control?.signal?.aborted) {
+      this.cancelled.delete(input.requestId)
+      return { ok: false, error: 'aborted', warnings: [] }
+    }
     const controller = this.begin(input.requestId)
+    const unlinkSignal = linkAbortSignal(controller, control?.signal)
     let workspace: RemoteRuntimeWorkspace | undefined
     try {
+      if (controller.signal.aborted) return { ok: false, error: 'aborted', warnings: [] }
       const remembered =
         this.remembered.get(toolKey(input.runtimeSessionId, input.tool)) ??
         this.remembered.get(toolKey(undefined, input.tool))
       if (!remembered) throw new Error(`unknown script tool '${input.tool}'`)
       this.assertScriptOwner(remembered)
       const current = await this.refreshRemoteSource(input.runtimeSessionId, remembered)
-      workspace = await this.options.openWorkspace(input.runtimeSessionId, controller.signal)
+      workspace = await this.openWorkspaceBounded(input.runtimeSessionId, controller.signal)
       return await this.executeScriptTool(workspace, current, input, controller.signal)
     } catch (error) {
       if (controller.signal.aborted) return { ok: false, error: 'aborted', warnings: [] }
+      if (error instanceof RemoteSkillPhaseTimeoutError) throw error
       return { ok: false, error: errorText(error), warnings: [] }
     } finally {
+      unlinkSignal()
       await workspace?.close?.().catch(() => undefined)
       this.end(input.requestId, controller)
     }
@@ -199,8 +242,16 @@ export class RemoteSkillService {
   cancel(params: unknown): void {
     const requestId = requiredRequestId(params)
     const controller = this.runs.get(requestId)
-    if (controller) controller.abort()
-    else this.cancelled.add(requestId)
+    if (controller) {
+      controller.abort()
+      return
+    }
+    this.cancelled.delete(requestId)
+    this.cancelled.add(requestId)
+    if (this.cancelled.size > MAX_CANCELLED_REQUEST_IDS) {
+      const oldest = this.cancelled.values().next().value
+      if (oldest !== undefined) this.cancelled.delete(oldest)
+    }
   }
 
   approvalFor(toolName: string, input: unknown): 'exec' | 'read' | 'write' | undefined {
@@ -435,7 +486,7 @@ export class RemoteSkillService {
     input: RemoteScriptToolRequest,
     signal: AbortSignal
   ): Promise<ScriptToolResult> {
-    const bundle = await this.prepareBundle(remembered.source, workspace, signal)
+    const bundle = await this.prepareBundleBounded(remembered.source, workspace, signal)
     const selected = await this.environmentFor(
       workspace,
       remembered.skill,
@@ -470,10 +521,83 @@ export class RemoteSkillService {
     )
   }
 
+  private openWorkspaceBounded(
+    runtimeSessionId: string,
+    signal: AbortSignal
+  ): Promise<RemoteRuntimeWorkspace> {
+    return this.runMachinePhase('openWorkspace', signal, async (phaseSignal) => {
+      const opened = await this.options.openWorkspace(runtimeSessionId, phaseSignal)
+      if (phaseSignal.aborted) {
+        await opened.close?.().catch(() => undefined)
+        throw phaseSignal.reason ?? new Error('Remote workspace open aborted.')
+      }
+      return opened
+    })
+  }
+
+  private prepareBundleBounded(
+    source: RemoteSkillSource,
+    workspace: RemoteRuntimeWorkspace,
+    signal: AbortSignal
+  ): ReturnType<typeof prepareRemoteSkillBundle> {
+    return this.runMachinePhase('prepareBundle', signal, (phaseSignal) =>
+      this.prepareBundle(source, workspace, phaseSignal)
+    )
+  }
+
+  private runMachinePhase<T>(
+    phaseName: string,
+    parentSignal: AbortSignal,
+    operation: (phaseSignal: AbortSignal) => Promise<T>
+  ): Promise<T> {
+    parentSignal.throwIfAborted()
+    const phaseController = new AbortController()
+    const unlinkParent = linkAbortSignal(phaseController, parentSignal)
+    return new Promise<T>((resolve, reject) => {
+      let settled = false
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const cleanup = (): void => {
+        if (timer !== undefined) {
+          clearTimeout(timer)
+          timer = undefined
+        }
+        unlinkParent()
+        parentSignal.removeEventListener('abort', onParentAbort)
+      }
+      const finishResolve = (value: T): void => {
+        if (settled) return
+        settled = true
+        cleanup()
+        resolve(value)
+      }
+      const finishReject = (error: unknown): void => {
+        if (settled) return
+        settled = true
+        cleanup()
+        reject(error)
+      }
+      const onParentAbort = (): void => {
+        finishReject(abortErrorForSignal(parentSignal))
+      }
+      timer = setTimeout(() => {
+        const timeoutError = new RemoteSkillPhaseTimeoutError(phaseName, this.machinePhaseTimeoutMs)
+        phaseController.abort(timeoutError)
+        finishReject(timeoutError)
+      }, this.machinePhaseTimeoutMs)
+      timer.unref?.()
+      parentSignal.addEventListener('abort', onParentAbort, { once: true })
+      Promise.resolve()
+        .then(() => operation(phaseController.signal))
+        .then(finishResolve, finishReject)
+    })
+  }
+
   private begin(requestId: string): AbortController {
+    if (this.runs.has(requestId)) {
+      throw new Error(`Duplicate active remote skill request: ${requestId}`)
+    }
     const controller = new AbortController()
     if (this.cancelled.delete(requestId)) controller.abort()
-    this.runs.get(requestId)?.abort()
     this.runs.set(requestId, controller)
     return controller
   }
@@ -481,6 +605,40 @@ export class RemoteSkillService {
   private end(requestId: string, controller: AbortController): void {
     if (this.runs.get(requestId) === controller) this.runs.delete(requestId)
   }
+}
+
+function validateMachinePhaseTimeoutMs(timeoutMs: number): number {
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    throw new RangeError(
+      `machinePhaseTimeoutMs must be a positive finite number, got ${String(timeoutMs)}`
+    )
+  }
+  return timeoutMs
+}
+
+function linkAbortSignal(controller: AbortController, signal: AbortSignal | undefined): () => void {
+  if (!signal) return () => undefined
+  if (signal.aborted) {
+    controller.abort(signal.reason)
+    return () => undefined
+  }
+  const onAbort = (): void => {
+    controller.abort(signal.reason)
+  }
+  signal.addEventListener('abort', onAbort, { once: true })
+  return () => {
+    signal.removeEventListener('abort', onAbort)
+  }
+}
+
+function abortErrorForSignal(signal: AbortSignal): Error {
+  const reason = signal.reason
+  if (reason instanceof Error) return reason
+  const error = new Error(
+    typeof reason === 'string' && reason.length > 0 ? reason : 'Remote skill request was aborted.'
+  )
+  error.name = 'AbortError'
+  return error
 }
 
 function appendMessage(output: string, message: string): string {

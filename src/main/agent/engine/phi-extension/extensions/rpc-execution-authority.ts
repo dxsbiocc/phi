@@ -9,6 +9,7 @@ import {
 import { projectToolBoundaryDecision } from '../lib/project-boundary'
 import { remoteUrlGuardDecision } from '../lib/remote-url'
 import { classifyXdevCall } from '../lib/rpc-xdev'
+import { CAPABILITY_ACTIVATE_TOOL_NAME } from '../lib/capabilities-block'
 import type { RpcApprovalReadiness } from './rpc-tool-approval'
 import {
   executionBinding,
@@ -38,11 +39,41 @@ function refusalCode(error: unknown): string {
   return 'internal'
 }
 
+function validateCapabilityActivateInput(input: unknown): Record<string, unknown> {
+  if (!input || typeof input !== 'object' || Array.isArray(input))
+    throw new Error('Invalid execution input')
+  const record = input as Record<string, unknown>
+  if (Reflect.ownKeys(record).some((key) => key !== 'tools' && key !== 'servers'))
+    throw new Error('Invalid execution input')
+  const validated: Record<string, unknown> = {}
+  const validateList = (value: unknown, maxLen: number): string[] => {
+    if (!Array.isArray(value) || value.length > 100) throw new Error('Invalid execution input')
+    return value.map((item) => {
+      if (
+        typeof item !== 'string' ||
+        item.length === 0 ||
+        item.length > maxLen ||
+        item.includes('\0')
+      )
+        throw new Error('Invalid execution input')
+      return item
+    })
+  }
+  if (Object.hasOwn(record, 'tools') && record.tools !== undefined) {
+    validated.tools = validateList(record.tools, 200)
+  }
+  if (Object.hasOwn(record, 'servers') && record.servers !== undefined) {
+    validated.servers = validateList(record.servers, 100)
+  }
+  return validated
+}
+
 export function createRpcExecutionAuthorityExtension(options: {
   identity: RpcExecutionLaunchIdentity
   capability: string
   roster: readonly RpcExecutionTool[]
   allowNativeTask?: boolean
+  allowCapabilityActivate?: boolean
   admitTask?: (event: RpcTaskCall, ctx: ExtensionContext) => void
   childPreflight?: RpcVerifiedChildDispatch
 }): {
@@ -66,6 +97,8 @@ export function createRpcExecutionAuthorityExtension(options: {
   if (JSON.stringify({ identity, roster }).includes(capability))
     throw new Error('Execution capability overlaps public configuration')
   const tools = new Map(roster.tools.map((tool) => [tool.name, tool]))
+  if (options.allowCapabilityActivate === true && tools.has(CAPABILITY_ACTIVATE_TOOL_NAME))
+    throw new Error('Capability activation conflicts with execution roster tool')
   let activated = false
   let sequence = 0
   let latestControl: RpcExecutionControl | undefined
@@ -179,7 +212,10 @@ export function createRpcExecutionAuthorityExtension(options: {
       }
       const run = current
       try {
-        const tool = tools.get(event.toolName)
+        const isCapabilityActivate =
+          options.allowCapabilityActivate === true &&
+          event.toolName === CAPABILITY_ACTIVATE_TOOL_NAME
+        const tool = isCapabilityActivate ? undefined : tools.get(event.toolName)
         // OMP re-dispatches `write xd://<host tool>` as a nested call of that tool with the same
         // toolCallId. The transport call signs nothing: the nested call is authorised exactly like a
         // direct host call (its own schema projection, origin and approval), once per transport call.
@@ -188,7 +224,7 @@ export function createRpcExecutionAuthorityExtension(options: {
           !activated ||
           !run ||
           run.signal.signal.aborted ||
-          !tool ||
+          (!tool && !isCapabilityActivate) ||
           ctx.agent.kind !== 'main' ||
           ctx.sessionManager.getSessionId() !== ompSessionId ||
           realpathSync(ctx.cwd) !== identity.cwd ||
@@ -212,7 +248,9 @@ export function createRpcExecutionAuthorityExtension(options: {
           if (!options.admitTask) return { block: true, reason: 'Phi native task is unavailable' }
           options.admitTask(event, ctx)
         }
-        const input = executionInput(tool, event.input)
+        const input = isCapabilityActivate
+          ? validateCapabilityActivateInput(event.input)
+          : executionInput(tool!, event.input)
         if (
           !projectToolBoundaryDecision(identity.cwd, event.toolName, input).allowed ||
           !remoteUrlGuardDecision(event.toolName, input).allowed
@@ -242,8 +280,10 @@ export function createRpcExecutionAuthorityExtension(options: {
           ),
           'info'
         )
-        // Host execution must receive exactly the schema projection authenticated above.
-        return tool.site === 'host' ? { input: JSON.parse(JSON.stringify(input)) } : undefined
+        // Host execution and capability_activate must receive exactly the authenticated input copy.
+        return isCapabilityActivate || tool?.site === 'host'
+          ? { input: JSON.parse(JSON.stringify(input)) }
+          : undefined
       } catch (error) {
         return {
           block: true,

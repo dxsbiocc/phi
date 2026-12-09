@@ -173,7 +173,7 @@ export async function createDesktopMcpAdapter(
           parameters: structuredClone(source.parameters),
           site: 'host',
           strict: false,
-          loadMode: 'discoverable',
+          loadMode: 'essential',
           approval: 'write',
           async execute(toolCallId, params, onUpdate, context, signal) {
             options.beforeDispatch?.()

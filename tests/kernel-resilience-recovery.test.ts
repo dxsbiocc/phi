@@ -15,24 +15,33 @@ import {
 import { KernelEngineError } from '../src/main/agent/engine/kernel-session-support'
 
 type CloseListener = () => void
+type EventListener = (event: unknown) => void
 
 interface FakeHostClient {
   readonly id: string
   subscribe(afterSeq?: number): Promise<unknown>
-  onEvent(listener: (event: unknown) => void): () => void
+  onEvent(listener: EventListener): () => void
   onClose(listener: CloseListener): () => void
+  emitEvent(event: unknown): void
   triggerClose(): void
 }
 
 function createFakeClient(id: string): FakeHostClient {
   const closeListeners = new Set<CloseListener>()
+  const eventListeners = new Set<EventListener>()
   return {
     id,
     subscribe: async () => undefined,
-    onEvent: () => () => undefined,
+    onEvent: (listener: EventListener) => {
+      eventListeners.add(listener)
+      return () => eventListeners.delete(listener)
+    },
     onClose: (listener: CloseListener) => {
       closeListeners.add(listener)
       return () => closeListeners.delete(listener)
+    },
+    emitEvent: (event: unknown) => {
+      for (const listener of [...eventListeners]) listener(event)
     },
     triggerClose: () => {
       for (const listener of [...closeListeners]) listener()
@@ -188,6 +197,7 @@ test('KernelExecutionHost fails immediately without retry on non-transient error
     new KernelClientError({ code: 'CAPABILITY_UNAVAILABLE', message: 'missing cap' }),
     new KernelClientError({ code: 'INVALID_PARAMS', message: 'invalid params' }),
     new KernelEngineError('VERSION_UNSUPPORTED', 'protocol version unsupported'),
+    new KernelClientError({ code: 'NOT_CONTROLLER', message: 'another connection controls' }),
     Object.assign(new Error('auth failed'), { code: 'AUTH_REQUIRED' }),
     Object.assign(new Error('protocol mismatch'), { code: 'PROTOCOL_MISMATCH' }),
     new Error('wrapped', { cause: new RemoteKernelError('UNSUPPORTED_PLATFORM', 'nested') })
@@ -354,6 +364,28 @@ test('KernelExecutionHost stops retrying if all live sessions disappear during b
 
   assert.equal(harness.launchCount(), 2, 'must not retry after live sessions disappear')
   assert.equal(harness.interrupted.length, 0)
+})
+
+test('KernelExecutionHost does not auto-reconnect when superseded by another controller', async () => {
+  const c1 = createFakeClient('c1')
+  const c2 = createFakeClient('c2')
+  const harness = createHostHarness(async (attempt) => (attempt === 1 ? c1 : c2), {
+    reconnectMaxAttempts: 3,
+    reconnectBackoffMs: [10, 10]
+  })
+
+  await harness.host.client({} as never, new AbortController().signal)
+  c1.emitEvent({ kind: 'event', seq: 1, type: 'controller.superseded', payload: { generation: 2 } })
+  c1.triggerClose()
+  await flushMicrotasks()
+
+  assert.equal(
+    harness.launchCount(),
+    1,
+    'superseded client must not start a takeover ping-pong loop'
+  )
+  assert.equal(harness.interrupted.length, 1)
+  assert.match(harness.interrupted[0].message, /NOT_CONTROLLER/)
 })
 
 test('isPreResponseConnectionFailure recognizes expanded transient socket errors and rejects AbortError / HTTP errors', () => {
