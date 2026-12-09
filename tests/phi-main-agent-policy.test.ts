@@ -193,10 +193,18 @@ test('remote project prompt presents the server root without exposing the SDK an
 
 test('automatic work mode alone receives routing criteria and preserves user review', () => {
   const automatic = buildPhiMainSystemPrompt([], { workMode: 'auto' }).join('\n')
+  assert.match(automatic, /do NOT default blindly to direct execution/i)
+  assert.match(automatic, /Never use `todo` in direct mode to bypass these guarantees/i)
+  assert.match(automatic, /competing scientific hypotheses/i)
+  assert.match(
+    automatic,
+    /lightweight, low-cost, reversible multi-step tasks whose method is already clear/i
+  )
   assert.match(automatic, /Structured plan & execute/i)
   assert.match(automatic, /Direct execution/i)
   assert.match(automatic, /execute=false/)
   assert.match(automatic, /execute=true/)
+  assert.match(automatic, /explicit user review/i)
   assert.match(automatic, /sole tool call/i)
   for (const workMode of ['direct', 'plan', 'plan_execute'] as const) {
     assert.doesNotMatch(buildPhiMainSystemPrompt([], { workMode }).join('\n'), /execute=false/)
@@ -384,14 +392,29 @@ test('deep runtime sanitizer strips unsupported internal URLs, LSP/AST dogma, an
 
 test('Phi core role encodes scientific rigor pillars, notebook contract, and clean tool-less helper prompt', () => {
   const rendered = buildPhiMainSystemPrompt([]).join('\n\n')
+  assert.match(rendered, /distinguish observation from inference/)
+  assert.match(
+    rendered,
+    /valid null or negative findings as complete answers rather than loosening pre-specified thresholds/
+  )
   assert.match(rendered, /pseudoreplication/)
   assert.match(rendered, /multiple-testing-adjusted statistics/)
-  assert.match(rendered, /flag preprints/)
+  assert.match(rendered, /flag preprints explicitly/)
+  assert.match(rendered, /Completion criteria/)
   assert.match(rendered, /raw inputs read-only/)
   assert.match(rendered, /inspect_dataset/)
   assert.match(rendered, /random seeds/)
   assert.match(rendered, /notebook_\*/)
   assert.match(rendered, /localhost:8888/)
+  assert.match(rendered, /## Choosing between notebook cells and scripts/)
+  assert.match(rendered, /hidden state/)
+  assert.match(rendered, /Switch methods mid-task/)
+  assert.match(rendered, /## Choosing how to approach a task: act, track, or plan/)
+  assert.match(rendered, /Could I lose track of the work\?/)
+  assert.match(rendered, /Could I go in the wrong direction\?/)
+  assert.match(rendered, /Keep exactly one item `in_progress`/)
+  assert.match(rendered, /Ask rather than guess/)
+  assert.match(rendered, /Re-evaluate mid-task/)
 
   assert.doesNotMatch(PHI_TOOL_LESS_SYSTEM_PROMPT, /capability_search|推荐下一步|\bomp\b/i)
   assert.match(PHI_TOOL_LESS_SYSTEM_PROMPT, /never append follow-up action suggestions/)
@@ -440,7 +463,10 @@ test('main and remote system prompts prune inapplicable tool instructions when a
   )
   assert.doesNotMatch(prunedMain, /phi_decide/)
   assert.doesNotMatch(prunedMain, /present_files|render_blocks|Delivery cards & blocks/)
-  assert.doesNotMatch(prunedMain, /notebook_list|notebook_run_cell|localhost:8888|\.ipynb/)
+  assert.doesNotMatch(
+    prunedMain,
+    /notebook_list|notebook_run_cell|localhost:8888|\.ipynb|Choosing between notebook cells and scripts/
+  )
   assert.doesNotMatch(prunedMain, /download_file/)
   // Core scientific identity, handoff, and tool contracts remain intact
   assert.match(prunedMain, /^§ Phi Role/)

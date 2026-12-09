@@ -377,7 +377,10 @@ async function createSessionBody(input: {
         }),
         ...createMainSessionExtensions(extensionConfig, extensionHost, {
           executionHarness: {
-            writeLeases: agentRuns.writeLeases
+            writeLeases: agentRuns.writeLeases,
+            isPlanModeActive: () => parentRef.current?.session.getPlanModeState()?.enabled === true,
+            hasPendingAsyncWork: () => parentRef.current?.session.hasPendingAsyncWork() === true,
+            getTodoPhases: () => parentRef.current?.session.getTodoPhases()
           }
         }),
         createPlanStepsExtension(extensionHost, {

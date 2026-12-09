@@ -12,6 +12,7 @@ import type {
 import {
   PollingCircuitBreaker,
   ToolLoopGuard,
+  extractIncompleteTodosFromToolResult,
   inspectPrematureStop,
   inspectToolResultGuidance,
   isBackgroundToolInvocation,
@@ -33,6 +34,12 @@ export interface ExecutionHarnessOptions {
   /** @deprecated Heuristic prose overlap removed; kept optional for caller compatibility. */
   getActiveWrapperRuns?: () => readonly ActiveWrapperRunInfo[]
   writeLeases?: WriteLeaseStore
+  /** Live check for whether the owning session is currently inside plan mode. */
+  isPlanModeActive?: (ctx?: unknown) => boolean
+  /** Live check for whether the owning session has pending async jobs/deliveries. */
+  hasPendingAsyncWork?: (ctx?: unknown) => boolean
+  /** Live reader for canonical session todo phases (falls back to tool_result mirror when undefined). */
+  getTodoPhases?: (ctx?: unknown) => unknown
 }
 
 function extractMessageText(message: unknown): {
@@ -109,45 +116,87 @@ function isMainAgentContext(ctx: unknown): boolean {
 class HarnessTracker {
   private toolCallsInRun = 0
   private toolCallsInTurn = 0
-  private awaitingUserOrBackground = false
-  private backgroundJobStarted = false
+  private waitToolCalledInCurrentTurn = false
+  private lastToolTurnHadWaitTool = false
+  private backgroundStartedInCurrentTurn = false
+  private lastToolTurnStartedBackground = false
+  private incompleteTodos: string[] = []
   private consecutiveContinuations = 0
   private totalContinuations = 0
   private readonly loopGuard = new ToolLoopGuard()
   private readonly pollingBreaker = new PollingCircuitBreaker()
   private readonly writeLeases?: WriteLeaseStore
+  private readonly isPlanModeActive?: (ctx?: unknown) => boolean
+  private readonly hasPendingAsyncWork?: (ctx?: unknown) => boolean
+  private readonly getTodoPhases?: (ctx?: unknown) => unknown
 
   constructor(options: ExecutionHarnessOptions = {}) {
     this.writeLeases = options.writeLeases
+    this.isPlanModeActive = options.isPlanModeActive
+    this.hasPendingAsyncWork = options.hasPendingAsyncWork
+    this.getTodoPhases = options.getTodoPhases
   }
 
   resetRun(): void {
     this.toolCallsInRun = 0
     this.toolCallsInTurn = 0
-    this.awaitingUserOrBackground = false
-    this.backgroundJobStarted = false
+    this.waitToolCalledInCurrentTurn = false
+    this.lastToolTurnHadWaitTool = false
+    this.backgroundStartedInCurrentTurn = false
+    this.lastToolTurnStartedBackground = false
+    this.incompleteTodos = []
     this.consecutiveContinuations = 0
     this.totalContinuations = 0
     this.loopGuard.reset()
     this.pollingBreaker.reset()
   }
 
-  private hasActiveBackgroundRuns(): boolean {
-    if (this.writeLeases) return this.writeLeases.list().length > 0
-    return this.backgroundJobStarted
+  private hasActiveBackgroundRuns(ctx?: unknown): boolean {
+    if (this.writeLeases || this.hasPendingAsyncWork) {
+      return (
+        (this.writeLeases !== undefined && this.writeLeases.list().length > 0) ||
+        this.hasPendingAsyncWork?.(ctx) === true
+      )
+    }
+    return this.toolCallsInTurn > 0
+      ? this.backgroundStartedInCurrentTurn
+      : this.lastToolTurnStartedBackground
+  }
+
+  private resolveIncompleteTodos(ctx?: unknown): readonly string[] {
+    if (this.getTodoPhases) {
+      const canonical = extractIncompleteTodosFromToolResult({
+        phases: this.getTodoPhases(ctx)
+      })
+      if (canonical !== undefined) return canonical
+    }
+    return this.incompleteTodos
+  }
+
+  private isAwaitingUserOrBackground(): boolean {
+    return this.toolCallsInTurn > 0
+      ? this.waitToolCalledInCurrentTurn
+      : this.lastToolTurnHadWaitTool
   }
 
   startTurn(): void {
     this.toolCallsInTurn = 0
+    this.waitToolCalledInCurrentTurn = false
+    this.backgroundStartedInCurrentTurn = false
   }
 
   endTurn(): void {
-    if (this.toolCallsInTurn > 0) this.consecutiveContinuations = 0
+    if (this.toolCallsInTurn > 0) {
+      this.consecutiveContinuations = 0
+      this.lastToolTurnHadWaitTool = this.waitToolCalledInCurrentTurn
+      this.lastToolTurnStartedBackground = this.backgroundStartedInCurrentTurn
+    }
   }
 
   onToolCall(
     event: ToolCallEvent,
-    activeTools: ReadonlySet<string>
+    activeTools: ReadonlySet<string>,
+    ctx?: unknown
   ): ToolCallEventResult | undefined {
     const installReason = unmanagedPackageInstallReason(event.toolName, event.input, activeTools)
     if (installReason) {
@@ -171,7 +220,7 @@ class HarnessTracker {
     const pollBlock = this.pollingBreaker.beforeToolCall({
       toolName: effectiveToolName,
       args: effectiveArgs,
-      hasActiveBackgroundRuns: this.hasActiveBackgroundRuns()
+      hasActiveBackgroundRuns: this.hasActiveBackgroundRuns(ctx)
     })
     if (pollBlock) {
       this.loopGuard.markCallBlocked(event.toolCallId)
@@ -191,24 +240,31 @@ class HarnessTracker {
     this.toolCallsInTurn += 1
     const { effectiveToolName } = unwrapXdevArgs(event.toolName, event.args)
     if (isUserWaitOrReviewTool(effectiveToolName)) {
-      this.awaitingUserOrBackground = true
+      this.waitToolCalledInCurrentTurn = true
     } else if (isBackgroundToolInvocation(event.toolName, event.args)) {
-      this.awaitingUserOrBackground = true
-      this.backgroundJobStarted = true
-    } else {
-      this.awaitingUserOrBackground = false
+      this.waitToolCalledInCurrentTurn = true
+      this.backgroundStartedInCurrentTurn = true
     }
   }
 
   onToolResult(
     event: ToolResultEvent,
-    activeTools: ReadonlySet<string>
+    activeTools: ReadonlySet<string>,
+    ctx?: unknown
   ): ToolResultEventResult | undefined {
     const resultText = extractResultText(event.content)
     const { effectiveToolName, effectiveArgs } = unwrapXdevArgs(event.toolName, event.input)
     if (isBackgroundToolInvocation(event.toolName, event.input, resultText)) {
-      this.awaitingUserOrBackground = true
-      this.backgroundJobStarted = true
+      this.waitToolCalledInCurrentTurn = true
+      this.backgroundStartedInCurrentTurn = true
+    }
+    if (effectiveToolName === 'todo' && !event.isError) {
+      const incomplete = extractIncompleteTodosFromToolResult(
+        (event as { details?: unknown }).details
+      )
+      if (incomplete !== undefined) {
+        this.incompleteTodos = incomplete
+      }
     }
     const loopNotice = this.loopGuard.recordToolResult({
       toolCallId: event.toolCallId,
@@ -223,7 +279,7 @@ class HarnessTracker {
       args: effectiveArgs,
       resultText,
       isError: event.isError,
-      hasActiveBackgroundRuns: this.hasActiveBackgroundRuns()
+      hasActiveBackgroundRuns: this.hasActiveBackgroundRuns(ctx)
     })
     const outcome = inspectToolResultGuidance({
       toolName: event.toolName,
@@ -241,16 +297,20 @@ class HarnessTracker {
     return outcome.guidance ? { additionalContext: outcome.guidance } : undefined
   }
 
-  onSessionStop(event: SessionStopEvent): SessionStopEventResult | undefined {
+  onSessionStop(event: SessionStopEvent, ctx?: unknown): SessionStopEventResult | undefined {
     const extracted = extractMessageText(event.last_assistant_message)
+    const incompleteTodos = this.resolveIncompleteTodos(ctx)
     const decision = inspectPrematureStop({
       text: extracted.text,
       stopReason: extracted.stopReason,
       hasToolCalls: extracted.hasToolCalls,
       hasNonTextOutput: extracted.hasNonTextOutput,
       toolCallsInRun: this.toolCallsInRun,
-      awaitingUserOrBackground: this.awaitingUserOrBackground,
-      backgroundJobStarted: this.backgroundJobStarted || this.hasActiveBackgroundRuns(),
+      awaitingUserOrBackground: this.isAwaitingUserOrBackground(),
+      backgroundJobStarted: this.hasActiveBackgroundRuns(ctx),
+      planModeActive: this.isPlanModeActive?.(ctx) === true,
+      incompleteTodoCount: incompleteTodos.length,
+      incompleteTodoSamples: incompleteTodos.slice(0, 5),
       consecutiveContinuations: this.consecutiveContinuations,
       totalContinuations: this.totalContinuations,
       signalAborted: Boolean(event.signal?.aborted)
@@ -282,16 +342,16 @@ export function createExecutionHarnessExtension(
     pi.on('turn_start', () => tracker.startTurn())
     pi.on('turn_end', () => tracker.endTurn())
     pi.on('tool_call', (event, ctx) =>
-      isMainAgentContext(ctx) ? tracker.onToolCall(event, activeToolSet()) : undefined
+      isMainAgentContext(ctx) ? tracker.onToolCall(event, activeToolSet(), ctx) : undefined
     )
     pi.on('tool_execution_start', (event, ctx) => {
       if (isMainAgentContext(ctx)) tracker.onToolStart(event)
     })
     pi.on('tool_result', (event, ctx) =>
-      isMainAgentContext(ctx) ? tracker.onToolResult(event, activeToolSet()) : undefined
+      isMainAgentContext(ctx) ? tracker.onToolResult(event, activeToolSet(), ctx) : undefined
     )
     pi.on('session_stop', (event, ctx) =>
-      isMainAgentContext(ctx) ? tracker.onSessionStop(event) : undefined
+      isMainAgentContext(ctx) ? tracker.onSessionStop(event, ctx) : undefined
     )
   }
 }

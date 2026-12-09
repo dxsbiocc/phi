@@ -293,18 +293,36 @@ const rpcExtension: ExtensionFactory = async (pi) => {
     }
   })
 
+  type LiveRpcSession = NonNullable<
+    ReturnType<ReturnType<typeof pi.pi.AgentRegistry.global>['get']>
+  >['session']
+  const resolveLiveSession = (ctx: unknown): LiveRpcSession | undefined => {
+    if (!ctx || typeof ctx !== 'object') return undefined
+    const record = ctx as { agent?: { id?: string; kind?: string }; sessionManager?: unknown }
+    if (typeof record.agent?.id !== 'string') return undefined
+    const ref = pi.pi.AgentRegistry.global().get(record.agent.id)
+    const current = ref?.session
+    return ref?.kind === record.agent.kind && current?.sessionManager === record.sessionManager
+      ? current
+      : undefined
+  }
   await createProjectToolBoundaryExtension(config.projectRoot)(pi)
   await createRemoteUrlGuardExtension()(pi)
-  await createExecutionHarnessExtension()(pi)
+  await createExecutionHarnessExtension({
+    isPlanModeActive: (ctx) => {
+      const rpcMode = planning?.phase.mode(planReadiness())
+      return (
+        rpcMode === 'plan' ||
+        rpcMode === 'plan_execute' ||
+        resolveLiveSession(ctx)?.getPlanModeState?.()?.enabled === true
+      )
+    },
+    hasPendingAsyncWork: (ctx) => resolveLiveSession(ctx)?.hasPendingAsyncWork?.() === true,
+    getTodoPhases: (ctx) => resolveLiveSession(ctx)?.getTodoPhases?.()
+  })(pi)
   await createTodoCompatExtension()(pi)
   await createSpecialistExecutionGuardExtension({ subagentOnly: true })(pi)
-  await createCursorStreamRecoveryExtension((ctx) => {
-    const ref = pi.pi.AgentRegistry.global().get(ctx.agent.id)
-    const current = ref?.session
-    return ref?.kind === ctx.agent.kind && current?.sessionManager === ctx.sessionManager
-      ? current.agent
-      : undefined
-  })(pi)
+  await createCursorStreamRecoveryExtension((ctx) => resolveLiveSession(ctx)?.agent)(pi)
   if (modelMetadata)
     await createRpcModelSelectionExtension(modelMetadata, runtime?.native.cursorEndpoint)(pi)
 

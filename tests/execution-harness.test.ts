@@ -1345,3 +1345,554 @@ test('O(1) PollingCircuitBreaker warns and soft-blocks repeated wait timeouts, u
     assert.equal(res, undefined)
   }
 })
+
+test('deterministic todo continuation resumes premature stops with unfinished todos, respects wait gates and caps, and stops once settled', async () => {
+  const writeLeases = new WriteLeaseStore()
+  const handlers = new Map<string, AnyHandler>()
+  createExecutionHarnessExtension({ writeLeases })({
+    on: (name: string, handler: AnyHandler) => handlers.set(name, handler),
+    getActiveTools: () => [
+      'bash',
+      'read',
+      'write',
+      'todo',
+      'ask_user_question',
+      'propose_plan_steps',
+      'Wrapper'
+    ]
+  } as never)
+  const ctx = { agent: { kind: 'main' as const } }
+
+  const dotStopMessage = {
+    role: 'assistant',
+    stopReason: 'stop',
+    content: [{ type: 'text', text: '.' }]
+  }
+
+  // 1. Initialize todo with pending/in_progress items; stopping with `.` triggers deterministic continuation
+  await handlers.get('before_agent_start')?.({ prompt: '完成多步生信分析', systemPrompt: [] }, ctx)
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('tool_execution_start')?.(
+    { toolCallId: 'todo-1', toolName: 'todo', args: { op: 'init', items: ['QC', 'DE', 'Audit'] } },
+    ctx
+  )
+  await handlers.get('tool_result')?.(
+    {
+      toolCallId: 'todo-1',
+      toolName: 'todo',
+      input: { op: 'init', items: ['QC', 'DE', 'Audit'] },
+      content: [{ type: 'text', text: 'Todo initialized' }],
+      details: {
+        op: 'init',
+        phases: [
+          {
+            name: 'Analysis',
+            tasks: [
+              { content: 'QC', status: 'in_progress' },
+              { content: 'DE', status: 'pending' },
+              { content: 'Audit', status: 'pending' }
+            ]
+          }
+        ]
+      },
+      isError: false
+    },
+    ctx
+  )
+  await handlers.get('turn_end')?.({}, ctx)
+
+  const cont1 = (await handlers.get('session_stop')?.(
+    {
+      messages: [dotStopMessage],
+      last_assistant_message: dotStopMessage,
+      stop_hook_active: false,
+      signal: new AbortController().signal
+    },
+    ctx
+  )) as { continue?: boolean; additionalContext?: string } | undefined
+  assert.equal(cont1?.continue, true)
+  assert.match(cont1?.additionalContext ?? '', /3 todo item\(s\) remain pending or in_progress/)
+  assert.match(cont1?.additionalContext ?? '', /QC; DE; Audit/)
+
+  // 2. Consecutive incomplete_todos continuation cap (2) prevents runaway loops on top of built-in TodoTracker
+  const second = (await handlers.get('session_stop')?.(
+    {
+      messages: [dotStopMessage],
+      last_assistant_message: dotStopMessage,
+      stop_hook_active: true,
+      signal: new AbortController().signal
+    },
+    ctx
+  )) as { continue?: boolean } | undefined
+  assert.equal(second?.continue, true)
+  const capped = await handlers.get('session_stop')?.(
+    {
+      messages: [dotStopMessage],
+      last_assistant_message: dotStopMessage,
+      stop_hook_active: true,
+      signal: new AbortController().signal
+    },
+    ctx
+  )
+  assert.equal(
+    capped,
+    undefined,
+    'must stop continuing after hitting MAX_INCOMPLETE_TODO_CONSECUTIVE_CONTINUATIONS'
+  )
+
+  // 3. Settling all todo items (completed / abandoned / blocked) allows clean stop
+  await handlers.get('before_agent_start')?.({ prompt: '完成并收尾', systemPrompt: [] }, ctx)
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('tool_result')?.(
+    {
+      toolCallId: 'todo-done',
+      toolName: 'todo',
+      input: { op: 'done' },
+      content: [{ type: 'text', text: 'All settled' }],
+      details: {
+        op: 'done',
+        phases: [
+          {
+            name: 'Analysis',
+            tasks: [
+              { content: 'QC', status: 'completed' },
+              { content: 'DE', status: 'abandoned' },
+              { content: 'Audit', status: 'blocked' }
+            ]
+          }
+        ]
+      },
+      isError: false
+    },
+    ctx
+  )
+  await handlers.get('turn_end')?.({}, ctx)
+  assert.equal(
+    await handlers.get('session_stop')?.(
+      {
+        messages: [dotStopMessage],
+        last_assistant_message: dotStopMessage,
+        stop_hook_active: false,
+        signal: new AbortController().signal
+      },
+      ctx
+    ),
+    undefined
+  )
+
+  // 4. Waiting on ask_user_question, plan review (propose_plan_steps / xd://propose), or background runs suppresses todo continuation
+  const suppressCases: Array<{
+    label: string
+    setup: () => Promise<void>
+  }> = [
+    {
+      label: 'ask_user_question paired with todo in same turn',
+      setup: async () => {
+        await handlers.get('tool_execution_start')?.(
+          { toolCallId: 'ask-1', toolName: 'ask_user_question', args: { question: 'Choose?' } },
+          ctx
+        )
+        await handlers.get('tool_execution_start')?.(
+          { toolCallId: 'todo-ask', toolName: 'todo', args: { op: 'start' } },
+          ctx
+        )
+      }
+    },
+    {
+      label: 'xd://propose markdown plan review',
+      setup: async () => {
+        await handlers.get('tool_execution_start')?.(
+          {
+            toolCallId: 'prop-1',
+            toolName: 'write',
+            args: { path: 'xd://propose', content: 'Analysis Plan' }
+          },
+          ctx
+        )
+      }
+    },
+    {
+      label: 'active background specialist run',
+      setup: async () => {
+        writeLeases.registerRun({
+          runId: 'bg-1',
+          agentName: 'Wrapper',
+          task: 'Run pipeline'
+        })
+      }
+    }
+  ]
+
+  for (const testCase of suppressCases) {
+    writeLeases.releaseRun('bg-1')
+    await handlers.get('before_agent_start')?.({ prompt: testCase.label, systemPrompt: [] }, ctx)
+    await handlers.get('turn_start')?.({}, ctx)
+    await handlers.get('tool_result')?.(
+      {
+        toolCallId: 'todo-open',
+        toolName: 'todo',
+        input: { op: 'init' },
+        content: [{ type: 'text', text: 'Todo initialized' }],
+        details: {
+          phases: [{ name: 'Work', tasks: [{ content: 'Step 1', status: 'pending' }] }]
+        },
+        isError: false
+      },
+      ctx
+    )
+    await testCase.setup()
+    await handlers.get('turn_end')?.({}, ctx)
+    const stopped = await handlers.get('session_stop')?.(
+      {
+        messages: [dotStopMessage],
+        last_assistant_message: dotStopMessage,
+        stop_hook_active: false,
+        signal: new AbortController().signal
+      },
+      ctx
+    )
+    assert.equal(stopped, undefined, `must not auto-continue when ${testCase.label}`)
+  }
+  writeLeases.releaseRun('bg-1')
+})
+
+test('execution harness preserves wait-tool stop across closing turn, clears after normal tool, honors plan mode and live async state, and caps todo continuations', async () => {
+  const writeLeases = new WriteLeaseStore()
+  let planModeActive = false
+  let pendingAsyncWork = false
+  const handlers = new Map<string, AnyHandler>()
+  createExecutionHarnessExtension({
+    writeLeases,
+    isPlanModeActive: () => planModeActive,
+    hasPendingAsyncWork: () => pendingAsyncWork
+  })({
+    on: (name: string, handler: AnyHandler) => handlers.set(name, handler),
+    getActiveTools: () => [
+      'bash',
+      'read',
+      'write',
+      'todo',
+      'ask_user_question',
+      'propose_plan_steps'
+    ]
+  } as never)
+  const ctx = { agent: { kind: 'main' as const } }
+  const closingMessage = {
+    role: 'assistant',
+    stopReason: 'stop',
+    content: [{ type: 'text', text: 'Plan approved. Handing off execution.' }]
+  }
+  const dotStopMessage = {
+    role: 'assistant',
+    stopReason: 'stop',
+    content: [{ type: 'text', text: '.' }]
+  }
+  const openTodoEvent = {
+    toolCallId: 'todo-adv-1',
+    toolName: 'todo',
+    input: { op: 'init' },
+    content: [{ type: 'text', text: 'Todo initialized' }],
+    details: {
+      phases: [{ name: 'Work', tasks: [{ content: 'Run DE', status: 'in_progress' }] }]
+    },
+    isError: false
+  }
+
+  // 1. Multi-turn wait-tool survival: Turn 1 calls propose_plan_steps; Turn 2 (text-only closing turn) must NOT trigger incomplete_todos
+  await handlers.get('before_agent_start')?.({ prompt: 'plan handoff', systemPrompt: [] }, ctx)
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('tool_execution_start')?.(
+    { toolCallId: 'todo-adv-1', toolName: 'todo', args: { op: 'init' } },
+    ctx
+  )
+  await handlers.get('tool_result')?.(openTodoEvent, ctx)
+  await handlers.get('tool_execution_start')?.(
+    { toolCallId: 'plan-1', toolName: 'propose_plan_steps', args: {} },
+    ctx
+  )
+  await handlers.get('turn_end')?.({}, ctx)
+  // Turn 2: text-only closing turn after tool returned
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('turn_end')?.({}, ctx)
+  assert.equal(
+    await handlers.get('session_stop')?.(
+      {
+        messages: [closingMessage],
+        last_assistant_message: closingMessage,
+        stop_hook_active: false,
+        signal: new AbortController().signal
+      },
+      ctx
+    ),
+    undefined,
+    'must not auto-continue on closing text turn after propose_plan_steps'
+  )
+
+  // 2. Normal foreground tool in Turn 3 clears the wait-tool state so a Turn 4 premature stop DOES continue
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('tool_execution_start')?.(
+    { toolCallId: 'read-1', toolName: 'read', args: { path: 'counts.csv' } },
+    ctx
+  )
+  await handlers.get('turn_end')?.({}, ctx)
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('turn_end')?.({}, ctx)
+  const resumedAfterNormalTool = (await handlers.get('session_stop')?.(
+    {
+      messages: [dotStopMessage],
+      last_assistant_message: dotStopMessage,
+      stop_hook_active: false,
+      signal: new AbortController().signal
+    },
+    ctx
+  )) as { continue?: boolean; additionalContext?: string } | undefined
+  assert.equal(resumedAfterNormalTool?.continue, true)
+  assert.match(resumedAfterNormalTool?.additionalContext ?? '', /1 todo item\(s\) remain/u)
+
+  // 3. Consecutive incomplete_todos cap: 2nd consecutive stop continues, 3rd stops cleanly
+  const secondStop = (await handlers.get('session_stop')?.(
+    {
+      messages: [dotStopMessage],
+      last_assistant_message: dotStopMessage,
+      stop_hook_active: true,
+      signal: new AbortController().signal
+    },
+    ctx
+  )) as { continue?: boolean } | undefined
+  assert.equal(secondStop?.continue, true)
+  const thirdStop = await handlers.get('session_stop')?.(
+    {
+      messages: [dotStopMessage],
+      last_assistant_message: dotStopMessage,
+      stop_hook_active: true,
+      signal: new AbortController().signal
+    },
+    ctx
+  )
+  assert.equal(thirdStop, undefined, 'must cap consecutive incomplete_todos continuations at 2')
+
+  // 4. Finished background job must NOT permanently disable incomplete_todos protection
+  await handlers.get('before_agent_start')?.({ prompt: 'bg then finish', systemPrompt: [] }, ctx)
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('tool_execution_start')?.(
+    { toolCallId: 'todo-adv-1', toolName: 'todo', args: { op: 'init' } },
+    ctx
+  )
+  await handlers.get('tool_result')?.(openTodoEvent, ctx)
+  pendingAsyncWork = true
+  await handlers.get('tool_execution_start')?.(
+    { toolCallId: 'bg-bash-1', toolName: 'bash', args: { command: 'sleep 1', async: true } },
+    ctx
+  )
+  await handlers.get('turn_end')?.({}, ctx)
+  // While async work is pending, stop is suppressed
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('turn_end')?.({}, ctx)
+  assert.equal(
+    await handlers.get('session_stop')?.(
+      {
+        messages: [dotStopMessage],
+        last_assistant_message: dotStopMessage,
+        stop_hook_active: false,
+        signal: new AbortController().signal
+      },
+      ctx
+    ),
+    undefined
+  )
+  // Once async work finishes and a normal tool runs, premature stop MUST recover
+  pendingAsyncWork = false
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('tool_execution_start')?.(
+    { toolCallId: 'read-2', toolName: 'read', args: { path: 'result.tsv' } },
+    ctx
+  )
+  await handlers.get('turn_end')?.({}, ctx)
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('turn_end')?.({}, ctx)
+  const recoveredAfterBgDone = (await handlers.get('session_stop')?.(
+    {
+      messages: [dotStopMessage],
+      last_assistant_message: dotStopMessage,
+      stop_hook_active: false,
+      signal: new AbortController().signal
+    },
+    ctx
+  )) as { continue?: boolean } | undefined
+  assert.equal(
+    recoveredAfterBgDone?.continue,
+    true,
+    'completed background job must not permanently disable incomplete_todos continuation'
+  )
+
+  // 5. Plan mode suppresses incomplete_todos continuation
+  planModeActive = true
+  assert.equal(
+    await handlers.get('session_stop')?.(
+      {
+        messages: [dotStopMessage],
+        last_assistant_message: dotStopMessage,
+        stop_hook_active: false,
+        signal: new AbortController().signal
+      },
+      ctx
+    ),
+    undefined,
+    'plan mode must suppress incomplete_todos continuation'
+  )
+})
+
+test('execution harness reads canonical getTodoPhases across prompts and UI edits, passes ctx to live callbacks, and falls back when undefined', async () => {
+  type FakeCtx = { agent: { id: string; kind: 'main' }; sessionTag: string }
+  type FakeSessionState = { planMode: boolean; pendingAsync: boolean; todoPhases: unknown }
+  const sessionStates = new Map<string, FakeSessionState>()
+  sessionStates.set('sess-a', {
+    planMode: false,
+    pendingAsync: false,
+    todoPhases: [
+      {
+        name: 'Research',
+        tasks: [
+          { content: 'Literature scan', status: 'completed' },
+          { content: 'Run sensitivity check', status: 'pending' }
+        ]
+      }
+    ]
+  })
+  sessionStates.set('sess-b', {
+    planMode: true,
+    pendingAsync: false,
+    todoPhases: [{ name: 'Plan', tasks: [{ content: 'Draft analysis plan', status: 'pending' }] }]
+  })
+
+  const stateFor = (ctx: unknown): FakeSessionState | undefined => {
+    const tag = (ctx as FakeCtx | undefined)?.sessionTag
+    return tag ? sessionStates.get(tag) : undefined
+  }
+
+  const handlers = new Map<string, AnyHandler>()
+  createExecutionHarnessExtension({
+    isPlanModeActive: (ctx) => stateFor(ctx)?.planMode === true,
+    hasPendingAsyncWork: (ctx) => stateFor(ctx)?.pendingAsync === true,
+    getTodoPhases: (ctx) => stateFor(ctx)?.todoPhases
+  })({
+    on: (name: string, handler: AnyHandler) => handlers.set(name, handler),
+    getActiveTools: () => ['bash', 'read', 'todo']
+  } as never)
+
+  const ctxA: FakeCtx = { agent: { id: 'main-a', kind: 'main' }, sessionTag: 'sess-a' }
+  const ctxB: FakeCtx = { agent: { id: 'main-b', kind: 'main' }, sessionTag: 'sess-b' }
+  const ctxUnknown: FakeCtx = { agent: { id: 'main-u', kind: 'main' }, sessionTag: 'missing' }
+  const dotStopMessage = {
+    role: 'assistant',
+    stopReason: 'stop',
+    content: [{ type: 'text', text: '.' }]
+  }
+
+  // 1. Cross-prompt continuity: new prompt starts without any `todo` tool call, yet canonical getTodoPhases still catches unfinished work
+  await handlers.get('before_agent_start')?.({ prompt: '继续上轮剩余分析', systemPrompt: [] }, ctxA)
+  const crossPromptResume = (await handlers.get('session_stop')?.(
+    {
+      messages: [dotStopMessage],
+      last_assistant_message: dotStopMessage,
+      stop_hook_active: false,
+      signal: new AbortController().signal
+    },
+    ctxA
+  )) as { continue?: boolean; additionalContext?: string } | undefined
+  assert.equal(crossPromptResume?.continue, true)
+  assert.match(crossPromptResume?.additionalContext ?? '', /Run sensitivity check/)
+
+  // 2. UI / external todo settlement overrides stale tool_result mirror so session stops cleanly
+  await handlers.get('before_agent_start')?.(
+    { prompt: 'UI 勾选完成后结束', systemPrompt: [] },
+    ctxA
+  )
+  await handlers.get('turn_start')?.({}, ctxA)
+  await handlers.get('tool_result')?.(
+    {
+      toolCallId: 'todo-stale',
+      toolName: 'todo',
+      input: { op: 'init' },
+      content: [{ type: 'text', text: 'Todo initialized' }],
+      details: {
+        phases: [
+          { name: 'Research', tasks: [{ content: 'Stale pending item', status: 'pending' }] }
+        ]
+      },
+      isError: false
+    },
+    ctxA
+  )
+  await handlers.get('turn_end')?.({}, ctxA)
+  sessionStates.get('sess-a')!.todoPhases = [
+    {
+      name: 'Research',
+      tasks: [
+        { content: 'Literature scan', status: 'completed' },
+        { content: 'Run sensitivity check', status: 'completed' }
+      ]
+    }
+  ]
+  assert.equal(
+    await handlers.get('session_stop')?.(
+      {
+        messages: [dotStopMessage],
+        last_assistant_message: dotStopMessage,
+        stop_hook_active: false,
+        signal: new AbortController().signal
+      },
+      ctxA
+    ),
+    undefined,
+    'canonical settled phases must override stale tool_result mirror'
+  )
+
+  // 3. ctx-routed planModeActive suppresses continuation for sess-b
+  await handlers.get('before_agent_start')?.({ prompt: 'RPC plan mode', systemPrompt: [] }, ctxB)
+  assert.equal(
+    await handlers.get('session_stop')?.(
+      {
+        messages: [dotStopMessage],
+        last_assistant_message: dotStopMessage,
+        stop_hook_active: false,
+        signal: new AbortController().signal
+      },
+      ctxB
+    ),
+    undefined,
+    'ctx-based isPlanModeActive must suppress incomplete_todos in RPC plan mode'
+  )
+
+  // 4. When getTodoPhases(ctx) returns undefined, tracker falls back to tool_result mirror
+  await handlers.get('before_agent_start')?.(
+    { prompt: 'fallback mirror', systemPrompt: [] },
+    ctxUnknown
+  )
+  await handlers.get('turn_start')?.({}, ctxUnknown)
+  await handlers.get('tool_result')?.(
+    {
+      toolCallId: 'todo-fb',
+      toolName: 'todo',
+      input: { op: 'init' },
+      content: [{ type: 'text', text: 'Todo initialized' }],
+      details: {
+        phases: [{ name: 'Fallback', tasks: [{ content: 'Mirror task', status: 'in_progress' }] }]
+      },
+      isError: false
+    },
+    ctxUnknown
+  )
+  await handlers.get('turn_end')?.({}, ctxUnknown)
+  const fallbackResume = (await handlers.get('session_stop')?.(
+    {
+      messages: [dotStopMessage],
+      last_assistant_message: dotStopMessage,
+      stop_hook_active: false,
+      signal: new AbortController().signal
+    },
+    ctxUnknown
+  )) as { continue?: boolean; additionalContext?: string } | undefined
+  assert.equal(fallbackResume?.continue, true)
+  assert.match(fallbackResume?.additionalContext ?? '', /Mirror task/)
+})

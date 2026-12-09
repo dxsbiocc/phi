@@ -82,6 +82,7 @@ export function inspectOrphanBackgroundRunsOnStop(
 }
 
 export const MAX_CONSECUTIVE_HARNESS_CONTINUATIONS = 3
+export const MAX_INCOMPLETE_TODO_CONSECUTIVE_CONTINUATIONS = 2
 export const MAX_PROMPT_HARNESS_CONTINUATIONS = 6
 export const MAX_CAPABILITY_NUDGES_PER_PROMPT = 2
 
@@ -106,6 +107,7 @@ const PHI_ENV_OR_GENERAL_TOOLS = new Set([
 const USER_WAIT_OR_REVIEW_TOOLS = new Set([
   'ask_user_question',
   'enter_plan_mode',
+  'propose',
   'propose_plan_steps',
   'propose_plan_markdown',
   'capability_install',
@@ -113,6 +115,8 @@ const USER_WAIT_OR_REVIEW_TOOLS = new Set([
   'env_request',
   'env_setup_wsl'
 ])
+
+const INCOMPLETE_TODO_STATUSES = new Set(['pending', 'in_progress'])
 
 const MANAGED_ENV_OR_CAPABILITY_TOOLS = ['capability_search', 'env_build', 'env_request'] as const
 
@@ -129,7 +133,7 @@ const AD_HOC_BASH_SCRIPT_RE =
   /\b(?:python\d*(?:\.\d+)?|Rscript|perl|ruby|curl|wget|aria2c)\b|<<['"]?EOF/u
 
 export type PrematureStopKind =
-  'unfinished_narration' | 'truncated_turn' | 'unbacked_background_claim'
+  'unfinished_narration' | 'truncated_turn' | 'unbacked_background_claim' | 'incomplete_todos'
 
 export type PrematureStopDecision =
   { continue: false } | { continue: true; kind: PrematureStopKind; additionalContext: string }
@@ -142,6 +146,9 @@ export interface PrematureStopInput {
   toolCallsInRun: number
   awaitingUserOrBackground: boolean
   backgroundJobStarted: boolean
+  planModeActive?: boolean
+  incompleteTodoCount?: number
+  incompleteTodoSamples?: readonly string[]
   consecutiveContinuations: number
   totalContinuations: number
   signalAborted: boolean
@@ -281,6 +288,37 @@ function shouldSkipPrematureStop(input: PrematureStopInput): boolean {
   )
 }
 
+export function extractIncompleteTodosFromToolResult(details: unknown): string[] | undefined {
+  if (!details || typeof details !== 'object') return undefined
+  const record = details as { phases?: unknown; todos?: unknown }
+  const collectFromTasks = (tasks: readonly unknown[]): string[] => {
+    const incomplete: string[] = []
+    for (const task of tasks) {
+      if (!task || typeof task !== 'object') continue
+      const item = task as { content?: unknown; status?: unknown }
+      const status = typeof item.status === 'string' ? item.status.trim() : ''
+      const content = typeof item.content === 'string' ? item.content.trim() : ''
+      if (content && INCOMPLETE_TODO_STATUSES.has(status)) {
+        incomplete.push(content)
+      }
+    }
+    return incomplete
+  }
+  if (Array.isArray(record.phases)) {
+    const incomplete: string[] = []
+    for (const phase of record.phases) {
+      if (!phase || typeof phase !== 'object') continue
+      const tasks = (phase as { tasks?: unknown }).tasks
+      if (Array.isArray(tasks)) incomplete.push(...collectFromTasks(tasks))
+    }
+    return incomplete
+  }
+  if (Array.isArray(record.todos)) {
+    return collectFromTasks(record.todos)
+  }
+  return undefined
+}
+
 export function inspectPrematureStop(input: PrematureStopInput): PrematureStopDecision {
   if (shouldSkipPrematureStop(input)) return { continue: false }
 
@@ -303,6 +341,26 @@ export function inspectPrematureStop(input: PrematureStopInput): PrematureStopDe
       additionalContext:
         '<phi_execution_harness>\n' +
         'Previous response ended empty. Continue and deliver the answer without repeating completed work.\n' +
+        '</phi_execution_harness>'
+    }
+  }
+
+  const incompleteTodoCount = input.incompleteTodoCount ?? 0
+  if (
+    incompleteTodoCount > 0 &&
+    !input.backgroundJobStarted &&
+    !input.planModeActive &&
+    input.consecutiveContinuations < MAX_INCOMPLETE_TODO_CONSECUTIVE_CONTINUATIONS
+  ) {
+    const samples = (input.incompleteTodoSamples ?? []).filter(Boolean).slice(0, 5)
+    const sampleSummary = samples.length > 0 ? `: ${samples.join('; ')}` : ''
+    return {
+      continue: true,
+      kind: 'incomplete_todos',
+      additionalContext:
+        '<phi_execution_harness>\n' +
+        `${incompleteTodoCount} todo item(s) remain pending or in_progress${sampleSummary}. ` +
+        'Do not end the turn while unfinished todo items remain. Execute the next pending/in_progress task directly via tools, update completed/dropped/blocked items with `todo`, or call `ask_user_question` if a missing user decision genuinely blocks progress.\n' +
         '</phi_execution_harness>'
     }
   }
