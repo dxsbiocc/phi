@@ -58,6 +58,7 @@ import { getPhiAgentDir } from '../../runtime-paths'
 import { remoteTransferHostKey } from '../../transfer'
 import type { RemoteHelperReadyMarkerIdentity } from '../../remote-helper-marker'
 import * as sharedAssets from './shared-assets'
+import { createRemoteLaunchHandshakeGuard, type RemoteLaunchHandshakeGuard } from './job-helpers'
 
 import { errorMessage } from '../../../../shared/errorCodes'
 /**
@@ -144,6 +145,8 @@ export interface StartRemoteOptions extends CommonOptions {
   /** Overrides the wrapper's own cpus/memory/time for every process of this run. */
   resources?: WrapperRunResources
   readOnlyBindMounts?: readonly string[]
+  /** Bounds only the pre-watch launch handshake, never watch(). */
+  launchTimeoutMs?: number
 }
 
 export interface AttachRemoteOptions extends CommonOptions {
@@ -164,14 +167,11 @@ const failure = (output: string, extra: Partial<WrapperRunResult> = {}): Wrapper
 })
 
 /** A failure result whose reason also goes to the run log, where `wrapper_status` shows it. */
-function reported(
+const reported = (
   options: CommonOptions,
   output: string,
   extra: Partial<WrapperRunResult> = {}
-): WrapperRunResult {
-  options.onOutput?.(`${output}\n`)
-  return failure(output, extra)
-}
+): WrapperRunResult => (options.onOutput?.(`${output}\n`), failure(output, extra))
 
 class Control {
   cancelled = false
@@ -180,7 +180,6 @@ class Control {
   private wake: (() => void) | undefined
   /** Set once the run is launched; called when cancel is requested. */
   onCancel: (() => void) | undefined
-
   cancel(): void {
     if (this.cancelled) return
     this.cancelled = true
@@ -188,16 +187,19 @@ class Control {
     this.onCancel?.()
     this.wake?.()
   }
-
+  abort(): void {
+    this.abortController.abort()
+  }
   detach(): void {
     this.detached = true
     this.wake?.()
   }
-
   get stopped(): boolean {
     return this.cancelled || this.detached
   }
-
+  get signal(): AbortSignal {
+    return this.abortController.signal
+  }
   /** Waits `ms`, or less if cancel/detach arrives. */
   async pause(ms: number): Promise<void> {
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -211,29 +213,23 @@ class Control {
       this.wake = undefined
     }
   }
-
-  get signal(): AbortSignal {
-    return this.abortController.signal
-  }
 }
 
-function transferContext(target: RemoteTarget): Readonly<{
+const transferContext = (
+  target: RemoteTarget
+): Readonly<{
   hostKey: string
   workspaceId: string
   helperIdentity?: RemoteHelperReadyMarkerIdentity
-}> {
+}> => {
   const agentDir = target.agentDir ?? getPhiAgentDir()
   const profile =
     readCapabilityProfile(
-      {
-        hostAlias: target.connection.host,
-        projectRoot: target.workspaceRoot
-      },
+      { hostAlias: target.connection.host, projectRoot: target.workspaceRoot },
       { agentDir }
     ) ?? readLatestCapabilityProfileForHost(target.connection.host, { agentDir })
-  const hostKey = remoteTransferHostKey(target.connection.host)
   return {
-    hostKey,
+    hostKey: remoteTransferHostKey(target.connection.host),
     workspaceId: createHash('sha256').update(target.workspaceRoot).digest('hex'),
     ...(profile?.helperStatus?.state === 'available' && profile.helperReadyMarker
       ? { helperIdentity: profile.helperReadyMarker }
@@ -241,53 +237,46 @@ function transferContext(target: RemoteTarget): Readonly<{
   }
 }
 
-function toProcess(control: Control, done: Promise<WrapperRunResult>): WrapperProcess {
-  return {
-    pid: undefined,
-    done,
-    cancel: () => control.cancel(),
-    detach: () => control.detach()
-  }
-}
+const toProcess = (control: Control, done: Promise<WrapperRunResult>): WrapperProcess => ({
+  pid: undefined,
+  done,
+  cancel: () => control.cancel(),
+  detach: () => control.detach()
+})
 
-function componentRelPath(entry: WrapperCompositionEntry, wrappersRoot: string): string {
-  return relative(wrappersRoot, entry.componentDir).split(sep).join('/')
-}
+const componentRelPath = (entry: WrapperCompositionEntry, wrappersRoot: string): string =>
+  relative(wrappersRoot, entry.componentDir).split(sep).join('/')
 
 /** Makes `outdir` a remote path; see `resolveRemoteOutDir`. */
-function resolveRemoteParams(
+const resolveRemoteParams = (
   entry: WrapperCompositionEntry,
   params: Record<string, unknown>,
   layout: Pick<RemoteRunLayout, 'runDir'>
-): Record<string, unknown> {
-  if (entry.manifest.params.outdir?.kind !== 'output') return { ...params }
-  return { ...params, outdir: resolveRemoteOutDir(params.outdir, layout.runDir) }
-}
+): Record<string, unknown> =>
+  entry.manifest.params.outdir?.kind !== 'output'
+    ? { ...params }
+    : { ...params, outdir: resolveRemoteOutDir(params.outdir, layout.runDir) }
 
 const LAUNCH_META_FILE = 'launch-meta.json'
+const launchKind = (target: RemoteTarget): RemoteLaunchKind =>
+  target.hpc?.controller === 'sbatch' ? 'sbatch' : 'detached'
 
-function launchKind(target: RemoteTarget): RemoteLaunchKind {
-  return target.hpc?.controller === 'sbatch' ? 'sbatch' : 'detached'
-}
-
-function snapshotForObservation(
+const snapshotForObservation = (
   runId: string,
   remoteRunDir: string,
   meta: RemoteLaunchMeta,
   observation: Extract<RemoteLaunchObservation, { kind: 'started' }>
-): RemoteJobSnapshot {
-  return {
-    runId,
-    remoteRunDir,
-    pid: observation.pid,
-    ...(observation.jobId ? { jobId: observation.jobId } : {}),
-    params: meta.params,
-    componentDir: meta.componentDir,
-    logOffset: 0,
-    launchKind: meta.launchKind,
-    profile: meta.profile
-  }
-}
+): RemoteJobSnapshot => ({
+  runId,
+  remoteRunDir,
+  pid: observation.pid,
+  ...(observation.jobId ? { jobId: observation.jobId } : {}),
+  params: meta.params,
+  componentDir: meta.componentDir,
+  logOffset: 0,
+  launchKind: meta.launchKind,
+  profile: meta.profile
+})
 
 async function readMatchingLaunchMeta(
   session: RemoteSshSession,
@@ -688,54 +677,56 @@ async function stageImagesForRun(
       )
     }
   } catch (error) {
+    if (control.signal.aborted) return
     const reason = errorMessage(error)
     options.onOutput?.(`警告：检查镜像缓存 ${cacheDir} 失败（${reason}），将直接启动运行。\n`)
   }
 }
 
 /** Launches the run remotely: connect, ship the bundle, check inputs, write files, start detached. */
-async function launch(options: StartRemoteOptions, control: Control): Promise<WrapperRunResult> {
+async function launch(
+  options: StartRemoteOptions,
+  control: Control,
+  handshake: RemoteLaunchHandshakeGuard,
+  onSession: (session: RemoteSshSession) => void
+): Promise<WrapperRunResult> {
   const { entry, target } = options
   const connect = target.connectImpl ?? connectRemoteSshSession
   let session = await connect(target.connection)
+  onSession(session)
+  if (handshake.timedOut) return (await session.close().catch(() => undefined), failure(''))
   const remoteRunDir = `${target.workspaceRoot.replace(/\/+$/, '')}/wrappers/runs/${options.runId}`
   const kind = launchKind(target)
   const expectedParams = resolveRemoteParams(entry, options.params, { runDir: remoteRunDir })
   let componentDir = ''
-  const unknown = (reason: string): WrapperRunResult => {
-    options.onSnapshot?.({
-      runId: options.runId,
-      remoteRunDir,
-      pid: undefined,
-      params: expectedParams,
-      componentDir,
-      logOffset: 0,
-      launchUnknown: true,
-      launchKind: kind,
-      profile: options.profile
-    })
-    return reported(
-      options,
-      `远程运行 ${options.runId} 的启动结果未知：${reason}。已保留远程目录，请勿重复提交。`,
-      { lost: true }
-    )
-  }
-  const rejected = (reason: string): WrapperRunResult => {
-    options.onSnapshot?.({
-      runId: options.runId,
-      remoteRunDir,
-      pid: undefined,
-      params: expectedParams,
-      componentDir,
-      logOffset: 0,
-      launchKind: kind,
-      profile: options.profile
-    })
-    return reported(options, reason)
-  }
+  const baseSnapshot = (extra: Partial<RemoteJobSnapshot> = {}): RemoteJobSnapshot => ({
+    runId: options.runId,
+    remoteRunDir,
+    pid: undefined,
+    params: expectedParams,
+    componentDir,
+    logOffset: 0,
+    launchKind: kind,
+    profile: options.profile,
+    ...extra
+  })
+  const unknown = (reason: string): WrapperRunResult =>
+    handshake.timedOut
+      ? failure('')
+      : (options.onSnapshot?.(baseSnapshot({ launchUnknown: true })),
+        reported(
+          options,
+          `远程运行 ${options.runId} 的启动结果未知：${reason}。已保留远程目录，请勿重复提交。`,
+          { lost: true }
+        ))
+  const rejected = (reason: string): WrapperRunResult =>
+    handshake.timedOut
+      ? failure('')
+      : (options.onSnapshot?.(baseSnapshot()), reported(options, reason))
   const handleObserved = async (
     observation: RemoteLaunchObservation
   ): Promise<WrapperRunResult | undefined> => {
+    if (handshake.timedOut) return failure('')
     if (observation.kind === 'unclaimed') return undefined
     if (observation.kind === 'rejected') return rejected(observation.reason)
     if (observation.kind === 'unknown') return unknown(observation.reason)
@@ -748,20 +739,25 @@ async function launch(options: StartRemoteOptions, control: Control): Promise<Wr
       expectedParams,
       kind
     )
+    if (handshake.timedOut) return failure('')
     if (!meta) return unknown('已找到远端回执，但启动参数记录缺失或不一致')
     const snapshot = snapshotForObservation(options.runId, remoteRunDir, meta, observation)
     options.onSnapshot?.(snapshot)
+    handshake.complete()
     return watch(
       { entry, target, options, control, snapshot, layout: { runDir: remoteRunDir } },
       session
     )
   }
   const recover = async (error: unknown): Promise<WrapperRunResult> => {
+    if (handshake.timedOut) return failure('')
     const reason = errorMessage(error)
     try {
       const fresh = await connect(target.connection)
+      onSession(fresh)
       await session.close().catch(() => undefined)
       session = fresh
+      if (handshake.timedOut) return failure('')
       const observation = await observeRemoteLaunch(session, remoteRunDir, options.runId, kind)
       return (await handleObserved(observation)) ?? unknown(`连接恢复后未找到启动回执：${reason}`)
     } catch {
@@ -769,6 +765,7 @@ async function launch(options: StartRemoteOptions, control: Control): Promise<Wr
     }
   }
   try {
+    if (handshake.timedOut) return failure('')
     if (control.cancelled) return failure('', { cancelled: true })
     const sharedPrep = await sharedAssets.prepareRemoteLaunchSharedAssets({
       session,
@@ -827,24 +824,16 @@ async function launch(options: StartRemoteOptions, control: Control): Promise<Wr
       )
     }
     await stageImagesForRun(session, options, control)
+    if (handshake.timedOut) return failure('')
     if (control.cancelled) return failure('', { cancelled: true })
-    options.onSnapshot?.({
-      runId: options.runId,
-      remoteRunDir: layout.runDir,
-      pid: undefined,
-      params,
-      componentDir,
-      logOffset: 0,
-      launchUnknown: true,
-      launchKind: kind,
-      profile: options.profile
-    })
+    options.onSnapshot?.(baseSnapshot({ remoteRunDir: layout.runDir, params, launchUnknown: true }))
     let claimed: boolean
     try {
       claimed = await claimRemoteLaunch(session, layout.runDir, options.runId)
     } catch (error) {
       return recover(error)
     }
+    if (handshake.timedOut) return failure('')
     if (!claimed) {
       const existing = await handleObserved(
         await observeRemoteLaunch(session, layout.runDir, options.runId, kind)
@@ -860,6 +849,7 @@ async function launch(options: StartRemoteOptions, control: Control): Promise<Wr
       launchKind: kind
     }
     const cancelledBeforeStart = new Error('Wrapper job cancelled before controller launch')
+    const timedOutBeforeStart = new Error('Wrapper job timed out before controller launch')
     let started: { pid?: number; jobId?: string; note?: string }
     try {
       await session.mkdirp(joinRemote(layout.runDir, 'logs'))
@@ -890,26 +880,25 @@ async function launch(options: StartRemoteOptions, control: Control): Promise<Wr
         hpc: target.hpc,
         beforeStart: () => {
           if (control.cancelled) throw cancelledBeforeStart
+          if (handshake.timedOut) throw timedOutBeforeStart
         }
       })
     } catch (error) {
       if (error === cancelledBeforeStart) return failure('', { cancelled: true })
+      if (error === timedOutBeforeStart || handshake.timedOut) return failure('')
       if (error instanceof RemoteLaunchRejectedError) return rejected(error.message)
       return recover(error)
     }
     if (started.note) options.onOutput?.(`${started.note}\n`)
-    const snapshot: RemoteJobSnapshot = {
-      runId: options.runId,
+    const snapshot = baseSnapshot({
       remoteRunDir: layout.runDir,
       pid: started.pid,
       ...(started.jobId !== undefined ? { jobId: started.jobId } : {}),
-      params,
-      componentDir,
-      logOffset: 0,
-      launchKind: kind,
-      profile: options.profile
-    }
+      params
+    })
+    if (handshake.timedOut) return failure('')
     options.onSnapshot?.(snapshot)
+    handshake.complete()
     return await watch(
       { entry, target, options, control, snapshot, layout, remoteSharedAssetPlan },
       session
@@ -921,11 +910,19 @@ async function launch(options: StartRemoteOptions, control: Control): Promise<Wr
 
 export function startRemoteWrapperComposition(options: StartRemoteOptions): WrapperProcess {
   const control = new Control()
-  const done = launch(options, control).catch((error: unknown) =>
-    control.cancelled
-      ? failure('', { cancelled: true })
-      : reported(options, `Remote run could not be started: ${errorMessage(error)}`)
-  )
+  let activeSession: RemoteSshSession | undefined
+  const handshake = createRemoteLaunchHandshakeGuard(options.launchTimeoutMs, () => {
+    control.abort()
+    void activeSession?.close().catch(() => undefined)
+  })
+  const done = handshake
+    .race(launch(options, control, handshake, (s) => void (activeSession = s)))
+    .finally(() => handshake.dispose())
+    .catch((error: unknown) =>
+      control.cancelled
+        ? failure('', { cancelled: true })
+        : reported(options, `Remote run could not be started: ${errorMessage(error)}`)
+    )
   return toProcess(control, done)
 }
 

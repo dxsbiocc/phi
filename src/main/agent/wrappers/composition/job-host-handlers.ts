@@ -11,6 +11,7 @@ import {
   type ScopedWrapperJobClient,
   type WrapperJobCancelScopeResult
 } from './job-host-client'
+import { isAbortError, markPreCommitAbortError } from './job-helpers'
 import type { WrapperCompositionDiscoveryOptions } from './discovery'
 import { inspectWrapperCompositionCatalog, searchWrapperCompositionCatalog } from './tools'
 import { parseWrapperWorkflow } from './workflow-identity'
@@ -108,6 +109,32 @@ function validatedScopeFor(options: WrapperHostHandlerOptions): WrapperScopeReso
   }
 }
 
+function isScopeOrContextAborted(
+  scope: WrapperJobHostScope | undefined,
+  context: PhiHostRequestContext | undefined
+): boolean {
+  return Boolean(scope?.signal?.aborted || context?.signal?.aborted)
+}
+
+function resolveStartScope(
+  options: WrapperHostHandlerOptions,
+  context: PhiHostRequestContext | undefined
+): WrapperJobHostScope | undefined {
+  let scope: WrapperJobHostScope | undefined
+  try {
+    scope = options.scopeFor?.(context)
+    scope?.signal?.throwIfAborted()
+    context?.signal?.throwIfAborted()
+  } catch (error) {
+    if (isScopeOrContextAborted(scope, context) || isAbortError(error)) {
+      throw markPreCommitAbortError(error)
+    }
+    throw error
+  }
+  scope?.assertCurrent?.()
+  return scope
+}
+
 function catalogHostHandlers(
   scopeFor: ReturnType<typeof validatedScopeFor>,
   options: WrapperHostHandlerOptions
@@ -142,6 +169,13 @@ function readOptionalAgentRunId(params: unknown): string | undefined {
   if (params.agentRunId === undefined) return undefined
   const value = requireBoundedString(params, 'agentRunId', 512).trim()
   if (!value) throw new Error('Invalid required parameter: agentRunId')
+  return value
+}
+
+function readOptionalRequestId(params: unknown): string | undefined {
+  if (!isRecord(params) || params.requestId === undefined) return undefined
+  const value = requireBoundedString(params, 'requestId', 512).trim()
+  if (!value) throw new Error('Invalid required parameter: requestId')
   return value
 }
 
@@ -197,7 +231,7 @@ export function wrapperJobHostHandlers(
     ...catalogHostHandlers(scopeFor, options),
     ...resourceHandlers,
     [WRAPPER_JOB_HOST_METHODS.start]: (params, context) => {
-      const scope = scopeFor(context)
+      const scope = resolveStartScope(options, context)
       if (scope?.executionHost === 'ssh' && isRecord(params) && params.target === 'local')
         throw new Error('An SSH project cannot run a wrapper on the desktop')
       const overrides = isRecord(params) && isRecord(params.overrides) ? params.overrides : {}
@@ -207,6 +241,7 @@ export function wrapperJobHostHandlers(
         typeof context?.agentRunId === 'string' && context.agentRunId.trim()
           ? context.agentRunId.trim()
           : undefined
+      const requestId = readOptionalRequestId(params)
       const workflowInput = isRecord(params) ? params.workflow : undefined
       const workflow = workflowInput === undefined ? undefined : parseWrapperWorkflow(workflowInput)
       if (workflowInput !== undefined && !workflow)
@@ -223,6 +258,7 @@ export function wrapperJobHostHandlers(
             : {}),
           ...(typeof origin === 'string' && origin ? { originSessionId: origin } : {}),
           ...(originAgentRunId ? { originAgentRunId } : {}),
+          ...(requestId ? { requestId } : {}),
           ...(isRecord(params) && params.continueWhenDone === false
             ? { continueWhenDone: false }
             : {}),

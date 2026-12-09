@@ -4,18 +4,15 @@ import { join } from 'node:path'
 import type { Project } from '../../projects'
 import { getPhiAgentDir } from '../../runtime-paths'
 import { wrapperTreeDir } from '../../packages/wrapper-tree'
-import { resolveCompositionInputParams } from '../path-mapping'
 import type { ResolvedRemoteTarget } from '../remote-connection-resolver'
 import { chooseWrapperTarget, type WrapperTargetDoctorSnapshot } from '../target-policy'
 import { captureLocalRuntimeProvenance } from '../runtime-provenance'
-import { raceWithAbort } from '../../host-requests/missing-tool-prompt'
 import * as wrapperStore from '../store'
 import type { WrapperRun } from '../types'
 import * as jobHelpers from './job-helpers'
 import {
   findWrapperCompositionEntry,
   readWrapperCompositionDag,
-  wrapperRunDefaults,
   type WrapperCompositionDiscoveryOptions,
   type WrapperCompositionEntry
 } from './discovery'
@@ -41,7 +38,8 @@ import {
 import type {
   ScopedWrapperJobClient,
   WrapperJobCancelScopeInput,
-  WrapperJobCancelScopeResult
+  WrapperJobCancelScopeResult,
+  WrapperJobStartInput
 } from './job-host-client'
 import { countDagProcesses, createProgressTracker, type ProgressTracker } from './progress'
 import {
@@ -51,13 +49,9 @@ import {
 } from './remote-job'
 import * as runRecord from './run-record'
 import * as storedStatus from './stored-job-status'
-import {
-  findFailedOutputAssertions,
-  findMissingPrimaryOutputs,
-  validateWrapperParams
-} from './validate'
+import { findFailedOutputAssertions, findMissingPrimaryOutputs } from './validate'
 import { parseWrapperWorkflow } from './workflow-identity'
-import { declaresResearchQc, localResearchOutcome, researchQcLaunchBlock } from './research-qc'
+import { declaresResearchQc, localResearchOutcome } from './research-qc'
 import * as sharedAssets from './shared-assets'
 import { buildResourceHostContext, type ResourceHostContext } from '../../resources/resource-host'
 import { isResearchQcGated } from '../../../../shared/wrapperResearchQcTypes'
@@ -121,6 +115,9 @@ export interface WrapperJobManagerOptions {
     'profile' | 'runtimeSessionId' | 'wrapperId' | 'signal'
   >
   captureRuntimeProvenance?: typeof captureLocalRuntimeProvenance
+  machinePhaseTimeouts?: jobHelpers.WrapperMachinePhaseTimeouts
+  precheckSharedAssets?: typeof sharedAssets.precheckSharedAssetsForJobStart
+  startRemoteComposition?: jobHelpers.StartRemoteCompositionFn
 }
 
 interface LiveJob {
@@ -142,6 +139,7 @@ interface LiveJob {
 
 export class WrapperJobManager implements ScopedWrapperJobClient {
   private readonly live = new Map<string, LiveJob>()
+  private readonly submissionLedger = new jobHelpers.WrapperJobSubmissionLedger()
   private readonly reported = new Set<string>()
   private readonly listeners = new Set<(runId: string) => void>()
   private readonly finishListeners = new Set<(run: WrapperRun, status: WrapperJobStatus) => void>()
@@ -159,6 +157,9 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
   private readonly progressThrottleMs: number
   private readonly nextflowLaunch: WrapperJobManagerOptions['nextflowLaunch']
   private readonly captureRuntimeProvenance: typeof captureLocalRuntimeProvenance
+  private readonly machinePhaseTimeouts: jobHelpers.ResolvedWrapperMachinePhaseTimeouts
+  private readonly precheckSharedAssets: typeof sharedAssets.precheckSharedAssetsForJobStart
+  private readonly startRemoteComposition: jobHelpers.StartRemoteCompositionFn
 
   constructor(options: WrapperJobManagerOptions = {}) {
     this.agentDir = options.agentDir ?? getPhiAgentDir
@@ -176,6 +177,10 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
     this.nextflowLaunch = options.nextflowLaunch
     this.captureRuntimeProvenance =
       options.captureRuntimeProvenance ?? captureLocalRuntimeProvenance
+    this.machinePhaseTimeouts = jobHelpers.resolveMachinePhaseTimeouts(options.machinePhaseTimeouts)
+    this.precheckSharedAssets =
+      options.precheckSharedAssets ?? sharedAssets.precheckSharedAssetsForJobStart
+    this.startRemoteComposition = options.startRemoteComposition ?? startRemoteWrapperComposition
   }
 
   onChange(listener: (runId: string) => void): () => void {
@@ -235,21 +240,57 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
     return buildResourceHostContext(base, this.resolveProjectForRun, this.resolveRemote)
   }
 
-  async start(
-    input: {
-      id: string
-      overrides: Record<string, unknown>
-      profile?: string
-      target?: 'local' | 'remote'
-      originSessionId?: string
-      originAgentRunId?: string
-      workflow?: WrapperRun['workflow']
-      continueWhenDone?: boolean
-      resources?: unknown
-    },
-    control?: WrapperJobControl
+  private reconcileSubmissionClaim(
+    claim: jobHelpers.WrapperJobSubmissionClaim | undefined,
+    requestId: string | undefined
+  ): StartJobResult | undefined {
+    if (!claim || claim.kind === 'acquired') return undefined
+    if (claim.kind === 'in_flight') throw new jobHelpers.DuplicateWrapperJobRequestError(requestId!)
+    if (claim.kind === 'failed') return { ok: false, error: claim.error }
+    const status = this.statusSync(claim.runId)
+    return status
+      ? { ok: true, status }
+      : { ok: false, error: `Wrapper run ${claim.runId} is no longer available.` }
+  }
+
+  private settleSubmissionResult(
+    claim: jobHelpers.WrapperJobSubmissionClaim | undefined,
+    result: StartJobResult,
+    committed: boolean
+  ): void {
+    if (claim?.kind !== 'acquired') return
+    if (result.ok) this.submissionLedger.markCommitted(claim.key, claim.token, result.status.runId)
+    else if (committed) this.submissionLedger.markFailed(claim.key, claim.token, result.error)
+    else this.submissionLedger.releasePreCommit(claim.key, claim.token)
+  }
+
+  async start(input: WrapperJobStartInput, control?: WrapperJobControl): Promise<StartJobResult> {
+    jobHelpers.assertPreCommitJobControlActive(control)
+    const requestId = jobHelpers.normalizeWrapperRequestId(input.requestId)
+    const claim = requestId
+      ? this.submissionLedger.claim(input.originSessionId, requestId)
+      : undefined
+    const replayed = this.reconcileSubmissionClaim(claim, requestId)
+    if (replayed) return replayed
+    const acquired = claim?.kind === 'acquired' ? claim : undefined
+    let committed = false
+    try {
+      const result = await this.startRun(input, control, () => void (committed = true))
+      this.settleSubmissionResult(acquired, result, committed)
+      return result
+    } catch (error) {
+      this.settleSubmissionResult(acquired, { ok: false, error: errorMessage(error) }, committed)
+      if (!committed && (control?.signal?.aborted || jobHelpers.isAbortError(error)))
+        throw jobHelpers.markPreCommitAbortError(error)
+      throw error
+    }
+  }
+
+  private async startRun(
+    input: WrapperJobStartInput,
+    control: WrapperJobControl | undefined,
+    onCommitPoint?: () => void
   ): Promise<StartJobResult> {
-    jobHelpers.assertJobControlActive(control)
     const { id, overrides } = input
     const requestedWorkflow =
       input.workflow === undefined ? undefined : parseWrapperWorkflow(input.workflow)
@@ -338,33 +379,16 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
       hostProfileId: resolved?.hostProfileId,
       agentDir
     })
-    const defaults = wrapperRunDefaults(entry)
-    const mapping =
-      resolved && project?.location.kind === 'local'
-        ? project.remoteConnections?.find((connection) => connection.id === resolved.connectionId)
-            ?.inputPathMapping
-        : undefined
-    const mapped = resolveCompositionInputParams(
-      entry.manifest,
-      { ...defaults, ...overrides },
-      { remote, projectLocation: project?.location, mapping, sharedReadRoots }
-    )
-    if (mapped.errors.length > 0) {
-      return {
-        ok: false,
-        error: `Invalid input paths for ${id}:\n${mapped.errors.map((error) => `- ${error}`).join('\n')}`
-      }
-    }
-    // Input paths on a remote run live on the cluster; a local existence check would be wrong.
-    const errors = validateWrapperParams(entry.manifest, {}, mapped.params, entry.componentDir, {
-      checkInputPaths: !remote
+    const validated = jobHelpers.resolveAndValidateWrapperParams({
+      id,
+      entry,
+      overrides,
+      remote,
+      project,
+      resolved,
+      sharedReadRoots
     })
-    if (errors.length > 0) {
-      return {
-        ok: false,
-        error: `Invalid parameters for ${id}:\n${errors.map((error) => `- ${error}`).join('\n')}`
-      }
-    }
+    if (!validated.ok) return validated
     const limit = remote ? this.maxRemoteConcurrent : this.maxConcurrent
     const running = [...this.live.values()].filter((job) => job.remote === remote).length
     if (running >= limit) {
@@ -373,11 +397,11 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
         error: `Too many ${remote ? 'remote ' : ''}wrapper runs are already running (limit ${limit}). Wait for one to finish or cancel it first.`
       }
     }
-    const params = mapped.params
+    const { params, inputs: inputReferences } = validated
     const baseRunInput = {
       entry,
       params,
-      inputReferences: mapped.inputs,
+      inputReferences,
       environmentWarnings,
       profile,
       targetReason,
@@ -388,16 +412,23 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
       ...(resources ? { resources } : {}),
       agentDir
     }
-    const precheck = await sharedAssets.precheckSharedAssetsForJobStart({
+    const precheck = await jobHelpers.runSharedAssetPrecheckWithTimeout({
+      precheck: this.precheckSharedAssets,
       baseRunInput,
       resolved,
-      control
+      control,
+      timeoutMs: this.machinePhaseTimeouts.precheckMs
     })
     if (precheck.action === 'blocked') return { ok: false, error: precheck.error }
     if (precheck.action === 'reused') {
+      const reusedStatus = storedStatus.readStoredJobStatus(precheck.runId, agentDir)
+      if (!reusedStatus) {
+        return { ok: false, error: `Wrapper run ${precheck.runId} is no longer available.` }
+      }
+      onCommitPoint?.()
       this.emit(precheck.runId)
       this.emitFinish(precheck.runId)
-      return { ok: true, status: storedStatus.readStoredJobStatus(precheck.runId, agentDir)! }
+      return { ok: true, status: reusedStatus }
     }
     const localSharedAssetPlan = precheck.localPlan
     // Remote runs keep the remote host's nextflow.
@@ -420,49 +451,26 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
       }
     }
 
-    let localRuntimeProvenance:
-      Awaited<ReturnType<typeof captureLocalRuntimeProvenance>> | undefined
-    if (launch) {
-      try {
-        localRuntimeProvenance = await raceWithAbort(
-          this.captureRuntimeProvenance({
-            launch,
-            profile,
-            wrapperMainNf: join(entry.wrapperDir, 'main.nf')
-          }),
-          control?.signal
-        )
-      } catch (error) {
-        if (control?.signal?.aborted) throw error
-        // Runtime provenance is best-effort and must never block execution.
-      }
-    }
+    const localRuntimeProvenance = launch
+      ? await jobHelpers.captureRuntimeProvenanceWithTimeout({
+          capture: this.captureRuntimeProvenance,
+          launch,
+          profile,
+          wrapperMainNf: join(entry.wrapperDir, 'main.nf'),
+          timeoutMs: this.machinePhaseTimeouts.provenanceMs,
+          parentSignal: control?.signal
+        })
+      : undefined
 
     // Last synchronous gate before accepting and persisting an independent background job.
     jobHelpers.assertJobControlActive(control)
     if (!resolved) {
-      try {
-        const live = [...this.live.values()]
-          .filter((job) => !job.remote)
-          .map(({ entry: e, params: p }) => ({
-            manifest: e.manifest,
-            params: p,
-            componentDir: e.componentDir
-          }))
-        const block = researchQcLaunchBlock({
-          manifest: entry.manifest,
-          params,
-          componentDir: entry.componentDir,
-          live
-        })
-        if (block) return { ok: false, error: block }
-      } catch {
-        return {
-          ok: false,
-          error:
-            'Unable to verify the local research output destination. Choose a fresh output directory.'
-        }
-      }
+      const block = jobHelpers.checkLocalResearchQcLaunchBlock({
+        entry,
+        params,
+        liveLocalJobs: [...this.live.values()].filter((job) => !job.remote)
+      })
+      if (block) return { ok: false, error: block }
     }
     let run: WrapperRun
     try {
@@ -475,6 +483,7 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
     } catch (error) {
       return { ok: false, error: `Could not record the run: ${errorMessage(error)}` }
     }
+    onCommitPoint?.()
 
     if (localRuntimeProvenance) {
       try {
@@ -490,8 +499,9 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
     })
 
     const jobRef: { current?: LiveJob } = {}
+    let launchFailed = false
     const onOutput = (chunk: string): void => {
-      if (jobRef.current?.finalized) return
+      if (launchFailed || jobRef.current?.finalized) return
       appendFileSync(logPath, chunk)
       tracker.push(chunk)
       if (jobRef.current) this.persistProgress(jobRef.current)
@@ -502,23 +512,28 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
     let proc: WrapperProcess
     try {
       proc = resolved
-        ? startRemoteWrapperComposition({
-            runId: run.runId,
-            entry,
-            params,
-            inputReferences: mapped.inputs,
-            profile,
-            target: resolved.target,
-            wrappersRoot: this.wrappersRoot(),
-            hostProfileId: resolved.hostProfileId,
-            agentDir,
-            ...(sharedReadRoots.length > 0 ? { readOnlyBindMounts: sharedReadRoots } : {}),
-            ...(resources ? { resources } : {}),
-            onOutput,
-            onSnapshot: (snapshot) => {
-              if (!jobRef.current?.finalized) this.saveSnapshot(run.runId, snapshot)
-            },
-            killGraceMs: this.killGraceMs
+        ? await jobHelpers.startRemoteCompositionWithTimeout({
+            start: this.startRemoteComposition,
+            timeoutMs: this.machinePhaseTimeouts.submitMs,
+            options: {
+              runId: run.runId,
+              entry,
+              params,
+              inputReferences,
+              profile,
+              target: resolved.target,
+              wrappersRoot: this.wrappersRoot(),
+              hostProfileId: resolved.hostProfileId,
+              agentDir,
+              ...(sharedReadRoots.length > 0 ? { readOnlyBindMounts: sharedReadRoots } : {}),
+              ...(resources ? { resources } : {}),
+              onOutput,
+              onSnapshot: (snapshot) => {
+                if (!launchFailed && !jobRef.current?.finalized)
+                  this.saveSnapshot(run.runId, snapshot)
+              },
+              killGraceMs: this.killGraceMs
+            }
           })
         : startWrapperComposition(entry.wrapperDir, params, profile as WrapperExecutionProfile, {
             launch: jobHelpers.requireLaunch(launch),
@@ -528,6 +543,7 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
             ...(resources ? { resources } : {})
           })
     } catch (error) {
+      launchFailed = true
       const output = errorMessage(error)
       runRecord.finishCompositionRun({
         run,

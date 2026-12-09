@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto'
+
 import type { PhiTool, PhiToolResult } from '../../engine/types'
 
 import {
@@ -8,10 +10,17 @@ import {
 } from './discovery'
 import { WRAPPER_EXECUTION_PROFILES } from './executor'
 import { formatJobList, formatJobStatus } from './job-format'
-import type { WrapperCatalogClient, WrapperJobClient } from './job-types'
+import type { WrapperJobStartInput } from './job-host-client'
+import {
+  TERMINAL_RUN_STATES,
+  type StartJobResult,
+  type WrapperCatalogClient,
+  type WrapperJobClient
+} from './job-types'
 import { rankWrapperEntries } from './search'
 import { parseWrapperWorkflow } from './workflow-identity'
 
+import { errorMessage } from '../../../../shared/errorCodes'
 import { isRecord } from '../../../../shared/guards'
 export const WRAPPER_COMPOSITION_TOOL_NAMES = [
   'wrapper_search',
@@ -143,6 +152,12 @@ export function inspectWrapperCompositionCatalog(
 
 const DEFAULT_WAIT_SECONDS = 120
 const MAX_WAIT_SECONDS = 600
+const MAX_WRAPPER_REQUEST_ID_LENGTH = 512
+
+function deriveWrapperStartRequestId(toolCallId: string): string {
+  const trimmed = typeof toolCallId === 'string' ? toolCallId.trim() : ''
+  return trimmed ? trimmed.slice(0, MAX_WRAPPER_REQUEST_ID_LENGTH) : randomUUID()
+}
 
 function textResult(text: string): { content: Array<{ type: 'text'; text: string }> } {
   return { content: [{ type: 'text', text }] }
@@ -261,7 +276,7 @@ export function buildWrapperCompositionRunTool(
       }
     },
     approval: 'write',
-    async execute(_toolCallId, params) {
+    async execute(toolCallId, params, _onUpdate, _ctx, signal) {
       const rawId = isRecord(params) && typeof params.id === 'string' ? params.id.trim() : undefined
       const id = rawId || undefined
       if (!id) return errorResult('Missing required parameter: id')
@@ -294,19 +309,33 @@ export function buildWrapperCompositionRunTool(
       const parsedWorkflow = workflow === undefined ? undefined : parseWrapperWorkflow(workflow)
       if (workflow !== undefined && !parsedWorkflow)
         return errorResult('Invalid workflow identity: provide a short id and name')
-      const started = await jobs.start({
+      const startInput: WrapperJobStartInput = {
         id,
         overrides,
+        requestId: deriveWrapperStartRequestId(toolCallId),
         ...(profile ? { profile } : {}),
         ...(target ? { target } : {}),
         ...(continueWhenDone === false ? { continueWhenDone } : {}),
         ...(resources !== undefined ? { resources } : {}),
         ...(parsedWorkflow ? { workflow: parsedWorkflow } : {})
-      })
+      }
+      let started: StartJobResult
+      try {
+        started = await jobs.start(startInput, signal ? { signal } : undefined)
+      } catch (error) {
+        return errorResult(`Failed to start wrapper run (${id}): ${errorMessage(error)}`)
+      }
       if (!started.ok) return errorResult(started.error)
       const { runId, outDir, remote } = started.status
       guardState?.runIdToWrapperId.set(runId, id)
       guardState?.lastRunIdByWrapperId.set(id, runId)
+      if (TERMINAL_RUN_STATES.includes(started.status.state)) {
+        recordObservedWrapperFailure(guardState, runId, started.status)
+        return {
+          ...textResult(formatJobStatus(started.status)),
+          details: { kind: 'wrapper_run_started', id, runId, outDir, state: started.status.state }
+        }
+      }
       const where = remote ? ` on ${remote.host}` : ''
       return {
         content: [
