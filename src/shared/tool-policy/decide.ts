@@ -41,10 +41,7 @@ const CLASSIFICATION_SEVERITY: Readonly<Record<ToolClassification, number>> = {
   exec: 3
 }
 
-function stricterClassification(
-  a: ToolClassification,
-  b: ToolClassification
-): ToolClassification {
+function stricterClassification(a: ToolClassification, b: ToolClassification): ToolClassification {
   return CLASSIFICATION_SEVERITY[a] >= CLASSIFICATION_SEVERITY[b] ? a : b
 }
 

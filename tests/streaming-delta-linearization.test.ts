@@ -2365,7 +2365,10 @@ test('Wave1-4: StreamingWireEncoder.encodeTextEnd preserves content when content
       partial: header
     }
   }) as Record<string, unknown>
-  assert.equal((textEndWire.assistantMessageEvent as Record<string, unknown>).content, 'final answer')
+  assert.equal(
+    (textEndWire.assistantMessageEvent as Record<string, unknown>).content,
+    'final answer'
+  )
 
   // Same-kind text_delta -> text_end still omits redundant content.
   encoder.encode({
@@ -2388,7 +2391,10 @@ test('Wave1-4: StreamingWireEncoder.encodeTextEnd preserves content when content
       partial: header
     }
   }) as Record<string, unknown>
-  assert.equal((sameKindEndWire.assistantMessageEvent as Record<string, unknown>).content, undefined)
+  assert.equal(
+    (sameKindEndWire.assistantMessageEvent as Record<string, unknown>).content,
+    undefined
+  )
 
   // Text delta at index 1 -> thinking_end at index 1 must keep content.
   const thinkingEndWire = encoder.encode({

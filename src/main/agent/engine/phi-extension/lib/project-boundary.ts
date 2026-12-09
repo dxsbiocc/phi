@@ -386,7 +386,11 @@ function resolveRawNativePathPreservingSymlinkDotDot(
   return resolveRealPathNoDanglingSymlink(current)
 }
 
-function isWithinRealGrant(realGrant: string, realTarget: string, style: OutsidePathStyle): boolean {
+function isWithinRealGrant(
+  realGrant: string,
+  realTarget: string,
+  style: OutsidePathStyle
+): boolean {
   if (style === 'win32') {
     const grantLower = realGrant.toLowerCase().replace(/\\+$/, '')
     const targetLower = realTarget.toLowerCase()
@@ -416,7 +420,8 @@ export function matchesOutsideProjectGrantsRealPath(
   const resolvedTarget = resolveStaticOutsidePath(cleaned, options.cwd, homeDir)
   if (!resolvedTarget) return false
 
-  const isNativePlatformStyle = (resolvedTarget.style === 'win32') === (process.platform === 'win32')
+  const isNativePlatformStyle =
+    (resolvedTarget.style === 'win32') === (process.platform === 'win32')
   const realTarget = isNativePlatformStyle
     ? resolveRealPathNoDanglingSymlink(resolvedTarget.normalized)
     : resolvedTarget.normalized

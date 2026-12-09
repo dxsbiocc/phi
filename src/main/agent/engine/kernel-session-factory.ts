@@ -468,7 +468,10 @@ export class KernelSessionFactory implements RoutedSessionFactory {
     })
   }
 
-  currentPolicyVersion(logicalSessionId: string, params: PhiSessionCreateParams): number | undefined {
+  currentPolicyVersion(
+    logicalSessionId: string,
+    params: PhiSessionCreateParams
+  ): number | undefined {
     return this.options.currentPolicyVersion?.(policyVersionKey(logicalSessionId, params))
   }
 
@@ -509,54 +512,51 @@ export class KernelSessionFactory implements RoutedSessionFactory {
       client: currentClient,
       wasOpened,
       initialPolicySnapshot
-    } = await this.withHostCreation(
-      host.key,
-      async () => {
-        control?.assertCurrent()
-        signal.throwIfAborted()
-        const activeClient = await host.client(params, signal)
-        control?.assertCurrent()
-        signal.throwIfAborted()
-        this.pendingByHost.set(host.key, {
-          logicalSessionId: params.sessionId,
-          params: structuredClone(params)
+    } = await this.withHostCreation(host.key, async () => {
+      control?.assertCurrent()
+      signal.throwIfAborted()
+      const activeClient = await host.client(params, signal)
+      control?.assertCurrent()
+      signal.throwIfAborted()
+      this.pendingByHost.set(host.key, {
+        logicalSessionId: params.sessionId,
+        params: structuredClone(params)
+      })
+      try {
+        const resolved = await this.resolveKernelSession(
+          params,
+          host,
+          activeClient,
+          resources,
+          signal
+        )
+        const kernelSessionId = resolved.sessionId
+        const binding = createSessionBinding({
+          params,
+          kernelSessionId,
+          hostKey: host.key,
+          resources,
+          ...(resolved.sessionFile ? { sessionFile: resolved.sessionFile } : {}),
+          sink,
+          connection: host.currentConnection()
         })
-        try {
-          const resolved = await this.resolveKernelSession(
-            params,
-            host,
-            activeClient,
-            resources,
-            signal
-          )
-          const kernelSessionId = resolved.sessionId
-          const binding = createSessionBinding({
-            params,
-            kernelSessionId,
-            hostKey: host.key,
-            resources,
-            ...(resolved.sessionFile ? { sessionFile: resolved.sessionFile } : {}),
-            sink,
-            connection: host.currentConnection()
-          })
-          this.bindingsByLogical.set(params.sessionId, binding)
-          this.bindingsByKernel.set(kernelSessionId, binding)
-          this.notifyBindingRegistered(binding)
-          const early = this.earlyEvents.get(kernelSessionId) ?? []
-          this.earlyEvents.delete(kernelSessionId)
-          for (const item of early) this.projectEvent(item.host, item.event, item.payload)
-          return {
-            provisional: binding,
-            client: activeClient,
-            wasOpened: resolved.wasOpened === true,
-            initialPolicySnapshot: resolved.initialPolicySnapshot
-          }
-        } finally {
-          this.pendingByHost.delete(host.key)
-          this.clearEarlyEventsForHost(host.key)
+        this.bindingsByLogical.set(params.sessionId, binding)
+        this.bindingsByKernel.set(kernelSessionId, binding)
+        this.notifyBindingRegistered(binding)
+        const early = this.earlyEvents.get(kernelSessionId) ?? []
+        this.earlyEvents.delete(kernelSessionId)
+        for (const item of early) this.projectEvent(item.host, item.event, item.payload)
+        return {
+          provisional: binding,
+          client: activeClient,
+          wasOpened: resolved.wasOpened === true,
+          initialPolicySnapshot: resolved.initialPolicySnapshot
         }
+      } finally {
+        this.pendingByHost.delete(host.key)
+        this.clearEarlyEventsForHost(host.key)
       }
-    )
+    })
     const kernelSessionId = provisional.kernelSessionId
     try {
       const synced = await host

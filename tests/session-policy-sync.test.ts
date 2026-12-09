@@ -1109,7 +1109,11 @@ test('Re-review #2: Phi session permission update does not escalate unrelated ba
   const bgPushed = pushedByKernelSession.get(kernelIdByLogical.get(bgLogicalId)!) ?? []
   assert.equal(phiPushed.length, 1)
   assert.equal(phiPushed[0]?.permissionMode, 'full')
-  assert.equal(bgPushed.length, 0, 'unrelated background non-Phi session must NOT be matched/escalated')
+  assert.equal(
+    bgPushed.length,
+    0,
+    'unrelated background non-Phi session must NOT be matched/escalated'
+  )
 })
 
 test('Re-review #3: stale concurrent setToolPolicy without rebuild does not poison floor for newer concurrent push', async () => {
@@ -1203,14 +1207,24 @@ test('Re-review #3: stale concurrent setToolPolicy without rebuild does not pois
     logicalSessionId,
     params: {
       ...params,
-      policySnapshot: { version: 1, permissionMode: 'ask', projectRoot: cwd, toolClassifications: {} }
+      policySnapshot: {
+        version: 1,
+        permissionMode: 'ask',
+        projectRoot: cwd,
+        toolClassifications: {}
+      }
     }
   })
   const snapB = buildSessionToolPolicySnapshot({
     logicalSessionId,
     params: {
       ...params,
-      policySnapshot: { version: 2, permissionMode: 'auto', projectRoot: cwd, toolClassifications: {} }
+      policySnapshot: {
+        version: 2,
+        permissionMode: 'auto',
+        projectRoot: cwd,
+        toolClassifications: {}
+      }
     }
   })
   assert.equal(snapA.version, 1)

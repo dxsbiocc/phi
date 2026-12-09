@@ -244,8 +244,7 @@ export function registerSessionsIpc(options: SessionsIpcOptions): void {
       const currentKey = identity.resolveSessionKeyAlias(state.getCurrentSessionKey())
       const currentHasPhiId = Boolean(
         identity.getPhiSessionIdForKey(currentKey) ||
-          (currentKey.startsWith('path:') &&
-            phiSessionIdFromPath(currentKey.slice('path:'.length)))
+        (currentKey.startsWith('path:') && phiSessionIdFromPath(currentKey.slice('path:'.length)))
       )
       if (!currentHasPhiId) {
         return state.sessionPermissionModes.get(currentKey) ?? state.getCurrentPermissionMode()
