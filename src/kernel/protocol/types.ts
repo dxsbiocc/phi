@@ -96,8 +96,10 @@ export interface KernelProtocolOptions {
   disconnectPolicy?: 'fail-pending' | 'wait-for-reconnect'
   /** Close the previous transport when a trusted takeover replaces it (e.g. remote Unix socket). */
   closeSupersededTransport?: boolean
-  /** Test-only override for registry-declared service capability timeouts. */
+  /** Fallback default timeout for `service` capabilities that omit a declared `timeoutMs`; never overrides capability-declared `timeoutMs`. */
   hostRequestTimeoutMs?: number
+  /** @internal Test-only hard override for service capability timeouts. */
+  hostRequestTimeoutOverrideMs?: number
   controllerLifecycle?: KernelControllerLifecycle
   /** Trusted process identity used by attach clients to reject stale runtime roots. */
   runtimeIdentity?: { readonly home: string; readonly agentDir: string; readonly pid?: number }

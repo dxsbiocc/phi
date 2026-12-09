@@ -61,10 +61,10 @@ type HostRequestManagerOptions<Connection> = {
   readonly replayCapacity: number
   readonly disconnectPolicy: 'fail-pending' | 'wait-for-reconnect'
   readonly log: KernelProtocolLogger
-  /** Test-only override for registry-declared service capability timeouts; omitted in production. */
+  /** Fallback default timeout for `service` capabilities that omit `timeoutMs`; never overrides capability-declared `timeoutMs`. */
+  readonly defaultTimeoutMs?: number
+  /** @internal Test-only hard override for `service` capability timeouts; omitted in production. */
   readonly timeoutOverrideMs?: number
-  /** Compatibility alias for test callers passing `timeoutMs` directly. */
-  readonly timeoutMs?: number
   send(connection: Connection, frame: HostRequestFrame): boolean
   isCurrent(connection: Connection, generation: number): boolean
   onCancelled(payload: InteractionCancelledPayload): void
@@ -102,6 +102,12 @@ function sendFailureError(error: unknown): ProtocolError {
   )
 }
 
+function assertPositiveTimeout(value: number | undefined, name: string): void {
+  if (value !== undefined && (!Number.isFinite(value) || value < 1)) {
+    throw new RangeError(`${name} must be a positive finite number`)
+  }
+}
+
 export class KernelHostRequestManager<Connection> {
   private readonly pending = new Map<string, PendingHostRequest<Connection>>()
   private readonly cancelledIds: BoundedIds
@@ -111,6 +117,8 @@ export class KernelHostRequestManager<Connection> {
   private requestCounter = 0
 
   constructor(private readonly options: HostRequestManagerOptions<Connection>) {
+    assertPositiveTimeout(options.defaultTimeoutMs, 'defaultTimeoutMs')
+    assertPositiveTimeout(options.timeoutOverrideMs, 'timeoutOverrideMs')
     this.cancelledIds = new BoundedIds(options.replayCapacity)
     this.answeredIds = new BoundedIds(options.replayCapacity)
     this.diagnosedResponseIds = new BoundedIds(options.replayCapacity)
@@ -246,7 +254,7 @@ export class KernelHostRequestManager<Connection> {
       this.pending.set(id, pending)
       if (prepared.interaction === 'service') {
         const timeoutMs =
-          this.options.timeoutOverrideMs ?? this.options.timeoutMs ?? prepared.timeoutMs
+          this.options.timeoutOverrideMs ?? prepared.timeoutMs ?? this.options.defaultTimeoutMs
         if (timeoutMs === undefined) {
           this.remove(id, pending)
           reject(makeProtocolError('INTERNAL', 'Service capability omitted its timeout.'))

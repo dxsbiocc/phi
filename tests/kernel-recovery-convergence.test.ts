@@ -19,9 +19,11 @@ import {
   KernelExecutionHost,
   type KernelExecutionHostOptions
 } from '../src/main/agent/engine/kernel-execution-host'
+import { KernelRoutedSessionDriver } from '../src/main/agent/engine/kernel-routed-session-driver'
 import { KernelSessionFactory } from '../src/main/agent/engine/kernel-session-factory'
 import {
   KernelEngineError,
+  createSessionBinding,
   type KernelSessionClient,
   type KernelSessionConnection
 } from '../src/main/agent/engine/kernel-session-support'
@@ -2373,4 +2375,143 @@ test('KernelRoutedSessionDriver.dispose does not launch a new kernel when host i
     'dispose() on disconnected host must NOT trigger a fresh kernel launch'
   )
   await factory.stop()
+})
+
+test('KernelRoutedSessionDriver.hasActiveAsyncWork converges terminal snapshots and respects maxWaiterSeq', async () => {
+  const fakeFactory = {
+    rpcTimeoutMs: () => undefined,
+    hostCapabilityNames: () => [],
+    configureClient: () => () => undefined,
+    bindHostHandler: () => () => undefined,
+    assertConnectionIdentity: () => undefined,
+    reopenHostSessions: async () => undefined,
+    hasLiveSessions: () => true,
+    interruptHost: () => undefined,
+    projectEvent: () => undefined,
+    removeBinding: () => undefined
+  } as unknown as KernelSessionFactory
+
+  // 1. Terminal lastRun in session.snapshot settles waiting waitForRun and returns false.
+  {
+    const c1 = makeFakeHostClient('c1')
+    c1.client.request = async (method) => {
+      if (method === 'session.snapshot') {
+        return {
+          sessionId: 'ks-async-terminal',
+          cwd: '/project',
+          messages: [],
+          lastRun: { runId: 'run-term-1', status: 'completed' }
+        } as JsonValue
+      }
+      if (method === 'shellJobs.list') return []
+      return {}
+    }
+    const { host } = createDirectHostHarness(async () => ({
+      client: c1.client,
+      kernelInstanceId: 'inst-async-1'
+    }))
+    const binding = createSessionBinding({
+      params: sessionParams('s-async-1'),
+      kernelSessionId: 'ks-async-terminal',
+      hostKey: 'local:/agent',
+      resources: {},
+      sink: { event: () => undefined, state: () => undefined },
+      connection: undefined
+    })
+    const driver = new KernelRoutedSessionDriver(fakeFactory, host, binding)
+    await host.client(binding.params, new AbortController().signal)
+
+    const waiter = host.waitForRun('run-term-1', {
+      sessionId: 'ks-async-terminal',
+      kernelInstanceId: 'inst-async-1'
+    })
+    assert.equal(host.activeWaiterCount, 1)
+
+    const hasActive = await driver.hasActiveAsyncWork()
+    assert.equal(hasActive, false)
+    assert.deepEqual(await waiter, { status: 'completed' })
+    assert.equal(host.activeWaiterCount, 0)
+    await host.close()
+  }
+
+  // 2. Concurrent waiter registered while session.snapshot is in flight is NOT settled (maxWaiterSeq guard).
+  {
+    const c2 = makeFakeHostClient('c2')
+    let resolveSnapshot!: (value: JsonValue) => void
+    let notifySnapshotStarted!: () => void
+    const snapshotStarted = new Promise<void>((resolve) => {
+      notifySnapshotStarted = resolve
+    })
+    c2.client.request = async (method) => {
+      if (method === 'session.snapshot') {
+        notifySnapshotStarted()
+        return new Promise<JsonValue>((resolve) => {
+          resolveSnapshot = resolve
+        })
+      }
+      if (method === 'shellJobs.list') return []
+      return {}
+    }
+    const { host } = createDirectHostHarness(async () => ({
+      client: c2.client,
+      kernelInstanceId: 'inst-async-2'
+    }))
+    const binding = createSessionBinding({
+      params: sessionParams('s-async-2'),
+      kernelSessionId: 'ks-async-seq',
+      hostKey: 'local:/agent',
+      resources: {},
+      sink: { event: () => undefined, state: () => undefined },
+      connection: undefined
+    })
+    const driver = new KernelRoutedSessionDriver(fakeFactory, host, binding)
+    await host.client(binding.params, new AbortController().signal)
+
+    const olderWaiter = host.waitForRun('run-old', {
+      sessionId: 'ks-async-seq',
+      kernelInstanceId: 'inst-async-2'
+    })
+
+    const probePromise = driver.hasActiveAsyncWork()
+    await snapshotStarted
+
+    let newerSettled = false
+    const newerWaiter = host
+      .waitForRun('run-new', {
+        sessionId: 'ks-async-seq',
+        kernelInstanceId: 'inst-async-2'
+      })
+      .then((result) => {
+        newerSettled = true
+        return result
+      })
+
+    resolveSnapshot({
+      sessionId: 'ks-async-seq',
+      cwd: '/project',
+      messages: []
+    })
+
+    assert.equal(await probePromise, false)
+    assert.equal((await olderWaiter).status, 'unknown')
+    await flushTurns(4)
+    assert.equal(
+      newerSettled,
+      false,
+      'waiter registered while session.snapshot was in flight must NOT be settled'
+    )
+    assert.equal(host.activeWaiterCount, 1)
+
+    c2.emitEvent({
+      kind: 'event',
+      seq: 1,
+      type: 'run.completed',
+      sessionId: 'ks-async-seq',
+      runId: 'run-new',
+      payload: { runId: 'run-new', status: 'completed' }
+    })
+    assert.deepEqual(await newerWaiter, { status: 'completed' })
+    assert.equal(host.activeWaiterCount, 0)
+    await host.close()
+  }
 })

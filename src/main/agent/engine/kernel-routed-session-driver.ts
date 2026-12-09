@@ -99,7 +99,10 @@ export class KernelRoutedSessionDriver implements RoutedSessionDriver {
     if (!this.isLive) return false
     if (this.binding.activeAgentRuns > 0) return true
     try {
-      const snapshot = record(await this.request('session.snapshot', {}))
+      const maxWaiterSeq = this.host.currentWaiterSeq()
+      const rawSnapshot = await this.request('session.snapshot', {})
+      this.settleSnapshot(rawSnapshot, maxWaiterSeq)
+      const snapshot = record(rawSnapshot)
       if (snapshot?.hasPendingAsyncWork === true || typeof snapshot?.activeRunId === 'string') {
         return true
       }
@@ -716,15 +719,19 @@ export class KernelRoutedSessionDriver implements RoutedSessionDriver {
     }
   }
 
-  private async refreshState(): Promise<WorkerSessionState> {
-    const maxWaiterSeq = this.host.currentWaiterSeq()
-    const snapshot = await this.request('session.snapshot', {})
+  private settleSnapshot(snapshot: JsonValue, maxWaiterSeq: number): void {
     const kernelInstanceId = this.kernelInstanceId()
     this.host.settleRunFromSnapshot(snapshot, {
       sessionId: this.binding.kernelSessionId,
       ...(kernelInstanceId ? { kernelInstanceId } : {}),
       maxWaiterSeq
     })
+  }
+
+  private async refreshState(): Promise<WorkerSessionState> {
+    const maxWaiterSeq = this.host.currentWaiterSeq()
+    const snapshot = await this.request('session.snapshot', {})
+    this.settleSnapshot(snapshot, maxWaiterSeq)
     return this.applyState(snapshot)
   }
 

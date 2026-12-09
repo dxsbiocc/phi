@@ -185,12 +185,12 @@ test('human-interactive capabilities remain interaction=user with no service tim
     assert.equal('timeoutMs' in def, false, `${name} must not declare a service timeoutMs`)
   }
 
-  // Even when a fast test override hostRequestTimeoutMs is set, user interactions never time out.
+  // Even when a fast test override hostRequestTimeoutOverrideMs is set, user interactions never time out.
   const core = new KernelProtocolCore({
     kernelVersion: 'test',
     ompVersion: 'test',
     disconnectPolicy: 'wait-for-reconnect',
-    hostRequestTimeoutMs: 10
+    hostRequestTimeoutOverrideMs: 10
   })
   const [clientTransport, serverTransport] = pair()
   core.attachTransport(serverTransport, { trusted: true, connectionId: 'c1' })
@@ -1574,4 +1574,126 @@ test('resolveNextflowLaunch propagates AbortSignal through ensureEnvironmentRead
   } finally {
     rmSync(workDir, { recursive: true, force: true })
   }
+})
+
+test('hostRequestTimeoutMs and defaultTimeoutMs never override capability-declared timeoutMs; invalid timeouts throw RangeError', async () => {
+  for (const invalid of [0, -5, Number.NaN, Number.POSITIVE_INFINITY]) {
+    assert.throws(
+      () =>
+        new KernelProtocolCore({
+          kernelVersion: 'test',
+          ompVersion: 'test',
+          hostRequestTimeoutMs: invalid
+        }),
+      RangeError
+    )
+    assert.throws(
+      () =>
+        new KernelProtocolCore({
+          kernelVersion: 'test',
+          ompVersion: 'test',
+          hostRequestTimeoutOverrideMs: invalid
+        }),
+      RangeError
+    )
+    assert.throws(
+      () =>
+        new KernelHostRequestManager({
+          kernelInstanceId: 'invalid-default',
+          replayCapacity: 8,
+          disconnectPolicy: 'fail-pending',
+          log: {},
+          defaultTimeoutMs: invalid,
+          send: () => true,
+          isCurrent: () => true,
+          onCancelled: () => undefined
+        }),
+      RangeError
+    )
+    assert.throws(
+      () =>
+        new KernelHostRequestManager({
+          kernelInstanceId: 'invalid-override',
+          replayCapacity: 8,
+          disconnectPolicy: 'fail-pending',
+          log: {},
+          timeoutOverrideMs: invalid,
+          send: () => true,
+          isCurrent: () => true,
+          onCancelled: () => undefined
+        }),
+      RangeError
+    )
+  }
+
+  // KernelProtocolCore with hostRequestTimeoutMs: 10 must NOT time out a capability with a declared timeoutMs.
+  const core = new KernelProtocolCore({
+    kernelVersion: 'test',
+    ompVersion: 'test',
+    hostRequestTimeoutMs: 10
+  })
+  const [clientTransport, serverTransport] = pair()
+  core.attachTransport(serverTransport, { trusted: true, connectionId: 'c-default' })
+  const client = new KernelProtocolClient(clientTransport)
+  let releaseService!: (value: JsonValue) => void
+  client.registerHostHandler(
+    'settings.nextActionSuggestionsEnabled',
+    () =>
+      new Promise<JsonValue>((resolve) => {
+        releaseService = resolve
+      })
+  )
+  await client.hello({ hostCapabilities: ['settings.nextActionSuggestionsEnabled'] })
+
+  let settled = false
+  const pending = core.requestHost('settings.nextActionSuggestionsEnabled', {}).finally(() => {
+    settled = true
+  })
+  await new Promise<void>((resolve) => setTimeout(resolve, 35))
+  assert.equal(
+    settled,
+    false,
+    'hostRequestTimeoutMs must act only as a fallback and must not override declared timeoutMs'
+  )
+  releaseService(true)
+  assert.equal(await pending, true)
+  await client.close()
+
+  // KernelHostRequestManager with defaultTimeoutMs: 10 also preserves capability-declared timeoutMs.
+  const connection = { id: 'conn-default' }
+  const controller = {
+    connection,
+    generation: 1,
+    protocolMinor: PHI_KERNEL_PROTOCOL_VERSION.minor,
+    capabilities: new Set<string>(KERNEL_HOST_CAPABILITIES)
+  }
+  let sentFrame: HostRequestFrame | undefined
+  const manager = new KernelHostRequestManager<{ id: string }>({
+    kernelInstanceId: 'default-fallback-check',
+    replayCapacity: 8,
+    disconnectPolicy: 'fail-pending',
+    log: {},
+    defaultTimeoutMs: 10,
+    send: (_conn, frame) => {
+      sentFrame = frame
+      return true
+    },
+    isCurrent: () => true,
+    onCancelled: () => undefined
+  })
+  let managerSettled = false
+  const managerPending = manager
+    .request('settings.nextActionSuggestionsEnabled', {}, {}, 1, { controller })
+    .finally(() => {
+      managerSettled = true
+    })
+  await new Promise<void>((resolve) => setTimeout(resolve, 35))
+  assert.equal(managerSettled, false)
+  assert.ok(sentFrame)
+  manager.handleResponse(
+    connection,
+    { kind: 'host.response', id: sentFrame.id, ok: true, result: false },
+    1
+  )
+  assert.equal(await managerPending, false)
 })

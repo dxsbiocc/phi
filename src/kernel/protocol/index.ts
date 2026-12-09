@@ -149,13 +149,21 @@ export class KernelProtocolCore {
     ) {
       throw new RangeError('hostRequestTimeoutMs must be a positive finite number')
     }
+    if (
+      options.hostRequestTimeoutOverrideMs !== undefined &&
+      (!Number.isFinite(options.hostRequestTimeoutOverrideMs) ||
+        options.hostRequestTimeoutOverrideMs < 1)
+    ) {
+      throw new RangeError('hostRequestTimeoutOverrideMs must be a positive finite number')
+    }
     this.approvals = new KernelApprovalTracker(this.replayCapacity)
     this.hostRequests = new KernelHostRequestManager<ConnectionState>({
       kernelInstanceId: this.kernelInstanceId,
       replayCapacity: this.replayCapacity,
       disconnectPolicy: this.disconnectPolicy,
       log: this.log,
-      timeoutOverrideMs: options.hostRequestTimeoutMs,
+      defaultTimeoutMs: options.hostRequestTimeoutMs,
+      timeoutOverrideMs: options.hostRequestTimeoutOverrideMs,
       send: (connection, frame) => this.sendEncoded(connection, encodeFrame(frame)),
       isCurrent: (connection, generation) =>
         this.isCurrentController(connection) && generation === this.controllerGeneration,
