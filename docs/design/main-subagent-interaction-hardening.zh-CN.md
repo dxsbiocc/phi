@@ -1,7 +1,7 @@
 # 主 Agent 与 Subagent 交互加固方案（第一性原理评审与最终设计）
 
 - **日期**：2026-12-07
-- **状态**：已评审，待实施
+- **状态**：已完成（核心加固于 `1a02e81a` 落地，第一性原理瘦身与确定性 Hard Lease 演进于 `497501df` 完成）
 - **对齐基线**：`docs/roadmap/internal-beta-implementation.md`（P0 多会话执行 / 审批状态稳定性）、`docs/architecture/code-health-guards.md`
 
 ---
