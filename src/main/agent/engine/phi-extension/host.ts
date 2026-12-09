@@ -53,6 +53,17 @@ export interface PhiExtensionToolPolicyEvaluation {
   readonly call: ToolPolicyCall
 }
 
+export interface PhiExtensionToolPolicyDeniedReport {
+  sessionId: string
+  agentRunId?: string
+  toolCallId: string
+  toolName: string
+  input: unknown
+  outsideProject?: string
+  policyVersion?: number
+  reason: string
+}
+
 export interface PhiExtensionFallbackReadiness {
   allowed: boolean
   failures: number
@@ -91,6 +102,7 @@ export interface PhiExtensionHost {
     input: unknown
     outsideProject?: string
   }): PhiExtensionToolPolicyEvaluation
+  reportToolPolicyDenied?(request: PhiExtensionToolPolicyDeniedReport): void
   requestToolApproval(request: PhiExtensionToolApprovalRequest): Promise<unknown>
   browserApprovalInput(toolCallId: string, input: unknown): unknown
   markBrowserTextDenied(toolCallId: string): void

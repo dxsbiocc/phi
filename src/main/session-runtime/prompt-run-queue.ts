@@ -149,7 +149,8 @@ async function runQueuedPrompt(
     getRecordedFailure: () =>
       context.promptRun.cancelled || context.promptRun.interrupted
         ? undefined
-        : context.promptRun.recordedFailureMessage,
+        : (context.promptRun.policyDeniedFailureMessage ??
+          context.promptRun.recordedFailureMessage),
     wasInterrupted: () => Boolean(context.promptRun.cancelled || context.promptRun.interrupted),
     execute: ({ signal }) =>
       deps.execution.execute(context, signal, (result) => {
@@ -191,7 +192,12 @@ function trackPromptRunSettlement(
         deps.cleanup.deleteActiveRun(context.runSessionKey, context.promptRun)
         deps.events.notifySessionChanged()
         deps.events.flushContinuations(context.phiSessionId, stopped)
-        if (result && !stopped && !context.promptRun.recordedFailureMessage) {
+        if (
+          result &&
+          !stopped &&
+          !context.promptRun.policyDeniedFailureMessage &&
+          !context.promptRun.recordedFailureMessage
+        ) {
           deps.events.scheduleTitle(context.phiSessionId)
         }
       },

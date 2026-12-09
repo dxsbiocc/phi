@@ -275,9 +275,18 @@ export function createWorkerKernelAdapter(
             (id): id is string => typeof id === 'string' && id.length > 0
           )
         : []
+      const deniedApprovalIds = Array.isArray(resultRecord.deniedApprovalIds)
+        ? resultRecord.deniedApprovalIds.filter(
+            (id): id is string => typeof id === 'string' && id.length > 0
+          )
+        : []
       if (accepted && resolvedApprovalIds.length > 0) {
+        const deniedSet = new Set(deniedApprovalIds)
         for (const approvalId of resolvedApprovalIds) {
-          boundCore?.cancelApprovalById(approvalId, 'policy_updated_allow')
+          boundCore?.cancelApprovalById(
+            approvalId,
+            deniedSet.has(approvalId) ? 'policy_updated_deny' : 'policy_updated_allow'
+          )
         }
       }
       return {

@@ -23,6 +23,7 @@ export interface PromptRunExecutionState {
   cancelled: boolean
   interrupted?: boolean
   recordedFailureMessage?: string
+  policyDeniedFailureMessage?: string
   stoppingPermanentProviderError?: boolean
   finalDeliverablePaths?: string[]
   sessionPath?: string | null
@@ -105,7 +106,10 @@ function promptRunFallbackInput<TContext extends PromptRunExecutionContext>(
       !context.promptRun.interrupted &&
       context.promptRun.generation === deps.lifecycle.getPromptGeneration(context.runSessionKey) &&
       context.runLifecycle.isCurrentGeneration(context.promptRun.sessionGeneration),
-    recordedFailure: () => context.promptRun.recordedFailureMessage,
+    recordedFailure: () =>
+      context.promptRun.policyDeniedFailureMessage
+        ? undefined
+        : context.promptRun.recordedFailureMessage,
     clearFailure: () => {
       delete context.promptRun.recordedFailureMessage
       delete context.promptRun.stoppingPermanentProviderError
@@ -184,6 +188,7 @@ async function finalizePromptRunDeliverables<TContext extends PromptRunExecution
   if (
     paths?.length &&
     !context.promptRun.recordedFailureMessage &&
+    !context.promptRun.policyDeniedFailureMessage &&
     !context.promptRun.stoppingPermanentProviderError &&
     deps.finalizeDeliverables
   ) {

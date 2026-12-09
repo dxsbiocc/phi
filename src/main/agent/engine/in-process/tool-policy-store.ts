@@ -4,6 +4,7 @@ import {
   isValidToolPolicySnapshot,
   type ToolClassification,
   type ToolPolicyCall,
+  type ToolPolicyDecision,
   type ToolPolicySnapshot
 } from '../../../../shared/tool-policy'
 import type { BrowserTextVault } from '../../browser/browser-text-vault'
@@ -16,13 +17,51 @@ import { pendingToolApprovalScopes, pendingToolApprovals } from './state'
 export interface PendingApprovalPolicyEntry {
   readonly sessionId: string
   readonly agentRunId?: string
+  readonly toolCallId?: string
   readonly call: ToolPolicyCall
+}
+
+export interface ToolPolicyDeniedEventInput {
+  readonly sessionId: string
+  readonly toolCallId?: string
+  readonly toolName: string
+  readonly reason: string
+  readonly approvalId?: string
+  readonly policyVersion?: number
+  readonly agentRunId?: string
+  readonly outsideProject?: string
+  readonly fromPendingApproval?: boolean
 }
 
 export interface SetSessionPolicyResult {
   readonly accepted: boolean
   readonly version: number
   readonly resolvedApprovalIds: string[]
+  readonly deniedApprovalIds?: string[]
+}
+
+export function emitToolPolicyDenied(input: ToolPolicyDeniedEventInput): void {
+  if (!input.sessionId) return
+  const payload: UnknownRecord = {
+    type: 'tool_policy_denied',
+    ...(input.toolCallId ? { toolCallId: input.toolCallId } : {}),
+    toolName: input.toolName,
+    reason: input.reason,
+    ...(input.approvalId ? { approvalId: input.approvalId } : {}),
+    ...(input.policyVersion !== undefined &&
+    Number.isInteger(input.policyVersion) &&
+    input.policyVersion >= 1
+      ? { policyVersion: input.policyVersion }
+      : {}),
+    ...(input.agentRunId ? { agentRunId: input.agentRunId } : {}),
+    ...(input.outsideProject ? { outsideProject: input.outsideProject } : {}),
+    ...(input.fromPendingApproval ? { fromPendingApproval: true } : {})
+  }
+  try {
+    sendEvent('sessionEvent', payload, { sessionId: input.sessionId })
+  } catch {
+    // Best-effort timeline/failure notification must never block tool denial or wedge pending approvals.
+  }
 }
 
 const sessionPolicySnapshots = new Map<string, ToolPolicySnapshot>()
@@ -52,17 +91,42 @@ export function installInheritedPolicySnapshot(
   return true
 }
 
+function emitDeniedPendingApproval(
+  sessionId: string,
+  requestId: string,
+  entry: PendingApprovalPolicyEntry,
+  reason: string,
+  policyVersion: number
+): void {
+  emitToolPolicyDenied({
+    sessionId,
+    approvalId: requestId,
+    ...(entry.toolCallId ? { toolCallId: entry.toolCallId } : {}),
+    toolName: entry.call.toolName,
+    reason,
+    policyVersion,
+    ...(entry.agentRunId ? { agentRunId: entry.agentRunId } : {}),
+    ...(entry.call.outsideProject ? { outsideProject: entry.call.outsideProject } : {}),
+    fromPendingApproval: true
+  })
+}
+
 function settlePendingApprovalsForPolicy(
   sessionId: string,
   snapshot: ToolPolicySnapshot,
   skipIds: ReadonlySet<string> | undefined,
-  shouldSkipApprovalId: ((approvalId: string) => boolean) | undefined
-): string[] {
+  shouldSkipApprovalId: ((approvalId: string) => boolean) | undefined,
+  evaluateDecision: (
+    snapshot: ToolPolicySnapshot,
+    call: ToolPolicyCall
+  ) => ToolPolicyDecision = decideToolPolicyWithRealPath
+): { resolvedApprovalIds: string[]; deniedApprovalIds: string[] } {
   const resolvedApprovalIds: string[] = []
+  const deniedApprovalIds: string[] = []
   for (const [requestId, entry] of [...pendingApprovalPolicyCalls.entries()]) {
     if (entry.sessionId !== sessionId) continue
     if (skipIds?.has(requestId) || shouldSkipApprovalId?.(requestId) === true) continue
-    const decision = decideToolPolicyWithRealPath(snapshot, entry.call)
+    const decision = evaluateDecision(snapshot, entry.call)
     if (decision.action !== 'allow' && decision.action !== 'deny') continue
     pendingApprovalPolicyCalls.delete(requestId)
     pendingToolApprovalScopes.delete(requestId)
@@ -70,9 +134,13 @@ function settlePendingApprovalsForPolicy(
     pendingToolApprovals.delete(requestId)
     if (!resolve) continue
     resolvedApprovalIds.push(requestId)
+    if (decision.action === 'deny') {
+      deniedApprovalIds.push(requestId)
+      emitDeniedPendingApproval(sessionId, requestId, entry, decision.reason, snapshot.version)
+    }
     resolve(decision.action === 'allow' ? null : { block: true, reason: decision.reason })
   }
-  return resolvedApprovalIds
+  return { resolvedApprovalIds, deniedApprovalIds }
 }
 
 export function setSessionPolicySnapshot(
@@ -81,6 +149,10 @@ export function setSessionPolicySnapshot(
   options?: {
     readonly skipApprovalIds?: ReadonlySet<string>
     readonly shouldSkipApprovalId?: (approvalId: string) => boolean
+    readonly evaluateDecision?: (
+      snapshot: ToolPolicySnapshot,
+      call: ToolPolicyCall
+    ) => ToolPolicyDecision
   }
 ): SetSessionPolicyResult {
   const current = sessionPolicySnapshots.get(sessionId)
@@ -96,15 +168,18 @@ export function setSessionPolicySnapshot(
   sessionPolicySnapshots.set(sessionId, stored)
   inheritedPolicyBaseline.delete(sessionId)
 
+  const { resolvedApprovalIds, deniedApprovalIds } = settlePendingApprovalsForPolicy(
+    sessionId,
+    stored,
+    options?.skipApprovalIds,
+    options?.shouldSkipApprovalId,
+    options?.evaluateDecision
+  )
   return {
     accepted: true,
     version: stored.version,
-    resolvedApprovalIds: settlePendingApprovalsForPolicy(
-      sessionId,
-      stored,
-      options?.skipApprovalIds,
-      options?.shouldSkipApprovalId
-    )
+    resolvedApprovalIds,
+    ...(deniedApprovalIds.length > 0 ? { deniedApprovalIds } : {})
   }
 }
 
@@ -221,11 +296,12 @@ export function requestToolApproval(
   }
 ): Promise<unknown> {
   const requestId = randomUUID()
+  const toolCallId = stringValue(event.toolCallId, requestId)
   sendEvent(
     'toolApproval',
     {
       requestId,
-      toolCallId: stringValue(event.toolCallId, requestId),
+      toolCallId,
       toolName: stringValue(event.toolName),
       input:
         browserTextVault && stringValue(event.toolName) === 'browser'
@@ -253,6 +329,7 @@ export function requestToolApproval(
       registerPendingApprovalPolicyCall(requestId, {
         sessionId,
         ...(agentRunId ? { agentRunId } : {}),
+        toolCallId,
         call: policyMeta.policyCall
       })
     }

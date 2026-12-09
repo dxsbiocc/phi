@@ -31,7 +31,8 @@ export type {
   PhiExtensionHost,
   PhiWorkMode,
   PhiPlanStepsToolResult,
-  PhiExtensionToolApprovalRequest
+  PhiExtensionToolApprovalRequest,
+  PhiExtensionToolPolicyDeniedReport
 } from './host'
 export {
   createCheckEnvironmentExtension,
@@ -172,6 +173,29 @@ export {
 } from './lib/remote-mcp'
 export { remoteUrlGuardDecision } from './lib/remote-url'
 
+function notifyOutsidePolicyDenied(
+  config: PhiExtensionConfig,
+  host: PhiExtensionHost,
+  event: { toolCallId: string; toolName: string; input: unknown },
+  outsidePath: string,
+  evaluated: { policyVersion?: number; decision: { reason: string } }
+): void {
+  try {
+    host.reportToolPolicyDenied?.({
+      sessionId: config.sessionId,
+      ...(config.agentRunId ? { agentRunId: config.agentRunId } : {}),
+      toolCallId: event.toolCallId,
+      toolName: event.toolName,
+      input: event.input,
+      outsideProject: outsidePath,
+      ...(evaluated.policyVersion !== undefined ? { policyVersion: evaluated.policyVersion } : {}),
+      reason: evaluated.decision.reason
+    })
+  } catch {
+    // Reporting failures must never bypass policy denial.
+  }
+}
+
 /** Reads outside the project go through the user; one approval covers the whole call. */
 function createOutsideProjectBoundary(
   config: PhiExtensionConfig,
@@ -205,6 +229,7 @@ function createOutsideProjectBoundary(
         return undefined
       }
       if (evaluated?.decision.action === 'deny') {
+        notifyOutsidePolicyDenied(config, host, event, outsidePath, evaluated)
         return { block: true, reason: evaluated.decision.reason }
       }
       const result = await host.requestToolApproval({

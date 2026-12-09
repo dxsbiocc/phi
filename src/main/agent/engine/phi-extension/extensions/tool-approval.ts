@@ -30,6 +30,28 @@ function finalizeApprovalOutcome(
   return (result === null ? undefined : result) as ToolCallEventResult | undefined
 }
 
+function notifyToolPolicyDenied(
+  config: PhiExtensionConfig,
+  host: PhiExtensionHost,
+  event: { toolCallId: string; toolName: string; input: unknown },
+  policyVersion: number | undefined,
+  reason: string
+): void {
+  try {
+    host.reportToolPolicyDenied?.({
+      sessionId: config.sessionId,
+      ...(config.agentRunId ? { agentRunId: config.agentRunId } : {}),
+      toolCallId: event.toolCallId,
+      toolName: event.toolName,
+      input: event.input,
+      ...(policyVersion !== undefined ? { policyVersion } : {}),
+      reason
+    })
+  } catch {
+    // Reporting failures must never bypass policy denial or browser vault cleanup.
+  }
+}
+
 export function createBridgeToolApprovalExtension(
   config: PhiExtensionConfig,
   host: PhiExtensionHost,
@@ -51,6 +73,13 @@ export function createBridgeToolApprovalExtension(
         return finalizeApprovalOutcome(host, browserTypeText, event.toolCallId, event.input, null)
       }
       if (evaluated?.decision.action === 'deny') {
+        notifyToolPolicyDenied(
+          config,
+          host,
+          event,
+          evaluated.policyVersion,
+          evaluated.decision.reason
+        )
         const denied = { block: true, reason: evaluated.decision.reason }
         return finalizeApprovalOutcome(host, browserTypeText, event.toolCallId, event.input, denied)
       }

@@ -223,20 +223,20 @@ Worker 对每个工具调用都无条件调用 `host.requestToolApproval`，发�
 | --- | --- | --- |
 | 批次 1 · 纯桌面低风险 | Helper 两阶段 `exec.cancel` + 控制面超时连接熔断；共享 SSH 队列改为保序 `Set` 并移除外层 `Promise.race` 泄漏；`session-resolution.ts` 权限查询改为 O(1) `findPhiSessionById`。 | `faf260dd`、`2a90857a` |
 | 批次 2 · 审批与 MCP 门槛 | 协议 `approvalId` 统一为桌面单一主键；Kernel tracker 三态机与同决定幂等/冲突拒绝；定向补发消除回放漏窗；跨 `kernelInstanceId` 与停止后防重放；可写 Desktop MCP 会话隔离分类 + Broker 入口一次性票据 fail-closed 校验；本地/SSH 权限行为对照测试。 | `203530ba` |
-| 批次 3 & §8.5 C · 恢复与终态收敛 | 按 RPC 类别分档设期限并 `unref()` 清理；拆分活跃 `waiters` 与有界早到终态缓存；`SESSION_BUSY` 有限退避重试；`abort()` / `refreshState()` 与重连快照统一调用 `settleRunFromSnapshot` 收敛远端终态。 | `203530ba` |
-| 批次 4 · Ownership、取消与 P1 Host 幂等/对账 | Bash/PowerShell/Python/JS ownership 注入改为基于 WeakMap 的不可信文本幂等实现并清理无用 `LONG_FOREGROUND_TOOL_THRESHOLD_MS` 导出；补齐 `skills`/`wrappers`/`missing-tool`/远端 Notebook 的 `AbortSignal` 透传；新增跨 `KernelProtocolClient` 重连存活的有界 `HostRequestLedger` 与 `WrapperJobSubmissionLedger`，为 `skills.run`/`skills.scriptTool`、`notebookTool.execute`、`wrapperJob.start` 补齐跨连接幂等/作业对账与纯机器阶段超时（严格保留人工确认/环境构建无硬超时）。 | `ba05edd7`、`b3232f28` + 本轮 P1 补齐改动 |
+| 批次 3 & §8.5 C · 恢复与终态收敛 | 按 RPC 类别分档设期限并 `unref()` 清理；拆分活跃 `waiters` 与有界早到终态缓存；`SESSION_BUSY` 有限退避重试；`abort()` / `refreshState()`、`hasActiveAsyncWork()` 与重连快照统一调用 `settleRunFromSnapshot`（配合请求前 `maxWaiterSeq` 防误杀并发新 run）收敛远端终态。 | `203530ba` + 本轮收口 |
+| 批次 4 · Ownership、取消与 P1 Host 幂等/对账 | Bash/PowerShell/Python/JS ownership 注入改为基于 WeakMap 的不可信文本幂等实现并清理无用 `LONG_FOREGROUND_TOOL_THRESHOLD_MS` 导出；补齐 `skills`/`wrappers`/`missing-tool`/远端 Notebook 的 `AbortSignal` 透传；新增跨 `KernelProtocolClient` 重连存活的有界 `HostRequestLedger` 与 `WrapperJobSubmissionLedger`，为 `skills.run`/`skills.scriptTool`、`notebookTool.execute`、`wrapperJob.start` 补齐跨连接幂等/作业对账与纯机器阶段超时（严格保留人工确认/环境构建无硬超时）；拆分 `hostRequestTimeoutMs`（仅作未声明能力缺省兜底，不覆盖能力声明 `timeoutMs`）与 `@internal hostRequestTimeoutOverrideMs`（测试硬覆盖）并校验非法超时入参。 | `ba05edd7`、`b3232f28`、`e15fb39c`、`5b090296` + 本轮收口 |
 | Wave 1（§8.5 B）· 流式线性化 | Protocol minor 4：跨端 `*_delta` 增量编码（先压缩再 `toJsonSafe`）、`StreamingMessageAccumulator`、桌面合并器与渲染层 `<= 10Hz` 批处理、大体积参数头预览与字节计数；对旧版 `minor <= 3` 桌面/Kernel 保持双向兼容。 | `66cce51b`、`70e314bd` |
-| Wave 2（§8.5 A）· 执行点同步策略判定 | Protocol minor 5：新增纯函数引擎 `src/shared/tool-policy/`（含符号链接防逃逸与 Windows 路径规范化）；下发单调版本 `ToolPolicySnapshot` 及 `session.policy.set` 实时推送；Worker 执行点同步放行 `allow`（零跨端往返），仅 `ask` 发往桌面必弹窗，Kernel 侧串行结算实时策略切换并撤下弹窗；旧版 `minor < 5` 自动走降级路径。 | `08c3c299`、`70e314bd` |
+| Wave 2（§8.5 A）· 执行点同步策略判定 | Protocol minor 5：新增纯函数引擎 `src/shared/tool-policy/`（含符号链接防逃逸与 Windows 路径规范化）；下发单调版本 `ToolPolicySnapshot` 及 `session.policy.set` 实时推送；Worker 执行点同步放行 `allow`（零跨端往返），仅 `ask` 发往桌面必弹窗，Kernel 侧串行结算实时策略切换并撤下弹窗；补齐直接同步 `deny` 与实时策略 `ask -> deny` 迁移的单写者 `approval_denied` 时间线记账（脱敏、防重放、子代理隔离、用户 Stop 优先）及主运行 `run_failed` 收敛；旧版 `minor < 5` 自动走降级路径。 | `08c3c299`、`70e314bd` + 本轮收口 |
 
 ### 9.2 验证结果与关键指标
 
-- **单元与契约回归（28 个测试文件）**：`449 passed, 0 failed`（1 项需 `PHI_RUNTIME_INTEGRATION=1` 的外网测试跳过），覆盖审批三态机、回放缺口、Desktop MCP 票据校验、本地/SSH 对照、Helper/SSH 排队、Ownership 幂等、Wave 1/2 全部边界、`HostRequestLedger` 跨连接重放与 `wrapperJob.start` 握手超时/提交后对账。
+- **单元与契约回归（30 个测试文件）**：覆盖审批三态机、回放缺口、Desktop MCP 票据校验、本地/SSH 对照、Helper/SSH 排队、Ownership 幂等、Wave 1/2 全部边界、`HostRequestLedger` 跨连接重放、`wrapperJob.start` 握手超时/提交后对账、`hasActiveAsyncWork()` 快照终态收敛、`hostRequestTimeoutMs` 缺省兜底优先级，以及 [tool-policy-deny-lifecycle.test.ts](../../tests/tool-policy-deny-lifecycle.test.ts) 执行点 `deny` 记账与失败收敛。
 - **真实子进程集成测试（6 个套件）**：`71 passed, 0 failed`（`app-kernel-desktop-services`、`child-approval-abort-integration`、`engine-kernel-acceptance`、`engine-kernel-routing-contract`、`engine-rpc-desktop-mcp`、`engine-rpc-desktop-mcp-degraded`）。
 - **§5 / §8.6 端到端基准（[liveness-and-streaming-acceptance.test.ts](../../tests/liveness-and-streaming-acceptance.test.ts)）**：
   - 30KB `write` 真实 O(n²) 膨胀输入（10.9 MB → 60KB 43.7 MB，`3.99x`）经协议压缩后跨端 NDJSON 字节为 `191 KB → 382 KB`（`1.999x` 严格线性，约 114 倍压缩）；
   - `auto`/`full` 模式下项目内写入跨端审批帧数 = `0`，桌面审批处理器调用次数 = `0`；
   - `ask` 模式 1:1 弹窗，`ask -> auto` 实时切换在 Kernel 结算并撤下卡片，工具恰好执行 1 次，最终 Kernel/桌面 pending 均归零。
-- **静态与架构闸门**：双端 `tsc --noEmit`（`tsconfig.node.json` / `tsconfig.web.json`）零错误；5 项架构与边界检查（frontend/main/engine/resources/asar-unpack）全部通过；所有本次修改文件 ESLint 零错误，既有干净文件中的 55 条 `prettier/prettier` 警告已清零。
+- **静态与架构闸门**：双端 `tsc --noEmit`（`tsconfig.node.json` / `tsconfig.web.json`）零错误；5 项架构与边界检查（frontend/main/engine/resources/asar-unpack）全部通过；所有本次修改与新增文件 ESLint 零错误、零 `prettier/prettier` 警告。
 
 ### 9.3 明确延后与未覆盖项
 

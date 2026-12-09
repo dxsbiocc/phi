@@ -13,6 +13,7 @@ import {
 import type { PlanStepsToolResult } from '../../plan/plan-review-mode'
 import { isRecord } from './common'
 import {
+  emitToolPolicyDenied,
   getDeclaredToolClassification,
   getSessionPolicySnapshot,
   requestToolApproval
@@ -81,6 +82,17 @@ export function createInProcessExtensionHost(
           : {}),
         call
       }
+    },
+    reportToolPolicyDenied: (request) => {
+      emitToolPolicyDenied({
+        sessionId: request.sessionId,
+        toolCallId: request.toolCallId,
+        toolName: request.toolName,
+        reason: request.reason,
+        ...(request.policyVersion !== undefined ? { policyVersion: request.policyVersion } : {}),
+        ...(request.agentRunId ? { agentRunId: request.agentRunId } : {}),
+        ...(request.outsideProject ? { outsideProject: request.outsideProject } : {})
+      })
     },
     requestToolApproval: (request) =>
       requestToolApproval(

@@ -242,7 +242,17 @@ function isUsableWindow(window: ApprovalWindow | null): window is ApprovalWindow
   return Boolean(window && !window.isDestroyed() && !window.webContents.isDestroyed?.())
 }
 
+const POLICY_UPDATED_DENY_REASON = 'policy_updated_deny'
+
+function isPolicyUpdatedDenyAbort(signal: AbortSignal | undefined): boolean {
+  if (!signal?.aborted) return false
+  const reason: unknown = signal.reason
+  if (reason === POLICY_UPDATED_DENY_REASON) return true
+  return reason instanceof Error && reason.message === POLICY_UPDATED_DENY_REASON
+}
+
 function createAbortErrorMessage(signal: AbortSignal | undefined): string {
+  if (isPolicyUpdatedDenyAbort(signal)) return '操作被策略拒绝'
   return signal?.aborted ? '操作已取消' : TOOL_DENIED_REASON
 }
 
@@ -897,7 +907,16 @@ export function createApprovalExtension(
         const decision = await waitForApproval(request, window, [options.signal, ctx.signal])
         if (decision.cancelled) {
           ;(ctx as { markCancelled?: () => void }).markCancelled?.()
-          options.onApprovalCancelled?.(request)
+          const cancelledByUserStop =
+            Boolean(options.signal?.aborted) && !isPolicyUpdatedDenyAbort(options.signal)
+          if (
+            !cancelledByUserStop &&
+            (isPolicyUpdatedDenyAbort(options.signal) || isPolicyUpdatedDenyAbort(ctx.signal))
+          ) {
+            options.onApprovalResolved?.(request, false, event.input, approvalMeta)
+          } else {
+            options.onApprovalCancelled?.(request)
+          }
         } else {
           options.onApprovalResolved?.(request, decision.approved, event.input, approvalMeta)
         }
