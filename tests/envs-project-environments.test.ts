@@ -189,6 +189,11 @@ test('externalBindings validate paths, coexist with overrides, and round-trip cl
       () => setExternalBinding(dir, 'python', { prefix: 'relative/conda/env' }),
       /clean absolute path/
     )
+    assert.throws(() => setExternalBinding(dir, 'python', { prefix: '/' }), /clean absolute path/)
+    assert.throws(
+      () => setExternalBinding(dir, 'python', { prefix: 'C:\\' }),
+      /clean absolute path/
+    )
     assert.throws(
       () => setExternalBinding(dir, 'python', { prefix: '/opt/conda/../etc' }),
       /clean absolute path/

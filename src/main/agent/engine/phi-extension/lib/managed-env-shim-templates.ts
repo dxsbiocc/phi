@@ -1,6 +1,6 @@
-import { join } from 'node:path'
+import { posix, win32 } from 'node:path'
 
-import type { ManagedEcosystemId, ManagedEcosystemResolution } from './managed-env-shims'
+import type { ManagedEcosystemId, ManagedEcosystemResolution } from './managed-env-resolution'
 
 export interface ShimScriptParams {
   readonly shimDir: string
@@ -10,19 +10,46 @@ export interface ShimScriptParams {
   readonly prefix: string
   readonly executablePath: string
   readonly preserveLdLibraryPath?: boolean
+  readonly isVenv?: boolean
 }
 
 function posixQuote(value: string): string {
   return "'" + value.replaceAll("'", "'\\''") + "'"
 }
 
+function windowsBatchValue(value: string): string {
+  return value.replaceAll('"', '').replaceAll('%', '%%')
+}
+
 export function buildPosixShimScript(params: ShimScriptParams): string {
-  const { shimDir, command, ecosystem, envName, prefix, executablePath, preserveLdLibraryPath } =
-    params
-  const prefixBin = join(prefix, 'bin')
-  const ldUnsetLine = preserveLdLibraryPath
-    ? '# preserve host/module LD_LIBRARY_PATH for explicit external GPU/HPC binding'
-    : 'unset LD_LIBRARY_PATH DYLD_LIBRARY_PATH'
+  const {
+    shimDir,
+    command,
+    ecosystem,
+    envName,
+    prefix,
+    executablePath,
+    preserveLdLibraryPath,
+    isVenv
+  } = params
+  const prefixBin = posix.join(prefix, 'bin')
+  const ldLines = preserveLdLibraryPath
+    ? [
+        '# preserve host/module LD_LIBRARY_PATH for explicit external GPU/HPC binding',
+        'if [ -z "${LD_LIBRARY_PATH+x}" ] && [ -n "${_PHI_SHIM_BASE_LD_LIBRARY_PATH+x}" ]; then',
+        '  export LD_LIBRARY_PATH="$_PHI_SHIM_BASE_LD_LIBRARY_PATH"',
+        'fi',
+        'if [ -z "${DYLD_LIBRARY_PATH+x}" ] && [ -n "${_PHI_SHIM_BASE_DYLD_LIBRARY_PATH+x}" ]; then',
+        '  export DYLD_LIBRARY_PATH="$_PHI_SHIM_BASE_DYLD_LIBRARY_PATH"',
+        'fi'
+      ]
+    : ['unset LD_LIBRARY_PATH DYLD_LIBRARY_PATH']
+  const envExports = isVenv
+    ? [`export VIRTUAL_ENV=${posixQuote(prefix)}`]
+    : [
+        `export CONDA_PREFIX=${posixQuote(prefix)}`,
+        `export CONDA_DEFAULT_ENV=${posixQuote(envName)}`
+      ]
 
   return (
     [
@@ -41,16 +68,26 @@ export function buildPosixShimScript(params: ShimScriptParams): string {
       '  set +f',
       '  export _PHI_SHIM_BASE_PATH="$_phi_base"',
       'fi',
+      'if [ -z "${_PHI_SHIM_LD_SAVED+x}" ]; then',
+      '  export _PHI_SHIM_LD_SAVED=1',
+      '  if [ -n "${LD_LIBRARY_PATH+x}" ]; then export _PHI_SHIM_BASE_LD_LIBRARY_PATH="$LD_LIBRARY_PATH"; fi',
+      '  if [ -n "${DYLD_LIBRARY_PATH+x}" ]; then export _PHI_SHIM_BASE_DYLD_LIBRARY_PATH="$DYLD_LIBRARY_PATH"; fi',
+      'fi',
       'if [ "${PHI_BYPASS_MANAGED_SHIMS:-0}" = "1" ]; then',
       '  export PATH="$_PHI_SHIM_BASE_PATH"',
+      '  if [ -z "${LD_LIBRARY_PATH+x}" ] && [ -n "${_PHI_SHIM_BASE_LD_LIBRARY_PATH+x}" ]; then',
+      '    export LD_LIBRARY_PATH="$_PHI_SHIM_BASE_LD_LIBRARY_PATH"',
+      '  fi',
+      '  if [ -z "${DYLD_LIBRARY_PATH+x}" ] && [ -n "${_PHI_SHIM_BASE_DYLD_LIBRARY_PATH+x}" ]; then',
+      '    export DYLD_LIBRARY_PATH="$_PHI_SHIM_BASE_DYLD_LIBRARY_PATH"',
+      '  fi',
       `  exec ${posixQuote(command)} "$@"`,
       'fi',
       'unset PYTHONHOME PYTHONPATH PYTHONSTARTUP PYTHONUSERBASE VIRTUAL_ENV',
       'unset CONDA_PREFIX CONDA_DEFAULT_ENV CONDA_SHLVL MAMBA_ROOT_PREFIX',
       'unset R_HOME R_LIBS R_LIBS_USER R_LIBS_SITE R_PROFILE_USER R_ENVIRON_USER',
-      ldUnsetLine,
-      `export CONDA_PREFIX=${posixQuote(prefix)}`,
-      `export CONDA_DEFAULT_ENV=${posixQuote(envName)}`,
+      ...ldLines,
+      ...envExports,
       'export PYTHONNOUSERSITE=1',
       `export PATH=${posixQuote(`${shimDir}:${prefixBin}`)}` +
         '"${_PHI_SHIM_BASE_PATH:+:$_PHI_SHIM_BASE_PATH}"',
@@ -60,24 +97,33 @@ export function buildPosixShimScript(params: ShimScriptParams): string {
 }
 
 export function buildWindowsShimScript(params: ShimScriptParams): string {
-  const { shimDir, command, ecosystem, envName, prefix, executablePath } = params
+  const { shimDir, command, ecosystem, envName, prefix, executablePath, isVenv } = params
+  const safeShimDir = windowsBatchValue(shimDir)
+  const safePrefix = windowsBatchValue(prefix)
+  const safeEnvName = windowsBatchValue(envName)
+  const safeCommand = windowsBatchValue(command)
+  const safeExec = windowsBatchValue(executablePath)
   const prefixPaths = [
-    prefix,
-    join(prefix, 'Scripts'),
-    join(prefix, 'Library', 'bin'),
-    join(prefix, 'lib', 'R', 'bin', 'x64')
+    safePrefix,
+    windowsBatchValue(win32.join(prefix, 'Scripts')),
+    windowsBatchValue(win32.join(prefix, 'Library', 'bin')),
+    windowsBatchValue(win32.join(prefix, 'lib', 'R', 'bin', 'x64'))
   ].join(';')
+  const envExports = isVenv
+    ? [`set "VIRTUAL_ENV=${safePrefix}"`]
+    : [`set "CONDA_PREFIX=${safePrefix}"`, `set "CONDA_DEFAULT_ENV=${safeEnvName}"`]
   return (
     [
       '@echo off',
-      `rem phi-managed-shim: ${ecosystem}:${envName}`,
+      `rem phi-managed-shim: ${ecosystem}:${safeEnvName}`,
       'setlocal',
       'if not defined _PHI_SHIM_BASE_PATH (',
-      `  set "_PHI_SHIM_BASE_PATH=%PATH:${shimDir};=%"`,
+      `  set "_PHI_SHIM_BASE_PATH=%PATH:${safeShimDir};=%"`,
       ')',
+      `set "_PHI_SHIM_BASE_PATH=%_PHI_SHIM_BASE_PATH:;${safeShimDir}=%"`,
       'if "%PHI_BYPASS_MANAGED_SHIMS%"=="1" (',
       '  set "PATH=%_PHI_SHIM_BASE_PATH%"',
-      `  "${command}" %*`,
+      `  "${safeCommand}" %*`,
       '  exit /b %ERRORLEVEL%',
       ')',
       'set "PYTHONHOME="',
@@ -95,11 +141,10 @@ export function buildWindowsShimScript(params: ShimScriptParams): string {
       'set "R_LIBS_SITE="',
       'set "R_PROFILE_USER="',
       'set "R_ENVIRON_USER="',
-      `set "CONDA_PREFIX=${prefix}"`,
-      `set "CONDA_DEFAULT_ENV=${envName}"`,
+      ...envExports,
       'set "PYTHONNOUSERSITE=1"',
-      `set "PATH=${shimDir};${prefixPaths};%_PHI_SHIM_BASE_PATH%"`,
-      `"${executablePath}" %*`,
+      `set "PATH=${safeShimDir};${prefixPaths};%_PHI_SHIM_BASE_PATH%"`,
+      `"${safeExec}" %*`,
       'exit /b %ERRORLEVEL%'
     ].join('\r\n') + '\r\n'
   )

@@ -23,6 +23,7 @@ import {
   ManagedEnvShimController,
   buildPosixShimScript,
   buildWindowsShimScript,
+  resolveManagedEcosystems,
   installProcessOwnershipToolWrapper,
   stripLeadingBashOwnershipHeaders
 } from '../src/main/agent/engine/phi-extension'
@@ -428,4 +429,178 @@ test('ManagedEnvShimController supports P1a external conda/CUDA bindings with pe
     afterRemoveSnap.resolutions.find((r) => r.ecosystem === 'python')?.envName,
     'phi-python-x1'
   )
+})
+
+test('ManagedEnvShimController handles reverse R->CUDA-Python nesting, external unmount, bin population, venvs, non-executable files, and cross-project P1b isolation', (t) => {
+  if (process.platform === 'win32') return
+
+  const tmp = mkdtempSync(join(tmpdir(), 'phi-shim-audit-'))
+  t.after(() => rmSync(tmp, { recursive: true, force: true }))
+
+  const agentDir = join(tmp, 'agent')
+  const runtimeRoot = join(agentDir, 'runtime')
+  const projectA = join(tmp, 'project-a')
+  const projectB = join(tmp, 'project-b')
+  const shimRootDir = join(tmp, 'shims')
+  mkdirSync(join(runtimeRoot, 'state'), { recursive: true })
+  mkdirSync(projectA, { recursive: true })
+  mkdirSync(projectB, { recursive: true })
+
+  const pyProjAPrefix = join(runtimeRoot, 'envs', 'proj-a-x1')
+  const pyProjBPrefix = join(runtimeRoot, 'envs', 'proj-b-x1')
+  const pyGlobalPrefix = join(runtimeRoot, 'envs', 'phi-python')
+  const rGlobalPrefix = join(runtimeRoot, 'envs', 'phi-r')
+  const extCudaPrefix = join(tmp, 'ext', 'scvi-gpu')
+  const extVenvPrefix = join(tmp, 'ext', 'py-venv')
+
+  writeExecutable(join(pyProjAPrefix, 'bin', 'python3'), '#!/bin/sh\necho "PY=proj-a"\n')
+  writeExecutable(join(pyProjBPrefix, 'bin', 'python3'), '#!/bin/sh\necho "PY=proj-b"\n')
+  writeExecutable(join(pyGlobalPrefix, 'bin', 'python3'), '#!/bin/sh\necho "PY=global"\n')
+  writeExecutable(
+    join(rGlobalPrefix, 'bin', 'Rscript'),
+    [
+      '#!/bin/sh',
+      'echo "R=global|LD=$LD_LIBRARY_PATH"',
+      'if [ "$1" = "--call-py" ]; then',
+      '  python3 --from-r',
+      'fi'
+    ].join('\n') + '\n'
+  )
+
+  writeFileSync(
+    join(runtimeRoot, 'state', 'environments.json'),
+    JSON.stringify({
+      version: 1,
+      environments: {
+        'proj-a-x1': {
+          name: 'phi-python-x1',
+          kind: 'project',
+          prefix: pyProjAPrefix,
+          status: 'ready',
+          referrers: [projectOwner(projectA)]
+        },
+        'proj-b-x1': {
+          name: 'phi-python-x1',
+          kind: 'project',
+          prefix: pyProjBPrefix,
+          status: 'ready',
+          referrers: [projectOwner(projectB)]
+        },
+        'phi-python': {
+          name: 'phi-python',
+          kind: 'base',
+          prefix: pyGlobalPrefix,
+          status: 'ready'
+        },
+        'phi-r': {
+          name: 'phi-r',
+          kind: 'base',
+          prefix: rGlobalPrefix,
+          status: 'ready'
+        }
+      }
+    }),
+    'utf8'
+  )
+
+  // 1. Cross-project P1b isolation: projectB must resolve its OWN phi-python-x1, never projectA's
+  setOverride(projectB, 'phi:python@1', 'project:phi-python-x1')
+  const resB = resolveManagedEcosystems({ cwd: projectB, agentDir })
+  assert.equal(resB.find((r) => r.ecosystem === 'python')?.prefix, pyProjBPrefix)
+
+  // 2. Empty existing prefix/bin + non-executable python3 -> fallback, then populating executable `python` hot-recovers & aliases `python3`
+  mkdirSync(join(extCudaPrefix, 'bin'), { recursive: true })
+  writeFileSync(join(extCudaPrefix, 'bin', 'python3'), '#!/bin/sh\necho not-exec\n', 'utf8')
+  writeExecutable(join(extCudaPrefix, 'bin', 'pytest'), '#!/bin/sh\necho only-pytest\n')
+
+  // Also test tolerant config parsing: legacy override key + valid externalBindings.python + malformed externalBindings.r
+  mkdirSync(join(projectB, '.phi'), { recursive: true })
+  writeFileSync(
+    join(projectB, '.phi', 'environments.json'),
+    JSON.stringify({
+      version: 1,
+      overrides: { 'phi-python': 'project:phi-python-x1' },
+      externalBindings: {
+        python: { prefix: extCudaPrefix, name: 'scvi-gpu', preserveLdLibraryPath: true },
+        r: { prefix: 'relative/invalid/path' }
+      }
+    }),
+    'utf8'
+  )
+
+  const controller = new ManagedEnvShimController({
+    sessionId: 'audit-session',
+    cwd: projectB,
+    agentDir,
+    shimRootDir
+  })
+  t.after(() => controller.dispose())
+
+  // Non-executable python3 + pytest-only must NOT activate external binding
+  const beforePop = controller.sync()
+  assert.equal(beforePop.resolutions.find((r) => r.ecosystem === 'python')?.source, 'project')
+  assert.equal(
+    beforePop.resolutions.find((r) => r.ecosystem === 'python')?.unavailableExternalBinding?.prefix,
+    extCudaPrefix
+  )
+
+  // Now install executable `python` (not `python3`) into already-existing `extCudaPrefix/bin` -> hot-recovers AND aliases `python3`
+  writeExecutable(
+    join(extCudaPrefix, 'bin', 'python'),
+    '#!/bin/sh\necho "PY=scvi-gpu|LD=$LD_LIBRARY_PATH|CONDA=$CONDA_PREFIX"\n'
+  )
+  const afterPop = controller.sync()
+  const pyActive = afterPop.resolutions.find((r) => r.ecosystem === 'python')
+  assert.equal(pyActive?.source, 'external')
+  assert.equal(pyActive?.executables.python3, join(extCudaPrefix, 'bin', 'python'))
+
+  // 3. Reverse nesting: Rscript (strips LD_LIBRARY_PATH) -> python3 (external CUDA, preserveLdLibraryPath=true) restores original LD_LIBRARY_PATH!
+  const reverseOut = execFileSync('/bin/sh', ['-c', 'Rscript --call-py'], {
+    env: {
+      PATH: `${afterPop.shimDir}:/usr/bin:/bin`,
+      LD_LIBRARY_PATH: '/opt/cuda-12.4/lib64'
+    },
+    encoding: 'utf8'
+  })
+  assert.match(reverseOut, /R=global\|LD=\n/, 'Rscript itself must unset LD_LIBRARY_PATH')
+  assert.match(
+    reverseOut,
+    /PY=scvi-gpu\|LD=\/opt\/cuda-12\.4\/lib64\|/,
+    'Nested CUDA python3 invoked from Rscript must restore original LD_LIBRARY_PATH'
+  )
+
+  // 4. Unmounting/deleting active external prefix triggers immediate fallback on next sync() (no stale broken shim)
+  rmSync(extCudaPrefix, { recursive: true, force: true })
+  const afterUnmount = controller.sync()
+  const pyUnmounted = afterUnmount.resolutions.find((r) => r.ecosystem === 'python')
+  assert.equal(pyUnmounted?.source, 'project')
+  assert.equal(pyUnmounted?.prefix, pyProjBPrefix)
+  assert.equal(pyUnmounted?.unavailableExternalBinding?.prefix, extCudaPrefix)
+
+  // 5. Pure Python venv (`pyvenv.cfg`, no `conda-meta`) exports VIRTUAL_ENV instead of CONDA_PREFIX
+  mkdirSync(join(extVenvPrefix, 'bin'), { recursive: true })
+  writeFileSync(join(extVenvPrefix, 'pyvenv.cfg'), 'home = /usr/bin\n', 'utf8')
+  writeExecutable(
+    join(extVenvPrefix, 'bin', 'python3'),
+    '#!/bin/sh\necho "VENV=$VIRTUAL_ENV|CONDA=$CONDA_PREFIX"\n'
+  )
+  setExternalBinding(projectB, 'python', { prefix: extVenvPrefix, name: 'my-venv' })
+  const venvSnap = controller.sync()
+  const venvOut = execFileSync('/bin/sh', ['-c', 'python3'], {
+    env: { PATH: `${venvSnap.shimDir}:/usr/bin:/bin` },
+    encoding: 'utf8'
+  })
+  assert.equal(venvOut.trim(), `VENV=${extVenvPrefix}|CONDA=`)
+
+  // 6. Windows shim uses win32 separators and escapes `%` / strips `"`
+  const winScript = buildWindowsShimScript({
+    shimDir: 'C:\\tmp\\phi-shims\\s1',
+    command: 'python3',
+    ecosystem: 'python',
+    envName: 'gpu%1"env',
+    prefix: 'C:\\conda\\envs\\gpu%1',
+    executablePath: 'C:\\conda\\envs\\gpu%1\\python.exe'
+  })
+  assert.match(winScript, /set "CONDA_DEFAULT_ENV=gpu%%1env"/)
+  assert.match(winScript, /C:\\conda\\envs\\gpu%%1\\Scripts;/)
 })

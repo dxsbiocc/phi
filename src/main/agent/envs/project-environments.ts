@@ -184,10 +184,10 @@ export function setExternalBinding(
   ecosystem: ExternalBindingEcosystem,
   binding: ExternalEnvironmentBinding
 ): void {
-  const normalized = normalizeExternalBinding(binding)
   if (!isExternalBindingEcosystem(ecosystem)) {
     throw new Error(`unsupported external binding ecosystem '${String(ecosystem)}'`)
   }
+  const normalized = normalizeExternalBinding(binding)
   const current = readOverrides(projectDir)
   const overrides = { ...(current.problem ? {} : current.overrides) }
   const externalBindings: ProjectExternalBindings = {
@@ -313,11 +313,12 @@ function isSafeAbsolutePrefix(prefix: string): boolean {
   const isPosixAbs = prefix.startsWith('/')
   const isWindowsAbs = /^[A-Za-z]:[\\/]/u.test(prefix)
   if (!isPosixAbs && !isWindowsAbs) return false
+  if (/^\/+$/u.test(prefix) || /^[A-Za-z]:[\\/]+$/u.test(prefix)) return false
   const segments = prefix.split(/[\\/]+/u)
   return !segments.includes('..')
 }
 
-function normalizeExternalBinding(value: unknown): ExternalEnvironmentBinding {
+export function normalizeExternalBinding(value: unknown): ExternalEnvironmentBinding {
   if (!isRecord(value)) {
     throw new Error('external binding must be an object')
   }
