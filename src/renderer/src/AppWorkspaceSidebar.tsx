@@ -88,6 +88,7 @@ export type AppWorkspaceSidebarProps = {
   activePhiPluginId: string | null
   isLoadingPhiPlugins: boolean
   busyPhiPluginId?: string | null
+  busyPhiPluginIds?: ReadonlySet<string>
   onSetPhiPluginEnabled: (plugin: PhiPluginDisplayItem, enabled: boolean) => Promise<boolean>
   onOpenPhiPlugin: (plugin: PhiPluginDisplayItem) => void
   onOpenPhiPluginCatalog: () => void
@@ -207,6 +208,7 @@ function AppWorkspaceSidebarImpl({
   activePhiPluginId,
   isLoadingPhiPlugins,
   busyPhiPluginId,
+  busyPhiPluginIds,
   onSetPhiPluginEnabled,
   onOpenPhiPlugin,
   onOpenPhiPluginCatalog,
@@ -439,6 +441,7 @@ function AppWorkspaceSidebarImpl({
           plugins={phiPlugins}
           loading={isLoadingPhiPlugins}
           busyPluginId={busyPhiPluginId}
+          busyPluginIds={busyPhiPluginIds}
           onSetEnabled={onSetPhiPluginEnabled}
           activePluginId={activePhiPluginId}
           onSelectPlugin={(plugin) => navigate(() => onOpenPhiPlugin(plugin))}

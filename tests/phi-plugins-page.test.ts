@@ -980,6 +980,7 @@ test('catalog shows installed, update and install states plus local-directory ac
       updates,
       loading: false,
       busyId: 'local-tools',
+      installingIds: new Set(['local-tools']),
       initialCategory: '科研',
       onClose: () => undefined,
       onChooseDirectory: () => undefined,
@@ -992,7 +993,12 @@ test('catalog shows installed, update and install states plus local-directory ac
   )
   assert.match(busyMarkup, /aria-label="Installing…"/)
   assert.match(busyMarkup, />Installing…</)
-  assert.ok((busyMarkup.match(/disabled=""/g)?.length ?? 0) >= 2)
+  // Installing one plugin must never disable other plugins or local directory installation.
+  assert.match(busyMarkup, /aria-label="Install 新插件"/)
+  assert.doesNotMatch(busyMarkup, /disabled=""[^>]*aria-label="Install 新插件"/)
+  assert.doesNotMatch(busyMarkup, /aria-label="Install 新插件"[^>]*disabled=""/)
+  assert.doesNotMatch(busyMarkup, /disabled=""[^>]*aria-label="Install from local directory"/)
+  assert.doesNotMatch(busyMarkup, /aria-label="Install from local directory"[^>]*disabled=""/)
 
   const refreshingMarkup = themed(
     createElement(PhiPluginCatalogContent, {
@@ -1205,4 +1211,88 @@ test('installed plugin detail header wraps actions cleanly in narrow center pane
   assert.match(headerSource, /flex:\s*'1 1 280px'/)
   assert.match(headerSource, /overflowWrap:\s*'break-word'/)
   assert.doesNotMatch(headerSource, /direction=\{\{\s*xs:\s*'column',\s*md:\s*'row'\s*\}\}/)
+})
+
+test('installing or mutating one plugin isolates UI controls and serializes main-process writes safely', () => {
+  const entries = [
+    catalogEntry('plugin-a', 'Plugin A'),
+    catalogEntry('plugin-b', 'Plugin B'),
+    catalogEntry('plugin-c', 'Plugin C')
+  ]
+  const concurrentCatalogMarkup = themed(
+    createElement(PhiPluginCatalogContent, {
+      plugins: [],
+      entries,
+      updates: [],
+      loading: false,
+      busyId: null,
+      busyIds: new Set(['plugin-a']),
+      installingIds: new Set(['plugin-b']),
+      initialCategory: '科研',
+      onClose: () => undefined,
+      onChooseDirectory: () => undefined,
+      onInstall: () => undefined,
+      onClearError: () => undefined,
+      onClearNotice: () => undefined,
+      onSetEnabled: async () => true,
+      onUninstall: async () => true
+    })
+  )
+  // Plugin A and Plugin B both show installing status, while Plugin C remains actionable.
+  assert.equal(concurrentCatalogMarkup.match(/>Installing…</g)?.length ?? 0, 2)
+  assert.match(concurrentCatalogMarkup, /aria-label="Install Plugin C"/)
+  assert.doesNotMatch(concurrentCatalogMarkup, /disabled=""[^>]*aria-label="Install Plugin C"/)
+  assert.doesNotMatch(concurrentCatalogMarkup, /aria-label="Install Plugin C"[^>]*disabled=""/)
+
+  // Detail view for visualization stays interactive when another plugin is busy.
+  const unaffectedDetailMarkup = themed(
+    createElement(PhiPluginDetail, {
+      plugin: plugin({ id: 'visualization' }),
+      busyPluginId: 'other-plugin',
+      busyPluginIds: new Set(['other-plugin']),
+      error: null,
+      notice: null,
+      onClearError: () => undefined,
+      onClearNotice: () => undefined,
+      onRefresh: async () => undefined,
+      onSetEnabled: async () => true,
+      onUninstall: async () => true,
+      catalogAction: 'update',
+      installBusy: false,
+      onInstall: () => undefined
+    })
+  )
+  assert.doesNotMatch(unaffectedDetailMarkup, /disabled=""/)
+
+  // Sidebar marks only the busy plugin rows as pending.
+  const sidebarMarkup = themed(
+    createElement(PhiPluginSidebar, {
+      plugins: installedPlugins,
+      loading: false,
+      activePluginId: 'visualization',
+      busyPluginIds: new Set(['registry-reviewer']),
+      onSelectPlugin: () => undefined,
+      onSetEnabled: async () => true,
+      onOpenCatalog: () => undefined
+    })
+  )
+  assert.equal(sidebarMarkup.match(/aria-busy="true"/g)?.length ?? 0, 1)
+
+  const catalogSource = readFileSync(
+    'src/renderer/src/features/phi-plugin/components/PhiPluginCatalogDialog.tsx',
+    'utf8'
+  )
+  assert.doesNotMatch(catalogSource, /anyInstalling/)
+  assert.match(catalogSource, /inFlightIdsRef/)
+  assert.match(catalogSource, /catalogRequestRef/)
+
+  const phiPluginsIpcSource = readFileSync('src/main/ipc/phi-plugins-ipc.ts', 'utf8')
+  assert.equal(phiPluginsIpcSource.match(/runPackageMutation\(/g)?.length ?? 0, 3)
+
+  const packagesIpcSource = readFileSync('src/main/ipc/packages-ipc.ts', 'utf8')
+  const uninstallBlock = packagesIpcSource.slice(
+    packagesIpcSource.indexOf('IPC.packages.uninstall'),
+    packagesIpcSource.indexOf('IPC.packages.listInstalled')
+  )
+  assert.doesNotMatch(uninstallBlock, /serializedPackageMutation/)
 })

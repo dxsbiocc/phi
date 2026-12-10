@@ -24,6 +24,7 @@ export type PhiPluginSidebarProps = {
   onSelectPlugin: (plugin: PhiPluginDisplayItem) => void
   onSetEnabled?: (plugin: PhiPluginDisplayItem, enabled: boolean) => void | Promise<void | boolean>
   busyPluginId?: string | null
+  busyPluginIds?: ReadonlySet<string>
   onOpenCatalog: () => void
   catalogOpen?: boolean
 }
@@ -35,6 +36,7 @@ export function PhiPluginSidebar({
   onSelectPlugin,
   onSetEnabled,
   busyPluginId,
+  busyPluginIds,
   onOpenCatalog,
   catalogOpen = false
 }: PhiPluginSidebarProps): React.JSX.Element {
@@ -94,7 +96,7 @@ export function PhiPluginSidebar({
                   label={plugin.title}
                   enabled={plugin.enabled}
                   selected={plugin.id === activePluginId}
-                  busy={busyPluginId === plugin.id}
+                  busy={busyPluginId === plugin.id || (busyPluginIds?.has(plugin.id) ?? false)}
                   onSelect={() => {
                     setManualExpandedCategory(group.category)
                     onSelectPlugin(plugin)

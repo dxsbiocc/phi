@@ -13,6 +13,7 @@ import { writeAppLog } from '../agent/app-logger'
 import type { EnvironmentBuilds } from '../agent/content/environment-builds'
 import { collectGarbageAsync } from '../agent/envs/gc'
 import { getRuntimeRoot } from '../agent/envs/runtime'
+import { runPackageMutation } from '../agent/packages/mutation-queue'
 import { createPhiPluginManagementView } from '../agent/plugins/phi-plugin-management-view'
 import type { PluginInstallJobs } from '../agent/plugins/plugin-install-jobs'
 import {
@@ -159,62 +160,77 @@ function registerPhiPluginInstallIpc(context: PhiPluginIpcContext): void {
         })
       }
       const manifest = validation.plugin.manifest
-      const existing = listInstalledPlugins({ agentDir: AGENT_DIR }).find(
+      const existingBeforeQueue = listInstalledPlugins({ agentDir: AGENT_DIR }).find(
         (plugin) => plugin.id === manifest.id
       )
-      if (existing && !semver.gt(manifest.version, existing.version)) {
+      if (existingBeforeQueue && !semver.gt(manifest.version, existingBeforeQueue.version)) {
         return failedPhiPluginMutation(
           'version',
-          `${existing.id} ${existing.version} is already installed. Select a newer version to upgrade.`
+          `${existingBeforeQueue.id} ${existingBeforeQueue.version} is already installed. Select a newer version to upgrade.`
         )
       }
-      const action = existing ? 'upgrade' : 'install'
+      const initialAction = existingBeforeQueue ? 'upgrade' : 'install'
       const job = installJobs.begin({
         pluginId: manifest.id,
         title: manifest.title,
         version: manifest.version,
-        action
+        action: initialAction
       })
       if (!job) {
         return failedPhiPluginMutation(
           'install',
-          `${manifest.title} is already being ${action === 'upgrade' ? 'upgraded' : 'installed'}.`
+          `${manifest.title} is already being ${initialAction === 'upgrade' ? 'upgraded' : 'installed'}.`
         )
       }
       tracked = job
-      const names = await installedPluginNamespace()
-      let result: PluginLifecycleResult
-      if (!existing) {
-        result = installPhiPlugin(path, {
-          agentDir: AGENT_DIR,
-          runtimeRoot: getRuntimeRoot(),
-          names,
-          source: 'local'
-        })
-      } else {
-        result = await upgradePlugin(path, {
-          agentDir: AGENT_DIR,
-          runtimeRoot: getRuntimeRoot(),
-          names,
-          source: 'local',
-          build: (descriptor, options) => environmentBuilds.start(descriptor, options)
-        })
-      }
-      if (result.ok) {
-        job.succeed()
-        await invalidateAgentSession()
-      } else {
-        job.fail(action === 'upgrade' ? 'upgrade-failed' : 'install-failed')
-        writeAppLog({
-          level: 'error',
-          event: action === 'upgrade' ? 'plugin_upgrade_failed' : 'plugin_install_failed',
-          metadata: {
-            pluginId: manifest.id,
-            errors: result.errors.map((problem) => problem.message).join('; ')
-          }
-        })
-      }
-      return phiPluginMutation(result)
+      return await runPackageMutation(async () => {
+        // Re-check installed state inside the serialized queue in case an earlier queued
+        // install or upgrade modified the same plugin before this turn started.
+        const existing = listInstalledPlugins({ agentDir: AGENT_DIR }).find(
+          (plugin) => plugin.id === manifest.id
+        )
+        if (existing && !semver.gt(manifest.version, existing.version)) {
+          job.fail('upgrade-failed')
+          return failedPhiPluginMutation(
+            'version',
+            `${existing.id} ${existing.version} is already installed. Select a newer version to upgrade.`
+          )
+        }
+        const action = existing ? 'upgrade' : 'install'
+        const names = await installedPluginNamespace()
+        let result: PluginLifecycleResult
+        if (!existing) {
+          result = installPhiPlugin(path, {
+            agentDir: AGENT_DIR,
+            runtimeRoot: getRuntimeRoot(),
+            names,
+            source: 'local'
+          })
+        } else {
+          result = await upgradePlugin(path, {
+            agentDir: AGENT_DIR,
+            runtimeRoot: getRuntimeRoot(),
+            names,
+            source: 'local',
+            build: (descriptor, options) => environmentBuilds.start(descriptor, options)
+          })
+        }
+        if (result.ok) {
+          job.succeed()
+          await invalidateAgentSession()
+        } else {
+          job.fail(action === 'upgrade' ? 'upgrade-failed' : 'install-failed')
+          writeAppLog({
+            level: 'error',
+            event: action === 'upgrade' ? 'plugin_upgrade_failed' : 'plugin_install_failed',
+            metadata: {
+              pluginId: manifest.id,
+              errors: result.errors.map((problem) => problem.message).join('; ')
+            }
+          })
+        }
+        return phiPluginMutation(result)
+      })
     } catch (error) {
       tracked?.fail(tracked.job.action === 'upgrade' ? 'upgrade-failed' : 'install-failed')
       logUnexpectedError(error)
@@ -248,23 +264,25 @@ async function executeTrackedPluginUninstall(
     )
   }
   try {
-    let pendingGc: Promise<unknown> | undefined
-    const result = uninstallPhiPlugin(id, {
-      agentDir: AGENT_DIR,
-      runtimeRoot: getRuntimeRoot(),
-      garbageCollect: (runtimeRoot) => {
-        pendingGc = collectGarbageAsync(runtimeRoot)
-        return { removed: [], orphans: [], skipped: [], logsRemoved: 0 }
+    return await runPackageMutation(async () => {
+      let pendingGc: Promise<unknown> | undefined
+      const result = uninstallPhiPlugin(id, {
+        agentDir: AGENT_DIR,
+        runtimeRoot: getRuntimeRoot(),
+        garbageCollect: (runtimeRoot) => {
+          pendingGc = collectGarbageAsync(runtimeRoot)
+          return { removed: [], orphans: [], skipped: [], logsRemoved: 0 }
+        }
+      })
+      if (pendingGc) await pendingGc
+      if (result.ok) {
+        job?.succeed()
+        await options.lifecycle.invalidateAgentSession()
+      } else {
+        job?.fail('uninstall-failed')
       }
+      return view.mutation(result)
     })
-    if (pendingGc) await pendingGc
-    if (result.ok) {
-      job?.succeed()
-      await options.lifecycle.invalidateAgentSession()
-    } else {
-      job?.fail('uninstall-failed')
-    }
-    return view.mutation(result)
   } catch (error) {
     job?.fail('uninstall-failed')
     options.lifecycle.logUnexpectedError(error)
@@ -284,11 +302,13 @@ function registerPhiPluginStateIpc(context: PhiPluginIpcContext): void {
       return failedPhiPluginMutation('request', 'Invalid Plugin ID or enabled state')
     }
     try {
-      const result = setPluginEnabled(id, enabled, {
-        agentDir: AGENT_DIR,
-        names: await installedPluginNamespace()
+      return await runPackageMutation(async () => {
+        const result = setPluginEnabled(id, enabled, {
+          agentDir: AGENT_DIR,
+          names: await installedPluginNamespace()
+        })
+        return phiPluginMutation(result)
       })
-      return phiPluginMutation(result)
     } catch (error) {
       logUnexpectedError(error)
       return failedPhiPluginMutation(

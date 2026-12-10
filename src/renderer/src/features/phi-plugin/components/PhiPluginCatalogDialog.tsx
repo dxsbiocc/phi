@@ -2,7 +2,7 @@ import { getUiLocale } from '../../../lib/i18n'
 import { useUiLanguage } from '../../../lib/i18n'
 import { resourceUi, resourceCategoryLabel, resourceSourceLabel } from '../../../lib/resourceUi'
 import { pluginCopy } from '../lib/pluginCopy'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ConfirmationDialog } from '../../../components/ConfirmationDialog'
 import {
   Alert,
@@ -246,6 +246,8 @@ export type PhiPluginCatalogContentProps = {
   updates: readonly PackageUpdateView[]
   loading: boolean
   busyId: string | null
+  /** Plugin IDs currently being installed/upgraded locally from this dialog. */
+  busyIds?: ReadonlySet<string>
   /** Plugin IDs with a main-process install/upgrade still running. */
   installingIds?: ReadonlySet<string>
   /** Only the native directory picker may block closing the catalog. */
@@ -271,6 +273,7 @@ export function PhiPluginCatalogContent({
   updates,
   loading,
   busyId,
+  busyIds = EMPTY_INSTALLING_IDS,
   installingIds = EMPTY_INSTALLING_IDS,
   pickingDirectory = false,
   error,
@@ -294,11 +297,13 @@ export function PhiPluginCatalogContent({
   const [page, setPage] = useState<'list' | 'detail'>('list')
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const installedIds = useMemo(() => new Set(plugins.map((plugin) => plugin.id)), [plugins])
-  const anyInstalling = busyId !== null || installingIds.size > 0
-  const isInstalling = (id: string | null): boolean =>
-    id !== null && (busyId === id || installingIds.has(id))
-  const representativeBusyId =
-    busyId ?? [...installingIds][0] ?? (pickingDirectory ? '__directory__' : null)
+  const activeBusyIds = useMemo(() => {
+    const merged = new Set<string>(installingIds)
+    for (const id of busyIds) merged.add(id)
+    if (busyId) merged.add(busyId)
+    return merged
+  }, [busyId, busyIds, installingIds])
+  const isInstalling = (id: string | null): boolean => id !== null && activeBusyIds.has(id)
   const catalog = useMemo(() => {
     void uiLanguage // Invalidate localized presentation.
     return buildPhiPluginCatalog(plugins, entries)
@@ -398,7 +403,7 @@ export function PhiPluginCatalogContent({
         showingDetail ? undefined : (
           <CatalogAddButton
             label={pluginCopy.installDirectory}
-            disabled={anyInstalling || pickingDirectory}
+            disabled={pickingDirectory}
             onClick={onChooseDirectory}
           />
         )
@@ -408,7 +413,8 @@ export function PhiPluginCatalogContent({
         <Box sx={{ flex: 1, minHeight: 0, height: '100%', overflow: 'hidden' }}>
           <PhiPluginDetail
             plugin={selectedPlugin}
-            busyPluginId={representativeBusyId}
+            busyPluginId={selectedId && isInstalling(selectedId) ? selectedId : null}
+            busyPluginIds={activeBusyIds}
             error={error ?? null}
             notice={notice ?? null}
             onClearError={onClearError}
@@ -471,6 +477,7 @@ export function PhiPluginCatalogContent({
                   const action = entry
                     ? phiPluginCatalogAction(entry, installedIds, updates)
                     : 'installed'
+                  const itemBusy = isInstalling(item.id)
                   return (
                     <CatalogCard
                       key={item.id}
@@ -481,8 +488,8 @@ export function PhiPluginCatalogContent({
                       trust={item.trust}
                       source={item.source}
                       action={action}
-                      busy={isInstalling(item.id)}
-                      disabled={anyInstalling || pickingDirectory}
+                      busy={itemBusy}
+                      disabled={itemBusy}
                       onOpen={() => openDetail(item.id)}
                       onAction={entry ? () => onInstall(entry, action === 'update') : undefined}
                     />
@@ -515,7 +522,7 @@ export type PhiPluginCatalogDialogProps = {
   onChanged: () => Promise<void>
   onClearFeedback: () => void
   onShowError: (message: string) => void
-  onInstallFromDirectory: (path: string, description: string) => Promise<boolean>
+  onInstallFromDirectory: (path: string, description: string, pluginId?: string) => Promise<boolean>
   onSetEnabled: (plugin: PhiPluginDisplayItem, enabled: boolean) => Promise<boolean>
   onUninstall: (plugin: PhiPluginDisplayItem) => Promise<boolean>
 }
@@ -540,11 +547,21 @@ export function PhiPluginCatalogDialog({
   const [entries, setEntries] = useState<PhiPluginCatalogEntry[]>([])
   const [updates, setUpdates] = useState<PackageUpdateView[]>([])
   const [loading, setLoading] = useState(true)
-  const [busyId, setBusyId] = useState<string | null>(null)
+  const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set())
   const [error, setError] = useState<string | null>(null)
   const [sourceNotice, setSourceNotice] = useState<string | null>(null)
   const [pickingDirectory, setPickingDirectory] = useState(false)
   const [pendingInstall, setPendingInstall] = useState<PhiPluginInstallPreview | null>(null)
+  const inFlightIdsRef = useRef<Set<string>>(new Set())
+  const catalogRequestRef = useRef(0)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   const fetchCatalog = useCallback(
     async (
@@ -574,20 +591,29 @@ export function PhiPluginCatalogDialog({
     []
   )
 
-  const refreshCatalog = useCallback(async (): Promise<void> => {
-    setLoading(true)
-    try {
-      const [catalog] = await Promise.all([fetchCatalog(true), onChanged()])
+  const syncCatalog = useCallback(
+    async (forceRefresh = false): Promise<void> => {
+      const request = ++catalogRequestRef.current
+      const catalog = await fetchCatalog(forceRefresh)
+      if (!mountedRef.current || request !== catalogRequestRef.current) return
       setEntries(catalog.entries)
       setUpdates(catalog.updates)
       setError(catalog.error)
       setSourceNotice(catalog.notice)
+    },
+    [fetchCatalog]
+  )
+
+  const refreshCatalog = useCallback(async (): Promise<void> => {
+    setLoading(true)
+    try {
+      await Promise.all([syncCatalog(true), onChanged()])
     } catch (cause) {
-      setError(errorMessage(cause))
+      if (mountedRef.current) setError(errorMessage(cause))
     } finally {
-      setLoading(false)
+      if (mountedRef.current) setLoading(false)
     }
-  }, [fetchCatalog, onChanged])
+  }, [onChanged, syncCatalog])
 
   useEffect(() => {
     if (!open) return
@@ -595,48 +621,51 @@ export function PhiPluginCatalogDialog({
     void Promise.resolve().then(() => {
       if (active) setLoading(true)
     })
-    void fetchCatalog()
-      .then((catalog) => {
-        if (!active) return
-        setEntries(catalog.entries)
-        setUpdates(catalog.updates)
-        setError(catalog.error)
-        setSourceNotice(catalog.notice)
-      })
+    void syncCatalog()
       .catch((cause) => {
-        if (active) setError(errorMessage(cause))
+        if (active && mountedRef.current) setError(errorMessage(cause))
       })
       .finally(() => {
-        if (active) setLoading(false)
+        if (active && mountedRef.current) setLoading(false)
       })
     return () => {
       active = false
     }
-  }, [fetchCatalog, open])
+  }, [open, syncCatalog])
+
+  function beginLocalBusy(id: string): boolean {
+    if (inFlightIdsRef.current.has(id) || installingIds.has(id)) return false
+    inFlightIdsRef.current.add(id)
+    setBusyIds(new Set(inFlightIdsRef.current))
+    return true
+  }
+
+  function endLocalBusy(id: string): void {
+    inFlightIdsRef.current.delete(id)
+    if (mountedRef.current) setBusyIds(new Set(inFlightIdsRef.current))
+  }
 
   async function install(entry: PhiPluginCatalogEntry, update: boolean): Promise<void> {
-    if (busyId || installingIds.size > 0 || pickingDirectory) return
-    setBusyId(entry.id)
+    if (!beginLocalBusy(entry.id)) return
     setError(null)
+    const jobPollTimer = window.setTimeout(() => {
+      void refreshBackgroundJobs().catch(() => undefined)
+    }, 0)
     try {
       if (update) await window.api.applyPackageUpdate('plugin', entry.id)
       else await installCatalogPackage(window.api, entry.registryPath, entry)
-      const catalog = await fetchCatalog()
-      setEntries(catalog.entries)
-      setUpdates(catalog.updates)
-      setError(catalog.error)
-      setSourceNotice(catalog.notice)
-      await onChanged()
+      await Promise.all([syncCatalog(), onChanged()])
     } catch (cause) {
-      setError(errorMessage(cause))
+      if (mountedRef.current) setError(errorMessage(cause))
     } finally {
-      setBusyId(null)
+      window.clearTimeout(jobPollTimer)
+      endLocalBusy(entry.id)
       void refreshBackgroundJobs().catch(() => undefined)
     }
   }
 
   async function choosePluginDirectory(): Promise<void> {
-    if (busyId || installingIds.size > 0 || pickingDirectory) return
+    if (pickingDirectory) return
     setPickingDirectory(true)
     setError(null)
     onClearFeedback()
@@ -656,24 +685,33 @@ export function PhiPluginCatalogDialog({
     } catch (cause) {
       onShowError(pluginCopy.readDirectoryFailed(errorMessage(cause)))
     } finally {
-      setPickingDirectory(false)
+      if (mountedRef.current) setPickingDirectory(false)
     }
   }
 
   async function confirmInstall(): Promise<void> {
     const preview = pendingInstall
     if (!preview) return
+    const pluginId = preview.id?.trim() || '__install__'
+    if (!beginLocalBusy(pluginId)) {
+      setPendingInstall(null)
+      return
+    }
     const upgrade = installIsUpgrade(preview)
     setPendingInstall(null)
-    setBusyId(preview.id?.trim() || '__install__')
     setError(null)
+    const jobPollTimer = window.setTimeout(() => {
+      void refreshBackgroundJobs().catch(() => undefined)
+    }, 0)
     try {
       await onInstallFromDirectory(
         preview.path,
-        upgrade ? pluginCopy.upgradeAction : pluginCopy.installAction
+        upgrade ? pluginCopy.upgradeAction : pluginCopy.installAction,
+        pluginId
       )
     } finally {
-      setBusyId(null)
+      window.clearTimeout(jobPollTimer)
+      endLocalBusy(pluginId)
       void refreshBackgroundJobs().catch(() => undefined)
     }
   }
@@ -700,7 +738,8 @@ export function PhiPluginCatalogDialog({
         entries={entries}
         updates={updates}
         loading={loading}
-        busyId={busyId}
+        busyId={[...busyIds][0] ?? null}
+        busyIds={busyIds}
         installingIds={installingIds}
         pickingDirectory={pickingDirectory}
         error={error ?? feedbackError}

@@ -3705,6 +3705,7 @@ function App(): React.JSX.Element {
         <PhiPluginsView
           plugin={activeResourcePhiPlugin}
           busyPluginId={phiPluginsState.busyPluginId}
+          busyPluginIds={phiPluginsState.busyPluginIds}
           error={phiPluginsState.error}
           notice={phiPluginsState.notice}
           onClearError={phiPluginsState.clearError}
@@ -4485,6 +4486,7 @@ function App(): React.JSX.Element {
       activePhiPluginId: activePhiPluginId,
       isLoadingPhiPlugins: phiPluginsState.loading,
       busyPhiPluginId: phiPluginsState.busyPluginId,
+      busyPhiPluginIds: phiPluginsState.busyPluginIds,
       onSetPhiPluginEnabled: phiPluginsState.setEnabled,
       onOpenPhiPlugin: onOpenPhiPluginTab,
       onOpenPhiPluginCatalog: () =>
@@ -4571,6 +4573,7 @@ function App(): React.JSX.Element {
       activePhiPluginId,
       phiPluginsState.loading,
       phiPluginsState.busyPluginId,
+      phiPluginsState.busyPluginIds,
       phiPluginsState.setEnabled,
       onOpenPhiPluginTab,
       setIsPhiPluginCatalogOpen,

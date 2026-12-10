@@ -50,11 +50,12 @@ export type PhiPluginsState = {
   plugins: PhiPluginDisplayItem[]
   loading: boolean
   busyPluginId: string | null
+  busyPluginIds: ReadonlySet<string>
   error: string | null
   notice: string | null
   refresh: () => Promise<void>
   refreshForNavigation: () => Promise<void>
-  installFromDirectory: (path: string, description: string) => Promise<boolean>
+  installFromDirectory: (path: string, description: string, pluginId?: string) => Promise<boolean>
   setEnabled: (plugin: PhiPluginDisplayItem, enabled: boolean) => Promise<boolean>
   uninstall: (plugin: PhiPluginDisplayItem) => Promise<boolean>
   showError: (message: string) => void
@@ -203,14 +204,18 @@ export function applyEnvironmentBuildToPlugins(
   })
 }
 
+const EMPTY_BUSY_PLUGIN_IDS: ReadonlySet<string> = new Set()
+
 export function usePhiPlugins(): PhiPluginsState {
   const [plugins, setPlugins] = useState<PhiPluginDisplayItem[]>([])
   const [loading, setLoading] = useState(true)
-  const [busyPluginId, setBusyPluginId] = useState<string | null>(null)
+  const [busyPluginIds, setBusyPluginIds] = useState<ReadonlySet<string>>(EMPTY_BUSY_PLUGIN_IDS)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const requestRef = useRef(0)
   const readRef = useRef<{ request: number; promise: Promise<void> } | null>(null)
+  const busyCountsRef = useRef<Map<string, number>>(new Map())
+  const inFlightMutationIdsRef = useRef<Set<string>>(new Set())
 
   const load = useCallback((clearFeedback: boolean, force = false): Promise<void> => {
     setLoading(true)
@@ -284,6 +289,19 @@ export function usePhiPlugins(): PhiPluginsState {
     })
   }, [load])
 
+  const beginBusy = useCallback((id: string): void => {
+    const nextCount = (busyCountsRef.current.get(id) ?? 0) + 1
+    busyCountsRef.current.set(id, nextCount)
+    setBusyPluginIds(new Set(busyCountsRef.current.keys()))
+  }, [])
+
+  const endBusy = useCallback((id: string): void => {
+    const current = busyCountsRef.current.get(id) ?? 0
+    if (current <= 1) busyCountsRef.current.delete(id)
+    else busyCountsRef.current.set(id, current - 1)
+    setBusyPluginIds(new Set(busyCountsRef.current.keys()))
+  }, [])
+
   const runMutation = useCallback(
     async ({
       busyId,
@@ -296,7 +314,9 @@ export function usePhiPlugins(): PhiPluginsState {
       failurePrefix: string
       successMessage: string
     }): Promise<boolean> => {
-      setBusyPluginId(busyId)
+      if (inFlightMutationIdsRef.current.has(busyId)) return false
+      inFlightMutationIdsRef.current.add(busyId)
+      beginBusy(busyId)
       setError(null)
       setNotice(null)
       let succeeded = false
@@ -315,17 +335,18 @@ export function usePhiPlugins(): PhiPluginsState {
         setError(`${failurePrefix}: ${errorMessage(cause)}`)
       } finally {
         await load(false, true)
-        setBusyPluginId(null)
+        inFlightMutationIdsRef.current.delete(busyId)
+        endBusy(busyId)
       }
       return succeeded
     },
-    [load]
+    [beginBusy, endBusy, load]
   )
 
   const installFromDirectory = useCallback(
-    (path: string, description: string) =>
+    (path: string, description: string, pluginId?: string) =>
       runMutation({
-        busyId: '__install__',
+        busyId: pluginId?.trim() || '__install__',
         action: () => window.api.installPhiPluginFromDirectory(path),
         failurePrefix: pluginCopy.installFailed,
         successMessage: pluginCopy.actionCompleted(description)
@@ -370,10 +391,13 @@ export function usePhiPlugins(): PhiPluginsState {
     setError(message)
   }, [])
 
+  const busyPluginId = [...busyPluginIds][0] ?? null
+
   return {
     plugins,
     loading,
     busyPluginId,
+    busyPluginIds,
     error,
     notice,
     refresh,
