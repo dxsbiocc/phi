@@ -1502,7 +1502,7 @@ test('backward compat: Old Desktop (minor 4) talking to New Kernel (minor 5) wit
 // 6. Outside-project, Subagent inheritance, and Desktop MCP fail-closed ticket invariants
 // ---------------------------------------------------------------------------
 
-test('outside-project calls in auto/full still prompt until granted, subagent inherits live policy updates, and Desktop MCP broker enforces fail-closed ticket in ask mode', async () => {
+test('outside-project calls in ask mode prompt until granted, subagent inherits live policy updates, and Desktop MCP broker enforces fail-closed ticket in ask mode', async () => {
   const projectDir = makeTempDir('phi-invariants-proj-')
   const externalDir = makeTempDir('phi-invariants-ext-')
   const agentDir = makeTempDir('phi-invariants-agent-')
@@ -1537,10 +1537,10 @@ test('outside-project calls in auto/full still prompt until granted, subagent in
   await client.hello({ takeover: true })
   await client.subscribe(0)
 
-  // Start in full mode: in-project tools run silently, outside-project read STILL emits approval.requested!
+  // Start in ask mode: outside-project read emits approval.requested until granted!
   setSessionPolicySnapshot(sessionId, {
     version: 1,
-    permissionMode: 'full',
+    permissionMode: 'ask',
     projectRoot: projectDir,
     toolClassifications: {}
   })
@@ -2608,7 +2608,7 @@ test('P1-2: multi-path outside-project read skips granted paths and still prompt
 
   setSessionPolicySnapshot(sessionId, {
     version: 1,
-    permissionMode: 'auto',
+    permissionMode: 'ask',
     projectRoot: projectDir,
     toolClassifications: {},
     outsideProjectGrants: [{ toolName: '*', directory: grantedDir, readOnly: true }]
@@ -3354,7 +3354,7 @@ test('Wave 2A #1 [P1]: symlink escape out of granted outside-project directory f
 
   setSessionPolicySnapshot(sessionId, {
     version: 1,
-    permissionMode: 'auto',
+    permissionMode: 'ask',
     projectRoot: projectDir,
     toolClassifications: {},
     outsideProjectGrants: [{ toolName: '*', directory: grantedDir, readOnly: true }]
@@ -3450,7 +3450,7 @@ test('Wave 2A #1 [P1]: symlink escape out of granted outside-project directory f
   // Re-evaluating pending approvals via session.policy.set with a grant for grantedDir MUST NOT auto-approve the symlink!
   const settleResult = setSessionPolicySnapshot(sessionId, {
     version: 2,
-    permissionMode: 'full',
+    permissionMode: 'ask',
     projectRoot: projectDir,
     toolClassifications: {},
     outsideProjectGrants: [{ toolName: '*', directory: grantedDir, readOnly: true }]

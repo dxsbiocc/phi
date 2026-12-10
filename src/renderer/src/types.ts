@@ -213,6 +213,7 @@ export interface ToolApprovalResponseOptions {
 }
 
 export interface ToolApprovalRequest extends BaseToolApprovalRequest {
+  policyReason?: string
   outsideProject?: ToolApprovalOutsideProject
 }
 export type {

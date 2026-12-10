@@ -1,4 +1,5 @@
 import { isValidOutsideProjectGrant, matchesOutsideProjectGrants } from './outside-project'
+import { isValidRiskAssessment, type RiskAssessment } from './risk'
 import type {
   ToolClassification,
   ToolPermissionMode,
@@ -189,6 +190,63 @@ function decideOutsideProject(
   return { action: 'ask', kind: 'outside_project', reason: 'outside_project' }
 }
 
+function decideWithRisk(
+  snapshot: ToolPolicySnapshot,
+  call: ToolPolicyCall,
+  risk: RiskAssessment
+): ToolPolicyDecision {
+  // High-risk operations require approval in both `ask` and `auto`; only `full` allows them.
+  if (risk.level === 'high') {
+    if (snapshot.permissionMode === 'full') {
+      return { action: 'allow', reason: 'permission_mode_full' }
+    }
+    return {
+      action: 'ask',
+      kind: 'high_risk',
+      reason: risk.reasons[0] ?? 'high_risk'
+    }
+  }
+
+  // Outside-project non-high access (e.g., ephemeral /tmp or non-sensitive external read):
+  // `auto` and `full` allow without interruption; `ask` still checks session grants or prompts.
+  if (typeof call.outsideProject === 'string' && call.outsideProject.length > 0) {
+    if (snapshot.permissionMode === 'ask') {
+      return decideOutsideProject(snapshot, call, call.outsideProject)
+    }
+    return {
+      action: 'allow',
+      reason: risk.level === 'safe' ? 'risk_safe' : `permission_mode_${snapshot.permissionMode}`
+    }
+  }
+
+  const isRisky = RISKY_TOOLS.has(call.toolName)
+  const classified = resolveToolClassification(snapshot, call)
+  if (classified === 'read' && !isRisky) {
+    return { action: 'allow', reason: 'read_only_tool' }
+  }
+
+  if (snapshot.permissionMode !== 'ask') {
+    return { action: 'allow', reason: `permission_mode_${snapshot.permissionMode}` }
+  }
+
+  if (isRisky) {
+    return {
+      action: 'ask',
+      kind: 'risky',
+      reason: 'risky_tool'
+    }
+  }
+
+  return {
+    action: 'ask',
+    kind: 'classified',
+    reason:
+      classified === 'write' || classified === 'exec'
+        ? `classified_${classified}`
+        : 'unknown_tool_requires_approval'
+  }
+}
+
 /**
  * Pure, synchronous execution-point tool policy evaluation shared by Local and SSH sessions.
  * Fail-closed whenever the snapshot is missing/invalid or any tool is not explicitly classified
@@ -207,9 +265,21 @@ export function decideToolPolicy(
     }
   }
 
-  // 2. Outside-project calls apply in all permission modes.
-  if (typeof call.outsideProject === 'string' && call.outsideProject.length > 0) {
-    return decideOutsideProject(snapshot, call, call.outsideProject)
+  // 2. Fail-closed on malformed risk assessment; enforce hard_deny across ALL modes.
+  if (call.risk !== undefined) {
+    if (!isValidRiskAssessment(call.risk)) {
+      return {
+        action: 'ask',
+        kind: 'unknown_policy',
+        reason: 'invalid_risk_assessment'
+      }
+    }
+    if (call.risk.level === 'hard_deny') {
+      return {
+        action: 'deny',
+        reason: call.risk.reasons[0] ?? 'hard_deny'
+      }
+    }
   }
 
   // 3. Plan-mode allowed draft writes (`local://` and `xd://propose`), strictly gated on planModeActive.
@@ -226,7 +296,17 @@ export function decideToolPolicy(
     return { action: 'allow', reason: 'xdev_transport_passthrough' }
   }
 
-  // 5. Tool classification & fail-closed gating check.
+  // 5. Risk-aware decision matrix (Ask / Auto / Full).
+  if (call.risk !== undefined) {
+    return decideWithRisk(snapshot, call, call.risk)
+  }
+
+  // 6. Legacy fallback when no RiskAssessment is provided: outside-project gates all modes.
+  if (typeof call.outsideProject === 'string' && call.outsideProject.length > 0) {
+    return decideOutsideProject(snapshot, call, call.outsideProject)
+  }
+
+  // 7. Tool classification & fail-closed gating check.
   // Only tools explicitly classified as `'read'` (and not on `RISKY_TOOLS`) are allowed without
   // checking permissionMode. Unknown / unclassified tools fail closed.
   const isRisky = RISKY_TOOLS.has(call.toolName)
@@ -235,7 +315,7 @@ export function decideToolPolicy(
     return { action: 'allow', reason: 'read_only_tool' }
   }
 
-  // 6. Permission mode for gated in-project tools.
+  // 8. Permission mode for gated in-project tools.
   if (snapshot.permissionMode !== 'ask') {
     return { action: 'allow', reason: `permission_mode_${snapshot.permissionMode}` }
   }

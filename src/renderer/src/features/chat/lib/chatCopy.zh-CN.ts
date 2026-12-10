@@ -292,6 +292,36 @@ export const chatChinese: LocalizedCopy<typeof chatEnglish> = {
   allowDirectoryInSession: '当前会话总是允许该目录',
   allowDirectoryInSessionHint: (dir: string) => `本会话内允许读取和检索 ${dir}`,
   outsideProjectPath: (path: string) => `访问项目外路径：${path}`,
+  riskReason: (code: string): string | undefined => {
+    switch (code) {
+      case 'protected_read':
+        return '风险提示：尝试读取受保护的凭据或系统配置'
+      case 'protected_write':
+        return '风险提示：尝试修改受保护的凭据或系统配置'
+      case 'shared_reference_mutation':
+        return '风险提示：尝试修改只读共享参考库数据'
+      case 'managed_runtime_mutation':
+        return '风险提示：尝试修改 Phi 托管运行时环境'
+      case 'external_user_write':
+        return '风险提示：尝试修改或删除项目外用户文件'
+      case 'raw_data_destructive_op':
+        return '风险提示：尝试删除或原地覆写原始/只读数据'
+      case 'destructive_delete':
+        return '风险提示：检测到高危破坏性删除或磁盘操作'
+      case 'privilege_escalation':
+        return '风险提示：检测到提权或系统级配置修改'
+      case 'shared_host_process_kill':
+        return '风险提示：检测到可能影响共享服务器的批量/强制杀进程操作'
+      case 'pipe_to_shell':
+        return '风险提示：检测到将远程下载内容直接管道交给解释器执行'
+      case 'unmanaged_host_pkg_install':
+        return '风险提示：尝试在宿主机直接安装包（建议优先使用 Phi 托管环境）'
+      case 'irreversible_remote_action':
+        return '风险提示：检测到不可逆的 Git 或远程仓库操作'
+      default:
+        return undefined
+    }
+  },
   approve: '批准',
   awaitingUserInput: '等待用户输入',
   selectionNeeded: '需要选择',

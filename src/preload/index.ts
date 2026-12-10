@@ -456,6 +456,7 @@ type ToolApprovalRequest = {
   projectName?: string
   toolName: string
   summary: string
+  policyReason?: string
   outsideProject?: {
     path: string
     directory?: string

@@ -1,3 +1,5 @@
+import type { RiskAssessment } from './risk'
+
 export type ToolPermissionMode = 'ask' | 'auto' | 'full'
 
 export type ToolClassification = 'read' | 'write' | 'exec'
@@ -21,6 +23,7 @@ export interface ToolPolicyCall {
   readonly toolName: string
   readonly input: Readonly<Record<string, unknown>>
   readonly outsideProject?: string
+  readonly risk?: RiskAssessment
   readonly cwd?: string
   readonly planModeActive?: boolean
   readonly declaredClassification?: ToolClassification
@@ -34,6 +37,6 @@ export type ToolPolicyDecision =
   | { readonly action: 'deny'; readonly reason: string }
   | {
       readonly action: 'ask'
-      readonly kind: 'risky' | 'classified' | 'outside_project' | 'unknown_policy'
+      readonly kind: 'risky' | 'classified' | 'outside_project' | 'high_risk' | 'unknown_policy'
       readonly reason: string
     }

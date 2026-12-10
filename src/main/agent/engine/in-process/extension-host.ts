@@ -5,6 +5,7 @@ import type { PhiAgentDefinition } from '../../agents/definition'
 import type { AgentRunRegistry } from '../../agents/registry'
 import type { BrowserTextVault } from '../../browser/browser-text-vault'
 import {
+  assessToolCallRisk,
   decideToolPolicyWithRealPath,
   type PhiExtensionAgentConfig,
   type PhiExtensionEnvironmentBinding,
@@ -21,6 +22,8 @@ import {
 
 export interface InProcessExtensionHostOptions {
   cwd: string
+  agentDir?: string
+  extraAllowedWriteRoots?: readonly string[]
   nextActionSuggestionsEnabled?: () => Promise<boolean>
   planModeActive?: () => boolean
   planExecuteModeActive?: () => boolean
@@ -64,15 +67,27 @@ export function createInProcessExtensionHost(
         request.sessionId,
         request.toolName
       )
+      const input = isRecord(request.input) ? request.input : {}
+      const homeDir = homedir()
+      const risk = assessToolCallRisk(request.toolName, input, {
+        cwd: options.cwd,
+        ...(options.agentDir ? { agentDir: options.agentDir } : {}),
+        ...(options.extraAllowedWriteRoots
+          ? { extraAllowedWriteRoots: options.extraAllowedWriteRoots }
+          : {}),
+        ...(request.outsideProject ? { outsideProject: request.outsideProject } : {}),
+        homeDir
+      })
       const call: ToolPolicyCall = {
         toolName: request.toolName,
-        input: isRecord(request.input) ? request.input : {},
+        input,
         ...(request.outsideProject ? { outsideProject: request.outsideProject } : {}),
+        risk,
         cwd: options.cwd,
         planModeActive: options.planModeActive?.() === true,
         ...(declaredClassification ? { declaredClassification } : {}),
         ...(request.agentRunId ? { agentRunId: request.agentRunId } : {}),
-        homeDir: homedir()
+        homeDir
       }
       const decision = decideToolPolicyWithRealPath(snapshot, call)
       return {

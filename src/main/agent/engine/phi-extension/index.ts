@@ -169,8 +169,22 @@ export {
   stripLeadingPowershellOwnershipHeaders
 } from './lib/process-ownership-headers'
 export {
+  ManagedEnvShimController,
+  buildPosixShimScript,
+  buildWindowsShimScript,
+  formatManagedRuntimeEnvironmentsBlock,
+  resolveManagedEcosystems,
+  type ManagedEcosystemId,
+  type ManagedEcosystemResolution,
+  type ManagedEnvShimOptions,
+  type ManagedEnvShimSnapshot
+} from './lib/managed-env-shims'
+export {
+  assessToolCallRisk,
+  classifyPathTrustZone,
   decideToolPolicyWithRealPath,
   isEnvPathExecutable,
+  isEphemeralTrustPath,
   isSystemExecutablePath,
   matchesOutsideProjectGrantsRealPath,
   projectToolBoundaryDecision

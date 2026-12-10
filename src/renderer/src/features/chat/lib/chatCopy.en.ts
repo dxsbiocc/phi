@@ -301,6 +301,36 @@ export const chatEnglish = {
   allowDirectoryInSession: 'Always allow folder in session',
   allowDirectoryInSessionHint: (dir: string) => `Allow read/search under ${dir} for this session`,
   outsideProjectPath: (path: string) => `Accessing path outside project: ${path}`,
+  riskReason: (code: string): string | undefined => {
+    switch (code) {
+      case 'protected_read':
+        return 'Risk: Reading protected credentials or system configuration'
+      case 'protected_write':
+        return 'Risk: Modifying protected credentials or system configuration'
+      case 'shared_reference_mutation':
+        return 'Risk: Modifying read-only shared reference data'
+      case 'managed_runtime_mutation':
+        return 'Risk: Modifying Phi managed runtime environment'
+      case 'external_user_write':
+        return 'Risk: Modifying or deleting files outside the project'
+      case 'raw_data_destructive_op':
+        return 'Risk: Deleting or overwriting raw or read-only data'
+      case 'destructive_delete':
+        return 'Risk: Destructive delete or disk operation'
+      case 'privilege_escalation':
+        return 'Risk: Elevated privilege or system-level change'
+      case 'shared_host_process_kill':
+        return 'Risk: Forceful or broad process termination on shared host'
+      case 'pipe_to_shell':
+        return 'Risk: Piping remote content directly into a shell or interpreter'
+      case 'unmanaged_host_pkg_install':
+        return 'Risk: Installing packages directly on the host (prefer Phi managed env)'
+      case 'irreversible_remote_action':
+        return 'Risk: Irreversible Git or remote repository operation'
+      default:
+        return undefined
+    }
+  },
   approve: 'Approve',
   awaitingUserInput: 'Awaiting user input',
   selectionNeeded: 'Selection needed',

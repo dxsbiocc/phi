@@ -1,4 +1,5 @@
 export * from './types'
+export * from './risk'
 export * from './decide'
 export * from './outside-project'
 export * from './xdev-and-plan'

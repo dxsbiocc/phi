@@ -130,8 +130,12 @@ export function PermissionSettingsSection({
     pendingApproval?.outsideProject?.readOnly && pendingApproval.outsideProject.directory
       ? pendingApproval.outsideProject.directory
       : undefined
+  const pendingRiskReasonLabel = pendingApproval?.policyReason
+    ? chatCopy.riskReason(pendingApproval.policyReason)
+    : undefined
   const pendingDisplaySummary = pendingApproval
     ? [
+        pendingRiskReasonLabel,
         pendingApproval.outsideProject?.path
           ? chatCopy.outsideProjectPath(pendingApproval.outsideProject.path)
           : undefined,

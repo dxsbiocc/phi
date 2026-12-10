@@ -230,6 +230,8 @@ export async function createPhiAgentSession(
   }
   const extensionHost = createInProcessExtensionHost({
     cwd: sessionCwd,
+    agentDir: deps.agentDir,
+    ...(auditScratchDir ? { extraAllowedWriteRoots: [auditScratchDir] } : {}),
     planModeActive: () => deps.parent()?.session.getPlanModeState()?.enabled === true,
     environmentBinding: () => liveBinding
   })

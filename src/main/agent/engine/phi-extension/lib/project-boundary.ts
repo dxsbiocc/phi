@@ -31,6 +31,7 @@ import {
   evaluateEvalProtectedHome
 } from './eval-boundary'
 import { resolveInsideDirectory, resolveInsideProject } from './project-path'
+import { assessToolCallRisk } from './risk-classifier'
 import { classifyXdevCall, isXdevDevicePath } from './rpc-xdev'
 import { extractShellCommandPaths, stripHeredocBodiesQuoteAware } from './shell-command-parse'
 import {
@@ -38,6 +39,7 @@ import {
   shellCommandChangesDirToMatchingPath,
   shellCommandWritesMatchingPath
 } from './shell-protected-paths'
+import { classifyPathTrustZone, isEphemeralTrustPath } from './trust-zones'
 
 const FILE_TOOLS = new Set([
   'read',
@@ -77,7 +79,13 @@ const PACKAGES_DIRECTORY = 'packages'
 const RESOURCE_STORES_FILE = 'resource-stores.json'
 const LOCAL_RESOURCE_HOST_ID = 'local'
 
-export { isEnvPathExecutable, isSystemExecutablePath }
+export {
+  assessToolCallRisk,
+  classifyPathTrustZone,
+  isEnvPathExecutable,
+  isEphemeralTrustPath,
+  isSystemExecutablePath
+}
 
 function expandHome(requested: string): string {
   if (requested === '~') return homedir()
@@ -951,7 +959,18 @@ export function projectToolBoundaryDecision(
     ) {
       continue
     }
-    return denyOutsideProject(reason, path, !WRITE_TOOLS.has(toolName))
+    const isEphemeral =
+      classifyPathTrustZone(
+        path,
+        {
+          cwd,
+          agentDir,
+          sharedRoots,
+          extraAllowedWriteRoots: extraWriteRoots
+        },
+        'write'
+      ) === 'ephemeral'
+    return denyOutsideProject(reason, path, !WRITE_TOOLS.has(toolName) || isEphemeral)
   }
   return { allowed: true }
 }
