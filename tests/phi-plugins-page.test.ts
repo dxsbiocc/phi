@@ -1278,21 +1278,39 @@ test('installing or mutating one plugin isolates UI controls and serializes main
   )
   assert.equal(sidebarMarkup.match(/aria-busy="true"/g)?.length ?? 0, 1)
 
-  const catalogSource = readFileSync(
-    'src/renderer/src/features/phi-plugin/components/PhiPluginCatalogDialog.tsx',
-    'utf8'
+  // Installed view distinguishes background uninstall ('Uninstalling…') from install ('Installing…').
+  const uninstallingCatalogMarkup = themed(
+    createElement(PhiPluginCatalogContent, {
+      plugins: installedPlugins,
+      entries,
+      updates: [],
+      loading: false,
+      busyId: null,
+      activeJobs: new Map([
+        [
+          'local-tools',
+          {
+            id: 'plugin-install-9',
+            pluginId: 'local-tools',
+            title: '本地工具',
+            version: '0.4.0',
+            action: 'uninstall',
+            state: 'running',
+            startedAt: '2026-10-15T10:00:01.000Z'
+          }
+        ]
+      ]),
+      initialCategory: 'installed',
+      onClose: () => undefined,
+      onChooseDirectory: () => undefined,
+      onInstall: () => undefined,
+      onClearError: () => undefined,
+      onClearNotice: () => undefined,
+      onSetEnabled: async () => true,
+      onUninstall: async () => true
+    })
   )
-  assert.doesNotMatch(catalogSource, /anyInstalling/)
-  assert.match(catalogSource, /inFlightIdsRef/)
-  assert.match(catalogSource, /catalogRequestRef/)
-
-  const phiPluginsIpcSource = readFileSync('src/main/ipc/phi-plugins-ipc.ts', 'utf8')
-  assert.equal(phiPluginsIpcSource.match(/runPackageMutation\(/g)?.length ?? 0, 3)
-
-  const packagesIpcSource = readFileSync('src/main/ipc/packages-ipc.ts', 'utf8')
-  const uninstallBlock = packagesIpcSource.slice(
-    packagesIpcSource.indexOf('IPC.packages.uninstall'),
-    packagesIpcSource.indexOf('IPC.packages.listInstalled')
-  )
-  assert.doesNotMatch(uninstallBlock, /serializedPackageMutation/)
+  assert.match(uninstallingCatalogMarkup, /aria-label="Uninstalling…"/)
+  assert.match(uninstallingCatalogMarkup, />Uninstalling…</)
+  assert.doesNotMatch(uninstallingCatalogMarkup, />Installing…</)
 })

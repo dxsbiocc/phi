@@ -23,6 +23,7 @@ import { alpha } from '@mui/material/styles'
 import { GoCheck, GoPlus, GoSync } from 'react-icons/go'
 
 import type { PackageTrust, PackageUpdateView } from '../../../../../shared/packageManagerTypes'
+import type { PluginInstallJob } from '../../../../../shared/pluginInstallJobTypes'
 import { errorMessage } from '../../../../../shared/errorCodes'
 import type { PhiPluginInstallPreview } from '../../../../../shared/phiPluginTypes'
 import type { ResourceIconRef } from '../../../../../shared/resourceIconTypes'
@@ -104,6 +105,7 @@ function CatalogCard({
   source,
   action,
   busy,
+  busyLabel,
   disabled,
   onOpen,
   onAction
@@ -116,6 +118,7 @@ function CatalogCard({
   source?: string
   action: PhiPluginCatalogAction
   busy: boolean
+  busyLabel?: string
   disabled: boolean
   onOpen: () => void
   onAction?: () => void
@@ -180,7 +183,9 @@ function CatalogCard({
         </Typography>
         <Stack direction="row" spacing={0.75} useFlexGap sx={{ mt: 1, flexWrap: 'wrap' }}>
           <Chip size="small" label={`v${version}`} />
-          {busy ? <Chip size="small" color="info" label={pluginCopy.installing} /> : null}
+          {busy ? (
+            <Chip size="small" color="info" label={busyLabel ?? pluginCopy.installing} />
+          ) : null}
           {source ? (
             <Chip size="small" variant="outlined" label={resourceSourceLabel(source)} />
           ) : null}
@@ -197,8 +202,8 @@ function CatalogCard({
       {busy ? (
         <Box
           role="status"
-          aria-label={pluginCopy.installing}
-          title={pluginCopy.installing}
+          aria-label={busyLabel ?? pluginCopy.installing}
+          title={busyLabel ?? pluginCopy.installing}
           sx={{ width: 34, height: 34, display: 'grid', placeItems: 'center', flexShrink: 0 }}
         >
           <CircularProgress size={18} />
@@ -248,19 +253,23 @@ export type PhiPluginCatalogContentProps = {
   busyId: string | null
   /** Plugin IDs currently being installed/upgraded locally from this dialog. */
   busyIds?: ReadonlySet<string>
-  /** Plugin IDs with a main-process install/upgrade still running. */
+  /** Plugin IDs with a main-process install/upgrade/uninstall still running. */
   installingIds?: ReadonlySet<string>
+  /** Active main-process plugin jobs keyed by plugin ID, used to distinguish uninstalling vs installing. */
+  activeJobs?: ReadonlyMap<string, PluginInstallJob>
   /** Only the native directory picker may block closing the catalog. */
   pickingDirectory?: boolean
   error?: string | null
   notice?: string | null
+  errorForPlugin?: (pluginId: string | null) => string | null
+  noticeForPlugin?: (pluginId: string | null) => string | null
   sourceNotice?: string | null
   initialCategory?: string
   onClose: () => void
   onChooseDirectory: () => void
   onInstall: (entry: PhiPluginCatalogEntry, update: boolean) => void
-  onClearError: () => void
-  onClearNotice: () => void
+  onClearError: (pluginId?: string | null) => void
+  onClearNotice: (pluginId?: string | null) => void
   onRefresh?: () => Promise<void>
   onRefreshCatalog?: () => void
   onSetEnabled: (plugin: PhiPluginDisplayItem, enabled: boolean) => Promise<boolean>
@@ -275,9 +284,12 @@ export function PhiPluginCatalogContent({
   busyId,
   busyIds = EMPTY_INSTALLING_IDS,
   installingIds = EMPTY_INSTALLING_IDS,
+  activeJobs,
   pickingDirectory = false,
   error,
   notice,
+  errorForPlugin,
+  noticeForPlugin,
   sourceNotice,
   initialCategory = 'all',
   onClose,
@@ -299,11 +311,16 @@ export function PhiPluginCatalogContent({
   const installedIds = useMemo(() => new Set(plugins.map((plugin) => plugin.id)), [plugins])
   const activeBusyIds = useMemo(() => {
     const merged = new Set<string>(installingIds)
+    if (activeJobs) {
+      for (const id of activeJobs.keys()) merged.add(id)
+    }
     for (const id of busyIds) merged.add(id)
     if (busyId) merged.add(busyId)
     return merged
-  }, [busyId, busyIds, installingIds])
+  }, [activeJobs, busyId, busyIds, installingIds])
   const isInstalling = (id: string | null): boolean => id !== null && activeBusyIds.has(id)
+  const busyLabelFor = (id: string): string =>
+    activeJobs?.get(id)?.action === 'uninstall' ? pluginCopy.uninstalling : pluginCopy.installing
   const catalog = useMemo(() => {
     void uiLanguage // Invalidate localized presentation.
     return buildPhiPluginCatalog(plugins, entries)
@@ -411,14 +428,15 @@ export function PhiPluginCatalogContent({
     >
       {showingDetail ? (
         <Box sx={{ flex: 1, minHeight: 0, height: '100%', overflow: 'hidden' }}>
-          <PhiPluginDetail
-            plugin={selectedPlugin}
-            busyPluginId={selectedId && isInstalling(selectedId) ? selectedId : null}
-            busyPluginIds={activeBusyIds}
-            error={error ?? null}
-            notice={notice ?? null}
-            onClearError={onClearError}
-            onClearNotice={onClearNotice}
+          <CatalogDetailSection
+            selectedPlugin={selectedPlugin}
+            selectedId={selectedId}
+            isInstalling={isInstalling}
+            activeBusyIds={activeBusyIds}
+            error={(errorForPlugin ? errorForPlugin(selectedId) : undefined) ?? error}
+            notice={(noticeForPlugin ? noticeForPlugin(selectedId) : undefined) ?? notice}
+            onClearError={() => onClearError(selectedId)}
+            onClearNotice={() => onClearNotice(selectedId)}
             onRefresh={onRefresh ?? (async () => undefined)}
             onSetEnabled={onSetEnabled}
             onUninstall={onUninstall}
@@ -435,12 +453,12 @@ export function PhiPluginCatalogContent({
       ) : (
         <>
           {error ? (
-            <Alert severity="error" sx={{ mb: 2 }} onClose={onClearError}>
+            <Alert severity="error" sx={{ mb: 2 }} onClose={() => onClearError()}>
               {error}
             </Alert>
           ) : null}
           {notice ? (
-            <Alert severity="success" sx={{ mb: 2 }} onClose={onClearNotice}>
+            <Alert severity="success" sx={{ mb: 2 }} onClose={() => onClearNotice()}>
               {notice}
             </Alert>
           ) : null}
@@ -468,6 +486,7 @@ export function PhiPluginCatalogContent({
                     source={phiPluginDistributionLabel(plugin.distribution)}
                     action="installed"
                     busy={isInstalling(plugin.id)}
+                    busyLabel={busyLabelFor(plugin.id)}
                     disabled
                     onOpen={() => openDetail(plugin.id)}
                   />
@@ -489,6 +508,7 @@ export function PhiPluginCatalogContent({
                       source={item.source}
                       action={action}
                       busy={itemBusy}
+                      busyLabel={busyLabelFor(item.id)}
                       disabled={itemBusy}
                       onOpen={() => openDetail(item.id)}
                       onAction={entry ? () => onInstall(entry, action === 'update') : undefined}
@@ -513,13 +533,70 @@ export function PhiPluginCatalogContent({
   )
 }
 
+function CatalogDetailSection({
+  selectedPlugin,
+  selectedId,
+  isInstalling,
+  activeBusyIds,
+  error,
+  notice,
+  onClearError,
+  onClearNotice,
+  onRefresh,
+  onSetEnabled,
+  onUninstall,
+  catalogEntry,
+  catalogAction,
+  installBusy,
+  onInstall
+}: {
+  selectedPlugin: PhiPluginDisplayItem | null
+  selectedId: string | null
+  isInstalling: (id: string | null) => boolean
+  activeBusyIds: ReadonlySet<string>
+  error?: string | null
+  notice?: string | null
+  onClearError: () => void
+  onClearNotice: () => void
+  onRefresh: () => Promise<void>
+  onSetEnabled: (plugin: PhiPluginDisplayItem, enabled: boolean) => Promise<boolean>
+  onUninstall: (plugin: PhiPluginDisplayItem) => Promise<boolean>
+  catalogEntry: PhiPluginCatalogEntry | null
+  catalogAction: PhiPluginCatalogAction
+  installBusy: boolean
+  onInstall?: () => void
+}): React.JSX.Element {
+  return (
+    <PhiPluginDetail
+      plugin={selectedPlugin}
+      busyPluginId={selectedId && isInstalling(selectedId) ? selectedId : null}
+      busyPluginIds={activeBusyIds}
+      error={error ?? null}
+      notice={notice ?? null}
+      onClearError={onClearError}
+      onClearNotice={onClearNotice}
+      onRefresh={onRefresh}
+      onSetEnabled={onSetEnabled}
+      onUninstall={onUninstall}
+      catalogEntry={catalogEntry}
+      catalogAction={catalogAction}
+      installBusy={installBusy}
+      onInstall={onInstall}
+    />
+  )
+}
+
 export type PhiPluginCatalogDialogProps = {
   open: boolean
   plugins: readonly PhiPluginDisplayItem[]
   feedbackError: string | null
   feedbackNotice: string | null
+  errorForPlugin?: (pluginId: string | null) => string | null
+  noticeForPlugin?: (pluginId: string | null) => string | null
   onClose: () => void
   onChanged: () => Promise<void>
+  onClearError: (pluginId?: string | null) => void
+  onClearNotice: (pluginId?: string | null) => void
   onClearFeedback: () => void
   onShowError: (message: string) => void
   onInstallFromDirectory: (path: string, description: string, pluginId?: string) => Promise<boolean>
@@ -532,8 +609,12 @@ export function PhiPluginCatalogDialog({
   plugins,
   feedbackError,
   feedbackNotice,
+  errorForPlugin,
+  noticeForPlugin,
   onClose,
   onChanged,
+  onClearError,
+  onClearNotice,
   onClearFeedback,
   onShowError,
   onInstallFromDirectory,
@@ -738,23 +819,25 @@ export function PhiPluginCatalogDialog({
         entries={entries}
         updates={updates}
         loading={loading}
-        busyId={[...busyIds][0] ?? null}
+        busyId={null}
         busyIds={busyIds}
         installingIds={installingIds}
+        activeJobs={installing}
         pickingDirectory={pickingDirectory}
         error={error ?? feedbackError}
         notice={feedbackNotice}
+        errorForPlugin={(id) => error ?? errorForPlugin?.(id) ?? feedbackError}
+        noticeForPlugin={noticeForPlugin}
         sourceNotice={sourceNotice}
         onClose={close}
         onChooseDirectory={() => void choosePluginDirectory()}
         onInstall={(entry, update) => void install(entry, update)}
-        onClearError={() => {
+        onClearError={(pluginId) => {
           setError(null)
-          onClearFeedback()
+          onClearError(pluginId)
         }}
-        onClearNotice={() => {
-          setError(null)
-          onClearFeedback()
+        onClearNotice={(pluginId) => {
+          onClearNotice(pluginId)
         }}
         onRefresh={onChanged}
         onRefreshCatalog={() => void refreshCatalog()}

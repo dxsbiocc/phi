@@ -28,7 +28,7 @@ import {
 } from '../agent/packages/installer'
 import { prepareContentPackageInstall, readContentRegistry } from '../agent/packages/content-source'
 import { packageRegistryIconView } from '../agent/packages/icon-views'
-import type { InstallerOptions } from '../agent/packages/installer-types'
+import type { InstallerOptions, PackageRequest } from '../agent/packages/installer-types'
 import type { PackageType } from '../agent/packages/manifest'
 import { runPackageMutation } from '../agent/packages/mutation-queue'
 import { previewWrapperRemoval, removeWrapperPackage } from '../agent/packages/wrapper-removal'
@@ -288,15 +288,14 @@ function registerPackageInstallIpc(context: PackagesIpcContext): void {
             throw new Error('This Plugin is already being installed or upgraded.')
           }
         }
+        const request: PackageRequest = { type, id, ...(version ? { version } : {}) }
+        // Fetch remote archives concurrently outside the registry write lock.
+        await prepareContentPackageInstall(registry, request, officialContentSourceOptions())
         return await runPackageMutation(async () => {
           const installedBefore = new Set(
             listRegistryPackages({ agentDir: AGENT_DIR }).map((item) => `${item.type}:${item.id}`)
           )
-          await prepareContentPackageInstall(
-            registry,
-            { type, id, ...(version ? { version } : {}) },
-            officialContentSourceOptions()
-          )
+          await prepareContentPackageInstall(registry, request, officialContentSourceOptions())
           const plan = planRegistryInstall(
             registry,
             { type, id, ...(version ? { version } : {}) },
@@ -372,9 +371,9 @@ async function executeTrackedPackageUninstall(
     throw new Error('This Plugin is already being modified.')
   }
   try {
-    return await runPackageMutation(async () => {
-      let pendingGc: Promise<unknown> | undefined
-      const result = uninstallRegistryPackage(type, id, {
+    let pendingGc: Promise<unknown> | undefined
+    const result = await runPackageMutation(async () => {
+      const remaining = uninstallRegistryPackage(type, id, {
         agentDir: AGENT_DIR,
         runtimeRoot: getRuntimeRoot(),
         garbageCollect: (runtimeRoot) => {
@@ -382,14 +381,15 @@ async function executeTrackedPackageUninstall(
           return { removed: [], orphans: [], skipped: [], logsRemoved: 0 }
         }
       })
-      if (pendingGc) await pendingGc
       if (type === 'wrapper') resetWrapperCompositionCatalogCache()
       if (type === 'mcp') setEnabled(`mcp:${id}`, null, { agentDir: AGENT_DIR })
-      job?.succeed()
-      await options.lifecycle.invalidateAgentSession()
-      options.lifecycle.notifyResourcesChanged?.()
-      return result
+      return remaining
     })
+    if (pendingGc) await pendingGc
+    job?.succeed()
+    await options.lifecycle.invalidateAgentSession()
+    options.lifecycle.notifyResourcesChanged?.()
+    return result
   } catch (error) {
     job?.fail('uninstall-failed')
     throw new Error(`Could not uninstall package: ${errorMessage(error)}`)
@@ -570,15 +570,25 @@ function registerPackageUpdateIpc(context: PackagesIpcContext): void {
       throw new Error('This Plugin is already being installed or upgraded.')
     }
     try {
+      const preRegistry = preloaded.registries.find(
+        (candidate) =>
+          candidate.id === preUpdate.registryId && candidate.dir === preUpdate.registryPath
+      )
+      if (preRegistry) {
+        await prepareContentPackageInstall(
+          preRegistry,
+          { type, id, version: preUpdate.newVersion },
+          officialContentSourceOptions()
+        )
+      }
       return await runPackageMutation(async () => {
-        const loaded = await loadPackageRegistries()
-        const updates = listPackageUpdates(loaded.registries, {
+        const updates = listPackageUpdates(preloaded.registries, {
           agentDir: AGENT_DIR,
           appVersion: app.getVersion()
         })
         const update = updates.find((candidate) => candidate.type === type && candidate.id === id)
         if (!update) throw new Error(`No update available: ${type}:${id}`)
-        const result = await applyPackageUpdate(update, loaded.registries, {
+        const result = await applyPackageUpdate(update, preloaded.registries, {
           preparePackage: async (registry, request) => {
             await prepareContentPackageInstall(registry, request, officialContentSourceOptions())
           },
@@ -590,7 +600,7 @@ function registerPackageUpdateIpc(context: PackagesIpcContext): void {
         })
         if (type === 'wrapper') resetWrapperCompositionCatalogCache()
         replaceCachedPackageUpdates(
-          listPackageUpdates(loaded.registries, {
+          listPackageUpdates(preloaded.registries, {
             agentDir: AGENT_DIR,
             appVersion: app.getVersion()
           })

@@ -264,9 +264,9 @@ async function executeTrackedPluginUninstall(
     )
   }
   try {
-    return await runPackageMutation(async () => {
-      let pendingGc: Promise<unknown> | undefined
-      const result = uninstallPhiPlugin(id, {
+    let pendingGc: Promise<unknown> | undefined
+    const result = await runPackageMutation(async () =>
+      uninstallPhiPlugin(id, {
         agentDir: AGENT_DIR,
         runtimeRoot: getRuntimeRoot(),
         garbageCollect: (runtimeRoot) => {
@@ -274,15 +274,15 @@ async function executeTrackedPluginUninstall(
           return { removed: [], orphans: [], skipped: [], logsRemoved: 0 }
         }
       })
-      if (pendingGc) await pendingGc
-      if (result.ok) {
-        job?.succeed()
-        await options.lifecycle.invalidateAgentSession()
-      } else {
-        job?.fail('uninstall-failed')
-      }
-      return view.mutation(result)
-    })
+    )
+    if (pendingGc) await pendingGc
+    if (result.ok) {
+      job?.succeed()
+      await options.lifecycle.invalidateAgentSession()
+    } else {
+      job?.fail('uninstall-failed')
+    }
+    return view.mutation(result)
   } catch (error) {
     job?.fail('uninstall-failed')
     options.lifecycle.logUnexpectedError(error)
@@ -302,13 +302,11 @@ function registerPhiPluginStateIpc(context: PhiPluginIpcContext): void {
       return failedPhiPluginMutation('request', 'Invalid Plugin ID or enabled state')
     }
     try {
-      return await runPackageMutation(async () => {
-        const result = setPluginEnabled(id, enabled, {
-          agentDir: AGENT_DIR,
-          names: await installedPluginNamespace()
-        })
-        return phiPluginMutation(result)
+      const result = setPluginEnabled(id, enabled, {
+        agentDir: AGENT_DIR,
+        names: await installedPluginNamespace()
       })
+      return phiPluginMutation(result)
     } catch (error) {
       logUnexpectedError(error)
       return failedPhiPluginMutation(

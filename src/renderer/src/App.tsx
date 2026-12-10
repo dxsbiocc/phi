@@ -3704,12 +3704,16 @@ function App(): React.JSX.Element {
       <Suspense fallback={null}>
         <PhiPluginsView
           plugin={activeResourcePhiPlugin}
-          busyPluginId={phiPluginsState.busyPluginId}
+          busyPluginId={
+            activePhiPluginId && phiPluginsState.busyPluginIds.has(activePhiPluginId)
+              ? activePhiPluginId
+              : null
+          }
           busyPluginIds={phiPluginsState.busyPluginIds}
-          error={phiPluginsState.error}
-          notice={phiPluginsState.notice}
-          onClearError={phiPluginsState.clearError}
-          onClearNotice={phiPluginsState.clearNotice}
+          error={phiPluginsState.errorForPlugin(activePhiPluginId)}
+          notice={phiPluginsState.noticeForPlugin(activePhiPluginId)}
+          onClearError={() => phiPluginsState.clearError(activePhiPluginId)}
+          onClearNotice={() => phiPluginsState.clearNotice(activePhiPluginId)}
           onRefresh={phiPluginsState.refresh}
           onSetEnabled={phiPluginsState.setEnabled}
           onUninstall={onUninstallPhiPlugin}
@@ -4485,7 +4489,6 @@ function App(): React.JSX.Element {
       phiPlugins: phiPluginsState.plugins,
       activePhiPluginId: activePhiPluginId,
       isLoadingPhiPlugins: phiPluginsState.loading,
-      busyPhiPluginId: phiPluginsState.busyPluginId,
       busyPhiPluginIds: phiPluginsState.busyPluginIds,
       onSetPhiPluginEnabled: phiPluginsState.setEnabled,
       onOpenPhiPlugin: onOpenPhiPluginTab,
@@ -4572,7 +4575,6 @@ function App(): React.JSX.Element {
       phiPluginsState.plugins,
       activePhiPluginId,
       phiPluginsState.loading,
-      phiPluginsState.busyPluginId,
       phiPluginsState.busyPluginIds,
       phiPluginsState.setEnabled,
       onOpenPhiPluginTab,
@@ -4711,8 +4713,12 @@ function App(): React.JSX.Element {
               plugins={phiPluginsState.plugins}
               feedbackError={phiPluginsState.error}
               feedbackNotice={phiPluginsState.notice}
+              errorForPlugin={phiPluginsState.errorForPlugin}
+              noticeForPlugin={phiPluginsState.noticeForPlugin}
               onClose={() => setIsPhiPluginCatalogOpen(false)}
               onChanged={phiPluginsState.refresh}
+              onClearError={phiPluginsState.clearError}
+              onClearNotice={phiPluginsState.clearNotice}
               onClearFeedback={() => {
                 phiPluginsState.clearError()
                 phiPluginsState.clearNotice()
