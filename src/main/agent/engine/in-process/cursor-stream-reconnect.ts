@@ -359,8 +359,8 @@ export function createModelAccessStreamFn(
         ...options,
         fetch: withNativeWireProjection(requestFetch, routed, {
           compactWire: true,
-          onCompactWireNegotiated: () => {
-            compactNegotiated = true
+          onCompactWireNegotiated: (negotiated) => {
+            compactNegotiated = negotiated
           }
         })
       })

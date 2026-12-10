@@ -5,7 +5,7 @@ import { PHI_STREAM_WIRE_COMPACT_V1, PHI_STREAM_WIRE_HEADER } from './pi-native-
 
 export interface NativeWireProjectionOptions {
   readonly compactWire?: boolean
-  readonly onCompactWireNegotiated?: () => void
+  readonly onCompactWireNegotiated?: (negotiated: boolean) => void
 }
 
 const MAX_SKELETON_BLOCKS = 4096
@@ -159,7 +159,7 @@ function updateSkeletonForCompactEvent(
     state.partial = isPlainRecord(event.partial)
       ? { ...state.partial, ...event.partial, content: [] }
       : { ...state.partial, content: [] }
-    return event
+    return event.partial === undefined ? { ...event, partial: state.partial } : event
   }
   if (event.partial !== undefined || !COMPACT_MID_STREAM_TYPES.has(type)) {
     return event
@@ -216,11 +216,42 @@ function inflateCompactSseBlock(
   return `${prefix}data: ${JSON.stringify(inflated)}\n\n`
 }
 
+function popLastChar(parts: string[]): string {
+  while (parts.length > 0) {
+    const last = parts[parts.length - 1]
+    if (last.length > 1) {
+      parts[parts.length - 1] = last.slice(0, -1)
+      break
+    }
+    parts.pop()
+    if (last.length === 1) break
+  }
+  const tail = parts[parts.length - 1]
+  return tail && tail.length > 0 ? tail[tail.length - 1] : ''
+}
+
+function flushPendingSseBlock(
+  parts: string[],
+  state: { partial: Record<string, unknown> },
+  encoder: TextEncoder,
+  controller: TransformStreamDefaultController<Uint8Array>
+): void {
+  if (parts.length === 0) return
+  const block = parts.length === 1 ? parts[0] : parts.join('')
+  parts.length = 0
+  if (block.length > 0) {
+    controller.enqueue(encoder.encode(inflateCompactSseBlock(block, state)))
+  }
+}
+
 /**
  * Inflates a `compact-v1` pi-native SSE byte stream in-process with an O(1)-size
  * metadata-only `partial` skeleton before `streamPiNative` and OMP's
  * `wrapLeakedThinkingStream` parse it. This keeps SSH wire traffic O(n) while
  * preventing `event.partial.content` crashes on non-exempt proxy base URLs.
+ *
+ * Uses chunked `pendingParts` buffering so even multi-megabyte single SSE frames
+ * (e.g. `image_end` or large `done`) stay strictly O(n) without rope flattening.
  */
 export function inflateCompactPiNativeSseStream(
   body: ReadableStream<Uint8Array>,
@@ -229,28 +260,55 @@ export function inflateCompactPiNativeSseStream(
   const decoder = new TextDecoder('utf-8')
   const encoder = new TextEncoder()
   const state = { partial: createSkeletonPartial(model) }
-  let buffer = ''
+  const pendingParts: string[] = []
+  let trailingChar = ''
+
+  const pushDecoded = (
+    decoded: string,
+    controller: TransformStreamDefaultController<Uint8Array>
+  ): void => {
+    if (decoded.length === 0) return
+    let normalized = decoded.replace(/\r\n/g, '\n')
+    if (trailingChar === '\r' && normalized.startsWith('\n')) {
+      trailingChar = popLastChar(pendingParts)
+    }
+    if (trailingChar === '\n' && normalized.startsWith('\n')) {
+      trailingChar = popLastChar(pendingParts)
+      flushPendingSseBlock(pendingParts, state, encoder, controller)
+      trailingChar = ''
+      normalized = normalized.slice(1)
+    }
+    let offset = 0
+    let boundary = normalized.indexOf('\n\n', offset)
+    while (boundary !== -1) {
+      const slice = normalized.slice(offset, boundary)
+      if (slice.length > 0) pendingParts.push(slice)
+      flushPendingSseBlock(pendingParts, state, encoder, controller)
+      trailingChar = ''
+      offset = boundary + 2
+      boundary = normalized.indexOf('\n\n', offset)
+    }
+    const rest = offset === 0 ? normalized : normalized.slice(offset)
+    if (rest.length > 0) {
+      pendingParts.push(rest)
+      trailingChar = rest[rest.length - 1]
+    }
+  }
 
   const transform = new TransformStream<Uint8Array, Uint8Array>({
     transform(chunk, controller) {
-      buffer = (buffer + decoder.decode(chunk, { stream: true })).replace(/\r\n/g, '\n')
-      let boundary = buffer.indexOf('\n\n')
-      while (boundary !== -1) {
-        const block = buffer.slice(0, boundary)
-        buffer = buffer.slice(boundary + 2)
-        if (block.length > 0) {
-          controller.enqueue(encoder.encode(inflateCompactSseBlock(block, state)))
-        }
-        boundary = buffer.indexOf('\n\n')
-      }
+      pushDecoded(decoder.decode(chunk, { stream: true }), controller)
     },
     flush(controller) {
-      const tail = decoder.decode().replace(/\r\n/g, '\n')
-      buffer += tail
-      if (buffer.trim().length > 0) {
-        controller.enqueue(encoder.encode(inflateCompactSseBlock(buffer, state)))
+      pushDecoded(decoder.decode(), controller)
+      if (pendingParts.length > 0) {
+        const block = pendingParts.length === 1 ? pendingParts[0] : pendingParts.join('')
+        pendingParts.length = 0
+        trailingChar = ''
+        if (block.trim().length > 0) {
+          controller.enqueue(encoder.encode(inflateCompactSseBlock(block, state)))
+        }
       }
-      buffer = ''
     }
   })
 
@@ -405,13 +463,14 @@ export function withNativeWireProjection(
       response.headers.get(PHI_STREAM_WIRE_HEADER)?.trim().toLowerCase() ===
         PHI_STREAM_WIRE_COMPACT_V1
     ) {
-      options?.onCompactWireNegotiated?.()
+      options?.onCompactWireNegotiated?.(true)
       return new Response(inflateCompactPiNativeSseStream(response.body, model), {
         status: response.status,
         statusText: response.statusText,
         headers: response.headers
       })
     }
+    options?.onCompactWireNegotiated?.(false)
     return response
   }
 }

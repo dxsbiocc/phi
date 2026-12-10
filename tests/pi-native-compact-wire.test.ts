@@ -1453,3 +1453,95 @@ bunTest(
     assert.deepEqual(toolBlocks[0], finalToolCall)
   }
 )
+
+nodeTest(
+  'inflateCompactPiNativeSseStream handles 1-byte CRLF splits, partial-less start, and large single frames linearly',
+  async () => {
+    const startNoPartial = `data: ${JSON.stringify({ type: 'start' })}`
+    const textDelta = `data: ${JSON.stringify({ type: 'text_delta', contentIndex: 0, delta: 'hi' })}`
+    const largeImageData = 'B'.repeat(1024 * 1024)
+    const largeImageEnd = `data: ${JSON.stringify({
+      type: 'image_end',
+      contentIndex: 1,
+      content: { type: 'image', mimeType: 'image/png', data: largeImageData }
+    })}`
+    const doneFrame = `data: ${JSON.stringify({ type: 'done', reason: 'stop', message: baseAssistant([]) })}`
+
+    const smallPrefix = encoder.encode(`${startNoPartial}\r\n\r\n${textDelta}\r\n\r\n`)
+    const largeSuffix = encoder.encode(`${largeImageEnd}\r\n\r\n${doneFrame}\r\n\r\n`)
+
+    const chunked = new ReadableStream<Uint8Array>({
+      start(controller) {
+        // Feed the prefix 1 byte at a time so \r, \n, \r, \n each arrive in separate chunks.
+        for (let i = 0; i < smallPrefix.length; i += 1) {
+          controller.enqueue(smallPrefix.subarray(i, i + 1))
+        }
+        // Feed the 1 MiB single frame in 16 KiB chunks.
+        for (let offset = 0; offset < largeSuffix.length; offset += 16 * 1024) {
+          controller.enqueue(largeSuffix.subarray(offset, offset + 16 * 1024))
+        }
+        controller.close()
+      }
+    })
+
+    const inflatedText = await new Response(
+      inflateCompactPiNativeSseStream(chunked, testModel)
+    ).text()
+    const events = parseSsePayloads(inflatedText)
+    assert.equal(events.length, 4)
+
+    const startEvent = events[0]
+    assert.equal(startEvent.type, 'start')
+    const startPartial = startEvent.partial as AssistantMessage
+    assert.equal(startPartial?.role, 'assistant')
+    assert.equal(startPartial?.model, testModel.id)
+    assert.deepEqual(startPartial?.content, [])
+
+    const imageEnd = events[2]
+    assert.equal(imageEnd.type, 'image_end')
+    assert.equal((imageEnd.content as ImageContent)?.data.length, largeImageData.length)
+  }
+)
+
+nodeTest('withNativeWireProjection reports negotiated compact-v1 state per response', async () => {
+  const observed: boolean[] = []
+  let callCount = 0
+  const mockFetch = (async () => {
+    callCount += 1
+    const headers: Record<string, string> = { 'content-type': 'text/event-stream' }
+    if (callCount === 1) headers[PHI_STREAM_WIRE_HEADER] = PHI_STREAM_WIRE_COMPACT_V1
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(sseDone)
+        controller.close()
+      }
+    })
+    return new Response(stream, { status: 200, headers })
+  }) as typeof globalThis.fetch
+
+  const wrapped = withNativeWireProjection(mockFetch, testModel, {
+    compactWire: true,
+    onCompactWireNegotiated: (negotiated) => {
+      observed.push(negotiated)
+    }
+  })
+
+  const wireBody = JSON.stringify({
+    modelId: `${testModel.provider}/${testModel.id}`,
+    context: { messages: [{ role: 'user', content: 'hi', timestamp: 1 }] },
+    options: {},
+    stream: true
+  })
+  const first = await wrapped('http://127.0.0.1:4321/v1/pi/stream', {
+    method: 'POST',
+    body: wireBody
+  })
+  await first.text()
+  const second = await wrapped('http://127.0.0.1:4321/v1/pi/stream', {
+    method: 'POST',
+    body: wireBody
+  })
+  await second.text()
+
+  assert.deepEqual(observed, [true, false])
+})
