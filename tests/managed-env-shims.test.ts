@@ -1,11 +1,24 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
+import {
+  removeExternalBinding,
+  setExternalBinding,
+  setOverride
+} from '../src/main/agent/envs/project-environments'
 import {
   ManagedEnvShimController,
   buildPosixShimScript,
@@ -264,4 +277,155 @@ test('POSIX shim avoids trailing colon on empty base PATH and ownership header s
   // Passing a cloned string (no WeakMap hit) stays byte-identical.
   const second = fakeBash.execute('tc-b', { command: String(first) })
   assert.equal(second, first)
+})
+
+test('ManagedEnvShimController supports P1a external conda/CUDA bindings with per-ecosystem LD_LIBRARY_PATH isolation, fallback, recovery, and phi:python@1 overrides', (t) => {
+  if (process.platform === 'win32') return
+
+  const root = mkdtempSync(join(tmpdir(), 'phi-ext-shim-test-'))
+  const projectDir = join(root, 'project')
+  const agentDir = join(root, 'agent')
+  const runtimeRoot = join(agentDir, 'runtime')
+  const pyGlobalPrefix = join(runtimeRoot, 'envs', 'phi-python')
+  const pyProjPrefix = join(runtimeRoot, 'envs', 'phi-python-x1')
+  const rGlobalPrefix = join(runtimeRoot, 'envs', 'phi-r')
+  const externalCudaPrefix = join(root, 'hpc-conda', 'pytorch-cu121')
+  const shimRootDir = join(root, 'shims')
+
+  mkdirSync(projectDir, { recursive: true })
+  mkdirSync(join(runtimeRoot, 'state'), { recursive: true })
+
+  t.after(() => {
+    rmSync(root, { recursive: true, force: true })
+  })
+
+  writeExecutable(
+    join(pyGlobalPrefix, 'bin', 'python3'),
+    '#!/bin/sh\necho "PY=global|CONDA_ENV=$CONDA_DEFAULT_ENV|LD=$LD_LIBRARY_PATH"\n'
+  )
+  writeExecutable(
+    join(pyProjPrefix, 'bin', 'python3'),
+    '#!/bin/sh\necho "PY=proj-x1|CONDA_ENV=$CONDA_DEFAULT_ENV|LD=$LD_LIBRARY_PATH"\n'
+  )
+  writeExecutable(
+    join(rGlobalPrefix, 'bin', 'Rscript'),
+    '#!/bin/sh\necho "R=global|CONDA_ENV=$CONDA_DEFAULT_ENV|LD=$LD_LIBRARY_PATH|R_LIBS=$R_LIBS_USER"\n'
+  )
+
+  writeFileSync(
+    join(runtimeRoot, 'state', 'environments.json'),
+    JSON.stringify({
+      version: 1,
+      environments: {
+        'phi-python': {
+          name: 'phi-python',
+          kind: 'base',
+          prefix: pyGlobalPrefix,
+          status: 'ready'
+        },
+        'phi-python-x1': {
+          name: 'phi-python-x1',
+          kind: 'project',
+          prefix: pyProjPrefix,
+          status: 'ready',
+          referrers: [projectOwner(projectDir)]
+        },
+        'phi-r': {
+          name: 'phi-r',
+          kind: 'base',
+          prefix: rGlobalPrefix,
+          status: 'ready'
+        }
+      }
+    }),
+    'utf8'
+  )
+
+  // 1. Register an external CUDA binding pointing to a not-yet-mounted prefix -> graceful fallback to P1b (`phi:python@1`)
+  setOverride(projectDir, 'phi:python@1', 'project:phi-python-x1')
+  setExternalBinding(projectDir, 'python', {
+    prefix: externalCudaPrefix,
+    name: 'pytorch-cu121',
+    preserveLdLibraryPath: true
+  })
+
+  const controller = new ManagedEnvShimController({
+    sessionId: 'hpc-ext-session',
+    cwd: projectDir,
+    agentDir,
+    shimRootDir
+  })
+  t.after(() => controller.dispose())
+
+  const fallbackSnap = controller.sync()
+  const pyFallback = fallbackSnap.resolutions.find((r) => r.ecosystem === 'python')
+  assert.equal(pyFallback?.source, 'project')
+  assert.equal(pyFallback?.envName, 'phi-python-x1')
+  assert.equal(pyFallback?.unavailableExternalBinding?.prefix, externalCudaPrefix)
+
+  const fallbackPrompt = controller.formatPromptBlock()
+  assert.match(fallbackPrompt, /project managed \(phi-python-x1\)/)
+  assert.match(fallbackPrompt, /unavailable on this host; fell back/)
+
+  // 2. Mount/create the external CUDA conda prefix -> next sync() hot-recovers to P1a `external`
+  writeExecutable(
+    join(externalCudaPrefix, 'bin', 'python3'),
+    [
+      '#!/bin/sh',
+      'echo "PY=cuda-ext|CONDA_ENV=$CONDA_DEFAULT_ENV|CONDA=$CONDA_PREFIX|PYPATH=$PYTHONPATH|LD=$LD_LIBRARY_PATH|CUDA=$CUDA_VISIBLE_DEVICES|SLURM=$SLURM_JOB_ID"',
+      'if [ "$1" = "--call-r" ]; then',
+      '  Rscript --from-cuda-py',
+      'fi'
+    ].join('\n') + '\n'
+  )
+
+  const extSnap = controller.sync()
+  const pyExt = extSnap.resolutions.find((r) => r.ecosystem === 'python')
+  assert.equal(pyExt?.source, 'external')
+  assert.equal(pyExt?.envName, 'pytorch-cu121')
+  assert.equal(pyExt?.preserveLdLibraryPath, true)
+  assert.equal(pyExt?.unavailableExternalBinding, undefined)
+
+  const extPrompt = controller.formatPromptBlock()
+  assert.match(
+    extPrompt,
+    /python3 -> external bound \(pytorch-cu121: .*pytorch-cu121\) \[LD_LIBRARY_PATH preserved\]/
+  )
+  assert.match(extPrompt, /Rscript -> managed \(phi-r\)/)
+
+  // 3. Execute real shell command: Python preserves LD_LIBRARY_PATH for CUDA, while nested Rscript still strips LD_LIBRARY_PATH!
+  const out = execFileSync('/bin/sh', ['-c', 'python3 --call-r'], {
+    env: {
+      PATH: `${extSnap.shimDir}:/usr/bin:/bin`,
+      LD_LIBRARY_PATH: '/usr/local/cuda-12.1/lib64',
+      PYTHONPATH: '/host/poison',
+      R_LIBS_USER: '/host/r-poison',
+      CUDA_VISIBLE_DEVICES: '0,1',
+      SLURM_JOB_ID: '424242'
+    },
+    encoding: 'utf8'
+  })
+
+  assert.match(out, /PY=cuda-ext\|CONDA_ENV=pytorch-cu121\|/)
+  assert.match(out, /PYPATH=\|/, 'PYTHONPATH must still be stripped for external binding')
+  assert.match(
+    out,
+    /LD=\/usr\/local\/cuda-12\.1\/lib64\|/,
+    'LD_LIBRARY_PATH must be preserved when preserveLdLibraryPath=true'
+  )
+  assert.match(out, /CUDA=0,1\|SLURM=424242/)
+  assert.match(
+    out,
+    /R=global\|CONDA_ENV=phi-r\|LD=\|R_LIBS=\n/,
+    'Nested Rscript must still isolate LD_LIBRARY_PATH and R_LIBS_USER'
+  )
+
+  // 4. Removing the external binding hot-switches back to P1b (`phi-python-x1`) without restart
+  removeExternalBinding(projectDir, 'python')
+  const afterRemoveSnap = controller.sync()
+  assert.equal(afterRemoveSnap.resolutions.find((r) => r.ecosystem === 'python')?.source, 'project')
+  assert.equal(
+    afterRemoveSnap.resolutions.find((r) => r.ecosystem === 'python')?.envName,
+    'phi-python-x1'
+  )
 })

@@ -14,14 +14,32 @@ import {
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 
+import { readExternalBindings } from '../../../envs/project-environments'
+import {
+  buildPosixShimScript,
+  buildWindowsShimScript,
+  formatManagedRuntimeEnvironmentsBlock
+} from './managed-env-shim-templates'
+
+export {
+  buildPosixShimScript,
+  buildWindowsShimScript,
+  formatManagedRuntimeEnvironmentsBlock
+} from './managed-env-shim-templates'
+
 export type ManagedEcosystemId = 'python' | 'r'
 
 export interface ManagedEcosystemResolution {
   readonly ecosystem: ManagedEcosystemId
   readonly baseName: string
-  readonly source: 'project' | 'managed' | 'host'
+  readonly source: 'external' | 'project' | 'managed' | 'host'
   readonly envName?: string
   readonly prefix?: string
+  readonly preserveLdLibraryPath?: boolean
+  readonly unavailableExternalBinding?: {
+    readonly prefix: string
+    readonly name: string
+  }
   readonly executables: Readonly<Record<string, string>>
 }
 
@@ -70,10 +88,6 @@ const ECOSYSTEM_SPECS: readonly EcosystemSpec[] = [
   }
 ]
 
-function posixQuote(value: string): string {
-  return "'" + value.replaceAll("'", "'\\''") + "'"
-}
-
 function safeSessionDirName(sessionId: string): string {
   const cleaned = sessionId.replace(/[^A-Za-z0-9._-]/g, '_')
   if (cleaned.length > 0 && cleaned.length <= 64) return cleaned
@@ -94,10 +108,7 @@ function resolveRuntimeRoots(agentDir?: string): string[] {
   if (effectiveAgentDir) {
     const normalized = resolve(effectiveAgentDir)
     add(join(normalized, 'runtime'))
-    if (
-      basename(normalized) === 'agent' &&
-      basename(dirname(normalized)) === 'kernel-home'
-    ) {
+    if (basename(normalized) === 'agent' && basename(dirname(normalized)) === 'kernel-home') {
       add(dirname(dirname(normalized)))
     }
   }
@@ -136,6 +147,29 @@ function prefixExecutablePath(
   return candidates.find((c) => existsSync(c))
 }
 
+function parseRawEnvEntry(value: unknown): RawEnvIndexEntry | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const rec = value as Record<string, unknown>
+  if (
+    typeof rec.name !== 'string' ||
+    typeof rec.kind !== 'string' ||
+    typeof rec.prefix !== 'string' ||
+    typeof rec.status !== 'string'
+  ) {
+    return undefined
+  }
+  return {
+    name: rec.name,
+    kind: rec.kind,
+    prefix: rec.prefix,
+    status: rec.status,
+    referrers: Array.isArray(rec.referrers)
+      ? rec.referrers.filter((r): r is string => typeof r === 'string')
+      : [],
+    updatedAt: typeof rec.updatedAt === 'string' ? rec.updatedAt : undefined
+  }
+}
+
 function readRawEnvEntries(runtimeRoots: readonly string[]): RawEnvIndexEntry[] {
   const entries: RawEnvIndexEntry[] = []
   for (const root of runtimeRoots) {
@@ -146,29 +180,17 @@ function readRawEnvEntries(runtimeRoots: readonly string[]): RawEnvIndexEntry[] 
         version?: unknown
         environments?: Record<string, unknown>
       }
-      if (parsed?.version !== 1 || !parsed.environments || typeof parsed.environments !== 'object') {
+      if (
+        parsed?.version !== 1 ||
+        !parsed.environments ||
+        typeof parsed.environments !== 'object'
+      ) {
         continue
       }
-      for (const value of Object.values(parsed.environments)) {
-        if (!value || typeof value !== 'object' || Array.isArray(value)) continue
-        const rec = value as Record<string, unknown>
-        if (
-          typeof rec.name === 'string' &&
-          typeof rec.kind === 'string' &&
-          typeof rec.prefix === 'string' &&
-          typeof rec.status === 'string'
-        ) {
-          entries.push({
-            name: rec.name,
-            kind: rec.kind,
-            prefix: rec.prefix,
-            status: rec.status,
-            referrers: Array.isArray(rec.referrers)
-              ? rec.referrers.filter((r): r is string => typeof r === 'string')
-              : [],
-            updatedAt: typeof rec.updatedAt === 'string' ? rec.updatedAt : undefined
-          })
-        }
+      for (const entry of Object.values(parsed.environments)
+        .map(parseRawEnvEntry)
+        .filter((item): item is RawEnvIndexEntry => item !== undefined)) {
+        entries.push(entry)
       }
     } catch {
       // Ignore corrupt or partially written index; fail-safe to host fallback.
@@ -204,6 +226,29 @@ function parseProjectOverrideName(ref: string | undefined): string | undefined {
   return undefined
 }
 
+function findProjectOverrideName(
+  overrides: Readonly<Record<string, string>>,
+  spec: EcosystemSpec
+): string | undefined {
+  const direct = parseProjectOverrideName(overrides[spec.baseName])
+  if (direct) return direct
+  const phiPattern = new RegExp(`^phi:(?:${spec.ecosystem}|${spec.baseName})@(0|[1-9][0-9]*)$`)
+  let bestMajor = -1
+  let bestName: string | undefined
+  for (const [key, value] of Object.entries(overrides)) {
+    const match = phiPattern.exec(key)
+    if (!match) continue
+    const name = parseProjectOverrideName(value)
+    if (!name) continue
+    const major = Number(match[1])
+    if (major > bestMajor) {
+      bestMajor = major
+      bestName = name
+    }
+  }
+  return bestName
+}
+
 function extractExtensionOrdinal(name: string, baseName: string): number {
   const match = new RegExp(`^${baseName}-x([1-9][0-9]*)$`).exec(name)
   return match ? Number(match[1]) : 0
@@ -222,9 +267,93 @@ function collectExecutables(
   return result
 }
 
+function resolveManagedCandidate(
+  spec: EcosystemSpec,
+  readyEntries: readonly RawEnvIndexEntry[],
+  overrides: Readonly<Record<string, string>>,
+  owner: string | undefined,
+  platform: NodeJS.Platform
+): ManagedEcosystemResolution {
+  // P1b: Explicit project override in `<cwd>/.phi/environments.json`.
+  const overrideName = findProjectOverrideName(overrides, spec)
+  if (overrideName) {
+    const match = readyEntries.find(
+      (entry) =>
+        entry.name === overrideName &&
+        (entry.kind === 'project' || !owner || entry.referrers?.includes(owner))
+    )
+    if (match) {
+      const executables = collectExecutables(match.prefix, spec.commands, platform)
+      if (Object.keys(executables).length > 0) {
+        return {
+          ecosystem: spec.ecosystem,
+          baseName: spec.baseName,
+          source: 'project',
+          envName: match.name,
+          prefix: match.prefix,
+          executables
+        }
+      }
+    }
+  }
+
+  // P1c: Project-owned ready environment matching `<baseName>-x<n>` (highest n, then latest updatedAt).
+  if (owner) {
+    const projectCandidates = readyEntries
+      .filter(
+        (entry) =>
+          entry.kind === 'project' &&
+          entry.referrers?.includes(owner) &&
+          (entry.name === spec.baseName || entry.name.startsWith(`${spec.baseName}-x`))
+      )
+      .sort((a, b) => {
+        const ordDiff =
+          extractExtensionOrdinal(b.name, spec.baseName) -
+          extractExtensionOrdinal(a.name, spec.baseName)
+        return ordDiff !== 0 ? ordDiff : (b.updatedAt ?? '').localeCompare(a.updatedAt ?? '')
+      })
+    for (const candidate of projectCandidates) {
+      const executables = collectExecutables(candidate.prefix, spec.commands, platform)
+      if (Object.keys(executables).length > 0) {
+        return {
+          ecosystem: spec.ecosystem,
+          baseName: spec.baseName,
+          source: 'project',
+          envName: candidate.name,
+          prefix: candidate.prefix,
+          executables
+        }
+      }
+    }
+  }
+
+  // P2: Global ready Phi default managed environment (`phi-python`, `phi-r`).
+  const globalCandidates = readyEntries
+    .filter((entry) => entry.name === spec.baseName)
+    .sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''))
+  for (const candidate of globalCandidates) {
+    const executables = collectExecutables(candidate.prefix, spec.commands, platform)
+    if (Object.keys(executables).length > 0) {
+      return {
+        ecosystem: spec.ecosystem,
+        baseName: spec.baseName,
+        source: 'managed',
+        envName: candidate.name,
+        prefix: candidate.prefix,
+        executables
+      }
+    }
+  }
+
+  // P3: Host fallback.
+  return { ecosystem: spec.ecosystem, baseName: spec.baseName, source: 'host', executables: {} }
+}
+
 /**
  * Resolves each supported scientific ecosystem independently using P1 > P2 > P3 priority:
- * P1: Project override (`<cwd>/.phi/environments.json`) or project-owned ready env (`<base>-x<n>`).
+ * P1a: Explicit external binding (`<cwd>/.phi/environments.json` -> `externalBindings`, e.g. HPC/CUDA conda env).
+ * P1b: Explicit project override (`<cwd>/.phi/environments.json` -> `overrides`).
+ * P1c: Project-owned ready env (`<base>-x<n>`).
  * P2: Ready Phi global default managed env (`phi-python`, `phi-r`).
  * P3: Host fallback (no shim emitted for that ecosystem).
  */
@@ -239,180 +368,36 @@ export function resolveManagedEcosystems(options: {
     (entry) => entry.status === 'ready' && existsSync(entry.prefix)
   )
   const overrides = readProjectOverridesMap(options.cwd)
+  const { externalBindings } = readExternalBindings(options.cwd)
   const owner = computeProjectOwner(options.cwd)
 
   return ECOSYSTEM_SPECS.map((spec): ManagedEcosystemResolution => {
-    // P1a: Explicit project override in `<cwd>/.phi/environments.json`.
-    const overrideName = parseProjectOverrideName(overrides[spec.baseName])
-    if (overrideName) {
-      const match = readyEntries.find(
-        (entry) =>
-          entry.name === overrideName &&
-          (entry.kind === 'project' || !owner || entry.referrers?.includes(owner))
-      )
-      if (match) {
-        const executables = collectExecutables(match.prefix, spec.commands, platform)
-        if (Object.keys(executables).length > 0) {
-          return {
-            ecosystem: spec.ecosystem,
-            baseName: spec.baseName,
-            source: 'project',
-            envName: match.name,
-            prefix: match.prefix,
-            executables
-          }
-        }
-      }
-    }
+    const externalBinding = externalBindings[spec.ecosystem]
+    let unavailableExternalBinding: ManagedEcosystemResolution['unavailableExternalBinding']
 
-    // P1b: Project-owned ready environment matching `<baseName>-x<n>` (highest n, then latest updatedAt).
-    if (owner) {
-      const projectCandidates = readyEntries
-        .filter(
-          (entry) =>
-            entry.kind === 'project' &&
-            entry.referrers?.includes(owner) &&
-            (entry.name === spec.baseName || entry.name.startsWith(`${spec.baseName}-x`))
-        )
-        .sort((a, b) => {
-          const ordDiff =
-            extractExtensionOrdinal(b.name, spec.baseName) -
-            extractExtensionOrdinal(a.name, spec.baseName)
-          if (ordDiff !== 0) return ordDiff
-          return (b.updatedAt ?? '').localeCompare(a.updatedAt ?? '')
-        })
-      for (const candidate of projectCandidates) {
-        const executables = collectExecutables(candidate.prefix, spec.commands, platform)
-        if (Object.keys(executables).length > 0) {
-          return {
-            ecosystem: spec.ecosystem,
-            baseName: spec.baseName,
-            source: 'project',
-            envName: candidate.name,
-            prefix: candidate.prefix,
-            executables
-          }
-        }
-      }
-    }
-
-    // P2: Global ready Phi default managed environment (`phi-python`, `phi-r`).
-    const globalCandidates = readyEntries
-      .filter((entry) => entry.name === spec.baseName)
-      .sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''))
-    for (const candidate of globalCandidates) {
-      const executables = collectExecutables(candidate.prefix, spec.commands, platform)
+    if (externalBinding) {
+      const displayName =
+        externalBinding.name || basename(externalBinding.prefix) || externalBinding.prefix
+      const executables = existsSync(externalBinding.prefix)
+        ? collectExecutables(externalBinding.prefix, spec.commands, platform)
+        : {}
       if (Object.keys(executables).length > 0) {
         return {
           ecosystem: spec.ecosystem,
           baseName: spec.baseName,
-          source: 'managed',
-          envName: candidate.name,
-          prefix: candidate.prefix,
+          source: 'external',
+          envName: displayName,
+          prefix: externalBinding.prefix,
+          ...(externalBinding.preserveLdLibraryPath ? { preserveLdLibraryPath: true } : {}),
           executables
         }
       }
+      unavailableExternalBinding = { prefix: externalBinding.prefix, name: displayName }
     }
 
-    // P3: Host fallback.
-    return {
-      ecosystem: spec.ecosystem,
-      baseName: spec.baseName,
-      source: 'host',
-      executables: {}
-    }
+    const resolved = resolveManagedCandidate(spec, readyEntries, overrides, owner, platform)
+    return unavailableExternalBinding ? { ...resolved, unavailableExternalBinding } : resolved
   })
-}
-
-export function buildPosixShimScript(params: {
-  readonly shimDir: string
-  readonly command: string
-  readonly ecosystem: ManagedEcosystemId
-  readonly envName: string
-  readonly prefix: string
-  readonly executablePath: string
-}): string {
-  const { shimDir, command, ecosystem, envName, prefix, executablePath } = params
-  const prefixBin = join(prefix, 'bin')
-  return [
-    '#!/bin/sh',
-    `# phi-managed-shim: ${ecosystem}:${envName}`,
-    'if [ -z "${_PHI_SHIM_BASE_PATH+x}" ]; then',
-    '  _phi_base=""',
-    '  _phi_old_ifs="$IFS"',
-    '  set -f',
-    '  IFS=":"',
-    '  for _phi_p in $PATH; do',
-    `    [ "$_phi_p" = ${posixQuote(shimDir)} ] && continue`,
-    '    if [ -z "$_phi_base" ]; then _phi_base="$_phi_p"; else _phi_base="$_phi_base:$_phi_p"; fi',
-    '  done',
-    '  IFS="$_phi_old_ifs"',
-    '  set +f',
-    '  export _PHI_SHIM_BASE_PATH="$_phi_base"',
-    'fi',
-    'if [ "${PHI_BYPASS_MANAGED_SHIMS:-0}" = "1" ]; then',
-    '  export PATH="$_PHI_SHIM_BASE_PATH"',
-    `  exec ${posixQuote(command)} "$@"`,
-    'fi',
-    'unset PYTHONHOME PYTHONPATH PYTHONSTARTUP PYTHONUSERBASE VIRTUAL_ENV',
-    'unset CONDA_PREFIX CONDA_DEFAULT_ENV CONDA_SHLVL MAMBA_ROOT_PREFIX',
-    'unset R_HOME R_LIBS R_LIBS_USER R_LIBS_SITE R_PROFILE_USER R_ENVIRON_USER',
-    'unset LD_LIBRARY_PATH DYLD_LIBRARY_PATH',
-    `export CONDA_PREFIX=${posixQuote(prefix)}`,
-    'export PYTHONNOUSERSITE=1',
-    `export PATH=${posixQuote(`${shimDir}:${prefixBin}`)}` + '"${_PHI_SHIM_BASE_PATH:+:$_PHI_SHIM_BASE_PATH}"',
-    `exec ${posixQuote(executablePath)} "$@"`
-  ].join('\n') + '\n'
-}
-
-export function buildWindowsShimScript(params: {
-  readonly shimDir: string
-  readonly command: string
-  readonly ecosystem: ManagedEcosystemId
-  readonly envName: string
-  readonly prefix: string
-  readonly executablePath: string
-}): string {
-  const { shimDir, command, ecosystem, envName, prefix, executablePath } = params
-  const prefixPaths = [
-    prefix,
-    join(prefix, 'Scripts'),
-    join(prefix, 'Library', 'bin'),
-    join(prefix, 'lib', 'R', 'bin', 'x64')
-  ].join(';')
-  return [
-    '@echo off',
-    `rem phi-managed-shim: ${ecosystem}:${envName}`,
-    'setlocal',
-    'if not defined _PHI_SHIM_BASE_PATH (',
-    `  set "_PHI_SHIM_BASE_PATH=%PATH:${shimDir};=%"`,
-    ')',
-    'if "%PHI_BYPASS_MANAGED_SHIMS%"=="1" (',
-    '  set "PATH=%_PHI_SHIM_BASE_PATH%"',
-    `  "${command}" %*`,
-    '  exit /b %ERRORLEVEL%',
-    ')',
-    'set "PYTHONHOME="',
-    'set "PYTHONPATH="',
-    'set "PYTHONSTARTUP="',
-    'set "PYTHONUSERBASE="',
-    'set "VIRTUAL_ENV="',
-    'set "CONDA_PREFIX="',
-    'set "CONDA_DEFAULT_ENV="',
-    'set "CONDA_SHLVL="',
-    'set "MAMBA_ROOT_PREFIX="',
-    'set "R_HOME="',
-    'set "R_LIBS="',
-    'set "R_LIBS_USER="',
-    'set "R_LIBS_SITE="',
-    'set "R_PROFILE_USER="',
-    'set "R_ENVIRON_USER="',
-    `set "CONDA_PREFIX=${prefix}"`,
-    'set "PYTHONNOUSERSITE=1"',
-    `set "PATH=${shimDir};${prefixPaths};%_PHI_SHIM_BASE_PATH%"`,
-    `"${executablePath}" %*`,
-    'exit /b %ERRORLEVEL%'
-  ].join('\r\n') + '\r\n'
 }
 
 function statFingerprint(filePath: string): string {
@@ -422,28 +407,6 @@ function statFingerprint(filePath: string): string {
   } catch {
     return 'missing'
   }
-}
-
-export function formatManagedRuntimeEnvironmentsBlock(
-  resolutions: readonly ManagedEcosystemResolution[]
-): string {
-  const lines = resolutions.map((res) => {
-    const primary = ECOSYSTEM_SPECS.find((s) => s.ecosystem === res.ecosystem)?.primaryCommand ?? res.ecosystem
-    if (res.source === 'project' && res.envName) {
-      return `- ${primary} -> project managed (${res.envName})`
-    }
-    if (res.source === 'managed' && res.envName) {
-      return `- ${primary} -> managed (${res.envName})`
-    }
-    return `- ${primary} -> host (managed ${res.baseName} not installed)`
-  })
-  return [
-    '<phi_runtime_environments>',
-    'Managed-first command routing is active for main-session bash:',
-    ...lines,
-    'Invoke `python3` and `Rscript` directly (never hardcode `/usr/bin/python3` or `/usr/local/bin/Rscript`) so Phi automatically routes each ecosystem to its isolated managed environment without cross-ecosystem library conflicts. When packages are missing, use `env_request` / `env_build` instead of host `pip`/`conda`/`install.packages`.',
-    '</phi_runtime_environments>'
-  ].join('\n')
 }
 
 export class ManagedEnvShimController {
@@ -465,10 +428,20 @@ export class ManagedEnvShimController {
     this.shimDirPath = join(rootDir, safeSessionDirName(this.sessionId))
   }
 
-  private computeSourceFingerprint(): string {
+  private computeSourceFingerprint(resolutions?: readonly ManagedEcosystemResolution[]): string {
     const runtimeRoots = resolveRuntimeRoots(this.agentDir)
-    const parts = runtimeRoots.map((root) => statFingerprint(join(root, 'state', 'environments.json')))
+    const parts = runtimeRoots.map((root) =>
+      statFingerprint(join(root, 'state', 'environments.json'))
+    )
     parts.push(statFingerprint(join(this.cwd, '.phi', 'environments.json')))
+    const activeResolutions = resolutions ?? this.lastSnapshot?.resolutions
+    if (activeResolutions) {
+      for (const res of activeResolutions) {
+        if (res.unavailableExternalBinding) {
+          parts.push(`ext:${statFingerprint(res.unavailableExternalBinding.prefix)}`)
+        }
+      }
+    }
     return parts.join('|')
   }
 
@@ -497,49 +470,71 @@ export class ManagedEnvShimController {
     })
     const activeEntries = resolutions.filter(
       (r): r is ManagedEcosystemResolution & { envName: string; prefix: string } =>
-        r.source !== 'host' && Boolean(r.envName && r.prefix) && Object.keys(r.executables).length > 0
+        r.source !== 'host' &&
+        Boolean(r.envName && r.prefix) &&
+        Object.keys(r.executables).length > 0
     )
+
+    const nextSourceFp = this.computeSourceFingerprint(resolutions)
 
     if (activeEntries.length === 0) {
       this.removeShimDirSafely()
-      this.lastSourceFingerprint = sourceFp
+      this.lastSourceFingerprint = nextSourceFp
       this.lastSnapshot = { shimDir: undefined, resolutions, fingerprint: 'host-only' }
       return this.lastSnapshot
     }
 
     mkdirSync(this.shimDirPath, { recursive: true })
+    const desiredFiles = this.writeShimFiles(activeEntries)
+    this.removeStaleShimFiles(desiredFiles)
+
+    const resolutionFp = activeEntries
+      .map(
+        (r) =>
+          `${r.ecosystem}:${r.source}:${r.envName}:${r.prefix}:${r.preserveLdLibraryPath ? 'ld1' : 'ld0'}`
+      )
+      .join(';')
+    this.lastSourceFingerprint = nextSourceFp
+    this.lastSnapshot = {
+      shimDir: this.shimDirPath,
+      resolutions,
+      fingerprint: resolutionFp
+    }
+    return this.lastSnapshot
+  }
+
+  private writeShimFiles(
+    activeEntries: readonly (ManagedEcosystemResolution & { envName: string; prefix: string })[]
+  ): Set<string> {
     const desiredFiles = new Set<string>()
     for (const res of activeEntries) {
       for (const [command, executablePath] of Object.entries(res.executables)) {
         const fileName = this.platform === 'win32' ? `${command}.cmd` : command
         desiredFiles.add(fileName)
         const filePath = join(this.shimDirPath, fileName)
+        const scriptParams = {
+          shimDir: this.shimDirPath,
+          command,
+          ecosystem: res.ecosystem,
+          envName: res.envName,
+          prefix: res.prefix,
+          executablePath,
+          preserveLdLibraryPath: res.preserveLdLibraryPath
+        }
         const content =
           this.platform === 'win32'
-            ? buildWindowsShimScript({
-                shimDir: this.shimDirPath,
-                command,
-                ecosystem: res.ecosystem,
-                envName: res.envName,
-                prefix: res.prefix,
-                executablePath
-              })
-            : buildPosixShimScript({
-                shimDir: this.shimDirPath,
-                command,
-                ecosystem: res.ecosystem,
-                envName: res.envName,
-                prefix: res.prefix,
-                executablePath
-              })
+            ? buildWindowsShimScript(scriptParams)
+            : buildPosixShimScript(scriptParams)
         writeFileSync(filePath, content, 'utf8')
         if (this.platform !== 'win32') {
           chmodSync(filePath, 0o755)
         }
       }
     }
+    return desiredFiles
+  }
 
-    // Remove stale shims from previously active ecosystems/commands.
+  private removeStaleShimFiles(desiredFiles: ReadonlySet<string>): void {
     try {
       for (const existing of readdirSync(this.shimDirPath)) {
         if (!desiredFiles.has(existing)) {
@@ -549,17 +544,6 @@ export class ManagedEnvShimController {
     } catch {
       // Best-effort cleanup of stale shim files.
     }
-
-    const resolutionFp = activeEntries
-      .map((r) => `${r.ecosystem}:${r.source}:${r.envName}:${r.prefix}`)
-      .join(';')
-    this.lastSourceFingerprint = sourceFp
-    this.lastSnapshot = {
-      shimDir: this.shimDirPath,
-      resolutions,
-      fingerprint: resolutionFp
-    }
-    return this.lastSnapshot
   }
 
   formatPromptBlock(): string {

@@ -24,8 +24,27 @@ import {
 
 import { isRecord } from '../../../shared/guards'
 import { errorMessage } from '../../../shared/errorCodes'
+export type ExternalBindingEcosystem = 'python' | 'r'
+
+export interface ExternalEnvironmentBinding {
+  /** Absolute path to an existing conda/mamba/venv/HPC environment prefix. */
+  readonly prefix: string
+  /** Optional display label (defaults to the prefix directory name). */
+  readonly name?: string
+  /**
+   * Preserves the host/module LD_LIBRARY_PATH inside this ecosystem's shim
+   * (for GPU/HPC nodes using `module load cuda/...`). Defaults to false.
+   */
+  readonly preserveLdLibraryPath?: boolean
+}
+
+export type ProjectExternalBindings = Partial<
+  Record<ExternalBindingEcosystem, ExternalEnvironmentBinding>
+>
+
 export interface ProjectOverrides {
   overrides: Record<string, string>
+  externalBindings?: ProjectExternalBindings
   /** Set when the file is missing or not a valid overrides document. */
   problem?: string
 }
@@ -66,11 +85,24 @@ export function readOverrides(projectDir: string): ProjectOverrides {
     const message = errorMessage(error)
     return { overrides: {}, problem: `environments.json is invalid: ${message}` }
   }
-  const overrides = validOverrides(parsed)
-  if (!overrides) {
+  const parsedDoc = validProjectEnvironmentsDoc(parsed)
+  if (!parsedDoc) {
     return { overrides: {}, problem: 'environments.json is invalid' }
   }
-  return { overrides }
+  return parsedDoc.externalBindings
+    ? { overrides: parsedDoc.overrides, externalBindings: parsedDoc.externalBindings }
+    : { overrides: parsedDoc.overrides }
+}
+
+/** Read explicit external environment bindings (e.g., pre-existing HPC/CUDA conda envs). */
+export function readExternalBindings(projectDir: string): {
+  externalBindings: ProjectExternalBindings
+  problem?: string
+} {
+  const result = readOverrides(projectDir)
+  return result.problem
+    ? { externalBindings: {}, problem: result.problem }
+    : { externalBindings: result.externalBindings ?? {} }
 }
 
 /** `<base>-x<n>`, with `n` one more than the highest existing environment of that base. */
@@ -127,8 +159,9 @@ export function setOverride(projectDir: string, from: string, to: string): void 
   assertProjectRef(to)
   const current = readOverrides(projectDir)
   const overrides = { ...(current.problem ? {} : current.overrides) }
+  const externalBindings = current.problem ? undefined : current.externalBindings
   overrides[from] = to
-  writeOverrides(projectDir, overrides)
+  writeProjectEnvironmentsDoc(projectDir, overrides, externalBindings)
 }
 
 /** Replace the overrides map. Every key and `project:` value is validated. */
@@ -137,7 +170,66 @@ export function writeOverrides(projectDir: string, overrides: Record<string, str
     assertEnvironmentRef(from)
     assertProjectRef(to)
   }
-  const text = `${JSON.stringify({ version: 1, overrides }, null, 2)}\n`
+  const current = readOverrides(projectDir)
+  const externalBindings = current.problem ? undefined : current.externalBindings
+  writeProjectEnvironmentsDoc(projectDir, overrides, externalBindings)
+}
+
+/**
+ * Register a pre-existing external conda/mamba/CUDA/HPC environment prefix as a P1
+ * project binding for the given ecosystem (`python` or `r`).
+ */
+export function setExternalBinding(
+  projectDir: string,
+  ecosystem: ExternalBindingEcosystem,
+  binding: ExternalEnvironmentBinding
+): void {
+  const normalized = normalizeExternalBinding(binding)
+  if (!isExternalBindingEcosystem(ecosystem)) {
+    throw new Error(`unsupported external binding ecosystem '${String(ecosystem)}'`)
+  }
+  const current = readOverrides(projectDir)
+  const overrides = { ...(current.problem ? {} : current.overrides) }
+  const externalBindings: ProjectExternalBindings = {
+    ...(current.problem ? {} : (current.externalBindings ?? {})),
+    [ecosystem]: normalized
+  }
+  writeProjectEnvironmentsDoc(projectDir, overrides, externalBindings)
+}
+
+/** Remove a registered external environment binding for the given ecosystem. */
+export function removeExternalBinding(
+  projectDir: string,
+  ecosystem: ExternalBindingEcosystem
+): void {
+  if (!isExternalBindingEcosystem(ecosystem)) {
+    throw new Error(`unsupported external binding ecosystem '${String(ecosystem)}'`)
+  }
+  const current = readOverrides(projectDir)
+  if (current.problem || !current.externalBindings?.[ecosystem]) return
+  const nextBindings: ProjectExternalBindings = { ...current.externalBindings }
+  delete nextBindings[ecosystem]
+  writeProjectEnvironmentsDoc(
+    projectDir,
+    current.overrides,
+    Object.keys(nextBindings).length > 0 ? nextBindings : undefined
+  )
+}
+
+function writeProjectEnvironmentsDoc(
+  projectDir: string,
+  overrides: Record<string, string>,
+  externalBindings?: ProjectExternalBindings
+): void {
+  const payload: {
+    version: 1
+    overrides: Record<string, string>
+    externalBindings?: ProjectExternalBindings
+  } = { version: 1, overrides }
+  if (externalBindings && Object.keys(externalBindings).length > 0) {
+    payload.externalBindings = externalBindings
+  }
+  const text = `${JSON.stringify(payload, null, 2)}\n`
   atomicWrite(overridesPath(projectDir), text)
 }
 
@@ -204,15 +296,87 @@ function assertProjectRef(ref: string): void {
   }
 }
 
-function validOverrides(value: unknown): Record<string, string> | undefined {
-  if (!isRecord(value)) return undefined
-  if (value.version !== 1) return undefined
-  if (!isRecord(value.overrides)) return undefined
-  for (const key of Object.keys(value)) {
-    if (key !== 'version' && key !== 'overrides') return undefined
+function isExternalBindingEcosystem(value: unknown): value is ExternalBindingEcosystem {
+  return value === 'python' || value === 'r'
+}
+
+function hasControlChars(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i)
+    if (code < 0x20 || code === 0x7f) return true
   }
+  return false
+}
+
+function isSafeAbsolutePrefix(prefix: string): boolean {
+  if (!prefix || hasControlChars(prefix)) return false
+  const isPosixAbs = prefix.startsWith('/')
+  const isWindowsAbs = /^[A-Za-z]:[\\/]/u.test(prefix)
+  if (!isPosixAbs && !isWindowsAbs) return false
+  const segments = prefix.split(/[\\/]+/u)
+  return !segments.includes('..')
+}
+
+function normalizeExternalBinding(value: unknown): ExternalEnvironmentBinding {
+  if (!isRecord(value)) {
+    throw new Error('external binding must be an object')
+  }
+  for (const key of Object.keys(value)) {
+    if (key !== 'prefix' && key !== 'name' && key !== 'preserveLdLibraryPath') {
+      throw new Error(`unexpected external binding field '${key}'`)
+    }
+  }
+  if (typeof value.prefix !== 'string') {
+    throw new Error('external binding prefix must be a string')
+  }
+  const trimmedPrefix = value.prefix.trim()
+  if (!isSafeAbsolutePrefix(trimmedPrefix)) {
+    throw new Error(`external binding prefix must be a clean absolute path, got '${value.prefix}'`)
+  }
+  const out: {
+    prefix: string
+    name?: string
+    preserveLdLibraryPath?: boolean
+  } = { prefix: trimmedPrefix }
+  if (value.name !== undefined) {
+    if (typeof value.name !== 'string') {
+      throw new Error('external binding name must be a string')
+    }
+    const trimmedName = value.name.trim()
+    if (!trimmedName || hasControlChars(trimmedName)) {
+      throw new Error('external binding name must be a non-empty single-line string')
+    }
+    out.name = trimmedName
+  }
+  if (value.preserveLdLibraryPath !== undefined) {
+    if (typeof value.preserveLdLibraryPath !== 'boolean') {
+      throw new Error('external binding preserveLdLibraryPath must be a boolean')
+    }
+    if (value.preserveLdLibraryPath) {
+      out.preserveLdLibraryPath = true
+    }
+  }
+  return out
+}
+
+function validExternalBindings(value: unknown): ProjectExternalBindings | undefined {
+  if (!isRecord(value)) return undefined
+  const bindings: ProjectExternalBindings = {}
+  for (const [ecosystem, rawBinding] of Object.entries(value)) {
+    if (!isExternalBindingEcosystem(ecosystem)) return undefined
+    try {
+      bindings[ecosystem] = normalizeExternalBinding(rawBinding)
+    } catch {
+      return undefined
+    }
+  }
+  return Object.keys(bindings).length > 0 ? bindings : undefined
+}
+
+function parseOverridesMap(raw: unknown): Record<string, string> | undefined {
+  if (!isRecord(raw)) return undefined
   const overrides: Record<string, string> = {}
-  for (const [from, to] of Object.entries(value.overrides)) {
+  for (const [from, to] of Object.entries(raw)) {
     if (typeof to !== 'string') return undefined
     try {
       parseEnvironmentRef(from)
@@ -224,6 +388,27 @@ function validOverrides(value: unknown): Record<string, string> | undefined {
     overrides[from] = to
   }
   return overrides
+}
+
+function validProjectEnvironmentsDoc(
+  value: unknown
+): { overrides: Record<string, string>; externalBindings?: ProjectExternalBindings } | undefined {
+  if (!isRecord(value) || value.version !== 1) return undefined
+  const hasInvalidKey = Object.keys(value).some(
+    (key) => key !== 'version' && key !== 'overrides' && key !== 'externalBindings'
+  )
+  if (hasInvalidKey) return undefined
+  if (value.overrides === undefined && value.externalBindings === undefined) return undefined
+
+  const overrides = value.overrides === undefined ? {} : parseOverridesMap(value.overrides)
+  if (!overrides) return undefined
+
+  if (value.externalBindings === undefined) return { overrides }
+  if (!isRecord(value.externalBindings)) return undefined
+  if (Object.keys(value.externalBindings).length === 0) return { overrides }
+
+  const externalBindings = validExternalBindings(value.externalBindings)
+  return externalBindings ? { overrides, externalBindings } : undefined
 }
 
 function atomicWrite(file: string, text: string): void {

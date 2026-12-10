@@ -20,7 +20,10 @@ import {
   applyOverrides,
   nextProjectEnvironmentName,
   projectOwner,
+  readExternalBindings,
   readOverrides,
+  removeExternalBinding,
+  setExternalBinding,
   setOverride,
   writeOverrides,
   writeProjectEnvironment
@@ -169,6 +172,101 @@ test('overrides are atomic, invalid files are empty, and a missing target is ign
       () => describeEnvironment('project:python-x1', { platform }),
       /project environment requires a project directory/
     )
+  } finally {
+    remove(dir)
+  }
+})
+
+test('externalBindings validate paths, coexist with overrides, and round-trip cleanly', () => {
+  const dir = temporary()
+  const file = join(dir, '.phi', 'environments.json')
+  try {
+    // Missing file yields empty bindings
+    assert.deepEqual(readExternalBindings(dir).externalBindings, {})
+
+    // Reject unsafe or malformed bindings
+    assert.throws(
+      () => setExternalBinding(dir, 'python', { prefix: 'relative/conda/env' }),
+      /clean absolute path/
+    )
+    assert.throws(
+      () => setExternalBinding(dir, 'python', { prefix: '/opt/conda/../etc' }),
+      /clean absolute path/
+    )
+    assert.throws(
+      () => setExternalBinding(dir, 'python', { prefix: '/opt/conda/env\nrm -rf /' }),
+      /clean absolute path/
+    )
+    assert.throws(
+      () =>
+        setExternalBinding(dir, 'python', { prefix: '/opt/conda/envs/cuda', name: 'bad\nname' }),
+      /single-line/
+    )
+
+    // Register python CUDA/HPC binding and R binding
+    setExternalBinding(dir, 'python', {
+      prefix: '/opt/conda/envs/pytorch-cu121',
+      name: 'pytorch-cu121',
+      preserveLdLibraryPath: true
+    })
+    setExternalBinding(dir, 'r', {
+      prefix: '/share/apps/mamba/envs/r-seurat5'
+    })
+
+    assert.deepEqual(readExternalBindings(dir).externalBindings, {
+      python: {
+        prefix: '/opt/conda/envs/pytorch-cu121',
+        name: 'pytorch-cu121',
+        preserveLdLibraryPath: true
+      },
+      r: {
+        prefix: '/share/apps/mamba/envs/r-seurat5'
+      }
+    })
+
+    // setOverride & writeOverrides must preserve externalBindings
+    setOverride(dir, 'phi:r@1', 'project:r-x1')
+    const afterOverride = readOverrides(dir)
+    assert.equal(afterOverride.problem, undefined)
+    assert.deepEqual(afterOverride.overrides, { 'phi:r@1': 'project:r-x1' })
+    assert.equal(afterOverride.externalBindings?.python?.prefix, '/opt/conda/envs/pytorch-cu121')
+
+    writeOverrides(dir, { 'phi:python@1': 'project:python-x1' })
+    assert.equal(readExternalBindings(dir).externalBindings.python?.preserveLdLibraryPath, true)
+    assert.equal(
+      readExternalBindings(dir).externalBindings.r?.prefix,
+      '/share/apps/mamba/envs/r-seurat5'
+    )
+
+    // Removing bindings preserves overrides and omits empty externalBindings field
+    removeExternalBinding(dir, 'python')
+    assert.equal(readExternalBindings(dir).externalBindings.python, undefined)
+    assert.equal(
+      readExternalBindings(dir).externalBindings.r?.prefix,
+      '/share/apps/mamba/envs/r-seurat5'
+    )
+
+    removeExternalBinding(dir, 'r')
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), {
+      version: 1,
+      overrides: { 'phi:python@1': 'project:python-x1' }
+    })
+
+    // External-bindings-only JSON (without overrides key) is also valid
+    writeFileSync(
+      file,
+      JSON.stringify({
+        version: 1,
+        externalBindings: {
+          python: { prefix: '/opt/conda/envs/scvi-gpu', name: 'scvi-gpu' }
+        }
+      }),
+      'utf8'
+    )
+    const extOnly = readOverrides(dir)
+    assert.equal(extOnly.problem, undefined)
+    assert.deepEqual(extOnly.overrides, {})
+    assert.equal(extOnly.externalBindings?.python?.prefix, '/opt/conda/envs/scvi-gpu')
   } finally {
     remove(dir)
   }
