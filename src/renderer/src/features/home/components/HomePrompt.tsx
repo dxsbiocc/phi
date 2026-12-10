@@ -2,8 +2,11 @@ import { homeCopy } from '../lib/homeCopy'
 import { BRAND_FONT_STACK } from '../../../minimalTheme/tokens'
 import { useUiLanguage } from '../../../lib/i18n'
 import { Box, Typography } from '@mui/material'
+import type { PromptImageInput } from '../../../../../shared/promptImageTypes'
+import type { ComposerFileDropCallback } from '../../../components/chat/useComposerInteractions'
 import type { ChatResourceMention } from '../../../lib/chatResourceMentions'
 import type {
+  DirectoryListing,
   ModelOption,
   Project,
   PromptAgentSummary,
@@ -19,6 +22,7 @@ import { HOME_COLUMN_MAX_WIDTH } from '../lib/homeColumn'
 
 export type HomePromptRequest = {
   text: string
+  images?: PromptImageInput[]
   projectId: string | null
   permissionMode: SessionPermissionMode
   workMode: WorkMode
@@ -31,7 +35,11 @@ export type HomeComposerResources = {
   resources: readonly ChatResourceMention[]
   cwd: string
   onPickFiles?: () => Promise<string[]>
+  onGetPathForInputFile?: (file: File) => string
+  onInputFilesDropped?: ComposerFileDropCallback
+  onListInputDirectory?: (path: string) => Promise<DirectoryListing>
   onOpenAddMenu?: () => void
+  onOpenWebUrl?: (url: string) => void
   onRefreshPromptAgents?: () => Promise<void>
 }
 
@@ -94,6 +102,7 @@ export function HomePrompt(props: HomePromptProps): React.JSX.Element {
         projects={props.projects}
         selectedProject={prompt.selectedProject}
         draft={prompt.draft}
+        images={prompt.images}
         permissionMode={prompt.permissionMode}
         workMode={prompt.workMode}
         disabled={prompt.disabled}
@@ -102,6 +111,8 @@ export function HomePrompt(props: HomePromptProps): React.JSX.Element {
         selectedModel={resolved.selectedModel}
         thinkingLevel={props.thinkingLevel}
         onDraftChange={prompt.setDraft}
+        onImagesAdded={prompt.addImages}
+        onRemoveImage={prompt.removeImage}
         onSelectProject={prompt.setProjectId}
         onSelectPermissionMode={prompt.selectPermissionMode}
         onSelectWorkMode={prompt.selectWorkMode}

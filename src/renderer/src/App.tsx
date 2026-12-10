@@ -131,7 +131,12 @@ import { createPaletteTheme } from './theme'
 import { useThemeMode } from './useThemeMode'
 import { syncWindowBackground } from './lib/windowStartup'
 import { useProviderAuth } from './useProviderAuth'
-import { isThinkingLevel, modelOptionFromSelection, useModelSelection } from './useModelSelection'
+import {
+  isThinkingLevel,
+  modelOptionFromSelection,
+  pickDefaultModelOption,
+  useModelSelection
+} from './useModelSelection'
 import { useProjects } from './useProjects'
 import {
   notebookWorkspaceTabId,
@@ -2049,7 +2054,8 @@ function App(): React.JSX.Element {
 
   const onStartHomePrompt = async (request: HomePromptRequest): Promise<void> => {
     const text = request.text.trim()
-    if (!text) return
+    const images = request.images ?? []
+    if (!text && images.length === 0) return
     const project = request.projectId
       ? (projectsRef.current.find((item) => item.id === request.projectId) ?? null)
       : null
@@ -2060,6 +2066,18 @@ function App(): React.JSX.Element {
     if (modelStateReadyRef.current && targetModels.length === 0) {
       openSettings('providers')
       throw new Error(appCopy.homePromptNotSent)
+    }
+    const targetModelOption = request.model
+      ? (targetModels.find(
+          (model) =>
+            model.providerId === request.model?.providerId &&
+            model.modelId === request.model?.modelId
+        ) ?? null)
+      : (selectedModel ?? pickDefaultModelOption(targetModels))
+    if (images.length && targetModelOption?.supportsImages === false) {
+      const error = new Error(appCopy.imagesUnsupported)
+      showSnackbarError(error, appCopy.sendImagesFailed)
+      throw error
     }
     const created = project ? await onStartProjectChat(project) : await openNewChat()
     if (!created) {
@@ -2093,12 +2111,16 @@ function App(): React.JSX.Element {
         applyCurrentSession(target, undefined, {
           onCwdChanged: resetAnalysisJupyterRuntimeForCwdChange
         })
-        return sendPromptText(text, {
-          path: target.path,
-          phiSessionId: target.phiSessionId,
-          cwd: target.cwd,
-          sessionGeneration: target.sessionGeneration
-        })
+        return sendPromptText(
+          text,
+          {
+            path: target.path,
+            phiSessionId: target.phiSessionId,
+            cwd: target.cwd,
+            sessionGeneration: target.sessionGeneration
+          },
+          images.length ? { images } : undefined
+        )
       },
       keepUnsentText: () => {
         const draftKey = sessionDraftKey({
@@ -2108,6 +2130,9 @@ function App(): React.JSX.Element {
           sessionGeneration: target.sessionGeneration
         })
         setDraftInputs((previous) => updateSessionDraft(previous, draftKey, text))
+        if (images.length) {
+          setDraftImagesBySession((previous) => ({ ...previous, [draftKey]: images }))
+        }
       },
       reportUnsent: () => {
         const error = new Error(appCopy.homePromptNotSent)
@@ -4005,7 +4030,9 @@ function App(): React.JSX.Element {
             onPickInputFiles={onPickInputFiles}
             onGetPathForInputFile={rendererApi.getPathForFile}
             onInputFilesDropped={rendererApi.onInputFilesDropped}
-            onListInputDirectory={onListInputDirectory}
+            onListInputDirectory={
+              activeProjectLocation?.kind === 'ssh' ? undefined : onListInputDirectory
+            }
             onChatSubmit={onChatSubmit}
             planRunPanel={
               <Suspense fallback={null}>
@@ -4243,9 +4270,13 @@ function App(): React.JSX.Element {
         skills,
         promptAgents,
         resources: chatResourceMentions,
-        cwd: activeCwd,
+        cwd: noProjectTaskFolder || (activeProjectLocation?.kind === 'ssh' ? '' : activeCwd),
         onPickFiles: onPickInputFiles,
+        onGetPathForInputFile: rendererApi.getPathForFile,
+        onInputFilesDropped: rendererApi.onInputFilesDropped,
+        onListInputDirectory: onListInputDirectory,
         onOpenAddMenu: onOpenInputAddMenu,
+        onOpenWebUrl,
         onRefreshPromptAgents: refreshPromptAgents
       }}
       onOpenSession={(path) => void onOpenSessionFromSidebar(path)}

@@ -7,6 +7,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createTheme, ThemeProvider } from '@mui/material'
 import { HomeView } from '../src/renderer/src/features/home/HomeView'
+import { HomePromptComposer } from '../src/renderer/src/features/home/components/HomePromptComposer'
 import { resolveHomePromptModel } from '../src/renderer/src/features/home/lib/homePromptModel'
 import { HomeOverviewCards } from '../src/renderer/src/features/home/components/HomeOverviewCards'
 import { HomeResourceCategoryIcon } from '../src/renderer/src/features/home/components/HomeResourceCategoryIcon'
@@ -449,4 +450,104 @@ test('Home recent work prioritizes background-running conversations and labels t
   } finally {
     setUiLanguage('zh-CN')
   }
+})
+
+test('Home composer shares file drop target, @ file menu, file reference cards, and image previews with ChatView', () => {
+  const renderComposer = (
+    overrides: Partial<Parameters<typeof HomePromptComposer>[0]> = {}
+  ): string =>
+    renderToStaticMarkup(
+      createElement(
+        ThemeProvider,
+        { theme: createTheme() },
+        createElement(HomePromptComposer, {
+          projects: [project],
+          selectedProject: project,
+          draft: '',
+          permissionMode: 'auto',
+          workMode: 'auto',
+          disabled: false,
+          canSend: true,
+          models: [],
+          selectedModel: null,
+          thinkingLevel: 'high',
+          onDraftChange: () => undefined,
+          onSelectProject: () => undefined,
+          onSelectPermissionMode: () => undefined,
+          onSelectWorkMode: () => undefined,
+          onSelectModel: () => undefined,
+          onSelectThinkingLevel: () => undefined,
+          onNewProject: () => undefined,
+          onSubmit: () => undefined,
+          composerResources: {
+            skills: [],
+            promptAgents: [],
+            resources: [],
+            cwd: '/example',
+            onListInputDirectory: async () => ({ path: '/example', entries: [] })
+          },
+          ...overrides
+        })
+      )
+    )
+
+  const fileRefMarkup = renderComposer({
+    draft: '引用文件：`/example/分析详情-readme.docx`\n帮我总结',
+    images: [{ mimeType: 'image/png', data: 'iVBORw0KGgo=' }]
+  })
+  assert.match(fileRefMarkup, /data-phi-file-drop-target="chat-composer"/)
+  assert.match(fileRefMarkup, /分析详情-readme\.docx/)
+  assert.match(fileRefMarkup, /aria-label="移除引用文件 分析详情-readme\.docx"/)
+  assert.doesNotMatch(fileRefMarkup, /引用文件：/)
+  assert.match(fileRefMarkup, /aria-label="待发送图片"/)
+
+  const atMenuMarkup = renderComposer({
+    draft: '请看 @readme'
+  })
+  assert.match(atMenuMarkup, /role="listbox"/)
+  assert.match(atMenuMarkup, /aria-label="引用当前工作路径文件"/)
+  assert.match(atMenuMarkup, /@readme/)
+
+  // Bug 1 regression: SSH remote projects must not query local directory listing for @ menu.
+  const remoteProject: Project = {
+    ...project,
+    id: 'remote-fig2',
+    name: 'Fig2',
+    workingDirectory: '/work/fig2',
+    location: {
+      kind: 'ssh',
+      hostAlias: 'gpu',
+      remotePath: '/work/fig2',
+      canonicalRoot: 'ssh://gpu/work/fig2'
+    }
+  }
+  const remoteAtMenuMarkup = renderComposer({
+    projects: [project, remoteProject],
+    selectedProject: remoteProject,
+    draft: '请看 @readme'
+  })
+  assert.doesNotMatch(remoteAtMenuMarkup, /aria-label="引用当前工作路径文件"/)
+
+  // Bug 2 regression: disabled composer must disable drop target, remove buttons, + button, and @ menu.
+  const disabledMarkup = renderComposer({
+    disabled: true,
+    draft: '引用文件：`/example/分析详情-readme.docx`\n请看 @readme',
+    images: [{ mimeType: 'image/png', data: 'iVBORw0KGgo=' }],
+    onRemoveImage: () => undefined
+  })
+  assert.doesNotMatch(disabledMarkup, /data-phi-file-drop-target="chat-composer"/)
+  assert.doesNotMatch(disabledMarkup, /aria-label="移除引用文件 分析详情-readme\.docx"/)
+  assert.doesNotMatch(disabledMarkup, /aria-label="移除图片 1"/)
+  assert.doesNotMatch(disabledMarkup, /aria-label="引用当前工作路径文件"/)
+  assert.match(disabledMarkup, /disabled=""[^>]*aria-label="添加文件和资源引用"/)
+
+  const appSource = readFileSync(resolve(process.cwd(), 'src/renderer/src/App.tsx'), 'utf8')
+  assert.match(
+    appSource,
+    /composerResources=\{\{[\s\S]*?cwd: noProjectTaskFolder \|\| \(activeProjectLocation\?\.kind === 'ssh' \? '' : activeCwd\)[\s\S]*?onGetPathForInputFile: rendererApi\.getPathForFile[\s\S]*?onInputFilesDropped: rendererApi\.onInputFilesDropped[\s\S]*?onListInputDirectory: onListInputDirectory/
+  )
+  assert.match(
+    appSource,
+    /onListInputDirectory=\{\s*activeProjectLocation\?\.kind === 'ssh' \? undefined : onListInputDirectory\s*\}/
+  )
 })

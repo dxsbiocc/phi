@@ -12,10 +12,12 @@ const CloseIcon = PhiIcons.action.close
 export function PastedImagePreview({
   images,
   error,
+  disabled = false,
   onRemove
 }: {
   images: PromptImageInput[]
   error: string | null
+  disabled?: boolean
   onRemove?: (index: number) => void
 }): React.JSX.Element | null {
   useUiLanguage()
@@ -64,14 +66,16 @@ export function PastedImagePreview({
                   }}
                 />
               </Box>
-              <IconButton
-                size="small"
-                aria-label={chatCopy.removeImageValue(index + 1)}
-                onClick={() => onRemove?.(index)}
-                sx={{ position: 'absolute', top: 0, right: 0, bgcolor: 'background.paper' }}
-              >
-                <CloseIcon fontSize="small" />
-              </IconButton>
+              {!disabled ? (
+                <IconButton
+                  size="small"
+                  aria-label={chatCopy.removeImageValue(index + 1)}
+                  onClick={() => onRemove?.(index)}
+                  sx={{ position: 'absolute', top: 0, right: 0, bgcolor: 'background.paper' }}
+                >
+                  <CloseIcon fontSize="small" />
+                </IconButton>
+              ) : null}
             </Box>
           ))}
         </Stack>

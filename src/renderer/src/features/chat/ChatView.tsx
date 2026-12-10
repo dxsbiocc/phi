@@ -10,36 +10,26 @@ import {
   useLayoutEffect,
   useRef,
   type FormEvent,
-  type MouseEvent,
   type ReactNode
 } from 'react'
 import type { PromptImageInput } from '../../../../shared/promptImageTypes'
 import type { PlanRunState } from '../../../../shared/planRunTypes'
 import type { SaveEmpiricalMemoryInput } from '../../../../shared/projectMemoryTypes'
 import type { SessionPermissionMode, WorkMode } from '../../../../shared/sessionMode'
-import { PastedImagePreview } from './components/PastedImagePreview'
 import { LegacyRemoteSessionNotice } from './components/LegacyRemoteSessionNotice'
 import { ContextUsageIndicator } from './components/ContextUsageIndicator'
 import { ChatCodeActions } from './components/ChatCodeActions'
-import { usePastedImages } from './hooks/usePastedImages'
 import { useContextUsage, type ContextUsageTarget } from './hooks/useContextUsage'
 import { useChatResourceCatalog } from './hooks/useChatResourceCatalog'
 import { ChatComposer } from '../../components/chat/ChatComposer'
 import { type ComposerTextEditorHandle } from '../../components/chat/ComposerTextEditor'
-import { inlineReferenceInsertion } from '../../lib/composerReferences'
 import { type LocalPathKind } from '../../components/MarkdownContent'
 import ToolApprovalDialog from '../../components/ToolApprovalDialog'
 import UserInteractionPanel from '../../components/UserInteractionPanel'
-import { FileReferenceCards } from '../../components/chat/FileReferenceCards'
-import { InputFileReferenceMenu } from '../../components/chat/InputFileReferenceMenu'
-import { InputInvocationReferenceMenu } from '../../components/chat/InputInvocationReferenceMenu'
 import ChatMessageList from '../../components/chat/ChatMessageList'
 import { ResourceMentionsProvider } from '../../components/ResourceMention'
 import type { ChatResourceMention } from '../../lib/chatResourceMentions'
 import type { UserMessageRetryTarget } from '../../components/chat/ChatUserMessage'
-import { useComposerFileDrop } from '../../components/chat/useComposerFileDrop'
-import { useInputFileReferenceMenu } from '../../components/chat/useInputFileReferenceMenu'
-import { useInputInvocationReferenceMenu } from '../../components/chat/useInputInvocationReferenceMenu'
 import { PhiIcons } from '../../icons'
 import { chatComposerLayoutSx, chatLayoutVariables, type ChatPlacement } from './lib/chatLayout'
 import {
@@ -49,12 +39,7 @@ import {
 } from '../../lib/promptHistory'
 import { isTextInputAtHistoryBoundary } from './lib/promptHistoryBoundary'
 import { memoizedPromptHistory } from './lib/chatTranscriptProjection'
-import {
-  composeInputWithFileReferences,
-  findActiveInputInvocationReference,
-  mergeInputFileReferences,
-  parseInputFileReferences
-} from '../../lib/inputReferences'
+import { parseInputFileReferences } from '../../lib/inputReferences'
 import {
   suggestedNextActionPlaceholderFromMessages,
   suggestedNextActionToAccept
@@ -300,9 +285,6 @@ function ChatView({
       ? chatCopy.messageEnterToQueueShiftEnterForANewLine
       : chatCopy.messageEnterToSendShiftEnterForANewLine
   const inputPlaceholder = suggestedNextAction ?? defaultInputPlaceholder
-  const parsedComposerInput = useMemo(() => parseInputFileReferences(input), [input])
-  const composerFileReferences = parsedComposerInput.references
-  const composerInputText = parsedComposerInput.body
   const editableComposerTextFromInput = useCallback(
     (value: string): string => parseInputFileReferences(value).body,
     []
@@ -313,82 +295,21 @@ function ChatView({
     promptHistoryCursorRef.current = null
     promptHistoryDraftRef.current = ''
   }, [promptHistoryKey])
-  const applyFileReferenceInput = useCallback(
-    (nextValue: string, cursor: number): void => {
-      resetPromptHistoryNavigation()
-      const parsedNextValue = parseInputFileReferences(nextValue)
-      const nextReferences = mergeInputFileReferences(
-        composerFileReferences,
-        parsedNextValue.references
-      )
-      const nextFullValue = composeInputWithFileReferences(nextReferences, parsedNextValue.body)
-      promptHistoryDraftRef.current = nextFullValue
-      onInputChange(nextFullValue)
 
-      window.requestAnimationFrame(() => {
-        const inputElement = inputRef.current
-        inputElement?.focus({ preventScroll: true })
-        const nextCursor = Math.min(cursor, parsedNextValue.body.length)
-        inputElement?.setSelectionRange(nextCursor, nextCursor)
-      })
-    },
-    [composerFileReferences, onInputChange, resetPromptHistoryNavigation]
-  )
-  const applyInvocationReferenceInput = useCallback(
-    (_nextBody: string, referenceText: string): void => {
-      const editor = inputRef.current
-      if (!editor) return
+  const handleComposerInputChange = useCallback(
+    (nextValue: string): void => {
       resetPromptHistoryNavigation()
-      const query = findActiveInputInvocationReference(editor.value, editor.selectionStart)
-      const insertion = inlineReferenceInsertion(
-        editor.value,
-        query?.start ?? editor.selectionStart,
-        query?.end ?? editor.selectionEnd,
-        referenceText
-      )
-      editor.replaceRange(insertion.from, insertion.to, insertion.insert)
-      editor.setSelectionRange(insertion.cursor, insertion.cursor)
-      editor.focus({ preventScroll: true })
+      promptHistoryDraftRef.current = nextValue
+      onInputChange(nextValue)
     },
-    [resetPromptHistoryNavigation]
+    [onInputChange, resetPromptHistoryNavigation]
   )
-  const fileReferenceMenu = useInputFileReferenceMenu({
-    input: composerInputText,
-    cwd,
-    onListInputDirectory,
-    onInsertReference: applyFileReferenceInput
-  })
-  const invocationReferenceMenu = useInputInvocationReferenceMenu({
-    input: composerInputText,
-    skills,
-    promptAgents,
-    onInsertReference: applyInvocationReferenceInput
-  })
 
   const syncPromptHistoryKey = useCallback((): void => {
     if (promptHistoryKeyRef.current !== promptHistoryKey) {
       resetPromptHistoryNavigation()
     }
   }, [promptHistoryKey, resetPromptHistoryNavigation])
-
-  const focusInputFromComposerSurface = useCallback((event: MouseEvent<HTMLElement>): void => {
-    const target = event.target
-    if (!(target instanceof HTMLElement)) {
-      inputRef.current?.focus({ preventScroll: true })
-      return
-    }
-
-    if (
-      target.closest(
-        'button, a, input, textarea, select, [contenteditable="true"], .cm-editor, [role="button"], [role="menuitem"], [aria-haspopup="true"]'
-      )
-    ) {
-      return
-    }
-
-    event.preventDefault()
-    inputRef.current?.focus({ preventScroll: true })
-  }, [])
 
   const navigatePromptHistory = useCallback(
     (direction: PromptHistoryDirection): boolean => {
@@ -429,34 +350,6 @@ function ChatView({
     },
     [historyPaging, input, onInputChange, promptHistory, syncPromptHistoryKey]
   )
-  const insertInputReference = useCallback(
-    (reference: string): void => {
-      resetPromptHistoryNavigation()
-      const parsed = parseInputFileReferences(reference)
-      if (parsed.references.length && !parsed.body) {
-        const next = composeInputWithFileReferences(
-          mergeInputFileReferences(composerFileReferences, parsed.references),
-          composerInputText
-        )
-        promptHistoryDraftRef.current = next
-        onInputChange(next)
-        window.requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }))
-        return
-      }
-      const editor = inputRef.current
-      if (!editor) return
-      const insertion = inlineReferenceInsertion(
-        editor.value,
-        editor.selectionStart,
-        editor.selectionEnd,
-        reference
-      )
-      editor.replaceRange(insertion.from, insertion.to, insertion.insert)
-      editor.setSelectionRange(insertion.cursor, insertion.cursor)
-      editor.focus({ preventScroll: true })
-    },
-    [composerFileReferences, composerInputText, onInputChange, resetPromptHistoryNavigation]
-  )
   const editQueuedPrompt = useCallback(
     (content: string): void => {
       resetPromptHistoryNavigation()
@@ -478,37 +371,7 @@ function ChatView({
     },
     [onRetryUserMessage]
   )
-  const removeFileReference = useCallback(
-    (index: number): void => {
-      resetPromptHistoryNavigation()
-      const nextReferences = composerFileReferences.filter((_, itemIndex) => itemIndex !== index)
-      const nextValue = composeInputWithFileReferences(nextReferences, composerInputText)
-      promptHistoryDraftRef.current = nextValue
-      onInputChange(nextValue)
-      window.requestAnimationFrame(() => {
-        inputRef.current?.focus({ preventScroll: true })
-      })
-    },
-    [composerFileReferences, composerInputText, onInputChange, resetPromptHistoryNavigation]
-  )
-  const { isDragActive: composerDragActive, dragHandlers: composerDragHandlers } =
-    useComposerFileDrop({
-      cwd,
-      onGetPathForFile: onGetPathForInputFile,
-      onInputFilesDropped,
-      onInsertReference: insertInputReference
-    })
   const handleChatSubmit = onChatSubmit
-
-  const {
-    pasteError,
-    isReading: isReadingPastedImage,
-    onPaste
-  } = usePastedImages({
-    images,
-    supportsImages: selectedModel?.supportsImages,
-    onImagesAdded
-  })
 
   return (
     <Box
@@ -686,38 +549,21 @@ function ChatView({
                 </Stack>
               </Paper>
             )}
-            {fileReferenceMenu.menuState ? (
-              <InputFileReferenceMenu
-                state={fileReferenceMenu.menuState}
-                highlightedIndex={fileReferenceMenu.highlightedIndex}
-                onHighlight={fileReferenceMenu.onHighlight}
-                onSelect={fileReferenceMenu.onSelect}
-              />
-            ) : invocationReferenceMenu.menuState ? (
-              <InputInvocationReferenceMenu
-                state={invocationReferenceMenu.menuState}
-                cwd={cwd}
-                highlightedIndex={invocationReferenceMenu.highlightedIndex}
-                onHighlight={invocationReferenceMenu.onHighlight}
-                onSelect={invocationReferenceMenu.onSelect}
-                onTrustChanged={onRefreshPromptAgents}
-              />
-            ) : null}
             <ChatComposer
               inputRef={inputRef}
               editorKey={scrollResetKey}
-              value={composerInputText}
+              value={input}
+              images={images}
+              onImagesAdded={onImagesAdded}
+              onRemoveImage={onRemoveImage}
               resources={messageResources}
               placeholder={inputPlaceholder}
               placeholderKind={suggestedNextAction ? 'suggested-next-action' : 'default'}
               ariaLabel={chatCopy.messageInput}
               editorDisabled={inputDisabled}
               compact={compactComposerControls}
-              dragActive={composerDragActive}
               fileDropTarget
-              sendDisabled={
-                !canSend || (!input.trim() && images.length === 0) || isReadingPastedImage
-              }
+              sendDisabled={!canSend || (!input.trim() && images.length === 0)}
               showStop={showStopControl ?? (isGenerating || contextCompacting)}
               onStop={() => {
                 void onStopGeneration()
@@ -734,33 +580,8 @@ function ChatView({
               disableModelControls={disableModelControls}
               thinkingLevel={thinkingLevel}
               onSelectThinkingLevel={onSelectThinkingLevel}
-              onChange={(value, cursor) => {
-                resetPromptHistoryNavigation()
-                const selection = { selectionStart: cursor }
-                fileReferenceMenu.onInputChanged(selection)
-                invocationReferenceMenu.onInputChanged(selection)
-                const next = composeInputWithFileReferences(composerFileReferences, value)
-                promptHistoryDraftRef.current = next
-                onInputChange(next)
-              }}
-              onCursorChange={(cursor) => {
-                const selection = { selectionStart: cursor }
-                fileReferenceMenu.onInputCursorChanged(selection)
-                invocationReferenceMenu.onInputCursorChanged(selection)
-              }}
+              onChange={handleComposerInputChange}
               onKeyDown={(event, editor) => {
-                const menuEvent = {
-                  key: event.key,
-                  nativeEvent: event,
-                  preventDefault: () => event.preventDefault()
-                }
-                if (fileReferenceMenu.onKeyDown(menuEvent)) {
-                  return true
-                }
-                if (invocationReferenceMenu.onKeyDown(menuEvent)) {
-                  return true
-                }
-
                 const acceptedSuggestion = suggestedNextActionToAccept(
                   {
                     key: event.key,
@@ -813,8 +634,7 @@ function ChatView({
                   !event.shiftKey &&
                   !event.isComposing &&
                   (canSend || canQueue) &&
-                  (input.trim() || images.length > 0) &&
-                  !isReadingPastedImage
+                  (input.trim() || images.length > 0)
                 ) {
                   event.preventDefault()
                   const form = (event.target as HTMLElement).closest('form')
@@ -823,28 +643,14 @@ function ChatView({
                 }
                 return false
               }}
-              onPaste={onPaste}
-              onMouseDownCapture={focusInputFromComposerSurface}
-              onDragEnter={composerDragHandlers.onDragEnter}
-              onDragOver={composerDragHandlers.onDragOver}
-              onDragLeave={composerDragHandlers.onDragLeave}
-              onDrop={composerDragHandlers.onDrop}
               onOpenWebUrl={onOpenWebUrl}
-              aboveEditor={
-                <>
-                  <FileReferenceCards
-                    paths={composerFileReferences}
-                    variant="composer"
-                    onRemove={removeFileReference}
-                  />
-                  <PastedImagePreview images={images} error={pasteError} onRemove={onRemoveImage} />
-                </>
-              }
               skills={skills}
               promptAgents={promptAgents}
               cwd={cwd}
               onPickFiles={onPickInputFiles}
-              onInsertReference={insertInputReference}
+              onGetPathForInputFile={onGetPathForInputFile}
+              onInputFilesDropped={onInputFilesDropped}
+              onListInputDirectory={onListInputDirectory}
               onRefreshPromptAgents={onRefreshPromptAgents}
               onOpenAddMenu={onOpenInputAddMenu}
               accessory={

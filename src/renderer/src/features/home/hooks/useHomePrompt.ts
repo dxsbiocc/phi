@@ -1,9 +1,11 @@
-import { useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
+import { MAX_PROMPT_IMAGES, type PromptImageInput } from '../../../../../shared/promptImageTypes'
 import type { SessionPermissionMode, WorkMode } from '../../../../../shared/sessionMode'
 import type { Project } from '../../../types'
 
 type HomePromptDraft = {
   text: string
+  images: PromptImageInput[]
   projectId: string | null
   permissionMode: SessionPermissionMode
   workMode: WorkMode
@@ -25,6 +27,9 @@ export function applyHomeProjectSelection(
 type HomePromptController = {
   draft: string
   setDraft: (value: string) => void
+  images: PromptImageInput[]
+  addImages: (images: PromptImageInput[]) => void
+  removeImage: (index: number) => void
   projectId: string | null
   setProjectId: (projectId: string | null) => void
   selectedProject: Project | null
@@ -42,7 +47,10 @@ type HomeModeState = Pick<
   HomePromptController,
   'permissionMode' | 'workMode' | 'selectPermissionMode' | 'selectWorkMode'
 >
-type HomeSubmissionState = Pick<HomePromptController, 'draft' | 'setDraft' | 'disabled' | 'submit'>
+type HomeSubmissionState = Pick<
+  HomePromptController,
+  'draft' | 'setDraft' | 'images' | 'addImages' | 'removeImage' | 'disabled' | 'submit'
+>
 
 function useHomeProjectSelection(selection: HomeProjectSelection | null): HomeSelectionState {
   const [projectId, setProjectId] = useState<string | null>(null)
@@ -81,26 +89,42 @@ function useHomeSubmission(
   onStart: (request: HomePromptDraft) => Promise<void>
 ): HomeSubmissionState {
   const [draft, setDraft] = useState('')
+  const [images, setImages] = useState<PromptImageInput[]>([])
   const [starting, setStarting] = useState(false)
+  const startingRef = useRef(false)
   const disabled = busy || starting
+  const addImages = useCallback((nextImages: PromptImageInput[]): void => {
+    setImages((current) => [...current, ...nextImages].slice(0, MAX_PROMPT_IMAGES))
+  }, [])
+  const removeImage = useCallback((index: number): void => {
+    setImages((current) => current.filter((_, imageIndex) => imageIndex !== index))
+  }, [])
   const submit = (): void => {
     const text = draft.trim()
-    if (!text || disabled) return
+    if ((!text && images.length === 0) || disabled || startingRef.current) return
+    startingRef.current = true
     setStarting(true)
     void onStart({
       text,
+      images,
       projectId: selectedProject?.id ?? null,
       permissionMode,
       workMode
     })
-      // A failed start keeps the text so the user can send it again.
+      // A failed start keeps the text and images so the user can send again.
       .then(
-        () => setDraft(''),
+        () => {
+          setDraft('')
+          setImages([])
+        },
         () => undefined
       )
-      .finally(() => setStarting(false))
+      .finally(() => {
+        startingRef.current = false
+        setStarting(false)
+      })
   }
-  return { draft, setDraft, disabled, submit }
+  return { draft, setDraft, images, addImages, removeImage, disabled, submit }
 }
 
 export function useHomePrompt(
@@ -117,13 +141,16 @@ export function useHomePrompt(
   return {
     draft: prompt.draft,
     setDraft: prompt.setDraft,
+    images: prompt.images,
+    addImages: prompt.addImages,
+    removeImage: prompt.removeImage,
     projectId,
     setProjectId,
     selectedProject,
     permissionMode,
     workMode,
     disabled: prompt.disabled,
-    canSend: prompt.draft.trim().length > 0 && !prompt.disabled,
+    canSend: (prompt.draft.trim().length > 0 || prompt.images.length > 0) && !prompt.disabled,
     selectPermissionMode,
     selectWorkMode,
     submit: prompt.submit
