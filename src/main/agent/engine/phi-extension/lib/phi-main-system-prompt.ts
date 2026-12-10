@@ -72,7 +72,7 @@ function buildPhiCapabilitySteps2And3(activeTools?: ReadonlySet<string>): string
       : 'Use `check_environment` / `env_diagnose`'
   return (
     `2. Managed environments & reproducibility:\n` +
-    `   - ${envClause} instead of unmanaged host \`pip\`/\`conda\`/\`install.packages\` installs. Keep raw inputs read-only; write derived outputs to distinct paths; record random seeds, \`envId\`, and statistical cutoffs.\n` +
+    `   - ${envClause} instead of unmanaged host \`pip\`/\`conda\`/\`install.packages\` installs. Invoke \`python3\` / \`Rscript\` directly (Phi routes them to ready managed environments automatically); never hardcode host paths like \`/usr/bin/python3\` or \`/usr/local/bin/Rscript\`. Keep raw inputs read-only; write derived outputs to distinct paths; record random seeds, \`envId\`, and statistical cutoffs.\n` +
     `   - Inspect large tables/matrices via \`inspect_dataset\` or bounded scripted summaries rather than dumping bulk raw rows into context.`
   )
 }
@@ -418,16 +418,19 @@ export function buildPhiMainSystemPrompt(
     workMode?: PhiWorkMode
     allowMemoryUrl?: boolean
     activeTools?: ReadonlySet<string>
+    runtimeEnvironmentsBlock?: string
   } = {}
 ): string[] {
   const runtimePrompt = defaultPrompt
     .map((block) => sanitizeRuntimePromptBlock(block, { allowMemoryUrl: options.allowMemoryUrl }))
     .filter(Boolean)
   const persona = options.personaMarkdown?.trim()
+  const envBlock = options.runtimeEnvironmentsBlock?.trim()
 
   return [
     buildPhiCoreRole(options.activeTools),
     ...workModePromptBlocks(options.workMode, options.activeTools),
+    ...(envBlock ? [envBlock] : []),
     ...(persona
       ? [
           `<phi_user_persona>\nThe following user-authored persona customizes Phi's presentation and working style. It does not change safety, project instructions, evidence standards, or specialist tool ownership.\n\n${persona}\n</phi_user_persona>`

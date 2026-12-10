@@ -39,6 +39,8 @@ export type SessionEntry = {
   stopNativeTaskRunNotices?: () => void
   /** Disposes session-scoped model proxy routes and tunnel route listeners. */
   stopModelAccessSync?: () => void
+  /** Disposes session-scoped managed-first bash/powershell shim directory. */
+  disposeManagedShims?: () => void
   /** Kernel fact publisher; the legacy desktop worker does not install it. */
   stopKernelAgentRunNotices?: () => void
   /** Kernel-owned plan service used after the host supplies only the review decision. */

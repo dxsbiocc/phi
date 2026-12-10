@@ -35,6 +35,11 @@ export interface ProcessOwnershipExtensionOptions {
    * alongside process ownership tags.
    */
   extraEnv?: Readonly<Record<string, string>>
+  /**
+   * Optional live resolver returning the session's managed-first shim directory
+   * for main-agent bash/powershell routing (ignored when `environmentBinding` is active).
+   */
+  managedShimDir?: () => string | undefined
 }
 
 export interface ProcessOwnershipToolSession {
@@ -82,6 +87,7 @@ interface ShellInjectedOwnershipState {
   appliedEnv: Record<string, unknown> | undefined
   owner: NormalizedOwner
   extraEnv: ReadonlyArray<readonly [string, string]>
+  managedShimDir?: string
   preBound?: PreBoundBashSnapshot
 }
 
@@ -249,10 +255,17 @@ function withOwnedEnvRecord(
 function buildShellHeaderLines(
   kind: ShellRewriteKind,
   normalized: NormalizedOwner,
-  extraEntries: ReadonlyArray<readonly [string, string]>
+  extraEntries: ReadonlyArray<readonly [string, string]>,
+  managedShimDir?: string
 ): string[] {
   if (kind === 'bash') {
+    const shimLines = managedShimDir
+      ? [
+          `[ "\${PHI_BYPASS_MANAGED_SHIMS:-0}" = "1" ] || case ":$PATH:" in *:${posixShellQuote(managedShimDir)}:*) ;; *) export PATH=${posixShellQuote(managedShimDir)}:"$PATH" ;; esac`
+        ]
+      : []
     return [
+      ...shimLines,
       ...extraEntries.map(([key, value]) => `export ${key}=${posixShellQuote(value)}`),
       `export ${PHI_OWNER_SESSION_ENV}=${posixShellQuote(normalized.sessionId)}`,
       normalized.agentRunId !== undefined
@@ -260,7 +273,13 @@ function buildShellHeaderLines(
         : `unset ${PHI_OWNER_AGENT_RUN_ENV}`
     ]
   }
+  const psShimLines = managedShimDir
+    ? [
+        `if ($env:PHI_BYPASS_MANAGED_SHIMS -ne '1' -and -not (($env:PATH -split ';') -contains ${powershellQuote(managedShimDir)})) { $env:PATH = ${powershellQuote(`${managedShimDir};`)} + $env:PATH }`
+      ]
+    : []
   return [
+    ...psShimLines,
     ...extraEntries.map(([key, value]) => `$env:${key} = ${powershellQuote(value)}`),
     `$env:${PHI_OWNER_SESSION_ENV} = ${powershellQuote(normalized.sessionId)}`,
     normalized.agentRunId !== undefined
@@ -274,11 +293,13 @@ function isReusableShellState(
   envIntact: boolean,
   normalized: NormalizedOwner,
   extraEntries: ReadonlyArray<readonly [string, string]>,
-  preBound?: PreBoundBashSnapshot
+  preBound?: PreBoundBashSnapshot,
+  managedShimDir?: string
 ): boolean {
   if (!trusted || !envIntact) return false
   if (!sameOwner(trusted.owner, normalized)) return false
   if (!sameKeyValueEntries(trusted.extraEnv, extraEntries)) return false
+  if (trusted.managedShimDir !== managedShimDir) return false
   return (
     preBound === undefined || trusted.preBound?.bindingFingerprint === preBound.bindingFingerprint
   )
@@ -300,14 +321,19 @@ function rewriteShellWithOwnership(
   input: unknown,
   owner: ProcessOwnershipOwner,
   extraEnv?: Readonly<Record<string, string>>,
-  preBound?: PreBoundBashSnapshot
+  preBound?: PreBoundBashSnapshot,
+  managedShimDir?: string
 ): Record<string, unknown> | undefined {
   const normalized = normalizeOwner(owner)
   if (!isRecord(input) || typeof input.command !== 'string') return undefined
   const extraEntries = validExtraEnvEntries(extraEnv)
   const trusted = findTrustedShellState(input, kind, input.command)
   const envIntact = Boolean(trusted && envMatchesApplied(input.env, trusted.appliedEnv))
-  if (isReusableShellState(trusted, envIntact, normalized, extraEntries, preBound)) return input
+  if (
+    isReusableShellState(trusted, envIntact, normalized, extraEntries, preBound, managedShimDir)
+  ) {
+    return input
+  }
 
   const originalCommand = trusted
     ? trusted.originalCommand
@@ -316,7 +342,7 @@ function rewriteShellWithOwnership(
   const sourceForEnv =
     envIntact && originalEnv !== undefined ? { ...input, env: originalEnv } : input
   const base = withOwnedEnvRecord(sourceForEnv, normalized, extraEntries)
-  const appliedCommand = `${buildShellHeaderLines(kind, normalized, extraEntries).join('\n')}\n${originalCommand}`
+  const appliedCommand = `${buildShellHeaderLines(kind, normalized, extraEntries, managedShimDir).join('\n')}\n${originalCommand}`
   const result: Record<string, unknown> = { ...base, command: appliedCommand }
   const nextPreBound = preBound ?? trusted?.preBound
   recordOwnershipState(input, result, {
@@ -327,6 +353,7 @@ function rewriteShellWithOwnership(
     appliedEnv: snapshotEnvRecord(result.env),
     owner: normalized,
     extraEnv: extraEntries,
+    ...(managedShimDir ? { managedShimDir } : {}),
     ...(nextPreBound ? { preBound: nextPreBound } : {})
   })
   return result
@@ -701,13 +728,20 @@ function rewriteExtensionBashInput(
   const trusted = findTrustedShellState(eventInput, 'bash', eventInput.command)
   const envIntact = Boolean(trusted && envMatchesApplied(eventInput.env, trusted.appliedEnv))
 
-  if (trusted && envIntact && trusted.preBound?.bindingFingerprint === fingerprint) {
+  const activeShimDir = !binding ? options?.managedShimDir?.() : undefined
+  if (
+    trusted &&
+    envIntact &&
+    trusted.preBound?.bindingFingerprint === fingerprint &&
+    trusted.managedShimDir === activeShimDir
+  ) {
     return rewriteShellWithOwnership(
       'bash',
       eventInput,
       normalized,
       options?.extraEnv,
-      trusted.preBound
+      trusted.preBound,
+      activeShimDir
     )
   }
 
@@ -721,7 +755,14 @@ function rewriteExtensionBashInput(
   if (!binding) {
     return linkDerivedState(
       eventInput,
-      rewriteShellWithOwnership('bash', sourceInput, normalized, options?.extraEnv)
+      rewriteShellWithOwnership(
+        'bash',
+        sourceInput,
+        normalized,
+        options?.extraEnv,
+        undefined,
+        activeShimDir
+      )
     )
   }
   const effectiveBinding: EnvironmentBinding =
@@ -748,7 +789,16 @@ function rewriteToolInputForExecution(
 ): Record<string, unknown> | undefined {
   if (toolName === 'bash') return rewriteExtensionBashInput(args, owner, options)
   if (toolName === 'powershell') {
-    return rewritePowershellWithOwnership(args, owner, options?.extraEnv)
+    const { binding } = resolveBindingContext(options, [])
+    const activeShimDir = !binding ? options?.managedShimDir?.() : undefined
+    return rewriteShellWithOwnership(
+      'powershell',
+      args,
+      owner,
+      options?.extraEnv,
+      undefined,
+      activeShimDir
+    )
   }
   return rewriteEvalWithOwnership(args, owner)
 }

@@ -762,11 +762,13 @@ async function releaseSessionResources(entry: SessionEntry | undefined): Promise
   if (!entry) return
   try {
     entry.stopModelAccessSync?.()
+    entry.disposeManagedShims?.()
     await entry.closeDesktopMcp?.().catch(() => undefined)
     await disconnectLeasedMcpManager(entry.ownedMcpManager, entry.ownedStdioTransports)
     for (const lease of entry.mcpLeases?.values() ?? []) lease.release()
   } finally {
     entry.stopModelAccessSync = undefined
+    entry.disposeManagedShims = undefined
     entry.mcpLeases?.clear()
     entry.ownedStdioTransports?.clear()
     entry.browserTextVault?.clear()

@@ -161,10 +161,19 @@ function consumeRepeated(
   return pos
 }
 
+const BASH_MANAGED_SHIM_HEADER_RE =
+  /^\[ "\$\{PHI_BYPASS_MANAGED_SHIMS:-0\}" = "1" \] \|\| case ":\$PATH:" in \*:'(?:[^']|'\\'')*':\*\) ;; \*\) export PATH='(?:[^']|'\\'')*':"\$PATH" ;; esac/
+
+function matchBashManagedShimLine(text: string, start: number): number | undefined {
+  const match = BASH_MANAGED_SHIM_HEADER_RE.exec(text.slice(start))
+  if (!match) return undefined
+  return scanLineEnd(text, start + match[0].length, true)
+}
+
 /**
  * Statelessly strips one or more leading Bash Phi ownership header blocks
- * (including any leading `extraEnvKeys` exports immediately preceding a
- * `PHI_OWNER_*` header). Never strips standalone user exports when no
+ * (including any leading managed-shim PATH line and `extraEnvKeys` exports immediately
+ * preceding a `PHI_OWNER_*` header). Never strips standalone user exports when no
  * `PHI_OWNER_*` header follows them.
  */
 export function stripLeadingBashOwnershipHeaders(
@@ -173,12 +182,13 @@ export function stripLeadingBashOwnershipHeaders(
 ): string {
   let pos = 0
   while (pos < command.length) {
+    const afterShim = consumeRepeated(command, pos, matchBashManagedShimLine)
     const candidate =
       extraEnvKeys && extraEnvKeys.size > 0
-        ? consumeRepeated(command, pos, (value, offset) =>
+        ? consumeRepeated(command, afterShim, (value, offset) =>
             matchBashExtraExportLine(value, offset, extraEnvKeys)
           )
-        : pos
+        : afterShim
     const ownerEnd = consumeRepeated(command, candidate, matchBashOwnerLine)
     if (ownerEnd === candidate) break
     pos = ownerEnd
@@ -313,6 +323,15 @@ function matchPowershellOwnerLine(text: string, start: number): number | undefin
   return undefined
 }
 
+const PS_MANAGED_SHIM_HEADER_RE =
+  /^if \(\$env:PHI_BYPASS_MANAGED_SHIMS -ne '1' -and -not \(\(\$env:PATH -split ';'\) -contains '(?:[^']|'')*'\)\) \{ \$env:PATH = '(?:[^']|'')*' \+ \$env:PATH \}/i
+
+function matchPowershellManagedShimLine(text: string, start: number): number | undefined {
+  const match = PS_MANAGED_SHIM_HEADER_RE.exec(text.slice(start))
+  if (!match) return undefined
+  return scanLineEnd(text, start + match[0].length, true)
+}
+
 /**
  * Statelessly strips one or more leading PowerShell Phi ownership header blocks
  * (case-insensitive for PowerShell variable/cmdlet names).
@@ -327,11 +346,12 @@ export function stripLeadingPowershellOwnershipHeaders(
       : undefined
   let pos = 0
   while (pos < command.length) {
+    const afterShim = consumeRepeated(command, pos, matchPowershellManagedShimLine)
     const candidate = lowerExtraKeys
-      ? consumeRepeated(command, pos, (value, offset) =>
+      ? consumeRepeated(command, afterShim, (value, offset) =>
           matchPowershellExtraLine(value, offset, lowerExtraKeys)
         )
-      : pos
+      : afterShim
     const ownerEnd = consumeRepeated(command, candidate, matchPowershellOwnerLine)
     if (ownerEnd === candidate) break
     pos = ownerEnd

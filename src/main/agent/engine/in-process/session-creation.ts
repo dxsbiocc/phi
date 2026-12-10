@@ -7,6 +7,7 @@ import {
 import {
   CHECK_ENVIRONMENT_TOOL_NAME,
   ENTER_PLAN_MODE_TOOL_NAME,
+  ManagedEnvShimController,
   createCheckEnvironmentExtension,
   createMainSessionExtensions,
   createPlanStepRetryExtension,
@@ -250,6 +251,9 @@ async function createSessionBody(input: {
     : undefined
   const parentRef: { current?: CreateAgentSessionResult } = {}
   const browserTextVault = new BrowserTextVault()
+  const managedShimController = !noTools
+    ? new ManagedEnvShimController({ sessionId, cwd, agentDir })
+    : undefined
   const sessionResourceLoader: { current?: DefaultResourceLoader } = {}
   const agentPolicies = phiExtensionAgents(phiAgents)
   const extensionConfig: PhiExtensionConfig = {
@@ -269,6 +273,7 @@ async function createSessionBody(input: {
   let registeredCustomTools: readonly PlanningCustomToolDescriptor[] = []
   const extensionHost = createInProcessExtensionHost({
     cwd,
+    agentDir,
     nextActionSuggestionsEnabled: async () =>
       (await requestHost('settings.nextActionSuggestionsEnabled', {})) === true,
     planModeActive: () => parentRef.current?.session.getPlanModeState()?.enabled === true,
@@ -531,6 +536,9 @@ async function createSessionBody(input: {
               ...buildPhiMainSystemPrompt(defaultPrompt, {
                 workMode: effectiveWorkMode,
                 allowMemoryUrl: Boolean(memoryTarget && !desktopServices),
+                ...(managedShimController
+                  ? { runtimeEnvironmentsBlock: managedShimController.formatPromptBlock() }
+                  : {}),
                 activeTools: resolveMainPromptActiveTools({
                   session: liveSession,
                   customTools,
@@ -575,7 +583,12 @@ async function createSessionBody(input: {
       installProcessOwnershipToolWrapper(
         result.session,
         { sessionId },
-        { environmentBinding: extensionHost }
+        {
+          environmentBinding: extensionHost,
+          ...(managedShimController
+            ? { managedShimDir: () => managedShimController.sync().shimDir }
+            : {})
+        }
       )
     }
     const access = dependencies.modelAccess
@@ -660,6 +673,9 @@ async function createSessionBody(input: {
       stopAgentRunNotices,
       stopNativeTaskRunNotices,
       ...(stopModelAccessSync ? { stopModelAccessSync } : {}),
+      ...(managedShimController
+        ? { disposeManagedShims: () => managedShimController.dispose() }
+        : {}),
       ...(stopKernelAgentRunNotices ? { stopKernelAgentRunNotices } : {}),
       ...(dependencies.kernelServices?.plans
         ? { kernelPlanRuntime: dependencies.kernelServices.plans }
@@ -682,6 +698,7 @@ async function createSessionBody(input: {
     clearSessionPolicySnapshot(sessionId)
     stopNativeTaskRunNotices?.()
     stopModelAccessSync?.()
+    managedShimController?.dispose()
     stopKernelAgentRunNotices?.()
     try {
       await created?.session.dispose()
