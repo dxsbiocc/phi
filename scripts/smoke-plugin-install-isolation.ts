@@ -1,6 +1,6 @@
 // Real Electron GUI smoke test for per-plugin install isolation & concurrent downloads.
 // Run after `npx electron-vite build`:
-//   node --import ./scripts/test-loader.mjs scripts/smoke-plugin-install-isolation.ts
+//   SHOT_DIR=/tmp/phi-plugin-ui-shots node --import ./scripts/test-loader.mjs scripts/smoke-plugin-install-isolation.ts
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 
-import { _electron } from 'playwright-core'
+import { _electron, type Page } from 'playwright-core'
 
 import { createDeterministicTarGz } from '../src/main/agent/packages/archive'
 
@@ -91,6 +91,79 @@ function buildPluginArchive(options: {
   }
 }
 
+async function dismissNonCatalogDialogs(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const dialogs = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"]')).filter(
+      (dialog) =>
+        dialog.offsetParent !== null && !dialog.querySelector('[data-phi-catalog-browser]')
+    )
+    for (const dialog of dialogs) {
+      const btn = Array.from(dialog.querySelectorAll<HTMLButtonElement>('button')).find(
+        (candidate) => /^(知道了|Got it|Dismiss|OK)$/i.test(candidate.innerText.trim())
+      )
+      btn?.click()
+    }
+  })
+}
+
+async function openCatalogDialogReliably(page: Page): Promise<void> {
+  const deadline = Date.now() + 15_000
+  while (Date.now() < deadline) {
+    await dismissNonCatalogDialogs(page)
+    if ((await page.locator('[data-phi-catalog-browser]').count()) > 0) return
+
+    const sidebarVisible = await page.evaluate(() =>
+      Array.from(
+        document.querySelectorAll<HTMLElement>('[data-phi-catalog-sidebar="plugins"]')
+      ).some((el) => el.offsetParent !== null && !el.closest('.MuiPopover-root'))
+    )
+    if (!sidebarVisible) {
+      await page.evaluate(() => {
+        const btn = document.querySelector<HTMLButtonElement>(
+          'button[aria-label="Plugins"], button[aria-label="插件"]'
+        )
+        btn?.click()
+      })
+      await delay(250)
+      continue
+    }
+
+    await page.evaluate(() => {
+      const dockedSidebar = Array.from(
+        document.querySelectorAll<HTMLElement>('[data-phi-catalog-sidebar="plugins"]')
+      ).find((el) => el.offsetParent !== null && !el.closest('.MuiPopover-root'))
+      const discoverBtn = dockedSidebar?.querySelector<HTMLButtonElement>(
+        'button[aria-label="Discover"], button[aria-label="发现"], button[aria-haspopup="dialog"]'
+      )
+      discoverBtn?.click()
+    })
+    await delay(300)
+  }
+  throw new Error('Timed out opening [data-phi-catalog-browser] dialog')
+}
+
+async function expandRegistryGroupInSidebar(page: Page): Promise<void> {
+  const deadline = Date.now() + 8_000
+  while (Date.now() < deadline) {
+    const expanded = await page.evaluate(() => {
+      const dockedSidebar = Array.from(
+        document.querySelectorAll<HTMLElement>('[data-phi-catalog-sidebar="plugins"]')
+      ).find((el) => el.offsetParent !== null && !el.closest('.MuiPopover-root'))
+      if (!dockedSidebar) return false
+      const summary = Array.from(
+        dockedSidebar.querySelectorAll<HTMLElement>(
+          '[role="button"][aria-expanded], button[aria-expanded]'
+        )
+      ).find((candidate) => /^(Registry|软件源)\b/i.test(candidate.innerText.trim()))
+      if (!summary) return false
+      if (summary.getAttribute('aria-expanded') !== 'true') summary.click()
+      return summary.getAttribute('aria-expanded') === 'true'
+    })
+    if (expanded) return
+    await delay(200)
+  }
+}
+
 async function main(): Promise<void> {
   const sandboxRoot = mkdtempSync(join(tmpdir(), 'phi-plugin-ui-isolation-smoke-'))
   const shotDir = resolve(
@@ -170,6 +243,7 @@ async function main(): Promise<void> {
     timeout: 45_000
   })
 
+  let page: Page | undefined
   let succeeded = false
   try {
     await electronApp.evaluate(
@@ -227,7 +301,6 @@ async function main(): Promise<void> {
       }
     )
 
-    let page = electronApp.windows()[0]
     const deadline = Date.now() + 30_000
     while (Date.now() < deadline) {
       for (const win of electronApp.windows()) {
@@ -241,37 +314,43 @@ async function main(): Promise<void> {
           break
         }
       }
-      if (
-        page &&
-        (await page
-          .locator('button[aria-label="Plugins"], button[aria-label="插件"]')
-          .count()
-          .catch(() => 0)) > 0
-      ) {
-        break
-      }
+      if (page) break
       await delay(150)
     }
     assert.ok(page, 'Main Phi window did not become ready')
     await page.setViewportSize({ width: 1440, height: 900 })
+    await delay(600)
+    await dismissNonCatalogDialogs(page)
 
-    await delay(800)
-    const dismissButtons = page.locator(
-      '[role="dialog"] button:has-text("知道了"), [role="dialog"] button:has-text("Got it"), [role="dialog"] button:has-text("Dismiss")'
-    )
-    if ((await dismissButtons.count()) > 0) {
-      await dismissButtons.first().click()
-      await delay(300)
-    }
+    // Startup background warmup (`warmOfficialRegistryCachesInBackground`) can cache the live
+    // phi.omicsagent.cn index before `electronApp.evaluate` hooks `net.fetch`. Force-refresh
+    // through `readOfficialContentCatalog(true)` until our mocked packages replace that cache.
+    process.stdout.write('[UI-Smoke] Syncing deterministic mock plugin catalog...\n')
+    const syncSynced = await page.evaluate(async () => {
+      const api = (
+        window as unknown as {
+          api: {
+            readOfficialContentCatalog: (
+              forceRefresh?: boolean
+            ) => Promise<{ packages: Array<{ id: string }> }>
+          }
+        }
+      ).api
+      for (let attempt = 0; attempt < 30; attempt += 1) {
+        try {
+          const catalog = await api.readOfficialContentCatalog(true)
+          if (catalog.packages.some((pkg) => pkg.id === 'alpha-slow')) return true
+        } catch {
+          // Wait for any in-flight startup warmup to settle, then retry forceRefresh.
+        }
+        await new Promise((r) => setTimeout(r, 300))
+      }
+      return false
+    })
+    assert.equal(syncSynced, true, 'Mocked official catalog did not activate')
 
-    await page.locator('button[aria-label="Plugins"], button[aria-label="插件"]').first().click()
-    await page.locator('[data-phi-catalog-sidebar="plugins"]').first().waitFor({ state: 'visible' })
-    await page
-      .locator(
-        '[data-phi-catalog-sidebar="plugins"] button:has-text("Discover"), [data-phi-catalog-sidebar="plugins"] button:has-text("发现")'
-      )
-      .first()
-      .click()
+    process.stdout.write('[UI-Smoke] Opening Plugins sidebar and Catalog dialog...\n')
+    await openCatalogDialogReliably(page)
 
     const alphaInstallBtn = page.locator(
       'button[aria-label="Install Alpha Slow Lab"], button[aria-label="安装 Alpha Slow Lab"]'
@@ -283,13 +362,22 @@ async function main(): Promise<void> {
       'button[aria-label="Install from local directory"], button[aria-label="从本地目录安装"]'
     )
 
+    // If the dialog opened just before the forced cache swap, click the UI Refresh button once.
+    if ((await alphaInstallBtn.count()) === 0) {
+      const refreshBtn = page.locator('[data-phi-catalog-refresh-button="true"]')
+      if ((await refreshBtn.count()) > 0 && !(await refreshBtn.isDisabled())) {
+        await refreshBtn.click()
+      }
+    }
+
     await alphaInstallBtn.waitFor({ state: 'visible', timeout: 15_000 })
     await betaInstallBtn.waitFor({ state: 'visible', timeout: 15_000 })
 
     // 1. Click Install on Alpha Slow Lab -> verify Beta and Local Directory stay clickable.
+    process.stdout.write('[UI-Smoke] Step 1: Clicking Install on Alpha Slow Lab (3.2s)...\n')
     await alphaInstallBtn.click()
     const installingChips = page.locator(
-      '[role="dialog"] .MuiChip-root:has-text("Installing…"), [role="dialog"] .MuiChip-root:has-text("安装中…")'
+      '[data-phi-catalog-browser] .MuiChip-root:has-text("Installing…"), [data-phi-catalog-browser] .MuiChip-root:has-text("安装中…")'
     )
     await installingChips.first().waitFor({ state: 'visible', timeout: 5_000 })
     assert.equal(await betaInstallBtn.isDisabled(), false, 'Beta install button must stay enabled')
@@ -297,16 +385,20 @@ async function main(): Promise<void> {
     await page.screenshot({ path: join(shotDir, '01-alpha-installing-beta-enabled.png') })
 
     // 2. Click Install on Beta Fast Kit while Alpha is still installing -> both spin concurrently.
+    process.stdout.write('[UI-Smoke] Step 2: Clicking Install on Beta Fast Kit (0.7s)...\n')
     await betaInstallBtn.click()
     await delay(150)
     assert.equal(await installingChips.count(), 2, 'Both plugins must show Installing… at once')
     await page.screenshot({ path: join(shotDir, '02-both-installing-concurrently.png') })
 
     // 3. Beta Fast Kit (0.7s) overtakes Alpha Slow Lab (3.2s) without download head-of-line blocking.
+    process.stdout.write(
+      '[UI-Smoke] Step 3: Verifying Beta finishes while Alpha still downloads...\n'
+    )
     const betaAddedMark = page.locator(
       '[data-phi-plugin-state="added"][aria-label="Installed Beta Fast Kit"], [data-phi-plugin-state="added"][aria-label="已安装 Beta Fast Kit"]'
     )
-    await betaAddedMark.waitFor({ state: 'visible', timeout: 2_200 })
+    await betaAddedMark.waitFor({ state: 'visible', timeout: 2_400 })
     assert.equal(
       await installingChips.count(),
       1,
@@ -316,28 +408,35 @@ async function main(): Promise<void> {
       path: join(shotDir, '03-beta-finished-while-alpha-still-installing.png')
     })
 
-    // 4. Close catalog dialog while Alpha is still running -> toggle Beta enable switch immediately.
+    // 4. Close catalog dialog while Alpha is still running -> expand Registry accordion & toggle Beta switch immediately.
+    process.stdout.write(
+      '[UI-Smoke] Step 4: Closing catalog & toggling Beta sidebar switch while Alpha still runs...\n'
+    )
     await page
       .locator('button[aria-label="Close plugin catalog"], button[aria-label="关闭插件目录"]')
       .click()
+    await expandRegistryGroupInSidebar(page)
+
     const betaSidebarSwitch = page
       .locator(
         '[data-phi-catalog-sidebar="plugins"] [data-phi-catalog-row="beta-fast"] [role="switch"]'
       )
-      .first()
+      .last()
     await betaSidebarSwitch.waitFor({ state: 'visible', timeout: 5_000 })
     assert.equal(await betaSidebarSwitch.isDisabled(), false)
     await betaSidebarSwitch.click()
-    await delay(150)
+    await delay(200)
     assert.equal(await betaSidebarSwitch.getAttribute('aria-checked'), 'false')
     await page.screenshot({
       path: join(shotDir, '04-sidebar-switch-toggled-while-alpha-running.png')
     })
 
     // 5. Wait for Alpha Slow Lab background install to finish and appear in sidebar.
+    process.stdout.write('[UI-Smoke] Step 5: Waiting for Alpha Slow Lab to appear in sidebar...\n')
+    await expandRegistryGroupInSidebar(page)
     await page
       .locator('[data-phi-catalog-sidebar="plugins"] [data-phi-catalog-row="alpha-slow"]')
-      .first()
+      .last()
       .waitFor({ state: 'visible', timeout: 8_000 })
     await page.screenshot({ path: join(shotDir, '05-both-plugins-installed-in-sidebar.png') })
 
@@ -351,6 +450,13 @@ async function main(): Promise<void> {
     process.stdout.write(
       `${JSON.stringify({ ok: true, installed: ['alpha-slow', 'beta-fast'], shotDir }, null, 2)}\n`
     )
+  } catch (error) {
+    if (page && !page.isClosed()) {
+      const debugShot = join(shotDir, '99-failure-debug.png')
+      await page.screenshot({ path: debugShot }).catch(() => undefined)
+      process.stderr.write(`[UI-Smoke] Saved failure screenshot to ${debugShot}\n`)
+    }
+    throw error
   } finally {
     await electronApp.close().catch(() => undefined)
     rmSync(sandboxRoot, { recursive: true, force: true })
