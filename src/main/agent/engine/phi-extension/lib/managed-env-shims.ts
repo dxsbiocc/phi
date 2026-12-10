@@ -1,6 +1,8 @@
 import { createHash, randomBytes } from 'node:crypto'
 import {
+  accessSync,
   chmodSync,
+  constants as fsConstants,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -18,6 +20,7 @@ import {
   isPurePythonVenv,
   resolveManagedEcosystems,
   resolveRuntimeRoots,
+  type ManagedEcosystemId,
   type ManagedEcosystemResolution
 } from './managed-env-resolution'
 import {
@@ -60,24 +63,63 @@ function safeSessionDirName(sessionId: string): string {
 function statFingerprint(filePath: string): string {
   try {
     const st = statSync(filePath)
-    return `${st.ino}:${st.mtimeMs}:${st.ctimeMs}:${st.size}`
+    return `${st.ino}:${st.mode}:${st.mtimeMs}:${st.ctimeMs}:${st.size}`
   } catch {
     return 'missing'
   }
 }
 
-function prefixFingerprint(prefix: string, platform: NodeJS.Platform): string {
-  const binDir = platform === 'win32' ? join(prefix, 'Scripts') : join(prefix, 'bin')
-  return `${statFingerprint(prefix)}:${statFingerprint(binDir)}`
+function prefixProbePaths(
+  prefix: string,
+  ecosystem: ManagedEcosystemId,
+  platform: NodeJS.Platform
+): string[] {
+  if (platform !== 'win32') {
+    const binDir = join(prefix, 'bin')
+    const cmds = ecosystem === 'python' ? ['python3', 'python'] : ['Rscript', 'R']
+    return [prefix, binDir, ...cmds.map((cmd) => join(binDir, cmd))]
+  }
+  if (ecosystem === 'python') {
+    return [
+      prefix,
+      join(prefix, 'Scripts'),
+      join(prefix, 'python.exe'),
+      join(prefix, 'python3.exe'),
+      join(prefix, 'Scripts', 'python.exe')
+    ]
+  }
+  return [
+    prefix,
+    join(prefix, 'Library', 'bin'),
+    join(prefix, 'lib', 'R', 'bin', 'x64'),
+    join(prefix, 'lib', 'R', 'bin', 'x64', 'Rscript.exe'),
+    join(prefix, 'lib', 'R', 'bin', 'Rscript.exe')
+  ]
+}
+
+function prefixFingerprint(
+  prefix: string,
+  ecosystem: ManagedEcosystemId,
+  platform: NodeJS.Platform
+): string {
+  return prefixProbePaths(prefix, ecosystem, platform).map(statFingerprint).join(':')
+}
+
+function isShimUpToDate(filePath: string, content: string, platform: NodeJS.Platform): boolean {
+  try {
+    if (!existsSync(filePath) || readFileSync(filePath, 'utf8') !== content) return false
+    if (platform !== 'win32') {
+      accessSync(filePath, fsConstants.X_OK)
+    }
+    return true
+  } catch {
+    return false
+  }
 }
 
 function atomicWriteShim(filePath: string, content: string, platform: NodeJS.Platform): void {
-  try {
-    if (existsSync(filePath) && readFileSync(filePath, 'utf8') === content) {
-      return
-    }
-  } catch {
-    // Proceed with atomic rewrite if existing file cannot be read.
+  if (isShimUpToDate(filePath, content, platform)) {
+    return
   }
   const tmpPath = join(
     dirname(filePath),
@@ -128,10 +170,10 @@ export class ManagedEnvShimController {
     if (activeResolutions) {
       for (const res of activeResolutions) {
         if (res.source === 'external' && res.prefix) {
-          parts.push(`ext-active:${prefixFingerprint(res.prefix, this.platform)}`)
+          parts.push(`ext-active:${prefixFingerprint(res.prefix, res.ecosystem, this.platform)}`)
         } else if (res.unavailableExternalBinding) {
           parts.push(
-            `ext-unavail:${prefixFingerprint(res.unavailableExternalBinding.prefix, this.platform)}`
+            `ext-unavail:${prefixFingerprint(res.unavailableExternalBinding.prefix, res.ecosystem, this.platform)}`
           )
         }
       }

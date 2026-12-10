@@ -569,7 +569,15 @@ test('ManagedEnvShimController handles reverse R->CUDA-Python nesting, external 
     'Nested CUDA python3 invoked from Rscript must restore original LD_LIBRARY_PATH'
   )
 
-  // 4. Unmounting/deleting active external prefix triggers immediate fallback on next sync() (no stale broken shim)
+  // 4. chmod -x on active external binary (without touching bin/ mtime) triggers immediate fallback, and chmod +x hot-recovers!
+  chmodSync(join(extCudaPrefix, 'bin', 'python'), 0o644)
+  const afterChmodOff = controller.sync()
+  assert.equal(afterChmodOff.resolutions.find((r) => r.ecosystem === 'python')?.source, 'project')
+  chmodSync(join(extCudaPrefix, 'bin', 'python'), 0o755)
+  const afterChmodOn = controller.sync()
+  assert.equal(afterChmodOn.resolutions.find((r) => r.ecosystem === 'python')?.source, 'external')
+
+  // 5. Unmounting/deleting active external prefix triggers immediate fallback on next sync() (no stale broken shim)
   rmSync(extCudaPrefix, { recursive: true, force: true })
   const afterUnmount = controller.sync()
   const pyUnmounted = afterUnmount.resolutions.find((r) => r.ecosystem === 'python')
@@ -577,7 +585,7 @@ test('ManagedEnvShimController handles reverse R->CUDA-Python nesting, external 
   assert.equal(pyUnmounted?.prefix, pyProjBPrefix)
   assert.equal(pyUnmounted?.unavailableExternalBinding?.prefix, extCudaPrefix)
 
-  // 5. Pure Python venv (`pyvenv.cfg`, no `conda-meta`) exports VIRTUAL_ENV instead of CONDA_PREFIX
+  // 6. Pure Python venv (`pyvenv.cfg`, no `conda-meta`) exports VIRTUAL_ENV instead of CONDA_PREFIX
   mkdirSync(join(extVenvPrefix, 'bin'), { recursive: true })
   writeFileSync(join(extVenvPrefix, 'pyvenv.cfg'), 'home = /usr/bin\n', 'utf8')
   writeExecutable(
@@ -592,7 +600,7 @@ test('ManagedEnvShimController handles reverse R->CUDA-Python nesting, external 
   })
   assert.equal(venvOut.trim(), `VENV=${extVenvPrefix}|CONDA=`)
 
-  // 6. Windows shim uses win32 separators and escapes `%` / strips `"`
+  // 7. Windows shim uses win32 separators, escapes `%`/strips `"`, and guards empty _PHI_SHIM_BASE_PATH
   const winScript = buildWindowsShimScript({
     shimDir: 'C:\\tmp\\phi-shims\\s1',
     command: 'python3',
@@ -603,4 +611,12 @@ test('ManagedEnvShimController handles reverse R->CUDA-Python nesting, external 
   })
   assert.match(winScript, /set "CONDA_DEFAULT_ENV=gpu%%1env"/)
   assert.match(winScript, /C:\\conda\\envs\\gpu%%1\\Scripts;/)
+  assert.match(
+    winScript,
+    /if defined _PHI_SHIM_BASE_PATH \(\r\n {2}set "_PHI_SHIM_BASE_PATH=%_PHI_SHIM_BASE_PATH:;C:\\tmp\\phi-shims\\s1=%"/
+  )
+  assert.match(
+    winScript,
+    /if \/I "%_PHI_SHIM_BASE_PATH%"=="C:\\tmp\\phi-shims\\s1" set "_PHI_SHIM_BASE_PATH="/
+  )
 })
