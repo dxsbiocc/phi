@@ -267,7 +267,7 @@ async function main(): Promise<void> {
             })
           }
           if (url.endsWith(`/${payload.alphaArchive}`)) {
-            await new Promise((r) => setTimeout(r, 3200))
+            await new Promise((r) => setTimeout(r, 4500))
             return new Response(alphaBuf, {
               status: 200,
               headers: {
@@ -374,7 +374,7 @@ async function main(): Promise<void> {
     await betaInstallBtn.waitFor({ state: 'visible', timeout: 15_000 })
 
     // 1. Click Install on Alpha Slow Lab -> verify Beta and Local Directory stay clickable.
-    process.stdout.write('[UI-Smoke] Step 1: Clicking Install on Alpha Slow Lab (3.2s)...\n')
+    process.stdout.write('[UI-Smoke] Step 1: Clicking Install on Alpha Slow Lab (4.5s)...\n')
     await alphaInstallBtn.click()
     const installingChips = page.locator(
       '[data-phi-catalog-browser] .MuiChip-root:has-text("Installing…"), [data-phi-catalog-browser] .MuiChip-root:has-text("安装中…")'
@@ -408,21 +408,39 @@ async function main(): Promise<void> {
       path: join(shotDir, '03-beta-finished-while-alpha-still-installing.png')
     })
 
-    // 4. Close catalog dialog while Alpha is still running -> expand Registry accordion & toggle Beta switch immediately.
+    // 4. Close catalog dialog while Alpha is still running -> hover row to reveal switch & toggle Beta immediately.
     process.stdout.write(
       '[UI-Smoke] Step 4: Closing catalog & toggling Beta sidebar switch while Alpha still runs...\n'
     )
     await page
       .locator('button[aria-label="Close plugin catalog"], button[aria-label="关闭插件目录"]')
       .click()
+    await page.locator('[data-phi-catalog-browser]').waitFor({ state: 'hidden', timeout: 5_000 })
     await expandRegistryGroupInSidebar(page)
 
-    const betaSidebarSwitch = page
-      .locator(
-        '[data-phi-catalog-sidebar="plugins"] [data-phi-catalog-row="beta-fast"] [role="switch"]'
-      )
+    const betaSidebarRow = page
+      .locator('[data-phi-catalog-sidebar="plugins"] [data-phi-catalog-row="beta-fast"]')
       .last()
-    await betaSidebarSwitch.waitFor({ state: 'visible', timeout: 5_000 })
+    await betaSidebarRow.waitFor({ state: 'visible', timeout: 5_000 })
+    // CatalogResourceRow sets `.catalog-enable-control` to `pointer-events: none` until the row is hovered.
+    await betaSidebarRow.hover({ position: { x: 24, y: 22 } })
+    await delay(150)
+
+    const alphaRunningDuringToggle = await page.evaluate(async () => {
+      const jobs = await (
+        window as unknown as {
+          api: { listPluginInstallJobs: () => Promise<Array<{ pluginId: string; state: string }>> }
+        }
+      ).api.listPluginInstallJobs()
+      return jobs.some((job) => job.pluginId === 'alpha-slow' && job.state === 'running')
+    })
+    assert.equal(
+      alphaRunningDuringToggle,
+      true,
+      'Alpha Slow Lab must still be running in background while toggling Beta'
+    )
+
+    const betaSidebarSwitch = betaSidebarRow.locator('[role="switch"]')
     assert.equal(await betaSidebarSwitch.isDisabled(), false)
     await betaSidebarSwitch.click()
     await delay(200)
@@ -437,7 +455,7 @@ async function main(): Promise<void> {
     await page
       .locator('[data-phi-catalog-sidebar="plugins"] [data-phi-catalog-row="alpha-slow"]')
       .last()
-      .waitFor({ state: 'visible', timeout: 8_000 })
+      .waitFor({ state: 'visible', timeout: 10_000 })
     await page.screenshot({ path: join(shotDir, '05-both-plugins-installed-in-sidebar.png') })
 
     const registryOnDisk = JSON.parse(
