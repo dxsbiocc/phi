@@ -5,6 +5,256 @@ import { PHI_STREAM_WIRE_COMPACT_V1, PHI_STREAM_WIRE_HEADER } from './pi-native-
 
 export interface NativeWireProjectionOptions {
   readonly compactWire?: boolean
+  readonly onCompactWireNegotiated?: () => void
+}
+
+const MAX_SKELETON_BLOCKS = 4096
+const SKELETON_TOOL_CALL_OPTIONAL_FIELDS = [
+  'thoughtSignature',
+  'intent',
+  'customWireName',
+  'providerMetadata'
+] as const
+
+const COMPACT_MID_STREAM_TYPES = new Set([
+  'text_start',
+  'text_delta',
+  'text_end',
+  'thinking_start',
+  'thinking_delta',
+  'thinking_end',
+  'toolcall_start',
+  'toolcall_delta',
+  'toolcall_end',
+  'image_end'
+])
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function isValidSkeletonIndex(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isSafeInteger(value) &&
+    value >= 0 &&
+    value < MAX_SKELETON_BLOCKS
+  )
+}
+
+function createSkeletonPartial(model: Model<Api>): Record<string, unknown> {
+  return {
+    role: 'assistant',
+    content: [],
+    api: model.api,
+    provider: model.provider,
+    model: model.id,
+    usage: {
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 0,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
+    },
+    stopReason: 'stop',
+    timestamp: Date.now()
+  }
+}
+
+function setSkeletonBlock(
+  content: Array<Record<string, unknown>>,
+  index: number,
+  block: Record<string, unknown>
+): void {
+  for (let i = 0; i < index; i += 1) {
+    if (content[i] === undefined) {
+      content[i] = { type: 'redactedThinking', data: '' }
+    }
+  }
+  content[index] = block
+}
+
+function buildSkeletonToolCall(event: Record<string, unknown>): Record<string, unknown> {
+  const source = isPlainRecord(event.toolCall) ? event.toolCall : undefined
+  const stub: Record<string, unknown> = {
+    type: 'toolCall',
+    id: typeof source?.id === 'string' ? source.id : typeof event.id === 'string' ? event.id : '',
+    name:
+      typeof source?.name === 'string'
+        ? source.name
+        : typeof event.toolName === 'string'
+          ? event.toolName
+          : typeof event.name === 'string'
+            ? event.name
+            : '',
+    arguments: {}
+  }
+  if (source) {
+    for (const field of SKELETON_TOOL_CALL_OPTIONAL_FIELDS) {
+      if (source[field] !== undefined) stub[field] = source[field]
+    }
+  }
+  return stub
+}
+
+function updateSkeletonText(
+  content: Array<Record<string, unknown>>,
+  index: number,
+  type: string,
+  event: Record<string, unknown>
+): void {
+  let block = content[index]
+  if (type === 'text_start' || block?.type !== 'text') {
+    block = { type: 'text', text: '' }
+    setSkeletonBlock(content, index, block)
+  }
+  if (typeof event.contentSignature === 'string') {
+    block.textSignature = event.contentSignature
+  }
+}
+
+function updateSkeletonThinking(
+  content: Array<Record<string, unknown>>,
+  index: number,
+  type: string,
+  event: Record<string, unknown>
+): void {
+  let block = content[index]
+  if (type === 'thinking_start' || block?.type !== 'thinking') {
+    block = { type: 'thinking', thinking: '' }
+    setSkeletonBlock(content, index, block)
+  }
+  if (typeof event.contentSignature === 'string') block.thinkingSignature = event.contentSignature
+  if (typeof event.itemId === 'string') block.itemId = event.itemId
+  if (typeof event.summary === 'boolean') block.summary = event.summary
+}
+
+function updateSkeletonToolCall(
+  content: Array<Record<string, unknown>>,
+  index: number,
+  type: string,
+  event: Record<string, unknown>
+): void {
+  if (type === 'toolcall_start' || content[index]?.type !== 'toolCall') {
+    setSkeletonBlock(content, index, buildSkeletonToolCall(event))
+  }
+}
+
+function resolveSkeletonIndex(
+  content: Array<Record<string, unknown>>,
+  rawIndex: unknown
+): number | undefined {
+  if (rawIndex === undefined)
+    return content.length < MAX_SKELETON_BLOCKS ? content.length : undefined
+  return isValidSkeletonIndex(rawIndex) ? rawIndex : undefined
+}
+
+function updateSkeletonForCompactEvent(
+  event: Record<string, unknown>,
+  state: { partial: Record<string, unknown> }
+): Record<string, unknown> {
+  const type = typeof event.type === 'string' ? event.type : ''
+  if (type === 'start') {
+    state.partial = isPlainRecord(event.partial)
+      ? { ...state.partial, ...event.partial, content: [] }
+      : { ...state.partial, content: [] }
+    return event
+  }
+  if (event.partial !== undefined || !COMPACT_MID_STREAM_TYPES.has(type)) {
+    return event
+  }
+
+  const content = state.partial.content as Array<Record<string, unknown>>
+  const index = resolveSkeletonIndex(content, event.contentIndex)
+  if (index === undefined) return { ...event, partial: state.partial }
+
+  if (type.startsWith('text_')) {
+    updateSkeletonText(content, index, type, event)
+  } else if (type.startsWith('thinking_')) {
+    updateSkeletonThinking(content, index, type, event)
+  } else if (type.startsWith('toolcall_')) {
+    updateSkeletonToolCall(content, index, type, event)
+  } else if (type === 'image_end') {
+    setSkeletonBlock(content, index, { type: 'redactedThinking', data: '' })
+    if (!isPlainRecord(event.content) && isPlainRecord(event.image)) {
+      return { ...event, content: event.image, partial: state.partial }
+    }
+  }
+
+  return { ...event, partial: state.partial }
+}
+
+function inflateCompactSseBlock(
+  block: string,
+  state: { partial: Record<string, unknown> }
+): string {
+  const lines = block.split('\n')
+  const nonDataLines: string[] = []
+  const dataLines: string[] = []
+  for (const line of lines) {
+    if (line.startsWith('data:')) {
+      const value = line.slice(5)
+      dataLines.push(value.startsWith(' ') ? value.slice(1) : value)
+    } else if (line.length > 0) {
+      nonDataLines.push(line)
+    }
+  }
+  if (dataLines.length === 0) return `${block}\n\n`
+  const payload = dataLines.join('\n')
+  if (payload.trim() === '[DONE]') return `${block}\n\n`
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(payload)
+  } catch {
+    return `${block}\n\n`
+  }
+  if (!isPlainRecord(parsed)) return `${block}\n\n`
+  const inflated = updateSkeletonForCompactEvent(parsed, state)
+  if (inflated === parsed) return `${block}\n\n`
+  const prefix = nonDataLines.length > 0 ? `${nonDataLines.join('\n')}\n` : ''
+  return `${prefix}data: ${JSON.stringify(inflated)}\n\n`
+}
+
+/**
+ * Inflates a `compact-v1` pi-native SSE byte stream in-process with an O(1)-size
+ * metadata-only `partial` skeleton before `streamPiNative` and OMP's
+ * `wrapLeakedThinkingStream` parse it. This keeps SSH wire traffic O(n) while
+ * preventing `event.partial.content` crashes on non-exempt proxy base URLs.
+ */
+export function inflateCompactPiNativeSseStream(
+  body: ReadableStream<Uint8Array>,
+  model: Model<Api>
+): ReadableStream<Uint8Array> {
+  const decoder = new TextDecoder('utf-8')
+  const encoder = new TextEncoder()
+  const state = { partial: createSkeletonPartial(model) }
+  let buffer = ''
+
+  const transform = new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      buffer = (buffer + decoder.decode(chunk, { stream: true })).replace(/\r\n/g, '\n')
+      let boundary = buffer.indexOf('\n\n')
+      while (boundary !== -1) {
+        const block = buffer.slice(0, boundary)
+        buffer = buffer.slice(boundary + 2)
+        if (block.length > 0) {
+          controller.enqueue(encoder.encode(inflateCompactSseBlock(block, state)))
+        }
+        boundary = buffer.indexOf('\n\n')
+      }
+    },
+    flush(controller) {
+      const tail = decoder.decode().replace(/\r\n/g, '\n')
+      buffer += tail
+      if (buffer.trim().length > 0) {
+        controller.enqueue(encoder.encode(inflateCompactSseBlock(buffer, state)))
+      }
+      buffer = ''
+    }
+  })
+
+  return body.pipeThrough(transform)
 }
 
 function withCompactWireHeader(
@@ -131,13 +381,37 @@ export function withNativeWireProjection(
 ): typeof globalThis.fetch {
   if (model.transport !== 'pi-native') return requestFetch
   const compactWire = options?.compactWire === true
-  return (input, init) => {
+  if (!compactWire) {
+    return (input, init) => {
+      const nextInit: RequestInit = {
+        ...init,
+        body: projectNativeWireBody(init?.body, `${model.provider}/${model.id}`)
+      }
+      projectedInits.add(nextInit)
+      return activeProxyDispatch.run(true, () => requestFetch(input, nextInit))
+    }
+  }
+  return async (input, init) => {
     const nextInit: RequestInit = {
       ...init,
-      ...(compactWire ? { headers: withCompactWireHeader(input, init?.headers) } : {}),
+      headers: withCompactWireHeader(input, init?.headers),
       body: projectNativeWireBody(init?.body, `${model.provider}/${model.id}`)
     }
     projectedInits.add(nextInit)
-    return activeProxyDispatch.run(true, () => requestFetch(input, nextInit))
+    const response = await activeProxyDispatch.run(true, () => requestFetch(input, nextInit))
+    if (
+      response.ok &&
+      response.body &&
+      response.headers.get(PHI_STREAM_WIRE_HEADER)?.trim().toLowerCase() ===
+        PHI_STREAM_WIRE_COMPACT_V1
+    ) {
+      options?.onCompactWireNegotiated?.()
+      return new Response(inflateCompactPiNativeSseStream(response.body, model), {
+        status: response.status,
+        statusText: response.statusText,
+        headers: response.headers
+      })
+    }
+    return response
   }
 }

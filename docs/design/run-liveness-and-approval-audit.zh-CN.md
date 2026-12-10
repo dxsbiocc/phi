@@ -66,9 +66,15 @@
   - 全部 8 项架构与内容边界检查（`check-frontend-boundaries`、`check-main-boundaries`、`check-engine-boundary`、`check-resources`、`check-asar-unpack`、`check-plugins`、`check-skills`、`check-agents`）：**全部通过**（`src/main/index.ts` `3984/3985` 行，非冻结 `src/main/` 文件均 `<= 1000` 行）。
   - 全仓 ESLint（`npx eslint . --max-warnings 1434`）：**0 错误、`1406` 告警**（与整改前基线完全持平，0 新增告警、0 新增 `eslint-disable`）。
 - **集成与验收测试套件**：25 个核心集成、验收与新增回归套件（含全部 6 个真实子进程 Kernel 集成套件、`tests/pi-native-compact-wire.test.ts`、`tests/batch-a2-policy-reconnect-cold-attach.test.ts`、`tests/batch-a2-adversarial-fixes.test.ts`、`tests/batch-b1-policy-mcp-boundary-deny.test.ts`、`tests/batch-b2-host-convergence-timeouts.test.ts`、`tests/liveness-and-streaming-acceptance.test.ts`、`tests/process-ownership-idempotency.test.ts` 等）：**`353 / 353` 全部通过（0 失败、0 跳过）**。
+- **真实远端 SSH 实机回归演练与 P0 修复（2026-12-10，目标主机 `GPU` / `Linux x86_64` / glibc 2.35）**：
+  - **实机暴露的 P0 缺陷与修复**：首次在真实 SSH 主机运行编译版 `v0.2.14` `linux-x64` `phi-kernel` 时，因远端模型 `baseUrl` 为反向隧道 `http://127.0.0.1:<port>`，不在 OMP `isLeakedThinkingHealExempt` 白名单内，导致 `streamSimple` 内部必经 `wrapLeakedThinkingStream` 并在读取 `compact-v1` 剥离后的 `event.partial.content` 时立刻崩溃。已在 [native-wire-stream.ts](../../src/main/agent/engine/in-process/native-wire-stream.ts) 增加 `inflateCompactPiNativeSseStream`（在 `readSseJson` 之前为 `compact-v1` 响应按 O(1) 常数元数据骨架补齐 `partial`，不回灌累积正文与参数，保持 SSH 线缆 O(n) 与进程内 O(1)/帧），并在 [cursor-stream-reconnect.ts](../../src/main/agent/engine/in-process/cursor-stream-reconnect.ts) 与 [pi-native-compact-wire.ts](../../src/main/agent/engine/in-process/pi-native-compact-wire.ts) 通过 `isCompactNegotiated` 保持外层独立流式 `toolcall_delta` JSON 重建与签名透传；在 [pi-native-compact-wire.test.ts](../../tests/pi-native-compact-wire.test.ts) 补充了经过真实 `streamSimple` / `wrapLeakedThinkingStream` 的回归测试（`17 / 17` 通过）。
+  - **实机演练结果（全量通过）**：
+    - **30 KB 流式 `write trace.md`（`auto` 模式）**：9,722 个 3B 粒度 delta、`162.68 MiB` 原始二次膨胀上游经 `compact-v1` 压缩至去程 `677.02 KiB`（`246.1×` 压缩、460 ms），回程线性 `3.75 MiB`（`9,758` 帧），远端 `trace.md` 实测 `30,720` 字节 SHA-256 逐字节一致，`auto` 模式下 `0` 次 SSH 审批往返。
+    - **在线 `auto -> ask` 策略切换与审批闭环**：`setToolPolicy(v2, 'ask')` 立即生效；放行 `write approved.txt` 成功落盘，拒绝 `write denied.txt` 后远端文件确认不存在且会话平稳收敛。
+    - **流中途 `session.abort` 收敛与复用**：流式等待中途触发 `abort` 后 `120 ms` 内收敛，紧随的下一轮对话正常完成，无永久 `SESSION_BUSY`；远端临时目录自动清理完毕。
 
 ## 4. 明确延后与外部环境项
 
 - **旧版 Kernel（`protocol.minor < 5`）降级往返路径**：待最低支持 Kernel 版本提升后作为独立变更删除。
 - **循环守卫只读停滞指标**：待当前全部异步边界在真实运行观测后再决定是否引入。
-- **外部环境核验**：在真实远端 SSH 主机执行 30KB 写入实机演练；待内网注册表/证书环境可用后补充依赖安全公告核验（`npm audit`）。
+- **外部环境核验**：真实远端 SSH 30 KB 写入实机演练已于 2026-12-10 完成；待内网注册表/证书环境可用后补充依赖安全公告核验（`npm audit`）。

@@ -354,13 +354,24 @@ export function createModelAccessStreamFn(
   const baseStreamFn: StreamFn = (model, context, options) => {
     const routed = withCurrentCursorRoute(model, access.cursorBaseUrl?.())
     if (requestFetch && routed.transport === 'pi-native') {
+      let compactNegotiated = false
       const result = upstream(routed, context, {
         ...options,
-        fetch: withNativeWireProjection(requestFetch, routed, { compactWire: true })
+        fetch: withNativeWireProjection(requestFetch, routed, {
+          compactWire: true,
+          onCompactWireNegotiated: () => {
+            compactNegotiated = true
+          }
+        })
       })
+      const reconstructOptions = {
+        isCompactNegotiated: () => compactNegotiated
+      }
       return isPromiseLike(result)
-        ? Promise.resolve(result).then((inner) => reconstructCompactPiNativeStream(inner, routed))
-        : reconstructCompactPiNativeStream(result, routed)
+        ? Promise.resolve(result).then((inner) =>
+            reconstructCompactPiNativeStream(inner, routed, reconstructOptions)
+          )
+        : reconstructCompactPiNativeStream(result, routed, reconstructOptions)
     }
     return upstream(
       routed,

@@ -246,10 +246,17 @@ function applyTextEvent(
   const { partial } = state
   const contentIndex = resolveContentIndex(raw, partial.content.length)
   if (contentIndex === undefined) return undefined
+  const partialBlock = getPartialBlock(raw)
+  const textSignature =
+    typeof raw.contentSignature === 'string'
+      ? raw.contentSignature
+      : typeof partialBlock?.textSignature === 'string'
+        ? partialBlock.textSignature
+        : undefined
 
   if (raw.type === 'text_start') {
     const block: TextContent = { type: 'text', text: '' }
-    if (typeof raw.contentSignature === 'string') block.textSignature = raw.contentSignature
+    if (textSignature !== undefined) block.textSignature = textSignature
     setContentBlock(partial, contentIndex, block)
     return { type: 'text_start', contentIndex, partial }
   }
@@ -263,11 +270,12 @@ function applyTextEvent(
   if (raw.type === 'text_delta') {
     const delta = firstString(raw.delta)
     block.text += delta
+    if (textSignature !== undefined) block.textSignature = textSignature
     return { type: 'text_delta', contentIndex, delta, partial }
   }
 
   if (typeof raw.content === 'string') block.text = raw.content
-  if (typeof raw.contentSignature === 'string') block.textSignature = raw.contentSignature
+  if (textSignature !== undefined) block.textSignature = textSignature
   return {
     type: 'text_end',
     contentIndex,
@@ -276,10 +284,32 @@ function applyTextEvent(
   }
 }
 
-function applyThinkingMetadata(block: ThinkingContent, raw: Record<string, unknown>): void {
-  if (typeof raw.contentSignature === 'string') block.thinkingSignature = raw.contentSignature
-  if (typeof raw.itemId === 'string') block.itemId = raw.itemId
-  if (typeof raw.summary === 'boolean') block.summary = raw.summary
+function applyThinkingMetadata(
+  block: ThinkingContent,
+  raw: Record<string, unknown>,
+  partialBlock?: Record<string, unknown>
+): void {
+  const signature =
+    typeof raw.contentSignature === 'string'
+      ? raw.contentSignature
+      : typeof partialBlock?.thinkingSignature === 'string'
+        ? partialBlock.thinkingSignature
+        : undefined
+  if (signature !== undefined) block.thinkingSignature = signature
+  const itemId =
+    typeof raw.itemId === 'string'
+      ? raw.itemId
+      : typeof partialBlock?.itemId === 'string'
+        ? partialBlock.itemId
+        : undefined
+  if (itemId !== undefined) block.itemId = itemId
+  const summary =
+    typeof raw.summary === 'boolean'
+      ? raw.summary
+      : typeof partialBlock?.summary === 'boolean'
+        ? partialBlock.summary
+        : undefined
+  if (summary !== undefined) block.summary = summary
 }
 
 function applyThinkingEvent(
@@ -289,10 +319,11 @@ function applyThinkingEvent(
   const { partial } = state
   const contentIndex = resolveContentIndex(raw, partial.content.length)
   if (contentIndex === undefined) return undefined
+  const partialBlock = getPartialBlock(raw)
 
   if (raw.type === 'thinking_start') {
     const block: ThinkingContent = { type: 'thinking', thinking: '' }
-    applyThinkingMetadata(block, raw)
+    applyThinkingMetadata(block, raw, partialBlock)
     setContentBlock(partial, contentIndex, block)
     return { type: 'thinking_start', contentIndex, partial }
   }
@@ -306,11 +337,12 @@ function applyThinkingEvent(
   if (raw.type === 'thinking_delta') {
     const delta = firstString(raw.delta)
     block.thinking += delta
+    applyThinkingMetadata(block, raw, partialBlock)
     return { type: 'thinking_delta', contentIndex, delta, partial }
   }
 
   if (typeof raw.content === 'string') block.thinking = raw.content
-  applyThinkingMetadata(block, raw)
+  applyThinkingMetadata(block, raw, partialBlock)
   return {
     type: 'thinking_end',
     contentIndex,
@@ -320,7 +352,7 @@ function applyThinkingEvent(
 }
 
 function buildToolCallBlock(raw: Record<string, unknown>): ToolCall & StreamingPartialJsonCarrier {
-  const stub = isRecord(raw.toolCall) ? raw.toolCall : undefined
+  const stub = isRecord(raw.toolCall) ? raw.toolCall : getPartialBlock(raw)
   const block: ToolCall & StreamingPartialJsonCarrier = {
     type: 'toolCall',
     id: firstString(stub?.id, raw.id),
@@ -480,9 +512,14 @@ const COMPACT_EVENT_APPLIERS: Record<
   image_end: applyImageEndEvent
 }
 
+export interface ReconstructCompactOptions {
+  readonly isCompactNegotiated?: () => boolean
+}
+
 function applyCompactEvent(
   event: AssistantMessageEvent,
-  state: ReconstructionState
+  state: ReconstructionState,
+  compactNegotiated: boolean
 ): AssistantMessageEvent | undefined {
   const raw = event as unknown as Record<string, unknown>
   if (event.type === 'start') return applyStartEvent(raw, state)
@@ -493,7 +530,10 @@ function applyCompactEvent(
     return event
   }
   // Backward compatibility: legacy gateways already send a full `partial` snapshot.
-  if (raw.partial !== undefined) {
+  // When `compact-v1` was negotiated, `raw.partial` is either the O(1) wire skeleton
+  // or `wrapLeakedThinkingStream`'s projection (which lacks live `toolcall_delta`
+  // arguments / `kStreamingPartialJson`), so we still reconstruct into `state.partial`.
+  if (raw.partial !== undefined && !compactNegotiated) {
     if (isRecord(raw.partial)) state.partial = raw.partial as unknown as AssistantMessage
     return event
   }
@@ -516,7 +556,8 @@ function createOuterStream(inner: AssistantMessageEventStream): AssistantMessage
  */
 export function reconstructCompactPiNativeStream(
   inner: AssistantMessageEventStream,
-  model: Model<Api>
+  model: Model<Api>,
+  options?: ReconstructCompactOptions
 ): AssistantMessageEventStream {
   const outer = createOuterStream(inner)
   outer.forwardLocalWorkFrom(inner)
@@ -535,7 +576,11 @@ export function reconstructCompactPiNativeStream(
       while (true) {
         const next = await iterator.next()
         if (next.done) break
-        const reconstructed = applyCompactEvent(next.value, state)
+        const reconstructed = applyCompactEvent(
+          next.value,
+          state,
+          options?.isCompactNegotiated?.() === true
+        )
         if (!reconstructed) continue
         if (reconstructed.type === 'done' || reconstructed.type === 'error') {
           terminalReached = true

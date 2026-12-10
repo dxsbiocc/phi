@@ -23,7 +23,10 @@ import {
   projectCompactPiNativeEvent,
   reconstructCompactPiNativeStream
 } from '../src/main/agent/engine/in-process/pi-native-compact-wire'
-import { withNativeWireProjection } from '../src/main/agent/engine/in-process/native-wire-stream'
+import {
+  inflateCompactPiNativeSseStream,
+  withNativeWireProjection
+} from '../src/main/agent/engine/in-process/native-wire-stream'
 import { NativeSseCapture } from '../src/main/agent/engine/phi-extension/lib/rpc-native-sse'
 import {
   startModelGatewaySdkFixture,
@@ -76,11 +79,13 @@ function nodeTest(
 const eventStreamModule = bunRuntime
   ? await import('@oh-my-pi/pi-ai/utils/event-stream')
   : undefined
+const piAiStreamModule = bunRuntime ? await import('@oh-my-pi/pi-ai') : undefined
 const reconnectModule = bunRuntime
   ? await import('../src/main/agent/engine/in-process/cursor-stream-reconnect')
   : undefined
 const { createAssistantMessageEventStream } =
   eventStreamModule ?? ({} as typeof import('@oh-my-pi/pi-ai/utils/event-stream'))
+const { streamSimple } = piAiStreamModule ?? ({} as typeof import('@oh-my-pi/pi-ai'))
 const { createModelAccessStreamFn } =
   reconnectModule ??
   ({} as typeof import('../src/main/agent/engine/in-process/cursor-stream-reconnect'))
@@ -1191,5 +1196,260 @@ nodeTest(
     assert.equal(events.length, 3)
     assert.deepEqual(events[1], { type: 'text_delta', contentIndex: 0, delta: 'head-tail' })
     assert.equal(events[2].type, 'done')
+  }
+)
+
+nodeTest(
+  'inflateCompactPiNativeSseStream keeps mid-stream partial frames O(1) and normalizes image_end across split CRLF chunks',
+  async () => {
+    const rawSse =
+      [
+        `data: ${JSON.stringify({ type: 'start', partial: baseAssistant([]) })}`,
+        `data: ${JSON.stringify({
+          type: 'toolcall_start',
+          contentIndex: 0,
+          toolCall: {
+            type: 'toolCall',
+            id: 'call_o1',
+            name: 'write',
+            arguments: {},
+            thoughtSignature: 'sig-tool'
+          }
+        })}`,
+        ...Array.from(
+          { length: 120 },
+          (_, i) =>
+            `data: ${JSON.stringify({ type: 'toolcall_delta', contentIndex: 0, delta: `chunk-${i}-` })}`
+        ),
+        `data: ${JSON.stringify({
+          type: 'image_end',
+          contentIndex: 1,
+          image: { type: 'image', mimeType: 'image/png', data: 'AAAA'.repeat(256) }
+        })}`,
+        `data: ${JSON.stringify({
+          type: 'text_delta',
+          contentIndex: 2,
+          delta: 'after-image'
+        })}`,
+        `data: ${JSON.stringify({ type: 'done', reason: 'stop', message: baseAssistant([]) })}`,
+        'data: [DONE]'
+      ].join('\r\n\r\n') + '\r\n\r\n'
+
+    // Slice on odd 17-byte boundaries so CRLF delimiters and UTF-8 payloads split mid-frame.
+    const bytes = encoder.encode(rawSse)
+    const chunked = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (let offset = 0; offset < bytes.length; offset += 17) {
+          controller.enqueue(bytes.slice(offset, offset + 17))
+        }
+        controller.close()
+      }
+    })
+
+    const inflatedText = await new Response(
+      inflateCompactPiNativeSseStream(chunked, testModel)
+    ).text()
+    const events = parseSsePayloads(inflatedText)
+    const toolDeltas = events.filter((e) => e.type === 'toolcall_delta')
+    assert.equal(toolDeltas.length, 120)
+
+    // First and last delta frames must carry the same O(1) empty-arguments skeleton.
+    const firstFrameLen = JSON.stringify(toolDeltas[0]).length
+    const lastFrameLen = JSON.stringify(toolDeltas[toolDeltas.length - 1]).length
+    assert.ok(
+      Math.abs(lastFrameLen - firstFrameLen) < 32,
+      `expected O(1) skeleton frame size, got first=${firstFrameLen} last=${lastFrameLen}`
+    )
+    const lastPartial = toolDeltas[toolDeltas.length - 1].partial as AssistantMessage
+    assert.deepEqual(lastPartial.content[0], {
+      type: 'toolCall',
+      id: 'call_o1',
+      name: 'write',
+      arguments: {},
+      thoughtSignature: 'sig-tool'
+    })
+
+    const imageEnd = events.find((e) => e.type === 'image_end')
+    assert.ok(imageEnd)
+    assert.equal((imageEnd.content as ImageContent)?.type, 'image')
+
+    // Subsequent text_delta skeleton must NOT re-embed the base64 image.
+    const afterImage = events.find((e) => e.type === 'text_delta')
+    assert.ok(afterImage)
+    assert.equal(
+      ((afterImage.partial as AssistantMessage).content[1] as { type: string }).type,
+      'redactedThinking'
+    )
+  }
+)
+
+bunTest(
+  'createModelAccessStreamFn + real streamSimple (wrapLeakedThinkingStream) handles compact-v1 thinking, leaked thinking, and streaming tool calls',
+  async () => {
+    const fileContent = 'line-of-trace-output\n'.repeat(60)
+    const toolArgs = { path: 'trace.md', content: fileContent }
+    const toolJson = JSON.stringify(toolArgs)
+    const toolChunks: string[] = []
+    for (let i = 0; i < toolJson.length; i += 24) {
+      toolChunks.push(toolJson.slice(i, i + 24))
+    }
+
+    const finalToolCall: ToolCall = {
+      type: 'toolCall',
+      id: 'call_trace_1',
+      name: 'write',
+      arguments: toolArgs,
+      thoughtSignature: 'sig-tool-1'
+    }
+    const doneMessage: AssistantMessage = {
+      ...baseAssistant([
+        {
+          type: 'thinking',
+          thinking: 'native thought',
+          thinkingSignature: 'sig-think-1',
+          summary: true
+        },
+        {
+          type: 'text',
+          text: '<think>leaked reasoning</think>visible reply',
+          textSignature: 'sig-text-1'
+        },
+        finalToolCall
+      ]),
+      stopReason: 'toolUse'
+    }
+
+    const compactFrames: Array<Record<string, unknown>> = [
+      { type: 'start', partial: baseAssistant([]) },
+      { type: 'thinking_start', contentIndex: 0, summary: true },
+      { type: 'thinking_delta', contentIndex: 0, delta: 'native ' },
+      { type: 'thinking_delta', contentIndex: 0, delta: 'thought' },
+      {
+        type: 'thinking_end',
+        contentIndex: 0,
+        content: 'native thought',
+        contentSignature: 'sig-think-1',
+        summary: true
+      },
+      { type: 'text_start', contentIndex: 1 },
+      { type: 'text_delta', contentIndex: 1, delta: '<think>leaked ' },
+      { type: 'text_delta', contentIndex: 1, delta: 'reasoning</think>visible ' },
+      { type: 'text_delta', contentIndex: 1, delta: 'reply' },
+      {
+        type: 'text_end',
+        contentIndex: 1,
+        content: '<think>leaked reasoning</think>visible reply',
+        contentSignature: 'sig-text-1'
+      },
+      {
+        type: 'toolcall_start',
+        contentIndex: 2,
+        toolCall: {
+          type: 'toolCall',
+          id: finalToolCall.id,
+          name: finalToolCall.name,
+          arguments: {},
+          thoughtSignature: 'sig-tool-1'
+        }
+      },
+      ...toolChunks.map((delta) => ({ type: 'toolcall_delta', contentIndex: 2, delta })),
+      { type: 'toolcall_end', contentIndex: 2, toolCall: finalToolCall },
+      { type: 'done', reason: 'toolUse', message: doneMessage }
+    ]
+
+    let sawCompactHeader = false
+    const mockFetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      sawCompactHeader =
+        new Headers(init?.headers).get(PHI_STREAM_WIRE_HEADER) === PHI_STREAM_WIRE_COMPACT_V1
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (const frame of compactFrames) {
+            controller.enqueue(sseFrame(frame))
+          }
+          controller.enqueue(sseDone)
+          controller.close()
+        }
+      })
+      return new Response(stream, {
+        status: 200,
+        headers: {
+          'content-type': 'text/event-stream',
+          ...(sawCompactHeader ? { [PHI_STREAM_WIRE_HEADER]: PHI_STREAM_WIRE_COMPACT_V1 } : {})
+        }
+      })
+    }) as typeof globalThis.fetch
+
+    const routedStreamFn = createModelAccessStreamFn(streamSimple, { requestFetch: mockFetch })
+    const stream = await routedStreamFn(
+      testModel,
+      { messages: [{ role: 'user', content: 'write trace.md', timestamp: Date.now() }] },
+      {}
+    )
+
+    let maxStreamingPartialJsonLen = 0
+    let sawLiveParsedPath = false
+    let observedToolEnd: ToolCall | undefined
+    let observedNativeThinkingSig: string | undefined
+    let observedTextSig: string | undefined
+
+    for await (const event of stream) {
+      if (event.type === 'thinking_end') {
+        const block = event.partial.content[event.contentIndex]
+        if (block?.type === 'thinking' && block.thinkingSignature) {
+          observedNativeThinkingSig = block.thinkingSignature
+        }
+      } else if (event.type === 'text_end') {
+        const block = event.partial.content[event.contentIndex]
+        if (block?.type === 'text' && block.textSignature) {
+          observedTextSig = block.textSignature
+        }
+      } else if (event.type === 'toolcall_delta') {
+        const block = event.partial.content[event.contentIndex]
+        assert.equal(block?.type, 'toolCall')
+        assert.equal(block.id, 'call_trace_1')
+        assert.equal(block.name, 'write')
+        const rawJson = getStreamingPartialJson(block)
+        if (rawJson && rawJson.length > maxStreamingPartialJsonLen) {
+          maxStreamingPartialJsonLen = rawJson.length
+        }
+        if ((block.arguments as Record<string, unknown>).path === 'trace.md') {
+          sawLiveParsedPath = true
+        }
+      } else if (event.type === 'toolcall_end') {
+        observedToolEnd = event.toolCall
+        assert.equal(getStreamingPartialJson(event.toolCall), undefined)
+      }
+    }
+
+    const result = await stream.result()
+    assert.equal(sawCompactHeader, true)
+    assert.equal(result.stopReason, 'toolUse')
+    assert.equal(observedNativeThinkingSig, 'sig-think-1')
+    assert.equal(observedTextSig, 'sig-text-1')
+    assert.equal(maxStreamingPartialJsonLen, toolJson.length)
+    assert.equal(sawLiveParsedPath, true)
+    assert.deepEqual(observedToolEnd, finalToolCall)
+
+    // Verify leaked <think> was healed into a thinking block and toolCall survived intact.
+    const thinkingBlocks = result.content.filter((b) => b.type === 'thinking')
+    const textBlocks = result.content.filter((b) => b.type === 'text')
+    const toolBlocks = result.content.filter((b) => b.type === 'toolCall')
+    assert.equal(thinkingBlocks.length, 2)
+    assert.equal(
+      thinkingBlocks[0]?.type === 'thinking' && thinkingBlocks[0].thinking,
+      'native thought'
+    )
+    assert.equal(
+      thinkingBlocks[0]?.type === 'thinking' && thinkingBlocks[0].thinkingSignature,
+      'sig-think-1'
+    )
+    assert.equal(
+      thinkingBlocks[1]?.type === 'thinking' && thinkingBlocks[1].thinking,
+      'leaked reasoning'
+    )
+    assert.equal(textBlocks.length, 1)
+    assert.equal(textBlocks[0]?.type === 'text' && textBlocks[0].text, 'visible reply')
+    assert.equal(toolBlocks.length, 1)
+    assert.deepEqual(toolBlocks[0], finalToolCall)
   }
 )
