@@ -229,7 +229,7 @@ function CatalogPreviewMetadata({
     <Box sx={{ flex: 1, minWidth: 0 }}>
       <Stack direction="row" spacing={2} sx={{ alignItems: 'flex-start' }}>
         <Box sx={{ flex: 1, minWidth: 0 }}>
-          <Typography variant="h4" sx={{ fontWeight: 750 }}>
+          <Typography variant="h4" sx={{ fontWeight: 750, overflowWrap: 'break-word' }}>
             {title}
           </Typography>
           <Typography

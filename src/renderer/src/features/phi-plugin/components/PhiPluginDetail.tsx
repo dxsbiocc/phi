@@ -297,85 +297,126 @@ export function PhiPluginDetail({
           {plugin ? (
             <>
               <Box>
-                <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
-                  <Box
+                <Box
+                  data-phi-plugin-header="true"
+                  sx={{
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    alignItems: 'flex-start',
+                    justifyContent: 'space-between',
+                    columnGap: 2,
+                    rowGap: 1.5
+                  }}
+                >
+                  <Stack
+                    direction="row"
+                    spacing={2}
+                    data-phi-plugin-header-identity="true"
                     sx={{
-                      width: 58,
-                      height: 58,
-                      flexShrink: 0,
-                      borderRadius: 2,
-                      display: 'grid',
-                      placeItems: 'center',
-                      color: plugin.enabled ? 'primary.main' : 'text.disabled',
-                      bgcolor: (theme) =>
-                        alpha(
-                          plugin.enabled ? theme.palette.primary.main : theme.palette.text.disabled,
-                          theme.palette.mode === 'dark' ? 0.18 : 0.09
-                        )
+                      flex: '1 1 280px',
+                      minWidth: 0,
+                      alignItems: 'flex-start'
                     }}
                   >
-                    <ResourceIcon icon={plugin.icon} kind="plugin" size={58} fallbackSize={30} />
-                  </Box>
-                  <Box sx={{ flex: 1, minWidth: 0 }}>
-                    <Stack
-                      direction={{ xs: 'column', md: 'row' }}
-                      spacing={2}
-                      sx={{ alignItems: { md: 'flex-start' } }}
+                    <Box
+                      sx={{
+                        width: 58,
+                        height: 58,
+                        flexShrink: 0,
+                        borderRadius: 2,
+                        display: 'grid',
+                        placeItems: 'center',
+                        color: plugin.enabled ? 'primary.main' : 'text.disabled',
+                        bgcolor: (theme) =>
+                          alpha(
+                            plugin.enabled
+                              ? theme.palette.primary.main
+                              : theme.palette.text.disabled,
+                            theme.palette.mode === 'dark' ? 0.18 : 0.09
+                          )
+                      }}
                     >
-                      <Box sx={{ flex: 1, minWidth: 0 }}>
-                        <Typography variant="h4" sx={{ fontWeight: 750 }}>
-                          {plugin.title}
-                        </Typography>
-                        <Typography
-                          variant="body2"
-                          color="text.secondary"
+                      <ResourceIcon icon={plugin.icon} kind="plugin" size={58} fallbackSize={30} />
+                    </Box>
+                    <Box sx={{ flex: 1, minWidth: 0 }}>
+                      <Typography variant="h4" sx={{ fontWeight: 750, overflowWrap: 'break-word' }}>
+                        {plugin.title}
+                      </Typography>
+                      <Typography
+                        variant="body2"
+                        color="text.secondary"
+                        sx={{
+                          mt: 0.25,
+                          fontFamily: 'var(--font-mono)',
+                          overflowWrap: 'anywhere'
+                        }}
+                      >
+                        {plugin.id} · v{plugin.version}
+                      </Typography>
+                    </Box>
+                  </Stack>
+                  <Box
+                    data-phi-plugin-header-actions="true"
+                    sx={{
+                      display: 'flex',
+                      flexWrap: 'wrap',
+                      alignItems: 'center',
+                      columnGap: 1.5,
+                      rowGap: 1,
+                      maxWidth: '100%'
+                    }}
+                  >
+                    {plugin.id === 'visualization' ? (
+                      <>
+                        <VisualizationViewSwitch segment={segment} onChange={setSegment} />
+                        <Divider orientation="vertical" flexItem sx={{ my: 0.5 }} />
+                      </>
+                    ) : null}
+                    <Box
+                      sx={{
+                        display: 'flex',
+                        flexWrap: 'wrap',
+                        alignItems: 'center',
+                        columnGap: 1.5,
+                        rowGap: 1
+                      }}
+                    >
+                      {catalogAction === 'update' && onInstall ? (
+                        <IconButton
+                          aria-label={pluginCopy.updateNamed(plugin.title)}
+                          title={pluginCopy.updateNamed(plugin.title)}
+                          size="small"
+                          disabled={installBusy || busyPluginId !== null}
+                          onClick={onInstall}
                           sx={{
-                            mt: 0.25,
-                            fontFamily: 'var(--font-mono)',
-                            overflowWrap: 'anywhere'
+                            width: 34,
+                            height: 34,
+                            p: 0,
+                            display: 'grid',
+                            placeItems: 'center',
+                            flexShrink: 0,
+                            border: '1px solid',
+                            borderColor: 'divider',
+                            borderRadius: 1.5
                           }}
                         >
-                          {plugin.id} · v{plugin.version}
-                        </Typography>
-                      </Box>
+                          {installBusy ? (
+                            <CircularProgress size={18} />
+                          ) : (
+                            <GoSync size={18} aria-hidden="true" />
+                          )}
+                        </IconButton>
+                      ) : null}
                       <Stack
                         direction="row"
                         spacing={1.5}
-                        sx={{ alignItems: 'center', alignSelf: 'flex-start' }}
+                        sx={{ alignItems: 'center', flexShrink: 0 }}
                       >
-                        {plugin.id === 'visualization' ? (
-                          <>
-                            <VisualizationViewSwitch segment={segment} onChange={setSegment} />
-                            <Divider orientation="vertical" flexItem sx={{ my: 0.5 }} />
-                          </>
-                        ) : null}
-                        {catalogAction === 'update' && onInstall ? (
-                          <IconButton
-                            aria-label={pluginCopy.updateNamed(plugin.title)}
-                            title={pluginCopy.updateNamed(plugin.title)}
-                            size="small"
-                            disabled={installBusy || busyPluginId !== null}
-                            onClick={onInstall}
-                            sx={{
-                              width: 34,
-                              height: 34,
-                              p: 0,
-                              display: 'grid',
-                              placeItems: 'center',
-                              flexShrink: 0,
-                              border: '1px solid',
-                              borderColor: 'divider',
-                              borderRadius: 1.5
-                            }}
-                          >
-                            {installBusy ? (
-                              <CircularProgress size={18} />
-                            ) : (
-                              <GoSync size={18} aria-hidden="true" />
-                            )}
-                          </IconButton>
-                        ) : null}
-                        <Typography variant="body2" color="text.secondary">
+                        <Typography
+                          variant="body2"
+                          color="text.secondary"
+                          sx={{ whiteSpace: 'nowrap' }}
+                        >
                           {resourceUi.enable}
                         </Typography>
                         <Tooltip
@@ -396,25 +437,26 @@ export function PhiPluginDetail({
                             />
                           </span>
                         </Tooltip>
-                        <Button
-                          color="error"
-                          variant="text"
-                          disabled={busyPluginId !== null}
-                          startIcon={
-                            busy ? (
-                              <CircularProgress size={14} color="inherit" />
-                            ) : (
-                              <PhiIcons.action.delete size={16} />
-                            )
-                          }
-                          onClick={() => setPendingUninstall(plugin)}
-                        >
-                          {resourceUi.uninstall}
-                        </Button>
                       </Stack>
-                    </Stack>
+                      <Button
+                        color="error"
+                        variant="text"
+                        disabled={busyPluginId !== null}
+                        startIcon={
+                          busy ? (
+                            <CircularProgress size={14} color="inherit" />
+                          ) : (
+                            <PhiIcons.action.delete size={16} />
+                          )
+                        }
+                        sx={{ whiteSpace: 'nowrap', flexShrink: 0 }}
+                        onClick={() => setPendingUninstall(plugin)}
+                      >
+                        {resourceUi.uninstall}
+                      </Button>
+                    </Box>
                   </Box>
-                </Stack>
+                </Box>
                 <PluginSummary text={plugin.summary} />
               </Box>
 

@@ -1169,3 +1169,40 @@ test('plugin environment remove state does not flicker as building and detail di
   )
   assert.match(detailSource, /disabled=\{isRemovingPending\}/)
 })
+
+test('installed plugin detail header wraps actions cleanly in narrow center panes', () => {
+  const visualizationDetail = themed(
+    createElement(PhiPluginDetail, {
+      plugin: plugin({
+        id: 'visualization',
+        title: 'Visualization',
+        version: '1.3.2'
+      }),
+      busyPluginId: null,
+      error: null,
+      notice: null,
+      onClearError: () => undefined,
+      onClearNotice: () => undefined,
+      onRefresh: async () => undefined,
+      onSetEnabled: async () => true,
+      onUninstall: async () => true
+    })
+  )
+  assert.match(visualizationDetail, /data-phi-plugin-header="true"/)
+  assert.match(visualizationDetail, /data-phi-plugin-header-identity="true"/)
+  assert.match(visualizationDetail, /data-phi-plugin-header-actions="true"/)
+  assert.match(visualizationDetail, /data-phi-visualization-segment="overview"/)
+
+  const detailSource = readFileSync(
+    'src/renderer/src/features/phi-plugin/components/PhiPluginDetail.tsx',
+    'utf8'
+  )
+  const headerStart = detailSource.indexOf('data-phi-plugin-header="true"')
+  const headerEnd = detailSource.indexOf('<PluginSummary text={plugin.summary} />', headerStart)
+  assert.ok(headerStart >= 0 && headerEnd > headerStart)
+  const headerSource = detailSource.slice(headerStart, headerEnd)
+  assert.match(headerSource, /flexWrap:\s*'wrap'/)
+  assert.match(headerSource, /flex:\s*'1 1 280px'/)
+  assert.match(headerSource, /overflowWrap:\s*'break-word'/)
+  assert.doesNotMatch(headerSource, /direction=\{\{\s*xs:\s*'column',\s*md:\s*'row'\s*\}\}/)
+})
