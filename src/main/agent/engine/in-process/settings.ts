@@ -42,9 +42,21 @@ import {
 } from '../omp-internals'
 import { SEARCH_PROVIDER_CHOICES } from '../omp-web-search'
 
-import type { PhiCompactionSettings, PhiSettings, PhiWebSearchProvider } from '../types'
+import type {
+  PhiCompactionMethod,
+  PhiCompactionSettings,
+  PhiSettings,
+  PhiWebSearchProvider
+} from '../types'
+
+const CURSOR_AGENT_API = 'cursor-agent'
+const CURSOR_TEXT_COMPACTION_FALLBACK: readonly PhiCompactionMethod[] = ['handoff', 'soft']
 
 const autoCompactionBaselines = new WeakMap<Settings, PhiCompactionSettings>()
+const autoCompactionOverrideInputs = new WeakMap<
+  Settings,
+  { enabled?: boolean; thresholdPercent?: number }
+>()
 const providerIds = SEARCH_PROVIDER_CHOICES.map(({ value }) => value)
 const providerIdSet = new Set<string>(providerIds)
 
@@ -275,26 +287,52 @@ export function readAutoCompactionBaseline(settings: Settings): PhiCompactionSet
   return { ...raw, methodOrder: resolveCompactionMethodOrder(raw.methodOrder) }
 }
 
+/**
+ * Cursor's bidirectional HTTP/2 agent stream (`cursor-agent`) stalls for the full
+ * idle timeout after tool-result callbacks when `snapcompact` attaches multi-page
+ * PNG archive frames to `selectedContext.selectedImages`. Keep `cursor-agent`
+ * compaction on text-based methods instead.
+ */
+export function resolveCompactionMethodOrderForModel(
+  methodOrder: readonly PhiCompactionMethod[],
+  modelApi: string | undefined
+): PhiCompactionMethod[] {
+  if (modelApi !== CURSOR_AGENT_API) return [...methodOrder]
+  const filtered = methodOrder.filter((method) => method !== 'snapcompact')
+  if (filtered.length > 0 || methodOrder.length === 0) return filtered
+  return [...CURSOR_TEXT_COMPACTION_FALLBACK]
+}
+
 export function applyAutoCompactionOverrides(
   settings: Settings,
-  overrides: { enabled?: boolean; thresholdPercent?: number }
+  overrides: { enabled?: boolean; thresholdPercent?: number },
+  modelApi?: string
 ): void {
   let baseline = autoCompactionBaselines.get(settings)
   if (!baseline) {
     baseline = readRawCompactionSettings(settings)
     autoCompactionBaselines.set(settings, baseline)
   }
+  autoCompactionOverrideInputs.set(settings, { ...overrides })
 
-  const methodOrder =
+  const rawMethodOrder =
     overrides.enabled === true && resolveCompactionMethodOrder(baseline.methodOrder).length === 0
       ? [...DEFAULT_COMPACTION_METHOD_ORDER]
       : [...baseline.methodOrder]
+  const methodOrder = resolveCompactionMethodOrderForModel(rawMethodOrder, modelApi)
   createPhiSettings(settings).compaction.override({
     enabled: overrides.enabled ?? baseline.enabled,
     thresholdPercent: overrides.thresholdPercent ?? baseline.thresholdPercent,
     thresholdTokens: overrides.thresholdPercent === undefined ? baseline.thresholdTokens : -1,
     methodOrder
   })
+}
+
+export function syncAutoCompactionPolicyForModel(
+  settings: Settings,
+  modelApi: string | undefined
+): void {
+  applyAutoCompactionOverrides(settings, autoCompactionOverrideInputs.get(settings) ?? {}, modelApi)
 }
 
 /** Controlled RPC policy cannot silently discard desktop model-specific threshold rules. */

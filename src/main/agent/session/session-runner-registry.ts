@@ -241,6 +241,7 @@ export class SessionRunnerRegistry {
       const failedAtMs = Date.now()
       const failedAt = new Date(failedAtMs).toISOString()
       const errorText = redactedErrorMessage(recordedFailure)
+      const durationMs = runDurationMs(run, failedAtMs)
       run.outcome = 'failed'
       const terminalEvent = this.appendEvent(
         input.sessionId,
@@ -248,7 +249,7 @@ export class SessionRunnerRegistry {
           type: 'run_failed',
           runId: input.runId,
           createdAt: failedAt,
-          durationMs: runDurationMs(run, failedAtMs),
+          durationMs,
           errorMessage: errorText
         },
         {
@@ -264,7 +265,7 @@ export class SessionRunnerRegistry {
         event: 'run_failed',
         sessionId: input.sessionId,
         runId: input.runId,
-        metadata: { error: errorText }
+        metadata: this.runFailureLogMetadata(input.sessionId, errorText, durationMs)
       })
       return terminalEvent
     }
@@ -309,13 +310,14 @@ export class SessionRunnerRegistry {
     const interrupted = !run.signal.aborted && input.wasInterrupted?.() === true
     run.outcome = run.signal.aborted ? 'stopped' : interrupted ? 'interrupted' : 'failed'
     const isInterrupted = run.outcome === 'stopped' || run.outcome === 'interrupted'
+    const durationMs = runDurationMs(run, completedAtMs)
     const terminalEvent = this.appendEvent(
       input.sessionId,
       {
         type: isInterrupted ? 'run_interrupted' : 'run_failed',
         runId: input.runId,
         createdAt: completedAt,
-        durationMs: runDurationMs(run, completedAtMs),
+        durationMs,
         errorMessage: errorText,
         ...failureFields(error)
       },
@@ -332,9 +334,33 @@ export class SessionRunnerRegistry {
       event: isInterrupted ? 'run_interrupted' : 'run_failed',
       sessionId: input.sessionId,
       runId: input.runId,
-      metadata: run.outcome === 'failed' ? { error: errorText } : undefined
+      metadata:
+        run.outcome === 'failed'
+          ? this.runFailureLogMetadata(input.sessionId, errorText, durationMs)
+          : undefined
     })
     return terminalEvent
+  }
+
+  private runFailureLogMetadata(
+    sessionId: string,
+    errorText: string,
+    durationMs: number
+  ): Record<string, unknown> {
+    const manifest = findPhiSessionById(sessionId)
+    const metadata: Record<string, unknown> = { error: errorText, durationMs }
+    if (!manifest) return metadata
+    if (manifest.model) {
+      metadata.providerId = manifest.model.providerId
+      metadata.modelId = manifest.model.modelId
+    }
+    if (manifest.thinkingLevel) metadata.thinkingLevel = manifest.thinkingLevel
+    if (manifest.projectLocation) metadata.projectKind = manifest.projectLocation.kind
+    if (manifest.contextUsage) {
+      metadata.contextTokens = manifest.contextUsage.tokens
+      metadata.contextPercent = Math.round(manifest.contextUsage.percent * 10) / 10
+    }
+    return metadata
   }
 
   private clearPendingRemoteAutoPlanIfPresent(

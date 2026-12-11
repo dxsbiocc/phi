@@ -62,7 +62,8 @@ import {
   allowApprovalWaits,
   applyForeignHomeSkillsPolicy,
   disableBundledSdkPersonality,
-  disableSpeculativeCompactionDeferral
+  disableSpeculativeCompactionDeferral,
+  syncAutoCompactionPolicyForModel
 } from './settings'
 import { modelBySelector, runtimeThinkingLevel } from './runtime-context'
 import { createAgentSession, DefaultResourceLoader } from './session-factory'
@@ -550,6 +551,7 @@ export async function createPhiAgentSession(
     enableLsp: false
   })
   childSessionRef.current = result.session
+  syncAutoCompactionPolicyForModel(result.session.settings, result.session.model?.api)
   applyCustomToolConcurrency(result.session, phiCustomTools)
   installProcessOwnershipToolWrapper(
     result.session,
