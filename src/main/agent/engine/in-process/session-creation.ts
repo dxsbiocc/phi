@@ -273,9 +273,13 @@ async function createSessionBody(input: {
   }
   const readOnlyToolNames = new Set<string>()
   let registeredCustomTools: readonly PlanningCustomToolDescriptor[] = []
+  const osSandbox = noTools ? undefined : createOsSandboxRuntime({ cwd, agentDir })
+  const isOsSandboxEnabled = (): boolean =>
+    osSandbox?.available === true && getSessionPolicySnapshot(sessionId)?.permissionMode !== 'full'
   const extensionHost = createInProcessExtensionHost({
     cwd,
     agentDir,
+    osSandboxActive: isOsSandboxEnabled,
     nextActionSuggestionsEnabled: async () =>
       (await requestHost('settings.nextActionSuggestionsEnabled', {})) === true,
     planModeActive: () => parentRef.current?.session.getPlanModeState()?.enabled === true,
@@ -582,7 +586,6 @@ async function createSessionBody(input: {
     parentRef.current = result
     applyCustomToolConcurrency(result.session, customTools)
     if (!noTools) {
-      const osSandbox = createOsSandboxRuntime({ cwd, agentDir })
       installProcessOwnershipToolWrapper(
         result.session,
         { sessionId },
@@ -591,8 +594,8 @@ async function createSessionBody(input: {
           ...(managedShimController
             ? { managedShimDir: () => managedShimController.sync().shimDir }
             : {}),
-          osSandbox,
-          isOsSandboxEnabled: () => getSessionPolicySnapshot(sessionId)?.permissionMode !== 'full'
+          ...(osSandbox ? { osSandbox } : {}),
+          isOsSandboxEnabled
         }
       )
     }

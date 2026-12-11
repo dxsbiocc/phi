@@ -40,6 +40,7 @@ export interface InProcessExtensionHostOptions {
   agentRuns?: AgentRunRegistry
   environmentBinding?: () => PhiExtensionEnvironmentBinding | undefined
   hostEnvironment?: () => Readonly<Record<string, string | undefined>>
+  osSandboxActive?: () => boolean
 }
 
 /** Adapts worker-owned live state to the uploadable extension package contract. */
@@ -76,6 +77,7 @@ export function createInProcessExtensionHost(
           ? { extraAllowedWriteRoots: options.extraAllowedWriteRoots }
           : {}),
         ...(request.outsideProject ? { outsideProject: request.outsideProject } : {}),
+        ...(options.osSandboxActive ? { osSandboxActive: options.osSandboxActive() } : {}),
         homeDir
       })
       const call: ToolPolicyCall = {

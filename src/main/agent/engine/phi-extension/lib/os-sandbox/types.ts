@@ -21,11 +21,24 @@ export interface WrappedSandboxCommand {
   readonly cleanup?: () => void
 }
 
+export interface OsSandboxWrapOptions {
+  /** Additional canonical paths allowed for write during this single invocation only. */
+  readonly extraWritableRoots?: readonly string[]
+  /** When true, bypasses OS sandbox wrapping for this single invocation only. */
+  readonly bypass?: boolean
+}
+
 export interface OsSandboxRuntime {
   readonly backend: OsSandboxBackendKind
   readonly available: boolean
   readonly reason?: string
   readonly policy: OsSandboxPolicy
-  wrapBashCommand: (command: string) => WrappedSandboxCommand | undefined
-  wrapPowershellCommand?: (command: string) => WrappedSandboxCommand | undefined
+  wrapBashCommand: (
+    command: string,
+    options?: OsSandboxWrapOptions
+  ) => WrappedSandboxCommand | undefined
+  wrapPowershellCommand?: (
+    command: string,
+    options?: OsSandboxWrapOptions
+  ) => WrappedSandboxCommand | undefined
 }

@@ -24,6 +24,8 @@ import {
 
 export interface RiskClassifierOptions extends TrustZoneContext {
   readonly outsideProject?: string
+  /** True when an OS-level sandbox actively enforces the filesystem boundary for this session. */
+  readonly osSandboxActive?: boolean
 }
 
 const READ_ONLY_FILE_TOOLS = new Set([

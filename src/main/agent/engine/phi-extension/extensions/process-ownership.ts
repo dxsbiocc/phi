@@ -3,7 +3,11 @@ import type { ExtensionFactory } from '@oh-my-pi/pi-coding-agent'
 import type { PhiExtensionHost } from '../host'
 import { isRecord } from '../lib/common'
 import { rewriteBoundBashInput, type EnvironmentBinding } from '../lib/environment'
-import { appendSandboxDenialHint, type OsSandboxRuntime } from '../lib/os-sandbox'
+import {
+  appendSandboxDenialHint,
+  type OsSandboxRuntime,
+  type OsSandboxWrapOptions
+} from '../lib/os-sandbox'
 import {
   PHI_OWNER_AGENT_RUN_ENV,
   PHI_OWNER_SESSION_ENV,
@@ -50,6 +54,11 @@ export interface ProcessOwnershipExtensionOptions {
    * Optional live gate (for example disabling OS sandbox wrapping in `full` permission mode).
    */
   isOsSandboxEnabled?: () => boolean
+  /**
+   * Optional one-shot per-call override (for example user-approved write to a
+   * specific external path or single-call bypass), consumed once per `toolCallId`.
+   */
+  consumeSandboxOverride?: (toolCallId: string) => OsSandboxWrapOptions | undefined
 }
 
 export interface ProcessOwnershipToolSession {
@@ -843,6 +852,7 @@ function resolveExecutionTarget(tool: unknown): ExecutionAwareTool | undefined {
  */
 function applyOsSandboxToShellExecution(
   toolName: OwnershipToolName,
+  toolCallId: string,
   executionArgs: unknown,
   options?: ProcessOwnershipExtensionOptions
 ): { args: unknown; sandboxApplied: boolean } {
@@ -857,10 +867,11 @@ function applyOsSandboxToShellExecution(
   ) {
     return { args: executionArgs, sandboxApplied: false }
   }
+  const wrapOptions = options?.consumeSandboxOverride?.(toolCallId)
   const wrapped =
     toolName === 'powershell'
-      ? osSandbox.wrapPowershellCommand?.(executionArgs.command)
-      : osSandbox.wrapBashCommand(executionArgs.command)
+      ? osSandbox.wrapPowershellCommand?.(executionArgs.command, wrapOptions)
+      : osSandbox.wrapBashCommand(executionArgs.command, wrapOptions)
   if (!wrapped) return { args: executionArgs, sandboxApplied: false }
   return { args: { ...executionArgs, command: wrapped.command }, sandboxApplied: true }
 }
@@ -894,7 +905,12 @@ export function installProcessOwnershipToolWrapper(
     const originalExecute = target.execute.bind(target)
     target.execute = (toolCallId, args, signal, onUpdate, context) => {
       const rewritten = rewriteToolInputForExecution(toolName, args, state.owner, state.options)
-      const sandboxed = applyOsSandboxToShellExecution(toolName, rewritten ?? args, state.options)
+      const sandboxed = applyOsSandboxToShellExecution(
+        toolName,
+        toolCallId,
+        rewritten ?? args,
+        state.options
+      )
       const result = originalExecute(toolCallId, sandboxed.args, signal, onUpdate, context)
       return sandboxed.sandboxApplied ? attachSandboxDenialDiagnostics(result) : result
     }

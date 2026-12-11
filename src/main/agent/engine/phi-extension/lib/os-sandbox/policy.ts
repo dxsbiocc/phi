@@ -73,3 +73,17 @@ export function buildOsSandboxPolicy(
     allowNetwork: options?.allowNetwork ?? true
   }
 }
+
+/**
+ * Returns a one-shot policy copy with additional canonical `writableRoots`.
+ * Sensitive read/write denials remain intact and always take precedence.
+ */
+export function extendOsSandboxPolicyWritableRoots(
+  base: OsSandboxPolicy,
+  extraRoots: readonly string[]
+): OsSandboxPolicy {
+  if (extraRoots.length === 0) return base
+  const writableRoots = dedupeCanonicalPaths([...base.writableRoots, ...extraRoots])
+  if (writableRoots.length === base.writableRoots.length) return base
+  return { ...base, writableRoots }
+}

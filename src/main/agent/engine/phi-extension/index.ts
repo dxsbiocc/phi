@@ -84,7 +84,8 @@ export {
   type OsSandboxBackendKind,
   type OsSandboxPolicy,
   type OsSandboxProbeResult,
-  type OsSandboxRuntime
+  type OsSandboxRuntime,
+  type OsSandboxWrapOptions
 } from './lib/os-sandbox'
 export {
   PHI_OWNER_AGENT_RUN_ENV,

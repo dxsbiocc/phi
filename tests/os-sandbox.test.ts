@@ -407,3 +407,68 @@ describe('Windows zero-WSL2 Job Object backend (Phase 3a)', () => {
     }
   })
 })
+
+describe('Phase 4 one-shot scoped override and bypass', () => {
+  test('supports one-shot extraWritableRoots and bypass without polluting session defaults', async () => {
+    const tmp = realpathSync(mkdtempSync(join(tmpdir(), 'phi-sb-p4-')))
+    const projectDir = join(tmp, 'project')
+    const exportDir = join(tmp, 'lab-export')
+    const sharedRef = join(tmp, 'shared-ref')
+    try {
+      spawnSync('/bin/mkdir', ['-p', projectDir, exportDir, sharedRef])
+      const runtime = createOsSandboxRuntime(
+        { cwd: projectDir, sharedRoots: [sharedRef] },
+        { probeOverride: { backend: 'seatbelt', available: true } }
+      )
+
+      // 1. Default call does NOT allow exportDir
+      const defaultWrap = runtime.wrapBashCommand('echo a')!
+      assert.equal(defaultWrap.command.includes(exportDir), false)
+
+      // 2. One-shot extraWritableRoots allows exportDir, while deniedWriteRoots stays denied
+      const scopedWrap = runtime.wrapBashCommand('echo a', {
+        extraWritableRoots: [exportDir, sharedRef]
+      })!
+      assert.ok(scopedWrap.command.includes(exportDir))
+      const denyWriteIdx = scopedWrap.command.indexOf('(deny file-write*')
+      assert.ok(denyWriteIdx > 0)
+      assert.ok(scopedWrap.command.slice(denyWriteIdx).includes(sharedRef))
+
+      // 3. Subsequent default call remains clean (no session-level persistence)
+      const afterWrap = runtime.wrapBashCommand('echo a')!
+      assert.equal(afterWrap.command.includes(exportDir), false)
+
+      // 4. One-shot bypass via consumeSandboxOverride(toolCallId)
+      const pendingOverrides = new Map<string, { bypass?: boolean }>([
+        ['call-bypass', { bypass: true }]
+      ])
+      const seen: string[] = []
+      const fakeBash = {
+        name: 'bash',
+        execute: async (_id: string, args: { command: string }) => {
+          seen.push(args.command)
+          return { content: [{ type: 'text', text: 'ok' }] }
+        }
+      }
+      installProcessOwnershipToolWrapper(
+        { getToolByName: (name) => (name === 'bash' ? fakeBash : undefined) },
+        { sessionId: 'sess-p4' },
+        {
+          osSandbox: runtime,
+          consumeSandboxOverride: (id) => {
+            const val = pendingOverrides.get(id)
+            pendingOverrides.delete(id)
+            return val
+          }
+        }
+      )
+
+      await fakeBash.execute('call-bypass', { command: 'echo once' })
+      await fakeBash.execute('call-normal', { command: 'echo twice' })
+      assert.equal(seen[0]?.includes('/usr/bin/sandbox-exec'), false)
+      assert.ok(seen[1]?.includes('/usr/bin/sandbox-exec'))
+    } finally {
+      rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+})

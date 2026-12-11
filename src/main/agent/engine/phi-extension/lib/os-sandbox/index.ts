@@ -1,12 +1,21 @@
 import type { TrustZoneContext } from '../trust-zones'
 import { compileBwrapCommandPrefix, probeBwrap, wrapBwrapCommand } from './bwrap'
-import { buildOsSandboxPolicy, type BuildOsSandboxPolicyOptions } from './policy'
+import {
+  buildOsSandboxPolicy,
+  extendOsSandboxPolicyWritableRoots,
+  type BuildOsSandboxPolicyOptions
+} from './policy'
 import { compileSeatbeltProfile, probeSeatbelt, wrapSeatbeltCommand } from './seatbelt'
-import type { OsSandboxProbeResult, OsSandboxRuntime } from './types'
+import type {
+  OsSandboxPolicy,
+  OsSandboxProbeResult,
+  OsSandboxRuntime,
+  OsSandboxWrapOptions
+} from './types'
 import { probeWindowsSandbox, wrapWindowsCommand } from './windows'
 
 export * from './types'
-export { buildOsSandboxPolicy } from './policy'
+export { buildOsSandboxPolicy, extendOsSandboxPolicyWritableRoots } from './policy'
 export {
   buildBwrapArgs,
   compileBwrapCommandPrefix,
@@ -73,6 +82,73 @@ export interface CreateOsSandboxRuntimeOptions extends BuildOsSandboxPolicyOptio
   readonly probeOverride?: OsSandboxProbeResult
 }
 
+function resolveEffectivePolicy(
+  base: OsSandboxPolicy,
+  wrapOptions?: OsSandboxWrapOptions
+): OsSandboxPolicy {
+  return wrapOptions?.extraWritableRoots?.length
+    ? extendOsSandboxPolicyWritableRoots(base, wrapOptions.extraWritableRoots)
+    : base
+}
+
+function createSeatbeltRuntime(policy: OsSandboxPolicy): OsSandboxRuntime {
+  const compiledProfile = compileSeatbeltProfile(policy)
+  return {
+    backend: 'seatbelt',
+    available: true,
+    policy,
+    wrapBashCommand: (command, wrapOptions) => {
+      if (wrapOptions?.bypass) return undefined
+      const profile = wrapOptions?.extraWritableRoots?.length
+        ? compileSeatbeltProfile(resolveEffectivePolicy(policy, wrapOptions))
+        : compiledProfile
+      return wrapSeatbeltCommand(command, profile)
+    }
+  }
+}
+
+function createBwrapRuntime(policy: OsSandboxPolicy): OsSandboxRuntime {
+  const compiledPrefix = compileBwrapCommandPrefix(policy)
+  return {
+    backend: 'bwrap',
+    available: true,
+    policy,
+    wrapBashCommand: (command, wrapOptions) => {
+      if (wrapOptions?.bypass) return undefined
+      const prefix = wrapOptions?.extraWritableRoots?.length
+        ? compileBwrapCommandPrefix(resolveEffectivePolicy(policy, wrapOptions))
+        : compiledPrefix
+      return wrapBwrapCommand(command, prefix)
+    }
+  }
+}
+
+function createWindowsRuntime(policy: OsSandboxPolicy, helperPath: string): OsSandboxRuntime {
+  return {
+    backend: 'win-restricted',
+    available: true,
+    policy,
+    wrapBashCommand: (command, wrapOptions) =>
+      wrapOptions?.bypass
+        ? undefined
+        : wrapWindowsCommand(
+            command,
+            'bash',
+            helperPath,
+            resolveEffectivePolicy(policy, wrapOptions)
+          ),
+    wrapPowershellCommand: (command, wrapOptions) =>
+      wrapOptions?.bypass
+        ? undefined
+        : wrapWindowsCommand(
+            command,
+            'powershell',
+            helperPath,
+            resolveEffectivePolicy(policy, wrapOptions)
+          )
+  }
+}
+
 /**
  * Creates a session-scoped `OsSandboxRuntime` with pre-compiled policy rules so
  * per-command wrapping is O(1) with zero redundant filesystem/profile work.
@@ -99,35 +175,10 @@ export function createOsSandboxRuntime(
     }
   }
 
-  if (probe.backend === 'seatbelt') {
-    const compiledProfile = compileSeatbeltProfile(policy)
-    return {
-      backend: 'seatbelt',
-      available: true,
-      policy,
-      wrapBashCommand: (command: string) => wrapSeatbeltCommand(command, compiledProfile)
-    }
-  }
-
-  if (probe.backend === 'bwrap') {
-    const compiledPrefix = compileBwrapCommandPrefix(policy)
-    return {
-      backend: 'bwrap',
-      available: true,
-      policy,
-      wrapBashCommand: (command: string) => wrapBwrapCommand(command, compiledPrefix)
-    }
-  }
-
+  if (probe.backend === 'seatbelt') return createSeatbeltRuntime(policy)
+  if (probe.backend === 'bwrap') return createBwrapRuntime(policy)
   if (probe.backend === 'win-restricted' && helperPath) {
-    return {
-      backend: 'win-restricted',
-      available: true,
-      policy,
-      wrapBashCommand: (command: string) => wrapWindowsCommand(command, 'bash', helperPath, policy),
-      wrapPowershellCommand: (command: string) =>
-        wrapWindowsCommand(command, 'powershell', helperPath, policy)
-    }
+    return createWindowsRuntime(policy, helperPath)
   }
 
   return {
