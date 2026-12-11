@@ -295,7 +295,6 @@ function registerPackageInstallIpc(context: PackagesIpcContext): void {
           const installedBefore = new Set(
             listRegistryPackages({ agentDir: AGENT_DIR }).map((item) => `${item.type}:${item.id}`)
           )
-          await prepareContentPackageInstall(registry, request, officialContentSourceOptions())
           const plan = planRegistryInstall(
             registry,
             { type, id, ...(version ? { version } : {}) },

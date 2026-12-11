@@ -255,6 +255,8 @@ export function usePhiPlugins(): PhiPluginsState {
     if (clearFeedback) {
       setError(null)
       setNotice(null)
+      setPluginErrors(EMPTY_FEEDBACK_BY_ID)
+      setPluginNotices(EMPTY_FEEDBACK_BY_ID)
     }
     if (!force && readRef.current) return readRef.current.promise
     const request = ++requestRef.current

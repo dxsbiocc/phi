@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, parse } from 'node:path'
 import test from 'node:test'
 
 import {
@@ -325,7 +325,8 @@ test('P0 #2: OMP mutating built-ins and arbitrary unknown tools fail closed in a
 
 test('P0 #2: ast_edit targeting outside-project paths fails closed in auto/full policy and projectToolBoundaryDecision', () => {
   const projectDir = makeTempDir('phi-p0-2-ast-project-')
-  const outsideDir = makeTempDir('phi-p0-2-ast-outside-')
+  // Use a non-ephemeral outside path (outside tmpdir) so projectToolBoundaryDecision treats it as non-approvable.
+  const outsideDir = join(parse(projectDir).root, 'phi-p0-2-ast-outside')
   const outsideFile = join(outsideDir, 'secret.ts')
 
   // decideToolPolicy: ast_edit outside project in auto (even with read-only grant) -> ask

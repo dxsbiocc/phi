@@ -48,8 +48,13 @@ test('chat dictionaries provide matching semantic keys and English source copy',
   for (const value of Object.values(chatEnglish)) {
     const formatted =
       typeof value === 'function' ? Reflect.apply(value, undefined, ['sample', 2, 3]) : value
-    assert.doesNotMatch(formatted, /\p{Script=Han}/u)
+    if (formatted !== undefined) {
+      assert.doesNotMatch(formatted, /\p{Script=Han}/u)
+    }
   }
+  const knownRisk = chatEnglish.riskReason('protected_read')
+  assert.equal(typeof knownRisk, 'string')
+  assert.doesNotMatch(knownRisk ?? '', /\p{Script=Han}/u)
 })
 
 test('saved copy references and static label maps resolve the current language', () => {

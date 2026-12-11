@@ -11,7 +11,7 @@ import {
   writeFileSync
 } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, parse } from 'node:path'
 import { execFileSync } from 'node:child_process'
 
 import { isIsolatedAuditComputeAgent, isSystemReadOnlyPlanAgent } from '../src/shared/planRunTypes'
@@ -369,7 +369,7 @@ test('projectToolBoundaryDecision + auditScratchBlockReason allow scratchDir wri
   const agentDir = mkdtempSync(join(tmpdir(), 'phi-audit-pb-agent-'))
   const sharedRoDir = mkdtempSync(join(tmpdir(), 'phi-audit-pb-ro-'))
   const scratchDir = createAuditScratchDir(`pb-${Date.now()}`)
-  const unrelatedDir = mkdtempSync(join(tmpdir(), 'phi-audit-pb-other-'))
+  const unrelatedDir = join(parse(projectDir).root, 'phi-audit-pb-other')
   try {
     const verifyScript = join(scratchDir, 'verify.py')
     const outFile = join(scratchDir, 'out.json')

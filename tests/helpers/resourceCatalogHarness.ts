@@ -145,7 +145,10 @@ export function hookHarness<State>(
       if (specifier.endsWith('/catalogSelection')) return { retainSelectedCatalogId }
       if (specifier.endsWith('/pluginCopy')) return { pluginCopy }
       if (specifier.endsWith('/useBackgroundJobsData')) {
-        return { refreshBackgroundJobs: async () => undefined }
+        return {
+          refreshBackgroundJobs: async () => undefined,
+          useActivePluginInstalls: () => new Map()
+        }
       }
       if (specifier === '../lib/phiPlugins') return phiPluginsLib
       throw new Error(`Unexpected runtime import: ${specifier}`)
