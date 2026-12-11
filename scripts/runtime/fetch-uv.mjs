@@ -121,6 +121,61 @@ function downloadFile(urls, expectedSha256, destPath) {
   throw new Error(`fetch-uv: failed to download from all mirrors:\n${errors.join('\n')}`)
 }
 
+function errorDetail(error) {
+  if (typeof error !== 'object' || error === null) return String(error)
+  const stderr = 'stderr' in error ? error.stderr : ''
+  const stderrText = Buffer.isBuffer(stderr)
+    ? stderr.toString('utf8').trim()
+    : typeof stderr === 'string'
+      ? stderr.trim()
+      : ''
+  if (stderrText) return stderrText
+  return error instanceof Error ? error.message : String(error)
+}
+
+function extractZipArchive(archivePath, unpackDir) {
+  const escapedArchive = archivePath.replace(/'/g, "''")
+  const escapedDest = unpackDir.replace(/'/g, "''")
+  const attempts = [
+    ['unzip', ['-qo', archivePath, '-d', unpackDir]],
+    // Windows ships bsdtar (tar.exe), which extracts zip archives directly; GNU tar on Linux does not.
+    ['tar', ['-xf', archivePath, '-C', unpackDir]]
+  ]
+  if (process.platform === 'win32') {
+    attempts.push(
+      [
+        'pwsh',
+        [
+          '-NoProfile',
+          '-Command',
+          `$ErrorActionPreference = 'Stop'; Expand-Archive -LiteralPath '${escapedArchive}' -DestinationPath '${escapedDest}' -Force`
+        ]
+      ],
+      [
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-Command',
+          `$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::ExtractToDirectory('${escapedArchive}', '${escapedDest}')`
+        ]
+      ]
+    )
+  }
+
+  const errors = []
+  for (const [command, args] of attempts) {
+    rmSync(unpackDir, { recursive: true, force: true })
+    mkdirSync(unpackDir, { recursive: true })
+    try {
+      execFileSync(command, args, { stdio: ['ignore', 'ignore', 'pipe'] })
+      return
+    } catch (error) {
+      errors.push(`${command}: ${errorDetail(error)}`)
+    }
+  }
+  throw new Error(`fetch-uv: failed to extract ${archivePath}:\n${errors.join('\n')}`)
+}
+
 function extractArchive(archivePath, unpackDir) {
   mkdirSync(unpackDir, { recursive: true })
   if (archivePath.endsWith('.tar.gz')) {
@@ -128,19 +183,7 @@ function extractArchive(archivePath, unpackDir) {
     return
   }
   if (archivePath.endsWith('.zip')) {
-    if (process.platform === 'win32') {
-      execFileSync(
-        'powershell.exe',
-        [
-          '-NoProfile',
-          '-Command',
-          `Expand-Archive -LiteralPath '${archivePath.replace(/'/g, "''")}' -DestinationPath '${unpackDir.replace(/'/g, "''")}' -Force`
-        ],
-        { stdio: 'inherit' }
-      )
-    } else {
-      execFileSync('unzip', ['-qo', archivePath, '-d', unpackDir], { stdio: 'inherit' })
-    }
+    extractZipArchive(archivePath, unpackDir)
     return
   }
   throw new Error(`fetch-uv: unsupported archive format: ${archivePath}`)
