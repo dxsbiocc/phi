@@ -1618,6 +1618,17 @@ function App(): React.JSX.Element {
     void onSelectSession(path)
   }
 
+  useEffect(() => {
+    const subscribe = rendererApi.onFocusSessionFromNotification
+    if (!subscribe) return
+    return subscribe((payload) => {
+      if (!payload?.sessionPath) return
+      navigateToView('chat')
+      setIsSettingsOpen(false)
+      void onSelectSession(payload.sessionPath)
+    })
+  }, [navigateToView, onSelectSession, rendererApi, setIsSettingsOpen])
+
   const openSettings = useCallback(
     (category?: SettingsCategory): void => {
       if (category) {

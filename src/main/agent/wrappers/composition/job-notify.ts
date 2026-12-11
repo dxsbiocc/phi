@@ -24,6 +24,11 @@ export interface WrapperRunNotifyDeps {
   sendToWindow: (payload: Record<string, unknown>) => void
   isAppFocused: () => boolean
   showOsNotification: (notification: { title: string; body: string }) => void
+  /** Optional custom OS notification handler for finished background wrapper runs. */
+  notifyOsFinished?: (
+    event: WrapperRunFinishedEvent,
+    origin: { phiSessionId: string; cwd: string } | undefined
+  ) => void
   getUiLanguage?: () => UiLanguage
   /**
    * Called when the conversation that started the run is known, so it can decide to
@@ -62,6 +67,15 @@ export function deliverWrapperRunFinished(
     } catch {
       // Waking the agent is an extra; never let it get in the way of telling the user.
     }
+  }
+
+  if (deps.notifyOsFinished) {
+    try {
+      deps.notifyOsFinished(event, origin)
+    } catch {
+      // Notifications are best-effort (unsupported platform, permission denied).
+    }
+    return
   }
 
   // A user who just cancelled a run knows it ended; only unexpected endings pop up.

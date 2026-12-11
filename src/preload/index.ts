@@ -1253,6 +1253,9 @@ type RendererAuthApi = PreloadApiBase & {
   onAnalysisNotebookFileChanged: (cb: (change: AnalysisNotebookFileChange) => void) => Unsubscribe
   onWrapperRunsChanged: (cb: (change: { runId: string }) => void) => Unsubscribe
   onSessionChanged: (cb: (session: CurrentSession) => void) => Unsubscribe
+  onFocusSessionFromNotification: (
+    cb: (payload: { sessionId: string; sessionPath: string }) => void
+  ) => Unsubscribe
   onToolApprovalRequest: (cb: (event: ToolApprovalRequest) => void) => Unsubscribe
   onToolApprovalCancelled: (cb: (requestId?: string) => void) => Unsubscribe
   respondToolApproval: (
@@ -2202,6 +2205,19 @@ const api: RendererAuthApi = {
 
     return () => {
       ipcRenderer.removeListener(IPC.sessions.changed, handler)
+    }
+  },
+  onFocusSessionFromNotification: (
+    cb: (payload: { sessionId: string; sessionPath: string }) => void
+  ): Unsubscribe => {
+    const handler = (_: unknown, payload: { sessionId: string; sessionPath: string }): void => {
+      cb(payload)
+    }
+
+    ipcRenderer.on(IPC.sessions.focusFromNotification, handler)
+
+    return () => {
+      ipcRenderer.removeListener(IPC.sessions.focusFromNotification, handler)
     }
   },
   onToolApprovalRequest: (cb: (event: ToolApprovalRequest) => void): Unsubscribe => {

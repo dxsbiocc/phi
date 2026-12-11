@@ -1401,6 +1401,9 @@ declare global {
           workMode: PreloadWorkMode
         }) => void
       ) => () => void
+      onFocusSessionFromNotification: (
+        cb: (payload: { sessionId: string; sessionPath: string }) => void
+      ) => () => void
       onToolApprovalRequest: (cb: (event: PreloadToolApprovalRequest) => void) => () => void
       onToolApprovalCancelled: (cb: (requestId?: string) => void) => () => void
       respondToolApproval: (

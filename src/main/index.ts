@@ -361,6 +361,10 @@ import { createLocalFileAccessControl } from './local-file-access-control'
 import { createLocalFileIcons } from './local-file-icons'
 import { createLocalFilePreviews } from './local-file-previews'
 import {
+  createDesktopNotificationController,
+  type DesktopNotificationPayload
+} from './desktop-notifications'
+import {
   collectSessionTitleContext,
   hasSessionTitleTopic,
   SessionTitleGenerator
@@ -831,15 +835,31 @@ const backgroundAgentApprovals = new BackgroundAgentApprovalTracker({
   resolveRunOrigin: resolveBackgroundAgentRunOrigin,
   appendEvent: appendSessionEvent,
   updateManifest: updateSessionManifest,
-  onEvent: (sessionId, event) =>
-    sendRunEventToWindow({ source: 'phi', ...event, phiSessionId: sessionId }),
+  onEvent: (sessionId, event) => {
+    sendRunEventToWindow({ source: 'phi', ...event, phiSessionId: sessionId })
+    desktopNotifications.notifySessionEvent(sessionId, event)
+  },
   onChange: notifySessionChanged
 })
 const runnerRegistry = new SessionRunnerRegistry({
-  onSessionEvent: broadcastSessionTimelineEvent,
+  onSessionEvent: (sessionId, event) => {
+    broadcastSessionTimelineEvent(sessionId, event)
+    desktopNotifications.notifySessionEvent(sessionId, event)
+  },
   onRunSettled: (sessionId) => {
     backgroundAgentApprovals.afterParentRunSettled(sessionId)
   }
+})
+const desktopNotifications = createDesktopNotificationController({
+  isAppFocused: () => BrowserWindow.getFocusedWindow() !== null,
+  getUiLanguage: () => readAppSettings().uiLanguage,
+  findSession: (sessionId) => findPhiSessionById(sessionId),
+  getProjectName: (projectId) => getProject(projectId)?.name,
+  isSessionRunning: (sessionId) => runnerRegistry.getActiveRun(sessionId) !== null,
+  hasPendingApproval: (sessionId) => backgroundAgentApprovals.hasPending(sessionId),
+  hasPendingWakeup: (sessionId) => continuationScheduler.hasPendingForSession(sessionId),
+  hasUnfinishedPlan: (sessionId) => activePlanContinuationGate.hasUnfinishedPlan(sessionId),
+  showOsNotification: (notification) => showRunNotification(notification)
 })
 const detachedHostRuns = createDetachedHostRunResolver({
   findActivePromptRunByRuntimeSessionId,
@@ -1812,15 +1832,50 @@ function sendRunEventToWindow(payload: Record<string, unknown>): void {
   })
 }
 
-function showRunNotification({ title, body }: { title: string; body: string }): void {
+const MAX_RETAINED_DESKTOP_NOTIFICATIONS = 32
+const activeDesktopNotifications = new Set<Notification>()
+
+function showRunNotification({ title, body, sessionId }: DesktopNotificationPayload): void {
   if (!Notification.isSupported()) return
   const notification = new Notification({ title, body })
+  activeDesktopNotifications.add(notification)
+  if (activeDesktopNotifications.size > MAX_RETAINED_DESKTOP_NOTIFICATIONS) {
+    const oldest = activeDesktopNotifications.values().next().value
+    if (oldest) activeDesktopNotifications.delete(oldest)
+  }
+  const release = (): void => {
+    activeDesktopNotifications.delete(notification)
+  }
+  notification.on('close', release)
+  notification.on('failed', release)
   notification.on('click', () => {
-    const window = getActiveWindow()
+    release()
+    let window = getActiveWindow()
+    let created = false
+    if (!window) {
+      createWindow()
+      window = getActiveWindow()
+      created = true
+    }
     if (!window) return
-    if (window.isMinimized()) window.restore()
-    window.show()
-    window.focus()
+    const targetWindow = window
+    if (targetWindow.isMinimized()) targetWindow.restore()
+    targetWindow.show()
+    targetWindow.focus()
+    if (!sessionId) return
+    const payload = {
+      sessionId,
+      sessionPath: phiOnlySessionPath(sessionId)
+    }
+    if (created || targetWindow.webContents.isLoading()) {
+      targetWindow.webContents.once('did-finish-load', () => {
+        if (!targetWindow.isDestroyed()) {
+          sendToWindow(targetWindow, IPC.sessions.focusFromNotification, payload)
+        }
+      })
+      return
+    }
+    sendToWindow(targetWindow, IPC.sessions.focusFromNotification, payload)
   })
   notification.show()
 }
@@ -1837,6 +1892,7 @@ wrapperJobs.onFinish((run, status) => {
     isAppFocused: () => BrowserWindow.getFocusedWindow() !== null,
     continueConversation: liveOrigin ? continueConversationAfterWrapperRun : async () => undefined,
     showOsNotification: showRunNotification,
+    notifyOsFinished: desktopNotifications.notifyBackgroundWrapperFinished,
     getUiLanguage: () => readAppSettings().uiLanguage
   })
 })
@@ -1851,6 +1907,7 @@ for (const [method, handler] of Object.entries(
     isAppFocused: () => BrowserWindow.getFocusedWindow() !== null,
     continueConversation: continueConversationAfterAgentRun,
     showOsNotification: showRunNotification,
+    notifyOsFinished: desktopNotifications.notifyBackgroundAgentFinished,
     getUiLanguage: () => readAppSettings().uiLanguage,
     redact: redactSensitiveText,
     persistStepOutput: (phiSessionId, toolCallId, stepId, output) =>

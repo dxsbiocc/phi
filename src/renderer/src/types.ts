@@ -837,6 +837,9 @@ export interface RendererApi
   onAnalysisNotebookFileChanged: (cb: (change: AnalysisNotebookFileChange) => void) => () => void
   stopGeneration: () => Promise<void>
   onSessionChanged: (cb: (session: CurrentSession) => void) => () => void
+  onFocusSessionFromNotification?: (
+    cb: (payload: { sessionId: string; sessionPath: string }) => void
+  ) => () => void
   onToolApprovalRequest: (cb: (event: ToolApprovalRequest) => void) => () => void
   onToolApprovalCancelled: (cb: (requestId?: string) => void) => () => void
   respondToolApproval: (

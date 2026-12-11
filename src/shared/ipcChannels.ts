@@ -306,6 +306,7 @@ export const IPC = {
     current: 'sessions:current',
     delete: 'sessions:delete',
     export: 'sessions:export',
+    focusFromNotification: 'sessions:focusFromNotification',
     fork: 'sessions:fork',
     generateTitle: 'sessions:generateTitle',
     homeActivity: 'sessions:homeActivity',
