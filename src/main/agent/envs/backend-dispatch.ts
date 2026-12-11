@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import type { EnvSetupState } from '../../../shared/envSetupTypes'
+import { broadcastEnvSetupState } from './env-setup-events'
 import { ensurePhiREnvironment, type EnsurePhiRResult, type PhiRLock } from './phi-r'
 import type { PhiPlatform } from './platform'
 import { ensureUvEnvironment, type EnsureUvResult } from './uv'
@@ -75,6 +76,8 @@ export interface EnsureModernBackendOptions {
   indexUrl?: string
   uvExecutable?: string
   fetch?: typeof globalThis.fetch
+  /** Broadcast state updates to renderer top-bar indicator. Defaults to true. */
+  broadcastTopBar?: boolean
   onSetupState?: (state: EnvSetupState) => void
 }
 
@@ -85,7 +88,11 @@ export async function ensureModernBackendEnvironment(
   options: EnsureModernBackendOptions
 ): Promise<EnsureModernBackendResult> {
   const resolution = detectEnvironmentBackend(options.specDir, options.platform)
-  const publish = options.onSetupState ?? (() => undefined)
+  const shouldBroadcast = options.broadcastTopBar !== false
+  const publish = (state: EnvSetupState): void => {
+    if (shouldBroadcast) broadcastEnvSetupState(state)
+    options.onSetupState?.(state)
+  }
 
   if (resolution.backend === 'unavailable') {
     const alt = resolution.record.alternative
@@ -101,6 +108,13 @@ export async function ensureModernBackendEnvironment(
   }
 
   const runtime = resolution.backend === 'phi-r' ? 'r' : 'python'
+  publish({
+    stage: 'preparing',
+    envName: options.envName,
+    runtime,
+    percent: 0,
+    message: `Preparing ${runtime === 'r' ? 'R' : 'Python'} environment ${options.envName}`
+  })
 
   try {
     if (resolution.backend === 'uv') {

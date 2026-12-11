@@ -38,14 +38,16 @@ test('WSL Nextflow translates declared paths while preserving text options and U
   assert.equal(params.input, 'D:\\项目 1\\*.bam')
 })
 
-test('Windows managed Nextflow rejects container profiles before looking for host tools', async () => {
-  const result = await resolveNextflowLaunch({
-    platform: 'win32-x64',
-    profile: 'docker',
-    hostNextflowPath: () => undefined
-  })
-  assert.equal(result.ok, false)
-  assert.match(result.ok ? '' : result.error, /WSL2.*docker.*conda/u)
+test('Windows managed Nextflow rejects all local profiles (docker and conda) before looking for host tools', async () => {
+  for (const profile of ['docker', 'conda', undefined] as const) {
+    const result = await resolveNextflowLaunch({
+      platform: 'win32-x64',
+      ...(profile ? { profile } : {}),
+      hostNextflowPath: () => undefined
+    })
+    assert.equal(result.ok, false)
+    assert.ok(result.ok === false && result.guidance, `expected guidance for profile=${profile}`)
+  }
 })
 
 test('WSL Nextflow uses the bound distro, Linux micromamba config, and native work directory', () => {

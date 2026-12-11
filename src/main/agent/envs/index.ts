@@ -160,3 +160,23 @@ export type {
   RunOptions,
   RunResult
 } from './execution'
+
+export {
+  detectEnvironmentBackend,
+  ensureModernBackendEnvironment,
+  type EnsureModernBackendOptions,
+  type EnsureModernBackendResult,
+  type EnvironmentBackendResolution,
+  type PlatformUnavailableRecord
+} from './backend-dispatch'
+export { broadcastEnvSetupState } from './env-setup-events'
+export {
+  DEFAULT_MICROMAMBA_VERSION,
+  cachedMicromambaPath,
+  defaultMicromambaUrls,
+  ensureMicromambaPath,
+  type EnsureMicromambaOptions,
+  type MicromambaArtifactSpec
+} from './micromamba-fetch'
+export { ensurePhiREnvironment, type EnsurePhiRResult, type PhiRLock } from './phi-r'
+export { ensureUvEnvironment, type EnsureUvResult } from './uv'

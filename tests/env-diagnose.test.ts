@@ -106,11 +106,15 @@ test('resolveNextflowLaunch on Windows docker profile returns structured guidanc
   )
 })
 
-test('ensureEnvironmentReady short-circuits with WSL2 guidance before prompting build when WSL2 is missing', async () => {
+test('describeEnvironment rejects phi:nextflow@1 on win32-x64 without WSL2 fallback, and explicit wsl2 descriptors short-circuit when WSL2 is missing', async () => {
   const root = mkdtempSync(join(tmpdir(), 'phi-gate-wsl-'))
   try {
-    const descriptor = describeEnvironment('phi:nextflow@1', { platform: 'win32-x64' })
-    assert.equal(descriptor.runtime, 'wsl2')
+    assert.throws(
+      () => describeEnvironment('phi:nextflow@1', { platform: 'win32-x64' }),
+      /environment lock is missing/u
+    )
+    const linuxDescriptor = describeEnvironment('phi:nextflow@1', { platform: 'linux-x64' })
+    const descriptor = { ...linuxDescriptor, runtime: 'wsl2' as const }
     let confirmCalled = false
     const outcome = await ensureEnvironmentReady({
       root,

@@ -8,6 +8,8 @@ import {
   detectEnvironmentBackend,
   ensureModernBackendEnvironment
 } from '../src/main/agent/envs/backend-dispatch'
+import { setEnvSetupBroadcaster } from '../src/main/agent/envs/env-setup-events'
+import type { EnvSetupState } from '../src/shared/envSetupTypes'
 import {
   getEnvSetupState,
   isEnvSetupActive,
@@ -80,6 +82,34 @@ test('ensureModernBackendEnvironment rejects unavailable platform with alternati
       /alternative: signac/
     )
   } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('ensureModernBackendEnvironment broadcasts error state to top-bar broadcaster on failure', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'phi-dispatch-bcast-'))
+  const seen: EnvSetupState[] = []
+  setEnvSetupBroadcaster((state) => seen.push(state))
+  try {
+    writeFileSync(
+      join(dir, 'r.lock.json'),
+      JSON.stringify({ lockVersion: 3, platforms: {} })
+    )
+    await assert.rejects(
+      () =>
+        ensureModernBackendEnvironment({
+          root: dir,
+          envId: 'r-broken-1',
+          envName: 'visualization',
+          specDir: dir,
+          platform: 'darwin-arm64'
+        }),
+      /platform/i
+    )
+    assert.ok(seen.some((s) => s.envName === 'visualization' && s.stage === 'preparing'))
+    assert.ok(seen.some((s) => s.envName === 'visualization' && s.stage === 'error'))
+  } finally {
+    setEnvSetupBroadcaster(undefined)
     rmSync(dir, { recursive: true, force: true })
   }
 })
