@@ -908,9 +908,11 @@ test('TodoListContent omits hover tooltips on normal statuses and keeps blocker 
       createElement(
         ThemeProvider,
         { theme: createTheme() },
-        createElement(TodoListContent, { snapshot, progress: todoProgress(snapshot) })
+        createElement(TodoListContent, { snapshot })
       )
     )
+    // Popover omits the top "Task list" header text.
+    assert.doesNotMatch(markup, /Task list/)
     // Only the blocked task with an explicit blocker wraps its <li> in a MUI Tooltip (which adds aria-label on the <li>).
     assert.doesNotMatch(markup, /<li[^>]*aria-label="To do"/)
     assert.doesNotMatch(markup, /<li[^>]*aria-label="In progress"/)

@@ -99,10 +99,12 @@ function TodoTaskRow({ task }: { task: TodoTaskSnapshot }): ReactNode {
 
 function TodoPhaseSection({
   phase,
-  showHeader
+  showHeader,
+  isFirst
 }: {
   phase: TodoPhaseSnapshot
   showHeader: boolean
+  isFirst: boolean
 }): ReactNode {
   useUiLanguage()
   if (phase.tasks.length === 0) return null
@@ -112,7 +114,13 @@ function TodoPhaseSection({
         <Typography
           variant="caption"
           component="div"
-          sx={{ px: 1, pt: 1, pb: 0.25, color: 'text.secondary', fontWeight: 600 }}
+          sx={{
+            px: 1,
+            pt: isFirst ? 0.25 : 1,
+            pb: 0.25,
+            color: 'text.secondary',
+            fontWeight: 600
+          }}
         >
           {phase.name}
         </Typography>
@@ -162,30 +170,18 @@ export function TodoPillContent({ progress }: { progress: TodoProgress }): React
   )
 }
 
-export function TodoListContent({
-  snapshot,
-  progress
-}: {
-  snapshot: TodoSnapshot
-  progress: TodoProgress
-}): ReactNode {
+export function TodoListContent({ snapshot }: { snapshot: TodoSnapshot }): ReactNode {
   useUiLanguage()
   return (
     <Box sx={{ p: 0.75, textAlign: 'left' }}>
       <style>{'@keyframes phi-todo-spin { to { transform: rotate(360deg) } }'}</style>
-      <Typography
-        variant="caption"
-        component="div"
-        sx={{ px: 1, pt: 0.5, pb: 0.5, color: 'text.secondary', fontWeight: 600 }}
-      >
-        {chatCopy.taskList} {progress.completed}/{progress.total}
-      </Typography>
-      <Box component="ul" sx={{ m: 0, p: 0, display: 'flex', flexDirection: 'column' }}>
-        {snapshot.phases.map((phase) => (
+      <Box component="ul" sx={{ m: 0, p: 0, py: 0.25, display: 'flex', flexDirection: 'column' }}>
+        {snapshot.phases.map((phase, index) => (
           <TodoPhaseSection
             key={phase.name}
             phase={phase}
             showHeader={snapshot.phases.length > 1}
+            isFirst={index === 0}
           />
         ))}
       </Box>
@@ -287,7 +283,7 @@ function TodoStepPanel({ snapshot }: TodoStepPanelProps): ReactNode {
               overflowY: 'auto'
             }}
           >
-            <TodoListContent snapshot={snapshot} progress={progress} />
+            <TodoListContent snapshot={snapshot} />
           </Paper>
         </Popper>
       </Box>

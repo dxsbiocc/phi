@@ -297,13 +297,6 @@ export function AgentRunsListContent({
 
   return (
     <Box sx={{ p: 0.75, textAlign: 'left' }}>
-      <Typography
-        variant="caption"
-        component="div"
-        sx={{ px: 1, pt: 0.5, pb: 0.5, color: 'text.secondary', fontWeight: 600 }}
-      >
-        {chatCopy.runningAgents}
-      </Typography>
       <Box component="ul" sx={{ m: 0, p: 0, display: 'flex', flexDirection: 'column', gap: 0.25 }}>
         {runs.map((run) => (
           <AgentRunRow

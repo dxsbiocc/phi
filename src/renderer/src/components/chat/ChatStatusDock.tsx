@@ -331,7 +331,6 @@ function StatusDockPopover({
   activeKind,
   runs,
   todoSnapshot,
-  progress,
   carousel,
   onEnter,
   onLeave,
@@ -343,7 +342,6 @@ function StatusDockPopover({
   activeKind: StatusSlideKind
   runs: AgentRunOverviewEntry[]
   todoSnapshot: TodoSnapshot | undefined
-  progress: TodoProgress | undefined
   carousel: StatusCarouselState
   onEnter: () => void
   onLeave: () => void
@@ -399,8 +397,8 @@ function StatusDockPopover({
                       open={open && activeKind === 'agents'}
                       onOpenSession={onOpenSession}
                     />
-                  ) : todoSnapshot && progress ? (
-                    <TodoListContent snapshot={todoSnapshot} progress={progress} />
+                  ) : todoSnapshot ? (
+                    <TodoListContent snapshot={todoSnapshot} />
                   ) : null}
                 </Box>
               )
@@ -539,7 +537,6 @@ function ChatStatusDock({ runs, todoSnapshot, onOpenSession }: ChatStatusDockPro
             activeKind={activeKind}
             runs={runs}
             todoSnapshot={todoSnapshot}
-            progress={progress}
             carousel={carousel}
             onEnter={hover.onEnter}
             onLeave={hover.onLeave}

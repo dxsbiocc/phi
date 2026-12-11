@@ -4,7 +4,10 @@ import test from 'node:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createTheme, ThemeProvider } from '@mui/material'
-import { AgentRunRow } from '../src/renderer/src/components/chat/AgentRunsOverview'
+import {
+  AgentRunRow,
+  AgentRunsListContent
+} from '../src/renderer/src/components/chat/AgentRunsOverview'
 
 import {
   agentExecutionItemById,
@@ -118,6 +121,28 @@ test('a General overview row shows its avatar and symbol with the English name r
   assert.doesNotMatch(markup, /title=/)
   assert.match(markup, />γ</)
   assert.doesNotMatch(markup, />Gamma</)
+})
+
+test('AgentRunsListContent omits the Running agents popover heading', () => {
+  setUiLanguage('en')
+  try {
+    const runs = runningAgentRuns([card({ agentName: 'Visualization' })], new Set())
+    const markup = renderToStaticMarkup(
+      createElement(
+        ThemeProvider,
+        { theme: createTheme() },
+        createElement(AgentRunsListContent, {
+          runs,
+          open: true,
+          onOpenSession: () => undefined
+        })
+      )
+    )
+    assert.doesNotMatch(markup, /Running agents/)
+    assert.match(markup, /Visualization/)
+  } finally {
+    setUiLanguage('zh-CN')
+  }
 })
 
 test('a wrapper agent entry carries the latest visible Nextflow run id', () => {
