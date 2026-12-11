@@ -3,7 +3,7 @@ import { readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { posixShellQuote } from '../process-ownership-headers'
-import { buildScientificCacheRedirectPrelude } from './seatbelt'
+import { wrapPosixSandboxCommand } from './seatbelt'
 import type { OsSandboxPolicy, OsSandboxProbeResult, WrappedSandboxCommand } from './types'
 
 export const LINUX_BWRAP_BIN = 'bwrap'
@@ -137,7 +137,20 @@ export function probeBwrap(
   }
   const probe = spawnSync(
     bwrapBin,
-    ['--ro-bind', '/', '/', '--dev', '/dev', '--', '/bin/bash', '-c', 'echo ok'],
+    [
+      '--ro-bind',
+      '/',
+      '/',
+      '--dev',
+      '/dev',
+      '--proc',
+      '/proc',
+      '--die-with-parent',
+      '--',
+      '/bin/bash',
+      '-c',
+      'echo ok'
+    ],
     {
       encoding: 'utf8',
       timeout: 3000,
@@ -155,9 +168,5 @@ export function probeBwrap(
 }
 
 export function wrapBwrapCommand(command: string, compiledPrefix: string): WrappedSandboxCommand {
-  const innerCommand = `${buildScientificCacheRedirectPrelude()}\n${command}`
-  return {
-    command: `${compiledPrefix} ${posixShellQuote(innerCommand)}`,
-    backend: 'bwrap'
-  }
+  return wrapPosixSandboxCommand(compiledPrefix, command, 'bwrap')
 }

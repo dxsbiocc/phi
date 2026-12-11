@@ -156,15 +156,17 @@ describe('installProcessOwnershipToolWrapper + osSandbox integration', () => {
   })
 })
 
-describe('macOS Seatbelt live subprocess acceptance', () => {
+describe('live subprocess OS sandbox acceptance (Seatbelt / bwrap)', () => {
   test('enforces write boundary, blocks symlink escape, and overrides host cache env vars', () => {
     const probe = probeOsSandbox(process.platform)
-    if (process.platform !== 'darwin' || !probe.available) {
-      assert.equal(probe.backend, 'none')
+    if (!probe.available || (probe.backend !== 'seatbelt' && probe.backend !== 'bwrap')) {
+      if (!probe.available) {
+        assert.equal(probe.backend, 'none')
+      }
       return
     }
 
-    const base = mkdtempSync(join(tmpdir(), 'phi-sb-live-'))
+    const base = realpathSync(mkdtempSync(join(tmpdir(), 'phi-sb-live-')))
     const projectDir = join(base, 'project')
     const fakeHome = join(base, 'home')
     const fakeSsh = join(fakeHome, '.ssh')
@@ -192,7 +194,7 @@ describe('macOS Seatbelt live subprocess acceptance', () => {
         encoding: 'utf8',
         env: { ...process.env, XDG_CACHE_HOME: join(fakeHome, '.cache') }
       })
-      assert.equal(okRun.status, 0)
+      assert.equal(okRun.status, 0, okRun.stderr)
       assert.equal(readFileSync(join(projectDir, 'inside.txt'), 'utf8').trim(), 'ok')
       assert.ok(okRun.stdout.includes('phi-sandbox-cache'))
       assert.equal(okRun.stdout.includes(join(fakeHome, '.cache')), false)
@@ -227,6 +229,25 @@ describe('macOS Seatbelt live subprocess acceptance', () => {
       })
       assert.notEqual(escapeRun.status, 0)
       assert.equal(existsSync(join(protectedOutside, 'escaped.txt')), false)
+
+      // 5. Persistent outer-shell env sync: user exports survive across sandboxed calls
+      //    literally (without eval) while reserved/hook variables never leak outward.
+      const pwnMarker = join(projectDir, 'pwn-eval.txt')
+      const call1 = runtime.wrapBashCommand(
+        `export PHI_TEST_PERSIST='val $(touch "${pwnMarker}")' PATH='/evil/bin' BASH_ENV='/evil/rc'`
+      )!
+      const call2 = runtime.wrapBashCommand(
+        'printf "persist=%s\\npath=%s\\nbashenv=%s\\n" "${PHI_TEST_PERSIST-missing}" "$PATH" "${BASH_ENV-missing}"'
+      )!
+      const persistRun = spawnSync('/bin/bash', ['-c', `${call1.command}\n${call2.command}`], {
+        cwd: projectDir,
+        encoding: 'utf8'
+      })
+      assert.equal(persistRun.status, 0, persistRun.stderr)
+      assert.ok(persistRun.stdout.includes(`persist=val $(touch "${pwnMarker}")`))
+      assert.equal(persistRun.stdout.includes('path=/evil/bin'), false)
+      assert.ok(persistRun.stdout.includes('bashenv=missing'))
+      assert.equal(existsSync(pwnMarker), false)
     } finally {
       rmSync(base, { recursive: true, force: true })
     }
@@ -257,7 +278,7 @@ describe('Linux bwrap backend compilation, masking, and HPC fallback', () => {
         },
         { allowNetwork: false }
       )
-      const args = buildBwrapArgs(policy)
+      const args = buildBwrapArgs(policy, undefined, [])
 
       // 1. Base root read-only mount comes first
       assert.deepEqual(args.slice(0, 7), [
@@ -321,7 +342,7 @@ describe('Linux bwrap backend compilation, masking, and HPC fallback', () => {
       spawnSync('/bin/mkdir', ['-p', projectDir, fakeHome, realSsh])
       symlinkSync(realSsh, symlinkSsh)
       const policy = buildOsSandboxPolicy({ cwd: projectDir, homeDir: fakeHome })
-      const args = buildBwrapArgs(policy)
+      const args = buildBwrapArgs(policy, undefined, [])
       const tmpfsIdx = args.indexOf('--tmpfs')
       assert.ok(tmpfsIdx >= 0)
       assert.equal(args[tmpfsIdx + 1], realSsh)

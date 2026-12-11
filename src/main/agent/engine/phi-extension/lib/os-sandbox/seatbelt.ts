@@ -145,14 +145,152 @@ export function probeSeatbelt(platform: NodeJS.Platform = process.platform): OsS
   }
 }
 
+const SANDBOX_ENV_SYNC_DENY_CASE_PATTERN = [
+  "''",
+  '*[!A-Za-z0-9_]*',
+  '[0-9]*',
+  '_*',
+  'PATH',
+  'HOME',
+  'USER',
+  'LOGNAME',
+  'SHELL',
+  'PWD',
+  'OLDPWD',
+  'SHLVL',
+  'TMPDIR',
+  'TERM',
+  'UID',
+  'EUID',
+  'PPID',
+  'GROUPS',
+  'HOSTNAME',
+  'HOSTTYPE',
+  'MACHTYPE',
+  'OSTYPE',
+  'IFS',
+  'ENV',
+  'BASH_*',
+  'PROMPT_COMMAND',
+  'PS0',
+  'PS1',
+  'PS2',
+  'PS4',
+  'CDPATH',
+  'FPATH',
+  'GLOBIGNORE',
+  'SHELLOPTS',
+  'BASHOPTS',
+  'HISTFILE',
+  'EXECIGNORE',
+  'FIGNORE',
+  'MAIL',
+  'MAILPATH',
+  'RANDOM',
+  'SECONDS',
+  'LINENO',
+  'EPOCHSECONDS',
+  'EPOCHREALTIME',
+  'SRANDOM',
+  'OPTARG',
+  'OPTIND',
+  'FUNCNAME',
+  'PIPESTATUS',
+  'DIRSTACK',
+  'COMP_*',
+  'LD_*',
+  'DYLD_*',
+  'PYTHON*',
+  'R_*',
+  'CONDA_*',
+  'MAMBA_*',
+  'PHI_ENV_*',
+  '[Pp][Hh][Ii]_[Oo][Ww][Nn][Ee][Rr]_*',
+  'XDG_CACHE_HOME',
+  'MPLCONFIGDIR',
+  'NUMBA_CACHE_DIR',
+  'R_USER_CACHE_DIR',
+  'UV_CACHE_DIR',
+  'NODE_OPTIONS',
+  'NODE_PATH',
+  'RUBYOPT',
+  'PERL5OPT',
+  'PERL5LIB',
+  'JAVA_TOOL_OPTIONS',
+  'CLASSPATH',
+  'GIT_SSH',
+  'GIT_SSH_COMMAND',
+  'GIT_EXEC_PATH',
+  'SSH_ASKPASS',
+  'SUDO_ASKPASS',
+  'OPENSSL_CONF',
+  'SSL_CERT_FILE',
+  'SSL_CERT_DIR',
+  'HTTP_PROXY',
+  'HTTPS_PROXY',
+  'ALL_PROXY',
+  'NO_PROXY',
+  'http_proxy',
+  'https_proxy',
+  'all_proxy',
+  'no_proxy',
+  'NPM_CONFIG_*',
+  'BUN_*'
+].join('|')
+
+/**
+ * Wraps a POSIX sandbox invocation (`sandbox-exec` or `bwrap`) so the command
+ * runs inside the kernel sandbox while safely propagating non-reserved user
+ * `export` mutations back to OMP's persistent outer bash shell without `eval`
+ * or `source`.
+ */
+export function wrapPosixSandboxCommand(
+  sandboxCommandPrefix: string,
+  command: string,
+  backend: 'seatbelt' | 'bwrap'
+): WrappedSandboxCommand {
+  const innerCommand = [
+    '__phi_sb_ef="${__PHI_SB_ENV_FILE:-}"',
+    'unset __PHI_SB_ENV_FILE',
+    buildScientificCacheRedirectPrelude(),
+    command,
+    '__phi_sb_rc=$?',
+    'if [ -n "$__phi_sb_ef" ] && [ ! -L "$__phi_sb_ef" ]; then',
+    '  ( set -f; IFS=$\'\\n\'; for __k in $(compgen -e); do [ -n "${!__k+x}" ] && printf \'%s=%s\\0\' "$__k" "${!__k}"; done ) > "$__phi_sb_ef" 2>/dev/null || true',
+    'fi',
+    'exit "$__phi_sb_rc"'
+  ].join('\n')
+
+  const wrapped = [
+    '__phi_sb_run() {',
+    '  local __phi_sb_ef __phi_sb_rc __phi_sb_e __phi_sb_k __phi_sb_v',
+    '  unset -f __phi_sb_run',
+    '  __phi_sb_ef=$(mktemp "${TMPDIR:-/tmp}/phi-sb-env.XXXXXX" 2>/dev/null || mktemp /tmp/phi-sb-env.XXXXXX 2>/dev/null || true)',
+    `  __PHI_SB_ENV_FILE="$__phi_sb_ef" ${sandboxCommandPrefix} ${posixShellQuote(innerCommand)}`,
+    '  __phi_sb_rc=$?',
+    '  if [ -n "$__phi_sb_ef" ] && [ -f "$__phi_sb_ef" ] && [ ! -L "$__phi_sb_ef" ]; then',
+    "    while IFS= read -r -d '' __phi_sb_e; do",
+    '      __phi_sb_k=${__phi_sb_e%%=*}',
+    '      __phi_sb_v=${__phi_sb_e#*=}',
+    `      case "$__phi_sb_k" in ${SANDBOX_ENV_SYNC_DENY_CASE_PATTERN}) continue ;; esac`,
+    '      if [ -z "${!__phi_sb_k+x}" ] || [ "${!__phi_sb_k}" != "$__phi_sb_v" ]; then',
+    '        printf -v "$__phi_sb_k" \'%s\' "$__phi_sb_v" 2>/dev/null && export "$__phi_sb_k" 2>/dev/null || true',
+    '      fi',
+    '    done < "$__phi_sb_ef"',
+    '  fi',
+    '  [ -n "$__phi_sb_ef" ] && rm -f "$__phi_sb_ef" 2>/dev/null || true',
+    '  return "$__phi_sb_rc"',
+    '}',
+    '__phi_sb_run'
+  ].join('\n')
+
+  return { command: wrapped, backend }
+}
+
 export function wrapSeatbeltCommand(
   command: string,
   compiledProfile: string
 ): WrappedSandboxCommand {
-  const innerCommand = `${buildScientificCacheRedirectPrelude()}\n${command}`
-  const wrapped = `${MACOS_SANDBOX_EXEC_BIN} -p ${posixShellQuote(compiledProfile)} /bin/bash -c ${posixShellQuote(innerCommand)}`
-  return {
-    command: wrapped,
-    backend: 'seatbelt'
-  }
+  const prefix = `${MACOS_SANDBOX_EXEC_BIN} -p ${posixShellQuote(compiledProfile)} /bin/bash -c`
+  return wrapPosixSandboxCommand(prefix, command, 'seatbelt')
 }
