@@ -9,6 +9,7 @@ import type { WrapperCatalogEntry } from '../shared/wrapperCatalogTypes'
 import type { RemoteJupyterStartJob } from '../shared/remoteJupyterJobTypes'
 import type { NotebookAiGenerationJob } from '../shared/notebookAiJobTypes'
 import type { AppUpdateCheck, AppUpdateDownloadState } from '../shared/appUpdateTypes'
+import type { EnvSetupState } from '../shared/envSetupTypes'
 import type {
   ProjectMemorySettings,
   ProjectMemorySnapshot,
@@ -976,6 +977,7 @@ declare global {
       cancelAppUpdateDownload: () => Promise<AppUpdateDownloadState>
       installAppUpdate: () => Promise<void>
       onAppUpdateDownloadState: (cb: (state: AppUpdateDownloadState) => void) => () => void
+      onEnvSetupProgress: (cb: (state: EnvSetupState) => void) => () => void
       openAppReleasesPage: (url?: string) => Promise<void>
       openWebUrl: (url: string) => Promise<void>
       updateAppSettings: (patch: PhiAppSettingsPatch) => Promise<PhiAppSettings>

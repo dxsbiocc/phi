@@ -45,6 +45,7 @@ import type { OpenSshHostInput } from '../shared/remoteHostProfile'
 import type { RemoteJupyterStartJob } from '../shared/remoteJupyterJobTypes'
 import type { NotebookAiGenerationJob } from '../shared/notebookAiJobTypes'
 import type { AppUpdateCheck, AppUpdateDownloadState } from '../shared/appUpdateTypes'
+import type { EnvSetupState } from '../shared/envSetupTypes'
 import type {
   ProjectMemorySettings,
   ProjectMemorySnapshot,
@@ -968,6 +969,7 @@ type RendererAuthApi = PreloadApiBase & {
   cancelAppUpdateDownload: () => Promise<AppUpdateDownloadState>
   installAppUpdate: () => Promise<void>
   onAppUpdateDownloadState: (cb: (state: AppUpdateDownloadState) => void) => Unsubscribe
+  onEnvSetupProgress: (cb: (state: EnvSetupState) => void) => Unsubscribe
   openAppReleasesPage: (url?: string) => Promise<void>
   openWebUrl: (url: string) => Promise<void>
   updateAppSettings: (patch: PhiAppSettingsPatch) => Promise<PhiAppSettings>
@@ -1706,6 +1708,13 @@ const api: RendererAuthApi = {
     ipcRenderer.on(IPC.app.updateDownloadState, handler)
     return () => {
       ipcRenderer.removeListener(IPC.app.updateDownloadState, handler)
+    }
+  },
+  onEnvSetupProgress: (cb: (state: EnvSetupState) => void): Unsubscribe => {
+    const handler = (_event: unknown, state: EnvSetupState): void => cb(state)
+    ipcRenderer.on(IPC.environment.setupProgress, handler)
+    return () => {
+      ipcRenderer.removeListener(IPC.environment.setupProgress, handler)
     }
   },
   openAppReleasesPage: (url?: string): Promise<void> =>

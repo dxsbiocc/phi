@@ -86,7 +86,8 @@ export const IPC = {
     get: 'environment:get',
     pickBinary: 'environment:pickBinary',
     redetect: 'environment:redetect',
-    setToolPath: 'environment:setToolPath'
+    setToolPath: 'environment:setToolPath',
+    setupProgress: 'environment:setupProgress'
   },
   environmentBuilds: {
     cancel: 'environmentBuilds:cancel',

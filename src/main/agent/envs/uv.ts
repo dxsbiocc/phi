@@ -1,0 +1,227 @@
+import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
+
+import { getUvPath } from './paths'
+import type { PhiPlatform } from './platform'
+
+export interface UvProgressEvent {
+  phase: 'venv' | 'export' | 'sync' | 'done'
+  percent: number
+  message: string
+}
+
+export interface EnsureUvOptions {
+  root: string
+  envId: string
+  /** Directory containing pyproject.toml and uv.lock. */
+  specDir: string
+  platform: PhiPlatform
+  pythonVersion?: string
+  indexUrl?: string
+  uvExecutable?: string
+  onProgress?: (event: UvProgressEvent) => void
+  runUv?: (args: string[], options: { cwd?: string; env: NodeJS.ProcessEnv }) => Promise<string>
+}
+
+export interface EnsureUvResult {
+  envId: string
+  venvDir: string
+  pythonPath: string
+  env: Record<string, string>
+  created: boolean
+}
+
+const inflightUv = new Map<string, Promise<EnsureUvResult>>()
+
+export function venvBinDir(venvDir: string, platform: PhiPlatform): string {
+  return platform === 'win32-x64' ? join(venvDir, 'Scripts') : join(venvDir, 'bin')
+}
+
+export function venvPythonPath(venvDir: string, platform: PhiPlatform): string {
+  return join(venvBinDir(venvDir, platform), platform === 'win32-x64' ? 'python.exe' : 'python')
+}
+
+export function buildIsolatedPythonEnv(venvDir: string): Record<string, string> {
+  return {
+    VIRTUAL_ENV: venvDir,
+    PYTHONUTF8: '1',
+    PYTHONIOENCODING: 'utf-8',
+    PYTHONNOUSERSITE: '1',
+    PYTHONDONTWRITEBYTECODE: '1'
+  }
+}
+
+export function buildUvToolEnv(root: string): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env }
+  for (const key of [
+    'VIRTUAL_ENV',
+    'PYTHONPATH',
+    'PYTHONHOME',
+    'CONDA_PREFIX',
+    'UV_INDEX_URL',
+    'UV_DEFAULT_INDEX',
+    'UV_SYSTEM_PYTHON'
+  ]) {
+    delete env[key]
+  }
+  env.UV_CACHE_DIR = join(root, 'cache', 'uv')
+  env.UV_PYTHON_INSTALL_DIR = join(root, 'runtimes', 'python')
+  env.UV_NO_BUILD = '1'
+  return env
+}
+
+function defaultRunUv(uvBin: string): EnsureUvOptions['runUv'] {
+  return (args, { cwd, env }) =>
+    new Promise((resolvePromise, reject) => {
+      const child = spawn(uvBin, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] })
+      let stdout = ''
+      let stderr = ''
+      child.stdout.on('data', (chunk) => {
+        stdout += String(chunk)
+      })
+      child.stderr.on('data', (chunk) => {
+        stderr += String(chunk)
+      })
+      child.on('error', reject)
+      child.on('close', (code) => {
+        if (code === 0) resolvePromise(stdout)
+        else reject(new Error(`uv ${args.join(' ')} exited with ${code}\n${stderr}`))
+      })
+    })
+}
+
+/**
+ * Materializes a locked Python environment via bundled uv:
+ * - Managed standalone Python stored under <root>/runtimes/python
+ * - Shared hardlink/CoW package cache under <root>/cache/uv
+ * - Enforced --require-hashes --only-binary :all: (never compiles on user machines)
+ */
+export async function ensureUvEnvironment(options: EnsureUvOptions): Promise<EnsureUvResult> {
+  const key = `${options.root}::${options.envId}`
+  const existing = inflightUv.get(key)
+  if (existing) return existing
+  const promise = ensureUvEnvironmentImpl(options).finally(() => {
+    inflightUv.delete(key)
+  })
+  inflightUv.set(key, promise)
+  return promise
+}
+
+async function ensureUvEnvironmentImpl(options: EnsureUvOptions): Promise<EnsureUvResult> {
+  const emit = options.onProgress ?? (() => undefined)
+  const pythonVersion = options.pythonVersion ?? '3.12'
+  const lockPath = join(options.specDir, 'uv.lock')
+  if (!existsSync(lockPath)) {
+    throw new Error(`missing uv.lock at ${lockPath}`)
+  }
+
+  const lockDigest = createHash('sha256')
+    .update(await readFile(lockPath))
+    .digest('hex')
+  const envDir = join(options.root, 'envs', options.envId)
+  const venvDir = join(envDir, 'venv')
+  const markerPath = join(envDir, '.phi-uv-ready.json')
+  const pythonPath = venvPythonPath(venvDir, options.platform)
+  const isolatedEnv = buildIsolatedPythonEnv(venvDir)
+
+  // Fast path: already materialized for this lock digest
+  if (existsSync(markerPath) && existsSync(venvDir)) {
+    try {
+      const marker = JSON.parse(await readFile(markerPath, 'utf8')) as { lockDigest?: string }
+      if (marker.lockDigest === lockDigest) {
+        emit({ phase: 'done', percent: 100, message: `Python ${pythonVersion} environment ready` })
+        return { envId: options.envId, venvDir, pythonPath, env: isolatedEnv, created: false }
+      }
+    } catch {
+      // Rebuild on corrupt marker
+    }
+  }
+
+  const runUv = options.runUv ?? defaultRunUv(options.uvExecutable ?? getUvPath(options.platform))!
+  const toolEnv = buildUvToolEnv(options.root)
+
+  const stagingEnv = `${envDir}.staging-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`
+  const stagingVenv = join(stagingEnv, 'venv')
+  const exportedReq = join(stagingEnv, 'requirements.txt')
+  await rm(stagingEnv, { recursive: true, force: true })
+  await mkdir(stagingEnv, { recursive: true })
+
+  try {
+    emit({ phase: 'venv', percent: 15, message: `Preparing Python ${pythonVersion} runtime` })
+    await runUv(
+      ['venv', '--python', pythonVersion, '--managed-python', '--relocatable', stagingVenv],
+      { env: toolEnv }
+    )
+
+    emit({
+      phase: 'export',
+      percent: 35,
+      message: 'Exporting hash-pinned requirements from uv.lock'
+    })
+    const exportArgs = [
+      'export',
+      '--frozen',
+      '--no-emit-project',
+      '--no-header',
+      '--output-file',
+      exportedReq
+    ]
+    await runUv(exportArgs, { cwd: options.specDir, env: toolEnv })
+
+    // Strip embedded index directives when caller supplies an explicit mirror/index
+    if (options.indexUrl && existsSync(exportedReq)) {
+      const rawReq = await readFile(exportedReq, 'utf8')
+      const cleaned = rawReq
+        .split(/\r?\n/)
+        .filter((line) => !/^\s*--(index-url|extra-index-url)\b/.test(line))
+        .join('\n')
+      await writeFile(exportedReq, cleaned, 'utf8')
+    }
+
+    emit({ phase: 'sync', percent: 55, message: 'Installing verified Python wheels' })
+    const syncArgs = [
+      'pip',
+      'sync',
+      '--python',
+      venvPythonPath(stagingVenv, options.platform),
+      '--require-hashes',
+      '--only-binary',
+      ':all:'
+    ]
+    if (options.indexUrl) {
+      syncArgs.push('--default-index', options.indexUrl)
+    }
+    syncArgs.push(exportedReq)
+    await runUv(syncArgs, { env: toolEnv })
+
+    await writeFile(
+      join(stagingEnv, '.phi-uv-ready.json'),
+      JSON.stringify({ lockDigest, pythonVersion }, null, 2) + '\n',
+      'utf8'
+    )
+
+    await mkdir(dirname(envDir), { recursive: true })
+    const oldEnv = existsSync(envDir)
+      ? `${envDir}.old-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`
+      : undefined
+    if (oldEnv) await rename(envDir, oldEnv)
+    try {
+      await rename(stagingEnv, envDir)
+    } catch (swapErr) {
+      if (oldEnv && existsSync(oldEnv) && !existsSync(envDir)) {
+        await rename(oldEnv, envDir).catch(() => undefined)
+      }
+      throw swapErr
+    }
+    if (oldEnv) await rm(oldEnv, { recursive: true, force: true }).catch(() => undefined)
+  } catch (err) {
+    await rm(stagingEnv, { recursive: true, force: true }).catch(() => undefined)
+    throw err
+  }
+
+  emit({ phase: 'done', percent: 100, message: `Python ${pythonVersion} environment ready` })
+  return { envId: options.envId, venvDir, pythonPath, env: isolatedEnv, created: true }
+}
