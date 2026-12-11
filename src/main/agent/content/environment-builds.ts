@@ -1,6 +1,6 @@
 import type { EnvHandle } from '../envs'
 import { computeEnvId } from '../envs'
-import { estimateBuild } from '../envs/estimate'
+import { createBuildProgressSampler, estimateBuild } from '../envs/estimate'
 import type {
   EnvironmentBuild,
   EnvironmentBuildEstimate,
@@ -12,6 +12,13 @@ import { errorMessage } from '../../../shared/errorCodes'
 
 const FINISHED_LIMIT = 20
 const SAMPLE_MS = 1000
+const POST_CREATE_PHASES = new Set([
+  'source-packages',
+  'application',
+  'activation',
+  'finalize',
+  'done'
+])
 
 export interface EnvironmentBuildStartOptions {
   ref: string
@@ -32,6 +39,7 @@ interface ActiveBuild {
   record: EnvironmentBuild
   promise: Promise<EnvHandle>
   timer?: ReturnType<typeof setInterval>
+  sampleProgress?: () => EnvironmentBuildProgress
 }
 
 function cloneBuild(record: EnvironmentBuild): EnvironmentBuild {
@@ -52,6 +60,20 @@ function progressFrom(estimate: EnvironmentBuildEstimate): EnvironmentBuildProgr
     progress.bytesDone = estimate.downloadBytes - estimate.remainingBytes
   }
   return progress
+}
+
+function completedProgress(current: EnvironmentBuildProgress): EnvironmentBuildProgress {
+  return current.bytesTotal !== undefined
+    ? {
+        packagesDone: current.packages,
+        packages: current.packages,
+        bytesDone: current.bytesTotal,
+        bytesTotal: current.bytesTotal
+      }
+    : {
+        packagesDone: current.packages,
+        packages: current.packages
+      }
 }
 
 function sameProgress(left: EnvironmentBuildProgress, right: EnvironmentBuildProgress): boolean {
@@ -79,6 +101,13 @@ export function createEnvironmentBuilds({
     onChange?.(cloneBuild(active.record))
   }
 
+  function markPackagesComplete(active: ActiveBuild): boolean {
+    const completed = completedProgress(active.record.progress)
+    if (sameProgress(active.record.progress, completed)) return false
+    active.record.progress = completed
+    return true
+  }
+
   function stopSampling(active: ActiveBuild): void {
     if (!active.timer) return
     clearInterval(active.timer)
@@ -87,6 +116,19 @@ export function createEnvironmentBuilds({
 
   function startSampling(active: ActiveBuild, lockText: string): void {
     if (active.timer) return
+    if (!active.sampleProgress) {
+      try {
+        active.sampleProgress = createBuildProgressSampler(
+          root,
+          active.record.envId,
+          lockText,
+          active.record.progress
+        )
+      } catch {
+        return
+      }
+    }
+    const sample = active.sampleProgress
     const timer = setInterval(() => {
       if (active.record.state !== 'building' || active.record.phase !== 'create') {
         stopSampling(active)
@@ -94,7 +136,7 @@ export function createEnvironmentBuilds({
       }
       let progress: EnvironmentBuildProgress
       try {
-        progress = progressFrom(estimateBuild(root, lockText))
+        progress = sample()
       } catch {
         // The cache can change under a running build; skip this sample rather than
         // throwing from a timer in the main process.
@@ -145,6 +187,8 @@ export function createEnvironmentBuilds({
     active.record.state = state
     active.record.finishedAt = new Date().toISOString()
     if (state === 'ready') {
+      active.record.phase = 'done'
+      markPackagesComplete(active)
       if (!active.record.message) active.record.message = `${active.record.envId} is ready`
     } else {
       const message = error ? errorMessage(error) : state
@@ -167,12 +211,17 @@ export function createEnvironmentBuilds({
     event: { phase: string; message: string }
   ): void {
     if (active.record.state !== 'building') return
-    const changed = active.record.phase !== event.phase || active.record.message !== event.message
+    let changed = active.record.phase !== event.phase || active.record.message !== event.message
     active.record.phase = event.phase
     active.record.message = event.message
     if (event.phase === 'create' && descriptor.runtime !== 'wsl2') {
       startSampling(active, descriptor.lockText)
-    } else stopSampling(active)
+    } else {
+      stopSampling(active)
+      if (POST_CREATE_PHASES.has(event.phase) && markPackagesComplete(active)) {
+        changed = true
+      }
+    }
     if (changed) publish(active)
   }
 

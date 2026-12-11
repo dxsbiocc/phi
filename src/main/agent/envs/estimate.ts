@@ -1,10 +1,18 @@
-import { statSync } from 'node:fs'
+import { readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 
-import type { EnvironmentBuildEstimate } from '../../../shared/environmentBuildTypes'
+import type {
+  EnvironmentBuildEstimate,
+  EnvironmentBuildProgress
+} from '../../../shared/environmentBuildTypes'
 import { parseExplicitLock, parseLockDownloadBytes } from './contract'
 
 export type BuildEstimate = EnvironmentBuildEstimate
+
+interface ParsedPackageEntry {
+  filename: string
+  extractDir: string
+}
 
 function errorCode(error: unknown): string | undefined {
   if (error instanceof Error && 'code' in error) return String(error.code)
@@ -59,42 +67,123 @@ function isDirectory(path: string): boolean {
   }
 }
 
+function countLinkedPackages(condaMetaDir: string): number {
+  let names: string[]
+  try {
+    names = readdirSync(condaMetaDir)
+  } catch (error) {
+    const code = errorCode(error)
+    if (code === 'ENOENT' || code === 'ENOTDIR') return 0
+    throw error
+  }
+  let count = 0
+  for (const name of names) {
+    if (name.endsWith('.json')) count += 1
+  }
+  return count
+}
+
 function cacheProgress(
   pkgs: string,
-  entries: readonly { url: string }[],
+  entries: readonly ParsedPackageEntry[],
   share: number | undefined
 ): { cachedPackages: number; cachedBytes: number } {
   let cachedPackages = 0
   let cachedBytes = 0
   for (const entry of entries) {
-    const filename = packageArchiveName(entry.url)
-    const archiveSize = fileSize(join(pkgs, filename))
-    const extractedOnly =
-      archiveSize === undefined && isDirectory(join(pkgs, packageExtractDir(filename)))
+    const archiveSize = fileSize(join(pkgs, entry.filename))
+    const extractedOnly = archiveSize === undefined && isDirectory(join(pkgs, entry.extractDir))
     if (archiveSize === undefined && !extractedOnly) continue
     cachedPackages += 1
     if (archiveSize !== undefined) cachedBytes += archiveSize
     else if (share !== undefined) cachedBytes += share
   }
-  return { cachedPackages, cachedBytes }
+  return { cachedPackages, cachedBytes: Math.round(cachedBytes) }
+}
+
+function parseEntries(lockText: string): {
+  entries: ParsedPackageEntry[]
+  downloadBytes: number | undefined
+  share: number | undefined
+} {
+  const parsed = parseExplicitLock(lockText)
+  if (!parsed.ok) throw new Error(parsed.errors.join('\n'))
+  const downloadBytes = parseLockDownloadBytes(lockText)
+  const entries: ParsedPackageEntry[] = parsed.entries.map((entry) => {
+    const filename = packageArchiveName(entry.url)
+    return { filename, extractDir: packageExtractDir(filename) }
+  })
+  const share =
+    downloadBytes !== undefined && entries.length > 0 ? downloadBytes / entries.length : undefined
+  return { entries, downloadBytes, share }
 }
 
 /** An extracted package with no archive counts as its share of the total download size. */
 export function estimateBuild(root: string, lockText: string, runtime?: 'wsl2'): BuildEstimate {
-  const parsed = parseExplicitLock(lockText)
-  if (!parsed.ok) throw new Error(parsed.errors.join('\n'))
-  const downloadBytes = parseLockDownloadBytes(lockText)
-  const packages = parsed.entries.length
-  const share = downloadBytes !== undefined && packages > 0 ? downloadBytes / packages : undefined
+  const { entries, downloadBytes, share } = parseEntries(lockText)
+  const packages = entries.length
   // The WSL cache belongs to the guest. Avoid synchronous scans over its network share.
   const { cachedPackages, cachedBytes } =
     runtime === 'wsl2'
       ? { cachedPackages: 0, cachedBytes: 0 }
-      : cacheProgress(join(root, 'pkgs'), parsed.entries, share)
+      : cacheProgress(join(root, 'pkgs'), entries, share)
   const estimate: BuildEstimate = { packages, cachedPackages }
   if (downloadBytes !== undefined) {
     estimate.downloadBytes = downloadBytes
     estimate.remainingBytes = Math.max(0, downloadBytes - cachedBytes)
   }
   return estimate
+}
+
+/**
+ * Parses the lock file once and samples monotonic build progress from both the target
+ * prefix's `conda-meta/*.json` (ground truth of linked packages, independent of micromamba's
+ * internal cache layout) and the `pkgs/` cache (download progress before linking begins).
+ */
+export function createBuildProgressSampler(
+  root: string,
+  envId: string,
+  lockText: string,
+  initial?: EnvironmentBuildProgress
+): () => EnvironmentBuildProgress {
+  const { entries, downloadBytes, share } = parseEntries(lockText)
+  const packages = entries.length
+  const pkgsDir = join(root, 'pkgs')
+  const condaMetaDir = join(root, 'envs', envId, 'conda-meta')
+  let bestPackagesDone = Math.min(packages, Math.max(0, initial?.packagesDone ?? 0))
+  let bestBytesDone =
+    downloadBytes !== undefined ? Math.min(downloadBytes, Math.max(0, initial?.bytesDone ?? 0)) : 0
+
+  return () => {
+    const linkedPackages = Math.min(packages, countLinkedPackages(condaMetaDir))
+    if (packages > 0 && linkedPackages >= packages) {
+      bestPackagesDone = packages
+      if (downloadBytes !== undefined) bestBytesDone = downloadBytes
+      return downloadBytes !== undefined
+        ? {
+            packagesDone: bestPackagesDone,
+            packages,
+            bytesDone: bestBytesDone,
+            bytesTotal: downloadBytes
+          }
+        : { packagesDone: bestPackagesDone, packages }
+    }
+
+    const { cachedPackages, cachedBytes } = cacheProgress(pkgsDir, entries, share)
+    const packagesDone = Math.min(packages, Math.max(cachedPackages, linkedPackages))
+    if (packagesDone > bestPackagesDone) bestPackagesDone = packagesDone
+
+    if (downloadBytes === undefined) {
+      return { packagesDone: bestPackagesDone, packages }
+    }
+    const linkedBytes = packages > 0 ? Math.round((downloadBytes * linkedPackages) / packages) : 0
+    const bytesDone = Math.min(downloadBytes, Math.max(cachedBytes, linkedBytes))
+    if (bytesDone > bestBytesDone) bestBytesDone = bytesDone
+    return {
+      packagesDone: bestPackagesDone,
+      packages,
+      bytesDone: bestBytesDone,
+      bytesTotal: downloadBytes
+    }
+  }
 }

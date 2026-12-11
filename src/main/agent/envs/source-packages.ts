@@ -1,14 +1,18 @@
 import { execFile } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import {
+  closeSync,
+  constants,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
   readdirSync,
   renameSync,
   rmSync,
-  statSync
+  statSync,
+  writeSync
 } from 'node:fs'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -21,6 +25,11 @@ import { toLinuxPath, wslProcessEnvironment, wslSpawnArgv, type WslRuntime } fro
 import { errorMessage } from '../../../shared/errorCodes'
 const execFileAsync = promisify(execFile)
 
+const DEFAULT_CONNECT_TIMEOUT_MS = 30_000
+const DEFAULT_IDLE_TIMEOUT_MS = 30_000
+const DEFAULT_TOTAL_TIMEOUT_MS = 180_000
+const DEFAULT_MAX_ATTEMPTS = 3
+
 export interface SourcePackageProgress {
   phase: 'source-packages'
   message: string
@@ -30,6 +39,7 @@ export interface SourcePackageInstallOptions {
   root: string
   storageRoot?: string
   wsl?: WslRuntime
+  fetch?: typeof globalThis.fetch
   signal?: AbortSignal
   onProgress?: (event: SourcePackageProgress) => void
 }
@@ -43,13 +53,26 @@ export type SourceArchiveDownloader = (
 
 export interface FetchSourceArchiveOptions {
   signal?: AbortSignal
+  fetch?: typeof globalThis.fetch
   download?: SourceArchiveDownloader
+  connectTimeoutMs?: number
+  idleTimeoutMs?: number
+  totalTimeoutMs?: number
+  maxAttempts?: number
+  retryDelayMs?: number
 }
 
 class ArchiveDigestMismatch extends Error {
   constructor(name: string, expected: string, actual: string) {
     super(`source package ${name}: sha256 mismatch (expected ${expected}, actual ${actual})`)
     this.name = 'ArchiveDigestMismatch'
+  }
+}
+
+class NonRetryableHttpError extends Error {
+  constructor(status: number) {
+    super(`HTTP ${status}`)
+    this.name = 'NonRetryableHttpError'
   }
 }
 
@@ -74,7 +97,6 @@ export async function fetchSourceArchive(
   pkg: SourcePackage,
   options: FetchSourceArchiveOptions = {}
 ): Promise<string> {
-  const download = options.download ?? downloadWithCurl
   const sourcesDir = join(root, 'sources')
   mkdirSync(sourcesDir, { recursive: true })
   const target = join(sourcesDir, pkg.sha256)
@@ -89,10 +111,16 @@ export async function fetchSourceArchive(
       `.${pkg.sha256}.${process.pid}.${randomBytes(4).toString('hex')}.partial`
     )
     try {
-      await download(url, temporary, options.signal)
-      throwIfAborted(options.signal)
-      if (!existsSync(temporary)) throw new Error('downloader did not write a file')
-      const actual = fileSha256(temporary)
+      let actual: string
+      if (options.download) {
+        await options.download(url, temporary, options.signal)
+        throwIfAborted(options.signal)
+        if (!existsSync(temporary)) throw new Error('downloader did not write a file')
+        actual = fileSha256(temporary)
+      } else {
+        actual = await downloadWithFetch(url, temporary, options)
+        throwIfAborted(options.signal)
+      }
       if (actual !== pkg.sha256) throw new ArchiveDigestMismatch(pkg.name, pkg.sha256, actual)
       renameSync(temporary, target)
       return target
@@ -139,7 +167,10 @@ export async function installRSourcePackages(
   for (const pkg of packages) {
     throwIfAborted(options.signal)
     options.onProgress?.({ phase: 'source-packages', message: `fetching ${pkg.name}` })
-    const archive = await fetchSourceArchive(storageRoot, pkg, { signal: options.signal })
+    const archive = await fetchSourceArchive(storageRoot, pkg, {
+      signal: options.signal,
+      fetch: options.fetch
+    })
     const temp = mkdtempSync(join(tmpRoot, `${pkg.name}-`))
     try {
       await extractArchive(archive, temp, options)
@@ -167,39 +198,245 @@ export function createSourcePackageInstaller(
   return (prefix, packages) => installRSourcePackages(prefix, packages, options)
 }
 
-// curl inherits the process environment, including proxy variables.
-// `--retry` does not cover transport resets, so those are tried again.
-// An HTTP 4xx fails immediately and the caller moves to the next URL.
-async function downloadWithCurl(
+/**
+ * Streams an archive to `destination` using the provided `fetch` (Electron `net.fetch` in
+ * desktop builds, honoring OS proxy settings) while computing its SHA-256 in a single pass.
+ * Enforces connect, per-chunk idle, and total attempt timeouts so stalled sockets fail fast.
+ */
+async function downloadWithFetch(
   url: string,
   destination: string,
-  signal?: AbortSignal
-): Promise<void> {
+  options: FetchSourceArchiveOptions
+): Promise<string> {
+  const request = options.fetch ?? globalThis.fetch
+  const connectTimeoutMs = options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS
+  const idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS
+  const totalTimeoutMs = options.totalTimeoutMs ?? DEFAULT_TOTAL_TIMEOUT_MS
+  const maxAttempts = Math.max(1, options.maxAttempts ?? DEFAULT_MAX_ATTEMPTS)
+  const retryDelayMs = options.retryDelayMs ?? 500
+
   let lastError: unknown
-  for (let attempt = 1; attempt <= 4; attempt += 1) {
-    throwIfAborted(signal)
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    throwIfAborted(options.signal)
     try {
-      await execFileAsync('curl', ['-fsSL', '--retry', '3', '-o', destination, url], { signal })
-      return
+      return await downloadAttempt(request, url, destination, {
+        signal: options.signal,
+        connectTimeoutMs,
+        idleTimeoutMs,
+        totalTimeoutMs
+      })
     } catch (error) {
-      if (signal?.aborted) throw new Error('environment build aborted')
+      if (options.signal?.aborted) throw new Error('environment build aborted')
       lastError = error
       rmSync(destination, { force: true })
-      if (isHttpClientError(error) || attempt === 4) break
-      await delay(500 * attempt)
+      if (error instanceof NonRetryableHttpError || attempt === maxAttempts) break
+      await abortableDelay(retryDelayMs * attempt, options.signal)
     }
   }
   throw lastError instanceof Error ? lastError : new Error(String(lastError))
 }
 
-function isHttpClientError(error: unknown): boolean {
-  const message = errorMessage(error)
-  return /requested URL returned error: 4\d\d/.test(message) || /curl: \(22\)/.test(message)
+async function downloadAttempt(
+  request: typeof globalThis.fetch,
+  url: string,
+  destination: string,
+  timeouts: {
+    signal?: AbortSignal
+    connectTimeoutMs: number
+    idleTimeoutMs: number
+    totalTimeoutMs: number
+  }
+): Promise<string> {
+  throwIfAborted(timeouts.signal)
+
+  const controller = new AbortController()
+  let timeoutReason: string | undefined
+  const onParentAbort = (): void => controller.abort()
+  timeouts.signal?.addEventListener('abort', onParentAbort, { once: true })
+
+  const totalTimer = setTimeout(() => {
+    timeoutReason ??= `download timed out after ${timeouts.totalTimeoutMs}ms`
+    controller.abort()
+  }, timeouts.totalTimeoutMs)
+  const connectTimer = setTimeout(() => {
+    timeoutReason ??= `connect timed out after ${timeouts.connectTimeoutMs}ms`
+    controller.abort()
+  }, timeouts.connectTimeoutMs)
+
+  const abortError = (): Error =>
+    new Error(
+      timeouts.signal?.aborted ? 'environment build aborted' : (timeoutReason ?? 'download aborted')
+    )
+
+  let descriptor: number | undefined
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
+  let streamCompleted = false
+  try {
+    const response = await raceAbort(
+      request(url, { signal: controller.signal, redirect: 'follow' }),
+      controller.signal,
+      abortError,
+      (lateResponse) => {
+        void lateResponse.body?.cancel().catch(() => undefined)
+      }
+    )
+    clearTimeout(connectTimer)
+
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => undefined)
+      if (
+        response.status >= 400 &&
+        response.status < 500 &&
+        response.status !== 408 &&
+        response.status !== 429
+      ) {
+        throw new NonRetryableHttpError(response.status)
+      }
+      throw new Error(`HTTP ${response.status}`)
+    }
+
+    descriptor = openSync(
+      destination,
+      constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL,
+      0o600
+    )
+    const hash = createHash('sha256')
+
+    if (!response.body) {
+      const buffer = await raceAbort(response.arrayBuffer(), controller.signal, abortError)
+      const bytes = new Uint8Array(buffer)
+      if (bytes.byteLength > 0) {
+        hash.update(bytes)
+        writeAll(descriptor, bytes)
+      }
+      return hash.digest('hex')
+    }
+
+    reader = response.body.getReader()
+    await streamBodyToFile(reader, descriptor, hash, {
+      idleTimeoutMs: timeouts.idleTimeoutMs,
+      signal: controller.signal,
+      onIdleTimeout: () => {
+        timeoutReason ??= `download stalled (no data for ${timeouts.idleTimeoutMs}ms)`
+        controller.abort()
+      },
+      abortError
+    })
+    streamCompleted = true
+    return hash.digest('hex')
+  } catch (error) {
+    if (timeouts.signal?.aborted) throw new Error('environment build aborted')
+    if (timeoutReason) throw new Error(timeoutReason)
+    throw error
+  } finally {
+    clearTimeout(connectTimer)
+    clearTimeout(totalTimer)
+    timeouts.signal?.removeEventListener('abort', onParentAbort)
+    if (descriptor !== undefined) {
+      try {
+        closeSync(descriptor)
+      } catch {
+        // Ignore close errors after a failed transfer.
+      }
+    }
+    if (reader) {
+      if (streamCompleted) reader.releaseLock()
+      else void reader.cancel().catch(() => undefined)
+    }
+  }
 }
 
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    setTimeout(resolve, ms)
+async function streamBodyToFile(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  descriptor: number,
+  hash: ReturnType<typeof createHash>,
+  options: {
+    idleTimeoutMs: number
+    signal: AbortSignal
+    onIdleTimeout: () => void
+    abortError: () => Error
+  }
+): Promise<void> {
+  while (true) {
+    if (options.signal.aborted) throw options.abortError()
+    const idleTimer = setTimeout(options.onIdleTimeout, options.idleTimeoutMs)
+    let chunk: ReadableStreamReadResult<Uint8Array>
+    try {
+      chunk = await raceAbort(reader.read(), options.signal, options.abortError)
+    } finally {
+      clearTimeout(idleTimer)
+    }
+    if (chunk.done) return
+    if (chunk.value.byteLength > 0) {
+      hash.update(chunk.value)
+      writeAll(descriptor, chunk.value)
+    }
+  }
+}
+
+function raceAbort<T>(
+  promise: Promise<T>,
+  signal: AbortSignal,
+  abortError: () => Error,
+  onLateResolve?: (value: T) => void
+): Promise<T> {
+  if (signal.aborted) {
+    promise.then(
+      (value) => onLateResolve?.(value),
+      () => undefined
+    )
+    return Promise.reject(abortError())
+  }
+  return new Promise<T>((resolve, reject) => {
+    let settled = false
+    const onAbort = (): void => {
+      if (settled) return
+      settled = true
+      reject(abortError())
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort)
+        if (settled) {
+          onLateResolve?.(value)
+          return
+        }
+        settled = true
+        resolve(value)
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort)
+        if (settled) return
+        settled = true
+        reject(error)
+      }
+    )
+  })
+}
+
+function writeAll(descriptor: number, bytes: Uint8Array): void {
+  let offset = 0
+  while (offset < bytes.byteLength) {
+    const written = writeSync(descriptor, bytes, offset, bytes.byteLength - offset)
+    if (written <= 0) throw new Error('failed to write archive bytes')
+    offset += written
+  }
+}
+
+function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(new Error('environment build aborted'))
+  if (ms <= 0) return Promise.resolve()
+  return new Promise((resolve, reject) => {
+    const onAbort = (): void => {
+      clearTimeout(timer)
+      reject(new Error('environment build aborted'))
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    signal?.addEventListener('abort', onAbort, { once: true })
   })
 }
 

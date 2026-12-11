@@ -202,3 +202,136 @@ test('finished builds are kept newest first, at most 20', async () => {
     true
   )
 })
+
+test('create progress tracks linked packages from conda-meta when pkgs/ is empty', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  const root = mkdtempSync(join(tmpdir(), 'phi-build-conda-meta-'))
+  try {
+    const secondUrl = PACKAGE_URL.replace('zlib-1.3-h0', 'bzip2-1.0.8-h0')
+    const twoPkgLock = [
+      '# baseline: osx 11.0',
+      '# download-bytes: 200',
+      '@EXPLICIT',
+      PACKAGE_URL,
+      secondUrl,
+      ''
+    ].join('\n')
+    const spec: EnvironmentDescriptor = { ...descriptor('two-pkg'), lockText: twoPkgLock }
+    const envId = computeEnvId({
+      scope: spec.scope,
+      name: spec.spec.name,
+      platform: spec.platform,
+      lockText: spec.lockText
+    })
+    const events: EnvironmentBuild[] = []
+    const builds = createEnvironmentBuilds({
+      root,
+      onChange: (build) => events.push(build),
+      build: (_root, _descriptor, options) => {
+        options?.onProgress?.({ phase: 'create', message: 'downloading packages' })
+        return new Promise((_resolve, reject) => {
+          options?.signal?.addEventListener('abort', () => {
+            reject(new Error('environment build aborted'))
+          })
+        })
+      }
+    })
+
+    const pending = builds.start(spec, { ref: spec.ref })
+    await Promise.resolve()
+
+    const condaMeta = join(root, 'envs', envId, 'conda-meta')
+    mkdirSync(condaMeta, { recursive: true })
+    writeFileSync(join(condaMeta, 'history'), 'entry\n')
+    writeFileSync(join(condaMeta, 'zlib-1.3-h0.json'), '{}')
+    t.mock.timers.tick(1000)
+
+    const afterOne = events.at(-1)
+    assert.equal(afterOne?.progress.packagesDone, 1)
+    assert.equal(afterOne?.progress.packages, 2)
+    assert.equal(afterOne?.progress.bytesDone, 100)
+    assert.equal(afterOne?.progress.bytesTotal, 200)
+
+    writeFileSync(join(condaMeta, 'bzip2-1.0.8-h0.json'), '{}')
+    t.mock.timers.tick(1000)
+
+    const afterTwo = events.at(-1)
+    assert.equal(afterTwo?.progress.packagesDone, 2)
+    assert.equal(afterTwo?.progress.packages, 2)
+    assert.equal(afterTwo?.progress.bytesDone, 200)
+    assert.equal(afterTwo?.progress.bytesTotal, 200)
+
+    builds.cancel(envId)
+    await assert.rejects(pending, /aborted/)
+  } finally {
+    t.mock.timers.reset()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('leaving create for source-packages and finishing ready converge progress to 100%', async () => {
+  const events: EnvironmentBuild[] = []
+  let release: (handle: EnvHandle) => void = () => undefined
+  const builds = createEnvironmentBuilds({
+    root: join(tmpdir(), 'phi-builds-converge'),
+    onChange: (build) => events.push(build),
+    build: (_root, _descriptor, options) => {
+      options?.onProgress?.({ phase: 'create', message: 'creating environment' })
+      options?.onProgress?.({ phase: 'source-packages', message: 'fetching pkg' })
+      return new Promise<EnvHandle>((resolve) => {
+        release = resolve
+      })
+    }
+  })
+
+  const spec = descriptor('converge')
+  const envId = envIdFor('converge')
+  const pending = builds.start(spec, { ref: spec.ref })
+  await Promise.resolve()
+
+  const sourceEvent = events.find((event) => event.phase === 'source-packages')
+  assert.ok(sourceEvent)
+  assert.equal(sourceEvent.progress.packagesDone, 1)
+  assert.equal(sourceEvent.progress.packages, 1)
+  assert.equal(sourceEvent.progress.bytesDone, 100)
+  assert.equal(sourceEvent.progress.bytesTotal, 100)
+
+  release(fakeHandle(envId))
+  await pending
+
+  const finalRecord = builds.list()[0]
+  assert.equal(finalRecord?.state, 'ready')
+  assert.equal(finalRecord?.phase, 'done')
+  assert.equal(finalRecord?.progress.packagesDone, 1)
+  assert.equal(finalRecord?.progress.packages, 1)
+  assert.equal(finalRecord?.progress.bytesDone, 100)
+  assert.equal(finalRecord?.progress.bytesTotal, 100)
+})
+
+test('ready converges progress even on fast-path builds; failed does not', async () => {
+  const fastBuilds = createEnvironmentBuilds({
+    root: join(tmpdir(), 'phi-builds-fast'),
+    build: async () => fakeHandle(envIdFor('fast'))
+  })
+  await fastBuilds.start(descriptor('fast'), { ref: 'phi:python@1' })
+  const ready = fastBuilds.list()[0]
+  assert.equal(ready?.state, 'ready')
+  assert.equal(ready?.phase, 'done')
+  assert.equal(ready?.progress.packagesDone, 1)
+  assert.equal(ready?.progress.bytesDone, 100)
+
+  const failedBuilds = createEnvironmentBuilds({
+    root: join(tmpdir(), 'phi-builds-fail'),
+    build: async () => {
+      throw new Error('network failed')
+    }
+  })
+  await assert.rejects(
+    failedBuilds.start(descriptor('fail'), { ref: 'phi:python@1' }),
+    /network failed/
+  )
+  const failed = failedBuilds.list()[0]
+  assert.equal(failed?.state, 'failed')
+  assert.equal(failed?.progress.packagesDone, 0)
+  assert.equal(failed?.progress.bytesDone, 0)
+})

@@ -425,6 +425,7 @@ async function installSourcePackages(
     createSourcePackageInstaller({
       root,
       ...(wsl ? { wsl, storageRoot: wslRuntimeDirectory(wsl) } : {}),
+      fetch: input.fetch,
       signal: input.signal,
       onProgress: input.onProgress
     })

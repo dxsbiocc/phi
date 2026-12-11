@@ -209,6 +209,136 @@ test('createSourcePackageInstaller rejects a non-r language', async () => {
   })
 })
 
+test('fetchSourceArchive streams via custom fetch and writes verified archive', async () => {
+  await withTemp('fetch-stream', async (root) => {
+    const chunks = ['hello ', 'streamed ', 'archive']
+    const body = chunks.join('')
+    const sha256 = digest(body)
+    const pkg: SourcePackage = { ...GITHUB, sha256 }
+    const requested: string[] = []
+    const customFetch: typeof globalThis.fetch = async (input) => {
+      requested.push(typeof input === 'string' ? input : input.toString())
+      const encoder = new TextEncoder()
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (const chunk of chunks) controller.enqueue(encoder.encode(chunk))
+          controller.close()
+        }
+      })
+      return new Response(stream, { status: 200 })
+    }
+    const path = await fetchSourceArchive(root, pkg, { fetch: customFetch })
+    assert.deepEqual(requested, sourceArchiveUrls(pkg))
+    assert.equal(path, join(root, 'sources', sha256))
+    assert.equal(readFileSync(path, 'utf8'), body)
+    assert.deepEqual(readdirSync(join(root, 'sources')), [sha256])
+  })
+})
+
+test('fetchSourceArchive skips retries on HTTP 404 and immediately tries CRAN Archive', async () => {
+  await withTemp('fetch-404-fallback', async (root) => {
+    const body = 'from-cran-archive'
+    const sha256 = digest(body)
+    const pkg: SourcePackage = { ...CRAN, sha256 }
+    const requested: string[] = []
+    const customFetch: typeof globalThis.fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      requested.push(url)
+      if (requested.length === 1) return new Response('not found', { status: 404 })
+      return new Response(body, { status: 200 })
+    }
+    const path = await fetchSourceArchive(root, pkg, { fetch: customFetch, retryDelayMs: 0 })
+    assert.deepEqual(requested, sourceArchiveUrls(pkg))
+    assert.equal(readFileSync(path, 'utf8'), body)
+  })
+})
+
+test('fetchSourceArchive retries transient HTTP 503 and succeeds', async () => {
+  await withTemp('fetch-503-retry', async (root) => {
+    const body = 'recovered-after-503'
+    const sha256 = digest(body)
+    const pkg: SourcePackage = { ...GITHUB, sha256 }
+    let attempts = 0
+    const customFetch: typeof globalThis.fetch = async () => {
+      attempts += 1
+      if (attempts === 1) return new Response('unavailable', { status: 503 })
+      return new Response(body, { status: 200 })
+    }
+    const path = await fetchSourceArchive(root, pkg, { fetch: customFetch, retryDelayMs: 0 })
+    assert.equal(attempts, 2)
+    assert.equal(readFileSync(path, 'utf8'), body)
+  })
+})
+
+test('fetchSourceArchive enforces connectTimeoutMs even if fetch ignores AbortSignal', async () => {
+  await withTemp('fetch-connect-timeout', async (root) => {
+    const pkg: SourcePackage = { ...GITHUB, sha256: digest('unused') }
+    const customFetch: typeof globalThis.fetch = () => new Promise<Response>(() => undefined)
+    await assert.rejects(
+      () =>
+        fetchSourceArchive(root, pkg, {
+          fetch: customFetch,
+          connectTimeoutMs: 30,
+          totalTimeoutMs: 500,
+          maxAttempts: 1
+        }),
+      /connect timed out/
+    )
+    assert.deepEqual(readdirSync(join(root, 'sources')), [])
+  })
+})
+
+test('fetchSourceArchive aborts stalled streams on idleTimeoutMs and cleans partial files', async () => {
+  await withTemp('fetch-idle-timeout', async (root) => {
+    const pkg: SourcePackage = { ...GITHUB, sha256: digest('unused') }
+    const customFetch: typeof globalThis.fetch = async () => {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('partial-chunk'))
+        }
+      })
+      return new Response(stream, { status: 200 })
+    }
+    await assert.rejects(
+      () =>
+        fetchSourceArchive(root, pkg, {
+          fetch: customFetch,
+          idleTimeoutMs: 30,
+          totalTimeoutMs: 500,
+          maxAttempts: 1
+        }),
+      /download stalled/
+    )
+    assert.deepEqual(readdirSync(join(root, 'sources')), [])
+  })
+})
+
+test('fetchSourceArchive stops immediately without retrying when caller aborts', async () => {
+  await withTemp('fetch-caller-abort', async (root) => {
+    const pkg: SourcePackage = { ...GITHUB, sha256: digest('unused') }
+    const ac = new AbortController()
+    let calls = 0
+    const customFetch: typeof globalThis.fetch = () => {
+      calls += 1
+      setTimeout(() => ac.abort(), 15)
+      return new Promise<Response>(() => undefined)
+    }
+    await assert.rejects(
+      () =>
+        fetchSourceArchive(root, pkg, {
+          fetch: customFetch,
+          signal: ac.signal,
+          connectTimeoutMs: 500,
+          maxAttempts: 3,
+          retryDelayMs: 0
+        }),
+      /environment build aborted/
+    )
+    assert.equal(calls, 1)
+    assert.deepEqual(readdirSync(join(root, 'sources')), [])
+  })
+})
+
 describe(
   'r source package integration',
   {
