@@ -100,7 +100,7 @@ export function probeSeatbelt(platform: NodeJS.Platform = process.platform): OsS
   }
   const probe = spawnSync(
     MACOS_SANDBOX_EXEC_BIN,
-    ['-p', '(version 1)(allow default)', '/bin/sh', '-c', 'echo ok'],
+    ['-p', '(version 1)(allow default)', '/bin/bash', '-c', 'echo ok'],
     {
       encoding: 'utf8',
       timeout: 3000,

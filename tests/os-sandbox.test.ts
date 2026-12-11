@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, test } from 'node:test'
@@ -9,11 +17,13 @@ import { installProcessOwnershipToolWrapper } from '../src/main/agent/engine/phi
 import {
   OS_SANDBOX_DENIAL_HINT,
   appendSandboxDenialHint,
+  buildBwrapArgs,
   buildOsSandboxPolicy,
   compileSeatbeltProfile,
   createOsSandboxRuntime,
   detectSandboxDenial,
   escapeSbplString,
+  probeBwrap,
   probeOsSandbox
 } from '../src/main/agent/engine/phi-extension/lib/os-sandbox'
 
@@ -214,5 +224,114 @@ describe('macOS Seatbelt live subprocess acceptance', () => {
     } finally {
       rmSync(base, { recursive: true, force: true })
     }
+  })
+})
+
+describe('Linux bwrap backend compilation, masking, and HPC fallback', () => {
+  test('builds mounts in safe override order with tmpfs for dirs and /dev/null for files', () => {
+    const tmp = realpathSync(mkdtempSync(join(tmpdir(), 'phi-bwrap-unit-')))
+    const projectDir = join(tmp, 'project')
+    const fakeHome = join(tmp, 'home')
+    const fakeSsh = join(fakeHome, '.ssh')
+    const fakePhi = join(fakeHome, '.phi')
+    const fakeAuthFile = join(fakePhi, 'auth.json')
+    const fakeSessionsDir = join(fakePhi, 'sessions')
+    const sharedRef = join(tmp, 'shared-ref')
+
+    try {
+      spawnSync('/bin/mkdir', ['-p', projectDir, fakeSsh, fakeSessionsDir, sharedRef])
+      writeFileSync(fakeAuthFile, '{"token":"secret"}')
+
+      const policy = buildOsSandboxPolicy(
+        {
+          cwd: projectDir,
+          homeDir: fakeHome,
+          agentDir: fakePhi,
+          sharedRoots: [sharedRef]
+        },
+        { allowNetwork: false }
+      )
+      const args = buildBwrapArgs(policy)
+
+      // 1. Base root read-only mount comes first
+      assert.deepEqual(args.slice(0, 7), [
+        '--ro-bind',
+        '/',
+        '/',
+        '--dev',
+        '/dev',
+        '--proc',
+        '/proc'
+      ])
+
+      // 2. Writable cwd bind comes BEFORE deniedWriteRoots ro-bind-try and sensitive masks
+      const cwdBindIdx = args.indexOf('--bind')
+      const roOverrideIdx = args.indexOf('--ro-bind-try')
+      const tmpfsIdx = args.indexOf('--tmpfs')
+      const devNullIdx = args.indexOf('/dev/null')
+      assert.ok(cwdBindIdx > 0)
+      assert.ok(roOverrideIdx > cwdBindIdx)
+      assert.ok(tmpfsIdx > roOverrideIdx)
+      assert.ok(devNullIdx > tmpfsIdx)
+
+      // 3. Existing sensitive dir (~/.ssh, ~/.phi/sessions) masked with --tmpfs;
+      //    existing sensitive file (~/.phi/auth.json) masked with --ro-bind /dev/null <file>
+      assert.ok(args.includes(fakeSsh))
+      assert.ok(args.includes(fakeSessionsDir))
+      assert.equal(args[devNullIdx - 1], '--ro-bind')
+      assert.equal(args[devNullIdx + 1], fakeAuthFile)
+
+      // 4. Non-existent sensitive entries (e.g. ~/.aws) are NOT emitted (would break bwrap)
+      assert.equal(args.includes(join(fakeHome, '.aws')), false)
+
+      // 5. Network isolation & process cleanup flags
+      assert.ok(args.includes('--unshare-net'))
+      assert.ok(args.includes('--die-with-parent'))
+      assert.ok(args.includes('--chdir'))
+
+      // 6. Runtime wrapper embeds scientific cache redirect prelude
+      const runtime = createOsSandboxRuntime(
+        { cwd: projectDir, homeDir: fakeHome, agentDir: fakePhi, sharedRoots: [sharedRef] },
+        { probeOverride: { backend: 'bwrap', available: true } }
+      )
+      assert.equal(runtime.backend, 'bwrap')
+      assert.equal(runtime.available, true)
+      const wrapped = runtime.wrapBashCommand('echo hi')
+      assert.ok(wrapped?.command.includes("'bwrap'"))
+      assert.ok(wrapped?.command.includes('MPLCONFIGDIR'))
+      assert.ok(wrapped?.command.includes('echo hi'))
+    } finally {
+      rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+
+  test('classifies symlinked directories as dir so bwrap masks symlinked ~/.ssh with --tmpfs', () => {
+    const tmp = realpathSync(mkdtempSync(join(tmpdir(), 'phi-bwrap-symlink-')))
+    const projectDir = join(tmp, 'project')
+    const fakeHome = join(tmp, 'home')
+    const realSsh = join(tmp, 'nfs-ssh')
+    const symlinkSsh = join(fakeHome, '.ssh')
+    try {
+      spawnSync('/bin/mkdir', ['-p', projectDir, fakeHome, realSsh])
+      symlinkSync(realSsh, symlinkSsh)
+      const policy = buildOsSandboxPolicy({ cwd: projectDir, homeDir: fakeHome })
+      const args = buildBwrapArgs(policy)
+      const tmpfsIdx = args.indexOf('--tmpfs')
+      assert.ok(tmpfsIdx >= 0)
+      assert.equal(args[tmpfsIdx + 1], realSsh)
+    } finally {
+      rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+
+  test('gracefully degrades when bwrap or userns is unavailable (e.g. HPC / non-Linux)', () => {
+    const missingBinProbe = probeBwrap('linux', '/nonexistent/phi-missing-bwrap')
+    assert.equal(missingBinProbe.available, false)
+    assert.equal(missingBinProbe.backend, 'none')
+    assert.equal(missingBinProbe.reason, 'bwrap-unavailable-or-no-userns')
+
+    const nonLinuxProbe = probeBwrap('darwin')
+    assert.equal(nonLinuxProbe.available, false)
+    assert.equal(nonLinuxProbe.backend, 'none')
   })
 })

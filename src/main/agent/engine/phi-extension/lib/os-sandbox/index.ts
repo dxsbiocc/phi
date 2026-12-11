@@ -1,10 +1,19 @@
 import type { TrustZoneContext } from '../trust-zones'
+import { compileBwrapCommandPrefix, probeBwrap, wrapBwrapCommand } from './bwrap'
 import { buildOsSandboxPolicy, type BuildOsSandboxPolicyOptions } from './policy'
 import { compileSeatbeltProfile, probeSeatbelt, wrapSeatbeltCommand } from './seatbelt'
 import type { OsSandboxProbeResult, OsSandboxRuntime } from './types'
 
 export * from './types'
 export { buildOsSandboxPolicy } from './policy'
+export {
+  buildBwrapArgs,
+  compileBwrapCommandPrefix,
+  probeBwrap,
+  wrapBwrapCommand,
+  type BwrapPathClassifier,
+  type BwrapPathKind
+} from './bwrap'
 export {
   compileSeatbeltProfile,
   escapeSbplString,
@@ -32,8 +41,10 @@ export function probeOsSandbox(
   let result: OsSandboxProbeResult
   if (platform === 'darwin') {
     result = probeSeatbelt(platform)
+  } else if (platform === 'linux') {
+    result = probeBwrap(platform)
   } else {
-    // Phase 2 (Linux bwrap) and Phase 3 (Windows helper) plug in here.
+    // Phase 3 (Windows helper) plugs in here.
     result = { backend: 'none', available: false, reason: 'backend-not-implemented' }
   }
 
@@ -80,6 +91,16 @@ export function createOsSandboxRuntime(
       available: true,
       policy,
       wrapBashCommand: (command: string) => wrapSeatbeltCommand(command, compiledProfile)
+    }
+  }
+
+  if (probe.backend === 'bwrap') {
+    const compiledPrefix = compileBwrapCommandPrefix(policy)
+    return {
+      backend: 'bwrap',
+      available: true,
+      policy,
+      wrapBashCommand: (command: string) => wrapBwrapCommand(command, compiledPrefix)
     }
   }
 
