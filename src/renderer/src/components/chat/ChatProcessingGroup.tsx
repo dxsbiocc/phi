@@ -22,6 +22,7 @@ import {
   processingStatusText,
   type ProcessingItem
 } from '../../lib/chatRenderGroups'
+import { usePersistedExpanded } from '../../lib/tabViewState'
 import { useWallClockNow } from '../../lib/wallClockTicker'
 import type { AgentExecutionItem, NotebookCellJumpTarget } from '../../types'
 import { ChatBubble } from './ChatBubble'
@@ -144,7 +145,8 @@ export const ChatProcessingGroup = memo(function ChatProcessingGroup({
   onOpenPlanStepSession
 }: ChatProcessingGroupProps): ReactNode {
   useUiLanguage()
-  const [expanded, setExpanded] = useState(false)
+  const persistKey = items[0]?.id ? `proc:${items[0].id}` : undefined
+  const [expanded, setExpanded] = usePersistedExpanded(persistKey, false)
   // Adjusting state while rendering (not in an effect) opens the fold in the same pass that
   // receives the request, so the card is mounted by the time the list goes looking for it.
   const [handledFocusNonce, setHandledFocusNonce] = useState(0)

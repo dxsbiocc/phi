@@ -71,6 +71,8 @@ import {
   materializeChatTranscript,
   type ChatTranscriptSource
 } from '../../features/chat/lib/chatTranscriptSource'
+import { ExpandedStateProvider } from '../../lib/ExpandedStateProvider'
+import type { TabViewStateStore } from '../../lib/tabViewState'
 import { ChatBubble } from './ChatBubble'
 import { ChatProcessingGroup } from './ChatProcessingGroup'
 import ChatStatusDock from './ChatStatusDock'
@@ -141,6 +143,7 @@ export type ChatMessageListProps = {
   messagesContainerRef?: (node: HTMLDivElement | null) => void
   scrollResetKey?: string
   scrollPositionStore?: Map<string, number>
+  tabViewStateStore?: TabViewStateStore
   isGenerating: boolean
   currentRunStartedAt?: string
   historyPaging?: ChatHistoryPagingControls
@@ -215,6 +218,7 @@ const ChatMessageList = memo(function ChatMessageList({
   messagesContainerRef,
   scrollResetKey,
   scrollPositionStore,
+  tabViewStateStore,
   isGenerating,
   currentRunStartedAt,
   historyPaging,
@@ -249,6 +253,7 @@ const ChatMessageList = memo(function ChatMessageList({
     scrollResetKey !== undefined && scrollPositionStore?.has(scrollResetKey) === true
   const [isStuckToBottom, setIsStuckToBottom] = useState(!hasSavedScrollPosition)
   const stickToBottomRef = useRef(!hasSavedScrollPosition)
+  const pendingRestoreTopRef = useRef<number | null>(null)
   const suppressAutoScrollUntilRef = useRef(0)
   const lastMessageMarkerRef = useRef<MessageScrollMarker | null>(null)
   const virtualListRef = useRef<HTMLDivElement | null>(null)
@@ -516,6 +521,8 @@ const ChatMessageList = memo(function ChatMessageList({
     updateScrollState()
     if (historyPaging?.loading && historyAnchorRef.current) rememberHistoryAnchor()
     if (!scrollContainer || !scrollResetKey || !scrollPositionStore) return
+    // Do not overwrite a saved scroll position with an intermediate 0 before restoration lands.
+    if (pendingRestoreTopRef.current !== null) return
     if (stickToBottomRef.current) scrollPositionStore.delete(scrollResetKey)
     else scrollPositionStore.set(scrollResetKey, scrollContainer.scrollTop)
   }, [
@@ -588,12 +595,14 @@ const ChatMessageList = memo(function ChatMessageList({
     const restorePosition = savedTop !== undefined
     lastMessageMarkerRef.current = restorePosition ? currentMessageMarkerRef.current : null
     stickToBottomRef.current = !restorePosition
+    pendingRestoreTopRef.current = restorePosition ? savedTop : null
     suppressAutoScrollUntilRef.current = 0
     if (!scrollContainer) return undefined
 
     const frame = window.requestAnimationFrame(() => {
       if (restorePosition) {
         scrollContainer.scrollTop = savedTop
+        pendingRestoreTopRef.current = null
         setIsStuckToBottom(false)
         setVirtualViewport({ scrollTop: savedTop, viewportHeight: scrollContainer.clientHeight })
         updateScrollState(scrollContainer)
@@ -603,7 +612,14 @@ const ChatMessageList = memo(function ChatMessageList({
     })
     return () => {
       window.cancelAnimationFrame(frame)
+      const pendingTop = pendingRestoreTopRef.current
+      pendingRestoreTopRef.current = null
       if (!scrollResetKey || !scrollPositionStore) return
+      if (pendingTop !== null) {
+        // Unmounted or re-triggered before rAF landed; preserve the original saved scrollTop.
+        scrollPositionStore.set(scrollResetKey, pendingTop)
+        return
+      }
       if (stickToBottomRef.current) scrollPositionStore.delete(scrollResetKey)
       else scrollPositionStore.set(scrollResetKey, scrollContainer.scrollTop)
     }
@@ -923,16 +939,18 @@ const ChatMessageList = memo(function ChatMessageList({
           {virtualCells.beforeHeight > 0 ? (
             <Box aria-hidden="true" sx={{ height: virtualCells.beforeHeight }} />
           ) : null}
-          {virtualCells.items.map(({ item, index }) => (
-            <ChatVirtualRowShell
-              key={item.id}
-              group={projectedRenderGroupAt(projection, index)}
-              index={index}
-              uiLanguage={uiLanguage}
-              onMeasure={measureVirtualRow}
-              renderGroup={renderGroup}
-            />
-          ))}
+          <ExpandedStateProvider scopeKey={scrollResetKey} store={tabViewStateStore}>
+            {virtualCells.items.map(({ item, index }) => (
+              <ChatVirtualRowShell
+                key={item.id}
+                group={projectedRenderGroupAt(projection, index)}
+                index={index}
+                uiLanguage={uiLanguage}
+                onMeasure={measureVirtualRow}
+                renderGroup={renderGroup}
+              />
+            ))}
+          </ExpandedStateProvider>
           {virtualCells.afterHeight > 0 ? (
             <Box aria-hidden="true" sx={{ height: virtualCells.afterHeight }} />
           ) : null}

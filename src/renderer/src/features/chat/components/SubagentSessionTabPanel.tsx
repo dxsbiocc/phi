@@ -1,4 +1,6 @@
 import { RemoteProjectFileContext } from '../../../lib/remoteProjectFileContext'
+import { ExpandedStateProvider } from '../../../lib/ExpandedStateProvider'
+import type { TabViewStateStore } from '../../../lib/tabViewState'
 import { useCallback, useMemo, useSyncExternalStore } from 'react'
 import type { LocalPathKind } from '../../../components/MarkdownContent'
 import { isAgentExecutionTurnSettled } from '../../../lib/chatRenderGroups'
@@ -14,9 +16,11 @@ import {
 /** Reads the same event cache as the parent chat, without activating or starting a session. */
 export function SubagentSessionTabPanel({
   tab,
+  tabViewStateStore,
   onOpenLocalPath
 }: {
   tab: WorkspaceSubagentTab
+  tabViewStateStore?: TabViewStateStore
   onOpenLocalPath?: (path: string, kind: LocalPathKind) => void
 }): React.JSX.Element {
   const subscribe = useCallback(
@@ -70,13 +74,15 @@ export function SubagentSessionTabPanel({
   )
   return (
     <RemoteProjectFileContext.Provider value={remoteFiles}>
-      <SubagentSessionView
-        item={item}
-        settled={settled}
-        cwd={tab.cwd}
-        transcript={transcript}
-        onOpenLocalPath={onOpenLocalPath}
-      />
+      <ExpandedStateProvider scopeKey={tab.key} store={tabViewStateStore}>
+        <SubagentSessionView
+          item={item}
+          settled={settled}
+          cwd={tab.cwd}
+          transcript={transcript}
+          onOpenLocalPath={onOpenLocalPath}
+        />
+      </ExpandedStateProvider>
     </RemoteProjectFileContext.Provider>
   )
 }

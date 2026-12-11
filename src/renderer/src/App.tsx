@@ -205,6 +205,7 @@ import {
   type WorkspaceSessionTab,
   type WorkspaceTab
 } from './lib/workspaceResourceTabs'
+import { TabViewStateStore } from './lib/tabViewState'
 import { workspaceSidebarModeIsExpanded, type WorkspaceSidebarMode } from './lib/workspaceSidebar'
 import type { ChatResourceMention } from './lib/chatResourceMentions'
 import type { WorkspaceSidePanelMode } from './lib/workspaceSidePanelMode'
@@ -468,6 +469,7 @@ function App(): React.JSX.Element {
   } = useWorkspaceSidebar()
   const workspaceSidebarPreviewCloseTimer = useRef<number | null>(null)
   const [chatScrollPositionStore] = useState(() => new Map<string, number>())
+  const [tabViewStateStore] = useState(() => new TabViewStateStore())
   const [notebookViewStateStore] = useState<NotebookViewStateStore>(() => new Map())
   const [activeView, setActiveViewState] = useState<AppView>('chat')
 
@@ -3269,7 +3271,7 @@ function App(): React.JSX.Element {
     upsertTab: upsertWorkspaceTab,
     selectTab: selectWorkspaceTab,
     selectTabFromChrome: onSelectWorkspaceTab,
-    closeTab: onCloseWorkspaceTab,
+    closeTab: closeWorkspaceTabRaw,
     openResourceTab: openWorkspaceResourceTab,
     openPluginsTab: onOpenPhiPlugins,
     openPluginTab: onOpenPhiPluginTab,
@@ -3298,6 +3300,28 @@ function App(): React.JSX.Element {
     closeWorkspaceSidebarPreview,
     activeSessionPath: activeSessionPath ?? null
   })
+
+  const onCloseWorkspaceTab = useCallback(
+    (tab: WorkspaceTab): void => {
+      tabViewStateStore.deleteScope(tab.key)
+      if (tab.kind === 'session') {
+        const sessionState = useSessionStore.getState()
+        const stateKey = sessionStateKey({
+          phiSessionId:
+            tab.sessionPath === sessionState.activeSessionPath
+              ? sessionState.activePhiSessionId
+              : null,
+          path: tab.sessionPath,
+          cwd: sessionState.activeCwd,
+          sessionGeneration: tab.sessionGeneration
+        })
+        chatScrollPositionStore.delete(stateKey)
+        tabViewStateStore.deleteScope(stateKey)
+      }
+      closeWorkspaceTabRaw(tab)
+    },
+    [chatScrollPositionStore, closeWorkspaceTabRaw, tabViewStateStore]
+  )
 
   const onOpenAgentSession = useCallback(
     (item: AgentExecutionItem, options?: { title?: string }): void => {
@@ -3970,6 +3994,7 @@ function App(): React.JSX.Element {
             onRemoveImage={removeInputImage}
             scrollResetKey={activeChatScrollResetKey}
             scrollPositionStore={chatScrollPositionStore}
+            tabViewStateStore={tabViewStateStore}
             historyPrependRevision={historyPrependRevision}
             historyPaging={
               historyPagingStatus
@@ -4435,6 +4460,7 @@ function App(): React.JSX.Element {
         <SubagentSessionTabPanel
           key={activeWorkspaceTab.key}
           tab={activeWorkspaceTab}
+          tabViewStateStore={tabViewStateStore}
           onOpenLocalPath={onOpenSubagentPath}
         />
       </Suspense>

@@ -2,7 +2,8 @@ import { chatCopy } from '../features/chat/lib/chatCopy'
 import { nestedFoldChevronRevealSx } from '../features/chat/lib/nestedFoldChevronStyles'
 import { useUiLanguage } from '../lib/i18n'
 import { Box, Collapse, IconButton, Tooltip, Typography } from '@mui/material'
-import { memo, useMemo, useState } from 'react'
+import { memo, useMemo } from 'react'
+import { usePersistedExpanded } from '../lib/tabViewState'
 import { PhiIcons } from '../icons'
 import type { NotebookCellJumpTarget, ToolCallItem } from '../types'
 import { toolActionKind } from '../lib/toolActions'
@@ -59,7 +60,7 @@ function ToolCallCard({
   onContentResize
 }: ToolCallCardProps): React.JSX.Element {
   useUiLanguage()
-  const [ownExpanded, setOwnExpanded] = useState(false)
+  const [ownExpanded, setOwnExpanded] = usePersistedExpanded(`tool:${item.id}`, false)
   const expanded = controlledExpanded ?? ownExpanded
   const stat = useMemo(() => (item.output ? diffStat(item.output) : null), [item.output])
   const notifyContentResize = useCollapseResizeNotifier(onContentResize)
