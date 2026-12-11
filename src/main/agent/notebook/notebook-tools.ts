@@ -208,9 +208,7 @@ function formatRunAllEntryLine(entry: Record<string, unknown>): string {
   const outs = formatOutputLines(entry.outputs)
   if (outs.length === 0) return `- Cell ${num} [${state}${idPart}]`
   const preview =
-    state === 'error'
-      ? (outs[outs.length - 1] ?? '').slice(0, 600)
-      : outs.join(' | ').slice(0, 300)
+    state === 'error' ? (outs[outs.length - 1] ?? '').slice(0, 600) : outs.join(' | ').slice(0, 300)
   return `- Cell ${num} [${state}${idPart}]: ${preview}`
 }
 
@@ -224,7 +222,8 @@ function appendRunAllLines(lines: string[], result: Record<string, unknown>): vo
 
 function appendMutatedCellLine(lines: string[], result: Record<string, unknown>): void {
   if (!isRecord(result.cell) || typeof result.cell.id !== 'string') return
-  const num = typeof result.cell.cellNumber === 'number' ? result.cell.cellNumber : result.cellNumber
+  const num =
+    typeof result.cell.cellNumber === 'number' ? result.cell.cellNumber : result.cellNumber
   lines.push(`Cell ${num ?? '?'} [id=${result.cell.id}]`)
 }
 
