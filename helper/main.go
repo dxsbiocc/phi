@@ -64,7 +64,10 @@ func runCLI(args []string, input io.Reader, output, errorOutput io.Writer) error
 	if len(args) > 0 && args[0] == "internal-exec-kernel" {
 		return internalKernelExecCLI(args[1:])
 	}
-	return fmt.Errorf("usage: phi-helper [--version|--selftest|attach ...|project-plugin-guard --root <path>|remote-session-preflight ...|serve --root <path>]")
+	if len(args) > 0 && args[0] == "sandbox-exec" {
+		return sandboxExecCLI(args[1:], input, output, errorOutput)
+	}
+	return fmt.Errorf("usage: phi-helper [--version|--selftest|attach ...|project-plugin-guard --root <path>|remote-session-preflight ...|sandbox-exec ...|serve --root <path>]")
 }
 
 func serveCLI(args []string, input io.Reader, output, errorOutput io.Writer) error {

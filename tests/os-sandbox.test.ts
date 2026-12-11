@@ -24,7 +24,8 @@ import {
   detectSandboxDenial,
   escapeSbplString,
   probeBwrap,
-  probeOsSandbox
+  probeOsSandbox,
+  probeWindowsSandbox
 } from '../src/main/agent/engine/phi-extension/lib/os-sandbox'
 
 describe('os-sandbox policy and SBPL compilation', () => {
@@ -333,5 +334,76 @@ describe('Linux bwrap backend compilation, masking, and HPC fallback', () => {
     const nonLinuxProbe = probeBwrap('darwin')
     assert.equal(nonLinuxProbe.available, false)
     assert.equal(nonLinuxProbe.backend, 'none')
+  })
+})
+
+describe('Windows zero-WSL2 Job Object backend (Phase 3a)', () => {
+  test('gracefully degrades on non-Windows or missing phi-helper', () => {
+    const nonWin = probeWindowsSandbox('darwin', 'C:\\phi\\phi-helper.exe')
+    assert.equal(nonWin.available, false)
+    assert.equal(nonWin.backend, 'none')
+
+    const missingHelper = probeWindowsSandbox('win32', '/nonexistent/phi-helper.exe')
+    assert.equal(missingHelper.available, false)
+    assert.equal(missingHelper.backend, 'none')
+    assert.equal(missingHelper.reason, 'windows-helper-missing')
+  })
+
+  test('wraps powershell and bash via phi-helper sandbox-exec without mutating caller args', async () => {
+    const tmp = realpathSync(mkdtempSync(join(tmpdir(), 'phi-win-sb-')))
+    try {
+      const helperPath = 'C:\\Program Files\\Phi\\phi-helper.exe'
+      const runtime = createOsSandboxRuntime(
+        { cwd: tmp },
+        {
+          helperPath,
+          probeOverride: { backend: 'win-restricted', available: true }
+        }
+      )
+      assert.equal(runtime.backend, 'win-restricted')
+      assert.equal(runtime.available, true)
+
+      const psWrapped = runtime.wrapPowershellCommand?.('Write-Output "hi \'quoted\'"')
+      assert.ok(psWrapped?.command.includes('sandbox-exec --shell powershell'))
+      assert.ok(psWrapped?.command.includes('--command-b64 '))
+      const psB64 = psWrapped!.command.split('--command-b64 ')[1]!
+      const psDecoded = Buffer.from(psB64, 'base64').toString('utf8')
+      assert.ok(psDecoded.includes('$env:MPLCONFIGDIR'))
+      assert.ok(psDecoded.includes('Write-Output "hi \'quoted\'"'))
+
+      const bashWrapped = runtime.wrapBashCommand('echo hi')
+      assert.ok(bashWrapped?.command.includes('sandbox-exec --shell bash'))
+      assert.ok(bashWrapped?.command.includes('--command-b64 '))
+      const bashB64 = bashWrapped!.command.split('--command-b64 ')[1]!
+      const bashDecoded = Buffer.from(bashB64, 'base64').toString('utf8')
+      assert.ok(bashDecoded.includes('MPLCONFIGDIR'))
+      assert.ok(bashDecoded.includes('echo hi'))
+
+      const seen: string[] = []
+      const fakePsTool = {
+        name: 'powershell',
+        execute: async (_id: string, args: { command: string }) => {
+          seen.push(args.command)
+          return { content: [{ type: 'text', text: 'Access is denied' }] }
+        }
+      }
+      installProcessOwnershipToolWrapper(
+        { getToolByName: (name) => (name === 'powershell' ? fakePsTool : undefined) },
+        { sessionId: 'sess-win-1' },
+        { osSandbox: runtime }
+      )
+      const originalArgs = { command: 'Get-ChildItem' }
+      const res = (await fakePsTool.execute('call-ps-1', originalArgs)) as {
+        content: Array<{ type: string; text: string }>
+      }
+      assert.equal(originalArgs.command, 'Get-ChildItem')
+      assert.ok(seen[0]?.includes('sandbox-exec --shell powershell'))
+      assert.equal(
+        res.content.some((b) => b.text.includes(OS_SANDBOX_DENIAL_HINT)),
+        true
+      )
+    } finally {
+      rmSync(tmp, { recursive: true, force: true })
+    }
   })
 })

@@ -841,14 +841,14 @@ function resolveExecutionTarget(tool: unknown): ExecutionAwareTool | undefined {
  * `tool_result` hooks remain completely free of injected `export PHI_OWNER_*` or
  * `__phi_bound_bash_` headers.
  */
-function applyOsSandboxToBashExecution(
+function applyOsSandboxToShellExecution(
   toolName: OwnershipToolName,
   executionArgs: unknown,
   options?: ProcessOwnershipExtensionOptions
 ): { args: unknown; sandboxApplied: boolean } {
   const osSandbox = options?.osSandbox
   if (
-    toolName !== 'bash' ||
+    (toolName !== 'bash' && toolName !== 'powershell') ||
     !osSandbox?.available ||
     options?.isOsSandboxEnabled?.() === false ||
     !isRecord(executionArgs) ||
@@ -857,7 +857,10 @@ function applyOsSandboxToBashExecution(
   ) {
     return { args: executionArgs, sandboxApplied: false }
   }
-  const wrapped = osSandbox.wrapBashCommand(executionArgs.command)
+  const wrapped =
+    toolName === 'powershell'
+      ? osSandbox.wrapPowershellCommand?.(executionArgs.command)
+      : osSandbox.wrapBashCommand(executionArgs.command)
   if (!wrapped) return { args: executionArgs, sandboxApplied: false }
   return { args: { ...executionArgs, command: wrapped.command }, sandboxApplied: true }
 }
@@ -891,7 +894,7 @@ export function installProcessOwnershipToolWrapper(
     const originalExecute = target.execute.bind(target)
     target.execute = (toolCallId, args, signal, onUpdate, context) => {
       const rewritten = rewriteToolInputForExecution(toolName, args, state.owner, state.options)
-      const sandboxed = applyOsSandboxToBashExecution(toolName, rewritten ?? args, state.options)
+      const sandboxed = applyOsSandboxToShellExecution(toolName, rewritten ?? args, state.options)
       const result = originalExecute(toolCallId, sandboxed.args, signal, onUpdate, context)
       return sandboxed.sandboxApplied ? attachSandboxDenialDiagnostics(result) : result
     }

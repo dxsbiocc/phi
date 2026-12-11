@@ -3,6 +3,7 @@ import { compileBwrapCommandPrefix, probeBwrap, wrapBwrapCommand } from './bwrap
 import { buildOsSandboxPolicy, type BuildOsSandboxPolicyOptions } from './policy'
 import { compileSeatbeltProfile, probeSeatbelt, wrapSeatbeltCommand } from './seatbelt'
 import type { OsSandboxProbeResult, OsSandboxRuntime } from './types'
+import { probeWindowsSandbox, wrapWindowsCommand } from './windows'
 
 export * from './types'
 export { buildOsSandboxPolicy } from './policy'
@@ -20,6 +21,12 @@ export {
   probeSeatbelt,
   wrapSeatbeltCommand
 } from './seatbelt'
+export {
+  buildWindowsPowershellCachePrelude,
+  probeWindowsSandbox,
+  wrapWindowsCommand,
+  type WindowsSandboxShellKind
+} from './windows'
 export { OS_SANDBOX_DENIAL_HINT, appendSandboxDenialHint, detectSandboxDenial } from './diagnostics'
 
 const probeCache = new Map<string, OsSandboxProbeResult>()
@@ -30,9 +37,10 @@ const probeCache = new Map<string, OsSandboxProbeResult>()
  */
 export function probeOsSandbox(
   platform: NodeJS.Platform = process.platform,
-  options?: { bypassCache?: boolean }
+  options?: { bypassCache?: boolean; helperPath?: string }
 ): OsSandboxProbeResult {
-  const cacheKey = platform
+  const helperPath = options?.helperPath ?? process.env.PHI_HELPER_PATH
+  const cacheKey = `${platform}:${helperPath ?? ''}`
   if (!options?.bypassCache) {
     const cached = probeCache.get(cacheKey)
     if (cached) return cached
@@ -43,8 +51,9 @@ export function probeOsSandbox(
     result = probeSeatbelt(platform)
   } else if (platform === 'linux') {
     result = probeBwrap(platform)
+  } else if (platform === 'win32') {
+    result = probeWindowsSandbox(platform, helperPath)
   } else {
-    // Phase 3 (Windows helper) plugs in here.
     result = { backend: 'none', available: false, reason: 'backend-not-implemented' }
   }
 
@@ -60,6 +69,7 @@ export function clearOsSandboxProbeCache(): void {
 
 export interface CreateOsSandboxRuntimeOptions extends BuildOsSandboxPolicyOptions {
   readonly platform?: NodeJS.Platform
+  readonly helperPath?: string
   readonly probeOverride?: OsSandboxProbeResult
 }
 
@@ -72,7 +82,12 @@ export function createOsSandboxRuntime(
   options?: CreateOsSandboxRuntimeOptions
 ): OsSandboxRuntime {
   const policy = buildOsSandboxPolicy(ctx, options)
-  const probe = options?.probeOverride ?? probeOsSandbox(options?.platform ?? process.platform)
+  const helperPath = options?.helperPath ?? process.env.PHI_HELPER_PATH
+  const probe =
+    options?.probeOverride ??
+    probeOsSandbox(options?.platform ?? process.platform, {
+      ...(helperPath ? { helperPath } : {})
+    })
 
   if (!probe.available || probe.backend === 'none') {
     return {
@@ -101,6 +116,17 @@ export function createOsSandboxRuntime(
       available: true,
       policy,
       wrapBashCommand: (command: string) => wrapBwrapCommand(command, compiledPrefix)
+    }
+  }
+
+  if (probe.backend === 'win-restricted' && helperPath) {
+    return {
+      backend: 'win-restricted',
+      available: true,
+      policy,
+      wrapBashCommand: (command: string) => wrapWindowsCommand(command, 'bash', helperPath, policy),
+      wrapPowershellCommand: (command: string) =>
+        wrapWindowsCommand(command, 'powershell', helperPath, policy)
     }
   }
 

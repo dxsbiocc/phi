@@ -27,4 +27,5 @@ export interface OsSandboxRuntime {
   readonly reason?: string
   readonly policy: OsSandboxPolicy
   wrapBashCommand: (command: string) => WrappedSandboxCommand | undefined
+  wrapPowershellCommand?: (command: string) => WrappedSandboxCommand | undefined
 }
