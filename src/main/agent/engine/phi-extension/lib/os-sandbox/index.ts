@@ -15,7 +15,14 @@ import type {
 import { probeWindowsSandbox, wrapWindowsCommand } from './windows'
 
 export * from './types'
-export { buildOsSandboxPolicy, extendOsSandboxPolicyWritableRoots } from './policy'
+export {
+  buildOsSandboxPolicy,
+  createPendingSandboxOverrideStore,
+  deriveSandboxOverrideFromApproval,
+  extendOsSandboxPolicyWritableRoots,
+  type ApprovedToolSandboxOverrideInput,
+  type PendingSandboxOverrideStore
+} from './policy'
 export {
   buildBwrapArgs,
   compileBwrapCommandPrefix,
@@ -96,6 +103,7 @@ function createSeatbeltRuntime(policy: OsSandboxPolicy): OsSandboxRuntime {
   return {
     backend: 'seatbelt',
     available: true,
+    enforcesFilesystemBoundary: true,
     policy,
     wrapBashCommand: (command, wrapOptions) => {
       if (wrapOptions?.bypass) return undefined
@@ -112,6 +120,7 @@ function createBwrapRuntime(policy: OsSandboxPolicy): OsSandboxRuntime {
   return {
     backend: 'bwrap',
     available: true,
+    enforcesFilesystemBoundary: true,
     policy,
     wrapBashCommand: (command, wrapOptions) => {
       if (wrapOptions?.bypass) return undefined
@@ -127,6 +136,9 @@ function createWindowsRuntime(policy: OsSandboxPolicy, helperPath: string): OsSa
   return {
     backend: 'win-restricted',
     available: true,
+    // Phase 3a enforces Job Object process-tree cleanup only; filesystem ACL
+    // restriction is not active yet, so static risk checks must stay strict.
+    enforcesFilesystemBoundary: false,
     policy,
     wrapBashCommand: (command, wrapOptions) =>
       wrapOptions?.bypass
@@ -169,6 +181,7 @@ export function createOsSandboxRuntime(
     return {
       backend: 'none',
       available: false,
+      enforcesFilesystemBoundary: false,
       ...(probe.reason ? { reason: probe.reason } : {}),
       policy,
       wrapBashCommand: () => undefined
@@ -184,6 +197,7 @@ export function createOsSandboxRuntime(
   return {
     backend: 'none',
     available: false,
+    enforcesFilesystemBoundary: false,
     reason: 'unsupported-backend',
     policy,
     wrapBashCommand: () => undefined

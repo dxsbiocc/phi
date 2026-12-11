@@ -11,8 +11,10 @@ import {
   createCheckEnvironmentExtension,
   createMainSessionExtensions,
   createOsSandboxRuntime,
+  createPendingSandboxOverrideStore,
   createPlanStepRetryExtension,
   createPlanStepsExtension,
+  deriveSandboxOverrideFromApproval,
   installProcessOwnershipToolWrapper,
   resolveEffectiveMainWorkMode,
   resolveMainPromptActiveTools,
@@ -273,13 +275,33 @@ async function createSessionBody(input: {
   }
   const readOnlyToolNames = new Set<string>()
   let registeredCustomTools: readonly PlanningCustomToolDescriptor[] = []
-  const osSandbox = noTools ? undefined : createOsSandboxRuntime({ cwd, agentDir })
+  const osSandbox = (() => {
+    if (noTools) return undefined
+    try {
+      return createOsSandboxRuntime({ cwd, agentDir })
+    } catch {
+      return undefined
+    }
+  })()
+  const pendingSandboxOverrides = createPendingSandboxOverrideStore()
   const isOsSandboxEnabled = (): boolean =>
     osSandbox?.available === true && getSessionPolicySnapshot(sessionId)?.permissionMode !== 'full'
+  const isOsSandboxFilesystemActive = (): boolean =>
+    osSandbox?.enforcesFilesystemBoundary === true &&
+    getSessionPolicySnapshot(sessionId)?.permissionMode !== 'full'
   const extensionHost = createInProcessExtensionHost({
     cwd,
     agentDir,
-    osSandboxActive: isOsSandboxEnabled,
+    osSandboxActive: isOsSandboxFilesystemActive,
+    onToolApprovalGranted: (request) => {
+      const override = deriveSandboxOverrideFromApproval({
+        toolName: request.toolName,
+        outsideProject: request.outsideProject,
+        riskReasons: request.policyCall?.risk?.reasons,
+        riskTargetPath: request.policyCall?.risk?.targetPath
+      })
+      if (override) pendingSandboxOverrides.record(request.toolCallId, override)
+    },
     nextActionSuggestionsEnabled: async () =>
       (await requestHost('settings.nextActionSuggestionsEnabled', {})) === true,
     planModeActive: () => parentRef.current?.session.getPlanModeState()?.enabled === true,
@@ -595,7 +617,8 @@ async function createSessionBody(input: {
             ? { managedShimDir: () => managedShimController.sync().shimDir }
             : {}),
           ...(osSandbox ? { osSandbox } : {}),
-          isOsSandboxEnabled
+          isOsSandboxEnabled,
+          consumeSandboxOverride: (toolCallId) => pendingSandboxOverrides.consume(toolCallId)
         }
       )
     }

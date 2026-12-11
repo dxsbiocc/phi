@@ -6,7 +6,7 @@ export const OS_SANDBOX_DENIAL_HINT =
 const SANDBOX_DENIAL_PATTERNS: readonly RegExp[] = [
   /Operation not permitted/i,
   /Read-only file system/i,
-  /PermissionError:\s*\[Errno 1\]/i,
+  /PermissionError:\s*\[Errno (?:1|13|30)\]/i,
   /Access is denied/i,
   /sandbox-exec:/i
 ]
@@ -33,6 +33,9 @@ export function appendSandboxDenialHint(result: unknown): unknown {
     return detectSandboxDenial(result) ? `${result}\n${OS_SANDBOX_DENIAL_HINT}` : result
   }
   if (!isRecord(result)) return result
+  // Never annotate results explicitly marked as successful (e.g. reading a log file
+  // that happens to contain the words "Operation not permitted").
+  if (result.isError === false) return result
 
   const content = result.content
   if (Array.isArray(content)) {

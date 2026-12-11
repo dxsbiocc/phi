@@ -919,6 +919,51 @@ export function installProcessOwnershipToolWrapper(
   return wrappedNames
 }
 
+export interface OsSandboxToolWrapperOptions {
+  readonly osSandbox?: OsSandboxRuntime
+  readonly isOsSandboxEnabled?: () => boolean
+  readonly consumeSandboxOverride?: (toolCallId: string) => OsSandboxWrapOptions | undefined
+}
+
+const installedOsSandboxTools = new WeakMap<
+  ExecutionAwareTool,
+  { options: OsSandboxToolWrapperOptions }
+>()
+
+/**
+ * Idempotently wraps registered `bash` and `powershell` tools at the execution
+ * boundary with OS-level sandboxing only (without injecting process-ownership
+ * shell headers). Used by the remote SSH RPC extension where `tool_call` hooks
+ * must keep arguments untouched for signed execution/approval verification.
+ */
+export function installOsSandboxToolWrapper(
+  session: ProcessOwnershipToolSession,
+  options: OsSandboxToolWrapperOptions
+): OwnershipToolName[] {
+  if (!options.osSandbox?.available) return []
+  const wrappedNames: OwnershipToolName[] = []
+  for (const toolName of ['bash', 'powershell'] as const) {
+    const registered = session.getToolByName(toolName)
+    const target = resolveExecutionTarget(registered)
+    if (!target) continue
+    wrappedNames.push(toolName)
+    const existing = installedOsSandboxTools.get(target)
+    if (existing) {
+      existing.options = options
+      continue
+    }
+    const state = { options }
+    const originalExecute = target.execute.bind(target)
+    target.execute = (toolCallId, args, signal, onUpdate, context) => {
+      const sandboxed = applyOsSandboxToShellExecution(toolName, toolCallId, args, state.options)
+      const result = originalExecute(toolCallId, sandboxed.args, signal, onUpdate, context)
+      return sandboxed.sandboxApplied ? attachSandboxDenialDiagnostics(result) : result
+    }
+    installedOsSandboxTools.set(target, state)
+  }
+  return wrappedNames
+}
+
 export function createProcessOwnershipExtension(
   owner: ProcessOwnershipOwner,
   options?: ProcessOwnershipExtensionOptions

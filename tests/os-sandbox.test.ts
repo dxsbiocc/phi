@@ -13,7 +13,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, test } from 'node:test'
 
-import { installProcessOwnershipToolWrapper } from '../src/main/agent/engine/phi-extension/extensions/process-ownership'
+import {
+  installOsSandboxToolWrapper,
+  installProcessOwnershipToolWrapper
+} from '../src/main/agent/engine/phi-extension/extensions/process-ownership'
 import {
   OS_SANDBOX_DENIAL_HINT,
   appendSandboxDenialHint,
@@ -21,6 +24,8 @@ import {
   buildOsSandboxPolicy,
   compileSeatbeltProfile,
   createOsSandboxRuntime,
+  createPendingSandboxOverrideStore,
+  deriveSandboxOverrideFromApproval,
   detectSandboxDenial,
   escapeSbplString,
   probeBwrap,
@@ -276,10 +281,10 @@ describe('Linux bwrap backend compilation, masking, and HPC fallback', () => {
       assert.ok(devNullIdx > tmpfsIdx)
 
       // 3. Existing sensitive dir (~/.ssh, ~/.phi/sessions) masked with --tmpfs;
-      //    existing sensitive file (~/.phi/auth.json) masked with --ro-bind /dev/null <file>
+      //    existing sensitive file (~/.phi/auth.json) masked with --ro-bind-try /dev/null <file>
       assert.ok(args.includes(fakeSsh))
       assert.ok(args.includes(fakeSessionsDir))
-      assert.equal(args[devNullIdx - 1], '--ro-bind')
+      assert.equal(args[devNullIdx - 1], '--ro-bind-try')
       assert.equal(args[devNullIdx + 1], fakeAuthFile)
 
       // 4. Non-existent sensitive entries (e.g. ~/.aws) are NOT emitted (would break bwrap)
@@ -325,14 +330,14 @@ describe('Linux bwrap backend compilation, masking, and HPC fallback', () => {
     }
   })
 
-  test('forwards allowlisted Linux GPU device nodes with --dev-bind while excluding disks', () => {
+  test('forwards allowlisted Linux GPU device nodes with --dev-bind-try while excluding disks', () => {
     const tmp = realpathSync(mkdtempSync(join(tmpdir(), 'phi-bwrap-gpu-')))
     try {
       const policy = buildOsSandboxPolicy({ cwd: tmp })
       const args = buildBwrapArgs(policy, undefined, ['/dev/nvidiactl', '/dev/nvidia0', '/dev/dri'])
       const devIdx = args.indexOf('--dev')
       const procIdx = args.indexOf('--proc')
-      const devBindIdx = args.indexOf('--dev-bind')
+      const devBindIdx = args.indexOf('--dev-bind-try')
       assert.ok(devBindIdx > devIdx && devBindIdx < procIdx)
       assert.ok(args.includes('/dev/nvidiactl'))
       assert.ok(args.includes('/dev/nvidia0'))
@@ -498,6 +503,180 @@ describe('Phase 4 one-shot scoped override and bypass', () => {
       assert.ok(bwrapScoped.command.includes(exportDir))
       assert.ok(bwrapScoped.command.includes(exportFile))
       assert.equal(bwrapRuntime.wrapBashCommand('echo ok', { bypass: true }), undefined)
+    } finally {
+      rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('installOsSandboxToolWrapper (remote RPC execution boundary)', () => {
+  test('wraps bash idempotently without ownership headers or arg mutation and appends denial hint', async () => {
+    const tmp = realpathSync(mkdtempSync(join(tmpdir(), 'phi-sb-rpc-wrap-')))
+    try {
+      const runtime = createOsSandboxRuntime(
+        { cwd: tmp },
+        { probeOverride: { backend: 'bwrap', available: true } }
+      )
+      const seen: string[] = []
+      const fakeBash = {
+        name: 'bash',
+        execute: async (_id: string, args: { command: string }) => {
+          seen.push(args.command)
+          return {
+            content: [{ type: 'text', text: 'OSError: [Errno 30] Read-only file system' }]
+          }
+        }
+      }
+      const session = { getToolByName: (name: string) => (name === 'bash' ? fakeBash : undefined) }
+
+      // Idempotent installation: installing twice must not double-wrap bwrap.
+      assert.deepEqual(installOsSandboxToolWrapper(session, { osSandbox: runtime }), ['bash'])
+      assert.deepEqual(installOsSandboxToolWrapper(session, { osSandbox: runtime }), ['bash'])
+
+      const originalArgs = { command: 'echo hello' }
+      const result = (await fakeBash.execute('call-rpc-1', originalArgs)) as {
+        content: Array<{ type: string; text: string }>
+      }
+      assert.equal(originalArgs.command, 'echo hello')
+      assert.equal(seen.length, 1)
+      assert.equal(seen[0]?.includes('PHI_OWNER_SESSION_ID'), false)
+      assert.equal((seen[0]?.match(/\bbwrap\b/g) ?? []).length, 1)
+      assert.equal(
+        result.content.some((b) => b.text.includes(OS_SANDBOX_DENIAL_HINT)),
+        true
+      )
+
+      // Unavailable sandbox (e.g. HPC without userns) is a clean no-op.
+      const unavailable = createOsSandboxRuntime(
+        { cwd: tmp },
+        { probeOverride: { backend: 'none', available: false, reason: 'no-userns' } }
+      )
+      const untouchedBash = {
+        name: 'bash',
+        execute: async (_id: string, args: { command: string }) => args.command
+      }
+      const originalFn = untouchedBash.execute
+      assert.deepEqual(
+        installOsSandboxToolWrapper(
+          { getToolByName: (name: string) => (name === 'bash' ? untouchedBash : undefined) },
+          { osSandbox: unavailable }
+        ),
+        []
+      )
+      assert.equal(untouchedBash.execute, originalFn)
+    } finally {
+      rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('approval-to-sandbox one-shot override derivation and store', () => {
+  test('derives narrowest override for approved shell calls and consumes once', () => {
+    const tmp = realpathSync(mkdtempSync(join(tmpdir(), 'phi-sb-approval-override-')))
+    const existingFile = join(tmp, 'report.tsv')
+    const missingFile = join(tmp, 'new-output.tsv')
+    try {
+      writeFileSync(existingFile, 'a\n')
+
+      // Existing file -> grants only that exact file
+      assert.deepEqual(
+        deriveSandboxOverrideFromApproval({
+          toolName: 'bash',
+          riskTargetPath: existingFile,
+          riskReasons: ['external_user_write']
+        }),
+        { extraWritableRoots: [existingFile] }
+      )
+
+      // Non-existent file under existing dir -> grants parent dir for bwrap compatibility
+      assert.deepEqual(
+        deriveSandboxOverrideFromApproval({
+          toolName: 'bash',
+          outsideProject: missingFile
+        }),
+        { extraWritableRoots: [tmp] }
+      )
+
+      // Host package install / privilege escalation / protected read -> one-shot bypass
+      assert.deepEqual(
+        deriveSandboxOverrideFromApproval({
+          toolName: 'bash',
+          riskReasons: ['unmanaged_host_pkg_install']
+        }),
+        { bypass: true }
+      )
+
+      // Non-shell tool or in-project destructive op -> no sandbox override
+      assert.equal(
+        deriveSandboxOverrideFromApproval({ toolName: 'write', outsideProject: existingFile }),
+        undefined
+      )
+      assert.equal(
+        deriveSandboxOverrideFromApproval({
+          toolName: 'bash',
+          riskReasons: ['raw_data_destructive_op']
+        }),
+        undefined
+      )
+
+      // Store consumes each toolCallId at most once
+      const store = createPendingSandboxOverrideStore()
+      store.record('call-1', { extraWritableRoots: [existingFile] })
+      assert.deepEqual(store.consume('call-1'), { extraWritableRoots: [existingFile] })
+      assert.equal(store.consume('call-1'), undefined)
+    } finally {
+      rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('audit regression guards (SBPL injection, diagnostics, filesystem boundary flag)', () => {
+  test('strips control chars in SBPL, uses literal for single files, and protects isError=false results', () => {
+    const tmp = realpathSync(mkdtempSync(join(tmpdir(), 'phi-sb-audit-')))
+    const existingFile = join(tmp, 'single.tsv')
+    try {
+      writeFileSync(existingFile, 'col\n1\n')
+      assert.equal(escapeSbplString('/tmp/a\n(allow default)\r\0"b'), '/tmp/a(allow default)\\"b')
+
+      const policy = buildOsSandboxPolicy({ cwd: tmp })
+      const profile = compileSeatbeltProfile({
+        ...policy,
+        writableRoots: [...policy.writableRoots, existingFile, '/tmp/evil\n(allow default)']
+      })
+      assert.ok(profile.includes(`(literal "${existingFile}")`))
+      assert.equal(profile.includes('(allow default)'), false)
+
+      // Detects Linux EACCES (Errno 13) and EROFS (Errno 30)
+      assert.equal(detectSandboxDenial("PermissionError: [Errno 13] Permission denied: '/x'"), true)
+      assert.equal(detectSandboxDenial("PermissionError: [Errno 30] Read-only file system"), true)
+
+      // Never annotates successful (isError: false) tool results even if log text mentions EPERM
+      const okResult = {
+        isError: false,
+        content: [{ type: 'text', text: 'grep matched: Operation not permitted in old.log' }]
+      }
+      assert.deepEqual(appendSandboxDenialHint(okResult), okResult)
+
+      // Backend filesystem boundary enforcement accuracy
+      const seatbeltRt = createOsSandboxRuntime(
+        { cwd: tmp },
+        { probeOverride: { backend: 'seatbelt', available: true } }
+      )
+      const bwrapRt = createOsSandboxRuntime(
+        { cwd: tmp },
+        { probeOverride: { backend: 'bwrap', available: true } }
+      )
+      const winRt = createOsSandboxRuntime(
+        { cwd: tmp },
+        {
+          helperPath: '/fake/phi-helper.exe',
+          probeOverride: { backend: 'win-restricted', available: true }
+        }
+      )
+      assert.equal(seatbeltRt.enforcesFilesystemBoundary, true)
+      assert.equal(bwrapRt.enforcesFilesystemBoundary, true)
+      assert.equal(winRt.available, true)
+      assert.equal(winRt.enforcesFilesystemBoundary, false)
     } finally {
       rmSync(tmp, { recursive: true, force: true })
     }

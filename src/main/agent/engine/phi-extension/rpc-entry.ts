@@ -4,6 +4,11 @@ import type { ExtensionFactory } from '@oh-my-pi/pi-coding-agent'
 import { AgentLifecycleManager } from '@oh-my-pi/pi-coding-agent/registry/agent-lifecycle'
 
 import { createProjectToolBoundaryExtension } from './extensions/project-boundary'
+import {
+  installOsSandboxToolWrapper,
+  type ProcessOwnershipToolSession
+} from './extensions/process-ownership'
+import { createOsSandboxRuntime } from './lib/os-sandbox'
 import { createRemoteUrlGuardExtension } from './extensions/remote-url-guard'
 import { createExecutionHarnessExtension } from './extensions/execution-harness'
 import { createTodoCompatExtension } from './extensions/todo-compat'
@@ -306,6 +311,28 @@ const rpcExtension: ExtensionFactory = async (pi) => {
     return ref?.kind === record.agent.kind && current?.sessionManager === record.sessionManager
       ? current
       : undefined
+  }
+  const osSandbox = (() => {
+    if (process.env.PHI_OS_SANDBOX === '0') return undefined
+    try {
+      return createOsSandboxRuntime({
+        cwd: config.projectRoot,
+        ...(process.env.PI_CODING_AGENT_DIR ? { agentDir: process.env.PI_CODING_AGENT_DIR } : {})
+      })
+    } catch {
+      return undefined
+    }
+  })()
+  if (osSandbox?.available) {
+    pi.on('tool_call', (event, ctx) => {
+      if (event.toolName !== 'bash' && event.toolName !== 'powershell') return undefined
+      const liveSession = resolveLiveSession(ctx) as
+        (LiveRpcSession & Partial<ProcessOwnershipToolSession>) | undefined
+      if (liveSession && typeof liveSession.getToolByName === 'function') {
+        installOsSandboxToolWrapper(liveSession as ProcessOwnershipToolSession, { osSandbox })
+      }
+      return undefined
+    })
   }
   await createProjectToolBoundaryExtension(config.projectRoot)(pi)
   await createRemoteUrlGuardExtension()(pi)

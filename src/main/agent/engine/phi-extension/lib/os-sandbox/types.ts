@@ -31,6 +31,13 @@ export interface OsSandboxWrapOptions {
 export interface OsSandboxRuntime {
   readonly backend: OsSandboxBackendKind
   readonly available: boolean
+  /**
+   * True only when the active OS backend enforces filesystem write/read
+   * boundaries in the kernel (e.g. macOS Seatbelt, Linux bwrap). Backends that
+   * only provide process-tree isolation (e.g. Windows Job Object Phase 3a) must
+   * set this to false so the static risk classifier never relaxes boundary rules.
+   */
+  readonly enforcesFilesystemBoundary: boolean
   readonly reason?: string
   readonly policy: OsSandboxPolicy
   wrapBashCommand: (

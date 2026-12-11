@@ -64,7 +64,7 @@ export function buildBwrapArgs(
   const args: string[] = ['--ro-bind', '/', '/', '--dev', '/dev']
 
   for (const devPath of gpuDevicePaths) {
-    args.push('--dev-bind', devPath, devPath)
+    args.push('--dev-bind-try', devPath, devPath)
   }
 
   args.push('--proc', '/proc')
@@ -72,7 +72,8 @@ export function buildBwrapArgs(
   for (const root of policy.writableRoots) {
     const kind = classifyPath(root)
     if (kind === 'dir' || kind === 'file') {
-      args.push('--bind', root, root)
+      const bindFlag = root === policy.cwd ? '--bind' : '--bind-try'
+      args.push(bindFlag, root, root)
     }
   }
 
@@ -88,7 +89,7 @@ export function buildBwrapArgs(
 
   for (const file of policy.deniedReadFiles) {
     if (classifyPath(file) === 'file') {
-      args.push('--ro-bind', '/dev/null', file)
+      args.push('--ro-bind-try', '/dev/null', file)
     }
   }
 

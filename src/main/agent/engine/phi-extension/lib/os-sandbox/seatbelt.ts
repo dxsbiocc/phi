@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, statSync } from 'node:fs'
 
 import { posixShellQuote } from '../process-ownership-headers'
 import type { OsSandboxPolicy, OsSandboxProbeResult, WrappedSandboxCommand } from './types'
@@ -8,9 +8,23 @@ export const MACOS_SANDBOX_EXEC_BIN = '/usr/bin/sandbox-exec'
 
 /**
  * Escapes a filesystem path for use inside an SBPL double-quoted string literal.
+ * Strips NUL/CR/LF control characters so malformed paths can never break or
+ * inject into the inline SBPL profile.
  */
 export function escapeSbplString(value: string): string {
-  return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+  return value.replace(/[\0\r\n]/g, '').replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+}
+
+function isSafeSbplPath(value: string): boolean {
+  return value.length > 0 && !/[\0\r\n]/.test(value)
+}
+
+function isExistingRegularFile(target: string): boolean {
+  try {
+    return statSync(target).isFile()
+  } catch {
+    return false
+  }
 }
 
 /**
@@ -35,17 +49,21 @@ export function compileSeatbeltProfile(policy: OsSandboxPolicy): string {
   if (policy.deniedReadDirs.length > 0 || policy.deniedReadFiles.length > 0) {
     const denyReadRules: string[] = []
     for (const dir of policy.deniedReadDirs) {
-      denyReadRules.push(`  (subpath "${escapeSbplString(dir)}")`)
+      if (isSafeSbplPath(dir)) denyReadRules.push(`  (subpath "${escapeSbplString(dir)}")`)
     }
     for (const file of policy.deniedReadFiles) {
-      denyReadRules.push(`  (literal "${escapeSbplString(file)}")`)
+      if (isSafeSbplPath(file)) denyReadRules.push(`  (literal "${escapeSbplString(file)}")`)
     }
-    lines.push('(deny file-read*', ...denyReadRules, ')')
+    if (denyReadRules.length > 0) {
+      lines.push('(deny file-read*', ...denyReadRules, ')')
+    }
   }
 
   const allowWriteRules: string[] = []
   for (const root of policy.writableRoots) {
-    allowWriteRules.push(`  (subpath "${escapeSbplString(root)}")`)
+    if (!isSafeSbplPath(root)) continue
+    const matcher = isExistingRegularFile(root) ? 'literal' : 'subpath'
+    allowWriteRules.push(`  (${matcher} "${escapeSbplString(root)}")`)
   }
   allowWriteRules.push(
     '  (literal "/dev/null")',
@@ -57,13 +75,13 @@ export function compileSeatbeltProfile(policy: OsSandboxPolicy): string {
 
   const denyWriteRules: string[] = []
   for (const root of policy.deniedWriteRoots) {
-    denyWriteRules.push(`  (subpath "${escapeSbplString(root)}")`)
+    if (isSafeSbplPath(root)) denyWriteRules.push(`  (subpath "${escapeSbplString(root)}")`)
   }
   for (const dir of policy.deniedReadDirs) {
-    denyWriteRules.push(`  (subpath "${escapeSbplString(dir)}")`)
+    if (isSafeSbplPath(dir)) denyWriteRules.push(`  (subpath "${escapeSbplString(dir)}")`)
   }
   for (const file of policy.deniedReadFiles) {
-    denyWriteRules.push(`  (literal "${escapeSbplString(file)}")`)
+    if (isSafeSbplPath(file)) denyWriteRules.push(`  (literal "${escapeSbplString(file)}")`)
   }
   if (denyWriteRules.length > 0) {
     lines.push('(deny file-write*', ...denyWriteRules, ')')
@@ -81,7 +99,10 @@ export function buildScientificCacheRedirectPrelude(): string {
   return [
     '__phi_sb_tmp="${TMPDIR:-/tmp}"',
     '__phi_sb_cache="${__phi_sb_tmp%/}/phi-sandbox-cache-${UID:-0}"',
-    'mkdir -p "$__phi_sb_cache" 2>/dev/null || true',
+    'if ! (mkdir -p "$__phi_sb_cache" 2>/dev/null && [ -w "$__phi_sb_cache" ]); then',
+    '  __phi_sb_cache="/tmp/phi-sandbox-cache-${UID:-0}"',
+    '  mkdir -p "$__phi_sb_cache" 2>/dev/null || true',
+    'fi',
     'export XDG_CACHE_HOME="$__phi_sb_cache/xdg"',
     'export MPLCONFIGDIR="$__phi_sb_cache/matplotlib"',
     'export NUMBA_CACHE_DIR="$__phi_sb_cache/numba"',

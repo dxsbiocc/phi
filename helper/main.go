@@ -18,7 +18,9 @@ var helperVersion = strings.TrimSpace(embeddedVersion)
 
 func main() {
 	if err := runCLI(os.Args[1:], os.Stdin, os.Stdout, os.Stderr); err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		if msg := strings.TrimSpace(err.Error()); msg != "" {
+			fmt.Fprintln(os.Stderr, msg)
+		}
 		os.Exit(cliExitCode(err))
 	}
 }

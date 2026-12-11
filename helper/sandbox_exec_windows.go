@@ -171,7 +171,9 @@ func sandboxExecCLI(args []string, input io.Reader, output, errorOutput io.Write
 	if err := cmd.Wait(); err != nil {
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) {
-			return &attachError{exitCode: exitErr.ExitCode(), message: exitErr.Error()}
+			// Return empty message so main() preserves the child exit code without
+			// polluting stderr with a spurious "exit status N" line.
+			return &attachError{exitCode: exitErr.ExitCode(), message: ""}
 		}
 		return err
 	}

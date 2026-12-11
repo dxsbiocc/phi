@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, readlinkSync, realpathSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, parse, relative, resolve } from 'node:path'
 
 import type { TrustZone } from '../../../../../shared/tool-policy'
 import { EVAL_PROTECTED_HOME_ENTRIES } from './eval-boundary'
@@ -160,7 +160,8 @@ export function collectEphemeralRoots(extraAllowedWriteRoots?: readonly string[]
   const roots: string[] = []
   for (const candidate of candidates) {
     const normalized = resolve(candidate)
-    if (normalized === sep) continue
+    const parsedRoot = parse(normalized).root
+    if (parsedRoot.length > 0 && normalized === parsedRoot) continue
     const canonical = (() => {
       try {
         return existsSync(normalized) ? realpathSync(normalized) : normalized

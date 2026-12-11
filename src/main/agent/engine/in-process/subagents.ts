@@ -3,7 +3,10 @@ import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { SessionManager, Settings, type CreateAgentSessionResult } from '@oh-my-pi/pi-coding-agent'
 import {
+  createOsSandboxRuntime,
+  createPendingSandboxOverrideStore,
   createSpecialistExtensions,
+  deriveSandboxOverrideFromApproval,
   installProcessOwnershipToolWrapper,
   type PhiExtensionConfig,
   type PhiExtensionEnvironmentBinding
@@ -71,7 +74,10 @@ import type { RuntimeThinkingLevel } from './state'
 import { createSessionModelAvailability } from './session-model-availability'
 import { injectNativeToolAbortSignal } from './native-tool-abort'
 import { terminateOwnedBackgroundProcesses } from './process-cleanup'
-import { recordSessionDeclaredToolClassifications } from './tool-policy-store'
+import {
+  getSessionPolicySnapshot,
+  recordSessionDeclaredToolClassifications
+} from './tool-policy-store'
 import { cancelPendingToolApprovals, phiToolFunctions } from './tool-support'
 
 /**
@@ -228,9 +234,36 @@ export async function createPhiAgentSession(
     ...(auditScratchDir ? { extraAllowedWriteRoots: [auditScratchDir] } : {}),
     phiAgents: []
   }
+  const osSandbox = (() => {
+    try {
+      return createOsSandboxRuntime({
+        cwd: sessionCwd,
+        agentDir,
+        ...(auditScratchDir ? { extraAllowedWriteRoots: [auditScratchDir] } : {})
+      })
+    } catch {
+      return undefined
+    }
+  })()
+  const pendingSandboxOverrides = createPendingSandboxOverrideStore()
+  const isOsSandboxEnabled = (): boolean =>
+    osSandbox?.available === true && getSessionPolicySnapshot(sessionId)?.permissionMode !== 'full'
+  const isOsSandboxFilesystemActive = (): boolean =>
+    osSandbox?.enforcesFilesystemBoundary === true &&
+    getSessionPolicySnapshot(sessionId)?.permissionMode !== 'full'
   const extensionHost = createInProcessExtensionHost({
     cwd: sessionCwd,
     agentDir: deps.agentDir,
+    osSandboxActive: isOsSandboxFilesystemActive,
+    onToolApprovalGranted: (request) => {
+      const override = deriveSandboxOverrideFromApproval({
+        toolName: request.toolName,
+        outsideProject: request.outsideProject,
+        riskReasons: request.policyCall?.risk?.reasons,
+        riskTargetPath: request.policyCall?.risk?.targetPath
+      })
+      if (override) pendingSandboxOverrides.record(request.toolCallId, override)
+    },
     ...(auditScratchDir ? { extraAllowedWriteRoots: [auditScratchDir] } : {}),
     planModeActive: () => deps.parent()?.session.getPlanModeState()?.enabled === true,
     environmentBinding: () => liveBinding
@@ -556,6 +589,9 @@ export async function createPhiAgentSession(
     { sessionId, ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {}) },
     {
       environmentBinding: extensionHost,
+      osSandbox,
+      isOsSandboxEnabled,
+      consumeSandboxOverride: (toolCallId) => pendingSandboxOverrides.consume(toolCallId),
       ...(auditScratchDir && !liveBinding
         ? { extraEnv: buildAuditScratchEnv(auditScratchDir) }
         : {})

@@ -80,21 +80,27 @@ export {
 export { createTodoCompatExtension, rewriteTodoInput } from './extensions/todo-compat'
 export {
   createOsSandboxRuntime,
+  createPendingSandboxOverrideStore,
+  deriveSandboxOverrideFromApproval,
   probeOsSandbox,
+  type ApprovedToolSandboxOverrideInput,
   type OsSandboxBackendKind,
   type OsSandboxPolicy,
   type OsSandboxProbeResult,
   type OsSandboxRuntime,
-  type OsSandboxWrapOptions
+  type OsSandboxWrapOptions,
+  type PendingSandboxOverrideStore
 } from './lib/os-sandbox'
 export {
   PHI_OWNER_AGENT_RUN_ENV,
   PHI_OWNER_SESSION_ENV,
   createProcessOwnershipExtension,
+  installOsSandboxToolWrapper,
   installProcessOwnershipToolWrapper,
   rewriteBashWithOwnership,
   rewriteEvalWithOwnership,
   rewritePowershellWithOwnership,
+  type OsSandboxToolWrapperOptions,
   type ProcessOwnershipExtensionOptions,
   type ProcessOwnershipOwner,
   type ProcessOwnershipToolSession
