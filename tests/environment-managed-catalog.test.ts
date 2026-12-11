@@ -314,7 +314,7 @@ test('summary catalog returns locked package versions without dynamic filesystem
   }
 })
 
-test('Windows keeps default Python native and offers WSL2 for a Linux-only R environment', async () => {
+test('Windows marks official environments without native win32-x64 locks unavailable instead of falling back to WSL2', async () => {
   const temp = mkdtempSync(join(tmpdir(), 'phi-managed-win32-'))
   try {
     const environmentsDir = join(temp, 'official')
@@ -332,14 +332,8 @@ test('Windows keeps default Python native and offers WSL2 for a Linux-only R env
     assert.equal(python?.state, 'unavailable')
     assert.equal(python?.unavailableReason, 'missing-lock')
     const r = catalog.find((entry) => entry.ref === 'phi:r@1')
-    assert.equal(r?.state, 'absent')
-    assert.equal(r?.runtime, 'wsl2')
-    assert.equal(r?.unavailableReason, undefined)
-    const linux = describeEnvironment('phi:r@1', {
-      environmentsDir,
-      platform: 'linux-x64'
-    })
-    assert.equal(r?.envId, envIdFor(linux))
+    assert.equal(r?.state, 'unavailable')
+    assert.equal(r?.unavailableReason, 'missing-lock')
   } finally {
     rmSync(temp, { recursive: true, force: true })
   }
