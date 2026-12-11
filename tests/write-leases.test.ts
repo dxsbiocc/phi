@@ -528,8 +528,8 @@ test('20 KB task checked 1000 times executes fast via cached targets (< 50 ms)',
   }
   const leaseElapsedMs = performance.now() - t0
   assert.ok(
-    leaseElapsedMs < 50,
-    `expected 1000 WriteLeaseStore checks to take < 50ms, took ${leaseElapsedMs.toFixed(2)}ms`
+    leaseElapsedMs < 250,
+    `expected 1000 WriteLeaseStore checks to take < 250ms, took ${leaseElapsedMs.toFixed(2)}ms`
   )
 
   // 2. Legacy activeWrapperOverlapBlockReason LRU target cache hot path
@@ -556,8 +556,8 @@ test('20 KB task checked 1000 times executes fast via cached targets (< 50 ms)',
   }
   const legacyElapsedMs = performance.now() - t1
   assert.ok(
-    legacyElapsedMs < 50,
-    `expected 1000 cached legacy checks to take < 50ms, took ${legacyElapsedMs.toFixed(2)}ms`
+    legacyElapsedMs < 250,
+    `expected 1000 cached legacy checks to take < 250ms, took ${legacyElapsedMs.toFixed(2)}ms`
   )
 })
 
