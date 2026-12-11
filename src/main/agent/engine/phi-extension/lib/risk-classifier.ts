@@ -1,5 +1,5 @@
 import { existsSync, lstatSync } from 'node:fs'
-import { basename, sep } from 'node:path'
+import { basename, isAbsolute, sep } from 'node:path'
 
 import {
   mergeRiskAssessments,
@@ -16,6 +16,8 @@ import {
 import {
   classifyPathTrustZone,
   collectEphemeralRoots,
+  isBenignShellDevicePath,
+  isEphemeralTrustPath,
   resolveCanonicalPath,
   type TrustZoneContext
 } from './trust-zones'
@@ -763,7 +765,18 @@ function assessShellTrustZoneRisk(
     )
   }
   const externalCd = shellCommandChangesDirToMatchingPath(stripped, isZone('external_user'))
-  if (externalCd && shellCommandWritesMatchingPath(stripped, () => true)) {
+  if (
+    externalCd &&
+    shellCommandWritesMatchingPath(
+      stripped,
+      (word) =>
+        !isBenignShellDevicePath(word, 'write') &&
+        !(
+          isAbsolute(word) &&
+          isEphemeralTrustPath(ctx.cwd, word, ctx.extraAllowedWriteRoots, ctx.homeDir)
+        )
+    )
+  ) {
     risk = mergeRiskAssessments(
       risk,
       makeRisk(

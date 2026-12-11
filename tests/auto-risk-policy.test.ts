@@ -141,6 +141,45 @@ test('Auto mode allows ephemeral /tmp, phi-audit-runs, non-sensitive external re
     }),
     undefined
   )
+  // User screenshot repro: read-only probing with `2>/dev/null` and external system paths
+  assert.equal(
+    await runHooks(hooks, {
+      toolCallId: 'tc-probe-devnull',
+      toolName: 'bash',
+      input: {
+        command:
+          'type Rscript; type R; ls /usr/local/bin/R* /opt/homebrew/bin/R* /Library/Frameworks/R.framework/Resources/bin/Rscript 2>/dev/null; python3 -c "import pandas,numpy,sklearn,matplotlib,scipy; print(\'pandas\',pandas.__version__)"'
+      }
+    }),
+    undefined
+  )
+  assert.equal(
+    await runHooks(hooks, {
+      toolCallId: 'tc-devnull-variants',
+      toolName: 'bash',
+      input: {
+        command:
+          'ls /usr/local/bin >/dev/null 2>&1; which Rscript &>/dev/null; echo ok >/dev/stderr'
+      }
+    }),
+    undefined
+  )
+  assert.equal(
+    await runHooks(hooks, {
+      toolCallId: 'tc-ext-cd-devnull',
+      toolName: 'bash',
+      input: { command: 'cd /data/shared && ls 2>/dev/null' }
+    }),
+    undefined
+  )
+  assert.equal(
+    await runHooks(hooks, {
+      toolCallId: 'tc-ext-cd-tmp-out',
+      toolName: 'bash',
+      input: { command: 'cd /data/shared && ls > /tmp/phi_listing.txt' }
+    }),
+    undefined
+  )
   assert.equal(
     await runHooks(hooks, {
       toolCallId: 'tc-rm-tmp-sub',
@@ -204,9 +243,11 @@ test('Auto mode prompts with specific RiskReasonCode on high-risk operations and
   })
 
   const reasonsByCall = new Map<string, string | undefined>()
+  const outsidePathByCall = new Map<string, string | undefined>()
   const host = createInProcessExtensionHost({ cwd: projectDir, agentDir })
   host.requestToolApproval = async (req) => {
     reasonsByCall.set(req.toolCallId, req.policyReason)
+    outsidePathByCall.set(req.toolCallId, req.outsideProject)
     return { block: true, reason: `blocked:${req.policyReason ?? 'unknown'}` }
   }
   const hooks = await collectHooks(
@@ -228,6 +269,13 @@ test('Auto mode prompts with specific RiskReasonCode on high-risk operations and
     ['hr-prot-read-ssh', 'read', { path: '~/.ssh/id_rsa' }, 'protected_read'],
     ['hr-prot-read-auth', 'read', { path: join(agentDir, 'auth.json') }, 'protected_read'],
     ['hr-ext-write', 'bash', { command: 'echo x > /data/external/out.txt' }, 'external_user_write'],
+    ['hr-dev-disk-write', 'bash', { command: 'echo x > /dev/disk0' }, 'external_user_write'],
+    [
+      'hr-mixed-read-ext-write',
+      'bash',
+      { command: 'ls /usr/local/bin/R* && echo x > /data/external/out.txt' },
+      'external_user_write'
+    ],
     [
       'hr-ext-cd-write',
       'bash',
@@ -301,6 +349,7 @@ test('Auto mode prompts with specific RiskReasonCode on high-risk operations and
       `expected ${id} reason=${expectedReason}, got=${reasonsByCall.get(id)}`
     )
   }
+  assert.equal(outsidePathByCall.get('hr-mixed-read-ext-write'), '/data/external/out.txt')
 
   // Symlink inside /tmp pointing to ~/.ssh/id_rsa must NOT be treated as ephemeral!
   const symlinkInTmp = join(tmpdir(), `phi-symlink-escape-${Date.now()}`)

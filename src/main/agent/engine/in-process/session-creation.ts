@@ -10,6 +10,7 @@ import {
   ManagedEnvShimController,
   createCheckEnvironmentExtension,
   createMainSessionExtensions,
+  createOsSandboxRuntime,
   createPlanStepRetryExtension,
   createPlanStepsExtension,
   installProcessOwnershipToolWrapper,
@@ -43,6 +44,7 @@ import { AgentRunRegistry } from '../../agents/registry'
 import { PHI_TOOL_LESS_SYSTEM_PROMPT, buildPhiMainSystemPrompt } from '../../main-system-prompt'
 import { translateOmpEvent } from '../events'
 import { createCursorStreamRecoveryExtension } from '../phi-extension/extensions/cursor-stream-recovery'
+import { getSessionPolicySnapshot } from './tool-policy-store'
 import {
   filterReadOnlyPlanningToolNames,
   isBlockedPlanningCustomTool,
@@ -580,6 +582,7 @@ async function createSessionBody(input: {
     parentRef.current = result
     applyCustomToolConcurrency(result.session, customTools)
     if (!noTools) {
+      const osSandbox = createOsSandboxRuntime({ cwd, agentDir })
       installProcessOwnershipToolWrapper(
         result.session,
         { sessionId },
@@ -587,7 +590,9 @@ async function createSessionBody(input: {
           environmentBinding: extensionHost,
           ...(managedShimController
             ? { managedShimDir: () => managedShimController.sync().shimDir }
-            : {})
+            : {}),
+          osSandbox,
+          isOsSandboxEnabled: () => getSessionPolicySnapshot(sessionId)?.permissionMode !== 'full'
         }
       )
     }

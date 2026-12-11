@@ -3,6 +3,7 @@ import type { ExtensionFactory } from '@oh-my-pi/pi-coding-agent'
 import type { PhiExtensionHost } from '../host'
 import { isRecord } from '../lib/common'
 import { rewriteBoundBashInput, type EnvironmentBinding } from '../lib/environment'
+import { appendSandboxDenialHint, type OsSandboxRuntime } from '../lib/os-sandbox'
 import {
   PHI_OWNER_AGENT_RUN_ENV,
   PHI_OWNER_SESSION_ENV,
@@ -40,6 +41,15 @@ export interface ProcessOwnershipExtensionOptions {
    * for main-agent bash/powershell routing (ignored when `environmentBinding` is active).
    */
   managedShimDir?: () => string | undefined
+  /**
+   * Optional pre-compiled OS-level sandbox runtime applied only at execution time
+   * (never mutating tool arguments seen by history, approvals, or logs).
+   */
+  osSandbox?: OsSandboxRuntime
+  /**
+   * Optional live gate (for example disabling OS sandbox wrapping in `full` permission mode).
+   */
+  isOsSandboxEnabled?: () => boolean
 }
 
 export interface ProcessOwnershipToolSession {
@@ -831,6 +841,34 @@ function resolveExecutionTarget(tool: unknown): ExecutionAwareTool | undefined {
  * `tool_result` hooks remain completely free of injected `export PHI_OWNER_*` or
  * `__phi_bound_bash_` headers.
  */
+function applyOsSandboxToBashExecution(
+  toolName: OwnershipToolName,
+  executionArgs: unknown,
+  options?: ProcessOwnershipExtensionOptions
+): { args: unknown; sandboxApplied: boolean } {
+  const osSandbox = options?.osSandbox
+  if (
+    toolName !== 'bash' ||
+    !osSandbox?.available ||
+    options?.isOsSandboxEnabled?.() === false ||
+    !isRecord(executionArgs) ||
+    typeof executionArgs.command !== 'string' ||
+    executionArgs.command.length === 0
+  ) {
+    return { args: executionArgs, sandboxApplied: false }
+  }
+  const wrapped = osSandbox.wrapBashCommand(executionArgs.command)
+  if (!wrapped) return { args: executionArgs, sandboxApplied: false }
+  return { args: { ...executionArgs, command: wrapped.command }, sandboxApplied: true }
+}
+
+function attachSandboxDenialDiagnostics(result: unknown): unknown {
+  if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
+    return (result as PromiseLike<unknown>).then((resolved) => appendSandboxDenialHint(resolved))
+  }
+  return appendSandboxDenialHint(result)
+}
+
 export function installProcessOwnershipToolWrapper(
   session: ProcessOwnershipToolSession,
   owner: ProcessOwnershipOwner,
@@ -853,7 +891,9 @@ export function installProcessOwnershipToolWrapper(
     const originalExecute = target.execute.bind(target)
     target.execute = (toolCallId, args, signal, onUpdate, context) => {
       const rewritten = rewriteToolInputForExecution(toolName, args, state.owner, state.options)
-      return originalExecute(toolCallId, rewritten ?? args, signal, onUpdate, context)
+      const sandboxed = applyOsSandboxToBashExecution(toolName, rewritten ?? args, state.options)
+      const result = originalExecute(toolCallId, sandboxed.args, signal, onUpdate, context)
+      return sandboxed.sandboxApplied ? attachSandboxDenialDiagnostics(result) : result
     }
     installedToolOwnership.set(target, state)
   }
