@@ -157,7 +157,7 @@ export function agentDelegationToolDescription(
       ? ' Phi gives each run its own Greek-letter name and symbol (for example Gamma and γ), returned with the run id; refer to the run by its symbol (for example γ) when speaking to the user.'
       : ''
   const role = definition.name === GENERAL_AGENT_NAME ? 'a general-purpose agent' : 'a specialist'
-  return `${definition.description}\n\nHands the task to the ${definition.name} agent, ${role} with its own tools and its own session. It cannot see this conversation and cannot ask the user questions, so write \`task\` as a complete, self-contained request: absolute file paths, where outputs should go, and any user preferences.${naming} It returns a short report. Independent tasks can be delegated in the same turn and run in parallel; set \`background\` to carry on while it works.${images}${boundary}`
+  return `${definition.description}\n\nHands the task to the ${definition.name} agent, ${role} with its own tools and its own session. It cannot see this conversation and cannot ask the user questions, so write \`task\` as a complete, self-contained request: absolute file paths, where outputs should go, and any user preferences. For targeted revisions of existing scripts or figures (for example changing colors, labels, or legend style), scope \`task\` strictly to the requested change and the existing script/output paths rather than re-specifying unchanged layout details.${naming} It returns a short report. Independent tasks can be delegated in the same turn and run in parallel; set \`background\` to carry on while it works.${images}${boundary}`
 }
 
 type QuestionBinding = { question?: string; error?: string }
@@ -189,8 +189,9 @@ function boundResearchQuestion(
   const inherited = turn?.request ? registry.questionForCalls(turn.toolCallIds) : undefined
   if (required || inherited) return bindCurrentRequest(inherited ?? turn?.request, quote)
   if (quote === undefined) return {}
-  if (isResearchQuestion(quote) && context?.containsUserQuestion?.(quote.trim())) {
-    return { question: quote.trim() }
+  const trimmedQuote = isResearchQuestion(quote) ? quote.trim() : undefined
+  if (trimmedQuote && context?.containsUserQuestion?.(trimmedQuote)) {
+    return { question: trimmedQuote }
   }
   const hostQuestion = clampResearchQuestion(turn?.request)
   return hostQuestion ? { question: hostQuestion } : {}

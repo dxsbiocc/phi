@@ -7,6 +7,7 @@ import { createProjectToolBoundaryExtension } from './extensions/project-boundar
 import { createRemoteUrlGuardExtension } from './extensions/remote-url-guard'
 import { createExecutionHarnessExtension } from './extensions/execution-harness'
 import { createTodoCompatExtension } from './extensions/todo-compat'
+import { createContextImagePruningExtension } from './extensions/context-image-pruning'
 import { createSpecialistExecutionGuardExtension } from './extensions/specialist-execution-guard'
 import { createRpcModelSelectionExtension } from './extensions/rpc-model-selection'
 import { createRpcCompactionExtension } from './extensions/rpc-compaction-control'
@@ -321,7 +322,11 @@ const rpcExtension: ExtensionFactory = async (pi) => {
     getTodoPhases: (ctx) => resolveLiveSession(ctx)?.getTodoPhases?.()
   })(pi)
   await createTodoCompatExtension()(pi)
-  await createSpecialistExecutionGuardExtension({ subagentOnly: true })(pi)
+  await createContextImagePruningExtension()(pi)
+  await createSpecialistExecutionGuardExtension({
+    subagentOnly: true,
+    cwd: config.projectRoot
+  })(pi)
   await createCursorStreamRecoveryExtension((ctx) => resolveLiveSession(ctx)?.agent)(pi)
   if (modelMetadata)
     await createRpcModelSelectionExtension(modelMetadata, runtime?.native.cursorEndpoint)(pi)

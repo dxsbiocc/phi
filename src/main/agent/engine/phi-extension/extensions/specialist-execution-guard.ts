@@ -9,6 +9,7 @@ import type {
 import type { WriteLeaseStore } from '../../../agents/write-leases'
 import { ToolLoopGuard, toolPreflightReason } from '../lib/execution-harness'
 import type { ToolLoopHardBlock } from '../lib/tool-loop-guard'
+import { VisualPolishLoopGuard } from '../lib/visual-polish-guard'
 
 export interface SpecialistExecutionGuardOptions {
   /**
@@ -23,10 +24,13 @@ export interface SpecialistExecutionGuardOptions {
   writeLeases?: WriteLeaseStore
   /** Current subagent runId used to exclude self leases and record observed write paths. */
   agentRunId?: string
+  /** Working directory used to normalize relative vs absolute script paths in loop guards. */
+  cwd?: string
 }
 
 interface SpecialistGuardState {
   guard: ToolLoopGuard
+  visualPolishGuard: VisualPolishLoopGuard
   warnedSoftRunIds: Set<string>
   pendingSoftNotices: Map<string, string>
 }
@@ -66,6 +70,7 @@ function createGuardState(options: SpecialistExecutionGuardOptions): SpecialistG
       onHardBlockChange: options.onHardBlockChange,
       isSubagent: true
     }),
+    visualPolishGuard: new VisualPolishLoopGuard(options.cwd ? { cwd: options.cwd } : undefined),
     warnedSoftRunIds: new Set<string>(),
     pendingSoftNotices: new Map<string, string>()
   }
@@ -89,6 +94,14 @@ function handleSpecialistToolCall(
     activeTools
   })
   if (loopReason) return { block: true, reason: loopReason }
+  const polishReason = state.visualPolishGuard.checkBeforeToolCall({
+    toolName: event.toolName,
+    args: event.input
+  })
+  if (polishReason) {
+    state.guard.markCallBlocked(event.toolCallId)
+    return { block: true, reason: polishReason }
+  }
   if (!leaseContext) return undefined
 
   const conflict = leaseContext.writeLeases.findSiblingOverlapConflict({
@@ -123,7 +136,15 @@ function handleSpecialistToolResult(
     isError: event.isError,
     activeTools
   })
-  const notices = [softNotice, loopNotice].filter((entry): entry is string => Boolean(entry))
+  const polishNotice = state.visualPolishGuard.recordToolResult({
+    toolName: event.toolName,
+    args: event.input,
+    content: event.content,
+    isError: event.isError
+  })
+  const notices = [softNotice, loopNotice, polishNotice].filter((entry): entry is string =>
+    Boolean(entry)
+  )
   if (notices.length === 0) return undefined
   return {
     additionalContext: `<phi_execution_harness>\n${notices.join('\n')}\n</phi_execution_harness>`
@@ -170,6 +191,7 @@ export function createSpecialistExecutionGuardExtension(
       if (!shouldGuardContext(ctx, subagentOnly)) return undefined
       const state = stateFor(ctx)
       state.guard.reset()
+      state.visualPolishGuard.reset()
       state.pendingSoftNotices.clear()
       return undefined
     })
@@ -181,6 +203,7 @@ export function createSpecialistExecutionGuardExtension(
         statesBySession.delete(key)
       } else {
         defaultState.guard.reset()
+        defaultState.visualPolishGuard.reset()
         defaultState.warnedSoftRunIds.clear()
         defaultState.pendingSoftNotices.clear()
       }

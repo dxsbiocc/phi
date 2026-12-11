@@ -20,6 +20,7 @@ import {
   notifyToolPolicyDenied
 } from './extensions/tool-approval'
 import { createAutoWorkModeExtension } from './extensions/auto-work-mode'
+import { createContextImagePruningExtension } from './extensions/context-image-pruning'
 import type { PhiExtensionConfig as BasePhiExtensionConfig, PhiExtensionHost } from './host'
 
 export interface PhiExtensionConfig extends BasePhiExtensionConfig {
@@ -145,6 +146,25 @@ export { createRemoteUrlGuardExtension } from './extensions/remote-url-guard'
 export { createSpecialistFallbackExtension } from './extensions/specialist-fallback'
 export { createBridgeToolApprovalExtension } from './extensions/tool-approval'
 export { createAutoWorkModeExtension, ENTER_PLAN_MODE_TOOL_NAME } from './extensions/auto-work-mode'
+export {
+  createContextImagePruningExtension,
+  type ContextImagePruningOptions
+} from './extensions/context-image-pruning'
+export {
+  DEFAULT_MAX_RETAINED_TOOL_IMAGES,
+  OMITTED_TOOL_IMAGE_PLACEHOLDER,
+  pruneOldToolResultImages
+} from './lib/context-image-pruning'
+export {
+  VISUAL_POLISH_BLOCK_CYCLES,
+  VISUAL_POLISH_BLOCK_IMAGE_READS,
+  VISUAL_POLISH_WARN_CYCLES,
+  VISUAL_POLISH_WARN_IMAGE_READS,
+  VisualPolishLoopGuard,
+  type VisualPolishGuardOptions,
+  type VisualPolishToolCallInput,
+  type VisualPolishToolResultInput
+} from './lib/visual-polish-guard'
 export {
   isReservedExecutionName,
   reduceToolCallResults,
@@ -295,6 +315,7 @@ export function createMainSessionExtensions(
     ...(config.workMode === 'auto' ? [createAutoWorkModeExtension(host)] : []),
     createNextActionInstructionExtension(host),
     createPlanReviewToolGuardExtension(host),
+    createContextImagePruningExtension(),
     createReadOffsetCompatExtension(),
     createTodoCompatExtension(),
     createRemoteUrlGuardExtension({
@@ -341,7 +362,9 @@ export function createSpecialistExtensions(
       onHardDeny: onProtectedHomeHardDeny
     }),
     createPlanReviewToolGuardExtension(host),
+    createContextImagePruningExtension(),
     createSpecialistExecutionGuardExtension({
+      cwd: config.cwd,
       ...(config.agentRunId ? { agentRunId: config.agentRunId } : {}),
       ...guardOptions
     }),
