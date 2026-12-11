@@ -143,7 +143,9 @@ function describeOfficialEnvironment(
       ? 'phi-python'
       : ref === WINDOWS_WSL_R_REF
         ? 'phi-r'
-        : `phi-${parsed.name}`
+        : parsed.name === 'base' && !existsSync(join(environmentsDir, 'phi-base', 'environment.yml'))
+          ? 'phi-python'
+          : `phi-${parsed.name}`
   const dir = join(environmentsDir, envDirName)
   const descriptor = loadDescriptor(
     ref,

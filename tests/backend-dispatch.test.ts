@@ -8,6 +8,7 @@ import {
   detectEnvironmentBackend,
   ensureModernBackendEnvironment
 } from '../src/main/agent/envs/backend-dispatch'
+import { describeEnvironment } from '../src/main/agent/content/environment-refs'
 import { setEnvSetupBroadcaster } from '../src/main/agent/envs/env-setup-events'
 import type { EnvSetupState } from '../src/shared/envSetupTypes'
 import {
@@ -112,6 +113,17 @@ test('ensureModernBackendEnvironment broadcasts error state to top-bar broadcast
     setEnvSetupBroadcaster(undefined)
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('phi:base@1 resolves cleanly for both modern uv dispatch and legacy describeEnvironment fallback', () => {
+  const baseDir = join(process.cwd(), 'resources', 'runtime', 'environments', 'phi-base')
+  for (const platform of ['win32-x64', 'darwin-arm64', 'darwin-x64', 'linux-x64'] as const) {
+    const resolved = detectEnvironmentBackend(baseDir, platform)
+    assert.equal(resolved.backend, 'uv')
+  }
+  const legacyDesc = describeEnvironment('phi:base@1', { platform: 'darwin-arm64' })
+  assert.equal(legacyDesc.ref, 'phi:base@1')
+  assert.equal(legacyDesc.scope, 'phi')
 })
 
 test('envSetupStore fires completion callbacks only on preparing -> done/error transitions', () => {

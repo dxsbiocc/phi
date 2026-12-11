@@ -1,0 +1,31 @@
+[project]
+name = "phi-base"
+version = "1.0.0"
+description = "Phi unified built-in base Python environment (scientific stack, notebook kernel protocol, and office document processing)"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "numpy",
+  "pandas",
+  "scipy",
+  "scikit-learn",
+  "statsmodels",
+  "matplotlib",
+  "seaborn",
+  "ipykernel",
+  "nbformat",
+  "nbclient",
+  "openpyxl",
+  "python-docx",
+  "python-pptx",
+  "pypdf",
+  "pdfplumber",
+]
+
+[tool.uv]
+no-build = true
+required-environments = [
+  "sys_platform == 'win32' and platform_machine == 'AMD64'",
+  "sys_platform == 'darwin' and platform_machine == 'arm64'",
+  "sys_platform == 'darwin' and platform_machine == 'x86_64'",
+  "sys_platform == 'linux' and platform_machine == 'x86_64'",
+]
