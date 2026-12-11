@@ -12,6 +12,7 @@ export interface CapabilityActivationResult {
   alreadyActive: string[]
   notFound: string[]
   deferredDueToCap?: string[]
+  connectErrors?: Record<string, string>
 }
 
 export interface SyncMcpResult {
@@ -220,7 +221,7 @@ export function buildCapabilityActivateTool(params: {
     name: CAPABILITY_ACTIVATE_TOOL_NAME,
     label: '激活已连接能力工具',
     description:
-      'Promote deferred connected MCP tools (marked `[activate]` in `<phi_capabilities>`) into top-level native tools so you can call them directly with typed JSON arguments on the next turn. Tools already marked `[native]` can be called directly without activating. Pass `tools` (tool names) and/or `servers` (server names).',
+      'Promote deferred connected MCP tools (marked `[activate]` in `<phi_capabilities>`) into top-level native tools, or connect and activate configured `[unavailable]` MCP servers on demand so you can call them directly with typed JSON arguments on the next turn. Tools already marked `[native]` can be called directly without activating. Pass `tools` (tool names) and/or `servers` (server names).',
     site: 'runtime',
     loadMode: 'essential',
     approval: 'read',
@@ -266,13 +267,18 @@ export function buildCapabilityActivateTool(params: {
       }
       try {
         const result = await activate({ tools, servers }, signal)
-        const details =
-          result.deferredDueToCap && result.deferredDueToCap.length > 0
-            ? {
-                ...result,
-                note: `Active native MCP tool cap (${maxActiveNativeMcp}) reached; ${result.deferredDueToCap.length} tool(s) remain deferred. Call \`${CAPABILITY_ACTIVATE_TOOL_NAME}\` with explicit \`tools: [...]\` names to activate only the specific tools you need.`
-              }
-            : result
+        const notes: string[] = []
+        if (result.deferredDueToCap && result.deferredDueToCap.length > 0) {
+          notes.push(
+            `Active native MCP tool cap (${maxActiveNativeMcp}) reached; ${result.deferredDueToCap.length} tool(s) remain deferred. Call \`${CAPABILITY_ACTIVATE_TOOL_NAME}\` with explicit \`tools: [...]\` names to activate only the specific tools you need.`
+          )
+        }
+        if (result.connectErrors && Object.keys(result.connectErrors).length > 0) {
+          notes.push(
+            'On-demand connection failed for the server(s) in `connectErrors`. Do not read `~/.phi/` MCP config files or call MCP endpoints manually via `bash`/`curl`; report the failure and ask the user to check Connector settings or authentication.'
+          )
+        }
+        const details = notes.length > 0 ? { ...result, note: notes.join(' ') } : result
         return {
           content: [{ type: 'text', text: JSON.stringify(details) }],
           details
@@ -282,5 +288,148 @@ export function buildCapabilityActivateTool(params: {
         return { content: [{ type: 'text', text: message }], isError: true }
       }
     }
+  }
+}
+
+export function collectAutoPromoteCandidates(
+  currentNames: ReadonlyMap<string, unknown>,
+  previousNames: ReadonlySet<string>,
+  syncOptions: { promoteNewlyAdded?: boolean; promoteNames?: readonly string[] },
+  excludedNames?: ReadonlyMap<string, unknown>
+): string[] {
+  const candidates: string[] = []
+  if (syncOptions.promoteNewlyAdded) {
+    for (const name of currentNames.keys()) {
+      if (!previousNames.has(name) && !excludedNames?.has(name)) candidates.push(name)
+    }
+  }
+  for (const name of syncOptions.promoteNames ?? []) {
+    if (currentNames.has(name) && !excludedNames?.has(name)) candidates.push(name)
+  }
+  return candidates
+}
+
+export function pruneUnavailableMcpServers(
+  unavailableMcpServers: readonly string[],
+  desktopTools: ReadonlyMap<string, PhiTool>,
+  leasedTools: ReadonlyMap<string, CustomTool>
+): string[] {
+  if (unavailableMcpServers.length === 0) return []
+  const connectedServers = new Set<string>()
+  for (const tool of [...desktopTools.values(), ...leasedTools.values()]) {
+    const identity = resolveMcpToolIdentity(
+      tool as unknown as {
+        name: string
+        label?: string
+        mcpServerName?: unknown
+        mcpToolName?: unknown
+      }
+    )
+    connectedServers.add(identity.server)
+    const alias = normalizeServerAlias(identity.server)
+    if (alias) connectedServers.add(alias)
+  }
+  return unavailableMcpServers.filter(
+    (name) => !connectedServers.has(name) && !connectedServers.has(normalizeServerAlias(name))
+  )
+}
+
+export function buildMcpToolSummaries(
+  desktopTools: ReadonlyMap<string, PhiTool>,
+  leasedTools: ReadonlyMap<string, CustomTool>,
+  activeNames: ReadonlySet<string>
+): CapabilityMcpToolSummary[] {
+  const summaries: CapabilityMcpToolSummary[] = []
+  const seen = new Set<string>()
+  for (const [name, tool] of desktopTools) {
+    seen.add(name)
+    const identity = resolveMcpToolIdentity(tool)
+    summaries.push({
+      name,
+      active: activeNames.has(name),
+      server: identity.server,
+      tool: identity.tool
+    })
+  }
+  for (const [name, tool] of leasedTools) {
+    if (seen.has(name)) continue
+    seen.add(name)
+    const identity = resolveMcpToolIdentity(
+      tool as unknown as {
+        name: string
+        label?: string
+        mcpServerName?: unknown
+        mcpToolName?: unknown
+      }
+    )
+    summaries.push({
+      name,
+      active: activeNames.has(name),
+      server: identity.server,
+      tool: identity.tool
+    })
+  }
+  return summaries.sort((a, b) => stableCompare(a.name, b.name))
+}
+
+export function collectUnmatchedServersForConnect(
+  request: { tools?: readonly string[]; servers?: readonly string[] },
+  notFound: readonly string[]
+): string[] {
+  const notFoundSet = new Set(notFound)
+  const servers = new Set<string>()
+  for (const rawServer of request.servers ?? []) {
+    const server = rawServer.trim()
+    if (server && notFoundSet.has(server)) servers.add(server)
+  }
+  for (const rawTool of request.tools ?? []) {
+    const tool = rawTool.trim()
+    if (!tool || !notFoundSet.has(tool)) continue
+    const match = /^mcp__([^_][^]*?)__[^_]+/.exec(tool)
+    if (match?.[1]) servers.add(match[1])
+  }
+  return [...servers]
+}
+
+export function hasLeasedOrUnavailableChanged(
+  next: {
+    leasedTools: ReadonlyMap<string, CustomTool>
+    unavailableMcpServers: readonly string[]
+    activeNames?: ReadonlySet<string>
+  },
+  prev: {
+    leasedTools: ReadonlyMap<string, CustomTool>
+    unavailableMcpServers: readonly string[]
+    activeNames?: ReadonlySet<string>
+  }
+): boolean {
+  if (next.leasedTools.size !== prev.leasedTools.size) return true
+  for (const [name, tool] of next.leasedTools) {
+    if (prev.leasedTools.get(name) !== tool) return true
+  }
+  if (next.unavailableMcpServers.length !== prev.unavailableMcpServers.length) return true
+  if (next.unavailableMcpServers.some((name, index) => name !== prev.unavailableMcpServers[index])) {
+    return true
+  }
+  if (next.activeNames && prev.activeNames) {
+    if (next.activeNames.size !== prev.activeNames.size) return true
+    for (const name of next.activeNames) {
+      if (!prev.activeNames.has(name)) return true
+    }
+  }
+  return false
+}
+
+export function pruneDisconnectedNames(
+  desktopTools: ReadonlyMap<string, PhiTool>,
+  leasedTools: ReadonlyMap<string, CustomTool>,
+  activeNames: Set<string>,
+  pinnedActiveNames: Set<string>
+): void {
+  for (const name of [...activeNames]) {
+    if (!desktopTools.has(name) && !leasedTools.has(name)) activeNames.delete(name)
+  }
+  for (const name of [...pinnedActiveNames]) {
+    if (!desktopTools.has(name) && !leasedTools.has(name)) pinnedActiveNames.delete(name)
   }
 }

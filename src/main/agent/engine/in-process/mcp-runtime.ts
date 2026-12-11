@@ -45,6 +45,7 @@ import {
   recordMcpServerSuccess
 } from './mcp-failure-backoff'
 import type { CapabilityActivationController } from './capability-activation'
+import { normalizeServerAlias, resolveMcpToolIdentity } from './capability-activation-helpers'
 import {
   RemoteMcpAccess,
   SessionEntry,
@@ -300,7 +301,8 @@ async function connectConfiguredMcpServer(
   name: string,
   entry: Record<string, unknown>,
   config: Record<string, unknown>,
-  manager: LiveMcpManager
+  manager: LiveMcpManager,
+  updateUnavailable = true
 ): Promise<boolean> {
   const marker = resolveManagedMarker(entry)
   const existing = session.mcpLeases?.get(name)
@@ -316,7 +318,9 @@ async function connectConfiguredMcpServer(
       return false
     }
     const failed = connectResultHasError(connected, name)
-    updateUnavailableMcpServer(session.capabilityController, name, failed)
+    if (updateUnavailable) {
+      updateUnavailableMcpServer(session.capabilityController, name, failed)
+    }
     if (!failed && lease) {
       session.mcpLeases ??= new Map()
       session.mcpLeases.set(name, lease)
@@ -324,7 +328,9 @@ async function connectConfiguredMcpServer(
     }
     return true
   } catch (error) {
-    if (!session.disposing) updateUnavailableMcpServer(session.capabilityController, name, true)
+    if (updateUnavailable && !session.disposing) {
+      updateUnavailableMcpServer(session.capabilityController, name, true)
+    }
     throw error
   } finally {
     if (lease) {
@@ -350,6 +356,148 @@ async function enableConnectorForSession(
   }
   if (!prepared.config) return true
   return connectConfiguredMcpServer(session, name, entry, prepared.config, manager)
+}
+
+function resolveConfiguredServerName(
+  requestedName: string,
+  agentDir: string
+): { name: string; entry?: Record<string, unknown> } {
+  const direct = readMcpServerEntry(requestedName, agentDir)
+  if (direct) return { name: requestedName, entry: direct }
+  const target = normalizeServerAlias(requestedName)
+  if (!target) return { name: requestedName }
+  const servers = readMcpConfig(agentDir).mcpServers
+  if (isRecord(servers)) {
+    for (const [configuredName, raw] of Object.entries(servers)) {
+      if (isRecord(raw) && normalizeServerAlias(configuredName) === target) {
+        return { name: configuredName, entry: raw }
+      }
+    }
+  }
+  return { name: requestedName }
+}
+
+function managerHasToolsForServer(
+  tools: ReturnType<MCPManager['getTools']>,
+  serverName: string
+): boolean {
+  const targetAlias = normalizeServerAlias(serverName)
+  return tools.some((tool) => {
+    const identity = resolveMcpToolIdentity(
+      tool as unknown as {
+        name: string
+        label?: string
+        mcpServerName?: unknown
+        mcpToolName?: unknown
+      }
+    )
+    return (
+      identity.server === serverName ||
+      (targetAlias.length > 0 && normalizeServerAlias(identity.server) === targetAlias)
+    )
+  })
+}
+
+/**
+ * On-demand connection attempt invoked from `capability_activate` when a configured
+ * MCP server is not yet connected in the live session (e.g. startup timeout, backoff,
+ * or enabled after session creation). Does NOT call `refreshSessionMcpTools` because
+ * the caller (`CapabilityActivationController.activate`) commits promotions atomically.
+ */
+export async function connectMcpServersOnDemand(
+  session: SessionEntry,
+  serverNames: readonly string[],
+  signal?: AbortSignal
+): Promise<{
+  leasedTools?: ReturnType<MCPManager['getTools']>
+  errors: Record<string, string>
+}> {
+  const { result, agentDir } = session
+  const manager = liveMcpManager(result)
+  const errors: Record<string, string> = {}
+  if (!manager || session.disposing || signal?.aborted) {
+    return { errors }
+  }
+  let attemptedConnection = false
+  const seenTargets = new Set<string>()
+  for (const rawName of serverNames) {
+    if (session.disposing || signal?.aborted) break
+    const requested = rawName.trim()
+    if (!requested) continue
+    clearMcpServerBackoff(requested)
+    const requestedAlias = normalizeServerAlias(requested)
+    const apiKeyMatch = API_KEY_CONNECTOR_IDS.find(
+      (id) => id === requested || (requestedAlias.length > 0 && normalizeServerAlias(id) === requestedAlias)
+    )
+    if (apiKeyMatch) {
+      if (seenTargets.has(`api:${apiKeyMatch}`)) continue
+      seenTargets.add(`api:${apiKeyMatch}`)
+      clearMcpServerBackoff(apiKeyMatch)
+      const fullManager = result.mcpManager
+      if (!fullManager) {
+        errors[requested] = `MCP manager is unavailable for featured connector "${apiKeyMatch}".`
+        continue
+      }
+      attemptedConnection = true
+      await syncSingleFeaturedApiKey(fullManager, agentDir, apiKeyMatch, true)
+      if (!managerHasToolsForServer(manager.getTools(), apiKeyMatch)) {
+        errors[requested] = `Failed to connect featured API-key connector "${apiKeyMatch}".`
+      }
+      continue
+    }
+    const { name, entry } = resolveConfiguredServerName(requested, agentDir)
+    const targetKey = `mcp:${normalizeServerAlias(name) || name}`
+    if (seenTargets.has(targetKey)) continue
+    seenTargets.add(targetKey)
+    clearMcpServerBackoff(name)
+    if (session.remoteMcpAccess?.projectPolicy?.allowedServerNames.has(name)) {
+      if (!managerHasToolsForServer(manager.getTools(), name)) {
+        errors[requested] =
+          `Remote project MCP server "${name}" is not currently connected in this session.`
+      }
+      continue
+    }
+    if (!entry) continue
+    if (isMcpConnectorUserDisabled(name, agentDir) || entry.enabled === false) {
+      errors[requested] = `Connector "${name}" is disabled in Phi settings.`
+      continue
+    }
+    const prepared = connectorConfigForSession(session, entry, manager)
+    if (prepared.reason) {
+      errors[requested] = prepared.reason
+      continue
+    }
+    if (!prepared.config) {
+      errors[requested] = `Connector "${name}" configuration is incomplete.`
+      continue
+    }
+    attemptedConnection = true
+    try {
+      const connected = await connectConfiguredMcpServer(
+        session,
+        name,
+        entry,
+        prepared.config,
+        manager,
+        false
+      )
+      if (!connected && !session.disposing) {
+        errors[requested] =
+          `Connector "${name}" was upgraded in a newer environment; reopen the session to use it.`
+      } else if (!managerHasToolsForServer(manager.getTools(), name)) {
+        errors[requested] = `Failed to connect MCP server "${name}" or it exposed no tools.`
+      }
+    } catch (error) {
+      errors[requested] = error instanceof Error ? error.message : String(error)
+    }
+  }
+  if (session.disposing || signal?.aborted || !attemptedConnection) {
+    return { errors }
+  }
+  if (session.remoteMcpAccess) {
+    refreshRemoteMcpAccess(session.remoteMcpAccess, agentDir, manager.getTools())
+  }
+  return { leasedTools: manager.getTools(), errors }
 }
 
 export async function applyConnectorEnabledForSession(

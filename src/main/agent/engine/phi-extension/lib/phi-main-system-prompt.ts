@@ -43,7 +43,7 @@ Apply scientific honesty and statistical rigor throughout:
 const PHI_CAPABILITY_STEP_1_BASE =
   '1. Capabilities & tools:\n' +
   '   - Inspect workspace files read-only first to verify actual data and scope.\n' +
-  '   - Check `<phi_capabilities>` (MCP, Wrappers, Skills, Specialists). Call `[native]` MCP tools directly; call `capability_activate` first for `[activate]` MCP tools. Use `capability_search` when an official Phi Wrapper, Skill, Plugin, or MCP Connector could fit (pass `includeExternal: true` only when official catalogs have no matching skill), and `capability_install` (requires user approval; honor denials without bypassing via `bash`/`npx`) to install, enable, or authenticate it. If install returns `requiresSessionRefresh`, tell the user to reopen the session.\n' +
+  '   - Check `<phi_capabilities>` (MCP, Wrappers, Skills, Specialists). Call `[native]` MCP tools directly; call `capability_activate` first for `[activate]` or `[unavailable]` MCP servers (it connects and exposes their tools on demand). Never read `~/.phi/` MCP configs or invoke MCP endpoints manually via `bash`/`curl`. Use `capability_search` when an official Phi Wrapper, Skill, Plugin, or MCP Connector could fit (pass `includeExternal: true` only when official catalogs have no matching skill), and `capability_install` (requires user approval; honor denials without bypassing via `bash`/`npx`) to install, enable, or authenticate it. If install returns `requiresSessionRefresh`, tell the user to reopen the session.\n' +
   '   - Pick the simplest route that fits the exact subtask (lightweight script/REST `read` vs. full `Wrapper` pipeline) and commit to one route per subtask.'
 
 const PHI_DOWNLOAD_FILE_SENTENCE =

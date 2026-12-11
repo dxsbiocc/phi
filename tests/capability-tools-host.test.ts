@@ -437,3 +437,103 @@ test('capability_install leaves non-wrapper receipts unchanged without invokeHin
   assert.equal(result.isError, undefined)
   assert.deepEqual(result.details, skillReceipt)
 })
+
+test('capability_search enriches ready MCP candidates with live runtimeStatus and invokeHint', async () => {
+  const searchResult = {
+    candidates: [
+      {
+        candidateId: 'c-active',
+        type: 'mcp',
+        id: 'pubmed',
+        installed: true,
+        enabled: true,
+        nextAction: 'ready'
+      },
+      {
+        candidateId: 'c-deferred',
+        type: 'mcp',
+        id: 'chembl',
+        installed: true,
+        enabled: true,
+        nextAction: 'ready'
+      },
+      {
+        candidateId: 'c-disconnected',
+        type: 'mcp',
+        id: 'omics-sniffer',
+        installed: true,
+        enabled: true,
+        nextAction: 'ready'
+      },
+      {
+        candidateId: 'c-bio-prefix',
+        type: 'mcp',
+        id: 'bio',
+        installed: true,
+        enabled: true,
+        nextAction: 'ready'
+      },
+      {
+        candidateId: 'c-uninstalled',
+        type: 'mcp',
+        id: 'biorxiv',
+        installed: false,
+        enabled: false,
+        nextAction: 'install'
+      }
+    ],
+    errors: [],
+    officialAvailable: true,
+    canFindExternal: false
+  }
+  const [capSearch] = buildCapabilityTools(async () => searchResult, {
+    runtimeSessionId: 'runtime-1',
+    inspectMcpRuntime: () => ({
+      summaries: [
+        { name: 'mcp__pubmed_search', active: true, server: 'pubmed', tool: 'search' },
+        { name: 'mcp__chembl_query', active: false, server: 'chembl', tool: 'query' },
+        { name: 'mcp__bio_tools_search', active: true, server: 'bio_tools', tool: 'search' }
+      ],
+      unavailableServers: ['omics-sniffer']
+    })
+  })
+  const res = await capSearch!.execute(
+    'tool-1',
+    { query: 'omics', type: 'mcp' },
+    undefined,
+    toolContext
+  )
+  const details = res.details as { candidates: Array<Record<string, unknown>> }
+  const byId = new Map(details.candidates.map((c) => [c.id as string, c]))
+
+  assert.equal(byId.get('pubmed')?.runtimeStatus, 'active')
+  assert.deepEqual(byId.get('pubmed')?.activeTools, ['mcp__pubmed_search'])
+  assert.equal(
+    (byId.get('pubmed')?.invokeHint as { tool?: string })?.tool,
+    'mcp__pubmed_search'
+  )
+
+  assert.equal(byId.get('chembl')?.runtimeStatus, 'deferred')
+  assert.deepEqual(byId.get('chembl')?.deferredTools, ['mcp__chembl_query'])
+  assert.equal(
+    (byId.get('chembl')?.invokeHint as { tool?: string })?.tool,
+    'capability_activate'
+  )
+
+  assert.equal(byId.get('omics-sniffer')?.runtimeStatus, 'disconnected')
+  assert.equal(
+    (byId.get('omics-sniffer')?.invokeHint as { tool?: string })?.tool,
+    'capability_activate'
+  )
+  assert.match(
+    (byId.get('omics-sniffer')?.invokeHint as { nextStep?: string })?.nextStep ?? '',
+    /unavailable at session startup/
+  )
+
+  // Prefix collision guard: `bio` must not falsely match `bio_tools`
+  assert.equal(byId.get('bio')?.runtimeStatus, 'disconnected')
+  assert.equal(byId.get('bio')?.activeTools, undefined)
+
+  assert.equal(byId.get('biorxiv')?.runtimeStatus, undefined)
+  assert.equal(byId.get('biorxiv')?.invokeHint, undefined)
+})

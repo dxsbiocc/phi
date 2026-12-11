@@ -212,7 +212,7 @@ test('deduplication prefers installed capability over uninstalled catalog entry'
   assert.equal(matching[0].action, 'read skill://deseq2-deg')
 })
 
-test('connected MCP tools match and format xd:// action', () => {
+test('connected MCP tools match and format native/activate action', () => {
   const hints = prerouteCapabilitiesForPrompt('帮我检索 PubMed 文献', {
     cachedRegistries: [],
     mcpTools: [
@@ -227,7 +227,10 @@ test('connected MCP tools match and format xd:// action', () => {
   assert.equal(hints[0].type, 'mcp')
   assert.equal(hints[0].id, 'mcp__pubmed__search_articles')
   assert.equal(hints[0].installed, true)
-  assert.equal(hints[0].action, 'use xd://mcp__pubmed__search_articles')
+  assert.equal(
+    hints[0].action,
+    'call mcp__pubmed__search_articles directly (or capability_activate(tools=["mcp__pubmed__search_articles"]) if deferred)'
+  )
 })
 
 test('createLiveResourcePromptExtension strips legacy capability hints and never injects heuristic hints', () => {
