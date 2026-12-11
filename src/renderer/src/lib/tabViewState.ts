@@ -3,32 +3,36 @@ import { createContext, useCallback, useContext, useState } from 'react'
 /**
  * Lightweight per-tab/per-session UI view state store.
  *
- * Stores only tiny primitive view state (IDs of explicitly expanded collapsible items)
+ * Stores only tiny primitive view state (entries whose expanded state differs from default)
  * so inactive tabs can freely unmount their heavy DOM trees without losing user state.
  */
 export class TabViewStateStore {
-  private readonly expandedByScope = new Map<string, Set<string>>()
+  private readonly expandedByScope = new Map<string, Map<string, boolean>>()
 
-  isExpanded(scopeKey: string, itemKey: string): boolean {
-    return this.expandedByScope.get(scopeKey)?.has(itemKey) ?? false
+  getExpanded(scopeKey: string, itemKey: string): boolean | undefined {
+    return this.expandedByScope.get(scopeKey)?.get(itemKey)
   }
 
-  setExpanded(scopeKey: string, itemKey: string, expanded: boolean): void {
-    if (expanded) {
-      let set = this.expandedByScope.get(scopeKey)
-      if (!set) {
-        set = new Set<string>()
-        this.expandedByScope.set(scopeKey, set)
+  isExpanded(scopeKey: string, itemKey: string): boolean {
+    return this.getExpanded(scopeKey, itemKey) === true
+  }
+
+  setExpanded(scopeKey: string, itemKey: string, expanded: boolean, defaultExpanded = false): void {
+    if (expanded === defaultExpanded) {
+      const map = this.expandedByScope.get(scopeKey)
+      if (!map) return
+      map.delete(itemKey)
+      if (map.size === 0) {
+        this.expandedByScope.delete(scopeKey)
       }
-      set.add(itemKey)
       return
     }
-    const set = this.expandedByScope.get(scopeKey)
-    if (!set) return
-    set.delete(itemKey)
-    if (set.size === 0) {
-      this.expandedByScope.delete(scopeKey)
+    let map = this.expandedByScope.get(scopeKey)
+    if (!map) {
+      map = new Map<string, boolean>()
+      this.expandedByScope.set(scopeKey, map)
     }
+    map.set(itemKey, expanded)
   }
 
   deleteScope(scopeKey: string): void {
@@ -58,7 +62,7 @@ export const ExpandedStateContext = createContext<ExpandedStateContextValue | nu
 /**
  * Drop-in replacement for `useState(defaultExpanded)` in collapsible UI rows.
  *
- * Persists user-expanded state in the nearest `ExpandedStateProvider` so switching tabs
+ * Persists user-toggled expansion in the nearest `ExpandedStateProvider` so switching tabs
  * or scrolling items out of a virtualized list preserves expansion without keeping DOM alive.
  * Falls back transparently to local `useState` when rendered outside a provider.
  */
@@ -71,10 +75,13 @@ export function usePersistedExpanded(
   const store = ctx?.store
   const lookupKey = scopeKey && store && itemKey ? `${scopeKey}\0${itemKey}` : null
 
-  const readStored = (): boolean =>
-    scopeKey && store && itemKey
-      ? store.isExpanded(scopeKey, itemKey) || defaultExpanded
-      : defaultExpanded
+  const readStored = (): boolean => {
+    if (scopeKey && store && itemKey) {
+      const stored = store.getExpanded(scopeKey, itemKey)
+      return stored !== undefined ? stored : defaultExpanded
+    }
+    return defaultExpanded
+  }
 
   const [state, setState] = useState<{ key: string | null; value: boolean }>(() => ({
     key: lookupKey,
@@ -90,15 +97,17 @@ export function usePersistedExpanded(
 
   const setExpanded = useCallback(
     (next: boolean | ((current: boolean) => boolean)): void => {
-      setState((prev) => {
-        const resolved = typeof next === 'function' ? next(prev.value) : next
-        if (scopeKey && store && itemKey) {
-          store.setExpanded(scopeKey, itemKey, resolved)
-        }
-        return { key: lookupKey, value: resolved }
-      })
+      const base =
+        scopeKey && store && itemKey
+          ? (store.getExpanded(scopeKey, itemKey) ?? defaultExpanded)
+          : currentValue
+      const resolved = typeof next === 'function' ? next(base) : next
+      if (scopeKey && store && itemKey) {
+        store.setExpanded(scopeKey, itemKey, resolved, defaultExpanded)
+      }
+      setState({ key: lookupKey, value: resolved })
     },
-    [itemKey, lookupKey, scopeKey, store]
+    [currentValue, defaultExpanded, itemKey, lookupKey, scopeKey, store]
   )
 
   return [currentValue, setExpanded]

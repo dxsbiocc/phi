@@ -16,10 +16,12 @@ import {
 /** Reads the same event cache as the parent chat, without activating or starting a session. */
 export function SubagentSessionTabPanel({
   tab,
+  scrollPositionStore,
   tabViewStateStore,
   onOpenLocalPath
 }: {
   tab: WorkspaceSubagentTab
+  scrollPositionStore?: Map<string, number>
   tabViewStateStore?: TabViewStateStore
   onOpenLocalPath?: (path: string, kind: LocalPathKind) => void
 }): React.JSX.Element {
@@ -80,6 +82,9 @@ export function SubagentSessionTabPanel({
           settled={settled}
           cwd={tab.cwd}
           transcript={transcript}
+          scrollResetKey={tab.key}
+          scrollPositionStore={scrollPositionStore}
+          tabViewStateStore={tabViewStateStore}
           onOpenLocalPath={onOpenLocalPath}
         />
       </ExpandedStateProvider>

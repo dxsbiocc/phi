@@ -145,7 +145,9 @@ export const ChatProcessingGroup = memo(function ChatProcessingGroup({
   onOpenPlanStepSession
 }: ChatProcessingGroupProps): ReactNode {
   useUiLanguage()
-  const persistKey = items[0]?.id ? `proc:${items[0].id}` : undefined
+  const firstId = items[0]?.id
+  const lastId = items[items.length - 1]?.id
+  const persistKey = firstId ? `proc:${firstId}:${lastId ?? firstId}:${items.length}` : undefined
   const [expanded, setExpanded] = usePersistedExpanded(persistKey, false)
   // Adjusting state while rendering (not in an effect) opens the fold in the same pass that
   // receives the request, so the card is mounted by the time the list goes looking for it.

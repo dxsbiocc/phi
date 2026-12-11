@@ -3303,6 +3303,7 @@ function App(): React.JSX.Element {
 
   const onCloseWorkspaceTab = useCallback(
     (tab: WorkspaceTab): void => {
+      chatScrollPositionStore.delete(tab.key)
       tabViewStateStore.deleteScope(tab.key)
       if (tab.kind === 'session') {
         const sessionState = useSessionStore.getState()
@@ -4460,6 +4461,7 @@ function App(): React.JSX.Element {
         <SubagentSessionTabPanel
           key={activeWorkspaceTab.key}
           tab={activeWorkspaceTab}
+          scrollPositionStore={chatScrollPositionStore}
           tabViewStateStore={tabViewStateStore}
           onOpenLocalPath={onOpenSubagentPath}
         />

@@ -599,19 +599,29 @@ const ChatMessageList = memo(function ChatMessageList({
     suppressAutoScrollUntilRef.current = 0
     if (!scrollContainer) return undefined
 
+    let frame2 = 0
     const frame = window.requestAnimationFrame(() => {
       if (restorePosition) {
         scrollContainer.scrollTop = savedTop
-        pendingRestoreTopRef.current = null
         setIsStuckToBottom(false)
         setVirtualViewport({ scrollTop: savedTop, viewportHeight: scrollContainer.clientHeight })
         updateScrollState(scrollContainer)
+        // Second-frame alignment after restored expanded rows finish measuring real heights.
+        frame2 = window.requestAnimationFrame(() => {
+          if (pendingRestoreTopRef.current === savedTop) {
+            scrollContainer.scrollTop = savedTop
+            pendingRestoreTopRef.current = null
+            setVirtualViewport({ scrollTop: savedTop, viewportHeight: scrollContainer.clientHeight })
+            updateScrollState(scrollContainer)
+          }
+        })
       } else {
         scrollToLatest()
       }
     })
     return () => {
       window.cancelAnimationFrame(frame)
+      if (frame2) window.cancelAnimationFrame(frame2)
       const pendingTop = pendingRestoreTopRef.current
       pendingRestoreTopRef.current = null
       if (!scrollResetKey || !scrollPositionStore) return

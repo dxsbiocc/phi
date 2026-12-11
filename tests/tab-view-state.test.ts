@@ -40,3 +40,18 @@ test('TabViewStateStore deleteScope releases closed tab state without affecting 
   store.clear()
   assert.equal(store.scopeCount, 0)
 })
+
+test('TabViewStateStore supports defaultExpanded=true items and prunes when restored to default', () => {
+  const store = new TabViewStateStore()
+  assert.equal(store.getExpanded('session:a', 'json:root'), undefined)
+
+  // Explicitly collapsing a default-open item stores `false`.
+  store.setExpanded('session:a', 'json:root', false, true)
+  assert.equal(store.getExpanded('session:a', 'json:root'), false)
+  assert.equal(store.expandedCount('session:a'), 1)
+
+  // Re-expanding back to the default `true` prunes the entry to keep memory minimal.
+  store.setExpanded('session:a', 'json:root', true, true)
+  assert.equal(store.getExpanded('session:a', 'json:root'), undefined)
+  assert.equal(store.scopeCount, 0)
+})

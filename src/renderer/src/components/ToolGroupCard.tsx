@@ -179,7 +179,8 @@ function ToolGroupCard({
   onContentResize
 }: ToolGroupCardProps): ReactNode {
   useUiLanguage()
-  const persistKey = items[0]?.id ? `tool-group:${items[0].id}` : undefined
+  const firstId = items[0]?.id
+  const persistKey = firstId ? `tool-group:${firstId}:${items.length}` : undefined
   const [expanded, setExpanded] = usePersistedExpanded(persistKey, false)
   const notifyContentResize = useCollapseResizeNotifier(onContentResize)
   const toggle = (): void => {
