@@ -250,13 +250,8 @@ export async function setCurrentAutoCompactionSettings(
   const defaults = captured.rpc
     ? ready
       ? undefined
-      : (
-          await readRpcCompactionPolicy(
-            options.workspace.agentDir,
-            overrides,
-            cursorModelApi
-          )
-        ).defaults
+      : (await readRpcCompactionPolicy(options.workspace.agentDir, overrides, cursorModelApi))
+          .defaults
     : await readAutoCompactionDefaults(current.cwd, options.workspace.agentDir)
   captured.assertCurrent()
   const receipt = ready

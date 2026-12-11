@@ -5001,6 +5001,7 @@ async function harness(
     './agent/session/session-policy-snapshot',
     './agent/wrappers/composition/job-host-scope',
     './agent/wrappers/remote-result-read-control',
+    './desktop-notifications',
     './local-file-access-control',
     './local-file-icons',
     './local-file-previews',
@@ -5015,7 +5016,8 @@ async function harness(
     '../shared/kernel-protocol/deliverable-limits',
     '../shared/planRunTypes',
     '../shared/kernel-protocol/plan-capabilities',
-    '../shared/sharedReferenceTypes'
+    '../shared/sharedReferenceTypes',
+    '../shared/uiLanguage'
   ])
   const mockProcess = {
     platform: process.platform,

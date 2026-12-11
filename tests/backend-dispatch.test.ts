@@ -92,10 +92,7 @@ test('ensureModernBackendEnvironment broadcasts error state to top-bar broadcast
   const seen: EnvSetupState[] = []
   setEnvSetupBroadcaster((state) => seen.push(state))
   try {
-    writeFileSync(
-      join(dir, 'r.lock.json'),
-      JSON.stringify({ lockVersion: 3, platforms: {} })
-    )
+    writeFileSync(join(dir, 'r.lock.json'), JSON.stringify({ lockVersion: 3, platforms: {} }))
     await assert.rejects(
       () =>
         ensureModernBackendEnvironment({

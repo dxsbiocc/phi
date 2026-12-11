@@ -228,7 +228,14 @@ test('remote skill bundle rejects newline/CR in resource paths and supports spac
     const hash = createHash('sha256').update(payload).digest('hex')
     await assert.rejects(
       prepareRemoteSkillBundleFiles(
-        [{ relativePath: 'scripts/bad\nname.py', content: payload, contentHash: hash, executable: false }],
+        [
+          {
+            relativePath: 'scripts/bad\nname.py',
+            content: payload,
+            contentHash: hash,
+            executable: false
+          }
+        ],
         fixture.workspace
       ),
       /Invalid Skill resource path/u

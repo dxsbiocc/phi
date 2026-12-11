@@ -821,7 +821,9 @@ export async function setSessionModel(params: unknown): Promise<unknown> {
   const model = await modelBySelector(ctx, record.model)
   if (!model) throw new Error('Unknown model')
   await result.session.setModel(model)
-  syncAutoCompactionPolicyForModel(result.session.settings, model.api)
+  if (result.session.settings) {
+    syncAutoCompactionPolicyForModel(result.session.settings, model.api)
+  }
   return serializeSessionState(result)
 }
 

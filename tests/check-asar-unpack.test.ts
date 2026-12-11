@@ -593,10 +593,7 @@ test('electron-builder packages Bun as arch-specific external resources', () => 
     readFileSync(path.join(repoRoot, '.gitignore'), 'utf8'),
     /resources\/runtime\/bun\//u
   )
-  assert.match(
-    readFileSync(path.join(repoRoot, '.gitignore'), 'utf8'),
-    /resources\/runtime\/uv\//u
-  )
+  assert.match(readFileSync(path.join(repoRoot, '.gitignore'), 'utf8'), /resources\/runtime\/uv\//u)
 })
 
 test('afterPack rejects a packaged app with a missing or non-executable Bun', () => {

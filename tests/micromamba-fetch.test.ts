@@ -109,7 +109,9 @@ test('ensureMicromambaPath rejects corrupted archive with sha256 mismatch and le
           allowBundled: false,
           artifact: {
             version: '2.0.5',
-            urls: ['https://dl.omicsagent.cn/tools/micromamba/2.0.5/micromamba-darwin-arm64.tar.bz2'],
+            urls: [
+              'https://dl.omicsagent.cn/tools/micromamba/2.0.5/micromamba-darwin-arm64.tar.bz2'
+            ],
             sha256: '0'.repeat(64)
           },
           fetchFn

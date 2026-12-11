@@ -388,3 +388,78 @@ export function createDesktopNotificationController(deps: DesktopNotificationCon
     notifyBackgroundWrapperFinished
   }
 }
+
+export interface OsNotificationInstance {
+  on(event: 'close' | 'failed' | 'click', listener: () => void): unknown
+  show(): void
+}
+
+export interface OsNotificationCtor {
+  new (options: { title: string; body: string }): OsNotificationInstance
+  isSupported(): boolean
+}
+
+export interface DesktopNotificationWindow {
+  isMinimized(): boolean
+  restore(): void
+  show(): void
+  focus(): void
+  isDestroyed(): boolean
+  webContents: {
+    isLoading(): boolean
+    once(event: 'did-finish-load', listener: () => void): unknown
+  }
+}
+
+export interface DesktopNotificationPresenterDeps<W extends DesktopNotificationWindow> {
+  Notification: OsNotificationCtor
+  getActiveWindow: () => W | null
+  createWindow: () => void
+  focusSession: (window: W, sessionId: string) => void
+  maxRetained?: number
+}
+
+export function createDesktopNotificationPresenter<W extends DesktopNotificationWindow>(
+  deps: DesktopNotificationPresenterDeps<W>
+): (notification: DesktopNotificationPayload) => void {
+  const active = new Set<OsNotificationInstance>()
+  const maxRetained = deps.maxRetained ?? 32
+  return ({ title, body, sessionId }) => {
+    if (!deps.Notification.isSupported()) return
+    const notification = new deps.Notification({ title, body })
+    active.add(notification)
+    if (active.size > maxRetained) {
+      const oldest = active.values().next().value
+      if (oldest) active.delete(oldest)
+    }
+    const release = (): void => {
+      active.delete(notification)
+    }
+    notification.on('close', release)
+    notification.on('failed', release)
+    notification.on('click', () => {
+      release()
+      let window = deps.getActiveWindow()
+      let created = false
+      if (!window) {
+        deps.createWindow()
+        window = deps.getActiveWindow()
+        created = true
+      }
+      if (!window) return
+      const targetWindow = window
+      if (targetWindow.isMinimized()) targetWindow.restore()
+      targetWindow.show()
+      targetWindow.focus()
+      if (!sessionId) return
+      if (created || targetWindow.webContents.isLoading()) {
+        targetWindow.webContents.once('did-finish-load', () => {
+          if (!targetWindow.isDestroyed()) deps.focusSession(targetWindow, sessionId)
+        })
+        return
+      }
+      deps.focusSession(targetWindow, sessionId)
+    })
+    notification.show()
+  }
+}

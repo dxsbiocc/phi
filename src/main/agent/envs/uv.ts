@@ -110,6 +110,47 @@ export async function ensureUvEnvironment(options: EnsureUvOptions): Promise<Ens
   return promise
 }
 
+async function isUvEnvironmentReady(
+  markerPath: string,
+  venvDir: string,
+  lockDigest: string
+): Promise<boolean> {
+  if (!existsSync(markerPath) || !existsSync(venvDir)) return false
+  try {
+    const marker = JSON.parse(await readFile(markerPath, 'utf8')) as { lockDigest?: string }
+    return marker.lockDigest === lockDigest
+  } catch {
+    return false
+  }
+}
+
+async function stripEmbeddedIndexDirectives(requirementsPath: string): Promise<void> {
+  if (!existsSync(requirementsPath)) return
+  const rawReq = await readFile(requirementsPath, 'utf8')
+  const cleaned = rawReq
+    .split(/\r?\n/)
+    .filter((line) => !/^\s*--(index-url|extra-index-url)\b/.test(line))
+    .join('\n')
+  await writeFile(requirementsPath, cleaned, 'utf8')
+}
+
+async function swapStagingEnv(stagingEnv: string, envDir: string): Promise<void> {
+  await mkdir(dirname(envDir), { recursive: true })
+  const oldEnv = existsSync(envDir)
+    ? `${envDir}.old-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`
+    : undefined
+  if (oldEnv) await rename(envDir, oldEnv)
+  try {
+    await rename(stagingEnv, envDir)
+  } catch (swapErr) {
+    if (oldEnv && existsSync(oldEnv) && !existsSync(envDir)) {
+      await rename(oldEnv, envDir).catch(() => undefined)
+    }
+    throw swapErr
+  }
+  if (oldEnv) await rm(oldEnv, { recursive: true, force: true }).catch(() => undefined)
+}
+
 async function ensureUvEnvironmentImpl(options: EnsureUvOptions): Promise<EnsureUvResult> {
   const emit = options.onProgress ?? (() => undefined)
   const pythonVersion = options.pythonVersion ?? '3.12'
@@ -128,16 +169,9 @@ async function ensureUvEnvironmentImpl(options: EnsureUvOptions): Promise<Ensure
   const isolatedEnv = buildIsolatedPythonEnv(venvDir)
 
   // Fast path: already materialized for this lock digest
-  if (existsSync(markerPath) && existsSync(venvDir)) {
-    try {
-      const marker = JSON.parse(await readFile(markerPath, 'utf8')) as { lockDigest?: string }
-      if (marker.lockDigest === lockDigest) {
-        emit({ phase: 'done', percent: 100, message: `Python ${pythonVersion} environment ready` })
-        return { envId: options.envId, venvDir, pythonPath, env: isolatedEnv, created: false }
-      }
-    } catch {
-      // Rebuild on corrupt marker
-    }
+  if (await isUvEnvironmentReady(markerPath, venvDir, lockDigest)) {
+    emit({ phase: 'done', percent: 100, message: `Python ${pythonVersion} environment ready` })
+    return { envId: options.envId, venvDir, pythonPath, env: isolatedEnv, created: false }
   }
 
   const runUv = options.runUv ?? defaultRunUv(options.uvExecutable ?? getUvPath(options.platform))!
@@ -161,25 +195,13 @@ async function ensureUvEnvironmentImpl(options: EnsureUvOptions): Promise<Ensure
       percent: 35,
       message: 'Exporting hash-pinned requirements from uv.lock'
     })
-    const exportArgs = [
-      'export',
-      '--frozen',
-      '--no-emit-project',
-      '--no-header',
-      '--output-file',
-      exportedReq
-    ]
-    await runUv(exportArgs, { cwd: options.specDir, env: toolEnv })
+    await runUv(
+      ['export', '--frozen', '--no-emit-project', '--no-header', '--output-file', exportedReq],
+      { cwd: options.specDir, env: toolEnv }
+    )
 
     // Strip embedded index directives when caller supplies an explicit mirror/index
-    if (options.indexUrl && existsSync(exportedReq)) {
-      const rawReq = await readFile(exportedReq, 'utf8')
-      const cleaned = rawReq
-        .split(/\r?\n/)
-        .filter((line) => !/^\s*--(index-url|extra-index-url)\b/.test(line))
-        .join('\n')
-      await writeFile(exportedReq, cleaned, 'utf8')
-    }
+    if (options.indexUrl) await stripEmbeddedIndexDirectives(exportedReq)
 
     emit({ phase: 'sync', percent: 55, message: 'Installing verified Python wheels' })
     const syncArgs = [
@@ -191,9 +213,7 @@ async function ensureUvEnvironmentImpl(options: EnsureUvOptions): Promise<Ensure
       '--only-binary',
       ':all:'
     ]
-    if (options.indexUrl) {
-      syncArgs.push('--default-index', options.indexUrl)
-    }
+    if (options.indexUrl) syncArgs.push('--default-index', options.indexUrl)
     syncArgs.push(exportedReq)
     await runUv(syncArgs, { env: toolEnv })
 
@@ -203,20 +223,7 @@ async function ensureUvEnvironmentImpl(options: EnsureUvOptions): Promise<Ensure
       'utf8'
     )
 
-    await mkdir(dirname(envDir), { recursive: true })
-    const oldEnv = existsSync(envDir)
-      ? `${envDir}.old-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`
-      : undefined
-    if (oldEnv) await rename(envDir, oldEnv)
-    try {
-      await rename(stagingEnv, envDir)
-    } catch (swapErr) {
-      if (oldEnv && existsSync(oldEnv) && !existsSync(envDir)) {
-        await rename(oldEnv, envDir).catch(() => undefined)
-      }
-      throw swapErr
-    }
-    if (oldEnv) await rm(oldEnv, { recursive: true, force: true }).catch(() => undefined)
+    await swapStagingEnv(stagingEnv, envDir)
   } catch (err) {
     await rm(stagingEnv, { recursive: true, force: true }).catch(() => undefined)
     throw err

@@ -113,7 +113,10 @@ import { browserPolicyContext } from './browser/browser-policy'
 import { ElectronBrowserEngine } from './browser/electron-browser-engine'
 import { BrowserWorkspaceRegistry } from './browser/browser-workspace-registry'
 import type { BrowserActionApprovalPrompt } from './browser/browser-approval'
-import { BrowserToolHostCoordinator } from './agent/browser/browser-tool-host'
+import {
+  BrowserToolHostCoordinator,
+  createBrowserChildDispatchControl
+} from './agent/browser/browser-tool-host'
 import { TerminalIpcCoordinator, registerTerminalRendererIpc } from './terminal/terminal-ipc'
 import { TerminalDraftService } from './terminal/terminal-command-draft'
 import { buildTerminalDraftSessionFactory } from './terminal/terminal-draft-session'
@@ -362,7 +365,7 @@ import { createLocalFileIcons } from './local-file-icons'
 import { createLocalFilePreviews } from './local-file-previews'
 import {
   createDesktopNotificationController,
-  type DesktopNotificationPayload
+  createDesktopNotificationPresenter
 } from './desktop-notifications'
 import {
   collectSessionTitleContext,
@@ -1766,37 +1769,12 @@ async function cleanupBrowserRunTabs(run: PromptRun): Promise<void> {
   }
 }
 
-function browserChildDispatchControl(
-  params: unknown,
-  context: import('./agent/engine/types').PhiHostRequestContext | undefined
-): import('./agent/browser/browser-tool-host').BrowserToolDispatchControl | undefined {
-  if (!context?.agentRunId) return undefined
-  const runtimeId = isRecord(params) ? optionalStringField(params, 'originSessionId') : undefined
-  if (!runtimeId || context.originSessionId !== runtimeId)
-    throw new Error('专家浏览器请求缺少已验证的来源')
-  const origin = sessionOrigins.resolveOriginSession(runtimeId)
-  const manifest = origin && findPhiSessionById(origin.phiSessionId)
-  if (!ownsRemoteRuntimeSession(runtimeId)) {
-    if (manifest?.projectLocation?.kind === 'ssh') throw new Error('远程专家浏览器连接不可用')
-    return undefined
-  }
-  if (!origin || !manifest?.projectId || !context.signal)
-    throw new Error('专家浏览器请求缺少独立运行范围')
-  const control = remoteRuntimeDispatchControl(
-    {
-      runtimeSessionId: runtimeId,
-      remoteSessionId: origin.phiSessionId,
-      projectId: manifest.projectId
-    },
-    context
-  )!
-  return {
-    runId: context.agentRunId,
-    signal: context.signal,
-    allowTypeText: false,
-    assertCurrent: control.beforeDispatch
-  }
-}
+const browserChildDispatchControl = createBrowserChildDispatchControl({
+  resolveOriginSession: sessionOrigins.resolveOriginSession,
+  findSession: findPhiSessionById,
+  ownsRemoteRuntimeSession,
+  remoteRuntimeDispatchControl
+})
 getPhiEngine().host.register('browser.execute', (params, context) => {
   const childControl = browserChildDispatchControl(params, context)
   return browserToolHostCoordinator.execute(params, childControl, context?.signal)
@@ -1832,53 +1810,16 @@ function sendRunEventToWindow(payload: Record<string, unknown>): void {
   })
 }
 
-const MAX_RETAINED_DESKTOP_NOTIFICATIONS = 32
-const activeDesktopNotifications = new Set<Notification>()
-
-function showRunNotification({ title, body, sessionId }: DesktopNotificationPayload): void {
-  if (!Notification.isSupported()) return
-  const notification = new Notification({ title, body })
-  activeDesktopNotifications.add(notification)
-  if (activeDesktopNotifications.size > MAX_RETAINED_DESKTOP_NOTIFICATIONS) {
-    const oldest = activeDesktopNotifications.values().next().value
-    if (oldest) activeDesktopNotifications.delete(oldest)
-  }
-  const release = (): void => {
-    activeDesktopNotifications.delete(notification)
-  }
-  notification.on('close', release)
-  notification.on('failed', release)
-  notification.on('click', () => {
-    release()
-    let window = getActiveWindow()
-    let created = false
-    if (!window) {
-      createWindow()
-      window = getActiveWindow()
-      created = true
-    }
-    if (!window) return
-    const targetWindow = window
-    if (targetWindow.isMinimized()) targetWindow.restore()
-    targetWindow.show()
-    targetWindow.focus()
-    if (!sessionId) return
-    const payload = {
+const showRunNotification = createDesktopNotificationPresenter({
+  Notification,
+  getActiveWindow,
+  createWindow,
+  focusSession: (targetWindow, sessionId) =>
+    sendToWindow(targetWindow, IPC.sessions.focusFromNotification, {
       sessionId,
       sessionPath: phiOnlySessionPath(sessionId)
-    }
-    if (created || targetWindow.webContents.isLoading()) {
-      targetWindow.webContents.once('did-finish-load', () => {
-        if (!targetWindow.isDestroyed()) {
-          sendToWindow(targetWindow, IPC.sessions.focusFromNotification, payload)
-        }
-      })
-      return
-    }
-    sendToWindow(targetWindow, IPC.sessions.focusFromNotification, payload)
-  })
-  notification.show()
-}
+    })
+})
 
 wrapperJobs.onFinish((run, status) => {
   const liveOrigin = sessionOrigins.resolveOriginSession(run.originSessionId)
