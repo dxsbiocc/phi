@@ -191,11 +191,17 @@ export async function getCurrentAutoCompactionSettings(
   const receipt =
     captured.rpc && ready ? await ready.session.getAutoCompactionSettings?.(captured) : undefined
   captured.assertCurrent()
+  const cursorModelApi = manifest.model?.providerId === 'cursor' ? 'cursor-agent' : undefined
   const defaults =
     receipt?.defaults ??
     (captured.rpc
-      ? (await readRpcCompactionPolicy(options.workspace.agentDir, manifest.autoCompaction ?? {}))
-          .defaults
+      ? (
+          await readRpcCompactionPolicy(
+            options.workspace.agentDir,
+            manifest.autoCompaction ?? {},
+            cursorModelApi
+          )
+        ).defaults
       : await readAutoCompactionDefaults(current.cwd, options.workspace.agentDir))
   captured.assertCurrent()
   const overrides = findPhiSessionById(manifest.sessionId)?.autoCompaction ?? {}
@@ -240,10 +246,17 @@ export async function setCurrentAutoCompactionSettings(
   const ready = await captured.resolved()
   // Resolve local/cold settings before any save. A live RPC receipt includes its
   // installation's baseline, so no new read can turn a committed success into failure.
+  const cursorModelApi = manifest.model?.providerId === 'cursor' ? 'cursor-agent' : undefined
   const defaults = captured.rpc
     ? ready
       ? undefined
-      : (await readRpcCompactionPolicy(options.workspace.agentDir, overrides)).defaults
+      : (
+          await readRpcCompactionPolicy(
+            options.workspace.agentDir,
+            overrides,
+            cursorModelApi
+          )
+        ).defaults
     : await readAutoCompactionDefaults(current.cwd, options.workspace.agentDir)
   captured.assertCurrent()
   const receipt = ready

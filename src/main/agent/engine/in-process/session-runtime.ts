@@ -323,7 +323,8 @@ export async function readAutoCompactionDefaults(
   try {
     if (record.includePolicy === true) {
       const baseline = createPhiSettings(settings).compaction.read()
-      applyAutoCompactionOverrides(settings, autoCompactionOverrides(record.overrides))
+      const modelApi = typeof record.modelApi === 'string' ? record.modelApi : undefined
+      applyAutoCompactionOverrides(settings, autoCompactionOverrides(record.overrides), modelApi)
       assertRpcCompactionPolicySupported(settings)
       return {
         policy: createPhiSettings(settings).compaction.read(),
