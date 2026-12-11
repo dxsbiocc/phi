@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, readlinkSync, realpathSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, parse, relative, resolve } from 'node:path'
 
 import type { TrustZone } from '../../../../../shared/tool-policy'
 import { EVAL_PROTECTED_HOME_ENTRIES } from './eval-boundary'
@@ -63,6 +63,21 @@ const SYSTEM_SENSITIVE_READ_PATHS = [
   '/etc/master.passwd',
   '/private/etc/master.passwd'
 ]
+
+// Standard benign shell device nodes (`2>/dev/null`, `>/dev/stderr`, etc.).
+// Block/raw devices such as `/dev/disk0` or `/dev/sda` are intentionally excluded.
+const BENIGN_WRITE_SHELL_DEVICE_RE = /^\/dev\/(?:null|tty|std(?:out|err)|fd\/\d+)$/
+const BENIGN_READ_SHELL_DEVICE_RE = /^\/dev\/(?:null|zero|u?random|tty|std(?:in|out|err)|fd\/\d+)$/
+
+export function isBenignShellDevicePath(
+  requested: string,
+  access: 'read' | 'write' = 'read'
+): boolean {
+  const trimmed = requested.trim()
+  return access === 'write'
+    ? BENIGN_WRITE_SHELL_DEVICE_RE.test(trimmed)
+    : BENIGN_READ_SHELL_DEVICE_RE.test(trimmed)
+}
 
 function expandHomePath(requested: string, home: string): string {
   if (requested === '~') return home
@@ -145,7 +160,8 @@ export function collectEphemeralRoots(extraAllowedWriteRoots?: readonly string[]
   const roots: string[] = []
   for (const candidate of candidates) {
     const normalized = resolve(candidate)
-    if (normalized === sep) continue
+    const parsedRoot = parse(normalized).root
+    if (parsedRoot.length > 0 && normalized === parsedRoot) continue
     const canonical = (() => {
       try {
         return existsSync(normalized) ? realpathSync(normalized) : normalized
@@ -392,10 +408,86 @@ export function classifyPathTrustZone(
   } catch {
     // Fall through.
   }
-  // 4. Ephemeral scratch/temp roots (`/tmp`, `os.tmpdir()`, `$TMPDIR`, `phi-audit-runs`).
-  if (isEphemeralTrustPath(ctx.cwd, requested, ctx.extraAllowedWriteRoots, home)) {
+  // 4. Ephemeral scratch/temp roots (`/tmp`, `os.tmpdir()`, `$TMPDIR`, `phi-audit-runs`)
+  //    and benign shell devices (`/dev/null`, `/dev/stderr`, `/dev/stdout`, `/dev/tty`, `/dev/fd/*`).
+  if (
+    isBenignShellDevicePath(requested, access) ||
+    isEphemeralTrustPath(ctx.cwd, requested, ctx.extraAllowedWriteRoots, home)
+  ) {
     return 'ephemeral'
   }
   // 5. Everything else is external user space.
   return 'external_user'
+}
+
+export interface SensitiveReadPaths {
+  readonly dirs: readonly string[]
+  readonly files: readonly string[]
+}
+
+const SENSITIVE_HOME_FILE_ENTRIES: ReadonlySet<string> = new Set([
+  '.netrc',
+  '.npmrc',
+  '.pypirc',
+  '.git-credentials'
+])
+
+/**
+ * Exports sensitive read directories and files from the single source of truth
+ * in `trust-zones.ts` so OS-level sandboxes stay strictly aligned with static policy.
+ */
+export function collectSensitiveReadPaths(agentDir?: string, home = homedir()): SensitiveReadPaths {
+  const dirs: string[] = []
+  const files: string[] = []
+  const seenDirs = new Set<string>()
+  const seenFiles = new Set<string>()
+
+  const pushDir = (candidate: string): void => {
+    const resolved = resolve(candidate)
+    const key = normalizePosixForCompare(resolved)
+    if (seenDirs.has(key)) return
+    seenDirs.add(key)
+    dirs.push(resolved)
+  }
+
+  const pushFile = (candidate: string): void => {
+    const resolved = resolve(candidate)
+    const key = normalizePosixForCompare(resolved)
+    if (seenFiles.has(key)) return
+    seenFiles.add(key)
+    files.push(resolved)
+  }
+
+  for (const entry of SENSITIVE_READ_HOME_ENTRIES) {
+    const full = join(home, entry)
+    if (SENSITIVE_HOME_FILE_ENTRIES.has(entry)) {
+      pushFile(full)
+    } else {
+      pushDir(full)
+    }
+  }
+
+  const phiRoots = [join(home, '.phi')]
+  const effectiveAgentDir = agentDir || process.env.PI_CODING_AGENT_DIR
+  if (effectiveAgentDir && effectiveAgentDir.trim().length > 0) {
+    phiRoots.push(resolve(effectiveAgentDir))
+  }
+  for (const phiRoot of phiRoots) {
+    for (const dirName of PHI_SENSITIVE_DIRS) {
+      pushDir(join(phiRoot, dirName))
+    }
+    for (const fileName of PHI_SENSITIVE_FILENAMES) {
+      pushFile(join(phiRoot, fileName))
+    }
+  }
+
+  for (const sysPath of SYSTEM_SENSITIVE_READ_PATHS) {
+    if (sysPath.endsWith('.d')) {
+      pushDir(sysPath)
+    } else {
+      pushFile(sysPath)
+    }
+  }
+
+  return { dirs, files }
 }

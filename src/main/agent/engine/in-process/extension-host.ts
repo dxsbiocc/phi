@@ -9,7 +9,8 @@ import {
   decideToolPolicyWithRealPath,
   type PhiExtensionAgentConfig,
   type PhiExtensionEnvironmentBinding,
-  type PhiExtensionHost
+  type PhiExtensionHost,
+  type PhiExtensionToolApprovalRequest
 } from '../phi-extension'
 import type { PlanStepsToolResult } from '../../plan/plan-review-mode'
 import { isRecord } from './common'
@@ -40,6 +41,8 @@ export interface InProcessExtensionHostOptions {
   agentRuns?: AgentRunRegistry
   environmentBinding?: () => PhiExtensionEnvironmentBinding | undefined
   hostEnvironment?: () => Readonly<Record<string, string | undefined>>
+  osSandboxActive?: () => boolean
+  onToolApprovalGranted?: (request: PhiExtensionToolApprovalRequest) => void
 }
 
 /** Adapts worker-owned live state to the uploadable extension package contract. */
@@ -76,6 +79,7 @@ export function createInProcessExtensionHost(
           ? { extraAllowedWriteRoots: options.extraAllowedWriteRoots }
           : {}),
         ...(request.outsideProject ? { outsideProject: request.outsideProject } : {}),
+        ...(options.osSandboxActive ? { osSandboxActive: options.osSandboxActive() } : {}),
         homeDir
       })
       const call: ToolPolicyCall = {
@@ -111,8 +115,8 @@ export function createInProcessExtensionHost(
         ...(request.outsideProject ? { outsideProject: request.outsideProject } : {})
       })
     },
-    requestToolApproval: (request) =>
-      requestToolApproval(
+    requestToolApproval: async (request) => {
+      const result = await requestToolApproval(
         request.sessionId,
         {
           toolCallId: request.toolCallId,
@@ -131,7 +135,12 @@ export function createInProcessExtensionHost(
               ...(request.policyCall ? { policyCall: request.policyCall } : {})
             }
           : undefined
-      ),
+      )
+      if (!(isRecord(result) && result.block === true)) {
+        options.onToolApprovalGranted?.(request)
+      }
+      return result
+    },
     browserApprovalInput: (toolCallId, input) =>
       options.browserTextVault?.approvalInput(toolCallId, input) ?? input,
     markBrowserTextDenied: (toolCallId) => {

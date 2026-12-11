@@ -79,13 +79,28 @@ export {
 } from './extensions/read-offset-compat'
 export { createTodoCompatExtension, rewriteTodoInput } from './extensions/todo-compat'
 export {
+  createOsSandboxRuntime,
+  createPendingSandboxOverrideStore,
+  deriveSandboxOverrideFromApproval,
+  probeOsSandbox,
+  type ApprovedToolSandboxOverrideInput,
+  type OsSandboxBackendKind,
+  type OsSandboxPolicy,
+  type OsSandboxProbeResult,
+  type OsSandboxRuntime,
+  type OsSandboxWrapOptions,
+  type PendingSandboxOverrideStore
+} from './lib/os-sandbox'
+export {
   PHI_OWNER_AGENT_RUN_ENV,
   PHI_OWNER_SESSION_ENV,
   createProcessOwnershipExtension,
+  installOsSandboxToolWrapper,
   installProcessOwnershipToolWrapper,
   rewriteBashWithOwnership,
   rewriteEvalWithOwnership,
   rewritePowershellWithOwnership,
+  type OsSandboxToolWrapperOptions,
   type ProcessOwnershipExtensionOptions,
   type ProcessOwnershipOwner,
   type ProcessOwnershipToolSession
@@ -218,6 +233,20 @@ export {
 } from './lib/remote-mcp'
 export { remoteUrlGuardDecision } from './lib/remote-url'
 
+function resolveApprovalOutsidePath(
+  evaluated: ReturnType<NonNullable<PhiExtensionHost['evaluateToolPolicy']>> | undefined,
+  fallbackOutsidePath: string
+): string {
+  const highRiskTarget =
+    evaluated?.decision.action === 'ask' &&
+    evaluated.decision.kind === 'high_risk' &&
+    (evaluated.decision.reason === 'external_user_write' ||
+      evaluated.decision.reason === 'protected_read')
+      ? evaluated.call.risk?.targetPath
+      : undefined
+  return highRiskTarget || fallbackOutsidePath
+}
+
 /** Reads outside the project go through the user; one approval covers the whole call. */
 function createOutsideProjectBoundary(
   config: PhiExtensionConfig,
@@ -267,7 +296,7 @@ function createOutsideProjectBoundary(
         toolCallId: event.toolCallId,
         toolName: event.toolName,
         input: event.input,
-        outsideProject: outsidePath,
+        outsideProject: resolveApprovalOutsidePath(evaluated, outsidePath),
         ...(evaluated?.policyVersion !== undefined
           ? { policyVersion: evaluated.policyVersion, policyReason: evaluated.decision.reason }
           : {}),
