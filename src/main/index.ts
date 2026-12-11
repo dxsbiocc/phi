@@ -113,7 +113,10 @@ import { browserPolicyContext } from './browser/browser-policy'
 import { ElectronBrowserEngine } from './browser/electron-browser-engine'
 import { BrowserWorkspaceRegistry } from './browser/browser-workspace-registry'
 import type { BrowserActionApprovalPrompt } from './browser/browser-approval'
-import { BrowserToolHostCoordinator } from './agent/browser/browser-tool-host'
+import {
+  BrowserToolHostCoordinator,
+  createBrowserChildDispatchControl
+} from './agent/browser/browser-tool-host'
 import { TerminalIpcCoordinator, registerTerminalRendererIpc } from './terminal/terminal-ipc'
 import { TerminalDraftService } from './terminal/terminal-command-draft'
 import { buildTerminalDraftSessionFactory } from './terminal/terminal-draft-session'
@@ -360,6 +363,10 @@ import {
 import { createLocalFileAccessControl } from './local-file-access-control'
 import { createLocalFileIcons } from './local-file-icons'
 import { createLocalFilePreviews } from './local-file-previews'
+import {
+  createDesktopNotificationController,
+  createDesktopNotificationPresenter
+} from './desktop-notifications'
 import {
   collectSessionTitleContext,
   hasSessionTitleTopic,
@@ -831,15 +838,31 @@ const backgroundAgentApprovals = new BackgroundAgentApprovalTracker({
   resolveRunOrigin: resolveBackgroundAgentRunOrigin,
   appendEvent: appendSessionEvent,
   updateManifest: updateSessionManifest,
-  onEvent: (sessionId, event) =>
-    sendRunEventToWindow({ source: 'phi', ...event, phiSessionId: sessionId }),
+  onEvent: (sessionId, event) => {
+    sendRunEventToWindow({ source: 'phi', ...event, phiSessionId: sessionId })
+    desktopNotifications.notifySessionEvent(sessionId, event)
+  },
   onChange: notifySessionChanged
 })
 const runnerRegistry = new SessionRunnerRegistry({
-  onSessionEvent: broadcastSessionTimelineEvent,
+  onSessionEvent: (sessionId, event) => {
+    broadcastSessionTimelineEvent(sessionId, event)
+    desktopNotifications.notifySessionEvent(sessionId, event)
+  },
   onRunSettled: (sessionId) => {
     backgroundAgentApprovals.afterParentRunSettled(sessionId)
   }
+})
+const desktopNotifications = createDesktopNotificationController({
+  isAppFocused: () => BrowserWindow.getFocusedWindow() !== null,
+  getUiLanguage: () => readAppSettings().uiLanguage,
+  findSession: (sessionId) => findPhiSessionById(sessionId),
+  getProjectName: (projectId) => getProject(projectId)?.name,
+  isSessionRunning: (sessionId) => runnerRegistry.getActiveRun(sessionId) !== null,
+  hasPendingApproval: (sessionId) => backgroundAgentApprovals.hasPending(sessionId),
+  hasPendingWakeup: (sessionId) => continuationScheduler.hasPendingForSession(sessionId),
+  hasUnfinishedPlan: (sessionId) => activePlanContinuationGate.hasUnfinishedPlan(sessionId),
+  showOsNotification: (notification) => showRunNotification(notification)
 })
 const detachedHostRuns = createDetachedHostRunResolver({
   findActivePromptRunByRuntimeSessionId,
@@ -1746,37 +1769,12 @@ async function cleanupBrowserRunTabs(run: PromptRun): Promise<void> {
   }
 }
 
-function browserChildDispatchControl(
-  params: unknown,
-  context: import('./agent/engine/types').PhiHostRequestContext | undefined
-): import('./agent/browser/browser-tool-host').BrowserToolDispatchControl | undefined {
-  if (!context?.agentRunId) return undefined
-  const runtimeId = isRecord(params) ? optionalStringField(params, 'originSessionId') : undefined
-  if (!runtimeId || context.originSessionId !== runtimeId)
-    throw new Error('专家浏览器请求缺少已验证的来源')
-  const origin = sessionOrigins.resolveOriginSession(runtimeId)
-  const manifest = origin && findPhiSessionById(origin.phiSessionId)
-  if (!ownsRemoteRuntimeSession(runtimeId)) {
-    if (manifest?.projectLocation?.kind === 'ssh') throw new Error('远程专家浏览器连接不可用')
-    return undefined
-  }
-  if (!origin || !manifest?.projectId || !context.signal)
-    throw new Error('专家浏览器请求缺少独立运行范围')
-  const control = remoteRuntimeDispatchControl(
-    {
-      runtimeSessionId: runtimeId,
-      remoteSessionId: origin.phiSessionId,
-      projectId: manifest.projectId
-    },
-    context
-  )!
-  return {
-    runId: context.agentRunId,
-    signal: context.signal,
-    allowTypeText: false,
-    assertCurrent: control.beforeDispatch
-  }
-}
+const browserChildDispatchControl = createBrowserChildDispatchControl({
+  resolveOriginSession: sessionOrigins.resolveOriginSession,
+  findSession: findPhiSessionById,
+  ownsRemoteRuntimeSession,
+  remoteRuntimeDispatchControl
+})
 getPhiEngine().host.register('browser.execute', (params, context) => {
   const childControl = browserChildDispatchControl(params, context)
   return browserToolHostCoordinator.execute(params, childControl, context?.signal)
@@ -1812,18 +1810,16 @@ function sendRunEventToWindow(payload: Record<string, unknown>): void {
   })
 }
 
-function showRunNotification({ title, body }: { title: string; body: string }): void {
-  if (!Notification.isSupported()) return
-  const notification = new Notification({ title, body })
-  notification.on('click', () => {
-    const window = getActiveWindow()
-    if (!window) return
-    if (window.isMinimized()) window.restore()
-    window.show()
-    window.focus()
-  })
-  notification.show()
-}
+const showRunNotification = createDesktopNotificationPresenter({
+  Notification,
+  getActiveWindow,
+  createWindow,
+  focusSession: (targetWindow, sessionId) =>
+    sendToWindow(targetWindow, IPC.sessions.focusFromNotification, {
+      sessionId,
+      sessionPath: phiOnlySessionPath(sessionId)
+    })
+})
 
 wrapperJobs.onFinish((run, status) => {
   const liveOrigin = sessionOrigins.resolveOriginSession(run.originSessionId)
@@ -1837,6 +1833,7 @@ wrapperJobs.onFinish((run, status) => {
     isAppFocused: () => BrowserWindow.getFocusedWindow() !== null,
     continueConversation: liveOrigin ? continueConversationAfterWrapperRun : async () => undefined,
     showOsNotification: showRunNotification,
+    notifyOsFinished: desktopNotifications.notifyBackgroundWrapperFinished,
     getUiLanguage: () => readAppSettings().uiLanguage
   })
 })
@@ -1851,6 +1848,7 @@ for (const [method, handler] of Object.entries(
     isAppFocused: () => BrowserWindow.getFocusedWindow() !== null,
     continueConversation: continueConversationAfterAgentRun,
     showOsNotification: showRunNotification,
+    notifyOsFinished: desktopNotifications.notifyBackgroundAgentFinished,
     getUiLanguage: () => readAppSettings().uiLanguage,
     redact: redactSensitiveText,
     persistStepOutput: (phiSessionId, toolCallId, stepId, output) =>

@@ -231,7 +231,8 @@ test('package scripts fetch Bun before building application output', () => {
   const windowsRuntimeFetch = packageJson.scripts['runtime:fetch:win']
   assert.match(windowsRuntimeFetch, /fetch-bun\.mjs --platform win32-x64/u)
   assert.match(windowsRuntimeFetch, /fetch-micromamba\.mjs --platform win32-x64/u)
-  assert.match(windowsRuntimeFetch, /fetch-micromamba\.mjs --platform linux-x64/u)
+  assert.match(windowsRuntimeFetch, /fetch-uv\.mjs --platform win32-x64/u)
+  assert.doesNotMatch(windowsRuntimeFetch, /fetch-micromamba\.mjs --platform linux-x64/u)
   for (const scriptName of Object.keys(packageJson.scripts)) {
     assert.doesNotMatch(scriptName, /^office:/u, 'the retired Office runtime has no scripts')
   }

@@ -429,3 +429,57 @@ export class BrowserToolHostCoordinator {
     }
   }
 }
+
+export interface BrowserChildDispatchControlDeps {
+  resolveOriginSession: (runtimeSessionId: string) => { phiSessionId: string } | undefined
+  findSession: (
+    phiSessionId: string
+  ) => { projectId?: string | null; projectLocation?: { kind?: string } | null } | null
+  ownsRemoteRuntimeSession: (runtimeSessionId: string) => boolean
+  remoteRuntimeDispatchControl: (
+    target: { runtimeSessionId: string; remoteSessionId: string; projectId: string },
+    context: { agentRunId?: string; originSessionId?: string; signal?: AbortSignal }
+  ) => { beforeDispatch: () => void } | undefined
+}
+
+function optionalOriginSessionId(params: unknown): string | undefined {
+  if (typeof params !== 'object' || params === null) return undefined
+  const value = (params as Record<string, unknown>).originSessionId
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : undefined
+}
+
+export function createBrowserChildDispatchControl(deps: BrowserChildDispatchControlDeps) {
+  return (
+    params: unknown,
+    context: { agentRunId?: string; originSessionId?: string; signal?: AbortSignal } | undefined
+  ): BrowserToolDispatchControl | undefined => {
+    if (!context?.agentRunId) return undefined
+    const runtimeId = optionalOriginSessionId(params)
+    if (!runtimeId || context.originSessionId !== runtimeId)
+      throw new Error('专家浏览器请求缺少已验证的来源')
+    const origin = deps.resolveOriginSession(runtimeId)
+    const manifest = origin && deps.findSession(origin.phiSessionId)
+    if (!deps.ownsRemoteRuntimeSession(runtimeId)) {
+      if (manifest?.projectLocation?.kind === 'ssh') throw new Error('远程专家浏览器连接不可用')
+      return undefined
+    }
+    if (!origin || !manifest?.projectId || !context.signal)
+      throw new Error('专家浏览器请求缺少独立运行范围')
+    const control = deps.remoteRuntimeDispatchControl(
+      {
+        runtimeSessionId: runtimeId,
+        remoteSessionId: origin.phiSessionId,
+        projectId: manifest.projectId
+      },
+      context
+    )!
+    return {
+      runId: context.agentRunId,
+      signal: context.signal,
+      allowTypeText: false,
+      assertCurrent: control.beforeDispatch
+    }
+  }
+}

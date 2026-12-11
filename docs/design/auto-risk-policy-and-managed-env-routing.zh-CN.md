@@ -136,10 +136,10 @@ export interface RiskAssessment {
 - **主 Agent**：采用 **Managed-First Shim Routing**，每个生态（Python、R、后续可扩展生信 CLI 工具集）独立按三层优先级解析：
 
 ```
-P1: 项目显式绑定 / 本会话通过 env_build 或 env_request 构建的环境（如 phi-python-x1、phi-r-x1、或用户显式注册的已有 HPC/CUDA conda 环境）
+P1: 项目显式绑定 / 本会话通过 env_build 或 env_request 构建的环境（或用户显式注册的已有 HPC/CUDA conda 环境）
   ↓（未配置时）
-P2: Phi 全局已就绪默认托管环境（~/.phi/runtime/envs/ 下已安装就绪的 phi-python、phi-r）
-  ↓（未安装或非托管命令时）
+P2: Phi 逻辑统一内置基础环境 phi:base@1（~/.phi/envs/phi-base/ 下的 uv venv/ 与按需补齐的 phi-r lib/）；未就绪时按需静默安装并在顶部状态栏提示进度，禁止静默回退到宿主机 Python/R
+  ↓（仅限非 Python/R 通用命令时）
 P3: 宿主机系统环境（受控透传：git、awk、tar、CUDA 工具、HPC module、商业软件等）
 ```
 
@@ -163,9 +163,9 @@ Phi 为当前会话维护极小的 shim 目录（如 `${TMPDIR}/phi-shims/<sessi
 
 1. **动态热切换**：主 Agent 调用 `env_build` 或 `env_request` 为当前项目创建/升级托管环境后，立即刷新该会话的 shim 映射表，后续 `bash` 中的 `python3` / `Rscript` 无缝切换到新环境，无需重启会话或拼接冗长绝对路径。
 2. **上下文可观测性**：在主 Agent 运行时提示词中注入精简的 `<phi_runtime_environments>` 块，例如：
-   - `python3 -> managed (phi-python-x1)`
-   - `Rscript -> managed (phi-r)`
-   - 若某生态尚未就绪，标明 `host (managed phi-r not installed)`。
+   - `python3 -> managed (phi:base@1 venv)`
+   - `Rscript -> managed (phi:base@1 lib)`
+   - 若某生态尚未就绪，标明 `pending (managed phi:base@1 will auto-install on first use)`，首次调用时静默拉取并在顶部状态栏展示进度，**不回退到宿主机 Python/R**。
 3. **提示词对齐**：明确要求主 Agent 直接调用 `python3` / `Rscript`（由 Phi 自动路由到托管环境），禁止硬编码 `/usr/bin/python3`、`/usr/local/bin/Rscript` 绕过路由；缺包时优先走 `env_request` / `env_build`，禁止用宿主机 `pip`/`conda`/`install.packages` 污染宿主环境。
 4. **SSH / HPC 适配**：支持在项目配置中显式注册远端已有重型 conda/CUDA 环境作为 P1 绑定，避免在 GPU 节点重复安装大体积深度学习依赖。
 

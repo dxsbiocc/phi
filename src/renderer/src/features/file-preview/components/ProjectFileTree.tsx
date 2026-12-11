@@ -676,7 +676,15 @@ export function ProjectFileTree({
       <Box
         ref={handleFileTreeContainerRef}
         onScroll={handleFileTreeScroll}
-        sx={{ flex: 1, minHeight: 0, minWidth: 0, overflow: 'auto', px: 0.75, pb: 0.75 }}
+        sx={{
+          flex: 1,
+          minHeight: 0,
+          minWidth: 0,
+          overflow: 'auto',
+          px: 0.75,
+          pt: isStandalone ? 0.75 : 0.25,
+          pb: 0.75
+        }}
       >
         <Box
           onContextMenu={(event) => actions.onContextMenu(rootEntry, event)}

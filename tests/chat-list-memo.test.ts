@@ -339,7 +339,11 @@ test('ChatMessageList uses a single shared ResizeObserver and memoized ChatVirtu
   assert.match(source, /elementToGroupKeyRef\s*=\s*useRef<WeakMap<Element, string>>/)
   assert.match(source, /sharedRowObserverRef\.current\?\.unobserve\(/)
   assert.match(source, /sharedRowObserverRef\.current\?\.disconnect\(\)/)
-  assert.match(source, /const ChatVirtualRowShell\s*=\s*memo\(/)
+  const shellSource = readFileSync(
+    path.resolve(process.cwd(), 'src/renderer/src/components/chat/ChatVirtualRowShell.tsx'),
+    'utf8'
+  )
+  assert.match(shellSource, /export const ChatVirtualRowShell\s*=\s*memo\(/)
   const projection = readFileSync(
     path.resolve(process.cwd(), 'src/renderer/src/features/chat/lib/chatTranscriptProjection.ts'),
     'utf8'
@@ -347,8 +351,8 @@ test('ChatMessageList uses a single shared ResizeObserver and memoized ChatVirtu
   assert.match(projection, /reuseEqualMap/)
   assert.match(source, /pruneVirtualRowHeights/)
 
-  const shellMatch = source.match(
-    /const ChatVirtualRowShell\s*=\s*memo\([\s\S]*?chatVirtualRowShellPropsEqual\)/
+  const shellMatch = shellSource.match(
+    /export const ChatVirtualRowShell\s*=\s*memo\([\s\S]*?chatVirtualRowShellPropsEqual\)/
   )
   assert.ok(shellMatch, 'ChatVirtualRowShell memo definition must exist')
   assert.equal(

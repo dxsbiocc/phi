@@ -27,7 +27,7 @@ test('CORE_TOOLS includes env_build and env_setup_wsl, and bundled environment-s
   assert.deepEqual(validated.warnings, [])
 })
 
-test('env_build short-circuits with WSL2 guidance when Windows WSL2 is missing', async () => {
+test('env_build rejects phi:nextflow@1 on win32-x64 without prompting when the platform lock is missing', async () => {
   const root = mkdtempSync(join(tmpdir(), 'phi-env-build-wsl-'))
   try {
     let confirmCalled = false
@@ -45,8 +45,9 @@ test('env_build short-circuits with WSL2 guidance when Windows WSL2 is missing',
     )
     assert.equal(confirmCalled, false)
     assert.equal(result.status, 'notReady')
-    assert.equal(result.guidance?.code, 'wsl_missing')
-    assert.match(result.message, /wsl --install/u)
+    assert.equal(result.guidance, undefined)
+    assert.match(result.message, /无法解析受管理环境 phi:nextflow@1/u)
+    assert.match(result.message, /environment lock is missing/u)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

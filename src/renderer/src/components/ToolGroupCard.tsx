@@ -2,7 +2,8 @@ import { chatCopy } from '../features/chat/lib/chatCopy'
 import { nestedFoldChevronRevealSx } from '../features/chat/lib/nestedFoldChevronStyles'
 import { useUiLanguage } from '../lib/i18n'
 import { Box, Collapse, Typography } from '@mui/material'
-import { memo, useMemo, useState, type ReactNode } from 'react'
+import { memo, useMemo, type ReactNode } from 'react'
+import { usePersistedExpanded } from '../lib/tabViewState'
 import { PhiIcons } from '../icons'
 import { ToolActionIcon } from './ToolActionIcon'
 import ToolCallCard, { StatusIndicator, ToolCallDetail } from './ToolCallCard'
@@ -178,7 +179,9 @@ function ToolGroupCard({
   onContentResize
 }: ToolGroupCardProps): ReactNode {
   useUiLanguage()
-  const [expanded, setExpanded] = useState(false)
+  const firstId = items[0]?.id
+  const persistKey = firstId ? `tool-group:${firstId}` : undefined
+  const [expanded, setExpanded] = usePersistedExpanded(persistKey, false)
   const notifyContentResize = useCollapseResizeNotifier(onContentResize)
   const toggle = (): void => {
     setExpanded((value) => !value)

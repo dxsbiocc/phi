@@ -1,5 +1,6 @@
 import { Box, Collapse, Typography } from '@mui/material'
-import { useState, type ReactNode } from 'react'
+import { type ReactNode } from 'react'
+import { usePersistedExpanded } from '../../lib/tabViewState'
 import { chatEventCopy } from '../../features/chat/lib/chatEventCopy'
 import { nestedFoldChevronRevealSx } from '../../features/chat/lib/nestedFoldChevronStyles'
 import { PhiIcons } from '../../icons'
@@ -26,6 +27,7 @@ const LEVEL_COLOR = {
 
 /** Compact collapsible row shared by every app-generated notice, matching thinking/tool rows. */
 export function NoticeRow({
+  persistKey,
   level,
   title,
   detail,
@@ -33,6 +35,7 @@ export function NoticeRow({
   action,
   onContentResize
 }: {
+  persistKey?: string
   level: NoticeLevel
   title: string
   /** Short one-line hint appended to the title while collapsed. */
@@ -43,7 +46,7 @@ export function NoticeRow({
   onContentResize?: ChatContentResizeHandler
 }): ReactNode {
   useUiLanguage()
-  const [expanded, setExpanded] = useState(false)
+  const [expanded, setExpanded] = usePersistedExpanded(persistKey, false)
   const notifyContentResize = useCollapseResizeNotifier(onContentResize)
   const Icon = LEVEL_ICON[level]
   const levelLabel = chatEventCopy.noticeLevel[level]

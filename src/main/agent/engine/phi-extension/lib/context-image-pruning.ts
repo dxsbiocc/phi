@@ -11,6 +11,11 @@ export const DEFAULT_MAX_RETAINED_TOOL_IMAGES = 4
 export const OMITTED_TOOL_IMAGE_PLACEHOLDER =
   '[Previous image omitted from context to keep inference fast; re-read the file if you need to inspect it again.]'
 
+export const OMITTED_CURSOR_SNAPCOMPACT_PLACEHOLDER =
+  '[Archived snapcompact image frames omitted for Cursor compatibility; rely on the text summary above and re-read workspace files if earlier details are needed.]'
+
+const CURSOR_AGENT_API = 'cursor-agent'
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
@@ -84,5 +89,65 @@ export function pruneOldToolResultImages<T>(
     }
   }
 
+  return result
+}
+
+function stripBlockImages(blocks: readonly unknown[]): unknown[] | undefined {
+  if (!blocks.some(isImageBlock)) return undefined
+  const filtered: unknown[] = []
+  let insertedPlaceholder = false
+  for (const block of blocks) {
+    if (!isImageBlock(block)) {
+      filtered.push(block)
+      continue
+    }
+    if (!insertedPlaceholder) {
+      filtered.push({ type: 'text', text: OMITTED_CURSOR_SNAPCOMPACT_PLACEHOLDER })
+      insertedPlaceholder = true
+    }
+  }
+  return filtered
+}
+
+function stripCompactionSummaryImages(
+  message: Record<string, unknown>
+): Record<string, unknown> | undefined {
+  const nextBlocks = Array.isArray(message.blocks) ? stripBlockImages(message.blocks) : undefined
+  const hasLegacyImages = Array.isArray(message.images) && message.images.length > 0
+  if (nextBlocks === undefined && !hasLegacyImages) return undefined
+
+  const next: Record<string, unknown> = { ...message }
+  if (nextBlocks !== undefined) next.blocks = nextBlocks
+  if (hasLegacyImages) {
+    delete next.images
+    if (nextBlocks === undefined && typeof next.summary === 'string') {
+      next.summary = `${next.summary}\n\n${OMITTED_CURSOR_SNAPCOMPACT_PLACEHOLDER}`
+    }
+  }
+  return next
+}
+
+/**
+ * Strips archived `snapcompact` image frames from `compactionSummary` messages
+ * when sending context to Cursor (`cursor-agent`). Cursor's bidirectional HTTP/2
+ * stream stalls after tool-result callbacks when multi-page PNG compaction frames
+ * are attached to `selectedContext.selectedImages`, so stripping them per request
+ * lets already-compacted sessions recover without mutating persisted history.
+ */
+export function stripCursorSnapcompactImages<T>(
+  messages: readonly T[],
+  modelApi: string | undefined
+): T[] | undefined {
+  if (modelApi !== CURSOR_AGENT_API) return undefined
+
+  let result: T[] | undefined
+  for (let i = 0; i < messages.length; i += 1) {
+    const message = messages[i]
+    if (!isRecord(message) || message.role !== 'compactionSummary') continue
+    const stripped = stripCompactionSummaryImages(message)
+    if (!stripped) continue
+    result ??= messages.slice()
+    result[i] = stripped as T
+  }
   return result
 }

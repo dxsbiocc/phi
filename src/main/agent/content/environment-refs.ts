@@ -143,7 +143,10 @@ function describeOfficialEnvironment(
       ? 'phi-python'
       : ref === WINDOWS_WSL_R_REF
         ? 'phi-r'
-        : `phi-${parsed.name}`
+        : parsed.name === 'base' &&
+            !existsSync(join(environmentsDir, 'phi-base', 'environment.yml'))
+          ? 'phi-python'
+          : `phi-${parsed.name}`
   const dir = join(environmentsDir, envDirName)
   const descriptor = loadDescriptor(
     ref,
@@ -290,10 +293,14 @@ function loadDescriptor(
   dir: string,
   hostPlatform: PhiPlatform
 ): EnvironmentDescriptor {
-  const requiresNativeWindows =
-    hostPlatform === 'win32-x64' && (ref === FALLBACK_ENVIRONMENT || ref === 'phi:jupyter@1')
-  const resolved = requiresNativeWindows
-    ? { platform: hostPlatform, runtime: 'native' as const }
+  const explicitLegacyWslProject =
+    scope === 'project' &&
+    hostPlatform === 'win32-x64' &&
+    /(?:^|-)wsl(?:$|-)/.test(ref.replace(/^project:/, '')) &&
+    !existsSync(join(dir, 'locks', `${hostPlatform}.txt`)) &&
+    existsSync(join(dir, 'locks', 'linux-x64.txt'))
+  const resolved = explicitLegacyWslProject
+    ? { platform: 'linux-x64' as const, runtime: 'wsl2' as const }
     : (resolveManagedLockPlatform(hostPlatform, (platform) =>
         existsSync(join(dir, 'locks', `${platform}.txt`))
       ) ?? { platform: hostPlatform, runtime: 'native' as const })

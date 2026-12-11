@@ -30,6 +30,19 @@ const RESPONSE_HEADER_NAMES = new Set([
   'connect-accept-encoding'
 ])
 
+export interface CursorGatewayDiagnostic {
+  readonly phase: 'request_rejected' | 'upstream_error' | 'stream_closed'
+  readonly status?: number
+  readonly reason: string
+  readonly model?: string
+  readonly clientFramesForwarded: number
+  readonly clientBytesForwarded: number
+  readonly upstreamChunksForwarded: number
+  readonly upstreamBytesForwarded: number
+  readonly responded: boolean
+  readonly durationMs: number
+}
+
 export interface ScopedCursorH2GatewayOptions {
   /** An unpredictable token minted for one remote runtime generation. */
   token: string
@@ -40,6 +53,8 @@ export interface ScopedCursorH2GatewayOptions {
   signal?: AbortSignal
   /** Only used by local tests; production always uses Cursor's origin. */
   upstreamOrigin?: string
+  /** Optional observer invoked on abnormal gateway termination (reject, upstream error, or premature close). */
+  onDiagnostic?: (event: CursorGatewayDiagnostic) => void
 }
 
 export interface ScopedCursorH2Gateway {
@@ -237,19 +252,41 @@ function validateContinuationFrame(frame: Buffer): void {
   }
 }
 
+function errorReason(error: unknown, fallback: string): string {
+  if (error instanceof Error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (typeof code === 'string' && code.length > 0) return `${code}: ${error.message}`
+    return error.message || fallback
+  }
+  return fallback
+}
+
 class ScopedRequestForwarder {
+  private readonly startedAt = Date.now()
   private pending = Buffer.alloc(0)
   private total = 0
   private first = true
+  private model: string | undefined
   private upstream: ClientHttp2Session | undefined
   private request: ReturnType<ClientHttp2Session['request']> | undefined
   private responded = false
+  private upstreamEnded = false
+  private diagnosticEmitted = false
+  private clientFramesForwarded = 0
+  private clientBytesForwarded = 0
+  private upstreamChunksForwarded = 0
+  private upstreamBytesForwarded = 0
   private trailers: IncomingHttpHeaders = {}
 
   constructor(private readonly context: GatewayRequestContext) {}
 
   async run(): Promise<void> {
-    this.context.stream.once('close', () => this.closeUpstream())
+    this.context.stream.once('close', () => {
+      if (!this.upstreamEnded && !this.first) {
+        this.emitDiagnostic('stream_closed', 'client_closed_before_upstream_end')
+      }
+      this.closeUpstream()
+    })
     try {
       for await (const part of incomingParts(this.context.stream)) {
         await this.consumePart(part)
@@ -258,7 +295,8 @@ class ScopedRequestForwarder {
         throw new Error('incomplete request')
       }
       this.request.end()
-    } catch {
+    } catch (error) {
+      this.emitDiagnostic('request_rejected', errorReason(error, 'request_rejected'), 403)
       this.fail(403)
     }
   }
@@ -286,6 +324,8 @@ class ScopedRequestForwarder {
     else validateContinuationFrame(frame)
     const request = this.request
     if (!request || request.closed) throw new Error('upstream unavailable')
+    this.clientFramesForwarded += 1
+    this.clientBytesForwarded += frame.length
     if (request.write(frame)) return
     await new Promise<void>((resolve) => {
       request.once('drain', resolve)
@@ -295,6 +335,7 @@ class ScopedRequestForwarder {
 
   private async startRequest(frame: Buffer): Promise<void> {
     const model = checkedModel(frame.subarray(5), this.context.allowed)
+    this.model = model
     this.first = false
     const bearer = await this.context.options.resolveBearer(model)
     if (
@@ -315,7 +356,10 @@ class ScopedRequestForwarder {
     this.upstream = upstream
     this.context.upstreamSessions.add(upstream)
     upstream.once('close', () => this.context.upstreamSessions.delete(upstream))
-    upstream.on('error', () => this.fail(502))
+    upstream.on('error', (error) => {
+      this.emitDiagnostic('upstream_error', errorReason(error, 'upstream_session_error'), 502)
+      this.fail(502)
+    })
     const request = upstream.request(upstreamRequestHeaders(this.context.headers, bearer))
     this.request = request
     request.on('response', (incoming) => this.forwardResponse(incoming, request))
@@ -324,12 +368,16 @@ class ScopedRequestForwarder {
     })
     this.context.stream.on('wantTrailers', () => this.forwardTrailers())
     request.on('end', () => {
+      this.upstreamEnded = true
       if (!this.context.stream.destroyed && !this.context.stream.closed) {
         this.context.stream.end()
       }
       upstream.close()
     })
-    request.on('error', () => this.fail(502))
+    request.on('error', (error) => {
+      this.emitDiagnostic('upstream_error', errorReason(error, 'upstream_stream_error'), 502)
+      this.fail(502)
+    })
   }
 
   private forwardResponse(
@@ -340,6 +388,11 @@ class ScopedRequestForwarder {
     if (stream.destroyed || stream.closed) return
     stream.respond(forwardedResponseHeaders(incoming), { waitForTrailers: true })
     this.responded = true
+    request.on('data', (chunk: Buffer | string) => {
+      this.upstreamChunksForwarded += 1
+      this.upstreamBytesForwarded +=
+        typeof chunk === 'string' ? Buffer.byteLength(chunk) : chunk.length
+    })
     request.pipe(stream, { end: false })
   }
 
@@ -356,6 +409,31 @@ class ScopedRequestForwarder {
   private closeUpstream(): void {
     if (this.request && !this.request.closed) this.request.close()
     if (this.upstream && !this.upstream.closed) this.upstream.destroy()
+  }
+
+  private emitDiagnostic(
+    phase: CursorGatewayDiagnostic['phase'],
+    reason: string,
+    status?: number
+  ): void {
+    if (this.diagnosticEmitted) return
+    this.diagnosticEmitted = true
+    try {
+      this.context.options.onDiagnostic?.({
+        phase,
+        ...(status === undefined ? {} : { status }),
+        reason,
+        ...(this.model ? { model: this.model } : {}),
+        clientFramesForwarded: this.clientFramesForwarded,
+        clientBytesForwarded: this.clientBytesForwarded,
+        upstreamChunksForwarded: this.upstreamChunksForwarded,
+        upstreamBytesForwarded: this.upstreamBytesForwarded,
+        responded: this.responded,
+        durationMs: Math.max(0, Date.now() - this.startedAt)
+      })
+    } catch {
+      /* Diagnostics observers must never disrupt stream handling. */
+    }
   }
 
   private fail(status: number): void {

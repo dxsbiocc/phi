@@ -28,7 +28,8 @@ import {
   createPhiSettings,
   disableBundledSdkPersonality,
   disableNativeTaskTool,
-  disableSpeculativeCompactionDeferral
+  disableSpeculativeCompactionDeferral,
+  syncAutoCompactionPolicyForModel
 } from './settings'
 import { normalizeProjectMemorySettings } from '../../../../shared/projectMemoryTypes'
 import { followSessionModelForSubagents } from './subagent-model-role'
@@ -592,6 +593,7 @@ async function createSessionBody(input: {
       )
     }
     const access = dependencies.modelAccess
+    syncAutoCompactionPolicyForModel(result.session.settings, result.session.model?.api)
     if (access?.requestFetch || access?.cursorBaseUrl || access?.waitUntilReady) {
       const upstream = result.session.agent.streamFn
       const requestFetch = access.requestFetch

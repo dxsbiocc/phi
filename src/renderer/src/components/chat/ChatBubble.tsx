@@ -212,6 +212,7 @@ export const ChatBubble = memo(function ChatBubble({
       kind === 'model_migrated' || kind === 'remote_run_stopped' ? 'info' : 'warning'
     return (
       <NoticeRow
+        persistKey={`notice:${message.id}`}
         level={level}
         title={(kind && chatEventCopy.noticeTitle[kind]) || chatEventCopy.noticeTitle.warning}
         onContentResize={onContentResize}
@@ -224,6 +225,7 @@ export const ChatBubble = memo(function ChatBubble({
   if (message.role === 'thinking') {
     return (
       <ThinkingBlock
+        persistKey={`thinking:${message.id}`}
         content={message.content}
         durationMs={message.durationMs}
         isRunning={isThinkingRunning}

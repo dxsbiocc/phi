@@ -7,9 +7,11 @@ import { useUnreadMessageCount } from '../../features/messages/hooks/useMessages
 import { PhiIcons } from '../../icons'
 import { appCopy } from '../../lib/appCopy'
 import { isAppUpdateDownloadActive, useAppUpdateDownload } from '../../lib/appUpdateStore'
+import { isEnvSetupActive, useEnvSetupState } from '../../lib/envSetupStore'
 import { useUiLanguage } from '../../lib/i18n'
 import type { WorkspaceSidePanelMode } from '../../lib/workspaceSidePanelMode'
 import { AppUpdateTopBarIndicator } from './AppUpdateTopBarIndicator'
+import { EnvSetupTopBarIndicator } from './EnvSetupTopBarIndicator'
 
 /** Shared with App.tsx so the titlebar offsets stay in sync with the controls below. */
 export const titlebarChromeIconButtonSize = 28
@@ -32,8 +34,11 @@ export function TopRightControls({
 }): React.JSX.Element | null {
   useUiLanguage()
   const { downloadState: appUpdateDownloadState } = useAppUpdateDownload()
+  const envSetupState = useEnvSetupState()
   const runningBackgroundJobs =
-    useActiveBackgroundJobCount() + (isAppUpdateDownloadActive(appUpdateDownloadState) ? 1 : 0)
+    useActiveBackgroundJobCount() +
+    (isAppUpdateDownloadActive(appUpdateDownloadState) ? 1 : 0) +
+    (isEnvSetupActive(envSetupState) ? 1 : 0)
   const unreadMessages = useUnreadMessageCount()
   const backgroundJobsLabel =
     runningBackgroundJobs > 0 ? appCopy.jobsRunning(runningBackgroundJobs) : appCopy.backgroundJobs
@@ -102,6 +107,7 @@ export function TopRightControls({
           </span>
         </Tooltip>
       ) : null}
+      {showSidePanelButtons ? <EnvSetupTopBarIndicator /> : null}
       {showSidePanelButtons ? <AppUpdateTopBarIndicator /> : null}
       {showSidePanelButtons ? (
         <Tooltip title={appCopy.messages}>

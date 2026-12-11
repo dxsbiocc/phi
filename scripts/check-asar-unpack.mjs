@@ -33,6 +33,11 @@ const REQUIRED_EXTRA_RESOURCE_MAPPINGS = [
   },
   {
     section: 'mac.extraResources',
+    from: 'resources/runtime/uv/darwin-${arch}',
+    to: 'runtime/uv/darwin-${arch}'
+  },
+  {
+    section: 'mac.extraResources',
     from: 'resources/runtime/bun/darwin-${arch}',
     to: 'runtime/bun/darwin-${arch}'
   },
@@ -40,6 +45,11 @@ const REQUIRED_EXTRA_RESOURCE_MAPPINGS = [
     section: 'linux.extraResources',
     from: 'resources/runtime/micromamba/linux-${arch}',
     to: 'runtime/micromamba/linux-${arch}'
+  },
+  {
+    section: 'linux.extraResources',
+    from: 'resources/runtime/uv/linux-${arch}',
+    to: 'runtime/uv/linux-${arch}'
   },
   {
     section: 'linux.extraResources',
@@ -53,8 +63,8 @@ const REQUIRED_EXTRA_RESOURCE_MAPPINGS = [
   },
   {
     section: 'win.extraResources',
-    from: 'resources/runtime/micromamba/linux-x64',
-    to: 'runtime/micromamba/linux-x64'
+    from: 'resources/runtime/uv/win32-${arch}',
+    to: 'runtime/uv/win32-${arch}'
   },
   {
     section: 'win.extraResources',

@@ -3,7 +3,8 @@ import { ThinkingOrb } from '../../features/chat/components/ThinkingOrb'
 import { nestedFoldChevronRevealSx } from '../../features/chat/lib/nestedFoldChevronStyles'
 import { useUiLanguage } from '../../lib/i18n'
 import { Box, Collapse, Tooltip, Typography } from '@mui/material'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, type ReactNode } from 'react'
+import { usePersistedExpanded } from '../../lib/tabViewState'
 import { PhiIcons } from '../../icons'
 import {
   useCollapseResizeNotifier,
@@ -50,24 +51,25 @@ function formatThinkingDuration(durationMs?: number): string {
 }
 
 export function ThinkingBlock({
+  persistKey,
   content,
   durationMs,
   isRunning = false,
   onContentResize
 }: {
+  persistKey?: string
   content: string
   durationMs?: number
   isRunning?: boolean
   onContentResize?: ChatContentResizeHandler
 }): ReactNode {
   useUiLanguage()
-  const [manualExpanded, setManualExpanded] = useState<boolean | undefined>()
-  const expanded = manualExpanded ?? false
+  const [expanded, setExpanded] = usePersistedExpanded(persistKey, false)
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const stickToBottomRef = useRef(true)
   const notifyContentResize = useCollapseResizeNotifier(onContentResize)
   const toggle = (): void => {
-    setManualExpanded(!expanded)
+    setExpanded((value) => !value)
     notifyContentResize()
   }
   const label = isRunning ? chatCopy.thinkingInProgress : formatThinkingDuration(durationMs)

@@ -8,9 +8,40 @@ import type { RemoteRuntimeWorkspace, RemoteSkillBundleFile } from './types'
 
 export type { RemoteSkillBundleFile } from './types'
 
-const MAX_FILES = 2_000
-const MAX_BYTES = 64 * 1024 * 1024
+export const MAX_REMOTE_SKILL_FILES = 5_000
+export const MAX_REMOTE_SKILL_BYTES = 128 * 1024 * 1024 // 128 MiB
 const bundleLocks = new Map<string, Promise<void>>()
+
+const EXCLUDED_DIR_NAMES = new Set([
+  '__pycache__',
+  '.git',
+  'node_modules',
+  '.pytest_cache',
+  '.mypy_cache'
+])
+
+const EXCLUDED_FILE_NAMES = new Set(['.DS_Store', 'Thumbs.db'])
+
+function shouldExcludeRemoteSkillDir(name: string): boolean {
+  return EXCLUDED_DIR_NAMES.has(name)
+}
+
+export function shouldExcludeRemoteSkillFile(name: string): boolean {
+  if (EXCLUDED_FILE_NAMES.has(name)) return true
+  if (name.endsWith('.pyc') || name.endsWith('.pyo')) return true
+  // Desktop gallery preview images (preview.png / preview_*.png) are UI-only assets.
+  if (/^preview(?:_.*)?\.png$/i.test(name)) return true
+  return false
+}
+
+function formatUploadLimitError(fileCount: number, bytes: number, relativePath: string): Error {
+  const mib = (bytes / (1024 * 1024)).toFixed(2)
+  const limitMiB = Math.round(MAX_REMOTE_SKILL_BYTES / (1024 * 1024))
+  return new Error(
+    `Skill resources exceed the remote upload limit (${MAX_REMOTE_SKILL_FILES} files or ${limitMiB} MiB): ` +
+      `reached ${fileCount} files and ${mib} MiB at "${relativePath}"`
+  )
+}
 
 export interface RemoteSkillBundle {
   hash: string
@@ -65,7 +96,15 @@ export function validateRemoteSkillBundleFiles(
       !file.relativePath ||
       posix.isAbsolute(file.relativePath) ||
       file.relativePath.includes('\\') ||
-      parts.some((part) => !part || part === '.' || part === '..' || part.includes('\0'))
+      parts.some(
+        (part) =>
+          !part ||
+          part === '.' ||
+          part === '..' ||
+          part.includes('\0') ||
+          part.includes('\n') ||
+          part.includes('\r')
+      )
     ) {
       throw new Error(`Invalid Skill resource path: ${file.relativePath}`)
     }
@@ -80,8 +119,8 @@ export function validateRemoteSkillBundleFiles(
       throw new Error(`Skill resource content hash mismatch: ${file.relativePath}`)
     }
     bytes += content.length
-    if (checked.length >= MAX_FILES || bytes > MAX_BYTES) {
-      throw new Error('Skill resources exceed the remote upload limit (2000 files or 64 MiB)')
+    if (checked.length >= MAX_REMOTE_SKILL_FILES || bytes > MAX_REMOTE_SKILL_BYTES) {
+      throw formatUploadLimitError(checked.length + 1, bytes, file.relativePath)
     }
     paths.add(file.relativePath)
     checked.push({
@@ -104,16 +143,18 @@ export function collectRemoteSkillBundleFiles(root: string): RemoteSkillBundleFi
       if (entry.isSymbolicLink())
         throw new Error(`Skill resource contains an unsafe symlink: ${entry.name}`)
       if (entry.isDirectory()) {
+        if (shouldExcludeRemoteSkillDir(entry.name)) continue
         walk(path)
         continue
       }
       if (!entry.isFile())
         throw new Error(`Skill resource contains an unsupported file type: ${entry.name}`)
+      if (shouldExcludeRemoteSkillFile(entry.name)) continue
       const relativePath = remoteRelative(root, path)
       const content = readFileSync(path)
       bytes += content.length
-      if (files.length >= MAX_FILES || bytes > MAX_BYTES) {
-        throw new Error('Skill resources exceed the remote upload limit (2000 files or 64 MiB)')
+      if (files.length >= MAX_REMOTE_SKILL_FILES || bytes > MAX_REMOTE_SKILL_BYTES) {
+        throw formatUploadLimitError(files.length + 1, bytes, relativePath)
       }
       files.push({
         relativePath,
@@ -134,7 +175,14 @@ function remoteRelative(root: string, path: string): string {
   if (
     !value ||
     parts.includes('..') ||
-    parts.some((part) => !part || part.includes('\0') || part.includes('\\'))
+    parts.some(
+      (part) =>
+        !part ||
+        part.includes('\0') ||
+        part.includes('\\') ||
+        part.includes('\n') ||
+        part.includes('\r')
+    )
   ) {
     throw new Error('Invalid Skill resource path')
   }

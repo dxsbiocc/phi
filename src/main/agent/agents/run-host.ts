@@ -60,6 +60,11 @@ export interface AgentRunHostDeps {
   sendToWindow: (payload: Record<string, unknown>) => void
   isAppFocused: () => boolean
   showOsNotification: (notification: { title: string; body: string }) => void
+  /** Optional custom OS notification handler for finished background runs. */
+  notifyOsFinished?: (
+    event: AgentRunFinishedEvent,
+    origin: { phiSessionId: string; cwd: string } | undefined
+  ) => void
   getUiLanguage?: () => UiLanguage
   /** Decides whether to wake the main agent (see `run-continue.ts`); a throw here is contained. */
   continueConversation?: (phiSessionId: string, event: AgentRunFinishedEvent) => void
@@ -597,7 +602,13 @@ async function handleFinished(deps: AgentRunHostDeps, params: unknown): Promise<
   const { originSessionId, event, toolCallId } = parseFinished(params, deps.redact)
   const origin = deps.resolveSession(originSessionId)
   if (origin) finishSession(deps, origin, originSessionId, event, toolCallId)
-  if (event.state !== 'cancelled' && !deps.isAppFocused()) {
+  if (deps.notifyOsFinished) {
+    try {
+      deps.notifyOsFinished(event, origin)
+    } catch {
+      // Notifications are best-effort (unsupported platform, permission denied).
+    }
+  } else if (event.state !== 'cancelled' && !deps.isAppFocused()) {
     try {
       deps.showOsNotification(agentRunNotice(event, deps.getUiLanguage?.()))
     } catch {

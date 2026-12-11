@@ -1,5 +1,5 @@
 import { chatCopy } from '../../features/chat/lib/chatCopy'
-import { useUiLanguage, type UiLanguage } from '../../lib/i18n'
+import { useUiLanguage } from '../../lib/i18n'
 import { Box, Button, IconButton, Typography } from '@mui/material'
 import {
   historyAnchorScrollTop,
@@ -44,7 +44,6 @@ import {
   messagesCanScroll,
   pruneVirtualRowHeights,
   reuseEqualVisibleIdSet,
-  sameRenderGroup,
   scrollMessagesElementToBottom,
   type MessageScrollMarker
 } from '../../lib/chatListMemo'
@@ -71,76 +70,23 @@ import {
   materializeChatTranscript,
   type ChatTranscriptSource
 } from '../../features/chat/lib/chatTranscriptSource'
+import { ExpandedStateProvider } from '../../lib/ExpandedStateProvider'
+import type { TabViewStateStore } from '../../lib/tabViewState'
 import { ChatBubble } from './ChatBubble'
 import { ChatProcessingGroup } from './ChatProcessingGroup'
 import ChatStatusDock from './ChatStatusDock'
+import { ChatVirtualRowShell } from './ChatVirtualRowShell'
 import { type UserMessageRetryTarget } from './ChatUserMessage'
 import { type ChatContentResizeOptions } from './useCollapseResizeNotifier'
 
 const JumpToLatestIcon = PhiIcons.action.expand
-
-// Matches the vertical rhythm the previous flex `gap: 2` (16px) gave every
-// group — moved onto each row's own top padding so a row's measured height
-// (used for virtual-window math) includes the gap that follows it.
-const CHAT_VIRTUAL_ROW_GAP_PT = 2
-const FIRST_VIRTUAL_ROW_SX = {
-  display: 'flex',
-  flexDirection: 'column',
-  pt: 0,
-  minWidth: 0
-} as const
-const SUBSEQUENT_VIRTUAL_ROW_SX = {
-  display: 'flex',
-  flexDirection: 'column',
-  pt: CHAT_VIRTUAL_ROW_GAP_PT,
-  minWidth: 0
-} as const
-
-type ChatVirtualRowShellProps = {
-  group: RenderGroup
-  index: number
-  uiLanguage: UiLanguage
-  onMeasure: (groupKey: string, element: HTMLDivElement | null) => void
-  renderGroup: (group: RenderGroup, index: number) => ReactNode
-}
-
-function chatVirtualRowShellPropsEqual(
-  prev: ChatVirtualRowShellProps,
-  next: ChatVirtualRowShellProps
-): boolean {
-  return (
-    prev.index === next.index &&
-    prev.uiLanguage === next.uiLanguage &&
-    prev.onMeasure === next.onMeasure &&
-    prev.renderGroup === next.renderGroup &&
-    sameRenderGroup(prev.group, next.group)
-  )
-}
-
-const ChatVirtualRowShell = memo(function ChatVirtualRowShell({
-  group,
-  index,
-  onMeasure,
-  renderGroup
-}: ChatVirtualRowShellProps): ReactNode {
-  const groupKey = group.key
-  const onRowRef = useCallback(
-    (element: HTMLDivElement | null) => onMeasure(groupKey, element),
-    [groupKey, onMeasure]
-  )
-
-  return (
-    <Box ref={onRowRef} sx={index === 0 ? FIRST_VIRTUAL_ROW_SX : SUBSEQUENT_VIRTUAL_ROW_SX}>
-      {renderGroup(group, index)}
-    </Box>
-  )
-}, chatVirtualRowShellPropsEqual)
 
 export type ChatMessageListProps = {
   messages: ChatTranscriptSource
   messagesContainerRef?: (node: HTMLDivElement | null) => void
   scrollResetKey?: string
   scrollPositionStore?: Map<string, number>
+  tabViewStateStore?: TabViewStateStore
   isGenerating: boolean
   currentRunStartedAt?: string
   historyPaging?: ChatHistoryPagingControls
@@ -215,6 +161,7 @@ const ChatMessageList = memo(function ChatMessageList({
   messagesContainerRef,
   scrollResetKey,
   scrollPositionStore,
+  tabViewStateStore,
   isGenerating,
   currentRunStartedAt,
   historyPaging,
@@ -249,6 +196,7 @@ const ChatMessageList = memo(function ChatMessageList({
     scrollResetKey !== undefined && scrollPositionStore?.has(scrollResetKey) === true
   const [isStuckToBottom, setIsStuckToBottom] = useState(!hasSavedScrollPosition)
   const stickToBottomRef = useRef(!hasSavedScrollPosition)
+  const pendingRestoreTopRef = useRef<number | null>(null)
   const suppressAutoScrollUntilRef = useRef(0)
   const lastMessageMarkerRef = useRef<MessageScrollMarker | null>(null)
   const virtualListRef = useRef<HTMLDivElement | null>(null)
@@ -516,6 +464,8 @@ const ChatMessageList = memo(function ChatMessageList({
     updateScrollState()
     if (historyPaging?.loading && historyAnchorRef.current) rememberHistoryAnchor()
     if (!scrollContainer || !scrollResetKey || !scrollPositionStore) return
+    // Do not overwrite a saved scroll position with an intermediate 0 before restoration lands.
+    if (pendingRestoreTopRef.current !== null) return
     if (stickToBottomRef.current) scrollPositionStore.delete(scrollResetKey)
     else scrollPositionStore.set(scrollResetKey, scrollContainer.scrollTop)
   }, [
@@ -588,22 +538,44 @@ const ChatMessageList = memo(function ChatMessageList({
     const restorePosition = savedTop !== undefined
     lastMessageMarkerRef.current = restorePosition ? currentMessageMarkerRef.current : null
     stickToBottomRef.current = !restorePosition
+    pendingRestoreTopRef.current = restorePosition ? savedTop : null
     suppressAutoScrollUntilRef.current = 0
     if (!scrollContainer) return undefined
 
+    let frame2 = 0
     const frame = window.requestAnimationFrame(() => {
       if (restorePosition) {
         scrollContainer.scrollTop = savedTop
         setIsStuckToBottom(false)
         setVirtualViewport({ scrollTop: savedTop, viewportHeight: scrollContainer.clientHeight })
         updateScrollState(scrollContainer)
+        // Second-frame alignment after restored expanded rows finish measuring real heights.
+        frame2 = window.requestAnimationFrame(() => {
+          if (pendingRestoreTopRef.current === savedTop) {
+            scrollContainer.scrollTop = savedTop
+            pendingRestoreTopRef.current = null
+            setVirtualViewport({
+              scrollTop: savedTop,
+              viewportHeight: scrollContainer.clientHeight
+            })
+            updateScrollState(scrollContainer)
+          }
+        })
       } else {
         scrollToLatest()
       }
     })
     return () => {
       window.cancelAnimationFrame(frame)
+      if (frame2) window.cancelAnimationFrame(frame2)
+      const pendingTop = pendingRestoreTopRef.current
+      pendingRestoreTopRef.current = null
       if (!scrollResetKey || !scrollPositionStore) return
+      if (pendingTop !== null) {
+        // Unmounted or re-triggered before rAF landed; preserve the original saved scrollTop.
+        scrollPositionStore.set(scrollResetKey, pendingTop)
+        return
+      }
       if (stickToBottomRef.current) scrollPositionStore.delete(scrollResetKey)
       else scrollPositionStore.set(scrollResetKey, scrollContainer.scrollTop)
     }
@@ -923,16 +895,18 @@ const ChatMessageList = memo(function ChatMessageList({
           {virtualCells.beforeHeight > 0 ? (
             <Box aria-hidden="true" sx={{ height: virtualCells.beforeHeight }} />
           ) : null}
-          {virtualCells.items.map(({ item, index }) => (
-            <ChatVirtualRowShell
-              key={item.id}
-              group={projectedRenderGroupAt(projection, index)}
-              index={index}
-              uiLanguage={uiLanguage}
-              onMeasure={measureVirtualRow}
-              renderGroup={renderGroup}
-            />
-          ))}
+          <ExpandedStateProvider scopeKey={scrollResetKey} store={tabViewStateStore}>
+            {virtualCells.items.map(({ item, index }) => (
+              <ChatVirtualRowShell
+                key={item.id}
+                group={projectedRenderGroupAt(projection, index)}
+                index={index}
+                uiLanguage={uiLanguage}
+                onMeasure={measureVirtualRow}
+                renderGroup={renderGroup}
+              />
+            ))}
+          </ExpandedStateProvider>
           {virtualCells.afterHeight > 0 ? (
             <Box aria-hidden="true" sx={{ height: virtualCells.afterHeight }} />
           ) : null}

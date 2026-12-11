@@ -1,0 +1,29 @@
+# phi-r environment spec for Phi unified built-in base R layer (phi:base@1).
+# Materialized on demand into ~/.phi/envs/phi-base/lib/ via shared R 4.5.3 runtime + shared read-only store.
+backend: phi-r
+id: phi-base
+r: "4.5.3"
+bioconductor: "3.22"
+platforms: [darwin-arm64, win-x64]
+repos:
+  cran:
+    url: https://packagemanager.posit.co/cran/2026-12-01
+    mirrors: []
+  bioc:
+    url: https://bioconductor.org/packages/3.22/bioc
+    mirrors: [https://mirrors.westlake.edu.cn/bioconductor/packages/3.22/bioc]
+  gapfill:
+    url: https://dl.omicsagent.cn/r-gapfill
+    mirrors: []
+  dl:
+    url: https://dl.omicsagent.cn
+    mirrors: []
+packages:
+  - tidyverse
+  - patchwork
+  - ggrepel
+  - RColorBrewer
+  - scales
+  - ragg
+  - jsonlite
+  - IRkernel

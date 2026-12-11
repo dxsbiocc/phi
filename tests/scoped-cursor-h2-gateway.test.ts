@@ -4,7 +4,10 @@ import test from 'node:test'
 
 import { cursorWireModelIds } from '../src/main/agent/engine/in-process/cursor-wire-model-ids'
 import type { RuntimeModel } from '../src/main/agent/engine/in-process/common'
-import { createScopedCursorH2Gateway } from '../src/main/agent/engine/in-process/scoped-cursor-h2-gateway'
+import {
+  createScopedCursorH2Gateway,
+  type CursorGatewayDiagnostic
+} from '../src/main/agent/engine/in-process/scoped-cursor-h2-gateway'
 
 const RUN_PATH = '/agent.v1.AgentService/Run'
 
@@ -175,4 +178,138 @@ test('abort retires the gateway and its listener', async () => {
     })
     client.destroy()
   })
+})
+
+function varint(value: number): Buffer {
+  const bytes: number[] = []
+  let current = value
+  while (current >= 0x80) {
+    bytes.push((current & 0x7f) | 0x80)
+    current >>>= 7
+  }
+  bytes.push(current)
+  return Buffer.from(bytes)
+}
+
+function pbField(fieldNumber: number, payload: Buffer): Buffer {
+  return Buffer.concat([varint((fieldNumber << 3) | 2), varint(payload.length), payload])
+}
+
+function connectFrame(payload: Buffer): Buffer {
+  const header = Buffer.alloc(5)
+  header.writeUInt32BE(payload.length, 1)
+  return Buffer.concat([header, payload])
+}
+
+test('scoped gateway forwards large bidi requests cleanly and emits diagnostics on stalled client close', async () => {
+  const diagnostics: CursorGatewayDiagnostic[] = []
+  let mode: 'complete' | 'stall-after-continuation' = 'complete'
+  let continuationReceived!: () => void
+  let continuationReady = new Promise<void>((resolve) => {
+    continuationReceived = resolve
+  })
+
+  const upstream = http2.createServer()
+  upstream.on('stream', (stream) => {
+    let buffer = Buffer.alloc(0)
+    let framesSeen = 0
+    stream.on('data', (chunk) => {
+      buffer = Buffer.concat([buffer, Buffer.from(chunk)])
+      while (buffer.length >= 5) {
+        const len = buffer.readUInt32BE(1)
+        if (buffer.length < 5 + len) break
+        buffer = buffer.subarray(5 + len)
+        framesSeen += 1
+        if (framesSeen === 1) {
+          stream.respond({ ':status': 200, 'content-type': 'application/connect+proto' })
+          stream.write(connectFrame(Buffer.from('exec-req')))
+        } else if (framesSeen === 2) {
+          continuationReceived()
+          if (mode === 'complete') {
+            stream.write(connectFrame(Buffer.from('turn-done')))
+            stream.end()
+          }
+        }
+      }
+    })
+  })
+  await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve))
+  const address = upstream.address()
+  assert.ok(address && typeof address !== 'string')
+
+  const gateway = await createScopedCursorH2Gateway({
+    token: 'generation-token',
+    allowedModelIds: ['cursor-grok-4.6-high-fast'],
+    resolveBearer: async () => 'real-secret',
+    upstreamOrigin: `http://127.0.0.1:${address.port}`,
+    onDiagnostic: (event) => diagnostics.push(event)
+  })
+  const client = http2.connect(`http://127.0.0.1:${gateway.port}`)
+
+  const largeRunFrame = (): Buffer => {
+    const bigPayload = Buffer.alloc(512 * 1024, 0x41)
+    const details = pbField(3, pbField(1, Buffer.from('cursor-grok-4.6-high-fast')))
+    const requested = pbField(9, pbField(1, Buffer.from('cursor-grok-4.6-high-fast')))
+    return connectFrame(pbField(1, Buffer.concat([pbField(1, bigPayload), details, requested])))
+  }
+
+  try {
+    // 1. Healthy large bidi stream emits zero diagnostics.
+    const healthy = client.request({
+      ':method': 'POST',
+      ':path': RUN_PATH,
+      authorization: 'Bearer generation-token',
+      'content-type': 'application/connect+proto',
+      'connect-protocol-version': '1'
+    })
+    const replies: string[] = []
+    healthy.on('data', (chunk) => {
+      const text = Buffer.from(chunk).subarray(5).toString()
+      replies.push(text)
+      if (text === 'exec-req') {
+        healthy.write(connectFrame(pbField(2, Buffer.from('tool-result'))))
+      }
+    })
+    healthy.write(largeRunFrame())
+    await new Promise<void>((resolve, reject) => {
+      healthy.on('end', resolve)
+      healthy.on('error', reject)
+    })
+    assert.deepEqual(replies, ['exec-req', 'turn-done'])
+    assert.equal(diagnostics.length, 0)
+
+    // 2. Stalled upstream where client aborts after sending continuation frame emits structured diagnostic.
+    mode = 'stall-after-continuation'
+    continuationReady = new Promise<void>((resolve) => {
+      continuationReceived = resolve
+    })
+    const stalled = client.request({
+      ':method': 'POST',
+      ':path': RUN_PATH,
+      authorization: 'Bearer generation-token',
+      'content-type': 'application/connect+proto',
+      'connect-protocol-version': '1'
+    })
+    stalled.on('data', (chunk) => {
+      if (Buffer.from(chunk).subarray(5).toString() === 'exec-req') {
+        stalled.write(connectFrame(pbField(2, Buffer.from('tool-result'))))
+      }
+    })
+    stalled.write(largeRunFrame())
+    await continuationReady
+    stalled.close()
+    await new Promise<void>((resolve) => setTimeout(resolve, 50))
+
+    assert.equal(diagnostics.length, 1)
+    assert.equal(diagnostics[0].phase, 'stream_closed')
+    assert.equal(diagnostics[0].reason, 'client_closed_before_upstream_end')
+    assert.equal(diagnostics[0].model, 'cursor-grok-4.6-high-fast')
+    assert.equal(diagnostics[0].clientFramesForwarded, 2)
+    assert.equal(diagnostics[0].upstreamChunksForwarded, 1)
+    assert.equal(diagnostics[0].responded, true)
+  } finally {
+    client.destroy()
+    await gateway.close()
+    await new Promise<void>((resolve) => upstream.close(() => resolve()))
+  }
 })

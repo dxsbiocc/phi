@@ -168,7 +168,7 @@ test('Windows file tree and notebook view helpers handle backslashes', () => {
   assert.equal(compactPath('sub\\nested\\bubble_chart.ipynb'), 'sub/.../bubble_chart.ipynb')
 })
 
-test('plugin install on win32-x64 falls back to linux-x64 (WSL2) when no win32-x64 lock exists', () => {
+test('plugin install on win32-x64 rejects a conda plugin with no native win32-x64 lock instead of falling back to WSL2', () => {
   const root = mkdtempSync(join(tmpdir(), 'phi-win-plugin-'))
   try {
     const pluginDir = join(root, 'plugin-src')
@@ -179,13 +179,15 @@ test('plugin install on win32-x64 falls back to linux-x64 (WSL2) when no win32-x
     const validated = validatePlugin(pluginDir)
     assert.equal(validated.ok, true, JSON.stringify(validated.errors))
 
-    const result = installPlugin(pluginDir, {
-      agentDir,
-      runtimeRoot,
-      platform: 'win32-x64'
-    })
-    assert.equal(result.ok, true)
-    assert.equal(result.plugin?.id, 'visualization-test')
+    assert.throws(
+      () =>
+        installPlugin(pluginDir, {
+          agentDir,
+          runtimeRoot,
+          platform: 'win32-x64'
+        }),
+      /has no win32-x64 lock/
+    )
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

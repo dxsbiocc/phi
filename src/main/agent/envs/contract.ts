@@ -145,6 +145,40 @@ function formatAjvError(error: ErrorObject): string {
   return `${path} ${error.message ?? 'is invalid'}`.trim()
 }
 
+function isSafeHttpsArtifactUrl(rawUrl: string): boolean {
+  try {
+    const url = new URL(rawUrl)
+    return url.protocol === 'https:' && !url.username && !url.password && !url.hash
+  } catch {
+    return false
+  }
+}
+
+function validateInstallationArtifactUrls(spec: EnvironmentSpec): string | null {
+  const installation = spec.installation
+  const sets: Array<{
+    path: string
+    artifacts: Partial<Record<PhiPlatform, NativeApplicationArtifact>>
+  }> = []
+  if (installation?.backend === 'native') {
+    sets.push({ path: '/installation', artifacts: installation.artifacts })
+  }
+  if (installation?.backend === 'javascript-bun') {
+    for (const name of ['bun', 'node'] as const) {
+      const tool = installation[name]
+      if (tool) sets.push({ path: `/installation/${name}`, artifacts: tool.artifacts })
+    }
+  }
+  for (const set of sets) {
+    for (const [platform, artifact] of Object.entries(set.artifacts)) {
+      if (artifact && !isSafeHttpsArtifactUrl(artifact.url)) {
+        return `${set.path}/artifacts/${platform}/url must be a valid HTTPS URL without credentials or fragments`
+      }
+    }
+  }
+  return null
+}
+
 export function parseEnvironmentSpec(yamlText: string): EnvironmentSpecParseResult {
   let document: unknown
   try {
@@ -158,38 +192,8 @@ export function parseEnvironmentSpec(yamlText: string): EnvironmentSpecParseResu
   }
   if (validateEnvironmentSpec(document)) {
     const spec = document as unknown as EnvironmentSpec
-    const installation = spec.installation
-    const sets: Array<{
-      path: string
-      artifacts: Partial<Record<PhiPlatform, NativeApplicationArtifact>>
-    }> = []
-    if (installation?.backend === 'native')
-      sets.push({ path: '/installation', artifacts: installation.artifacts })
-    if (installation?.backend === 'javascript-bun') {
-      for (const name of ['bun', 'node'] as const) {
-        const tool = installation[name]
-        if (tool) sets.push({ path: `/installation/${name}`, artifacts: tool.artifacts })
-      }
-    }
-    for (const set of sets) {
-      for (const [platform, artifact] of Object.entries(set.artifacts)) {
-        if (!artifact) continue
-        try {
-          const url = new URL(artifact.url)
-          if (url.protocol !== 'https:' || url.username || url.password || url.hash) {
-            throw new Error('invalid artifact URL')
-          }
-        } catch {
-          return {
-            ok: false,
-            errors: [
-              `${set.path}/artifacts/${platform}/url must be a valid HTTPS URL without credentials or fragments`
-            ]
-          }
-        }
-      }
-    }
-    return { ok: true, spec }
+    const urlError = validateInstallationArtifactUrls(spec)
+    return urlError ? { ok: false, errors: [urlError] } : { ok: true, spec }
   }
   const errors = (validateEnvironmentSpec.errors ?? []).map(formatAjvError)
   return { ok: false, errors: errors.length > 0 ? errors : ['environment spec is invalid'] }

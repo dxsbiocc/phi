@@ -57,11 +57,11 @@ test('Windows paths map into /mnt drive letters and back', () => {
   assert.equal(toWindowsPath('/mnt/c'), 'C:\\')
 })
 
-test('Windows without a native lock falls back to the linux-x64 WSL lock', () => {
+test('Windows without a native lock does not fall back to WSL2 (cutover gate)', () => {
   const available = new Set(['linux-x64', 'darwin-arm64'])
-  assert.deepEqual(
+  assert.equal(
     resolveManagedLockPlatform('win32-x64', (platform) => available.has(platform)),
-    { platform: 'linux-x64', runtime: 'wsl2' }
+    undefined
   )
   assert.deepEqual(
     resolveManagedLockPlatform('win32-x64', (platform) => platform === 'win32-x64'),

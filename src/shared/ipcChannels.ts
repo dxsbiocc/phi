@@ -86,7 +86,8 @@ export const IPC = {
     get: 'environment:get',
     pickBinary: 'environment:pickBinary',
     redetect: 'environment:redetect',
-    setToolPath: 'environment:setToolPath'
+    setToolPath: 'environment:setToolPath',
+    setupProgress: 'environment:setupProgress'
   },
   environmentBuilds: {
     cancel: 'environmentBuilds:cancel',
@@ -305,6 +306,7 @@ export const IPC = {
     current: 'sessions:current',
     delete: 'sessions:delete',
     export: 'sessions:export',
+    focusFromNotification: 'sessions:focusFromNotification',
     fork: 'sessions:fork',
     generateTitle: 'sessions:generateTitle',
     homeActivity: 'sessions:homeActivity',

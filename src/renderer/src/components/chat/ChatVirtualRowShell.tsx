@@ -1,0 +1,62 @@
+import { Box } from '@mui/material'
+import { memo, useCallback, type ReactNode } from 'react'
+import { sameRenderGroup } from '../../lib/chatListMemo'
+import type { RenderGroup } from '../../lib/chatRenderGroups'
+import type { UiLanguage } from '../../lib/i18n'
+
+// Matches the vertical rhythm the previous flex `gap: 2` (16px) gave every
+// group — moved onto each row's own top padding so a row's measured height
+// (used for virtual-window math) includes the gap that follows it.
+const CHAT_VIRTUAL_ROW_GAP_PT = 2
+const FIRST_VIRTUAL_ROW_SX = {
+  display: 'flex',
+  flexDirection: 'column',
+  pt: 0,
+  minWidth: 0
+} as const
+const SUBSEQUENT_VIRTUAL_ROW_SX = {
+  display: 'flex',
+  flexDirection: 'column',
+  pt: CHAT_VIRTUAL_ROW_GAP_PT,
+  minWidth: 0
+} as const
+
+type ChatVirtualRowShellProps = {
+  group: RenderGroup
+  index: number
+  uiLanguage: UiLanguage
+  onMeasure: (groupKey: string, element: HTMLDivElement | null) => void
+  renderGroup: (group: RenderGroup, index: number) => ReactNode
+}
+
+function chatVirtualRowShellPropsEqual(
+  prev: ChatVirtualRowShellProps,
+  next: ChatVirtualRowShellProps
+): boolean {
+  return (
+    prev.index === next.index &&
+    prev.uiLanguage === next.uiLanguage &&
+    prev.onMeasure === next.onMeasure &&
+    prev.renderGroup === next.renderGroup &&
+    sameRenderGroup(prev.group, next.group)
+  )
+}
+
+export const ChatVirtualRowShell = memo(function ChatVirtualRowShell({
+  group,
+  index,
+  onMeasure,
+  renderGroup
+}: ChatVirtualRowShellProps): ReactNode {
+  const groupKey = group.key
+  const onRowRef = useCallback(
+    (element: HTMLDivElement | null) => onMeasure(groupKey, element),
+    [groupKey, onMeasure]
+  )
+
+  return (
+    <Box ref={onRowRef} sx={index === 0 ? FIRST_VIRTUAL_ROW_SX : SUBSEQUENT_VIRTUAL_ROW_SX}>
+      {renderGroup(group, index)}
+    </Box>
+  )
+}, chatVirtualRowShellPropsEqual)

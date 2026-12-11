@@ -209,13 +209,15 @@ export function installKernelSessionRouting(options: KernelSessionFactoryOptions
 /** Exact desktop baseline and overrides, resolved with the existing non-persistent settings policy. */
 export function readRpcCompactionPolicy(
   agentDir: string,
-  overrides: AutoCompactionOverrides
+  overrides: AutoCompactionOverrides,
+  modelApi?: string
 ): Promise<ResolvedRuntimeCompactionPolicy> {
   return getOmpBridge().request('settings.autoCompactionDefaults', {
     cwd: agentDir,
     agentDir,
     overrides,
-    includePolicy: true
+    includePolicy: true,
+    ...(modelApi ? { modelApi } : {})
   })
 }
 

@@ -27,6 +27,7 @@ import { type LocalPathKind } from '../../components/MarkdownContent'
 import ToolApprovalDialog from '../../components/ToolApprovalDialog'
 import UserInteractionPanel from '../../components/UserInteractionPanel'
 import ChatMessageList from '../../components/chat/ChatMessageList'
+import type { TabViewStateStore } from '../../lib/tabViewState'
 import { ResourceMentionsProvider } from '../../components/ResourceMention'
 import type { ChatResourceMention } from '../../lib/chatResourceMentions'
 import type { UserMessageRetryTarget } from '../../components/chat/ChatUserMessage'
@@ -79,6 +80,7 @@ type ViewProps = {
   messagesContainerRef?: (node: HTMLDivElement | null) => void
   scrollResetKey?: string
   scrollPositionStore?: Map<string, number>
+  tabViewStateStore?: TabViewStateStore
   historyPaging?: ChatHistoryPagingControls
   historyPrependRevision?: number
   canSend: boolean
@@ -175,6 +177,7 @@ function ChatView({
   messagesContainerRef,
   scrollResetKey,
   scrollPositionStore,
+  tabViewStateStore,
   historyPaging,
   historyPrependRevision,
   canSend,
@@ -399,6 +402,7 @@ function ChatView({
               messagesContainerRef={messagesContainerRef}
               scrollResetKey={scrollResetKey}
               scrollPositionStore={scrollPositionStore}
+              tabViewStateStore={tabViewStateStore}
               historyPaging={historyPaging}
               historyPrependRevision={historyPrependRevision}
               isGenerating={isGenerating}

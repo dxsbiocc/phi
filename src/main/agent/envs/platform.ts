@@ -46,16 +46,14 @@ export type ManagedLockResolution = {
 }
 
 /**
- * Windows hosts without a native lock still build official Linux environments
- * through WSL2. Callers pass whether each lock file exists.
+ * Resolve the lock platform for the current host.
+ * WSL2 fallback is retired: every platform must provide a native lock (or declare
+ * `<platform>.unavailable.json` for modern uv/phi-r backends).
  */
 export function resolveManagedLockPlatform(
   hostPlatform: PhiPlatform,
   hasLock: (platform: PhiPlatform) => boolean
 ): ManagedLockResolution | undefined {
   if (hasLock(hostPlatform)) return { platform: hostPlatform, runtime: 'native' }
-  if (hostPlatform === 'win32-x64' && hasLock('linux-x64')) {
-    return { platform: 'linux-x64', runtime: 'wsl2' }
-  }
   return undefined
 }

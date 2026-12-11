@@ -9,7 +9,8 @@ import {
   applyAutoCompactionOverrides,
   createPhiSettings,
   assertRpcCompactionPolicySupported,
-  readAutoCompactionBaseline
+  readAutoCompactionBaseline,
+  syncAutoCompactionPolicyForModel
 } from './settings'
 import type { ResolvedRuntimeCompactionPolicy } from '../types'
 import {
@@ -322,7 +323,8 @@ export async function readAutoCompactionDefaults(
   try {
     if (record.includePolicy === true) {
       const baseline = createPhiSettings(settings).compaction.read()
-      applyAutoCompactionOverrides(settings, autoCompactionOverrides(record.overrides))
+      const modelApi = typeof record.modelApi === 'string' ? record.modelApi : undefined
+      applyAutoCompactionOverrides(settings, autoCompactionOverrides(record.overrides), modelApi)
       assertRpcCompactionPolicySupported(settings)
       return {
         policy: createPhiSettings(settings).compaction.read(),
@@ -375,7 +377,11 @@ export function setSessionAutoCompactionSettings(
 ): AutoCompactionDefaults & { defaults: AutoCompactionDefaults } {
   const record = isRecord(params) ? params : {}
   const session = getSession(record.sessionId).session
-  applyAutoCompactionOverrides(session.settings, autoCompactionOverrides(record.overrides))
+  applyAutoCompactionOverrides(
+    session.settings,
+    autoCompactionOverrides(record.overrides),
+    session.model?.api
+  )
   return sessionAutoCompactionReceipt(session)
 }
 
@@ -815,6 +821,9 @@ export async function setSessionModel(params: unknown): Promise<unknown> {
   const model = await modelBySelector(ctx, record.model)
   if (!model) throw new Error('Unknown model')
   await result.session.setModel(model)
+  if (result.session.settings) {
+    syncAutoCompactionPolicyForModel(result.session.settings, model.api)
+  }
   return serializeSessionState(result)
 }
 

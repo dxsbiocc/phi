@@ -1037,6 +1037,7 @@ async function harness(
   let phiSessionCounter = 0
   class RunnerRegistry {
     readonly maxActiveRuns: number
+    readonly onSessionEvent?: (sessionId: string, event: Record<string, unknown>) => void
     runs = new Map<
       string,
       {
@@ -1049,8 +1050,14 @@ async function harness(
         status: 'running' | 'needs_approval' | 'needs_input'
       }
     >()
-    constructor(options: { maxActiveRuns?: number } = {}) {
-      this.maxActiveRuns = options.maxActiveRuns ?? 4
+    constructor(
+      registryOptions: {
+        maxActiveRuns?: number
+        onSessionEvent?: (sessionId: string, event: Record<string, unknown>) => void
+      } = {}
+    ) {
+      this.maxActiveRuns = registryOptions.maxActiveRuns ?? 4
+      this.onSessionEvent = registryOptions.onSessionEvent
     }
     startRun(input: {
       sessionId: string
@@ -1083,27 +1090,28 @@ async function harness(
         done: Promise.resolve()
           .then(() => input.execute({ signal: controller.signal }))
           .then(() => {
+            this.runs.delete(input.sessionId)
             const recordedFailure = input.getRecordedFailure?.()
             if (recordedFailure) {
-              appendedSessionEvents.push({
-                sessionId: input.sessionId,
-                event: {
-                  type: 'run_failed',
-                  runId: input.runId,
-                  errorMessage: recordedFailure
-                }
-              })
+              const event = {
+                type: 'run_failed',
+                runId: input.runId,
+                errorMessage: recordedFailure
+              }
+              appendedSessionEvents.push({ sessionId: input.sessionId, event })
               runnerEvents.push({
                 type: 'recorded_failure',
                 sessionId: input.sessionId,
                 runId: input.runId,
                 errorMessage: recordedFailure
               })
-            } else if (options.recordSuccessfulRunTerminal && !controller.signal.aborted) {
-              appendedSessionEvents.push({
-                sessionId: input.sessionId,
-                event: { type: 'run_completed', runId: input.runId }
-              })
+              this.onSessionEvent?.(input.sessionId, event)
+            } else if (!controller.signal.aborted) {
+              const event = { type: 'run_completed', runId: input.runId }
+              if (options.recordSuccessfulRunTerminal) {
+                appendedSessionEvents.push({ sessionId: input.sessionId, event })
+              }
+              this.onSessionEvent?.(input.sessionId, event)
             }
           })
           .finally(() => {
@@ -5001,6 +5009,7 @@ async function harness(
     './agent/session/session-policy-snapshot',
     './agent/wrappers/composition/job-host-scope',
     './agent/wrappers/remote-result-read-control',
+    './desktop-notifications',
     './local-file-access-control',
     './local-file-icons',
     './local-file-previews',
@@ -5015,7 +5024,8 @@ async function harness(
     '../shared/kernel-protocol/deliverable-limits',
     '../shared/planRunTypes',
     '../shared/kernel-protocol/plan-capabilities',
-    '../shared/sharedReferenceTypes'
+    '../shared/sharedReferenceTypes',
+    '../shared/uiLanguage'
   ])
   const mockProcess = {
     platform: process.platform,
@@ -14885,10 +14895,12 @@ test('main IPC: a run that ends while Phi is in the background raises a system n
     { elapsedSeconds: 5 }
   )
 
-  assert.equal(app.osNotifications.length, 1)
-  assert.equal(app.osNotifications[0].title, 'Wrapper 运行失败')
-  assert.match(app.osNotifications[0].body, /a\/b\/c/)
-  assert.match(app.osNotifications[0].body, /wrun_2/)
+  // Background wrapper completion wakes the parent session; the OS notification is
+  // deferred until the woken parent turn settles rather than double-notifying.
+  assert.equal(app.osNotifications.length, 0)
+  await waitUntil(() => app.osNotifications.length === 1)
+  assert.match(app.osNotifications[0].title, /执行完成/)
+  assert.doesNotMatch(app.osNotifications[0].body, /wrun_2/)
 })
 
 test('main IPC: a run from a session Phi does not know is announced by system notification only', async () => {
@@ -14916,7 +14928,7 @@ test('main IPC: a run from a session Phi does not know is announced by system no
     false
   )
   assert.equal(app.osNotifications.length, 1)
-  assert.equal(app.osNotifications[0].title, 'Wrapper 运行已完成')
+  assert.equal(app.osNotifications[0].title, 'Phi · a/b/c 执行完成')
 })
 
 // ── automatic continuation after a background wrapper run ─────────────────
@@ -15333,8 +15345,9 @@ test('main IPC: a run that ends while Phi is in the background raises a system n
   const { app, session } = await idleConversation({ uiLanguage: 'zh-CN' })
   app.setAppFocused(false)
   await agentRunFinished(app, session.runtimeSessionId)
-  assert.equal(app.osNotifications.length, 1)
-  assert.equal(app.osNotifications[0].title, 'Wrapper 后台任务已完成')
+  assert.equal(app.osNotifications.length, 0)
+  await waitUntil(() => app.osNotifications.length === 1)
+  assert.match(app.osNotifications[0].title, /执行完成/)
 })
 
 // ── the agent card: run ids, background start, background progress, steer/stop ───

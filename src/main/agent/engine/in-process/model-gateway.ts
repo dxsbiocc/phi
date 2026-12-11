@@ -419,6 +419,17 @@ export class ModelGatewayManager {
           throw new Error('Cursor credential unavailable')
         }
         return credential.apiKey
+      },
+      onDiagnostic: (diagnostic) => {
+        this.log({
+          level: 'warn',
+          event: 'cursor_gateway_stream_diagnostic',
+          sessionId: owner.result.sessionId,
+          metadata: {
+            generation: owner.result.generation,
+            ...diagnostic
+          }
+        })
       }
     })
   }

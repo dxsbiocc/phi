@@ -139,9 +139,9 @@ export async function resolveNextflowLaunch(
   const hostPath = (context.hostNextflowPath ?? configuredHostNextflow)()
   if (hostPath) return resolveHostLaunch(hostPath, runtimeRoot, context)
   const windows = context.platform ? context.platform === 'win32-x64' : process.platform === 'win32'
-  if (windows && context.profile && context.profile !== 'conda') {
+  if (windows) {
     const guidance = buildNextflowWindowsProfileGuidance({
-      profile: context.profile,
+      profile: context.profile ?? 'conda',
       remoteHosts: listAvailableRemoteHostProfiles()
     })
     return { ok: false, error: formatEnvironmentGuidanceText(guidance), guidance }

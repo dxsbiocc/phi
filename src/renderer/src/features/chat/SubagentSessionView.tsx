@@ -3,6 +3,7 @@ import { useMemo, useState, type FormEvent } from 'react'
 import type { LocalPathKind } from '../../components/MarkdownContent'
 import { agentRunStatusText, isAgentRunGoneError } from '../../lib/agentExecutionControl'
 import { useUiLanguage } from '../../lib/i18n'
+import type { TabViewStateStore } from '../../lib/tabViewState'
 import type { AgentExecutionItem } from '../../types'
 import type { ChatTranscriptSource } from './lib/chatTranscriptSource'
 import ChatView from './ChatView'
@@ -25,6 +26,9 @@ export type SubagentSessionViewProps = {
   settled?: boolean
   cwd?: string
   transcript?: SubagentSessionTranscriptProp
+  scrollResetKey?: string
+  scrollPositionStore?: Map<string, number>
+  tabViewStateStore?: TabViewStateStore
   onOpenLocalPath?: (path: string, pathKind: LocalPathKind) => void
 }
 
@@ -36,6 +40,9 @@ export default function SubagentSessionView({
   settled = false,
   cwd = '',
   transcript,
+  scrollResetKey,
+  scrollPositionStore,
+  tabViewStateStore,
   onOpenLocalPath
 }: SubagentSessionViewProps): React.JSX.Element {
   const language = useUiLanguage()
@@ -111,7 +118,9 @@ export default function SubagentSessionView({
         input={input}
         onInputChange={controlTarget && !pending ? setInput : unchanged}
         inputDisabled={!controlTarget || pending}
-        scrollResetKey={`subagent:${item.agentSessionId ?? ''}:${item.id}`}
+        scrollResetKey={scrollResetKey ?? `subagent:${item.agentSessionId ?? ''}:${item.id}`}
+        scrollPositionStore={scrollPositionStore}
+        tabViewStateStore={tabViewStateStore}
         canSend={Boolean(controlTarget) && !pending}
         isGenerating={isGenerating}
         showStopControl={Boolean(controlTarget) && !input.trim()}
