@@ -42,6 +42,8 @@ test('app settings provide general preference defaults', () => {
       nextActionSuggestionsEnabled: DEFAULT_NEXT_ACTION_SUGGESTIONS_ENABLED,
       showCompatibleAgents: false,
       fileOpenConversationLayout: DEFAULT_FILE_OPEN_CONVERSATION_LAYOUT,
+      appUpdateSource: 'auto',
+      appUpdateCustomMirrorUrl: '',
       modelAvailability: { disabledProviders: [], disabledModels: [] }
     })
   })
@@ -76,6 +78,8 @@ test('app settings update general preferences while preserving unknown fields', 
       nextActionSuggestionsEnabled: false,
       showCompatibleAgents: true,
       fileOpenConversationLayout: 'tab',
+      appUpdateSource: 'auto',
+      appUpdateCustomMirrorUrl: '',
       modelAvailability: { disabledProviders: [], disabledModels: [] }
     })
     assert.deepEqual(raw.custom, { keep: true })

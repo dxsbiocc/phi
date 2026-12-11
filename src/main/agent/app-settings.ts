@@ -17,11 +17,19 @@ import {
 } from '../../shared/themePaletteTypes'
 import {
   DEFAULT_ALLOW_EXTERNAL_FILE_READ,
+  DEFAULT_APP_UPDATE_CUSTOM_MIRROR_URL,
+  DEFAULT_APP_UPDATE_SOURCE,
   DEFAULT_FILE_OPEN_CONVERSATION_LAYOUT,
   DEFAULT_NEXT_ACTION_SUGGESTIONS_ENABLED,
   DEFAULT_PREVENT_SLEEP_DURING_RUNS,
   DEFAULT_SHOW_COMPATIBLE_AGENTS
 } from '../../shared/appSettingsTypes'
+import {
+  isAppUpdateSourceMode,
+  normalizeAppUpdateCustomMirrorUrl,
+  normalizeAppUpdateSourceMode,
+  type AppUpdateSourceMode
+} from '../../shared/appUpdateTypes'
 import { getPhiAgentDir } from './runtime-paths'
 import type { ModelSelection } from './session/session-store'
 
@@ -100,12 +108,33 @@ function appSettingsFromRaw(raw: Record<string, unknown>, agentDir: string): Phi
     ),
     showCompatibleAgents: booleanSetting(raw.showCompatibleAgents, DEFAULT_SHOW_COMPATIBLE_AGENTS),
     fileOpenConversationLayout: fileOpenConversationLayout(raw.fileOpenConversationLayout),
+    appUpdateSource: normalizeAppUpdateSourceMode(raw.appUpdateSource, DEFAULT_APP_UPDATE_SOURCE),
+    appUpdateCustomMirrorUrl:
+      typeof raw.appUpdateCustomMirrorUrl === 'string'
+        ? (normalizeAppUpdateCustomMirrorUrl(raw.appUpdateCustomMirrorUrl) ??
+          DEFAULT_APP_UPDATE_CUSTOM_MIRROR_URL)
+        : DEFAULT_APP_UPDATE_CUSTOM_MIRROR_URL,
     modelAvailability: readModelAvailability(agentDir)
   }
 }
 
 export function readAppSettings(agentDir = getPhiAgentDir()): PhiAppSettings {
   return appSettingsFromRaw(readRawSettings(agentDir, { strict: false }), agentDir)
+}
+
+export function readAppUpdateSourceConfig(agentDir = getPhiAgentDir()): {
+  appUpdateSource: AppUpdateSourceMode
+  appUpdateCustomMirrorUrl: string
+} {
+  const raw = readRawSettings(agentDir, { strict: false })
+  return {
+    appUpdateSource: normalizeAppUpdateSourceMode(raw.appUpdateSource, DEFAULT_APP_UPDATE_SOURCE),
+    appUpdateCustomMirrorUrl:
+      typeof raw.appUpdateCustomMirrorUrl === 'string'
+        ? (normalizeAppUpdateCustomMirrorUrl(raw.appUpdateCustomMirrorUrl) ??
+          DEFAULT_APP_UPDATE_CUSTOM_MIRROR_URL)
+        : DEFAULT_APP_UPDATE_CUSTOM_MIRROR_URL
+  }
 }
 
 /** Startup diagnostics must still work when a separate settings store is unreadable. */
@@ -213,6 +242,24 @@ export function updateAppSettings(patch: unknown, agentDir = getPhiAgentDir()): 
       throw new Error('打开文件时的对话布局设置无效')
     }
     nextRaw.fileOpenConversationLayout = patch.fileOpenConversationLayout
+  }
+
+  if (hasOwnSetting(patch, 'appUpdateSource')) {
+    if (!isAppUpdateSourceMode(patch.appUpdateSource)) {
+      throw new Error('应用更新源设置无效')
+    }
+    nextRaw.appUpdateSource = patch.appUpdateSource
+  }
+
+  if (hasOwnSetting(patch, 'appUpdateCustomMirrorUrl')) {
+    if (typeof patch.appUpdateCustomMirrorUrl !== 'string') {
+      throw new Error('自定义镜像地址必须是字符串')
+    }
+    const normalizedMirror = normalizeAppUpdateCustomMirrorUrl(patch.appUpdateCustomMirrorUrl)
+    if (normalizedMirror === null) {
+      throw new Error('自定义镜像地址必须是有效的 https:// URL 且不能包含凭据、查询参数或锚点')
+    }
+    nextRaw.appUpdateCustomMirrorUrl = normalizedMirror
   }
 
   const settings = appSettingsFromRaw(nextRaw, agentDir)

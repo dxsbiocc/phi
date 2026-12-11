@@ -3,16 +3,27 @@ import {
   Button,
   Chip,
   CircularProgress,
+  FormControl,
+  InputLabel,
   LinearProgress,
+  MenuItem,
+  Select,
   Stack,
+  TextField,
   Typography
 } from '@mui/material'
 import { useEffect, useState } from 'react'
 
-import type {
-  AppUpdateCheck,
-  AppUpdateDownloadState,
-  AppUpdateInstallMode
+import {
+  DEFAULT_APP_UPDATE_CUSTOM_MIRROR_URL,
+  DEFAULT_APP_UPDATE_SOURCE
+} from '../../../../../shared/appSettingsTypes'
+import {
+  normalizeAppUpdateCustomMirrorUrl,
+  type AppUpdateCheck,
+  type AppUpdateDownloadState,
+  type AppUpdateInstallMode,
+  type AppUpdateSourceMode
 } from '../../../../../shared/appUpdateTypes'
 import { errorMessage } from '../../../../../shared/errorCodes'
 import { AppUpdateDialog } from '../../../components/AppUpdateDialog'
@@ -80,9 +91,12 @@ function AppUpdateStageButtons({
 }): React.JSX.Element | null {
   if (!hasDownloadState) {
     if (result?.status !== 'available') return null
+    const canResumeIdle =
+      downloadState.canResume &&
+      (!downloadState.version || downloadState.version === result.latestVersion)
     return (
       <Button size="small" variant="contained" onClick={onOpenDialog}>
-        {settingsUi.download}
+        {canResumeIdle ? appUpdateCopy.continueDownload : settingsUi.download}
       </Button>
     )
   }
@@ -121,7 +135,7 @@ function AppUpdateStageButtons({
     return (
       <>
         <Button size="small" variant="contained" onClick={onRetry}>
-          {appUpdateCopy.retryDownload}
+          {downloadState.canResume ? appUpdateCopy.continueDownload : appUpdateCopy.retryDownload}
         </Button>
         <Button size="small" variant="text" onClick={onOpenDialog}>
           {appUpdateCopy.viewDetails}
@@ -188,6 +202,11 @@ function DownloadingStageSummary({
         aria-label={appUpdateCopy.updateProgressAria}
         sx={{ height: 4, borderRadius: 999, maxWidth: 360 }}
       />
+      {downloadState.retryAttempt && downloadState.maxRetries ? (
+        <Typography variant="caption" color="warning.main">
+          {appUpdateCopy.retryingProgress(downloadState.retryAttempt, downloadState.maxRetries)}
+        </Typography>
+      ) : null}
     </Stack>
   )
 }
@@ -278,10 +297,14 @@ function createCheckErrorResult(previous: AppUpdateCheck | null, error: unknown)
 /** Version and in-app update check, release notes dialog, and verified installer download. */
 export function AppUpdateSection({
   initialResult = null,
-  downloadStateOverride
+  downloadStateOverride,
+  initialUpdateSource = DEFAULT_APP_UPDATE_SOURCE,
+  initialCustomMirrorUrl = DEFAULT_APP_UPDATE_CUSTOM_MIRROR_URL
 }: {
   initialResult?: AppUpdateCheck | null
   downloadStateOverride?: AppUpdateDownloadState
+  initialUpdateSource?: AppUpdateSourceMode
+  initialCustomMirrorUrl?: string
 }): React.JSX.Element {
   useUiLanguage()
   const {
@@ -296,12 +319,75 @@ export function AppUpdateSection({
     () => initialResult ?? getLatestAppUpdateCheck()
   )
   const [dialogOpen, setDialogOpen] = useState(false)
+  const [updateSource, setUpdateSource] = useState<AppUpdateSourceMode>(initialUpdateSource)
+  const [customMirrorInput, setCustomMirrorInput] = useState(initialCustomMirrorUrl)
+  const [customMirrorError, setCustomMirrorError] = useState<string | null>(null)
+  const [savingSource, setSavingSource] = useState(false)
 
   useEffect(() => {
     return subscribeAppUpdateCheck((next) => {
       if (next.status === 'available' || next.status === 'up-to-date') setResult(next)
     })
   }, [])
+
+  useEffect(() => {
+    const api = typeof window === 'undefined' ? undefined : window.api
+    if (typeof api?.getAppSettings !== 'function') return
+    let active = true
+    void api
+      .getAppSettings()
+      .then((settings) => {
+        if (!active) return
+        setUpdateSource(settings.appUpdateSource ?? DEFAULT_APP_UPDATE_SOURCE)
+        setCustomMirrorInput(
+          settings.appUpdateCustomMirrorUrl ?? DEFAULT_APP_UPDATE_CUSTOM_MIRROR_URL
+        )
+      })
+      .catch(() => undefined)
+    return () => {
+      active = false
+    }
+  }, [])
+
+  const handleSourceChange = async (nextSource: AppUpdateSourceMode): Promise<void> => {
+    setUpdateSource(nextSource)
+    setCustomMirrorError(null)
+    const api = typeof window === 'undefined' ? undefined : window.api
+    if (typeof api?.updateAppSettings !== 'function') return
+    setSavingSource(true)
+    try {
+      const saved = await api.updateAppSettings({ appUpdateSource: nextSource })
+      setUpdateSource(saved.appUpdateSource ?? DEFAULT_APP_UPDATE_SOURCE)
+    } catch (error) {
+      setCustomMirrorError(errorMessage(error))
+    } finally {
+      setSavingSource(false)
+    }
+  }
+
+  const handleSaveCustomMirror = async (): Promise<void> => {
+    const normalized = normalizeAppUpdateCustomMirrorUrl(customMirrorInput)
+    if (normalized === null) {
+      setCustomMirrorError(appUpdateCopy.customMirrorUrlInvalid)
+      return
+    }
+    setCustomMirrorError(null)
+    const api = typeof window === 'undefined' ? undefined : window.api
+    if (typeof api?.updateAppSettings !== 'function') return
+    setSavingSource(true)
+    try {
+      const saved = await api.updateAppSettings({
+        appUpdateSource: 'custom',
+        appUpdateCustomMirrorUrl: normalized
+      })
+      setUpdateSource(saved.appUpdateSource ?? DEFAULT_APP_UPDATE_SOURCE)
+      setCustomMirrorInput(saved.appUpdateCustomMirrorUrl ?? DEFAULT_APP_UPDATE_CUSTOM_MIRROR_URL)
+    } catch (error) {
+      setCustomMirrorError(errorMessage(error))
+    } finally {
+      setSavingSource(false)
+    }
+  }
 
   const check = async (): Promise<void> => {
     setChecking(true)
@@ -348,6 +434,49 @@ export function AppUpdateSection({
         downloadState={downloadState}
         result={result}
       />
+      <Stack spacing={1} sx={{ mt: 1.5, maxWidth: 420 }} data-phi-app-update-source-config>
+        <FormControl size="small" fullWidth disabled={savingSource}>
+          <InputLabel id="app-update-source-label">{appUpdateCopy.updateSourceLabel}</InputLabel>
+          <Select
+            labelId="app-update-source-label"
+            label={appUpdateCopy.updateSourceLabel}
+            value={updateSource}
+            onChange={(event) => void handleSourceChange(event.target.value as AppUpdateSourceMode)}
+          >
+            <MenuItem value="auto">{appUpdateCopy.updateSourceAuto}</MenuItem>
+            <MenuItem value="official-mirror">{appUpdateCopy.updateSourceOfficialMirror}</MenuItem>
+            <MenuItem value="github">{appUpdateCopy.updateSourceGithub}</MenuItem>
+            <MenuItem value="custom">{appUpdateCopy.updateSourceCustom}</MenuItem>
+          </Select>
+        </FormControl>
+        {updateSource === 'custom' ? (
+          <Stack direction="row" spacing={1} sx={{ alignItems: 'flex-start' }}>
+            <TextField
+              size="small"
+              fullWidth
+              disabled={savingSource}
+              label={appUpdateCopy.customMirrorUrlLabel}
+              placeholder={appUpdateCopy.customMirrorUrlPlaceholder}
+              value={customMirrorInput}
+              error={Boolean(customMirrorError)}
+              helperText={customMirrorError ?? appUpdateCopy.customMirrorUrlHint}
+              onChange={(event) => {
+                setCustomMirrorInput(event.target.value)
+                if (customMirrorError) setCustomMirrorError(null)
+              }}
+            />
+            <Button
+              size="small"
+              variant="outlined"
+              disabled={savingSource}
+              onClick={() => void handleSaveCustomMirror()}
+              sx={{ mt: 0.5, flexShrink: 0 }}
+            >
+              {appUpdateCopy.saveMirror}
+            </Button>
+          </Stack>
+        ) : null}
+      </Stack>
       <AppUpdateDialog
         open={dialogOpen}
         update={resolveAppUpdateDialogData(result, downloadState)}

@@ -4,8 +4,12 @@ import type { BrowserWindow, IpcMain } from 'electron'
 
 import { IPC } from '../../shared/ipcChannels'
 import type { UiLanguage } from '../../shared/uiLanguage'
-import { readAppUiLanguage } from '../agent/app-settings'
-import { RELEASES_PAGE_URL, RELEASES_REPOSITORY } from '../app-update-check'
+import { readAppUiLanguage, readAppUpdateSourceConfig } from '../agent/app-settings'
+import {
+  isTrustedReleasesPageUrl,
+  OFFICIAL_MIRROR_BASE_URL,
+  RELEASES_PAGE_URL
+} from '../app-update-check'
 import { createAppUpdateManager } from '../app-updater'
 import { resolveWritableMacAppBundlePath } from '../app-updater-macos'
 import { browserPolicyContext, externalBrowserUrl } from '../browser/browser-policy'
@@ -54,13 +58,19 @@ export function registerAppIpc(options: AppIpcOptions): void {
       ? resolveWritableMacAppBundlePath(process.execPath, { isPackaged: true })
       : undefined
 
+  const primaryFetch = desktopFetch()
   const updater = createAppUpdateManager({
     updatesDir: options.updatesDir ?? path.resolve('.phi-updates'),
     getVersion,
     getUiLanguage,
+    getUpdateSourceConfig: () => readAppUpdateSourceConfig(),
+    officialMirrorBaseUrl:
+      process.env.PHI_APP_UPDATE_MIRROR_URL?.trim() || OFFICIAL_MIRROR_BASE_URL,
     macAppBundlePath,
     // Chromium networking, so the system proxy applies to checks and downloads too.
-    fetchImpl: desktopFetch(),
+    fetchImpl: primaryFetch,
+    // Fallback to Node fetch (HTTP/1.1) if Chromium HTTP/2 stream resets via proxy.
+    fallbackFetchImpl: primaryFetch === globalThis.fetch ? undefined : globalThis.fetch,
     openPath,
     quitApp,
     onWillQuit,
@@ -78,12 +88,9 @@ export function registerAppIpc(options: AppIpcOptions): void {
   ipcMain.handle(IPC.app.cancelUpdateDownload, async () => updater.cancelDownload())
   ipcMain.handle(IPC.app.installUpdate, async () => updater.install())
   ipcMain.handle(IPC.app.openReleasesPage, async (_, url: unknown) => {
-    // Only Phi's own release pages; anything else falls back to the latest release.
+    // Only Phi's own release or official download pages; anything else falls back to the latest release.
     const target =
-      typeof url === 'string' &&
-      url.startsWith(`https://github.com/${RELEASES_REPOSITORY}/releases/`)
-        ? url
-        : RELEASES_PAGE_URL
+      typeof url === 'string' && isTrustedReleasesPageUrl(url) ? url : RELEASES_PAGE_URL
     await openExternal(target)
   })
   ipcMain.handle(IPC.app.openWebUrl, async (_, input: unknown) => {
