@@ -124,18 +124,14 @@ hash, artifact references, resolved packages and installer version when availabl
 
 `currentPlatform(platform, arch)` joins `platform` and `arch` (defaulting to `process.platform` and `process.arch`) and returns that id when it is in the table. Any other pair throws `unsupported platform: <platform>-<arch>`.
 
-`win32-x64` is a runtime platform. Official `phi-jupyter`, `phi-python`, and
-`phi-r` ship native `locks/win32-x64.txt`. The native Python environment omits
-`coreutils` on Windows. On Windows, build `phi:python-wsl@1` in Settings →
-Environment to select the Python (WSL2) Notebook kernel using the `linux-x64`
-lock.
+`win32-x64` is a native runtime platform (mapped to `win-x64` in `phi-r` locks and unavailable records). WSL2 is no longer a supported fallback path for Windows environments:
 
-`phi-nextflow` uses its `linux-x64` lock through WSL2 on Windows. Phi records
-the selected distribution when first preparing the WSL runtime. The Linux
-prefixes and archives are built inside that distribution.
-Skill and plugin validation require locks for `darwin-arm64`, `darwin-x64`, and
-`linux-x64`. On Windows, a Conda environment with neither a native nor a Linux
-lock appears as unavailable.
+- Python environments use the bundled `uv` backend across all four platforms (`uv.lock`, `--require-hashes --only-binary :all:`), with managed standalone Python runtimes and no Conda lock requirement.
+- R environments on `win32-x64` and `darwin-*` use the `phi-r` backend (`r.lock.json`, shared portable R runtime + shared read-only package store + isolated per-environment `libPath`); `linux-x64` continues to use the Conda backend.
+- Nextflow wrappers (`phi-nextflow` and nf-core wrappers) are disabled on `win32-x64` and are not registered as tools on Windows.
+- Environments unavailable on a platform declare `<platform>.unavailable.json` (with `reason` and `alternative`) instead of falling back to WSL2.
+- The logical built-in base environment consolidates common Python (`venv/`, including scientific stack, `ipykernel`/`nbformat`/`nbclient`, and office document libraries) and R (`lib/`, materialized on demand) under `phi:base@1`.
+- `runtimeEngine` in `env.json` supports `'micromamba' | 'native' | 'uv' | 'phi-r'`.
 
 ## Names and references
 

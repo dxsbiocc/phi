@@ -130,7 +130,7 @@ Goal: give Phi its own managed runtime so skills, specialist agents, notebooks, 
 Foundation (confirmed 2026-09-29): [phi-runtime-foundation.md](../design/phi-runtime-foundation.md). Decisions: [content-distribution.md](../decisions/content-distribution.md). (Historical distribution design and step-by-step plan archived in Git history.)
 
 - Step 0 — preparation: clean `resources/` leftovers and block new ones; delete the `create-database-connector` skill; commit `scripts/eval/`; dependency inventory for all script content.
-- Step 1 — runtime and environment model: bundled micromamba isolated from the user's conda; `~/.phi/runtime`; environments built from explicit locks, read-only, reference-counted.
+- Step 1 — runtime and environment model: bundled `uv` for Python across all 4 platforms, built-in `phi-r` (shared portable R runtime + read-only store + isolated `libPath`) for R on Windows/macOS, and on-demand `micromamba` (`dl.omicsagent.cn` primary + `micro.mamba.pm` fallback, never downloaded on Windows) for Linux R and POSIX Nextflow wrappers; `~/.phi/runtime`; environments built from explicit locks, read-only, reference-counted.
 - Step 2 — execution primitive: `runInEnvironment` with sanitised variables; isolation tests locally and in CI gate everything after.
 - Step 3 — skills in environments: `skill_run`, declared script tools, `phi-python`, all script skills migrated.
 - Step 4 — agents bound to environments: bash injection for specialist sessions; visualization rewritten as the `scripts/viz.py` CLI with declared script tools (tool names unchanged) running in the shared `phi-r` environment, and removed from the engine; `env_request` for extra packages. Includes the omp delegation spike.
@@ -138,7 +138,7 @@ Foundation (confirmed 2026-09-29): [phi-runtime-foundation.md](../design/phi-run
 - The main agent's bash keeps using the host environment.
 - Plugins (step 6), content distribution (step 7), and remote / HPC runtime (step 8) follow after the beta, except the local skill catalog and enablement, which may land in the beta if time allows.
 - Status (2026-10-23): SSH projects now use the remote OMP RPC runtime exclusively; the rollback flag and desktop-side remote agent tools are removed. Legacy SSH sessions remain readable but cannot continue. First-use asset delivery remains release-verification work and does not change the internal beta's local workbench scope.
-- Windows x64 acceptance: install the NSIS preview on a clean Windows account and verify local chat and restart without system Bun, Conda, or WSL. The native CI smoke builds the official Python and Jupyter locks and runs a Notebook cell. Verify the separate WSL2 routes with a Linux distribution for R, Python packages such as `pysam`, and a Conda-profile Nextflow job.
+- Windows x64 acceptance (zero-WSL2 native path): install the NSIS preview on a clean Windows account (no system Python, R, Rtools, Conda, or WSL2) and verify local chat, `uv`-backed Python environments, `phi-r`-backed R environments, and Notebook execution with top-bar progress and completion toast. Nextflow wrappers are hidden/disabled on Windows with remote Linux/HPC guidance. **Cutover gate**: when `ensure.ts` switches to `backend-dispatch.ts`, remove the legacy `win32-x64 -> linux-x64 (wsl2)` fallback in `resolveManagedLockPlatform` (`src/main/agent/envs/platform.ts`) and assert missing-platform locks resolve to `unavailable`.
 
 ## P1: Scientific Trust (completion, accuracy, reproducibility)
 
