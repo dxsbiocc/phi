@@ -42,7 +42,8 @@ export function buildBwrapArgs(
   const args: string[] = ['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc']
 
   for (const root of policy.writableRoots) {
-    if (classifyPath(root) === 'dir') {
+    const kind = classifyPath(root)
+    if (kind === 'dir' || kind === 'file') {
       args.push('--bind', root, root)
     }
   }

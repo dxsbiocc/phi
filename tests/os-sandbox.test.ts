@@ -467,6 +467,20 @@ describe('Phase 4 one-shot scoped override and bypass', () => {
       await fakeBash.execute('call-normal', { command: 'echo twice' })
       assert.equal(seen[0]?.includes('/usr/bin/sandbox-exec'), false)
       assert.ok(seen[1]?.includes('/usr/bin/sandbox-exec'))
+
+      // 5. Linux bwrap also supports one-shot scoped extraWritableRoots (both dir and existing file) and bypass
+      const exportFile = join(tmp, 'existing-report.tsv')
+      writeFileSync(exportFile, 'col\n1\n')
+      const bwrapRuntime = createOsSandboxRuntime(
+        { cwd: projectDir, sharedRoots: [sharedRef] },
+        { probeOverride: { backend: 'bwrap', available: true } }
+      )
+      const bwrapScoped = bwrapRuntime.wrapBashCommand('echo ok', {
+        extraWritableRoots: [exportDir, exportFile]
+      })!
+      assert.ok(bwrapScoped.command.includes(exportDir))
+      assert.ok(bwrapScoped.command.includes(exportFile))
+      assert.equal(bwrapRuntime.wrapBashCommand('echo ok', { bypass: true }), undefined)
     } finally {
       rmSync(tmp, { recursive: true, force: true })
     }
