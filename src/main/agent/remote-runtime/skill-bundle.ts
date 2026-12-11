@@ -96,7 +96,15 @@ export function validateRemoteSkillBundleFiles(
       !file.relativePath ||
       posix.isAbsolute(file.relativePath) ||
       file.relativePath.includes('\\') ||
-      parts.some((part) => !part || part === '.' || part === '..' || part.includes('\0'))
+      parts.some(
+        (part) =>
+          !part ||
+          part === '.' ||
+          part === '..' ||
+          part.includes('\0') ||
+          part.includes('\n') ||
+          part.includes('\r')
+      )
     ) {
       throw new Error(`Invalid Skill resource path: ${file.relativePath}`)
     }
@@ -167,7 +175,14 @@ function remoteRelative(root: string, path: string): string {
   if (
     !value ||
     parts.includes('..') ||
-    parts.some((part) => !part || part.includes('\0') || part.includes('\\'))
+    parts.some(
+      (part) =>
+        !part ||
+        part.includes('\0') ||
+        part.includes('\\') ||
+        part.includes('\n') ||
+        part.includes('\r')
+    )
   ) {
     throw new Error('Invalid Skill resource path')
   }

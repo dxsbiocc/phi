@@ -221,6 +221,46 @@ test('remote skill bundle tar.gz transport handles >100-byte PAX paths and reuse
   }
 })
 
+test('remote skill bundle rejects newline/CR in resource paths and supports spaces + UTF-8 PAX paths', async () => {
+  const fixture = createRemoteRuntimeFixture()
+  try {
+    const payload = Buffer.from('svg-content')
+    const hash = createHash('sha256').update(payload).digest('hex')
+    await assert.rejects(
+      prepareRemoteSkillBundleFiles(
+        [{ relativePath: 'scripts/bad\nname.py', content: payload, contentHash: hash, executable: false }],
+        fixture.workspace
+      ),
+      /Invalid Skill resource path/u
+    )
+
+    const utf8SpacedPath = 'assets/图表 template 1.svg'
+    const first = await prepareRemoteSkillBundleFiles(
+      [{ relativePath: utf8SpacedPath, content: payload, contentHash: hash, executable: false }],
+      fixture.workspace
+    )
+    assert.equal(
+      readFileSync(join(fixture.runtimeRoot, first.relativeDir, utf8SpacedPath), 'utf8'),
+      'svg-content'
+    )
+
+    let execCount = 0
+    const origExec = fixture.workspace.execWithInput
+    fixture.workspace.execWithInput = async (...args) => {
+      execCount += 1
+      return origExec(...args)
+    }
+    const second = await prepareRemoteSkillBundleFiles(
+      [{ relativePath: utf8SpacedPath, content: payload, contentHash: hash, executable: false }],
+      fixture.workspace
+    )
+    assert.equal(second.hash, first.hash)
+    assert.equal(execCount, 1)
+  } finally {
+    fixture.cleanup()
+  }
+})
+
 test('validateRemoteSkillBundleFiles reports exact count, MiB, and path when exceeding limits', () => {
   const payload = Buffer.from('x')
   const hash = createHash('sha256').update(payload).digest('hex')
