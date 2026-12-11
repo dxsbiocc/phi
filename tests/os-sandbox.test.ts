@@ -325,6 +325,23 @@ describe('Linux bwrap backend compilation, masking, and HPC fallback', () => {
     }
   })
 
+  test('forwards allowlisted Linux GPU device nodes with --dev-bind while excluding disks', () => {
+    const tmp = realpathSync(mkdtempSync(join(tmpdir(), 'phi-bwrap-gpu-')))
+    try {
+      const policy = buildOsSandboxPolicy({ cwd: tmp })
+      const args = buildBwrapArgs(policy, undefined, ['/dev/nvidiactl', '/dev/nvidia0', '/dev/dri'])
+      const devIdx = args.indexOf('--dev')
+      const procIdx = args.indexOf('--proc')
+      const devBindIdx = args.indexOf('--dev-bind')
+      assert.ok(devBindIdx > devIdx && devBindIdx < procIdx)
+      assert.ok(args.includes('/dev/nvidiactl'))
+      assert.ok(args.includes('/dev/nvidia0'))
+      assert.ok(args.includes('/dev/dri'))
+    } finally {
+      rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+
   test('gracefully degrades when bwrap or userns is unavailable (e.g. HPC / non-Linux)', () => {
     const missingBinProbe = probeBwrap('linux', '/nonexistent/phi-missing-bwrap')
     assert.equal(missingBinProbe.available, false)

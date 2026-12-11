@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process'
-import { statSync } from 'node:fs'
+import { readdirSync, statSync } from 'node:fs'
+import { join } from 'node:path'
 
 import { posixShellQuote } from '../process-ownership-headers'
 import { buildScientificCacheRedirectPrelude } from './seatbelt'
@@ -7,9 +8,27 @@ import type { OsSandboxPolicy, OsSandboxProbeResult, WrappedSandboxCommand } fro
 
 export const LINUX_BWRAP_BIN = 'bwrap'
 
+const GPU_DEVICE_NAME_RE = /^(?:nvidia(?:\d+|ctl|-uvm|-uvm-tools|-modeset|-caps)|dri|kfd)$/
+
 export type BwrapPathKind = 'dir' | 'file' | 'missing'
 
 export type BwrapPathClassifier = (target: string) => BwrapPathKind
+
+/**
+ * Discovers Linux GPU/accelerator device nodes (NVIDIA CUDA, AMD ROCm, DRI)
+ * so scientific workloads (`nvidia-smi`, PyTorch, AlphaFold, scVI) keep GPU
+ * access inside `bwrap --dev /dev` without ever exposing disk or memory devices.
+ */
+export function collectLinuxGpuDevicePaths(devDir = '/dev'): string[] {
+  try {
+    return readdirSync(devDir)
+      .filter((name) => GPU_DEVICE_NAME_RE.test(name))
+      .sort()
+      .map((name) => join(devDir, name))
+  } catch {
+    return []
+  }
+}
 
 export function defaultBwrapPathClassifier(target: string): BwrapPathKind {
   try {
@@ -37,9 +56,18 @@ export function defaultBwrapPathClassifier(target: string): BwrapPathKind {
  */
 export function buildBwrapArgs(
   policy: OsSandboxPolicy,
-  classifyPath: BwrapPathClassifier = defaultBwrapPathClassifier
+  classifyPath: BwrapPathClassifier = defaultBwrapPathClassifier,
+  gpuDevicePaths: readonly string[] = process.platform === 'linux'
+    ? collectLinuxGpuDevicePaths()
+    : []
 ): string[] {
-  const args: string[] = ['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc']
+  const args: string[] = ['--ro-bind', '/', '/', '--dev', '/dev']
+
+  for (const devPath of gpuDevicePaths) {
+    args.push('--dev-bind', devPath, devPath)
+  }
+
+  args.push('--proc', '/proc')
 
   for (const root of policy.writableRoots) {
     const kind = classifyPath(root)
