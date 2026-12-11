@@ -707,6 +707,10 @@ test('Linux afterPack rejects a missing or non-executable x64 Bun and leaked unp
     writeFileSync(bunPath, '#!/bin/sh\n')
     await assert.rejects(() => afterPack(context), /not executable.*linux-x64/u)
     chmodSync(bunPath, 0o755)
+    await assert.rejects(() => afterPack(context), /missing bundled uv.*linux-x64/u)
+    const uvPath = path.join(root, 'runtime', 'uv', 'linux-x64', 'uv')
+    mkdirSync(path.dirname(uvPath), { recursive: true })
+    writeFileSync(uvPath, '#!/bin/sh\n', { mode: 0o755 })
     mkdirSync(path.join(root, 'app.asar.unpacked', 'resources', 'skills'), { recursive: true })
     await assert.doesNotReject(() => afterPack(context))
     mkdirSync(path.join(root, 'app.asar.unpacked', 'node_modules', '@oh-my-pi'), {

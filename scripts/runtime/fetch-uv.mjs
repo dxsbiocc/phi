@@ -165,7 +165,10 @@ function fetchPlatform(manifest, platformId) {
   }
 
   mkdirSync(targetDir, { recursive: true })
-  const stagingDir = path.join(targetDir, `.staging-${Date.now()}-${randomBytes(4).toString('hex')}`)
+  const stagingDir = path.join(
+    targetDir,
+    `.staging-${Date.now()}-${randomBytes(4).toString('hex')}`
+  )
   const ext = release.url.endsWith('.zip') ? '.zip' : '.tar.gz'
   const archivePath = path.join(stagingDir, `uv-${platformId}${ext}`)
   const unpackDir = path.join(stagingDir, 'unpacked')

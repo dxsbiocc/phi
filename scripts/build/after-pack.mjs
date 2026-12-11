@@ -193,7 +193,9 @@ export async function afterPack(context) {
   ) {
     const arch = archName(context.arch)
     if (!arch) throw new Error(`afterPack: unsupported architecture ${context.arch}`)
-    assertBundledBun(resourcesDir, `${context.electronPlatformName}-${arch}`)
+    const platformId = `${context.electronPlatformName}-${arch}`
+    assertBundledBun(resourcesDir, platformId)
+    assertBundledUv(resourcesDir, platformId)
   }
   const unpackedRoot = path.join(resourcesDir, 'app.asar.unpacked')
   assertNoExcludedLocalModelPackages(unpackedRoot)
