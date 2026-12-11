@@ -5,6 +5,7 @@ import {
   parseMcpToolName,
   type CapabilityMcpToolSummary
 } from '../phi-extension/lib/capabilities-block'
+import type { CapabilityDiagnosticsCollector } from '../phi-extension/lib/capability-diagnostics'
 import { isRecord } from './common'
 
 export interface CapabilityActivationResult {
@@ -21,6 +22,33 @@ export interface SyncMcpResult {
   deferred: string[]
   skipped: string[]
   deferredDueToCap?: string[]
+}
+
+export interface CapabilityActivationControllerOptions {
+  /** Maximum MCP tool count exposed directly as top-level native tools without activation. */
+  threshold?: number
+  /** Soft cap on active top-level native MCP tools enforced on bulk/auto promotions. */
+  maxActiveNativeMcp?: number
+  /** Registers desktop/extension PhiTools (already marked `essential`) into the live session. */
+  registerDesktopTools?: (tools: readonly PhiTool[], signal?: AbortSignal) => Promise<string[]>
+  /** Retires desktop MCP tools that disappeared from the connected catalog. */
+  retireDesktopTools?: (names: readonly string[], signal?: AbortSignal) => Promise<void>
+  /** Replaces the active leased MCP tools in OMP's session registry. */
+  refreshLeasedMcpTools?: (tools: CustomTool[], signal?: AbortSignal) => Promise<void>
+  /** Optional on-demand connector invoked by `activate()` for configured but not-yet-connected MCP servers. */
+  connectMcpServers?: (
+    servers: readonly string[],
+    signal?: AbortSignal
+  ) => Promise<{
+    leasedTools?: readonly CustomTool[]
+    errors?: Record<string, string>
+  }>
+  /** Optional callback invoked whenever the active/available MCP catalog changes. */
+  onStateChanged?: () => void
+  /** Optional predicate indicating whether Plan Mode is currently active (suppresses live MCP tool pushes). */
+  isPlanModeActive?: () => boolean
+  /** Optional non-blocking diagnostics collector for capability mutation telemetry. */
+  diagnostics?: CapabilityDiagnosticsCollector
 }
 
 /**
@@ -209,6 +237,30 @@ export function resolveRequestedMcpToolNames(
   }
 }
 
+function formatActivationDetails(
+  result: CapabilityActivationResult,
+  maxActiveNativeMcp: number
+): CapabilityActivationResult & { note?: string } {
+  const notes: string[] = []
+  if (result.deferredDueToCap && result.deferredDueToCap.length > 0) {
+    notes.push(
+      `Active native MCP tool cap (${maxActiveNativeMcp}) reached; ${result.deferredDueToCap.length} tool(s) remain deferred. Call \`${CAPABILITY_ACTIVATE_TOOL_NAME}\` with explicit \`tools: [...]\` names to activate only the specific tools you need.`
+    )
+  }
+  if (result.connectErrors && Object.keys(result.connectErrors).length > 0) {
+    notes.push(
+      'On-demand connection failed for the server(s) in `connectErrors`. Do not read `~/.phi/` MCP config files or call MCP endpoints manually via `bash`/`curl`; report the failure and ask the user to check Connector settings or authentication.'
+    )
+  }
+  return notes.length > 0 ? { ...result, note: notes.join(' ') } : result
+}
+
+function stringArrayParam(value: unknown): string[] | undefined {
+  return Array.isArray(value)
+    ? value.filter((item): item is string => typeof item === 'string')
+    : undefined
+}
+
 export function buildCapabilityActivateTool(params: {
   maxActiveNativeMcp: number
   activate: (
@@ -248,13 +300,9 @@ export function buildCapabilityActivateTool(params: {
         return { content: [{ type: 'text', text: '操作已取消' }], isError: true }
       }
       const input = isRecord(rawParams) ? rawParams : {}
-      const tools = Array.isArray(input.tools)
-        ? input.tools.filter((item): item is string => typeof item === 'string')
-        : undefined
-      const servers = Array.isArray(input.servers)
-        ? input.servers.filter((item): item is string => typeof item === 'string')
-        : undefined
-      if ((!tools || tools.length === 0) && (!servers || servers.length === 0)) {
+      const tools = stringArrayParam(input.tools)
+      const servers = stringArrayParam(input.servers)
+      if (!tools?.length && !servers?.length) {
         return {
           content: [
             {
@@ -266,23 +314,11 @@ export function buildCapabilityActivateTool(params: {
         }
       }
       try {
-        const result = await activate({ tools, servers }, signal)
-        const notes: string[] = []
-        if (result.deferredDueToCap && result.deferredDueToCap.length > 0) {
-          notes.push(
-            `Active native MCP tool cap (${maxActiveNativeMcp}) reached; ${result.deferredDueToCap.length} tool(s) remain deferred. Call \`${CAPABILITY_ACTIVATE_TOOL_NAME}\` with explicit \`tools: [...]\` names to activate only the specific tools you need.`
-          )
-        }
-        if (result.connectErrors && Object.keys(result.connectErrors).length > 0) {
-          notes.push(
-            'On-demand connection failed for the server(s) in `connectErrors`. Do not read `~/.phi/` MCP config files or call MCP endpoints manually via `bash`/`curl`; report the failure and ask the user to check Connector settings or authentication.'
-          )
-        }
-        const details = notes.length > 0 ? { ...result, note: notes.join(' ') } : result
-        return {
-          content: [{ type: 'text', text: JSON.stringify(details) }],
-          details
-        }
+        const details = formatActivationDetails(
+          await activate({ tools, servers }, signal),
+          maxActiveNativeMcp
+        )
+        return { content: [{ type: 'text', text: JSON.stringify(details) }], details }
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
         return { content: [{ type: 'text', text: message }], isError: true }
@@ -408,7 +444,9 @@ export function hasLeasedOrUnavailableChanged(
     if (prev.leasedTools.get(name) !== tool) return true
   }
   if (next.unavailableMcpServers.length !== prev.unavailableMcpServers.length) return true
-  if (next.unavailableMcpServers.some((name, index) => name !== prev.unavailableMcpServers[index])) {
+  if (
+    next.unavailableMcpServers.some((name, index) => name !== prev.unavailableMcpServers[index])
+  ) {
     return true
   }
   if (next.activeNames && prev.activeNames) {
@@ -431,5 +469,72 @@ export function pruneDisconnectedNames(
   }
   for (const name of [...pinnedActiveNames]) {
     if (!desktopTools.has(name) && !leasedTools.has(name)) pinnedActiveNames.delete(name)
+  }
+}
+
+export function buildSyncMcpResult(
+  desktopTools: ReadonlyMap<string, PhiTool>,
+  leasedTools: ReadonlyMap<string, CustomTool>,
+  activeNames: ReadonlySet<string>,
+  skipped: string[] = [],
+  deferredDueToCap: string[] = []
+): SyncMcpResult {
+  const available = [...new Set([...desktopTools.keys(), ...leasedTools.keys()])].sort(
+    stableCompare
+  )
+  return {
+    total: available.length,
+    active: available.filter((name) => activeNames.has(name)),
+    deferred: available.filter((name) => !activeNames.has(name)),
+    skipped,
+    ...(deferredDueToCap.length > 0 ? { deferredDueToCap } : {})
+  }
+}
+
+export function selectMcpActivationCandidates(
+  state: { activeNames: Set<string>; pinnedActiveNames: Set<string>; maxActiveNativeMcp: number },
+  explicitMatched: readonly string[],
+  serverMatched: readonly string[],
+  enforceCapForTools: boolean
+): { alreadyActive: string[]; newlyActivated: string[]; deferredDueToCap: string[] } {
+  const promoteCapped = (
+    candidates: readonly string[]
+  ): { promoted: string[]; deferredDueToCap: string[] } => {
+    const pending = [...new Set(candidates)]
+      .filter((name) => !state.activeNames.has(name))
+      .sort(stableCompare)
+    const quota = Math.max(0, state.maxActiveNativeMcp - state.activeNames.size)
+    const promoted = pending.slice(0, quota)
+    for (const name of promoted) {
+      state.pinnedActiveNames.add(name)
+      state.activeNames.add(name)
+    }
+    return { promoted, deferredDueToCap: pending.slice(quota) }
+  }
+  const partition = (names: readonly string[]): { alreadyActive: string[]; pending: string[] } => ({
+    alreadyActive: names.filter((name) => state.activeNames.has(name)),
+    pending: names.filter((name) => !state.activeNames.has(name))
+  })
+  if (enforceCapForTools) {
+    const all = [...new Set([...explicitMatched, ...serverMatched])].sort(stableCompare)
+    const { alreadyActive, pending } = partition(all)
+    const capped = promoteCapped(pending)
+    return {
+      alreadyActive: alreadyActive.sort(stableCompare),
+      newlyActivated: capped.promoted,
+      deferredDueToCap: capped.deferredDueToCap
+    }
+  }
+  const explicit = partition(explicitMatched)
+  for (const name of explicit.pending) {
+    state.pinnedActiveNames.add(name)
+    state.activeNames.add(name)
+  }
+  const server = partition(serverMatched)
+  const capped = promoteCapped(server.pending)
+  return {
+    alreadyActive: [...explicit.alreadyActive, ...server.alreadyActive].sort(stableCompare),
+    newlyActivated: [...explicit.pending, ...capped.promoted],
+    deferredDueToCap: capped.deferredDueToCap
   }
 }

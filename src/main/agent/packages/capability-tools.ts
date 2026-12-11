@@ -240,6 +240,102 @@ function normalizeMcpServerKey(value: string): string {
     .replace(/^_+|_+$/g, '')
 }
 
+function matchMcpSummariesForServer(
+  summaries: readonly CapabilityMcpRuntimeSummary[],
+  serverId: string,
+  serverKey: string
+): CapabilityMcpRuntimeSummary[] {
+  return summaries.filter((item) => {
+    const itemServer = item.server?.trim() ?? ''
+    if (itemServer) {
+      return (
+        itemServer === serverId ||
+        (serverKey.length > 0 && normalizeMcpServerKey(itemServer) === serverKey)
+      )
+    }
+    return (
+      item.name.startsWith(`mcp__${serverId}__`) ||
+      (serverKey.length > 0 && item.name.startsWith(`mcp__${serverKey}__`))
+    )
+  })
+}
+
+function isReadyMcpCandidate(
+  candidate: unknown
+): candidate is Record<string, unknown> & { id: string } {
+  return (
+    isRecord(candidate) &&
+    candidate.type === 'mcp' &&
+    candidate.installed === true &&
+    candidate.enabled === true &&
+    typeof candidate.id === 'string' &&
+    candidate.id.trim().length > 0 &&
+    (candidate.nextAction === undefined || candidate.nextAction === 'ready')
+  )
+}
+
+function enrichSingleMcpCandidate(
+  candidate: unknown,
+  runtime: {
+    summaries: readonly CapabilityMcpRuntimeSummary[]
+    unavailableServers: readonly string[]
+  }
+): { value: unknown; changed: boolean } {
+  if (!isReadyMcpCandidate(candidate)) {
+    return { value: candidate, changed: false }
+  }
+  const serverId = candidate.id.trim()
+  const serverKey = normalizeMcpServerKey(serverId)
+  const matched = matchMcpSummariesForServer(runtime.summaries, serverId, serverKey)
+  const activeTools = matched.filter((item) => item.active).map((item) => item.name)
+  const deferredTools = matched.filter((item) => !item.active).map((item) => item.name)
+  if (activeTools.length > 0 && deferredTools.length === 0) {
+    return {
+      changed: true,
+      value: {
+        ...candidate,
+        runtimeStatus: 'active',
+        activeTools,
+        invokeHint: {
+          tool: activeTools[0],
+          nextStep: `These MCP tools are already active in this session; call them directly: ${activeTools.join(', ')}.`
+        }
+      }
+    }
+  }
+  if (deferredTools.length > 0) {
+    const nextStep =
+      activeTools.length > 0
+        ? `Active tools can be called directly (${activeTools.join(', ')}); call \`capability_activate({ servers: [${JSON.stringify(serverId)}] })\` to expose the remaining deferred tools.`
+        : `Call \`capability_activate({ servers: [${JSON.stringify(serverId)}] })\` first to expose its tools as top-level native tools, then call them directly.`
+    return {
+      changed: true,
+      value: {
+        ...candidate,
+        runtimeStatus: activeTools.length > 0 ? 'partial' : 'deferred',
+        ...(activeTools.length > 0 ? { activeTools } : {}),
+        deferredTools,
+        invokeHint: { tool: 'capability_activate', server: serverId, nextStep }
+      }
+    }
+  }
+  const isUnavailable = runtime.unavailableServers.some(
+    (name) =>
+      name === serverId || (serverKey.length > 0 && normalizeMcpServerKey(name) === serverKey)
+  )
+  const nextStep = isUnavailable
+    ? `This MCP server was unavailable at session startup. Call \`capability_activate({ servers: [${JSON.stringify(serverId)}] })\` to retry connecting and expose its tools on demand (do not read \`~/.phi/\` configs or call it via \`bash\`).`
+    : `This MCP server is installed but not yet connected in this session. Call \`capability_activate({ servers: [${JSON.stringify(serverId)}] })\` to connect and expose its tools on demand (do not read \`~/.phi/\` configs or call it via \`bash\`).`
+  return {
+    changed: true,
+    value: {
+      ...candidate,
+      runtimeStatus: 'disconnected',
+      invokeHint: { tool: 'capability_activate', server: serverId, nextStep }
+    }
+  }
+}
+
 function enrichMcpSearchCandidates(
   result: unknown,
   runtime: {
@@ -250,79 +346,9 @@ function enrichMcpSearchCandidates(
   if (!isRecord(result) || !Array.isArray(result.candidates)) return result
   let changed = false
   const candidates = result.candidates.map((candidate) => {
-    if (
-      !isRecord(candidate) ||
-      candidate.type !== 'mcp' ||
-      candidate.installed !== true ||
-      candidate.enabled !== true ||
-      typeof candidate.id !== 'string' ||
-      !candidate.id.trim()
-    ) {
-      return candidate
-    }
-    if (candidate.nextAction !== undefined && candidate.nextAction !== 'ready') {
-      return candidate
-    }
-    const serverId = candidate.id.trim()
-    const serverKey = normalizeMcpServerKey(serverId)
-    const matched = runtime.summaries.filter((item) => {
-      const itemServer = item.server?.trim() ?? ''
-      if (itemServer) {
-        return (
-          itemServer === serverId ||
-          (serverKey.length > 0 && normalizeMcpServerKey(itemServer) === serverKey)
-        )
-      }
-      return (
-        item.name.startsWith(`mcp__${serverId}__`) ||
-        (serverKey.length > 0 && item.name.startsWith(`mcp__${serverKey}__`))
-      )
-    })
-    const activeTools = matched.filter((item) => item.active).map((item) => item.name)
-    const deferredTools = matched.filter((item) => !item.active).map((item) => item.name)
-    changed = true
-    if (activeTools.length > 0 && deferredTools.length === 0) {
-      return {
-        ...candidate,
-        runtimeStatus: 'active',
-        activeTools,
-        invokeHint: {
-          tool: activeTools[0],
-          nextStep: `These MCP tools are already active in this session; call them directly: ${activeTools.join(', ')}.`
-        }
-      }
-    }
-    if (deferredTools.length > 0) {
-      return {
-        ...candidate,
-        runtimeStatus: activeTools.length > 0 ? 'partial' : 'deferred',
-        ...(activeTools.length > 0 ? { activeTools } : {}),
-        deferredTools,
-        invokeHint: {
-          tool: 'capability_activate',
-          server: serverId,
-          nextStep:
-            activeTools.length > 0
-              ? `Active tools can be called directly (${activeTools.join(', ')}); call \`capability_activate({ servers: [${JSON.stringify(serverId)}] })\` to expose the remaining deferred tools.`
-              : `Call \`capability_activate({ servers: [${JSON.stringify(serverId)}] })\` first to expose its tools as top-level native tools, then call them directly.`
-        }
-      }
-    }
-    const isUnavailable = runtime.unavailableServers.some(
-      (name) =>
-        name === serverId || (serverKey.length > 0 && normalizeMcpServerKey(name) === serverKey)
-    )
-    return {
-      ...candidate,
-      runtimeStatus: 'disconnected',
-      invokeHint: {
-        tool: 'capability_activate',
-        server: serverId,
-        nextStep: isUnavailable
-          ? `This MCP server was unavailable at session startup. Call \`capability_activate({ servers: [${JSON.stringify(serverId)}] })\` to retry connecting and expose its tools on demand (do not read \`~/.phi/\` configs or call it via \`bash\`).`
-          : `This MCP server is installed but not yet connected in this session. Call \`capability_activate({ servers: [${JSON.stringify(serverId)}] })\` to connect and expose its tools on demand (do not read \`~/.phi/\` configs or call it via \`bash\`).`
-      }
-    }
+    const next = enrichSingleMcpCandidate(candidate, runtime)
+    if (next.changed) changed = true
+    return next.value
   })
   return changed ? { ...result, candidates } : result
 }

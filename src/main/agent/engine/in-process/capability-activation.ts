@@ -13,6 +13,7 @@ import {
 import {
   buildCapabilityActivateTool,
   buildMcpToolSummaries,
+  buildSyncMcpResult,
   collectAutoPromoteCandidates,
   collectUnmatchedServersForConnect,
   desktopToolSchemaFingerprint,
@@ -24,7 +25,9 @@ import {
   pruneUnavailableMcpServers,
   resolveRequestedMcpToolNames,
   sameLeasedSelection,
+  selectMcpActivationCandidates,
   stableCompare,
+  type CapabilityActivationControllerOptions,
   type CapabilityActivationResult,
   type SyncMcpResult
 } from './capability-activation-helpers'
@@ -34,35 +37,9 @@ export {
   ensureEssentialCustomTool,
   ensureEssentialPhiTool,
   filterPlanRestoredTools,
+  type CapabilityActivationControllerOptions,
   type CapabilityActivationResult,
   type SyncMcpResult
-}
-
-export interface CapabilityActivationControllerOptions {
-  /** Maximum MCP tool count exposed directly as top-level native tools without activation. */
-  threshold?: number
-  /** Soft cap on active top-level native MCP tools enforced on bulk/auto promotions. */
-  maxActiveNativeMcp?: number
-  /** Registers desktop/extension PhiTools (already marked `essential`) into the live session. */
-  registerDesktopTools?: (tools: readonly PhiTool[], signal?: AbortSignal) => Promise<string[]>
-  /** Retires desktop MCP tools that disappeared from the connected catalog. */
-  retireDesktopTools?: (names: readonly string[], signal?: AbortSignal) => Promise<void>
-  /** Replaces the active leased MCP tools in OMP's session registry. */
-  refreshLeasedMcpTools?: (tools: CustomTool[], signal?: AbortSignal) => Promise<void>
-  /** Optional on-demand connector invoked by `activate()` for configured but not-yet-connected MCP servers. */
-  connectMcpServers?: (
-    servers: readonly string[],
-    signal?: AbortSignal
-  ) => Promise<{
-    leasedTools?: readonly CustomTool[]
-    errors?: Record<string, string>
-  }>
-  /** Optional callback invoked whenever the active/available MCP catalog changes. */
-  onStateChanged?: () => void
-  /** Optional predicate indicating whether Plan Mode is currently active (suppresses live MCP tool pushes). */
-  isPlanModeActive?: () => boolean
-  /** Optional non-blocking diagnostics collector for capability mutation telemetry. */
-  diagnostics?: CapabilityDiagnosticsCollector
 }
 
 export interface CapabilityActivationController {
@@ -508,31 +485,13 @@ class CapabilityActivationControllerImpl implements CapabilityActivationControll
     skipped: string[] = [],
     deferredDueToCap: string[] = []
   ): SyncMcpResult {
-    const available = [...new Set([...this.desktopTools.keys(), ...this.leasedTools.keys()])].sort(
-      stableCompare
-    )
-    const active = available.filter((name) => this.activeNames.has(name))
-    const deferred = available.filter((name) => !this.activeNames.has(name))
-    return {
-      total: available.length,
-      active,
-      deferred,
+    return buildSyncMcpResult(
+      this.desktopTools,
+      this.leasedTools,
+      this.activeNames,
       skipped,
-      ...(deferredDueToCap.length > 0 ? { deferredDueToCap } : {})
-    }
-  }
-
-  private partitionActiveNames(names: readonly string[]): {
-    alreadyActive: string[]
-    pending: string[]
-  } {
-    const alreadyActive: string[] = []
-    const pending: string[] = []
-    for (const name of names) {
-      if (this.activeNames.has(name)) alreadyActive.push(name)
-      else pending.push(name)
-    }
-    return { alreadyActive, pending }
+      deferredDueToCap
+    )
   }
 
   private selectActivationCandidates(
@@ -540,36 +499,16 @@ class CapabilityActivationControllerImpl implements CapabilityActivationControll
     serverMatched: readonly string[],
     enforceCapForTools: boolean
   ): { alreadyActive: string[]; newlyActivated: string[]; deferredDueToCap: string[] } {
-    if (enforceCapForTools) {
-      const allMatched = [...new Set([...explicitMatched, ...serverMatched])].sort(stableCompare)
-      const { alreadyActive, pending } = this.partitionActiveNames(allMatched)
-      const capped = this.applyCappedPromotion(pending)
-      return {
-        alreadyActive: alreadyActive.sort(stableCompare),
-        newlyActivated: capped.promoted,
-        deferredDueToCap: capped.deferredDueToCap
-      }
-    }
-    const alreadyActive: string[] = []
-    const newlyActivated: string[] = []
-    for (const name of explicitMatched) {
-      if (this.activeNames.has(name)) {
-        alreadyActive.push(name)
-      } else {
-        this.pinnedActiveNames.add(name)
-        this.activeNames.add(name)
-        newlyActivated.push(name)
-      }
-    }
-    const server = this.partitionActiveNames(serverMatched)
-    alreadyActive.push(...server.alreadyActive)
-    const capped = this.applyCappedPromotion(server.pending)
-    newlyActivated.push(...capped.promoted)
-    return {
-      alreadyActive: alreadyActive.sort(stableCompare),
-      newlyActivated,
-      deferredDueToCap: capped.deferredDueToCap
-    }
+    return selectMcpActivationCandidates(
+      {
+        activeNames: this.activeNames,
+        pinnedActiveNames: this.pinnedActiveNames,
+        maxActiveNativeMcp: this.maxActiveNativeMcp
+      },
+      explicitMatched,
+      serverMatched,
+      enforceCapForTools
+    )
   }
 
   private pruneConnectedFromUnavailable(): void {
@@ -578,6 +517,79 @@ class CapabilityActivationControllerImpl implements CapabilityActivationControll
       this.desktopTools,
       this.leasedTools
     )
+  }
+
+  private async connectUnmatchedServersIfNeeded(
+    request: { tools?: readonly string[]; servers?: readonly string[] },
+    notFound: readonly string[],
+    snapshot: ControllerStateSnapshot,
+    signal: AbortSignal | undefined
+  ): Promise<{
+    connectErrors?: Record<string, string>
+    catalogMutated: boolean
+    retried: boolean
+  }> {
+    const unmatchedServers = collectUnmatchedServersForConnect(request, notFound)
+    if (
+      unmatchedServers.length === 0 ||
+      !this.options.connectMcpServers ||
+      this.options.isPlanModeActive?.() === true
+    ) {
+      return { catalogMutated: false, retried: false }
+    }
+    const connected = await this.options.connectMcpServers(unmatchedServers, signal)
+    signal?.throwIfAborted()
+    let catalogMutated = false
+    if (connected.leasedTools) {
+      this.leasedTools.clear()
+      for (const tool of connected.leasedTools) this.leasedTools.set(tool.name, tool)
+      pruneDisconnectedNames(
+        this.desktopTools,
+        this.leasedTools,
+        this.activeNames,
+        this.pinnedActiveNames
+      )
+      this.pruneConnectedFromUnavailable()
+      catalogMutated = hasLeasedOrUnavailableChanged(
+        {
+          leasedTools: this.leasedTools,
+          unavailableMcpServers: this.unavailableMcpServers,
+          activeNames: this.activeNames
+        },
+        snapshot
+      )
+    }
+    const connectErrors =
+      connected.errors && Object.keys(connected.errors).length > 0 ? connected.errors : undefined
+    return { connectErrors, catalogMutated, retried: true }
+  }
+
+  private finishActivation(
+    params: {
+      activated: string[]
+      alreadyActive: string[]
+      notFound: string[]
+      deferredDueToCap: string[]
+      skippedCount: number
+      connectErrors?: Record<string, string>
+    },
+    shouldRecord: boolean
+  ): CapabilityActivationResult {
+    if (shouldRecord) {
+      this.recordMutationDiagnostic('activate', {
+        activatedCount: params.activated.length,
+        deferredDueToCapCount: params.deferredDueToCap.length,
+        skippedCount: params.skippedCount,
+        rolledBack: false
+      })
+    }
+    return {
+      activated: params.activated,
+      alreadyActive: params.alreadyActive,
+      notFound: params.notFound,
+      ...(params.deferredDueToCap.length > 0 ? { deferredDueToCap: params.deferredDueToCap } : {}),
+      ...(params.connectErrors ? { connectErrors: params.connectErrors } : {})
+    }
   }
 
   private async activateUnlocked(
@@ -591,37 +603,16 @@ class CapabilityActivationControllerImpl implements CapabilityActivationControll
     let deferredDueToCap: string[] = []
     try {
       let resolved = this.resolveRequestedToolNames(request)
-      let connectErrors: Record<string, string> | undefined
-      let catalogMutated = false
-      const unmatchedServers = collectUnmatchedServersForConnect(request, resolved.notFound)
-      if (
-        unmatchedServers.length > 0 &&
-        this.options.connectMcpServers &&
-        this.options.isPlanModeActive?.() !== true
-      ) {
-        const connected = await this.options.connectMcpServers(unmatchedServers, signal)
-        signal?.throwIfAborted()
-        if (connected.leasedTools) {
-          this.leasedTools.clear()
-          for (const tool of connected.leasedTools) {
-            this.leasedTools.set(tool.name, tool)
-          }
-          pruneDisconnectedNames(this.desktopTools, this.leasedTools, this.activeNames, this.pinnedActiveNames)
-          this.pruneConnectedFromUnavailable()
-          catalogMutated = hasLeasedOrUnavailableChanged(
-            { leasedTools: this.leasedTools, unavailableMcpServers: this.unavailableMcpServers, activeNames: this.activeNames },
-            snapshot
-          )
-        }
-        if (connected.errors && Object.keys(connected.errors).length > 0) {
-          connectErrors = connected.errors
-        }
-        resolved = this.resolveRequestedToolNames(request)
-      }
-      const { explicitMatched, serverMatched, notFound } = resolved
+      const onDemand = await this.connectUnmatchedServersIfNeeded(
+        request,
+        resolved.notFound,
+        snapshot,
+        signal
+      )
+      if (onDemand.retried) resolved = this.resolveRequestedToolNames(request)
       const selected = this.selectActivationCandidates(
-        explicitMatched,
-        serverMatched,
+        resolved.explicitMatched,
+        resolved.serverMatched,
         activationOptions.enforceCapForTools
       )
       deferredDueToCap = selected.deferredDueToCap
@@ -630,22 +621,18 @@ class CapabilityActivationControllerImpl implements CapabilityActivationControll
           await this.commitPromotions(signal)
           signal?.throwIfAborted()
         }
-        if (catalogMutated) this.bump()
-        if (shouldRecord) {
-          this.recordMutationDiagnostic('activate', {
-            activatedCount: 0,
-            deferredDueToCapCount: deferredDueToCap.length,
+        if (onDemand.catalogMutated) this.bump()
+        return this.finishActivation(
+          {
+            activated: [],
+            alreadyActive: selected.alreadyActive,
+            notFound: resolved.notFound,
+            deferredDueToCap,
             skippedCount: 0,
-            rolledBack: false
-          })
-        }
-        return {
-          activated: [],
-          alreadyActive: selected.alreadyActive,
-          notFound,
-          ...(deferredDueToCap.length > 0 ? { deferredDueToCap } : {}),
-          ...(connectErrors ? { connectErrors } : {})
-        }
+            connectErrors: onDemand.connectErrors
+          },
+          shouldRecord
+        )
       }
       const { skipped } = await this.commitPromotions(signal)
       signal?.throwIfAborted()
@@ -654,21 +641,17 @@ class CapabilityActivationControllerImpl implements CapabilityActivationControll
         .filter((name) => !skippedSet.has(name))
         .sort(stableCompare)
       this.bump()
-      if (shouldRecord) {
-        this.recordMutationDiagnostic('activate', {
-          activatedCount: finalActivated.length,
-          deferredDueToCapCount: deferredDueToCap.length,
+      return this.finishActivation(
+        {
+          activated: finalActivated,
+          alreadyActive: selected.alreadyActive,
+          notFound: [...resolved.notFound, ...skipped],
+          deferredDueToCap,
           skippedCount: skipped.length,
-          rolledBack: false
-        })
-      }
-      return {
-        activated: finalActivated,
-        alreadyActive: selected.alreadyActive,
-        notFound: [...notFound, ...skipped],
-        ...(deferredDueToCap.length > 0 ? { deferredDueToCap } : {}),
-        ...(connectErrors ? { connectErrors } : {})
-      }
+          connectErrors: onDemand.connectErrors
+        },
+        shouldRecord
+      )
     } catch (error) {
       this.restoreSnapshot(snapshot)
       if (shouldRecord) {
@@ -829,7 +812,16 @@ class CapabilityActivationControllerImpl implements CapabilityActivationControll
 
         const { skipped } = await this.commitPromotions(signal)
         signal?.throwIfAborted()
-        if (hasLeasedOrUnavailableChanged({ leasedTools: this.leasedTools, unavailableMcpServers: this.unavailableMcpServers, activeNames: this.activeNames }, snapshot)) {
+        if (
+          hasLeasedOrUnavailableChanged(
+            {
+              leasedTools: this.leasedTools,
+              unavailableMcpServers: this.unavailableMcpServers,
+              activeNames: this.activeNames
+            },
+            snapshot
+          )
+        ) {
           this.bump()
         }
         this.recordMutationDiagnostic('syncLeased', {
@@ -853,17 +845,22 @@ class CapabilityActivationControllerImpl implements CapabilityActivationControll
   }
 
   setUnavailableMcpServers(servers: readonly string[]): void {
-    const normalized = [...new Set(servers.map((s) => s.trim()).filter(Boolean))].sort(stableCompare)
+    const normalized = [...new Set(servers.map((s) => s.trim()).filter(Boolean))].sort(
+      stableCompare
+    )
     if (
       normalized.length === this.unavailableMcpServers.length &&
       normalized.every((server, index) => server === this.unavailableMcpServers[index])
-    ) return
+    )
+      return
     this.unavailableMcpServers = normalized
     this.bump()
   }
 
   listUnavailableMcpServers(): string[] {
-    const desktopSkipped = (this.desktopHandle?.skipped ?? []).map((e) => e.name.trim()).filter(Boolean)
+    const desktopSkipped = (this.desktopHandle?.skipped ?? [])
+      .map((e) => e.name.trim())
+      .filter(Boolean)
     return [...new Set([...this.unavailableMcpServers, ...desktopSkipped])].sort(stableCompare)
   }
 
@@ -871,7 +868,9 @@ class CapabilityActivationControllerImpl implements CapabilityActivationControll
     request: { tools?: readonly string[]; servers?: readonly string[] },
     signal?: AbortSignal
   ): Promise<CapabilityActivationResult> {
-    return this.runSerialized(() => this.activateUnlocked(request, signal, { enforceCapForTools: false }))
+    return this.runSerialized(() =>
+      this.activateUnlocked(request, signal, { enforceCapForTools: false })
+    )
   }
 
   promoteNewlyInstalled(

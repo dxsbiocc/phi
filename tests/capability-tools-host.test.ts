@@ -508,17 +508,11 @@ test('capability_search enriches ready MCP candidates with live runtimeStatus an
 
   assert.equal(byId.get('pubmed')?.runtimeStatus, 'active')
   assert.deepEqual(byId.get('pubmed')?.activeTools, ['mcp__pubmed_search'])
-  assert.equal(
-    (byId.get('pubmed')?.invokeHint as { tool?: string })?.tool,
-    'mcp__pubmed_search'
-  )
+  assert.equal((byId.get('pubmed')?.invokeHint as { tool?: string })?.tool, 'mcp__pubmed_search')
 
   assert.equal(byId.get('chembl')?.runtimeStatus, 'deferred')
   assert.deepEqual(byId.get('chembl')?.deferredTools, ['mcp__chembl_query'])
-  assert.equal(
-    (byId.get('chembl')?.invokeHint as { tool?: string })?.tool,
-    'capability_activate'
-  )
+  assert.equal((byId.get('chembl')?.invokeHint as { tool?: string })?.tool, 'capability_activate')
 
   assert.equal(byId.get('omics-sniffer')?.runtimeStatus, 'disconnected')
   assert.equal(
