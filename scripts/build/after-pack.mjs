@@ -8,6 +8,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { fileSha256, lookupBunPlatform } from '../runtime/fetch-bun.mjs'
 import { lookupMicromambaPlatform, micromambaFileName } from '../runtime/fetch-micromamba.mjs'
+import { uvFileName } from '../runtime/fetch-uv.mjs'
 import { lookupVcRuntime, sidecarProblems } from '../runtime/windows-micromamba-runtime.mjs'
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
@@ -26,6 +27,19 @@ export function assertBundledBun(resourcesDir, platformId) {
   return bunPath
 }
 
+export function assertBundledUv(resourcesDir, platformId) {
+  const uvPath = path.join(resourcesDir, 'runtime', 'uv', platformId, uvFileName(platformId))
+  if (!existsSync(uvPath) || !statSync(uvPath).isFile()) {
+    throw new Error(`afterPack: missing bundled uv at ${uvPath}; run bun run uv:fetch`)
+  }
+  try {
+    accessSync(uvPath, constants.X_OK)
+  } catch {
+    throw new Error(`afterPack: bundled uv is not executable at ${uvPath}`)
+  }
+  return uvPath
+}
+
 export function assertBundledWindowsRuntimes(
   resourcesDir,
   manifest = JSON.parse(
@@ -34,16 +48,15 @@ export function assertBundledWindowsRuntimes(
 ) {
   const bun = assertBundledBun(resourcesDir, 'win32-x64')
   assertBundledDigest(bun, lookupBunPlatform(manifest, 'win32-x64')?.executableSha256)
-  for (const platform of ['win32-x64', 'linux-x64']) {
-    const micromamba = path.join(
-      resourcesDir,
-      'runtime',
-      'micromamba',
-      platform,
-      micromambaFileName(platform)
-    )
-    assertBundledDigest(micromamba, lookupMicromambaPlatform(manifest, platform)?.sha256)
-  }
+  assertBundledUv(resourcesDir, 'win32-x64')
+  const micromamba = path.join(
+    resourcesDir,
+    'runtime',
+    'micromamba',
+    'win32-x64',
+    micromambaFileName('win32-x64')
+  )
+  assertBundledDigest(micromamba, lookupMicromambaPlatform(manifest, 'win32-x64')?.sha256)
   assertBundledWindowsSidecars(resourcesDir, manifest)
 }
 

@@ -119,7 +119,8 @@ test('local and CI Windows builds prepare the same native and WSL runtimes befor
   assert.equal(steps[prepareIndex].if, "runner.os == 'Windows'")
   assert.match(scripts['build:win'], /bun run runtime:fetch:win.*electron-builder --win --x64/)
   assert.match(scripts['runtime:fetch:win'], /fetch-micromamba\.mjs --platform win32-x64/)
-  assert.match(scripts['runtime:fetch:win'], /fetch-micromamba\.mjs --platform linux-x64/)
+  assert.match(scripts['runtime:fetch:win'], /fetch-uv\.mjs --platform win32-x64/)
+  assert.doesNotMatch(scripts['runtime:fetch:win'], /fetch-micromamba\.mjs --platform linux-x64/)
   assert.match(scripts['runtime:fetch:win'], /fetch-bun\.mjs --platform win32-x64/)
 })
 

@@ -14,7 +14,12 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 const ALLOWED_UNTRACKED_RESOURCES = {
   basenames: new Set(['.DS_Store']),
   paths: new Set(['resources/README.md']),
-  prefixes: ['resources/runtime/micromamba/', 'resources/runtime/bun/', 'resources/remote-helper/']
+  prefixes: [
+    'resources/runtime/micromamba/',
+    'resources/runtime/bun/',
+    'resources/runtime/uv/',
+    'resources/remote-helper/'
+  ]
 }
 
 const MAX_LISTED_OFFENDING_PATHS = 50

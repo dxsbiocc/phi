@@ -534,11 +534,13 @@ test('asar check reports missing kernel and arch-specific Bun resource mappings'
       'mac.extraResources: .phi-build/kernel/${version}/darwin-${arch} -> kernel/${version}/darwin-${arch}',
       'mac.extraResources: .phi-build/kernel/${version}/linux-x64 -> kernel/${version}/linux-x64',
       'mac.extraResources: resources/runtime/micromamba/darwin-${arch} -> runtime/micromamba/darwin-${arch}',
+      'mac.extraResources: resources/runtime/uv/darwin-${arch} -> runtime/uv/darwin-${arch}',
       'mac.extraResources: resources/runtime/bun/darwin-${arch} -> runtime/bun/darwin-${arch}',
       'linux.extraResources: resources/runtime/micromamba/linux-${arch} -> runtime/micromamba/linux-${arch}',
+      'linux.extraResources: resources/runtime/uv/linux-${arch} -> runtime/uv/linux-${arch}',
       'linux.extraResources: resources/runtime/bun/linux-${arch} -> runtime/bun/linux-${arch}',
       'win.extraResources: resources/runtime/micromamba/win32-${arch} -> runtime/micromamba/win32-${arch}',
-      'win.extraResources: resources/runtime/micromamba/linux-x64 -> runtime/micromamba/linux-x64',
+      'win.extraResources: resources/runtime/uv/win32-${arch} -> runtime/uv/win32-${arch}',
       'win.extraResources: .phi-build/kernel/${version}/win32-${arch} -> kernel/${version}/win32-${arch}',
       'win.extraResources: resources/runtime/bun/win32-${arch} -> runtime/bun/win32-${arch}'
     ])
@@ -581,14 +583,19 @@ test('electron-builder packages Bun as arch-specific external resources', () => 
   assert.ok(
     config.win.extraResources.some(
       (entry: { from?: string; to?: string }) =>
-        entry.from === 'resources/runtime/micromamba/linux-x64' &&
-        entry.to === 'runtime/micromamba/linux-x64'
+        entry.from === 'resources/runtime/uv/win32-${arch}' &&
+        entry.to === 'runtime/uv/win32-${arch}'
     )
   )
+  assert.ok(config.files.includes('!resources/runtime/uv/**'))
   assert.equal(config.win.icon, 'build/icon.ico')
   assert.match(
     readFileSync(path.join(repoRoot, '.gitignore'), 'utf8'),
     /resources\/runtime\/bun\//u
+  )
+  assert.match(
+    readFileSync(path.join(repoRoot, '.gitignore'), 'utf8'),
+    /resources\/runtime\/uv\//u
   )
 })
 
@@ -660,7 +667,7 @@ test('Windows packaging requires unchanged native and WSL runtime binaries', (t)
       }
     }
   }
-  const wsl = path.join(root, 'runtime', 'micromamba', 'linux-x64', 'micromamba')
+  const uvExe = path.join(root, 'runtime', 'uv', 'win32-x64', 'uv.exe')
   for (const file of [
     path.join(root, 'runtime', 'bun', 'win32-x64', 'bun.exe'),
     path.join(root, 'runtime', 'micromamba', 'win32-x64', 'micromamba.exe')
@@ -670,18 +677,18 @@ test('Windows packaging requires unchanged native and WSL runtime binaries', (t)
   }
   assert.throws(
     () => assertBundledWindowsRuntimes(root, manifest),
-    /missing bundled runtime.*linux-x64/u
+    /missing bundled uv.*win32-x64/u
   )
-  mkdirSync(path.dirname(wsl), { recursive: true })
-  writeFileSync(wsl, 'verified')
+  mkdirSync(path.dirname(uvExe), { recursive: true })
+  writeFileSync(uvExe, 'verified', { mode: 0o755 })
   assert.throws(() => assertBundledWindowsRuntimes(root, manifest), /runtime incomplete.*msvcp140/u)
   const vcRuntime = manifest.micromamba.platforms['win32-x64'].vcRuntime
   for (const file of [...vcRuntime.files, ...vcRuntime.licenses]) {
     writeFileSync(path.join(root, 'runtime', 'micromamba', 'win32-x64', file.name), 'verified')
   }
   assert.doesNotThrow(() => assertBundledWindowsRuntimes(root, manifest))
-  writeFileSync(wsl, 'changed')
-  assert.throws(() => assertBundledWindowsRuntimes(root, manifest), /checksum mismatch.*linux-x64/u)
+  writeFileSync(path.join(root, 'runtime', 'micromamba', 'win32-x64', 'micromamba.exe'), 'changed')
+  assert.throws(() => assertBundledWindowsRuntimes(root, manifest), /checksum mismatch.*win32-x64/u)
 })
 
 test('Linux afterPack rejects a missing or non-executable x64 Bun and leaked unpacked worker assets', async () => {
