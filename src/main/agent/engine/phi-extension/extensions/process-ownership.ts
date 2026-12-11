@@ -850,28 +850,33 @@ function resolveExecutionTarget(tool: unknown): ExecutionAwareTool | undefined {
  * `tool_result` hooks remain completely free of injected `export PHI_OWNER_*` or
  * `__phi_bound_bash_` headers.
  */
+function extractSandboxShellCommand(
+  toolName: OwnershipToolName,
+  executionArgs: unknown,
+  options?: ProcessOwnershipExtensionOptions
+): string | undefined {
+  if (toolName !== 'bash' && toolName !== 'powershell') return undefined
+  if (!options?.osSandbox?.available || options.isOsSandboxEnabled?.() === false) return undefined
+  if (!isRecord(executionArgs) || typeof executionArgs.command !== 'string') return undefined
+  return executionArgs.command.length > 0 ? executionArgs.command : undefined
+}
+
 function applyOsSandboxToShellExecution(
   toolName: OwnershipToolName,
   toolCallId: string,
   executionArgs: unknown,
   options?: ProcessOwnershipExtensionOptions
 ): { args: unknown; sandboxApplied: boolean } {
+  const command = extractSandboxShellCommand(toolName, executionArgs, options)
   const osSandbox = options?.osSandbox
-  if (
-    (toolName !== 'bash' && toolName !== 'powershell') ||
-    !osSandbox?.available ||
-    options?.isOsSandboxEnabled?.() === false ||
-    !isRecord(executionArgs) ||
-    typeof executionArgs.command !== 'string' ||
-    executionArgs.command.length === 0
-  ) {
+  if (!command || !osSandbox || !isRecord(executionArgs)) {
     return { args: executionArgs, sandboxApplied: false }
   }
   const wrapOptions = options?.consumeSandboxOverride?.(toolCallId)
   const wrapped =
     toolName === 'powershell'
-      ? osSandbox.wrapPowershellCommand?.(executionArgs.command, wrapOptions)
-      : osSandbox.wrapBashCommand(executionArgs.command, wrapOptions)
+      ? osSandbox.wrapPowershellCommand?.(command, wrapOptions)
+      : osSandbox.wrapBashCommand(command, wrapOptions)
   if (!wrapped) return { args: executionArgs, sandboxApplied: false }
   return { args: { ...executionArgs, command: wrapped.command }, sandboxApplied: true }
 }

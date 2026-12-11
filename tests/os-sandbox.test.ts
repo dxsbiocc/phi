@@ -648,7 +648,7 @@ describe('audit regression guards (SBPL injection, diagnostics, filesystem bound
 
       // Detects Linux EACCES (Errno 13) and EROFS (Errno 30)
       assert.equal(detectSandboxDenial("PermissionError: [Errno 13] Permission denied: '/x'"), true)
-      assert.equal(detectSandboxDenial("PermissionError: [Errno 30] Read-only file system"), true)
+      assert.equal(detectSandboxDenial('PermissionError: [Errno 30] Read-only file system'), true)
 
       // Never annotates successful (isError: false) tool results even if log text mentions EPERM
       const okResult = {

@@ -12,7 +12,10 @@ export const MACOS_SANDBOX_EXEC_BIN = '/usr/bin/sandbox-exec'
  * inject into the inline SBPL profile.
  */
 export function escapeSbplString(value: string): string {
-  return value.replace(/[\0\r\n]/g, '').replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+  return value
+    .replace(/[\0\r\n]/g, '')
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
 }
 
 function isSafeSbplPath(value: string): boolean {
@@ -25,6 +28,32 @@ function isExistingRegularFile(target: string): boolean {
   } catch {
     return false
   }
+}
+
+function formatSbplRules(paths: readonly string[], matcher: 'subpath' | 'literal'): string[] {
+  const rules: string[] = []
+  for (const target of paths) {
+    if (isSafeSbplPath(target)) {
+      rules.push(`  (${matcher} "${escapeSbplString(target)}")`)
+    }
+  }
+  return rules
+}
+
+function formatWritableSbplRules(writableRoots: readonly string[]): string[] {
+  const rules: string[] = []
+  for (const root of writableRoots) {
+    if (!isSafeSbplPath(root)) continue
+    const matcher = isExistingRegularFile(root) ? 'literal' : 'subpath'
+    rules.push(`  (${matcher} "${escapeSbplString(root)}")`)
+  }
+  rules.push(
+    '  (literal "/dev/null")',
+    '  (literal "/dev/tty")',
+    '  (literal "/dev/dtracehelper")',
+    '  (regex #"^/dev/fd/[0-9]+$")'
+  )
+  return rules
 }
 
 /**
@@ -46,43 +75,21 @@ export function compileSeatbeltProfile(policy: OsSandboxPolicy): string {
     lines.push('(allow network*)')
   }
 
-  if (policy.deniedReadDirs.length > 0 || policy.deniedReadFiles.length > 0) {
-    const denyReadRules: string[] = []
-    for (const dir of policy.deniedReadDirs) {
-      if (isSafeSbplPath(dir)) denyReadRules.push(`  (subpath "${escapeSbplString(dir)}")`)
-    }
-    for (const file of policy.deniedReadFiles) {
-      if (isSafeSbplPath(file)) denyReadRules.push(`  (literal "${escapeSbplString(file)}")`)
-    }
-    if (denyReadRules.length > 0) {
-      lines.push('(deny file-read*', ...denyReadRules, ')')
-    }
+  const denyReadRules = [
+    ...formatSbplRules(policy.deniedReadDirs, 'subpath'),
+    ...formatSbplRules(policy.deniedReadFiles, 'literal')
+  ]
+  if (denyReadRules.length > 0) {
+    lines.push('(deny file-read*', ...denyReadRules, ')')
   }
 
-  const allowWriteRules: string[] = []
-  for (const root of policy.writableRoots) {
-    if (!isSafeSbplPath(root)) continue
-    const matcher = isExistingRegularFile(root) ? 'literal' : 'subpath'
-    allowWriteRules.push(`  (${matcher} "${escapeSbplString(root)}")`)
-  }
-  allowWriteRules.push(
-    '  (literal "/dev/null")',
-    '  (literal "/dev/tty")',
-    '  (literal "/dev/dtracehelper")',
-    '  (regex #"^/dev/fd/[0-9]+$")'
-  )
-  lines.push('(allow file-write*', ...allowWriteRules, ')')
+  lines.push('(allow file-write*', ...formatWritableSbplRules(policy.writableRoots), ')')
 
-  const denyWriteRules: string[] = []
-  for (const root of policy.deniedWriteRoots) {
-    if (isSafeSbplPath(root)) denyWriteRules.push(`  (subpath "${escapeSbplString(root)}")`)
-  }
-  for (const dir of policy.deniedReadDirs) {
-    if (isSafeSbplPath(dir)) denyWriteRules.push(`  (subpath "${escapeSbplString(dir)}")`)
-  }
-  for (const file of policy.deniedReadFiles) {
-    if (isSafeSbplPath(file)) denyWriteRules.push(`  (literal "${escapeSbplString(file)}")`)
-  }
+  const denyWriteRules = [
+    ...formatSbplRules(policy.deniedWriteRoots, 'subpath'),
+    ...formatSbplRules(policy.deniedReadDirs, 'subpath'),
+    ...formatSbplRules(policy.deniedReadFiles, 'literal')
+  ]
   if (denyWriteRules.length > 0) {
     lines.push('(deny file-write*', ...denyWriteRules, ')')
   }

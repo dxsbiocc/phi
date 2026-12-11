@@ -54,6 +54,40 @@ export function defaultBwrapPathClassifier(target: string): BwrapPathKind {
  * 4. `--tmpfs` for existing sensitive directories (`~/.ssh`, `~/.aws`, `~/.phi/sessions`)
  * 5. `--ro-bind /dev/null` for existing sensitive files (`~/.phi/auth.json`, `~/.netrc`)
  */
+function appendBwrapWritableMounts(
+  args: string[],
+  policy: OsSandboxPolicy,
+  classifyPath: BwrapPathClassifier
+): void {
+  for (const root of policy.writableRoots) {
+    const kind = classifyPath(root)
+    if (kind === 'dir' || kind === 'file') {
+      const bindFlag = root === policy.cwd ? '--bind' : '--bind-try'
+      args.push(bindFlag, root, root)
+    }
+  }
+  for (const root of policy.deniedWriteRoots) {
+    args.push('--ro-bind-try', root, root)
+  }
+}
+
+function appendBwrapSensitiveMasks(
+  args: string[],
+  policy: OsSandboxPolicy,
+  classifyPath: BwrapPathClassifier
+): void {
+  for (const dir of policy.deniedReadDirs) {
+    if (classifyPath(dir) === 'dir') {
+      args.push('--tmpfs', dir)
+    }
+  }
+  for (const file of policy.deniedReadFiles) {
+    if (classifyPath(file) === 'file') {
+      args.push('--ro-bind-try', '/dev/null', file)
+    }
+  }
+}
+
 export function buildBwrapArgs(
   policy: OsSandboxPolicy,
   classifyPath: BwrapPathClassifier = defaultBwrapPathClassifier,
@@ -68,30 +102,8 @@ export function buildBwrapArgs(
   }
 
   args.push('--proc', '/proc')
-
-  for (const root of policy.writableRoots) {
-    const kind = classifyPath(root)
-    if (kind === 'dir' || kind === 'file') {
-      const bindFlag = root === policy.cwd ? '--bind' : '--bind-try'
-      args.push(bindFlag, root, root)
-    }
-  }
-
-  for (const root of policy.deniedWriteRoots) {
-    args.push('--ro-bind-try', root, root)
-  }
-
-  for (const dir of policy.deniedReadDirs) {
-    if (classifyPath(dir) === 'dir') {
-      args.push('--tmpfs', dir)
-    }
-  }
-
-  for (const file of policy.deniedReadFiles) {
-    if (classifyPath(file) === 'file') {
-      args.push('--ro-bind-try', '/dev/null', file)
-    }
-  }
+  appendBwrapWritableMounts(args, policy, classifyPath)
+  appendBwrapSensitiveMasks(args, policy, classifyPath)
 
   if (!policy.allowNetwork) {
     args.push('--unshare-net')
