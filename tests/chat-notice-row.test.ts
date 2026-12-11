@@ -3,6 +3,7 @@ import test, { afterEach } from 'node:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { ChatBubble } from '../src/renderer/src/components/chat/ChatBubble'
+import { MarkdownSmilesTokenView } from '../src/renderer/src/components/markdown/MarkdownSmilesToken'
 import { PlanRunRecord } from '../src/renderer/src/features/plan/PlanRunPanel'
 import { setUiLanguage } from '../src/renderer/src/lib/i18n'
 import { chatItemFromPhiTimelineEvent } from '../src/renderer/src/lib/chatItems'
@@ -129,4 +130,37 @@ test('remote Skill sync warnings show safe resource names in the current languag
   setUiLanguage('zh-CN')
   assert.match(render(item as ChatMessage), /部分远端 Skill 未同步/)
   assert.match(item.content, /另有 1 个 Skill/)
+})
+
+test('visually-hidden labels in NoticeRow and MarkdownSmilesTokenView use 1px sizing instead of 100%', () => {
+  const failedItem = chatItemFromPhiTimelineEvent({
+    type: 'run_failed',
+    eventId: 'f-size',
+    runId: 'r-size',
+    errorMessage: 'Cursor stream ended before turnEnded'
+  })
+  assert.ok(failedItem && 'content' in failedItem)
+  const noticeHtml = render(failedItem as ChatMessage)
+  const noticeClipRule = noticeHtml.match(/\{[^{}]*clip:rect\(0 0 0 0\)[^{}]*\}/)?.[0]
+  assert.ok(noticeClipRule, 'expected visually-hidden CSS rule in NoticeRow markup')
+  assert.match(noticeClipRule, /width:1px/)
+  assert.match(noticeClipRule, /height:1px/)
+  assert.match(noticeClipRule, /margin:-1px/)
+  assert.doesNotMatch(noticeClipRule, /width:100%/)
+  assert.doesNotMatch(noticeClipRule, /height:100%/)
+
+  const smilesHtml = renderToStaticMarkup(
+    createElement(
+      ThemeProvider,
+      { theme: createTheme() },
+      createElement(MarkdownSmilesTokenView, { smiles: 'CCO' })
+    )
+  )
+  const smilesClipRule = smilesHtml.match(/\{[^{}]*clip:rect\(0, 0, 0, 0\)[^{}]*\}/)?.[0]
+  assert.ok(smilesClipRule, 'expected visually-hidden CSS rule in MarkdownSmilesTokenView markup')
+  assert.match(smilesClipRule, /width:1px/)
+  assert.match(smilesClipRule, /height:1px/)
+  assert.match(smilesClipRule, /margin:-1px/)
+  assert.doesNotMatch(smilesClipRule, /width:100%/)
+  assert.doesNotMatch(smilesClipRule, /height:100%/)
 })
