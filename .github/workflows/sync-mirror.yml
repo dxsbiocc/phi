@@ -1,0 +1,139 @@
+name: Sync Release Mirror
+
+# Syncs published GitHub Release installers and SHA256SUMS.txt to dl.omicsagent.cn
+# so users in China can download and auto-update without hitting GitHub directly.
+#
+# Required repository secrets:
+#   MIRROR_SSH_HOST  - e.g. 121.5.14.19
+#   MIRROR_SSH_USER  - e.g. ubuntu
+#   MIRROR_SSH_KEY   - private Ed25519 deploy key matching ~/.ssh/authorized_keys
+# Optional repository secret:
+#   MIRROR_SSH_PORT  - defaults to 22
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to sync (leave empty for latest published release)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-release-mirror
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Sync to dl.omicsagent.cn
+    if: github.event_name == 'workflow_dispatch' || !github.event.release.prerelease
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - name: Resolve release metadata and download assets
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          INPUT_TAG: ${{ inputs.tag }}
+          EVENT_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          LATEST_TAG=$(gh api "repos/$GH_REPO/releases/latest" --jq '.tag_name')
+          TAG="${INPUT_TAG:-${EVENT_TAG:-$LATEST_TAG}}"
+          IS_LATEST=$([ "$TAG" = "$LATEST_TAG" ] && echo "true" || echo "false")
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "is_latest=$IS_LATEST" >> "$GITHUB_OUTPUT"
+
+          STAGE="$RUNNER_TEMP/mirror-stage/$TAG"
+          mkdir -p "$STAGE"
+          gh api "repos/$GH_REPO/releases/tags/$TAG" > "$RUNNER_TEMP/release.json"
+          gh release download "$TAG" --dir "$STAGE" --clobber
+
+          if [ -f "$STAGE/SHA256SUMS.txt" ]; then
+            (cd "$STAGE" && sha256sum -c --ignore-missing SHA256SUMS.txt)
+          fi
+
+          python3 - "$RUNNER_TEMP/release.json" "$STAGE" "$RUNNER_TEMP/latest.json" <<'PY'
+          import json, os, sys
+          rel_path, stage_dir, out_path = sys.argv[1:4]
+          base_url = "https://dl.omicsagent.cn/phi/releases"
+          rel = json.load(open(rel_path, encoding="utf-8"))
+          tag = rel["tag_name"]
+          assets = []
+          checksums_url = f"{base_url}/{tag}/SHA256SUMS.txt"
+          for name in sorted(os.listdir(stage_dir)):
+              full = os.path.join(stage_dir, name)
+              if not os.path.isfile(full):
+                  continue
+              url = f"{base_url}/{tag}/{name}"
+              if name == "SHA256SUMS.txt":
+                  checksums_url = url
+              assets.append({"name": name, "url": url, "size": os.path.getsize(full)})
+          payload = {
+              "version": tag.lstrip("v"),
+              "tag": tag,
+              "releaseTitle": rel.get("name") or f"Phi {tag}",
+              "releaseNotes": rel.get("body") or "",
+              "publishedAt": rel.get("published_at") or "",
+              "checksumsUrl": checksums_url,
+              "assets": assets,
+          }
+          with open(out_path, "w", encoding="utf-8") as f:
+              json.dump(payload, f, ensure_ascii=False, indent=2)
+          PY
+
+      - name: Upload assets and atomically publish latest.json
+        env:
+          MIRROR_SSH_HOST: ${{ secrets.MIRROR_SSH_HOST }}
+          MIRROR_SSH_USER: ${{ secrets.MIRROR_SSH_USER }}
+          MIRROR_SSH_KEY: ${{ secrets.MIRROR_SSH_KEY }}
+          MIRROR_SSH_PORT: ${{ secrets.MIRROR_SSH_PORT }}
+          TAG: ${{ steps.release.outputs.tag }}
+          IS_LATEST: ${{ steps.release.outputs.is_latest }}
+        run: |
+          set -euo pipefail
+          PORT="${MIRROR_SSH_PORT:-22}"
+          SSH_DIR="$RUNNER_TEMP/.ssh"
+          mkdir -p "$SSH_DIR"
+          chmod 700 "$SSH_DIR"
+          KEY_FILE="$SSH_DIR/deploy_key"
+          printf '%s\n' "$MIRROR_SSH_KEY" > "$KEY_FILE"
+          chmod 600 "$KEY_FILE"
+          ssh-keyscan -p "$PORT" -H "$MIRROR_SSH_HOST" > "$SSH_DIR/known_hosts"
+
+          SSH_CMD="ssh -i $KEY_FILE -p $PORT -o UserKnownHostsFile=$SSH_DIR/known_hosts -o StrictHostKeyChecking=yes"
+          REMOTE="$MIRROR_SSH_USER@$MIRROR_SSH_HOST"
+          ROOT="/var/www/dl/phi/releases"
+
+          $SSH_CMD "$REMOTE" "mkdir -p '$ROOT/.staging-$TAG'"
+          rsync -avz --partial --delete -e "$SSH_CMD" \
+            "$RUNNER_TEMP/mirror-stage/$TAG/" \
+            "$REMOTE:$ROOT/.staging-$TAG/"
+          if [ "$IS_LATEST" = "true" ]; then
+            rsync -avz -e "$SSH_CMD" \
+              "$RUNNER_TEMP/latest.json" \
+              "$REMOTE:$ROOT/.latest.json.tmp"
+          fi
+
+          $SSH_CMD "$REMOTE" bash -s -- "$ROOT" "$TAG" "$IS_LATEST" <<'REMOTE_SH'
+          set -euo pipefail
+          ROOT="$1"
+          TAG="$2"
+          IS_LATEST="$3"
+          if [ -f "$ROOT/.staging-$TAG/SHA256SUMS.txt" ]; then
+            (cd "$ROOT/.staging-$TAG" && sha256sum -c --ignore-missing SHA256SUMS.txt)
+          fi
+          rm -rf "$ROOT/$TAG"
+          mv "$ROOT/.staging-$TAG" "$ROOT/$TAG"
+          if [ "$IS_LATEST" = "true" ]; then
+            mv "$ROOT/.latest.json.tmp" "$ROOT/latest.json"
+          fi
+
+          # Keep only the 3 most recent version directories to protect disk space.
+          ls -1dt "$ROOT"/v* 2>/dev/null | tail -n +4 | xargs -r rm -rf --
+          REMOTE_SH

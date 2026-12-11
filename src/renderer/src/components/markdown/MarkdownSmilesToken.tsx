@@ -208,12 +208,13 @@ export function MarkdownSmilesTokenView({ smiles }: { smiles: string }): React.J
           component="span"
           sx={{
             position: 'absolute',
-            width: 1,
-            height: 1,
+            width: '1px',
+            height: '1px',
             p: 0,
-            m: -1,
+            m: '-1px',
             overflow: 'hidden',
             clip: 'rect(0, 0, 0, 0)',
+            clipPath: 'inset(50%)',
             whiteSpace: 'nowrap',
             border: 0
           }}

@@ -67,6 +67,9 @@ test('installed plugin names and verified trust appear before a delayed environm
     useCallback<T>(callback: T): T {
       return callback
     },
+    useMemo<T>(compute: () => T): T {
+      return compute()
+    },
     useEffect(effect: () => void | (() => void)): void {
       effects.push(effect)
     }
@@ -86,7 +89,10 @@ test('installed plugin names and verified trust appear before a delayed environm
       if (name === '../lib/phiPlugins') return pluginHelpers
       if (name === '../lib/pluginCopy') return { pluginCopy }
       if (name === '../../jobs/hooks/useBackgroundJobsData') {
-        return { refreshBackgroundJobs: async () => undefined }
+        return {
+          refreshBackgroundJobs: async () => undefined,
+          useActivePluginInstalls: () => new Map()
+        }
       }
       throw new Error(`Unexpected module ${name}`)
     },

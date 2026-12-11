@@ -325,3 +325,81 @@ test('AppUpdateTopBarIndicator and TopRightControls expose live pill and running
   assert.match(panelReady, /data-phi-app-update-job-row="downloaded"/)
   assert.match(panelReady, /打开安装包/)
 })
+
+test('AppUpdateSection renders mirror selector, retry hint, and continue download CTA', () => {
+  const retrying: AppUpdateDownloadState = {
+    stage: 'downloading',
+    version: '0.2.14',
+    assetName: 'phi-0.2.14.dmg',
+    installMode: 'open-installer',
+    downloadedBytes: 40 * 1024 * 1024,
+    totalBytes: 100 * 1024 * 1024,
+    percent: 40,
+    activeSource: 'github',
+    retryAttempt: 2,
+    maxRetries: 3,
+    resumed: true
+  }
+  const resumableErr: AppUpdateDownloadState = {
+    ...retrying,
+    stage: 'error',
+    canResume: true,
+    error: 'net::ERR_HTTP2_PROTOCOL_ERROR'
+  }
+  const resumableIdle: AppUpdateDownloadState = {
+    stage: 'idle',
+    version: '0.2.14',
+    downloadedBytes: 0,
+    totalBytes: 0,
+    percent: null,
+    canResume: true
+  }
+  const available: AppUpdateCheck = {
+    status: 'available',
+    currentVersion: '0.2.13',
+    latestVersion: '0.2.14',
+    releasesUrl: DEFAULT_APP_UPDATE_RELEASES_URL,
+    checkedAt: '2026-12-09T00:00:00.000Z'
+  }
+
+  setUiLanguage('en')
+  const retryEn = renderWithTheme(
+    createElement(AppUpdateSection, {
+      initialResult: available,
+      downloadStateOverride: retrying,
+      initialUpdateSource: 'custom'
+    })
+  )
+  assert.match(retryEn, /Download source/)
+  assert.match(retryEn, /Connection interrupted, resuming \(2\/3\)…/)
+
+  assert.match(
+    renderWithTheme(
+      createElement(AppUpdateSection, {
+        initialResult: available,
+        downloadStateOverride: resumableErr
+      })
+    ),
+    /Continue download/
+  )
+  assert.match(
+    renderWithTheme(
+      createElement(AppUpdateSection, {
+        initialResult: available,
+        downloadStateOverride: resumableIdle
+      })
+    ),
+    /Continue download/
+  )
+
+  setUiLanguage('zh-CN')
+  assert.match(
+    renderWithTheme(
+      createElement(AppUpdateSection, {
+        initialResult: available,
+        downloadStateOverride: resumableErr
+      })
+    ),
+    /继续下载/
+  )
+})

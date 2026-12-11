@@ -272,11 +272,13 @@ export function InputAddPanel({
 
 export function InputAddControl({
   open,
+  disabled = false,
   controls,
   buttonRef,
   onToggle
 }: {
   open: boolean
+  disabled?: boolean
   controls: string
   buttonRef: Ref<HTMLButtonElement>
   onToggle: () => void
@@ -284,24 +286,27 @@ export function InputAddControl({
   useUiLanguage()
   return (
     <Tooltip title={chatCopy.addFilesAndResourceReferences} enterDelay={400}>
-      <IconButton
-        ref={buttonRef}
-        size="small"
-        type="button"
-        aria-label={chatCopy.addFilesAndResourceReferences}
-        aria-controls={open ? controls : undefined}
-        aria-expanded={open}
-        aria-haspopup="menu"
-        onClick={onToggle}
-        sx={{
-          ...compactComposerIconButtonSx,
-          color: open ? 'primary.main' : 'text.secondary',
-          bgcolor: open ? 'action.hover' : 'transparent',
-          '&:hover': { bgcolor: 'action.hover' }
-        }}
-      >
-        <AddIcon size={COMPOSER_ICON_SIZE} />
-      </IconButton>
+      <span>
+        <IconButton
+          ref={buttonRef}
+          size="small"
+          type="button"
+          disabled={disabled}
+          aria-label={chatCopy.addFilesAndResourceReferences}
+          aria-controls={open ? controls : undefined}
+          aria-expanded={open}
+          aria-haspopup="menu"
+          onClick={onToggle}
+          sx={{
+            ...compactComposerIconButtonSx,
+            color: open ? 'primary.main' : 'text.secondary',
+            bgcolor: open ? 'action.hover' : 'transparent',
+            '&:hover': { bgcolor: 'action.hover' }
+          }}
+        >
+          <AddIcon size={COMPOSER_ICON_SIZE} />
+        </IconButton>
+      </span>
     </Tooltip>
   )
 }

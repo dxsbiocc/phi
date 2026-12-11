@@ -1,5 +1,5 @@
 import { pluginCopy } from '../lib/pluginCopy'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import type {
   EnvironmentBuild,
@@ -16,8 +16,12 @@ import type {
   PhiPluginUsedEnvironment
 } from '../../../../../shared/phiPluginTypes'
 import type { PhiPluginDependencyManifest } from '../../../../../shared/phiPluginDetailTypes'
+import type { PluginInstallJob } from '../../../../../shared/pluginInstallJobTypes'
 import { errorMessage } from '../../../../../shared/errorCodes'
-import { refreshBackgroundJobs } from '../../jobs/hooks/useBackgroundJobsData'
+import {
+  refreshBackgroundJobs,
+  useActivePluginInstalls
+} from '../../jobs/hooks/useBackgroundJobsData'
 import { formatPhiPluginProblems, phiPluginDisplayTitle } from '../lib/phiPlugins'
 
 type PhiPluginWithComponents = PhiPluginListItem
@@ -49,17 +53,19 @@ export type PhiPluginDisplayItem = PhiPluginWithComponents & {
 export type PhiPluginsState = {
   plugins: PhiPluginDisplayItem[]
   loading: boolean
-  busyPluginId: string | null
+  busyPluginIds: ReadonlySet<string>
   error: string | null
   notice: string | null
+  errorForPlugin: (pluginId: string | null) => string | null
+  noticeForPlugin: (pluginId: string | null) => string | null
   refresh: () => Promise<void>
   refreshForNavigation: () => Promise<void>
-  installFromDirectory: (path: string, description: string) => Promise<boolean>
+  installFromDirectory: (path: string, description: string, pluginId?: string) => Promise<boolean>
   setEnabled: (plugin: PhiPluginDisplayItem, enabled: boolean) => Promise<boolean>
   uninstall: (plugin: PhiPluginDisplayItem) => Promise<boolean>
   showError: (message: string) => void
-  clearError: () => void
-  clearNotice: () => void
+  clearError: (pluginId?: string | null) => void
+  clearNotice: (pluginId?: string | null) => void
 }
 
 function ownsPluginEnvironment(environment: ManagedEnvironmentEntry, pluginId: string): boolean {
@@ -203,14 +209,46 @@ export function applyEnvironmentBuildToPlugins(
   })
 }
 
+const EMPTY_BUSY_PLUGIN_IDS: ReadonlySet<string> = new Set()
+const EMPTY_FEEDBACK_BY_ID: Readonly<Record<string, string>> = {}
+
+function withoutFeedbackKey(
+  record: Readonly<Record<string, string>>,
+  key: string
+): Readonly<Record<string, string>> {
+  if (!(key in record)) return record
+  const next = { ...record }
+  delete next[key]
+  return next
+}
+
+function mergeBusySets(
+  local: ReadonlySet<string>,
+  active: ReadonlyMap<string, PluginInstallJob> | undefined
+): ReadonlySet<string> {
+  if (!active || active.size === 0) return local
+  if (local.size === 0) return new Set(active.keys())
+  const merged = new Set(local)
+  for (const id of active.keys()) merged.add(id)
+  return merged
+}
+
 export function usePhiPlugins(): PhiPluginsState {
   const [plugins, setPlugins] = useState<PhiPluginDisplayItem[]>([])
   const [loading, setLoading] = useState(true)
-  const [busyPluginId, setBusyPluginId] = useState<string | null>(null)
+  const [localBusyIds, setLocalBusyIds] = useState<ReadonlySet<string>>(EMPTY_BUSY_PLUGIN_IDS)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
+  const [pluginErrors, setPluginErrors] = useState(EMPTY_FEEDBACK_BY_ID)
+  const [pluginNotices, setPluginNotices] = useState(EMPTY_FEEDBACK_BY_ID)
+  const activeInstalls = useActivePluginInstalls()
+  const busyPluginIds = useMemo(
+    () => mergeBusySets(localBusyIds, activeInstalls),
+    [activeInstalls, localBusyIds]
+  )
   const requestRef = useRef(0)
   const readRef = useRef<{ request: number; promise: Promise<void> } | null>(null)
+  const inFlightMutationIdsRef = useRef<Set<string>>(new Set())
 
   const load = useCallback((clearFeedback: boolean, force = false): Promise<void> => {
     setLoading(true)
@@ -287,35 +325,54 @@ export function usePhiPlugins(): PhiPluginsState {
   const runMutation = useCallback(
     async ({
       busyId,
+      publishGlobal = false,
       action,
       failurePrefix,
       successMessage
     }: {
       busyId: string
+      publishGlobal?: boolean
       action: () => Promise<PhiPluginMutationResult>
       failurePrefix: string
       successMessage: string
     }): Promise<boolean> => {
-      setBusyPluginId(busyId)
-      setError(null)
-      setNotice(null)
+      if (inFlightMutationIdsRef.current.has(busyId)) return false
+      inFlightMutationIdsRef.current.add(busyId)
+      setLocalBusyIds(new Set(inFlightMutationIdsRef.current))
+      setPluginErrors((prev) => withoutFeedbackKey(prev, busyId))
+      setPluginNotices((prev) => withoutFeedbackKey(prev, busyId))
+      if (publishGlobal) {
+        setError(null)
+        setNotice(null)
+      }
       let succeeded = false
       try {
         const result = await action()
         if (!result.ok) {
-          setError(`${failurePrefix}: ${formatPhiPluginProblems(result.problems)}`)
+          const message = `${failurePrefix}: ${formatPhiPluginProblems(result.problems)}`
+          setPluginErrors((prev) => ({ ...prev, [busyId]: message }))
+          if (publishGlobal) setError(message)
         } else {
           succeeded = true
           const warning = result.problems.length
             ? `\n${formatPhiPluginProblems(result.problems)}`
             : ''
-          setNotice(`${successMessage}${warning}`)
+          const message = `${successMessage}${warning}`
+          setPluginNotices((prev) => ({ ...prev, [busyId]: message }))
+          if (publishGlobal) setNotice(message)
         }
       } catch (cause) {
-        setError(`${failurePrefix}: ${errorMessage(cause)}`)
+        const message = `${failurePrefix}: ${errorMessage(cause)}`
+        setPluginErrors((prev) => ({ ...prev, [busyId]: message }))
+        if (publishGlobal) setError(message)
       } finally {
         await load(false, true)
-        setBusyPluginId(null)
+        inFlightMutationIdsRef.current.delete(busyId)
+        setLocalBusyIds(
+          inFlightMutationIdsRef.current.size > 0
+            ? new Set(inFlightMutationIdsRef.current)
+            : EMPTY_BUSY_PLUGIN_IDS
+        )
       }
       return succeeded
     },
@@ -323,9 +380,10 @@ export function usePhiPlugins(): PhiPluginsState {
   )
 
   const installFromDirectory = useCallback(
-    (path: string, description: string) =>
+    (path: string, description: string, pluginId?: string) =>
       runMutation({
-        busyId: '__install__',
+        busyId: pluginId?.trim() || '__install__',
+        publishGlobal: true,
         action: () => window.api.installPhiPluginFromDirectory(path),
         failurePrefix: pluginCopy.installFailed,
         successMessage: pluginCopy.actionCompleted(description)
@@ -370,19 +428,43 @@ export function usePhiPlugins(): PhiPluginsState {
     setError(message)
   }, [])
 
+  const errorForPlugin = useCallback(
+    (pluginId: string | null): string | null =>
+      (pluginId ? pluginErrors[pluginId] : undefined) ?? error,
+    [error, pluginErrors]
+  )
+
+  const noticeForPlugin = useCallback(
+    (pluginId: string | null): string | null =>
+      (pluginId ? pluginNotices[pluginId] : undefined) ?? notice,
+    [notice, pluginNotices]
+  )
+
+  const clearError = useCallback((pluginId?: string | null): void => {
+    if (pluginId) setPluginErrors((prev) => withoutFeedbackKey(prev, pluginId))
+    setError(null)
+  }, [])
+
+  const clearNotice = useCallback((pluginId?: string | null): void => {
+    if (pluginId) setPluginNotices((prev) => withoutFeedbackKey(prev, pluginId))
+    setNotice(null)
+  }, [])
+
   return {
     plugins,
     loading,
-    busyPluginId,
+    busyPluginIds,
     error,
     notice,
+    errorForPlugin,
+    noticeForPlugin,
     refresh,
     refreshForNavigation,
     installFromDirectory,
     setEnabled,
     uninstall,
     showError,
-    clearError: () => setError(null),
-    clearNotice: () => setNotice(null)
+    clearError,
+    clearNotice
   }
 }

@@ -22,7 +22,23 @@ import thetaAvatarUrl from '../assets/agents/theta.webp'
 import upsilonAvatarUrl from '../assets/agents/upsilon.webp'
 import xiAvatarUrl from '../assets/agents/xi.webp'
 import zetaAvatarUrl from '../assets/agents/zeta.webp'
-import { greekSymbolForRunName } from '../../../shared/agentAvatar'
+import badgeChartUrl from '../assets/agents/badge-chart.webp'
+import badgeCrystalUrl from '../assets/agents/badge-crystal.webp'
+import badgeDnaUrl from '../assets/agents/badge-dna.webp'
+import badgeFlaskUrl from '../assets/agents/badge-flask.webp'
+import badgeGearUrl from '../assets/agents/badge-gear.webp'
+import badgeMagnifierUrl from '../assets/agents/badge-magnifier.webp'
+import badgeMicroscopeUrl from '../assets/agents/badge-microscope.webp'
+import badgeMoleculeUrl from '../assets/agents/badge-molecule.webp'
+import badgeNetworkUrl from '../assets/agents/badge-network.webp'
+import badgePetriUrl from '../assets/agents/badge-petri.webp'
+import badgeQuillUrl from '../assets/agents/badge-quill.webp'
+import badgeTelescopeUrl from '../assets/agents/badge-telescope.webp'
+import {
+  greekSymbolForRunName,
+  specialistBadgeForDisplayName,
+  type SpecialistBadgeKey
+} from '../../../shared/agentAvatar'
 
 const GREEK_AVATAR_URLS: Readonly<Record<string, string>> = {
   α: alphaAvatarUrl,
@@ -50,10 +66,37 @@ const GREEK_AVATAR_URLS: Readonly<Record<string, string>> = {
   ω: omegaAvatarUrl
 }
 
-/** Returns the bundled artwork for a run name, falling back to Phi for non-General agents. */
+const SPECIALIST_BADGE_URLS: Readonly<Record<SpecialistBadgeKey, string>> = {
+  microscope: badgeMicroscopeUrl,
+  dna: badgeDnaUrl,
+  magnifier: badgeMagnifierUrl,
+  flask: badgeFlaskUrl,
+  molecule: badgeMoleculeUrl,
+  chart: badgeChartUrl,
+  petri: badgePetriUrl,
+  quill: badgeQuillUrl,
+  gear: badgeGearUrl,
+  telescope: badgeTelescopeUrl,
+  network: badgeNetworkUrl,
+  crystal: badgeCrystalUrl
+}
+
+/**
+ * Returns the bundled artwork for a run name:
+ * 1. General Greek runs use their corresponding Greek letter avatar.
+ * 2. Named specialist subagents use a deterministic Style-D scientific badge (0 LLM tokens).
+ * 3. Generic placeholders ("Agent", "Phi", "unknown", empty) fall back to the Phi avatar.
+ */
 export function agentAvatarUrlForDisplayName(displayName: string): string {
   const symbol = greekSymbolForRunName(displayName)?.charAt(0)
-  return (symbol && GREEK_AVATAR_URLS[symbol]) || phiAvatarUrl
+  if (symbol && GREEK_AVATAR_URLS[symbol]) {
+    return GREEK_AVATAR_URLS[symbol]
+  }
+  const badge = specialistBadgeForDisplayName(displayName)
+  if (badge) {
+    return SPECIALIST_BADGE_URLS[badge]
+  }
+  return phiAvatarUrl
 }
 
 /** Converts General run names for display without changing persisted English identifiers. */

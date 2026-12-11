@@ -16,7 +16,8 @@ import type {
   AppUpdateAsset,
   AppUpdateCheck,
   AppUpdateDownloadState,
-  AppUpdateInstallMode
+  AppUpdateInstallMode,
+  AppUpdateSourceId
 } from '../../../shared/appUpdateTypes'
 import { PhiIcons } from '../icons'
 import { appUpdateCopy, localizeAppUpdateError } from '../lib/appUpdateCopy'
@@ -51,8 +52,8 @@ function resolveActiveState(
   state: AppUpdateDownloadState,
   version: string | undefined
 ): AppUpdateDownloadState {
-  if (version && state.stage !== 'idle' && (!state.version || state.version === version)) {
-    return state
+  if (version && (!state.version || state.version === version)) {
+    if (state.stage !== 'idle' || state.canResume) return state
   }
   return { stage: 'idle', downloadedBytes: 0, totalBytes: 0, percent: null }
 }
@@ -145,6 +146,12 @@ function AppUpdateNotesSection({
   )
 }
 
+function sourceChipLabel(source: AppUpdateSourceId): string {
+  if (source === 'official-mirror') return appUpdateCopy.sourceTagOfficialMirror
+  if (source === 'custom') return appUpdateCopy.sourceTagCustom
+  return appUpdateCopy.sourceTagGithub
+}
+
 function DownloadingFooter({
   state,
   onCancel
@@ -161,6 +168,9 @@ function DownloadingFooter({
         <Typography variant="body2" sx={{ flex: 1, minWidth: 0 }} noWrap>
           {label}
         </Typography>
+        {state.activeSource ? (
+          <Chip size="small" variant="outlined" label={sourceChipLabel(state.activeSource)} />
+        ) : null}
         <Typography
           variant="caption"
           color="text.secondary"
@@ -174,6 +184,11 @@ function DownloadingFooter({
         value={state.percent ?? undefined}
         sx={{ height: 6, borderRadius: 999 }}
       />
+      {state.retryAttempt && state.maxRetries ? (
+        <Typography variant="caption" color="warning.main" data-phi-app-update-retrying="true">
+          {appUpdateCopy.retryingProgress(state.retryAttempt, state.maxRetries)}
+        </Typography>
+      ) : null}
       <Stack direction="row" sx={{ justifyContent: 'flex-end' }}>
         <Button size="small" variant="outlined" onClick={onCancel}>
           {appUpdateCopy.cancelDownload}
@@ -222,11 +237,13 @@ function DownloadedFooter({
 function ErrorFooter({
   error,
   hasAsset,
+  canResume,
   onStartDownload,
   onOpenGitHub
 }: {
   error?: string
   hasAsset: boolean
+  canResume?: boolean
   onStartDownload: () => void
   onOpenGitHub: () => void
 }): React.JSX.Element {
@@ -239,7 +256,7 @@ function ErrorFooter({
         </Button>
         {hasAsset ? (
           <Button variant="contained" onClick={onStartDownload}>
-            {appUpdateCopy.retryDownload}
+            {canResume ? appUpdateCopy.continueDownload : appUpdateCopy.retryDownload}
           </Button>
         ) : null}
       </Stack>
@@ -296,6 +313,7 @@ function AppUpdateFooter({
       <ErrorFooter
         error={state.error}
         hasAsset={Boolean(asset)}
+        canResume={state.canResume}
         onStartDownload={onStartDownload}
         onOpenGitHub={onOpenGitHub}
       />
@@ -310,9 +328,11 @@ function AppUpdateFooter({
     >
       {asset ? (
         <Button variant="contained" onClick={onStartDownload}>
-          {asset.size > 0
-            ? appUpdateCopy.downloadUpdateWithSize(formatAppUpdateBytes(asset.size))
-            : appUpdateCopy.downloadUpdate}
+          {state.canResume
+            ? appUpdateCopy.continueDownload
+            : asset.size > 0
+              ? appUpdateCopy.downloadUpdateWithSize(formatAppUpdateBytes(asset.size))
+              : appUpdateCopy.downloadUpdate}
         </Button>
       ) : (
         <Button variant="contained" onClick={onOpenGitHub}>

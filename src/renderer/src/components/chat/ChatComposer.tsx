@@ -1,5 +1,4 @@
 import { useUiLanguage } from '../../lib/i18n'
-import { inlineReferenceInsertion } from '../../lib/composerReferences'
 import { Box, Divider, IconButton, Paper } from '@mui/material'
 import {
   useCallback,
@@ -7,26 +6,36 @@ import {
   useId,
   useRef,
   useState,
-  type ClipboardEventHandler,
-  type DragEventHandler,
-  type MouseEventHandler,
   type ReactNode,
   type RefObject
 } from 'react'
 import { GoPaperAirplane } from 'react-icons/go'
+import type { PromptImageInput } from '../../../../shared/promptImageTypes'
 import type { SessionPermissionMode, WorkMode } from '../../../../shared/sessionMode'
+import { PastedImagePreview } from '../../features/chat/components/PastedImagePreview'
+import { usePastedImages } from '../../features/chat/hooks/usePastedImages'
 import {
   PermissionModeSelector,
   WorkModeSelector
 } from '../../features/plan/components/SessionModeSelector'
 import type { ChatResourceMention } from '../../lib/chatResourceMentions'
-import type { ModelOption, PromptAgentSummary, SkillSummary, ThinkingLevel } from '../../types'
+import type {
+  DirectoryListing,
+  ModelOption,
+  PromptAgentSummary,
+  SkillSummary,
+  ThinkingLevel
+} from '../../types'
 import { pickDefaultModelOption } from '../../useModelSelection'
 import { ComposerTextEditor, type ComposerTextEditorHandle } from './ComposerTextEditor'
 import { PromptBarSparkles } from './PromptBarSparkles'
 import { ModelSelectorControl } from './ChatComposerControls'
 import { resolveThinkingSelection } from './composerThinkingLevel'
+import { FileReferenceCards } from './FileReferenceCards'
 import { InputAddControl, InputAddPanel } from './InputAddMenu'
+import { InputFileReferenceMenu } from './InputFileReferenceMenu'
+import { InputInvocationReferenceMenu } from './InputInvocationReferenceMenu'
+import { useComposerInteractions, type ComposerFileDropCallback } from './useComposerInteractions'
 import {
   COMPOSER_ICON_SIZE,
   COMPOSER_STOP_MARK_SIZE,
@@ -37,6 +46,7 @@ import {
 
 function useComposerAddMenu(
   surfaceRef: RefObject<HTMLDivElement | null>,
+  disabled: boolean,
   onOpenAddMenu?: () => void
 ): {
   open: boolean
@@ -48,19 +58,23 @@ function useComposerAddMenu(
 } {
   const panelId = useId()
   const [open, setOpen] = useState(false)
+  const [prevDisabled, setPrevDisabled] = useState(disabled)
+  if (disabled !== prevDisabled) {
+    setPrevDisabled(disabled)
+    if (disabled && open) setOpen(false)
+  }
   const panelRef = useRef<HTMLDivElement | null>(null)
   const buttonRef = useRef<HTMLButtonElement | null>(null)
-  const toggle = useCallback(() => {
-    setOpen((current) => {
-      const next = !current
-      if (next) onOpenAddMenu?.()
-      return next
-    })
-  }, [onOpenAddMenu])
   const close = useCallback(() => setOpen(false), [])
+  const toggle = useCallback(() => {
+    if (disabled) return
+    const next = !open
+    setOpen(next)
+    if (next) onOpenAddMenu?.()
+  }, [disabled, onOpenAddMenu, open])
 
   useEffect(() => {
-    if (!open) return undefined
+    if (!open || disabled) return undefined
     const handleDocumentMouseDown = (event: MouseEvent): void => {
       const target = event.target
       if (!(target instanceof Node)) return
@@ -70,7 +84,7 @@ function useComposerAddMenu(
     }
     document.addEventListener('mousedown', handleDocumentMouseDown, true)
     return () => document.removeEventListener('mousedown', handleDocumentMouseDown, true)
-  }, [close, open])
+  }, [close, disabled, open])
 
   useEffect(() => {
     const form = surfaceRef.current?.closest('form')
@@ -79,24 +93,7 @@ function useComposerAddMenu(
     return () => form.removeEventListener('submit', close)
   }, [close, surfaceRef])
 
-  return { open, panelId, panelRef, buttonRef, toggle, close }
-}
-
-function insertComposerReference(
-  inputRef: RefObject<ComposerTextEditorHandle | null>,
-  reference: string
-): void {
-  const editor = inputRef.current
-  if (!editor) return
-  const insertion = inlineReferenceInsertion(
-    editor.value,
-    editor.selectionStart,
-    editor.selectionEnd,
-    reference
-  )
-  editor.replaceRange(insertion.from, insertion.to, insertion.insert)
-  editor.setSelectionRange(insertion.cursor, insertion.cursor)
-  editor.focus({ preventScroll: true })
+  return { open: open && !disabled, panelId, panelRef, buttonRef, toggle, close }
 }
 
 function ComposerSubmitButton({
@@ -170,6 +167,9 @@ export type ChatComposerProps = {
   inputRef: RefObject<ComposerTextEditorHandle | null>
   editorKey?: string
   value: string
+  images?: PromptImageInput[]
+  onImagesAdded?: (images: PromptImageInput[]) => void
+  onRemoveImage?: (index: number) => void
   resources?: readonly ChatResourceMention[]
   placeholder: string
   placeholderKind?: string
@@ -177,7 +177,6 @@ export type ChatComposerProps = {
   editorDisabled?: boolean
   editorMinHeight?: number
   compact?: boolean
-  dragActive?: boolean
   fileDropTarget?: boolean
   markHomeSend?: boolean
   sendDisabled?: boolean
@@ -195,15 +194,8 @@ export type ChatComposerProps = {
   disableModelControls?: boolean
   thinkingLevel: ThinkingLevel
   onSelectThinkingLevel: (level: ThinkingLevel) => void | Promise<void>
-  onChange: (value: string, cursor: number) => void
-  onCursorChange?: (cursor: number) => void
+  onChange: (value: string) => void
   onKeyDown?: (event: KeyboardEvent, editor: ComposerTextEditorHandle) => boolean
-  onPaste?: ClipboardEventHandler<HTMLDivElement>
-  onMouseDownCapture?: MouseEventHandler<HTMLDivElement>
-  onDragEnter?: DragEventHandler<HTMLDivElement>
-  onDragOver?: DragEventHandler<HTMLDivElement>
-  onDragLeave?: DragEventHandler<HTMLDivElement>
-  onDrop?: DragEventHandler<HTMLDivElement>
   onOpenWebUrl?: (url: string) => void
   aboveEditor?: ReactNode
   accessory?: ReactNode
@@ -211,7 +203,9 @@ export type ChatComposerProps = {
   promptAgents?: PromptAgentSummary[]
   cwd?: string
   onPickFiles?: () => Promise<string[]>
-  onInsertReference?: (reference: string) => void
+  onGetPathForInputFile?: (file: File) => string
+  onInputFilesDropped?: ComposerFileDropCallback
+  onListInputDirectory?: (path: string) => Promise<DirectoryListing>
   onRefreshPromptAgents?: () => Promise<void>
   onOpenAddMenu?: () => void
   sendLabel: string
@@ -223,6 +217,9 @@ export function ChatComposer({
   inputRef,
   editorKey,
   value,
+  images = [],
+  onImagesAdded,
+  onRemoveImage,
   resources = [],
   placeholder,
   placeholderKind,
@@ -230,8 +227,7 @@ export function ChatComposer({
   editorDisabled = false,
   editorMinHeight,
   compact = false,
-  dragActive = false,
-  fileDropTarget = false,
+  fileDropTarget = true,
   markHomeSend = false,
   sendDisabled = false,
   showStop = false,
@@ -249,14 +245,7 @@ export function ChatComposer({
   thinkingLevel,
   onSelectThinkingLevel,
   onChange,
-  onCursorChange,
   onKeyDown,
-  onPaste,
-  onMouseDownCapture,
-  onDragEnter,
-  onDragOver,
-  onDragLeave,
-  onDrop,
   onOpenWebUrl,
   aboveEditor,
   accessory,
@@ -264,7 +253,9 @@ export function ChatComposer({
   promptAgents = [],
   cwd = '',
   onPickFiles,
-  onInsertReference,
+  onGetPathForInputFile,
+  onInputFilesDropped,
+  onListInputDirectory,
   onRefreshPromptAgents,
   onOpenAddMenu,
   sendLabel,
@@ -302,18 +293,63 @@ export function ChatComposer({
       if (request === thinkingCommitRef.current) setPreviewThinkingLevel(null)
     }
   }
-  const addMenu = useComposerAddMenu(surfaceRef, onOpenAddMenu)
-  const insertReference = (reference: string): void => {
-    if (onInsertReference) {
-      onInsertReference(reference)
-      return
-    }
-    insertComposerReference(inputRef, reference)
-  }
+  const addMenu = useComposerAddMenu(surfaceRef, editorDisabled, onOpenAddMenu)
+  const {
+    pasteError,
+    isReading: isReadingPastedImage,
+    onPaste
+  } = usePastedImages({
+    images,
+    supportsImages: effectiveModel?.supportsImages,
+    onImagesAdded
+  })
+  const handleKeyDownWithImageGuard = useCallback(
+    (event: KeyboardEvent, editor: ComposerTextEditorHandle): boolean => {
+      if (isReadingPastedImage && event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+        event.preventDefault()
+        return true
+      }
+      return onKeyDown ? onKeyDown(event, editor) : false
+    },
+    [isReadingPastedImage, onKeyDown]
+  )
+  const allowFileDrop = fileDropTarget && !editorDisabled
+  const allowPaste = Boolean(onImagesAdded) && !editorDisabled
+  const interactions = useComposerInteractions({
+    inputRef,
+    value,
+    cwd,
+    skills,
+    promptAgents,
+    disabled: editorDisabled,
+    fileDropEnabled: allowFileDrop,
+    onChange,
+    onGetPathForInputFile,
+    onInputFilesDropped: allowFileDrop ? onInputFilesDropped : undefined,
+    onListInputDirectory,
+    onKeyDown: handleKeyDownWithImageGuard
+  })
 
   return (
     <Box ref={surfaceRef} sx={{ display: 'contents' }}>
-      {addMenu.open ? (
+      {!editorDisabled && interactions.fileReferenceMenu.menuState ? (
+        <InputFileReferenceMenu
+          state={interactions.fileReferenceMenu.menuState}
+          highlightedIndex={interactions.fileReferenceMenu.highlightedIndex}
+          onHighlight={interactions.fileReferenceMenu.onHighlight}
+          onSelect={interactions.fileReferenceMenu.onSelect}
+        />
+      ) : !editorDisabled && interactions.invocationReferenceMenu.menuState ? (
+        <InputInvocationReferenceMenu
+          state={interactions.invocationReferenceMenu.menuState}
+          cwd={cwd}
+          highlightedIndex={interactions.invocationReferenceMenu.highlightedIndex}
+          onHighlight={interactions.invocationReferenceMenu.onHighlight}
+          onSelect={interactions.invocationReferenceMenu.onSelect}
+          onTrustChanged={onRefreshPromptAgents}
+        />
+      ) : null}
+      {addMenu.open && !editorDisabled ? (
         <InputAddPanel
           panelId={addMenu.panelId}
           panelRef={addMenu.panelRef}
@@ -322,40 +358,57 @@ export function ChatComposer({
           resources={resources}
           cwd={cwd}
           onPickFiles={onPickFiles}
-          onInsertReference={insertReference}
+          onInsertReference={interactions.insertReference}
           onTrustChanged={onRefreshPromptAgents}
           onClose={addMenu.close}
         />
       ) : null}
       <Paper
         variant="outlined"
-        onMouseDownCapture={onMouseDownCapture}
-        onDragEnter={onDragEnter}
-        onDragOver={onDragOver}
-        onDragLeave={onDragLeave}
-        onDrop={onDrop}
-        onPaste={onPaste}
+        onMouseDownCapture={editorDisabled ? undefined : interactions.focusInputFromComposerSurface}
+        onDragEnter={allowFileDrop ? interactions.dragHandlers.onDragEnter : undefined}
+        onDragOver={allowFileDrop ? interactions.dragHandlers.onDragOver : undefined}
+        onDragLeave={allowFileDrop ? interactions.dragHandlers.onDragLeave : undefined}
+        onDrop={allowFileDrop ? interactions.dragHandlers.onDrop : undefined}
+        onPaste={allowPaste ? onPaste : undefined}
         aria-label={ariaLabel}
         data-phi-highest-effort={highestEffort ? 'true' : undefined}
-        data-phi-file-drop-target={fileDropTarget ? 'chat-composer' : undefined}
-        sx={composerSurfaceSx({ compact, dragActive, highestEffort })}
+        data-phi-file-drop-target={allowFileDrop ? 'chat-composer' : undefined}
+        sx={composerSurfaceSx({
+          compact,
+          dragActive: allowFileDrop && interactions.isDragActive,
+          highestEffort
+        })}
       >
         <PromptBarSparkles active={highestEffort} />
+        <FileReferenceCards
+          paths={interactions.fileReferences}
+          variant="composer"
+          onRemove={editorDisabled ? undefined : interactions.removeFileReference}
+        />
+        {images.length > 0 || pasteError ? (
+          <PastedImagePreview
+            images={images}
+            error={pasteError}
+            disabled={editorDisabled}
+            onRemove={editorDisabled ? undefined : onRemoveImage}
+          />
+        ) : null}
         {aboveEditor}
         <Box sx={editorMinHeight ? { minHeight: editorMinHeight } : undefined}>
           <ComposerTextEditor
             key={editorKey}
             inputRef={inputRef}
-            value={value}
+            value={interactions.editorBody}
             resources={resources}
             disabled={editorDisabled}
             ariaLabel={ariaLabel}
             onOpenWebUrl={onOpenWebUrl}
             placeholder={placeholder}
             placeholderKind={placeholderKind}
-            onChange={onChange}
-            onCursorChange={onCursorChange}
-            onKeyDown={onKeyDown}
+            onChange={interactions.handleEditorChange}
+            onCursorChange={interactions.handleCursorChange}
+            onKeyDown={interactions.handleKeyDown}
           />
         </Box>
         <Box
@@ -369,7 +422,8 @@ export function ChatComposer({
         >
           <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.25, minWidth: 0 }}>
             <InputAddControl
-              open={addMenu.open}
+              open={addMenu.open && !editorDisabled}
+              disabled={editorDisabled}
               controls={addMenu.panelId}
               buttonRef={addMenu.buttonRef}
               onToggle={addMenu.toggle}
@@ -417,7 +471,7 @@ export function ChatComposer({
             <ComposerSubmitButton
               showStop={showStop}
               compact={compact}
-              sendDisabled={sendDisabled}
+              sendDisabled={sendDisabled || isReadingPastedImage}
               sendLabel={sendLabel}
               stopLabel={stopLabel}
               stopTitle={stopTitle}

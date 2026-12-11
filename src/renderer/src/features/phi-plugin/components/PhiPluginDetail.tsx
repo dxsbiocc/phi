@@ -42,6 +42,7 @@ import {
 export type PhiPluginDetailProps = {
   plugin: PhiPluginDisplayItem | null
   busyPluginId: string | null
+  busyPluginIds?: ReadonlySet<string>
   error: string | null
   notice: string | null
   onClearError: () => void
@@ -77,6 +78,7 @@ function matchesEnvironmentBusyEntry(
 export function PhiPluginDetail({
   plugin,
   busyPluginId,
+  busyPluginIds,
   error,
   notice,
   onClearError,
@@ -107,7 +109,8 @@ export function PhiPluginDetail({
     pluginId: string
     message: string
   } | null>(null)
-  const busy = plugin !== null && busyPluginId === plugin.id
+  const busy =
+    plugin !== null && (busyPluginId === plugin.id || (busyPluginIds?.has(plugin.id) ?? false))
   const pendingBuild =
     pendingBuildState && pendingBuildState.pluginId === plugin?.id
       ? pendingBuildState.environment
@@ -386,7 +389,7 @@ export function PhiPluginDetail({
                           aria-label={pluginCopy.updateNamed(plugin.title)}
                           title={pluginCopy.updateNamed(plugin.title)}
                           size="small"
-                          disabled={installBusy || busyPluginId !== null}
+                          disabled={installBusy || busy}
                           onClick={onInstall}
                           sx={{
                             width: 34,
@@ -427,7 +430,7 @@ export function PhiPluginDetail({
                           <span>
                             <Switch
                               checked={plugin.enabled}
-                              disabled={busyPluginId !== null}
+                              disabled={busy}
                               slotProps={{
                                 input: {
                                   'aria-label': `${plugin.enabled ? resourceUi.disable : resourceUi.enable} ${plugin.title}`
@@ -441,7 +444,7 @@ export function PhiPluginDetail({
                       <Button
                         color="error"
                         variant="text"
-                        disabled={busyPluginId !== null}
+                        disabled={busy}
                         startIcon={
                           busy ? (
                             <CircularProgress size={14} color="inherit" />
@@ -470,7 +473,7 @@ export function PhiPluginDetail({
                     environments={plugin.environmentStatuses}
                     busyEnvironment={pluginBusyEnvironments[0] ?? null}
                     busyEnvironments={pluginBusyEnvironments}
-                    busyPluginId={busyPluginId}
+                    busyPluginId={busy ? plugin.id : null}
                     actionError={environmentActionError}
                     onDismissError={() => setEnvironmentActionError(null)}
                     onBuild={(environment) => setPendingBuild({ pluginId: plugin.id, environment })}

@@ -1,5 +1,5 @@
 import { chatCopy } from '../lib/chatCopy'
-import { useCallback, useState, type ClipboardEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type ClipboardEvent } from 'react'
 
 import {
   MAX_PROMPT_IMAGE_BYTES,
@@ -37,8 +37,28 @@ export function usePastedImages(input: {
   isReading: boolean
   onPaste: (event: ClipboardEvent<HTMLDivElement>) => void
 } {
-  const [pasteError, setPasteError] = useState<string | null>(null)
+  const { images, supportsImages, onImagesAdded } = input
+  const [pasteErrorState, setPasteErrorState] = useState<{
+    message: string
+    supportsImages: boolean | undefined
+  } | null>(null)
   const [isReading, setIsReading] = useState(false)
+  const activeReadsRef = useRef(0)
+  const pendingImagesCountRef = useRef(0)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  const pasteError =
+    pasteErrorState && pasteErrorState.supportsImages === supportsImages
+      ? pasteErrorState.message
+      : null
+
   const onPaste = useCallback(
     (event: ClipboardEvent<HTMLDivElement>): void => {
       const files = Array.from(event.clipboardData.items)
@@ -47,30 +67,52 @@ export function usePastedImages(input: {
         .filter((file): file is File => file !== null)
       if (files.length === 0) return
       event.preventDefault()
-      setPasteError(null)
-      if (input.supportsImages === false) {
-        setPasteError(chatCopy.theCurrentModelDoesNotSupportImagesChooseAnotherModel)
+      setPasteErrorState(null)
+      if (supportsImages === false) {
+        setPasteErrorState({
+          message: chatCopy.theCurrentModelDoesNotSupportImagesChooseAnotherModel,
+          supportsImages
+        })
         return
       }
-      if (input.images.length + files.length > MAX_PROMPT_IMAGES) {
-        setPasteError(chatCopy.pasteUpToValueImagesAtATime(MAX_PROMPT_IMAGES))
+      if (images.length + pendingImagesCountRef.current + files.length > MAX_PROMPT_IMAGES) {
+        setPasteErrorState({
+          message: chatCopy.pasteUpToValueImagesAtATime(MAX_PROMPT_IMAGES),
+          supportsImages
+        })
         return
       }
       if (files.some((file) => file.size === 0 || file.size > MAX_PROMPT_IMAGE_BYTES)) {
-        setPasteError(chatCopy.eachImageMustBeSmallerThan8MB)
+        setPasteErrorState({
+          message: chatCopy.eachImageMustBeSmallerThan8MB,
+          supportsImages
+        })
         return
       }
+      activeReadsRef.current += 1
+      pendingImagesCountRef.current += files.length
       setIsReading(true)
       void Promise.all(files.map(readClipboardImage))
-        .then((images) => input.onImagesAdded?.(images))
-        .catch((error: unknown) =>
-          setPasteError(
-            error instanceof Error ? error.message : chatCopy.unableToReadClipboardImage
-          )
-        )
-        .finally(() => setIsReading(false))
+        .then((nextImages) => {
+          if (!mountedRef.current) return
+          onImagesAdded?.(nextImages)
+        })
+        .catch((error: unknown) => {
+          if (!mountedRef.current) return
+          setPasteErrorState({
+            message: error instanceof Error ? error.message : chatCopy.unableToReadClipboardImage,
+            supportsImages
+          })
+        })
+        .finally(() => {
+          pendingImagesCountRef.current = Math.max(0, pendingImagesCountRef.current - files.length)
+          activeReadsRef.current = Math.max(0, activeReadsRef.current - 1)
+          if (mountedRef.current && activeReadsRef.current === 0) {
+            setIsReading(false)
+          }
+        })
     },
-    [input]
+    [images.length, onImagesAdded, supportsImages]
   )
   return { pasteError, isReading, onPaste }
 }

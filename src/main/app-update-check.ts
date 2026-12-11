@@ -1,7 +1,14 @@
 import { gt, valid } from 'semver'
 import { parse as parseYaml } from 'yaml'
 
-import type { AppUpdateAsset, AppUpdateCheck, AppUpdateInstallMode } from '../shared/appUpdateTypes'
+import {
+  normalizeAppUpdateCustomMirrorUrl,
+  type AppUpdateAsset,
+  type AppUpdateCheck,
+  type AppUpdateInstallMode,
+  type AppUpdateSourceId,
+  type AppUpdateSourceMode
+} from '../shared/appUpdateTypes'
 import { errorMessage } from '../shared/errorCodes'
 import { DEFAULT_UI_LANGUAGE, type UiLanguage } from '../shared/uiLanguage'
 import { nativeUiCopy, type NativeUiCopy } from './native-ui-copy'
@@ -10,6 +17,8 @@ import { nativeUiCopy, type NativeUiCopy } from './native-ui-copy'
 export const RELEASES_REPOSITORY = 'dxsbiocc/phi'
 export const RELEASES_PAGE_URL = `https://github.com/${RELEASES_REPOSITORY}/releases/latest`
 export const RELEASE_DOWNLOAD_PREFIX = `https://github.com/${RELEASES_REPOSITORY}/releases/download/`
+export const OFFICIAL_MIRROR_BASE_URL = 'https://dl.omicsagent.cn/phi/releases'
+export const OFFICIAL_DOWNLOAD_PAGE_URL = 'https://phi.omicsagent.cn/'
 const LATEST_RELEASE_API = `https://api.github.com/repos/${RELEASES_REPOSITORY}/releases/latest`
 const RELEASES_ROOT_PATH = `/${RELEASES_REPOSITORY}/releases`
 const RELEASE_TAG_PATH_PREFIX = `/${RELEASES_REPOSITORY}/releases/tag/`
@@ -42,6 +51,19 @@ export interface AppUpdatePlatformContext {
   language?: UiLanguage
   /** Writable `.app` bundle path on macOS when in-place auto-replace is supported. */
   macAppBundlePath?: string | null
+  sourceMode?: AppUpdateSourceMode
+  /** Configured official mirror base URL (enabled in auto mode when non-empty). */
+  officialMirrorBaseUrl?: string | null
+}
+
+export interface AppUpdateDownloadCandidate {
+  source: AppUpdateSourceId
+  url: string
+}
+
+export interface AppUpdateChecksumCandidate {
+  source: 'official-mirror' | 'github'
+  url: string
 }
 
 interface ParsedGithubAsset {
@@ -72,16 +94,49 @@ function versionOf(tag: unknown): string | undefined {
   return valid(tag.replace(/^v/, '')) ?? undefined
 }
 
-function isTrustedAssetEntry(name: string, downloadUrl: string): boolean {
+function normalizeOfficialMirrorBaseUrl(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') return null
+  const normalized = normalizeAppUpdateCustomMirrorUrl(raw)
+  return normalized && normalized.length > 0 ? normalized : null
+}
+
+export function isTrustedChecksumUrl(url: string, officialMirrorBaseUrl?: string | null): boolean {
+  if (url.startsWith(RELEASE_DOWNLOAD_PREFIX)) return true
+  const officialBase = normalizeOfficialMirrorBaseUrl(
+    officialMirrorBaseUrl ?? OFFICIAL_MIRROR_BASE_URL
+  )
+  if (officialBase && url.startsWith(`${officialBase}/`)) return true
+  return url.startsWith(`${OFFICIAL_MIRROR_BASE_URL}/`)
+}
+
+export function isTrustedReleasesPageUrl(url: string): boolean {
   return (
-    name.length > 0 &&
-    !name.includes('/') &&
-    !name.includes('\\') &&
-    downloadUrl.startsWith(RELEASE_DOWNLOAD_PREFIX)
+    url.startsWith(`https://github.com/${RELEASES_REPOSITORY}/releases/`) ||
+    url === OFFICIAL_DOWNLOAD_PAGE_URL ||
+    url.startsWith(OFFICIAL_DOWNLOAD_PAGE_URL)
   )
 }
 
-function parseTrustedAssets(raw: unknown): ParsedGithubAsset[] {
+function isSafeAssetFileName(name: string): boolean {
+  return (
+    name.length > 0 && !name.includes('/') && !name.includes('\\') && name !== '.' && name !== '..'
+  )
+}
+
+function isTrustedAssetEntry(
+  name: string,
+  downloadUrl: string,
+  allowedPrefixes: readonly string[] = [RELEASE_DOWNLOAD_PREFIX]
+): boolean {
+  return (
+    isSafeAssetFileName(name) && allowedPrefixes.some((prefix) => downloadUrl.startsWith(prefix))
+  )
+}
+
+function parseTrustedAssets(
+  raw: unknown,
+  allowedPrefixes: readonly string[] = [RELEASE_DOWNLOAD_PREFIX]
+): ParsedGithubAsset[] {
   if (!Array.isArray(raw)) return []
   const parsed: ParsedGithubAsset[] = []
   for (const item of raw) {
@@ -89,12 +144,126 @@ function parseTrustedAssets(raw: unknown): ParsedGithubAsset[] {
     const record = item as Record<string, unknown>
     const name = typeof record.name === 'string' ? record.name.trim() : ''
     const downloadUrl =
-      typeof record.browser_download_url === 'string' ? record.browser_download_url.trim() : ''
+      typeof record.browser_download_url === 'string'
+        ? record.browser_download_url.trim()
+        : typeof record.url === 'string'
+          ? record.url.trim()
+          : ''
     const size = typeof record.size === 'number' && Number.isFinite(record.size) ? record.size : 0
-    if (!isTrustedAssetEntry(name, downloadUrl)) continue
+    if (!isTrustedAssetEntry(name, downloadUrl, allowedPrefixes)) continue
     parsed.push({ name, downloadUrl, size: Math.max(0, size) })
   }
   return parsed
+}
+
+export function extractReleaseTagFromAsset(
+  asset: Pick<AppUpdateAsset, 'downloadUrl' | 'releaseTag'>,
+  fallbackVersion?: string
+): string | undefined {
+  if (asset.releaseTag && isSafeReleaseTag(asset.releaseTag)) return asset.releaseTag
+  const prefixes = [RELEASE_DOWNLOAD_PREFIX, `${OFFICIAL_MIRROR_BASE_URL}/`]
+  for (const prefix of prefixes) {
+    if (!asset.downloadUrl.startsWith(prefix)) continue
+    const rest = asset.downloadUrl.slice(prefix.length)
+    const tag = rest.split('/')[0]?.trim()
+    if (tag && isSafeReleaseTag(tag)) return tag
+  }
+  const normalizedVersion = versionOf(fallbackVersion)
+  return normalizedVersion ? `v${normalizedVersion}` : undefined
+}
+
+function buildMirrorAssetUrl(baseUrl: string, tag: string, fileName: string): string {
+  return `${baseUrl.replace(/\/+$/, '')}/${encodeURIComponent(tag)}/${encodeURIComponent(fileName)}`
+}
+
+export function resolveUpdateDownloadCandidates(input: {
+  asset: AppUpdateAsset
+  version?: string
+  sourceMode?: AppUpdateSourceMode
+  customMirrorUrl?: string
+  officialMirrorBaseUrl?: string | null
+}): AppUpdateDownloadCandidate[] {
+  const { asset, version } = input
+  if (!isSafeAssetFileName(asset.name)) return []
+  const sourceMode: AppUpdateSourceMode = input.sourceMode ?? 'auto'
+  const tag = extractReleaseTagFromAsset(asset, version)
+  const githubUrl = asset.downloadUrl.startsWith(RELEASE_DOWNLOAD_PREFIX)
+    ? asset.downloadUrl
+    : tag
+      ? `${RELEASE_DOWNLOAD_PREFIX}${tag}/${asset.name}`
+      : undefined
+  const configuredOfficialBase = normalizeOfficialMirrorBaseUrl(input.officialMirrorBaseUrl)
+  const explicitOfficialBase = configuredOfficialBase ?? OFFICIAL_MIRROR_BASE_URL
+  const officialUrl = tag ? buildMirrorAssetUrl(explicitOfficialBase, tag, asset.name) : undefined
+  const normalizedCustom = input.customMirrorUrl
+    ? normalizeAppUpdateCustomMirrorUrl(input.customMirrorUrl)
+    : ''
+  const customUrl =
+    normalizedCustom && tag ? buildMirrorAssetUrl(normalizedCustom, tag, asset.name) : undefined
+
+  const candidates: AppUpdateDownloadCandidate[] = []
+  const pushUnique = (source: AppUpdateSourceId, url: string | undefined): void => {
+    if (!url) return
+    if (candidates.some((entry) => entry.url === url)) return
+    candidates.push({ source, url })
+  }
+
+  if (sourceMode === 'official-mirror') {
+    pushUnique('official-mirror', officialUrl)
+  } else if (sourceMode === 'github') {
+    pushUnique('github', githubUrl)
+  } else if (sourceMode === 'custom') {
+    pushUnique('custom', customUrl)
+    pushUnique('github', githubUrl)
+  } else {
+    if (configuredOfficialBase) pushUnique('official-mirror', officialUrl)
+    pushUnique('github', githubUrl)
+  }
+  return candidates
+}
+
+export function resolveUpdateChecksumCandidates(input: {
+  asset: AppUpdateAsset
+  version?: string
+  sourceMode?: AppUpdateSourceMode
+  officialMirrorBaseUrl?: string | null
+}): AppUpdateChecksumCandidate[] {
+  const { asset, version } = input
+  const sourceMode: AppUpdateSourceMode = input.sourceMode ?? 'auto'
+  const tag = extractReleaseTagFromAsset(asset, version)
+  const configuredOfficialBase = normalizeOfficialMirrorBaseUrl(input.officialMirrorBaseUrl)
+  const explicitOfficialBase = configuredOfficialBase ?? OFFICIAL_MIRROR_BASE_URL
+
+  const githubChecksumUrl =
+    asset.checksumUrl && asset.checksumUrl.startsWith(RELEASE_DOWNLOAD_PREFIX)
+      ? asset.checksumUrl
+      : tag
+        ? `${RELEASE_DOWNLOAD_PREFIX}${tag}/SHA256SUMS.txt`
+        : undefined
+  const officialChecksumUrl =
+    asset.checksumUrl && asset.checksumUrl.startsWith(`${explicitOfficialBase}/`)
+      ? asset.checksumUrl
+      : tag
+        ? buildMirrorAssetUrl(explicitOfficialBase, tag, 'SHA256SUMS.txt')
+        : undefined
+
+  const candidates: AppUpdateChecksumCandidate[] = []
+  const pushTrusted = (source: 'official-mirror' | 'github', url: string | undefined): void => {
+    if (!url || !isTrustedChecksumUrl(url, explicitOfficialBase)) return
+    if (candidates.some((entry) => entry.url === url)) return
+    candidates.push({ source, url })
+  }
+
+  // Security invariant: custom mirrors NEVER serve SHA256SUMS.txt.
+  if (sourceMode === 'official-mirror') {
+    pushTrusted('official-mirror', officialChecksumUrl)
+  } else if (sourceMode === 'auto') {
+    if (configuredOfficialBase) pushTrusted('official-mirror', officialChecksumUrl)
+    pushTrusted('github', githubChecksumUrl)
+  } else {
+    pushTrusted('github', githubChecksumUrl)
+  }
+  return candidates
 }
 
 function pickMacInstaller(
@@ -139,9 +308,10 @@ function pickLinuxInstaller(
  */
 export function selectReleaseUpdateAsset(
   rawAssets: unknown,
-  context: AppUpdatePlatformContext = {}
+  context: AppUpdatePlatformContext = {},
+  allowedPrefixes: readonly string[] = [RELEASE_DOWNLOAD_PREFIX]
 ): AppUpdateAsset | undefined {
-  const assets = parseTrustedAssets(rawAssets)
+  const assets = parseTrustedAssets(rawAssets, allowedPrefixes)
   if (assets.length === 0) return undefined
   const platform = context.platform ?? process.platform
   const arch = context.arch ?? process.arch
@@ -449,6 +619,80 @@ async function resolveViaWebRelease(
   }
 }
 
+async function resolveViaOfficialMirror(input: {
+  mirrorBaseUrl: string
+  base: Pick<AppUpdateCheck, 'currentVersion' | 'checkedAt' | 'releasesUrl'>
+  fetchImpl: FetchLike
+  userAgent: string
+  signal: AbortSignal
+  copy: NativeUiCopy
+  platformContext?: AppUpdatePlatformContext
+}): Promise<{ result?: AppUpdateCheck; error?: string }> {
+  const { mirrorBaseUrl, base, fetchImpl, userAgent, signal, copy, platformContext } = input
+  const latestUrl = `${mirrorBaseUrl}/latest.json`
+  try {
+    const response = await fetchImpl(latestUrl, {
+      headers: { Accept: 'application/json', 'User-Agent': userAgent },
+      credentials: 'omit',
+      signal
+    })
+    if (!response.ok) {
+      return {
+        error: signal.aborted ? copy.updateCheckTimedOut : copy.updateHttpStatus(response.status)
+      }
+    }
+    const payload = (await response.json()) as Record<string, unknown>
+    const rawTag = nonEmptyString(payload.tag, true) ?? nonEmptyString(payload.version, true)
+    const latestVersion = versionOf(rawTag)
+    if (!latestVersion) {
+      return { result: { ...base, status: 'error', error: copy.updateInvalidReleaseVersion } }
+    }
+    const tag = rawTag && isSafeReleaseTag(rawTag) ? rawTag : `v${latestVersion}`
+    const current = valid(base.currentVersion)
+    const available = current ? gt(latestVersion, current) : false
+    const releasesUrl = `https://github.com/${RELEASES_REPOSITORY}/releases/tag/${tag}`
+    if (!available) {
+      return { result: { ...base, status: 'up-to-date', latestVersion, releasesUrl } }
+    }
+
+    const allowedPrefixes = [`${mirrorBaseUrl}/`, RELEASE_DOWNLOAD_PREFIX]
+    const rawAssets = Array.isArray(payload.assets) ? [...payload.assets] : []
+    const checksumsUrl = nonEmptyString(payload.checksumsUrl, true)
+    if (
+      checksumsUrl &&
+      isTrustedChecksumUrl(checksumsUrl, mirrorBaseUrl) &&
+      !rawAssets.some(
+        (item) =>
+          item &&
+          typeof item === 'object' &&
+          (item as Record<string, unknown>).name === 'SHA256SUMS.txt'
+      )
+    ) {
+      rawAssets.push({ name: 'SHA256SUMS.txt', url: checksumsUrl, size: 0 })
+    }
+    const asset = selectReleaseUpdateAsset(rawAssets, platformContext, allowedPrefixes)
+    const releaseTitle = nonEmptyString(payload.releaseTitle, true)
+    const releaseNotes = nonEmptyString(payload.releaseNotes, true)
+      ? String(payload.releaseNotes)
+      : undefined
+    const publishedAt = nonEmptyString(payload.publishedAt, true)
+    return {
+      result: {
+        ...base,
+        status: 'available',
+        latestVersion,
+        releasesUrl,
+        ...(releaseTitle ? { releaseTitle } : {}),
+        ...(releaseNotes ? { releaseNotes } : {}),
+        ...(publishedAt ? { publishedAt } : {}),
+        ...(asset ? { asset } : {})
+      }
+    }
+  } catch (error) {
+    return { error: signal.aborted ? copy.updateCheckTimedOut : errorMessage(error) }
+  }
+}
+
 /**
  * Compares this build with the latest published release and extracts release
  * notes plus the verified platform installer asset when an update is available.
@@ -465,6 +709,10 @@ export async function checkForAppUpdate(
   const userAgent = `Phi/${currentVersion}`
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), CHECK_TIMEOUT_MS)
+  const sourceMode: AppUpdateSourceMode = platformContext?.sourceMode ?? 'auto'
+  const configuredOfficialMirror = normalizeOfficialMirrorBaseUrl(
+    platformContext?.officialMirrorBaseUrl
+  )
   const fallbackRequest: WebFallbackRequest = {
     base,
     fetchImpl,
@@ -474,6 +722,32 @@ export async function checkForAppUpdate(
     platformContext
   }
   try {
+    const mirrorBaseToTry =
+      sourceMode === 'official-mirror'
+        ? (configuredOfficialMirror ?? OFFICIAL_MIRROR_BASE_URL)
+        : sourceMode === 'auto'
+          ? configuredOfficialMirror
+          : null
+    if (mirrorBaseToTry) {
+      const mirrorResolution = await resolveViaOfficialMirror({
+        mirrorBaseUrl: mirrorBaseToTry,
+        base,
+        fetchImpl,
+        userAgent,
+        signal: controller.signal,
+        copy,
+        platformContext
+      })
+      if (mirrorResolution.result) return mirrorResolution.result
+      if (sourceMode === 'official-mirror') {
+        return {
+          ...base,
+          status: 'error',
+          error: mirrorResolution.error ?? copy.updateCheckTimedOut
+        }
+      }
+    }
+
     const response = await fetchImpl(LATEST_RELEASE_API, {
       headers: { Accept: 'application/vnd.github+json', 'User-Agent': userAgent },
       credentials: 'omit',

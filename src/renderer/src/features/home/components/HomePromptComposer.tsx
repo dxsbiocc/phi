@@ -1,14 +1,11 @@
 import { homeCopy } from '../lib/homeCopy'
 import { useUiLanguage } from '../../../lib/i18n'
-import { useCallback, useMemo, useRef } from 'react'
+import { useMemo, useRef } from 'react'
 import { Box } from '@mui/material'
+import type { PromptImageInput } from '../../../../../shared/promptImageTypes'
 import { ChatComposer } from '../../../components/chat/ChatComposer'
 import { type ComposerTextEditorHandle } from '../../../components/chat/ComposerTextEditor'
-import { InputInvocationReferenceMenu } from '../../../components/chat/InputInvocationReferenceMenu'
-import { useInputInvocationReferenceMenu } from '../../../components/chat/useInputInvocationReferenceMenu'
 import type { ChatResourceMention } from '../../../lib/chatResourceMentions'
-import { inlineReferenceInsertion } from '../../../lib/composerReferences'
-import { findActiveInputInvocationReference } from '../../../lib/inputReferences'
 import type { SessionPermissionMode, WorkMode } from '../../../../../shared/sessionMode'
 import type { ModelOption, Project, ThinkingLevel } from '../../../types'
 import { HomeProjectMenu } from './HomeProjectMenu'
@@ -18,6 +15,7 @@ type HomePromptComposerProps = {
   projects: Project[]
   selectedProject: Project | null
   draft: string
+  images?: PromptImageInput[]
   permissionMode: SessionPermissionMode
   workMode: WorkMode
   disabled: boolean
@@ -26,6 +24,8 @@ type HomePromptComposerProps = {
   selectedModel: ModelOption | null
   thinkingLevel: ThinkingLevel
   onDraftChange: (value: string) => void
+  onImagesAdded?: (images: PromptImageInput[]) => void
+  onRemoveImage?: (index: number) => void
   onSelectProject: (projectId: string | null) => void
   onSelectPermissionMode: (mode: SessionPermissionMode) => void
   onSelectWorkMode: (mode: WorkMode) => void
@@ -46,51 +46,6 @@ function submitPromptOnEnter(event: KeyboardEvent): boolean {
   event.preventDefault()
   if (event.target instanceof Element) event.target.closest('form')?.requestSubmit()
   return true
-}
-
-function useHomeInvocationMenu(
-  inputRef: React.RefObject<ComposerTextEditorHandle | null>,
-  draft: string,
-  composerResources?: HomeComposerResources
-): ReturnType<typeof useInputInvocationReferenceMenu> & {
-  handleKeyDown: (event: KeyboardEvent) => boolean
-} {
-  const applyInvocationReferenceInput = useCallback(
-    (_nextBody: string, referenceText: string): void => {
-      const editor = inputRef.current
-      if (!editor) return
-      const query = findActiveInputInvocationReference(editor.value, editor.selectionStart)
-      const insertion = inlineReferenceInsertion(
-        editor.value,
-        query?.start ?? editor.selectionStart,
-        query?.end ?? editor.selectionEnd,
-        referenceText
-      )
-      editor.replaceRange(insertion.from, insertion.to, insertion.insert)
-      editor.setSelectionRange(insertion.cursor, insertion.cursor)
-      editor.focus({ preventScroll: true })
-    },
-    [inputRef]
-  )
-
-  const menu = useInputInvocationReferenceMenu({
-    input: draft,
-    skills: composerResources?.skills ?? [],
-    promptAgents: composerResources?.promptAgents ?? [],
-    onInsertReference: applyInvocationReferenceInput
-  })
-
-  const handleKeyDown = useCallback(
-    (event: KeyboardEvent): boolean =>
-      menu.onKeyDown({
-        key: event.key,
-        nativeEvent: event,
-        preventDefault: () => event.preventDefault()
-      }) || submitPromptOnEnter(event),
-    [menu]
-  )
-
-  return { ...menu, handleKeyDown }
 }
 
 function useHomeComposerResources(
@@ -120,8 +75,8 @@ export function HomePromptComposer(props: HomePromptComposerProps): React.JSX.El
   useUiLanguage()
   const inputRef = useRef<ComposerTextEditorHandle | null>(null)
   const { composerResources, selectedProject } = props
+  const isRemoteProject = selectedProject?.location?.kind === 'ssh'
   const cwd = selectedProject?.workingDirectory ?? composerResources?.cwd ?? ''
-  const menu = useHomeInvocationMenu(inputRef, props.draft, composerResources)
   const editorResources = useHomeComposerResources(composerResources)
 
   return (
@@ -140,23 +95,17 @@ export function HomePromptComposer(props: HomePromptComposerProps): React.JSX.El
         />
       </Box>
       <Box component="form" onSubmit={(event) => submitPrompt(event, props.onSubmit)}>
-        {menu.menuState ? (
-          <InputInvocationReferenceMenu
-            state={menu.menuState}
-            cwd={cwd}
-            highlightedIndex={menu.highlightedIndex}
-            onHighlight={menu.onHighlight}
-            onSelect={menu.onSelect}
-            onTrustChanged={composerResources?.onRefreshPromptAgents}
-          />
-        ) : null}
         <ChatComposer
           inputRef={inputRef}
           value={props.draft}
+          images={props.images}
+          onImagesAdded={props.onImagesAdded}
+          onRemoveImage={props.onRemoveImage}
           placeholder={homeCopy.promptPlaceholder}
           ariaLabel={homeCopy.promptPlaceholder}
           editorDisabled={props.disabled}
           editorMinHeight={48}
+          fileDropTarget
           markHomeSend
           sendDisabled={!props.canSend}
           permissionMode={props.permissionMode}
@@ -176,14 +125,16 @@ export function HomePromptComposer(props: HomePromptComposerProps): React.JSX.El
           resources={editorResources}
           cwd={cwd}
           onPickFiles={composerResources?.onPickFiles}
+          onGetPathForInputFile={composerResources?.onGetPathForInputFile}
+          onInputFilesDropped={composerResources?.onInputFilesDropped}
+          onListInputDirectory={
+            isRemoteProject ? undefined : composerResources?.onListInputDirectory
+          }
           onOpenAddMenu={composerResources?.onOpenAddMenu}
+          onOpenWebUrl={composerResources?.onOpenWebUrl}
           onRefreshPromptAgents={composerResources?.onRefreshPromptAgents}
-          onChange={(value, cursor) => {
-            menu.onInputChanged({ selectionStart: cursor })
-            props.onDraftChange(value)
-          }}
-          onCursorChange={(cursor) => menu.onInputCursorChanged({ selectionStart: cursor })}
-          onKeyDown={menu.handleKeyDown}
+          onChange={props.onDraftChange}
+          onKeyDown={submitPromptOnEnter}
           sendLabel={homeCopy.sendPrompt}
         />
       </Box>

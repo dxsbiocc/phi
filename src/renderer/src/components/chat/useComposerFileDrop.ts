@@ -18,11 +18,13 @@ export type ComposerFileDropState = {
 
 export function useComposerFileDrop({
   cwd,
+  enabled = true,
   onGetPathForFile,
   onInputFilesDropped,
   onInsertReference
 }: {
   cwd: string
+  enabled?: boolean
   onGetPathForFile?: (file: File) => string
   onInputFilesDropped?: (
     cb: (
@@ -33,12 +35,23 @@ export function useComposerFileDrop({
   onInsertReference: (reference: string) => void
 }): ComposerFileDropState {
   const [isDragActive, setIsDragActive] = useState(false)
+  const [prevEnabled, setPrevEnabled] = useState(enabled)
+  if (enabled !== prevEnabled) {
+    setPrevEnabled(enabled)
+    if (!enabled && isDragActive) setIsDragActive(false)
+  }
   const dragDepthRef = useRef(0)
 
   const resetDragState = useCallback((): void => {
     dragDepthRef.current = 0
     setIsDragActive(false)
   }, [])
+
+  useEffect(() => {
+    if (!enabled) {
+      dragDepthRef.current = 0
+    }
+  }, [enabled])
 
   const insertDroppedFileReferences = useCallback(
     (files: File[]): void => {
@@ -61,7 +74,7 @@ export function useComposerFileDrop({
   )
 
   useEffect(() => {
-    if (!onInputFilesDropped) return undefined
+    if (!enabled || !onInputFilesDropped) return undefined
 
     return onInputFilesDropped((paths, target) => {
       if (target.kind !== 'chat-composer') return
@@ -69,49 +82,58 @@ export function useComposerFileDrop({
       resetDragState()
       insertDroppedFilePaths(paths)
     })
-  }, [insertDroppedFilePaths, onInputFilesDropped, resetDragState])
+  }, [enabled, insertDroppedFilePaths, onInputFilesDropped, resetDragState])
 
-  const onDragEnter = useCallback((event: DragEvent<HTMLElement>): void => {
-    if (!dataTransferHasFiles(event.dataTransfer)) return
-    event.preventDefault()
-    event.stopPropagation()
-    event.dataTransfer.dropEffect = 'copy'
-    dragDepthRef.current += 1
-    setIsDragActive(true)
-  }, [])
+  const onDragEnter = useCallback(
+    (event: DragEvent<HTMLElement>): void => {
+      if (!enabled || !dataTransferHasFiles(event.dataTransfer)) return
+      event.preventDefault()
+      event.stopPropagation()
+      event.dataTransfer.dropEffect = 'copy'
+      dragDepthRef.current += 1
+      setIsDragActive(true)
+    },
+    [enabled]
+  )
 
-  const onDragOver = useCallback((event: DragEvent<HTMLElement>): void => {
-    if (!dataTransferHasFiles(event.dataTransfer)) return
-    event.preventDefault()
-    event.stopPropagation()
-    event.dataTransfer.dropEffect = 'copy'
-    setIsDragActive(true)
-  }, [])
+  const onDragOver = useCallback(
+    (event: DragEvent<HTMLElement>): void => {
+      if (!enabled || !dataTransferHasFiles(event.dataTransfer)) return
+      event.preventDefault()
+      event.stopPropagation()
+      event.dataTransfer.dropEffect = 'copy'
+      setIsDragActive(true)
+    },
+    [enabled]
+  )
 
-  const onDragLeave = useCallback((event: DragEvent<HTMLElement>): void => {
-    if (!dataTransferHasFiles(event.dataTransfer)) return
-    event.preventDefault()
-    event.stopPropagation()
-    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1)
-    if (dragDepthRef.current === 0) {
-      setIsDragActive(false)
-    }
-  }, [])
+  const onDragLeave = useCallback(
+    (event: DragEvent<HTMLElement>): void => {
+      if (!enabled || !dataTransferHasFiles(event.dataTransfer)) return
+      event.preventDefault()
+      event.stopPropagation()
+      dragDepthRef.current = Math.max(0, dragDepthRef.current - 1)
+      if (dragDepthRef.current === 0) {
+        setIsDragActive(false)
+      }
+    },
+    [enabled]
+  )
 
   const onDrop = useCallback(
     (event: DragEvent<HTMLElement>): void => {
-      if (!dataTransferHasFiles(event.dataTransfer)) return
+      if (!enabled || !dataTransferHasFiles(event.dataTransfer)) return
       event.preventDefault()
       event.stopPropagation()
       const files = Array.from(event.dataTransfer.files)
       resetDragState()
       insertDroppedFileReferences(files)
     },
-    [insertDroppedFileReferences, resetDragState]
+    [enabled, insertDroppedFileReferences, resetDragState]
   )
 
   return {
-    isDragActive,
+    isDragActive: enabled && isDragActive,
     dragHandlers: {
       onDragEnter,
       onDragOver,
