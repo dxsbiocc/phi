@@ -60,6 +60,8 @@ export type ChatProcessingGroupProps = {
   onContentResize?: ChatContentResizeHandler
   cwd?: string
   isActive?: boolean
+  /** Distinguishes a nested processing fold from its enclosing turn fold for persisted state. */
+  nested?: boolean
   /** The turn this fold summarizes ended with a run failure instead of a result. */
   failed?: boolean
   /** The turn's run lifecycle reached a terminal event. */
@@ -110,6 +112,7 @@ function processingGroupPropsEqual(
     prev.onOpenWebUrl === next.onOpenWebUrl &&
     prev.cwd === next.cwd &&
     prev.isActive === next.isActive &&
+    prev.nested === next.nested &&
     prev.failed === next.failed &&
     prev.settled === next.settled &&
     prev.startedAtMs === next.startedAtMs &&
@@ -131,6 +134,7 @@ export const ChatProcessingGroup = memo(function ChatProcessingGroup({
   onContentResize,
   cwd = '',
   isActive = false,
+  nested = false,
   failed: runFailed = false,
   settled = false,
   startedAtMs,
@@ -146,8 +150,7 @@ export const ChatProcessingGroup = memo(function ChatProcessingGroup({
 }: ChatProcessingGroupProps): ReactNode {
   useUiLanguage()
   const firstId = items[0]?.id
-  const lastId = items[items.length - 1]?.id
-  const persistKey = firstId ? `proc:${firstId}:${lastId ?? firstId}:${items.length}` : undefined
+  const persistKey = firstId ? `${nested ? 'proc-nested' : 'proc'}:${firstId}` : undefined
   const [expanded, setExpanded] = usePersistedExpanded(persistKey, false)
   // Adjusting state while rendering (not in an effect) opens the fold in the same pass that
   // receives the request, so the card is mounted by the time the list goes looking for it.
@@ -283,6 +286,7 @@ export const ChatProcessingGroup = memo(function ChatProcessingGroup({
                     onArchiveFindings={onArchiveFindings}
                     onOpenPlanStepSession={onOpenPlanStepSession}
                     isActive={false}
+                    nested
                     settled={group.settled === true}
                     startedAtMs={group.startedAtMs}
                     completedAtMs={group.completedAtMs}
