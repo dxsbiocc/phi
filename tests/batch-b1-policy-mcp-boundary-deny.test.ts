@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { registerHooks } from 'node:module'
 import { homedir, tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, parse } from 'node:path'
 import { afterEach, test } from 'node:test'
 
 import { IPC } from '../src/shared/ipcChannels'
@@ -1176,7 +1176,8 @@ test('P1 #9: eval protected-home and outside-project paths are enforced in auto/
 
 test('P2 #13a: project-boundary hard denies report via reportToolPolicyDenied once without double-reporting and fill policyVersion', async () => {
   const projectDir = makeTempDir('phi-b1-p213-proj-')
-  const outsideDir = makeTempDir('phi-b1-p213-out-')
+  // Use a non-ephemeral outside path (outside tmpdir) so project-boundary hard-denies writes.
+  const outsideDir = join(parse(projectDir).root, 'phi-b1-p213-out')
   const outsideWritePath = join(outsideDir, 'forbidden.txt')
 
   const reports: PhiExtensionToolPolicyDeniedReport[] = []
