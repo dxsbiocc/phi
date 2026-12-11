@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join, relative, sep } from 'node:path'
 import test from 'node:test'
 
 import { recordAgentSteer } from '../src/main/agent/agents/agent-run-control-request'
@@ -19,6 +19,7 @@ import type { PhiAgentEvent } from '../src/main/agent/engine/types'
 import {
   assertSafeChildRunKey,
   getSubagentTranscriptPath,
+  subagentTranscriptDirName,
   SubagentTranscriptStore
 } from '../src/main/agent/session/subagent-transcript-store'
 import { registerSubagentTranscriptIpc } from '../src/main/ipc/agent-ipc'
@@ -32,25 +33,89 @@ function createTempAgentDir(): { dir: string; cleanup: () => void } {
   }
 }
 
-test('SubagentTranscriptStore rejects path traversal and unsafe childRunKey values', () => {
-  const invalid = [
-    '',
-    '.',
-    '..',
-    '../escape',
-    'a/../b',
-    'a/b',
-    'a\\b',
-    'foo..bar',
-    'space key',
-    'key$bad',
-    'a'.repeat(201)
-  ]
-  for (const key of invalid) {
-    assert.throws(() => assertSafeChildRunKey(key), /Invalid child run key/, `key=${key}`)
-  }
-  for (const valid of ['run_1', 'call-abc_123:sub.1', 'native-task:xyz-9']) {
-    assert.doesNotThrow(() => assertSafeChildRunKey(valid))
+test('SubagentTranscriptStore decouples opaque childRunKey identity from OS-safe hashed storage paths', () => {
+  const temp = createTempAgentDir()
+  try {
+    const invalid = ['', 'bad\0key', 'a'.repeat(4097)]
+    for (const key of invalid) {
+      assert.throws(() => assertSafeChildRunKey(key), /Invalid child run key/, `key=${key}`)
+    }
+
+    const opaqueKeys = [
+      'run_1',
+      'call-abc_123:sub.1',
+      'native-task:xyz-9',
+      'call-cc644018-19d1-40b6-a03a-92f0d95570f1-24\nfc_31fe7937-d642-9f5c-8549-98854f810716_1',
+      'call_abc|fc_def',
+      'base64+slash/eq==',
+      '../escape',
+      'a/../b',
+      'a\\b',
+      'a'.repeat(300)
+    ]
+    const subagentsRoot = join(temp.dir, 'sessions', 'parent-sec', 'subagents')
+    for (const key of opaqueKeys) {
+      assert.doesNotThrow(() => assertSafeChildRunKey(key))
+      const dirName = subagentTranscriptDirName(key)
+      assert.match(dirName, /^run-[0-9a-f]{32}$/)
+      const path = getSubagentTranscriptPath('parent-sec', key, temp.dir)
+      const rel = relative(subagentsRoot, path)
+      assert.equal(rel, `${dirName}${sep}messages.jsonl`)
+      assert.ok(!rel.startsWith('..'))
+    }
+
+    // Case-differing keys never collide even on case-insensitive filesystems.
+    assert.notEqual(subagentTranscriptDirName('call_Abc'), subagentTranscriptDirName('call_abc'))
+
+    // Legacy safe on-disk directories remain readable for backward compatibility.
+    const legacyKey = 'call-19f1766c-a14b-41c2-8150-eaa03f5fcdc9'
+    const legacyPath = join(subagentsRoot, legacyKey, 'messages.jsonl')
+    mkdirSync(dirname(legacyPath), { recursive: true })
+    writeFileSync(
+      legacyPath,
+      `${JSON.stringify({ eventId: 'e1', sessionId: 'parent-sec', seq: 1, type: 'run_started', runId: legacyKey, createdAt: '2026-12-10T00:00:00.000Z' })}\n`,
+      'utf-8'
+    )
+    assert.equal(getSubagentTranscriptPath('parent-sec', legacyKey, temp.dir), legacyPath)
+    // Case-differing key must NOT collide with an existing legacy directory on case-insensitive FS.
+    assert.notEqual(
+      getSubagentTranscriptPath('parent-sec', legacyKey.toUpperCase(), temp.dir),
+      legacyPath
+    )
+
+    // Path-traversal keys never fall back to raw paths even if a file exists at the traversed location.
+    const escapedPath = join(temp.dir, 'sessions', 'parent-sec', 'messages.jsonl')
+    writeFileSync(escapedPath, '{"type":"run_started"}\n', 'utf-8')
+    assert.notEqual(getSubagentTranscriptPath('parent-sec', '..', temp.dir), escapedPath)
+
+    // Full round-trip persistence for composite newline toolCallId (Grok / OpenAI Responses API).
+    const store = new SubagentTranscriptStore({ agentDir: temp.dir })
+    const compositeKey =
+      'call-cc644018-19d1-40b6-a03a-92f0d95570f1-24\nfc_31fe7937-d642-9f5c-8549-98854f810716_1'
+    store.recordStart('parent-sec', compositeKey, { task: 'Plot figure', runId: 'run-grok-1' })
+    store.recordEvent('parent-sec', compositeKey, {
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        content: [
+          { type: 'thinking', thinking: 'Checking palette contrast first' },
+          { type: 'text', text: 'Inspecting scripts now.' }
+        ]
+      }
+    } as unknown as PhiAgentEvent)
+    store.recordFinish('parent-sec', compositeKey, { state: 'done', durationMs: 1200 })
+
+    const opened = store.openTranscript('parent-sec', compositeKey, () => undefined)
+    try {
+      assert.equal(opened.hasTranscript, true)
+      assert.ok(opened.events.some((event) => event.type === 'assistant_thinking_completed'))
+      assert.ok(opened.events.some((event) => event.type === 'assistant_message_finalized'))
+      assert.ok(opened.events.some((event) => event.type === 'run_completed'))
+    } finally {
+      opened.unsubscribe()
+    }
+  } finally {
+    temp.cleanup()
   }
 })
 

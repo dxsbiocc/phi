@@ -1,5 +1,5 @@
-import { randomUUID } from 'node:crypto'
-import { appendFileSync, existsSync, mkdirSync } from 'node:fs'
+import { createHash, randomUUID } from 'node:crypto'
+import { appendFileSync, existsSync, mkdirSync, readdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 import { isPhiEventType } from '../engine/events'
@@ -22,8 +22,10 @@ import {
 
 const SUBAGENTS_DIR = 'subagents'
 const MESSAGES_FILE = 'messages.jsonl'
-const MAX_CHILD_RUN_KEY_LENGTH = 200
-const SAFE_CHILD_RUN_KEY_RE = /^[a-zA-Z0-9._:-]+$/
+const MAX_CHILD_RUN_KEY_LENGTH = 4096
+const MAX_LEGACY_DIR_KEY_LENGTH = 200
+const LEGACY_SAFE_DIR_KEY_RE = /^[a-zA-Z0-9._:-]+$/
+const HASHED_DIR_PREFIX = 'run-'
 const DEFAULT_TOOL_OUTPUT_INLINE_LIMIT = 20000
 
 export type StoredSubagentEvent = StoredSessionEvent & {
@@ -97,20 +99,50 @@ function withEventTimestamp(event: PhiAgentEvent): PhiAgentEvent {
 }
 
 function mapKey(parentSessionId: string, childRunKey: string): string {
-  return `${parentSessionId}\0${childRunKey}`
+  return JSON.stringify([parentSessionId, childRunKey])
 }
 
+function isLegacySafeDirKey(childRunKey: string): boolean {
+  return (
+    childRunKey.length > 0 &&
+    childRunKey.length <= MAX_LEGACY_DIR_KEY_LENGTH &&
+    childRunKey !== '.' &&
+    childRunKey !== '..' &&
+    !childRunKey.includes('..') &&
+    LEGACY_SAFE_DIR_KEY_RE.test(childRunKey) &&
+    (process.platform !== 'win32' || !childRunKey.includes(':'))
+  )
+}
+
+/**
+ * Validates logical `childRunKey` identity. Provider `toolCallId` values are opaque external
+ * strings (e.g. OpenAI Responses API `call_...\nfc_...` or `call_...|fc_...`), so we only
+ * reject empty, NUL-containing, or oversized keys; filesystem safety is enforced separately
+ * by hashing into a fixed-format directory name.
+ */
 export function assertSafeChildRunKey(childRunKey: string): void {
   if (
     typeof childRunKey !== 'string' ||
     childRunKey.length === 0 ||
     childRunKey.length > MAX_CHILD_RUN_KEY_LENGTH ||
-    childRunKey === '.' ||
-    childRunKey === '..' ||
-    childRunKey.includes('..') ||
-    !SAFE_CHILD_RUN_KEY_RE.test(childRunKey)
+    childRunKey.includes('\0')
   ) {
     throw new Error('Invalid child run key')
+  }
+}
+
+/** Maps any valid opaque `childRunKey` to a deterministic, OS-safe, collision-free folder name. */
+export function subagentTranscriptDirName(childRunKey: string): string {
+  assertSafeChildRunKey(childRunKey)
+  const digest = createHash('sha256').update(childRunKey).digest('hex').slice(0, 32)
+  return `${HASHED_DIR_PREFIX}${digest}`
+}
+
+function hasExactLegacyDirEntry(subagentsDir: string, dirName: string): boolean {
+  try {
+    return readdirSync(subagentsDir).includes(dirName)
+  } catch {
+    return false
   }
 }
 
@@ -121,7 +153,14 @@ export function getSubagentTranscriptPath(
 ): string {
   assertSafeChildRunKey(childRunKey)
   const sessionDir = getSessionDir(parentSessionId, agentDir)
-  return join(sessionDir, SUBAGENTS_DIR, childRunKey, MESSAGES_FILE)
+  const subagentsDir = join(sessionDir, SUBAGENTS_DIR)
+  const hashedPath = join(subagentsDir, subagentTranscriptDirName(childRunKey), MESSAGES_FILE)
+  if (existsSync(hashedPath)) return hashedPath
+  if (isLegacySafeDirKey(childRunKey) && hasExactLegacyDirEntry(subagentsDir, childRunKey)) {
+    const legacyPath = join(subagentsDir, childRunKey, MESSAGES_FILE)
+    if (existsSync(legacyPath)) return legacyPath
+  }
+  return hashedPath
 }
 
 function createPersistenceRun(parentSessionId: string, runId: string): SessionEventPersistenceRun {
@@ -265,29 +304,36 @@ export class SubagentTranscriptStore {
     this.broadcast(key, startedEvent)
   }
 
+  private trackStreamingTextBlocks(activeRun: ActiveSubagentRun, event: PhiAgentEvent): void {
+    if (isPhiEventType(event, 'message_start') && event.message.role === 'assistant') {
+      activeRun.streamingTextBlocks.clear()
+      return
+    }
+    if (!isPhiEventType(event, 'message_update') || event.message.role !== 'assistant') return
+    const ame = event.assistantMessageEvent
+    if (ame?.type !== 'text_delta' || typeof ame.delta !== 'string' || ame.delta.length === 0) {
+      return
+    }
+    const contentIndex = typeof ame.contentIndex === 'number' ? ame.contentIndex : 0
+    const prev = activeRun.streamingTextBlocks.get(contentIndex)
+    activeRun.streamingTextBlocks.set(
+      contentIndex,
+      prev === undefined ? ame.delta : `${prev}${ame.delta}`
+    )
+  }
+
   recordEvent(parentSessionId: string, childRunKey: string, rawEvent: PhiAgentEvent): void {
-    const messagesPath = getSubagentTranscriptPath(parentSessionId, childRunKey, this.agentDir)
+    assertSafeChildRunKey(childRunKey)
     const key = mapKey(parentSessionId, childRunKey)
     let activeRun = this.activeRuns.get(key)
     if (!activeRun) {
+      const messagesPath = getSubagentTranscriptPath(parentSessionId, childRunKey, this.agentDir)
       activeRun = this.createActiveRun(parentSessionId, childRunKey, messagesPath, childRunKey)
       this.activeRuns.set(key, activeRun)
     }
 
     const event = withEventTimestamp(rawEvent)
-    if (isPhiEventType(event, 'message_start') && event.message.role === 'assistant') {
-      activeRun.streamingTextBlocks.clear()
-    } else if (isPhiEventType(event, 'message_update') && event.message.role === 'assistant') {
-      const ame = event.assistantMessageEvent
-      if (ame?.type === 'text_delta' && typeof ame.delta === 'string' && ame.delta.length > 0) {
-        const contentIndex = typeof ame.contentIndex === 'number' ? ame.contentIndex : 0
-        const prev = activeRun.streamingTextBlocks.get(contentIndex)
-        activeRun.streamingTextBlocks.set(
-          contentIndex,
-          prev === undefined ? ame.delta : `${prev}${ame.delta}`
-        )
-      }
-    }
+    this.trackStreamingTextBlocks(activeRun, event)
 
     const deps = this.createPersistenceDeps(activeRun)
 
@@ -312,7 +358,7 @@ export class SubagentTranscriptStore {
     text: string,
     createdAt?: string
   ): void {
-    const messagesPath = getSubagentTranscriptPath(parentSessionId, childRunKey, this.agentDir)
+    assertSafeChildRunKey(childRunKey)
     const key = mapKey(parentSessionId, childRunKey)
     const activeRun = this.activeRuns.get(key)
     const runId = activeRun?.persistenceRun.runId ?? childRunKey
@@ -327,12 +373,19 @@ export class SubagentTranscriptStore {
 
     const stored = activeRun
       ? this.appendForActiveRun(activeRun, eventInput)
-      : appendJsonlEvent(
-          messagesPath,
-          parentSessionId,
-          countPersistedEvents(messagesPath, parentSessionId) + 1,
-          eventInput
-        )
+      : (() => {
+          const messagesPath = getSubagentTranscriptPath(
+            parentSessionId,
+            childRunKey,
+            this.agentDir
+          )
+          return appendJsonlEvent(
+            messagesPath,
+            parentSessionId,
+            countPersistedEvents(messagesPath, parentSessionId) + 1,
+            eventInput
+          )
+        })()
     this.broadcast(key, stored)
   }
 
@@ -341,7 +394,7 @@ export class SubagentTranscriptStore {
     childRunKey: string,
     input: SubagentTranscriptFinishInput
   ): void {
-    const messagesPath = getSubagentTranscriptPath(parentSessionId, childRunKey, this.agentDir)
+    assertSafeChildRunKey(childRunKey)
     const key = mapKey(parentSessionId, childRunKey)
     const activeRun = this.activeRuns.get(key)
     const runId = activeRun?.persistenceRun.runId ?? childRunKey
@@ -371,12 +424,19 @@ export class SubagentTranscriptStore {
     try {
       const stored = activeRun
         ? this.appendForActiveRun(activeRun, eventInput)
-        : appendJsonlEvent(
-            messagesPath,
-            parentSessionId,
-            countPersistedEvents(messagesPath, parentSessionId) + 1,
-            eventInput
-          )
+        : (() => {
+            const messagesPath = getSubagentTranscriptPath(
+              parentSessionId,
+              childRunKey,
+              this.agentDir
+            )
+            return appendJsonlEvent(
+              messagesPath,
+              parentSessionId,
+              countPersistedEvents(messagesPath, parentSessionId) + 1,
+              eventInput
+            )
+          })()
       this.broadcast(key, stored)
     } finally {
       this.activeRuns.delete(key)
@@ -388,9 +448,12 @@ export class SubagentTranscriptStore {
     childRunKey: string,
     listener: SubagentTranscriptListener
   ): OpenSubagentTranscriptResult {
-    const messagesPath = getSubagentTranscriptPath(parentSessionId, childRunKey, this.agentDir)
+    assertSafeChildRunKey(childRunKey)
     const key = mapKey(parentSessionId, childRunKey)
     const activeRun = this.activeRuns.get(key)
+    const messagesPath =
+      activeRun?.messagesPath ??
+      getSubagentTranscriptPath(parentSessionId, childRunKey, this.agentDir)
     const fileExists = existsSync(messagesPath)
 
     const events: Record<string, unknown>[] = fileExists

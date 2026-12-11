@@ -57,6 +57,13 @@ test('resolveSubagentChildRunKey matches tool-dispatched and host-dispatched run
   )
   // Host-dispatched fallback when agentRunId is absent
   assert.equal(resolveSubagentChildRunKey({ id: 'host-agent:plan-run-99' }), 'plan-run-99')
+  // Preserve exact opaque provider toolCallId bytes (including internal/trailing newlines)
+  assert.equal(
+    resolveSubagentChildRunKey({ id: 'call-123\nfc_456', agentRunId: 'run-10' }),
+    'call-123\nfc_456'
+  )
+  assert.equal(resolveSubagentChildRunKey({ id: 'call-123\n', agentRunId: 'run-11' }), 'call-123\n')
+  assert.equal(resolveSubagentChildRunKey({ id: '   \n  ', agentRunId: 'run-12' }), 'run-12')
 })
 
 test('initializeSubagentTranscriptState returns empty state when hasTranscript is false', () => {

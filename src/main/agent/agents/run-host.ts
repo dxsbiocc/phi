@@ -683,10 +683,22 @@ async function handleSteered(deps: AgentRunHostDeps, params: unknown): Promise<u
   }
   try {
     deps.transcript?.recordSteer?.(origin.phiSessionId, childRunKey, text, createdAt)
-  } catch {
+  } catch (error) {
     // Transcript persistence is best-effort; never disrupt the subagent run.
+    logTranscriptPersistenceFailure('recordSteer', childRunKey, error)
   }
   return { ok: true }
+}
+
+function logTranscriptPersistenceFailure(
+  operation: string,
+  childRunKey: string,
+  error: unknown
+): void {
+  const detail = error instanceof Error ? error.message : String(error)
+  console.warn(
+    `[subagent-transcript] ${operation} failed for key (${childRunKey.length} chars): ${detail}`
+  )
 }
 
 async function handleTranscriptStart(deps: AgentRunHostDeps, params: unknown): Promise<unknown> {
@@ -704,8 +716,9 @@ async function handleTranscriptStart(deps: AgentRunHostDeps, params: unknown): P
       ...(runId ? { runId } : {}),
       ...(createdAt ? { createdAt } : {})
     })
-  } catch {
+  } catch (error) {
     // Transcript persistence is best-effort; never disrupt the subagent run.
+    logTranscriptPersistenceFailure('recordStart', childRunKey, error)
   }
   return { ok: true }
 }
@@ -722,8 +735,9 @@ async function handleTranscriptEvent(deps: AgentRunHostDeps, params: unknown): P
   if (!origin || !deps.transcript) return { ok: true }
   try {
     deps.transcript.recordEvent(origin.phiSessionId, childRunKey, event as PhiAgentEvent)
-  } catch {
+  } catch (error) {
     // Transcript persistence is best-effort; never disrupt the subagent run.
+    logTranscriptPersistenceFailure('recordEvent', childRunKey, error)
   }
   return { ok: true }
 }
@@ -747,8 +761,9 @@ async function handleTranscriptFinish(deps: AgentRunHostDeps, params: unknown): 
       ...(durationMs !== undefined ? { durationMs } : {}),
       ...(createdAt ? { createdAt } : {})
     })
-  } catch {
+  } catch (err) {
     // Transcript persistence is best-effort; never disrupt the subagent run.
+    logTranscriptPersistenceFailure('recordFinish', childRunKey, err)
   }
   return { ok: true }
 }

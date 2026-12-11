@@ -56,17 +56,21 @@ export function resolveSubagentParentSessionId(
   return null
 }
 
+function nonEmptyRawKey(value: unknown): string | null {
+  return typeof value === 'string' && value.trim().length > 0 ? value : null
+}
+
 /** Match backend `childRunKeyFor(run)` (`run.toolCallId ?? run.id`) across tool and host runs. */
 export function resolveSubagentChildRunKey(
   item: Pick<AgentExecutionItem, 'id' | 'agentRunId'>
 ): string | null {
   if (isHostAgentExecutionId(item.id)) {
     return (
-      nonEmptyString(item.agentRunId) ??
-      nonEmptyString(item.id.slice(HOST_AGENT_EXECUTION_PREFIX.length))
+      nonEmptyRawKey(item.agentRunId) ??
+      nonEmptyRawKey(item.id.slice(HOST_AGENT_EXECUTION_PREFIX.length))
     )
   }
-  return nonEmptyString(item.id) ?? nonEmptyString(item.agentRunId)
+  return nonEmptyRawKey(item.id) ?? nonEmptyRawKey(item.agentRunId)
 }
 
 export function createEmptySubagentTranscriptState(): SubagentTranscriptState {
@@ -141,6 +145,14 @@ function appendLiveUserMessage(
   return eventId ? nextState : { ...nextState, nextId: nextState.nextId + 1 }
 }
 
+const TERMINAL_RUN_EVENT_TYPES = new Set(['run_completed', 'run_failed', 'run_interrupted'])
+
+function nextActiveRunState(current: boolean, eventType: unknown): boolean {
+  if (eventType === 'run_started') return true
+  if (typeof eventType === 'string' && TERMINAL_RUN_EVENT_TYPES.has(eventType)) return false
+  return current
+}
+
 export function applySubagentTranscriptEvents(
   state: SubagentTranscriptState,
   events: readonly Record<string, unknown>[]
@@ -185,15 +197,7 @@ export function applySubagentTranscriptEvents(
     appliedAny = true
     hasTranscript = true
 
-    if (event.type === 'run_started') {
-      activeRun = true
-    } else if (
-      event.type === 'run_completed' ||
-      event.type === 'run_failed' ||
-      event.type === 'run_interrupted'
-    ) {
-      activeRun = false
-    }
+    activeRun = nextActiveRunState(activeRun, event.type)
 
     if (event.type === 'user_message') {
       flushBatch()
