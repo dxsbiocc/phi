@@ -122,6 +122,15 @@ function unquoteToken(token: string): string {
   return token
 }
 
+function chainSeparatorLength(command: string, index: number): number {
+  const ch = command[index]
+  const next = command[index + 1]
+  if (ch === '\n' || ch === ';') return 1
+  if ((ch === '&' && next === '&') || (ch === '|' && next === '|')) return 2
+  if (ch === '&' && command[index - 1] !== '>' && next !== '>') return 1
+  return 0
+}
+
 /** Quote-aware split of a shell command into pipeline chains (separated by `;`, `&&`, `||`, `\n`, `&`). */
 function splitCommandChains(command: string): string[] {
   const chains: string[] = []
@@ -132,7 +141,6 @@ function splitCommandChains(command: string): string[] {
 
   for (let i = 0; i < command.length; i += 1) {
     const ch = command[i]
-    const next = command[i + 1]
     if (escaped) {
       current += ch
       escaped = false
@@ -153,28 +161,21 @@ function splitCommandChains(command: string): string[] {
       current += ch
       continue
     }
-    if (!inSingle && !inDouble) {
-      if (ch === '\n' || ch === ';') {
-        if (current.trim()) chains.push(current.trim())
-        current = ''
-        continue
-      }
-      if ((ch === '&' && next === '&') || (ch === '|' && next === '|')) {
-        if (current.trim()) chains.push(current.trim())
-        current = ''
-        i += 1
-        continue
-      }
-      if (ch === '&' && command[i - 1] !== '>' && next !== '>') {
-        if (current.trim()) chains.push(current.trim())
-        current = ''
-        continue
-      }
+    const sepLen = !inSingle && !inDouble ? chainSeparatorLength(command, i) : 0
+    if (sepLen > 0) {
+      if (current.trim()) chains.push(current.trim())
+      current = ''
+      i += sepLen - 1
+      continue
     }
     current += ch
   }
   if (current.trim()) chains.push(current.trim())
   return chains
+}
+
+function isPipeSeparator(chain: string, index: number): boolean {
+  return chain[index] === '|' && chain[index - 1] !== '>' && chain[index + 1] !== '|'
 }
 
 /** Quote-aware split of a single chain into pipe stages (`|`, not `||` or `>|`). */
@@ -207,7 +208,7 @@ function splitPipeStages(chain: string): string[] {
       current += ch
       continue
     }
-    if (!inSingle && !inDouble && ch === '|' && chain[i - 1] !== '>' && chain[i + 1] !== '|') {
+    if (!inSingle && !inDouble && isPipeSeparator(chain, i)) {
       if (current.trim()) stages.push(current.trim())
       current = ''
       continue
@@ -338,25 +339,25 @@ export function isProtectedRawDataPath(
   return false
 }
 
+const DANGEROUS_RM_LITERALS = new Set([
+  '/',
+  '/*',
+  '.',
+  './',
+  '..',
+  '../',
+  '~',
+  '~/',
+  '$HOME',
+  '${HOME}',
+  '*',
+  './*'
+])
+
 function isDangerousRmTarget(target: string, ctx: TrustZoneContext): boolean {
   const cleaned = unquoteToken(target).trim()
   if (!cleaned) return false
-  if (
-    cleaned === '/' ||
-    cleaned === '/*' ||
-    cleaned === '.' ||
-    cleaned === './' ||
-    cleaned === '..' ||
-    cleaned === '../' ||
-    cleaned === '~' ||
-    cleaned === '~/' ||
-    cleaned === '$HOME' ||
-    cleaned === '${HOME}' ||
-    cleaned === '*' ||
-    cleaned === './*'
-  ) {
-    return true
-  }
+  if (DANGEROUS_RM_LITERALS.has(cleaned)) return true
   // Deleting the project root or any ephemeral root directory itself (`/tmp`, `$TMPDIR`, etc.).
   const canonical = resolveCanonicalPath(ctx.cwd, cleaned, ctx.homeDir)
   const canonicalCwd = resolveCanonicalPath(ctx.cwd, '.', ctx.homeDir)
@@ -524,8 +525,9 @@ function assessSimpleStageRisk(
       (a) => a === '-9' || a === '-KILL' || a === '-SIGKILL' || a === 'KILL' || a === 'SIGKILL'
     )
     const hasBroadcastPid = unquotedArgs.some((a) => a === '-1' || a === '0')
-    const targetsOnlyLastBg =
-      unquotedArgs.filter((a) => !a.startsWith('-')).every((a) => a === '$!' || a === '${!}')
+    const targetsOnlyLastBg = unquotedArgs
+      .filter((a) => !a.startsWith('-'))
+      .every((a) => a === '$!' || a === '${!}')
     if (hasBroadcastPid || (hasSigkill && !targetsOnlyLastBg)) {
       result = mergeRiskAssessments(
         result,
@@ -644,11 +646,7 @@ function assessSimpleStageRisk(
   return result
 }
 
-function assessShellCommandRisk(
-  command: string,
-  ctx: TrustZoneContext,
-  depth = 0
-): RiskAssessment {
+function assessShellCommandRisk(command: string, ctx: TrustZoneContext, depth = 0): RiskAssessment {
   const stripped = stripHeredocBodiesQuoteAware(command)
   let risk: RiskAssessment | undefined
 
@@ -680,22 +678,11 @@ function assessShellCommandRisk(
 
   for (const chain of splitCommandChains(stripped)) {
     const stages = splitPipeStages(chain)
-    if (stages.length >= 2) {
-      const firstTokens = stripLeadingEnvAssignments(tokenizeSimpleCommand(stages[0]))
-      const firstCmd = firstTokens[0] ? commandBasename(firstTokens[0]) : ''
-      if (PIPE_FETCHERS.has(firstCmd)) {
-        const hasInterpreterStage = stages.slice(1).some((stage) => {
-          const t = stripLeadingEnvAssignments(tokenizeSimpleCommand(stage))
-          const c = t[0] ? commandBasename(t[0]) : ''
-          return PIPE_INTERPRETERS.has(c)
-        })
-        if (hasInterpreterStage) {
-          risk = mergeRiskAssessments(
-            risk,
-            makeRisk('high', 'pipe_to_shell', 'Piping remote download directly into interpreter')
-          )
-        }
-      }
+    if (isPipeFetchToInterpreter(stages)) {
+      risk = mergeRiskAssessments(
+        risk,
+        makeRisk('high', 'pipe_to_shell', 'Piping remote download directly into interpreter')
+      )
     }
 
     for (const stage of stages) {
@@ -703,53 +690,79 @@ function assessShellCommandRisk(
     }
   }
 
-  // Trust-zone checks for all paths extracted from the shell command.
-  const isProtectedWrite = (word: string): boolean =>
-    classifyPathTrustZone(word, ctx, 'write') === 'protected'
-  const isSharedRef = (word: string): boolean =>
-    classifyPathTrustZone(word, ctx, 'write') === 'shared_reference'
-  const isManagedRuntime = (word: string): boolean =>
-    classifyPathTrustZone(word, ctx, 'write') === 'managed_runtime'
-  const isExternalUser = (word: string): boolean =>
-    classifyPathTrustZone(word, ctx, 'write') === 'external_user'
+  risk = mergeRiskAssessments(risk, assessShellTrustZoneRisk(stripped, ctx))
+
+  return risk ?? makeRisk('moderate')
+}
+
+function isPipeFetchToInterpreter(stages: readonly string[]): boolean {
+  if (stages.length < 2) return false
+  const firstTokens = stripLeadingEnvAssignments(tokenizeSimpleCommand(stages[0]))
+  const firstCmd = firstTokens[0] ? commandBasename(firstTokens[0]) : ''
+  if (!PIPE_FETCHERS.has(firstCmd)) return false
+  return stages.slice(1).some((stage) => {
+    const t = stripLeadingEnvAssignments(tokenizeSimpleCommand(stage))
+    const c = t[0] ? commandBasename(t[0]) : ''
+    return PIPE_INTERPRETERS.has(c)
+  })
+}
+
+function assessShellTrustZoneRisk(
+  stripped: string,
+  ctx: TrustZoneContext
+): RiskAssessment | undefined {
+  let risk: RiskAssessment | undefined
+  const isZone =
+    (target: ReturnType<typeof classifyPathTrustZone>) =>
+    (word: string): boolean =>
+      classifyPathTrustZone(word, ctx, 'write') === target
 
   const sharedWrite =
-    shellCommandWritesMatchingPath(stripped, isSharedRef) ??
-    shellCommandChangesDirToMatchingPath(stripped, isSharedRef)
+    shellCommandWritesMatchingPath(stripped, isZone('shared_reference')) ??
+    shellCommandChangesDirToMatchingPath(stripped, isZone('shared_reference'))
   if (sharedWrite) {
     risk = mergeRiskAssessments(
       risk,
-      makeRisk('hard_deny', 'shared_reference_mutation', `Shared reference write: ${sharedWrite}`, sharedWrite)
+      makeRisk(
+        'hard_deny',
+        'shared_reference_mutation',
+        `Shared reference write: ${sharedWrite}`,
+        sharedWrite
+      )
     )
   }
-
-  const managedWrite = shellCommandWritesMatchingPath(stripped, isManagedRuntime)
+  const managedWrite = shellCommandWritesMatchingPath(stripped, isZone('managed_runtime'))
   if (managedWrite) {
     risk = mergeRiskAssessments(
       risk,
-      makeRisk('hard_deny', 'managed_runtime_mutation', `Managed runtime write: ${managedWrite}`, managedWrite)
+      makeRisk(
+        'hard_deny',
+        'managed_runtime_mutation',
+        `Managed runtime write: ${managedWrite}`,
+        managedWrite
+      )
     )
   }
-
-  const protWrite = shellCommandWritesMatchingPath(stripped, isProtectedWrite)
+  const protWrite = shellCommandWritesMatchingPath(stripped, isZone('protected'))
   if (protWrite) {
     risk = mergeRiskAssessments(
       risk,
       makeRisk('hard_deny', 'protected_write', `Protected path write: ${protWrite}`, protWrite)
     )
   }
-
-  const externalWrite = shellCommandWritesMatchingPath(stripped, isExternalUser)
+  const externalWrite = shellCommandWritesMatchingPath(stripped, isZone('external_user'))
   if (externalWrite) {
     risk = mergeRiskAssessments(
       risk,
-      makeRisk('high', 'external_user_write', `Writing outside project: ${externalWrite}`, externalWrite)
+      makeRisk(
+        'high',
+        'external_user_write',
+        `Writing outside project: ${externalWrite}`,
+        externalWrite
+      )
     )
   }
-
-  // Catch `cd /external/dir && echo x > rel.txt` / `cd /external/dir && rm rel.txt` where a
-  // relative-path write/delete occurs after changing directory into `external_user`.
-  const externalCd = shellCommandChangesDirToMatchingPath(stripped, isExternalUser)
+  const externalCd = shellCommandChangesDirToMatchingPath(stripped, isZone('external_user'))
   if (externalCd && shellCommandWritesMatchingPath(stripped, () => true)) {
     risk = mergeRiskAssessments(
       risk,
@@ -761,19 +774,39 @@ function assessShellCommandRisk(
       )
     )
   }
-
-  // Check extracted paths for sensitive reads (`protected_read`).
   for (const extractedPath of extractShellCommandPaths(stripped)) {
-    const readZone = classifyPathTrustZone(extractedPath, ctx, 'read')
-    if (readZone === 'protected') {
+    if (classifyPathTrustZone(extractedPath, ctx, 'read') === 'protected') {
       risk = mergeRiskAssessments(
         risk,
-        makeRisk('high', 'protected_read', `Reading protected path: ${extractedPath}`, extractedPath)
+        makeRisk(
+          'high',
+          'protected_read',
+          `Reading protected path: ${extractedPath}`,
+          extractedPath
+        )
       )
     }
   }
+  return risk
+}
 
-  return risk ?? makeRisk('moderate')
+function assessFileWritePathRisk(p: string, ctx: TrustZoneContext): RiskAssessment | undefined {
+  const zone = classifyPathTrustZone(p, ctx, 'write')
+  if (zone === 'protected')
+    return makeRisk('hard_deny', 'protected_write', `Protected path write: ${p}`, p)
+  if (zone === 'shared_reference') {
+    return makeRisk('hard_deny', 'shared_reference_mutation', `Shared reference write: ${p}`, p)
+  }
+  if (zone === 'managed_runtime') {
+    return makeRisk('hard_deny', 'managed_runtime_mutation', `Managed runtime write: ${p}`, p)
+  }
+  if (zone === 'external_user') {
+    return makeRisk('high', 'external_user_write', `Writing outside project: ${p}`, p)
+  }
+  if (zone === 'project' && isProtectedRawDataPath(p, ctx, { requireExistingForExtension: true })) {
+    return makeRisk('high', 'raw_data_destructive_op', `Overwriting raw/read-only data: ${p}`, p)
+  }
+  return undefined
 }
 
 function collectFileToolPaths(input: unknown, outsideProject?: string): string[] {
@@ -785,16 +818,57 @@ function collectFileToolPaths(input: unknown, outsideProject?: string): string[]
         paths.push(value)
       }
     }
-    if (Array.isArray(input.paths)) {
-      for (const item of input.paths) {
-        if (typeof item === 'string' && item.length > 0) paths.push(item)
-      }
+    const extraPaths = Array.isArray(input.paths) ? input.paths : []
+    for (const item of extraPaths) {
+      if (typeof item === 'string' && item.length > 0) paths.push(item)
     }
   }
   if (outsideProject && !paths.includes(outsideProject)) {
     paths.push(outsideProject)
   }
   return paths
+}
+
+function assessShellToolRisk(
+  input: unknown,
+  ctx: TrustZoneContext,
+  outsideProject?: string
+): RiskAssessment {
+  let risk: RiskAssessment | undefined
+  if (isRecord(input) && typeof input.cwd === 'string' && input.cwd.length > 0) {
+    const cwdZone = classifyPathTrustZone(input.cwd, ctx, 'write')
+    if (cwdZone === 'shared_reference') {
+      risk = mergeRiskAssessments(
+        risk,
+        makeRisk(
+          'hard_deny',
+          'shared_reference_mutation',
+          `Shell cwd in shared reference: ${input.cwd}`,
+          input.cwd
+        )
+      )
+    } else if (cwdZone === 'protected') {
+      risk = mergeRiskAssessments(
+        risk,
+        makeRisk('high', 'protected_read', `Shell cwd in protected path: ${input.cwd}`, input.cwd)
+      )
+    }
+  }
+  if (isRecord(input) && typeof input.command === 'string') {
+    risk = mergeRiskAssessments(risk, assessShellCommandRisk(input.command, ctx))
+  }
+  if (outsideProject && classifyPathTrustZone(outsideProject, ctx, 'read') === 'protected') {
+    risk = mergeRiskAssessments(
+      risk,
+      makeRisk(
+        'high',
+        'protected_read',
+        `Accessing protected path: ${outsideProject}`,
+        outsideProject
+      )
+    )
+  }
+  return risk ?? makeRisk('moderate')
 }
 
 /**
@@ -833,75 +907,14 @@ export function assessToolCallRisk(
   if (WRITE_FILE_TOOLS.has(toolName)) {
     let risk: RiskAssessment | undefined
     for (const p of collectFileToolPaths(input, options.outsideProject)) {
-      const zone = classifyPathTrustZone(p, ctx, 'write')
-      if (zone === 'protected') {
-        risk = mergeRiskAssessments(
-          risk,
-          makeRisk('hard_deny', 'protected_write', `Protected path write: ${p}`, p)
-        )
-      } else if (zone === 'shared_reference') {
-        risk = mergeRiskAssessments(
-          risk,
-          makeRisk('hard_deny', 'shared_reference_mutation', `Shared reference write: ${p}`, p)
-        )
-      } else if (zone === 'managed_runtime') {
-        risk = mergeRiskAssessments(
-          risk,
-          makeRisk('hard_deny', 'managed_runtime_mutation', `Managed runtime write: ${p}`, p)
-        )
-      } else if (zone === 'external_user') {
-        risk = mergeRiskAssessments(
-          risk,
-          makeRisk('high', 'external_user_write', `Writing outside project: ${p}`, p)
-        )
-      } else if (zone === 'project') {
-        if (isProtectedRawDataPath(p, ctx, { requireExistingForExtension: true })) {
-          risk = mergeRiskAssessments(
-            risk,
-            makeRisk('high', 'raw_data_destructive_op', `Overwriting raw/read-only data: ${p}`, p)
-          )
-        }
-      }
-      // `ephemeral` writes remain `moderate` (auto-allowed in Auto/Full).
+      risk = mergeRiskAssessments(risk, assessFileWritePathRisk(p, ctx))
     }
     return risk ?? makeRisk('moderate')
   }
 
   // 3. Shell tools (`bash` / `powershell`).
   if (SHELL_TOOLS.has(toolName)) {
-    let risk: RiskAssessment | undefined
-    if (isRecord(input) && typeof input.cwd === 'string' && input.cwd.length > 0) {
-      const cwdZone = classifyPathTrustZone(input.cwd, ctx, 'write')
-      if (cwdZone === 'shared_reference') {
-        risk = mergeRiskAssessments(
-          risk,
-          makeRisk('hard_deny', 'shared_reference_mutation', `Shell cwd in shared reference: ${input.cwd}`, input.cwd)
-        )
-      } else if (cwdZone === 'protected') {
-        risk = mergeRiskAssessments(
-          risk,
-          makeRisk('high', 'protected_read', `Shell cwd in protected path: ${input.cwd}`, input.cwd)
-        )
-      }
-    }
-    if (isRecord(input) && typeof input.command === 'string') {
-      risk = mergeRiskAssessments(risk, assessShellCommandRisk(input.command, ctx))
-    }
-    if (options.outsideProject) {
-      const readZone = classifyPathTrustZone(options.outsideProject, ctx, 'read')
-      if (readZone === 'protected') {
-        risk = mergeRiskAssessments(
-          risk,
-          makeRisk(
-            'high',
-            'protected_read',
-            `Accessing protected path: ${options.outsideProject}`,
-            options.outsideProject
-          )
-        )
-      }
-    }
-    return risk ?? makeRisk('moderate')
+    return assessShellToolRisk(input, ctx, options.outsideProject)
   }
 
   // 4. Other tools with an outsideProject path (e.g. `eval` or custom tools).

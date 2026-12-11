@@ -1,10 +1,5 @@
 export type TrustZone =
-  | 'project'
-  | 'ephemeral'
-  | 'managed_runtime'
-  | 'shared_reference'
-  | 'protected'
-  | 'external_user'
+  'project' | 'ephemeral' | 'managed_runtime' | 'shared_reference' | 'protected' | 'external_user'
 
 export type RiskLevel = 'safe' | 'moderate' | 'high' | 'hard_deny'
 

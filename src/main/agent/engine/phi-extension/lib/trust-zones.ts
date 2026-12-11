@@ -254,7 +254,11 @@ export function isEphemeralTrustPath(
   return false
 }
 
-function isInsidePhiAgentRoot(canonical: string, agentDir: string | undefined, home: string): string | undefined {
+function isInsidePhiAgentRoot(
+  canonical: string,
+  agentDir: string | undefined,
+  home: string
+): string | undefined {
   const candidates = [join(home, '.phi')]
   if (agentDir) candidates.push(resolve(agentDir))
   for (const candidate of candidates) {

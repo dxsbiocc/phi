@@ -101,7 +101,9 @@ function ToolApprovalDialog({ request, onRespond }: ToolApprovalDialogProps): Re
     request.outsideProject?.readOnly && request.outsideProject.directory
       ? request.outsideProject.directory
       : undefined
-  const riskReasonLabel = request.policyReason ? chatCopy.riskReason(request.policyReason) : undefined
+  const riskReasonLabel = request.policyReason
+    ? chatCopy.riskReason(request.policyReason)
+    : undefined
   const displaySummary = [
     riskReasonLabel,
     request.outsideProject?.path

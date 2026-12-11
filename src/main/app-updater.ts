@@ -31,10 +31,10 @@ import {
   classifyDownloadError,
   computeFileSha256,
   delayWithAbort,
+  fetchChecksumWithRetries,
   inspectResumablePart,
   isHttp2ProtocolError,
   parseContentRange,
-  parseSha256Sums,
   pruneSiblingVersionDirs,
   removePartFiles,
   streamDownloadToPartFile,
@@ -50,7 +50,6 @@ export {
   type DownloadErrorKind
 } from './app-updater-transfer'
 
-const CHECKSUM_TIMEOUT_MS = 15_000
 const DEFAULT_RETRY_DELAYS_MS: readonly number[] = [1_000, 3_000, 6_000]
 const DEFAULT_IDLE_TIMEOUT_MS = 20_000
 const IDLE_DOWNLOAD_STATE: AppUpdateDownloadState = {
@@ -108,73 +107,16 @@ function defaultSpawnDetached(command: string, args: string[]): void {
   spawn(command, args, { detached: true, stdio: 'ignore', windowsHide: false }).unref()
 }
 
-async function fetchChecksumFromUrl(
-  fetchImpl: typeof globalThis.fetch,
-  url: string,
-  userAgent: string,
-  assetName: string,
-  signal: AbortSignal,
+async function fetchChecksumForAsset(opts: {
+  rt: ManagerRuntime
+  version: string
+  asset: AppUpdateAsset
+  sourceMode: AppUpdateSourceMode
+  userAgent: string
+  signal: AbortSignal
   copy: NativeUiCopy
-): Promise<string> {
-  const timeoutController = new AbortController()
-  const onOuterAbort = (): void => timeoutController.abort()
-  signal.addEventListener('abort', onOuterAbort, { once: true })
-  const timer = setTimeout(() => timeoutController.abort(), CHECKSUM_TIMEOUT_MS)
-  try {
-    const response = await fetchImpl(url, {
-      headers: { 'User-Agent': userAgent },
-      credentials: 'omit',
-      signal: timeoutController.signal
-    })
-    if (!response.ok) {
-      throw new DownloadHttpError(response.status, copy.updateFetchChecksumFailed(response.status))
-    }
-    const expected = parseSha256Sums(await response.text()).get(assetName)
-    if (!expected) throw new Error(copy.updateChecksumEntryMissing(assetName))
-    return expected
-  } finally {
-    clearTimeout(timer)
-    signal.removeEventListener('abort', onOuterAbort)
-  }
-}
-
-async function fetchChecksumWithRetries(
-  rt: ManagerRuntime,
-  url: string,
-  userAgent: string,
-  assetName: string,
-  signal: AbortSignal,
-  copy: NativeUiCopy
-): Promise<string> {
-  let attempt = 0
-  let useFallback = false
-  const maxRetries = rt.retryDelaysMs.length
-  while (true) {
-    if (signal.aborted) throw new Error('Aborted')
-    const activeFetch =
-      useFallback && rt.options.fallbackFetchImpl
-        ? rt.options.fallbackFetchImpl
-        : rt.options.fetchImpl
-    try {
-      return await fetchChecksumFromUrl(activeFetch, url, userAgent, assetName, signal, copy)
-    } catch (error) {
-      if (signal.aborted) throw error
-      if (classifyDownloadError(error, signal) !== 'retryable' || attempt >= maxRetries) throw error
-      if (isHttp2ProtocolError(error) && rt.options.fallbackFetchImpl) useFallback = true
-      await delayWithAbort(rt.retryDelaysMs[attempt++] ?? 0, signal)
-    }
-  }
-}
-
-async function fetchChecksumForAsset(
-  rt: ManagerRuntime,
-  version: string,
-  asset: AppUpdateAsset,
-  sourceMode: AppUpdateSourceMode,
-  userAgent: string,
-  signal: AbortSignal,
-  copy: NativeUiCopy
-): Promise<string> {
+}): Promise<string> {
+  const { rt, version, asset, sourceMode, userAgent, signal, copy } = opts
   if (!asset.checksumUrl && sourceMode !== 'official-mirror') {
     throw new Error(copy.updateMissingChecksumFile)
   }
@@ -190,7 +132,16 @@ async function fetchChecksumForAsset(
   let lastError: unknown
   for (const candidate of candidates) {
     try {
-      return await fetchChecksumWithRetries(rt, candidate.url, userAgent, asset.name, signal, copy)
+      return await fetchChecksumWithRetries({
+        fetchImpl: rt.options.fetchImpl,
+        fallbackFetchImpl: rt.options.fallbackFetchImpl,
+        retryDelaysMs: rt.retryDelaysMs,
+        url: candidate.url,
+        userAgent,
+        assetName: asset.name,
+        signal,
+        copy
+      })
     } catch (error) {
       if (signal.aborted) throw error
       lastError = error
@@ -399,6 +350,19 @@ function emitDownloadingState(
   })
 }
 
+async function handleRangeNotSatisfiable(
+  ctx: DownloadContext,
+  source: AppUpdateSourceId,
+  resumeOffset: number,
+  knownTotalBytes: number
+): Promise<{ done?: AppUpdateDownloadState; restart416?: boolean }> {
+  if (resumeOffset > 0 && (knownTotalBytes === 0 || resumeOffset === knownTotalBytes)) {
+    const verified = await tryFinalizeCompletePart(ctx, source)
+    if (verified) return { done: verified }
+  }
+  return { restart416: true }
+}
+
 async function runSingleDownloadAttempt(
   ctx: DownloadContext,
   candidate: { source: AppUpdateSourceId; url: string },
@@ -432,11 +396,7 @@ async function runSingleDownloadAttempt(
       signal: attemptController.signal
     })
     if (response.status === 416) {
-      if (resumeOffset > 0 && (knownTotalBytes === 0 || resumeOffset === knownTotalBytes)) {
-        const verified = await tryFinalizeCompletePart(ctx, candidate.source)
-        if (verified) return { done: verified }
-      }
-      return { restart416: true }
+      return await handleRangeNotSatisfiable(ctx, candidate.source, resumeOffset, knownTotalBytes)
     }
     if (!response.ok) {
       throw new DownloadHttpError(
@@ -598,15 +558,15 @@ async function performAssetDownload(
 
   try {
     await mkdir(versionDir, { recursive: true })
-    const targetSha256 = await fetchChecksumForAsset(
+    const targetSha256 = await fetchChecksumForAsset({
       rt,
       version,
       asset,
-      sourceConfig.appUpdateSource,
+      sourceMode: sourceConfig.appUpdateSource,
       userAgent,
-      controller.signal,
+      signal: controller.signal,
       copy
-    )
+    })
     const reused = await tryReuseCachedInstaller(rt, finalPath, version, asset, targetSha256)
     if (reused) {
       rt.expectedSha256 = targetSha256

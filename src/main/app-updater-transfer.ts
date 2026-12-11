@@ -325,3 +325,72 @@ export async function pruneSiblingVersionDirs(
     // Best-effort cache cleanup never fails the active update.
   }
 }
+
+const CHECKSUM_TIMEOUT_MS = 15_000
+
+export async function fetchChecksumFromUrl(opts: {
+  fetchImpl: typeof globalThis.fetch
+  url: string
+  userAgent: string
+  assetName: string
+  signal: AbortSignal
+  copy: NativeUiCopy
+}): Promise<string> {
+  const { fetchImpl, url, userAgent, assetName, signal, copy } = opts
+  const timeoutController = new AbortController()
+  const onOuterAbort = (): void => timeoutController.abort()
+  signal.addEventListener('abort', onOuterAbort, { once: true })
+  const timer = setTimeout(() => timeoutController.abort(), CHECKSUM_TIMEOUT_MS)
+  try {
+    const response = await fetchImpl(url, {
+      headers: { 'User-Agent': userAgent },
+      credentials: 'omit',
+      signal: timeoutController.signal
+    })
+    if (!response.ok) {
+      throw new DownloadHttpError(response.status, copy.updateFetchChecksumFailed(response.status))
+    }
+    const expected = parseSha256Sums(await response.text()).get(assetName)
+    if (!expected) throw new Error(copy.updateChecksumEntryMissing(assetName))
+    return expected
+  } finally {
+    clearTimeout(timer)
+    signal.removeEventListener('abort', onOuterAbort)
+  }
+}
+
+export async function fetchChecksumWithRetries(opts: {
+  fetchImpl: typeof globalThis.fetch
+  fallbackFetchImpl?: typeof globalThis.fetch
+  retryDelaysMs: readonly number[]
+  url: string
+  userAgent: string
+  assetName: string
+  signal: AbortSignal
+  copy: NativeUiCopy
+}): Promise<string> {
+  const { fetchImpl, fallbackFetchImpl, retryDelaysMs, url, userAgent, assetName, signal, copy } =
+    opts
+  let attempt = 0
+  let useFallback = false
+  const maxRetries = retryDelaysMs.length
+  while (true) {
+    if (signal.aborted) throw new Error('Aborted')
+    const activeFetch = useFallback && fallbackFetchImpl ? fallbackFetchImpl : fetchImpl
+    try {
+      return await fetchChecksumFromUrl({
+        fetchImpl: activeFetch,
+        url,
+        userAgent,
+        assetName,
+        signal,
+        copy
+      })
+    } catch (error) {
+      if (signal.aborted) throw error
+      if (classifyDownloadError(error, signal) !== 'retryable' || attempt >= maxRetries) throw error
+      if (isHttp2ProtocolError(error) && fallbackFetchImpl) useFallback = true
+      await delayWithAbort(retryDelaysMs[attempt++] ?? 0, signal)
+    }
+  }
+}
