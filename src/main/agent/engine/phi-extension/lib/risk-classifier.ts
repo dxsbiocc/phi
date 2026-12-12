@@ -1,5 +1,5 @@
 import { existsSync, lstatSync } from 'node:fs'
-import { basename, isAbsolute, sep } from 'node:path'
+import { basename, isAbsolute, relative, sep } from 'node:path'
 
 import {
   mergeRiskAssessments,
@@ -377,7 +377,8 @@ function isDangerousRmTarget(target: string, ctx: TrustZoneContext): boolean {
 function assessSimpleStageRisk(
   stage: string,
   ctx: TrustZoneContext,
-  depth: number
+  depth: number,
+  osSandboxActive = false
 ): RiskAssessment | undefined {
   let result: RiskAssessment | undefined
   const rawTokens = tokenizeSimpleCommand(stage)
@@ -642,7 +643,7 @@ function assessSimpleStageRisk(
     if (cIndex >= 0 && unquotedArgs[cIndex + 1]) {
       result = mergeRiskAssessments(
         result,
-        assessShellCommandRisk(unquotedArgs[cIndex + 1], ctx, depth + 1)
+        assessShellCommandRisk(unquotedArgs[cIndex + 1], ctx, depth + 1, osSandboxActive)
       )
     }
   }
@@ -650,7 +651,12 @@ function assessSimpleStageRisk(
   return result
 }
 
-function assessShellCommandRisk(command: string, ctx: TrustZoneContext, depth = 0): RiskAssessment {
+function assessShellCommandRisk(
+  command: string,
+  ctx: TrustZoneContext,
+  depth = 0,
+  osSandboxActive = false
+): RiskAssessment {
   const stripped = stripHeredocBodiesQuoteAware(command)
   let risk: RiskAssessment | undefined
 
@@ -690,11 +696,11 @@ function assessShellCommandRisk(command: string, ctx: TrustZoneContext, depth = 
     }
 
     for (const stage of stages) {
-      risk = mergeRiskAssessments(risk, assessSimpleStageRisk(stage, ctx, depth))
+      risk = mergeRiskAssessments(risk, assessSimpleStageRisk(stage, ctx, depth, osSandboxActive))
     }
   }
 
-  risk = mergeRiskAssessments(risk, assessShellTrustZoneRisk(stripped, ctx))
+  risk = mergeRiskAssessments(risk, assessShellTrustZoneRisk(stripped, ctx, osSandboxActive))
 
   return risk ?? makeRisk('moderate')
 }
@@ -711,9 +717,34 @@ function isPipeFetchToInterpreter(stages: readonly string[]): boolean {
   })
 }
 
+const NON_RELATIVE_ENV_PREFIX_RE = /^\$\{?(?:HOME|TMPDIR|TMP|TEMP)\}?(?:\/|\\|$)/
+
+function isRelativeShellWriteTarget(word: string): boolean {
+  if (!word || word === '-') return false
+  if (isAbsolute(word) || word.startsWith('~')) return false
+  if (NON_RELATIVE_ENV_PREFIX_RE.test(word) || /^[A-Za-z]:[\\/]/.test(word)) return false
+  return !isBenignShellDevicePath(word, 'write')
+}
+
+function hasRelativeShellWrite(stripped: string): boolean {
+  return Boolean(shellCommandWritesMatchingPath(stripped, isRelativeShellWriteTarget))
+}
+
+function findZoneWriteOrCdTarget(
+  stripped: string,
+  matcher: (word: string) => boolean,
+  relativeWrite: boolean
+): string | undefined {
+  return (
+    shellCommandWritesMatchingPath(stripped, matcher) ??
+    (relativeWrite ? shellCommandChangesDirToMatchingPath(stripped, matcher) : undefined)
+  )
+}
+
 function assessShellTrustZoneRisk(
   stripped: string,
-  ctx: TrustZoneContext
+  ctx: TrustZoneContext,
+  osSandboxActive = false
 ): RiskAssessment | undefined {
   let risk: RiskAssessment | undefined
   const isZone =
@@ -735,7 +766,8 @@ function assessShellTrustZoneRisk(
       )
     )
   }
-  const managedWrite = shellCommandWritesMatchingPath(stripped, isZone('managed_runtime'))
+  const relativeWrite = hasRelativeShellWrite(stripped)
+  const managedWrite = findZoneWriteOrCdTarget(stripped, isZone('managed_runtime'), relativeWrite)
   if (managedWrite) {
     risk = mergeRiskAssessments(
       risk,
@@ -747,7 +779,7 @@ function assessShellTrustZoneRisk(
       )
     )
   }
-  const protWrite = shellCommandWritesMatchingPath(stripped, isZone('protected'))
+  const protWrite = findZoneWriteOrCdTarget(stripped, isZone('protected'), relativeWrite)
   if (protWrite) {
     risk = mergeRiskAssessments(
       risk,
@@ -766,7 +798,13 @@ function assessShellTrustZoneRisk(
       )
     )
   }
-  const externalCd = shellCommandChangesDirToMatchingPath(stripped, isZone('external_user'))
+  // When an OS-level sandbox actively enforces the filesystem boundary, skip the
+  // low-confidence `cd external && <any write>` heuristic (which false-positives on
+  // multi-step commands that inspect an external dir and write back inside the project)
+  // and let the kernel enforce writes after cd; explicit external writes above still prompt.
+  const externalCd = osSandboxActive
+    ? undefined
+    : shellCommandChangesDirToMatchingPath(stripped, isZone('external_user'))
   if (
     externalCd &&
     shellCommandWritesMatchingPath(
@@ -844,33 +882,70 @@ function collectFileToolPaths(input: unknown, outsideProject?: string): string[]
   return paths
 }
 
-function assessShellToolRisk(
-  input: unknown,
-  ctx: TrustZoneContext,
-  outsideProject?: string
-): RiskAssessment {
-  let risk: RiskAssessment | undefined
-  if (isRecord(input) && typeof input.cwd === 'string' && input.cwd.length > 0) {
-    const cwdZone = classifyPathTrustZone(input.cwd, ctx, 'write')
-    if (cwdZone === 'shared_reference') {
-      risk = mergeRiskAssessments(
-        risk,
-        makeRisk(
-          'hard_deny',
-          'shared_reference_mutation',
-          `Shell cwd in shared reference: ${input.cwd}`,
-          input.cwd
-        )
-      )
-    } else if (cwdZone === 'protected') {
-      risk = mergeRiskAssessments(
-        risk,
-        makeRisk('high', 'protected_read', `Shell cwd in protected path: ${input.cwd}`, input.cwd)
+function assessShellCwdRisk(
+  cwd: string,
+  command: unknown,
+  ctx: TrustZoneContext
+): RiskAssessment | undefined {
+  const cwdZone = classifyPathTrustZone(cwd, ctx, 'write')
+  const hasRelWrite =
+    typeof command === 'string' && hasRelativeShellWrite(stripHeredocBodiesQuoteAware(command))
+  if (cwdZone === 'shared_reference') {
+    return makeRisk(
+      'hard_deny',
+      'shared_reference_mutation',
+      `Shell cwd in shared reference: ${cwd}`,
+      cwd
+    )
+  }
+  if (cwdZone === 'managed_runtime' && hasRelWrite) {
+    return makeRisk(
+      'hard_deny',
+      'managed_runtime_mutation',
+      `Writing inside managed runtime cwd: ${cwd}`,
+      cwd
+    )
+  }
+  if (cwdZone === 'protected') {
+    return hasRelWrite
+      ? makeRisk('hard_deny', 'protected_write', `Writing inside protected cwd: ${cwd}`, cwd)
+      : makeRisk('high', 'protected_read', `Shell cwd in protected path: ${cwd}`, cwd)
+  }
+  if (cwdZone === 'external_user' && hasRelWrite) {
+    return makeRisk('high', 'external_user_write', `Writing inside external cwd: ${cwd}`, cwd)
+  }
+  if (cwdZone === 'project' && hasRelWrite) {
+    const projectRelCwd = relative(
+      resolveCanonicalPath(ctx.cwd, '.', ctx.homeDir),
+      resolveCanonicalPath(ctx.cwd, cwd, ctx.homeDir)
+    )
+    if (projectRelCwd && hasRawDataDirectorySegment(projectRelCwd)) {
+      return makeRisk(
+        'high',
+        'raw_data_destructive_op',
+        `Modifying files inside raw data cwd: ${cwd}`,
+        cwd
       )
     }
   }
+  return undefined
+}
+
+function assessShellToolRisk(
+  input: unknown,
+  ctx: TrustZoneContext,
+  outsideProject?: string,
+  osSandboxActive = false
+): RiskAssessment {
+  let risk: RiskAssessment | undefined
+  if (isRecord(input) && typeof input.cwd === 'string' && input.cwd.length > 0) {
+    risk = mergeRiskAssessments(risk, assessShellCwdRisk(input.cwd, input.command, ctx))
+  }
   if (isRecord(input) && typeof input.command === 'string') {
-    risk = mergeRiskAssessments(risk, assessShellCommandRisk(input.command, ctx))
+    risk = mergeRiskAssessments(
+      risk,
+      assessShellCommandRisk(input.command, ctx, 0, osSandboxActive)
+    )
   }
   if (outsideProject && classifyPathTrustZone(outsideProject, ctx, 'read') === 'protected') {
     risk = mergeRiskAssessments(
@@ -928,8 +1003,14 @@ export function assessToolCallRisk(
   }
 
   // 3. Shell tools (`bash` / `powershell`).
+  // Only `bash` is filesystem-sandboxed by Seatbelt/bwrap; keep `powershell` strictly checked.
   if (SHELL_TOOLS.has(toolName)) {
-    return assessShellToolRisk(input, ctx, options.outsideProject)
+    return assessShellToolRisk(
+      input,
+      ctx,
+      options.outsideProject,
+      options.osSandboxActive === true && toolName === 'bash'
+    )
   }
 
   // 4. Other tools with an outsideProject path (e.g. `eval` or custom tools).
