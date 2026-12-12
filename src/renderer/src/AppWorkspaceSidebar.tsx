@@ -24,7 +24,10 @@ import type {
   WrapperCompositionCatalogItem,
   WrapperCompositionManifest
 } from '../../shared/wrapperCompositionManifestTypes'
-import type { RemoteProjectConnectionState } from '../../shared/projectLocation'
+import {
+  isRemoteConnectionUnavailable,
+  type RemoteProjectConnectionState
+} from '../../shared/projectLocation'
 import type {
   AnalysisJupyterRuntimeStatus,
   DirectoryListing,
@@ -403,6 +406,9 @@ function AppWorkspaceSidebarImpl({
                 rootPath={workspaceRootPath}
                 activePath={activeWorkspacePath}
                 treeRevision={workspaceFileTreeRevision}
+                remoteConnectionUnavailable={
+                  isRemoteProject && isRemoteConnectionUnavailable(remoteConnection?.phase)
+                }
                 onOpenFile={(path) => navigate(() => onOpenWorkspaceFile(path))}
                 onSelectDirectory={onSelectWorkspaceDirectory}
                 onDropLocalPaths={onDropLocalPaths}
