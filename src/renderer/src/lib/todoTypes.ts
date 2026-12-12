@@ -12,6 +12,8 @@ export type TodoTaskStatus = 'pending' | 'in_progress' | 'completed' | 'abandone
 export type TodoRunState = 'running' | 'completed' | 'failed' | 'interrupted'
 
 export interface TodoTaskSnapshot {
+  /** Optional provider-assigned stable task identifier (for merge updates). */
+  id?: string
   content: string
   status: TodoTaskStatus
   /** Set when `status === 'blocked'`: what the task is waiting for. */

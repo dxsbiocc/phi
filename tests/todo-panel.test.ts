@@ -22,6 +22,7 @@ import {
   isTodoToolName
 } from '../src/renderer/src/lib/chatItems'
 import {
+  extractTodoSnapshotFromArgs,
   isClosedTodoTask,
   latestTodoSnapshot,
   nextActionableTodoTask,
@@ -1052,6 +1053,38 @@ test('todoPillLabel and TodoPillContent/TodoListContent enforce 2D presentation 
   assert.equal(todoPillLabel(incProgress, 'failed'), '1/3 · 失败')
   assert.equal(todoPillLabel(incProgress, 'interrupted'), '1/3 · 已中断')
   assert.equal(todoPillLabel(incProgress, 'completed'), '1/3 · 未完成')
+})
+
+test('extractTodoSnapshotFromArgs merges unmirrored updates by id, exact content, and normalized content', () => {
+  const initial = extractTodoSnapshotFromArgs({
+    todos: [
+      { id: 't1', content: 'Inspect  Data Files', status: 'in_progress' },
+      { id: 't2', content: 'Run Statistical Audit', status: 'pending' }
+    ]
+  })
+  assert.ok(initial)
+
+  const latest = extractTodoSnapshotFromArgs(
+    {
+      merge: true,
+      todos: [
+        { id: 't1', status: 'completed' },
+        { content: 'run statistical   audit', status: 'in_progress' }
+      ]
+    },
+    initial
+  )
+  assert.deepEqual(latest, {
+    phases: [
+      {
+        name: 'Tasks',
+        tasks: [
+          { id: 't1', content: 'Inspect  Data Files', status: 'completed' },
+          { id: 't2', content: 'Run Statistical Audit', status: 'in_progress' }
+        ]
+      }
+    ]
+  })
 })
 
 test('ToolCallCard renders progress summary or op for todo calls instead of repeating todo todo', () => {

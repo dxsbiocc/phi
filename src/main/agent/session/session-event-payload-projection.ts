@@ -210,8 +210,10 @@ function todoTaskForPersistence(value: unknown): Record<string, unknown> | undef
   const content = stringField(value, 'content')
   const status = stringField(value, 'status')
   if (!content || !status || !TODO_TASK_STATUSES.has(status)) return undefined
+  const id = stringField(value, 'id')
   const blocker = stringField(value, 'blocker')
   return {
+    ...(id ? { id } : {}),
     content,
     status,
     ...(blocker ? { blocker } : {})

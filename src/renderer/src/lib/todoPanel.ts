@@ -28,11 +28,17 @@ function normalizeTodoTaskStatus(value: unknown): TodoTaskSnapshot['status'] | u
   return undefined
 }
 
+function normalizeTodoContentKey(content: string): string {
+  return content.trim().replace(/\s+/g, ' ').toLowerCase()
+}
+
 function todoTaskSnapshotFrom(value: unknown): TodoTaskSnapshot | undefined {
   if (!value || typeof value !== 'object') return undefined
   const record = value as Record<string, unknown>
   if (typeof record.content !== 'string' || !isTodoTaskStatus(record.status)) return undefined
+  const id = typeof record.id === 'string' && record.id.trim() ? record.id.trim() : undefined
   return {
+    ...(id ? { id } : {}),
     content: record.content,
     status: record.status,
     ...(typeof record.blocker === 'string' && record.blocker ? { blocker: record.blocker } : {})
@@ -93,21 +99,32 @@ function parseTodoArgsRecord(args: unknown): Record<string, unknown> | undefined
     : undefined
 }
 
-function parseTodoArgEntry(value: unknown): TodoTaskSnapshot | undefined {
+type ParsedTodoArgEntry = {
+  id?: string
+  content: string
+  status: TodoTaskSnapshot['status']
+  blocker?: string
+}
+
+function parseTodoArgEntry(
+  value: unknown,
+  allowEmptyContentWithId = false
+): ParsedTodoArgEntry | undefined {
   if (typeof value === 'string') {
     const content = value.trim()
     return content ? { content, status: 'pending' } : undefined
   }
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
   const record = value as Record<string, unknown>
-  if (typeof record.content !== 'string') return undefined
-  const content = record.content.trim()
-  if (!content) return undefined
+  const id = typeof record.id === 'string' && record.id.trim() ? record.id.trim() : undefined
+  const content = typeof record.content === 'string' ? record.content.trim() : ''
+  if (!content && !(allowEmptyContentWithId && id)) return undefined
   const status = normalizeTodoTaskStatus(record.status)
   if (!status) return undefined
   const blocker =
     typeof record.blocker === 'string' && record.blocker.trim() ? record.blocker.trim() : undefined
   return {
+    ...(id ? { id } : {}),
     content,
     status,
     ...(blocker ? { blocker } : {})
@@ -116,35 +133,66 @@ function parseTodoArgEntry(value: unknown): TodoTaskSnapshot | undefined {
 
 function mergeTodoTasksIntoSnapshot(
   previous: TodoSnapshot,
-  updates: readonly TodoTaskSnapshot[],
+  updates: readonly ParsedTodoArgEntry[],
   defaultPhaseName: string
 ): TodoSnapshot {
   const phases = previous.phases.map((phase) => ({
     name: phase.name,
     tasks: phase.tasks.map((task) => ({ ...task }))
   }))
+  const byId = new Map<string, TodoTaskSnapshot>()
   const byContent = new Map<string, TodoTaskSnapshot>()
-  for (const phase of phases) {
-    for (const task of phase.tasks) {
-      byContent.set(task.content, task)
-    }
+  const byNormalized = new Map<string, TodoTaskSnapshot>()
+
+  const indexTask = (task: TodoTaskSnapshot): void => {
+    if (task.id) byId.set(task.id, task)
+    byContent.set(task.content, task)
+    const normalized = normalizeTodoContentKey(task.content)
+    if (normalized && !byNormalized.has(normalized)) byNormalized.set(normalized, task)
   }
+
+  for (const phase of phases) {
+    for (const task of phase.tasks) indexTask(task)
+  }
+
   for (const incoming of updates) {
-    const existing = byContent.get(incoming.content)
+    const existing =
+      (incoming.id ? byId.get(incoming.id) : undefined) ??
+      (incoming.content ? byContent.get(incoming.content) : undefined) ??
+      (incoming.content ? byNormalized.get(normalizeTodoContentKey(incoming.content)) : undefined)
     if (existing) {
+      if (incoming.id && !existing.id) {
+        existing.id = incoming.id
+        byId.set(incoming.id, existing)
+      }
+      if (
+        incoming.content &&
+        normalizeTodoContentKey(incoming.content) !== normalizeTodoContentKey(existing.content)
+      ) {
+        existing.content = incoming.content
+        byContent.set(existing.content, existing)
+        const normalized = normalizeTodoContentKey(existing.content)
+        if (normalized) byNormalized.set(normalized, existing)
+      }
       existing.status = incoming.status
       if (incoming.blocker) existing.blocker = incoming.blocker
       else delete existing.blocker
       continue
     }
+    if (!incoming.content) continue
     let targetPhase = phases[0]
     if (!targetPhase) {
       targetPhase = { name: defaultPhaseName, tasks: [] }
       phases.push(targetPhase)
     }
-    const copy = { ...incoming }
+    const copy: TodoTaskSnapshot = {
+      ...(incoming.id ? { id: incoming.id } : {}),
+      content: incoming.content,
+      status: incoming.status,
+      ...(incoming.blocker ? { blocker: incoming.blocker } : {})
+    }
     targetPhase.tasks.push(copy)
-    byContent.set(copy.content, copy)
+    indexTask(copy)
   }
   return { phases }
 }
@@ -160,25 +208,36 @@ export function extractTodoSnapshotFromArgs(
 ): TodoSnapshot | undefined {
   const record = parseTodoArgsRecord(args)
   if (!record || !Array.isArray(record.todos) || record.todos.length === 0) return undefined
-  const tasks: TodoTaskSnapshot[] = []
-  const indexByContent = new Map<string, number>()
+  const isMerge = record.merge === true && previous !== undefined && previous.phases.length > 0
+  const parsedEntries: ParsedTodoArgEntry[] = []
+  const indexByKey = new Map<string, number>()
   for (const raw of record.todos) {
-    const parsed = parseTodoArgEntry(raw)
+    const parsed = parseTodoArgEntry(raw, isMerge)
     if (!parsed) continue
-    const existingIndex = indexByContent.get(parsed.content)
+    const key = parsed.id ? `id:${parsed.id}` : `content:${parsed.content}`
+    const existingIndex = indexByKey.get(key)
     if (existingIndex !== undefined) {
-      tasks[existingIndex] = parsed
+      parsedEntries[existingIndex] = parsed
     } else {
-      indexByContent.set(parsed.content, tasks.length)
-      tasks.push(parsed)
+      indexByKey.set(key, parsedEntries.length)
+      parsedEntries.push(parsed)
     }
   }
-  if (tasks.length === 0) return undefined
+  if (parsedEntries.length === 0) return undefined
   const phaseName =
     typeof record.phase === 'string' && record.phase.trim() ? record.phase.trim() : 'Tasks'
-  if (record.merge === true && previous && previous.phases.length > 0) {
-    return mergeTodoTasksIntoSnapshot(previous, tasks, phaseName)
+  if (isMerge && previous) {
+    return mergeTodoTasksIntoSnapshot(previous, parsedEntries, phaseName)
   }
+  const tasks: TodoTaskSnapshot[] = parsedEntries
+    .filter((entry) => entry.content.length > 0)
+    .map((entry) => ({
+      ...(entry.id ? { id: entry.id } : {}),
+      content: entry.content,
+      status: entry.status,
+      ...(entry.blocker ? { blocker: entry.blocker } : {})
+    }))
+  if (tasks.length === 0) return undefined
   return { phases: [{ name: phaseName, tasks }] }
 }
 
