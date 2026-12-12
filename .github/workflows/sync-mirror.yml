@@ -7,6 +7,9 @@ name: Sync Release Mirror
 # measured ~18 KB/s and never finished within the job timeout. The runner only triggers
 # the host-side sync and then verifies what is publicly served.
 #
+# scripts/mirror/sync-phi-release.py is the host-side sync (also run by the host cron).
+# This job deploys it before triggering, so CI and cron never run diverging versions.
+#
 # Required repository secrets:
 #   MIRROR_SSH_HOST  - e.g. 121.5.14.19
 #   MIRROR_SSH_USER  - e.g. ubuntu
@@ -38,6 +41,8 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     steps:
+      - uses: actions/checkout@v4.2.2
+
       - name: Resolve release metadata
         id: release
         env:
@@ -54,7 +59,7 @@ jobs:
           echo "is_latest=$IS_LATEST" >> "$GITHUB_OUTPUT"
           gh api "repos/$GH_REPO/releases/tags/$TAG" > "$RUNNER_TEMP/release.json"
 
-      - name: Trigger mirror host sync and prune old versions
+      - name: Deploy sync script, trigger host sync and prune old versions
         env:
           MIRROR_SSH_HOST: ${{ secrets.MIRROR_SSH_HOST }}
           MIRROR_SSH_USER: ${{ secrets.MIRROR_SSH_USER }}
@@ -76,6 +81,14 @@ jobs:
           SSH_CMD="ssh -i $KEY_FILE -p $PORT -o UserKnownHostsFile=$SSH_DIR/known_hosts -o StrictHostKeyChecking=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=10"
           REMOTE="$MIRROR_SSH_USER@$MIRROR_SSH_HOST"
           ROOT="/var/www/dl/phi/releases"
+          REMOTE_TMP="/home/ubuntu/phi-mirror-tmp"
+          SCRIPT_SHA=$(sha256sum scripts/mirror/sync-phi-release.py | cut -d' ' -f1)
+
+          $SSH_CMD "$REMOTE" "mkdir -p '$REMOTE_TMP'"
+          scp -i "$KEY_FILE" -P "$PORT" -o UserKnownHostsFile="$SSH_DIR/known_hosts" -o StrictHostKeyChecking=yes \
+            scripts/mirror/sync-phi-release.py "$REMOTE:$REMOTE_TMP/sync-phi-release.py"
+          # Replace atomically so the host cron never reads a half-written script.
+          $SSH_CMD "$REMOTE" "echo '$SCRIPT_SHA  $REMOTE_TMP/sync-phi-release.py' | sha256sum -c - && install -m 0755 '$REMOTE_TMP/sync-phi-release.py' '$REMOTE_TMP/sync-phi-release.py.new' && mv -f '$REMOTE_TMP/sync-phi-release.py.new' /home/ubuntu/bin/sync-phi-release.py"
 
           $SSH_CMD "$REMOTE" "PHI_RELEASE_TAG='$TAG' PHI_UPDATE_LATEST='$IS_LATEST' /usr/bin/python3 /home/ubuntu/bin/sync-phi-release.py"
 
