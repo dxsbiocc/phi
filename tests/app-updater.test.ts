@@ -9,7 +9,9 @@ import { promisify } from 'node:util'
 
 import type { AppUpdateDownloadState } from '../src/shared/appUpdateTypes'
 import type { UiLanguage } from '../src/shared/uiLanguage'
+import { OFFICIAL_MIRROR_BASE_URL, RELEASE_DOWNLOAD_PREFIX } from '../src/main/app-update-check'
 import { createAppUpdateManager, parseSha256Sums } from '../src/main/app-updater'
+import { fetchChecksumWithRetries } from '../src/main/app-updater-transfer'
 import {
   buildMacAppReplaceCommand,
   prepareMacAppAutoReplace,
@@ -655,4 +657,888 @@ test('macOS replace helper swaps real ditto-extracted bundle in place and cleans
   assert.equal(await readFile(path.join(targetApp, 'Contents', 'Info.plist'), 'utf8'), 'v0.2.11')
   assert.equal(await stat(prepared.backupAppPath).catch(() => null), null)
   assert.equal(await stat(prepared.stagingDir).catch(() => null), null)
+})
+
+function readHeader(init: RequestInit | undefined, name: string): string | null {
+  const headers = init?.headers
+  if (!headers) return null
+  if (headers instanceof Headers) return headers.get(name)
+  if (Array.isArray(headers)) {
+    const found = headers.find(([k]) => k.toLowerCase() === name.toLowerCase())
+    return found ? found[1] : null
+  }
+  for (const [k, v] of Object.entries(headers)) {
+    if (k.toLowerCase() === name.toLowerCase()) return v
+  }
+  return null
+}
+
+function makeFailingStream(chunks: Buffer[], error: Error): ReadableStream<Uint8Array> {
+  let index = 0
+  return new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (index < chunks.length) {
+        controller.enqueue(new Uint8Array(chunks[index]))
+        index += 1
+        return
+      }
+      controller.error(error)
+    }
+  })
+}
+
+function makeStallingStream(
+  chunks: Buffer[],
+  signal?: AbortSignal | null
+): ReadableStream<Uint8Array> {
+  let index = 0
+  return new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (index < chunks.length) {
+        controller.enqueue(new Uint8Array(chunks[index]))
+        index += 1
+        return
+      }
+      return new Promise<void>((_, reject) => {
+        if (signal?.aborted) {
+          reject(new Error('Aborted'))
+          return
+        }
+        signal?.addEventListener('abort', () => reject(new Error('Aborted')), { once: true })
+      })
+    }
+  })
+}
+
+function makeReleaseApiJson(version: string, assetName: string, size: number): string {
+  const tag = `v${version}`
+  return JSON.stringify({
+    tag_name: tag,
+    assets: [
+      {
+        name: assetName,
+        browser_download_url: `${RELEASE_DOWNLOAD_PREFIX}${tag}/${assetName}`,
+        size
+      },
+      {
+        name: 'SHA256SUMS.txt',
+        browser_download_url: `${RELEASE_DOWNLOAD_PREFIX}${tag}/SHA256SUMS.txt`,
+        size: 120
+      }
+    ]
+  })
+}
+
+test('resumes via HTTP 206 after ERR_HTTP2_PROTOCOL_ERROR, switches to fallbackFetchImpl, and never enters error stage', async (t) => {
+  const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'phi-updater-resume-h2-'))
+  t.after(async () => {
+    await rm(tempRoot, { recursive: true, force: true })
+  })
+
+  const payload = Buffer.alloc(10_000)
+  for (let i = 0; i < payload.length; i += 1) payload[i] = i % 251
+  const splitAt = 4_000
+  const expectedHash = sha256Hex(payload)
+  const dmgName = 'phi-0.2.15.dmg'
+  const dmgUrl = `${RELEASE_DOWNLOAD_PREFIX}v0.2.15/${dmgName}`
+  const sumsUrl = `${RELEASE_DOWNLOAD_PREFIX}v0.2.15/SHA256SUMS.txt`
+  const etag = '"etag-0215"'
+
+  const states: AppUpdateDownloadState[] = []
+  const observedRanges: Array<{
+    transport: 'primary' | 'fallback'
+    range: string | null
+    ifRange: string | null
+  }> = []
+  let primaryBinaryCalls = 0
+  let fallbackBinaryCalls = 0
+
+  const fetchImpl = (async (
+    input: string | URL | Request,
+    init?: RequestInit
+  ): Promise<Response> => {
+    const url = String(input)
+    if (url.endsWith('/releases/latest')) {
+      return new Response(makeReleaseApiJson('0.2.15', dmgName, payload.byteLength), {
+        status: 200
+      })
+    }
+    if (url === sumsUrl) return new Response(`${expectedHash}  ${dmgName}\n`, { status: 200 })
+    if (url === dmgUrl) {
+      primaryBinaryCalls += 1
+      observedRanges.push({
+        transport: 'primary',
+        range: readHeader(init, 'range'),
+        ifRange: readHeader(init, 'if-range')
+      })
+      return new Response(
+        makeFailingStream(
+          [payload.subarray(0, splitAt)],
+          new Error('net::ERR_HTTP2_PROTOCOL_ERROR')
+        ),
+        {
+          status: 200,
+          headers: { 'content-length': String(payload.byteLength), etag }
+        }
+      )
+    }
+    return new Response('not found', { status: 404 })
+  }) as typeof globalThis.fetch
+
+  const fallbackFetchImpl = (async (
+    input: string | URL | Request,
+    init?: RequestInit
+  ): Promise<Response> => {
+    const url = String(input)
+    if (url === dmgUrl) {
+      fallbackBinaryCalls += 1
+      const range = readHeader(init, 'range')
+      const ifRange = readHeader(init, 'if-range')
+      observedRanges.push({ transport: 'fallback', range, ifRange })
+      assert.equal(range, `bytes=${splitAt}-`)
+      assert.equal(ifRange, etag)
+      return new Response(makeChunkedStream([payload.subarray(splitAt)]), {
+        status: 206,
+        headers: {
+          'content-length': String(payload.byteLength - splitAt),
+          'content-range': `bytes ${splitAt}-${payload.byteLength - 1}/${payload.byteLength}`,
+          etag
+        }
+      })
+    }
+    return new Response('not found', { status: 404 })
+  }) as typeof globalThis.fetch
+
+  const updatesDir = path.join(tempRoot, 'updates')
+  const manager = createAppUpdateManager({
+    updatesDir,
+    getVersion: () => '0.2.14',
+    fetchImpl,
+    fallbackFetchImpl,
+    retryDelaysMs: [0, 0, 0],
+    platform: 'darwin',
+    arch: 'arm64',
+    env: {},
+    openPath: async () => '',
+    quitApp: () => undefined,
+    onWillQuit: () => undefined,
+    onStateChange: (next) => states.push({ ...next })
+  })
+
+  const finalState = await manager.download()
+  assert.equal(finalState.stage, 'downloaded')
+  assert.equal(finalState.sha256, expectedHash)
+  assert.equal(finalState.downloadedBytes, payload.byteLength)
+  assert.equal(primaryBinaryCalls, 1)
+  assert.equal(fallbackBinaryCalls, 1)
+  assert.deepEqual(observedRanges, [
+    { transport: 'primary', range: null, ifRange: null },
+    { transport: 'fallback', range: `bytes=${splitAt}-`, ifRange: etag }
+  ])
+  assert.equal(
+    states.some((s) => s.stage === 'error'),
+    false
+  )
+  assert.ok(states.some((s) => s.retryAttempt === 1 && s.maxRetries === 3 && s.resumed === true))
+  assert.equal(
+    await stat(path.join(updatesDir, '0.2.15', `${dmgName}.part`)).catch(() => null),
+    null
+  )
+  assert.equal(
+    await stat(path.join(updatesDir, '0.2.15', `${dmgName}.part.meta.json`)).catch(() => null),
+    null
+  )
+})
+
+test('handles 200 OK full rewrite when Range is unsupported and handles 416 both for complete and mismatched .part files', async (t) => {
+  const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'phi-updater-range-codes-'))
+  t.after(async () => {
+    await rm(tempRoot, { recursive: true, force: true })
+  })
+
+  const payload = Buffer.from('0123456789abcdef'.repeat(256))
+  const expectedHash = sha256Hex(payload)
+  const dmgName = 'phi-0.2.15.dmg'
+  const dmgUrl = `${RELEASE_DOWNLOAD_PREFIX}v0.2.15/${dmgName}`
+  const sumsUrl = `${RELEASE_DOWNLOAD_PREFIX}v0.2.15/SHA256SUMS.txt`
+
+  const dir200 = path.join(tempRoot, 'case-200')
+  const part200 = path.join(dir200, '0.2.15', `${dmgName}.part`)
+  await mkdir(path.dirname(part200), { recursive: true })
+  await writeFile(part200, payload.subarray(0, 1024))
+  await writeFile(
+    `${part200}.meta.json`,
+    JSON.stringify({
+      version: '0.2.15',
+      assetName: dmgName,
+      expectedSha256: expectedHash,
+      totalBytes: payload.byteLength
+    })
+  )
+  const seenRanges200: Array<string | null> = []
+  const mgr200 = createAppUpdateManager({
+    updatesDir: dir200,
+    getVersion: () => '0.2.14',
+    retryDelaysMs: [0, 0],
+    platform: 'darwin',
+    arch: 'arm64',
+    env: {},
+    fetchImpl: (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+      const url = String(input)
+      if (url.endsWith('/releases/latest')) {
+        return new Response(makeReleaseApiJson('0.2.15', dmgName, payload.byteLength), {
+          status: 200
+        })
+      }
+      if (url === sumsUrl) return new Response(`${expectedHash}  ${dmgName}\n`, { status: 200 })
+      if (url === dmgUrl) {
+        seenRanges200.push(readHeader(init, 'range'))
+        return new Response(makeChunkedStream([payload]), {
+          status: 200,
+          headers: { 'content-length': String(payload.byteLength) }
+        })
+      }
+      return new Response('not found', { status: 404 })
+    }) as typeof globalThis.fetch,
+    openPath: async () => '',
+    quitApp: () => undefined,
+    onWillQuit: () => undefined
+  })
+  const res200 = await mgr200.download()
+  assert.equal(res200.stage, 'downloaded')
+  assert.equal(res200.sha256, expectedHash)
+  assert.deepEqual(seenRanges200, ['bytes=1024-'])
+
+  const dir416Complete = path.join(tempRoot, 'case-416-complete')
+  const part416Complete = path.join(dir416Complete, '0.2.15', `${dmgName}.part`)
+  await mkdir(path.dirname(part416Complete), { recursive: true })
+  await writeFile(part416Complete, payload)
+  await writeFile(
+    `${part416Complete}.meta.json`,
+    JSON.stringify({
+      version: '0.2.15',
+      assetName: dmgName,
+      expectedSha256: expectedHash,
+      totalBytes: 0
+    })
+  )
+  let binaryCalls416Complete = 0
+  const mgr416Complete = createAppUpdateManager({
+    updatesDir: dir416Complete,
+    getVersion: () => '0.2.14',
+    retryDelaysMs: [0],
+    platform: 'darwin',
+    arch: 'arm64',
+    env: {},
+    fetchImpl: (async (input: string | URL | Request): Promise<Response> => {
+      const url = String(input)
+      if (url.endsWith('/releases/latest')) {
+        return new Response(makeReleaseApiJson('0.2.15', dmgName, 0), { status: 200 })
+      }
+      if (url === sumsUrl) return new Response(`${expectedHash}  ${dmgName}\n`, { status: 200 })
+      if (url === dmgUrl) {
+        binaryCalls416Complete += 1
+        return new Response(null, { status: 416 })
+      }
+      return new Response('not found', { status: 404 })
+    }) as typeof globalThis.fetch,
+    openPath: async () => '',
+    quitApp: () => undefined,
+    onWillQuit: () => undefined
+  })
+  const res416Complete = await mgr416Complete.download()
+  assert.equal(res416Complete.stage, 'downloaded')
+  assert.equal(res416Complete.sha256, expectedHash)
+  assert.equal(binaryCalls416Complete, 1)
+
+  const dir416Restart = path.join(tempRoot, 'case-416-restart')
+  const part416Restart = path.join(dir416Restart, '0.2.15', `${dmgName}.part`)
+  await mkdir(path.dirname(part416Restart), { recursive: true })
+  await writeFile(part416Restart, payload.subarray(0, 512))
+  await writeFile(
+    `${part416Restart}.meta.json`,
+    JSON.stringify({
+      version: '0.2.15',
+      assetName: dmgName,
+      expectedSha256: expectedHash,
+      totalBytes: payload.byteLength
+    })
+  )
+  const seenRanges416: Array<string | null> = []
+  const mgr416Restart = createAppUpdateManager({
+    updatesDir: dir416Restart,
+    getVersion: () => '0.2.14',
+    retryDelaysMs: [0],
+    platform: 'darwin',
+    arch: 'arm64',
+    env: {},
+    fetchImpl: (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+      const url = String(input)
+      if (url.endsWith('/releases/latest')) {
+        return new Response(makeReleaseApiJson('0.2.15', dmgName, payload.byteLength), {
+          status: 200
+        })
+      }
+      if (url === sumsUrl) return new Response(`${expectedHash}  ${dmgName}\n`, { status: 200 })
+      if (url === dmgUrl) {
+        const range = readHeader(init, 'range')
+        seenRanges416.push(range)
+        if (range) return new Response(null, { status: 416 })
+        return new Response(makeChunkedStream([payload]), {
+          status: 200,
+          headers: { 'content-length': String(payload.byteLength) }
+        })
+      }
+      return new Response('not found', { status: 404 })
+    }) as typeof globalThis.fetch,
+    openPath: async () => '',
+    quitApp: () => undefined,
+    onWillQuit: () => undefined
+  })
+  const res416Restart = await mgr416Restart.download()
+  assert.equal(res416Restart.stage, 'downloaded')
+  assert.equal(res416Restart.sha256, expectedHash)
+  assert.deepEqual(seenRanges416, ['bytes=512-', null])
+})
+
+test('cancelDownload preserves .part for resume, and stale or corrupted .part files are cleaned up safely', async (t) => {
+  const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'phi-updater-cancel-corrupt-'))
+  t.after(async () => {
+    await rm(tempRoot, { recursive: true, force: true })
+  })
+
+  const payload = Buffer.alloc(8_000, 0x5a)
+  const expectedHash = sha256Hex(payload)
+  const dmgName = 'phi-0.2.15.dmg'
+  const dmgUrl = `${RELEASE_DOWNLOAD_PREFIX}v0.2.15/${dmgName}`
+  const sumsUrl = `${RELEASE_DOWNLOAD_PREFIX}v0.2.15/SHA256SUMS.txt`
+
+  const cancelDir = path.join(tempRoot, 'cancel-case')
+  const cancelPart = path.join(cancelDir, '0.2.15', `${dmgName}.part`)
+  const cancelRanges: Array<string | null> = []
+  let firstChunkDelivered!: () => void
+  const firstChunkReady = new Promise<void>((resolve) => {
+    firstChunkDelivered = resolve
+  })
+
+  const cancelManager = createAppUpdateManager({
+    updatesDir: cancelDir,
+    getVersion: () => '0.2.14',
+    retryDelaysMs: [0],
+    platform: 'darwin',
+    arch: 'arm64',
+    env: {},
+    onStateChange: (next) => {
+      if (next.stage === 'downloading' && next.downloadedBytes >= 3_000) {
+        firstChunkDelivered()
+      }
+    },
+    fetchImpl: (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+      const url = String(input)
+      if (url.endsWith('/releases/latest')) {
+        return new Response(makeReleaseApiJson('0.2.15', dmgName, payload.byteLength), {
+          status: 200
+        })
+      }
+      if (url === sumsUrl) return new Response(`${expectedHash}  ${dmgName}\n`, { status: 200 })
+      if (url === dmgUrl) {
+        const range = readHeader(init, 'range')
+        cancelRanges.push(range)
+        if (!range) {
+          return new Response(makeStallingStream([payload.subarray(0, 3_000)], init?.signal), {
+            status: 200,
+            headers: { 'content-length': String(payload.byteLength) }
+          })
+        }
+        return new Response(makeChunkedStream([payload.subarray(3_000)]), {
+          status: 206,
+          headers: {
+            'content-length': String(payload.byteLength - 3_000),
+            'content-range': `bytes 3000-${payload.byteLength - 1}/${payload.byteLength}`
+          }
+        })
+      }
+      return new Response('not found', { status: 404 })
+    }) as typeof globalThis.fetch,
+    openPath: async () => '',
+    quitApp: () => undefined,
+    onWillQuit: () => undefined
+  })
+
+  const firstRun = cancelManager.download()
+  await firstChunkReady
+  cancelManager.cancelDownload()
+  const cancelledState = await firstRun
+  assert.equal(cancelledState.stage, 'idle')
+  assert.equal(cancelledState.canResume, true)
+  assert.equal((await stat(cancelPart)).size, 3_000)
+
+  const resumedState = await cancelManager.download()
+  assert.equal(resumedState.stage, 'downloaded')
+  assert.equal(resumedState.sha256, expectedHash)
+  assert.deepEqual(cancelRanges, [null, 'bytes=3000-'])
+
+  const badDir = path.join(tempRoot, 'bad-resume')
+  const badPart = path.join(badDir, '0.2.15', `${dmgName}.part`)
+  await mkdir(path.dirname(badPart), { recursive: true })
+  await writeFile(badPart, Buffer.alloc(3_000, 0x11))
+  await writeFile(
+    `${badPart}.meta.json`,
+    JSON.stringify({
+      version: '0.2.15',
+      assetName: dmgName,
+      expectedSha256: expectedHash,
+      totalBytes: payload.byteLength
+    })
+  )
+  const badManager = createAppUpdateManager({
+    updatesDir: badDir,
+    getVersion: () => '0.2.14',
+    retryDelaysMs: [0],
+    platform: 'darwin',
+    arch: 'arm64',
+    env: {},
+    fetchImpl: (async (input: string | URL | Request): Promise<Response> => {
+      const url = String(input)
+      if (url.endsWith('/releases/latest')) {
+        return new Response(makeReleaseApiJson('0.2.15', dmgName, payload.byteLength), {
+          status: 200
+        })
+      }
+      if (url === sumsUrl) return new Response(`${expectedHash}  ${dmgName}\n`, { status: 200 })
+      if (url === dmgUrl) {
+        return new Response(makeChunkedStream([payload.subarray(3_000)]), {
+          status: 206,
+          headers: {
+            'content-length': String(payload.byteLength - 3_000),
+            'content-range': `bytes 3000-${payload.byteLength - 1}/${payload.byteLength}`
+          }
+        })
+      }
+      return new Response('not found', { status: 404 })
+    }) as typeof globalThis.fetch,
+    openPath: async () => '',
+    quitApp: () => undefined,
+    onWillQuit: () => undefined
+  })
+  const badState = await badManager.download()
+  assert.equal(badState.stage, 'error')
+  assert.equal(badState.canResume, undefined)
+  assert.equal(await stat(badPart).catch(() => null), null)
+  assert.equal(await stat(`${badPart}.meta.json`).catch(() => null), null)
+
+  const staleDir = path.join(tempRoot, 'stale-part')
+  const stalePart = path.join(staleDir, '0.2.15', `${dmgName}.part`)
+  await mkdir(path.dirname(stalePart), { recursive: true })
+  await writeFile(stalePart, Buffer.alloc(2_000, 0x99))
+  await writeFile(
+    `${stalePart}.meta.json`,
+    JSON.stringify({
+      version: '0.2.15',
+      assetName: dmgName,
+      expectedSha256: '0'.repeat(64),
+      totalBytes: payload.byteLength
+    })
+  )
+  const staleRanges: Array<string | null> = []
+  const staleManager = createAppUpdateManager({
+    updatesDir: staleDir,
+    getVersion: () => '0.2.14',
+    retryDelaysMs: [0],
+    platform: 'darwin',
+    arch: 'arm64',
+    env: {},
+    fetchImpl: (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+      const url = String(input)
+      if (url.endsWith('/releases/latest')) {
+        return new Response(makeReleaseApiJson('0.2.15', dmgName, payload.byteLength), {
+          status: 200
+        })
+      }
+      if (url === sumsUrl) return new Response(`${expectedHash}  ${dmgName}\n`, { status: 200 })
+      if (url === dmgUrl) {
+        staleRanges.push(readHeader(init, 'range'))
+        return new Response(makeChunkedStream([payload]), {
+          status: 200,
+          headers: { 'content-length': String(payload.byteLength) }
+        })
+      }
+      return new Response('not found', { status: 404 })
+    }) as typeof globalThis.fetch,
+    openPath: async () => '',
+    quitApp: () => undefined,
+    onWillQuit: () => undefined
+  })
+  const staleResult = await staleManager.download()
+  assert.equal(staleResult.stage, 'downloaded')
+  assert.deepEqual(staleRanges, [null])
+})
+
+test('retries across 2 transient errors, falls back cross-source with Range, handles 404/ENOSPC, and recovers from stream stall', async (t) => {
+  const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'phi-updater-retry-cross-'))
+  t.after(async () => {
+    await rm(tempRoot, { recursive: true, force: true })
+  })
+
+  const payload = Buffer.alloc(10_000)
+  for (let i = 0; i < payload.length; i += 1) payload[i] = (i * 7) % 256
+  const expectedHash = sha256Hex(payload)
+  const dmgName = 'phi-0.2.15.dmg'
+  const mirrorBase = OFFICIAL_MIRROR_BASE_URL
+  const mirrorDmgUrl = `${mirrorBase}/v0.2.15/${dmgName}`
+  const mirrorSumsUrl = `${mirrorBase}/v0.2.15/SHA256SUMS.txt`
+  const githubDmgUrl = `${RELEASE_DOWNLOAD_PREFIX}v0.2.15/${dmgName}`
+  const githubSumsUrl = `${RELEASE_DOWNLOAD_PREFIX}v0.2.15/SHA256SUMS.txt`
+
+  const retryStates: AppUpdateDownloadState[] = []
+  let transientAttempt = 0
+  const retryMgr = createAppUpdateManager({
+    updatesDir: path.join(tempRoot, 'transient'),
+    getVersion: () => '0.2.14',
+    retryDelaysMs: [0, 0, 0],
+    platform: 'darwin',
+    arch: 'arm64',
+    env: {},
+    onStateChange: (next) => retryStates.push({ ...next }),
+    fetchImpl: (async (input: string | URL | Request): Promise<Response> => {
+      const url = String(input)
+      if (url.endsWith('/releases/latest')) {
+        return new Response(makeReleaseApiJson('0.2.15', dmgName, payload.byteLength), {
+          status: 200
+        })
+      }
+      if (url === githubSumsUrl) {
+        return new Response(`${expectedHash}  ${dmgName}\n`, { status: 200 })
+      }
+      if (url === githubDmgUrl) {
+        transientAttempt += 1
+        if (transientAttempt === 1) {
+          return new Response(
+            makeFailingStream(
+              [payload.subarray(0, 2_000)],
+              new Error('net::ERR_HTTP2_PROTOCOL_ERROR')
+            ),
+            { status: 200, headers: { 'content-length': String(payload.byteLength) } }
+          )
+        }
+        if (transientAttempt === 2) {
+          const resetErr = Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' })
+          return new Response(makeFailingStream([payload.subarray(2_000, 5_000)], resetErr), {
+            status: 206,
+            headers: {
+              'content-length': String(payload.byteLength - 2_000),
+              'content-range': `bytes 2000-${payload.byteLength - 1}/${payload.byteLength}`
+            }
+          })
+        }
+        return new Response(makeChunkedStream([payload.subarray(5_000)]), {
+          status: 206,
+          headers: {
+            'content-length': String(payload.byteLength - 5_000),
+            'content-range': `bytes 5000-${payload.byteLength - 1}/${payload.byteLength}`
+          }
+        })
+      }
+      return new Response('not found', { status: 404 })
+    }) as typeof globalThis.fetch,
+    openPath: async () => '',
+    quitApp: () => undefined,
+    onWillQuit: () => undefined
+  })
+  const retryResult = await retryMgr.download()
+  assert.equal(retryResult.stage, 'downloaded')
+  assert.equal(retryResult.sha256, expectedHash)
+  assert.equal(
+    retryStates.some((s) => s.stage === 'error'),
+    false
+  )
+  assert.ok(retryStates.some((s) => s.retryAttempt === 1))
+  assert.ok(retryStates.some((s) => s.retryAttempt === 2))
+
+  let mirrorCalls = 0
+  const githubCalls: Array<{ range: string | null; ifRange: string | null }> = []
+  const crossMgr = createAppUpdateManager({
+    updatesDir: path.join(tempRoot, 'cross-source'),
+    getVersion: () => '0.2.14',
+    officialMirrorBaseUrl: mirrorBase,
+    retryDelaysMs: [0],
+    platform: 'darwin',
+    arch: 'arm64',
+    env: {},
+    fetchImpl: (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+      const url = String(input)
+      if (url === `${mirrorBase}/latest.json`) {
+        return new Response(
+          JSON.stringify({
+            tag: 'v0.2.15',
+            checksumsUrl: mirrorSumsUrl,
+            assets: [{ name: dmgName, url: mirrorDmgUrl, size: payload.byteLength }]
+          }),
+          { status: 200 }
+        )
+      }
+      if (url === mirrorSumsUrl) {
+        return new Response(`${expectedHash}  ${dmgName}\n`, { status: 200 })
+      }
+      if (url === mirrorDmgUrl) {
+        mirrorCalls += 1
+        if (mirrorCalls === 1) {
+          return new Response(
+            makeFailingStream([payload.subarray(0, 3_000)], new Error('net::ERR_CONNECTION_RESET')),
+            {
+              status: 200,
+              headers: { 'content-length': String(payload.byteLength), etag: '"mirror-etag"' }
+            }
+          )
+        }
+        return new Response('gateway timeout', { status: 503 })
+      }
+      if (url === githubDmgUrl) {
+        githubCalls.push({
+          range: readHeader(init, 'range'),
+          ifRange: readHeader(init, 'if-range')
+        })
+        return new Response(makeChunkedStream([payload.subarray(3_000)]), {
+          status: 206,
+          headers: {
+            'content-length': String(payload.byteLength - 3_000),
+            'content-range': `bytes 3000-${payload.byteLength - 1}/${payload.byteLength}`
+          }
+        })
+      }
+      return new Response('not found', { status: 404 })
+    }) as typeof globalThis.fetch,
+    openPath: async () => '',
+    quitApp: () => undefined,
+    onWillQuit: () => undefined
+  })
+  const crossResult = await crossMgr.download()
+  assert.equal(crossResult.stage, 'downloaded')
+  assert.equal(crossResult.activeSource, 'github')
+  assert.equal(mirrorCalls, 2)
+  assert.deepEqual(githubCalls, [{ range: 'bytes=3000-', ifRange: null }])
+
+  const customBase = 'https://cdn.example.test/phi'
+  const customDmgUrl = `${customBase}/v0.2.15/${dmgName}`
+  let custom404Calls = 0
+  let githubAfter404Calls = 0
+  const switch404Mgr = createAppUpdateManager({
+    updatesDir: path.join(tempRoot, 'switch-404'),
+    getVersion: () => '0.2.14',
+    retryDelaysMs: [0, 0, 0],
+    getUpdateSourceConfig: () => ({
+      appUpdateSource: 'custom',
+      appUpdateCustomMirrorUrl: customBase
+    }),
+    platform: 'darwin',
+    arch: 'arm64',
+    env: {},
+    fetchImpl: (async (input: string | URL | Request): Promise<Response> => {
+      const url = String(input)
+      if (url.endsWith('/releases/latest')) {
+        return new Response(makeReleaseApiJson('0.2.15', dmgName, payload.byteLength), {
+          status: 200
+        })
+      }
+      if (url === githubSumsUrl) {
+        return new Response(`${expectedHash}  ${dmgName}\n`, { status: 200 })
+      }
+      if (url === customDmgUrl) {
+        custom404Calls += 1
+        return new Response('missing', { status: 404 })
+      }
+      if (url === githubDmgUrl) {
+        githubAfter404Calls += 1
+        return new Response(makeChunkedStream([payload]), {
+          status: 200,
+          headers: { 'content-length': String(payload.byteLength) }
+        })
+      }
+      return new Response('not found', { status: 404 })
+    }) as typeof globalThis.fetch,
+    openPath: async () => '',
+    quitApp: () => undefined,
+    onWillQuit: () => undefined
+  })
+  const res404 = await switch404Mgr.download()
+  assert.equal(res404.stage, 'downloaded')
+  assert.equal(custom404Calls, 1, 'HTTP 404 switches source immediately without retrying custom')
+  assert.equal(githubAfter404Calls, 1)
+
+  let enospcCalls = 0
+  const fatalMgr = createAppUpdateManager({
+    updatesDir: path.join(tempRoot, 'fatal-enospc'),
+    getVersion: () => '0.2.14',
+    retryDelaysMs: [0, 0, 0],
+    platform: 'darwin',
+    arch: 'arm64',
+    env: {},
+    fetchImpl: (async (input: string | URL | Request): Promise<Response> => {
+      const url = String(input)
+      if (url.endsWith('/releases/latest')) {
+        return new Response(makeReleaseApiJson('0.2.15', dmgName, payload.byteLength), {
+          status: 200
+        })
+      }
+      if (url === githubSumsUrl) {
+        return new Response(`${expectedHash}  ${dmgName}\n`, { status: 200 })
+      }
+      if (url === githubDmgUrl) {
+        enospcCalls += 1
+        throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' })
+      }
+      return new Response('not found', { status: 404 })
+    }) as typeof globalThis.fetch,
+    openPath: async () => '',
+    quitApp: () => undefined,
+    onWillQuit: () => undefined
+  })
+  const fatalRes = await fatalMgr.download()
+  assert.equal(fatalRes.stage, 'error')
+  assert.match(fatalRes.error ?? '', /ENOSPC/)
+  assert.equal(enospcCalls, 1, 'fatal filesystem errors abort immediately without retry')
+
+  let stallAttempt = 0
+  const stallRanges: Array<string | null> = []
+  const stallMgr = createAppUpdateManager({
+    updatesDir: path.join(tempRoot, 'stall-timeout'),
+    getVersion: () => '0.2.14',
+    retryDelaysMs: [0, 0],
+    idleTimeoutMs: 40,
+    platform: 'darwin',
+    arch: 'arm64',
+    env: {},
+    fetchImpl: (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+      const url = String(input)
+      if (url.endsWith('/releases/latest')) {
+        return new Response(makeReleaseApiJson('0.2.15', dmgName, payload.byteLength), {
+          status: 200
+        })
+      }
+      if (url === githubSumsUrl) {
+        return new Response(`${expectedHash}  ${dmgName}\n`, { status: 200 })
+      }
+      if (url === githubDmgUrl) {
+        stallAttempt += 1
+        stallRanges.push(readHeader(init, 'range'))
+        if (stallAttempt === 1) {
+          return new Response(makeStallingStream([payload.subarray(0, 2_500)], init?.signal), {
+            status: 200,
+            headers: { 'content-length': String(payload.byteLength) }
+          })
+        }
+        return new Response(makeChunkedStream([payload.subarray(2_500)]), {
+          status: 206,
+          headers: {
+            'content-length': String(payload.byteLength - 2_500),
+            'content-range': `bytes 2500-${payload.byteLength - 1}/${payload.byteLength}`
+          }
+        })
+      }
+      return new Response('not found', { status: 404 })
+    }) as typeof globalThis.fetch,
+    openPath: async () => '',
+    quitApp: () => undefined,
+    onWillQuit: () => undefined
+  })
+  const stallRes = await stallMgr.download()
+  assert.equal(stallRes.stage, 'downloaded')
+  assert.equal(stallRes.sha256, expectedHash)
+  assert.deepEqual(stallRanges, [null, 'bytes=2500-'])
+})
+
+test('recovers from premature clean EOF truncation via Range resume instead of discarding .part', async (t) => {
+  const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'phi-updater-eof-truncate-'))
+  t.after(async () => {
+    await rm(tempRoot, { recursive: true, force: true })
+  })
+
+  const payload = Buffer.alloc(10_000)
+  for (let i = 0; i < payload.length; i += 1) payload[i] = (i * 13) % 256
+  const expectedHash = sha256Hex(payload)
+  const dmgName = 'phi-0.2.15.dmg'
+  const dmgUrl = `${RELEASE_DOWNLOAD_PREFIX}v0.2.15/${dmgName}`
+  const sumsUrl = `${RELEASE_DOWNLOAD_PREFIX}v0.2.15/SHA256SUMS.txt`
+
+  const seenRanges: Array<string | null> = []
+  let attempt = 0
+  const manager = createAppUpdateManager({
+    updatesDir: path.join(tempRoot, 'updates'),
+    getVersion: () => '0.2.14',
+    retryDelaysMs: [0, 0],
+    platform: 'darwin',
+    arch: 'arm64',
+    env: {},
+    fetchImpl: (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+      const url = String(input)
+      if (url.endsWith('/releases/latest')) {
+        return new Response(makeReleaseApiJson('0.2.15', dmgName, payload.byteLength), {
+          status: 200
+        })
+      }
+      if (url === sumsUrl) return new Response(`${expectedHash}  ${dmgName}\n`, { status: 200 })
+      if (url === dmgUrl) {
+        attempt += 1
+        seenRanges.push(readHeader(init, 'range'))
+        if (attempt === 1) {
+          return new Response(makeChunkedStream([payload.subarray(0, 4_000)]), {
+            status: 200,
+            headers: { 'content-length': String(payload.byteLength) }
+          })
+        }
+        return new Response(makeChunkedStream([payload.subarray(4_000)]), {
+          status: 206,
+          headers: {
+            'content-length': String(payload.byteLength - 4_000),
+            'content-range': `bytes 4000-${payload.byteLength - 1}/${payload.byteLength}`
+          }
+        })
+      }
+      return new Response('not found', { status: 404 })
+    }) as typeof globalThis.fetch,
+    openPath: async () => '',
+    quitApp: () => undefined,
+    onWillQuit: () => undefined
+  })
+
+  const result = await manager.download()
+  assert.equal(result.stage, 'downloaded')
+  assert.equal(result.sha256, expectedHash)
+  assert.deepEqual(seenRanges, [null, 'bytes=4000-'])
+})
+
+test('fetchChecksumWithRetries retries when an individual checksum fetch times out', async () => {
+  const expectedHash = 'c'.repeat(64)
+  const sumsUrl = `${RELEASE_DOWNLOAD_PREFIX}v0.2.15/SHA256SUMS.txt`
+  let calls = 0
+  const fetchImpl = (async (
+    _input: string | URL | Request,
+    init?: RequestInit
+  ): Promise<Response> => {
+    calls += 1
+    if (calls === 1) {
+      return await new Promise<Response>((_, reject) => {
+        init?.signal?.addEventListener(
+          'abort',
+          () => reject(new DOMException('The operation was aborted', 'AbortError')),
+          { once: true }
+        )
+      })
+    }
+    return new Response(`${expectedHash}  phi-0.2.15.dmg\n`, { status: 200 })
+  }) as typeof globalThis.fetch
+
+  const controller = new AbortController()
+  const sha = await fetchChecksumWithRetries({
+    fetchImpl,
+    retryDelaysMs: [0, 0],
+    url: sumsUrl,
+    userAgent: 'Phi/0.2.14',
+    assetName: 'phi-0.2.15.dmg',
+    signal: controller.signal,
+    copy: nativeUiCopy('en'),
+    timeoutMs: 25
+  })
+  assert.equal(sha, expectedHash)
+  assert.equal(calls, 2)
 })
