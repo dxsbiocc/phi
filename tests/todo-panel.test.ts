@@ -8,6 +8,7 @@ import { TodoListContent, TodoPillContent } from '../src/renderer/src/components
 import ToolCallCard from '../src/renderer/src/components/ToolCallCard'
 import {
   createTodoCompatExtension,
+  reconcileTodoPhases,
   rewriteTodoInput
 } from '../src/main/agent/engine/phi-extension/extensions/todo-compat'
 import { todoToolDetailsFromResult } from '../src/main/agent/session/session-event-payload-projection'
@@ -1087,6 +1088,83 @@ test('extractTodoSnapshotFromArgs merges unmirrored updates by id, exact content
   })
 })
 
+test('reconcileTodoPhases and createTodoCompatExtension reconcile non-initial TodoWrite updates and persist via view', () => {
+  let sessionPhases: unknown = [
+    {
+      name: 'Analysis',
+      tasks: [
+        { content: 'Load cohort', status: 'in_progress' },
+        { content: 'Fit Cox model', status: 'pending' },
+        { content: 'Optional sensitivity', status: 'pending' }
+      ]
+    }
+  ]
+  const persisted: unknown[] = []
+
+  const reconciled = reconcileTodoPhases(sessionPhases, {
+    merge: true,
+    todos: [
+      { content: '  load   cohort ', status: 'completed' },
+      { content: 'Optional sensitivity', status: 'cancelled' }
+    ]
+  })
+  assert.deepEqual(reconciled, [
+    {
+      name: 'Analysis',
+      tasks: [
+        { content: 'Load cohort', status: 'completed' },
+        { content: 'Fit Cox model', status: 'in_progress' },
+        { content: 'Optional sensitivity', status: 'abandoned' }
+      ]
+    }
+  ])
+
+  let handler: ((event: { toolName: string; input: unknown }, ctx: unknown) => unknown) | undefined
+  createTodoCompatExtension({
+    getTodoPhases: () => sessionPhases,
+    setTodoPhases: (phases) => {
+      sessionPhases = phases
+    },
+    persistTodoPhases: (phases) => {
+      persisted.push(phases)
+    }
+  })({
+    on: (
+      name: string,
+      fn: (event: { toolName: string; input: unknown }, ctx: unknown) => unknown
+    ) => {
+      if (name === 'tool_call') handler = fn
+    }
+  } as never)
+  assert.ok(handler)
+
+  const result = handler(
+    {
+      toolName: 'todo',
+      input: {
+        todos: [
+          { content: 'Load cohort', status: 'completed' },
+          { content: 'Fit Cox model', status: 'completed' },
+          { content: 'Optional sensitivity', status: 'abandoned' }
+        ]
+      }
+    },
+    {}
+  )
+  assert.deepEqual(result, { input: { op: 'view' } })
+  assert.equal(persisted.length, 1)
+  assert.deepEqual(sessionPhases, [
+    {
+      name: 'Analysis',
+      tasks: [
+        { content: 'Load cohort', status: 'completed' },
+        { content: 'Fit Cox model', status: 'completed' },
+        { content: 'Optional sensitivity', status: 'abandoned' }
+      ]
+    }
+  ])
+})
+
 test('ToolCallCard renders progress summary or op for todo calls instead of repeating todo todo', () => {
   setUiLanguage('en')
   try {
@@ -1142,6 +1220,41 @@ test('ToolCallCard does not repeat todo todo when argsJson and argsPreview are e
   } finally {
     setUiLanguage('zh-CN')
   }
+})
+
+test('reconcileTodoPhases preserves task ids and supports id-only merge updates', () => {
+  const existing = [
+    {
+      name: 'Analysis',
+      tasks: [
+        { id: 't1', content: 'Load cohort', status: 'in_progress' },
+        { id: 't2', content: 'Fit Cox model', status: 'pending' }
+      ]
+    }
+  ]
+
+  const merged = reconcileTodoPhases(existing, {
+    merge: true,
+    todos: [
+      { id: 't1', status: 'completed' },
+      { id: '', content: '' },
+      { id: 't2', content: 'Fit Cox model (adjusted)', status: 'blocked', blocker: 'Missing ages' }
+    ]
+  })
+  assert.deepEqual(merged, [
+    {
+      name: 'Analysis',
+      tasks: [
+        { id: 't1', content: 'Load cohort', status: 'completed' },
+        {
+          id: 't2',
+          content: 'Fit Cox model (adjusted)',
+          status: 'blocked',
+          blocker: 'Missing ages'
+        }
+      ]
+    }
+  ])
 })
 
 test('resolveTodoRunState treats run_interrupted with error cards as failed', () => {
@@ -1215,4 +1328,83 @@ test('resolveTodoRunState detects errors preceding run_interrupted and ignores a
     { id: 'r1', role: 'run', event: 'interrupted', createdAt: '2026-01-01T00:01:00Z' }
   ]
   assert.equal(resolveTodoRunState(approvalDeniedThenInterrupted, false), 'interrupted')
+})
+
+test('createTodoCompatExtension resolves id-only merge updates even after OMP strips task ids', () => {
+  // Simulate OMP's TodoTool cloning (`BUl`) which strips `id` from stored tasks.
+  let storedPhases: Array<{ name: string; tasks: Array<{ content: string; status: string }> }> = []
+  const persisted: unknown[] = []
+  let handler: ((event: { toolName: string; input: unknown }, ctx: unknown) => unknown) | undefined
+
+  createTodoCompatExtension({
+    getTodoPhases: () => storedPhases,
+    setTodoPhases: (phases) => {
+      storedPhases = phases.map((phase) => ({
+        name: phase.name,
+        tasks: phase.tasks.map(({ content, status }) => ({ content, status }))
+      }))
+    },
+    persistTodoPhases: (phases) => {
+      persisted.push(phases)
+    }
+  })({
+    on: (
+      name: string,
+      fn: (event: { toolName: string; input: unknown }, ctx: unknown) => unknown
+    ) => {
+      if (name === 'tool_call') handler = fn
+    }
+  } as never)
+  assert.ok(handler)
+
+  const ctx = { agent: { id: 'main' } }
+  const initRewrite = handler(
+    {
+      toolName: 'todo',
+      input: {
+        todos: [
+          { id: 't1', content: 'Load cohort', status: 'in_progress' },
+          { id: 't2', content: 'Fit Cox model', status: 'pending' }
+        ]
+      }
+    },
+    ctx
+  )
+  assert.deepEqual(initRewrite, {
+    input: { op: 'init', items: ['Load cohort', 'Fit Cox model'] }
+  })
+
+  // OMP executes `init` and stores tasks WITHOUT `id`.
+  storedPhases = [
+    {
+      name: 'Tasks',
+      tasks: [
+        { content: 'Load cohort', status: 'in_progress' },
+        { content: 'Fit Cox model', status: 'pending' }
+      ]
+    }
+  ]
+
+  // Subsequent id-only merge must still match `Load cohort` via extension's id->content map.
+  const mergeRewrite = handler(
+    {
+      toolName: 'todo',
+      input: {
+        merge: true,
+        todos: [{ id: 't1', status: 'completed' }]
+      }
+    },
+    ctx
+  )
+  assert.deepEqual(mergeRewrite, { input: { op: 'view' } })
+  assert.equal(persisted.length, 1)
+  assert.deepEqual(storedPhases, [
+    {
+      name: 'Tasks',
+      tasks: [
+        { content: 'Load cohort', status: 'completed' },
+        { content: 'Fit Cox model', status: 'in_progress' }
+      ]
+    }
+  ])
 })

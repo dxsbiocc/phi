@@ -9,7 +9,7 @@ import { createNextActionInstructionExtension } from './extensions/next-action'
 import { createPlanReviewToolGuardExtension } from './extensions/plan-review'
 import { createProjectToolBoundaryExtension } from './extensions/project-boundary'
 import { createReadOffsetCompatExtension } from './extensions/read-offset-compat'
-import { createTodoCompatExtension } from './extensions/todo-compat'
+import { createTodoCompatExtension, type TodoCompatOptions } from './extensions/todo-compat'
 import { createRemoteUrlGuardExtension } from './extensions/remote-url-guard'
 import {
   createSpecialistExecutionGuardExtension,
@@ -77,7 +77,15 @@ export {
   createReadOffsetCompatExtension,
   rewriteReadOffsetInput
 } from './extensions/read-offset-compat'
-export { createTodoCompatExtension, rewriteTodoInput } from './extensions/todo-compat'
+export {
+  createTodoCompatExtension,
+  reconcileTodoPhases,
+  rewriteTodoInput,
+  type TodoCompatOptions,
+  type TodoCompatPhase,
+  type TodoCompatStatus,
+  type TodoCompatTask
+} from './extensions/todo-compat'
 export {
   createOsSandboxRuntime,
   createPendingSandboxOverrideStore,
@@ -364,7 +372,7 @@ function createOutsideProjectBoundary(
 export function createMainSessionExtensions(
   config: PhiExtensionConfig,
   host: PhiExtensionHost,
-  options?: { executionHarness?: ExecutionHarnessOptions }
+  options?: { executionHarness?: ExecutionHarnessOptions; todoCompat?: TodoCompatOptions }
 ): ExtensionFactory[] {
   const approvedOutsideProject = config.enableToolApproval ? new Set<string>() : undefined
   const onProtectedHomeHardDeny = (
@@ -385,7 +393,6 @@ export function createMainSessionExtensions(
     createPlanReviewToolGuardExtension(host),
     createContextImagePruningExtension(),
     createReadOffsetCompatExtension(),
-    createTodoCompatExtension(),
     createRemoteUrlGuardExtension({
       cwd: config.cwd,
       agentDir: config.agentDir,
@@ -398,6 +405,7 @@ export function createMainSessionExtensions(
     ...(config.enableToolApproval
       ? [createBridgeToolApprovalExtension(config, host, approvedOutsideProject)]
       : []),
+    createTodoCompatExtension(options?.todoCompat),
     ...(config.environmentBinding ? [createEnvironmentBindingExtension(host)] : [])
   ]
 }

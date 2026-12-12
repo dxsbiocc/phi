@@ -367,7 +367,6 @@ const rpcExtension: ExtensionFactory = async (pi) => {
     hasPendingAsyncWork: (ctx) => resolveLiveSession(ctx)?.hasPendingAsyncWork?.() === true,
     getTodoPhases: (ctx) => resolveLiveSession(ctx)?.getTodoPhases?.()
   })(pi)
-  await createTodoCompatExtension()(pi)
   await createContextImagePruningExtension()(pi)
   await createSpecialistExecutionGuardExtension({
     subagentOnly: true,
@@ -656,6 +655,15 @@ const rpcExtension: ExtensionFactory = async (pi) => {
                   : roster.tools.some((tool) => tool.name === name && tool.site === 'native')
                     ? 'read'
                     : undefined
+    })(pi)
+    // Register todo-compat after execution authority and approval guards so
+    // session todo mutations only occur for admitted calls.
+    await createTodoCompatExtension({
+      getTodoPhases: (ctx) => resolveLiveSession(ctx)?.getTodoPhases?.(),
+      setTodoPhases: (phases, ctx) => resolveLiveSession(ctx)?.setTodoPhases?.(phases),
+      persistTodoPhases: (phases, ctx) => {
+        resolveLiveSession(ctx)?.sessionManager?.appendCustomEntry?.('user_todo_edit', { phases })
+      }
     })(pi)
     let cached: Readonly<RpcHostResultReadiness> | undefined
     const readiness = (): Readonly<RpcHostResultReadiness> | undefined => {
