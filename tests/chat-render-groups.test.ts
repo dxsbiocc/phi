@@ -373,7 +373,7 @@ test('separate PNG and PDF delivery events in one turn share a single file card'
   }
 })
 
-test('delivery grouping preserves turn and run boundaries, including legacy receipts', () => {
+test('delivery grouping merges multi-run receipts in one turn while preserving turn boundaries', () => {
   const delivery = (id: string, runId?: string): ChatItem => ({
     id,
     role: 'presented_files',
@@ -395,8 +395,150 @@ test('delivery grouping preserves turn and run boundaries, including legacy rece
 
   assert.deepEqual(
     deliveries.map((item) => item.files.map((file) => file.displayPath)),
-    [['legacy-1.pdf', 'legacy-2.pdf'], ['legacy-3.pdf'], ['delivery-1.pdf'], ['delivery-2.pdf']]
+    [
+      ['legacy-1.pdf', 'legacy-2.pdf'],
+      ['legacy-3.pdf', 'delivery-1.pdf', 'delivery-2.pdf']
+    ]
   )
+})
+
+test('multi-run turn deliveries deduplicate overlapping files and keep the latest metadata', () => {
+  const groups = groupMessages([
+    { id: 'user-1', role: 'user', content: 'run analysis' },
+    {
+      id: 'delivery-1',
+      role: 'presented_files',
+      runId: 'run-1',
+      files: [
+        {
+          path: '/project/answer.txt',
+          displayPath: 'answer.txt',
+          bytes: 1009,
+          description: 'Initial proportions'
+        },
+        {
+          path: '/project/trace.md',
+          displayPath: 'trace.md',
+          bytes: 20_000,
+          description: 'Initial trace'
+        },
+        {
+          path: '/project/analyze.py',
+          displayPath: 'analyze.py',
+          bytes: 9_000,
+          description: 'Script'
+        }
+      ]
+    },
+    {
+      id: 'delivery-2',
+      role: 'presented_files',
+      runId: 'run-2',
+      files: [
+        {
+          path: '/project/answer.txt',
+          displayPath: 'answer.txt',
+          bytes: 1009,
+          description: 'Verified proportions'
+        },
+        {
+          path: '/project/trace.md',
+          displayPath: './trace.md',
+          bytes: 21_000,
+          description: 'Corrected trace'
+        }
+      ]
+    }
+  ])
+
+  const deliveries = groups.flatMap((group) =>
+    group.kind === 'single' && group.item.role === 'presented_files' ? [group.item] : []
+  )
+  assert.equal(deliveries.length, 1)
+  assert.equal(deliveries[0].id, 'delivery-1')
+  assert.deepEqual(deliveries[0].files, [
+    {
+      path: '/project/answer.txt',
+      displayPath: 'answer.txt',
+      bytes: 1009,
+      description: 'Verified proportions'
+    },
+    {
+      path: '/project/trace.md',
+      displayPath: './trace.md',
+      bytes: 21_000,
+      description: 'Corrected trace'
+    },
+    {
+      path: '/project/analyze.py',
+      displayPath: 'analyze.py',
+      bytes: 9_000,
+      description: 'Script'
+    }
+  ])
+})
+
+test('multi-run turn deliveries preserve prior description and artifact and never emit duplicate paths', () => {
+  const groups = groupMessages([
+    { id: 'user-1', role: 'user', content: 'run analysis' },
+    {
+      id: 'delivery-1',
+      role: 'presented_files',
+      runId: 'run-1',
+      files: [
+        {
+          path: '/project/results/plot.png',
+          displayPath: 'results\\plot.png',
+          bytes: 12_000,
+          description: 'Subgroup Kaplan-Meier figure',
+          artifact: { kind: 'figure', title: 'KM curve' }
+        },
+        {
+          path: '/project/trace.md',
+          displayPath: 'trace.md',
+          bytes: 20_000,
+          description: 'Detailed trace'
+        }
+      ]
+    },
+    {
+      id: 'delivery-2',
+      role: 'presented_files',
+      runId: 'run-2',
+      files: [
+        {
+          path: '/project/results/plot.png',
+          displayPath: './results/plot.png',
+          bytes: 13_500
+        },
+        {
+          path: '/project/trace.md',
+          displayPath: 'subdir/../trace.md',
+          bytes: 21_500
+        }
+      ]
+    }
+  ])
+
+  const deliveries = groups.flatMap((group) =>
+    group.kind === 'single' && group.item.role === 'presented_files' ? [group.item] : []
+  )
+  assert.equal(deliveries.length, 1)
+  assert.deepEqual(deliveries[0].files, [
+    {
+      path: '/project/results/plot.png',
+      displayPath: './results/plot.png',
+      bytes: 13_500,
+      description: 'Subgroup Kaplan-Meier figure',
+      artifact: { kind: 'figure', title: 'KM curve' }
+    },
+    {
+      path: '/project/trace.md',
+      displayPath: 'subdir/../trace.md',
+      bytes: 21_500,
+      description: 'Detailed trace'
+    }
+  ])
 })
 
 test('repeated deliveries show the latest file metadata once without mutating history', () => {

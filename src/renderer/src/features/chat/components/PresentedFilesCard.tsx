@@ -47,7 +47,7 @@ export function PresentedFilesCard({
       role="region"
       aria-label={chatCopy.deliveredFiles}
       sx={{
-        my: 1,
+        my: 0.75,
         minWidth: 0,
         maxWidth: '100%',
         color: 'text.primary',
@@ -59,7 +59,7 @@ export function PresentedFilesCard({
           display: 'flex',
           alignItems: 'baseline',
           gap: 0.75,
-          mb: 1,
+          mb: 0.75,
           '@container phi-chat (max-width: 560px)': { mb: 0.5 }
         }}
       >
@@ -79,7 +79,7 @@ export function PresentedFilesCard({
       <Box
         sx={{
           display: 'grid',
-          gap: 1,
+          gap: 0.75,
           minWidth: 0,
           '@container phi-chat (max-width: 560px)': { gap: 0.5 }
         }}
@@ -99,26 +99,26 @@ export function PresentedFilesCard({
               onClick={onOpenFile ? () => void openFile(file) : undefined}
               sx={{
                 width: '100%',
-                minHeight: 84,
+                minHeight: 56,
                 minWidth: 0,
-                px: 1.75,
-                py: 1.5,
+                px: 1.25,
+                py: 0.875,
                 display: 'flex',
                 alignItems: 'center',
-                gap: 1.75,
+                gap: 1.25,
                 textAlign: 'left',
                 color: 'text.primary',
                 border: 1,
                 borderColor: openError ? 'error.main' : 'divider',
-                borderRadius: 2.5,
+                borderRadius: 1.75,
                 bgcolor: 'background.paper',
                 transition: 'border-color 150ms, background-color 150ms',
                 '@container phi-chat (max-width: 560px)': {
-                  minHeight: 54,
+                  minHeight: 44,
                   px: 0.75,
                   py: 0.5,
                   gap: 0.75,
-                  borderRadius: 1.5
+                  borderRadius: 1.25
                 },
                 ...(onOpenFile
                   ? {
@@ -130,38 +130,38 @@ export function PresentedFilesCard({
             >
               <Box
                 sx={{
-                  width: 48,
-                  height: 50,
+                  width: 36,
+                  height: 36,
                   flexShrink: 0,
-                  borderRadius: 1.5,
+                  borderRadius: 1.25,
                   bgcolor: 'action.hover',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
                   '@container phi-chat (max-width: 560px)': {
-                    width: 34,
-                    height: 36,
-                    borderRadius: 1
+                    width: 28,
+                    height: 28,
+                    borderRadius: 0.75
                   }
                 }}
               >
                 <FileIcon
                   sx={{
                     color: icon.color,
-                    fontSize: 33,
-                    '@container phi-chat (max-width: 560px)': { fontSize: 23 }
+                    fontSize: 22,
+                    '@container phi-chat (max-width: 560px)': { fontSize: 18 }
                   }}
                 />
               </Box>
               <Box sx={{ minWidth: 0, flex: 1 }}>
                 <Typography
                   noWrap
-                  variant="body1"
+                  variant="body2"
                   sx={{
-                    fontWeight: 650,
-                    lineHeight: 1.35,
+                    fontWeight: 600,
+                    lineHeight: 1.3,
                     color: 'text.primary',
-                    '@container phi-chat (max-width: 560px)': { fontSize: '0.78rem' }
+                    '@container phi-chat (max-width: 560px)': { fontSize: '0.76rem' }
                   }}
                 >
                   {file.displayPath}
@@ -170,10 +170,10 @@ export function PresentedFilesCard({
                   sx={{
                     display: 'flex',
                     alignItems: 'center',
-                    gap: 0.75,
+                    gap: 0.5,
                     minWidth: 0,
-                    mt: 0.25,
-                    '@container phi-chat (max-width: 560px)': { gap: 0, mt: 0 }
+                    mt: 0.125,
+                    '@container phi-chat (max-width: 560px)': { gap: 0.5, mt: 0 }
                   }}
                 >
                   {file.artifact?.kind ? (
@@ -192,10 +192,11 @@ export function PresentedFilesCard({
                   ) : null}
                   {file.description && (
                     <Typography
-                      variant="body2"
+                      variant="caption"
                       noWrap
                       sx={{
                         minWidth: 0,
+                        lineHeight: 1.35,
                         color: 'text.secondary',
                         '@container phi-chat (max-width: 560px)': { display: 'none' }
                       }}
@@ -204,12 +205,13 @@ export function PresentedFilesCard({
                     </Typography>
                   )}
                   <Typography
-                    variant="body2"
+                    variant="caption"
                     sx={{
                       flexShrink: 0,
                       whiteSpace: 'nowrap',
+                      lineHeight: 1.35,
                       color: 'text.secondary',
-                      '@container phi-chat (max-width: 560px)': { fontSize: '0.7rem' }
+                      '@container phi-chat (max-width: 560px)': { fontSize: '0.68rem' }
                     }}
                   >
                     <Box
@@ -238,7 +240,7 @@ export function PresentedFilesCard({
                     '@container phi-chat (max-width: 560px)': { display: 'none' }
                   }}
                 >
-                  <GoChevronRight aria-hidden="true" size={18} />
+                  <GoChevronRight aria-hidden="true" size={16} />
                 </Box>
               )}
             </ButtonBase>
@@ -251,7 +253,7 @@ export function PresentedFilesCard({
         title={chatCopy.thisOpensTheCurrentWorkspaceFileItsContentsMayHave}
         sx={{
           display: 'block',
-          mt: 1,
+          mt: 0.75,
           color: 'text.secondary',
           '@container phi-chat (max-width: 560px)': { mt: 0.5, fontSize: '0.67rem' }
         }}

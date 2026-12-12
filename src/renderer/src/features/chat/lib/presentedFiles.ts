@@ -1,28 +1,71 @@
 import { MAX_PRESENTED_FILES, type PresentedFile } from '../../../../../shared/presentedFileTypes'
 import type { PresentedFilesItem, WorkspaceChangeSummaryItem } from '../../../types'
 
+function presentedFileDedupKey(file: PresentedFile): string {
+  const normalizedDisplay = file.displayPath.replaceAll('\\', '/').replace(/^(\.\/)+/, '')
+  return normalizedDisplay || file.path
+}
+
+function mergePresentedFile(
+  existing: PresentedFile | undefined,
+  incoming: PresentedFile
+): PresentedFile {
+  if (!existing) return incoming
+  const description = incoming.description || existing.description
+  const artifact = incoming.artifact ?? existing.artifact
+  return {
+    ...existing,
+    ...incoming,
+    ...(description ? { description } : {}),
+    ...(artifact ? { artifact } : {})
+  }
+}
+
 /** Merge delivery receipts for one turn without changing the stored timeline. */
 export function mergeTurnFileItems(
   items: (PresentedFilesItem | WorkspaceChangeSummaryItem)[]
 ): (PresentedFilesItem | WorkspaceChangeSummaryItem)[] {
-  const deliveries = new Map<string | undefined, PresentedFilesItem>()
+  let deliveryIndex = -1
+  let delivery: PresentedFilesItem | null = null
+  let cloned = false
+  const filesByKey = new Map<string, PresentedFile>()
+  const keyByPath = new Map<string, string>()
   const merged: (PresentedFilesItem | WorkspaceChangeSummaryItem)[] = []
   for (const item of items) {
     if (item.role === 'workspace_changes') {
       merged.push(item)
       continue
     }
-    const previous = deliveries.get(item.runId)
-    if (!previous) {
-      const delivery = { ...item, files: [...item.files] }
-      deliveries.set(item.runId, delivery)
-      merged.push(delivery)
-      continue
+    const beforeSize = filesByKey.size
+    // A later receipt (including from a continuation run in the same turn)
+    // can carry a newer description or file size; preserve prior metadata when
+    // the later receipt omits optional fields such as description or artifact.
+    for (const file of item.files) {
+      const existingKey = keyByPath.get(file.path)
+      const key = existingKey ?? presentedFileDedupKey(file)
+      const previous = filesByKey.get(key)
+      if (previous && previous.path !== file.path) {
+        keyByPath.delete(previous.path)
+      }
+      filesByKey.set(key, mergePresentedFile(previous, file))
+      keyByPath.set(file.path, key)
     }
-    // A later receipt can carry a newer description.
-    previous.files = [
-      ...new Map([...previous.files, ...item.files].map((file) => [file.path, file])).values()
-    ]
+    if (delivery === null) {
+      const hasInternalDup = filesByKey.size !== beforeSize + item.files.length
+      delivery = hasInternalDup ? { ...item, files: [...filesByKey.values()] } : item
+      cloned = hasInternalDup
+      deliveryIndex = merged.length
+      merged.push(delivery)
+    } else {
+      const current: PresentedFilesItem = delivery
+      if (!cloned) {
+        delivery = { ...current, files: [...filesByKey.values()] }
+        merged[deliveryIndex] = delivery
+        cloned = true
+      } else {
+        current.files = [...filesByKey.values()]
+      }
+    }
   }
   return merged
 }
