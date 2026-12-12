@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
@@ -17,6 +18,8 @@ import {
   installOsSandboxToolWrapper,
   installProcessOwnershipToolWrapper
 } from '../src/main/agent/engine/phi-extension/extensions/process-ownership'
+import { createRpcToolApprovalExtension } from '../src/main/agent/engine/phi-extension/extensions/rpc-tool-approval'
+import { describeApprovalSandboxScope } from '../src/renderer/src/features/chat/lib/approvalSandboxScope'
 import {
   OS_SANDBOX_DENIAL_HINT,
   appendSandboxDenialHint,
@@ -26,6 +29,7 @@ import {
   createOsSandboxRuntime,
   createPendingSandboxOverrideStore,
   deriveSandboxOverrideFromApproval,
+  extendOsSandboxPolicyWritableRoots,
   detectSandboxDenial,
   escapeSbplString,
   probeBwrap,
@@ -698,6 +702,348 @@ describe('audit regression guards (SBPL injection, diagnostics, filesystem bound
       assert.equal(bwrapRt.enforcesFilesystemBoundary, true)
       assert.equal(winRt.available, true)
       assert.equal(winRt.enforcesFilesystemBoundary, false)
+    } finally {
+      rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('Phase 4 nested missing paths, $HOME guard, RPC approval hook, and UI scope', () => {
+  test('walks nested missing dirs without widening to $HOME and supports bypassOnce', () => {
+    const tmp = realpathSync(mkdtempSync(join(tmpdir(), 'phi-sb-p4-nested-')))
+    const fakeHome = join(tmp, 'home')
+    const labShare = join(tmp, 'lab-share')
+    try {
+      spawnSync('/bin/mkdir', ['-p', fakeHome, labShare])
+
+      // Multi-level missing directory under an existing external parent -> grants nearest existing parent
+      assert.deepEqual(
+        deriveSandboxOverrideFromApproval({
+          toolName: 'bash',
+          riskTargetPath: join(labShare, 'exp1', 'sub', 'results.tsv'),
+          riskReasons: ['external_user_write'],
+          homeDir: fakeHome
+        }),
+        { extraWritableRoots: [labShare] }
+      )
+
+      // Missing child directly under $HOME -> scopes to first missing child, NEVER all of $HOME
+      assert.deepEqual(
+        deriveSandboxOverrideFromApproval({
+          toolName: 'bash',
+          riskTargetPath: join(fakeHome, 'new-export', 'sub', 'results.tsv'),
+          riskReasons: ['external_user_write'],
+          homeDir: fakeHome
+        }),
+        { extraWritableRoots: [join(fakeHome, 'new-export')] }
+      )
+
+      // Target equal to $HOME itself -> refused (never widens to entire home directory)
+      assert.equal(
+        deriveSandboxOverrideFromApproval({
+          toolName: 'bash',
+          riskTargetPath: fakeHome,
+          riskReasons: ['external_user_write'],
+          homeDir: fakeHome
+        }),
+        undefined
+      )
+
+      // Relative path resolves against session cwd, and leading ~ expands against homeDir
+      const projectDir = join(tmp, 'project')
+      spawnSync('/bin/mkdir', ['-p', projectDir])
+      assert.deepEqual(
+        deriveSandboxOverrideFromApproval({
+          toolName: 'bash',
+          cwd: projectDir,
+          riskTargetPath: '../lab-share/exp2/out.tsv',
+          riskReasons: ['external_user_write'],
+          homeDir: fakeHome
+        }),
+        { extraWritableRoots: [labShare] }
+      )
+      assert.deepEqual(
+        deriveSandboxOverrideFromApproval({
+          toolName: 'bash',
+          cwd: projectDir,
+          riskTargetPath: '~/tilde-export/sub/out.tsv',
+          riskReasons: ['external_user_write'],
+          homeDir: fakeHome
+        }),
+        { extraWritableRoots: [join(fakeHome, 'tilde-export')] }
+      )
+
+      // Broad container parent (dirname($HOME) like /Users or /home) is never widened
+      assert.deepEqual(
+        deriveSandboxOverrideFromApproval({
+          toolName: 'bash',
+          riskTargetPath: join(tmp, 'other-user', 'sub', 'out.tsv'),
+          riskReasons: ['external_user_write'],
+          homeDir: fakeHome
+        }),
+        { extraWritableRoots: [join(tmp, 'other-user')] }
+      )
+      assert.equal(
+        deriveSandboxOverrideFromApproval({
+          toolName: 'bash',
+          riskTargetPath: tmp,
+          riskReasons: ['external_user_write'],
+          homeDir: fakeHome
+        }),
+        undefined
+      )
+
+      // Whitespace-only targets never resolve to cwd, and hard_deny reasons never bypass sandbox
+      assert.equal(
+        deriveSandboxOverrideFromApproval({
+          toolName: 'bash',
+          cwd: projectDir,
+          riskTargetPath: '   ',
+          outsideProject: '  '
+        }),
+        undefined
+      )
+      assert.equal(
+        deriveSandboxOverrideFromApproval({
+          toolName: 'bash',
+          riskReasons: ['protected_read', 'protected_write'],
+          bypassOnce: true
+        }),
+        undefined
+      )
+      assert.equal(
+        deriveSandboxOverrideFromApproval({
+          toolName: 'bash',
+          riskReasons: ['shared_reference_mutation'],
+          riskTargetPath: labShare
+        }),
+        undefined
+      )
+
+      // Explicit one-shot bypass
+      assert.deepEqual(
+        deriveSandboxOverrideFromApproval({
+          toolName: 'powershell',
+          bypassOnce: true
+        }),
+        { bypass: true }
+      )
+      assert.equal(
+        deriveSandboxOverrideFromApproval({
+          toolName: 'write',
+          bypassOnce: true
+        }),
+        undefined
+      )
+    } finally {
+      rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+
+  test('describeApprovalSandboxScope classifies one-shot bypass vs scoped write accurately', () => {
+    assert.equal(
+      describeApprovalSandboxScope({
+        toolName: 'bash',
+        policyReason: 'unmanaged_host_pkg_install'
+      }),
+      'bypass'
+    )
+    assert.equal(
+      describeApprovalSandboxScope({
+        toolName: 'powershell',
+        policyReason: 'privilege_escalation'
+      }),
+      'bypass'
+    )
+    assert.equal(
+      describeApprovalSandboxScope({
+        toolName: 'bash',
+        policyReason: 'external_user_write'
+      }),
+      'scoped_write'
+    )
+    assert.equal(
+      describeApprovalSandboxScope({
+        toolName: 'bash',
+        outsideProject: { path: '/data/out.tsv', readOnly: false }
+      }),
+      'scoped_write'
+    )
+    assert.equal(
+      describeApprovalSandboxScope({
+        toolName: 'bash',
+        outsideProject: { path: '/data/in.tsv', readOnly: true }
+      }),
+      undefined
+    )
+    assert.equal(
+      describeApprovalSandboxScope({
+        toolName: 'write',
+        policyReason: 'external_user_write'
+      }),
+      undefined
+    )
+  })
+
+  test('createRpcToolApprovalExtension fires onToolApprovalGranted only on verified approval and isolates throws', async () => {
+    const tmp = realpathSync(mkdtempSync(join(tmpdir(), 'phi-sb-rpc-approve-')))
+    try {
+      const granted: Array<{ toolCallId: string; toolName: string }> = []
+      let shouldThrow = false
+      let handler: ((event: unknown, ctx: unknown) => Promise<unknown>) | undefined
+      const controller = new AbortController()
+      const readiness = {
+        nonce: 'nonce-0123456789abcdef',
+        phiSessionId: 'sess-1',
+        projectId: 'proj-1',
+        cwd: tmp,
+        generation: 1,
+        ompSessionId: 'omp-1',
+        runId: 'run-1',
+        signal: controller.signal
+      }
+      const extension = createRpcToolApprovalExtension({
+        readiness: () => readiness,
+        classifyTool: (name) => (name === 'bash' ? 'exec' : undefined),
+        onToolApprovalGranted: (ev) => {
+          if (shouldThrow) throw new Error('override derivation failed')
+          granted.push({ toolCallId: ev.toolCallId, toolName: ev.toolName })
+        }
+      })
+      await extension({
+        on: (eventName: string, fn: (event: unknown, ctx: unknown) => Promise<unknown>) => {
+          if (eventName === 'tool_call') handler = fn
+        }
+      } as never)
+      assert.ok(handler)
+
+      const makeCtx = (approve: boolean): Record<string, unknown> => ({
+        cwd: tmp,
+        agent: { kind: 'main' },
+        sessionManager: { getSessionId: () => 'omp-1' },
+        ui: { confirm: async () => approve }
+      })
+
+      const deniedRes = await handler!(
+        { toolCallId: 'tc-deny', toolName: 'bash', input: { command: 'pip install numpy' } },
+        makeCtx(false)
+      )
+      assert.deepEqual(deniedRes, {
+        block: true,
+        reason: 'Phi main RPC approval is unavailable or denied'
+      })
+      assert.equal(granted.length, 0)
+
+      const approvedRes = await handler!(
+        { toolCallId: 'tc-ok', toolName: 'bash', input: { command: 'pip install numpy' } },
+        makeCtx(true)
+      )
+      assert.equal(approvedRes, undefined)
+      assert.deepEqual(granted, [{ toolCallId: 'tc-ok', toolName: 'bash' }])
+
+      // Throwing callback must not turn a verified approval into a block
+      shouldThrow = true
+      const approvedDespiteThrow = await handler!(
+        { toolCallId: 'tc-throw', toolName: 'bash', input: { command: 'pip install scipy' } },
+        makeCtx(true)
+      )
+      assert.equal(approvedDespiteThrow, undefined)
+    } finally {
+      rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+
+  test('fails closed when missing-target ancestor is an existing regular file or contains NUL', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'phi-os-sandbox-file-ancestor-'))
+    try {
+      const existingFile = join(tmp, 'existing.txt')
+      writeFileSync(existingFile, 'keep')
+      const bogusNested = join(existingFile, 'sub', 'out.tsv')
+      assert.equal(
+        deriveSandboxOverrideFromApproval({
+          toolName: 'bash',
+          riskReasons: ['external_user_write'],
+          riskTargetPath: bogusNested
+        }),
+        undefined
+      )
+      assert.equal(
+        deriveSandboxOverrideFromApproval({
+          toolName: 'bash',
+          riskReasons: ['external_user_write'],
+          riskTargetPath: `${tmp}/bad\0path.tsv`
+        }),
+        undefined
+      )
+    } finally {
+      rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+
+  test('never advertises a one-shot sandbox grant for hard-deny reasons in approval UI', () => {
+    for (const reason of [
+      'protected_write',
+      'shared_reference_mutation',
+      'managed_runtime_mutation',
+      'refused_xdev_call'
+    ]) {
+      assert.equal(
+        describeApprovalSandboxScope({
+          toolName: 'bash',
+          policyReason: reason,
+          outsideProject: { path: '/tmp/out.tsv', readOnly: false }
+        }),
+        undefined
+      )
+    }
+  })
+
+  test('handles NUL in cwd/homeDir, whitespace outsideProject in UI scope, and store LRU overwrite', () => {
+    assert.equal(
+      deriveSandboxOverrideFromApproval({
+        toolName: 'bash',
+        cwd: '/tmp/bad\0cwd',
+        riskReasons: ['external_user_write'],
+        riskTargetPath: 'out.tsv'
+      }),
+      undefined
+    )
+    assert.equal(
+      describeApprovalSandboxScope({
+        toolName: 'bash',
+        outsideProject: { path: '   ', readOnly: false }
+      }),
+      undefined
+    )
+    const store = createPendingSandboxOverrideStore()
+    for (let i = 0; i < 128; i += 1) {
+      store.record(`call-${i}`, { bypass: true })
+    }
+    // Updating an existing callId must not evict call-0
+    store.record('call-127', { extraWritableRoots: ['/tmp/a'] })
+    assert.deepEqual(store.consume('call-0'), { bypass: true })
+    assert.deepEqual(store.consume('call-127'), { extraWritableRoots: ['/tmp/a'] })
+  })
+
+  test('resolves relative riskTargetPath against explicit inputCwd and strips NUL in policy roots', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'phi-os-sandbox-input-cwd-'))
+    try {
+      const projectDir = join(tmp, 'project')
+      const extDir = join(tmp, 'external-data')
+      mkdirSync(projectDir, { recursive: true })
+      mkdirSync(extDir, { recursive: true })
+      const override = deriveSandboxOverrideFromApproval({
+        toolName: 'bash',
+        cwd: projectDir,
+        inputCwd: extDir,
+        riskReasons: ['external_user_write'],
+        riskTargetPath: 'sub/out.tsv'
+      })
+      assert.deepEqual(override, { extraWritableRoots: [realpathSync(extDir)] })
+
+      const policy = buildOsSandboxPolicy({ cwd: projectDir })
+      const extended = extendOsSandboxPolicyWritableRoots(policy, [`${extDir}/bad\0path`])
+      assert.equal(extended, policy)
     } finally {
       rmSync(tmp, { recursive: true, force: true })
     }

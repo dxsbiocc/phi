@@ -5,10 +5,19 @@ import { AgentLifecycleManager } from '@oh-my-pi/pi-coding-agent/registry/agent-
 
 import { createProjectToolBoundaryExtension } from './extensions/project-boundary'
 import {
+  installAtomicWriteToolWrapper,
+  type AtomicWriteToolSession
+} from './extensions/atomic-write-guard'
+import {
   installOsSandboxToolWrapper,
   type ProcessOwnershipToolSession
 } from './extensions/process-ownership'
-import { createOsSandboxRuntime } from './lib/os-sandbox'
+import {
+  createOsSandboxRuntime,
+  createPendingSandboxOverrideStore,
+  deriveSandboxOverrideFromApproval
+} from './lib/os-sandbox'
+import { assessToolCallRisk } from './lib/risk-classifier'
 import { createRemoteUrlGuardExtension } from './extensions/remote-url-guard'
 import { createExecutionHarnessExtension } from './extensions/execution-harness'
 import { createTodoCompatExtension } from './extensions/todo-compat'
@@ -323,17 +332,27 @@ const rpcExtension: ExtensionFactory = async (pi) => {
       return undefined
     }
   })()
-  if (osSandbox?.available) {
-    pi.on('tool_call', (event, ctx) => {
-      if (event.toolName !== 'bash' && event.toolName !== 'powershell') return undefined
-      const liveSession = resolveLiveSession(ctx) as
-        (LiveRpcSession & Partial<ProcessOwnershipToolSession>) | undefined
-      if (liveSession && typeof liveSession.getToolByName === 'function') {
-        installOsSandboxToolWrapper(liveSession as ProcessOwnershipToolSession, { osSandbox })
-      }
-      return undefined
-    })
-  }
+  const pendingSandboxOverrides = createPendingSandboxOverrideStore()
+  const atomicWriteToolNames = new Set(['read', 'write', 'edit', 'multi_edit', 'ast_edit'])
+  pi.on('tool_call', (event, ctx) => {
+    const liveSession = resolveLiveSession(ctx) as
+      (LiveRpcSession & Partial<ProcessOwnershipToolSession & AtomicWriteToolSession>) | undefined
+    if (!liveSession || typeof liveSession.getToolByName !== 'function') return undefined
+    if (osSandbox?.available && (event.toolName === 'bash' || event.toolName === 'powershell')) {
+      installOsSandboxToolWrapper(liveSession as ProcessOwnershipToolSession, {
+        osSandbox,
+        consumeSandboxOverride: (toolCallId) => pendingSandboxOverrides.consume(toolCallId)
+      })
+    }
+    if (atomicWriteToolNames.has(event.toolName)) {
+      installAtomicWriteToolWrapper(liveSession as AtomicWriteToolSession, {
+        cwd: config.projectRoot,
+        sessionId: config.sessionId,
+        ...(ctx.agent?.id ? { runId: ctx.agent.id } : {})
+      })
+    }
+    return undefined
+  })
   await createProjectToolBoundaryExtension(config.projectRoot)(pi)
   await createRemoteUrlGuardExtension()(pi)
   await createExecutionHarnessExtension({
@@ -596,6 +615,25 @@ const rpcExtension: ExtensionFactory = async (pi) => {
       xdevDispatching: execution.xdevDispatching,
       admitTask: taskAdmission?.preflight,
       childPreflight,
+      onToolApprovalGranted: (approvedEvent) => {
+        if (!osSandbox?.available) return
+        if (approvedEvent.toolName !== 'bash' && approvedEvent.toolName !== 'powershell') return
+        const risk = assessToolCallRisk(approvedEvent.toolName, approvedEvent.input, {
+          cwd: config.projectRoot,
+          ...(process.env.PI_CODING_AGENT_DIR ? { agentDir: process.env.PI_CODING_AGENT_DIR } : {}),
+          osSandboxActive: osSandbox.enforcesFilesystemBoundary
+        })
+        const inputCwd =
+          typeof approvedEvent.input.cwd === 'string' ? approvedEvent.input.cwd : undefined
+        const override = deriveSandboxOverrideFromApproval({
+          toolName: approvedEvent.toolName,
+          cwd: config.projectRoot,
+          ...(inputCwd ? { inputCwd } : {}),
+          riskReasons: risk.reasons,
+          riskTargetPath: risk.targetPath
+        })
+        if (override) pendingSandboxOverrides.record(approvedEvent.toolCallId, override)
+      },
       mainNegativeApproval: taskAdmission
         ? {
             parentRun: execution.taskParent,

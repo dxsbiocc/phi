@@ -7,6 +7,7 @@ import {
   createPendingSandboxOverrideStore,
   createSpecialistExtensions,
   deriveSandboxOverrideFromApproval,
+  installAtomicWriteToolWrapper,
   installProcessOwnershipToolWrapper,
   type PhiExtensionConfig,
   type PhiExtensionEnvironmentBinding
@@ -236,6 +237,7 @@ export async function createPhiAgentSession(
     phiAgents: []
   }
   const osSandbox = (() => {
+    if (process.env.PHI_OS_SANDBOX === '0') return undefined
     try {
       return createOsSandboxRuntime({
         cwd: sessionCwd,
@@ -257,10 +259,21 @@ export async function createPhiAgentSession(
     agentDir: deps.agentDir,
     osSandboxActive: isOsSandboxFilesystemActive,
     onToolApprovalGranted: (request) => {
+      if (!isOsSandboxEnabled()) return
+      const inputCwd =
+        request.input &&
+        typeof request.input === 'object' &&
+        typeof (request.input as Record<string, unknown>).cwd === 'string'
+          ? ((request.input as Record<string, unknown>).cwd as string)
+          : undefined
       const override = deriveSandboxOverrideFromApproval({
         toolName: request.toolName,
+        cwd: sessionCwd,
+        ...(inputCwd ? { inputCwd } : {}),
         outsideProject: request.outsideProject,
-        riskReasons: request.policyCall?.risk?.reasons,
+        riskReasons:
+          request.policyCall?.risk?.reasons ??
+          (request.policyReason ? [request.policyReason] : undefined),
         riskTargetPath: request.policyCall?.risk?.targetPath
       })
       if (override) pendingSandboxOverrides.record(request.toolCallId, override)
@@ -599,6 +612,11 @@ export async function createPhiAgentSession(
         : {})
     }
   )
+  installAtomicWriteToolWrapper(result.session, {
+    cwd: sessionCwd,
+    sessionId,
+    ...(deps.agentRunId ? { runId: deps.agentRunId } : {})
+  })
 
   injectNativeToolAbortSignal(
     result.session,

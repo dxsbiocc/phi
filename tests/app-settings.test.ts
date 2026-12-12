@@ -13,6 +13,7 @@ import {
   getAppSettingsPath,
   configureSystemUiLanguage,
   readAppSettings,
+  readAppUpdateSourceConfig,
   readLastSelectedModel,
   updateAppSettings,
   writeLastSelectedModel
@@ -236,5 +237,58 @@ test('legacy manual decision settings are inert and remain untouched when saving
       ...original,
       preventSleepDuringRuns: true
     })
+  })
+})
+
+test('app update source and custom mirror URL persist, normalize, and reject unsafe values', () => {
+  withTempAgentDir((agentDir) => {
+    const settingsPath = getAppSettingsPath(agentDir)
+
+    const updated = updateAppSettings(
+      {
+        appUpdateSource: 'custom',
+        appUpdateCustomMirrorUrl: '  https://cdn.example.test/phi/releases///  '
+      },
+      agentDir
+    )
+    assert.equal(updated.appUpdateSource, 'custom')
+    assert.equal(updated.appUpdateCustomMirrorUrl, 'https://cdn.example.test/phi/releases')
+    assert.deepEqual(readAppUpdateSourceConfig(agentDir), {
+      appUpdateSource: 'custom',
+      appUpdateCustomMirrorUrl: 'https://cdn.example.test/phi/releases'
+    })
+    assert.equal(readAppSettings(agentDir).appUpdateSource, 'custom')
+
+    const before = readFileSync(settingsPath, 'utf8')
+    for (const invalidSource of ['mirror', '', null, 123]) {
+      assert.throws(
+        () => updateAppSettings({ appUpdateSource: invalidSource }, agentDir),
+        /应用更新源设置无效/
+      )
+      assert.equal(readFileSync(settingsPath, 'utf8'), before)
+    }
+
+    const insecureScheme = ['ht', 'tp://cdn.example.test/phi'].join('')
+    const withCreds = ['https://', 'u1', ':', 'p1', '@cdn.example.test/phi'].join('')
+    for (const unsafeMirror of [
+      insecureScheme,
+      withCreds,
+      'https://cdn.example.test/phi?q=1',
+      'https://cdn.example.test/phi#frag',
+      'not-a-url'
+    ]) {
+      assert.throws(
+        () => updateAppSettings({ appUpdateCustomMirrorUrl: unsafeMirror }, agentDir),
+        /自定义镜像地址必须是有效的 https:\/\/ URL/
+      )
+      assert.equal(readFileSync(settingsPath, 'utf8'), before)
+    }
+
+    const cleared = updateAppSettings(
+      { appUpdateSource: 'official-mirror', appUpdateCustomMirrorUrl: '   ' },
+      agentDir
+    )
+    assert.equal(cleared.appUpdateSource, 'official-mirror')
+    assert.equal(cleared.appUpdateCustomMirrorUrl, '')
   })
 })

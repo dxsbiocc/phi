@@ -291,6 +291,10 @@ export const chatChinese: LocalizedCopy<typeof chatEnglish> = {
   allowOnce: '仅允许这一次',
   allowDirectoryInSession: '当前会话总是允许该目录',
   allowDirectoryInSessionHint: (dir: string) => `本会话内允许读取和检索 ${dir}`,
+  sandboxOneShotScopedWriteHint:
+    'OS 沙箱单次定向放行：批准后仅对本次调用放行该目标路径写入，其余路径仍受沙箱保护。',
+  sandboxOneShotBypassHint:
+    'OS 沙箱单次脱离执行：批准后仅本次调用脱离沙箱运行，不会记住为会话白名单。',
   outsideProjectPath: (path: string) => `访问项目外路径：${path}`,
   riskReason: (code: string): string | undefined => {
     switch (code) {

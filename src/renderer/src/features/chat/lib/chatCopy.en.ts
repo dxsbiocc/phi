@@ -300,6 +300,10 @@ export const chatEnglish = {
   allowOnce: 'Allow once',
   allowDirectoryInSession: 'Always allow folder in session',
   allowDirectoryInSessionHint: (dir: string) => `Allow read/search under ${dir} for this session`,
+  sandboxOneShotScopedWriteHint:
+    'One-shot OS sandbox grant: approving allows writing to this target path for this call only.',
+  sandboxOneShotBypassHint:
+    'One-shot OS sandbox bypass: approving runs this call outside the OS sandbox once (not remembered).',
   outsideProjectPath: (path: string) => `Accessing path outside project: ${path}`,
   riskReason: (code: string): string | undefined => {
     switch (code) {

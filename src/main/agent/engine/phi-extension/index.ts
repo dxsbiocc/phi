@@ -106,6 +106,45 @@ export {
   type ProcessOwnershipToolSession
 } from './extensions/process-ownership'
 export {
+  FileVersionStore,
+  extractLocalMutatingCanonicalPaths,
+  installAtomicWriteToolWrapper,
+  type AtomicWriteConflictEvent,
+  type AtomicWriteToolSession,
+  type AtomicWriteToolWrapperOptions
+} from './extensions/atomic-write-guard'
+export {
+  AtomicCommitConflictError,
+  CanonicalPathLockManager,
+  DEFAULT_CAS_MAX_RETRIES,
+  DEFAULT_LOCK_TIMEOUT_MS,
+  DEFAULT_MAX_LOCK_QUEUE,
+  PHI_RESOURCE_SERIALIZATION_ENV,
+  ResourceLockTimeoutError,
+  atomicBatchEdit,
+  atomicReadModifyWrite,
+  atomicWriteFile,
+  captureFileVersion,
+  captureFileVersionSync,
+  getResourceSerializationDiagnostics,
+  isResourceSerializationEnabled,
+  normalizeCanonicalPathKey,
+  resolveCanonicalFilePath,
+  sharedFileCommitLocks,
+  versionsMatch,
+  type AtomicBatchEditOptions,
+  type AtomicBatchEditResult,
+  type AtomicCommitConflictDetails,
+  type AtomicReadModifyWriteOptions,
+  type AtomicReadModifyWriteResult,
+  type AtomicWriteOptions,
+  type BatchFileEdit,
+  type FileVersionStamp,
+  type LockAcquireOptions,
+  type ResourceLockTimeoutDetails,
+  type ResourceSerializationDiagnostics
+} from './lib/atomic-file-commit'
+export {
   createExecutionHarnessExtension,
   type ExecutionHarnessOptions
 } from './extensions/execution-harness'

@@ -24,6 +24,7 @@ const RELEASES_ROOT_PATH = `/${RELEASES_REPOSITORY}/releases`
 const RELEASE_TAG_PATH_PREFIX = `/${RELEASES_REPOSITORY}/releases/tag/`
 const SAFE_RELEASE_TAG = /^[A-Za-z0-9._+-]+$/
 const CHECK_TIMEOUT_MS = 10_000
+const OFFICIAL_MIRROR_AUTO_TIMEOUT_MS = 4_000
 const MAX_WEB_REDIRECT_HOPS = 4
 
 export interface FetchResponseLike {
@@ -54,6 +55,8 @@ export interface AppUpdatePlatformContext {
   sourceMode?: AppUpdateSourceMode
   /** Configured official mirror base URL (enabled in auto mode when non-empty). */
   officialMirrorBaseUrl?: string | null
+  /** Optional override for the auto-mode official mirror probe timeout (ms). */
+  officialMirrorTimeoutMs?: number
 }
 
 export interface AppUpdateDownloadCandidate {
@@ -100,20 +103,72 @@ function normalizeOfficialMirrorBaseUrl(raw: string | null | undefined): string 
   return normalized && normalized.length > 0 ? normalized : null
 }
 
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i)
+    if (code < 0x20 || code === 0x7f) return true
+  }
+  return false
+}
+
+function isSafeRelativeUrlPath(relativePath: string): boolean {
+  const trimmed = relativePath.replace(/\/+$/, '')
+  if (!trimmed) return false
+  for (const seg of trimmed.split('/')) {
+    if (!seg) return false
+    const decoded = decodeURIComponent(seg)
+    if (
+      decoded === '.' ||
+      decoded === '..' ||
+      decoded.includes('/') ||
+      decoded.includes('\\') ||
+      hasControlChar(decoded)
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+function hasTrustedUrlPrefix(rawUrl: string, prefixUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl)
+    const allowed = new URL(prefixUrl)
+    if (
+      parsed.protocol !== allowed.protocol ||
+      parsed.origin !== allowed.origin ||
+      parsed.username !== '' ||
+      parsed.password !== ''
+    ) {
+      return false
+    }
+    const requiredPath = allowed.pathname.endsWith('/') ? allowed.pathname : `${allowed.pathname}/`
+    if (
+      !parsed.pathname.startsWith(requiredPath) ||
+      parsed.pathname.length <= requiredPath.length
+    ) {
+      return false
+    }
+    return isSafeRelativeUrlPath(parsed.pathname.slice(requiredPath.length))
+  } catch {
+    return false
+  }
+}
+
 export function isTrustedChecksumUrl(url: string, officialMirrorBaseUrl?: string | null): boolean {
-  if (url.startsWith(RELEASE_DOWNLOAD_PREFIX)) return true
+  if (hasTrustedUrlPrefix(url, RELEASE_DOWNLOAD_PREFIX)) return true
   const officialBase = normalizeOfficialMirrorBaseUrl(
     officialMirrorBaseUrl ?? OFFICIAL_MIRROR_BASE_URL
   )
-  if (officialBase && url.startsWith(`${officialBase}/`)) return true
-  return url.startsWith(`${OFFICIAL_MIRROR_BASE_URL}/`)
+  if (officialBase && hasTrustedUrlPrefix(url, `${officialBase}/`)) return true
+  return hasTrustedUrlPrefix(url, `${OFFICIAL_MIRROR_BASE_URL}/`)
 }
 
 export function isTrustedReleasesPageUrl(url: string): boolean {
   return (
-    url.startsWith(`https://github.com/${RELEASES_REPOSITORY}/releases/`) ||
+    hasTrustedUrlPrefix(url, `https://github.com/${RELEASES_REPOSITORY}/releases/`) ||
     url === OFFICIAL_DOWNLOAD_PAGE_URL ||
-    url.startsWith(OFFICIAL_DOWNLOAD_PAGE_URL)
+    hasTrustedUrlPrefix(url, OFFICIAL_DOWNLOAD_PAGE_URL)
   )
 }
 
@@ -129,7 +184,8 @@ function isTrustedAssetEntry(
   allowedPrefixes: readonly string[] = [RELEASE_DOWNLOAD_PREFIX]
 ): boolean {
   return (
-    isSafeAssetFileName(name) && allowedPrefixes.some((prefix) => downloadUrl.startsWith(prefix))
+    isSafeAssetFileName(name) &&
+    allowedPrefixes.some((prefix) => hasTrustedUrlPrefix(downloadUrl, prefix))
   )
 }
 
@@ -641,11 +697,15 @@ async function resolveViaOfficialMirror(input: {
         error: signal.aborted ? copy.updateCheckTimedOut : copy.updateHttpStatus(response.status)
       }
     }
-    const payload = (await response.json()) as Record<string, unknown>
+    const rawPayload = await response.json()
+    if (!rawPayload || typeof rawPayload !== 'object' || Array.isArray(rawPayload)) {
+      return { error: copy.updateInvalidReleaseVersion }
+    }
+    const payload = rawPayload as Record<string, unknown>
     const rawTag = nonEmptyString(payload.tag, true) ?? nonEmptyString(payload.version, true)
     const latestVersion = versionOf(rawTag)
     if (!latestVersion) {
-      return { result: { ...base, status: 'error', error: copy.updateInvalidReleaseVersion } }
+      return { error: copy.updateInvalidReleaseVersion }
     }
     const tag = rawTag && isSafeReleaseTag(rawTag) ? rawTag : `v${latestVersion}`
     const current = valid(base.currentVersion)
@@ -670,7 +730,8 @@ async function resolveViaOfficialMirror(input: {
     ) {
       rawAssets.push({ name: 'SHA256SUMS.txt', url: checksumsUrl, size: 0 })
     }
-    const asset = selectReleaseUpdateAsset(rawAssets, platformContext, allowedPrefixes)
+    const selectedAsset = selectReleaseUpdateAsset(rawAssets, platformContext, allowedPrefixes)
+    const asset = selectedAsset ? { ...selectedAsset, releaseTag: tag } : undefined
     const releaseTitle = nonEmptyString(payload.releaseTitle, true)
     const releaseNotes = nonEmptyString(payload.releaseNotes, true)
       ? String(payload.releaseNotes)
@@ -690,6 +751,55 @@ async function resolveViaOfficialMirror(input: {
     }
   } catch (error) {
     return { error: signal.aborted ? copy.updateCheckTimedOut : errorMessage(error) }
+  }
+}
+
+async function probeOfficialMirrorWithBudget(input: {
+  sourceMode: AppUpdateSourceMode
+  mirrorBaseUrl: string
+  base: Pick<AppUpdateCheck, 'currentVersion' | 'checkedAt' | 'releasesUrl'>
+  fetchImpl: FetchLike
+  userAgent: string
+  outerSignal: AbortSignal
+  copy: NativeUiCopy
+  platformContext?: AppUpdatePlatformContext
+}): Promise<{ result?: AppUpdateCheck; error?: string }> {
+  const { sourceMode, outerSignal, platformContext } = input
+  if (sourceMode !== 'auto') {
+    return await resolveViaOfficialMirror({
+      mirrorBaseUrl: input.mirrorBaseUrl,
+      base: input.base,
+      fetchImpl: input.fetchImpl,
+      userAgent: input.userAgent,
+      signal: outerSignal,
+      copy: input.copy,
+      platformContext
+    })
+  }
+  const mirrorController = new AbortController()
+  const mirrorTimeoutMs = Math.max(
+    50,
+    Math.min(
+      CHECK_TIMEOUT_MS,
+      platformContext?.officialMirrorTimeoutMs ?? OFFICIAL_MIRROR_AUTO_TIMEOUT_MS
+    )
+  )
+  const onOuterAbort = (): void => mirrorController.abort()
+  outerSignal.addEventListener('abort', onOuterAbort, { once: true })
+  const mirrorTimer = setTimeout(() => mirrorController.abort(), mirrorTimeoutMs)
+  try {
+    return await resolveViaOfficialMirror({
+      mirrorBaseUrl: input.mirrorBaseUrl,
+      base: input.base,
+      fetchImpl: input.fetchImpl,
+      userAgent: input.userAgent,
+      signal: mirrorController.signal,
+      copy: input.copy,
+      platformContext
+    })
+  } finally {
+    clearTimeout(mirrorTimer)
+    outerSignal.removeEventListener('abort', onOuterAbort)
   }
 }
 
@@ -729,12 +839,13 @@ export async function checkForAppUpdate(
           ? configuredOfficialMirror
           : null
     if (mirrorBaseToTry) {
-      const mirrorResolution = await resolveViaOfficialMirror({
+      const mirrorResolution = await probeOfficialMirrorWithBudget({
+        sourceMode,
         mirrorBaseUrl: mirrorBaseToTry,
         base,
         fetchImpl,
         userAgent,
-        signal: controller.signal,
+        outerSignal: controller.signal,
         copy,
         platformContext
       })

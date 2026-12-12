@@ -1,3 +1,4 @@
+import { describeApprovalSandboxScope } from '../features/chat/lib/approvalSandboxScope'
 import { chatCopy } from '../features/chat/lib/chatCopy'
 import { useUiLanguage } from '../lib/i18n'
 import { Box, Button, Paper, Stack, Tooltip, Typography } from '@mui/material'
@@ -104,6 +105,13 @@ function ToolApprovalDialog({ request, onRespond }: ToolApprovalDialogProps): Re
   const riskReasonLabel = request.policyReason
     ? chatCopy.riskReason(request.policyReason)
     : undefined
+  const sandboxScope = describeApprovalSandboxScope(request)
+  const sandboxScopeHint =
+    sandboxScope === 'bypass'
+      ? chatCopy.sandboxOneShotBypassHint
+      : sandboxScope === 'scoped_write'
+        ? chatCopy.sandboxOneShotScopedWriteHint
+        : undefined
   const displaySummary = [
     riskReasonLabel,
     request.outsideProject?.path
@@ -197,6 +205,16 @@ function ToolApprovalDialog({ request, onRespond }: ToolApprovalDialogProps): Re
             title={chatCopy.allowDirectoryInSessionHint(outsideDirectory)}
           >
             {chatCopy.allowDirectoryInSessionHint(outsideDirectory)}
+          </Typography>
+        )}
+        {sandboxScopeHint && (
+          <Typography
+            variant="caption"
+            color={sandboxScope === 'bypass' ? 'warning.main' : 'text.secondary'}
+            data-testid="gui-e2e-approval-sandbox-scope"
+            sx={{ display: 'block' }}
+          >
+            {sandboxScopeHint}
           </Typography>
         )}
         <ToolApprovalActions

@@ -11,11 +11,12 @@ name: Sync Release Mirror
 # This job deploys it before triggering, so CI and cron never run diverging versions.
 #
 # Required repository secrets:
-#   MIRROR_SSH_HOST  - e.g. 121.5.14.19
-#   MIRROR_SSH_USER  - e.g. ubuntu
-#   MIRROR_SSH_KEY   - private Ed25519 deploy key matching ~/.ssh/authorized_keys
-# Optional repository secret:
-#   MIRROR_SSH_PORT  - defaults to 22
+#   MIRROR_SSH_HOST        - e.g. 121.5.14.19
+#   MIRROR_SSH_USER        - e.g. ubuntu
+#   MIRROR_SSH_KEY         - private Ed25519 deploy key matching ~/.ssh/authorized_keys
+# Optional repository secrets:
+#   MIRROR_SSH_PORT        - defaults to 22
+#   MIRROR_SSH_KNOWN_HOSTS - pinned ssh-keyscan host key lines (falls back to ssh-keyscan if unset)
 
 on:
   release:
@@ -41,7 +42,10 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4.2.2
+      - name: Checkout host sync script
+        uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
 
       - name: Resolve release metadata
         id: release
@@ -52,9 +56,15 @@ jobs:
           EVENT_TAG: ${{ github.event.release.tag_name }}
         run: |
           set -euo pipefail
-          LATEST_TAG=$(gh api "repos/$GH_REPO/releases/latest" --jq '.tag_name')
+          LATEST_TAG=$(gh api "repos/$GH_REPO/releases/latest" --jq '.tag_name' 2>/dev/null || true)
           TAG="${INPUT_TAG:-${EVENT_TAG:-$LATEST_TAG}}"
-          IS_LATEST=$([ "$TAG" = "$LATEST_TAG" ] && echo "true" || echo "false")
+
+          if [[ ! "$TAG" =~ ^v?[A-Za-z0-9][A-Za-z0-9._+-]*$ ]] || [[ "$TAG" == *".."* ]]; then
+            echo "Refusing unsafe release tag: $TAG" >&2
+            exit 1
+          fi
+
+          IS_LATEST=$([ -n "$LATEST_TAG" ] && [ "$TAG" = "$LATEST_TAG" ] && echo "true" || echo "false")
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "is_latest=$IS_LATEST" >> "$GITHUB_OUTPUT"
           gh api "repos/$GH_REPO/releases/tags/$TAG" > "$RUNNER_TEMP/release.json"
@@ -65,6 +75,7 @@ jobs:
           MIRROR_SSH_USER: ${{ secrets.MIRROR_SSH_USER }}
           MIRROR_SSH_KEY: ${{ secrets.MIRROR_SSH_KEY }}
           MIRROR_SSH_PORT: ${{ secrets.MIRROR_SSH_PORT }}
+          MIRROR_SSH_KNOWN_HOSTS: ${{ secrets.MIRROR_SSH_KNOWN_HOSTS }}
           TAG: ${{ steps.release.outputs.tag }}
           IS_LATEST: ${{ steps.release.outputs.is_latest }}
         run: |
@@ -76,7 +87,15 @@ jobs:
           KEY_FILE="$SSH_DIR/deploy_key"
           printf '%s\n' "$MIRROR_SSH_KEY" > "$KEY_FILE"
           chmod 600 "$KEY_FILE"
-          ssh-keyscan -p "$PORT" -H "$MIRROR_SSH_HOST" > "$SSH_DIR/known_hosts"
+          if [ -n "${MIRROR_SSH_KNOWN_HOSTS:-}" ]; then
+            printf '%s\n' "$MIRROR_SSH_KNOWN_HOSTS" > "$SSH_DIR/known_hosts"
+          else
+            ssh-keyscan -p "$PORT" -H "$MIRROR_SSH_HOST" > "$SSH_DIR/known_hosts"
+          fi
+          if [ ! -s "$SSH_DIR/known_hosts" ]; then
+            echo "Failed to populate SSH known_hosts for $MIRROR_SSH_HOST:$PORT" >&2
+            exit 1
+          fi
 
           SSH_CMD="ssh -i $KEY_FILE -p $PORT -o UserKnownHostsFile=$SSH_DIR/known_hosts -o StrictHostKeyChecking=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=10"
           REMOTE="$MIRROR_SSH_USER@$MIRROR_SSH_HOST"

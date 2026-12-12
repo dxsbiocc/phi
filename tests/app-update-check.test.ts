@@ -13,7 +13,12 @@ import { createTheme, ThemeProvider } from '@mui/material'
 
 import {
   checkForAppUpdate,
+  isTrustedChecksumUrl,
+  OFFICIAL_MIRROR_BASE_URL,
+  RELEASE_DOWNLOAD_PREFIX,
   RELEASES_PAGE_URL,
+  resolveUpdateChecksumCandidates,
+  resolveUpdateDownloadCandidates,
   selectReleaseUpdateAsset,
   type FetchInitLike,
   type FetchResponseLike
@@ -587,4 +592,387 @@ test('update check errors localize cleanly in English and Simplified Chinese, in
   const renderedZh = renderSection(en403)
   assert.match(renderedZh, /检查更新失败：更新服务返回 HTTP 403/)
   assert.doesNotMatch(renderedZh, /Update service returned/)
+})
+
+test('resolveUpdateDownloadCandidates and resolveUpdateChecksumCandidates enforce source modes and checksum whitelist', () => {
+  const dmgUrl = `${RELEASE_DOWNLOAD_PREFIX}v0.2.15/phi-0.2.15.dmg`
+  const sumsUrl = `${RELEASE_DOWNLOAD_PREFIX}v0.2.15/SHA256SUMS.txt`
+  const asset = {
+    name: 'phi-0.2.15.dmg',
+    downloadUrl: dmgUrl,
+    size: 100_000,
+    checksumUrl: sumsUrl,
+    installMode: 'open-installer' as const
+  }
+  const customMirror = 'https://cdn.example.test/phi///'
+
+  assert.deepEqual(
+    resolveUpdateDownloadCandidates({ asset, version: '0.2.15', sourceMode: 'auto' }),
+    [{ source: 'github', url: dmgUrl }]
+  )
+  assert.deepEqual(
+    resolveUpdateChecksumCandidates({ asset, version: '0.2.15', sourceMode: 'auto' }),
+    [{ source: 'github', url: sumsUrl }]
+  )
+
+  assert.deepEqual(
+    resolveUpdateDownloadCandidates({
+      asset,
+      version: '0.2.15',
+      sourceMode: 'auto',
+      officialMirrorBaseUrl: OFFICIAL_MIRROR_BASE_URL
+    }),
+    [
+      { source: 'official-mirror', url: `${OFFICIAL_MIRROR_BASE_URL}/v0.2.15/phi-0.2.15.dmg` },
+      { source: 'github', url: dmgUrl }
+    ]
+  )
+  assert.deepEqual(
+    resolveUpdateChecksumCandidates({
+      asset,
+      version: '0.2.15',
+      sourceMode: 'auto',
+      officialMirrorBaseUrl: OFFICIAL_MIRROR_BASE_URL
+    }),
+    [
+      { source: 'official-mirror', url: `${OFFICIAL_MIRROR_BASE_URL}/v0.2.15/SHA256SUMS.txt` },
+      { source: 'github', url: sumsUrl }
+    ]
+  )
+
+  assert.deepEqual(
+    resolveUpdateDownloadCandidates({
+      asset,
+      version: '0.2.15',
+      sourceMode: 'official-mirror',
+      officialMirrorBaseUrl: OFFICIAL_MIRROR_BASE_URL
+    }),
+    [{ source: 'official-mirror', url: `${OFFICIAL_MIRROR_BASE_URL}/v0.2.15/phi-0.2.15.dmg` }]
+  )
+  assert.deepEqual(
+    resolveUpdateChecksumCandidates({
+      asset,
+      version: '0.2.15',
+      sourceMode: 'official-mirror',
+      officialMirrorBaseUrl: OFFICIAL_MIRROR_BASE_URL
+    }),
+    [{ source: 'official-mirror', url: `${OFFICIAL_MIRROR_BASE_URL}/v0.2.15/SHA256SUMS.txt` }]
+  )
+
+  assert.deepEqual(
+    resolveUpdateDownloadCandidates({
+      asset,
+      version: '0.2.15',
+      sourceMode: 'github',
+      customMirrorUrl: customMirror,
+      officialMirrorBaseUrl: OFFICIAL_MIRROR_BASE_URL
+    }),
+    [{ source: 'github', url: dmgUrl }]
+  )
+
+  assert.deepEqual(
+    resolveUpdateDownloadCandidates({
+      asset,
+      version: '0.2.15',
+      sourceMode: 'custom',
+      customMirrorUrl: customMirror
+    }),
+    [
+      { source: 'custom', url: 'https://cdn.example.test/phi/v0.2.15/phi-0.2.15.dmg' },
+      { source: 'github', url: dmgUrl }
+    ]
+  )
+  const customChecksums = resolveUpdateChecksumCandidates({
+    asset,
+    version: '0.2.15',
+    sourceMode: 'custom',
+    officialMirrorBaseUrl: OFFICIAL_MIRROR_BASE_URL
+  })
+  assert.deepEqual(customChecksums, [{ source: 'github', url: sumsUrl }])
+  assert.equal(isTrustedChecksumUrl('https://cdn.example.test/phi/v0.2.15/SHA256SUMS.txt'), false)
+  assert.equal(
+    isTrustedChecksumUrl(
+      `${OFFICIAL_MIRROR_BASE_URL.replace('https:', 'http:')}/v0.2.15/SHA256SUMS.txt`
+    ),
+    false
+  )
+  assert.equal(isTrustedChecksumUrl(`${OFFICIAL_MIRROR_BASE_URL}/v0.2.15/SHA256SUMS.txt`), true)
+  assert.equal(isTrustedChecksumUrl(sumsUrl), true)
+})
+
+test('checkForAppUpdate supports official-mirror latest.json and auto fallback to GitHub', async () => {
+  const mirrorLatestUrl = `${OFFICIAL_MIRROR_BASE_URL}/latest.json`
+  const mirrorDmgUrl = `${OFFICIAL_MIRROR_BASE_URL}/v0.2.15/phi-0.2.15.dmg`
+  const mirrorSumsUrl = `${OFFICIAL_MIRROR_BASE_URL}/v0.2.15/SHA256SUMS.txt`
+  const githubDmgUrl = `${RELEASE_DOWNLOAD_PREFIX}v0.2.15/phi-0.2.15.dmg`
+  const githubSumsUrl = `${RELEASE_DOWNLOAD_PREFIX}v0.2.15/SHA256SUMS.txt`
+
+  const mirrorOkFetch = async (url: string): Promise<FetchResponseLike> => {
+    if (url === mirrorLatestUrl) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          tag: 'v0.2.15',
+          releaseTitle: 'Phi v0.2.15',
+          releaseNotes: '- Mirror support',
+          publishedAt: '2026-12-10T00:00:00Z',
+          checksumsUrl: mirrorSumsUrl,
+          assets: [{ name: 'phi-0.2.15.dmg', url: mirrorDmgUrl, size: 120_000_000 }]
+        })
+      }
+    }
+    return { ok: false, status: 404, json: async () => ({}) }
+  }
+  const mirrorAvailable = await checkForAppUpdate('0.2.14', mirrorOkFetch, now, {
+    platform: 'darwin',
+    arch: 'arm64',
+    env: {},
+    sourceMode: 'official-mirror',
+    officialMirrorBaseUrl: OFFICIAL_MIRROR_BASE_URL
+  })
+  assert.equal(mirrorAvailable.status, 'available')
+  assert.equal(mirrorAvailable.latestVersion, '0.2.15')
+  assert.deepEqual(mirrorAvailable.asset, {
+    name: 'phi-0.2.15.dmg',
+    downloadUrl: mirrorDmgUrl,
+    size: 120_000_000,
+    checksumUrl: mirrorSumsUrl,
+    installMode: 'open-installer',
+    releaseTag: 'v0.2.15'
+  })
+
+  const callsOfficialOnly: string[] = []
+  const mirrorFailFetch = async (url: string): Promise<FetchResponseLike> => {
+    callsOfficialOnly.push(url)
+    return { ok: false, status: 502, json: async () => ({}) }
+  }
+  const mirrorErr = await checkForAppUpdate('0.2.14', mirrorFailFetch, now, {
+    language: 'en',
+    sourceMode: 'official-mirror',
+    officialMirrorBaseUrl: OFFICIAL_MIRROR_BASE_URL
+  })
+  assert.equal(mirrorErr.status, 'error')
+  assert.equal(mirrorErr.error, 'Update service returned HTTP 502')
+  assert.deepEqual(callsOfficialOnly, [mirrorLatestUrl])
+
+  const callsAuto: string[] = []
+  const autoFallbackFetch = async (url: string): Promise<FetchResponseLike> => {
+    callsAuto.push(url)
+    if (url === mirrorLatestUrl) return { ok: false, status: 503, json: async () => ({}) }
+    if (url.endsWith('/releases/latest')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          tag_name: 'v0.2.15',
+          html_url: RELEASES_PAGE_URL.replace('/latest', '/tag/v0.2.15'),
+          assets: [
+            { name: 'phi-0.2.15.dmg', browser_download_url: githubDmgUrl, size: 120_000_000 },
+            { name: 'SHA256SUMS.txt', browser_download_url: githubSumsUrl, size: 120 }
+          ]
+        })
+      }
+    }
+    return { ok: false, status: 404, json: async () => ({}) }
+  }
+  const autoResult = await checkForAppUpdate('0.2.14', autoFallbackFetch, now, {
+    platform: 'darwin',
+    arch: 'arm64',
+    env: {},
+    sourceMode: 'auto',
+    officialMirrorBaseUrl: OFFICIAL_MIRROR_BASE_URL
+  })
+  assert.equal(autoResult.status, 'available')
+  assert.equal(autoResult.asset?.downloadUrl, githubDmgUrl)
+  assert.equal(callsAuto.length, 2)
+  assert.equal(callsAuto[0], mirrorLatestUrl)
+  assert.ok(callsAuto[1]?.endsWith('/releases/latest'))
+})
+
+test('checkForAppUpdate falls back to GitHub in auto mode when official mirror returns invalid latest.json', async () => {
+  const seenUrls: string[] = []
+  const mirrorBase = OFFICIAL_MIRROR_BASE_URL
+  const fetchImpl = async (
+    url: string
+  ): Promise<{ ok: boolean; status: number; url: string; json: () => Promise<unknown> }> => {
+    seenUrls.push(url)
+    if (url.startsWith(`${mirrorBase}/`)) {
+      return {
+        ok: true,
+        status: 200,
+        url,
+        json: async () => ({ unexpected: true })
+      }
+    }
+    return {
+      ok: true,
+      status: 200,
+      url,
+      json: async () => ({
+        tag_name: 'v0.2.17',
+        name: 'Phi v0.2.17',
+        body: 'Fallback release',
+        html_url: `${RELEASES_PAGE_URL.replace(/\/latest$/, '')}/tag/v0.2.17`,
+        assets: []
+      })
+    }
+  }
+
+  const autoResult = await checkForAppUpdate('0.2.16', fetchImpl, () => new Date(), {
+    sourceMode: 'auto',
+    officialMirrorBaseUrl: mirrorBase
+  })
+  assert.equal(autoResult.status, 'available')
+  assert.equal(autoResult.latestVersion, '0.2.17')
+  assert.equal(seenUrls.length, 2)
+
+  const strictMirrorResult = await checkForAppUpdate('0.2.16', fetchImpl, () => new Date(), {
+    sourceMode: 'official-mirror',
+    officialMirrorBaseUrl: mirrorBase
+  })
+  assert.equal(strictMirrorResult.status, 'error')
+})
+
+test('checkForAppUpdate auto mode uses bounded mirror sub-timeout so GitHub fallback still succeeds', async () => {
+  const seenUrls: string[] = []
+  const mirrorBase = OFFICIAL_MIRROR_BASE_URL
+  const fetchImpl = async (
+    url: string,
+    init: { signal: AbortSignal }
+  ): Promise<{ ok: boolean; status: number; url: string; json: () => Promise<unknown> }> => {
+    seenUrls.push(url)
+    if (url.startsWith(`${mirrorBase}/`)) {
+      return await new Promise((_resolve, reject) => {
+        init.signal.addEventListener(
+          'abort',
+          () => reject(new DOMException('The operation was aborted', 'AbortError')),
+          { once: true }
+        )
+      })
+    }
+    assert.equal(init.signal.aborted, false)
+    return {
+      ok: true,
+      status: 200,
+      url,
+      json: async () => ({
+        tag_name: 'v0.2.18',
+        name: 'Phi v0.2.18',
+        body: 'Recovered via GitHub',
+        html_url: `${RELEASES_PAGE_URL.replace(/\/latest$/, '')}/tag/v0.2.18`,
+        assets: []
+      })
+    }
+  }
+
+  const result = await checkForAppUpdate('0.2.16', fetchImpl, () => new Date(), {
+    sourceMode: 'auto',
+    officialMirrorBaseUrl: mirrorBase,
+    officialMirrorTimeoutMs: 60
+  })
+  assert.equal(result.status, 'available')
+  assert.equal(result.latestVersion, '0.2.18')
+  assert.equal(seenUrls.length, 2)
+})
+
+test('checkForAppUpdate returns invalid release version cleanly when official mirror returns null or array JSON', async () => {
+  for (const body of [null, []]) {
+    const result = await checkForAppUpdate(
+      '0.2.16',
+      async (url) => ({
+        ok: true,
+        status: 200,
+        url,
+        json: async () => body
+      }),
+      () => new Date(),
+      {
+        sourceMode: 'official-mirror',
+        officialMirrorBaseUrl: OFFICIAL_MIRROR_BASE_URL
+      }
+    )
+    assert.equal(result.status, 'error')
+    assert.ok(result.error && !result.error.includes('Cannot read properties'))
+  }
+})
+
+test('official mirror rejects path-traversal asset and checksum URLs and binds releaseTag on trusted assets', async () => {
+  const dotDot = '.'.repeat(2)
+  const traversalUrl = `${OFFICIAL_MIRROR_BASE_URL}/${dotDot}/${dotDot}/evil/phi-0.2.18-arm64.dmg`
+  const traversalChecksum = `${OFFICIAL_MIRROR_BASE_URL}/${dotDot}/evil/SHA256SUMS.txt`
+  const blocked = await checkForAppUpdate(
+    '0.2.16',
+    async (url) => ({
+      ok: true,
+      status: 200,
+      url,
+      json: async () => ({
+        version: '0.2.18',
+        tag: 'v0.2.18',
+        checksumsUrl: traversalChecksum,
+        assets: [
+          { name: 'phi-0.2.18-arm64.dmg', url: traversalUrl, size: 1234 },
+          { name: 'SHA256SUMS.txt', url: traversalChecksum, size: 64 }
+        ]
+      })
+    }),
+    () => new Date(),
+    {
+      platform: 'darwin',
+      arch: 'arm64',
+      sourceMode: 'official-mirror',
+      officialMirrorBaseUrl: OFFICIAL_MIRROR_BASE_URL
+    }
+  )
+  assert.equal(blocked.status, 'available')
+  assert.equal(blocked.asset, undefined)
+
+  // Percent-encoded traversal (%2e%2e) and credential-injected URLs must also be rejected.
+  assert.equal(
+    isTrustedChecksumUrl(`${OFFICIAL_MIRROR_BASE_URL}/%2e%2e/evil/SHA256SUMS.txt`),
+    false
+  )
+  assert.equal(
+    isTrustedChecksumUrl(`${OFFICIAL_MIRROR_BASE_URL}/v0.2.18/%2f..%2fSHA256SUMS.txt`),
+    false
+  )
+  assert.equal(
+    isTrustedChecksumUrl(
+      OFFICIAL_MIRROR_BASE_URL.replace('https://', 'https://user:pass@') + '/v0.2.18/SHA256SUMS.txt'
+    ),
+    false
+  )
+  assert.equal(isTrustedChecksumUrl(`${OFFICIAL_MIRROR_BASE_URL}///`), false)
+  assert.equal(isTrustedChecksumUrl(`${OFFICIAL_MIRROR_BASE_URL}/v0.2.18//SHA256SUMS.txt`), false)
+
+  const trusted = await checkForAppUpdate(
+    '0.2.16',
+    async (url) => ({
+      ok: true,
+      status: 200,
+      url,
+      json: async () => ({
+        version: '0.2.18',
+        tag: 'v0.2.18',
+        checksumsUrl: `${OFFICIAL_MIRROR_BASE_URL}/v0.2.18/SHA256SUMS.txt`,
+        assets: [
+          {
+            name: 'phi-0.2.18-arm64.dmg',
+            url: `${OFFICIAL_MIRROR_BASE_URL}/v0.2.18/phi-0.2.18-arm64.dmg`,
+            size: 1234
+          }
+        ]
+      })
+    }),
+    () => new Date(),
+    {
+      platform: 'darwin',
+      arch: 'arm64',
+      sourceMode: 'official-mirror',
+      officialMirrorBaseUrl: OFFICIAL_MIRROR_BASE_URL
+    }
+  )
+  assert.equal(trusted.status, 'available')
+  assert.equal(trusted.asset?.releaseTag, 'v0.2.18')
 })

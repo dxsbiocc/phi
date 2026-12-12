@@ -228,21 +228,39 @@ async function readChunkWithIdleTimeout(
   attemptController: AbortController,
   copy: NativeUiCopy
 ): Promise<ReadableStreamReadResult<Uint8Array>> {
-  if (!Number.isFinite(idleTimeoutMs) || idleTimeoutMs <= 0) return reader.read()
+  const { signal } = attemptController
+  if (signal.aborted) throw new Error('Aborted')
   let timer: ReturnType<typeof setTimeout> | undefined
+  let onAbort: (() => void) | undefined
   try {
     return await Promise.race([
       reader.read(),
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => {
-          attemptController.abort()
-          reject(new DownloadStallError(copy.updateDownloadStreamUnavailable))
-        }, idleTimeoutMs)
+        onAbort = () => reject(new Error('Aborted'))
+        signal.addEventListener('abort', onAbort, { once: true })
+        if (Number.isFinite(idleTimeoutMs) && idleTimeoutMs > 0) {
+          timer = setTimeout(() => {
+            if (onAbort) signal.removeEventListener('abort', onAbort)
+            attemptController.abort()
+            reject(new DownloadStallError(copy.updateDownloadStreamUnavailable))
+          }, idleTimeoutMs)
+        }
       })
     ])
   } finally {
     if (timer !== undefined) clearTimeout(timer)
+    if (onAbort) signal.removeEventListener('abort', onAbort)
   }
+}
+
+function isTruncatedUnencodedBody(
+  response: Response,
+  downloadedBytes: number,
+  totalBytes: number
+): boolean {
+  const contentEncoding = response.headers.get('content-encoding')?.trim().toLowerCase()
+  const isUnencoded = !contentEncoding || contentEncoding === 'identity'
+  return isUnencoded && totalBytes > 0 && downloadedBytes < totalBytes
 }
 
 export interface StreamDownloadOptions {
@@ -302,12 +320,15 @@ export async function streamDownloadToPartFile(
     }
     await closeWriteStream(fileStream)
     if (streamError) throw streamError
-    return { downloadedBytes, totalBytes: totalBytes || downloadedBytes }
   } catch (error) {
     await reader.cancel().catch(() => undefined)
     await closeWriteStream(fileStream).catch(() => fileStream.destroy())
     throw streamError ?? error
   }
+  if (isTruncatedUnencodedBody(response, downloadedBytes, totalBytes)) {
+    throw new DownloadStallError(copy.updateDownloadStreamUnavailable)
+  }
+  return { downloadedBytes, totalBytes: totalBytes || downloadedBytes }
 }
 
 export async function pruneSiblingVersionDirs(
@@ -335,12 +356,25 @@ export async function fetchChecksumFromUrl(opts: {
   assetName: string
   signal: AbortSignal
   copy: NativeUiCopy
+  timeoutMs?: number
 }): Promise<string> {
-  const { fetchImpl, url, userAgent, assetName, signal, copy } = opts
+  const {
+    fetchImpl,
+    url,
+    userAgent,
+    assetName,
+    signal,
+    copy,
+    timeoutMs = CHECKSUM_TIMEOUT_MS
+  } = opts
   const timeoutController = new AbortController()
   const onOuterAbort = (): void => timeoutController.abort()
   signal.addEventListener('abort', onOuterAbort, { once: true })
-  const timer = setTimeout(() => timeoutController.abort(), CHECKSUM_TIMEOUT_MS)
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    timeoutController.abort()
+  }, timeoutMs)
   try {
     const response = await fetchImpl(url, {
       headers: { 'User-Agent': userAgent },
@@ -353,6 +387,11 @@ export async function fetchChecksumFromUrl(opts: {
     const expected = parseSha256Sums(await response.text()).get(assetName)
     if (!expected) throw new Error(copy.updateChecksumEntryMissing(assetName))
     return expected
+  } catch (error) {
+    if (timedOut && !signal.aborted) {
+      throw new DownloadStallError(copy.updateDownloadStreamUnavailable)
+    }
+    throw error
   } finally {
     clearTimeout(timer)
     signal.removeEventListener('abort', onOuterAbort)
@@ -368,9 +407,19 @@ export async function fetchChecksumWithRetries(opts: {
   assetName: string
   signal: AbortSignal
   copy: NativeUiCopy
+  timeoutMs?: number
 }): Promise<string> {
-  const { fetchImpl, fallbackFetchImpl, retryDelaysMs, url, userAgent, assetName, signal, copy } =
-    opts
+  const {
+    fetchImpl,
+    fallbackFetchImpl,
+    retryDelaysMs,
+    url,
+    userAgent,
+    assetName,
+    signal,
+    copy,
+    timeoutMs
+  } = opts
   let attempt = 0
   let useFallback = false
   const maxRetries = retryDelaysMs.length
@@ -384,7 +433,8 @@ export async function fetchChecksumWithRetries(opts: {
         userAgent,
         assetName,
         signal,
-        copy
+        copy,
+        timeoutMs
       })
     } catch (error) {
       if (signal.aborted) throw error
