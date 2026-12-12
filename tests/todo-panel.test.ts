@@ -4,9 +4,11 @@ import test from 'node:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createTheme, ThemeProvider } from '@mui/material'
-import { TodoListContent } from '../src/renderer/src/components/chat/TodoStepPanel'
+import { TodoListContent, TodoPillContent } from '../src/renderer/src/components/chat/TodoStepPanel'
+import ToolCallCard from '../src/renderer/src/components/ToolCallCard'
 import {
   createTodoCompatExtension,
+  reconcileTodoPhases,
   rewriteTodoInput
 } from '../src/main/agent/engine/phi-extension/extensions/todo-compat'
 import { todoToolDetailsFromResult } from '../src/main/agent/session/session-event-payload-projection'
@@ -21,9 +23,11 @@ import {
   isTodoToolName
 } from '../src/renderer/src/lib/chatItems'
 import {
+  extractTodoSnapshotFromArgs,
   isClosedTodoTask,
   latestTodoSnapshot,
   nextActionableTodoTask,
+  resolveTodoRunState,
   todoPillLabel,
   todoProgress,
   todoStatusLabel
@@ -924,4 +928,483 @@ test('TodoListContent omits hover tooltips on normal statuses and keeps blocker 
   } finally {
     setUiLanguage('zh-CN')
   }
+})
+
+test('resolveTodoRunState classifies running, failed, interrupted, and completed turns accurately', () => {
+  const userMsg = (id: string): ChatItem => ({ id, role: 'user', content: '继续' })
+  const errorMsg = (id: string): ChatItem => ({
+    id,
+    role: 'error',
+    content: 'Request failed: Cursor stream ended before turnEnded'
+  })
+  const assistantMsg = (id: string): ChatItem => ({
+    id,
+    role: 'assistant',
+    content: 'Analysis completed.'
+  })
+
+  // Active generation always returns running even if previous turn had an error
+  assert.equal(resolveTodoRunState([userMsg('u1'), errorMsg('e1'), userMsg('u2')], true), 'running')
+
+  // Failed tail in latest turn
+  assert.equal(resolveTodoRunState([userMsg('u1'), errorMsg('e1')], false), 'failed')
+
+  // Interrupted run marker and orphaned started run marker in latest turn
+  assert.equal(
+    resolveTodoRunState([userMsg('u1'), { id: 'run-1', role: 'run', event: 'interrupted' }], false),
+    'interrupted'
+  )
+  assert.equal(
+    resolveTodoRunState([userMsg('u1'), { id: 'run-2', role: 'run', event: 'started' }], false),
+    'interrupted'
+  )
+  assert.equal(
+    resolveTodoRunState([userMsg('u1'), { id: 'run-3', role: 'run', event: 'failed' }], false),
+    'failed'
+  )
+
+  // Earlier turn failed, latest turn completed with assistant reply
+  assert.equal(
+    resolveTodoRunState([userMsg('u1'), errorMsg('e1'), userMsg('u2'), assistantMsg('a2')], false),
+    'completed'
+  )
+
+  // Clean completed turn
+  assert.equal(resolveTodoRunState([userMsg('u1'), assistantMsg('a1')], false), 'completed')
+})
+
+test('todoPillLabel and TodoPillContent/TodoListContent enforce 2D presentation matrix without spinning on terminal states', () => {
+  const incompleteSnapshot: TodoSnapshot = {
+    phases: [
+      {
+        name: 'Tasks',
+        tasks: [
+          { content: 'Step 1', status: 'completed' },
+          { content: 'Step 2', status: 'in_progress' },
+          { content: 'Step 3', status: 'pending' }
+        ]
+      }
+    ]
+  }
+  const completeSnapshot: TodoSnapshot = {
+    phases: [
+      {
+        name: 'Tasks',
+        tasks: [
+          { content: 'Step 1', status: 'completed' },
+          { content: 'Step 2', status: 'completed' }
+        ]
+      }
+    ]
+  }
+  const incProgress = todoProgress(incompleteSnapshot)
+  const doneProgress = todoProgress(completeSnapshot)
+  const theme = createTheme()
+
+  setUiLanguage('en')
+  try {
+    assert.equal(todoPillLabel(incProgress, 'running'), '1/3 · In progress')
+    assert.equal(todoPillLabel(incProgress, 'failed'), '1/3 · Failed')
+    assert.equal(todoPillLabel(incProgress, 'interrupted'), '1/3 · Interrupted')
+    assert.equal(todoPillLabel(incProgress, 'completed'), '1/3 · Incomplete')
+    assert.equal(todoPillLabel(doneProgress, 'failed'), '2/2 · Completed')
+    assert.equal(todoPillLabel(doneProgress, 'completed'), '2/2 · Completed')
+
+    // Running + in_progress: should spin
+    const runningPill = renderToStaticMarkup(
+      createElement(
+        ThemeProvider,
+        { theme },
+        createElement(TodoPillContent, { progress: incProgress, runState: 'running' })
+      )
+    )
+    assert.match(runningPill, /animation:\s*phi-todo-spin/)
+
+    // Failed / interrupted / completed + incomplete: MUST NOT spin
+    for (const runState of ['failed', 'interrupted', 'completed'] as const) {
+      const pillMarkup = renderToStaticMarkup(
+        createElement(
+          ThemeProvider,
+          { theme },
+          createElement(TodoPillContent, { progress: incProgress, runState })
+        )
+      )
+      const listMarkup = renderToStaticMarkup(
+        createElement(
+          ThemeProvider,
+          { theme },
+          createElement(TodoListContent, { snapshot: incompleteSnapshot, runState })
+        )
+      )
+      assert.doesNotMatch(
+        pillMarkup,
+        /animation:\s*phi-todo-spin/,
+        `pill must not spin when runState=${runState}`
+      )
+      assert.doesNotMatch(
+        listMarkup,
+        /animation:\s*phi-todo-spin/,
+        `list must not spin when runState=${runState}`
+      )
+    }
+  } finally {
+    setUiLanguage('zh-CN')
+  }
+
+  assert.equal(todoPillLabel(incProgress, 'failed'), '1/3 · 失败')
+  assert.equal(todoPillLabel(incProgress, 'interrupted'), '1/3 · 已中断')
+  assert.equal(todoPillLabel(incProgress, 'completed'), '1/3 · 未完成')
+})
+
+test('extractTodoSnapshotFromArgs merges unmirrored updates by id, exact content, and normalized content', () => {
+  const initial = extractTodoSnapshotFromArgs({
+    todos: [
+      { id: 't1', content: 'Inspect  Data Files', status: 'in_progress' },
+      { id: 't2', content: 'Run Statistical Audit', status: 'pending' }
+    ]
+  })
+  assert.ok(initial)
+
+  const latest = extractTodoSnapshotFromArgs(
+    {
+      merge: true,
+      todos: [
+        { id: 't1', status: 'completed' },
+        { content: 'run statistical   audit', status: 'in_progress' }
+      ]
+    },
+    initial
+  )
+  assert.deepEqual(latest, {
+    phases: [
+      {
+        name: 'Tasks',
+        tasks: [
+          { id: 't1', content: 'Inspect  Data Files', status: 'completed' },
+          { id: 't2', content: 'Run Statistical Audit', status: 'in_progress' }
+        ]
+      }
+    ]
+  })
+})
+
+test('reconcileTodoPhases and createTodoCompatExtension reconcile non-initial TodoWrite updates and persist via view', () => {
+  let sessionPhases: unknown = [
+    {
+      name: 'Analysis',
+      tasks: [
+        { content: 'Load cohort', status: 'in_progress' },
+        { content: 'Fit Cox model', status: 'pending' },
+        { content: 'Optional sensitivity', status: 'pending' }
+      ]
+    }
+  ]
+  const persisted: unknown[] = []
+
+  const reconciled = reconcileTodoPhases(sessionPhases, {
+    merge: true,
+    todos: [
+      { content: '  load   cohort ', status: 'completed' },
+      { content: 'Optional sensitivity', status: 'cancelled' }
+    ]
+  })
+  assert.deepEqual(reconciled, [
+    {
+      name: 'Analysis',
+      tasks: [
+        { content: 'Load cohort', status: 'completed' },
+        { content: 'Fit Cox model', status: 'in_progress' },
+        { content: 'Optional sensitivity', status: 'abandoned' }
+      ]
+    }
+  ])
+
+  let handler: ((event: { toolName: string; input: unknown }, ctx: unknown) => unknown) | undefined
+  createTodoCompatExtension({
+    getTodoPhases: () => sessionPhases,
+    setTodoPhases: (phases) => {
+      sessionPhases = phases
+    },
+    persistTodoPhases: (phases) => {
+      persisted.push(phases)
+    }
+  })({
+    on: (
+      name: string,
+      fn: (event: { toolName: string; input: unknown }, ctx: unknown) => unknown
+    ) => {
+      if (name === 'tool_call') handler = fn
+    }
+  } as never)
+  assert.ok(handler)
+
+  const result = handler(
+    {
+      toolName: 'todo',
+      input: {
+        todos: [
+          { content: 'Load cohort', status: 'completed' },
+          { content: 'Fit Cox model', status: 'completed' },
+          { content: 'Optional sensitivity', status: 'abandoned' }
+        ]
+      }
+    },
+    {}
+  )
+  assert.deepEqual(result, { input: { op: 'view' } })
+  assert.equal(persisted.length, 1)
+  assert.deepEqual(sessionPhases, [
+    {
+      name: 'Analysis',
+      tasks: [
+        { content: 'Load cohort', status: 'completed' },
+        { content: 'Fit Cox model', status: 'completed' },
+        { content: 'Optional sensitivity', status: 'abandoned' }
+      ]
+    }
+  ])
+})
+
+test('ToolCallCard renders progress summary or op for todo calls instead of repeating todo todo', () => {
+  setUiLanguage('en')
+  try {
+    const theme = createTheme()
+    const markup = renderToStaticMarkup(
+      createElement(
+        ThemeProvider,
+        { theme },
+        createElement(ToolCallCard, {
+          item: {
+            id: 'todo-card-1',
+            role: 'tool',
+            toolName: 'todo',
+            argsPreview: '',
+            argsJson: '',
+            output: '',
+            status: 'done',
+            todo: snapshotB
+          }
+        })
+      )
+    )
+    assert.match(markup, /1\/2/)
+    assert.doesNotMatch(markup, />todo<\/span>.*>todo</)
+  } finally {
+    setUiLanguage('zh-CN')
+  }
+})
+
+test('ToolCallCard does not repeat todo todo when argsJson and argsPreview are empty', () => {
+  setUiLanguage('en')
+  try {
+    const theme = createTheme()
+    const emptyArgsMarkup = renderToStaticMarkup(
+      createElement(
+        ThemeProvider,
+        { theme },
+        createElement(ToolCallCard, {
+          item: {
+            id: 'todo-card-empty',
+            role: 'tool',
+            toolName: 'todo',
+            argsPreview: '',
+            argsJson: '{}',
+            output: '',
+            status: 'running'
+          }
+        })
+      )
+    )
+    assert.match(emptyArgsMarkup, />todo<\/span>/)
+    assert.doesNotMatch(emptyArgsMarkup, />todo<\/span>.*>todo</)
+  } finally {
+    setUiLanguage('zh-CN')
+  }
+})
+
+test('reconcileTodoPhases preserves task ids and supports id-only merge updates', () => {
+  const existing = [
+    {
+      name: 'Analysis',
+      tasks: [
+        { id: 't1', content: 'Load cohort', status: 'in_progress' },
+        { id: 't2', content: 'Fit Cox model', status: 'pending' }
+      ]
+    }
+  ]
+
+  const merged = reconcileTodoPhases(existing, {
+    merge: true,
+    todos: [
+      { id: 't1', status: 'completed' },
+      { id: '', content: '' },
+      { id: 't2', content: 'Fit Cox model (adjusted)', status: 'blocked', blocker: 'Missing ages' }
+    ]
+  })
+  assert.deepEqual(merged, [
+    {
+      name: 'Analysis',
+      tasks: [
+        { id: 't1', content: 'Load cohort', status: 'completed' },
+        {
+          id: 't2',
+          content: 'Fit Cox model (adjusted)',
+          status: 'blocked',
+          blocker: 'Missing ages'
+        }
+      ]
+    }
+  ])
+})
+
+test('resolveTodoRunState treats run_interrupted with error cards as failed', () => {
+  const interruptedWithError: ChatItem[] = [
+    { id: 'u1', role: 'user', content: 'run' },
+    { id: 'r1', role: 'run', event: 'interrupted', createdAt: '2026-01-01T00:00:00Z' },
+    { id: 'e1', role: 'error', content: 'Request failed: Cursor stream ended before turnEnded' }
+  ]
+  assert.equal(resolveTodoRunState(interruptedWithError, false), 'failed')
+
+  const cleanUserStop: ChatItem[] = [
+    { id: 'u1', role: 'user', content: 'run' },
+    { id: 'r1', role: 'run', event: 'interrupted', createdAt: '2026-01-01T00:00:00Z' }
+  ]
+  assert.equal(resolveTodoRunState(cleanUserStop, false), 'interrupted')
+})
+
+test('todoPillLabel and TodoListContent handle completed+blocked cleanly without inline style tag', () => {
+  setUiLanguage('en')
+  try {
+    const blockedOnlySnapshot: TodoSnapshot = {
+      phases: [
+        {
+          name: 'Tasks',
+          tasks: [
+            { content: 'Done task', status: 'completed' },
+            { content: 'Waiting on credentials', status: 'blocked', blocker: 'API key missing' }
+          ]
+        }
+      ]
+    }
+    const progress = todoProgress(blockedOnlySnapshot)
+    assert.equal(todoPillLabel(progress, 'completed'), '1/2 · Blocked')
+
+    const theme = createTheme()
+    const listMarkup = renderToStaticMarkup(
+      createElement(
+        ThemeProvider,
+        { theme },
+        createElement(TodoListContent, { snapshot: blockedOnlySnapshot, runState: 'completed' })
+      )
+    )
+    assert.doesNotMatch(listMarkup, /<style>/)
+  } finally {
+    setUiLanguage('zh-CN')
+  }
+})
+
+test('resolveTodoRunState detects errors preceding run_interrupted and ignores approval-denied notices', () => {
+  const errorBeforeInterrupted: ChatItem[] = [
+    { id: 'u1', role: 'user', content: 'run' },
+    { id: 'r0', role: 'run', event: 'started', createdAt: '2026-01-01T00:00:00Z' },
+    { id: 'e1', role: 'error', content: 'Request failed: Cursor stream ended before turnEnded' },
+    { id: 'r1', role: 'run', event: 'interrupted', createdAt: '2026-01-01T00:01:00Z' }
+  ]
+  assert.equal(resolveTodoRunState(errorBeforeInterrupted, false), 'failed')
+
+  const approvalDeniedThenInterrupted: ChatItem[] = [
+    { id: 'u1', role: 'user', content: 'run' },
+    {
+      id: 'e-approval',
+      role: 'error',
+      content: 'Approval denied',
+      approval: {
+        approvalId: 'a1',
+        status: 'denied',
+        toolName: 'bash',
+        summary: 'Approval denied'
+      }
+    },
+    { id: 'r1', role: 'run', event: 'interrupted', createdAt: '2026-01-01T00:01:00Z' }
+  ]
+  assert.equal(resolveTodoRunState(approvalDeniedThenInterrupted, false), 'interrupted')
+})
+
+test('createTodoCompatExtension resolves id-only merge updates even after OMP strips task ids', () => {
+  // Simulate OMP's TodoTool cloning (`BUl`) which strips `id` from stored tasks.
+  let storedPhases: Array<{ name: string; tasks: Array<{ content: string; status: string }> }> = []
+  const persisted: unknown[] = []
+  let handler: ((event: { toolName: string; input: unknown }, ctx: unknown) => unknown) | undefined
+
+  createTodoCompatExtension({
+    getTodoPhases: () => storedPhases,
+    setTodoPhases: (phases) => {
+      storedPhases = phases.map((phase) => ({
+        name: phase.name,
+        tasks: phase.tasks.map(({ content, status }) => ({ content, status }))
+      }))
+    },
+    persistTodoPhases: (phases) => {
+      persisted.push(phases)
+    }
+  })({
+    on: (
+      name: string,
+      fn: (event: { toolName: string; input: unknown }, ctx: unknown) => unknown
+    ) => {
+      if (name === 'tool_call') handler = fn
+    }
+  } as never)
+  assert.ok(handler)
+
+  const ctx = { agent: { id: 'main' } }
+  const initRewrite = handler(
+    {
+      toolName: 'todo',
+      input: {
+        todos: [
+          { id: 't1', content: 'Load cohort', status: 'in_progress' },
+          { id: 't2', content: 'Fit Cox model', status: 'pending' }
+        ]
+      }
+    },
+    ctx
+  )
+  assert.deepEqual(initRewrite, {
+    input: { op: 'init', items: ['Load cohort', 'Fit Cox model'] }
+  })
+
+  // OMP executes `init` and stores tasks WITHOUT `id`.
+  storedPhases = [
+    {
+      name: 'Tasks',
+      tasks: [
+        { content: 'Load cohort', status: 'in_progress' },
+        { content: 'Fit Cox model', status: 'pending' }
+      ]
+    }
+  ]
+
+  // Subsequent id-only merge must still match `Load cohort` via extension's id->content map.
+  const mergeRewrite = handler(
+    {
+      toolName: 'todo',
+      input: {
+        merge: true,
+        todos: [{ id: 't1', status: 'completed' }]
+      }
+    },
+    ctx
+  )
+  assert.deepEqual(mergeRewrite, { input: { op: 'view' } })
+  assert.equal(persisted.length, 1)
+  assert.deepEqual(storedPhases, [
+    {
+      name: 'Tasks',
+      tasks: [
+        { content: 'Load cohort', status: 'completed' },
+        { content: 'Fit Cox model', status: 'in_progress' }
+      ]
+    }
+  ])
 })

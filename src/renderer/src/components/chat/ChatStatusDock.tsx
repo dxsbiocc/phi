@@ -10,7 +10,7 @@ import {
 } from '../../lib/carouselMotion'
 import { useUiLanguage } from '../../lib/i18n'
 import { todoProgress, type TodoProgress } from '../../lib/todoPanel'
-import type { TodoSnapshot } from '../../lib/todoTypes'
+import type { TodoRunState, TodoSnapshot } from '../../lib/todoTypes'
 import { AgentRunsListContent, AgentRunsPillContent } from './AgentRunsOverview'
 import { TodoListContent, TodoPillContent } from './TodoStepPanel'
 import { useHoverIntent } from './useHoverIntent'
@@ -224,6 +224,7 @@ function StatusDockPillBar({
   activeKind,
   runCount,
   progress,
+  todoRunState,
   hasCarousel,
   open,
   slideLabels,
@@ -236,6 +237,7 @@ function StatusDockPillBar({
   activeKind: StatusSlideKind
   runCount: number
   progress: TodoProgress | undefined
+  todoRunState: TodoRunState
   hasCarousel: boolean
   open: boolean
   slideLabels: string[]
@@ -299,7 +301,7 @@ function StatusDockPillBar({
           {activeKind === 'agents' ? (
             <AgentRunsPillContent count={runCount} />
           ) : progress ? (
-            <TodoPillContent progress={progress} />
+            <TodoPillContent progress={progress} runState={todoRunState} />
           ) : null}
         </ButtonBase>
         {hasCarousel ? (
@@ -331,6 +333,7 @@ function StatusDockPopover({
   activeKind,
   runs,
   todoSnapshot,
+  todoRunState,
   carousel,
   onEnter,
   onLeave,
@@ -342,6 +345,7 @@ function StatusDockPopover({
   activeKind: StatusSlideKind
   runs: AgentRunOverviewEntry[]
   todoSnapshot: TodoSnapshot | undefined
+  todoRunState: TodoRunState
   carousel: StatusCarouselState
   onEnter: () => void
   onLeave: () => void
@@ -398,7 +402,7 @@ function StatusDockPopover({
                       onOpenSession={onOpenSession}
                     />
                   ) : todoSnapshot ? (
-                    <TodoListContent snapshot={todoSnapshot} />
+                    <TodoListContent snapshot={todoSnapshot} runState={todoRunState} />
                   ) : null}
                 </Box>
               )
@@ -413,6 +417,7 @@ function StatusDockPopover({
 type ChatStatusDockProps = {
   runs: AgentRunOverviewEntry[]
   todoSnapshot: TodoSnapshot | undefined
+  todoRunState: TodoRunState
   onOpenSession: (id: string) => void
 }
 
@@ -421,7 +426,12 @@ type ChatStatusDockProps = {
  * list is present, it shows a single pill and popover. When both exist together, it merges them
  * into a single HomeCarousel-style carousel with left/right arrows and pill dot indicators.
  */
-function ChatStatusDock({ runs, todoSnapshot, onOpenSession }: ChatStatusDockProps): ReactNode {
+function ChatStatusDock({
+  runs,
+  todoSnapshot,
+  todoRunState,
+  onOpenSession
+}: ChatStatusDockProps): ReactNode {
   useUiLanguage()
   const [anchor, setAnchor] = useState<HTMLElement | null>(null)
   const [pinned, setPinned] = useState(false)
@@ -521,6 +531,7 @@ function ChatStatusDock({ runs, todoSnapshot, onOpenSession }: ChatStatusDockPro
             activeKind={activeKind}
             runCount={runs.length}
             progress={progress}
+            todoRunState={todoRunState}
             hasCarousel={hasCarousel}
             open={open}
             slideLabels={slideLabels}
@@ -537,6 +548,7 @@ function ChatStatusDock({ runs, todoSnapshot, onOpenSession }: ChatStatusDockPro
             activeKind={activeKind}
             runs={runs}
             todoSnapshot={todoSnapshot}
+            todoRunState={todoRunState}
             carousel={carousel}
             onEnter={hover.onEnter}
             onLeave={hover.onLeave}

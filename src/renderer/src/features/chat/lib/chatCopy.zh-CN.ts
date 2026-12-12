@@ -167,6 +167,7 @@ export const chatChinese: LocalizedCopy<typeof chatEnglish> = {
   readWebpageValueValue: (value0: string | number, value1: string | number) =>
     `读取网页：${value0}${value1}`,
   completed: '已完成',
+  incomplete: '未完成',
   inProgress: '进行中',
   pending: '待处理',
   failed: '失败',

@@ -279,7 +279,7 @@ test('SubagentTranscriptStore persists thinking, intermediate text, todo tool de
     assert.equal(todoCompleted.toolName, 'todo')
     assert.deepEqual(todoCompleted.details, {
       op: 'add',
-      phases: [{ name: 'Phase 1', tasks: [{ content: 'Run QC', status: 'in_progress' }] }]
+      phases: [{ name: 'Phase 1', tasks: [{ id: 't1', content: 'Run QC', status: 'in_progress' }] }]
     })
     assert.equal(toolOutputCalls.length, 1)
     assert.equal(toolOutputCalls[0].sessionId, parentSessionId)

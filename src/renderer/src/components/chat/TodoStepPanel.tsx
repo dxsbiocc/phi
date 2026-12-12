@@ -18,7 +18,12 @@ import {
   todoStatusLabel,
   type TodoProgress
 } from '../../lib/todoPanel'
-import type { TodoPhaseSnapshot, TodoSnapshot, TodoTaskSnapshot } from '../../lib/todoTypes'
+import type {
+  TodoPhaseSnapshot,
+  TodoRunState,
+  TodoSnapshot,
+  TodoTaskSnapshot
+} from '../../lib/todoTypes'
 import { useHoverIntent } from './useHoverIntent'
 
 const TodoIcon = PhiIcons.entity.todo
@@ -44,9 +49,71 @@ function todoTaskBlockerTooltip(task: TodoTaskSnapshot): string | undefined {
   return task.status === 'blocked' && task.blocker ? chatCopy.blockedValue(task.blocker) : undefined
 }
 
-function TodoTaskRow({ task }: { task: TodoTaskSnapshot }): ReactNode {
+function taskRowPresentation(
+  task: TodoTaskSnapshot,
+  runState: TodoRunState
+): {
+  Icon: PhiIconComponent
+  color: string
+  spin: boolean
+  ariaLabel: string
+  emphasize: boolean
+} {
+  if (task.status !== 'in_progress') {
+    return {
+      Icon: STATUS_ICON[task.status],
+      color: STATUS_COLOR[task.status],
+      spin: false,
+      ariaLabel: todoStatusLabel(task.status),
+      emphasize: false
+    }
+  }
+  if (runState === 'running') {
+    return {
+      Icon: PhiIcons.state.inProgress,
+      color: 'primary.main',
+      spin: true,
+      ariaLabel: todoStatusLabel('in_progress'),
+      emphasize: true
+    }
+  }
+  if (runState === 'failed') {
+    return {
+      Icon: PhiIcons.state.failed,
+      color: 'error.main',
+      spin: false,
+      ariaLabel: chatCopy.failed,
+      emphasize: true
+    }
+  }
+  if (runState === 'interrupted') {
+    return {
+      Icon: PhiIcons.state.interrupted,
+      color: 'warning.main',
+      spin: false,
+      ariaLabel: chatCopy.interrupted,
+      emphasize: true
+    }
+  }
+  return {
+    Icon: PhiIcons.state.pending,
+    color: 'text.secondary',
+    spin: false,
+    ariaLabel: chatCopy.incomplete,
+    emphasize: false
+  }
+}
+
+function TodoTaskRow({
+  task,
+  runState
+}: {
+  task: TodoTaskSnapshot
+  runState: TodoRunState
+}): ReactNode {
   useUiLanguage()
-  const StatusIcon = STATUS_ICON[task.status]
+  const presentation = taskRowPresentation(task, runState)
+  const StatusIcon = presentation.Icon
   const closed = isClosedTodoTask(task)
   const blockerTooltip = todoTaskBlockerTooltip(task)
 
@@ -62,14 +129,15 @@ function TodoTaskRow({ task }: { task: TodoTaskSnapshot }): ReactNode {
       }}
     >
       <StatusIcon
-        aria-label={todoStatusLabel(task.status)}
+        aria-label={presentation.ariaLabel}
         sx={{
           fontSize: 14,
           mt: '3px',
           flexShrink: 0,
-          color: STATUS_COLOR[task.status],
+          color: presentation.color,
+          '@keyframes phi-todo-spin': { to: { transform: 'rotate(360deg)' } },
           '@media (prefers-reduced-motion: no-preference)': {
-            animation: task.status === 'in_progress' ? 'phi-todo-spin 1.1s linear infinite' : 'none'
+            animation: presentation.spin ? 'phi-todo-spin 1.1s linear infinite' : 'none'
           }
         }}
       />
@@ -80,7 +148,7 @@ function TodoTaskRow({ task }: { task: TodoTaskSnapshot }): ReactNode {
           overflowWrap: 'anywhere',
           color: closed ? 'text.disabled' : 'text.primary',
           textDecoration: closed ? 'line-through' : 'none',
-          fontWeight: task.status === 'in_progress' ? 600 : 400
+          fontWeight: presentation.emphasize ? 600 : 400
         }}
       >
         {task.content}
@@ -99,10 +167,12 @@ function TodoTaskRow({ task }: { task: TodoTaskSnapshot }): ReactNode {
 
 function TodoPhaseSection({
   phase,
+  runState,
   showHeader,
   isFirst
 }: {
   phase: TodoPhaseSnapshot
+  runState: TodoRunState
   showHeader: boolean
   isFirst: boolean
 }): ReactNode {
@@ -131,25 +201,56 @@ function TodoPhaseSection({
       >
         {phase.tasks.map((task, index) => (
           // Task content is the stablest identity the tool exposes; ops rewrite phases wholesale.
-          <TodoTaskRow key={`${phase.name}-${index}-${task.content}`} task={task} />
+          <TodoTaskRow
+            key={`${phase.name}-${index}-${task.content}`}
+            task={task}
+            runState={runState}
+          />
         ))}
       </Box>
     </Box>
   )
 }
 
-export function TodoPillContent({ progress }: { progress: TodoProgress }): ReactNode {
-  useUiLanguage()
+function pillPresentation(
+  progress: TodoProgress,
+  runState: TodoRunState
+): { Icon: PhiIconComponent; color: string; spin: boolean } {
   const allDone = progress.total > 0 && progress.completed === progress.total
-  const inProgress = !allDone && progress.currentTask?.status === 'in_progress'
-  const blocked = !allDone && (!progress.currentTask || progress.currentTask.status === 'blocked')
-  const PillIcon = inProgress
-    ? PhiIcons.state.inProgress
-    : blocked
-      ? PhiIcons.state.blocked
-      : TodoIcon
-  const iconColor = allDone ? 'success.main' : blocked ? 'warning.main' : 'primary.main'
-  const label = todoPillLabel(progress)
+  if (allDone) return { Icon: TodoIcon, color: 'success.main', spin: false }
+  if (runState === 'failed') {
+    return { Icon: PhiIcons.state.failed, color: 'error.main', spin: false }
+  }
+  if (runState === 'interrupted') {
+    return { Icon: PhiIcons.state.interrupted, color: 'warning.main', spin: false }
+  }
+  if (runState === 'completed') {
+    if (!progress.currentTask) {
+      return { Icon: PhiIcons.state.blocked, color: 'warning.main', spin: false }
+    }
+    return { Icon: TodoIcon, color: 'text.secondary', spin: false }
+  }
+  const inProgress = progress.currentTask?.status === 'in_progress'
+  if (inProgress) {
+    return { Icon: PhiIcons.state.inProgress, color: 'primary.main', spin: true }
+  }
+  const blocked = !progress.currentTask || progress.currentTask.status === 'blocked'
+  if (blocked) {
+    return { Icon: PhiIcons.state.blocked, color: 'warning.main', spin: false }
+  }
+  return { Icon: TodoIcon, color: 'primary.main', spin: false }
+}
+
+export function TodoPillContent({
+  progress,
+  runState = 'running'
+}: {
+  progress: TodoProgress
+  runState?: TodoRunState
+}): ReactNode {
+  useUiLanguage()
+  const { Icon: PillIcon, color: iconColor, spin } = pillPresentation(progress, runState)
+  const label = todoPillLabel(progress, runState)
   return (
     <>
       <PillIcon
@@ -159,7 +260,7 @@ export function TodoPillContent({ progress }: { progress: TodoProgress }): React
           color: iconColor,
           '@keyframes phi-todo-spin': { to: { transform: 'rotate(360deg)' } },
           '@media (prefers-reduced-motion: no-preference)': {
-            animation: inProgress ? 'phi-todo-spin 1.1s linear infinite' : 'none'
+            animation: spin ? 'phi-todo-spin 1.1s linear infinite' : 'none'
           }
         }}
       />
@@ -170,16 +271,22 @@ export function TodoPillContent({ progress }: { progress: TodoProgress }): React
   )
 }
 
-export function TodoListContent({ snapshot }: { snapshot: TodoSnapshot }): ReactNode {
+export function TodoListContent({
+  snapshot,
+  runState = 'running'
+}: {
+  snapshot: TodoSnapshot
+  runState?: TodoRunState
+}): ReactNode {
   useUiLanguage()
   return (
     <Box sx={{ p: 0.75, textAlign: 'left' }}>
-      <style>{'@keyframes phi-todo-spin { to { transform: rotate(360deg) } }'}</style>
       <Box component="ul" sx={{ m: 0, p: 0, py: 0.25, display: 'flex', flexDirection: 'column' }}>
         {snapshot.phases.map((phase, index) => (
           <TodoPhaseSection
             key={phase.name}
             phase={phase}
+            runState={runState}
             showHeader={snapshot.phases.length > 1}
             isFirst={index === 0}
           />
@@ -191,6 +298,7 @@ export function TodoListContent({ snapshot }: { snapshot: TodoSnapshot }): React
 
 type TodoStepPanelProps = {
   snapshot: TodoSnapshot | undefined
+  runState?: TodoRunState
 }
 
 /**
@@ -198,7 +306,7 @@ type TodoStepPanelProps = {
  * todo list. Resting the pointer on it, or clicking it, opens the full checklist above the pill,
  * grouped by phase. Renders nothing while there is no todo list yet.
  */
-function TodoStepPanel({ snapshot }: TodoStepPanelProps): ReactNode {
+function TodoStepPanel({ snapshot, runState = 'running' }: TodoStepPanelProps): ReactNode {
   useUiLanguage()
   const [anchor, setAnchor] = useState<HTMLElement | null>(null)
   const [pinned, setPinned] = useState(false)
@@ -263,7 +371,7 @@ function TodoStepPanel({ snapshot }: TodoStepPanelProps): ReactNode {
             '&:focus-visible': { outline: '2px solid', outlineColor: 'primary.main' }
           }}
         >
-          <TodoPillContent progress={progress} />
+          <TodoPillContent progress={progress} runState={runState} />
         </ButtonBase>
         <Popper
           open={open}
@@ -283,7 +391,7 @@ function TodoStepPanel({ snapshot }: TodoStepPanelProps): ReactNode {
               overflowY: 'auto'
             }}
           >
-            <TodoListContent snapshot={snapshot} />
+            <TodoListContent snapshot={snapshot} runState={runState} />
           </Paper>
         </Popper>
       </Box>

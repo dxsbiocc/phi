@@ -439,6 +439,13 @@ async function createSessionBody(input: {
             isPlanModeActive: () => parentRef.current?.session.getPlanModeState()?.enabled === true,
             hasPendingAsyncWork: () => parentRef.current?.session.hasPendingAsyncWork() === true,
             getTodoPhases: () => parentRef.current?.session.getTodoPhases()
+          },
+          todoCompat: {
+            getTodoPhases: () => parentRef.current?.session.getTodoPhases(),
+            setTodoPhases: (phases) => parentRef.current?.session.setTodoPhases(phases),
+            persistTodoPhases: (phases) => {
+              sessionManager.appendCustomEntry('user_todo_edit', { phases })
+            }
           }
         }),
         createPlanStepsExtension(extensionHost, {
