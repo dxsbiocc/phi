@@ -12,6 +12,16 @@ export type RemoteProjectReachability =
   | 'permission_failed'
   | 'configuration_failed'
 
+export function isRemoteConnectionUnavailable(phase?: RemoteProjectReachability): boolean {
+  return (
+    phase === 'offline' ||
+    phase === 'authentication_failed' ||
+    phase === 'identity_failed' ||
+    phase === 'permission_failed' ||
+    phase === 'configuration_failed'
+  )
+}
+
 export interface RemoteProjectStartupProgress {
   kind: 'remote-omp-download'
   bytesReceived: number

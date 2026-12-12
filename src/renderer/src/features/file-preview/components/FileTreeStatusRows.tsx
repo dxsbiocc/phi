@@ -24,8 +24,19 @@ export function FileTreeErrorRow({
 }): React.JSX.Element {
   useUiLanguage()
   return (
-    <Box key={`${path}-error`} sx={{ px: 1.5, py: 0.75 }}>
-      <Alert severity="error" variant="outlined">
+    <Box key={`${path}-error`} sx={{ px: 1.5, py: 0.75, minWidth: 0 }}>
+      <Alert
+        severity="error"
+        variant="outlined"
+        sx={{
+          minWidth: 0,
+          '& .MuiAlert-message': {
+            minWidth: 0,
+            overflowWrap: 'anywhere',
+            wordBreak: 'break-word'
+          }
+        }}
+      >
         {message}
       </Alert>
     </Box>

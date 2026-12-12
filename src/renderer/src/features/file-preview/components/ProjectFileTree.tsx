@@ -30,7 +30,8 @@ import {
 } from '../lib/fileTreeReveal'
 import {
   fileNameFromPath,
-  flattenDirectoryRows,
+  flattenRootDirectoryRows,
+  formatFileTreeErrorMessage,
   type DirectoryLoadState,
   type FileTreeRowDescriptor
 } from '../lib/fileTreeRows'
@@ -71,6 +72,7 @@ type ProjectFileTreeProps = {
   onListDirectory: (path: string) => Promise<DirectoryListing>
   initialListing?: DirectoryListing
   genericDirectoryIcons?: boolean
+  remoteConnectionUnavailable?: boolean
   revealPath?: string
   reloadRequest?: { path: string; token: number } | null
   searchPlaceholder?: string
@@ -134,6 +136,7 @@ export function ProjectFileTree({
   onListDirectory,
   initialListing,
   genericDirectoryIcons = false,
+  remoteConnectionUnavailable = false,
   revealPath,
   reloadRequest,
   searchPlaceholder = filePreviewCopy.filterFiles,
@@ -221,7 +224,7 @@ export function ProjectFileTree({
             ...prev,
             [path]: {
               status: 'error',
-              message: error instanceof Error ? error.message : filePreviewCopy.readDirectoryFailed
+              message: formatFileTreeErrorMessage(error)
             }
           }))
         })
@@ -238,15 +241,31 @@ export function ProjectFileTree({
     [directories, loadDirectory]
   )
 
+  const rootStatus = directories[rootPath]?.status
+  const wasRemoteUnavailableRef = useRef(remoteConnectionUnavailable)
   useEffect(() => {
-    const rootState = directories[rootPath]
-    if (rootState && rootState.status !== 'loading') return
+    const wasUnavailable = wasRemoteUnavailableRef.current
+    wasRemoteUnavailableRef.current = remoteConnectionUnavailable
+    if (remoteConnectionUnavailable) return
+    if (wasUnavailable && rootStatus === 'error') {
+      let cancelled = false
+      queueMicrotask(() => {
+        if (cancelled) return
+        setDirectories((prev) => ({ ...prev, [rootPath]: { status: 'loading' } }))
+      })
+      return () => {
+        cancelled = true
+      }
+    }
+    if (rootStatus && rootStatus !== 'loading') return
     loadDirectory(rootPath)
-  }, [directories, loadDirectory, rootPath])
+    return undefined
+  }, [loadDirectory, remoteConnectionUnavailable, rootPath, rootStatus])
 
   useDirectoryReloadEffect(reloadRequest, loadDirectory, setExpandedPaths, setDirectories)
 
   useEffect(() => {
+    if (remoteConnectionUnavailable) return
     let cancelled = false
     queueMicrotask(() => {
       if (cancelled) return
@@ -257,7 +276,7 @@ export function ProjectFileTree({
     return () => {
       cancelled = true
     }
-  }, [ensureDirectoryLoaded, expandedPaths, rootPath])
+  }, [ensureDirectoryLoaded, expandedPaths, remoteConnectionUnavailable, rootPath])
 
   const toggleDirectory = useCallback(
     (path: string): void => {
@@ -311,9 +330,22 @@ export function ProjectFileTree({
   const flatRows = useMemo(
     () =>
       rootExpanded
-        ? flattenDirectoryRows(rootPath, 1, directories, expandedPaths, normalizedQuery)
+        ? flattenRootDirectoryRows(
+            rootPath,
+            directories,
+            expandedPaths,
+            normalizedQuery,
+            remoteConnectionUnavailable
+          )
         : [],
-    [directories, expandedPaths, normalizedQuery, rootExpanded, rootPath]
+    [
+      directories,
+      expandedPaths,
+      normalizedQuery,
+      remoteConnectionUnavailable,
+      rootExpanded,
+      rootPath
+    ]
   )
   const virtualItems = useMemo<FileTreeVirtualRowItem[]>(
     () => flatRows.map((row) => ({ id: row.id, row })),
@@ -696,7 +728,11 @@ export function ProjectFileTree({
             rootDisplayPath={rootDisplayPath}
             isExpanded={rootExpanded}
             isActive={rootActive}
-            isLoading={rootExpanded && (!rootState || rootState.status === 'loading')}
+            isLoading={
+              !remoteConnectionUnavailable &&
+              rootExpanded &&
+              (!rootState || rootState.status === 'loading')
+            }
             localDropTargetPath={onDropLocalPaths ? rootPath : undefined}
             onToggle={() => {
               onSelectDirectory?.(rootPath)

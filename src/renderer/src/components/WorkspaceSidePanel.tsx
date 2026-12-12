@@ -145,6 +145,7 @@ export function WorkspaceFilesPane({
   rootPath,
   activePath,
   treeRevision,
+  remoteConnectionUnavailable = false,
   onOpenFile,
   onSelectDirectory,
   onDropLocalPaths,
@@ -156,6 +157,7 @@ export function WorkspaceFilesPane({
   rootPath?: string | null
   activePath?: string | null
   treeRevision: number
+  remoteConnectionUnavailable?: boolean
   onOpenFile?: (path: string) => void
   onSelectDirectory?: (path: string) => void
   onDropLocalPaths?: (paths: string[], destinationPath: string) => void
@@ -198,6 +200,7 @@ export function WorkspaceFilesPane({
         key={`${rootPath}:${treeRevision}`}
         rootPath={rootPath}
         activePath={activePath ?? rootPath}
+        remoteConnectionUnavailable={remoteConnectionUnavailable}
         onOpenFile={onOpenFile}
         onSelectDirectory={onSelectDirectory}
         onDropLocalPaths={onDropLocalPaths}
