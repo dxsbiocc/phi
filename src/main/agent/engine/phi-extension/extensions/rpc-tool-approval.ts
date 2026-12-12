@@ -36,6 +36,12 @@ export interface RpcToolApprovalOptions {
     parentRun(): Readonly<RpcTaskParentRun> | undefined
     sealParent(run: Readonly<RpcTaskParentRun>, ctx: ExtensionContext): void
   }
+  /** Optional callback fired after a user approval passes post-dialog verification. */
+  onToolApprovalGranted?: (event: {
+    readonly toolCallId: string
+    readonly toolName: string
+    readonly input: Readonly<Record<string, unknown>>
+  }) => void
 }
 const nativeRisky = new Set(['write', 'edit', 'bash', 'powershell'])
 const blocked = { block: true as const, reason: 'Phi main RPC approval is unavailable or denied' }
@@ -155,6 +161,15 @@ export function createRpcToolApprovalExtension(options: RpcToolApprovalOptions):
           options.classifyTool(event.toolName, after.input) !== classification
         )
           return blocked
+        try {
+          options.onToolApprovalGranted?.({
+            toolCallId: event.toolCallId,
+            toolName: event.toolName,
+            input: after.input
+          })
+        } catch {
+          // Best-effort one-shot sandbox override must never turn an approved call into a denial.
+        }
         return undefined
       } catch {
         return blocked

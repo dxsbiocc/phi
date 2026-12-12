@@ -137,7 +137,11 @@ export function createInProcessExtensionHost(
           : undefined
       )
       if (!(isRecord(result) && result.block === true)) {
-        options.onToolApprovalGranted?.(request)
+        try {
+          options.onToolApprovalGranted?.(request)
+        } catch {
+          // Best-effort one-shot sandbox override must never turn an approved call into a failure.
+        }
       }
       return result
     },

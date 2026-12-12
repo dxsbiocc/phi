@@ -278,7 +278,7 @@ async function createSessionBody(input: {
   const readOnlyToolNames = new Set<string>()
   let registeredCustomTools: readonly PlanningCustomToolDescriptor[] = []
   const osSandbox = (() => {
-    if (noTools) return undefined
+    if (noTools || process.env.PHI_OS_SANDBOX === '0') return undefined
     try {
       return createOsSandboxRuntime({ cwd, agentDir })
     } catch {
@@ -296,10 +296,21 @@ async function createSessionBody(input: {
     agentDir,
     osSandboxActive: isOsSandboxFilesystemActive,
     onToolApprovalGranted: (request) => {
+      if (!isOsSandboxEnabled()) return
+      const inputCwd =
+        request.input &&
+        typeof request.input === 'object' &&
+        typeof (request.input as Record<string, unknown>).cwd === 'string'
+          ? ((request.input as Record<string, unknown>).cwd as string)
+          : undefined
       const override = deriveSandboxOverrideFromApproval({
         toolName: request.toolName,
+        cwd,
+        ...(inputCwd ? { inputCwd } : {}),
         outsideProject: request.outsideProject,
-        riskReasons: request.policyCall?.risk?.reasons,
+        riskReasons:
+          request.policyCall?.risk?.reasons ??
+          (request.policyReason ? [request.policyReason] : undefined),
         riskTargetPath: request.policyCall?.risk?.targetPath
       })
       if (override) pendingSandboxOverrides.record(request.toolCallId, override)

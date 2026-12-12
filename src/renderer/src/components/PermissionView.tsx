@@ -1,3 +1,4 @@
+import { describeApprovalSandboxScope } from '../features/chat/lib/approvalSandboxScope'
 import { chatCopy } from '../features/chat/lib/chatCopy'
 import { settingsUi } from '../features/settings/lib/settingsUi'
 import { useUiLanguage } from '../lib/i18n'
@@ -133,6 +134,13 @@ export function PermissionSettingsSection({
   const pendingRiskReasonLabel = pendingApproval?.policyReason
     ? chatCopy.riskReason(pendingApproval.policyReason)
     : undefined
+  const pendingSandboxScope = describeApprovalSandboxScope(pendingApproval)
+  const pendingSandboxScopeHint =
+    pendingSandboxScope === 'bypass'
+      ? chatCopy.sandboxOneShotBypassHint
+      : pendingSandboxScope === 'scoped_write'
+        ? chatCopy.sandboxOneShotScopedWriteHint
+        : undefined
   const pendingDisplaySummary = pendingApproval
     ? [
         pendingRiskReasonLabel,
@@ -264,6 +272,15 @@ export function PermissionSettingsSection({
               title={chatCopy.allowDirectoryInSessionHint(pendingOutsideDirectory)}
             >
               {chatCopy.allowDirectoryInSessionHint(pendingOutsideDirectory)}
+            </Typography>
+          )}
+          {pendingSandboxScopeHint && (
+            <Typography
+              variant="caption"
+              color={pendingSandboxScope === 'bypass' ? 'warning.main' : 'text.secondary'}
+              sx={{ mt: 1, display: 'block' }}
+            >
+              {pendingSandboxScopeHint}
             </Typography>
           )}
         </Paper>

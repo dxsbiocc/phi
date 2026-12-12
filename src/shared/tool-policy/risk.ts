@@ -40,6 +40,21 @@ const VALID_RISK_LEVELS: ReadonlySet<string> = new Set<RiskLevel>([
   'hard_deny'
 ])
 
+/** Risk reasons that are always hard-denied and must never receive a sandbox override. */
+export const HARD_DENY_RISK_REASONS: ReadonlySet<RiskReasonCode> = new Set<RiskReasonCode>([
+  'protected_write',
+  'shared_reference_mutation',
+  'managed_runtime_mutation',
+  'refused_xdev_call'
+])
+
+/**
+ * Risk reasons whose user-approved shell execution requires a one-shot OS sandbox
+ * bypass (for example unmanaged package installs or sudo/protected reads).
+ */
+export const SANDBOX_ONE_SHOT_BYPASS_RISK_REASONS: ReadonlySet<RiskReasonCode> =
+  new Set<RiskReasonCode>(['unmanaged_host_pkg_install', 'privilege_escalation', 'protected_read'])
+
 const VALID_RISK_REASON_CODES: ReadonlySet<string> = new Set<RiskReasonCode>([
   'protected_write',
   'shared_reference_mutation',
