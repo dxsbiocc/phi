@@ -7,6 +7,7 @@ import {
   createPendingSandboxOverrideStore,
   createSpecialistExtensions,
   deriveSandboxOverrideFromApproval,
+  installAtomicWriteToolWrapper,
   installProcessOwnershipToolWrapper,
   type PhiExtensionConfig,
   type PhiExtensionEnvironmentBinding
@@ -599,6 +600,11 @@ export async function createPhiAgentSession(
         : {})
     }
   )
+  installAtomicWriteToolWrapper(result.session, {
+    cwd: sessionCwd,
+    sessionId,
+    ...(deps.agentRunId ? { runId: deps.agentRunId } : {})
+  })
 
   injectNativeToolAbortSignal(
     result.session,

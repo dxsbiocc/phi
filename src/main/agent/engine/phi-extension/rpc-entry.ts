@@ -5,6 +5,10 @@ import { AgentLifecycleManager } from '@oh-my-pi/pi-coding-agent/registry/agent-
 
 import { createProjectToolBoundaryExtension } from './extensions/project-boundary'
 import {
+  installAtomicWriteToolWrapper,
+  type AtomicWriteToolSession
+} from './extensions/atomic-write-guard'
+import {
   installOsSandboxToolWrapper,
   type ProcessOwnershipToolSession
 } from './extensions/process-ownership'
@@ -323,17 +327,23 @@ const rpcExtension: ExtensionFactory = async (pi) => {
       return undefined
     }
   })()
-  if (osSandbox?.available) {
-    pi.on('tool_call', (event, ctx) => {
-      if (event.toolName !== 'bash' && event.toolName !== 'powershell') return undefined
-      const liveSession = resolveLiveSession(ctx) as
-        (LiveRpcSession & Partial<ProcessOwnershipToolSession>) | undefined
-      if (liveSession && typeof liveSession.getToolByName === 'function') {
-        installOsSandboxToolWrapper(liveSession as ProcessOwnershipToolSession, { osSandbox })
-      }
-      return undefined
-    })
-  }
+  const atomicWriteToolNames = new Set(['read', 'write', 'edit', 'multi_edit', 'ast_edit'])
+  pi.on('tool_call', (event, ctx) => {
+    const liveSession = resolveLiveSession(ctx) as
+      (LiveRpcSession & Partial<ProcessOwnershipToolSession & AtomicWriteToolSession>) | undefined
+    if (!liveSession || typeof liveSession.getToolByName !== 'function') return undefined
+    if (osSandbox?.available && (event.toolName === 'bash' || event.toolName === 'powershell')) {
+      installOsSandboxToolWrapper(liveSession as ProcessOwnershipToolSession, { osSandbox })
+    }
+    if (atomicWriteToolNames.has(event.toolName)) {
+      installAtomicWriteToolWrapper(liveSession as AtomicWriteToolSession, {
+        cwd: config.projectRoot,
+        sessionId: config.sessionId,
+        ...(ctx.agent?.id ? { runId: ctx.agent.id } : {})
+      })
+    }
+    return undefined
+  })
   await createProjectToolBoundaryExtension(config.projectRoot)(pi)
   await createRemoteUrlGuardExtension()(pi)
   await createExecutionHarnessExtension({

@@ -15,6 +15,7 @@ import {
   createPlanStepRetryExtension,
   createPlanStepsExtension,
   deriveSandboxOverrideFromApproval,
+  installAtomicWriteToolWrapper,
   installProcessOwnershipToolWrapper,
   resolveEffectiveMainWorkMode,
   resolveMainPromptActiveTools,
@@ -629,6 +630,7 @@ async function createSessionBody(input: {
           consumeSandboxOverride: (toolCallId) => pendingSandboxOverrides.consume(toolCallId)
         }
       )
+      installAtomicWriteToolWrapper(result.session, { cwd: settingsCwd, sessionId })
     }
     const access = dependencies.modelAccess
     syncAutoCompactionPolicyForModel(result.session.settings, result.session.model?.api)
