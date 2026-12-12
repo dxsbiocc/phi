@@ -34,7 +34,7 @@
 | :--- | :--- | :--- |
 | **1. `todo-compat` 如何处理多任务更新** | OMP `TodoTool` schema 只支持单个 `op`（无批量状态迁移原语），无法将一次含 `completed + in_progress` 的 `{ todos: [...] }` 改写为单个 `op`。 | 在 `todo-compat` 中注入 `getTodoPhases` / `setTodoPhases` / `persistTodoPhases`（`in-process` 与 `rpc-entry.ts` 均已具备 live session 访问能力）：将 `{ todos: [...] }` 原子对齐并写入 `session.setTodoPhases` + `persistTodoPhases`，再将本次调用输入改写为 `{ op: 'view' }`。`TodoTool.execute({ op: 'view' })` 会直接返回包含最新 `details.phases` 的成功结果，零侵入 `node_modules` 且同时完成引擎内存、OMP 会话持久化与 Phi 事件流三处同步。 |
 | **2. UI 运行终态的数据来源** | 若仅依赖 `sessionRuntimeState.lastRunOutcome`，冷启动/重载历史会话时内存态为空，重载后状态会退化。 | 在 `chatTranscriptProjection.ts` 中由纯函数 `resolveTodoRunState(messages, isGenerating)` 派生：运行中固定为 `'running'`；非运行态倒序读取最新 `RunLifecycleItem`（`completed` / `failed` / `interrupted`，孤立 `started` 视为 `interrupted`），旧无生命周期事件的会话回退检查末轮是否存在未恢复 `error`。同时保证实时流、切 Tab、重启回放 100% 一致，且天然被 `projectChatTranscript` 的 `activeRun` 变化与结构变更路径正确失效。 |
-| **3. Harness 防提前结束的触发边界** | 若只要 `getTodoPhases()` 有未完成项就在每次 `onSessionStop` 强制续跑，用户在后续发无关纯问答（如“把结论翻译成中文”）时会触发多余续跑。 | 精确收窄触发条件：仅当 `todoTouchedInRun === true`（并补齐 `onToolEnd` 对 `todo` 的记录以覆盖 Cursor `todoSync`）**或** `(存在 in_progress 项 && toolCallsInRun > 0)`（覆盖“失败后发 `继续` 并执行了实质工具调用”的场景）时才检查未完成 todo；纯对话追问（0 工具调用）绝不误触发。 |
+| **3. Harness 防提前结束的触发边界** | 若只要 `getTodoPhases()` 有未完成项就在每次 `onSessionStop` 强制续跑，用户在后续发无关纯问答（如“把结论翻译成中文”）时会触发多余续跑。 | 触发条件收敛为单一事实源：仅当 `todoTouchedInRun === true`（并补齐 `onToolEnd` 对 `todo` 的记录以覆盖 Cursor `todoSync`）时才检查未完成 todo。上一轮遗留的 `pending` / `in_progress` 一律不触发续跑——待办是会话级状态、续跑决策是轮次级，用“调过工具”或“后台唤醒”充当归属代理会让陈旧待办劫持后续轮次；遗留状态由模块 A 在 UI 上静态呈现。 |
 | **4. 事实源收敛（奥卡姆剃刀）** | 额外发明一条新的 `todo_state_updated` 平行 IPC 通道会增加维护面，且无法修复 Cursor 未镜像本身（此时引擎 `getTodoPhases()` 也未更新）。 | 不引入冗余事件类型：本地 `TodoTool`、修订后的 `todo-compat`（`op: 'view'`）和 Cursor 已镜像 `todoSync` 全部通过权威 `details.phases` 落盘；Cursor 未镜像场景通过增强 `extractTodoSnapshotFromArgs`（`id` 优先 + 规范化 `content` 二级匹配）补齐，并明确保留 `todos: []`（`read_todos`）不覆盖现有列表的不变量。 |
 | **5. 时间线卡片信息密度** | `ToolCallCard` 对 `argsPreview === ''` 的 `todo` 调用回退显示 `item.toolName`，导致界面出现重复的 `todo todo`。 | 为 `todo` 工具卡片提供专用摘要：优先展示快照进度（如 `4/5 · 已完成` / `1/4 · 进行中`），无快照时回退 `op` 名称，消除 `todo todo`。 |
 
@@ -151,10 +151,10 @@
 - **文件**：`src/main/agent/engine/phi-extension/extensions/execution-harness.ts`
 - **修改点**：
   1. 在 `onToolEnd(event)` 中，若 `event.toolName === 'todo'` 且 `!event.isError`，将 `this.todoTouchedInRun = true`（补齐 Cursor `todoSync` 不发 `tool_execution_start` 的漏记）；
-  2. 在 `resolveIncompleteTodos(ctx)` 中改进触发判断：
-     - 若存在 `this.getTodoPhases`，先读取权威 `phases = this.getTodoPhases(ctx)`；
-     - 仅当 `this.todoTouchedInRun` **或** `(phases 中存在 status === 'in_progress' 的任务 && this.toolCallsInRun > 0)` 时，返回未完成任务列表；
-     - 纯对话追问（`toolCallsInRun === 0` 且本轮未触碰 `todo`）继续返回 `[]`，避免对普通问答造成多余续跑。
+  2. 在 `resolveIncompleteTodos(ctx)` 中以“本轮是否触碰过 todo”为唯一触发条件：
+     - `todoTouchedInRun === false` 时直接返回 `[]`，不读取权威 `phases`；
+     - `todoTouchedInRun === true` 且存在 `this.getTodoPhases` 时，返回 `extractIncompleteTodosFromToolResult({ phases: this.getTodoPhases(ctx) })`，否则回退到本轮跟踪的 `this.incompleteTodos`；
+     - 上一轮遗留的未完成项（失败/中断后重试、后台唤醒轮、纯对话追问）一律不触发续跑，遗留状态由模块 A 静态呈现。
 
 ---
 
@@ -186,7 +186,8 @@
 10. **时间线卡片摘要**：`ToolCallCard` 渲染 `todo` 调用时不再出现 `todo todo`，正确展示进度摘要。
 11. **`execution-harness` Cursor 与续跑覆盖**：
     - 仅收到 `tool_execution_end(toolName: 'todo')`（无 `tool_execution_start`）时，`onSessionStop` 能正确识别未完成 todo；
-    - 新 run 含工具调用且 `getTodoPhases()` 有 `in_progress` 项时，`onSessionStop` 能触发收尾提醒；
+    - 新 run 含工具调用但未触碰 `todo`，且 `getTodoPhases()` 仍有遗留 `pending` / `in_progress` 项时，`onSessionStop` **不**触发续跑；
+    - 后台唤醒轮（`<phi_agent_run_finished>`，0 工具调用）未触碰 `todo` 时，`onSessionStop` **不**触发续跑；
     - 新 run 无工具调用且未触碰 `todo`（纯对话追问）时，`onSessionStop` **不**误触发续跑。
 12. **无障碍与减少动效**：所有状态图标具备正确的 `aria-label`，且 `prefers-reduced-motion` 下无异常动画。
 

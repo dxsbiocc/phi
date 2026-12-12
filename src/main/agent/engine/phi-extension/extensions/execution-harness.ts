@@ -308,6 +308,13 @@ class HarnessTracker {
       rawResult && typeof rawResult === 'object'
         ? (rawResult as { content?: unknown; details?: unknown })
         : undefined
+    if (event.toolName === 'todo' && event.isError !== true) {
+      this.todoTouchedInRun = true
+      const incomplete = extractIncompleteTodosFromToolResult(record?.details)
+      if (incomplete !== undefined) {
+        this.incompleteTodos = incomplete
+      }
+    }
     this.inspectOutcomeForUserDenial({
       isError: event.isError === true,
       content:

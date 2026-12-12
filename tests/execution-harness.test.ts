@@ -2413,3 +2413,191 @@ test('hidden session_stop continuations, background wakeups, technical env error
     'wait-tool state must survive length-truncation hidden continuation and stop cleanly once closing text finishes'
   )
 })
+
+test('execution harness detects Cursor todoSync on tool_execution_end and never continues on todos the run never touched', async () => {
+  let canonicalTodoPhases: unknown = [
+    {
+      name: 'Tasks',
+      tasks: [
+        { content: 'Compute enrichment', status: 'completed' },
+        { content: 'Independent ScientificAudit', status: 'in_progress' }
+      ]
+    }
+  ]
+  const handlers = new Map<string, AnyHandler>()
+  createExecutionHarnessExtension({
+    getTodoPhases: () => canonicalTodoPhases
+  })({
+    on: (name: string, handler: AnyHandler) => handlers.set(name, handler),
+    getActiveTools: () => ['bash', 'read', 'todo']
+  } as never)
+  const ctx = { agent: { kind: 'main' as const } }
+  const stopMsg = {
+    role: 'assistant',
+    stopReason: 'stop',
+    content: [{ type: 'text', text: 'Done.' }]
+  }
+
+  // 1. Cursor native todoSync emits tool_execution_end for todo without tool_execution_start
+  await handlers.get('before_agent_start')?.({ prompt: 'Run analysis', systemPrompt: [] }, ctx)
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('tool_execution_end')?.(
+    {
+      toolCallId: 'cursor-sync-1',
+      toolName: 'todo',
+      result: {
+        content: [{ type: 'text', text: '1/2 tasks completed' }],
+        details: { phases: canonicalTodoPhases }
+      },
+      isError: false
+    },
+    ctx
+  )
+  await handlers.get('turn_end')?.({}, ctx)
+  const syncStop = (await handlers.get('session_stop')?.(
+    {
+      messages: [stopMsg],
+      last_assistant_message: stopMsg,
+      stop_hook_active: false,
+      signal: new AbortController().signal
+    },
+    ctx
+  )) as { continue?: boolean; additionalContext?: string } | undefined
+  assert.equal(
+    syncStop?.continue,
+    true,
+    'Cursor todoSync via tool_execution_end must arm todo check'
+  )
+
+  // 2. Retry ("继续") after failed run: before_agent_start resets todoTouchedInRun, model runs bash/read tools and stops while a stale in_progress todo from the previous run remains
+  await handlers.get('before_agent_start')?.({ prompt: '继续', systemPrompt: [] }, ctx)
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('tool_execution_start')?.(
+    { toolCallId: 'bash-retry-1', toolName: 'bash', args: { command: 'python audit.py' } },
+    ctx
+  )
+  await handlers.get('turn_end')?.({}, ctx)
+  const retryStop = (await handlers.get('session_stop')?.(
+    {
+      messages: [stopMsg],
+      last_assistant_message: stopMsg,
+      stop_hook_active: false,
+      signal: new AbortController().signal
+    },
+    ctx
+  )) as { continue?: boolean; additionalContext?: string } | undefined
+  assert.equal(
+    retryStop,
+    undefined,
+    'a retry run that never touched todo must not be forced to close a stale in_progress todo'
+  )
+
+  // 3. Conversational follow-up with 0 tool calls must NOT be hijacked by leftover in_progress todo
+  await handlers.get('before_agent_start')?.(
+    { prompt: '解释一下上面的结果', systemPrompt: [] },
+    ctx
+  )
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('turn_end')?.({}, ctx)
+  assert.equal(
+    await handlers.get('session_stop')?.(
+      {
+        messages: [stopMsg],
+        last_assistant_message: stopMsg,
+        stop_hook_active: false,
+        signal: new AbortController().signal
+      },
+      ctx
+    ),
+    undefined,
+    '0-tool conversational follow-up must not be hijacked by leftover in_progress todo'
+  )
+
+  // 3b. Same for a stale `pending` (not just `in_progress`) todo
+  canonicalTodoPhases = [
+    {
+      name: 'Tasks',
+      tasks: [
+        { content: 'Compute enrichment', status: 'completed' },
+        { content: 'Independent ScientificAudit', status: 'pending' }
+      ]
+    }
+  ]
+  await handlers.get('before_agent_start')?.({ prompt: '继续完成复核', systemPrompt: [] }, ctx)
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('tool_execution_start')?.(
+    { toolCallId: 'bash-retry-pending', toolName: 'bash', args: { command: 'python check.py' } },
+    ctx
+  )
+  await handlers.get('turn_end')?.({}, ctx)
+  const retryPendingStop = (await handlers.get('session_stop')?.(
+    {
+      messages: [stopMsg],
+      last_assistant_message: stopMsg,
+      stop_hook_active: false,
+      signal: new AbortController().signal
+    },
+    ctx
+  )) as { continue?: boolean; additionalContext?: string } | undefined
+  assert.equal(
+    retryPendingStop,
+    undefined,
+    'a retry run that never touched todo must not be forced to close a stale pending todo'
+  )
+
+  // 3c. Background subagent wakeup (<phi_agent_run_finished>) with 0 tool calls must not be forced to close a stale todo either
+  await handlers.get('before_agent_start')?.({ prompt: '新会话重载前状态', systemPrompt: [] }, ctx)
+  await handlers.get('before_agent_start')?.(
+    {
+      prompt: '<phi_agent_run_finished>\nScientificAudit finished.\n</phi_agent_run_finished>',
+      systemPrompt: []
+    },
+    ctx
+  )
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('turn_end')?.({}, ctx)
+  const wakeupPendingStop = (await handlers.get('session_stop')?.(
+    {
+      messages: [stopMsg],
+      last_assistant_message: stopMsg,
+      stop_hook_active: false,
+      signal: new AbortController().signal
+    },
+    ctx
+  )) as { continue?: boolean; additionalContext?: string } | undefined
+  assert.equal(
+    wakeupPendingStop,
+    undefined,
+    'a background wakeup that never touched todo must not be forced to close a stale todo'
+  )
+
+  // 4. Once all tasks are settled, retry run with tool calls stops cleanly
+  canonicalTodoPhases = [
+    {
+      name: 'Tasks',
+      tasks: [
+        { content: 'Compute enrichment', status: 'completed' },
+        { content: 'Independent ScientificAudit', status: 'completed' }
+      ]
+    }
+  ]
+  await handlers.get('before_agent_start')?.({ prompt: '继续', systemPrompt: [] }, ctx)
+  await handlers.get('turn_start')?.({}, ctx)
+  await handlers.get('tool_execution_start')?.(
+    { toolCallId: 'bash-retry-2', toolName: 'bash', args: { command: 'ls' } },
+    ctx
+  )
+  await handlers.get('turn_end')?.({}, ctx)
+  assert.equal(
+    await handlers.get('session_stop')?.(
+      {
+        messages: [stopMsg],
+        last_assistant_message: stopMsg,
+        stop_hook_active: false,
+        signal: new AbortController().signal
+      },
+      ctx
+    ),
+    undefined
+  )
+})
