@@ -1,6 +1,6 @@
 import { chatCopy } from '../features/chat/lib/chatCopy'
 import type { ChatItem } from '../types'
-import type { TodoPhaseSnapshot, TodoSnapshot, TodoTaskSnapshot } from './todoTypes'
+import type { TodoPhaseSnapshot, TodoRunState, TodoSnapshot, TodoTaskSnapshot } from './todoTypes'
 
 const TODO_TASK_STATUSES = new Set<TodoTaskSnapshot['status']>([
   'pending',
@@ -211,6 +211,37 @@ export function latestTodoSnapshot(items: readonly ChatItem[]): TodoSnapshot | u
   return undefined
 }
 
+/**
+ * Derives the run execution lifecycle from live generation state + persisted
+ * transcript lifecycle markers so live runs, tab switches, and cold session
+ * reloads render the exact same settled/failed/interrupted todo presentation.
+ */
+export function resolveTodoRunState(
+  items: readonly ChatItem[],
+  isGenerating: boolean
+): TodoRunState {
+  if (isGenerating) return 'running'
+  let latestRunEvent: 'started' | 'completed' | 'failed' | 'interrupted' | undefined
+  let hasRunErrorInLatestTurn = false
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const item = items[index]
+    if (item.role === 'user') break
+    if (item.role === 'run' && latestRunEvent === undefined) {
+      latestRunEvent = item.event
+      continue
+    }
+    if (item.role === 'error' && !item.approval) {
+      hasRunErrorInLatestTurn = true
+    }
+  }
+  if (latestRunEvent === 'completed') return 'completed'
+  if (latestRunEvent === 'failed') return 'failed'
+  if (latestRunEvent === 'interrupted' || latestRunEvent === 'started') {
+    return hasRunErrorInLatestTurn ? 'failed' : 'interrupted'
+  }
+  return hasRunErrorInLatestTurn ? 'failed' : 'completed'
+}
+
 const CLOSED_TODO_STATUSES = new Set<TodoTaskSnapshot['status']>(['completed', 'abandoned'])
 
 /** A settled task: done or deliberately dropped. Neither needs attention any more. */
@@ -264,11 +295,17 @@ const TODO_STATUS_LABELS: Record<TodoTaskSnapshot['status'], string> = {
   }
 }
 
-export function todoPillLabel(progress: TodoProgress): string {
+export function todoPillLabel(progress: TodoProgress, runState: TodoRunState = 'running'): string {
   const base = `${progress.completed}/${progress.total}`
   if (progress.total === 0) return base
   if (progress.completed === progress.total) {
     return `${base} · ${todoStatusLabel('completed')}`
+  }
+  if (runState === 'failed') return `${base} · ${chatCopy.failed}`
+  if (runState === 'interrupted') return `${base} · ${chatCopy.interrupted}`
+  if (runState === 'completed') {
+    if (!progress.currentTask) return `${base} · ${todoStatusLabel('blocked')}`
+    return `${base} · ${chatCopy.incomplete}`
   }
   const status = progress.currentTask?.status ?? 'blocked'
   return `${base} · ${todoStatusLabel(status)}`

@@ -5,6 +5,12 @@
  */
 export type TodoTaskStatus = 'pending' | 'in_progress' | 'completed' | 'abandoned' | 'blocked'
 
+/**
+ * Execution lifecycle of the owning chat run, kept orthogonal to each task's
+ * declared plan status so non-running sessions never render active spinners.
+ */
+export type TodoRunState = 'running' | 'completed' | 'failed' | 'interrupted'
+
 export interface TodoTaskSnapshot {
   content: string
   status: TodoTaskStatus

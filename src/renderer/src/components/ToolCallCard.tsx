@@ -8,6 +8,7 @@ import { PhiIcons } from '../icons'
 import type { NotebookCellJumpTarget, ToolCallItem } from '../types'
 import { toolActionKind } from '../lib/toolActions'
 import { webToolSummary } from '../features/chat/lib/webToolSummary'
+import { todoPillLabel, todoProgress } from '../lib/todoPanel'
 import { diffStat } from '../lib/toolOutput'
 import { ToolActionIcon } from './ToolActionIcon'
 import { notebookHeadline, notebookJumpTarget } from './tool-call/notebookToolSummaryModel'
@@ -24,9 +25,32 @@ export { ToolCallDetail } from './tool-call/ToolCallDetail'
 
 const ChevronRightIcon = PhiIcons.action.back
 
+function todoToolHeadline(item: ToolCallItem): string | null {
+  if (item.toolName !== 'todo') return null
+  if (item.todo) {
+    const progress = todoProgress(item.todo)
+    if (progress.total > 0) {
+      return progress.completed === progress.total
+        ? todoPillLabel(progress)
+        : `${progress.completed}/${progress.total}`
+    }
+  }
+  if (item.argsJson) {
+    try {
+      const parsed = JSON.parse(item.argsJson) as Record<string, unknown>
+      if (typeof parsed.op === 'string' && parsed.op.trim()) return parsed.op.trim()
+      if (Array.isArray(parsed.todos)) return `${parsed.todos.length} todos`
+    } catch {
+      // Ignore malformed JSON preview and fall back below.
+    }
+  }
+  return item.argsPreview || null
+}
+
 function foldedToolHeadline(item: ToolCallItem, action: ReturnType<typeof toolActionKind>): string {
   const notebook = notebookHeadline(item)
   if (notebook) return notebook
+  if (item.toolName === 'todo') return todoToolHeadline(item) ?? ''
   if (action === 'python') return chatCopy.executePythonCode
   if (action === 'command') return chatCopy.executeCommand
   return item.argsPreview || item.toolName
@@ -134,19 +158,21 @@ function ToolCallCard({
           </Typography>
         ) : null}
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flex: 1, minWidth: 0 }}>
-          <Typography
-            component="span"
-            variant="body2"
-            noWrap
-            title={headline}
-            sx={{
-              fontFamily: showToolName ? 'var(--font-mono)' : 'inherit',
-              flex: '0 1 auto',
-              minWidth: 0
-            }}
-          >
-            {headline}
-          </Typography>
+          {headline ? (
+            <Typography
+              component="span"
+              variant="body2"
+              noWrap
+              title={headline}
+              sx={{
+                fontFamily: showToolName ? 'var(--font-mono)' : 'inherit',
+                flex: '0 1 auto',
+                minWidth: 0
+              }}
+            >
+              {headline}
+            </Typography>
+          ) : null}
           <ChevronRightIcon
             className="phi-nested-fold-chevron"
             aria-hidden

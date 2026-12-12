@@ -175,6 +175,7 @@ export const chatEnglish = {
   readWebpageValueValue: (value0: string | number, value1: string | number) =>
     `Read webpage: ${value0}${value1}`,
   completed: 'Completed',
+  incomplete: 'Incomplete',
   inProgress: 'In progress',
   pending: 'Pending',
   failed: 'Failed',

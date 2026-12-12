@@ -213,6 +213,7 @@ const ChatMessageList = memo(function ChatMessageList({
   const {
     runningAgents,
     todoSnapshot,
+    todoRunState,
     virtualItems,
     userMessageStates,
     assistantForkAnchors,
@@ -916,6 +917,7 @@ const ChatMessageList = memo(function ChatMessageList({
         <ChatStatusDock
           runs={runningAgents}
           todoSnapshot={todoSnapshot}
+          todoRunState={todoRunState}
           onOpenSession={openAgentSession}
         />
       ) : null}

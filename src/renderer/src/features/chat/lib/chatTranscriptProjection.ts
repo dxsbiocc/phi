@@ -13,7 +13,7 @@ import {
   groupMessages,
   type RenderGroup
 } from '../../../lib/chatRenderGroups'
-import { latestTodoSnapshot } from '../../../lib/todoPanel'
+import { latestTodoSnapshot, resolveTodoRunState } from '../../../lib/todoPanel'
 import type { ChatVirtualItem } from '../../../lib/chatVirtualization'
 import { promptHistoryFromMessages } from '../../../lib/promptHistory'
 import { planReviewShownInTranscript } from '../../plan/lib/planReview'
@@ -75,6 +75,7 @@ export interface ChatTranscriptProjection {
   assistantForkAnchors: ReturnType<typeof forkUserMessageIdByAssistant>
   runningAgents: ReturnType<typeof runningAgentRuns>
   todoSnapshot: ReturnType<typeof latestTodoSnapshot>
+  todoRunState: ReturnType<typeof resolveTodoRunState>
 }
 
 function sameGroupKeys(previous: readonly RenderGroup[], next: readonly RenderGroup[]): boolean {
@@ -141,7 +142,8 @@ function projectFullTranscript(
       forkUserMessageIdByAssistant(transcript)
     ),
     runningAgents: visibleRunningAgents(messages, options.lostAgentRuns),
-    todoSnapshot: latestTodoSnapshot(messages)
+    todoSnapshot: latestTodoSnapshot(messages),
+    todoRunState: resolveTodoRunState(messages, options.activeRun)
   }
 }
 

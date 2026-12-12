@@ -4,7 +4,8 @@ import test from 'node:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createTheme, ThemeProvider } from '@mui/material'
-import { TodoListContent } from '../src/renderer/src/components/chat/TodoStepPanel'
+import { TodoListContent, TodoPillContent } from '../src/renderer/src/components/chat/TodoStepPanel'
+import ToolCallCard from '../src/renderer/src/components/ToolCallCard'
 import {
   createTodoCompatExtension,
   rewriteTodoInput
@@ -24,6 +25,7 @@ import {
   isClosedTodoTask,
   latestTodoSnapshot,
   nextActionableTodoTask,
+  resolveTodoRunState,
   todoPillLabel,
   todoProgress,
   todoStatusLabel
@@ -924,4 +926,260 @@ test('TodoListContent omits hover tooltips on normal statuses and keeps blocker 
   } finally {
     setUiLanguage('zh-CN')
   }
+})
+
+test('resolveTodoRunState classifies running, failed, interrupted, and completed turns accurately', () => {
+  const userMsg = (id: string): ChatItem => ({ id, role: 'user', content: '继续' })
+  const errorMsg = (id: string): ChatItem => ({
+    id,
+    role: 'error',
+    content: 'Request failed: Cursor stream ended before turnEnded'
+  })
+  const assistantMsg = (id: string): ChatItem => ({
+    id,
+    role: 'assistant',
+    content: 'Analysis completed.'
+  })
+
+  // Active generation always returns running even if previous turn had an error
+  assert.equal(resolveTodoRunState([userMsg('u1'), errorMsg('e1'), userMsg('u2')], true), 'running')
+
+  // Failed tail in latest turn
+  assert.equal(resolveTodoRunState([userMsg('u1'), errorMsg('e1')], false), 'failed')
+
+  // Interrupted run marker and orphaned started run marker in latest turn
+  assert.equal(
+    resolveTodoRunState([userMsg('u1'), { id: 'run-1', role: 'run', event: 'interrupted' }], false),
+    'interrupted'
+  )
+  assert.equal(
+    resolveTodoRunState([userMsg('u1'), { id: 'run-2', role: 'run', event: 'started' }], false),
+    'interrupted'
+  )
+  assert.equal(
+    resolveTodoRunState([userMsg('u1'), { id: 'run-3', role: 'run', event: 'failed' }], false),
+    'failed'
+  )
+
+  // Earlier turn failed, latest turn completed with assistant reply
+  assert.equal(
+    resolveTodoRunState([userMsg('u1'), errorMsg('e1'), userMsg('u2'), assistantMsg('a2')], false),
+    'completed'
+  )
+
+  // Clean completed turn
+  assert.equal(resolveTodoRunState([userMsg('u1'), assistantMsg('a1')], false), 'completed')
+})
+
+test('todoPillLabel and TodoPillContent/TodoListContent enforce 2D presentation matrix without spinning on terminal states', () => {
+  const incompleteSnapshot: TodoSnapshot = {
+    phases: [
+      {
+        name: 'Tasks',
+        tasks: [
+          { content: 'Step 1', status: 'completed' },
+          { content: 'Step 2', status: 'in_progress' },
+          { content: 'Step 3', status: 'pending' }
+        ]
+      }
+    ]
+  }
+  const completeSnapshot: TodoSnapshot = {
+    phases: [
+      {
+        name: 'Tasks',
+        tasks: [
+          { content: 'Step 1', status: 'completed' },
+          { content: 'Step 2', status: 'completed' }
+        ]
+      }
+    ]
+  }
+  const incProgress = todoProgress(incompleteSnapshot)
+  const doneProgress = todoProgress(completeSnapshot)
+  const theme = createTheme()
+
+  setUiLanguage('en')
+  try {
+    assert.equal(todoPillLabel(incProgress, 'running'), '1/3 · In progress')
+    assert.equal(todoPillLabel(incProgress, 'failed'), '1/3 · Failed')
+    assert.equal(todoPillLabel(incProgress, 'interrupted'), '1/3 · Interrupted')
+    assert.equal(todoPillLabel(incProgress, 'completed'), '1/3 · Incomplete')
+    assert.equal(todoPillLabel(doneProgress, 'failed'), '2/2 · Completed')
+    assert.equal(todoPillLabel(doneProgress, 'completed'), '2/2 · Completed')
+
+    // Running + in_progress: should spin
+    const runningPill = renderToStaticMarkup(
+      createElement(
+        ThemeProvider,
+        { theme },
+        createElement(TodoPillContent, { progress: incProgress, runState: 'running' })
+      )
+    )
+    assert.match(runningPill, /animation:\s*phi-todo-spin/)
+
+    // Failed / interrupted / completed + incomplete: MUST NOT spin
+    for (const runState of ['failed', 'interrupted', 'completed'] as const) {
+      const pillMarkup = renderToStaticMarkup(
+        createElement(
+          ThemeProvider,
+          { theme },
+          createElement(TodoPillContent, { progress: incProgress, runState })
+        )
+      )
+      const listMarkup = renderToStaticMarkup(
+        createElement(
+          ThemeProvider,
+          { theme },
+          createElement(TodoListContent, { snapshot: incompleteSnapshot, runState })
+        )
+      )
+      assert.doesNotMatch(
+        pillMarkup,
+        /animation:\s*phi-todo-spin/,
+        `pill must not spin when runState=${runState}`
+      )
+      assert.doesNotMatch(
+        listMarkup,
+        /animation:\s*phi-todo-spin/,
+        `list must not spin when runState=${runState}`
+      )
+    }
+  } finally {
+    setUiLanguage('zh-CN')
+  }
+
+  assert.equal(todoPillLabel(incProgress, 'failed'), '1/3 · 失败')
+  assert.equal(todoPillLabel(incProgress, 'interrupted'), '1/3 · 已中断')
+  assert.equal(todoPillLabel(incProgress, 'completed'), '1/3 · 未完成')
+})
+
+test('ToolCallCard renders progress summary or op for todo calls instead of repeating todo todo', () => {
+  setUiLanguage('en')
+  try {
+    const theme = createTheme()
+    const markup = renderToStaticMarkup(
+      createElement(
+        ThemeProvider,
+        { theme },
+        createElement(ToolCallCard, {
+          item: {
+            id: 'todo-card-1',
+            role: 'tool',
+            toolName: 'todo',
+            argsPreview: '',
+            argsJson: '',
+            output: '',
+            status: 'done',
+            todo: snapshotB
+          }
+        })
+      )
+    )
+    assert.match(markup, /1\/2/)
+    assert.doesNotMatch(markup, />todo<\/span>.*>todo</)
+  } finally {
+    setUiLanguage('zh-CN')
+  }
+})
+
+test('ToolCallCard does not repeat todo todo when argsJson and argsPreview are empty', () => {
+  setUiLanguage('en')
+  try {
+    const theme = createTheme()
+    const emptyArgsMarkup = renderToStaticMarkup(
+      createElement(
+        ThemeProvider,
+        { theme },
+        createElement(ToolCallCard, {
+          item: {
+            id: 'todo-card-empty',
+            role: 'tool',
+            toolName: 'todo',
+            argsPreview: '',
+            argsJson: '{}',
+            output: '',
+            status: 'running'
+          }
+        })
+      )
+    )
+    assert.match(emptyArgsMarkup, />todo<\/span>/)
+    assert.doesNotMatch(emptyArgsMarkup, />todo<\/span>.*>todo</)
+  } finally {
+    setUiLanguage('zh-CN')
+  }
+})
+
+test('resolveTodoRunState treats run_interrupted with error cards as failed', () => {
+  const interruptedWithError: ChatItem[] = [
+    { id: 'u1', role: 'user', content: 'run' },
+    { id: 'r1', role: 'run', event: 'interrupted', createdAt: '2026-01-01T00:00:00Z' },
+    { id: 'e1', role: 'error', content: 'Request failed: Cursor stream ended before turnEnded' }
+  ]
+  assert.equal(resolveTodoRunState(interruptedWithError, false), 'failed')
+
+  const cleanUserStop: ChatItem[] = [
+    { id: 'u1', role: 'user', content: 'run' },
+    { id: 'r1', role: 'run', event: 'interrupted', createdAt: '2026-01-01T00:00:00Z' }
+  ]
+  assert.equal(resolveTodoRunState(cleanUserStop, false), 'interrupted')
+})
+
+test('todoPillLabel and TodoListContent handle completed+blocked cleanly without inline style tag', () => {
+  setUiLanguage('en')
+  try {
+    const blockedOnlySnapshot: TodoSnapshot = {
+      phases: [
+        {
+          name: 'Tasks',
+          tasks: [
+            { content: 'Done task', status: 'completed' },
+            { content: 'Waiting on credentials', status: 'blocked', blocker: 'API key missing' }
+          ]
+        }
+      ]
+    }
+    const progress = todoProgress(blockedOnlySnapshot)
+    assert.equal(todoPillLabel(progress, 'completed'), '1/2 · Blocked')
+
+    const theme = createTheme()
+    const listMarkup = renderToStaticMarkup(
+      createElement(
+        ThemeProvider,
+        { theme },
+        createElement(TodoListContent, { snapshot: blockedOnlySnapshot, runState: 'completed' })
+      )
+    )
+    assert.doesNotMatch(listMarkup, /<style>/)
+  } finally {
+    setUiLanguage('zh-CN')
+  }
+})
+
+test('resolveTodoRunState detects errors preceding run_interrupted and ignores approval-denied notices', () => {
+  const errorBeforeInterrupted: ChatItem[] = [
+    { id: 'u1', role: 'user', content: 'run' },
+    { id: 'r0', role: 'run', event: 'started', createdAt: '2026-01-01T00:00:00Z' },
+    { id: 'e1', role: 'error', content: 'Request failed: Cursor stream ended before turnEnded' },
+    { id: 'r1', role: 'run', event: 'interrupted', createdAt: '2026-01-01T00:01:00Z' }
+  ]
+  assert.equal(resolveTodoRunState(errorBeforeInterrupted, false), 'failed')
+
+  const approvalDeniedThenInterrupted: ChatItem[] = [
+    { id: 'u1', role: 'user', content: 'run' },
+    {
+      id: 'e-approval',
+      role: 'error',
+      content: 'Approval denied',
+      approval: {
+        approvalId: 'a1',
+        status: 'denied',
+        toolName: 'bash',
+        summary: 'Approval denied'
+      }
+    },
+    { id: 'r1', role: 'run', event: 'interrupted', createdAt: '2026-01-01T00:01:00Z' }
+  ]
+  assert.equal(resolveTodoRunState(approvalDeniedThenInterrupted, false), 'interrupted')
 })
