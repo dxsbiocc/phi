@@ -1,9 +1,18 @@
 import { navigationCopy } from '../lib/navigationCopy'
 import { useUiLanguage } from '../lib/i18n'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type Dispatch,
+  type SetStateAction
+} from 'react'
 import { Box, Button, List, Stack } from '@mui/material'
 import { PhiIcons } from '../icons'
-import { resolveProjectExpandedIds } from '../lib/projectSidebar'
+import { resolveProjectExpandedIds, type ProjectExpansionOverrides } from '../lib/projectSidebar'
+import type { ProjectSidebarScrollTarget } from '../lib/app-shell/useWorkspaceSidebar'
 import { ProjectRow } from './session-sidebar/ProjectRow'
 import { SessionDeleteDialogs } from './session-sidebar/SessionDeleteDialogs'
 import { SessionRow } from './session-sidebar/SessionRow'
@@ -44,6 +53,10 @@ type SessionSidebarProps = {
   activeProjectId?: string | null
   projects: Project[]
   projectSessionRefreshKey: number
+  projectExpansionOverrides?: ProjectExpansionOverrides
+  onChangeProjectExpansionOverrides?: Dispatch<SetStateAction<ProjectExpansionOverrides>>
+  scrollToProjectTarget?: ProjectSidebarScrollTarget | null
+  onProjectScrolled?: (nonce: number) => void
   onNewChat: () => void
   onNewProject: () => void
   onSelectSession: (path: string) => void
@@ -77,6 +90,10 @@ function SessionSidebar({
   activeProjectId = null,
   projects,
   projectSessionRefreshKey,
+  projectExpansionOverrides: controlledProjectExpansionOverrides,
+  onChangeProjectExpansionOverrides,
+  scrollToProjectTarget = null,
+  onProjectScrolled,
   onNewChat,
   onNewProject,
   onSelectSession,
@@ -101,9 +118,13 @@ function SessionSidebar({
       }),
     [cancelTrustedOverlay, requestTrustedOverlay]
   )
-  const [projectExpansionOverrides, setProjectExpansionOverrides] = useState<
-    Record<string, boolean | undefined>
-  >({})
+  const [uncontrolledProjectExpansionOverrides, setUncontrolledProjectExpansionOverrides] =
+    useState<ProjectExpansionOverrides>({})
+  const projectExpansionOverrides =
+    controlledProjectExpansionOverrides ?? uncontrolledProjectExpansionOverrides
+  const setProjectExpansionOverrides =
+    onChangeProjectExpansionOverrides ?? setUncontrolledProjectExpansionOverrides
+  const listRef = useRef<HTMLUListElement | null>(null)
   const expandedProjectIds = resolveProjectExpandedIds(
     projectExpansionOverrides,
     mode,
@@ -147,6 +168,24 @@ function SessionSidebar({
 
   useEffect(() => () => trustedDialogs.dispose(), [trustedDialogs])
 
+  useEffect(() => {
+    if (mode !== 'projects' || !scrollToProjectTarget) return
+    const listElement = listRef.current
+    if (!listElement) return
+    if (!projects.some((project) => project.id === scrollToProjectTarget.projectId)) return
+    if (projects[0]?.id === scrollToProjectTarget.projectId) {
+      listElement.scrollTop = 0
+    } else {
+      const targetRow = Array.from(
+        listElement.querySelectorAll<HTMLElement>('[data-phi-project-id]')
+      ).find((element) => element.dataset.phiProjectId === scrollToProjectTarget.projectId)
+      targetRow?.scrollIntoView({ block: 'nearest' })
+    }
+    if (!compactHoverPreview) {
+      onProjectScrolled?.(scrollToProjectTarget.nonce)
+    }
+  }, [compactHoverPreview, mode, onProjectScrolled, projects, scrollToProjectTarget])
+
   const toggleProjectExpanded = (id: string): void => {
     const isExpanded = expandedProjectIds.has(id)
     setProjectExpansionOverrides((prev) => ({ ...prev, [id]: !isExpanded }))
@@ -159,14 +198,14 @@ function SessionSidebar({
       }
       trustedDialogs.request(SESSION_DELETE_OVERLAY_KEY, () => setDeleteTarget(session))
     },
-    [trustedDialogs]
+    [setProjectExpansionOverrides, trustedDialogs]
   )
   const selectProjectSession = useCallback(
     (path: string, projectId: string): void => {
       setProjectExpansionOverrides((previous) => ({ ...previous, [projectId]: true }))
       onSelectSession(path)
     },
-    [onSelectSession]
+    [onSelectSession, setProjectExpansionOverrides]
   )
 
   const isProjectsMode = mode === 'projects'
@@ -245,6 +284,7 @@ function SessionSidebar({
       </Stack>
 
       <List
+        ref={listRef}
         sx={{
           flex: compactHoverPreview ? '0 1 auto' : 1,
           minHeight: 0,

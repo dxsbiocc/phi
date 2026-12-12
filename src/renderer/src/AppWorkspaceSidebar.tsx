@@ -2,7 +2,16 @@ import { navigationCopy } from './lib/navigationCopy'
 import { useUiLanguage } from './lib/i18n'
 import type { FileTreeActions } from './features/file-preview/lib/fileTreeActions'
 import type { FileDownloadState } from './features/file-preview/lib/filePreviewState'
-import { memo, Suspense, type MouseEvent, type ReactNode } from 'react'
+import {
+  memo,
+  Suspense,
+  type Dispatch,
+  type MouseEvent,
+  type ReactNode,
+  type SetStateAction
+} from 'react'
+import type { ProjectExpansionOverrides } from './lib/projectSidebar'
+import type { ProjectSidebarScrollTarget } from './lib/app-shell/useWorkspaceSidebar'
 import { Box, Typography } from '@mui/material'
 import SessionSidebar from './components/SessionSidebar'
 import {
@@ -128,6 +137,10 @@ export type AppWorkspaceSidebarProps = {
   activeProjectId: string | null
   projects: Project[]
   projectSessionRefreshKey: number
+  projectExpansionOverrides: ProjectExpansionOverrides
+  onChangeProjectExpansionOverrides: Dispatch<SetStateAction<ProjectExpansionOverrides>>
+  scrollToProjectTarget: ProjectSidebarScrollTarget | null
+  onProjectScrolled: (nonce: number) => void
   onNewChat: () => Promise<void>
   setIsNewProjectDialogOpen: (open: boolean) => void
   requestTrustedOverlay: (key: string, publish: () => void, onCancel: () => void) => void
@@ -243,6 +256,10 @@ function AppWorkspaceSidebarImpl({
   activeProjectId,
   projects,
   projectSessionRefreshKey,
+  projectExpansionOverrides,
+  onChangeProjectExpansionOverrides,
+  scrollToProjectTarget,
+  onProjectScrolled,
   onNewChat,
   setIsNewProjectDialogOpen,
   requestTrustedOverlay,
@@ -515,6 +532,10 @@ function AppWorkspaceSidebarImpl({
         activeProjectId={activeProjectId}
         projects={projects}
         projectSessionRefreshKey={projectSessionRefreshKey}
+        projectExpansionOverrides={projectExpansionOverrides}
+        onChangeProjectExpansionOverrides={onChangeProjectExpansionOverrides}
+        scrollToProjectTarget={compactHoverPreview ? null : scrollToProjectTarget}
+        onProjectScrolled={onProjectScrolled}
         onNewChat={() => {
           navigate(onNewChat)
         }}

@@ -190,7 +190,10 @@ import {
 } from './lib/workspaceSidebarPreviewPointer'
 import { sessionBeaconKind } from './lib/sessionBeacon'
 import { workspaceConversationTitle } from './lib/sessionTitles'
-import { orderProjectsForSessionSelection } from './lib/projectSidebar'
+import {
+  orderProjectsForSessionSelection,
+  retainActiveProjectExpansion
+} from './lib/projectSidebar'
 import { workspaceScopeLabelForCwd } from './lib/workspaceScope'
 import {
   isWorkspaceFileWorkspaceTab,
@@ -465,7 +468,12 @@ function App(): React.JSX.Element {
     sessionTabWasOpened,
     setSessionTabWasOpened,
     closedWorkspaceSessionTabKeys,
-    setClosedWorkspaceSessionTabKeys
+    setClosedWorkspaceSessionTabKeys,
+    projectExpansionOverrides,
+    setProjectExpansionOverrides,
+    scrollToProjectTarget,
+    requestScrollToProject,
+    clearScrollToProjectTarget
   } = useWorkspaceSidebar()
   const workspaceSidebarPreviewCloseTimer = useRef<number | null>(null)
   const [chatScrollPositionStore] = useState(() => new Map<string, number>())
@@ -1574,28 +1582,58 @@ function App(): React.JSX.Element {
       selectHomeProject(project.id)
       return
     }
-    await onStartProjectChat(project)
+    setWorkspaceSidebarMode('projects')
+    setIsSidebarOpen(true)
+    setProjectExpansionOverrides((previous) => ({ ...previous, [project.id]: true }))
+    requestScrollToProject(project.id)
+    try {
+      await onStartProjectChat(project)
+    } catch (error) {
+      showSnackbarError(error, appCopy.readChatFailed)
+    }
   }
 
   const onCreateRemoteProject = async (input: RemoteProjectCreateInput): Promise<void> => {
     const knownIds = new Set(projectsRef.current.map((project) => project.id))
-    await rendererApi.createRemoteProject(input)
+    const created = await rendererApi.createRemoteProject(input)
     await refreshProjects()
+    const targetProject =
+      (created?.id
+        ? projectsRef.current.find((project) => project.id === created.id)
+        : undefined) ??
+      projectsRef.current.find((project) => !knownIds.has(project.id)) ??
+      created ??
+      null
     if (homeCreateSelectRef.current) {
       homeCreateSelectRef.current = false
-      const created = projectsRef.current.find((project) => !knownIds.has(project.id))
-      if (created) selectHomeProject(created.id)
+      if (targetProject) selectHomeProject(targetProject.id)
       return
     }
     setWorkspaceSidebarMode('projects')
+    setIsSidebarOpen(true)
+    if (targetProject) {
+      setProjectExpansionOverrides((previous) => ({ ...previous, [targetProject.id]: true }))
+      requestScrollToProject(targetProject.id)
+      try {
+        await onStartProjectChat(targetProject)
+      } catch (error) {
+        showSnackbarError(error, appCopy.readChatFailed)
+      }
+    }
   }
 
   const onDeleteProjectEntry = useCallback(
     async (project: Project): Promise<void> => {
       await rendererApi.deleteProject(project.id)
+      setProjectExpansionOverrides((previous) => {
+        if (!(project.id in previous)) return previous
+        const next = { ...previous }
+        delete next[project.id]
+        return next
+      })
       await refreshProjects()
     },
-    [rendererApi, refreshProjects]
+    [rendererApi, refreshProjects, setProjectExpansionOverrides]
   )
 
   const onFetchProjectSessions = useCallback(
@@ -1693,6 +1731,20 @@ function App(): React.JSX.Element {
     setShowOnboarding,
     setIsLoadingHomeSessions
   })
+
+  useEffect(() => {
+    if (workspaceSidebarMode !== 'projects') return
+    let cancelled = false
+    queueMicrotask(() => {
+      if (cancelled) return
+      setProjectExpansionOverrides((previous) =>
+        retainActiveProjectExpansion(previous, 'projects', projects, activeCwd, activeProjectId)
+      )
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [activeCwd, activeProjectId, projects, setProjectExpansionOverrides, workspaceSidebarMode])
 
   useEffect(() => {
     void Promise.resolve().then(() => {
@@ -4593,6 +4645,10 @@ function App(): React.JSX.Element {
       activeProjectId: activeProjectId,
       projects: projects,
       projectSessionRefreshKey: projectSessionRefreshKey,
+      projectExpansionOverrides: projectExpansionOverrides,
+      onChangeProjectExpansionOverrides: setProjectExpansionOverrides,
+      scrollToProjectTarget: scrollToProjectTarget,
+      onProjectScrolled: clearScrollToProjectTarget,
       onNewChat: onNewChatFromSidebar,
       setIsNewProjectDialogOpen: setNewProjectDialogOpenWithBrowserGate,
       requestTrustedOverlay: openLocalTrustedOverlay,
@@ -4677,6 +4733,10 @@ function App(): React.JSX.Element {
       activeProjectId,
       projects,
       projectSessionRefreshKey,
+      projectExpansionOverrides,
+      setProjectExpansionOverrides,
+      scrollToProjectTarget,
+      clearScrollToProjectTarget,
       onNewChatFromSidebar,
       setNewProjectDialogOpenWithBrowserGate,
       openLocalTrustedOverlay,

@@ -1,11 +1,17 @@
-import { useState, type Dispatch, type SetStateAction } from 'react'
+import { useCallback, useState, type Dispatch, type SetStateAction } from 'react'
 
+import type { ProjectExpansionOverrides } from '../projectSidebar'
 import type { WorkspaceSidebarMode } from '../workspaceSidebar'
 import { navigationPaneWidth } from '../../layout'
 
 export interface WorkspaceSidebarPreview {
   mode: WorkspaceSidebarMode
   anchorEl: HTMLElement
+}
+
+export interface ProjectSidebarScrollTarget {
+  projectId: string
+  nonce: number
 }
 
 /**
@@ -32,6 +38,11 @@ export interface WorkspaceSidebarState {
   setSessionTabWasOpened: Dispatch<SetStateAction<boolean>>
   closedWorkspaceSessionTabKeys: Set<string>
   setClosedWorkspaceSessionTabKeys: Dispatch<SetStateAction<Set<string>>>
+  projectExpansionOverrides: ProjectExpansionOverrides
+  setProjectExpansionOverrides: Dispatch<SetStateAction<ProjectExpansionOverrides>>
+  scrollToProjectTarget: ProjectSidebarScrollTarget | null
+  requestScrollToProject: (projectId: string) => void
+  clearScrollToProjectTarget: (nonce: number) => void
 }
 
 export function useWorkspaceSidebar(): WorkspaceSidebarState {
@@ -45,6 +56,19 @@ export function useWorkspaceSidebar(): WorkspaceSidebarState {
   const [closedWorkspaceSessionTabKeys, setClosedWorkspaceSessionTabKeys] = useState<Set<string>>(
     () => new Set()
   )
+  const [projectExpansionOverrides, setProjectExpansionOverrides] =
+    useState<ProjectExpansionOverrides>({})
+  const [scrollToProjectTarget, setScrollToProjectTarget] =
+    useState<ProjectSidebarScrollTarget | null>(null)
+  const requestScrollToProject = useCallback((projectId: string): void => {
+    setScrollToProjectTarget((previous) => ({
+      projectId,
+      nonce: (previous?.nonce ?? 0) + 1
+    }))
+  }, [])
+  const clearScrollToProjectTarget = useCallback((nonce: number): void => {
+    setScrollToProjectTarget((previous) => (previous?.nonce === nonce ? null : previous))
+  }, [])
 
   return {
     isSidebarOpen,
@@ -58,6 +82,11 @@ export function useWorkspaceSidebar(): WorkspaceSidebarState {
     sessionTabWasOpened,
     setSessionTabWasOpened,
     closedWorkspaceSessionTabKeys,
-    setClosedWorkspaceSessionTabKeys
+    setClosedWorkspaceSessionTabKeys,
+    projectExpansionOverrides,
+    setProjectExpansionOverrides,
+    scrollToProjectTarget,
+    requestScrollToProject,
+    clearScrollToProjectTarget
   }
 }
