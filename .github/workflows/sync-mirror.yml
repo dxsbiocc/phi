@@ -3,6 +3,13 @@ name: Sync Release Mirror
 # Syncs published GitHub Release installers and SHA256SUMS.txt to dl.omicsagent.cn
 # so users in China can download and auto-update without hitting GitHub directly.
 #
+# The mirror host pulls the assets itself: pushing ~1.6 GB from the runner over rsync
+# measured ~18 KB/s and never finished within the job timeout. The runner only triggers
+# the host-side sync and then verifies what is publicly served.
+#
+# scripts/mirror/sync-phi-release.py is the host-side sync (also run by the host cron).
+# This job deploys it before triggering, so CI and cron never run diverging versions.
+#
 # Required repository secrets:
 #   MIRROR_SSH_HOST        - e.g. 121.5.14.19
 #   MIRROR_SSH_USER        - e.g. ubuntu
@@ -33,17 +40,14 @@ jobs:
     name: Sync to dl.omicsagent.cn
     if: github.event_name == 'workflow_dispatch' || !github.event.release.prerelease
     runs-on: ubuntu-22.04
-    timeout-minutes: 30
+    timeout-minutes: 90
     steps:
-      - name: Checkout mirror manifest tooling
-        uses: actions/checkout@v4
+      - name: Checkout host sync script
+        uses: actions/checkout@v4.2.2
         with:
           persist-credentials: false
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            scripts/build-release-mirror-manifest.mjs
 
-      - name: Resolve release metadata, verify SHA256SUMS, and build latest.json
+      - name: Resolve release metadata
         id: release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -62,22 +66,10 @@ jobs:
 
           IS_LATEST=$([ -n "$LATEST_TAG" ] && [ "$TAG" = "$LATEST_TAG" ] && echo "true" || echo "false")
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "latest_tag=$LATEST_TAG" >> "$GITHUB_OUTPUT"
           echo "is_latest=$IS_LATEST" >> "$GITHUB_OUTPUT"
-
-          STAGE="$RUNNER_TEMP/mirror-stage/$TAG"
-          rm -rf "$STAGE"
-          mkdir -p "$STAGE"
           gh api "repos/$GH_REPO/releases/tags/$TAG" > "$RUNNER_TEMP/release.json"
-          gh release download "$TAG" --dir "$STAGE" --clobber
 
-          PROBE_ASSET=$(node scripts/build-release-mirror-manifest.mjs \
-            "$RUNNER_TEMP/release.json" \
-            "$STAGE" \
-            "$RUNNER_TEMP/latest.json")
-          echo "probe_asset=$PROBE_ASSET" >> "$GITHUB_OUTPUT"
-
-      - name: Upload assets, verify remotely, and atomically publish
+      - name: Deploy sync script, trigger host sync and prune old versions
         env:
           MIRROR_SSH_HOST: ${{ secrets.MIRROR_SSH_HOST }}
           MIRROR_SSH_USER: ${{ secrets.MIRROR_SSH_USER }}
@@ -85,7 +77,6 @@ jobs:
           MIRROR_SSH_PORT: ${{ secrets.MIRROR_SSH_PORT }}
           MIRROR_SSH_KNOWN_HOSTS: ${{ secrets.MIRROR_SSH_KNOWN_HOSTS }}
           TAG: ${{ steps.release.outputs.tag }}
-          LATEST_TAG: ${{ steps.release.outputs.latest_tag }}
           IS_LATEST: ${{ steps.release.outputs.is_latest }}
         run: |
           set -euo pipefail
@@ -106,104 +97,74 @@ jobs:
             exit 1
           fi
 
-          SSH_CMD="ssh -i $KEY_FILE -p $PORT -o UserKnownHostsFile=$SSH_DIR/known_hosts -o StrictHostKeyChecking=yes"
+          SSH_CMD="ssh -i $KEY_FILE -p $PORT -o UserKnownHostsFile=$SSH_DIR/known_hosts -o StrictHostKeyChecking=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=10"
           REMOTE="$MIRROR_SSH_USER@$MIRROR_SSH_HOST"
           ROOT="/var/www/dl/phi/releases"
+          REMOTE_TMP="/home/ubuntu/phi-mirror-tmp"
+          SCRIPT_SHA=$(sha256sum scripts/mirror/sync-phi-release.py | cut -d' ' -f1)
 
-          $SSH_CMD "$REMOTE" "mkdir -p '$ROOT/.staging-$TAG'"
-          rsync -avz --partial --delete -e "$SSH_CMD" \
-            "$RUNNER_TEMP/mirror-stage/$TAG/" \
-            "$REMOTE:$ROOT/.staging-$TAG/"
-          if [ "$IS_LATEST" = "true" ]; then
-            rsync -avz -e "$SSH_CMD" \
-              "$RUNNER_TEMP/latest.json" \
-              "$REMOTE:$ROOT/.latest.json.tmp"
-          fi
+          $SSH_CMD "$REMOTE" "mkdir -p '$REMOTE_TMP'"
+          scp -i "$KEY_FILE" -P "$PORT" -o UserKnownHostsFile="$SSH_DIR/known_hosts" -o StrictHostKeyChecking=yes \
+            scripts/mirror/sync-phi-release.py "$REMOTE:$REMOTE_TMP/sync-phi-release.py"
+          # Replace atomically so the host cron never reads a half-written script.
+          $SSH_CMD "$REMOTE" "echo '$SCRIPT_SHA  $REMOTE_TMP/sync-phi-release.py' | sha256sum -c - && install -m 0755 '$REMOTE_TMP/sync-phi-release.py' '$REMOTE_TMP/sync-phi-release.py.new' && mv -f '$REMOTE_TMP/sync-phi-release.py.new' /home/ubuntu/bin/sync-phi-release.py"
 
-          $SSH_CMD "$REMOTE" bash -s -- "$ROOT" "$TAG" "$IS_LATEST" <<'REMOTE_SH'
+          $SSH_CMD "$REMOTE" "PHI_RELEASE_TAG='$TAG' PHI_UPDATE_LATEST='$IS_LATEST' /usr/bin/python3 /home/ubuntu/bin/sync-phi-release.py"
+
+          $SSH_CMD "$REMOTE" bash -s -- "$ROOT" <<'REMOTE_SH'
           set -euo pipefail
           ROOT="$1"
-          TAG="$2"
-          IS_LATEST="$3"
-
-          if [ ! -f "$ROOT/.staging-$TAG/SHA256SUMS.txt" ]; then
-            echo "Missing SHA256SUMS.txt in remote staging directory" >&2
-            exit 1
-          fi
-          (cd "$ROOT/.staging-$TAG" && sha256sum -c SHA256SUMS.txt)
-
-          # Ensure world-readable permissions for Nginx before atomic cutover.
-          chmod 755 "$ROOT" "$ROOT/.staging-$TAG"
-          chmod 644 -- "$ROOT/.staging-$TAG"/*
-          if [ "$IS_LATEST" = "true" ]; then
-            chmod 644 "$ROOT/.latest.json.tmp"
-          fi
-
-          # Atomic directory swap with rollback to avoid a 404 window during re-sync.
-          rm -rf "$ROOT/.old-$TAG"
-          if [ -d "$ROOT/$TAG" ]; then
-            mv "$ROOT/$TAG" "$ROOT/.old-$TAG"
-          fi
-          if ! mv "$ROOT/.staging-$TAG" "$ROOT/$TAG"; then
-            if [ -d "$ROOT/.old-$TAG" ]; then
-              mv "$ROOT/.old-$TAG" "$ROOT/$TAG"
-            fi
-            exit 1
-          fi
-          rm -rf "$ROOT/.old-$TAG"
-
-          if [ "$IS_LATEST" = "true" ]; then
-            mv "$ROOT/.latest.json.tmp" "$ROOT/latest.json"
-          fi
+          # Keep only the 3 most recent version directories to protect disk space.
+          ls -1dt "$ROOT"/v* 2>/dev/null | tail -n +4 | xargs -r rm -rf --
           REMOTE_SH
 
-          # SemVer-aware retention cleanup that always protects $TAG and $LATEST_TAG.
-          mapfile -t PRUNE_LIST < <(
-            $SSH_CMD "$REMOTE" "ls -1 '$ROOT'" 2>/dev/null | \
-              node scripts/build-release-mirror-manifest.mjs prune 3 "$TAG" "$LATEST_TAG" --stdin
-          )
-          for OLD_DIR in "${PRUNE_LIST[@]}"; do
-            if [[ "$OLD_DIR" =~ ^v[0-9][A-Za-z0-9._+-]*$ ]] && [[ "$OLD_DIR" != *".."* ]]; then
-              echo "Pruning superseded mirror directory: $OLD_DIR"
-              $SSH_CMD "$REMOTE" "rm -rf -- '$ROOT/$OLD_DIR'"
-            fi
-          done
-
-      - name: Verify live mirror endpoints and HTTP Range support
+      - name: Verify publicly served mirror
         env:
           TAG: ${{ steps.release.outputs.tag }}
           IS_LATEST: ${{ steps.release.outputs.is_latest }}
-          PROBE_ASSET: ${{ steps.release.outputs.probe_asset }}
+          RELEASE_JSON: ${{ runner.temp }}/release.json
         run: |
-          set -euo pipefail
-          BASE="https://dl.omicsagent.cn/phi/releases"
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+          import urllib.request
 
-          if [ "$IS_LATEST" = "true" ]; then
-            LIVE_TAG=""
-            for attempt in 1 2 3; do
-              LIVE_TAG=$(curl -fsSL --connect-timeout 10 --max-time 30 -H "Cache-Control: no-cache" "$BASE/latest.json" 2>/dev/null | node -e 'const d = JSON.parse(require("node:fs").readFileSync(0, "utf8")); process.stdout.write(String(d.tag ?? ""))' 2>/dev/null || true)
-              if [ "$LIVE_TAG" = "$TAG" ]; then
-                break
-              fi
-              echo "Attempt $attempt: latest.json reported '${LIVE_TAG:-<unreachable>}' (waiting for $TAG)..."
-              sleep 3
-            done
-            if [ "$LIVE_TAG" != "$TAG" ]; then
-              echo "latest.json tag mismatch: expected $TAG, got $LIVE_TAG" >&2
-              exit 1
-            fi
-          fi
+          base = "https://dl.omicsagent.cn/phi/releases"
+          tag = os.environ["TAG"]
+          release = json.load(open(os.environ["RELEASE_JSON"], encoding="utf-8"))
+          assets = release.get("assets", [])
+          failures = []
 
-          ENCODED_TAG=$(node -e 'process.stdout.write(encodeURIComponent(process.argv[1]))' "$TAG")
-          ENCODED_ASSET=$(node -e 'process.stdout.write(encodeURIComponent(process.argv[1]))' "$PROBE_ASSET")
-          RANGE_HEADERS=$(curl -sSL --connect-timeout 10 --max-time 30 -D - -o /dev/null -H "Range: bytes=0-1023" "$BASE/$ENCODED_TAG/$ENCODED_ASSET")
-          printf '%s\n' "$RANGE_HEADERS" | sed -n '1,15p'
-          FINAL_STATUS=$(printf '%s\n' "$RANGE_HEADERS" | awk 'BEGIN{IGNORECASE=1} {gsub(/\r/, "")} /^HTTP\/[0-9.]+ /{status=$2} END{print status}')
-          if [ "$FINAL_STATUS" != "206" ]; then
-            echo "Expected HTTP 206 Partial Content for $BASE/$TAG/$PROBE_ASSET, got $FINAL_STATUS" >&2
-            exit 1
-          fi
-          if ! printf '%s\n' "$RANGE_HEADERS" | grep -qi '^content-range:[[:space:]]*bytes 0-'; then
-            echo "Missing Content-Range header for $BASE/$TAG/$PROBE_ASSET" >&2
-            exit 1
-          fi
+          for asset in assets:
+              name = asset.get("name")
+              if not name:
+                  continue
+              url = f"{base}/{tag}/{name}"
+              try:
+                  request = urllib.request.Request(url, method="HEAD")
+                  with urllib.request.urlopen(request, timeout=60) as response:
+                      size = int(response.headers.get("Content-Length") or 0)
+              except Exception as error:  # noqa: BLE001 - surfaced to the job log
+                  failures.append(f"{name}: {error}")
+                  continue
+              expected = int(asset.get("size") or 0)
+              if expected and size != expected:
+                  failures.append(f"{name}: served {size} bytes, expected {expected}")
+
+          if os.environ["IS_LATEST"] == "true":
+              request = urllib.request.Request(
+                  f"{base}/latest.json", headers={"Cache-Control": "no-cache"}
+              )
+              with urllib.request.urlopen(request, timeout=60) as response:
+                  latest = json.load(response)
+              if latest.get("tag") != tag:
+                  failures.append(f"latest.json tag {latest.get('tag')!r} != {tag!r}")
+              if not (latest.get("releaseNotes") or "").strip():
+                  failures.append("latest.json is missing releaseNotes")
+
+          if failures:
+              print("\n".join(failures))
+              sys.exit(1)
+          print(f"verified {len(assets)} assets for {tag}")
+          PY

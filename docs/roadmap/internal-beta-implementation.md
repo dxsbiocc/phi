@@ -4,6 +4,7 @@ Date: 2026-09-05
 Updated: 2026-09-29 — content distribution (see [content-distribution decisions](../decisions/content-distribution.md)).
 Updated: 2026-10-23 — remote runtime status; post-beta order for group chat and the mobile companion.
 Updated: 2026-11-15 — scientific trust work items (see [scientific-trust-implementation.md](scientific-trust-implementation.md)); P1 addition, not a scope change.
+Updated: 2026-12-11 — execution resource serialization design (post-beta increment), OS sandbox landing gaps, and release/workspace hygiene gates.
 
 This roadmap turns the internal beta decisions into implementation phases. The beta success criterion is a reliable local desktop workbench for heavy Pi/OMX users: project-bound sessions, multiple concurrent runs, understandable approvals, visible resources, and recoverable local history.
 
@@ -135,10 +136,10 @@ Foundation (confirmed 2026-09-29): [phi-runtime-foundation.md](../design/phi-run
 - Step 3 — skills in environments: `skill_run`, declared script tools, `phi-python`, all script skills migrated.
 - Step 4 — agents bound to environments: bash injection for specialist sessions; visualization rewritten as the `scripts/viz.py` CLI with declared script tools (tool names unchanged) running in the shared `phi-r` environment, and removed from the engine; `env_request` for extra packages. Includes the omp delegation spike.
 - Step 5 — remaining consumers: Nextflow and Jupyter default to managed environments, with explicit, version-checked host versions for Nextflow and host kernels for notebooks; MCP stdio; environment panel.
-- The main agent's bash keeps using the host environment.
+- The main agent's bash originally used the host environment; as of 2026-12-10 (`083eb406`, `1c5b8260`), it uses managed-first per-ecosystem shim routing (see [auto-risk-policy-and-managed-env-routing.zh-CN.md](../design/auto-risk-policy-and-managed-env-routing.zh-CN.md)).
 - Plugins (step 6), content distribution (step 7), and remote / HPC runtime (step 8) follow after the beta, except the local skill catalog and enablement, which may land in the beta if time allows.
 - Status (2026-10-23): SSH projects now use the remote OMP RPC runtime exclusively; the rollback flag and desktop-side remote agent tools are removed. Legacy SSH sessions remain readable but cannot continue. First-use asset delivery remains release-verification work and does not change the internal beta's local workbench scope.
-- Windows x64 acceptance (zero-WSL2 native path): install the NSIS preview on a clean Windows account (no system Python, R, Rtools, Conda, or WSL2) and verify local chat, `uv`-backed Python environments, `phi-r`-backed R environments, and Notebook execution with top-bar progress and completion toast. Nextflow wrappers are hidden/disabled on Windows with remote Linux/HPC guidance. **Cutover gate**: when `ensure.ts` switches to `backend-dispatch.ts`, remove the legacy `win32-x64 -> linux-x64 (wsl2)` fallback in `resolveManagedLockPlatform` (`src/main/agent/envs/platform.ts`) and assert missing-platform locks resolve to `unavailable`.
+- Windows x64 acceptance (zero-WSL2 native path, **still pending clean-machine verification**): install the NSIS preview on a clean Windows account (no system Python, R, Rtools, Conda, or WSL2) and verify local chat, `uv`-backed Python environments, `phi-r`-backed R environments, and Notebook execution with top-bar progress and completion toast. Nextflow wrappers are hidden/disabled on Windows with remote Linux/HPC guidance. **Cutover gate (completed 2026-12-11 in `167577e6`)**: `ensure.ts` uses `backend-dispatch.ts`, and the implicit `win32-x64 -> linux-x64 (wsl2)` fallback in `resolveManagedLockPlatform` (`src/main/agent/envs/platform.ts`) has been retired.
 
 ## P1: Scientific Trust (completion, accuracy, reproducibility)
 
@@ -203,6 +204,16 @@ Goal: make the internal beta comfortable without expanding scope.
 - Update README with internal beta scope, manual update expectations, and macOS security prompt notes. Upgrades keep data in `~/.phi` (decided 2026-11-05); the README does not warn about resets.
 - Run `bun run test`, `bun run lint`, `bun run typecheck`, and `bun run build` before beta handoff.
 
+### Release And Workspace Hygiene Gates (2026-12-11)
+
+Goal: keep releases reproducible and the working tree free of stale merged work.
+
+- Keep `main` and the newest release tag in step. Earlier on 2026-12-11, `main` drifted 34 commits ahead of `v0.2.15` before PRs #37–#39 shipped in `v0.2.16` (PR #40, `3e10f308`); avoid letting large gaps accumulate without an explicit release decision.
+- Releases are triggered by pushing the tag (`vX.Y.Z`); the Release workflow then builds and drafts the GitHub release. A manual `workflow_dispatch` run is not a release path, and its failure does not block a release — but any failing `Verify` job must be understood before tagging.
+- Before tagging, run on `main`: `bun run typecheck`, `bun run lint` (0 errors, warnings within the `--max-warnings` budget), `bun run test`, and `bun run build`.
+- After a branch merges, discard working-tree changes that `main` already contains, and delete untracked duplicates of tracked documents. Verify first with `git diff main -- <paths>`: an empty result means the local content already matches `main`; a non-empty result means the local copy is older or divergent and needs a decision, not a blind restore.
+- Do not treat an untracked file as new work until it is compared against the tracked version on `main`. A stale untracked copy of a tracked document silently blocks branch switches.
+
 ## Public Biological Database Access
 
 Status (2026-10-03): the experimental DB Connector core has been removed from this
@@ -223,6 +234,16 @@ Decided 2026-10-23 (historical design archived in Git history). None of this ent
 3. C0–C6 — mobile companion V1 for iPhone (Android in a later upgrade): PWA through a self-hosted TLS-passthrough relay (Tailscale Serve optional), local projects only; the contract reserves remote-project fields.
 4. G1b — group chat on the phone, after C5 and G1a.
 5. V1.1 — remote (SSH / HPC) projects and remote group chat on the phone, only after the remote runtime is on by default.
+
+### Event-Driven Assistant Branch Disposition (2026-12-11)
+
+`origin/codex/event-driven-assistant` (15 commits absent from `main`, 155 files, +13.5k lines, branched from the 2026-11-18 baseline) was evaluated and **not merged**:
+
+- `git merge-tree` reports 61 conflicts (54 content, 5 modify/delete, 2 add/add). Per-commit cherry-pick simulation still conflicts 18–40 times, because later commits depend on files introduced earlier in the same branch.
+- Its goals — several concurrent tasks per chat, replaying interrupted runs after exit — contradict P0 decisions in this roadmap: one active run per session, and marking interrupted runs on exit.
+- Its own plan document is titled as a next-major-version plan and states that it proceeds on a separate branch while beta fixes ship independently.
+
+Retained for later: execution-time resource serialization (AST rewrite, batch edit, and file-write races; concurrent shell isolation). `main` today has dispatch-time conflict detection only (`src/main/agent/agents/write-leases.ts`); there is no execution-time admission, no atomic read-modify-write, and no resource scheduler. See [execution-resource-serialization.zh-CN.md](../design/execution-resource-serialization.zh-CN.md) for the first-principles analysis, design, and acceptance criteria. Any future adoption must be re-implemented against current `main` rather than cherry-picked.
 
 ## Deferred Until After Internal Beta
 

@@ -1,6 +1,6 @@
 # Phi 应用更新断点续传、自动重试与官网镜像分发方案
 
-- **状态**：待评审（设计冻结前不修改业务代码）
+- **状态**：部分已实施（2026-12-11 核对 `main` `3e10f308`：Phase 1 核心代码与 `.github/workflows/sync-mirror.yml` 已于 `9f6b41a5` 落地；**待补齐** `tests/app-updater.test.ts` 与 `tests/app-update-check.test.ts` 自动化单测及 §5.2–§5.3 实机/镜像基建验收）
 - **日期**：2026-12-10
 - **适用范围**：Phi 桌面端应用更新模块（`src/main/app-update*`、`src/shared/appUpdateTypes.ts`、`src/renderer/src/**`）、GitHub Release 发布流水线（`.github/workflows/release.yml`）及官网 `phi.omicsagent.cn`（`phi-site`）下载分发
 

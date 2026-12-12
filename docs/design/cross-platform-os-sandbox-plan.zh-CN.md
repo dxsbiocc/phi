@@ -1,5 +1,6 @@
 # 跨平台 OS 级命令执行沙箱实现计划
 
+- 状态：Phase 1 / Phase 2 / Phase 3a / Phase 4 核心已落地（PR #38，`v0.2.16`）；存在缺口 A（`osSandboxActive` 死字段未接线）与缺口 B（Windows x64 实机验收及 Go `helper` CI 测试缺失），详见第 7 节
 - 更新日期：2026-12-11
 - 关联文档：
   - [Auto 模式风险决策引擎与主 Agent 托管优先环境路由设计](auto-risk-policy-and-managed-env-routing.zh-CN.md)
@@ -209,3 +210,83 @@ export interface WrappedSandboxCommand {
 5. **代码洁净度**：
    - 聊天历史与 `messages.jsonl` 中不出现任何 `sandbox-exec` / `bwrap` / SBPL 注入字符串。
    - `tsc --noEmit`、`eslint` 与现有测试套件零回归。
+
+---
+
+## 7. 落地状态、缺口与验收标准（2026-12-11 核对 `main`）
+
+本节记录与第 4–6 节设计的**实际偏差**，以及每个缺口的根因、方案与验收标准。核对对象为 `main`（`3e10f308` / `v0.2.16`，沿用 `b140000a` 核对结果）。
+
+### 7.1 已落地部分
+
+| 设计项 | 状态 | 证据 |
+| :--- | :--- | :--- |
+| Phase 1 macOS Seatbelt（SBPL + 可写缓存重定向 prelude） | 已落地 | `os-sandbox/seatbelt.ts`、`os-sandbox/index.ts` |
+| Phase 2 Linux `bwrap`（软链安全遮蔽、单文件 `--ro-bind /dev/null`、GPU 设备节点透传、HPC 降级） | 已落地 | `os-sandbox/bwrap.ts` |
+| Phase 3a Windows Job Object 进程树清理 | 已落地 | `helper/sandbox_exec_windows.go`（`CreateJobObjectW`） |
+| Phase 4 沙箱拒绝诊断提示 | 已落地 | `os-sandbox/diagnostics.ts` |
+| 审批通过后的单次定向路径放行 | 已落地 | `deriveSandboxOverrideFromApproval` → `PendingSandboxOverrideStore` → `consumeSandboxOverride`（`process-ownership.ts:875`） |
+| `osSandboxActive` 上下文透传 | 已落地 | `session-creation.ts:290-296`、`subagents.ts:252-258`、`extension-host.ts:44/82` |
+
+`osSandboxActive` 的取值已是 `osSandbox?.enforcesFilesystemBoundary === true && permissionMode !== 'full'`，语义正确，**不需要修改取值来源**。
+
+### 7.2 缺口 A：`osSandboxActive` 在风险分类器内未接线（死字段）
+
+**证据**：`risk-classifier.ts:27-28` 只有接口声明与注释，全文件无任何消费点；`external_user_write` 仍完全由静态启发式决定（`:763`、`:786`、`:819`）。第 4 节第 2 点描述的"消除静态误报"行为实际不存在。
+
+**根因（第一性原理）**：双层正交架构下，内核边界一旦强制，静态"外写"判断的**边际安全收益趋近于零**——越权写会被内核 `EPERM` / `EROFS` 拦死；而它的**成本是实打实的**：高频误报打断科研流程，以及长脚本跑完到最后一步写文件时才被拦死（用户与模型都难以归因）。反过来，Windows Phase 3a 未强制文件系统边界（`enforcesFilesystemBoundary: false`），静态判断是唯一防线，**不能放宽**。
+
+所以正确做法不是"沙箱开了就整体静默"，而是**按边界是否真正强制分流，且只放宽低置信度规则**。
+
+**方案**
+
+1. 在 `risk-classifier.ts` 中接线 `ctx.osSandboxActive`（取值来源不变）。
+2. `osSandboxActive === true` 时：
+   - `hard_deny` 与 `high` 全部保持不变（第 4 节第 2 点列出的规则一条不减）；
+   - 仅对**低置信度 / 模糊**的外写判定（`2>/dev/null`、只读探测、无明确外写目标的脚本调用）改为不弹审批，交由内核拦截；
+   - **高置信度明确外写**（`> ~/out.tsv`、`cp ... /Volumes/LabShare/`）仍保留前置审批，避免长脚本末尾才被 `EPERM` 拦死；批准后仍走定向 `writableRoots` 放行，而非全量脱离沙箱。
+3. `osSandboxActive === false`（含 Windows Phase 3a、HPC 降级、`full` 权限模式）：行为与今天 100% 一致。
+
+**验收标准**
+
+1. `osSandboxActive === true` 时：第 6 节第 1 条的截图原命令与 `2>/dev/null` 变体 → **0 弹窗**；`> ~/out.tsv` → **仍弹审批**。
+2. `osSandboxActive === false` 时：`tests/auto-risk-policy.test.ts` 与 `tests/project-boundary-*.test.ts` **100% 通过**，无任何行为变化。
+3. 显式越权写（`python3 -c "open('<outside>/pwn.txt','w')"`）在两种模式下都被拦（前者内核 `EPERM`，后者审批或 `hard_deny`）。
+4. Windows（`enforcesFilesystemBoundary: false`）路径必须有专门断言：静态检查**不被**放宽。
+5. 分类器内不得再出现"声明但未使用"的死字段。
+
+### 7.3 缺口 B：Windows Phase 3b 未实现，Windows x64 实机验收缺失
+
+**证据**：`helper/sandbox_exec_windows.go` 仅调用 `CreateJobObjectW`，无 `CreateRestrictedToken`、无 ACL 写白名单；`os-sandbox/index.ts:141` 的 Windows 分支 `enforcesFilesystemBoundary: false`。
+
+**根因**：Windows 缺少 unprivileged userns 这类"零成本"隔离原语；Restricted Token 与递归修改 `cwd` NTFS ACL 都会破坏 `uv` / `phi-r` / Git 工具链的相对路径与子进程句柄继承，属于**兼容性风险高于收益**的改动，必须先 PoC 再决定。
+
+**方案**：保持第 5 节的分步策略——Phase 3a（进程树清理）已落地；Phase 3b 作为独立 PoC，明确不递归修改项目目录 ACL，先在 `uv` / `phi-r` / Git 全链路实测通过后再评估是否默认开启。在此之前 Windows 的写边界继续由静态风险引擎承担（缺口 A 的分流已保证不被放宽）。
+
+**验收标准**
+
+1. Windows x64 实机（干净机器）完成第 6 节第 2 条的内核硬拦截验收；若 Phase 3b 未启用，则该条改为"静态引擎拦截 + 明确审批"的等价验收，并如实记录。
+2. Job Object 行为：父进程被取消 / 中止时，Python / R / PowerShell 子进程树**全部**被清理，无孤儿进程残留。
+3. Go helper 的编译与测试纳入 CI（当前本地 macOS 主机缺 Go 工具链，属于未验证项）。
+4. 启用 Phase 3b 前必须有 `uv` / `phi-r` / Git 全链路回归通过记录。
+
+### 7.4 缺口 C：Phase 4 前端无独立放行入口
+
+**证据**：`src/renderer` 中无任何 sandbox 相关代码；当前行为是复用现有审批流程，审批通过后由 `deriveSandboxOverrideFromApproval` 自动生成单次路径放行。
+
+**判断**：这与路线图"不做会话级记忆白名单"一致，且不增加 UI 面积。**建议保持现状**，把 Phase 4 的"独立按钮"降级为可选增强：仅当用户在审批弹窗中需要区分"仅此一次放行该路径"与"拒绝"时才补最小入口。
+
+**验收标准**
+
+1. 审批通过后放行范围**仅限本次 `toolCallId`**（`PendingSandboxOverrideStore` 消费即失效），跨调用与会话不残留。
+2. 放行目标必须是规范化后的具体路径，不得出现"全量脱离沙箱"的默认行为。
+3. 若未来新增前端入口，必须有对应测试证明"仅此一次"语义，且不引入会话级白名单。
+
+### 7.5 效率与稳定性预算（补充）
+
+| 维度 | 约束 |
+| :--- | :--- |
+| 放宽静态规则的边界 | 只在 `enforcesFilesystemBoundary === true` 且非 `full` 模式时生效；Windows 与 HPC 降级路径一律不放宽 |
+| 性能 | 沙箱包装额外延迟 P95 < 20ms（沿用第 6 节第 4 条）；分类器接线不得引入额外文件 IO |
+| 可关闭性 | `PHI_OS_SANDBOX=0`（远端 RPC）与 `full` 权限模式保持现有语义 |
+| 失败可见性 | 沙箱拒绝必须带诊断提示（已落地），不得让模型陷入盲目重试循环 |

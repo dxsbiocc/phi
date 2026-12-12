@@ -2,11 +2,13 @@
 
 Date: 2026-09-29
 Updated: 2026-11-19 — enabled plugins' private environments that ship a kernel package contribute managed notebook kernels (`plugin-<pluginId>-<envName>`).
-Status: **Confirmed (2026-09-29; all six decisions in §9 accepted).** This
-document precedes the content distribution design
-and the implementation plan;
-wherever those touch environments, execution, or plugin structure, this
-document wins.
+Status: **Historical foundation (superseded in part on 2026-12-11).** Original
+decisions confirmed 2026-09-29 (all six decisions in §9 accepted). As of PR #37
+(`1c5b8260`, `21ebce54`, shipped in `v0.2.16`), the bundled-micromamba runtime
+model described below has been superseded by the zero-WSL2 architecture (bundled
+`uv` + built-in `phi-r` + on-demand `micromamba` on Linux/macOS); see
+[docs/contracts/environment.md](../contracts/environment.md) for the active
+specification.
 
 ## 0. Why this document comes first
 

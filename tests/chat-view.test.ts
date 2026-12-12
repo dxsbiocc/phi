@@ -1086,6 +1086,53 @@ test('chat view groups separate PNG and PDF deliveries under one title and notic
   assert.doesNotMatch(markup, /data-phi-slot="local-markdown-image"/)
 })
 
+test('chat view deduplicates repeated deliverables across continuation runs in one turn', () => {
+  const markup = renderChat(
+    [
+      { id: 'user-1', role: 'user', content: 'analyze cohort' },
+      {
+        id: 'delivery-run-1',
+        role: 'presented_files',
+        runId: 'run-1',
+        files: [
+          {
+            path: '/project/answer.txt',
+            displayPath: 'answer.txt',
+            bytes: 1009,
+            description: 'Initial summary'
+          },
+          {
+            path: '/project/script.py',
+            displayPath: 'script.py',
+            bytes: 9000,
+            description: 'Analysis script'
+          }
+        ]
+      },
+      {
+        id: 'delivery-run-2',
+        role: 'presented_files',
+        runId: 'run-2',
+        files: [
+          {
+            path: '/project/answer.txt',
+            displayPath: 'answer.txt',
+            bytes: 1009,
+            description: 'Verified summary'
+          }
+        ]
+      }
+    ],
+    { onOpenLocalPath: () => undefined }
+  )
+
+  assert.equal((markup.match(/aria-label="交付文件"/g) ?? []).length, 1)
+  assert.equal((markup.match(/data-phi-presented-file-row="true"/g) ?? []).length, 2)
+  assert.match(markup, />2 个</)
+  assert.match(markup, /Verified summary/)
+  assert.doesNotMatch(markup, /Initial summary/)
+})
+
 test('chat view shows delivered files after a later tool call and closing reply', () => {
   const markup = renderChat(
     [
