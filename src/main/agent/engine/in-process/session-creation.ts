@@ -401,6 +401,13 @@ async function createSessionBody(input: {
       const session = parentRef.current?.session
       if (!session) throw new Error('Session is not initialized for MCP tool refresh')
       await scheduleMcpToolRefresh(session, tools)
+    },
+    connectMcpServers: async (serverNames, signal) => {
+      signal?.throwIfAborted()
+      const entry = sessions.get(sessionId)
+      if (!entry || entry.disposing) return { errors: {} }
+      const { connectMcpServersOnDemand } = await loadWorkerMcpRuntime()
+      return connectMcpServersOnDemand(entry, serverNames, signal)
     }
   })
   const extensionFactories = noTools

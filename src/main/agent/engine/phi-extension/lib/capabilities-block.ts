@@ -6,7 +6,7 @@
  * dependencies and obeys the kernel boundary contract.
  */
 
-export const DIRECT_NATIVE_MCP_THRESHOLD = 12
+export const DIRECT_NATIVE_MCP_THRESHOLD = 24
 export const MAX_ACTIVE_NATIVE_MCP = 32
 export const MAX_INLINE_WRAPPERS = 40
 export const MAX_CAPABILITY_SUMMARY_CHARS = 80
@@ -138,9 +138,11 @@ function renderMcpSection(
   if (byServer.size === 0 && unavailable.size === 0) return []
 
   const hasDeferred = [...byServer.values()].some((bucket) => bucket.deferred.size > 0)
-  const header = hasDeferred
-    ? `MCP (call [native] directly; call \`${CAPABILITY_ACTIVATE_TOOL_NAME}\` first for [activate]):`
-    : 'MCP (native top-level tools — call directly):'
+  const hasUnavailable = unavailable.size > 0
+  const header =
+    hasDeferred || hasUnavailable
+      ? `MCP (call [native] directly; call \`${CAPABILITY_ACTIVATE_TOOL_NAME}\` first for [activate] or [unavailable] servers):`
+      : 'MCP (native top-level tools — call directly):'
 
   const lines = [header]
   const allServers = [...new Set([...byServer.keys(), ...unavailable])].sort(stableCompare)

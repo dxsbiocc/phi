@@ -441,7 +441,15 @@ export async function createSessionToolRegistry(deps: {
     buildInspectDatasetTool({ cwd, loadMode: 'essential' }),
     ...buildCapabilityTools(requestHost, {
       runtimeSessionId: sessionId,
-      onInstalled: onParentCapabilitiesInstalledRef.current
+      onInstalled: onParentCapabilitiesInstalledRef.current,
+      ...(capabilityController
+        ? {
+            inspectMcpRuntime: () => ({
+              summaries: capabilityController.listMcpSummaries(),
+              unavailableServers: capabilityController.listUnavailableMcpServers()
+            })
+          }
+        : {})
     }),
     ...(capabilityController ? [capabilityController.buildActivateTool()] : []),
     ...buildResourceTools(requestHost, { runtimeSessionId: sessionId }),

@@ -144,7 +144,7 @@ test('ensureEssentialCustomTool preserves class prototype methods and ES private
   assert.equal(res.content[0]?.text, 'ok-from-private-field')
 })
 
-test('CapabilityActivationController exposes <= 12 MCP tools directly as essential native tools', () => {
+test('CapabilityActivationController exposes <= DIRECT_NATIVE_MCP_THRESHOLD MCP tools directly as essential native tools', () => {
   const controller = createCapabilityActivationController()
   const desktopTools = Array.from({ length: 6 }, (_, i) => makeMcpPhiTool(`mcp__pubmed__tool_${i}`))
   const leasedTools = Array.from(
@@ -168,7 +168,7 @@ test('CapabilityActivationController exposes <= 12 MCP tools directly as essenti
   assert.ok(controller.listMcpSummaries().every((s) => s.active === true))
 })
 
-test('CapabilityActivationController defers > 12 MCP tools and promotes monotonically via capability_activate & post-install', async () => {
+test('CapabilityActivationController defers > DIRECT_NATIVE_MCP_THRESHOLD MCP tools and promotes monotonically via capability_activate & post-install', async () => {
   const registered: string[] = []
   let latestLeased: LeasedCustomTool[] = []
   const controller = createCapabilityActivationController({
@@ -1104,4 +1104,182 @@ test('P1-4: commitPromotions orders register -> refresh -> retire and rolls back
   assert.deepEqual([...liveDesktop], ['mcp__desk_old'])
   assert.deepEqual(liveLeased, ['mcp__pubmed_s1'])
   assert.deepEqual(controller.snapshotActivatedNames(), ['mcp__desk_old', 'mcp__pubmed_s1'])
+})
+
+test('capability_activate connects [unavailable] MCP servers on demand and reports errors without bypassing', async () => {
+  assert.equal(DIRECT_NATIVE_MCP_THRESHOLD, 24)
+  let planModeActive = false
+  const connectCalls: string[][] = []
+  let failConnect = false
+  let latestLeased: LeasedCustomTool[] = []
+
+  const makeOmicsTool = (): LeasedCustomTool => {
+    const raw = new FakeOmpMcpTool('mcp__omics_sniffer_search') as unknown as Record<
+      string,
+      unknown
+    >
+    raw.label = 'omics-sniffer/search'
+    raw.mcpServerName = 'omics-sniffer'
+    raw.mcpToolName = 'search'
+    return raw as unknown as LeasedCustomTool
+  }
+
+  const rawOmicsTool = makeOmicsTool()
+  const controller = createCapabilityActivationController({
+    threshold: 1,
+    isPlanModeActive: () => planModeActive,
+    refreshLeasedMcpTools: async (tools) => {
+      latestLeased = tools
+    },
+    connectMcpServers: async (servers) => {
+      connectCalls.push([...servers])
+      if (!servers.includes('omics-sniffer')) {
+        return { errors: {} }
+      }
+      if (failConnect) {
+        return {
+          errors: { 'omics-sniffer': 'connection timed out' }
+        }
+      }
+      return {
+        leasedTools: [rawOmicsTool],
+        errors: {}
+      }
+    }
+  })
+
+  controller.setUnavailableMcpServers(['omics-sniffer'])
+  const rendered = renderCapabilitiesBlock({
+    mcpTools: controller.listMcpSummaries(),
+    unavailableMcpServers: controller.listUnavailableMcpServers()
+  })
+  assert.match(rendered, /call `capability_activate` first for \[activate\] or \[unavailable\]/)
+  assert.match(rendered, /- omics-sniffer \[unavailable\]/)
+
+  // 1) Plan Mode suppresses on-demand connect
+  planModeActive = true
+  const planRes = await controller.activate({ servers: ['omics-sniffer'] })
+  assert.deepEqual(connectCalls, [])
+  assert.deepEqual(planRes.notFound, ['omics-sniffer'])
+
+  // 2) Failed on-demand connect returns connectErrors and anti-bypass guidance note
+  planModeActive = false
+  failConnect = true
+  const activateTool = controller.buildActivateTool()
+  const failRes = await activateTool.execute(
+    'act-fail',
+    { servers: ['omics-sniffer'] },
+    undefined,
+    dummyContext
+  )
+  assert.deepEqual(connectCalls, [['omics-sniffer']])
+  const failDetails = failRes.details as {
+    activated: string[]
+    notFound: string[]
+    connectErrors?: Record<string, string>
+    note?: string
+  }
+  assert.deepEqual(failDetails.activated, [])
+  assert.deepEqual(failDetails.notFound, ['omics-sniffer'])
+  assert.deepEqual(failDetails.connectErrors, { 'omics-sniffer': 'connection timed out' })
+  assert.match(failDetails.note ?? '', /Do not read `~\/\.phi\/`/)
+  assert.deepEqual(controller.listUnavailableMcpServers(), ['omics-sniffer'])
+
+  // 3) Successful on-demand connect promotes tools and clears [unavailable]
+  failConnect = false
+  const okRes = await activateTool.execute(
+    'act-ok',
+    { servers: ['omics-sniffer'] },
+    undefined,
+    dummyContext
+  )
+  const okDetails = okRes.details as {
+    activated: string[]
+    notFound: string[]
+    connectErrors?: Record<string, string>
+  }
+  assert.deepEqual(okDetails.activated, ['mcp__omics_sniffer_search'])
+  assert.deepEqual(okDetails.notFound, [])
+  assert.equal(okDetails.connectErrors, undefined)
+  assert.deepEqual(
+    latestLeased.map((t) => t.name),
+    ['mcp__omics_sniffer_search']
+  )
+  assert.deepEqual(controller.listUnavailableMcpServers(), [])
+
+  // 4) On-demand connect omitting leasedTools preserves existing leased tools
+  const revBeforeNoop = controller.getRevision()
+  const noopRes = await controller.activate({ servers: ['nonexistent-server'] })
+  assert.deepEqual(noopRes.notFound, ['nonexistent-server'])
+  assert.equal(controller.getRevision(), revBeforeNoop)
+  assert.equal(controller.listMcpSummaries().length, 1)
+
+  // 5) Tool-name activation (`mcp__<server>__<tool>`) and cap-full revision bump
+  const makeExistingTool = (): CustomTool =>
+    ({
+      name: 'mcp__existing_tool',
+      label: 'existing: tool',
+      description: 'Existing tool',
+      parameters: { type: 'object', properties: {} },
+      mcpServerName: 'existing',
+      mcpToolName: 'tool',
+      execute: async () => ({ content: [{ type: 'text', text: 'ok' }] })
+    }) as unknown as CustomTool
+  const cappedController = createCapabilityActivationController({
+    threshold: 1,
+    maxActiveNativeMcp: 1,
+    connectMcpServers: async (servers) => {
+      if (servers.includes('omics-sniffer')) {
+        return {
+          leasedTools: [makeExistingTool(), makeOmicsTool()],
+          errors: {}
+        }
+      }
+      return { errors: {} }
+    }
+  })
+  cappedController.setInitialLeasedMcp([makeExistingTool()])
+  cappedController.setUnavailableMcpServers(['omics-sniffer'])
+  const revBeforeCapConnect = cappedController.getRevision()
+  // Trigger via server name while cap is already full (1/1): newlyActivated=[], deferredDueToCap=[...]
+  const capRes = await cappedController.activate({ servers: ['omics-sniffer'] })
+  assert.deepEqual(capRes.activated, [])
+  assert.deepEqual(capRes.deferredDueToCap, ['mcp__omics_sniffer_search'])
+  assert.deepEqual(cappedController.listUnavailableMcpServers(), [])
+  assert.ok(
+    cappedController.getRevision() > revBeforeCapConnect,
+    'revision must bump when on-demand connect mutates catalog even if cap defers all tools'
+  )
+
+  // 6) Explicit double-underscore tool name triggers on-demand connect for unavailable server
+  const toolConnectCalls: string[][] = []
+  const toolController = createCapabilityActivationController({
+    connectMcpServers: async (servers) => {
+      toolConnectCalls.push([...servers])
+      return {
+        leasedTools: [
+          {
+            name: 'mcp__omics_sniffer_search',
+            label: 'Omics Sniffer: search',
+            description: 'Search omics datasets',
+            parameters: { type: 'object', properties: {} },
+            mcpServerName: 'omics-sniffer',
+            mcpToolName: 'search',
+            execute: async () => ({ content: [{ type: 'text', text: 'ok' }] })
+          } as unknown as CustomTool
+        ],
+        errors: {}
+      }
+    }
+  })
+  toolController.setUnavailableMcpServers(['omics-sniffer'])
+  const byToolRes = await toolController.activate({ tools: ['mcp__omics-sniffer__search'] })
+  assert.deepEqual(toolConnectCalls, [['omics-sniffer']])
+  assert.deepEqual(byToolRes.activated, ['mcp__omics_sniffer_search'])
+  assert.deepEqual(toolController.listUnavailableMcpServers(), [])
+
+  // 7) Follow-up no-op syncLeasedMcp (e.g. from MCPManager onToolsChanged) does not bump revision
+  const revAfterActivate = controller.getRevision()
+  await controller.syncLeasedMcp([rawOmicsTool])
+  assert.equal(controller.getRevision(), revAfterActivate)
 })

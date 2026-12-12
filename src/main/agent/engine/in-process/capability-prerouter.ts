@@ -630,7 +630,7 @@ export function prerouteCapabilitiesForPrompt(
             id: tool.name,
             title: tool.name,
             installed: true,
-            action: `use xd://${tool.name}`
+            action: `call ${tool.name} directly (or capability_activate(tools=["${tool.name}"]) if deferred)`
           },
           score
         )
