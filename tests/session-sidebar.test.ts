@@ -16,7 +16,8 @@ import {
   activeCwdBelongsToProject,
   expandActiveProjectId,
   orderProjectsForSessionSelection,
-  resolveProjectExpandedIds
+  resolveProjectExpandedIds,
+  retainActiveProjectExpansion
 } from '../src/renderer/src/lib/projectSidebar'
 import {
   sessionBeaconIsAnimated,
@@ -179,6 +180,76 @@ test('project remains expanded after its active conversation is deleted', () => 
     [...resolveProjectExpandedIds({ remote: true }, 'projects', [project], '/ordinary', null)],
     ['remote']
   )
+})
+
+test('retainActiveProjectExpansion persists implicit active expansion across project switches', () => {
+  const projects = [
+    { id: 'remote-a', workingDirectory: '/remote/a' },
+    { id: 'remote-b', workingDirectory: '/remote/b' }
+  ]
+  const afterFirstActive = retainActiveProjectExpansion(
+    {},
+    'projects',
+    projects,
+    '/internal/anchor',
+    'remote-a'
+  )
+  assert.deepEqual(afterFirstActive, { 'remote-a': true })
+  // Returning the same reference avoids redundant state updates.
+  assert.equal(
+    retainActiveProjectExpansion(
+      afterFirstActive,
+      'projects',
+      projects,
+      '/internal/anchor',
+      'remote-a'
+    ),
+    afterFirstActive
+  )
+  // Switching to remote-b keeps remote-a expanded instead of auto-collapsing it.
+  const expandedAfterSwitch = resolveProjectExpandedIds(
+    afterFirstActive,
+    'projects',
+    projects,
+    '/internal/anchor',
+    'remote-b'
+  )
+  assert.deepEqual([...expandedAfterSwitch], ['remote-a', 'remote-b'])
+  // Explicit manual collapse is never overridden.
+  const collapsed = { 'remote-a': false }
+  assert.equal(
+    retainActiveProjectExpansion(collapsed, 'projects', projects, '/internal/anchor', 'remote-a'),
+    collapsed
+  )
+})
+
+test('project creation activates, expands, and scrolls to the newly created project while preserving expansion state above sidebar unmounts', () => {
+  const read = (path: string): string => readFileSync(resolve(process.cwd(), path), 'utf8')
+  const appSource = read('src/renderer/src/App.tsx')
+  const workspaceSidebarSource = read('src/renderer/src/AppWorkspaceSidebar.tsx')
+  const sessionSidebarSource = read('src/renderer/src/components/SessionSidebar.tsx')
+
+  const remoteCreateBlock = appSource.slice(
+    appSource.indexOf('const onCreateRemoteProject'),
+    appSource.indexOf('const onDeleteProjectEntry')
+  )
+  assert.match(remoteCreateBlock, /setWorkspaceSidebarMode\('projects'\)/)
+  assert.match(remoteCreateBlock, /setIsSidebarOpen\(true\)/)
+  assert.match(remoteCreateBlock, /setProjectExpansionOverrides/)
+  assert.match(remoteCreateBlock, /requestScrollToProject\(targetProject\.id\)/)
+  assert.match(remoteCreateBlock, /await onStartProjectChat\(targetProject\)/)
+
+  assert.match(workspaceSidebarSource, /projectExpansionOverrides=\{projectExpansionOverrides\}/)
+  assert.match(
+    workspaceSidebarSource,
+    /onChangeProjectExpansionOverrides=\{onChangeProjectExpansionOverrides\}/
+  )
+  assert.match(
+    workspaceSidebarSource,
+    /scrollToProjectTarget=\{compactHoverPreview \? null : scrollToProjectTarget\}/
+  )
+  assert.match(sessionSidebarSource, /ref=\{listRef\}/)
+  assert.match(sessionSidebarSource, /listElement\.scrollTop = 0/)
 })
 
 test('session row does not retain an obsolete delete callback', () => {
