@@ -1,7 +1,7 @@
 # Scientific Trust Implementation Plan
 
 Date: 2026-11-15
-Status: Proposed — not started. No code change is authorized by this document.
+Status: **Substantially implemented (audited 2026-12-11 against `main` `3e10f308`).** Core T1–T8 capabilities have landed across subsequent PRs (including `2ff4271b` T3 notebook env metadata, `79df6b37` wrapper verification & scientific planning, `e85cc2ce` ScientificAudit, `step-verification.ts`, `workspace-step-verifier.ts`, `samplesheet.ts`, `qc-extractors.ts`, and `scientific-step-evidence.ts`); this document is retained as the original T1–T8 design baseline.
 Baseline: `aa295f7d` (`v0.1.7` + 1 local commit).
 
 Scheduling update (2026-11-17): T1 also covers unresolved required output paths.

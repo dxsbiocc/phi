@@ -1,8 +1,9 @@
 # Auto 模式风险决策引擎与主 Agent 托管优先环境路由设计
 
+- 状态：主体已落地（2026-12-11 核对 `main` `3e10f308`：风险分类器与信任域于 `be9c6e74` 落地，托管优先 shim 路由及外部绑定于 `083eb406` / `8e8e16cd` / `1c5b8260` 落地；与 OS 沙箱的 `osSandboxActive` 联动缺口见 [cross-platform-os-sandbox-plan.zh-CN.md](cross-platform-os-sandbox-plan.zh-CN.md) §7.2）
 - 更新日期：2026-12-10
 - 基线分支：`main`（`92e29704`）
-- 关联文档：[内部 beta 路线图](../roadmap/internal-beta-implementation.md)、[Phi 运行时基座](phi-runtime-foundation.md)、[运行存活性与审批链路审计](run-liveness-and-approval-audit.zh-CN.md)
+- 关联文档：[内部 beta 路线图](../roadmap/internal-beta-implementation.md)、[Phi 运行时基座](phi-runtime-foundation.md)
 
 ---
 
