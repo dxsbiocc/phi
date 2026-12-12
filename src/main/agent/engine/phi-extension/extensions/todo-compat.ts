@@ -32,6 +32,15 @@ function normalizeTodoContentKey(content: string): string {
   return content.trim().toLowerCase().replace(/\s+/g, ' ')
 }
 
+function optionalTrimmedString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() ? value.trim() : undefined
+}
+
+function normalizeBlockerText(value: unknown): string | undefined {
+  const trimmed = optionalTrimmedString(value)
+  return trimmed ? trimmed.replace(/\s+/g, ' ').trim() : undefined
+}
+
 function normalizeTodoStatus(raw: unknown): TodoCompatStatus {
   if (typeof raw !== 'string') return 'pending'
   const key = raw.trim().toLowerCase()
@@ -59,15 +68,12 @@ function parseTodoEntry(
     return content ? { content } : undefined
   }
   if (!isRecord(entry)) return undefined
-  const id = typeof entry.id === 'string' && entry.id.trim() ? entry.id.trim() : undefined
+  const id = optionalTrimmedString(entry.id)
   const content = typeof entry.content === 'string' ? entry.content.trim() : ''
   if (!content && !(allowEmptyContentWithId && id)) return undefined
   const rawStatus = typeof entry.status === 'string' ? entry.status.trim() : undefined
   const status = rawStatus ? normalizeTodoStatus(rawStatus) : undefined
-  const blocker =
-    typeof entry.blocker === 'string' && entry.blocker.trim()
-      ? entry.blocker.replace(/\s+/g, ' ').trim()
-      : undefined
+  const blocker = normalizeBlockerText(entry.blocker)
   return {
     ...(id ? { id } : {}),
     content,
@@ -87,12 +93,9 @@ function cloneExistingPhases(raw: unknown): TodoCompatPhase[] {
       if (!isRecord(rawTask) || typeof rawTask.content !== 'string') continue
       const content = rawTask.content.trim()
       if (!content) continue
-      const id = typeof rawTask.id === 'string' && rawTask.id.trim() ? rawTask.id.trim() : undefined
+      const id = optionalTrimmedString(rawTask.id)
       const status = normalizeTodoStatus(rawTask.status)
-      const blocker =
-        status === 'blocked' && typeof rawTask.blocker === 'string' && rawTask.blocker.trim()
-          ? rawTask.blocker.replace(/\s+/g, ' ').trim()
-          : undefined
+      const blocker = status === 'blocked' ? normalizeBlockerText(rawTask.blocker) : undefined
       tasks.push({
         ...(id ? { id } : {}),
         content,
@@ -117,6 +120,28 @@ function normalizeInProgress(phases: TodoCompatPhase[]): void {
   if (active.length > 0) return
   const firstPending = ordered.find((task) => task.status === 'pending')
   if (firstPending) firstPending.status = 'in_progress'
+}
+
+function explicitPhaseName(input: Record<string, unknown>): string | undefined {
+  return typeof input.phase === 'string' && input.phase.trim() ? input.phase.trim() : undefined
+}
+
+function parseTodoEntries(
+  todos: readonly unknown[],
+  allowEmptyContentWithId: boolean
+): ParsedTodoEntry[] {
+  const parsedEntries: ParsedTodoEntry[] = []
+  for (const raw of todos) {
+    const parsed = parseTodoEntry(raw, allowEmptyContentWithId)
+    if (parsed) parsedEntries.push(parsed)
+  }
+  return parsedEntries
+}
+
+function recordTaskIds(tasks: readonly TodoCompatTask[], idToContent: Map<string, string>): void {
+  for (const task of tasks) {
+    if (task.id) idToContent.set(task.id, task.content)
+  }
 }
 
 /**
@@ -146,8 +171,7 @@ export function rewriteTodoInput(input: unknown): Record<string, unknown> | unde
   }
   if (items.length === 0) return undefined
 
-  const phase =
-    typeof input.phase === 'string' && input.phase.trim() ? input.phase.trim() : undefined
+  const phase = explicitPhaseName(input)
   return {
     op: 'init',
     ...(phase ? { phase } : {}),
@@ -155,21 +179,61 @@ export function rewriteTodoInput(input: unknown): Record<string, unknown> | unde
   }
 }
 
+interface TodoTaskIndex {
+  byId: Map<string, TodoCompatTask>
+  byExact: Map<string, TodoCompatTask>
+  byNorm: Map<string, TodoCompatTask>
+}
+
+function createTaskIndex(): TodoTaskIndex {
+  return { byId: new Map(), byExact: new Map(), byNorm: new Map() }
+}
+
+function indexTask(index: TodoTaskIndex, task: TodoCompatTask): void {
+  if (task.id && !index.byId.has(task.id)) index.byId.set(task.id, task)
+  if (!index.byExact.has(task.content)) index.byExact.set(task.content, task)
+  const key = normalizeTodoContentKey(task.content)
+  if (key && !index.byNorm.has(key)) index.byNorm.set(key, task)
+}
+
 function findMatchedTask(
   entry: ParsedTodoEntry,
-  byId: ReadonlyMap<string, TodoCompatTask>,
-  byExact: ReadonlyMap<string, TodoCompatTask>,
-  byNorm: ReadonlyMap<string, TodoCompatTask>,
+  index: TodoTaskIndex,
   idToContent?: ReadonlyMap<string, string>
 ): TodoCompatTask | undefined {
   const mappedContent = entry.id ? idToContent?.get(entry.id) : undefined
   return (
-    (entry.id ? byId.get(entry.id) : undefined) ??
-    (entry.content ? byExact.get(entry.content) : undefined) ??
-    (entry.content ? byNorm.get(normalizeTodoContentKey(entry.content)) : undefined) ??
-    (mappedContent ? byExact.get(mappedContent) : undefined) ??
-    (mappedContent ? byNorm.get(normalizeTodoContentKey(mappedContent)) : undefined)
+    (entry.id ? index.byId.get(entry.id) : undefined) ??
+    (entry.content ? index.byExact.get(entry.content) : undefined) ??
+    (entry.content ? index.byNorm.get(normalizeTodoContentKey(entry.content)) : undefined) ??
+    (mappedContent ? index.byExact.get(mappedContent) : undefined) ??
+    (mappedContent ? index.byNorm.get(normalizeTodoContentKey(mappedContent)) : undefined)
   )
+}
+
+function applyEntryToMatchedTask(
+  matched: TodoCompatTask,
+  entry: ParsedTodoEntry,
+  index: TodoTaskIndex,
+  idToContent?: Map<string, string>
+): void {
+  if (entry.id && !matched.id) {
+    matched.id = entry.id
+    index.byId.set(entry.id, matched)
+  }
+  if (
+    entry.content &&
+    normalizeTodoContentKey(entry.content) !== normalizeTodoContentKey(matched.content)
+  ) {
+    matched.content = entry.content
+    index.byExact.set(matched.content, matched)
+    const key = normalizeTodoContentKey(matched.content)
+    if (key) index.byNorm.set(key, matched)
+  }
+  if (entry.id) idToContent?.set(entry.id, matched.content)
+  if (entry.status) matched.status = entry.status
+  if (matched.status !== 'blocked') delete matched.blocker
+  else if (entry.blocker !== undefined) matched.blocker = entry.blocker
 }
 
 function mergeIntoExistingPhases(
@@ -178,17 +242,9 @@ function mergeIntoExistingPhases(
   explicitPhase: string | undefined,
   idToContent?: Map<string, string>
 ): TodoCompatPhase[] {
-  const byId = new Map<string, TodoCompatTask>()
-  const byExact = new Map<string, TodoCompatTask>()
-  const byNorm = new Map<string, TodoCompatTask>()
-  const indexTask = (task: TodoCompatTask): void => {
-    if (task.id && !byId.has(task.id)) byId.set(task.id, task)
-    if (!byExact.has(task.content)) byExact.set(task.content, task)
-    const key = normalizeTodoContentKey(task.content)
-    if (key && !byNorm.has(key)) byNorm.set(key, task)
-  }
+  const index = createTaskIndex()
   for (const phase of existingPhases) {
-    for (const task of phase.tasks) indexTask(task)
+    for (const task of phase.tasks) indexTask(index, task)
   }
 
   let targetPhase = explicitPhase
@@ -196,25 +252,9 @@ function mergeIntoExistingPhases(
     : existingPhases[existingPhases.length - 1]
 
   for (const entry of parsedEntries) {
-    const matched = findMatchedTask(entry, byId, byExact, byNorm, idToContent)
+    const matched = findMatchedTask(entry, index, idToContent)
     if (matched) {
-      if (entry.id && !matched.id) {
-        matched.id = entry.id
-        byId.set(entry.id, matched)
-      }
-      if (
-        entry.content &&
-        normalizeTodoContentKey(entry.content) !== normalizeTodoContentKey(matched.content)
-      ) {
-        matched.content = entry.content
-        byExact.set(matched.content, matched)
-        const key = normalizeTodoContentKey(matched.content)
-        if (key) byNorm.set(key, matched)
-      }
-      if (entry.id) idToContent?.set(entry.id, matched.content)
-      if (entry.status) matched.status = entry.status
-      if (matched.status !== 'blocked') delete matched.blocker
-      else if (entry.blocker !== undefined) matched.blocker = entry.blocker
+      applyEntryToMatchedTask(matched, entry, index, idToContent)
       continue
     }
     if (!entry.content) continue
@@ -229,7 +269,7 @@ function mergeIntoExistingPhases(
       ...(entry.status === 'blocked' && entry.blocker ? { blocker: entry.blocker } : {})
     }
     targetPhase.tasks.push(nextTask)
-    indexTask(nextTask)
+    indexTask(index, nextTask)
     if (entry.id) idToContent?.set(entry.id, nextTask.content)
   }
 
@@ -260,11 +300,10 @@ function dedupeTodoEntries(parsedEntries: readonly ParsedTodoEntry[]): TodoCompa
   return deduped
 }
 
-function groupIntoExistingPhases(
-  existingPhases: readonly TodoCompatPhase[],
-  deduped: readonly TodoCompatTask[],
-  idToContent?: ReadonlyMap<string, string>
-): TodoCompatPhase[] {
+function buildPhaseLookups(existingPhases: readonly TodoCompatPhase[]): {
+  phaseById: Map<string, string>
+  phaseByKey: Map<string, string>
+} {
   const phaseById = new Map<string, string>()
   const phaseByKey = new Map<string, string>()
   for (const phase of existingPhases) {
@@ -274,6 +313,15 @@ function groupIntoExistingPhases(
       if (!phaseByKey.has(key)) phaseByKey.set(key, phase.name)
     }
   }
+  return { phaseById, phaseByKey }
+}
+
+function groupIntoExistingPhases(
+  existingPhases: readonly TodoCompatPhase[],
+  deduped: readonly TodoCompatTask[],
+  idToContent?: ReadonlyMap<string, string>
+): TodoCompatPhase[] {
+  const { phaseById, phaseByKey } = buildPhaseLookups(existingPhases)
   const grouped = new Map<string, TodoCompatTask[]>()
   for (const phase of existingPhases) grouped.set(phase.name, [])
   const fallbackPhaseName = existingPhases[existingPhases.length - 1].name
@@ -325,15 +373,10 @@ export function reconcileTodoPhases(
 
   const existingPhases = cloneExistingPhases(existingRaw)
   const isMerge = input.merge === true && existingPhases.length > 0
-  const parsedEntries: ParsedTodoEntry[] = []
-  for (const raw of input.todos) {
-    const parsed = parseTodoEntry(raw, isMerge)
-    if (parsed) parsedEntries.push(parsed)
-  }
+  const parsedEntries = parseTodoEntries(input.todos, isMerge)
   if (parsedEntries.length === 0) return undefined
 
-  const explicitPhase =
-    typeof input.phase === 'string' && input.phase.trim() ? input.phase.trim() : undefined
+  const explicitPhase = explicitPhaseName(input)
 
   if (isMerge) {
     return mergeIntoExistingPhases(existingPhases, parsedEntries, explicitPhase, idToContent)
@@ -341,11 +384,7 @@ export function reconcileTodoPhases(
 
   const deduped = dedupeTodoEntries(parsedEntries)
   if (deduped.length === 0) return undefined
-  if (idToContent) {
-    for (const task of deduped) {
-      if (task.id) idToContent.set(task.id, task.content)
-    }
-  }
+  if (idToContent) recordTaskIds(deduped, idToContent)
   const nextPhases =
     !explicitPhase && existingPhases.length > 1
       ? groupIntoExistingPhases(existingPhases, deduped, idToContent)
