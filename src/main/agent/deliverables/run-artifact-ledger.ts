@@ -130,7 +130,7 @@ function decodeUriPathToPosix(trimmed: string): string | undefined {
       return undefined
     }
   }
-  const sshMatch = /^ssh:\/\/[A-Za-z0-9][A-Za-z0-9._@-]*(\/[^?#]+)$/i.exec(trimmed)
+  const sshMatch = /^ssh:\/\/[A-Za-z0-9][A-Za-z0-9._@:-]*(\/[^?#]+)(?:[?#].*)?$/i.exec(trimmed)
   if (!sshMatch) return undefined
   try {
     return sshMatch[1]
@@ -264,7 +264,7 @@ export function recordRunArtifactPaths(
     extractPathsFromRecord(args, ledger, workspaceRoots)
     if (isRecord(args.args)) extractPathsFromRecord(args.args, ledger, workspaceRoots)
   }
-  if (!outputText || !outputText.includes('<phi_agent_result>')) return
+  if (!outputText || !outputText.toLowerCase().includes('<phi_agent_result>')) return
   PHI_AGENT_RESULT_RE.lastIndex = 0
   let match: RegExpExecArray | null
   while ((match = PHI_AGENT_RESULT_RE.exec(outputText)) !== null) {

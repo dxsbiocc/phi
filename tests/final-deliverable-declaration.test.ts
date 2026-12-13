@@ -569,18 +569,19 @@ test('real-machine regression: workspace-rooted absolute paths, file/ssh URIs, 1
     assert.equal(validated.files.length, 3)
     assert.ok(validated.files[2]?.description?.endsWith('…'))
 
-    // 4. SSH URI normalization check against remote workspace roots
+    // 4. SSH URI normalization check (including port and #L line anchor) + uppercase <PHI_AGENT_RESULT>
     const sshLedger = new Set<string>()
     const sshRoots = ['/tmp/phi_e2e_gpu_tmp']
     recordRunArtifactPaths(
       sshLedger,
       'write',
       { path: '/tmp/phi_e2e_gpu_tmp/results/scientific_audit/AUDIT_REPORT.md' },
-      undefined,
+      '<PHI_AGENT_RESULT>{"evidence":["results/upper_case.tsv"]}</PHI_AGENT_RESULT>',
       sshRoots
     )
+    assert.equal(sshLedger.has('results/upper_case.tsv'), true)
     const sshCandidates = extractFinalReplyDeliverableCandidates(
-      'Deliverables:\n- [AUDIT_REPORT.md](ssh://GPU/tmp/phi_e2e_gpu_tmp/results/scientific_audit/AUDIT_REPORT.md)',
+      'Deliverables:\n- [AUDIT_REPORT.md](ssh://user@GPU:2222/tmp/phi_e2e_gpu_tmp/results/scientific_audit/AUDIT_REPORT.md#L1)',
       sshLedger,
       sshRoots
     )
@@ -596,7 +597,34 @@ test('real-machine regression: workspace-rooted absolute paths, file/ssh URIs, 1
     })
     assert.equal(contCtx.promptRun.producedArtifactPaths?.has('results/host_report.md'), true)
 
-    // 6. Next non-automatic user turn resets the artifact ledger cleanly
+    // 6. turn_end recomputes closing deliverables when an artifact arrives in ledger after message_end
+    const lateArtifact = join(workspaceDir, 'results', 'late_summary.tsv')
+    writeFileSync(lateArtifact, 'a\tb\n1\t2\n')
+    const lateCtx = promptRunStart.allocate(baseAdmission('run-late-turn-end', false))
+    persistSessionEvent(
+      lateCtx.promptRun,
+      {
+        type: 'message_end',
+        message: {
+          role: 'assistant',
+          stopReason: 'stop',
+          content: [{ type: 'text', text: 'Summary saved to `late_summary.tsv`.' }]
+        }
+      } as never,
+      deps
+    )
+    assert.equal(lateCtx.promptRun.finalDeliverableCandidates, undefined)
+    lateCtx.promptRun.producedArtifactPaths?.add('results/late_summary.tsv')
+    persistSessionEvent(
+      lateCtx.promptRun,
+      { type: 'turn_end', message: { role: 'assistant' }, toolResults: [] } as never,
+      deps
+    )
+    assert.deepEqual(lateCtx.promptRun.finalDeliverableCandidates, [
+      { path: 'results/late_summary.tsv' }
+    ])
+
+    // 7. Next non-automatic user turn resets the artifact ledger cleanly
     const nextUserTurnCtx = promptRunStart.allocate(baseAdmission('run-next-user', false))
     assert.equal(nextUserTurnCtx.promptRun.producedArtifactPaths?.size, 0)
   } finally {

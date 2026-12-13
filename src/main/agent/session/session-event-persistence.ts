@@ -861,15 +861,15 @@ export function persistSessionEvent(
     clearFinalDeliverables(run)
   }
   if (summary.type === 'message_update') return persistAssistantMessageUpdate(run, summary)
-  for (const handler of orderedHandlers) {
-    const forwarded = handler(run, summary, deps)
-    if (forwarded !== undefined) return forwarded
-  }
   if (
     (summary.type === 'turn_end' || summary.type === 'agent_end') &&
     run.closingDeliverableSnapshot
   ) {
     recomputeFinalDeliverables(run)
+  }
+  for (const handler of orderedHandlers) {
+    const forwarded = handler(run, summary, deps)
+    if (forwarded !== undefined) return forwarded
   }
   return withRunId(run, summary)
 }

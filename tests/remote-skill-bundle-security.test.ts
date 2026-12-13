@@ -504,3 +504,63 @@ test('publishRemoteSkillBundle automatically recovers a stale lock directory lef
     fixture.cleanup()
   }
 })
+
+test('createRemoteRuntimeInputExec rejects after close without reconnecting and keeps shared session alive on single-caller abort', async () => {
+  const fixture = createRemoteRuntimeFixture()
+  let connects = 0
+  let closes = 0
+  const execWithInput = createRemoteRuntimeInputExec(async () => {
+    connects += 1
+    const session = await fixture.connect()
+    const origClose = session.close.bind(session)
+    return {
+      ...session,
+      close: async () => {
+        closes += 1
+        await origClose()
+      }
+    }
+  })
+  try {
+    // Establish shared session
+    const ok1 = await execWithInput('printf alive\n', { timeoutMs: 5_000, maxOutputBytes: 1024 })
+    assert.equal(ok1.stdout.trim(), 'alive')
+    assert.equal(connects, 1)
+    assert.equal(closes, 0)
+
+    // Caller aborts during beforeExec after openStdio: must NOT drop the healthy shared SSH session
+    const controller = new AbortController()
+    await assert.rejects(
+      execWithInput('printf cancelled\n', {
+        timeoutMs: 5_000,
+        maxOutputBytes: 1024,
+        signal: controller.signal,
+        beforeExec: () => {
+          controller.abort()
+          throw new Error('aborted')
+        }
+      })
+    )
+    assert.equal(closes, 0, 'single-caller abort must not close the shared SSH session')
+
+    // Subsequent call still reuses the same SSH session
+    const ok2 = await execWithInput('printf still-alive\n', {
+      timeoutMs: 5_000,
+      maxOutputBytes: 1024
+    })
+    assert.equal(ok2.stdout.trim(), 'still-alive')
+    assert.equal(connects, 1)
+
+    // After close(), calling execWithInput must reject immediately without opening a new SSH connection
+    await execWithInput.close?.()
+    assert.equal(closes, 1)
+    await assert.rejects(
+      execWithInput('printf after-close\n', { timeoutMs: 5_000, maxOutputBytes: 1024 }),
+      /closed/i
+    )
+    assert.equal(connects, 1, 'must not open a new SSH connection after executor is closed')
+  } finally {
+    await execWithInput.close?.()
+    fixture.cleanup()
+  }
+})

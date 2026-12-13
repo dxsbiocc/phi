@@ -33,8 +33,9 @@ async function tryDispatchOnce(
     try {
       return await runStdio(session, script, options)
     } catch (error) {
+      if (options.signal?.aborted) throw error
       await dropSession(session)
-      if (!canRetryStdio || options.signal?.aborted) throw error
+      if (!canRetryStdio) throw error
       return 'retry'
     }
   }
@@ -98,6 +99,7 @@ export function createRemoteRuntimeInputExec(
   }
 
   const acquireSession = async (): Promise<RemoteSshSession> => {
+    if (closed) throw new Error('Remote runtime input executor has been closed')
     clearIdleTimer()
     if (activeSession) return activeSession
     if (!connecting) {
