@@ -252,15 +252,33 @@ export {
 } from './lib/process-ownership-headers'
 export {
   ManagedEnvShimController,
+  activeShimDirRefCount,
   buildPosixShimScript,
   buildWindowsShimScript,
   formatManagedRuntimeEnvironmentsBlock,
   resolveManagedEcosystems,
+  type EcosystemConstraintScope,
+  type EcosystemLockConstraint,
+  type EcosystemResolutionConflict,
   type ManagedEcosystemId,
+  type ManagedEcosystemOverride,
   type ManagedEcosystemResolution,
+  type ManagedEcosystemSource,
+  type ManagedEnvShimLease,
   type ManagedEnvShimOptions,
-  type ManagedEnvShimSnapshot
+  type ManagedEnvShimSnapshot,
+  type ResolveManagedEcosystemsOptions
 } from './lib/managed-env-shims'
+export {
+  PersistentProcessEnvGuard,
+  areEnvironmentIdentitiesEquivalent,
+  compareEnvironmentIdentities,
+  type CellExecutionEnvironmentRecord,
+  type IdentityComparisonResult,
+  type PersistentProcessCheckResult,
+  type PersistentProcessSwitchBlock,
+  type RuntimeEnvironmentIdentity
+} from './lib/managed-env-identity'
 export {
   assessToolCallRisk,
   classifyPathTrustZone,

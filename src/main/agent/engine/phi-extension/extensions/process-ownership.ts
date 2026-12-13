@@ -42,9 +42,16 @@ export interface ProcessOwnershipExtensionOptions {
   extraEnv?: Readonly<Record<string, string>>
   /**
    * Optional live resolver returning the session's managed-first shim directory
-   * for main-agent bash/powershell routing (ignored when `environmentBinding` is active).
+   * for bash/powershell routing. When `environmentBinding` is also active, the
+   * binding's ecosystem takes precedence and `managedShimDir` remains on `PATH`
+   * for the non-bound ecosystem so Python expansion never drops R (and vice versa).
    */
   managedShimDir?: () => string | undefined
+  /**
+   * When false, `PHI_BYPASS_MANAGED_SHIMS=1` inside commands does not disable
+   * managed shim PATH injection (§2.2). Defaults to true for legacy callers.
+   */
+  allowHostBypass?: boolean
   /**
    * Optional pre-compiled OS-level sandbox runtime applied only at execution time
    * (never mutating tool arguments seen by history, approvals, or logs).
@@ -275,13 +282,19 @@ function buildShellHeaderLines(
   kind: ShellRewriteKind,
   normalized: NormalizedOwner,
   extraEntries: ReadonlyArray<readonly [string, string]>,
-  managedShimDir?: string
+  managedShimDir?: string,
+  allowHostBypass = true
 ): string[] {
   if (kind === 'bash') {
     const shimLines = managedShimDir
-      ? [
-          `[ "\${PHI_BYPASS_MANAGED_SHIMS:-0}" = "1" ] || case ":$PATH:" in *:${posixShellQuote(managedShimDir)}:*) ;; *) export PATH=${posixShellQuote(managedShimDir)}:"$PATH" ;; esac`
-        ]
+      ? allowHostBypass
+        ? [
+            `[ "\${PHI_BYPASS_MANAGED_SHIMS:-0}" = "1" ] || case ":$PATH:" in *:${posixShellQuote(managedShimDir)}:*) ;; *) export PATH=${posixShellQuote(managedShimDir)}:"$PATH" ;; esac`
+          ]
+        : [
+            'unset PHI_BYPASS_MANAGED_SHIMS',
+            `case ":$PATH:" in *:${posixShellQuote(managedShimDir)}:*) ;; *) export PATH=${posixShellQuote(managedShimDir)}:"$PATH" ;; esac`
+          ]
       : []
     return [
       ...shimLines,
@@ -293,9 +306,14 @@ function buildShellHeaderLines(
     ]
   }
   const psShimLines = managedShimDir
-    ? [
-        `if ($env:PHI_BYPASS_MANAGED_SHIMS -ne '1' -and -not (($env:PATH -split ';') -contains ${powershellQuote(managedShimDir)})) { $env:PATH = ${powershellQuote(`${managedShimDir};`)} + $env:PATH }`
-      ]
+    ? allowHostBypass
+      ? [
+          `if ($env:PHI_BYPASS_MANAGED_SHIMS -ne '1' -and -not (($env:PATH -split ';') -contains ${powershellQuote(managedShimDir)})) { $env:PATH = ${powershellQuote(`${managedShimDir};`)} + $env:PATH }`
+        ]
+      : [
+          'Remove-Item Env:PHI_BYPASS_MANAGED_SHIMS -ErrorAction SilentlyContinue',
+          `if (-not (($env:PATH -split ';') -contains ${powershellQuote(managedShimDir)})) { $env:PATH = ${powershellQuote(`${managedShimDir};`)} + $env:PATH }`
+        ]
     : []
   return [
     ...psShimLines,
@@ -341,7 +359,8 @@ function rewriteShellWithOwnership(
   owner: ProcessOwnershipOwner,
   extraEnv?: Readonly<Record<string, string>>,
   preBound?: PreBoundBashSnapshot,
-  managedShimDir?: string
+  managedShimDir?: string,
+  allowHostBypass = true
 ): Record<string, unknown> | undefined {
   const normalized = normalizeOwner(owner)
   if (!isRecord(input) || typeof input.command !== 'string') return undefined
@@ -361,7 +380,7 @@ function rewriteShellWithOwnership(
   const sourceForEnv =
     envIntact && originalEnv !== undefined ? { ...input, env: originalEnv } : input
   const base = withOwnedEnvRecord(sourceForEnv, normalized, extraEntries)
-  const appliedCommand = `${buildShellHeaderLines(kind, normalized, extraEntries, managedShimDir).join('\n')}\n${originalCommand}`
+  const appliedCommand = `${buildShellHeaderLines(kind, normalized, extraEntries, managedShimDir, allowHostBypass).join('\n')}\n${originalCommand}`
   const result: Record<string, unknown> = { ...base, command: appliedCommand }
   const nextPreBound = preBound ?? trusted?.preBound
   recordOwnershipState(input, result, {
@@ -747,7 +766,8 @@ function rewriteExtensionBashInput(
   const trusted = findTrustedShellState(eventInput, 'bash', eventInput.command)
   const envIntact = Boolean(trusted && envMatchesApplied(eventInput.env, trusted.appliedEnv))
 
-  const activeShimDir = !binding ? options?.managedShimDir?.() : undefined
+  const allowHostBypass = options?.allowHostBypass ?? true
+  const activeShimDir = options?.managedShimDir?.()
   if (
     trusted &&
     envIntact &&
@@ -760,7 +780,8 @@ function rewriteExtensionBashInput(
       normalized,
       options?.extraEnv,
       trusted.preBound,
-      activeShimDir
+      binding ? undefined : activeShimDir,
+      allowHostBypass
     )
   }
 
@@ -780,23 +801,66 @@ function rewriteExtensionBashInput(
         normalized,
         options?.extraEnv,
         undefined,
-        activeShimDir
+        activeShimDir,
+        allowHostBypass
       )
     )
   }
-  const effectiveBinding: EnvironmentBinding =
-    extraEntries.length > 0
-      ? { ...binding, variables: { ...binding.variables, ...Object.fromEntries(extraEntries) } }
-      : binding
+  const mergedVariables: Record<string, string> = {
+    ...binding.variables,
+    ...(extraEntries.length > 0 ? Object.fromEntries(extraEntries) : {})
+  }
+  // Preserve cross-ecosystem managed shims when a single ecosystem binding is active:
+  // insert activeShimDir right after the bound environment's own prefix PATH entries
+  // and BEFORE host/system PATH entries so the bound ecosystem wins while the non-bound
+  // ecosystem still routes through its managed shim instead of falling back to host.
+  if (activeShimDir) {
+    const existingPath = mergedVariables.PATH
+    if (existingPath) {
+      const segments = existingPath.split(':').filter((s) => s.length > 0)
+      if (!segments.includes(activeShimDir)) {
+        const boundPrefixes = [mergedVariables.CONDA_PREFIX, mergedVariables.VIRTUAL_ENV].filter(
+          (p): p is string => typeof p === 'string' && p.length > 0
+        )
+        let insertIdx = 0
+        if (boundPrefixes.length > 0) {
+          while (
+            insertIdx < segments.length &&
+            boundPrefixes.some(
+              (prefix) =>
+                segments[insertIdx] === prefix || segments[insertIdx]!.startsWith(`${prefix}/`)
+            )
+          ) {
+            insertIdx += 1
+          }
+        }
+        // Fallback: if no CONDA_PREFIX/VIRTUAL_ENV matched, keep the first bound bin dir ahead.
+        if (insertIdx === 0 && segments.length > 0) insertIdx = 1
+        segments.splice(insertIdx, 0, activeShimDir)
+        mergedVariables.PATH = segments.join(':')
+      }
+    } else {
+      mergedVariables.PATH = activeShimDir
+    }
+  }
+  const effectiveBinding: EnvironmentBinding = { ...binding, variables: mergedVariables }
   const boundInput =
     rewriteBoundBashInput(sourceInput, effectiveBinding, hostEnvironment) ?? sourceInput
   return linkDerivedState(
     eventInput,
-    rewriteShellWithOwnership('bash', boundInput, normalized, options?.extraEnv, {
-      originalCommand,
-      originalEnv,
-      bindingFingerprint: fingerprint!
-    })
+    rewriteShellWithOwnership(
+      'bash',
+      boundInput,
+      normalized,
+      options?.extraEnv,
+      {
+        originalCommand,
+        originalEnv,
+        bindingFingerprint: fingerprint!
+      },
+      undefined,
+      allowHostBypass
+    )
   )
 }
 
@@ -808,15 +872,15 @@ function rewriteToolInputForExecution(
 ): Record<string, unknown> | undefined {
   if (toolName === 'bash') return rewriteExtensionBashInput(args, owner, options)
   if (toolName === 'powershell') {
-    const { binding } = resolveBindingContext(options, [])
-    const activeShimDir = !binding ? options?.managedShimDir?.() : undefined
+    const activeShimDir = options?.managedShimDir?.()
     return rewriteShellWithOwnership(
       'powershell',
       args,
       owner,
       options?.extraEnv,
       undefined,
-      activeShimDir
+      activeShimDir,
+      options?.allowHostBypass ?? true
     )
   }
   return rewriteEvalWithOwnership(args, owner)

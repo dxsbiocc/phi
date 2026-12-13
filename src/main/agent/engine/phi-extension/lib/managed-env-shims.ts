@@ -20,7 +20,9 @@ import {
   isPurePythonVenv,
   resolveManagedEcosystems,
   resolveRuntimeRoots,
+  type EcosystemLockConstraint,
   type ManagedEcosystemId,
+  type ManagedEcosystemOverride,
   type ManagedEcosystemResolution
 } from './managed-env-resolution'
 import {
@@ -31,8 +33,14 @@ import {
 
 export {
   resolveManagedEcosystems,
+  type EcosystemConstraintScope,
+  type EcosystemLockConstraint,
+  type EcosystemResolutionConflict,
   type ManagedEcosystemId,
-  type ManagedEcosystemResolution
+  type ManagedEcosystemOverride,
+  type ManagedEcosystemResolution,
+  type ManagedEcosystemSource,
+  type ResolveManagedEcosystemsOptions
 } from './managed-env-resolution'
 export {
   buildPosixShimScript,
@@ -46,12 +54,49 @@ export interface ManagedEnvShimSnapshot {
   readonly fingerprint: string
 }
 
+export interface ManagedEnvShimLease {
+  readonly shimDir: string | undefined
+  readonly fingerprint: string
+  release(): void
+}
+
 export interface ManagedEnvShimOptions {
   readonly sessionId: string
   readonly cwd: string
   readonly agentDir?: string
   readonly platform?: NodeJS.Platform
   readonly shimRootDir?: string
+  readonly locks?: Partial<Record<ManagedEcosystemId, readonly EcosystemLockConstraint[]>>
+  readonly localExtensions?: Partial<Record<ManagedEcosystemId, ManagedEcosystemOverride>>
+  readonly sessionDefaults?: Partial<Record<ManagedEcosystemId, ManagedEcosystemOverride>>
+  /** When false, `PHI_BYPASS_MANAGED_SHIMS=1` is ignored inside generated shims (§2.2). */
+  readonly allowHostBypass?: boolean
+}
+
+const shimDirRefCounts = new Map<string, number>()
+
+function acquireShimDirRef(dirPath: string): void {
+  shimDirRefCounts.set(dirPath, (shimDirRefCounts.get(dirPath) ?? 0) + 1)
+}
+
+function releaseShimDirRef(dirPath: string): void {
+  const current = shimDirRefCounts.get(dirPath) ?? 0
+  if (current <= 1) {
+    shimDirRefCounts.delete(dirPath)
+    try {
+      if (existsSync(dirPath)) {
+        rmSync(dirPath, { recursive: true, force: true })
+      }
+    } catch {
+      // Ignore cleanup failures on teardown.
+    }
+  } else {
+    shimDirRefCounts.set(dirPath, current - 1)
+  }
+}
+
+export function activeShimDirRefCount(dirPath: string): number {
+  return shimDirRefCounts.get(dirPath) ?? 0
 }
 
 function safeSessionDirName(sessionId: string): string {
@@ -146,9 +191,16 @@ export class ManagedEnvShimController {
   private readonly cwd: string
   private readonly agentDir?: string
   private readonly platform: NodeJS.Platform
-  private readonly shimDirPath: string
+  private readonly rootDir: string
+  private readonly sessionDirPrefix: string
+  private readonly allowHostBypass: boolean
+  private readonly locks?: Partial<Record<ManagedEcosystemId, readonly EcosystemLockConstraint[]>>
+  private readonly localExtensions: Partial<Record<ManagedEcosystemId, ManagedEcosystemOverride>>
+  private readonly sessionDefaults?: Partial<Record<ManagedEcosystemId, ManagedEcosystemOverride>>
+  private currentShimDir?: string
   private lastSourceFingerprint?: string
   private lastSnapshot?: ManagedEnvShimSnapshot
+  private stateRevision = 0
   private disposed = false
 
   constructor(options: ManagedEnvShimOptions) {
@@ -156,15 +208,65 @@ export class ManagedEnvShimController {
     this.cwd = options.cwd
     this.agentDir = options.agentDir
     this.platform = options.platform ?? process.platform
-    const rootDir = options.shimRootDir ?? join(tmpdir(), 'phi-shims')
-    this.shimDirPath = join(rootDir, safeSessionDirName(this.sessionId))
+    this.rootDir = options.shimRootDir ?? join(tmpdir(), 'phi-shims')
+    this.sessionDirPrefix = safeSessionDirName(this.sessionId)
+    this.allowHostBypass = options.allowHostBypass ?? true
+    this.locks = options.locks
+    this.localExtensions = options.localExtensions ? { ...options.localExtensions } : {}
+    this.sessionDefaults = options.sessionDefaults ? { ...options.sessionDefaults } : undefined
+  }
+
+  /**
+   * Updates a run-local extension for a single unlocked ecosystem without
+   * affecting the other ecosystem. Refuses to override a locked ecosystem.
+   */
+  setLocalExtension(
+    ecosystem: ManagedEcosystemId,
+    override: ManagedEcosystemOverride | undefined
+  ): void {
+    const existingLocks = this.locks?.[ecosystem]?.filter((c) => c.scope !== 'wrapper_internal')
+    if (existingLocks && existingLocks.length > 0) {
+      throw new Error(
+        `Cannot replace locked ${ecosystem} environment without explicit approval (${existingLocks.map((l) => l.sourceLabel).join(', ')})`
+      )
+    }
+    if (override) {
+      this.localExtensions[ecosystem] = override
+    } else {
+      delete this.localExtensions[ecosystem]
+    }
+    this.stateRevision += 1
+    this.lastSourceFingerprint = undefined
+  }
+
+  /**
+   * Acquires an immutable ref-counted lease on the current shim directory so
+   * child runs, background jobs, or kernels keep their exact shim snapshot even
+   * if the parent session switches environments or disposes (§2.2).
+   */
+  acquireLease(): ManagedEnvShimLease {
+    const snapshot = this.sync()
+    const pinnedDir = snapshot.shimDir
+    if (pinnedDir) acquireShimDirRef(pinnedDir)
+    let released = false
+    return {
+      shimDir: pinnedDir,
+      fingerprint: snapshot.fingerprint,
+      release: (): void => {
+        if (released) return
+        released = true
+        if (pinnedDir) releaseShimDirRef(pinnedDir)
+      }
+    }
   }
 
   private computeSourceFingerprint(resolutions?: readonly ManagedEcosystemResolution[]): string {
     const runtimeRoots = resolveRuntimeRoots(this.agentDir)
-    const parts = runtimeRoots.map((root) =>
-      statFingerprint(join(root, 'state', 'environments.json'))
-    )
+    const parts = [
+      `rev:${this.stateRevision}`,
+      `bypass:${this.allowHostBypass ? '1' : '0'}`,
+      ...runtimeRoots.map((root) => statFingerprint(join(root, 'state', 'environments.json')))
+    ]
     parts.push(statFingerprint(join(this.cwd, '.phi', 'environments.json')))
     const activeResolutions = resolutions ?? this.lastSnapshot?.resolutions
     if (activeResolutions) {
@@ -182,9 +284,9 @@ export class ManagedEnvShimController {
   }
 
   /**
-   * Synchronizes the session's shim directory with the latest ready managed environments.
-   * Fast-paths when index/override mtimes have not changed; hot-updates shims immediately
-   * after `env_build` or `env_request` completes.
+   * Synchronizes the session's immutable shim directory with the latest ready managed
+   * environments. Fast-paths when index/override mtimes have not changed; creates a new
+   * content-addressed immutable directory on change and releases the old reference.
    */
   sync(): ManagedEnvShimSnapshot {
     if (this.disposed) {
@@ -202,11 +304,17 @@ export class ManagedEnvShimController {
     const resolutions = resolveManagedEcosystems({
       cwd: this.cwd,
       agentDir: this.agentDir,
-      platform: this.platform
+      platform: this.platform,
+      ...(this.locks ? { locks: this.locks } : {}),
+      ...(Object.keys(this.localExtensions).length > 0
+        ? { localExtensions: this.localExtensions }
+        : {}),
+      ...(this.sessionDefaults ? { sessionDefaults: this.sessionDefaults } : {})
     })
     const activeEntries = resolutions.filter(
       (r): r is ManagedEcosystemResolution & { envName: string; prefix: string } =>
         r.source !== 'host' &&
+        !r.conflict &&
         Boolean(r.envName && r.prefix) &&
         Object.keys(r.executables).length > 0
     )
@@ -214,32 +322,48 @@ export class ManagedEnvShimController {
     const nextSourceFp = this.computeSourceFingerprint(resolutions)
 
     if (activeEntries.length === 0) {
-      this.removeShimDirSafely()
+      this.swapCurrentShimDir(undefined)
       this.lastSourceFingerprint = nextSourceFp
       this.lastSnapshot = { shimDir: undefined, resolutions, fingerprint: 'host-only' }
       return this.lastSnapshot
     }
 
-    mkdirSync(this.shimDirPath, { recursive: true })
-    const desiredFiles = this.writeShimFiles(activeEntries)
-    this.removeStaleShimFiles(desiredFiles)
-
     const resolutionFp = activeEntries
       .map(
         (r) =>
-          `${r.ecosystem}:${r.source}:${r.envName}:${r.prefix}:${r.preserveLdLibraryPath ? 'ld1' : 'ld0'}`
+          `${r.ecosystem}:${r.source}:${r.envName}:${r.prefix}:${r.lockSha256 ?? ''}:${r.preserveLdLibraryPath ? 'ld1' : 'ld0'}`
       )
       .join(';')
+    const dirHash = createHash('sha256')
+      .update(`${this.platform}|${this.allowHostBypass ? '1' : '0'}|${resolutionFp}`)
+      .digest('hex')
+      .slice(0, 12)
+    const targetDir = join(this.rootDir, `${this.sessionDirPrefix}-${dirHash}`)
+
+    mkdirSync(targetDir, { recursive: true })
+    const desiredFiles = this.writeShimFiles(targetDir, activeEntries)
+    this.removeStaleShimFiles(targetDir, desiredFiles)
+    this.swapCurrentShimDir(targetDir)
+
     this.lastSourceFingerprint = nextSourceFp
     this.lastSnapshot = {
-      shimDir: this.shimDirPath,
+      shimDir: targetDir,
       resolutions,
       fingerprint: resolutionFp
     }
     return this.lastSnapshot
   }
 
+  private swapCurrentShimDir(nextDir: string | undefined): void {
+    if (this.currentShimDir === nextDir) return
+    if (nextDir) acquireShimDirRef(nextDir)
+    const prev = this.currentShimDir
+    this.currentShimDir = nextDir
+    if (prev) releaseShimDirRef(prev)
+  }
+
   private writeShimFiles(
+    targetDir: string,
     activeEntries: readonly (ManagedEcosystemResolution & { envName: string; prefix: string })[]
   ): Set<string> {
     const desiredFiles = new Set<string>()
@@ -248,16 +372,17 @@ export class ManagedEnvShimController {
       for (const [command, executablePath] of Object.entries(res.executables)) {
         const fileName = this.platform === 'win32' ? `${command}.cmd` : command
         desiredFiles.add(fileName)
-        const filePath = join(this.shimDirPath, fileName)
+        const filePath = join(targetDir, fileName)
         const scriptParams = {
-          shimDir: this.shimDirPath,
+          shimDir: targetDir,
           command,
           ecosystem: res.ecosystem,
           envName: res.envName,
           prefix: res.prefix,
           executablePath,
           preserveLdLibraryPath: res.preserveLdLibraryPath,
-          isVenv
+          isVenv,
+          allowHostBypass: this.allowHostBypass
         }
         const content =
           this.platform === 'win32'
@@ -269,11 +394,11 @@ export class ManagedEnvShimController {
     return desiredFiles
   }
 
-  private removeStaleShimFiles(desiredFiles: ReadonlySet<string>): void {
+  private removeStaleShimFiles(targetDir: string, desiredFiles: ReadonlySet<string>): void {
     try {
-      for (const existing of readdirSync(this.shimDirPath)) {
+      for (const existing of readdirSync(targetDir)) {
         if (!desiredFiles.has(existing)) {
-          unlinkSync(join(this.shimDirPath, existing))
+          unlinkSync(join(targetDir, existing))
         }
       }
     } catch {
@@ -290,16 +415,6 @@ export class ManagedEnvShimController {
     this.disposed = true
     this.lastSourceFingerprint = undefined
     this.lastSnapshot = undefined
-    this.removeShimDirSafely()
-  }
-
-  private removeShimDirSafely(): void {
-    try {
-      if (existsSync(this.shimDirPath)) {
-        rmSync(this.shimDirPath, { recursive: true, force: true })
-      }
-    } catch {
-      // Ignore cleanup failures on session teardown.
-    }
+    this.swapCurrentShimDir(undefined)
   }
 }

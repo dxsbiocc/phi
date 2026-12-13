@@ -17,12 +17,56 @@ import {
 
 export type ManagedEcosystemId = 'python' | 'r'
 
+export type ManagedEcosystemSource =
+  | 'locked'
+  | 'local_extension'
+  | 'session_default'
+  | 'external'
+  | 'project'
+  | 'managed'
+  | 'host'
+
+export type EcosystemConstraintScope = 'caller' | 'wrapper_internal'
+
+export interface EcosystemLockConstraint {
+  readonly sourceLabel: string
+  readonly prefix?: string
+  readonly envName?: string
+  readonly envId?: string
+  readonly lockSha256?: string
+  readonly scope?: EcosystemConstraintScope
+  /** External binding requires validation; if missing/invalid, fail before launch. */
+  readonly external?: boolean
+}
+
+export interface EcosystemResolutionConflict {
+  readonly kind: 'constraint_conflict' | 'lock_digest_drift' | 'locked_external_unavailable'
+  readonly message: string
+  readonly sources: readonly string[]
+  readonly recoveryHint: string
+}
+
+export interface ManagedEcosystemOverride {
+  readonly envName: string
+  readonly prefix: string
+  readonly envId?: string
+  readonly lockSha256?: string
+  readonly preserveLdLibraryPath?: boolean
+  readonly source?: 'local_extension' | 'session_default' | 'external' | 'project' | 'managed'
+}
+
 export interface ManagedEcosystemResolution {
   readonly ecosystem: ManagedEcosystemId
   readonly baseName: string
-  readonly source: 'external' | 'project' | 'managed' | 'host'
+  readonly source: ManagedEcosystemSource
+  readonly envId?: string
   readonly envName?: string
   readonly prefix?: string
+  readonly lockSha256?: string
+  readonly locked?: boolean
+  readonly lockSources?: readonly string[]
+  readonly conflict?: EcosystemResolutionConflict
+  readonly unknownReasons?: readonly string[]
   readonly preserveLdLibraryPath?: boolean
   readonly unavailableExternalBinding?: {
     readonly prefix: string
@@ -32,10 +76,12 @@ export interface ManagedEcosystemResolution {
 }
 
 interface RawEnvIndexEntry {
+  readonly id: string
   readonly name: string
   readonly kind: string
   readonly prefix: string
   readonly status: string
+  readonly lockSha256?: string
   readonly referrers?: readonly string[]
   readonly updatedAt?: string
 }
@@ -142,7 +188,7 @@ function prefixExecutablePath(
   return candidates.find((c) => isExecutableFile(c, platform))
 }
 
-function parseRawEnvEntry(value: unknown): RawEnvIndexEntry | undefined {
+function parseRawEnvEntry(id: string, value: unknown): RawEnvIndexEntry | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
   const rec = value as Record<string, unknown>
   if (
@@ -154,10 +200,14 @@ function parseRawEnvEntry(value: unknown): RawEnvIndexEntry | undefined {
     return undefined
   }
   return {
+    id,
     name: rec.name,
     kind: rec.kind,
     prefix: rec.prefix,
     status: rec.status,
+    ...(typeof rec.lockSha256 === 'string' && rec.lockSha256.trim().length > 0
+      ? { lockSha256: rec.lockSha256.trim() }
+      : {}),
     referrers: Array.isArray(rec.referrers)
       ? rec.referrers.filter((r): r is string => typeof r === 'string')
       : [],
@@ -182,10 +232,9 @@ function readRawEnvEntries(runtimeRoots: readonly string[]): RawEnvIndexEntry[] 
       ) {
         continue
       }
-      for (const entry of Object.values(parsed.environments)
-        .map(parseRawEnvEntry)
-        .filter((item): item is RawEnvIndexEntry => item !== undefined)) {
-        entries.push(entry)
+      for (const [id, rawValue] of Object.entries(parsed.environments)) {
+        const entry = parseRawEnvEntry(id, rawValue)
+        if (entry) entries.push(entry)
       }
     } catch {
       // Ignore corrupt or partially written index; fail-safe to host fallback.
@@ -325,8 +374,10 @@ function resolveManagedCandidate(
           ecosystem: spec.ecosystem,
           baseName: spec.baseName,
           source: 'project',
+          envId: match.id,
           envName: match.name,
           prefix: match.prefix,
+          ...(match.lockSha256 ? { lockSha256: match.lockSha256 } : {}),
           executables
         }
       }
@@ -355,8 +406,10 @@ function resolveManagedCandidate(
           ecosystem: spec.ecosystem,
           baseName: spec.baseName,
           source: 'project',
+          envId: candidate.id,
           envName: candidate.name,
           prefix: candidate.prefix,
+          ...(candidate.lockSha256 ? { lockSha256: candidate.lockSha256 } : {}),
           executables
         }
       }
@@ -374,8 +427,10 @@ function resolveManagedCandidate(
         ecosystem: spec.ecosystem,
         baseName: spec.baseName,
         source: 'managed',
+        envId: candidate.id,
         envName: candidate.name,
         prefix: candidate.prefix,
+        ...(candidate.lockSha256 ? { lockSha256: candidate.lockSha256 } : {}),
         executables
       }
     }
@@ -385,19 +440,252 @@ function resolveManagedCandidate(
   return { ecosystem: spec.ecosystem, baseName: spec.baseName, source: 'host', executables: {} }
 }
 
-/**
- * Resolves each supported scientific ecosystem independently using P1 > P2 > P3 priority:
- * P1a: Explicit external binding (`<cwd>/.phi/environments.json` -> `externalBindings`, e.g. HPC/CUDA conda env).
- * P1b: Explicit project override (`<cwd>/.phi/environments.json` -> `overrides`).
- * P1c: Project-owned ready env (`<base>-x<n>`).
- * P2: Ready Phi global default managed env (`phi-python`, `phi-r`).
- * P3: Host fallback (no shim emitted for that ecosystem).
- */
-export function resolveManagedEcosystems(options: {
+export interface ResolveManagedEcosystemsOptions {
   readonly cwd: string
   readonly agentDir?: string
   readonly platform?: NodeJS.Platform
-}): ManagedEcosystemResolution[] {
+  /**
+   * Mandatory per-ecosystem constraints (user lock, approved step requirement,
+   * tool/Specialist mandatory env). All caller-scoped constraints must agree.
+   */
+  readonly locks?: Partial<Record<ManagedEcosystemId, readonly EcosystemLockConstraint[]>>
+  /** Priority 1: Approved run-local extensions (private to this run). */
+  readonly localExtensions?: Partial<Record<ManagedEcosystemId, ManagedEcosystemOverride>>
+  /** Priority 2: Specialist default or session explicit default binding. */
+  readonly sessionDefaults?: Partial<Record<ManagedEcosystemId, ManagedEcosystemOverride>>
+}
+
+function normalizePathForCompare(value: string): string {
+  try {
+    return realpathSync(value)
+  } catch {
+    return resolve(value)
+  }
+}
+
+function resolveOverrideCandidate(
+  spec: EcosystemSpec,
+  override: ManagedEcosystemOverride,
+  defaultSource: 'local_extension' | 'session_default',
+  platform: NodeJS.Platform
+): ManagedEcosystemResolution | undefined {
+  if (!isDirectory(override.prefix)) return undefined
+  const executables = collectExecutables(override.prefix, spec, platform)
+  if (Object.keys(executables).length === 0) return undefined
+  const source = override.source ?? defaultSource
+  return {
+    ecosystem: spec.ecosystem,
+    baseName: spec.baseName,
+    source,
+    ...(override.envId && source !== 'external' ? { envId: override.envId } : {}),
+    envName: override.envName,
+    prefix: override.prefix,
+    ...(override.lockSha256 ? { lockSha256: override.lockSha256 } : {}),
+    ...(override.preserveLdLibraryPath ? { preserveLdLibraryPath: true } : {}),
+    ...(source === 'external' && !override.lockSha256
+      ? { unknownReasons: ['external_binding_no_managed_lock'] }
+      : {}),
+    executables
+  }
+}
+
+function resolveLockedEcosystem(
+  spec: EcosystemSpec,
+  constraints: readonly EcosystemLockConstraint[],
+  readyEntries: readonly RawEnvIndexEntry[],
+  platform: NodeJS.Platform
+): ManagedEcosystemResolution | undefined {
+  const callerLocks = constraints.filter((c) => c.scope !== 'wrapper_internal')
+  if (callerLocks.length === 0) return undefined
+
+  const sources = callerLocks.map((c) => c.sourceLabel)
+
+  let targetPrefix: string | undefined
+  let targetEnvName: string | undefined
+  let targetEnvId: string | undefined
+  let targetLockSha: string | undefined
+  let isExternal = false
+
+  for (const lock of callerLocks) {
+    if (lock.external) isExternal = true
+    if (lock.prefix) {
+      if (
+        targetPrefix &&
+        normalizePathForCompare(targetPrefix) !== normalizePathForCompare(lock.prefix)
+      ) {
+        return {
+          ecosystem: spec.ecosystem,
+          baseName: spec.baseName,
+          source: 'locked',
+          locked: true,
+          lockSources: sources,
+          conflict: {
+            kind: 'constraint_conflict',
+            message: `Conflicting mandatory ${spec.ecosystem} environment prefixes (${sources.join(' vs ')})`,
+            sources,
+            recoveryHint:
+              'Approve a single target environment or clear the conflicting lock before launch.'
+          },
+          executables: {}
+        }
+      }
+      targetPrefix = lock.prefix
+    }
+    if (lock.envName) {
+      if (targetEnvName && targetEnvName !== lock.envName) {
+        return {
+          ecosystem: spec.ecosystem,
+          baseName: spec.baseName,
+          source: 'locked',
+          locked: true,
+          lockSources: sources,
+          conflict: {
+            kind: 'constraint_conflict',
+            message: `Conflicting mandatory ${spec.ecosystem} environment names: ${targetEnvName} vs ${lock.envName}`,
+            sources,
+            recoveryHint:
+              'Explicitly approve replacing the locked environment or align the step/tool requirement.'
+          },
+          executables: {}
+        }
+      }
+      targetEnvName = lock.envName
+    }
+    if (lock.envId) {
+      if (targetEnvId && targetEnvId !== lock.envId) {
+        return {
+          ecosystem: spec.ecosystem,
+          baseName: spec.baseName,
+          source: 'locked',
+          locked: true,
+          lockSources: sources,
+          conflict: {
+            kind: 'constraint_conflict',
+            message: `Conflicting mandatory ${spec.ecosystem} environment IDs: ${targetEnvId} vs ${lock.envId}`,
+            sources,
+            recoveryHint: 'Resolve the conflicting environment ID lock before launch.'
+          },
+          executables: {}
+        }
+      }
+      targetEnvId = lock.envId
+    }
+    if (lock.lockSha256) {
+      if (targetLockSha && targetLockSha !== lock.lockSha256) {
+        return {
+          ecosystem: spec.ecosystem,
+          baseName: spec.baseName,
+          source: 'locked',
+          locked: true,
+          lockSources: sources,
+          conflict: {
+            kind: 'lock_digest_drift',
+            message: `Conflicting mandatory ${spec.ecosystem} lock digests (${targetLockSha.slice(0, 12)} vs ${lock.lockSha256.slice(0, 12)})`,
+            sources,
+            recoveryHint: 'Explicitly approve the new lock digest before executing.'
+          },
+          executables: {}
+        }
+      }
+      targetLockSha = lock.lockSha256
+    }
+  }
+
+  const matchedEntry = !isExternal
+    ? readyEntries.find(
+        (e) =>
+          (targetEnvId && e.id === targetEnvId) ||
+          (targetPrefix &&
+            normalizePathForCompare(e.prefix) === normalizePathForCompare(targetPrefix)) ||
+          (targetEnvName && e.name === targetEnvName)
+      )
+    : undefined
+
+  const effectivePrefix = targetPrefix ?? matchedEntry?.prefix
+  const effectiveName =
+    targetEnvName ??
+    matchedEntry?.name ??
+    (effectivePrefix ? basename(effectivePrefix) : spec.baseName)
+
+  if (targetLockSha && matchedEntry?.lockSha256 && matchedEntry.lockSha256 !== targetLockSha) {
+    return {
+      ecosystem: spec.ecosystem,
+      baseName: spec.baseName,
+      source: 'locked',
+      envId: matchedEntry.id,
+      envName: effectiveName,
+      prefix: effectivePrefix,
+      lockSha256: matchedEntry.lockSha256,
+      locked: true,
+      lockSources: sources,
+      conflict: {
+        kind: 'lock_digest_drift',
+        message: `Locked ${spec.ecosystem} digest ${targetLockSha.slice(0, 12)} drifted to ${matchedEntry.lockSha256.slice(0, 12)}`,
+        sources,
+        recoveryHint: 'Approve the updated lock digest or rebuild the locked environment.'
+      },
+      executables: {}
+    }
+  }
+
+  const executables =
+    effectivePrefix && isDirectory(effectivePrefix)
+      ? collectExecutables(effectivePrefix, spec, platform)
+      : {}
+
+  if (Object.keys(executables).length === 0) {
+    return {
+      ecosystem: spec.ecosystem,
+      baseName: spec.baseName,
+      source: 'locked',
+      ...(matchedEntry && !isExternal ? { envId: matchedEntry.id } : {}),
+      envName: effectiveName,
+      ...(effectivePrefix ? { prefix: effectivePrefix } : {}),
+      ...(targetLockSha ? { lockSha256: targetLockSha } : {}),
+      locked: true,
+      lockSources: sources,
+      conflict: {
+        kind: 'locked_external_unavailable',
+        message: `Mandatory ${spec.ecosystem} environment "${effectiveName}" is unavailable or missing executables`,
+        sources,
+        recoveryHint: isExternal
+          ? 'Restore the external environment or explicitly approve switching to a managed environment.'
+          : 'Build or restore the locked environment via env_build / env_request, or explicitly approve a new binding.'
+      },
+      executables: {}
+    }
+  }
+
+  return {
+    ecosystem: spec.ecosystem,
+    baseName: spec.baseName,
+    source: isExternal ? 'external' : 'locked',
+    ...(!isExternal && matchedEntry ? { envId: matchedEntry.id } : {}),
+    envName: effectiveName,
+    prefix: effectivePrefix,
+    ...(matchedEntry?.lockSha256 || targetLockSha
+      ? { lockSha256: matchedEntry?.lockSha256 ?? targetLockSha }
+      : isExternal
+        ? { unknownReasons: ['external_binding_no_managed_lock'] }
+        : {}),
+    locked: true,
+    lockSources: sources,
+    executables
+  }
+}
+
+/**
+ * Resolves each supported scientific ecosystem independently (§2.1):
+ * 0. Mandatory constraints (user lock, approved step requirement, tool/Specialist mandatory env).
+ * 1. Approved run-local extension (`localExtensions`, private to this run).
+ * 2. Specialist/session explicit default (`sessionDefaults`).
+ * 3. Project external binding (`externalBindings`) -> project managed override (`overrides`).
+ * 4. Project-owned ready extension (`<base>-x<n>`) -> global ready base (`phi-python`, `phi-r`).
+ * 5. Host fallback (no shim emitted for that ecosystem).
+ */
+export function resolveManagedEcosystems(
+  options: ResolveManagedEcosystemsOptions
+): ManagedEcosystemResolution[] {
   const platform = options.platform ?? process.platform
   const runtimeRoots = resolveRuntimeRoots(options.agentDir)
   const readyEntries = readRawEnvEntries(runtimeRoots).filter(
@@ -407,6 +695,29 @@ export function resolveManagedEcosystems(options: {
   const owner = computeProjectOwner(options.cwd)
 
   return ECOSYSTEM_SPECS.map((spec): ManagedEcosystemResolution => {
+    const lockConstraints = options.locks?.[spec.ecosystem]
+    if (lockConstraints && lockConstraints.length > 0) {
+      const locked = resolveLockedEcosystem(spec, lockConstraints, readyEntries, platform)
+      if (locked) return locked
+    }
+
+    const localExt = options.localExtensions?.[spec.ecosystem]
+    if (localExt) {
+      const resolvedLocal = resolveOverrideCandidate(spec, localExt, 'local_extension', platform)
+      if (resolvedLocal) return resolvedLocal
+    }
+
+    const sessionDefault = options.sessionDefaults?.[spec.ecosystem]
+    if (sessionDefault) {
+      const resolvedDefault = resolveOverrideCandidate(
+        spec,
+        sessionDefault,
+        'session_default',
+        platform
+      )
+      if (resolvedDefault) return resolvedDefault
+    }
+
     const externalBinding = externalBindings[spec.ecosystem]
     let unavailableExternalBinding: ManagedEcosystemResolution['unavailableExternalBinding']
 
@@ -423,6 +734,7 @@ export function resolveManagedEcosystems(options: {
           source: 'external',
           envName: displayName,
           prefix: externalBinding.prefix,
+          unknownReasons: ['external_binding_no_managed_lock'],
           ...(externalBinding.preserveLdLibraryPath ? { preserveLdLibraryPath: true } : {}),
           executables
         }

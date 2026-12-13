@@ -11,6 +11,8 @@ export interface ShimScriptParams {
   readonly executablePath: string
   readonly preserveLdLibraryPath?: boolean
   readonly isVenv?: boolean
+  /** When false, `PHI_BYPASS_MANAGED_SHIMS=1` in the command is ignored (§2.2). Defaults to true for legacy callers. */
+  readonly allowHostBypass?: boolean
 }
 
 function posixQuote(value: string): string {
@@ -30,9 +32,24 @@ export function buildPosixShimScript(params: ShimScriptParams): string {
     prefix,
     executablePath,
     preserveLdLibraryPath,
-    isVenv
+    isVenv,
+    allowHostBypass = true
   } = params
   const prefixBin = posix.join(prefix, 'bin')
+  const bypassLines = allowHostBypass
+    ? [
+        'if [ "${PHI_BYPASS_MANAGED_SHIMS:-0}" = "1" ]; then',
+        '  export PATH="$_PHI_SHIM_BASE_PATH"',
+        '  if [ -z "${LD_LIBRARY_PATH+x}" ] && [ -n "${_PHI_SHIM_BASE_LD_LIBRARY_PATH+x}" ]; then',
+        '    export LD_LIBRARY_PATH="$_PHI_SHIM_BASE_LD_LIBRARY_PATH"',
+        '  fi',
+        '  if [ -z "${DYLD_LIBRARY_PATH+x}" ] && [ -n "${_PHI_SHIM_BASE_DYLD_LIBRARY_PATH+x}" ]; then',
+        '    export DYLD_LIBRARY_PATH="$_PHI_SHIM_BASE_DYLD_LIBRARY_PATH"',
+        '  fi',
+        `  exec ${posixQuote(command)} "$@"`,
+        'fi'
+      ]
+    : ['unset PHI_BYPASS_MANAGED_SHIMS']
   const ldLines = preserveLdLibraryPath
     ? [
         '# preserve host/module LD_LIBRARY_PATH for explicit external GPU/HPC binding',
@@ -73,16 +90,7 @@ export function buildPosixShimScript(params: ShimScriptParams): string {
       '  if [ -n "${LD_LIBRARY_PATH+x}" ]; then export _PHI_SHIM_BASE_LD_LIBRARY_PATH="$LD_LIBRARY_PATH"; fi',
       '  if [ -n "${DYLD_LIBRARY_PATH+x}" ]; then export _PHI_SHIM_BASE_DYLD_LIBRARY_PATH="$DYLD_LIBRARY_PATH"; fi',
       'fi',
-      'if [ "${PHI_BYPASS_MANAGED_SHIMS:-0}" = "1" ]; then',
-      '  export PATH="$_PHI_SHIM_BASE_PATH"',
-      '  if [ -z "${LD_LIBRARY_PATH+x}" ] && [ -n "${_PHI_SHIM_BASE_LD_LIBRARY_PATH+x}" ]; then',
-      '    export LD_LIBRARY_PATH="$_PHI_SHIM_BASE_LD_LIBRARY_PATH"',
-      '  fi',
-      '  if [ -z "${DYLD_LIBRARY_PATH+x}" ] && [ -n "${_PHI_SHIM_BASE_DYLD_LIBRARY_PATH+x}" ]; then',
-      '    export DYLD_LIBRARY_PATH="$_PHI_SHIM_BASE_DYLD_LIBRARY_PATH"',
-      '  fi',
-      `  exec ${posixQuote(command)} "$@"`,
-      'fi',
+      ...bypassLines,
       'unset PYTHONHOME PYTHONPATH PYTHONSTARTUP PYTHONUSERBASE VIRTUAL_ENV',
       'unset CONDA_PREFIX CONDA_DEFAULT_ENV CONDA_SHLVL MAMBA_ROOT_PREFIX',
       'unset R_HOME R_LIBS R_LIBS_USER R_LIBS_SITE R_PROFILE_USER R_ENVIRON_USER',
@@ -97,12 +105,30 @@ export function buildPosixShimScript(params: ShimScriptParams): string {
 }
 
 export function buildWindowsShimScript(params: ShimScriptParams): string {
-  const { shimDir, command, ecosystem, envName, prefix, executablePath, isVenv } = params
+  const {
+    shimDir,
+    command,
+    ecosystem,
+    envName,
+    prefix,
+    executablePath,
+    isVenv,
+    allowHostBypass = true
+  } = params
   const safeShimDir = windowsBatchValue(shimDir)
   const safePrefix = windowsBatchValue(prefix)
   const safeEnvName = windowsBatchValue(envName)
   const safeCommand = windowsBatchValue(command)
   const safeExec = windowsBatchValue(executablePath)
+  const bypassLines = allowHostBypass
+    ? [
+        'if "%PHI_BYPASS_MANAGED_SHIMS%"=="1" (',
+        '  set "PATH=%_PHI_SHIM_BASE_PATH%"',
+        `  "${safeCommand}" %*`,
+        '  exit /b %ERRORLEVEL%',
+        ')'
+      ]
+    : ['set "PHI_BYPASS_MANAGED_SHIMS="']
   const prefixPaths = [
     safePrefix,
     windowsBatchValue(win32.join(prefix, 'Scripts')),
@@ -126,11 +152,7 @@ export function buildWindowsShimScript(params: ShimScriptParams): string {
       `  set "_PHI_SHIM_BASE_PATH=%_PHI_SHIM_BASE_PATH:;${safeShimDir}=%"`,
       ')',
       `if /I "%_PHI_SHIM_BASE_PATH%"=="${safeShimDir}" set "_PHI_SHIM_BASE_PATH="`,
-      'if "%PHI_BYPASS_MANAGED_SHIMS%"=="1" (',
-      '  set "PATH=%_PHI_SHIM_BASE_PATH%"',
-      `  "${safeCommand}" %*`,
-      '  exit /b %ERRORLEVEL%',
-      ')',
+      ...bypassLines,
       'set "PYTHONHOME="',
       'set "PYTHONPATH="',
       'set "PYTHONSTARTUP="',
@@ -172,15 +194,28 @@ export function formatManagedRuntimeEnvironmentsBlock(
     const fallbackNote = res.unavailableExternalBinding
       ? ` (external binding ${res.unavailableExternalBinding.prefix} unavailable on this host; fell back)`
       : ''
+    const lockNote = res.lockSha256 ? ` [lock:${res.lockSha256.slice(0, 12)}]` : ''
+    if (res.conflict) {
+      return `- ${primary} -> CONFLICT (${res.conflict.kind}: ${res.conflict.message}; ${res.conflict.recoveryHint})`
+    }
+    if (res.source === 'locked' && res.envName) {
+      return `- ${primary} -> locked (${res.envName}${res.prefix ? `: ${res.prefix}` : ''})${lockNote}`
+    }
+    if (res.source === 'local_extension' && res.envName) {
+      return `- ${primary} -> run-local extension (${res.envName}${res.prefix ? `: ${res.prefix}` : ''})${lockNote}`
+    }
+    if (res.source === 'session_default' && res.envName) {
+      return `- ${primary} -> session default (${res.envName}${res.prefix ? `: ${res.prefix}` : ''})${lockNote}`
+    }
     if (res.source === 'external' && res.envName && res.prefix) {
       const ldNote = res.preserveLdLibraryPath ? ' [LD_LIBRARY_PATH preserved]' : ''
-      return `- ${primary} -> external bound (${res.envName}: ${res.prefix})${ldNote}`
+      return `- ${primary} -> external bound (${res.envName}: ${res.prefix})${ldNote}${lockNote}`
     }
     if (res.source === 'project' && res.envName) {
-      return `- ${primary} -> project managed (${res.envName})${fallbackNote}`
+      return `- ${primary} -> project managed (${res.envName})${lockNote}${fallbackNote}`
     }
     if (res.source === 'managed' && res.envName) {
-      return `- ${primary} -> managed (${res.envName})${fallbackNote}`
+      return `- ${primary} -> managed (${res.envName})${lockNote}${fallbackNote}`
     }
     return `- ${primary} -> host (managed ${res.baseName} not installed)${fallbackNote}`
   })

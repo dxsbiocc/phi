@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { SessionManager, Settings, type CreateAgentSessionResult } from '@oh-my-pi/pi-coding-agent'
 import {
+  ManagedEnvShimController,
   createOsSandboxRuntime,
   createPendingSandboxOverrideStore,
   createSpecialistExtensions,
@@ -489,12 +490,22 @@ export async function createPhiAgentSession(
       )
   for (const tool of attachedScriptTools) availableTools.set(tool.name, tool)
   recordSessionDeclaredToolClassifications(sessionId, attachedScriptTools)
-  if (liveBinding && !isPlanStep && canExecuteArbitraryTools) {
+  if (!isPlanStep && canExecuteArbitraryTools) {
+    const envDiagnose = buildEnvDiagnoseTool(requestHost, {
+      runtimeSessionId: sessionId,
+      ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {})
+    })
+    availableTools.set(envDiagnose.name, envDiagnose)
     const envRequest = buildEnvRequestTool(requestHost, {
       runtimeSessionId: sessionId,
       ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {}),
-      binding: liveBinding,
-      agent: runtimeDefinition.name
+      ...(liveBinding ? { binding: liveBinding } : { requireEnvironment: true }),
+      agent: runtimeDefinition.name,
+      onEnvironmentReady: (next) => {
+        liveBinding = next
+        skillHost.environmentBinding = next
+        if (next.pluginId) skillHost.pluginId = next.pluginId
+      }
     })
     availableTools.set(envRequest.name, envRequest)
   }
@@ -510,7 +521,10 @@ export async function createPhiAgentSession(
   for (const tool of attachedScriptTools) {
     if (!rawDeclaredTools.includes(tool.name)) rawDeclaredTools.push(tool.name)
   }
-  if (liveBinding && canExecuteArbitraryTools && !rawDeclaredTools.includes('env_request')) {
+  if (canExecuteArbitraryTools && !rawDeclaredTools.includes('env_diagnose')) {
+    rawDeclaredTools.push('env_diagnose')
+  }
+  if (canExecuteArbitraryTools && !rawDeclaredTools.includes('env_request')) {
     rawDeclaredTools.push('env_request')
   }
   if (attachResourceSearch && !rawDeclaredTools.includes(RESOURCE_SEARCH_TOOL_NAME)) {
@@ -599,11 +613,30 @@ export async function createPhiAgentSession(
   childSessionRef.current = result.session
   syncAutoCompactionPolicyForModel(result.session.settings, result.session.model?.api)
   applyCustomToolConcurrency(result.session, phiCustomTools)
+  // PlanInspect never binds compute environments. Writable subagents and
+  // ScientificAudit inherit per-ecosystem managed shims via an immutable
+  // ref-counted shim lease so both Python and R stay isolated on local & SSH.
+  const subagentShimController =
+    canExecuteArbitraryTools || isIsolatedAudit
+      ? new ManagedEnvShimController({
+          sessionId: deps.agentRunId ? `${sessionId}-${deps.agentRunId}` : sessionId,
+          cwd: sessionCwd,
+          agentDir,
+          allowHostBypass: false
+        })
+      : undefined
+  const subagentShimLease = subagentShimController?.acquireLease()
   installProcessOwnershipToolWrapper(
     result.session,
     { sessionId, ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {}) },
     {
       environmentBinding: extensionHost,
+      ...(subagentShimController
+        ? {
+            managedShimDir: () => subagentShimController.sync().shimDir,
+            allowHostBypass: false
+          }
+        : {}),
       osSandbox,
       isOsSandboxEnabled,
       consumeSandboxOverride: (toolCallId) => pendingSandboxOverrides.consume(toolCallId),
@@ -749,6 +782,17 @@ export async function createPhiAgentSession(
     adapted.dispose = async (): Promise<void> => {
       deps.signal?.removeEventListener('abort', onAbort)
       await originalDispose()
+    }
+  }
+  if (subagentShimController || subagentShimLease) {
+    const disposeWithShim = adapted.dispose.bind(adapted)
+    adapted.dispose = async (): Promise<void> => {
+      try {
+        await disposeWithShim()
+      } finally {
+        subagentShimLease?.release()
+        subagentShimController?.dispose()
+      }
     }
   }
   return scopedSession
