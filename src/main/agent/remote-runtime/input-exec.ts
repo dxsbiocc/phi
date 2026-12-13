@@ -22,6 +22,10 @@ interface CaptureState {
 
 const IDLE_SESSION_CLOSE_MS = 60_000
 
+class BeforeExecDeniedError {
+  constructor(readonly cause: unknown) {}
+}
+
 async function tryDispatchOnce(
   session: RemoteSshSession,
   dropSession: (target: RemoteSshSession | null) => Promise<void>,
@@ -33,6 +37,7 @@ async function tryDispatchOnce(
     try {
       return await runStdio(session, script, options)
     } catch (error) {
+      if (error instanceof BeforeExecDeniedError) throw error.cause
       if (options.signal?.aborted) throw error
       await dropSession(session)
       if (!canRetryStdio) throw error
@@ -45,6 +50,8 @@ async function tryDispatchOnce(
       if (result.terminationReason) await dropSession(session)
       return result
     } catch (error) {
+      if (error instanceof BeforeExecDeniedError) throw error.cause
+      if (options.signal?.aborted) throw error
       await dropSession(session)
       throw error
     }
@@ -164,10 +171,15 @@ async function runLegacyInput(
   if (options.signal?.aborted) abort()
   try {
     options.signal?.throwIfAborted()
-    options.beforeExec?.()
+    try {
+      options.beforeExec?.()
+    } catch (error) {
+      throw new BeforeExecDeniedError(error)
+    }
     const result = bounded(await session.execWithInput!('sh -s', script), options)
     return { ...result, ...(reason ? { terminationReason: reason } : {}) }
   } catch (error) {
+    if (error instanceof BeforeExecDeniedError) throw error
     if (!reason) throw error
     return emptyTermination(reason)
   } finally {
@@ -184,7 +196,11 @@ async function runStdio(
   const process = await session.openStdio!('sh -s')
   try {
     options.signal?.throwIfAborted()
-    options.beforeExec?.()
+    try {
+      options.beforeExec?.()
+    } catch (error) {
+      throw new BeforeExecDeniedError(error)
+    }
   } catch (error) {
     await process.close().catch(() => undefined)
     throw error

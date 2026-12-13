@@ -543,6 +543,23 @@ test('createRemoteRuntimeInputExec rejects after close without reconnecting and 
     )
     assert.equal(closes, 0, 'single-caller abort must not close the shared SSH session')
 
+    // Non-abort beforeExec denial (e.g. stale binding / dispatch guard): must NOT drop session or retry
+    let denialCalls = 0
+    await assert.rejects(
+      execWithInput('printf denied\n', {
+        timeoutMs: 5_000,
+        maxOutputBytes: 1024,
+        beforeExec: () => {
+          denialCalls += 1
+          throw new Error('stale session binding')
+        }
+      }),
+      /stale session binding/
+    )
+    assert.equal(denialCalls, 1, 'beforeExec denial must not trigger a retry')
+    assert.equal(connects, 1, 'beforeExec denial must not reconnect SSH')
+    assert.equal(closes, 0, 'beforeExec denial must not close the shared SSH session')
+
     // Subsequent call still reuses the same SSH session
     const ok2 = await execWithInput('printf still-alive\n', {
       timeoutMs: 5_000,
