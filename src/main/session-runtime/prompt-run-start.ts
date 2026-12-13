@@ -297,7 +297,7 @@ function observeHostAgentEvent(
   ) {
     recordReport(phiSessionId, event.finalReport)
   } else if (
-    event.type === 'agent_run_finished' &&
+    (event.type === 'agent_run_finished' || event.type === 'agent_run_finished_host') &&
     event.state === 'done' &&
     typeof event.report === 'string'
   ) {

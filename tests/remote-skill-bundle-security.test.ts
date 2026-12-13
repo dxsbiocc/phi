@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync
+} from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -470,6 +478,29 @@ test('createRemoteRuntimeInputExec reuses a single SSH session and reconnects on
     assert.equal(closes, 2)
   } finally {
     await execWithInput.close?.()
+    fixture.cleanup()
+  }
+})
+
+test('publishRemoteSkillBundle automatically recovers a stale lock directory left by a crashed upload', async () => {
+  const fixture = createRemoteRuntimeFixture()
+  try {
+    const skill = writeTestSkill(fixture)
+    const bundle = await prepareRemoteSkillBundle(skill.dir, fixture.workspace)
+    const files = validateRemoteSkillBundleFiles(collectRemoteSkillBundleFiles(skill.dir))
+    const targetDir = join(fixture.runtimeRoot, bundle.relativeDir)
+    const parentDir = join(targetDir, '..')
+    const staleLockDir = join(parentDir, `.${bundle.hash}.phi-lock`)
+    rmSync(targetDir, { recursive: true, force: true })
+    mkdirSync(staleLockDir, { mode: 0o700 })
+    const tenMinutesAgo = new Date(Date.now() - 10 * 60_000)
+    utimesSync(staleLockDir, tenMinutesAgo, tenMinutesAgo)
+
+    await publishRemoteSkillBundle(fixture.workspace, bundle, files)
+    assert.equal(existsSync(staleLockDir), false)
+    const check = await validateRemoteSkillBundle(fixture.workspace, bundle, files)
+    assert.equal(check.status, 'reusable')
+  } finally {
     fixture.cleanup()
   }
 })

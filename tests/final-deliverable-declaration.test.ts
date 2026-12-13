@@ -586,7 +586,17 @@ test('real-machine regression: workspace-rooted absolute paths, file/ssh URIs, 1
     )
     assert.deepEqual(sshCandidates, ['results/scientific_audit/AUDIT_REPORT.md'])
 
-    // 5. Next non-automatic user turn resets the artifact ledger cleanly
+    // 5. observeHostEvent records artifacts from agent_run_finished_host reports
+    const hostReportFile = join(workspaceDir, 'results', 'host_report.md')
+    writeFileSync(hostReportFile, '# Host report\n')
+    promptRunStart.observeHostEvent('sess-rm', {
+      type: 'agent_run_finished_host',
+      state: 'done',
+      report: `<phi_agent_result>{"evidence":["results/host_report.md"]}</phi_agent_result>`
+    })
+    assert.equal(contCtx.promptRun.producedArtifactPaths?.has('results/host_report.md'), true)
+
+    // 6. Next non-automatic user turn resets the artifact ledger cleanly
     const nextUserTurnCtx = promptRunStart.allocate(baseAdmission('run-next-user', false))
     assert.equal(nextUserTurnCtx.promptRun.producedArtifactPaths?.size, 0)
   } finally {

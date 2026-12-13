@@ -214,7 +214,7 @@ type RemoteTarget = {
   >
 }
 
-function createSharedConnectLease(
+export function createSharedConnectLease(
   baseConnect: () => Promise<
     Awaited<ReturnType<ReturnType<typeof resolveRemoteWorkspaceHostBinding>['config']['connect']>>
   >
@@ -227,7 +227,7 @@ function createSharedConnectLease(
   let refs = 0
 
   return async () => {
-    if (!shared) {
+    while (!shared) {
       if (!pending) {
         pending = baseConnect()
           .then((opened) => {
@@ -240,7 +240,7 @@ function createSharedConnectLease(
       }
       await pending
     }
-    const underlying = shared!
+    const underlying = shared
     refs += 1
     let leased = true
     return {

@@ -250,6 +250,24 @@ test('splitStructuredJsonSegments unwraps <phi_agent_result> blocks and suppress
     { kind: 'markdown', text: 'Lead-in:' }
   ])
 
+  // Inline code mentions and explanatory prose without a JSON payload must NEVER truncate the reply
+  const inlineCodeMention = [
+    'Subagents emit a `<phi_agent_result>` block at the end of their report.',
+    '',
+    'This second paragraph must remain fully visible.'
+  ].join('\n')
+  assert.deepEqual(splitStructuredJsonSegments(inlineCodeMention), [
+    { kind: 'markdown', text: inlineCodeMention }
+  ])
+
+  const proseMention = [
+    'Use <phi_agent_result> only for structured handoffs.',
+    'Do not wrap normal explanations in it.'
+  ].join('\n')
+  assert.deepEqual(splitStructuredJsonSegments(proseMention), [
+    { kind: 'markdown', text: proseMention }
+  ])
+
   // Custom label renders in StructuredJsonView header
   setUiLanguage('en')
   const html = renderToStaticMarkup(

@@ -304,3 +304,84 @@ test('agentRuns.list retains last-known active runs during transient reconnect a
   const afterDispose = await engine.agentRuns.list({})
   assert.deepEqual(afterDispose, [])
 })
+
+test('agentRuns.list caches host agent_run_started, promotes foreground runs to background, and clears on agent_run_finished_host', async () => {
+  let isLive = true
+  let capturedSink: RoutedSessionSink | undefined
+  const driver = stubDriver({
+    agentRuns: {
+      list: async () => [],
+      resourceOwner: () => ({ toolOwner: 'PlanStep', allowedSkills: [] }),
+      steer: async () => undefined,
+      stop: async () => undefined,
+      wait: async () => []
+    }
+  })
+  Object.defineProperty(driver, 'isLive', { get: () => isLive })
+
+  const factory: RoutedSessionFactory = {
+    create: async (_params, _signal, sink) => {
+      capturedSink = sink
+      return driver
+    }
+  }
+  const engine = new SessionRoutingEngine(legacyEngine(), () => factory)
+  await engine.sessions.create(params('host-event-session'))
+  assert.ok(capturedSink)
+
+  // 1. Host-origin agent_run_started caches active run during transient disconnect
+  capturedSink.event({
+    type: 'agent_run_started',
+    runId: 'host-run-1',
+    agent: 'ScientificAudit',
+    origin: 'host'
+  } as never)
+
+  // 2. Foreground agent_execution_started promoted to background via agent_execution_background
+  capturedSink.event({
+    type: 'agent_execution_started',
+    agentRunId: 'tool-run-1',
+    agentName: 'BioInfo'
+  } as never)
+  capturedSink.event({
+    type: 'agent_execution_background',
+    agentRunId: 'tool-run-1',
+    agentName: 'BioInfo'
+  } as never)
+
+  isLive = false
+  const cachedDuringReconnect = await engine.agentRuns.list({})
+  assert.deepEqual(cachedDuringReconnect, [
+    {
+      runId: 'host-run-1',
+      agent: 'ScientificAudit',
+      state: 'running',
+      background: true,
+      agentSessionId: 'host-event-session'
+    },
+    {
+      runId: 'tool-run-1',
+      agent: 'BioInfo',
+      state: 'running',
+      background: true,
+      agentSessionId: 'host-event-session'
+    }
+  ])
+
+  // 3. agent_run_finished_host removes the host run from cached active runs
+  capturedSink.event({
+    type: 'agent_run_finished_host',
+    runId: 'host-run-1',
+    state: 'done'
+  } as never)
+  const afterHostFinish = await engine.agentRuns.list({})
+  assert.deepEqual(afterHostFinish, [
+    {
+      runId: 'tool-run-1',
+      agent: 'BioInfo',
+      state: 'running',
+      background: true,
+      agentSessionId: 'host-event-session'
+    }
+  ])
+})

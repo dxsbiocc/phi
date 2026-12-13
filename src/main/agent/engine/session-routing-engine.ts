@@ -36,6 +36,7 @@ import {
   RoutedApprovalCoordinator,
   RoutedHostRegistry
 } from './routed-host-registry'
+import { syncCachedActiveAgentRunsFromEvent } from './routed-active-agent-runs'
 
 export type ApprovalDeliveryOutcome =
   | { readonly status: 'confirmed' }
@@ -410,44 +411,6 @@ export class SessionRoutingEngine implements PhiEngine {
     }
   }
 
-  private syncCachedActiveAgentRunsFromEvent(
-    sessionId: string,
-    owner: Owner,
-    event: PhiAgentEvent
-  ): void {
-    const record = event as unknown as Record<string, unknown>
-    const type = typeof record.type === 'string' ? record.type : ''
-    const runId =
-      typeof record.agentRunId === 'string'
-        ? record.agentRunId
-        : typeof record.runId === 'string' && type.startsWith('agent_run_')
-          ? record.runId
-          : undefined
-    if (!runId) return
-    if (type === 'agent_run_finished' || type === 'agent_execution_completed') {
-      if (owner.lastKnownActiveAgentRuns) {
-        owner.lastKnownActiveAgentRuns = owner.lastKnownActiveAgentRuns.filter(
-          (entry) => entry.runId !== runId
-        )
-      }
-      return
-    }
-    if (type === 'agent_execution_background' || type === 'agent_execution_started') {
-      const current = owner.lastKnownActiveAgentRuns ?? []
-      if (current.some((entry) => entry.runId === runId)) return
-      owner.lastKnownActiveAgentRuns = [
-        ...current,
-        {
-          runId,
-          agent: typeof record.agentName === 'string' ? record.agentName : 'Agent',
-          state: 'running',
-          background: type === 'agent_execution_background',
-          agentSessionId: sessionId
-        }
-      ]
-    }
-  }
-
   private async createRoutedSession(
     input: PhiSessionCreateParams,
     control: RuntimeSelectionControl | undefined,
@@ -477,7 +440,11 @@ export class SessionRoutingEngine implements PhiEngine {
       states: this.statesById,
       approvals: this.approvalsById,
       onEvent: (event) => {
-        this.syncCachedActiveAgentRunsFromEvent(params.sessionId, owner, event)
+        owner.lastKnownActiveAgentRuns = syncCachedActiveAgentRunsFromEvent(
+          params.sessionId,
+          owner.lastKnownActiveAgentRuns,
+          event
+        )
         this.approvalCoordinator.onEvent(params.sessionId, event)
       },
       deliverApproval: (requestId, request, listeners) =>

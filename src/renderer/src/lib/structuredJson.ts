@@ -341,13 +341,52 @@ function unwrapOptionalJsonFence(body: string): string {
   return match ? match[1].trim() : trimmed
 }
 
+function isInsideInlineCodeSpan(line: string, targetIndex: number): boolean {
+  let i = 0
+  let openTickLen = 0
+  while (i < targetIndex) {
+    if (line[i] === '`') {
+      let run = 0
+      while (i + run < line.length && line[i + run] === '`') run++
+      if (openTickLen === 0) {
+        openTickLen = run
+      } else if (run === openTickLen) {
+        openTickLen = 0
+      }
+      i += run
+      continue
+    }
+    i++
+  }
+  return openTickLen > 0
+}
+
+function findPhiAgentResultOpenInLine(line: string): number {
+  const lower = line.toLowerCase()
+  let searchFrom = 0
+  while (searchFrom < lower.length) {
+    const idx = lower.indexOf(PHI_AGENT_RESULT_OPEN, searchFrom)
+    if (idx === -1) return -1
+    if (!isInsideInlineCodeSpan(line, idx)) return idx
+    searchFrom = idx + PHI_AGENT_RESULT_OPEN.length
+  }
+  return -1
+}
+
+function looksLikeStreamingPhiAgentPayload(restText: string): boolean {
+  const trimmed = restText.trimStart()
+  if (trimmed.length === 0) return true
+  const first = trimmed[0]
+  return first === '{' || first === '[' || first === '`' || first === '~'
+}
+
 function tryScanPhiAgentResultBlock(
   text: string,
   lines: LineSpan[],
   lineIdx: number
 ): { nextLineIdx: number; segments: StructuredContentSegment[] } | null {
   const lineText = text.slice(lines[lineIdx].start, lines[lineIdx].end)
-  const openInLine = lineText.toLowerCase().indexOf(PHI_AGENT_RESULT_OPEN)
+  const openInLine = findPhiAgentResultOpenInLine(lineText)
   if (openInLine === -1) return null
 
   const emitted: StructuredContentSegment[] = []
@@ -360,8 +399,10 @@ function tryScanPhiAgentResultBlock(
   const bodyStart = openOffset + PHI_AGENT_RESULT_OPEN.length
   const closeRel = text.slice(bodyStart).toLowerCase().indexOf(PHI_AGENT_RESULT_CLOSE)
 
-  // Streaming / unclosed envelope: suppress raw XML tag and partial JSON until closed.
+  // Streaming / unclosed envelope: only suppress raw XML tag and partial JSON when the
+  // trailing text actually looks like an in-flight JSON payload, never plain prose.
   if (closeRel === -1) {
+    if (!looksLikeStreamingPhiAgentPayload(text.slice(bodyStart))) return null
     return { nextLineIdx: lines.length, segments: emitted }
   }
 
