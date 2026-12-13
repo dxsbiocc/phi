@@ -315,10 +315,17 @@ export function chatItemFromPhiTimelineEvent(event: {
       role: 'warning',
       noticeKind: 'remote_skill_sync_failed',
       get content() {
+        const reasonByName = new Map(
+          (notice.failureDetails ?? []).map((detail) => [detail.name, detail.reason])
+        )
+        const formattedSkills = notice.failedSkillNames.map((name) => {
+          const reason = reasonByName.get(name)
+          return reason ? `${name} (${reason})` : name
+        })
         return [
-          notice.failedSkillNames.length
+          formattedSkills.length
             ? chatEventCopy.remoteSkillsNotUploaded(
-                notice.failedSkillNames.join(chatEventCopy.listSeparator)
+                formattedSkills.join(chatEventCopy.listSeparator)
               )
             : '',
           notice.omittedSkillCount

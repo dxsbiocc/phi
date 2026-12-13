@@ -31,6 +31,7 @@ import {
 
 type ProjectionOptions = {
   activeRun: boolean
+  awaitingUser?: boolean
   openPlanReviewId: string | null
   lostAgentRuns: ReadonlySet<string>
 }
@@ -143,7 +144,9 @@ function projectFullTranscript(
     ),
     runningAgents: visibleRunningAgents(messages, options.lostAgentRuns),
     todoSnapshot: latestTodoSnapshot(messages),
-    todoRunState: resolveTodoRunState(messages, options.activeRun)
+    todoRunState: resolveTodoRunState(messages, options.activeRun, {
+      awaitingUser: options.awaitingUser
+    })
   }
 }
 
@@ -175,6 +178,7 @@ export function projectChatTranscript(
   if (
     !previous ||
     previous.options.activeRun !== options.activeRun ||
+    Boolean(previous.options.awaitingUser) !== Boolean(options.awaitingUser) ||
     previous.options.openPlanReviewId !== options.openPlanReviewId
   ) {
     return projectFullTranscript(previous, messages, options)

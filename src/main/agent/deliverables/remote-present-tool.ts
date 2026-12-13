@@ -18,3 +18,16 @@ export function buildRemotePresentFilesTool(
     description: PHI_REMOTE_PRESENT_FILES_DESCRIPTION
   }
 }
+
+export function buildPresentFilesToolForHost(
+  executionHost: 'local' | 'ssh' | undefined,
+  runtimeSessionId: string,
+  deliver: (request: PresentFilesRequest) => Promise<{
+    files: PresentedFilesBatchResult['files']
+    rejected?: PresentedFilesBatchResult['rejected']
+  }>
+): PhiTool {
+  return executionHost === 'ssh'
+    ? buildRemotePresentFilesTool(runtimeSessionId, deliver)
+    : buildPresentFilesTool(runtimeSessionId, deliver)
+}

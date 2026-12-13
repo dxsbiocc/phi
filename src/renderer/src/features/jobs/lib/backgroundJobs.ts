@@ -241,7 +241,11 @@ export function selectBackgroundJobs(
   const maxRecent = query.maxRecent ?? 50
   const items: LiveBackgroundJob[] = [
     ...agents
-      .filter((run) => run.background)
+      .filter((run) => {
+        const active =
+          run.canControl !== false && (run.state === 'queued' || run.state === 'running')
+        return run.background || active
+      })
       .map((run): LiveBackgroundJob => ({
         kind: 'agent',
         key:

@@ -32,7 +32,12 @@ export function parseStructuredJson(text: string): JsonContainer | null {
 }
 
 export type StructuredContentSegment =
-  { kind: 'markdown'; text: string } | { kind: 'json'; value: JsonContainer; raw: string }
+  | { kind: 'markdown'; text: string }
+  | { kind: 'json'; value: JsonContainer; raw: string; label?: string }
+
+const PHI_AGENT_RESULT_OPEN = '<phi_agent_result>'
+const PHI_AGENT_RESULT_CLOSE = '</phi_agent_result>'
+const PHI_AGENT_RESULT_LABEL = 'JSON · Agent Result'
 
 type LineSpan = {
   start: number
@@ -314,9 +319,87 @@ function flushMarkdownSlice(
   }
 }
 
+function appendCoalescedSegments(
+  target: StructuredContentSegment[],
+  incoming: readonly StructuredContentSegment[]
+): void {
+  for (const seg of incoming) {
+    const prev = target[target.length - 1]
+    if (seg.kind === 'markdown' && prev?.kind === 'markdown') {
+      prev.text = `${prev.text}\n\n${seg.text}`
+    } else {
+      target.push(seg)
+    }
+  }
+}
+
+function unwrapOptionalJsonFence(body: string): string {
+  const trimmed = body.trim()
+  if (!trimmed.startsWith('```') && !trimmed.startsWith('~~~')) return trimmed
+  const match =
+    /^(?:`{3,}|~{3,})[ \t]*(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n(?:`{3,}|~{3,})[ \t]*$/i.exec(trimmed)
+  return match ? match[1].trim() : trimmed
+}
+
+function tryScanPhiAgentResultBlock(
+  text: string,
+  lines: LineSpan[],
+  lineIdx: number
+): { nextLineIdx: number; segments: StructuredContentSegment[] } | null {
+  const lineText = text.slice(lines[lineIdx].start, lines[lineIdx].end)
+  const openInLine = lineText.toLowerCase().indexOf(PHI_AGENT_RESULT_OPEN)
+  if (openInLine === -1) return null
+
+  const emitted: StructuredContentSegment[] = []
+  const leadingOnLine = lineText.slice(0, openInLine).trim()
+  if (leadingOnLine) {
+    emitted.push({ kind: 'markdown', text: leadingOnLine })
+  }
+
+  const openOffset = lines[lineIdx].start + openInLine
+  const bodyStart = openOffset + PHI_AGENT_RESULT_OPEN.length
+  const closeRel = text.slice(bodyStart).toLowerCase().indexOf(PHI_AGENT_RESULT_CLOSE)
+
+  // Streaming / unclosed envelope: suppress raw XML tag and partial JSON until closed.
+  if (closeRel === -1) {
+    return { nextLineIdx: lines.length, segments: emitted }
+  }
+
+  const closeOffset = bodyStart + closeRel
+  const closeEnd = closeOffset + PHI_AGENT_RESULT_CLOSE.length
+  let closeLineIdx = lineIdx
+  while (closeLineIdx < lines.length && closeEnd > lines[closeLineIdx].lineEnd) {
+    closeLineIdx++
+  }
+
+  const unwrapped = unwrapOptionalJsonFence(text.slice(bodyStart, closeOffset))
+  const parsed = parseStructuredJson(unwrapped)
+  if (parsed) {
+    emitted.push({
+      kind: 'json',
+      value: parsed,
+      raw: unwrapped,
+      label: PHI_AGENT_RESULT_LABEL
+    })
+  } else if (unwrapped) {
+    emitted.push({ kind: 'markdown', text: unwrapped })
+  }
+
+  const trailingOnLine = text.slice(closeEnd, lines[closeLineIdx]?.end ?? closeEnd).trim()
+  if (trailingOnLine) {
+    emitted.push({ kind: 'markdown', text: trailingOnLine })
+  }
+
+  return {
+    nextLineIdx: closeLineIdx + 1,
+    segments: emitted
+  }
+}
+
 /**
  * Splits mixed markdown/JSON content into ordered markdown and structured JSON segments
- * using a single-pass line scanner over fenced `json` blocks and unfenced block-level JSON.
+ * using a single-pass line scanner over `<phi_agent_result>` envelopes, fenced `json` blocks,
+ * and unfenced block-level JSON.
  */
 export function splitStructuredJsonSegments(text: string): StructuredContentSegment[] {
   if (!text) return []
@@ -329,18 +412,28 @@ export function splitStructuredJsonSegments(text: string): StructuredContentSegm
   const lines = scanLineSpans(text)
   const segments: StructuredContentSegment[] = []
   let mdStartLine = 0
-  let foundJson = false
+  let foundStructured = false
 
   let i = 0
   while (i < lines.length) {
     const trimmedStart = text.slice(lines[i].start, lines[i].end).trimStart()
+
+    const agentResult = tryScanPhiAgentResultBlock(text, lines, i)
+    if (agentResult) {
+      flushMarkdownSlice(text, lines, mdStartLine, i, segments)
+      appendCoalescedSegments(segments, agentResult.segments)
+      foundStructured = true
+      i = agentResult.nextLineIdx
+      mdStartLine = i
+      continue
+    }
 
     const fenced = tryScanFencedBlock(text, lines, i, trimmedStart)
     if (fenced) {
       if (fenced.jsonSegment) {
         flushMarkdownSlice(text, lines, mdStartLine, i, segments)
         segments.push(fenced.jsonSegment)
-        foundJson = true
+        foundStructured = true
         mdStartLine = fenced.nextLineIdx
       }
       i = fenced.nextLineIdx
@@ -351,7 +444,7 @@ export function splitStructuredJsonSegments(text: string): StructuredContentSegm
     if (unfenced) {
       flushMarkdownSlice(text, lines, mdStartLine, i, segments)
       segments.push(unfenced.jsonSegment)
-      foundJson = true
+      foundStructured = true
       i = unfenced.nextLineIdx
       mdStartLine = i
       continue
@@ -360,7 +453,7 @@ export function splitStructuredJsonSegments(text: string): StructuredContentSegm
     i++
   }
 
-  if (!foundJson) {
+  if (!foundStructured) {
     return [{ kind: 'markdown', text }]
   }
 

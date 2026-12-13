@@ -61,7 +61,7 @@ function fallbackStepReportFields(
   const report = fullStep?.report?.text
   const error = fullStep?.error ?? step.error
   return {
-    ...(report ? { finalReport: stripAgentReportMetadata(report) } : {}),
+    ...(report ? { finalReport: stripAgentReportMetadata(report), rawFinalReport: report } : {}),
     ...(!cancelled && error ? { error } : {})
   }
 }

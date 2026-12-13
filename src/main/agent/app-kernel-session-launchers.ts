@@ -214,6 +214,50 @@ type RemoteTarget = {
   >
 }
 
+function createSharedConnectLease(
+  baseConnect: () => Promise<
+    Awaited<ReturnType<ReturnType<typeof resolveRemoteWorkspaceHostBinding>['config']['connect']>>
+  >
+): () => Promise<
+  Awaited<ReturnType<ReturnType<typeof resolveRemoteWorkspaceHostBinding>['config']['connect']>>
+> {
+  type SshSession = Awaited<ReturnType<typeof baseConnect>>
+  let shared: SshSession | null = null
+  let pending: Promise<SshSession> | null = null
+  let refs = 0
+
+  return async () => {
+    if (!shared) {
+      if (!pending) {
+        pending = baseConnect()
+          .then((opened) => {
+            shared = opened
+            return opened
+          })
+          .finally(() => {
+            pending = null
+          })
+      }
+      await pending
+    }
+    const underlying = shared!
+    refs += 1
+    let leased = true
+    return {
+      ...underlying,
+      close: async () => {
+        if (!leased) return
+        leased = false
+        refs -= 1
+        if (refs <= 0 && shared === underlying) {
+          shared = null
+          await underlying.close()
+        }
+      }
+    }
+  }
+}
+
 async function openRemoteTarget(
   options: AppRemoteSessionRoutingOptions,
   dependencies: AppRemoteSessionRoutingDependencies,
@@ -226,10 +270,18 @@ async function openRemoteTarget(
   if (!project || project.location.kind !== 'ssh') {
     throw new Error('Remote kernel project is unavailable.')
   }
-  const binding = (dependencies.resolveBinding ?? resolveRemoteWorkspaceHostBinding)({
+  const resolvedBinding = (dependencies.resolveBinding ?? resolveRemoteWorkspaceHostBinding)({
     sessionId: remote.phiSessionId,
     projectId: remote.projectId
   })
+  const sharedConnect = createSharedConnectLease(resolvedBinding.config.connect)
+  const binding: typeof resolvedBinding = {
+    ...resolvedBinding,
+    config: {
+      ...resolvedBinding.config,
+      connect: sharedConnect
+    }
+  }
   const workspace = await (dependencies.openWorkspace ?? openRemoteRuntimeWorkspace)(
     {
       runtimeSessionId: params.sessionId,
@@ -240,14 +292,15 @@ async function openRemoteTarget(
     signal,
     () => binding
   )
+  let session: Awaited<ReturnType<typeof sharedConnect>> | undefined
   try {
-    const session = await binding.config.connect()
+    session = await binding.config.connect()
     if (!session.openStdio || !session.openReverseTunnel) {
       throw new Error('Selected SSH transport lacks kernel attach/tunnel support.')
     }
     return { remote, binding, workspace, session }
   } catch (error) {
-    await workspace.close?.()
+    await Promise.allSettled([session?.close(), workspace.close?.()])
     throw error
   }
 }

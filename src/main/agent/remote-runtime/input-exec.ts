@@ -20,22 +20,130 @@ interface CaptureState {
   stderr: CapturedStream
 }
 
+const IDLE_SESSION_CLOSE_MS = 60_000
+
+async function tryDispatchOnce(
+  session: RemoteSshSession,
+  dropSession: (target: RemoteSshSession | null) => Promise<void>,
+  script: string,
+  options: RemoteRuntimeInputOptions,
+  canRetryStdio: boolean
+): Promise<CommandResult | 'retry'> {
+  if (session.openStdio) {
+    try {
+      return await runStdio(session, script, options)
+    } catch (error) {
+      await dropSession(session)
+      if (!canRetryStdio || options.signal?.aborted) throw error
+      return 'retry'
+    }
+  }
+  if (session.execWithInput) {
+    try {
+      const result = await runLegacyInput(session, script, options)
+      if (result.terminationReason) await dropSession(session)
+      return result
+    } catch (error) {
+      await dropSession(session)
+      throw error
+    }
+  }
+  await dropSession(session)
+  throw new Error('The current SSH connection does not support secure stdin scripts')
+}
+
+async function dispatchOnSession(
+  acquireSession: () => Promise<RemoteSshSession>,
+  dropSession: (target: RemoteSshSession | null) => Promise<void>,
+  script: string,
+  options: RemoteRuntimeInputOptions
+): Promise<CommandResult> {
+  for (let attempt = 0; ; attempt += 1) {
+    const session = await acquireSession()
+    options.signal?.throwIfAborted()
+    const outcome = await tryDispatchOnce(session, dropSession, script, options, attempt === 0)
+    if (outcome !== 'retry') return outcome
+  }
+}
+
 export function createRemoteRuntimeInputExec(
   connect: () => Promise<RemoteSshSession>
 ): RemoteRuntimeInputExec {
-  return async (script, options) => {
+  let activeSession: RemoteSshSession | null = null
+  let connecting: Promise<RemoteSshSession> | null = null
+  let inFlight = 0
+  let idleTimer: ReturnType<typeof setTimeout> | null = null
+  let closed = false
+
+  const clearIdleTimer = (): void => {
+    if (!idleTimer) return
+    clearTimeout(idleTimer)
+    idleTimer = null
+  }
+
+  const dropSession = async (target: RemoteSshSession | null): Promise<void> => {
+    if (!target) return
+    if (activeSession === target) activeSession = null
+    await target.close().catch(() => undefined)
+  }
+
+  const scheduleIdleClose = (): void => {
+    clearIdleTimer()
+    if (closed || inFlight > 0 || !activeSession) return
+    idleTimer = setTimeout(() => {
+      idleTimer = null
+      if (inFlight === 0 && activeSession) void dropSession(activeSession)
+    }, IDLE_SESSION_CLOSE_MS)
+    idleTimer.unref?.()
+  }
+
+  const acquireSession = async (): Promise<RemoteSshSession> => {
+    clearIdleTimer()
+    if (activeSession) return activeSession
+    if (!connecting) {
+      connecting = connect()
+        .then((session) => {
+          if (closed) {
+            void session.close().catch(() => undefined)
+            throw new Error('Remote runtime input executor has been closed')
+          }
+          activeSession = session
+          return session
+        })
+        .finally(() => {
+          connecting = null
+        })
+    }
+    return connecting
+  }
+
+  const execWithInput: RemoteRuntimeInputExec = async (script, options) => {
     options.signal?.throwIfAborted()
-    const session = await connect()
+    inFlight += 1
+    clearIdleTimer()
     try {
-      options.signal?.throwIfAborted()
-      options.beforeExec?.()
-      if (session.openStdio) return await runStdio(session, script, options)
-      if (session.execWithInput) return await runLegacyInput(session, script, options)
-      throw new Error('The current SSH connection does not support secure stdin scripts')
+      return await dispatchOnSession(acquireSession, dropSession, script, options)
     } finally {
-      await session.close().catch(() => undefined)
+      inFlight -= 1
+      scheduleIdleClose()
     }
   }
+
+  execWithInput.close = async () => {
+    closed = true
+    clearIdleTimer()
+    const pending = connecting
+    const current = activeSession
+    activeSession = null
+    await Promise.all([
+      current ? current.close().catch(() => undefined) : Promise.resolve(),
+      pending
+        ? pending.then((session) => session.close().catch(() => undefined)).catch(() => undefined)
+        : Promise.resolve()
+    ])
+  }
+
+  return execWithInput
 }
 
 async function runLegacyInput(

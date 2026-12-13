@@ -6,7 +6,7 @@ import {
 } from '@oh-my-pi/pi-coding-agent'
 import { mainSkillEnablementOptions } from '../main-skill-enablement'
 import { buildProjectDownloadTool } from '../../download/project-download-tool'
-import { buildPresentFilesTool } from '../../deliverables/present-tool'
+import { buildPresentFilesToolForHost } from '../../deliverables/remote-present-tool'
 import { buildRenderBlocksTool } from '../../deliverables/render-blocks-tool'
 import { normalizeProjectMemorySettings } from '../../../../shared/projectMemoryTypes'
 import type { PresentedFilesBatchResult } from '../../../../shared/presentedFileTypes'
@@ -403,7 +403,8 @@ export async function createSessionToolRegistry(deps: {
   customTools.push(
     buildDecisionTool(decide),
     ...agentTools,
-    buildPresentFilesTool(
+    buildPresentFilesToolForHost(
+      executionHost,
       sessionId,
       (request) =>
         requestHost('deliverables.present', request) as Promise<PresentedFilesBatchResult>

@@ -103,12 +103,19 @@ test('arrival detection reports a task only once across status refreshes', () =>
   assert.deepEqual(newlyObservedJobs(next, known), [])
 })
 
-test('job overview combines live Agent and Wrapper runs and caps recent results', () => {
+test('job overview combines live Agent (including active foreground) and Wrapper runs and caps recent results', () => {
   const result = selectBackgroundJobs(
     [
       agent,
       { ...agent, agentRunId: 'agent-2', state: 'done', completedAt: '2026-09-27T10:05:00.000Z' },
-      { ...agent, agentRunId: 'foreground', background: false }
+      { ...agent, agentRunId: 'foreground-live', background: false, state: 'running' },
+      {
+        ...agent,
+        agentRunId: 'foreground-done',
+        background: false,
+        state: 'done',
+        completedAt: '2026-09-27T10:07:00.000Z'
+      }
     ],
     [
       wrapper({ runId: 'wrun_1' }),
@@ -118,7 +125,7 @@ test('job overview combines live Agent and Wrapper runs and caps recent results'
   )
   assert.deepEqual(
     result.active.map((item) => item.key),
-    ['wrapper:wrun_1', 'agent:runtime-1:agent-1']
+    ['wrapper:wrun_1', 'agent:runtime-1:agent-1', 'agent:runtime-1:foreground-live']
   )
   assert.deepEqual(
     result.recent.map((item) => item.key),

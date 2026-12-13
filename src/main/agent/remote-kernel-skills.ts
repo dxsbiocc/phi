@@ -6,6 +6,8 @@ import {
   isRemoteSkillSyncNoticeName,
   MAX_REMOTE_SKILL_SYNC_NOTICE_NAMES,
   readRemoteSkillSyncNotice,
+  sanitizeRemoteSkillSyncFailureReason,
+  type RemoteSkillSyncFailureDetail,
   type RemoteSkillSyncNotice
 } from '../../shared/remoteSkillSyncNotice'
 import { writeAppLog } from './app-logger'
@@ -15,18 +17,20 @@ import { getEnablementSnapshot, isCoreSkill, skillEnablementSource } from './ena
 import { coreBundledSkillFiles } from './engine/in-process/capability-refresh'
 import { listActiveSkillPackages } from './packages/store'
 import { listInstalledPlugins } from './plugins/loader'
-import { prepareRemoteSkillBundle } from './remote-runtime/skill-bundle'
+import { prepareRemoteSkillBundlesBatch } from './remote-runtime/skill-bundle'
 import type { RemoteRuntimeWorkspace } from './remote-runtime/types'
 import { LEGACY_PROJECT_CONFIG_DIR_NAMES, PHI_PROJECT_CONFIG_DIR_NAME } from './runtime-paths'
 
 export interface DesktopEnabledSkillEntry {
   name: string
   filePath: string
+  allowedRoot?: string
 }
 
 interface CandidateSkillEntry {
   name: string
   filePath: string
+  allowedRoot?: string
   sourceInfo: {
     source: string
     scope: 'user' | 'project'
@@ -59,7 +63,8 @@ function listSkillFilesInRoot(rootDir: string): string[] {
 
 function readCandidateSkill(
   filePath: string,
-  sourceInfo: CandidateSkillEntry['sourceInfo']
+  sourceInfo: CandidateSkillEntry['sourceInfo'],
+  allowedRoot?: string
 ): CandidateSkillEntry | null {
   if (!existsSync(filePath)) return null
   try {
@@ -70,16 +75,13 @@ function readCandidateSkill(
     const name =
       typeof rawName === 'string' && rawName.trim() ? rawName.trim() : basename(dirname(filePath))
     if (!name) return null
-    return { name, filePath, sourceInfo }
+    return { name, filePath, ...(allowedRoot ? { allowedRoot } : {}), sourceInfo }
   } catch {
     return null
   }
 }
 
-export function discoverDesktopEnabledSkills(
-  agentDir: string,
-  projectDir?: string
-): DesktopEnabledSkillEntry[] {
+function collectAllCandidateSkills(agentDir: string, projectDir?: string): CandidateSkillEntry[] {
   const seenFiles = new Set<string>()
   const seenNames = new Set<string>()
   const candidates: CandidateSkillEntry[] = []
@@ -119,12 +121,11 @@ export function discoverDesktopEnabledSkills(
     if (!plugin.enabled) continue
     for (const dir of plugin.components.skills) {
       add(
-        readCandidateSkill(join(dir, 'SKILL.md'), {
-          source: 'phi-plugin',
-          scope: 'user',
-          origin: plugin.id,
-          baseDir: dir
-        })
+        readCandidateSkill(
+          join(dir, 'SKILL.md'),
+          { source: 'phi-plugin', scope: 'user', origin: plugin.id, baseDir: dir },
+          plugin.dir
+        )
       )
     }
   }
@@ -143,6 +144,14 @@ export function discoverDesktopEnabledSkills(
     add(readCandidateSkill(filePath, { source: 'path', scope: 'user', baseDir: userSkillsDir }))
   }
 
+  return candidates
+}
+
+export function discoverDesktopEnabledSkills(
+  agentDir: string,
+  projectDir?: string
+): DesktopEnabledSkillEntry[] {
+  const candidates = collectAllCandidateSkills(agentDir, projectDir)
   const snapshot = getEnablementSnapshot({
     agentDir,
     ...(projectDir ? { projectDir } : {})
@@ -155,7 +164,11 @@ export function discoverDesktopEnabledSkills(
       const globalEnabled = snapshot.global[key] ?? source !== 'bundled'
       return snapshot.project[key] ?? globalEnabled
     })
-    .map(({ name, filePath }) => ({ name, filePath }))
+    .map(({ name, filePath, allowedRoot }) => ({
+      name,
+      filePath,
+      ...(allowedRoot ? { allowedRoot } : {})
+    }))
 }
 
 export function discoverLocalEnabledSkillNames(
@@ -165,6 +178,35 @@ export function discoverLocalEnabledSkillNames(
 ): string[] {
   if (noSkills) return []
   return discoverDesktopEnabledSkills(agentDir, cwd).map((skill) => skill.name)
+}
+
+async function scanRemoteProjectSkillNames(
+  agentDir: string,
+  remoteProject?: { sessionId: string; projectId: string; cwd: string },
+  signal?: AbortSignal
+): Promise<{ names: string[]; failed: boolean }> {
+  if (!remoteProject) return { names: [], failed: false }
+  try {
+    const catalog = await loadRemoteProjectSkillCatalog({
+      sessionId: remoteProject.sessionId,
+      projectId: remoteProject.projectId,
+      cwd: remoteProject.cwd,
+      agentDir
+    })
+    signal?.throwIfAborted()
+    return {
+      names: catalog.summaries.filter((summary) => summary.enabled).map((summary) => summary.name),
+      failed: false
+    }
+  } catch (error) {
+    signal?.throwIfAborted()
+    writeAppLog({
+      level: 'warn',
+      event: 'remote_kernel_project_skill_scan_failed',
+      metadata: { message: errorMessage(error) }
+    })
+    return { names: [], failed: true }
+  }
 }
 
 export async function stageRemoteKernelSkills(input: {
@@ -181,68 +223,60 @@ export async function stageRemoteKernelSkills(input: {
   const skillFiles: string[] = []
   const skillNames: string[] = []
   const failedSkillNames: string[] = []
+  const failureDetails: RemoteSkillSyncFailureDetail[] = []
   let omittedSkillCount = 0
-  let projectScanFailed = false
 
-  for (const skill of desktopSkills) {
-    input.signal?.throwIfAborted()
-    try {
-      const bundle = await prepareRemoteSkillBundle(
-        dirname(skill.filePath),
-        input.workspace,
-        input.signal
-      )
-      input.signal?.throwIfAborted()
-      skillFiles.push(posix.join(bundle.absoluteDir, 'SKILL.md'))
-      skillNames.push(skill.name)
-    } catch (error) {
-      input.signal?.throwIfAborted()
-      if (
-        isRemoteSkillSyncNoticeName(skill.name) &&
-        failedSkillNames.length < MAX_REMOTE_SKILL_SYNC_NOTICE_NAMES
-      ) {
-        failedSkillNames.push(skill.name)
-      } else {
-        omittedSkillCount += 1
-      }
-      writeAppLog({
-        level: 'warn',
-        event: 'remote_kernel_skill_stage_failed',
-        metadata: { skill: skill.name, message: errorMessage(error) }
-      })
+  const batchOutcomes = await prepareRemoteSkillBundlesBatch(
+    desktopSkills.map((skill) => ({
+      id: skill.name,
+      skillDir: dirname(skill.filePath),
+      ...(skill.allowedRoot ? { allowedRoot: skill.allowedRoot } : {})
+    })),
+    input.workspace,
+    input.signal
+  )
+  input.signal?.throwIfAborted()
+  for (const outcome of batchOutcomes) {
+    if (outcome.ok) {
+      skillFiles.push(posix.join(outcome.bundle.absoluteDir, 'SKILL.md'))
+      skillNames.push(outcome.id)
+      continue
     }
+    const rawMessage = errorMessage(outcome.error)
+    if (
+      isRemoteSkillSyncNoticeName(outcome.id) &&
+      failedSkillNames.length < MAX_REMOTE_SKILL_SYNC_NOTICE_NAMES
+    ) {
+      failedSkillNames.push(outcome.id)
+      const reason = sanitizeRemoteSkillSyncFailureReason(rawMessage)
+      if (reason) failureDetails.push({ name: outcome.id, reason })
+    } else {
+      omittedSkillCount += 1
+    }
+    writeAppLog({
+      level: 'warn',
+      event: 'remote_kernel_skill_stage_failed',
+      metadata: { skill: outcome.id, message: rawMessage }
+    })
   }
 
-  if (input.remoteProject) {
-    try {
-      const catalog = await loadRemoteProjectSkillCatalog({
-        sessionId: input.remoteProject.sessionId,
-        projectId: input.remoteProject.projectId,
-        cwd: input.remoteProject.cwd,
-        agentDir: input.agentDir
-      })
-      input.signal?.throwIfAborted()
-      skillNames.push(
-        ...catalog.summaries.filter((summary) => summary.enabled).map((summary) => summary.name)
-      )
-    } catch (error) {
-      input.signal?.throwIfAborted()
-      projectScanFailed = true
-      writeAppLog({
-        level: 'warn',
-        event: 'remote_kernel_project_skill_scan_failed',
-        metadata: { message: errorMessage(error) }
-      })
-    }
-  }
+  const projectScan = await scanRemoteProjectSkillNames(
+    input.agentDir,
+    input.remoteProject,
+    input.signal
+  )
+  skillNames.push(...projectScan.names)
 
   return {
     skillFiles,
     skillNames: [...new Set(skillNames)],
     syncNotice: readRemoteSkillSyncNotice({
       failedSkillNames: failedSkillNames.sort(),
+      ...(failureDetails.length > 0
+        ? { failureDetails: failureDetails.sort((a, b) => a.name.localeCompare(b.name)) }
+        : {}),
       omittedSkillCount,
-      projectScanFailed
+      projectScanFailed: projectScan.failed
     })
   }
 }

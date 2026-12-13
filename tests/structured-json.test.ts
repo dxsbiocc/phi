@@ -190,6 +190,78 @@ test('splitStructuredJsonSegments extracts specialist-reported and fenced JSON w
   })
 })
 
+test('splitStructuredJsonSegments unwraps <phi_agent_result> blocks and suppresses unclosed streaming envelopes', () => {
+  const payload = {
+    status: 'completed',
+    missingInputs: [],
+    research: {
+      subquestion: 'Which pathways are enriched?',
+      answer: 'TNF signaling'
+    }
+  }
+  const singleLine = `<phi_agent_result>${JSON.stringify(payload)}</phi_agent_result>\n\nSummary narrative here.`
+  assert.deepEqual(splitStructuredJsonSegments(singleLine), [
+    {
+      kind: 'json',
+      value: payload,
+      raw: JSON.stringify(payload),
+      label: 'JSON · Agent Result'
+    },
+    { kind: 'markdown', text: 'Summary narrative here.' }
+  ])
+
+  const multiLine = [
+    '<phi_agent_result>',
+    JSON.stringify(payload, null, 2),
+    '</phi_agent_result>',
+    '',
+    '## Audit findings',
+    'All checks passed.'
+  ].join('\n')
+  assert.deepEqual(splitStructuredJsonSegments(multiLine), [
+    {
+      kind: 'json',
+      value: payload,
+      raw: JSON.stringify(payload, null, 2),
+      label: 'JSON · Agent Result'
+    },
+    { kind: 'markdown', text: '## Audit findings\nAll checks passed.' }
+  ])
+
+  // Inline adjacent prose before and after <phi_agent_result> on the same line
+  const inlineAdjacent = `Lead-in: <phi_agent_result>${JSON.stringify(payload)}</phi_agent_result>Existing audit outputs used.`
+  assert.deepEqual(splitStructuredJsonSegments(inlineAdjacent), [
+    { kind: 'markdown', text: 'Lead-in:' },
+    {
+      kind: 'json',
+      value: payload,
+      raw: JSON.stringify(payload),
+      label: 'JSON · Agent Result'
+    },
+    { kind: 'markdown', text: 'Existing audit outputs used.' }
+  ])
+
+  // Streaming unclosed envelope must never leak raw <phi_agent_result> tags
+  assert.deepEqual(splitStructuredJsonSegments('<phi_agent_result>{"status":"comp'), [])
+  assert.deepEqual(splitStructuredJsonSegments('Working...\n\n<phi_agent_result>{"status":"comp'), [
+    { kind: 'markdown', text: 'Working...' }
+  ])
+  assert.deepEqual(splitStructuredJsonSegments('Lead-in: <phi_agent_result>{"status":"comp'), [
+    { kind: 'markdown', text: 'Lead-in:' }
+  ])
+
+  // Custom label renders in StructuredJsonView header
+  setUiLanguage('en')
+  const html = renderToStaticMarkup(
+    createElement(
+      ThemeProvider,
+      { theme: createTheme() },
+      createElement(StructuredJsonView, { value: payload, label: 'JSON · Agent Result' })
+    )
+  )
+  assert.match(html, /JSON · Agent Result/)
+})
+
 test('env_request tool description instructs bundling all packages in a single call', () => {
   assert.match(PHI_ENV_REQUEST_DESCRIPTION, /single call/i)
   assert.match(PHI_ENV_REQUEST_DESCRIPTION, /conda-forge and bioconda/i)

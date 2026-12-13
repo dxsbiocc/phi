@@ -88,6 +88,7 @@ export type ChatMessageListProps = {
   scrollPositionStore?: Map<string, number>
   tabViewStateStore?: TabViewStateStore
   isGenerating: boolean
+  awaitingUser?: boolean
   currentRunStartedAt?: string
   historyPaging?: ChatHistoryPagingControls
   historyPrependRevision?: number
@@ -163,6 +164,7 @@ const ChatMessageList = memo(function ChatMessageList({
   scrollPositionStore,
   tabViewStateStore,
   isGenerating,
+  awaitingUser = false,
   currentRunStartedAt,
   historyPaging,
   historyPrependRevision,
@@ -202,7 +204,12 @@ const ChatMessageList = memo(function ChatMessageList({
   const virtualListRef = useRef<HTMLDivElement | null>(null)
   const messagesRef = useRef(messages)
   const lostAgentRuns = useLostAgentRunsStore((state) => state.lost)
-  const projectionOptions = { activeRun: isGenerating, openPlanReviewId, lostAgentRuns }
+  const projectionOptions = {
+    activeRun: isGenerating,
+    awaitingUser,
+    openPlanReviewId,
+    lostAgentRuns
+  }
   const [cachedProjection, setCachedProjection] = useState(() =>
     projectChatTranscript(null, messages, projectionOptions)
   )

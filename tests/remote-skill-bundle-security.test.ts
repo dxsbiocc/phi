@@ -5,13 +5,19 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 
+import { createRemoteRuntimeInputExec } from '../src/main/agent/remote-runtime/input-exec'
 import {
   collectRemoteSkillBundleFiles,
   MAX_REMOTE_SKILL_FILES,
   prepareRemoteSkillBundle,
   prepareRemoteSkillBundleFiles,
+  prepareRemoteSkillBundlesBatch,
   validateRemoteSkillBundleFiles
 } from '../src/main/agent/remote-runtime/skill-bundle'
+import {
+  publishRemoteSkillBundle,
+  validateRemoteSkillBundle
+} from '../src/main/agent/remote-runtime/skill-bundle-transport'
 import { createRemoteRuntimeFixture, writeTestSkill } from './helpers/remoteRuntimeFixture'
 
 test('remote skill bundle publishes a discovered server file snapshot', async () => {
@@ -281,4 +287,189 @@ test('validateRemoteSkillBundleFiles reports exact count, MiB, and path when exc
     () => validateRemoteSkillBundleFiles(files),
     /5000 files or 128 MiB.*reached 5001 files.*f_5000\.txt/u
   )
+})
+
+test('collectRemoteSkillBundleFiles dereferences plugin-internal symlinks via allowedRoot and rejects escaping/dangling/cyclic symlinks', async () => {
+  const fixture = createRemoteRuntimeFixture()
+  try {
+    const pluginDir = join(fixture.runtimeRoot, 'test-plugin')
+    const sharedDir = join(pluginDir, 'shared')
+    const skillDir = join(pluginDir, 'skills', 'omics-viz')
+    mkdirSync(sharedDir, { recursive: true })
+    mkdirSync(join(skillDir, 'scripts'), { recursive: true })
+    writeFileSync(join(sharedDir, 'phikit.py'), 'print("phikit")\n')
+    writeFileSync(join(skillDir, 'SKILL.md'), '---\nname: omics-viz\ndescription: test\n---\n')
+    // Symlink reaches outside skillDir into sibling shared/ inside the same pluginDir:
+    symlinkSync('../../../shared/phikit.py', join(skillDir, 'scripts', 'phikit.py'))
+    symlinkSync('../../shared', join(skillDir, 'shared_link'))
+
+    // Without allowedRoot (standalone skill), escaping skillDir is rejected:
+    assert.throws(() => collectRemoteSkillBundleFiles(skillDir), /unsafe symlink/u)
+
+    // With allowedRoot = pluginDir, plugin-internal symlinks dereference into plain files and pass remote zero-symlink verification:
+    const bundle = await prepareRemoteSkillBundle(skillDir, fixture.workspace, undefined, {
+      allowedRoot: pluginDir
+    })
+    assert.equal(
+      readFileSync(join(fixture.runtimeRoot, bundle.relativeDir, 'scripts', 'phikit.py'), 'utf8'),
+      'print("phikit")\n'
+    )
+    assert.equal(
+      readFileSync(
+        join(fixture.runtimeRoot, bundle.relativeDir, 'shared_link', 'phikit.py'),
+        'utf8'
+      ),
+      'print("phikit")\n'
+    )
+
+    // Escaping outside pluginDir must still be rejected:
+    const outside = join(fixture.runtimeRoot, 'outside-secret.txt')
+    writeFileSync(outside, 'secret')
+    const escapeLink = join(skillDir, 'escape.txt')
+    symlinkSync(outside, escapeLink)
+    assert.throws(
+      () => collectRemoteSkillBundleFiles(skillDir, { allowedRoot: pluginDir }),
+      /unsafe symlink/u
+    )
+    rmSync(escapeLink)
+
+    // Dangling symlink must be rejected:
+    const danglingLink = join(skillDir, 'dangling.txt')
+    symlinkSync('./does-not-exist.txt', danglingLink)
+    assert.throws(
+      () => collectRemoteSkillBundleFiles(skillDir, { allowedRoot: pluginDir }),
+      /unsafe symlink/u
+    )
+    rmSync(danglingLink)
+
+    // Cyclic directory symlink must be rejected:
+    const cycleLink = join(skillDir, 'scripts', 'self_loop')
+    symlinkSync('..', cycleLink)
+    assert.throws(
+      () => collectRemoteSkillBundleFiles(skillDir, { allowedRoot: pluginDir }),
+      /unsafe symlink/u
+    )
+  } finally {
+    fixture.cleanup()
+  }
+})
+
+test('prepareRemoteSkillBundlesBatch syncs 5 skills over 1 SSH connection and 1 remote validation command on cache hit, and concurrent publishes never nest directories', async () => {
+  const fixture = createRemoteRuntimeFixture()
+  let connects = 0
+  let execCommands = 0
+  const rawExec = createRemoteRuntimeInputExec(async () => {
+    connects += 1
+    return fixture.connect()
+  })
+  const trackedWorkspace = {
+    ...fixture.workspace,
+    execWithInput: async (...args: Parameters<typeof rawExec>) => {
+      execCommands += 1
+      return rawExec(...args)
+    }
+  }
+  try {
+    const inputs = Array.from({ length: 5 }, (_, index) => {
+      const dir = join(fixture.runtimeRoot, `local-skill-${index}`)
+      mkdirSync(join(dir, 'scripts'), { recursive: true })
+      writeFileSync(
+        join(dir, 'SKILL.md'),
+        `---\nname: skill-${index}\ndescription: test ${index}\n---\n`
+      )
+      writeFileSync(join(dir, 'scripts', 'run.sh'), `echo ${index}\n`)
+      return { id: `skill-${index}`, skillDir: dir }
+    })
+
+    // Initial staging of 5 distinct skills: 1 batched validation + 5 publishes, all reusing 1 SSH session
+    const firstOutcomes = await prepareRemoteSkillBundlesBatch(inputs, trackedWorkspace)
+    assert.equal(
+      firstOutcomes.every((item) => item.ok),
+      true
+    )
+    assert.equal(connects, 1, 'must reuse 1 SSH connection across all 5 skills')
+
+    // Second staging when all 5 skills hit remote CAS cache: must execute ONLY 1 remote validation command!
+    execCommands = 0
+    const cachedOutcomes = await prepareRemoteSkillBundlesBatch(inputs, trackedWorkspace)
+    assert.equal(
+      cachedOutcomes.every((item) => item.ok),
+      true
+    )
+    assert.equal(connects, 1, 'still 1 SSH connection')
+    assert.equal(execCommands, 1, '5 cached skills must validate in 1 batched remote command')
+
+    // Two concurrent direct publishes of the exact same hash (simulating cross-session/cross-process race)
+    // must both succeed with zero errors and zero nested `.phi-upload-*` directories inside target!
+    const sampleOutcome = firstOutcomes[0]
+    assert.ok(sampleOutcome.ok)
+    const files = validateRemoteSkillBundleFiles(collectRemoteSkillBundleFiles(inputs[0].skillDir))
+    rmSync(join(fixture.runtimeRoot, sampleOutcome.bundle.relativeDir), {
+      recursive: true,
+      force: true
+    })
+    await Promise.all([
+      publishRemoteSkillBundle(trackedWorkspace, sampleOutcome.bundle, files),
+      publishRemoteSkillBundle(trackedWorkspace, sampleOutcome.bundle, files)
+    ])
+    const postRaceValidation = await validateRemoteSkillBundle(
+      trackedWorkspace,
+      sampleOutcome.bundle,
+      files
+    )
+    assert.equal(postRaceValidation.status, 'reusable', 'no nested upload dir pollution after race')
+  } finally {
+    await rawExec.close?.()
+    fixture.cleanup()
+  }
+})
+
+test('createRemoteRuntimeInputExec reuses a single SSH session and reconnects once on broken channel', async () => {
+  const fixture = createRemoteRuntimeFixture()
+  let connects = 0
+  let closes = 0
+  let failNextOpenStdio = false
+  const execWithInput = createRemoteRuntimeInputExec(async () => {
+    connects += 1
+    const session = await fixture.connect()
+    const open = session.openStdio!.bind(session)
+    const close = session.close.bind(session)
+    return {
+      ...session,
+      openStdio: async (command) => {
+        if (failNextOpenStdio) {
+          failNextOpenStdio = false
+          throw new Error('Channel open failure')
+        }
+        return open(command)
+      },
+      close: async () => {
+        closes += 1
+        await close()
+      }
+    }
+  })
+  try {
+    const [r1, r2] = await Promise.all([
+      execWithInput('printf one\n', { timeoutMs: 5_000, maxOutputBytes: 1024 }),
+      execWithInput('printf two\n', { timeoutMs: 5_000, maxOutputBytes: 1024 })
+    ])
+    assert.equal(r1.stdout.trim(), 'one')
+    assert.equal(r2.stdout.trim(), 'two')
+    assert.equal(connects, 1)
+    assert.equal(closes, 0)
+
+    // Simulate broken channel on cached session -> drops old session and reconnects once.
+    failNextOpenStdio = true
+    const r3 = await execWithInput('printf three\n', { timeoutMs: 5_000, maxOutputBytes: 1024 })
+    assert.equal(r3.stdout.trim(), 'three')
+    assert.equal(connects, 2)
+    assert.equal(closes, 1)
+
+    await execWithInput.close?.()
+    assert.equal(closes, 2)
+  } finally {
+    await execWithInput.close?.()
+    fixture.cleanup()
+  }
 })

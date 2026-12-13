@@ -408,6 +408,7 @@ import { createPromptRunStop } from './session-runtime/prompt-run-stop'
 import { createPromptRunAdmission } from './session-runtime/prompt-run-admission'
 import {
   createPromptRunStart,
+  wrapTranscriptWithArtifactRecorder,
   type PromptRunContext,
   type PromptRunState as PromptRun
 } from './session-runtime/prompt-run-start'
@@ -1843,7 +1844,8 @@ wrapperJobs.onFinish((run, status) => {
 for (const [method, handler] of Object.entries(
   agentRunHostHandlers({
     resolveSession: sessionOrigins.resolveOriginSession,
-    appendToSession: (phiSessionId, event) => appendSessionEvent(phiSessionId, { ...event }),
+    appendToSession: (phiSessionId, event) =>
+      appendSessionEvent(phiSessionId, { ...promptRunStart.observeHostEvent(phiSessionId, event) }),
     sendToWindow: sendRunEventToWindow,
     isAppFocused: () => BrowserWindow.getFocusedWindow() !== null,
     continueConversation: continueConversationAfterAgentRun,
@@ -1862,7 +1864,7 @@ for (const [method, handler] of Object.entries(
     markReported: (phiSessionId, agentRunId) => markAgentRunReported(phiSessionId, agentRunId),
     clearReported: (phiSessionId, agentRunId) => clearAgentRunReported(phiSessionId, agentRunId),
     deliverHostRun: (runtimeSessionId, run) => agentRunCompletions.deliver(runtimeSessionId, run),
-    transcript: subagentTranscriptStore
+    transcript: wrapTranscriptWithArtifactRecorder(subagentTranscriptStore, () => promptRunStart)
   })
 )) {
   getPhiEngine().host.register(method, handler)

@@ -8,6 +8,7 @@ import { TodoListContent, TodoPillContent } from '../src/renderer/src/components
 import ToolCallCard from '../src/renderer/src/components/ToolCallCard'
 import {
   createTodoCompatExtension,
+  normalizeTodoOpAlias,
   reconcileTodoPhases,
   rewriteTodoInput
 } from '../src/main/agent/engine/phi-extension/extensions/todo-compat'
@@ -1407,4 +1408,116 @@ test('createTodoCompatExtension resolves id-only merge updates even after OMP st
       ]
     }
   ])
+})
+
+test('resolveTodoRunState pauses stale cross-run todos and stops spinning when awaiting user confirmation', () => {
+  const priorTodo: ChatItem = toolItem({ id: 'todo-prev', toolName: 'todo', todo: snapshotB })
+  const newTodo: ChatItem = toolItem({ id: 'todo-new', toolName: 'todo', todo: snapshotB })
+  const user1: ChatItem = { id: 'u1', role: 'user', content: 'run 1' }
+  const user2: ChatItem = { id: 'u2', role: 'user', content: 'run 2' }
+  const failedRun: ChatItem = { id: 'r1', role: 'run', event: 'failed' }
+
+  // Active run with approval/user-interaction pending -> awaiting_user
+  assert.equal(
+    resolveTodoRunState([user1, priorTodo], true, { awaitingUser: true }),
+    'awaiting_user'
+  )
+
+  // New run started after a settled/failed run, before new run calls todo -> paused
+  assert.equal(resolveTodoRunState([user1, priorTodo, failedRun, user2], true), 'paused')
+
+  // Once new run calls todo -> running again
+  assert.equal(resolveTodoRunState([user1, priorTodo, failedRun, user2, newTodo], true), 'running')
+
+  const progress = todoProgress(snapshotB)
+  const theme = createTheme()
+  setUiLanguage('en')
+  try {
+    assert.equal(todoPillLabel(progress, 'awaiting_user'), '1/2 · Awaiting confirmation')
+    assert.equal(todoPillLabel(progress, 'paused'), '1/2 · Paused')
+    for (const runState of ['awaiting_user', 'paused'] as const) {
+      const pill = renderToStaticMarkup(
+        createElement(
+          ThemeProvider,
+          { theme },
+          createElement(TodoPillContent, { progress, runState })
+        )
+      )
+      const list = renderToStaticMarkup(
+        createElement(
+          ThemeProvider,
+          { theme },
+          createElement(TodoListContent, { snapshot: snapshotB, runState })
+        )
+      )
+      assert.doesNotMatch(pill, /animation:\s*phi-todo-spin/)
+      assert.doesNotMatch(list, /animation:\s*phi-todo-spin/)
+    }
+  } finally {
+    setUiLanguage('zh-CN')
+  }
+  assert.equal(todoPillLabel(progress, 'awaiting_user'), '1/2 · 等待确认')
+  assert.equal(todoPillLabel(progress, 'paused'), '1/2 · 已暂停')
+})
+
+test('todo-compat accepts op+todos hybrid calls and normalizes common op aliases', () => {
+  assert.deepEqual(
+    rewriteTodoInput({
+      op: 'update',
+      todos: [
+        { content: 'Step A', status: 'in_progress' },
+        { content: 'Step B', status: 'pending' }
+      ]
+    }),
+    { op: 'init', items: ['Step A', 'Step B'] }
+  )
+
+  const reconciled = reconcileTodoPhases(
+    [{ name: 'Tasks', tasks: [{ content: 'Step A', status: 'in_progress' }] }],
+    {
+      op: 'write',
+      todos: [{ content: 'Step A', status: 'completed' }]
+    }
+  )
+  assert.deepEqual(reconciled, [
+    { name: 'Tasks', tasks: [{ content: 'Step A', status: 'completed' }] }
+  ])
+
+  assert.deepEqual(normalizeTodoOpAlias({ op: 'complete', task: 'Step A' }), {
+    op: 'done',
+    task: 'Step A'
+  })
+  assert.deepEqual(normalizeTodoOpAlias({ op: 'mark_done', task: 'Step A' }), {
+    op: 'done',
+    task: 'Step A'
+  })
+  assert.deepEqual(normalizeTodoOpAlias({ op: 'list' }), { op: 'view' })
+  assert.equal(normalizeTodoOpAlias({ op: 'done', task: 'Step A' }), undefined)
+
+  // `items` array fallback mapping when `todos` is omitted
+  assert.deepEqual(rewriteTodoInput({ items: ['Inspect data', 'Run QC'] }), {
+    op: 'init',
+    items: ['Inspect data', 'Run QC']
+  })
+  assert.deepEqual(
+    reconcileTodoPhases(
+      [{ name: 'Tasks', tasks: [{ content: 'Inspect data', status: 'in_progress' }] }],
+      {
+        op: 'update',
+        items: [
+          { content: 'Inspect data', status: 'completed' },
+          { content: 'Run QC', status: 'in_progress' }
+        ]
+      }
+    ),
+    [
+      {
+        name: 'Tasks',
+        tasks: [
+          { content: 'Inspect data', status: 'completed' },
+          { content: 'Run QC', status: 'in_progress' }
+        ]
+      }
+    ]
+  )
 })

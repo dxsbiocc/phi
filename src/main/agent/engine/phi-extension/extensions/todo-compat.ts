@@ -27,6 +27,41 @@ export interface TodoCompatOptions {
 
 const INITIAL_TODO_STATUSES = new Set(['pending', 'in_progress'])
 const DEFAULT_PHASE_NAME = 'Tasks'
+const TODOS_ARRAY_OPS = new Set(['update', 'write', 'set', 'init', 'replace', 'sync'])
+const TODO_OP_ALIASES: Readonly<Record<string, string>> = {
+  complete: 'done',
+  completed: 'done',
+  finish: 'done',
+  mark_done: 'done',
+  mark_completed: 'done',
+  cancel: 'drop',
+  abandon: 'drop',
+  remove: 'rm',
+  delete: 'rm',
+  add: 'append',
+  list: 'view',
+  read: 'view',
+  show: 'view',
+  get: 'view'
+}
+
+function resolveTodosArray(input: Record<string, unknown>): readonly unknown[] | undefined {
+  const op = typeof input.op === 'string' ? input.op.trim().toLowerCase() : undefined
+  if (op !== undefined && !TODOS_ARRAY_OPS.has(op)) return undefined
+  if (Array.isArray(input.todos) && input.todos.length > 0) return input.todos
+  if (Array.isArray(input.items) && input.items.length > 0) return input.items
+  return undefined
+}
+
+export function normalizeTodoOpAlias(input: unknown): Record<string, unknown> | undefined {
+  if (!isRecord(input) || typeof input.op !== 'string') return undefined
+  if (Array.isArray(input.todos)) return undefined
+  const normalizedOp = input.op.trim().toLowerCase()
+  if (TODOS_ARRAY_OPS.has(normalizedOp) && Array.isArray(input.items)) return undefined
+  const alias = TODO_OP_ALIASES[normalizedOp]
+  if (!alias) return undefined
+  return { ...input, op: alias }
+}
 
 function normalizeTodoContentKey(content: string): string {
   return content.trim().toLowerCase().replace(/\s+/g, ' ')
@@ -154,13 +189,21 @@ function recordTaskIds(tasks: readonly TodoCompatTask[], idToContent: Map<string
  * left untouched when running without session accessors.
  */
 export function rewriteTodoInput(input: unknown): Record<string, unknown> | undefined {
-  if (!isRecord(input) || input.op !== undefined || !Array.isArray(input.todos)) return undefined
-  if (input.todos.length === 0) return undefined
-  if (input.merge === true) return undefined
+  if (!isRecord(input) || input.merge === true) return undefined
+  const todos = resolveTodosArray(input)
+  if (!todos) return undefined
+  if (
+    typeof input.op === 'string' &&
+    input.op.trim().toLowerCase() === 'init' &&
+    !Array.isArray(input.todos) &&
+    todos.every((entry) => typeof entry === 'string')
+  ) {
+    return undefined
+  }
 
   const items: string[] = []
   const seen = new Set<string>()
-  for (const raw of input.todos) {
+  for (const raw of todos) {
     const parsed = parseTodoEntry(raw)
     if (!parsed) return undefined
     if (parsed.rawStatus && !INITIAL_TODO_STATUSES.has(parsed.rawStatus)) return undefined
@@ -342,8 +385,14 @@ function groupIntoExistingPhases(
 }
 
 function recordTodoIds(input: unknown, idToContent: Map<string, string>): void {
-  if (!isRecord(input) || !Array.isArray(input.todos)) return
-  for (const raw of input.todos) {
+  if (!isRecord(input)) return
+  const entries = Array.isArray(input.todos)
+    ? input.todos
+    : Array.isArray(input.items)
+      ? input.items
+      : undefined
+  if (!entries) return
+  for (const raw of entries) {
     if (!isRecord(raw)) continue
     const id = typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : undefined
     const content =
@@ -368,12 +417,13 @@ export function reconcileTodoPhases(
   input: unknown,
   idToContent?: Map<string, string>
 ): TodoCompatPhase[] | undefined {
-  if (!isRecord(input) || input.op !== undefined || !Array.isArray(input.todos)) return undefined
-  if (input.todos.length === 0) return undefined
+  if (!isRecord(input)) return undefined
+  const todos = resolveTodosArray(input)
+  if (!todos) return undefined
 
   const existingPhases = cloneExistingPhases(existingRaw)
   const isMerge = input.merge === true && existingPhases.length > 0
-  const parsedEntries = parseTodoEntries(input.todos, isMerge)
+  const parsedEntries = parseTodoEntries(todos, isMerge)
   if (parsedEntries.length === 0) return undefined
 
   const explicitPhase = explicitPhaseName(input)
@@ -449,6 +499,10 @@ export function createTodoCompatExtension(options: TodoCompatOptions = {}): Exte
       if (fallbackRewrite) {
         recordTodoIds(event.input, idMap)
         return { input: fallbackRewrite }
+      }
+      const opAliasRewrite = normalizeTodoOpAlias(event.input)
+      if (opAliasRewrite) {
+        return { input: opAliasRewrite }
       }
       return undefined
     })

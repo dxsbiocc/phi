@@ -178,6 +178,8 @@ export const chatEnglish = {
   incomplete: 'Incomplete',
   inProgress: 'In progress',
   pending: 'Pending',
+  paused: 'Paused',
+  awaitingConfirmation: 'Awaiting confirmation',
   failed: 'Failed',
   tSVCopied: 'TSV copied',
   copyFailed: 'Copy failed',

@@ -299,12 +299,15 @@ class DeliverablesPresentation<StoredEvent> {
   readonly finalizePromptDeliverables = async (
     run: DeliverablesPromptRun,
     runtimeSessionId: string,
-    paths: readonly string[],
+    candidates: readonly (string | { readonly path: string; readonly description?: string })[],
     signal: AbortSignal
   ): Promise<PresentedFilesBatchResult | undefined> => {
-    if (!paths.length || signal.aborted || run.cancelled) return
+    if (!candidates.length || signal.aborted || run.cancelled) return
     const delivered = this.receipts.get(run)
-    const pending = paths.filter((path) => {
+    const normalizedEntries = candidates.map((entry) =>
+      typeof entry === 'string' ? { path: entry } : entry
+    )
+    const pending = normalizedEntries.filter(({ path }) => {
       const normalized = path.replace(/^\.\//, '')
       return (
         !delivered?.has(path) &&
@@ -320,7 +323,10 @@ class DeliverablesPresentation<StoredEvent> {
       : undefined
     return this.inspectAndRecord(
       presentation,
-      pending.map((path) => ({ path })),
+      pending.map(({ path, description }) => ({
+        path,
+        ...(description ? { description } : {})
+      })),
       () => assertDeliveryStillCurrent(runtimeSessionId, presentation, binding, this.deps),
       signal
     )

@@ -191,6 +191,7 @@ interface Owner {
   driver?: RoutedSessionDriver
   pending?: Promise<RoutedSessionDriver>
   pendingPolicyRebuild?: (target: SessionPolicyMatchTarget) => ToolPolicySnapshot | undefined
+  lastKnownActiveAgentRuns?: readonly Record<string, unknown>[]
   retired: boolean
 }
 /** Routes main sessions through the kernel while retaining explicit auxiliary no-tools calls. */
@@ -409,6 +410,44 @@ export class SessionRoutingEngine implements PhiEngine {
     }
   }
 
+  private syncCachedActiveAgentRunsFromEvent(
+    sessionId: string,
+    owner: Owner,
+    event: PhiAgentEvent
+  ): void {
+    const record = event as unknown as Record<string, unknown>
+    const type = typeof record.type === 'string' ? record.type : ''
+    const runId =
+      typeof record.agentRunId === 'string'
+        ? record.agentRunId
+        : typeof record.runId === 'string' && type.startsWith('agent_run_')
+          ? record.runId
+          : undefined
+    if (!runId) return
+    if (type === 'agent_run_finished' || type === 'agent_execution_completed') {
+      if (owner.lastKnownActiveAgentRuns) {
+        owner.lastKnownActiveAgentRuns = owner.lastKnownActiveAgentRuns.filter(
+          (entry) => entry.runId !== runId
+        )
+      }
+      return
+    }
+    if (type === 'agent_execution_background' || type === 'agent_execution_started') {
+      const current = owner.lastKnownActiveAgentRuns ?? []
+      if (current.some((entry) => entry.runId === runId)) return
+      owner.lastKnownActiveAgentRuns = [
+        ...current,
+        {
+          runId,
+          agent: typeof record.agentName === 'string' ? record.agentName : 'Agent',
+          state: 'running',
+          background: type === 'agent_execution_background',
+          agentSessionId: sessionId
+        }
+      ]
+    }
+  }
+
   private async createRoutedSession(
     input: PhiSessionCreateParams,
     control: RuntimeSelectionControl | undefined,
@@ -437,7 +476,10 @@ export class SessionRoutingEngine implements PhiEngine {
       events: this.eventsById,
       states: this.statesById,
       approvals: this.approvalsById,
-      onEvent: (event) => this.approvalCoordinator.onEvent(params.sessionId, event),
+      onEvent: (event) => {
+        this.syncCachedActiveAgentRunsFromEvent(params.sessionId, owner, event)
+        this.approvalCoordinator.onEvent(params.sessionId, event)
+      },
       deliverApproval: (requestId, request, listeners) =>
         this.approvalCoordinator.deliverOrBufferApproval(
           params.sessionId,
@@ -449,12 +491,14 @@ export class SessionRoutingEngine implements PhiEngine {
       onReconcileApprovals: (info, deliver) =>
         this.approvalCoordinator.reconcileBeforePolicySync(params.sessionId, info, deliver),
       onReconnected: (info) => this.approvalCoordinator.onReconnected(params.sessionId, info),
-      onInterrupted: () =>
+      onInterrupted: () => {
+        owner.lastKnownActiveAgentRuns = undefined
         this.approvalCoordinator.cancelSessionPendingDecisions(
           params.sessionId,
           'host_interrupted',
           { cancelOpenOwners: true, retireInsteadOfCancel: true }
         )
+      }
     })
     try {
       owner.pending = Promise.resolve().then(() => {
@@ -588,6 +632,7 @@ export class SessionRoutingEngine implements PhiEngine {
         }
       }
       owner.retired = true
+      owner.lastKnownActiveAgentRuns = undefined
       this.retireSessionApprovals(params.sessionId)
       try {
         if (!owner.driver) owner.controller.abort(new Error('Remote initialization disposed'))
@@ -817,9 +862,19 @@ export class SessionRoutingEngine implements PhiEngine {
       void params
       const results = await Promise.allSettled(
         [...this.owners.entries()].map(async ([sessionId, owner]) => {
-          if (owner.retired || !owner.driver?.isLive) return []
-          const runs = await owner.driver.agentRuns?.list()
-          return runs?.map((run) => ({ ...run, agentSessionId: sessionId })) ?? []
+          if (owner.retired) return []
+          if (!owner.driver?.isLive) return owner.lastKnownActiveAgentRuns ?? []
+          try {
+            const runs = await owner.driver.agentRuns?.list()
+            const mapped: Record<string, unknown>[] =
+              runs?.map((run) => ({ ...run, agentSessionId: sessionId })) ?? []
+            owner.lastKnownActiveAgentRuns = mapped.filter(
+              (run) => run.state === 'queued' || run.state === 'running'
+            )
+            return mapped
+          } catch {
+            return owner.lastKnownActiveAgentRuns ?? []
+          }
         })
       )
       return results.flatMap((result) => (result.status === 'fulfilled' ? result.value : []))

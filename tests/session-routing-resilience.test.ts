@@ -266,3 +266,41 @@ test('resolveRuntimeToolApproval never leaks unhandled rejections when respondTo
     )
   }
 })
+
+test('agentRuns.list retains last-known active runs during transient reconnect and clears on dispose', async () => {
+  let isLive = true
+  const driver = stubDriver({
+    agentRuns: {
+      list: async () => [
+        { runId: 'run-active', agent: 'BioInfo', state: 'running' },
+        { runId: 'run-done', agent: 'BioInfo', state: 'done' }
+      ],
+      resourceOwner: () => ({ toolOwner: 'BioInfo', allowedSkills: [] }),
+      steer: async () => undefined,
+      stop: async () => undefined,
+      wait: async () => []
+    }
+  })
+  Object.defineProperty(driver, 'isLive', { get: () => isLive })
+
+  const factory: RoutedSessionFactory = {
+    create: async () => driver
+  }
+  const engine = new SessionRoutingEngine(legacyEngine(), () => factory)
+  await engine.sessions.create(params('reconnect-session'))
+
+  const initial = (await engine.agentRuns.list({})) as unknown[]
+  assert.equal(initial.length, 2)
+
+  // Transient disconnect: active run is retained, completed run is not cached as active
+  isLive = false
+  const duringReconnect = await engine.agentRuns.list({})
+  assert.deepEqual(duringReconnect, [
+    { runId: 'run-active', agent: 'BioInfo', state: 'running', agentSessionId: 'reconnect-session' }
+  ])
+
+  // Permanent dispose clears cached runs
+  await engine.sessions.dispose({ sessionId: 'reconnect-session' })
+  const afterDispose = await engine.agentRuns.list({})
+  assert.deepEqual(afterDispose, [])
+})

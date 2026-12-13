@@ -94,13 +94,14 @@ export function subagentSessionMessages(item: AgentExecutionItem): ChatItem[] {
   messages.push(...progress)
   const ended = subagentEndedItem(item, runId)
   if (ended) messages.push(ended)
-  if (item.finalReport)
+  const reportSource = item.rawFinalReport ?? item.finalReport
+  if (reportSource)
     messages.push({
       id: `${item.id}:report`,
       role: 'assistant',
       runId,
       content: outputPreviewText({
-        output: item.finalReport,
+        output: reportSource,
         outputPath: item.finalReportPath,
         outputTruncated: item.finalReportTruncated
       }),

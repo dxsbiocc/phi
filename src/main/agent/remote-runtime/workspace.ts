@@ -101,11 +101,18 @@ export async function openRemoteRuntimeWorkspace(
       ...(target.micromambaPath ? { micromambaPath: target.micromambaPath } : {}),
       execWithInput,
       close: async () => {
-        await Promise.all([projectHost.close(), runtimeHost.close()])
+        await Promise.all([
+          projectHost.close(),
+          runtimeHost.close(),
+          execWithInput.close?.() ?? Promise.resolve()
+        ])
       }
     }
   } catch (error) {
-    await projectHost.close().catch(() => undefined)
+    await Promise.all([
+      projectHost.close().catch(() => undefined),
+      execWithInput.close?.().catch(() => undefined) ?? Promise.resolve()
+    ])
     throw error
   }
 }

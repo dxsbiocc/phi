@@ -84,7 +84,7 @@ const PHI_VERIFIABLE_HANDOFF_BULLET =
   '- File handoff: List created/modified user-facing files with exact paths in inline code and verified findings (never just a folder name or unverified claim).'
 
 const PHI_PRESENT_FILES_SENTENCES =
-  'Call `present_files` for final user-facing deliverables before your closing reply, and name their exact paths in prose. If any existing final deliverable was not presented, append a final line `<!-- phi:deliverables ["path1","path2"] -->` (at most 16 workspace paths; omit when none or already presented).'
+  'Write user-requested reports and deliverables into the workspace (never reference scratch/temp paths). Call `present_files` for final user-facing deliverables with workspace-relative paths before your closing reply, and name their exact paths in prose. If any existing final deliverable was not presented, append a final line `<!-- phi:deliverables ["path1","path2"] -->` (at most 16 workspace paths; omit when none or already presented).'
 
 const PHI_RENDER_BLOCKS_SENTENCE =
   'Use `render_blocks` (max 6) only for dense tables/QC metrics; otherwise use Markdown.'

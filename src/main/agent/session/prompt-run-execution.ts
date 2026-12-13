@@ -25,7 +25,12 @@ export interface PromptRunExecutionState {
   recordedFailureMessage?: string
   policyDeniedFailureMessage?: string
   stoppingPermanentProviderError?: boolean
+  closingDeliverableSnapshot?: {
+    readonly explicitRawPaths: readonly string[]
+    readonly replyText: string
+  }
   finalDeliverablePaths?: string[]
+  finalDeliverableCandidates?: Array<{ readonly path: string; readonly description?: string }>
   sessionPath?: string | null
   session?: RuntimeAgentSession
 }
@@ -78,7 +83,7 @@ export interface PromptRunExecutionDeps<TContext extends PromptRunExecutionConte
   finalizeDeliverables?(
     context: TContext,
     signal: AbortSignal,
-    paths: readonly string[]
+    candidates: readonly (string | { readonly path: string; readonly description?: string })[]
   ): Promise<void> | void
 }
 
@@ -113,7 +118,9 @@ function promptRunFallbackInput<TContext extends PromptRunExecutionContext>(
     clearFailure: () => {
       delete context.promptRun.recordedFailureMessage
       delete context.promptRun.stoppingPermanentProviderError
+      delete context.promptRun.closingDeliverableSnapshot
       delete context.promptRun.finalDeliverablePaths
+      delete context.promptRun.finalDeliverableCandidates
     },
     candidates: automaticCandidates,
     onSwitch: (from, to, error) => {
@@ -183,17 +190,20 @@ async function finalizePromptRunDeliverables<TContext extends PromptRunExecution
   execution: PromptRunExecution<TContext>
 ): Promise<void> {
   const { context, deps, signal } = execution
-  const paths = context.promptRun.finalDeliverablePaths
+  const candidates =
+    context.promptRun.finalDeliverableCandidates ?? context.promptRun.finalDeliverablePaths
+  delete context.promptRun.closingDeliverableSnapshot
   delete context.promptRun.finalDeliverablePaths
+  delete context.promptRun.finalDeliverableCandidates
   if (
-    paths?.length &&
+    candidates?.length &&
     !context.promptRun.recordedFailureMessage &&
     !context.promptRun.policyDeniedFailureMessage &&
     !context.promptRun.stoppingPermanentProviderError &&
     deps.finalizeDeliverables
   ) {
     try {
-      await deps.finalizeDeliverables(context, signal, paths)
+      await deps.finalizeDeliverables(context, signal, candidates)
     } catch (error) {
       // Presentation is ancillary: an inaccessible result must not fail successful research.
       deps.timeline.logUnexpectedError(error)

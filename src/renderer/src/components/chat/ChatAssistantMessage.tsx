@@ -67,8 +67,7 @@ export function ChatAssistantMessage({
     ? stripSuggestedNextActionFromText(message.content)
     : message.content
   const segments = useMemo(() => splitStructuredJsonSegments(displayContent), [displayContent])
-  const singleJson = segments.length === 1 && segments[0].kind === 'json' ? segments[0].value : null
-  const hasJson = segments.some((segment) => segment.kind === 'json')
+  const singleSegment = segments.length === 1 ? segments[0] : null
 
   const copyMessage = async (): Promise<void> => {
     if (typeof navigator === 'undefined' || !navigator.clipboard) return
@@ -90,11 +89,11 @@ export function ChatAssistantMessage({
         ...(showActions ? ASSISTANT_ACTIONS_HOVER_SX : null)
       }}
     >
-      {singleJson ? (
-        <StructuredJsonView value={singleJson} />
-      ) : !hasJson ? (
+      {segments.length === 0 ? null : singleSegment?.kind === 'json' ? (
+        <StructuredJsonView value={singleSegment.value} label={singleSegment.label} />
+      ) : singleSegment?.kind === 'markdown' ? (
         <MarkdownContent
-          text={displayContent}
+          text={singleSegment.text}
           cwd={cwd}
           onOpenLocalPath={onOpenLocalPath}
           onOpenWebUrl={onOpenWebUrl}
@@ -105,7 +104,11 @@ export function ChatAssistantMessage({
         <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
           {segments.map((segment, index) =>
             segment.kind === 'json' ? (
-              <StructuredJsonView key={`json-${index}`} value={segment.value} />
+              <StructuredJsonView
+                key={`json-${index}`}
+                value={segment.value}
+                label={segment.label}
+              />
             ) : (
               <MarkdownContent
                 key={`md-${index}`}

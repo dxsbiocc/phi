@@ -170,6 +170,8 @@ export const chatChinese: LocalizedCopy<typeof chatEnglish> = {
   incomplete: '未完成',
   inProgress: '进行中',
   pending: '待处理',
+  paused: '已暂停',
+  awaitingConfirmation: '等待确认',
   failed: '失败',
   tSVCopied: '已复制 TSV',
   copyFailed: '复制失败',

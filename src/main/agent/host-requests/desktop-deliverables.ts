@@ -43,7 +43,7 @@ type DesktopDeliverables = Pick<
   finalizeDeliverables(
     context: { promptRun: DeliverablesPromptRun & { session?: { runtimeSessionId: string } } },
     signal: AbortSignal,
-    paths: readonly string[]
+    candidates: readonly (string | { readonly path: string; readonly description?: string })[]
   ): Promise<void>
 }
 
@@ -120,7 +120,7 @@ export function createDesktopDeliverables(
     async finalizeDeliverables(
       context: { promptRun: DeliverablesPromptRun & { session?: { runtimeSessionId: string } } },
       signal: AbortSignal,
-      paths: readonly string[]
+      candidates: readonly (string | { readonly path: string; readonly description?: string })[]
     ): Promise<void> {
       const { promptRun } = context
       const runtimeSessionId = promptRun.session?.runtimeSessionId
@@ -128,7 +128,7 @@ export function createDesktopDeliverables(
       const result = await presentation.finalizePromptDeliverables(
         promptRun,
         runtimeSessionId,
-        paths,
+        candidates,
         signal
       )
       reportRejections(

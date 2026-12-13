@@ -2,6 +2,10 @@ import type {
   CreateAgentSessionResult,
   RuntimeAgentSession
 } from '../agent/runtime/runtime-adapter'
+import {
+  recordRunArtifactPaths,
+  type FinalDeliverableCandidate
+} from '../agent/deliverables/run-artifact-ledger'
 import type { PromptRunResult } from '../agent/session/prompt-run-execution'
 import type { SessionEventInput } from '../agent/session/session-store'
 import type { PromptImageInput, StoredPromptImage } from '../../shared/promptImageTypes'
@@ -21,7 +25,15 @@ export interface PromptRunState {
   policyDeniedFailureMessage?: string
   persistedPolicyDenialIds?: Set<string>
   stoppingPermanentProviderError?: boolean
+  closingDeliverableSnapshot?: {
+    readonly explicitRawPaths: readonly string[]
+    readonly replyText: string
+  }
   finalDeliverablePaths?: string[]
+  finalDeliverableCandidates?: FinalDeliverableCandidate[]
+  producedArtifactPaths?: Set<string>
+  workspaceRoots?: readonly string[]
+  toolCallArgsForLedger?: Map<string, { toolName: string; args: unknown }>
   priorPresentedDeliverables?: ReadonlySet<string>
   thinkingBlocks: Map<number, string>
   thinkingBlockStartedAtMs: Map<number, number>
@@ -72,13 +84,89 @@ export interface PromptRunStartDeps {
   }
 }
 
+interface SessionTurnArtifactScope {
+  ledger: Set<string>
+  workspaceRoots: readonly string[]
+  pendingChildCalls: Map<string, { toolName: string; args: unknown }>
+}
+
+function resolveAdmissionWorkspaceRoots(
+  admission: AdmittedPromptRun<CreateAgentSessionResult>
+): readonly string[] {
+  const roots = new Set<string>()
+  const add = (candidate: string | undefined): void => {
+    const trimmed = candidate?.trim()
+    if (trimmed) roots.add(trimmed)
+  }
+  const location = admission.project?.location
+  if (location?.kind === 'ssh') {
+    add(location.remoteRoot)
+    add(location.canonicalRoot)
+  } else {
+    add(admission.runSnapshot.cwd)
+    add(admission.project?.workingDirectory)
+    add(admission.project?.workingDirectoryRealPath)
+  }
+  return [...roots]
+}
+
+function resolveTurnArtifactScope(
+  scopes: Map<string, SessionTurnArtifactScope>,
+  admission: AdmittedPromptRun<CreateAgentSessionResult>
+): SessionTurnArtifactScope {
+  const workspaceRoots = resolveAdmissionWorkspaceRoots(admission)
+  const existing = scopes.get(admission.phiSessionId)
+  if (admission.input.automatic && existing) {
+    const mergedRoots = [...new Set([...existing.workspaceRoots, ...workspaceRoots])]
+    const updated: SessionTurnArtifactScope = {
+      ledger: existing.ledger,
+      workspaceRoots: mergedRoots,
+      pendingChildCalls: existing.pendingChildCalls
+    }
+    scopes.set(admission.phiSessionId, updated)
+    return updated
+  }
+  const fresh: SessionTurnArtifactScope = {
+    ledger: new Set<string>(),
+    workspaceRoots,
+    pendingChildCalls: new Map()
+  }
+  scopes.set(admission.phiSessionId, fresh)
+  return fresh
+}
+
+function recordChildTranscriptArtifactEvent(
+  scope: SessionTurnArtifactScope,
+  childRunKey: string,
+  event: Record<string, unknown>
+): void {
+  const toolCallId = typeof event.toolCallId === 'string' ? event.toolCallId : ''
+  if (!toolCallId) return
+  const mapKey = `${childRunKey}\0${toolCallId}`
+  if (event.type === 'tool_execution_start') {
+    scope.pendingChildCalls.set(mapKey, {
+      toolName: typeof event.toolName === 'string' ? event.toolName : '',
+      args: event.args
+    })
+    return
+  }
+  if (event.type !== 'tool_execution_end') return
+  const saved = scope.pendingChildCalls.get(mapKey)
+  scope.pendingChildCalls.delete(mapKey)
+  if (event.isError === true) return
+  const toolName = saved?.toolName || (typeof event.toolName === 'string' ? event.toolName : '')
+  recordRunArtifactPaths(scope.ledger, toolName, saved?.args, undefined, scope.workspaceRoots)
+}
+
 function allocatePromptRun(
   deps: PromptRunStartDeps,
+  scopes: Map<string, SessionTurnArtifactScope>,
   admission: AdmittedPromptRun<CreateAgentSessionResult>
 ): PromptRunContext {
   const runGeneration = deps.runs.advanceGeneration(admission.runSessionKey)
   // A real user message starts the automatic wake-up count over only after preflight succeeds.
   if (!admission.input.automatic) deps.continuations.delete(admission.phiSessionId)
+  const artifactScope = resolveTurnArtifactScope(scopes, admission)
   const storedImages = admission.input.images?.length
     ? deps.images.persist(admission.phiSessionId, admission.input.images)
     : []
@@ -98,6 +186,8 @@ function allocatePromptRun(
     generation: runGeneration,
     sessionGeneration: admission.runSessionGeneration,
     cancelled: false,
+    producedArtifactPaths: artifactScope.ledger,
+    workspaceRoots: artifactScope.workspaceRoots,
     ...(admission.input.priorPresentedDeliverables
       ? { priorPresentedDeliverables: new Set(admission.input.priorPresentedDeliverables) }
       : {}),
@@ -120,7 +210,9 @@ function allocateFollowUpPromptRun(
   admission: AdmittedPromptRun<CreateAgentSessionResult>,
   promptRun: PromptRunState
 ): PromptRunContext {
+  delete promptRun.closingDeliverableSnapshot
   delete promptRun.finalDeliverablePaths
+  delete promptRun.finalDeliverableCandidates
   if (!admission.input.automatic) deps.continuations.delete(admission.phiSessionId)
   const storedImages = admission.input.images?.length
     ? deps.images.persist(admission.phiSessionId, admission.input.images)
@@ -182,14 +274,114 @@ export interface PromptRunStart {
   ): PromptRunContext
   prepare(context: PromptRunContext): void
   prepareFollowUp(context: PromptRunContext): void
+  recordAgentReportArtifacts(phiSessionId: string, reportText: string): void
+  observeHostEvent<T extends Record<string, unknown>>(phiSessionId: string, event: T): T
+  recordSubagentEvent(
+    phiSessionId: string,
+    childRunKey: string,
+    event: Record<string, unknown>
+  ): void
+  clearSubagentRun(phiSessionId: string, childRunKey: string): void
+}
+
+function observeHostAgentEvent(
+  recordReport: (phiSessionId: string, reportText: string) => void,
+  phiSessionId: string,
+  event: Record<string, unknown>
+): void {
+  if (
+    event.type === 'agent_execution_completed' &&
+    event.isError !== true &&
+    event.cancelled !== true &&
+    typeof event.finalReport === 'string'
+  ) {
+    recordReport(phiSessionId, event.finalReport)
+  } else if (
+    event.type === 'agent_run_finished' &&
+    event.state === 'done' &&
+    typeof event.report === 'string'
+  ) {
+    recordReport(phiSessionId, event.report)
+  }
+}
+
+export function wrapTranscriptWithArtifactRecorder<
+  T extends {
+    hasActiveRun?: (parentSessionId: string, childRunKey: string) => boolean
+    recordStart: (
+      parentSessionId: string,
+      childRunKey: string,
+      input: { task: string; runId?: string; createdAt?: string }
+    ) => void
+    recordEvent: (parentSessionId: string, childRunKey: string, event: never) => void
+    recordSteer?: (
+      parentSessionId: string,
+      childRunKey: string,
+      text: string,
+      createdAt?: string
+    ) => void
+    recordFinish: (
+      parentSessionId: string,
+      childRunKey: string,
+      input: {
+        state: 'done' | 'error' | 'cancelled'
+        error?: string
+        durationMs?: number
+        createdAt?: string
+      }
+    ) => void
+  }
+>(store: T, getRecorder: () => PromptRunStart): T {
+  return {
+    ...store,
+    ...(store.hasActiveRun ? { hasActiveRun: store.hasActiveRun.bind(store) } : {}),
+    recordStart: store.recordStart.bind(store),
+    recordEvent: (parentSessionId: string, childRunKey: string, event: never) => {
+      getRecorder().recordSubagentEvent(
+        parentSessionId,
+        childRunKey,
+        event as unknown as Record<string, unknown>
+      )
+      store.recordEvent(parentSessionId, childRunKey, event)
+    },
+    ...(store.recordSteer ? { recordSteer: store.recordSteer.bind(store) } : {}),
+    recordFinish: (parentSessionId, childRunKey, input) => {
+      getRecorder().clearSubagentRun(parentSessionId, childRunKey)
+      store.recordFinish(parentSessionId, childRunKey, input)
+    }
+  }
 }
 
 export function createPromptRunStart(deps: PromptRunStartDeps): PromptRunStart {
+  const scopes = new Map<string, SessionTurnArtifactScope>()
+  const recordAgentReportArtifacts = (phiSessionId: string, reportText: string): void => {
+    const scope = scopes.get(phiSessionId)
+    if (!scope || !reportText) return
+    recordRunArtifactPaths(scope.ledger, 'agent', undefined, reportText, scope.workspaceRoots)
+  }
   return {
-    allocate: (admission) => allocatePromptRun(deps, admission),
+    allocate: (admission) => allocatePromptRun(deps, scopes, admission),
     allocateFollowUp: (admission, promptRun) =>
       allocateFollowUpPromptRun(deps, admission, promptRun),
     prepare: (context) => preparePromptRunForQueue(deps, context),
-    prepareFollowUp: (context) => recordPromptUserMessage(context, deps)
+    prepareFollowUp: (context) => recordPromptUserMessage(context, deps),
+    recordAgentReportArtifacts,
+    observeHostEvent: (phiSessionId, event) => {
+      observeHostAgentEvent(recordAgentReportArtifacts, phiSessionId, event)
+      return event
+    },
+    recordSubagentEvent: (phiSessionId, childRunKey, event) => {
+      const scope = scopes.get(phiSessionId)
+      if (!scope) return
+      recordChildTranscriptArtifactEvent(scope, childRunKey, event)
+    },
+    clearSubagentRun: (phiSessionId, childRunKey) => {
+      const scope = scopes.get(phiSessionId)
+      if (!scope) return
+      const prefix = `${childRunKey}\0`
+      for (const key of scope.pendingChildCalls.keys()) {
+        if (key.startsWith(prefix)) scope.pendingChildCalls.delete(key)
+      }
+    }
   }
 }
