@@ -56,12 +56,18 @@ function fallbackStepReportFields(
   step: PlanRunTimelineStepSnapshot,
   details: PlanRunState | null | undefined,
   cancelled: boolean
-): Partial<Pick<AgentExecutionItem, 'finalReport' | 'error'>> {
+): Partial<Pick<AgentExecutionItem, 'finalReport' | 'rawFinalReport' | 'error'>> {
   const fullStep = details?.steps[step.id]
   const report = fullStep?.report?.text
   const error = fullStep?.error ?? step.error
+  const stripped = report ? stripAgentReportMetadata(report) : undefined
   return {
-    ...(report ? { finalReport: stripAgentReportMetadata(report), rawFinalReport: report } : {}),
+    ...(report
+      ? {
+          finalReport: stripped,
+          ...(report.trim() !== stripped ? { rawFinalReport: report } : {})
+        }
+      : {}),
     ...(!cancelled && error ? { error } : {})
   }
 }
