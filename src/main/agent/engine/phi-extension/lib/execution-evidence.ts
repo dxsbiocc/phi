@@ -261,6 +261,54 @@ export class ExecutionEvidenceStore {
   listExecutions(): ExecutionEvidenceRecord[] {
     return [...this.records.values()]
   }
+
+  /**
+   * Hydrates persisted execution records (e.g. after app restart) without
+   * overwriting fresher in-memory records for the same `executionId`.
+   */
+  hydrateRecords(records: readonly ExecutionEvidenceRecord[]): number {
+    let hydrated = 0
+    for (const record of records) {
+      if (
+        !record ||
+        typeof record.executionId !== 'string' ||
+        !record.executionId ||
+        typeof record.lastSeq !== 'number' ||
+        !Number.isFinite(record.lastSeq)
+      ) {
+        continue
+      }
+      const existing = this.records.get(record.executionId)
+      if (
+        existing &&
+        (existing.terminalReceived || (!record.terminalReceived && existing.lastSeq >= record.lastSeq))
+      ) {
+        continue
+      }
+      this.records.set(record.executionId, record)
+      for (const eventId of record.processedEventIds ?? []) {
+        if (typeof eventId === 'string' && eventId.length > 0) {
+          this.seenEvents.add(`${record.executionId}\0${eventId}`)
+        }
+      }
+      for (const art of record.artifacts ?? []) {
+        if (
+          !art ||
+          typeof art.artifactId !== 'string' ||
+          !art.artifactId ||
+          art.producedByExecutionId !== record.executionId
+        ) {
+          continue
+        }
+        const prevArt = this.artifactsById.get(art.artifactId)
+        if (!prevArt || prevArt.producedByExecutionId === record.executionId) {
+          this.artifactsById.set(art.artifactId, art)
+        }
+      }
+      hydrated += 1
+    }
+    return hydrated
+  }
 }
 
 export interface EvidenceVerificationInput {

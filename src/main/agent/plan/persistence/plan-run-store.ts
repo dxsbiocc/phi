@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path'
 
 import type { PlanRunState } from '../../../../shared/planRunTypes'
 import type { StepEvidenceFingerprint } from '../../scientific-context/staleness'
+import type { ExecutionEvidenceRecord } from '../../engine/phi-extension/lib/execution-evidence'
 import { getPhiAgentDir } from '../../runtime-paths'
 import {
   readRecoveryFile,
@@ -119,6 +120,116 @@ export function readPlanRunEvidenceFingerprints(
     const raw = readRecoveryFile(path, PLAN_RUN_MAX_BYTES)
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
     return raw as Record<string, StepEvidenceFingerprint>
+  } catch {
+    return null
+  }
+}
+
+const PLAN_RUN_EXECUTION_EVIDENCE_DIRECTORY = 'plan-run-execution-evidence'
+export const PLAN_RUN_EXECUTION_EVIDENCE_MAX_BYTES = 2 * 1024 * 1024
+const VALID_EXECUTION_STATUSES = new Set([
+  'submitted_only',
+  'running',
+  'succeeded',
+  'failed',
+  'cancelled',
+  'unknown'
+])
+
+function isValidArtifactRecord(item: unknown): boolean {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return false
+  const rec = item as Record<string, unknown>
+  return (
+    typeof rec.artifactId === 'string' &&
+    typeof rec.producedByExecutionId === 'string' &&
+    typeof rec.host === 'string' &&
+    typeof rec.path === 'string' &&
+    typeof rec.contentDigest === 'string' &&
+    (rec.role === 'primary' || rec.role === 'derived')
+  )
+}
+
+function isValidInputRef(item: unknown): boolean {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return false
+  const rec = item as Record<string, unknown>
+  return (
+    typeof rec.host === 'string' &&
+    typeof rec.canonicalPath === 'string' &&
+    typeof rec.contentDigest === 'string'
+  )
+}
+
+function isValidPersistedExecutionEvidence(
+  item: unknown,
+  expectedRunId: string
+): item is ExecutionEvidenceRecord {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return false
+  const rec = item as Record<string, unknown>
+  const capabilityOk =
+    rec.capability === undefined ||
+    (Boolean(rec.capability) &&
+      typeof rec.capability === 'object' &&
+      !Array.isArray(rec.capability) &&
+      typeof (rec.capability as Record<string, unknown>).kind === 'string')
+  return (
+    typeof rec.executionId === 'string' &&
+    rec.executionId.length > 0 &&
+    rec.planRunId === expectedRunId &&
+    typeof rec.status === 'string' &&
+    VALID_EXECUTION_STATUSES.has(rec.status) &&
+    typeof rec.terminalReceived === 'boolean' &&
+    typeof rec.submitted === 'boolean' &&
+    typeof rec.lastSeq === 'number' &&
+    Number.isFinite(rec.lastSeq) &&
+    capabilityOk &&
+    Array.isArray(rec.artifacts) &&
+    rec.artifacts.every(isValidArtifactRecord) &&
+    Array.isArray(rec.actualInputs) &&
+    rec.actualInputs.every(isValidInputRef) &&
+    Array.isArray(rec.resultRefs) &&
+    rec.resultRefs.every((v) => typeof v === 'string') &&
+    Array.isArray(rec.processedEventIds) &&
+    rec.processedEventIds.every((v) => typeof v === 'string')
+  )
+}
+
+function securePlanRunExecutionEvidencePath(
+  sessionId: string,
+  runId: string,
+  agentDir: string,
+  create: boolean
+): string {
+  return recoveryFile(
+    agentDir,
+    ['sessions', sessionId, PLAN_RUN_EXECUTION_EVIDENCE_DIRECTORY, `${runId}.json`],
+    create
+  )
+}
+
+export function writePlanRunExecutionEvidence(
+  sessionId: string,
+  runId: string,
+  records: readonly ExecutionEvidenceRecord[],
+  agentDir = getPhiAgentDir()
+): void {
+  assertSafeIdentifiers(sessionId, runId)
+  const path = securePlanRunExecutionEvidencePath(sessionId, runId, agentDir, true)
+  writeRecoveryFile(path, records, PLAN_RUN_EXECUTION_EVIDENCE_MAX_BYTES)
+}
+
+export function readPlanRunExecutionEvidence(
+  sessionId: string,
+  runId: string,
+  agentDir = getPhiAgentDir()
+): ExecutionEvidenceRecord[] | null {
+  assertSafeIdentifiers(sessionId, runId)
+  try {
+    const path = securePlanRunExecutionEvidencePath(sessionId, runId, agentDir, false)
+    const raw = readRecoveryFile(path, PLAN_RUN_EXECUTION_EVIDENCE_MAX_BYTES)
+    if (!Array.isArray(raw)) return null
+    return raw.filter((item): item is ExecutionEvidenceRecord =>
+      isValidPersistedExecutionEvidence(item, runId)
+    )
   } catch {
     return null
   }

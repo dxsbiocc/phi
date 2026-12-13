@@ -19,9 +19,16 @@ import {
   listUnfinishedPlanRuns,
   readPlanRun,
   readPlanRunEvidenceFingerprints,
+  readPlanRunExecutionEvidence,
   writePlanRun,
-  writePlanRunEvidenceFingerprints
+  writePlanRunEvidenceFingerprints,
+  writePlanRunExecutionEvidence
 } from '../../main/agent/plan/persistence/plan-run-store'
+import {
+  ExecutionEvidenceStore,
+  type ExecutionEvidenceRecord,
+  type ToolExecutionReceipt
+} from '../../main/agent/engine/phi-extension/lib/execution-evidence'
 import { readMigration } from '../sessions/migration'
 import { kernelSessionMigrationPaths } from '../sessions/paths'
 import type { KernelProtocolCore } from '../protocol'
@@ -60,8 +67,13 @@ export class KernelPlanCoordinator implements KernelPlanRuntime {
       writeEvidenceFingerprints: (sessionId, runId, fingerprints) =>
         writePlanRunEvidenceFingerprints(sessionId, runId, fingerprints, this.agentDir),
       readEvidenceFingerprints: (sessionId, runId) =>
-        readPlanRunEvidenceFingerprints(sessionId, runId, this.agentDir)
+        readPlanRunEvidenceFingerprints(sessionId, runId, this.agentDir),
+      writeExecutionEvidence: (sessionId, runId, records) =>
+        writePlanRunExecutionEvidence(sessionId, runId, records, this.agentDir),
+      readExecutionEvidence: (sessionId, runId) =>
+        readPlanRunExecutionEvidence(sessionId, runId, this.agentDir)
     }
+    const evidenceStore = new ExecutionEvidenceStore()
     this.service = createPlanRunService({
       engine: {
         agentRuns: {
@@ -113,12 +125,25 @@ export class KernelPlanCoordinator implements KernelPlanRuntime {
       logError: (error, metadata) => {
         this.diagnostic(`Plan ${metadata.runId} ${metadata.source} failed: ${String(error)}`)
       },
-      store
+      store,
+      evidenceStore
     })
   }
 
   bind(core: KernelProtocolCore): void {
     this.core = core
+  }
+
+  recordToolReceipt(sessionId: string, receipt: ToolExecutionReceipt): void {
+    this.service.recordToolReceipt?.(receipt, sessionId)
+  }
+
+  findExecutionByWrapperRunId(
+    sessionId: string,
+    planRunId: string,
+    wrapperRunId: string
+  ): ExecutionEvidenceRecord | undefined {
+    return this.service.findExecutionByWrapperRunId?.(sessionId, planRunId, wrapperRunId)
   }
 
   async openSession(sessionId: string): Promise<void> {
@@ -167,6 +192,12 @@ export class KernelPlanCoordinator implements KernelPlanRuntime {
     for (const legacy of listPlanRuns(sourceSessionId, this.agentDir)) {
       if (readPlanRun(sessionId, legacy.id, this.agentDir)) continue
       writePlanRun({ ...structuredClone(legacy), sessionId }, this.agentDir)
+      if (!readPlanRunExecutionEvidence(sessionId, legacy.id, this.agentDir)) {
+        const legacyEvidence = readPlanRunExecutionEvidence(sourceSessionId, legacy.id, this.agentDir)
+        if (legacyEvidence && legacyEvidence.length > 0) {
+          writePlanRunExecutionEvidence(sessionId, legacy.id, legacyEvidence, this.agentDir)
+        }
+      }
     }
   }
 

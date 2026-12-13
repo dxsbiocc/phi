@@ -57,8 +57,10 @@ import { buildSessionAgentDelegationTools, supportsDelegationTool } from './sess
 import {
   buildInspectDatasetTool,
   PersistentProcessEnvGuard,
+  type ExecutionEvidenceRecord,
   type PhiExtensionEnvironmentBinding,
-  type RuntimeEnvironmentIdentity
+  type RuntimeEnvironmentIdentity,
+  type ToolExecutionReceipt
 } from '../phi-extension'
 import type { SessionResourceSnapshot } from './session-resource-input'
 import type { CapabilityActivationController } from './capability-activation'
@@ -89,6 +91,11 @@ export async function createSessionToolRegistry(deps: {
   phiAgents: PhiAgentDefinition[]
   onAgentsChanged?: () => void
   capabilityController?: CapabilityActivationController
+  onPlanStepToolReceipt?: (receipt: ToolExecutionReceipt) => void
+  findExecutionByWrapperRunId?: (
+    planRunId: string,
+    wrapperRunId: string
+  ) => ExecutionEvidenceRecord | undefined
   resolveDefaultEnvIdentity?: (ecosystem: 'python' | 'r') => RuntimeEnvironmentIdentity | undefined
 }): Promise<{
   resources: DefaultResourceLoader | undefined
@@ -286,7 +293,7 @@ export async function createSessionToolRegistry(deps: {
       cwd,
       // What each delegation cost, for judging prompt and tool changes; see agents/usage.ts.
       onUsage: (record) => appendAgentUsageRecord(agentDir, { ...record, sessionId }),
-      createSession: ({ runId, signal, planStep }) =>
+      createSession: ({ runId, signal, planStep, planRunId, stepId }) =>
         createPhiAgentSession(definition, {
           sessionId,
           cwd,
@@ -300,6 +307,14 @@ export async function createSessionToolRegistry(deps: {
           writeLeases: agentRuns.writeLeases,
           ...(signal ? { signal } : {}),
           ...(planStep ? { planStep: true as const } : {}),
+          ...(planRunId ? { planRunId } : {}),
+          ...(stepId ? { stepId } : {}),
+          ...(deps.onPlanStepToolReceipt
+            ? { onPlanStepToolReceipt: deps.onPlanStepToolReceipt }
+            : {}),
+          ...(deps.findExecutionByWrapperRunId
+            ? { findExecutionByWrapperRunId: deps.findExecutionByWrapperRunId }
+            : {}),
           ...(environmentBinding ? { parentEnvironmentBinding: environmentBinding } : {}),
           ...(skillTools ? { skillTools } : {}),
           getSkillTools: () => skillTools,

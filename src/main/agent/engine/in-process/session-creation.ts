@@ -477,6 +477,23 @@ async function createSessionBody(input: {
     agentRuns,
     phiAgents,
     capabilityController,
+    ...(dependencies.kernelServices?.plans?.recordToolReceipt
+      ? {
+          onPlanStepToolReceipt: (receipt) => {
+            dependencies.kernelServices?.plans?.recordToolReceipt?.(sessionId, receipt)
+          }
+        }
+      : {}),
+    ...(dependencies.kernelServices?.plans?.findExecutionByWrapperRunId
+      ? {
+          findExecutionByWrapperRunId: (planRunId, wrapperRunId) =>
+            dependencies.kernelServices?.plans?.findExecutionByWrapperRunId?.(
+              sessionId,
+              planRunId,
+              wrapperRunId
+            )
+        }
+      : {}),
     resolveDefaultEnvIdentity: (ecosystem) => {
       const hostLabel = record.executionHost === 'ssh' ? 'ssh' : 'local'
       const synced = managedShimController?.sync()

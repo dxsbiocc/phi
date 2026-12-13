@@ -45,6 +45,7 @@ import {
 } from './plan-run-timeline-snapshot'
 import { replanPrompt } from './replan-prompt'
 import { createPlanRunEvidenceRecorder } from './plan-run-evidence'
+import { PlanRunExecutionEvidenceBridge } from './plan-run-execution-evidence'
 import { compilePlanProvenanceReport, type PlanProvenanceReportBundle } from './provenance-report'
 import {
   ExecutionEvidenceStore,
@@ -57,8 +58,10 @@ import {
   listUnfinishedPlanRuns,
   readPlanRun,
   readPlanRunEvidenceFingerprints,
+  readPlanRunExecutionEvidence,
   writePlanRun,
-  writePlanRunEvidenceFingerprints
+  writePlanRunEvidenceFingerprints,
+  writePlanRunExecutionEvidence
 } from './persistence/plan-run-store'
 
 export type {
@@ -96,7 +99,9 @@ const defaultStore: PlanRunServiceStore = {
   list: listPlanRuns,
   listUnfinished: listUnfinishedPlanRuns,
   writeEvidenceFingerprints: writePlanRunEvidenceFingerprints,
-  readEvidenceFingerprints: readPlanRunEvidenceFingerprints
+  readEvidenceFingerprints: readPlanRunEvidenceFingerprints,
+  writeExecutionEvidence: writePlanRunExecutionEvidence,
+  readExecutionEvidence: readPlanRunExecutionEvidence
 }
 
 const RUNTIME_UNAVAILABLE_MESSAGE =
@@ -214,17 +219,27 @@ class PlanRunServiceImplementation<
     private readonly deps: PlanRunServiceDependencies<StoredEvent>,
     private readonly store: PlanRunServiceStore,
     private readonly primeTimelineState: (state: PlanRunState) => void,
-    private readonly evidenceStore: ExecutionEvidenceStore
+    private readonly evidenceStore: ExecutionEvidenceStore,
+    private readonly evidenceBridge: PlanRunExecutionEvidenceBridge
   ) {}
 
   recordToolReceipt(
-    receipt: ToolExecutionReceipt
+    receipt: ToolExecutionReceipt,
+    sessionId?: string
   ): { applied: boolean; record: ExecutionEvidenceRecord } {
-    return this.evidenceStore.ingestReceipt(receipt)
+    return this.evidenceBridge.recordToolReceipt(receipt, sessionId)
   }
 
   getEvidenceStore(): ExecutionEvidenceStore {
     return this.evidenceStore
+  }
+
+  findExecutionByWrapperRunId(
+    sessionId: string,
+    planRunId: string,
+    wrapperRunId: string
+  ): ExecutionEvidenceRecord | undefined {
+    return this.evidenceBridge.findByWrapperRunId(sessionId, planRunId, wrapperRunId)
   }
 
   private async requireActive(phiSessionId: string, runId: string): Promise<PlanRunState> {
@@ -787,9 +802,7 @@ class PlanRunServiceImplementation<
     const state = await this.get(phiSessionId, runId)
     if (!state) return null
     const projectRoot = this.deps.resolveProjectRoot?.(phiSessionId) ?? undefined
-    const runEvidence = this.evidenceStore
-      .listExecutions()
-      .filter((rec) => rec.planRunId === runId)
+    const runEvidence = this.evidenceBridge.readProvenanceEvidence(phiSessionId, state)
     return compilePlanProvenanceReport({
       state,
       ...(projectRoot ? { projectRoot } : {}),
@@ -806,6 +819,7 @@ class PlanRunServiceImplementation<
   ): Promise<ScientificAuditPacket | null> {
     const state = await this.get(phiSessionId, runId)
     if (!state) return null
+    this.evidenceBridge.hydrateRun(phiSessionId, runId)
     const projectRoot = this.deps.resolveProjectRoot?.(phiSessionId) ?? undefined
     const fingerprints =
       this.store.readEvidenceFingerprints?.(phiSessionId, runId) ??
@@ -822,6 +836,7 @@ class PlanRunServiceImplementation<
   private async recover(phiSessionId: string): Promise<PlanRunState[]> {
     const recovered: PlanRunState[] = []
     for (const state of this.store.listUnfinished(phiSessionId)) {
+      this.evidenceBridge.hydrateRun(phiSessionId, state.id)
       const existing = this.executor.get(state.id)
       if (existing) recovered.push(existing)
       else {
@@ -862,18 +877,19 @@ export function createPlanRunService<StoredEvent extends Record<string, unknown>
   })
   const hasWorkspaceVerifier = Boolean(deps.resolveProjectRoot || deps.resolveRemoteWorkspace)
   const evidenceStore = deps.evidenceStore ?? new ExecutionEvidenceStore()
+  let executorRef: PlanExecutor | undefined
+  const evidenceBridge = new PlanRunExecutionEvidenceBridge({
+    evidenceStore,
+    store,
+    getActiveRun: (runId) => executorRef?.get(runId),
+    logError: deps.logError
+  })
   const executor = createPlanExecutor({
     runner,
     store,
     events,
-    ...(deps.evidenceStore
-      ? {
-          readStepExecutionEvidence: ({ runId, stepId }) =>
-            evidenceStore
-              .listExecutions()
-              .filter((rec) => rec.planRunId === runId && rec.stepId === stepId)
-        }
-      : {}),
+    readStepExecutionEvidence: ({ runId, stepId }) =>
+      evidenceBridge.readStepEvidence(runId, stepId),
     clock: deps.clock ?? (() => new Date().toISOString()),
     ids: deps.ids ?? randomUUID,
     ...(deps.requiresDurableLaunch ? { requiresDurableLaunch: deps.requiresDurableLaunch } : {}),
@@ -920,5 +936,13 @@ export function createPlanRunService<StoredEvent extends Record<string, unknown>
         }),
     ...(deps.maxConcurrent === undefined ? {} : { maxConcurrent: deps.maxConcurrent })
   })
-  return new PlanRunServiceImplementation(executor, deps, store, events.prime, evidenceStore)
+  executorRef = executor
+  return new PlanRunServiceImplementation(
+    executor,
+    deps,
+    store,
+    events.prime,
+    evidenceStore,
+    evidenceBridge
+  )
 }

@@ -1,7 +1,12 @@
 import { cfgBashAutoBackgroundEnabled } from '@oh-my-pi/pi-coding-agent/exec/settings'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
-import { SessionManager, Settings, type CreateAgentSessionResult } from '@oh-my-pi/pi-coding-agent'
+import {
+  SessionManager,
+  Settings,
+  type CreateAgentSessionResult,
+  type ExtensionFactory
+} from '@oh-my-pi/pi-coding-agent'
 import {
   ManagedEnvShimController,
   createOsSandboxRuntime,
@@ -10,9 +15,12 @@ import {
   deriveSandboxOverrideFromApproval,
   installAtomicWriteToolWrapper,
   installProcessOwnershipToolWrapper,
+  type ExecutionEvidenceRecord,
   type PhiExtensionConfig,
-  type PhiExtensionEnvironmentBinding
+  type PhiExtensionEnvironmentBinding,
+  type ToolExecutionReceipt
 } from '../phi-extension'
+import { createPlanStepReceiptExtension } from './plan-step-receipts'
 import { applyCustomToolConcurrency, toOmpCustomTool } from '../tool-adapter'
 import { adaptOmpSessionEvents } from '../events'
 import { mainSkillEnablementOptions } from '../main-skill-enablement'
@@ -179,6 +187,13 @@ export async function createPhiAgentSession(
     writeLeases?: WriteLeaseStore
     signal?: AbortSignal
     planStep?: true
+    planRunId?: string
+    stepId?: string
+    onPlanStepToolReceipt?: (receipt: ToolExecutionReceipt) => void
+    findExecutionByWrapperRunId?: (
+      planRunId: string,
+      wrapperRunId: string
+    ) => ExecutionEvidenceRecord | undefined
     parentEnvironmentBinding?: PhiExtensionEnvironmentBinding
     skillTools?: ScriptToolDescriptor[]
     getSkillTools?: () => ScriptToolDescriptor[] | undefined
@@ -296,6 +311,21 @@ export async function createPhiAgentSession(
   // applied non-mutatingly at tool execution time via installProcessOwnershipToolWrapper.
   let lastPlanCapabilityBlock: PlanCapabilityBlock | undefined
   let unresolvedLoopBlock: PlanCapabilityBlock | undefined
+  const planStepReceiptExtension: ExtensionFactory | undefined =
+    deps.planStep === true && deps.planRunId && deps.stepId && deps.onPlanStepToolReceipt
+      ? createPlanStepReceiptExtension({
+          planRunId: deps.planRunId,
+          stepId: deps.stepId,
+          ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {}),
+          onReceipt: deps.onPlanStepToolReceipt,
+          resolveScriptToolSkill: (toolName) =>
+            (deps.getSkillTools?.() ?? deps.skillTools)?.find((tool) => tool.name === toolName)
+              ?.skill,
+          ...(deps.findExecutionByWrapperRunId
+            ? { findExecutionByWrapperRunId: deps.findExecutionByWrapperRunId }
+            : {})
+        })
+      : undefined
   const toolCallFactories = [
     ...createSpecialistExtensions(extensionConfig, extensionHost, {
       ...(deps.writeLeases ? { writeLeases: deps.writeLeases } : {}),
@@ -309,6 +339,7 @@ export async function createPhiAgentSession(
           }
         : {})
     }),
+    ...(planStepReceiptExtension ? [planStepReceiptExtension] : []),
     ...(capabilityRegistrar ? [capabilityRegistrar.extension] : [])
   ]
   const skillHost: {

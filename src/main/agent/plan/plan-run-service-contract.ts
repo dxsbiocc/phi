@@ -37,6 +37,15 @@ export interface PlanRunServiceStore {
     sessionId: string,
     runId: string
   ): Record<string, StepEvidenceFingerprint> | null
+  writeExecutionEvidence?(
+    sessionId: string,
+    runId: string,
+    records: readonly ExecutionEvidenceRecord[]
+  ): Awaitable<void>
+  readExecutionEvidence?(
+    sessionId: string,
+    runId: string
+  ): ExecutionEvidenceRecord[] | null
 }
 
 export interface PlanRunServiceDependencies<StoredEvent extends Record<string, unknown>> {
@@ -46,6 +55,8 @@ export interface PlanRunServiceDependencies<StoredEvent extends Record<string, u
         sessionId: string
         agent?: string
         planStep: true
+        planRunId?: string
+        stepId?: string
         task: string
         requestId?: string
       }): Promise<{ runId: string }>
@@ -169,10 +180,17 @@ export interface PlanRunService {
   ): Promise<ScientificAuditPacket | null>
   /** Ingests a live tool execution receipt into the plan service's evidence store (§3.3). */
   recordToolReceipt?(
-    receipt: ToolExecutionReceipt
+    receipt: ToolExecutionReceipt,
+    sessionId?: string
   ): { applied: boolean; record: ExecutionEvidenceRecord }
   /** Exposes the live ExecutionEvidenceStore backing plan step verification and provenance. */
   getEvidenceStore?(): ExecutionEvidenceStore
+  /** Session-scoped lookup for cross-attempt async wrapper correlation. */
+  findExecutionByWrapperRunId?(
+    sessionId: string,
+    planRunId: string,
+    wrapperRunId: string
+  ): ExecutionEvidenceRecord | undefined
 }
 
 export type { TimelineEvent }

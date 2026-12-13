@@ -1,9 +1,19 @@
 import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, it } from 'node:test'
 
 import { createPlanStepsExtension } from '../src/main/agent/engine/phi-extension/extensions/plan-steps'
 import { createExecutionHarnessExtension } from '../src/main/agent/engine/phi-extension/extensions/execution-harness'
 import { ExecutionEvidenceStore } from '../src/main/agent/engine/phi-extension/lib/execution-evidence'
+import { extractToolResultReceipt, unwrapXdevToolArgs } from '../src/main/agent/engine/phi-extension/lib/tool-receipt-extractor'
+import { KernelPlanCoordinator } from '../src/kernel/plans/coordinator'
+import {
+  readPlanRunExecutionEvidence,
+  writePlanRunExecutionEvidence
+} from '../src/main/agent/plan/persistence/plan-run-store'
+import { agentRunCompletions } from '../src/main/agent/plan/execution/agent-run-completions'
 import {
   createProcessOwnershipExtension,
   installProcessOwnershipToolWrapper
@@ -1023,5 +1033,218 @@ describe('Part 2 Host & UI Wiring (§2.2, §2.3, §3.1, §3.3, §3.4, §3.5, §3
     assert.ok(planChinese.methodConstraintScopeInputs('a.tsv').includes('a.tsv'))
     assert.ok(planEnglish.methodConstraintScopeDeliverables('out.pdf').includes('out.pdf'))
     assert.ok(planChinese.methodConstraintScopeDeliverables('out.pdf').includes('out.pdf'))
+  })
+
+  it('Kernel↔Worker child-step receipt bridge threads planRunId/stepId, verifies required routes live, and persists/hydrates across restart', async () => {
+    const tempAgentDir = mkdtempSync(join(tmpdir(), 'phi-kernel-receipt-bridge-'))
+    try {
+      const startedParams: Array<Record<string, unknown>> = []
+      const sessionId = 'sess_bridge_1'
+      const coordinator = new KernelPlanCoordinator(
+        tempAgentDir,
+        async (method, params) => {
+          if (method === 'agentRun.start') {
+            const rec = params as Record<string, unknown>
+            startedParams.push(rec)
+            const childRunId = `child_${startedParams.length}`
+            // Simulate child PlanStep emitting a live ToolExecutionReceipt for the required skill
+            const stepReceipt = extractToolResultReceipt({
+              rawToolName: 'skill_run',
+              rawArgs: { skill: 'qc-check' },
+              effectiveToolName: 'skill_run',
+              effectiveArgs: { skill: 'qc-check' },
+              toolCallId: 'tc-child-1',
+              resultText: 'qc passed',
+              isError: false,
+              planRunId: String(rec.planRunId),
+              stepId: String(rec.stepId),
+              agentRunId: childRunId
+            })
+            assert.ok(stepReceipt)
+            coordinator.recordToolReceipt(sessionId, stepReceipt)
+            queueMicrotask(() => {
+              agentRunCompletions.deliver(sessionId, {
+                id: childRunId,
+                agent: String(rec.agent ?? 'PlanStep'),
+                state: 'done',
+                report: 'QC finished cleanly.',
+                reportStatus: 'completed'
+              })
+            })
+            return { runId: childRunId }
+          }
+          return undefined
+        },
+        () => undefined
+      )
+      await coordinator.openSession(sessionId)
+
+      const started = await coordinator.approved(sessionId, {
+        version: 2,
+        goal: 'Run QC with required skill',
+        steps: [
+          {
+            id: 'step-qc',
+            title: 'Run QC',
+            instructions: 'Run qc-check skill',
+            acceptance: 'QC done',
+            dependsOn: [],
+            route: { capability: { kind: 'skill', id: 'qc-check' }, selection: 'required' }
+          }
+        ]
+      })
+
+      // Wait briefly for the microtask completion + verification to settle
+      for (let i = 0; i < 40; i += 1) {
+        const cur = await coordinator.get(sessionId, started.id)
+        if (cur?.status === 'completed' || cur?.status === 'paused') break
+        await new Promise((r) => setTimeout(r, 10))
+      }
+
+      assert.equal(startedParams.length, 1)
+      assert.equal(startedParams[0]!.planRunId, started.id)
+      assert.equal(startedParams[0]!.stepId, 'step-qc')
+
+      const finalState = await coordinator.get(sessionId, started.id)
+      assert.equal(finalState?.status, 'completed')
+      assert.equal(finalState?.steps['step-qc']?.status, 'done')
+
+      // Persisted on disk and survives restart in a brand-new KernelPlanCoordinator
+      const persisted = readPlanRunExecutionEvidence(sessionId, started.id, tempAgentDir)
+      assert.ok(persisted && persisted.length === 1)
+      assert.equal(persisted[0]!.planRunId, started.id)
+      assert.equal(persisted[0]!.stepId, 'step-qc')
+      assert.equal(persisted[0]!.status, 'succeeded')
+
+      const restarted = new KernelPlanCoordinator(
+        tempAgentDir,
+        async () => undefined,
+        () => undefined
+      )
+      await restarted.openSession(sessionId)
+      const hydrated = await restarted.get(sessionId, started.id)
+      assert.equal(hydrated?.status, 'completed')
+
+      // Cross-session lookup & receipt poisoning must be rejected
+      assert.equal(
+        restarted.findExecutionByWrapperRunId('other_session', started.id, 'any-wr'),
+        undefined
+      )
+      restarted.recordToolReceipt('other_session', {
+        eventId: 'poison-1',
+        executionId: 'poison-exec',
+        seq: 1,
+        kind: 'terminal',
+        timestamp: new Date().toISOString(),
+        planRunId: started.id,
+        stepId: 'step-qc',
+        capability: { kind: 'wrapper', id: 'forbidden-tool' },
+        status: 'succeeded',
+        schemaValid: true
+      })
+      const afterPoison = readPlanRunExecutionEvidence(sessionId, started.id, tempAgentDir)
+      assert.equal(afterPoison?.length, 1)
+
+      // Corrupt persisted element (artifacts: [null]) must be rejected by readPlanRunExecutionEvidence
+      writePlanRunExecutionEvidence(
+        sessionId,
+        'corrupt_run',
+        [
+          {
+            executionId: 'bad-1',
+            planRunId: 'corrupt_run',
+            status: 'succeeded',
+            submitted: true,
+            terminalReceived: true,
+            lastSeq: 1,
+            actualInputs: [],
+            artifacts: [null as never],
+            resultRefs: [],
+            processedEventIds: []
+          }
+        ],
+        tempAgentDir
+      )
+      assert.deepEqual(readPlanRunExecutionEvidence(sessionId, 'corrupt_run', tempAgentDir), [])
+
+      // Unwrap xdev malformed JSON must not leak 'xd://wrapper_run' as input path
+      const unwrappedBad = unwrapXdevToolArgs('write', {
+        path: 'xd://wrapper_run',
+        content: 'not-json'
+      })
+      assert.equal(unwrappedBad.effectiveToolName, 'wrapper_run')
+      assert.equal(unwrappedBad.effectiveArgs, undefined)
+
+      // Cross-attempt wrapper_wait attributes terminal receipt to Attempt 2's agentRunId
+      const crossStore = new ExecutionEvidenceStore()
+      const submitRec = extractToolResultReceipt({
+        rawToolName: 'wrapper_run',
+        rawArgs: { id: 'fastqc' },
+        effectiveToolName: 'wrapper_run',
+        effectiveArgs: { id: 'fastqc' },
+        toolCallId: 'tc-1',
+        resultText: 'started',
+        details: { kind: 'wrapper_run_started', id: 'fastqc', runId: 'wr-cross' },
+        isError: false,
+        planRunId: 'run-x',
+        stepId: 's1',
+        agentRunId: 'child_1'
+      })!
+      crossStore.ingestReceipt(submitRec)
+      const waitRec = extractToolResultReceipt({
+        rawToolName: 'wrapper_wait',
+        rawArgs: { runId: 'wr-cross' },
+        effectiveToolName: 'wrapper_wait',
+        effectiveArgs: { runId: 'wr-cross' },
+        toolCallId: 'tc-2',
+        resultText: 'done',
+        details: { kind: 'wrapper_run_status', runId: 'wr-cross', state: 'completed' },
+        isError: false,
+        planRunId: 'run-x',
+        stepId: 's1',
+        agentRunId: 'child_2',
+        findByWrapperRunId: (id) => crossStore.listExecutions().find((r) => r.wrapperRunId === id)
+      })!
+      crossStore.ingestReceipt(waitRec)
+      assert.equal(crossStore.getExecution('child_1:tc-1')?.agentRunId, 'child_2')
+      assert.equal(crossStore.getExecution('child_1:tc-1')?.status, 'succeeded')
+
+      // Transient wrapper_wait error (isError=true, no terminal detailState) must NOT lock running wrapper as failed
+      const transientStore = new ExecutionEvidenceStore()
+      transientStore.ingestReceipt(
+        extractToolResultReceipt({
+          rawToolName: 'wrapper_run',
+          rawArgs: { id: 'fastqc' },
+          effectiveToolName: 'wrapper_run',
+          effectiveArgs: { id: 'fastqc' },
+          toolCallId: 'tc-t1',
+          resultText: 'started',
+          details: { kind: 'wrapper_run_started', id: 'fastqc', runId: 'wr-trans' },
+          isError: false,
+          planRunId: 'run-t',
+          stepId: 's1',
+          agentRunId: 'child_t1'
+        })!
+      )
+      const transientWait = extractToolResultReceipt({
+        rawToolName: 'wrapper_wait',
+        rawArgs: { runId: 'wr-trans' },
+        effectiveToolName: 'wrapper_wait',
+        effectiveArgs: { runId: 'wr-trans' },
+        toolCallId: 'tc-t2',
+        resultText: 'ssh timeout',
+        details: { runId: 'wr-trans' },
+        isError: true,
+        planRunId: 'run-t',
+        stepId: 's1',
+        agentRunId: 'child_t1',
+        findByWrapperRunId: (id) =>
+          transientStore.listExecutions().find((r) => r.wrapperRunId === id)
+      })
+      assert.equal(transientWait, undefined)
+      assert.equal(transientStore.getExecution('child_t1:tc-t1')?.status, 'submitted_only')
+    } finally {
+      rmSync(tempAgentDir, { recursive: true, force: true })
+    }
   })
 })

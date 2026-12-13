@@ -5,6 +5,10 @@ import type {
 } from '../../../../shared/planRunTypes'
 import type { AgentRunAdmission, AgentRunListener, AgentRunSnapshot } from '../../agents/registry'
 import type { PlanSpecValidationResult } from '../../plan/model/plan-spec'
+import type {
+  ExecutionEvidenceRecord,
+  ToolExecutionReceipt
+} from '../phi-extension/lib/execution-evidence'
 
 /**
  * Electron-free ownership hooks supplied only by the unified kernel adapter.
@@ -38,6 +42,14 @@ export interface KernelPlanRuntime {
     replanRequestId: string,
     spec: PlanSpec
   ): Promise<PlanReplanParallelImpact | null>
+  /** Ingests a live child-step tool execution receipt into the kernel plan service (§3.3). */
+  recordToolReceipt?(sessionId: string, receipt: ToolExecutionReceipt): void
+  /** Looks up an existing execution record by wrapperRunId for cross-attempt async correlation. */
+  findExecutionByWrapperRunId?(
+    sessionId: string,
+    planRunId: string,
+    wrapperRunId: string
+  ): ExecutionEvidenceRecord | undefined
 }
 
 export interface KernelRuntimeServices {
