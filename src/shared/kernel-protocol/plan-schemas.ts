@@ -32,6 +32,16 @@ const MATRIX_VALUE_SEMANTICS = [
 const LITERATURE_VERIFICATION_STATUSES = ['verified', 'unverified_offline'] as const
 const STATISTICAL_UNITS = ['donor', 'sample', 'library', 'cell', 'locus'] as const
 const HYPOTHESIS_ORIGINS = ['initial', 'agent_proposed', 'user_edited', 'user_custom'] as const
+const PLAN_METHOD_INTENT_MODES = ['required', 'preferred', 'forbidden'] as const
+const PLAN_ROUTE_SELECTIONS = ['required', 'preferred'] as const
+const PLAN_CAPABILITY_KINDS = ['wrapper', 'skill', 'mcp', 'inspect', 'script'] as const
+const PLAN_CAPABILITY_SOURCES = [
+  'builtin',
+  'project',
+  'plugin',
+  'official_package',
+  'local_custom'
+] as const
 const PLAN_RUN_STATUSES = ['running', 'paused', 'completed', 'stopped'] as const
 const PLAN_STEP_STATUSES = [
   'pending',
@@ -91,6 +101,69 @@ const planStepInputContractSchema = z
   })
   .strict()
 
+const planCapabilityRefSchema = z
+  .object({
+    kind: z.enum(PLAN_CAPABILITY_KINDS),
+    source: z.enum(PLAN_CAPABILITY_SOURCES).optional(),
+    packageId: nonEmptyStringSchema.max(200).optional(),
+    id: nonEmptyStringSchema.max(200).optional(),
+    versionConstraint: nonEmptyStringSchema.max(120).optional(),
+    server: nonEmptyStringSchema.max(120).optional(),
+    tool: nonEmptyStringSchema.max(200).optional(),
+    entryFingerprint: nonEmptyStringSchema.max(200).optional()
+  })
+  .strict()
+  .superRefine((cap, ctx) => {
+    if ((cap.kind === 'wrapper' || cap.kind === 'skill') && !cap.id) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['id'],
+        message: `${cap.kind} capability ref requires a non-empty id.`
+      })
+    }
+    if (cap.kind === 'mcp' && (!cap.server || !cap.tool)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['server'],
+        message: 'mcp capability ref requires both server and tool.'
+      })
+    }
+  })
+
+const planMethodRefSchema = z
+  .object({
+    kind: z.literal('methodology'),
+    name: nonEmptyStringSchema.max(200),
+    conditions: z.array(nonEmptyStringSchema.max(300)).max(20).optional()
+  })
+  .strict()
+
+const planMethodIntentScopeSchema = z
+  .object({
+    stepIds: z.array(boundedStepIdSchema).max(PLAN_MAX_STEPS).optional(),
+    inputPaths: z.array(nonEmptyStringSchema.max(500)).max(100).optional(),
+    deliverables: z.array(nonEmptyStringSchema.max(500)).max(50).optional()
+  })
+  .strict()
+
+const planMethodIntentSchema = z
+  .object({
+    id: nonEmptyIdSchema,
+    mode: z.enum(PLAN_METHOD_INTENT_MODES),
+    target: z.union([planCapabilityRefSchema, planMethodRefSchema]),
+    scope: planMethodIntentScopeSchema.optional(),
+    source: z.enum(['user', 'approved_plan']),
+    sourceRef: nonEmptyStringSchema.max(200)
+  })
+  .strict()
+
+const planStepRouteSchema = z
+  .object({
+    capability: planCapabilityRefSchema,
+    selection: z.enum(PLAN_ROUTE_SELECTIONS).optional()
+  })
+  .strict()
+
 const planStepFieldsSchema = z
   .object({
     id: boundedStepIdSchema,
@@ -102,7 +175,9 @@ const planStepFieldsSchema = z
     checks: z.array(planStepCheckSchema).optional(),
     inputContracts: z.array(planStepInputContractSchema).max(20).optional(),
     hypothesisIds: z.array(boundedStepIdSchema).max(PLAN_MAX_HYPOTHESES).optional(),
-    agent: nonEmptyStringSchema.optional()
+    agent: nonEmptyStringSchema.optional(),
+    route: planStepRouteSchema.optional(),
+    guidanceSkills: z.array(nonEmptyStringSchema.max(200)).max(20).optional()
   })
   .strict()
 
@@ -187,7 +262,8 @@ const planSpecFieldsSchema = z
     deliverables: z
       .array(z.string().max(MAX_DELIVERABLE_PATH_BYTES).refine(normalizePlanDeliverablePath))
       .max(MAX_DELIVERABLE_CANDIDATES)
-      .optional()
+      .optional(),
+    methodIntents: z.array(planMethodIntentSchema).max(50).optional()
   })
   .strict()
 

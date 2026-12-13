@@ -10,6 +10,10 @@ import {
 import {
   LEGACY_PLAN_SPEC_VERSION,
   LITERATURE_VERIFICATION_STATUSES,
+  PLAN_CAPABILITY_KINDS,
+  PLAN_CAPABILITY_SOURCES,
+  PLAN_METHOD_INTENT_MODES,
+  PLAN_ROUTE_SELECTIONS,
   PLAN_STEP_CAPABILITIES,
   isPlanStepCapabilityCombination,
   isSystemReadOnlyPlanAgent,
@@ -24,11 +28,19 @@ import {
   STATISTICAL_UNITS,
   type LiteratureVerificationStatus,
   type PlanAuditDecision,
+  type PlanCapabilityKind,
+  type PlanCapabilityRef,
+  type PlanCapabilitySource,
   type PlanHypothesis,
   type PlanLiteratureReviewDecision,
+  type PlanMethodIntent,
+  type PlanMethodIntentMode,
+  type PlanMethodRef,
+  type PlanRouteSelection,
   type PlanSpec,
   type PlanStep,
   type PlanStepAccess,
+  type PlanStepRoute,
   type PlanStepVerificationCheck,
   type StatisticalUnit
 } from '../../../../shared/planRunTypes'
@@ -247,6 +259,181 @@ function readChecks(
     .filter((check): check is PlanStepVerificationCheck => check !== null)
 }
 
+function readCapabilityRef(
+  value: unknown,
+  label: string,
+  errors: string[]
+): PlanCapabilityRef | undefined {
+  if (!isRecord(value)) {
+    errors.push(`${label} must be an object.`)
+    return undefined
+  }
+  const kind = value.kind
+  if (typeof kind !== 'string' || !(PLAN_CAPABILITY_KINDS as readonly string[]).includes(kind)) {
+    errors.push(`${label}.kind must be one of ${PLAN_CAPABILITY_KINDS.join(', ')}.`)
+    return undefined
+  }
+  const typedKind = kind as PlanCapabilityKind
+  let source: PlanCapabilitySource | undefined
+  if (value.source !== undefined) {
+    if (
+      typeof value.source !== 'string' ||
+      !(PLAN_CAPABILITY_SOURCES as readonly string[]).includes(value.source)
+    ) {
+      errors.push(`${label}.source must be one of ${PLAN_CAPABILITY_SOURCES.join(', ')}.`)
+    } else {
+      source = value.source as PlanCapabilitySource
+    }
+  }
+  const id = readOptionalString(value.id, `${label}.id`, 200, errors)
+  const packageId = readOptionalString(value.packageId, `${label}.packageId`, 200, errors)
+  const versionConstraint = readOptionalString(
+    value.versionConstraint,
+    `${label}.versionConstraint`,
+    120,
+    errors
+  )
+  const server = readOptionalString(value.server, `${label}.server`, 120, errors)
+  const tool = readOptionalString(value.tool, `${label}.tool`, 200, errors)
+  const entryFingerprint = readOptionalString(
+    value.entryFingerprint,
+    `${label}.entryFingerprint`,
+    200,
+    errors
+  )
+
+  if ((typedKind === 'wrapper' || typedKind === 'skill') && !id) {
+    errors.push(`${label}.id is required for ${typedKind} capability ref.`)
+  }
+  if (typedKind === 'mcp' && (!server || !tool)) {
+    errors.push(`${label} requires both server and tool for mcp capability ref.`)
+  }
+  return {
+    kind: typedKind,
+    ...(source ? { source } : {}),
+    ...(packageId ? { packageId } : {}),
+    ...(id ? { id } : {}),
+    ...(versionConstraint ? { versionConstraint } : {}),
+    ...(server ? { server } : {}),
+    ...(tool ? { tool } : {}),
+    ...(entryFingerprint ? { entryFingerprint } : {})
+  }
+}
+
+function readStepRoute(
+  value: unknown,
+  label: string,
+  errors: string[]
+): PlanStepRoute | undefined {
+  if (value === undefined) return undefined
+  if (!isRecord(value)) {
+    errors.push(`${label}.route must be an object.`)
+    return undefined
+  }
+  const capability = readCapabilityRef(value.capability, `${label}.route.capability`, errors)
+  let selection: PlanRouteSelection | undefined
+  if (value.selection !== undefined) {
+    if (
+      typeof value.selection !== 'string' ||
+      !(PLAN_ROUTE_SELECTIONS as readonly string[]).includes(value.selection)
+    ) {
+      errors.push(
+        `${label}.route.selection must be one of ${PLAN_ROUTE_SELECTIONS.join(', ')} (forbidden belongs in methodIntents).`
+      )
+    } else {
+      selection = value.selection as PlanRouteSelection
+    }
+  }
+  if (!capability) return undefined
+  return {
+    capability,
+    ...(selection ? { selection } : {})
+  }
+}
+
+function readMethodIntents(
+  value: unknown,
+  errors: string[]
+): PlanMethodIntent[] | undefined {
+  if (value === undefined) return undefined
+  if (!Array.isArray(value)) {
+    errors.push('methodIntents must be an array.')
+    return undefined
+  }
+  const result: PlanMethodIntent[] = []
+  value.forEach((raw, idx) => {
+    const label = `methodIntents[${idx}]`
+    if (!isRecord(raw)) {
+      errors.push(`${label} must be an object.`)
+      return
+    }
+    const id = readRequiredString(raw.id, `${label}.id`, 200, errors)
+    const mode = raw.mode
+    if (
+      typeof mode !== 'string' ||
+      !(PLAN_METHOD_INTENT_MODES as readonly string[]).includes(mode)
+    ) {
+      errors.push(`${label}.mode must be one of ${PLAN_METHOD_INTENT_MODES.join(', ')}.`)
+      return
+    }
+    const source = raw.source
+    if (source !== 'user' && source !== 'approved_plan') {
+      errors.push(`${label}.source must be "user" or "approved_plan".`)
+      return
+    }
+    const sourceRef = readRequiredString(raw.sourceRef, `${label}.sourceRef`, 200, errors)
+    if (!isRecord(raw.target)) {
+      errors.push(`${label}.target must be an object.`)
+      return
+    }
+    let target: PlanCapabilityRef | PlanMethodRef | undefined
+    if (raw.target.kind === 'methodology') {
+      const name = readRequiredString(raw.target.name, `${label}.target.name`, 200, errors)
+      const conditions =
+        raw.target.conditions === undefined
+          ? undefined
+          : readStringArray(raw.target.conditions, `${label}.target.conditions`, errors)
+      target = { kind: 'methodology', name, ...(conditions?.length ? { conditions } : {}) }
+    } else {
+      target = readCapabilityRef(raw.target, `${label}.target`, errors)
+    }
+    if (!target) return
+    let scope: PlanMethodIntent['scope']
+    if (raw.scope !== undefined) {
+      if (!isRecord(raw.scope)) {
+        errors.push(`${label}.scope must be an object.`)
+      } else {
+        const stepIds =
+          raw.scope.stepIds === undefined
+            ? undefined
+            : readStringArray(raw.scope.stepIds, `${label}.scope.stepIds`, errors)
+        const inputPaths =
+          raw.scope.inputPaths === undefined
+            ? undefined
+            : readStringArray(raw.scope.inputPaths, `${label}.scope.inputPaths`, errors)
+        const deliverables =
+          raw.scope.deliverables === undefined
+            ? undefined
+            : readStringArray(raw.scope.deliverables, `${label}.scope.deliverables`, errors)
+        scope = {
+          ...(stepIds?.length ? { stepIds } : {}),
+          ...(inputPaths?.length ? { inputPaths } : {}),
+          ...(deliverables?.length ? { deliverables } : {})
+        }
+      }
+    }
+    result.push({
+      id,
+      mode: mode as PlanMethodIntentMode,
+      target,
+      ...(scope && Object.keys(scope).length > 0 ? { scope } : {}),
+      source,
+      sourceRef
+    })
+  })
+  return result
+}
+
 function readStepOptionalFields(
   value: Record<string, unknown>,
   label: string,
@@ -264,12 +451,19 @@ function readStepOptionalFields(
       ? undefined
       : readStringArray(value.hypothesisIds, `${label}.hypothesisIds`, errors)
   const agent = readOptionalString(value.agent, `${label}.agent`, undefined, errors)
+  const route = readStepRoute(value.route, label, errors)
+  const guidanceSkills =
+    value.guidanceSkills === undefined
+      ? undefined
+      : readStringArray(value.guidanceSkills, `${label}.guidanceSkills`, errors)
   return {
     ...(writes ? { writes } : {}),
     ...(checks?.length ? { checks } : {}),
     ...(inputContracts?.length ? { inputContracts } : {}),
     ...(hypothesisIds?.length ? { hypothesisIds } : {}),
-    ...(agent ? { agent } : {})
+    ...(agent ? { agent } : {}),
+    ...(route ? { route } : {}),
+    ...(guidanceSkills?.length ? { guidanceSkills } : {})
   }
 }
 
@@ -624,6 +818,7 @@ function parsePlanSpec(
   const literatureReview = readLiteratureReview(value.literatureReview, errors)
   const hypotheses = readHypotheses(value.hypotheses, errors)
   const auditDecision = readAuditDecision(value.auditDecision, errors)
+  const methodIntents = readMethodIntents(value.methodIntents, errors)
   const roundFields = readPlanSpecRoundFields(value, errors)
   validateStepReferences(steps, errors, auditDecision?.afterStepIds)
   validateStepHypothesisReferences(steps, hypotheses, errors)
@@ -643,6 +838,7 @@ function parsePlanSpec(
       ...(hypotheses ? { hypotheses } : {}),
       ...(auditDecision ? { auditDecision } : {}),
       ...(deliverables !== undefined ? { deliverables } : {}),
+      ...(methodIntents?.length ? { methodIntents } : {}),
       steps
     }
   }

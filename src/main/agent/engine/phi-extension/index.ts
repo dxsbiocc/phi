@@ -323,6 +323,19 @@ export {
   type ToolExecutionReceipt
 } from './lib/execution-evidence'
 export {
+  METHOD_CONSTRAINTS_PROTOCOL_CAPABILITY,
+  capabilityRefsMatch,
+  evaluateMethodFallbackEligibility,
+  negotiateMethodConstraintProtocol,
+  reviewPlanAgainstMethodIntents,
+  verifyMethodConstraintsForCompletion,
+  type AuthorizedConstraintChange,
+  type CompletionConstraintCheckInput,
+  type CompletionConstraintCheckResult,
+  type ConstraintConflictRecord,
+  type PlanConstraintReviewResult
+} from './lib/method-constraints'
+export {
   assessToolCallRisk,
   classifyPathTrustZone,
   decideToolPolicyWithRealPath,
