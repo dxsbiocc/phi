@@ -11,21 +11,22 @@ import type { KernelPlanRuntime } from '../../main/agent/engine/in-process/kerne
 import type { AgentRunCompletion } from '../../main/agent/plan/execution/agent-run-completions'
 import {
   createPlanRunService,
-  type PlanRunService,
-  type PlanRunServiceStore
+  type PlanRunService
 } from '../../main/agent/plan/plan-run-service'
 import {
+  createDefaultPlanRunStore,
   listPlanRuns,
-  listUnfinishedPlanRuns,
   readPlanRun,
-  readPlanRunEvidenceFingerprints,
+  readPlanRunAuthorizedConstraintChanges,
   readPlanRunExecutionEvidence,
   readPlanRunRecoveryBudgets,
   writePlanRun,
-  writePlanRunEvidenceFingerprints,
+  writePlanRunAuthorizedConstraintChanges,
   writePlanRunExecutionEvidence,
   writePlanRunRecoveryBudgets
 } from '../../main/agent/plan/persistence/plan-run-store'
+import type { AuthorizedConstraintChange } from '../../main/agent/engine/phi-extension/lib/method-constraints'
+import type { WrapperReconcileStatus } from '../../main/agent/plan/plan-run-execution-evidence'
 import {
   ExecutionEvidenceStore,
   type ExecutionEvidenceRecord,
@@ -59,26 +60,13 @@ export class KernelPlanCoordinator implements KernelPlanRuntime {
       sessionId: string,
       requestId: string,
       runId: string
-    ) => AgentRunCompletion | undefined = () => undefined
+    ) => AgentRunCompletion | undefined = () => undefined,
+    private readonly queryWrapperJobStatus?: (
+      sessionId: string,
+      wrapperRunId: string
+    ) => Promise<WrapperReconcileStatus | undefined>
   ) {
-    const store: PlanRunServiceStore = {
-      write: (state) => writePlanRun(state, this.agentDir),
-      read: (sessionId, runId) => readPlanRun(sessionId, runId, this.agentDir),
-      list: (sessionId) => listPlanRuns(sessionId, this.agentDir),
-      listUnfinished: (sessionId) => listUnfinishedPlanRuns(sessionId, this.agentDir),
-      writeEvidenceFingerprints: (sessionId, runId, fingerprints) =>
-        writePlanRunEvidenceFingerprints(sessionId, runId, fingerprints, this.agentDir),
-      readEvidenceFingerprints: (sessionId, runId) =>
-        readPlanRunEvidenceFingerprints(sessionId, runId, this.agentDir),
-      writeExecutionEvidence: (sessionId, runId, records) =>
-        writePlanRunExecutionEvidence(sessionId, runId, records, this.agentDir),
-      readExecutionEvidence: (sessionId, runId) =>
-        readPlanRunExecutionEvidence(sessionId, runId, this.agentDir),
-      writeRecoveryBudgets: (sessionId, runId, snapshot) =>
-        writePlanRunRecoveryBudgets(sessionId, runId, snapshot, this.agentDir),
-      readRecoveryBudgets: (sessionId, runId) =>
-        readPlanRunRecoveryBudgets(sessionId, runId, this.agentDir)
-    }
+    const store = createDefaultPlanRunStore(this.agentDir)
     const evidenceStore = new ExecutionEvidenceStore()
     this.service = createPlanRunService({
       engine: {
@@ -161,10 +149,36 @@ export class KernelPlanCoordinator implements KernelPlanRuntime {
     return this.service.reconcilePendingWrappers?.(sessionId, planRunId, lookup) ?? Promise.resolve(0)
   }
 
+  recordAuthorizedConstraintChange(
+    sessionId: string,
+    planRunId: string,
+    change: AuthorizedConstraintChange
+  ): void {
+    this.service.recordAuthorizedConstraintChange?.(sessionId, planRunId, change)
+  }
+
+  readAuthorizedConstraintChanges(
+    sessionId: string,
+    planRunId: string
+  ): readonly AuthorizedConstraintChange[] {
+    return this.service.readAuthorizedConstraintChanges?.(sessionId, planRunId) ?? []
+  }
+
   async openSession(sessionId: string): Promise<void> {
     await this.importAdoptedRuns(sessionId)
     this.loaded.add(sessionId)
     await this.service.recoverSession(sessionId)
+    if (this.queryWrapperJobStatus) {
+      const runs = await this.service.list(sessionId).catch(() => [])
+      for (const run of runs) {
+        if (run.status !== 'running' && run.status !== 'paused') continue
+        await this.reconcilePendingWrappers(sessionId, run.id, (wrapperRunId) =>
+          this.queryWrapperJobStatus!(sessionId, wrapperRunId)
+        ).catch((error) => {
+          this.diagnostic(`Plan ${run.id} wrapper reconcile failed: ${String(error)}`)
+        })
+      }
+    }
     // Agent-run receipts open first and settle every request the previous kernel left
     // open, so an unknown plan launch whose request is settled cannot still be running.
     await this.service.releaseSettledLaunches(
@@ -212,6 +226,22 @@ export class KernelPlanCoordinator implements KernelPlanRuntime {
         const legacyEvidence = readPlanRunExecutionEvidence(sourceSessionId, legacy.id, this.agentDir)
         if (legacyEvidence && legacyEvidence.length > 0) {
           writePlanRunExecutionEvidence(sessionId, legacy.id, legacyEvidence, this.agentDir)
+        }
+      }
+      if (!readPlanRunRecoveryBudgets(sessionId, legacy.id, this.agentDir)) {
+        const legacyBudgets = readPlanRunRecoveryBudgets(sourceSessionId, legacy.id, this.agentDir)
+        if (legacyBudgets) {
+          writePlanRunRecoveryBudgets(sessionId, legacy.id, legacyBudgets, this.agentDir)
+        }
+      }
+      if (!readPlanRunAuthorizedConstraintChanges(sessionId, legacy.id, this.agentDir)) {
+        const legacyChanges = readPlanRunAuthorizedConstraintChanges(
+          sourceSessionId,
+          legacy.id,
+          this.agentDir
+        )
+        if (legacyChanges && legacyChanges.length > 0) {
+          writePlanRunAuthorizedConstraintChanges(sessionId, legacy.id, legacyChanges, this.agentDir)
         }
       }
     }

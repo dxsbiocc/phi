@@ -663,7 +663,12 @@ async function reviewStructuredPlan(
         {
           runtimeSessionId,
           title: reviewTitle(spec.goal),
-          planContent: planReviewContent(spec),
+          planContent: planReviewContent(
+            spec,
+            impact?.previousMethodIntents
+              ? { previousMethodIntents: impact.previousMethodIntents }
+              : undefined
+          ),
           planFilePath: 'local://PLAN.md',
           steps: spec,
           ...(replanRequestId ? { replanRequestId } : {}),

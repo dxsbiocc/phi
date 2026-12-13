@@ -13,6 +13,7 @@ import {
   resolvePlanStepCapabilities,
   LEGACY_PLAN_SPEC_VERSION,
   PLAN_SPEC_VERSION,
+  type PlanMethodIntent,
   type PlanSpec,
   type PlanStep,
   type PlanStepCapability
@@ -51,9 +52,23 @@ function readRecordList<T>(value: unknown): T[] | undefined {
   return filtered.length > 0 ? filtered : undefined
 }
 
+function readMethodIntents(value: unknown): PlanMethodIntent[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  return value.filter(
+    (item): item is PlanMethodIntent =>
+      isRecord(item) &&
+      typeof item.id === 'string' &&
+      (item.mode === 'required' || item.mode === 'preferred' || item.mode === 'forbidden') &&
+      isRecord(item.target) &&
+      typeof item.target.kind === 'string' &&
+      typeof item.target.id === 'string'
+  )
+}
+
 function optionalStepArrays(value: Record<string, unknown>): Partial<PlanStep> {
   const writes = readStringList(value.writes)
   const hypothesisIds = readStringList(value.hypothesisIds)
+  const guidanceSkills = readStringList(value.guidanceSkills)
   const checks = readRecordList<NonNullable<PlanStep['checks']>[number]>(value.checks)
   const inputContracts = readRecordList<NonNullable<PlanStep['inputContracts']>[number]>(
     value.inputContracts
@@ -63,6 +78,8 @@ function optionalStepArrays(value: Record<string, unknown>): Partial<PlanStep> {
   if (checks) extra.checks = checks
   if (inputContracts) extra.inputContracts = inputContracts
   if (hypothesisIds?.length) extra.hypothesisIds = hypothesisIds
+  if (guidanceSkills?.length) extra.guidanceSkills = guidanceSkills
+  if (isRecord(value.route)) extra.route = value.route as unknown as PlanStep['route']
   if (typeof value.agent === 'string') extra.agent = value.agent
   return extra
 }
@@ -122,6 +139,7 @@ function planSpecFromUnknown(value: unknown): PlanSpec | undefined {
   const hypotheses = Array.isArray(value.hypotheses)
     ? (value.hypotheses.filter(isRecord) as unknown as PlanSpec['hypotheses'])
     : undefined
+  const methodIntents = readMethodIntents(value.methodIntents)
   return {
     version,
     goal: value.goal,
@@ -129,6 +147,7 @@ function planSpecFromUnknown(value: unknown): PlanSpec | undefined {
     ...(deliverables !== undefined ? { deliverables } : {}),
     ...(literatureReview ? { literatureReview } : {}),
     ...(hypotheses?.length ? { hypotheses } : {}),
+    ...(methodIntents?.length ? { methodIntents } : {}),
     steps: steps.filter((step) => step !== null)
   }
 }
@@ -158,6 +177,7 @@ export function planReviewItemFromEvent(event: {
   content?: unknown
   planFilePath?: unknown
   steps?: unknown
+  previousMethodIntents?: unknown
 }): PlanReviewItem | null {
   if (
     event.type !== 'plan_review_submitted' ||
@@ -168,6 +188,7 @@ export function planReviewItemFromEvent(event: {
   )
     return null
   const steps = planSpecFromUnknown(event.steps)
+  const previousMethodIntents = readMethodIntents(event.previousMethodIntents)
   return {
     id: event.eventId ?? `plan-review-${event.reviewId}`,
     role: 'plan_review',
@@ -178,6 +199,7 @@ export function planReviewItemFromEvent(event: {
     content: event.content,
     planFilePath: event.planFilePath,
     ...(steps ? { steps } : {}),
+    ...(previousMethodIntents !== undefined ? { previousMethodIntents } : {}),
     status: 'pending'
   }
 }

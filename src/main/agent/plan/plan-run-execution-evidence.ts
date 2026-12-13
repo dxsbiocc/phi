@@ -14,7 +14,10 @@ import {
   type PartialRedoNode,
   type ToolExecutionReceipt
 } from '../engine/phi-extension/lib/execution-evidence'
-import { capabilityRefsMatch } from '../engine/phi-extension/lib/method-constraints'
+import {
+  capabilityRefsMatch,
+  type AuthorizedConstraintChange
+} from '../engine/phi-extension/lib/method-constraints'
 import type { PlanRunServiceStore } from './plan-run-service-contract'
 
 export interface PlanRunEvidenceBridgeDeps {
@@ -70,9 +73,102 @@ function classifyStepRetryFailure(error: string): FailureCategory {
   return 'unknown'
 }
 
+export interface WrapperReconcileStatus {
+  readonly state:
+    | 'running'
+    | 'queued'
+    | 'pending'
+    | 'completed'
+    | 'succeeded'
+    | 'failed'
+    | 'cancelled'
+    | 'lost'
+  readonly producedArtifacts?: readonly ArtifactEvidenceRecord[]
+  readonly error?: string
+}
+
+/** Maps a host `wrapperJob.status` payload into a `WrapperReconcileStatus`. */
+export function normalizeWrapperJobStatusForReconcile(
+  raw: unknown
+): WrapperReconcileStatus | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const rec = raw as Record<string, unknown>
+  const rawState = typeof rec.state === 'string' ? rec.state : ''
+  let state: WrapperReconcileStatus['state']
+  switch (rawState) {
+    case 'completed':
+    case 'succeeded':
+    case 'failed':
+    case 'cancelled':
+    case 'lost':
+    case 'running':
+    case 'queued':
+    case 'pending':
+      state = rawState
+      break
+    case 'created':
+    case 'validating':
+    case 'provisioning':
+    case 'collecting':
+    case 'cancelling':
+      state = 'running'
+      break
+    default:
+      return undefined
+  }
+  const runId = typeof rec.runId === 'string' && rec.runId.trim() ? rec.runId.trim() : 'wrapper'
+  const remoteHost =
+    rec.remote &&
+    typeof rec.remote === 'object' &&
+    typeof (rec.remote as Record<string, unknown>).host === 'string'
+      ? String((rec.remote as Record<string, unknown>).host).trim()
+      : undefined
+  const producedArtifacts: ArtifactEvidenceRecord[] = []
+  if (Array.isArray(rec.outputs)) {
+    for (const item of rec.outputs) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+      const out = item as Record<string, unknown>
+      if (out.exists === false) continue
+      if (typeof out.path !== 'string' || !out.path.trim()) continue
+      const trimmedPath = out.path.trim()
+      producedArtifacts.push({
+        artifactId:
+          typeof out.id === 'string' && out.id.trim()
+            ? `${runId}:${out.id.trim()}`
+            : `${runId}:${trimmedPath}`,
+        producedByExecutionId: runId,
+        host:
+          out.location === 'remote'
+            ? (typeof out.connectionId === 'string' && out.connectionId.trim()) ||
+              remoteHost ||
+              'remote'
+            : 'local',
+        path: trimmedPath,
+        contentDigest: '',
+        role: out.primary === true ? 'primary' : 'derived',
+        verified: true
+      })
+    }
+  }
+  const error =
+    state === 'failed' || state === 'cancelled' || state === 'lost'
+      ? typeof rec.error === 'string' && rec.error.trim()
+        ? rec.error.trim()
+        : typeof rec.logTail === 'string' && rec.logTail.trim()
+          ? rec.logTail.trim().slice(-400)
+          : `Wrapper job ended with state "${state}"`
+      : undefined
+  return {
+    state,
+    ...(producedArtifacts.length > 0 ? { producedArtifacts } : {}),
+    ...(error ? { error } : {})
+  }
+}
+
 export class PlanRunExecutionEvidenceBridge {
   private readonly hydratedRuns = new Set<string>()
   private readonly recoveryBudgets = new Map<string, SubtaskRecoveryBudget>()
+  private readonly authorizedConstraintChanges = new Map<string, AuthorizedConstraintChange[]>()
   private recoveryEventSeq = 0
 
   constructor(private readonly deps: PlanRunEvidenceBridgeDeps) {}
@@ -118,7 +214,52 @@ export class PlanRunExecutionEvidenceBridge {
       const runId = key.slice(prefix.length)
       this.hydratedRuns.delete(key)
       this.recoveryBudgets.delete(runId)
+      this.authorizedConstraintChanges.delete(key)
       this.deps.evidenceStore.evictPlanRun(runId)
+    }
+    for (const key of [...this.authorizedConstraintChanges.keys()]) {
+      if (key.startsWith(prefix)) this.authorizedConstraintChanges.delete(key)
+    }
+  }
+
+  readAuthorizedConstraintChanges(
+    sessionId: string,
+    runId: string
+  ): readonly AuthorizedConstraintChange[] {
+    const key = `${sessionId}\0${runId}`
+    let cached = this.authorizedConstraintChanges.get(key)
+    if (!cached) {
+      cached = this.deps.store.readAuthorizedConstraintChanges?.(sessionId, runId) ?? []
+      this.authorizedConstraintChanges.set(key, [...cached])
+    }
+    return cached
+  }
+
+  recordAuthorizedConstraintChange(
+    sessionId: string,
+    runId: string,
+    change: AuthorizedConstraintChange
+  ): void {
+    const key = `${sessionId}\0${runId}`
+    const current = [...this.readAuthorizedConstraintChanges(sessionId, runId)]
+    const idx = current.findIndex((item) => item.originalIntentId === change.originalIntentId)
+    if (idx >= 0) current[idx] = change
+    else current.push(change)
+    this.authorizedConstraintChanges.set(key, current)
+    if (!this.deps.store.writeAuthorizedConstraintChanges) return
+    try {
+      const maybePromise = this.deps.store.writeAuthorizedConstraintChanges(
+        sessionId,
+        runId,
+        current
+      )
+      if (maybePromise && typeof (maybePromise as PromiseLike<void>).then === 'function') {
+        void (maybePromise as PromiseLike<void>).then(undefined, (err) =>
+          this.deps.logError(err, { runId, source: 'writeAuthorizedConstraintChanges' })
+        )
+      }
+    } catch (err) {
+      this.deps.logError(err, { runId, source: 'writeAuthorizedConstraintChanges' })
     }
   }
 

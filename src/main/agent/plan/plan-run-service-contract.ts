@@ -11,6 +11,7 @@ import type {
   SubtaskRecoveryBudgetSnapshot,
   ToolExecutionReceipt
 } from '../engine/phi-extension/lib/execution-evidence'
+import type { AuthorizedConstraintChange } from '../engine/phi-extension/lib/method-constraints'
 import type { PlanStalenessReport, StepEvidenceFingerprint } from '../scientific-context/staleness'
 import type { ScientificAuditPacket } from '../../../shared/scientificAuditTypes'
 import type {
@@ -56,6 +57,15 @@ export interface PlanRunServiceStore {
     sessionId: string,
     runId: string
   ): SubtaskRecoveryBudgetSnapshot | null
+  writeAuthorizedConstraintChanges?(
+    sessionId: string,
+    runId: string,
+    changes: readonly AuthorizedConstraintChange[]
+  ): Awaitable<void>
+  readAuthorizedConstraintChanges?(
+    sessionId: string,
+    runId: string
+  ): AuthorizedConstraintChange[] | null
 }
 
 export interface PlanRunServiceDependencies<StoredEvent extends Record<string, unknown>> {
@@ -235,6 +245,17 @@ export interface PlanRunService {
       | undefined
     >
   ): Promise<number>
+  /** Record a user-authorized constraint change for a run and persist it (§3.5). */
+  recordAuthorizedConstraintChange?(
+    sessionId: string,
+    planRunId: string,
+    change: AuthorizedConstraintChange
+  ): void
+  /** Read persisted user-authorized constraint changes for a run (§3.5). */
+  readAuthorizedConstraintChanges?(
+    sessionId: string,
+    planRunId: string
+  ): readonly AuthorizedConstraintChange[]
   /** Evict in-memory execution evidence and recovery budget state for a closed session. */
   evictSession?(sessionId: string): void
 }

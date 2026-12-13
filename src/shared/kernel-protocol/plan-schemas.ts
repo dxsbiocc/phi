@@ -146,7 +146,7 @@ const planMethodIntentScopeSchema = z
   })
   .strict()
 
-const planMethodIntentSchema = z
+export const planMethodIntentSchema = z
   .object({
     id: nonEmptyIdSchema,
     mode: z.enum(PLAN_METHOD_INTENT_MODES),
@@ -293,7 +293,8 @@ export const planReplanParallelImpactSchema = z
     affectedRunningSteps: z.array(planReplanParallelStepRefSchema).max(PLAN_MAX_STEPS),
     preservedRunningSteps: z.array(planReplanParallelStepRefSchema).max(PLAN_MAX_STEPS),
     lockedStepIds: z.array(boundedStepIdSchema).max(PLAN_MAX_STEPS).optional(),
-    incompleteAuditStepIds: z.array(boundedStepIdSchema).max(PLAN_MAX_STEPS).optional()
+    incompleteAuditStepIds: z.array(boundedStepIdSchema).max(PLAN_MAX_STEPS).optional(),
+    previousMethodIntents: z.array(planMethodIntentSchema).max(50).optional()
   })
   .strict()
 

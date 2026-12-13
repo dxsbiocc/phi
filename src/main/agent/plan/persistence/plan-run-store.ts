@@ -7,6 +7,8 @@ import type {
   ExecutionEvidenceRecord,
   SubtaskRecoveryBudgetSnapshot
 } from '../../engine/phi-extension/lib/execution-evidence'
+import type { AuthorizedConstraintChange } from '../../engine/phi-extension/lib/method-constraints'
+import type { PlanRunServiceStore } from '../plan-run-service-contract'
 import { getPhiAgentDir } from '../../runtime-paths'
 import {
   readRecoveryFile,
@@ -315,6 +317,87 @@ export function listPlanRuns(sessionId: string, agentDir = getPhiAgentDir()): Pl
       .filter((state): state is PlanRunState => state !== null)
   } catch {
     return []
+  }
+}
+
+const PLAN_RUN_CONSTRAINT_CHANGES_DIRECTORY = 'plan-run-constraint-changes'
+const PLAN_RUN_CONSTRAINT_CHANGES_MAX_BYTES = 128 * 1024
+
+function securePlanRunConstraintChangesPath(
+  sessionId: string,
+  runId: string,
+  agentDir: string,
+  create: boolean
+): string {
+  return recoveryFile(
+    agentDir,
+    ['sessions', sessionId, PLAN_RUN_CONSTRAINT_CHANGES_DIRECTORY, `${runId}.json`],
+    create
+  )
+}
+
+function isValidAuthorizedConstraintChange(value: unknown): value is AuthorizedConstraintChange {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const rec = value as Record<string, unknown>
+  return (
+    typeof rec.originalIntentId === 'string' &&
+    rec.originalIntentId.trim().length > 0 &&
+    typeof rec.approvedReplacementSummary === 'string' &&
+    rec.approvedReplacementSummary.trim().length > 0 &&
+    typeof rec.approvedByUserRef === 'string' &&
+    rec.approvedByUserRef.trim().length > 0
+  )
+}
+
+export function writePlanRunAuthorizedConstraintChanges(
+  sessionId: string,
+  runId: string,
+  changes: readonly AuthorizedConstraintChange[],
+  agentDir = getPhiAgentDir()
+): void {
+  assertSafeIdentifiers(sessionId, runId)
+  const path = securePlanRunConstraintChangesPath(sessionId, runId, agentDir, true)
+  writeRecoveryFile(path, changes, PLAN_RUN_CONSTRAINT_CHANGES_MAX_BYTES)
+}
+
+export function readPlanRunAuthorizedConstraintChanges(
+  sessionId: string,
+  runId: string,
+  agentDir = getPhiAgentDir()
+): AuthorizedConstraintChange[] | null {
+  assertSafeIdentifiers(sessionId, runId)
+  try {
+    const path = securePlanRunConstraintChangesPath(sessionId, runId, agentDir, false)
+    const raw = readRecoveryFile(path, PLAN_RUN_CONSTRAINT_CHANGES_MAX_BYTES)
+    if (!Array.isArray(raw)) return null
+    return raw.filter(isValidAuthorizedConstraintChange)
+  } catch {
+    return null
+  }
+}
+
+export function createDefaultPlanRunStore(agentDir?: string): PlanRunServiceStore {
+  return {
+    write: (state) => writePlanRun(state, agentDir),
+    read: (sessionId, runId) => readPlanRun(sessionId, runId, agentDir),
+    list: (sessionId) => listPlanRuns(sessionId, agentDir),
+    listUnfinished: (sessionId) => listUnfinishedPlanRuns(sessionId, agentDir),
+    writeEvidenceFingerprints: (sessionId, runId, fingerprints) =>
+      writePlanRunEvidenceFingerprints(sessionId, runId, fingerprints, agentDir),
+    readEvidenceFingerprints: (sessionId, runId) =>
+      readPlanRunEvidenceFingerprints(sessionId, runId, agentDir),
+    writeExecutionEvidence: (sessionId, runId, records) =>
+      writePlanRunExecutionEvidence(sessionId, runId, records, agentDir),
+    readExecutionEvidence: (sessionId, runId) =>
+      readPlanRunExecutionEvidence(sessionId, runId, agentDir),
+    writeRecoveryBudgets: (sessionId, runId, snapshot) =>
+      writePlanRunRecoveryBudgets(sessionId, runId, snapshot, agentDir),
+    readRecoveryBudgets: (sessionId, runId) =>
+      readPlanRunRecoveryBudgets(sessionId, runId, agentDir),
+    writeAuthorizedConstraintChanges: (sessionId, runId, changes) =>
+      writePlanRunAuthorizedConstraintChanges(sessionId, runId, changes, agentDir),
+    readAuthorizedConstraintChanges: (sessionId, runId) =>
+      readPlanRunAuthorizedConstraintChanges(sessionId, runId, agentDir)
   }
 }
 

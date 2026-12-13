@@ -54,18 +54,8 @@ import {
   type ToolExecutionReceipt
 } from '../engine/phi-extension/lib/execution-evidence'
 import { compileScientificAuditPacket } from '../verification/scientific-audit-packet'
-import {
-  listPlanRuns,
-  listUnfinishedPlanRuns,
-  readPlanRun,
-  readPlanRunEvidenceFingerprints,
-  readPlanRunExecutionEvidence,
-  readPlanRunRecoveryBudgets,
-  writePlanRun,
-  writePlanRunEvidenceFingerprints,
-  writePlanRunExecutionEvidence,
-  writePlanRunRecoveryBudgets
-} from './persistence/plan-run-store'
+import { createDefaultPlanRunStore } from './persistence/plan-run-store'
+import type { AuthorizedConstraintChange } from '../engine/phi-extension/lib/method-constraints'
 
 export type {
   ApprovedPlanStartGuard,
@@ -96,18 +86,7 @@ function canReplanState(state: PlanRunState): boolean {
   )
 }
 
-const defaultStore: PlanRunServiceStore = {
-  write: writePlanRun,
-  read: readPlanRun,
-  list: listPlanRuns,
-  listUnfinished: listUnfinishedPlanRuns,
-  writeEvidenceFingerprints: writePlanRunEvidenceFingerprints,
-  readEvidenceFingerprints: readPlanRunEvidenceFingerprints,
-  writeExecutionEvidence: writePlanRunExecutionEvidence,
-  readExecutionEvidence: readPlanRunExecutionEvidence,
-  writeRecoveryBudgets: writePlanRunRecoveryBudgets,
-  readRecoveryBudgets: readPlanRunRecoveryBudgets
-}
+const defaultStore: PlanRunServiceStore = createDefaultPlanRunStore()
 
 const RUNTIME_UNAVAILABLE_MESSAGE =
   'The conversation runtime is not running; open the conversation to continue the plan.'
@@ -259,6 +238,21 @@ class PlanRunServiceImplementation<
     queryStatus: Parameters<PlanRunExecutionEvidenceBridge['reconcilePendingWrappers']>[2]
   ): Promise<number> {
     return this.evidenceBridge.reconcilePendingWrappers(sessionId, planRunId, queryStatus)
+  }
+
+  recordAuthorizedConstraintChange(
+    sessionId: string,
+    planRunId: string,
+    change: AuthorizedConstraintChange
+  ): void {
+    this.evidenceBridge.recordAuthorizedConstraintChange(sessionId, planRunId, change)
+  }
+
+  readAuthorizedConstraintChanges(
+    sessionId: string,
+    planRunId: string
+  ): readonly AuthorizedConstraintChange[] {
+    return this.evidenceBridge.readAuthorizedConstraintChanges(sessionId, planRunId)
   }
 
   private async requireActive(phiSessionId: string, runId: string): Promise<PlanRunState> {
@@ -637,7 +631,9 @@ class PlanRunServiceImplementation<
     if (
       impact.affectedRunningSteps.length === 0 &&
       impact.preservedRunningSteps.length === 0 &&
-      !impact.lockedStepIds?.length
+      !impact.lockedStepIds?.length &&
+      !impact.incompleteAuditStepIds?.length &&
+      impact.previousMethodIntents === undefined
     ) {
       return null
     }
@@ -935,6 +931,8 @@ export function createPlanRunService<StoredEvent extends Record<string, unknown>
     events,
     readStepExecutionEvidence: ({ runId, stepId }) =>
       evidenceBridge.readStepEvidence(runId, stepId),
+    readAuthorizedConstraintChanges: ({ sessionId, runId }) =>
+      evidenceBridge.readAuthorizedConstraintChanges(sessionId, runId),
     clock: deps.clock ?? (() => new Date().toISOString()),
     ids: deps.ids ?? randomUUID,
     ...(deps.requiresDurableLaunch ? { requiresDurableLaunch: deps.requiresDurableLaunch } : {}),

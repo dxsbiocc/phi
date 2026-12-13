@@ -122,10 +122,15 @@ export function analyzeReplanParallelImpact(
     if (isScientificAuditStep(step) && current.status !== 'done')
       incompleteAuditStepIds.push(step.id)
   }
+  const hasMethodIntentDiffContext =
+    (state.spec.methodIntents?.length ?? 0) > 0 || (nextSpec.methodIntents?.length ?? 0) > 0
   return {
     affectedRunningSteps,
     preservedRunningSteps,
     ...(lockedStepIds.length ? { lockedStepIds } : {}),
-    ...(incompleteAuditStepIds.length ? { incompleteAuditStepIds } : {})
+    ...(incompleteAuditStepIds.length ? { incompleteAuditStepIds } : {}),
+    ...(hasMethodIntentDiffContext
+      ? { previousMethodIntents: [...(state.spec.methodIntents ?? [])] }
+      : {})
   }
 }

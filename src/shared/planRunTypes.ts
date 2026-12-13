@@ -415,6 +415,8 @@ export interface PlanReplanParallelImpact {
   lockedStepIds?: string[]
   /** Retained historical audit steps that did not successfully complete. */
   incompleteAuditStepIds?: string[]
+  /** Method intents from the plan being replaced, used to render replan method-intent diffs. */
+  previousMethodIntents?: PlanMethodIntent[]
 }
 
 export interface ResearchPlanPausedEvent {

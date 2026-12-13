@@ -37,7 +37,14 @@ import {
 } from '../src/main/agent/engine/phi-extension/lib/process-ownership-headers'
 import { createProcessOwnershipExtension } from '../src/main/agent/engine/phi-extension/extensions/process-ownership'
 import { createPlanExecutor } from '../src/main/agent/plan/execution/plan-executor'
-import { sameStep } from '../src/main/agent/plan/model/approved-replacement'
+import {
+  analyzeReplanParallelImpact,
+  sameStep
+} from '../src/main/agent/plan/model/approved-replacement'
+import { normalizeWrapperJobStatusForReconcile } from '../src/main/agent/plan/plan-run-execution-evidence'
+import { writePlanRun } from '../src/main/agent/plan/persistence/plan-run-store'
+import { KernelPlanCoordinator } from '../src/kernel/plans/coordinator'
+import { planReviewItemFromEvent } from '../src/renderer/src/features/plan/lib/planReview'
 import {
   assessPlanAuditRisk,
   assessRuntimeAuditEscalation,
@@ -1909,4 +1916,198 @@ test('Full-Branch Audit Rounds 1-3 regressions: negation, shell/eval forbidden, 
   ])
   assert.equal(partialMetrics.autonomousCorrectCompletion.numerator, 0)
   assert.equal(partialMetrics.overallCorrectCompletion.numerator, 0)
+})
+
+test('Host/UI wiring: replan previousMethodIntents passthrough, wrapper reconcile on openSession, and authorized constraint persistence', async () => {
+  // 1. analyzeReplanParallelImpact attaches previousMethodIntents iff either spec has methodIntents
+  const stepA = {
+    id: 's1',
+    title: 'QC',
+    instructions: 'Run QC',
+    acceptance: 'Done',
+    dependsOn: [] as string[],
+    route: {
+      capability: { kind: 'wrapper' as const, id: 'fastqc', source: 'official_package' },
+      selection: 'required' as const
+    },
+    guidanceSkills: ['qc-guide']
+  }
+  const prevIntent = {
+    id: 'mi-fastqc',
+    mode: 'required' as const,
+    target: { kind: 'wrapper' as const, id: 'fastqc', source: 'official_package' },
+    source: 'user' as const,
+    sourceRef: 'u1'
+  }
+  const nextIntent = {
+    id: 'mi-multiqc',
+    mode: 'preferred' as const,
+    target: { kind: 'wrapper' as const, id: 'multiqc', source: 'official_package' },
+    source: 'user' as const,
+    sourceRef: 'u2'
+  }
+  const stateWithIntent = createPlanRunState({
+    id: 'run-replan-diff',
+    sessionId: 'sess-replan-diff',
+    spec: {
+      version: PLAN_SPEC_VERSION,
+      goal: 'Run QC',
+      methodIntents: [prevIntent],
+      steps: [stepA]
+    },
+    now: '2026-12-13T00:00:00.000Z'
+  })
+  const impactWithIntent = analyzeReplanParallelImpact(stateWithIntent, {
+    version: PLAN_SPEC_VERSION,
+    goal: 'Run QC',
+    methodIntents: [prevIntent, nextIntent],
+    steps: [stepA]
+  })
+  assert.deepEqual(impactWithIntent.previousMethodIntents, [prevIntent])
+
+  const stateWithoutIntent = createPlanRunState({
+    id: 'run-no-intent',
+    sessionId: 'sess-replan-diff',
+    spec: { version: PLAN_SPEC_VERSION, goal: 'Run QC', steps: [stepA] },
+    now: '2026-12-13T00:00:00.000Z'
+  })
+  const impactWithoutIntent = analyzeReplanParallelImpact(stateWithoutIntent, {
+    version: PLAN_SPEC_VERSION,
+    goal: 'Run QC',
+    steps: [stepA]
+  })
+  assert.equal(impactWithoutIntent.previousMethodIntents, undefined)
+
+  // 2. planReviewItemFromEvent preserves previousMethodIntents, steps.methodIntents, route, and guidanceSkills
+  const reviewItem = planReviewItemFromEvent({
+    type: 'plan_review_submitted',
+    eventId: 'ev-1',
+    reviewId: 'rev-1',
+    runId: 'run-1',
+    title: 'Revised QC Plan',
+    content: '# Plan',
+    planFilePath: 'local://PLAN.md',
+    steps: {
+      version: PLAN_SPEC_VERSION,
+      goal: 'Run QC',
+      methodIntents: [prevIntent, nextIntent],
+      steps: [stepA]
+    },
+    previousMethodIntents: [prevIntent]
+  })
+  assert.ok(reviewItem)
+  assert.deepEqual(reviewItem.previousMethodIntents, [prevIntent])
+  assert.deepEqual(reviewItem.steps?.methodIntents, [prevIntent, nextIntent])
+  assert.deepEqual(reviewItem.steps?.steps[0]?.route, stepA.route)
+  assert.deepEqual(reviewItem.steps?.steps[0]?.guidanceSkills, ['qc-guide'])
+
+  // 3. normalizeWrapperJobStatusForReconcile maps WrapperJobStatus accurately
+  assert.equal(normalizeWrapperJobStatusForReconcile(null), undefined)
+  assert.equal(
+    normalizeWrapperJobStatusForReconcile({ runId: 'w1', state: 'collecting' })?.state,
+    'running'
+  )
+  const normCompleted = normalizeWrapperJobStatusForReconcile({
+    runId: 'w-done',
+    state: 'completed',
+    remote: { host: 'hpc-1', runDir: '/work/w-done' },
+    outputs: [
+      { id: 'counts', path: '/work/w-done/counts.tsv', exists: true, primary: true, location: 'remote' },
+      { id: 'missing', path: '/work/w-done/missing.tsv', exists: false, location: 'remote' }
+    ]
+  })
+  assert.equal(normCompleted?.state, 'completed')
+  assert.equal(normCompleted?.producedArtifacts?.length, 1)
+  assert.equal(normCompleted?.producedArtifacts?.[0]?.path, '/work/w-done/counts.tsv')
+  assert.equal(normCompleted?.producedArtifacts?.[0]?.host, 'hpc-1')
+  assert.equal(normCompleted?.producedArtifacts?.[0]?.role, 'primary')
+
+  const normFailed = normalizeWrapperJobStatusForReconcile({
+    runId: 'w-fail',
+    state: 'failed',
+    logTail: 'OOM killed'
+  })
+  assert.equal(normFailed?.state, 'failed')
+  assert.equal(normFailed?.error, 'OOM killed')
+
+  // 4. KernelPlanCoordinator.openSession reconciles pending wrappers and persists authorized constraint changes
+  const agentDir = mkdtempSync(join(tmpdir(), 'phi-coord-wiring-'))
+  try {
+    const sessionId = 'sess-coord-wire'
+    const planRunId = 'run-coord-wire'
+    const persistedRun = reducePlanRun(
+      createPlanRunState({
+        id: planRunId,
+        sessionId,
+        spec: {
+          version: PLAN_SPEC_VERSION,
+          goal: 'Run wrapper',
+          methodIntents: [prevIntent],
+          steps: [stepA]
+        },
+        now: '2026-12-13T00:00:00.000Z'
+      }),
+      { type: 'pause', at: '2026-12-13T00:00:01.000Z' }
+    )
+    writePlanRun(persistedRun, agentDir)
+
+    const noopCall = async (): Promise<unknown> => undefined
+    const coord1 = new KernelPlanCoordinator(agentDir, noopCall, () => undefined)
+    await coord1.openSession(sessionId)
+    coord1.recordToolReceipt(sessionId, {
+      eventId: 'ev-wrap-start',
+      executionId: 'ex-wrap-1',
+      planRunId,
+      stepId: 's1',
+      seq: 1,
+      kind: 'start',
+      timestamp: '2026-12-13T00:00:02.000Z',
+      capabilityRef: { kind: 'wrapper', id: 'fastqc', source: 'official_package' },
+      wrapperRunId: 'wrap-job-99',
+      executionHost: 'remote'
+    })
+    coord1.recordAuthorizedConstraintChange(sessionId, planRunId, {
+      originalIntentId: 'mi-fastqc',
+      approvedReplacementSummary: 'User approved switching to multiqc',
+      approvedByUserRef: 'user-approval-42'
+    })
+    coord1.closeSession(sessionId)
+
+    // Reopen in a fresh coordinator instance with a live wrapper status reader
+    const queriedWrapperIds: string[] = []
+    const coord2 = new KernelPlanCoordinator(
+      agentDir,
+      noopCall,
+      () => undefined,
+      () => false,
+      undefined,
+      undefined,
+      () => false,
+      () => undefined,
+      async (_sid, wrapperRunId) => {
+        queriedWrapperIds.push(wrapperRunId)
+        return normalizeWrapperJobStatusForReconcile({
+          runId: wrapperRunId,
+          state: 'completed',
+          outputs: [
+            { id: 'report', path: '/work/report.html', exists: true, primary: true, location: 'remote' }
+          ]
+        })
+      }
+    )
+    await coord2.openSession(sessionId)
+
+    assert.deepEqual(queriedWrapperIds, ['wrap-job-99'])
+    const reconciled = coord2.findExecutionByWrapperRunId(sessionId, planRunId, 'wrap-job-99')
+    assert.equal(reconciled?.terminalReceived, true)
+    assert.equal(reconciled?.status, 'succeeded')
+    assert.equal(reconciled?.artifacts[0]?.path, '/work/report.html')
+
+    const persistedChanges = coord2.readAuthorizedConstraintChanges(sessionId, planRunId)
+    assert.equal(persistedChanges.length, 1)
+    assert.equal(persistedChanges[0]?.originalIntentId, 'mi-fastqc')
+    assert.equal(persistedChanges[0]?.approvedByUserRef, 'user-approval-42')
+  } finally {
+    rmSync(agentDir, { recursive: true, force: true })
+  }
 })
