@@ -6,12 +6,19 @@ import type {
   HypothesisOrigin,
   HypothesisVerdictStatus,
   LiteratureVerificationStatus,
+  PlanMethodIntent,
   PlanRunState,
   PlanStep,
   ScientificKeyMetricRecord,
   StatisticalUnit
 } from '../../../shared/planRunTypes'
 import { extractStructuredScientificPayload } from '../agents/research-handoff'
+import {
+  verifyMethodConstraintsForCompletion,
+  type AuthorizedConstraintChange,
+  type CompletionConstraintCheckResult,
+  type ExecutionEvidenceRecord
+} from '../engine/phi-extension'
 import { computeArtifactSha256, readScientificContextSidecar } from '../scientific-context/sidecar'
 import {
   buildWrapperReproducibilityBundle,
@@ -70,6 +77,12 @@ export interface ProvenanceEpistemicAudit {
   warnings: string[]
 }
 
+export interface ProvenanceMethodConstraintsSummary {
+  intents: readonly PlanMethodIntent[]
+  completionCheck?: CompletionConstraintCheckResult
+  executionsRecorded: number
+}
+
 export interface PlanProvenanceReportBundle {
   compiledAt: string
   phiVersion: string
@@ -88,6 +101,7 @@ export interface PlanProvenanceReportBundle {
   keyMetrics: Array<ScientificKeyMetricRecord & { stepId: string; anchor: string }>
   confoundersChecked: string[]
   epistemicAudit: ProvenanceEpistemicAudit
+  methodConstraints?: ProvenanceMethodConstraintsSummary
   markdown: string
 }
 
@@ -99,6 +113,10 @@ export interface CompilePlanProvenanceReportInput {
   wrapperRunIds?: readonly string[]
   /** When false, skip reading persisted wrapper run snapshots from disk (for zero-FS summaries). */
   includeWrapperStore?: boolean
+  /** Optional runtime execution evidence records for P3/P4 method-constraint provenance (§3.4). */
+  executionEvidence?: readonly ExecutionEvidenceRecord[]
+  /** Optional user-authorized constraint substitutions preserved alongside original requirements. */
+  authorizedConstraintChanges?: readonly AuthorizedConstraintChange[]
 }
 
 function withinLocalRoot(candidate: string, root: string): boolean {
@@ -566,6 +584,44 @@ export function compilePlanProvenanceReport(
   const roundIndex = input.state.roundIndex ?? input.state.spec.roundIndex
   const parentRunId = input.state.parentRunId ?? input.state.spec.parentRunId
 
+  const allIntents: PlanMethodIntent[] = [
+    ...(input.state.spec.methodIntents ?? []),
+    ...input.state.spec.steps.flatMap((step): PlanMethodIntent[] =>
+      step.route?.selection === 'required'
+        ? [
+            {
+              id: `step-route:${step.id}`,
+              mode: 'required',
+              target: step.route.capability,
+              scope: { stepIds: [step.id] },
+              source: 'approved_plan',
+              sourceRef: `step:${step.id}`
+            }
+          ]
+        : []
+    )
+  ]
+  const skippedStepIds = Object.entries(input.state.steps)
+    .filter(([, st]) => st.status === 'skipped')
+    .map(([id]) => id)
+  const methodConstraints: ProvenanceMethodConstraintsSummary | undefined =
+    allIntents.length > 0 || (input.executionEvidence?.length ?? 0) > 0
+      ? {
+          intents: allIntents,
+          executionsRecorded: input.executionEvidence?.length ?? 0,
+          ...(input.executionEvidence !== undefined
+            ? {
+                completionCheck: verifyMethodConstraintsForCompletion({
+                  intents: allIntents,
+                  executions: input.executionEvidence,
+                  skippedStepIds,
+                  authorizedChanges: input.authorizedConstraintChanges
+                })
+              }
+            : {})
+        }
+      : undefined
+
   const base: Omit<PlanProvenanceReportBundle, 'markdown'> = {
     compiledAt: new Date().toISOString(),
     phiVersion,
@@ -585,7 +641,8 @@ export function compilePlanProvenanceReport(
     notebooks,
     keyMetrics,
     confoundersChecked,
-    epistemicAudit
+    epistemicAudit,
+    ...(methodConstraints ? { methodConstraints } : {})
   }
 
   return {

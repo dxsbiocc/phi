@@ -89,6 +89,13 @@ export interface SkillToolHostOptions {
   /** Environment the specialist session is bound to. The skill's own ref still wins. */
   sessionEnvironment?: string
   /**
+   * Per-ecosystem environment refs (`{ python?, r? }`) so a Python binding is
+   * never blindly applied to an R script or vice versa (§2.1).
+   */
+  sessionEnvironments?: Readonly<Partial<Record<'python' | 'r', string>>>
+  /** Optional live per-ecosystem resolver (e.g. backed by `ManagedEnvShimController`). */
+  resolveEcosystemEnvironment?: (ecosystem: 'python' | 'r') => string | undefined
+  /**
    * Live binding shared with `env_request`. `ref` is read on each call and wins
    * over `sessionEnvironment`.
    */
@@ -121,10 +128,46 @@ function skillHostOptions(value: string | SkillToolHostOptions | undefined): Ski
   return value ?? {}
 }
 
-function liveSessionEnvironment(options: SkillToolHostOptions): string | undefined {
+export function inferScriptEcosystem(scriptPath: string | undefined): 'python' | 'r' | undefined {
+  if (!scriptPath) return undefined
+  const lower = scriptPath.trim().toLowerCase()
+  if (lower.endsWith('.py')) return 'python'
+  if (lower.endsWith('.r') || lower.endsWith('.rmd')) return 'r'
+  return undefined
+}
+
+function refMatchesEcosystem(ref: string, ecosystem: 'python' | 'r'): boolean {
+  const lower = ref.toLowerCase()
+  if (ecosystem === 'python') {
+    if (/(?:^|[:/-])phi-r(?:$|[-@:])/.test(lower)) return false
+    return true
+  }
+  if (/(?:^|[:/-])phi-python(?:$|[-@:])/.test(lower)) return false
+  return true
+}
+
+function liveSessionEnvironment(
+  options: SkillToolHostOptions,
+  scriptPath?: string
+): string | undefined {
+  const ecosystem = inferScriptEcosystem(scriptPath)
+  if (ecosystem) {
+    const resolved =
+      options.resolveEcosystemEnvironment?.(ecosystem) ?? options.sessionEnvironments?.[ecosystem]
+    if (typeof resolved === 'string' && resolved.length > 0) return resolved
+  }
   const live = options.environmentBinding?.ref
-  if (typeof live === 'string' && live.length > 0) return live
-  return options.sessionEnvironment
+  if (typeof live === 'string' && live.length > 0) {
+    if (!ecosystem || refMatchesEcosystem(live, ecosystem)) return live
+    return undefined
+  }
+  if (typeof options.sessionEnvironment === 'string' && options.sessionEnvironment.length > 0) {
+    if (!ecosystem || refMatchesEcosystem(options.sessionEnvironment, ecosystem)) {
+      return options.sessionEnvironment
+    }
+    return undefined
+  }
+  return undefined
 }
 
 export function buildScriptTools(
@@ -150,7 +193,8 @@ export function buildScriptTools(
           ctx.cwd,
           signal,
           options,
-          toolCallId
+          toolCallId,
+          descriptor.script
         )
       }
     }
@@ -203,7 +247,7 @@ async function runSkillTool(call: {
   if (typeof input.cwd === 'string') body.runCwd = input.cwd
   if (options.runtimeSessionId) body.runtimeSessionId = options.runtimeSessionId
   if (options.allowedSkills) body.allowedSkills = [...options.allowedSkills]
-  const sessionEnvironment = liveSessionEnvironment(options)
+  const sessionEnvironment = liveSessionEnvironment(options, script)
   if (sessionEnvironment) body.sessionEnvironment = sessionEnvironment
   if (options.pluginId) body.pluginId = options.pluginId
   if (options.remoteProject) {
@@ -239,9 +283,11 @@ async function runScriptToolCall(
   cwd: string,
   signal: AbortSignal | undefined,
   options: SkillToolHostOptions,
-  toolCallId: string
+  toolCallId: string,
+  scriptPath?: string
 ): Promise<ToolResult> {
   const requestId = deriveSkillRequestId('script_tool', toolCallId, options, tool)
+  const sessionEnv = liveSessionEnvironment(options, scriptPath)
   try {
     const result = await callHost(
       request,
@@ -252,9 +298,7 @@ async function runScriptToolCall(
         tool,
         args: params ?? {},
         ...(options.runtimeSessionId ? { runtimeSessionId: options.runtimeSessionId } : {}),
-        ...(liveSessionEnvironment(options)
-          ? { sessionEnvironment: liveSessionEnvironment(options) }
-          : {}),
+        ...(sessionEnv ? { sessionEnvironment: sessionEnv } : {}),
         ...(options.pluginId ? { pluginId: options.pluginId } : {}),
         ...(options.remoteProject
           ? {

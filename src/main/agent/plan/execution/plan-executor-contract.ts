@@ -7,6 +7,10 @@ import type {
   PlanStepVerificationResult
 } from '../../../../shared/planRunTypes'
 import type { AgentRunCancelCause } from '../../agents/registry'
+import type {
+  AuthorizedConstraintChange,
+  ExecutionEvidenceRecord
+} from '../../engine/phi-extension'
 import type { StepOutcome, StepRunner } from './step-runner'
 
 export type Awaitable<T> = T | Promise<T>
@@ -50,6 +54,17 @@ export interface PlanExecutorDependencies {
     step: PlanStep
     report: PlanStepReportSummary
   }): Awaitable<PlanStepVerificationResult>
+  /** Optional execution evidence reader for P3/P4 method-constraint verification before `step_succeeded`. */
+  readStepExecutionEvidence?(input: {
+    sessionId: string
+    runId: string
+    stepId: string
+  }): Awaitable<readonly ExecutionEvidenceRecord[]>
+  /** Optional user-authorized constraint changes for this run. */
+  readAuthorizedConstraintChanges?(input: {
+    sessionId: string
+    runId: string
+  }): Awaitable<readonly AuthorizedConstraintChange[]>
   /** Optional cross-step scientific compatibility check run before `runner.start()` (R14). */
   preflightStep?(input: {
     sessionId: string

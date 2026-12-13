@@ -16,11 +16,21 @@ import {
   recordCapabilityDiagnostic,
   type CapabilityDiagnosticsCollector
 } from '../phi-extension/lib/capability-diagnostics'
+import {
+  discoverTaskCapabilities,
+  type CapabilitySource,
+  type CatalogCapabilityEntry,
+  type DiscoveryContext,
+  type DiscoveryDeliveryRecord,
+  type ExecutionLocality
+} from '../phi-extension/lib/capability-discovery'
 
 const LIVE_RESOURCE_PREFIX = '<phi_live_resource_snapshot>'
 const CAPABILITY_HINT_PREFIX = '<phi_capability_hint>'
+const TASK_CANDIDATES_PREFIX = '<phi_task_candidates'
 const EMBEDDED_PHI_AGENTS_BLOCK = /<phi_agents>[\s\S]*?<\/phi_agents>\s*/g
 const EMBEDDED_CAPABILITY_HINT_BLOCK = /<phi_capability_hint>[\s\S]*?<\/phi_capability_hint>\s*/g
+const EMBEDDED_TASK_CANDIDATES_BLOCK = /<phi_task_candidates[^>]*>[\s\S]*?<\/phi_task_candidates>\s*/g
 const EMBEDDED_SKILLS_BLOCK =
   /(?:Matching skill → MUST read `skill:\/\/<name>` first\.\s*)?<skills>[\s\S]*?<\/skills>\s*/g
 
@@ -280,6 +290,88 @@ export function extractLiveSkillsPromptSection(
   return legacyMatch[0]
 }
 
+export interface LiveResourceDynamicDiscoveryOptions {
+  /** Defaults to `'shadow'` (telemetry only, zero prompt mutation) per §4.2 & §5.3. */
+  readonly mode?: 'shadow' | 'inject'
+  readonly getContext: (prompt: string) => DiscoveryContext | undefined
+  readonly maxCandidates?: number
+  readonly onDelivery?: (record: DiscoveryDeliveryRecord) => void
+}
+
+function toCatalogEntriesFromSnapshot(
+  snapshot: SessionResourceSnapshot,
+  mcpTools: readonly CapabilityMcpToolSummary[] | undefined
+): CatalogCapabilityEntry[] {
+  const catalog = snapshot.capabilityCatalog
+  const generation = catalog?.generation ?? 'default'
+  const entries: CatalogCapabilityEntry[] = []
+
+  for (const wrapper of catalog?.installedWrappers ?? []) {
+    entries.push({
+      ref: {
+        kind: 'wrapper',
+        id: wrapper.id,
+        ...(wrapper.source ? { source: wrapper.source as CapabilitySource } : {}),
+        ...(wrapper.packageId ? { packageId: wrapper.packageId } : {})
+      },
+      title: wrapper.title,
+      summary: wrapper.summary,
+      ...(wrapper.tags ? { tags: wrapper.tags } : {}),
+      ...(wrapper.version ? { version: wrapper.version } : {}),
+      generation,
+      ...(wrapper.platforms ? { platforms: wrapper.platforms as NodeJS.Platform[] } : {}),
+      executionLocality: (wrapper.executionLocality as ExecutionLocality) ?? 'worker_local',
+      ...(wrapper.inputs ? { inputs: wrapper.inputs } : {}),
+      ...(wrapper.outputs ? { outputs: wrapper.outputs } : {}),
+      installed: true
+    })
+  }
+
+  for (const pkg of catalog?.catalogPackages ?? []) {
+    if (pkg.type !== 'wrapper' && pkg.type !== 'skill' && pkg.type !== 'mcp') continue
+    entries.push({
+      ref: {
+        kind: pkg.type,
+        id: pkg.id,
+        source: (pkg.source as CapabilitySource) ?? 'official_package',
+        packageId: pkg.id
+      },
+      title: pkg.title,
+      summary: pkg.summary,
+      ...(pkg.version ? { version: pkg.version } : {}),
+      generation,
+      ...(pkg.platforms ? { platforms: pkg.platforms as NodeJS.Platform[] } : {}),
+      executionLocality: (pkg.executionLocality as ExecutionLocality) ?? 'worker_local',
+      ...(pkg.inputs ? { inputs: pkg.inputs } : {}),
+      ...(pkg.outputs ? { outputs: pkg.outputs } : {}),
+      installed: false
+    })
+  }
+
+  for (const tool of mcpTools ?? []) {
+    const parsed =
+      tool.server && tool.tool
+        ? { server: tool.server, tool: tool.tool }
+        : parseMcpToolName(tool.name)
+    entries.push({
+      ref: {
+        kind: 'mcp',
+        id: tool.name,
+        server: parsed.server,
+        tool: parsed.tool
+      },
+      title: `${parsed.server}/${parsed.tool}`,
+      generation,
+      executionLocality: 'desktop_remote_safe',
+      installed: true,
+      active: tool.active,
+      connected: true
+    })
+  }
+
+  return entries
+}
+
 /** Adds one replaceable, byte-stable resource block while preserving OMP's per-turn memory/policy prompt. */
 export function createLiveResourcePromptExtension(options: {
   snapshot: SessionResourceSnapshot
@@ -289,6 +381,7 @@ export function createLiveResourcePromptExtension(options: {
   listUnavailableMcpServers?: () => readonly string[]
   getRevision?: () => number
   diagnostics?: CapabilityDiagnosticsCollector
+  dynamicDiscovery?: LiveResourceDynamicDiscoveryOptions
 }): ExtensionFactory {
   let cachedFingerprint = ''
   let cachedBlock = ''
@@ -298,6 +391,7 @@ export function createLiveResourcePromptExtension(options: {
     deferredMcpCount: 0,
     unavailableMcpCount: 0
   }
+  const recommendedKeys = new Set<string>()
   const diagnostics = options.diagnostics ?? getDefaultCapabilityDiagnostics()
 
   return (pi) => {
@@ -349,6 +443,48 @@ export function createLiveResourcePromptExtension(options: {
         diagnostics
       )
 
+      let taskCandidatesBlock: string | undefined
+      if (options.dynamicDiscovery && typeof event.prompt === 'string' && event.prompt.trim()) {
+        const discoveryContext = options.dynamicDiscovery.getContext(event.prompt)
+        if (discoveryContext) {
+          const discStart = nowHighResMs()
+          const discoveryMode = options.dynamicDiscovery.mode ?? 'shadow'
+          const catalogEntries = toCatalogEntriesFromSnapshot(
+            options.snapshot,
+            unversionedMcpTools ?? options.listMcpSummaries?.()
+          )
+          const delivery = discoverTaskCapabilities({
+            catalog: catalogEntries,
+            context: discoveryContext,
+            mode: discoveryMode,
+            maxCandidates: options.dynamicDiscovery.maxCandidates,
+            alreadyRecommendedKeys: recommendedKeys
+          })
+          const discMs = Math.max(0, nowHighResMs() - discStart)
+          if (discoveryMode === 'inject' && delivery.injectedBlock) {
+            taskCandidatesBlock = delivery.injectedBlock
+            for (const item of delivery.delivered) {
+              recommendedKeys.add(item.canonicalKey)
+            }
+          }
+          recordCapabilityDiagnostic(
+            {
+              kind: 'task_discovery',
+              contextKey: delivery.contextKey,
+              catalogGeneration: delivery.catalogGeneration,
+              mode: discoveryMode,
+              retrievedCount: delivery.retrieved.length,
+              deliveredCount: delivery.delivered.length,
+              truncatedCount: delivery.truncatedByBudget.length,
+              deliveredIds: delivery.delivered.map((d) => d.capability.id),
+              durationMs: discMs
+            },
+            diagnostics
+          )
+          options.dynamicDiscovery.onDelivery?.(delivery)
+        }
+      }
+
       return {
         systemPrompt: [
           ...event.systemPrompt
@@ -356,19 +492,22 @@ export function createLiveResourcePromptExtension(options: {
               (block) =>
                 !block.startsWith(LIVE_RESOURCE_PREFIX) &&
                 !block.startsWith('<phi_agents>') &&
-                !block.startsWith(CAPABILITY_HINT_PREFIX)
+                !block.startsWith(CAPABILITY_HINT_PREFIX) &&
+                !block.startsWith(TASK_CANDIDATES_PREFIX)
             )
             .map((block) => {
               let cleaned = block
                 .replace(EMBEDDED_PHI_AGENTS_BLOCK, '')
                 .replace(EMBEDDED_CAPABILITY_HINT_BLOCK, '')
+                .replace(EMBEDDED_TASK_CANDIDATES_BLOCK, '')
               if (options.includeSkills) {
                 cleaned = cleaned.replace(EMBEDDED_SKILLS_BLOCK, '')
               }
               return cleaned.trim()
             })
             .filter(Boolean),
-          liveBlock
+          liveBlock,
+          ...(taskCandidatesBlock ? [taskCandidatesBlock] : [])
         ]
       }
     })

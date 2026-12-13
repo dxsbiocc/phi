@@ -52,17 +52,32 @@ export interface ScientificAuditBoundaryDiagnosticEvent {
   readonly workspaceDriftDetected: boolean
 }
 
+export interface TaskDiscoveryDiagnosticEvent {
+  readonly kind: 'task_discovery'
+  readonly timestampMs: number
+  readonly contextKey: string
+  readonly catalogGeneration: string
+  readonly mode: 'shadow' | 'inject'
+  readonly retrievedCount: number
+  readonly deliveredCount: number
+  readonly truncatedCount: number
+  readonly deliveredIds: readonly string[]
+  readonly durationMs: number
+}
+
 export type CapabilityDiagnosticEvent =
   | PromptRenderDiagnosticEvent
   | CapabilityMutationDiagnosticEvent
   | CapabilitySearchDiagnosticEvent
   | ScientificAuditBoundaryDiagnosticEvent
+  | TaskDiscoveryDiagnosticEvent
 
 export type CapabilityDiagnosticInput =
   | Omit<PromptRenderDiagnosticEvent, 'timestampMs'>
   | Omit<CapabilityMutationDiagnosticEvent, 'timestampMs'>
   | Omit<CapabilitySearchDiagnosticEvent, 'timestampMs'>
   | Omit<ScientificAuditBoundaryDiagnosticEvent, 'timestampMs'>
+  | Omit<TaskDiscoveryDiagnosticEvent, 'timestampMs'>
 
 export interface CapabilityDiagnosticsSummary {
   readonly totalEvents: number

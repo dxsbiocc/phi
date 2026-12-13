@@ -3,12 +3,14 @@ import type { AgentRunCancelCause } from '../../agents/registry'
 import { hostBlockedReport, PlanHostBlockedError } from '../../agents/plan-host-block'
 import {
   PLAN_SPEC_VERSION,
+  type PlanMethodIntent,
   type PlanRunState,
   type PlanSpec,
   type PlanStep,
   type PlanStepPreflightResult,
   type PlanStepReportSummary
 } from '../../../../shared/planRunTypes'
+import { verifyMethodConstraintsForCompletion } from '../../engine/phi-extension'
 import {
   analyzeReplanParallelImpact,
   createPlanRunState,
@@ -152,30 +154,84 @@ class PlanExecutorImplementation implements PlanExecutor {
     at: string
   ): Promise<PlanRunEvent> {
     const step = state.spec.steps.find((candidate) => candidate.id === stepId)
-    if (!step || !this.deps.verifyStep) return { type: 'step_succeeded', stepId, report, at }
-    try {
-      const verdict = await this.deps.verifyStep({
-        sessionId: state.sessionId,
-        runId,
-        step,
-        report
-      })
-      if (verdict.ok) return { type: 'step_succeeded', stepId, report, at }
-      return {
-        type: 'step_failed',
-        stepId,
-        report,
-        error: `Post-step verification failed: ${verdict.failures.join('; ')}`,
-        at
+    if (!step) return { type: 'step_succeeded', stepId, report, at }
+    const failures: string[] = []
+
+    // P3/P4: Method constraint verification runs even when step.checks is empty (§3.4).
+    const stepIntents: PlanMethodIntent[] = [
+      ...(state.spec.methodIntents ?? []).filter(
+        (intent) =>
+          intent.mode === 'forbidden' ||
+          !intent.scope?.stepIds?.length ||
+          intent.scope.stepIds.includes(stepId)
+      ),
+      ...(step.route?.selection === 'required'
+        ? [
+            {
+              id: `step-route:${step.id}`,
+              mode: 'required' as const,
+              target: step.route.capability,
+              scope: { stepIds: [step.id] },
+              source: 'approved_plan' as const,
+              sourceRef: `step:${step.id}`
+            }
+          ]
+        : [])
+    ]
+
+    if (stepIntents.length > 0 && this.deps.readStepExecutionEvidence) {
+      try {
+        const executions = await this.deps.readStepExecutionEvidence({
+          sessionId: state.sessionId,
+          runId,
+          stepId
+        })
+        const authorizedChanges = this.deps.readAuthorizedConstraintChanges
+          ? await this.deps.readAuthorizedConstraintChanges({
+              sessionId: state.sessionId,
+              runId
+            })
+          : []
+        const constraintVerdict = verifyMethodConstraintsForCompletion({
+          intents: stepIntents,
+          executions,
+          authorizedChanges
+        })
+        if (!constraintVerdict.canComplete) {
+          failures.push(...constraintVerdict.violations)
+        }
+      } catch (error) {
+        failures.push(`Method constraint verification error: ${errorText(error)}`)
       }
-    } catch (error) {
-      return {
-        type: 'step_failed',
-        stepId,
-        report,
-        error: `Post-step verification error: ${errorText(error)}`,
-        at
+    }
+
+    if (this.deps.verifyStep) {
+      try {
+        const verdict = await this.deps.verifyStep({
+          sessionId: state.sessionId,
+          runId,
+          step,
+          report
+        })
+        if (!verdict.ok) failures.push(...verdict.failures)
+      } catch (error) {
+        return {
+          type: 'step_failed',
+          stepId,
+          report,
+          error: `Post-step verification error: ${errorText(error)}`,
+          at
+        }
       }
+    }
+
+    if (failures.length === 0) return { type: 'step_succeeded', stepId, report, at }
+    return {
+      type: 'step_failed',
+      stepId,
+      report,
+      error: `Post-step verification failed: ${failures.join('; ')}`,
+      at
     }
   }
 
@@ -276,7 +332,8 @@ class PlanExecutorImplementation implements PlanExecutor {
     at: string
   ): Awaitable<PlanRunEvent> {
     const candidate = eventForOutcome(stepId, outcome, at)
-    return candidate.type === 'step_succeeded' && this.deps.verifyStep
+    return candidate.type === 'step_succeeded' &&
+      (this.deps.verifyStep || this.deps.readStepExecutionEvidence)
       ? this.verifySucceededStep(state.id, state, stepId, candidate.report, at)
       : candidate
   }

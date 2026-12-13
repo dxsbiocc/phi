@@ -98,6 +98,12 @@ export interface PrerouterCatalogPackage {
   title: string
   summary: string
   category?: string
+  version?: string
+  source?: string
+  platforms?: readonly string[]
+  executionLocality?: string
+  inputs?: readonly string[]
+  outputs?: readonly string[]
 }
 
 export interface PrerouterInstalledWrapper {
@@ -106,9 +112,16 @@ export interface PrerouterInstalledWrapper {
   summary: string
   packageId?: string
   tags?: readonly string[]
+  version?: string
+  source?: string
+  platforms?: readonly string[]
+  executionLocality?: string
+  inputs?: readonly string[]
+  outputs?: readonly string[]
 }
 
 export interface CapabilityCatalogSnapshot {
+  readonly generation?: string
   readonly installedWrappers: readonly PrerouterInstalledWrapper[]
   readonly catalogPackages: readonly PrerouterCatalogPackage[]
 }
