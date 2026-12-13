@@ -14,7 +14,18 @@ export interface ScriptToolDescriptor {
   script?: string
 }
 
-/** Extract the primary Python/R script file path from a `ScriptTool.run` argv, if present. */
+/** Extract the primary Python/R script file path or interpreter hint from a `ScriptTool.run` argv. */
 export function scriptPathFromRun(run: readonly string[]): string | undefined {
-  return run.find((arg) => /\.(?:py|r|rmd)$/i.test(arg.trim()))
+  const first = run[0]?.trim()
+  const base = first ? first.split(/[\\/]/).pop()?.toLowerCase() : undefined
+  const scriptArg = run.find((arg) => !arg.trim().startsWith('-') && /\.(?:py|r|rmd)$/i.test(arg.trim()))
+  if (base === 'python' || base === 'python3' || base === 'pytest' || base === 'python.exe' || base === 'python3.exe') {
+    const pyArg = run.find((arg) => /\.py$/i.test(arg.trim()))
+    return pyArg ?? 'python3.py'
+  }
+  if (base === 'rscript' || base === 'r' || base === 'rscript.exe' || base === 'r.exe') {
+    const rArg = run.find((arg) => /\.(?:r|rmd)$/i.test(arg.trim()))
+    return rArg ?? 'script.R'
+  }
+  return scriptArg
 }

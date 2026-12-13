@@ -630,15 +630,16 @@ export async function createPhiAgentSession(
         })
       : undefined
   const subagentShimLease = subagentShimController?.acquireLease()
+  let unbindSubagentModelAccess: (() => void) | undefined
   try {
     installProcessOwnershipToolWrapper(
       result.session,
       { sessionId, ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {}) },
       {
         environmentBinding: extensionHost,
-        ...(subagentShimController
+        ...(subagentShimLease
           ? {
-              managedShimDir: () => subagentShimController.sync().shimDir,
+              managedShimDir: () => subagentShimLease.shimDir,
               allowHostBypass: false
             }
           : {}),
@@ -699,7 +700,6 @@ export async function createPhiAgentSession(
       if (deps.planStep === true) throw new PlanHostBlockedError('guard_unavailable')
       throw error
     }
-    let unbindSubagentModelAccess: (() => void) | undefined
     if (ctx.requestFetch || ctx.cursorBaseUrl || ctx.waitUntilReady) {
       const upstream = result.session.agent.streamFn
       const syncCursorRoute = (): void => {
@@ -802,6 +802,9 @@ export async function createPhiAgentSession(
     }
     return scopedSession
   } catch (error) {
+    unbindSubagentModelAccess?.()
+    unbindSubagentModelAccess = undefined
+    await result.session.dispose().catch(() => undefined)
     subagentShimLease?.release()
     subagentShimController?.dispose()
     throw error

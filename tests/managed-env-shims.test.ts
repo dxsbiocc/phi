@@ -613,10 +613,10 @@ test('ManagedEnvShimController handles reverse R->CUDA-Python nesting, external 
   assert.match(winScript, /C:\\conda\\envs\\gpu%%1\\Scripts;/)
   assert.match(
     winScript,
-    /if not defined _PHI_SHIM_BASE_PATH goto :phi_after_base\r\nset "_PHI_SHIM_BASE_PATH=%_PHI_SHIM_BASE_PATH:;C:\\tmp\\phi-shims\\s1=%"/
+    /set "_phi_tmp=%_phi_tmp:;C:\\tmp\\phi-shims\\s1;=;%"/
   )
   assert.match(
     winScript,
-    /if \/I "%_PHI_SHIM_BASE_PATH%"=="C:\\tmp\\phi-shims\\s1" set "_PHI_SHIM_BASE_PATH="/
+    /if "%_phi_tmp:"=%"==";" set "_PHI_SHIM_BASE_PATH=" & goto :phi_after_base/
   )
 })

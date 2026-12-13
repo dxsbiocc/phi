@@ -159,7 +159,6 @@ function liveSessionEnvironment(
   const live = options.environmentBinding?.ref
   if (typeof live === 'string' && live.length > 0) {
     if (!ecosystem || refMatchesEcosystem(live, ecosystem)) return live
-    return undefined
   }
   if (typeof options.sessionEnvironment === 'string' && options.sessionEnvironment.length > 0) {
     if (!ecosystem || refMatchesEcosystem(options.sessionEnvironment, ecosystem)) {

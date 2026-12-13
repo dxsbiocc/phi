@@ -19,13 +19,16 @@ function errorText(error: unknown): string {
 
 function hasCoveringSpecRequiredIntent(
   specIntents: readonly PlanMethodIntent[],
-  step: PlanStep
+  step: PlanStep,
+  totalSteps: number
 ): boolean {
   if (step.route?.selection !== 'required') return false
   return specIntents.some((intent) => {
     if (intent.mode !== 'required' || intent.target.kind === 'methodology') return false
     const scoped = intent.scope?.stepIds
-    if (scoped && scoped.length > 0 && !scoped.includes(step.id)) return false
+    const coversThisStepSpecifically =
+      scoped && scoped.length > 0 ? scoped.includes(step.id) : totalSteps === 1
+    if (!coversThisStepSpecifically) return false
     return capabilityRefsMatch(intent.target as PlanCapabilityRef, step.route!.capability, 'strict')
   })
 }
@@ -34,11 +37,19 @@ export function collectStepMethodIntents(state: PlanRunState, step: PlanStep): P
   const specIntents = state.spec.methodIntents ?? []
   const fromSpec = specIntents.filter((intent) => {
     const scopedSteps = intent.scope?.stepIds
-    if (scopedSteps && scopedSteps.length > 0) return scopedSteps.includes(step.id)
+    if (scopedSteps && scopedSteps.length > 0) {
+      if (intent.mode === 'forbidden') return scopedSteps.includes(step.id)
+      // Multi-step scoped required intents (scope.stepIds.length > 1) are evaluated
+      // across the union of scope.stepIds once the last step in that scope finishes.
+      return scopedSteps.length === 1 && scopedSteps[0] === step.id
+    }
     if (intent.mode === 'forbidden') return true
     return state.spec.steps.length === 1
   })
-  if (step.route?.selection !== 'required' || hasCoveringSpecRequiredIntent(specIntents, step)) {
+  if (
+    step.route?.selection !== 'required' ||
+    hasCoveringSpecRequiredIntent(specIntents, step, state.spec.steps.length)
+  ) {
     return fromSpec
   }
   return [
@@ -57,7 +68,10 @@ export function collectStepMethodIntents(state: PlanRunState, step: PlanStep): P
 export function collectRunMethodIntents(state: PlanRunState): PlanMethodIntent[] {
   const specIntents = state.spec.methodIntents ?? []
   const synthetic = state.spec.steps.flatMap((step): PlanMethodIntent[] => {
-    if (step.route?.selection !== 'required' || hasCoveringSpecRequiredIntent(specIntents, step)) {
+    if (
+      step.route?.selection !== 'required' ||
+      hasCoveringSpecRequiredIntent(specIntents, step, state.spec.steps.length)
+    ) {
       return []
     }
     return [
@@ -72,6 +86,10 @@ export function collectRunMethodIntents(state: PlanRunState): PlanMethodIntent[]
     ]
   })
   return [...specIntents, ...synthetic]
+}
+
+function isEnforcedIntent(intent: PlanMethodIntent): boolean {
+  return intent.mode === 'required' || intent.mode === 'forbidden'
 }
 
 export async function verifySkipStepAllowedByMethodConstraints(input: {
@@ -95,12 +113,11 @@ export async function verifySkipStepAllowedByMethodConstraints(input: {
     : []
   const authorizedIds = new Set(authorizedChanges.map((c) => c.originalIntentId))
 
-  const requiredForStep = collectStepMethodIntents(state, step).filter(
+  const requiredForStep = collectRunMethodIntents(state).filter(
     (intent) =>
       intent.mode === 'required' &&
-      (!intent.scope?.stepIds ||
-        intent.scope.stepIds.length === 0 ||
-        intent.scope.stepIds.includes(stepId))
+      ((intent.scope?.stepIds && intent.scope.stepIds.includes(stepId)) ||
+        (!intent.scope?.stepIds?.length && state.spec.steps.length === 1))
   )
   const unauthorized = requiredForStep.filter((intent) => !authorizedIds.has(intent.id))
   if (unauthorized.length > 0) {
@@ -111,13 +128,16 @@ export async function verifySkipStepAllowedByMethodConstraints(input: {
   }
 
   // If skipping this step would complete the entire run, verify all run-level
-  // unscoped required intents before allowing completion via skip_step.
+  // enforced (required/forbidden) intents before allowing completion via skip_step.
   const otherIncompleteSteps = state.spec.steps.filter((s) => {
     if (s.id === stepId) return false
     const st = state.steps[s.id]?.status
     return st !== 'done' && st !== 'skipped'
   })
-  const runIntents = otherIncompleteSteps.length === 0 ? collectRunMethodIntents(state) : []
+  const runIntents =
+    otherIncompleteSteps.length === 0
+      ? collectRunMethodIntents(state).filter(isEnforcedIntent)
+      : []
   if (runIntents.length > 0) {
     if (!deps.readStepExecutionEvidence) {
       return {
@@ -187,8 +207,10 @@ export async function verifySucceededPlanStep(input: {
   const isFinalCompletingStep = otherIncompleteSteps.length === 0
 
   // P3/P4: Method constraint verification runs even when step.checks is empty (§3.4).
-  const stepIntents = collectStepMethodIntents(state, step)
-  const runIntents = isFinalCompletingStep ? collectRunMethodIntents(state) : []
+  const stepIntents = collectStepMethodIntents(state, step).filter(isEnforcedIntent)
+  const runIntents = isFinalCompletingStep
+    ? collectRunMethodIntents(state).filter(isEnforcedIntent)
+    : []
   const needsStepVerification = stepIntents.length > 0
   const needsRunVerification = isFinalCompletingStep && runIntents.length > 0
 
@@ -209,11 +231,12 @@ export async function verifySucceededPlanStep(input: {
         .map(([id]) => id)
 
       if (needsStepVerification) {
-        const executions = await deps.readStepExecutionEvidence({
+        const rawExecutions = await deps.readStepExecutionEvidence({
           sessionId: state.sessionId,
           runId,
           stepId
         })
+        const executions = rawExecutions.map((rec) => (rec.stepId ? rec : { ...rec, stepId }))
         const constraintVerdict = verifyMethodConstraintsForCompletion({
           intents: stepIntents,
           executions,

@@ -44,9 +44,10 @@ export interface RemoteScriptToolRequest {
 export function validRunRequest(params: unknown): RemoteSkillRunRequest {
   const record = requireRecord(params)
   const args = record.args === undefined ? [] : stringArray(record.args, 'args')
-  const allowedSkills = record.allowedSkills
-    ? stringArray(record.allowedSkills, 'allowedSkills')
-    : undefined
+  const allowedSkills =
+    record.allowedSkills !== undefined
+      ? stringArray(record.allowedSkills, 'allowedSkills')
+      : undefined
   const runCwd = optionalText(record.runCwd)
   const sessionEnvironment = optionalText(record.sessionEnvironment)
   return {

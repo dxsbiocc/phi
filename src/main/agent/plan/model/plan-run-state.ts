@@ -607,18 +607,50 @@ function validateReplacement(state: PlanRunState, spec: PlanSpec): PlanSpec {
     )
   }
   // Method constraints (required / forbidden) must be preserved across replan
-  // and cannot be silently dropped, downgraded, or violated.
+  // and cannot be silently dropped, downgraded, mutated, or violated.
   const prevHardIntents = (state.spec.methodIntents ?? []).filter(
     (intent) => intent.mode === 'required' || intent.mode === 'forbidden'
   )
   if (prevHardIntents.length > 0) {
-    const nextIntentIds = new Set((result.spec.methodIntents ?? []).map((i) => i.id))
-    const dropped = prevHardIntents.filter((i) => !nextIntentIds.has(i.id))
-    if (dropped.length > 0) {
-      throw new PlanRunTransitionError(
-        'INVALID_REPLACEMENT',
-        `Replacement cannot drop approved method intent(s): ${dropped.map((i) => i.id).join(', ')}.`
-      )
+    const nextById = new Map((result.spec.methodIntents ?? []).map((i) => [i.id, i]))
+    for (const prev of prevHardIntents) {
+      const next = nextById.get(prev.id)
+      if (!next) {
+        throw new PlanRunTransitionError(
+          'INVALID_REPLACEMENT',
+          `Replacement cannot drop approved method intent "${prev.id}".`
+        )
+      }
+      if (next.mode !== prev.mode) {
+        throw new PlanRunTransitionError(
+          'INVALID_REPLACEMENT',
+          `Replacement cannot change mode of approved method intent "${prev.id}" (${prev.mode} -> ${next.mode}).`
+        )
+      }
+      if (JSON.stringify(next.target) !== JSON.stringify(prev.target)) {
+        throw new PlanRunTransitionError(
+          'INVALID_REPLACEMENT',
+          `Replacement cannot alter target of approved method intent "${prev.id}".`
+        )
+      }
+      const nextInputs = new Set(next.scope?.inputPaths ?? [])
+      for (const p of prev.scope?.inputPaths ?? []) {
+        if (!nextInputs.has(p)) {
+          throw new PlanRunTransitionError(
+            'INVALID_REPLACEMENT',
+            `Replacement cannot drop required input "${p}" from method intent "${prev.id}".`
+          )
+        }
+      }
+      const nextDeliv = new Set(next.scope?.deliverables ?? [])
+      for (const d of prev.scope?.deliverables ?? []) {
+        if (!nextDeliv.has(d)) {
+          throw new PlanRunTransitionError(
+            'INVALID_REPLACEMENT',
+            `Replacement cannot drop required deliverable "${d}" from method intent "${prev.id}".`
+          )
+        }
+      }
     }
   }
   const effectiveIntents = result.spec.methodIntents ?? []

@@ -65,22 +65,22 @@ const FILE_EXT_GROUP =
 
 const FILE_PATH_TOKEN_RE = new RegExp(
   [
-    '`[^`\\n]+`',
-    `(?<!\\w)"[^"\\n]*(?:\\/|\\.${FILE_EXT_GROUP})"`,
-    `(?<!\\w)'[^'\\n]*(?:\\/|\\.${FILE_EXT_GROUP})'(?!\\w)`,
-    `“[^”\\n]*(?:\\/|\\.${FILE_EXT_GROUP})”`,
-    `(?:[\\w.\\-\\u4e00-\\u9fff]+\\/)*[\\w.\\-\\u4e00-\\u9fff]+\\.${FILE_EXT_GROUP}`
+    `\`[^\`\\s\\n]*(?:\\/|\\.${FILE_EXT_GROUP})\``,
+    `(?<!\\w)"[^"\\s\\n]*(?:\\/|\\.${FILE_EXT_GROUP})"`,
+    `(?<!\\w)'[^'\\s\\n]*(?:\\/|\\.${FILE_EXT_GROUP})'(?!\\w)`,
+    `“[^”\\s\\n]*(?:\\/|\\.${FILE_EXT_GROUP})”`,
+    `(?:[\\w.\\-\\u4e00-\\u9fff]+\\/)*[\\w.\\-\\u4e00-\\u9fff]+\\.${FILE_EXT_GROUP}(?!\\w)`
   ].join('|'),
   'giu'
 )
 
-const PVALUE_THRESHOLD_RE = /\bp\s*[<≤=]\s*0?\.\d+/i
+const PVALUE_THRESHOLD_RE = /(?:\bp\s*[<≤=]\s*0?\.\d+|[pq]\s*值\s*(?:小于|低于|<|≤|=)\s*0?\.\d+)/iu
 
 const INFERENCE_OR_CLAIM_PREDICATE_EN_RE =
   /\b(?:compare|comparison|estimate|calculate|compute|test|verify|validate|reliable|reliability|significant|significance|predict|effect|association|correlation|distribution|statistic|statistical|differential|model|regression|p-?value|fdr|anova|wilcoxon|t-?test|enrich(?:ment)?|conclude|conclusion|interpret|hypothesis)\b/i
 
 const INFERENCE_OR_CLAIM_PREDICATE_ZH_RE =
-  /(?:比较|对比|检验|显著性|显著|差异分析|差异表达|相关性|回归|拟合|模型|推断|效应量|假设检验|验证.{0,8}(?:结论|统计|可靠)|结论是否可靠|科学结论|解释.{0,6}(?:结果|机制|差异))/u
+  /(?:比较|对比|检验|显著性|显著|差异分析|差异表达|相关性|回归|拟合|模型|推断|效应量|假设检验|[pq]\s*值|验证.{0,8}(?:结论|统计|可靠)|结论是否可靠|科学结论|解释.{0,6}(?:结果|机制|差异))/u
 
 const ENGINEERING_OPERATION_RE =
   /^(?:(?:convert|reformat|rename|refactor|format|validate schema|check integrity)\b|(?:格式转换|转换.{0,12}格式|代码重构|修改代码|检查.{0,8}完整性|校验.{0,8}格式))/iu
@@ -152,7 +152,15 @@ export function classifyResearchAction(question: string | undefined): ResearchAc
   if (isRoutineInventoryQuestion(trimmed)) return 'metadata_inventory'
   const sanitized = stripPathAndQuotedLiterals(trimmed)
   if (CLAIM_VERIFICATION_RE.test(sanitized)) return 'claim_verification'
-  if (ENGINEERING_OPERATION_RE.test(sanitized)) return 'engineering_operation'
+  // Narrow schema validation without any statistical/p-value predicate is engineering.
+  if (
+    /^validate schema\b/i.test(sanitized) &&
+    !PVALUE_THRESHOLD_RE.test(sanitized) &&
+    !INFERENCE_OR_CLAIM_PREDICATE_ZH_RE.test(sanitized) &&
+    !INFERENCE_OR_CLAIM_PREDICATE_EN_RE.test(sanitized.replace(/^validate schema\b/i, ''))
+  ) {
+    return 'engineering_operation'
+  }
   if (
     INFERENCE_OR_CLAIM_PREDICATE_EN_RE.test(sanitized) ||
     INFERENCE_OR_CLAIM_PREDICATE_ZH_RE.test(sanitized) ||
@@ -160,6 +168,7 @@ export function classifyResearchAction(question: string | undefined): ResearchAc
   ) {
     return 'statistical_inference'
   }
+  if (ENGINEERING_OPERATION_RE.test(sanitized)) return 'engineering_operation'
   return 'scientific_interpretation'
 }
 

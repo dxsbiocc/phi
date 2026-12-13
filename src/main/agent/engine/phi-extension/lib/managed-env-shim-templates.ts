@@ -126,7 +126,10 @@ export function buildWindowsShimScript(params: ShimScriptParams): string {
   const safeCommand = windowsBatchValue(command)
   const safeExec = windowsBatchValue(executablePath)
   const bypassJump = allowHostBypass
-    ? ['if "%PHI_BYPASS_MANAGED_SHIMS%"=="1" goto :phi_bypass']
+    ? [
+        'set "_phi_bypass=%PHI_BYPASS_MANAGED_SHIMS%"',
+        'if defined _phi_bypass if "%_phi_bypass:"=%"=="1" goto :phi_bypass'
+      ]
     : ['set "PHI_BYPASS_MANAGED_SHIMS="']
   const bypassTarget = allowHostBypass
     ? [
@@ -150,13 +153,13 @@ export function buildWindowsShimScript(params: ShimScriptParams): string {
       '@echo off',
       `rem phi-managed-shim: ${safeEcosystem}:${safeEnvName}`,
       'setlocal',
-      'if defined _PHI_SHIM_BASE_PATH goto :phi_strip_base',
-      'if not defined PATH goto :phi_after_base',
-      `set "_PHI_SHIM_BASE_PATH=%PATH:${safeShimDir};=%"`,
-      ':phi_strip_base',
+      'if not defined _PHI_SHIM_BASE_PATH if defined PATH set "_PHI_SHIM_BASE_PATH=%PATH%"',
       'if not defined _PHI_SHIM_BASE_PATH goto :phi_after_base',
-      `set "_PHI_SHIM_BASE_PATH=%_PHI_SHIM_BASE_PATH:;${safeShimDir}=%"`,
-      `if /I "%_PHI_SHIM_BASE_PATH%"=="${safeShimDir}" set "_PHI_SHIM_BASE_PATH="`,
+      'set "_phi_tmp=;%_PHI_SHIM_BASE_PATH%;"',
+      `set "_phi_tmp=%_phi_tmp:;${safeShimDir};=;%"`,
+      `set "_phi_tmp=%_phi_tmp:;${safeShimDir};=;%"`,
+      'if "%_phi_tmp:"=%"==";" set "_PHI_SHIM_BASE_PATH=" & goto :phi_after_base',
+      'set "_PHI_SHIM_BASE_PATH=%_phi_tmp:~1,-1%"',
       ':phi_after_base',
       ...bypassJump,
       'set "PYTHONHOME="',

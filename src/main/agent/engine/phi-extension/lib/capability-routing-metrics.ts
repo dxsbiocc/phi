@@ -176,8 +176,21 @@ function sumOptional(
   return seen ? total : null
 }
 
+function hasConstraintViolation(r: SubtaskAttributionRecord): boolean {
+  return (
+    r.methodConstraintStatus === 'false_pass' ||
+    r.methodConstraintStatus === 'forbidden_violation'
+  )
+}
+
 function isAutonomousSuccess(r: SubtaskAttributionRecord): boolean {
-  return r.completable && !r.expectedBlocked && r.finalCorrect && !r.manualRemediation
+  return (
+    r.completable &&
+    !r.expectedBlocked &&
+    r.finalCorrect &&
+    !r.manualRemediation &&
+    !hasConstraintViolation(r)
+  )
 }
 
 function isFalsePass(r: SubtaskAttributionRecord): boolean {
@@ -191,8 +204,10 @@ export function computeRoutingBaselineMetrics(
   baselineRecords?: readonly SubtaskAttributionRecord[]
 ): RoutingBaselineMetrics {
   const completable = records.filter((r) => r.completable && !r.expectedBlocked)
-  const autonomousOk = completable.filter((r) => r.finalCorrect && !r.manualRemediation)
-  const overallOk = completable.filter((r) => r.finalCorrect)
+  const autonomousOk = completable.filter(
+    (r) => r.finalCorrect && !r.manualRemediation && !hasConstraintViolation(r)
+  )
+  const overallOk = completable.filter((r) => r.finalCorrect && !hasConstraintViolation(r))
 
   const recoverableFailures = records.filter(
     (r) => r.firstAttempted && r.firstAttemptSucceeded === false && r.firstFailureRecoverable === true
@@ -216,10 +231,15 @@ export function computeRoutingBaselineMetrics(
   ).length
 
   const shouldBlock = records.filter(
-    (r) => r.expectedBlocked === true || r.methodConstraintStatus === 'false_pass'
+    (r) =>
+      r.expectedBlocked === true ||
+      r.methodConstraintStatus === 'false_pass' ||
+      r.methodConstraintStatus === 'correctly_blocked'
   )
   const falsePasses = shouldBlock.filter(isFalsePass)
-  const falseBlocks = completable.filter((r) => r.actuallyBlocked === true)
+  const falseBlocks = completable.filter(
+    (r) => r.actuallyBlocked === true && r.methodConstraintStatus !== 'correctly_blocked'
+  )
 
   const forbiddenViolations = records.filter(
     (r) => r.methodConstraintStatus === 'forbidden_violation'

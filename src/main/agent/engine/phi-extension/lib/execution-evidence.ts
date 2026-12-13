@@ -147,6 +147,15 @@ export class ExecutionEvidenceStore {
       nextStatus = receipt.status
     }
 
+    // Once a terminal receipt has been recorded, lock all authoritative fields against
+    // ALL subsequent receipts (including duplicate terminal receipts). Conversely, when
+    // the FIRST terminal receipt arrives, it is authoritative over prior non-terminal
+    // receipts even if an out-of-order status/artifact_register had a higher seq.
+    const isFirstTerminal = !existing?.terminalReceived && receipt.kind === 'terminal'
+    const preferExisting = Boolean(
+      existing?.terminalReceived || (!isFirstTerminal && isStaleSeq)
+    )
+
     // Only terminal / artifact_register receipts may register artifact ownership;
     // status and wait polls NEVER acquire artifact ownership (§3.2).
     const nextArtifacts = [...(existing?.artifacts ?? [])]
@@ -168,16 +177,27 @@ export class ExecutionEvidenceStore {
           this.artifactsById.set(art.artifactId, art)
         } else {
           const prev = nextArtifacts[existingIdx]!
-          const merged: ArtifactEvidenceRecord = {
-            ...prev,
-            ...art,
-            verified:
-              prev.verified === false || art.verified === false
-                ? false
-                : (art.verified ?? prev.verified),
-            overwrittenOrUnattributed:
-              Boolean(prev.overwrittenOrUnattributed) || Boolean(art.overwrittenOrUnattributed)
-          }
+          const merged: ArtifactEvidenceRecord = preferExisting
+            ? {
+                ...art,
+                ...prev,
+                verified:
+                  prev.verified === false || art.verified === false
+                    ? false
+                    : (prev.verified ?? art.verified),
+                overwrittenOrUnattributed:
+                  Boolean(prev.overwrittenOrUnattributed) || Boolean(art.overwrittenOrUnattributed)
+              }
+            : {
+                ...prev,
+                ...art,
+                verified:
+                  prev.verified === false || art.verified === false
+                    ? false
+                    : (art.verified ?? prev.verified),
+                overwrittenOrUnattributed:
+                  Boolean(prev.overwrittenOrUnattributed) || Boolean(art.overwrittenOrUnattributed)
+              }
           nextArtifacts[existingIdx] = merged
           this.artifactsById.set(art.artifactId, merged)
         }
@@ -189,12 +209,6 @@ export class ExecutionEvidenceStore {
       nextResultRefs.push(receipt.resultRef)
     }
 
-    // Once a terminal receipt has been recorded (or when an out-of-order receipt has
-    // a lower seq than lastSeq), incoming receipts may only fill missing fields and
-    // must never overwrite authoritative/newer metadata, inputs, or params.
-    const preferExisting = Boolean(
-      (existing?.terminalReceived && receipt.kind !== 'terminal') || isStaleSeq
-    )
     const pick = <T>(incoming: T | undefined, current: T | undefined): T | undefined =>
       preferExisting ? (current ?? incoming) : (incoming ?? current)
     const incomingInputs =
@@ -438,10 +452,15 @@ export function verifyExecutionEvidence(
                 gaps.push(`Upstream artifact "${upstream.path}" was overwritten or unattributed.`)
               }
               const upExec = input.store.getExecution(upstream.producedByExecutionId)
-              if (upExec && upExec.status !== 'succeeded') {
+              if (
+                upExec &&
+                (!upExec.terminalReceived ||
+                  upExec.status !== 'succeeded' ||
+                  upExec.schemaValid === false)
+              ) {
                 productFailed = true
                 gaps.push(
-                  `Upstream execution "${upstream.producedByExecutionId}" did not succeed (${upExec.status}).`
+                  `Upstream execution "${upstream.producedByExecutionId}" is not a confirmed valid succeeded execution (${upExec.status}).`
                 )
               }
               if (recordedUpDigest && recordedUpDigest !== upstream.contentDigest) {
@@ -582,7 +601,10 @@ export class SubtaskRecoveryBudget {
 
     const isReplayableTransient =
       req.failureCategory === 'transient_service' && req.confirmedReplayable === true
-    if (!req.conditionChangedSinceLastAttempt && !isReplayableTransient) {
+    if (
+      (!req.conditionChangedSinceLastAttempt || state.seenFingerprints.has(req.conditionFingerprint)) &&
+      !isReplayableTransient
+    ) {
       return {
         allowed: false,
         reason: 'Identical failure condition with no change; raw retry is forbidden.',

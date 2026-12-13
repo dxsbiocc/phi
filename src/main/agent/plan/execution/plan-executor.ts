@@ -257,9 +257,11 @@ class PlanExecutorImplementation implements PlanExecutor {
     at: string
   ): Awaitable<PlanRunEvent> {
     const candidate = eventForOutcome(stepId, outcome, at)
-    const hasMethodConstraints = collectRunMethodIntents(state).length > 0
+    const hasEnforcedMethodConstraints = collectRunMethodIntents(state).some(
+      (i) => i.mode === 'required' || i.mode === 'forbidden'
+    )
     return candidate.type === 'step_succeeded' &&
-      (this.deps.verifyStep || this.deps.readStepExecutionEvidence || hasMethodConstraints)
+      (this.deps.verifyStep || this.deps.readStepExecutionEvidence || hasEnforcedMethodConstraints)
       ? this.verifySucceededStep(state.id, state, stepId, candidate.report, at)
       : candidate
   }
@@ -866,10 +868,9 @@ class PlanExecutorImplementation implements PlanExecutor {
     })
   }
 
-  async skipStep(runId: string, stepId: string): Promise<PlanRunState> {
-    const state = this.runtime.states.get(runId)
-    if (state) {
-      this.sessionInterruptCauses.delete(state.sessionId)
+  skipStep(runId: string, stepId: string): Promise<PlanRunState> {
+    return this.enqueue(runId, async () => {
+      const state = requireState(this.runtime, runId)
       const skipCheck = await verifySkipStepAllowedByMethodConstraints({
         deps: this.deps,
         runId,
@@ -882,8 +883,9 @@ class PlanExecutorImplementation implements PlanExecutor {
           skipCheck.reason ?? `Cannot skip required step "${stepId}" without explicit authorization.`
         )
       }
-    }
-    return this.transition(runId, { type: 'skip_step', stepId, at: clockNow(this.deps.clock) })
+      this.sessionInterruptCauses.delete(state.sessionId)
+      return this.apply(runId, { type: 'skip_step', stepId, at: clockNow(this.deps.clock) })
+    })
   }
 
   private async finishApprovedReplacement(runId: string): Promise<PlanRunState> {

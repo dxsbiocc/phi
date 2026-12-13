@@ -614,7 +614,9 @@ export function compilePlanProvenanceReport(
         (intent) =>
           intent.mode === 'required' &&
           intent.target.kind !== 'methodology' &&
-          (!intent.scope?.stepIds?.length || intent.scope.stepIds.includes(step.id)) &&
+          (intent.scope?.stepIds?.length
+            ? intent.scope.stepIds.includes(step.id)
+            : input.state.spec.steps.length === 1) &&
           capabilityRefsMatch(intent.target, step.route!.capability, 'strict')
       )
       if (alreadyCovered) return []

@@ -22,6 +22,7 @@ export type ExecutionLocality =
   | 'target_bound'
   | 'desktop_remote_safe'
   | 'desktop_host_bound'
+  | 'remote_worker_supported'
 
 export type CapabilityAvailability = 'callable' | 'activatable' | 'installable' | 'unavailable'
 
@@ -138,7 +139,7 @@ const PROMPT_INJECTION_RE =
   /(?:ignore\s+previous\s+instructions|override\s+policy|grant\s+permission|bypass\s+approval|system\s*prompt|忽略(?:之前|上述)指令|绕过审批|授予权限)/giu
 
 const PROHIBITION_CLAUSE_RE =
-  /(?:不要(?:使用|运行|调用)|禁止(?:使用|运行|调用)|别用|do\s+not\s+use|don't\s+use|never\s+use|avoid\s+using)\s+[^\s,，。;；]+/giu
+  /(?:(?:不要(?:使用|运行|调用)|禁止(?:使用|运行|调用)|别用)\s*([^\s,，。;；]+)|(?:do\s+not\s+use|don't\s+use|never\s+use|avoid\s+using)\s+([^\s,，。;；]+))/giu
 
 function escapeKeySegment(value: string): string {
   return value.replace(/%/gu, '%25').replace(/:/gu, '%3A').replace(/\|/gu, '%7C')
@@ -215,7 +216,7 @@ function escapeRegExp(value: string): string {
 
 function textMatchesToken(haystack: string, tok: string): boolean {
   if (!haystack || !tok) return false
-  if (tok.length <= 3 && /^[a-z0-9]+$/u.test(tok)) {
+  if (/^[a-z0-9]+$/u.test(tok)) {
     return new RegExp(`(?:^|[^a-z0-9])${escapeRegExp(tok)}(?:$|[^a-z0-9])`, 'u').test(haystack)
   }
   return haystack.includes(tok)
@@ -294,7 +295,8 @@ export function resolveCapabilityAvailability(
       }
     } else if (
       entry.executionLocality !== 'worker_local' &&
-      entry.executionLocality !== 'target_bound'
+      entry.executionLocality !== 'target_bound' &&
+      entry.executionLocality !== 'remote_worker_supported'
     ) {
       // Fail closed on unknown execution locality on SSH.
       return { availability: 'unavailable', reason: 'host_incompatible' }
@@ -455,12 +457,17 @@ export function discoverTaskCapabilities(options: {
   }> = []
   for (const req of context.requiredRefs ?? []) {
     const reqKey = canonicalCapabilityKey(req)
-    const hasSpecificQualifier = Boolean(req.source || req.packageId || req.server)
     const match =
       catalog.find((e) => canonicalCapabilityKey(e.ref) === reqKey) ??
-      (!hasSpecificQualifier
-        ? catalog.find((e) => e.ref.kind === req.kind && e.ref.id === req.id)
-        : undefined)
+      catalog.find(
+        (e) =>
+          e.ref.kind === req.kind &&
+          e.ref.id === req.id &&
+          (!req.source || e.ref.source === req.source) &&
+          (!req.packageId || e.ref.packageId === req.packageId) &&
+          (!req.server || e.ref.server === req.server) &&
+          (!req.tool || e.ref.tool === req.tool)
+      )
     if (!match) {
       requiredDiagnostics.push({ ref: req, availability: 'unavailable', reason: 'not_in_catalog' })
     } else {
@@ -505,12 +512,18 @@ export function discoverTaskCapabilities(options: {
     if (!deduped.has(key)) deduped.set(key, entry)
   }
 
+  const inlineProhibitedIds = new Set<string>()
+  for (const m of context.taskGoal.matchAll(PROHIBITION_CLAUSE_RE)) {
+    const raw = (m[1] ?? m[2] ?? '').trim().toLowerCase()
+    if (raw) inlineProhibitedIds.add(raw)
+  }
   const strippedTaskGoalLower = context.taskGoal.replace(PROHIBITION_CLAUSE_RE, ' ').toLowerCase()
   const preferredSet = new Set((context.preferredIds ?? []).map((id) => id.toLowerCase()))
   const scored: Array<Omit<TaskCapabilityCandidate, 'rank'>> = []
 
   for (const [canonicalKey, entry] of deduped.entries()) {
     if (options.alreadyRecommendedKeys?.has(canonicalKey)) continue
+    if (inlineProhibitedIds.has(entry.ref.id.toLowerCase())) continue
     const avail = resolveCapabilityAvailability(entry, context)
     if (avail.availability === 'unavailable') continue
 
@@ -524,7 +537,7 @@ export function discoverTaskCapabilities(options: {
 
     if (
       idLower.length >= 2 &&
-      new RegExp(`(?:^|[^a-z0-9])${escapeRegExp(idLower)}(?:$|[^a-z0-9])`, 'u').test(
+      new RegExp(`(?:^|[^a-z0-9_-])${escapeRegExp(idLower)}(?:$|[^a-z0-9_-])`, 'u').test(
         strippedTaskGoalLower
       )
     ) {

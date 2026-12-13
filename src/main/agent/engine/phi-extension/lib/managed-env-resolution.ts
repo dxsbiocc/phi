@@ -613,19 +613,30 @@ function resolveLockedEcosystem(
   }
 
   const hasManagedSelector = Boolean(targetEnvId || targetPrefix || targetEnvName)
-  const matchedEntry =
+  const matchingEntries =
     !isExternal && hasManagedSelector
-      ? readyEntries.find(
-          (e) =>
-            (!targetEnvId || e.id === targetEnvId) &&
-            (!targetPrefix ||
-              normalizePathForCompare(e.prefix) === normalizePathForCompare(targetPrefix)) &&
-            (!targetEnvName || e.name === targetEnvName)
-        )
-      : undefined
+      ? readyEntries
+          .filter(
+            (e) =>
+              (!targetEnvId || e.id === targetEnvId) &&
+              (!targetPrefix ||
+                normalizePathForCompare(e.prefix) === normalizePathForCompare(targetPrefix)) &&
+              (!targetEnvName || e.name === targetEnvName)
+          )
+          .sort((a, b) => {
+            if (targetLockSha) {
+              const aMatch = a.lockSha256 === targetLockSha ? 1 : 0
+              const bMatch = b.lockSha256 === targetLockSha ? 1 : 0
+              if (aMatch !== bMatch) return bMatch - aMatch
+            }
+            return (b.updatedAt ?? '').localeCompare(a.updatedAt ?? '')
+          })
+      : []
+  const matchedEntry = matchingEntries[0]
 
-  // Detect cross-field conflict: e.g. Lock A specifies envId of env-1 while Lock B specifies envName of env-2.
-  if (!isExternal && !matchedEntry && callerLocks.length > 1) {
+  // Detect cross-field conflict (both single-lock and multi-lock): e.g. envId of env-1
+  // combined with prefix or envName of env-2, or an unmatched required envId.
+  if (!isExternal && !matchedEntry) {
     const anyPartialMatch = readyEntries.some(
       (e) =>
         (targetEnvId && e.id === targetEnvId) ||
@@ -633,7 +644,9 @@ function resolveLockedEcosystem(
           normalizePathForCompare(e.prefix) === normalizePathForCompare(targetPrefix)) ||
         (targetEnvName && e.name === targetEnvName)
     )
-    if (anyPartialMatch) {
+    const selectorCount =
+      (targetEnvId ? 1 : 0) + (targetPrefix ? 1 : 0) + (targetEnvName ? 1 : 0)
+    if (anyPartialMatch && selectorCount >= 2) {
       return {
         ecosystem: spec.ecosystem,
         baseName: spec.baseName,
@@ -646,6 +659,26 @@ function resolveLockedEcosystem(
           sources,
           recoveryHint:
             'Approve a single target environment that satisfies all locks or clear the conflicting lock.'
+        },
+        executables: {}
+      }
+    }
+    if (targetEnvId) {
+      return {
+        ecosystem: spec.ecosystem,
+        baseName: spec.baseName,
+        source: 'locked',
+        envName: targetEnvName ?? spec.baseName,
+        ...(targetPrefix ? { prefix: targetPrefix } : {}),
+        ...(targetLockSha ? { lockSha256: targetLockSha } : {}),
+        locked: true,
+        lockSources: sources,
+        conflict: {
+          kind: 'locked_external_unavailable',
+          message: `Mandatory ${spec.ecosystem} environment ID "${targetEnvId}" is unavailable`,
+          sources,
+          recoveryHint:
+            'Build or restore the locked environment via env_build / env_request, or explicitly approve a new binding.'
         },
         executables: {}
       }

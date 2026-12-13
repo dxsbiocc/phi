@@ -42,6 +42,7 @@ type HostRequest = (method: string, params: unknown) => Promise<unknown>
 
 const VALID_EXECUTION_LOCALITIES = new Set([
   'worker_local',
+  'target_bound',
   'desktop_host_bound',
   'desktop_remote_safe',
   'remote_worker_supported'

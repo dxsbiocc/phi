@@ -97,11 +97,23 @@ export function reviewPlanAgainstMethodIntents(options: {
   const preferredIntents = intents.filter((i) => i.mode === 'preferred')
   const forbiddenIntents = intents.filter((i) => i.mode === 'forbidden')
 
+function scopesOverlap(
+  a: readonly string[] | undefined,
+  b: readonly string[] | undefined
+): boolean {
+  if (!a || a.length === 0 || !b || b.length === 0) return true
+  return a.some((id) => b.includes(id))
+}
+
   // 1. Forbidden vs Required / Preferred conflict resolution (§3.1)
   for (const forb of forbiddenIntents) {
     if (!isCapabilityTarget(forb.target)) continue
     for (const req of requiredIntents) {
-      if (isCapabilityTarget(req.target) && capabilityRefsMatch(forb.target, req.target, 'broad')) {
+      if (
+        isCapabilityTarget(req.target) &&
+        scopesOverlap(forb.scope?.stepIds, req.scope?.stepIds) &&
+        capabilityRefsMatch(forb.target, req.target, 'broad')
+      ) {
         blockingConflicts.push({
           kind: 'forbidden_vs_required',
           intentId: req.id,
@@ -111,7 +123,11 @@ export function reviewPlanAgainstMethodIntents(options: {
       }
     }
     for (const pref of preferredIntents) {
-      if (isCapabilityTarget(pref.target) && capabilityRefsMatch(forb.target, pref.target, 'broad')) {
+      if (
+        isCapabilityTarget(pref.target) &&
+        scopesOverlap(forb.scope?.stepIds, pref.scope?.stepIds) &&
+        capabilityRefsMatch(forb.target, pref.target, 'broad')
+      ) {
         advisoryConflicts.push({
           kind: 'forbidden_overrides_preferred',
           intentId: pref.id,
@@ -143,6 +159,8 @@ export function reviewPlanAgainstMethodIntents(options: {
       })
     }
     for (const forb of forbiddenIntents) {
+      const forbSteps = forb.scope?.stepIds
+      if (forbSteps && forbSteps.length > 0 && !forbSteps.includes(step.id)) continue
       if (isCapabilityTarget(forb.target) && capabilityRefsMatch(forb.target, cap, 'broad')) {
         blockingConflicts.push({
           kind: 'forbidden_route_selected',

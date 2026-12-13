@@ -160,10 +160,36 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 }
 
-function nonEmptyStringList(value: unknown): string[] | undefined {
+const VALID_SNAPSHOT_LOCALITIES = new Set([
+  'worker_local',
+  'target_bound',
+  'desktop_host_bound',
+  'desktop_remote_safe',
+  'remote_worker_supported'
+])
+
+function validSnapshotLocality(value: unknown): string | undefined {
+  return typeof value === 'string' && VALID_SNAPSHOT_LOCALITIES.has(value) ? value : undefined
+}
+
+function clampStringList(
+  value: unknown,
+  maxItems: number,
+  maxChars: number
+): string[] | undefined {
   if (!Array.isArray(value)) return undefined
-  const out = value.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+  const out: string[] = []
+  for (const item of value) {
+    if (typeof item !== 'string') continue
+    const clamped = clampText(item, maxChars)
+    if (clamped.length > 0) out.push(clamped)
+    if (out.length >= maxItems) break
+  }
   return out.length > 0 ? out : undefined
+}
+
+function nonEmptyStringList(value: unknown): string[] | undefined {
+  return clampStringList(value, 64, 256)
 }
 
 function parseCatalogPackages(raw: unknown): PrerouterCatalogPackage[] {
@@ -274,30 +300,26 @@ function collectInstalledWrappersFromDisk(
     })) {
       const manifest = entry.manifest
       if (!manifest?.id) continue
-      const title = clampText(manifest.name || manifest.id, 256) || manifest.id
-      const tags = [entry.toolFamily, entry.packageId].filter(
-        (value): value is string => typeof value === 'string' && value.length > 0
-      )
       const rawManifest = manifest as unknown as Record<string, unknown>
-      const platforms = nonEmptyStringList(rawManifest.platforms)
-      const inputs = nonEmptyStringList(rawManifest.inputs)
-      const outputs = nonEmptyStringList(rawManifest.outputs)
+      const id = clampText(manifest.id, 256)
+      if (!id) continue
+      const title = clampText(manifest.name || id, 256) || id
+      const packageId = entry.packageId ? clampText(entry.packageId, 256) : undefined
+      const tags = clampStringList([entry.toolFamily, entry.packageId], 32, 256)
+      const platforms = clampStringList(rawManifest.platforms, 16, 32)
+      const inputs = clampStringList(rawManifest.inputs, 64, 256)
+      const outputs = clampStringList(rawManifest.outputs, 64, 256)
       const version =
-        typeof rawManifest.version === 'string' && rawManifest.version
-          ? rawManifest.version
-          : undefined
-      const executionLocality =
-        typeof rawManifest.executionLocality === 'string' && rawManifest.executionLocality
-          ? rawManifest.executionLocality
-          : undefined
-      wrappers.set(manifest.id, {
-        id: manifest.id,
+        typeof rawManifest.version === 'string' ? clampText(rawManifest.version, 64) || undefined : undefined
+      const executionLocality = validSnapshotLocality(rawManifest.executionLocality)
+      wrappers.set(id, {
+        id,
         title,
         summary: clampText(manifest.summary || '', 512),
-        ...(entry.packageId ? { packageId: entry.packageId } : {}),
-        ...(tags.length > 0 ? { tags } : {}),
+        ...(packageId ? { packageId } : {}),
+        ...(tags ? { tags } : {}),
         ...(version ? { version } : {}),
-        source: entry.packageId ? 'official_package' : 'local_custom',
+        source: packageId ? 'official_package' : 'local_custom',
         ...(platforms ? { platforms } : {}),
         ...(executionLocality ? { executionLocality } : {}),
         ...(inputs ? { inputs } : {}),
@@ -314,25 +336,22 @@ function collectInstalledWrappersFromDisk(
       if (manifest.registryStatus === 'retired' || manifest.registryStatus === 'blocked') {
         continue
       }
-      if (wrappers.has(manifest.id)) continue
-      const title = clampText(manifest.name || manifest.id, 256) || manifest.id
+      const id = clampText(manifest.id, 256)
+      if (!id || wrappers.has(id)) continue
+      const title = clampText(manifest.name || id, 256) || id
       const rawManifest = manifest as unknown as Record<string, unknown>
-      const platforms = nonEmptyStringList(rawManifest.platforms)
-      const inputs = nonEmptyStringList(rawManifest.inputs)
-      const outputs = nonEmptyStringList(rawManifest.outputs)
+      const tags = manifest.shortId ? clampStringList([manifest.shortId], 32, 256) : undefined
+      const platforms = clampStringList(rawManifest.platforms, 16, 32)
+      const inputs = clampStringList(rawManifest.inputs, 64, 256)
+      const outputs = clampStringList(rawManifest.outputs, 64, 256)
       const version =
-        typeof rawManifest.version === 'string' && rawManifest.version
-          ? rawManifest.version
-          : undefined
-      const executionLocality =
-        typeof rawManifest.executionLocality === 'string' && rawManifest.executionLocality
-          ? rawManifest.executionLocality
-          : undefined
-      wrappers.set(manifest.id, {
-        id: manifest.id,
+        typeof rawManifest.version === 'string' ? clampText(rawManifest.version, 64) || undefined : undefined
+      const executionLocality = validSnapshotLocality(rawManifest.executionLocality)
+      wrappers.set(id, {
+        id,
         title,
         summary: clampText(manifest.summary || '', 512),
-        ...(manifest.shortId ? { tags: [manifest.shortId] } : {}),
+        ...(tags ? { tags } : {}),
         ...(version ? { version } : {}),
         source: 'local_custom',
         ...(platforms ? { platforms } : {}),
@@ -362,20 +381,30 @@ export function buildCapabilityCatalogSnapshot(
     if (registry.generation) registryGenerations.push(registry.generation)
     for (const pkg of registry.packages) {
       if (!pkg || !pkg.id || !pkg.type) continue
-      const key = `${pkg.type}:${pkg.id}`
+      const type = clampText(pkg.type, 64)
+      const id = clampText(pkg.id, 256)
+      if (!type || !id) continue
+      const key = `${type}:${id}`
       if (packages.has(key)) continue
+      const category = pkg.category ? clampText(pkg.category, 128) || undefined : undefined
+      const version = pkg.version ? clampText(pkg.version, 64) || undefined : undefined
+      const source = pkg.source ? clampText(pkg.source, 64) || undefined : undefined
+      const platforms = clampStringList(pkg.platforms, 16, 32)
+      const executionLocality = validSnapshotLocality(pkg.executionLocality)
+      const inputs = clampStringList(pkg.inputs, 64, 256)
+      const outputs = clampStringList(pkg.outputs, 64, 256)
       packages.set(key, {
-        type: clampText(pkg.type, 64),
-        id: clampText(pkg.id, 256),
-        title: clampText(pkg.title || pkg.id, 256) || pkg.id,
+        type,
+        id,
+        title: clampText(pkg.title || id, 256) || id,
         summary: clampText(pkg.summary || '', 512),
-        ...(pkg.category ? { category: clampText(pkg.category, 128) } : {}),
-        ...(pkg.version ? { version: clampText(pkg.version, 64) } : {}),
-        ...(pkg.source ? { source: clampText(pkg.source, 64) } : {}),
-        ...(pkg.platforms ? { platforms: pkg.platforms } : {}),
-        ...(pkg.executionLocality ? { executionLocality: pkg.executionLocality } : {}),
-        ...(pkg.inputs ? { inputs: pkg.inputs } : {}),
-        ...(pkg.outputs ? { outputs: pkg.outputs } : {})
+        ...(category ? { category } : {}),
+        ...(version ? { version } : {}),
+        ...(source ? { source } : {}),
+        ...(platforms ? { platforms } : {}),
+        ...(executionLocality ? { executionLocality } : {}),
+        ...(inputs ? { inputs } : {}),
+        ...(outputs ? { outputs } : {})
       })
       if (packages.size >= MAX_SNAPSHOT_PACKAGES) break
     }

@@ -639,3 +639,286 @@ test('Adversarial P0/P3/P4: out-of-order seq/terminal lock, first raw retry bloc
   ])
   assert.equal(metrics.falsePassRate.numerator, 1)
 })
+
+test('Adversarial Round 2: single-lock cross-field, interpreter-only script tools, run_all cells, locality/schema/audit/preinstall, terminal lock, replan mutation, and metrics', async () => {
+  // 1. Single-lock cross-field conflict & interpreter-only scriptPathFromRun
+  const { scriptPathFromRun } = await import('../src/main/agent/content/skill-tool-types')
+  assert.equal(scriptPathFromRun(['python3', '-m', 'my_pkg.cli']), 'python3.py')
+  assert.equal(scriptPathFromRun(['Rscript', '-e', 'pkg::run()']), 'script.R')
+
+  // liveSessionEnvironment falls through from mismatched binding to matching sessionEnvironment
+  const sent: Array<Record<string, unknown>> = []
+  const rTool = buildSkillRunTool(
+    async (_m, p) => {
+      sent.push(p as Record<string, unknown>)
+      return { ok: true, stdout: '', stderr: '' }
+    },
+    {
+      runtimeSessionId: 's-fall',
+      environmentBinding: { ref: 'phi:python@1' },
+      sessionEnvironment: 'phi:r@1'
+    }
+  )
+  await rTool.execute('tc-fall', { skill: 'bio', script: 'plot.R' }, undefined, { cwd: '/proj' } as never)
+  assert.equal(sent[0]?.sessionEnvironment, 'phi:r@1')
+
+  // 2. notebook_run_all records per-cell identities from result.results
+  const nbGuard = new PersistentProcessEnvGuard()
+  const pyId: RuntimeEnvironmentIdentity = {
+    ecosystem: 'python',
+    host: 'local',
+    source: 'managed',
+    entryPath: '/envs/py/bin/python3',
+    prefix: '/envs/py',
+    envName: 'phi-python'
+  }
+  const nbTools = buildSessionNotebookTools(
+    async () => ({ kind: 'notebook_run_all', results: [{ cellId: 'c1' }, { cellId: 'c2' }] }),
+    'sess-nb-all',
+    undefined,
+    { envGuard: nbGuard, resolveRequestedIdentity: () => pyId }
+  )
+  const runAll = nbTools.find((t) => t.name === 'notebook_run_all')
+  assert.ok(runAll)
+  await runAll.execute('tc-all', {}, undefined, {} as never)
+  assert.deepEqual(
+    nbGuard.getCellRecords().map((r) => r.cellId),
+    ['c1', 'c2']
+  )
+
+  // 3. ExecutionLocality unified across discovery & kernel protocol schema
+  const { capabilityCatalogSnapshotSchema } = await import('../src/shared/kernel-protocol/methods')
+  assert.doesNotThrow(() =>
+    capabilityCatalogSnapshotSchema.parse({
+      generation: '0123456789abcdef',
+      installedWrappers: [
+        {
+          id: 'w1',
+          title: 'W1',
+          summary: 'S',
+          executionLocality: 'target_bound'
+        }
+      ],
+      catalogPackages: [
+        {
+          type: 'wrapper',
+          id: 'w2',
+          title: 'W2',
+          summary: 'S',
+          executionLocality: 'remote_worker_supported'
+        }
+      ]
+    })
+  )
+
+  const sshCtx: DiscoveryContext = {
+    projectId: 'p1',
+    taskGoal: '不要使用fastqc，请比对测序数据并运行fastqc-report',
+    role: 'main',
+    mode: 'auto',
+    executionHost: 'ssh',
+    platform: 'linux',
+    catalogGeneration: 'gen-2',
+    permissionVersion: 1,
+    envFingerprint: 'fp-2',
+    egressAuthorized: false,
+    requiredRefs: [{ kind: 'wrapper', id: 'fastqc', source: 'official_package' }]
+  }
+  assert.equal(
+    resolveCapabilityAvailability(
+      {
+        ref: { kind: 'wrapper', id: 'w-tb' },
+        title: 'TB',
+        summary: 'TB',
+        generation: 'gen-2',
+        executionLocality: 'target_bound',
+        installed: true
+      },
+      sshCtx
+    ).availability,
+    'callable'
+  )
+
+  // Chinese no-space prohibition, 'star' vs 'Quickstart Guide', 'fastqc' vs 'fastqc-report', partial requiredRefs
+  const disc = discoverTaskCapabilities({
+    catalog: [
+      {
+        ref: { kind: 'wrapper', id: 'fastqc', source: 'official_package', packageId: 'fastqc' },
+        title: 'FastQC',
+        summary: 'QC',
+        generation: 'gen-2',
+        executionLocality: 'worker_local',
+        installed: true
+      },
+      {
+        ref: { kind: 'wrapper', id: 'qs-guide', source: 'official_package', packageId: 'qs' },
+        title: 'Quickstart Guide',
+        summary: 'Onboarding',
+        generation: 'gen-2',
+        executionLocality: 'worker_local',
+        installed: true
+      }
+    ],
+    context: sshCtx
+  })
+  assert.equal(disc.delivered.some((d) => d.capability.id === 'qs-guide'), false)
+  assert.equal(disc.delivered.some((d) => d.capability.id === 'fastqc'), false)
+  assert.equal(disc.requiredDiagnostics[0]?.availability, 'callable')
+
+  // 4. Audit classifier: engineering + statistical compound, backtick wipe, dotted .r, Chinese p值
+  assert.equal(
+    classifyResearchAction('Convert counts to log2 CPM and run differential expression analysis (p < 0.05)'),
+    'statistical_inference'
+  )
+  assert.equal(
+    classifyResearchAction('Show columns in `compare treatment vs control, p < 0.05`'),
+    'statistical_inference'
+  )
+  assert.equal(classifyResearchAction('Check model.regression stability'), 'statistical_inference')
+  const zhPval = assessPlanAuditRisk({
+    version: PLAN_SPEC_VERSION,
+    goal: '检查p值小于0.05的样本编号',
+    researchQuestion: '检查p值小于0.05的样本编号',
+    steps: [{ id: 's1', title: 'S1', instructions: 'Run', acceptance: 'Done', dependsOn: [] }]
+  })
+  assert.equal(zhPval.tier, 'final')
+
+  // 5. Pre-install: dynamicDependencies propagates upward & missing dep rejected on verify
+  const dynItems: PreInstallItem[] = [
+    {
+      source: 'official_package',
+      trustLevel: 'official',
+      packageId: 'dep-dyn',
+      version: '1.0.0',
+      targetHost: 'local',
+      scope: 'project',
+      envLockDigest: 'sha-1',
+      dynamicDependencies: true
+    },
+    {
+      source: 'official_package',
+      trustLevel: 'official',
+      packageId: 'app-req',
+      version: '1.0.0',
+      targetHost: 'local',
+      scope: 'project',
+      envLockDigest: 'sha-1',
+      dependsOn: ['dep-dyn'],
+      requiredByPlan: true
+    }
+  ]
+  const dynBatch = buildApprovedPreInstallBatch({
+    planRevision: 1,
+    allItems: dynItems,
+    selectedPackageIds: ['app-req']
+  })
+  assert.equal(dynBatch.approvedItemKeys.length, 0)
+  assert.ok(dynBatch.singleApprovalFallbackIds.includes('app-req'))
+  assert.ok(dynBatch.blockedRequiredIds.includes('app-req'))
+
+  // 6. EvidenceStore: duplicate terminal never overwrites locked schemaValid; SubtaskRecoveryBudget enforces seenFingerprints
+  const evStore = new ExecutionEvidenceStore()
+  evStore.ingestReceipt({
+    eventId: 't1',
+    executionId: 'ex-lock',
+    seq: 2,
+    kind: 'terminal',
+    status: 'succeeded',
+    schemaValid: true,
+    effectiveParamsDigest: 'good'
+  })
+  evStore.ingestReceipt({
+    eventId: 't2',
+    executionId: 'ex-lock',
+    seq: 3,
+    kind: 'terminal',
+    status: 'failed',
+    schemaValid: false,
+    effectiveParamsDigest: 'bad'
+  })
+  assert.equal(evStore.getExecution('ex-lock')?.schemaValid, true)
+  assert.equal(evStore.getExecution('ex-lock')?.effectiveParamsDigest, 'good')
+
+  const fpBudget = new SubtaskRecoveryBudget({ maxTotalRepairs: 2, maxPerCategory: 2 })
+  assert.equal(
+    fpBudget.requestRecovery({
+      subtaskId: 'sub-fp',
+      failureCategory: 'param_error',
+      conditionFingerprint: 'same-fp',
+      failureEventId: 'e1',
+      conditionChangedSinceLastAttempt: true
+    }).allowed,
+    true
+  )
+  assert.equal(
+    fpBudget.requestRecovery({
+      subtaskId: 'sub-fp',
+      failureCategory: 'verification_failed',
+      conditionFingerprint: 'same-fp',
+      failureEventId: 'e2',
+      conditionChangedSinceLastAttempt: true
+    }).allowed,
+    false
+  )
+
+  // 7. Replan: keeping same intent id while mutating mode or target is rejected
+  const baseSpec: PlanSpec = {
+    version: PLAN_SPEC_VERSION,
+    goal: 'Run DE',
+    methodIntents: [
+      { id: 'req-de', mode: 'required', target: { kind: 'wrapper', id: 'deseq2' }, source: 'user', sourceRef: 'u1' }
+    ],
+    steps: [
+      {
+        id: 's1',
+        title: 'DE',
+        instructions: 'Run deseq2',
+        acceptance: 'Done',
+        dependsOn: [],
+        route: { capability: { kind: 'wrapper', id: 'deseq2' }, selection: 'required' }
+      }
+    ]
+  }
+  const st = reducePlanRun(
+    createPlanRunState({ id: 'r-mut', sessionId: 's1', spec: baseSpec, now: '2026-12-13T00:00:00.000Z' }),
+    { type: 'pause', at: '2026-12-13T00:00:01.000Z' }
+  )
+  assert.throws(
+    () =>
+      reducePlanRun(st, {
+        type: 'replace_remaining_steps',
+        spec: {
+          ...baseSpec,
+          methodIntents: [
+            { id: 'req-de', mode: 'preferred', target: { kind: 'wrapper', id: 'deseq2' }, source: 'user', sourceRef: 'u1' }
+          ]
+        },
+        at: '2026-12-13T00:00:02.000Z'
+      }),
+    /cannot change mode/i
+  )
+
+  // 8. Metrics: correctly_blocked is NOT falseBlock, and forbidden_violation is NOT autonomousOk
+  const m = computeRoutingBaselineMetrics([
+    {
+      subtaskId: 'c1',
+      completable: true,
+      expectedBlocked: false,
+      actuallyBlocked: true,
+      finalCorrect: false,
+      manualRemediation: false,
+      methodConstraintStatus: 'correctly_blocked'
+    },
+    {
+      subtaskId: 'c2',
+      completable: true,
+      expectedBlocked: false,
+      actuallyBlocked: false,
+      finalCorrect: true,
+      manualRemediation: false,
+      methodConstraintStatus: 'forbidden_violation'
+    }
+  ])
+  assert.equal(m.falseBlockRate.numerator, 0)
+  assert.equal(m.autonomousCorrectCompletion.numerator, 0)
+})

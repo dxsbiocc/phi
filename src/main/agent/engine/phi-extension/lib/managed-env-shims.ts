@@ -121,16 +121,19 @@ function prefixProbePaths(
 ): string[] {
   if (platform !== 'win32') {
     const binDir = join(prefix, 'bin')
-    const cmds = ecosystem === 'python' ? ['python3', 'python'] : ['Rscript', 'R']
+    const cmds = ecosystem === 'python' ? ['python3', 'python', 'pytest'] : ['Rscript', 'R']
     return [prefix, binDir, ...cmds.map((cmd) => join(binDir, cmd))]
   }
   if (ecosystem === 'python') {
     return [
       prefix,
       join(prefix, 'Scripts'),
+      join(prefix, 'Library', 'bin'),
       join(prefix, 'python.exe'),
       join(prefix, 'python3.exe'),
-      join(prefix, 'Scripts', 'python.exe')
+      join(prefix, 'Scripts', 'python.exe'),
+      join(prefix, 'Scripts', 'pytest.exe'),
+      join(prefix, 'Library', 'bin', 'python.exe')
     ]
   }
   return [
@@ -284,6 +287,23 @@ export class ManagedEnvShimController {
           parts.push(
             `ext-unavail:${prefixFingerprint(res.unavailableExternalBinding.prefix, res.ecosystem, this.platform)}`
           )
+        }
+      }
+    }
+    for (const [eco, ext] of Object.entries(this.localExtensions)) {
+      if (ext?.prefix) {
+        parts.push(`cfg-local:${eco}:${prefixFingerprint(ext.prefix, eco as ManagedEcosystemId, this.platform)}`)
+      }
+    }
+    for (const [eco, def] of Object.entries(this.sessionDefaults ?? {})) {
+      if (def?.prefix) {
+        parts.push(`cfg-default:${eco}:${prefixFingerprint(def.prefix, eco as ManagedEcosystemId, this.platform)}`)
+      }
+    }
+    for (const [eco, list] of Object.entries(this.locks ?? {})) {
+      for (const lock of list ?? []) {
+        if (lock.prefix) {
+          parts.push(`cfg-lock:${eco}:${prefixFingerprint(lock.prefix, eco as ManagedEcosystemId, this.platform)}`)
         }
       }
     }

@@ -81,14 +81,23 @@ export function buildSessionNotebookTools(
       )
       control?.signal?.throwIfAborted()
       if (requestedIdentity && envGuardOptions) {
-        const resultCellId =
-          result && typeof result === 'object' && typeof (result as Record<string, unknown>).cellId === 'string'
-            ? ((result as Record<string, unknown>).cellId as string)
-            : undefined
-        envGuardOptions.envGuard.recordCellExecution(
-          cellId ?? resultCellId ?? 'cell',
-          requestedIdentity
-        )
+        const resRec =
+          result && typeof result === 'object' ? (result as Record<string, unknown>) : undefined
+        if (action === 'run_all' && Array.isArray(resRec?.results) && resRec.results.length > 0) {
+          for (const item of resRec.results) {
+            const itemCellId =
+              item && typeof item === 'object' && typeof (item as Record<string, unknown>).cellId === 'string'
+                ? ((item as Record<string, unknown>).cellId as string)
+                : 'cell'
+            envGuardOptions.envGuard.recordCellExecution(itemCellId, requestedIdentity)
+          }
+        } else {
+          const resultCellId = typeof resRec?.cellId === 'string' ? resRec.cellId : undefined
+          envGuardOptions.envGuard.recordCellExecution(
+            cellId ?? resultCellId ?? 'cell',
+            requestedIdentity
+          )
+        }
       }
       return result
     },

@@ -166,6 +166,7 @@ export const kernelHelloResultSchema = z
 
 const executionLocalitySchema = z.enum([
   'worker_local',
+  'target_bound',
   'desktop_host_bound',
   'desktop_remote_safe',
   'remote_worker_supported'

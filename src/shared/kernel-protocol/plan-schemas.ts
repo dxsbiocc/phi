@@ -134,14 +134,14 @@ const planMethodRefSchema = z
   .object({
     kind: z.literal('methodology'),
     name: nonEmptyStringSchema.max(200),
-    conditions: z.array(nonEmptyStringSchema.max(300)).max(20).optional()
+    conditions: z.array(nonEmptyStringSchema.max(200)).max(20).optional()
   })
   .strict()
 
 const planMethodIntentScopeSchema = z
   .object({
     stepIds: z.array(boundedStepIdSchema).max(PLAN_MAX_STEPS).optional(),
-    inputPaths: z.array(nonEmptyStringSchema.max(500)).max(100).optional(),
+    inputPaths: z.array(nonEmptyStringSchema.max(500)).max(50).optional(),
     deliverables: z.array(nonEmptyStringSchema.max(500)).max(50).optional()
   })
   .strict()
