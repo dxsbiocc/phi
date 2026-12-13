@@ -412,7 +412,13 @@ export function buildCapabilityCatalogSnapshot(
   }
   const generationParts = [
     ...registryGenerations,
-    `w:${installedWrappers.map((w) => `${w.id}@${w.version ?? ''}`).sort().join(',')}`
+    `w:${installedWrappers
+      .map(
+        (w) =>
+          `${w.id}@${w.version ?? ''}:${w.source ?? ''}:${w.executionLocality ?? ''}:${(w.platforms ?? []).join('/')}:${(w.inputs ?? []).join('/')}:${(w.outputs ?? []).join('/')}:${w.summary}`
+      )
+      .sort()
+      .join(',')}`
   ]
   const generation = createHash('sha256')
     .update(generationParts.join('|'))

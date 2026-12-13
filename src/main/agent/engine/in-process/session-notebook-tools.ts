@@ -1,6 +1,7 @@
 import { raceWithAbort } from '../../host-requests/missing-tool-prompt'
 import { buildNotebookCustomTools } from '../../notebook/notebook-tools'
 import {
+  compareEnvironmentIdentities,
   type PersistentProcessEnvGuard,
   type RuntimeEnvironmentIdentity
 } from '../phi-extension'
@@ -60,6 +61,8 @@ export function buildSessionNotebookTools(
   remoteProjectIdentity?: { sessionId: string; projectId: string },
   envGuardOptions?: SessionNotebookEnvGuardOptions
 ): PhiTool[] {
+  let pendingIdentity: RuntimeEnvironmentIdentity | undefined
+  let inFlight = 0
   return buildNotebookCustomTools(
     async (request, control) => {
       control?.signal?.throwIfAborted()
@@ -67,6 +70,7 @@ export function buildSessionNotebookTools(
       const isExec = !action || NOTEBOOK_EXEC_ACTIONS.has(action)
       const requestedIdentity =
         isExec && envGuardOptions ? envGuardOptions.resolveRequestedIdentity(request) : undefined
+      let trackedInFlight = false
       if (requestedIdentity && envGuardOptions) {
         const check = envGuardOptions.envGuard.checkBeforeExecute(requestedIdentity)
         if (!check.allowed) {
@@ -74,32 +78,58 @@ export function buildSessionNotebookTools(
             `${check.warning} (${check.differences.join('; ')}). Options: ${check.options.join(', ')}`
           )
         }
-      }
-      const result = await raceWithAbort(
-        requestHost('notebookTool.execute', request, { originSessionId: sessionId }),
-        control?.signal
-      )
-      control?.signal?.throwIfAborted()
-      if (requestedIdentity && envGuardOptions) {
-        const resRec =
-          result && typeof result === 'object' ? (result as Record<string, unknown>) : undefined
-        if (action === 'run_all' && Array.isArray(resRec?.results) && resRec.results.length > 0) {
-          for (const item of resRec.results) {
-            const itemCellId =
-              item && typeof item === 'object' && typeof (item as Record<string, unknown>).cellId === 'string'
-                ? ((item as Record<string, unknown>).cellId as string)
-                : 'cell'
-            envGuardOptions.envGuard.recordCellExecution(itemCellId, requestedIdentity)
+        if (!envGuardOptions.envGuard.getActiveIdentity() && pendingIdentity) {
+          const cmp = compareEnvironmentIdentities(pendingIdentity, requestedIdentity)
+          if (!cmp.equivalent) {
+            throw new Error(
+              `Persistent process environment conflict with concurrent execution (${cmp.differences.join('; ')}). Options: restart_and_rerun, run_in_new_kernel, cancel`
+            )
           }
-        } else {
-          const resultCellId = typeof resRec?.cellId === 'string' ? resRec.cellId : undefined
-          envGuardOptions.envGuard.recordCellExecution(
-            cellId ?? resultCellId ?? 'cell',
-            requestedIdentity
-          )
+        }
+        if (!envGuardOptions.envGuard.getActiveIdentity() && !pendingIdentity) {
+          pendingIdentity = requestedIdentity
+        }
+        inFlight += 1
+        trackedInFlight = true
+      }
+      try {
+        const result = await raceWithAbort(
+          requestHost('notebookTool.execute', request, { originSessionId: sessionId }),
+          control?.signal
+        )
+        control?.signal?.throwIfAborted()
+        if (requestedIdentity && envGuardOptions) {
+          const resRec =
+            result && typeof result === 'object' ? (result as Record<string, unknown>) : undefined
+          if (action === 'run_all') {
+            if (Array.isArray(resRec?.results)) {
+              for (const item of resRec.results) {
+                const itemCellId =
+                  item &&
+                  typeof item === 'object' &&
+                  typeof (item as Record<string, unknown>).cellId === 'string'
+                    ? ((item as Record<string, unknown>).cellId as string)
+                    : 'cell'
+                envGuardOptions.envGuard.recordCellExecution(itemCellId, requestedIdentity)
+              }
+            }
+          } else {
+            const resultCellId = typeof resRec?.cellId === 'string' ? resRec.cellId : undefined
+            envGuardOptions.envGuard.recordCellExecution(
+              cellId ?? resultCellId ?? 'cell',
+              requestedIdentity
+            )
+          }
+        }
+        return result
+      } finally {
+        if (trackedInFlight) {
+          inFlight -= 1
+          if (inFlight === 0) {
+            pendingIdentity = undefined
+          }
         }
       }
-      return result
     },
     remoteProjectIdentity
       ? {

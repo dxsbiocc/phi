@@ -455,12 +455,14 @@ export interface ResolveManagedEcosystemsOptions {
   readonly sessionDefaults?: Partial<Record<ManagedEcosystemId, ManagedEcosystemOverride>>
 }
 
-function normalizePathForCompare(value: string): string {
+function normalizePathForCompare(value: string, platform: NodeJS.Platform): string {
+  let canonical: string
   try {
-    return realpathSync(value)
+    canonical = realpathSync(value)
   } catch {
-    return resolve(value)
+    canonical = resolve(value)
   }
+  return platform === 'win32' ? canonical.toLowerCase() : canonical
 }
 
 function resolveOverrideCandidate(
@@ -493,7 +495,8 @@ function resolveLockedEcosystem(
   spec: EcosystemSpec,
   constraints: readonly EcosystemLockConstraint[],
   readyEntries: readonly RawEnvIndexEntry[],
-  platform: NodeJS.Platform
+  platform: NodeJS.Platform,
+  owner?: string
 ): ManagedEcosystemResolution | undefined {
   const callerLocks = constraints.filter((c) => c.scope !== 'wrapper_internal')
   if (callerLocks.length === 0) return undefined
@@ -513,7 +516,8 @@ function resolveLockedEcosystem(
     if (lock.prefix) {
       if (
         targetPrefix &&
-        normalizePathForCompare(targetPrefix) !== normalizePathForCompare(lock.prefix)
+        normalizePathForCompare(targetPrefix, platform) !==
+          normalizePathForCompare(lock.prefix, platform)
       ) {
         return {
           ecosystem: spec.ecosystem,
@@ -613,21 +617,41 @@ function resolveLockedEcosystem(
   }
 
   const hasManagedSelector = Boolean(targetEnvId || targetPrefix || targetEnvName)
+  const nameOnlyWithOwner = Boolean(!targetEnvId && !targetPrefix && targetEnvName && owner)
   const matchingEntries =
     !isExternal && hasManagedSelector
       ? readyEntries
-          .filter(
-            (e) =>
-              (!targetEnvId || e.id === targetEnvId) &&
-              (!targetPrefix ||
-                normalizePathForCompare(e.prefix) === normalizePathForCompare(targetPrefix)) &&
-              (!targetEnvName || e.name === targetEnvName)
-          )
+          .filter((e) => {
+            if (targetEnvId && e.id !== targetEnvId) return false
+            if (
+              targetPrefix &&
+              normalizePathForCompare(e.prefix, platform) !==
+                normalizePathForCompare(targetPrefix, platform)
+            ) {
+              return false
+            }
+            if (targetEnvName && e.name !== targetEnvName) return false
+            if (
+              nameOnlyWithOwner &&
+              e.kind === 'project' &&
+              e.referrers &&
+              e.referrers.length > 0 &&
+              !e.referrers.includes(owner!)
+            ) {
+              return false
+            }
+            return true
+          })
           .sort((a, b) => {
             if (targetLockSha) {
               const aMatch = a.lockSha256 === targetLockSha ? 1 : 0
               const bMatch = b.lockSha256 === targetLockSha ? 1 : 0
               if (aMatch !== bMatch) return bMatch - aMatch
+            }
+            if (nameOnlyWithOwner) {
+              const aOwned = a.referrers?.includes(owner!) ? 1 : 0
+              const bOwned = b.referrers?.includes(owner!) ? 1 : 0
+              if (aOwned !== bOwned) return bOwned - aOwned
             }
             return (b.updatedAt ?? '').localeCompare(a.updatedAt ?? '')
           })
@@ -641,7 +665,8 @@ function resolveLockedEcosystem(
       (e) =>
         (targetEnvId && e.id === targetEnvId) ||
         (targetPrefix &&
-          normalizePathForCompare(e.prefix) === normalizePathForCompare(targetPrefix)) ||
+          normalizePathForCompare(e.prefix, platform) ===
+            normalizePathForCompare(targetPrefix, platform)) ||
         (targetEnvName && e.name === targetEnvName)
     )
     const selectorCount =
@@ -786,7 +811,7 @@ export function resolveManagedEcosystems(
   return ECOSYSTEM_SPECS.map((spec): ManagedEcosystemResolution => {
     const lockConstraints = options.locks?.[spec.ecosystem]
     if (lockConstraints && lockConstraints.length > 0) {
-      const locked = resolveLockedEcosystem(spec, lockConstraints, readyEntries, platform)
+      const locked = resolveLockedEcosystem(spec, lockConstraints, readyEntries, platform, owner)
       if (locked) return locked
     }
 

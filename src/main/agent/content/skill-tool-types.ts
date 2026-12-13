@@ -16,16 +16,52 @@ export interface ScriptToolDescriptor {
 
 /** Extract the primary Python/R script file path or interpreter hint from a `ScriptTool.run` argv. */
 export function scriptPathFromRun(run: readonly string[]): string | undefined {
-  const first = run[0]?.trim()
-  const base = first ? first.split(/[\\/]/).pop()?.toLowerCase() : undefined
-  const scriptArg = run.find((arg) => !arg.trim().startsWith('-') && /\.(?:py|r|rmd)$/i.test(arg.trim()))
-  if (base === 'python' || base === 'python3' || base === 'pytest' || base === 'python.exe' || base === 'python3.exe') {
-    const pyArg = run.find((arg) => /\.py$/i.test(arg.trim()))
+  let idx = 0
+  while (idx < run.length) {
+    const token = run[idx]?.trim() ?? ''
+    if (!token) {
+      idx += 1
+      continue
+    }
+    const base = token.split(/[\\/]/).pop()?.toLowerCase() ?? ''
+    if (base === 'env' || base === 'env.exe') {
+      idx += 1
+      while (idx < run.length) {
+        const next = run[idx]?.trim() ?? ''
+        if (next === '-u' || next === '--unset' || next === '-C' || next === '--chdir') {
+          idx += 2
+          continue
+        }
+        if (next.startsWith('-') || /^[A-Za-z_][A-Za-z0-9_]*=/.test(next)) {
+          idx += 1
+          continue
+        }
+        break
+      }
+      continue
+    }
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(token)) {
+      idx += 1
+      continue
+    }
+    break
+  }
+
+  const cmd = run[idx]?.trim()
+  if (!cmd) return undefined
+  const base = cmd.split(/[\\/]/).pop()?.toLowerCase() ?? ''
+  const rest = run.slice(idx + 1)
+
+  if (/^(?:python(?:\d+(?:\.\d+)*)?|pytest)(?:\.exe)?$/i.test(base)) {
+    const pyArg = rest.find((arg) => !arg.trim().startsWith('-') && /\.py$/i.test(arg.trim()))
     return pyArg ?? 'python3.py'
   }
-  if (base === 'rscript' || base === 'r' || base === 'rscript.exe' || base === 'r.exe') {
-    const rArg = run.find((arg) => /\.(?:r|rmd)$/i.test(arg.trim()))
+  if (/^(?:r|rscript)(?:\.exe)?$/i.test(base)) {
+    const rArg = rest.find((arg) => !arg.trim().startsWith('-') && /\.(?:r|rmd)$/i.test(arg.trim()))
     return rArg ?? 'script.R'
   }
-  return scriptArg
+  if (/\.(?:py|r|rmd)$/i.test(cmd)) {
+    return cmd
+  }
+  return undefined
 }

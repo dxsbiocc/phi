@@ -299,7 +299,7 @@ export interface LiveResourceDynamicDiscoveryOptions {
   readonly onDelivery?: (record: DiscoveryDeliveryRecord) => void
 }
 
-function toCatalogEntriesFromSnapshot(
+export function toCatalogEntriesFromSnapshot(
   snapshot: SessionResourceSnapshot,
   mcpTools: readonly CapabilityMcpToolSummary[] | undefined,
   loaderSkills?: readonly CapabilitySkillSummary[]
@@ -332,8 +332,10 @@ function toCatalogEntriesFromSnapshot(
     })
   }
 
+  const installedSkillIds = new Set<string>()
   for (const skill of loaderSkills ?? []) {
     if (skill.hide === true) continue
+    installedSkillIds.add(skill.name)
     entries.push({
       ref: {
         kind: 'skill',
@@ -368,6 +370,7 @@ function toCatalogEntriesFromSnapshot(
   for (const pkg of catalog?.catalogPackages ?? []) {
     if (pkg.type !== 'wrapper' && pkg.type !== 'skill' && pkg.type !== 'mcp') continue
     if (pkg.type === 'wrapper' && installedWrapperIds.has(pkg.id)) continue
+    if (pkg.type === 'skill' && installedSkillIds.has(pkg.id)) continue
     entries.push({
       ref: {
         kind: pkg.type,
@@ -380,7 +383,9 @@ function toCatalogEntriesFromSnapshot(
       ...(pkg.version ? { version: pkg.version } : {}),
       generation,
       ...(pkg.platforms ? { platforms: pkg.platforms as NodeJS.Platform[] } : {}),
-      executionLocality: (pkg.executionLocality as ExecutionLocality) ?? 'worker_local',
+      executionLocality:
+        (pkg.executionLocality as ExecutionLocality) ??
+        (pkg.type === 'mcp' ? 'desktop_host_bound' : 'worker_local'),
       ...(pkg.inputs ? { inputs: pkg.inputs } : {}),
       ...(pkg.outputs ? { outputs: pkg.outputs } : {}),
       installed: false
@@ -401,7 +406,7 @@ function toCatalogEntriesFromSnapshot(
       },
       title: `${parsed.server}/${parsed.tool}`,
       generation,
-      executionLocality: (tool.executionLocality as ExecutionLocality) ?? 'desktop_remote_safe',
+      executionLocality: (tool.executionLocality as ExecutionLocality) ?? 'desktop_host_bound',
       installed: true,
       active: tool.active,
       connected: true
@@ -495,9 +500,12 @@ export function createLiveResourcePromptExtension(options: {
           const discStart = nowHighResMs()
           const discoveryMode = options.dynamicDiscovery.mode ?? 'shadow'
           const loaderSkills = options.includeSkills
-            ? loader
-                .getSkills()
-                .skills.map(toSkillSummary)
+            ? (
+                options.snapshot.skills && options.snapshot.skills.length > 0
+                  ? options.snapshot.skills
+                  : (loader.getSkills?.().skills ?? [])
+              )
+                .map(toSkillSummary)
                 .filter((s): s is CapabilitySkillSummary => s !== undefined)
             : undefined
           const catalogEntries = toCatalogEntriesFromSnapshot(

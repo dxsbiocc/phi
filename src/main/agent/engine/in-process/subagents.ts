@@ -371,7 +371,7 @@ export async function createPhiAgentSession(
   if (loader) await loader.reload()
   const resolvePlanStepAllowedSkills = (): string[] => {
     const parentSkills = deps.parentAllowedSkills?.()
-    if (parentSkills && parentSkills.length > 0) {
+    if (parentSkills !== undefined) {
       return [...new Set([...parentSkills, ...runtimeDefinition.skills])]
     }
     if (!loader) return [...runtimeDefinition.skills]
@@ -461,6 +461,7 @@ export async function createPhiAgentSession(
             liveBinding = next
             skillHost.environmentBinding = next
             if (next.pluginId) skillHost.pluginId = next.pluginId
+            else delete skillHost.pluginId
           }
         })
       ]
@@ -509,6 +510,7 @@ export async function createPhiAgentSession(
         liveBinding = next
         skillHost.environmentBinding = next
         if (next.pluginId) skillHost.pluginId = next.pluginId
+        else delete skillHost.pluginId
       }
     })
     availableTools.set(envRequest.name, envRequest)

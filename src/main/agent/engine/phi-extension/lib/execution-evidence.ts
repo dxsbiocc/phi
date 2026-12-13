@@ -417,68 +417,88 @@ export function verifyExecutionEvidence(
         gaps.push(`Artifact "${art.path}" digest changed after registration (possible overwrite).`)
       }
     }
-    if (art.role === 'derived') {
-      if (!art.upstreamArtifactIds || art.upstreamArtifactIds.length === 0) {
+    const verifyDerivedAncestry = (
+      current: ArtifactEvidenceRecord,
+      visiting: Set<string>,
+      visited: Set<string>
+    ): void => {
+      if (visited.has(current.artifactId)) return
+      if (!current.upstreamArtifactIds || current.upstreamArtifactIds.length === 0) {
         productFailed = true
-        gaps.push(`Derived artifact "${art.path}" is missing upstream artifact references.`)
-      } else {
-        for (const upId of art.upstreamArtifactIds) {
-          const recordedUpDigest = art.upstreamDigests?.[upId]
-          if (!recordedUpDigest) {
+        gaps.push(`Derived artifact "${current.path}" is missing upstream artifact references.`)
+        return
+      }
+      visiting.add(current.artifactId)
+      for (const upId of current.upstreamArtifactIds) {
+        if (visiting.has(upId)) {
+          productFailed = true
+          gaps.push(`Derived artifact "${current.path}" has a cyclic upstream reference to "${upId}".`)
+          continue
+        }
+        const recordedUpDigest = current.upstreamDigests?.[upId]
+        if (!recordedUpDigest) {
+          productFailed = true
+          gaps.push(`Derived artifact "${current.path}" is missing recorded digest for upstream "${upId}".`)
+        }
+        if (
+          recordedUpDigest &&
+          input.currentArtifactDigests &&
+          Object.hasOwn(input.currentArtifactDigests, upId) &&
+          input.currentArtifactDigests[upId] !== recordedUpDigest
+        ) {
+          productFailed = true
+          gaps.push(`Upstream artifact "${upId}" digest changed after derivation.`)
+        }
+        if (input.store) {
+          const upstream = input.store.getArtifact(upId)
+          if (!upstream) {
             productFailed = true
-            gaps.push(`Derived artifact "${art.path}" is missing recorded digest for upstream "${upId}".`)
-          }
-          if (
-            recordedUpDigest &&
-            input.currentArtifactDigests &&
-            Object.hasOwn(input.currentArtifactDigests, upId) &&
-            input.currentArtifactDigests[upId] !== recordedUpDigest
-          ) {
-            productFailed = true
-            gaps.push(`Upstream artifact "${upId}" digest changed after derivation.`)
-          }
-          if (input.store) {
-            const upstream = input.store.getArtifact(upId)
-            if (!upstream) {
+            gaps.push(`Derived artifact "${current.path}" references unknown upstream "${upId}".`)
+          } else {
+            if (upstream.verified === false) {
               productFailed = true
-              gaps.push(`Derived artifact "${art.path}" references unknown upstream "${upId}".`)
-            } else {
-              if (upstream.verified === false) {
-                productFailed = true
-                gaps.push(`Upstream artifact "${upstream.path}" failed verification.`)
-              }
-              if (upstream.overwrittenOrUnattributed) {
-                productFailed = true
-                gaps.push(`Upstream artifact "${upstream.path}" was overwritten or unattributed.`)
-              }
-              const upExec = input.store.getExecution(upstream.producedByExecutionId)
-              if (
-                upExec &&
-                (!upExec.terminalReceived ||
-                  upExec.status !== 'succeeded' ||
-                  upExec.schemaValid === false)
-              ) {
-                productFailed = true
-                gaps.push(
-                  `Upstream execution "${upstream.producedByExecutionId}" is not a confirmed valid succeeded execution (${upExec.status}).`
-                )
-              }
-              if (recordedUpDigest && recordedUpDigest !== upstream.contentDigest) {
-                productFailed = true
-                gaps.push(`Derived artifact "${art.path}" upstream "${upId}" digest is stale.`)
-              }
-              if (
-                input.currentArtifactDigests &&
-                Object.hasOwn(input.currentArtifactDigests, upId) &&
-                input.currentArtifactDigests[upId] !== upstream.contentDigest
-              ) {
-                productFailed = true
-                gaps.push(`Original upstream artifact "${upstream.path}" was modified or overwritten.`)
-              }
+              gaps.push(`Upstream artifact "${upstream.path}" failed verification.`)
+            }
+            if (upstream.overwrittenOrUnattributed) {
+              productFailed = true
+              gaps.push(`Upstream artifact "${upstream.path}" was overwritten or unattributed.`)
+            }
+            const upExec = input.store.getExecution(upstream.producedByExecutionId)
+            if (
+              upExec &&
+              (!upExec.terminalReceived ||
+                upExec.status !== 'succeeded' ||
+                upExec.schemaValid === false)
+            ) {
+              productFailed = true
+              gaps.push(
+                `Upstream execution "${upstream.producedByExecutionId}" is not a confirmed valid succeeded execution (${upExec.status}).`
+              )
+            }
+            if (recordedUpDigest && recordedUpDigest !== upstream.contentDigest) {
+              productFailed = true
+              gaps.push(`Derived artifact "${current.path}" upstream "${upId}" digest is stale.`)
+            }
+            if (
+              input.currentArtifactDigests &&
+              Object.hasOwn(input.currentArtifactDigests, upId) &&
+              input.currentArtifactDigests[upId] !== upstream.contentDigest
+            ) {
+              productFailed = true
+              gaps.push(`Original upstream artifact "${upstream.path}" was modified or overwritten.`)
+            }
+            if (upstream.role === 'derived') {
+              verifyDerivedAncestry(upstream, visiting, visited)
             }
           }
         }
       }
+      visiting.delete(current.artifactId)
+      visited.add(current.artifactId)
+    }
+
+    if (art.role === 'derived') {
+      verifyDerivedAncestry(art, new Set<string>(), new Set<string>())
     }
   }
 
@@ -623,7 +643,8 @@ export class SubtaskRecoveryBudget {
       }
     }
 
-    if (state.totalUsed >= this.maxTotalRepairs) {
+    const isRetrievalRequery = req.failureCategory === 'retrieval_empty'
+    if (!isRetrievalRequery && state.totalUsed >= this.maxTotalRepairs) {
       return {
         allowed: false,
         reason: `Subtask recovery budget exhausted (${state.totalUsed}/${this.maxTotalRepairs}).`,
@@ -632,11 +653,15 @@ export class SubtaskRecoveryBudget {
       }
     }
 
-    // Reserve atomically before executing recovery
+    // Reserve atomically before executing recovery.
+    // Per §4.4, retrieval re-queries have their own per-category cap and do NOT
+    // consume the execution repair budget (`totalUsed`).
     state.seenFailureEvents.add(req.failureEventId)
     state.seenFingerprints.add(req.conditionFingerprint)
     state.usedByCategory.set(req.failureCategory, catCount + 1)
-    state.totalUsed += 1
+    if (!isRetrievalRequery) {
+      state.totalUsed += 1
+    }
 
     return {
       allowed: true,

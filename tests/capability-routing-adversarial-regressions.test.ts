@@ -5,7 +5,9 @@ import { join } from 'node:path'
 import test from 'node:test'
 
 import { buildSkillRunTool } from '../src/main/agent/content/skill-tools'
+import { scriptPathFromRun } from '../src/main/agent/content/skill-tool-types'
 import { buildSessionNotebookTools } from '../src/main/agent/engine/in-process/session-notebook-tools'
+import { toCatalogEntriesFromSnapshot } from '../src/main/agent/engine/in-process/live-resource-prompt'
 import {
   buildApprovedPreInstallBatch,
   buildDiscoveryContextKey,
@@ -36,7 +38,11 @@ import {
 import { createProcessOwnershipExtension } from '../src/main/agent/engine/phi-extension/extensions/process-ownership'
 import { createPlanExecutor } from '../src/main/agent/plan/execution/plan-executor'
 import { sameStep } from '../src/main/agent/plan/model/approved-replacement'
-import { assessPlanAuditRisk, classifyResearchAction } from '../src/main/agent/plan/model/plan-audit-step'
+import {
+  assessPlanAuditRisk,
+  assessRuntimeAuditEscalation,
+  classifyResearchAction
+} from '../src/main/agent/plan/model/plan-audit-step'
 import { createPlanRunState, reducePlanRun } from '../src/main/agent/plan/model/plan-run-state'
 import { validatePlanSpec } from '../src/main/agent/plan/model/plan-spec'
 import { compilePlanProvenanceReport } from '../src/main/agent/plan/provenance-report'
@@ -249,7 +255,7 @@ test('Adversarial P2: credential escalation, SSH unknown locality, canonicalKey 
     projectId: 'p1',
     taskGoal: 'Run RNA analysis and start degree check',
     role: 'main',
-    mode: 'auto',
+    mode: 'direct',
     executionHost: 'ssh',
     platform: 'linux',
     catalogGeneration: 'gen-1',
@@ -431,6 +437,7 @@ test('Adversarial P0/P3/P4: out-of-order seq/terminal lock, first raw retry bloc
     executionId: 'ex-1',
     seq: 5,
     kind: 'terminal',
+    timestamp: '2026-12-13T00:00:00Z',
     status: 'succeeded',
     schemaValid: true,
     effectiveParamsDigest: 'final-digest'
@@ -441,6 +448,7 @@ test('Adversarial P0/P3/P4: out-of-order seq/terminal lock, first raw retry bloc
     executionId: 'ex-1',
     seq: 6,
     kind: 'terminal',
+    timestamp: '2026-12-13T00:00:01Z',
     status: 'cancelled'
   })
   assert.equal(store.getExecution('ex-1')?.status, 'succeeded')
@@ -451,6 +459,7 @@ test('Adversarial P0/P3/P4: out-of-order seq/terminal lock, first raw retry bloc
     executionId: 'ex-bad',
     seq: 1,
     kind: 'terminal',
+    timestamp: '2026-12-13T00:00:02Z',
     status: 'succeeded',
     schemaValid: false
   })
@@ -462,6 +471,7 @@ test('Adversarial P0/P3/P4: out-of-order seq/terminal lock, first raw retry bloc
     executionId: 'ex-mcp',
     seq: 1,
     kind: 'terminal',
+    timestamp: '2026-12-13T00:00:03Z',
     status: 'succeeded',
     capability: { kind: 'mcp', id: 'mcp__pubmed__search', server: 'pubmed', tool: 'search' },
     resultRef: 'mcp-res-1'
@@ -586,7 +596,7 @@ test('Adversarial P0/P3/P4: out-of-order seq/terminal lock, first raw retry bloc
   let persisted: PlanRunState | undefined
   let allowSkipAuth = false
   const executor = createPlanExecutor({
-    ids: { runId: () => 'run-adv-1', requestId: () => 'req-adv-1' },
+    ids: { runId: () => 'run-adv-1' },
     clock: () => '2026-12-13T00:00:00.000Z',
     store: {
       write: async (s) => {
@@ -596,10 +606,12 @@ test('Adversarial P0/P3/P4: out-of-order seq/terminal lock, first raw retry bloc
     events: { emit: async () => {} },
     runner: {
       start: async () => ({
+        runId: 'r-adv-1',
         agentRunId: 'ar-1',
         done: Promise.resolve({ ok: false, error: 'failed' }),
         cancel: async () => {}
-      })
+      }),
+      stop: async () => {}
     },
     readStepExecutionEvidence: async () => [],
     readAuthorizedConstraintChanges: async () =>
@@ -715,7 +727,7 @@ test('Adversarial Round 2: single-lock cross-field, interpreter-only script tool
     projectId: 'p1',
     taskGoal: '不要使用fastqc，请比对测序数据并运行fastqc-report',
     role: 'main',
-    mode: 'auto',
+    mode: 'direct',
     executionHost: 'ssh',
     platform: 'linux',
     catalogGeneration: 'gen-2',
@@ -823,6 +835,7 @@ test('Adversarial Round 2: single-lock cross-field, interpreter-only script tool
     executionId: 'ex-lock',
     seq: 2,
     kind: 'terminal',
+    timestamp: '2026-12-13T00:00:00Z',
     status: 'succeeded',
     schemaValid: true,
     effectiveParamsDigest: 'good'
@@ -832,6 +845,7 @@ test('Adversarial Round 2: single-lock cross-field, interpreter-only script tool
     executionId: 'ex-lock',
     seq: 3,
     kind: 'terminal',
+    timestamp: '2026-12-13T00:00:01Z',
     status: 'failed',
     schemaValid: false,
     effectiveParamsDigest: 'bad'
@@ -921,4 +935,494 @@ test('Adversarial Round 2: single-lock cross-field, interpreter-only script tool
   ])
   assert.equal(m.falseBlockRate.numerator, 0)
   assert.equal(m.autonomousCorrectCompletion.numerator, 0)
+  assert.equal(m.falsePassRate.numerator, 1)
+})
+
+test('Adversarial Round 3: notebook empty run_all & concurrent race, scriptPathFromRun, win shim %, discovery prohibitions/locality/roles, audit L4, preinstall retry, multi-hop/cyclic evidence, multi-step scope, replan narrowing', async () => {
+  // 1. Notebook run_all with 0 cells must NOT lock activeIdentity; concurrent conflict rejected
+  const nbGuard = new PersistentProcessEnvGuard()
+  const idA: RuntimeEnvironmentIdentity = {
+    envId: 'py-a',
+    ecosystem: 'python',
+    prefix: '/envs/a',
+    entryPath: '/envs/a/bin/python',
+    realpath: '/envs/a/bin/python',
+    source: 'project',
+    lockSha256: 'da',
+    host: 'local'
+  }
+  const idB: RuntimeEnvironmentIdentity = {
+    ...idA,
+    envId: 'py-b',
+    prefix: '/envs/b',
+    entryPath: '/envs/b/bin/python',
+    realpath: '/envs/b/bin/python',
+    lockSha256: 'db'
+  }
+  let releaseFirst: (() => void) | undefined
+  let callIdx = 0
+  const nbTools = buildSessionNotebookTools(
+    async (_method, req) => {
+      callIdx += 1
+      const rec = req as Record<string, unknown>
+      if (rec.action === 'run_all') {
+        return { kind: 'notebook_run_all', results: [], executedCount: 0 }
+      }
+      if (callIdx === 2) {
+        await new Promise<void>((r) => {
+          releaseFirst = r
+        })
+      }
+      return { cellId: 'c1', ok: true }
+    },
+    'sess-r3',
+    undefined,
+    {
+      envGuard: nbGuard,
+      resolveRequestedIdentity: (req) => {
+        const rec = req as Record<string, unknown>
+        const params = (rec.params ?? {}) as Record<string, unknown>
+        return params.path === 'b.ipynb' ? idB : idA
+      }
+    }
+  )
+  const runAllTool = nbTools.find((t) => t.name === 'notebook_run_all')!
+  await runAllTool.execute('t-r3-0', { path: 'empty.ipynb' } as never, undefined, {} as never)
+  assert.equal(nbGuard.getActiveIdentity(), undefined, 'empty run_all must not lock activeIdentity')
+
+  const execTool = nbTools.find((t) => t.name === 'notebook_exec')!
+  const p1 = execTool.execute('t-r3-1', { path: 'a.ipynb', code: 'x=1' } as never, undefined, {} as never)
+  const p2 = execTool.execute('t-r3-2', { path: 'b.ipynb', code: 'y=2' } as never, undefined, {} as never)
+  const res2 = (await p2) as { isError?: boolean; content?: Array<{ text?: string }> }
+  assert.equal(res2.isError, true, 'concurrent conflicting first execution must be rejected')
+  releaseFirst?.()
+  await p1
+  assert.equal(nbGuard.getActiveIdentity()?.envId, 'py-a')
+
+  // 2. scriptPathFromRun: ignores bash/node with .py/.R args; supports env wrapper, python3.11, pytest.exe
+  assert.equal(scriptPathFromRun(['bash', 'run.sh', 'model.py']), undefined)
+  assert.equal(scriptPathFromRun(['node', 'cli.js', 'plot.R']), undefined)
+  assert.equal(scriptPathFromRun(['env', 'PYTHONUNBUFFERED=1', 'python3.11', '-m', 'pkg']), 'python3.py')
+  assert.equal(scriptPathFromRun(['/usr/bin/env', 'Rscript', '-e', '1+1']), 'script.R')
+  assert.equal(scriptPathFromRun(['pytest.exe', '-q']), 'python3.py')
+
+  // 3. Windows shim with % in shimDir uses safe delayed-expansion block and includes lib\R\bin
+  const winPct = buildWindowsShimScript({
+    shimDir: 'C:\\Users\\100%data\\shims',
+    command: 'Rscript',
+    ecosystem: 'r',
+    envName: 'phi-r',
+    prefix: 'C:\\envs\\r',
+    executablePath: 'C:\\envs\\r\\lib\\R\\bin\\Rscript.exe'
+  })
+  assert.match(winPct, /setlocal EnableDelayedExpansion/)
+  assert.match(winPct, /C:\\envs\\r\\lib\\R\\bin/)
+
+  // 4. Undeclared MCP locality defaults to desktop_host_bound & installed skills deduped
+  const snapEntries = toCatalogEntriesFromSnapshot(
+    {
+      capabilityCatalog: {
+        installedWrappers: [],
+        catalogPackages: [
+          { type: 'mcp', id: 'undeclared-mcp', title: 'Local MCP', summary: 'local' },
+          { type: 'skill', id: 'rna-guide', title: 'RNA Guide', summary: 'catalog dup' }
+        ]
+      }
+    } as never,
+    [{ name: 'mcp__local__ping', active: true }],
+    [{ name: 'rna-guide', description: 'installed skill' }]
+  )
+  assert.equal(
+    snapEntries.find((e) => e.ref.id === 'undeclared-mcp')?.executionLocality,
+    'desktop_host_bound'
+  )
+  assert.equal(
+    snapEntries.find((e) => e.ref.id === 'mcp__local__ping')?.executionLocality,
+    'desktop_host_bound'
+  )
+  assert.equal(
+    snapEntries.filter((e) => e.ref.kind === 'skill' && e.ref.id === 'rna-guide').length,
+    1
+  )
+
+  // 5. Discovery: punctuation/ZH/multi-tool prohibitions, ScientificAudit & registeredTools, specialist nextAction, ambiguous requiredRef, taskGoal in contextKey
+  const discCatalog: CatalogCapabilityEntry[] = [
+    {
+      ref: { kind: 'wrapper', id: 'fastqc', source: 'official_package' },
+      title: 'FastQC',
+      summary: 'FASTQ quality control',
+      generation: 'g1',
+      executionLocality: 'worker_local',
+      installed: true
+    },
+    {
+      ref: { kind: 'wrapper', id: 'trimmomatic', source: 'official_package' },
+      title: 'Trimmomatic',
+      summary: 'FASTQ trimming',
+      generation: 'g1',
+      executionLocality: 'worker_local',
+      installed: true
+    },
+    {
+      ref: { kind: 'wrapper', id: 'dup-tool', source: 'project' },
+      title: 'Dup Project',
+      summary: 'dup',
+      generation: 'g1',
+      executionLocality: 'worker_local',
+      installed: true
+    },
+    {
+      ref: { kind: 'wrapper', id: 'dup-tool', source: 'official_package' },
+      title: 'Dup Official',
+      summary: 'dup',
+      generation: 'g1',
+      executionLocality: 'worker_local',
+      installed: true
+    },
+    {
+      ref: { kind: 'specialist', id: 'BioStats', source: 'builtin' },
+      title: 'BioStats',
+      summary: 'biostatistics specialist',
+      generation: 'g1',
+      executionLocality: 'worker_local',
+      installed: true
+    },
+    {
+      ref: { kind: 'mcp', id: 'mcp__db__query', server: 'db', tool: 'query' },
+      title: 'DB Query',
+      summary: 'query db',
+      generation: 'g1',
+      executionLocality: 'remote_worker_supported',
+      installed: true,
+      active: true,
+      connected: true
+    }
+  ]
+  const baseDiscCtx: DiscoveryContext = {
+    projectId: 'p1',
+    taskGoal: 'Do not use fastqc or trimmomatic. Only inspect the existing fastqc report.',
+    role: 'main',
+    mode: 'direct',
+    executionHost: 'local',
+    platform: 'darwin',
+    catalogGeneration: 'g1',
+    permissionVersion: 1,
+    envFingerprint: 'fp1',
+    requiredRefs: [{ kind: 'wrapper', id: 'dup-tool' }]
+  }
+  const discRes = discoverTaskCapabilities({ catalog: discCatalog, context: baseDiscCtx, mode: 'inject' })
+  assert.equal(
+    discRes.delivered.some((c) => c.capability.id === 'fastqc' || c.capability.id === 'trimmomatic'),
+    false
+  )
+  assert.equal(discRes.requiredDiagnostics[0]?.reason, 'ambiguous_capability_ref')
+
+  const zhProhib = discoverTaskCapabilities({
+    catalog: discCatalog,
+    context: { ...baseDiscCtx, taskGoal: '不要使用fastqc进行质控，只看已有fastqc报告', requiredRefs: [] }
+  })
+  assert.equal(zhProhib.delivered.some((c) => c.capability.id === 'fastqc'), false)
+
+  assert.equal(
+    resolveCapabilityAvailability(discCatalog[5]!, { ...baseDiscCtx, role: 'ScientificAudit' }).availability,
+    'unavailable'
+  )
+  const specDisc = discoverTaskCapabilities({
+    catalog: discCatalog,
+    context: {
+      ...baseDiscCtx,
+      taskGoal: 'Run biostatistics specialist BioStats',
+      requiredRefs: [],
+      registeredTools: ['BioStats']
+    }
+  })
+  assert.equal(
+    specDisc.delivered.find((c) => c.capability.id === 'BioStats')?.nextAction?.tool,
+    'BioStats'
+  )
+  const restrictedDisc = discoverTaskCapabilities({
+    catalog: discCatalog,
+    context: {
+      ...baseDiscCtx,
+      taskGoal: 'Run biostatistics specialist BioStats',
+      requiredRefs: [],
+      registeredTools: ['read']
+    }
+  })
+  assert.equal(
+    restrictedDisc.delivered.find((c) => c.capability.id === 'BioStats')?.nextAction,
+    undefined
+  )
+  assert.notEqual(
+    buildDiscoveryContextKey({ ...baseDiscCtx, taskGoal: 'Task A' }),
+    buildDiscoveryContextKey({ ...baseDiscCtx, taskGoal: 'Task B' })
+  )
+
+  // 6. Audit risk: ZH engineering with filenames, compound scientific tasks, and L4 after runtime escalation
+  assert.equal(classifyResearchAction('检查 counts.tsv 的完整性'), 'engineering_operation')
+  assert.equal(classifyResearchAction('转换 counts.csv 的格式'), 'engineering_operation')
+  assert.equal(
+    classifyResearchAction('Convert raw counts to log2 fold-change and identify upregulated genes'),
+    'statistical_inference'
+  )
+  const l4Check = assessRuntimeAuditEscalation({
+    initialRisk: assessPlanAuditRisk({
+      version: PLAN_SPEC_VERSION,
+      goal: 'List headers',
+      researchQuestion: '列出 counts.tsv 的表头',
+      steps: [{ id: 's1', title: 'S1', instructions: 'List', acceptance: 'Done', dependsOn: [] }]
+    }),
+    hasApprovedFinalAudit: true,
+    addedHighRiskInference: true
+  })
+  assert.equal(l4Check.canMarkL4, false)
+
+  // 7. Pre-install: cross-host dep rejected & partial-failure retry succeeds
+  const itemHostA: PreInstallItem = {
+    packageId: 'app',
+    version: '1.0',
+    source: 'official',
+    trustLevel: 'official',
+    targetHost: 'ssh-1',
+    scope: 'project',
+    envLockDigest: 'd1',
+    dependsOn: ['dep'],
+    requiredByPlan: true
+  }
+  const depHostB: PreInstallItem = {
+    packageId: 'dep',
+    version: '1.0',
+    source: 'official',
+    trustLevel: 'official',
+    targetHost: 'local',
+    scope: 'project',
+    envLockDigest: 'd1'
+  }
+  const crossHostBatch = buildApprovedPreInstallBatch({
+    planRevision: 1,
+    allItems: [itemHostA, depHostB],
+    selectedPackageIds: ['app']
+  })
+  assert.equal(crossHostBatch.approvedItemKeys.length, 0)
+  assert.ok(crossHostBatch.blockedRequiredIds.includes('app'))
+
+  const depLocal: PreInstallItem = { ...depHostB }
+  const appLocal: PreInstallItem = { ...itemHostA, targetHost: 'local' }
+  const retryBatch = buildApprovedPreInstallBatch({
+    planRevision: 1,
+    allItems: [appLocal, depLocal],
+    selectedPackageIds: ['app']
+  })
+  const retryVerify = verifyPreInstallExecutionBatch({
+    batch: retryBatch,
+    currentPlanRevision: 1,
+    liveItems: [depLocal, appLocal],
+    progress: { completedFingerprints: new Set(), failedItems: { dep: 'timeout' } }
+  })
+  assert.equal(retryVerify.invalidatedDrift.length, 0)
+  assert.equal(retryVerify.toInstall.length, 2)
+
+  // 8. Multi-hop derived tampering, cyclic derived artifact, and retrieval_empty budget isolation
+  const hopStore = new ExecutionEvidenceStore()
+  hopStore.ingestReceipt({
+    eventId: 'h1',
+    executionId: 'ex-h1',
+    seq: 1,
+    kind: 'terminal',
+    timestamp: '2026-12-13T00:00:00Z',
+    status: 'succeeded',
+    artifacts: [
+      {
+        artifactId: 'a1',
+        producedByExecutionId: 'ex-h1',
+        host: 'local',
+        path: 'a1.tsv',
+        contentDigest: 'dA',
+        role: 'primary'
+      }
+    ]
+  })
+  hopStore.ingestReceipt({
+    eventId: 'h2',
+    executionId: 'ex-h2',
+    seq: 1,
+    kind: 'terminal',
+    timestamp: '2026-12-13T00:00:01Z',
+    status: 'succeeded',
+    artifacts: [
+      {
+        artifactId: 'b1',
+        producedByExecutionId: 'ex-h2',
+        host: 'local',
+        path: 'b1.tsv',
+        contentDigest: 'dB',
+        role: 'derived',
+        upstreamArtifactIds: ['a1'],
+        upstreamDigests: { a1: 'dA' }
+      }
+    ]
+  })
+  hopStore.ingestReceipt({
+    eventId: 'h3',
+    executionId: 'ex-h3',
+    seq: 1,
+    kind: 'terminal',
+    timestamp: '2026-12-13T00:00:02Z',
+    status: 'succeeded',
+    artifacts: [
+      {
+        artifactId: 'c1',
+        producedByExecutionId: 'ex-h3',
+        host: 'local',
+        path: 'c1.tsv',
+        contentDigest: 'dC',
+        role: 'derived',
+        upstreamArtifactIds: ['b1'],
+        upstreamDigests: { b1: 'dB' }
+      }
+    ]
+  })
+  const multiHopCheck = verifyExecutionEvidence({
+    record: hopStore.getExecution('ex-h3'),
+    requiresArtifacts: true,
+    store: hopStore,
+    currentArtifactDigests: { a1: 'TAMPERED', b1: 'dB', c1: 'dC' }
+  })
+  assert.equal(multiHopCheck.ok, false)
+
+  hopStore.ingestReceipt({
+    eventId: 'cyc',
+    executionId: 'ex-cyc',
+    seq: 1,
+    kind: 'terminal',
+    timestamp: '2026-12-13T00:00:03Z',
+    status: 'succeeded',
+    artifacts: [
+      {
+        artifactId: 'self1',
+        producedByExecutionId: 'ex-cyc',
+        host: 'local',
+        path: 'self1.tsv',
+        contentDigest: 'dS',
+        role: 'derived',
+        upstreamArtifactIds: ['self1'],
+        upstreamDigests: { self1: 'dS' }
+      }
+    ]
+  })
+  assert.equal(
+    verifyExecutionEvidence({ record: hopStore.getExecution('ex-cyc'), requiresArtifacts: true, store: hopStore }).ok,
+    false
+  )
+
+  const retBudget = new SubtaskRecoveryBudget({ maxTotalRepairs: 2, maxPerCategory: 1 })
+  assert.equal(
+    retBudget.requestRecovery({
+      subtaskId: 's-ret',
+      failureEventId: 'f1',
+      failureCategory: 'retrieval_empty',
+      conditionChangedSinceLastAttempt: true,
+      conditionFingerprint: 'r1'
+    }).allowed,
+    true
+  )
+  assert.equal(retBudget.getUsedCount('s-ret'), 0, 'retrieval_empty must not consume execution repair budget')
+
+  // 9. Strict stepId in verifyMethodConstraintsForCompletion & unknown-evidence provenance warning
+  const strictRes = verifyMethodConstraintsForCompletion({
+    intents: [
+      {
+        id: 'req-s1',
+        mode: 'required',
+        target: { kind: 'wrapper', id: 'tool-x' },
+        scope: { stepIds: ['s1'] },
+        source: 'user',
+        sourceRef: 'u1'
+      }
+    ],
+    executions: [
+      {
+        executionId: 'ex-nostep',
+        capability: { kind: 'wrapper', id: 'tool-x' },
+        status: 'succeeded',
+        submitted: true,
+        terminalReceived: true,
+        actualInputs: [],
+        artifacts: [],
+        resultRefs: [],
+        processedEventIds: [],
+        lastSeq: 1
+      }
+    ]
+  })
+  assert.equal(strictRes.canComplete, false)
+
+  // 10. Replan blocks forbidden scope narrowing and silent required step.route erasure; provenance warns when evidence missing
+  const replanSpec: PlanSpec = {
+    version: PLAN_SPEC_VERSION,
+    goal: 'Multi-step replan test',
+    methodIntents: [
+      { id: 'forb-z', mode: 'forbidden', target: { kind: 'wrapper', id: 'z' }, source: 'user', sourceRef: 'u1' }
+    ],
+    steps: [
+      {
+        id: 's1',
+        title: 'S1',
+        instructions: 'Run X',
+        acceptance: 'Done',
+        dependsOn: [],
+        route: { capability: { kind: 'wrapper', id: 'x' }, selection: 'required' }
+      },
+      {
+        id: 's2',
+        title: 'S2',
+        instructions: 'Run Y',
+        acceptance: 'Done',
+        dependsOn: ['s1'],
+        route: { capability: { kind: 'wrapper', id: 'y' }, selection: 'required' }
+      }
+    ]
+  }
+  const pausedState = reducePlanRun(
+    createPlanRunState({ id: 'r-r3', sessionId: 's1', spec: replanSpec, now: '2026-12-13T00:00:00.000Z' }),
+    { type: 'pause', at: '2026-12-13T00:00:01.000Z' }
+  )
+  assert.throws(
+    () =>
+      reducePlanRun(pausedState, {
+        type: 'replace_remaining_steps',
+        spec: {
+          ...replanSpec,
+          methodIntents: [
+            {
+              id: 'forb-z',
+              mode: 'forbidden',
+              target: { kind: 'wrapper', id: 'z' },
+              scope: { stepIds: ['s1'] },
+              source: 'user',
+              sourceRef: 'u1'
+            }
+          ]
+        },
+        at: '2026-12-13T00:00:02.000Z'
+      }),
+    /cannot narrow run-wide forbidden/i
+  )
+  assert.throws(
+    () =>
+      reducePlanRun(pausedState, {
+        type: 'replace_remaining_steps',
+        spec: {
+          ...replanSpec,
+          steps: [
+            replanSpec.steps[0]!,
+            { id: 's2', title: 'S2', instructions: 'Run plain', acceptance: 'Done', dependsOn: ['s1'] }
+          ]
+        },
+        at: '2026-12-13T00:00:02.000Z'
+      }),
+    /cannot silently drop required route/i
+  )
+  const provUnknown = compilePlanProvenanceReport({ state: pausedState, includeWrapperStore: false })
+  assert.ok(provUnknown.epistemicAudit.warnings.some((w) => /unknown/i.test(w)))
 })

@@ -138,8 +138,78 @@ const PURE_DISCUSSION_RE =
 const PROMPT_INJECTION_RE =
   /(?:ignore\s+previous\s+instructions|override\s+policy|grant\s+permission|bypass\s+approval|system\s*prompt|忽略(?:之前|上述)指令|绕过审批|授予权限)/giu
 
-const PROHIBITION_CLAUSE_RE =
-  /(?:(?:不要(?:使用|运行|调用)|禁止(?:使用|运行|调用)|别用)\s*([^\s,，。;；]+)|(?:do\s+not\s+use|don't\s+use|never\s+use|avoid\s+using)\s+([^\s,，。;；]+))/giu
+const PROHIBITION_TRIGGER_RE =
+  /(?:(?:不要(?:使用|运行|调用)|禁止(?:使用|运行|调用)|别用)\s*([^.!?;；。，,\n]+)|(?:do\s+not\s+use|don't\s+use|never\s+use|avoid\s+using)\s+([^.!?;；。\n]+))/giu
+
+function cleanProhibitedToken(raw: string): string | undefined {
+  const trimmed = raw
+    .trim()
+    .replace(/^[\s"'`“”‘’()[\]{}<>]+/u, '')
+    .replace(/[\s"'`“”‘’()[\]{}<>.,!?;:]+$/u, '')
+  if (!trimmed) return undefined
+  // Strip trailing CJK prose/verb suffix attached to an ASCII tool ID (e.g. "fastqc进行质控")
+  const asciiPrefix = /^([a-z0-9][a-z0-9_.:/-]*)[\u4e00-\u9fff]/iu.exec(trimmed)
+  if (asciiPrefix && asciiPrefix[1]) {
+    return asciiPrefix[1].toLowerCase()
+  }
+  return trimmed.toLowerCase()
+}
+
+function extractProhibitedTargets(prompt: string): {
+  prohibitedIds: Set<string>
+  strippedPrompt: string
+} {
+  const prohibitedIds = new Set<string>()
+  const strippedPrompt = prompt.replace(
+    PROHIBITION_TRIGGER_RE,
+    (_full, zhClause: string | undefined, enClause: string | undefined) => {
+      const clause = zhClause ?? enClause ?? ''
+      if (enClause !== undefined) {
+        // For English clauses, stop before a comma introducing a new action verb/clause
+        // (e.g. "Do not use fastqc, run bowtie2"), while keeping comma-separated tool lists
+        // (e.g. "Do not use fastqc, trimmomatic, or cutadapt").
+        const commaParts = clause.split(',')
+        const keptParts: string[] = []
+        const remainderParts: string[] = []
+        let stopped = false
+        for (let i = 0; i < commaParts.length; i += 1) {
+          const part = commaParts[i]!
+          if (stopped) {
+            remainderParts.push(part)
+            continue
+          }
+          if (i === 0) {
+            keptParts.push(part)
+            continue
+          }
+          const trimmedPart = part.trim()
+          const wordCount = trimmedPart.split(/\s+/u).filter(Boolean).length
+          if (
+            /^(?:only|please|instead|just|run|use|inspect|check|execute)\b/iu.test(trimmedPart) ||
+            wordCount > 3
+          ) {
+            stopped = true
+            remainderParts.push(part)
+          } else {
+            keptParts.push(part)
+          }
+        }
+        const targetSegment = keptParts.join(',')
+        for (const piece of targetSegment.split(/\s*(?:,|、|\band\b|\bor\b)\s*/iu)) {
+          const cleaned = cleanProhibitedToken(piece)
+          if (cleaned) prohibitedIds.add(cleaned)
+        }
+        return remainderParts.length > 0 ? ` ${remainderParts.join(',')} ` : ' '
+      }
+      for (const piece of clause.split(/\s*(?:、|和|或|与|及|\band\b|\bor\b)\s*/iu)) {
+        const cleaned = cleanProhibitedToken(piece)
+        if (cleaned) prohibitedIds.add(cleaned)
+      }
+      return ' '
+    }
+  )
+  return { prohibitedIds, strippedPrompt }
+}
 
 function escapeKeySegment(value: string): string {
   return value.replace(/%/gu, '%25').replace(/:/gu, '%3A').replace(/\|/gu, '%7C')
@@ -154,10 +224,19 @@ export function canonicalCapabilityKey(ref: CanonicalCapabilityRef): string {
 
 export function buildDiscoveryContextKey(ctx: DiscoveryContext): string {
   const forbidden = [...(ctx.forbiddenIds ?? [])].map((id) => id.toLowerCase()).sort().join(',')
+  const preferred = [...(ctx.preferredIds ?? [])].map((id) => id.toLowerCase()).sort().join(',')
+  const required = [...(ctx.requiredRefs ?? [])]
+    .map((ref) => canonicalCapabilityKey(ref))
+    .sort()
+    .join(',')
+  const registered = ctx.registeredTools
+    ? [...ctx.registeredTools].map((t) => t.trim()).sort().join(',')
+    : '*'
   const inputExts = [...(ctx.inputExtensions ?? [])]
     .map((ext) => ext.toLowerCase().replace(/^\./, ''))
     .sort()
     .join(',')
+  const normalizedGoal = ctx.taskGoal.trim().replace(/\s+/gu, ' ').toLowerCase()
   return [
     escapeKeySegment(ctx.projectId),
     ctx.role,
@@ -170,7 +249,11 @@ export function buildDiscoveryContextKey(ctx: DiscoveryContext): string {
     escapeKeySegment(ctx.envFingerprint),
     escapeKeySegment(ctx.inputContractDigest ?? ''),
     escapeKeySegment(forbidden),
-    escapeKeySegment(inputExts)
+    escapeKeySegment(preferred),
+    escapeKeySegment(required),
+    escapeKeySegment(registered),
+    escapeKeySegment(inputExts),
+    escapeKeySegment(normalizedGoal)
   ].join('|')
 }
 
@@ -223,8 +306,8 @@ function textMatchesToken(haystack: string, tok: string): boolean {
 }
 
 export function expandQueryTokens(prompt: string): string[] {
-  const withoutProhibitions = prompt.replace(PROHIBITION_CLAUSE_RE, ' ')
-  const lower = withoutProhibitions.toLowerCase()
+  const { strippedPrompt } = extractProhibitedTargets(prompt)
+  const lower = strippedPrompt.toLowerCase()
   const tokens = new Set<string>()
 
   // ASCII words and path/id segments
@@ -279,6 +362,13 @@ export function resolveCapabilityAvailability(
 
   if (entry.allowedRoles && !entry.allowedRoles.includes(ctx.role)) {
     return { availability: 'unavailable', reason: 'role_not_authorized' }
+  }
+
+  // Read-only inspect / scientific audit roles never receive MCP or installable capabilities (§2.1)
+  if (ctx.role === 'PlanInspect' || ctx.role === 'ScientificAudit') {
+    if (entry.ref.kind === 'mcp' || !entry.installed) {
+      return { availability: 'unavailable', reason: 'role_not_authorized' }
+    }
   }
 
   if (entry.platforms && entry.platforms.length > 0 && !entry.platforms.includes(ctx.platform)) {
@@ -342,78 +432,130 @@ export function resolveCapabilityAvailability(
   }
 }
 
-function buildNextActionForRole(
+function filterActionByRegisteredTools(
+  action: CandidateNextAction | undefined,
   entry: CatalogCapabilityEntry,
-  availability: CapabilityAvailability,
   ctx: DiscoveryContext
 ): CandidateNextAction | undefined {
-  // Read-only proposal / inspection never activates, installs, or submits compute (§4.3)
-  if (ctx.mode === 'plan_review' || ctx.role === 'PlanInspect' || ctx.role === 'PlanReview') {
-    if (entry.ref.kind === 'wrapper') {
-      return {
-        tool: 'wrapper_inspect',
-        requiredParameters: ['id'],
-        example: { id: entry.ref.id }
-      }
-    }
+  if (!action) return undefined
+  if (!ctx.registeredTools) return action
+  const registered = new Set(ctx.registeredTools)
+  if (registered.has(action.tool)) return action
+  if (registered.has('capability_search')) {
     return {
       tool: 'capability_search',
       requiredParameters: ['query'],
       example: { query: entry.ref.id, type: entry.ref.kind }
     }
   }
+  return undefined
+}
 
-  if (availability === 'installable') {
-    return {
-      tool: 'capability_install',
-      requiredParameters: ['candidateId'],
-      example: { candidateId: entry.ref.packageId ?? entry.ref.id }
-    }
-  }
+function buildNextActionForRole(
+  entry: CatalogCapabilityEntry,
+  availability: CapabilityAvailability,
+  ctx: DiscoveryContext
+): CandidateNextAction | undefined {
+  let action: CandidateNextAction | undefined
 
-  if (availability === 'activatable' && entry.ref.kind === 'mcp') {
-    return {
-      tool: 'capability_activate',
-      requiredParameters: ['servers'],
-      example: { servers: [entry.ref.server ?? entry.ref.id] }
-    }
-  }
-
-  if (entry.ref.kind === 'wrapper') {
-    if (ctx.role === 'main') {
-      return {
-        tool: 'Wrapper',
-        requiredParameters: ['task'],
-        example: { task: `Run wrapper ${entry.ref.id}` }
+  // Read-only proposal / inspection / scientific audit never activates, installs, or submits compute (§4.3)
+  if (
+    ctx.mode === 'plan_review' ||
+    ctx.role === 'PlanInspect' ||
+    ctx.role === 'PlanReview' ||
+    ctx.role === 'ScientificAudit'
+  ) {
+    if (entry.ref.kind === 'wrapper') {
+      action = {
+        tool: 'wrapper_inspect',
+        requiredParameters: ['id'],
+        example: { id: entry.ref.id }
       }
-    }
-    return {
-      tool: 'wrapper_inspect',
-      requiredParameters: ['id'],
-      example: { id: entry.ref.id }
-    }
-  }
-
-  if (entry.ref.kind === 'skill') {
-    if (entry.guidanceOnly) {
-      return {
+    } else if (entry.ref.kind === 'skill' && entry.guidanceOnly) {
+      action = {
         tool: 'read',
         requiredParameters: ['path'],
         example: { path: `skill://${entry.ref.id}` }
       }
+    } else {
+      action = {
+        tool: 'capability_search',
+        requiredParameters: ['query'],
+        example: { query: entry.ref.id, type: entry.ref.kind }
+      }
     }
-    return {
-      tool: 'skill_run',
-      requiredParameters: ['skill', 'script'],
-      example: { skill: entry.ref.id }
+    return filterActionByRegisteredTools(action, entry, ctx)
+  }
+
+  if (availability === 'installable') {
+    action = {
+      tool: 'capability_install',
+      requiredParameters: ['candidateId'],
+      example: { candidateId: entry.ref.packageId ?? entry.ref.id }
     }
+    return filterActionByRegisteredTools(action, entry, ctx)
+  }
+
+  if (availability === 'activatable' && entry.ref.kind === 'mcp') {
+    action = {
+      tool: 'capability_activate',
+      requiredParameters: ['servers'],
+      example: { servers: [entry.ref.server ?? entry.ref.id] }
+    }
+    return filterActionByRegisteredTools(action, entry, ctx)
+  }
+
+  if (entry.ref.kind === 'wrapper') {
+    if (ctx.role === 'main') {
+      action = {
+        tool: 'Wrapper',
+        requiredParameters: ['task'],
+        example: { task: `Run wrapper ${entry.ref.id}` }
+      }
+    } else {
+      action = {
+        tool: 'wrapper_inspect',
+        requiredParameters: ['id'],
+        example: { id: entry.ref.id }
+      }
+    }
+    return filterActionByRegisteredTools(action, entry, ctx)
+  }
+
+  if (entry.ref.kind === 'skill') {
+    if (entry.guidanceOnly) {
+      action = {
+        tool: 'read',
+        requiredParameters: ['path'],
+        example: { path: `skill://${entry.ref.id}` }
+      }
+    } else {
+      action = {
+        tool: 'skill_run',
+        requiredParameters: ['skill', 'script'],
+        example: { skill: entry.ref.id }
+      }
+    }
+    return filterActionByRegisteredTools(action, entry, ctx)
+  }
+
+  if (entry.ref.kind === 'specialist') {
+    if (ctx.role === 'main') {
+      action = {
+        tool: entry.ref.id,
+        requiredParameters: ['task'],
+        example: { task: `Delegate task to ${entry.ref.id}` }
+      }
+    }
+    return filterActionByRegisteredTools(action, entry, ctx)
   }
 
   if (entry.ref.kind === 'mcp') {
-    return {
+    action = {
       tool: entry.ref.id,
       requiredParameters: []
     }
+    return filterActionByRegisteredTools(action, entry, ctx)
   }
 
   return undefined
@@ -457,20 +599,35 @@ export function discoverTaskCapabilities(options: {
   }> = []
   for (const req of context.requiredRefs ?? []) {
     const reqKey = canonicalCapabilityKey(req)
-    const match =
-      catalog.find((e) => canonicalCapabilityKey(e.ref) === reqKey) ??
-      catalog.find(
-        (e) =>
-          e.ref.kind === req.kind &&
-          e.ref.id === req.id &&
-          (!req.source || e.ref.source === req.source) &&
-          (!req.packageId || e.ref.packageId === req.packageId) &&
-          (!req.server || e.ref.server === req.server) &&
-          (!req.tool || e.ref.tool === req.tool)
-      )
-    if (!match) {
+    const exactMatch = catalog.find((e) => canonicalCapabilityKey(e.ref) === reqKey)
+    if (exactMatch) {
+      const avail = resolveCapabilityAvailability(exactMatch, context)
+      requiredDiagnostics.push({
+        ref: exactMatch.ref,
+        availability: avail.availability,
+        ...(avail.reason ? { reason: avail.reason } : {})
+      })
+      continue
+    }
+    const partialMatches = catalog.filter(
+      (e) =>
+        e.ref.kind === req.kind &&
+        e.ref.id === req.id &&
+        (!req.source || e.ref.source === req.source) &&
+        (!req.packageId || e.ref.packageId === req.packageId) &&
+        (!req.server || e.ref.server === req.server) &&
+        (!req.tool || e.ref.tool === req.tool)
+    )
+    if (partialMatches.length === 0) {
       requiredDiagnostics.push({ ref: req, availability: 'unavailable', reason: 'not_in_catalog' })
+    } else if (partialMatches.length > 1) {
+      requiredDiagnostics.push({
+        ref: req,
+        availability: 'unavailable',
+        reason: 'ambiguous_capability_ref'
+      })
     } else {
+      const match = partialMatches[0]!
       const avail = resolveCapabilityAvailability(match, context)
       requiredDiagnostics.push({
         ref: match.ref,
@@ -512,12 +669,10 @@ export function discoverTaskCapabilities(options: {
     if (!deduped.has(key)) deduped.set(key, entry)
   }
 
-  const inlineProhibitedIds = new Set<string>()
-  for (const m of context.taskGoal.matchAll(PROHIBITION_CLAUSE_RE)) {
-    const raw = (m[1] ?? m[2] ?? '').trim().toLowerCase()
-    if (raw) inlineProhibitedIds.add(raw)
-  }
-  const strippedTaskGoalLower = context.taskGoal.replace(PROHIBITION_CLAUSE_RE, ' ').toLowerCase()
+  const { prohibitedIds: inlineProhibitedIds, strippedPrompt } = extractProhibitedTargets(
+    context.taskGoal
+  )
+  const strippedTaskGoalLower = strippedPrompt.toLowerCase()
   const preferredSet = new Set((context.preferredIds ?? []).map((id) => id.toLowerCase()))
   const scored: Array<Omit<TaskCapabilityCandidate, 'rank'>> = []
 

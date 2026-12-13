@@ -237,6 +237,7 @@ test('P4 §3.4 & §5.1: completion gate blocks partial input coverage, script-on
   storePartial.ingestReceipt({
     eventId: 'e2',
     executionId: 'ex-a-only',
+    stepId: 's1',
     seq: 1,
     kind: 'terminal',
     timestamp: '2026-12-13T00:00:00Z',
@@ -282,6 +283,7 @@ test('P4 §3.4 & §5.1: completion gate blocks partial input coverage, script-on
   storePartial.ingestReceipt({
     eventId: 'e3',
     executionId: 'ex-b',
+    stepId: 's1',
     seq: 1,
     kind: 'terminal',
     timestamp: '2026-12-13T00:01:00Z',

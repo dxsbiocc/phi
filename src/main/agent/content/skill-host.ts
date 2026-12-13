@@ -246,10 +246,32 @@ export function createSkillHost({
     }
   }
 
+function normalizeCwdKey(cwd: string): string {
+  let canonical: string
+  try {
+    canonical = realpathSync(cwd)
+  } catch {
+    canonical = resolve(cwd)
+  }
+  return process.platform === 'win32' ? canonical.toLowerCase() : canonical
+}
+
+function rebuildRememberedGlobal(
+  rememberedByCwd: Map<string, Map<string, RememberedTool>>,
+  remembered: Map<string, RememberedTool>
+): void {
+  remembered.clear()
+  for (const cwdTools of rememberedByCwd.values()) {
+    for (const [name, entry] of cwdTools) {
+      remembered.set(name, entry)
+    }
+  }
+}
+
   return {
     async scriptTools(params) {
       const cwd = requireString(requireRecord(params), 'cwd')
-      const cwdKey = resolve(cwd)
+      const cwdKey = normalizeCwdKey(cwd)
       const dirs = await listSkillDirs(cwd)
       const tools: ScriptToolDescriptor[] = []
       const problems: string[] = []
@@ -309,6 +331,7 @@ export function createSkillHost({
       }
 
       rememberedByCwd.set(cwdKey, cwdRemembered)
+      rebuildRememberedGlobal(rememberedByCwd, remembered)
       return { tools, problems }
     },
 
@@ -388,7 +411,7 @@ export function createSkillHost({
       const cwd = requireString(record, 'cwd')
       const toolName = requireString(record, 'tool')
       if (!Object.hasOwn(record, 'args')) throw new Error('args is required')
-      const cwdMap = rememberedByCwd.get(resolve(cwd))
+      const cwdMap = rememberedByCwd.get(normalizeCwdKey(cwd))
       const entry = cwdMap ? cwdMap.get(toolName) : remembered.get(toolName)
       if (!entry) throw new Error(`unknown script tool '${toolName}'`)
       const sessionEnvironment = optionalString(record, 'sessionEnvironment')
@@ -504,7 +527,7 @@ export function createSkillHost({
     listToolClassifications(cwd) {
       const classifications: Record<string, 'exec' | 'read' | 'write'> = { skill_run: 'exec' }
       if (cwd) {
-        const cwdTools = rememberedByCwd.get(resolve(cwd))
+        const cwdTools = rememberedByCwd.get(normalizeCwdKey(cwd))
         if (cwdTools) {
           for (const [toolName, entry] of cwdTools) {
             classifications[toolName] = scriptToolApproval(entry.tool, {})

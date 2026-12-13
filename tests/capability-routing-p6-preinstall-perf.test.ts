@@ -71,7 +71,7 @@ test('P6 §3.6 & §5.1: subset dependency closure, required-item block, dynamic-
     allItems: [pkgDep, pkgMain, pkgOptional],
     selectedPackageIds: ['pkg-optional-viz']
   })
-  assert.deepEqual(rejectedBatch.blockedRequiredIds.sort(), ['pkg-core-dep', 'pkg-table-audit'])
+  assert.deepEqual([...rejectedBatch.blockedRequiredIds].sort(), ['pkg-core-dep', 'pkg-table-audit'])
 
   // 3. Partial failure resume: pkg-core-dep already completed, pkg-table-audit pending -> reuses pkg-core-dep
   const depFp = computePreInstallFingerprint(3, pkgDep)

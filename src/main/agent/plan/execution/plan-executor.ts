@@ -871,6 +871,9 @@ class PlanExecutorImplementation implements PlanExecutor {
   skipStep(runId: string, stepId: string): Promise<PlanRunState> {
     return this.enqueue(runId, async () => {
       const state = requireState(this.runtime, runId)
+      if (state.approvedReplacement) {
+        throw new Error('Wait for the original plan children to finish before replacing the plan.')
+      }
       const skipCheck = await verifySkipStepAllowedByMethodConstraints({
         deps: this.deps,
         runId,

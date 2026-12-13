@@ -77,13 +77,15 @@ const FILE_PATH_TOKEN_RE = new RegExp(
 const PVALUE_THRESHOLD_RE = /(?:\bp\s*[<≤=]\s*0?\.\d+|[pq]\s*值\s*(?:小于|低于|<|≤|=)\s*0?\.\d+)/iu
 
 const INFERENCE_OR_CLAIM_PREDICATE_EN_RE =
-  /\b(?:compare|comparison|estimate|calculate|compute|test|verify|validate|reliable|reliability|significant|significance|predict|effect|association|correlation|distribution|statistic|statistical|differential|model|regression|p-?value|fdr|anova|wilcoxon|t-?test|enrich(?:ment)?|conclude|conclusion|interpret|hypothesis)\b/i
+  /\b(?:compare|comparison|estimate|calculate|compute|test|verify|validate|reliable|reliability|significant|significance|predict|effect|association|correlation|distribution|statistic|statistical|differential|model|regression|p-?value|fdr|anova|wilcoxon|t-?test|enrich(?:ment)?|conclude|conclusion|interpret|hypothesis|fold[- ]?change|upregulated|downregulated|survival|hazard|odds\s+ratio|kaplan[- ]?meier|cox|pca|clustering|auc|roc|spearman|pearson|fisher|chi[- ]?square|mann[- ]?whitney|kruskal|bayesian|biomarker|classifier)\b/i
 
 const INFERENCE_OR_CLAIM_PREDICATE_ZH_RE =
   /(?:比较|对比|检验|显著性|显著|差异分析|差异表达|相关性|回归|拟合|模型|推断|效应量|假设检验|[pq]\s*值|验证.{0,8}(?:结论|统计|可靠)|结论是否可靠|科学结论|解释.{0,6}(?:结果|机制|差异))/u
 
 const ENGINEERING_OPERATION_RE =
-  /^(?:(?:convert|reformat|rename|refactor|format|validate schema|check integrity)\b|(?:格式转换|转换.{0,12}格式|代码重构|修改代码|检查.{0,8}完整性|校验.{0,8}格式))/iu
+  /^(?:(?:convert|reformat|rename|refactor|format|validate schema|check integrity)\b|(?:格式转换|转换(?:__FILE__|[^，,;；。]){0,24}格式|代码重构|修改代码|检查(?:__FILE__|[^，,;；。]){0,24}完整性|校验(?:__FILE__|[^，,;；。]){0,24}格式))/iu
+
+const COMPOUND_NON_ENGINEERING_RE = /(?:\b(?:and|then)\b|并|然后)\s*(?!$|format|reformat|rename|refactor|convert|save|write|export|check integrity|validate schema|保存|导出|重命名|格式化|校验)/iu
 
 const CLAIM_VERIFICATION_RE =
   /(?:\b(?:verify|validate|audit|check whether)\b.{0,40}\b(?:conclusion|finding|result|statistic|p-?value|significant|reliable|claim)\b|(?:核对|复核|验证|检查).{0,16}(?:统计结论|既有结论|结论是否可靠|显著性结论|推断结果))/iu
@@ -150,7 +152,7 @@ export function classifyResearchAction(question: string | undefined): ResearchAc
   if (!question || !question.trim()) return 'engineering_operation'
   const trimmed = question.trim()
   if (isRoutineInventoryQuestion(trimmed)) return 'metadata_inventory'
-  const sanitized = stripPathAndQuotedLiterals(trimmed)
+  const sanitized = stripPathAndQuotedLiterals(trimmed).replace(/\s+/gu, ' ').trim()
   if (CLAIM_VERIFICATION_RE.test(sanitized)) return 'claim_verification'
   // Narrow schema validation without any statistical/p-value predicate is engineering.
   if (
@@ -168,7 +170,9 @@ export function classifyResearchAction(question: string | undefined): ResearchAc
   ) {
     return 'statistical_inference'
   }
-  if (ENGINEERING_OPERATION_RE.test(sanitized)) return 'engineering_operation'
+  if (ENGINEERING_OPERATION_RE.test(sanitized) && !COMPOUND_NON_ENGINEERING_RE.test(sanitized)) {
+    return 'engineering_operation'
+  }
   return 'scientific_interpretation'
 }
 
@@ -217,7 +221,9 @@ export function assessRuntimeAuditEscalation(
   const preserveApprovedAudit = input.hasApprovedFinalAudit
   const requiresAudit = input.initialRisk.highRisk || runtimeHighRisk || preserveApprovedAudit
   const escalated = !input.initialRisk.highRisk && runtimeHighRisk
-  const canMarkL4 = !input.missingSourceProvenance && (!requiresAudit || input.hasApprovedFinalAudit)
+  // L4 requires an approved independent audit covering the final claims AND intact provenance (§3.3)
+  const canMarkL4 =
+    !input.missingSourceProvenance && input.hasApprovedFinalAudit && !runtimeHighRisk
   if (input.missingSourceProvenance) {
     reasons.push('missing upstream artifact provenance prevents L4 certification')
   }

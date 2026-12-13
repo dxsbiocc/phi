@@ -311,7 +311,7 @@ export function verifyMethodConstraintsForCompletion(
 
     const inScopeExecutions =
       scopedSteps.length > 0
-        ? executions.filter((e) => e.stepId === undefined || scopedSteps.includes(e.stepId))
+        ? executions.filter((e) => e.stepId !== undefined && scopedSteps.includes(e.stepId))
         : executions
 
     if (!isCapabilityTarget(intent.target)) {

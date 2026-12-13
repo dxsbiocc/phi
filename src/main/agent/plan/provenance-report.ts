@@ -615,7 +615,7 @@ export function compilePlanProvenanceReport(
           intent.mode === 'required' &&
           intent.target.kind !== 'methodology' &&
           (intent.scope?.stepIds?.length
-            ? intent.scope.stepIds.includes(step.id)
+            ? intent.scope.stepIds.length === 1 && intent.scope.stepIds[0] === step.id
             : input.state.spec.steps.length === 1) &&
           capabilityRefsMatch(intent.target, step.route!.capability, 'strict')
       )
@@ -654,7 +654,15 @@ export function compilePlanProvenanceReport(
       : undefined
 
   const baseAudit = buildEpistemicAudit(input.state, hypotheses, notebooks, wrapperRuns)
-  const constraintWarnings = methodConstraints?.completionCheck?.violations ?? []
+  const constraintWarnings = [...(methodConstraints?.completionCheck?.violations ?? [])]
+  if (
+    input.executionEvidence === undefined &&
+    allIntents.some((intent) => intent.mode === 'required' || intent.mode === 'forbidden')
+  ) {
+    constraintWarnings.push(
+      'Method constraint compliance is unknown: no execution evidence was provided for declared required/forbidden method intents.'
+    )
+  }
   const epistemicAudit: ProvenanceEpistemicAudit =
     constraintWarnings.length > 0
       ? {

@@ -111,11 +111,10 @@ export function buildApprovedPreInstallBatch(options: {
       const sameHostScope = candidates.filter(
         (c) => c.targetHost === item.targetHost && c.scope === item.scope
       )
-      const matched = sameHostScope.length > 0 ? sameHostScope : candidates
-      if (matched.length === 0) {
+      if (sameHostScope.length === 0) {
         missing.push(depId)
       } else {
-        resolved.push(...matched)
+        resolved.push(...sameHostScope)
       }
     }
     return { resolved, missing }
@@ -243,7 +242,6 @@ export function verifyPreInstallExecutionBatch(options: {
     dedupedLive.push(item)
   }
 
-  const fallbackSet = new Set(batch.singleApprovalFallbackIds)
   const failedSet = new Set(Object.keys(progress?.failedItems ?? {}))
   const invalidatedScoped = new Set<string>()
   const preliminaryValid: Array<{ item: PreInstallItem; currentFp: string }> = []
@@ -307,7 +305,7 @@ export function verifyPreInstallExecutionBatch(options: {
       if (invalidEntries.has(entry.item)) continue
       const brokenDep = (entry.item.dependsOn ?? []).find((dep) => {
         const dKey = depScopeKey(dep, entry.item.targetHost, entry.item.scope)
-        if (invalidatedScoped.has(dKey) || fallbackSet.has(dep) || failedSet.has(dep)) return true
+        if (invalidatedScoped.has(dKey)) return true
         const hasValidLive = validByScoped.has(dKey)
         const hasCompletedApproved = completedApprovedScoped.has(dKey)
         return !hasValidLive && !hasCompletedApproved

@@ -32,11 +32,10 @@ import {
   resolvePlanRoundMetadata,
   type PlanRoundMetadata
 } from './plan-round-chain'
-import { reviewPlanAgainstMethodIntents } from '../../engine/phi-extension'
-import { validateHistoricalPlanSpec, validatePlanSpec } from './plan-spec'
+import { validateHistoricalPlanSpec } from './plan-spec'
+import { validatePlanReplacementSpec } from './plan-run-replacement'
 import {
   knownUnsettledChild,
-  modifiedLockedStep,
   readPlanRunOperationFields,
   sameStep
 } from './approved-replacement'
@@ -577,96 +576,11 @@ function requestedStopTransition(state: PlanRunState, event: PlanRunEvent): Plan
   return next
 }
 function validateReplacement(state: PlanRunState, spec: PlanSpec): PlanSpec {
-  // Omitting deliverables or methodIntents during a replan does not silently discard
-  // the approved constraints; the user can approve an explicit replacement.
-  let replacement =
-    spec.deliverables === undefined && state.spec.deliverables !== undefined
-      ? { ...spec, deliverables: state.spec.deliverables }
-      : spec
-  if (replacement.methodIntents === undefined && state.spec.methodIntents !== undefined) {
-    replacement = { ...replacement, methodIntents: state.spec.methodIntents }
+  const validated = validatePlanReplacementSpec(state, spec)
+  if (!validated.ok) {
+    throw new PlanRunTransitionError('INVALID_REPLACEMENT', validated.message)
   }
-  const result = validatePlanSpec(replacement)
-  if (!result.ok) {
-    throw new PlanRunTransitionError('INVALID_REPLACEMENT', result.errors.join(' '))
-  }
-  if (result.spec.goal !== state.spec.goal) {
-    throw new PlanRunTransitionError('INVALID_REPLACEMENT', 'Replacement cannot change plan goal.')
-  }
-  if (state.spec.researchQuestion !== result.spec.researchQuestion) {
-    throw new PlanRunTransitionError(
-      'INVALID_REPLACEMENT',
-      'Replacement cannot change the approved research question.'
-    )
-  }
-  const locked = modifiedLockedStep(state, result.spec)
-  if (locked) {
-    throw new PlanRunTransitionError(
-      'INVALID_REPLACEMENT',
-      `Replacement cannot modify started step "${locked.id}".`
-    )
-  }
-  // Method constraints (required / forbidden) must be preserved across replan
-  // and cannot be silently dropped, downgraded, mutated, or violated.
-  const prevHardIntents = (state.spec.methodIntents ?? []).filter(
-    (intent) => intent.mode === 'required' || intent.mode === 'forbidden'
-  )
-  if (prevHardIntents.length > 0) {
-    const nextById = new Map((result.spec.methodIntents ?? []).map((i) => [i.id, i]))
-    for (const prev of prevHardIntents) {
-      const next = nextById.get(prev.id)
-      if (!next) {
-        throw new PlanRunTransitionError(
-          'INVALID_REPLACEMENT',
-          `Replacement cannot drop approved method intent "${prev.id}".`
-        )
-      }
-      if (next.mode !== prev.mode) {
-        throw new PlanRunTransitionError(
-          'INVALID_REPLACEMENT',
-          `Replacement cannot change mode of approved method intent "${prev.id}" (${prev.mode} -> ${next.mode}).`
-        )
-      }
-      if (JSON.stringify(next.target) !== JSON.stringify(prev.target)) {
-        throw new PlanRunTransitionError(
-          'INVALID_REPLACEMENT',
-          `Replacement cannot alter target of approved method intent "${prev.id}".`
-        )
-      }
-      const nextInputs = new Set(next.scope?.inputPaths ?? [])
-      for (const p of prev.scope?.inputPaths ?? []) {
-        if (!nextInputs.has(p)) {
-          throw new PlanRunTransitionError(
-            'INVALID_REPLACEMENT',
-            `Replacement cannot drop required input "${p}" from method intent "${prev.id}".`
-          )
-        }
-      }
-      const nextDeliv = new Set(next.scope?.deliverables ?? [])
-      for (const d of prev.scope?.deliverables ?? []) {
-        if (!nextDeliv.has(d)) {
-          throw new PlanRunTransitionError(
-            'INVALID_REPLACEMENT',
-            `Replacement cannot drop required deliverable "${d}" from method intent "${prev.id}".`
-          )
-        }
-      }
-    }
-  }
-  const effectiveIntents = result.spec.methodIntents ?? []
-  if (effectiveIntents.length > 0) {
-    const review = reviewPlanAgainstMethodIntents({
-      spec: result.spec,
-      intents: effectiveIntents
-    })
-    if (!review.ok) {
-      throw new PlanRunTransitionError(
-        'INVALID_REPLACEMENT',
-        review.blockingConflicts.map((c) => c.message).join(' ')
-      )
-    }
-  }
-  return result.spec
+  return validated.spec
 }
 function nextStepStateForReplacement(
   existing: PlanStepState | undefined,

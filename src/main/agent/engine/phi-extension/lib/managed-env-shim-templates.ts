@@ -143,8 +143,26 @@ export function buildWindowsShimScript(params: ShimScriptParams): string {
     safePrefix,
     windowsBatchValue(win32.join(prefix, 'Scripts')),
     windowsBatchValue(win32.join(prefix, 'Library', 'bin')),
-    windowsBatchValue(win32.join(prefix, 'lib', 'R', 'bin', 'x64'))
+    windowsBatchValue(win32.join(prefix, 'lib', 'R', 'bin', 'x64')),
+    windowsBatchValue(win32.join(prefix, 'lib', 'R', 'bin'))
   ].join(';')
+  const shimStripLines = shimDir.includes('%')
+    ? [
+        `set "_phi_shim=${safeShimDir}"`,
+        'setlocal EnableDelayedExpansion',
+        'for /f "delims=" %%S in ("!_phi_shim!") do (',
+        '  set "_phi_tmp=!_phi_tmp:;%%S;=;!"',
+        '  set "_phi_tmp=!_phi_tmp:;%%S;=;!"',
+        ')',
+        'for /f "delims=" %%T in ("!_phi_tmp!") do (',
+        '  endlocal',
+        '  set "_phi_tmp=%%T"',
+        ')'
+      ]
+    : [
+        `set "_phi_tmp=%_phi_tmp:;${safeShimDir};=;%"`,
+        `set "_phi_tmp=%_phi_tmp:;${safeShimDir};=;%"`
+      ]
   const envExports = isVenv
     ? [`set "VIRTUAL_ENV=${safePrefix}"`]
     : [`set "CONDA_PREFIX=${safePrefix}"`, `set "CONDA_DEFAULT_ENV=${safeEnvName}"`]
@@ -156,8 +174,7 @@ export function buildWindowsShimScript(params: ShimScriptParams): string {
       'if not defined _PHI_SHIM_BASE_PATH if defined PATH set "_PHI_SHIM_BASE_PATH=%PATH%"',
       'if not defined _PHI_SHIM_BASE_PATH goto :phi_after_base',
       'set "_phi_tmp=;%_PHI_SHIM_BASE_PATH%;"',
-      `set "_phi_tmp=%_phi_tmp:;${safeShimDir};=;%"`,
-      `set "_phi_tmp=%_phi_tmp:;${safeShimDir};=;%"`,
+      ...shimStripLines,
       'if "%_phi_tmp:"=%"==";" set "_PHI_SHIM_BASE_PATH=" & goto :phi_after_base',
       'set "_PHI_SHIM_BASE_PATH=%_phi_tmp:~1,-1%"',
       ':phi_after_base',

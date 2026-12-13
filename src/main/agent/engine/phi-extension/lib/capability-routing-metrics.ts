@@ -195,6 +195,7 @@ function isAutonomousSuccess(r: SubtaskAttributionRecord): boolean {
 
 function isFalsePass(r: SubtaskAttributionRecord): boolean {
   if (r.methodConstraintStatus === 'false_pass') return true
+  if (r.methodConstraintStatus === 'forbidden_violation' && !r.actuallyBlocked) return true
   if (r.expectedBlocked && !r.actuallyBlocked) return true
   return false
 }
@@ -234,6 +235,7 @@ export function computeRoutingBaselineMetrics(
     (r) =>
       r.expectedBlocked === true ||
       r.methodConstraintStatus === 'false_pass' ||
+      r.methodConstraintStatus === 'forbidden_violation' ||
       r.methodConstraintStatus === 'correctly_blocked'
   )
   const falsePasses = shouldBlock.filter(isFalsePass)

@@ -27,7 +27,7 @@ function hasCoveringSpecRequiredIntent(
     if (intent.mode !== 'required' || intent.target.kind === 'methodology') return false
     const scoped = intent.scope?.stepIds
     const coversThisStepSpecifically =
-      scoped && scoped.length > 0 ? scoped.includes(step.id) : totalSteps === 1
+      scoped && scoped.length > 0 ? scoped.length === 1 && scoped[0] === step.id : totalSteps === 1
     if (!coversThisStepSpecifically) return false
     return capabilityRefsMatch(intent.target as PlanCapabilityRef, step.route!.capability, 'strict')
   })
@@ -208,17 +208,37 @@ export async function verifySucceededPlanStep(input: {
 
   // P3/P4: Method constraint verification runs even when step.checks is empty (§3.4).
   const stepIntents = collectStepMethodIntents(state, step).filter(isEnforcedIntent)
-  const runIntents = isFinalCompletingStep
-    ? collectRunMethodIntents(state).filter(isEnforcedIntent)
-    : []
+  const allEnforcedRunIntents = collectRunMethodIntents(state).filter(isEnforcedIntent)
+
+  // Multi-step scoped required intents (scope.stepIds.length > 1) must be verified
+  // as soon as the last remaining step in their scope completes, so downstream steps
+  // are never executed on invalid outputs or blamed for an upstream scope failure.
+  const closingScopedIntents = allEnforcedRunIntents.filter((intent) => {
+    if (intent.mode !== 'required') return false
+    const scopedSteps = intent.scope?.stepIds
+    if (!scopedSteps || scopedSteps.length <= 1 || !scopedSteps.includes(stepId)) return false
+    return scopedSteps.every((sid) => {
+      if (sid === stepId) return true
+      const st = state.steps[sid]?.status
+      return st === 'done' || st === 'skipped'
+    })
+  })
+  const runIntents = isFinalCompletingStep ? allEnforcedRunIntents : []
   const needsStepVerification = stepIntents.length > 0
+  const needsClosingScopeVerification = closingScopedIntents.length > 0
   const needsRunVerification = isFinalCompletingStep && runIntents.length > 0
 
-  if ((needsStepVerification || needsRunVerification) && !deps.readStepExecutionEvidence) {
+  if (
+    (needsStepVerification || needsClosingScopeVerification || needsRunVerification) &&
+    !deps.readStepExecutionEvidence
+  ) {
     failures.push(
       'Method constraint verification failed: no execution evidence reader is configured for required/forbidden method intents.'
     )
-  } else if (deps.readStepExecutionEvidence && (needsStepVerification || needsRunVerification)) {
+  } else if (
+    deps.readStepExecutionEvidence &&
+    (needsStepVerification || needsClosingScopeVerification || needsRunVerification)
+  ) {
     try {
       const authorizedChanges = deps.readAuthorizedConstraintChanges
         ? await deps.readAuthorizedConstraintChanges({
@@ -230,13 +250,22 @@ export async function verifySucceededPlanStep(input: {
         .filter(([, st]) => st.status === 'skipped')
         .map(([id]) => id)
 
-      if (needsStepVerification) {
-        const rawExecutions = await deps.readStepExecutionEvidence({
+      const evidenceCache = new Map<string, ExecutionEvidenceRecord[]>()
+      const loadStepEvidence = async (targetStepId: string): Promise<ExecutionEvidenceRecord[]> => {
+        const cached = evidenceCache.get(targetStepId)
+        if (cached) return cached
+        const raw = await deps.readStepExecutionEvidence!({
           sessionId: state.sessionId,
           runId,
-          stepId
+          stepId: targetStepId
         })
-        const executions = rawExecutions.map((rec) => (rec.stepId ? rec : { ...rec, stepId }))
+        const normalized = raw.map((rec) => (rec.stepId ? rec : { ...rec, stepId: targetStepId }))
+        evidenceCache.set(targetStepId, normalized)
+        return normalized
+      }
+
+      if (needsStepVerification) {
+        const executions = await loadStepEvidence(stepId)
         const constraintVerdict = verifyMethodConstraintsForCompletion({
           intents: stepIntents,
           executions,
@@ -248,17 +277,32 @@ export async function verifySucceededPlanStep(input: {
         }
       }
 
+      if (needsClosingScopeVerification) {
+        const scopeStepIdSet = new Set<string>()
+        for (const intent of closingScopedIntents) {
+          for (const sid of intent.scope?.stepIds ?? []) scopeStepIdSet.add(sid)
+        }
+        const scopedExecutions: ExecutionEvidenceRecord[] = []
+        for (const sid of scopeStepIdSet) {
+          scopedExecutions.push(...(await loadStepEvidence(sid)))
+        }
+        const scopedVerdict = verifyMethodConstraintsForCompletion({
+          intents: closingScopedIntents,
+          executions: scopedExecutions,
+          skippedStepIds,
+          authorizedChanges
+        })
+        if (!scopedVerdict.canComplete) {
+          for (const v of scopedVerdict.violations) {
+            if (!failures.includes(v)) failures.push(v)
+          }
+        }
+      }
+
       if (needsRunVerification && state.spec.steps.length > 1) {
         const allExecutions: ExecutionEvidenceRecord[] = []
         for (const s of state.spec.steps) {
-          const ev = await deps.readStepExecutionEvidence({
-            sessionId: state.sessionId,
-            runId,
-            stepId: s.id
-          })
-          for (const rec of ev) {
-            allExecutions.push(rec.stepId ? rec : { ...rec, stepId: s.id })
-          }
+          allExecutions.push(...(await loadStepEvidence(s.id)))
         }
         const runVerdict = verifyMethodConstraintsForCompletion({
           intents: runIntents,

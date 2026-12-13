@@ -281,14 +281,14 @@ test('Part 2 P3/P4 wiring: PlanExecutor enforces required step.route even withou
       start: async () => {
         attemptCount += 1
         return {
-          agentRunId: `ar-${attemptCount}`,
+          runId: `r-${attemptCount}`,
           done: Promise.resolve({
             ok: true as const,
             report: { status: 'completed' as const, text: 'done', missingInputs: [] }
-          }),
-          cancel: () => undefined
+          })
         }
-      }
+      },
+      stop: async () => undefined
     },
     store: {
       write: (s) => {
@@ -318,6 +318,7 @@ test('Part 2 P3/P4 wiring: PlanExecutor enforces required step.route even withou
   storeOk.ingestReceipt({
     eventId: 'ev-ok',
     executionId: 'exec-ok',
+    stepId: 'step-x',
     seq: 1,
     kind: 'terminal',
     timestamp: '2026-12-13T00:00:00Z',
@@ -333,13 +334,13 @@ test('Part 2 P3/P4 wiring: PlanExecutor enforces required step.route even withou
   const executorOk = createPlanExecutor({
     runner: {
       start: async () => ({
-        agentRunId: 'ar-ok',
+        runId: 'r-ok',
         done: Promise.resolve({
           ok: true as const,
           report: { status: 'completed' as const, text: 'done', missingInputs: [] }
-        }),
-        cancel: () => undefined
-      })
+        })
+      }),
+      stop: async () => undefined
     },
     store: {
       write: (s) => {
