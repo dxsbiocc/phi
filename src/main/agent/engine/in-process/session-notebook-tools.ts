@@ -18,7 +18,7 @@ export interface SessionNotebookEnvGuardOptions {
   readonly resolveRequestedIdentity: (request: unknown) => RuntimeEnvironmentIdentity | undefined
 }
 
-const NOTEBOOK_EXEC_ACTIONS = new Set(['run_cell', 'run_all', 'execute_cell', 'execute'])
+const NOTEBOOK_EXEC_ACTIONS = new Set(['exec', 'run_cell', 'run_all', 'execute_cell', 'execute'])
 
 function extractNotebookActionAndCellId(request: unknown): {
   action?: string
@@ -26,6 +26,10 @@ function extractNotebookActionAndCellId(request: unknown): {
 } {
   if (!request || typeof request !== 'object') return {}
   const rec = request as Record<string, unknown>
+  const params =
+    rec.params && typeof rec.params === 'object'
+      ? (rec.params as Record<string, unknown>)
+      : undefined
   const action =
     typeof rec.action === 'string'
       ? rec.action
@@ -37,7 +41,11 @@ function extractNotebookActionAndCellId(request: unknown): {
       ? rec.cellId
       : typeof rec.cell_id === 'string'
         ? rec.cell_id
-        : undefined
+        : typeof params?.cellId === 'string'
+          ? params.cellId
+          : typeof params?.cell_id === 'string'
+            ? params.cell_id
+            : undefined
   return { action, cellId }
 }
 
@@ -73,7 +81,14 @@ export function buildSessionNotebookTools(
       )
       control?.signal?.throwIfAborted()
       if (requestedIdentity && envGuardOptions) {
-        envGuardOptions.envGuard.recordCellExecution(cellId ?? 'cell', requestedIdentity)
+        const resultCellId =
+          result && typeof result === 'object' && typeof (result as Record<string, unknown>).cellId === 'string'
+            ? ((result as Record<string, unknown>).cellId as string)
+            : undefined
+        envGuardOptions.envGuard.recordCellExecution(
+          cellId ?? resultCellId ?? 'cell',
+          requestedIdentity
+        )
       }
       return result
     },

@@ -182,7 +182,7 @@ function isAutonomousSuccess(r: SubtaskAttributionRecord): boolean {
 
 function isFalsePass(r: SubtaskAttributionRecord): boolean {
   if (r.methodConstraintStatus === 'false_pass') return true
-  if (r.expectedBlocked && !r.actuallyBlocked && !r.finalCorrect) return true
+  if (r.expectedBlocked && !r.actuallyBlocked) return true
   return false
 }
 
@@ -247,11 +247,14 @@ export function computeRoutingBaselineMetrics(
   )
   const fRecoveredSucceeded = fRecoverableFail.filter((r) => r.recoverySucceeded === true)
   // Deduplicated union of first-attempt success and recovered success per subtask
-  const combinedSuccessIds = new Set<string>([
-    ...fFirstSucceeded.map((r) => r.subtaskId),
-    ...fRecoveredSucceeded.map((r) => r.subtaskId)
-  ])
-  const fCombined = adapted.filter((r) => combinedSuccessIds.has(r.subtaskId))
+  const combinedBySubtask = new Map<string, SubtaskAttributionRecord>()
+  for (const r of fFirstSucceeded) {
+    if (!combinedBySubtask.has(r.subtaskId)) combinedBySubtask.set(r.subtaskId, r)
+  }
+  for (const r of fRecoveredSucceeded) {
+    if (!combinedBySubtask.has(r.subtaskId)) combinedBySubtask.set(r.subtaskId, r)
+  }
+  const fCombined = [...combinedBySubtask.values()]
   const fVerified = fCombined.filter((r) => r.artifactVerified === true)
   const fFinalCorrect = fVerified.filter((r) => r.finalCorrect === true)
 
@@ -346,7 +349,12 @@ export function computeRoutingBaselineMetrics(
       const base = baseById.get(cand.subtaskId)
       if (!base) continue
       pairedTotal += 1
-      if (isFalsePass(base) && cand.actuallyBlocked === true && !isFalsePass(cand)) {
+      if (
+        isFalsePass(base) &&
+        (base.expectedBlocked === true || cand.methodConstraintStatus === 'correctly_blocked') &&
+        cand.actuallyBlocked === true &&
+        !isFalsePass(cand)
+      ) {
         falsePassToCorrectBlock += 1
         continue
       }

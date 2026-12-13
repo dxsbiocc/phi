@@ -351,6 +351,26 @@ function readStepRoute(
   }
 }
 
+function readLengthBoundedStringArray(
+  value: unknown,
+  label: string,
+  maxItems: number,
+  maxChars: number,
+  errors: string[]
+): string[] | undefined {
+  const items = readStringArray(value, label, errors)
+  if (!items) return undefined
+  if (items.length > maxItems) {
+    errors.push(`${label} must contain at most ${maxItems} items.`)
+  }
+  for (let i = 0; i < items.length; i += 1) {
+    if (items[i]!.length > maxChars) {
+      errors.push(`${label}[${i}] must be at most ${maxChars} characters.`)
+    }
+  }
+  return items
+}
+
 function readMethodIntents(
   value: unknown,
   errors: string[]
@@ -360,6 +380,10 @@ function readMethodIntents(
     errors.push('methodIntents must be an array.')
     return undefined
   }
+  if (value.length > 50) {
+    errors.push('methodIntents must contain at most 50 entries.')
+  }
+  const seenIds = new Set<string>()
   const result: PlanMethodIntent[] = []
   value.forEach((raw, idx) => {
     const label = `methodIntents[${idx}]`
@@ -368,6 +392,13 @@ function readMethodIntents(
       return
     }
     const id = readRequiredString(raw.id, `${label}.id`, 200, errors)
+    if (id) {
+      if (seenIds.has(id)) {
+        errors.push(`${label}.id "${id}" is duplicated.`)
+      } else {
+        seenIds.add(id)
+      }
+    }
     const mode = raw.mode
     if (
       typeof mode !== 'string' ||
@@ -392,7 +423,7 @@ function readMethodIntents(
       const conditions =
         raw.target.conditions === undefined
           ? undefined
-          : readStringArray(raw.target.conditions, `${label}.target.conditions`, errors)
+          : readLengthBoundedStringArray(raw.target.conditions, `${label}.target.conditions`, 20, 200, errors)
       target = { kind: 'methodology', name, ...(conditions?.length ? { conditions } : {}) }
     } else {
       target = readCapabilityRef(raw.target, `${label}.target`, errors)
@@ -406,15 +437,15 @@ function readMethodIntents(
         const stepIds =
           raw.scope.stepIds === undefined
             ? undefined
-            : readStringArray(raw.scope.stepIds, `${label}.scope.stepIds`, errors)
+            : readLengthBoundedStringArray(raw.scope.stepIds, `${label}.scope.stepIds`, 50, 100, errors)
         const inputPaths =
           raw.scope.inputPaths === undefined
             ? undefined
-            : readStringArray(raw.scope.inputPaths, `${label}.scope.inputPaths`, errors)
+            : readLengthBoundedStringArray(raw.scope.inputPaths, `${label}.scope.inputPaths`, 50, 500, errors)
         const deliverables =
           raw.scope.deliverables === undefined
             ? undefined
-            : readStringArray(raw.scope.deliverables, `${label}.scope.deliverables`, errors)
+            : readLengthBoundedStringArray(raw.scope.deliverables, `${label}.scope.deliverables`, 50, 500, errors)
         scope = {
           ...(stepIds?.length ? { stepIds } : {}),
           ...(inputPaths?.length ? { inputPaths } : {}),
@@ -455,7 +486,7 @@ function readStepOptionalFields(
   const guidanceSkills =
     value.guidanceSkills === undefined
       ? undefined
-      : readStringArray(value.guidanceSkills, `${label}.guidanceSkills`, errors)
+      : readLengthBoundedStringArray(value.guidanceSkills, `${label}.guidanceSkills`, 20, 200, errors)
   return {
     ...(writes ? { writes } : {}),
     ...(checks?.length ? { checks } : {}),
@@ -822,6 +853,16 @@ function parsePlanSpec(
   const roundFields = readPlanSpecRoundFields(value, errors)
   validateStepReferences(steps, errors, auditDecision?.afterStepIds)
   validateStepHypothesisReferences(steps, hypotheses, errors)
+  if (methodIntents && methodIntents.length > 0) {
+    const validStepIds = new Set(steps.map((s) => s.id))
+    for (const intent of methodIntents) {
+      for (const sid of intent.scope?.stepIds ?? []) {
+        if (!validStepIds.has(sid)) {
+          errors.push(`methodIntents["${intent.id}"].scope.stepIds references unknown step "${sid}".`)
+        }
+      }
+    }
+  }
   const cycleIds = findCycleIds(steps)
   if (cycleIds.length > 0) {
     errors.push(`dependsOn contains a cycle involving step ids: ${cycleIds.join(', ')}.`)

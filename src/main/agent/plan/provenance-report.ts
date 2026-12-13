@@ -14,6 +14,7 @@ import type {
 } from '../../../shared/planRunTypes'
 import { extractStructuredScientificPayload } from '../agents/research-handoff'
 import {
+  capabilityRefsMatch,
   verifyMethodConstraintsForCompletion,
   type AuthorizedConstraintChange,
   type CompletionConstraintCheckResult,
@@ -522,6 +523,27 @@ function assembleMarkdown(
       ? bundle.epistemicAudit.warnings.map((w) => `- **Warning**: ${w}`)
       : ['- **Audit Warnings**: none'])
   ]
+  const methodConstraintLines: string[] = []
+  if (bundle.methodConstraints) {
+    const mc = bundle.methodConstraints
+    methodConstraintLines.push(
+      '### Method Constraints & Execution Compliance',
+      `- **Declared Intents**: ${mc.intents.length} (${mc.intents.map((i) => `\`${i.id}:${i.mode}\``).join(', ') || 'none'})`,
+      `- **Recorded Executions**: ${mc.executionsRecorded}`
+    )
+    if (mc.completionCheck) {
+      methodConstraintLines.push(
+        `- **Completion Gate**: \`${mc.completionCheck.canComplete ? 'passed' : 'blocked'}\``,
+        `- **Fulfilled Intents**: ${mc.completionCheck.fulfilledIntentIds.length > 0 ? mc.completionCheck.fulfilledIntentIds.map((id) => `\`${id}\``).join(', ') : 'none'}`,
+        `- **Authorized Changes**: ${mc.completionCheck.authorizedChangeIntentIds.length > 0 ? mc.completionCheck.authorizedChangeIntentIds.map((id) => `\`${id}\``).join(', ') : 'none'}`
+      )
+      if (mc.completionCheck.violations.length > 0) {
+        for (const v of mc.completionCheck.violations) {
+          methodConstraintLines.push(`- **Constraint Violation**: ${v}`)
+        }
+      }
+    }
+  }
   const methodsLines = renderMethodsSection(
     bundle.phiVersion,
     bundle.wrapperRuns,
@@ -536,6 +558,7 @@ function assembleMarkdown(
     ...metricLines,
     '',
     ...auditLines,
+    ...(methodConstraintLines.length > 0 ? ['', ...methodConstraintLines] : []),
     '',
     ...methodsLines,
     ''
@@ -578,28 +601,34 @@ export function compilePlanProvenanceReport(
 
   const hypotheses = aggregateHypotheses(input.state)
   const { keyMetrics, confoundersChecked } = collectMetricsAndConfounders(input.state, anchorByPath)
-  const epistemicAudit = buildEpistemicAudit(input.state, hypotheses, notebooks, wrapperRuns)
-
   const campaignId = input.state.campaignId ?? input.state.spec.campaignId
   const roundIndex = input.state.roundIndex ?? input.state.spec.roundIndex
   const parentRunId = input.state.parentRunId ?? input.state.spec.parentRunId
 
+  const specIntents = input.state.spec.methodIntents ?? []
   const allIntents: PlanMethodIntent[] = [
-    ...(input.state.spec.methodIntents ?? []),
-    ...input.state.spec.steps.flatMap((step): PlanMethodIntent[] =>
-      step.route?.selection === 'required'
-        ? [
-            {
-              id: `step-route:${step.id}`,
-              mode: 'required',
-              target: step.route.capability,
-              scope: { stepIds: [step.id] },
-              source: 'approved_plan',
-              sourceRef: `step:${step.id}`
-            }
-          ]
-        : []
-    )
+    ...specIntents,
+    ...input.state.spec.steps.flatMap((step): PlanMethodIntent[] => {
+      if (step.route?.selection !== 'required') return []
+      const alreadyCovered = specIntents.some(
+        (intent) =>
+          intent.mode === 'required' &&
+          intent.target.kind !== 'methodology' &&
+          (!intent.scope?.stepIds?.length || intent.scope.stepIds.includes(step.id)) &&
+          capabilityRefsMatch(intent.target, step.route!.capability, 'strict')
+      )
+      if (alreadyCovered) return []
+      return [
+        {
+          id: `step-route:${step.id}`,
+          mode: 'required',
+          target: step.route.capability,
+          scope: { stepIds: [step.id] },
+          source: 'approved_plan',
+          sourceRef: `step:${step.id}`
+        }
+      ]
+    })
   ]
   const skippedStepIds = Object.entries(input.state.steps)
     .filter(([, st]) => st.status === 'skipped')
@@ -621,6 +650,16 @@ export function compilePlanProvenanceReport(
             : {})
         }
       : undefined
+
+  const baseAudit = buildEpistemicAudit(input.state, hypotheses, notebooks, wrapperRuns)
+  const constraintWarnings = methodConstraints?.completionCheck?.violations ?? []
+  const epistemicAudit: ProvenanceEpistemicAudit =
+    constraintWarnings.length > 0
+      ? {
+          ...baseAudit,
+          warnings: [...baseAudit.warnings, ...constraintWarnings]
+        }
+      : baseAudit
 
   const base: Omit<PlanProvenanceReportBundle, 'markdown'> = {
     compiledAt: new Date().toISOString(),

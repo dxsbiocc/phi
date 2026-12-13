@@ -423,10 +423,12 @@ export async function createPhiAgentSession(
             )
             await capabilityRegistrar.register(
               [
-                buildSkillRunTool(requestHost, {
-                  ...skillHost,
-                  allowedSkills: planStepAllowedSkills
-                }),
+                buildSkillRunTool(
+                  requestHost,
+                  Object.create(skillHost, {
+                    allowedSkills: { value: planStepAllowedSkills, enumerable: true }
+                  })
+                ),
                 ...nextScriptTools
               ],
               installSignal
@@ -466,10 +468,12 @@ export async function createPhiAgentSession(
   const availableTools = phiToolFunctions(sessionId, agentDir, sessionCwd, runtimeDefinition.name, {
     ...(canExecuteArbitraryTools && currentSkillTools
       ? {
-          skillRun: buildSkillRunTool(requestHost, {
-            ...skillHost,
-            allowedSkills: allowedSkillNames
-          })
+          skillRun: buildSkillRunTool(
+            requestHost,
+            Object.create(skillHost, {
+              allowedSkills: { value: allowedSkillNames, enumerable: true }
+            })
+          )
         }
       : {}),
     ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {}),
@@ -691,6 +695,8 @@ export async function createPhiAgentSession(
           ]
     )
   } catch (error) {
+    subagentShimLease?.release()
+    subagentShimController?.dispose()
     if (deps.planStep === true) throw new PlanHostBlockedError('guard_unavailable')
     throw error
   }

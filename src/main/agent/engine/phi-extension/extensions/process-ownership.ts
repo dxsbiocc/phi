@@ -631,7 +631,11 @@ function rewriteExtensionBashInput(
         mergedVariables.PATH = segments.join(':')
       }
     } else {
-      mergedVariables.PATH = activeShimDir
+      const hostPath = hostEnvironment?.PATH
+      mergedVariables.PATH =
+        typeof hostPath === 'string' && hostPath.length > 0
+          ? `${activeShimDir}:${hostPath}`
+          : activeShimDir
     }
   }
   const effectiveBinding: EnvironmentBinding = { ...binding, variables: mergedVariables }
@@ -836,7 +840,15 @@ export function createProcessOwnershipExtension(
         return input ? { input } : undefined
       }
       if (event.toolName === 'powershell') {
-        const input = rewritePowershellWithOwnership(event.input, normalized, options?.extraEnv)
+        const input = rewriteShellWithOwnership(
+          'powershell',
+          event.input,
+          normalized,
+          options?.extraEnv,
+          undefined,
+          options?.managedShimDir?.(),
+          options?.allowHostBypass ?? true
+        )
         return input ? { input } : undefined
       }
       if (event.toolName === 'eval') {

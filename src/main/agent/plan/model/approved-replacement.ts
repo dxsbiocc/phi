@@ -69,7 +69,9 @@ function comparableStep(step: PlanStep): unknown[] {
     step.checks,
     step.inputContracts,
     step.hypothesisIds,
-    step.agent
+    step.agent,
+    step.route,
+    step.guidanceSkills
   ]
 }
 export function sameStep(left: PlanStep, right: PlanStep): boolean {

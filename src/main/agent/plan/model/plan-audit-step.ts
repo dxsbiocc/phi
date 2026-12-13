@@ -60,14 +60,27 @@ const ROUTINE_INVENTORY_PATTERNS = [
   )
 ]
 
-const FILE_PATH_TOKEN_RE =
-  /`[^`]+`|["'“”][^"'“”]+["'“”]|(?:[\w.\-\u4e00-\u9fff]+\/)*[\w.\-\u4e00-\u9fff]+\.(?:tsv|csv|txt|json|jsonl|yaml|yml|parquet|h5ad|rds|rdata|bam|sam|vcf|bed|gtf|gff|fastq|fq|xlsx|xls|md|py|r|sh|ipynb)(?:\.gz)?/giu
+const FILE_EXT_GROUP =
+  '(?:tsv|csv|txt|json|jsonl|yaml|yml|parquet|h5ad|rds|rdata|bam|sam|vcf|bed|gtf|gff|fastq|fq|xlsx|xls|md|py|r|sh|ipynb)(?:\\.gz)?'
+
+const FILE_PATH_TOKEN_RE = new RegExp(
+  [
+    '`[^`\\n]+`',
+    `(?<!\\w)"[^"\\n]*(?:\\/|\\.${FILE_EXT_GROUP})"`,
+    `(?<!\\w)'[^'\\n]*(?:\\/|\\.${FILE_EXT_GROUP})'(?!\\w)`,
+    `“[^”\\n]*(?:\\/|\\.${FILE_EXT_GROUP})”`,
+    `(?:[\\w.\\-\\u4e00-\\u9fff]+\\/)*[\\w.\\-\\u4e00-\\u9fff]+\\.${FILE_EXT_GROUP}`
+  ].join('|'),
+  'giu'
+)
+
+const PVALUE_THRESHOLD_RE = /\bp\s*[<≤=]\s*0?\.\d+/i
 
 const INFERENCE_OR_CLAIM_PREDICATE_EN_RE =
   /\b(?:compare|comparison|estimate|calculate|compute|test|verify|validate|reliable|reliability|significant|significance|predict|effect|association|correlation|distribution|statistic|statistical|differential|model|regression|p-?value|fdr|anova|wilcoxon|t-?test|enrich(?:ment)?|conclude|conclusion|interpret|hypothesis)\b/i
 
 const INFERENCE_OR_CLAIM_PREDICATE_ZH_RE =
-  /(?:比较|对比|检验|显著性|差异分析|差异表达|相关性|回归|拟合|模型|推断|效应量|假设检验|验证.{0,8}(?:结论|统计|可靠)|结论是否可靠|科学结论|解释.{0,6}(?:结果|机制|差异))/u
+  /(?:比较|对比|检验|显著性|显著|差异分析|差异表达|相关性|回归|拟合|模型|推断|效应量|假设检验|验证.{0,8}(?:结论|统计|可靠)|结论是否可靠|科学结论|解释.{0,6}(?:结果|机制|差异))/u
 
 const ENGINEERING_OPERATION_RE =
   /^(?:(?:convert|reformat|rename|refactor|format|validate schema|check integrity)\b|(?:格式转换|转换.{0,12}格式|代码重构|修改代码|检查.{0,8}完整性|校验.{0,8}格式))/iu
@@ -76,9 +89,10 @@ const CLAIM_VERIFICATION_RE =
   /(?:\b(?:verify|validate|audit|check whether)\b.{0,40}\b(?:conclusion|finding|result|statistic|p-?value|significant|reliable|claim)\b|(?:核对|复核|验证|检查).{0,16}(?:统计结论|既有结论|结论是否可靠|显著性结论|推断结果))/iu
 
 /**
- * Replaces filenames, paths, and quoted/backticked literals with inert tokens
- * so inference keywords inside filenames (e.g. `differential_results.tsv` or
+ * Replaces filenames, paths, and backticked/quoted file-path literals with inert
+ * tokens so inference keywords inside filenames (e.g. `differential_results.tsv` or
  * `组间比较.tsv`) do not masquerade as statistical action predicates (§4.5).
+ * Never pairs word-internal apostrophes or arbitrary prose quotes.
  */
 function stripPathAndQuotedLiterals(text: string): string {
   return text.replace(FILE_PATH_TOKEN_RE, ' __FILE__ ')
@@ -87,14 +101,27 @@ function stripPathAndQuotedLiterals(text: string): string {
 function isChineseInventoryQuestion(raw: string): boolean {
   const value = raw.trim().replace(/[?？.。]+$/u, '')
   const normalized = stripPathAndQuotedLiterals(value).replace(/\s+/gu, ' ').trim()
-  // Reject explicit claim/conclusion verification or inference actions
-  if (CLAIM_VERIFICATION_RE.test(normalized)) return false
+  // Reject explicit claim/conclusion verification or p-value thresholds
+  if (CLAIM_VERIFICATION_RE.test(normalized) || PVALUE_THRESHOLD_RE.test(normalized)) return false
   // Allow optional file/path target before 的: e.g. "列出 counts.tsv 的表头", "列出 组间比较.tsv 的显著性列名"
   const zhListAction =
-    /^(?:列出|查看|读取|检查|获取|显示)\s*(?:(?:现有|已有|所有|全部)\s*)?(?:(?:__FILE__|[^\s，,;；]+)\s*的\s*)?(?:(?:现有|已有|所有|全部|显著性|差异|统计|样本)?(?:文件|文件夹|目录|表头|列名|字段名|字段|样本编号|样本名称|维度|形状|行数|列数|行列数)(?:列表|清单)?)$/u
+    /^(?:列出|查看|读取|检查|获取|显示)\s*(?:(?:现有|已有|所有|全部)\s*)?(?:(__FILE__|[^\s，,;；]+)\s*的\s*)?(?:(?:现有|已有|所有|全部|显著性|差异|统计|样本)?(?:文件|文件夹|目录|表头|列名|字段名|字段|样本编号|样本名称|维度|形状|行数|列数|行列数)(?:列表|清单)?)$/u
+  const listMatch = zhListAction.exec(normalized)
+  if (listMatch) {
+    const targetClause = (listMatch[1] ?? '').replace(/__FILE__/gu, '').trim()
+    if (
+      targetClause &&
+      (INFERENCE_OR_CLAIM_PREDICATE_ZH_RE.test(targetClause) ||
+        INFERENCE_OR_CLAIM_PREDICATE_EN_RE.test(targetClause) ||
+        PVALUE_THRESHOLD_RE.test(targetClause))
+    ) {
+      return false
+    }
+    return true
+  }
   const zhCountQuery =
     /^(?:(?:__FILE__|矩阵|数据表|表格|数据集)\s*(?:(?:有|共有|包含)多少(?:行和列|行列|行|列|个样本|个字段)|的(?:维度|形状|行数|列数|表头|列名)(?:是什么|是多少)?))$/u
-  return zhListAction.test(normalized) || zhCountQuery.test(normalized)
+  return zhCountQuery.test(normalized)
 }
 
 /** A narrow inventory exception, never a general classifier of scientific claims.
@@ -104,13 +131,16 @@ function isChineseInventoryQuestion(raw: string): boolean {
 function isRoutineInventoryQuestion(question: string): boolean {
   const value = question.trim().replace(/[?？.。]+$/u, '')
   const sanitized = stripPathAndQuotedLiterals(value).replace(/\s+/gu, ' ').trim()
-  if (CLAIM_VERIFICATION_RE.test(sanitized)) return false
+  if (CLAIM_VERIFICATION_RE.test(sanitized) || PVALUE_THRESHOLD_RE.test(sanitized)) return false
   for (const pattern of ROUTINE_INVENTORY_PATTERNS) {
     const match = pattern.exec(sanitized)
     if (match) {
       const location = match[1] ?? ''
-      return !/[,;]|\b(?:and|or|then)\b/i.test(location) &&
-        !INFERENCE_OR_CLAIM_PREDICATE_EN_RE.test(location)
+      return (
+        !/[,;]|\b(?:and|or|then)\b/i.test(location) &&
+        !INFERENCE_OR_CLAIM_PREDICATE_EN_RE.test(location) &&
+        !INFERENCE_OR_CLAIM_PREDICATE_ZH_RE.test(location)
+      )
     }
   }
   return isChineseInventoryQuestion(value)
@@ -122,13 +152,14 @@ export function classifyResearchAction(question: string | undefined): ResearchAc
   if (isRoutineInventoryQuestion(trimmed)) return 'metadata_inventory'
   const sanitized = stripPathAndQuotedLiterals(trimmed)
   if (CLAIM_VERIFICATION_RE.test(sanitized)) return 'claim_verification'
+  if (ENGINEERING_OPERATION_RE.test(sanitized)) return 'engineering_operation'
   if (
     INFERENCE_OR_CLAIM_PREDICATE_EN_RE.test(sanitized) ||
-    INFERENCE_OR_CLAIM_PREDICATE_ZH_RE.test(sanitized)
+    INFERENCE_OR_CLAIM_PREDICATE_ZH_RE.test(sanitized) ||
+    PVALUE_THRESHOLD_RE.test(sanitized)
   ) {
     return 'statistical_inference'
   }
-  if (ENGINEERING_OPERATION_RE.test(sanitized)) return 'engineering_operation'
   return 'scientific_interpretation'
 }
 

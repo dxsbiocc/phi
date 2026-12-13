@@ -139,10 +139,10 @@ export function inferScriptEcosystem(scriptPath: string | undefined): 'python' |
 function refMatchesEcosystem(ref: string, ecosystem: 'python' | 'r'): boolean {
   const lower = ref.toLowerCase()
   if (ecosystem === 'python') {
-    if (/(?:^|[:/-])phi-r(?:$|[-@:])/.test(lower)) return false
+    if (/(?:^|[:/-])phi[:-]r(?:$|[-@:])/.test(lower)) return false
     return true
   }
-  if (/(?:^|[:/-])phi-python(?:$|[-@:])/.test(lower)) return false
+  if (/(?:^|[:/-])phi[:-]python(?:$|[-@:])/.test(lower)) return false
   return true
 }
 

@@ -23,6 +23,10 @@ function windowsBatchValue(value: string): string {
   return value.replaceAll('"', '').replaceAll('%', '%%')
 }
 
+function sanitizeCommentValue(value: string): string {
+  return value.replace(/[\r\n\0]+/g, ' ')
+}
+
 export function buildPosixShimScript(params: ShimScriptParams): string {
   const {
     shimDir,
@@ -65,13 +69,13 @@ export function buildPosixShimScript(params: ShimScriptParams): string {
     ? [`export VIRTUAL_ENV=${posixQuote(prefix)}`]
     : [
         `export CONDA_PREFIX=${posixQuote(prefix)}`,
-        `export CONDA_DEFAULT_ENV=${posixQuote(envName)}`
+        `export CONDA_DEFAULT_ENV=${posixQuote(sanitizeCommentValue(envName))}`
       ]
 
   return (
     [
       '#!/bin/sh',
-      `# phi-managed-shim: ${ecosystem}:${envName}`,
+      `# phi-managed-shim: ${sanitizeCommentValue(ecosystem)}:${sanitizeCommentValue(envName)}`,
       'if [ -z "${_PHI_SHIM_BASE_PATH+x}" ]; then',
       '  _phi_base=""',
       '  _phi_old_ifs="$IFS"',
@@ -117,18 +121,21 @@ export function buildWindowsShimScript(params: ShimScriptParams): string {
   } = params
   const safeShimDir = windowsBatchValue(shimDir)
   const safePrefix = windowsBatchValue(prefix)
-  const safeEnvName = windowsBatchValue(envName)
+  const safeEnvName = windowsBatchValue(sanitizeCommentValue(envName))
+  const safeEcosystem = sanitizeCommentValue(ecosystem)
   const safeCommand = windowsBatchValue(command)
   const safeExec = windowsBatchValue(executablePath)
-  const bypassLines = allowHostBypass
-    ? [
-        'if "%PHI_BYPASS_MANAGED_SHIMS%"=="1" (',
-        '  set "PATH=%_PHI_SHIM_BASE_PATH%"',
-        `  "${safeCommand}" %*`,
-        '  exit /b %ERRORLEVEL%',
-        ')'
-      ]
+  const bypassJump = allowHostBypass
+    ? ['if "%PHI_BYPASS_MANAGED_SHIMS%"=="1" goto :phi_bypass']
     : ['set "PHI_BYPASS_MANAGED_SHIMS="']
+  const bypassTarget = allowHostBypass
+    ? [
+        ':phi_bypass',
+        'set "PATH=%_PHI_SHIM_BASE_PATH%"',
+        `"${safeCommand}" %*`,
+        'exit /b %ERRORLEVEL%'
+      ]
+    : []
   const prefixPaths = [
     safePrefix,
     windowsBatchValue(win32.join(prefix, 'Scripts')),
@@ -141,18 +148,17 @@ export function buildWindowsShimScript(params: ShimScriptParams): string {
   return (
     [
       '@echo off',
-      `rem phi-managed-shim: ${ecosystem}:${safeEnvName}`,
+      `rem phi-managed-shim: ${safeEcosystem}:${safeEnvName}`,
       'setlocal',
-      'if not defined _PHI_SHIM_BASE_PATH (',
-      '  if defined PATH (',
-      `    set "_PHI_SHIM_BASE_PATH=%PATH:${safeShimDir};=%"`,
-      '  )',
-      ')',
-      'if defined _PHI_SHIM_BASE_PATH (',
-      `  set "_PHI_SHIM_BASE_PATH=%_PHI_SHIM_BASE_PATH:;${safeShimDir}=%"`,
-      ')',
+      'if defined _PHI_SHIM_BASE_PATH goto :phi_strip_base',
+      'if not defined PATH goto :phi_after_base',
+      `set "_PHI_SHIM_BASE_PATH=%PATH:${safeShimDir};=%"`,
+      ':phi_strip_base',
+      'if not defined _PHI_SHIM_BASE_PATH goto :phi_after_base',
+      `set "_PHI_SHIM_BASE_PATH=%_PHI_SHIM_BASE_PATH:;${safeShimDir}=%"`,
       `if /I "%_PHI_SHIM_BASE_PATH%"=="${safeShimDir}" set "_PHI_SHIM_BASE_PATH="`,
-      ...bypassLines,
+      ':phi_after_base',
+      ...bypassJump,
       'set "PYTHONHOME="',
       'set "PYTHONPATH="',
       'set "PYTHONSTARTUP="',
@@ -170,13 +176,15 @@ export function buildWindowsShimScript(params: ShimScriptParams): string {
       'set "R_ENVIRON_USER="',
       ...envExports,
       'set "PYTHONNOUSERSITE=1"',
-      'if defined _PHI_SHIM_BASE_PATH (',
-      `  set "PATH=${safeShimDir};${prefixPaths};%_PHI_SHIM_BASE_PATH%"`,
-      ') else (',
-      `  set "PATH=${safeShimDir};${prefixPaths}"`,
-      ')',
+      'if not defined _PHI_SHIM_BASE_PATH goto :phi_path_nobase',
+      `set "PATH=${safeShimDir};${prefixPaths};%_PHI_SHIM_BASE_PATH%"`,
+      'goto :phi_exec',
+      ':phi_path_nobase',
+      `set "PATH=${safeShimDir};${prefixPaths}"`,
+      ':phi_exec',
       `"${safeExec}" %*`,
-      'exit /b %ERRORLEVEL%'
+      'exit /b %ERRORLEVEL%',
+      ...bypassTarget
     ].join('\r\n') + '\r\n'
   )
 }

@@ -21,6 +21,8 @@ export interface CapabilityMcpToolSummary {
   readonly server?: string
   /** Explicit MCP short tool name (when known from `mcpToolName` or `label`). */
   readonly tool?: string
+  /** Explicit execution locality (e.g. `desktop_host_bound` for stdio vs `desktop_remote_safe`). */
+  readonly executionLocality?: string
 }
 
 export interface CapabilityWrapperSummary {

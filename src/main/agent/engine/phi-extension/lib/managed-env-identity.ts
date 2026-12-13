@@ -110,13 +110,12 @@ export class PersistentProcessEnvGuard {
 
   /**
    * Checks whether executing with `requestedIdentity` is allowed in the current
-   * persistent process. If no process is active yet, binds it and allows execution.
-   * If a different environment is requested, blocks execution in the old process
-   * and returns explicit restart/new-process options with a state-loss warning.
+   * persistent process. Read-only: does not bind `activeIdentity` until execution
+   * actually succeeds (`recordCellExecution` or `commitExplicitSwitch`), so a
+   * failed/aborted first call never poisons subsequent attempts.
    */
   checkBeforeExecute(requestedIdentity: RuntimeEnvironmentIdentity): PersistentProcessCheckResult {
     if (!this.activeIdentity) {
-      this.activeIdentity = requestedIdentity
       return { allowed: true }
     }
     const comparison = compareEnvironmentIdentities(this.activeIdentity, requestedIdentity)
@@ -150,6 +149,9 @@ export class PersistentProcessEnvGuard {
     actualIdentity: RuntimeEnvironmentIdentity,
     executedAt = new Date().toISOString()
   ): void {
+    if (!this.activeIdentity) {
+      this.activeIdentity = actualIdentity
+    }
     this.cellRecords.push({ cellId, executedAt, identity: actualIdentity })
   }
 

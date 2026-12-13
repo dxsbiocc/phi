@@ -40,6 +40,17 @@ export interface SessionResourceSnapshot {
 
 type HostRequest = (method: string, params: unknown) => Promise<unknown>
 
+const VALID_EXECUTION_LOCALITIES = new Set([
+  'worker_local',
+  'desktop_host_bound',
+  'desktop_remote_safe',
+  'remote_worker_supported'
+])
+
+function validExecutionLocality(value: unknown): string | undefined {
+  return typeof value === 'string' && VALID_EXECUTION_LOCALITIES.has(value) ? value : undefined
+}
+
 function nonEmptyStrings(value: unknown): string[] | undefined {
   if (!Array.isArray(value)) return undefined
   const items = value.filter((item): item is string => typeof item === 'string' && item.length > 0)
@@ -71,6 +82,7 @@ export function sessionCapabilityCatalog(value: unknown): CapabilityCatalogSnaps
     const platforms = nonEmptyStrings(item.platforms)
     const inputs = nonEmptyStrings(item.inputs)
     const outputs = nonEmptyStrings(item.outputs)
+    const executionLocality = validExecutionLocality(item.executionLocality)
     installedWrappers.push({
       id: item.id,
       title: item.title,
@@ -82,9 +94,7 @@ export function sessionCapabilityCatalog(value: unknown): CapabilityCatalogSnaps
       ...(typeof item.version === 'string' && item.version ? { version: item.version } : {}),
       ...(typeof item.source === 'string' && item.source ? { source: item.source } : {}),
       ...(platforms ? { platforms } : {}),
-      ...(typeof item.executionLocality === 'string' && item.executionLocality
-        ? { executionLocality: item.executionLocality }
-        : {}),
+      ...(executionLocality ? { executionLocality } : {}),
       ...(inputs ? { inputs } : {}),
       ...(outputs ? { outputs } : {})
     })
@@ -106,6 +116,7 @@ export function sessionCapabilityCatalog(value: unknown): CapabilityCatalogSnaps
     const platforms = nonEmptyStrings(item.platforms)
     const inputs = nonEmptyStrings(item.inputs)
     const outputs = nonEmptyStrings(item.outputs)
+    const executionLocality = validExecutionLocality(item.executionLocality)
     catalogPackages.push({
       type: item.type,
       id: item.id,
@@ -115,9 +126,7 @@ export function sessionCapabilityCatalog(value: unknown): CapabilityCatalogSnaps
       ...(typeof item.version === 'string' && item.version ? { version: item.version } : {}),
       ...(typeof item.source === 'string' && item.source ? { source: item.source } : {}),
       ...(platforms ? { platforms } : {}),
-      ...(typeof item.executionLocality === 'string' && item.executionLocality
-        ? { executionLocality: item.executionLocality }
-        : {}),
+      ...(executionLocality ? { executionLocality } : {}),
       ...(inputs ? { inputs } : {}),
       ...(outputs ? { outputs } : {})
     })

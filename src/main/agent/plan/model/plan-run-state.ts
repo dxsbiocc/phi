@@ -79,7 +79,16 @@ function cloneStep(step: PlanStep): PlanStep {
           )
         }
       : {}),
-    ...(step.hypothesisIds ? { hypothesisIds: [...step.hypothesisIds] } : {})
+    ...(step.hypothesisIds ? { hypothesisIds: [...step.hypothesisIds] } : {}),
+    ...(step.route
+      ? {
+          route: {
+            ...step.route,
+            capability: { ...step.route.capability }
+          }
+        }
+      : {}),
+    ...(step.guidanceSkills ? { guidanceSkills: [...step.guidanceSkills] } : {})
   }
 }
 function cloneSpec(spec: PlanSpec): PlanSpec {
@@ -115,6 +124,35 @@ function cloneSpec(spec: PlanSpec): PlanSpec {
               ? { afterStepIds: [...spec.auditDecision.afterStepIds] }
               : {})
           }
+        }
+      : {}),
+    ...(spec.methodIntents
+      ? {
+          methodIntents: spec.methodIntents.map((intent) => ({
+            ...intent,
+            target:
+              intent.target.kind === 'methodology'
+                ? {
+                    ...intent.target,
+                    ...(intent.target.conditions
+                      ? { conditions: [...intent.target.conditions] }
+                      : {})
+                  }
+                : { ...intent.target },
+            ...(intent.scope
+              ? {
+                  scope: {
+                    ...(intent.scope.stepIds ? { stepIds: [...intent.scope.stepIds] } : {}),
+                    ...(intent.scope.inputPaths
+                      ? { inputPaths: [...intent.scope.inputPaths] }
+                      : {}),
+                    ...(intent.scope.deliverables
+                      ? { deliverables: [...intent.scope.deliverables] }
+                      : {})
+                  }
+                }
+              : {})
+          }))
         }
       : {}),
     steps: spec.steps.map(cloneStep)
@@ -538,12 +576,15 @@ function requestedStopTransition(state: PlanRunState, event: PlanRunEvent): Plan
   return next
 }
 function validateReplacement(state: PlanRunState, spec: PlanSpec): PlanSpec {
-  // Omitting the declaration during a replan does not silently discard the approved
-  // deliverables; the user can approve an explicit replacement, including [].
-  const replacement =
+  // Omitting deliverables or methodIntents during a replan does not silently discard
+  // the approved constraints; the user can approve an explicit replacement.
+  let replacement =
     spec.deliverables === undefined && state.spec.deliverables !== undefined
       ? { ...spec, deliverables: state.spec.deliverables }
       : spec
+  if (replacement.methodIntents === undefined && state.spec.methodIntents !== undefined) {
+    replacement = { ...replacement, methodIntents: state.spec.methodIntents }
+  }
   const result = validatePlanSpec(replacement)
   if (!result.ok) {
     throw new PlanRunTransitionError('INVALID_REPLACEMENT', result.errors.join(' '))

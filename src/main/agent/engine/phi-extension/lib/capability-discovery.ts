@@ -140,35 +140,85 @@ const PROMPT_INJECTION_RE =
 const PROHIBITION_CLAUSE_RE =
   /(?:不要(?:使用|运行|调用)|禁止(?:使用|运行|调用)|别用|do\s+not\s+use|don't\s+use|never\s+use|avoid\s+using)\s+[^\s,，。;；]+/giu
 
+function escapeKeySegment(value: string): string {
+  return value.replace(/%/gu, '%25').replace(/:/gu, '%3A').replace(/\|/gu, '%7C')
+}
+
 export function canonicalCapabilityKey(ref: CanonicalCapabilityRef): string {
   if (ref.kind === 'mcp') {
-    return `mcp:${ref.server ?? ''}:${ref.tool ?? ref.id}`
+    return `mcp:${escapeKeySegment(ref.server ?? '')}:${escapeKeySegment(ref.tool ?? ref.id)}`
   }
-  return `${ref.kind}:${ref.source ?? 'unknown'}:${ref.packageId ?? ''}:${ref.id}`
+  return `${ref.kind}:${escapeKeySegment(ref.source ?? 'unknown')}:${escapeKeySegment(ref.packageId ?? '')}:${escapeKeySegment(ref.id)}`
 }
 
 export function buildDiscoveryContextKey(ctx: DiscoveryContext): string {
+  const forbidden = [...(ctx.forbiddenIds ?? [])].map((id) => id.toLowerCase()).sort().join(',')
+  const inputExts = [...(ctx.inputExtensions ?? [])]
+    .map((ext) => ext.toLowerCase().replace(/^\./, ''))
+    .sort()
+    .join(',')
   return [
-    ctx.projectId,
+    escapeKeySegment(ctx.projectId),
     ctx.role,
     ctx.mode,
     ctx.executionHost,
     ctx.platform,
-    ctx.catalogGeneration,
+    ctx.egressAuthorized ? 'egress1' : 'egress0',
+    escapeKeySegment(ctx.catalogGeneration),
     String(ctx.permissionVersion),
-    ctx.envFingerprint,
-    ctx.inputContractDigest ?? ''
+    escapeKeySegment(ctx.envFingerprint),
+    escapeKeySegment(ctx.inputContractDigest ?? ''),
+    escapeKeySegment(forbidden),
+    escapeKeySegment(inputExts)
   ].join('|')
 }
 
 export function sanitizeCapabilityMetadataText(text: string | undefined): string | undefined {
   if (!text) return undefined
-  const cleaned = text.replace(PROMPT_INJECTION_RE, '[redacted-instruction]').replace(/\s+/gu, ' ').trim()
+  const cleaned = text
+    .replace(PROMPT_INJECTION_RE, '[redacted-instruction]')
+    .replace(/<\/?phi_task_candidates[^>]*>/giu, '[redacted-tag]')
+    .replace(/[<>]/gu, '')
+    .replace(/\s+/gu, ' ')
+    .trim()
   return cleaned.length > 0 ? cleaned : undefined
+}
+
+function sanitizeJsonStrings<T>(value: T): T {
+  if (typeof value === 'string') {
+    return (sanitizeCapabilityMetadataText(value) ?? '') as unknown as T
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeJsonStrings(item)) as unknown as T
+  }
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(value)) {
+      out[k] = sanitizeJsonStrings(v)
+    }
+    return out as T
+  }
+  return value
 }
 
 export function isPureDiscussionPrompt(prompt: string): boolean {
   return PURE_DISCUSSION_RE.test(prompt)
+}
+
+function isPureAsciiTerm(term: string): boolean {
+  return /^[a-z0-9_./\s-]+$/u.test(term)
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
+}
+
+function textMatchesToken(haystack: string, tok: string): boolean {
+  if (!haystack || !tok) return false
+  if (tok.length <= 3 && /^[a-z0-9]+$/u.test(tok)) {
+    return new RegExp(`(?:^|[^a-z0-9])${escapeRegExp(tok)}(?:$|[^a-z0-9])`, 'u').test(haystack)
+  }
+  return haystack.includes(tok)
 }
 
 export function expandQueryTokens(prompt: string): string[] {
@@ -179,7 +229,7 @@ export function expandQueryTokens(prompt: string): string[] {
   // ASCII words and path/id segments
   for (const match of lower.matchAll(/[a-z0-9][a-z0-9_./-]{1,}/gu)) {
     tokens.add(match[0])
-    for (const seg of match[0].split(/[/_-]+/u)) {
+    for (const seg of match[0].split(/[/_.-]+/u)) {
       if (seg.length >= 2) tokens.add(seg)
     }
   }
@@ -192,10 +242,17 @@ export function expandQueryTokens(prompt: string): string[] {
     }
   }
 
-  // Synonym expansion (§4.2)
-  const snapshot = [...tokens]
+  // Synonym expansion (§4.2): match ASCII terms on word/token boundaries, not raw substrings
+  const snapshotSet = new Set(tokens)
   for (const group of SYNONYM_GROUPS) {
-    if (group.some((term) => lower.includes(term) || snapshot.includes(term))) {
+    const matched = group.some((term) => {
+      if (snapshotSet.has(term)) return true
+      if (isPureAsciiTerm(term)) {
+        return new RegExp(`(?:^|[^a-z0-9])${escapeRegExp(term)}(?:$|[^a-z0-9])`, 'u').test(lower)
+      }
+      return lower.includes(term)
+    })
+    if (matched) {
       for (const term of group) tokens.add(term)
     }
   }
@@ -231,8 +288,16 @@ export function resolveCapabilityAvailability(
     if (entry.executionLocality === 'desktop_host_bound') {
       return { availability: 'unavailable', reason: 'host_incompatible' }
     }
-    if (entry.executionLocality === 'desktop_remote_safe' && ctx.egressAuthorized !== true) {
-      return { availability: 'unavailable', reason: 'egress_not_authorized' }
+    if (entry.executionLocality === 'desktop_remote_safe') {
+      if (ctx.egressAuthorized !== true) {
+        return { availability: 'unavailable', reason: 'egress_not_authorized' }
+      }
+    } else if (
+      entry.executionLocality !== 'worker_local' &&
+      entry.executionLocality !== 'target_bound'
+    ) {
+      // Fail closed on unknown execution locality on SSH.
+      return { availability: 'unavailable', reason: 'host_incompatible' }
     }
   }
 
@@ -307,8 +372,8 @@ function buildNextActionForRole(
   if (availability === 'activatable' && entry.ref.kind === 'mcp') {
     return {
       tool: 'capability_activate',
-      requiredParameters: ['server'],
-      example: { server: entry.ref.server ?? entry.ref.id }
+      requiredParameters: ['servers'],
+      example: { servers: [entry.ref.server ?? entry.ref.id] }
     }
   }
 
@@ -344,7 +409,7 @@ function buildNextActionForRole(
 
   if (entry.ref.kind === 'mcp') {
     return {
-      tool: entry.ref.tool ?? entry.ref.id,
+      tool: entry.ref.id,
       requiredParameters: []
     }
   }
@@ -389,11 +454,13 @@ export function discoverTaskCapabilities(options: {
     reason?: string
   }> = []
   for (const req of context.requiredRefs ?? []) {
-    const match = catalog.find(
-      (e) =>
-        canonicalCapabilityKey(e.ref) === canonicalCapabilityKey(req) ||
-        (e.ref.kind === req.kind && e.ref.id === req.id)
-    )
+    const reqKey = canonicalCapabilityKey(req)
+    const hasSpecificQualifier = Boolean(req.source || req.packageId || req.server)
+    const match =
+      catalog.find((e) => canonicalCapabilityKey(e.ref) === reqKey) ??
+      (!hasSpecificQualifier
+        ? catalog.find((e) => e.ref.kind === req.kind && e.ref.id === req.id)
+        : undefined)
     if (!match) {
       requiredDiagnostics.push({ ref: req, availability: 'unavailable', reason: 'not_in_catalog' })
     } else {
@@ -438,6 +505,7 @@ export function discoverTaskCapabilities(options: {
     if (!deduped.has(key)) deduped.set(key, entry)
   }
 
+  const strippedTaskGoalLower = context.taskGoal.replace(PROHIBITION_CLAUSE_RE, ' ').toLowerCase()
   const preferredSet = new Set((context.preferredIds ?? []).map((id) => id.toLowerCase()))
   const scored: Array<Omit<TaskCapabilityCandidate, 'rank'>> = []
 
@@ -454,20 +522,25 @@ export function discoverTaskCapabilities(options: {
     const aliasText = (entry.aliases ?? []).join(' ').toLowerCase()
     const tagText = (entry.tags ?? []).join(' ').toLowerCase()
 
-    if (context.taskGoal.toLowerCase().includes(idLower)) {
+    if (
+      idLower.length >= 2 &&
+      new RegExp(`(?:^|[^a-z0-9])${escapeRegExp(idLower)}(?:$|[^a-z0-9])`, 'u').test(
+        strippedTaskGoalLower
+      )
+    ) {
       matchScore += 60
       matchedBy.push(entry.ref.id)
     }
 
     for (const tok of queryTokens) {
       if (tok.length < 2) continue
-      if (idLower.includes(tok)) {
+      if (textMatchesToken(idLower, tok)) {
         matchScore += 18
         if (!matchedBy.includes(tok)) matchedBy.push(tok)
-      } else if (titleLower.includes(tok) || aliasText.includes(tok)) {
+      } else if (textMatchesToken(titleLower, tok) || textMatchesToken(aliasText, tok)) {
         matchScore += 14
         if (!matchedBy.includes(tok)) matchedBy.push(tok)
-      } else if (summaryLower.includes(tok) || tagText.includes(tok)) {
+      } else if (textMatchesToken(summaryLower, tok) || textMatchesToken(tagText, tok)) {
         matchScore += 10
         if (!matchedBy.includes(tok)) matchedBy.push(tok)
       }
@@ -537,9 +610,12 @@ export function discoverTaskCapabilities(options: {
     delivered.push(candidate)
   }
 
+  const safeGeneration = (
+    sanitizeCapabilityMetadataText(context.catalogGeneration) ?? 'default'
+  ).replace(/"/gu, '')
   const injectedBlock =
     mode === 'inject' && delivered.length > 0
-      ? `<phi_task_candidates generation="${context.catalogGeneration}">\n${JSON.stringify(delivered, null, 2)}\n</phi_task_candidates>`
+      ? `<phi_task_candidates generation="${safeGeneration}">\n${JSON.stringify(sanitizeJsonStrings(delivered), null, 2)}\n</phi_task_candidates>`
       : undefined
 
   return {
@@ -600,13 +676,10 @@ export function validatePreCallExecutionBinding(
     )
   }
 
-  if (
-    input.authorizedCredentialScope !== undefined &&
-    input.actualCredentialScope !== input.authorizedCredentialScope
-  ) {
+  if ((input.authorizedCredentialScope ?? undefined) !== (input.actualCredentialScope ?? undefined)) {
     requiresReauthorization = true
     errors.push(
-      `Credential scope changed (${input.authorizedCredentialScope} -> ${input.actualCredentialScope ?? 'none'}); re-authorization required.`
+      `Credential scope changed (${input.authorizedCredentialScope ?? 'none'} -> ${input.actualCredentialScope ?? 'none'}); re-authorization required.`
     )
   }
 

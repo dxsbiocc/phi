@@ -271,8 +271,15 @@ export class ManagedEnvShimController {
     const activeResolutions = resolutions ?? this.lastSnapshot?.resolutions
     if (activeResolutions) {
       for (const res of activeResolutions) {
-        if (res.source === 'external' && res.prefix) {
-          parts.push(`ext-active:${prefixFingerprint(res.prefix, res.ecosystem, this.platform)}`)
+        if (
+          res.prefix &&
+          (res.source === 'external' ||
+            res.source === 'locked' ||
+            res.source === 'local_extension' ||
+            res.source === 'session_default' ||
+            Boolean(res.conflict))
+        ) {
+          parts.push(`prefix:${res.source}:${prefixFingerprint(res.prefix, res.ecosystem, this.platform)}`)
         } else if (res.unavailableExternalBinding) {
           parts.push(
             `ext-unavail:${prefixFingerprint(res.unavailableExternalBinding.prefix, res.ecosystem, this.platform)}`
@@ -329,10 +336,13 @@ export class ManagedEnvShimController {
     }
 
     const resolutionFp = activeEntries
-      .map(
-        (r) =>
-          `${r.ecosystem}:${r.source}:${r.envName}:${r.prefix}:${r.lockSha256 ?? ''}:${r.preserveLdLibraryPath ? 'ld1' : 'ld0'}`
-      )
+      .map((r) => {
+        const execSig = Object.entries(r.executables)
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([k, v]) => `${k}=${v}`)
+          .join(',')
+        return `${r.ecosystem}:${r.source}:${r.envName}:${r.prefix}:${r.lockSha256 ?? ''}:${r.preserveLdLibraryPath ? 'ld1' : 'ld0'}:[${execSig}]`
+      })
       .join(';')
     const dirHash = createHash('sha256')
       .update(`${this.platform}|${this.allowHostBypass ? '1' : '0'}|${resolutionFp}`)

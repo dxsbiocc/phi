@@ -504,10 +504,12 @@ function resolveLockedEcosystem(
   let targetEnvName: string | undefined
   let targetEnvId: string | undefined
   let targetLockSha: string | undefined
-  let isExternal = false
+  let hasExternal = false
+  let hasManaged = false
 
   for (const lock of callerLocks) {
-    if (lock.external) isExternal = true
+    if (lock.external) hasExternal = true
+    else hasManaged = true
     if (lock.prefix) {
       if (
         targetPrefix &&
@@ -591,15 +593,64 @@ function resolveLockedEcosystem(
     }
   }
 
-  const matchedEntry = !isExternal
-    ? readyEntries.find(
-        (e) =>
-          (targetEnvId && e.id === targetEnvId) ||
-          (targetPrefix &&
-            normalizePathForCompare(e.prefix) === normalizePathForCompare(targetPrefix)) ||
-          (targetEnvName && e.name === targetEnvName)
-      )
-    : undefined
+  const isExternal = hasExternal && !hasManaged
+  if (hasExternal && hasManaged) {
+    return {
+      ecosystem: spec.ecosystem,
+      baseName: spec.baseName,
+      source: 'locked',
+      locked: true,
+      lockSources: sources,
+      conflict: {
+        kind: 'constraint_conflict',
+        message: `Conflicting external and managed ${spec.ecosystem} environment locks (${sources.join(' vs ')})`,
+        sources,
+        recoveryHint:
+          'Approve either the external environment or the managed environment, not both.'
+      },
+      executables: {}
+    }
+  }
+
+  const hasManagedSelector = Boolean(targetEnvId || targetPrefix || targetEnvName)
+  const matchedEntry =
+    !isExternal && hasManagedSelector
+      ? readyEntries.find(
+          (e) =>
+            (!targetEnvId || e.id === targetEnvId) &&
+            (!targetPrefix ||
+              normalizePathForCompare(e.prefix) === normalizePathForCompare(targetPrefix)) &&
+            (!targetEnvName || e.name === targetEnvName)
+        )
+      : undefined
+
+  // Detect cross-field conflict: e.g. Lock A specifies envId of env-1 while Lock B specifies envName of env-2.
+  if (!isExternal && !matchedEntry && callerLocks.length > 1) {
+    const anyPartialMatch = readyEntries.some(
+      (e) =>
+        (targetEnvId && e.id === targetEnvId) ||
+        (targetPrefix &&
+          normalizePathForCompare(e.prefix) === normalizePathForCompare(targetPrefix)) ||
+        (targetEnvName && e.name === targetEnvName)
+    )
+    if (anyPartialMatch) {
+      return {
+        ecosystem: spec.ecosystem,
+        baseName: spec.baseName,
+        source: 'locked',
+        locked: true,
+        lockSources: sources,
+        conflict: {
+          kind: 'constraint_conflict',
+          message: `Conflicting mandatory ${spec.ecosystem} constraints across fields (${sources.join(' vs ')})`,
+          sources,
+          recoveryHint:
+            'Approve a single target environment that satisfies all locks or clear the conflicting lock.'
+        },
+        executables: {}
+      }
+    }
+  }
 
   const effectivePrefix = targetPrefix ?? matchedEntry?.prefix
   const effectiveName =
@@ -607,24 +658,29 @@ function resolveLockedEcosystem(
     matchedEntry?.name ??
     (effectivePrefix ? basename(effectivePrefix) : spec.baseName)
 
-  if (targetLockSha && matchedEntry?.lockSha256 && matchedEntry.lockSha256 !== targetLockSha) {
-    return {
-      ecosystem: spec.ecosystem,
-      baseName: spec.baseName,
-      source: 'locked',
-      envId: matchedEntry.id,
-      envName: effectiveName,
-      prefix: effectivePrefix,
-      lockSha256: matchedEntry.lockSha256,
-      locked: true,
-      lockSources: sources,
-      conflict: {
-        kind: 'lock_digest_drift',
-        message: `Locked ${spec.ecosystem} digest ${targetLockSha.slice(0, 12)} drifted to ${matchedEntry.lockSha256.slice(0, 12)}`,
-        sources,
-        recoveryHint: 'Approve the updated lock digest or rebuild the locked environment.'
-      },
-      executables: {}
+  if (targetLockSha) {
+    const actualLockSha = matchedEntry?.lockSha256
+    if (!actualLockSha || actualLockSha !== targetLockSha) {
+      return {
+        ecosystem: spec.ecosystem,
+        baseName: spec.baseName,
+        source: 'locked',
+        ...(matchedEntry && !isExternal ? { envId: matchedEntry.id } : {}),
+        envName: effectiveName,
+        ...(effectivePrefix ? { prefix: effectivePrefix } : {}),
+        ...(actualLockSha ? { lockSha256: actualLockSha } : {}),
+        locked: true,
+        lockSources: sources,
+        conflict: {
+          kind: 'lock_digest_drift',
+          message: actualLockSha
+            ? `Locked ${spec.ecosystem} digest ${targetLockSha.slice(0, 12)} drifted to ${actualLockSha.slice(0, 12)}`
+            : `Locked ${spec.ecosystem} digest ${targetLockSha.slice(0, 12)} could not be verified (missing managed lock digest)`,
+          sources,
+          recoveryHint: 'Approve the updated lock digest or rebuild the locked environment.'
+        },
+        executables: {}
+      }
     }
   }
 

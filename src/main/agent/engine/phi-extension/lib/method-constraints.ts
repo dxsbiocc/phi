@@ -44,15 +44,33 @@ function isCapabilityTarget(target: PlanCapabilityRef | PlanMethodRef): target i
 
 export function capabilityRefsMatch(
   expected: PlanCapabilityRef,
-  actual: PlanCapabilityRef | undefined
+  actual: PlanCapabilityRef | undefined,
+  mode: 'strict' | 'broad' = 'strict'
 ): boolean {
   if (!actual || expected.kind !== actual.kind) return false
   if (expected.kind === 'mcp') {
     return expected.server === actual.server && expected.tool === actual.tool
   }
   if (expected.id && actual.id !== expected.id) return false
-  if (expected.source && actual.source && expected.source !== actual.source) return false
-  if (expected.packageId && actual.packageId && expected.packageId !== actual.packageId) return false
+  if (mode === 'strict') {
+    if (expected.source && actual.source !== expected.source) return false
+    if (expected.packageId && actual.packageId !== expected.packageId) return false
+    if (expected.entryFingerprint && actual.entryFingerprint !== expected.entryFingerprint) {
+      return false
+    }
+  } else {
+    if (expected.source && actual.source && expected.source !== actual.source) return false
+    if (expected.packageId && actual.packageId && expected.packageId !== actual.packageId) {
+      return false
+    }
+    if (
+      expected.entryFingerprint &&
+      actual.entryFingerprint &&
+      expected.entryFingerprint !== actual.entryFingerprint
+    ) {
+      return false
+    }
+  }
   return true
 }
 
@@ -83,7 +101,7 @@ export function reviewPlanAgainstMethodIntents(options: {
   for (const forb of forbiddenIntents) {
     if (!isCapabilityTarget(forb.target)) continue
     for (const req of requiredIntents) {
-      if (isCapabilityTarget(req.target) && capabilityRefsMatch(forb.target, req.target)) {
+      if (isCapabilityTarget(req.target) && capabilityRefsMatch(forb.target, req.target, 'broad')) {
         blockingConflicts.push({
           kind: 'forbidden_vs_required',
           intentId: req.id,
@@ -93,7 +111,7 @@ export function reviewPlanAgainstMethodIntents(options: {
       }
     }
     for (const pref of preferredIntents) {
-      if (isCapabilityTarget(pref.target) && capabilityRefsMatch(forb.target, pref.target)) {
+      if (isCapabilityTarget(pref.target) && capabilityRefsMatch(forb.target, pref.target, 'broad')) {
         advisoryConflicts.push({
           kind: 'forbidden_overrides_preferred',
           intentId: pref.id,
@@ -125,7 +143,7 @@ export function reviewPlanAgainstMethodIntents(options: {
       })
     }
     for (const forb of forbiddenIntents) {
-      if (isCapabilityTarget(forb.target) && capabilityRefsMatch(forb.target, cap)) {
+      if (isCapabilityTarget(forb.target) && capabilityRefsMatch(forb.target, cap, 'broad')) {
         blockingConflicts.push({
           kind: 'forbidden_route_selected',
           intentId: forb.id,
@@ -140,8 +158,13 @@ export function reviewPlanAgainstMethodIntents(options: {
   // 3. Required intents coverage & non-downgrade check
   for (const req of requiredIntents) {
     if (!isCapabilityTarget(req.target)) continue
-    const matchingSteps = spec.steps.filter(
-      (s) => s.route && capabilityRefsMatch(req.target as PlanCapabilityRef, s.route.capability)
+    const scopedStepIds = req.scope?.stepIds ?? []
+    const candidateSteps =
+      scopedStepIds.length > 0
+        ? spec.steps.filter((s) => scopedStepIds.includes(s.id))
+        : spec.steps
+    const matchingSteps = candidateSteps.filter(
+      (s) => s.route && capabilityRefsMatch(req.target as PlanCapabilityRef, s.route.capability, 'strict')
     )
     if (matchingSteps.length === 0) {
       blockingConflicts.push({
@@ -152,12 +175,12 @@ export function reviewPlanAgainstMethodIntents(options: {
       })
       continue
     }
-    const downgraded = matchingSteps.every((s) => s.route?.selection !== 'required')
-    if (downgraded) {
+    const downgradedStep = matchingSteps.find((s) => s.route?.selection !== 'required')
+    if (downgradedStep) {
       blockingConflicts.push({
         kind: 'downgraded_required_to_preferred',
         intentId: req.id,
-        stepId: matchingSteps[0]?.id,
+        stepId: downgradedStep.id,
         message: `Proposed plan downgraded required method "${req.target.id ?? req.target.tool}" to preferred.`,
         blocking: true
       })
@@ -232,10 +255,12 @@ export function verifyMethodConstraintsForCompletion(
   // 1. Check forbidden intents against ALL recorded executions (even failed/cancelled invocations)
   for (const intent of intents.filter((i) => i.mode === 'forbidden')) {
     if (!isCapabilityTarget(intent.target)) continue
+    const scopedSteps = intent.scope?.stepIds ?? []
     for (const exec of executions) {
+      if (scopedSteps.length > 0 && exec.stepId && !scopedSteps.includes(exec.stepId)) continue
       if (
         exec.capability &&
-        capabilityRefsMatch(intent.target, exec.capability as PlanCapabilityRef)
+        capabilityRefsMatch(intent.target, exec.capability as PlanCapabilityRef, 'broad')
       ) {
         const msg = `Forbidden capability "${intent.target.id ?? intent.target.tool}" was executed in ${exec.executionId}.`
         forbiddenViolations.push(msg)
@@ -244,6 +269,12 @@ export function verifyMethodConstraintsForCompletion(
     }
   }
 
+  const isCleanSucceededExecution = (e: ExecutionEvidenceRecord): boolean =>
+    e.terminalReceived &&
+    e.status === 'succeeded' &&
+    e.schemaValid !== false &&
+    !e.artifacts.some((a) => a.verified === false || a.overwrittenOrUnattributed)
+
   // 2. Check required intents
   for (const intent of intents.filter((i) => i.mode === 'required')) {
     if (changeByIntent.has(intent.id)) {
@@ -251,32 +282,50 @@ export function verifyMethodConstraintsForCompletion(
       continue
     }
 
-    // Skipping a scoped step without explicit authorization change cannot satisfy required intent
+    // Skipping ANY scoped step without explicit authorization change cannot satisfy required intent
     const scopedSteps = intent.scope?.stepIds ?? []
-    if (scopedSteps.length > 0 && scopedSteps.every((sid) => skippedSet.has(sid))) {
+    if (scopedSteps.length > 0 && scopedSteps.some((sid) => skippedSet.has(sid))) {
       violations.push(
         `Required intent "${intent.id}" was skipped without an explicit user-authorized change.`
       )
       continue
     }
 
+    const inScopeExecutions =
+      scopedSteps.length > 0
+        ? executions.filter((e) => e.stepId === undefined || scopedSteps.includes(e.stepId))
+        : executions
+
     if (!isCapabilityTarget(intent.target)) {
-      // Methodology requirement: must have at least one succeeded execution (plus audit where applicable)
-      const succeeded = executions.some((e) => e.terminalReceived && e.status === 'succeeded')
-      if (!succeeded) {
+      const succeeded = inScopeExecutions.filter(isCleanSucceededExecution)
+      if (succeeded.length === 0) {
         violations.push(`Methodology requirement "${intent.target.name}" has no confirmed succeeded execution.`)
-      } else {
-        fulfilledIntentIds.push(intent.id)
+        continue
       }
+      const requiredInputs = intent.scope?.inputPaths ?? []
+      if (requiredInputs.length > 0) {
+        const coveredPaths = new Set<string>()
+        for (const exec of succeeded) {
+          for (const inp of exec.actualInputs) coveredPaths.add(inp.canonicalPath)
+        }
+        const missingInputs = requiredInputs.filter((p) => !coveredPaths.has(p))
+        if (missingInputs.length > 0) {
+          uncoveredRequiredInputs.push({ intentId: intent.id, missingInputs })
+          violations.push(
+            `Methodology requirement "${intent.target.name}" did not cover all required inputs: ${missingInputs.join(', ')}.`
+          )
+          continue
+        }
+      }
+      fulfilledIntentIds.push(intent.id)
       continue
     }
 
-    const matchingSucceeded = executions.filter(
+    const matchingSucceeded = inScopeExecutions.filter(
       (e) =>
-        e.terminalReceived &&
-        e.status === 'succeeded' &&
+        isCleanSucceededExecution(e) &&
         e.capability !== undefined &&
-        capabilityRefsMatch(intent.target as PlanCapabilityRef, e.capability as PlanCapabilityRef)
+        capabilityRefsMatch(intent.target as PlanCapabilityRef, e.capability as PlanCapabilityRef, 'strict')
     )
 
     if (matchingSucceeded.length === 0) {

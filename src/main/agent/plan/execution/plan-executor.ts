@@ -9,10 +9,15 @@ import {
   type PlanStepPreflightResult,
   type PlanStepReportSummary
 } from '../../../../shared/planRunTypes'
-import { verifySucceededPlanStep } from './plan-executor-verification'
+import {
+  collectRunMethodIntents,
+  verifySkipStepAllowedByMethodConstraints,
+  verifySucceededPlanStep
+} from './plan-executor-verification'
 import {
   analyzeReplanParallelImpact,
   createPlanRunState,
+  PlanRunTransitionError,
   reducePlanRun,
   type PlanRunEvent
 } from '../model/plan-run-state'
@@ -252,8 +257,9 @@ class PlanExecutorImplementation implements PlanExecutor {
     at: string
   ): Awaitable<PlanRunEvent> {
     const candidate = eventForOutcome(stepId, outcome, at)
+    const hasMethodConstraints = collectRunMethodIntents(state).length > 0
     return candidate.type === 'step_succeeded' &&
-      (this.deps.verifyStep || this.deps.readStepExecutionEvidence)
+      (this.deps.verifyStep || this.deps.readStepExecutionEvidence || hasMethodConstraints)
       ? this.verifySucceededStep(state.id, state, stepId, candidate.report, at)
       : candidate
   }
@@ -860,9 +866,23 @@ class PlanExecutorImplementation implements PlanExecutor {
     })
   }
 
-  skipStep(runId: string, stepId: string): Promise<PlanRunState> {
+  async skipStep(runId: string, stepId: string): Promise<PlanRunState> {
     const state = this.runtime.states.get(runId)
-    if (state) this.sessionInterruptCauses.delete(state.sessionId)
+    if (state) {
+      this.sessionInterruptCauses.delete(state.sessionId)
+      const skipCheck = await verifySkipStepAllowedByMethodConstraints({
+        deps: this.deps,
+        runId,
+        state,
+        stepId
+      })
+      if (!skipCheck.allowed) {
+        throw new PlanRunTransitionError(
+          'INVALID_STEP_TRANSITION',
+          skipCheck.reason ?? `Cannot skip required step "${stepId}" without explicit authorization.`
+        )
+      }
+    }
     return this.transition(runId, { type: 'skip_step', stepId, at: clockNow(this.deps.clock) })
   }
 
