@@ -59,16 +59,18 @@ export function computePreInstallFingerprint(
   planRevision: number,
   item: PreInstallItem
 ): string {
-  const deps = [...(item.dependsOn ?? [])].sort().join(',')
+  const deps = [...new Set(item.dependsOn ?? [])].sort().join(',')
   return stableHash(
     [
       String(planRevision),
       item.source,
+      item.trustLevel,
       item.packageId,
       item.version,
       item.targetHost,
       item.scope,
       item.envLockDigest,
+      item.dynamicDependencies ? 'dyn1' : 'dyn0',
       deps
     ].join('\0')
   )
@@ -85,54 +87,79 @@ export function buildApprovedPreInstallBatch(options: {
   readonly selectedPackageIds: readonly string[]
 }): ApprovedPreInstallBatch {
   const { planRevision, allItems, selectedPackageIds } = options
-  const byId = new Map<string, PreInstallItem>()
+  const byKey = new Map<string, PreInstallItem>()
+  const byPackageId = new Map<string, PreInstallItem[]>()
   for (const item of allItems) {
-    if (!byId.has(item.packageId)) byId.set(item.packageId, item)
-  }
-
-  // Expand dependency closure for selected subset
-  const closureIds = new Set<string>()
-  const queue = [...selectedPackageIds]
-  while (queue.length > 0) {
-    const id = queue.shift()!
-    if (closureIds.has(id)) continue
-    const item = byId.get(id)
-    if (!item) continue
-    closureIds.add(id)
-    for (const dep of item.dependsOn ?? []) {
-      if (!closureIds.has(dep) && byId.has(dep)) queue.push(dep)
+    const key = preInstallDedupeKey(item)
+    if (!byKey.has(key)) {
+      byKey.set(key, item)
+      const list = byPackageId.get(item.packageId) ?? []
+      list.push(item)
+      byPackageId.set(item.packageId, list)
     }
   }
 
-  const dedupedKeys = new Set<string>()
+  // Expand dependency closure keyed by full dedupeKey so multi-host / multi-scope /
+  // multi-source items sharing a packageId are never dropped.
+  const closureKeys = new Set<string>()
+  const queue: PreInstallItem[] = []
+  const selectedSet = new Set(selectedPackageIds)
+  for (const item of byKey.values()) {
+    if (selectedSet.has(item.packageId) || selectedSet.has(preInstallDedupeKey(item))) {
+      queue.push(item)
+    }
+  }
+
+  while (queue.length > 0) {
+    const item = queue.shift()!
+    const key = preInstallDedupeKey(item)
+    if (closureKeys.has(key)) continue
+    closureKeys.add(key)
+    for (const depId of item.dependsOn ?? []) {
+      const candidates = byPackageId.get(depId) ?? []
+      const sameHostScope = candidates.filter(
+        (c) => c.targetHost === item.targetHost && c.scope === item.scope
+      )
+      const resolved = sameHostScope.length > 0 ? sameHostScope : candidates
+      for (const dep of resolved) {
+        if (!closureKeys.has(preInstallDedupeKey(dep))) queue.push(dep)
+      }
+    }
+  }
+
   const approvedFingerprints: Record<string, string> = {}
   const approvedItemKeys: string[] = []
   const singleApprovalFallbackIds: string[] = []
+  const fallbackPackageIds = new Set<string>()
 
-  for (const id of closureIds) {
-    const item = byId.get(id)
+  for (const key of closureKeys) {
+    const item = byKey.get(key)
     if (!item) continue
     if (item.dynamicDependencies) {
-      singleApprovalFallbackIds.push(item.packageId)
+      if (!fallbackPackageIds.has(item.packageId)) {
+        fallbackPackageIds.add(item.packageId)
+        singleApprovalFallbackIds.push(item.packageId)
+      }
       continue
     }
-    const key = preInstallDedupeKey(item)
-    if (dedupedKeys.has(key)) continue
-    dedupedKeys.add(key)
     approvedItemKeys.push(key)
     approvedFingerprints[key] = computePreInstallFingerprint(planRevision, item)
   }
 
-  const blockedRequiredIds = allItems
-    .filter((item) => item.requiredByPlan && !closureIds.has(item.packageId))
-    .map((item) => item.packageId)
+  const approvedKeySet = new Set(approvedItemKeys)
+  const blockedRequiredSet = new Set<string>()
+  for (const item of byKey.values()) {
+    if (item.requiredByPlan && !approvedKeySet.has(preInstallDedupeKey(item))) {
+      blockedRequiredSet.add(item.packageId)
+    }
+  }
 
   return {
     planRevision,
     approvedFingerprints,
     approvedItemKeys,
     singleApprovalFallbackIds,
-    blockedRequiredIds
+    blockedRequiredIds: [...blockedRequiredSet]
   }
 }
 
@@ -156,11 +183,33 @@ export function verifyPreInstallExecutionBatch(options: {
   const toInstall: PreInstallItem[] = []
   const reusedCompleted: PreInstallItem[] = []
   const invalidatedDrift: Array<{ item: PreInstallItem; reason: string }> = []
+  const seenKeys = new Set<string>()
+  const dedupedLive: PreInstallItem[] = []
 
   for (const item of liveItems) {
     const key = preInstallDedupeKey(item)
+    if (seenKeys.has(key)) continue
+    seenKeys.add(key)
+    dedupedLive.push(item)
+  }
+
+  const fallbackSet = new Set(batch.singleApprovalFallbackIds)
+  const invalidatedPkgIds = new Set<string>()
+  const preliminaryValid: Array<{ item: PreInstallItem; currentFp: string }> = []
+
+  for (const item of dedupedLive) {
+    if (item.dynamicDependencies) {
+      invalidatedPkgIds.add(item.packageId)
+      invalidatedDrift.push({
+        item,
+        reason: 'Item has dynamic dependencies and requires single-item approval.'
+      })
+      continue
+    }
+    const key = preInstallDedupeKey(item)
     const approvedFp = batch.approvedFingerprints[key]
     if (!approvedFp) {
+      invalidatedPkgIds.add(item.packageId)
       invalidatedDrift.push({
         item,
         reason: 'Item was not included in the approved pre-install batch.'
@@ -169,6 +218,7 @@ export function verifyPreInstallExecutionBatch(options: {
     }
     const currentFp = computePreInstallFingerprint(currentPlanRevision, item)
     if (currentFp !== approvedFp) {
+      invalidatedPkgIds.add(item.packageId)
       invalidatedDrift.push({
         item,
         reason:
@@ -176,6 +226,33 @@ export function verifyPreInstallExecutionBatch(options: {
       })
       continue
     }
+    preliminaryValid.push({ item, currentFp })
+  }
+
+  // Propagate transitive dependency invalidation / fallback to dependents
+  let changed = true
+  const invalidEntries = new Set<PreInstallItem>()
+  while (changed) {
+    changed = false
+    for (const entry of preliminaryValid) {
+      if (invalidEntries.has(entry.item)) continue
+      const brokenDep = (entry.item.dependsOn ?? []).find(
+        (dep) => invalidatedPkgIds.has(dep) || fallbackSet.has(dep)
+      )
+      if (brokenDep) {
+        invalidEntries.add(entry.item)
+        invalidatedPkgIds.add(entry.item.packageId)
+        invalidatedDrift.push({
+          item: entry.item,
+          reason: `Dependency "${brokenDep}" was invalidated or requires single-item approval.`
+        })
+        changed = true
+      }
+    }
+  }
+
+  for (const { item, currentFp } of preliminaryValid) {
+    if (invalidEntries.has(item)) continue
     if (progress?.completedFingerprints.has(currentFp)) {
       reusedCompleted.push(item)
       continue

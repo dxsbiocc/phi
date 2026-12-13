@@ -131,12 +131,19 @@ export class ExecutionEvidenceStore {
     let nextStatus = prevStatus
     let terminalReceived = existing?.terminalReceived ?? false
     const submitted = (existing?.submitted ?? false) || receipt.kind === 'submit'
+    const isStaleSeq = existing !== undefined && receipt.seq < existing.lastSeq
 
-    // Never let a late/out-of-order submit or status event overwrite a confirmed terminal status.
-    if (receipt.kind === 'terminal' && receipt.status && TERMINAL_STATUSES.has(receipt.status)) {
+    // Once a terminal receipt has been confirmed, lock terminal status against both
+    // late non-terminal events and conflicting duplicate terminal receipts.
+    if (
+      !terminalReceived &&
+      receipt.kind === 'terminal' &&
+      receipt.status &&
+      TERMINAL_STATUSES.has(receipt.status)
+    ) {
       nextStatus = receipt.status
       terminalReceived = true
-    } else if (!terminalReceived && receipt.status) {
+    } else if (!terminalReceived && !isStaleSeq && receipt.status) {
       nextStatus = receipt.status
     }
 
@@ -148,13 +155,31 @@ export class ExecutionEvidenceStore {
       receipt.artifacts &&
       receipt.artifacts.length > 0
     ) {
-      const existingIds = new Set(nextArtifacts.map((a) => a.artifactId))
       for (const art of receipt.artifacts) {
         if (art.producedByExecutionId !== receipt.executionId) continue
-        if (!existingIds.has(art.artifactId)) {
-          existingIds.add(art.artifactId)
+        const existingGlobal = this.artifactsById.get(art.artifactId)
+        // Reject cross-execution artifactId collision so another execution cannot clobber ownership
+        if (existingGlobal && existingGlobal.producedByExecutionId !== receipt.executionId) {
+          continue
+        }
+        const existingIdx = nextArtifacts.findIndex((a) => a.artifactId === art.artifactId)
+        if (existingIdx === -1) {
           nextArtifacts.push(art)
           this.artifactsById.set(art.artifactId, art)
+        } else {
+          const prev = nextArtifacts[existingIdx]!
+          const merged: ArtifactEvidenceRecord = {
+            ...prev,
+            ...art,
+            verified:
+              prev.verified === false || art.verified === false
+                ? false
+                : (art.verified ?? prev.verified),
+            overwrittenOrUnattributed:
+              Boolean(prev.overwrittenOrUnattributed) || Boolean(art.overwrittenOrUnattributed)
+          }
+          nextArtifacts[existingIdx] = merged
+          this.artifactsById.set(art.artifactId, merged)
         }
       }
     }
@@ -164,31 +189,43 @@ export class ExecutionEvidenceStore {
       nextResultRefs.push(receipt.resultRef)
     }
 
+    // Once a terminal receipt has been recorded (or when an out-of-order receipt has
+    // a lower seq than lastSeq), incoming receipts may only fill missing fields and
+    // must never overwrite authoritative/newer metadata, inputs, or params.
+    const preferExisting = Boolean(
+      (existing?.terminalReceived && receipt.kind !== 'terminal') || isStaleSeq
+    )
+    const pick = <T>(incoming: T | undefined, current: T | undefined): T | undefined =>
+      preferExisting ? (current ?? incoming) : (incoming ?? current)
+    const incomingInputs =
+      receipt.actualInputs && receipt.actualInputs.length > 0 ? receipt.actualInputs : undefined
+    const existingInputs =
+      existing?.actualInputs && existing.actualInputs.length > 0 ? existing.actualInputs : undefined
+
     const nextRecord: ExecutionEvidenceRecord = {
       executionId: receipt.executionId,
-      requestId: receipt.requestId ?? existing?.requestId,
-      agentRunId: receipt.agentRunId ?? existing?.agentRunId,
-      wrapperRunId: receipt.wrapperRunId ?? existing?.wrapperRunId,
-      planRunId: receipt.planRunId ?? existing?.planRunId,
-      planRevision: receipt.planRevision ?? existing?.planRevision,
-      stepId: receipt.stepId ?? existing?.stepId,
-      attempt: receipt.attempt ?? existing?.attempt,
-      sessionRunId: receipt.sessionRunId ?? existing?.sessionRunId,
-      capability: receipt.capability ?? existing?.capability,
-      capabilityVersion: receipt.capabilityVersion ?? existing?.capabilityVersion,
+      requestId: pick(receipt.requestId, existing?.requestId),
+      agentRunId: pick(receipt.agentRunId, existing?.agentRunId),
+      wrapperRunId: pick(receipt.wrapperRunId, existing?.wrapperRunId),
+      planRunId: pick(receipt.planRunId, existing?.planRunId),
+      planRevision: pick(receipt.planRevision, existing?.planRevision),
+      stepId: pick(receipt.stepId, existing?.stepId),
+      attempt: pick(receipt.attempt, existing?.attempt),
+      sessionRunId: pick(receipt.sessionRunId, existing?.sessionRunId),
+      capability: pick(receipt.capability, existing?.capability),
+      capabilityVersion: pick(receipt.capabilityVersion, existing?.capabilityVersion),
       status: nextStatus,
       submitted,
       terminalReceived,
-      schemaValid: receipt.schemaValid ?? existing?.schemaValid,
-      failureCategory: receipt.failureCategory ?? existing?.failureCategory,
+      schemaValid: pick(receipt.schemaValid, existing?.schemaValid),
+      failureCategory: pick(receipt.failureCategory, existing?.failureCategory),
       actualInputs:
-        receipt.actualInputs && receipt.actualInputs.length > 0
-          ? receipt.actualInputs
-          : (existing?.actualInputs ?? []),
-      effectiveParamsDigest: receipt.effectiveParamsDigest ?? existing?.effectiveParamsDigest,
-      controlHost: receipt.controlHost ?? existing?.controlHost,
-      computeHost: receipt.computeHost ?? existing?.computeHost,
-      envFingerprint: receipt.envFingerprint ?? existing?.envFingerprint,
+        (preferExisting ? (existingInputs ?? incomingInputs) : (incomingInputs ?? existingInputs)) ??
+        [],
+      effectiveParamsDigest: pick(receipt.effectiveParamsDigest, existing?.effectiveParamsDigest),
+      controlHost: pick(receipt.controlHost, existing?.controlHost),
+      computeHost: pick(receipt.computeHost, existing?.computeHost),
+      envFingerprint: pick(receipt.envFingerprint, existing?.envFingerprint),
       artifacts: nextArtifacts,
       resultRefs: nextResultRefs,
       processedEventIds: [...(existing?.processedEventIds ?? []), receipt.eventId],
@@ -269,6 +306,16 @@ export function verifyExecutionEvidence(
     }
   }
 
+  if (record.schemaValid === false) {
+    return {
+      level: 'L1',
+      ok: false,
+      gaps: [`Execution ${record.executionId} failed output schema validation.`],
+      productFailed: false,
+      methodFailed: true
+    }
+  }
+
   const gaps: string[] = []
   let methodFailed = false
   let productFailed = false
@@ -307,8 +354,12 @@ export function verifyExecutionEvidence(
   }
 
   // At least L2 achieved (confirmed succeeded execution with verified inputs & params)
-  // Check MCP result citation if applicable
-  if (record.capability?.kind === 'mcp' && input.requiresArtifacts) {
+  // Check MCP result citation independently of file-artifact presence
+  let mcpCitationSatisfied = false
+  if (
+    record.capability?.kind === 'mcp' &&
+    (input.requiresArtifacts || input.referencedMcpResultRefs !== undefined)
+  ) {
     const cited = new Set(input.referencedMcpResultRefs ?? [])
     const hasCitedResult = record.resultRefs.some((ref) => cited.has(ref))
     if (!hasCitedResult) {
@@ -318,6 +369,7 @@ export function verifyExecutionEvidence(
       )
       return { level: 'L2', ok: false, gaps, productFailed: true, methodFailed: false }
     }
+    mcpCitationSatisfied = true
   }
 
   if (!input.requiresArtifacts) {
@@ -326,6 +378,10 @@ export function verifyExecutionEvidence(
   }
 
   if (record.artifacts.length === 0) {
+    if (mcpCitationSatisfied) {
+      const level: EvidenceLevel = input.independentAuditPassed ? 'L4' : 'L3'
+      return { level, ok: true, gaps: [], productFailed: false, methodFailed: false }
+    }
     productFailed = true
     gaps.push('No primary or derived artifacts registered by this execution instance.')
     return { level: 'L2', ok: false, gaps, productFailed: true, methodFailed: false }
@@ -351,23 +407,56 @@ export function verifyExecutionEvidence(
       if (!art.upstreamArtifactIds || art.upstreamArtifactIds.length === 0) {
         productFailed = true
         gaps.push(`Derived artifact "${art.path}" is missing upstream artifact references.`)
-      } else if (input.store) {
+      } else {
         for (const upId of art.upstreamArtifactIds) {
-          const upstream = input.store.getArtifact(upId)
           const recordedUpDigest = art.upstreamDigests?.[upId]
-          if (!upstream) {
+          if (!recordedUpDigest) {
             productFailed = true
-            gaps.push(`Derived artifact "${art.path}" references unknown upstream "${upId}".`)
-          } else if (recordedUpDigest && recordedUpDigest !== upstream.contentDigest) {
-            productFailed = true
-            gaps.push(`Derived artifact "${art.path}" upstream "${upId}" digest is stale.`)
-          } else if (
+            gaps.push(`Derived artifact "${art.path}" is missing recorded digest for upstream "${upId}".`)
+          }
+          if (
+            recordedUpDigest &&
             input.currentArtifactDigests &&
             Object.hasOwn(input.currentArtifactDigests, upId) &&
-            input.currentArtifactDigests[upId] !== upstream.contentDigest
+            input.currentArtifactDigests[upId] !== recordedUpDigest
           ) {
             productFailed = true
-            gaps.push(`Original upstream artifact "${upstream.path}" was modified or overwritten.`)
+            gaps.push(`Upstream artifact "${upId}" digest changed after derivation.`)
+          }
+          if (input.store) {
+            const upstream = input.store.getArtifact(upId)
+            if (!upstream) {
+              productFailed = true
+              gaps.push(`Derived artifact "${art.path}" references unknown upstream "${upId}".`)
+            } else {
+              if (upstream.verified === false) {
+                productFailed = true
+                gaps.push(`Upstream artifact "${upstream.path}" failed verification.`)
+              }
+              if (upstream.overwrittenOrUnattributed) {
+                productFailed = true
+                gaps.push(`Upstream artifact "${upstream.path}" was overwritten or unattributed.`)
+              }
+              const upExec = input.store.getExecution(upstream.producedByExecutionId)
+              if (upExec && upExec.status !== 'succeeded') {
+                productFailed = true
+                gaps.push(
+                  `Upstream execution "${upstream.producedByExecutionId}" did not succeed (${upExec.status}).`
+                )
+              }
+              if (recordedUpDigest && recordedUpDigest !== upstream.contentDigest) {
+                productFailed = true
+                gaps.push(`Derived artifact "${art.path}" upstream "${upId}" digest is stale.`)
+              }
+              if (
+                input.currentArtifactDigests &&
+                Object.hasOwn(input.currentArtifactDigests, upId) &&
+                input.currentArtifactDigests[upId] !== upstream.contentDigest
+              ) {
+                productFailed = true
+                gaps.push(`Original upstream artifact "${upstream.path}" was modified or overwritten.`)
+              }
+            }
           }
         }
       }
@@ -438,87 +527,110 @@ const NON_AUTO_RECOVERABLE_CATEGORIES = new Set<FailureCategory>([
  * and auto-replans (§4.4 & §5.1): max 2 auto-repairs per subtask, max 1 per
  * failure category, deduplicating concurrent callbacks and forbidding unchanged retries.
  */
+interface SubtaskBudgetState {
+  totalUsed: number
+  usedByCategory: Map<FailureCategory, number>
+  seenFailureEvents: Set<string>
+  seenFingerprints: Set<string>
+}
+
 export class SubtaskRecoveryBudget {
   readonly maxTotalRepairs: number
   readonly maxPerCategory: number
-  private totalUsed = 0
-  private readonly usedByCategory = new Map<FailureCategory, number>()
-  private readonly seenFailureEvents = new Set<string>()
-  private readonly seenFingerprints = new Set<string>()
+  private readonly bySubtask = new Map<string, SubtaskBudgetState>()
 
   constructor(options?: { maxTotalRepairs?: number; maxPerCategory?: number }) {
     this.maxTotalRepairs = options?.maxTotalRepairs ?? 2
     this.maxPerCategory = options?.maxPerCategory ?? 1
   }
 
+  private getState(subtaskId: string): SubtaskBudgetState {
+    let state = this.bySubtask.get(subtaskId)
+    if (!state) {
+      state = {
+        totalUsed: 0,
+        usedByCategory: new Map(),
+        seenFailureEvents: new Set(),
+        seenFingerprints: new Set()
+      }
+      this.bySubtask.set(subtaskId, state)
+    }
+    return state
+  }
+
   requestRecovery(req: RecoveryAttemptRequest): RecoveryDecision {
+    const state = this.getState(req.subtaskId)
+
     if (NON_AUTO_RECOVERABLE_CATEGORIES.has(req.failureCategory)) {
       return {
         allowed: false,
         reason: `Failure category "${req.failureCategory}" is not eligible for automatic recovery.`,
-        totalUsed: this.totalUsed,
+        totalUsed: state.totalUsed,
         maxTotal: this.maxTotalRepairs
       }
     }
 
-    if (this.seenFailureEvents.has(req.failureEventId)) {
+    if (state.seenFailureEvents.has(req.failureEventId)) {
       return {
         allowed: false,
         reason: `Failure event "${req.failureEventId}" already handled (concurrent callback deduplicated).`,
-        totalUsed: this.totalUsed,
+        totalUsed: state.totalUsed,
         maxTotal: this.maxTotalRepairs,
         deduplicated: true
       }
     }
 
-    if (
-      this.seenFingerprints.has(req.conditionFingerprint) &&
-      !req.conditionChangedSinceLastAttempt &&
-      !(req.failureCategory === 'transient_service' && req.confirmedReplayable === true)
-    ) {
+    const isReplayableTransient =
+      req.failureCategory === 'transient_service' && req.confirmedReplayable === true
+    if (!req.conditionChangedSinceLastAttempt && !isReplayableTransient) {
       return {
         allowed: false,
         reason: 'Identical failure condition with no change; raw retry is forbidden.',
-        totalUsed: this.totalUsed,
+        totalUsed: state.totalUsed,
         maxTotal: this.maxTotalRepairs
       }
     }
 
-    const catCount = this.usedByCategory.get(req.failureCategory) ?? 0
+    const catCount = state.usedByCategory.get(req.failureCategory) ?? 0
     if (catCount >= this.maxPerCategory) {
       return {
         allowed: false,
         reason: `Category budget exhausted for "${req.failureCategory}" (${catCount}/${this.maxPerCategory}).`,
-        totalUsed: this.totalUsed,
+        totalUsed: state.totalUsed,
         maxTotal: this.maxTotalRepairs
       }
     }
 
-    if (this.totalUsed >= this.maxTotalRepairs) {
+    if (state.totalUsed >= this.maxTotalRepairs) {
       return {
         allowed: false,
-        reason: `Subtask recovery budget exhausted (${this.totalUsed}/${this.maxTotalRepairs}).`,
-        totalUsed: this.totalUsed,
+        reason: `Subtask recovery budget exhausted (${state.totalUsed}/${this.maxTotalRepairs}).`,
+        totalUsed: state.totalUsed,
         maxTotal: this.maxTotalRepairs
       }
     }
 
     // Reserve atomically before executing recovery
-    this.seenFailureEvents.add(req.failureEventId)
-    this.seenFingerprints.add(req.conditionFingerprint)
-    this.usedByCategory.set(req.failureCategory, catCount + 1)
-    this.totalUsed += 1
+    state.seenFailureEvents.add(req.failureEventId)
+    state.seenFingerprints.add(req.conditionFingerprint)
+    state.usedByCategory.set(req.failureCategory, catCount + 1)
+    state.totalUsed += 1
 
     return {
       allowed: true,
       reason: 'Recovery authorized within subtask budget.',
-      totalUsed: this.totalUsed,
+      totalUsed: state.totalUsed,
       maxTotal: this.maxTotalRepairs
     }
   }
 
-  getUsedCount(): number {
-    return this.totalUsed
+  getUsedCount(subtaskId?: string): number {
+    if (subtaskId !== undefined) {
+      return this.bySubtask.get(subtaskId)?.totalUsed ?? 0
+    }
+    let total = 0
+    for (const state of this.bySubtask.values()) total += state.totalUsed
+    return total
   }
 }
 

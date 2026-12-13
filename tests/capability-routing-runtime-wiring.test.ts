@@ -449,3 +449,75 @@ test('regression: collectStepMethodIntents respects scope.stepIds and does not a
   assert.deepEqual(step1Ids, ['plan-forbidden'])
   assert.deepEqual(step2Ids, ['step2-forbidden', 'plan-forbidden'])
 })
+
+test('regression: live-resource-prompt resets recommendedKeys when discovery contextKey changes', () => {
+  const parsed = sessionCapabilityCatalog({
+    generation: 'gen-1',
+    installedWrappers: [
+      {
+        id: 'local/modules/zz-table-audit',
+        title: 'Table Audit',
+        summary: '检测重复行并统计缺失值',
+        source: 'project',
+        platforms: ['darwin', 'linux'],
+        executionLocality: 'worker_local',
+        inputs: ['csv'],
+        outputs: ['quality_report']
+      }
+    ],
+    catalogPackages: []
+  })
+  let generation = 'gen-1'
+  let handler:
+    | ((ev: { systemPrompt: string[]; prompt?: string }) => { systemPrompt: string[] } | undefined)
+    | undefined
+  const ext = createLiveResourcePromptExtension({
+    snapshot: { personaMarkdown: '', capabilityCatalog: parsed },
+    loader: () => ({ getAgentsFiles: () => ({ agentsFiles: [] }) }) as never,
+    includeSkills: false,
+    dynamicDiscovery: {
+      mode: 'inject',
+      getContext: (prompt) => ({
+        projectId: 'p1',
+        taskGoal: prompt,
+        role: 'PlanStep',
+        mode: 'plan_execute',
+        executionHost: 'local',
+        platform: 'darwin',
+        catalogGeneration: generation,
+        permissionVersion: 1,
+        envFingerprint: 'py:base'
+      })
+    }
+  })
+  ext({
+    on: (_ev: string, fn: typeof handler) => {
+      handler = fn
+    }
+  } as never)
+
+  const turn1 = handler!({ systemPrompt: ['base'], prompt: '表格里有多少空值和重复记录？' })
+  assert.equal(
+    turn1!.systemPrompt.some((b) => b.includes('<phi_task_candidates')),
+    true
+  )
+  // Same contextKey -> suppressed by at-most-once guard
+  const turn2 = handler!({
+    systemPrompt: turn1!.systemPrompt,
+    prompt: '表格里有多少空值和重复记录？'
+  })
+  assert.equal(
+    turn2!.systemPrompt.some((b) => b.includes('<phi_task_candidates')),
+    false
+  )
+  // ContextKey changes (new catalogGeneration) -> recommendedKeys invalidated and re-injected
+  generation = 'gen-2'
+  const turn3 = handler!({
+    systemPrompt: turn2!.systemPrompt,
+    prompt: '表格里有多少空值和重复记录？'
+  })
+  assert.equal(
+    turn3!.systemPrompt.some((b) => b.includes('<phi_task_candidates generation="gen-2">')),
+    true
+  )
+})

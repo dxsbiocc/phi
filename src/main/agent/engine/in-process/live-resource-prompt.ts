@@ -17,6 +17,7 @@ import {
   type CapabilityDiagnosticsCollector
 } from '../phi-extension/lib/capability-diagnostics'
 import {
+  buildDiscoveryContextKey,
   discoverTaskCapabilities,
   type CapabilitySource,
   type CatalogCapabilityEntry,
@@ -300,13 +301,17 @@ export interface LiveResourceDynamicDiscoveryOptions {
 
 function toCatalogEntriesFromSnapshot(
   snapshot: SessionResourceSnapshot,
-  mcpTools: readonly CapabilityMcpToolSummary[] | undefined
+  mcpTools: readonly CapabilityMcpToolSummary[] | undefined,
+  loaderSkills?: readonly CapabilitySkillSummary[]
 ): CatalogCapabilityEntry[] {
   const catalog = snapshot.capabilityCatalog
   const generation = catalog?.generation ?? 'default'
   const entries: CatalogCapabilityEntry[] = []
+  const installedWrapperIds = new Set<string>()
 
   for (const wrapper of catalog?.installedWrappers ?? []) {
+    installedWrapperIds.add(wrapper.id)
+    if (wrapper.packageId) installedWrapperIds.add(wrapper.packageId)
     entries.push({
       ref: {
         kind: 'wrapper',
@@ -327,8 +332,42 @@ function toCatalogEntriesFromSnapshot(
     })
   }
 
+  for (const skill of loaderSkills ?? []) {
+    if (skill.hide === true) continue
+    entries.push({
+      ref: {
+        kind: 'skill',
+        id: skill.name,
+        source: 'local_custom'
+      },
+      title: skill.name,
+      summary: skill.description ?? '',
+      generation,
+      executionLocality: 'worker_local',
+      installed: true,
+      guidanceOnly: true
+    })
+  }
+
+  for (const agent of snapshot.phiAgents ?? []) {
+    if (!supportsDelegationTool(agent)) continue
+    entries.push({
+      ref: {
+        kind: 'specialist',
+        id: agent.name,
+        source: 'builtin'
+      },
+      title: agent.name,
+      summary: agent.description ?? '',
+      generation,
+      executionLocality: 'worker_local',
+      installed: true
+    })
+  }
+
   for (const pkg of catalog?.catalogPackages ?? []) {
     if (pkg.type !== 'wrapper' && pkg.type !== 'skill' && pkg.type !== 'mcp') continue
+    if (pkg.type === 'wrapper' && installedWrapperIds.has(pkg.id)) continue
     entries.push({
       ref: {
         kind: pkg.type,
@@ -362,7 +401,7 @@ function toCatalogEntriesFromSnapshot(
       },
       title: `${parsed.server}/${parsed.tool}`,
       generation,
-      executionLocality: 'desktop_remote_safe',
+      executionLocality: (tool.executionLocality as ExecutionLocality) ?? 'desktop_remote_safe',
       installed: true,
       active: tool.active,
       connected: true
@@ -391,6 +430,7 @@ export function createLiveResourcePromptExtension(options: {
     deferredMcpCount: 0,
     unavailableMcpCount: 0
   }
+  let lastDiscoveryContextKey = ''
   const recommendedKeys = new Set<string>()
   const diagnostics = options.diagnostics ?? getDefaultCapabilityDiagnostics()
 
@@ -447,11 +487,23 @@ export function createLiveResourcePromptExtension(options: {
       if (options.dynamicDiscovery && typeof event.prompt === 'string' && event.prompt.trim()) {
         const discoveryContext = options.dynamicDiscovery.getContext(event.prompt)
         if (discoveryContext) {
+          const nextContextKey = `${buildDiscoveryContextKey(discoveryContext)}|fp:${fingerprint}`
+          if (nextContextKey !== lastDiscoveryContextKey) {
+            recommendedKeys.clear()
+            lastDiscoveryContextKey = nextContextKey
+          }
           const discStart = nowHighResMs()
           const discoveryMode = options.dynamicDiscovery.mode ?? 'shadow'
+          const loaderSkills = options.includeSkills
+            ? loader
+                .getSkills()
+                .skills.map(toSkillSummary)
+                .filter((s): s is CapabilitySkillSummary => s !== undefined)
+            : undefined
           const catalogEntries = toCatalogEntriesFromSnapshot(
             options.snapshot,
-            unversionedMcpTools ?? options.listMcpSummaries?.()
+            unversionedMcpTools ?? options.listMcpSummaries?.(),
+            loaderSkills
           )
           const delivery = discoverTaskCapabilities({
             catalog: catalogEntries,

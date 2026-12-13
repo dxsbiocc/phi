@@ -320,19 +320,93 @@ test('P3 §4.4 & §5.1: recovery budget deduplicates concurrent callbacks, block
 
   // Partial redo: A & B ok, C failed -> redo only C
   const redoC = planPartialRedo([
-    { stepId: 'A', dependsOn: [], inputDigestRecorded: 'dA', inputDigestCurrent: 'dA', outputVerified: true },
-    { stepId: 'B', dependsOn: [], inputDigestRecorded: 'dB', inputDigestCurrent: 'dB', outputVerified: true },
-    { stepId: 'C', dependsOn: ['A', 'B'], inputDigestRecorded: 'dC', inputDigestCurrent: 'dC', outputVerified: false }
+    {
+      stepId: 'A',
+      dependsOn: [],
+      inputDigestRecorded: 'dA',
+      inputDigestCurrent: 'dA',
+      outputVerified: true
+    },
+    {
+      stepId: 'B',
+      dependsOn: [],
+      inputDigestRecorded: 'dB',
+      inputDigestCurrent: 'dB',
+      outputVerified: true
+    },
+    {
+      stepId: 'C',
+      dependsOn: ['A', 'B'],
+      inputDigestRecorded: 'dC',
+      inputDigestCurrent: 'dC',
+      outputVerified: false
+    }
   ])
   assert.deepEqual(redoC.redoStepIds, ['C'])
   assert.deepEqual(redoC.reusedStepIds, ['A', 'B'])
 
   // A's input changes -> redo A and C, still reuse B!
   const redoAC = planPartialRedo([
-    { stepId: 'A', dependsOn: [], inputDigestRecorded: 'dA', inputDigestCurrent: 'dA-NEW', outputVerified: true },
-    { stepId: 'B', dependsOn: [], inputDigestRecorded: 'dB', inputDigestCurrent: 'dB', outputVerified: true },
-    { stepId: 'C', dependsOn: ['A', 'B'], inputDigestRecorded: 'dC', inputDigestCurrent: 'dC', outputVerified: true }
+    {
+      stepId: 'A',
+      dependsOn: [],
+      inputDigestRecorded: 'dA',
+      inputDigestCurrent: 'dA-NEW',
+      outputVerified: true
+    },
+    {
+      stepId: 'B',
+      dependsOn: [],
+      inputDigestRecorded: 'dB',
+      inputDigestCurrent: 'dB',
+      outputVerified: true
+    },
+    {
+      stepId: 'C',
+      dependsOn: ['A', 'B'],
+      inputDigestRecorded: 'dC',
+      inputDigestCurrent: 'dC',
+      outputVerified: true
+    }
   ])
   assert.deepEqual(redoAC.redoStepIds, ['A', 'C'])
   assert.deepEqual(redoAC.reusedStepIds, ['B'])
+})
+
+test('regression: late out-of-order submit receipt never overwrites authoritative terminal inputs or params', () => {
+  const store = new ExecutionEvidenceStore()
+  store.ingestReceipt({
+    eventId: 'ev-term',
+    executionId: 'exec-ooo',
+    seq: 2,
+    kind: 'terminal',
+    timestamp: '2026-12-13T00:01:00Z',
+    capability: { kind: 'wrapper', source: 'project', id: 'local/modules/x' },
+    status: 'succeeded',
+    actualInputs: [{ host: 'local', canonicalPath: '/proj/real.csv', contentDigest: 'sha-real' }],
+    effectiveParamsDigest: 'params-real',
+    envFingerprint: 'env-real'
+  })
+  store.ingestReceipt({
+    eventId: 'ev-late-submit',
+    executionId: 'exec-ooo',
+    seq: 1,
+    kind: 'submit',
+    timestamp: '2026-12-13T00:00:00Z',
+    capability: { kind: 'script', id: 'stale.py' },
+    status: 'submitted_only',
+    requestId: 'req-late-fill',
+    actualInputs: [{ host: 'local', canonicalPath: '/proj/stale.csv', contentDigest: 'sha-stale' }],
+    effectiveParamsDigest: 'params-stale',
+    envFingerprint: 'env-stale'
+  })
+
+  const rec = store.getExecution('exec-ooo')!
+  assert.equal(rec.status, 'succeeded')
+  assert.equal(rec.terminalReceived, true)
+  assert.equal(rec.capability?.id, 'local/modules/x')
+  assert.equal(rec.actualInputs[0]?.canonicalPath, '/proj/real.csv')
+  assert.equal(rec.effectiveParamsDigest, 'params-real')
+  assert.equal(rec.envFingerprint, 'env-real')
+  assert.equal(rec.requestId, 'req-late-fill')
 })

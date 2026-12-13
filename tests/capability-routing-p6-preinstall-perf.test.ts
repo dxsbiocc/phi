@@ -112,7 +112,11 @@ test('P6 §5.2 performance: hot-cache task discovery p95 < 2 ms on 81-wrapper ca
   const catalog: CatalogCapabilityEntry[] = []
   for (let i = 1; i < 81; i += 1) {
     catalog.push({
-      ref: { kind: 'wrapper', source: 'local_custom', id: `local/modules/aa-filler-${String(i).padStart(3, '0')}` },
+      ref: {
+        kind: 'wrapper',
+        source: 'local_custom',
+        id: `local/modules/aa-filler-${String(i).padStart(3, '0')}`
+      },
       title: `Filler ${i}`,
       summary: `Unrelated calibration utility ${i}`,
       generation: 'gen-perf',
@@ -159,4 +163,37 @@ test('P6 §5.2 performance: hot-cache task discovery p95 < 2 ms on 81-wrapper ca
   samples.sort((a, b) => a - b)
   const p95 = samples[Math.floor(samples.length * 0.95)]!
   assert.ok(p95 < 2.0, `expected hot-cache discovery p95 < 2 ms, got ${p95.toFixed(3)} ms`)
+})
+
+test('regression: pre-install fingerprint detects trustLevel downgrade and rejects dynamicDependencies at verify time', () => {
+  const item: PreInstallItem = {
+    packageId: 'pkg-a',
+    version: '1.0.0',
+    source: 'official_package',
+    trustLevel: 'official',
+    targetHost: 'local',
+    scope: 'project',
+    envLockDigest: 'lock-1'
+  }
+  const batch = buildApprovedPreInstallBatch({
+    planRevision: 1,
+    allItems: [item],
+    selectedPackageIds: ['pkg-a']
+  })
+  const downgraded = verifyPreInstallExecutionBatch({
+    batch,
+    currentPlanRevision: 1,
+    liveItems: [{ ...item, trustLevel: 'community' }]
+  })
+  assert.equal(downgraded.toInstall.length, 0)
+  assert.equal(downgraded.invalidatedDrift.length, 1)
+
+  const dynamicAtVerify = verifyPreInstallExecutionBatch({
+    batch,
+    currentPlanRevision: 1,
+    liveItems: [{ ...item, dynamicDependencies: true }]
+  })
+  assert.equal(dynamicAtVerify.toInstall.length, 0)
+  assert.equal(dynamicAtVerify.invalidatedDrift.length, 1)
+  assert.match(dynamicAtVerify.invalidatedDrift[0]!.reason, /dynamic dependencies/i)
 })
