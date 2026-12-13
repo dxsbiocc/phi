@@ -117,13 +117,6 @@ export function finalDeliverablePathsFromMessage(message: unknown): string[] {
   if (typeof content === 'string') return parseFinalDeliverablePaths(content)
   if (!Array.isArray(content)) return []
   const texts = collectClosingTextParts(content)
-  // Avoid joining/copying the entire reply unless its final text looks like a declaration.
-  const lastText = texts?.at(-1)
-  if (
-    !texts ||
-    !lastText ||
-    !stripTrailingNextAction(lastText.slice(-MAX_DECLARATION_CHARS)).endsWith(SUFFIX)
-  )
-    return []
+  if (!texts || texts.length === 0) return []
   return parseFinalDeliverablePaths(texts.join(''))
 }

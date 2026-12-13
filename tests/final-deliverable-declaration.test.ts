@@ -112,6 +112,28 @@ test('assistant declaration is accepted only on a clean termination and absence 
     }),
     paths
   )
+  assert.deepEqual(
+    finalDeliverablePathsFromMessage({
+      role: 'assistant',
+      stopReason: 'stop',
+      content: [
+        { type: 'text', text: answer(paths) },
+        { type: 'text', text: '\n\n<phi_next_action>Inspect the report</phi_next_action>' }
+      ]
+    }),
+    paths
+  )
+  assert.deepEqual(
+    finalDeliverablePathsFromMessage({
+      role: 'assistant',
+      stopReason: 'stop',
+      content: [
+        { type: 'text', text: answer(paths) },
+        { type: 'text', text: '\n   ' }
+      ]
+    }),
+    paths
+  )
 })
 
 test('the main prompt advertises declaration only when present_files is active', () => {
