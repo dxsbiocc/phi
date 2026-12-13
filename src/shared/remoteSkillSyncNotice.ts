@@ -23,7 +23,12 @@ export function sanitizeRemoteSkillSyncFailureReason(raw: unknown): string {
   if (typeof raw !== 'string') return ''
   const collapsed = raw
     .replace(/[\r\n\t]+/g, ' ')
-    .replace(/(?:\/Users\/|\/home\/|[A-Za-z]:\\Users\\)[^\s"'`]+/g, '<path>')
+    .replace(
+      /(unsafe symlink|unsupported file type|Invalid Skill resource (?:path|content)|Duplicate Skill resource path|Skill resource content hash mismatch)\s*:\s*.+$/i,
+      '$1'
+    )
+    .replace(/\s+at\s+"[^"]*"/g, '')
+    .replace(/(?:\/Users\/|\/home\/|\/private\/|[A-Za-z]:\\Users\\)[^\s"'`]+/g, '<path>')
     .replace(/\s{2,}/g, ' ')
     .trim()
   if (!collapsed) return ''

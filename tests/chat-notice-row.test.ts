@@ -130,7 +130,7 @@ test('remote Skill sync warnings show safe resource names and sanitized failure 
   assert.ok(item && 'content' in item)
   setUiLanguage('en')
   assert.match(render(item as ChatMessage), /Some remote Skills were not synced/)
-  assert.match(item.content, /stage-failed \(Skill resource contains an unsafe symlink: <path>\)/)
+  assert.match(item.content, /stage-failed \(Skill resource contains an unsafe symlink\)/)
   assert.match(item.content, /server project/)
   assert.doesNotMatch(item.content, /private/)
   assert.doesNotMatch(item.content, /alice/)
