@@ -107,8 +107,12 @@ test('remote runtime workspace expands a tilde root through the SSH host', async
     }
     assert.equal((await workspace.runtimeHost.fs.stat('.')).kind, 'directory')
     await workspace.close?.()
-    // Platform probe and runtime-root resolution: one stdin script each (the test's own stat is the third connection).
-    assert.equal(connections.filter((session) => session.commands.includes('sh -s')).length, 2)
+    // Platform probe and runtime-root resolution: two stdin scripts multiplexed over one reused SSH connection.
+    assert.equal(connections.filter((session) => session.commands.includes('sh -s')).length, 1)
+    assert.equal(
+      connections.flatMap((session) => session.commands).filter((cmd) => cmd === 'sh -s').length,
+      2
+    )
     assert.ok(connections.every((session) => session.closed))
   } finally {
     restoreSetsid()
