@@ -252,7 +252,7 @@ function applyAgentExecutionCompleted(edit: () => ChatItem[], event: AgentEventS
     // A stopped run is not a failure: do not surface the reason as an error.
     ...(event.cancelled === true ? { cancelled: true, error: undefined } : {}),
     ...(finalReport ? { finalReport } : {}),
-    ...(rawReport.trim() ? { rawFinalReport: rawReport } : {}),
+    ...(rawReport.trim() && rawReport.trim() !== finalReport ? { rawFinalReport: rawReport } : {}),
     ...(typeof event.finalReportPath === 'string'
       ? { finalReportPath: event.finalReportPath }
       : {}),
