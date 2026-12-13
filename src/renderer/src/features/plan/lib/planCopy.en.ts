@@ -164,6 +164,10 @@ export const planEnglish = {
   methodConstraintScopeSteps: (steps: string) => `steps: ${steps}`,
   methodConstraintScopeInputs: (inputs: string) => `inputs: ${inputs}`,
   methodConstraintScopeDeliverables: (deliverables: string) => `deliverables: ${deliverables}`,
+  methodConstraintChanges: 'Method constraint changes',
+  methodConstraintDiffAdded: 'Added',
+  methodConstraintDiffChanged: 'Changed',
+  methodConstraintDiffRemoved: 'Removed',
   stepRoute: (label: string) => `Route: ${label}`,
   stepRouteSelection: (selection: 'required' | 'preferred') =>
     ({ required: 'required', preferred: 'preferred' })[selection],

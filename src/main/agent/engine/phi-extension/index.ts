@@ -323,6 +323,14 @@ export {
   type ToolExecutionReceipt
 } from './lib/execution-evidence'
 export {
+  buildDirectVerificationSummary,
+  extractDirectMethodIntents,
+  type DirectIntentExtractionResult,
+  type DirectVerificationSummary,
+  type KnownDirectCapability
+} from './lib/direct-method-intents'
+
+export {
   METHOD_CONSTRAINTS_PROTOCOL_CAPABILITY,
   capabilityRefsMatch,
   evaluateMethodFallbackEligibility,

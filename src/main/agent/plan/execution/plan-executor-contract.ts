@@ -74,6 +74,8 @@ export interface PlanExecutorDependencies {
   }): Awaitable<PlanStepPreflightResult>
   /** Optional bounded procedural lessons from project memory `learned.md` injected into PlanStep prompts. */
   readStepLessons?(sessionId: string): Awaitable<readonly string[]>
+  /** Optional target Kernel capability set for §3.5 V2 method-constraint protocol negotiation. */
+  readTargetKernelCapabilities?(sessionId: string): ReadonlySet<string> | undefined
 }
 
 export interface PlanExecutor {

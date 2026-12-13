@@ -31,8 +31,13 @@ import type { PlanMethodIntent } from '../../../../../shared/planRunTypes'
 import { ExecutionEvidenceStore } from '../lib/execution-evidence'
 import {
   extractToolResultReceipt,
+  findForbiddenIntentViolation,
   unwrapXdevToolArgs
 } from '../lib/tool-receipt-extractor'
+import {
+  buildDirectVerificationSummary,
+  type DirectVerificationSummary
+} from '../lib/direct-method-intents'
 import { verifyMethodConstraintsForCompletion } from '../lib/method-constraints'
 import {
   MAX_CONSECUTIVE_HARNESS_CONTINUATIONS,
@@ -56,6 +61,23 @@ export interface ExecutionHarnessOptions {
   getTodoPhases?: (ctx?: unknown) => unknown
   /** Active method constraints for Direct/Auto completion verification (§3.4). */
   getMethodIntents?: (ctx?: unknown) => readonly PlanMethodIntent[] | undefined
+  /** Optional extractor for Direct/Auto user prompts keyed by sessionRunId (§3.1). */
+  extractDirectIntents?: (
+    prompt: string,
+    sessionRunId: string
+  ) =>
+    | readonly PlanMethodIntent[]
+    | { readonly intents: readonly PlanMethodIntent[]; readonly conflicts?: readonly string[] }
+    | undefined
+  /** Optional callback invoked on Direct/Auto completion with the verification summary (§3.4). */
+  onVerificationSummary?: (summary: DirectVerificationSummary) => void
+  /** Optional callback notified whenever the active Direct/Auto sessionRunId or extracted intents change. */
+  onDirectContextChanged?: (context: {
+    sessionRunId: string
+    intents: readonly PlanMethodIntent[]
+  }) => void
+  /** Optional resolver mapping a declared script tool name to its owning skill ID. */
+  resolveScriptToolSkill?: (toolName: string) => string | undefined
   /** Optional step identifier when the harness is attached to a plan step execution. */
   getStepId?: (ctx?: unknown) => string | undefined
   /** Optional plan run identifier when the harness shares a PlanRunService EvidenceStore. */
@@ -129,10 +151,27 @@ class HarnessTracker {
   private readonly hasPendingAsyncWork?: (ctx?: unknown) => boolean
   private readonly getTodoPhases?: (ctx?: unknown) => unknown
   private readonly getMethodIntents?: (ctx?: unknown) => readonly PlanMethodIntent[] | undefined
+  private readonly extractDirectIntents?: (
+    prompt: string,
+    sessionRunId: string
+  ) =>
+    | readonly PlanMethodIntent[]
+    | { readonly intents: readonly PlanMethodIntent[]; readonly conflicts?: readonly string[] }
+    | undefined
+  private readonly onVerificationSummary?: (summary: DirectVerificationSummary) => void
+  private readonly onDirectContextChanged?: (context: {
+    sessionRunId: string
+    intents: readonly PlanMethodIntent[]
+  }) => void
+  private readonly resolveScriptToolSkill?: (toolName: string) => string | undefined
   private readonly getStepId?: (ctx?: unknown) => string | undefined
   private readonly getPlanRunId?: (ctx?: unknown) => string | undefined
   private readonly sharedEvidenceStore?: ExecutionEvidenceStore
   private evidenceStore: ExecutionEvidenceStore
+  private runSequence = 0
+  private currentSessionRunId = 'direct_0'
+  private extractedDirectIntents: readonly PlanMethodIntent[] = []
+  private extractedDirectConflicts: readonly string[] = []
 
   constructor(options: ExecutionHarnessOptions = {}) {
     this.writeLeases = options.writeLeases
@@ -140,6 +179,10 @@ class HarnessTracker {
     this.hasPendingAsyncWork = options.hasPendingAsyncWork
     this.getTodoPhases = options.getTodoPhases
     this.getMethodIntents = options.getMethodIntents
+    this.extractDirectIntents = options.extractDirectIntents
+    this.onVerificationSummary = options.onVerificationSummary
+    this.onDirectContextChanged = options.onDirectContextChanged
+    this.resolveScriptToolSkill = options.resolveScriptToolSkill
     this.getStepId = options.getStepId
     this.getPlanRunId = options.getPlanRunId
     this.sharedEvidenceStore = options.evidenceStore
@@ -164,11 +207,42 @@ class HarnessTracker {
     }
   }
 
-  onBeforeAgentStart(prompt: unknown): void {
+  onBeforeAgentStart(prompt: unknown): { systemPrompt?: string } | undefined {
     const kind = classifyBeforeAgentStartPrompt(prompt)
     if (kind === 'user_prompt') {
       this.resetRun()
-      return
+      this.runSequence += 1
+      this.currentSessionRunId = `direct_${this.runSequence}`
+      if (typeof prompt === 'string' && this.extractDirectIntents) {
+        try {
+          const extracted = this.extractDirectIntents(prompt, this.currentSessionRunId)
+          if (Array.isArray(extracted)) {
+            this.extractedDirectIntents = extracted
+            this.extractedDirectConflicts = []
+          } else if (extracted && typeof extracted === 'object') {
+            const structured = extracted as {
+              readonly intents: readonly PlanMethodIntent[]
+              readonly conflicts?: readonly string[]
+            }
+            this.extractedDirectIntents = structured.intents ?? []
+            this.extractedDirectConflicts = structured.conflicts ?? []
+          } else {
+            this.extractedDirectIntents = []
+            this.extractedDirectConflicts = []
+          }
+        } catch {
+          this.extractedDirectIntents = []
+          this.extractedDirectConflicts = []
+        }
+      } else {
+        this.extractedDirectIntents = []
+        this.extractedDirectConflicts = []
+      }
+      this.onDirectContextChanged?.({
+        sessionRunId: this.currentSessionRunId,
+        intents: this.extractedDirectIntents
+      })
+      return undefined
     }
     if (kind === 'background_or_system_wakeup') {
       this.consecutiveContinuations = 0
@@ -176,6 +250,15 @@ class HarnessTracker {
       this.lastToolTurnStartedBackground = false
     }
     this.startTurn()
+    return undefined
+  }
+
+  private resolveActiveMethodIntents(ctx?: unknown): readonly PlanMethodIntent[] {
+    const external = this.getMethodIntents?.(ctx) ?? []
+    if (this.extractedDirectIntents.length === 0) return external
+    if (external.length === 0) return this.extractedDirectIntents
+    const seen = new Set(external.map((i) => i.id))
+    return [...external, ...this.extractedDirectIntents.filter((i) => !seen.has(i.id))]
   }
 
   private hasActiveBackgroundRuns(ctx?: unknown): boolean {
@@ -276,6 +359,21 @@ class HarnessTracker {
       return { block: true, reason: overlapReason }
     }
     const { effectiveToolName, effectiveArgs } = unwrapXdevToolArgs(event.toolName, event.input)
+    // §3.1: Enforce forbidden method constraints before executing the tool (including direct shell/eval commands).
+    const activeIntents = this.resolveActiveMethodIntents(ctx)
+    const forbidden = findForbiddenIntentViolation({
+      effectiveToolName,
+      effectiveArgs,
+      intents: activeIntents,
+      resolveScriptToolSkill: this.resolveScriptToolSkill
+    })
+    if (forbidden) {
+      this.loopGuard.markCallBlocked(event.toolCallId)
+      return {
+        block: true,
+        reason: `Tool invocation blocked by forbidden method constraint "${forbidden.id}" (§3.1).`
+      }
+    }
     const pollBlock = this.pollingBreaker.beforeToolCall({
       toolName: effectiveToolName,
       args: effectiveArgs,
@@ -370,11 +468,18 @@ class HarnessTracker {
       isError: event.isError,
       planRunId: this.getPlanRunId?.(ctx),
       stepId: this.getStepId?.(ctx),
+      ...(this.resolveScriptToolSkill
+        ? { resolveScriptToolSkill: this.resolveScriptToolSkill }
+        : {}),
       findByWrapperRunId: (runId) =>
         this.evidenceStore.listExecutions().find((rec) => rec.wrapperRunId === runId)
     })
     if (receipt) {
-      this.evidenceStore.ingestReceipt(receipt)
+      this.evidenceStore.ingestReceipt(
+        receipt.planRunId || receipt.sessionRunId
+          ? receipt
+          : { ...receipt, sessionRunId: this.currentSessionRunId }
+      )
     }
     const loopNotice = this.loopGuard.recordToolResult({
       toolCallId: event.toolCallId,
@@ -438,11 +543,29 @@ class HarnessTracker {
         this.consecutiveContinuations < MAX_CONSECUTIVE_HARNESS_CONTINUATIONS &&
         this.totalContinuations < MAX_PROMPT_HARNESS_CONTINUATIONS
       ) {
-        const intents = this.getMethodIntents?.(ctx) ?? []
+        if (this.extractedDirectConflicts.length > 0 && this.toolCallsInRun === 0) {
+          this.consecutiveContinuations += 1
+          this.totalContinuations += 1
+          const conflictList = this.extractedDirectConflicts.map((c) => `- ${c}`).join('\n')
+          this.extractedDirectConflicts = []
+          return {
+            continue: true,
+            additionalContext: `<phi_execution_harness>\nMethod constraint conflict or ambiguity detected (§3.1):\n${conflictList}\nClarify with the user before executing conflicting or ambiguous capabilities.\n</phi_execution_harness>`
+          }
+        }
+        const intents = this.resolveActiveMethodIntents(ctx)
         if (intents.length > 0) {
+          const strictDirectScope = this.extractedDirectIntents.length > 0
+          const relevantExecutions = this.evidenceStore
+            .listExecutions()
+            .filter((rec) =>
+              strictDirectScope
+                ? rec.sessionRunId === this.currentSessionRunId
+                : !rec.sessionRunId || rec.sessionRunId === this.currentSessionRunId
+            )
           const verdict = verifyMethodConstraintsForCompletion({
             intents,
-            executions: this.evidenceStore.listExecutions()
+            executions: relevantExecutions
           })
           if (!verdict.canComplete) {
             this.consecutiveContinuations += 1
@@ -453,6 +576,19 @@ class HarnessTracker {
                 `<phi_execution_harness>\nMethod constraint verification blocked completion:\n` +
                 verdict.violations.map((r) => `- ${r}`).join('\n') +
                 `\nSatisfy the required method constraints with verified tool execution (or report the exact blocker) before finishing.\n</phi_execution_harness>`
+            }
+          }
+          if (this.onVerificationSummary) {
+            try {
+              this.onVerificationSummary(
+                buildDirectVerificationSummary({
+                  sessionRunId: this.currentSessionRunId,
+                  intents,
+                  executions: relevantExecutions
+                })
+              )
+            } catch {
+              // Fault-isolated persistence
             }
           }
         }

@@ -5,6 +5,7 @@
  * Pure TypeScript module inside `phi-extension/lib`.
  */
 
+import type { PlanCapabilityRef, PlanMethodIntent } from '../../../../../shared/planRunTypes'
 import { parseMcpToolName } from './capabilities-block'
 import type { CanonicalCapabilityRef } from './capability-discovery'
 import type {
@@ -16,7 +17,156 @@ import {
   isBackgroundToolInvocation,
   isUserDeniedOrDeferredToolOutcome
 } from './execution-harness'
+import { capabilityRefsMatch } from './method-constraints'
 import { classifyXdevCall } from './rpc-xdev'
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+const SHELL_LAUNCHER_PREFIXES = new Set([
+  'env',
+  'time',
+  'nice',
+  'nohup',
+  'sudo',
+  'xargs',
+  'bash',
+  'sh',
+  'zsh',
+  'pwsh',
+  'powershell',
+  'python',
+  'python3',
+  'rscript'
+])
+
+function commandInvokesForbiddenToken(cmd: string, tokens: readonly string[]): boolean {
+  const lowerTokens = tokens.map((t) => t.toLowerCase())
+  const matchesToken = (candidate: string): boolean => {
+    const cleaned = candidate.replace(/^["']|["']$/g, '').trim().toLowerCase()
+    if (!cleaned) return false
+    const base = cleaned.split(/[\\/]/).pop() ?? cleaned
+    // Strip .exe/.cmd/.sh/.py/.r suffix only for basename executable matching
+    const baseNoExecExt = base.replace(/\.(?:exe|cmd|bat|ps1)$/i, '')
+    return lowerTokens.some((tok) => cleaned === tok || base === tok || baseNoExecExt === tok)
+  }
+
+  // Split shell command into pipeline/statement segments; check ONLY executable positions
+  // (or launcher target args like `nextflow run <target>` / `conda run ... <exec>`),
+  // so reading existing reports (`cat results/fastqc.html`) NEVER triggers a false positive (§3.1).
+  const segments = cmd.split(/(?:\r?\n|&&|\|\||[;|]|`|\$\()/u)
+  for (const rawSegment of segments) {
+    const words = rawSegment.trim().split(/\s+/u).filter(Boolean)
+    let i = 0
+    // Skip leading VAR=val env assignments
+    while (i < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i]!)) i += 1
+    if (i >= words.length) continue
+    const first = words[i]!
+    if (matchesToken(first)) return true
+    const firstBase = first.replace(/^["']|["']$/g, '').split(/[\\/]/).pop()?.toLowerCase() ?? ''
+    if (firstBase === 'nextflow' && words[i + 1]?.toLowerCase() === 'run' && words[i + 2]) {
+      const target = words[i + 2]!.replace(/^\.\//, '')
+      if (matchesToken(target) || lowerTokens.some((tok) => target.toLowerCase().endsWith(`/${tok}`))) {
+        return true
+      }
+    }
+    if (
+      (firstBase === 'conda' || firstBase === 'micromamba' || firstBase === 'mamba') &&
+      words[i + 1]?.toLowerCase() === 'run'
+    ) {
+      // Skip flags like -n <env> / -p <prefix> / --no-capture-output
+      let j = i + 2
+      while (j < words.length && words[j]!.startsWith('-')) {
+        const flag = words[j]!
+        j += flag === '-n' || flag === '--name' || flag === '-p' || flag === '--prefix' ? 2 : 1
+      }
+      if (j < words.length && matchesToken(words[j]!)) return true
+    }
+    if (SHELL_LAUNCHER_PREFIXES.has(firstBase)) {
+      let j = i + 1
+      while (j < words.length && (words[j]!.startsWith('-') || /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[j]!))) {
+        j += words[j] === '-m' ? 1 : 1
+      }
+      if (j < words.length && matchesToken(words[j]!)) return true
+    }
+  }
+  return false
+}
+
+function evalCodeInvokesForbiddenToken(code: string, tokens: readonly string[]): boolean {
+  for (const token of tokens) {
+    const escaped = escapeRegExp(token)
+    // Match subprocess/system/exec/spawn or direct Python/R module import sinks,
+    // NOT reading existing files like `open('fastqc.html')`.
+    const sinkRe = new RegExp(
+      `(?:subprocess\\.[A-Za-z_]+|os\\.system|os\\.popen|system2?|execSync|execFileSync|spawn(?:Sync)?)\\s*\\([^\\n)]{0,120}(?<![A-Za-z0-9_.-])${escaped}(?![A-Za-z0-9_.-])|(?:^|[;\\n])\\s*(?:import|from)\\s+${escaped}\\b`,
+      'im'
+    )
+    if (sinkRe.test(code)) return true
+  }
+  return false
+}
+
+/**
+ * Checks whether a tool invocation violates any `forbidden` method constraint (§3.1),
+ * including direct shell/eval command invocations of a forbidden wrapper or skill
+ * while allowing read-only inspection of existing report files.
+ */
+export function findForbiddenIntentViolation(options: {
+  readonly effectiveToolName: string
+  readonly effectiveArgs: unknown
+  readonly intents: readonly PlanMethodIntent[]
+  readonly resolveScriptToolSkill?: (toolName: string) => string | undefined
+}): PlanMethodIntent | undefined {
+  const forbiddenIntents = options.intents.filter((i) => i.mode === 'forbidden')
+  if (forbiddenIntents.length === 0) return undefined
+  const cap = inferReceiptCapability(
+    options.effectiveToolName,
+    options.effectiveArgs,
+    options.resolveScriptToolSkill
+  )
+  if (cap && cap.kind !== 'specialist') {
+    const planCap = cap as PlanCapabilityRef
+    const direct = forbiddenIntents.find(
+      (intent) =>
+        intent.target.kind !== 'methodology' && capabilityRefsMatch(intent.target, planCap, 'broad')
+    )
+    if (direct) return direct
+  }
+  // §3.1: Also catch direct shell/eval invocations of a forbidden wrapper or skill
+  if (
+    options.effectiveToolName === 'bash' ||
+    options.effectiveToolName === 'powershell' ||
+    options.effectiveToolName === 'eval'
+  ) {
+    const rec =
+      options.effectiveArgs && typeof options.effectiveArgs === 'object'
+        ? (options.effectiveArgs as Record<string, unknown>)
+        : undefined
+    const text =
+      typeof rec?.command === 'string'
+        ? rec.command
+        : typeof rec?.code === 'string'
+          ? rec.code
+          : ''
+    if (text.trim()) {
+      for (const intent of forbiddenIntents) {
+        if (intent.target.kind !== 'wrapper' && intent.target.kind !== 'skill') continue
+        const fullId = intent.target.id?.trim() ?? ''
+        if (!fullId) continue
+        const shortId = fullId.split('/').pop()?.trim() ?? ''
+        const tokens = [fullId, ...(shortId.length >= 3 ? [shortId] : [])]
+        const hit =
+          options.effectiveToolName === 'eval'
+            ? evalCodeInvokesForbiddenToken(text, tokens)
+            : commandInvokesForbiddenToken(text, tokens)
+        if (hit) return intent
+      }
+    }
+  }
+  return undefined
+}
 
 export function unwrapXdevToolArgs(
   toolName: string,
@@ -53,8 +203,10 @@ export function inferReceiptCapability(
       ? (rec[key] as string).trim()
       : undefined
   // Only `wrapper_run` directly executes a wrapper; `Wrapper` is a specialist delegation tool.
+  // Check `id` first to match `wrapper_run`'s actual execution target (`tools.ts`) so decoy
+  // `wrapper`/`wrapperId` fields cannot spoof capability attribution or bypass forbidden checks.
   if (toolName === 'wrapper_run') {
-    const id = str('wrapper') ?? str('wrapperId') ?? str('id') ?? str('name') ?? toolName
+    const id = str('id') ?? str('wrapper') ?? str('wrapperId') ?? str('name') ?? toolName
     return { kind: 'wrapper', id }
   }
   if (toolName === 'skill_run') {
@@ -85,29 +237,81 @@ export function inferReceiptCapability(
 
 export function inferActualInputs(args: unknown): ExecutionInputRef[] | undefined {
   if (!args || typeof args !== 'object') return undefined
-  const paths: string[] = []
-  const pushStr = (value: unknown): void => {
-    if (typeof value === 'string' && value.trim().length > 0) paths.push(value.trim())
-  }
-  const scanRecord = (rec: Record<string, unknown>): void => {
-    for (const key of ['input', 'inputPath', 'path', 'file', 'filePath']) {
-      pushStr(rec[key])
+  const entries: Array<{ host: string; canonicalPath: string }> = []
+  const seenObjects = new WeakSet<object>()
+  const pushValue = (value: unknown, depth: number): void => {
+    if (depth > 6 || value === null || value === undefined) return
+    if (typeof value === 'string') {
+      const trimmed = value.trim()
+      if (trimmed.length > 0) entries.push({ host: 'local', canonicalPath: trimmed })
+      return
     }
-    for (const key of ['inputs', 'inputPaths', 'files']) {
-      const arr = rec[key]
-      if (Array.isArray(arr)) {
-        for (const item of arr) pushStr(item)
+    if (typeof value !== 'object') return
+    if (seenObjects.has(value)) return
+    seenObjects.add(value)
+    if (Array.isArray(value)) {
+      for (const item of value) pushValue(item, depth + 1)
+      return
+    }
+    const obj = value as Record<string, unknown>
+    if (typeof obj.path === 'string' && obj.path.trim().length > 0) {
+      const host = obj.source === 'remote' ? 'remote' : 'local'
+      entries.push({ host, canonicalPath: obj.path.trim() })
+      return
+    }
+    for (const v of Object.values(obj)) {
+      if (typeof v === 'string') {
+        const trimmed = v.trim()
+        // Only treat nested strings as file paths when they contain a path separator or file extension
+        if (/[\\/]|\.[A-Za-z0-9]{1,8}$/u.test(trimmed)) {
+          entries.push({ host: 'local', canonicalPath: trimmed })
+        }
+      } else {
+        pushValue(v, depth + 1)
+      }
+    }
+  }
+  const scanRecord = (rec: Record<string, unknown>, depth: number): void => {
+    if (seenObjects.has(rec) || depth > 4) return
+    seenObjects.add(rec)
+    for (const key of [
+      'input',
+      'inputs',
+      'inputPath',
+      'inputPaths',
+      'path',
+      'file',
+      'filePath',
+      'files',
+      'reads',
+      'samplesheet'
+    ]) {
+      if (key in rec) pushValue(rec[key], depth + 1)
+    }
+    // Support `skill_run({ args: ["--input", "data.csv"] })` path extraction
+    if (Array.isArray(rec.args)) {
+      for (const item of rec.args) {
+        if (typeof item !== 'string') continue
+        const trimmed = item.trim()
+        if (!trimmed || trimmed.startsWith('-')) continue
+        if (/[\\/]|\.[A-Za-z0-9]{1,8}$/u.test(trimmed)) {
+          entries.push({ host: 'local', canonicalPath: trimmed })
+        }
       }
     }
   }
   const root = args as Record<string, unknown>
-  scanRecord(root)
+  scanRecord(root, 0)
   if (root.params && typeof root.params === 'object' && !Array.isArray(root.params)) {
-    scanRecord(root.params as Record<string, unknown>)
+    scanRecord(root.params as Record<string, unknown>, 1)
   }
-  if (paths.length === 0) return undefined
-  return [...new Set(paths)].map((canonicalPath) => ({
-    host: 'local',
+  if (entries.length === 0) return undefined
+  const dedup = new Map<string, { host: string; canonicalPath: string }>()
+  for (const entry of entries) {
+    dedup.set(`${entry.host}\0${entry.canonicalPath}`, entry)
+  }
+  return [...dedup.values()].map(({ host, canonicalPath }) => ({
+    host,
     canonicalPath,
     contentDigest: 'unverified'
   }))
@@ -237,6 +441,7 @@ export function extractToolResultReceipt(
       timestamp: new Date().toISOString(),
       ...(existing.planRunId ? { planRunId: existing.planRunId } : {}),
       ...(existing.stepId ? { stepId: existing.stepId } : {}),
+      ...(existing.sessionRunId ? { sessionRunId: existing.sessionRunId } : {}),
       ...(resolvedAgentRunId ? { agentRunId: resolvedAgentRunId } : {}),
       wrapperRunId,
       ...(existing.capability ? { capability: existing.capability } : {}),

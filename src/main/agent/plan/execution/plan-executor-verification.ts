@@ -7,9 +7,16 @@ import type {
 } from '../../../../shared/planRunTypes'
 import {
   capabilityRefsMatch,
+  negotiateMethodConstraintProtocol,
   verifyMethodConstraintsForCompletion,
   type ExecutionEvidenceRecord
 } from '../../engine/phi-extension'
+import {
+  assessPlanAuditRisk,
+  assessRuntimeAuditEscalation,
+  detectHighRiskRuntimeClaim
+} from '../model/plan-audit-step'
+import { planStepAgent } from '../model/plan-step-agent'
 import type { PlanRunEvent } from '../model/plan-run-state'
 import type { PlanExecutorDependencies } from './plan-executor-contract'
 
@@ -90,6 +97,64 @@ export function collectRunMethodIntents(state: PlanRunState): PlanMethodIntent[]
 
 function isEnforcedIntent(intent: PlanMethodIntent): boolean {
   return intent.mode === 'required' || intent.mode === 'forbidden'
+}
+
+export function assertTargetKernelSupportsPlanConstraints(
+  spec: PlanRunState['spec'],
+  sessionId: string,
+  deps: Pick<PlanExecutorDependencies, 'readTargetKernelCapabilities'>
+): void {
+  const capabilities = deps.readTargetKernelCapabilities?.(sessionId)
+  if (!capabilities) return
+  const negotiated = negotiateMethodConstraintProtocol(spec, capabilities)
+  if (!negotiated.ok) {
+    throw new Error(negotiated.error ?? 'Target Kernel does not support V2 method constraints.')
+  }
+}
+
+function checkRuntimeAuditEscalationOnCompletion(input: {
+  state: PlanRunState
+  completingStepId?: string
+  completingReport?: PlanStepReportSummary
+  skippingStepId?: string
+}): string | undefined {
+  const { state, completingStepId, completingReport, skippingStepId } = input
+  const risk = assessPlanAuditRisk(state.spec)
+  const nonAuditStepIds = state.spec.steps
+    .filter((s) => planStepAgent(s) !== 'ScientificAudit')
+    .map((s) => s.id)
+  const hasApprovedFinalAudit = state.spec.steps.some((s) => {
+    if (planStepAgent(s) !== 'ScientificAudit') return false
+    if (s.id === skippingStepId) return false
+    const st = s.id === completingStepId ? 'done' : state.steps[s.id]?.status
+    if (st !== 'done') return false
+    if ((s.writes?.length ?? 0) > 0) return false
+    if (s.access !== undefined && s.access !== 'read') return false
+    if ((s.capabilities ?? []).includes('write')) return false
+    const depsSet = new Set(s.dependsOn)
+    return nonAuditStepIds.every((id) => depsSet.has(id))
+  })
+  if (hasApprovedFinalAudit) return undefined
+  const claimTexts: string[] = []
+  for (const s of state.spec.steps) {
+    if (planStepAgent(s) === 'ScientificAudit') continue
+    if (s.id === skippingStepId) continue
+    const isDone = s.id === completingStepId || state.steps[s.id]?.status === 'done'
+    if (!isDone) continue
+    const text = s.id === completingStepId ? completingReport?.text : state.steps[s.id]?.report?.text
+    if (text && detectHighRiskRuntimeClaim(text)) {
+      claimTexts.push(text)
+    }
+  }
+  if (claimTexts.length === 0) return undefined
+  const escalation = assessRuntimeAuditEscalation({
+    initialRisk: risk,
+    hasApprovedFinalAudit: false,
+    runtimeClaimsText: claimTexts,
+    addedHighRiskInference: true
+  })
+  if (!escalation.requiresAudit) return undefined
+  return `Runtime audit escalation required (§4.5): execution introduced high-risk scientific claims (${escalation.reasons.join('; ')}) without an independent final ScientificAudit step.`
 }
 
 export async function verifySkipStepAllowedByMethodConstraints(input: {
@@ -175,6 +240,16 @@ export async function verifySkipStepAllowedByMethodConstraints(input: {
         allowed: false,
         reason: `Cannot skip final step "${stepId}" without satisfying run-level method constraints: ${verdict.violations.join('; ')}`
       }
+    }
+  }
+
+  if (otherIncompleteSteps.length === 0) {
+    const auditEscalationError = checkRuntimeAuditEscalationOnCompletion({
+      state,
+      skippingStepId: stepId
+    })
+    if (auditEscalationError) {
+      return { allowed: false, reason: `Cannot skip step "${stepId}": ${auditEscalationError}` }
     }
   }
 
@@ -333,6 +408,15 @@ export async function verifySucceededPlanStep(input: {
     } catch (error) {
       failures.push(`Post-step verification error: ${errorText(error)}`)
     }
+  }
+
+  if (isFinalCompletingStep) {
+    const auditEscalationError = checkRuntimeAuditEscalationOnCompletion({
+      state,
+      completingStepId: stepId,
+      completingReport: report
+    })
+    if (auditEscalationError) failures.push(auditEscalationError)
   }
 
   if (failures.length === 0) return { type: 'step_succeeded', stepId, report, at }

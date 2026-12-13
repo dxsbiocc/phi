@@ -40,6 +40,7 @@ export function buildCapabilityTools(
     }
   }
 ): PhiTool[] {
+  const pendingRefreshByCandidateId = new Map<string, unknown>()
   const searchProperties = {
     query: { type: 'string', minLength: 1, maxLength: 500 },
     limit: { type: 'integer', minimum: 1, maximum: 20 }
@@ -70,7 +71,12 @@ export function buildCapabilityTools(
       ['candidateId', 'reason'],
       {
         candidateId: { type: 'string', minLength: 1, maxLength: 200 },
-        reason: { type: 'string', minLength: 1, maxLength: 500 }
+        reason: { type: 'string', minLength: 1, maxLength: 500 },
+        refreshOnly: {
+          type: 'boolean',
+          description:
+            'Idempotently retry session hot-refresh for an already-installed candidate without re-downloading or re-installing.'
+        }
       },
       'essential',
       'exclusive'
@@ -112,6 +118,61 @@ export function buildCapabilityTools(
         signal?.addEventListener('abort', cancel, { once: true })
         let result: unknown
         try {
+          const candidateId =
+            name === 'capability_install' && typeof params.candidateId === 'string'
+              ? params.candidateId.trim()
+              : ''
+          const cachedPendingRefresh = candidateId
+            ? pendingRefreshByCandidateId.get(candidateId)
+            : undefined
+          if (
+            name === 'capability_install' &&
+            (params.refreshOnly === true || cachedPendingRefresh !== undefined)
+          ) {
+            if (!candidateId) {
+              return failure('refreshOnly 需要有效的 candidateId。')
+            }
+            if (!cachedPendingRefresh) {
+              return failure(
+                `未找到候选 "${candidateId}" 的待刷新安装记录；请先通过 capability_search 确认安装状态后再决定是否安装。`
+              )
+            }
+            if (!options.onInstalled) {
+              return failure(
+                '模块已安装，当前会话待刷新，但未提供热刷新回调。请重新打开当前会话后使用新模块。',
+                cachedPendingRefresh
+              )
+            }
+            try {
+              await options.onInstalled(cachedPendingRefresh, signal)
+              if (signal?.aborted) {
+                return failure('操作已取消，请通过模块搜索确认当前安装状态。', cachedPendingRefresh)
+              }
+              pendingRefreshByCandidateId.delete(candidateId)
+              const enriched = isRecord(cachedPendingRefresh)
+                ? enrichInstalledWrapperReceipt(cachedPendingRefresh, { refreshCache: false })
+                : cachedPendingRefresh
+              const finalPayload = isRecord(enriched)
+                ? { ...enriched, status: 'refreshed', idempotentRefresh: true }
+                : { status: 'refreshed', idempotentRefresh: true, candidateId }
+              return {
+                content: [{ type: 'text', text: JSON.stringify(finalPayload) }],
+                details: finalPayload
+              }
+            } catch (error) {
+              pendingRefreshByCandidateId.set(candidateId, cachedPendingRefresh)
+              const pendingDetails = {
+                ...(isRecord(cachedPendingRefresh) ? cachedPendingRefresh : {}),
+                status: 'installed_pending_refresh',
+                requiresSessionRefresh: true,
+                retryRefreshWith: { candidateId, refreshOnly: true }
+              }
+              return failure(
+                `已安装，当前会话待刷新：${message(error)}。可使用 refreshOnly=true 幂等重试刷新而无需重新安装。`,
+                pendingDetails
+              )
+            }
+          }
           const isExternalSkillSearch =
             name === 'capability_search' &&
             params.includeExternal === true &&
@@ -126,6 +187,7 @@ export function buildCapabilityTools(
             : (() => {
                 const rest = { ...params }
                 delete rest.includeExternal
+                delete rest.refreshOnly
                 return {
                   ...rest,
                   ...(rest.type === 'connector' ? { type: 'mcp' } : {}),
@@ -139,8 +201,9 @@ export function buildCapabilityTools(
             if (!options.onInstalled) {
               const receipt = {
                 ...enrichInstalledWrapperReceipt(result, { refreshCache: true }),
+                status: 'installed_pending_refresh',
                 requiresSessionRefresh: true,
-                notice: '模块已安装。请重新打开当前会话后使用新模块。'
+                notice: '已安装，当前会话待刷新。请重新打开当前会话后使用新模块。'
               }
               return {
                 content: [{ type: 'text', text: JSON.stringify(receipt) }],
@@ -149,10 +212,18 @@ export function buildCapabilityTools(
             }
             try {
               await options.onInstalled(result, signal)
+              if (candidateId) pendingRefreshByCandidateId.delete(candidateId)
             } catch (error) {
+              if (candidateId) pendingRefreshByCandidateId.set(candidateId, result)
+              const pendingDetails = {
+                ...(isRecord(result) ? result : {}),
+                status: 'installed_pending_refresh',
+                requiresSessionRefresh: true,
+                retryRefreshWith: { candidateId, refreshOnly: true }
+              }
               return failure(
-                `模块已安装，但当前会话刷新失败：${message(error)}。请在继续使用前重新加载模块。`,
-                result
+                `已安装，当前会话待刷新：${message(error)}。可使用 refreshOnly=true 幂等重试刷新而无需重新安装。`,
+                pendingDetails
               )
             }
           }

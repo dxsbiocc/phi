@@ -17,6 +17,7 @@ import {
   type PlanExecutor,
   type PlanExecutorEvent
 } from './execution/plan-executor'
+import { assertTargetKernelSupportsPlanConstraints } from './execution/plan-executor-verification'
 import {
   evaluateWorkspacePlanStaleness,
   evaluateWorkspaceStepCompatibility,
@@ -242,6 +243,20 @@ class PlanRunServiceImplementation<
     return this.evidenceBridge.findByWrapperRunId(sessionId, planRunId, wrapperRunId)
   }
 
+  reconcileWrapperTerminal(
+    input: Parameters<PlanRunExecutionEvidenceBridge['reconcileWrapperTerminal']>[0]
+  ): ReturnType<PlanRunExecutionEvidenceBridge['reconcileWrapperTerminal']> {
+    return this.evidenceBridge.reconcileWrapperTerminal(input)
+  }
+
+  reconcilePendingWrappers(
+    sessionId: string,
+    planRunId: string,
+    queryStatus: Parameters<PlanRunExecutionEvidenceBridge['reconcilePendingWrappers']>[2]
+  ): Promise<number> {
+    return this.evidenceBridge.reconcilePendingWrappers(sessionId, planRunId, queryStatus)
+  }
+
   private async requireActive(phiSessionId: string, runId: string): Promise<PlanRunState> {
     await this.recoverSession(phiSessionId)
     const active = this.executor.get(runId)
@@ -403,9 +418,27 @@ class PlanRunServiceImplementation<
     guidance?: string,
     source?: 'user' | 'agent'
   ): Promise<PlanRunState> {
-    return this.mutateRun(phiSessionId, runId, () =>
-      this.executor.retryStep(runId, stepId, guidance, source)
-    )
+    return this.mutateRun(phiSessionId, runId, async () => {
+      let rollback: (() => void) | undefined
+      if (source === 'agent') {
+        const budget = this.evidenceBridge.evaluateStepAgentRetry(
+          this.executor.get(runId),
+          runId,
+          stepId,
+          guidance
+        )
+        if (!budget.allowed) {
+          throw new Error(budget.reason ?? 'Automatic recovery budget exhausted for this step.')
+        }
+        rollback = budget.rollback
+      }
+      try {
+        return await this.executor.retryStep(runId, stepId, guidance, source)
+      } catch (error) {
+        rollback?.()
+        throw error
+      }
+    })
   }
 
   skipStep(phiSessionId: string, runId: string, stepId: string): Promise<PlanRunState> {
@@ -577,6 +610,9 @@ class PlanRunServiceImplementation<
         type: 'replace_remaining_steps',
         spec: result.spec,
         at: new Date().toISOString()
+      })
+      assertTargetKernelSupportsPlanConstraints(replacement.spec, phiSessionId, {
+        readTargetKernelCapabilities: this.deps.readTargetKernelCapabilities
       })
       return { ok: true, spec: replacement.spec }
     } catch (error) {
@@ -894,6 +930,9 @@ export function createPlanRunService<StoredEvent extends Record<string, unknown>
     ids: deps.ids ?? randomUUID,
     ...(deps.requiresDurableLaunch ? { requiresDurableLaunch: deps.requiresDurableLaunch } : {}),
     ...(deps.readStepLessons ? { readStepLessons: deps.readStepLessons } : {}),
+    ...(deps.readTargetKernelCapabilities
+      ? { readTargetKernelCapabilities: deps.readTargetKernelCapabilities }
+      : {}),
     verifyStep: ({ sessionId, runId, step, report }) => {
       const spec = executor.get(runId)?.spec
       const needsWorkspace =

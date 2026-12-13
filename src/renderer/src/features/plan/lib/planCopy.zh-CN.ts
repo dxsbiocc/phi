@@ -158,6 +158,10 @@ export const planChinese = {
   methodConstraintScopeSteps: (steps: string) => `适用步骤：${steps}`,
   methodConstraintScopeInputs: (inputs: string) => `输入文件：${inputs}`,
   methodConstraintScopeDeliverables: (deliverables: string) => `交付产物：${deliverables}`,
+  methodConstraintChanges: '重规划约束变更',
+  methodConstraintDiffAdded: '新增',
+  methodConstraintDiffChanged: '变更',
+  methodConstraintDiffRemoved: '移除',
   stepRoute: (label: string) => `执行路由：${label}`,
   stepRouteSelection: (selection: 'required' | 'preferred') =>
     ({ required: '必选', preferred: '优先' })[selection],

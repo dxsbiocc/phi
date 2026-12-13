@@ -269,4 +269,18 @@ export class KernelPlanCoordinator implements KernelPlanRuntime {
   stop(sessionId: string, runId: string, cause?: AgentRunCancelCause): Promise<PlanRunState> {
     return this.service.stop(sessionId, runId, cause)
   }
+
+  getStepForbiddenIntents(
+    sessionId: string,
+    planRunId: string,
+    stepId: string
+  ): readonly import('../../shared/planRunTypes').PlanMethodIntent[] {
+    const state = readPlanRun(sessionId, planRunId, this.agentDir)
+    if (!state || state.sessionId !== sessionId) return []
+    return (state.spec.methodIntents ?? []).filter(
+      (intent) =>
+        intent.mode === 'forbidden' &&
+        (!intent.scope?.stepIds?.length || intent.scope.stepIds.includes(stepId))
+    )
+  }
 }

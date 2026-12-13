@@ -74,7 +74,8 @@ const FILE_PATH_TOKEN_RE = new RegExp(
   'giu'
 )
 
-const PVALUE_THRESHOLD_RE = /(?:\bp\s*[<≤=]\s*0?\.\d+|[pq]\s*值\s*(?:小于|低于|<|≤|=)\s*0?\.\d+)/iu
+const PVALUE_THRESHOLD_RE =
+  /(?:\bp\s*(?:<=|<|≤|=)\s*(?:0?\.\d+|\d+(?:\.\d+)?e[-+]?\d+)|[pq]\s*值\s*(?:小于|低于|<=|<|≤|=)\s*(?:0?\.\d+|\d+(?:\.\d+)?e[-+]?\d+))/iu
 
 const INFERENCE_OR_CLAIM_PREDICATE_EN_RE =
   /\b(?:compare|comparison|estimate|calculate|compute|test|verify|validate|reliable|reliability|significant|significance|predict|effect|association|correlation|distribution|statistic|statistical|differential|model|regression|p-?value|fdr|anova|wilcoxon|t-?test|enrich(?:ment)?|conclude|conclusion|interpret|hypothesis|fold[- ]?change|upregulated|downregulated|survival|hazard|odds\s+ratio|kaplan[- ]?meier|cox|pca|clustering|auc|roc|spearman|pearson|fisher|chi[- ]?square|mann[- ]?whitney|kruskal|bayesian|biomarker|classifier)\b/i
@@ -146,6 +147,44 @@ function isRoutineInventoryQuestion(question: string): boolean {
     }
   }
   return isChineseInventoryQuestion(value)
+}
+
+const RUNTIME_STATISTICAL_CLAIM_EN_RE =
+  /\b(?:statistically\s+significant|differential\s+expression|differentially\s+expressed|anova|mann[- ]whitney|wilcoxon|kruskal[- ]wallis|chi[- ]square|fisher'?s?\s+exact|t[- ]test|cox\s+regression|kaplan[- ]meier|linear\s+regression|logistic\s+regression|hazard\s+ratio|odds\s+ratio|confidence\s+interval|effect\s+size|supports?\s+the\s+hypothesis|rejects?\s+the\s+null|confirms?\s+the\s+hypothesis|causal(?:ly|ity)?)\b/i
+
+const RUNTIME_QUANTITATIVE_COMPARATOR_RE =
+  /\b(?:p-?val(?:ue)?s?|fdr|q-?val(?:ue)?s?|adj(?:usted)?[.\s_-]*p|padj|log2?\s*(?:fold\s*change|fc))\s*(?:<=|>=|<|>|≤|≥|=)\s*[-+]?\d/i
+
+const RUNTIME_STATISTICAL_CLAIM_ZH_RE =
+  /(?:显著差异|统计学显著|差异表达|差异分析|富集分析|假设检验|回归分析|相关性分析|生存分析|置信区间|效应量|拒绝零假设|支持假设|证实假设|因果关系)/u
+
+function stripBackticksAndQuotes(text: string): string {
+  return text
+    .replace(/```[\s\S]*?```/gu, ' __CODE_BLOCK__ ')
+    .replace(/`[^`\n]*`/gu, ' __CODE__ ')
+    .replace(/(?<!\w)"[^"\n]*"(?!\w)/gu, ' __QUOTED__ ')
+    .replace(/(?<!\w)'[^'\n]*'(?!\w)/gu, ' __QUOTED__ ')
+}
+
+export function detectHighRiskRuntimeClaim(
+  text: string | undefined
+): 'statistical_inference' | 'claim_verification' | undefined {
+  if (!text || !text.trim()) return undefined
+  const trimmed = text.trim()
+  if (isRoutineInventoryQuestion(trimmed)) return undefined
+  const sanitized = stripBackticksAndQuotes(stripPathAndQuotedLiterals(trimmed))
+    .replace(/\s+/gu, ' ')
+    .trim()
+  if (CLAIM_VERIFICATION_RE.test(sanitized)) return 'claim_verification'
+  if (
+    PVALUE_THRESHOLD_RE.test(sanitized) ||
+    RUNTIME_QUANTITATIVE_COMPARATOR_RE.test(sanitized) ||
+    RUNTIME_STATISTICAL_CLAIM_EN_RE.test(sanitized) ||
+    RUNTIME_STATISTICAL_CLAIM_ZH_RE.test(sanitized)
+  ) {
+    return 'statistical_inference'
+  }
+  return undefined
 }
 
 export function classifyResearchAction(question: string | undefined): ResearchActionCategory {

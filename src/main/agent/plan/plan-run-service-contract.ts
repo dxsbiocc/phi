@@ -88,6 +88,8 @@ export interface PlanRunServiceDependencies<StoredEvent extends Record<string, u
   ids?: PlanExecutorIds | (() => string)
   maxConcurrent?: number
   evidenceStore?: ExecutionEvidenceStore
+  /** Optional target Kernel capability set for §3.5 V2 method-constraint protocol negotiation. */
+  readTargetKernelCapabilities?(phiSessionId: string): ReadonlySet<string> | undefined
 }
 
 export interface ApprovedPlanStartGuard {
@@ -191,6 +193,38 @@ export interface PlanRunService {
     planRunId: string,
     wrapperRunId: string
   ): ExecutionEvidenceRecord | undefined
+  /** Reconcile a terminal async Wrapper job state directly into execution evidence (§3.2/§3.4). */
+  reconcileWrapperTerminal?(input: {
+    sessionId: string
+    planRunId: string
+    wrapperRunId: string
+    executionId?: string
+    state: 'completed' | 'succeeded' | 'failed' | 'cancelled' | 'lost'
+    producedArtifacts?: readonly import('../engine/phi-extension/lib/execution-evidence').ArtifactEvidenceRecord[]
+    error?: string
+    timestamp?: string
+  }): { reconciled: boolean; record?: ExecutionEvidenceRecord }
+  /** Reconcile all pending wrapper executions in a run against a live status reader on reconnect. */
+  reconcilePendingWrappers?(
+    sessionId: string,
+    planRunId: string,
+    queryStatus: (wrapperRunId: string) => Promise<
+      | {
+          state:
+            | 'running'
+            | 'queued'
+            | 'pending'
+            | 'completed'
+            | 'succeeded'
+            | 'failed'
+            | 'cancelled'
+            | 'lost'
+          producedArtifacts?: readonly import('../engine/phi-extension/lib/execution-evidence').ArtifactEvidenceRecord[]
+          error?: string
+        }
+      | undefined
+    >
+  ): Promise<number>
 }
 
 export type { TimelineEvent }

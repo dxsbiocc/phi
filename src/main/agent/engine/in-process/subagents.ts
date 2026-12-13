@@ -189,9 +189,22 @@ export async function createPhiAgentSession(
     planStep?: true
     planRunId?: string
     stepId?: string
+    /** Optional forbidden method intents active for this PlanStep child session (§3.1). */
+    planForbiddenIntents?: readonly import('../../../../shared/planRunTypes').PlanMethodIntent[]
     onPlanStepToolReceipt?: (receipt: ToolExecutionReceipt) => void
+    /** Optional Direct/Auto parent context for child-run constraint enforcement & receipt forwarding (§3.1/§3.4). */
+    directRunContext?: () =>
+      | {
+          readonly sessionRunId: string
+          readonly intents: readonly import('../../../../shared/planRunTypes').PlanMethodIntent[]
+          readonly onReceipt: (receipt: ToolExecutionReceipt) => void
+          readonly findExecutionByWrapperRunId?: (
+            wrapperRunId: string
+          ) => ExecutionEvidenceRecord | undefined
+        }
+      | undefined
     findExecutionByWrapperRunId?: (
-      planRunId: string,
+      planRunId: string | undefined,
       wrapperRunId: string
     ) => ExecutionEvidenceRecord | undefined
     parentEnvironmentBinding?: PhiExtensionEnvironmentBinding
@@ -311,12 +324,16 @@ export async function createPhiAgentSession(
   // applied non-mutatingly at tool execution time via installProcessOwnershipToolWrapper.
   let lastPlanCapabilityBlock: PlanCapabilityBlock | undefined
   let unresolvedLoopBlock: PlanCapabilityBlock | undefined
+  const activeDirectRun = deps.planStep !== true ? deps.directRunContext?.() : undefined
   const planStepReceiptExtension: ExtensionFactory | undefined =
     deps.planStep === true && deps.planRunId && deps.stepId && deps.onPlanStepToolReceipt
       ? createPlanStepReceiptExtension({
           planRunId: deps.planRunId,
           stepId: deps.stepId,
           ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {}),
+          ...(deps.planForbiddenIntents?.length
+            ? { forbiddenIntents: deps.planForbiddenIntents }
+            : {}),
           onReceipt: deps.onPlanStepToolReceipt,
           resolveScriptToolSkill: (toolName) =>
             (deps.getSkillTools?.() ?? deps.skillTools)?.find((tool) => tool.name === toolName)
@@ -325,7 +342,23 @@ export async function createPhiAgentSession(
             ? { findExecutionByWrapperRunId: deps.findExecutionByWrapperRunId }
             : {})
         })
-      : undefined
+      : activeDirectRun
+        ? createPlanStepReceiptExtension({
+            sessionRunId: activeDirectRun.sessionRunId,
+            ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {}),
+            forbiddenIntents: activeDirectRun.intents.filter((i) => i.mode === 'forbidden'),
+            onReceipt: activeDirectRun.onReceipt,
+            resolveScriptToolSkill: (toolName) =>
+              (deps.getSkillTools?.() ?? deps.skillTools)?.find((tool) => tool.name === toolName)
+                ?.skill,
+            ...(activeDirectRun.findExecutionByWrapperRunId
+              ? {
+                  findExecutionByWrapperRunId: (_planRunId, wrapperRunId) =>
+                    activeDirectRun.findExecutionByWrapperRunId?.(wrapperRunId)
+                }
+              : {})
+          })
+        : undefined
   const toolCallFactories = [
     ...createSpecialistExtensions(extensionConfig, extensionHost, {
       ...(deps.writeLeases ? { writeLeases: deps.writeLeases } : {}),

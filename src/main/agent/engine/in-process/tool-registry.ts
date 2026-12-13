@@ -92,10 +92,24 @@ export async function createSessionToolRegistry(deps: {
   onAgentsChanged?: () => void
   capabilityController?: CapabilityActivationController
   onPlanStepToolReceipt?: (receipt: ToolExecutionReceipt) => void
+  directRunContext?: () =>
+    | {
+        readonly sessionRunId: string
+        readonly intents: readonly import('../../../../shared/planRunTypes').PlanMethodIntent[]
+        readonly onReceipt: (receipt: ToolExecutionReceipt) => void
+        readonly findExecutionByWrapperRunId?: (
+          wrapperRunId: string
+        ) => ExecutionEvidenceRecord | undefined
+      }
+    | undefined
   findExecutionByWrapperRunId?: (
     planRunId: string,
     wrapperRunId: string
   ) => ExecutionEvidenceRecord | undefined
+  getStepForbiddenIntents?: (
+    planRunId: string,
+    stepId: string
+  ) => readonly import('../../../../shared/planRunTypes').PlanMethodIntent[]
   resolveDefaultEnvIdentity?: (ecosystem: 'python' | 'r') => RuntimeEnvironmentIdentity | undefined
 }): Promise<{
   resources: DefaultResourceLoader | undefined
@@ -104,6 +118,7 @@ export async function createSessionToolRegistry(deps: {
   agentRunners: ReadonlyMap<string, AgentRunFn>
   stopAgentRunNotices: () => void
   applyResourceReload(params: unknown): void
+  resolveScriptToolSkill(toolName: string): string | undefined
   reloadAgents(
     definitions: PhiAgentDefinition[]
   ): Promise<
@@ -309,11 +324,22 @@ export async function createSessionToolRegistry(deps: {
           ...(planStep ? { planStep: true as const } : {}),
           ...(planRunId ? { planRunId } : {}),
           ...(stepId ? { stepId } : {}),
+          ...(planStep && planRunId && stepId && deps.getStepForbiddenIntents
+            ? { planForbiddenIntents: deps.getStepForbiddenIntents(planRunId, stepId) }
+            : {}),
           ...(deps.onPlanStepToolReceipt
             ? { onPlanStepToolReceipt: deps.onPlanStepToolReceipt }
             : {}),
           ...(deps.findExecutionByWrapperRunId
-            ? { findExecutionByWrapperRunId: deps.findExecutionByWrapperRunId }
+            ? {
+                findExecutionByWrapperRunId: (
+                  targetPlanRunId: string | undefined,
+                  wrapperRunId: string
+                ) =>
+                  targetPlanRunId
+                    ? deps.findExecutionByWrapperRunId?.(targetPlanRunId, wrapperRunId)
+                    : undefined
+              }
             : {}),
           ...(environmentBinding ? { parentEnvironmentBinding: environmentBinding } : {}),
           ...(skillTools ? { skillTools } : {}),
@@ -355,6 +381,7 @@ export async function createSessionToolRegistry(deps: {
                 mcpEgressAuthorized: record.mcpEgressAuthorized === true
               }
             : {}),
+          ...(deps.directRunContext ? { directRunContext: deps.directRunContext } : {}),
           onCapabilitiesInstalled: (installResult, installSignal) =>
             onParentCapabilitiesInstalledRef.current
               ? onParentCapabilitiesInstalledRef.current(installResult, installSignal)
@@ -695,6 +722,8 @@ export async function createSessionToolRegistry(deps: {
     agentRunners,
     stopAgentRunNotices,
     reloadAgents,
-    applyResourceReload
+    applyResourceReload,
+    resolveScriptToolSkill: (toolName: string): string | undefined =>
+      skillTools?.find((tool) => tool.name === toolName)?.skill
   }
 }

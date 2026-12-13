@@ -65,12 +65,24 @@ export interface TaskDiscoveryDiagnosticEvent {
   readonly durationMs: number
 }
 
+export interface TaskDecisionDiagnosticEvent {
+  readonly kind: 'task_decision'
+  readonly timestampMs: number
+  readonly role: string
+  readonly selectedMethod: string
+  readonly candidateIds: readonly string[]
+  readonly skippedHighRankedReason?: string
+  readonly nextAcceptanceAssertion?: string
+  readonly verifiedByRuntime: boolean
+}
+
 export type CapabilityDiagnosticEvent =
   | PromptRenderDiagnosticEvent
   | CapabilityMutationDiagnosticEvent
   | CapabilitySearchDiagnosticEvent
   | ScientificAuditBoundaryDiagnosticEvent
   | TaskDiscoveryDiagnosticEvent
+  | TaskDecisionDiagnosticEvent
 
 export type CapabilityDiagnosticInput =
   | Omit<PromptRenderDiagnosticEvent, 'timestampMs'>
@@ -78,6 +90,7 @@ export type CapabilityDiagnosticInput =
   | Omit<CapabilitySearchDiagnosticEvent, 'timestampMs'>
   | Omit<ScientificAuditBoundaryDiagnosticEvent, 'timestampMs'>
   | Omit<TaskDiscoveryDiagnosticEvent, 'timestampMs'>
+  | Omit<TaskDecisionDiagnosticEvent, 'timestampMs'>
 
 export interface CapabilityDiagnosticsSummary {
   readonly totalEvents: number

@@ -50,6 +50,12 @@ export interface KernelPlanRuntime {
     planRunId: string,
     wrapperRunId: string
   ): ExecutionEvidenceRecord | undefined
+  /** Returns active forbidden method intents scoped to a PlanStep child session (§3.1). */
+  getStepForbiddenIntents?(
+    sessionId: string,
+    planRunId: string,
+    stepId: string
+  ): readonly import('../../../../shared/planRunTypes').PlanMethodIntent[]
 }
 
 export interface KernelRuntimeServices {

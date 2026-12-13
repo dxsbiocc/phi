@@ -10,7 +10,7 @@ import {
   type PlanStepReportSummary
 } from '../../../../shared/planRunTypes'
 import {
-  collectRunMethodIntents,
+  assertTargetKernelSupportsPlanConstraints,
   verifySkipStepAllowedByMethodConstraints,
   verifySucceededPlanStep
 } from './plan-executor-verification'
@@ -257,11 +257,7 @@ class PlanExecutorImplementation implements PlanExecutor {
     at: string
   ): Awaitable<PlanRunEvent> {
     const candidate = eventForOutcome(stepId, outcome, at)
-    const hasEnforcedMethodConstraints = collectRunMethodIntents(state).some(
-      (i) => i.mode === 'required' || i.mode === 'forbidden'
-    )
-    return candidate.type === 'step_succeeded' &&
-      (this.deps.verifyStep || this.deps.readStepExecutionEvidence || hasEnforcedMethodConstraints)
+    return candidate.type === 'step_succeeded'
       ? this.verifySucceededStep(state.id, state, stepId, candidate.report, at)
       : candidate
   }
@@ -590,6 +586,7 @@ class PlanExecutorImplementation implements PlanExecutor {
     }
     const validated = validatePlanSpec(spec)
     if (!validated.ok) throw new Error(`Invalid plan: ${validated.errors.join('; ')}`)
+    assertTargetKernelSupportsPlanConstraints(validated.spec, sessionId, this.deps)
     // Reject an unreadable session identity before recording a runnable plan.
     this.deps.requiresDurableLaunch?.(sessionId)
     const id = nextRunId(this.deps.ids)
@@ -731,6 +728,7 @@ class PlanExecutorImplementation implements PlanExecutor {
 
   async recover(state: PlanRunState): Promise<PlanRunState> {
     if (this.runtime.states.has(state.id)) throw new Error(`Plan run already exists: ${state.id}`)
+    assertTargetKernelSupportsPlanConstraints(state.spec, state.sessionId, this.deps)
     this.suspendedSessions.delete(state.sessionId)
     this.sessionInterruptCauses.delete(state.sessionId)
     this.runtime.states.set(state.id, state)
@@ -944,6 +942,7 @@ class PlanExecutorImplementation implements PlanExecutor {
       this.sessionInterruptCauses.delete(current.sessionId)
       const at = clockNow(this.deps.clock)
       const preview = reducePlanRun(current, { type: 'replace_remaining_steps', spec, at })
+      assertTargetKernelSupportsPlanConstraints(preview.spec, current.sessionId, this.deps)
       const impact = analyzeReplanParallelImpact(current, preview.spec)
       if (!impact.affectedRunningSteps.length && !impact.preservedRunningSteps.length)
         return {

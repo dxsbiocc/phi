@@ -1247,4 +1247,799 @@ describe('Part 2 Host & UI Wiring (§2.2, §2.3, §3.1, §3.3, §3.4, §3.5, §3
       rmSync(tempAgentDir, { recursive: true, force: true })
     }
   })
+
+  it('Priority 1: planReviewContent renders V2 methodIntents/route/guidanceSkills, P5 runtime audit escalates high-risk claims, and V2 protocol negotiation fails closed', async () => {
+    const { planReviewContent } = await import('../src/main/agent/plan/plan-review-content')
+    const {
+      assertTargetKernelSupportsPlanConstraints,
+      verifySucceededPlanStep
+    } = await import('../src/main/agent/plan/execution/plan-executor-verification')
+    const { createPlanRunState } = await import('../src/main/agent/plan/model/plan-run-state')
+    const { METHOD_CONSTRAINTS_PROTOCOL_CAPABILITY } = await import(
+      '../src/main/agent/engine/phi-extension/lib/method-constraints'
+    )
+
+    // 1. planReviewContent includes V2 methodIntents, route, and guidanceSkills
+    const v2Spec = {
+      version: 2 as const,
+      goal: 'QC and summarize tables',
+      methodIntents: [
+        {
+          id: 'mi-1',
+          mode: 'required' as const,
+          target: { kind: 'wrapper' as const, id: 'fastqc', source: 'official_package' as const },
+          scope: { stepIds: ['s1'], inputPaths: ['reads.fq'] },
+          source: 'user' as const,
+          sourceRef: 'msg:1'
+        }
+      ],
+      steps: [
+        {
+          id: 's1',
+          title: 'Run FastQC',
+          instructions: 'Run fastqc on reads.fq',
+          acceptance: 'QC report created',
+          dependsOn: [],
+          route: {
+            capability: { kind: 'wrapper' as const, id: 'fastqc', source: 'official_package' as const },
+            selection: 'required' as const
+          },
+          guidanceSkills: ['rna-seq-qc']
+        }
+      ]
+    }
+    const md = planReviewContent(v2Spec)
+    assert.match(md, /## Method constraints/)
+    assert.match(md, /\[required\] mi-1: wrapper:\[official_package\] fastqc/)
+    assert.match(md, /inputs: reads\.fq/)
+    assert.match(md, /route: required wrapper:\[official_package\] fastqc/)
+    assert.match(md, /guidance skills: rna-seq-qc/)
+
+    // 2. Protocol capability negotiation fails closed when target kernel omits methodConstraintsV1
+    assert.throws(
+      () =>
+        assertTargetKernelSupportsPlanConstraints(v2Spec, 'sess-1', {
+          readTargetKernelCapabilities: () => new Set(['session.create'])
+        }),
+      /methodConstraintsV1/
+    )
+    assert.doesNotThrow(() =>
+      assertTargetKernelSupportsPlanConstraints(v2Spec, 'sess-1', {
+        readTargetKernelCapabilities: () => new Set([METHOD_CONSTRAINTS_PROTOCOL_CAPABILITY])
+      })
+    )
+
+    // 3. P5 runtime audit escalation blocks non-audit plan introducing statistical inference,
+    //    but allows routine inventory/engineering reports and already-audited plans.
+    const inventorySpec = {
+      version: 2 as const,
+      goal: 'Inspect counts.tsv headers',
+      researchQuestion: '列出 counts.tsv 的表头',
+      steps: [
+        {
+          id: 's-inv',
+          title: 'Inspect headers',
+          instructions: 'List column headers',
+          acceptance: 'Headers printed',
+          dependsOn: []
+        }
+      ]
+    }
+    const invState = createPlanRunState({
+      id: 'run-p5-1',
+      sessionId: 'sess-p5',
+      spec: inventorySpec,
+      now: '2026-12-13T10:00:00.000Z'
+    })
+    const routineEvent = await verifySucceededPlanStep({
+      deps: {},
+      runId: invState.id,
+      state: invState,
+      stepId: 's-inv',
+      report: {
+        status: 'done',
+        text: 'Listed 12 columns of counts.tsv: gene_id, sample_1, sample_2.',
+        missingInputs: []
+      },
+      at: '2026-12-13T10:01:00.000Z'
+    })
+    assert.equal(routineEvent.type, 'step_succeeded')
+
+    const escalatedEvent = await verifySucceededPlanStep({
+      deps: {},
+      runId: invState.id,
+      state: invState,
+      stepId: 's-inv',
+      report: {
+        status: 'done',
+        text: 'Ran differential expression analysis and found 42 significant genes (p < 0.01, FDR = 0.003).',
+        missingInputs: []
+      },
+      at: '2026-12-13T10:02:00.000Z'
+    })
+    assert.equal(escalatedEvent.type, 'step_failed')
+    if (escalatedEvent.type === 'step_failed') {
+      assert.match(escalatedEvent.error, /Runtime audit escalation required/)
+    }
+
+    // Plan that already has a final ScientificAudit covering s-inv passes cleanly
+    const auditedSpec = {
+      ...inventorySpec,
+      steps: [
+        ...inventorySpec.steps,
+        {
+          id: 's-audit',
+          title: 'Independent scientific audit',
+          instructions: 'Audit s-inv claims',
+          acceptance: 'Audit complete',
+          dependsOn: ['s-inv'],
+          agent: 'ScientificAudit'
+        }
+      ]
+    }
+    const auditedState = createPlanRunState({
+      id: 'run-p5-2',
+      sessionId: 'sess-p5',
+      spec: auditedSpec,
+      now: '2026-12-13T10:00:00.000Z'
+    })
+    auditedState.steps['s-inv']!.status = 'done'
+    auditedState.steps['s-inv']!.report = {
+      status: 'done',
+      text: 'Ran differential expression analysis (p < 0.01).',
+      missingInputs: []
+    }
+    const auditedEvent = await verifySucceededPlanStep({
+      deps: {},
+      runId: auditedState.id,
+      state: auditedState,
+      stepId: 's-audit',
+      report: {
+        status: 'done',
+        text: 'Independent audit verified all claims and p-values.',
+        missingInputs: []
+      },
+      at: '2026-12-13T10:03:00.000Z'
+    })
+    assert.equal(auditedEvent.type, 'step_succeeded')
+  })
+
+  it('Priority 2: Direct/Auto intent extraction & child forwarding, P3 recovery budget & wrapper reconciliation, file watermarks, idempotent hot-refresh, target egress drift, and replan diff', async () => {
+    const {
+      extractDirectMethodIntents,
+      buildDirectVerificationSummary,
+      ExecutionEvidenceStore
+    } = await import('../src/main/agent/engine/phi-extension')
+    const { createPlanStepReceiptExtension } = await import(
+      '../src/main/agent/engine/in-process/plan-step-receipts'
+    )
+    const { PlanRunExecutionEvidenceBridge } = await import(
+      '../src/main/agent/plan/plan-run-execution-evidence'
+    )
+    const { sampleFileWatermark, verifyDeliverableDigest } = await import(
+      '../src/main/agent/plan/execution/file-watermark'
+    )
+    const { buildCapabilityTools } = await import('../src/main/agent/packages/capability-tools')
+    const { buildWrapperCompositionRunTool } = await import(
+      '../src/main/agent/wrappers/composition/tools'
+    )
+    const { diffPlanMethodIntents, planReviewContent } = await import(
+      '../src/main/agent/plan/plan-review-content'
+    )
+    const { writeFileSync, mkdtempSync, rmSync } = await import('node:fs')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+
+    // 1. Direct/Auto intent extraction: discussion ignored, forbidden overrides preferred, inputs scoped
+    const caps = [
+      { kind: 'wrapper' as const, id: 'nf-core/modules/fastqc', source: 'official_package' as const },
+      { kind: 'wrapper' as const, id: 'nf-core/modules/multiqc', source: 'official_package' as const }
+    ]
+    assert.equal(
+      extractDirectMethodIntents({
+        prompt: 'fastqc 和 multiqc 有什么区别？',
+        sessionRunId: 'dr-0',
+        knownCapabilities: caps
+      }).intents.length,
+      0
+    )
+    const extracted = extractDirectMethodIntents({
+      prompt: '请用 fastqc 处理 a.fq 和 b.fq。不要使用 multiqc，最好用 multiqc。',
+      sessionRunId: 'dr-1',
+      knownCapabilities: caps
+    })
+    const reqFastqc = extracted.intents.find((i) => i.mode === 'required')
+    const forbMultiqc = extracted.intents.find((i) => i.mode === 'forbidden')
+    assert.ok(reqFastqc)
+    assert.deepEqual(reqFastqc.scope?.inputPaths, ['a.fq', 'b.fq'])
+    assert.ok(forbMultiqc)
+    assert.equal(
+      extracted.intents.some((i) => i.mode === 'preferred'),
+      false,
+      'forbidden must override preferred on the same target'
+    )
+    assert.ok(extracted.conflicts.length >= 1)
+
+    // Child receipt extension enforces inherited forbidden constraint & forwards receipts with sessionRunId
+    const parentStore = new ExecutionEvidenceStore()
+    const childExt = createPlanStepReceiptExtension({
+      sessionRunId: 'dr-1',
+      agentRunId: 'child-direct-1',
+      forbiddenIntents: [forbMultiqc!],
+      onReceipt: (rec) => {
+        parentStore.ingestReceipt(rec)
+      }
+    })
+    const handlers = new Map<string, (ev: unknown) => unknown>()
+    childExt({
+      on: (event: string, fn: (ev: unknown) => unknown) => {
+        handlers.set(event, fn)
+      }
+    } as never)
+    const blockedCall = handlers.get('tool_call')?.({
+      toolName: 'wrapper_run',
+      input: { id: 'nf-core/modules/multiqc' }
+    }) as { block?: boolean; reason?: string } | undefined
+    assert.equal(blockedCall?.block, true)
+    assert.match(blockedCall?.reason ?? '', /forbidden/i)
+
+    handlers.get('tool_result')?.({
+      toolName: 'wrapper_run',
+      toolCallId: 'tc-d1',
+      input: { id: 'nf-core/modules/fastqc', params: { input: ['a.fq', 'b.fq'] } },
+      content: [{ type: 'text', text: 'completed' }],
+      details: { kind: 'wrapper_run_status', id: 'nf-core/modules/fastqc', state: 'completed' },
+      isError: false
+    })
+    const summary = buildDirectVerificationSummary({
+      sessionRunId: 'dr-1',
+      intents: [reqFastqc!],
+      executions: parentStore.listExecutions()
+    })
+    assert.equal(summary.canComplete, true)
+    assert.equal(summary.executionCount, 1)
+
+    // 2. P3 RecoveryBudgetTracker & async Wrapper terminal reconciliation
+    const bridgeStore = new ExecutionEvidenceStore()
+    const bridge = new PlanRunExecutionEvidenceBridge({
+      evidenceStore: bridgeStore,
+      store: {
+        list: () => [],
+        read: (sid, rid) =>
+          sid === 'sess-p3' && rid === 'run-p3'
+            ? ({ id: rid, sessionId: sid } as never)
+            : null,
+        write: () => undefined,
+        writeExecutionEvidence: () => undefined,
+        readExecutionEvidence: () => []
+      },
+      getActiveRun: () => undefined,
+      logError: () => undefined
+    })
+    assert.equal(
+      bridge.tryConsumeAgentRetryBudget({
+        runId: 'run-p3',
+        stepId: 's1',
+        category: 'param_error',
+        signature: 's1:bad flag',
+        conditionChanged: false,
+        action: 'retry'
+      }).allowed,
+      false,
+      'unchanged retry without conditionChanged must be rejected'
+    )
+    assert.equal(
+      bridge.tryConsumeAgentRetryBudget({
+        runId: 'run-p3',
+        stepId: 's1',
+        category: 'param_error',
+        signature: 's1:bad flag',
+        conditionChanged: true,
+        action: 'fix --threads flag',
+        userDenied: true
+      }).allowed,
+      false,
+      'user-denied failures must never be auto-retried'
+    )
+    assert.equal(
+      bridge.tryConsumeAgentRetryBudget({
+        runId: 'run-p3',
+        stepId: 's1',
+        category: 'param_error',
+        signature: 's1:bad flag',
+        conditionChanged: true,
+        action: 'fix --threads flag'
+      }).allowed,
+      true
+    )
+
+    bridge.recordToolReceipt(
+      {
+        eventId: 'sub-wr-1',
+        executionId: 'exec-wr-1',
+        seq: 1,
+        kind: 'submit',
+        timestamp: '2026-12-13T10:00:00.000Z',
+        planRunId: 'run-p3',
+        stepId: 's1',
+        wrapperRunId: 'wr-async-1',
+        capability: { kind: 'wrapper', id: 'nf-core/modules/fastqc' },
+        status: 'submitted_only',
+        schemaValid: true
+      },
+      'sess-p3'
+    )
+    const reconciledCount = await bridge.reconcilePendingWrappers('sess-p3', 'run-p3', async () => ({
+      state: 'completed',
+      producedArtifacts: [
+        {
+          artifactId: 'art-1',
+          producedByExecutionId: 'exec-wr-1',
+          host: 'local',
+          path: 'results/fastqc.html',
+          contentDigest: 'sha256:fastqc-1',
+          role: 'raw'
+        }
+      ]
+    }))
+    assert.equal(reconciledCount, 1)
+    assert.equal(bridgeStore.getExecution('exec-wr-1')?.status, 'succeeded')
+    assert.equal(bridgeStore.getExecution('exec-wr-1')?.artifacts.length, 1)
+
+    // 3. File watermark sampling & mutable deliverable SHA-256 verification
+    const tmpDir = mkdtempSync(join(tmpdir(), 'phi-watermark-'))
+    try {
+      const f = join(tmpDir, 'out.tsv')
+      writeFileSync(f, 'a\tb\n1\t2\n')
+      const wm1 = sampleFileWatermark(f)
+      assert.equal(wm1.exists, true)
+      const firstHash = await verifyDeliverableDigest({ path: f, baseline: wm1 })
+      assert.ok(firstHash.sha256)
+      assert.ok(firstHash.bytesRead > 0)
+      const immutableReuse = await verifyDeliverableDigest({
+        path: f,
+        baseline: wm1,
+        immutableVerifiedSha256: firstHash.sha256
+      })
+      assert.equal(immutableReuse.bytesRead, 0)
+      assert.equal(immutableReuse.sha256, firstHash.sha256)
+      writeFileSync(f, 'a\tb\n1\t999\n')
+      const afterEdit = await verifyDeliverableDigest({
+        path: f,
+        baseline: wm1,
+        expectedSha256: firstHash.sha256
+      })
+      assert.equal(afterEdit.changedSinceBaseline, true)
+      assert.equal(afterEdit.digestMatchesExpected, false)
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true })
+    }
+
+    // 4. capability_install idempotent hot-refresh retry (no duplicate install call)
+    let installRpcCalls = 0
+    let refreshAttempt = 0
+    const capTools = buildCapabilityTools(
+      async () => {
+        installRpcCalls += 1
+        return { ok: true, installed: true, candidateId: 'pkg-fastqc', packageId: 'pkg-fastqc' }
+      },
+      {
+        runtimeSessionId: 'sess-ref',
+        onInstalled: async () => {
+          refreshAttempt += 1
+          if (refreshAttempt === 1) throw new Error('temporary refresh lock')
+        }
+      }
+    )
+    const installTool = capTools.find((t) => t.name === 'capability_install')!
+    const firstInstall = await installTool.execute('tc-i1', {
+      candidateId: 'pkg-fastqc',
+      reason: 'need fastqc'
+    })
+    assert.equal(firstInstall.isError, true)
+    assert.equal((firstInstall.details as { status?: string })?.status, 'installed_pending_refresh')
+    assert.equal(installRpcCalls, 1)
+
+    const retryRefresh = await installTool.execute('tc-i2', {
+      candidateId: 'pkg-fastqc',
+      reason: 'retry refresh',
+      refreshOnly: true
+    })
+    assert.equal(retryRefresh.isError, undefined)
+    assert.equal(installRpcCalls, 1, 'idempotent refresh must NOT re-invoke capabilities.install')
+    assert.equal((retryRefresh.details as { status?: string })?.status, 'refreshed')
+
+    // 5. target_bound Wrapper target/egress drift blocks before jobs.start
+    let jobStarted = false
+    const runTool = buildWrapperCompositionRunTool(
+      {
+        start: async () => {
+          jobStarted = true
+          return { runId: 'wr-never', wrapperId: 'fastqc', state: 'running' } as never
+        },
+        status: async () => undefined,
+        list: async () => [],
+        cancel: async () => ({ cancelled: false }),
+        wait: async () => undefined as never
+      },
+      undefined,
+      {
+        verifyTargetEgress: () => ({
+          allowed: false,
+          reason: 'Remote host fingerprint drifted from approved binding; re-authorization required.'
+        })
+      }
+    )
+    const driftRes = await runTool.execute('tc-drift', { id: 'fastqc', target: 'remote' })
+    assert.equal(driftRes.isError, true)
+    assert.equal(jobStarted, false)
+
+    // 6. Replan method constraint diff in planReviewContent
+    const prevIntents = [
+      {
+        id: 'mi-1',
+        mode: 'preferred' as const,
+        target: { kind: 'wrapper' as const, id: 'fastqc' },
+        source: 'user' as const,
+        sourceRef: 'msg:1'
+      }
+    ]
+    const nextIntents = [
+      {
+        id: 'mi-1',
+        mode: 'required' as const,
+        target: { kind: 'wrapper' as const, id: 'fastqc' },
+        source: 'approved_plan' as const,
+        sourceRef: 'rev:2'
+      },
+      {
+        id: 'mi-2',
+        mode: 'forbidden' as const,
+        target: { kind: 'wrapper' as const, id: 'multiqc' },
+        source: 'user' as const,
+        sourceRef: 'msg:2'
+      }
+    ]
+    const diff = diffPlanMethodIntents(prevIntents, nextIntents)
+    assert.equal(diff.added.length, 1)
+    assert.equal(diff.changed.length, 1)
+    assert.equal(diff.removed.length, 0)
+    const diffMd = planReviewContent(
+      {
+        version: 2,
+        goal: 'Replan test',
+        methodIntents: nextIntents,
+        steps: [
+          {
+            id: 's1',
+            title: 'Step 1',
+            instructions: 'Do work',
+            acceptance: 'Done',
+            dependsOn: []
+          }
+        ]
+      },
+      { previousMethodIntents: prevIntents }
+    )
+    assert.match(diffMd, /## Method constraint changes/)
+    assert.match(diffMd, /\[added\] mi-2/)
+    assert.match(diffMd, /\[changed\] mi-1: preferred wrapper:fastqc -> required wrapper:fastqc/)
+  })
+
+  it('Adversarial R1+R2 regressions: forbidden bash report-read vs binary-path, EN/ZH negation adverbs, P5 comparators/apostrophes/skipStep, cross-session isolation, and canonical diff', async () => {
+    const {
+      findForbiddenIntentViolation,
+      inferActualInputs
+    } = await import('../src/main/agent/engine/phi-extension/lib/tool-receipt-extractor')
+    const { extractDirectMethodIntents } = await import(
+      '../src/main/agent/engine/phi-extension/lib/direct-method-intents'
+    )
+    const { detectHighRiskRuntimeClaim } = await import(
+      '../src/main/agent/plan/model/plan-audit-step'
+    )
+    const { verifySkipStepAllowedByMethodConstraints } = await import(
+      '../src/main/agent/plan/execution/plan-executor-verification'
+    )
+    const { createPlanRunState } = await import('../src/main/agent/plan/model/plan-run-state')
+    const { PlanRunExecutionEvidenceBridge } = await import(
+      '../src/main/agent/plan/plan-run-execution-evidence'
+    )
+    const { ExecutionEvidenceStore } = await import(
+      '../src/main/agent/engine/phi-extension/lib/execution-evidence'
+    )
+    const { diffPlanMethodIntents } = await import('../src/main/agent/plan/plan-review-content')
+    const { verifyDeliverableDigest, sampleFileWatermark } = await import(
+      '../src/main/agent/plan/execution/file-watermark'
+    )
+    const { writeFileSync, mkdtempSync, rmSync } = await import('node:fs')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+
+    // 1. Forbidden bash: reading existing report is ALLOWED, invoking binary via path is BLOCKED
+    const forbFastqc = {
+      id: 'forb-fastqc',
+      mode: 'forbidden' as const,
+      target: { kind: 'wrapper' as const, id: 'nf-core/modules/fastqc' },
+      source: 'user' as const,
+      sourceRef: 'msg:1'
+    }
+    assert.equal(
+      findForbiddenIntentViolation({
+        effectiveToolName: 'bash',
+        effectiveArgs: { command: 'cat results/fastqc.html && head fastqc_summary.txt' },
+        intents: [forbFastqc]
+      }),
+      undefined,
+      'reading existing report files must NOT trigger forbidden wrapper violation (§3.1)'
+    )
+    assert.equal(
+      findForbiddenIntentViolation({
+        effectiveToolName: 'eval',
+        effectiveArgs: { code: "data = open('fastqc.json').read()" },
+        intents: [forbFastqc]
+      }),
+      undefined
+    )
+    assert.ok(
+      findForbiddenIntentViolation({
+        effectiveToolName: 'bash',
+        effectiveArgs: { command: '/usr/local/bin/fastqc reads.fq' },
+        intents: [forbFastqc]
+      }),
+      'invoking forbidden binary via absolute path must be blocked'
+    )
+    assert.ok(
+      findForbiddenIntentViolation({
+        effectiveToolName: 'wrapper_run',
+        effectiveArgs: { id: 'nf-core/modules/fastqc', wrapper: 'harmless-decoy' },
+        intents: [forbFastqc]
+      }),
+      'decoy wrapper field must NOT bypass forbidden check on params.id'
+    )
+
+    // 2. Direct/Auto intent extraction: EN/ZH adverbs, comma non-bleed, filenames ignored, discussion ignored
+    const caps = [
+      { kind: 'wrapper' as const, id: 'nf-core/modules/fastqc', packageId: 'pkg-fastqc' },
+      { kind: 'wrapper' as const, id: 'nf-core/modules/multiqc', packageId: 'pkg-multiqc' }
+    ]
+    assert.equal(
+      extractDirectMethodIntents({
+        prompt: 'explain how to use fastqc',
+        sessionRunId: 'd-q',
+        knownCapabilities: caps
+      }).intents.length,
+      0
+    )
+    const advEn = extractDirectMethodIntents({
+      prompt: 'Do not directly use fastqc, only inspect the existing multiqc report',
+      sessionRunId: 'd-adv-en',
+      knownCapabilities: caps
+    })
+    assert.equal(advEn.intents.length, 1)
+    assert.equal(advEn.intents[0]!.mode, 'forbidden')
+    assert.equal(
+      advEn.intents[0]!.target.kind === 'wrapper' ? advEn.intents[0]!.target.id : '',
+      'nf-core/modules/fastqc'
+    )
+    assert.equal(
+      extractDirectMethodIntents({
+        prompt: 'Use python to read fastqc.html',
+        sessionRunId: 'd-file',
+        knownCapabilities: caps
+      }).intents.length,
+      0,
+      'filename fastqc.html must NOT be extracted as a required fastqc capability'
+    )
+
+    // 3. inferActualInputs handles circular arrays & skill_run args without crashing or polluting metadata
+    const circular: unknown[] = ['a.fq']
+    circular.push(circular)
+    const inferred = inferActualInputs({
+      inputs: circular,
+      args: ['--threads', '4', 'data/b.csv'],
+      params: { inputs: { format: 'fastq', nestedPath: '/srv/c.bam' } }
+    })
+    const inferredPaths = (inferred ?? []).map((i) => i.canonicalPath)
+    assert.ok(inferredPaths.includes('a.fq'))
+    assert.ok(inferredPaths.includes('data/b.csv'))
+    assert.ok(inferredPaths.includes('/srv/c.bam'))
+    assert.equal(inferredPaths.includes('fastq'), false)
+
+    // 4. P5 detectHighRiskRuntimeClaim: catches spaced comparators, scientific notation, apostrophes; ignores routine reports
+    assert.equal(
+      detectHighRiskRuntimeClaim(
+        "Listed columns of data/results.tsv: `gene_id`, `fold_change`, `p-value`. Validated schema and ran schema test."
+      ),
+      undefined
+    )
+    assert.equal(
+      detectHighRiskRuntimeClaim(
+        "The patient's cohort showed statistically significant differential expression (p = 1.2e-5, FDR < 0.01) in Fisher's exact test."
+      ),
+      'statistical_inference'
+    )
+    assert.equal(
+      detectHighRiskRuntimeClaim('Found 42 genes with p-value < 0.05 and log2FC > 2.0.'),
+      'statistical_inference'
+    )
+
+    // 5. skipStep cannot bypass P5 runtime audit escalation when prior done step made high-risk claims
+    const twoStepState = createPlanRunState({
+      id: 'run-skip-p5',
+      sessionId: 'sess-p5',
+      spec: {
+        version: 2,
+        goal: 'Inspect table',
+        researchQuestion: '列出表头',
+        steps: [
+          { id: 's1', title: 'Step 1', instructions: 'Inspect', acceptance: 'Done', dependsOn: [] },
+          { id: 's2', title: 'Step 2', instructions: 'Summary', acceptance: 'Done', dependsOn: ['s1'] }
+        ]
+      },
+      now: '2026-12-13T10:00:00.000Z'
+    })
+    twoStepState.steps.s1!.status = 'done'
+    twoStepState.steps.s1!.report = {
+      status: 'done',
+      text: 'Found 42 differentially expressed genes (p <= 0.001, FDR < 0.01).',
+      missingInputs: []
+    }
+    const skipCheck = await verifySkipStepAllowedByMethodConstraints({
+      deps: {},
+      runId: twoStepState.id,
+      state: twoStepState,
+      stepId: 's2'
+    })
+    assert.equal(skipCheck.allowed, false)
+    assert.match(skipCheck.reason ?? '', /Runtime audit escalation required/)
+
+    // 6. Cross-session isolation in recordToolReceipt & reconcileWrapperTerminal
+    const isoStore = new ExecutionEvidenceStore()
+    const isoBridge = new PlanRunExecutionEvidenceBridge({
+      evidenceStore: isoStore,
+      store: {
+        list: () => [],
+        read: (sid, rid) =>
+          (sid === 'sess-A' && rid === 'run-A') || (sid === 'sess-B' && rid === 'run-B')
+            ? ({ id: rid, sessionId: sid } as never)
+            : null,
+        write: () => undefined,
+        writeExecutionEvidence: () => undefined,
+        readExecutionEvidence: () => []
+      },
+      getActiveRun: () => undefined,
+      logError: () => undefined
+    })
+    isoBridge.recordToolReceipt(
+      {
+        eventId: 'e-b1',
+        executionId: 'exec-B',
+        seq: 1,
+        kind: 'submit',
+        timestamp: '2026-12-13T10:00:00.000Z',
+        planRunId: 'run-B',
+        stepId: 's1',
+        wrapperRunId: 'wr-B',
+        status: 'submitted_only',
+        schemaValid: true
+      },
+      'sess-B'
+    )
+    const hijack = isoBridge.recordToolReceipt(
+      {
+        eventId: 'e-a1',
+        executionId: 'exec-B',
+        seq: 2,
+        kind: 'terminal',
+        timestamp: '2026-12-13T10:01:00.000Z',
+        planRunId: 'run-A',
+        stepId: 's1',
+        status: 'failed',
+        schemaValid: false
+      },
+      'sess-A'
+    )
+    assert.equal(hijack.applied, false)
+    assert.equal(isoStore.getExecution('exec-B')?.planRunId, 'run-B')
+    const crossReconcile = isoBridge.reconcileWrapperTerminal({
+      sessionId: 'sess-A',
+      planRunId: 'run-A',
+      executionId: 'exec-B',
+      wrapperRunId: 'wr-B',
+      state: 'completed'
+    })
+    assert.equal(crossReconcile.reconciled, false)
+    assert.equal(crossReconcile.record, undefined, 'must NEVER leak foreign session record')
+
+    // 7. File watermark rejects whitespace immutableVerifiedSha256 + empty expectedSha256
+    const tmpDir = mkdtempSync(join(tmpdir(), 'phi-wm-r2-'))
+    try {
+      const f = join(tmpDir, 'data.tsv')
+      writeFileSync(f, 'x\n1\n')
+      const wm = sampleFileWatermark(f)
+      const res = await verifyDeliverableDigest({
+        path: f,
+        baseline: wm,
+        immutableVerifiedSha256: '   ',
+        expectedSha256: ''
+      })
+      assert.equal(res.digestMatchesExpected, false)
+      assert.ok(res.bytesRead > 0)
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true })
+    }
+
+    // 8. Canonical diff ignores key order, duplicate scope entries, and provenance-only changes
+    const diffNone = diffPlanMethodIntents(
+      [
+        {
+          id: 'm1',
+          mode: 'required',
+          target: { kind: 'wrapper', id: 'fastqc', source: 'official_package' },
+          scope: { stepIds: ['s2', 's1', 's1'] },
+          source: 'user',
+          sourceRef: 'msg:1'
+        }
+      ],
+      [
+        {
+          sourceRef: 'rev:2',
+          source: 'approved_plan',
+          scope: { stepIds: ['s1', 's2'] },
+          target: { source: 'official_package', id: 'fastqc', kind: 'wrapper' },
+          mode: 'required',
+          id: 'm1'
+        }
+      ]
+    )
+    assert.equal(diffNone.added.length, 0)
+    assert.equal(diffNone.changed.length, 0)
+    assert.equal(diffNone.removed.length, 0)
+
+    // 9. Round 3 regressions: Chinese conjunctions, short-name ambiguity, multi-sentence question+action,
+    //    wrapper_wait sessionRunId preservation, and route without selection in planReviewContent
+    const zhConj = extractDirectMethodIntents({
+      prompt: '不要使用 fastqc，以及 multiqc',
+      sessionRunId: 'd-zh-conj',
+      knownCapabilities: caps
+    })
+    assert.equal(zhConj.intents.filter((i) => i.mode === 'forbidden').length, 2)
+
+    const shortCollide = extractDirectMethodIntents({
+      prompt: 'use fastqc on a.fq',
+      sessionRunId: 'd-collide',
+      knownCapabilities: [
+        { kind: 'wrapper', id: 'nf-core/modules/fastqc' },
+        { kind: 'wrapper', id: 'local/modules/fastqc' }
+      ]
+    })
+    assert.equal(shortCollide.intents.length, 0)
+    assert.ok(shortCollide.conflicts.length >= 1)
+
+    const multiSent = extractDirectMethodIntents({
+      prompt: 'Explain fastqc? Now run fastqc on sample.fq',
+      sessionRunId: 'd-multi',
+      knownCapabilities: caps
+    })
+    assert.equal(multiSent.intents.length, 1)
+    assert.equal(multiSent.intents[0]!.mode, 'required')
+
+    const { planReviewContent } = await import('../src/main/agent/plan/plan-review-content')
+    const noSelMd = planReviewContent({
+      version: 2,
+      goal: 'Optional selection test',
+      steps: [
+        {
+          id: 's1',
+          title: 'Step 1',
+          instructions: 'Run fastqc',
+          acceptance: 'Done',
+          dependsOn: [],
+          route: { capability: { kind: 'wrapper', id: 'fastqc' } }
+        }
+      ]
+    })
+    assert.equal(noSelMd.includes('undefined'), false)
+    assert.match(noSelMd, /route: wrapper:fastqc/)
+  })
 })

@@ -4,10 +4,15 @@
  */
 
 import type { PlanRunState } from '../../../shared/planRunTypes'
-import type {
-  ExecutionEvidenceRecord,
-  ExecutionEvidenceStore,
-  ToolExecutionReceipt
+import {
+  SubtaskRecoveryBudget,
+  planPartialRedo,
+  type ArtifactEvidenceRecord,
+  type ExecutionEvidenceRecord,
+  type ExecutionEvidenceStore,
+  type FailureCategory,
+  type PartialRedoNode,
+  type ToolExecutionReceipt
 } from '../engine/phi-extension/lib/execution-evidence'
 import type { PlanRunServiceStore } from './plan-run-service-contract'
 
@@ -18,10 +23,282 @@ export interface PlanRunEvidenceBridgeDeps {
   readonly logError: (error: unknown, metadata: { runId: string; source: string }) => void
 }
 
+function classifyStepRetryFailure(error: string): FailureCategory {
+  if (
+    /\b(?:user\s+denied|permission\s+denied|rejected\s+by\s+user|cancelled\s+by\s+user|approval\s+denied)\b|用户拒绝|已取消/i.test(
+      error
+    )
+  ) {
+    return 'user_denied_or_cancelled'
+  }
+  if (
+    /\b(?:scientific\s+incompatibility|runtime\s+audit\s+escalation|forbidden\s+method|eacces|eperm|unauthorized)\b/i.test(
+      error
+    )
+  ) {
+    return 'scientific_or_permission_block'
+  }
+  if (
+    /\b(?:post-step\s+verification|verification\s+failed|table_schema|file_exists|non_empty_file|json_valid|deliverable|artifact\s+failed|method\s+constraint)\b/i.test(
+      error
+    )
+  ) {
+    return 'verification_failed'
+  }
+  if (
+    /\b(?:invalid\s+param(?:eter)?|missing\s+required\s+param|unknown\s+option|unrecognized\s+argument|cli\s+error|bad\s+flag|schema\s+error)\b/i.test(
+      error
+    )
+  ) {
+    return 'param_error'
+  }
+  if (
+    /\b(?:modulenotfounderror|importerror|no\s+module\s+named|package\s+not\s+found|missing\s+dependency|command\s+not\s+found|environment\s+not\s+ready)\b/i.test(
+      error
+    )
+  ) {
+    return 'env_missing_dep'
+  }
+  if (
+    /\b(?:timeout|timed\s+out|econnreset|econnrefused|etimedout|epipe|429|502|503|504|rate\s*limit|temporarily\s+unavailable|network\s+error)\b/i.test(
+      error
+    )
+  ) {
+    return 'transient_service'
+  }
+  return 'unknown'
+}
+
 export class PlanRunExecutionEvidenceBridge {
   private readonly hydratedRuns = new Set<string>()
+  private readonly recoveryBudgets = new Map<string, SubtaskRecoveryBudget>()
+  private recoveryEventSeq = 0
 
   constructor(private readonly deps: PlanRunEvidenceBridgeDeps) {}
+
+  getRecoveryBudget(runId: string): SubtaskRecoveryBudget {
+    let tracker = this.recoveryBudgets.get(runId)
+    if (!tracker) {
+      tracker = new SubtaskRecoveryBudget()
+      this.recoveryBudgets.set(runId, tracker)
+    }
+    return tracker
+  }
+
+  /**
+   * Checks and consumes shared subtask recovery budget for agent-initiated retries (§4.4).
+   * User-initiated manual retries bypass the automatic recovery budget.
+   */
+  tryConsumeAgentRetryBudget(input: {
+    runId: string
+    stepId: string
+    category: FailureCategory
+    signature: string
+    conditionChanged: boolean
+    action: string
+    userDenied?: boolean
+    confirmedReplayable?: boolean
+    failureEventId?: string
+  }): { allowed: boolean; reason?: string } {
+    const tracker = this.getRecoveryBudget(input.runId)
+    this.recoveryEventSeq += 1
+    const failureCategory = input.userDenied ? 'user_denied_or_cancelled' : input.category
+    const decision = tracker.requestRecovery({
+      subtaskId: `${input.runId}:${input.stepId}`,
+      failureCategory,
+      conditionFingerprint: input.signature,
+      failureEventId:
+        input.failureEventId ?? `retry:${input.runId}:${input.stepId}:${this.recoveryEventSeq}`,
+      conditionChangedSinceLastAttempt: input.conditionChanged,
+      ...(input.confirmedReplayable ? { confirmedReplayable: true } : {})
+    })
+    return decision.allowed ? { allowed: true } : { allowed: false, reason: decision.reason }
+  }
+
+  /** Evaluates and consumes agent retry budget from live step state, returning a rollback handle if the subsequent transition throws. */
+  evaluateStepAgentRetry(
+    state: PlanRunState | undefined,
+    runId: string,
+    stepId: string,
+    guidance?: string
+  ): { allowed: boolean; reason?: string; rollback?: () => void } {
+    const stepState = state?.steps[stepId]
+    if (!state || state.status !== 'paused' || !stepState) {
+      return { allowed: true }
+    }
+    if (
+      state.approvedReplacement ||
+      state.stopRequested ||
+      state.pause?.reason === 'user' ||
+      (stepState.status !== 'failed' && stepState.status !== 'interrupted') ||
+      stepState.report?.status === 'blocked' ||
+      stepState.report?.status === 'not_found'
+    ) {
+      return { allowed: true }
+    }
+    const lastError = stepState.error ?? ''
+    const category = classifyStepRetryFailure(lastError)
+    let prevGuidance = stepState.previousAttempt?.guidance?.trim() ?? ''
+    if (!prevGuidance && stepState.failureHistory?.length) {
+      for (let i = stepState.failureHistory.length - 1; i >= 0; i -= 1) {
+        const g = stepState.failureHistory[i]?.guidance?.trim()
+        if (g) {
+          prevGuidance = g
+          break
+        }
+      }
+    }
+    const nextGuidance = guidance?.trim() ?? ''
+    const conditionChanged = nextGuidance.length > 0 && nextGuidance !== prevGuidance
+    const normalizedErr = lastError.trim().replace(/\s+/gu, ' ')
+    const signature = `${stepId}|${category}|${normalizedErr}|${nextGuidance}`
+    const failureEventId = `${runId}:${stepId}:attempt-${stepState.attempts}:${stepState.finishedAt ?? 'none'}`
+    const decision = this.tryConsumeAgentRetryBudget({
+      runId,
+      stepId,
+      category,
+      signature,
+      conditionChanged,
+      confirmedReplayable: category === 'transient_service',
+      action: nextGuidance || 'agent_retry',
+      failureEventId
+    })
+    if (!decision.allowed) return decision
+    return {
+      allowed: true,
+      rollback: () => {
+        this.getRecoveryBudget(runId).rollbackRecovery({
+          subtaskId: `${runId}:${stepId}`,
+          failureCategory: category,
+          conditionFingerprint: signature,
+          failureEventId
+        })
+      }
+    }
+  }
+
+  /** Computes minimal partial-redo step set when upstream inputs/artifacts drift (§3.2/§4.4). */
+  computePartialRedo(nodes: readonly PartialRedoNode[]): {
+    readonly redoStepIds: readonly string[]
+    readonly reusedStepIds: readonly string[]
+  } {
+    return planPartialRedo(nodes)
+  }
+
+  /**
+   * Reconciles a terminal async Wrapper job state directly into `ExecutionEvidence` (§3.2/§3.4)
+   * so disconnect/reconnect never requires resubmission or relies solely on `wrapper_wait`.
+   */
+  reconcileWrapperTerminal(input: {
+    sessionId: string
+    planRunId: string
+    wrapperRunId: string
+    executionId?: string
+    state: 'completed' | 'succeeded' | 'failed' | 'cancelled' | 'lost'
+    producedArtifacts?: readonly ArtifactEvidenceRecord[]
+    error?: string
+    timestamp?: string
+  }): { reconciled: boolean; record?: ExecutionEvidenceRecord } {
+    if (!this.ownsPlanRun(input.sessionId, input.planRunId)) {
+      return { reconciled: false }
+    }
+    this.hydrateRun(input.sessionId, input.planRunId)
+    const existing = input.executionId
+      ? this.deps.evidenceStore.getExecution(input.executionId)
+      : this.findByWrapperRunId(input.sessionId, input.planRunId, input.wrapperRunId)
+    if (!existing || existing.planRunId !== input.planRunId) {
+      return { reconciled: false }
+    }
+    if (existing.wrapperRunId && existing.wrapperRunId !== input.wrapperRunId) {
+      return { reconciled: false }
+    }
+    if (existing.terminalReceived) {
+      return { reconciled: false, record: existing }
+    }
+    const status =
+      input.state === 'completed' || input.state === 'succeeded'
+        ? 'succeeded'
+        : input.state === 'cancelled'
+          ? 'cancelled'
+          : 'failed'
+    const normalizedArtifacts = input.producedArtifacts?.map((art) =>
+      !art.producedByExecutionId || art.producedByExecutionId === input.wrapperRunId
+        ? { ...art, producedByExecutionId: existing.executionId }
+        : art
+    )
+    const receipt: ToolExecutionReceipt = {
+      eventId: `wrapper-terminal:${existing.executionId}:${input.wrapperRunId}:${status}`,
+      executionId: existing.executionId,
+      seq: existing.lastSeq + 1,
+      kind: 'terminal',
+      timestamp: input.timestamp ?? new Date().toISOString(),
+      planRunId: existing.planRunId,
+      ...(existing.stepId ? { stepId: existing.stepId } : {}),
+      ...(existing.agentRunId ? { agentRunId: existing.agentRunId } : {}),
+      wrapperRunId: input.wrapperRunId,
+      ...(existing.capability ? { capability: existing.capability } : {}),
+      status,
+      schemaValid: status === 'succeeded',
+      ...(status === 'failed' && input.error
+        ? { failureCategory: classifyStepRetryFailure(input.error) }
+        : {}),
+      ...(normalizedArtifacts?.length ? { artifacts: normalizedArtifacts } : {})
+    }
+    const ingested = this.recordToolReceipt(receipt, input.sessionId)
+    return { reconciled: ingested.applied, record: ingested.record }
+  }
+
+  /** Reconciles all pending wrapper executions in a run against a live status reader on reconnect. */
+  async reconcilePendingWrappers(
+    sessionId: string,
+    planRunId: string,
+    queryStatus: (wrapperRunId: string) => Promise<
+      | {
+          state:
+            | 'running'
+            | 'queued'
+            | 'pending'
+            | 'completed'
+            | 'succeeded'
+            | 'failed'
+            | 'cancelled'
+            | 'lost'
+          producedArtifacts?: readonly ArtifactEvidenceRecord[]
+          error?: string
+        }
+      | undefined
+    >
+  ): Promise<number> {
+    if (!this.ownsPlanRun(sessionId, planRunId)) return 0
+    this.hydrateRun(sessionId, planRunId)
+    const pending = this.deps.evidenceStore
+      .listExecutions()
+      .filter(
+        (rec) =>
+          rec.planRunId === planRunId &&
+          !rec.terminalReceived &&
+          typeof rec.wrapperRunId === 'string' &&
+          rec.wrapperRunId.length > 0
+      )
+    let reconciledCount = 0
+    for (const rec of pending) {
+      const live = await queryStatus(rec.wrapperRunId!).catch(() => undefined)
+      if (!live || live.state === 'running' || live.state === 'queued' || live.state === 'pending') {
+        continue
+      }
+      const res = this.reconcileWrapperTerminal({
+        sessionId,
+        planRunId,
+        wrapperRunId: rec.wrapperRunId!,
+        executionId: rec.executionId,
+        state: live.state,
+        ...(live.producedArtifacts ? { producedArtifacts: live.producedArtifacts } : {}),
+        ...(live.error ? { error: live.error } : {})
+      })
+      if (res.reconciled) reconciledCount += 1
+    }
+    return reconciledCount
+  }
 
   private ownsPlanRun(sessionId: string, planRunId: string): boolean {
     const activeOwner = this.deps.getActiveRun(planRunId)?.sessionId
@@ -46,24 +323,24 @@ export class PlanRunExecutionEvidenceBridge {
   ): { applied: boolean; record: ExecutionEvidenceRecord } {
     const planRunId = receipt.planRunId
     let resolvedSessionId = sessionId
+    const rejectedRecord = (): { applied: false; record: ExecutionEvidenceRecord } => ({
+      applied: false,
+      record: {
+        executionId: receipt.executionId,
+        ...(planRunId ? { planRunId } : {}),
+        status: 'unknown',
+        submitted: false,
+        terminalReceived: false,
+        lastSeq: 0,
+        actualInputs: [],
+        artifacts: [],
+        resultRefs: [],
+        processedEventIds: []
+      }
+    })
     if (planRunId) {
       if (sessionId && !this.ownsPlanRun(sessionId, planRunId)) {
-        const existing = this.deps.evidenceStore.getExecution(receipt.executionId)
-        return {
-          applied: false,
-          record: existing ?? {
-            executionId: receipt.executionId,
-            planRunId,
-            status: 'unknown',
-            submitted: false,
-            terminalReceived: false,
-            lastSeq: 0,
-            actualInputs: [],
-            artifacts: [],
-            resultRefs: [],
-            processedEventIds: []
-          }
-        }
+        return rejectedRecord()
       }
       if (!resolvedSessionId) {
         resolvedSessionId = this.deps.getActiveRun(planRunId)?.sessionId
@@ -71,6 +348,10 @@ export class PlanRunExecutionEvidenceBridge {
       if (resolvedSessionId) {
         this.hydrateRun(resolvedSessionId, planRunId)
       }
+    }
+    const existingRecord = this.deps.evidenceStore.getExecution(receipt.executionId)
+    if (existingRecord?.planRunId && existingRecord.planRunId !== planRunId) {
+      return rejectedRecord()
     }
     const result = this.deps.evidenceStore.ingestReceipt(receipt)
     if (

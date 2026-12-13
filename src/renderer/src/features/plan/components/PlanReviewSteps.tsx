@@ -12,6 +12,7 @@ import {
   type PlanStepVerificationCheck
 } from '../../../../../shared/planRunTypes'
 import { planCopy } from '../lib/planCopy'
+import { computeMethodIntentDiffForUi } from '../lib/planMethodIntentDiff'
 import { legacyPlanStepCapabilities } from '../lib/planReview'
 import { useUiLanguage } from '../../../lib/i18n'
 import { PlanStepAgentBadge } from './PlanStepAgentBadge'
@@ -411,9 +412,82 @@ function PlanHypothesesSection({
   )
 }
 
-export type PlanReviewStepsProps = { plan: PlanSpec }
+function formatDiffIntentSummary(
+  intent: PlanMethodIntent,
+  stepNumbers: ReadonlyMap<string, number>
+): string {
+  const targetLabel = formatCapabilityOrMethodTarget(intent.target)
+  const scopeParts: string[] = []
+  if (intent.scope?.stepIds?.length) {
+    const labels = intent.scope.stepIds.map((id) =>
+      stepNumbers.has(id) ? `#${stepNumbers.get(id)}` : id
+    )
+    scopeParts.push(planCopy.methodConstraintScopeSteps(labels.join(', ')))
+  }
+  if (intent.scope?.inputPaths?.length) {
+    scopeParts.push(planCopy.methodConstraintScopeInputs(intent.scope.inputPaths.join(', ')))
+  }
+  if (intent.scope?.deliverables?.length) {
+    scopeParts.push(
+      planCopy.methodConstraintScopeDeliverables(intent.scope.deliverables.join(', '))
+    )
+  }
+  const base = `${planCopy.methodConstraintMode(intent.mode)} ${targetLabel}`
+  return scopeParts.length > 0 ? `${base} (${scopeParts.join('; ')})` : base
+}
 
-export function PlanReviewSteps({ plan }: PlanReviewStepsProps): React.JSX.Element {
+function PlanMethodIntentDiffSection({
+  previous,
+  next,
+  stepNumbers
+}: {
+  previous: readonly PlanMethodIntent[]
+  next: readonly PlanMethodIntent[]
+  stepNumbers: ReadonlyMap<string, number>
+}): React.JSX.Element | null {
+  const entries = computeMethodIntentDiffForUi(previous, next)
+  if (entries.length === 0) return null
+  return (
+    <Box data-phi-plan-method-intent-diff sx={{ mb: 1.25, minWidth: 0, overflowWrap: 'anywhere' }}>
+      <Typography variant="caption" sx={{ fontWeight: 700, display: 'block', mb: 0.25 }}>
+        {planCopy.methodConstraintChanges}
+      </Typography>
+      <Box component="ul" sx={{ m: 0, pl: 2, typography: 'body2', minWidth: 0 }}>
+        {entries.map((entry) => {
+          const label =
+            entry.kind === 'added'
+              ? planCopy.methodConstraintDiffAdded
+              : entry.kind === 'changed'
+                ? planCopy.methodConstraintDiffChanged
+                : planCopy.methodConstraintDiffRemoved
+          const text =
+            entry.kind === 'changed' && entry.previous && entry.next
+              ? `${entry.id}: ${formatDiffIntentSummary(entry.previous, stepNumbers)} → ${formatDiffIntentSummary(entry.next, stepNumbers)}`
+              : `${entry.id}: ${formatDiffIntentSummary((entry.next ?? entry.previous)!, stepNumbers)}`
+          return (
+            <Box
+              component="li"
+              key={`${entry.kind}:${entry.id}`}
+              sx={{ minWidth: 0, overflowWrap: 'anywhere' }}
+            >
+              <strong>[{label}]</strong> {text}
+            </Box>
+          )
+        })}
+      </Box>
+    </Box>
+  )
+}
+
+export type PlanReviewStepsProps = {
+  plan: PlanSpec
+  previousMethodIntents?: readonly PlanMethodIntent[]
+}
+
+export function PlanReviewSteps({
+  plan,
+  previousMethodIntents
+}: PlanReviewStepsProps): React.JSX.Element {
   useUiLanguage()
   const stepNumbers = new Map(plan.steps.map((step, index) => [step.id, index + 1]))
   return (
@@ -433,6 +507,13 @@ export function PlanReviewSteps({ plan }: PlanReviewStepsProps): React.JSX.Eleme
       {plan.hypotheses?.length ? <PlanHypothesesSection hypotheses={plan.hypotheses} /> : null}
       {plan.methodIntents?.length ? (
         <PlanMethodIntentsSection intents={plan.methodIntents} stepNumbers={stepNumbers} />
+      ) : null}
+      {previousMethodIntents ? (
+        <PlanMethodIntentDiffSection
+          previous={previousMethodIntents}
+          next={plan.methodIntents ?? []}
+          stepNumbers={stepNumbers}
+        />
       ) : null}
       {plan.deliverables?.length ? (
         <Box sx={{ mb: 1, minWidth: 0 }}>

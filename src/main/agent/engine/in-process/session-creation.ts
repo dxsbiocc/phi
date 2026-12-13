@@ -18,7 +18,9 @@ import {
   deriveSandboxOverrideFromApproval,
   installAtomicWriteToolWrapper,
   installProcessOwnershipToolWrapper,
+  ExecutionEvidenceStore,
   PersistentProcessEnvGuard,
+  extractDirectMethodIntents,
   type RuntimeEnvironmentIdentity,
   resolveEffectiveMainWorkMode,
   resolveMainPromptActiveTools,
@@ -89,6 +91,10 @@ import {
 import { serializeSessionState } from './tool-support'
 import { installAutoWorkModeBatchGuard } from './auto-work-mode-guard'
 import { createResearchReadExtension } from './research-read-extension'
+import {
+  buildMainDiscoveryContext,
+  collectKnownDirectCapabilities
+} from './session-discovery-helpers'
 import { createLiveResourcePromptExtension, liveResourceBlock } from './live-resource-prompt'
 import { createCapabilityActivationController } from './capability-activation'
 import {
@@ -425,6 +431,12 @@ async function createSessionBody(input: {
       return connectMcpServersOnDemand(entry, serverNames, signal)
     }
   })
+  const directEvidenceStore = new ExecutionEvidenceStore()
+  const resolveScriptToolSkillRef: { current?: (toolName: string) => string | undefined } = {}
+  const directContextRef: {
+    sessionRunId: string
+    intents: readonly import('../../../../shared/planRunTypes').PlanMethodIntent[]
+  } = { sessionRunId: 'direct_0', intents: [] }
   const extensionFactories = noTools
     ? [createCursorStreamRecoveryExtension(() => parentRef.current?.session.agent)]
     : [
@@ -434,14 +446,55 @@ async function createSessionBody(input: {
           includeSkills: true,
           listMcpSummaries: () => capabilityController.listMcpSummaries(),
           listUnavailableMcpServers: () => capabilityController.listUnavailableMcpServers(),
-          getRevision: () => capabilityController.getRevision()
+          getRevision: () => capabilityController.getRevision(),
+          dynamicDiscovery: {
+            mode: record.dynamicDiscoveryMode === 'inject' ? 'inject' : 'shadow',
+            getContext: (prompt) =>
+              buildMainDiscoveryContext({
+                record,
+                cwd,
+                prompt,
+                workMode,
+                isPlanReview: parentRef.current?.session.getPlanModeState()?.enabled === true,
+                hasActivePlanExecution: Boolean(sessions.get(sessionId)?.planStepsProposal),
+                snapshot: resourceSnapshot,
+                permissionVersion: capabilityController.getRevision(),
+                environmentBinding,
+                customToolNames: customToolsRef.current.map((tool) => tool.name),
+                sessionToolNames:
+                  parentRef.current?.session.getEnabledToolNames?.() ??
+                  parentRef.current?.session.getActiveToolNames?.() ??
+                  []
+              })
+          }
         }),
         ...createMainSessionExtensions(extensionConfig, extensionHost, {
           executionHarness: {
             writeLeases: agentRuns.writeLeases,
             isPlanModeActive: () => parentRef.current?.session.getPlanModeState()?.enabled === true,
             hasPendingAsyncWork: () => parentRef.current?.session.hasPendingAsyncWork() === true,
-            getTodoPhases: () => parentRef.current?.session.getTodoPhases()
+            getTodoPhases: () => parentRef.current?.session.getTodoPhases(),
+            evidenceStore: directEvidenceStore,
+            extractDirectIntents: (prompt, sessionRunId) =>
+              extractDirectMethodIntents({
+                prompt,
+                sessionRunId,
+                knownCapabilities: collectKnownDirectCapabilities({
+                  snapshot: resourceSnapshot,
+                  mcpSummaries: capabilityController.listMcpSummaries(),
+                  skillNames: sessionResourceLoader.current
+                    ?.getSkills()
+                    .skills.map((skill) => skill.name)
+                })
+              }),
+            onDirectContextChanged: (ctx) => {
+              directContextRef.sessionRunId = ctx.sessionRunId
+              directContextRef.intents = ctx.intents
+            },
+            onVerificationSummary: (summary) => {
+              sessionManager.appendCustomEntry('phi_direct_method_verification', summary)
+            },
+            resolveScriptToolSkill: (toolName) => resolveScriptToolSkillRef.current?.(toolName)
           },
           todoCompat: {
             getTodoPhases: () => parentRef.current?.session.getTodoPhases(),
@@ -477,6 +530,25 @@ async function createSessionBody(input: {
     agentRuns,
     phiAgents,
     capabilityController,
+    directRunContext: () => ({
+      sessionRunId: directContextRef.sessionRunId,
+      intents: directContextRef.intents,
+      onReceipt: (receipt) => {
+        directEvidenceStore.ingestReceipt(receipt)
+      },
+      findExecutionByWrapperRunId: (wrapperRunId) =>
+        directEvidenceStore.listExecutions().find((rec) => rec.wrapperRunId === wrapperRunId)
+    }),
+    ...(dependencies.kernelServices?.plans?.getStepForbiddenIntents
+      ? {
+          getStepForbiddenIntents: (planRunId, stepId) =>
+            dependencies.kernelServices!.plans!.getStepForbiddenIntents!(
+              sessionId,
+              planRunId,
+              stepId
+            )
+        }
+      : {}),
     ...(dependencies.kernelServices?.plans?.recordToolReceipt
       ? {
           onPlanStepToolReceipt: (receipt) => {
@@ -523,6 +595,7 @@ async function createSessionBody(input: {
     }
   })
   sessionResourceLoader.current = registry.resources
+  resolveScriptToolSkillRef.current = registry.resolveScriptToolSkill
   const {
     resources,
     customTools,

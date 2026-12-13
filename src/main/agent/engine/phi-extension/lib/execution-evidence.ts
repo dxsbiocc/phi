@@ -719,6 +719,25 @@ export class SubtaskRecoveryBudget {
     }
   }
 
+  rollbackRecovery(req: {
+    readonly subtaskId: string
+    readonly failureCategory: FailureCategory
+    readonly conditionFingerprint: string
+    readonly failureEventId: string
+  }): void {
+    const state = this.bySubtask.get(req.subtaskId)
+    if (!state) return
+    if (state.seenFailureEvents.delete(req.failureEventId)) {
+      if (req.failureCategory !== 'retrieval_empty') {
+        state.totalUsed = Math.max(0, state.totalUsed - 1)
+      }
+      const prevCat = state.usedByCategory.get(req.failureCategory) ?? 0
+      if (prevCat <= 1) state.usedByCategory.delete(req.failureCategory)
+      else state.usedByCategory.set(req.failureCategory, prevCat - 1)
+      state.seenFingerprints.delete(req.conditionFingerprint)
+    }
+  }
+
   getUsedCount(subtaskId?: string): number {
     if (subtaskId !== undefined) {
       return this.bySubtask.get(subtaskId)?.totalUsed ?? 0
