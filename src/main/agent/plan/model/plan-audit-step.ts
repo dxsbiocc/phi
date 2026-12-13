@@ -17,9 +17,18 @@ const SCIENTIFIC_AUDIT_STEP_ACCEPTANCE =
 
 export type PlanAuditRiskTier = 'skip' | 'final' | 'checkpoint'
 
+export type ResearchActionCategory =
+  | 'metadata_inventory'
+  | 'engineering_operation'
+  | 'descriptive_computation'
+  | 'statistical_inference'
+  | 'scientific_interpretation'
+  | 'claim_verification'
+
 export interface PlanAuditRiskAssessment {
   tier: PlanAuditRiskTier
   highRisk: boolean
+  category: ResearchActionCategory
   reasons: string[]
   targetStepIds: string[]
 }
@@ -29,16 +38,16 @@ export function isScientificAuditStep(step: Pick<PlanStep, 'agent'>): boolean {
 }
 
 const INVENTORY_NOUN =
-  '(?:files?|folders?|directories|columns?|rows?|headers?|cohorts?|sheets?|fields?|samples?|datasets?|identifiers?|ids?)'
+  '(?:files?|folders?|directories|columns?|rows?|headers?|cohorts?|sheets?|fields?|samples?|datasets?|identifiers?|ids?|column names?)'
 const INVENTORY_LIST = `${INVENTORY_NOUN}(?:\\s*(?:,|and|or|/)\\s*${INVENTORY_NOUN})*`
-const INVENTORY_LOCATION = '(?:(?:\\s+in|\\s+under|\\s+at|\\s+of)\\s+([^?]+))?'
+const INVENTORY_LOCATION = '(?:(?:\\s+in|\\s+under|\\s+at|\\s+of|\\s+from)\\s+([^?]+))?'
 const ROUTINE_INVENTORY_PATTERNS = [
   new RegExp(
     `^(?:what|which)\\s+${INVENTORY_LIST}\\s+(?:exist|are (?:present|available|listed|included))${INVENTORY_LOCATION}$`,
     'i'
   ),
   new RegExp(
-    `^(?:list|inventory|enumerate)\\s+(?:(?:existing|available|all)\\s+)?${INVENTORY_LIST}${INVENTORY_LOCATION}$`,
+    `^(?:list|inventory|enumerate|show|inspect|print)\\s+(?:(?:existing|available|all|the)\\s+)?${INVENTORY_LIST}${INVENTORY_LOCATION}$`,
     'i'
   ),
   new RegExp(
@@ -51,25 +60,134 @@ const ROUTINE_INVENTORY_PATTERNS = [
   )
 ]
 
+const FILE_PATH_TOKEN_RE =
+  /`[^`]+`|["'“”][^"'“”]+["'“”]|(?:[\w.\-\u4e00-\u9fff]+\/)*[\w.\-\u4e00-\u9fff]+\.(?:tsv|csv|txt|json|jsonl|yaml|yml|parquet|h5ad|rds|rdata|bam|sam|vcf|bed|gtf|gff|fastq|fq|xlsx|xls|md|py|r|sh|ipynb)(?:\.gz)?/giu
+
+const INFERENCE_OR_CLAIM_PREDICATE_EN_RE =
+  /\b(?:compare|comparison|estimate|calculate|compute|test|verify|validate|reliable|reliability|significant|significance|predict|effect|association|correlation|distribution|statistic|statistical|differential|model|regression|p-?value|fdr|anova|wilcoxon|t-?test|enrich(?:ment)?|conclude|conclusion|interpret|hypothesis)\b/i
+
+const INFERENCE_OR_CLAIM_PREDICATE_ZH_RE =
+  /(?:比较|对比|检验|显著性|差异分析|差异表达|相关性|回归|拟合|模型|推断|效应量|假设检验|验证.{0,8}(?:结论|统计|可靠)|结论是否可靠|科学结论|解释.{0,6}(?:结果|机制|差异))/u
+
+const ENGINEERING_OPERATION_RE =
+  /^(?:(?:convert|reformat|rename|refactor|format|validate schema|check integrity)\b|(?:格式转换|转换.{0,12}格式|代码重构|修改代码|检查.{0,8}完整性|校验.{0,8}格式))/iu
+
+const CLAIM_VERIFICATION_RE =
+  /(?:\b(?:verify|validate|audit|check whether)\b.{0,40}\b(?:conclusion|finding|result|statistic|p-?value|significant|reliable|claim)\b|(?:核对|复核|验证|检查).{0,16}(?:统计结论|既有结论|结论是否可靠|显著性结论|推断结果))/iu
+
+/**
+ * Replaces filenames, paths, and quoted/backticked literals with inert tokens
+ * so inference keywords inside filenames (e.g. `differential_results.tsv` or
+ * `组间比较.tsv`) do not masquerade as statistical action predicates (§4.5).
+ */
+function stripPathAndQuotedLiterals(text: string): string {
+  return text.replace(FILE_PATH_TOKEN_RE, ' __FILE__ ')
+}
+
+function isChineseInventoryQuestion(raw: string): boolean {
+  const value = raw.trim().replace(/[?？.。]+$/u, '')
+  const normalized = stripPathAndQuotedLiterals(value).replace(/\s+/gu, ' ').trim()
+  // Reject explicit claim/conclusion verification or inference actions
+  if (CLAIM_VERIFICATION_RE.test(normalized)) return false
+  // Allow optional file/path target before 的: e.g. "列出 counts.tsv 的表头", "列出 组间比较.tsv 的显著性列名"
+  const zhListAction =
+    /^(?:列出|查看|读取|检查|获取|显示)\s*(?:(?:现有|已有|所有|全部)\s*)?(?:(?:__FILE__|[^\s，,;；]+)\s*的\s*)?(?:(?:现有|已有|所有|全部|显著性|差异|统计|样本)?(?:文件|文件夹|目录|表头|列名|字段名|字段|样本编号|样本名称|维度|形状|行数|列数|行列数)(?:列表|清单)?)$/u
+  const zhCountQuery =
+    /^(?:(?:__FILE__|矩阵|数据表|表格|数据集)\s*(?:(?:有|共有|包含)多少(?:行和列|行列|行|列|个样本|个字段)|的(?:维度|形状|行数|列数|表头|列名)(?:是什么|是多少)?))$/u
+  return zhListAction.test(normalized) || zhCountQuery.test(normalized)
+}
+
 /** A narrow inventory exception, never a general classifier of scientific claims.
  * A user-confirmed scientific question that is not plainly inventory is treated
  * conservatively. Strong structured evidence signals always override this exception.
  */
 function isRoutineInventoryQuestion(question: string): boolean {
-  const value = question.trim().replace(/[?？.。]$/, '')
+  const value = question.trim().replace(/[?？.。]+$/u, '')
+  const sanitized = stripPathAndQuotedLiterals(value).replace(/\s+/gu, ' ').trim()
+  if (CLAIM_VERIFICATION_RE.test(sanitized)) return false
   for (const pattern of ROUTINE_INVENTORY_PATTERNS) {
-    const match = pattern.exec(value)
+    const match = pattern.exec(sanitized)
     if (match) {
-      // A compound question must not be treated as an inventory-only request.
       const location = match[1] ?? ''
-      return !/[,;]|\b(?:and|or|then|compare|estimate|calculate|test|verify|validate|significant|predict|effect|association|correlation|distribution|statistic|differential|model)\b/i.test(
-        location
-      )
+      return !/[,;]|\b(?:and|or|then)\b/i.test(location) &&
+        !INFERENCE_OR_CLAIM_PREDICATE_EN_RE.test(location)
     }
   }
-  return /^(?:(?:列出|查看|读取|检查)(?:现有|已有|所有)?(?:文件|文件夹|目录|表头|列名|字段名|样本编号|样本名称)(?:列表|清单)?|(?:矩阵|数据表|表格|数据集)(?:(?:有|共有|包含)多少(?:行和列|行列|行|列)|的(?:维度|形状|行数|列数)(?:是什么|是多少)?))$/.test(
-    value
-  )
+  return isChineseInventoryQuestion(value)
+}
+
+export function classifyResearchAction(question: string | undefined): ResearchActionCategory {
+  if (!question || !question.trim()) return 'engineering_operation'
+  const trimmed = question.trim()
+  if (isRoutineInventoryQuestion(trimmed)) return 'metadata_inventory'
+  const sanitized = stripPathAndQuotedLiterals(trimmed)
+  if (CLAIM_VERIFICATION_RE.test(sanitized)) return 'claim_verification'
+  if (
+    INFERENCE_OR_CLAIM_PREDICATE_EN_RE.test(sanitized) ||
+    INFERENCE_OR_CLAIM_PREDICATE_ZH_RE.test(sanitized)
+  ) {
+    return 'statistical_inference'
+  }
+  if (ENGINEERING_OPERATION_RE.test(sanitized)) return 'engineering_operation'
+  return 'scientific_interpretation'
+}
+
+export interface RuntimeAuditEscalationInput {
+  readonly initialRisk: PlanAuditRiskAssessment
+  readonly hasApprovedFinalAudit: boolean
+  readonly runtimeClaimsText?: readonly string[]
+  readonly addedHighRiskInference?: boolean
+  readonly missingSourceProvenance?: boolean
+}
+
+export interface RuntimeAuditEscalationDecision {
+  readonly requiresAudit: boolean
+  readonly escalated: boolean
+  readonly preserveApprovedAudit: boolean
+  readonly canMarkL4: boolean
+  readonly reasons: readonly string[]
+}
+
+/**
+ * End-of-run re-evaluation (§4.5): upgrades to independent audit when execution
+ * introduces new high-risk scientific claims/inferences, never silently cancels
+ * an already-approved audit, and prevents L4 when upstream provenance is missing.
+ */
+export function assessRuntimeAuditEscalation(
+  input: RuntimeAuditEscalationInput
+): RuntimeAuditEscalationDecision {
+  const reasons: string[] = []
+  let runtimeHighRisk = input.addedHighRiskInference === true
+  if (runtimeHighRisk) {
+    reasons.push('execution introduced new high-risk scientific inference')
+  }
+  for (const claim of input.runtimeClaimsText ?? []) {
+    const category = classifyResearchAction(claim)
+    if (
+      category === 'statistical_inference' ||
+      category === 'scientific_interpretation' ||
+      category === 'claim_verification'
+    ) {
+      runtimeHighRisk = true
+      reasons.push(`runtime claim classified as ${category}`)
+      break
+    }
+  }
+
+  const preserveApprovedAudit = input.hasApprovedFinalAudit
+  const requiresAudit = input.initialRisk.highRisk || runtimeHighRisk || preserveApprovedAudit
+  const escalated = !input.initialRisk.highRisk && runtimeHighRisk
+  const canMarkL4 = !input.missingSourceProvenance && (!requiresAudit || input.hasApprovedFinalAudit)
+  if (input.missingSourceProvenance) {
+    reasons.push('missing upstream artifact provenance prevents L4 certification')
+  }
+  return {
+    requiresAudit,
+    escalated,
+    preserveApprovedAudit,
+    canMarkL4,
+    reasons
+  }
 }
 
 function collectHighRiskReasons(spec: PlanSpec, steps: readonly PlanStep[]): string[] {
@@ -107,8 +225,18 @@ export function assessPlanAuditRisk(spec: PlanSpec): PlanAuditRiskAssessment {
   const steps = spec.steps.filter((step) => !isScientificAuditStep(step))
   const targetStepIds = steps.map((step) => step.id)
   const reasons = collectHighRiskReasons(spec, steps)
+  const category = classifyResearchAction(spec.researchQuestion)
   if (reasons.length > 0) {
-    return { tier: 'final', highRisk: true, reasons, targetStepIds }
+    return {
+      tier: 'final',
+      highRisk: true,
+      category:
+        category === 'metadata_inventory' || category === 'engineering_operation'
+          ? 'scientific_interpretation'
+          : category,
+      reasons,
+      targetStepIds
+    }
   }
   const known = new Set(targetStepIds)
   const requestedCheckpoint = [
@@ -118,6 +246,7 @@ export function assessPlanAuditRisk(spec: PlanSpec): PlanAuditRiskAssessment {
     return {
       tier: 'checkpoint',
       highRisk: false,
+      category,
       reasons: ['explicit optional audit checkpoint'],
       targetStepIds: requestedCheckpoint
     }
@@ -126,6 +255,7 @@ export function assessPlanAuditRisk(spec: PlanSpec): PlanAuditRiskAssessment {
     return {
       tier: 'final',
       highRisk: false,
+      category,
       reasons: ['explicit independent audit requested'],
       targetStepIds
     }
@@ -133,6 +263,7 @@ export function assessPlanAuditRisk(spec: PlanSpec): PlanAuditRiskAssessment {
   return {
     tier: 'skip',
     highRisk: false,
+    category,
     reasons: [
       spec.researchQuestion
         ? 'routine metadata inventory without scientific evidence claims'
