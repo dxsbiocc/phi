@@ -164,8 +164,16 @@ export const kernelHelloResultSchema = z
   })
   .strict()
 
+const executionLocalitySchema = z.enum([
+  'worker_local',
+  'desktop_host_bound',
+  'desktop_remote_safe',
+  'remote_worker_supported'
+])
+
 export const capabilityCatalogSnapshotSchema = z
   .object({
+    generation: z.string().min(1).max(4096).optional(),
     installedWrappers: z
       .array(
         z
@@ -174,7 +182,13 @@ export const capabilityCatalogSnapshotSchema = z
             title: z.string().min(1).max(256),
             summary: z.string().max(1024),
             packageId: z.string().min(1).max(256).optional(),
-            tags: z.array(z.string().min(1).max(256)).max(32).optional()
+            tags: z.array(z.string().min(1).max(256)).max(32).optional(),
+            version: z.string().min(1).max(64).optional(),
+            source: z.string().min(1).max(64).optional(),
+            platforms: z.array(z.string().min(1).max(32)).max(16).optional(),
+            executionLocality: executionLocalitySchema.optional(),
+            inputs: z.array(z.string().min(1).max(256)).max(64).optional(),
+            outputs: z.array(z.string().min(1).max(256)).max(64).optional()
           })
           .strict()
       )
@@ -187,7 +201,13 @@ export const capabilityCatalogSnapshotSchema = z
             id: z.string().min(1).max(256),
             title: z.string().min(1).max(256),
             summary: z.string().max(1024),
-            category: z.string().min(1).max(128).optional()
+            category: z.string().min(1).max(128).optional(),
+            version: z.string().min(1).max(64).optional(),
+            source: z.string().min(1).max(64).optional(),
+            platforms: z.array(z.string().min(1).max(32)).max(16).optional(),
+            executionLocality: executionLocalitySchema.optional(),
+            inputs: z.array(z.string().min(1).max(256)).max(64).optional(),
+            outputs: z.array(z.string().min(1).max(256)).max(64).optional()
           })
           .strict()
       )

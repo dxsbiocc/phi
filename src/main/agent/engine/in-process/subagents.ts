@@ -630,178 +630,182 @@ export async function createPhiAgentSession(
         })
       : undefined
   const subagentShimLease = subagentShimController?.acquireLease()
-  installProcessOwnershipToolWrapper(
-    result.session,
-    { sessionId, ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {}) },
-    {
-      environmentBinding: extensionHost,
-      ...(subagentShimController
-        ? {
-            managedShimDir: () => subagentShimController.sync().shimDir,
-            allowHostBypass: false
-          }
-        : {}),
-      osSandbox,
-      isOsSandboxEnabled,
-      consumeSandboxOverride: (toolCallId) => pendingSandboxOverrides.consume(toolCallId),
-      ...(auditScratchDir && !liveBinding
-        ? { extraEnv: buildAuditScratchEnv(auditScratchDir) }
-        : {})
-    }
-  )
-  installAtomicWriteToolWrapper(result.session, {
-    cwd: sessionCwd,
-    sessionId,
-    ...(deps.agentRunId ? { runId: deps.agentRunId } : {})
-  })
-
-  injectNativeToolAbortSignal(
-    result.session,
-    deps.signal,
-    attachedScriptTools.map((tool) => tool.name)
-  )
-  let auditWriteEditBlockedCount = 0
-  // The installer disposes the session and rethrows when the guards cannot be installed.
   try {
-    const registeredToolNames = canExecuteArbitraryTools
-      ? undefined
-      : new Set(result.session.getEnabledToolNames())
-    await installSpecialistToolCallExtensions(
+    installProcessOwnershipToolWrapper(
       result.session,
-      toolCallFactories,
-      sessionCwd,
-      canExecuteArbitraryTools
-        ? []
-        : [
-            ...(auditScratchDir
-              ? [
-                  createAuditScratchGuardExtension({
-                    scratchDir: auditScratchDir,
-                    cwd: sessionCwd,
-                    injectBashEnv: false,
-                    agentRunId: deps.agentRunId,
-                    onBlocked: (count) => {
-                      auditWriteEditBlockedCount = count
-                    }
-                  })
-                ]
-              : []),
-            createPlanStepCapabilityGuardExtension(
-              new Set(declaredTools.filter((name) => registeredToolNames?.has(name))),
-              (block) => {
-                if (deps.planStep === true) lastPlanCapabilityBlock = block
-              }
-            )
-          ]
+      { sessionId, ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {}) },
+      {
+        environmentBinding: extensionHost,
+        ...(subagentShimController
+          ? {
+              managedShimDir: () => subagentShimController.sync().shimDir,
+              allowHostBypass: false
+            }
+          : {}),
+        osSandbox,
+        isOsSandboxEnabled,
+        consumeSandboxOverride: (toolCallId) => pendingSandboxOverrides.consume(toolCallId),
+        ...(auditScratchDir && !liveBinding
+          ? { extraEnv: buildAuditScratchEnv(auditScratchDir) }
+          : {})
+      }
     )
+    installAtomicWriteToolWrapper(result.session, {
+      cwd: sessionCwd,
+      sessionId,
+      ...(deps.agentRunId ? { runId: deps.agentRunId } : {})
+    })
+
+    injectNativeToolAbortSignal(
+      result.session,
+      deps.signal,
+      attachedScriptTools.map((tool) => tool.name)
+    )
+    let auditWriteEditBlockedCount = 0
+    // The installer disposes the session and rethrows when the guards cannot be installed.
+    try {
+      const registeredToolNames = canExecuteArbitraryTools
+        ? undefined
+        : new Set(result.session.getEnabledToolNames())
+      await installSpecialistToolCallExtensions(
+        result.session,
+        toolCallFactories,
+        sessionCwd,
+        canExecuteArbitraryTools
+          ? []
+          : [
+              ...(auditScratchDir
+                ? [
+                    createAuditScratchGuardExtension({
+                      scratchDir: auditScratchDir,
+                      cwd: sessionCwd,
+                      injectBashEnv: false,
+                      agentRunId: deps.agentRunId,
+                      onBlocked: (count) => {
+                        auditWriteEditBlockedCount = count
+                      }
+                    })
+                  ]
+                : []),
+              createPlanStepCapabilityGuardExtension(
+                new Set(declaredTools.filter((name) => registeredToolNames?.has(name))),
+                (block) => {
+                  if (deps.planStep === true) lastPlanCapabilityBlock = block
+                }
+              )
+            ]
+      )
+    } catch (error) {
+      if (deps.planStep === true) throw new PlanHostBlockedError('guard_unavailable')
+      throw error
+    }
+    let unbindSubagentModelAccess: (() => void) | undefined
+    if (ctx.requestFetch || ctx.cursorBaseUrl || ctx.waitUntilReady) {
+      const upstream = result.session.agent.streamFn
+      const syncCursorRoute = (): void => {
+        const cursorUrl = ctx.cursorBaseUrl?.()
+        const activeModel = result.session.agent.state.model
+        if (cursorUrl && activeModel?.provider === 'cursor' && activeModel.baseUrl !== cursorUrl) {
+          activeModel.baseUrl = cursorUrl
+        }
+      }
+      syncCursorRoute()
+      unbindSubagentModelAccess = ctx.onModelAccessChange?.(syncCursorRoute)
+      result.session.agent.streamFn = createModelAccessStreamFn(upstream, {
+        ...(ctx.requestFetch ? { requestFetch: ctx.requestFetch } : {}),
+        ...(ctx.cursorBaseUrl ? { cursorBaseUrl: ctx.cursorBaseUrl } : {}),
+        ...(ctx.waitUntilReady ? { waitUntilReady: ctx.waitUntilReady } : {}),
+        ...(ctx.onModelAccessChange ? { onChange: ctx.onModelAccessChange } : {})
+      })
+    }
+    const adapted = adaptOmpSessionEvents(result.session)
+    let auditWorkspaceDrift: WorkspaceDriftReport | undefined
+    let auditWorkspaceDisposed = false
+    let auditWorkspaceDriftWarned = false
+    const evaluateAuditWorkspaceDrift = (freeze = false): WorkspaceDriftReport | undefined => {
+      if (!preAuditWorkspaceSnapshot) return undefined
+      if (auditWorkspaceDisposed && auditWorkspaceDrift) return auditWorkspaceDrift
+      const report = detectWorkspaceDrift(preAuditWorkspaceSnapshot, sessionCwd)
+      auditWorkspaceDrift = report
+      if (freeze) auditWorkspaceDisposed = true
+      return report
+    }
+    // The only source of this fact is the synchronous host guard, never the tool's
+    // result text. Expose it to the runner without adding an RPC or report schema.
+    const scopedSession = Object.assign(adapted, {
+      getUnresolvedPlanHostBlock: () => lastPlanCapabilityBlock ?? unresolvedLoopBlock,
+      getAuditWorkspaceDrift: () => evaluateAuditWorkspaceDrift(false)
+    })
+    if (preAuditWorkspaceSnapshot) {
+      let auditDiagnosticRecorded = false
+      const disposeBeforeDrift = adapted.dispose.bind(adapted)
+      adapted.dispose = async (): Promise<void> => {
+        try {
+          const drift = evaluateAuditWorkspaceDrift(true)
+          if (!auditDiagnosticRecorded && auditScratchDir) {
+            auditDiagnosticRecorded = true
+            recordAuditBoundaryDiagnostic({
+              ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {}),
+              writeEditBlockedCount: auditWriteEditBlockedCount,
+              scratchDir: auditScratchDir,
+              workspaceDriftDetected: Boolean(drift?.drifted)
+            })
+          }
+          if (drift?.drifted && !auditWorkspaceDriftWarned) {
+            auditWorkspaceDriftWarned = true
+            const sample = [...drift.added, ...drift.modified, ...drift.removed].slice(0, 5)
+            console.warn(
+              `[ScientificAudit] Detected workspace drift in ${sessionCwd} ` +
+                `(added=${drift.added.length}, modified=${drift.modified.length}, removed=${drift.removed.length}` +
+                `${drift.truncated ? ', truncated=true' : ''}): ${sample.join(', ')}`
+            )
+          }
+        } catch {
+          // Best-effort drift check; never fail session disposal.
+        }
+        await disposeBeforeDrift()
+      }
+    }
+    if (unbindSubagentModelAccess) {
+      const disposeAdapted = adapted.dispose.bind(adapted)
+      adapted.dispose = async (): Promise<void> => {
+        unbindSubagentModelAccess?.()
+        unbindSubagentModelAccess = undefined
+        await disposeAdapted()
+      }
+    }
+    if (deps.signal && deps.agentRunId) {
+      const runId = deps.agentRunId
+      const onAbort = (): void => {
+        cancelPendingToolApprovals({ sessionId, agentRunId: runId, reason: 'Agent run stopped' })
+        const cleanup = cleanupSpecialistRunResources(sessionId, runId)
+        sessions.get(sessionId)?.agentRuns?.trackCleanup(runId, cleanup)
+      }
+      if (deps.signal.aborted) onAbort()
+      else deps.signal.addEventListener('abort', onAbort, { once: true })
+      const originalDispose = adapted.dispose.bind(adapted)
+      adapted.dispose = async (): Promise<void> => {
+        deps.signal?.removeEventListener('abort', onAbort)
+        await originalDispose()
+      }
+    }
+    if (subagentShimController || subagentShimLease) {
+      const disposeWithShim = adapted.dispose.bind(adapted)
+      adapted.dispose = async (): Promise<void> => {
+        try {
+          await disposeWithShim()
+        } finally {
+          subagentShimLease?.release()
+          subagentShimController?.dispose()
+        }
+      }
+    }
+    return scopedSession
   } catch (error) {
     subagentShimLease?.release()
     subagentShimController?.dispose()
-    if (deps.planStep === true) throw new PlanHostBlockedError('guard_unavailable')
     throw error
   }
-  let unbindSubagentModelAccess: (() => void) | undefined
-  if (ctx.requestFetch || ctx.cursorBaseUrl || ctx.waitUntilReady) {
-    const upstream = result.session.agent.streamFn
-    const syncCursorRoute = (): void => {
-      const cursorUrl = ctx.cursorBaseUrl?.()
-      const activeModel = result.session.agent.state.model
-      if (cursorUrl && activeModel?.provider === 'cursor' && activeModel.baseUrl !== cursorUrl) {
-        activeModel.baseUrl = cursorUrl
-      }
-    }
-    syncCursorRoute()
-    unbindSubagentModelAccess = ctx.onModelAccessChange?.(syncCursorRoute)
-    result.session.agent.streamFn = createModelAccessStreamFn(upstream, {
-      ...(ctx.requestFetch ? { requestFetch: ctx.requestFetch } : {}),
-      ...(ctx.cursorBaseUrl ? { cursorBaseUrl: ctx.cursorBaseUrl } : {}),
-      ...(ctx.waitUntilReady ? { waitUntilReady: ctx.waitUntilReady } : {}),
-      ...(ctx.onModelAccessChange ? { onChange: ctx.onModelAccessChange } : {})
-    })
-  }
-  const adapted = adaptOmpSessionEvents(result.session)
-  let auditWorkspaceDrift: WorkspaceDriftReport | undefined
-  let auditWorkspaceDisposed = false
-  let auditWorkspaceDriftWarned = false
-  const evaluateAuditWorkspaceDrift = (freeze = false): WorkspaceDriftReport | undefined => {
-    if (!preAuditWorkspaceSnapshot) return undefined
-    if (auditWorkspaceDisposed && auditWorkspaceDrift) return auditWorkspaceDrift
-    const report = detectWorkspaceDrift(preAuditWorkspaceSnapshot, sessionCwd)
-    auditWorkspaceDrift = report
-    if (freeze) auditWorkspaceDisposed = true
-    return report
-  }
-  // The only source of this fact is the synchronous host guard, never the tool's
-  // result text. Expose it to the runner without adding an RPC or report schema.
-  const scopedSession = Object.assign(adapted, {
-    getUnresolvedPlanHostBlock: () => lastPlanCapabilityBlock ?? unresolvedLoopBlock,
-    getAuditWorkspaceDrift: () => evaluateAuditWorkspaceDrift(false)
-  })
-  if (preAuditWorkspaceSnapshot) {
-    let auditDiagnosticRecorded = false
-    const disposeBeforeDrift = adapted.dispose.bind(adapted)
-    adapted.dispose = async (): Promise<void> => {
-      try {
-        const drift = evaluateAuditWorkspaceDrift(true)
-        if (!auditDiagnosticRecorded && auditScratchDir) {
-          auditDiagnosticRecorded = true
-          recordAuditBoundaryDiagnostic({
-            ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {}),
-            writeEditBlockedCount: auditWriteEditBlockedCount,
-            scratchDir: auditScratchDir,
-            workspaceDriftDetected: Boolean(drift?.drifted)
-          })
-        }
-        if (drift?.drifted && !auditWorkspaceDriftWarned) {
-          auditWorkspaceDriftWarned = true
-          const sample = [...drift.added, ...drift.modified, ...drift.removed].slice(0, 5)
-          console.warn(
-            `[ScientificAudit] Detected workspace drift in ${sessionCwd} ` +
-              `(added=${drift.added.length}, modified=${drift.modified.length}, removed=${drift.removed.length}` +
-              `${drift.truncated ? ', truncated=true' : ''}): ${sample.join(', ')}`
-          )
-        }
-      } catch {
-        // Best-effort drift check; never fail session disposal.
-      }
-      await disposeBeforeDrift()
-    }
-  }
-  if (unbindSubagentModelAccess) {
-    const disposeAdapted = adapted.dispose.bind(adapted)
-    adapted.dispose = async (): Promise<void> => {
-      unbindSubagentModelAccess?.()
-      unbindSubagentModelAccess = undefined
-      await disposeAdapted()
-    }
-  }
-  if (deps.signal && deps.agentRunId) {
-    const runId = deps.agentRunId
-    const onAbort = (): void => {
-      cancelPendingToolApprovals({ sessionId, agentRunId: runId, reason: 'Agent run stopped' })
-      const cleanup = cleanupSpecialistRunResources(sessionId, runId)
-      sessions.get(sessionId)?.agentRuns?.trackCleanup(runId, cleanup)
-    }
-    if (deps.signal.aborted) onAbort()
-    else deps.signal.addEventListener('abort', onAbort, { once: true })
-    const originalDispose = adapted.dispose.bind(adapted)
-    adapted.dispose = async (): Promise<void> => {
-      deps.signal?.removeEventListener('abort', onAbort)
-      await originalDispose()
-    }
-  }
-  if (subagentShimController || subagentShimLease) {
-    const disposeWithShim = adapted.dispose.bind(adapted)
-    adapted.dispose = async (): Promise<void> => {
-      try {
-        await disposeWithShim()
-      } finally {
-        subagentShimLease?.release()
-        subagentShimController?.dispose()
-      }
-    }
-  }
-  return scopedSession
 }
 
 const inFlightRunCleanups = new Map<string, Promise<void>>()

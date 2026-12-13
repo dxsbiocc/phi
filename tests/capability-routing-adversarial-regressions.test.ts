@@ -519,7 +519,7 @@ test('Adversarial P0/P3/P4: out-of-order seq/terminal lock, first raw retry bloc
   })
   assert.equal(badSpec.ok, false)
 
-  // P4: replan preserves methodIntents & detects route mutation on locked step
+  // P4: replan preserves methodIntents when omitted, rejects explicit drop or downgrade
   const spec: PlanSpec = {
     version: PLAN_SPEC_VERSION,
     goal: 'Run QC',
@@ -552,6 +552,35 @@ test('Adversarial P0/P3/P4: out-of-order seq/terminal lock, first raw retry bloc
     at: '2026-12-13T00:00:02.000Z'
   })
   assert.equal(replaced.spec.methodIntents?.length, 1)
+
+  // Replan explicitly dropping required intent or downgrading route must be rejected
+  assert.throws(
+    () =>
+      reducePlanRun(paused, {
+        type: 'replace_remaining_steps',
+        spec: { version: PLAN_SPEC_VERSION, goal: 'Run QC', methodIntents: [], steps: spec.steps },
+        at: '2026-12-13T00:00:03.000Z'
+      }),
+    /cannot drop approved method intent/i
+  )
+  assert.throws(
+    () =>
+      reducePlanRun(paused, {
+        type: 'replace_remaining_steps',
+        spec: {
+          version: PLAN_SPEC_VERSION,
+          goal: 'Run QC',
+          steps: [
+            {
+              ...spec.steps[0]!,
+              route: { capability: { kind: 'wrapper', id: 'fastqc' }, selection: 'preferred' }
+            }
+          ]
+        },
+        at: '2026-12-13T00:00:04.000Z'
+      }),
+    /downgraded required method/i
+  )
 
   // P4: PlanExecutor blocks unauthorized skipStep on required step, allows with authorizedChange
   let persisted: PlanRunState | undefined

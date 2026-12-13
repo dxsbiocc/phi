@@ -32,6 +32,7 @@ import {
   resolvePlanRoundMetadata,
   type PlanRoundMetadata
 } from './plan-round-chain'
+import { reviewPlanAgainstMethodIntents } from '../../engine/phi-extension'
 import { validateHistoricalPlanSpec, validatePlanSpec } from './plan-spec'
 import {
   knownUnsettledChild,
@@ -604,6 +605,34 @@ function validateReplacement(state: PlanRunState, spec: PlanSpec): PlanSpec {
       'INVALID_REPLACEMENT',
       `Replacement cannot modify started step "${locked.id}".`
     )
+  }
+  // Method constraints (required / forbidden) must be preserved across replan
+  // and cannot be silently dropped, downgraded, or violated.
+  const prevHardIntents = (state.spec.methodIntents ?? []).filter(
+    (intent) => intent.mode === 'required' || intent.mode === 'forbidden'
+  )
+  if (prevHardIntents.length > 0) {
+    const nextIntentIds = new Set((result.spec.methodIntents ?? []).map((i) => i.id))
+    const dropped = prevHardIntents.filter((i) => !nextIntentIds.has(i.id))
+    if (dropped.length > 0) {
+      throw new PlanRunTransitionError(
+        'INVALID_REPLACEMENT',
+        `Replacement cannot drop approved method intent(s): ${dropped.map((i) => i.id).join(', ')}.`
+      )
+    }
+  }
+  const effectiveIntents = result.spec.methodIntents ?? []
+  if (effectiveIntents.length > 0) {
+    const review = reviewPlanAgainstMethodIntents({
+      spec: result.spec,
+      intents: effectiveIntents
+    })
+    if (!review.ok) {
+      throw new PlanRunTransitionError(
+        'INVALID_REPLACEMENT',
+        review.blockingConflicts.map((c) => c.message).join(' ')
+      )
+    }
   }
   return result.spec
 }

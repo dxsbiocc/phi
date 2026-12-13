@@ -75,7 +75,10 @@ export function collectRunMethodIntents(state: PlanRunState): PlanMethodIntent[]
 }
 
 export async function verifySkipStepAllowedByMethodConstraints(input: {
-  deps: Pick<PlanExecutorDependencies, 'readAuthorizedConstraintChanges'>
+  deps: Pick<
+    PlanExecutorDependencies,
+    'readAuthorizedConstraintChanges' | 'readStepExecutionEvidence'
+  >
   runId: string
   state: PlanRunState
   stepId: string
@@ -83,14 +86,7 @@ export async function verifySkipStepAllowedByMethodConstraints(input: {
   const { deps, runId, state, stepId } = input
   const step = state.spec.steps.find((s) => s.id === stepId)
   if (!step) return { allowed: true }
-  const requiredForStep = collectStepMethodIntents(state, step).filter(
-    (intent) =>
-      intent.mode === 'required' &&
-      (!intent.scope?.stepIds ||
-        intent.scope.stepIds.length === 0 ||
-        intent.scope.stepIds.includes(stepId))
-  )
-  if (requiredForStep.length === 0) return { allowed: true }
+
   const authorizedChanges = deps.readAuthorizedConstraintChanges
     ? await deps.readAuthorizedConstraintChanges({
         sessionId: state.sessionId,
@@ -98,12 +94,71 @@ export async function verifySkipStepAllowedByMethodConstraints(input: {
       })
     : []
   const authorizedIds = new Set(authorizedChanges.map((c) => c.originalIntentId))
+
+  const requiredForStep = collectStepMethodIntents(state, step).filter(
+    (intent) =>
+      intent.mode === 'required' &&
+      (!intent.scope?.stepIds ||
+        intent.scope.stepIds.length === 0 ||
+        intent.scope.stepIds.includes(stepId))
+  )
   const unauthorized = requiredForStep.filter((intent) => !authorizedIds.has(intent.id))
-  if (unauthorized.length === 0) return { allowed: true }
-  return {
-    allowed: false,
-    reason: `Cannot skip step "${stepId}" without explicit user authorization: required method intent(s) ${unauthorized.map((i) => i.id).join(', ')} would be waived.`
+  if (unauthorized.length > 0) {
+    return {
+      allowed: false,
+      reason: `Cannot skip step "${stepId}" without explicit user authorization: required method intent(s) ${unauthorized.map((i) => i.id).join(', ')} would be waived.`
+    }
   }
+
+  // If skipping this step would complete the entire run, verify all run-level
+  // unscoped required intents before allowing completion via skip_step.
+  const otherIncompleteSteps = state.spec.steps.filter((s) => {
+    if (s.id === stepId) return false
+    const st = state.steps[s.id]?.status
+    return st !== 'done' && st !== 'skipped'
+  })
+  const runIntents = otherIncompleteSteps.length === 0 ? collectRunMethodIntents(state) : []
+  if (runIntents.length > 0) {
+    if (!deps.readStepExecutionEvidence) {
+      return {
+        allowed: false,
+        reason: `Cannot skip final step "${stepId}": no execution evidence reader is configured to verify run-level method intents.`
+      }
+    }
+    const allExecutions: ExecutionEvidenceRecord[] = []
+    for (const s of state.spec.steps) {
+      const ev = await deps.readStepExecutionEvidence({
+        sessionId: state.sessionId,
+        runId,
+        stepId: s.id
+      })
+      for (const rec of ev) {
+        allExecutions.push(rec.stepId ? rec : { ...rec, stepId: s.id })
+      }
+    }
+    const skippedStepIds = [
+      ...new Set([
+        ...Object.entries(state.steps)
+          .filter(([, st]) => st.status === 'skipped')
+          .map(([id]) => id),
+        stepId
+      ])
+    ]
+    const verdict = verifyMethodConstraintsForCompletion({
+      intents: runIntents,
+      executions: allExecutions,
+      skippedStepIds,
+      authorizedChanges
+    })
+    if (!verdict.canComplete) {
+      return {
+        allowed: false,
+        reason: `Cannot skip final step "${stepId}" without satisfying run-level method constraints: ${verdict.violations.join('; ')}`
+      }
+    }
+  }
+
+  return { allowed: true }
 }
 
 export async function verifySucceededPlanStep(input: {

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -202,7 +203,10 @@ function parseCatalogPackages(raw: unknown): PrerouterCatalogPackage[] {
   return packages
 }
 
-function readCachedRegistryPackages(cacheRoot: string): readonly PrerouterCatalogPackage[] {
+function readCachedRegistryPackages(cacheRoot: string): {
+  generation?: string
+  packages: readonly PrerouterCatalogPackage[]
+} {
   try {
     const pointerRaw = readFileSync(join(cacheRoot, 'current.json'), 'utf8')
     const pointer: unknown = JSON.parse(pointerRaw)
@@ -211,24 +215,26 @@ function readCachedRegistryPackages(cacheRoot: string): readonly PrerouterCatalo
       typeof pointer.generation !== 'string' ||
       !GENERATION_HASH_RE.test(pointer.generation)
     ) {
-      return []
+      return { packages: [] }
     }
     const { generation } = pointer
     const cached = registryIndexCache.get(cacheRoot)
     if (cached && cached.generation === generation) {
-      return cached.packages
+      return { generation, packages: cached.packages }
     }
     const indexPath = join(cacheRoot, 'generations', generation, 'index.json')
     const indexRaw = readFileSync(indexPath, 'utf8')
     const packages = parseCatalogPackages(JSON.parse(indexRaw) as unknown)
     registryIndexCache.set(cacheRoot, { generation, packages })
-    return packages
+    return { generation, packages }
   } catch {
-    return []
+    return { packages: [] }
   }
 }
 
-function readDiskCachedRegistries(agentDir: string): PrerouterCachedRegistry[] {
+function readDiskCachedRegistries(
+  agentDir: string
+): Array<PrerouterCachedRegistry & { readonly generation?: string }> {
   const roots: string[] = []
   try {
     roots.push(officialWebsiteRegistryDirectory(agentDir))
@@ -240,10 +246,10 @@ function readDiskCachedRegistries(agentDir: string): PrerouterCachedRegistry[] {
   } catch {
     // Best-effort local cache read.
   }
-  const registries: PrerouterCachedRegistry[] = []
+  const registries: Array<PrerouterCachedRegistry & { readonly generation?: string }> = []
   for (const root of roots) {
-    const packages = readCachedRegistryPackages(root)
-    if (packages.length > 0) registries.push({ packages })
+    const { generation, packages } = readCachedRegistryPackages(root)
+    if (packages.length > 0) registries.push({ ...(generation ? { generation } : {}), packages })
   }
   return registries
 }
@@ -351,7 +357,9 @@ export function buildCapabilityCatalogSnapshot(
 ): CapabilityCatalogSnapshot {
   const installedWrappers = collectInstalledWrappersFromDisk(agentDir, cwd)
   const packages = new Map<string, PrerouterCatalogPackage>()
+  const registryGenerations: string[] = []
   for (const registry of readDiskCachedRegistries(agentDir)) {
+    if (registry.generation) registryGenerations.push(registry.generation)
     for (const pkg of registry.packages) {
       if (!pkg || !pkg.id || !pkg.type) continue
       const key = `${pkg.type}:${pkg.id}`
@@ -373,7 +381,16 @@ export function buildCapabilityCatalogSnapshot(
     }
     if (packages.size >= MAX_SNAPSHOT_PACKAGES) break
   }
+  const generationParts = [
+    ...registryGenerations,
+    `w:${installedWrappers.map((w) => `${w.id}@${w.version ?? ''}`).sort().join(',')}`
+  ]
+  const generation = createHash('sha256')
+    .update(generationParts.join('|'))
+    .digest('hex')
+    .slice(0, 16)
   return {
+    generation,
     installedWrappers,
     catalogPackages: [...packages.values()]
   }
