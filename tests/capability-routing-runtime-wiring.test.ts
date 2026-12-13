@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
+import { scriptPathFromRun } from '../src/main/agent/content/skill-tool-types'
 import { buildScriptTools, buildSkillRunTool } from '../src/main/agent/content/skill-tools'
+import { descriptor as remoteScriptToolDescriptor } from '../src/main/agent/remote-runtime/skill-service-helpers'
 import { createLiveResourcePromptExtension } from '../src/main/agent/engine/in-process/live-resource-prompt'
 import { buildSessionNotebookTools } from '../src/main/agent/engine/in-process/session-notebook-tools'
 import { sessionCapabilityCatalog } from '../src/main/agent/engine/in-process/session-resource-input'
@@ -12,6 +14,7 @@ import {
 import { createCapabilityDiagnosticsCollector } from '../src/main/agent/engine/phi-extension/lib/capability-diagnostics'
 import { ExecutionEvidenceStore } from '../src/main/agent/engine/phi-extension/lib/execution-evidence'
 import { createPlanExecutor } from '../src/main/agent/plan/execution/plan-executor'
+import { collectStepMethodIntents } from '../src/main/agent/plan/execution/plan-executor-verification'
 import { compilePlanProvenanceReport } from '../src/main/agent/plan/provenance-report'
 import type { PlanRunState, PlanSpec } from '../src/shared/planRunTypes'
 
@@ -26,8 +29,12 @@ test('Part 2 P1 wiring: skill_run and ScriptTool resolve per-ecosystem bindings 
     runtimeSessionId: 's-1',
     sessionEnvironments: { python: 'project:phi-python-x1', r: 'project:phi-r-x2' }
   })
-  await skillRun.execute('tc-py', { skill: 'demo', script: 'run.py' }, undefined, { cwd: '/proj' } as never)
-  await skillRun.execute('tc-r', { skill: 'demo', script: 'plot.R' }, undefined, { cwd: '/proj' } as never)
+  await skillRun.execute('tc-py', { skill: 'demo', script: 'run.py' }, undefined, {
+    cwd: '/proj'
+  } as never)
+  await skillRun.execute('tc-r', { skill: 'demo', script: 'plot.R' }, undefined, {
+    cwd: '/proj'
+  } as never)
 
   assert.equal(sentBodies[0]?.sessionEnvironment, 'project:phi-python-x1')
   assert.equal(sentBodies[1]?.sessionEnvironment, 'project:phi-r-x2')
@@ -91,7 +98,9 @@ test('Part 2 P1 wiring: buildSessionNotebookTools enforces PersistentProcessEnvG
   const runCellTool = tools.find((t) => t.name === 'notebook_run_cell') ?? tools[0]!
 
   // 1st cell executes in env A
-  await runCellTool.execute('c1', { path: 'nb.ipynb', cellIndex: 0 }, undefined, { cwd: '/proj' } as never)
+  await runCellTool.execute('c1', { path: 'nb.ipynb', cellIndex: 0 }, undefined, {
+    cwd: '/proj'
+  } as never)
   assert.equal(hostCalls, 1)
   assert.equal(guard.getCellRecords().length, 1)
 
@@ -108,7 +117,9 @@ test('Part 2 P1 wiring: buildSessionNotebookTools enforces PersistentProcessEnvG
 
   // Explicit switch succeeds and marks mixed environments
   guard.commitExplicitSwitch(idB)
-  await runCellTool.execute('c3', { path: 'nb.ipynb', cellIndex: 1 }, undefined, { cwd: '/proj' } as never)
+  await runCellTool.execute('c3', { path: 'nb.ipynb', cellIndex: 1 }, undefined, {
+    cwd: '/proj'
+  } as never)
   assert.equal(hostCalls, 2)
   assert.equal(guard.hasMixedEnvironments(), true)
 })
@@ -137,7 +148,19 @@ test('Part 2 P2 wiring: sessionCapabilityCatalog preserves metadata and live-res
 
   const fakeLoader = { getAgentsFiles: () => ({ agentsFiles: [] }) } as never
   const diagnostics = createCapabilityDiagnosticsCollector()
-  const baseContext = (prompt: string) => ({
+  const baseContext = (
+    prompt: string
+  ): {
+    projectId: string
+    taskGoal: string
+    role: 'PlanStep'
+    mode: 'plan_execute'
+    executionHost: 'local'
+    platform: 'darwin'
+    catalogGeneration: string
+    permissionVersion: number
+    envFingerprint: string
+  } => ({
     projectId: 'p1',
     taskGoal: prompt,
     role: 'PlanStep' as const,
@@ -150,7 +173,9 @@ test('Part 2 P2 wiring: sessionCapabilityCatalog preserves metadata and live-res
   })
 
   // Shadow mode: records telemetry, zero prompt mutation
-  let shadowHandler: ((ev: { systemPrompt: string[]; prompt?: string }) => { systemPrompt: string[] } | undefined) | undefined
+  let shadowHandler:
+    | ((ev: { systemPrompt: string[]; prompt?: string }) => { systemPrompt: string[] } | undefined)
+    | undefined
   const shadowExt = createLiveResourcePromptExtension({
     snapshot: { personaMarkdown: '', capabilityCatalog: parsed },
     loader: () => fakeLoader,
@@ -158,8 +183,15 @@ test('Part 2 P2 wiring: sessionCapabilityCatalog preserves metadata and live-res
     diagnostics,
     dynamicDiscovery: { mode: 'shadow', getContext: baseContext }
   })
-  shadowExt({ on: (_ev: string, fn: typeof shadowHandler) => { shadowHandler = fn } } as never)
-  const shadowRes = shadowHandler!({ systemPrompt: ['base'], prompt: '表格里有多少空值和重复记录？' })
+  shadowExt({
+    on: (_ev: string, fn: typeof shadowHandler) => {
+      shadowHandler = fn
+    }
+  } as never)
+  const shadowRes = shadowHandler!({
+    systemPrompt: ['base'],
+    prompt: '表格里有多少空值和重复记录？'
+  })
   assert.ok(shadowRes)
   assert.equal(
     shadowRes!.systemPrompt.some((b) => b.includes('<phi_task_candidates')),
@@ -167,7 +199,12 @@ test('Part 2 P2 wiring: sessionCapabilityCatalog preserves metadata and live-res
     'shadow mode must not inject task candidates into systemPrompt'
   )
   assert.ok(
-    diagnostics.snapshot().some((e) => e.kind === 'task_discovery' && e.deliveredIds.includes('local/modules/zz-table-audit'))
+    diagnostics
+      .snapshot()
+      .some(
+        (e) =>
+          e.kind === 'task_discovery' && e.deliveredIds.includes('local/modules/zz-table-audit')
+      )
   )
 
   // Inject mode: injects once after stable liveBlock, then at-most-once guard suppresses repeat
@@ -178,10 +215,23 @@ test('Part 2 P2 wiring: sessionCapabilityCatalog preserves metadata and live-res
     includeSkills: false,
     dynamicDiscovery: { mode: 'inject', getContext: baseContext }
   })
-  injectExt({ on: (_ev: string, fn: typeof shadowHandler) => { injectHandler = fn } } as never)
-  const firstTurn = injectHandler!({ systemPrompt: ['base'], prompt: '表格里有多少空值和重复记录？' })
-  assert.equal(firstTurn!.systemPrompt.some((b) => b.includes('<phi_task_candidates')), true)
-  const secondTurn = injectHandler!({ systemPrompt: firstTurn!.systemPrompt, prompt: '表格里有多少空值和重复记录？' })
+  injectExt({
+    on: (_ev: string, fn: typeof shadowHandler) => {
+      injectHandler = fn
+    }
+  } as never)
+  const firstTurn = injectHandler!({
+    systemPrompt: ['base'],
+    prompt: '表格里有多少空值和重复记录？'
+  })
+  assert.equal(
+    firstTurn!.systemPrompt.some((b) => b.includes('<phi_task_candidates')),
+    true
+  )
+  const secondTurn = injectHandler!({
+    systemPrompt: firstTurn!.systemPrompt,
+    prompt: '表格里有多少空值和重复记录？'
+  })
   assert.equal(
     secondTurn!.systemPrompt.some((b) => b.includes('<phi_task_candidates')),
     false,
@@ -254,8 +304,13 @@ test('Part 2 P3/P4 wiring: PlanExecutor enforces required step.route even withou
 
   await executorFail.start(spec, 'sess-1')
   await pausedDone
-  assert.equal(savedState?.status, 'paused', 'required step.route must pause/fail on script-only evidence')
-  const failErr = savedState?.steps['step-x']?.error ?? savedState?.steps['step-x']?.previousAttempt?.error ?? ''
+  assert.equal(
+    savedState?.status,
+    'paused',
+    'required step.route must pause/fail on script-only evidence'
+  )
+  const failErr =
+    savedState?.steps['step-x']?.error ?? savedState?.steps['step-x']?.previousAttempt?.error ?? ''
   assert.match(failErr, /Required capability "local\/modules\/x"/)
 
   // 2. Confirmed wrapper X execution -> succeeds and provenance-report records methodConstraints
@@ -309,4 +364,88 @@ test('Part 2 P3/P4 wiring: PlanExecutor enforces required step.route even withou
   })
   assert.equal(provenance.methodConstraints?.completionCheck?.canComplete, true)
   assert.equal(provenance.methodConstraints?.executionsRecorded, 1)
+})
+
+test('regression: scriptPathFromRun and remote descriptor populate script for ecosystem parity', () => {
+  assert.equal(
+    scriptPathFromRun(['Rscript', '/skills/viz/scripts/plot.R', '--dpi', '300']),
+    '/skills/viz/scripts/plot.R'
+  )
+  assert.equal(
+    scriptPathFromRun(['python', '/skills/qc/scripts/check.py']),
+    '/skills/qc/scripts/check.py'
+  )
+  assert.equal(scriptPathFromRun(['bash', '/skills/util/scripts/run.sh']), undefined)
+
+  const remoteDesc = remoteScriptToolDescriptor(
+    {
+      name: 'viz_plot',
+      description: 'Plot in R',
+      run: ['Rscript', '/skills/viz/scripts/plot.R'],
+      args: { type: 'object', properties: {}, additionalProperties: false },
+      approval: 'write',
+      attachTo: ['main']
+    },
+    'viz'
+  )
+  assert.equal(remoteDesc.script, '/skills/viz/scripts/plot.R')
+})
+
+test('regression: collectStepMethodIntents respects scope.stepIds and does not apply plan-wide required intents to every step in multi-step plans', () => {
+  const step1 = {
+    id: 'step-1',
+    title: 'Prepare data',
+    instructions: 'Prep',
+    acceptance: 'Ready',
+    dependsOn: []
+  }
+  const step2 = {
+    id: 'step-2',
+    title: 'Run tool',
+    instructions: 'Run',
+    acceptance: 'Done',
+    dependsOn: ['step-1']
+  }
+  const state = {
+    id: 'run-1',
+    sessionId: 'sess-1',
+    status: 'running',
+    spec: {
+      version: 2,
+      goal: 'Multi-step',
+      steps: [step1, step2],
+      methodIntents: [
+        {
+          id: 'plan-required',
+          mode: 'required',
+          target: { kind: 'wrapper', id: 'local/modules/x' },
+          source: 'approved_plan',
+          sourceRef: 'plan'
+        },
+        {
+          id: 'step2-forbidden',
+          mode: 'forbidden',
+          target: { kind: 'wrapper', id: 'local/modules/bad' },
+          scope: { stepIds: ['step-2'] },
+          source: 'approved_plan',
+          sourceRef: 'step:step-2'
+        },
+        {
+          id: 'plan-forbidden',
+          mode: 'forbidden',
+          target: { kind: 'wrapper', id: 'local/modules/never' },
+          source: 'approved_plan',
+          sourceRef: 'plan'
+        }
+      ]
+    },
+    steps: {},
+    createdAt: '2026-12-13T00:00:00Z',
+    updatedAt: '2026-12-13T00:00:00Z'
+  } as unknown as PlanRunState
+
+  const step1Ids = collectStepMethodIntents(state, step1).map((i) => i.id)
+  const step2Ids = collectStepMethodIntents(state, step2).map((i) => i.id)
+  assert.deepEqual(step1Ids, ['plan-forbidden'])
+  assert.deepEqual(step2Ids, ['step2-forbidden', 'plan-forbidden'])
 })

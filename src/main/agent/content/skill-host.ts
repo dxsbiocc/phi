@@ -24,7 +24,7 @@ import {
   type SkillRunResult,
   type SkillValidationResult
 } from './index'
-import type { ScriptToolDescriptor } from './skill-tool-types'
+import { scriptPathFromRun, type ScriptToolDescriptor } from './skill-tool-types'
 
 import { errorMessage } from '../../../shared/errorCodes'
 
@@ -288,13 +288,15 @@ export function createSkillHost({
             continue
           }
           seenNames.add(tool.name)
+          const scriptPath = scriptPathFromRun(tool.run)
           tools.push({
             name: tool.name,
             description: tool.description,
             parameters: tool.args,
             attachTo: [...tool.attachTo],
             skill: skill.name,
-            approval: tool.approval
+            approval: tool.approval,
+            ...(scriptPath ? { script: scriptPath } : {})
           })
           const rememberedEntry: RememberedTool = {
             skill,

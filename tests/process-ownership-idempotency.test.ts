@@ -1073,3 +1073,57 @@ test('installProcessOwnershipToolWrapper injects ownership, extraEnv, and live e
     "$env:PHI_OWNER_SESSION_ID = 'sess-exec-2'\nRemove-Item Env:PHI_OWNER_AGENT_RUN_ID -ErrorAction SilentlyContinue\nGet-Location"
   )
 })
+
+test('regression: bound bash invalidates cache when managedShimDir changes or clears and when allowHostBypass toggles', () => {
+  const binding: EnvironmentBinding = {
+    ref: 'phi:py-only@1',
+    variables: {
+      PATH: '/envs/py/bin:/usr/bin:/bin',
+      CONDA_PREFIX: '/envs/py'
+    },
+    hostEnv: { PATH: '/host/bin' }
+  }
+
+  let shimDir: string | undefined = '/shims/v1'
+  let allowHostBypass = true
+  const handler = mountOwnershipHandler(
+    { sessionId: 'sess-shim-cache', agentRunId: 'run-1' },
+    {
+      environmentBinding: binding,
+      managedShimDir: () => shimDir,
+      get allowHostBypass() {
+        return allowHostBypass
+      }
+    }
+  )
+
+  const res1 = handler({ toolName: 'bash', input: { command: 'echo "$PATH"' } })
+  assert.ok(res1?.input)
+  assert.match(String((res1.input as { command: string }).command), /\/shims\/v1/)
+
+  // Clearing managedShimDir while binding stays identical must NOT reuse stale /shims/v1 in PATH
+  shimDir = undefined
+  const res2 = handler({ toolName: 'bash', input: res1.input })
+  assert.ok(res2?.input)
+  assert.doesNotMatch(String((res2.input as { command: string }).command), /\/shims\/v1/)
+
+  // Toggling allowHostBypass from true -> false on unbound bash must regenerate header with unset
+  const unboundHandler = mountOwnershipHandler(
+    { sessionId: 'sess-bypass-cache' },
+    {
+      managedShimDir: () => '/shims/v2',
+      get allowHostBypass() {
+        return allowHostBypass
+      }
+    }
+  )
+  allowHostBypass = true
+  const u1 = unboundHandler({ toolName: 'bash', input: { command: 'echo ok' } })
+  assert.ok(u1?.input)
+  assert.match(String((u1.input as { command: string }).command), /PHI_BYPASS_MANAGED_SHIMS:-0/)
+
+  allowHostBypass = false
+  const u2 = unboundHandler({ toolName: 'bash', input: u1.input })
+  assert.ok(u2?.input)
+  assert.match(String((u2.input as { command: string }).command), /unset PHI_BYPASS_MANAGED_SHIMS/)
+})

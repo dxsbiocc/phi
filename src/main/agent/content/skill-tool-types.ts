@@ -8,8 +8,13 @@ export interface ScriptToolDescriptor {
   attachTo: string[]
   /** Skill directory name. */
   skill: string
-  /** Optional relative script path used to infer ecosystem (`python` / `r`) on the worker side. */
-  script?: string
   /** Declared approval. A `project-path` argument can still require `write` at call time. */
   approval: 'read' | 'write'
+  /** Optional script path from `run` argv used to infer ecosystem (python/r) for session env parity. */
+  script?: string
+}
+
+/** Extract the primary Python/R script file path from a `ScriptTool.run` argv, if present. */
+export function scriptPathFromRun(run: readonly string[]): string | undefined {
+  return run.find((arg) => /\.(?:py|r|rmd)$/i.test(arg.trim()))
 }
