@@ -149,7 +149,7 @@ test('P2 §5.1: role boundaries, read-only review, at-most-once guard, and conte
     installed: false
   }
 
-  // Read-only plan review must NEVER recommend capability_install
+  // Read-only plan review must NEVER recommend capability_install (uses capability_search for uninstalled, wrapper_inspect for installed)
   const reviewRes = discoverTaskCapabilities({
     catalog: [installableEntry],
     context: makeBaseContext({
@@ -158,10 +158,19 @@ test('P2 §5.1: role boundaries, read-only review, at-most-once guard, and conte
       mode: 'plan_review'
     })
   })
-  assert.equal(reviewRes.delivered[0]?.nextAction?.tool, 'wrapper_inspect')
+  assert.equal(reviewRes.delivered[0]?.nextAction?.tool, 'capability_search')
+  const installedEntry: CatalogCapabilityEntry = { ...installableEntry, installed: true }
+  const reviewInstalledRes = discoverTaskCapabilities({
+    catalog: [installedEntry],
+    context: makeBaseContext({
+      taskGoal: 'Run FastQC quality control on reads.fastq',
+      role: 'PlanReview',
+      mode: 'plan_review'
+    })
+  })
+  assert.equal(reviewInstalledRes.delivered[0]?.nextAction?.tool, 'wrapper_inspect')
 
   // Main session delegates installed wrappers via `Wrapper`
-  const installedEntry: CatalogCapabilityEntry = { ...installableEntry, installed: true }
   const mainRes = discoverTaskCapabilities({
     catalog: [installedEntry],
     context: makeBaseContext({

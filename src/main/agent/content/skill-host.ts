@@ -412,7 +412,7 @@ function rebuildRememberedGlobal(
       const toolName = requireString(record, 'tool')
       if (!Object.hasOwn(record, 'args')) throw new Error('args is required')
       const cwdMap = rememberedByCwd.get(normalizeCwdKey(cwd))
-      const entry = cwdMap ? cwdMap.get(toolName) : remembered.get(toolName)
+      const entry = cwdMap?.get(toolName)
       if (!entry) throw new Error(`unknown script tool '${toolName}'`)
       const sessionEnvironment = optionalString(record, 'sessionEnvironment')
       const pluginId = entry.pluginId ?? optionalString(record, 'pluginId')

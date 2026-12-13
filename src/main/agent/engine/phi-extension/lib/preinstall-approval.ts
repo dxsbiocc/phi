@@ -247,18 +247,24 @@ export function verifyPreInstallExecutionBatch(options: {
   const preliminaryValid: Array<{ item: PreInstallItem; currentFp: string }> = []
   const validByScoped = new Map<string, PreInstallItem>()
 
-  // Index approved keys whose fingerprints are already completed in progress (for partial resume)
+  // Index approved keys whose fingerprints are already completed in progress (for partial resume).
+  // If any approved variant of a (packageId, targetHost, scope) is omitted from liveItems and
+  // either failed or has not completed, mark that tuple invalidated so dependents cannot proceed
+  // on a partially failed/incomplete dependency set.
   const completedApprovedScoped = new Set<string>()
   for (const [approvedKey, fp] of Object.entries(batch.approvedFingerprints)) {
-    if (!progress?.completedFingerprints.has(fp)) continue
     const parts = approvedKey.split('|')
-    if (parts.length >= 5) {
-      const pkgId = parts[1]!
-      const targetHost = parts[3]!
-      const scope = parts[4]!
-      if (!failedSet.has(pkgId) && !failedSet.has(approvedKey)) {
-        completedApprovedScoped.add(depScopeKey(pkgId, targetHost, scope))
-      }
+    if (parts.length < 5) continue
+    const pkgId = parts[1]!
+    const targetHost = parts[3]!
+    const scope = parts[4]!
+    const sKey = depScopeKey(pkgId, targetHost, scope)
+    const isCompleted = progress?.completedFingerprints.has(fp) === true
+    const isFailed = failedSet.has(pkgId) || failedSet.has(approvedKey)
+    if (isCompleted && !isFailed) {
+      completedApprovedScoped.add(sKey)
+    } else if (!seenKeys.has(approvedKey) && isFailed) {
+      invalidatedScoped.add(sKey)
     }
   }
 

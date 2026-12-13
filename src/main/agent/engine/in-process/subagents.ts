@@ -622,26 +622,29 @@ export async function createPhiAgentSession(
   // PlanInspect never binds compute environments. Writable subagents and
   // ScientificAudit inherit per-ecosystem managed shims via an immutable
   // ref-counted shim lease so both Python and R stay isolated on local & SSH.
-  const subagentShimController =
-    canExecuteArbitraryTools || isIsolatedAudit
-      ? new ManagedEnvShimController({
-          sessionId: deps.agentRunId ? `${sessionId}-${deps.agentRunId}` : sessionId,
-          cwd: sessionCwd,
-          agentDir,
-          allowHostBypass: false
-        })
-      : undefined
-  const subagentShimLease = subagentShimController?.acquireLease()
+  let subagentShimController: ManagedEnvShimController | undefined
+  let subagentShimLease: ReturnType<ManagedEnvShimController['acquireLease']> | undefined
   let unbindSubagentModelAccess: (() => void) | undefined
   try {
+    subagentShimController =
+      canExecuteArbitraryTools || isIsolatedAudit
+        ? new ManagedEnvShimController({
+            sessionId: deps.agentRunId ? `${sessionId}-${deps.agentRunId}` : sessionId,
+            cwd: sessionCwd,
+            agentDir,
+            allowHostBypass: false
+          })
+        : undefined
+    subagentShimLease = subagentShimController?.acquireLease()
+    const activeSubagentShimLease = subagentShimLease
     installProcessOwnershipToolWrapper(
       result.session,
       { sessionId, ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {}) },
       {
         environmentBinding: extensionHost,
-        ...(subagentShimLease
+        ...(activeSubagentShimLease
           ? {
-              managedShimDir: () => subagentShimLease.shimDir,
+              managedShimDir: () => activeSubagentShimLease.shimDir,
               allowHostBypass: false
             }
           : {}),

@@ -154,12 +154,13 @@ export function classifyResearchAction(question: string | undefined): ResearchAc
   if (isRoutineInventoryQuestion(trimmed)) return 'metadata_inventory'
   const sanitized = stripPathAndQuotedLiterals(trimmed).replace(/\s+/gu, ' ').trim()
   if (CLAIM_VERIFICATION_RE.test(sanitized)) return 'claim_verification'
-  // Narrow schema validation without any statistical/p-value predicate is engineering.
+  // Narrow schema validation without any statistical/p-value predicate or non-engineering compound clause is engineering.
   if (
     /^validate schema\b/i.test(sanitized) &&
     !PVALUE_THRESHOLD_RE.test(sanitized) &&
     !INFERENCE_OR_CLAIM_PREDICATE_ZH_RE.test(sanitized) &&
-    !INFERENCE_OR_CLAIM_PREDICATE_EN_RE.test(sanitized.replace(/^validate schema\b/i, ''))
+    !INFERENCE_OR_CLAIM_PREDICATE_EN_RE.test(sanitized.replace(/^validate schema\b/i, '')) &&
+    !COMPOUND_NON_ENGINEERING_RE.test(sanitized)
   ) {
     return 'engineering_operation'
   }
@@ -221,9 +222,13 @@ export function assessRuntimeAuditEscalation(
   const preserveApprovedAudit = input.hasApprovedFinalAudit
   const requiresAudit = input.initialRisk.highRisk || runtimeHighRisk || preserveApprovedAudit
   const escalated = !input.initialRisk.highRisk && runtimeHighRisk
-  // L4 requires an approved independent audit covering the final claims AND intact provenance (§3.3)
+  // L4 requires an approved independent audit covering the final claims AND intact provenance (§3.3).
+  // Already-audited high-risk plans (escalated === false && !addedHighRiskInference) keep L4 eligibility.
   const canMarkL4 =
-    !input.missingSourceProvenance && input.hasApprovedFinalAudit && !runtimeHighRisk
+    !input.missingSourceProvenance &&
+    input.hasApprovedFinalAudit &&
+    !escalated &&
+    !input.addedHighRiskInference
   if (input.missingSourceProvenance) {
     reasons.push('missing upstream artifact provenance prevents L4 certification')
   }

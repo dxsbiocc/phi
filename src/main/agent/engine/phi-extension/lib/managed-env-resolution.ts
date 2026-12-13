@@ -8,7 +8,7 @@ import {
   statSync
 } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve, win32 } from 'node:path'
 
 import {
   normalizeExternalBinding,
@@ -460,9 +460,9 @@ function normalizePathForCompare(value: string, platform: NodeJS.Platform): stri
   try {
     canonical = realpathSync(value)
   } catch {
-    canonical = resolve(value)
+    canonical = platform === 'win32' ? win32.resolve(value) : resolve(value)
   }
-  return platform === 'win32' ? canonical.toLowerCase() : canonical
+  return platform === 'win32' ? win32.normalize(canonical).toLowerCase() : canonical
 }
 
 function resolveOverrideCandidate(

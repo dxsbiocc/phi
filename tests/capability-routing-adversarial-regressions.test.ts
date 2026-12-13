@@ -1426,3 +1426,250 @@ test('Adversarial Round 3: notebook empty run_all & concurrent race, scriptPathF
   const provUnknown = compilePlanProvenanceReport({ state: pausedState, includeWrapperStore: false })
   assert.ok(provUnknown.epistemicAudit.warnings.some((w) => /unknown/i.test(w)))
 })
+
+test('Adversarial Round 4: win shim eol=, env -S, purpose-clause prohibitions, plan_review search, MCP dedupe, L4 audited high-risk, multi-variant preinstall, and replan done/scoped/forbidden bypasses', () => {
+  // 1. Windows shim with % disables eol=; on both for /f loops
+  const winPct = buildWindowsShimScript({
+    shimDir: 'C:\\Users\\100%dev\\shims',
+    command: 'python',
+    ecosystem: 'python',
+    envName: 'phi-python',
+    prefix: 'C:\\envs\\py',
+    executablePath: 'C:\\envs\\py\\python.exe'
+  })
+  assert.match(winPct, /for \/f delims\^=\^ eol\^= %%S/)
+  assert.match(winPct, /for \/f delims\^=\^ eol\^= %%T/)
+
+  // 2. scriptPathFromRun handles env -S / --split-string / --
+  assert.equal(scriptPathFromRun(['env', '-S', 'python3 -u', 'script.py']), 'script.py')
+  assert.equal(scriptPathFromRun(['env', '--split-string=python3 -m pytest']), 'python3.py')
+  assert.equal(scriptPathFromRun(['env', '--', 'Rscript', '--vanilla', 'plot.R']), 'plot.R')
+
+  // 3. Discovery: English purpose clauses, spaced CJK, parentheticals, uninstalled plan_review, capability_install reason, deduped requiredDiagnostics
+  const fastqcEntry: CatalogCapabilityEntry = {
+    ref: { kind: 'wrapper', id: 'fastqc', source: 'official_package', packageId: 'fastqc' },
+    title: 'FastQC',
+    summary: 'FASTQ quality control',
+    generation: 'g1',
+    executionLocality: 'worker_local',
+    installed: true
+  }
+  const uninstalledWrapper: CatalogCapabilityEntry = {
+    ref: { kind: 'wrapper', id: 'trimmomatic', source: 'official_package', packageId: 'trimmomatic' },
+    title: 'Trimmomatic',
+    summary: 'FASTQ adapter trimming',
+    generation: 'g1',
+    executionLocality: 'worker_local',
+    installed: false
+  }
+  const baseCtx: DiscoveryContext = {
+    projectId: 'p1',
+    taskGoal: 'Run QC on sample.fastq. Do not use fastqc to check quality.',
+    role: 'main',
+    mode: 'direct',
+    executionHost: 'local',
+    platform: 'darwin',
+    catalogGeneration: 'g1',
+    permissionVersion: 1,
+    envFingerprint: 'fp1'
+  }
+  const enPurpose = discoverTaskCapabilities({ catalog: [fastqcEntry], context: baseCtx })
+  assert.equal(enPurpose.delivered.some((c) => c.capability.id === 'fastqc'), false)
+
+  const zhSpaced = discoverTaskCapabilities({
+    catalog: [fastqcEntry],
+    context: { ...baseCtx, taskGoal: '对样本做质控，不要使用 fastqc 来做质控' }
+  })
+  assert.equal(zhSpaced.delivered.some((c) => c.capability.id === 'fastqc'), false)
+
+  const paren = discoverTaskCapabilities({
+    catalog: [fastqcEntry],
+    context: { ...baseCtx, taskGoal: 'Run QC. Do not use fastqc (v0.11).' }
+  })
+  assert.equal(paren.delivered.some((c) => c.capability.id === 'fastqc'), false)
+
+  const planReviewUninstalled = discoverTaskCapabilities({
+    catalog: [uninstalledWrapper],
+    context: { ...baseCtx, taskGoal: 'Run trimmomatic adapter trimming', mode: 'plan_review', role: 'PlanReview' }
+  })
+  assert.equal(planReviewUninstalled.delivered[0]?.nextAction?.tool, 'capability_search')
+
+  const directInstall = discoverTaskCapabilities({
+    catalog: [uninstalledWrapper],
+    context: { ...baseCtx, taskGoal: 'Run trimmomatic adapter trimming' }
+  })
+  assert.deepEqual(directInstall.delivered[0]?.nextAction?.requiredParameters, ['candidateId', 'reason'])
+
+  const dupDiag = discoverTaskCapabilities({
+    catalog: [fastqcEntry, fastqcEntry],
+    context: { ...baseCtx, taskGoal: 'Run QC', requiredRefs: [{ kind: 'wrapper', id: 'fastqc' }] }
+  })
+  assert.equal(dupDiag.requiredDiagnostics[0]?.availability, 'callable')
+
+  // 4. toCatalogEntriesFromSnapshot deduplicates connected MCP server against catalogPackages
+  const mcpSnap = toCatalogEntriesFromSnapshot(
+    {
+      capabilityCatalog: {
+        installedWrappers: [],
+        catalogPackages: [{ type: 'mcp', id: 'pubmed', title: 'PubMed', summary: 'Search PubMed' }]
+      }
+    } as never,
+    [{ name: 'mcp__pubmed__search', server: 'pubmed', tool: 'search', active: true }]
+  )
+  assert.equal(mcpSnap.filter((e) => e.ref.kind === 'mcp').length, 1)
+
+  // 5. Audit: validate schema compound non-engineering & already-audited high-risk plan keeps L4
+  assert.notEqual(
+    classifyResearchAction('Validate schema of counts.tsv and identify novel pathways'),
+    'engineering_operation'
+  )
+  const highRiskSpec: PlanSpec = {
+    version: PLAN_SPEC_VERSION,
+    goal: 'Compare treated vs control',
+    researchQuestion: 'Compare treated vs control expression',
+    steps: [{ id: 's1', title: 'S1', instructions: 'Compare', acceptance: 'Done', dependsOn: [] }]
+  }
+  const auditedHighRisk = assessRuntimeAuditEscalation({
+    initialRisk: assessPlanAuditRisk(highRiskSpec),
+    hasApprovedFinalAudit: true,
+    addedHighRiskInference: false,
+    missingSourceProvenance: false,
+    runtimeClaimsText: ['Treated group shows upregulated expression (p < 0.01)']
+  })
+  assert.equal(auditedHighRisk.canMarkL4, true)
+
+  // 6. Pre-install: multi-variant dep where v1 completed and v2 failed blocks dependent
+  const depV1: PreInstallItem = {
+    packageId: 'dep',
+    version: '1.0',
+    source: 'official',
+    trustLevel: 'official',
+    targetHost: 'local',
+    scope: 'project',
+    envLockDigest: 'd1'
+  }
+  const depV2: PreInstallItem = { ...depV1, version: '2.0' }
+  const appItem: PreInstallItem = { ...depV1, packageId: 'app', dependsOn: ['dep'], requiredByPlan: true }
+  const mvBatch = buildApprovedPreInstallBatch({
+    planRevision: 1,
+    allItems: [depV1, depV2, appItem],
+    selectedPackageIds: ['app']
+  })
+  const v1Key = 'official|dep|1.0|local|project'
+  const v2Key = 'official|dep|2.0|local|project'
+  const mvVerify = verifyPreInstallExecutionBatch({
+    batch: mvBatch,
+    currentPlanRevision: 1,
+    liveItems: [appItem],
+    progress: {
+      completedFingerprints: new Set([mvBatch.approvedFingerprints[v1Key]!]),
+      failedItems: { [v2Key]: 'network error' }
+    }
+  })
+  assert.equal(mvVerify.toInstall.length, 0)
+  assert.equal(mvVerify.invalidatedDrift.length, 1)
+
+  // 7. Replan: done s1 cannot satisfy dropping pending s2 required route; multi-step intent doesn't hide s2 route; deleting forbidden-scoped step with uncovered replacement blocked
+  const twoStepSpec: PlanSpec = {
+    version: PLAN_SPEC_VERSION,
+    goal: 'Two-step replan checks',
+    methodIntents: [
+      {
+        id: 'req-x-both',
+        mode: 'required',
+        target: { kind: 'wrapper', id: 'x' },
+        scope: { stepIds: ['s1', 's2'] },
+        source: 'user',
+        sourceRef: 'u1'
+      },
+      {
+        id: 'forb-z-s2',
+        mode: 'forbidden',
+        target: { kind: 'wrapper', id: 'z' },
+        scope: { stepIds: ['s2'] },
+        source: 'user',
+        sourceRef: 'u1'
+      }
+    ],
+    steps: [
+      {
+        id: 's1',
+        title: 'S1',
+        instructions: 'Run X',
+        acceptance: 'Done',
+        dependsOn: [],
+        route: { capability: { kind: 'wrapper', id: 'x' }, selection: 'required' }
+      },
+      {
+        id: 's2',
+        title: 'S2',
+        instructions: 'Run X again',
+        acceptance: 'Done',
+        dependsOn: ['s1'],
+        route: { capability: { kind: 'wrapper', id: 'x' }, selection: 'required' }
+      }
+    ]
+  }
+  let st2 = createPlanRunState({ id: 'r-r4', sessionId: 's1', spec: twoStepSpec, now: '2026-12-13T00:00:00.000Z' })
+  st2 = reducePlanRun(st2, { type: 'step_launched', stepId: 's1', agentRunId: 'ar-1', at: '2026-12-13T00:00:01.000Z' })
+  st2 = reducePlanRun(st2, {
+    type: 'step_succeeded',
+    stepId: 's1',
+    report: { status: 'completed', text: 'done', missingInputs: [] },
+    at: '2026-12-13T00:00:02.000Z'
+  })
+  st2 = reducePlanRun(st2, { type: 'pause', at: '2026-12-13T00:00:03.000Z' })
+
+  assert.throws(
+    () =>
+      reducePlanRun(st2, {
+        type: 'replace_remaining_steps',
+        spec: {
+          ...twoStepSpec,
+          steps: [
+            twoStepSpec.steps[0]!,
+            { id: 's2', title: 'S2', instructions: 'Plain', acceptance: 'Done', dependsOn: ['s1'] }
+          ]
+        },
+        at: '2026-12-13T00:00:04.000Z'
+      }),
+    /cannot silently drop required route/i
+  )
+
+  assert.throws(
+    () =>
+      reducePlanRun(st2, {
+        type: 'replace_remaining_steps',
+        spec: {
+          ...twoStepSpec,
+          methodIntents: [
+            {
+              ...twoStepSpec.methodIntents![0]!,
+              scope: { stepIds: ['s1', 's2-new'] }
+            },
+            {
+              id: 'forb-z-s2',
+              mode: 'forbidden',
+              target: { kind: 'wrapper', id: 'z' },
+              scope: { stepIds: ['s1'] },
+              source: 'user',
+              sourceRef: 'u1'
+            }
+          ],
+          steps: [
+            twoStepSpec.steps[0]!,
+            {
+              id: 's2-new',
+              title: 'S2 New',
+              instructions: 'Run X',
+              acceptance: 'Done',
+              dependsOn: ['s1'],
+              route: { capability: { kind: 'wrapper', id: 'x' }, selection: 'required' }
+            }
+          ]
+        },
+        at: '2026-12-13T00:00:04.000Z'
+      }),
+    /cannot bypass forbidden method intent/i
+  )
+})

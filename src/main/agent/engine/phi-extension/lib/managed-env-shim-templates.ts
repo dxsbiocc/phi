@@ -150,11 +150,11 @@ export function buildWindowsShimScript(params: ShimScriptParams): string {
     ? [
         `set "_phi_shim=${safeShimDir}"`,
         'setlocal EnableDelayedExpansion',
-        'for /f "delims=" %%S in ("!_phi_shim!") do (',
+        'for /f delims^=^ eol^= %%S in ("!_phi_shim!") do (',
         '  set "_phi_tmp=!_phi_tmp:;%%S;=;!"',
         '  set "_phi_tmp=!_phi_tmp:;%%S;=;!"',
         ')',
-        'for /f "delims=" %%T in ("!_phi_tmp!") do (',
+        'for /f delims^=^ eol^= %%T in ("!_phi_tmp!") do (',
         '  endlocal',
         '  set "_phi_tmp=%%T"',
         ')'

@@ -367,10 +367,34 @@ export function toCatalogEntriesFromSnapshot(
     })
   }
 
+  const connectedMcpServers = new Set<string>()
+  for (const tool of mcpTools ?? []) {
+    const parsed =
+      tool.server && tool.tool
+        ? { server: tool.server, tool: tool.tool }
+        : parseMcpToolName(tool.name)
+    if (parsed.server) connectedMcpServers.add(parsed.server)
+    entries.push({
+      ref: {
+        kind: 'mcp',
+        id: tool.name,
+        server: parsed.server,
+        tool: parsed.tool
+      },
+      title: `${parsed.server}/${parsed.tool}`,
+      generation,
+      executionLocality: (tool.executionLocality as ExecutionLocality) ?? 'desktop_host_bound',
+      installed: true,
+      active: tool.active,
+      connected: true
+    })
+  }
+
   for (const pkg of catalog?.catalogPackages ?? []) {
     if (pkg.type !== 'wrapper' && pkg.type !== 'skill' && pkg.type !== 'mcp') continue
     if (pkg.type === 'wrapper' && installedWrapperIds.has(pkg.id)) continue
     if (pkg.type === 'skill' && installedSkillIds.has(pkg.id)) continue
+    if (pkg.type === 'mcp' && connectedMcpServers.has(pkg.id)) continue
     entries.push({
       ref: {
         kind: pkg.type,
@@ -389,27 +413,6 @@ export function toCatalogEntriesFromSnapshot(
       ...(pkg.inputs ? { inputs: pkg.inputs } : {}),
       ...(pkg.outputs ? { outputs: pkg.outputs } : {}),
       installed: false
-    })
-  }
-
-  for (const tool of mcpTools ?? []) {
-    const parsed =
-      tool.server && tool.tool
-        ? { server: tool.server, tool: tool.tool }
-        : parseMcpToolName(tool.name)
-    entries.push({
-      ref: {
-        kind: 'mcp',
-        id: tool.name,
-        server: parsed.server,
-        tool: parsed.tool
-      },
-      title: `${parsed.server}/${parsed.tool}`,
-      generation,
-      executionLocality: (tool.executionLocality as ExecutionLocality) ?? 'desktop_host_bound',
-      installed: true,
-      active: tool.active,
-      connected: true
     })
   }
 

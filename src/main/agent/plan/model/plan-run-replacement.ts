@@ -46,7 +46,15 @@ export function validatePlanReplacementSpec(
     return { ok: false, message: `Replacement cannot modify started step "${locked.id}".` }
   }
 
+  const prevStepIdSet = new Set(state.spec.steps.map((s) => s.id))
   const nextStepIds = new Set(result.spec.steps.map((s) => s.id))
+  const addedStepIds = result.spec.steps.map((s) => s.id).filter((id) => !prevStepIdSet.has(id))
+  const isTerminalOrWillSkip = (status: string | undefined): boolean =>
+    status === 'done' ||
+    status === 'skipped' ||
+    status === 'failed' ||
+    status === 'interrupted' ||
+    status === 'cancelled'
 
   // Method constraints (required / forbidden) must be preserved across replan
   // and cannot be silently dropped, downgraded, mutated, narrowed, or violated.
@@ -113,53 +121,80 @@ export function validatePlanReplacementSpec(
               }
             }
           }
+          // If replan deleted a forbidden-scoped step and introduced new replacement steps,
+          // every newly added step must remain covered by the forbidden scope (or keep it run-wide).
+          if (prevStepIds.some((sid) => !nextStepIds.has(sid))) {
+            for (const addedId of addedStepIds) {
+              if (!nextScopedSet.has(addedId)) {
+                return {
+                  ok: false,
+                  message: `Replacement cannot bypass forbidden method intent "${prev.id}" by replacing scoped step with uncovered step "${addedId}".`
+                }
+              }
+            }
+          }
         }
       }
     }
   }
 
   // Synthesize required intents from approved steps that declared `route.selection === 'required'`
-  // (not already covered by an explicit required methodIntent) so replanning cannot silently
-  // erase required step routes.
+  // (not already covered specifically by an explicit required methodIntent) so replanning cannot
+  // silently erase required step routes.
   const prevSpecIntents = state.spec.methodIntents ?? []
   const nextSpecIntents = result.spec.methodIntents ?? []
   const nextStepsById = new Map(result.spec.steps.map((s) => [s.id, s]))
+  const hasNonTerminalReplacementStep = result.spec.steps.some(
+    (s) => !isTerminalOrWillSkip(state.steps[s.id]?.status)
+  )
   for (const prevStep of state.spec.steps) {
     if (prevStep.route?.selection !== 'required') continue
     const reqCap = prevStep.route.capability
-    const alreadyInPrevSpec = prevSpecIntents.some(
-      (intent) =>
-        intent.mode === 'required' &&
-        intent.target.kind !== 'methodology' &&
-        capabilityRefsMatch(intent.target as PlanCapabilityRef, reqCap, 'strict')
-    )
+    const alreadyInPrevSpec = prevSpecIntents.some((intent) => {
+      if (intent.mode !== 'required' || intent.target.kind === 'methodology') return false
+      const scoped = intent.scope?.stepIds
+      const coversSpecifically =
+        scoped && scoped.length > 0
+          ? scoped.length === 1 && scoped[0] === prevStep.id
+          : state.spec.steps.length === 1
+      if (!coversSpecifically) return false
+      return capabilityRefsMatch(intent.target as PlanCapabilityRef, reqCap, 'strict')
+    })
     if (alreadyInPrevSpec) continue
 
     const prevStatus = state.steps[prevStep.id]?.status
-    // If the step already completed cleanly, its required route was already executed.
-    if (prevStatus === 'done') continue
+    // If the step already completed cleanly (or was explicitly skipped), no replacement route is needed.
+    if (prevStatus === 'done' || prevStatus === 'skipped') continue
 
     // Otherwise, the replacement must preserve the required capability either on the
-    // same step's required route, another non-done step's required route, or a required methodIntent.
+    // same non-terminal step's required route, another non-terminal step's required route,
+    // or a required methodIntent covering at least one non-terminal step.
     const sameStepPreserved =
       nextStepsById.get(prevStep.id)?.route?.selection === 'required' &&
       capabilityRefsMatch(nextStepsById.get(prevStep.id)!.route!.capability, reqCap, 'strict') &&
-      prevStatus !== 'failed' &&
-      prevStatus !== 'interrupted'
+      !isTerminalOrWillSkip(prevStatus)
     const anyReplacementStepPreserved = result.spec.steps.some((nextStep) => {
       if (nextStep.route?.selection !== 'required') return false
       if (!capabilityRefsMatch(nextStep.route.capability, reqCap, 'strict')) return false
-      const existingStatus = state.steps[nextStep.id]?.status
-      // Failed/interrupted steps kept unchanged become skipped during replacement.
-      if (existingStatus === 'failed' || existingStatus === 'interrupted') return false
-      return true
+      return !isTerminalOrWillSkip(state.steps[nextStep.id]?.status)
     })
-    const preservedInIntents = nextSpecIntents.some(
-      (intent) =>
-        intent.mode === 'required' &&
-        intent.target.kind !== 'methodology' &&
-        capabilityRefsMatch(intent.target as PlanCapabilityRef, reqCap, 'strict')
+    const alreadyDoneWithSameCap = state.spec.steps.some(
+      (s) =>
+        state.steps[s.id]?.status === 'done' &&
+        s.route !== undefined &&
+        capabilityRefsMatch(s.route.capability, reqCap, 'strict')
     )
+    const preservedInIntents = nextSpecIntents.some((intent) => {
+      if (intent.mode !== 'required' || intent.target.kind === 'methodology') return false
+      if (!capabilityRefsMatch(intent.target as PlanCapabilityRef, reqCap, 'strict')) return false
+      const scoped = intent.scope?.stepIds
+      if (!scoped || scoped.length === 0) {
+        return hasNonTerminalReplacementStep && !alreadyDoneWithSameCap
+      }
+      // Every step in the intent's scope must be non-terminal so an already-done step
+      // cannot pre-satisfy the multi-step union intent and let the pending step skip reqCap.
+      return scoped.every((sid) => !isTerminalOrWillSkip(state.steps[sid]?.status))
+    })
     if (!sameStepPreserved && !anyReplacementStepPreserved && !preservedInIntents) {
       return {
         ok: false,

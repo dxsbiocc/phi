@@ -142,18 +142,22 @@ const PROHIBITION_TRIGGER_RE =
   /(?:(?:不要(?:使用|运行|调用)|禁止(?:使用|运行|调用)|别用)\s*([^.!?;；。，,\n]+)|(?:do\s+not\s+use|don't\s+use|never\s+use|avoid\s+using)\s+([^.!?;；。\n]+))/giu
 
 function cleanProhibitedToken(raw: string): string | undefined {
-  const trimmed = raw
+  const withoutParens = raw.replace(/\s*\([^)]*\)?$/gu, '')
+  const trimmed = withoutParens
     .trim()
     .replace(/^[\s"'`“”‘’()[\]{}<>]+/u, '')
     .replace(/[\s"'`“”‘’()[\]{}<>.,!?;:]+$/u, '')
   if (!trimmed) return undefined
-  // Strip trailing CJK prose/verb suffix attached to an ASCII tool ID (e.g. "fastqc进行质控")
-  const asciiPrefix = /^([a-z0-9][a-z0-9_.:/-]*)[\u4e00-\u9fff]/iu.exec(trimmed)
+  // Strip trailing CJK prose/verb suffix attached to an ASCII tool ID (e.g. "fastqc进行质控" or "fastqc 来做质控")
+  const asciiPrefix = /^([a-z0-9][a-z0-9_.:/-]*)\s*[\u4e00-\u9fff]/iu.exec(trimmed)
   if (asciiPrefix && asciiPrefix[1]) {
     return asciiPrefix[1].toLowerCase()
   }
   return trimmed.toLowerCase()
 }
+
+const EN_PURPOSE_TAIL_RE =
+  /\s+(?:to|for|on|in|with|as|when|while|because|since|instead)\b.*$/iu
 
 function extractProhibitedTargets(prompt: string): {
   prohibitedIds: Set<string>
@@ -167,7 +171,8 @@ function extractProhibitedTargets(prompt: string): {
       if (enClause !== undefined) {
         // For English clauses, stop before a comma introducing a new action verb/clause
         // (e.g. "Do not use fastqc, run bowtie2"), while keeping comma-separated tool lists
-        // (e.g. "Do not use fastqc, trimmomatic, or cutadapt").
+        // (e.g. "Do not use fastqc, trimmomatic, or cutadapt"), and preserve trailing
+        // prepositional/purpose tails (e.g. "to check quality", "for RNA-seq") in strippedPrompt.
         const commaParts = clause.split(',')
         const keptParts: string[] = []
         const remainderParts: string[] = []
@@ -194,12 +199,20 @@ function extractProhibitedTargets(prompt: string): {
             keptParts.push(part)
           }
         }
-        const targetSegment = keptParts.join(',')
+        const rawTargetSegment = keptParts.join(',')
+        const purposeMatch = EN_PURPOSE_TAIL_RE.exec(rawTargetSegment)
+        const targetSegment = purposeMatch
+          ? rawTargetSegment.slice(0, purposeMatch.index)
+          : rawTargetSegment
+        const preservedTail = [
+          ...(purposeMatch ? [purposeMatch[0]] : []),
+          ...(remainderParts.length > 0 ? [remainderParts.join(',')] : [])
+        ].join(' ')
         for (const piece of targetSegment.split(/\s*(?:,|、|\band\b|\bor\b)\s*/iu)) {
           const cleaned = cleanProhibitedToken(piece)
           if (cleaned) prohibitedIds.add(cleaned)
         }
-        return remainderParts.length > 0 ? ` ${remainderParts.join(',')} ` : ' '
+        return preservedTail ? ` ${preservedTail} ` : ' '
       }
       for (const piece of clause.split(/\s*(?:、|和|或|与|及|\band\b|\bor\b)\s*/iu)) {
         const cleaned = cleanProhibitedToken(piece)
@@ -432,6 +445,20 @@ export function resolveCapabilityAvailability(
   }
 }
 
+function capabilitySearchAction(entry: CatalogCapabilityEntry): CandidateNextAction {
+  const searchableType =
+    entry.ref.kind === 'wrapper' || entry.ref.kind === 'skill' || entry.ref.kind === 'mcp'
+      ? entry.ref.kind
+      : undefined
+  return {
+    tool: 'capability_search',
+    requiredParameters: ['query'],
+    example: searchableType
+      ? { query: entry.ref.id, type: searchableType }
+      : { query: entry.ref.id }
+  }
+}
+
 function filterActionByRegisteredTools(
   action: CandidateNextAction | undefined,
   entry: CatalogCapabilityEntry,
@@ -442,11 +469,7 @@ function filterActionByRegisteredTools(
   const registered = new Set(ctx.registeredTools)
   if (registered.has(action.tool)) return action
   if (registered.has('capability_search')) {
-    return {
-      tool: 'capability_search',
-      requiredParameters: ['query'],
-      example: { query: entry.ref.id, type: entry.ref.kind }
-    }
+    return capabilitySearchAction(entry)
   }
   return undefined
 }
@@ -465,24 +488,20 @@ function buildNextActionForRole(
     ctx.role === 'PlanReview' ||
     ctx.role === 'ScientificAudit'
   ) {
-    if (entry.ref.kind === 'wrapper') {
+    if (entry.ref.kind === 'wrapper' && availability !== 'installable') {
       action = {
         tool: 'wrapper_inspect',
         requiredParameters: ['id'],
         example: { id: entry.ref.id }
       }
-    } else if (entry.ref.kind === 'skill' && entry.guidanceOnly) {
+    } else if (entry.ref.kind === 'skill' && entry.guidanceOnly && availability !== 'installable') {
       action = {
         tool: 'read',
         requiredParameters: ['path'],
         example: { path: `skill://${entry.ref.id}` }
       }
     } else {
-      action = {
-        tool: 'capability_search',
-        requiredParameters: ['query'],
-        example: { query: entry.ref.id, type: entry.ref.kind }
-      }
+      action = capabilitySearchAction(entry)
     }
     return filterActionByRegisteredTools(action, entry, ctx)
   }
@@ -490,8 +509,11 @@ function buildNextActionForRole(
   if (availability === 'installable') {
     action = {
       tool: 'capability_install',
-      requiredParameters: ['candidateId'],
-      example: { candidateId: entry.ref.packageId ?? entry.ref.id }
+      requiredParameters: ['candidateId', 'reason'],
+      example: {
+        candidateId: entry.ref.packageId ?? entry.ref.id,
+        reason: `Install ${entry.ref.id} required for task`
+      }
     }
     return filterActionByRegisteredTools(action, entry, ctx)
   }
@@ -591,6 +613,16 @@ export function discoverTaskCapabilities(options: {
   const { catalog, context, mode = 'shadow', maxCandidates = 3, maxCharsBudget = 2400 } = options
   const contextKey = buildDiscoveryContextKey(context)
 
+  // Deduplicate strictly by full canonical key (NEVER merge same-name different-source!)
+  // Done before requiredDiagnostics so identical duplicate catalog entries never trigger
+  // spurious `ambiguous_capability_ref`.
+  const deduped = new Map<string, CatalogCapabilityEntry>()
+  for (const entry of catalog) {
+    const key = canonicalCapabilityKey(entry.ref)
+    if (!deduped.has(key)) deduped.set(key, entry)
+  }
+  const uniqueCatalog = [...deduped.values()]
+
   // Always compute required diagnostics independently of recommendation quota (§4.2)
   const requiredDiagnostics: Array<{
     ref: CanonicalCapabilityRef
@@ -599,7 +631,7 @@ export function discoverTaskCapabilities(options: {
   }> = []
   for (const req of context.requiredRefs ?? []) {
     const reqKey = canonicalCapabilityKey(req)
-    const exactMatch = catalog.find((e) => canonicalCapabilityKey(e.ref) === reqKey)
+    const exactMatch = deduped.get(reqKey)
     if (exactMatch) {
       const avail = resolveCapabilityAvailability(exactMatch, context)
       requiredDiagnostics.push({
@@ -609,7 +641,7 @@ export function discoverTaskCapabilities(options: {
       })
       continue
     }
-    const partialMatches = catalog.filter(
+    const partialMatches = uniqueCatalog.filter(
       (e) =>
         e.ref.kind === req.kind &&
         e.ref.id === req.id &&
@@ -660,13 +692,6 @@ export function discoverTaskCapabilities(options: {
       truncatedByBudget: [],
       requiredDiagnostics
     }
-  }
-
-  // Deduplicate strictly by full canonical key (NEVER merge same-name different-source!)
-  const deduped = new Map<string, CatalogCapabilityEntry>()
-  for (const entry of catalog) {
-    const key = canonicalCapabilityKey(entry.ref)
-    if (!deduped.has(key)) deduped.set(key, entry)
   }
 
   const { prohibitedIds: inlineProhibitedIds, strippedPrompt } = extractProhibitedTargets(

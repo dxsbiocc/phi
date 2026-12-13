@@ -28,6 +28,25 @@ export function scriptPathFromRun(run: readonly string[]): string | undefined {
       idx += 1
       while (idx < run.length) {
         const next = run[idx]?.trim() ?? ''
+        if (next === '--') {
+          idx += 1
+          break
+        }
+        if (next === '-S' || next === '--split-string') {
+          const splitArg = run[idx + 1]?.trim() ?? ''
+          const splitTokens = splitArg.split(/\s+/u).filter(Boolean)
+          return scriptPathFromRun([...splitTokens, ...run.slice(idx + 2)])
+        }
+        if (next.startsWith('--split-string=')) {
+          const splitArg = next.slice('--split-string='.length).trim()
+          const splitTokens = splitArg.split(/\s+/u).filter(Boolean)
+          return scriptPathFromRun([...splitTokens, ...run.slice(idx + 1)])
+        }
+        if (next.startsWith('-S') && next.length > 2) {
+          const splitArg = next.slice(2).trim()
+          const splitTokens = splitArg.split(/\s+/u).filter(Boolean)
+          return scriptPathFromRun([...splitTokens, ...run.slice(idx + 1)])
+        }
         if (next === '-u' || next === '--unset' || next === '-C' || next === '--chdir') {
           idx += 2
           continue
