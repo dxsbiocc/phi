@@ -280,6 +280,29 @@ export {
   type RuntimeEnvironmentIdentity
 } from './lib/managed-env-identity'
 export {
+  buildDiscoveryContextKey,
+  canonicalCapabilityKey,
+  discoverTaskCapabilities,
+  expandQueryTokens,
+  isPureDiscussionPrompt,
+  resolveCapabilityAvailability,
+  sanitizeCapabilityMetadataText,
+  validatePreCallExecutionBinding,
+  type CandidateNextAction,
+  type CanonicalCapabilityRef,
+  type CapabilityAvailability,
+  type CapabilityKind,
+  type CapabilitySource,
+  type CatalogCapabilityEntry,
+  type DiscoveryContext,
+  type DiscoveryDeliveryRecord,
+  type DiscoveryRole,
+  type ExecutionLocality,
+  type PreCallBindingCheckInput,
+  type PreCallBindingCheckResult,
+  type TaskCapabilityCandidate
+} from './lib/capability-discovery'
+export {
   assessToolCallRisk,
   classifyPathTrustZone,
   decideToolPolicyWithRealPath,

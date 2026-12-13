@@ -187,7 +187,7 @@ function renderWrappersSection(
   const remaining = sorted.length - visible.length
   if (remaining > 0) {
     lines.push(
-      `(+${remaining} more installed wrappers; use \`capability_search(type="wrapper")\` to find them)`
+      `(+${remaining} more installed wrappers; use \`capability_search({"query":"<keywords>","type":"wrapper"})\` to find them)`
     )
   }
   return lines
