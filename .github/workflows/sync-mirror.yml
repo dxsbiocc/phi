@@ -109,7 +109,7 @@ jobs:
           # Replace atomically so the host cron never reads a half-written script.
           $SSH_CMD "$REMOTE" "echo '$SCRIPT_SHA  $REMOTE_TMP/sync-phi-release.py' | sha256sum -c - && install -m 0755 '$REMOTE_TMP/sync-phi-release.py' '$REMOTE_TMP/sync-phi-release.py.new' && mv -f '$REMOTE_TMP/sync-phi-release.py.new' /home/ubuntu/bin/sync-phi-release.py"
 
-          $SSH_CMD "$REMOTE" "PHI_RELEASE_TAG='$TAG' PHI_UPDATE_LATEST='$IS_LATEST' /usr/bin/python3 /home/ubuntu/bin/sync-phi-release.py"
+          $SSH_CMD "$REMOTE" "PHI_RELEASE_TAG='$TAG' PHI_UPDATE_LATEST='$IS_LATEST' PHI_MIRROR_WAIT_LOCK='1' /usr/bin/python3 /home/ubuntu/bin/sync-phi-release.py"
 
           $SSH_CMD "$REMOTE" bash -s -- "$ROOT" <<'REMOTE_SH'
           set -euo pipefail

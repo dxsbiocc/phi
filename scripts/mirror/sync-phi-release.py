@@ -18,6 +18,12 @@ LOCK_PATH = os.environ.get("PHI_MIRROR_LOCK", "/home/ubuntu/.phi-release-sync.lo
 TOKEN = os.environ.get("GITHUB_TOKEN", "").strip()
 TAG_OVERRIDE = os.environ.get("PHI_RELEASE_TAG", "").strip()
 UPDATE_LATEST = os.environ.get("PHI_UPDATE_LATEST", "1").strip().lower() not in ("0", "false", "no")
+WAIT_LOCK = os.environ.get("PHI_MIRROR_WAIT_LOCK", "0").strip().lower() in ("1", "true", "yes")
+SPEED_LIMIT = int(os.environ.get("PHI_MIRROR_SPEED_LIMIT", "204800"))  # 200 KB/s fast-failover floor
+SPEED_TIME = int(os.environ.get("PHI_MIRROR_SPEED_TIME", "30"))
+MAX_TIME = int(os.environ.get("PHI_MIRROR_MAX_TIME", "600"))  # 10 min cap per source attempt
+FALLBACK_SPEED_LIMIT = int(os.environ.get("PHI_MIRROR_FALLBACK_SPEED_LIMIT", "51200"))  # 50 KB/s
+FALLBACK_MAX_TIME = int(os.environ.get("PHI_MIRROR_FALLBACK_MAX_TIME", "1200"))  # 20 min fallback cap
 
 _env_mirror = os.environ.get("GH_MIRROR_PREFIX")
 MIRROR_PREFIXES = (
@@ -41,31 +47,42 @@ def fetch_release() -> dict:
 
 def download_with_mirrors(dl_url: str, tmp: Path, expected_size: int) -> None:
     is_tty = sys.stdout.isatty()
-    for prefix in MIRROR_PREFIXES:
-        url = f"{prefix}{dl_url}" if prefix else dl_url
-        label = prefix.rstrip("/") if prefix else "direct"
-        print(f"  -> [{label}]", flush=True)
-        cmd = [
-            "curl", "-fSL", "-C", "-",
-            "--connect-timeout", "20",
-            "--speed-time", "30",
-            "--speed-limit", "10240",
-            "--retry", "3",
-            "--retry-delay", "3",
-            "-o", str(tmp),
-            url,
-        ]
-        if not is_tty:
-            cmd.insert(1, "-sS")
-        res = subprocess.run(cmd)
-        if res.returncode == 0 and tmp.is_file():
-            actual = tmp.stat().st_size
-            if expected_size <= 0 or actual == expected_size:
-                return
-            print(f"  -> [{label}] size mismatch ({actual} != {expected_size}), retrying...", file=sys.stderr)
-            tmp.unlink(missing_ok=True)
-        else:
-            print(f"  -> [{label}] failed (exit {res.returncode}), trying next...", file=sys.stderr)
+    passes = [
+        ("fast", SPEED_LIMIT, SPEED_TIME, MAX_TIME, 1),
+        ("fallback", FALLBACK_SPEED_LIMIT, max(SPEED_TIME, 45), FALLBACK_MAX_TIME, 2),
+    ]
+    for pass_name, speed_limit, speed_time, max_time, retries in passes:
+        for prefix in MIRROR_PREFIXES:
+            if expected_size > 0 and tmp.is_file() and tmp.stat().st_size > expected_size:
+                tmp.unlink(missing_ok=True)
+            url = f"{prefix}{dl_url}" if prefix else dl_url
+            label = prefix.rstrip("/") if prefix else "direct"
+            suffix = "" if pass_name == "fast" else f" ({pass_name})"
+            print(f"  -> [{label}]{suffix}", flush=True)
+            cmd = [
+                "curl", "-fSL", "-C", "-",
+                "--connect-timeout", "20",
+                "--speed-time", str(speed_time),
+                "--speed-limit", str(speed_limit),
+                "--max-time", str(max_time),
+                "--retry", str(retries),
+                "--retry-delay", "3",
+                "-o", str(tmp),
+                url,
+            ]
+            if not is_tty:
+                cmd.insert(1, "-sS")
+            res = subprocess.run(cmd)
+            if res.returncode == 0 and tmp.is_file():
+                actual = tmp.stat().st_size
+                if expected_size <= 0 or actual == expected_size:
+                    return
+                print(f"  -> [{label}] size mismatch ({actual} != {expected_size}), retrying...", file=sys.stderr)
+                tmp.unlink(missing_ok=True)
+            else:
+                if res.returncode == 33 and tmp.is_file():
+                    tmp.unlink(missing_ok=True)
+                print(f"  -> [{label}] failed (exit {res.returncode}), trying next...", file=sys.stderr)
     raise RuntimeError(f"All download sources failed for {dl_url}")
 
 
@@ -101,8 +118,11 @@ def main() -> int:
     try:
         fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
-        print("[skip] another sync instance is running", flush=True)
-        return 0
+        if not WAIT_LOCK:
+            print("[skip] another sync instance is running", flush=True)
+            return 0
+        print("[wait] another sync instance is running; waiting for lock...", flush=True)
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
 
     rel = fetch_release()
     tag = (rel.get("tag_name") or "").strip()
