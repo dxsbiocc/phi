@@ -8,6 +8,7 @@ import type { PlanProvenanceReportBundle } from './provenance-report'
 import type {
   ExecutionEvidenceRecord,
   ExecutionEvidenceStore,
+  SubtaskRecoveryBudgetSnapshot,
   ToolExecutionReceipt
 } from '../engine/phi-extension/lib/execution-evidence'
 import type { PlanStalenessReport, StepEvidenceFingerprint } from '../scientific-context/staleness'
@@ -46,6 +47,15 @@ export interface PlanRunServiceStore {
     sessionId: string,
     runId: string
   ): ExecutionEvidenceRecord[] | null
+  writeRecoveryBudgets?(
+    sessionId: string,
+    runId: string,
+    snapshot: SubtaskRecoveryBudgetSnapshot
+  ): Awaitable<void>
+  readRecoveryBudgets?(
+    sessionId: string,
+    runId: string
+  ): SubtaskRecoveryBudgetSnapshot | null
 }
 
 export interface PlanRunServiceDependencies<StoredEvent extends Record<string, unknown>> {
@@ -225,6 +235,8 @@ export interface PlanRunService {
       | undefined
     >
   ): Promise<number>
+  /** Evict in-memory execution evidence and recovery budget state for a closed session. */
+  evictSession?(sessionId: string): void
 }
 
 export type { TimelineEvent }

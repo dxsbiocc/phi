@@ -60,7 +60,8 @@ export function bundledEnvironmentsDir(): string {
  */
 export function resolveSkillEnvironment(
   skill: ValidatedSkill,
-  sessionEnvironment?: string
+  sessionEnvironment?: string,
+  scriptPath?: string
 ): { ref: string; warnings: string[] } {
   const declared = skill.phi?.environment
   if (typeof declared === 'string' && declared.length > 0) {
@@ -68,6 +69,13 @@ export function resolveSkillEnvironment(
   }
   if (typeof sessionEnvironment === 'string' && sessionEnvironment.length > 0) {
     return { ref: sessionEnvironment, warnings: [] }
+  }
+  const lowerScript = scriptPath?.trim().toLowerCase() ?? ''
+  if (lowerScript.endsWith('.r') || lowerScript.endsWith('.rmd')) {
+    return {
+      ref: 'phi:r@1',
+      warnings: [`skill ${skill.name} declares no environment; inferred phi:r@1 from ${scriptPath}`]
+    }
   }
   return {
     ref: FALLBACK_ENVIRONMENT,

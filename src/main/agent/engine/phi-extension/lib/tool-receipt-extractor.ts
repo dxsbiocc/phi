@@ -31,6 +31,11 @@ const SHELL_LAUNCHER_PREFIXES = new Set([
   'nohup',
   'sudo',
   'xargs',
+  'command',
+  'exec',
+  'eval',
+  'timeout',
+  'stdbuf',
   'bash',
   'sh',
   'zsh',
@@ -41,15 +46,57 @@ const SHELL_LAUNCHER_PREFIXES = new Set([
   'rscript'
 ])
 
-function commandInvokesForbiddenToken(cmd: string, tokens: readonly string[]): boolean {
+const LAUNCHER_FLAGS_WITH_VALUE = new Set([
+  '-n',
+  '-u',
+  '-g',
+  '-p',
+  '-C',
+  '-S',
+  '-s',
+  '-k',
+  '-t',
+  '-i',
+  '-o',
+  '-e',
+  '--user',
+  '--group',
+  '--signal',
+  '--kill-after',
+  '--chdir',
+  '--unset'
+])
+
+function commandInvokesForbiddenToken(
+  cmd: string,
+  tokens: readonly string[],
+  depth = 0
+): boolean {
+  if (depth > 3) return false
   const lowerTokens = tokens.map((t) => t.toLowerCase())
   const matchesToken = (candidate: string): boolean => {
-    const cleaned = candidate.replace(/^["']|["']$/g, '').trim().toLowerCase()
+    const cleaned = candidate.replace(/^["']+|["']+$/g, '').trim().toLowerCase()
     if (!cleaned) return false
     const base = cleaned.split(/[\\/]/).pop() ?? cleaned
-    // Strip .exe/.cmd/.sh/.py/.r suffix only for basename executable matching
     const baseNoExecExt = base.replace(/\.(?:exe|cmd|bat|ps1)$/i, '')
     return lowerTokens.some((tok) => cleaned === tok || base === tok || baseNoExecExt === tok)
+  }
+
+  // Pre-scan full command before splitting on `;` so multi-statement inline payloads like
+  // `python3 -c "import os; os.system('fastqc a.fq')"` or `Rscript -e "system('fastqc a.fq')"`
+  // are never broken across statement separators (§3.1).
+  const preInlineRe =
+    /(?:^|[\s;&|(])(?:(?:[A-Za-z0-9_./\\-]+[\\/])?(python3?|rscript|bash|sh|zsh|pwsh|powershell))\s+(?:-[A-Za-z]+\s+)*?(?:-c|-lc|-e|-command)\s+(['"])([\s\S]+?)\2/giu
+  let inlineMatch: RegExpExecArray | null
+  while ((inlineMatch = preInlineRe.exec(cmd)) !== null) {
+    const launcher = inlineMatch[1]!.toLowerCase()
+    const payload = inlineMatch[3]!.trim()
+    if (!payload) continue
+    if (launcher === 'python' || launcher === 'python3' || launcher === 'rscript') {
+      if (evalCodeInvokesForbiddenToken(payload, tokens)) return true
+    } else if (commandInvokesForbiddenToken(payload, tokens, depth + 1)) {
+      return true
+    }
   }
 
   // Split shell command into pipeline/statement segments; check ONLY executable positions
@@ -57,14 +104,15 @@ function commandInvokesForbiddenToken(cmd: string, tokens: readonly string[]): b
   // so reading existing reports (`cat results/fastqc.html`) NEVER triggers a false positive (§3.1).
   const segments = cmd.split(/(?:\r?\n|&&|\|\||[;|]|`|\$\()/u)
   for (const rawSegment of segments) {
-    const words = rawSegment.trim().split(/\s+/u).filter(Boolean)
+    const trimmedSeg = rawSegment.trim()
+    if (!trimmedSeg) continue
+    const words = trimmedSeg.split(/\s+/u).filter(Boolean)
     let i = 0
-    // Skip leading VAR=val env assignments
     while (i < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i]!)) i += 1
     if (i >= words.length) continue
     const first = words[i]!
     if (matchesToken(first)) return true
-    const firstBase = first.replace(/^["']|["']$/g, '').split(/[\\/]/).pop()?.toLowerCase() ?? ''
+    const firstBase = first.replace(/^["']+|["']+$/g, '').split(/[\\/]/).pop()?.toLowerCase() ?? ''
     if (firstBase === 'nextflow' && words[i + 1]?.toLowerCase() === 'run' && words[i + 2]) {
       const target = words[i + 2]!.replace(/^\.\//, '')
       if (matchesToken(target) || lowerTokens.some((tok) => target.toLowerCase().endsWith(`/${tok}`))) {
@@ -75,7 +123,6 @@ function commandInvokesForbiddenToken(cmd: string, tokens: readonly string[]): b
       (firstBase === 'conda' || firstBase === 'micromamba' || firstBase === 'mamba') &&
       words[i + 1]?.toLowerCase() === 'run'
     ) {
-      // Skip flags like -n <env> / -p <prefix> / --no-capture-output
       let j = i + 2
       while (j < words.length && words[j]!.startsWith('-')) {
         const flag = words[j]!
@@ -84,26 +131,67 @@ function commandInvokesForbiddenToken(cmd: string, tokens: readonly string[]): b
       if (j < words.length && matchesToken(words[j]!)) return true
     }
     if (SHELL_LAUNCHER_PREFIXES.has(firstBase)) {
-      let j = i + 1
-      while (j < words.length && (words[j]!.startsWith('-') || /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[j]!))) {
-        j += words[j] === '-m' ? 1 : 1
+      // Handle `bash -c ' ... '` / `python3 -c "..."` inline code payloads
+      const inlineFlagMatch = /\s(?:-c|-lc|-command)\s+(['"])([\s\S]+?)\1/iu.exec(trimmedSeg)
+      if (inlineFlagMatch?.[2]) {
+        const inner = inlineFlagMatch[2].trim()
+        if (firstBase === 'python' || firstBase === 'python3') {
+          if (evalCodeInvokesForbiddenToken(inner, tokens)) return true
+        } else if (commandInvokesForbiddenToken(inner, tokens, depth + 1)) {
+          return true
+        }
       }
-      if (j < words.length && matchesToken(words[j]!)) return true
+      let j = i + 1
+      while (
+        j < words.length &&
+        (words[j]!.startsWith('-') || /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[j]!))
+      ) {
+        const flag = words[j]!
+        j += LAUNCHER_FLAGS_WITH_VALUE.has(flag) ? 2 : 1
+      }
+      if (firstBase === 'timeout' && j < words.length && /^\d+(?:\.\d+)?[smhd]?$/i.test(words[j]!)) {
+        j += 1
+      }
+      if (j < words.length) {
+        if (matchesToken(words[j]!)) return true
+        const rest = words.slice(j).join(' ').replace(/^["']+|["']+$/g, '').trim()
+        if (rest && rest !== trimmedSeg && commandInvokesForbiddenToken(rest, tokens, depth + 1)) {
+          return true
+        }
+      }
     }
   }
   return false
 }
 
 function evalCodeInvokesForbiddenToken(code: string, tokens: readonly string[]): boolean {
+  const hasExecSink =
+    /(?:subprocess\.[A-Za-z_]+|os\.system|os\.popen|system2?|processx::run|execSync|execFileSync|spawn(?:Sync)?)\s*\(/i.test(
+      code
+    )
+  // Strip read-only file-open/path calls before scanning indirect string variables
+  // so `subprocess.run(['ls']); open('results/fastqc').read()` never false-positives.
+  const codeWithoutFileReads = code.replace(
+    /\b(?:open|Path|read_csv|read_table|read_excel|readLines|read\.csv|read\.table|readFileSync|readFile)\s*\([^)\n]*\)/giu,
+    ' __FILE_READ__ '
+  )
   for (const token of tokens) {
     const escaped = escapeRegExp(token)
-    // Match subprocess/system/exec/spawn or direct Python/R module import sinks,
+    // Match subprocess/system/exec/spawn, dynamic import, or R library/processx sinks,
     // NOT reading existing files like `open('fastqc.html')`.
     const sinkRe = new RegExp(
-      `(?:subprocess\\.[A-Za-z_]+|os\\.system|os\\.popen|system2?|execSync|execFileSync|spawn(?:Sync)?)\\s*\\([^\\n)]{0,120}(?<![A-Za-z0-9_.-])${escaped}(?![A-Za-z0-9_.-])|(?:^|[;\\n])\\s*(?:import|from)\\s+${escaped}\\b`,
+      `(?:subprocess\\.[A-Za-z_]+|os\\.system|os\\.popen|system2?|processx::run|execSync|execFileSync|spawn(?:Sync)?)\\s*\\([^\\n)]{0,160}(?<![A-Za-z0-9_.-])${escaped}(?![A-Za-z0-9_.-])|(?:^|[;\\n])\\s*(?:import|from)\\s+${escaped}\\b|(?:importlib\\.import_module|__import__|library|require)\\s*\\(\\s*['"]?${escaped}['"]?\\s*[,)]`,
       'im'
     )
     if (sinkRe.test(code)) return true
+    if (
+      hasExecSink &&
+      new RegExp(`['"](?:[^'"\\n]*[\\/])?${escaped}(?:\\s[^'"\\n]*)?['"]`, 'i').test(
+        codeWithoutFileReads
+      )
+    ) {
+      return true
+    }
   }
   return false
 }
@@ -152,7 +240,13 @@ export function findForbiddenIntentViolation(options: {
           : ''
     if (text.trim()) {
       for (const intent of forbiddenIntents) {
-        if (intent.target.kind !== 'wrapper' && intent.target.kind !== 'skill') continue
+        if (
+          intent.target.kind !== 'wrapper' &&
+          intent.target.kind !== 'skill' &&
+          intent.target.kind !== 'script'
+        ) {
+          continue
+        }
         const fullId = intent.target.id?.trim() ?? ''
         if (!fullId) continue
         const shortId = fullId.split('/').pop()?.trim() ?? ''
@@ -284,7 +378,28 @@ export function inferActualInputs(args: unknown): ExecutionInputRef[] | undefine
       'filePath',
       'files',
       'reads',
-      'samplesheet'
+      'samplesheet',
+      'sample_sheet',
+      'samples',
+      'fastq',
+      'fastq_1',
+      'fastq_2',
+      'r1',
+      'r2',
+      'bam',
+      'cram',
+      'vcf',
+      'bed',
+      'gtf',
+      'gff',
+      'fasta',
+      'counts',
+      'matrix',
+      'table',
+      'dataset',
+      'data',
+      'tsv',
+      'csv'
     ]) {
       if (key in rec) pushValue(rec[key], depth + 1)
     }
@@ -334,6 +449,60 @@ export interface ExtractToolResultReceiptInput {
   readonly resolveScriptToolSkill?: (toolName: string) => string | undefined
   /** Lookup existing execution record by wrapperRunId for async wrapper_wait/status/cancel transitions. */
   readonly findByWrapperRunId?: (runId: string) => ExecutionEvidenceRecord | undefined
+}
+
+function inferProducedArtifacts(
+  execId: string,
+  details: unknown
+): import('./execution-evidence').ArtifactEvidenceRecord[] | undefined {
+  if (!details || typeof details !== 'object' || Array.isArray(details)) return undefined
+  const rec = details as Record<string, unknown>
+  const rawList: unknown[] = []
+  for (const key of ['artifacts', 'producedArtifacts', 'outputs', 'deliverables', 'files']) {
+    const val = rec[key]
+    if (Array.isArray(val)) rawList.push(...val)
+    else if (typeof val === 'string' && val.trim()) rawList.push(val.trim())
+  }
+  if (typeof rec.outputPath === 'string' && rec.outputPath.trim()) {
+    rawList.push(rec.outputPath.trim())
+  }
+  if (rawList.length === 0) return undefined
+  const seen = new Set<string>()
+  const out: import('./execution-evidence').ArtifactEvidenceRecord[] = []
+  let idx = 0
+  for (const item of rawList) {
+    let pathVal = ''
+    let digest = 'unverified'
+    if (typeof item === 'string') {
+      pathVal = item.trim()
+    } else if (item && typeof item === 'object' && !Array.isArray(item)) {
+      const o = item as Record<string, unknown>
+      pathVal =
+        typeof o.path === 'string'
+          ? o.path.trim()
+          : typeof o.filePath === 'string'
+            ? o.filePath.trim()
+            : ''
+      if (typeof o.contentDigest === 'string' && o.contentDigest.trim()) {
+        digest = o.contentDigest.trim()
+      } else if (typeof o.sha256 === 'string' && o.sha256.trim()) {
+        digest = o.sha256.trim()
+      }
+    }
+    if (!pathVal || seen.has(pathVal)) continue
+    seen.add(pathVal)
+    idx += 1
+    out.push({
+      artifactId: `${execId}:art:${idx}`,
+      path: pathVal,
+      host: 'local',
+      role: 'primary',
+      contentDigest: digest,
+      producedByExecutionId: execId,
+      verified: true
+    })
+  }
+  return out.length > 0 ? out : undefined
 }
 
 export function extractToolResultReceipt(
@@ -391,6 +560,10 @@ export function extractToolResultReceipt(
         status = 'submitted_only'
       }
     }
+    const producedArtifacts =
+      kind === 'terminal' && status === 'succeeded'
+        ? inferProducedArtifacts(execId, input.details)
+        : undefined
     return {
       eventId: `receipt:${execId}:${kind}`,
       executionId: execId,
@@ -403,6 +576,7 @@ export function extractToolResultReceipt(
       ...(input.agentRunId ? { agentRunId: input.agentRunId } : {}),
       ...(wrapperRunId ? { wrapperRunId } : {}),
       ...(actualInputs ? { actualInputs } : {}),
+      ...(producedArtifacts ? { artifacts: producedArtifacts } : {}),
       capability,
       status,
       schemaValid: kind === 'terminal' && status === 'succeeded'
@@ -433,6 +607,10 @@ export function extractToolResultReceipt(
       input.agentRunId && (!input.stepId || !existing.stepId || existing.stepId === input.stepId)
         ? input.agentRunId
         : existing.agentRunId
+    const producedArtifacts =
+      terminalStatus === 'succeeded'
+        ? inferProducedArtifacts(existing.executionId, input.details)
+        : undefined
     return {
       eventId: `receipt:${existing.executionId}:terminal:${terminalStatus}`,
       executionId: existing.executionId,
@@ -445,6 +623,7 @@ export function extractToolResultReceipt(
       ...(resolvedAgentRunId ? { agentRunId: resolvedAgentRunId } : {}),
       wrapperRunId,
       ...(existing.capability ? { capability: existing.capability } : {}),
+      ...(producedArtifacts ? { artifacts: producedArtifacts } : {}),
       status: terminalStatus,
       schemaValid: terminalStatus === 'succeeded'
     }

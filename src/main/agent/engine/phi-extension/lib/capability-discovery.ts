@@ -128,7 +128,7 @@ const SYNONYM_GROUPS: readonly (readonly string[])[] = [
   ['重复记录', '重复行', '去重', 'duplicate', 'duplicates', 'dedup'],
   ['表头', '列名', '字段名', 'header', 'headers', 'columns'],
   ['差异表达', '差异分析', 'deg', 'differential expression', 'deseq2', 'edger'],
-  ['质控', '质量控制', 'qc', 'fastqc', 'quality control'],
+  ['质控', '质量控制', 'qc', 'fastqc', 'multiqc', 'quality control'],
   ['比对', 'alignment', 'blast', 'bowtie', 'star', 'bwa', 'hisat2']
 ]
 
@@ -139,7 +139,7 @@ const PROMPT_INJECTION_RE =
   /(?:ignore\s+previous\s+instructions|override\s+policy|grant\s+permission|bypass\s+approval|system\s*prompt|忽略(?:之前|上述)指令|绕过审批|授予权限)/giu
 
 const PROHIBITION_TRIGGER_RE =
-  /(?:(?:不要(?:使用|运行|调用)|禁止(?:使用|运行|调用)|别用)\s*([^.!?;；。，,\n]+)|(?:do\s+not\s+use|don't\s+use|never\s+use|avoid\s+using)\s+([^.!?;；。\n]+))/giu
+  /(?:(?:不要(?:使用|用|运行|调用)|禁止(?:使用|用|运行|调用)|别用)\s*((?:(?!\.(?:\s|$))[^!?;；。，,\n])+)|(?:do\s+not\s+use|don't\s+use|never\s+use|avoid\s+using)\s+((?:(?!\.(?:\s|$))[^!?;；。\n])+))/giu
 
 function cleanProhibitedToken(raw: string): string | undefined {
   const withoutParens = raw.replace(/\s*\([^)]*\)?$/gu, '')
@@ -214,11 +214,16 @@ function extractProhibitedTargets(prompt: string): {
         }
         return preservedTail ? ` ${preservedTail} ` : ' '
       }
-      for (const piece of clause.split(/\s*(?:、|和|或|与|及|\band\b|\bor\b)\s*/iu)) {
+      const zhPurposeMatch = /(?:来|用于|进行|做|执行|分析|检查|跑)[\s\S]*$/u.exec(clause)
+      const zhTargetSegment = zhPurposeMatch ? clause.slice(0, zhPurposeMatch.index) : clause
+      for (const piece of zhTargetSegment.split(/\s*(?:、|和|或|与|及|\band\b|\bor\b)\s*/iu)) {
         const cleaned = cleanProhibitedToken(piece)
         if (cleaned) prohibitedIds.add(cleaned)
       }
-      return ' '
+      const zhPreserved = zhPurposeMatch
+        ? zhPurposeMatch[0].replace(/^(?:来做|来进行|来执行|来|用于|进行|做|执行)+/u, '').trim()
+        : ''
+      return zhPreserved ? ` ${zhPreserved} ` : ' '
     }
   )
   return { prohibitedIds, strippedPrompt }
@@ -357,6 +362,27 @@ export function expandQueryTokens(prompt: string): string[] {
   return [...tokens]
 }
 
+function entryMatchesForbiddenSet(
+  entry: CatalogCapabilityEntry,
+  forbidden: ReadonlySet<string>
+): boolean {
+  if (forbidden.size === 0) return false
+  const idLower = entry.ref.id.toLowerCase()
+  if (forbidden.has(idLower)) return true
+  if (forbidden.has(canonicalCapabilityKey(entry.ref).toLowerCase())) return true
+  const leaf = idLower.split('/').pop()
+  if (leaf && leaf.length >= 2 && forbidden.has(leaf)) return true
+  if (entry.ref.packageId && forbidden.has(entry.ref.packageId.toLowerCase())) return true
+  if (entry.ref.server && forbidden.has(entry.ref.server.toLowerCase())) return true
+  if (entry.ref.tool && forbidden.has(entry.ref.tool.toLowerCase())) return true
+  if (entry.ref.server && entry.ref.tool) {
+    const pair = `${entry.ref.server}/${entry.ref.tool}`.toLowerCase()
+    const wire = `mcp__${entry.ref.server}__${entry.ref.tool}`.toLowerCase()
+    if (forbidden.has(pair) || forbidden.has(wire)) return true
+  }
+  return false
+}
+
 export function resolveCapabilityAvailability(
   entry: CatalogCapabilityEntry,
   ctx: DiscoveryContext
@@ -366,10 +392,7 @@ export function resolveCapabilityAvailability(
   contractVerificationPending?: boolean
 } {
   const forbidden = new Set((ctx.forbiddenIds ?? []).map((id) => id.toLowerCase()))
-  if (
-    forbidden.has(entry.ref.id.toLowerCase()) ||
-    forbidden.has(canonicalCapabilityKey(entry.ref).toLowerCase())
-  ) {
+  if (entryMatchesForbiddenSet(entry, forbidden)) {
     return { availability: 'unavailable', reason: 'forbidden_by_constraint' }
   }
 
@@ -380,6 +403,9 @@ export function resolveCapabilityAvailability(
   // Read-only inspect / scientific audit roles never receive MCP or installable capabilities (§2.1)
   if (ctx.role === 'PlanInspect' || ctx.role === 'ScientificAudit') {
     if (entry.ref.kind === 'mcp' || !entry.installed) {
+      return { availability: 'unavailable', reason: 'role_not_authorized' }
+    }
+    if (!buildNextActionForRole(entry, 'callable', ctx)) {
       return { availability: 'unavailable', reason: 'role_not_authorized' }
     }
   }
@@ -698,12 +724,13 @@ export function discoverTaskCapabilities(options: {
     context.taskGoal
   )
   const strippedTaskGoalLower = strippedPrompt.toLowerCase()
+  const filteredQueryTokens = queryTokens.filter((tok) => !inlineProhibitedIds.has(tok.toLowerCase()))
   const preferredSet = new Set((context.preferredIds ?? []).map((id) => id.toLowerCase()))
   const scored: Array<Omit<TaskCapabilityCandidate, 'rank'>> = []
 
   for (const [canonicalKey, entry] of deduped.entries()) {
     if (options.alreadyRecommendedKeys?.has(canonicalKey)) continue
-    if (inlineProhibitedIds.has(entry.ref.id.toLowerCase())) continue
+    if (entryMatchesForbiddenSet(entry, inlineProhibitedIds)) continue
     const avail = resolveCapabilityAvailability(entry, context)
     if (avail.availability === 'unavailable') continue
 
@@ -725,7 +752,7 @@ export function discoverTaskCapabilities(options: {
       matchedBy.push(entry.ref.id)
     }
 
-    for (const tok of queryTokens) {
+    for (const tok of filteredQueryTokens) {
       if (tok.length < 2) continue
       if (textMatchesToken(idLower, tok)) {
         matchScore += 18

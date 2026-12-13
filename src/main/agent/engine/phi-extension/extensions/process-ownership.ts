@@ -664,6 +664,77 @@ function rewriteExtensionBashInput(
   )
 }
 
+function rewriteExtensionPowershellInput(
+  eventInput: unknown,
+  normalized: NormalizedOwner,
+  options?: ProcessOwnershipExtensionOptions
+): Record<string, unknown> | undefined {
+  if (!isRecord(eventInput) || typeof eventInput.command !== 'string') return undefined
+  const extraEntries = validExtraEnvEntries(options?.extraEnv)
+  const allowHostBypass = options?.allowHostBypass ?? true
+  const activeShimDir = options?.managedShimDir?.()
+  const { binding, hostEnvironment } = resolveBindingContext(options, extraEntries, activeShimDir)
+  if (!binding) {
+    return rewriteShellWithOwnership(
+      'powershell',
+      eventInput,
+      normalized,
+      options?.extraEnv,
+      undefined,
+      activeShimDir,
+      allowHostBypass
+    )
+  }
+  const mergedEnv: Record<string, string> = {
+    ...binding.variables,
+    ...(extraEntries.length > 0 ? Object.fromEntries(extraEntries) : {})
+  }
+  const sep = process.platform === 'win32' || (mergedEnv.PATH ?? mergedEnv.Path ?? '').includes(';') ? ';' : ':'
+  if (activeShimDir) {
+    const readEnvPath = (env?: Readonly<Record<string, string | undefined>>): string | undefined => {
+      if (!env) return undefined
+      const key = typeof env.PATH === 'string' ? 'PATH' : Object.keys(env).find((k) => k.toLowerCase() === 'path')
+      return key ? env[key] : undefined
+    }
+    const boundPath = readEnvPath(mergedEnv)
+    const hostPath = readEnvPath(hostEnvironment)
+    if (boundPath) {
+      const segments = boundPath.split(sep).filter((s) => s.length > 0)
+      const norm = (v: string): string => (sep === ';' ? v.toLowerCase() : v)
+      if (!segments.some((s) => norm(s) === norm(activeShimDir))) {
+        const boundPrefixes = [mergedEnv.CONDA_PREFIX, mergedEnv.VIRTUAL_ENV, mergedEnv.R_HOME]
+          .filter((p): p is string => typeof p === 'string' && p.length > 0)
+          .map(norm)
+        let insertIdx = 0
+        while (
+          boundPrefixes.length > 0 &&
+          insertIdx < segments.length &&
+          boundPrefixes.some((p) => {
+            const s = norm(segments[insertIdx]!)
+            return s === p || s.startsWith(`${p}/`) || s.startsWith(`${p}\\`)
+          })
+        ) {
+          insertIdx += 1
+        }
+        if (insertIdx === 0 && segments.length > 0) insertIdx = 1
+        segments.splice(insertIdx, 0, activeShimDir)
+        mergedEnv.PATH = segments.join(sep)
+      }
+    } else {
+      mergedEnv.PATH = hostPath && hostPath.length > 0 ? `${activeShimDir}${sep}${hostPath}` : activeShimDir
+    }
+  }
+  return rewriteShellWithOwnership(
+    'powershell',
+    eventInput,
+    normalized,
+    mergedEnv,
+    undefined,
+    undefined,
+    allowHostBypass
+  )
+}
+
 function rewriteToolInputForExecution(
   toolName: OwnershipToolName,
   args: unknown,
@@ -671,18 +742,7 @@ function rewriteToolInputForExecution(
   options?: ProcessOwnershipExtensionOptions
 ): Record<string, unknown> | undefined {
   if (toolName === 'bash') return rewriteExtensionBashInput(args, owner, options)
-  if (toolName === 'powershell') {
-    const activeShimDir = options?.managedShimDir?.()
-    return rewriteShellWithOwnership(
-      'powershell',
-      args,
-      owner,
-      options?.extraEnv,
-      undefined,
-      activeShimDir,
-      options?.allowHostBypass ?? true
-    )
-  }
+  if (toolName === 'powershell') return rewriteExtensionPowershellInput(args, owner, options)
   return rewriteEvalWithOwnership(args, owner)
 }
 
@@ -876,9 +936,13 @@ export function createProcessOwnershipExtension(
   const hasEvalGuard = Boolean(options?.getEvalEnvGuard || options?.evalEnvGuard)
   return (pi) => {
     const pendingLeases = new Map<string, AcquiredEvalEnvGuard>()
+    const anonymousLeases: AcquiredEvalEnvGuard[] = []
     const clearAllPending = (): void => {
       for (const lease of pendingLeases.values()) lease.release()
       pendingLeases.clear()
+      while (anonymousLeases.length > 0) {
+        anonymousLeases.pop()?.release()
+      }
     }
     pi.on('tool_call', (event) => {
       if (event.toolName === 'bash') {
@@ -886,15 +950,7 @@ export function createProcessOwnershipExtension(
         return input ? { input } : undefined
       }
       if (event.toolName === 'powershell') {
-        const input = rewriteShellWithOwnership(
-          'powershell',
-          event.input,
-          normalized,
-          options?.extraEnv,
-          undefined,
-          options?.managedShimDir?.(),
-          options?.allowHostBypass ?? true
-        )
+        const input = rewriteExtensionPowershellInput(event.input, normalized, options)
         return input ? { input } : undefined
       }
       if (event.toolName === 'eval') {
@@ -907,6 +963,8 @@ export function createProcessOwnershipExtension(
             const callId = (event as { toolCallId?: string }).toolCallId
             if (callId && !pendingLeases.has(callId)) {
               pendingLeases.set(callId, acquired.lease)
+            } else if (!callId) {
+              anonymousLeases.push(acquired.lease)
             } else {
               acquired.lease.release()
             }
@@ -921,7 +979,7 @@ export function createProcessOwnershipExtension(
       pi.on('tool_result', (event) => {
         if (event.toolName !== 'eval') return undefined
         const callId = event.toolCallId
-        const lease = callId ? pendingLeases.get(callId) : undefined
+        const lease = callId ? pendingLeases.get(callId) : anonymousLeases.shift()
         if (callId) pendingLeases.delete(callId)
         if (lease) {
           if (!event.isError) lease.recordSuccess(callId || 'eval')

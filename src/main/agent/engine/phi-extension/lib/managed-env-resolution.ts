@@ -182,6 +182,8 @@ function prefixExecutablePath(
     join(prefix, fileName),
     join(prefix, 'Scripts', fileName),
     join(prefix, 'Library', 'bin', fileName),
+    join(prefix, 'bin', 'x64', fileName),
+    join(prefix, 'bin', fileName),
     join(prefix, 'lib', 'R', 'bin', 'x64', fileName),
     join(prefix, 'lib', 'R', 'bin', fileName)
   ]

@@ -197,12 +197,13 @@ export function createSkillHost({
   async function gateEnvironment(input: {
     skill: ValidatedSkill
     projectDir: string
+    scriptPath?: string
     sessionEnvironment?: string
     runtimeSessionId?: string
     pluginId?: string
     signal: AbortSignal
   }): Promise<EnvironmentGate> {
-    const choice = resolveSkillEnvironment(input.skill, input.sessionEnvironment)
+    const choice = resolveSkillEnvironment(input.skill, input.sessionEnvironment, input.scriptPath)
     const applied = applyOverrides(choice.ref, input.projectDir)
     const warnings = [...choice.warnings, ...applied.warnings]
     let descriptor: ReturnType<typeof describeEnvironment>
@@ -362,6 +363,7 @@ function rebuildRememberedGlobal(
         const gate = await gateEnvironment({
           skill,
           projectDir: cwd,
+          scriptPath: script,
           ...(sessionEnvironment !== undefined ? { sessionEnvironment } : {}),
           ...(runtimeSessionId !== undefined ? { runtimeSessionId } : {}),
           ...(pluginId !== undefined ? { pluginId } : {}),
@@ -429,6 +431,8 @@ function rebuildRememberedGlobal(
         const gate = await gateEnvironment({
           skill: entry.skill,
           projectDir: cwd,
+          scriptPath:
+            entry.tool.run.find((tok) => /\.(?:py|r|rmd)$/i.test(tok)) ?? entry.tool.run[0],
           ...(sessionEnvironment !== undefined ? { sessionEnvironment } : {}),
           ...(runtimeSessionId !== undefined ? { runtimeSessionId } : {}),
           ...(pluginId !== undefined ? { pluginId } : {}),

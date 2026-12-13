@@ -1673,3 +1673,240 @@ test('Adversarial Round 4: win shim eol=, env -S, purpose-clause prohibitions, p
     /cannot bypass forbidden method intent/i
   )
 })
+
+test('Full-Branch Audit Rounds 1-3 regressions: negation, shell/eval forbidden, receipt artifacts, semver, audit JSON, recovery persistence, discovery & metrics', async () => {
+  const { extractDirectMethodIntents } = await import(
+    '../src/main/agent/engine/phi-extension/lib/direct-method-intents'
+  )
+  const { findForbiddenIntentViolation, extractToolResultReceipt } = await import(
+    '../src/main/agent/engine/phi-extension/lib/tool-receipt-extractor'
+  )
+  const { detectHighRiskRuntimeClaim } = await import(
+    '../src/main/agent/plan/model/plan-audit-step'
+  )
+  const { writePlanRunRecoveryBudgets, readPlanRunRecoveryBudgets } = await import(
+    '../src/main/agent/plan/persistence/plan-run-store'
+  )
+
+  // 1. Direct/Auto negation polarity never flips to required
+  const known = [{ kind: 'wrapper' as const, id: 'nf-core/modules/fastqc' }]
+  for (const prompt of [
+    '不用 fastqc',
+    'Do not use or run fastqc',
+    'Do not under any circumstances use fastqc',
+    '不要在本次队列分析中使用 fastqc'
+  ]) {
+    const res = extractDirectMethodIntents({ prompt, sessionRunId: 'direct_r3', knownCapabilities: known })
+    assert.equal(res.intents.length, 1, `Expected 1 intent for: ${prompt}`)
+    assert.equal(res.intents[0]!.mode, 'forbidden', `Expected forbidden for: ${prompt}`)
+  }
+
+  // 2. Shell/eval forbidden bypasses & read-only file-read allowance
+  const forbFastqc = [
+    {
+      id: 'forb-fastqc',
+      mode: 'forbidden' as const,
+      target: { kind: 'wrapper' as const, id: 'nf-core/modules/fastqc' },
+      source: 'user' as const,
+      sourceRef: 'u1'
+    }
+  ]
+  assert.ok(
+    findForbiddenIntentViolation({
+      effectiveToolName: 'bash',
+      effectiveArgs: { command: `python3 -c "import os; os.system('fastqc a.fq')"` },
+      intents: forbFastqc
+    })
+  )
+  assert.ok(
+    findForbiddenIntentViolation({
+      effectiveToolName: 'bash',
+      effectiveArgs: { command: `Rscript -e "system('fastqc a.fq')"` },
+      intents: forbFastqc
+    })
+  )
+  assert.ok(
+    findForbiddenIntentViolation({
+      effectiveToolName: 'bash',
+      effectiveArgs: { command: 'nice -n 10 fastqc a.fq' },
+      intents: forbFastqc
+    })
+  )
+  assert.equal(
+    findForbiddenIntentViolation({
+      effectiveToolName: 'eval',
+      effectiveArgs: { code: "import subprocess\nsubprocess.run(['ls'])\nopen('results/fastqc').read()" },
+      intents: forbFastqc
+    }),
+    undefined
+  )
+
+  // 3. extractToolResultReceipt emits `artifacts` (not `producedArtifacts`) and ingests cleanly
+  const receipt = extractToolResultReceipt({
+    effectiveToolName: 'wrapper_run',
+    effectiveArgs: { id: 'nf-core/modules/fastqc', params: { input: 'reads.fq' } },
+    toolCallId: 'tc-art-1',
+    planRunId: 'run-1',
+    stepId: 's1',
+    isError: false,
+    details: { state: 'completed', outputPath: '/tmp/qc/report.tsv' }
+  })
+  assert.ok(receipt)
+  assert.equal(receipt!.artifacts?.length, 1)
+  assert.equal(receipt!.artifacts?.[0]?.path, '/tmp/qc/report.tsv')
+  const evStore = new ExecutionEvidenceStore()
+  evStore.ingestReceipt(receipt!)
+  assert.equal(evStore.getExecution('tc-art-1')?.artifacts.length, 1)
+
+  // 4. versionConstraint compound range, ^0.x, capabilityVersion matching, and forbidden version
+  const verExec = {
+    executionId: 'e-ver',
+    status: 'succeeded' as const,
+    submitted: true,
+    terminalReceived: true,
+    schemaValid: true,
+    lastSeq: 1,
+    capability: { kind: 'wrapper' as const, id: 'fastqc' },
+    capabilityVersion: '0.12.1',
+    actualInputs: [],
+    artifacts: [
+      {
+        artifactId: 'a1',
+        path: 'out/report.tsv',
+        host: 'local',
+        role: 'primary' as const,
+        contentDigest: 'sha256:abc',
+        producedByExecutionId: 'e-ver',
+        verified: true
+      }
+    ],
+    resultRefs: [],
+    processedEventIds: ['ev1']
+  }
+  const okVer = verifyMethodConstraintsForCompletion({
+    intents: [
+      {
+        id: 'req-v',
+        mode: 'required',
+        target: { kind: 'wrapper', id: 'fastqc', versionConstraint: '>=0.12.0 <1.0.0' },
+        scope: { deliverables: ['out/report.tsv'] },
+        source: 'user',
+        sourceRef: 'u1'
+      },
+      {
+        id: 'forb-old',
+        mode: 'forbidden',
+        target: { kind: 'wrapper', id: 'fastqc', versionConstraint: '<0.12.0' },
+        source: 'user',
+        sourceRef: 'u1'
+      }
+    ],
+    executions: [verExec]
+  })
+  assert.equal(okVer.canComplete, true)
+  const badCaretZero = verifyMethodConstraintsForCompletion({
+    intents: [
+      {
+        id: 'req-caret0',
+        mode: 'required',
+        target: { kind: 'wrapper', id: 'fastqc', versionConstraint: '^0.11.0' },
+        source: 'user',
+        sourceRef: 'u1'
+      }
+    ],
+    executions: [verExec]
+  })
+  assert.equal(badCaretZero.canComplete, false)
+
+  // 5. detectHighRiskRuntimeClaim catches <phi_agent_result> JSON and backticked metrics; benign report stays low-risk
+  assert.equal(
+    detectHighRiskRuntimeClaim(
+      '<phi_agent_result>{"status":"completed","answer":"TP53 is statistically significant (p = 0.0001)."}</phi_agent_result>'
+    ),
+    'statistical_inference'
+  )
+  assert.equal(detectHighRiskRuntimeClaim('We observed `p < 0.001` in group A.'), 'statistical_inference')
+  const benignEsc = assessRuntimeAuditEscalation({
+    initialRisk: { tier: 'skip', highRisk: false, category: 'engineering_operation', reasons: [], targetStepIds: [] },
+    hasApprovedFinalAudit: false,
+    runtimeClaimsText: ['Converted 120 rows to output.tsv']
+  })
+  assert.equal(benignEsc.escalated, false)
+
+  // 6. SubtaskRecoveryBudget disk persistence round-trip
+  const tmpAgentDir = mkdtempSync(join(tmpdir(), 'phi-r3-budget-'))
+  try {
+    const budget = new SubtaskRecoveryBudget()
+    budget.requestRecovery({
+      subtaskId: 'run1:s1',
+      failureCategory: 'param_error',
+      conditionFingerprint: 'fp1',
+      failureEventId: 'ev1',
+      conditionChangedSinceLastAttempt: true
+    })
+    writePlanRunRecoveryBudgets('sess1', 'run1', budget.serialize(), tmpAgentDir)
+    const loaded = readPlanRunRecoveryBudgets('sess1', 'run1', tmpAgentDir)
+    assert.ok(loaded)
+    const restored = new SubtaskRecoveryBudget()
+    restored.restore(loaded!)
+    assert.equal(restored.getUsedCount('run1:s1'), 1)
+  } finally {
+    rmSync(tmpAgentDir, { recursive: true, force: true })
+  }
+
+  // 7. Discovery dotted prohibited ID, 不要用, and ZH purpose tail preservation
+  const disc = discoverTaskCapabilities({
+    context: {
+      projectId: 'p1',
+      taskGoal: '不要使用 bio.fastqc 来做质控',
+      role: 'main',
+      mode: 'direct',
+      executionHost: 'local',
+      platform: 'darwin',
+      catalogGeneration: 'g1',
+      permissionVersion: 1,
+      envFingerprint: 'e1',
+      registeredTools: ['wrapper_run']
+    },
+    catalog: [
+      {
+        ref: { kind: 'wrapper', id: 'bio.fastqc', source: 'official_package' },
+        title: 'bio.fastqc',
+        summary: '质控 fastqc',
+        generation: 'g1',
+        executionLocality: 'worker_local',
+        installed: true
+      },
+      {
+        ref: { kind: 'wrapper', id: 'multiqc', source: 'official_package' },
+        title: 'MultiQC',
+        summary: '质控汇总报告',
+        generation: 'g1',
+        executionLocality: 'worker_local',
+        installed: true
+      }
+    ]
+  })
+  assert.equal(disc.delivered.some((d) => d.capability.id === 'bio.fastqc'), false)
+  assert.equal(disc.delivered.some((d) => d.capability.id === 'multiqc'), true)
+
+  // 8. computeRoutingBaselineMetrics does not count partial_coverage as autonomous/overall success
+  const partialMetrics = computeRoutingBaselineMetrics([
+    {
+      taskId: 't-partial',
+      subtaskId: 'st-1',
+      completable: true,
+      expectedBlocked: false,
+      actuallyBlocked: false,
+      firstAttempted: true,
+      firstAttemptSucceeded: true,
+      finalCorrect: true,
+      manualRemediation: false,
+      hasRequiredMethod: true,
+      methodConstraintStatus: 'partial_coverage',
+      evidenceLevel: 'L2'
+    }
+  ])
+  assert.equal(partialMetrics.autonomousCorrectCompletion.numerator, 0)
+  assert.equal(partialMetrics.overallCorrectCompletion.numerator, 0)
+})

@@ -3,7 +3,10 @@ import { dirname, join } from 'node:path'
 
 import type { PlanRunState } from '../../../../shared/planRunTypes'
 import type { StepEvidenceFingerprint } from '../../scientific-context/staleness'
-import type { ExecutionEvidenceRecord } from '../../engine/phi-extension/lib/execution-evidence'
+import type {
+  ExecutionEvidenceRecord,
+  SubtaskRecoveryBudgetSnapshot
+} from '../../engine/phi-extension/lib/execution-evidence'
 import { getPhiAgentDir } from '../../runtime-paths'
 import {
   readRecoveryFile,
@@ -230,6 +233,59 @@ export function readPlanRunExecutionEvidence(
     return raw.filter((item): item is ExecutionEvidenceRecord =>
       isValidPersistedExecutionEvidence(item, runId)
     )
+  } catch {
+    return null
+  }
+}
+
+const PLAN_RUN_RECOVERY_BUDGETS_DIRECTORY = 'plan-run-recovery-budgets'
+const PLAN_RUN_RECOVERY_BUDGETS_MAX_BYTES = 256 * 1024
+
+function securePlanRunRecoveryBudgetsPath(
+  sessionId: string,
+  runId: string,
+  agentDir: string,
+  create: boolean
+): string {
+  return recoveryFile(
+    agentDir,
+    ['sessions', sessionId, PLAN_RUN_RECOVERY_BUDGETS_DIRECTORY, `${runId}.json`],
+    create
+  )
+}
+
+export function writePlanRunRecoveryBudgets(
+  sessionId: string,
+  runId: string,
+  snapshot: SubtaskRecoveryBudgetSnapshot,
+  agentDir = getPhiAgentDir()
+): void {
+  assertSafeIdentifiers(sessionId, runId)
+  const path = securePlanRunRecoveryBudgetsPath(sessionId, runId, agentDir, true)
+  writeRecoveryFile(path, snapshot, PLAN_RUN_RECOVERY_BUDGETS_MAX_BYTES)
+}
+
+export function readPlanRunRecoveryBudgets(
+  sessionId: string,
+  runId: string,
+  agentDir = getPhiAgentDir()
+): SubtaskRecoveryBudgetSnapshot | null {
+  assertSafeIdentifiers(sessionId, runId)
+  try {
+    const path = securePlanRunRecoveryBudgetsPath(sessionId, runId, agentDir, false)
+    const raw = readRecoveryFile(path, PLAN_RUN_RECOVERY_BUDGETS_MAX_BYTES)
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+    const rec = raw as Record<string, unknown>
+    if (
+      typeof rec.maxTotalRepairs !== 'number' ||
+      typeof rec.maxPerCategory !== 'number' ||
+      !rec.subtasks ||
+      typeof rec.subtasks !== 'object' ||
+      Array.isArray(rec.subtasks)
+    ) {
+      return null
+    }
+    return rec as unknown as SubtaskRecoveryBudgetSnapshot
   } catch {
     return null
   }

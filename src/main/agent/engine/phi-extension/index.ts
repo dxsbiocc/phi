@@ -270,6 +270,12 @@ export {
   type ResolveManagedEcosystemsOptions
 } from './lib/managed-env-shims'
 export {
+  createEvalEnvGuardPool,
+  createEvalEnvIdentityResolver,
+  deriveManagedEnvExtensionFromBinding,
+  type EvalEnvIdentityResolverSource
+} from './lib/eval-env-guard'
+export {
   PersistentProcessEnvGuard,
   areEnvironmentIdentitiesEquivalent,
   compareEnvironmentIdentities,

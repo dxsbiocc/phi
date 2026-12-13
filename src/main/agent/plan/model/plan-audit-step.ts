@@ -158,21 +158,47 @@ const RUNTIME_QUANTITATIVE_COMPARATOR_RE =
 const RUNTIME_STATISTICAL_CLAIM_ZH_RE =
   /(?:显著差异|统计学显著|差异表达|差异分析|富集分析|假设检验|回归分析|相关性分析|生存分析|置信区间|效应量|拒绝零假设|支持假设|证实假设|因果关系)/u
 
-function stripBackticksAndQuotes(text: string): string {
-  return text
-    .replace(/```[\s\S]*?```/gu, ' __CODE_BLOCK__ ')
-    .replace(/`[^`\n]*`/gu, ' __CODE__ ')
-    .replace(/(?<!\w)"[^"\n]*"(?!\w)/gu, ' __QUOTED__ ')
-    .replace(/(?<!\w)'[^'\n]*'(?!\w)/gu, ' __QUOTED__ ')
+function extractAgentResultStrings(text: string): string[] {
+  const results: string[] = []
+  const re = /<phi_agent_result>\s*([\s\S]*?)\s*<\/phi_agent_result>/giu
+  let match: RegExpExecArray | null
+  while ((match = re.exec(text)) !== null) {
+    const rawJson = match[1]?.trim()
+    if (!rawJson) continue
+    try {
+      const parsed: unknown = JSON.parse(rawJson)
+      const visit = (val: unknown, depth: number): void => {
+        if (depth > 6 || val === null || val === undefined) return
+        if (typeof val === 'string') {
+          if (val.trim()) results.push(val.trim())
+        } else if (Array.isArray(val)) {
+          for (const item of val) visit(item, depth + 1)
+        } else if (typeof val === 'object') {
+          for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+            if (k === 'evidence' || k === 'files' || k === 'paths' || k === 'status') continue
+            visit(v, depth + 1)
+          }
+        }
+      }
+      visit(parsed, 0)
+    } catch {
+      // Fall through to raw text scanning when JSON is malformed
+    }
+  }
+  return results
 }
 
-export function detectHighRiskRuntimeClaim(
-  text: string | undefined
+function classifySingleRuntimeClaimText(
+  text: string
 ): 'statistical_inference' | 'claim_verification' | undefined {
-  if (!text || !text.trim()) return undefined
   const trimmed = text.trim()
-  if (isRoutineInventoryQuestion(trimmed)) return undefined
-  const sanitized = stripBackticksAndQuotes(stripPathAndQuotedLiterals(trimmed))
+  if (!trimmed || isRoutineInventoryQuestion(trimmed)) return undefined
+  // Strip fenced code blocks and file paths/column-name lists, while keeping inline
+  // backticked metrics (`p < 0.001`) and quoted prose claims intact (§4.5).
+  const sanitized = stripPathAndQuotedLiterals(
+    trimmed.replace(/```[\s\S]*?```/gu, ' __CODE_BLOCK__ ')
+  )
+    .replace(/`/gu, ' ')
     .replace(/\s+/gu, ' ')
     .trim()
   if (CLAIM_VERIFICATION_RE.test(sanitized)) return 'claim_verification'
@@ -185,6 +211,20 @@ export function detectHighRiskRuntimeClaim(
     return 'statistical_inference'
   }
   return undefined
+}
+
+export function detectHighRiskRuntimeClaim(
+  text: string | undefined
+): 'statistical_inference' | 'claim_verification' | undefined {
+  if (!text || !text.trim()) return undefined
+  // First inspect structured <phi_agent_result> JSON payloads so JSON quotes
+  // do not mask statistical claims inside answer/summary/research fields.
+  const embeddedStrings = extractAgentResultStrings(text)
+  for (const s of embeddedStrings) {
+    const hit = classifySingleRuntimeClaimText(s)
+    if (hit) return hit
+  }
+  return classifySingleRuntimeClaimText(text)
 }
 
 export function classifyResearchAction(question: string | undefined): ResearchActionCategory {
@@ -246,14 +286,10 @@ export function assessRuntimeAuditEscalation(
     reasons.push('execution introduced new high-risk scientific inference')
   }
   for (const claim of input.runtimeClaimsText ?? []) {
-    const category = classifyResearchAction(claim)
-    if (
-      category === 'statistical_inference' ||
-      category === 'scientific_interpretation' ||
-      category === 'claim_verification'
-    ) {
+    const detected = detectHighRiskRuntimeClaim(claim)
+    if (detected) {
       runtimeHighRisk = true
-      reasons.push(`runtime claim classified as ${category}`)
+      reasons.push(`runtime claim classified as ${detected}`)
       break
     }
   }
@@ -300,6 +336,16 @@ function collectHighRiskReasons(spec: PlanSpec, steps: readonly PlanStep[]): str
   }
   if (spec.researchQuestion !== undefined && !isRoutineInventoryQuestion(spec.researchQuestion)) {
     reasons.push('user-confirmed scientific question beyond routine inventory')
+  }
+  if (reasons.length === 0) {
+    const stepTextHit = steps.some((step) =>
+      Boolean(
+        detectHighRiskRuntimeClaim(`${step.title}\n${step.instructions}\n${step.acceptance}`)
+      )
+    )
+    if (stepTextHit || detectHighRiskRuntimeClaim(spec.goal)) {
+      reasons.push('plan step actions include statistical inference or scientific claim verification')
+    }
   }
   return reasons
 }

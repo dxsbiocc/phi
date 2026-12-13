@@ -402,7 +402,8 @@ export function buildMcpToolSummaries(
       name,
       active: activeNames.has(name),
       server: identity.server,
-      tool: identity.tool
+      tool: identity.tool,
+      executionLocality: 'worker_local'
     })
   }
   return summaries.sort((a, b) => stableCompare(a.name, b.name))

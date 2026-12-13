@@ -36,6 +36,10 @@ export interface ChildMcpProxyPolicy {
   readonly roleName: string
   readonly executionHost: 'local' | 'ssh'
   readonly egressAuthorized?: boolean
+  /** Live authorization getter evaluated at every tool execution so mid-run revocation takes effect immediately (§2.3). */
+  readonly isEgressAuthorized?: () => boolean
+  /** Live activation check evaluated at every tool execution so deactivated parent tools cannot be called via cached child handles. */
+  readonly isToolActive?: (toolName: string) => boolean
   /** Optional allowlist of MCP tool names; when set, only matching names/servers are exposed. */
   readonly allowedToolNames?: readonly string[]
   /** Optional allowlist of MCP server names; combined with `allowedToolNames` when set. */
@@ -118,12 +122,18 @@ export function buildControlledChildMcpTools(
     policy.allowedToolNames !== undefined ? new Set(policy.allowedToolNames) : undefined
   const allowedServerSet =
     policy.allowedServers !== undefined ? new Set(policy.allowedServers) : undefined
-  const egressAuthorized = policy.egressAuthorized === true
+  const isEgressAuthorizedNow = (): boolean =>
+    policy.isEgressAuthorized ? policy.isEgressAuthorized() === true : policy.egressAuthorized === true
+  const egressAuthorized = isEgressAuthorizedNow()
   const tools: PhiTool[] = []
   const seenNames = new Set<string>()
 
   for (const candidate of candidates) {
     if (!candidate.name || seenNames.has(candidate.name)) continue
+    if (policy.isToolActive && !policy.isToolActive(candidate.name)) {
+      blocked.push({ name: candidate.name, reason: 'not_in_allowlist' })
+      continue
+    }
     if (!matchesAllowlist(candidate, allowedToolSet, allowedServerSet)) {
       blocked.push({ name: candidate.name, reason: 'not_in_allowlist' })
       continue
@@ -148,10 +158,13 @@ export function buildControlledChildMcpTools(
             `MCP tool "${candidate.name}" is forbidden for child role "${policy.roleName}".`
           )
         }
+        if (policy.isToolActive && !policy.isToolActive(candidate.name)) {
+          throw new Error(`MCP tool "${candidate.name}" is no longer active in parent session.`)
+        }
         const liveCheck = evaluateChildMcpCandidateLocality(
           candidate.locality,
           policy.executionHost,
-          egressAuthorized
+          isEgressAuthorizedNow()
         )
         if (!liveCheck.allowed) {
           throw new Error(

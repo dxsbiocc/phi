@@ -143,6 +143,8 @@ export function buildWindowsShimScript(params: ShimScriptParams): string {
     safePrefix,
     windowsBatchValue(win32.join(prefix, 'Scripts')),
     windowsBatchValue(win32.join(prefix, 'Library', 'bin')),
+    windowsBatchValue(win32.join(prefix, 'bin', 'x64')),
+    windowsBatchValue(win32.join(prefix, 'bin')),
     windowsBatchValue(win32.join(prefix, 'lib', 'R', 'bin', 'x64')),
     windowsBatchValue(win32.join(prefix, 'lib', 'R', 'bin'))
   ].join(';')
@@ -170,7 +172,7 @@ export function buildWindowsShimScript(params: ShimScriptParams): string {
     [
       '@echo off',
       `rem phi-managed-shim: ${safeEcosystem}:${safeEnvName}`,
-      'setlocal',
+      'setlocal DisableDelayedExpansion',
       'if not defined _PHI_SHIM_BASE_PATH if defined PATH set "_PHI_SHIM_BASE_PATH=%PATH%"',
       'if not defined _PHI_SHIM_BASE_PATH goto :phi_after_base',
       'set "_phi_tmp=;%_PHI_SHIM_BASE_PATH%;"',

@@ -262,6 +262,19 @@ export class ExecutionEvidenceStore {
     return [...this.records.values()]
   }
 
+  evictPlanRun(planRunId: string): void {
+    for (const [execId, rec] of this.records.entries()) {
+      if (rec.planRunId !== planRunId) continue
+      this.records.delete(execId)
+      for (const art of rec.artifacts) {
+        this.artifactsById.delete(art.artifactId)
+      }
+      for (const evId of rec.processedEventIds) {
+        this.seenEvents.delete(`${execId}\0${evId}`)
+      }
+    }
+  }
+
   /**
    * Hydrates persisted execution records (e.g. after app restart) without
    * overwriting fresher in-memory records for the same `executionId`.
@@ -458,11 +471,16 @@ export function verifyExecutionEvidence(
       productFailed = true
       gaps.push(`Artifact "${art.path}" failed content/schema verification.`)
     }
-    if (input.currentArtifactDigests && Object.hasOwn(input.currentArtifactDigests, art.artifactId)) {
-      const liveDigest = input.currentArtifactDigests[art.artifactId]
-      if (!liveDigest || liveDigest !== art.contentDigest) {
+    if (input.currentArtifactDigests) {
+      if (!Object.hasOwn(input.currentArtifactDigests, art.artifactId)) {
         productFailed = true
-        gaps.push(`Artifact "${art.path}" digest changed after registration (possible overwrite).`)
+        gaps.push(`Artifact "${art.path}" is missing from live digest verification.`)
+      } else {
+        const liveDigest = input.currentArtifactDigests[art.artifactId]
+        if (!liveDigest || liveDigest !== art.contentDigest) {
+          productFailed = true
+          gaps.push(`Artifact "${art.path}" digest changed after registration (possible overwrite).`)
+        }
       }
     }
     const verifyDerivedAncestry = (
@@ -512,11 +530,15 @@ export function verifyExecutionEvidence(
               gaps.push(`Upstream artifact "${upstream.path}" was overwritten or unattributed.`)
             }
             const upExec = input.store.getExecution(upstream.producedByExecutionId)
-            if (
-              upExec &&
-              (!upExec.terminalReceived ||
-                upExec.status !== 'succeeded' ||
-                upExec.schemaValid === false)
+            if (!upExec) {
+              productFailed = true
+              gaps.push(
+                `Upstream execution "${upstream.producedByExecutionId}" is missing from the evidence store.`
+              )
+            } else if (
+              !upExec.terminalReceived ||
+              upExec.status !== 'succeeded' ||
+              upExec.schemaValid === false
             ) {
               productFailed = true
               gaps.push(
@@ -746,6 +768,64 @@ export class SubtaskRecoveryBudget {
     for (const state of this.bySubtask.values()) total += state.totalUsed
     return total
   }
+
+  serialize(): SubtaskRecoveryBudgetSnapshot {
+    const subtasks: Record<string, SerializedSubtaskBudgetState> = {}
+    for (const [subtaskId, state] of this.bySubtask.entries()) {
+      subtasks[subtaskId] = {
+        totalUsed: state.totalUsed,
+        usedByCategory: Object.fromEntries(state.usedByCategory.entries()),
+        seenFailureEvents: [...state.seenFailureEvents],
+        seenFingerprints: [...state.seenFingerprints]
+      }
+    }
+    return {
+      maxTotalRepairs: this.maxTotalRepairs,
+      maxPerCategory: this.maxPerCategory,
+      subtasks
+    }
+  }
+
+  restore(snapshot: SubtaskRecoveryBudgetSnapshot): void {
+    this.bySubtask.clear()
+    for (const [subtaskId, raw] of Object.entries(snapshot.subtasks ?? {})) {
+      if (!raw || typeof raw !== 'object') continue
+      const usedByCategory = new Map<FailureCategory, number>()
+      for (const [cat, count] of Object.entries(raw.usedByCategory ?? {})) {
+        if (typeof count === 'number' && Number.isFinite(count) && count > 0) {
+          usedByCategory.set(cat as FailureCategory, count)
+        }
+      }
+      this.bySubtask.set(subtaskId, {
+        totalUsed:
+          typeof raw.totalUsed === 'number' && Number.isFinite(raw.totalUsed) ? raw.totalUsed : 0,
+        usedByCategory,
+        seenFailureEvents: new Set(
+          Array.isArray(raw.seenFailureEvents)
+            ? raw.seenFailureEvents.filter((v): v is string => typeof v === 'string')
+            : []
+        ),
+        seenFingerprints: new Set(
+          Array.isArray(raw.seenFingerprints)
+            ? raw.seenFingerprints.filter((v): v is string => typeof v === 'string')
+            : []
+        )
+      })
+    }
+  }
+}
+
+export interface SerializedSubtaskBudgetState {
+  readonly totalUsed: number
+  readonly usedByCategory: Readonly<Record<string, number>>
+  readonly seenFailureEvents: readonly string[]
+  readonly seenFingerprints: readonly string[]
+}
+
+export interface SubtaskRecoveryBudgetSnapshot {
+  readonly maxTotalRepairs: number
+  readonly maxPerCategory: number
+  readonly subtasks: Readonly<Record<string, SerializedSubtaskBudgetState>>
 }
 
 export interface PartialRedoNode {

@@ -101,12 +101,12 @@ export function buildSessionNotebookTools(
 ): PhiTool[] {
   const flightByGuard = new WeakMap<
     PersistentProcessEnvGuard,
-    { pendingIdentity?: RuntimeEnvironmentIdentity; inFlight: number }
+    { pendingIdentity?: RuntimeEnvironmentIdentity; inFlight: number; restarting: boolean }
   >()
   const getFlight = (guard: PersistentProcessEnvGuard) => {
     let state = flightByGuard.get(guard)
     if (!state) {
-      state = { inFlight: 0 }
+      state = { inFlight: 0, restarting: false }
       flightByGuard.set(guard, state)
     }
     return state
@@ -115,26 +115,47 @@ export function buildSessionNotebookTools(
     async (request, control) => {
       control?.signal?.throwIfAborted()
       const { action, cellId, notebookKey } = extractNotebookActionAndCellId(request)
+      const reqRec =
+        request && typeof request === 'object' ? (request as Record<string, unknown>) : undefined
+      const isExplicitSwitch =
+        action === 'restart_kernel' ||
+        action === 'restart' ||
+        action === 'create' ||
+        reqRec?.restartKernel === true ||
+        reqRec?.switchEnvironment === true
       const isExec = !action || NOTEBOOK_EXEC_ACTIONS.has(action)
       const activeGuard = envGuardOptions
         ? (envGuardOptions.getEnvGuard?.(notebookKey) ?? envGuardOptions.envGuard)
         : undefined
       const requestedIdentity =
-        isExec && envGuardOptions && activeGuard
+        (isExec || isExplicitSwitch) && envGuardOptions && activeGuard
           ? envGuardOptions.resolveRequestedIdentity(request)
           : undefined
       let trackedFlight:
-        | { pendingIdentity?: RuntimeEnvironmentIdentity; inFlight: number }
+        | { pendingIdentity?: RuntimeEnvironmentIdentity; inFlight: number; restarting: boolean }
         | undefined
+      let acquiredRestart = false
       if (requestedIdentity && activeGuard) {
-        const check = activeGuard.checkBeforeExecute(requestedIdentity)
-        if (!check.allowed) {
+        const flight = getFlight(activeGuard)
+        if (flight.restarting) {
           throw new Error(
-            `${check.warning} (${check.differences.join('; ')}). Options: ${check.options.join(', ')}`
+            'Notebook kernel is currently restarting/switching environments. Wait for the restart to finish before executing.'
           )
         }
-        const flight = getFlight(activeGuard)
-        if (!activeGuard.getActiveIdentity() && flight.pendingIdentity) {
+        if (isExplicitSwitch && flight.inFlight > 0) {
+          throw new Error(
+            'Cannot restart/switch notebook kernel environment while another cell execution is in flight.'
+          )
+        }
+        if (!isExplicitSwitch) {
+          const check = activeGuard.checkBeforeExecute(requestedIdentity)
+          if (!check.allowed) {
+            throw new Error(
+              `${check.warning} (${check.differences.join('; ')}). Options: ${check.options.join(', ')}`
+            )
+          }
+        }
+        if (!isExplicitSwitch && !activeGuard.getActiveIdentity() && flight.pendingIdentity) {
           const cmp = compareEnvironmentIdentities(flight.pendingIdentity, requestedIdentity)
           if (!cmp.equivalent) {
             throw new Error(
@@ -142,7 +163,10 @@ export function buildSessionNotebookTools(
             )
           }
         }
-        if (!activeGuard.getActiveIdentity() && !flight.pendingIdentity) {
+        if (isExplicitSwitch) {
+          flight.restarting = true
+          acquiredRestart = true
+        } else if (!activeGuard.getActiveIdentity() && !flight.pendingIdentity) {
           flight.pendingIdentity = requestedIdentity
         }
         flight.inFlight += 1
@@ -157,29 +181,37 @@ export function buildSessionNotebookTools(
         if (requestedIdentity && activeGuard) {
           const resRec =
             result && typeof result === 'object' ? (result as Record<string, unknown>) : undefined
-          if (action === 'run_all') {
-            if (Array.isArray(resRec?.results)) {
-              for (const item of resRec.results) {
-                const itemCellId =
-                  item &&
-                  typeof item === 'object' &&
-                  typeof (item as Record<string, unknown>).cellId === 'string'
-                    ? ((item as Record<string, unknown>).cellId as string)
-                    : 'cell'
-                activeGuard.recordCellExecution(itemCellId, requestedIdentity)
+          // Keep activeIdentity aligned with requestedIdentity so subsequent cells in the same
+          // notebook compare consistently against resolveNotebookEnvIdentity without false blocks.
+          if (isExplicitSwitch) {
+            activeGuard.commitExplicitSwitch(requestedIdentity)
+          }
+          if (isExec) {
+            if (action === 'run_all') {
+              if (Array.isArray(resRec?.results)) {
+                for (const item of resRec.results) {
+                  const itemCellId =
+                    item &&
+                    typeof item === 'object' &&
+                    typeof (item as Record<string, unknown>).cellId === 'string'
+                      ? ((item as Record<string, unknown>).cellId as string)
+                      : 'cell'
+                  activeGuard.recordCellExecution(itemCellId, requestedIdentity)
+                }
               }
+            } else {
+              const resultCellId = typeof resRec?.cellId === 'string' ? resRec.cellId : undefined
+              activeGuard.recordCellExecution(
+                cellId ?? resultCellId ?? 'cell',
+                requestedIdentity
+              )
             }
-          } else {
-            const resultCellId = typeof resRec?.cellId === 'string' ? resRec.cellId : undefined
-            activeGuard.recordCellExecution(
-              cellId ?? resultCellId ?? 'cell',
-              requestedIdentity
-            )
           }
         }
         return result
       } finally {
         if (trackedFlight) {
+          if (acquiredRestart) trackedFlight.restarting = false
           trackedFlight.inFlight = Math.max(0, trackedFlight.inFlight - 1)
           if (trackedFlight.inFlight === 0) {
             trackedFlight.pendingIdentity = undefined

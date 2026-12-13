@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto'
-import { join } from 'node:path'
 import {
   Settings,
   type CreateAgentSessionResult,
@@ -10,6 +9,7 @@ import {
   ENTER_PLAN_MODE_TOOL_NAME,
   ManagedEnvShimController,
   createCheckEnvironmentExtension,
+  createEvalEnvIdentityResolver,
   createMainSessionExtensions,
   createOsSandboxRuntime,
   createPendingSandboxOverrideStore,
@@ -21,7 +21,6 @@ import {
   ExecutionEvidenceStore,
   PersistentProcessEnvGuard,
   extractDirectMethodIntents,
-  type RuntimeEnvironmentIdentity,
   resolveEffectiveMainWorkMode,
   resolveMainPromptActiveTools,
   type PhiExtensionConfig
@@ -93,7 +92,8 @@ import { installAutoWorkModeBatchGuard } from './auto-work-mode-guard'
 import { createResearchReadExtension } from './research-read-extension'
 import {
   buildMainDiscoveryContext,
-  collectKnownDirectCapabilities
+  collectKnownDirectCapabilities,
+  filterDesktopMcpToolsForHost
 } from './session-discovery-helpers'
 import { createLiveResourcePromptExtension, liveResourceBlock } from './live-resource-prompt'
 import { createCapabilityActivationController } from './capability-activation'
@@ -267,7 +267,7 @@ async function createSessionBody(input: {
   const parentRef: { current?: CreateAgentSessionResult } = {}
   const browserTextVault = new BrowserTextVault()
   const managedShimController = !noTools
-    ? new ManagedEnvShimController({ sessionId, cwd, agentDir })
+    ? new ManagedEnvShimController({ sessionId, cwd, agentDir, allowHostBypass: false })
     : undefined
   const sessionResourceLoader: { current?: DefaultResourceLoader } = {}
   const agentPolicies = phiExtensionAgents(phiAgents)
@@ -464,7 +464,8 @@ async function createSessionBody(input: {
                 sessionToolNames:
                   parentRef.current?.session.getEnabledToolNames?.() ??
                   parentRef.current?.session.getActiveToolNames?.() ??
-                  []
+                  [],
+                activeIntents: directContextRef.intents
               })
           }
         }),
@@ -588,6 +589,11 @@ async function createSessionBody(input: {
         ...(eco.lockSha256 ? { lockSha256: eco.lockSha256 } : {})
       }
     },
+    resolveEcosystemEnvironment: (ecosystem) => {
+      const synced = managedShimController?.sync()
+      const eco = synced?.resolutions.find((item) => item.ecosystem === ecosystem)
+      return eco?.envName ?? (ecosystem === 'r' ? 'phi:r@1' : 'phi:python@1')
+    },
     onAgentsChanged: () => {
       agentPolicies.splice(0, agentPolicies.length, ...phiExtensionAgents(phiAgents))
       syncReadOnlyToolNames(readOnlyToolNames, registeredCustomTools, resourceSnapshot.phiAgents)
@@ -658,6 +664,7 @@ async function createSessionBody(input: {
           ...(mcpTools ?? []).map((tool) => tool.name)
         ]
       })
+      filterDesktopMcpToolsForHost(desktopMcp.tools, record, resourceSnapshot)
       capabilityController.setInitialDesktopMcp(desktopMcp)
       const initialDesktopTools = capabilityController.getInitialActiveDesktopTools()
       capabilityRegistrar.claimOwned(initialDesktopTools.map((tool) => tool.name))
@@ -759,95 +766,11 @@ async function createSessionBody(input: {
         }
         return guard
       }
-      const resolveEvalEnvIdentity = (input: unknown): RuntimeEnvironmentIdentity | undefined => {
-        const inputRec = isRecord(input) ? input : undefined
-        const rawLang =
-          typeof inputRec?.language === 'string' ? inputRec.language.trim().toLowerCase() : ''
-        // JS/TS eval runs in Node/Bun, not a Python/R compute environment.
-        if (
-          rawLang === 'js' ||
-          rawLang === 'javascript' ||
-          rawLang === 'ts' ||
-          rawLang === 'typescript' ||
-          rawLang === 'node'
-        ) {
-          return undefined
-        }
-        const targetEco: 'python' | 'r' = rawLang === 'r' || rawLang === 'rscript' ? 'r' : 'python'
-        const hostLabel = record.executionHost === 'ssh' ? 'ssh' : 'local'
-        const synced = managedShimController?.sync()
-        const syncedEco = synced?.resolutions.find((item) => item.ecosystem === targetEco)
-        const bound = extensionHost.environmentBinding()
-        if (bound?.ref) {
-          const boundIsR =
-            bound.ref.toLowerCase().startsWith('phi:r') ||
-            Boolean(bound.variables.R_HOME) ||
-            Boolean(bound.variables.R_LIBS_USER)
-          const boundEco: 'python' | 'r' = boundIsR ? 'r' : 'python'
-          if (boundEco === targetEco) {
-            const envPathVar =
-              targetEco === 'r'
-                ? bound.variables.R_HOME
-                : (bound.variables.VIRTUAL_ENV ?? bound.variables.CONDA_PREFIX)
-            const prefix = envPathVar ?? bound.ref
-            const matchedSyncedEntry =
-              syncedEco && syncedEco.prefix === prefix
-                ? targetEco === 'r'
-                  ? (syncedEco.executables.Rscript ?? syncedEco.executables.R)
-                  : (syncedEco.executables.python3 ?? syncedEco.executables.python)
-                : undefined
-            const fallbackEntry = envPathVar
-              ? targetEco === 'r'
-                ? join(envPathVar, 'bin', process.platform === 'win32' ? 'Rscript.exe' : 'Rscript')
-                : process.platform === 'win32'
-                  ? join(envPathVar, 'Scripts', 'python.exe')
-                  : join(envPathVar, 'bin', 'python3')
-              : bound.ref
-            return {
-              ecosystem: targetEco,
-              host: hostLabel,
-              source: 'managed',
-              entryPath: matchedSyncedEntry ?? fallbackEntry,
-              prefix,
-              envName: bound.ref
-            }
-          }
-        }
-        if (
-          syncedEco &&
-          (syncedEco.envName ||
-            syncedEco.prefix ||
-            syncedEco.executables.python3 ||
-            syncedEco.executables.python ||
-            syncedEco.executables.Rscript ||
-            syncedEco.executables.R)
-        ) {
-          const entryPath =
-            targetEco === 'r'
-              ? (syncedEco.executables.Rscript ??
-                syncedEco.executables.R ??
-                syncedEco.prefix ??
-                syncedEco.envName ??
-                'Rscript')
-              : (syncedEco.executables.python3 ??
-                syncedEco.executables.python ??
-                syncedEco.prefix ??
-                syncedEco.envName ??
-                'python')
-          const prefix = syncedEco.prefix ?? entryPath
-          return {
-            ecosystem: targetEco,
-            host: hostLabel,
-            source: syncedEco.source,
-            entryPath,
-            prefix,
-            ...(syncedEco.envId ? { envId: syncedEco.envId } : {}),
-            ...(syncedEco.envName ? { envName: syncedEco.envName } : {}),
-            ...(syncedEco.lockSha256 ? { lockSha256: syncedEco.lockSha256 } : {})
-          }
-        }
-        return undefined
-      }
+      const resolveEvalEnvIdentity = createEvalEnvIdentityResolver({
+        hostLabel: record.executionHost === 'ssh' ? 'ssh' : 'local',
+        getEnvironmentBinding: () => extensionHost.environmentBinding(),
+        ...(managedShimController ? { syncManagedShims: () => managedShimController.sync() } : {})
+      })
       installProcessOwnershipToolWrapper(
         result.session,
         { sessionId },
@@ -856,6 +779,7 @@ async function createSessionBody(input: {
           ...(managedShimController
             ? { managedShimDir: () => managedShimController.sync().shimDir }
             : {}),
+          allowHostBypass: false,
           ...(osSandbox ? { osSandbox } : {}),
           isOsSandboxEnabled,
           consumeSandboxOverride: (toolCallId) => pendingSandboxOverrides.consume(toolCallId),
@@ -961,6 +885,10 @@ async function createSessionBody(input: {
       capabilityController,
       ...(resources ? { resourceLoader: resources } : {}),
       resourceSnapshot,
+      mcpEgressAuthorized: record.mcpEgressAuthorized === true,
+      ...(typeof record.remoteTargetHostId === 'string' && record.remoteTargetHostId.trim()
+        ? { remoteTargetHostId: record.remoteTargetHostId.trim() }
+        : {}),
       ...(leasedMcp
         ? { ownedMcpManager: leasedMcp.manager, ownedStdioTransports: leasedMcp.transports }
         : {})

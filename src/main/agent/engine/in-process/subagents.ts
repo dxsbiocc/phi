@@ -9,6 +9,9 @@ import {
 } from '@oh-my-pi/pi-coding-agent'
 import {
   ManagedEnvShimController,
+  createEvalEnvGuardPool,
+  createEvalEnvIdentityResolver,
+  deriveManagedEnvExtensionFromBinding,
   createOsSandboxRuntime,
   createPendingSandboxOverrideStore,
   createSpecialistExtensions,
@@ -95,16 +98,7 @@ import {
 } from './tool-policy-store'
 import { cancelPendingToolApprovals, phiToolFunctions } from './tool-support'
 
-/**
- * Builds an in-memory session for one scanned Phi agent. The definition drives
- * everything: its Markdown body is the system prompt, `tools` is the (restricted)
- * toolbox, `skills` the only skills exposed. The session gets its own resource
- * loader (the SDK forbids sharing loaded extension instances across sessions)
- * whose approval extension is bound to the *parent's* sessionId, so its shell
- * and file writes are approved in the chat the user is looking at. A declared
- * `model` is tried in order with the main session's selector lookup; otherwise
- * the parent's model is reused. `thinkingLevel` overrides the parent's level.
- */
+/** Builds an in-memory session for one scanned Phi agent, inheriting parent approval & model routing. */
 
 export async function bindSpecialistEnvironment(
   definition: PhiAgentDefinition,
@@ -211,10 +205,10 @@ export async function createPhiAgentSession(
     skillTools?: ScriptToolDescriptor[]
     getSkillTools?: () => ScriptToolDescriptor[] | undefined
     parentAllowedSkills?: () => readonly string[]
-    /** Controlled parent MCP tool candidates eligible for child-session proxying (§2.3). */
     childMcpProxyCandidates?: () => readonly ChildMcpProxyCandidate[]
-    /** Whether desktop_remote_safe MCP egress is explicitly authorized for SSH child sessions. */
     mcpEgressAuthorized?: boolean
+    isMcpEgressAuthorized?: () => boolean
+    isMcpToolActive?: (toolName: string) => boolean
     onCapabilitiesInstalled?: (result: unknown, signal?: AbortSignal) => Promise<void>
     parent: () => CreateAgentSessionResult | undefined
   }
@@ -380,20 +374,18 @@ export async function createPhiAgentSession(
     agentRunId?: string
     environmentBinding?: PhiExtensionEnvironmentBinding
     pluginId?: string
+    resolveEcosystemEnvironment?: (ecosystem: 'python' | 'r') => string | undefined
   } = {
     runtimeSessionId: sessionId,
     ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {}),
     ...(liveBinding
-      ? {
-          environmentBinding: liveBinding,
-          ...(liveBinding.pluginId ? { pluginId: liveBinding.pluginId } : {})
-        }
-      : {})
+      ? { environmentBinding: liveBinding, ...(liveBinding.pluginId ? { pluginId: liveBinding.pluginId } : {}) }
+      : {}),
+    resolveEcosystemEnvironment: (eco) =>
+      subagentShimController?.sync().resolutions.find((r) => r.ecosystem === eco)?.envName
   }
   const settings = (await Settings.init({ cwd: sessionCwd, agentDir })).overlay()
-  // OMP 18.10 gives every specialist an async manager. Automatic backgrounding
-  // would turn ordinary calls into disposable job shells, losing the persistent
-  // shell exports Phi specialists had on 18.1. Explicit async remains available.
+  // Keep persistent shell exports; explicit async remains available.
   cfgBashAutoBackgroundEnabled.override(settings, false)
   disableSpeculativeCompactionDeferral(settings)
   allowApprovalWaits(settings)
@@ -529,12 +521,7 @@ export async function createPhiAgentSession(
           ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {}),
           ...(liveBinding ? { binding: liveBinding } : { requireEnvironment: true }),
           agent: runtimeDefinition.name,
-          onEnvironmentReady: (next) => {
-            liveBinding = next
-            skillHost.environmentBinding = next
-            if (next.pluginId) skillHost.pluginId = next.pluginId
-            else delete skillHost.pluginId
-          }
+          onEnvironmentReady: (next) => applySubagentEnvReady(next)
         })
       ]
     : undefined
@@ -578,15 +565,28 @@ export async function createPhiAgentSession(
       ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {}),
       ...(liveBinding ? { binding: liveBinding } : { requireEnvironment: true }),
       agent: runtimeDefinition.name,
-      onEnvironmentReady: (next) => {
-        liveBinding = next
-        skillHost.environmentBinding = next
-        if (next.pluginId) skillHost.pluginId = next.pluginId
-        else delete skillHost.pluginId
-      }
+      onEnvironmentReady: (next) => applySubagentEnvReady(next)
     })
     availableTools.set(envRequest.name, envRequest)
   }
+  const getSubagentEvalEnvGuard = createEvalEnvGuardPool()
+  const applySubagentEnvReady = (next: PhiExtensionEnvironmentBinding): void => {
+    liveBinding = next
+    skillHost.environmentBinding = next
+    if (next.pluginId) skillHost.pluginId = next.pluginId
+    else delete skillHost.pluginId
+    const ext = subagentShimController ? deriveManagedEnvExtensionFromBinding(next) : undefined
+    if (!ext || !subagentShimController) return
+    subagentShimController.setLocalExtension(ext.ecosystem, { envName: ext.envName, prefix: ext.prefix, source: ext.source })
+    const nextLease = subagentShimController.acquireLease()
+    subagentShimLease?.release()
+    subagentShimLease = nextLease
+  }
+  const resolveSubagentEvalIdentity = createEvalEnvIdentityResolver({
+    hostLabel: deps.executionHost === 'ssh' ? 'ssh' : 'local',
+    getEnvironmentBinding: () => extensionHost.environmentBinding(),
+    syncManagedShims: () => subagentShimController?.sync() ?? { resolutions: [] }
+  })
   const attachResourceSearch = runtimeDefinition.name === 'Wrapper' || isPlanStep
   if (attachResourceSearch) {
     const resourceSearch = buildResourceSearchTool(requestHost, {
@@ -600,7 +600,9 @@ export async function createPhiAgentSession(
       ? buildControlledChildMcpTools(deps.childMcpProxyCandidates(), {
           roleName: runtimeDefinition.name,
           executionHost: deps.executionHost ?? 'local',
-          egressAuthorized: deps.mcpEgressAuthorized === true
+          egressAuthorized: deps.mcpEgressAuthorized === true,
+          ...(deps.isMcpEgressAuthorized ? { isEgressAuthorized: deps.isMcpEgressAuthorized } : {}),
+          ...(deps.isMcpToolActive ? { isToolActive: deps.isMcpToolActive } : {})
         }).tools
       : []
   const attachedProxiedMcpTools: typeof proxiedMcpTools = []
@@ -726,21 +728,22 @@ export async function createPhiAgentSession(
           })
         : undefined
     subagentShimLease = subagentShimController?.acquireLease()
-    const activeSubagentShimLease = subagentShimLease
     installProcessOwnershipToolWrapper(
       result.session,
       { sessionId, ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {}) },
       {
         environmentBinding: extensionHost,
-        ...(activeSubagentShimLease
+        ...(subagentShimController
           ? {
-              managedShimDir: () => activeSubagentShimLease.shimDir,
+              managedShimDir: () => subagentShimLease?.shimDir ?? subagentShimController?.sync().shimDir,
               allowHostBypass: false
             }
           : {}),
         osSandbox,
         isOsSandboxEnabled,
         consumeSandboxOverride: (toolCallId) => pendingSandboxOverrides.consume(toolCallId),
+        getEvalEnvGuard: getSubagentEvalEnvGuard,
+        resolveEvalEnvIdentity: resolveSubagentEvalIdentity,
         ...(auditScratchDir && !liveBinding
           ? { extraEnv: buildAuditScratchEnv(auditScratchDir) }
           : {})

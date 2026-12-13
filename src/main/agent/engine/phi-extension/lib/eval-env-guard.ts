@@ -5,11 +5,13 @@
  * both `installProcessOwnershipToolWrapper` and `createProcessOwnershipExtension`.
  */
 
+import { join } from 'node:path'
 import {
   compareEnvironmentIdentities,
-  type PersistentProcessEnvGuard,
+  PersistentProcessEnvGuard,
   type RuntimeEnvironmentIdentity
 } from './managed-env-identity'
+import type { ManagedEcosystemResolution } from './managed-env-resolution'
 
 export interface EvalEnvGuardOptions {
   readonly evalEnvGuard?: PersistentProcessEnvGuard
@@ -20,6 +22,7 @@ export interface EvalEnvGuardOptions {
 interface EvalFlightState {
   pendingIdentity?: RuntimeEnvironmentIdentity
   inFlight: number
+  restarting: boolean
 }
 
 const evalInFlightState = new WeakMap<PersistentProcessEnvGuard, EvalFlightState>()
@@ -27,10 +30,19 @@ const evalInFlightState = new WeakMap<PersistentProcessEnvGuard, EvalFlightState
 function getEvalInFlightState(guard: PersistentProcessEnvGuard): EvalFlightState {
   let state = evalInFlightState.get(guard)
   if (!state) {
-    state = { inFlight: 0 }
+    state = { inFlight: 0, restarting: false }
     evalInFlightState.set(guard, state)
   }
   return state
+}
+
+function normalizeEvalPrefix(value: string): string {
+  const trimmed = value.trim()
+  const isWinPath = /^[A-Za-z]:[\\/]/u.test(trimmed) || trimmed.includes('\\')
+  const normalized = isWinPath
+    ? trimmed.replace(/\//gu, '\\').replace(/\\+$/u, '').toLowerCase()
+    : trimmed.replace(/\/+$/u, '')
+  return normalized.length > 0 ? normalized : trimmed
 }
 
 export interface AcquiredEvalEnvGuard {
@@ -45,6 +57,153 @@ export type EvalEnvGuardAcquisition =
   | { readonly kind: 'blocked'; readonly reason: string }
   | { readonly kind: 'acquired'; readonly lease: AcquiredEvalEnvGuard }
 
+function isExplicitEvalRestart(input: unknown): boolean {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return false
+  // OMP's `eval` tool schema only honors `reset: true` to restart the persistent kernel.
+  return (input as Record<string, unknown>).reset === true
+}
+
+export interface EvalEnvIdentityResolverSource {
+  readonly hostLabel: 'local' | 'ssh'
+  readonly getEnvironmentBinding?: () =>
+    | { readonly ref?: string; readonly variables: Readonly<Record<string, string>> }
+    | undefined
+  readonly syncManagedShims?: () => { readonly resolutions: readonly ManagedEcosystemResolution[] }
+}
+
+/**
+ * Shared identity resolver for `eval` calls across main sessions and subagents (§2.2).
+ * Carries `envId` and `lockSha256` from the synced managed resolution whenever prefixes match
+ * so in-place lock rebuilds are detected by `compareEnvironmentIdentities`.
+ */
+export function createEvalEnvGuardPool(): (ecosystem: string) => PersistentProcessEnvGuard {
+  const guards = new Map<string, PersistentProcessEnvGuard>()
+  return (ecosystem: string): PersistentProcessEnvGuard => {
+    let guard = guards.get(ecosystem)
+    if (!guard) {
+      guard = new PersistentProcessEnvGuard()
+      guards.set(ecosystem, guard)
+    }
+    return guard
+  }
+}
+
+export function deriveManagedEnvExtensionFromBinding(binding: {
+  readonly ref?: string
+  readonly variables: Readonly<Record<string, string>>
+}): { readonly ecosystem: 'python' | 'r'; readonly envName: string; readonly prefix: string; readonly source: 'managed' } | undefined {
+  if (!binding.ref) return undefined
+  const isR =
+    binding.ref.toLowerCase().startsWith('phi:r') ||
+    Boolean(binding.variables.R_HOME || binding.variables.R_LIBS_USER)
+  const prefix = isR
+    ? binding.variables.R_HOME
+    : (binding.variables.VIRTUAL_ENV ?? binding.variables.CONDA_PREFIX)
+  if (!prefix) return undefined
+  return { ecosystem: isR ? 'r' : 'python', envName: binding.ref, prefix, source: 'managed' }
+}
+
+export function createEvalEnvIdentityResolver(
+  source: EvalEnvIdentityResolverSource
+): (input: unknown) => RuntimeEnvironmentIdentity | undefined {
+  return (input: unknown): RuntimeEnvironmentIdentity | undefined => {
+    const inputRec =
+      input && typeof input === 'object' && !Array.isArray(input)
+        ? (input as Record<string, unknown>)
+        : undefined
+    const rawLang =
+      typeof inputRec?.language === 'string' ? inputRec.language.trim().toLowerCase() : ''
+    if (
+      rawLang === 'js' ||
+      rawLang === 'javascript' ||
+      rawLang === 'ts' ||
+      rawLang === 'typescript' ||
+      rawLang === 'node'
+    ) {
+      return undefined
+    }
+    const targetEco: 'python' | 'r' = rawLang === 'r' || rawLang === 'rscript' ? 'r' : 'python'
+    const synced = source.syncManagedShims?.()
+    const syncedEco = synced?.resolutions.find((item) => item.ecosystem === targetEco)
+    const bound = source.getEnvironmentBinding?.()
+    if (bound?.ref) {
+      const boundIsR =
+        bound.ref.toLowerCase().startsWith('phi:r') ||
+        Boolean(bound.variables.R_HOME) ||
+        Boolean(bound.variables.R_LIBS_USER)
+      const boundEco: 'python' | 'r' = boundIsR ? 'r' : 'python'
+      if (boundEco === targetEco) {
+        const envPathVar =
+          targetEco === 'r'
+            ? bound.variables.R_HOME
+            : (bound.variables.VIRTUAL_ENV ?? bound.variables.CONDA_PREFIX)
+        const prefix = envPathVar ?? bound.ref
+        const prefixMatchesSynced = Boolean(
+          syncedEco?.prefix && normalizeEvalPrefix(syncedEco.prefix) === normalizeEvalPrefix(prefix)
+        )
+        const matchedSyncedEntry = prefixMatchesSynced
+          ? targetEco === 'r'
+            ? (syncedEco!.executables.Rscript ?? syncedEco!.executables.R)
+            : (syncedEco!.executables.python3 ?? syncedEco!.executables.python)
+          : undefined
+        const fallbackEntry = envPathVar
+          ? targetEco === 'r'
+            ? join(envPathVar, 'bin', process.platform === 'win32' ? 'Rscript.exe' : 'Rscript')
+            : process.platform === 'win32'
+              ? join(envPathVar, 'Scripts', 'python.exe')
+              : join(envPathVar, 'bin', 'python3')
+          : bound.ref
+        return {
+          ecosystem: targetEco,
+          host: source.hostLabel,
+          source: prefixMatchesSynced ? syncedEco!.source : 'managed',
+          entryPath: matchedSyncedEntry ?? fallbackEntry,
+          prefix,
+          envName: bound.ref,
+          ...(prefixMatchesSynced && syncedEco?.envId ? { envId: syncedEco.envId } : {}),
+          ...(prefixMatchesSynced && syncedEco?.lockSha256
+            ? { lockSha256: syncedEco.lockSha256 }
+            : {})
+        }
+      }
+    }
+    if (
+      syncedEco &&
+      (syncedEco.envName ||
+        syncedEco.prefix ||
+        syncedEco.executables.python3 ||
+        syncedEco.executables.python ||
+        syncedEco.executables.Rscript ||
+        syncedEco.executables.R)
+    ) {
+      const entryPath =
+        targetEco === 'r'
+          ? (syncedEco.executables.Rscript ??
+            syncedEco.executables.R ??
+            syncedEco.prefix ??
+            syncedEco.envName ??
+            'Rscript')
+          : (syncedEco.executables.python3 ??
+            syncedEco.executables.python ??
+            syncedEco.prefix ??
+            syncedEco.envName ??
+            'python')
+      const prefix = syncedEco.prefix ?? entryPath
+      return {
+        ecosystem: targetEco,
+        host: source.hostLabel,
+        source: syncedEco.source,
+        entryPath,
+        prefix,
+        ...(syncedEco.envId ? { envId: syncedEco.envId } : {}),
+        ...(syncedEco.envName ? { envName: syncedEco.envName } : {}),
+        ...(syncedEco.lockSha256 ? { lockSha256: syncedEco.lockSha256 } : {})
+      }
+    }
+    return undefined
+  }
+}
+
 export function acquireEvalEnvGuard(
   input: unknown,
   options?: EvalEnvGuardOptions
@@ -57,16 +216,33 @@ export function acquireEvalEnvGuard(
   const guard = options.getEvalEnvGuard?.(identity.ecosystem) ?? options.evalEnvGuard
   if (!guard) return { kind: 'none' }
 
-  const check = guard.checkBeforeExecute(identity)
-  if (!check.allowed) {
+  const explicitRestart = isExplicitEvalRestart(input)
+  const flight = getEvalInFlightState(guard)
+  if (flight.restarting) {
     return {
       kind: 'blocked',
-      reason: `${check.warning} (${check.differences.join('; ')}). Options: ${check.options.join(', ')}`
+      reason:
+        'Persistent process is currently restarting/switching environments. Wait for the restart to settle before executing.'
+    }
+  }
+  if (explicitRestart && flight.inFlight > 0) {
+    return {
+      kind: 'blocked',
+      reason:
+        'Cannot restart/switch persistent process environment while another eval call is in flight.'
+    }
+  }
+  if (!explicitRestart) {
+    const check = guard.checkBeforeExecute(identity)
+    if (!check.allowed) {
+      return {
+        kind: 'blocked',
+        reason: `${check.warning} (${check.differences.join('; ')}). Options: ${check.options.join(', ')}`
+      }
     }
   }
 
-  const flight = getEvalInFlightState(guard)
-  if (!guard.getActiveIdentity() && flight.pendingIdentity) {
+  if (!explicitRestart && !guard.getActiveIdentity() && flight.pendingIdentity) {
     const cmp = compareEnvironmentIdentities(flight.pendingIdentity, identity)
     if (!cmp.equivalent) {
       return {
@@ -75,7 +251,9 @@ export function acquireEvalEnvGuard(
       }
     }
   }
-  if (!guard.getActiveIdentity() && !flight.pendingIdentity) {
+  if (explicitRestart) {
+    flight.restarting = true
+  } else if (!guard.getActiveIdentity() && !flight.pendingIdentity) {
     flight.pendingIdentity = identity
   }
   flight.inFlight += 1
@@ -87,11 +265,17 @@ export function acquireEvalEnvGuard(
       guard,
       identity,
       recordSuccess(toolCallId: string) {
+        if (explicitRestart) {
+          guard.commitExplicitSwitch(identity)
+        }
         guard.recordCellExecution(toolCallId || 'eval', identity)
       },
       release() {
         if (released) return
         released = true
+        if (explicitRestart) {
+          flight.restarting = false
+        }
         flight.inFlight = Math.max(0, flight.inFlight - 1)
         if (flight.inFlight === 0) {
           flight.pendingIdentity = undefined

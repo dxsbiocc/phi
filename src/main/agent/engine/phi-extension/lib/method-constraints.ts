@@ -42,20 +42,84 @@ function isCapabilityTarget(target: PlanCapabilityRef | PlanMethodRef): target i
   return target.kind !== 'methodology'
 }
 
+function parseSemverTuple(raw: string): [number, number, number] | undefined {
+  const m = /^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?$/u.exec(raw.trim())
+  if (!m) return undefined
+  return [Number(m[1]), Number(m[2] ?? 0), Number(m[3] ?? 0)]
+}
+
+function compareSemver(a: [number, number, number], b: [number, number, number]): number {
+  if (a[0] !== b[0]) return a[0] - b[0]
+  if (a[1] !== b[1]) return a[1] - b[1]
+  return a[2] - b[2]
+}
+
+function singleConstraintMatches(clause: string, actualTuple: [number, number, number], actualRaw: string): boolean {
+  const c = clause.trim()
+  if (!c) return true
+  if (c === actualRaw) return true
+  const opMatch = /^(>=|<=|>|<|==|=|\^|~)\s*(.+)$/u.exec(c)
+  if (!opMatch) {
+    const expTuple = parseSemverTuple(c)
+    return expTuple ? compareSemver(actualTuple, expTuple) === 0 : false
+  }
+  const op = opMatch[1]!
+  const expTuple = parseSemverTuple(opMatch[2]!)
+  if (!expTuple) return false
+  const cmp = compareSemver(actualTuple, expTuple)
+  if (op === '>=') return cmp >= 0
+  if (op === '>') return cmp > 0
+  if (op === '<=') return cmp <= 0
+  if (op === '<') return cmp < 0
+  if (op === '=' || op === '==') return cmp === 0
+  if (op === '^') {
+    if (cmp < 0) return false
+    if (expTuple[0] > 0) return actualTuple[0] === expTuple[0]
+    if (expTuple[1] > 0) return actualTuple[0] === 0 && actualTuple[1] === expTuple[1]
+    return actualTuple[0] === 0 && actualTuple[1] === 0 && actualTuple[2] === expTuple[2]
+  }
+  if (op === '~') return cmp >= 0 && actualTuple[0] === expTuple[0] && actualTuple[1] === expTuple[1]
+  return false
+}
+
+function versionConstraintMatches(expectedConstraint: string, actualVersion: string | undefined): boolean {
+  if (!actualVersion || !actualVersion.trim()) return false
+  const c = expectedConstraint.trim()
+  const v = actualVersion.trim()
+  if (c === v) return true
+  const actualTuple = parseSemverTuple(v)
+  if (!actualTuple) return false
+  // Support whitespace/comma-separated compound ranges like ">=1.0.0 <2.0.0" or ">=1.0, <2.0"
+  const clauses = c
+    .replace(/(>=|<=|>|<|==|=|\^|~)\s+/gu, '$1')
+    .split(/[\s,]+/u)
+    .filter(Boolean)
+  if (clauses.length === 0) return false
+  return clauses.every((clause) => singleConstraintMatches(clause, actualTuple, v))
+}
+
 export function capabilityRefsMatch(
   expected: PlanCapabilityRef,
   actual: PlanCapabilityRef | undefined,
-  mode: 'strict' | 'broad' = 'strict'
+  mode: 'strict' | 'broad' = 'strict',
+  actualVersion?: string
 ): boolean {
   if (!actual || expected.kind !== actual.kind) return false
   if (expected.kind === 'mcp') {
     return expected.server === actual.server && expected.tool === actual.tool
   }
   if (expected.id && actual.id !== expected.id) return false
+  const effectiveActualVersion = actualVersion ?? actual.versionConstraint
   if (mode === 'strict') {
     if (expected.source && actual.source !== expected.source) return false
     if (expected.packageId && actual.packageId !== expected.packageId) return false
     if (expected.entryFingerprint && actual.entryFingerprint !== expected.entryFingerprint) {
+      return false
+    }
+    if (
+      expected.versionConstraint &&
+      !versionConstraintMatches(expected.versionConstraint, effectiveActualVersion)
+    ) {
       return false
     }
   } else {
@@ -67,6 +131,13 @@ export function capabilityRefsMatch(
       expected.entryFingerprint &&
       actual.entryFingerprint &&
       expected.entryFingerprint !== actual.entryFingerprint
+    ) {
+      return false
+    }
+    if (
+      expected.versionConstraint &&
+      effectiveActualVersion &&
+      !versionConstraintMatches(expected.versionConstraint, effectiveActualVersion)
     ) {
       return false
     }
@@ -305,7 +376,12 @@ export function verifyMethodConstraintsForCompletion(
       if (scopedSteps.length > 0 && exec.stepId && !scopedSteps.includes(exec.stepId)) continue
       if (
         exec.capability &&
-        capabilityRefsMatch(intent.target, exec.capability as PlanCapabilityRef, 'broad')
+        capabilityRefsMatch(
+          intent.target,
+          exec.capability as PlanCapabilityRef,
+          'broad',
+          exec.capabilityVersion
+        )
       ) {
         const msg = `Forbidden capability "${intent.target.id ?? intent.target.tool}" was executed in ${exec.executionId}.`
         forbiddenViolations.push(msg)
@@ -362,6 +438,24 @@ export function verifyMethodConstraintsForCompletion(
           continue
         }
       }
+      const requiredDeliverables = intent.scope?.deliverables ?? []
+      if (requiredDeliverables.length > 0) {
+        const producedPaths = new Set<string>()
+        for (const exec of succeeded) {
+          for (const art of exec.artifacts) {
+            if (art.verified !== false && !art.overwrittenOrUnattributed) {
+              producedPaths.add(art.path)
+            }
+          }
+        }
+        const missingDeliverables = requiredDeliverables.filter((d) => !producedPaths.has(d))
+        if (missingDeliverables.length > 0) {
+          violations.push(
+            `Methodology requirement "${intent.target.name}" did not produce all required deliverables: ${missingDeliverables.join(', ')}.`
+          )
+          continue
+        }
+      }
       fulfilledIntentIds.push(intent.id)
       continue
     }
@@ -370,7 +464,12 @@ export function verifyMethodConstraintsForCompletion(
       (e) =>
         isCleanSucceededExecution(e) &&
         e.capability !== undefined &&
-        capabilityRefsMatch(intent.target as PlanCapabilityRef, e.capability as PlanCapabilityRef, 'strict')
+        capabilityRefsMatch(
+          intent.target as PlanCapabilityRef,
+          e.capability as PlanCapabilityRef,
+          'strict',
+          e.capabilityVersion
+        )
     )
 
     if (matchingSucceeded.length === 0) {
@@ -393,6 +492,25 @@ export function verifyMethodConstraintsForCompletion(
         uncoveredRequiredInputs.push({ intentId: intent.id, missingInputs })
         violations.push(
           `Required capability "${intent.target.id ?? intent.target.tool}" did not cover all required inputs: ${missingInputs.join(', ')}.`
+        )
+        continue
+      }
+    }
+
+    const requiredDeliverables = intent.scope?.deliverables ?? []
+    if (requiredDeliverables.length > 0) {
+      const producedPaths = new Set<string>()
+      for (const exec of matchingSucceeded) {
+        for (const art of exec.artifacts) {
+          if (art.verified !== false && !art.overwrittenOrUnattributed) {
+            producedPaths.add(art.path)
+          }
+        }
+      }
+      const missingDeliverables = requiredDeliverables.filter((d) => !producedPaths.has(d))
+      if (missingDeliverables.length > 0) {
+        violations.push(
+          `Required capability "${intent.target.id ?? intent.target.tool}" did not produce all required deliverables: ${missingDeliverables.join(', ')}.`
         )
         continue
       }

@@ -139,6 +139,9 @@ function prefixProbePaths(
   return [
     prefix,
     join(prefix, 'Library', 'bin'),
+    join(prefix, 'bin', 'x64'),
+    join(prefix, 'bin', 'x64', 'Rscript.exe'),
+    join(prefix, 'bin', 'Rscript.exe'),
     join(prefix, 'lib', 'R', 'bin', 'x64'),
     join(prefix, 'lib', 'R', 'bin', 'x64', 'Rscript.exe'),
     join(prefix, 'lib', 'R', 'bin', 'Rscript.exe')

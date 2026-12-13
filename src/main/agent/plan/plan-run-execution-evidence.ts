@@ -14,6 +14,7 @@ import {
   type PartialRedoNode,
   type ToolExecutionReceipt
 } from '../engine/phi-extension/lib/execution-evidence'
+import { capabilityRefsMatch } from '../engine/phi-extension/lib/method-constraints'
 import type { PlanRunServiceStore } from './plan-run-service-contract'
 
 export interface PlanRunEvidenceBridgeDeps {
@@ -76,13 +77,49 @@ export class PlanRunExecutionEvidenceBridge {
 
   constructor(private readonly deps: PlanRunEvidenceBridgeDeps) {}
 
-  getRecoveryBudget(runId: string): SubtaskRecoveryBudget {
+  private persistRecoveryBudget(runId: string, sessionId?: string): void {
+    const resolvedSessionId = sessionId ?? this.deps.getActiveRun(runId)?.sessionId
+    const tracker = this.recoveryBudgets.get(runId)
+    if (!resolvedSessionId || !tracker || !this.deps.store.writeRecoveryBudgets) return
+    try {
+      const maybePromise = this.deps.store.writeRecoveryBudgets(
+        resolvedSessionId,
+        runId,
+        tracker.serialize()
+      )
+      if (maybePromise && typeof (maybePromise as PromiseLike<void>).then === 'function') {
+        void (maybePromise as PromiseLike<void>).then(undefined, (err) =>
+          this.deps.logError(err, { runId, source: 'writeRecoveryBudgets' })
+        )
+      }
+    } catch (err) {
+      this.deps.logError(err, { runId, source: 'writeRecoveryBudgets' })
+    }
+  }
+
+  getRecoveryBudget(runId: string, sessionId?: string): SubtaskRecoveryBudget {
     let tracker = this.recoveryBudgets.get(runId)
     if (!tracker) {
       tracker = new SubtaskRecoveryBudget()
+      const resolvedSessionId = sessionId ?? this.deps.getActiveRun(runId)?.sessionId
+      if (resolvedSessionId && this.deps.store.readRecoveryBudgets) {
+        const persisted = this.deps.store.readRecoveryBudgets(resolvedSessionId, runId)
+        if (persisted) tracker.restore(persisted)
+      }
       this.recoveryBudgets.set(runId, tracker)
     }
     return tracker
+  }
+
+  evictSession(sessionId: string): void {
+    const prefix = `${sessionId}\0`
+    for (const key of [...this.hydratedRuns]) {
+      if (!key.startsWith(prefix)) continue
+      const runId = key.slice(prefix.length)
+      this.hydratedRuns.delete(key)
+      this.recoveryBudgets.delete(runId)
+      this.deps.evidenceStore.evictPlanRun(runId)
+    }
   }
 
   /**
@@ -112,6 +149,9 @@ export class PlanRunExecutionEvidenceBridge {
       conditionChangedSinceLastAttempt: input.conditionChanged,
       ...(input.confirmedReplayable ? { confirmedReplayable: true } : {})
     })
+    if (decision.allowed) {
+      this.persistRecoveryBudget(input.runId)
+    }
     return decision.allowed ? { allowed: true } : { allowed: false, reason: decision.reason }
   }
 
@@ -173,6 +213,7 @@ export class PlanRunExecutionEvidenceBridge {
           conditionFingerprint: signature,
           failureEventId
         })
+        this.persistRecoveryBudget(runId)
       }
     }
   }
@@ -394,26 +435,57 @@ export class PlanRunExecutionEvidenceBridge {
   }
 
   readStepEvidence(runId: string, stepId: string): ExecutionEvidenceRecord[] {
-    const stepAgentRunId = this.deps.getActiveRun(runId)?.steps[stepId]?.agentRunId
-    return this.deps.evidenceStore
-      .listExecutions()
-      .filter(
-        (rec) =>
-          rec.planRunId === runId &&
-          rec.stepId === stepId &&
-          (!stepAgentRunId || !rec.agentRunId || rec.agentRunId === stepAgentRunId)
-      )
+    const runState = this.deps.getActiveRun(runId)
+    const stepAgentRunId = runState?.steps[stepId]?.agentRunId
+    const forbiddenIntents = (runState?.spec.methodIntents ?? []).filter(
+      (intent) => intent.mode === 'forbidden'
+    )
+    return this.deps.evidenceStore.listExecutions().filter((rec) => {
+      if (rec.planRunId !== runId || rec.stepId !== stepId) return false
+      if (!stepAgentRunId || !rec.agentRunId || rec.agentRunId === stepAgentRunId) return true
+      // Preserve cross-attempt reconciled async wrapper receipts (§3.4)
+      if (rec.wrapperRunId && rec.terminalReceived) return true
+      // Never hide prior-attempt forbidden tool executions from verification (§3.1)
+      if (
+        rec.capability &&
+        rec.capability.kind !== 'specialist' &&
+        forbiddenIntents.some(
+          (intent) =>
+            intent.target.kind !== 'methodology' &&
+            capabilityRefsMatch(intent.target, rec.capability as import('../../../shared/planRunTypes').PlanCapabilityRef, 'broad')
+        )
+      ) {
+        return true
+      }
+      return false
+    })
   }
 
   readProvenanceEvidence(phiSessionId: string, state: PlanRunState): ExecutionEvidenceRecord[] {
     this.hydrateRun(phiSessionId, state.id)
+    const forbiddenIntents = (state.spec.methodIntents ?? []).filter(
+      (intent) => intent.mode === 'forbidden'
+    )
     return this.deps.evidenceStore.listExecutions().filter((rec) => {
       if (rec.planRunId !== state.id) return false
       if (!rec.stepId) return true
       const step = state.steps[rec.stepId]
       if (!step) return false
       const stepAgentRunId = step.agentRunId
-      return !stepAgentRunId || !rec.agentRunId || rec.agentRunId === stepAgentRunId
+      if (!stepAgentRunId || !rec.agentRunId || rec.agentRunId === stepAgentRunId) return true
+      if (rec.wrapperRunId && rec.terminalReceived) return true
+      if (
+        rec.capability &&
+        rec.capability.kind !== 'specialist' &&
+        forbiddenIntents.some(
+          (intent) =>
+            intent.target.kind !== 'methodology' &&
+            capabilityRefsMatch(intent.target, rec.capability as import('../../../shared/planRunTypes').PlanCapabilityRef, 'broad')
+        )
+      ) {
+        return true
+      }
+      return false
     })
   }
 }

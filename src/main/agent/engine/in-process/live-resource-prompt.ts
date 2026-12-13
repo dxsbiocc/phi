@@ -148,12 +148,25 @@ function computeLiveResourceFingerprint(input: {
     hasher.feedString(agent.invocation ?? '')
   }
 
-  const wrappers = input.snapshot.capabilityCatalog?.installedWrappers ?? []
+  const catalog = input.snapshot.capabilityCatalog
+  hasher.feedString(catalog?.generation ?? '')
+  const wrappers = catalog?.installedWrappers ?? []
   hasher.feedNumber(wrappers.length)
   for (const wrapper of wrappers) {
     hasher.feedString(wrapper.id)
     hasher.feedString(wrapper.title ?? '')
     hasher.feedString(wrapper.summary ?? '')
+    hasher.feedString(wrapper.version ?? '')
+    hasher.feedString(wrapper.executionLocality ?? '')
+    hasher.feedString((wrapper.tags ?? []).join(','))
+  }
+  const catalogPackages = catalog?.catalogPackages ?? []
+  hasher.feedNumber(catalogPackages.length)
+  for (const pkg of catalogPackages) {
+    hasher.feedString(pkg.id)
+    hasher.feedString(pkg.type)
+    hasher.feedString(pkg.version ?? '')
+    hasher.feedString(pkg.summary ?? '')
   }
 
   const sortedUnavailable = [
@@ -336,6 +349,10 @@ export function toCatalogEntriesFromSnapshot(
   for (const skill of loaderSkills ?? []) {
     if (skill.hide === true) continue
     installedSkillIds.add(skill.name)
+    const skillMeta = skill as { hasScripts?: boolean; scripts?: readonly unknown[] }
+    const executable =
+      skillMeta.hasScripts === true ||
+      (Array.isArray(skillMeta.scripts) && skillMeta.scripts.length > 0)
     entries.push({
       ref: {
         kind: 'skill',
@@ -347,7 +364,7 @@ export function toCatalogEntriesFromSnapshot(
       generation,
       executionLocality: 'worker_local',
       installed: true,
-      guidanceOnly: true
+      guidanceOnly: !executable
     })
   }
 
@@ -368,12 +385,25 @@ export function toCatalogEntriesFromSnapshot(
   }
 
   const connectedMcpServers = new Set<string>()
+  const mcpCatalogPackages = (catalog?.catalogPackages ?? []).filter((pkg) => pkg.type === 'mcp')
+  const normMcpAlias = (value: string): string => value.trim().toLowerCase().replaceAll('_', '-')
   for (const tool of mcpTools ?? []) {
     const parsed =
       tool.server && tool.tool
         ? { server: tool.server, tool: tool.tool }
         : parseMcpToolName(tool.name)
     if (parsed.server) connectedMcpServers.add(parsed.server)
+    let resolvedLocality = tool.executionLocality as ExecutionLocality | undefined
+    if (!resolvedLocality) {
+      const serverNorm = parsed.server ? normMcpAlias(parsed.server) : undefined
+      const toolNorm = normMcpAlias(tool.name)
+      const pkg = mcpCatalogPackages.find(
+        (p) =>
+          (serverNorm !== undefined && normMcpAlias(p.id) === serverNorm) ||
+          normMcpAlias(p.id) === toolNorm
+      )
+      resolvedLocality = (pkg?.executionLocality as ExecutionLocality) ?? 'desktop_host_bound'
+    }
     entries.push({
       ref: {
         kind: 'mcp',
@@ -382,8 +412,11 @@ export function toCatalogEntriesFromSnapshot(
         tool: parsed.tool
       },
       title: `${parsed.server}/${parsed.tool}`,
+      ...((tool as { description?: string }).description
+        ? { summary: (tool as { description?: string }).description }
+        : {}),
       generation,
-      executionLocality: (tool.executionLocality as ExecutionLocality) ?? 'desktop_host_bound',
+      executionLocality: resolvedLocality,
       installed: true,
       active: tool.active,
       connected: true

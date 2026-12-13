@@ -20,9 +20,11 @@ import {
   readPlanRun,
   readPlanRunEvidenceFingerprints,
   readPlanRunExecutionEvidence,
+  readPlanRunRecoveryBudgets,
   writePlanRun,
   writePlanRunEvidenceFingerprints,
-  writePlanRunExecutionEvidence
+  writePlanRunExecutionEvidence,
+  writePlanRunRecoveryBudgets
 } from '../../main/agent/plan/persistence/plan-run-store'
 import {
   ExecutionEvidenceStore,
@@ -71,7 +73,11 @@ export class KernelPlanCoordinator implements KernelPlanRuntime {
       writeExecutionEvidence: (sessionId, runId, records) =>
         writePlanRunExecutionEvidence(sessionId, runId, records, this.agentDir),
       readExecutionEvidence: (sessionId, runId) =>
-        readPlanRunExecutionEvidence(sessionId, runId, this.agentDir)
+        readPlanRunExecutionEvidence(sessionId, runId, this.agentDir),
+      writeRecoveryBudgets: (sessionId, runId, snapshot) =>
+        writePlanRunRecoveryBudgets(sessionId, runId, snapshot, this.agentDir),
+      readRecoveryBudgets: (sessionId, runId) =>
+        readPlanRunRecoveryBudgets(sessionId, runId, this.agentDir)
     }
     const evidenceStore = new ExecutionEvidenceStore()
     this.service = createPlanRunService({
@@ -126,7 +132,8 @@ export class KernelPlanCoordinator implements KernelPlanRuntime {
         this.diagnostic(`Plan ${metadata.runId} ${metadata.source} failed: ${String(error)}`)
       },
       store,
-      evidenceStore
+      evidenceStore,
+      readTargetKernelCapabilities: () => new Set(['methodConstraintsV1'])
     })
   }
 
@@ -144,6 +151,14 @@ export class KernelPlanCoordinator implements KernelPlanRuntime {
     wrapperRunId: string
   ): ExecutionEvidenceRecord | undefined {
     return this.service.findExecutionByWrapperRunId?.(sessionId, planRunId, wrapperRunId)
+  }
+
+  reconcilePendingWrappers(
+    sessionId: string,
+    planRunId: string,
+    lookup: Parameters<NonNullable<PlanRunService['reconcilePendingWrappers']>>[2]
+  ): Promise<number> {
+    return this.service.reconcilePendingWrappers?.(sessionId, planRunId, lookup) ?? Promise.resolve(0)
   }
 
   async openSession(sessionId: string): Promise<void> {
@@ -173,6 +188,7 @@ export class KernelPlanCoordinator implements KernelPlanRuntime {
 
   closeSession(sessionId: string): void {
     this.loaded.delete(sessionId)
+    this.service.evictSession?.(sessionId)
   }
 
   async suspendSession(sessionId: string): Promise<void> {

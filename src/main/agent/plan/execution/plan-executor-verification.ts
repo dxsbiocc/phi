@@ -1,3 +1,5 @@
+import { isAbsolute } from 'node:path'
+import { verifyDeliverableDigest } from './file-watermark'
 import type {
   PlanCapabilityRef,
   PlanMethodIntent,
@@ -135,6 +137,9 @@ function checkRuntimeAuditEscalationOnCompletion(input: {
     return nonAuditStepIds.every((id) => depsSet.has(id))
   })
   if (hasApprovedFinalAudit) return undefined
+  if (risk.highRisk || state.spec.auditDecision?.skip === false) {
+    return `Independent final ScientificAudit step is required (§4.5) and cannot be bypassed (${risk.reasons.join('; ')}).`
+  }
   const claimTexts: string[] = []
   for (const s of state.spec.steps) {
     if (planStepAgent(s) === 'ScientificAudit') continue
@@ -169,6 +174,18 @@ export async function verifySkipStepAllowedByMethodConstraints(input: {
   const { deps, runId, state, stepId } = input
   const step = state.spec.steps.find((s) => s.id === stepId)
   if (!step) return { allowed: true }
+
+  // Never allow skipping a required or explicitly approved ScientificAudit step,
+  // even while other steps are still incomplete (§3.4 / §4.5 / §5.1 P5).
+  if (planStepAgent(step) === 'ScientificAudit') {
+    const auditError = checkRuntimeAuditEscalationOnCompletion({
+      state,
+      skippingStepId: stepId
+    })
+    if (auditError) {
+      return { allowed: false, reason: `Cannot skip step "${stepId}": ${auditError}` }
+    }
+  }
 
   const authorizedChanges = deps.readAuthorizedConstraintChanges
     ? await deps.readAuthorizedConstraintChanges({
@@ -339,8 +356,39 @@ export async function verifySucceededPlanStep(input: {
         return normalized
       }
 
+      const verifiedArtifactKeys = new Set<string>()
+      const verifyLocalArtifactDigests = async (
+        executions: readonly ExecutionEvidenceRecord[]
+      ): Promise<void> => {
+        for (const exec of executions) {
+          if (exec.status !== 'succeeded') continue
+          for (const art of exec.artifacts) {
+            if (
+              art.host !== 'local' ||
+              !isAbsolute(art.path) ||
+              !/^[0-9a-f]{64}$/iu.test(art.contentDigest)
+            ) {
+              continue
+            }
+            const key = `${exec.executionId}\0${art.path}`
+            if (verifiedArtifactKeys.has(key)) continue
+            verifiedArtifactKeys.add(key)
+            const digestCheck = await verifyDeliverableDigest({
+              path: art.path,
+              expectedSha256: art.contentDigest
+            })
+            if (!digestCheck.exists || digestCheck.digestMatchesExpected === false) {
+              failures.push(
+                `Deliverable "${art.path}" failed live digest verification (${!digestCheck.exists ? 'missing_file' : 'digest_mismatch'}).`
+              )
+            }
+          }
+        }
+      }
+
       if (needsStepVerification) {
         const executions = await loadStepEvidence(stepId)
+        await verifyLocalArtifactDigests(executions)
         const constraintVerdict = verifyMethodConstraintsForCompletion({
           intents: stepIntents,
           executions,
@@ -361,6 +409,7 @@ export async function verifySucceededPlanStep(input: {
         for (const sid of scopeStepIdSet) {
           scopedExecutions.push(...(await loadStepEvidence(sid)))
         }
+        await verifyLocalArtifactDigests(scopedExecutions)
         const scopedVerdict = verifyMethodConstraintsForCompletion({
           intents: closingScopedIntents,
           executions: scopedExecutions,
@@ -379,6 +428,7 @@ export async function verifySucceededPlanStep(input: {
         for (const s of state.spec.steps) {
           allExecutions.push(...(await loadStepEvidence(s.id)))
         }
+        await verifyLocalArtifactDigests(allExecutions)
         const runVerdict = verifyMethodConstraintsForCompletion({
           intents: runIntents,
           executions: allExecutions,

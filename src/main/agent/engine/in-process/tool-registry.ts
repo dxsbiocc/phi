@@ -111,6 +111,7 @@ export async function createSessionToolRegistry(deps: {
     stepId: string
   ) => readonly import('../../../../shared/planRunTypes').PlanMethodIntent[]
   resolveDefaultEnvIdentity?: (ecosystem: 'python' | 'r') => RuntimeEnvironmentIdentity | undefined
+  resolveEcosystemEnvironment?: (ecosystem: 'python' | 'r') => string | undefined
 }): Promise<{
   resources: DefaultResourceLoader | undefined
   customTools: PhiTool[]
@@ -378,7 +379,12 @@ export async function createSessionToolRegistry(deps: {
                     }
                   })
                 },
-                mcpEgressAuthorized: record.mcpEgressAuthorized === true
+                mcpEgressAuthorized: record.mcpEgressAuthorized === true,
+                isMcpEgressAuthorized: () => record.mcpEgressAuthorized === true,
+                isMcpToolActive: (toolName: string) =>
+                  capabilityController
+                    .listMcpSummaries()
+                    .some((item) => item.name === toolName && item.active)
               }
             : {}),
           ...(deps.directRunContext ? { directRunContext: deps.directRunContext } : {}),
@@ -621,12 +627,20 @@ export async function createSessionToolRegistry(deps: {
       ? [
           buildSkillRunTool(requestHost, {
             runtimeSessionId: sessionId,
-            allowedSkills: liveSkills.allowedSkills
+            allowedSkills: liveSkills.allowedSkills,
+            ...(deps.resolveEcosystemEnvironment
+              ? { resolveEcosystemEnvironment: deps.resolveEcosystemEnvironment }
+              : {})
           }),
           ...buildScriptTools(
             mainSkillTools.filter((tool) => tool.attachTo.includes('main')),
             requestHost,
-            sessionId
+            {
+              runtimeSessionId: sessionId,
+              ...(deps.resolveEcosystemEnvironment
+                ? { resolveEcosystemEnvironment: deps.resolveEcosystemEnvironment }
+                : {})
+            }
           )
         ]
       : []),

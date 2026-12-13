@@ -6,6 +6,7 @@ import type {
 } from '../../../../shared/planRunTypes'
 import { capabilityRefsMatch, reviewPlanAgainstMethodIntents } from '../../engine/phi-extension'
 import { modifiedLockedStep } from './approved-replacement'
+import { assessPlanAuditRisk } from './plan-audit-step'
 import { validatePlanSpec } from './plan-spec'
 
 export type PlanReplacementValidationResult =
@@ -31,6 +32,9 @@ export function validatePlanReplacementSpec(
   if (replacement.methodIntents === undefined && state.spec.methodIntents !== undefined) {
     replacement = { ...replacement, methodIntents: state.spec.methodIntents }
   }
+  if (replacement.auditDecision === undefined && state.spec.auditDecision !== undefined) {
+    replacement = { ...replacement, auditDecision: state.spec.auditDecision }
+  }
   const result = validatePlanSpec(replacement)
   if (!result.ok) {
     return { ok: false, message: result.errors.join(' ') }
@@ -44,6 +48,20 @@ export function validatePlanReplacementSpec(
   const locked = modifiedLockedStep(state, result.spec)
   if (locked) {
     return { ok: false, message: `Replacement cannot modify started step "${locked.id}".` }
+  }
+
+  // Never silently cancel an already-approved ScientificAudit step during replan (§4.5 / §5.1 P5).
+  // For high-risk plans, even `auditDecision.skip: true` cannot drop the required audit.
+  const prevHasAuditStep = state.spec.steps.some((s) => s.agent === 'ScientificAudit')
+  const nextHasAuditStep = result.spec.steps.some((s) => s.agent === 'ScientificAudit')
+  const nextIsHighRisk = assessPlanAuditRisk(result.spec).highRisk
+  if (prevHasAuditStep && !nextHasAuditStep && (nextIsHighRisk || result.spec.auditDecision?.skip !== true)) {
+    return {
+      ok: false,
+      message: nextIsHighRisk
+        ? 'Replacement cannot cancel required ScientificAudit step on a high-risk plan.'
+        : 'Replacement cannot silently cancel an approved ScientificAudit step.'
+    }
   }
 
   const prevStepIdSet = new Set(state.spec.steps.map((s) => s.id))
@@ -98,6 +116,58 @@ export function validatePlanReplacementSpec(
           return {
             ok: false,
             message: `Replacement cannot drop required deliverable "${d}" from method intent "${prev.id}".`
+          }
+        }
+      }
+      // Required constraints cannot be bypassed by narrowing scope.stepIds onto already-done steps.
+      if (prev.mode === 'required') {
+        const prevStepIds = prev.scope?.stepIds ?? []
+        const nextScopedIds = next.scope?.stepIds ?? []
+        if (prevStepIds.length === 0 && nextScopedIds.length > 0) {
+          const allNextAreDone = nextScopedIds.every((sid) => state.steps[sid]?.status === 'done')
+          const hasIncompleteSteps = result.spec.steps.some(
+            (s) => state.steps[s.id]?.status !== 'done'
+          )
+          if (allNextAreDone && hasIncompleteSteps) {
+            return {
+              ok: false,
+              message: `Replacement cannot narrow run-wide required method intent "${prev.id}" only to already-done steps.`
+            }
+          }
+        }
+        if (prevStepIds.length > 0 && nextScopedIds.length === 0) {
+          const prevScopedSet = new Set(prevStepIds)
+          const hasIncompleteScopedRemaining = prevStepIds.some(
+            (sid) => state.steps[sid]?.status !== 'done' && nextStepIds.has(sid)
+          )
+          const hasExternalDoneStep = result.spec.steps.some(
+            (s) => !prevScopedSet.has(s.id) && state.steps[s.id]?.status === 'done'
+          )
+          if (hasIncompleteScopedRemaining || hasExternalDoneStep) {
+            return {
+              ok: false,
+              message: `Replacement cannot clear scope.stepIds on required method intent "${prev.id}" when incomplete scoped steps remain or another step is already done.`
+            }
+          }
+        }
+        if (prevStepIds.length > 0 && nextScopedIds.length > 0) {
+          const nextScopedSet = new Set(nextScopedIds)
+          for (const sid of prevStepIds) {
+            const st = state.steps[sid]?.status
+            if (st !== 'done' && nextStepIds.has(sid) && !nextScopedSet.has(sid)) {
+              return {
+                ok: false,
+                message: `Replacement cannot remove incomplete step "${sid}" from required method intent "${prev.id}".`
+              }
+            }
+          }
+          const hadIncompletePrev = prevStepIds.some((sid) => state.steps[sid]?.status !== 'done')
+          const allNextAreDone = nextScopedIds.every((sid) => state.steps[sid]?.status === 'done')
+          if (hadIncompletePrev && allNextAreDone) {
+            return {
+              ok: false,
+              message: `Replacement cannot satisfy required method intent "${prev.id}" by restricting scope.stepIds only to already-done steps.`
+            }
           }
         }
       }

@@ -60,9 +60,11 @@ import {
   readPlanRun,
   readPlanRunEvidenceFingerprints,
   readPlanRunExecutionEvidence,
+  readPlanRunRecoveryBudgets,
   writePlanRun,
   writePlanRunEvidenceFingerprints,
-  writePlanRunExecutionEvidence
+  writePlanRunExecutionEvidence,
+  writePlanRunRecoveryBudgets
 } from './persistence/plan-run-store'
 
 export type {
@@ -102,7 +104,9 @@ const defaultStore: PlanRunServiceStore = {
   writeEvidenceFingerprints: writePlanRunEvidenceFingerprints,
   readEvidenceFingerprints: readPlanRunEvidenceFingerprints,
   writeExecutionEvidence: writePlanRunExecutionEvidence,
-  readExecutionEvidence: readPlanRunExecutionEvidence
+  readExecutionEvidence: readPlanRunExecutionEvidence,
+  writeRecoveryBudgets: writePlanRunRecoveryBudgets,
+  readRecoveryBudgets: readPlanRunRecoveryBudgets
 }
 
 const RUNTIME_UNAVAILABLE_MESSAGE =
@@ -844,7 +848,7 @@ class PlanRunServiceImplementation<
       ...(projectRoot ? { projectRoot } : {}),
       ...(options?.agentDir ? { agentDir: options.agentDir } : {}),
       ...(options?.phiVersion ? { phiVersion: options.phiVersion } : {}),
-      ...(runEvidence.length > 0 ? { executionEvidence: runEvidence } : {})
+      executionEvidence: runEvidence
     })
   }
 
@@ -855,7 +859,7 @@ class PlanRunServiceImplementation<
   ): Promise<ScientificAuditPacket | null> {
     const state = await this.get(phiSessionId, runId)
     if (!state) return null
-    this.evidenceBridge.hydrateRun(phiSessionId, runId)
+    const runEvidence = this.evidenceBridge.readProvenanceEvidence(phiSessionId, state)
     const projectRoot = this.deps.resolveProjectRoot?.(phiSessionId) ?? undefined
     const fingerprints =
       this.store.readEvidenceFingerprints?.(phiSessionId, runId) ??
@@ -865,8 +869,13 @@ class PlanRunServiceImplementation<
       ...(projectRoot ? { projectRoot } : {}),
       ...(options?.agentDir ? { agentDir: options.agentDir } : {}),
       ...(options?.phiVersion ? { phiVersion: options.phiVersion } : {}),
-      ...(fingerprints ? { fingerprints } : {})
+      ...(fingerprints ? { fingerprints } : {}),
+      executionEvidence: runEvidence
     })
+  }
+
+  evictSession(sessionId: string): void {
+    this.evidenceBridge.evictSession(sessionId)
   }
 
   private async recover(phiSessionId: string): Promise<PlanRunState[]> {

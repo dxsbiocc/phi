@@ -43,7 +43,7 @@ const MODE_MARKERS: readonly {
 }[] = [
   {
     mode: 'forbidden',
-    re: /\b(?:do\s+not|don't|never|avoid|forbid|without)(?:\s+[a-z]+){0,2}\s+(?:use|using|run|running|call|calling|invoke|invoking)\b|\b(?:avoid|forbid|without)\b|(?:不要|别|禁止|切勿|不能|不可|无需|不用)[^\s，,。；;]{0,6}(?:使用|用|运行|调用|跑)|(?:禁用|跳过)/giu
+    re: /\b(?:do\s+not|don't|never|avoid|forbid|without)(?:\s+[a-z]+){0,6}\s+(?:use|using|run|running|call|calling|invoke|invoking)(?:\s+(?:or|and|nor)\s+(?:use|using|run|running|call|calling|invoke|invoking))*|\b(?:avoid|forbid|without)\b|(?:不要|别|禁止|切勿|不能|不可|无需|不用)(?:[^\s，,。；;]{0,16}(?:使用|用|运行|调用|跑)(?:\s*(?:或|或者|以及|和|与)\s*(?:使用|用|运行|调用|跑))*)?|(?:禁用|跳过)/giu
   },
   {
     mode: 'preferred',
@@ -316,11 +316,15 @@ export function buildDirectVerificationSummary(input: {
   })
   let highest: EvidenceLevel = 'L0'
   for (const exec of input.executions) {
-    const lvl: EvidenceLevel =
-      exec.status === 'succeeded'
-        ? exec.artifacts.length > 0
-          ? 'L3'
-          : 'L2'
+    const validTerminalSuccess =
+      exec.terminalReceived && exec.status === 'succeeded' && exec.schemaValid !== false
+    const hasVerifiedArtifact =
+      validTerminalSuccess &&
+      exec.artifacts.some((art) => art.verified !== false && !art.overwrittenOrUnattributed)
+    const lvl: EvidenceLevel = hasVerifiedArtifact
+      ? 'L3'
+      : validTerminalSuccess
+        ? 'L2'
         : exec.submitted
           ? 'L1'
           : 'L0'

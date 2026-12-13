@@ -539,11 +539,16 @@ class HarnessTracker {
         !extracted.hasToolCalls &&
         !this.isAwaitingUserOrBackground() &&
         !this.hasActiveBackgroundRuns(ctx) &&
-        this.isPlanModeActive?.(ctx) !== true &&
-        this.consecutiveContinuations < MAX_CONSECUTIVE_HARNESS_CONTINUATIONS &&
-        this.totalContinuations < MAX_PROMPT_HARNESS_CONTINUATIONS
+        this.isPlanModeActive?.(ctx) !== true
       ) {
-        if (this.extractedDirectConflicts.length > 0 && this.toolCallsInRun === 0) {
+        const withinContinuationBudget =
+          this.consecutiveContinuations < MAX_CONSECUTIVE_HARNESS_CONTINUATIONS &&
+          this.totalContinuations < MAX_PROMPT_HARNESS_CONTINUATIONS
+        if (
+          withinContinuationBudget &&
+          this.extractedDirectConflicts.length > 0 &&
+          this.toolCallsInRun === 0
+        ) {
           this.consecutiveContinuations += 1
           this.totalContinuations += 1
           const conflictList = this.extractedDirectConflicts.map((c) => `- ${c}`).join('\n')
@@ -567,7 +572,7 @@ class HarnessTracker {
             intents,
             executions: relevantExecutions
           })
-          if (!verdict.canComplete) {
+          if (!verdict.canComplete && withinContinuationBudget) {
             this.consecutiveContinuations += 1
             this.totalContinuations += 1
             return {
@@ -578,6 +583,8 @@ class HarnessTracker {
                 `\nSatisfy the required method constraints with verified tool execution (or report the exact blocker) before finishing.\n</phi_execution_harness>`
             }
           }
+          // Always persist verification summary on final stop (including canComplete: false
+          // when continuation budget is exhausted) so failed verifications are never dropped (§3.1).
           if (this.onVerificationSummary) {
             try {
               this.onVerificationSummary(

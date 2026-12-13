@@ -239,10 +239,14 @@ class CapabilityActivationControllerImpl implements CapabilityActivationControll
     const essential = ensureEssentialPhiTool(tool)
     const toolName = essential.name
     const desktopTools = this.desktopTools
+    const activeNames = this.activeNames
     return {
       ...essential,
       loadMode: 'essential',
       async execute(toolCallId, params, onUpdate, ctx, signal) {
+        if (!activeNames.has(toolName)) {
+          throw new Error(`MCP tool "${toolName}" is currently deactivated`)
+        }
         const current = desktopTools.get(toolName)
         if (!current) {
           throw new Error(`MCP tool "${toolName}" is no longer connected`)

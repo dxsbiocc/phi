@@ -138,11 +138,20 @@ export function inferScriptEcosystem(scriptPath: string | undefined): 'python' |
 
 function refMatchesEcosystem(ref: string, ecosystem: 'python' | 'r'): boolean {
   const lower = ref.toLowerCase()
+  const looksR =
+    /(?:^|[:/_-])phi[:-]r(?:$|[-@:_/])/.test(lower) ||
+    /(?:^|[:/_-])(?:r-env|r-bio|r-base|rscript|bioconductor|seurat|deseq2|tidyverse)(?:$|[-@:_/])/.test(
+      lower
+    ) ||
+    /(?:[-_:])r(?:$|[@:])/.test(lower)
+  const looksPython =
+    /(?:^|[:/_-])phi[:-]python(?:$|[-@:_/])/.test(lower) ||
+    /(?:^|[:/_-])(?:python|py3|py-env|venv|scanpy|anndata|pytorch)(?:$|[-@:_/])/.test(lower)
   if (ecosystem === 'python') {
-    if (/(?:^|[:/-])phi[:-]r(?:$|[-@:])/.test(lower)) return false
+    if (looksR && !looksPython) return false
     return true
   }
-  if (/(?:^|[:/-])phi[:-]python(?:$|[-@:])/.test(lower)) return false
+  if (looksPython && !looksR) return false
   return true
 }
 
@@ -158,10 +167,10 @@ function liveSessionEnvironment(
   }
   const live = options.environmentBinding?.ref
   if (typeof live === 'string' && live.length > 0) {
-    if (!ecosystem || refMatchesEcosystem(live, ecosystem)) return live
+    if (ecosystem && refMatchesEcosystem(live, ecosystem)) return live
   }
   if (typeof options.sessionEnvironment === 'string' && options.sessionEnvironment.length > 0) {
-    if (!ecosystem || refMatchesEcosystem(options.sessionEnvironment, ecosystem)) {
+    if (ecosystem && refMatchesEcosystem(options.sessionEnvironment, ecosystem)) {
       return options.sessionEnvironment
     }
     return undefined

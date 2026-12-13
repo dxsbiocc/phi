@@ -106,6 +106,19 @@ export async function runApprovedPreInstallBatch(
     }
   }
 
+  if (input.batch.blockedRequiredIds.length > 0) {
+    return {
+      ok: false,
+      installedKeys: [],
+      reusedKeys: [],
+      invalidatedDrift: input.batch.blockedRequiredIds.map((packageId) => ({
+        packageId,
+        reason: 'required_package_deselected'
+      })),
+      progress: { completedFingerprints, failedItems }
+    }
+  }
+
   const verified = verifyPreInstallExecutionBatch({
     batch: input.batch,
     currentPlanRevision: input.currentPlanRevision,
@@ -126,13 +139,21 @@ export async function runApprovedPreInstallBatch(
     }
   }
 
+  const packageIdCounts = new Map<string, number>()
+  for (const approvedKey of Object.keys(input.batch.approvedFingerprints)) {
+    const pkgId = approvedKey.split('|')[1]
+    if (pkgId) packageIdCounts.set(pkgId, (packageIdCounts.get(pkgId) ?? 0) + 1)
+  }
+
   const installedKeys: string[] = []
   const reusedKeys: string[] = []
   for (const reused of verified.reusedCompleted) {
     const key = preInstallDedupeKey(reused)
     reusedKeys.push(key)
     delete failedItems[key]
-    delete failedItems[reused.packageId]
+    if ((packageIdCounts.get(reused.packageId) ?? 0) <= 1) {
+      delete failedItems[reused.packageId]
+    }
   }
 
   const { ordered: orderedToInstall, cyclicItems } = sortTopologically(verified.toInstall)
@@ -179,7 +200,9 @@ export async function runApprovedPreInstallBatch(
       await options.installItem(item, input.signal)
       completedFingerprints.add(fp)
       delete failedItems[key]
-      delete failedItems[item.packageId]
+      if ((packageIdCounts.get(item.packageId) ?? 0) <= 1) {
+        delete failedItems[item.packageId]
+      }
       installedKeys.push(key)
     } catch (error) {
       failedItems[key] = error instanceof Error ? error.message : String(error)

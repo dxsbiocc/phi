@@ -43,6 +43,15 @@ export interface IdentityComparisonResult {
  * therefore checks `ecosystem`, `host`, `prefix`, `entryPath`, and (when both
  * are known) `lockSha256`.
  */
+function normalizeIdentityPath(value: string): string {
+  const trimmed = value.trim()
+  const isWinPath = /^[A-Za-z]:[\\/]/u.test(trimmed) || trimmed.includes('\\')
+  const normalized = isWinPath
+    ? trimmed.replace(/\//gu, '\\').replace(/\\+$/u, '').toLowerCase()
+    : trimmed.replace(/\/+$/u, '')
+  return normalized.length > 0 ? normalized : trimmed
+}
+
 export function compareEnvironmentIdentities(
   a: RuntimeEnvironmentIdentity,
   b: RuntimeEnvironmentIdentity
@@ -50,13 +59,20 @@ export function compareEnvironmentIdentities(
   const differences: string[] = []
   if (a.ecosystem !== b.ecosystem) differences.push(`ecosystem: ${a.ecosystem} vs ${b.ecosystem}`)
   if (a.host !== b.host) differences.push(`host: ${a.host} vs ${b.host}`)
-  if (a.prefix !== b.prefix) differences.push(`prefix: ${a.prefix} vs ${b.prefix}`)
-  if (a.entryPath !== b.entryPath) differences.push(`entryPath: ${a.entryPath} vs ${b.entryPath}`)
-  if (a.lockSha256 && b.lockSha256 && a.lockSha256 !== b.lockSha256) {
-    differences.push(`lockSha256: ${a.lockSha256.slice(0, 12)} vs ${b.lockSha256.slice(0, 12)}`)
+  if (a.source !== b.source) differences.push(`source: ${a.source} vs ${b.source}`)
+  if (normalizeIdentityPath(a.prefix) !== normalizeIdentityPath(b.prefix)) {
+    differences.push(`prefix: ${a.prefix} vs ${b.prefix}`)
   }
-  if (a.envId && b.envId && a.envId !== b.envId) {
-    differences.push(`envId: ${a.envId} vs ${b.envId}`)
+  if (normalizeIdentityPath(a.entryPath) !== normalizeIdentityPath(b.entryPath)) {
+    differences.push(`entryPath: ${a.entryPath} vs ${b.entryPath}`)
+  }
+  if ((a.lockSha256 || b.lockSha256) && a.lockSha256 !== b.lockSha256) {
+    differences.push(
+      `lockSha256: ${a.lockSha256 ? a.lockSha256.slice(0, 12) : 'none'} vs ${b.lockSha256 ? b.lockSha256.slice(0, 12) : 'none'}`
+    )
+  }
+  if ((a.envId || b.envId) && a.envId !== b.envId) {
+    differences.push(`envId: ${a.envId ?? 'none'} vs ${b.envId ?? 'none'}`)
   }
   return {
     equivalent: differences.length === 0,

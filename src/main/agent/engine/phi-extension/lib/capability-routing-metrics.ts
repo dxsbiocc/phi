@@ -179,7 +179,8 @@ function sumOptional(
 function hasConstraintViolation(r: SubtaskAttributionRecord): boolean {
   return (
     r.methodConstraintStatus === 'false_pass' ||
-    r.methodConstraintStatus === 'forbidden_violation'
+    r.methodConstraintStatus === 'forbidden_violation' ||
+    r.methodConstraintStatus === 'partial_coverage'
   )
 }
 
