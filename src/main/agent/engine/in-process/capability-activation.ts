@@ -93,6 +93,8 @@ export interface CapabilityActivationController {
   listMcpSummaries(): CapabilityMcpToolSummary[]
   /** Current desktop MCP tool names (for conflict filtering and diffing). */
   getDesktopToolNames(): Set<string>
+  /** Active desktop MCP tools eligible for controlled child-session proxying (§2.3). */
+  listActiveDesktopToolsForProxy(): PhiTool[]
   /** Closes the currently held desktop MCP binding, if any. */
   closeDesktopMcp(): Promise<void>
   /** Snapshot & restore of monotonically activated MCP tool names (for Plan Mode transitions). */
@@ -888,9 +890,8 @@ class CapabilityActivationControllerImpl implements CapabilityActivationControll
     return buildMcpToolSummaries(this.desktopTools, this.leasedTools, this.activeNames)
   }
 
-  getDesktopToolNames(): Set<string> {
-    return new Set(this.desktopTools.keys())
-  }
+  getDesktopToolNames(): Set<string> { return new Set(this.desktopTools.keys()) }
+  listActiveDesktopToolsForProxy(): PhiTool[] { return [...this.desktopTools.entries()].filter(([name]) => this.activeNames.has(name)).map(([, tool]) => this.wrapDesktopDelegateTool(tool)).sort((a, b) => stableCompare(a.name, b.name)) }
 
   closeDesktopMcp(): Promise<void> {
     return this.runSerialized(async () => {
@@ -986,6 +987,7 @@ export function createCapabilityActivationController(
     promoteNewlyInstalled: (toolNames, signal) => impl.promoteNewlyInstalled(toolNames, signal),
     listMcpSummaries: () => impl.listMcpSummaries(),
     getDesktopToolNames: () => impl.getDesktopToolNames(),
+    listActiveDesktopToolsForProxy: () => impl.listActiveDesktopToolsForProxy(),
     closeDesktopMcp: () => impl.closeDesktopMcp(),
     snapshotActivatedNames: () => impl.snapshotActivatedNames(),
     restoreActivatedNames: (names, signal) => impl.restoreActivatedNames(names, signal),

@@ -46,6 +46,11 @@ import {
 import { replanPrompt } from './replan-prompt'
 import { createPlanRunEvidenceRecorder } from './plan-run-evidence'
 import { compilePlanProvenanceReport, type PlanProvenanceReportBundle } from './provenance-report'
+import {
+  ExecutionEvidenceStore,
+  type ExecutionEvidenceRecord,
+  type ToolExecutionReceipt
+} from '../engine/phi-extension/lib/execution-evidence'
 import { compileScientificAuditPacket } from '../verification/scientific-audit-packet'
 import {
   listPlanRuns,
@@ -208,8 +213,19 @@ class PlanRunServiceImplementation<
     private readonly executor: PlanExecutor,
     private readonly deps: PlanRunServiceDependencies<StoredEvent>,
     private readonly store: PlanRunServiceStore,
-    private readonly primeTimelineState: (state: PlanRunState) => void
+    private readonly primeTimelineState: (state: PlanRunState) => void,
+    private readonly evidenceStore: ExecutionEvidenceStore
   ) {}
+
+  recordToolReceipt(
+    receipt: ToolExecutionReceipt
+  ): { applied: boolean; record: ExecutionEvidenceRecord } {
+    return this.evidenceStore.ingestReceipt(receipt)
+  }
+
+  getEvidenceStore(): ExecutionEvidenceStore {
+    return this.evidenceStore
+  }
 
   private async requireActive(phiSessionId: string, runId: string): Promise<PlanRunState> {
     await this.recoverSession(phiSessionId)
@@ -771,11 +787,15 @@ class PlanRunServiceImplementation<
     const state = await this.get(phiSessionId, runId)
     if (!state) return null
     const projectRoot = this.deps.resolveProjectRoot?.(phiSessionId) ?? undefined
+    const runEvidence = this.evidenceStore
+      .listExecutions()
+      .filter((rec) => rec.planRunId === runId)
     return compilePlanProvenanceReport({
       state,
       ...(projectRoot ? { projectRoot } : {}),
       ...(options?.agentDir ? { agentDir: options.agentDir } : {}),
-      ...(options?.phiVersion ? { phiVersion: options.phiVersion } : {})
+      ...(options?.phiVersion ? { phiVersion: options.phiVersion } : {}),
+      ...(runEvidence.length > 0 ? { executionEvidence: runEvidence } : {})
     })
   }
 
@@ -841,10 +861,19 @@ export function createPlanRunService<StoredEvent extends Record<string, unknown>
     resolveRuntimeSessionId
   })
   const hasWorkspaceVerifier = Boolean(deps.resolveProjectRoot || deps.resolveRemoteWorkspace)
+  const evidenceStore = deps.evidenceStore ?? new ExecutionEvidenceStore()
   const executor = createPlanExecutor({
     runner,
     store,
     events,
+    ...(deps.evidenceStore
+      ? {
+          readStepExecutionEvidence: ({ runId, stepId }) =>
+            evidenceStore
+              .listExecutions()
+              .filter((rec) => rec.planRunId === runId && rec.stepId === stepId)
+        }
+      : {}),
     clock: deps.clock ?? (() => new Date().toISOString()),
     ids: deps.ids ?? randomUUID,
     ...(deps.requiresDurableLaunch ? { requiresDurableLaunch: deps.requiresDurableLaunch } : {}),
@@ -891,5 +920,5 @@ export function createPlanRunService<StoredEvent extends Record<string, unknown>
         }),
     ...(deps.maxConcurrent === undefined ? {} : { maxConcurrent: deps.maxConcurrent })
   })
-  return new PlanRunServiceImplementation(executor, deps, store, events.prime)
+  return new PlanRunServiceImplementation(executor, deps, store, events.prime, evidenceStore)
 }

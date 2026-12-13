@@ -27,6 +27,19 @@ import {
   type PreRoutedCapabilityHint
 } from '../lib/execution-harness'
 import type { WriteLeaseStore } from '../../../agents/write-leases'
+import type { PlanMethodIntent } from '../../../../../shared/planRunTypes'
+import { parseMcpToolName } from '../lib/capabilities-block'
+import type { CanonicalCapabilityRef } from '../lib/capability-discovery'
+import {
+  ExecutionEvidenceStore,
+  type ExecutionInputRef,
+  type ToolExecutionReceipt
+} from '../lib/execution-evidence'
+import { verifyMethodConstraintsForCompletion } from '../lib/method-constraints'
+import {
+  MAX_CONSECUTIVE_HARNESS_CONTINUATIONS,
+  MAX_PROMPT_HARNESS_CONTINUATIONS
+} from '../lib/execution-harness'
 import { classifyXdevCall } from '../lib/rpc-xdev'
 
 export interface ExecutionHarnessOptions {
@@ -44,6 +57,80 @@ export interface ExecutionHarnessOptions {
   hasPendingAsyncWork?: (ctx?: unknown) => boolean
   /** Live reader for canonical session todo phases (falls back to tool_result mirror when undefined). */
   getTodoPhases?: (ctx?: unknown) => unknown
+  /** Active method constraints for Direct/Auto completion verification (§3.4). */
+  getMethodIntents?: (ctx?: unknown) => readonly PlanMethodIntent[] | undefined
+  /** Optional step identifier when the harness is attached to a plan step execution. */
+  getStepId?: (ctx?: unknown) => string | undefined
+  /** Optional plan run identifier when the harness shares a PlanRunService EvidenceStore. */
+  getPlanRunId?: (ctx?: unknown) => string | undefined
+  /** Shared execution evidence store; when omitted, an internal per-run store is used. */
+  evidenceStore?: ExecutionEvidenceStore
+}
+
+function inferReceiptCapability(
+  toolName: string,
+  args: unknown
+): CanonicalCapabilityRef | undefined {
+  const rec = args && typeof args === 'object' ? (args as Record<string, unknown>) : undefined
+  const str = (key: string): string | undefined =>
+    rec && typeof rec[key] === 'string' && rec[key].trim().length > 0
+      ? (rec[key] as string).trim()
+      : undefined
+  // Only `wrapper_run` directly executes a wrapper; `Wrapper` is a specialist delegation tool.
+  if (toolName === 'wrapper_run') {
+    const id = str('wrapper') ?? str('wrapperId') ?? str('id') ?? str('name') ?? toolName
+    return { kind: 'wrapper', id }
+  }
+  if (toolName === 'skill_run') {
+    const id = str('skill') ?? str('skillId') ?? str('name') ?? toolName
+    return { kind: 'skill', id }
+  }
+  if (toolName === 'inspect_dataset') {
+    return { kind: 'inspect', id: 'inspect_dataset' }
+  }
+  if (toolName.startsWith('mcp__')) {
+    const parsed = parseMcpToolName(toolName)
+    return {
+      kind: 'mcp',
+      id: toolName,
+      ...(parsed.server ? { server: parsed.server } : {}),
+      ...(parsed.tool ? { tool: parsed.tool } : {})
+    }
+  }
+  if (toolName === 'bash' || toolName === 'powershell' || toolName === 'eval') {
+    return { kind: 'script', id: toolName }
+  }
+  return undefined
+}
+
+function inferActualInputs(args: unknown): ExecutionInputRef[] | undefined {
+  if (!args || typeof args !== 'object') return undefined
+  const paths: string[] = []
+  const pushStr = (value: unknown): void => {
+    if (typeof value === 'string' && value.trim().length > 0) paths.push(value.trim())
+  }
+  const scanRecord = (rec: Record<string, unknown>): void => {
+    for (const key of ['input', 'inputPath', 'path', 'file', 'filePath']) {
+      pushStr(rec[key])
+    }
+    for (const key of ['inputs', 'inputPaths', 'files']) {
+      const arr = rec[key]
+      if (Array.isArray(arr)) {
+        for (const item of arr) pushStr(item)
+      }
+    }
+  }
+  const root = args as Record<string, unknown>
+  scanRecord(root)
+  if (root.params && typeof root.params === 'object' && !Array.isArray(root.params)) {
+    scanRecord(root.params as Record<string, unknown>)
+  }
+  if (paths.length === 0) return undefined
+  return [...new Set(paths)].map((canonicalPath) => ({
+    host: 'local',
+    canonicalPath,
+    contentDigest: 'unverified'
+  }))
 }
 
 function extractMessageText(message: unknown): {
@@ -134,12 +221,22 @@ class HarnessTracker {
   private readonly isPlanModeActive?: (ctx?: unknown) => boolean
   private readonly hasPendingAsyncWork?: (ctx?: unknown) => boolean
   private readonly getTodoPhases?: (ctx?: unknown) => unknown
+  private readonly getMethodIntents?: (ctx?: unknown) => readonly PlanMethodIntent[] | undefined
+  private readonly getStepId?: (ctx?: unknown) => string | undefined
+  private readonly getPlanRunId?: (ctx?: unknown) => string | undefined
+  private readonly sharedEvidenceStore?: ExecutionEvidenceStore
+  private evidenceStore: ExecutionEvidenceStore
 
   constructor(options: ExecutionHarnessOptions = {}) {
     this.writeLeases = options.writeLeases
     this.isPlanModeActive = options.isPlanModeActive
     this.hasPendingAsyncWork = options.hasPendingAsyncWork
     this.getTodoPhases = options.getTodoPhases
+    this.getMethodIntents = options.getMethodIntents
+    this.getStepId = options.getStepId
+    this.getPlanRunId = options.getPlanRunId
+    this.sharedEvidenceStore = options.evidenceStore
+    this.evidenceStore = options.evidenceStore ?? new ExecutionEvidenceStore()
   }
 
   resetRun(): void {
@@ -155,6 +252,9 @@ class HarnessTracker {
     this.totalContinuations = 0
     this.loopGuard.reset()
     this.pollingBreaker.reset()
+    if (!this.sharedEvidenceStore) {
+      this.evidenceStore = new ExecutionEvidenceStore()
+    }
   }
 
   onBeforeAgentStart(prompt: unknown): void {
@@ -333,22 +433,124 @@ class HarnessTracker {
     this.toolCallsInTurn = Math.max(1, this.toolCallsInTurn)
     const resultText = extractResultText(event.content)
     const { effectiveToolName, effectiveArgs } = unwrapXdevArgs(event.toolName, event.input)
-    if (isBackgroundToolInvocation(event.toolName, event.input, resultText)) {
+    const details = (event as { details?: unknown }).details
+    const isBackground = isBackgroundToolInvocation(event.toolName, event.input, resultText)
+    if (isBackground) {
       this.waitToolCalledInCurrentTurn = true
       this.backgroundStartedInCurrentTurn = true
     }
+    const isUserDeniedOrDeferred = isUserDeniedOrDeferredToolOutcome({
+      isError: event.isError,
+      resultText,
+      details
+    })
     this.inspectOutcomeForUserDenial({
       isError: event.isError,
       content: event.content,
-      details: (event as { details?: unknown }).details
+      details
     })
     if (effectiveToolName === 'todo' && !event.isError) {
       this.todoTouchedInRun = true
-      const incomplete = extractIncompleteTodosFromToolResult(
-        (event as { details?: unknown }).details
-      )
+      const incomplete = extractIncompleteTodosFromToolResult(details)
       if (incomplete !== undefined) {
         this.incompleteTodos = incomplete
+      }
+    }
+    const capability = inferReceiptCapability(effectiveToolName, effectiveArgs)
+    if (capability) {
+      const detailsRec = details && typeof details === 'object' ? (details as Record<string, unknown>) : undefined
+      const detailState = typeof detailsRec?.state === 'string' ? detailsRec.state : undefined
+      const wrapperRunId =
+        typeof detailsRec?.runId === 'string' && detailsRec.runId.trim().length > 0
+          ? detailsRec.runId.trim()
+          : undefined
+      const execId = event.toolCallId || `${effectiveToolName}-${this.toolCallsInRun}`
+      const stepId = this.getStepId?.(ctx)
+      const planRunId = this.getPlanRunId?.(ctx)
+      const actualInputs = inferActualInputs(effectiveArgs)
+      let kind: ToolExecutionReceipt['kind'] = 'terminal'
+      let status: ToolExecutionReceipt['status'] = event.isError ? 'failed' : 'succeeded'
+      if (isUserDeniedOrDeferred) {
+        kind = 'terminal'
+        status = 'cancelled'
+      } else if (effectiveToolName === 'wrapper_run' || isBackground) {
+        if (!event.isError && (detailState === 'completed' || detailState === 'succeeded')) {
+          kind = 'terminal'
+          status = 'succeeded'
+        } else if (detailState === 'failed' || detailState === 'cancelled') {
+          kind = 'terminal'
+          status = detailState
+        } else if (detailState === 'lost') {
+          kind = 'terminal'
+          status = 'failed'
+        } else if (event.isError) {
+          kind = 'terminal'
+          status = 'failed'
+        } else {
+          kind = 'submit'
+          status = 'submitted_only'
+        }
+      }
+      const receipt: ToolExecutionReceipt = {
+        eventId: `harness:${execId}:${kind}`,
+        executionId: execId,
+        seq: 1,
+        kind,
+        timestamp: new Date().toISOString(),
+        toolCallId: event.toolCallId || execId,
+        ...(planRunId ? { planRunId } : {}),
+        ...(stepId ? { stepId } : {}),
+        ...(wrapperRunId ? { wrapperRunId } : {}),
+        ...(actualInputs ? { actualInputs } : {}),
+        capability,
+        status,
+        schemaValid: kind === 'terminal' && status === 'succeeded'
+      }
+      this.evidenceStore.ingestReceipt(receipt)
+    } else if (
+      effectiveToolName === 'wrapper_wait' ||
+      effectiveToolName === 'wrapper_status' ||
+      effectiveToolName === 'wrapper_cancel'
+    ) {
+      const detailsRec =
+        details && typeof details === 'object' ? (details as Record<string, unknown>) : undefined
+      const runId =
+        typeof detailsRec?.runId === 'string' && detailsRec.runId.trim().length > 0
+          ? detailsRec.runId.trim()
+          : undefined
+      const detailState = typeof detailsRec?.state === 'string' ? detailsRec.state : undefined
+      if (runId) {
+        const existing = this.evidenceStore
+          .listExecutions()
+          .find((rec) => rec.wrapperRunId === runId)
+        if (existing) {
+          let terminalStatus: ToolExecutionReceipt['status'] | undefined
+          if (!event.isError && (detailState === 'completed' || detailState === 'succeeded')) {
+            terminalStatus = 'succeeded'
+          } else if (
+            detailState === 'cancelled' ||
+            (effectiveToolName === 'wrapper_cancel' && !event.isError)
+          ) {
+            terminalStatus = 'cancelled'
+          } else if (detailState === 'failed' || detailState === 'lost' || event.isError) {
+            terminalStatus = 'failed'
+          }
+          if (terminalStatus) {
+            this.evidenceStore.ingestReceipt({
+              eventId: `harness:${existing.executionId}:terminal:${terminalStatus}`,
+              executionId: existing.executionId,
+              seq: existing.lastSeq + 1,
+              kind: 'terminal',
+              timestamp: new Date().toISOString(),
+              ...(existing.planRunId ? { planRunId: existing.planRunId } : {}),
+              ...(existing.stepId ? { stepId: existing.stepId } : {}),
+              wrapperRunId: runId,
+              ...(existing.capability ? { capability: existing.capability } : {}),
+              status: terminalStatus,
+              schemaValid: terminalStatus === 'succeeded'
+            })
+          }
+        }
       }
     }
     const loopNotice = this.loopGuard.recordToolResult({
@@ -400,7 +602,40 @@ class HarnessTracker {
       totalContinuations: this.totalContinuations,
       signalAborted: Boolean(event.signal?.aborted)
     })
-    if (!decision.continue) return undefined
+    if (!decision.continue) {
+      const stopReasonAllowsGuard =
+        extracted.stopReason === undefined || extracted.stopReason === 'stop'
+      if (
+        !event.signal?.aborted &&
+        stopReasonAllowsGuard &&
+        !extracted.hasToolCalls &&
+        !this.isAwaitingUserOrBackground() &&
+        !this.hasActiveBackgroundRuns(ctx) &&
+        this.isPlanModeActive?.(ctx) !== true &&
+        this.consecutiveContinuations < MAX_CONSECUTIVE_HARNESS_CONTINUATIONS &&
+        this.totalContinuations < MAX_PROMPT_HARNESS_CONTINUATIONS
+      ) {
+        const intents = this.getMethodIntents?.(ctx) ?? []
+        if (intents.length > 0) {
+          const verdict = verifyMethodConstraintsForCompletion({
+            intents,
+            executions: this.evidenceStore.listExecutions()
+          })
+          if (!verdict.canComplete) {
+            this.consecutiveContinuations += 1
+            this.totalContinuations += 1
+            return {
+              continue: true,
+              additionalContext:
+                `<phi_execution_harness>\nMethod constraint verification blocked completion:\n` +
+                verdict.violations.map((r) => `- ${r}`).join('\n') +
+                `\nSatisfy the required method constraints with verified tool execution (or report the exact blocker) before finishing.\n</phi_execution_harness>`
+            }
+          }
+        }
+      }
+      return undefined
+    }
     this.consecutiveContinuations += 1
     this.totalContinuations += 1
     return { continue: true, additionalContext: decision.additionalContext }

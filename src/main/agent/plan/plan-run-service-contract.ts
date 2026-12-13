@@ -5,6 +5,11 @@ import type { PlanExecutorClock, PlanExecutorIds } from './execution/plan-execut
 import type { RemotePlanWorkspaceTarget } from './execution/workspace-step-verifier'
 import type { PlanSpecValidationResult } from './model/plan-spec'
 import type { PlanProvenanceReportBundle } from './provenance-report'
+import type {
+  ExecutionEvidenceRecord,
+  ExecutionEvidenceStore,
+  ToolExecutionReceipt
+} from '../engine/phi-extension/lib/execution-evidence'
 import type { PlanStalenessReport, StepEvidenceFingerprint } from '../scientific-context/staleness'
 import type { ScientificAuditPacket } from '../../../shared/scientificAuditTypes'
 import type {
@@ -71,6 +76,7 @@ export interface PlanRunServiceDependencies<StoredEvent extends Record<string, u
   clock?: PlanExecutorClock | (() => string)
   ids?: PlanExecutorIds | (() => string)
   maxConcurrent?: number
+  evidenceStore?: ExecutionEvidenceStore
 }
 
 export interface ApprovedPlanStartGuard {
@@ -161,6 +167,12 @@ export interface PlanRunService {
     runId: string,
     options?: { agentDir?: string; phiVersion?: string }
   ): Promise<ScientificAuditPacket | null>
+  /** Ingests a live tool execution receipt into the plan service's evidence store (§3.3). */
+  recordToolReceipt?(
+    receipt: ToolExecutionReceipt
+  ): { applied: boolean; record: ExecutionEvidenceRecord }
+  /** Exposes the live ExecutionEvidenceStore backing plan step verification and provenance. */
+  getEvidenceStore?(): ExecutionEvidenceStore
 }
 
 export type { TimelineEvent }

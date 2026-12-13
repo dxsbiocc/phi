@@ -75,6 +75,89 @@ const stepInputContractSchema = {
   }
 }
 
+const capabilityRefSchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['kind'],
+  properties: {
+    kind: {
+      type: 'string',
+      enum: ['wrapper', 'skill', 'mcp', 'inspect', 'script']
+    },
+    source: {
+      type: 'string',
+      enum: ['builtin', 'project', 'plugin', 'official_package', 'local_custom']
+    },
+    packageId: { type: 'string', minLength: 1 },
+    id: { type: 'string', minLength: 1 },
+    versionConstraint: { type: 'string', minLength: 1 },
+    server: { type: 'string', minLength: 1 },
+    tool: { type: 'string', minLength: 1 },
+    entryFingerprint: { type: 'string', minLength: 1 }
+  }
+}
+
+const stepRouteSchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['capability'],
+  properties: {
+    capability: capabilityRefSchema,
+    selection: { type: 'string', enum: ['required', 'preferred'] }
+  }
+}
+
+const methodIntentSchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['id', 'mode', 'target', 'source', 'sourceRef'],
+  properties: {
+    id: { type: 'string', minLength: 1, maxLength: 64 },
+    mode: { type: 'string', enum: ['required', 'preferred', 'forbidden'] },
+    target: {
+      oneOf: [
+        capabilityRefSchema,
+        {
+          type: 'object',
+          additionalProperties: false,
+          required: ['kind', 'name'],
+          properties: {
+            kind: { type: 'string', enum: ['methodology'] },
+            name: { type: 'string', minLength: 1 },
+            conditions: {
+              type: 'array',
+              items: { type: 'string', minLength: 1 }
+            }
+          }
+        }
+      ]
+    },
+    scope: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        stepIds: {
+          type: 'array',
+          items: { type: 'string', minLength: 1, maxLength: PLAN_MAX_STEP_ID_LENGTH },
+          uniqueItems: true
+        },
+        inputPaths: {
+          type: 'array',
+          items: { type: 'string', minLength: 1 },
+          uniqueItems: true
+        },
+        deliverables: {
+          type: 'array',
+          items: { type: 'string', minLength: 1 },
+          uniqueItems: true
+        }
+      }
+    },
+    source: { type: 'string', enum: ['user', 'approved_plan'] },
+    sourceRef: { type: 'string', minLength: 1 }
+  }
+}
+
 const baseStepSchema = {
   type: 'object',
   additionalProperties: false,
@@ -134,6 +217,19 @@ const baseStepSchema = {
       minLength: 1,
       description:
         'Optional; normally omit for PlanStep (scripts, analysis and outputs). Use PlanInspect for independent bounded inspection with no project writes; ScientificAudit is for independent evidence auditing. A named specialist must actually expose the required tools.'
+    },
+    route: {
+      ...stepRouteSchema,
+      description:
+        'Optional structured capability route (wrapper, executable skill, MCP tool, inspect, or script) binding this step to an explicit method/tool.'
+    },
+    guidanceSkills: {
+      type: 'array',
+      maxItems: 8,
+      uniqueItems: true,
+      items: { type: 'string', minLength: 1 },
+      description:
+        'Optional Markdown-only guidance skill IDs that inform this step without acting as an executable route.'
     }
   }
 }
@@ -246,6 +342,13 @@ function planParameters(availableAgents: readonly string[]): ToolDefinition['par
       literatureReview: literatureReviewSchema,
       hypotheses: hypothesesSchema,
       auditDecision: auditDecisionSchema,
+      methodIntents: {
+        type: 'array',
+        maxItems: 20,
+        items: methodIntentSchema,
+        description:
+          'Optional user-specified or approved-plan method constraints (required, preferred, or forbidden capabilities/methodologies) enforced across review, execution, and replanning.'
+      },
       campaignId: { type: 'string', minLength: 1, maxLength: 128 },
       roundIndex: { type: 'integer', minimum: 1, maximum: 99 },
       parentRunId: { type: 'string', minLength: 1, maxLength: 128 },

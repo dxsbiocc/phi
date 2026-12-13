@@ -152,6 +152,16 @@ export const planChinese = {
   literatureVerified: '引文已核验',
   literatureUnverifiedOffline: '引文离线未核验',
   literatureSources: (sources: string) => `检索来源：${sources}`,
+  methodConstraints: '方法与能力约束',
+  methodConstraintMode: (mode: 'required' | 'preferred' | 'forbidden') =>
+    ({ required: '必选', preferred: '优先', forbidden: '禁止' })[mode],
+  methodConstraintScopeSteps: (steps: string) => `适用步骤：${steps}`,
+  methodConstraintScopeInputs: (inputs: string) => `输入文件：${inputs}`,
+  methodConstraintScopeDeliverables: (deliverables: string) => `交付产物：${deliverables}`,
+  stepRoute: (label: string) => `执行路由：${label}`,
+  stepRouteSelection: (selection: 'required' | 'preferred') =>
+    ({ required: '必选', preferred: '优先' })[selection],
+  stepGuidanceSkills: (skills: string) => `参考技能：${skills}`,
   literatureSynthesis: (synthesis: string) => `主题综合：${synthesis}`,
   hypotheses: '研究假设',
   hypothesisSelected: '已选定',

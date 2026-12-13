@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { join } from 'node:path'
 import {
   Settings,
   type CreateAgentSessionResult,
@@ -17,6 +18,8 @@ import {
   deriveSandboxOverrideFromApproval,
   installAtomicWriteToolWrapper,
   installProcessOwnershipToolWrapper,
+  PersistentProcessEnvGuard,
+  type RuntimeEnvironmentIdentity,
   resolveEffectiveMainWorkMode,
   resolveMainPromptActiveTools,
   type PhiExtensionConfig
@@ -474,6 +477,28 @@ async function createSessionBody(input: {
     agentRuns,
     phiAgents,
     capabilityController,
+    resolveDefaultEnvIdentity: (ecosystem) => {
+      const hostLabel = record.executionHost === 'ssh' ? 'ssh' : 'local'
+      const synced = managedShimController?.sync()
+      const eco = synced?.resolutions.find((item) => item.ecosystem === ecosystem)
+      if (!eco) return undefined
+      const entryPath =
+        ecosystem === 'r'
+          ? (eco.executables.Rscript ?? eco.executables.R ?? eco.prefix ?? eco.envName)
+          : (eco.executables.python3 ?? eco.executables.python ?? eco.prefix ?? eco.envName)
+      const prefix = eco.prefix ?? entryPath
+      if (!entryPath || !prefix) return undefined
+      return {
+        ecosystem,
+        host: hostLabel,
+        source: eco.source,
+        entryPath,
+        prefix,
+        ...(eco.envId ? { envId: eco.envId } : {}),
+        ...(eco.envName ? { envName: eco.envName } : {}),
+        ...(eco.lockSha256 ? { lockSha256: eco.lockSha256 } : {})
+      }
+    },
     onAgentsChanged: () => {
       agentPolicies.splice(0, agentPolicies.length, ...phiExtensionAgents(phiAgents))
       syncReadOnlyToolNames(readOnlyToolNames, registeredCustomTools, resourceSnapshot.phiAgents)
@@ -635,6 +660,104 @@ async function createSessionBody(input: {
     parentRef.current = result
     applyCustomToolConcurrency(result.session, customTools)
     if (!noTools) {
+      const evalEnvGuards = new Map<string, PersistentProcessEnvGuard>()
+      const getEvalEnvGuard = (ecosystem: string): PersistentProcessEnvGuard => {
+        let guard = evalEnvGuards.get(ecosystem)
+        if (!guard) {
+          guard = new PersistentProcessEnvGuard()
+          evalEnvGuards.set(ecosystem, guard)
+        }
+        return guard
+      }
+      const resolveEvalEnvIdentity = (input: unknown): RuntimeEnvironmentIdentity | undefined => {
+        const inputRec = isRecord(input) ? input : undefined
+        const rawLang =
+          typeof inputRec?.language === 'string' ? inputRec.language.trim().toLowerCase() : ''
+        // JS/TS eval runs in Node/Bun, not a Python/R compute environment.
+        if (
+          rawLang === 'js' ||
+          rawLang === 'javascript' ||
+          rawLang === 'ts' ||
+          rawLang === 'typescript' ||
+          rawLang === 'node'
+        ) {
+          return undefined
+        }
+        const targetEco: 'python' | 'r' = rawLang === 'r' || rawLang === 'rscript' ? 'r' : 'python'
+        const hostLabel = record.executionHost === 'ssh' ? 'ssh' : 'local'
+        const synced = managedShimController?.sync()
+        const syncedEco = synced?.resolutions.find((item) => item.ecosystem === targetEco)
+        const bound = extensionHost.environmentBinding()
+        if (bound?.ref) {
+          const boundIsR =
+            bound.ref.toLowerCase().startsWith('phi:r') ||
+            Boolean(bound.variables.R_HOME) ||
+            Boolean(bound.variables.R_LIBS_USER)
+          const boundEco: 'python' | 'r' = boundIsR ? 'r' : 'python'
+          if (boundEco === targetEco) {
+            const envPathVar =
+              targetEco === 'r'
+                ? bound.variables.R_HOME
+                : (bound.variables.VIRTUAL_ENV ?? bound.variables.CONDA_PREFIX)
+            const prefix = envPathVar ?? bound.ref
+            const matchedSyncedEntry =
+              syncedEco && syncedEco.prefix === prefix
+                ? targetEco === 'r'
+                  ? (syncedEco.executables.Rscript ?? syncedEco.executables.R)
+                  : (syncedEco.executables.python3 ?? syncedEco.executables.python)
+                : undefined
+            const fallbackEntry = envPathVar
+              ? targetEco === 'r'
+                ? join(envPathVar, 'bin', process.platform === 'win32' ? 'Rscript.exe' : 'Rscript')
+                : process.platform === 'win32'
+                  ? join(envPathVar, 'Scripts', 'python.exe')
+                  : join(envPathVar, 'bin', 'python3')
+              : bound.ref
+            return {
+              ecosystem: targetEco,
+              host: hostLabel,
+              source: 'managed',
+              entryPath: matchedSyncedEntry ?? fallbackEntry,
+              prefix,
+              envName: bound.ref
+            }
+          }
+        }
+        if (
+          syncedEco &&
+          (syncedEco.envName ||
+            syncedEco.prefix ||
+            syncedEco.executables.python3 ||
+            syncedEco.executables.python ||
+            syncedEco.executables.Rscript ||
+            syncedEco.executables.R)
+        ) {
+          const entryPath =
+            targetEco === 'r'
+              ? (syncedEco.executables.Rscript ??
+                syncedEco.executables.R ??
+                syncedEco.prefix ??
+                syncedEco.envName ??
+                'Rscript')
+              : (syncedEco.executables.python3 ??
+                syncedEco.executables.python ??
+                syncedEco.prefix ??
+                syncedEco.envName ??
+                'python')
+          const prefix = syncedEco.prefix ?? entryPath
+          return {
+            ecosystem: targetEco,
+            host: hostLabel,
+            source: syncedEco.source,
+            entryPath,
+            prefix,
+            ...(syncedEco.envId ? { envId: syncedEco.envId } : {}),
+            ...(syncedEco.envName ? { envName: syncedEco.envName } : {}),
+            ...(syncedEco.lockSha256 ? { lockSha256: syncedEco.lockSha256 } : {})
+          }
+        }
+        return undefined
+      }
       installProcessOwnershipToolWrapper(
         result.session,
         { sessionId },
@@ -645,7 +768,9 @@ async function createSessionBody(input: {
             : {}),
           ...(osSandbox ? { osSandbox } : {}),
           isOsSandboxEnabled,
-          consumeSandboxOverride: (toolCallId) => pendingSandboxOverrides.consume(toolCallId)
+          consumeSandboxOverride: (toolCallId) => pendingSandboxOverrides.consume(toolCallId),
+          getEvalEnvGuard,
+          resolveEvalEnvIdentity
         }
       )
       installAtomicWriteToolWrapper(result.session, { cwd: settingsCwd, sessionId })

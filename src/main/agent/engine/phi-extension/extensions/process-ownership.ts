@@ -4,6 +4,11 @@ import type { PhiExtensionHost } from '../host'
 import { isRecord } from '../lib/common'
 import { rewriteBoundBashInput, type EnvironmentBinding } from '../lib/environment'
 import {
+  acquireEvalEnvGuard,
+  type AcquiredEvalEnvGuard,
+  type EvalEnvGuardOptions
+} from '../lib/eval-env-guard'
+import {
   appendSandboxDenialHint,
   type OsSandboxRuntime,
   type OsSandboxWrapOptions
@@ -36,7 +41,7 @@ export interface ProcessOwnershipOwner {
   agentRunId?: string
 }
 
-export interface ProcessOwnershipExtensionOptions {
+export interface ProcessOwnershipExtensionOptions extends EvalEnvGuardOptions {
   /**
    * Optional live or static environment binding. Composing an active binding
    * here guarantees bash calls keep both environment isolation and process
@@ -768,15 +773,50 @@ export function installProcessOwnershipToolWrapper(
     const state: InstalledToolOwnershipState = { owner: normalized, options }
     const originalExecute = target.execute.bind(target)
     target.execute = (toolCallId, args, signal, onUpdate, context) => {
-      const rewritten = rewriteToolInputForExecution(toolName, args, state.owner, state.options)
-      const sandboxed = applyOsSandboxToShellExecution(
-        toolName,
-        toolCallId,
-        rewritten ?? args,
-        state.options
-      )
-      const result = originalExecute(toolCallId, sandboxed.args, signal, onUpdate, context)
-      return sandboxed.sandboxApplied ? attachSandboxDenialDiagnostics(result) : result
+      const acquired =
+        toolName === 'eval' ? acquireEvalEnvGuard(args, state.options) : ({ kind: 'none' } as const)
+      if (acquired.kind === 'blocked') {
+        throw new Error(acquired.reason)
+      }
+      const lease = acquired.kind === 'acquired' ? acquired.lease : undefined
+      try {
+        const rewritten = rewriteToolInputForExecution(toolName, args, state.owner, state.options)
+        const sandboxed = applyOsSandboxToShellExecution(
+          toolName,
+          toolCallId,
+          rewritten ?? args,
+          state.options
+        )
+        const result = originalExecute(toolCallId, sandboxed.args, signal, onUpdate, context)
+        const settle = (resolved: unknown): unknown => {
+          try {
+            const isErr =
+              resolved &&
+              typeof resolved === 'object' &&
+              (resolved as { isError?: unknown }).isError === true
+            if (!isErr) lease?.recordSuccess(toolCallId || 'eval')
+          } finally {
+            lease?.release()
+          }
+          return resolved
+        }
+        const isThenable =
+          result !== null &&
+          (typeof result === 'object' || typeof result === 'function') &&
+          typeof (result as PromiseLike<unknown>).then === 'function'
+        const wrapped = lease
+          ? isThenable
+            ? (result as PromiseLike<unknown>).then(settle, (err) => {
+                lease.release()
+                throw err
+              })
+            : settle(result)
+          : result
+        return sandboxed.sandboxApplied ? attachSandboxDenialDiagnostics(wrapped) : wrapped
+      } catch (err) {
+        lease?.release()
+        throw err
+      }
     }
     installedToolOwnership.set(target, state)
   }
@@ -833,7 +873,13 @@ export function createProcessOwnershipExtension(
   options?: ProcessOwnershipExtensionOptions
 ): ExtensionFactory {
   const normalized = normalizeOwner(owner)
+  const hasEvalGuard = Boolean(options?.getEvalEnvGuard || options?.evalEnvGuard)
   return (pi) => {
+    const pendingLeases = new Map<string, AcquiredEvalEnvGuard>()
+    const clearAllPending = (): void => {
+      for (const lease of pendingLeases.values()) lease.release()
+      pendingLeases.clear()
+    }
     pi.on('tool_call', (event) => {
       if (event.toolName === 'bash') {
         const input = rewriteExtensionBashInput(event.input, normalized, options)
@@ -852,10 +898,38 @@ export function createProcessOwnershipExtension(
         return input ? { input } : undefined
       }
       if (event.toolName === 'eval') {
+        if (hasEvalGuard) {
+          const acquired = acquireEvalEnvGuard(event.input, options)
+          if (acquired.kind === 'blocked') {
+            return { block: true, reason: acquired.reason }
+          }
+          if (acquired.kind === 'acquired') {
+            const callId = (event as { toolCallId?: string }).toolCallId
+            if (callId && !pendingLeases.has(callId)) {
+              pendingLeases.set(callId, acquired.lease)
+            } else {
+              acquired.lease.release()
+            }
+          }
+        }
         const input = rewriteEvalWithOwnership(event.input, normalized)
         return input ? { input } : undefined
       }
       return undefined
     })
+    if (hasEvalGuard) {
+      pi.on('tool_result', (event) => {
+        if (event.toolName !== 'eval') return undefined
+        const callId = event.toolCallId
+        const lease = callId ? pendingLeases.get(callId) : undefined
+        if (callId) pendingLeases.delete(callId)
+        if (lease) {
+          if (!event.isError) lease.recordSuccess(callId || 'eval')
+          lease.release()
+        }
+        return undefined
+      })
+      pi.on('turn_end', () => clearAllPending())
+    }
   }
 }

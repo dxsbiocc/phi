@@ -2,9 +2,13 @@ import { Box, Stack, Typography } from '@mui/material'
 
 import {
   LEGACY_PLAN_SPEC_VERSION,
+  type PlanCapabilityRef,
+  type PlanMethodIntent,
+  type PlanMethodRef,
   type PlanSpec,
   type PlanStep,
   type PlanStepInputContract,
+  type PlanStepRoute,
   type PlanStepVerificationCheck
 } from '../../../../../shared/planRunTypes'
 import { planCopy } from '../lib/planCopy'
@@ -157,6 +161,74 @@ function PlanStepDetails({ step }: { step: PlanStep }): React.JSX.Element {
   )
 }
 
+function formatCapabilityOrMethodTarget(target: PlanCapabilityRef | PlanMethodRef): string {
+  if (target.kind === 'methodology') {
+    const cond = target.conditions?.length ? ` (${target.conditions.join(', ')})` : ''
+    return `${target.name}${cond}`
+  }
+  const sourceSuffix = target.source ? ` [${target.source}]` : ''
+  const versionSuffix = target.versionConstraint ? `@${target.versionConstraint}` : ''
+  const fpSuffix = target.entryFingerprint ? `#${target.entryFingerprint}` : ''
+  if (target.kind === 'mcp') {
+    return `mcp:${target.server ?? '*'}/${target.tool ?? '*'}${sourceSuffix}${versionSuffix}`
+  }
+  return `${target.kind}:${target.id ?? target.packageId ?? '*'}${versionSuffix}${fpSuffix}${sourceSuffix}`
+}
+
+function formatStepRoute(route: PlanStepRoute): string {
+  const target = formatCapabilityOrMethodTarget(route.capability)
+  return route.selection ? `${target} (${planCopy.stepRouteSelection(route.selection)})` : target
+}
+
+function PlanMethodIntentsSection({
+  intents,
+  stepNumbers
+}: {
+  intents: readonly PlanMethodIntent[]
+  stepNumbers: ReadonlyMap<string, number>
+}): React.JSX.Element {
+  return (
+    <Box data-phi-plan-method-intents sx={{ mb: 1.25, minWidth: 0, overflowWrap: 'anywhere' }}>
+      <Typography variant="caption" sx={{ fontWeight: 700, display: 'block', mb: 0.25 }}>
+        {planCopy.methodConstraints}
+      </Typography>
+      <Box
+        component="ul"
+        sx={{ m: 0, pl: 2, typography: 'body2', minWidth: 0, overflowWrap: 'anywhere' }}
+      >
+        {intents.map((intent) => {
+          const scopeParts = [
+            intent.scope?.stepIds?.length
+              ? planCopy.methodConstraintScopeSteps(
+                  intent.scope.stepIds.map((id) => String(stepNumbers.get(id) ?? id)).join(', ')
+                )
+              : '',
+            intent.scope?.inputPaths?.length
+              ? planCopy.methodConstraintScopeInputs(intent.scope.inputPaths.join(', '))
+              : '',
+            intent.scope?.deliverables?.length
+              ? planCopy.methodConstraintScopeDeliverables(intent.scope.deliverables.join(', '))
+              : ''
+          ].filter(Boolean)
+          return (
+            <Box
+              component="li"
+              key={intent.id}
+              data-phi-plan-method-intent={intent.id}
+              data-phi-plan-method-intent-mode={intent.mode}
+              sx={{ minWidth: 0, overflowWrap: 'anywhere' }}
+            >
+              <strong>[{planCopy.methodConstraintMode(intent.mode)}]</strong>{' '}
+              {formatCapabilityOrMethodTarget(intent.target)}
+              {scopeParts.length > 0 ? ` — ${scopeParts.join('; ')}` : ''}
+            </Box>
+          )
+        })}
+      </Box>
+    </Box>
+  )
+}
+
 function PlanReviewStep({
   step,
   index,
@@ -172,7 +244,12 @@ function PlanReviewStep({
 }): React.JSX.Element {
   // Step ids are for the model; people read the plan by its numbering.
   const dependencies = step.dependsOn.map((id) => String(stepNumbers.get(id) ?? id))
-  const hasMeta = legacy || dependencies.length > 0 || Boolean(step.hypothesisIds?.length)
+  const hasMeta =
+    legacy ||
+    dependencies.length > 0 ||
+    Boolean(step.hypothesisIds?.length) ||
+    Boolean(step.route) ||
+    Boolean(step.guidanceSkills?.length)
   return (
     <Box component="li" sx={{ listStyle: 'none', minWidth: 0 }}>
       <PlanTimelineStep
@@ -215,6 +292,26 @@ function PlanReviewStep({
                   sx={{ minWidth: 0, overflowWrap: 'anywhere' }}
                 >
                   {planCopy.testsHypotheses(step.hypothesisIds.join(', '))}
+                </Typography>
+              ) : null}
+              {step.route ? (
+                <Typography
+                  variant="caption"
+                  color="text.secondary"
+                  data-phi-plan-step-route={step.id}
+                  sx={{ minWidth: 0, overflowWrap: 'anywhere' }}
+                >
+                  {planCopy.stepRoute(formatStepRoute(step.route))}
+                </Typography>
+              ) : null}
+              {step.guidanceSkills?.length ? (
+                <Typography
+                  variant="caption"
+                  color="text.secondary"
+                  data-phi-plan-step-guidance-skills={step.id}
+                  sx={{ minWidth: 0, overflowWrap: 'anywhere' }}
+                >
+                  {planCopy.stepGuidanceSkills(step.guidanceSkills.join(', '))}
                 </Typography>
               ) : null}
             </Stack>
@@ -334,6 +431,9 @@ export function PlanReviewSteps({ plan }: PlanReviewStepsProps): React.JSX.Eleme
         <PlanLiteratureReviewSection review={plan.literatureReview} />
       ) : null}
       {plan.hypotheses?.length ? <PlanHypothesesSection hypotheses={plan.hypotheses} /> : null}
+      {plan.methodIntents?.length ? (
+        <PlanMethodIntentsSection intents={plan.methodIntents} stepNumbers={stepNumbers} />
+      ) : null}
       {plan.deliverables?.length ? (
         <Box sx={{ mb: 1, minWidth: 0 }}>
           <Typography variant="caption" sx={{ fontWeight: 700 }}>

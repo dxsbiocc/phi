@@ -88,8 +88,18 @@ export function reviewPlanAgainstMethodIntents(options: {
   readonly guidanceOnlySkillIds?: ReadonlySet<string>
   readonly ambiguousCapabilityIds?: ReadonlySet<string>
   readonly stepInputCoverage?: Readonly<Record<string, readonly string[]>>
+  /** Historical/locked step IDs skipped for environment-dependent checks during replanning. */
+  readonly skipStepIds?: readonly string[]
 }): PlanConstraintReviewResult {
-  const { spec, intents, guidanceOnlySkillIds, ambiguousCapabilityIds, stepInputCoverage } = options
+  const {
+    spec,
+    intents,
+    guidanceOnlySkillIds,
+    ambiguousCapabilityIds,
+    stepInputCoverage,
+    skipStepIds
+  } = options
+  const skippedSteps = skipStepIds && skipStepIds.length > 0 ? new Set(skipStepIds) : undefined
   const blockingConflicts: ConstraintConflictRecord[] = []
   const advisoryConflicts: ConstraintConflictRecord[] = []
 
@@ -142,7 +152,15 @@ function scopesOverlap(
   for (const step of spec.steps) {
     if (!step.route) continue
     const cap = step.route.capability
-    if (cap.kind === 'skill' && cap.id && guidanceOnlySkillIds?.has(cap.id)) {
+    const isHistoricalStep = skippedSteps?.has(step.id) === true
+    const isGuidanceSkill =
+      cap.kind === 'skill' &&
+      cap.id &&
+      (cap.source
+        ? guidanceOnlySkillIds?.has(`${cap.source}:${cap.id}`) ||
+          guidanceOnlySkillIds?.has(cap.id)
+        : guidanceOnlySkillIds?.has(cap.id))
+    if (!isHistoricalStep && isGuidanceSkill) {
       blockingConflicts.push({
         kind: 'guidance_skill_as_route',
         stepId: step.id,
@@ -150,7 +168,12 @@ function scopesOverlap(
         blocking: true
       })
     }
-    if (cap.id && !cap.source && ambiguousCapabilityIds?.has(cap.id)) {
+    if (
+      !isHistoricalStep &&
+      cap.id &&
+      !cap.source &&
+      (ambiguousCapabilityIds?.has(`${cap.kind}:${cap.id}`) || ambiguousCapabilityIds?.has(cap.id))
+    ) {
       blockingConflicts.push({
         kind: 'ambiguous_same_name_source',
         stepId: step.id,
@@ -204,7 +227,11 @@ function scopesOverlap(
       })
     }
     const requiredInputs = req.scope?.inputPaths ?? []
-    if (requiredInputs.length > 0 && stepInputCoverage) {
+    if (
+      requiredInputs.length > 0 &&
+      stepInputCoverage &&
+      matchingSteps.every((s) => Object.hasOwn(stepInputCoverage, s.id))
+    ) {
       const covered = new Set<string>()
       for (const s of matchingSteps) {
         for (const p of stepInputCoverage[s.id] ?? []) covered.add(p)

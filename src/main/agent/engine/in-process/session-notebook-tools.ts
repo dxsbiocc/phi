@@ -1,3 +1,4 @@
+import { posix } from 'node:path'
 import { raceWithAbort } from '../../host-requests/missing-tool-prompt'
 import { buildNotebookCustomTools } from '../../notebook/notebook-tools'
 import {
@@ -15,17 +16,42 @@ type HostRequester = (
 ) => Promise<unknown>
 
 export interface SessionNotebookEnvGuardOptions {
-  readonly envGuard: PersistentProcessEnvGuard
+  /** Single shared guard (legacy / single-notebook tests). */
+  readonly envGuard?: PersistentProcessEnvGuard
+  /** Per-notebook guard resolver keyed by normalized notebook path (§2.2). */
+  readonly getEnvGuard?: (notebookKey: string) => PersistentProcessEnvGuard
   readonly resolveRequestedIdentity: (request: unknown) => RuntimeEnvironmentIdentity | undefined
 }
 
 const NOTEBOOK_EXEC_ACTIONS = new Set(['exec', 'run_cell', 'run_all', 'execute_cell', 'execute'])
 
+const WINDOWS_DRIVE_PREFIX_RE = /^[A-Za-z]:\//
+
+function normalizeNotebookKey(rawPath: string | undefined, rawCwd: string | undefined): string {
+  if (!rawPath?.trim()) return '__default__'
+  let slashPath = rawPath.trim().replaceAll('\\', '/')
+  const isPosixAbs = slashPath.startsWith('/')
+  const isWinDriveAbs = WINDOWS_DRIVE_PREFIX_RE.test(slashPath)
+  const isUnc = slashPath.startsWith('//')
+  if (!isPosixAbs && !isWinDriveAbs && !isUnc && rawCwd?.trim()) {
+    const slashCwd = rawCwd.trim().replaceAll('\\', '/').replace(/\/+$/, '')
+    slashPath = `${slashCwd}/${slashPath}`
+  }
+  if (WINDOWS_DRIVE_PREFIX_RE.test(slashPath)) {
+    const drive = slashPath.slice(0, 2).toLowerCase()
+    const rest = posix.normalize(slashPath.slice(2))
+    return `${drive}${rest.startsWith('/') ? rest : `/${rest}`}`.toLowerCase()
+  }
+  const normalized = posix.normalize(slashPath)
+  return process.platform === 'win32' ? normalized.toLowerCase() : normalized
+}
+
 function extractNotebookActionAndCellId(request: unknown): {
   action?: string
   cellId?: string
+  notebookKey: string
 } {
-  if (!request || typeof request !== 'object') return {}
+  if (!request || typeof request !== 'object') return { notebookKey: '__default__' }
   const rec = request as Record<string, unknown>
   const params =
     rec.params && typeof rec.params === 'object'
@@ -47,7 +73,19 @@ function extractNotebookActionAndCellId(request: unknown): {
           : typeof params?.cell_id === 'string'
             ? params.cell_id
             : undefined
-  return { action, cellId }
+  const rawPath =
+    typeof rec.path === 'string'
+      ? rec.path
+      : typeof params?.path === 'string'
+        ? params.path
+        : typeof rec.notebookPath === 'string'
+          ? rec.notebookPath
+          : typeof params?.notebookPath === 'string'
+            ? params.notebookPath
+            : undefined
+  const rawCwd = typeof rec.cwd === 'string' ? rec.cwd : undefined
+  const notebookKey = normalizeNotebookKey(rawPath, rawCwd)
+  return { action, cellId, notebookKey }
 }
 
 /**
@@ -61,36 +99,54 @@ export function buildSessionNotebookTools(
   remoteProjectIdentity?: { sessionId: string; projectId: string },
   envGuardOptions?: SessionNotebookEnvGuardOptions
 ): PhiTool[] {
-  let pendingIdentity: RuntimeEnvironmentIdentity | undefined
-  let inFlight = 0
+  const flightByGuard = new WeakMap<
+    PersistentProcessEnvGuard,
+    { pendingIdentity?: RuntimeEnvironmentIdentity; inFlight: number }
+  >()
+  const getFlight = (guard: PersistentProcessEnvGuard) => {
+    let state = flightByGuard.get(guard)
+    if (!state) {
+      state = { inFlight: 0 }
+      flightByGuard.set(guard, state)
+    }
+    return state
+  }
   return buildNotebookCustomTools(
     async (request, control) => {
       control?.signal?.throwIfAborted()
-      const { action, cellId } = extractNotebookActionAndCellId(request)
+      const { action, cellId, notebookKey } = extractNotebookActionAndCellId(request)
       const isExec = !action || NOTEBOOK_EXEC_ACTIONS.has(action)
+      const activeGuard = envGuardOptions
+        ? (envGuardOptions.getEnvGuard?.(notebookKey) ?? envGuardOptions.envGuard)
+        : undefined
       const requestedIdentity =
-        isExec && envGuardOptions ? envGuardOptions.resolveRequestedIdentity(request) : undefined
-      let trackedInFlight = false
-      if (requestedIdentity && envGuardOptions) {
-        const check = envGuardOptions.envGuard.checkBeforeExecute(requestedIdentity)
+        isExec && envGuardOptions && activeGuard
+          ? envGuardOptions.resolveRequestedIdentity(request)
+          : undefined
+      let trackedFlight:
+        | { pendingIdentity?: RuntimeEnvironmentIdentity; inFlight: number }
+        | undefined
+      if (requestedIdentity && activeGuard) {
+        const check = activeGuard.checkBeforeExecute(requestedIdentity)
         if (!check.allowed) {
           throw new Error(
             `${check.warning} (${check.differences.join('; ')}). Options: ${check.options.join(', ')}`
           )
         }
-        if (!envGuardOptions.envGuard.getActiveIdentity() && pendingIdentity) {
-          const cmp = compareEnvironmentIdentities(pendingIdentity, requestedIdentity)
+        const flight = getFlight(activeGuard)
+        if (!activeGuard.getActiveIdentity() && flight.pendingIdentity) {
+          const cmp = compareEnvironmentIdentities(flight.pendingIdentity, requestedIdentity)
           if (!cmp.equivalent) {
             throw new Error(
               `Persistent process environment conflict with concurrent execution (${cmp.differences.join('; ')}). Options: restart_and_rerun, run_in_new_kernel, cancel`
             )
           }
         }
-        if (!envGuardOptions.envGuard.getActiveIdentity() && !pendingIdentity) {
-          pendingIdentity = requestedIdentity
+        if (!activeGuard.getActiveIdentity() && !flight.pendingIdentity) {
+          flight.pendingIdentity = requestedIdentity
         }
-        inFlight += 1
-        trackedInFlight = true
+        flight.inFlight += 1
+        trackedFlight = flight
       }
       try {
         const result = await raceWithAbort(
@@ -98,7 +154,7 @@ export function buildSessionNotebookTools(
           control?.signal
         )
         control?.signal?.throwIfAborted()
-        if (requestedIdentity && envGuardOptions) {
+        if (requestedIdentity && activeGuard) {
           const resRec =
             result && typeof result === 'object' ? (result as Record<string, unknown>) : undefined
           if (action === 'run_all') {
@@ -110,12 +166,12 @@ export function buildSessionNotebookTools(
                   typeof (item as Record<string, unknown>).cellId === 'string'
                     ? ((item as Record<string, unknown>).cellId as string)
                     : 'cell'
-                envGuardOptions.envGuard.recordCellExecution(itemCellId, requestedIdentity)
+                activeGuard.recordCellExecution(itemCellId, requestedIdentity)
               }
             }
           } else {
             const resultCellId = typeof resRec?.cellId === 'string' ? resRec.cellId : undefined
-            envGuardOptions.envGuard.recordCellExecution(
+            activeGuard.recordCellExecution(
               cellId ?? resultCellId ?? 'cell',
               requestedIdentity
             )
@@ -123,10 +179,10 @@ export function buildSessionNotebookTools(
         }
         return result
       } finally {
-        if (trackedInFlight) {
-          inFlight -= 1
-          if (inFlight === 0) {
-            pendingIdentity = undefined
+        if (trackedFlight) {
+          trackedFlight.inFlight = Math.max(0, trackedFlight.inFlight - 1)
+          if (trackedFlight.inFlight === 0) {
+            trackedFlight.pendingIdentity = undefined
           }
         }
       }

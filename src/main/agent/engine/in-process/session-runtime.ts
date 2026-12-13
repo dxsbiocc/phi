@@ -23,7 +23,10 @@ import { planReviewContent } from '../../plan/plan-review-content'
 import { verifyPlanLiteratureCitations } from '../../plan/citation-verifier'
 import { compileScientificAuditPlanStep } from '../../plan/model/plan-audit-step'
 import { reviewCompiledPlan, type CompiledPlanReview } from '../../plan/plan-structured-review'
+import { existsSync } from 'node:fs'
 import { validatePlanSpec } from '../../plan/model/plan-spec'
+import { hasScripts as skillDirHasScripts } from '../../content/skill'
+import { reviewPlanAgainstMethodIntents } from '../phi-extension/lib/method-constraints'
 import { unavailablePlanAgents, unavailablePlanStepTools } from '../../plan/model/plan-step-agent'
 import type { PlanReplanParallelImpact, PlanSpec } from '../../../../shared/planRunTypes'
 import { expandLearnSlashCommand } from '../../../../shared/learnSlashCommand'
@@ -466,6 +469,133 @@ async function reviewStructuredPlan(
     ...(impact?.lockedStepIds ?? []),
     ...(impact?.preservedRunningSteps.map((step) => step.id) ?? [])
   ]
+  const methodConstraintErrors = (spec: PlanSpec, skipStepIds: readonly string[]): string[] => {
+    const intents = spec.methodIntents ?? []
+    const hasRoutes = spec.steps.some((step) => step.route !== undefined)
+    if (intents.length === 0 && !hasRoutes) return []
+    const guidanceOnlySkillIds = new Set<string>()
+    const guidanceOnlyById = new Map<string, Set<string>>()
+    const executableSkillIds = new Set<string>()
+    const sourcesByKindAndId = new Map<string, Set<string>>()
+    const normalizeSource = (source: string | undefined): string | undefined => {
+      if (!source) return undefined
+      const trimmed = source.trim()
+      if (!trimmed) return undefined
+      // Installed official Phi content skills use `phi-content` in direct-skills.ts;
+      // treat them as the same source as `official_package` catalog entries.
+      if (trimmed === 'phi-content') return 'official_package'
+      return trimmed
+    }
+    const recordSource = (
+      kind: string,
+      id: string | undefined,
+      source: string | undefined
+    ): void => {
+      const normalized = normalizeSource(source)
+      if (!id || !normalized) return
+      const key = `${kind}:${id}`
+      let set = sourcesByKindAndId.get(key)
+      if (!set) {
+        set = new Set<string>()
+        sourcesByKindAndId.set(key, set)
+      }
+      set.add(normalized)
+    }
+    const rawSkills = entry?.resourceSnapshot?.skills
+    if (Array.isArray(rawSkills)) {
+      for (const raw of rawSkills) {
+        if (!raw || typeof raw !== 'object') continue
+        const rec = raw as Record<string, unknown>
+        const id =
+          typeof rec.id === 'string' && rec.id.trim()
+            ? rec.id.trim()
+            : typeof rec.name === 'string' && rec.name.trim()
+              ? rec.name.trim()
+              : undefined
+        if (!id) continue
+        const source = typeof rec.source === 'string' ? rec.source : undefined
+        recordSource('skill', id, source)
+        const declaredHasScripts =
+          rec.hasScripts === true ||
+          (Array.isArray(rec.scripts) && rec.scripts.length > 0) ||
+          (Array.isArray(rec.scriptTools) && rec.scriptTools.length > 0)
+        const baseDir =
+          typeof rec.baseDir === 'string' && rec.baseDir.trim() ? rec.baseDir.trim() : undefined
+        const inspectedGuidanceOnly =
+          !declaredHasScripts && rec.hasScripts === undefined && baseDir && existsSync(baseDir)
+            ? (() => {
+                try {
+                  return !skillDirHasScripts(baseDir)
+                } catch {
+                  return false
+                }
+              })()
+            : false
+        if (
+          rec.guidanceOnly === true ||
+          (rec.hasScripts === false && !declaredHasScripts) ||
+          inspectedGuidanceOnly
+        ) {
+          const normSrc = normalizeSource(source)
+          if (normSrc) {
+            guidanceOnlySkillIds.add(`${normSrc}:${id}`)
+            let set = guidanceOnlyById.get(id)
+            if (!set) {
+              set = new Set<string>()
+              guidanceOnlyById.set(id, set)
+            }
+            set.add(normSrc)
+          } else {
+            guidanceOnlySkillIds.add(id)
+          }
+        } else if (declaredHasScripts || (baseDir && existsSync(baseDir))) {
+          executableSkillIds.add(id)
+        }
+      }
+    }
+    for (const id of guidanceOnlyById.keys()) {
+      if (!executableSkillIds.has(id)) {
+        guidanceOnlySkillIds.add(id)
+      }
+    }
+    const catalog = entry?.resourceSnapshot?.capabilityCatalog
+    if (catalog) {
+      for (const wrapper of catalog.installedWrappers) {
+        recordSource('wrapper', wrapper.id, wrapper.source ?? 'official_package')
+      }
+      for (const pkg of catalog.catalogPackages) {
+        recordSource(pkg.type, pkg.id, pkg.source ?? 'official_package')
+      }
+    }
+    const ambiguousCapabilityIds = new Set<string>()
+    for (const [key, sources] of sourcesByKindAndId.entries()) {
+      if (sources.size > 1) {
+        ambiguousCapabilityIds.add(key)
+      }
+    }
+    const hasScopedInputPaths = intents.some(
+      (intent) => intent.mode === 'required' && (intent.scope?.inputPaths?.length ?? 0) > 0
+    )
+    const stepsWithContracts = spec.steps.filter((step) => (step.inputContracts?.length ?? 0) > 0)
+    const stepInputCoverage =
+      hasScopedInputPaths && stepsWithContracts.length > 0
+        ? Object.fromEntries(
+            stepsWithContracts.map((step) => [
+              step.id,
+              step.inputContracts!.map((contract) => contract.path)
+            ])
+          )
+        : undefined
+    const review = reviewPlanAgainstMethodIntents({
+      spec,
+      intents,
+      guidanceOnlySkillIds: guidanceOnlySkillIds.size > 0 ? guidanceOnlySkillIds : undefined,
+      ambiguousCapabilityIds: ambiguousCapabilityIds.size > 0 ? ambiguousCapabilityIds : undefined,
+      ...(stepInputCoverage ? { stepInputCoverage } : {}),
+      ...(skipStepIds.length > 0 ? { skipStepIds } : {})
+    })
+    return review.blockingConflicts.map((conflict) => conflict.message)
+  }
   const toolboxErrors = (spec: PlanSpec, impact?: PlanReplanParallelImpact | null): string[] => {
     const skipStepIds = historicalIds(impact)
     return [
@@ -474,7 +604,8 @@ async function reviewStructuredPlan(
         skipStepIds,
         skillToolsAvailable: entry?.resourceSnapshot?.skillScriptToolsAvailable === true,
         parentEnvironmentBound: entry?.resourceSnapshot?.agentParentEnvironmentBound === true
-      })
+      }),
+      ...methodConstraintErrors(spec, skipStepIds)
     ]
   }
   // Cheap deterministic admission first; do not spend time verifying literature

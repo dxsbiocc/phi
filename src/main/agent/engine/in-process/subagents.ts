@@ -37,6 +37,10 @@ import {
   type WorkspaceDriftReport
 } from './audit-scratch-guard'
 import { createPlanStepCapabilityGuardExtension } from './plan-step-capability-guard'
+import {
+  buildControlledChildMcpTools,
+  type ChildMcpProxyCandidate
+} from './child-mcp-proxy'
 import { PlanHostBlockedError, type PlanCapabilityBlock } from '../../agents/plan-host-block'
 import { installSpecialistToolCallExtensions } from './specialist-tool-call-extensions'
 import { AGENT_REPORT_PROTOCOL } from '../../agents/report'
@@ -179,6 +183,10 @@ export async function createPhiAgentSession(
     skillTools?: ScriptToolDescriptor[]
     getSkillTools?: () => ScriptToolDescriptor[] | undefined
     parentAllowedSkills?: () => readonly string[]
+    /** Controlled parent MCP tool candidates eligible for child-session proxying (§2.3). */
+    childMcpProxyCandidates?: () => readonly ChildMcpProxyCandidate[]
+    /** Whether desktop_remote_safe MCP egress is explicitly authorized for SSH child sessions. */
+    mcpEgressAuthorized?: boolean
     onCapabilitiesInstalled?: (result: unknown, signal?: AbortSignal) => Promise<void>
     parent: () => CreateAgentSessionResult | undefined
   }
@@ -523,9 +531,27 @@ export async function createPhiAgentSession(
     })
     availableTools.set(resourceSearch.name, resourceSearch)
   }
+  const proxiedMcpTools =
+    canExecuteArbitraryTools && deps.childMcpProxyCandidates
+      ? buildControlledChildMcpTools(deps.childMcpProxyCandidates(), {
+          roleName: runtimeDefinition.name,
+          executionHost: deps.executionHost ?? 'local',
+          egressAuthorized: deps.mcpEgressAuthorized === true
+        }).tools
+      : []
+  const attachedProxiedMcpTools: typeof proxiedMcpTools = []
+  for (const mcpTool of proxiedMcpTools) {
+    if (!availableTools.has(mcpTool.name)) {
+      availableTools.set(mcpTool.name, mcpTool)
+      attachedProxiedMcpTools.push(mcpTool)
+    }
+  }
   const rawDeclaredTools = [...runtimeDefinition.tools]
   for (const tool of attachedScriptTools) {
     if (!rawDeclaredTools.includes(tool.name)) rawDeclaredTools.push(tool.name)
+  }
+  for (const mcpTool of attachedProxiedMcpTools) {
+    if (!rawDeclaredTools.includes(mcpTool.name)) rawDeclaredTools.push(mcpTool.name)
   }
   if (canExecuteArbitraryTools && !rawDeclaredTools.includes('env_diagnose')) {
     rawDeclaredTools.push('env_diagnose')

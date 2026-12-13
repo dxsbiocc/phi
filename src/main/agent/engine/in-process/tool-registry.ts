@@ -54,9 +54,15 @@ import { buildDecisionTool } from '../../decisions/tool'
 import { bindSessionDecisionEvaluator } from '../decision-evaluator'
 import { subscribeToAgentRunNotices } from './agent-run-notices'
 import { buildSessionAgentDelegationTools, supportsDelegationTool } from './session-agent-tools'
-import { buildInspectDatasetTool, type PhiExtensionEnvironmentBinding } from '../phi-extension'
+import {
+  buildInspectDatasetTool,
+  PersistentProcessEnvGuard,
+  type PhiExtensionEnvironmentBinding,
+  type RuntimeEnvironmentIdentity
+} from '../phi-extension'
 import type { SessionResourceSnapshot } from './session-resource-input'
 import type { CapabilityActivationController } from './capability-activation'
+import type { ChildMcpProxyCandidate } from './child-mcp-proxy'
 
 export { shouldRegisterEnvBuildTool }
 
@@ -83,6 +89,7 @@ export async function createSessionToolRegistry(deps: {
   phiAgents: PhiAgentDefinition[]
   onAgentsChanged?: () => void
   capabilityController?: CapabilityActivationController
+  resolveDefaultEnvIdentity?: (ecosystem: 'python' | 'r') => RuntimeEnvironmentIdentity | undefined
 }): Promise<{
   resources: DefaultResourceLoader | undefined
   customTools: PhiTool[]
@@ -297,6 +304,42 @@ export async function createSessionToolRegistry(deps: {
           ...(skillTools ? { skillTools } : {}),
           getSkillTools: () => skillTools,
           parentAllowedSkills: () => [...liveSkills.allowedSkills],
+          ...(capabilityController
+            ? {
+                childMcpProxyCandidates: (): ChildMcpProxyCandidate[] => {
+                  const summaryByName = new Map(
+                    capabilityController.listMcpSummaries().map((item) => [item.name, item])
+                  )
+                  const catalogPackages =
+                    resourceSnapshot.capabilityCatalog?.catalogPackages ?? []
+                  const normalizeAlias = (value: string): string =>
+                    value.trim().toLowerCase().replaceAll('_', '-')
+                  return capabilityController.listActiveDesktopToolsForProxy().map((tool) => {
+                    const summary = summaryByName.get(tool.name)
+                    const server = summary?.server
+                    const serverNorm = server ? normalizeAlias(server) : undefined
+                    const toolNorm = normalizeAlias(tool.name)
+                    const catalogPkg = catalogPackages.find((pkg) => {
+                      if (pkg.type !== 'mcp') return false
+                      const pkgNorm = normalizeAlias(pkg.id)
+                      return (
+                        (serverNorm !== undefined && pkgNorm === serverNorm) ||
+                        pkgNorm === toolNorm
+                      )
+                    })
+                    return {
+                      name: tool.name,
+                      ...(server ? { server } : {}),
+                      ...(catalogPkg?.executionLocality
+                        ? { locality: catalogPkg.executionLocality as ChildMcpProxyCandidate['locality'] }
+                        : {}),
+                      tool
+                    }
+                  })
+                },
+                mcpEgressAuthorized: record.mcpEgressAuthorized === true
+              }
+            : {}),
           onCapabilitiesInstalled: (installResult, installSignal) =>
             onParentCapabilitiesInstalledRef.current
               ? onParentCapabilitiesInstalledRef.current(installResult, installSignal)
@@ -331,7 +374,85 @@ export async function createSessionToolRegistry(deps: {
     sessionId,
     requestHost
   })
-  const notebookCustomTools = buildSessionNotebookTools(requestHost, sessionId)
+  const notebookEnvGuards = new Map<string, PersistentProcessEnvGuard>()
+  const getNotebookEnvGuard = (notebookKey: string): PersistentProcessEnvGuard => {
+    let guard = notebookEnvGuards.get(notebookKey)
+    if (!guard) {
+      guard = new PersistentProcessEnvGuard()
+      notebookEnvGuards.set(notebookKey, guard)
+    }
+    return guard
+  }
+  const resolveNotebookEnvIdentity = (request: unknown): RuntimeEnvironmentIdentity | undefined => {
+    const rec = isRecord(request) ? request : undefined
+    const params = rec && isRecord(rec.params) ? rec.params : undefined
+    const str = (key: string): string | undefined => {
+      const direct = rec?.[key]
+      if (typeof direct === 'string' && direct.trim()) return direct.trim()
+      const nested = params?.[key]
+      return typeof nested === 'string' && nested.trim() ? nested.trim() : undefined
+    }
+    const envId =
+      str('envId') ??
+      str('env_id') ??
+      str('envName') ??
+      str('env_name') ??
+      str('kernelName') ??
+      str('kernel_name') ??
+      str('kernel')
+    const lockDigest = str('lockDigest') ?? str('lock_digest')
+    const rExec = str('rExecutable')
+    const pyExec = str('pythonExecutable')
+    const interpreterPath = pyExec ?? rExec ?? str('interpreterPath')
+    const ecosystemRaw = (str('ecosystem') ?? str('language') ?? '').toLowerCase()
+    const isREco =
+      ecosystemRaw === 'r' ||
+      ecosystemRaw === 'ir' ||
+      Boolean(rExec) ||
+      (envId !== undefined && /^ir$|phi:r|^r[-_]/i.test(envId))
+    const ecosystem: RuntimeEnvironmentIdentity['ecosystem'] = isREco ? 'r' : 'python'
+    const hostLabel = executionHost === 'ssh' ? 'ssh' : 'local'
+    if (envId || lockDigest || interpreterPath) {
+      const entryPath = interpreterPath ?? envId ?? 'default'
+      const prefix = envId ?? interpreterPath ?? 'default'
+      return {
+        ecosystem,
+        host: hostLabel,
+        source: envId ? 'managed' : 'host',
+        entryPath,
+        prefix,
+        ...(envId ? { envName: envId } : {}),
+        ...(lockDigest ? { lockSha256: lockDigest } : {})
+      }
+    }
+    if (environmentBinding?.ref) {
+      const boundIsR =
+        environmentBinding.ref.toLowerCase().startsWith('phi:r') ||
+        Boolean(environmentBinding.variables.R_HOME) ||
+        Boolean(environmentBinding.variables.R_LIBS_USER)
+      const boundEco: RuntimeEnvironmentIdentity['ecosystem'] = boundIsR ? 'r' : 'python'
+      if (!ecosystemRaw || boundEco === ecosystem) {
+        const prefix = boundIsR
+          ? (environmentBinding.variables.R_HOME ?? environmentBinding.ref)
+          : (environmentBinding.variables.VIRTUAL_ENV ??
+            environmentBinding.variables.CONDA_PREFIX ??
+            environmentBinding.ref)
+        return {
+          ecosystem: boundEco,
+          host: hostLabel,
+          source: 'managed',
+          entryPath: prefix,
+          prefix,
+          envName: environmentBinding.ref
+        }
+      }
+    }
+    return deps.resolveDefaultEnvIdentity?.(ecosystem)
+  }
+  const notebookCustomTools = buildSessionNotebookTools(requestHost, sessionId, undefined, {
+    getEnvGuard: getNotebookEnvGuard,
+    resolveRequestedIdentity: resolveNotebookEnvIdentity
+  })
   const libraryCustomTools = desktopServices
     ? buildHostLibraryCustomTools(sessionId, (method, params) =>
         requestHost(method, params, { originSessionId: sessionId })
