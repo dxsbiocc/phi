@@ -136,8 +136,15 @@ function checkRuntimeAuditEscalationOnCompletion(input: {
     const depsSet = new Set(s.dependsOn)
     return nonAuditStepIds.every((id) => depsSet.has(id))
   })
+  const hasDeclaredAuditStep = state.spec.steps.some(
+    (s) => planStepAgent(s) === 'ScientificAudit'
+  )
   if (hasApprovedFinalAudit) return undefined
-  if (risk.highRisk || state.spec.auditDecision?.skip === false) {
+  if (
+    hasDeclaredAuditStep ||
+    state.spec.auditDecision?.skip === false ||
+    (state.spec.auditDecision?.skip === true && risk.highRisk)
+  ) {
     return `Independent final ScientificAudit step is required (§4.5) and cannot be bypassed (${risk.reasons.join('; ')}).`
   }
   const claimTexts: string[] = []
