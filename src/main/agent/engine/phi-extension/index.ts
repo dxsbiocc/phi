@@ -336,6 +336,16 @@ export {
   type PlanConstraintReviewResult
 } from './lib/method-constraints'
 export {
+  buildApprovedPreInstallBatch,
+  computePreInstallFingerprint,
+  preInstallDedupeKey,
+  verifyPreInstallExecutionBatch,
+  type ApprovedPreInstallBatch,
+  type PreInstallExecutionPlan,
+  type PreInstallItem,
+  type PreInstallProgressState
+} from './lib/preinstall-approval'
+export {
   assessToolCallRisk,
   classifyPathTrustZone,
   decideToolPolicyWithRealPath,
