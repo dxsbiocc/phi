@@ -303,6 +303,26 @@ export {
   type TaskCapabilityCandidate
 } from './lib/capability-discovery'
 export {
+  ExecutionEvidenceStore,
+  SubtaskRecoveryBudget,
+  planExecutionReconciliation,
+  planPartialRedo,
+  verifyExecutionEvidence,
+  type ArtifactEvidenceRecord,
+  type EvidenceLevel,
+  type EvidenceVerificationInput,
+  type EvidenceVerificationResult,
+  type ExecutionEvidenceRecord,
+  type ExecutionInputRef,
+  type ExecutionStatus,
+  type FailureCategory,
+  type PartialRedoNode,
+  type ReconcileAction,
+  type RecoveryAttemptRequest,
+  type RecoveryDecision,
+  type ToolExecutionReceipt
+} from './lib/execution-evidence'
+export {
   assessToolCallRisk,
   classifyPathTrustZone,
   decideToolPolicyWithRealPath,
