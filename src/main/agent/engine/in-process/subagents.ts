@@ -80,6 +80,7 @@ import { resourceOptions } from './resources'
 import { createModelAccessStreamFn } from './cursor-stream-reconnect'
 import {
   allowApprovalWaits,
+  applyEvalPythonInterpreterOverride,
   applyForeignHomeSkillsPolicy,
   disableBundledSdkPersonality,
   disableSpeculativeCompactionDeferral,
@@ -526,16 +527,7 @@ export async function createPhiAgentSession(
       ]
     : undefined
   const availableTools = phiToolFunctions(sessionId, agentDir, sessionCwd, runtimeDefinition.name, {
-    ...(canExecuteArbitraryTools && currentSkillTools
-      ? {
-          skillRun: buildSkillRunTool(
-            requestHost,
-            Object.create(skillHost, {
-              allowedSkills: { value: allowedSkillNames, enumerable: true }
-            })
-          )
-        }
-      : {}),
+    ...(canExecuteArbitraryTools && currentSkillTools ? { skillRun: buildSkillRunTool(requestHost, Object.create(skillHost, { allowedSkills: { value: allowedSkillNames, enumerable: true } })) } : {}),
     ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {}),
     ...(capabilityTools ? { capability: capabilityTools } : {}),
     ...(environmentTools ? { environment: environmentTools } : {})
@@ -570,17 +562,20 @@ export async function createPhiAgentSession(
     availableTools.set(envRequest.name, envRequest)
   }
   const getSubagentEvalEnvGuard = createEvalEnvGuardPool()
+  const syncPy = (b?: PhiExtensionEnvironmentBinding): void => { applyEvalPythonInterpreterOverride(settings, b ?? extensionHost.environmentBinding(), () => subagentShimController?.sync() ?? { resolutions: [] }) }
+  syncPy(liveBinding)
   const applySubagentEnvReady = (next: PhiExtensionEnvironmentBinding): void => {
     liveBinding = next
     skillHost.environmentBinding = next
     if (next.pluginId) skillHost.pluginId = next.pluginId
     else delete skillHost.pluginId
     const ext = subagentShimController ? deriveManagedEnvExtensionFromBinding(next) : undefined
-    if (!ext || !subagentShimController) return
-    subagentShimController.setLocalExtension(ext.ecosystem, { envName: ext.envName, prefix: ext.prefix, source: ext.source })
-    const nextLease = subagentShimController.acquireLease()
-    subagentShimLease?.release()
-    subagentShimLease = nextLease
+    if (ext && subagentShimController) {
+      subagentShimController.setLocalExtension(ext.ecosystem, { envName: ext.envName, prefix: ext.prefix, source: ext.source })
+      const nextLease = subagentShimController.acquireLease()
+      subagentShimLease?.release(); subagentShimLease = nextLease
+    }
+    syncPy(next)
   }
   const resolveSubagentEvalIdentity = createEvalEnvIdentityResolver({
     hostLabel: deps.executionHost === 'ssh' ? 'ssh' : 'local',

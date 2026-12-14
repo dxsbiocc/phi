@@ -273,6 +273,7 @@ export {
   createEvalEnvGuardPool,
   createEvalEnvIdentityResolver,
   deriveManagedEnvExtensionFromBinding,
+  resolveBoundPythonInterpreter,
   type EvalEnvIdentityResolverSource
 } from './lib/eval-env-guard'
 export {

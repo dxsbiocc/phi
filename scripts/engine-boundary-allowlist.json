@@ -62,6 +62,7 @@
       "specifiers": [
         "@oh-my-pi/pi-coding-agent/config/registry",
         "@oh-my-pi/pi-coding-agent/config/model-resolver",
+        "@oh-my-pi/pi-coding-agent/eval/settings",
         "@oh-my-pi/pi-coding-agent/extensibility/settings",
         "@oh-my-pi/pi-coding-agent/mcp/settings",
         "@oh-my-pi/pi-coding-agent/memory-backend/settings",

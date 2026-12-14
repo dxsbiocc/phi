@@ -42,6 +42,8 @@ import {
   sameStep
 } from '../src/main/agent/plan/model/approved-replacement'
 import { normalizeWrapperJobStatusForReconcile } from '../src/main/agent/plan/plan-run-execution-evidence'
+import { resolveBoundPythonInterpreter } from '../src/main/agent/engine/phi-extension/lib/eval-env-guard'
+import { KERNEL_HOST_CAPABILITY_REGISTRY } from '../src/shared/kernel-protocol/host-capabilities'
 import { writePlanRun } from '../src/main/agent/plan/persistence/plan-run-store'
 import { KernelPlanCoordinator } from '../src/kernel/plans/coordinator'
 import { planReviewItemFromEvent } from '../src/renderer/src/features/plan/lib/planReview'
@@ -2110,4 +2112,40 @@ test('Host/UI wiring: replan previousMethodIntents passthrough, wrapper reconcil
   } finally {
     rmSync(agentDir, { recursive: true, force: true })
   }
+})
+
+test('resolveBoundPythonInterpreter resolves bound managed Python executable and ignores R bindings', () => {
+  const tmpDir = mkdtempSync(join(tmpdir(), 'phi-eval-py-interp-'))
+  try {
+    const pyBinDir = join(tmpDir, 'py-env', 'bin')
+    mkdirSync(pyBinDir, { recursive: true })
+    const py3 = join(pyBinDir, 'python3')
+    writeFileSync(py3, '#!/bin/sh\n', { mode: 0o755 })
+
+    const resolved = resolveBoundPythonInterpreter({
+      ref: 'phi:python@1',
+      variables: { VIRTUAL_ENV: join(tmpDir, 'py-env') }
+    })
+    assert.equal(resolved, py3)
+
+    // R binding must not be treated as a Python interpreter
+    const fromR = resolveBoundPythonInterpreter({
+      ref: 'phi:r@1',
+      variables: { R_LIBS_USER: join(tmpDir, 'r-lib'), CONDA_PREFIX: join(tmpDir, 'py-env') }
+    })
+    assert.equal(fromR, undefined)
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('environments.bindSession result schema accepts notReady with empty envId from RemoteEnvironmentService', () => {
+  const parsed = KERNEL_HOST_CAPABILITY_REGISTRY['environments.bindSession'].result.safeParse({
+    notReady: {
+      ref: 'phi:python@1',
+      envId: '',
+      message: 'Remote environment phi:python@1 has not been created. Call env_request first.'
+    }
+  })
+  assert.equal(parsed.success, true)
 })

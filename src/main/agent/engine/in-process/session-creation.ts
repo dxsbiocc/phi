@@ -11,6 +11,7 @@ import {
   createCheckEnvironmentExtension,
   createEvalEnvIdentityResolver,
   createMainSessionExtensions,
+  deriveManagedEnvExtensionFromBinding,
   createOsSandboxRuntime,
   createPendingSandboxOverrideStore,
   createPlanStepRetryExtension,
@@ -32,6 +33,7 @@ import { createModelAccessStreamFn } from './cursor-stream-reconnect'
 import {
   allowApprovalWaits,
   applyAutoCompactionOverrides,
+  applyEvalPythonInterpreterOverride,
   applyForeignHomeSkillsPolicy,
   createPhiSettings,
   disableBundledSdkPersonality,
@@ -594,6 +596,19 @@ async function createSessionBody(input: {
       const eco = synced?.resolutions.find((item) => item.ecosystem === ecosystem)
       return eco?.envName ?? (ecosystem === 'r' ? 'phi:r@1' : 'phi:python@1')
     },
+    onEnvironmentReady: (next) => {
+      const ext = managedShimController ? deriveManagedEnvExtensionFromBinding(next) : undefined
+      if (ext && managedShimController) {
+        managedShimController.setLocalExtension(ext.ecosystem, {
+          envName: ext.envName,
+          prefix: ext.prefix,
+          source: ext.source
+        })
+      }
+      applyEvalPythonInterpreterOverride(settings, next, () =>
+        managedShimController ? managedShimController.sync() : { resolutions: [] }
+      )
+    },
     onAgentsChanged: () => {
       agentPolicies.splice(0, agentPolicies.length, ...phiExtensionAgents(phiAgents))
       syncReadOnlyToolNames(readOnlyToolNames, registeredCustomTools, resourceSnapshot.phiAgents)
@@ -686,6 +701,11 @@ async function createSessionBody(input: {
     recordSessionDeclaredToolClassifications(sessionId, [...extensionDeclaredTools, ...customTools])
     if (initialUnavailableMcpServers.length > 0) {
       capabilityController.setUnavailableMcpServers(initialUnavailableMcpServers)
+    }
+    if (!noTools) {
+      applyEvalPythonInterpreterOverride(settings, extensionHost.environmentBinding(), () =>
+        managedShimController ? managedShimController.sync() : { resolutions: [] }
+      )
     }
     const result = await createAgentSession({
       agentId: `phi-main-${sessionId}`,

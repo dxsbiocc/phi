@@ -238,7 +238,7 @@ const environmentBindingResultSchema = z.union([
       notReady: z
         .object({
           ref: nonEmptyStringSchema,
-          envId: nonEmptyStringSchema,
+          envId: z.string(),
           message: nonEmptyStringSchema
         })
         .strict()

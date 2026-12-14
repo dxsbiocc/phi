@@ -5,6 +5,7 @@
  * both `installProcessOwnershipToolWrapper` and `createProcessOwnershipExtension`.
  */
 
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   compareEnvironmentIdentities,
@@ -101,6 +102,40 @@ export function deriveManagedEnvExtensionFromBinding(binding: {
     : (binding.variables.VIRTUAL_ENV ?? binding.variables.CONDA_PREFIX)
   if (!prefix) return undefined
   return { ecosystem: isR ? 'r' : 'python', envName: binding.ref, prefix, source: 'managed' }
+}
+
+/**
+ * Resolves the concrete Python interpreter executable for OMP's `eval` tool
+ * (`python.interpreter`) from the active session environment binding or synced
+ * managed shims, ensuring `eval` uses the same isolated Python environment as
+ * `bash`, Notebook, and `skill_run` (§2.1 / §2.2).
+ */
+export function resolveBoundPythonInterpreter(
+  binding?: { readonly ref?: string; readonly variables: Readonly<Record<string, string>> },
+  syncManagedShims?: () => { readonly resolutions: readonly ManagedEcosystemResolution[] }
+): string | undefined {
+  if (binding) {
+    const isR =
+      binding.ref?.toLowerCase().startsWith('phi:r') ||
+      Boolean(binding.variables.R_HOME || binding.variables.R_LIBS_USER)
+    if (!isR) {
+      const prefix = binding.variables.VIRTUAL_ENV ?? binding.variables.CONDA_PREFIX
+      if (prefix) {
+        const candidates = [
+          join(prefix, 'bin', 'python3'),
+          join(prefix, 'bin', 'python'),
+          join(prefix, 'Scripts', 'python.exe'),
+          join(prefix, 'python.exe')
+        ]
+        for (const candidate of candidates) {
+          if (existsSync(candidate)) return candidate
+        }
+      }
+    }
+  }
+  const synced = syncManagedShims?.().resolutions.find((item) => item.ecosystem === 'python')
+  const candidate = synced?.executables.python3 ?? synced?.executables.python
+  return candidate && existsSync(candidate) ? candidate : undefined
 }
 
 export function createEvalEnvIdentityResolver(

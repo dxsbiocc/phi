@@ -112,6 +112,7 @@ export async function createSessionToolRegistry(deps: {
   ) => readonly import('../../../../shared/planRunTypes').PlanMethodIntent[]
   resolveDefaultEnvIdentity?: (ecosystem: 'python' | 'r') => RuntimeEnvironmentIdentity | undefined
   resolveEcosystemEnvironment?: (ecosystem: 'python' | 'r') => string | undefined
+  onEnvironmentReady?: (binding: PhiExtensionEnvironmentBinding) => void
 }): Promise<{
   resources: DefaultResourceLoader | undefined
   customTools: PhiTool[]
@@ -605,8 +606,17 @@ export async function createSessionToolRegistry(deps: {
     buildEnvRequestTool(
       requestHost,
       environmentBinding
-        ? { runtimeSessionId: sessionId, binding: environmentBinding, agent: 'Main' }
-        : { runtimeSessionId: sessionId, requireEnvironment: true }
+        ? {
+            runtimeSessionId: sessionId,
+            binding: environmentBinding,
+            agent: 'Main',
+            ...(deps.onEnvironmentReady ? { onEnvironmentReady: deps.onEnvironmentReady } : {})
+          }
+        : {
+            runtimeSessionId: sessionId,
+            requireEnvironment: true,
+            ...(deps.onEnvironmentReady ? { onEnvironmentReady: deps.onEnvironmentReady } : {})
+          }
     ),
     buildInspectDatasetTool({ cwd, loadMode: 'essential' }),
     ...buildCapabilityTools(requestHost, {
