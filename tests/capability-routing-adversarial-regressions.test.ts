@@ -2149,3 +2149,40 @@ test('environments.bindSession result schema accepts notReady with empty envId f
   })
   assert.equal(parsed.success, true)
 })
+
+test('P5 audit: negated prohibition sentence stays skip on metadata inventory, and EN pathway enrichment / BH triggers final', () => {
+  const inventoryPlan = assessPlanAuditRisk({
+    version: 2,
+    goal: 'List the column names and total number of data rows in `group_comparison_pvalues.tsv`. Do not run any new statistical test or create output files.',
+    researchQuestion:
+      'List the column names and total number of data rows in `group_comparison_pvalues.tsv`. Do not run any new statistical test or create output files.',
+    steps: [
+      {
+        id: 's1',
+        title: 'Inspect headers',
+        instructions: 'Report the column headers and total number of data rows in `differential_expression_fdr.tsv`. Do not perform any new statistical calculation.',
+        acceptance: 'Column names and row count reported',
+        agent: 'PlanInspect',
+        dependsOn: []
+      }
+    ]
+  } as any)
+  assert.equal(inventoryPlan.tier, 'skip')
+
+  const oraPlan = assessPlanAuditRisk({
+    version: 2,
+    goal: 'Run gene set over-representation pathway enrichment on sig_genes.tsv against pathways.gmt',
+    steps: [
+      {
+        id: 's1',
+        title: 'Pathway ORA',
+        instructions: 'Run pathway enrichment and compute Benjamini-Hochberg adjusted p-values',
+        acceptance: 'enrichment.tsv written',
+        agent: 'General',
+        dependsOn: []
+      }
+    ]
+  } as any)
+  assert.equal(oraPlan.tier, 'final')
+  assert.equal(oraPlan.highRisk, true)
+})

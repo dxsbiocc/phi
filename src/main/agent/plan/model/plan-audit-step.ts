@@ -38,7 +38,7 @@ export function isScientificAuditStep(step: Pick<PlanStep, 'agent'>): boolean {
 }
 
 const INVENTORY_NOUN =
-  '(?:files?|folders?|directories|columns?|rows?|headers?|cohorts?|sheets?|fields?|samples?|datasets?|identifiers?|ids?|column names?)'
+  '(?:files?|folders?|directories|columns?|rows?|headers?|cohorts?|sheets?|fields?|samples?|datasets?|identifiers?|ids?|column names?|column headers?|row count|column count|(?:total\\s+)?number\\s+of\\s+(?:data\\s+)?(?:rows?|columns?|samples?|files?))'
 const INVENTORY_LIST = `${INVENTORY_NOUN}(?:\\s*(?:,|and|or|/)\\s*${INVENTORY_NOUN})*`
 const INVENTORY_LOCATION = '(?:(?:\\s+in|\\s+under|\\s+at|\\s+of|\\s+from)\\s+([^?]+))?'
 const ROUTINE_INVENTORY_PATTERNS = [
@@ -47,7 +47,7 @@ const ROUTINE_INVENTORY_PATTERNS = [
     'i'
   ),
   new RegExp(
-    `^(?:list|inventory|enumerate|show|inspect|print)\\s+(?:(?:existing|available|all|the)\\s+)?${INVENTORY_LIST}${INVENTORY_LOCATION}$`,
+    `^(?:list|inventory|enumerate|show|inspect|print|report)\\s+(?:(?:existing|available|all|the)\\s+)?${INVENTORY_LIST}${INVENTORY_LOCATION}$`,
     'i'
   ),
   new RegExp(
@@ -127,12 +127,20 @@ function isChineseInventoryQuestion(raw: string): boolean {
   return zhCountQuery.test(normalized)
 }
 
+const NEGATED_PROHIBITION_SENTENCE_RE =
+  /(?:^|[.。;；!?！？]\s*)(?:(?:do\s+not|don't|never|please\s+do\s+not)\s+[^.。;；!?！？]+|(?:不要|请勿|切勿|不得|不要运行|不执行|不进行)[^.。;；!?！？]+)/giu
+
+function stripTrailingProhibitionSentences(text: string): string {
+  const stripped = text.replace(NEGATED_PROHIBITION_SENTENCE_RE, ' ').replace(/\s+/gu, ' ').trim()
+  return stripped || text
+}
+
 /** A narrow inventory exception, never a general classifier of scientific claims.
  * A user-confirmed scientific question that is not plainly inventory is treated
  * conservatively. Strong structured evidence signals always override this exception.
  */
 function isRoutineInventoryQuestion(question: string): boolean {
-  const value = question.trim().replace(/[?？.。]+$/u, '')
+  const value = stripTrailingProhibitionSentences(question.trim()).replace(/[?？.。]+$/u, '')
   const sanitized = stripPathAndQuotedLiterals(value).replace(/\s+/gu, ' ').trim()
   if (CLAIM_VERIFICATION_RE.test(sanitized) || PVALUE_THRESHOLD_RE.test(sanitized)) return false
   for (const pattern of ROUTINE_INVENTORY_PATTERNS) {
@@ -150,7 +158,7 @@ function isRoutineInventoryQuestion(question: string): boolean {
 }
 
 const RUNTIME_STATISTICAL_CLAIM_EN_RE =
-  /\b(?:statistically\s+significant|differential\s+expression|differentially\s+expressed|anova|mann[- ]whitney|wilcoxon|kruskal[- ]wallis|chi[- ]square|fisher'?s?\s+exact|t[- ]test|cox\s+regression|kaplan[- ]meier|linear\s+regression|logistic\s+regression|hazard\s+ratio|odds\s+ratio|confidence\s+interval|effect\s+size|supports?\s+the\s+hypothesis|rejects?\s+the\s+null|confirms?\s+the\s+hypothesis|causal(?:ly|ity)?)\b/i
+  /\b(?:statistically\s+significant|differential\s+expression|differentially\s+expressed|pathway\s+enrichment|gene\s+set\s+enrichment|over[- ]?representation|benjamini[- ]?hochberg|anova|mann[- ]whitney|wilcoxon|kruskal[- ]wallis|chi[- ]square|fisher'?s?\s+exact|t[- ]test|cox\s+regression|kaplan[- ]meier|linear\s+regression|logistic\s+regression|hazard\s+ratio|odds\s+ratio|confidence\s+interval|effect\s+size|supports?\s+the\s+hypothesis|rejects?\s+the\s+null|confirms?\s+the\s+hypothesis|causal(?:ly|ity)?)\b/i
 
 const RUNTIME_QUANTITATIVE_COMPARATOR_RE =
   /\b(?:p-?val(?:ue)?s?|fdr|q-?val(?:ue)?s?|adj(?:usted)?[.\s_-]*p|padj|log2?\s*(?:fold\s*change|fc))\s*(?:<=|>=|<|>|≤|≥|=)\s*[-+]?\d/i
