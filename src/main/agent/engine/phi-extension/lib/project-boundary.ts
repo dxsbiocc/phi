@@ -6,7 +6,6 @@ import {
   decideToolPolicy,
   isBlockedDirectoryScope,
   isPathCoveredByOutsideDirectoryGrant,
-  isPlanDraftWriteAllowed,
   isReadOnlyOutsideProjectTool,
   isValidOutsideProjectGrant,
   normalizeGrantedDirectory,
@@ -32,7 +31,7 @@ import {
 } from './eval-boundary'
 import { resolveInsideDirectory, resolveInsideProject } from './project-path'
 import { assessToolCallRisk } from './risk-classifier'
-import { classifyXdevCall, isXdevDevicePath } from './rpc-xdev'
+import { isXdevDevicePath, refusedXdevBoundaryDecision } from './rpc-xdev'
 import { extractShellCommandPaths, stripHeredocBodiesQuoteAware } from './shell-command-parse'
 import {
   protectedShellWrite,
@@ -934,26 +933,6 @@ function evaluateEvalBoundary(
  * commands and string literals; dynamic variable expansion, runtime path construction, or
  * deliberate obfuscation cannot be exhaustively proven by static analysis alone.
  */
-function refusedXdevDecision(
-  toolName: string,
-  input: unknown
-): ProjectToolBoundaryDecision | undefined {
-  if (classifyXdevCall(toolName, input)?.kind !== 'refused') return undefined
-  if (isPlanDraftWriteAllowed(toolName, input)) return undefined
-  const outsidePath =
-    isRecord(input) && typeof input.path === 'string'
-      ? input.path
-      : isRecord(input) && typeof input.file_path === 'string'
-        ? input.file_path
-        : 'xd://'
-  return {
-    allowed: false,
-    reason: `Phi refuses non-canonical xd:// device call on ${outsidePath}.`,
-    approvable: false,
-    outsidePath
-  }
-}
-
 export function projectToolBoundaryDecision(
   cwd: string,
   toolName: string,
@@ -966,7 +945,7 @@ export function projectToolBoundaryDecision(
   const sharedRoots = collectSharedReferenceReadRoots(agentDir, extraAllowedReadOnlyRoots)
   const protectedWrite = protectedHomeWriteDecision(toolName, input, cwd, agentDir, sharedRoots)
   if (!protectedWrite.allowed) return protectedWrite
-  const xdevDenied = refusedXdevDecision(toolName, input)
+  const xdevDenied = refusedXdevBoundaryDecision(toolName, input)
   if (xdevDenied) return xdevDenied
   const extraWriteRoots = collectExtraAllowedWriteRoots(extraAllowedWriteRoots)
   if (SHELL_TOOLS.has(toolName)) {
