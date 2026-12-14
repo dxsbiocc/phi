@@ -18,6 +18,11 @@ const ROOT_MANIFESTS = [
   'DESCRIPTION',
   'conda-lock.yml'
 ] as const
+const PRIVATE_ENV_MANIFESTS = [
+  'environments/r.yaml',
+  'environments/pyproject.toml',
+  'environments/environment.yml'
+] as const
 const MAX_MANIFEST_BYTES = 512 * 1024
 const MAX_DEPENDENCIES = 2_048
 const MAX_YAML_TEXT = 64 * 1024
@@ -73,9 +78,14 @@ function candidates(input: PhiPluginDependencyManifestInput): string[] {
   const paths = ROOT_MANIFESTS.map((name) => resolve(input.pluginDir, name))
   if (input.explicitManifest) paths.unshift(resolve(input.explicitManifest))
   const bundledName = bundledEnvironmentDirectoryName(input.environmentRef)
+  if (!bundledName) {
+    paths.push(...PRIVATE_ENV_MANIFESTS.map((name) => resolve(input.pluginDir, name)))
+  }
   if (bundledName) {
     const environmentDir = resolve(input.bundledEnvironmentsDir, bundledName)
     paths.push(
+      resolve(environmentDir, 'r.yaml'),
+      resolve(environmentDir, 'pyproject.toml'),
       resolve(environmentDir, 'environment.yml'),
       resolve(environmentDir, 'environment.yaml')
     )
@@ -272,8 +282,75 @@ function parseDescription(text: string): ParsedManifest {
   return { dependencies, channels: [] }
 }
 
+function parseRYaml(text: string): ParsedManifest | undefined {
+  let document: unknown
+  try {
+    document = parseYaml(text)
+  } catch {
+    return undefined
+  }
+  if (!isRecord(document)) return undefined
+  const dependencies: PhiPluginDependency[] = []
+  const channels: string[] = []
+  if (typeof document.r === 'string') {
+    dependencies.push({ name: 'R', version: bounded(document.r, 128), kind: 'other', note: 'phi-r' })
+  }
+  if (typeof document.bioconductor === 'string') {
+    channels.push(`bioconductor-${bounded(document.bioconductor, 64)}`)
+  }
+  if (isRecord(document.repos)) {
+    for (const repoKey of Object.keys(document.repos)) {
+      channels.push(bounded(repoKey, 64))
+    }
+  }
+  const addList = (value: unknown, note: string, kind: PhiPluginDependency['kind']): void => {
+    if (!Array.isArray(value)) return
+    for (const item of value) {
+      if (typeof item === 'string') {
+        const name = item.split('#')[0].trim()
+        if (name) dependencies.push({ name: bounded(name, 128), kind, note })
+      } else if (isRecord(item) && typeof item.name === 'string') {
+        dependencies.push({
+          name: bounded(item.name, 128),
+          ...(typeof item.version === 'string'
+            ? { version: bounded(item.version, 128) }
+            : typeof item.ref === 'string'
+              ? { version: bounded(item.ref, 128) }
+              : {}),
+          kind,
+          note: typeof item.repo === 'string' ? `github:${bounded(item.repo, 256)}` : note
+        })
+      }
+    }
+  }
+  addList(document.packages, 'R (phi-r)', 'other')
+  addList(document.cran, 'CRAN', 'other')
+  addList(document.bioc, 'Bioconductor', 'other')
+  addList(document.github, 'GitHub', 'source')
+  return { dependencies, channels, yamlText: bounded(text, MAX_YAML_TEXT) }
+}
+
+function parsePyprojectToml(text: string): ParsedManifest | undefined {
+  const dependencies: PhiPluginDependency[] = []
+  const pyReq = text.match(/^\s*requires-python\s*=\s*["']([^"']+)["']/m)
+  if (pyReq?.[1]) {
+    dependencies.push({ name: 'python', version: bounded(pyReq[1], 128), kind: 'pip', note: 'uv' })
+  }
+  const depsBlock = text.match(/^\s*dependencies\s*=\s*\[([\s\S]*?)\]/m)
+  if (depsBlock?.[1]) {
+    const matches = depsBlock[1].matchAll(/["']([^"']+)["']/g)
+    for (const match of matches) {
+      const parsed = packageEntry(match[1], 'pip')
+      if (parsed) dependencies.push(parsed)
+    }
+  }
+  return { dependencies, channels: ['pypi (uv)'], yamlText: bounded(text, MAX_YAML_TEXT) }
+}
+
 function parseManifest(path: string, text: string): ParsedManifest | undefined {
   const file = basename(path)
+  if (file === 'r.yaml') return parseRYaml(text)
+  if (file === 'pyproject.toml') return parsePyprojectToml(text)
   if (file === 'package.json') return parsePackageJson(text)
   if (file === 'renv.lock') return parseRenvLock(text)
   if (file === 'DESCRIPTION') return parseDescription(text)

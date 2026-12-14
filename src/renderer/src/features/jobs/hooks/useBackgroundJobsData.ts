@@ -173,6 +173,23 @@ export function refreshBackgroundJobs(): Promise<void> {
   return jobsStore().refresh()
 }
 
+/** Clears completed job history without subscribing the app shell. */
+export function clearCompletedBackgroundJobs(): void {
+  jobsStore().clearCompleted()
+}
+
+export function useHasClearableBackgroundJobs(): boolean {
+  const store = jobsStore()
+  return useSyncExternalStore(
+    store.subscribe,
+    () => {
+      const snapshot = store.getSnapshot()
+      return snapshot.loaded && snapshot.jobs.recent.length > 0
+    },
+    () => false
+  )
+}
+
 /** Shared run records for both Jobs and the Wrapper catalogue. */
 export function useBackgroundWrapperRuns(): BackgroundJobsData['wrapperRuns'] {
   const store = jobsStore()

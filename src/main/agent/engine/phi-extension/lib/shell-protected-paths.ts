@@ -22,12 +22,15 @@ const PROTECTED_HOME_ENTRIES = [
   '.netrc',
   '.gitconfig',
   '.npmrc',
+  '.pypirc',
+  '.git-credentials',
   '.Rprofile',
   '.ssh',
   '.gnupg',
   '.aws',
   '.kube',
-  '.config'
+  '.config',
+  '.phi'
 ]
 
 // `~/x`, `$HOME/x`, `${HOME}/x`, `/home/<user>/x`, `/Users/<user>/x`, `/root/x`.

@@ -1,7 +1,37 @@
 import type { ExtensionFactory, ToolCallEventResult } from '@oh-my-pi/pi-coding-agent'
 
-import type { PhiExtensionConfig, PhiExtensionHost } from '../host'
+import type {
+  PhiExtensionConfig,
+  PhiExtensionHost,
+  PhiExtensionToolPolicyEvaluation
+} from '../host'
 import { isRecord } from '../lib/common'
+
+const HARD_DENY_GUIDANCE: Readonly<Record<string, string>> = {
+  protected_write:
+    'Phi blocks writes to protected paths (credentials, shell profiles, system directories, or ~/.phi internal state); write inside the project or use dedicated Phi tools instead.',
+  managed_runtime_mutation:
+    'Phi blocks modifying managed runtime environments directly; use env_build or env_request instead.',
+  shared_reference_mutation:
+    'Shared reference assets are read-only and cannot be modified by agent tools.',
+  refused_xdev_call: 'Non-canonical xd:// device calls are not permitted.'
+}
+
+export function formatToolPolicyDenyReason(evaluated: PhiExtensionToolPolicyEvaluation): string {
+  const code = evaluated.decision.reason
+  const summary = evaluated.call.risk?.summary?.trim()
+  const guidance = HARD_DENY_GUIDANCE[code]
+  if (summary && guidance) {
+    return `Policy denied (${code}): ${summary}. ${guidance}`
+  }
+  if (summary) {
+    return `Policy denied (${code}): ${summary}`
+  }
+  if (guidance) {
+    return `Policy denied (${code}): ${guidance}`
+  }
+  return code
+}
 
 function isBrowserTypeText(config: PhiExtensionConfig, toolName: string, input: unknown): boolean {
   return (
@@ -76,14 +106,15 @@ export function createBridgeToolApprovalExtension(
         return finalizeApprovalOutcome(host, browserTypeText, event.toolCallId, event.input, null)
       }
       if (evaluated?.decision.action === 'deny') {
+        const denyReason = formatToolPolicyDenyReason(evaluated)
         notifyToolPolicyDenied({
           config,
           host,
           event,
           policyVersion: evaluated.policyVersion,
-          reason: evaluated.decision.reason
+          reason: denyReason
         })
-        const denied = { block: true, reason: evaluated.decision.reason }
+        const denied = { block: true, reason: denyReason }
         return finalizeApprovalOutcome(host, browserTypeText, event.toolCallId, event.input, denied)
       }
       const result = await host.requestToolApproval({

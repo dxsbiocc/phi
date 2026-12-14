@@ -97,7 +97,8 @@ import {
   useJupyterStartupOverview,
   useSessionHasBackgroundActivity,
   getSessionHasBackgroundActivity,
-  refreshBackgroundJobs
+  refreshBackgroundJobs,
+  clearCompletedBackgroundJobs
 } from './features/jobs/hooks/useBackgroundJobsData'
 import { useTerminalWorkspaceRestoration } from './features/terminal/hooks/useTerminalWorkspaceRestoration'
 import { useBrowserTrustedOverlayGate } from './features/browser/hooks/useBrowserTrustedOverlayGate'
@@ -110,6 +111,10 @@ import {
 import { createBrowserRequestIdFactory } from './features/browser/lib/browserPanelState'
 import type { BrowserTrustedOverlayRequest } from './features/browser/lib/browserTrustedOverlayGate'
 import { useEnvironmentBuildNotices } from './features/jobs/hooks/useEnvironmentBuildNotices'
+import {
+  archiveSystemNoticeMessage,
+  clearAllMessages
+} from './features/messages/hooks/useMessages'
 import type { LocalPathKind } from './components/MarkdownContent'
 import { usePhiPlugins, type PhiPluginDisplayItem } from './features/phi-plugin/hooks/usePhiPlugins'
 import { pluginCopy } from './features/phi-plugin/lib/pluginCopy'
@@ -323,6 +328,8 @@ function useMountOnFirstOpen(open: boolean): boolean {
 }
 const minNavigationPaneWidth = 240
 const maxNavigationPaneWidth = 520
+
+let nextSnackbarSeq = 0
 
 function App(): React.JSX.Element {
   const uiLanguage = useUiLanguage()
@@ -588,22 +595,44 @@ function App(): React.JSX.Element {
     setPackageEnabled
   } = useWrapperCatalog()
 
+  const archiveSnackbarNotice = useCallback((notice: SnackbarNotice | null): void => {
+    if (!notice?.message) return
+    archiveSystemNoticeMessage({
+      id: `toast:${notice.id}`,
+      severity: notice.severity,
+      message: notice.message,
+      markAsRead: notice.severity !== 'error' && notice.severity !== 'warning'
+    })
+  }, [])
+
   const showSnackbar = useCallback(
     (
       message: string,
       severity: SnackbarNotice['severity'] = 'error',
       options?: Pick<SnackbarNotice, 'persistent' | 'action'>
     ): void => {
-      setSnackbarNotice({
-        id: Date.now(),
+      nextSnackbarSeq += 1
+      const next: SnackbarNotice = {
+        id: nextSnackbarSeq,
         message,
         severity,
         persistent: options?.persistent,
         action: options?.action
+      }
+      setSnackbarNotice((prev) => {
+        if (prev) archiveSnackbarNotice(prev)
+        return next
       })
     },
-    []
+    [archiveSnackbarNotice]
   )
+
+  const dismissSnackbar = useCallback((): void => {
+    setSnackbarNotice((prev) => {
+      if (prev) archiveSnackbarNotice(prev)
+      return null
+    })
+  }, [archiveSnackbarNotice])
   useEnvironmentBuildNotices(showSnackbar)
   const mcpConnectorDialogCloserRef = useRef<(() => void) | null>(null)
   const registerMcpConnectorDialogCloser = useCallback((close: () => void): (() => void) => {
@@ -921,7 +950,7 @@ function App(): React.JSX.Element {
       getActiveSessionId: () =>
         browserPresentationSessionId(useSessionStore.getState().activePhiSessionId),
       openBrowserPanel: () => openWorkspaceSidePanel('browser'),
-      showFailure: showBrowserLinkFailure
+      showFailure: (url, failure) => showBrowserLinkFailure(url, failure)
     })
   }, [openWorkspaceSidePanel, rendererApi, showBrowserLinkFailure])
   const onOpenBackgroundJobs = useCallback((): void => {
@@ -4967,6 +4996,8 @@ function App(): React.JSX.Element {
                   maximized={workspaceSidePanelState.maximized}
                   singleVisibleMode={responsiveSingleVisibleMode}
                   onCloseSlot={onCloseWorkspaceSidePanelSlot}
+                  onClearJobs={clearCompletedBackgroundJobs}
+                  onClearMessages={clearAllMessages}
                   onRefreshJobs={() => void refreshBackgroundJobs()}
                   onToggleMaximized={toggleWorkspaceSidePanelMaximized}
                   renderSlot={(mode, slotContext) => {
@@ -5151,7 +5182,8 @@ function App(): React.JSX.Element {
           onCreateProject={onCreateProject}
           onCreateRemoteProject={onCreateRemoteProject}
           snackbarNotice={snackbarNotice}
-          setSnackbarNotice={setSnackbarNotice}
+          onShowSnackbar={showSnackbar}
+          onDismissSnackbar={dismissSnackbar}
           isChatWorkspaceView={isChatWorkspaceView}
           isSidebarOpen={isSidebarOpen}
           activityBarWidth={activityBarWidth}

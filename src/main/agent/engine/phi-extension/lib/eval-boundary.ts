@@ -902,7 +902,7 @@ export function evaluateEvalProtectedHome(input: {
       ) {
         return {
           allowed: false,
-          reason: `The eval code would mutate immutable runtime or shared reference path ${path}.`,
+          reason: `The eval code would mutate immutable runtime, installed package, or shared reference path ${path}.`,
           approvable: false,
           outsidePath: path
         }

@@ -1,9 +1,10 @@
 import type { IpcMain } from 'electron'
 
 import type { RemoteDoctorOptions } from '../../shared/remoteDoctorTypes'
-import type {
-  RemoteEnvironmentSettingInput,
-  RemoteEnvironmentToolId
+import {
+  REMOTE_ENVIRONMENT_TOOL_IDS,
+  type RemoteEnvironmentSettingInput,
+  type RemoteEnvironmentToolId
 } from '../../shared/remoteEnvironmentTypes'
 import { IPC } from '../../shared/ipcChannels'
 import { remoteDoctor } from '../agent/remote-doctor'
@@ -40,6 +41,16 @@ export function registerRemoteIpc(options: RemoteIpcOptions): void {
     ) {
       throw new Error('默认运行环境路径无效')
     }
+    let sharedEnvRoots: string[] | undefined
+    if (input.sharedEnvRoots !== undefined) {
+      if (
+        !Array.isArray(input.sharedEnvRoots) ||
+        input.sharedEnvRoots.some((item) => typeof item !== 'string')
+      ) {
+        throw new Error('共享环境路径列表无效')
+      }
+      sharedEnvRoots = input.sharedEnvRoots as string[]
+    }
     const toolPaths: Partial<Record<RemoteEnvironmentToolId, string>> = {}
     if (input.toolPaths !== undefined) {
       if (
@@ -49,7 +60,7 @@ export function registerRemoteIpc(options: RemoteIpcOptions): void {
       ) {
         throw new Error('远程工具路径无效')
       }
-      for (const id of ['nextflow', 'jupyter', 'micromamba', 'docker'] as const) {
+      for (const id of REMOTE_ENVIRONMENT_TOOL_IDS) {
         const path = (input.toolPaths as Record<string, unknown>)[id]
         if (path !== undefined && typeof path !== 'string') {
           throw new Error(`${id} 路径无效`)
@@ -59,6 +70,7 @@ export function registerRemoteIpc(options: RemoteIpcOptions): void {
     }
     return saveRemoteEnvironmentSetting(hostProfileId, {
       ...(typeof input.runtimeRoot === 'string' ? { runtimeRoot: input.runtimeRoot } : {}),
+      ...(sharedEnvRoots !== undefined ? { sharedEnvRoots } : {}),
       toolPaths
     } satisfies RemoteEnvironmentSettingInput)
   })

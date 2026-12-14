@@ -24,6 +24,7 @@ import {
 import { buildSessionAgentDelegationTools, supportsDelegationTool } from './session-agent-tools'
 import type { CapabilityActivationController } from './capability-activation'
 import type { SessionResourceSnapshot } from './session-resource-input'
+import { listInstalledPlugins } from '../../plugins/loader'
 import {
   listWrapperCompositionCatalog,
   resetWrapperCompositionCatalogCache
@@ -185,11 +186,29 @@ export function createSessionCapabilityRefreshHandler(deps: {
                   }
                 }
               )
+              const isRemoteHost = record.executionHost === 'ssh' || record.remoteProject != null
+              const installedPluginIds = isRemoteHost
+                ? prevCatalog?.installedPluginIds
+                  ? [...prevCatalog.installedPluginIds]
+                  : []
+                : (() => {
+                    try {
+                      return listInstalledPlugins({ agentDir, projectDir: cwd })
+                        .filter((plugin) => plugin.enabled)
+                        .map((plugin) => plugin.id)
+                        .sort()
+                    } catch {
+                      return prevCatalog?.installedPluginIds
+                        ? [...prevCatalog.installedPluginIds]
+                        : []
+                    }
+                  })()
               const prevGen = prevCatalog?.generation ?? 'default'
               const nextGen = `${prevGen.split('#')[0]}#${Date.now()}`
               resourceSnapshot.capabilityCatalog = {
                 generation: nextGen,
                 installedWrappers: wrappers,
+                ...(installedPluginIds.length > 0 ? { installedPluginIds } : {}),
                 catalogPackages: prevCatalog?.catalogPackages ?? []
               }
             } catch {

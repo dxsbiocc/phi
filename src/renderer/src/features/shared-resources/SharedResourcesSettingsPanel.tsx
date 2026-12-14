@@ -67,11 +67,11 @@ function hasSharedResourcesApi(): boolean {
   )
 }
 
-function createInitialPanelState(): PanelState {
+function createInitialPanelState(fixedHostId?: string): PanelState {
   const ready = hasSharedResourcesApi()
   return {
     hosts: [],
-    selectedHostId: LOCAL_RESOURCE_HOST_ID,
+    selectedHostId: fixedHostId ?? LOCAL_RESOURCE_HOST_ID,
     hostsLoading: ready,
     hostsError: ready ? null : () => sharedResourcesCopy.apiUnavailable,
     snapshot: null,
@@ -361,7 +361,10 @@ function createHostSwitchPatch(
   }
 }
 
-function useSharedResourcesController(): {
+function useSharedResourcesController(
+  fixedHostId?: string,
+  hostLabel?: string
+): {
   state: PanelState
   selectedHost: ManagedResourceHostSummary | null
   selectHost: (hostId: string) => void
@@ -371,7 +374,7 @@ function useSharedResourcesController(): {
   saveConfig: () => Promise<void>
   deleteAsset: (asset: SharedResourceAssetView) => Promise<void>
 } {
-  const [state, setState] = useState<PanelState>(createInitialPanelState)
+  const [state, setState] = useState<PanelState>(() => createInitialPanelState(fixedHostId))
   const mountedRef = useRef(true)
   const inspectSeqRef = useRef(0)
   const probeSeqRef = useRef(0)
@@ -387,30 +390,51 @@ function useSharedResourcesController(): {
   )
 
   useEffect(() => {
+    let cancelled = false
     mountedRef.current = true
     if (!hasSharedResourcesApi()) return undefined
+    patch({
+      hostsLoading: true,
+      hostsError: null,
+      snapshot: null,
+      probeResult: null,
+      saveNotice: null
+    })
     void window.api
       .sharedResourcesListHosts()
       .then(async (hosts) => {
-        const initial = hosts.find((h) => h.hostProfileId === LOCAL_RESOURCE_HOST_ID) ?? hosts[0]
+        if (cancelled) return
+        const matched = fixedHostId
+          ? hosts.find((h) => h.hostProfileId === fixedHostId)
+          : (hosts.find((h) => h.hostProfileId === LOCAL_RESOURCE_HOST_ID) ?? hosts[0])
+        const initial: ManagedResourceHostSummary | undefined = matched ?? (fixedHostId
+          ? {
+              hostProfileId: fixedHostId,
+              label: hostLabel || fixedHostId,
+              remote: fixedHostId !== LOCAL_RESOURCE_HOST_ID,
+              configured: false
+            }
+          : undefined)
+        const nextHosts = matched || !initial ? hosts : [...hosts, initial]
         patch({
-          hosts,
+          hosts: nextHosts,
           hostsLoading: false,
-          selectedHostId: initial?.hostProfileId ?? LOCAL_RESOURCE_HOST_ID,
+          selectedHostId: initial?.hostProfileId ?? fixedHostId ?? LOCAL_RESOURCE_HOST_ID,
           draft: createHostStoreConfigDraft(initial?.config)
         })
         if (initial) await inspectHost(initial.hostProfileId)
       })
       .catch((cause) => {
-        const msg = errorMessage(cause)
-        patch({ hostsLoading: false, hostsError: () => sharedResourcesCopy.loadHostsFailed(msg) })
+        if (cancelled) return
+        patch({ hostsLoading: false, hostsError: () => sharedResourcesCopy.loadHostsFailed(errorMessage(cause)) })
       })
     return (): void => {
+      cancelled = true
       mountedRef.current = false
       inspectSeqRef.current += 1
       probeSeqRef.current += 1
     }
-  }, [inspectHost, patch])
+  }, [fixedHostId, hostLabel, inspectHost, patch])
 
   const selectedHost =
     state.hosts.find((h) => h.hostProfileId === state.selectedHostId) ?? state.hosts[0] ?? null
@@ -501,9 +525,19 @@ function PanelHostBody({
   )
 }
 
-export function SharedResourcesSettingsPanel(): React.JSX.Element {
+export interface SharedResourcesSettingsPanelProps {
+  hostProfileId?: string
+  hostLabel?: string
+  embedded?: boolean
+}
+
+export function SharedResourcesSettingsPanel({
+  hostProfileId,
+  hostLabel,
+  embedded = false
+}: SharedResourcesSettingsPanelProps = {}): React.JSX.Element {
   useUiLanguage()
-  const controller = useSharedResourcesController()
+  const controller = useSharedResourcesController(hostProfileId, hostLabel)
   const { state, selectedHost } = controller
   const busy =
     state.hostsLoading ||
@@ -511,24 +545,59 @@ export function SharedResourcesSettingsPanel(): React.JSX.Element {
     state.snapshotRefreshing ||
     state.saving ||
     state.deletingAssetId !== null
+  const showHostSelector = !hostProfileId && !embedded
+  const refreshIcon = state.snapshotRefreshing ? (
+    <CircularProgress size={14} color="inherit" />
+  ) : (
+    <RefreshIcon fontSize="small" />
+  )
 
   return (
     <Stack spacing={2.5}>
-      <Box>
-        <Typography variant="h5">{sharedResourcesCopy.title}</Typography>
-        <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5, maxWidth: 760 }}>
-          {sharedResourcesCopy.subtitle}
-        </Typography>
-      </Box>
-      <HostSelectorBar
-        hosts={state.hosts}
-        selectedHost={selectedHost}
-        loading={state.hostsLoading}
-        refreshing={state.snapshotRefreshing}
-        disabled={busy}
-        onSelectHost={controller.selectHost}
-        onRefresh={controller.refreshHost}
-      />
+      {showHostSelector ? (
+        <>
+          <Box>
+            <Typography variant="h5">{sharedResourcesCopy.title}</Typography>
+            <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5, maxWidth: 760 }}>
+              {sharedResourcesCopy.subtitle}
+            </Typography>
+          </Box>
+          <HostSelectorBar
+            hosts={state.hosts}
+            selectedHost={selectedHost}
+            loading={state.hostsLoading}
+            refreshing={state.snapshotRefreshing}
+            disabled={busy}
+            onSelectHost={controller.selectHost}
+            onRefresh={controller.refreshHost}
+          />
+        </>
+      ) : (
+        <Stack
+          direction={{ xs: 'column', sm: 'row' }}
+          spacing={1.5}
+          sx={{ justifyContent: 'space-between', alignItems: { sm: 'center' } }}
+        >
+          <Box sx={{ minWidth: 0 }}>
+            <Typography variant="h6" sx={{ fontWeight: 750 }}>
+              {sharedResourcesCopy.title}
+            </Typography>
+            <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5, maxWidth: 760 }}>
+              {sharedResourcesCopy.subtitle}
+            </Typography>
+          </Box>
+          <Button
+            size="small"
+            variant="outlined"
+            disabled={busy || !selectedHost}
+            onClick={controller.refreshHost}
+            startIcon={refreshIcon}
+            sx={{ minHeight: 36, flexShrink: 0 }}
+          >
+            {state.snapshotRefreshing ? sharedResourcesCopy.refreshing : sharedResourcesCopy.refresh}
+          </Button>
+        </Stack>
+      )}
       <PanelAlerts state={state} />
       <PanelHostBody controller={controller} />
     </Stack>

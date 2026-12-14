@@ -9,6 +9,8 @@ import type {
 } from '../../../../../shared/planRunTypes'
 import { LabeledIconButton } from '../../../components/LabeledIconButton'
 import MarkdownContent from '../../../components/MarkdownContent'
+import { PhiProtocolBlock } from '../../../components/chat/PhiProtocolBlock'
+import { splitPhiProtocolSegments } from '../../../lib/phiProtocolTags'
 import { PhiIcons } from '../../../icons'
 import { formatAgentDuration } from '../../../lib/agentRunsOverview'
 import { useUiLanguage } from '../../../lib/i18n'
@@ -140,10 +142,24 @@ function StepReport({
         {planCopy.missingInputs(step.missingInputs.join(planCopy.listSeparator))}
       </Typography>
     ) : null
+  const reportSegments = report ? splitPhiProtocolSegments(report, { settled: true }) : []
   const body = loading ? (
     <Typography variant="body2">{planCopy.loading}</Typography>
-  ) : report ? (
-    <MarkdownContent text={report} cwd={cwd} />
+  ) : reportSegments.length > 0 ? (
+    <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+      {reportSegments.map((segment, idx) =>
+        segment.kind === 'protocol' ? (
+          <PhiProtocolBlock
+            key={`protocol-${segment.tag}-${idx}`}
+            tag={segment.tag}
+            body={segment.body}
+            attributes={segment.attributes}
+          />
+        ) : (
+          <MarkdownContent key={`md-${idx}`} text={segment.text} cwd={cwd} />
+        )
+      )}
+    </Box>
   ) : error ? (
     <Typography variant="body2" color="error.main" sx={{ whiteSpace: 'pre-wrap' }}>
       {error}

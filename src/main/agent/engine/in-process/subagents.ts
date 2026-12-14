@@ -22,6 +22,7 @@ import {
 } from '../phi-extension'
 import {
   buildSubagentPlanStepReceiptExtension,
+  cleanupSpecialistRunResources,
   type SubagentDirectRunContext
 } from './subagent-env-helpers'
 import { applyCustomToolConcurrency, toOmpCustomTool } from '../tool-adapter'
@@ -29,8 +30,6 @@ import { adaptOmpSessionEvents } from '../events'
 import { mainSkillEnablementOptions } from '../main-skill-enablement'
 import { type PhiAgentDefinition } from '../../agents/definition'
 import { selectAgentModel } from '../../agents/model-selection'
-import { controlAgentRun } from '../../agents/run-control'
-import { agentRunDisplayName, type AgentRunSnapshot } from '../../agents/registry'
 import type { WriteLeaseStore } from '../../agents/write-leases'
 import { type AgentSessionLike } from '../../agents/runner'
 import { filterAgentDeclaredToolsForRole, resolveAgentTools } from '../../agents/tool-resolution'
@@ -69,7 +68,7 @@ import {
   installedCapabilitySkillFiles,
   isInstalledCapabilitySkillFile
 } from './capability-refresh'
-import { RuntimeContext, isRecord, stringValue } from './common'
+import { RuntimeContext, isRecord } from './common'
 import { createInProcessExtensionHost } from './extension-host'
 import { requestHost } from './ipc'
 import { assertInProcessLocalProject } from './local-project-boundary'
@@ -89,12 +88,16 @@ import { sessions } from './state'
 import type { RuntimeThinkingLevel } from './state'
 import { createSessionModelAvailability } from './session-model-availability'
 import { injectNativeToolAbortSignal } from './native-tool-abort'
-import { terminateOwnedBackgroundProcesses } from './process-cleanup'
 import {
   getSessionPolicySnapshot,
   recordSessionDeclaredToolClassifications
 } from './tool-policy-store'
 import { cancelPendingToolApprovals, phiToolFunctions } from './tool-support'
+import {
+  createPlanStepDiscoveryState,
+  resolveCapabilityCatalogWithDiskFallback
+} from './session-discovery-helpers'
+import type { CapabilityCatalogSnapshot } from './capability-prerouter'
 
 /** Builds an in-memory session for one scanned Phi agent, inheriting parent approval & model routing. */
 
@@ -194,6 +197,9 @@ export async function createPhiAgentSession(
     skillTools?: ScriptToolDescriptor[]
     getSkillTools?: () => ScriptToolDescriptor[] | undefined
     parentAllowedSkills?: () => readonly string[]
+    capabilityCatalog?: CapabilityCatalogSnapshot
+    getCapabilityCatalog?: () => CapabilityCatalogSnapshot | undefined
+    dynamicDiscoveryMode?: 'shadow' | 'inject'
     childMcpProxyCandidates?: () => readonly ChildMcpProxyCandidate[]
     mcpEgressAuthorized?: boolean
     isMcpEgressAuthorized?: () => boolean
@@ -308,6 +314,20 @@ export async function createPhiAgentSession(
   let lastPlanCapabilityBlock: PlanCapabilityBlock | undefined
   let unresolvedLoopBlock: PlanCapabilityBlock | undefined
   const planStepReceiptExtension = buildSubagentPlanStepReceiptExtension(deps)
+  const planStepDiscovery = isPlanStep
+    ? createPlanStepDiscoveryState({
+        cwd: sessionCwd,
+        agentDir,
+        executionHost: deps.executionHost,
+        mode: deps.dynamicDiscoveryMode,
+        explicitCatalog: deps.capabilityCatalog,
+        getCapabilityCatalog: deps.getCapabilityCatalog,
+        getEnvironmentRef: () => liveBinding?.ref,
+        getEgressAuthorized: () =>
+          deps.isMcpEgressAuthorized?.() ?? deps.mcpEgressAuthorized === true,
+        planForbiddenIntents: deps.planForbiddenIntents
+      })
+    : undefined
   const toolCallFactories = [
     ...createSpecialistExtensions(extensionConfig, extensionHost, {
       ...(deps.writeLeases ? { writeLeases: deps.writeLeases } : {}),
@@ -322,6 +342,7 @@ export async function createPhiAgentSession(
         : {})
     }),
     ...(planStepReceiptExtension ? [planStepReceiptExtension] : []),
+    ...(planStepDiscovery ? [planStepDiscovery.extension] : []),
     ...(capabilityRegistrar ? [capabilityRegistrar.extension] : [])
   ]
   const skillHost: {
@@ -415,6 +436,7 @@ export async function createPhiAgentSession(
   const skills = loader
     ? selectDeclaredSpecialistSkills(loader.getSkills().skills, allowedSkillNames)
     : undefined
+  if (planStepDiscovery && skills) planStepDiscovery.skills = skills
 
   const currentSkillTools = deps.getSkillTools ? deps.getSkillTools() : deps.skillTools
   const capabilityTools = isPlanStep
@@ -434,6 +456,17 @@ export async function createPhiAgentSession(
           if (loader) await loader.reload()
           const nextAllowed = resolvePlanStepAllowedSkills()
           planStepAllowedSkills.splice(0, planStepAllowedSkills.length, ...nextAllowed)
+          if (planStepDiscovery) {
+            if (loader) {
+              planStepDiscovery.skills = selectDeclaredSpecialistSkills(
+                loader.getSkills().skills,
+                planStepAllowedSkills
+              )
+            }
+            planStepDiscovery.catalog =
+              deps.getCapabilityCatalog?.() ??
+              resolveCapabilityCatalogWithDiskFallback(undefined, agentDir, sessionCwd)
+          }
           await childSessionRef.current?.refreshSkills()
           if (canExecuteArbitraryTools && capabilityRegistrar) {
             const refreshedSkillTools = deps.getSkillTools?.() ?? currentSkillTools ?? []
@@ -446,7 +479,7 @@ export async function createPhiAgentSession(
               requestHost,
               skillHost
             )
-            await capabilityRegistrar.register(
+            const registeredNames = await capabilityRegistrar.register(
               [
                 buildSkillRunTool(
                   requestHost,
@@ -458,6 +491,9 @@ export async function createPhiAgentSession(
               ],
               installSignal
             )
+            if (planStepDiscovery) {
+              planStepDiscovery.tools = [...new Set([...planStepDiscovery.tools, ...registeredNames])]
+            }
             recordSessionDeclaredToolClassifications(sessionId, nextScriptTools)
           }
         }
@@ -489,7 +525,8 @@ export async function createPhiAgentSession(
       ]
     : undefined
   const availableTools = phiToolFunctions(sessionId, agentDir, sessionCwd, runtimeDefinition.name, {
-    ...(canExecuteArbitraryTools && currentSkillTools
+    ...(canExecuteArbitraryTools &&
+    (currentSkillTools || isPlanStep || allowedSkillNames.length > 0)
       ? {
           skillRun: buildSkillRunTool(
             requestHost,
@@ -645,6 +682,16 @@ export async function createPhiAgentSession(
       declaredTools,
       availableTools
     )
+    if (planStepDiscovery) {
+      planStepDiscovery.tools = [
+        ...new Set([...toolNames, ...phiCustomTools.map((tool) => tool.name)])
+      ]
+      planStepDiscovery.mcpTools = attachedProxiedMcpTools.map((tool) => ({
+        name: tool.name,
+        description: tool.description,
+        active: true
+      }))
+    }
     recordSessionDeclaredToolClassifications(sessionId, phiCustomTools)
     const customTools = phiCustomTools.map(toOmpCustomTool)
     const parentSession = deps.parent()?.session
@@ -906,89 +953,8 @@ export async function createPhiAgentSession(
   }
 }
 
-const inFlightRunCleanups = new Map<string, Promise<void>>()
-
-function cleanupSpecialistRunResources(sessionId: string, runId: string): Promise<void> {
-  const key = `${sessionId}\0${runId}`
-  const existing = inFlightRunCleanups.get(key)
-  if (existing) return existing
-  const cleanup = Promise.all([
-    terminateOwnedBackgroundProcesses({ sessionId, agentRunId: runId }).catch(() => undefined),
-    Promise.resolve()
-      .then(() =>
-        requestHost(
-          'wrappers.cancelScope',
-          { agentRunId: runId },
-          { originSessionId: sessionId, agentRunId: runId }
-        )
-      )
-      .catch(() => undefined)
-  ])
-    .then(() => undefined)
-    .finally(() => {
-      if (inFlightRunCleanups.get(key) === cleanup) inFlightRunCleanups.delete(key)
-    })
-  inFlightRunCleanups.set(key, cleanup)
-  return cleanup
-}
-
-/** A delegation card steers or stops the agent run it shows (see agent/agents/run-control.ts). */
-export async function controlSessionAgentRun(
-  action: 'steer' | 'stop',
-  params: unknown
-): Promise<{ ok: true }> {
-  const record = isRecord(params) ? params : {}
-  const sessionId = stringValue(record.sessionId)
-  const runId = stringValue(record.runId).trim()
-  const result = await controlAgentRun(sessions.get(sessionId)?.agentRuns, action, record)
-  if (action === 'stop' && sessionId && runId) {
-    cancelPendingToolApprovals({ sessionId, agentRunId: runId, reason: 'Agent run stopped' })
-    await cleanupSpecialistRunResources(sessionId, runId)
-  }
-  return result
-}
-
-export async function listSessionAgentRuns(params?: unknown): Promise<unknown[]> {
-  const record = isRecord(params) ? params : {}
-  const requestedSessionId = stringValue(record.sessionId)
-  if (requestedSessionId) {
-    return sessions.get(requestedSessionId)?.agentRuns?.list() ?? []
-  }
-  return [...sessions.entries()].flatMap(([agentSessionId, entry]) =>
-    (entry.agentRuns?.list() ?? [])
-      .filter((run) => run.background)
-      .map((run) => ({
-        agentSessionId,
-        agentRunId: run.id,
-        agentName: agentRunDisplayName(run),
-        task: run.task,
-        state: run.state,
-        background: run.background,
-        origin: run.origin ?? 'tool',
-        startedAt: run.startedAt,
-        ...(run.completedAt !== undefined ? { completedAt: run.completedAt } : {}),
-        ...(run.lastStep ? { lastStep: run.lastStep } : {}),
-        ...(run.toolCalls !== undefined ? { toolCalls: run.toolCalls } : {}),
-        ...(run.toolCallId ? { toolCallId: run.toolCallId } : {})
-      }))
-  )
-}
-
-export async function waitSessionAgentRun(params: unknown): Promise<{
-  run: AgentRunSnapshot
-  timedOut: boolean
-}> {
-  const record = isRecord(params) ? params : {}
-  const sessionId = stringValue(record.sessionId)
-  const runId = stringValue(record.runId)
-  const entry = sessions.get(sessionId)
-  if (!entry?.agentRuns) throw new Error(`Unknown session: ${sessionId}`)
-  const timeoutMs =
-    typeof record.timeoutMs === 'number' && Number.isFinite(record.timeoutMs)
-      ? Math.max(0, Math.min(record.timeoutMs, 10 * 60_000))
-      : 120_000
-  const result = await entry.agentRuns.wait([runId], { timeoutMs })
-  const run = result.runs[0] ?? entry.agentRuns.get(runId)
-  if (!run) throw new Error(`Unknown run: ${runId}`)
-  return { run, timedOut: result.timedOut }
-}
+export {
+  controlSessionAgentRun,
+  listSessionAgentRuns,
+  waitSessionAgentRun
+} from './subagent-env-helpers'

@@ -20,7 +20,12 @@ import type { FileTreeActions } from '../features/file-preview/lib/fileTreeActio
 import type { FileDownloadState } from '../features/file-preview/lib/filePreviewState'
 import { ResultDownloadStatus } from '../features/file-preview/components/ResultDownloadStatus'
 import { ProjectFileTree } from '../features/file-preview/components/ProjectFileTree'
+import { useHasClearableBackgroundJobs } from '../features/jobs/hooks/useBackgroundJobsData'
+import { jobsCopy } from '../features/jobs/lib/jobsCopy'
+import { useHasMessages } from '../features/messages/hooks/useMessages'
+import { messagesCopy } from '../features/messages/lib/messagesCopy'
 
+const ClearIcon = PhiIcons.action.delete
 const DirectoryTreeIcon = PhiIcons.entity.directoryTree
 
 const workspacePanelLabels = windowUiCopy.panels
@@ -29,10 +34,64 @@ export interface WorkspaceSidePanelSlotRenderContext {
   headerActions: ReactNode
 }
 
+function JobsClearSlotAction({
+  onClear,
+  actionSx
+}: {
+  onClear: () => void
+  actionSx: Record<string, unknown>
+}): React.JSX.Element {
+  useUiLanguage()
+  const hasClearable = useHasClearableBackgroundJobs()
+  return (
+    <Tooltip title={jobsCopy.clearCompletedHistoryRunningJobsAreUnaffected}>
+      <span style={{ display: 'inline-flex' }}>
+        <IconButton
+          type="button"
+          aria-label={jobsCopy.clearCompleted}
+          disabled={!hasClearable}
+          onClick={onClear}
+          sx={actionSx}
+        >
+          <ClearIcon size={14} />
+        </IconButton>
+      </span>
+    </Tooltip>
+  )
+}
+
+function MessagesClearSlotAction({
+  onClear,
+  actionSx
+}: {
+  onClear: () => void
+  actionSx: Record<string, unknown>
+}): React.JSX.Element {
+  useUiLanguage()
+  const hasMessages = useHasMessages()
+  return (
+    <Tooltip title={messagesCopy.clearAllMessages}>
+      <span style={{ display: 'inline-flex' }}>
+        <IconButton
+          type="button"
+          aria-label={messagesCopy.clearAllMessages}
+          disabled={!hasMessages}
+          onClick={onClear}
+          sx={actionSx}
+        >
+          <ClearIcon size={14} />
+        </IconButton>
+      </span>
+    </Tooltip>
+  )
+}
+
 function WorkspaceSidePanelSlotActions({
   mode,
   maximized,
   showLayoutAction,
+  onClearJobs,
+  onClearMessages,
   onRefreshJobs,
   onToggleMaximized,
   onClose
@@ -40,6 +99,8 @@ function WorkspaceSidePanelSlotActions({
   mode: WorkspaceSidePanelMode
   maximized: boolean
   showLayoutAction: boolean
+  onClearJobs?: () => void
+  onClearMessages?: () => void
   onRefreshJobs?: () => void
   onToggleMaximized: () => void
   onClose: () => void
@@ -68,6 +129,12 @@ function WorkspaceSidePanelSlotActions({
       data-phi-workspace-side-panel-slot-actions={mode}
       sx={{ display: 'flex', alignItems: 'center', gap: 0.25, flexShrink: 0 }}
     >
+      {mode === 'jobs' && onClearJobs ? (
+        <JobsClearSlotAction onClear={onClearJobs} actionSx={actionSx} />
+      ) : null}
+      {mode === 'messages' && onClearMessages ? (
+        <MessagesClearSlotAction onClear={onClearMessages} actionSx={actionSx} />
+      ) : null}
       {showLayoutAction ? (
         <Tooltip title={maximized ? windowUiCopy.restorePanels : windowUiCopy.expandPanel(label)}>
           <IconButton
@@ -219,6 +286,8 @@ export function WorkspaceSidePanel({
   maximized,
   singleVisibleMode = null,
   onCloseSlot,
+  onClearJobs,
+  onClearMessages,
   onRefreshJobs,
   onToggleMaximized,
   renderSlot
@@ -229,6 +298,8 @@ export function WorkspaceSidePanel({
   maximized: WorkspaceSidePanelMode | null
   singleVisibleMode?: WorkspaceSidePanelMode | null
   onCloseSlot: (mode: WorkspaceSidePanelMode) => void
+  onClearJobs?: () => void
+  onClearMessages?: () => void
   onRefreshJobs?: () => void
   onToggleMaximized: (mode: WorkspaceSidePanelMode) => void
   renderSlot: (
@@ -284,6 +355,8 @@ export function WorkspaceSidePanel({
             mode={mode}
             maximized={maximized === mode}
             showLayoutAction
+            onClearJobs={onClearJobs}
+            onClearMessages={onClearMessages}
             onRefreshJobs={onRefreshJobs}
             onToggleMaximized={() => onToggleMaximized(mode)}
             onClose={() => onCloseSlot(mode)}

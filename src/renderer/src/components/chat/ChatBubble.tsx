@@ -3,8 +3,10 @@ import { chatEventCopy } from '../../features/chat/lib/chatEventCopy'
 import { useUiLanguage } from '../../lib/i18n'
 import { Box, Button, Typography } from '@mui/material'
 import { memo, type ReactNode } from 'react'
+import { splitPhiProtocolSegments } from '../../lib/phiProtocolTags'
 import MarkdownContent, { type LocalPathKind } from '../MarkdownContent'
 import { ChatAssistantMessage } from './ChatAssistantMessage'
+import { PhiProtocolBlock } from './PhiProtocolBlock'
 import { getProviderErrorDisplay } from '../../lib/providerErrors'
 import { PhiIcons } from '../../icons'
 import type { ChatMessage } from '../../types'
@@ -245,6 +247,7 @@ export const ChatBubble = memo(function ChatBubble({
         onEdit={onEditUserMessage}
         onRetry={onRetryUserMessage}
         onOpenWebUrl={onOpenWebUrl}
+        onContentResize={onContentResize}
       />
     )
   }
@@ -257,6 +260,7 @@ export const ChatBubble = memo(function ChatBubble({
         onFork={onForkUserMessage}
         onOpenLocalPath={onOpenLocalPath}
         onOpenWebUrl={onOpenWebUrl}
+        onContentResize={onContentResize}
         showActions={showAssistantActions}
         isStreaming={isAssistantStreaming}
         cwd={cwd}
@@ -264,16 +268,33 @@ export const ChatBubble = memo(function ChatBubble({
     )
   }
 
+  const fallbackSegments = splitPhiProtocolSegments(message.content, { settled: true })
+  if (fallbackSegments.length === 0) return null
   return (
-    <Box sx={{ alignSelf: 'stretch', minWidth: 0 }}>
-      <MarkdownContent
-        text={message.content}
-        cwd={cwd}
-        onOpenLocalPath={onOpenLocalPath}
-        onOpenWebUrl={onOpenWebUrl}
-        allowCodeActions={message.role === 'assistant'}
-        showColorPalettes
-      />
+    <Box
+      sx={{ alignSelf: 'stretch', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1 }}
+    >
+      {fallbackSegments.map((segment, index) =>
+        segment.kind === 'protocol' ? (
+          <PhiProtocolBlock
+            key={`protocol-${segment.tag}-${index}`}
+            tag={segment.tag}
+            body={segment.body}
+            attributes={segment.attributes}
+            onContentResize={onContentResize}
+          />
+        ) : (
+          <MarkdownContent
+            key={`md-${index}`}
+            text={segment.text}
+            cwd={cwd}
+            onOpenLocalPath={onOpenLocalPath}
+            onOpenWebUrl={onOpenWebUrl}
+            allowCodeActions={false}
+            showColorPalettes
+          />
+        )
+      )}
     </Box>
   )
 }, chatBubblePropsEqual)

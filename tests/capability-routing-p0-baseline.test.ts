@@ -9,7 +9,6 @@ import {
   computeRoutingBaselineMetrics,
   type SubtaskAttributionRecord
 } from '../src/main/agent/engine/phi-extension/lib/capability-routing-metrics'
-import { prerouteCapabilitiesForPrompt } from '../src/main/agent/engine/in-process/capability-prerouter'
 import { createCapabilityService } from '../src/main/agent/packages/capability-service'
 import { listLocalInstalledCapabilities } from '../src/main/agent/packages/local-installed-capabilities'
 import { resetWrapperCompositionCatalogCache } from '../src/main/agent/wrappers/composition/discovery'
@@ -91,15 +90,6 @@ test('P0 §1.3 baseline reproduces catalog truncation at 40 vs 41 vs 81 wrappers
         confirm: async () => false
       })
       const ctx = { originSessionId: 'session-p0', agentRunId: 'run-p0', toolCallId: 'call-p0' }
-
-      const prerouteById = prerouteCapabilitiesForPrompt(`请使用 ${TARGET_ID} 检查表格`, {
-        agentDir: fixture.agentDir,
-        cwd: fixture.projectDir
-      })
-      assert.ok(
-        prerouteById.some((item) => item.id === TARGET_ID),
-        `prerouter should match explicit ID at size ${size}`
-      )
 
       const searchById = await service.search(
         { runtimeSessionId: 'session-p0', query: TARGET_ID, type: 'wrapper' },

@@ -1,13 +1,16 @@
 import { chatCopy } from '../../features/chat/lib/chatCopy'
 import { useUiLanguage } from '../../lib/i18n'
+import { splitPhiProtocolSegments, stripPhiProtocolBlocks } from '../../lib/phiProtocolTags'
 import { Box, Button, IconButton, Paper } from '@mui/material'
 import { alpha } from '@mui/material/styles'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { PhiIcons } from '../../icons'
 import { parseInputFileReferences } from '../../lib/inputReferences'
 import type { ChatMessage } from '../../types'
 import { FileReferenceCards } from './FileReferenceCards'
 import { ChatUserImage } from '../../features/chat/components/ChatUserImage'
+import { PhiProtocolBlock } from './PhiProtocolBlock'
+import type { ChatContentResizeHandler } from './useCollapseResizeNotifier'
 import { UserMessageMarkdown } from './UserMessageMarkdown'
 import { composerSurfaceSx, REGULAR_COMPOSER_ACTION_SIZE } from './composerControlStyles'
 import { ComposerTextEditor, type ComposerTextEditorHandle } from './ComposerTextEditor'
@@ -25,22 +28,31 @@ export function ChatUserMessage({
   state = 'normal',
   onEdit,
   onRetry,
-  onOpenWebUrl
+  onOpenWebUrl,
+  onContentResize
 }: {
   message: ChatMessage
   state?: UserMessageState
   onEdit?: (message: UserMessageRetryTarget) => Promise<void> | void
   onRetry?: (message: UserMessageRetryTarget) => Promise<void> | void
   onOpenWebUrl?: (url: string) => void
+  onContentResize?: ChatContentResizeHandler
 }): React.JSX.Element {
   useUiLanguage()
   const [copied, setCopied] = useState(false)
   const [editing, setEditing] = useState(false)
-  const [draft, setDraft] = useState(message.content)
+  const [draft, setDraft] = useState(
+    () => stripPhiProtocolBlocks(message.content) || message.content
+  )
   const [saving, setSaving] = useState(false)
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const editorRef = useRef<ComposerTextEditorHandle | null>(null)
   const parsedMessage = parseInputFileReferences(message.content)
+  const bodySegments = useMemo(
+    () => splitPhiProtocolSegments(parsedMessage.body, { settled: true }),
+    [parsedMessage.body]
+  )
+  const hasVisibleBody = bodySegments.length > 0
   const failed = state === 'failed'
 
   useEffect(
@@ -53,7 +65,8 @@ export function ChatUserMessage({
   const copyMessage = async (): Promise<void> => {
     if (typeof navigator === 'undefined' || !navigator.clipboard) return
     try {
-      await navigator.clipboard.writeText(message.content)
+      const textToCopy = stripPhiProtocolBlocks(message.content) || message.content
+      await navigator.clipboard.writeText(textToCopy)
       setCopied(true)
       if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current)
       copiedTimerRef.current = setTimeout(() => setCopied(false), 1200)
@@ -151,7 +164,7 @@ export function ChatUserMessage({
   return (
     <>
       <FileReferenceCards paths={parsedMessage.references} variant="message" />
-      {parsedMessage.body || message.images?.length ? (
+      {hasVisibleBody || message.images?.length ? (
         <Box
           sx={{
             alignSelf: 'flex-end',
@@ -192,17 +205,34 @@ export function ChatUserMessage({
               bgcolor: (theme) =>
                 alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.22 : 0.12),
               color: 'text.primary',
-              borderRadius: '18px'
+              borderRadius: '18px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 1
             }}
           >
             {message.images?.map((image, index) => (
               <ChatUserImage image={image} index={index} key={index} />
             ))}
-            {parsedMessage.body && (
-              <UserMessageMarkdown text={parsedMessage.body} onOpenWebUrl={onOpenWebUrl} />
+            {bodySegments.map((segment, index) =>
+              segment.kind === 'protocol' ? (
+                <PhiProtocolBlock
+                  key={`protocol-${segment.tag}-${index}`}
+                  tag={segment.tag}
+                  body={segment.body}
+                  attributes={segment.attributes}
+                  onContentResize={onContentResize}
+                />
+              ) : (
+                <UserMessageMarkdown
+                  key={`text-${index}`}
+                  text={segment.text}
+                  onOpenWebUrl={onOpenWebUrl}
+                />
+              )
             )}
           </Box>
-          {(failed || parsedMessage.body || !message.images?.length) && (
+          {(failed || hasVisibleBody || !message.images?.length) && (
             <Box
               data-phi-user-message-actions="true"
               sx={{
@@ -231,7 +261,7 @@ export function ChatUserMessage({
                 </IconButton>
               ) : (
                 <>
-                  {parsedMessage.body && (
+                  {hasVisibleBody && (
                     <IconButton
                       type="button"
                       size="small"
@@ -250,7 +280,7 @@ export function ChatUserMessage({
                       aria-label={chatCopy.editMessage}
                       title={chatCopy.editMessage}
                       onClick={() => {
-                        setDraft(message.content)
+                        setDraft(stripPhiProtocolBlocks(message.content) || message.content)
                         setEditing(true)
                       }}
                       sx={actionButtonSx}

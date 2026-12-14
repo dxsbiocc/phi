@@ -134,6 +134,81 @@ async function stripEmbeddedIndexDirectives(requirementsPath: string): Promise<v
   await writeFile(requirementsPath, cleaned, 'utf8')
 }
 
+export interface UvLockRootMetadata {
+  name: string
+  version: string
+  requiresPython?: string
+  normalizedLockText: string
+}
+
+/**
+ * Extracts the virtual/editable root package metadata from a uv.lock file so
+ * `uv export --frozen` can recover when `pyproject.toml` is missing or its
+ * `[project].name` drifted from `uv.lock` (which otherwise panics uv 0.8.x with
+ * `could not find root`).
+ */
+export function parseUvLockRootMetadata(lockText: string): UvLockRootMetadata | null {
+  const pkgHeaderRe = /^\[\[package\]\]\s*$/gm
+  const starts: number[] = []
+  let match: RegExpExecArray | null
+  while ((match = pkgHeaderRe.exec(lockText)) !== null) {
+    starts.push(match.index)
+  }
+
+  const headerText = starts.length > 0 ? lockText.slice(0, starts[0]) : lockText
+  const requiresPythonMatch = headerText.match(/^\s*requires-python\s*=\s*"([^"]+)"/m)
+  const requiresPython = requiresPythonMatch?.[1]
+
+  let fallback: { start: number; end: number; name: string; version: string; sourceLine: string } | null =
+    null
+
+  for (let i = 0; i < starts.length; i++) {
+    const start = starts[i]
+    const end = i + 1 < starts.length ? starts[i + 1] : lockText.length
+    const block = lockText.slice(start, end)
+    const sourceMatch = block.match(
+      /^(\s*source\s*=\s*\{\s*(?:virtual|editable)\s*=\s*"([^"]+)"\s*\}\s*)$/m
+    )
+    if (!sourceMatch) continue
+    const nameMatch = block.match(/^\s*name\s*=\s*"([^"]+)"/m)
+    if (!nameMatch) continue
+    const versionMatch = block.match(/^\s*version\s*=\s*"([^"]+)"/m)
+    const entry = {
+      start,
+      end,
+      name: nameMatch[1],
+      version: versionMatch?.[1] ?? '0.0.0',
+      sourceLine: sourceMatch[1]
+    }
+    if (sourceMatch[2] === '.') {
+      return {
+        name: entry.name,
+        version: entry.version,
+        requiresPython,
+        normalizedLockText: lockText
+      }
+    }
+    if (!fallback) fallback = entry
+  }
+
+  if (!fallback) return null
+  const updatedBlock = lockText
+    .slice(fallback.start, fallback.end)
+    .replace(fallback.sourceLine, 'source = { virtual = "." }')
+  return {
+    name: fallback.name,
+    version: fallback.version,
+    requiresPython,
+    normalizedLockText:
+      lockText.slice(0, fallback.start) + updatedBlock + lockText.slice(fallback.end)
+  }
+}
+
+function isUvExportRootMismatchError(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : String(err)
+  return /could not find root|No `pyproject\.toml` found/i.test(message)
+}
+
 async function swapStagingEnv(stagingEnv: string, envDir: string): Promise<void> {
   await mkdir(dirname(envDir), { recursive: true })
   const oldEnv = existsSync(envDir)
@@ -195,10 +270,39 @@ async function ensureUvEnvironmentImpl(options: EnsureUvOptions): Promise<Ensure
       percent: 35,
       message: 'Exporting hash-pinned requirements from uv.lock'
     })
-    await runUv(
-      ['export', '--frozen', '--no-emit-project', '--no-header', '--output-file', exportedReq],
-      { cwd: options.specDir, env: toolEnv }
-    )
+    const exportArgs = [
+      'export',
+      '--frozen',
+      '--no-emit-project',
+      '--no-header',
+      '--output-file',
+      exportedReq
+    ]
+    try {
+      await runUv(exportArgs, { cwd: options.specDir, env: toolEnv })
+    } catch (exportErr) {
+      if (!isUvExportRootMismatchError(exportErr)) throw exportErr
+      const lockText = await readFile(lockPath, 'utf8')
+      const rootMeta = parseUvLockRootMetadata(lockText)
+      if (!rootMeta) throw exportErr
+      const exportSpecDir = join(stagingEnv, 'export-spec')
+      await mkdir(exportSpecDir, { recursive: true })
+      try {
+        const syntheticPyproject = [
+          '[project]',
+          `name = ${JSON.stringify(rootMeta.name)}`,
+          `version = ${JSON.stringify(rootMeta.version)}`,
+          ...(rootMeta.requiresPython
+            ? [`requires-python = ${JSON.stringify(rootMeta.requiresPython)}`]
+            : [])
+        ].join('\n')
+        await writeFile(join(exportSpecDir, 'pyproject.toml'), `${syntheticPyproject}\n`, 'utf8')
+        await writeFile(join(exportSpecDir, 'uv.lock'), rootMeta.normalizedLockText, 'utf8')
+        await runUv(exportArgs, { cwd: exportSpecDir, env: toolEnv })
+      } finally {
+        await rm(exportSpecDir, { recursive: true, force: true }).catch(() => undefined)
+      }
+    }
 
     // Strip embedded index directives when caller supplies an explicit mirror/index
     if (options.indexUrl) await stripEmbeddedIndexDirectives(exportedReq)

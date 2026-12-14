@@ -42,6 +42,11 @@ interface GarbageCollectionOptions {
    * registered as referrers (including indexes written before this guard).
    */
   includeShared?: boolean
+  /**
+   * Also remove unreferenced `absent` index entries for these explicitly confirmed
+   * orphaned environment IDs (e.g. from the environment panel's cleanup action).
+   */
+  includeAbsentIds?: ReadonlySet<string>
 }
 
 function errorCode(error: unknown): string | undefined {
@@ -49,8 +54,14 @@ function errorCode(error: unknown): string | undefined {
   return undefined
 }
 
-function isRemovable(entry: EnvironmentIndexEntry): boolean {
-  return entry.referrers.length === 0 && REMOVABLE_STATUSES.has(entry.status)
+function isRemovable(
+  entry: EnvironmentIndexEntry,
+  envId?: string,
+  includeAbsentIds?: ReadonlySet<string>
+): boolean {
+  if (entry.referrers.length > 0) return false
+  if (REMOVABLE_STATUSES.has(entry.status)) return true
+  return entry.status === 'absent' && Boolean(envId && includeAbsentIds?.has(envId))
 }
 
 /** Official `phi:*` specs use the `phi-` envId prefix (see computeEnvId). */
@@ -58,9 +69,13 @@ function isSharedEnvironmentId(envId: string): boolean {
   return envId.startsWith('phi-')
 }
 
-function stillRemovable(root: string, envId: string): EnvironmentIndexEntry | undefined {
+function stillRemovable(
+  root: string,
+  envId: string,
+  includeAbsentIds?: ReadonlySet<string>
+): EnvironmentIndexEntry | undefined {
   const entry = readEnvironmentIndex(root).environments[envId]
-  if (!entry || !isRemovable(entry)) return undefined
+  if (!entry || !isRemovable(entry, envId, includeAbsentIds)) return undefined
   return entry
 }
 
@@ -127,7 +142,7 @@ export function collectGarbage(
       skipped.push({ envId, reason: 'building' })
       continue
     }
-    if (!isRemovable(entry)) continue
+    if (!isRemovable(entry, envId, options.includeAbsentIds)) continue
     if (!includeShared && isSharedEnvironmentId(envId)) continue
     ownedEnvironmentPrefix(root, envId, entry.prefix)
     ownedRuntimeDirectory(root, 'cache', envId)
@@ -154,7 +169,7 @@ export function collectGarbage(
       continue
     }
     try {
-      const current = stillRemovable(root, envId)
+      const current = stillRemovable(root, envId, options.includeAbsentIds)
       if (!current) continue
       if (hasLiveEnvironmentLeases(root, envId, { processAlive: options.processAlive })) {
         skipped.push({ envId, reason: 'in-use' })
@@ -249,7 +264,12 @@ async function removeIndexedEnvironmentAsync(
     skipped.push({ envId, reason: 'building' })
     return
   }
-  if (!isRemovable(entry) || (!options.includeShared && isSharedEnvironmentId(envId))) return
+  if (
+    !isRemovable(entry, envId, options.includeAbsentIds) ||
+    (!options.includeShared && isSharedEnvironmentId(envId))
+  ) {
+    return
+  }
   ownedEnvironmentPrefix(root, envId, entry.prefix)
   ownedRuntimeDirectory(root, 'cache', envId)
   if (
@@ -269,7 +289,7 @@ async function removeIndexedEnvironmentAsync(
     return
   }
   try {
-    const current = stillRemovable(root, envId)
+    const current = stillRemovable(root, envId, options.includeAbsentIds)
     if (!current) return
     if (hasLiveEnvironmentLeases(root, envId, { processAlive: options.processAlive })) {
       skipped.push({ envId, reason: 'in-use' })

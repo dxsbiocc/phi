@@ -138,7 +138,7 @@ function assertInvalid(dir: string, patterns: RegExp[]): PluginValidationResult 
 }
 
 test('the runtime schema is an exact copy of the frozen published schema', () => {
-  assert.equal(PLUGIN_CONTRACT_VERSION, '1.1.0')
+  assert.equal(PLUGIN_CONTRACT_VERSION, '1.2.0')
   const published = JSON.parse(
     readFileSync(join(REPO_ROOT, 'docs', 'contracts', 'plugin.schema.json'), 'utf8')
   ) as unknown
@@ -350,7 +350,7 @@ test('environment declarations must use their own canonical spec path', () => {
     }
   })
   assertInvalid(dir, [
-    /^environments\.demo\.spec: spec for environment 'demo' must be environments\/demo\/environment\.yml/,
+    /^environments\.demo\.spec: spec for environment 'demo' must be environments\/environment\.yml or environments\/demo\/environment\.yml/,
     /^environments\/other\/environment\.yml: environment spec does not exist/
   ])
 })

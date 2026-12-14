@@ -104,12 +104,17 @@ test('uses fixed role boundaries rather than per-step permission combinations', 
   const audit = planStep('audit', { agent: 'ScientificAudit' })
   const normal = planStep('normal')
   const state = runState([inspect, audit, normal])
-  for (const role of [inspect, audit]) {
-    const prompt = buildStepPrompt(state, role.id)
-    assert.match(prompt, /fixed read-only role tools/)
-    assert.match(prompt, /Do not modify files, run scripts or wrappers, or install tools/)
-    assert.match(prompt, /report "blocked"/)
-  }
+  const inspectPrompt = buildStepPrompt(state, inspect.id)
+  assert.match(inspectPrompt, /fixed read-only role tools/)
+  assert.match(inspectPrompt, /Do not modify files, run scripts or wrappers, or install tools/)
+  assert.match(inspectPrompt, /report "blocked"/)
+
+  const auditPrompt = buildStepPrompt(state, audit.id)
+  assert.match(auditPrompt, /project workspace strictly read-only/)
+  assert.match(auditPrompt, /\$PHI_AUDIT_SCRATCH_DIR/)
+  assert.doesNotMatch(auditPrompt, /Do not modify files, run scripts or wrappers, or install tools/)
+  assert.match(auditPrompt, /report "blocked"/)
+
   const normalPrompt = buildStepPrompt(state, normal.id)
   assert.match(normalPrompt, /normal project and operation approval policy/)
   assert.doesNotMatch(normalPrompt, /approved: read|fixed read-only role tools/)

@@ -355,3 +355,123 @@ test('manual Settings update checks sync into MessagesStore as read while backgr
     resetAppUpdateCheckStateForTests()
   }
 })
+
+test('MessagesStore archives dismissed system notices, tracks unread errors, and supports removal', () => {
+  const store = new MessagesStore()
+  store.archiveSystemNotice({
+    id: 'toast:1',
+    severity: 'error',
+    message: '环境 plugin:single-cell 构建失败：could not find root\nstacktrace line 2'
+  })
+  store.archiveSystemNotice({
+    id: 'toast:2',
+    severity: 'success',
+    message: '路径配置已保存。',
+    markAsRead: true
+  })
+
+  const snap = store.getSnapshot()
+  assert.equal(snap.systemNotices.length, 2)
+  assert.equal(snap.readIds.has('toast:1'), false)
+  assert.equal(snap.readIds.has('toast:2'), true)
+
+  const messages = buildMessages({
+    updates: [],
+    appUpdate: null,
+    systemNotices: snap.systemNotices
+  })
+  assert.equal(messages.length, 2)
+  assert.equal(messages[0]?.kind, 'system-notice')
+  assert.equal(messages[1]?.title, '环境 plugin:single-cell 构建失败：could not find root')
+
+  store.markRead('toast:1')
+  assert.equal(store.getSnapshot().readIds.has('toast:1'), true)
+
+  store.removeSystemNotice('toast:1')
+  assert.equal(store.getSnapshot().systemNotices.length, 1)
+  assert.equal(store.getSnapshot().readIds.has('toast:1'), false)
+  assert.equal(store.getSnapshot().loaded, false)
+})
+
+test('MessagesStore.clearAllMessages deletes system notices, package updates, and app updates until newer versions arrive', async () => {
+  resetAppUpdateCheckStateForTests()
+  const originalWindow = (globalThis as { window?: unknown }).window
+  let currentPackageUpdates: PackageUpdateView[] = [
+    update({ id: 'visualization', type: 'plugin', currentVersion: '1.4.0', newVersion: '1.5.0' })
+  ]
+  const storage = new MemoryStorage()
+  ;(globalThis as { window?: unknown }).window = {
+    localStorage: storage,
+    setTimeout: () => 0,
+    setInterval: () => 0,
+    api: {
+      listPackageUpdates: async () => currentPackageUpdates
+    }
+  }
+  try {
+    const store = new MessagesStore()
+    await store.refreshPackageUpdates()
+    store.applyAppUpdateCheck(appUpdate({ latestVersion: '0.2.6', currentVersion: '0.2.5' }))
+    store.archiveSystemNotice({
+      id: 'toast:clear-all',
+      severity: 'warning',
+      message: 'Sample warning notice'
+    })
+
+    assert.equal(store.getSnapshot().packageUpdates.length, 1)
+    assert.equal(store.getSnapshot().appUpdate?.latestVersion, '0.2.6')
+    assert.equal(store.getSnapshot().systemNotices.length, 1)
+
+    store.clearAllMessages()
+
+    assert.deepEqual(store.getSnapshot().packageUpdates, [])
+    assert.equal(store.getSnapshot().appUpdate, null)
+    assert.deepEqual(store.getSnapshot().systemNotices, [])
+    assert.equal(store.getSnapshot().readIds.size, 0)
+
+    // Re-fetching the same package/app versions stays cleared.
+    await store.refreshPackageUpdates()
+    store.applyAppUpdateCheck(appUpdate({ latestVersion: '0.2.6', currentVersion: '0.2.5' }))
+    assert.deepEqual(store.getSnapshot().packageUpdates, [])
+    assert.equal(store.getSnapshot().appUpdate, null)
+
+    // A brand-new store (e.g., after restart) still suppresses cleared update versions.
+    const restarted = new MessagesStore()
+    await restarted.refreshPackageUpdates()
+    restarted.applyAppUpdateCheck(appUpdate({ latestVersion: '0.2.6', currentVersion: '0.2.5' }))
+    assert.deepEqual(restarted.getSnapshot().packageUpdates, [])
+    assert.equal(restarted.getSnapshot().appUpdate, null)
+
+    // Newer versions surface normally as unread messages.
+    currentPackageUpdates = [
+      update({ id: 'visualization', type: 'plugin', currentVersion: '1.4.0', newVersion: '1.6.0' })
+    ]
+    await restarted.refreshPackageUpdates()
+    restarted.applyAppUpdateCheck(appUpdate({ latestVersion: '0.2.7', currentVersion: '0.2.5' }))
+    assert.equal(restarted.getSnapshot().packageUpdates.length, 1)
+    assert.equal(restarted.getSnapshot().packageUpdates[0]?.newVersion, '1.6.0')
+    assert.equal(restarted.getSnapshot().appUpdate?.latestVersion, '0.2.7')
+  } finally {
+    if (originalWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window
+    } else {
+      ;(globalThis as { window?: unknown }).window = originalWindow
+    }
+    resetAppUpdateCheckStateForTests()
+  }
+})
+
+test('jobs and messages panels place icon-only clear buttons to the left of the fullscreen button', () => {
+  const sidePanel = readFileSync('src/renderer/src/components/WorkspaceSidePanel.tsx', 'utf8')
+  const jobsClearIdx = sidePanel.indexOf('<JobsClearSlotAction')
+  const messagesClearIdx = sidePanel.indexOf('<MessagesClearSlotAction')
+  const fullscreenIdx = sidePanel.indexOf('{showLayoutAction ? (')
+
+  assert.ok(jobsClearIdx >= 0)
+  assert.ok(messagesClearIdx >= 0)
+  assert.ok(fullscreenIdx > jobsClearIdx)
+  assert.ok(fullscreenIdx > messagesClearIdx)
+
+  const jobsPanel = readFileSync('src/renderer/src/features/jobs/BackgroundJobsPanel.tsx', 'utf8')
+  assert.doesNotMatch(jobsPanel, /jobsCopy\.clearCompleted/)
+})

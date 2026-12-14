@@ -7,7 +7,7 @@ import {
 } from './method-constraints'
 
 export interface KnownDirectCapability {
-  readonly kind: 'wrapper' | 'skill' | 'mcp'
+  readonly kind: 'wrapper' | 'skill' | 'mcp' | 'plugin'
   readonly id: string
   readonly source?: 'builtin' | 'project' | 'plugin' | 'official_package' | 'local_custom'
   readonly packageId?: string

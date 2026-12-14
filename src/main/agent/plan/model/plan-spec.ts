@@ -302,7 +302,7 @@ function readCapabilityRef(
     errors
   )
 
-  if ((typedKind === 'wrapper' || typedKind === 'skill') && !id) {
+  if ((typedKind === 'wrapper' || typedKind === 'skill' || typedKind === 'plugin') && !id) {
     errors.push(`${label}.id is required for ${typedKind} capability ref.`)
   }
   if (typedKind === 'mcp' && (!server || !tool)) {

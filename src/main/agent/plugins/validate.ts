@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 
 import Ajv2020, { type ErrorObject } from 'ajv/dist/2020.js'
 import semver from 'semver'
@@ -14,7 +14,6 @@ import {
   parseEnvironmentSpec,
   parseExplicitLock,
   type EnvironmentSpec,
-  type PhiLockPlatform,
   type PhiPlatform
 } from '../envs/contract'
 import { pluginManifestSchema, type PhiPluginManifest } from './phi-package'
@@ -35,12 +34,22 @@ export type PluginProblem = {
 
 export interface ValidatedPluginEnvironment {
   name: string
-  /** Manifest-relative environment spec path. */
-  spec: string
-  /** Absolute environment spec path. */
+  /** Absolute environment directory (`environments/` or `environments/<name>/`). */
+  envDir: string
+  /** Manifest-relative environment spec path (conda `environment.yml`, optional for modern r/uv). */
+  spec?: string
+  /** Absolute environment spec path (or primary manifest path when `spec` is absent). */
   specPath: string
-  /** Absolute lock path for every required platform plus any optional platform locks shipped. */
-  locks: Record<PhiLockPlatform, string> & Partial<Record<PhiPlatform, string>>
+  /** Absolute `r.yaml` path when declared or present. */
+  rPath?: string
+  /** Absolute `pyproject.toml` path when declared or present. */
+  pyprojectPath?: string
+  /** Absolute modern lock file (`uv.lock` or `r.lock.json`) when present. */
+  modernLockPath?: string
+  /** Primary runtime backend inferred for this environment. */
+  backend: 'phi-r' | 'uv' | 'conda'
+  /** Absolute conda lock paths shipped (required only for legacy conda-only environments). */
+  locks: Partial<Record<PhiPlatform, string>>
   environment: EnvironmentSpec
 }
 
@@ -295,20 +304,25 @@ function validateEnvironmentLockFile(
 
 function validateEnvironmentLocks(
   pluginDir: string,
-  name: string,
+  envRelDir: string,
+  requireCondaLocks: boolean,
   fail: (path: string, message: string) => void
 ): {
-  locks: Record<PhiLockPlatform, string> & Partial<Record<PhiPlatform, string>>
+  locks: Partial<Record<PhiPlatform, string>>
   valid: boolean
 } {
-  const locks = {} as Record<PhiLockPlatform, string> & Partial<Record<PhiPlatform, string>>
+  const locks: Partial<Record<PhiPlatform, string>> = {}
+  const locksDir = join(pluginDir, envRelDir, 'locks')
+  if (!requireCondaLocks && !existsSync(locksDir)) {
+    return { locks, valid: true }
+  }
   let valid = true
   const requiredPlatforms = new Set<PhiPlatform>(PHI_LOCK_PLATFORMS)
   for (const platform of PHI_PLATFORMS) {
-    const relativePath = `environments/${name}/locks/${platform}.txt`
+    const relativePath = `${envRelDir}/locks/${platform}.txt`
     const lockPath = join(pluginDir, relativePath)
     if (!isFile(lockPath)) {
-      if (requiredPlatforms.has(platform)) {
+      if (requireCondaLocks && requiredPlatforms.has(platform)) {
         valid = false
         fail(relativePath, `lock file ${relativePath} is required`)
       }
@@ -320,6 +334,47 @@ function validateEnvironmentLocks(
   return { locks, valid }
 }
 
+function validateDeclaredEnvPath(
+  name: string,
+  field: 'spec' | 'r' | 'pyproject',
+  declared: string,
+  fileName: string,
+  fail: (path: string, message: string) => void
+): boolean {
+  const flatPath = `environments/${fileName}`
+  const nestedPath = `environments/${name}/${fileName}`
+  if (declared !== flatPath && declared !== nestedPath) {
+    fail(
+      `environments.${name}.${field}`,
+      `${field} for environment '${name}' must be ${flatPath} or ${nestedPath}`
+    )
+    return false
+  }
+  return true
+}
+
+function validateRSpecFile(
+  rPath: string,
+  relativePath: string,
+  fail: (path: string, message: string) => void
+): boolean {
+  if (!isFile(rPath)) {
+    fail(relativePath, 'R environment spec does not exist')
+    return false
+  }
+  try {
+    const doc = parseYaml(readFileSync(rPath, 'utf8'))
+    if (!isRecord(doc)) {
+      fail(relativePath, 'r.yaml must be a YAML mapping')
+      return false
+    }
+    return true
+  } catch (error) {
+    fail(relativePath, `cannot parse r.yaml: ${errorMessage(error)}`)
+    return false
+  }
+}
+
 function validateEnvironments(
   pluginDir: string,
   manifest: PhiPluginManifest,
@@ -327,20 +382,86 @@ function validateEnvironments(
 ): Record<string, ValidatedPluginEnvironment> {
   const validated: Record<string, ValidatedPluginEnvironment> = {}
   for (const [name, declaration] of Object.entries(manifest.environments ?? {})) {
-    const expectedSpec = `environments/${name}/environment.yml`
-    if (declaration.spec !== expectedSpec) {
-      fail(`environments.${name}.spec`, `spec for environment '${name}' must be ${expectedSpec}`)
+    let pathOk = true
+    if (declaration.spec) {
+      pathOk = validateDeclaredEnvPath(name, 'spec', declaration.spec, 'environment.yml', fail) && pathOk
+    }
+    if (declaration.r) {
+      pathOk = validateDeclaredEnvPath(name, 'r', declaration.r, 'r.yaml', fail) && pathOk
+    }
+    if (declaration.pyproject) {
+      pathOk =
+        validateDeclaredEnvPath(name, 'pyproject', declaration.pyproject, 'pyproject.toml', fail) &&
+        pathOk
     }
 
-    const specPath = join(pluginDir, declaration.spec)
-    const spec = validateEnvironmentSpec(specPath, name, declaration.spec, fail)
-    const { locks, valid: locksValid } = validateEnvironmentLocks(pluginDir, name, fail)
+    const primaryRel = declaration.spec ?? declaration.r ?? declaration.pyproject
+    if (!primaryRel) {
+      fail(`environments.${name}`, `environment '${name}' must declare at least one of spec, r, or pyproject`)
+      continue
+    }
 
-    if (declaration.spec === expectedSpec && spec?.name === name && locksValid) {
+    const envRelDir = dirname(primaryRel)
+    const envDir = join(pluginDir, envRelDir)
+
+    const specPath = declaration.spec ? join(pluginDir, declaration.spec) : join(envDir, 'environment.yml')
+    const spec = declaration.spec
+      ? validateEnvironmentSpec(specPath, name, declaration.spec, fail)
+      : isFile(specPath)
+        ? validateEnvironmentSpec(specPath, name, `${envRelDir}/environment.yml`, fail)
+        : { name, channels: [], dependencies: [] }
+
+    let rPath: string | undefined
+    if (declaration.r) {
+      const candidate = join(pluginDir, declaration.r)
+      if (validateRSpecFile(candidate, declaration.r, fail)) rPath = candidate
+    } else if (isFile(join(envDir, 'r.yaml'))) {
+      rPath = join(envDir, 'r.yaml')
+    }
+
+    let pyprojectPath: string | undefined
+    if (declaration.pyproject) {
+      const candidate = join(pluginDir, declaration.pyproject)
+      if (!isFile(candidate)) {
+        fail(declaration.pyproject, 'pyproject.toml does not exist')
+      } else {
+        pyprojectPath = candidate
+      }
+    } else if (isFile(join(envDir, 'pyproject.toml'))) {
+      pyprojectPath = join(envDir, 'pyproject.toml')
+    }
+
+    const uvLockPath = join(envDir, 'uv.lock')
+    const rLockPath = join(envDir, 'r.lock.json')
+    const modernLockPath = isFile(uvLockPath)
+      ? uvLockPath
+      : isFile(rLockPath)
+        ? rLockPath
+        : undefined
+    const hasModernBackend = Boolean(rPath || pyprojectPath || modernLockPath)
+    const backend: 'phi-r' | 'uv' | 'conda' = pyprojectPath || isFile(uvLockPath)
+      ? 'uv'
+      : rPath || isFile(rLockPath)
+        ? 'phi-r'
+        : 'conda'
+
+    const { locks, valid: locksValid } = validateEnvironmentLocks(
+      pluginDir,
+      envRelDir,
+      !hasModernBackend,
+      fail
+    )
+
+    if (pathOk && spec?.name === name && locksValid) {
       validated[name] = {
         name,
-        spec: declaration.spec,
-        specPath,
+        envDir,
+        ...(declaration.spec ? { spec: declaration.spec } : {}),
+        specPath: declaration.spec ? specPath : (rPath ?? pyprojectPath ?? specPath),
+        ...(rPath ? { rPath } : {}),
+        ...(pyprojectPath ? { pyprojectPath } : {}),
+        ...(modernLockPath ? { modernLockPath } : {}),
+        backend,
         locks,
         environment: spec
       }

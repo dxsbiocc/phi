@@ -54,7 +54,7 @@ function readRecordList<T>(value: unknown): T[] | undefined {
 
 function isValidMethodTarget(target: unknown): boolean {
   if (!isRecord(target) || typeof target.kind !== 'string') return false
-  if (target.kind === 'wrapper' || target.kind === 'skill') {
+  if (target.kind === 'wrapper' || target.kind === 'skill' || target.kind === 'plugin') {
     return typeof target.id === 'string' && target.id.length > 0
   }
   if (target.kind === 'mcp') {

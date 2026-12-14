@@ -132,7 +132,13 @@ export function sessionCapabilityCatalog(value: unknown): CapabilityCatalogSnaps
       ...(outputs ? { outputs } : {})
     })
   }
-  return { ...(generation ? { generation } : {}), installedWrappers, catalogPackages }
+  const installedPluginIds = nonEmptyStrings(value.installedPluginIds)
+  return {
+    ...(generation ? { generation } : {}),
+    installedWrappers,
+    ...(installedPluginIds ? { installedPluginIds } : {}),
+    catalogPackages
+  }
 }
 
 export function sessionContextFiles(value: unknown): SessionContextFile[] | undefined {

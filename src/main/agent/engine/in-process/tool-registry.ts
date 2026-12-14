@@ -26,6 +26,7 @@ import { appendAgentUsageRecord, pruneAgentUsageLogs } from '../../agents/usage-
 import { filterPersonaContextFile } from '../../main-system-prompt'
 import { buildEnvBuildTool, shouldRegisterEnvBuildTool } from '../../content/env-build-tool'
 import { buildEnvDiagnoseTool } from '../../content/env-diagnose-tool'
+import { buildEnvStorageConfigureTool } from '../../content/env-storage-tool'
 import { buildEnvRequestTool } from '../../content/env-request-tool'
 import { buildEnvSetupWslTool } from '../../content/env-setup-wsl-tool'
 import { buildScriptTools, buildSkillRunTool } from '../../content/skill-tools'
@@ -352,6 +353,13 @@ export async function createSessionToolRegistry(deps: {
           ...(skillTools ? { skillTools } : {}),
           getSkillTools: () => skillTools,
           parentAllowedSkills: () => [...liveSkills.allowedSkills],
+          getCapabilityCatalog: () => resourceSnapshot.capabilityCatalog,
+          ...(resourceSnapshot.capabilityCatalog
+            ? { capabilityCatalog: resourceSnapshot.capabilityCatalog }
+            : {}),
+          ...(record.dynamicDiscoveryMode === 'shadow'
+            ? { dynamicDiscoveryMode: 'shadow' as const }
+            : {}),
           ...(capabilityController
             ? {
                 childMcpProxyCandidates: (): ChildMcpProxyCandidate[] => {
@@ -596,6 +604,7 @@ export async function createSessionToolRegistry(deps: {
     ),
     ...userInteractionCustomTools,
     buildEnvDiagnoseTool(requestHost, { runtimeSessionId: sessionId }),
+    buildEnvStorageConfigureTool(),
     ...(shouldRegisterEnvBuildTool(executionHost)
       ? [buildEnvBuildTool(requestHost, { runtimeSessionId: sessionId })]
       : []),

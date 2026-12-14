@@ -1,9 +1,10 @@
 import { useUiLanguage } from '../../../lib/i18n'
 import { remoteSetupCopy } from '../lib/remoteSetupCopy'
 import { useState } from 'react'
-import { Box, Button, Stack, TextField, Typography } from '@mui/material'
+import { Box, Button, Chip, Stack, TextField, Typography } from '@mui/material'
 
 import type { RemoteHostProfile } from '../../../types'
+import type { HostResourceStoreConfig } from '../../../../../shared/sharedReferenceTypes'
 import {
   REMOTE_ENVIRONMENT_TOOL_IDS,
   remoteEnvironmentPathError,
@@ -104,19 +105,41 @@ function trimmedToolPaths(paths: RemoteEnvironmentToolPaths): RemoteEnvironmentT
   )
 }
 
+function normalizeSharedEnvRoot(value: string): string {
+  const trimmed = value.trim()
+  return /^\/+$/.test(trimmed) ? '/' : trimmed.replace(/\/+$/, '')
+}
+
 export interface RemoteHostEnvironmentEditorProps {
   host: RemoteHostProfile
+  resourceConfig?: HostResourceStoreConfig
   busy: boolean
-  onSave: (host: RemoteHostProfile, input: RemoteEnvironmentSettingInput) => void
+  onSave: (
+    host: RemoteHostProfile,
+    input: RemoteEnvironmentSettingInput,
+    resourceConfig?: HostResourceStoreConfig
+  ) => void
 }
 
 export function RemoteHostEnvironmentEditor({
   host,
+  resourceConfig,
   busy,
   onSave
 }: RemoteHostEnvironmentEditorProps): React.JSX.Element {
   useUiLanguage()
+  const initialSharedEnvRoots = (host.sharedEnvRoots ?? []).map(normalizeSharedEnvRoot)
+  const initialRefRoot =
+    resourceConfig && resourceConfig.sharingMode !== 'disabled' && resourceConfig.writableRoot
+      ? normalizeSharedEnvRoot(resourceConfig.writableRoot)
+      : ''
+  const initialReadOnlyRefRoots = (resourceConfig?.readOnlyRoots ?? []).map(normalizeSharedEnvRoot)
   const [runtimeRoot, setRuntimeRoot] = useState(host.runtimeRoot ?? '')
+  const [sharedEnvRoots, setSharedEnvRoots] = useState<string[]>(initialSharedEnvRoots)
+  const [newSharedEnvRoot, setNewSharedEnvRoot] = useState('')
+  const [sharedRefRoot, setSharedRefRoot] = useState(initialRefRoot)
+  const [readOnlyRefRoots, setReadOnlyRefRoots] = useState<string[]>(initialReadOnlyRefRoots)
+  const [newReadOnlyRefRoot, setNewReadOnlyRefRoot] = useState('')
   const [toolPaths, setToolPaths] = useState<RemoteEnvironmentToolPaths>(host.toolPaths ?? {})
   const pathErrors = (() => {
     const entries = TOOL_FIELDS.flatMap(({ id, label }) => {
@@ -129,22 +152,87 @@ export function RemoteHostEnvironmentEditor({
   })()
   const normalizedRuntimeRoot = normalizeRemoteRuntimeRootValue(runtimeRoot.trim())
   const runtimeError = remoteRuntimeRootValueError(runtimeRoot.trim())
+  const sharedEnvRootInputError = newSharedEnvRoot.trim()
+    ? toolPathError(newSharedEnvRoot, remoteSetupCopy.sharedEnvRootsLabel)
+    : null
+  const normalizedRefRoot = sharedRefRoot.trim() ? normalizeSharedEnvRoot(sharedRefRoot) : ''
+  const sharedRefRootError = normalizedRefRoot
+    ? toolPathError(normalizedRefRoot, remoteSetupCopy.sharedRefRootLabel)
+    : null
+  const readOnlyRefRootInputError = newReadOnlyRefRoot.trim()
+    ? toolPathError(newReadOnlyRefRoot, remoteSetupCopy.readOnlyRefRootsLabel)
+    : null
   const normalizedPaths = trimmedToolPaths(toolPaths)
+  const resourceConfigDirty =
+    normalizedRefRoot !== initialRefRoot ||
+    JSON.stringify(readOnlyRefRoots) !== JSON.stringify(initialReadOnlyRefRoots)
   const dirty =
     (normalizedRuntimeRoot ?? '') !== (host.runtimeRoot ?? '') ||
+    JSON.stringify(sharedEnvRoots) !== JSON.stringify(initialSharedEnvRoots) ||
+    resourceConfigDirty ||
     JSON.stringify(normalizedPaths) !== JSON.stringify(host.toolPaths ?? {})
-  const hasOverrides = Boolean(host.runtimeRoot || Object.keys(host.toolPaths ?? {}).length)
-  const invalid = Boolean(runtimeError || Object.keys(pathErrors).length)
+  const hasOverrides = Boolean(
+    host.runtimeRoot ||
+      initialSharedEnvRoots.length > 0 ||
+      initialRefRoot ||
+      initialReadOnlyRefRoots.length > 0 ||
+      Object.keys(host.toolPaths ?? {}).length
+  )
+  const invalid = Boolean(runtimeError || sharedRefRootError || Object.keys(pathErrors).length)
+
+  const addSharedEnvRoot = (): void => {
+    const trimmed = newSharedEnvRoot.trim()
+    if (!trimmed || sharedEnvRootInputError) return
+    const normalized = normalizeSharedEnvRoot(trimmed)
+    setSharedEnvRoots((current) => (current.includes(normalized) ? current : [...current, normalized]))
+    setNewSharedEnvRoot('')
+  }
+
+  const removeSharedEnvRoot = (target: string): void => {
+    setSharedEnvRoots((current) => current.filter((item) => item !== target))
+  }
+
+  const addReadOnlyRefRoot = (): void => {
+    const trimmed = newReadOnlyRefRoot.trim()
+    if (!trimmed || readOnlyRefRootInputError) return
+    const normalized = normalizeSharedEnvRoot(trimmed)
+    setReadOnlyRefRoots((current) =>
+      current.includes(normalized) ? current : [...current, normalized]
+    )
+    setNewReadOnlyRefRoot('')
+  }
+
+  const removeReadOnlyRefRoot = (target: string): void => {
+    setReadOnlyRefRoots((current) => current.filter((item) => item !== target))
+  }
 
   const save = (useDefaults = false): void => {
+    const nextResourceConfig: HostResourceStoreConfig | undefined = useDefaults
+      ? resourceConfig !== undefined
+        ? { sharingMode: 'disabled', readOnlyRoots: [] }
+        : undefined
+      : resourceConfigDirty
+        ? normalizedRefRoot
+          ? {
+              sharingMode: resourceConfig?.sharingMode === 'group' ? 'group' : 'user',
+              writableRoot: normalizedRefRoot,
+              readOnlyRoots: readOnlyRefRoots
+            }
+          : {
+              sharingMode: 'disabled',
+              readOnlyRoots: readOnlyRefRoots
+            }
+        : undefined
     onSave(
       host,
       useDefaults
-        ? { toolPaths: {} }
+        ? { sharedEnvRoots: [], toolPaths: {} }
         : {
             ...(normalizedRuntimeRoot ? { runtimeRoot: normalizedRuntimeRoot } : {}),
+            sharedEnvRoots,
             toolPaths: normalizedPaths
-          }
+          },
+      nextResourceConfig
     )
   }
 
@@ -171,6 +259,119 @@ export function RemoteHostEnvironmentEditor({
         onChange={(event) => setRuntimeRoot(event.target.value)}
         slotProps={PATH_INPUT_SLOT_PROPS}
       />
+
+      <Stack spacing={1}>
+        <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
+          <TextField
+            fullWidth
+            size="small"
+            label={remoteSetupCopy.sharedEnvRootsLabel}
+            value={newSharedEnvRoot}
+            error={Boolean(sharedEnvRootInputError)}
+            disabled={busy}
+            placeholder={remoteSetupCopy.sharedEnvRootsPlaceholder}
+            helperText={sharedEnvRootInputError ?? remoteSetupCopy.sharedEnvRootsHelp}
+            onChange={(event) => setNewSharedEnvRoot(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') {
+                event.preventDefault()
+                addSharedEnvRoot()
+              }
+            }}
+            slotProps={PATH_INPUT_SLOT_PROPS}
+          />
+          <Button
+            size="small"
+            variant="outlined"
+            disabled={busy || !newSharedEnvRoot.trim() || Boolean(sharedEnvRootInputError)}
+            onClick={addSharedEnvRoot}
+            sx={{ height: 40, flexShrink: 0 }}
+          >
+            {remoteSetupCopy.addSharedEnvRoot}
+          </Button>
+        </Stack>
+        {sharedEnvRoots.length > 0 ? (
+          <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: 'wrap' }}>
+            {sharedEnvRoots.map((root) => (
+              <Chip
+                key={root}
+                size="small"
+                variant="outlined"
+                label={root}
+                onDelete={busy ? undefined : () => removeSharedEnvRoot(root)}
+                sx={{ fontFamily: 'var(--font-mono)' }}
+              />
+            ))}
+          </Stack>
+        ) : (
+          <Typography variant="caption" color="text.secondary">
+            {remoteSetupCopy.sharedEnvRootsEmpty}
+          </Typography>
+        )}
+      </Stack>
+
+      <TextField
+        fullWidth
+        size="small"
+        label={remoteSetupCopy.sharedRefRootLabel}
+        value={sharedRefRoot}
+        error={Boolean(sharedRefRootError)}
+        disabled={busy}
+        placeholder={remoteSetupCopy.sharedRefRootPlaceholder}
+        helperText={sharedRefRootError ?? remoteSetupCopy.sharedRefRootHelp}
+        onChange={(event) => setSharedRefRoot(event.target.value)}
+        slotProps={PATH_INPUT_SLOT_PROPS}
+      />
+
+      <Stack spacing={1}>
+        <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
+          <TextField
+            fullWidth
+            size="small"
+            label={remoteSetupCopy.readOnlyRefRootsLabel}
+            value={newReadOnlyRefRoot}
+            error={Boolean(readOnlyRefRootInputError)}
+            disabled={busy}
+            placeholder={remoteSetupCopy.readOnlyRefRootsPlaceholder}
+            helperText={readOnlyRefRootInputError ?? remoteSetupCopy.readOnlyRefRootsHelp}
+            onChange={(event) => setNewReadOnlyRefRoot(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') {
+                event.preventDefault()
+                addReadOnlyRefRoot()
+              }
+            }}
+            slotProps={PATH_INPUT_SLOT_PROPS}
+          />
+          <Button
+            size="small"
+            variant="outlined"
+            disabled={busy || !newReadOnlyRefRoot.trim() || Boolean(readOnlyRefRootInputError)}
+            onClick={addReadOnlyRefRoot}
+            sx={{ height: 40, flexShrink: 0 }}
+          >
+            {remoteSetupCopy.addSharedEnvRoot}
+          </Button>
+        </Stack>
+        {readOnlyRefRoots.length > 0 ? (
+          <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: 'wrap' }}>
+            {readOnlyRefRoots.map((root) => (
+              <Chip
+                key={root}
+                size="small"
+                variant="outlined"
+                label={root}
+                onDelete={busy ? undefined : () => removeReadOnlyRefRoot(root)}
+                sx={{ fontFamily: 'var(--font-mono)' }}
+              />
+            ))}
+          </Stack>
+        ) : (
+          <Typography variant="caption" color="text.secondary">
+            {remoteSetupCopy.readOnlyRefRootsEmpty}
+          </Typography>
+        )}
+      </Stack>
 
       <Box
         sx={{

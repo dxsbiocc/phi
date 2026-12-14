@@ -1,4 +1,4 @@
-import { readdirSync, statSync } from 'node:fs'
+import { readdirSync, realpathSync, statSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
 
 import type {
@@ -9,24 +9,30 @@ import type {
   ManagedEnvironmentTrimCacheResult
 } from '../../../shared/environmentTypes'
 import type { EnvironmentBuilds } from '../content/environment-builds'
-import { bundledEnvironmentsDir, describeEnvironment } from '../content/environment-refs'
 import {
+  buildEnvironment,
+  bundledEnvironmentsDir,
+  describeEnvironment
+} from '../content/environment-refs'
+import {
+  acquireEnvironmentLock,
   addReferrer,
   checkEnvironment,
   collectGarbage,
   computeEnvId,
   currentPlatform,
+  ensureRuntimeLayout,
   parseEnvironmentRef,
   readEnvironmentIndex,
   readWslRuntime,
   removeReferrer,
   removeEnvironmentCache,
   removeManagedEnvironmentPrefix,
-  repairEnvironment,
   trimPackageCache,
   usesWslEnvironment,
   wslEnvironmentPrefix,
-  type PhiPlatform
+  type PhiPlatform,
+  type repairEnvironment
 } from '../envs'
 import { deleteEnvironmentEntry } from '../envs/index-store'
 import { tryAcquireEnvironmentLock } from '../envs/lock'
@@ -43,9 +49,9 @@ import { directorySize } from './size'
 
 const ENV_ID = /^[a-z][a-z0-9-]*-[0-9a-f]{12}$/
 const PLUGIN_ID = /^[a-z][a-z0-9-]{1,63}$/
-const REMOVABLE_STATES = new Set(['ready', 'failed', 'drifted'])
+const REMOVABLE_STATES = new Set(['ready', 'failed', 'drifted', 'absent'])
 const CLEAN_BUILD_GUARD_REFERRER = 'environment-panel:active-build'
-const LEGACY_VERSIONED_PLUGIN_REFERRER = /^plugin:[a-z][a-z0-9-]*@/u
+const ORPHANED_STALE_REFERRER = /^(?:plugin|mcp|skill):/u
 
 type Catalog = (projectCwd?: string, includeDynamic?: boolean) => Promise<ManagedEnvironmentEntry[]>
 
@@ -60,7 +66,7 @@ export interface ManagedEnvironmentActions {
 }
 
 export interface ManagedEnvironmentActionDependencies {
-  root: string
+  root: string | (() => string)
   agentDir?: string
   environmentsDir?: string
   builds: EnvironmentBuilds
@@ -206,14 +212,16 @@ function listDirectoryNames(path: string): string[] {
 export function createManagedEnvironmentActions(
   dependencies: ManagedEnvironmentActionDependencies
 ): ManagedEnvironmentActions {
+  const { root: rootOrProvider } = dependencies
+  const currentRoot = (): string =>
+    typeof rootOrProvider === 'function' ? rootOrProvider() : rootOrProvider
   const sizeOf = dependencies.sizeOf ?? directorySize
   const collect = dependencies.collect ?? collectGarbage
-  const repair = dependencies.repair ?? repairEnvironment
   const probeWsl = dependencies.probeWsl ?? probeManagedWsl
   const descriptors = new Map<string, BuildTarget>()
 
   async function preflight(descriptor: ReturnType<typeof describeEnvironment>): Promise<void> {
-    if (descriptor.runtime === 'wsl2') requireReadyWsl(await probeWsl(dependencies.root))
+    if (descriptor.runtime === 'wsl2') requireReadyWsl(await probeWsl(currentRoot()))
   }
 
   async function list(
@@ -283,15 +291,32 @@ export function createManagedEnvironmentActions(
     const { descriptor, envId: describedId } = await envIdOf(target, dependencies)
     if (describedId !== envId) throw new Error('环境定义已经变化，请刷新环境列表后重试')
     await preflight(descriptor)
-    await repair({
-      root: dependencies.root,
-      scope: descriptor.scope,
-      owner: descriptor.owner,
-      kind: descriptor.kind,
-      spec: descriptor.spec,
-      lockText: descriptor.lockText,
-      platform: descriptor.platform
-    })
+    if (dependencies.repair) {
+      await dependencies.repair({
+        root: currentRoot(),
+        scope: descriptor.scope,
+        owner: descriptor.owner,
+        kind: descriptor.kind,
+        spec: descriptor.spec,
+        lockText: descriptor.lockText,
+        platform: descriptor.platform,
+        ...(descriptor.sourceDir ? { sourceDir: descriptor.sourceDir } : {})
+      })
+      return
+    }
+    const layout = ensureRuntimeLayout(currentRoot())
+    const normalizedRoot = realpathSync(layout.root)
+    const prefix = join(normalizedRoot, 'envs', envId)
+    const lock = await acquireEnvironmentLock({ root: normalizedRoot, envId })
+    try {
+      if (hasLiveEnvironmentLeases(normalizedRoot, envId)) {
+        throw new Error(`environment ${envId} is in use by active consumer leases`)
+      }
+      await removeManagedEnvironmentPrefix(normalizedRoot, envId, prefix, descriptor.platform)
+    } finally {
+      lock.release()
+    }
+    await buildEnvironment(normalizedRoot, descriptor)
   }
 
   async function check(envIdValue: unknown): Promise<ManagedEnvironmentCheckResult> {
@@ -303,7 +328,7 @@ export function createManagedEnvironmentActions(
     ) {
       return { envId, ok: false, problems: ['该环境正在构建，请稍后再检查'] }
     }
-    const indexEntry = readEnvironmentIndex(dependencies.root).environments[envId]
+    const indexEntry = readEnvironmentIndex(currentRoot()).environments[envId]
     if (!indexEntry) {
       return { envId, ok: false, problems: ['找不到已安装的环境索引记录'] }
     }
@@ -320,7 +345,7 @@ export function createManagedEnvironmentActions(
       }
     }
     const { descriptor } = await envIdOf(target, dependencies)
-    return (dependencies.check ?? checkEnvironment)(dependencies.root, envId, descriptor.lockText)
+    return (dependencies.check ?? checkEnvironment)(currentRoot(), envId, descriptor.lockText)
   }
 
   async function remove(
@@ -336,17 +361,17 @@ export function createManagedEnvironmentActions(
     ) {
       throw new Error('该环境正在构建，暂时不能删除')
     }
-    const entry = readEnvironmentIndex(dependencies.root).environments[envId]
+    const entry = readEnvironmentIndex(currentRoot()).environments[envId]
     if (!entry) throw new Error('找不到要删除的环境')
     if (!force && entry.referrers.length > 0) throw new Error('该环境仍被引用，不能删除')
     if (!REMOVABLE_STATES.has(entry.status)) throw new Error(`环境状态为 ${entry.status}，不能删除`)
-    const expectedPrefix = resolve(dependencies.root, 'envs', envId)
+    const expectedPrefix = resolve(currentRoot(), 'envs', envId)
     if (resolve(entry.prefix) !== expectedPrefix) throw new Error('环境前缀路径异常，拒绝删除')
 
-    const lock = tryAcquireEnvironmentLock(dependencies.root, envId)
+    const lock = tryAcquireEnvironmentLock(currentRoot(), envId)
     if (!lock) throw new Error('该环境正在被其他任务使用，暂时不能删除')
     try {
-      const current = readEnvironmentIndex(dependencies.root).environments[envId]
+      const current = readEnvironmentIndex(currentRoot()).environments[envId]
       if (
         !current ||
         (!force && current.referrers.length > 0) ||
@@ -354,15 +379,15 @@ export function createManagedEnvironmentActions(
       ) {
         throw new Error('环境状态已经变化，请刷新后重试')
       }
-      if (hasLiveEnvironmentLeases(dependencies.root, envId)) {
+      if (hasLiveEnvironmentLeases(currentRoot(), envId)) {
         throw new Error('该环境仍被运行中的会话使用，暂时不能删除')
       }
-      const prefix = ownedEnvironmentPrefix(dependencies.root, envId, current.prefix)
+      const prefix = ownedEnvironmentPrefix(currentRoot(), envId, current.prefix)
       const bytesFreed = await sizeOf(runtimePrefix(envId, current.platform, prefix))
-      ownedRuntimeDirectory(dependencies.root, 'cache', envId)
-      await removeManagedEnvironmentPrefix(dependencies.root, envId, prefix, current.platform)
-      removeEnvironmentCache(dependencies.root, envId)
-      deleteEnvironmentEntry(dependencies.root, envId)
+      ownedRuntimeDirectory(currentRoot(), 'cache', envId)
+      await removeManagedEnvironmentPrefix(currentRoot(), envId, prefix, current.platform)
+      removeEnvironmentCache(currentRoot(), envId)
+      deleteEnvironmentEntry(currentRoot(), envId)
       descriptors.delete(envId)
       return { removed: true, bytesFreed }
     } finally {
@@ -372,7 +397,7 @@ export function createManagedEnvironmentActions(
 
   function runtimePrefix(envId: string, platform: PhiPlatform, hostPrefix: string): string {
     const wsl = usesWslEnvironment(process.platform, platform)
-      ? readWslRuntime(dependencies.root)
+      ? readWslRuntime(currentRoot())
       : undefined
     return wsl ? wslEnvironmentPrefix(wsl, envId) : hostPrefix
   }
@@ -389,23 +414,23 @@ export function createManagedEnvironmentActions(
         .filter((entry) => entry.source === 'orphaned')
         .map((entry) => entry.envId)
     )
-    let index = readEnvironmentIndex(dependencies.root)
+    let index = readEnvironmentIndex(currentRoot())
     for (const envId of orphanedIds) {
       if (buildingIds.has(envId)) continue
       const entry = index.environments[envId]
       for (const referrer of entry?.referrers ?? []) {
-        if (LEGACY_VERSIONED_PLUGIN_REFERRER.test(referrer)) {
-          removeReferrer(dependencies.root, envId, referrer)
+        if (ORPHANED_STALE_REFERRER.test(referrer)) {
+          removeReferrer(currentRoot(), envId, referrer)
         }
       }
     }
-    index = readEnvironmentIndex(dependencies.root)
+    index = readEnvironmentIndex(currentRoot())
     for (const [envId, entry] of Object.entries(index.environments)) {
       if (!buildingIds.has(envId) && entry.referrers.includes(CLEAN_BUILD_GUARD_REFERRER)) {
-        removeReferrer(dependencies.root, envId, CLEAN_BUILD_GUARD_REFERRER)
+        removeReferrer(currentRoot(), envId, CLEAN_BUILD_GUARD_REFERRER)
       }
     }
-    index = readEnvironmentIndex(dependencies.root)
+    index = readEnvironmentIndex(currentRoot())
     const sizes = new Map<string, number>()
     await Promise.all(
       Object.entries(index.environments).map(async ([envId, entry]) => {
@@ -420,26 +445,26 @@ export function createManagedEnvironmentActions(
     )
     const indexed = new Set(Object.keys(index.environments))
     await Promise.all(
-      listDirectoryNames(join(dependencies.root, 'envs')).map(async (envId) => {
+      listDirectoryNames(join(currentRoot(), 'envs')).map(async (envId) => {
         if (!indexed.has(envId))
-          sizes.set(envId, await sizeOf(join(dependencies.root, 'envs', envId)))
+          sizes.set(envId, await sizeOf(join(currentRoot(), 'envs', envId)))
       })
     )
     const guarded: string[] = []
     for (const envId of buildingIds) {
-      const entry = readEnvironmentIndex(dependencies.root).environments[envId]
+      const entry = readEnvironmentIndex(currentRoot()).environments[envId]
       if (!entry || entry.referrers.includes(CLEAN_BUILD_GUARD_REFERRER)) continue
-      addReferrer(dependencies.root, envId, CLEAN_BUILD_GUARD_REFERRER)
+      addReferrer(currentRoot(), envId, CLEAN_BUILD_GUARD_REFERRER)
       guarded.push(envId)
     }
     let result: ReturnType<typeof collectGarbage>
     try {
       // The environment panel's explicit cleanup keeps its historical behavior of
-      // removing unreferenced shared environments too.
-      result = collect(dependencies.root, { includeShared: true })
+      // removing unreferenced shared environments too, plus absent orphaned index entries.
+      result = collect(currentRoot(), { includeShared: true, includeAbsentIds: orphanedIds })
     } finally {
       for (const envId of guarded) {
-        removeReferrer(dependencies.root, envId, CLEAN_BUILD_GUARD_REFERRER)
+        removeReferrer(currentRoot(), envId, CLEAN_BUILD_GUARD_REFERRER)
       }
     }
     const skipped = [...result.skipped]
@@ -457,9 +482,9 @@ export function createManagedEnvironmentActions(
   }
 
   async function trimCache(): Promise<ManagedEnvironmentTrimCacheResult> {
-    const packagesCacheDir = ownedRuntimeDirectory(dependencies.root, 'cache', 'packages')
+    const packagesCacheDir = ownedRuntimeDirectory(currentRoot(), 'cache', 'packages')
     const before = await sizeOf(packagesCacheDir)
-    await (dependencies.trimCache ?? trimPackageCache)(dependencies.root)
+    await (dependencies.trimCache ?? trimPackageCache)(currentRoot())
     const after = await sizeOf(packagesCacheDir)
     return { bytesFreed: Math.max(0, before - after) }
   }

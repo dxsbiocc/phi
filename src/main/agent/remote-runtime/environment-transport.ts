@@ -51,6 +51,34 @@ export async function probeEnvironmentMarker(
   return reply.status === 'ready' && reply.marker ? decode(reply.marker) : undefined
 }
 
+export async function probeEnvironmentMarkerInRoots(
+  workspace: RemoteRuntimeWorkspace,
+  sharedRoots: readonly string[],
+  envId: string,
+  signal: AbortSignal
+): Promise<{ marker: string; root: string; shared: boolean } | undefined> {
+  const primary = await probeEnvironmentMarker(workspace, envId, signal)
+  if (primary) return { marker: primary, root: workspace.runtimeRoot, shared: false }
+  for (const sharedRoot of sharedRoots) {
+    const trimmed = sharedRoot.trim().replace(/\/+$/, '')
+    if (!trimmed || trimmed === workspace.runtimeRoot) continue
+    const result = await workspace.execWithInput(
+      markerProbeScriptForRoot(trimmed, envId),
+      {
+        signal,
+        timeoutMs: PROBE_TIMEOUT_MS,
+        maxOutputBytes: MAX_METADATA_BYTES * 2
+      }
+    )
+    signal.throwIfAborted()
+    const reply = probeReply(result.stdout, result.code)
+    if (reply.status === 'ready' && reply.marker) {
+      return { marker: decode(reply.marker), root: trimmed, shared: true }
+    }
+  }
+  return undefined
+}
+
 export async function publishEnvironmentMarker(
   workspace: RemoteRuntimeWorkspace,
   envId: string,
@@ -121,8 +149,12 @@ function aliasProbeScript(workspace: RemoteRuntimeWorkspace, relativeAlias: stri
 }
 
 function markerProbeScript(workspace: RemoteRuntimeWorkspace, envId: string): string {
-  const marker = posix.join(workspace.runtimeRoot, 'envs', envId, '.phi-remote-env.json')
-  const history = posix.join(workspace.runtimeRoot, 'envs', envId, 'conda-meta', 'history')
+  return markerProbeScriptForRoot(workspace.runtimeRoot, envId)
+}
+
+function markerProbeScriptForRoot(root: string, envId: string): string {
+  const marker = posix.join(root, 'envs', envId, '.phi-remote-env.json')
+  const history = posix.join(root, 'envs', envId, 'conda-meta', 'history')
   const lines = [
     'set -u',
     `phi_marker=${shellQuote(marker)}`,

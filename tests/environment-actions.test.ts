@@ -370,3 +370,64 @@ test('check verifies an installed environment against its descriptor lock and tr
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('clean and remove handle absent orphaned environments and unversioned stale plugin referrers', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'phi-environment-clean-absent-orphaned-'))
+  const cleanId = 'plugin-bulk-rna-seq-bulk-rna-seq-3b3c6e39c1a2'
+  const removeId = 'plugin-single-cell-single-cell-598a3f9d9fa6'
+  try {
+    updateEnvironmentEntry(root, cleanId, {
+      name: 'bulk-rna-seq',
+      kind: 'base',
+      platform: 'darwin-arm64',
+      prefix: join(root, 'envs', cleanId),
+      status: 'absent',
+      referrers: ['plugin:bulk-rna-seq'],
+      lockSha256: 'a'.repeat(64)
+    })
+    updateEnvironmentEntry(root, removeId, {
+      name: 'single-cell',
+      kind: 'base',
+      platform: 'darwin-arm64',
+      prefix: join(root, 'envs', removeId),
+      status: 'absent',
+      referrers: [],
+      lockSha256: 'b'.repeat(64)
+    })
+
+    const manager = createManagedEnvironmentActions({
+      root,
+      builds: fakeBuilds(),
+      catalog: async () => [
+        {
+          ref: `orphaned:${cleanId}`,
+          envId: cleanId,
+          state: 'absent',
+          source: 'orphaned',
+          referrers: ['plugin:bulk-rna-seq'],
+          consumers: []
+        },
+        {
+          ref: `orphaned:${removeId}`,
+          envId: removeId,
+          state: 'absent',
+          source: 'orphaned',
+          referrers: [],
+          consumers: []
+        }
+      ]
+    })
+
+    // Manual remove works on absent orphaned entries.
+    const removed = await manager.remove(removeId)
+    assert.equal(removed.removed, true)
+    assert.equal(readEnvironmentIndex(root).environments[removeId], undefined)
+
+    // Clean strips unversioned plugin:<id> stale referrer and removes the absent orphaned entry.
+    const cleaned = await manager.clean()
+    assert.deepEqual(cleaned.removed, [cleanId])
+    assert.equal(readEnvironmentIndex(root).environments[cleanId], undefined)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})

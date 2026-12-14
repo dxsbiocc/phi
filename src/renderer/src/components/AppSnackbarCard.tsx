@@ -1,5 +1,5 @@
 import { forwardRef, type CSSProperties, type ForwardedRef } from 'react'
-import { Box, Button, IconButton, Typography } from '@mui/material'
+import { alpha, Box, Button, IconButton, Typography } from '@mui/material'
 import { appCopy } from '../lib/appCopy'
 import { useUiLanguage } from '../lib/i18n'
 import { FiAlertTriangle, FiCheckCircle, FiInfo, FiX, FiXCircle } from 'react-icons/fi'
@@ -77,22 +77,28 @@ export function AppSnackbarCardContent(
       style={style}
       className="PhiSnackbar-card"
       role={notice.severity === 'error' || notice.severity === 'warning' ? 'alert' : 'status'}
-      sx={{
-        position: 'relative',
-        display: 'flex',
-        alignItems: 'center',
-        gap: '10px',
-        boxSizing: 'border-box',
-        width: 600,
-        maxWidth: 'calc(100% - 32px)',
-        minHeight: 44,
-        py: '4px',
-        pl: '24px',
-        pr: '6px',
-        overflow: 'hidden',
-        borderRadius: '8px',
-        bgcolor: backgroundColor,
-        boxShadow: '0 8px 24px rgba(149, 157, 165, 0.2)'
+      sx={(theme) => {
+        const isDark = theme.palette.mode === 'dark'
+        return {
+          position: 'relative',
+          display: 'flex',
+          alignItems: 'center',
+          gap: '10px',
+          boxSizing: 'border-box',
+          width: 520,
+          maxWidth: 'calc(100vw - 32px)',
+          minHeight: 44,
+          py: '6px',
+          pl: '22px',
+          pr: '8px',
+          overflow: 'hidden',
+          borderRadius: '10px',
+          border: isDark ? `1px solid ${alpha(color, 0.35)}` : '1px solid transparent',
+          bgcolor: isDark ? theme.palette.background.paper : backgroundColor,
+          boxShadow: isDark
+            ? '0 10px 28px rgba(0, 0, 0, 0.48)'
+            : '0 8px 24px rgba(149, 157, 165, 0.2)'
+        }
       }}
     >
       <Box
@@ -100,43 +106,48 @@ export function AppSnackbarCardContent(
         viewBox="0 0 18 40"
         preserveAspectRatio="none"
         aria-hidden="true"
-        sx={{
+        sx={(theme) => ({
           position: 'absolute',
           inset: '0 auto 0 0',
           width: 18,
           height: '100%',
-          fill: softColor
-        }}
+          fill: theme.palette.mode === 'dark' ? alpha(color, 0.22) : softColor
+        })}
       >
         <path d="M0 0H10Q18 5 10 10Q2 15 10 20Q18 25 10 30Q2 35 10 40H0Z" />
       </Box>
       <Box
         role="img"
         aria-label={label}
-        sx={{
+        sx={(theme) => ({
           display: 'grid',
           flex: '0 0 24px',
           placeItems: 'center',
           width: 24,
           height: 24,
           borderRadius: '50%',
-          bgcolor: softColor,
-          color,
+          bgcolor: theme.palette.mode === 'dark' ? alpha(color, 0.2) : softColor,
+          color: theme.palette.mode === 'dark' ? theme.palette[notice.severity].main : color,
           fontSize: 14
-        }}
+        })}
       >
         <Icon />
       </Box>
       <Typography
-        sx={{
+        title={notice.message}
+        sx={(theme) => ({
           flex: 1,
           minWidth: 0,
-          py: '6px',
-          color: '#555555',
-          fontSize: 14,
-          lineHeight: 1.4,
+          py: '4px',
+          color: theme.palette.mode === 'dark' ? theme.palette.text.primary : '#3F3F46',
+          fontSize: 13.5,
+          lineHeight: 1.45,
+          display: '-webkit-box',
+          WebkitLineClamp: 2,
+          WebkitBoxOrient: 'vertical',
+          overflow: 'hidden',
           overflowWrap: 'anywhere'
-        }}
+        })}
       >
         {notice.message}
       </Typography>
@@ -157,7 +168,14 @@ export function AppSnackbarCardContent(
         aria-label={appCopy.closeNotice}
         onClick={onClose}
         size="small"
-        sx={{ flexShrink: 0, p: '4px', color: '#555555', '&:hover': { bgcolor: '#F2F2F2' } }}
+        sx={(theme) => ({
+          flexShrink: 0,
+          p: '4px',
+          color: theme.palette.mode === 'dark' ? theme.palette.text.secondary : '#555555',
+          '&:hover': {
+            bgcolor: theme.palette.mode === 'dark' ? theme.palette.action.hover : '#F2F2F2'
+          }
+        })}
       >
         <FiX size={16} />
       </IconButton>

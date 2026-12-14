@@ -46,7 +46,7 @@
       "minLength": 1
     },
     "runtimeEngine": {
-      "enum": ["micromamba", "native"]
+      "enum": ["micromamba", "native", "uv", "phi-r"]
     },
     "installation": {
       "type": "object",
@@ -261,7 +261,18 @@
         }
       },
       "else": {
-        "required": ["micromambaVersion"]
+        "if": {
+          "properties": {
+            "runtimeEngine": {
+              "enum": ["uv", "phi-r"]
+            }
+          },
+          "required": ["runtimeEngine"]
+        },
+        "then": {},
+        "else": {
+          "required": ["micromambaVersion"]
+        }
       }
     }
   ]

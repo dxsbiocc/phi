@@ -201,8 +201,10 @@ export function copyPluginPackage(
   for (const file of manifest.components.agents ?? []) paths.add(file)
   for (const directory of manifest.components.skills ?? []) paths.add(directory)
   for (const declaration of Object.values(manifest.environments ?? {})) {
-    paths.add(environmentDirectory(declaration.spec))
+    const declaredPath = declaration.spec ?? declaration.r ?? declaration.pyproject
+    if (declaredPath) paths.add(environmentDirectory(declaredPath))
   }
+  if (existsSync(join(sourceRoot, 'lib'))) paths.add('lib')
   if (existsSync(join(sourceRoot, 'assets'))) paths.add('assets')
 
   try {

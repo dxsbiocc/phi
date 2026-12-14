@@ -8,7 +8,14 @@
  * the hot path, deterministic ranking, strict prompt-injection sanitization.
  */
 
-export type CapabilityKind = 'wrapper' | 'skill' | 'mcp' | 'specialist' | 'script' | 'inspect'
+export type CapabilityKind =
+  | 'wrapper'
+  | 'skill'
+  | 'mcp'
+  | 'plugin'
+  | 'specialist'
+  | 'script'
+  | 'inspect'
 
 export type CapabilitySource =
   'builtin' | 'project' | 'plugin' | 'official_package' | 'local_custom'
@@ -511,7 +518,10 @@ export function resolveCapabilityAvailability(
 
 function capabilitySearchAction(entry: CatalogCapabilityEntry): CandidateNextAction {
   const searchableType =
-    entry.ref.kind === 'wrapper' || entry.ref.kind === 'skill' || entry.ref.kind === 'mcp'
+    entry.ref.kind === 'wrapper' ||
+    entry.ref.kind === 'skill' ||
+    entry.ref.kind === 'mcp' ||
+    entry.ref.kind === 'plugin'
       ? entry.ref.kind
       : undefined
   return {
@@ -571,14 +581,9 @@ function buildNextActionForRole(
   }
 
   if (availability === 'installable') {
-    action = {
-      tool: 'capability_install',
-      requiredParameters: ['candidateId', 'reason'],
-      example: {
-        candidateId: entry.ref.packageId ?? entry.ref.id,
-        reason: `Install ${entry.ref.id} required for task`
-      }
-    }
+    // capability_install requires an opaque candidateId minted by capability_search
+    // in the current session, so installable candidates must search first.
+    action = capabilitySearchAction(entry)
     return filterActionByRegisteredTools(action, entry, ctx)
   }
 
@@ -674,7 +679,7 @@ export function discoverTaskCapabilities(options: {
   /** Canonical keys already recommended in this step/run (at-most-once guard). */
   readonly alreadyRecommendedKeys?: ReadonlySet<string>
 }): DiscoveryDeliveryRecord {
-  const { catalog, context, mode = 'shadow', maxCandidates = 3, maxCharsBudget = 2400 } = options
+  const { catalog, context, mode = 'inject', maxCandidates = 3, maxCharsBudget = 2400 } = options
   const contextKey = buildDiscoveryContextKey(context)
 
   // Deduplicate strictly by full canonical key (NEVER merge same-name different-source!)
@@ -821,7 +826,7 @@ export function discoverTaskCapabilities(options: {
         ? 'Ready to invoke; verify input contract before compute'
         : avail.availability === 'activatable'
           ? 'Installed; activate MCP server before calling'
-          : 'Not installed; requires approved installation before use'
+          : 'Not installed; call capability_search first to obtain candidateId, then capability_install with user approval'
 
     const safeCapabilityRef: CanonicalCapabilityRef = {
       kind: entry.ref.kind,

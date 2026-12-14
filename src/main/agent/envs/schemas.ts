@@ -381,7 +381,7 @@ export const envMetadataSchema = {
       pattern: '^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})$'
     },
     micromambaVersion: { type: 'string', minLength: 1 },
-    runtimeEngine: { enum: ['micromamba', 'native'] },
+    runtimeEngine: { enum: ['micromamba', 'native', 'uv', 'phi-r'] },
     installation: applicationInstallationMetadataSchema(),
     activation: {
       type: 'object',
@@ -421,7 +421,14 @@ export const envMetadataSchema = {
           }
         }
       },
-      else: { required: ['micromambaVersion'] }
+      else: {
+        if: {
+          properties: { runtimeEngine: { enum: ['uv', 'phi-r'] } },
+          required: ['runtimeEngine']
+        },
+        then: {},
+        else: { required: ['micromambaVersion'] }
+      }
     }
   ]
 }

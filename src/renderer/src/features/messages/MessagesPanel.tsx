@@ -1,5 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
-import { Box, Typography } from '@mui/material'
+import {
+  Box,
+  Button,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
+  Typography
+} from '@mui/material'
 
 import { AppUpdateDialog } from '../../components/AppUpdateDialog'
 import { PackageUpdateDialog } from '../../components/PackageUpdateDialog'
@@ -24,15 +32,22 @@ export function MessagesPanel(): React.JSX.Element {
   const {
     packageUpdates,
     appUpdate,
+    systemNotices,
     loaded,
     readIds,
     markRead,
+    removeSystemNotice,
     refreshPackageUpdates,
     refreshAppUpdate
   } = useMessages()
   const { downloadState } = useAppUpdateDownload()
   const [selectedUpdate, setSelectedUpdate] = useState<PackageUpdateView | null>(null)
   const [selectedAppUpdate, setSelectedAppUpdate] = useState<AppUpdateCheck | null>(null)
+  const [selectedNoticeId, setSelectedNoticeId] = useState<string | null>(null)
+  const [copiedNotice, setCopiedNotice] = useState(false)
+  const selectedNotice = selectedNoticeId
+    ? (systemNotices.find((item) => item.id === selectedNoticeId) ?? null)
+    : null
   const [updatingKeys, setUpdatingKeys] = useState<ReadonlySet<string>>(() => new Set())
   const updatingKeysRef = useRef(new Set<string>())
 
@@ -41,7 +56,7 @@ export function MessagesPanel(): React.JSX.Element {
   }, [refreshAppUpdate])
 
   const messages = orderMessagesByReadState(
-    buildMessages({ updates: packageUpdates, appUpdate, downloadState }),
+    buildMessages({ updates: packageUpdates, appUpdate, downloadState, systemNotices }),
     readIds
   )
   const selectedUpdateBusy =
@@ -74,6 +89,11 @@ export function MessagesPanel(): React.JSX.Element {
 
   function openMessage(message: Message): void {
     markRead(message.id)
+    if (message.kind === 'system-notice' && message.systemNotice) {
+      setCopiedNotice(false)
+      setSelectedNoticeId(message.systemNotice.id)
+      return
+    }
     if (message.kind === 'package-update' && message.packageUpdate) {
       setSelectedUpdate(message.packageUpdate)
       return
@@ -108,7 +128,13 @@ export function MessagesPanel(): React.JSX.Element {
             openMessage(message)
           }
         }}
-        icon={<MessageIcon kind={message.kind} packageType={message.packageType} />}
+        icon={
+          <MessageIcon
+            kind={message.kind}
+            packageType={message.packageType}
+            noticeSeverity={message.systemNotice?.severity}
+          />
+        }
         title={message.title}
         unread={!read}
         unreadLabel={messagesCopy.unreadMessage}
@@ -176,6 +202,60 @@ export function MessagesPanel(): React.JSX.Element {
         update={selectedAppUpdate}
         onClose={() => setSelectedAppUpdate(null)}
       />
+      <Dialog
+        open={selectedNotice !== null}
+        onClose={() => setSelectedNoticeId(null)}
+        maxWidth="sm"
+        fullWidth
+      >
+        <DialogTitle>{messagesCopy.noticeDetailTitle}</DialogTitle>
+        <DialogContent dividers>
+          <Typography
+            component="pre"
+            sx={{
+              m: 0,
+              fontFamily: 'var(--font-mono)',
+              fontSize: '0.82rem',
+              lineHeight: 1.55,
+              whiteSpace: 'pre-wrap',
+              overflowWrap: 'anywhere',
+              userSelect: 'text'
+            }}
+          >
+            {selectedNotice?.message ?? ''}
+          </Typography>
+        </DialogContent>
+        <DialogActions>
+          {selectedNotice ? (
+            <Button
+              color="error"
+              onClick={() => {
+                removeSystemNotice(selectedNotice.id)
+                setSelectedNoticeId(null)
+              }}
+            >
+              {messagesCopy.removeMessage}
+            </Button>
+          ) : null}
+          <Box sx={{ flex: 1 }} />
+          <Button
+            onClick={() => {
+              if (!selectedNotice) return
+              void navigator.clipboard
+                ?.writeText(selectedNotice.message)
+                .then(() => {
+                  setCopiedNotice(true)
+                })
+                .catch(() => undefined)
+            }}
+          >
+            {copiedNotice ? messagesCopy.copied : messagesCopy.copyMessage}
+          </Button>
+          <Button variant="contained" onClick={() => setSelectedNoticeId(null)}>
+            {messagesCopy.close}
+          </Button>
+        </DialogActions>
+      </Dialog>
     </Box>
   )
 }

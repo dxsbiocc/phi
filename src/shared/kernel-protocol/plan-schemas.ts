@@ -34,7 +34,7 @@ const STATISTICAL_UNITS = ['donor', 'sample', 'library', 'cell', 'locus'] as con
 const HYPOTHESIS_ORIGINS = ['initial', 'agent_proposed', 'user_edited', 'user_custom'] as const
 const PLAN_METHOD_INTENT_MODES = ['required', 'preferred', 'forbidden'] as const
 const PLAN_ROUTE_SELECTIONS = ['required', 'preferred'] as const
-const PLAN_CAPABILITY_KINDS = ['wrapper', 'skill', 'mcp', 'inspect', 'script'] as const
+const PLAN_CAPABILITY_KINDS = ['wrapper', 'skill', 'mcp', 'plugin', 'inspect', 'script'] as const
 const PLAN_CAPABILITY_SOURCES = [
   'builtin',
   'project',
@@ -114,7 +114,7 @@ const planCapabilityRefSchema = z
   })
   .strict()
   .superRefine((cap, ctx) => {
-    if ((cap.kind === 'wrapper' || cap.kind === 'skill') && !cap.id) {
+    if ((cap.kind === 'wrapper' || cap.kind === 'skill' || cap.kind === 'plugin') && !cap.id) {
       ctx.addIssue({
         code: 'custom',
         path: ['id'],

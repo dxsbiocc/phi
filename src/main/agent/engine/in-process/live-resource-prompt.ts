@@ -151,6 +151,11 @@ function computeLiveResourceFingerprint(input: {
 
   const catalog = input.snapshot.capabilityCatalog
   hasher.feedString(catalog?.generation ?? '')
+  const installedPluginIds = [...(catalog?.installedPluginIds ?? [])].sort(stableCompare)
+  hasher.feedNumber(installedPluginIds.length)
+  for (const pluginId of installedPluginIds) {
+    hasher.feedString(pluginId)
+  }
   const wrappers = catalog?.installedWrappers ?? []
   hasher.feedNumber(wrappers.length)
   for (const wrapper of wrappers) {
@@ -306,7 +311,7 @@ export function extractLiveSkillsPromptSection(
 }
 
 export interface LiveResourceDynamicDiscoveryOptions {
-  /** Defaults to `'shadow'` (telemetry only, zero prompt mutation) per §4.2 & §5.3. */
+  /** Defaults to `'inject'`; pass `'shadow'` explicitly for telemetry-only opt-out. */
   readonly mode?: 'shadow' | 'inject'
   readonly getContext: (prompt: string) => DiscoveryContext | undefined
   readonly maxCandidates?: number
@@ -370,12 +375,13 @@ export function toCatalogEntriesFromSnapshot(
   }
 
   for (const agent of snapshot.phiAgents ?? []) {
-    if (!supportsDelegationTool(agent)) continue
+    if (agent.name === 'General' || !supportsDelegationTool(agent)) continue
     entries.push({
       ref: {
         kind: 'specialist',
         id: agent.name,
-        source: 'builtin'
+        source: agent.pluginId ? 'plugin' : 'builtin',
+        ...(agent.pluginId ? { packageId: agent.pluginId } : {})
       },
       title: agent.name,
       summary: agent.description ?? '',
@@ -424,10 +430,23 @@ export function toCatalogEntriesFromSnapshot(
     })
   }
 
+  const installedPluginIds = new Set<string>(catalog?.installedPluginIds ?? [])
+  for (const agent of snapshot.phiAgents ?? []) {
+    if (agent.pluginId) installedPluginIds.add(agent.pluginId)
+  }
+
   for (const pkg of catalog?.catalogPackages ?? []) {
-    if (pkg.type !== 'wrapper' && pkg.type !== 'skill' && pkg.type !== 'mcp') continue
+    if (
+      pkg.type !== 'wrapper' &&
+      pkg.type !== 'skill' &&
+      pkg.type !== 'mcp' &&
+      pkg.type !== 'plugin'
+    ) {
+      continue
+    }
     if (pkg.type === 'wrapper' && installedWrapperIds.has(pkg.id)) continue
     if (pkg.type === 'skill' && installedSkillIds.has(pkg.id)) continue
+    if (pkg.type === 'plugin' && installedPluginIds.has(pkg.id)) continue
     if (pkg.type === 'mcp' && connectedMcpServers.has(normMcpAlias(pkg.id))) continue
     entries.push({
       ref: {
@@ -535,7 +554,7 @@ export function createLiveResourcePromptExtension(options: {
             lastDiscoveryContextKey = nextContextKey
           }
           const discStart = nowHighResMs()
-          const discoveryMode = options.dynamicDiscovery.mode ?? 'shadow'
+          const discoveryMode = options.dynamicDiscovery.mode === 'shadow' ? 'shadow' : 'inject'
           const loaderSkills = options.includeSkills
             ? (options.snapshot.skills && options.snapshot.skills.length > 0
                 ? options.snapshot.skills

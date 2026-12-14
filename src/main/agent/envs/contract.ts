@@ -86,7 +86,7 @@ export interface EnvMetadata {
   createdAt: string
   /** Omitted only for a declared native runtime with native application metadata. */
   micromambaVersion?: string
-  runtimeEngine?: 'micromamba' | 'native'
+  runtimeEngine?: 'micromamba' | 'native' | 'uv' | 'phi-r'
   installation?: ApplicationInstallationMetadata
   activation: {
     set: Record<string, string>

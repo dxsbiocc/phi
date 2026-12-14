@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { matchWrapperCapabilitiesForTerms } from '../src/main/agent/engine/in-process/capability-prerouter'
 import {
   extractBashCommandTerms,
   extractWriteScriptCommandTerms,
@@ -68,55 +67,24 @@ test('nextflow run bypass terms match installed wrappers and produce an actionab
   const terms = extractBashCommandTerms(
     'nextflow run /Users/demo/.phi/wrappers/tree/workflows/nf-core/scrnaseq/main.nf -profile docker'
   )
-  const matched = matchWrapperCapabilitiesForTerms(terms, {
-    catalogSnapshot: {
-      installedWrappers: [
-        {
-          id: 'nf-core/workflows/scrnaseq',
-          packageId: 'workflow-nf-core-scrnaseq',
-          title: 'nf-core/scrnaseq'
-        },
-        {
-          id: 'local/modules/reference-genome-fetch',
-          packageId: 'module-local-reference-genome-fetch',
-          title: 'Reference Genome Fetch'
-        }
-      ],
-      catalogPackages: []
-    }
-  })
-
-  assert.equal(matched.length, 1)
-  assert.equal(matched[0].id, 'nf-core/workflows/scrnaseq')
-  assert.equal(matched[0].installed, true)
+  assert.ok(terms.includes('nf-core/workflows/scrnaseq'))
 
   const reason = midRunWrapperBlockReason({
     source: 'bash',
-    matchedCapabilities: matched,
+    matchedCapabilities: [
+      {
+        type: 'wrapper',
+        id: 'nf-core/workflows/scrnaseq',
+        title: 'nf-core/scrnaseq',
+        installed: true,
+        action: 'Delegate to Wrapper'
+      }
+    ],
     activeTools: new Set(['bash', 'Wrapper'])
   })
   assert.ok(reason)
   assert.match(reason, /nf-core\/workflows\/scrnaseq/)
   assert.match(reason, /Wrapper/)
-
-  // Also verify multi-word hyphenated local modules match cleanly
-  const refTerms = extractBashCommandTerms(
-    'nextflow run /data/wrappers/modules/local/reference_genome_fetch/wrapper/main.nf'
-  )
-  const refMatched = matchWrapperCapabilitiesForTerms(refTerms, {
-    catalogSnapshot: {
-      installedWrappers: [
-        {
-          id: 'local/modules/reference-genome-fetch',
-          packageId: 'module-local-reference-genome-fetch',
-          title: 'Reference Genome Fetch'
-        }
-      ],
-      catalogPackages: []
-    }
-  })
-  assert.equal(refMatched.length, 1)
-  assert.equal(refMatched[0].id, 'local/modules/reference-genome-fetch')
 })
 
 test('extractWriteScriptCommandTerms catches shell-script wrapper bypasses without false-gating python or markdown files', () => {

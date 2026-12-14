@@ -1,0 +1,483 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import Box from '@mui/material/Box'
+import Button from '@mui/material/Button'
+import Chip from '@mui/material/Chip'
+import CircularProgress from '@mui/material/CircularProgress'
+import Paper from '@mui/material/Paper'
+import Stack from '@mui/material/Stack'
+import TextField from '@mui/material/TextField'
+import Typography from '@mui/material/Typography'
+
+import type {
+  EnvironmentStorageConfig,
+  EnvironmentStorageProbeResult
+} from '../../../../../shared/environmentTypes'
+import {
+  LOCAL_RESOURCE_HOST_ID,
+  type HostResourceStoreConfig
+} from '../../../../../shared/sharedReferenceTypes'
+import { errorMessage } from '../../../../../shared/errorCodes'
+import type { SnackbarSeverity } from '../../../components/AppSnackbarCard'
+import { useUiLanguage } from '../../../lib/i18n'
+
+export interface EnvironmentStorageSectionProps {
+  onStorageChanged?: () => void
+  onNotify?: (severity: SnackbarSeverity, message: string) => void
+}
+
+function hasStorageApi(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.api?.getEnvironmentStorageConfig === 'function' &&
+    typeof window.api?.saveEnvironmentStorageConfig === 'function'
+  )
+}
+
+function hasLocalReferenceApi(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.api?.sharedResourcesListHosts === 'function' &&
+    typeof window.api?.sharedResourcesSaveConfig === 'function'
+  )
+}
+
+function defaultReferenceRootFromRuntime(defaultRuntimeRoot?: string): string {
+  if (!defaultRuntimeRoot) return '~/.phi/resources'
+  if (/[/\\]runtime$/i.test(defaultRuntimeRoot)) {
+    return defaultRuntimeRoot.replace(/runtime$/i, 'resources')
+  }
+  return '~/.phi/resources'
+}
+
+export function EnvironmentStorageSection({
+  onStorageChanged,
+  onNotify
+}: EnvironmentStorageSectionProps): React.JSX.Element | null {
+  const language = useUiLanguage()
+  const isZh = language === 'zh-CN'
+
+  const [config, setConfig] = useState<EnvironmentStorageConfig | null>(null)
+  const [runtimeRootDraft, setRuntimeRootDraft] = useState('')
+  const [sharedRootsDraft, setSharedRootsDraft] = useState<string[]>([])
+  const [newSharedRoot, setNewSharedRoot] = useState('')
+  const [localRefConfig, setLocalRefConfig] = useState<HostResourceStoreConfig | null>(null)
+  const [localRefLoaded, setLocalRefLoaded] = useState(false)
+  const [referenceRootDraft, setReferenceRootDraft] = useState('')
+  const [probeResult, setProbeResult] = useState<EnvironmentStorageProbeResult | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [probing, setProbing] = useState(false)
+  const onNotifyRef = useRef(onNotify)
+  useEffect(() => {
+    onNotifyRef.current = onNotify
+  }, [onNotify])
+
+  const loadConfig = useCallback(async () => {
+    if (!hasStorageApi()) {
+      setLoading(false)
+      return
+    }
+    setLoading(true)
+    try {
+      const [storageResult, hostsResult] = await Promise.allSettled([
+        window.api.getEnvironmentStorageConfig(),
+        hasLocalReferenceApi() ? window.api.sharedResourcesListHosts() : Promise.resolve([])
+      ])
+      if (storageResult.status === 'fulfilled') {
+        const loaded = storageResult.value
+        setConfig(loaded)
+        setRuntimeRootDraft(loaded.configuredRuntimeRoot ?? '')
+        setSharedRootsDraft(loaded.sharedEnvRoots)
+      } else {
+        onNotifyRef.current?.('error', errorMessage(storageResult.reason))
+      }
+      if (hostsResult.status === 'fulfilled') {
+        const localHost = hostsResult.value.find(
+          (item) => item.hostProfileId === LOCAL_RESOURCE_HOST_ID
+        )
+        const refConfig = localHost?.config ?? null
+        setLocalRefConfig(refConfig)
+        setLocalRefLoaded(true)
+        setReferenceRootDraft(refConfig?.writableRoot ?? '')
+      } else {
+        setLocalRefLoaded(false)
+        onNotifyRef.current?.('error', errorMessage(hostsResult.reason))
+      }
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    queueMicrotask(() => {
+      void loadConfig()
+    })
+  }, [loadConfig])
+
+  if (!hasStorageApi()) return null
+
+  const defaultReferenceRoot = defaultReferenceRootFromRuntime(config?.defaultRuntimeRoot)
+  const savedReferenceRoot = localRefConfig?.writableRoot ?? ''
+  const envStorageDirty =
+    config !== null &&
+    (runtimeRootDraft.trim() !== (config.configuredRuntimeRoot ?? '') ||
+      JSON.stringify(sharedRootsDraft) !== JSON.stringify(config.sharedEnvRoots))
+  const referenceRootDirty =
+    hasLocalReferenceApi() && localRefLoaded && referenceRootDraft.trim() !== savedReferenceRoot
+  const dirty = envStorageDirty || referenceRootDirty
+
+  async function pickPrimaryRoot(): Promise<void> {
+    if (typeof window.api?.pickEnvironmentStorageDirectory !== 'function') return
+    const selected = await window.api.pickEnvironmentStorageDirectory()
+    if (selected) setRuntimeRootDraft(selected)
+  }
+
+  async function pickSharedRoot(): Promise<void> {
+    if (typeof window.api?.pickEnvironmentStorageDirectory !== 'function') return
+    const selected = await window.api.pickEnvironmentStorageDirectory()
+    if (!selected) return
+    setSharedRootsDraft((prev) => (prev.includes(selected) ? prev : [...prev, selected]))
+  }
+
+  async function pickReferenceRoot(): Promise<void> {
+    if (typeof window.api?.pickEnvironmentStorageDirectory !== 'function') return
+    const selected = await window.api.pickEnvironmentStorageDirectory()
+    if (selected) setReferenceRootDraft(selected)
+  }
+
+  function addTypedSharedRoot(): void {
+    const trimmed = newSharedRoot.trim()
+    if (!trimmed) return
+    setSharedRootsDraft((prev) => (prev.includes(trimmed) ? prev : [...prev, trimmed]))
+    setNewSharedRoot('')
+  }
+
+  function removeSharedRoot(target: string): void {
+    setSharedRootsDraft((prev) => prev.filter((item) => item !== target))
+  }
+
+  async function save(): Promise<void> {
+    setSaving(true)
+    let envStorageSaved = false
+    try {
+      if (envStorageDirty) {
+        const saved = await window.api.saveEnvironmentStorageConfig({
+          runtimeRoot: runtimeRootDraft.trim() ? runtimeRootDraft.trim() : null,
+          sharedEnvRoots: sharedRootsDraft
+        })
+        setConfig(saved)
+        setRuntimeRootDraft(saved.configuredRuntimeRoot ?? '')
+        setSharedRootsDraft(saved.sharedEnvRoots)
+        envStorageSaved = true
+      }
+      if (referenceRootDirty && hasLocalReferenceApi() && localRefLoaded) {
+        const nextRoot = referenceRootDraft.trim() || defaultReferenceRoot
+        const savedRef = await window.api.sharedResourcesSaveConfig(LOCAL_RESOURCE_HOST_ID, {
+          sharingMode: localRefConfig?.sharingMode === 'group' ? 'group' : 'user',
+          writableRoot: nextRoot,
+          readOnlyRoots: localRefConfig?.readOnlyRoots ?? []
+        })
+        setLocalRefConfig(savedRef)
+        setReferenceRootDraft(savedRef.writableRoot ?? '')
+      }
+      onNotify?.('success', isZh ? '路径配置已保存并生效。' : 'Storage paths saved.')
+    } catch (err) {
+      onNotify?.('error', errorMessage(err))
+    } finally {
+      setSaving(false)
+      if (envStorageSaved) onStorageChanged?.()
+    }
+  }
+
+  async function resetRuntimeRoot(): Promise<void> {
+    setSaving(true)
+    try {
+      const saved = await window.api.saveEnvironmentStorageConfig({
+        runtimeRoot: null
+      })
+      setConfig(saved)
+      setRuntimeRootDraft('')
+      onNotify?.(
+        'success',
+        isZh ? '已恢复为默认环境安装路径。' : 'Restored default environment runtime root.'
+      )
+      onStorageChanged?.()
+    } catch (err) {
+      onNotify?.('error', errorMessage(err))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function resetReferenceRoot(): Promise<void> {
+    if (!hasLocalReferenceApi() || !localRefLoaded) return
+    setSaving(true)
+    try {
+      const savedRef = await window.api.sharedResourcesSaveConfig(LOCAL_RESOURCE_HOST_ID, {
+        sharingMode: localRefConfig?.sharingMode === 'group' ? 'group' : 'user',
+        writableRoot: defaultReferenceRoot,
+        readOnlyRoots: localRefConfig?.readOnlyRoots ?? []
+      })
+      setLocalRefConfig(savedRef)
+      setReferenceRootDraft(savedRef.writableRoot ?? '')
+      onNotify?.(
+        'success',
+        isZh ? '已恢复为默认参考库路径。' : 'Restored default reference library path.'
+      )
+    } catch (err) {
+      onNotify?.('error', errorMessage(err))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function probeStorage(): Promise<void> {
+    if (typeof window.api?.probeEnvironmentStorage !== 'function') return
+    setProbing(true)
+    try {
+      const result = await window.api.probeEnvironmentStorage()
+      setProbeResult(result)
+    } catch (err) {
+      onNotify?.('error', errorMessage(err))
+    } finally {
+      setProbing(false)
+    }
+  }
+
+  return (
+    <Paper variant="outlined" sx={{ p: 2, borderRadius: 2 }}>
+      <Stack spacing={2}>
+        <Stack
+          direction={{ xs: 'column', sm: 'row' }}
+          spacing={1}
+          sx={{ justifyContent: 'space-between', alignItems: { xs: 'flex-start', sm: 'center' } }}
+        >
+          <Box>
+            <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
+              {isZh ? '环境存储路径与共享复用' : 'Environment Storage & Shared Reuse'}
+            </Typography>
+            <Typography variant="body2" color="text.secondary">
+              {isZh
+                ? '自定义环境安装根目录，或添加只读共享环境目录（按环境指纹自动复用，避免重复构建）。'
+                : 'Customize the writable runtime root or add shared read-only environment roots for automatic reuse.'}
+            </Typography>
+          </Box>
+          <Button
+            size="small"
+            variant="outlined"
+            disabled={probing || loading}
+            onClick={() => void probeStorage()}
+            startIcon={probing ? <CircularProgress size={14} color="inherit" /> : undefined}
+          >
+            {isZh ? '探测已有环境' : 'Detect Existing Envs'}
+          </Button>
+        </Stack>
+
+        <Stack spacing={1}>
+          <Typography variant="body2" sx={{ fontWeight: 500 }}>
+            {isZh ? '主环境安装路径（可写）' : 'Primary Runtime Root (Writable)'}
+          </Typography>
+          <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
+            <TextField
+              size="small"
+              fullWidth
+              value={runtimeRootDraft}
+              onChange={(e) => setRuntimeRootDraft(e.target.value)}
+              placeholder={config?.defaultRuntimeRoot ?? '~/.phi/runtime'}
+              disabled={loading || saving}
+              helperText={
+                config
+                  ? isZh
+                    ? `当前生效：${config.runtimeRoot}（留空则使用默认路径 ${config.defaultRuntimeRoot}）`
+                    : `Active: ${config.runtimeRoot} (leave blank for default ${config.defaultRuntimeRoot})`
+                  : undefined
+              }
+            />
+            <Button
+              size="small"
+              variant="outlined"
+              disabled={loading || saving}
+              onClick={() => void pickPrimaryRoot()}
+              sx={{ height: 40, flexShrink: 0 }}
+            >
+              {isZh ? '选择目录' : 'Browse'}
+            </Button>
+            {config?.configuredRuntimeRoot ? (
+              <Button
+                size="small"
+                variant="text"
+                disabled={loading || saving}
+                onClick={() => void resetRuntimeRoot()}
+                sx={{ height: 40, flexShrink: 0 }}
+              >
+                {isZh ? '恢复默认' : 'Reset'}
+              </Button>
+            ) : null}
+          </Stack>
+        </Stack>
+
+        <Stack spacing={1}>
+          <Typography variant="body2" sx={{ fontWeight: 500 }}>
+            {isZh ? '共享环境搜索目录（只读复用）' : 'Shared Read-Only Environment Roots'}
+          </Typography>
+          <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
+            <TextField
+              size="small"
+              fullWidth
+              value={newSharedRoot}
+              onChange={(e) => setNewSharedRoot(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  addTypedSharedRoot()
+                }
+              }}
+              placeholder={
+                isZh ? '/shared/phi-runtime 或课题组共享环境目录' : '/shared/phi-runtime'
+              }
+              disabled={loading || saving}
+            />
+            <Button
+              size="small"
+              variant="outlined"
+              disabled={loading || saving || !newSharedRoot.trim()}
+              onClick={addTypedSharedRoot}
+              sx={{ height: 40, flexShrink: 0 }}
+            >
+              {isZh ? '添加路径' : 'Add'}
+            </Button>
+            <Button
+              size="small"
+              variant="outlined"
+              disabled={loading || saving}
+              onClick={() => void pickSharedRoot()}
+              sx={{ height: 40, flexShrink: 0 }}
+            >
+              {isZh ? '选择目录' : 'Browse'}
+            </Button>
+          </Stack>
+
+          {sharedRootsDraft.length > 0 ? (
+            <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', pt: 0.5 }}>
+              {sharedRootsDraft.map((root) => {
+                const summary = config?.sharedRootSummaries?.find((s) => s.path === root)
+                const suffix = summary
+                  ? summary.exists && summary.readable
+                    ? isZh
+                      ? `（${summary.phiEnvCount} 个可复用）`
+                      : ` (${summary.phiEnvCount} reusable)`
+                    : isZh
+                      ? '（不可读/不存在）'
+                      : ' (unreadable)'
+                  : ''
+                return (
+                  <Chip
+                    key={root}
+                    size="small"
+                    variant="outlined"
+                    label={`${root}${suffix}`}
+                    onDelete={() => removeSharedRoot(root)}
+                  />
+                )
+              })}
+            </Stack>
+          ) : (
+            <Typography variant="caption" color="text.secondary">
+              {isZh
+                ? '暂未配置共享环境目录。配置后，Phi 在构建前会自动检查并复用其中的同指纹环境。'
+                : 'No shared environment roots configured yet.'}
+            </Typography>
+          )}
+        </Stack>
+
+        {hasLocalReferenceApi() ? (
+          <Stack spacing={1}>
+            <Typography variant="body2" sx={{ fontWeight: 500 }}>
+              {isZh ? '参考库路径（可写）' : 'Reference Library Path (Writable)'}
+            </Typography>
+            <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
+              <TextField
+                size="small"
+                fullWidth
+                value={referenceRootDraft}
+                onChange={(e) => setReferenceRootDraft(e.target.value)}
+                placeholder={defaultReferenceRoot}
+                disabled={loading || saving}
+                helperText={
+                  isZh
+                    ? `本机跨项目复用参考基因组与索引的存储目录（默认 ${defaultReferenceRoot}）`
+                    : `Local directory for reusing reference genomes and indexes across projects (default ${defaultReferenceRoot})`
+                }
+              />
+              <Button
+                size="small"
+                variant="outlined"
+                disabled={loading || saving}
+                onClick={() => void pickReferenceRoot()}
+                sx={{ height: 40, flexShrink: 0 }}
+              >
+                {isZh ? '选择目录' : 'Browse'}
+              </Button>
+              {savedReferenceRoot && savedReferenceRoot !== defaultReferenceRoot ? (
+                <Button
+                  size="small"
+                  variant="text"
+                  disabled={loading || saving}
+                  onClick={() => void resetReferenceRoot()}
+                  sx={{ height: 40, flexShrink: 0 }}
+                >
+                  {isZh ? '恢复默认' : 'Reset'}
+                </Button>
+              ) : null}
+            </Stack>
+          </Stack>
+        ) : null}
+
+        <Stack direction="row" spacing={1} sx={{ justifyContent: 'flex-end' }}>
+          <Button
+            size="small"
+            variant="contained"
+            disabled={loading || saving || !dirty}
+            onClick={() => void save()}
+            startIcon={saving ? <CircularProgress size={14} color="inherit" /> : undefined}
+          >
+            {isZh ? '保存路径配置' : 'Save Storage Settings'}
+          </Button>
+        </Stack>
+
+        {probeResult ? (
+          <Box sx={{ pt: 1, borderTop: 1, borderColor: 'divider' }}>
+            <Typography
+              variant="caption"
+              color="text.secondary"
+              sx={{ display: 'block', mb: 0.75 }}
+            >
+              {isZh
+                ? `已在本机探测到 ${probeResult.externalEnvironments.length} 个已有环境：`
+                : `Detected ${probeResult.externalEnvironments.length} existing environment(s) on this host:`}
+            </Typography>
+            {probeResult.externalEnvironments.length > 0 ? (
+              <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: 'wrap' }}>
+                {probeResult.externalEnvironments.slice(0, 12).map((env) => (
+                  <Chip
+                    key={env.path}
+                    size="small"
+                    variant="outlined"
+                    label={`${env.name} (${env.kind} · ${env.source})`}
+                    title={env.path}
+                  />
+                ))}
+              </Stack>
+            ) : (
+              <Typography variant="caption" color="text.secondary">
+                {isZh
+                  ? '未在常见 Conda/Mamba/共享路径下发现额外环境。'
+                  : 'No external environments found.'}
+              </Typography>
+            )}
+          </Box>
+        ) : null}
+      </Stack>
+    </Paper>
+  )
+}

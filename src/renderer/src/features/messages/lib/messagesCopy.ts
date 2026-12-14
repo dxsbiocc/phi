@@ -14,7 +14,17 @@ const english = {
   appUpdateAvailable: (version: string) => `Phi ${version} is available`,
   currentVersion: (version: string) => `Current version ${version}`,
   versionChange: (current: string, next: string) => `${current} → ${next}`,
-  openMessage: (title: string) => `Open ${title}`
+  openMessage: (title: string) => `Open ${title}`,
+  noticeError: 'Error',
+  noticeWarning: 'Warning',
+  noticeInfo: 'Info',
+  noticeSuccess: 'Done',
+  noticeDetailTitle: 'Notification details',
+  copyMessage: 'Copy',
+  copied: 'Copied',
+  removeMessage: 'Remove',
+  clearAllMessages: 'Clear all messages',
+  close: 'Close'
 } as const
 
 export const messagesCopy = defineCopy(english, {
@@ -30,5 +40,15 @@ export const messagesCopy = defineCopy(english, {
   appUpdateAvailable: (version) => `Phi ${version} 可用`,
   currentVersion: (version) => `当前版本 ${version}`,
   versionChange: (current, next) => `${current} → ${next}`,
-  openMessage: (title) => `打开${title}`
+  openMessage: (title) => `打开${title}`,
+  noticeError: '错误',
+  noticeWarning: '警告',
+  noticeInfo: '提示',
+  noticeSuccess: '完成',
+  noticeDetailTitle: '消息详情',
+  copyMessage: '复制',
+  copied: '已复制',
+  removeMessage: '移除',
+  clearAllMessages: '清除所有消息',
+  close: '关闭'
 })

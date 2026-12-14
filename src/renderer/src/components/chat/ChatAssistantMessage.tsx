@@ -1,5 +1,6 @@
 import { chatCopy } from '../../features/chat/lib/chatCopy'
 import { useUiLanguage } from '../../lib/i18n'
+import { splitPhiProtocolSegments, stripPhiProtocolBlocks } from '../../lib/phiProtocolTags'
 import { stripSuggestedNextActionFromText } from '../../lib/suggestedNextAction'
 import { Box, IconButton } from '@mui/material'
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -7,7 +8,9 @@ import { PhiIcons } from '../../icons'
 import { splitStructuredJsonSegments } from '../../lib/structuredJson'
 import type { ChatMessage } from '../../types'
 import MarkdownContent, { type LocalPathKind } from '../MarkdownContent'
+import { PhiProtocolBlock } from './PhiProtocolBlock'
 import StructuredJsonView from './StructuredJsonView'
+import type { ChatContentResizeHandler } from './useCollapseResizeNotifier'
 
 const CopyIcon = PhiIcons.action.copy
 const CopiedIcon = PhiIcons.state.check
@@ -35,12 +38,30 @@ const ASSISTANT_ACTIONS_HOVER_SX = {
   }
 } as const
 
+type AssistantRenderSegment =
+  | ReturnType<typeof splitStructuredJsonSegments>[number]
+  | { kind: 'protocol'; tag: string; attributes: Record<string, string>; body: string }
+
+function buildAssistantRenderSegments(content: string, settled: boolean): AssistantRenderSegment[] {
+  const protocolSegments = splitPhiProtocolSegments(content, { settled })
+  const out: AssistantRenderSegment[] = []
+  for (const segment of protocolSegments) {
+    if (segment.kind === 'protocol') {
+      out.push(segment)
+    } else {
+      out.push(...splitStructuredJsonSegments(segment.text, { settled }))
+    }
+  }
+  return out
+}
+
 export function ChatAssistantMessage({
   message,
   forkUserMessageId,
   onFork,
   onOpenLocalPath,
   onOpenWebUrl,
+  onContentResize,
   showActions = true,
   isStreaming = false,
   cwd
@@ -50,10 +71,11 @@ export function ChatAssistantMessage({
   onFork?: (messageId: string) => void
   onOpenLocalPath?: (path: string, pathKind: LocalPathKind) => void
   onOpenWebUrl?: (url: string) => void
+  onContentResize?: ChatContentResizeHandler
   showActions?: boolean
   isStreaming?: boolean
   cwd: string
-}): React.JSX.Element {
+}): React.JSX.Element | null {
   useUiLanguage()
   const [copied, setCopied] = useState(false)
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -70,7 +92,7 @@ export function ChatAssistantMessage({
     : message.content
   const settled = !isStreaming
   const segments = useMemo(
-    () => splitStructuredJsonSegments(displayContent, { settled }),
+    () => buildAssistantRenderSegments(displayContent, settled),
     [displayContent, settled]
   )
   const singleSegment = segments.length === 1 ? segments[0] : null
@@ -78,7 +100,8 @@ export function ChatAssistantMessage({
   const copyMessage = async (): Promise<void> => {
     if (typeof navigator === 'undefined' || !navigator.clipboard) return
     try {
-      await navigator.clipboard.writeText(displayContent)
+      const textToCopy = stripPhiProtocolBlocks(displayContent) || displayContent
+      await navigator.clipboard.writeText(textToCopy)
       setCopied(true)
       if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current)
       copiedTimerRef.current = setTimeout(() => setCopied(false), 1200)
@@ -86,6 +109,8 @@ export function ChatAssistantMessage({
       setCopied(false)
     }
   }
+
+  if (segments.length === 0) return null
 
   return (
     <Box
@@ -95,7 +120,14 @@ export function ChatAssistantMessage({
         ...(showActions ? ASSISTANT_ACTIONS_HOVER_SX : null)
       }}
     >
-      {segments.length === 0 ? null : singleSegment?.kind === 'json' ? (
+      {singleSegment?.kind === 'protocol' ? (
+        <PhiProtocolBlock
+          tag={singleSegment.tag}
+          body={singleSegment.body}
+          attributes={singleSegment.attributes}
+          onContentResize={onContentResize}
+        />
+      ) : singleSegment?.kind === 'json' ? (
         <StructuredJsonView value={singleSegment.value} label={singleSegment.label} />
       ) : singleSegment?.kind === 'markdown' ? (
         <MarkdownContent
@@ -109,7 +141,15 @@ export function ChatAssistantMessage({
       ) : (
         <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
           {segments.map((segment, index) =>
-            segment.kind === 'json' ? (
+            segment.kind === 'protocol' ? (
+              <PhiProtocolBlock
+                key={`protocol-${segment.tag}-${index}`}
+                tag={segment.tag}
+                body={segment.body}
+                attributes={segment.attributes}
+                onContentResize={onContentResize}
+              />
+            ) : segment.kind === 'json' ? (
               <StructuredJsonView
                 key={`json-${index}`}
                 value={segment.value}
@@ -129,7 +169,7 @@ export function ChatAssistantMessage({
           )}
         </Box>
       )}
-      {showActions && displayContent && (
+      {showActions && segments.length > 0 && (
         <Box
           data-phi-assistant-message-actions="true"
           sx={{ display: 'flex', alignItems: 'center', gap: 0.5, minHeight: 28 }}

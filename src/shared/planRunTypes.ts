@@ -189,7 +189,14 @@ export type PlanMethodIntentMode = (typeof PLAN_METHOD_INTENT_MODES)[number]
 export const PLAN_ROUTE_SELECTIONS = ['required', 'preferred'] as const
 export type PlanRouteSelection = (typeof PLAN_ROUTE_SELECTIONS)[number]
 
-export const PLAN_CAPABILITY_KINDS = ['wrapper', 'skill', 'mcp', 'inspect', 'script'] as const
+export const PLAN_CAPABILITY_KINDS = [
+  'wrapper',
+  'skill',
+  'mcp',
+  'plugin',
+  'inspect',
+  'script'
+] as const
 export type PlanCapabilityKind = (typeof PLAN_CAPABILITY_KINDS)[number]
 
 export const PLAN_CAPABILITY_SOURCES = [

@@ -2,10 +2,12 @@ import { chatCopy } from '../../features/chat/lib/chatCopy'
 import { ThinkingOrb } from '../../features/chat/components/ThinkingOrb'
 import { nestedFoldChevronRevealSx } from '../../features/chat/lib/nestedFoldChevronStyles'
 import { useUiLanguage } from '../../lib/i18n'
+import { splitPhiProtocolSegments } from '../../lib/phiProtocolTags'
 import { Box, Collapse, Tooltip, Typography } from '@mui/material'
-import { useEffect, useRef, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, type ReactNode } from 'react'
 import { usePersistedExpanded } from '../../lib/tabViewState'
 import { PhiIcons } from '../../icons'
+import { PhiProtocolBlock } from './PhiProtocolBlock'
 import {
   useCollapseResizeNotifier,
   type ChatContentResizeHandler
@@ -68,6 +70,10 @@ export function ThinkingBlock({
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const stickToBottomRef = useRef(true)
   const notifyContentResize = useCollapseResizeNotifier(onContentResize)
+  const segments = useMemo(
+    () => splitPhiProtocolSegments(content, { settled: !isRunning }),
+    [content, isRunning]
+  )
   const toggle = (): void => {
     setExpanded((value) => !value)
     notifyContentResize()
@@ -134,20 +140,36 @@ export function ThinkingBlock({
             sx={{
               maxHeight: THINKING_SCROLL_MAX_HEIGHT,
               overflowY: 'auto',
-              pr: 0.75
+              pr: 0.75,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 1
             }}
           >
-            <Typography
-              variant="body2"
-              sx={{
-                whiteSpace: 'pre-wrap',
-                overflowWrap: 'anywhere',
-                fontStyle: 'italic',
-                color: 'text.secondary'
-              }}
-            >
-              {content}
-            </Typography>
+            {segments.map((segment, index) =>
+              segment.kind === 'protocol' ? (
+                <PhiProtocolBlock
+                  key={`protocol-${segment.tag}-${index}`}
+                  tag={segment.tag}
+                  body={segment.body}
+                  attributes={segment.attributes}
+                  onContentResize={onContentResize}
+                />
+              ) : (
+                <Typography
+                  key={`text-${index}`}
+                  variant="body2"
+                  sx={{
+                    whiteSpace: 'pre-wrap',
+                    overflowWrap: 'anywhere',
+                    fontStyle: 'italic',
+                    color: 'text.secondary'
+                  }}
+                >
+                  {segment.text}
+                </Typography>
+              )
+            )}
           </Box>
         </TimelineRail>
       </Collapse>

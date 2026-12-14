@@ -32,6 +32,7 @@ import {
 import type { OpenSshHost, RemoteHostProfile } from '../../../types'
 import type { SshHostAvailabilityStatus } from '../../../../../shared/sshHostAvailability'
 import type { RemoteEnvironmentSettingInput } from '../../../../../shared/remoteEnvironmentTypes'
+import type { HostResourceStoreConfig } from '../../../../../shared/sharedReferenceTypes'
 import {
   remoteDoctorTargetKey,
   remoteHostDoctorTarget,
@@ -46,6 +47,7 @@ export type { RemoteHostDraft } from './RemoteHostDialog'
 
 interface RemoteHostDetailProps {
   row: RemoteHostRow
+  resourceConfig?: HostResourceStoreConfig
   busy: boolean
   error: string | null
   doctorState: RemoteDoctorUiState
@@ -53,7 +55,11 @@ interface RemoteHostDetailProps {
   onEdit: (host: RemoteHostProfile) => void
   onDelete: (id: string) => void
   onTest: (host: RemoteHostProfile) => void
-  onEnvironmentSave?: (host: RemoteHostProfile, input: RemoteEnvironmentSettingInput) => void
+  onEnvironmentSave?: (
+    host: RemoteHostProfile,
+    input: RemoteEnvironmentSettingInput,
+    resourceConfig?: HostResourceStoreConfig
+  ) => void
 }
 
 function hostSummary(row: RemoteHostRow): string {
@@ -193,6 +199,7 @@ function RemoteHostListRow({
 
 function RemoteHostDetail({
   row,
+  resourceConfig,
   busy,
   error,
   doctorState,
@@ -295,8 +302,9 @@ function RemoteHostDetail({
       {error && <Alert severity="error">{localizeRemoteSetupMessage(error)}</Alert>}
       {onEnvironmentSave && (
         <RemoteHostEnvironmentEditor
-          key={`${host.id}:${host.runtimeRoot ?? ''}:${JSON.stringify(host.toolPaths ?? {})}`}
+          key={`${host.id}:${host.runtimeRoot ?? ''}:${JSON.stringify(host.sharedEnvRoots ?? [])}:${JSON.stringify(resourceConfig ?? {})}:${JSON.stringify(host.toolPaths ?? {})}`}
           host={host}
+          resourceConfig={resourceConfig}
           busy={busy || checking}
           onSave={onEnvironmentSave}
         />
@@ -316,6 +324,7 @@ export function RemoteHostProfilesPanel({
   error,
   hostDoctorStates,
   savedAvailability = {},
+  resourceConfigs = {},
   onDraftChange,
   onOpenAdd,
   onOpenEdit,
@@ -338,6 +347,7 @@ export function RemoteHostProfilesPanel({
   error: string | null
   hostDoctorStates: Record<string, RemoteDoctorUiState>
   savedAvailability?: Record<string, SshHostAvailabilityStatus>
+  resourceConfigs?: Record<string, HostResourceStoreConfig>
   onDraftChange: (draft: RemoteHostDraft) => void
   onOpenAdd: () => void
   onOpenEdit: (host: RemoteHostProfile) => void
@@ -362,6 +372,7 @@ export function RemoteHostProfilesPanel({
       {selectedRow ? (
         <RemoteHostDetail
           row={selectedRow}
+          resourceConfig={resourceConfigs[selectedRow.saved.id]}
           busy={busy}
           error={error}
           doctorState={hostDoctorStates[selectedRow.saved.id] ?? { phase: 'idle' }}

@@ -52,7 +52,17 @@ export function createProjectToolBoundaryExtension(
       }
       const result = await approveOutsideProject(event, decision.outsidePath)
       if (result === null || result === undefined) return undefined
-      return { block: true, reason: decision.reason }
+      const policyDenyReason =
+        typeof result === 'object' &&
+        result !== null &&
+        'policyDenied' in result &&
+        (result as { policyDenied?: unknown }).policyDenied === true &&
+        'reason' in result &&
+        typeof (result as { reason?: unknown }).reason === 'string' &&
+        (result as { reason: string }).reason.trim().length > 0
+          ? (result as { reason: string }).reason
+          : undefined
+      return { block: true, reason: policyDenyReason ?? decision.reason }
     })
   }
 }

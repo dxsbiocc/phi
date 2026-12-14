@@ -191,6 +191,8 @@ function InstalledRowActions({
   const isMutable = MUTABLE_STATES.has(environment.state)
   const canBuild = environment.source !== 'orphaned' && environment.state === 'absent'
   const canRebuild = environment.source !== 'orphaned' && isMutable
+  const canRemove =
+    isMutable || (environment.source === 'orphaned' && environment.state !== 'building')
   return (
     <Stack
       direction="row"
@@ -228,7 +230,7 @@ function InstalledRowActions({
           {environmentUi.viewDetailsShort}
         </Button>
       ) : null}
-      {isMutable ? (
+      {canRemove ? (
         <Button
           size="small"
           color="error"

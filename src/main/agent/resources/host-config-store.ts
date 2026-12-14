@@ -8,6 +8,7 @@ import {
   rmSync,
   writeFileSync
 } from 'node:fs'
+import { homedir } from 'node:os'
 import { isAbsolute, join, posix } from 'node:path'
 
 import { isRecord } from '../../../shared/guards'
@@ -43,13 +44,26 @@ function stripTrailingSlashes(value: string): string {
   return value.replace(/[\\/]+$/, '')
 }
 
+function expandLocalHomePath(value: string): string {
+  if (value === '~') return homedir()
+  if (value.startsWith('~/') || value.startsWith('~\\')) {
+    return join(homedir(), value.slice(2))
+  }
+  return value
+}
+
 /** Validates and normalizes an absolute store path without NUL, newlines, or `..` segments. */
-export function normalizeResourceStorePath(raw: unknown, fieldName = 'path'): string {
+export function normalizeResourceStorePath(
+  raw: unknown,
+  fieldName = 'path',
+  options?: { expandHome?: boolean }
+): string {
   if (typeof raw !== 'string') throw new Error(`${fieldName} must be a non-empty absolute path`)
-  const trimmed = raw.trim()
-  if (!trimmed || /[\0\r\n]/.test(trimmed)) {
+  const rawTrimmed = raw.trim()
+  if (!rawTrimmed || /[\0\r\n]/.test(rawTrimmed)) {
     throw new Error(`${fieldName} must not be empty or contain NUL/newlines`)
   }
+  const trimmed = options?.expandHome ? expandLocalHomePath(rawTrimmed) : rawTrimmed
   const absolute = isAbsolute(trimmed) || trimmed.startsWith('/')
   if (!absolute) throw new Error(`${fieldName} must be an absolute path: ${trimmed}`)
   const segments = trimmed.split(/[\\/]+/)
@@ -66,13 +80,13 @@ function normalizeSharingMode(raw: unknown): ResourceSharingMode {
   return raw as ResourceSharingMode
 }
 
-function normalizeReadOnlyRoots(raw: unknown): string[] {
+function normalizeReadOnlyRoots(raw: unknown, options?: { expandHome?: boolean }): string[] {
   if (raw === undefined) return []
   if (!Array.isArray(raw)) throw new Error('readOnlyRoots must be an array of absolute paths')
   const seen = new Set<string>()
   const result: string[] = []
   for (const item of raw) {
-    const normalized = normalizeResourceStorePath(item, 'readOnlyRoots[]')
+    const normalized = normalizeResourceStorePath(item, 'readOnlyRoots[]', options)
     if (seen.has(normalized)) continue
     seen.add(normalized)
     result.push(normalized)
@@ -88,18 +102,21 @@ function normalizeConfirmedAt(raw: unknown): string | undefined {
   return raw.trim() || undefined
 }
 
-export function normalizeHostResourceStoreConfig(raw: unknown): HostResourceStoreConfig {
+export function normalizeHostResourceStoreConfig(
+  raw: unknown,
+  options?: { expandHome?: boolean }
+): HostResourceStoreConfig {
   if (!isRecord(raw)) throw new Error('Host resource store config must be an object')
   const sharingMode = normalizeSharingMode(raw.sharingMode)
   const hasWritable =
     raw.writableRoot !== undefined && raw.writableRoot !== null && raw.writableRoot !== ''
   const writableRoot = hasWritable
-    ? normalizeResourceStorePath(raw.writableRoot, 'writableRoot')
+    ? normalizeResourceStorePath(raw.writableRoot, 'writableRoot', options)
     : undefined
   if (sharingMode !== 'disabled' && !writableRoot) {
     throw new Error('writableRoot is required unless sharingMode is "disabled"')
   }
-  const readOnlyRoots = normalizeReadOnlyRoots(raw.readOnlyRoots)
+  const readOnlyRoots = normalizeReadOnlyRoots(raw.readOnlyRoots, options)
   const confirmedAt = normalizeConfirmedAt(raw.confirmedAt)
   return {
     ...(writableRoot ? { writableRoot } : {}),
@@ -172,7 +189,9 @@ export function saveHostResourceStoreConfig(
   if (config === null || config === undefined) {
     delete entries[id]
   } else {
-    entries[id] = normalizeHostResourceStoreConfig(config)
+    entries[id] = normalizeHostResourceStoreConfig(config, {
+      expandHome: id === LOCAL_RESOURCE_HOST_ID
+    })
   }
   writeStore(agentDir, { version: STORE_VERSION, entries })
 }

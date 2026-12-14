@@ -8,6 +8,13 @@ import {
   type ToolExecutionReceipt
 } from '../phi-extension'
 import { createPlanStepReceiptExtension } from './plan-step-receipts'
+import { requestHost } from './ipc'
+import { terminateOwnedBackgroundProcesses } from './process-cleanup'
+import { agentRunDisplayName, type AgentRunSnapshot } from '../../agents/registry'
+import { controlAgentRun } from '../../agents/run-control'
+import { isRecord, stringValue } from './common'
+import { sessions } from './state'
+import { cancelPendingToolApprovals } from './tool-support'
 
 export interface SubagentDirectRunContext {
   readonly sessionRunId: string
@@ -70,3 +77,90 @@ export function buildSubagentPlanStepReceiptExtension(
 }
 
 export type SubagentEnvironmentBinding = PhiExtensionEnvironmentBinding
+
+const inFlightRunCleanups = new Map<string, Promise<void>>()
+
+export function cleanupSpecialistRunResources(sessionId: string, runId: string): Promise<void> {
+  const key = `${sessionId}\0${runId}`
+  const existing = inFlightRunCleanups.get(key)
+  if (existing) return existing
+  const cleanup = Promise.all([
+    terminateOwnedBackgroundProcesses({ sessionId, agentRunId: runId }).catch(() => undefined),
+    Promise.resolve()
+      .then(() =>
+        requestHost(
+          'wrappers.cancelScope',
+          { agentRunId: runId },
+          { originSessionId: sessionId, agentRunId: runId }
+        )
+      )
+      .catch(() => undefined)
+  ])
+    .then(() => undefined)
+    .finally(() => {
+      if (inFlightRunCleanups.get(key) === cleanup) inFlightRunCleanups.delete(key)
+    })
+  inFlightRunCleanups.set(key, cleanup)
+  return cleanup
+}
+
+/** A delegation card steers or stops the agent run it shows (see agent/agents/run-control.ts). */
+export async function controlSessionAgentRun(
+  action: 'steer' | 'stop',
+  params: unknown
+): Promise<{ ok: true }> {
+  const record = isRecord(params) ? params : {}
+  const sessionId = stringValue(record.sessionId)
+  const runId = stringValue(record.runId).trim()
+  const result = await controlAgentRun(sessions.get(sessionId)?.agentRuns, action, record)
+  if (action === 'stop' && sessionId && runId) {
+    cancelPendingToolApprovals({ sessionId, agentRunId: runId, reason: 'Agent run stopped' })
+    await cleanupSpecialistRunResources(sessionId, runId)
+  }
+  return result
+}
+
+export async function listSessionAgentRuns(params?: unknown): Promise<unknown[]> {
+  const record = isRecord(params) ? params : {}
+  const requestedSessionId = stringValue(record.sessionId)
+  if (requestedSessionId) {
+    return sessions.get(requestedSessionId)?.agentRuns?.list() ?? []
+  }
+  return [...sessions.entries()].flatMap(([agentSessionId, entry]) =>
+    (entry.agentRuns?.list() ?? [])
+      .filter((run) => run.background)
+      .map((run) => ({
+        agentSessionId,
+        agentRunId: run.id,
+        agentName: agentRunDisplayName(run),
+        task: run.task,
+        state: run.state,
+        background: run.background,
+        origin: run.origin ?? 'tool',
+        startedAt: run.startedAt,
+        ...(run.completedAt !== undefined ? { completedAt: run.completedAt } : {}),
+        ...(run.lastStep ? { lastStep: run.lastStep } : {}),
+        ...(run.toolCalls !== undefined ? { toolCalls: run.toolCalls } : {}),
+        ...(run.toolCallId ? { toolCallId: run.toolCallId } : {})
+      }))
+  )
+}
+
+export async function waitSessionAgentRun(params: unknown): Promise<{
+  run: AgentRunSnapshot
+  timedOut: boolean
+}> {
+  const record = isRecord(params) ? params : {}
+  const sessionId = stringValue(record.sessionId)
+  const runId = stringValue(record.runId)
+  const entry = sessions.get(sessionId)
+  if (!entry?.agentRuns) throw new Error(`Unknown session: ${sessionId}`)
+  const timeoutMs =
+    typeof record.timeoutMs === 'number' && Number.isFinite(record.timeoutMs)
+      ? Math.max(0, Math.min(record.timeoutMs, 10 * 60_000))
+      : 120_000
+  const result = await entry.agentRuns.wait([runId], { timeoutMs })
+  const run = result.runs[0] ?? entry.agentRuns.get(runId)
+  if (!run) throw new Error(`Unknown run: ${runId}`)
+  return { run, timedOut: result.timedOut }
+}

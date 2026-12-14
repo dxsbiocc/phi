@@ -1,4 +1,5 @@
 export const MESSAGE_READ_STORAGE_KEY = 'phi.messages-read.v1'
+export const MESSAGE_DISMISSED_STORAGE_KEY = 'phi.messages-dismissed.v1'
 
 export type MessageReadStorage = Pick<Storage, 'getItem' | 'setItem'>
 
@@ -10,11 +11,10 @@ function browserStorage(): MessageReadStorage | null {
   }
 }
 
-/** A malformed or unavailable store is treated as empty, never as an error. */
-export function readMessageReadIds(storage?: MessageReadStorage | null): Set<string> {
+function readStoredMessageIds(key: string, storage?: MessageReadStorage | null): Set<string> {
   try {
     const target = storage === undefined ? browserStorage() : storage
-    const raw = target?.getItem(MESSAGE_READ_STORAGE_KEY)
+    const raw = target?.getItem(key)
     if (!raw) return new Set()
     const parsed: unknown = JSON.parse(raw)
     if (!Array.isArray(parsed)) return new Set()
@@ -24,17 +24,41 @@ export function readMessageReadIds(storage?: MessageReadStorage | null): Set<str
   }
 }
 
-/** Storage failures leave the in-memory read state working for this session. */
-export function writeMessageReadIds(
+function writeStoredMessageIds(
+  key: string,
   ids: Iterable<string>,
   storage?: MessageReadStorage | null
 ): void {
   try {
     const target = storage === undefined ? browserStorage() : storage
-    target?.setItem(MESSAGE_READ_STORAGE_KEY, JSON.stringify([...ids]))
+    target?.setItem(key, JSON.stringify([...ids]))
   } catch {
-    // Messages simply return as unread after a restart.
+    // Storage failures leave the in-memory state working for this session.
   }
+}
+
+/** A malformed or unavailable store is treated as empty, never as an error. */
+export function readMessageReadIds(storage?: MessageReadStorage | null): Set<string> {
+  return readStoredMessageIds(MESSAGE_READ_STORAGE_KEY, storage)
+}
+
+/** Storage failures leave the in-memory read state working for this session. */
+export function writeMessageReadIds(
+  ids: Iterable<string>,
+  storage?: MessageReadStorage | null
+): void {
+  writeStoredMessageIds(MESSAGE_READ_STORAGE_KEY, ids, storage)
+}
+
+export function readMessageDismissedIds(storage?: MessageReadStorage | null): Set<string> {
+  return readStoredMessageIds(MESSAGE_DISMISSED_STORAGE_KEY, storage)
+}
+
+export function writeMessageDismissedIds(
+  ids: Iterable<string>,
+  storage?: MessageReadStorage | null
+): void {
+  writeStoredMessageIds(MESSAGE_DISMISSED_STORAGE_KEY, ids, storage)
 }
 
 /**

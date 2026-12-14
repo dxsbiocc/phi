@@ -762,7 +762,15 @@ function pushShellPathToken(paths: string[], token: string): void {
 
 function isPathLikeToken(token: string): boolean {
   return (
-    token === '..' || token.startsWith('/') || token.startsWith('~/') || token.startsWith('../')
+    token === '..' ||
+    token === '~' ||
+    token === '$HOME' ||
+    token === '${HOME}' ||
+    token.startsWith('/') ||
+    token.startsWith('~/') ||
+    token.startsWith('$HOME/') ||
+    token.startsWith('${HOME}/') ||
+    token.startsWith('../')
   )
 }
 
@@ -886,7 +894,7 @@ export function extractShellCommandPaths(strippedCommand: string): string[] {
   const paths: string[] = []
   if (/(?:^|[\s'"=<>])\.\.(?=$|[\s'"/])/.test(strippedCommand)) paths.push('..')
   for (const match of strippedCommand.matchAll(
-    /(?:^|[\s=<>]|=["'])(?:(?:\$\{?[A-Za-z_]\w*\}?|\.)[^:\s'"<>|;&]*:)*((?:\/|~\/|\.\.\/)[^\s'"<>|;&]*)/g
+    /(?:^|[\s=<>]|=["'])(?:(?:\$\{?[A-Za-z_]\w*\}?|\.)[^:\s'"<>|;&]*:)*((?:\/|~\/|\$HOME\/|\$\{HOME\}\/|\.\.\/)[^\s'"<>|;&]*)/g
   )) {
     pushShellPathToken(paths, match[1])
   }

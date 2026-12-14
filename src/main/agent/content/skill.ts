@@ -73,10 +73,20 @@ export interface SkillFrontmatter {
   phi?: PhiSkillBlock
 }
 
+export interface NetworkHostDeclaration {
+  host: string
+  purpose: string
+  dataSent?: string
+}
+
 export interface PhiSkillBlock {
   environment?: string
   attachTo?: string[]
   toolPrefix?: string
+  /** Contract 1.2.0: external hosts contacted by skill scripts for auditability. */
+  networkHosts?: NetworkHostDeclaration[]
+  /** Contract 1.2.0: sibling YAML parameter dictionary (e.g. `./tools.yaml`). */
+  tools?: string
   scripts?: ScriptToolDeclaration[]
   /** Contract 1.1.0: still works, being replaced; the message names the replacement. */
   deprecated?: string
@@ -173,6 +183,7 @@ export function hasScripts(dir: string): boolean {
 }
 
 export function scriptToolName(prefix: string, name: string): string {
+  if (name === prefix || name.startsWith(`${prefix}_`)) return name
   return `${prefix}_${name}`
 }
 
@@ -292,9 +303,19 @@ export function validateSkill(
       }
     }
     const scriptsSet = fm.phi.scripts !== undefined
+    const toolsPath = typeof fm.phi.tools === 'string' ? fm.phi.tools : undefined
+    const toolsSet = toolsPath !== undefined
+    if (scriptsSet && toolsSet) {
+      fail('phi.tools', 'phi.tools and phi.scripts cannot both be set')
+    }
     const toolPrefix = fm.phi.toolPrefix
-    if (scriptsSet && !insidePlugin && toolPrefix === undefined) {
-      fail('phi.toolPrefix', 'toolPrefix is required when scripts is set')
+    if ((scriptsSet || toolsSet) && !insidePlugin && toolPrefix === undefined) {
+      fail(
+        'phi.toolPrefix',
+        scriptsSet
+          ? 'toolPrefix is required when scripts is set'
+          : 'toolPrefix is required when tools is set'
+      )
     }
     if (insidePlugin && toolPrefix !== undefined) {
       fail('phi.toolPrefix', 'toolPrefix is rejected inside a plugin')
@@ -320,10 +341,12 @@ export function validateSkill(
     }
 
     if (scriptsSet) validateScriptDeclarations(skillDir, fm.phi.scripts, fail)
-    phi = toPhiBlock(fm.phi)
+    const parsedTools = toolsSet ? loadToolsYaml(skillDir, toolsPath, fail) : undefined
+    phi = toPhiBlock(fm.phi, parsedTools)
   }
 
-  const scriptsDeclared = isRecord(fm.phi) && fm.phi.scripts !== undefined
+  const scriptsDeclared =
+    isRecord(fm.phi) && (fm.phi.scripts !== undefined || typeof fm.phi.tools === 'string')
   const skillHasScripts = hasScripts(skillDir) || scriptsDeclared
   const environmentDeclared = isRecord(fm.phi) && typeof fm.phi.environment === 'string'
   if (skillHasScripts && !environmentDeclared) {
@@ -618,7 +641,167 @@ function isScriptFile(
   }
 }
 
-function toPhiBlock(value: Record<string, unknown>): PhiSkillBlock {
+function loadToolsYaml(
+  skillDir: string,
+  toolsRelPath: string,
+  fail: (path: string, message: string) => void
+): ScriptToolDeclaration[] {
+  const resolved = resolveInsideSkill(skillDir, toolsRelPath)
+  if (!resolved.ok) {
+    fail('phi.tools', resolved.message)
+    return []
+  }
+  let doc: unknown
+  try {
+    doc = parseYaml(readFileSync(resolved.absolute, 'utf8'))
+  } catch (error) {
+    fail('phi.tools', `YAML parse error in ${toolsRelPath}: ${errorMessage(error)}`)
+    return []
+  }
+  if (!isRecord(doc)) {
+    fail('phi.tools', `${toolsRelPath} must be a YAML mapping`)
+    return []
+  }
+  const rawTools = doc.tools
+  if (!Array.isArray(rawTools)) {
+    fail('phi.tools', `${toolsRelPath} must contain a 'tools' list`)
+    return []
+  }
+
+  const declarations: ScriptToolDeclaration[] = []
+  const seen = new Set<string>()
+  for (const [index, entry] of rawTools.entries()) {
+    const base = `${toolsRelPath}:tools[${index}]`
+    if (!isRecord(entry)) {
+      fail(base, 'tool entry must be a mapping')
+      continue
+    }
+    const name = typeof entry.name === 'string' ? entry.name.trim() : ''
+    if (!name || !/^[a-z][a-z0-9_]{0,63}$/.test(name)) {
+      fail(`${base}.name`, `invalid tool name '${name}'`)
+      continue
+    }
+    if (seen.has(name)) {
+      fail(`${base}.name`, `duplicate tool name '${name}'`)
+      continue
+    }
+    seen.add(name)
+
+    const description =
+      typeof entry.description === 'string'
+        ? entry.description.trim()
+        : typeof entry.summary === 'string'
+          ? entry.summary.trim()
+          : ''
+    if (!description) {
+      fail(`${base}.description`, 'description is required')
+    }
+
+    const scriptPath = typeof entry.script === 'string' ? entry.script.trim() : ''
+    let run: string[] = []
+    if (Array.isArray(entry.run) && entry.run.every((item) => typeof item === 'string')) {
+      run = entry.run
+    } else if (scriptPath) {
+      const ext = extname(scriptPath).toLowerCase()
+      const runner = ext === '.r' ? 'Rscript' : ext === '.py' ? 'python' : 'bash'
+      run = [runner, scriptPath.startsWith('./') ? scriptPath : `./${scriptPath}`]
+    }
+    if (run.length === 0) {
+      fail(`${base}.run`, 'tool must declare either run or script')
+    } else {
+      run.forEach((arg, argIndex) => {
+        if (!arg.startsWith('./')) return
+        if (argIndex === 0) {
+          fail(`${base}.run[0]`, 'run[0] must be a command resolved inside the environment')
+          return
+        }
+        const check = resolveInsideSkill(skillDir, arg)
+        if (!check.ok) fail(`${base}.run[${argIndex}]`, check.message)
+      })
+    }
+
+    const args = isRecord(entry.args)
+      ? entry.args
+      : compileToolsYamlParams(entry.params, `${base}.params`, fail)
+    const approval: 'read' | 'write' = entry.approval === 'read' ? 'read' : 'write'
+    const declaration: ScriptToolDeclaration = {
+      name,
+      description: description || name,
+      run,
+      args,
+      approval
+    }
+    if (typeof entry.output === 'string' && entry.output.startsWith('./')) {
+      validateOutput(skillDir, entry.output, `${base}.output`, fail)
+      declaration.output = entry.output
+    }
+    if (typeof entry.timeoutSeconds === 'number' && entry.timeoutSeconds >= 1) {
+      declaration.timeoutSeconds = entry.timeoutSeconds
+    }
+    declarations.push(declaration)
+  }
+  return declarations
+}
+
+function compileToolsYamlParams(
+  params: unknown,
+  path: string,
+  fail: (path: string, message: string) => void
+): Record<string, unknown> {
+  const properties: Record<string, unknown> = {}
+  const required: string[] = []
+  if (params === undefined) {
+    return { type: 'object', additionalProperties: false, properties }
+  }
+  if (!isRecord(params)) {
+    fail(path, 'params must be a mapping')
+    return { type: 'object', additionalProperties: false, properties }
+  }
+  for (const [paramName, rawSpec] of Object.entries(params)) {
+    if (!ARG_NAME.test(paramName)) {
+      fail(`${path}.${paramName}`, `parameter name '${paramName}' must match ^[a-z][a-z0-9_]*$`)
+      continue
+    }
+    if (!isRecord(rawSpec)) {
+      fail(`${path}.${paramName}`, 'parameter spec must be a mapping')
+      continue
+    }
+    const prop: Record<string, unknown> = {}
+    const rawType = typeof rawSpec.type === 'string' ? rawSpec.type : 'string'
+    if (rawType === 'boolean' && rawSpec.default === true) {
+      // script-tools.ts omits `--flag` when a boolean arg is false, so a default-true
+      // boolean cannot be turned off unless passed explicitly as a string value.
+      prop.type = 'string'
+      prop.enum = ['true', 'false']
+      prop.default = 'true'
+    } else {
+      prop.type =
+        SCALAR_ARG_TYPES.has(rawType) || rawType === 'array' ? rawType : 'string'
+      if (Array.isArray(rawSpec.enum)) prop.enum = rawSpec.enum
+      if (rawSpec.default !== undefined) prop.default = rawSpec.default
+    }
+    if (typeof rawSpec.description === 'string') prop.description = rawSpec.description
+    if (typeof rawSpec.format === 'string' && PATH_FORMATS.has(rawSpec.format)) {
+      prop.format = rawSpec.format
+    }
+    if (prop.type === 'array') {
+      prop.items = isRecord(rawSpec.items) ? rawSpec.items : { type: 'string' }
+    }
+    if (rawSpec.required === true) required.push(paramName)
+    properties[paramName] = prop
+  }
+  return {
+    type: 'object',
+    additionalProperties: false,
+    properties,
+    ...(required.length > 0 ? { required } : {})
+  }
+}
+
+function toPhiBlock(
+  value: Record<string, unknown>,
+  compiledTools?: ScriptToolDeclaration[]
+): PhiSkillBlock {
   const block: PhiSkillBlock = {}
   if (typeof value.environment === 'string') block.environment = value.environment
   if (Array.isArray(value.attachTo) && value.attachTo.every((item) => typeof item === 'string')) {
@@ -626,7 +809,20 @@ function toPhiBlock(value: Record<string, unknown>): PhiSkillBlock {
   }
   if (typeof value.toolPrefix === 'string') block.toolPrefix = value.toolPrefix
   if (typeof value.deprecated === 'string') block.deprecated = value.deprecated
-  if (Array.isArray(value.scripts)) {
+  if (Array.isArray(value.networkHosts)) {
+    block.networkHosts = value.networkHosts.filter(isRecord).map((entry) => {
+      const item: NetworkHostDeclaration = {
+        host: typeof entry.host === 'string' ? entry.host : '',
+        purpose: typeof entry.purpose === 'string' ? entry.purpose : ''
+      }
+      if (typeof entry.dataSent === 'string') item.dataSent = entry.dataSent
+      return item
+    })
+  }
+  if (typeof value.tools === 'string') block.tools = value.tools
+  if (compiledTools && compiledTools.length > 0) {
+    block.scripts = compiledTools
+  } else if (Array.isArray(value.scripts)) {
     block.scripts = value.scripts.filter(isRecord).map(toScriptDeclaration)
   }
   return block

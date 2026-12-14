@@ -295,9 +295,11 @@ function descriptorOf(
   )
   const platform = resolved?.platform ?? hostPlatform
   const lockPath = environment.locks[platform]
-  if (!lockPath)
+  const fallbackModernPath =
+    environment.modernLockPath ?? environment.rPath ?? environment.pyprojectPath
+  if (!lockPath && !fallbackModernPath)
     throw new Error(`plugin environment '${environment.name}' has no ${hostPlatform} lock`)
-  const sourceDir = dirname(environment.specPath)
+  const sourceDir = environment.envDir ?? dirname(environment.specPath)
   if (environment.environment.installation)
     validateApplicationInstallationSource(environment.environment.installation, sourceDir, platform)
   return {
@@ -306,7 +308,7 @@ function descriptorOf(
     owner: plugin.manifest.id,
     kind: 'package',
     spec: environment.environment,
-    lockText: readFileSync(lockPath, 'utf8'),
+    lockText: readFileSync(lockPath ?? fallbackModernPath!, 'utf8'),
     platform,
     ...(resolved?.runtime === 'wsl2' ? { runtime: 'wsl2' as const } : {}),
     sourceDir
@@ -453,7 +455,6 @@ export async function upgradePlugin(
   const oldEnvironments = environmentsOf(oldValidation.plugin, platform)
   const oldIds = new Set([...oldEnvironments.values()].map((record) => record.envId))
   const builder = options.build
-  const gc = options.garbageCollect ?? collectGarbage
 
   const copiedDir = copyPluginPackage(fromDir, candidate.manifest, agentDir, options.sourceMetadata)
   const copiedValidation = validatePlugin(copiedDir)
@@ -498,18 +499,26 @@ export async function upgradePlugin(
 
     writePluginRegistry(registryWith(registry, candidate.manifest.id, entry), agentDir)
   } catch (error) {
+    const rollbackIds = new Set<string>()
     for (const envId of newlyReferenced) {
       removePluginReference(runtimeRoot, candidate.manifest.id, envId)
+      rollbackIds.add(envId)
     }
     removePluginVersion(candidate.manifest.id, candidate.manifest.version, agentDir)
-    gc(runtimeRoot)
+    if (options.garbageCollect) options.garbageCollect(runtimeRoot)
+    else collectGarbage(runtimeRoot, { includeAbsentIds: rollbackIds })
     throw error
   }
+  const dereferencedIds = new Set<string>()
   for (const envId of oldIds) {
-    if (!nextIds.has(envId)) removePluginReference(runtimeRoot, candidate.manifest.id, envId)
+    if (!nextIds.has(envId)) {
+      removePluginReference(runtimeRoot, candidate.manifest.id, envId)
+      dereferencedIds.add(envId)
+    }
   }
   removePluginVersion(candidate.manifest.id, current.version, agentDir)
-  gc(runtimeRoot)
+  if (options.garbageCollect) options.garbageCollect(runtimeRoot)
+  else collectGarbage(runtimeRoot, { includeAbsentIds: dereferencedIds })
   return succeeded(toLoadedPlugin(copiedValidation.plugin, entry, options), validation.warnings)
 }
 
@@ -563,8 +572,13 @@ export function uninstallPlugin(
       ? { ...entry, enabled: undefined, uninstalledBundled: true }
       : undefined
   writePluginRegistry(registryWith(registry, id, nextEntry), agentDir)
-  for (const record of records.values()) removePluginReference(runtimeRoot, id, record.envId)
+  const dereferencedIds = new Set<string>()
+  for (const record of records.values()) {
+    removePluginReference(runtimeRoot, id, record.envId)
+    dereferencedIds.add(record.envId)
+  }
   removeAllPluginVersions(id, agentDir)
-  ;(options.garbageCollect ?? collectGarbage)(runtimeRoot)
+  if (options.garbageCollect) options.garbageCollect(runtimeRoot)
+  else collectGarbage(runtimeRoot, { includeAbsentIds: dereferencedIds })
   return succeeded(plugin, validation.warnings)
 }

@@ -8,6 +8,8 @@ import {
 import type { AgentUserInteractionRequest, AgentUserInteractionResponse } from '../../../types'
 import { useUiLanguage } from '../../../lib/i18n'
 import MarkdownContent from '../../../components/MarkdownContent'
+import { PhiProtocolBlock } from '../../../components/chat/PhiProtocolBlock'
+import { splitPhiProtocolSegments } from '../../../lib/phiProtocolTags'
 import { PhiIcons } from '../../../icons'
 import { planCopy } from '../lib/planCopy'
 import { planReviewResponse } from '../lib/planReview'
@@ -61,7 +63,20 @@ function ReviewContent({ plan, cwd }: { plan: ReviewPlan; cwd: string }): React.
           previousMethodIntents={plan.replanImpact?.previousMethodIntents}
         />
       ) : (
-        <MarkdownContent text={plan.content} cwd={cwd} />
+        <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+          {splitPhiProtocolSegments(plan.content, { settled: true }).map((segment, index) =>
+            segment.kind === 'protocol' ? (
+              <PhiProtocolBlock
+                key={`protocol-${segment.tag}-${index}`}
+                tag={segment.tag}
+                body={segment.body}
+                attributes={segment.attributes}
+              />
+            ) : (
+              <MarkdownContent key={`md-${index}`} text={segment.text} cwd={cwd} />
+            )
+          )}
+        </Box>
       )}
     </Box>
   )
