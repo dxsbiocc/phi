@@ -4,6 +4,8 @@ import { LEGACY_PLAN_SPEC_VERSION } from '../../../../../shared/planRunTypes'
 import type { PlanReviewItem } from '../../../types'
 import { useUiLanguage } from '../../../lib/i18n'
 import MarkdownContent from '../../../components/MarkdownContent'
+import { PhiProtocolBlock } from '../../../components/chat/PhiProtocolBlock'
+import { splitPhiProtocolSegments } from '../../../lib/phiProtocolTags'
 import { planCopy } from '../lib/planCopy'
 import { PlanReviewSteps } from './PlanReviewSteps'
 import { PlanTimelineIcon, type PlanTimelineTone } from './PlanTimeline'
@@ -80,7 +82,20 @@ export function PlanReviewCard({
           {item.steps ? (
             <PlanReviewSteps plan={item.steps} previousMethodIntents={item.previousMethodIntents} />
           ) : (
-            <MarkdownContent text={item.content} cwd={cwd} />
+            <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+              {splitPhiProtocolSegments(item.content, { settled: true }).map((segment, index) =>
+                segment.kind === 'protocol' ? (
+                  <PhiProtocolBlock
+                    key={`protocol-${segment.tag}-${index}`}
+                    tag={segment.tag}
+                    body={segment.body}
+                    attributes={segment.attributes}
+                  />
+                ) : (
+                  <MarkdownContent key={`md-${index}`} text={segment.text} cwd={cwd} />
+                )
+              )}
+            </Box>
           )}
         </Box>
       </Box>

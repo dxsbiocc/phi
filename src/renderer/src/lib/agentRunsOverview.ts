@@ -1,4 +1,5 @@
 import { chatCopy } from '../features/chat/lib/chatCopy'
+import { stripPhiProtocolBlocks } from './phiProtocolTags'
 import type { AgentExecutionItem } from './agentExecutionTypes'
 import { agentRunControlTarget, type AgentRunControlTarget } from './agentExecutionControl'
 import type { RenderGroup } from './chatRenderGroups'
@@ -88,7 +89,7 @@ export function runningAgentRuns(
     entries.push({
       id: item.id,
       agentName: item.agentName,
-      task: item.task,
+      task: stripPhiProtocolBlocks(item.task) || item.task,
       background: item.background === true,
       ...(item.createdAt ? { startedAt: item.createdAt } : {}),
       stepCount: item.steps.length,

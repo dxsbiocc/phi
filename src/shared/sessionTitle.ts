@@ -1,12 +1,20 @@
 const INPUT_FILE_REFERENCE_LABELS = ['引用文件：', 'Referenced files:'] as const
 const INPUT_FILE_REFERENCE_BULLET_PATTERN = /^\s*-\s*`[^`]+`\s*$/
+const PHI_PROTOCOL_BLOCK_PATTERN = /<(phi_[a-z][a-z0-9_]*)(?:\s+[^<>]*)?>[\s\S]*?<\/\1\s*>/gi
+const PHI_PROTOCOL_SELF_CLOSING_PATTERN = /<phi_[a-z][a-z0-9_]*(?:\s+[^<>]*?)?\/>/gi
+const PHI_PROTOCOL_TRUNCATED_BLOCK_PATTERN =
+  /(?:^|\r?\n)\s*<phi_[a-z][a-z0-9_]*(?:\s+[^<>]*)?>\r?\n[\s\S]*$/i
 
 export function messageContentTitleText(content: string | null | undefined): string {
   if (!content) return ''
 
-  // Older sessions may persist this former user-message suffix in a truncated title.
+  // Older sessions or truncated titles may carry complete or truncated `<phi_*>` protocol blocks.
   const instructionStart = content.indexOf('<phi_next_action_instruction>')
-  const visibleContent = instructionStart >= 0 ? content.slice(0, instructionStart) : content
+  const truncatedContent = instructionStart >= 0 ? content.slice(0, instructionStart) : content
+  const visibleContent = truncatedContent
+    .replace(PHI_PROTOCOL_BLOCK_PATTERN, ' ')
+    .replace(PHI_PROTOCOL_SELF_CLOSING_PATTERN, ' ')
+    .replace(PHI_PROTOCOL_TRUNCATED_BLOCK_PATTERN, ' ')
   const bodyLines: string[] = []
   const lines = visibleContent.split(/\r?\n/)
   for (let index = 0; index < lines.length; index += 1) {
