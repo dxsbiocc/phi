@@ -390,8 +390,19 @@ function operationTarget(item: UnifiedBackgroundJob): string | undefined {
   return undefined
 }
 
+/** Kinds whose category or title already names the action, so a fixed verb prefix is redundant. */
+const OMIT_OPERATION_PREFIX_KINDS = new Set<LiveBackgroundJob['kind']>([
+  'agent',
+  'wrapper',
+  'shell'
+])
+
 /** Second line of a job card: the operation, then its target, e.g. "安装插件 · 0.7.0". */
 export function jobSubtitle(item: UnifiedBackgroundJob): string {
+  const sourceKind = item.kind === 'history' ? item.snapshot.sourceKind : item.kind
+  if (OMIT_OPERATION_PREFIX_KINDS.has(sourceKind)) {
+    return operationTarget(item) ?? ''
+  }
   return [jobOperation(item), operationTarget(item)].filter(Boolean).join(' · ')
 }
 

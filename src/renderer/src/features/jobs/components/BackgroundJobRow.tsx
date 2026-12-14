@@ -1,6 +1,6 @@
 import { jobsCopy } from '../lib/jobsCopy'
 import { useUiLanguage } from '../../../lib/i18n'
-import { alpha, Box, IconButton, LinearProgress, Stack, Tooltip, type Theme } from '@mui/material'
+import { alpha, Box, IconButton, LinearProgress, Tooltip, type Theme } from '@mui/material'
 import type { SystemStyleObject } from '@mui/system'
 
 import { PhiIcons } from '../../../icons'
@@ -37,20 +37,8 @@ export function jobRowStateSx(
     return (theme) => {
       const dark = theme.palette.mode === 'dark'
       return {
-        position: 'relative',
-        overflow: 'hidden',
         bgcolor: alpha(theme.palette.primary.main, dark ? 0.12 : 0.055),
         borderColor: alpha(theme.palette.primary.main, dark ? 0.34 : 0.24),
-        '&::before': {
-          content: '""',
-          position: 'absolute',
-          left: 0,
-          top: 0,
-          bottom: 0,
-          width: 3,
-          bgcolor: theme.palette.primary.main,
-          pointerEvents: 'none'
-        },
         '&:hover': {
           bgcolor: alpha(theme.palette.primary.main, dark ? 0.17 : 0.085),
           borderColor: alpha(theme.palette.primary.main, dark ? 0.48 : 0.36)
@@ -62,20 +50,8 @@ export function jobRowStateSx(
     return (theme) => {
       const dark = theme.palette.mode === 'dark'
       return {
-        position: 'relative',
-        overflow: 'hidden',
         bgcolor: alpha(theme.palette.error.main, dark ? 0.12 : 0.05),
         borderColor: alpha(theme.palette.error.main, dark ? 0.36 : 0.28),
-        '&::before': {
-          content: '""',
-          position: 'absolute',
-          left: 0,
-          top: 0,
-          bottom: 0,
-          width: 3,
-          bgcolor: theme.palette.error.main,
-          pointerEvents: 'none'
-        },
         '&:hover': {
           bgcolor: alpha(theme.palette.error.main, dark ? 0.17 : 0.085),
           borderColor: alpha(theme.palette.error.main, dark ? 0.5 : 0.4)
@@ -115,13 +91,13 @@ export function JobStateIcon({ state }: { state: BackgroundJobVisualState }): Re
           '@media (prefers-reduced-motion: reduce)': { animation: 'none' }
         }}
       >
-        <RunningIcon size={13} />
+        <RunningIcon size={15} />
       </Box>
     )
   }
-  if (state === 'error') return <ErrorIcon size={14} aria-hidden />
-  if (state === 'cancelled') return <CancelledIcon size={13} aria-hidden />
-  return <DoneIcon size={13} aria-hidden />
+  if (state === 'error') return <ErrorIcon size={15} aria-hidden />
+  if (state === 'cancelled') return <CancelledIcon size={15} aria-hidden />
+  return <DoneIcon size={15} aria-hidden />
 }
 
 /** One job in the list. The whole row opens its detail inside the panel. */
@@ -150,8 +126,99 @@ export function BackgroundJobRow({
   const percent = jobPercent(item)
   const canStop = canStopJob(item)
   const canRetryJob = Boolean(onRetry && item.kind !== 'history')
+  const hasHoverAction = canStop || canRetryJob
   const kind = item.kind === 'history' ? item.snapshot.sourceKind : item.kind
   const visualState = backgroundJobVisualState(item)
+  const statusColor = visualState === 'running' ? 'primary.main' : JOB_TONE_COLOR[status.tone]
+  const trailingSize = compact ? 24 : 28
+
+  const trailing = (
+    <Box
+      sx={{
+        position: 'relative',
+        width: trailingSize,
+        height: trailingSize,
+        display: 'inline-flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        flexShrink: 0
+      }}
+    >
+      <Tooltip title={status.label}>
+        <Box
+          component="span"
+          className="phi-job-status-icon"
+          role="img"
+          aria-label={status.label}
+          sx={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            color: statusColor,
+            transition: 'opacity 140ms ease',
+            '@media (prefers-reduced-motion: reduce)': { transition: 'none' }
+          }}
+        >
+          <JobStateIcon state={visualState} />
+        </Box>
+      </Tooltip>
+      {hasHoverAction ? (
+        <Box
+          className="phi-job-hover-action"
+          sx={{
+            position: 'absolute',
+            inset: 0,
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            opacity: 0,
+            pointerEvents: 'none',
+            transition: 'opacity 140ms ease',
+            '@media (prefers-reduced-motion: reduce)': { transition: 'none' }
+          }}
+        >
+          {canStop ? (
+            <Tooltip title={stopTooltip(item)}>
+              <span>
+                <IconButton
+                  size="small"
+                  aria-label={stopAriaLabel(item)}
+                  disabled={busy}
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    onStop(item)
+                  }}
+                  sx={(theme) => ({
+                    p: 0.4,
+                    color: 'text.secondary',
+                    '&:hover': {
+                      color: 'error.main',
+                      bgcolor: alpha(theme.palette.error.main, 0.1)
+                    }
+                  })}
+                >
+                  <StopIcon size={14} />
+                </IconButton>
+              </span>
+            </Tooltip>
+          ) : onRetry && item.kind !== 'history' ? (
+            <LabeledIconButton
+              label={jobsCopy.retry}
+              size="small"
+              disabled={busy}
+              onClick={(event) => {
+                event.stopPropagation()
+                onRetry(item)
+              }}
+            >
+              <PhiIcons.action.refresh size={14} aria-hidden />
+            </LabeledIconButton>
+          ) : null}
+        </Box>
+      ) : null}
+    </Box>
+  )
+
   return (
     <SidePanelCard
       role="button"
@@ -167,15 +234,36 @@ export function BackgroundJobRow({
           onOpen(item)
         }
       }}
-      icon={<BackgroundJobIcon kind={kind} icon={pluginIcon} jobKey={item.key} />}
+      icon={
+        <BackgroundJobIcon
+          kind={kind}
+          icon={pluginIcon}
+          jobKey={item.key}
+          agentName={kind === 'agent' ? title : undefined}
+          size={compact ? 22 : 28}
+        />
+      }
       title={title}
-      status={status.label}
-      statusIcon={<JobStateIcon state={visualState} />}
-      statusColor={visualState === 'running' ? 'primary.main' : JOB_TONE_COLOR[status.tone]}
       subtitle={subtitle}
       compact={compact}
-      reserveActionSpace={canStop || canRetryJob}
-      sx={jobRowStateSx(visualState)}
+      trailing={trailing}
+      sx={[
+        jobRowStateSx(visualState),
+        ...(hasHoverAction
+          ? [
+              {
+                '&:hover .phi-job-status-icon, &:focus-within .phi-job-status-icon': {
+                  opacity: 0,
+                  pointerEvents: 'none'
+                },
+                '&:hover .phi-job-hover-action, &:focus-within .phi-job-hover-action': {
+                  opacity: 1,
+                  pointerEvents: 'auto'
+                }
+              }
+            ]
+          : [])
+      ]}
       footer={
         (item.kind === 'environment' || item.kind === 'upload') && item.active ? (
           <LinearProgress
@@ -188,50 +276,6 @@ export function BackgroundJobRow({
             }
             sx={{ position: 'absolute', bottom: 0, left: 0, width: '100%', height: 2 }}
           />
-        ) : null
-      }
-      actions={
-        canStop || canRetryJob ? (
-          <Stack
-            direction="row"
-            spacing={0.25}
-            sx={{
-              position: 'absolute',
-              right: 5,
-              ...(compact ? { top: '50%', transform: 'translateY(-50%)' } : { bottom: 2 })
-            }}
-          >
-            {onRetry && item.kind !== 'history' && (
-              <LabeledIconButton
-                label={jobsCopy.retry}
-                size="small"
-                disabled={busy}
-                onClick={(event) => {
-                  event.stopPropagation()
-                  onRetry(item)
-                }}
-              >
-                <PhiIcons.action.refresh size={15} aria-hidden />
-              </LabeledIconButton>
-            )}
-            {canStop && (
-              <Tooltip title={stopTooltip(item)}>
-                <span>
-                  <IconButton
-                    size="small"
-                    aria-label={stopAriaLabel(item)}
-                    disabled={busy}
-                    onClick={(event) => {
-                      event.stopPropagation()
-                      onStop(item)
-                    }}
-                  >
-                    <StopIcon size={15} />
-                  </IconButton>
-                </span>
-              </Tooltip>
-            )}
-          </Stack>
         ) : null
       }
     />

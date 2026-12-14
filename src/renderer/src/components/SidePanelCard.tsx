@@ -18,6 +18,7 @@ export function SidePanelCard({
   statusColor = 'text.secondary',
   subtitle,
   statusPlacement = 'title',
+  trailing,
   unread,
   unreadLabel,
   compact = false,
@@ -29,7 +30,7 @@ export function SidePanelCard({
 }: Omit<BoxProps, 'children'> & {
   icon: ReactNode
   title: string
-  status: string
+  status?: string
   /** Optional leading icon rendered beside the status label. */
   statusIcon?: ReactNode
   statusColor?: string
@@ -39,6 +40,8 @@ export function SidePanelCard({
    * right, vertically centered against the whole card.
    */
   statusPlacement?: 'title' | 'center'
+  /** Vertically centered trailing slot on the right (replaces text status when provided). */
+  trailing?: ReactNode
   /**
    * Read state, drawn the way unread sessions are: a dot in a left gutter and a
    * heavier title. Leave undefined for cards without read state (jobs).
@@ -55,15 +58,23 @@ export function SidePanelCard({
   /** Absolutely positioned controls, such as stop and retry. */
   actions?: ReactNode
 }): React.JSX.Element {
-  const centeredStatus = statusPlacement === 'center'
+  const centeredStatus = statusPlacement === 'center' || trailing !== undefined
   const hasReadState = unread !== undefined
   // Same weights as session rows: unread stands out, read is ordinary text, never greyed.
-  const titleSx = hasReadState && !unread ? { fontWeight: 500 } : { fontWeight: 700 }
-  const subtitleNode = compact ? null : (
-    <Typography variant="caption" color="text.secondary" component="div" title={subtitle} noWrap>
+  const titleSx = hasReadState && !unread ? { fontWeight: 500 } : { fontWeight: 600 }
+  const hasSubtitle = !compact && subtitle.trim().length > 0
+  const subtitleNode = hasSubtitle ? (
+    <Typography
+      variant="caption"
+      color="text.secondary"
+      component="div"
+      title={subtitle}
+      noWrap
+      sx={{ fontSize: '0.72rem', lineHeight: 1.25 }}
+    >
       {subtitle}
     </Typography>
-  )
+  ) : null
   return (
     <Box
       {...boxProps}
@@ -102,7 +113,7 @@ export function SidePanelCard({
               <Typography
                 variant="body2"
                 noWrap
-                sx={[{ minWidth: 0, fontSize: '0.92rem' }, titleSx]}
+                sx={[{ minWidth: 0, fontSize: '0.84rem', lineHeight: 1.3 }, titleSx]}
                 title={title}
               >
                 {title}
@@ -111,31 +122,35 @@ export function SidePanelCard({
             </>
           ) : (
             <>
-              <Stack direction="row" spacing={0.75} sx={{ alignItems: 'baseline', minWidth: 0 }}>
+              <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', minWidth: 0 }}>
                 <Typography
                   variant="body2"
                   noWrap
-                  sx={[{ minWidth: 0, flex: 1, fontSize: '0.92rem' }, titleSx]}
+                  sx={[{ minWidth: 0, flex: 1, fontSize: '0.84rem', lineHeight: 1.3 }, titleSx]}
                   title={title}
                 >
                   {title}
                 </Typography>
-                <Stack
-                  direction="row"
-                  spacing={0.4}
-                  sx={{ alignItems: 'center', flexShrink: 0, color: statusColor }}
-                >
-                  {statusIcon}
-                  <Typography variant="caption" noWrap sx={{ color: 'inherit' }}>
-                    {status}
-                  </Typography>
-                </Stack>
+                {status ? (
+                  <Stack
+                    direction="row"
+                    spacing={0.4}
+                    sx={{ alignItems: 'center', flexShrink: 0, color: statusColor }}
+                  >
+                    {statusIcon}
+                    <Typography variant="caption" noWrap sx={{ color: 'inherit' }}>
+                      {status}
+                    </Typography>
+                  </Stack>
+                ) : null}
               </Stack>
               {subtitleNode}
             </>
           )}
         </Box>
-        {centeredStatus ? (
+        {trailing !== undefined ? (
+          trailing
+        ) : centeredStatus && status ? (
           <Typography variant="caption" noWrap sx={{ flexShrink: 0, color: statusColor }}>
             {status}
           </Typography>
@@ -151,11 +166,11 @@ function cardSx(compact: boolean): SxProps<Theme> {
   return {
     border: 1,
     borderColor: 'divider',
-    borderRadius: 2,
-    px: compact ? 1.25 : 1,
-    py: compact ? 0.75 : 1,
-    mb: compact ? 0 : 0.9,
-    height: compact ? 44 : 68,
+    borderRadius: 1.25,
+    px: 1,
+    py: compact ? 0.5 : 0.65,
+    mb: compact ? 0 : 0.6,
+    height: compact ? 38 : 48,
     boxSizing: 'border-box',
     position: 'relative',
     display: 'flex',
@@ -164,15 +179,13 @@ function cardSx(compact: boolean): SxProps<Theme> {
     minWidth: 0,
     cursor: 'pointer',
     bgcolor: 'background.paper',
-    boxShadow: '0 2px 5px rgba(18, 35, 43, 0.05), 0 8px 20px rgba(18, 35, 43, 0.04)',
-    transition: 'transform 200ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 200ms ease',
+    boxShadow: '0 1px 3px rgba(18, 35, 43, 0.04)',
+    transition: 'background-color 150ms ease, border-color 150ms ease, box-shadow 150ms ease',
     '&:hover': {
-      transform: 'translateY(-1px)',
-      boxShadow: '0 4px 10px rgba(18, 35, 43, 0.09), 0 12px 25px rgba(18, 35, 43, 0.06)'
+      boxShadow: '0 2px 6px rgba(18, 35, 43, 0.08)'
     },
     '@media (prefers-reduced-motion: reduce)': {
-      transition: 'none',
-      '&:hover': { transform: 'none' }
+      transition: 'none'
     },
     '&:focus-visible': { outline: '2px solid', outlineColor: 'primary.main', outlineOffset: 1 }
   }

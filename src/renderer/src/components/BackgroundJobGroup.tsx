@@ -37,8 +37,8 @@ export function BackgroundJobGroup({
       data-phi-background-job-group={id}
       sx={{
         minWidth: 0,
-        mb: 0.75,
-        ...(divider ? { borderTop: 1, borderColor: 'divider', pt: 0.75 } : null)
+        mb: 0.5,
+        ...(divider ? { borderTop: 1, borderColor: 'divider', pt: 0.5 } : null)
       }}
     >
       <Stack
@@ -48,7 +48,7 @@ export function BackgroundJobGroup({
           alignItems: 'center',
           width: '100%',
           minWidth: 0,
-          minHeight: 36,
+          minHeight: 30,
           boxSizing: 'border-box',
           px: 0.75,
           borderRadius: 1
@@ -66,7 +66,7 @@ export function BackgroundJobGroup({
             justifyContent: 'space-between',
             gap: 0.75,
             px: 0.5,
-            py: 0.5,
+            py: 0.35,
             borderRadius: 1,
             '&:hover': { bgcolor: 'action.hover' },
             '&.Mui-focusVisible, &:focus-visible': { outline: '2px solid', outlineColor: 'primary.main' }
@@ -86,13 +86,13 @@ export function BackgroundJobGroup({
                 {count}
               </Typography>
             )}
-            {expanded ? <CollapseIcon size={15} /> : <ExpandIcon size={15} />}
+            {expanded ? <CollapseIcon size={14} /> : <ExpandIcon size={14} />}
           </Stack>
         </ButtonBase>
         {action}
       </Stack>
       <Collapse in={expanded} id={contentId}>
-        <Box sx={{ pt: 0.5, px: 0.5 }}>{children}</Box>
+        <Box sx={{ pt: 0.35, px: 0.5 }}>{children}</Box>
       </Collapse>
     </Box>
   )

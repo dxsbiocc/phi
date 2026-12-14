@@ -229,12 +229,12 @@ export function AppUpdateJobRow({
         {
           border: 1,
           borderColor: downloadState.stage === 'downloaded' ? 'success.main' : 'divider',
-          borderRadius: 2,
+          borderRadius: 1.25,
           px: 1,
-          py: 1,
-          mb: 0.9,
+          py: 0.75,
+          mb: 0.6,
           bgcolor: 'background.paper',
-          boxShadow: '0 2px 5px rgba(18, 35, 43, 0.05), 0 8px 20px rgba(18, 35, 43, 0.04)',
+          boxShadow: '0 1px 3px rgba(18, 35, 43, 0.04)',
           minWidth: 0
         },
         ...(cardStateSx ? [cardStateSx] : [])
@@ -244,15 +244,16 @@ export function AppUpdateJobRow({
         <SidePanelIconTile
           data-phi-background-job-icon="app-update"
           backgroundColor={APP_UPDATE_ICON_BG}
+          size={28}
         >
-          <PhiIcons.state.launching size={22} />
+          <PhiIcons.state.launching size={16} />
         </SidePanelIconTile>
         <Box sx={{ minWidth: 0, flex: 1 }}>
-          <Stack direction="row" spacing={0.75} sx={{ alignItems: 'baseline', minWidth: 0 }}>
+          <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', minWidth: 0 }}>
             <Typography
               variant="body2"
               noWrap
-              sx={{ minWidth: 0, flex: 1, fontSize: '0.92rem', fontWeight: 700 }}
+              sx={{ minWidth: 0, flex: 1, fontSize: '0.84rem', lineHeight: 1.3, fontWeight: 600 }}
               title={title}
             >
               {title}
@@ -268,7 +269,7 @@ export function AppUpdateJobRow({
               component="div"
               title={downloadState.assetName}
               noWrap
-              sx={{ fontFamily: 'var(--font-mono)' }}
+              sx={{ fontFamily: 'var(--font-mono)', fontSize: '0.72rem', lineHeight: 1.25 }}
             >
               {downloadState.assetName}
             </Typography>

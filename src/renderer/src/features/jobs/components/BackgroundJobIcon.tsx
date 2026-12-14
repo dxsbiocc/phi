@@ -1,7 +1,9 @@
+import { Box } from '@mui/material'
 import { GoPackage, GoTerminal, GoUpload } from 'react-icons/go'
 
 import type { ResourceIconRef } from '../../../../../shared/resourceIconTypes'
 import { PhiIcons } from '../../../icons'
+import { AgentAvatar } from '../../../components/AgentAvatar'
 import { ResourceIcon } from '../../../components/ResourceIcon'
 import { SidePanelIconTile } from '../../../components/SidePanelIconTile'
 import type { LiveBackgroundJob } from '../lib/backgroundJobs'
@@ -21,50 +23,87 @@ const iconColors: Record<JobKind, string> = {
   uninstall: '#00A98A'
 }
 
-function JobSymbol({ kind, jobKey }: { kind: JobKind; jobKey?: string }): React.JSX.Element {
+function JobSymbol({
+  kind,
+  jobKey,
+  size
+}: {
+  kind: JobKind
+  jobKey?: string
+  size: number
+}): React.JSX.Element {
+  const iconSize = Math.max(14, Math.round(size * 0.58))
   switch (kind) {
     case 'jupyter':
     case 'notebook-ai':
-      return <PhiIcons.file.jupyter size={25} />
+      return <PhiIcons.file.jupyter size={Math.max(16, Math.round(size * 0.68))} />
     case 'agent':
-      return <PhiIcons.entity.agent size={22} />
+      return <PhiIcons.entity.agent size={iconSize} />
     case 'wrapper':
-      return <PhiIcons.entity.wrapper size={22} />
+      return <PhiIcons.entity.wrapper size={iconSize} />
     case 'shell':
-      return <GoTerminal size={22} />
+      return <GoTerminal size={iconSize} />
     case 'upload':
-      return <GoUpload size={22} />
+      return <GoUpload size={iconSize} />
     case 'connector':
-      return <PhiIcons.entity.mcp size={22} />
+      return <PhiIcons.entity.mcp size={iconSize} />
     case 'plugin':
-      return <PhiIcons.entity.plugin size={22} />
+      return <PhiIcons.entity.plugin size={iconSize} />
     case 'environment':
-      return <GoPackage size={22} />
+      return <GoPackage size={iconSize} />
     case 'uninstall':
-      if (jobKey?.startsWith('uninstall:skill:')) return <PhiIcons.entity.skill size={22} />
-      if (jobKey?.startsWith('uninstall:connector:')) return <PhiIcons.entity.mcp size={22} />
-      return <PhiIcons.entity.wrapper size={22} />
+      if (jobKey?.startsWith('uninstall:skill:')) return <PhiIcons.entity.skill size={iconSize} />
+      if (jobKey?.startsWith('uninstall:connector:')) return <PhiIcons.entity.mcp size={iconSize} />
+      return <PhiIcons.entity.wrapper size={iconSize} />
   }
 }
 
-/** A plugin job with its own icon shows that icon; every other job shows its kind's symbol. */
+/**
+ * Subagent jobs use their own AgentAvatar; plugin jobs with an icon use that icon;
+ * every other job shows its kind's symbol.
+ */
 export function BackgroundJobIcon({
   kind,
   icon,
-  jobKey
+  jobKey,
+  agentName,
+  size = 28
 }: {
   kind: JobKind
   icon?: ResourceIconRef
   jobKey?: string
+  agentName?: string
+  size?: number
 }): React.JSX.Element {
+  if (kind === 'agent') {
+    return (
+      <Box
+        data-phi-background-job-icon="agent"
+        sx={{ display: 'inline-flex', flexShrink: 0 }}
+      >
+        <AgentAvatar
+          displayName={agentName ?? ''}
+          size={size}
+          decorative
+          sx={{ borderRadius: 1 }}
+        />
+      </Box>
+    )
+  }
   if (kind === 'plugin' && icon) {
     return (
       <SidePanelIconTile
         data-phi-background-job-icon={kind}
         backgroundColor={iconColors.plugin}
+        size={size}
         sx={{ overflow: 'hidden' }}
       >
-        <ResourceIcon icon={icon} kind="plugin" size={36} fallbackSize={22} />
+        <ResourceIcon
+          icon={icon}
+          kind="plugin"
+          size={size}
+          fallbackSize={Math.max(14, Math.round(size * 0.58))}
+        />
       </SidePanelIconTile>
     )
   }
@@ -81,8 +120,9 @@ export function BackgroundJobIcon({
       data-phi-background-job-icon={kind}
       backgroundColor={backgroundColor}
       foregroundColor={kind === 'jupyter' || kind === 'notebook-ai' ? 'text.primary' : '#fff'}
+      size={size}
     >
-      <JobSymbol kind={kind} jobKey={jobKey} />
+      <JobSymbol kind={kind} jobKey={jobKey} size={size} />
     </SidePanelIconTile>
   )
 }

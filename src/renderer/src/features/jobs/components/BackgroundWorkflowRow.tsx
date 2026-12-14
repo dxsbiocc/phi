@@ -41,7 +41,7 @@ export function BackgroundWorkflowRow({
     <Box
       data-phi-background-workflow={workflow.key}
       data-phi-background-workflow-state={visualState}
-      sx={{ mb: 0.9, minWidth: 0 }}
+      sx={{ mb: 0.6, minWidth: 0 }}
     >
       <ButtonBase
         onClick={onToggle}
@@ -50,35 +50,36 @@ export function BackgroundWorkflowRow({
         sx={[
           {
             width: '100%',
-            minHeight: 68,
-            p: 1,
+            minHeight: 48,
+            px: 1,
+            py: 0.65,
             gap: 1,
             border: 1,
             borderColor: 'divider',
-            borderRadius: 2,
+            borderRadius: 1.25,
             bgcolor: 'background.paper',
             textAlign: 'left',
-            justifyContent: 'flex-start'
+            justifyContent: 'flex-start',
+            alignItems: 'center'
           },
           jobRowStateSx(visualState)
         ]}
       >
-        <BackgroundJobIcon kind="wrapper" />
+        <BackgroundJobIcon kind="wrapper" size={28} />
         <Box sx={{ flex: 1, minWidth: 0 }}>
-          <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center', minWidth: 0 }}>
-            <Typography
-              variant="body2"
-              sx={{ fontWeight: 700, flex: 1, minWidth: 0 }}
-              noWrap
-              title={workflow.title}
-            >
-              {workflow.title}
-            </Typography>
-            <Box sx={{ display: 'inline-flex', alignItems: 'center', color: stateColor }}>
-              <JobStateIcon state={visualState} />
-            </Box>
-          </Stack>
-          <Stack direction="row" spacing={0.75} sx={{ minWidth: 0, color: 'text.secondary' }}>
+          <Typography
+            variant="body2"
+            sx={{ fontWeight: 600, fontSize: '0.84rem', lineHeight: 1.3, minWidth: 0 }}
+            noWrap
+            title={workflow.title}
+          >
+            {workflow.title}
+          </Typography>
+          <Stack
+            direction="row"
+            spacing={0.75}
+            sx={{ minWidth: 0, color: 'text.secondary', '& .MuiTypography-caption': { fontSize: '0.72rem', lineHeight: 1.25 } }}
+          >
             <Typography variant="caption" noWrap>
               {workflow.expectedSteps === undefined
                 ? jobsCopy.workflowCompletedSteps(completed)
@@ -93,7 +94,19 @@ export function BackgroundWorkflowRow({
             {waiting && <Typography variant="caption">{jobsCopy.workflowWaiting}</Typography>}
           </Stack>
         </Box>
-        <ToggleIcon size={16} />
+        <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center', flexShrink: 0 }}>
+          <Box
+            sx={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              color: stateColor
+            }}
+          >
+            <JobStateIcon state={visualState} />
+          </Box>
+          <ToggleIcon size={15} />
+        </Stack>
       </ButtonBase>
       <Collapse in={expanded} unmountOnExit>
         <Box
