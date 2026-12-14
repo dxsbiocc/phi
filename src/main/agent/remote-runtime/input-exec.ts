@@ -87,6 +87,14 @@ export function createRemoteRuntimeInputExec(
   let closed = false
   const sessionUsers = new WeakMap<RemoteSshSession, number>()
   const pendingClose = new Set<RemoteSshSession>()
+  const closedSessions = new WeakSet<RemoteSshSession>()
+
+  const closeSessionOnce = async (target: RemoteSshSession): Promise<void> => {
+    pendingClose.delete(target)
+    if (closedSessions.has(target)) return
+    closedSessions.add(target)
+    await target.close().catch(() => undefined)
+  }
 
   const clearIdleTimer = (): void => {
     if (!idleTimer) return
@@ -96,12 +104,11 @@ export function createRemoteRuntimeInputExec(
 
   const closeIfUnused = async (target: RemoteSshSession): Promise<void> => {
     if ((sessionUsers.get(target) ?? 0) > 0) return
-    pendingClose.delete(target)
-    await target.close().catch(() => undefined)
+    await closeSessionOnce(target)
   }
 
   const dropSession = async (target: RemoteSshSession | null): Promise<void> => {
-    if (!target) return
+    if (!target || closedSessions.has(target)) return
     if (activeSession === target) activeSession = null
     pendingClose.add(target)
     await closeIfUnused(target)
@@ -136,9 +143,9 @@ export function createRemoteRuntimeInputExec(
     if (activeSession) return activeSession
     if (!connecting) {
       connecting = connect()
-        .then((session) => {
+        .then(async (session) => {
           if (closed) {
-            void session.close().catch(() => undefined)
+            await closeSessionOnce(session)
             throw new Error('Remote runtime input executor has been closed')
           }
           activeSession = session
@@ -174,13 +181,10 @@ export function createRemoteRuntimeInputExec(
     const sessionsToClose = new Set<RemoteSshSession>(deferred)
     if (current) sessionsToClose.add(current)
     await Promise.all([
-      ...[...sessionsToClose].map((session) => session.close().catch(() => undefined)),
+      ...[...sessionsToClose].map((session) => closeSessionOnce(session)),
       pending
         ? pending
-            .then((session) => {
-              if (sessionsToClose.has(session)) return
-              return session.close().catch(() => undefined)
-            })
+            .then((session) => closeSessionOnce(session))
             .catch(() => undefined)
         : Promise.resolve()
     ])

@@ -43,7 +43,7 @@ function CategorySummaryBadges({
   expanded: boolean
 }): React.JSX.Element | null {
   if (section.runningCount === 0 && section.errorCount === 0) {
-    if (expanded || section.completedCount === 0) return null
+    if (expanded || section.completedCount === 0 || section.cancelledCount > 0) return null
     return (
       <Typography variant="caption" color="text.secondary" noWrap>
         {jobsCopy.categoryCompletedCount(section.completedCount)}
@@ -405,10 +405,7 @@ export function BackgroundJobsPanel({
                   color="inherit"
                   aria-label={jobsCopy.clearCompleted}
                   startIcon={<ClearIcon size={14} />}
-                  onClick={() => {
-                    clearCompleted()
-                    setExpandedOverrides({})
-                  }}
+                  onClick={clearCompleted}
                   sx={{
                     color: 'text.secondary',
                     fontSize: '0.75rem',
