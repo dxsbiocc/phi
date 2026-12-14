@@ -1,4 +1,4 @@
-import { readdirSync, statSync } from 'node:fs'
+import { readdirSync, realpathSync, statSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
 
 import type {
@@ -9,24 +9,30 @@ import type {
   ManagedEnvironmentTrimCacheResult
 } from '../../../shared/environmentTypes'
 import type { EnvironmentBuilds } from '../content/environment-builds'
-import { bundledEnvironmentsDir, describeEnvironment } from '../content/environment-refs'
 import {
+  buildEnvironment,
+  bundledEnvironmentsDir,
+  describeEnvironment
+} from '../content/environment-refs'
+import {
+  acquireEnvironmentLock,
   addReferrer,
   checkEnvironment,
   collectGarbage,
   computeEnvId,
   currentPlatform,
+  ensureRuntimeLayout,
   parseEnvironmentRef,
   readEnvironmentIndex,
   readWslRuntime,
   removeReferrer,
   removeEnvironmentCache,
   removeManagedEnvironmentPrefix,
-  repairEnvironment,
   trimPackageCache,
   usesWslEnvironment,
   wslEnvironmentPrefix,
-  type PhiPlatform
+  type PhiPlatform,
+  type repairEnvironment
 } from '../envs'
 import { deleteEnvironmentEntry } from '../envs/index-store'
 import { tryAcquireEnvironmentLock } from '../envs/lock'
@@ -211,7 +217,6 @@ export function createManagedEnvironmentActions(
     typeof rootOrProvider === 'function' ? rootOrProvider() : rootOrProvider
   const sizeOf = dependencies.sizeOf ?? directorySize
   const collect = dependencies.collect ?? collectGarbage
-  const repair = dependencies.repair ?? repairEnvironment
   const probeWsl = dependencies.probeWsl ?? probeManagedWsl
   const descriptors = new Map<string, BuildTarget>()
 
@@ -286,15 +291,32 @@ export function createManagedEnvironmentActions(
     const { descriptor, envId: describedId } = await envIdOf(target, dependencies)
     if (describedId !== envId) throw new Error('环境定义已经变化，请刷新环境列表后重试')
     await preflight(descriptor)
-    await repair({
-      root: currentRoot(),
-      scope: descriptor.scope,
-      owner: descriptor.owner,
-      kind: descriptor.kind,
-      spec: descriptor.spec,
-      lockText: descriptor.lockText,
-      platform: descriptor.platform
-    })
+    if (dependencies.repair) {
+      await dependencies.repair({
+        root: currentRoot(),
+        scope: descriptor.scope,
+        owner: descriptor.owner,
+        kind: descriptor.kind,
+        spec: descriptor.spec,
+        lockText: descriptor.lockText,
+        platform: descriptor.platform,
+        ...(descriptor.sourceDir ? { sourceDir: descriptor.sourceDir } : {})
+      })
+      return
+    }
+    const layout = ensureRuntimeLayout(currentRoot())
+    const normalizedRoot = realpathSync(layout.root)
+    const prefix = join(normalizedRoot, 'envs', envId)
+    const lock = await acquireEnvironmentLock({ root: normalizedRoot, envId })
+    try {
+      if (hasLiveEnvironmentLeases(normalizedRoot, envId)) {
+        throw new Error(`environment ${envId} is in use by active consumer leases`)
+      }
+      await removeManagedEnvironmentPrefix(normalizedRoot, envId, prefix, descriptor.platform)
+    } finally {
+      lock.release()
+    }
+    await buildEnvironment(normalizedRoot, descriptor)
   }
 
   async function check(envIdValue: unknown): Promise<ManagedEnvironmentCheckResult> {

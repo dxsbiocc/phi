@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 
 import Ajv from 'ajv'
@@ -19,8 +19,10 @@ import {
 } from './ensure'
 import { readEnvironmentIndex, updateEnvironmentEntry } from './index-store'
 import { hasLiveEnvironmentLeases } from './leases'
+import { rscriptExecutable } from './phi-r'
 import { ensureMambarc, ensureRuntimeLayout, runMicromamba } from './runtime'
 import { envMetadataSchema } from './schemas'
+import { venvPythonPath } from './uv'
 import {
   readWslRuntime,
   toLinuxPath,
@@ -116,25 +118,32 @@ function isDirectory(directory: string): boolean {
   }
 }
 
-function inspectEnvJson(prefix: string, lockText: string): string[] {
+function inspectEnvJson(
+  prefix: string,
+  lockText: string
+): {
+  problems: string[]
+  runtimeEngine?: EnvMetadata['runtimeEngine']
+  platform?: PhiPlatform
+} {
   const file = join(prefix, '.phi', 'env.json')
   let text: string
   try {
     text = readFileSync(file, 'utf8')
   } catch (error) {
     const code = errorCode(error)
-    if (code === 'ENOENT' || code === 'ENOTDIR') return ['env.json is missing']
-    return ['env.json is unreadable']
+    if (code === 'ENOENT' || code === 'ENOTDIR') return { problems: ['env.json is missing'] }
+    return { problems: ['env.json is unreadable'] }
   }
   let parsed: unknown
   try {
     parsed = JSON.parse(text) as unknown
   } catch {
-    return ['env.json is invalid']
+    return { problems: ['env.json is invalid'] }
   }
   if (!validateEnvMetadata(parsed)) {
     const detail = validationErrors()
-    return [detail ? `env.json is invalid: ${detail}` : 'env.json is invalid']
+    return { problems: [detail ? `env.json is invalid: ${detail}` : 'env.json is invalid'] }
   }
   const metadata = parsed as unknown as EnvMetadata
   const problems: string[] = []
@@ -142,7 +151,7 @@ function inspectEnvJson(prefix: string, lockText: string): string[] {
   if (metadata.lockSha256 !== lockSha256(lockText)) {
     problems.push('lockSha256 does not match the lock')
   }
-  return problems
+  return { problems, runtimeEngine: metadata.runtimeEngine, platform: metadata.platform }
 }
 
 function lockPackages(lockText: string): { packages: PackageIdentity[]; problems: string[] } {
@@ -312,21 +321,69 @@ export async function checkEnvironment(
   const wsl = viaWsl ? readWslRuntime(root) : undefined
   const prefix = wsl ? wslEnvironmentPrefix(wsl, envId) : marker
   if (!entry) problems.push(`index entry for '${envId}' is missing`)
-  problems.push(...inspectEnvJson(marker, lockText))
+  const envJsonCheck = inspectEnvJson(marker, lockText)
+  problems.push(...envJsonCheck.problems)
   if (viaWsl && (!wsl || !isDirectory(prefix)))
     problems.push('WSL environment prefix is unavailable')
   if ((!viaWsl || wsl) && isDirectory(prefix)) {
-    const lock = lockPackages(lockText)
-    problems.push(...lock.problems)
-    if (lock.problems.length === 0) {
-      const installed = await listInstalled(root, prefix, wsl)
-      problems.push(...installed.problems)
-      if (installed.problems.length === 0) {
-        problems.push(...packageDifferences(lock.packages, installed.packages))
+    if (envJsonCheck.runtimeEngine === 'uv' || envJsonCheck.runtimeEngine === 'phi-r') {
+      const readyMarker =
+        envJsonCheck.runtimeEngine === 'uv' ? '.phi-uv-ready.json' : '.phi-r-ready.json'
+      const markerFile = join(prefix, readyMarker)
+      const effectivePlatform = envJsonCheck.platform ?? entry?.platform ?? currentPlatform()
+      if (!existsSync(markerFile)) {
+        problems.push(`${readyMarker} is missing`)
+      } else {
+        let markerData: Record<string, unknown> | undefined
+        try {
+          const parsedMarker: unknown = JSON.parse(readFileSync(markerFile, 'utf8'))
+          if (parsedMarker && typeof parsedMarker === 'object' && !Array.isArray(parsedMarker)) {
+            markerData = parsedMarker as Record<string, unknown>
+          } else {
+            problems.push(`${readyMarker} is invalid`)
+          }
+        } catch {
+          problems.push(`${readyMarker} is invalid`)
+        }
+        if (envJsonCheck.runtimeEngine === 'uv') {
+          const venvDir = join(prefix, 'venv')
+          if (!isDirectory(venvDir)) {
+            problems.push('uv venv directory is missing')
+          } else if (!existsSync(venvPythonPath(venvDir, effectivePlatform))) {
+            problems.push('uv python executable is missing')
+          }
+        } else {
+          const libDir = join(prefix, 'lib')
+          if (!isDirectory(libDir)) {
+            problems.push('phi-r lib directory is missing')
+          }
+          if (typeof markerData?.rHome === 'string' && markerData.rHome.trim()) {
+            if (!existsSync(rscriptExecutable(markerData.rHome, effectivePlatform))) {
+              problems.push(`phi-r runtime Rscript is missing at ${markerData.rHome}`)
+            }
+          }
+        }
       }
+    } else {
+      let effectiveLockText = lockText
+      if (!parseExplicitLock(effectiveLockText).ok) {
+        const cachedLockPath = join(root, 'cache', 'solved-locks', `${envId}.txt`)
+        if (existsSync(cachedLockPath)) {
+          effectiveLockText = readFileSync(cachedLockPath, 'utf8')
+        }
+      }
+      const lock = lockPackages(effectiveLockText)
+      problems.push(...lock.problems)
+      if (lock.problems.length === 0) {
+        const installed = await listInstalled(root, prefix, wsl)
+        problems.push(...installed.problems)
+        if (installed.problems.length === 0) {
+          problems.push(...packageDifferences(lock.packages, installed.packages))
+        }
+      }
+      const writable = firstWritableFile(prefix)
+      if (writable) problems.push(`writable file ${writable}`)
     }
-    const writable = firstWritableFile(prefix)
-    if (writable) problems.push(`writable file ${writable}`)
   }
 
   const ok = problems.length === 0
@@ -353,7 +410,7 @@ function environmentTarget(input: Parameters<typeof ensureEnvironment>[0]): {
     owner: input.owner,
     name: input.spec.name,
     platform,
-    lockText: input.lockText,
+    lockText: input.fingerprintLockText ?? input.lockText,
     sourcePackages: input.spec.sourcePackages,
     installation: input.spec.installation
   })

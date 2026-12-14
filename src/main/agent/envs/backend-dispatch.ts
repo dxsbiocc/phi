@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import type { EnvSetupState } from '../../../shared/envSetupTypes'
 import { broadcastEnvSetupState } from './env-setup-events'
 import { ensurePhiREnvironment, type EnsurePhiRResult, type PhiRLock } from './phi-r'
+import { ensurePhiREnvironmentFromSpec } from './phi-r-spec'
 import type { PhiPlatform } from './platform'
 import { ensureUvEnvironment, type EnsureUvResult } from './uv'
 
@@ -17,7 +18,8 @@ export interface PlatformUnavailableRecord {
 export type EnvironmentBackendResolution =
   | { backend: 'unavailable'; record: PlatformUnavailableRecord }
   | { backend: 'uv'; lockPath: string }
-  | { backend: 'phi-r'; lockPath: string }
+  | { backend: 'phi-r'; lockPath: string; specPath?: undefined }
+  | { backend: 'phi-r'; specPath: string; lockPath?: undefined }
   | { backend: 'conda' }
 
 function readJsonFile<T>(filePath: string): T {
@@ -39,8 +41,9 @@ function unavailableCandidates(platform: PhiPlatform): string[] {
  * Resolves which environment backend should materialize `specDir` on `platform`:
  * 1. Explicit `<platform>.unavailable.json` -> unavailable (with reason & alternative)
  * 2. `uv.lock` -> uv (all 4 platforms)
- * 3. `r.lock.json` on Windows/macOS -> phi-r (Linux falls back to conda)
- * 4. Otherwise -> legacy conda backend
+ * 3. `r.lock.json` on Windows/macOS -> phi-r (preferred pre-locked path)
+ * 4. `r.yaml` on Windows/macOS -> phi-r (spec fallback when r.lock.json is absent)
+ * 5. Otherwise -> legacy conda backend (Linux R always uses conda)
  */
 export function detectEnvironmentBackend(
   specDir: string,
@@ -59,9 +62,15 @@ export function detectEnvironmentBackend(
     return { backend: 'uv', lockPath: uvLock }
   }
 
-  const rLock = join(specDir, 'r.lock.json')
-  if (platform !== 'linux-x64' && existsSync(rLock)) {
-    return { backend: 'phi-r', lockPath: rLock }
+  if (platform !== 'linux-x64') {
+    const rLock = join(specDir, 'r.lock.json')
+    if (existsSync(rLock)) {
+      return { backend: 'phi-r', lockPath: rLock }
+    }
+    const rSpec = join(specDir, 'r.yaml')
+    if (existsSync(rSpec)) {
+      return { backend: 'phi-r', specPath: rSpec }
+    }
   }
 
   return { backend: 'conda' }
@@ -78,6 +87,8 @@ export interface EnsureModernBackendOptions {
   fetch?: typeof globalThis.fetch
   /** Broadcast state updates to renderer top-bar indicator. Defaults to true. */
   broadcastTopBar?: boolean
+  /** Return true when the caller plans to fall back cleanly instead of surfacing this error. */
+  suppressError?: (err: unknown) => boolean
   onSetupState?: (state: EnvSetupState) => void
 }
 
@@ -138,32 +149,45 @@ export async function ensureModernBackendEnvironment(
       return { backend: 'uv', result }
     }
 
-    const lock = readJsonFile<PhiRLock>(resolution.lockPath)
-    const result = await ensurePhiREnvironment({
-      root: options.root,
-      envId: options.envId,
-      lock,
-      platform: options.platform,
-      fetch: options.fetch,
-      onProgress: (ev) => {
-        publish({
-          stage: ev.phase === 'done' ? 'done' : 'preparing',
-          envName: options.envName,
-          runtime,
-          percent: ev.percent,
-          message: ev.message
-        })
-      }
-    })
+    const onPhiRProgress = (ev: { phase: string; percent: number; message: string }): void => {
+      publish({
+        stage: ev.phase === 'done' ? 'done' : 'preparing',
+        envName: options.envName,
+        runtime,
+        percent: ev.percent,
+        message: ev.message
+      })
+    }
+
+    const result =
+      resolution.lockPath !== undefined
+        ? await ensurePhiREnvironment({
+            root: options.root,
+            envId: options.envId,
+            lock: readJsonFile<PhiRLock>(resolution.lockPath),
+            platform: options.platform,
+            fetch: options.fetch,
+            onProgress: onPhiRProgress
+          })
+        : await ensurePhiREnvironmentFromSpec({
+            root: options.root,
+            envId: options.envId,
+            specPath: resolution.specPath,
+            platform: options.platform,
+            fetch: options.fetch,
+            onProgress: onPhiRProgress
+          })
     return { backend: 'phi-r', result }
   } catch (err) {
-    publish({
-      stage: 'error',
-      envName: options.envName,
-      runtime,
-      percent: 0,
-      message: err instanceof Error ? err.message : String(err)
-    })
+    if (!options.suppressError?.(err)) {
+      publish({
+        stage: 'error',
+        envName: options.envName,
+        runtime,
+        percent: 0,
+        message: err instanceof Error ? err.message : String(err)
+      })
+    }
     throw err
   }
 }

@@ -102,6 +102,8 @@ export interface EnsureEnvironmentInput {
   kind: EnvKind
   spec: EnvironmentSpec
   lockText: string
+  /** Optional canonical lock/spec text used for envId and lockSha256 when lockText is solved on demand. */
+  fingerprintLockText?: string
   platform?: PhiPlatform
   settings?: RuntimeSettings
   signal?: AbortSignal
@@ -243,17 +245,18 @@ function prepare(input: EnsureEnvironmentInput): PreparedEnvironment {
     throw new Error(`invalid explicit lock: ${parsedLock.errors.join('; ')}`)
   }
   const platform = input.platform ?? currentPlatform()
+  const fingerprintLock = input.fingerprintLockText ?? input.lockText
   const envId = computeEnvId({
     scope: input.scope,
     owner: input.owner,
     name: input.spec.name,
     platform,
-    lockText: input.lockText,
+    lockText: fingerprintLock,
     sourcePackages: input.spec.sourcePackages,
     installation
   })
   const prefix = join(root, 'envs', envId)
-  const lockDigest = lockSha256(input.lockText)
+  const lockDigest = lockSha256(fingerprintLock)
   input.onProgress?.({ phase: 'check', message: `checking ${envId}` })
   const metadata = readReadyMetadata(prefix, lockDigest, input)
   const prepared: PreparedEnvironment = {

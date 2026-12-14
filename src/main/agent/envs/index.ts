@@ -192,4 +192,14 @@ export {
   type MicromambaArtifactSpec
 } from './micromamba-fetch'
 export { ensurePhiREnvironment, type EnsurePhiRResult, type PhiRLock } from './phi-r'
+export {
+  ensurePhiREnvironmentFromSpec,
+  parsePhiRSpec,
+  PhiRRuntimeUnavailableError,
+  resolvePhiRSpecRepos,
+  type EnsurePhiRFromSpecOptions,
+  type PhiRSpec,
+  type PhiRSpecGitHubPackage
+} from './phi-r-spec'
+export { solveExplicitLock, type SolveExplicitLockInput } from './solve'
 export { ensureUvEnvironment, type EnsureUvResult } from './uv'
