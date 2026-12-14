@@ -45,9 +45,17 @@ const STATUSES: Record<string, ApprovalDetails['status']> = {
   approval_cancelled: 'cancelled'
 }
 
+export function formatApprovalSummary(summary: string): string {
+  const trimmed = summary.trim()
+  if (!trimmed) return ''
+  const localizedRisk = chatCopy.riskReason(trimmed)
+  if (localizedRisk) return `${localizedRisk} (${trimmed})`
+  return summary
+}
+
 export function approvalSummaryPreview(summary: string): string {
   const line =
-    summary
+    formatApprovalSummary(summary)
       .split('\n')
       .find((line) => line.trim())
       ?.trim()

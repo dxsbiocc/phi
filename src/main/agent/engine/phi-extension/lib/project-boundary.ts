@@ -88,9 +88,15 @@ export {
 }
 
 function expandHome(requested: string): string {
-  if (requested === '~') return homedir()
+  if (requested === '~' || requested === '$HOME' || requested === '${HOME}') return homedir()
   if (requested.startsWith('~/') || requested.startsWith('~\\')) {
     return join(homedir(), requested.slice(2))
+  }
+  if (requested.startsWith('$HOME/') || requested.startsWith('$HOME\\')) {
+    return join(homedir(), requested.slice(6))
+  }
+  if (requested.startsWith('${HOME}/') || requested.startsWith('${HOME}\\')) {
+    return join(homedir(), requested.slice(8))
   }
   return requested
 }
@@ -642,22 +648,38 @@ function denySharedReferenceMutation(outsidePath: string): ProjectToolBoundaryDe
   }
 }
 
-/** Reads of Phi's installed packages are safe; only file tools, never shell or writes. */
-function isInstalledPackageRead(
-  cwd: string,
-  agentDir: string,
-  toolName: string,
-  requested: string
-): boolean {
-  if (!agentDir || !READ_ONLY_FILE_TOOLS.has(toolName)) return false
+function installedPackageRoots(agentDir?: string): string[] {
+  const effectiveAgentDir = agentDir || process.env.PI_CODING_AGENT_DIR || ''
+  const roots: string[] = []
+  const seen = new Set<string>()
+  const addRoot = (root: string): void => {
+    const normalized = resolve(root)
+    if (seen.has(normalized)) return
+    seen.add(normalized)
+    roots.push(normalized)
+  }
+  if (effectiveAgentDir) {
+    addRoot(join(resolve(effectiveAgentDir), PACKAGES_DIRECTORY))
+  }
+  if (!agentDir) {
+    addRoot(join(homedir(), '.phi', PACKAGES_DIRECTORY))
+  }
+  return roots
+}
+
+/** Whether `requested` resolves inside an existing Phi installed packages directory (`~/.phi/packages`). */
+function isInstalledPackagePath(cwd: string, requested: string, agentDir?: string): boolean {
   try {
-    const root = join(agentDir, PACKAGES_DIRECTORY)
-    if (!existsSync(root)) return false
     const target = resolve(cwd, expandHome(requested))
-    return resolveInsideDirectory(root, target, 'Package path').ok
+    for (const root of installedPackageRoots(agentDir)) {
+      if (existsSync(root) && resolveInsideDirectory(root, target, 'Package path').ok) {
+        return true
+      }
+    }
   } catch {
     return false
   }
+  return false
 }
 
 export type ProjectToolBoundaryDecision =
@@ -696,23 +718,34 @@ export function protectedHomeWriteDecision(
       ...(agentDir ? [agentDir] : []),
       ...effectiveSharedRoots
     ]
-    const isRuntimeOrShared = (candidate: string): boolean =>
+    const isReadOnlyPhiAsset = (candidate: string): boolean =>
       isManagedRuntimePath(effectiveCwd, candidate, agentDir) ||
+      isInstalledPackagePath(effectiveCwd, candidate, agentDir) ||
       isSharedReferencePath(effectiveCwd, candidate, effectiveSharedRoots)
     return evaluateEvalProtectedHome({
       record: input,
       cwd,
       knownRoots,
       isProtectedHomePath: isProtectedHomeEntryPath,
-      isAllowedPhiSubpath: isRuntimeOrShared,
-      isImmutableReadOnlySubpath: isRuntimeOrShared
+      isAllowedPhiSubpath: isReadOnlyPhiAsset,
+      isImmutableReadOnlySubpath: isReadOnlyPhiAsset
     })
   }
   return { allowed: true }
 }
 
 function outsideProjectReason(cwd: string, path: string): string | undefined {
-  if (path === '~' || path.startsWith('~/') || path.startsWith('~\\')) {
+  if (
+    path === '~' ||
+    path.startsWith('~/') ||
+    path.startsWith('~\\') ||
+    path === '$HOME' ||
+    path.startsWith('$HOME/') ||
+    path.startsWith('$HOME\\') ||
+    path === '${HOME}' ||
+    path.startsWith('${HOME}/') ||
+    path.startsWith('${HOME}\\')
+  ) {
     return `Path ${path} is outside the current project (${cwd}).`
   }
   if (/^[A-Za-z]:[\\/]/.test(path) && process.platform !== 'win32') {
@@ -784,6 +817,7 @@ function firstDisallowedShellPath(params: {
     if (!reason) continue
     if (
       isManagedRuntimePath(cwd, path, agentDir) ||
+      isInstalledPackagePath(cwd, path, agentDir) ||
       isSharedReferencePath(cwd, path, sharedRoots) ||
       isExtraAllowedWritePath(cwd, path, extraWriteRoots)
     ) {
@@ -820,6 +854,7 @@ function evaluateShellBoundary(
 
   const isRuntimeOrSystemTarget = (word: string): boolean =>
     isManagedRuntimePath(cwd, word, agentDir) ||
+    isInstalledPackagePath(cwd, word, agentDir) ||
     isSystemExecutablePath(word, { allowActivateScript: true }) ||
     isEnvPathExecutable(word, process.env.PATH, { allowActivateScript: true })
   const directViolation =
@@ -849,10 +884,10 @@ function isAllowedOutsideFileToolPath(params: {
   const { cwd, toolName, path, agentDir, sharedRoots, extraWriteRoots, isOutsidePathGranted } =
     params
   if (isExtraAllowedWritePath(cwd, path, extraWriteRoots)) return true
-  if (agentDir && isInstalledPackageRead(cwd, agentDir, toolName, path)) return true
   if (!READ_ONLY_FILE_TOOLS.has(toolName)) return false
   return (
     isManagedRuntimePath(cwd, path, agentDir) ||
+    isInstalledPackagePath(cwd, path, agentDir) ||
     isSharedReferencePath(cwd, path, sharedRoots) ||
     isOutsidePathGranted?.(toolName, path) === true
   )
@@ -876,7 +911,8 @@ function evaluateEvalBoundary(
     denySharedReference: denySharedReferenceMutation,
     outsideReason: (path) => outsideProjectReason(cwd, path),
     isExtraWriteAllowed: (path) => isExtraAllowedWritePath(cwd, path, extraWriteRoots),
-    isReadOnlyRuntimeOrSystem: (path) => isManagedRuntimePath(cwd, path, agentDir),
+    isReadOnlyRuntimeOrSystem: (path) =>
+      isManagedRuntimePath(cwd, path, agentDir) || isInstalledPackagePath(cwd, path, agentDir),
     isReadOnlyExecutable: (path) => isSystemExecutablePath(path) || isEnvPathExecutable(path),
     denyOutside: (reason, path) => denyOutsideProject(reason, path, true),
     allow: { allowed: true }

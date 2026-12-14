@@ -10,6 +10,7 @@ import {
 } from '../../../components/chat/useCollapseResizeNotifier'
 import {
   approvalSummaryPreview,
+  formatApprovalSummary,
   type ApprovalDetails as ApprovalRecord
 } from '../lib/approvalTimeline'
 import { nestedFoldChevronRevealSx } from '../lib/nestedFoldChevronStyles'
@@ -45,6 +46,7 @@ export function ApprovalDetails({
   const ApprovalIcon = APPROVAL_ICONS[status]
   const detailsId = useId()
   const notifyResize = useCollapseResizeNotifier(onContentResize)
+  const displaySummary = formatApprovalSummary(summary)
   return (
     <Box sx={{ minWidth: 0 }}>
       <Box
@@ -144,7 +146,7 @@ export function ApprovalDetails({
             overflow: 'auto'
           }}
         >
-          {summary || chatCopy.noFurtherDetails}
+          {displaySummary || chatCopy.noFurtherDetails}
         </Typography>
       </Collapse>
     </Box>

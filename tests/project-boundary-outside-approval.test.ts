@@ -178,7 +178,7 @@ test('project-bound specialists ask through the child run before reading outside
   assert.equal(requests.length, 2)
 })
 
-test('installed package reads are allowed but package writes and escapes still ask', (t) => {
+test('installed package reads and script invocations are allowed while writes, cd, and escapes stay blocked', (t) => {
   const project = mkdtempSync(join(tmpdir(), 'phi-boundary-'))
   const agentDir = mkdtempSync(join(tmpdir(), 'phi-agent-'))
   t.after(() => {
@@ -187,14 +187,20 @@ test('installed package reads are allowed but package writes and escapes still a
   })
   const packagesRoot = join(agentDir, 'packages')
   const skillDir = join(packagesRoot, 'plugin', 'visualization', '1.0.0', 'skills', 'omics')
-  mkdirSync(skillDir, { recursive: true })
+  const scriptsDir = join(skillDir, 'scripts')
+  mkdirSync(scriptsDir, { recursive: true })
   const skill = join(skillDir, 'SKILL.md')
+  const script = join(scriptsDir, 'sc_inspect.py')
   writeFileSync(skill, '# Omics\n')
+  writeFileSync(script, 'print("ok")\n')
 
   for (const [toolName, input] of [
     ['read', { path: skill }],
     ['glob', { path: skillDir }],
-    ['grep', { path: skill }]
+    ['grep', { path: skill }],
+    ['bash', { command: `cat ${skill}` }],
+    ['bash', { command: `python3 ${script} --help` }],
+    ['eval', { code: `open(${JSON.stringify(script)}).read()` }]
   ] as const) {
     assert.deepEqual(projectToolBoundaryDecision(project, toolName, input, agentDir), {
       allowed: true
@@ -210,9 +216,29 @@ test('installed package reads are allowed but package writes and escapes still a
   assert.equal(escape.allowed, false)
   assert.equal(!escape.allowed && escape.approvable, true)
 
-  const shell = projectToolBoundaryDecision(project, 'bash', { command: `cat ${skill}` }, agentDir)
-  assert.equal(shell.allowed, false)
-  assert.equal(!shell.allowed && shell.approvable, true)
+  for (const command of [`echo x > ${skill}`, `rm ${script}`, `cd ${skillDir} && ls`]) {
+    const shellMutation = projectToolBoundaryDecision(project, 'bash', { command }, agentDir)
+    assert.equal(shellMutation.allowed, false, `expected bash mutation blocked: ${command}`)
+  }
+
+  const evalWrite = projectToolBoundaryDecision(
+    project,
+    'eval',
+    { code: `open(${JSON.stringify(script)}, 'w').write('x')` },
+    agentDir
+  )
+  assert.equal(evalWrite.allowed, false)
+  assert.equal(!evalWrite.allowed && evalWrite.approvable, false)
+  assert.match(!evalWrite.allowed ? evalWrite.reason : '', /installed package/)
+
+  const evalCwd = projectToolBoundaryDecision(
+    project,
+    'eval',
+    { cwd: skillDir, code: 'print(1)' },
+    agentDir
+  )
+  assert.equal(evalCwd.allowed, false)
+  assert.equal(!evalCwd.allowed && evalCwd.approvable, false)
 })
 
 test('one approval covers a call that also needs the normal approval', async () => {
@@ -332,6 +358,59 @@ test('managed runtime envs allow read-only tools and non-mutating shell commands
   try {
     assert.deepEqual(
       projectToolBoundaryDecision(project, 'bash', { command: `${remoteBlastn} -version` }),
+      { allowed: true }
+    )
+  } finally {
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir
+  }
+})
+
+test('first-principles parity: $HOME outside-project detection, .phi/.pypirc/.git-credentials shell hard-deny, and PI_CODING_AGENT_DIR package read parity', (t) => {
+  const project = mkdtempSync(join(tmpdir(), 'phi-parity-proj-'))
+  const agentDir = mkdtempSync(join(tmpdir(), 'phi-parity-agent-'))
+  t.after(() => {
+    rmSync(project, { recursive: true, force: true })
+    rmSync(agentDir, { recursive: true, force: true })
+  })
+
+  // 1. $HOME and ${HOME} paths are treated as outside the project.
+  for (const command of ['cat $HOME/secret.txt', 'cat ${HOME}/secret.txt']) {
+    const decision = projectToolBoundaryDecision(project, 'bash', { command }, agentDir)
+    assert.equal(decision.allowed, false, command)
+    assert.equal(!decision.allowed && decision.approvable, true, command)
+  }
+
+  // 2. Shell writes to ~/.phi, ~/.pypirc, ~/.git-credentials are hard-denied up front.
+  for (const command of [
+    'echo "{}" > ~/.phi/auth.json',
+    'echo "x" > $HOME/.pypirc',
+    'echo "x" > ${HOME}/.git-credentials'
+  ]) {
+    const decision = projectToolBoundaryDecision(project, 'bash', { command }, agentDir)
+    assert.equal(decision.allowed, false, command)
+    assert.equal(!decision.allowed && decision.approvable, false, command)
+  }
+
+  // 3. When agentDir is omitted and PI_CODING_AGENT_DIR is set, read/bash/eval all allow installed package reads.
+  const pkgScript = join(agentDir, 'packages', 'plugin', 'demo', '1.0.0', 'scripts', 'run.py')
+  mkdirSync(join(agentDir, 'packages', 'plugin', 'demo', '1.0.0', 'scripts'), { recursive: true })
+  writeFileSync(pkgScript, 'print("hi")\n')
+
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR
+  process.env.PI_CODING_AGENT_DIR = agentDir
+  try {
+    assert.deepEqual(projectToolBoundaryDecision(project, 'read', { path: pkgScript }), {
+      allowed: true
+    })
+    assert.deepEqual(
+      projectToolBoundaryDecision(project, 'bash', { command: `python3 ${pkgScript}` }),
+      { allowed: true }
+    )
+    assert.deepEqual(
+      projectToolBoundaryDecision(project, 'eval', {
+        code: `open(${JSON.stringify(pkgScript)}).read()`
+      }),
       { allowed: true }
     )
   } finally {

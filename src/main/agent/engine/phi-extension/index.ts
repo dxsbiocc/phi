@@ -17,6 +17,7 @@ import {
 } from './extensions/specialist-execution-guard'
 import {
   createBridgeToolApprovalExtension,
+  formatToolPolicyDenyReason,
   notifyToolPolicyDenied
 } from './extensions/tool-approval'
 import { createAutoWorkModeExtension } from './extensions/auto-work-mode'
@@ -429,15 +430,16 @@ function createOutsideProjectBoundary(
         return undefined
       }
       if (evaluated?.decision.action === 'deny') {
+        const denyReason = formatToolPolicyDenyReason(evaluated)
         notifyToolPolicyDenied({
           config,
           host,
           event,
           policyVersion: evaluated.policyVersion,
-          reason: evaluated.decision.reason,
+          reason: denyReason,
           outsideProject: outsidePath
         })
-        return { block: true, reason: evaluated.decision.reason }
+        return { block: true, reason: denyReason, policyDenied: true }
       }
       const result = await host.requestToolApproval({
         sessionId: config.sessionId,

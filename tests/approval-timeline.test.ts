@@ -215,3 +215,27 @@ test('replayed duplicate approval_requested events with the same canonical appro
     assert.equal(items[0].approval?.status, 'cancelled')
   }
 })
+
+test('denied approval with raw RiskReasonCode renders localized explanation while detailed reasons stay intact', () => {
+  const rawDenied = live([{ ...terminal('denied'), summary: 'protected_write' }])[0]
+  const rawMarkup = renderToStaticMarkup(
+    createElement(ChatBubble, {
+      message: rawDenied,
+      onGoSettings: () => undefined,
+      onOpenBackgroundJobs: () => undefined
+    })
+  )
+  assert.match(rawMarkup, /风险提示：尝试修改受保护的凭据或系统配置/)
+  assert.match(rawMarkup, /protected_write/)
+
+  const detailed = 'Policy denied (protected_write): Protected path write: /Users/me/.phi/x'
+  const detailedDenied = live([{ ...terminal('denied'), summary: detailed }])[0]
+  const detailedMarkup = renderToStaticMarkup(
+    createElement(ChatBubble, {
+      message: detailedDenied,
+      onGoSettings: () => undefined,
+      onOpenBackgroundJobs: () => undefined
+    })
+  )
+  assert.match(detailedMarkup, /Protected path write: \/Users\/me\/\.phi\/x/)
+})

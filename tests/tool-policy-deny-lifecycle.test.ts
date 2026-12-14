@@ -731,3 +731,67 @@ test('Desktop persistSessionEvent + SessionRunnerRegistry records redacted appro
   )
   assert.equal(run3.outcome, 'stopped')
 })
+
+test('hard_deny policy rejections propagate risk summary and guidance instead of bare reason codes', async () => {
+  const reports: PhiExtensionToolPolicyDeniedReport[] = []
+  const projectDir = makeTempDir('phi-hard-deny-diag-')
+  const config: PhiExtensionConfig = {
+    sessionId: 'sess-hard-deny-diag',
+    cwd: projectDir,
+    agentDir: makeTempDir('phi-hard-deny-agent-'),
+    projectBound: true,
+    enableToolApproval: true,
+    useBrowserTextVault: false,
+    phiAgents: []
+  }
+  const targetPath = '/etc/hosts'
+  const host = makeBaseHost({
+    evaluateToolPolicy: (request) => ({
+      decision: { action: 'deny', reason: 'protected_write' },
+      policyVersion: 3,
+      call: {
+        toolName: request.toolName,
+        input: (request.input as Record<string, unknown>) ?? {},
+        risk: {
+          level: 'hard_deny',
+          reasons: ['protected_write'],
+          summary: `Protected path write: ${targetPath}`,
+          targetPath
+        }
+      }
+    }),
+    reportToolPolicyDenied: (report) => {
+      reports.push(report)
+    }
+  })
+
+  const [bridgeHook] = collectToolCallHooks([createBridgeToolApprovalExtension(config, host) as never])
+  const bridgeOutcome = (await bridgeHook(
+    { toolCallId: 'tc-hd-1', toolName: 'bash', input: { command: `echo x > ${targetPath}` } },
+    {}
+  )) as { block: boolean; reason: string }
+  assert.equal(bridgeOutcome.block, true)
+  assert.match(bridgeOutcome.reason, /Policy denied \(protected_write\)/)
+  assert.match(bridgeOutcome.reason, /Protected path write: \/etc\/hosts/)
+  assert.equal(reports.length, 1)
+  assert.equal(reports[0].reason, bridgeOutcome.reason)
+
+  // Also verify outside-project boundary path propagates the formatted reason.
+  const mainHooks = collectToolCallHooks(createMainSessionExtensions(config, host) as never[])
+  let boundaryOutcome: { block: boolean; reason: string } | undefined
+  for (const hook of mainHooks) {
+    const res = await hook(
+      { toolCallId: 'tc-hd-2', toolName: 'bash', input: { command: `echo x > ${targetPath}` } },
+      {}
+    )
+    if (res && typeof res === 'object' && 'block' in res) {
+      boundaryOutcome = res as { block: boolean; reason: string }
+      break
+    }
+  }
+  assert.ok(boundaryOutcome?.block)
+  assert.match(boundaryOutcome.reason, /Policy denied \(protected_write\)/)
+  assert.match(boundaryOutcome.reason, /Protected path write: \/etc\/hosts/)
+  assert.equal(reports.length, 2)
+  assert.equal(reports[1].reason, boundaryOutcome.reason)
+})
