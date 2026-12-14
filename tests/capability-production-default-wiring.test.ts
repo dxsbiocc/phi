@@ -147,6 +147,7 @@ if (!bunRuntime) {
   })
 } else {
   const { createSession } = await import('../src/main/agent/engine/in-process/session-creation')
+  const { setWorkerOutbound } = await import('../src/main/agent/engine/in-process/ipc')
   const { sessions } = await import('../src/main/agent/engine/in-process/state')
   const { createPhiAgentSession } = await import('../src/main/agent/engine/in-process/subagents')
 
@@ -390,6 +391,203 @@ if (!bunRuntime) {
       prompt.includes('spatial-transcriptomics'),
       false,
       'forbidden plugin intent must be excluded from PlanStep <phi_task_candidates>'
+    )
+  })
+
+  test('production-default mid-session capability_install hot-refreshes plugin skill, specialist tool, and installedPluginIds in the SAME session', async (t) => {
+    const workDir = mkdtempSync(join(tmpdir(), 'phi-prod-hot-refresh-work-'))
+    const agentDir = mkdtempSync(join(tmpdir(), 'phi-prod-hot-refresh-agent-'))
+    const sessionId = `prod-hot-refresh-${Date.now()}`
+    t.after(async () => {
+      setWorkerOutbound(undefined)
+      const entry = sessions.get(sessionId)
+      await entry?.result.session.dispose().catch(() => undefined)
+      sessions.delete(sessionId)
+      rmSync(workDir, { recursive: true, force: true })
+      rmSync(agentDir, { recursive: true, force: true })
+    })
+
+    writeCachedOfficialRegistry(agentDir, [
+      {
+        type: 'plugin',
+        id: 'single-cell-suite',
+        title: 'Single-Cell Suite',
+        summary: 'Single-cell RNA-seq clustering, QC, and specialist analysis plugin',
+        executionLocality: 'worker_local'
+      }
+    ])
+
+    let installedOnDisk = false
+    setWorkerOutbound({
+      send: () => undefined,
+      event: () => undefined,
+      hostRequest: async (method) => {
+        if (method === 'skills.scriptTools') return { tools: [] }
+        if (method === 'capabilities.install') {
+          const pluginDir = pluginVersionDir('single-cell-suite', '1.0.0', agentDir)
+          mkdirSync(join(pluginDir, 'skills', 'sc-plugin-qc'), { recursive: true })
+          mkdirSync(join(pluginDir, 'agents'), { recursive: true })
+          writeFileSync(
+            join(pluginDir, 'skills', 'sc-plugin-qc', 'SKILL.md'),
+            '---\nname: sc-plugin-qc\ndescription: Single-cell plugin QC protocol\n---\n\n# sc-plugin-qc\n\nUse min_genes=200.\n',
+            'utf8'
+          )
+          writeFileSync(
+            join(pluginDir, 'agents', 'SingleCellExpert.md'),
+            [
+              '---',
+              'name: SingleCellExpert',
+              'description: Specialist for single-cell RNA-seq clustering and QC',
+              'tools: read',
+              '---',
+              '',
+              'You are a single-cell RNA-seq specialist.'
+            ].join('\n') + '\n',
+            'utf8'
+          )
+          writeFileSync(
+            join(pluginDir, 'phi-package.yaml'),
+            [
+              'schemaVersion: 1',
+              'id: single-cell-suite',
+              'type: plugin',
+              'version: 1.0.0',
+              'title: Single-Cell Suite',
+              'summary: Single-cell RNA-seq clustering and QC plugin',
+              'toolPrefix: scsuite',
+              'components:',
+              '  skills:',
+              '    - skills/sc-plugin-qc',
+              '  agents:',
+              '    - agents/SingleCellExpert.md'
+            ].join('\n') + '\n',
+            'utf8'
+          )
+          writePluginRegistry(
+            {
+              version: 1,
+              plugins: {
+                'single-cell-suite': {
+                  version: '1.0.0',
+                  source: 'local',
+                  installedAt: new Date().toISOString()
+                }
+              }
+            },
+            agentDir
+          )
+          installedOnDisk = true
+          return {
+            ok: true,
+            installed: true,
+            type: 'plugin',
+            id: 'single-cell-suite',
+            title: 'Single-Cell Suite'
+          }
+        }
+        return { ok: true }
+      }
+    })
+
+    const { modelAccess } = await createMinimalModelAccess(agentDir)
+    await createSession(
+      {
+        sessionId,
+        cwd: workDir,
+        agentDir,
+        model: { provider: 'test-provider', id: 'test-model' }
+      },
+      { modelAccess }
+    )
+
+    const entry = sessions.get(sessionId)
+    assert.ok(entry)
+
+    const capturedPrompts: string[] = []
+    const capturedTools: string[][] = []
+    let llmCall = 0
+    entry.result.session.agent.streamFn = ((
+      _model: unknown,
+      context: { systemPrompt?: string | string[]; tools?: Array<{ name?: string }> }
+    ) => {
+      llmCall += 1
+      const promptText = Array.isArray(context.systemPrompt)
+        ? context.systemPrompt.join('\n\n')
+        : String(context.systemPrompt ?? '')
+      capturedPrompts.push(promptText)
+      capturedTools.push(
+        (context.tools ?? [])
+          .map((tool) => (typeof tool?.name === 'string' ? tool.name : ''))
+          .filter(Boolean)
+      )
+      const isInstallCall = llmCall === 1
+      const msg = {
+        role: 'assistant',
+        content: isInstallCall
+          ? [
+              {
+                type: 'toolCall',
+                id: 'call_install_1',
+                name: 'capability_install',
+                arguments: {
+                  candidateId: 'cand-sc-suite',
+                  reason: 'Install single-cell-suite plugin for scRNA-seq analysis'
+                }
+              }
+            ]
+          : [{ type: 'text', text: 'Installed and ready.' }],
+        api: 'openai-completions',
+        provider: 'test-provider',
+        model: 'test-model',
+        usage: {
+          input: 10,
+          output: 5,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 15,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
+        },
+        stopReason: isInstallCall ? 'toolUse' : 'stop',
+        timestamp: Date.now()
+      }
+      return {
+        async *[Symbol.asyncIterator]() {
+          yield { type: 'start', partial: msg }
+          yield { type: 'done', reason: msg.stopReason, message: msg }
+        },
+        result: async () => msg
+      }
+    }) as never
+
+    // Turn 1: triggers capability_install -> hot-refresh
+    await entry.result.session.prompt('Install and run single-cell RNA-seq clustering plugin.')
+    assert.equal(installedOnDisk, true, 'capabilities.install hostRequest must have executed')
+    assert.equal(
+      capturedTools[0]?.includes('SingleCellExpert'),
+      false,
+      'before install, SingleCellExpert must not yet be in LLM tools'
+    )
+
+    // Turn 2 (SAME session, NO reopen): verify hot-refreshed skill, specialist tool, and dedup!
+    await entry.result.session.prompt('Now run single-cell RNA-seq clustering and QC.')
+    const lastPrompt = capturedPrompts[capturedPrompts.length - 1] ?? ''
+    const lastTools = capturedTools[capturedTools.length - 1] ?? []
+    assert.ok(
+      lastTools.includes('SingleCellExpert'),
+      `after mid-session plugin install, LLM tools in SAME session must include SingleCellExpert; got: ${lastTools.join(', ')}`
+    )
+    assert.ok(
+      lastPrompt.includes('sc-plugin-qc'),
+      'after mid-session plugin install, systemPrompt in SAME session must list newly installed plugin skill sc-plugin-qc'
+    )
+    assert.ok(
+      lastPrompt.includes('SingleCellExpert'),
+      'after mid-session plugin install, systemPrompt in SAME session must list newly installed Specialist SingleCellExpert'
+    )
+    assert.equal(
+      lastPrompt.includes('"id": "single-cell-suite"'),
+      false,
+      'after mid-session plugin install, single-cell-suite must be deduplicated out of installable candidates'
     )
   })
 }
