@@ -665,6 +665,117 @@ test('createAgentRunner appends [Audit Boundary Warning] when session.getAuditWo
   assert.equal(cleanResult.text, 'Audit verdict: verified.')
 })
 
+test('createAgentRunner steers ScientificAudit once when tool-call or time soft wrap-up budget is reached', async () => {
+  // 1. Tool-call threshold triggers a single wrap-up steer
+  const toolSteers: string[] = []
+  let emitEvent: ((event: never) => void) | undefined
+  const toolBudgetRunner = createAgentRunner({
+    agent: 'ScientificAudit',
+    softWrapUpToolCalls: 3,
+    softWrapUpMs: 60_000,
+    createSession: async () => ({
+      subscribe: (listener) => {
+        emitEvent = listener as (event: never) => void
+        return () => {
+          emitEvent = undefined
+        }
+      },
+      prompt: async () => {
+        for (let i = 1; i <= 5; i += 1) {
+          emitEvent?.({
+            type: 'tool_execution_start',
+            toolCallId: `tc-${i}`,
+            toolName: 'bash',
+            args: { command: `echo ${i}` }
+          } as never)
+          emitEvent?.({
+            type: 'tool_execution_end',
+            toolCallId: `tc-${i}`,
+            toolName: 'bash',
+            result: { content: [{ type: 'text', text: `${i}` }] },
+            isError: false
+          } as never)
+        }
+      },
+      steer: async (text) => {
+        toolSteers.push(text)
+      },
+      abort: async () => undefined,
+      dispose: async () => undefined,
+      getLastAssistantMessage: () => ({
+        stopReason: 'stop',
+        content: [{ type: 'text', text: 'Final audit report.' }]
+      })
+    })
+  })
+  const toolResult = await toolBudgetRunner({ task: 'Audit analysis' })
+  assert.equal(toolResult.toolCalls, 5)
+  assert.equal(toolSteers.length, 1)
+  assert.match(toolSteers[0]!, /Audit budget reached/)
+
+  // 2. Time threshold triggers a single wrap-up steer
+  const timeSteers: string[] = []
+  const timeBudgetRunner = createAgentRunner({
+    agent: 'ScientificAudit',
+    softWrapUpMs: 15,
+    softWrapUpToolCalls: 99,
+    createSession: async () => ({
+      subscribe: () => () => undefined,
+      prompt: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 45))
+      },
+      steer: async (text) => {
+        timeSteers.push(text)
+      },
+      abort: async () => undefined,
+      dispose: async () => undefined,
+      getLastAssistantMessage: () => ({
+        stopReason: 'stop',
+        content: [{ type: 'text', text: 'Final audit report.' }]
+      })
+    })
+  })
+  await timeBudgetRunner({ task: 'Audit analysis' })
+  assert.equal(timeSteers.length, 1)
+  assert.match(timeSteers[0]!, /Audit budget reached/)
+
+  // 3. Non-audit agents do not receive the default audit wrap-up steer
+  const wrapperSteers: string[] = []
+  let wrapperEmit: ((event: never) => void) | undefined
+  const wrapperRunner = createAgentRunner({
+    agent: 'Wrapper',
+    createSession: async () => ({
+      subscribe: (listener) => {
+        wrapperEmit = listener as (event: never) => void
+        return () => {
+          wrapperEmit = undefined
+        }
+      },
+      prompt: async () => {
+        for (let i = 1; i <= 20; i += 1) {
+          wrapperEmit?.({
+            type: 'tool_execution_start',
+            toolCallId: `w-${i}`,
+            toolName: 'bash',
+            args: { command: `echo ${i}` }
+          } as never)
+        }
+      },
+      steer: async (text) => {
+        wrapperSteers.push(text)
+      },
+      abort: async () => undefined,
+      dispose: async () => undefined,
+      getLastAssistantMessage: () => ({
+        stopReason: 'stop',
+        content: [{ type: 'text', text: 'Done.' }]
+      })
+    })
+  })
+  await wrapperRunner({ task: 'Run pipeline' })
+  assert.equal(wrapperSteers.length, 0)
+})
+
 test('createProcessOwnershipExtension composes ScientificAudit scratch env into returned { input } without dropping ownership or scratch vars', async () => {
   const scratchDir = '/tmp/phi-audit-runs/run-env-compose'
   const extraEnv = buildAuditScratchEnv(scratchDir)

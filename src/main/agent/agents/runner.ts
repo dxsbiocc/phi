@@ -9,6 +9,7 @@ import type { PhiAgentEvent } from '../engine/types'
 import { checkScientificCompletion } from './research-evidence'
 import { AgentUsageCollector, type AgentRunStatus, type AgentRunUsageRecord } from './usage'
 import { isRecord } from '../../../shared/guards'
+import { isIsolatedAuditComputeAgent } from '../../../shared/planRunTypes'
 import { PlanHostBlockedError, type PlanCapabilityBlock } from './plan-host-block'
 
 export interface AuditWorkspaceDriftReport {
@@ -114,6 +115,12 @@ export class AgentTimeoutError extends Error {
 // A backstop, not a run limit: stopping is reliable (wrapper_run kills Nextflow's process
 // group), and real pipelines such as nf-core/rnaseq routinely take hours.
 const DEFAULT_TIMEOUT_MS = 3 * 60 * 60 * 1000
+// Independent audits should converge quickly rather than branching into multi-hour research.
+export const DEFAULT_AUDIT_TIMEOUT_MS = 10 * 60 * 1000
+export const DEFAULT_AUDIT_SOFT_WRAP_UP_MS = 4 * 60 * 1000
+export const DEFAULT_AUDIT_SOFT_WRAP_UP_TOOL_CALLS = 18
+const AUDIT_SOFT_WRAP_UP_MESSAGE =
+  'Audit budget reached. Stop opening new scripts or exploratory checks. Synthesize the evidence you have already gathered and emit your final structured audit report now, noting any unchecked items under Audit Scope & Unverified Assumptions.'
 export const DEFAULT_DELTA_COALESCE_MS = 80
 const MAX_PROGRESS_LENGTH = 120
 
@@ -355,6 +362,10 @@ export function createAgentRunner(deps: {
     stepId?: string
   }) => Promise<AgentSessionLike>
   timeoutMs?: number
+  /** Optional soft wrap-up timer (ms) that steers the specialist to conclude and emit its report. */
+  softWrapUpMs?: number
+  /** Optional soft wrap-up tool-call threshold that steers the specialist to conclude and emit its report. */
+  softWrapUpToolCalls?: number
   /**
    * The current time as an ISO string. The SDK's events carry none, so a step is timed here:
    * without a start time a card cannot tell how long the step ran.
@@ -367,7 +378,12 @@ export function createAgentRunner(deps: {
   /** Coalesce window for consecutive `thinking_delta` / `text_delta` session events. */
   deltaCoalesceMs?: number
 }): (request: AgentRunRequest) => Promise<AgentRunResult> {
-  const timeoutMs = deps.timeoutMs ?? DEFAULT_TIMEOUT_MS
+  const isAuditAgent = isIsolatedAuditComputeAgent(deps.agent)
+  const timeoutMs = deps.timeoutMs ?? (isAuditAgent ? DEFAULT_AUDIT_TIMEOUT_MS : DEFAULT_TIMEOUT_MS)
+  const softWrapUpMs =
+    deps.softWrapUpMs ?? (isAuditAgent ? DEFAULT_AUDIT_SOFT_WRAP_UP_MS : undefined)
+  const softWrapUpToolCalls =
+    deps.softWrapUpToolCalls ?? (isAuditAgent ? DEFAULT_AUDIT_SOFT_WRAP_UP_TOOL_CALLS : undefined)
   const deltaCoalesceMs = deps.deltaCoalesceMs ?? DEFAULT_DELTA_COALESCE_MS
   const now = deps.now ?? ((): string => new Date().toISOString())
 
@@ -433,6 +449,14 @@ export function createAgentRunner(deps: {
     let successfulTool = false
     let cancelled = false
     let timedOut = false
+    let softWrapUpSent = false
+    const triggerSoftWrapUp = (): void => {
+      if (softWrapUpSent || cancelled || timedOut || !promptStarted || !session.steer) return
+      softWrapUpSent = true
+      void Promise.resolve(
+        session.steer(formatAgentSteerPayload(AUDIT_SOFT_WRAP_UP_MESSAGE, 'main_agent'))
+      ).catch(() => undefined)
+    }
     const openSteps = new Map<string, { toolName: string; createdAt?: string }>()
     const unresolvedBlock = (): PlanCapabilityBlock | undefined =>
       session.getUnresolvedPlanHostBlock?.()
@@ -447,6 +471,9 @@ export function createAgentRunner(deps: {
       }
       if (isPhiEventType(event, 'tool_execution_start')) {
         toolCalls += 1
+        if (softWrapUpToolCalls !== undefined && toolCalls >= softWrapUpToolCalls) {
+          triggerSoftWrapUp()
+        }
         const toolName = String(event.toolName ?? 'tool')
         const id = eventToolCallId(event, `${toolName}-${toolCalls}`)
         const createdAt = eventString(event.createdAt) ?? now()
@@ -523,6 +550,11 @@ export function createAgentRunner(deps: {
       timeoutController.abort()
       stop()
     }, timeoutMs)
+    const softWrapUpTimer =
+      softWrapUpMs !== undefined && softWrapUpMs > 0
+        ? setTimeout(triggerSoftWrapUp, softWrapUpMs)
+        : undefined
+    softWrapUpTimer?.unref?.()
 
     let status: AgentRunStatus = 'failed'
     let reportText = ''
@@ -602,6 +634,7 @@ export function createAgentRunner(deps: {
       throw error
     } finally {
       clearTimeout(timer)
+      if (softWrapUpTimer !== undefined) clearTimeout(softWrapUpTimer)
       signal?.removeEventListener('abort', onAbort)
       unsubscribe()
       sessionEvents.dispose()

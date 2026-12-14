@@ -2,6 +2,7 @@ import {
   PLAN_DEFAULT_STEP_AGENT,
   PLAN_STEP_PROMPT_MAX_BYTES,
   PLAN_SPEC_VERSION,
+  isIsolatedAuditComputeAgent,
   isSystemReadOnlyPlanAgent,
   type PlanRunState,
   type PlanStep
@@ -198,6 +199,9 @@ function learnedLessonsSection(lessons: readonly string[] | undefined): string[]
 }
 
 function roleBoundary(step: PlanStep): string {
+  if (isIsolatedAuditComputeAgent(step.agent)) {
+    return 'Keep the project workspace strictly read-only. You may write and execute concise verification scripts only inside your isolated audit scratch directory ($PHI_AUDIT_SCRATCH_DIR); do not modify project files, run wrappers, or install tools. If the role cannot complete the task, report the exact blocker without changing roles or seeking additional privileges.'
+  }
   if (isSystemReadOnlyPlanAgent(step.agent)) {
     return 'Use only the fixed read-only role tools to inspect existing evidence and bounded data summaries. Do not modify files, run scripts or wrappers, or install tools. If the role cannot complete the task, report the exact blocker without changing roles or seeking additional privileges.'
   }
