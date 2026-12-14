@@ -263,6 +263,8 @@ const sessionPolicyParamsSchema = z
       .strict()
       .optional(),
     executionHost: z.enum(['local', 'ssh']).optional(),
+    mcpEgressAuthorized: z.boolean().optional(),
+    remoteTargetHostId: z.string().min(1).max(256).optional(),
     noTools: z.union([z.literal('all'), z.boolean()]).optional()
   })
   .strict()

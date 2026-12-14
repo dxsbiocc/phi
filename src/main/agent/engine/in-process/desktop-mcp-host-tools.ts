@@ -26,6 +26,7 @@ interface DesktopMcpMetadata {
   description: string
   parameters: Record<string, unknown>
   signature: string
+  executionLocality?: NonNullable<PhiTool['executionLocality']>
 }
 
 export interface DesktopMcpHostTools {
@@ -41,6 +42,14 @@ interface DesktopMcpHostToolOptions {
   registeredToolNames: readonly string[]
 }
 
+const VALID_EXECUTION_LOCALITIES = new Set<string>([
+  'desktop_host_bound',
+  'desktop_remote_safe',
+  'remote_worker_supported',
+  'worker_local',
+  'target_bound'
+])
+
 function metadata(value: unknown): DesktopMcpMetadata[] {
   if (!Array.isArray(value)) throw new Error('Desktop MCP catalog omitted tools')
   return value.map((item) => {
@@ -54,12 +63,18 @@ function metadata(value: unknown): DesktopMcpMetadata[] {
     ) {
       throw new Error('Desktop MCP catalog was invalid')
     }
+    const rawLocality = typeof item.executionLocality === 'string' ? item.executionLocality : undefined
+    const executionLocality =
+      rawLocality && VALID_EXECUTION_LOCALITIES.has(rawLocality)
+        ? (rawLocality as NonNullable<PhiTool['executionLocality']>)
+        : undefined
     return {
       name: item.name as string,
       label: item.label,
       description: item.description,
       parameters: item.parameters,
-      signature: item.signature as string
+      signature: item.signature as string,
+      ...(executionLocality ? { executionLocality } : {})
     }
   })
 }
@@ -105,6 +120,7 @@ export async function loadDesktopMcpHostTools(
       description: source.description,
       ...(summary ? { summary } : {}),
       parameters: structuredClone(source.parameters),
+      ...(source.executionLocality ? { executionLocality: source.executionLocality } : {}),
       site: 'host',
       strict: false,
       loadMode: 'essential',

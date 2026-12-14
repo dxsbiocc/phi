@@ -140,20 +140,30 @@ export function phiToolFunctions(
           verifyTargetEgress: async ({ wrapperId, target, params }) => {
             if (!target || target === 'local') return { allowed: true }
             const sessionEntry = sessions.get(originSessionId)
+            const isSshSession = sessionEntry?.executionHost === 'ssh'
             const egressAuthorized = sessionEntry?.mcpEgressAuthorized === true
-            const authorizedHost = egressAuthorized
-              ? (sessionEntry?.remoteTargetHostId ?? 'remote')
-              : 'local'
+            const authorizedHost =
+              isSshSession || egressAuthorized
+                ? (sessionEntry?.remoteTargetHostId ?? 'remote')
+                : 'local'
             const requestedHost =
               typeof params.targetHostId === 'string' && params.targetHostId.trim()
                 ? params.targetHostId.trim()
                 : (sessionEntry?.remoteTargetHostId ?? target)
+            const targetDrifted = requestedHost !== authorizedHost
+            const authorizedDataFlow = egressAuthorized ? 'approved_egress' : 'local_only'
+            const actualDataFlow =
+              isSshSession && !targetDrifted
+                ? authorizedDataFlow
+                : egressAuthorized && !targetDrifted
+                  ? 'approved_egress'
+                  : 'unapproved_egress'
             const verdict = validatePreCallExecutionBinding({
               capability: { kind: 'wrapper', id: wrapperId },
               authorizedTargetHostId: authorizedHost,
               actualTargetHostId: requestedHost,
-              authorizedDataFlow: egressAuthorized ? 'approved_egress' : 'local_only',
-              actualDataFlow: egressAuthorized ? 'approved_egress' : 'unapproved_egress',
+              authorizedDataFlow,
+              actualDataFlow,
               params
             })
             return verdict.ok

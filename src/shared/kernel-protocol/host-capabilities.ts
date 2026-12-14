@@ -57,7 +57,16 @@ const desktopMcpToolMetadataSchema = z
     label: z.string(),
     description: z.string(),
     parameters: jsonObjectSchema,
-    signature: z.string().regex(/^[a-f0-9]{64}$/)
+    signature: z.string().regex(/^[a-f0-9]{64}$/),
+    executionLocality: z
+      .enum([
+        'desktop_host_bound',
+        'desktop_remote_safe',
+        'remote_worker_supported',
+        'worker_local',
+        'target_bound'
+      ])
+      .optional()
   })
   .strict()
 

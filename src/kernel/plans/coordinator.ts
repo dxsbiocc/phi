@@ -164,21 +164,24 @@ export class KernelPlanCoordinator implements KernelPlanRuntime {
     return this.service.readAuthorizedConstraintChanges?.(sessionId, planRunId) ?? []
   }
 
+  private async reconcileSessionPendingWrappers(sessionId: string): Promise<void> {
+    if (!this.queryWrapperJobStatus) return
+    const runs = await this.service.list(sessionId).catch(() => [])
+    for (const run of runs) {
+      if (run.status !== 'running' && run.status !== 'paused') continue
+      await this.reconcilePendingWrappers(sessionId, run.id, (wrapperRunId) =>
+        this.queryWrapperJobStatus!(sessionId, wrapperRunId)
+      ).catch((error) => {
+        this.diagnostic(`Plan ${run.id} wrapper reconcile failed: ${String(error)}`)
+      })
+    }
+  }
+
   async openSession(sessionId: string): Promise<void> {
     await this.importAdoptedRuns(sessionId)
     this.loaded.add(sessionId)
     await this.service.recoverSession(sessionId)
-    if (this.queryWrapperJobStatus) {
-      const runs = await this.service.list(sessionId).catch(() => [])
-      for (const run of runs) {
-        if (run.status !== 'running' && run.status !== 'paused') continue
-        await this.reconcilePendingWrappers(sessionId, run.id, (wrapperRunId) =>
-          this.queryWrapperJobStatus!(sessionId, wrapperRunId)
-        ).catch((error) => {
-          this.diagnostic(`Plan ${run.id} wrapper reconcile failed: ${String(error)}`)
-        })
-      }
-    }
+    await this.reconcileSessionPendingWrappers(sessionId)
     // Agent-run receipts open first and settle every request the previous kernel left
     // open, so an unknown plan launch whose request is settled cannot still be running.
     await this.service.releaseSettledLaunches(
@@ -194,10 +197,11 @@ export class KernelPlanCoordinator implements KernelPlanRuntime {
     return this.service.replayResearchPauses(sessionId)
   }
 
-  replayRecoverableEvents(sessionId: string): Promise<void> {
+  async replayRecoverableEvents(sessionId: string): Promise<void> {
+    await this.reconcileSessionPendingWrappers(sessionId)
     // A genuine session.open/rebind may have lost an earlier event before
     // desktop binding. Always allow receipt recovery; the desktop dedupes it.
-    return this.service.replayRecoverableEvents(sessionId, true)
+    await this.service.replayRecoverableEvents(sessionId, true)
   }
 
   closeSession(sessionId: string): void {

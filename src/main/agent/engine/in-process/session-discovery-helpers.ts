@@ -153,7 +153,11 @@ export function filterDesktopMcpToolsForHost<T extends { readonly name: string }
         ((serverNorm !== undefined && normalizeAlias(p.id) === serverNorm) ||
           normalizeAlias(p.id) === toolNorm)
     )
-    const locality = pkg?.executionLocality ?? 'desktop_host_bound'
+    const toolLocality =
+      typeof (tool as { executionLocality?: unknown }).executionLocality === 'string'
+        ? (tool as { executionLocality?: string }).executionLocality
+        : undefined
+    const locality = pkg?.executionLocality ?? toolLocality ?? 'desktop_host_bound'
     if (locality === 'desktop_remote_safe') return egressAuthorized
     return (
       locality === 'remote_worker_supported' ||

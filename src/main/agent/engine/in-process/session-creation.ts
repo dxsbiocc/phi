@@ -885,6 +885,7 @@ async function createSessionBody(input: {
       capabilityController,
       ...(resources ? { resourceLoader: resources } : {}),
       resourceSnapshot,
+      executionHost: record.executionHost === 'ssh' ? 'ssh' : 'local',
       mcpEgressAuthorized: record.mcpEgressAuthorized === true,
       ...(typeof record.remoteTargetHostId === 'string' && record.remoteTargetHostId.trim()
         ? { remoteTargetHostId: record.remoteTargetHostId.trim() }

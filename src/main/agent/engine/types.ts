@@ -162,6 +162,12 @@ export interface PhiTool<TParams = Record<string, unknown>, TDetails = unknown> 
   hidden?: boolean
   loadMode?: PhiToolLoadMode
   approval?: PhiToolApproval
+  executionLocality?:
+    | 'desktop_host_bound'
+    | 'desktop_remote_safe'
+    | 'remote_worker_supported'
+    | 'worker_local'
+    | 'target_bound'
   /** OMP tool scheduler concurrency mode (`shared` by default when omitted). */
   concurrency?: PhiToolConcurrency
   /** OMP-recognized metadata, preserved even where its current SDK bridge omits it. */
