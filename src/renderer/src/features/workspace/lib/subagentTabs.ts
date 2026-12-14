@@ -84,6 +84,23 @@ function formatPlanStepPromptFallback(
   return parts.join('\n\n')
 }
 
+function patchLegacyResearchTask(
+  existing: AgentExecutionItem,
+  step: PlanRunTimelineStepSnapshot,
+  details?: PlanRunState | null
+): AgentExecutionItem {
+  const specStep = details?.spec.steps.find((candidate) => candidate.id === step.id)
+  const researchQuestion = details?.spec.researchQuestion?.trim()
+  if (!researchQuestion || !specStep || existing.task.trim() !== researchQuestion) return existing
+  const task = formatPlanStepPromptFallback(specStep, step.title)
+  return {
+    ...existing,
+    task,
+    argsPreview: specStep.title,
+    argsJson: JSON.stringify({ task }, null, 2)
+  }
+}
+
 export function resolvePlanStepExecutionItem(
   messages: readonly ChatItem[],
   step: PlanRunTimelineStepSnapshot,
@@ -91,27 +108,13 @@ export function resolvePlanStepExecutionItem(
 ): AgentExecutionItem | null {
   if (!step.agentRunId || /:launch-\d+$/.test(step.agentRunId)) return null
   const hostId = hostAgentExecutionId(step.agentRunId)
-  const specStep = details?.spec.steps.find((candidate) => candidate.id === step.id)
   const existing = messages.findLast(
     (item): item is AgentExecutionItem =>
       item.role === 'agent_execution' && (item.id === hostId || item.agentRunId === step.agentRunId)
   )
-  if (existing) {
-    // Legacy persisted research host runs stored `researchQuestion` in `task` instead of the
-    // step's actual prompt. Show the step's real instructions when opening from the Plan panel.
-    const researchQuestion = details?.spec.researchQuestion?.trim()
-    if (researchQuestion && specStep && existing.task.trim() === researchQuestion) {
-      const task = formatPlanStepPromptFallback(specStep, step.title)
-      return {
-        ...existing,
-        task,
-        argsPreview: specStep.title,
-        argsJson: JSON.stringify({ task }, null, 2)
-      }
-    }
-    return existing
-  }
+  if (existing) return patchLegacyResearchTask(existing, step, details)
 
+  const specStep = details?.spec.steps.find((candidate) => candidate.id === step.id)
   const task = formatPlanStepPromptFallback(specStep, step.title)
   const cancelled = step.status === 'cancelled' || step.status === 'interrupted'
   return {

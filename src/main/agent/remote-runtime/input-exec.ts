@@ -77,6 +77,53 @@ async function dispatchOnSession(
   }
 }
 
+function createSessionLifecycleTracker(): {
+  closeSessionOnce: (target: RemoteSshSession) => Promise<void>
+  closeIfUnused: (target: RemoteSshSession) => Promise<void>
+  markPendingClose: (target: RemoteSshSession) => Promise<void>
+  drainPendingClose: () => RemoteSshSession[]
+  isClosed: (target: RemoteSshSession) => boolean
+  useSession: <T>(session: RemoteSshSession, fn: () => Promise<T>) => Promise<T>
+} {
+  const sessionUsers = new WeakMap<RemoteSshSession, number>()
+  const pendingClose = new Set<RemoteSshSession>()
+  const closedSessions = new WeakSet<RemoteSshSession>()
+  const closeSessionOnce = async (target: RemoteSshSession): Promise<void> => {
+    pendingClose.delete(target)
+    if (closedSessions.has(target)) return
+    closedSessions.add(target)
+    await target.close().catch(() => undefined)
+  }
+  const closeIfUnused = async (target: RemoteSshSession): Promise<void> => {
+    if ((sessionUsers.get(target) ?? 0) > 0) return
+    await closeSessionOnce(target)
+  }
+  return {
+    closeSessionOnce,
+    closeIfUnused,
+    markPendingClose: async (target) => {
+      pendingClose.add(target)
+      await closeIfUnused(target)
+    },
+    drainPendingClose: () => {
+      const deferred = [...pendingClose]
+      pendingClose.clear()
+      return deferred
+    },
+    isClosed: (target) => closedSessions.has(target),
+    useSession: async (session, fn) => {
+      sessionUsers.set(session, (sessionUsers.get(session) ?? 0) + 1)
+      try {
+        return await fn()
+      } finally {
+        const remaining = Math.max(0, (sessionUsers.get(session) ?? 1) - 1)
+        sessionUsers.set(session, remaining)
+        if (remaining === 0 && pendingClose.has(session)) await closeIfUnused(session)
+      }
+    }
+  }
+}
+
 export function createRemoteRuntimeInputExec(
   connect: () => Promise<RemoteSshSession>
 ): RemoteRuntimeInputExec {
@@ -85,16 +132,8 @@ export function createRemoteRuntimeInputExec(
   let inFlight = 0
   let idleTimer: ReturnType<typeof setTimeout> | null = null
   let closed = false
-  const sessionUsers = new WeakMap<RemoteSshSession, number>()
-  const pendingClose = new Set<RemoteSshSession>()
-  const closedSessions = new WeakSet<RemoteSshSession>()
-
-  const closeSessionOnce = async (target: RemoteSshSession): Promise<void> => {
-    pendingClose.delete(target)
-    if (closedSessions.has(target)) return
-    closedSessions.add(target)
-    await target.close().catch(() => undefined)
-  }
+  const { closeSessionOnce, markPendingClose, drainPendingClose, isClosed, useSession } =
+    createSessionLifecycleTracker()
 
   const clearIdleTimer = (): void => {
     if (!idleTimer) return
@@ -102,29 +141,10 @@ export function createRemoteRuntimeInputExec(
     idleTimer = null
   }
 
-  const closeIfUnused = async (target: RemoteSshSession): Promise<void> => {
-    if ((sessionUsers.get(target) ?? 0) > 0) return
-    await closeSessionOnce(target)
-  }
-
   const dropSession = async (target: RemoteSshSession | null): Promise<void> => {
-    if (!target || closedSessions.has(target)) return
+    if (!target || isClosed(target)) return
     if (activeSession === target) activeSession = null
-    pendingClose.add(target)
-    await closeIfUnused(target)
-  }
-
-  const useSession = async <T>(session: RemoteSshSession, fn: () => Promise<T>): Promise<T> => {
-    sessionUsers.set(session, (sessionUsers.get(session) ?? 0) + 1)
-    try {
-      return await fn()
-    } finally {
-      const remaining = Math.max(0, (sessionUsers.get(session) ?? 1) - 1)
-      sessionUsers.set(session, remaining)
-      if (remaining === 0 && pendingClose.has(session)) {
-        await closeIfUnused(session)
-      }
-    }
+    await markPendingClose(target)
   }
 
   const scheduleIdleClose = (): void => {
@@ -176,8 +196,7 @@ export function createRemoteRuntimeInputExec(
     const pending = connecting
     const current = activeSession
     activeSession = null
-    const deferred = [...pendingClose]
-    pendingClose.clear()
+    const deferred = drainPendingClose()
     const sessionsToClose = new Set<RemoteSshSession>(deferred)
     if (current) sessionsToClose.add(current)
     await Promise.all([
