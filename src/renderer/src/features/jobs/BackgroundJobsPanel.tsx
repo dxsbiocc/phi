@@ -3,7 +3,7 @@ import { jobsCopy } from './lib/jobsCopy'
 import { OverlayScroll } from '../../components/OverlayScroll'
 import { useUiLanguage } from '../../lib/i18n'
 import { AnimatedList, AnimatedListItem } from './components/AnimatedList'
-import { Box, IconButton, Tooltip, Typography } from '@mui/material'
+import { Box, Button, Stack, Tooltip, Typography } from '@mui/material'
 import { useEffect, useMemo, useState } from 'react'
 
 import { PhiIcons } from '../../icons'
@@ -20,6 +20,12 @@ import { BackgroundJobRow } from './components/BackgroundJobRow'
 import { BackgroundWorkflowRow } from './components/BackgroundWorkflowRow'
 import { useBackgroundJobsData } from './hooks/useBackgroundJobsData'
 import type { UnifiedBackgroundJob } from './lib/backgroundJobs'
+import {
+  backgroundJobCategoryTitle,
+  categorizeBackgroundJobs,
+  type BackgroundJobCategoryId,
+  type BackgroundJobCategorySection
+} from './lib/backgroundJobCategories'
 import { groupBackgroundJobs, type BackgroundJobDisplayItem } from './lib/backgroundJobGroups'
 import {
   resolveRequestedBackgroundJobKey,
@@ -27,6 +33,58 @@ import {
 } from './lib/requestedBackgroundJob'
 
 const ClearIcon = PhiIcons.action.delete
+const ErrorBadgeIcon = PhiIcons.state.blocked
+
+function CategorySummaryBadges({
+  section,
+  expanded
+}: {
+  section: BackgroundJobCategorySection
+  expanded: boolean
+}): React.JSX.Element | null {
+  if (section.runningCount === 0 && section.errorCount === 0) {
+    if (expanded || section.completedCount === 0) return null
+    return (
+      <Typography variant="caption" color="text.secondary" noWrap>
+        {jobsCopy.categoryCompletedCount(section.completedCount)}
+      </Typography>
+    )
+  }
+  return (
+    <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
+      {section.runningCount > 0 && (
+        <Stack direction="row" spacing={0.4} sx={{ alignItems: 'center', color: 'primary.main' }}>
+          <Box
+            component="span"
+            aria-hidden
+            sx={{
+              width: 6,
+              height: 6,
+              borderRadius: '50%',
+              bgcolor: 'primary.main',
+              '@keyframes phiJobPulse': {
+                '0%, 100%': { opacity: 1 },
+                '50%': { opacity: 0.35 }
+              },
+              animation: 'phiJobPulse 1.6s ease-in-out infinite'
+            }}
+          />
+          <Typography variant="caption" noWrap sx={{ color: 'inherit', fontWeight: 600 }}>
+            {jobsCopy.categoryRunningCount(section.runningCount)}
+          </Typography>
+        </Stack>
+      )}
+      {section.errorCount > 0 && (
+        <Stack direction="row" spacing={0.35} sx={{ alignItems: 'center', color: 'error.main' }}>
+          <ErrorBadgeIcon size={12} aria-hidden />
+          <Typography variant="caption" noWrap sx={{ color: 'inherit', fontWeight: 600 }}>
+            {jobsCopy.categoryFailedCount(section.errorCount)}
+          </Typography>
+        </Stack>
+      )}
+    </Stack>
+  )
+}
 
 export { LATEST_JUPYTER_JOB_KEY } from './lib/requestedBackgroundJob'
 
@@ -48,7 +106,7 @@ function PinnedAppUpdateSlot({
   appUpdatePinned: boolean
   row: React.JSX.Element
 }): React.JSX.Element | null {
-  if (!appUpdatePinned && (loaded || !appUpdateActive)) return null
+  if (loaded || (!appUpdatePinned && !appUpdateActive)) return null
   return <Box sx={{ pt: 0.75, px: 0.5 }}>{row}</Box>
 }
 
@@ -87,20 +145,23 @@ export function BackgroundJobsPanel({
   } = useAppUpdateDownload()
   const [busyKey, setBusyKey] = useState<string | null>(null)
   const [selectedKey, setSelectedKey] = useState<string | null>(null)
-  const [runningExpanded, setRunningExpanded] = useState(true)
-  const [finishedExpanded, setFinishedExpanded] = useState(false)
+  const [expandedOverrides, setExpandedOverrides] = useState<
+    Partial<Record<BackgroundJobCategoryId, boolean>>
+  >({})
   const [expandedWorkflows, setExpandedWorkflows] = useState<Set<string>>(() => new Set())
   const all = [...jobs.active, ...jobs.recent]
   const display = useMemo(
     () => groupBackgroundJobs([...jobs.active, ...jobs.recent]),
     [jobs.active, jobs.recent]
   )
-  const activeDisplay = display.filter((item) => item.active)
   const recentDisplay = display.filter((item) => !item.active)
   const appUpdateActive = isAppUpdateDownloadActive(appUpdateDownloadState)
   const appUpdatePinned =
     appUpdateDownloadState.stage === 'downloaded' || appUpdateDownloadState.stage === 'error'
-  const runningCount = activeDisplay.length + (appUpdateActive ? 1 : 0)
+  const sections = useMemo(
+    () => categorizeBackgroundJobs(display, appUpdateDownloadState.stage),
+    [display, appUpdateDownloadState.stage]
+  )
   const selected = resolveSelectedBackgroundJob(selectedKey, all, data.notebookAiJobs)
 
   useEffect(() => {
@@ -123,8 +184,7 @@ export function BackgroundJobsPanel({
       const timer = window.setTimeout(() => {
         setSelectedKey(null)
         setExpandedWorkflows((current) => new Set(current).add(requestedJobKey))
-        if (workflow.active) setRunningExpanded(true)
-        else setFinishedExpanded(true)
+        setExpandedOverrides((current) => ({ ...current, workflows: true }))
         onRequestedJobHandled?.(requestedJobKey)
       }, 0)
       return () => window.clearTimeout(timer)
@@ -303,67 +363,69 @@ export function BackgroundJobsPanel({
               {jobsCopy.loadingJobs}
             </Typography>
           )}
-          {/* Both groups stay visible when empty, e.g. right after clearing finished jobs. */}
-          {loaded && (
-            <>
-              <BackgroundJobGroup
-                id="running"
-                title={jobsCopy.running}
-                count={runningCount}
-                expanded={runningExpanded}
-                onToggle={() => setRunningExpanded((value) => !value)}
-              >
-                {runningCount === 0 ? (
-                  <Typography
-                    variant="caption"
-                    color="text.secondary"
-                    sx={{ ...workspacePanelText.body, px: 0.5 }}
-                  >
-                    {jobsCopy.noRunningJobs}
-                  </Typography>
-                ) : (
-                  <>
-                    {appUpdateActive && appUpdateRow}
-                    <AnimatedList animateInitial>
-                      {activeDisplay.map(renderDisplayRow)}
-                    </AnimatedList>
-                  </>
-                )}
-              </BackgroundJobGroup>
-              <BackgroundJobGroup
-                id="finished"
-                title={jobsCopy.completed}
-                count={recentDisplay.length}
-                expanded={finishedExpanded}
-                onToggle={() => setFinishedExpanded((value) => !value)}
-                action={
-                  recentDisplay.length > 0 ? (
-                    <Tooltip title={jobsCopy.clearCompletedHistoryRunningJobsAreUnaffected}>
-                      <IconButton
-                        size="small"
-                        aria-label={jobsCopy.clearCompleted}
-                        onClick={clearCompleted}
-                      >
-                        <ClearIcon size={15} />
-                      </IconButton>
-                    </Tooltip>
-                  ) : undefined
-                }
-              >
-                {recentDisplay.length === 0 ? (
-                  <Typography
-                    variant="caption"
-                    color="text.secondary"
-                    sx={{ ...workspacePanelText.body, px: 0.5 }}
-                  >
-                    {jobsCopy.noFinishedJobsYet}
-                  </Typography>
-                ) : (
-                  <AnimatedList animateInitial>{recentDisplay.map(renderDisplayRow)}</AnimatedList>
-                )}
-              </BackgroundJobGroup>
-            </>
+          {loaded && recentDisplay.length > 0 && (
+            <Stack
+              direction="row"
+              sx={{ justifyContent: 'flex-end', alignItems: 'center', px: 1, pt: 0.5 }}
+            >
+              <Tooltip title={jobsCopy.clearCompletedHistoryRunningJobsAreUnaffected}>
+                <Button
+                  size="small"
+                  color="inherit"
+                  aria-label={jobsCopy.clearCompleted}
+                  startIcon={<ClearIcon size={14} />}
+                  onClick={clearCompleted}
+                  sx={{
+                    color: 'text.secondary',
+                    fontSize: '0.75rem',
+                    minWidth: 0,
+                    px: 0.75,
+                    py: 0.25,
+                    textTransform: 'none'
+                  }}
+                >
+                  {jobsCopy.clearCompleted}
+                </Button>
+              </Tooltip>
+            </Stack>
           )}
+          {loaded && sections.length === 0 && (
+            <Typography
+              variant="body2"
+              color="text.secondary"
+              sx={{ ...workspacePanelText.body, px: 1.5, py: 1.5 }}
+            >
+              {jobsCopy.noBackgroundJobsYet}
+            </Typography>
+          )}
+          {loaded &&
+            sections.map((section, index) => {
+              const expanded = expandedOverrides[section.id] ?? section.defaultExpanded
+              return (
+                <BackgroundJobGroup
+                  key={section.id}
+                  id={section.id}
+                  title={backgroundJobCategoryTitle(section.id)}
+                  count={section.totalCount}
+                  divider={index > 0}
+                  expanded={expanded}
+                  summary={<CategorySummaryBadges section={section} expanded={expanded} />}
+                  onToggle={() =>
+                    setExpandedOverrides((current) => ({
+                      ...current,
+                      [section.id]: !(current[section.id] ?? section.defaultExpanded)
+                    }))
+                  }
+                >
+                  {section.includeAppUpdate && appUpdateRow}
+                  {section.items.length > 0 && (
+                    <AnimatedList animateInitial>
+                      {section.items.map(renderDisplayRow)}
+                    </AnimatedList>
+                  )}
+                </BackgroundJobGroup>
+              )
+            })}
         </OverlayScroll>
       )}
     </Box>

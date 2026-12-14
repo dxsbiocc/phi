@@ -2,9 +2,11 @@ import { Box, ButtonBase, Collapse, Stack, Typography } from '@mui/material'
 
 import { useUiLanguage } from '../../../lib/i18n'
 import { PhiIcons } from '../../../icons'
+import { displayItemVisualState } from '../lib/backgroundJobCategories'
 import { workflowStepCounts, type BackgroundJobDisplayItem } from '../lib/backgroundJobGroups'
 import { jobsCopy } from '../lib/jobsCopy'
 import { BackgroundJobIcon } from './BackgroundJobIcon'
+import { JobStateIcon, jobRowStateSx } from './BackgroundJobRow'
 
 type Workflow = Extract<BackgroundJobDisplayItem, { kind: 'workflow' }>
 
@@ -25,32 +27,57 @@ export function BackgroundWorkflowRow({
     ['slurm', 'slurm-controller'].includes(job.run.executor)
   )
   const waiting = workflow.active && !workflow.jobs.some((job) => job.active)
+  const visualState = displayItemVisualState(workflow)
+  const stateColor =
+    visualState === 'running'
+      ? 'info.main'
+      : visualState === 'error'
+        ? 'error.main'
+        : visualState === 'cancelled'
+          ? 'text.disabled'
+          : 'success.main'
   const ToggleIcon = expanded ? PhiIcons.action.collapse : PhiIcons.action.expand
   return (
-    <Box data-phi-background-workflow={workflow.key} sx={{ mb: 0.9, minWidth: 0 }}>
+    <Box
+      data-phi-background-workflow={workflow.key}
+      data-phi-background-workflow-state={visualState}
+      sx={{ mb: 0.9, minWidth: 0 }}
+    >
       <ButtonBase
         onClick={onToggle}
         aria-expanded={expanded}
         aria-label={workflow.title}
-        sx={{
-          width: '100%',
-          minHeight: 68,
-          p: 1,
-          gap: 1,
-          border: 1,
-          borderColor: 'divider',
-          borderRadius: 2,
-          bgcolor: 'background.paper',
-          boxShadow: '0 2px 5px rgba(18, 35, 43, 0.05), 0 8px 20px rgba(18, 35, 43, 0.04)',
-          textAlign: 'left',
-          justifyContent: 'flex-start'
-        }}
+        sx={[
+          {
+            width: '100%',
+            minHeight: 68,
+            p: 1,
+            gap: 1,
+            border: 1,
+            borderColor: 'divider',
+            borderRadius: 2,
+            bgcolor: 'background.paper',
+            textAlign: 'left',
+            justifyContent: 'flex-start'
+          },
+          jobRowStateSx(visualState)
+        ]}
       >
         <BackgroundJobIcon kind="wrapper" />
         <Box sx={{ flex: 1, minWidth: 0 }}>
-          <Typography variant="body2" sx={{ fontWeight: 700 }} noWrap title={workflow.title}>
-            {workflow.title}
-          </Typography>
+          <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center', minWidth: 0 }}>
+            <Typography
+              variant="body2"
+              sx={{ fontWeight: 700, flex: 1, minWidth: 0 }}
+              noWrap
+              title={workflow.title}
+            >
+              {workflow.title}
+            </Typography>
+            <Box sx={{ display: 'inline-flex', alignItems: 'center', color: stateColor }}>
+              <JobStateIcon state={visualState} />
+            </Box>
+          </Stack>
           <Stack direction="row" spacing={0.75} sx={{ minWidth: 0, color: 'text.secondary' }}>
             <Typography variant="caption" noWrap>
               {workflow.expectedSteps === undefined

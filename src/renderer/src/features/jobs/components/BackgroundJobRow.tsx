@@ -1,11 +1,16 @@
 import { jobsCopy } from '../lib/jobsCopy'
 import { useUiLanguage } from '../../../lib/i18n'
-import { IconButton, LinearProgress, Stack, Tooltip } from '@mui/material'
+import { alpha, Box, IconButton, LinearProgress, Stack, Tooltip, type Theme } from '@mui/material'
+import type { SystemStyleObject } from '@mui/system'
 
 import { PhiIcons } from '../../../icons'
 import { LabeledIconButton } from '../../../components/LabeledIconButton'
 import { SidePanelCard } from '../../../components/SidePanelCard'
 import type { UnifiedBackgroundJob } from '../lib/backgroundJobs'
+import {
+  backgroundJobVisualState,
+  type BackgroundJobVisualState
+} from '../lib/backgroundJobCategories'
 import { BackgroundJobIcon } from './BackgroundJobIcon'
 import { usePluginJobIcon } from '../hooks/pluginJobIcons'
 import {
@@ -20,6 +25,81 @@ import {
 } from '../lib/backgroundJobLabels'
 
 const StopIcon = PhiIcons.action.stop
+const RunningIcon = PhiIcons.state.inProgress
+const DoneIcon = PhiIcons.state.done
+const ErrorIcon = PhiIcons.state.blocked
+const CancelledIcon = PhiIcons.state.abandoned
+
+export function jobRowStateSx(
+  state: BackgroundJobVisualState
+): (theme: Theme) => SystemStyleObject<Theme> {
+  if (state === 'running') {
+    return (theme) => {
+      const dark = theme.palette.mode === 'dark'
+      return {
+        bgcolor: alpha(theme.palette.primary.main, dark ? 0.12 : 0.055),
+        borderColor: alpha(theme.palette.primary.main, dark ? 0.34 : 0.24),
+        boxShadow: `inset 3px 0 0 ${theme.palette.primary.main}`,
+        '&:hover': {
+          bgcolor: alpha(theme.palette.primary.main, dark ? 0.17 : 0.085),
+          borderColor: alpha(theme.palette.primary.main, dark ? 0.48 : 0.36)
+        }
+      }
+    }
+  }
+  if (state === 'error') {
+    return (theme) => {
+      const dark = theme.palette.mode === 'dark'
+      return {
+        bgcolor: alpha(theme.palette.error.main, dark ? 0.12 : 0.05),
+        borderColor: alpha(theme.palette.error.main, dark ? 0.36 : 0.28),
+        boxShadow: `inset 3px 0 0 ${theme.palette.error.main}`,
+        '&:hover': {
+          bgcolor: alpha(theme.palette.error.main, dark ? 0.17 : 0.085),
+          borderColor: alpha(theme.palette.error.main, dark ? 0.5 : 0.4)
+        }
+      }
+    }
+  }
+  return (theme) => ({
+    bgcolor: 'transparent',
+    borderColor: alpha(theme.palette.divider, 0.8),
+    boxShadow: 'none',
+    '& .MuiTypography-body2': {
+      fontWeight: 500,
+      ...(state === 'cancelled' ? { color: 'text.secondary' } : null)
+    },
+    '&:hover': {
+      bgcolor: 'action.hover',
+      borderColor: 'divider'
+    }
+  })
+}
+
+export function JobStateIcon({ state }: { state: BackgroundJobVisualState }): React.JSX.Element {
+  if (state === 'running') {
+    return (
+      <Box
+        component="span"
+        aria-hidden
+        sx={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          '@keyframes phiJobSpin': {
+            '0%': { transform: 'rotate(0deg)' },
+            '100%': { transform: 'rotate(360deg)' }
+          },
+          animation: 'phiJobSpin 1.2s linear infinite'
+        }}
+      >
+        <RunningIcon size={13} />
+      </Box>
+    )
+  }
+  if (state === 'error') return <ErrorIcon size={14} aria-hidden />
+  if (state === 'cancelled') return <CancelledIcon size={13} aria-hidden />
+  return <DoneIcon size={13} aria-hidden />
+}
 
 /** One job in the list. The whole row opens its detail inside the panel. */
 export function BackgroundJobRow({
@@ -48,12 +128,14 @@ export function BackgroundJobRow({
   const canStop = canStopJob(item)
   const canRetryJob = Boolean(onRetry && item.kind !== 'history')
   const kind = item.kind === 'history' ? item.snapshot.sourceKind : item.kind
+  const visualState = backgroundJobVisualState(item)
   return (
     <SidePanelCard
       role="button"
       tabIndex={0}
       aria-label={jobsCopy.viewDetailsForValue(title)}
       data-phi-background-job={item.key}
+      data-phi-background-job-state={visualState}
       onClick={() => onOpen(item)}
       onKeyDown={(event) => {
         if (event.currentTarget !== event.target) return
@@ -65,10 +147,12 @@ export function BackgroundJobRow({
       icon={<BackgroundJobIcon kind={kind} icon={pluginIcon} jobKey={item.key} />}
       title={title}
       status={status.label}
+      statusIcon={<JobStateIcon state={visualState} />}
       statusColor={JOB_TONE_COLOR[status.tone]}
       subtitle={subtitle}
       compact={compact}
       reserveActionSpace={canStop || canRetryJob}
+      sx={jobRowStateSx(visualState)}
       footer={
         (item.kind === 'environment' || item.kind === 'upload') && item.active ? (
           <LinearProgress

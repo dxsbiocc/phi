@@ -14,6 +14,8 @@ export function BackgroundJobGroup({
   id,
   title,
   count,
+  summary,
+  divider = false,
   expanded,
   onToggle,
   action,
@@ -22,6 +24,8 @@ export function BackgroundJobGroup({
   id: string
   title: string
   count: number
+  summary?: React.ReactNode
+  divider?: boolean
   expanded: boolean
   onToggle: () => void
   action?: React.ReactNode
@@ -29,7 +33,14 @@ export function BackgroundJobGroup({
 }): React.JSX.Element {
   const contentId = `background-job-group-${id}`
   return (
-    <Box data-phi-background-job-group={id} sx={{ minWidth: 0, mb: 1 }}>
+    <Box
+      data-phi-background-job-group={id}
+      sx={{
+        minWidth: 0,
+        mb: 0.75,
+        ...(divider ? { borderTop: 1, borderColor: 'divider', pt: 0.75 } : null)
+      }}
+    >
       <Stack
         direction="row"
         spacing={0.5}
@@ -37,7 +48,7 @@ export function BackgroundJobGroup({
           alignItems: 'center',
           width: '100%',
           minWidth: 0,
-          minHeight: 40,
+          minHeight: 36,
           boxSizing: 'border-box',
           px: 0.75,
           borderRadius: 1
@@ -52,26 +63,34 @@ export function BackgroundJobGroup({
             flex: 1,
             minWidth: 0,
             alignSelf: 'stretch',
-            justifyContent: 'flex-start',
+            justifyContent: 'space-between',
             gap: 0.75,
             px: 0.5,
             py: 0.5,
             borderRadius: 1,
+            '&:hover': { bgcolor: 'action.hover' },
             '&.Mui-focus-visible': { outline: '2px solid', outlineColor: 'primary.main' }
           }}
         >
-          {expanded ? <CollapseIcon size={16} /> : <ExpandIcon size={16} />}
-          <Typography variant="subtitle2" sx={workspacePanelText.section}>
+          <Typography variant="subtitle2" noWrap sx={workspacePanelText.section}>
             {title}
           </Typography>
-          <Typography variant="body2" color="text.secondary" sx={workspacePanelText.body}>
-            {count}
-          </Typography>
+          <Stack
+            direction="row"
+            spacing={0.75}
+            sx={{ alignItems: 'center', flexShrink: 0, color: 'text.secondary' }}
+          >
+            {summary}
+            <Typography variant="body2" color="text.secondary" sx={workspacePanelText.body}>
+              {count}
+            </Typography>
+            {expanded ? <CollapseIcon size={15} /> : <ExpandIcon size={15} />}
+          </Stack>
         </ButtonBase>
         {action}
       </Stack>
       <Collapse in={expanded} id={contentId}>
-        <Box sx={{ pt: 0.75, px: 0.5 }}>{children}</Box>
+        <Box sx={{ pt: 0.5, px: 0.5 }}>{children}</Box>
       </Collapse>
     </Box>
   )

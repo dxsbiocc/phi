@@ -30,6 +30,10 @@ import {
 } from '../src/renderer/src/features/jobs/components/BackgroundJobArrivalNotice'
 import { newlyObservedJobs } from '../src/renderer/src/features/jobs/hooks/useBackgroundJobArrivals'
 import { jobsCopy } from '../src/renderer/src/features/jobs/lib/jobsCopy'
+import {
+  backgroundJobCategoryTitle,
+  categorizeBackgroundJobs
+} from '../src/renderer/src/features/jobs/lib/backgroundJobCategories'
 import { groupBackgroundJobs } from '../src/renderer/src/features/jobs/lib/backgroundJobGroups'
 import {
   remoteJupyterEntryLabel,
@@ -1038,4 +1042,142 @@ test('agent job details show Open step/agent session, hide redundant Open conver
   assert.match(activeShellMarkup, /Current conversation/)
   assert.doesNotMatch(activeShellMarkup, /Open conversation/)
   setUiLanguage('zh-CN')
+})
+
+test('categorizeBackgroundJobs groups by task type, sorts running -> error -> completed, and sets default expansion', () => {
+  const runningAgent: BackgroundAgentJob = {
+    agentSessionId: 'rt-1',
+    agentRunId: 'agent-run-1',
+    sessionId: 's-1',
+    sessionPath: 'phi-session:s-1',
+    sessionTitle: 'QC',
+    agent: 'BioInfo',
+    task: 'Inspect QC',
+    state: 'running',
+    background: true,
+    startedAt: '2026-09-27T10:01:00.000Z'
+  }
+  const failedAgent: BackgroundAgentJob = {
+    ...runningAgent,
+    agentRunId: 'agent-run-2',
+    state: 'error',
+    startedAt: '2026-09-27T10:02:00.000Z',
+    completedAt: '2026-09-27T10:02:30.000Z',
+    error: 'boom'
+  }
+  const completedAgent: BackgroundAgentJob = {
+    ...runningAgent,
+    agentRunId: 'agent-run-3',
+    state: 'done',
+    startedAt: '2026-09-27T10:03:00.000Z',
+    completedAt: '2026-09-27T10:03:30.000Z'
+  }
+  const completedWrapper: WrapperRun = {
+    runId: 'wrap-1',
+    wrapperId: 'fastqc',
+    wrapperName: 'FastQC',
+    projectId: 'p-1',
+    projectName: 'RNA-seq',
+    executor: 'local',
+    state: 'completed',
+    createdAt: '2026-09-27T10:00:00.000Z',
+    updatedAt: '2026-09-27T10:00:10.000Z',
+    completedAt: '2026-09-27T10:00:10.000Z'
+  }
+  const failedBuild: EnvironmentBuild = {
+    envId: 'env-1',
+    ref: 'phi:bio@1',
+    state: 'failed',
+    phase: 'failed',
+    progress: { packagesDone: 0, packages: 5 },
+    startedAt: '2026-09-27T09:59:00.000Z',
+    updatedAt: '2026-09-27T09:59:30.000Z',
+    error: 'Network timeout'
+  }
+
+  const jobs = selectBackgroundJobs(
+    [runningAgent, failedAgent, completedAgent],
+    [completedWrapper],
+    {},
+    [],
+    [failedBuild]
+  )
+  const display = groupBackgroundJobs([...jobs.active, ...jobs.recent])
+  const sections = categorizeBackgroundJobs(display, 'downloading')
+
+  // compute category is omitted because there are no shell/jupyter/notebook jobs
+  assert.deepEqual(
+    sections.map((s) => s.id),
+    ['subagents', 'workflows', 'system']
+  )
+
+  const subagents = sections[0]
+  assert.equal(subagents.runningCount, 1)
+  assert.equal(subagents.errorCount, 1)
+  assert.equal(subagents.completedCount, 1)
+  assert.equal(subagents.defaultExpanded, true)
+  // Running first, then error, then completed despite newer timestamps
+  assert.deepEqual(
+    subagents.items.map((item) => item.key),
+    ['agent:rt-1:agent-run-1', 'agent:rt-1:agent-run-2', 'agent:rt-1:agent-run-3']
+  )
+
+  // Purely completed workflows group defaults to collapsed
+  const workflows = sections[1]
+  assert.equal(workflows.runningCount, 0)
+  assert.equal(workflows.errorCount, 0)
+  assert.equal(workflows.completedCount, 1)
+  assert.equal(workflows.defaultExpanded, false)
+
+  // System group includes both failed environment build and downloading app update
+  const system = sections[2]
+  assert.equal(system.includeAppUpdate, true)
+  assert.equal(system.runningCount, 1)
+  assert.equal(system.errorCount, 1)
+  assert.equal(system.totalCount, 2)
+  assert.equal(system.defaultExpanded, true)
+
+  // Live localization switches category titles cleanly
+  setUiLanguage('en')
+  assert.equal(backgroundJobCategoryTitle('subagents'), 'Subagents')
+  assert.equal(backgroundJobCategoryTitle('workflows'), 'Workflows & Wrappers')
+  assert.equal(backgroundJobCategoryTitle('compute'), 'Shell & Notebook')
+  assert.equal(backgroundJobCategoryTitle('system'), 'System & Updates')
+  setUiLanguage('zh-CN')
+  assert.equal(backgroundJobCategoryTitle('subagents'), '子智能体')
+  assert.equal(backgroundJobCategoryTitle('workflows'), '分析流程与工具')
+  assert.equal(backgroundJobCategoryTitle('compute'), '命令与笔记本')
+  assert.equal(backgroundJobCategoryTitle('system'), '系统与环境')
+
+  // Distinct visual state attributes render on BackgroundJobRow
+  const runningHtml = render(
+    createElement(BackgroundJobRow, {
+      item: subagents.items[0].kind === 'job' ? subagents.items[0].job : jobs.active[0],
+      nowMs: Date.parse('2026-09-27T10:04:00.000Z'),
+      busy: false,
+      onOpen: () => undefined,
+      onStop: () => undefined
+    })
+  )
+  const failedHtml = render(
+    createElement(BackgroundJobRow, {
+      item: subagents.items[1].kind === 'job' ? subagents.items[1].job : jobs.recent[0],
+      nowMs: Date.parse('2026-09-27T10:04:00.000Z'),
+      busy: false,
+      onOpen: () => undefined,
+      onStop: () => undefined
+    })
+  )
+  const completedHtml = render(
+    createElement(BackgroundJobRow, {
+      item: subagents.items[2].kind === 'job' ? subagents.items[2].job : jobs.recent[1],
+      nowMs: Date.parse('2026-09-27T10:04:00.000Z'),
+      busy: false,
+      onOpen: () => undefined,
+      onStop: () => undefined
+    })
+  )
+  assert.match(runningHtml, /data-phi-background-job-state="running"/)
+  assert.match(failedHtml, /data-phi-background-job-state="error"/)
+  assert.match(completedHtml, /data-phi-background-job-state="completed"/)
 })

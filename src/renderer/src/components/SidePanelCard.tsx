@@ -14,6 +14,7 @@ export function SidePanelCard({
   icon,
   title,
   status,
+  statusIcon,
   statusColor = 'text.secondary',
   subtitle,
   statusPlacement = 'title',
@@ -29,6 +30,8 @@ export function SidePanelCard({
   icon: ReactNode
   title: string
   status: string
+  /** Optional leading icon rendered beside the status label. */
+  statusIcon?: ReactNode
   statusColor?: string
   subtitle: string
   /**
@@ -117,9 +120,16 @@ export function SidePanelCard({
                 >
                   {title}
                 </Typography>
-                <Typography variant="caption" noWrap sx={{ flexShrink: 0, color: statusColor }}>
-                  {status}
-                </Typography>
+                <Stack
+                  direction="row"
+                  spacing={0.4}
+                  sx={{ alignItems: 'center', flexShrink: 0, color: statusColor }}
+                >
+                  {statusIcon}
+                  <Typography variant="caption" noWrap sx={{ color: 'inherit' }}>
+                    {status}
+                  </Typography>
+                </Stack>
               </Stack>
               {subtitleNode}
             </>
