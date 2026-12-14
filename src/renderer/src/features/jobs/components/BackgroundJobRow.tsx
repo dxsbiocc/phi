@@ -115,9 +115,8 @@ export function BackgroundJobRow({
   onRetry
 }: {
   item: UnifiedBackgroundJob
-  nowMs: number
   busy: boolean
-  /** Workflow steps show the tool name and status, without the source line. */
+  /** Compact row height for tighter lists. */
   compact?: boolean
   onOpen: (item: UnifiedBackgroundJob) => void
   onStop: (item: UnifiedBackgroundJob) => void
@@ -188,18 +187,23 @@ export function BackgroundJobRow({
                 <IconButton
                   size="small"
                   aria-label={stopAriaLabel(item)}
-                  disabled={busy}
+                  aria-disabled={busy || undefined}
                   onClick={(event) => {
                     event.stopPropagation()
+                    if (busy) return
                     onStop(item)
                   }}
                   sx={(theme) => ({
                     p: 0.3,
                     color: 'text.secondary',
-                    '&:hover': {
-                      color: 'error.main',
-                      bgcolor: alpha(theme.palette.error.main, 0.1)
-                    }
+                    opacity: busy ? 0.45 : 1,
+                    cursor: busy ? 'default' : 'pointer',
+                    '&:hover': busy
+                      ? undefined
+                      : {
+                          color: 'error.main',
+                          bgcolor: alpha(theme.palette.error.main, 0.1)
+                        }
                   })}
                 >
                   <StopIcon size={13} />
@@ -210,11 +214,13 @@ export function BackgroundJobRow({
             <LabeledIconButton
               label={jobsCopy.retry}
               size="small"
-              disabled={busy}
+              aria-disabled={busy || undefined}
               onClick={(event) => {
                 event.stopPropagation()
+                if (busy) return
                 onRetry(item)
               }}
+              sx={busy ? { opacity: 0.45, cursor: 'default' } : undefined}
             >
               <PhiIcons.action.refresh size={14} aria-hidden />
             </LabeledIconButton>

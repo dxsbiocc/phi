@@ -60,6 +60,7 @@ export function ArrivalCard({
                 : item.job.kind
           }
           icon={pluginIcon}
+          jobKey={item.kind === 'job' ? item.job.key : undefined}
           agentName={
             item.kind === 'job' &&
             (item.job.kind === 'agent' ||

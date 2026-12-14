@@ -1,7 +1,6 @@
 import { getUiLocale } from '../../../lib/i18n'
 import { jobsCopy } from './jobsCopy'
 import type { LiveBackgroundJob, UnifiedBackgroundJob } from './backgroundJobs'
-import { workflowStepSummary } from './backgroundJobGroups'
 import {
   jobDetailFields,
   jobSource,
@@ -218,12 +217,7 @@ function snapshotOf(item: LiveBackgroundJob): JobHistorySnapshot | undefined {
     key: item.key,
     sourceKind: item.kind,
     timestamp: item.timestamp,
-    title:
-      item.kind === 'shell'
-        ? jobsCopy.backgroundCommand
-        : item.kind === 'wrapper'
-          ? item.run.wrapper.shortId || item.run.wrapper.canonicalId
-          : jobTitle(item),
+    title: item.kind === 'shell' ? jobsCopy.backgroundCommand : jobTitle(item),
     source: jobSource(item) || (item.kind === 'agent' ? 'Agent' : jobsCopy.backgroundCommand),
     status,
     fields,
@@ -335,37 +329,6 @@ export class BackgroundJobHistory {
     active: UnifiedBackgroundJob[]
     recent: UnifiedBackgroundJob[]
   } {
-    const workflows = new Map<
-      string,
-      {
-        active: boolean
-        expected: number
-        jobs: Extract<LiveBackgroundJob, { kind: 'wrapper' }>[]
-      }
-    >()
-    for (const item of [...live.active, ...live.recent]) {
-      if (item.kind !== 'wrapper' || !item.run.workflow) continue
-      const { id, totalSteps } = item.run.workflow
-      const current = workflows.get(id) ?? { active: false, expected: 0, jobs: [] }
-      current.active ||= item.active
-      current.jobs.push(item)
-      current.expected = Math.max(current.expected, totalSteps ?? 0)
-      workflows.set(id, current)
-    }
-    const unfinishedWorkflows = new Set(
-      [...workflows.entries()]
-        .filter(([, workflow]) => {
-          if (workflow.active) return true
-          if (workflow.expected === 0) return false
-          const summary = workflowStepSummary(workflow.jobs)
-          return (
-            summary.latest.length < workflow.expected &&
-            summary.failed === 0 &&
-            summary.cancelled === 0
-          )
-        })
-        .map(([id]) => id)
-    )
     const liveKeys = new Set([...live.active, ...live.recent].map((item) => item.key))
     const restored: RetainedBackgroundJob[] = this.state.records
       .filter((item) => !liveKeys.has(item.key) && this.visible(item))
@@ -378,16 +341,7 @@ export class BackgroundJobHistory {
       }))
     return {
       active: [...live.active],
-      recent: [
-        ...live.recent.filter(
-          (item) =>
-            this.visible(item) ||
-            (item.kind === 'wrapper' &&
-              item.run.workflow &&
-              unfinishedWorkflows.has(item.run.workflow.id))
-        ),
-        ...restored
-      ]
+      recent: [...live.recent.filter((item) => this.visible(item)), ...restored]
         .sort(newestFirst)
         .slice(0, MAX_RETAINED_BACKGROUND_JOBS)
     }

@@ -22,7 +22,7 @@ import { BackgroundJobDetail } from '../src/renderer/src/features/jobs/component
 import { scrollJupyterLogToEnd } from '../src/renderer/src/features/jobs/lib/jupyterLogScroll'
 import { BackgroundJobGroup } from '../src/renderer/src/components/BackgroundJobGroup'
 import { BackgroundJobRow } from '../src/renderer/src/features/jobs/components/BackgroundJobRow'
-import { BackgroundWorkflowRow } from '../src/renderer/src/features/jobs/components/BackgroundWorkflowRow'
+import { needsFastPoll } from '../src/renderer/src/features/jobs/lib/backgroundJobSources'
 import { BackgroundJobIcon } from '../src/renderer/src/features/jobs/components/BackgroundJobIcon'
 import { BackgroundJobArrivalNotice } from '../src/renderer/src/features/jobs/components/BackgroundJobArrivalNotice'
 import { ArrivalCard } from '../src/renderer/src/features/jobs/components/BackgroundJobArrivalList'
@@ -724,7 +724,6 @@ test('a job row opens its detail as a whole and no longer jumps to the conversat
   const markup = render(
     createElement(BackgroundJobRow, {
       item,
-      nowMs: Date.parse('2026-09-27T10:00:05.000Z'),
       busy: false,
       onOpen: () => undefined,
       onStop: () => undefined
@@ -754,7 +753,6 @@ test('active and finished task cards retain the same fixed height', () => {
     const markup = render(
       createElement(BackgroundJobRow, {
         item,
-        nowMs: Date.parse('2026-09-27T10:02:00.000Z'),
         busy: false,
         onOpen: () => undefined,
         onStop: () => undefined
@@ -769,41 +767,13 @@ test('Jupyter job cards use the current Phi material icon', () => {
   assert.match(markup, /data-phi-material-icon="jupyter"/)
 })
 
-test('a grouped RNA-seq run uses one compact parent card with Slurm context', () => {
-  const live = selectBackgroundJobs(
-    [],
-    [
-      wrapper({
-        origin: 'composition',
-        executor: 'slurm',
-        workflow: { id: 'rna-1', name: 'RNA-seq', step: 'QC', totalSteps: 4 }
-      })
-    ]
-  )
-  const workflow = groupBackgroundJobs(live.active)[0]
-  assert.equal(workflow.kind, 'workflow')
-  if (workflow.kind !== 'workflow') return
-  const markup = render(
-    createElement(BackgroundWorkflowRow, {
-      workflow,
-      expanded: false,
-      onToggle: () => undefined,
-      renderChild: () => null
-    })
-  )
-  assert.match(markup, /data-phi-background-workflow="workflow:rna-1"/)
-  assert.match(markup, /RNA-seq/)
-  assert.match(markup, /0\/4 步完成/)
-  assert.match(markup, /Slurm/)
-  assert.match(markup, /min-height:40px/)
-})
-
-test('an expanded workflow step shows its name and status without a label above the card', () => {
-  const live = selectBackgroundJobs(
+test('a flat wrapper step row shows its step title and workflow name subtitle, and busy stop uses aria-disabled', () => {
+  const [job] = selectBackgroundJobs(
     [],
     [
       wrapper({
         runId: 'wrun_fastqc',
+        origin: 'composition',
         executor: 'slurm',
         remote: { host: 'GPU', runDir: '/remote/run' },
         wrapper: {
@@ -815,30 +785,52 @@ test('an expanded workflow step shows its name and status without a label above 
         workflow: { id: 'rna-1', name: 'Paired-end RNA-seq', step: '1_fastqc', totalSteps: 4 }
       })
     ]
-  )
-  const workflow = groupBackgroundJobs(live.active)[0]
-  assert.equal(workflow.kind, 'workflow')
-  if (workflow.kind !== 'workflow') return
+  ).active
+  assert.ok(job)
   const markup = render(
-    createElement(BackgroundWorkflowRow, {
-      workflow,
-      expanded: true,
-      onToggle: () => undefined,
-      renderChild: (job) =>
-        createElement(BackgroundJobRow, {
-          compact: true,
-          item: job,
-          nowMs: Date.parse('2026-09-27T10:02:00.000Z'),
-          busy: false,
-          onOpen: () => undefined,
-          onStop: () => undefined
-        })
+    createElement(BackgroundJobRow, {
+      item: job,
+      busy: true,
+      onOpen: () => undefined,
+      onStop: () => undefined
     })
   )
   assert.match(markup, /1_fastqc/)
-  assert.doesNotMatch(markup, /fastqc ·/)
-  assert.doesNotMatch(markup, /Wrapper · wrun_fastqc/)
-  assert.match(markup, /height:32px/)
+  assert.match(markup, /Paired-end RNA-seq/)
+  assert.doesNotMatch(markup, /运行 Wrapper/)
+  assert.match(markup, /aria-disabled="true"/)
+  assert.doesNotMatch(markup, /disabled=""/)
+  assert.match(markup, /height:40px/)
+})
+
+test('needsFastPoll polls agentJobs for active foreground runs as well as background runs', () => {
+  const fgAgent: BackgroundAgentJob = {
+    ...agent,
+    background: false,
+    canControl: true,
+    state: 'running'
+  }
+  const fakeApi = { onAgentEvent: () => () => undefined } as unknown as Window['api']
+  const emptyData = {
+    agentJobs: [fgAgent],
+    shellJobs: [],
+    wrapperRuns: [],
+    environmentBuilds: [],
+    connectorJobs: [],
+    uploadJobs: [],
+    jupyterJobs: [],
+    notebookAiJobs: [],
+    pluginInstallJobs: [],
+    resourceUninstallJobs: []
+  }
+  assert.equal(needsFastPoll('agentJobs', fakeApi, emptyData), true)
+  assert.equal(
+    needsFastPoll('agentJobs', fakeApi, {
+      ...emptyData,
+      agentJobs: [{ ...fgAgent, state: 'done' }]
+    }),
+    false
+  )
 })
 
 test('animated list starts new cards at the reference zero scale', () => {
@@ -1049,12 +1041,10 @@ test('agent job details show Open step/agent session, hide redundant Open conver
 
 test('categorizeBackgroundJobs groups by task type, sorts running -> error -> completed, and sets default expansion', () => {
   const runningAgent: BackgroundAgentJob = {
+    ...agent,
     agentSessionId: 'rt-1',
     agentRunId: 'agent-run-1',
-    sessionId: 's-1',
-    sessionPath: 'phi-session:s-1',
-    sessionTitle: 'QC',
-    agent: 'BioInfo',
+    agentName: 'BioInfo',
     task: 'Inspect QC',
     state: 'running',
     background: true,
@@ -1066,7 +1056,7 @@ test('categorizeBackgroundJobs groups by task type, sorts running -> error -> co
     state: 'error',
     startedAt: '2026-09-27T10:02:00.000Z',
     completedAt: '2026-09-27T10:02:30.000Z',
-    error: 'boom'
+    summary: 'boom'
   }
   const completedAgent: BackgroundAgentJob = {
     ...runningAgent,
@@ -1075,18 +1065,13 @@ test('categorizeBackgroundJobs groups by task type, sorts running -> error -> co
     startedAt: '2026-09-27T10:03:00.000Z',
     completedAt: '2026-09-27T10:03:30.000Z'
   }
-  const completedWrapper: WrapperRun = {
+  const completedWrapper: WrapperRun = wrapper({
     runId: 'wrap-1',
-    wrapperId: 'fastqc',
-    wrapperName: 'FastQC',
-    projectId: 'p-1',
-    projectName: 'RNA-seq',
-    executor: 'local',
     state: 'completed',
     createdAt: '2026-09-27T10:00:00.000Z',
     updatedAt: '2026-09-27T10:00:10.000Z',
     completedAt: '2026-09-27T10:00:10.000Z'
-  }
+  })
   const failedBuild: EnvironmentBuild = {
     envId: 'env-1',
     ref: 'phi:bio@1',
@@ -1105,7 +1090,13 @@ test('categorizeBackgroundJobs groups by task type, sorts running -> error -> co
     [],
     [failedBuild]
   )
-  const display = groupBackgroundJobs([...jobs.active, ...jobs.recent])
+  const display = [...jobs.active, ...jobs.recent].map((job) => ({
+    kind: 'job' as const,
+    key: job.key,
+    active: job.active,
+    timestamp: job.timestamp,
+    job
+  }))
   const sections = categorizeBackgroundJobs(display, 'downloading')
 
   // compute category is omitted because there are no shell/jupyter/notebook jobs
@@ -1156,7 +1147,6 @@ test('categorizeBackgroundJobs groups by task type, sorts running -> error -> co
   const runningHtml = render(
     createElement(BackgroundJobRow, {
       item: subagents.items[0].kind === 'job' ? subagents.items[0].job : jobs.active[0],
-      nowMs: Date.parse('2026-09-27T10:04:00.000Z'),
       busy: false,
       onOpen: () => undefined,
       onStop: () => undefined
@@ -1165,7 +1155,6 @@ test('categorizeBackgroundJobs groups by task type, sorts running -> error -> co
   const failedHtml = render(
     createElement(BackgroundJobRow, {
       item: subagents.items[1].kind === 'job' ? subagents.items[1].job : jobs.recent[0],
-      nowMs: Date.parse('2026-09-27T10:04:00.000Z'),
       busy: false,
       onOpen: () => undefined,
       onStop: () => undefined
@@ -1174,7 +1163,6 @@ test('categorizeBackgroundJobs groups by task type, sorts running -> error -> co
   const completedHtml = render(
     createElement(BackgroundJobRow, {
       item: subagents.items[2].kind === 'job' ? subagents.items[2].job : jobs.recent[1],
-      nowMs: Date.parse('2026-09-27T10:04:00.000Z'),
       busy: false,
       onOpen: () => undefined,
       onStop: () => undefined
@@ -1186,46 +1174,48 @@ test('categorizeBackgroundJobs groups by task type, sorts running -> error -> co
   assert.match(completedHtml, /data-phi-background-job-state="completed"/)
 })
 
-test('categorizeBackgroundJobs separates cancelled count and classifies partially-cancelled workflows as cancelled', () => {
+test('categorizeBackgroundJobs separates cancelled count on flat jobs', () => {
   const cancelledShell: BackgroundShellJob = {
-    id: 'shell-cancel-1',
+    agentSessionId: 'rt-1',
+    jobId: 'shell-cancel-1',
+    sessionId: 's-1',
+    sessionPath: 'phi-session:s-1',
+    sessionTitle: 'Shell',
     command: 'sleep 100',
-    cwd: '/tmp',
     state: 'cancelled',
     startedAt: '2026-09-27T10:00:00.000Z',
     completedAt: '2026-09-27T10:00:10.000Z'
   }
-  const workflowStepDone: WrapperRun = {
+  const workflowStepDone = wrapper({
     runId: 'wf-step-1',
-    wrapperId: 'fastqc',
-    wrapperName: 'FastQC',
     workflow: { id: 'wf-1', name: 'RNA-seq', step: 'QC', totalSteps: 2 },
-    projectId: 'p-1',
-    projectName: 'RNA-seq',
-    executor: 'local',
     state: 'completed',
     createdAt: '2026-09-27T10:00:00.000Z',
     updatedAt: '2026-09-27T10:00:10.000Z',
     completedAt: '2026-09-27T10:00:10.000Z'
-  }
-  const workflowStepCancelled: WrapperRun = {
-    ...workflowStepDone,
+  })
+  const workflowStepCancelled = wrapper({
     runId: 'wf-step-2',
-    wrapperId: 'salmon',
-    wrapperName: 'Salmon',
     workflow: { id: 'wf-1', name: 'RNA-seq', step: 'Quant', totalSteps: 2 },
     state: 'cancelled',
+    createdAt: '2026-09-27T10:00:00.000Z',
     updatedAt: '2026-09-27T10:00:20.000Z',
     completedAt: '2026-09-27T10:00:20.000Z'
-  }
+  })
 
   const jobs = selectBackgroundJobs([], [workflowStepDone, workflowStepCancelled], {}, [cancelledShell])
-  const display = groupBackgroundJobs([...jobs.active, ...jobs.recent])
+  const display = [...jobs.active, ...jobs.recent].map((job) => ({
+    kind: 'job' as const,
+    key: job.key,
+    active: job.active,
+    timestamp: job.timestamp,
+    job
+  }))
   const sections = categorizeBackgroundJobs(display)
 
   const workflows = sections.find((section) => section.id === 'workflows')
   assert.ok(workflows)
-  assert.equal(workflows.completedCount, 0)
+  assert.equal(workflows.completedCount, 1)
   assert.equal(workflows.cancelledCount, 1)
   assert.equal(workflows.defaultExpanded, false)
 

@@ -264,7 +264,7 @@ test('a cleared list stays cleared when an older renderer profile is merged', ()
   assert.deepEqual(new BackgroundJobHistory(currentStorage).select(empty()).recent, [])
 })
 
-test('clearing finished jobs preserves completed steps in an unfinished workflow', () => {
+test('clearing finished jobs clears completed wrapper steps even while another step is running', () => {
   const source = terminalJobs().find((job) => job.kind === 'wrapper')
   assert.ok(source && source.kind === 'wrapper')
   const workflow = { id: 'rna-1', name: 'RNA-seq', totalSteps: 4 }
@@ -288,13 +288,10 @@ test('clearing finished jobs preserves completed steps in an unfinished workflow
     visible.active.map((item) => item.key),
     ['wrapper:wrun-align']
   )
-  assert.deepEqual(
-    visible.recent.map((item) => item.key),
-    ['wrapper:wrun-qc']
-  )
+  assert.deepEqual(visible.recent, [])
 })
 
-test('clearing finished jobs keeps a retried unfinished workflow even when attempts reach the expected count', () => {
+test('clearing finished jobs clears completed wrapper steps in an abandoned partial workflow', () => {
   const runs = [
     workflowRun({
       runId: 'wrun_qc_failed',
@@ -327,28 +324,7 @@ test('clearing finished jobs keeps a retried unfinished workflow even when attem
   history.clearCompleted(live.recent, '2026-10-15T10:02:00.000Z')
   const visible = history.select(live)
   assert.deepEqual(visible.active, [])
-  const [workflow] = groupBackgroundJobs([...visible.recent])
-  assert.equal(workflow?.kind, 'workflow')
-  if (workflow?.kind !== 'workflow') return
-  assert.equal(workflow.active, true)
-  assert.equal(workflow.expectedSteps, 4)
-  assert.equal(workflow.totalSteps, 4)
-  assert.equal(workflowPhase(workflow), 'running')
-  assert.deepEqual(workflowStepCounts(workflow.jobs), { completed: 2, failed: 0 })
-  const keys = visible.recent.map((item) => item.key)
-  assert.ok(keys.includes('wrapper:wrun_qc_retry'))
-  assert.ok(keys.includes('wrapper:wrun_align_retry'))
-
-  const reversed = {
-    active: [...live.active].reverse(),
-    recent: [...live.recent].reverse()
-  }
-  const reversedHistory = new BackgroundJobHistory(new MemoryStorage())
-  reversedHistory.clearCompleted(reversed.recent, '2026-10-15T10:02:00.000Z')
-  assert.deepEqual(
-    reversedHistory.select(reversed).recent.map((item) => item.key),
-    keys
-  )
+  assert.deepEqual(visible.recent, [])
 })
 
 test('clearing hides a fully completed workflow despite superseded failures', () => {

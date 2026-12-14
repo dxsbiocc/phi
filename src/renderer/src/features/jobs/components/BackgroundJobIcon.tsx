@@ -28,7 +28,7 @@ function JobSymbol({
   jobKey,
   size
 }: {
-  kind: JobKind
+  kind: Exclude<JobKind, 'agent'>
   jobKey?: string
   size: number
 }): React.JSX.Element {
@@ -37,8 +37,6 @@ function JobSymbol({
     case 'jupyter':
     case 'notebook-ai':
       return <PhiIcons.file.jupyter size={Math.max(14, Math.round(size * 0.68))} />
-    case 'agent':
-      return <PhiIcons.entity.agent size={iconSize} />
     case 'wrapper':
       return <PhiIcons.entity.wrapper size={iconSize} />
     case 'shell':

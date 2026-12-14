@@ -143,7 +143,7 @@ export function BackgroundJobsPanel({
     cancelDownload: cancelAppUpdateDownload,
     installUpdate: installAppUpdate
   } = useAppUpdateDownload()
-  const [busyKey, setBusyKey] = useState<string | null>(null)
+  const [busyKeys, setBusyKeys] = useState<Set<string>>(() => new Set())
   const [selectedKey, setSelectedKey] = useState<string | null>(null)
   const [expandedOverrides, setExpandedOverrides] = useState<
     Partial<Record<BackgroundJobCategoryId, boolean>>
@@ -201,6 +201,12 @@ export function BackgroundJobsPanel({
   const selected = resolveSelectedBackgroundJob(selectedKey, all, data.notebookAiJobs)
 
   useEffect(() => {
+    if (!loaded || !selectedKey || selected) return
+    const timer = window.setTimeout(() => setSelectedKey(null), 0)
+    return () => window.clearTimeout(timer)
+  }, [loaded, selected, selectedKey])
+
+  useEffect(() => {
     if (!requestedConnectorJobId || !loaded) return
     const exists = [...jobs.active, ...jobs.recent].some(
       (item) => item.key === `connector:${requestedConnectorJobId}`
@@ -223,18 +229,20 @@ export function BackgroundJobsPanel({
           return right.timestamp.localeCompare(left.timestamp)
         })
       const target = matching[0]
-      if (!target) return
       const timer = window.setTimeout(() => {
-        setExpandedOverrides((current) => ({ ...current, workflows: true }))
-        setSelectedKey(target.key)
+        if (target) {
+          setExpandedOverrides((current) => ({ ...current, workflows: true }))
+          setSelectedKey(target.key)
+        }
         onRequestedJobHandled?.(requestedJobKey)
       }, 0)
       return () => window.clearTimeout(timer)
     }
     const key = resolveRequestedBackgroundJobKey(requestedJobKey, data, jobs.recent)
     if (!key) return
+    const resolved = resolveSelectedBackgroundJob(key, all, data.notebookAiJobs)
     const timer = window.setTimeout(() => {
-      if (key) setSelectedKey(key)
+      if (resolved) setSelectedKey(key)
       onRequestedJobHandled?.(requestedJobKey)
     }, 0)
     return () => window.clearTimeout(timer)
@@ -245,7 +253,11 @@ export function BackgroundJobsPanel({
     action: () => Promise<unknown>,
     failure: string
   ): Promise<void> => {
-    setBusyKey(item.key)
+    setBusyKeys((current) => {
+      const next = new Set(current)
+      next.add(item.key)
+      return next
+    })
     setError('')
     try {
       await action()
@@ -253,7 +265,12 @@ export function BackgroundJobsPanel({
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : failure)
     } finally {
-      setBusyKey(null)
+      setBusyKeys((current) => {
+        if (!current.has(item.key)) return current
+        const next = new Set(current)
+        next.delete(item.key)
+        return next
+      })
     }
   }
 
@@ -300,8 +317,7 @@ export function BackgroundJobsPanel({
     <AnimatedListItem key={item.key} enterDelayMs={Math.min(index, 4) * 65}>
       <BackgroundJobRow
         item={item}
-        nowMs={nowMs}
-        busy={busyKey === item.key}
+        busy={busyKeys.has(item.key)}
         onOpen={(job) => setSelectedKey(job.key)}
         onStop={stopJob}
         {...(canRetry(item) ? { onRetry: retryJob } : {})}
@@ -352,7 +368,7 @@ export function BackgroundJobsPanel({
         <BackgroundJobDetail
           item={selected}
           nowMs={nowMs}
-          busy={busyKey === selected.key}
+          busy={busyKeys.has(selected.key)}
           currentSessionPath={currentSessionPath}
           onBack={() => setSelectedKey(null)}
           onStop={stopJob}

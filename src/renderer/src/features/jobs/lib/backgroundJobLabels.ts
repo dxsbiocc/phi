@@ -385,6 +385,11 @@ function operationTarget(item: UnifiedBackgroundJob): string | undefined {
   if (item.kind === 'plugin') return item.install.version || undefined
   if (item.kind === 'uninstall') return item.uninstall.version || item.uninstall.detail || undefined
   if (item.kind === 'agent') return item.run.task || undefined
+  if (item.kind === 'wrapper') {
+    const title = jobTitle(item)
+    if (item.run.workflow?.name && item.run.workflow.name !== title) return item.run.workflow.name
+    return undefined
+  }
   if (item.kind === 'upload') return item.upload.destinationDirectory || jobsCopy.projectRoot
   if (item.kind === 'jupyter') return item.job.serverLabel || undefined
   return undefined
