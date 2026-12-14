@@ -406,6 +406,7 @@ function ChatView({
               historyPaging={historyPaging}
               historyPrependRevision={historyPrependRevision}
               isGenerating={isGenerating}
+              awaitingUser={Boolean(pendingApproval) || Boolean(pendingUserInteraction)}
               currentRunStartedAt={currentRunStartedAt}
               onGoSettings={onGoSettings}
               onOpenBackgroundJobs={onOpenBackgroundJobs}

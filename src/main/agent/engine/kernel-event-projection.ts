@@ -247,7 +247,10 @@ export function projectKernelEvent(
   if (event.type === 'agentRun.finished') {
     binding.activeAgentRuns = Math.max(0, binding.activeAgentRuns - 1)
     const runId = stringValue(payload?.runId)
-    if (runId) binding.activeAgentRunOwners?.delete(runId)
+    if (runId) {
+      binding.activeAgentRunOwners?.delete(runId)
+      binding.sink.agentRunFinished?.(runId)
+    }
     if (payload?.origin === 'host' && !stringValue(payload.toolCallId)) {
       binding.sink.event({
         type: 'agent_run_finished_host',

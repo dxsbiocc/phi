@@ -36,6 +36,10 @@ import {
   RoutedApprovalCoordinator,
   RoutedHostRegistry
 } from './routed-host-registry'
+import {
+  removeCachedActiveAgentRun,
+  syncCachedActiveAgentRunsFromEvent
+} from './routed-active-agent-runs'
 
 export type ApprovalDeliveryOutcome =
   | { readonly status: 'confirmed' }
@@ -148,6 +152,7 @@ export interface RoutedSessionDriver {
 export interface RoutedSessionSink {
   event(event: PhiAgentEvent): void
   state(state: WorkerSessionState): void
+  agentRunFinished?(runId: string): void
   approval?(request: unknown): void
   beginReconnect?(): number
   reconcileApprovals?(
@@ -191,6 +196,7 @@ interface Owner {
   driver?: RoutedSessionDriver
   pending?: Promise<RoutedSessionDriver>
   pendingPolicyRebuild?: (target: SessionPolicyMatchTarget) => ToolPolicySnapshot | undefined
+  lastKnownActiveAgentRuns?: readonly Record<string, unknown>[]
   retired: boolean
 }
 /** Routes main sessions through the kernel while retaining explicit auxiliary no-tools calls. */
@@ -437,7 +443,20 @@ export class SessionRoutingEngine implements PhiEngine {
       events: this.eventsById,
       states: this.statesById,
       approvals: this.approvalsById,
-      onEvent: (event) => this.approvalCoordinator.onEvent(params.sessionId, event),
+      onEvent: (event) => {
+        owner.lastKnownActiveAgentRuns = syncCachedActiveAgentRunsFromEvent(
+          params.sessionId,
+          owner.lastKnownActiveAgentRuns,
+          event
+        )
+        this.approvalCoordinator.onEvent(params.sessionId, event)
+      },
+      onAgentRunFinished: (runId) => {
+        owner.lastKnownActiveAgentRuns = removeCachedActiveAgentRun(
+          owner.lastKnownActiveAgentRuns,
+          runId
+        )
+      },
       deliverApproval: (requestId, request, listeners) =>
         this.approvalCoordinator.deliverOrBufferApproval(
           params.sessionId,
@@ -449,12 +468,14 @@ export class SessionRoutingEngine implements PhiEngine {
       onReconcileApprovals: (info, deliver) =>
         this.approvalCoordinator.reconcileBeforePolicySync(params.sessionId, info, deliver),
       onReconnected: (info) => this.approvalCoordinator.onReconnected(params.sessionId, info),
-      onInterrupted: () =>
+      onInterrupted: () => {
+        owner.lastKnownActiveAgentRuns = undefined
         this.approvalCoordinator.cancelSessionPendingDecisions(
           params.sessionId,
           'host_interrupted',
           { cancelOpenOwners: true, retireInsteadOfCancel: true }
         )
+      }
     })
     try {
       owner.pending = Promise.resolve().then(() => {
@@ -588,6 +609,7 @@ export class SessionRoutingEngine implements PhiEngine {
         }
       }
       owner.retired = true
+      owner.lastKnownActiveAgentRuns = undefined
       this.retireSessionApprovals(params.sessionId)
       try {
         if (!owner.driver) owner.controller.abort(new Error('Remote initialization disposed'))
@@ -817,9 +839,23 @@ export class SessionRoutingEngine implements PhiEngine {
       void params
       const results = await Promise.allSettled(
         [...this.owners.entries()].map(async ([sessionId, owner]) => {
-          if (owner.retired || !owner.driver?.isLive) return []
-          const runs = await owner.driver.agentRuns?.list()
-          return runs?.map((run) => ({ ...run, agentSessionId: sessionId })) ?? []
+          if (owner.retired) return []
+          if (!owner.driver?.isLive) return owner.lastKnownActiveAgentRuns ?? []
+          try {
+            const runs = await owner.driver.agentRuns?.list()
+            const mapped: Record<string, unknown>[] =
+              runs?.map((run) => ({ ...run, agentSessionId: sessionId })) ?? []
+            owner.lastKnownActiveAgentRuns = mapped.filter(
+              (run) =>
+                run.state === 'accepted' ||
+                run.state === 'started' ||
+                run.state === 'queued' ||
+                run.state === 'running'
+            )
+            return mapped
+          } catch {
+            return owner.lastKnownActiveAgentRuns ?? []
+          }
         })
       )
       return results.flatMap((result) => (result.status === 'fulfilled' ? result.value : []))

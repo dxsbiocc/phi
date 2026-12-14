@@ -5002,6 +5002,7 @@ async function harness(
     './agent/session/session-event-persistence',
     './agent/session/subagent-transcript-store',
     './agent/deliverables/final-declaration',
+    './agent/deliverables/run-artifact-ledger',
     './agent/engine/kernel-host/desktop-mcp-approval-gate',
     './agent/outside-project-session-grants',
     './agent/remote-workspace-tool-input',

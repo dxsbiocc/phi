@@ -52,7 +52,7 @@ export function needsFastPoll(
       return (
         typeof api.onAgentEvent !== 'function' ||
         data.agentJobs.some(
-          (job) => job.background && (job.state === 'queued' || job.state === 'running')
+          (job) => job.canControl !== false && (job.state === 'queued' || job.state === 'running')
         )
       )
     case 'wrapperRuns':

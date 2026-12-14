@@ -214,6 +214,91 @@ type RemoteTarget = {
   >
 }
 
+export function createSharedConnectLease(
+  baseConnect: () => Promise<
+    Awaited<ReturnType<ReturnType<typeof resolveRemoteWorkspaceHostBinding>['config']['connect']>>
+  >
+): () => Promise<
+  Awaited<ReturnType<ReturnType<typeof resolveRemoteWorkspaceHostBinding>['config']['connect']>>
+> {
+  type SshSession = Awaited<ReturnType<typeof baseConnect>>
+  type SharedEntry = { session: SshSession; refs: number; closed: boolean }
+  let shared: SharedEntry | null = null
+  let pending: Promise<SharedEntry> | null = null
+
+  const isCurrentShared = (entry: SharedEntry): boolean => shared === entry
+
+  const closeEntryOnce = (entry: SharedEntry): Promise<void> => {
+    if (entry.closed) return Promise.resolve()
+    entry.closed = true
+    if (shared === entry) shared = null
+    return entry.session.close()
+  }
+
+  const dropDeadShared = (current: SharedEntry): void => {
+    if (shared !== current) return
+    shared = null
+    if (current.refs <= 0) void closeEntryOnce(current).catch(() => undefined)
+  }
+
+  return async () => {
+    const MAX_ATTEMPTS = 2
+    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
+      if (shared) {
+        const current = shared
+        const alive = current.session.isAlive
+          ? await current.session.isAlive().catch(() => false)
+          : true
+        if (!alive) {
+          dropDeadShared(current)
+          continue
+        }
+        if (shared === current && !current.closed) {
+          current.refs += 1
+          return leaseEntry(current)
+        }
+        continue
+      }
+
+      if (!pending) {
+        pending = baseConnect()
+          .then((opened) => {
+            const entry: SharedEntry = { session: opened, refs: 0, closed: false }
+            shared = entry
+            return entry
+          })
+          .finally(() => {
+            pending = null
+          })
+      }
+      const entry = await pending
+      if (entry.closed || !isCurrentShared(entry)) continue
+      entry.refs += 1
+      return leaseEntry(entry)
+    }
+
+    const opened = await baseConnect()
+    const entry: SharedEntry = { session: opened, refs: 1, closed: false }
+    if (!shared) shared = entry
+    return leaseEntry(entry)
+  }
+
+  function leaseEntry(entry: SharedEntry): SshSession {
+    let leased = true
+    return {
+      ...entry.session,
+      close: async () => {
+        if (!leased) return
+        leased = false
+        entry.refs -= 1
+        if (entry.refs <= 0) {
+          await closeEntryOnce(entry)
+        }
+      }
+    }
+  }
+}
+
 async function openRemoteTarget(
   options: AppRemoteSessionRoutingOptions,
   dependencies: AppRemoteSessionRoutingDependencies,
@@ -226,10 +311,18 @@ async function openRemoteTarget(
   if (!project || project.location.kind !== 'ssh') {
     throw new Error('Remote kernel project is unavailable.')
   }
-  const binding = (dependencies.resolveBinding ?? resolveRemoteWorkspaceHostBinding)({
+  const resolvedBinding = (dependencies.resolveBinding ?? resolveRemoteWorkspaceHostBinding)({
     sessionId: remote.phiSessionId,
     projectId: remote.projectId
   })
+  const sharedConnect = createSharedConnectLease(resolvedBinding.config.connect)
+  const binding: typeof resolvedBinding = {
+    ...resolvedBinding,
+    config: {
+      ...resolvedBinding.config,
+      connect: sharedConnect
+    }
+  }
   const workspace = await (dependencies.openWorkspace ?? openRemoteRuntimeWorkspace)(
     {
       runtimeSessionId: params.sessionId,
@@ -240,14 +333,15 @@ async function openRemoteTarget(
     signal,
     () => binding
   )
+  let session: Awaited<ReturnType<typeof sharedConnect>> | undefined
   try {
-    const session = await binding.config.connect()
+    session = await binding.config.connect()
     if (!session.openStdio || !session.openReverseTunnel) {
       throw new Error('Selected SSH transport lacks kernel attach/tunnel support.')
     }
     return { remote, binding, workspace, session }
   } catch (error) {
-    await workspace.close?.()
+    await Promise.allSettled([session?.close(), workspace.close?.()])
     throw error
   }
 }

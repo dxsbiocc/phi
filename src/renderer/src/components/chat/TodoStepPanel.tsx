@@ -77,6 +77,24 @@ function taskRowPresentation(
       emphasize: true
     }
   }
+  if (runState === 'awaiting_user') {
+    return {
+      Icon: PhiIcons.state.blocked,
+      color: 'warning.main',
+      spin: false,
+      ariaLabel: chatCopy.awaitingConfirmation,
+      emphasize: true
+    }
+  }
+  if (runState === 'paused') {
+    return {
+      Icon: PhiIcons.state.pending,
+      color: 'text.secondary',
+      spin: false,
+      ariaLabel: chatCopy.paused,
+      emphasize: false
+    }
+  }
   if (runState === 'failed') {
     return {
       Icon: PhiIcons.state.failed,
@@ -218,6 +236,12 @@ function pillPresentation(
 ): { Icon: PhiIconComponent; color: string; spin: boolean } {
   const allDone = progress.total > 0 && progress.completed === progress.total
   if (allDone) return { Icon: TodoIcon, color: 'success.main', spin: false }
+  if (runState === 'awaiting_user') {
+    return { Icon: PhiIcons.state.blocked, color: 'warning.main', spin: false }
+  }
+  if (runState === 'paused') {
+    return { Icon: TodoIcon, color: 'text.secondary', spin: false }
+  }
   if (runState === 'failed') {
     return { Icon: PhiIcons.state.failed, color: 'error.main', spin: false }
   }

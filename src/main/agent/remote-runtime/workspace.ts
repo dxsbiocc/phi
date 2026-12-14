@@ -44,37 +44,38 @@ export async function openRemoteRuntimeWorkspace(
 ): Promise<RemoteRuntimeWorkspace> {
   const binding = resolveBinding({ sessionId: target.sessionId, projectId: target.projectId })
   const execWithInput = createRemoteRuntimeInputExec(binding.config.connect)
-  signal?.throwIfAborted()
-  const result = await (startupDiagnostics?.step('platform_probe', () =>
-    execWithInput(HOST_CAPABILITY_FAST_PROBE_SCRIPT, {
-      signal,
-      timeoutMs: REMOTE_RUNTIME_PLATFORM_PROBE_TIMEOUT_MS,
-      maxOutputBytes: 64 * 1024
-    })
-  ) ??
-    execWithInput(HOST_CAPABILITY_FAST_PROBE_SCRIPT, {
-      signal,
-      timeoutMs: REMOTE_RUNTIME_PLATFORM_PROBE_TIMEOUT_MS,
-      maxOutputBytes: 64 * 1024
-    }))
-  signal?.throwIfAborted()
-  const profile = parseHostCapabilityProbe(result.stdout)
-  if (
-    result.code !== 0 ||
-    result.terminationReason ||
-    result.truncated ||
-    profile.probe.state === 'unavailable' ||
-    profile.platform.os === 'unknown' ||
-    profile.platform.arch === 'unknown'
-  ) {
-    throw new Error(
-      'Unable to safely detect the server OS and architecture. Check the SSH connection and retry.'
-    )
-  }
-  // Only platform identity is needed here; fast detection grants no additional host capabilities.
-  const platform = profile.platform
-  const projectHost = new SshHost({ ...binding.config, platform })
+  let projectHost: SshHost | undefined
   try {
+    signal?.throwIfAborted()
+    const result = await (startupDiagnostics?.step('platform_probe', () =>
+      execWithInput(HOST_CAPABILITY_FAST_PROBE_SCRIPT, {
+        signal,
+        timeoutMs: REMOTE_RUNTIME_PLATFORM_PROBE_TIMEOUT_MS,
+        maxOutputBytes: 64 * 1024
+      })
+    ) ??
+      execWithInput(HOST_CAPABILITY_FAST_PROBE_SCRIPT, {
+        signal,
+        timeoutMs: REMOTE_RUNTIME_PLATFORM_PROBE_TIMEOUT_MS,
+        maxOutputBytes: 64 * 1024
+      }))
+    signal?.throwIfAborted()
+    const profile = parseHostCapabilityProbe(result.stdout)
+    if (
+      result.code !== 0 ||
+      result.terminationReason ||
+      result.truncated ||
+      profile.probe.state === 'unavailable' ||
+      profile.platform.os === 'unknown' ||
+      profile.platform.arch === 'unknown'
+    ) {
+      throw new Error(
+        'Unable to safely detect the server OS and architecture. Check the SSH connection and retry.'
+      )
+    }
+    // Only platform identity is needed here; fast detection grants no additional host capabilities.
+    const platform = profile.platform
+    projectHost = new SshHost({ ...binding.config, platform })
     const resolveRoot = (): Promise<string> =>
       resolveRemoteRuntimeRoot(execWithInput, target.configuredRoot, signal)
     const runtimeRoot = await (startupDiagnostics?.step('runtime_root', resolveRoot) ??
@@ -93,19 +94,27 @@ export async function openRemoteRuntimeWorkspace(
         ...helperLocations
       }
     })
+    const ownedProjectHost = projectHost
     return {
-      projectHost,
+      projectHost: ownedProjectHost,
       runtimeHost,
       projectRoot: binding.canonicalRoot,
       runtimeRoot,
       ...(target.micromambaPath ? { micromambaPath: target.micromambaPath } : {}),
       execWithInput,
       close: async () => {
-        await Promise.all([projectHost.close(), runtimeHost.close()])
+        await Promise.all([
+          ownedProjectHost.close(),
+          runtimeHost.close(),
+          execWithInput.close?.() ?? Promise.resolve()
+        ])
       }
     }
   } catch (error) {
-    await projectHost.close().catch(() => undefined)
+    await Promise.all([
+      projectHost?.close().catch(() => undefined) ?? Promise.resolve(),
+      execWithInput.close?.().catch(() => undefined) ?? Promise.resolve()
+    ])
     throw error
   }
 }

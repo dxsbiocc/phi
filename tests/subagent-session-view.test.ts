@@ -326,6 +326,21 @@ test('structured JSON final reports render with the JSON viewer instead of plain
   })
   assert.match(mixedHtml, /Specialist outcome: partial\./)
   assert.match(mixedHtml, /data-phi-structured-json="true"/)
+
+  // Restored / fallback report carrying rawFinalReport `<phi_agent_result>` renders StructuredJsonView
+  // identically to the live transcript path without leaking raw `<phi_agent_result>` tags.
+  const envelopeHtml = render({
+    agentName: 'ScientificAudit',
+    status: 'done',
+    finalReport: 'Existing audit outputs verified against raw tables.',
+    rawFinalReport:
+      '<phi_agent_result>{"status":"completed","missingInputs":[],"evidence":["results/audit.md"]}</phi_agent_result>\n\n' +
+      'Existing audit outputs verified against raw tables.'
+  })
+  assert.match(envelopeHtml, /data-phi-structured-json="true"/)
+  assert.match(envelopeHtml, /JSON · Agent Result/)
+  assert.match(envelopeHtml, /Existing audit outputs verified against raw tables\./)
+  assert.doesNotMatch(envelopeHtml, /phi_agent_result/)
 })
 
 test('cancelled subagent with dangling running step renders interrupted without spinner (with and without completedAt)', () => {

@@ -5,6 +5,16 @@ import {
   finalDeliverablePathsFromMessage,
   parseFinalDeliverablePaths
 } from '../src/main/agent/deliverables/final-declaration'
+import {
+  extractFinalReplyDeliverableCandidates,
+  normalizeCandidatePath,
+  recordRunArtifactPaths
+} from '../src/main/agent/deliverables/run-artifact-ledger'
+import {
+  persistSessionEvent,
+  type SessionEventPersistenceDeps,
+  type SessionEventPersistenceRun
+} from '../src/main/agent/session/session-event-persistence'
 import { MAX_DELIVERABLE_CANDIDATES } from '../src/shared/presentedFileTypes'
 import { buildPhiMainSystemPrompt } from '../src/main/agent/engine/phi-extension/lib/phi-main-system-prompt'
 
@@ -17,6 +27,13 @@ test('only a bounded, final, single-block deliverable declaration supplies candi
   const paths = ['results/中文 报告.pdf', 'results/clusters.tsv']
   assert.deepEqual(parseFinalDeliverablePaths(answer([...paths, paths[0]])), paths)
   assert.deepEqual(parseFinalDeliverablePaths(`${answer(paths)}\r\n `), paths)
+  assert.deepEqual(parseFinalDeliverablePaths(`Final results attached.\n${marker(paths)}`), paths)
+  assert.deepEqual(
+    parseFinalDeliverablePaths(
+      `Final results attached.\n${marker(paths)}\n<phi_next_action>Run pathway enrichment</phi_next_action>`
+    ),
+    paths
+  )
   assert.deepEqual(
     parseFinalDeliverablePaths(`Read \`inputs/counts.tsv\`; updated \`code.ts\`.`),
     []
@@ -96,13 +113,36 @@ test('assistant declaration is accepted only on a clean termination and absence 
     }),
     paths
   )
+  assert.deepEqual(
+    finalDeliverablePathsFromMessage({
+      role: 'assistant',
+      stopReason: 'stop',
+      content: [
+        { type: 'text', text: answer(paths) },
+        { type: 'text', text: '\n\n<phi_next_action>Inspect the report</phi_next_action>' }
+      ]
+    }),
+    paths
+  )
+  assert.deepEqual(
+    finalDeliverablePathsFromMessage({
+      role: 'assistant',
+      stopReason: 'stop',
+      content: [
+        { type: 'text', text: answer(paths) },
+        { type: 'text', text: '\n   ' }
+      ]
+    }),
+    paths
+  )
 })
 
 test('the main prompt advertises declaration only when present_files is active', () => {
-  assert.match(
-    buildPhiMainSystemPrompt([], { activeTools: new Set(['present_files']) }).join('\n'),
-    /<!-- phi:deliverables/
+  const prompt = buildPhiMainSystemPrompt([], { activeTools: new Set(['present_files']) }).join(
+    '\n'
   )
+  assert.match(prompt, /<!-- phi:deliverables/)
+  assert.match(prompt, /workspace-relative paths/)
   assert.doesNotMatch(
     buildPhiMainSystemPrompt([], { activeTools: new Set(['read']) }).join('\n'),
     /phi:deliverables/
@@ -124,4 +164,687 @@ test('suggested next action and trailing deliverables comment coexist without br
   assert.doesNotMatch(enStripped, /Next step:/)
   assert.match(enStripped, /Analysis complete/)
   assert.deepEqual(parseFinalDeliverablePaths(enStripped), paths)
+})
+
+test('run-artifact ledger preserves document order, resolves unique case-insensitive matches, and rejects unproduced or scratch files', () => {
+  const ledger = new Set<string>()
+  recordRunArtifactPaths(ledger, 'write', { path: 'results/scientific_audit/AUDIT_REPORT.md' })
+  recordRunArtifactPaths(ledger, 'write', { path: '/tmp/scratch_output.md' })
+  recordRunArtifactPaths(ledger, 'write', { path: '$PHI_AUDIT_SCRATCH_DIR/audit_report.md' })
+  recordRunArtifactPaths(ledger, 'write', { path: 'results/intermediate_cache_01.tsv' })
+  recordRunArtifactPaths(ledger, 'read', { path: 'inputs/counts.tsv' })
+  recordRunArtifactPaths(
+    ledger,
+    'agent_scientific_audit',
+    undefined,
+    '<phi_agent_result>{"evidence":["results/a/summary.tsv","results/b/summary.tsv","results/volcano.pdf"]}</phi_agent_result>'
+  )
+
+  const reply = [
+    '分析完成，核心报告见 `audit_report.md` 和 [火山图](results/volcano.pdf)。',
+    '原始输入 `inputs/counts.tsv` 保持只读，另有同名 `summary.tsv` 分布于两个子目录，越界 `../secret.txt` 与 `/tmp/scratch_output.md` 不得交付。',
+    '```md',
+    'results/a/summary.tsv',
+    'results/intermediate_cache_01.tsv',
+    '```'
+  ].join('\n')
+
+  assert.deepEqual(extractFinalReplyDeliverableCandidates(reply, ledger), [
+    'results/scientific_audit/AUDIT_REPORT.md',
+    'results/volcano.pdf'
+  ])
+})
+
+test('Page 4 exact regression: Direct+todo run omitting present_files and comment emits single files_presented with descriptions', async () => {
+  const { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join, resolve } = await import('node:path')
+  const { validatePresentedFiles } = await import('../src/main/agent/deliverables/present-files')
+  const { createDeliverablesPresentation } =
+    await import('../src/main/agent/host-requests/deliverables-presentation')
+  const { PHI_REMOTE_PRESENT_FILES_DESCRIPTION, buildPresentFilesToolForHost } =
+    await import('../src/main/agent/deliverables/remote-present-tool')
+
+  // P5.1: Verify SSH executionHost wires PHI_REMOTE_PRESENT_FILES_DESCRIPTION without "local result files"
+  const sshPresentTool = buildPresentFilesToolForHost('ssh', 'ssh-sess', async () => ({
+    files: [],
+    rejected: []
+  }))
+  const localPresentTool = buildPresentFilesToolForHost('local', 'local-sess', async () => ({
+    files: [],
+    rejected: []
+  }))
+  assert.equal(sshPresentTool.description, PHI_REMOTE_PRESENT_FILES_DESCRIPTION)
+  assert.doesNotMatch(sshPresentTool.description, /local result files/i)
+  assert.match(localPresentTool.description, /local result files/i)
+  const registrySource = readFileSync(
+    resolve('src/main/agent/engine/in-process/tool-registry.ts'),
+    'utf8'
+  )
+  assert.match(registrySource, /buildPresentFilesToolForHost\(\s*executionHost,/)
+
+  // P5.3 & P5.4: End-to-end Page 4 regression with real filesystem validation + descriptions
+  const workspaceDir = mkdtempSync(join(tmpdir(), 'phi-p5-page4-'))
+  try {
+    mkdirSync(join(workspaceDir, 'results', 'scientific_audit'), { recursive: true })
+    writeFileSync(join(workspaceDir, 'answer.txt'), 'Resistance mechanism summary\n')
+    writeFileSync(join(workspaceDir, 'trace.md'), '# Full analysis trace\n')
+    writeFileSync(
+      join(workspaceDir, 'results', 'scientific_audit', 'AUDIT_REPORT.md'),
+      '# Independent audit\n'
+    )
+    writeFileSync(join(workspaceDir, 'intermediate_matrix.tsv'), 'gene\tcount\n')
+
+    const run: SessionEventPersistenceRun = {
+      phiSessionId: 'session-p5',
+      runId: 'run-p5',
+      thinkingBlocks: new Map(),
+      thinkingBlockStartedAtMs: new Map(),
+      compactionReasons: new Map(),
+      agentToolCallIds: new Set(),
+      sdkToolCallIds: new Set(),
+      browserSdkToolCallIds: new Set(),
+      persistedToolCallIds: new Set(),
+      pendingProviderToolCalls: new Map()
+    }
+    const deps: SessionEventPersistenceDeps = {
+      storage: {
+        appendSessionEvent: (_sessionId, event) =>
+          ({ id: 'evt-1', seq: 1, createdAt: '2026-12-12T00:00:00Z', ...event }) as never,
+        persistToolOutput: (_sessionId, input) => ({
+          outputPreview: input.output,
+          outputBytes: Buffer.byteLength(input.output),
+          truncated: false
+        }),
+        toolOutputInlineLimit: 4096
+      },
+      shared: {
+        createdAtFromSummary: () => ({}),
+        extractAssistantText: () => '',
+        persistSdkCompactionNotice: () => null,
+        persistSdkShakeEvent: () => null,
+        redactStructuredValue: (value) => value
+      }
+    }
+
+    for (const [id, path] of [
+      ['tc-1', 'answer.txt'],
+      ['tc-2', 'trace.md'],
+      ['tc-3', 'intermediate_matrix.tsv']
+    ] as const) {
+      persistSessionEvent(
+        run,
+        {
+          type: 'tool_execution_start',
+          toolCallId: id,
+          toolName: 'write',
+          args: { path }
+        } as never,
+        deps
+      )
+      persistSessionEvent(
+        run,
+        {
+          type: 'tool_execution_end',
+          toolCallId: id,
+          toolName: 'write',
+          isError: false,
+          result: { content: [{ type: 'text', text: 'ok' }] }
+        } as never,
+        deps
+      )
+    }
+
+    // Subagent ScientificAudit reports results/scientific_audit/AUDIT_REPORT.md in <phi_agent_result>
+    persistSessionEvent(
+      run,
+      {
+        type: 'tool_execution_start',
+        toolCallId: 'tc-audit',
+        toolName: 'ScientificAudit',
+        args: { task: 'Audit statistics' }
+      } as never,
+      deps
+    )
+    persistSessionEvent(
+      run,
+      {
+        type: 'tool_execution_end',
+        toolCallId: 'tc-audit',
+        toolName: 'ScientificAudit',
+        isError: false,
+        result: {
+          content: [
+            {
+              type: 'text',
+              text: '<phi_agent_result>{"status":"completed","evidence":["results/scientific_audit/AUDIT_REPORT.md"]}</phi_agent_result>\nAudit passed.'
+            }
+          ],
+          details: { kind: 'agent_result', agent: 'ScientificAudit', toolCalls: 4 }
+        }
+      } as never,
+      deps
+    )
+
+    // Closing reply has NO present_files call and NO <!-- phi:deliverables --> comment
+    const closingReply = [
+      'All resistance-mechanism hypotheses have been evaluated and audited.',
+      '',
+      '```markdown',
+      '- `nonexistent_example.md` — example inside code fence',
+      '```',
+      '',
+      'Deliverables:',
+      '- `answer.txt` — final answer to the resistance-mechanism question',
+      '- `trace.md` — full analysis trace (objective through limitations)',
+      '- `audit_report.md` — independent check of those statistics against the tables'
+    ].join('\n')
+
+    persistSessionEvent(
+      run,
+      {
+        type: 'message_end',
+        message: {
+          role: 'assistant',
+          stopReason: 'stop',
+          content: [{ type: 'text', text: closingReply }]
+        }
+      } as never,
+      deps
+    )
+
+    assert.deepEqual(run.finalDeliverableCandidates, [
+      { path: 'answer.txt', description: 'final answer to the resistance-mechanism question' },
+      { path: 'trace.md', description: 'full analysis trace (objective through limitations)' },
+      {
+        path: 'results/scientific_audit/AUDIT_REPORT.md',
+        description: 'independent check of those statistics against the tables'
+      }
+    ])
+
+    const emittedEvents: Array<Record<string, unknown>> = []
+    const promptRun = {
+      phiSessionId: 'session-p5',
+      runId: 'run-p5',
+      cwd: workspaceDir,
+      cancelled: false
+    }
+    const presentation = createDeliverablesPresentation({
+      agentDir: '/tmp/phi-agent',
+      fields: {
+        optionalStringField: (rec, key) =>
+          typeof rec[key] === 'string' ? (rec[key] as string) : undefined
+      },
+      runs: { findByRuntimeSessionId: () => promptRun },
+      sessions: { findById: () => ({ cwd: workspaceDir }) },
+      projects: { getById: () => undefined },
+      remote: {
+        isProjectAnchorPath: () => false,
+        ownsRuntimeSession: () => false,
+        bindingKey: () => ''
+      },
+      files: {
+        validateLocal: validatePresentedFiles,
+        validateRemote: async () => ({ files: [], rejected: [] }),
+        statSize: () => 0
+      },
+      timeline: {
+        append: (_sid, event) => {
+          emittedEvents.push(event)
+          return event
+        },
+        broadcast: () => undefined
+      }
+    })
+
+    await presentation.finalizePromptDeliverables(
+      promptRun,
+      'rt-session-p5',
+      run.finalDeliverableCandidates!,
+      new AbortController().signal
+    )
+
+    assert.equal(emittedEvents.length, 1)
+    const files = emittedEvents[0].files as Array<{ displayPath: string; description?: string }>
+    assert.deepEqual(
+      files.map((f) => ({ displayPath: f.displayPath, description: f.description })),
+      [
+        {
+          displayPath: 'answer.txt',
+          description: 'final answer to the resistance-mechanism question'
+        },
+        {
+          displayPath: 'trace.md',
+          description: 'full analysis trace (objective through limitations)'
+        },
+        {
+          displayPath: 'results/scientific_audit/AUDIT_REPORT.md',
+          description: 'independent check of those statistics against the tables'
+        }
+      ]
+    )
+  } finally {
+    rmSync(workspaceDir, { recursive: true, force: true })
+  }
+})
+
+test('real-machine regression: workspace-rooted absolute paths, file/ssh URIs, 160-char descriptions, and background subagent automatic continuations resolve cleanly', async () => {
+  const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const { pathToFileURL } = await import('node:url')
+  const { createPromptRunStart } = await import('../src/main/session-runtime/prompt-run-start')
+  const { validatePresentedFiles } = await import('../src/main/agent/deliverables/present-files')
+
+  const workspaceDir = mkdtempSync(join(tmpdir(), 'phi-p5-realmachine-'))
+  try {
+    mkdirSync(join(workspaceDir, 'results', 'scientific_audit'), { recursive: true })
+    const answerAbs = join(workspaceDir, 'answer.txt')
+    const traceAbs = join(workspaceDir, 'trace.md')
+    const auditAbs = join(workspaceDir, 'results', 'scientific_audit', 'AUDIT_REPORT.md')
+    writeFileSync(answerAbs, 'Primary resistance answer\n')
+    writeFileSync(traceAbs, '# Trace\n')
+    writeFileSync(auditAbs, '# Independent audit\n')
+
+    let generation = 0
+    const promptRunStart = createPromptRunStart({
+      runs: {
+        advanceGeneration: () => ++generation,
+        setActiveRun: () => undefined,
+        activeRuns: () => []
+      },
+      continuations: { delete: () => undefined },
+      images: { persist: () => [] },
+      events: { append: () => ({ eventId: 'evt-u1' }) },
+      cleanup: { deleteActiveRun: () => undefined },
+      notify: { parallelRun: () => undefined }
+    })
+
+    const baseAdmission = (runId: string, automatic: boolean): never =>
+      ({
+        input: {
+          sessionKey: 'phi:sess-rm',
+          snapshot: { path: undefined, cwd: workspaceDir, permissionMode: 'auto' },
+          text: automatic ? '[background continuation]' : 'run analysis',
+          promptTarget: null,
+          automatic
+        },
+        phiSessionId: 'sess-rm',
+        runId,
+        normalizedText: 'run analysis',
+        runSessionKey: 'phi:sess-rm',
+        runSessionGeneration: 1,
+        runSnapshot: { path: undefined, cwd: workspaceDir, permissionMode: 'auto' as const },
+        stableSessionPath: 'phi://sess-rm',
+        promptTarget: null
+      }) as never
+
+    const deps: SessionEventPersistenceDeps = {
+      storage: {
+        appendSessionEvent: (_sid, event) =>
+          ({ id: 'evt-1', seq: 1, createdAt: '2026-12-12T00:00:00Z', ...event }) as never,
+        persistToolOutput: (_sid, input) => ({
+          outputPreview: input.output,
+          outputBytes: Buffer.byteLength(input.output),
+          truncated: false
+        }),
+        toolOutputInlineLimit: 4096
+      },
+      shared: {
+        createdAtFromSummary: () => ({}),
+        extractAssistantText: () => '',
+        persistSdkCompactionNotice: () => null,
+        persistSdkShakeEvent: () => null,
+        redactStructuredValue: (v) => v
+      }
+    }
+
+    // 1. Parent run writes answer.txt & trace.md using workspace-rooted absolute paths
+    const parentCtx = promptRunStart.allocate(baseAdmission('run-parent', false))
+    for (const [id, absPath] of [
+      ['tc-a', answerAbs],
+      ['tc-t', traceAbs],
+      ['tc-out', '/tmp/outside_unscoped.txt']
+    ] as const) {
+      persistSessionEvent(
+        parentCtx.promptRun,
+        {
+          type: 'tool_execution_start',
+          toolCallId: id,
+          toolName: 'write',
+          args: { path: absPath }
+        } as never,
+        deps
+      )
+      persistSessionEvent(
+        parentCtx.promptRun,
+        {
+          type: 'tool_execution_end',
+          toolCallId: id,
+          toolName: 'write',
+          isError: false,
+          result: { content: [{ type: 'text', text: 'ok' }] }
+        } as never,
+        deps
+      )
+    }
+
+    // 2. Background subagent writes AUDIT_REPORT.md (absolute path) with standard 4-key <phi_agent_result>
+    promptRunStart.recordSubagentEvent('sess-rm', 'child-audit-1', {
+      type: 'tool_execution_start',
+      toolCallId: 'sub-tc-1',
+      toolName: 'write',
+      args: { path: auditAbs }
+    })
+    promptRunStart.recordSubagentEvent('sess-rm', 'child-audit-1', {
+      type: 'tool_execution_end',
+      toolCallId: 'sub-tc-1',
+      toolName: 'write',
+      isError: false
+    })
+    promptRunStart.clearSubagentRun('sess-rm', 'child-audit-1')
+    promptRunStart.recordAgentReportArtifacts(
+      'sess-rm',
+      '<phi_agent_result>{"status":"completed","missingInputs":[],"nextAgent":null,"fallbackReason":null}</phi_agent_result>\nAudit finished.'
+    )
+
+    // 3. Automatic continuation run finishes with Markdown links (abs path + file://) and basename `audit_report.md`
+    const contCtx = promptRunStart.allocate(baseAdmission('run-cont', true))
+    const longDesc = ' independent verification '.repeat(10).trim()
+    const contReply = [
+      'Completed analysis and background audit.',
+      '',
+      'Deliverables:',
+      `- [answer.txt](${answerAbs}) — concise resistance mechanism conclusion`,
+      `- [trace.md](${pathToFileURL(traceAbs).href}#L1) — end-to-end derivation trace`,
+      `- \`audit_report.md\` — ${longDesc}`,
+      `- [outside](/tmp/outside_unscoped.txt) — outside workspace must be ignored`
+    ].join('\n')
+
+    persistSessionEvent(
+      contCtx.promptRun,
+      {
+        type: 'message_end',
+        message: {
+          role: 'assistant',
+          stopReason: 'stop',
+          content: [{ type: 'text', text: contReply }]
+        }
+      } as never,
+      deps
+    )
+
+    assert.equal(contCtx.promptRun.finalDeliverableCandidates?.length, 3)
+    assert.deepEqual(
+      contCtx.promptRun.finalDeliverableCandidates?.map((c) => c.path),
+      ['answer.txt', 'trace.md', 'results/scientific_audit/AUDIT_REPORT.md']
+    )
+    assert.ok(
+      (contCtx.promptRun.finalDeliverableCandidates?.[2]?.description?.length ?? 0) <= 160,
+      'description must fit within MAX_DESCRIPTION_LENGTH (160)'
+    )
+
+    const validated = await validatePresentedFiles(
+      workspaceDir,
+      contCtx.promptRun.finalDeliverableCandidates!
+    )
+    assert.equal(validated.rejected.length, 0)
+    assert.equal(validated.files.length, 3)
+    assert.ok(validated.files[2]?.description?.endsWith('…'))
+
+    // 4. SSH URI normalization check (including port and #L line anchor) + uppercase <PHI_AGENT_RESULT>
+    const sshLedger = new Set<string>()
+    const sshRoots = ['/tmp/phi_e2e_gpu_tmp']
+    recordRunArtifactPaths(
+      sshLedger,
+      'write',
+      { path: '/tmp/phi_e2e_gpu_tmp/results/scientific_audit/AUDIT_REPORT.md' },
+      '<PHI_AGENT_RESULT>{"evidence":["results/upper_case.tsv"]}</PHI_AGENT_RESULT>',
+      sshRoots
+    )
+    assert.equal(sshLedger.has('results/upper_case.tsv'), true)
+    const sshCandidates = extractFinalReplyDeliverableCandidates(
+      'Deliverables:\n- [AUDIT_REPORT.md](ssh://user@GPU:2222/tmp/phi_e2e_gpu_tmp/results/scientific_audit/AUDIT_REPORT.md#L1)',
+      sshLedger,
+      sshRoots
+    )
+    assert.deepEqual(sshCandidates, ['results/scientific_audit/AUDIT_REPORT.md'])
+
+    // 5. observeHostEvent records artifacts from agent_run_finished_host reports
+    const hostReportFile = join(workspaceDir, 'results', 'host_report.md')
+    writeFileSync(hostReportFile, '# Host report\n')
+    promptRunStart.observeHostEvent('sess-rm', {
+      type: 'agent_run_finished_host',
+      state: 'done',
+      report: `<phi_agent_result>{"evidence":["results/host_report.md"]}</phi_agent_result>`
+    })
+    assert.equal(contCtx.promptRun.producedArtifactPaths?.has('results/host_report.md'), true)
+
+    // 6. turn_end recomputes closing deliverables when an artifact arrives in ledger after message_end
+    const lateArtifact = join(workspaceDir, 'results', 'late_summary.tsv')
+    writeFileSync(lateArtifact, 'a\tb\n1\t2\n')
+    const lateCtx = promptRunStart.allocate(baseAdmission('run-late-turn-end', false))
+    persistSessionEvent(
+      lateCtx.promptRun,
+      {
+        type: 'message_end',
+        message: {
+          role: 'assistant',
+          stopReason: 'stop',
+          content: [{ type: 'text', text: 'Summary saved to `late_summary.tsv`.' }]
+        }
+      } as never,
+      deps
+    )
+    assert.equal(lateCtx.promptRun.finalDeliverableCandidates, undefined)
+    lateCtx.promptRun.producedArtifactPaths?.add('results/late_summary.tsv')
+    persistSessionEvent(
+      lateCtx.promptRun,
+      { type: 'turn_end', message: { role: 'assistant' }, toolResults: [] } as never,
+      deps
+    )
+    assert.deepEqual(lateCtx.promptRun.finalDeliverableCandidates, [
+      { path: 'results/late_summary.tsv' }
+    ])
+
+    // 7. Next non-automatic user turn resets the artifact ledger cleanly
+    const nextUserTurnCtx = promptRunStart.allocate(baseAdmission('run-next-user', false))
+    assert.equal(nextUserTurnCtx.promptRun.producedArtifactPaths?.size, 0)
+  } finally {
+    rmSync(workspaceDir, { recursive: true, force: true })
+  }
+})
+
+test('cursor-agent regression: interleaved mid-stream toolCall blocks + post-assistant buffered toolResult and custom context messages preserve and resolve deliverables across both bridge and provider paths', () => {
+  const paths = ['results/report.pdf']
+  assert.deepEqual(
+    finalDeliverablePathsFromMessage({
+      role: 'assistant',
+      api: 'cursor-agent',
+      stopReason: 'stop',
+      content: [
+        { type: 'thinking', thinking: 'Inspect workspace' },
+        { type: 'text', text: 'Checking intermediate/draft.md first.' },
+        {
+          type: 'toolCall',
+          id: 'cursor-tc-1',
+          name: 'write',
+          arguments: { path: 'results/report.pdf', content: 'pdf' }
+        },
+        { type: 'thinking', thinking: 'Summarize outputs' },
+        { type: 'text', text: answer(paths) }
+      ]
+    }),
+    paths
+  )
+
+  const makeDeps = (): SessionEventPersistenceDeps => ({
+    storage: {
+      appendSessionEvent: (_sid, event) =>
+        ({ id: 'evt-c1', seq: 1, createdAt: '2026-12-12T00:00:00Z', ...event }) as never,
+      persistToolOutput: (_sid, input) => ({
+        outputPreview: input.output,
+        outputBytes: Buffer.byteLength(input.output),
+        truncated: false
+      }),
+      toolOutputInlineLimit: 4096
+    },
+    shared: {
+      createdAtFromSummary: () => ({}),
+      extractAssistantText: (msg) =>
+        Array.isArray((msg as { content?: unknown })?.content)
+          ? (msg as { content: Array<{ text?: string }> }).content.map((p) => p.text ?? '').join('')
+          : '',
+      persistSdkCompactionNotice: () => null,
+      persistSdkShakeEvent: () => null,
+      redactStructuredValue: (v) => v
+    }
+  })
+
+  const makeRun = (runId: string): SessionEventPersistenceRun => ({
+    phiSessionId: 'session-cursor-p5',
+    runId,
+    thinkingBlocks: new Map(),
+    thinkingBlockStartedAtMs: new Map(),
+    compactionReasons: new Map(),
+    agentToolCallIds: new Set(),
+    sdkToolCallIds: new Set(),
+    browserSdkToolCallIds: new Set(),
+    persistedToolCallIds: new Set(),
+    pendingProviderToolCalls: new Map()
+  })
+
+  const cursorClosingText = [
+    'Created the four files in the project directory.',
+    '',
+    'Deliverables:',
+    '- answer.txt — final answer to the resistance-mechanism question',
+    '- trace.md — full analysis trace (objective through limitations)',
+    '- `audit_report.md` — independent check of those statistics against the tables'
+  ].join('\n')
+
+  const expectedCandidates = [
+    { path: 'answer.txt', description: 'final answer to the resistance-mechanism question' },
+    { path: 'trace.md', description: 'full analysis trace (objective through limitations)' },
+    {
+      path: 'results/scientific_audit/AUDIT_REPORT.md',
+      description: 'independent check of those statistics against the tables'
+    }
+  ]
+
+  const writtenFiles = [
+    ['c-1', 'answer.txt'],
+    ['c-2', 'trace.md'],
+    ['c-3', 'results/scientific_audit/AUDIT_REPORT.md'],
+    ['c-4', 'scratch_cache.tmp']
+  ] as const
+
+  for (const emitSdkToolExecution of [true, false]) {
+    const deps = makeDeps()
+    const run = makeRun(emitSdkToolExecution ? 'run-bridge' : 'run-provider')
+
+    if (emitSdkToolExecution) {
+      for (const [id, path] of writtenFiles) {
+        persistSessionEvent(
+          run,
+          {
+            type: 'tool_execution_start',
+            toolCallId: id,
+            toolName: 'write',
+            args: { path }
+          } as never,
+          deps
+        )
+        persistSessionEvent(
+          run,
+          {
+            type: 'tool_execution_end',
+            toolCallId: id,
+            toolName: 'write',
+            isError: false,
+            result: { content: [{ type: 'text', text: 'Wrote file' }] }
+          } as never,
+          deps
+        )
+      }
+    }
+
+    persistSessionEvent(
+      run,
+      {
+        type: 'message_end',
+        message: {
+          role: 'assistant',
+          api: 'cursor-agent',
+          stopReason: 'stop',
+          content: [
+            { type: 'text', text: 'Let me inspect scratch_notes.md before writing.' },
+            ...writtenFiles.map(([id, path]) => ({
+              type: 'toolCall',
+              id,
+              name: 'write',
+              arguments: { path, content: 'x' }
+            })),
+            { type: 'thinking', thinking: 'All four files written.' },
+            { type: 'text', text: cursorClosingText }
+          ]
+        }
+      } as never,
+      deps
+    )
+
+    for (const [id] of writtenFiles) {
+      const tr = {
+        role: 'toolResult',
+        toolCallId: id,
+        toolName: 'write',
+        content: [{ type: 'text', text: 'Wrote file' }],
+        isError: false,
+        timestamp: Date.now()
+      }
+      persistSessionEvent(run, { type: 'message_start', message: tr } as never, deps)
+      persistSessionEvent(run, { type: 'message_end', message: tr } as never, deps)
+    }
+    const additionalCtxMsg = {
+      role: 'custom',
+      customType: 'additional-context',
+      content: 'passive context',
+      timestamp: Date.now()
+    }
+    persistSessionEvent(run, { type: 'message_start', message: additionalCtxMsg } as never, deps)
+    persistSessionEvent(run, { type: 'message_end', message: additionalCtxMsg } as never, deps)
+    persistSessionEvent(
+      run,
+      { type: 'turn_end', message: { role: 'assistant' }, toolResults: [] } as never,
+      deps
+    )
+    persistSessionEvent(run, { type: 'agent_end', messages: [] } as never, deps)
+
+    assert.deepEqual(run.finalDeliverableCandidates, expectedCandidates)
+
+    persistSessionEvent(
+      run,
+      { type: 'message_start', message: { role: 'assistant' } } as never,
+      deps
+    )
+    assert.equal(run.finalDeliverableCandidates, undefined)
+    assert.equal(run.finalDeliverablePaths, undefined)
+  }
+})
+
+test('run-artifact ledger normalizes Windows drive-letter paths and file:///C:/ URIs', () => {
+  const roots = ['C:\\Users\\Alice\\project']
+  assert.equal(
+    normalizeCandidatePath('C:\\Users\\Alice\\project\\reports\\summary.pdf', roots),
+    'reports/summary.pdf'
+  )
+  assert.equal(
+    normalizeCandidatePath('c:/users/alice/project/results/table.csv', roots),
+    'results/table.csv'
+  )
+  assert.equal(
+    normalizeCandidatePath('file:///C:/Users/Alice/project/figures/plot.png', roots),
+    'figures/plot.png'
+  )
+  assert.equal(normalizeCandidatePath('D:\\Other\\outside.pdf', roots), undefined)
 })

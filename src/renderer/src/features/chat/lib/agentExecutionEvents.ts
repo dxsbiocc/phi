@@ -230,9 +230,9 @@ function applyAgentExecutionCompleted(edit: () => ChatItem[], event: AgentEventS
   const index = ensureAgentExecution(next, event)
   const current = next[index]
   if (current.role !== 'agent_execution') return true
-  const finalReport = stripAgentReportMetadata(
+  const rawReport =
     typeof event.finalReport === 'string' ? event.finalReport : extractToolText(event.result)
-  )
+  const finalReport = stripAgentReportMetadata(rawReport)
   const completedAt = event.createdAt
   const durationMs =
     typeof event.durationMs === 'number' && Number.isFinite(event.durationMs)
@@ -252,6 +252,7 @@ function applyAgentExecutionCompleted(edit: () => ChatItem[], event: AgentEventS
     // A stopped run is not a failure: do not surface the reason as an error.
     ...(event.cancelled === true ? { cancelled: true, error: undefined } : {}),
     ...(finalReport ? { finalReport } : {}),
+    ...(rawReport.trim() && rawReport.trim() !== finalReport ? { rawFinalReport: rawReport } : {}),
     ...(typeof event.finalReportPath === 'string'
       ? { finalReportPath: event.finalReportPath }
       : {}),

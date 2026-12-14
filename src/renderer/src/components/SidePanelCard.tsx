@@ -3,6 +3,110 @@ import { Box, Stack, Typography, type BoxProps, type SxProps, type Theme } from 
 
 import { RUNNING_BEACON_SIZE_PX } from '../lib/sessionBeacon'
 
+const UNREAD_DOT_SX = {
+  position: 'absolute',
+  left: 6,
+  top: '50%',
+  transform: 'translateY(-50%)',
+  width: RUNNING_BEACON_SIZE_PX,
+  height: RUNNING_BEACON_SIZE_PX,
+  borderRadius: '50%',
+  bgcolor: 'success.main',
+  opacity: 0.95
+} as const
+
+function SidePanelCardTitleRow({
+  title,
+  titleSx,
+  centeredStatus,
+  status,
+  statusIcon,
+  statusColor
+}: {
+  title: string
+  titleSx: { fontWeight: number }
+  centeredStatus: boolean
+  status?: string
+  statusIcon?: ReactNode
+  statusColor: string
+}): React.JSX.Element {
+  if (centeredStatus) {
+    return (
+      <Typography
+        variant="body2"
+        noWrap
+        sx={[{ minWidth: 0, fontSize: '0.82rem', lineHeight: 1.22 }, titleSx]}
+        title={title}
+      >
+        {title}
+      </Typography>
+    )
+  }
+  return (
+    <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', minWidth: 0 }}>
+      <Typography
+        variant="body2"
+        noWrap
+        sx={[{ minWidth: 0, flex: 1, fontSize: '0.82rem', lineHeight: 1.22 }, titleSx]}
+        title={title}
+      >
+        {title}
+      </Typography>
+      {status ? (
+        <Stack
+          direction="row"
+          spacing={0.4}
+          sx={{ alignItems: 'center', flexShrink: 0, color: statusColor }}
+        >
+          {statusIcon}
+          <Typography variant="caption" noWrap sx={{ color: 'inherit' }}>
+            {status}
+          </Typography>
+        </Stack>
+      ) : null}
+    </Stack>
+  )
+}
+
+type SidePanelCardProps = Omit<BoxProps, 'children'> & {
+  icon: ReactNode
+  title: string
+  status?: string
+  statusIcon?: ReactNode
+  statusColor?: string
+  subtitle: string
+  statusPlacement?: 'title' | 'center'
+  trailing?: ReactNode
+  unread?: boolean
+  unreadLabel?: string
+  compact?: boolean
+  reserveActionSpace?: boolean
+  footer?: ReactNode
+  actions?: ReactNode
+}
+
+function SidePanelCardTrailing({
+  trailing,
+  centeredStatus,
+  status,
+  statusColor
+}: {
+  trailing?: ReactNode
+  centeredStatus: boolean
+  status?: string
+  statusColor: string
+}): React.JSX.Element | null {
+  if (trailing !== undefined) return <>{trailing}</>
+  if (centeredStatus && status) {
+    return (
+      <Typography variant="caption" noWrap sx={{ flexShrink: 0, color: statusColor }}>
+        {status}
+      </Typography>
+    )
+  }
+  return null
+}
+
 /**
  * The visual card shared by Background Jobs rows and the Messages panel.
  *
@@ -14,9 +118,11 @@ export function SidePanelCard({
   icon,
   title,
   status,
+  statusIcon,
   statusColor = 'text.secondary',
   subtitle,
   statusPlacement = 'title',
+  trailing,
   unread,
   unreadLabel,
   compact = false,
@@ -25,52 +131,14 @@ export function SidePanelCard({
   actions,
   sx,
   ...boxProps
-}: Omit<BoxProps, 'children'> & {
-  icon: ReactNode
-  title: string
-  status: string
-  statusColor?: string
-  subtitle: string
-  /**
-   * `title` keeps the status beside the first line. `center` puts it on the
-   * right, vertically centered against the whole card.
-   */
-  statusPlacement?: 'title' | 'center'
-  /**
-   * Read state, drawn the way unread sessions are: a dot in a left gutter and a
-   * heavier title. Leave undefined for cards without read state (jobs).
-   */
-  unread?: boolean
-  /** Accessible name of the unread dot. */
-  unreadLabel?: string
-  /** Workflow steps use the shorter single-line card. */
-  compact?: boolean
-  /** Leaves room for absolutely positioned actions on the right. */
-  reserveActionSpace?: boolean
-  /** Pinned to the bottom edge, such as a progress bar. */
-  footer?: ReactNode
-  /** Absolutely positioned controls, such as stop and retry. */
-  actions?: ReactNode
-}): React.JSX.Element {
-  const centeredStatus = statusPlacement === 'center'
+}: SidePanelCardProps): React.JSX.Element {
+  const centeredStatus = statusPlacement === 'center' || trailing !== undefined
   const hasReadState = unread !== undefined
-  // Same weights as session rows: unread stands out, read is ordinary text, never greyed.
-  const titleSx = hasReadState && !unread ? { fontWeight: 500 } : { fontWeight: 700 }
-  const subtitleNode = compact ? null : (
-    <Typography variant="caption" color="text.secondary" component="div" title={subtitle} noWrap>
-      {subtitle}
-    </Typography>
-  )
+  const titleSx = hasReadState && !unread ? { fontWeight: 500 } : { fontWeight: 600 }
+  const hasSubtitle = !compact && subtitle.trim().length > 0
+  const extraSx = Array.isArray(sx) ? sx : sx ? [sx] : []
   return (
-    <Box
-      {...boxProps}
-      sx={[
-        cardSx(compact),
-        // Read and unread cards share one gutter so their icons stay aligned.
-        hasReadState ? { pl: 2.25 } : {},
-        ...(Array.isArray(sx) ? sx : sx ? [sx] : [])
-      ]}
-    >
+    <Box {...boxProps} sx={[cardSx(compact), hasReadState ? { pl: 2.25 } : {}, ...extraSx]}>
       {unread ? (
         <Box
           component="span"
@@ -78,58 +146,39 @@ export function SidePanelCard({
           aria-label={unreadLabel}
           title={unreadLabel}
           data-phi-slot="side-panel-card-unread"
-          sx={{
-            position: 'absolute',
-            left: 6,
-            top: '50%',
-            transform: 'translateY(-50%)',
-            width: RUNNING_BEACON_SIZE_PX,
-            height: RUNNING_BEACON_SIZE_PX,
-            borderRadius: '50%',
-            bgcolor: 'success.main',
-            opacity: 0.95
-          }}
+          sx={UNREAD_DOT_SX}
         />
       ) : null}
       <Stack direction="row" spacing={1} sx={{ alignItems: 'center', minWidth: 0, width: '100%' }}>
         {icon}
         <Box sx={{ minWidth: 0, flex: 1, pr: reserveActionSpace ? 3.5 : 0 }}>
-          {centeredStatus ? (
-            <>
-              <Typography
-                variant="body2"
-                noWrap
-                sx={[{ minWidth: 0, fontSize: '0.92rem' }, titleSx]}
-                title={title}
-              >
-                {title}
-              </Typography>
-              {subtitleNode}
-            </>
-          ) : (
-            <>
-              <Stack direction="row" spacing={0.75} sx={{ alignItems: 'baseline', minWidth: 0 }}>
-                <Typography
-                  variant="body2"
-                  noWrap
-                  sx={[{ minWidth: 0, flex: 1, fontSize: '0.92rem' }, titleSx]}
-                  title={title}
-                >
-                  {title}
-                </Typography>
-                <Typography variant="caption" noWrap sx={{ flexShrink: 0, color: statusColor }}>
-                  {status}
-                </Typography>
-              </Stack>
-              {subtitleNode}
-            </>
-          )}
+          <SidePanelCardTitleRow
+            title={title}
+            titleSx={titleSx}
+            centeredStatus={centeredStatus}
+            status={status}
+            statusIcon={statusIcon}
+            statusColor={statusColor}
+          />
+          {hasSubtitle ? (
+            <Typography
+              variant="caption"
+              color="text.secondary"
+              component="div"
+              title={subtitle}
+              noWrap
+              sx={{ fontSize: '0.7rem', lineHeight: 1.2 }}
+            >
+              {subtitle}
+            </Typography>
+          ) : null}
         </Box>
-        {centeredStatus ? (
-          <Typography variant="caption" noWrap sx={{ flexShrink: 0, color: statusColor }}>
-            {status}
-          </Typography>
-        ) : null}
+        <SidePanelCardTrailing
+          trailing={trailing}
+          centeredStatus={centeredStatus}
+          status={status}
+          statusColor={statusColor}
+        />
       </Stack>
       {footer}
       {actions}
@@ -141,11 +190,11 @@ function cardSx(compact: boolean): SxProps<Theme> {
   return {
     border: 1,
     borderColor: 'divider',
-    borderRadius: 2,
-    px: compact ? 1.25 : 1,
-    py: compact ? 0.75 : 1,
-    mb: compact ? 0 : 0.9,
-    height: compact ? 44 : 68,
+    borderRadius: 1.25,
+    px: 1,
+    py: compact ? 0.25 : 0.5,
+    mb: compact ? 0 : 0.5,
+    height: compact ? 32 : 40,
     boxSizing: 'border-box',
     position: 'relative',
     display: 'flex',
@@ -154,15 +203,13 @@ function cardSx(compact: boolean): SxProps<Theme> {
     minWidth: 0,
     cursor: 'pointer',
     bgcolor: 'background.paper',
-    boxShadow: '0 2px 5px rgba(18, 35, 43, 0.05), 0 8px 20px rgba(18, 35, 43, 0.04)',
-    transition: 'transform 200ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 200ms ease',
+    boxShadow: '0 1px 3px rgba(18, 35, 43, 0.04)',
+    transition: 'background-color 150ms ease, border-color 150ms ease, box-shadow 150ms ease',
     '&:hover': {
-      transform: 'translateY(-1px)',
-      boxShadow: '0 4px 10px rgba(18, 35, 43, 0.09), 0 12px 25px rgba(18, 35, 43, 0.06)'
+      boxShadow: '0 2px 6px rgba(18, 35, 43, 0.08)'
     },
     '@media (prefers-reduced-motion: reduce)': {
-      transition: 'none',
-      '&:hover': { transform: 'none' }
+      transition: 'none'
     },
     '&:focus-visible': { outline: '2px solid', outlineColor: 'primary.main', outlineOffset: 1 }
   }

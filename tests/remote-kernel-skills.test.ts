@@ -44,6 +44,12 @@ test('Skill upload warnings name only safe failed resources and preserve success
     assert.ok(!result.skillNames.includes('/private/skill'))
     assert.deepEqual(result.syncNotice, {
       failedSkillNames: ['stage-failed'],
+      failureDetails: [
+        {
+          name: 'stage-failed',
+          reason: 'Skill resource contains an unsafe symlink'
+        }
+      ],
       omittedSkillCount: 1,
       projectScanFailed: false
     })

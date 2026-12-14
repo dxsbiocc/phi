@@ -1,9 +1,13 @@
 import { createHash } from 'node:crypto'
-import { lstatSync, readFileSync, readdirSync } from 'node:fs'
-import { join, posix, relative, sep } from 'node:path'
+import { lstatSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs'
+import { isAbsolute, join, posix, relative, sep } from 'node:path'
 
 import { untilAbort } from './abort-wait'
-import { publishRemoteSkillBundle, validateRemoteSkillBundle } from './skill-bundle-transport'
+import {
+  publishRemoteSkillBundle,
+  validateRemoteSkillBundle,
+  validateRemoteSkillBundlesBatch
+} from './skill-bundle-transport'
 import type { RemoteRuntimeWorkspace, RemoteSkillBundleFile } from './types'
 
 export type { RemoteSkillBundleFile } from './types'
@@ -50,13 +54,43 @@ export interface RemoteSkillBundle {
   files: ReadonlySet<string>
 }
 
+export interface CollectRemoteSkillBundleOptions {
+  /** Optional outer package/plugin directory boundary for dereferencing internal symlinks. */
+  allowedRoot?: string
+}
+
+export interface RemoteSkillBatchInput {
+  id: string
+  skillDir: string
+  allowedRoot?: string
+}
+
+export type RemoteSkillBatchOutcome =
+  | { readonly id: string; readonly ok: true; readonly bundle: RemoteSkillBundle }
+  | { readonly id: string; readonly ok: false; readonly error: unknown }
+
 export async function prepareRemoteSkillBundle(
   skillDir: string,
   workspace: RemoteRuntimeWorkspace,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  options?: CollectRemoteSkillBundleOptions
 ): Promise<RemoteSkillBundle> {
-  const files = collectRemoteSkillBundleFiles(skillDir)
+  const files = collectRemoteSkillBundleFiles(skillDir, options)
   return prepareRemoteSkillBundleFiles(files, workspace, signal)
+}
+
+function buildBundleDescriptor(
+  checkedFiles: readonly RemoteSkillBundleFile[],
+  runtimeRoot: string
+): RemoteSkillBundle {
+  const hash = bundleHash(checkedFiles)
+  const relativeDir = posix.join('skills', hash)
+  return {
+    hash,
+    relativeDir,
+    absoluteDir: posix.join(runtimeRoot, relativeDir),
+    files: new Set(checkedFiles.map((file) => file.relativePath))
+  }
 }
 
 export async function prepareRemoteSkillBundleFiles(
@@ -65,15 +99,8 @@ export async function prepareRemoteSkillBundleFiles(
   signal?: AbortSignal
 ): Promise<RemoteSkillBundle> {
   const checkedFiles = validateRemoteSkillBundleFiles(files)
-  const hash = bundleHash(checkedFiles)
-  const relativeDir = posix.join('skills', hash)
-  const bundle = {
-    hash,
-    relativeDir,
-    absoluteDir: posix.join(workspace.runtimeRoot, relativeDir),
-    files: new Set(checkedFiles.map((file) => file.relativePath))
-  }
-  return withBundleLock(`${workspace.runtimeRoot}\0${hash}`, signal, async () => {
+  const bundle = buildBundleDescriptor(checkedFiles, workspace.runtimeRoot)
+  return withBundleLock(`${workspace.runtimeRoot}\0${bundle.hash}`, signal, async () => {
     const validation = await validateRemoteSkillBundle(workspace, bundle, checkedFiles, signal)
     if (validation.status === 'unsafe') {
       throw new Error('Remote Skill bundle destination contains an unsafe symlink')
@@ -82,6 +109,82 @@ export async function prepareRemoteSkillBundleFiles(
     await publishRemoteSkillBundle(workspace, bundle, checkedFiles, signal)
     return bundle
   })
+}
+
+/**
+ * Stages multiple local Skill directories against a remote workspace, coalescing
+ * remote verification into a single SSH round-trip across all unique bundle hashes.
+ */
+export async function prepareRemoteSkillBundlesBatch(
+  inputs: readonly RemoteSkillBatchInput[],
+  workspace: RemoteRuntimeWorkspace,
+  signal?: AbortSignal
+): Promise<RemoteSkillBatchOutcome[]> {
+  const outcomes = new Map<string, RemoteSkillBatchOutcome>()
+  const byHash = new Map<
+    string,
+    { bundle: RemoteSkillBundle; files: RemoteSkillBundleFile[]; ids: string[] }
+  >()
+
+  for (const input of inputs) {
+    signal?.throwIfAborted()
+    try {
+      const rawFiles = collectRemoteSkillBundleFiles(input.skillDir, {
+        allowedRoot: input.allowedRoot
+      })
+      const checkedFiles = validateRemoteSkillBundleFiles(rawFiles)
+      const bundle = buildBundleDescriptor(checkedFiles, workspace.runtimeRoot)
+      const existing = byHash.get(bundle.hash)
+      if (existing) existing.ids.push(input.id)
+      else byHash.set(bundle.hash, { bundle, files: checkedFiles, ids: [input.id] })
+    } catch (error) {
+      signal?.throwIfAborted()
+      outcomes.set(input.id, { id: input.id, ok: false, error })
+    }
+  }
+
+  const uniqueEntries = [...byHash.values()].sort((a, b) =>
+    a.bundle.hash.localeCompare(b.bundle.hash)
+  )
+  if (uniqueEntries.length === 0) {
+    return inputs.map((input) => outcomes.get(input.id)!)
+  }
+
+  const lockKeys = uniqueEntries.map((entry) => `${workspace.runtimeRoot}\0${entry.bundle.hash}`)
+  await withMultiBundleLocks(lockKeys, signal, async () => {
+    let batchValidations: Map<string, { status: 'reusable' | 'repair' | 'unsafe' }> | undefined
+    try {
+      batchValidations = await validateRemoteSkillBundlesBatch(workspace, uniqueEntries, signal)
+    } catch {
+      signal?.throwIfAborted()
+      // Fall back to per-bundle validation if batch verification encounters a transport glitch.
+    }
+
+    for (const entry of uniqueEntries) {
+      signal?.throwIfAborted()
+      try {
+        const validation =
+          batchValidations?.get(entry.bundle.hash) ??
+          (await validateRemoteSkillBundle(workspace, entry.bundle, entry.files, signal))
+        if (validation.status === 'unsafe') {
+          throw new Error('Remote Skill bundle destination contains an unsafe symlink')
+        }
+        if (validation.status !== 'reusable') {
+          await publishRemoteSkillBundle(workspace, entry.bundle, entry.files, signal)
+        }
+        for (const id of entry.ids) {
+          outcomes.set(id, { id, ok: true, bundle: entry.bundle })
+        }
+      } catch (error) {
+        signal?.throwIfAborted()
+        for (const id of entry.ids) {
+          outcomes.set(id, { id, ok: false, error })
+        }
+      }
+    }
+  })
+
+  return inputs.map((input) => outcomes.get(input.id)!)
 }
 
 export function validateRemoteSkillBundleFiles(
@@ -107,6 +210,9 @@ export function validateRemoteSkillBundleFiles(
       )
     ) {
       throw new Error(`Invalid Skill resource path: ${file.relativePath}`)
+    }
+    if (parts[0] === '.phi-skill-bundle') {
+      throw new Error(`Reserved Skill resource path: ${file.relativePath}`)
     }
     if (paths.has(file.relativePath)) {
       throw new Error(`Duplicate Skill resource path: ${file.relativePath}`)
@@ -134,37 +240,104 @@ export function validateRemoteSkillBundleFiles(
   return checked
 }
 
-export function collectRemoteSkillBundleFiles(root: string): RemoteSkillBundleFile[] {
+function isInsideOrEqualCanonicalRoot(canonicalRoot: string, candidatePath: string): boolean {
+  const rel = relative(canonicalRoot, candidatePath)
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
+}
+
+function resolveInternalSymlinkTarget(
+  canonicalAllowedRoot: string,
+  linkPath: string,
+  entryName: string
+): string {
+  let targetPath: string
+  try {
+    targetPath = realpathSync(linkPath)
+  } catch {
+    throw new Error(`Skill resource contains an unsafe symlink: ${entryName}`)
+  }
+  const relToAllowed = relative(canonicalAllowedRoot, targetPath)
+  if (!relToAllowed || relToAllowed.startsWith('..') || isAbsolute(relToAllowed)) {
+    throw new Error(`Skill resource contains an unsafe symlink: ${entryName}`)
+  }
+  return targetPath
+}
+
+export function collectRemoteSkillBundleFiles(
+  root: string,
+  options?: CollectRemoteSkillBundleOptions
+): RemoteSkillBundleFile[] {
+  const canonicalSkillRoot = realpathSync(root)
+  const canonicalAllowedRoot = options?.allowedRoot
+    ? realpathSync(options.allowedRoot)
+    : canonicalSkillRoot
+  if (!isInsideOrEqualCanonicalRoot(canonicalAllowedRoot, canonicalSkillRoot)) {
+    throw new Error('Skill directory lies outside its allowed package root')
+  }
   const files: RemoteSkillBundleFile[] = []
   let bytes = 0
-  const walk = (directory: string): void => {
+
+  const addFile = (logicalPath: string, readPath: string, mode: number): void => {
+    const relativePath = remoteRelative(root, logicalPath)
+    const content = readFileSync(readPath)
+    bytes += content.length
+    if (files.length >= MAX_REMOTE_SKILL_FILES || bytes > MAX_REMOTE_SKILL_BYTES) {
+      throw formatUploadLimitError(files.length + 1, bytes, relativePath)
+    }
+    files.push({
+      relativePath,
+      content,
+      contentHash: createHash('sha256').update(content).digest('hex'),
+      executable: relativePath.startsWith('scripts/') || Boolean(mode & 0o111)
+    })
+  }
+
+  const walkSymlinkEntry = (
+    path: string,
+    entryName: string,
+    ancestors: ReadonlySet<string>
+  ): void => {
+    const targetPath = resolveInternalSymlinkTarget(canonicalAllowedRoot, path, entryName)
+    const targetStat = statSync(targetPath)
+    if (targetStat.isDirectory()) {
+      if (shouldExcludeRemoteSkillDir(entryName)) return
+      if (ancestors.has(targetPath)) {
+        throw new Error(`Skill resource contains an unsafe symlink: ${entryName}`)
+      }
+      const nextAncestors = new Set(ancestors)
+      nextAncestors.add(targetPath)
+      walk(path, nextAncestors)
+      return
+    }
+    if (!targetStat.isFile()) {
+      throw new Error(`Skill resource contains an unsupported file type: ${entryName}`)
+    }
+    if (!shouldExcludeRemoteSkillFile(entryName)) {
+      addFile(path, targetPath, targetStat.mode)
+    }
+  }
+
+  const walk = (directory: string, ancestors: ReadonlySet<string>): void => {
     for (const entry of readdirSync(directory, { withFileTypes: true })) {
       const path = join(directory, entry.name)
-      if (entry.isSymbolicLink())
-        throw new Error(`Skill resource contains an unsafe symlink: ${entry.name}`)
+      if (entry.isSymbolicLink()) {
+        walkSymlinkEntry(path, entry.name, ancestors)
+        continue
+      }
       if (entry.isDirectory()) {
         if (shouldExcludeRemoteSkillDir(entry.name)) continue
-        walk(path)
+        const nextAncestors = new Set(ancestors)
+        nextAncestors.add(realpathSync(path))
+        walk(path, nextAncestors)
         continue
       }
       if (!entry.isFile())
         throw new Error(`Skill resource contains an unsupported file type: ${entry.name}`)
       if (shouldExcludeRemoteSkillFile(entry.name)) continue
-      const relativePath = remoteRelative(root, path)
-      const content = readFileSync(path)
-      bytes += content.length
-      if (files.length >= MAX_REMOTE_SKILL_FILES || bytes > MAX_REMOTE_SKILL_BYTES) {
-        throw formatUploadLimitError(files.length + 1, bytes, relativePath)
-      }
-      files.push({
-        relativePath,
-        content,
-        contentHash: createHash('sha256').update(content).digest('hex'),
-        executable: relativePath.startsWith('scripts/') || Boolean(lstatSync(path).mode & 0o111)
-      })
+      addFile(path, path, lstatSync(path).mode)
     }
   }
-  walk(root)
+  walk(root, new Set([canonicalSkillRoot]))
   files.sort((left, right) => left.relativePath.localeCompare(right.relativePath))
   return files
 }
@@ -226,4 +399,16 @@ async function withBundleLock<T>(
     release()
     if (bundleLocks.get(key) === tail) bundleLocks.delete(key)
   }
+}
+
+async function withMultiBundleLocks<T>(
+  sortedKeys: readonly string[],
+  signal: AbortSignal | undefined,
+  operation: () => Promise<T>
+): Promise<T> {
+  const runAt = (index: number): Promise<T> => {
+    if (index >= sortedKeys.length) return operation()
+    return withBundleLock(sortedKeys[index], signal, () => runAt(index + 1))
+  }
+  return runAt(0)
 }

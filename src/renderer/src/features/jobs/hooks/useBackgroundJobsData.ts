@@ -5,7 +5,6 @@ import type {
   ResourceUninstallTargetKind
 } from '../../../../../shared/resourceUninstallJobTypes'
 import { errorMessage } from '../../../../../shared/errorCodes'
-import { groupBackgroundJobs } from '../lib/backgroundJobGroups'
 import {
   deriveSessionBackgroundActivity,
   lookupSessionBackgroundActivity,
@@ -258,9 +257,7 @@ function currentActiveBackgroundJobCount(): number {
   const jobs = jobsStore().getSnapshot().jobs
   if (jobs !== lastCountJobs) {
     lastCountJobs = jobs
-    activeBackgroundJobCount = groupBackgroundJobs([...jobs.active, ...jobs.recent]).filter(
-      (item) => item.active
-    ).length
+    activeBackgroundJobCount = jobs.active.length
   }
   return activeBackgroundJobCount
 }

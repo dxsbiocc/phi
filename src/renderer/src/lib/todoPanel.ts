@@ -314,11 +314,38 @@ export function latestTodoSnapshot(items: readonly ChatItem[]): TodoSnapshot | u
  * transcript lifecycle markers so live runs, tab switches, and cold session
  * reloads render the exact same settled/failed/interrupted todo presentation.
  */
-export function resolveTodoRunState(
-  items: readonly ChatItem[],
-  isGenerating: boolean
-): TodoRunState {
-  if (isGenerating) return 'running'
+function hasSettledBoundaryAfterTodo(items: readonly ChatItem[]): boolean {
+  let latestTodoIndex = -1
+  for (let i = items.length - 1; i >= 0; i -= 1) {
+    const item = items[i]
+    if (
+      item.role === 'tool' &&
+      item.status !== 'error' &&
+      isTodoToolName(item.toolName) &&
+      item.todo
+    ) {
+      latestTodoIndex = i
+      break
+    }
+  }
+  if (latestTodoIndex < 0) return false
+  for (let i = latestTodoIndex + 1; i < items.length; i += 1) {
+    const item = items[i]
+    if (item.role === 'user') return true
+    if (
+      item.role === 'run' &&
+      (item.event === 'completed' || item.event === 'failed' || item.event === 'interrupted')
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+function scanLatestTurnSettlement(items: readonly ChatItem[]): {
+  latestRunEvent?: 'started' | 'completed' | 'failed' | 'interrupted'
+  hasRunErrorInLatestTurn: boolean
+} {
   let latestRunEvent: 'started' | 'completed' | 'failed' | 'interrupted' | undefined
   let hasRunErrorInLatestTurn = false
   for (let index = items.length - 1; index >= 0; index -= 1) {
@@ -326,12 +353,23 @@ export function resolveTodoRunState(
     if (item.role === 'user') break
     if (item.role === 'run' && latestRunEvent === undefined) {
       latestRunEvent = item.event
-      continue
-    }
-    if (item.role === 'error' && !item.approval) {
+    } else if (item.role === 'error' && !item.approval) {
       hasRunErrorInLatestTurn = true
     }
   }
+  return { latestRunEvent, hasRunErrorInLatestTurn }
+}
+
+export function resolveTodoRunState(
+  items: readonly ChatItem[],
+  isGenerating: boolean,
+  options?: { awaitingUser?: boolean }
+): TodoRunState {
+  if (isGenerating) {
+    if (options?.awaitingUser) return 'awaiting_user'
+    return hasSettledBoundaryAfterTodo(items) ? 'paused' : 'running'
+  }
+  const { latestRunEvent, hasRunErrorInLatestTurn } = scanLatestTurnSettlement(items)
   if (latestRunEvent === 'completed') return 'completed'
   if (latestRunEvent === 'failed') return 'failed'
   if (latestRunEvent === 'interrupted' || latestRunEvent === 'started') {
@@ -399,6 +437,8 @@ export function todoPillLabel(progress: TodoProgress, runState: TodoRunState = '
   if (progress.completed === progress.total) {
     return `${base} · ${todoStatusLabel('completed')}`
   }
+  if (runState === 'awaiting_user') return `${base} · ${chatCopy.awaitingConfirmation}`
+  if (runState === 'paused') return `${base} · ${chatCopy.paused}`
   if (runState === 'failed') return `${base} · ${chatCopy.failed}`
   if (runState === 'interrupted') return `${base} · ${chatCopy.interrupted}`
   if (runState === 'completed') {

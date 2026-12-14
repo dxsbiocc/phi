@@ -49,6 +49,8 @@ export interface AgentExecutionItem {
   completedAt?: string
   durationMs?: number
   finalReport?: string
+  /** Preserves original `<phi_agent_result>` envelope for `SubagentSessionView` StructuredJsonView rendering. */
+  rawFinalReport?: string
   finalReportPath?: string
   finalReportBytes?: number
   finalReportTruncated?: boolean

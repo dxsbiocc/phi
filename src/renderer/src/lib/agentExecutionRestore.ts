@@ -432,7 +432,15 @@ export function applyAgentCompletedTimelineEvent(
     // A stopped run is not a failure: do not surface the recovery reason as an error.
     ...(message.cancelled === true ? { cancelled: true, error: undefined } : {}),
     ...(typeof message.finalReport === 'string'
-      ? { finalReport: stripAgentReportMetadata(message.finalReport) }
+      ? (() => {
+          const finalReport = stripAgentReportMetadata(message.finalReport)
+          return {
+            finalReport,
+            ...(message.finalReport.trim() && message.finalReport.trim() !== finalReport
+              ? { rawFinalReport: message.finalReport }
+              : {})
+          }
+        })()
       : {}),
     ...(typeof message.finalReportPath === 'string'
       ? { finalReportPath: message.finalReportPath }

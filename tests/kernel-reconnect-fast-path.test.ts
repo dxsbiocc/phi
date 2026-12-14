@@ -4,7 +4,10 @@ import { PassThrough } from 'node:stream'
 import { createInterface } from 'node:readline'
 
 import { KernelProtocolCore, type FrameTransport } from '../src/kernel/protocol'
-import { createAppKernelSessionLaunchers } from '../src/main/agent/app-kernel-session-launchers'
+import {
+  createAppKernelSessionLaunchers,
+  createSharedConnectLease
+} from '../src/main/agent/app-kernel-session-launchers'
 import {
   reattachRemoteKernel,
   type LaunchedRemoteKernel,
@@ -1056,4 +1059,73 @@ test('buildRemoteKernelConnection memoizes close on tunnel drop and resolves per
     'workspace'
   ])
   await launchers.close()
+})
+
+test('createSharedConnectLease re-acquires cleanly when one concurrent waiter opens and closes before another resumes', async () => {
+  let opened = 0
+  let closed = 0
+  const gate = Promise.withResolvers<void>()
+  const sharedConnect = createSharedConnectLease(async () => {
+    const id = ++opened
+    if (id === 1) await gate.promise
+    return {
+      id,
+      close: async () => {
+        closed += 1
+      }
+    } as never
+  })
+
+  // Launch Caller A and Caller B concurrently while baseConnect() is in flight.
+  const callerA = sharedConnect().then(async (lease) => {
+    // Caller A immediately finishes and closes its lease before Caller B's continuation runs.
+    await lease.close()
+    return (lease as unknown as { id: number }).id
+  })
+  const callerB = sharedConnect()
+
+  gate.resolve()
+  const [idA, leaseB] = await Promise.all([callerA, callerB])
+  assert.equal(idA, 1)
+  assert.ok(leaseB && typeof leaseB.close === 'function', 'Caller B must receive a live lease')
+  await leaseB.close()
+  assert.equal(closed, opened, 'all opened underlying sessions must be closed cleanly')
+})
+
+test('createSharedConnectLease replaces a dead underlying session even while another lease is still held', async () => {
+  let opened = 0
+  let firstAlive = true
+  const closedIds: number[] = []
+  const sharedConnect = createSharedConnectLease(async () => {
+    const id = ++opened
+    return {
+      id,
+      isAlive: async () => (id === 1 ? firstAlive : true),
+      close: async () => {
+        closedIds.push(id)
+      }
+    } as never
+  })
+
+  const kernelLease = await sharedConnect()
+  const execLease1 = await sharedConnect()
+  assert.equal((kernelLease as unknown as { id: number }).id, 1)
+  assert.equal((execLease1 as unknown as { id: number }).id, 1)
+
+  // Underlying session 1 dies while kernelLease still holds a reference
+  firstAlive = false
+  await execLease1.close()
+  assert.deepEqual(closedIds, [], 'session 1 stays unclosed until kernelLease also releases')
+
+  // Retry must open a fresh session 2 instead of returning dead session 1
+  const execLease2 = await sharedConnect()
+  assert.equal((execLease2 as unknown as { id: number }).id, 2)
+  assert.equal(opened, 2)
+
+  // Closing the stale kernelLease closes session 1 without touching session 2
+  await kernelLease.close()
+  assert.deepEqual(closedIds, [1])
+
+  await execLease2.close()
+  assert.deepEqual(closedIds, [1, 2])
 })

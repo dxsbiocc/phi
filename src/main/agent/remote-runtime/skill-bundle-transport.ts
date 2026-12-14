@@ -7,13 +7,18 @@ import type { RemoteRuntimeWorkspace } from './types'
 import type { RemoteSkillBundle, RemoteSkillBundleFile } from './skill-bundle'
 
 const SCRIPT_TIMEOUT_MS = 10 * 60_000
-const SCRIPT_OUTPUT_BYTES = 16 * 1024
+const SCRIPT_OUTPUT_BYTES = 64 * 1024
 const MARKER = '.phi-skill-bundle'
 const TAR_BLOCK_SIZE = 512
 
-interface ValidationReply {
+export interface ValidationReply {
   status: 'reusable' | 'repair' | 'unsafe'
   reason?: string
+}
+
+export interface RemoteSkillValidationEntry {
+  bundle: RemoteSkillBundle
+  files: readonly RemoteSkillBundleFile[]
 }
 
 export async function validateRemoteSkillBundle(
@@ -36,6 +41,57 @@ export async function validateRemoteSkillBundle(
     )
   }
   return validationReply(result.stdout)
+}
+
+export async function validateRemoteSkillBundlesBatch(
+  workspace: RemoteRuntimeWorkspace,
+  entries: readonly RemoteSkillValidationEntry[],
+  signal?: AbortSignal
+): Promise<Map<string, ValidationReply>> {
+  const replies = new Map<string, ValidationReply>()
+  if (entries.length === 0) return replies
+  if (entries.length === 1) {
+    const [only] = entries
+    replies.set(
+      only.bundle.hash,
+      await validateRemoteSkillBundle(workspace, only.bundle, only.files, signal)
+    )
+    return replies
+  }
+  const result = await workspace.execWithInput(buildBatchValidationScript(entries), {
+    signal,
+    timeoutMs: SCRIPT_TIMEOUT_MS,
+    maxOutputBytes: SCRIPT_OUTPUT_BYTES
+  })
+  signal?.throwIfAborted()
+  if (result.terminationReason === 'timeout')
+    throw new Error('Remote Skill bundle verification timed out')
+  if (result.code !== 0) {
+    throw new Error(
+      `Remote Skill bundle verification failed: ${result.stderr.trim() || `exit code ${result.code}`}`
+    )
+  }
+  for (const rawLine of result.stdout.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line) continue
+    const parsed = JSON.parse(line) as { hash?: string; status?: string; reason?: string }
+    if (
+      typeof parsed.hash !== 'string' ||
+      !['reusable', 'repair', 'unsafe'].includes(parsed.status ?? '')
+    ) {
+      throw new Error('Remote Skill bundle verification returned an invalid status')
+    }
+    replies.set(parsed.hash, {
+      status: parsed.status as ValidationReply['status'],
+      ...(parsed.reason ? { reason: parsed.reason } : {})
+    })
+  }
+  for (const entry of entries) {
+    if (!replies.has(entry.bundle.hash)) {
+      throw new Error('Remote Skill bundle verification returned an incomplete batch reply')
+    }
+  }
+  return replies
 }
 
 export async function publishRemoteSkillBundle(
@@ -145,20 +201,16 @@ export function buildSkillBundleTarGz(files: readonly RemoteSkillBundleFile[]): 
   return gzipSync(Buffer.concat(chunks), { level: 6 })
 }
 
-function buildValidationScript(
+function singleBundleValidationChecks(
   bundle: RemoteSkillBundle,
   files: readonly RemoteSkillBundleFile[]
-): string {
+): string[] {
   const directories = nestedDirectories(files)
   const parent = posix.dirname(bundle.absoluteDir)
-  const lines = [
-    'set -u',
+  return [
     `phi_parent=${shellQuote(parent)}`,
     `phi_target=${shellQuote(bundle.absoluteDir)}`,
     `phi_hash=${shellQuote(bundle.hash)}`,
-    'phi_repair() { printf \'{"status":"repair","reason":"%s"}\\n\' "$1"; exit 0; }',
-    'phi_unsafe() { printf \'{"status":"unsafe","reason":"%s"}\\n\' "$1"; exit 0; }',
-    ...hashAndModeFunctions(),
     '[ -e "$phi_parent" ] || phi_repair missing-parent',
     '[ ! -L "$phi_parent" ] || phi_unsafe parent-symlink',
     '[ -d "$phi_parent" ] || phi_unsafe parent-type',
@@ -172,9 +224,39 @@ function buildValidationScript(
     ...validationEntryLines(bundle, directories, files),
     `phi_expected=${directories.length + files.length + 1}`,
     "phi_actual=$(find \"$phi_target\" -mindepth 1 -exec sh -c 'for phi_path do printf x; done' sh {} + | wc -c | tr -d ' ')",
-    '[ "$phi_actual" = "$phi_expected" ] || phi_repair file-set',
+    '[ "$phi_actual" = "$phi_expected" ] || phi_repair file-set'
+  ]
+}
+
+function buildValidationScript(
+  bundle: RemoteSkillBundle,
+  files: readonly RemoteSkillBundleFile[]
+): string {
+  const lines = [
+    'set -u',
+    'phi_repair() { printf \'{"status":"repair","reason":"%s"}\\n\' "$1"; exit 0; }',
+    'phi_unsafe() { printf \'{"status":"unsafe","reason":"%s"}\\n\' "$1"; exit 0; }',
+    ...hashAndModeFunctions(),
+    ...singleBundleValidationChecks(bundle, files),
     'printf \'{"status":"reusable"}\\n\''
   ]
+  return `${lines.join('\n')}\n`
+}
+
+function buildBatchValidationScript(entries: readonly RemoteSkillValidationEntry[]): string {
+  const lines = ['set -u', ...hashAndModeFunctions()]
+  for (const entry of entries) {
+    lines.push('(')
+    lines.push(
+      `phi_repair() { printf '{"hash":"%s","status":"repair","reason":"%s"}\\n' ${shellQuote(entry.bundle.hash)} "$1"; exit 0; }`
+    )
+    lines.push(
+      `phi_unsafe() { printf '{"hash":"%s","status":"unsafe","reason":"%s"}\\n' ${shellQuote(entry.bundle.hash)} "$1"; exit 0; }`
+    )
+    lines.push(...singleBundleValidationChecks(entry.bundle, entry.files))
+    lines.push(`printf '{"hash":"%s","status":"reusable"}\\n' ${shellQuote(entry.bundle.hash)}`)
+    lines.push(')')
+  }
   return `${lines.join('\n')}\n`
 }
 
@@ -241,6 +323,8 @@ function buildPublishScript(
   const parent = posix.dirname(bundle.absoluteDir)
   const suffix = randomUUID()
   const stage = posix.join(parent, `.${bundle.hash}.phi-upload-${suffix}`)
+  const trash = posix.join(parent, `.${bundle.hash}.phi-trash-${suffix}`)
+  const lockDir = posix.join(parent, `.${bundle.hash}.phi-lock`)
   const archive = posix.join(parent, `.${bundle.hash}.phi-archive-${suffix}.tar.gz`)
   const tarGz = buildSkillBundleTarGz(files)
   const archiveSha = createHash('sha256').update(tarGz).digest('hex')
@@ -251,7 +335,11 @@ function buildPublishScript(
     'umask 077',
     `phi_parent=${shellQuote(parent)}`,
     `phi_target=${shellQuote(bundle.absoluteDir)}`,
+    `phi_hash=${shellQuote(bundle.hash)}`,
     `phi_stage=${shellQuote(stage)}`,
+    `phi_trash=${shellQuote(trash)}`,
+    `phi_lock=${shellQuote(lockDir)}`,
+    'phi_lock_held=0',
     `phi_archive=${shellQuote(archive)}`,
     ...hashAndModeFunctions(),
     ...decodeFunction(),
@@ -261,7 +349,8 @@ function buildPublishScript(
     'chmod 700 "$phi_parent"',
     '[ ! -e "$phi_stage" ] && [ ! -L "$phi_stage" ] || exit 43',
     'mkdir -m 700 "$phi_stage"',
-    'phi_cleanup() { rm -rf -- "$phi_stage" "$phi_archive"; }',
+    'phi_release_lock() { if [ "$phi_lock_held" = 1 ]; then rmdir "$phi_lock" 2>/dev/null || true; phi_lock_held=0; fi; }',
+    'phi_cleanup() { phi_release_lock; rm -rf -- "$phi_stage" "$phi_archive" "$phi_trash"; }',
     'phi_abort() { phi_cleanup; exit 130; }',
     'trap phi_cleanup EXIT',
     'trap phi_abort HUP INT TERM',
@@ -319,17 +408,34 @@ function decodeFunction(): string[] {
 }
 
 function publishTail(bundle: RemoteSkillBundle, stage: string): string[] {
-  const marker = shellQuote(posix.join(stage, MARKER))
+  const stageMarker = shellQuote(posix.join(stage, MARKER))
   return [
-    `printf '%s\\n' ${shellQuote(bundle.hash)} > ${marker}`,
-    `chmod 600 ${marker}`,
+    `printf '%s\\n' ${shellQuote(bundle.hash)} > ${stageMarker}`,
+    `chmod 600 ${stageMarker}`,
+    'phi_wait=0',
+    'while ! mkdir -m 700 "$phi_lock" 2>/dev/null; do',
+    '  phi_wait=$((phi_wait + 1))',
+    '  if [ "$phi_wait" -eq 1 ] || [ $((phi_wait % 50)) -eq 0 ]; then',
+    '    if [ -d "$phi_lock" ] && [ ! -L "$phi_lock" ] && [ -n "$(find "$phi_lock" -maxdepth 0 -mmin +5 2>/dev/null)" ]; then',
+    '      rmdir "$phi_lock" 2>/dev/null || true',
+    '    fi',
+    '  fi',
+    '  [ "$phi_wait" -le 300 ] || exit 47',
+    '  sleep 0.1',
+    'done',
+    'phi_lock_held=1',
     '[ ! -L "$phi_target" ] || exit 42',
     'if [ -d "$phi_target" ]; then',
     "  phi_links=$(find \"$phi_target\" -type l -exec sh -c 'for phi_path do printf x; done' sh {} + | wc -c | tr -d ' ')",
     '  [ "$phi_links" = 0 ] || exit 42',
     'fi',
-    'rm -rf -- "$phi_target"',
-    'mv "$phi_stage" "$phi_target"',
+    'if [ -e "$phi_target" ]; then mv "$phi_target" "$phi_trash"; fi',
+    'if ! mv "$phi_stage" "$phi_target"; then',
+    '  if [ -e "$phi_trash" ] && [ ! -e "$phi_target" ]; then mv "$phi_trash" "$phi_target" 2>/dev/null || true; fi',
+    '  exit 46',
+    'fi',
+    'phi_release_lock',
+    'rm -rf -- "$phi_trash"',
     'trap - EXIT HUP INT TERM',
     'printf \'{"status":"published"}\\n\''
   ]

@@ -15,13 +15,13 @@ const appUpdateColor = '#7958D4'
 function PackageTypeIcon({ type }: { type: PackageManagerType }): React.JSX.Element {
   switch (type) {
     case 'plugin':
-      return <PhiIcons.entity.plugin size={22} />
+      return <PhiIcons.entity.plugin size={16} />
     case 'skill':
-      return <PhiIcons.entity.skill size={22} />
+      return <PhiIcons.entity.skill size={16} />
     case 'wrapper':
-      return <PhiIcons.entity.wrapper size={22} />
+      return <PhiIcons.entity.wrapper size={16} />
     case 'mcp':
-      return <PhiIcons.entity.mcp size={22} />
+      return <PhiIcons.entity.mcp size={16} />
   }
 }
 
@@ -38,11 +38,12 @@ export function MessageIcon({
     <SidePanelIconTile
       data-phi-message-icon={kind === 'package-update' ? `package-${type}` : kind}
       backgroundColor={kind === 'package-update' ? packageIconColors[type] : appUpdateColor}
+      size={26}
     >
       {kind === 'package-update' ? (
         <PackageTypeIcon type={type} />
       ) : (
-        <PhiIcons.state.launching size={22} />
+        <PhiIcons.state.launching size={16} />
       )}
     </SidePanelIconTile>
   )

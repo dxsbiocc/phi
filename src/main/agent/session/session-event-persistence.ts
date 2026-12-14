@@ -1,7 +1,16 @@
 import { isPhiEventType } from '../engine/events'
 import type { PhiAgentEvent } from '../engine/types'
 import { redactSensitiveText } from '../redaction'
-import { finalDeliverablePathsFromMessage } from '../deliverables/final-declaration'
+import {
+  closingAssistantTextFromMessage,
+  finalDeliverablePathsFromMessage
+} from '../deliverables/final-declaration'
+import {
+  extractFinalReplyDeliverableItems,
+  recordRunArtifactPaths,
+  resolveExplicitDeliverablePath,
+  type FinalDeliverableCandidate
+} from '../deliverables/run-artifact-ledger'
 import {
   agentNamedEventFromSummary,
   agentStepEventFromSummary
@@ -48,7 +57,15 @@ export interface SessionEventPersistenceRun {
   policyDeniedFailureMessage?: string
   persistedPolicyDenialIds?: Set<string>
   stoppingPermanentProviderError?: boolean
+  closingDeliverableSnapshot?: {
+    readonly explicitRawPaths: readonly string[]
+    readonly replyText: string
+  }
   finalDeliverablePaths?: string[]
+  finalDeliverableCandidates?: FinalDeliverableCandidate[]
+  producedArtifactPaths?: Set<string>
+  workspaceRoots?: readonly string[]
+  toolCallArgsForLedger?: Map<string, { toolName: string; args: unknown }>
   thinkingBlocks: Map<number, string>
   thinkingBlockStartedAtMs: Map<number, number>
   compactionReasons: Map<string, string>
@@ -190,7 +207,7 @@ function persistToolPolicyDeniedEvent(
   }
   run.policyDeniedFailureMessage ??= redactedReason
   run.recordedFailureMessage = run.policyDeniedFailureMessage
-  delete run.finalDeliverablePaths
+  clearFinalDeliverables(run)
   const approvalId = nonEmptyString(summary.approvalId)
   const toolCallId = nonEmptyString(summary.toolCallId)
   const dedupeKey = approvalId ?? toolCallId
@@ -360,13 +377,63 @@ function clearThinkingBuffers(run: SessionEventPersistenceRun): void {
   run.thinkingBlockStartedAtMs.clear()
 }
 
+function clearFinalDeliverables(run: SessionEventPersistenceRun): void {
+  delete run.closingDeliverableSnapshot
+  delete run.finalDeliverablePaths
+  delete run.finalDeliverableCandidates
+}
+
+function recomputeFinalDeliverables(run: SessionEventPersistenceRun): void {
+  delete run.finalDeliverablePaths
+  delete run.finalDeliverableCandidates
+  const snapshot = run.closingDeliverableSnapshot
+  if (
+    !snapshot ||
+    run.cancelled ||
+    run.recordedFailureMessage ||
+    run.policyDeniedFailureMessage ||
+    run.stoppingPermanentProviderError
+  ) {
+    return
+  }
+  const producedSet = run.producedArtifactPaths ?? new Set()
+  const explicitPaths = [
+    ...new Set(
+      snapshot.explicitRawPaths.map(
+        (rawPath) =>
+          resolveExplicitDeliverablePath(rawPath, producedSet, run.workspaceRoots) ?? rawPath
+      )
+    )
+  ]
+  const ledgerItems = extractFinalReplyDeliverableItems(
+    snapshot.replyText,
+    producedSet,
+    run.workspaceRoots
+  )
+  if (explicitPaths.length > 0) {
+    const descByPath = new Map(
+      ledgerItems
+        .filter((item): item is { path: string; description: string } => Boolean(item.description))
+        .map((item) => [item.path.toLowerCase(), item.description])
+    )
+    run.finalDeliverablePaths = explicitPaths
+    run.finalDeliverableCandidates = explicitPaths.map((path) => {
+      const description = descByPath.get(path.toLowerCase())
+      return description ? { path, description } : { path }
+    })
+  } else if (ledgerItems.length > 0) {
+    run.finalDeliverablePaths = ledgerItems.map((item) => item.path)
+    run.finalDeliverableCandidates = ledgerItems
+  }
+}
+
 function persistAssistantMessageEnd(
   run: SessionEventPersistenceRun,
   summary: PhiAgentEvent,
   deps: SessionEventPersistenceDeps
 ): Record<string, unknown> {
   const assistantMessage = summary.message as Record<string, unknown>
-  delete run.finalDeliverablePaths
+  clearFinalDeliverables(run)
   try {
     if (assistantMessage.stopReason === 'error') {
       const { errorMessage: rawErrorValue } = assistantMessage
@@ -394,8 +461,15 @@ function persistAssistantMessageEnd(
       !run.policyDeniedFailureMessage &&
       !run.stoppingPermanentProviderError
     ) {
-      const paths = finalDeliverablePathsFromMessage(summary.message)
-      if (paths.length > 0) run.finalDeliverablePaths = paths
+      const explicitRawPaths = finalDeliverablePathsFromMessage(summary.message)
+      const replyText = closingAssistantTextFromMessage(
+        summary.message,
+        deps.shared.extractAssistantText
+      )
+      if (explicitRawPaths.length > 0 || replyText) {
+        run.closingDeliverableSnapshot = { explicitRawPaths, replyText }
+        recomputeFinalDeliverables(run)
+      }
     }
     return withRunId(run, { ...summary, message: browserSafeAssistantMessage(summary.message) })
   } finally {
@@ -438,6 +512,24 @@ function persistAssistantMessageEvent(
   return persistAssistantMessageEnd(run, summary, deps)
 }
 
+function recordProviderToolResultArtifacts(
+  run: SessionEventPersistenceRun,
+  pending: { toolName: string; args: unknown },
+  toolOutputText: string,
+  isError: boolean
+): void {
+  if (isError) return
+  run.producedArtifactPaths ??= new Set()
+  recordRunArtifactPaths(
+    run.producedArtifactPaths,
+    pending.toolName,
+    pending.args,
+    toolOutputText,
+    run.workspaceRoots
+  )
+  if (run.closingDeliverableSnapshot) recomputeFinalDeliverables(run)
+}
+
 function persistToolResultMessage(
   run: SessionEventPersistenceRun,
   summary: PhiAgentEvent,
@@ -472,10 +564,12 @@ function persistToolResultMessage(
         : deps.shared.createdAtFromSummary(summary))
     })
   }
+  const toolOutputText = extractToolText(result.content)
+  recordProviderToolResultArtifacts(run, pending, toolOutputText, result.isError === true)
   const persisted = deps.storage.persistToolOutput(run.phiSessionId, {
     runId: run.runId,
     toolCallId,
-    output: extractToolText(result.content),
+    output: toolOutputText,
     inlineLimit: deps.storage.toolOutputInlineLimit
   })
   const todoDetails =
@@ -509,6 +603,11 @@ function persistToolExecutionStart(
   run.sdkToolCallIds.add(summary.toolCallId)
   // Once claimed by SDK tool execution, persistToolResultMessage never reads pendingProviderToolCalls.
   run.pendingProviderToolCalls.delete(summary.toolCallId)
+  run.toolCallArgsForLedger ??= new Map()
+  run.toolCallArgsForLedger.set(summary.toolCallId, {
+    toolName: typeof summary.toolName === 'string' ? summary.toolName : '',
+    args: summary.args
+  })
   if (summary.toolName === 'browser') run.browserSdkToolCallIds.add(summary.toolCallId)
   if (isAgentDelegationStart(summary)) {
     run.agentToolCallIds.add(summary.toolCallId)
@@ -634,6 +733,17 @@ function persistCompletedDelegationEnd(
     ...(summary.isError && output ? { error: redactSensitiveText(output) } : {})
   }
   run.agentToolCallIds.delete(toolCallId)
+  run.toolCallArgsForLedger?.delete(toolCallId)
+  if (!summary.isError) {
+    run.producedArtifactPaths ??= new Set()
+    recordRunArtifactPaths(
+      run.producedArtifactPaths,
+      typeof summary.toolName === 'string' ? summary.toolName : '',
+      undefined,
+      output,
+      run.workspaceRoots
+    )
+  }
   deps.storage.appendSessionEvent(run.phiSessionId, event)
   if (!persisted.truncated) return event
   return { ...event, result: truncatedToolResult(persisted) }
@@ -659,6 +769,20 @@ function persistToolExecutionEnd(
   if (summary.type !== 'tool_execution_end' || typeof summary.toolCallId !== 'string')
     return undefined
   const output = extractToolText(summary.result)
+  const savedCall = run.toolCallArgsForLedger?.get(summary.toolCallId)
+  run.toolCallArgsForLedger?.delete(summary.toolCallId)
+  if (!summary.isError) {
+    run.producedArtifactPaths ??= new Set()
+    const resolvedToolName =
+      savedCall?.toolName || (typeof summary.toolName === 'string' ? summary.toolName : '')
+    recordRunArtifactPaths(
+      run.producedArtifactPaths,
+      resolvedToolName,
+      savedCall?.args,
+      output,
+      run.workspaceRoots
+    )
+  }
   const notebookDetails = isNotebookToolName(summary.toolName)
     ? notebookToolDetailsFromResult(summary.result)
     : undefined
@@ -717,20 +841,32 @@ const orderedHandlers: EventHandler[] = [
   persistToolExecutionEnd
 ]
 
+function startsNewTurnOrAssistantStep(summary: PhiAgentEvent): boolean {
+  if (summary.type === 'turn_start' || summary.type === 'tool_execution_start') return true
+  if (summary.type !== 'message_start') return false
+  const message = summary.message
+  const role =
+    message && typeof message === 'object' ? (message as { role?: unknown }).role : undefined
+  return role === 'assistant' || role === 'user' || role === undefined
+}
+
 export function persistSessionEvent(
   run: SessionEventPersistenceRun,
   summary: PhiAgentEvent,
   deps: SessionEventPersistenceDeps
 ): Record<string, unknown> {
-  // No stale declaration may survive an additional turn or tool call in this run.
-  if (
-    summary.type === 'turn_start' ||
-    summary.type === 'tool_execution_start' ||
-    summary.type === 'message_start'
-  ) {
-    delete run.finalDeliverablePaths
+  // No stale declaration may survive an additional turn, tool execution, or new assistant reply,
+  // while preserving post-assistant buffered toolResult/context drains (e.g. cursor-agent).
+  if (startsNewTurnOrAssistantStep(summary)) {
+    clearFinalDeliverables(run)
   }
   if (summary.type === 'message_update') return persistAssistantMessageUpdate(run, summary)
+  if (
+    (summary.type === 'turn_end' || summary.type === 'agent_end') &&
+    run.closingDeliverableSnapshot
+  ) {
+    recomputeFinalDeliverables(run)
+  }
   for (const handler of orderedHandlers) {
     const forwarded = handler(run, summary, deps)
     if (forwarded !== undefined) return forwarded

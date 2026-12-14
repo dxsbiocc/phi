@@ -8,10 +8,10 @@ export interface RemoteRuntimeInputOptions {
   maxOutputBytes: number
 }
 
-export type RemoteRuntimeInputExec = (
-  script: string,
-  options: RemoteRuntimeInputOptions
-) => Promise<CommandResult>
+export interface RemoteRuntimeInputExec {
+  (script: string, options: RemoteRuntimeInputOptions): Promise<CommandResult>
+  close?(): Promise<void>
+}
 
 export interface RemoteRuntimeWorkspace {
   projectHost: WorkspaceHost
@@ -52,6 +52,8 @@ export interface RemoteSkillSource {
   name: string
   filePath: string
   dir: string
+  /** Optional package/plugin boundary root within which relative symlinks may be dereferenced. */
+  allowedRoot?: string
   insidePlugin: boolean
   pluginId?: string
   toolPrefix?: string

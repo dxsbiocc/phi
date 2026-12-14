@@ -489,6 +489,7 @@ export class BackgroundJobsStore {
       this.emit()
     }
     if (
+      event.type === 'agent_execution_started' ||
       event.type === 'agent_execution_background' ||
       event.type === 'agent_execution_completed' ||
       event.type === 'plan_run_updated' ||

@@ -120,7 +120,9 @@ export class RemoteSkillService {
           ...listed,
           files:
             listed.files ??
-            (!listed.remoteProject ? collectRemoteSkillBundleFiles(listed.dir) : undefined)
+            (!listed.remoteProject
+              ? collectRemoteSkillBundleFiles(listed.dir, { allowedRoot: listed.allowedRoot })
+              : undefined)
         }
       } catch (error) {
         problems.push(`${listed.name}: ${errorText(error)}`)
@@ -383,7 +385,9 @@ export class RemoteSkillService {
       ...current,
       files:
         current.files ??
-        (!current.remoteProject ? collectRemoteSkillBundleFiles(current.dir) : undefined)
+        (!current.remoteProject
+          ? collectRemoteSkillBundleFiles(current.dir, { allowedRoot: current.allowedRoot })
+          : undefined)
     }
     if (!source?.files || !sameSkillSnapshot(remembered.source.files, source.files)) {
       throw new Error(
@@ -442,7 +446,9 @@ export class RemoteSkillService {
     try {
       return source.files
         ? await prepareRemoteSkillBundleFiles(source.files, workspace, signal)
-        : await prepareRemoteSkillBundle(source.dir, workspace, signal)
+        : await prepareRemoteSkillBundle(source.dir, workspace, signal, {
+            allowedRoot: source.allowedRoot
+          })
     } catch (error) {
       signal.throwIfAborted()
       const message = errorText(error)

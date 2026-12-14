@@ -20,22 +20,194 @@ interface CaptureState {
   stderr: CapturedStream
 }
 
+const IDLE_SESSION_CLOSE_MS = 60_000
+
+class BeforeExecDeniedError {
+  constructor(readonly cause: unknown) {}
+}
+
+async function tryDispatchOnce(
+  session: RemoteSshSession,
+  dropSession: (target: RemoteSshSession | null) => Promise<void>,
+  script: string,
+  options: RemoteRuntimeInputOptions,
+  canRetryStdio: boolean
+): Promise<CommandResult | 'retry'> {
+  if (session.openStdio) {
+    try {
+      return await runStdio(session, script, options)
+    } catch (error) {
+      if (error instanceof BeforeExecDeniedError) throw error.cause
+      if (options.signal?.aborted) throw error
+      await dropSession(session)
+      if (!canRetryStdio) throw error
+      return 'retry'
+    }
+  }
+  if (session.execWithInput) {
+    try {
+      const result = await runLegacyInput(session, script, options)
+      if (result.terminationReason) await dropSession(session)
+      return result
+    } catch (error) {
+      if (error instanceof BeforeExecDeniedError) throw error.cause
+      if (options.signal?.aborted) throw error
+      await dropSession(session)
+      throw error
+    }
+  }
+  await dropSession(session)
+  throw new Error('The current SSH connection does not support secure stdin scripts')
+}
+
+async function dispatchOnSession(
+  acquireSession: () => Promise<RemoteSshSession>,
+  dropSession: (target: RemoteSshSession | null) => Promise<void>,
+  runOnSession: <T>(session: RemoteSshSession, fn: () => Promise<T>) => Promise<T>,
+  script: string,
+  options: RemoteRuntimeInputOptions
+): Promise<CommandResult> {
+  for (let attempt = 0; ; attempt += 1) {
+    const session = await acquireSession()
+    options.signal?.throwIfAborted()
+    const outcome = await runOnSession(session, () =>
+      tryDispatchOnce(session, dropSession, script, options, attempt === 0)
+    )
+    if (outcome !== 'retry') return outcome
+  }
+}
+
+function createSessionLifecycleTracker(): {
+  closeSessionOnce: (target: RemoteSshSession) => Promise<void>
+  closeIfUnused: (target: RemoteSshSession) => Promise<void>
+  markPendingClose: (target: RemoteSshSession) => Promise<void>
+  drainPendingClose: () => RemoteSshSession[]
+  isClosed: (target: RemoteSshSession) => boolean
+  useSession: <T>(session: RemoteSshSession, fn: () => Promise<T>) => Promise<T>
+} {
+  const sessionUsers = new WeakMap<RemoteSshSession, number>()
+  const pendingClose = new Set<RemoteSshSession>()
+  const closedSessions = new WeakSet<RemoteSshSession>()
+  const closeSessionOnce = async (target: RemoteSshSession): Promise<void> => {
+    pendingClose.delete(target)
+    if (closedSessions.has(target)) return
+    closedSessions.add(target)
+    await target.close().catch(() => undefined)
+  }
+  const closeIfUnused = async (target: RemoteSshSession): Promise<void> => {
+    if ((sessionUsers.get(target) ?? 0) > 0) return
+    await closeSessionOnce(target)
+  }
+  return {
+    closeSessionOnce,
+    closeIfUnused,
+    markPendingClose: async (target) => {
+      pendingClose.add(target)
+      await closeIfUnused(target)
+    },
+    drainPendingClose: () => {
+      const deferred = [...pendingClose]
+      pendingClose.clear()
+      return deferred
+    },
+    isClosed: (target) => closedSessions.has(target),
+    useSession: async (session, fn) => {
+      sessionUsers.set(session, (sessionUsers.get(session) ?? 0) + 1)
+      try {
+        return await fn()
+      } finally {
+        const remaining = Math.max(0, (sessionUsers.get(session) ?? 1) - 1)
+        sessionUsers.set(session, remaining)
+        if (remaining === 0 && pendingClose.has(session)) await closeIfUnused(session)
+      }
+    }
+  }
+}
+
 export function createRemoteRuntimeInputExec(
   connect: () => Promise<RemoteSshSession>
 ): RemoteRuntimeInputExec {
-  return async (script, options) => {
+  let activeSession: RemoteSshSession | null = null
+  let connecting: Promise<RemoteSshSession> | null = null
+  let inFlight = 0
+  let idleTimer: ReturnType<typeof setTimeout> | null = null
+  let closed = false
+  const { closeSessionOnce, markPendingClose, drainPendingClose, isClosed, useSession } =
+    createSessionLifecycleTracker()
+
+  const clearIdleTimer = (): void => {
+    if (!idleTimer) return
+    clearTimeout(idleTimer)
+    idleTimer = null
+  }
+
+  const dropSession = async (target: RemoteSshSession | null): Promise<void> => {
+    if (!target || isClosed(target)) return
+    if (activeSession === target) activeSession = null
+    await markPendingClose(target)
+  }
+
+  const scheduleIdleClose = (): void => {
+    clearIdleTimer()
+    if (closed || inFlight > 0 || !activeSession) return
+    idleTimer = setTimeout(() => {
+      idleTimer = null
+      if (inFlight === 0 && activeSession) void dropSession(activeSession)
+    }, IDLE_SESSION_CLOSE_MS)
+    idleTimer.unref?.()
+  }
+
+  const acquireSession = async (): Promise<RemoteSshSession> => {
+    if (closed) throw new Error('Remote runtime input executor has been closed')
+    clearIdleTimer()
+    if (activeSession) return activeSession
+    if (!connecting) {
+      connecting = connect()
+        .then(async (session) => {
+          if (closed) {
+            await closeSessionOnce(session)
+            throw new Error('Remote runtime input executor has been closed')
+          }
+          activeSession = session
+          return session
+        })
+        .finally(() => {
+          connecting = null
+        })
+    }
+    return connecting
+  }
+
+  const execWithInput: RemoteRuntimeInputExec = async (script, options) => {
     options.signal?.throwIfAborted()
-    const session = await connect()
+    inFlight += 1
+    clearIdleTimer()
     try {
-      options.signal?.throwIfAborted()
-      options.beforeExec?.()
-      if (session.openStdio) return await runStdio(session, script, options)
-      if (session.execWithInput) return await runLegacyInput(session, script, options)
-      throw new Error('The current SSH connection does not support secure stdin scripts')
+      return await dispatchOnSession(acquireSession, dropSession, useSession, script, options)
     } finally {
-      await session.close().catch(() => undefined)
+      inFlight -= 1
+      scheduleIdleClose()
     }
   }
+
+  execWithInput.close = async () => {
+    closed = true
+    clearIdleTimer()
+    const pending = connecting
+    const current = activeSession
+    activeSession = null
+    const deferred = drainPendingClose()
+    const sessionsToClose = new Set<RemoteSshSession>(deferred)
+    if (current) sessionsToClose.add(current)
+    await Promise.all([
+      ...[...sessionsToClose].map((session) => closeSessionOnce(session)),
+      pending
+        ? pending.then((session) => closeSessionOnce(session)).catch(() => undefined)
+        : Promise.resolve()
+    ])
+  }
+
+  return execWithInput
 }
 
 async function runLegacyInput(
@@ -43,10 +215,16 @@ async function runLegacyInput(
   script: string,
   options: RemoteRuntimeInputOptions
 ): Promise<CommandResult> {
+  const callController = new AbortController()
   let reason: CommandResult['terminationReason']
+  let settleTerminated: ((result: CommandResult) => void) | null = null
+  const terminated = new Promise<CommandResult>((resolve) => {
+    settleTerminated = resolve
+  })
   const stop = (next: CommandResult['terminationReason']): void => {
     reason ??= next
-    void session.close()
+    callController.abort()
+    settleTerminated?.(emptyTermination(next))
   }
   const abort = (): void => stop('cancelled')
   options.signal?.addEventListener('abort', abort, { once: true })
@@ -54,10 +232,25 @@ async function runLegacyInput(
   if (options.signal?.aborted) abort()
   try {
     options.signal?.throwIfAborted()
-    options.beforeExec?.()
-    const result = bounded(await session.execWithInput!('sh -s', script), options)
+    try {
+      options.beforeExec?.()
+    } catch (error) {
+      throw new BeforeExecDeniedError(error)
+    }
+    const execPromise = session.execWithInput!('sh -s', script, {
+      signal: callController.signal,
+      timeoutMs: options.timeoutMs,
+      maxOutputBytes: options.maxOutputBytes
+    })
+    // Prevent unhandled rejections if the caller already returned on timeout/cancellation.
+    void execPromise.catch(() => undefined)
+    const result = await Promise.race([
+      execPromise.then((res) => bounded(res, options)),
+      terminated
+    ])
     return { ...result, ...(reason ? { terminationReason: reason } : {}) }
   } catch (error) {
+    if (error instanceof BeforeExecDeniedError) throw error
     if (!reason) throw error
     return emptyTermination(reason)
   } finally {
@@ -74,7 +267,11 @@ async function runStdio(
   const process = await session.openStdio!('sh -s')
   try {
     options.signal?.throwIfAborted()
-    options.beforeExec?.()
+    try {
+      options.beforeExec?.()
+    } catch (error) {
+      throw new BeforeExecDeniedError(error)
+    }
   } catch (error) {
     await process.close().catch(() => undefined)
     throw error

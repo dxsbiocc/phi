@@ -158,7 +158,9 @@ function JsonContainerNode({
 }): ReactNode {
   const summary = jsonContainerSummary(container)
   const initialExpanded = defaultNodeExpanded(depth + 1, summary.count)
-  const [expanded, setExpanded] = useState(initialExpanded)
+  const [expanded, setExpanded] = useState(() =>
+    resolvedExpandedState(expandControl, initialExpanded)
+  )
   const [lastRevision, setLastRevision] = useState(expandControl.revision)
 
   if (lastRevision !== expandControl.revision) {
@@ -343,6 +345,7 @@ const RAW_PRE_SX = {
 } as const
 
 type StructuredJsonHeaderProps = {
+  label?: string
   rootSummary: string
   mode: 'tree' | 'raw'
   hasNested: boolean
@@ -354,6 +357,7 @@ type StructuredJsonHeaderProps = {
 }
 
 function StructuredJsonHeader({
+  label = 'JSON',
   rootSummary,
   mode,
   hasNested,
@@ -371,7 +375,7 @@ function StructuredJsonHeader({
           variant="caption"
           sx={{ fontFamily: 'var(--font-mono)', fontWeight: 700, color: 'text.primary' }}
         >
-          JSON
+          {label}
         </Typography>
         <Typography variant="caption" color="text.secondary">
           {rootSummary}
@@ -428,9 +432,10 @@ function StructuredJsonHeader({
 
 export type StructuredJsonViewProps = {
   value: JsonContainer
+  label?: string
 }
 
-function StructuredJsonView({ value }: StructuredJsonViewProps): ReactNode {
+function StructuredJsonView({ value, label }: StructuredJsonViewProps): ReactNode {
   useUiLanguage()
   const [mode, setMode] = useState<'tree' | 'raw'>('tree')
   const [expandControl, setExpandControl] = useState<ExpandControl>({
@@ -474,6 +479,7 @@ function StructuredJsonView({ value }: StructuredJsonViewProps): ReactNode {
   return (
     <Box data-phi-structured-json="true" sx={CARD_SX}>
       <StructuredJsonHeader
+        label={label}
         rootSummary={rootSummary}
         mode={mode}
         hasNested={hasNested}
