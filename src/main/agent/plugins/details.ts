@@ -177,7 +177,8 @@ function environmentManifest(
   }
   if (parsed.kind === 'plugin') {
     const spec = plugin.environments[parsed.name]
-    return spec ? { explicitManifest: spec.specPath } : {}
+    if (!spec) return {}
+    return { explicitManifest: spec.rPath ?? spec.pyprojectPath ?? spec.specPath }
   }
   return {}
 }

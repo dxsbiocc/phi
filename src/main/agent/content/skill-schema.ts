@@ -3,7 +3,7 @@
  * Args meta-rules (§ 5.1) are checked in code; they are not expressible cleanly here.
  */
 
-export const SKILL_CONTRACT_VERSION = '1.1.0'
+export const SKILL_CONTRACT_VERSION = '1.2.0'
 
 const scriptToolDeclarationSchema = {
   type: 'object',
@@ -24,6 +24,17 @@ const scriptToolDeclarationSchema = {
   }
 }
 
+const networkHostDeclarationSchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['host', 'purpose'],
+  properties: {
+    host: { type: 'string', minLength: 1, maxLength: 255 },
+    purpose: { type: 'string', minLength: 1, maxLength: 500 },
+    dataSent: { type: 'string', minLength: 1, maxLength: 300 }
+  }
+}
+
 /** JSON Schema for the `phi` block (§ 2.2, § 5.1). */
 export const phiSkillBlockSchema = {
   $schema: 'http://json-schema.org/draft-07/schema#',
@@ -40,6 +51,16 @@ export const phiSkillBlockSchema = {
     toolPrefix: { type: 'string', pattern: '^[a-z][a-z0-9]{1,11}$' },
     /** Contract 1.1.0: the skill still works but is being replaced; the message says by what. */
     deprecated: { type: 'string', minLength: 1, maxLength: 300 },
+    /** Contract 1.2.0: external hosts contacted by skill scripts for auditability. */
+    networkHosts: {
+      type: 'array',
+      items: networkHostDeclarationSchema
+    },
+    /** Contract 1.2.0: sibling YAML parameter dictionary (e.g. `./tools.yaml`), mutually exclusive with `scripts`. */
+    tools: {
+      type: 'string',
+      pattern: '^\\./(?:[A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+\\.ya?ml$'
+    },
     scripts: {
       type: 'array',
       items: scriptToolDeclarationSchema

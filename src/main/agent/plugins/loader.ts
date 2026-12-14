@@ -295,9 +295,11 @@ function descriptorOf(
   )
   const platform = resolved?.platform ?? hostPlatform
   const lockPath = environment.locks[platform]
-  if (!lockPath)
+  const fallbackModernPath =
+    environment.modernLockPath ?? environment.rPath ?? environment.pyprojectPath
+  if (!lockPath && !fallbackModernPath)
     throw new Error(`plugin environment '${environment.name}' has no ${hostPlatform} lock`)
-  const sourceDir = dirname(environment.specPath)
+  const sourceDir = environment.envDir ?? dirname(environment.specPath)
   if (environment.environment.installation)
     validateApplicationInstallationSource(environment.environment.installation, sourceDir, platform)
   return {
@@ -306,7 +308,7 @@ function descriptorOf(
     owner: plugin.manifest.id,
     kind: 'package',
     spec: environment.environment,
-    lockText: readFileSync(lockPath, 'utf8'),
+    lockText: readFileSync(lockPath ?? fallbackModernPath!, 'utf8'),
     platform,
     ...(resolved?.runtime === 'wsl2' ? { runtime: 'wsl2' as const } : {}),
     sourceDir

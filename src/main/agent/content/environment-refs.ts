@@ -1,20 +1,26 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 import { listInstalledPlugins } from '../plugins/loader'
 import { getBundledResourceDir } from '../runtime/runtime-adapter'
 import {
+  ENVIRONMENT_CONTRACT_VERSION,
   computeEnvId,
   currentPlatform,
+  detectEnvironmentBackend,
   ensureEnvironment,
+  ensureModernBackendEnvironment,
   loadEnvironment,
+  lockSha256,
   parseEnvironmentRef,
   parseEnvironmentSpec,
   parseExplicitLock,
   resolveManagedLockPlatform,
+  updateEnvironmentEntry,
   type EnsureProgressEvent,
   type EnvHandle,
   type EnvKind,
+  type EnvMetadata,
   type EnvScope,
   type EnvironmentSpec,
   type PhiPlatform
@@ -230,7 +236,7 @@ export function readyEnvironment(root: string, descriptor: EnvironmentDescriptor
   }
 }
 
-export function buildEnvironment(
+export async function buildEnvironment(
   root: string,
   descriptor: EnvironmentDescriptor,
   options: {
@@ -240,7 +246,76 @@ export function buildEnvironment(
     applicationInstaller?: ApplicationInstallationProvider
   } = {}
 ): Promise<EnvHandle> {
-  return ensureEnvironment({
+  if (descriptor.sourceDir) {
+    const resolution = detectEnvironmentBackend(descriptor.sourceDir, descriptor.platform)
+    if (resolution.backend === 'unavailable') {
+      const alt = resolution.record.alternative
+        ? ` (alternative: ${resolution.record.alternative})`
+        : ''
+      throw new Error(
+        `Environment ${descriptor.spec.name} is unavailable on ${descriptor.platform}: ${resolution.record.reason}${alt}`
+      )
+    }
+    if (resolution.backend === 'uv' || resolution.backend === 'phi-r') {
+      const envId = computeEnvId({
+        scope: descriptor.scope,
+        owner: descriptor.owner,
+        name: descriptor.spec.name,
+        platform: descriptor.platform,
+        lockText: descriptor.lockText,
+        sourcePackages: descriptor.spec.sourcePackages,
+        installation: descriptor.spec.installation
+      })
+      const modern = await ensureModernBackendEnvironment({
+        root,
+        envId,
+        envName: descriptor.spec.name,
+        specDir: descriptor.sourceDir,
+        platform: descriptor.platform,
+        fetch: options.fetch,
+        onSetupState: (state) => {
+          options.onProgress?.({
+            phase: state.stage === 'done' ? 'done' : state.stage === 'error' ? 'failed' : 'create',
+            message: state.message
+          })
+        }
+      })
+      const prefix = join(root, 'envs', envId)
+      const pathPrepend =
+        modern.backend === 'uv'
+          ? [dirname(modern.result.pythonPath)]
+          : [dirname(modern.result.rscriptPath)]
+      const metadata: EnvMetadata = {
+        envId,
+        name: descriptor.spec.name,
+        kind: descriptor.kind,
+        platform: descriptor.platform,
+        lockSha256: lockSha256(descriptor.lockText),
+        createdAt: new Date().toISOString(),
+        runtimeEngine: modern.backend,
+        activation: {
+          set: modern.result.env,
+          pathPrepend
+        },
+        host: {},
+        sourcePackages: [],
+        status: 'ready',
+        contractVersion: ENVIRONMENT_CONTRACT_VERSION
+      }
+      mkdirSync(join(prefix, '.phi'), { recursive: true })
+      writeFileSync(join(prefix, '.phi', 'env.json'), `${JSON.stringify(metadata, null, 2)}\n`, 'utf8')
+      updateEnvironmentEntry(root, envId, {
+        name: descriptor.spec.name,
+        kind: descriptor.kind,
+        platform: descriptor.platform,
+        prefix,
+        status: 'ready'
+      })
+      return { envId, prefix, metadata }
+    }
+  }
+
+  const result = await ensureEnvironment({
     root,
     scope: descriptor.scope,
     owner: descriptor.owner,
@@ -253,12 +328,13 @@ export function buildEnvironment(
     sourceDir: descriptor.sourceDir,
     fetch: options.fetch,
     applicationInstaller: options.applicationInstaller
-  }).then((result) => ({
+  })
+  return {
     envId: result.envId,
     prefix: result.prefix,
     metadata: result.metadata,
     ...(result.wsl ? { wsl: result.wsl } : {})
-  }))
+  }
 }
 
 function absentOrNotReady(message: string): boolean {
@@ -283,12 +359,16 @@ function describePluginEnvironment(
   if (!plugin || !declaration) {
     throw new Error(`environment plugin:${name} is not available`)
   }
+  const declaredPath = declaration.spec ?? declaration.r ?? declaration.pyproject
+  if (!declaredPath) {
+    throw new Error(`environment plugin:${name} has no manifest path`)
+  }
   return loadDescriptor(
     ref,
     'plugin',
     'package',
     plugin.id,
-    dirname(join(plugin.dir, declaration.spec)),
+    dirname(join(plugin.dir, declaredPath)),
     platform
   )
 }
@@ -315,29 +395,55 @@ function loadDescriptor(
   const platform = resolved.platform
   const specPath = join(dir, 'environment.yml')
   const lockPath = join(dir, 'locks', `${platform}.txt`)
-  const parsed = parseEnvironmentSpec(readText(specPath, 'environment spec'))
-  if (!parsed.ok) {
-    throw new Error(`environment spec ${specPath} is invalid: ${parsed.errors.join('; ')}`)
+  const modernLockCandidate = [
+    join(dir, 'uv.lock'),
+    join(dir, 'r.lock.json'),
+    join(dir, 'r.yaml'),
+    join(dir, 'pyproject.toml')
+  ].find((candidate) => existsSync(candidate))
+
+  let spec: EnvironmentSpec
+  if (existsSync(specPath)) {
+    const parsed = parseEnvironmentSpec(readText(specPath, 'environment spec'))
+    if (!parsed.ok) {
+      throw new Error(`environment spec ${specPath} is invalid: ${parsed.errors.join('; ')}`)
+    }
+    spec = parsed.spec
+  } else if (modernLockCandidate) {
+    const fallbackName = ref.replace(/^(?:phi|plugin|project):/, '').split('@')[0] || owner || 'env'
+    spec = { name: fallbackName, channels: [], dependencies: [] }
+  } else {
+    // Preserve original missing-file error message for legacy conda environments.
+    readText(specPath, 'environment spec')
+    throw new Error(`environment spec is missing: ${specPath}`)
   }
-  const lockText = readText(lockPath, 'environment lock')
-  if (parsed.spec.installation) {
-    if (scope === 'phi')
-      throw new Error(
-        'application installations require a private environment, not a shared phi base'
-      )
-    validateApplicationInstallationSource(parsed.spec.installation, dir, platform)
-  }
-  const lock = parseExplicitLock(lockText, {
-    allowEmpty: usesNativeApplicationRuntime(parsed.spec)
-  })
-  if (!lock.ok) {
-    throw new Error(`environment lock ${lockPath} is invalid: ${lock.errors.join('; ')}`)
+
+  let lockText: string
+  if (existsSync(lockPath)) {
+    lockText = readText(lockPath, 'environment lock')
+    if (spec.installation) {
+      if (scope === 'phi')
+        throw new Error(
+          'application installations require a private environment, not a shared phi base'
+        )
+      validateApplicationInstallationSource(spec.installation, dir, platform)
+    }
+    const lock = parseExplicitLock(lockText, {
+      allowEmpty: usesNativeApplicationRuntime(spec)
+    })
+    if (!lock.ok) {
+      throw new Error(`environment lock ${lockPath} is invalid: ${lock.errors.join('; ')}`)
+    }
+  } else if (modernLockCandidate) {
+    lockText = readText(modernLockCandidate, 'modern environment lock')
+  } else {
+    lockText = readText(lockPath, 'environment lock')
   }
   const descriptor: EnvironmentDescriptor = {
     ref,
     scope,
     kind,
-    spec: parsed.spec,
+    spec,
     lockText,
     platform,
     sourceDir: dir

@@ -4,14 +4,14 @@
  * deep-equal to this object.
  */
 
-export const PLUGIN_CONTRACT_VERSION = '1.1.0'
+export const PLUGIN_CONTRACT_VERSION = '1.2.0'
 
 export const pluginManifestSchema = {
   $schema: 'https://json-schema.org/draft/2020-12/schema',
   $id: 'https://phi.local/contracts/plugin.schema.json',
   title: 'Phi plugin manifest (phi-package.yaml, type: plugin)',
   description:
-    'Plugin contract 1.1.0 (docs/contracts/plugin.md). Path existence, cross-component rules, uniqueness, and reserved prefixes are enforced in code.',
+    'Plugin contract 1.2.0 (docs/contracts/plugin.md). Path existence, cross-component rules, uniqueness, and reserved prefixes are enforced in code.',
   type: 'object',
   required: [
     'schemaVersion',
@@ -56,12 +56,20 @@ export const pluginManifestSchema = {
       propertyNames: { pattern: '^[a-z][a-z0-9-]{0,62}$' },
       additionalProperties: {
         type: 'object',
-        required: ['spec'],
         additionalProperties: false,
+        anyOf: [{ required: ['spec'] }, { required: ['r'] }, { required: ['pyproject'] }],
         properties: {
           spec: {
             type: 'string',
-            pattern: '^environments/[a-z][a-z0-9-]{0,62}/environment\\.yml$'
+            pattern: '^environments/(?:[a-z][a-z0-9-]{0,62}/)?environment\\.yml$'
+          },
+          r: {
+            type: 'string',
+            pattern: '^environments/(?:[a-z][a-z0-9-]{0,62}/)?r\\.yaml$'
+          },
+          pyproject: {
+            type: 'string',
+            pattern: '^environments/(?:[a-z][a-z0-9-]{0,62}/)?pyproject\\.toml$'
           }
         }
       }
@@ -106,7 +114,9 @@ export interface PhiPluginComponents {
 }
 
 export interface PhiPluginEnvironmentDeclaration {
-  spec: string
+  spec?: string
+  r?: string
+  pyproject?: string
 }
 
 export interface PhiPluginRequirements {

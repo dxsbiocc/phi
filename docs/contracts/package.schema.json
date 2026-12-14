@@ -86,12 +86,24 @@
       "propertyNames": { "pattern": "^[a-z][a-z0-9-]{0,62}$" },
       "additionalProperties": {
         "type": "object",
-        "required": ["spec"],
         "additionalProperties": false,
+        "anyOf": [
+          { "required": ["spec"] },
+          { "required": ["r"] },
+          { "required": ["pyproject"] }
+        ],
         "properties": {
           "spec": {
             "type": "string",
-            "pattern": "^environments/[a-z][a-z0-9-]{0,62}/environment\\.yml$"
+            "pattern": "^environments/(?:[a-z][a-z0-9-]{0,62}/)?environment\\.yml$"
+          },
+          "r": {
+            "type": "string",
+            "pattern": "^environments/(?:[a-z][a-z0-9-]{0,62}/)?r\\.yaml$"
+          },
+          "pyproject": {
+            "type": "string",
+            "pattern": "^environments/(?:[a-z][a-z0-9-]{0,62}/)?pyproject\\.toml$"
           }
         }
       }

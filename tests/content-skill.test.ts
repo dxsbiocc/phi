@@ -123,7 +123,7 @@ function writeLocks(dir: string): void {
 }
 
 test('skill contract version and phi schema reject unknown fields', () => {
-  assert.equal(SKILL_CONTRACT_VERSION, '1.1.0')
+  assert.equal(SKILL_CONTRACT_VERSION, '1.2.0')
   assert.equal(phiSkillBlockSchema.additionalProperties, false)
   const scripts = phiSkillBlockSchema.properties.scripts
   assert.equal(scripts.type, 'array')
@@ -620,4 +620,67 @@ phi:
   deprecated: Use the replacement skill.`)
   const result = assertValid(dir)
   assert.equal(result.skill?.phi?.deprecated, 'Use the replacement skill.')
+})
+
+test('phi.tools compiles sibling tools.yaml into ScriptToolDeclaration[] (contract 1.2.0)', () => {
+  const dir = writeTree('demo', {
+    'SKILL.md': skillMd(`name: demo
+description: ${DESCRIPTION}
+phi:
+  environment: phi:r@1
+  toolPrefix: rna
+  tools: ./tools.yaml`),
+    'scripts/rna_de.R': '#!/usr/bin/env Rscript\n',
+    'tools.yaml': `skill: demo
+environment: phi:r@1
+tools:
+  - name: de
+    script: ./scripts/rna_de.R
+    run: [Rscript, ./scripts/rna_de.R]
+    approval: write
+    description: Differential expression analysis
+    params:
+      input:
+        type: string
+        format: input-path
+        required: true
+        description: Expression matrix
+      method:
+        type: string
+        enum: [auto, deseq2, edger]
+        default: auto
+`
+  })
+  const result = assertValid(dir)
+  assert.equal(result.skill?.phi?.tools, './tools.yaml')
+  assert.equal(result.skill?.phi?.scripts?.length, 1)
+  const tools = scriptToolsOf(result.skill!, { prefix: 'rna' })
+  assert.equal(tools.length, 1)
+  assert.equal(tools[0].name, 'rna_de')
+  assert.equal(tools[0].approval, 'write')
+  assert.deepEqual((tools[0].args as { required?: string[] }).required, ['input'])
+})
+
+test('phi.networkHosts is accepted and validated by contract 1.2.0', () => {
+  const validDir = plain(`name: demo
+description: ${DESCRIPTION}
+phi:
+  networkHosts:
+    - host: data.broadinstitute.org
+      purpose: Download MSigDB gene-set GMT files on demand.
+      dataSent: none
+    - host: omnipathdb.org
+      purpose: Download CollecTRI regulons.`)
+  const result = assertValid(validDir)
+  assert.equal(result.skill?.phi?.networkHosts?.length, 2)
+  assert.equal(result.skill?.phi?.networkHosts?.[0].host, 'data.broadinstitute.org')
+  assert.equal(result.skill?.phi?.networkHosts?.[0].dataSent, 'none')
+
+  const invalidDir = plain(`name: demo
+description: ${DESCRIPTION}
+phi:
+  networkHosts:
+    - host: example.org`)
+  const errs = errorsOf(invalidDir)
+  assert.ok(errs.some((e) => e.includes('purpose')))
 })
