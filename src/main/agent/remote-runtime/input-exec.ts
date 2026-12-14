@@ -63,13 +63,16 @@ async function tryDispatchOnce(
 async function dispatchOnSession(
   acquireSession: () => Promise<RemoteSshSession>,
   dropSession: (target: RemoteSshSession | null) => Promise<void>,
+  useSession: <T>(session: RemoteSshSession, fn: () => Promise<T>) => Promise<T>,
   script: string,
   options: RemoteRuntimeInputOptions
 ): Promise<CommandResult> {
   for (let attempt = 0; ; attempt += 1) {
     const session = await acquireSession()
     options.signal?.throwIfAborted()
-    const outcome = await tryDispatchOnce(session, dropSession, script, options, attempt === 0)
+    const outcome = await useSession(session, () =>
+      tryDispatchOnce(session, dropSession, script, options, attempt === 0)
+    )
     if (outcome !== 'retry') return outcome
   }
 }
@@ -82,6 +85,8 @@ export function createRemoteRuntimeInputExec(
   let inFlight = 0
   let idleTimer: ReturnType<typeof setTimeout> | null = null
   let closed = false
+  const sessionUsers = new WeakMap<RemoteSshSession, number>()
+  const pendingClose = new WeakSet<RemoteSshSession>()
 
   const clearIdleTimer = (): void => {
     if (!idleTimer) return
@@ -89,10 +94,30 @@ export function createRemoteRuntimeInputExec(
     idleTimer = null
   }
 
+  const closeIfUnused = async (target: RemoteSshSession): Promise<void> => {
+    if ((sessionUsers.get(target) ?? 0) > 0) return
+    pendingClose.delete(target)
+    await target.close().catch(() => undefined)
+  }
+
   const dropSession = async (target: RemoteSshSession | null): Promise<void> => {
     if (!target) return
     if (activeSession === target) activeSession = null
-    await target.close().catch(() => undefined)
+    pendingClose.add(target)
+    await closeIfUnused(target)
+  }
+
+  const useSession = async <T>(session: RemoteSshSession, fn: () => Promise<T>): Promise<T> => {
+    sessionUsers.set(session, (sessionUsers.get(session) ?? 0) + 1)
+    try {
+      return await fn()
+    } finally {
+      const remaining = Math.max(0, (sessionUsers.get(session) ?? 1) - 1)
+      sessionUsers.set(session, remaining)
+      if (remaining === 0 && pendingClose.has(session)) {
+        await closeIfUnused(session)
+      }
+    }
   }
 
   const scheduleIdleClose = (): void => {
@@ -131,7 +156,7 @@ export function createRemoteRuntimeInputExec(
     inFlight += 1
     clearIdleTimer()
     try {
-      return await dispatchOnSession(acquireSession, dropSession, script, options)
+      return await dispatchOnSession(acquireSession, dropSession, useSession, script, options)
     } finally {
       inFlight -= 1
       scheduleIdleClose()
@@ -160,10 +185,16 @@ async function runLegacyInput(
   script: string,
   options: RemoteRuntimeInputOptions
 ): Promise<CommandResult> {
+  const callController = new AbortController()
   let reason: CommandResult['terminationReason']
+  let settleTerminated: ((result: CommandResult) => void) | null = null
+  const terminated = new Promise<CommandResult>((resolve) => {
+    settleTerminated = resolve
+  })
   const stop = (next: CommandResult['terminationReason']): void => {
     reason ??= next
-    void session.close()
+    callController.abort()
+    settleTerminated?.(emptyTermination(next))
   }
   const abort = (): void => stop('cancelled')
   options.signal?.addEventListener('abort', abort, { once: true })
@@ -176,7 +207,17 @@ async function runLegacyInput(
     } catch (error) {
       throw new BeforeExecDeniedError(error)
     }
-    const result = bounded(await session.execWithInput!('sh -s', script), options)
+    const execPromise = session.execWithInput!('sh -s', script, {
+      signal: callController.signal,
+      timeoutMs: options.timeoutMs,
+      maxOutputBytes: options.maxOutputBytes
+    })
+    // Prevent unhandled rejections if the caller already returned on timeout/cancellation.
+    void execPromise.catch(() => undefined)
+    const result = await Promise.race([
+      execPromise.then((res) => bounded(res, options)),
+      terminated
+    ])
     return { ...result, ...(reason ? { terminationReason: reason } : {}) }
   } catch (error) {
     if (error instanceof BeforeExecDeniedError) throw error

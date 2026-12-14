@@ -581,3 +581,82 @@ test('createRemoteRuntimeInputExec rejects after close without reconnecting and 
     fixture.cleanup()
   }
 })
+
+test('validateRemoteSkillBundleFiles rejects reserved .phi-skill-bundle filename', () => {
+  const content = Buffer.from('not-a-marker')
+  const contentHash = createHash('sha256').update(content).digest('hex')
+  assert.throws(
+    () =>
+      validateRemoteSkillBundleFiles([
+        { relativePath: '.phi-skill-bundle', content, contentHash, executable: false }
+      ]),
+    /Reserved Skill resource path/
+  )
+})
+
+test('createRemoteRuntimeInputExec defers closing broken shared session until concurrent callers finish', async () => {
+  let connects = 0
+  let closedIds: number[] = []
+  const slowGate = Promise.withResolvers<void>()
+  let callIndex = 0
+  const execWithInput = createRemoteRuntimeInputExec(async () => {
+    const id = ++connects
+    return {
+      openStdio: async () => {
+        const currentCall = ++callIndex
+        if (id === 1 && currentCall === 1) {
+          return {
+            stdin: {
+              end: () => {},
+              on: () => {},
+              write: () => true
+            },
+            stdout: { on: () => {} },
+            stderr: { on: () => {} },
+            closed: slowGate.promise.then(() => ({ code: 0, signal: null })),
+            close: async () => {}
+          } as never
+        }
+        if (id === 1 && currentCall === 2) {
+          throw new Error('transient channel failure')
+        }
+        return {
+          stdin: {
+            end: () => {},
+            on: () => {},
+            write: () => true
+          },
+          stdout: { on: () => {} },
+          stderr: { on: () => {} },
+          closed: Promise.resolve({ code: 0, signal: null }),
+          close: async () => {}
+        } as never
+      },
+      close: async () => {
+        closedIds.push(id)
+      }
+    } as never
+  })
+
+  try {
+    const callerA = execWithInput('echo a\n', { timeoutMs: 5_000, maxOutputBytes: 1024 })
+    // Let callerA acquire session 1
+    await new Promise((r) => setTimeout(r, 10))
+    // Caller B hits channel error on session 1, detaches it, and retries on session 2
+    const callerB = await execWithInput('echo b\n', { timeoutMs: 5_000, maxOutputBytes: 1024 })
+    assert.equal(callerB.code, 0)
+    assert.equal(connects, 2, 'caller B must reconnect to a fresh session')
+    assert.deepEqual(
+      closedIds,
+      [],
+      'session 1 must not be closed while caller A is still in flight'
+    )
+
+    slowGate.resolve()
+    const resA = await callerA
+    assert.equal(resA.code, 0)
+    assert.deepEqual(closedIds, [1], 'session 1 closes once caller A completes')
+  } finally {
+    await execWithInput.close?.()
+  }
+})

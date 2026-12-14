@@ -211,6 +211,9 @@ export function validateRemoteSkillBundleFiles(
     ) {
       throw new Error(`Invalid Skill resource path: ${file.relativePath}`)
     }
+    if (file.relativePath === '.phi-skill-bundle') {
+      throw new Error(`Reserved Skill resource path: ${file.relativePath}`)
+    }
     if (paths.has(file.relativePath)) {
       throw new Error(`Duplicate Skill resource path: ${file.relativePath}`)
     }

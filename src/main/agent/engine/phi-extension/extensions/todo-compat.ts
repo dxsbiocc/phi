@@ -45,11 +45,26 @@ const TODO_OP_ALIASES: Readonly<Record<string, string>> = {
   get: 'view'
 }
 
+function isNativeInitInput(
+  input: Record<string, unknown>,
+  todos: readonly unknown[]
+): boolean {
+  return (
+    typeof input.op === 'string' &&
+    input.op.trim().toLowerCase() === 'init' &&
+    !Array.isArray(input.todos) &&
+    todos.every((entry) => typeof entry === 'string')
+  )
+}
+
 function resolveTodosArray(input: Record<string, unknown>): readonly unknown[] | undefined {
   const op = typeof input.op === 'string' ? input.op.trim().toLowerCase() : undefined
   if (op !== undefined && !TODOS_ARRAY_OPS.has(op)) return undefined
   if (Array.isArray(input.todos) && input.todos.length > 0) return input.todos
-  if (Array.isArray(input.items) && input.items.length > 0) return input.items
+  if (Array.isArray(input.items) && input.items.length > 0) {
+    if (isNativeInitInput(input, input.items)) return undefined
+    return input.items
+  }
   return undefined
 }
 

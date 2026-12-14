@@ -1325,7 +1325,9 @@ const remoteRuntimeController = new RemoteRuntimeController({
           filePath: skill.filePath,
           dir: dirname(skill.filePath),
           insidePlugin: skill.sourceCategory === 'plugin',
-          ...(plugin ? { pluginId: plugin.id, toolPrefix: plugin.toolPrefix } : {})
+          ...(plugin
+            ? { pluginId: plugin.id, toolPrefix: plugin.toolPrefix, allowedRoot: plugin.dir }
+            : {})
         }
       })
     if (!target) return globalSkills

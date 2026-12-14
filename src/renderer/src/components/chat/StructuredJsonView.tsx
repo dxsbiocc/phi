@@ -158,7 +158,9 @@ function JsonContainerNode({
 }): ReactNode {
   const summary = jsonContainerSummary(container)
   const initialExpanded = defaultNodeExpanded(depth + 1, summary.count)
-  const [expanded, setExpanded] = useState(initialExpanded)
+  const [expanded, setExpanded] = useState(() =>
+    resolvedExpandedState(expandControl, initialExpanded)
+  )
   const [lastRevision, setLastRevision] = useState(expandControl.revision)
 
   if (lastRevision !== expandControl.revision) {

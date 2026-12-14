@@ -66,7 +66,11 @@ export function ChatAssistantMessage({
   const displayContent = showActions
     ? stripSuggestedNextActionFromText(message.content)
     : message.content
-  const segments = useMemo(() => splitStructuredJsonSegments(displayContent), [displayContent])
+  const settled = Boolean(message.completedAt) || !showActions
+  const segments = useMemo(
+    () => splitStructuredJsonSegments(displayContent, { settled }),
+    [displayContent, settled]
+  )
   const singleSegment = segments.length === 1 ? segments[0] : null
 
   const copyMessage = async (): Promise<void> => {

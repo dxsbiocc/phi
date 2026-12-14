@@ -120,12 +120,15 @@ function hasAllowedRelativeSegments(posixPath: string): boolean {
   return true
 }
 
+const WINDOWS_DRIVE_PREFIX_RE = /^[a-z]:[\\/]/i
+
 function decodeUriPathToPosix(trimmed: string): string | undefined {
   if (/^file:\/\//i.test(trimmed)) {
     try {
       const parsed = new URL(trimmed)
       if (parsed.hostname && parsed.hostname !== 'localhost') return undefined
-      return decodeURIComponent(parsed.pathname)
+      const decoded = decodeURIComponent(parsed.pathname)
+      return /^\/[a-z]:\//i.test(decoded) ? decoded.slice(1) : decoded
     } catch {
       return undefined
     }
@@ -147,11 +150,14 @@ function relativizeWithinWorkspaceRoots(
   workspaceRoots: readonly string[] | undefined
 ): string | undefined {
   if (!workspaceRoots?.length) return undefined
+  const isWinPath = WINDOWS_DRIVE_PREFIX_RE.test(absolutePosixPath)
+  const comparablePath = isWinPath ? absolutePosixPath.toLowerCase() : absolutePosixPath
   let bestRelative: string | undefined
   for (const rawRoot of workspaceRoots) {
     const root = rawRoot.trim().replace(/\\/g, '/').replace(/\/+$/, '')
     if (!root || root === '/') continue
-    if (absolutePosixPath.startsWith(`${root}/`)) {
+    const comparableRoot = isWinPath ? root.toLowerCase() : root
+    if (comparablePath.startsWith(`${comparableRoot}/`)) {
       const candidate = absolutePosixPath.slice(root.length + 1)
       if (bestRelative === undefined || candidate.length < bestRelative.length) {
         bestRelative = candidate
@@ -168,9 +174,8 @@ function normalizePosixCandidate(
   const withoutAnchor = unwrapped.replace(LINE_ANCHOR_SUFFIX_RE, '')
   const posixPath = withoutAnchor.replace(/\\/g, '/').replace(/^\.\//, '')
   if (!posixPath || posixPath.startsWith('~/') || posixPath.endsWith('/')) return undefined
-  const relative = posixPath.startsWith('/')
-    ? relativizeWithinWorkspaceRoots(posixPath, workspaceRoots)
-    : posixPath
+  const isAbs = posixPath.startsWith('/') || WINDOWS_DRIVE_PREFIX_RE.test(posixPath)
+  const relative = isAbs ? relativizeWithinWorkspaceRoots(posixPath, workspaceRoots) : posixPath
   if (!relative || Buffer.byteLength(relative) > MAX_DELIVERABLE_PATH_BYTES) return undefined
   return hasAllowedRelativeSegments(relative) ? relative : undefined
 }
@@ -183,7 +188,13 @@ export function normalizeCandidatePath(
   if (!trimmed || trimmed.includes('PHI_AUDIT_SCRATCH_DIR')) return undefined
   if (Buffer.byteLength(trimmed) > MAX_DELIVERABLE_PATH_BYTES * 2) return undefined
   const decodedUriPath = decodeUriPathToPosix(trimmed)
-  if (!decodedUriPath && /^(?:[a-z][a-z0-9+.-]*:|#)/i.test(trimmed)) return undefined
+  if (
+    !decodedUriPath &&
+    !WINDOWS_DRIVE_PREFIX_RE.test(trimmed) &&
+    /^(?:[a-z][a-z0-9+.-]*:|#)/i.test(trimmed)
+  ) {
+    return undefined
+  }
   return normalizePosixCandidate(decodedUriPath ?? trimmed, workspaceRoots)
 }
 

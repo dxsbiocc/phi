@@ -250,6 +250,14 @@ test('splitStructuredJsonSegments unwraps <phi_agent_result> blocks and suppress
     { kind: 'markdown', text: 'Lead-in:' }
   ])
 
+  // Settled / truncated unclosed envelope must unwrap and preserve content instead of rendering blank
+  assert.deepEqual(
+    splitStructuredJsonSegments('<phi_agent_result>{"status":"comp\n\n... truncated', {
+      settled: true
+    }),
+    [{ kind: 'markdown', text: '{"status":"comp\n\n... truncated' }]
+  )
+
   // Inline code mentions and explanatory prose without a JSON payload must NEVER truncate the reply
   const inlineCodeMention = [
     'Subagents emit a `<phi_agent_result>` block at the end of their report.',

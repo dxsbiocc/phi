@@ -222,17 +222,26 @@ export function createSharedConnectLease(
   Awaited<ReturnType<ReturnType<typeof resolveRemoteWorkspaceHostBinding>['config']['connect']>>
 > {
   type SshSession = Awaited<ReturnType<typeof baseConnect>>
-  let shared: SshSession | null = null
-  let pending: Promise<SshSession> | null = null
-  let refs = 0
+  type SharedEntry = { session: SshSession; refs: number }
+  let shared: SharedEntry | null = null
+  let pending: Promise<SharedEntry> | null = null
 
   return async () => {
-    while (!shared) {
+    while (true) {
+      if (shared?.session.isAlive) {
+        const current = shared
+        const alive = await current.session.isAlive!().catch(() => false)
+        if (!alive && shared === current) {
+          shared = null
+        }
+      }
+      if (shared) break
       if (!pending) {
         pending = baseConnect()
           .then((opened) => {
-            shared = opened
-            return opened
+            const entry: SharedEntry = { session: opened, refs: 0 }
+            shared = entry
+            return entry
           })
           .finally(() => {
             pending = null
@@ -240,18 +249,18 @@ export function createSharedConnectLease(
       }
       await pending
     }
-    const underlying = shared
-    refs += 1
+    const entry = shared
+    entry.refs += 1
     let leased = true
     return {
-      ...underlying,
+      ...entry.session,
       close: async () => {
         if (!leased) return
         leased = false
-        refs -= 1
-        if (refs <= 0 && shared === underlying) {
-          shared = null
-          await underlying.close()
+        entry.refs -= 1
+        if (entry.refs <= 0) {
+          if (shared === entry) shared = null
+          await entry.session.close()
         }
       }
     }

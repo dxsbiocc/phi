@@ -383,7 +383,8 @@ function looksLikeStreamingPhiAgentPayload(restText: string): boolean {
 function tryScanPhiAgentResultBlock(
   text: string,
   lines: LineSpan[],
-  lineIdx: number
+  lineIdx: number,
+  settled: boolean
 ): { nextLineIdx: number; segments: StructuredContentSegment[] } | null {
   const lineText = text.slice(lines[lineIdx].start, lines[lineIdx].end)
   const openInLine = findPhiAgentResultOpenInLine(lineText)
@@ -399,10 +400,16 @@ function tryScanPhiAgentResultBlock(
   const bodyStart = openOffset + PHI_AGENT_RESULT_OPEN.length
   const closeRel = text.slice(bodyStart).toLowerCase().indexOf(PHI_AGENT_RESULT_CLOSE)
 
-  // Streaming / unclosed envelope: only suppress raw XML tag and partial JSON when the
-  // trailing text actually looks like an in-flight JSON payload, never plain prose.
+  // Streaming / unclosed envelope: while streaming, suppress raw XML tag and partial JSON when the
+  // trailing text looks like an in-flight JSON payload. On settled/truncated text, render the
+  // unwrapped body as markdown so truncated or aborted reports never render blank.
   if (closeRel === -1) {
-    if (!looksLikeStreamingPhiAgentPayload(text.slice(bodyStart))) return null
+    const trailing = text.slice(bodyStart)
+    if (!looksLikeStreamingPhiAgentPayload(trailing)) return null
+    if (settled) {
+      const fallback = trailing.trim()
+      if (fallback) emitted.push({ kind: 'markdown', text: fallback })
+    }
     return { nextLineIdx: lines.length, segments: emitted }
   }
 
@@ -442,7 +449,10 @@ function tryScanPhiAgentResultBlock(
  * using a single-pass line scanner over `<phi_agent_result>` envelopes, fenced `json` blocks,
  * and unfenced block-level JSON.
  */
-export function splitStructuredJsonSegments(text: string): StructuredContentSegment[] {
+export function splitStructuredJsonSegments(
+  text: string,
+  options?: { readonly settled?: boolean }
+): StructuredContentSegment[] {
   if (!text) return []
 
   const whole = parseStructuredJson(text)
@@ -450,6 +460,7 @@ export function splitStructuredJsonSegments(text: string): StructuredContentSegm
     return [{ kind: 'json', value: whole, raw: text.trim() }]
   }
 
+  const settled = options?.settled === true
   const lines = scanLineSpans(text)
   const segments: StructuredContentSegment[] = []
   let mdStartLine = 0
@@ -459,7 +470,7 @@ export function splitStructuredJsonSegments(text: string): StructuredContentSegm
   while (i < lines.length) {
     const trimmedStart = text.slice(lines[i].start, lines[i].end).trimStart()
 
-    const agentResult = tryScanPhiAgentResultBlock(text, lines, i)
+    const agentResult = tryScanPhiAgentResultBlock(text, lines, i, settled)
     if (agentResult) {
       flushMarkdownSlice(text, lines, mdStartLine, i, segments)
       appendCoalescedSegments(segments, agentResult.segments)
