@@ -232,32 +232,37 @@ function newestFirst(left: { timestamp: string }, right: { timestamp: string }):
   return right.timestamp.localeCompare(left.timestamp)
 }
 
+function readDismissedMap(value: unknown): Record<string, string> {
+  const dismissed: Record<string, string> = {}
+  if (!record(value)) return dismissed
+  for (const [key, at] of Object.entries(value).slice(0, MAX_RETAINED_BACKGROUND_JOBS)) {
+    const endedAt = timestamp(at)
+    if (key.length <= 512 && KINDS.has(key.split(':')[0]) && endedAt) dismissed[key] = endedAt
+  }
+  return dismissed
+}
+
+function readRecordsMap(rawRecords: unknown[]): JobHistorySnapshot[] {
+  const records = new Map<string, JobHistorySnapshot>()
+  for (const candidate of rawRecords.slice(0, MAX_RETAINED_BACKGROUND_JOBS)) {
+    const item = checkedSnapshot(candidate)
+    if (item && (!records.has(item.key) || records.get(item.key)!.timestamp < item.timestamp))
+      records.set(item.key, item)
+  }
+  return [...records.values()].sort(newestFirst)
+}
+
 function readState(storage: StorageLike | undefined): HistoryState {
   try {
     const raw = storage?.getItem(BACKGROUND_JOB_HISTORY_KEY)
     if (!raw || raw.length > MAX_STORAGE_BYTES) return emptyState()
     const value: unknown = JSON.parse(raw)
     if (!record(value) || value.schema !== 1 || !Array.isArray(value.records)) return emptyState()
-    const records = new Map<string, JobHistorySnapshot>()
-    for (const candidate of value.records.slice(0, MAX_RETAINED_BACKGROUND_JOBS)) {
-      const item = checkedSnapshot(candidate)
-      if (item && (!records.has(item.key) || records.get(item.key)!.timestamp < item.timestamp))
-        records.set(item.key, item)
-    }
-    const dismissed: Record<string, string> = {}
-    if (record(value.dismissed))
-      for (const [key, at] of Object.entries(value.dismissed).slice(
-        0,
-        MAX_RETAINED_BACKGROUND_JOBS
-      )) {
-        const endedAt = timestamp(at)
-        if (key.length <= 512 && KINDS.has(key.split(':')[0]) && endedAt) dismissed[key] = endedAt
-      }
     return {
       schema: 1,
-      records: [...records.values()].sort(newestFirst),
+      records: readRecordsMap(value.records),
       clearedBefore: timestamp(value.clearedBefore),
-      dismissed
+      dismissed: readDismissedMap(value.dismissed)
     }
   } catch {
     return emptyState()

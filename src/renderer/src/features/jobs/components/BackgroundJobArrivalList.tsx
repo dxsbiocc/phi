@@ -11,6 +11,26 @@ import { usePluginJobIcon } from '../hooks/pluginJobIcons'
 
 const CloseIcon = PhiIcons.action.close
 
+const ARRIVAL_PAPER_SX = {
+  position: 'relative',
+  mb: 0.75,
+  borderRadius: 2,
+  overflow: 'hidden',
+  border: 1,
+  borderColor: 'divider',
+  '&:hover .phi-background-job-arrival-dismiss, &:focus-within .phi-background-job-arrival-dismiss':
+    { opacity: 1 }
+} as const
+
+const ARRIVAL_DISMISS_SX = {
+  position: 'absolute',
+  top: 4,
+  right: 4,
+  opacity: 0,
+  transition: 'opacity 120ms ease',
+  '&.Mui-focusVisible, &:focus-visible': { opacity: 1 }
+} as const
+
 export function ArrivalCard({
   item,
   phase,
@@ -32,19 +52,7 @@ export function ArrivalCard({
         ? jobsCopy.failed
         : jobsCopy.addedToBackgroundJobs
   return (
-    <Paper
-      elevation={5}
-      sx={{
-        position: 'relative',
-        mb: 0.75,
-        borderRadius: 2,
-        overflow: 'hidden',
-        border: 1,
-        borderColor: 'divider',
-        '&:hover .phi-background-job-arrival-dismiss, &:focus-within .phi-background-job-arrival-dismiss':
-          { opacity: 1 }
-      }}
-    >
+    <Paper elevation={5} sx={ARRIVAL_PAPER_SX}>
       <ButtonBase
         data-phi-background-job-arrival={item.key}
         onClick={onOpen}
@@ -85,14 +93,7 @@ export function ArrivalCard({
         size="small"
         aria-label={jobsCopy.close}
         onClick={onDismiss}
-        sx={{
-          position: 'absolute',
-          top: 4,
-          right: 4,
-          opacity: 0,
-          transition: 'opacity 120ms ease',
-          '&.Mui-focusVisible, &:focus-visible': { opacity: 1 }
-        }}
+        sx={ARRIVAL_DISMISS_SX}
       >
         <CloseIcon fontSize="small" />
       </IconButton>

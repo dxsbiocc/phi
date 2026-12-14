@@ -235,22 +235,23 @@ export function createSharedConnectLease(
     return entry.session.close()
   }
 
+  const dropDeadShared = (current: SharedEntry): void => {
+    if (shared !== current) return
+    shared = null
+    if (current.refs <= 0) void closeEntryOnce(current).catch(() => undefined)
+  }
+
   return async () => {
     const MAX_ATTEMPTS = 2
     for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
       if (shared) {
         const current = shared
-        if (current.session.isAlive) {
-          const alive = await current.session.isAlive().catch(() => false)
-          if (!alive) {
-            if (shared === current) {
-              shared = null
-              if (current.refs <= 0) {
-                void closeEntryOnce(current).catch(() => undefined)
-              }
-            }
-            continue
-          }
+        const alive = current.session.isAlive
+          ? await current.session.isAlive().catch(() => false)
+          : true
+        if (!alive) {
+          dropDeadShared(current)
+          continue
         }
         if (shared === current && !current.closed) {
           current.refs += 1

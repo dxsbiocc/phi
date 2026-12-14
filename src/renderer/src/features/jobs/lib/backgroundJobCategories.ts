@@ -115,6 +115,31 @@ function isAppUpdateActiveStage(stage: AppUpdateDownloadState['stage'] | undefin
  * System & Updates), sorts each group by running -> error -> completed/cancelled then recency,
  * and omits empty groups.
  */
+function countCategoryItems(
+  bucket: readonly BackgroundJobDisplayItem[],
+  includeAppUpdate: boolean,
+  appUpdateStage?: AppUpdateDownloadState['stage']
+): {
+  runningCount: number
+  errorCount: number
+  completedCount: number
+  cancelledCount: number
+} {
+  let runningCount = includeAppUpdate && isAppUpdateActiveStage(appUpdateStage) ? 1 : 0
+  let errorCount = includeAppUpdate && appUpdateStage === 'error' ? 1 : 0
+  let completedCount = includeAppUpdate && appUpdateStage === 'downloaded' ? 1 : 0
+  let cancelledCount = 0
+
+  for (const item of bucket) {
+    const state = displayItemVisualState(item)
+    if (state === 'running') runningCount += 1
+    else if (state === 'error') errorCount += 1
+    else if (state === 'cancelled') cancelledCount += 1
+    else completedCount += 1
+  }
+  return { runningCount, errorCount, completedCount, cancelledCount }
+}
+
 export function categorizeBackgroundJobs(
   items: readonly BackgroundJobDisplayItem[],
   appUpdateStage?: AppUpdateDownloadState['stage']
@@ -125,10 +150,10 @@ export function categorizeBackgroundJobs(
     buckets.get(backgroundJobCategoryForDisplayItem(item))!.push(item)
   }
 
-  const appUpdateActive = isAppUpdateActiveStage(appUpdateStage)
-  const appUpdateError = appUpdateStage === 'error'
-  const appUpdateDownloaded = appUpdateStage === 'downloaded'
-  const showAppUpdateInSystem = appUpdateActive || appUpdateError || appUpdateDownloaded
+  const showAppUpdateInSystem =
+    isAppUpdateActiveStage(appUpdateStage) ||
+    appUpdateStage === 'error' ||
+    appUpdateStage === 'downloaded'
 
   const sections: BackgroundJobCategorySection[] = []
   for (const id of BACKGROUND_JOB_CATEGORY_ORDER) {
@@ -137,35 +162,14 @@ export function categorizeBackgroundJobs(
     if (bucket.length === 0 && !includeAppUpdate) continue
 
     bucket.sort(compareCategoryItems)
-
-    let runningCount = includeAppUpdate && appUpdateActive ? 1 : 0
-    let errorCount = includeAppUpdate && appUpdateError ? 1 : 0
-    let completedCount = includeAppUpdate && appUpdateDownloaded ? 1 : 0
-    let cancelledCount = 0
-
-    for (const item of bucket) {
-      const state = displayItemVisualState(item)
-      if (state === 'running') runningCount += 1
-      else if (state === 'error') errorCount += 1
-      else if (state === 'cancelled') cancelledCount += 1
-      else completedCount += 1
-    }
-
+    const counts = countCategoryItems(bucket, includeAppUpdate, appUpdateStage)
     const totalCount = bucket.length + (includeAppUpdate ? 1 : 0)
     const defaultExpanded =
-      runningCount > 0 || errorCount > 0 || (includeAppUpdate && appUpdateDownloaded)
+      counts.runningCount > 0 ||
+      counts.errorCount > 0 ||
+      (includeAppUpdate && appUpdateStage === 'downloaded')
 
-    sections.push({
-      id,
-      items: bucket,
-      includeAppUpdate,
-      totalCount,
-      runningCount,
-      errorCount,
-      completedCount,
-      cancelledCount,
-      defaultExpanded
-    })
+    sections.push({ id, items: bucket, includeAppUpdate, totalCount, ...counts, defaultExpanded })
   }
 
   return sections

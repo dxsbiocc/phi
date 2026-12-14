@@ -186,17 +186,20 @@ export function BackgroundJobsPanel({
     }
     prevDefaultExpandedRef.current = nextDefaults
 
-    setExpandedOverrides((current) => {
-      let changed = false
-      const next = { ...current }
-      for (const key of Object.keys(next) as BackgroundJobCategoryId[]) {
-        if (!activeIds.has(key) || idsToClear.has(key)) {
-          delete next[key]
-          changed = true
+    const timer = window.setTimeout(() => {
+      setExpandedOverrides((current) => {
+        let changed = false
+        const next = { ...current }
+        for (const key of Object.keys(next) as BackgroundJobCategoryId[]) {
+          if (!activeIds.has(key) || idsToClear.has(key)) {
+            delete next[key]
+            changed = true
+          }
         }
-      }
-      return changed ? next : current
-    })
+        return changed ? next : current
+      })
+    }, 0)
+    return () => window.clearTimeout(timer)
   }, [sections])
   const selected = resolveSelectedBackgroundJob(selectedKey, all, data.notebookAiJobs)
 

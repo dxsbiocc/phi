@@ -19,10 +19,7 @@ import {
   selectBackgroundJobs,
   type LiveBackgroundJob
 } from '../src/renderer/src/features/jobs/lib/backgroundJobs'
-import {
-  groupBackgroundJobs,
-  workflowStepCounts
-} from '../src/renderer/src/features/jobs/lib/backgroundJobGroups'
+import { groupBackgroundJobs } from '../src/renderer/src/features/jobs/lib/backgroundJobGroups'
 import { workflowPhase } from '../src/renderer/src/features/jobs/hooks/useBackgroundJobArrivals'
 import { canStopJob, jobTitle } from '../src/renderer/src/features/jobs/lib/backgroundJobLabels'
 import { BackgroundJobRow } from '../src/renderer/src/features/jobs/components/BackgroundJobRow'

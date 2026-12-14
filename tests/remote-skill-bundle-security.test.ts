@@ -596,7 +596,7 @@ test('validateRemoteSkillBundleFiles rejects reserved .phi-skill-bundle filename
 
 test('createRemoteRuntimeInputExec defers closing broken shared session until concurrent callers finish', async () => {
   let connects = 0
-  let closedIds: number[] = []
+  const closedIds: number[] = []
   const slowGate = Promise.withResolvers<void>()
   let callIndex = 0
   const execWithInput = createRemoteRuntimeInputExec(async () => {

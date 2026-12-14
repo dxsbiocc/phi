@@ -1203,7 +1203,9 @@ test('categorizeBackgroundJobs separates cancelled count on flat jobs', () => {
     completedAt: '2026-09-27T10:00:20.000Z'
   })
 
-  const jobs = selectBackgroundJobs([], [workflowStepDone, workflowStepCancelled], {}, [cancelledShell])
+  const jobs = selectBackgroundJobs([], [workflowStepDone, workflowStepCancelled], {}, [
+    cancelledShell
+  ])
   const display = [...jobs.active, ...jobs.recent].map((job) => ({
     kind: 'job' as const,
     key: job.key,

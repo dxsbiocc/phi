@@ -1,7 +1,6 @@
 import { jobsCopy } from '../lib/jobsCopy'
 import { useUiLanguage } from '../../../lib/i18n'
-import { alpha, Box, IconButton, LinearProgress, Tooltip, type Theme } from '@mui/material'
-import type { SystemStyleObject } from '@mui/system'
+import { alpha, Box, IconButton, LinearProgress, Tooltip } from '@mui/material'
 
 import { PhiIcons } from '../../../icons'
 import { LabeledIconButton } from '../../../components/LabeledIconButton'
@@ -13,6 +12,7 @@ import {
 } from '../lib/backgroundJobCategories'
 import { BackgroundJobIcon } from './BackgroundJobIcon'
 import { usePluginJobIcon } from '../hooks/pluginJobIcons'
+import { jobRowStateSx } from '../lib/jobRowStyles'
 import {
   canStopJob,
   jobPercent,
@@ -29,55 +29,6 @@ const RunningIcon = PhiIcons.state.inProgress
 const DoneIcon = PhiIcons.state.done
 const ErrorIcon = PhiIcons.state.blocked
 const CancelledIcon = PhiIcons.state.abandoned
-
-export function jobRowStateSx(
-  state: BackgroundJobVisualState
-): (theme: Theme) => SystemStyleObject<Theme> {
-  if (state === 'running') {
-    return () => ({
-      border: 'none',
-      boxShadow: 'none',
-      bgcolor: 'transparent',
-      '&:hover': {
-        bgcolor: 'action.hover',
-        boxShadow: 'none'
-      }
-    })
-  }
-  if (state === 'error') {
-    return (theme) => ({
-      border: 'none',
-      boxShadow: 'none',
-      bgcolor: 'transparent',
-      '& .MuiTypography-body2': {
-        fontWeight: 500,
-        color: 'text.secondary',
-        textDecoration: 'line-through',
-        textDecorationColor: alpha(
-          theme.palette.text.secondary,
-          theme.palette.mode === 'dark' ? 0.75 : 0.65
-        )
-      },
-      '&:hover': {
-        bgcolor: 'action.hover',
-        boxShadow: 'none'
-      }
-    })
-  }
-  return () => ({
-    border: 'none',
-    boxShadow: 'none',
-    bgcolor: 'transparent',
-    '& .MuiTypography-body2': {
-      fontWeight: 500,
-      ...(state === 'cancelled' ? { color: 'text.secondary' } : null)
-    },
-    '&:hover': {
-      bgcolor: 'action.hover',
-      boxShadow: 'none'
-    }
-  })
-}
 
 export function JobStateIcon({ state }: { state: BackgroundJobVisualState }): React.JSX.Element {
   if (state === 'running') {
@@ -106,6 +57,178 @@ export function JobStateIcon({ state }: { state: BackgroundJobVisualState }): Re
 }
 
 /** One job in the list. The whole row opens its detail inside the panel. */
+const JOB_ROW_HOVER_SX = {
+  '&:hover .phi-job-status-icon, &:focus-within .phi-job-status-icon': {
+    opacity: 0,
+    pointerEvents: 'none'
+  },
+  '&:hover .phi-job-hover-action, &:focus-within .phi-job-hover-action': {
+    opacity: 1,
+    pointerEvents: 'auto'
+  }
+} as const
+
+function JobRowHoverActionButton({
+  item,
+  canStop,
+  busy,
+  onStop,
+  onRetry
+}: {
+  item: UnifiedBackgroundJob
+  canStop: boolean
+  busy: boolean
+  onStop: (item: UnifiedBackgroundJob) => void
+  onRetry?: (item: UnifiedBackgroundJob) => void
+}): React.JSX.Element | null {
+  if (canStop) {
+    return (
+      <Tooltip title={stopTooltip(item)}>
+        <span>
+          <IconButton
+            size="small"
+            aria-label={stopAriaLabel(item)}
+            aria-disabled={busy || undefined}
+            onClick={(event) => {
+              event.stopPropagation()
+              if (busy) return
+              onStop(item)
+            }}
+            sx={(theme) => ({
+              p: 0.3,
+              color: 'text.secondary',
+              opacity: busy ? 0.45 : 1,
+              cursor: busy ? 'default' : 'pointer',
+              '&:hover': busy
+                ? undefined
+                : { color: 'error.main', bgcolor: alpha(theme.palette.error.main, 0.1) }
+            })}
+          >
+            <StopIcon size={13} />
+          </IconButton>
+        </span>
+      </Tooltip>
+    )
+  }
+  if (!onRetry || item.kind === 'history') return null
+  return (
+    <LabeledIconButton
+      label={jobsCopy.retry}
+      size="small"
+      aria-disabled={busy || undefined}
+      onClick={(event) => {
+        event.stopPropagation()
+        if (busy) return
+        onRetry(item)
+      }}
+      sx={busy ? { opacity: 0.45, cursor: 'default' } : undefined}
+    >
+      <PhiIcons.action.refresh size={14} aria-hidden />
+    </LabeledIconButton>
+  )
+}
+
+function JobRowTrailing({
+  item,
+  visualState,
+  statusLabel,
+  statusColor,
+  trailingSize,
+  hasHoverAction,
+  canStop,
+  busy,
+  onStop,
+  onRetry
+}: {
+  item: UnifiedBackgroundJob
+  visualState: BackgroundJobVisualState
+  statusLabel: string
+  statusColor: string
+  trailingSize: number
+  hasHoverAction: boolean
+  canStop: boolean
+  busy: boolean
+  onStop: (item: UnifiedBackgroundJob) => void
+  onRetry?: (item: UnifiedBackgroundJob) => void
+}): React.JSX.Element {
+  return (
+    <Box
+      sx={{
+        position: 'relative',
+        width: trailingSize,
+        height: trailingSize,
+        display: 'inline-flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        flexShrink: 0
+      }}
+    >
+      <Tooltip title={statusLabel}>
+        <Box
+          component="span"
+          className="phi-job-status-icon"
+          role="img"
+          aria-label={statusLabel}
+          sx={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            color: statusColor,
+            transition: 'opacity 140ms ease',
+            '@media (prefers-reduced-motion: reduce)': { transition: 'none' }
+          }}
+        >
+          <JobStateIcon state={visualState} />
+        </Box>
+      </Tooltip>
+      {hasHoverAction ? (
+        <Box
+          className="phi-job-hover-action"
+          sx={{
+            position: 'absolute',
+            inset: 0,
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            opacity: 0,
+            pointerEvents: 'none',
+            transition: 'opacity 140ms ease',
+            '@media (prefers-reduced-motion: reduce)': { transition: 'none' }
+          }}
+        >
+          <JobRowHoverActionButton
+            item={item}
+            canStop={canStop}
+            busy={busy}
+            onStop={onStop}
+            onRetry={onRetry}
+          />
+        </Box>
+      ) : null}
+    </Box>
+  )
+}
+
+function JobRowProgressFooter({
+  item,
+  percent
+}: {
+  item: UnifiedBackgroundJob
+  percent: number | undefined
+}): React.JSX.Element | null {
+  if ((item.kind !== 'environment' && item.kind !== 'upload') || !item.active) return null
+  return (
+    <LinearProgress
+      variant={percent === undefined ? 'indeterminate' : 'determinate'}
+      value={percent ?? 0}
+      aria-label={
+        item.kind === 'upload' ? jobsCopy.fileUploadProgress : jobsCopy.environmentBuildProgress
+      }
+      sx={{ position: 'absolute', bottom: 0, left: 0, width: '100%', height: 2 }}
+    />
+  )
+}
+
 export function BackgroundJobRow({
   item,
   busy,
@@ -137,97 +260,18 @@ export function BackgroundJobRow({
   const trailingSize = compact ? 22 : 24
 
   const trailing = (
-    <Box
-      sx={{
-        position: 'relative',
-        width: trailingSize,
-        height: trailingSize,
-        display: 'inline-flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        flexShrink: 0
-      }}
-    >
-      <Tooltip title={status.label}>
-        <Box
-          component="span"
-          className="phi-job-status-icon"
-          role="img"
-          aria-label={status.label}
-          sx={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            color: statusColor,
-            transition: 'opacity 140ms ease',
-            '@media (prefers-reduced-motion: reduce)': { transition: 'none' }
-          }}
-        >
-          <JobStateIcon state={visualState} />
-        </Box>
-      </Tooltip>
-      {hasHoverAction ? (
-        <Box
-          className="phi-job-hover-action"
-          sx={{
-            position: 'absolute',
-            inset: 0,
-            display: 'inline-flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            opacity: 0,
-            pointerEvents: 'none',
-            transition: 'opacity 140ms ease',
-            '@media (prefers-reduced-motion: reduce)': { transition: 'none' }
-          }}
-        >
-          {canStop ? (
-            <Tooltip title={stopTooltip(item)}>
-              <span>
-                <IconButton
-                  size="small"
-                  aria-label={stopAriaLabel(item)}
-                  aria-disabled={busy || undefined}
-                  onClick={(event) => {
-                    event.stopPropagation()
-                    if (busy) return
-                    onStop(item)
-                  }}
-                  sx={(theme) => ({
-                    p: 0.3,
-                    color: 'text.secondary',
-                    opacity: busy ? 0.45 : 1,
-                    cursor: busy ? 'default' : 'pointer',
-                    '&:hover': busy
-                      ? undefined
-                      : {
-                          color: 'error.main',
-                          bgcolor: alpha(theme.palette.error.main, 0.1)
-                        }
-                  })}
-                >
-                  <StopIcon size={13} />
-                </IconButton>
-              </span>
-            </Tooltip>
-          ) : onRetry && item.kind !== 'history' ? (
-            <LabeledIconButton
-              label={jobsCopy.retry}
-              size="small"
-              aria-disabled={busy || undefined}
-              onClick={(event) => {
-                event.stopPropagation()
-                if (busy) return
-                onRetry(item)
-              }}
-              sx={busy ? { opacity: 0.45, cursor: 'default' } : undefined}
-            >
-              <PhiIcons.action.refresh size={14} aria-hidden />
-            </LabeledIconButton>
-          ) : null}
-        </Box>
-      ) : null}
-    </Box>
+    <JobRowTrailing
+      item={item}
+      visualState={visualState}
+      statusLabel={status.label}
+      statusColor={statusColor}
+      trailingSize={trailingSize}
+      hasHoverAction={hasHoverAction}
+      canStop={canStop}
+      busy={busy}
+      onStop={onStop}
+      onRetry={onRetry}
+    />
   )
 
   return (
@@ -258,37 +302,8 @@ export function BackgroundJobRow({
       subtitle={subtitle}
       compact={compact}
       trailing={trailing}
-      sx={[
-        jobRowStateSx(visualState),
-        ...(hasHoverAction
-          ? [
-              {
-                '&:hover .phi-job-status-icon, &:focus-within .phi-job-status-icon': {
-                  opacity: 0,
-                  pointerEvents: 'none'
-                },
-                '&:hover .phi-job-hover-action, &:focus-within .phi-job-hover-action': {
-                  opacity: 1,
-                  pointerEvents: 'auto'
-                }
-              }
-            ]
-          : [])
-      ]}
-      footer={
-        (item.kind === 'environment' || item.kind === 'upload') && item.active ? (
-          <LinearProgress
-            variant={percent === undefined ? 'indeterminate' : 'determinate'}
-            value={percent ?? 0}
-            aria-label={
-              item.kind === 'upload'
-                ? jobsCopy.fileUploadProgress
-                : jobsCopy.environmentBuildProgress
-            }
-            sx={{ position: 'absolute', bottom: 0, left: 0, width: '100%', height: 2 }}
-          />
-        ) : null
-      }
+      sx={[jobRowStateSx(visualState), ...(hasHoverAction ? [JOB_ROW_HOVER_SX] : [])]}
+      footer={<JobRowProgressFooter item={item} percent={percent} />}
     />
   )
 }

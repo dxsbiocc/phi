@@ -45,10 +45,7 @@ const TODO_OP_ALIASES: Readonly<Record<string, string>> = {
   get: 'view'
 }
 
-function isNativeInitInput(
-  input: Record<string, unknown>,
-  todos: readonly unknown[]
-): boolean {
+function isNativeInitInput(input: Record<string, unknown>, todos: readonly unknown[]): boolean {
   return (
     typeof input.op === 'string' &&
     input.op.trim().toLowerCase() === 'init' &&

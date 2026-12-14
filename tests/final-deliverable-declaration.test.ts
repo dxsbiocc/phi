@@ -846,8 +846,5 @@ test('run-artifact ledger normalizes Windows drive-letter paths and file:///C:/ 
     normalizeCandidatePath('file:///C:/Users/Alice/project/figures/plot.png', roots),
     'figures/plot.png'
   )
-  assert.equal(
-    normalizeCandidatePath('D:\\Other\\outside.pdf', roots),
-    undefined
-  )
+  assert.equal(normalizeCandidatePath('D:\\Other\\outside.pdf', roots), undefined)
 })

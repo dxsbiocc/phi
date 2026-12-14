@@ -75,10 +75,7 @@ export function BackgroundJobIcon({
 }): React.JSX.Element {
   if (kind === 'agent') {
     return (
-      <Box
-        data-phi-background-job-icon="agent"
-        sx={{ display: 'inline-flex', flexShrink: 0 }}
-      >
+      <Box data-phi-background-job-icon="agent" sx={{ display: 'inline-flex', flexShrink: 0 }}>
         <AgentAvatar
           displayName={agentName ?? ''}
           size={size}

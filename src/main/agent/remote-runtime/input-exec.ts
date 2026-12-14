@@ -63,14 +63,14 @@ async function tryDispatchOnce(
 async function dispatchOnSession(
   acquireSession: () => Promise<RemoteSshSession>,
   dropSession: (target: RemoteSshSession | null) => Promise<void>,
-  useSession: <T>(session: RemoteSshSession, fn: () => Promise<T>) => Promise<T>,
+  runOnSession: <T>(session: RemoteSshSession, fn: () => Promise<T>) => Promise<T>,
   script: string,
   options: RemoteRuntimeInputOptions
 ): Promise<CommandResult> {
   for (let attempt = 0; ; attempt += 1) {
     const session = await acquireSession()
     options.signal?.throwIfAborted()
-    const outcome = await useSession(session, () =>
+    const outcome = await runOnSession(session, () =>
       tryDispatchOnce(session, dropSession, script, options, attempt === 0)
     )
     if (outcome !== 'retry') return outcome
@@ -183,9 +183,7 @@ export function createRemoteRuntimeInputExec(
     await Promise.all([
       ...[...sessionsToClose].map((session) => closeSessionOnce(session)),
       pending
-        ? pending
-            .then((session) => closeSessionOnce(session))
-            .catch(() => undefined)
+        ? pending.then((session) => closeSessionOnce(session)).catch(() => undefined)
         : Promise.resolve()
     ])
   }

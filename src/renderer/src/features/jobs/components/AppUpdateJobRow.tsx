@@ -14,7 +14,7 @@ import { PhiIcons } from '../../../icons'
 import { appUpdateCopy, localizeAppUpdateError } from '../../../lib/appUpdateCopy'
 import { formatAppUpdateBytesPair } from '../../../lib/appUpdateStore'
 import { useUiLanguage } from '../../../lib/i18n'
-import { jobRowStateSx } from './BackgroundJobRow'
+import { jobRowStateSx } from '../lib/jobRowStyles'
 
 const APP_UPDATE_ICON_BG = '#7958D4'
 
@@ -190,6 +190,15 @@ function AppUpdateJobBody({
   return null
 }
 
+const APP_UPDATE_ROW_BASE_SX = {
+  borderRadius: 1.25,
+  px: 1,
+  py: 0.55,
+  mb: 0.5,
+  bgcolor: 'transparent',
+  minWidth: 0
+} as const
+
 /** Native Background Jobs card tracking an active, verified, or failed Phi application update. */
 export function AppUpdateJobRow({
   downloadState,
@@ -211,7 +220,6 @@ export function AppUpdateJobRow({
     ? `Phi v${downloadState.version}`
     : appUpdateCopy.phiUpdateTitle
   const status = stageStatusInfo(downloadState)
-
   const isActiveStage =
     downloadState.stage === 'downloading' ||
     downloadState.stage === 'verifying' ||
@@ -225,17 +233,7 @@ export function AppUpdateJobRow({
   return (
     <Box
       data-phi-app-update-job-row={downloadState.stage}
-      sx={[
-        {
-          borderRadius: 1.25,
-          px: 1,
-          py: 0.55,
-          mb: 0.5,
-          bgcolor: 'transparent',
-          minWidth: 0
-        },
-        ...(cardStateSx ? [cardStateSx] : [])
-      ]}
+      sx={[APP_UPDATE_ROW_BASE_SX, ...(cardStateSx ? [cardStateSx] : [])]}
     >
       <Stack direction="row" spacing={1} sx={{ alignItems: 'center', minWidth: 0 }}>
         <SidePanelIconTile
