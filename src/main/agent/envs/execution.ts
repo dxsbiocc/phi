@@ -30,6 +30,10 @@ export interface EnvHandle {
   prefix: string
   metadata: EnvMetadata
   wsl?: WslRuntime
+  /** True when this environment was resolved read-only from a sharedEnvRoot. */
+  shared?: boolean
+  /** Runtime root directory that holds this environment prefix. */
+  sourceRoot?: string
 }
 
 export interface ExecutionOptions {

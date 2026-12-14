@@ -121,9 +121,13 @@ export const IPC = {
     build: 'managedEnvironments:build',
     check: 'managedEnvironments:check',
     clean: 'managedEnvironments:clean',
+    getStorageConfig: 'managedEnvironments:getStorageConfig',
     list: 'managedEnvironments:list',
+    pickStorageDirectory: 'managedEnvironments:pickStorageDirectory',
+    probeStorage: 'managedEnvironments:probeStorage',
     rebuild: 'managedEnvironments:rebuild',
     remove: 'managedEnvironments:remove',
+    saveStorageConfig: 'managedEnvironments:saveStorageConfig',
     trimCache: 'managedEnvironments:trimCache'
   },
   mcp: {

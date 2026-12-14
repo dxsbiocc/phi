@@ -14,6 +14,7 @@ export type RemoteEnvironmentToolPaths = Partial<Record<RemoteEnvironmentToolId,
 
 export interface RemoteEnvironmentSettingInput {
   runtimeRoot?: string
+  sharedEnvRoots?: string[]
   toolPaths?: RemoteEnvironmentToolPaths
 }
 

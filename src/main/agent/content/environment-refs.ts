@@ -10,7 +10,8 @@ import {
   detectEnvironmentBackend,
   ensureEnvironment,
   ensureModernBackendEnvironment,
-  loadEnvironment,
+  getSharedEnvRoots,
+  loadEnvironmentFromRoots,
   lockSha256,
   parseEnvironmentRef,
   parseEnvironmentSpec,
@@ -188,7 +189,11 @@ export class EnvironmentNotReadyError extends Error {
   }
 }
 
-export function readyEnvironment(root: string, descriptor: EnvironmentDescriptor): EnvHandle {
+export function readyEnvironment(
+  root: string,
+  descriptor: EnvironmentDescriptor,
+  options: { sharedRoots?: readonly string[]; agentDir?: string } = {}
+): EnvHandle {
   if (descriptor.spec.installation && descriptor.scope === 'phi')
     throw new Error(
       'application installations require a private environment, not a shared phi base'
@@ -208,8 +213,9 @@ export function readyEnvironment(root: string, descriptor: EnvironmentDescriptor
     sourcePackages: descriptor.spec.sourcePackages,
     installation: descriptor.spec.installation
   })
+  const sharedRoots = options.sharedRoots ?? getSharedEnvRoots(options.agentDir)
   try {
-    const handle = loadEnvironment(root, envId)
+    const handle = loadEnvironmentFromRoots(root, sharedRoots, envId)
     if (descriptor.spec.installation) {
       if (!handle.metadata.installation)
         throw new Error('environment application metadata is missing')
@@ -220,7 +226,7 @@ export function readyEnvironment(root: string, descriptor: EnvironmentDescriptor
         handle.metadata.platform
       )
       validateApplicationRuntimeTools({
-        root,
+        root: handle.sourceRoot ?? root,
         prefix: handle.prefix,
         sourceDir: descriptor.sourceDir!,
         platform: descriptor.platform,
@@ -244,8 +250,34 @@ export async function buildEnvironment(
     onProgress?: (event: EnsureProgressEvent) => void
     fetch?: typeof globalThis.fetch
     applicationInstaller?: ApplicationInstallationProvider
+    sharedRoots?: readonly string[]
+    agentDir?: string
   } = {}
 ): Promise<EnvHandle> {
+  const sharedRoots = options.sharedRoots ?? getSharedEnvRoots(options.agentDir)
+  if (sharedRoots.length > 0 && !descriptor.spec.installation) {
+    const envId = computeEnvId({
+      scope: descriptor.scope,
+      owner: descriptor.owner,
+      name: descriptor.spec.name,
+      platform: descriptor.platform,
+      lockText: descriptor.lockText,
+      sourcePackages: descriptor.spec.sourcePackages,
+      installation: descriptor.spec.installation
+    })
+    try {
+      const existing = loadEnvironmentFromRoots(root, sharedRoots, envId)
+      if (existing.shared) {
+        options.onProgress?.({
+          phase: 'done',
+          message: `Reused shared environment from ${existing.sourceRoot}`
+        })
+        return existing
+      }
+    } catch {
+      // Not available in shared roots; proceed to build in primary root.
+    }
+  }
   if (descriptor.sourceDir) {
     const resolution = detectEnvironmentBackend(descriptor.sourceDir, descriptor.platform)
     if (resolution.backend === 'unavailable') {

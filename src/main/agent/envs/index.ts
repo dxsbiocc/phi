@@ -143,6 +143,19 @@ export {
 export { normalizeCondaMatchSpec, resolveEnvRequestChannels } from './package-spec'
 
 export {
+  getAllSearchableEnvRoots,
+  getEnvironmentStorageConfig,
+  getSharedEnvRoots,
+  normalizeLocalStoragePath,
+  probeLocalEnvironmentStorage,
+  readConfiguredSharedEnvRoots,
+  saveEnvironmentStorageConfig,
+  scanSharedEnvRoot
+} from './storage-config'
+
+export { loadEnvironmentFromRoots } from './load'
+
+export {
   EXECUTION_CONTRACT_VERSION,
   environmentCacheDir,
   environmentVariables,

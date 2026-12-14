@@ -23,6 +23,7 @@ import { errorMessage } from '../../../../shared/errorCodes'
 import { EnvironmentBuildConfirmDialog } from '../../components/EnvironmentBuildConfirmDialog'
 import { ConfirmationDialog } from '../../components/ConfirmationDialog'
 import { useSessionStore } from '../../stores/sessionStore'
+import { EnvironmentStorageSection } from './components/EnvironmentStorageSection'
 import { InstalledEnvironmentsSection } from './components/InstalledEnvironmentsSection'
 import { ManagedEnvironmentsSection } from './components/ManagedEnvironmentsSection'
 import { ManagedEnvironmentDetail } from './components/ManagedEnvironmentDetail'
@@ -464,6 +465,8 @@ export function EnvironmentSettingsPanel({
           {notice()}
         </Alert>
       ) : null}
+
+      <EnvironmentStorageSection onStorageChanged={() => void loadManaged({ force: true })} />
 
       <ManagedEnvironmentsSection
         environments={managedEnvironments}

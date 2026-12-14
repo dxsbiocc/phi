@@ -20,7 +20,9 @@ import {
   computeEnvId,
   currentPlatform,
   getRuntimeRoot,
+  getSharedEnvRoots,
   isPipDependency,
+  loadEnvironmentFromRoots,
   parseEnvironmentRef,
   parseEnvironmentSpec,
   parseExplicitLock,
@@ -29,7 +31,7 @@ import {
   type EnvironmentSpec,
   type PhiPlatform
 } from '../envs'
-import { estimateBuild } from '../envs/estimate'
+import { tryEstimateBuild } from '../envs/estimate'
 import { projectEnvironmentExists, readOverrides } from '../envs/project-environments'
 import { readWslRuntime, wslEnvironmentPrefix } from '../envs/wsl'
 import { listInstalledPlugins, type LoadedPlugin } from '../plugins/loader'
@@ -588,7 +590,22 @@ async function resolveKnownCatalogEntry(
   context.describedIds.add(envId)
   const indexEntry = context.index.environments[envId]
   const build = context.builds.find((candidate) => candidate.envId === envId)
-  const state = resolvedState(indexEntry, build)
+  let state = resolvedState(indexEntry, build)
+  let sharedSourceRoot: string | undefined
+  if (state === 'absent') {
+    const sharedRoots = getSharedEnvRoots(context.agentDir)
+    if (sharedRoots.length > 0) {
+      try {
+        const sharedHandle = loadEnvironmentFromRoots(context.root, sharedRoots, envId)
+        if (sharedHandle.shared) {
+          state = 'ready'
+          sharedSourceRoot = sharedHandle.sourceRoot
+        }
+      } catch {
+        // Not present in shared roots.
+      }
+    }
+  }
   const error = errorFor(indexEntry, build, state)
   const entry: ManagedEnvironmentEntry = {
     ref: environment.ref,
@@ -604,11 +621,12 @@ async function resolveKnownCatalogEntry(
     consumers: context.consumers.get(consumerRefKey(environment.ref, environment.pluginId)) ?? [],
     ...(environment.overrideFrom ? { overrideFrom: environment.overrideFrom } : {}),
     ...(descriptor.runtime === 'wsl2' ? { runtime: 'wsl2' as const } : {}),
+    ...(sharedSourceRoot ? { shared: true, sourceRoot: sharedSourceRoot } : { sourceRoot: context.root }),
     ...(indexEntry?.updatedAt ? { updatedAt: indexEntry.updatedAt } : {}),
     ...(error ? { error } : {})
   }
   if (context.includeDynamic && state === 'absent') {
-    entry.estimate = estimateBuild(context.root, descriptor.lockText, descriptor.runtime)
+    entry.estimate = tryEstimateBuild(context.root, descriptor.lockText, descriptor.runtime)
   } else if (context.includeDynamic && indexEntry) {
     await indexedEnvironmentSize(context.root, entry, indexEntry, context.sizeOf)
   }

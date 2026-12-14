@@ -14,7 +14,12 @@ import {
   readHostRemoteMicromambaMirrorPrefix,
   saveHostRemoteMicromambaMirrorPrefix
 } from './remote-micromamba-mirror-store'
-import { readHostRuntimeRoot, saveHostRuntimeRoot } from './remote-runtime-root-store'
+import {
+  readHostRuntimeRoot,
+  readHostSharedEnvRoots,
+  saveHostRuntimeRoot,
+  saveHostSharedEnvRoots
+} from './remote-runtime-root-store'
 import { normalizeRemoteRuntimeRoot } from './remote-runtime-root'
 import {
   readHostRemoteEnvironmentPaths,
@@ -28,6 +33,7 @@ import {
 
 export interface RemoteHostProfileWithRuntimeRoot extends RemoteHostProfile {
   runtimeRoot?: string
+  sharedEnvRoots?: string[]
   downloadMirrorPrefix?: string
   toolPaths?: RemoteEnvironmentToolPaths
 }
@@ -37,11 +43,13 @@ export function remoteHostProfileWithRuntimeRoot(
   agentDir = getPhiAgentDir()
 ): RemoteHostProfileWithRuntimeRoot {
   const runtimeRoot = readHostRuntimeRoot(profile.id, agentDir)
+  const sharedEnvRoots = readHostSharedEnvRoots(profile.id, agentDir)
   const downloadMirrorPrefix = readHostRemoteMicromambaMirrorPrefix(profile.id, agentDir)
   const toolPaths = readHostRemoteEnvironmentPaths(profile.id, agentDir)
   return {
     ...profile,
     ...(runtimeRoot ? { runtimeRoot } : {}),
+    ...(sharedEnvRoots.length ? { sharedEnvRoots } : {}),
     ...(downloadMirrorPrefix ? { downloadMirrorPrefix } : {}),
     ...(Object.keys(toolPaths).length ? { toolPaths } : {})
   }
@@ -80,16 +88,22 @@ export function saveRemoteEnvironmentSetting(
   const profile = getRemoteHostProfile(hostProfileId, agentDir, sshConfigPath)
   if (!profile) throw new Error('SSH server profile not found')
   const previousRoot = readHostRuntimeRoot(hostProfileId, agentDir)
+  const previousShared = readHostSharedEnvRoots(hostProfileId, agentDir)
   const previousPaths = readHostRemoteEnvironmentPaths(hostProfileId, agentDir)
   const runtimeRoot = input.runtimeRoot?.trim()
   const normalizedRoot = runtimeRoot ? normalizeRemoteRuntimeRoot(runtimeRoot) : undefined
   const normalizedPaths = normalizeRemoteEnvironmentToolPaths(input.toolPaths)
   saveHostRuntimeRoot(hostProfileId, normalizedRoot, agentDir)
+  if (input.sharedEnvRoots !== undefined) {
+    saveHostSharedEnvRoots(hostProfileId, input.sharedEnvRoots, agentDir)
+  }
   saveHostRemoteEnvironmentPaths(hostProfileId, normalizedPaths, agentDir)
   const currentRoot = readHostRuntimeRoot(hostProfileId, agentDir)
+  const currentShared = readHostSharedEnvRoots(hostProfileId, agentDir)
   const currentPaths = readHostRemoteEnvironmentPaths(hostProfileId, agentDir)
   if (
     previousRoot !== currentRoot ||
+    JSON.stringify(previousShared) !== JSON.stringify(currentShared) ||
     JSON.stringify(previousPaths) !== JSON.stringify(currentPaths)
   ) {
     invalidateCapabilityProfilesForHost(profile.hostAlias, agentDir)

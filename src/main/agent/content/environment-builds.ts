@@ -1,6 +1,6 @@
 import type { EnvHandle } from '../envs'
 import { computeEnvId } from '../envs'
-import { createBuildProgressSampler, estimateBuild } from '../envs/estimate'
+import { createBuildProgressSampler, tryEstimateBuild } from '../envs/estimate'
 import type {
   EnvironmentBuild,
   EnvironmentBuildEstimate,
@@ -262,7 +262,7 @@ export function createEnvironmentBuilds({
       const existing = records.get(envId)
       if (existing?.record.state === 'building') return existing.promise
 
-      const estimate = estimateBuild(root, descriptor.lockText, descriptor.runtime)
+      const estimate = tryEstimateBuild(root, descriptor.lockText, descriptor.runtime)
       const record: EnvironmentBuild = {
         envId,
         ref: options.ref,

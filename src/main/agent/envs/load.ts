@@ -67,16 +67,56 @@ function verifyExecutable(prefix: string, envId: string, executable: string): vo
 
 export function loadEnvironment(root: string, envId: string): EnvHandle {
   const prefix = join(root, 'envs', envId)
+  return loadEnvironmentAtPrefix(root, prefix, envId, false)
+}
+
+function loadEnvironmentAtPrefix(
+  sourceRoot: string,
+  prefix: string,
+  envId: string,
+  shared: boolean
+): EnvHandle {
   const metadata = loadMetadata(prefix, envId)
   if (metadata.installation) verifyExecutable(prefix, envId, metadata.installation.executable)
   if (usesWslEnvironment(process.platform, metadata.platform)) {
-    const wsl = readWslRuntime(root)
+    const wsl = readWslRuntime(sourceRoot)
     if (!wsl) throw new Error(`environment ${envId} is not ready (status: WSL runtime is missing)`)
     const linuxPrefix = wslEnvironmentPrefix(wsl, envId)
     if (!existsSync(join(linuxPrefix, 'conda-meta'))) {
       throw new Error(`environment ${envId} is not ready (status: WSL prefix is missing)`)
     }
-    return { envId, prefix: linuxPrefix, metadata, wsl }
+    return { envId, prefix: linuxPrefix, metadata, wsl, ...(shared ? { shared: true, sourceRoot } : { sourceRoot }) }
   }
-  return { envId, prefix, metadata }
+  return { envId, prefix, metadata, ...(shared ? { shared: true, sourceRoot } : { sourceRoot }) }
+}
+
+/**
+ * Loads `envId` from `primaryRoot` first; if absent or not ready, searches `sharedRoots`
+ * (both `<sharedRoot>/envs/<envId>` and `<sharedRoot>/<envId>`) for a ready read-only environment.
+ */
+export function loadEnvironmentFromRoots(
+  primaryRoot: string,
+  sharedRoots: readonly string[],
+  envId: string
+): EnvHandle {
+  let primaryError: unknown
+  try {
+    return loadEnvironment(primaryRoot, envId)
+  } catch (error) {
+    primaryError = error
+  }
+
+  for (const sharedRoot of sharedRoots) {
+    if (!sharedRoot || sharedRoot === primaryRoot) continue
+    for (const candidatePrefix of [join(sharedRoot, 'envs', envId), join(sharedRoot, envId)]) {
+      if (!existsSync(join(candidatePrefix, '.phi', 'env.json'))) continue
+      try {
+        return loadEnvironmentAtPrefix(sharedRoot, candidatePrefix, envId, true)
+      } catch {
+        // Ignore broken or unready shared prefixes and keep searching.
+      }
+    }
+  }
+
+  throw primaryError
 }

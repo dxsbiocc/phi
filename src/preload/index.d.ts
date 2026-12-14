@@ -147,6 +147,9 @@ import type {
   ManagedEnvironmentRemoveResult,
   ManagedEnvironmentTrimCacheResult,
   EnvironmentSnapshot,
+  EnvironmentStorageConfig,
+  EnvironmentStorageConfigPatch,
+  EnvironmentStorageProbeResult,
   EnvironmentToolId
 } from '../shared/environmentTypes'
 import type { EnvironmentBuild } from '../shared/environmentBuildTypes'
@@ -1011,6 +1014,12 @@ declare global {
       ) => Promise<ManagedEnvironmentRemoveResult>
       cleanManagedEnvironments: () => Promise<ManagedEnvironmentCleanResult>
       trimManagedEnvironmentCache: () => Promise<ManagedEnvironmentTrimCacheResult>
+      getEnvironmentStorageConfig: () => Promise<EnvironmentStorageConfig>
+      saveEnvironmentStorageConfig: (
+        patch: EnvironmentStorageConfigPatch
+      ) => Promise<EnvironmentStorageConfig>
+      probeEnvironmentStorage: () => Promise<EnvironmentStorageProbeResult>
+      pickEnvironmentStorageDirectory: () => Promise<string | null>
       listModels: () => Promise<
         Array<{
           providerId: string

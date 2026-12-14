@@ -196,8 +196,56 @@ export interface ManagedEnvironmentEntry {
   unavailableReason?: 'missing-lock'
   /** Windows hosts build and invoke Linux locks through WSL2. */
   runtime?: 'wsl2'
+  /** Set when this environment is reused read-only from a shared environment root. */
+  shared?: boolean
+  /** Runtime root directory where this environment prefix currently lives. */
+  sourceRoot?: string
   createdAt?: string
   updatedAt?: string
+}
+
+export interface DetectedExternalEnvironment {
+  name: string
+  path: string
+  kind: 'conda' | 'venv' | 'phi-env'
+  envId?: string
+  runtimeEngine?: 'conda' | 'uv' | 'phi-r'
+  source: string
+}
+
+export interface SharedEnvRootSummary {
+  path: string
+  exists: boolean
+  readable: boolean
+  phiEnvCount: number
+  envIds: string[]
+}
+
+export interface EnvironmentStorageConfig {
+  /** Active writable runtime root (custom if configured, otherwise default). */
+  runtimeRoot: string
+  /** Default runtime root when no custom path is configured. */
+  defaultRuntimeRoot: string
+  /** Explicitly configured custom runtimeRoot, if any. */
+  configuredRuntimeRoot?: string
+  /** Read-only/shared environment roots searched before building locally. */
+  sharedEnvRoots: string[]
+  /** Per-root readiness summary for configured sharedEnvRoots. */
+  sharedRootSummaries?: SharedEnvRootSummary[]
+}
+
+export interface EnvironmentStorageConfigPatch {
+  /** Pass null or empty string to reset runtimeRoot back to default; omit to keep unchanged. */
+  runtimeRoot?: string | null
+  /** Full replacement list of shared read-only environment roots; omit to keep unchanged. */
+  sharedEnvRoots?: string[]
+}
+
+export interface EnvironmentStorageProbeResult {
+  runtimeRoot: string
+  defaultRuntimeRoot: string
+  sharedEnvRoots: SharedEnvRootSummary[]
+  externalEnvironments: DetectedExternalEnvironment[]
 }
 
 export interface ManagedEnvironmentRemoveResult {

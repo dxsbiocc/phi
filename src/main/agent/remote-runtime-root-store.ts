@@ -20,10 +20,11 @@ const STORE_VERSION = 1
 interface RemoteRuntimeRootStore {
   version: number
   entries: Readonly<Record<string, string>>
+  sharedEnvRoots?: Readonly<Record<string, string[]>>
 }
 
 function emptyStore(): RemoteRuntimeRootStore {
-  return { version: STORE_VERSION, entries: {} }
+  return { version: STORE_VERSION, entries: {}, sharedEnvRoots: {} }
 }
 
 function normalizedEntry(value: unknown): string | undefined {
@@ -49,7 +50,20 @@ function readStore(agentDir: string): RemoteRuntimeRootStore {
         return validHostProfileId(key) && normalized ? [[key, normalized]] : []
       })
     )
-    return { version: STORE_VERSION, entries }
+    const rawShared = isRecord(document.sharedEnvRoots) ? document.sharedEnvRoots : {}
+    const sharedEnvRoots: Record<string, string[]> = {}
+    for (const [key, value] of Object.entries(rawShared)) {
+      if (!validHostProfileId(key) || !Array.isArray(value)) continue
+      const normalized = Array.from(
+        new Set(
+          value
+            .map((item) => normalizedEntry(item))
+            .filter((item): item is string => Boolean(item))
+        )
+      )
+      if (normalized.length > 0) sharedEnvRoots[key] = normalized
+    }
+    return { version: STORE_VERSION, entries, sharedEnvRoots }
   } catch {
     return emptyStore()
   }
@@ -102,5 +116,48 @@ export function saveHostRuntimeRoot(
   const entries = { ...store.entries }
   if (runtimeRoot == null) delete entries[id]
   else entries[id] = normalizeRemoteRuntimeRoot(runtimeRoot)
-  writeStore(agentDir, { version: STORE_VERSION, entries })
+  writeStore(agentDir, {
+    version: STORE_VERSION,
+    entries,
+    ...(store.sharedEnvRoots && Object.keys(store.sharedEnvRoots).length
+      ? { sharedEnvRoots: store.sharedEnvRoots }
+      : {})
+  })
+}
+
+export function readHostSharedEnvRoots(
+  hostProfileId: string,
+  agentDir = getPhiAgentDir()
+): string[] {
+  const id = checkedHostProfileId(hostProfileId)
+  return [...(readStore(agentDir).sharedEnvRoots?.[id] ?? [])]
+}
+
+export function saveHostSharedEnvRoots(
+  hostProfileId: string,
+  roots: readonly string[] | null | undefined,
+  agentDir = getPhiAgentDir()
+): void {
+  const id = checkedHostProfileId(hostProfileId)
+  const store = readStore(agentDir)
+  const sharedEnvRoots: Record<string, string[]> = { ...(store.sharedEnvRoots ?? {}) }
+  if (!roots || roots.length === 0) {
+    delete sharedEnvRoots[id]
+  } else {
+    const normalized = Array.from(
+      new Set(
+        roots
+          .map((item) => item.trim())
+          .filter(Boolean)
+          .map((item) => normalizeRemoteRuntimeRoot(item))
+      )
+    )
+    if (normalized.length === 0) delete sharedEnvRoots[id]
+    else sharedEnvRoots[id] = normalized
+  }
+  writeStore(agentDir, {
+    version: STORE_VERSION,
+    entries: store.entries,
+    ...(Object.keys(sharedEnvRoots).length ? { sharedEnvRoots } : {})
+  })
 }

@@ -15,7 +15,7 @@ import {
 import { classifyRuntimeFailure } from '../environment/failure-classifier'
 import { listAvailableRemoteHostProfiles, type RemoteHostProfile } from '../remote-hosts'
 import { applyOverrides } from '../envs/project-environments'
-import { estimateBuild, type BuildEstimate } from '../envs/estimate'
+import { tryEstimateBuild, type BuildEstimate } from '../envs/estimate'
 import type { EnvironmentBuilds } from './environment-builds'
 import {
   EnvironmentNotReadyError,
@@ -181,7 +181,7 @@ function confirmEnvironmentPreparation(
 ): Promise<boolean> | boolean {
   const { root, descriptor, requester, runtimeSessionId, confirmBuild, signal } = input
   if (!runtimeSessionId || !confirmBuild) return true
-  const estimate = estimateBuild(root, descriptor.lockText, descriptor.runtime)
+  const estimate = tryEstimateBuild(root, descriptor.lockText, descriptor.runtime)
   return untilAbort(confirmBuild({ ...requester, runtimeSessionId, ref, estimate, signal }), signal)
 }
 

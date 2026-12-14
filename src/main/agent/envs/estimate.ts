@@ -136,6 +136,22 @@ export function estimateBuild(root: string, lockText: string, runtime?: 'wsl2'):
 }
 
 /**
+ * Best-effort build estimate for environments that may use modern non-conda locks
+ * (uv.lock, r.lock.json, r.yaml) where `@EXPLICIT` conda lines do not apply.
+ */
+export function tryEstimateBuild(
+  root: string,
+  lockText: string,
+  runtime?: 'wsl2'
+): BuildEstimate {
+  const parsed = parseExplicitLock(lockText)
+  if (!parsed.ok) {
+    return { packages: 0, cachedPackages: 0 }
+  }
+  return estimateBuild(root, lockText, runtime)
+}
+
+/**
  * Parses the lock file once and samples monotonic build progress from both the target
  * prefix's `conda-meta/*.json` (ground truth of linked packages, independent of micromamba's
  * internal cache layout) and the `pkgs/` cache (download progress before linking begins).

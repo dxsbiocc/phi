@@ -40,6 +40,16 @@ export function registerRemoteIpc(options: RemoteIpcOptions): void {
     ) {
       throw new Error('默认运行环境路径无效')
     }
+    let sharedEnvRoots: string[] | undefined
+    if (input.sharedEnvRoots !== undefined) {
+      if (
+        !Array.isArray(input.sharedEnvRoots) ||
+        input.sharedEnvRoots.some((item) => typeof item !== 'string')
+      ) {
+        throw new Error('共享环境路径列表无效')
+      }
+      sharedEnvRoots = input.sharedEnvRoots as string[]
+    }
     const toolPaths: Partial<Record<RemoteEnvironmentToolId, string>> = {}
     if (input.toolPaths !== undefined) {
       if (
@@ -59,6 +69,7 @@ export function registerRemoteIpc(options: RemoteIpcOptions): void {
     }
     return saveRemoteEnvironmentSetting(hostProfileId, {
       ...(typeof input.runtimeRoot === 'string' ? { runtimeRoot: input.runtimeRoot } : {}),
+      ...(sharedEnvRoots !== undefined ? { sharedEnvRoots } : {}),
       toolPaths
     } satisfies RemoteEnvironmentSettingInput)
   })

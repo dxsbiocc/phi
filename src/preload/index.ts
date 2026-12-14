@@ -158,6 +158,9 @@ import type {
   ManagedEnvironmentRemoveResult,
   ManagedEnvironmentTrimCacheResult,
   EnvironmentSnapshot,
+  EnvironmentStorageConfig,
+  EnvironmentStorageConfigPatch,
+  EnvironmentStorageProbeResult,
   EnvironmentToolId
 } from '../shared/environmentTypes'
 import type { EnvironmentBuild } from '../shared/environmentBuildTypes'
@@ -1003,6 +1006,12 @@ type RendererAuthApi = PreloadApiBase & {
   ) => Promise<ManagedEnvironmentRemoveResult>
   cleanManagedEnvironments: () => Promise<ManagedEnvironmentCleanResult>
   trimManagedEnvironmentCache: () => Promise<ManagedEnvironmentTrimCacheResult>
+  getEnvironmentStorageConfig: () => Promise<EnvironmentStorageConfig>
+  saveEnvironmentStorageConfig: (
+    patch: EnvironmentStorageConfigPatch
+  ) => Promise<EnvironmentStorageConfig>
+  probeEnvironmentStorage: () => Promise<EnvironmentStorageProbeResult>
+  pickEnvironmentStorageDirectory: () => Promise<string | null>
   listModels: () => Promise<ModelOption[]>
   selectModel: (
     providerId: string | null,
@@ -1770,6 +1779,16 @@ const api: RendererAuthApi = {
     ipcRenderer.invoke(IPC.managedEnvironments.clean),
   trimManagedEnvironmentCache: (): Promise<ManagedEnvironmentTrimCacheResult> =>
     ipcRenderer.invoke(IPC.managedEnvironments.trimCache),
+  getEnvironmentStorageConfig: (): Promise<EnvironmentStorageConfig> =>
+    ipcRenderer.invoke(IPC.managedEnvironments.getStorageConfig),
+  saveEnvironmentStorageConfig: (
+    patch: EnvironmentStorageConfigPatch
+  ): Promise<EnvironmentStorageConfig> =>
+    ipcRenderer.invoke(IPC.managedEnvironments.saveStorageConfig, patch),
+  probeEnvironmentStorage: (): Promise<EnvironmentStorageProbeResult> =>
+    ipcRenderer.invoke(IPC.managedEnvironments.probeStorage),
+  pickEnvironmentStorageDirectory: (): Promise<string | null> =>
+    ipcRenderer.invoke(IPC.managedEnvironments.pickStorageDirectory),
   listModels: (): Promise<ModelOption[]> => ipcRenderer.invoke(IPC.models.list),
   selectModel: (
     providerId: string | null,
