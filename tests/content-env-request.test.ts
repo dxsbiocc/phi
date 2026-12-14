@@ -440,7 +440,7 @@ Echo script arguments as JSON.
     const tool = await host.scriptTool({
       requestId: 'tool-1',
       cwd: project,
-      tool: 'echo_echo',
+      tool: 'echo',
       args: {},
       runtimeSessionId: 'runtime-1'
     })
@@ -560,7 +560,7 @@ test('a bound env_request swaps the live bash variables and skill environment', 
   const scriptTool = buildScriptTools(
     [
       {
-        name: 'echo_echo',
+        name: 'echo',
         description: 'echo',
         parameters: { type: 'object', properties: {} },
         attachTo: ['Scanpy'],

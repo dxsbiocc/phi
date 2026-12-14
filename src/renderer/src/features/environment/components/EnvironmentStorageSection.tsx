@@ -68,7 +68,9 @@ export function EnvironmentStorageSection({
   const [saving, setSaving] = useState(false)
   const [probing, setProbing] = useState(false)
   const onNotifyRef = useRef(onNotify)
-  onNotifyRef.current = onNotify
+  useEffect(() => {
+    onNotifyRef.current = onNotify
+  }, [onNotify])
 
   const loadConfig = useCallback(async () => {
     if (!hasStorageApi()) {
@@ -107,7 +109,9 @@ export function EnvironmentStorageSection({
   }, [])
 
   useEffect(() => {
-    void loadConfig()
+    queueMicrotask(() => {
+      void loadConfig()
+    })
   }, [loadConfig])
 
   if (!hasStorageApi()) return null
@@ -176,12 +180,7 @@ export function EnvironmentStorageSection({
         setLocalRefConfig(savedRef)
         setReferenceRootDraft(savedRef.writableRoot ?? '')
       }
-      onNotify?.(
-        'success',
-        isZh
-          ? '路径配置已保存并生效。'
-          : 'Storage paths saved.'
-      )
+      onNotify?.('success', isZh ? '路径配置已保存并生效。' : 'Storage paths saved.')
     } catch (err) {
       onNotify?.('error', errorMessage(err))
     } finally {
@@ -333,7 +332,9 @@ export function EnvironmentStorageSection({
                   addTypedSharedRoot()
                 }
               }}
-              placeholder={isZh ? '/shared/phi-runtime 或课题组共享环境目录' : '/shared/phi-runtime'}
+              placeholder={
+                isZh ? '/shared/phi-runtime 或课题组共享环境目录' : '/shared/phi-runtime'
+              }
               disabled={loading || saving}
             />
             <Button
@@ -446,7 +447,11 @@ export function EnvironmentStorageSection({
 
         {probeResult ? (
           <Box sx={{ pt: 1, borderTop: 1, borderColor: 'divider' }}>
-            <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 0.75 }}>
+            <Typography
+              variant="caption"
+              color="text.secondary"
+              sx={{ display: 'block', mb: 0.75 }}
+            >
               {isZh
                 ? `已在本机探测到 ${probeResult.externalEnvironments.length} 个已有环境：`
                 : `Detected ${probeResult.externalEnvironments.length} existing environment(s) on this host:`}
@@ -465,7 +470,9 @@ export function EnvironmentStorageSection({
               </Stack>
             ) : (
               <Typography variant="caption" color="text.secondary">
-                {isZh ? '未在常见 Conda/Mamba/共享路径下发现额外环境。' : 'No external environments found.'}
+                {isZh
+                  ? '未在常见 Conda/Mamba/共享路径下发现额外环境。'
+                  : 'No external environments found.'}
               </Typography>
             )}
           </Box>

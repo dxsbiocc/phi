@@ -51,7 +51,20 @@ function writeCachedOfficialRegistry(
   writeFileSync(join(genDir, 'index.json'), JSON.stringify({ packages }), 'utf8')
 }
 
-async function createMinimalModelAccess(agentDir: string) {
+async function createMinimalModelAccess(agentDir: string): Promise<{
+  ctx: Awaited<
+    ReturnType<typeof import('../src/main/agent/engine/in-process/runtime-context').getContext>
+  >
+  fakeModel: unknown
+  modelAccess: {
+    authStorage: Awaited<
+      ReturnType<typeof import('../src/main/agent/engine/in-process/runtime-context').getContext>
+    >['authStorage']
+    modelRegistry: Awaited<
+      ReturnType<typeof import('../src/main/agent/engine/in-process/runtime-context').getContext>
+    >['modelRegistry']
+  }
+}> {
   const { getContext } = await import('../src/main/agent/engine/in-process/runtime-context')
   const ctx = await getContext(agentDir)
   const fakeModel = {
@@ -82,10 +95,7 @@ async function createMinimalModelAccess(agentDir: string) {
   }
 }
 
-function mockDoneStream(
-  capturedSystemPrompts: string[],
-  capturedToolNames?: string[][]
-) {
+function mockDoneStream(capturedSystemPrompts: string[], capturedToolNames?: string[][]): never {
   return ((
     _model: unknown,
     context: {
@@ -316,10 +326,12 @@ if (!bunRuntime) {
     const turn2Candidates = turn2Prompt.match(
       /<phi_task_candidates[\s\S]*?<\/phi_task_candidates>/
     )?.[0]
-    assert.ok(turn2Candidates, 'Turn 2 must inject <phi_task_candidates> for uninstalled catalog skill')
     assert.ok(
-      turn2Candidates.includes('bulk-rnaseq-deseq2') &&
-        turn2Candidates.includes('"type": "skill"'),
+      turn2Candidates,
+      'Turn 2 must inject <phi_task_candidates> for uninstalled catalog skill'
+    )
+    assert.ok(
+      turn2Candidates.includes('bulk-rnaseq-deseq2') && turn2Candidates.includes('"type": "skill"'),
       'Q1: uninstalled catalog skill bulk-rnaseq-deseq2 must be injected with capability_search(type="skill")'
     )
   })
@@ -519,7 +531,10 @@ if (!bunRuntime) {
     await generalChild.prompt('Inspect README in workspace.')
     await generalChild.dispose()
     const gTools = generalTools[0] ?? []
-    assert.ok(gTools.includes('read') && gTools.includes('bash'), 'General must expose read and bash')
+    assert.ok(
+      gTools.includes('read') && gTools.includes('bash'),
+      'General must expose read and bash'
+    )
     assert.equal(gTools.includes('skill_run'), false, 'Q4: General must not leak skill_run')
     assert.equal(
       gTools.includes('capability_install'),
@@ -1031,7 +1046,9 @@ test('explicit shadow mode remains supported as opt-out and main prompt instruct
     }
   ])
   assert.ok(
-    leaderPrompt.includes('Do not delegate tasks matched by a Skill, Plugin, Wrapper, or Specialist to `General`'),
+    leaderPrompt.includes(
+      'Do not delegate tasks matched by a Skill, Plugin, Wrapper, or Specialist to `General`'
+    ),
     'Q4: leader-prompt must forbid delegating capability-matched tasks to General'
   )
   const generalMd = readFileSync(join(process.cwd(), 'resources', 'agents', 'General.md'), 'utf8')
@@ -1069,8 +1086,7 @@ test('local sessionResources builds capabilityCatalog, installedPluginIds dedupl
   }) as Record<string, unknown>
 
   const catalog = resources.capabilityCatalog as
-    | { catalogPackages?: Array<{ type: string; id: string }> }
-    | undefined
+    { catalogPackages?: Array<{ type: string; id: string }> } | undefined
   assert.ok(catalog, 'local sessionResources must populate capabilityCatalog without remoteProject')
   assert.ok(
     catalog.catalogPackages?.some(
@@ -1143,7 +1159,11 @@ test('local sessionResources builds capabilityCatalog, installedPluginIds dedupl
       capability: { kind: 'plugin' }
     }
   })
-  assert.equal(invalidPluginStep.success, false, 'plugin ref without id must fail schema validation')
+  assert.equal(
+    invalidPluginStep.success,
+    false,
+    'plugin ref without id must fail schema validation'
+  )
 
   const validPluginStep = planStepSchema.safeParse({
     id: 'step-1',

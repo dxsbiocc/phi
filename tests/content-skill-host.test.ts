@@ -215,12 +215,12 @@ function isNotReady(
 test('script tools list valid skills, skip invalid ones, and keep the first duplicate', async () => {
   await withFixture(async ({ host }) => {
     assert.equal(host.approvalFor('skill_run', { skill: 'echo', script: 'echo.py' }), 'exec')
-    assert.equal(host.approvalFor('echo_echo', {}), undefined)
+    assert.equal(host.approvalFor('echo', {}), undefined)
 
     const listed = await host.scriptTools({ cwd: '/proj' })
     assert.deepEqual(
       listed.tools.map((tool) => tool.name),
-      ['echo_echo', 'writer_save', 'paths_copy']
+      ['echo', 'writer_save', 'paths_copy']
     )
     assert.deepEqual(
       listed.tools.map((tool) => tool.skill),
@@ -240,7 +240,7 @@ test('script tools list valid skills, skip invalid ones, and keep the first dupl
     )
     assert.equal(listed.problems.length, 2)
     assert.ok(
-      listed.problems.some((problem) => problem === "duplicate script tool name 'echo_echo'")
+      listed.problems.some((problem) => problem === "duplicate script tool name 'echo'")
     )
     assert.equal(
       listed.problems.filter((problem) => problem.includes("invalid skill 'broken'")).length,
@@ -249,7 +249,7 @@ test('script tools list valid skills, skip invalid ones, and keep the first dupl
     assert.match(listed.problems.join('\n'), /SKILL.md/)
 
     assert.equal(host.approvalFor('skill_run', {}), 'exec')
-    assert.equal(host.approvalFor('echo_echo', { message: 'hi' }), 'read')
+    assert.equal(host.approvalFor('echo', { message: 'hi' }), 'read')
     assert.equal(host.approvalFor('writer_save', {}), 'write')
     assert.equal(host.approvalFor('paths_copy', {}), 'write')
     assert.equal(host.approvalFor('paths_copy', { dest: 'out.txt' }), 'write')
@@ -291,7 +291,7 @@ test('skills.run returns the script result when the environment is ready', async
       const tool = await host.scriptTool({
         requestId: 'tool-1',
         cwd: projectDir,
-        tool: 'echo_echo',
+        tool: 'echo',
         args: { message: 'hi' }
       })
       assert.equal(tool.ok, true)
@@ -468,7 +468,7 @@ test('confirming a build installs the environment and runs the script', async ()
       const tool = await host.scriptTool({
         requestId: 'build-tool',
         cwd: projectDir,
-        tool: 'echo_echo',
+        tool: 'echo',
         args: { message: 'hi' },
         runtimeSessionId: 'runtime-1'
       })
@@ -518,7 +518,7 @@ test('declining a build reports that the user declined', async () => {
       const tool = await host.scriptTool({
         requestId: 'no-tool',
         cwd: projectDir,
-        tool: 'echo_echo',
+        tool: 'echo',
         args: { message: 'hi' },
         runtimeSessionId: 'runtime-1'
       })
@@ -564,7 +564,7 @@ test('without runtimeSessionId the call stays not-ready and does not build', asy
       const tool = await host.scriptTool({
         requestId: 'plain-tool',
         cwd: projectDir,
-        tool: 'echo_echo',
+        tool: 'echo',
         args: { message: 'hi' }
       })
       assert.equal(tool.ok, false)
@@ -754,7 +754,7 @@ test('script tools present one valid artifact and warn about the invalid one', a
     const result = await host.scriptTool({
       requestId: 'art-1',
       cwd: projectDir,
-      tool: 'echo_echo',
+      tool: 'echo',
       args: { message: 'hi' },
       runtimeSessionId: 'runtime-1',
       toolCallId: 'call-1'
@@ -778,14 +778,14 @@ test('script tools present one valid artifact and warn about the invalid one', a
     await host.scriptTool({
       requestId: 'art-2',
       cwd: projectDir,
-      tool: 'echo_echo',
+      tool: 'echo',
       args: { message: 'hi' },
       toolCallId: 'call-2'
     })
     await host.scriptTool({
       requestId: 'art-3',
       cwd: projectDir,
-      tool: 'echo_echo',
+      tool: 'echo',
       args: { message: 'hi' },
       runtimeSessionId: 'runtime-1'
     })
@@ -805,7 +805,7 @@ test('script tools present one valid artifact and warn about the invalid one', a
     const failed = await failingHost.scriptTool({
       requestId: 'art-4',
       cwd: projectDir,
-      tool: 'echo_echo',
+      tool: 'echo',
       args: { message: 'hi' },
       runtimeSessionId: 'runtime-1',
       toolCallId: 'call-4'
@@ -852,7 +852,7 @@ test('skills.cancel entries are cleaned on pre-aborted runs and bounded to 512 F
 
       host.cancel({ requestId: 'reuse-tool' })
       const abortedToolResult = await host.scriptTool(
-        { requestId: 'reuse-tool', cwd: projectDir, tool: 'echo_echo', args: { message: 'hi' } },
+        { requestId: 'reuse-tool', cwd: projectDir, tool: 'echo', args: { message: 'hi' } },
         { signal: preAborted.signal }
       )
       assert.equal(abortedToolResult.ok, false)
@@ -860,7 +860,7 @@ test('skills.cancel entries are cleaned on pre-aborted runs and bounded to 512 F
       const reusedTool = await host.scriptTool({
         requestId: 'reuse-tool',
         cwd: projectDir,
-        tool: 'echo_echo',
+        tool: 'echo',
         args: { message: 'hi' }
       })
       assert.equal(reusedTool.ok, true)

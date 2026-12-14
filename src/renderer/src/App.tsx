@@ -329,6 +329,8 @@ function useMountOnFirstOpen(open: boolean): boolean {
 const minNavigationPaneWidth = 240
 const maxNavigationPaneWidth = 520
 
+let nextSnackbarSeq = 0
+
 function App(): React.JSX.Element {
   const uiLanguage = useUiLanguage()
   useBackgroundJobRetention()
@@ -497,8 +499,6 @@ function App(): React.JSX.Element {
   const [personaMarkdown, setPersonaMarkdownState] = useState<string | null>(null)
   const [isLoadingHomeSessions, setIsLoadingHomeSessions] = useState(true)
   const [snackbarNotice, setSnackbarNotice] = useState<SnackbarNotice | null>(null)
-  const snackbarNoticeRef = useRef<SnackbarNotice | null>(null)
-  const snackbarSeqRef = useRef(0)
   const isSendingRef = useRef(false)
   const currentSessionIsBusyRef = useRef(false)
   const sessionRequestRef = useRef(0)
@@ -611,28 +611,27 @@ function App(): React.JSX.Element {
       severity: SnackbarNotice['severity'] = 'error',
       options?: Pick<SnackbarNotice, 'persistent' | 'action'>
     ): void => {
-      if (snackbarNoticeRef.current) {
-        archiveSnackbarNotice(snackbarNoticeRef.current)
-      }
-      snackbarSeqRef.current += 1
+      nextSnackbarSeq += 1
       const next: SnackbarNotice = {
-        id: snackbarSeqRef.current,
+        id: nextSnackbarSeq,
         message,
         severity,
         persistent: options?.persistent,
         action: options?.action
       }
-      snackbarNoticeRef.current = next
-      setSnackbarNotice(next)
+      setSnackbarNotice((prev) => {
+        if (prev) archiveSnackbarNotice(prev)
+        return next
+      })
     },
     [archiveSnackbarNotice]
   )
 
   const dismissSnackbar = useCallback((): void => {
-    const current = snackbarNoticeRef.current
-    snackbarNoticeRef.current = null
-    archiveSnackbarNotice(current)
-    setSnackbarNotice(null)
+    setSnackbarNotice((prev) => {
+      if (prev) archiveSnackbarNotice(prev)
+      return null
+    })
   }, [archiveSnackbarNotice])
   useEnvironmentBuildNotices(showSnackbar)
   const mcpConnectorDialogCloserRef = useRef<(() => void) | null>(null)
@@ -951,7 +950,7 @@ function App(): React.JSX.Element {
       getActiveSessionId: () =>
         browserPresentationSessionId(useSessionStore.getState().activePhiSessionId),
       openBrowserPanel: () => openWorkspaceSidePanel('browser'),
-      showFailure: showBrowserLinkFailure
+      showFailure: (url, failure) => showBrowserLinkFailure(url, failure)
     })
   }, [openWorkspaceSidePanel, rendererApi, showBrowserLinkFailure])
   const onOpenBackgroundJobs = useCallback((): void => {
