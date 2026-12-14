@@ -54,10 +54,8 @@ export function BackgroundWorkflowRow({
             px: 1,
             py: 0.5,
             gap: 1,
-            border: 1,
-            borderColor: 'divider',
             borderRadius: 1.25,
-            bgcolor: 'background.paper',
+            bgcolor: 'transparent',
             textAlign: 'left',
             justifyContent: 'flex-start',
             alignItems: 'center'

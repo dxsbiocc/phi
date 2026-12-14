@@ -37,11 +37,12 @@ export function jobRowStateSx(
     return (theme) => {
       const dark = theme.palette.mode === 'dark'
       return {
-        bgcolor: alpha(theme.palette.primary.main, dark ? 0.12 : 0.055),
-        borderColor: alpha(theme.palette.primary.main, dark ? 0.34 : 0.24),
+        border: 'none',
+        boxShadow: 'none',
+        bgcolor: alpha(theme.palette.primary.main, dark ? 0.14 : 0.065),
         '&:hover': {
-          bgcolor: alpha(theme.palette.primary.main, dark ? 0.17 : 0.085),
-          borderColor: alpha(theme.palette.primary.main, dark ? 0.48 : 0.36)
+          bgcolor: alpha(theme.palette.primary.main, dark ? 0.2 : 0.11),
+          boxShadow: 'none'
         }
       }
     }
@@ -50,26 +51,31 @@ export function jobRowStateSx(
     return (theme) => {
       const dark = theme.palette.mode === 'dark'
       return {
-        bgcolor: alpha(theme.palette.error.main, dark ? 0.12 : 0.05),
-        borderColor: alpha(theme.palette.error.main, dark ? 0.36 : 0.28),
+        border: 'none',
+        boxShadow: 'none',
+        bgcolor: alpha(theme.palette.error.main, dark ? 0.14 : 0.06),
+        '& .MuiTypography-body2': {
+          textDecoration: 'line-through',
+          textDecorationColor: alpha(theme.palette.text.secondary, dark ? 0.7 : 0.55)
+        },
         '&:hover': {
-          bgcolor: alpha(theme.palette.error.main, dark ? 0.17 : 0.085),
-          borderColor: alpha(theme.palette.error.main, dark ? 0.5 : 0.4)
+          bgcolor: alpha(theme.palette.error.main, dark ? 0.2 : 0.105),
+          boxShadow: 'none'
         }
       }
     }
   }
-  return (theme) => ({
-    bgcolor: 'transparent',
-    borderColor: alpha(theme.palette.divider, 0.8),
+  return () => ({
+    border: 'none',
     boxShadow: 'none',
+    bgcolor: 'transparent',
     '& .MuiTypography-body2': {
       fontWeight: 500,
       ...(state === 'cancelled' ? { color: 'text.secondary' } : null)
     },
     '&:hover': {
       bgcolor: 'action.hover',
-      borderColor: 'divider'
+      boxShadow: 'none'
     }
   })
 }

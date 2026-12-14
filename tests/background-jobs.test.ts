@@ -1182,6 +1182,7 @@ test('categorizeBackgroundJobs groups by task type, sorts running -> error -> co
   )
   assert.match(runningHtml, /data-phi-background-job-state="running"/)
   assert.match(failedHtml, /data-phi-background-job-state="error"/)
+  assert.match(failedHtml, /text-decoration:line-through/)
   assert.match(completedHtml, /data-phi-background-job-state="completed"/)
 })
 
