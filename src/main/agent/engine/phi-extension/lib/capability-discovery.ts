@@ -326,12 +326,29 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
 }
 
+function isAsciiAlnumCode(code: number): boolean {
+  return (code >= 48 && code <= 57) || (code >= 97 && code <= 122)
+}
+
 function textMatchesToken(haystack: string, tok: string): boolean {
   if (!haystack || !tok) return false
-  if (/^[a-z0-9]+$/u.test(tok)) {
-    return new RegExp(`(?:^|[^a-z0-9])${escapeRegExp(tok)}(?:$|[^a-z0-9])`, 'u').test(haystack)
+  let asciiAlnum = true
+  for (let i = 0; i < tok.length; i += 1) {
+    if (!isAsciiAlnumCode(tok.charCodeAt(i))) {
+      asciiAlnum = false
+      break
+    }
   }
-  return haystack.includes(tok)
+  if (!asciiAlnum) return haystack.includes(tok)
+  let pos = haystack.indexOf(tok)
+  while (pos !== -1) {
+    const beforeOk = pos === 0 || !isAsciiAlnumCode(haystack.charCodeAt(pos - 1))
+    const end = pos + tok.length
+    const afterOk = end === haystack.length || !isAsciiAlnumCode(haystack.charCodeAt(end))
+    if (beforeOk && afterOk) return true
+    pos = haystack.indexOf(tok, pos + 1)
+  }
+  return false
 }
 
 export function expandQueryTokens(prompt: string): string[] {
