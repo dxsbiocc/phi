@@ -255,8 +255,18 @@ test('only a confirmed successful installation triggers refresh and refresh fail
   const result = await install()
   assert.equal(refreshes, 1)
   assert.equal(result.isError, true)
-  assert.deepEqual(result.details, response)
-  assert.match(JSON.stringify(result.content), /模块已安装.*刷新失败/)
+  assert.deepEqual(result.details, {
+    ok: true,
+    installed: true,
+    packages: [],
+    status: 'installed_pending_refresh',
+    requiresSessionRefresh: true,
+    retryRefreshWith: {
+      candidateId: 'candidate',
+      refreshOnly: true
+    }
+  })
+  assert.match(JSON.stringify(result.content), /已安装，当前会话待刷新.*refreshOnly=true/)
 })
 
 test('approval presents exact source, dependency versions and task purpose', () => {
@@ -357,8 +367,9 @@ test('runtimes without live refresh return an explicit installation receipt requ
     ok: true,
     installed: true,
     packages: [],
+    status: 'installed_pending_refresh',
     requiresSessionRefresh: true,
-    notice: '模块已安装。请重新打开当前会话后使用新模块。'
+    notice: '已安装，当前会话待刷新。请重新打开当前会话后使用新模块。'
   })
 })
 
