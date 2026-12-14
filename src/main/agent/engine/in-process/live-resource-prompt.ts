@@ -311,7 +311,7 @@ export function extractLiveSkillsPromptSection(
 }
 
 export interface LiveResourceDynamicDiscoveryOptions {
-  /** Defaults to `'shadow'` (telemetry only, zero prompt mutation) per §4.2 & §5.3. */
+  /** Defaults to `'inject'`; pass `'shadow'` explicitly for telemetry-only opt-out. */
   readonly mode?: 'shadow' | 'inject'
   readonly getContext: (prompt: string) => DiscoveryContext | undefined
   readonly maxCandidates?: number
@@ -375,12 +375,13 @@ export function toCatalogEntriesFromSnapshot(
   }
 
   for (const agent of snapshot.phiAgents ?? []) {
-    if (!supportsDelegationTool(agent)) continue
+    if (agent.name === 'General' || !supportsDelegationTool(agent)) continue
     entries.push({
       ref: {
         kind: 'specialist',
         id: agent.name,
-        source: 'builtin'
+        source: agent.pluginId ? 'plugin' : 'builtin',
+        ...(agent.pluginId ? { packageId: agent.pluginId } : {})
       },
       title: agent.name,
       summary: agent.description ?? '',
@@ -553,7 +554,7 @@ export function createLiveResourcePromptExtension(options: {
             lastDiscoveryContextKey = nextContextKey
           }
           const discStart = nowHighResMs()
-          const discoveryMode = options.dynamicDiscovery.mode ?? 'shadow'
+          const discoveryMode = options.dynamicDiscovery.mode === 'shadow' ? 'shadow' : 'inject'
           const loaderSkills = options.includeSkills
             ? (options.snapshot.skills && options.snapshot.skills.length > 0
                 ? options.snapshot.skills

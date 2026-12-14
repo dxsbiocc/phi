@@ -679,7 +679,7 @@ export function discoverTaskCapabilities(options: {
   /** Canonical keys already recommended in this step/run (at-most-once guard). */
   readonly alreadyRecommendedKeys?: ReadonlySet<string>
 }): DiscoveryDeliveryRecord {
-  const { catalog, context, mode = 'shadow', maxCandidates = 3, maxCharsBudget = 2400 } = options
+  const { catalog, context, mode = 'inject', maxCandidates = 3, maxCharsBudget = 2400 } = options
   const contextKey = buildDiscoveryContextKey(context)
 
   // Deduplicate strictly by full canonical key (NEVER merge same-name different-source!)

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -7,6 +8,7 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { discoverPhiAgents } from '../src/main/agent/agents/discovery'
+import { buildAgentLeaderPrompt } from '../src/main/agent/agents/leader-prompt'
 import { resolveBunExecutable } from '../src/main/agent/engine/bun-executable'
 import {
   createLiveResourcePromptExtension,
@@ -175,8 +177,69 @@ if (!bunRuntime) {
         title: 'Spatial Transcriptomics Suite',
         summary: 'Visium spatial transcriptomics deconvolution and domain clustering plugin',
         executionLocality: 'worker_local'
+      },
+      {
+        type: 'skill',
+        id: 'bulk-rnaseq-deseq2',
+        title: 'Bulk RNA-seq DESeq2',
+        summary: 'Differential expression analysis with DESeq2 for bulk RNA-seq count matrices',
+        executionLocality: 'worker_local'
       }
     ])
+
+    // Also install a real plugin at session startup (Q2: installed plugin expanded into skill + specialist)
+    const installedPluginDir = pluginVersionDir('installed-sc-pack', '1.0.0', agentDir)
+    mkdirSync(join(installedPluginDir, 'skills', 'sc-plugin-qc'), { recursive: true })
+    mkdirSync(join(installedPluginDir, 'agents'), { recursive: true })
+    writeFileSync(
+      join(installedPluginDir, 'skills', 'sc-plugin-qc', 'SKILL.md'),
+      '---\nname: sc-plugin-qc\ndescription: Single-cell plugin QC protocol\n---\n\n# sc-plugin-qc\n',
+      'utf8'
+    )
+    writeFileSync(
+      join(installedPluginDir, 'agents', 'SingleCellExpert.md'),
+      [
+        '---',
+        'name: SingleCellExpert',
+        'description: Dedicated single-cell RNA-seq clustering and deconvolution specialist',
+        'tools: read',
+        '---',
+        '',
+        'You are a single-cell specialist.'
+      ].join('\n') + '\n',
+      'utf8'
+    )
+    writeFileSync(
+      join(installedPluginDir, 'phi-package.yaml'),
+      [
+        'schemaVersion: 1',
+        'id: installed-sc-pack',
+        'type: plugin',
+        'version: 1.0.0',
+        'title: Installed Single-Cell Pack',
+        'summary: Installed single-cell RNA-seq specialist and QC plugin',
+        'toolPrefix: instsc',
+        'components:',
+        '  skills:',
+        '    - skills/sc-plugin-qc',
+        '  agents:',
+        '    - agents/SingleCellExpert.md'
+      ].join('\n') + '\n',
+      'utf8'
+    )
+    writePluginRegistry(
+      {
+        version: 1,
+        plugins: {
+          'installed-sc-pack': {
+            version: '1.0.0',
+            source: 'local',
+            installedAt: new Date().toISOString()
+          }
+        }
+      },
+      agentDir
+    )
 
     const { modelAccess } = await createMinimalModelAccess(agentDir)
     await createSession(
@@ -208,29 +271,56 @@ if (!bunRuntime) {
     assert.ok(
       toolNames.includes('read') &&
         toolNames.includes('capability_search') &&
-        toolNames.includes('capability_install'),
-      `Main session must expose read, capability_search, and capability_install to LLM; got: ${toolNames.join(', ')}`
+        toolNames.includes('capability_install') &&
+        toolNames.includes('SingleCellExpert'),
+      `Main session must expose read, capability_search, capability_install, and installed plugin Specialist SingleCellExpert to LLM; got: ${toolNames.join(', ')}`
+    )
+    const taskCandidatesMatch = finalPrompt.match(
+      /<phi_task_candidates[\s\S]*?<\/phi_task_candidates>/
     )
     assert.ok(
-      finalPrompt.includes('<phi_task_candidates'),
+      taskCandidatesMatch,
       `production default Main session must inject <phi_task_candidates> without any hidden flag; got tail:\n${finalPrompt.slice(-800)}`
     )
+    const taskCandidatesBlock = taskCandidatesMatch[0]
     assert.ok(
-      finalPrompt.includes('single-cell-qc'),
-      'injected candidates must include matching installed skill single-cell-qc'
+      taskCandidatesBlock.includes('single-cell-qc'),
+      'injected <phi_task_candidates> must include matching installed skill single-cell-qc'
     )
     assert.ok(
-      finalPrompt.includes('spatial-transcriptomics'),
-      'injected candidates must include matching catalog plugin spatial-transcriptomics'
+      taskCandidatesBlock.includes('spatial-transcriptomics'),
+      'injected <phi_task_candidates> must include matching catalog plugin spatial-transcriptomics'
     )
     assert.ok(
-      finalPrompt.includes('"tool": "capability_search"') &&
-        finalPrompt.includes('"type": "plugin"'),
+      taskCandidatesBlock.includes('SingleCellExpert'),
+      'injected <phi_task_candidates> must include matching installed plugin Specialist SingleCellExpert'
+    )
+    assert.ok(
+      taskCandidatesBlock.includes('"tool": "capability_search"') &&
+        taskCandidatesBlock.includes('"type": "plugin"'),
       'installable plugin candidate must instruct capability_search (never raw capability_install without opaque candidateId)'
     )
     assert.ok(
-      finalPrompt.includes('<phi_capabilities>') && finalPrompt.includes('single-cell-qc'),
-      'stable <phi_capabilities> block must also list installed skill'
+      finalPrompt.includes('<phi_capabilities>') &&
+        finalPrompt.includes('single-cell-qc') &&
+        finalPrompt.includes('sc-plugin-qc') &&
+        finalPrompt.includes('SingleCellExpert'),
+      'stable <phi_capabilities> block must list installed project skill, installed plugin skill, and installed plugin Specialist'
+    )
+
+    // Turn 2: verify Q1 uninstalled catalog skill (type: 'skill') is also injected in <phi_task_candidates>
+    await entry.result.session.prompt(
+      'Run differential expression analysis with DESeq2 on my bulk RNA-seq count matrix.'
+    )
+    const turn2Prompt = capturedPrompts[1] ?? ''
+    const turn2Candidates = turn2Prompt.match(
+      /<phi_task_candidates[\s\S]*?<\/phi_task_candidates>/
+    )?.[0]
+    assert.ok(turn2Candidates, 'Turn 2 must inject <phi_task_candidates> for uninstalled catalog skill')
+    assert.ok(
+      turn2Candidates.includes('bulk-rnaseq-deseq2') &&
+        turn2Candidates.includes('"type": "skill"'),
+      'Q1: uninstalled catalog skill bulk-rnaseq-deseq2 must be injected with capability_search(type="skill")'
     )
   })
 
@@ -255,8 +345,69 @@ if (!bunRuntime) {
         title: 'Spatial Transcriptomics Suite',
         summary: 'Visium spatial transcriptomics deconvolution and domain clustering plugin',
         executionLocality: 'worker_local'
+      },
+      {
+        type: 'skill',
+        id: 'bulk-rnaseq-deseq2',
+        title: 'Bulk RNA-seq DESeq2',
+        summary: 'Differential expression analysis with DESeq2 for bulk RNA-seq count matrices',
+        executionLocality: 'worker_local'
       }
     ])
+
+    // Also install a real plugin at session startup (Q2: installed plugin expanded into skill + specialist)
+    const installedPluginDir = pluginVersionDir('installed-sc-pack', '1.0.0', agentDir)
+    mkdirSync(join(installedPluginDir, 'skills', 'sc-plugin-qc'), { recursive: true })
+    mkdirSync(join(installedPluginDir, 'agents'), { recursive: true })
+    writeFileSync(
+      join(installedPluginDir, 'skills', 'sc-plugin-qc', 'SKILL.md'),
+      '---\nname: sc-plugin-qc\ndescription: Single-cell plugin QC protocol\n---\n\n# sc-plugin-qc\n',
+      'utf8'
+    )
+    writeFileSync(
+      join(installedPluginDir, 'agents', 'SingleCellExpert.md'),
+      [
+        '---',
+        'name: SingleCellExpert',
+        'description: Dedicated single-cell RNA-seq clustering and deconvolution specialist',
+        'tools: read',
+        '---',
+        '',
+        'You are a single-cell specialist.'
+      ].join('\n') + '\n',
+      'utf8'
+    )
+    writeFileSync(
+      join(installedPluginDir, 'phi-package.yaml'),
+      [
+        'schemaVersion: 1',
+        'id: installed-sc-pack',
+        'type: plugin',
+        'version: 1.0.0',
+        'title: Installed Single-Cell Pack',
+        'summary: Installed single-cell RNA-seq specialist and QC plugin',
+        'toolPrefix: instsc',
+        'components:',
+        '  skills:',
+        '    - skills/sc-plugin-qc',
+        '  agents:',
+        '    - agents/SingleCellExpert.md'
+      ].join('\n') + '\n',
+      'utf8'
+    )
+    writePluginRegistry(
+      {
+        version: 1,
+        plugins: {
+          'installed-sc-pack': {
+            version: '1.0.0',
+            source: 'local',
+            installedAt: new Date().toISOString()
+          }
+        }
+      },
+      agentDir
+    )
 
     const discovered = discoverPhiAgents({
       cwd: workDir,
@@ -278,8 +429,8 @@ if (!bunRuntime) {
       planStep: true,
       planRunId: 'plan-1',
       stepId: 'step-1',
-      parentAllowedSkills: () => ['single-cell-qc'],
-      // Intentionally omit BOTH dynamicDiscoveryMode AND capabilityCatalog!
+      // Intentionally omit dynamicDiscoveryMode, capabilityCatalog, AND parentAllowedSkills
+      // to prove PlanStep resolves project skills & catalog from disk under true defaults!
       parent: () => ({ session: { model: fakeModel } }) as never
     })
 
@@ -294,28 +445,91 @@ if (!bunRuntime) {
     await child.prompt(
       'Execute step 1: run single-cell RNA-seq quality control and Visium spatial transcriptomics deconvolution.'
     )
-    await child.dispose()
 
     assert.ok(capturedPrompts.length >= 1, 'PlanStep LLM streamFn must be invoked')
     const planStepPrompt = capturedPrompts[0]!
     const planStepToolNames = capturedTools[0] ?? []
     assert.ok(
       planStepToolNames.includes('read') &&
+        planStepToolNames.includes('skill_run') &&
         planStepToolNames.includes('capability_search') &&
         planStepToolNames.includes('capability_install'),
-      `PlanStep must expose read, capability_search, and capability_install to LLM; got: ${planStepToolNames.join(', ')}`
+      `PlanStep must expose read, skill_run, capability_search, and capability_install to LLM; got: ${planStepToolNames.join(', ')}`
     )
     assert.ok(
-      planStepPrompt.includes('<phi_task_candidates'),
+      planStepPrompt.includes('<skills>') &&
+        planStepPrompt.includes('single-cell-qc') &&
+        planStepPrompt.includes('sc-plugin-qc'),
+      'PlanStep systemPrompt must include <skills> with both disk-resolved project skill single-cell-qc and installed plugin skill sc-plugin-qc'
+    )
+    const planStepCandidates = planStepPrompt.match(
+      /<phi_task_candidates[\s\S]*?<\/phi_task_candidates>/
+    )?.[0]
+    assert.ok(
+      planStepCandidates,
       `production default PlanStep must inject <phi_task_candidates> without any hidden flag; got tail:\n${planStepPrompt.slice(-800)}`
     )
     assert.ok(
-      planStepPrompt.includes('single-cell-qc'),
-      'PlanStep injected candidates must include matching skill single-cell-qc'
+      planStepCandidates.includes('single-cell-qc'),
+      'PlanStep injected <phi_task_candidates> must include matching skill single-cell-qc'
     )
     assert.ok(
-      planStepPrompt.includes('spatial-transcriptomics'),
-      'PlanStep injected candidates must include matching catalog plugin spatial-transcriptomics'
+      planStepCandidates.includes('spatial-transcriptomics'),
+      'PlanStep injected <phi_task_candidates> must include matching catalog plugin spatial-transcriptomics'
+    )
+    assert.equal(
+      planStepCandidates.includes('"id": "installed-sc-pack"'),
+      false,
+      'PlanStep must not recommend already-installed plugin installed-sc-pack as installable'
+    )
+
+    // Turn 2: verify PlanStep also injects uninstalled catalog skill (type: 'skill')
+    await child.prompt(
+      'Execute step 2: run differential expression analysis with DESeq2 on bulk RNA-seq count matrix.'
+    )
+    const planStepTurn2Candidates = (capturedPrompts[1] ?? '').match(
+      /<phi_task_candidates[\s\S]*?<\/phi_task_candidates>/
+    )?.[0]
+    assert.ok(
+      planStepTurn2Candidates?.includes('bulk-rnaseq-deseq2') &&
+        planStepTurn2Candidates.includes('"type": "skill"'),
+      'Q3: PlanStep must inject uninstalled catalog skill bulk-rnaseq-deseq2 with capability_search(type="skill")'
+    )
+    await child.dispose()
+
+    // Q4 E2E: General subagent must stay isolated (has read/bash, NEVER leaks skill_run or capability_install)
+    const generalDef = discovered.agents.find((agent) => agent.name === 'General')
+    assert.ok(generalDef, 'General.md must be discovered cleanly')
+    const generalChild = await createPhiAgentSession(generalDef, {
+      sessionId: `${sessionId}-general`,
+      cwd: workDir,
+      agentDir,
+      ctx: runtimeCtx,
+      resourceOptions: { cwd: workDir, agentDir },
+      enableToolApproval: false,
+      projectBound: true,
+      parent: () => ({ session: { model: fakeModel } }) as never
+    })
+    const generalPrompts: string[] = []
+    const generalTools: string[][] = []
+    ;(generalChild as unknown as { agent: { streamFn: unknown } }).agent.streamFn = mockDoneStream(
+      generalPrompts,
+      generalTools
+    )
+    await generalChild.prompt('Inspect README in workspace.')
+    await generalChild.dispose()
+    const gTools = generalTools[0] ?? []
+    assert.ok(gTools.includes('read') && gTools.includes('bash'), 'General must expose read and bash')
+    assert.equal(gTools.includes('skill_run'), false, 'Q4: General must not leak skill_run')
+    assert.equal(
+      gTools.includes('capability_install'),
+      false,
+      'Q4: General must not leak capability_install'
+    )
+    assert.equal(
+      (generalPrompts[0] ?? '').includes('<phi_task_candidates'),
+      false,
+      'Q4: General must not inject <phi_task_candidates>'
     )
   })
 
@@ -340,8 +554,69 @@ if (!bunRuntime) {
         title: 'Spatial Transcriptomics Suite',
         summary: 'Visium spatial transcriptomics deconvolution and domain clustering plugin',
         executionLocality: 'worker_local'
+      },
+      {
+        type: 'skill',
+        id: 'bulk-rnaseq-deseq2',
+        title: 'Bulk RNA-seq DESeq2',
+        summary: 'Differential expression analysis with DESeq2 for bulk RNA-seq count matrices',
+        executionLocality: 'worker_local'
       }
     ])
+
+    // Also install a real plugin at session startup (Q2: installed plugin expanded into skill + specialist)
+    const installedPluginDir = pluginVersionDir('installed-sc-pack', '1.0.0', agentDir)
+    mkdirSync(join(installedPluginDir, 'skills', 'sc-plugin-qc'), { recursive: true })
+    mkdirSync(join(installedPluginDir, 'agents'), { recursive: true })
+    writeFileSync(
+      join(installedPluginDir, 'skills', 'sc-plugin-qc', 'SKILL.md'),
+      '---\nname: sc-plugin-qc\ndescription: Single-cell plugin QC protocol\n---\n\n# sc-plugin-qc\n',
+      'utf8'
+    )
+    writeFileSync(
+      join(installedPluginDir, 'agents', 'SingleCellExpert.md'),
+      [
+        '---',
+        'name: SingleCellExpert',
+        'description: Dedicated single-cell RNA-seq clustering and deconvolution specialist',
+        'tools: read',
+        '---',
+        '',
+        'You are a single-cell specialist.'
+      ].join('\n') + '\n',
+      'utf8'
+    )
+    writeFileSync(
+      join(installedPluginDir, 'phi-package.yaml'),
+      [
+        'schemaVersion: 1',
+        'id: installed-sc-pack',
+        'type: plugin',
+        'version: 1.0.0',
+        'title: Installed Single-Cell Pack',
+        'summary: Installed single-cell RNA-seq specialist and QC plugin',
+        'toolPrefix: instsc',
+        'components:',
+        '  skills:',
+        '    - skills/sc-plugin-qc',
+        '  agents:',
+        '    - agents/SingleCellExpert.md'
+      ].join('\n') + '\n',
+      'utf8'
+    )
+    writePluginRegistry(
+      {
+        version: 1,
+        plugins: {
+          'installed-sc-pack': {
+            version: '1.0.0',
+            source: 'local',
+            installedAt: new Date().toISOString()
+          }
+        }
+      },
+      agentDir
+    )
 
     const discovered = discoverPhiAgents({
       cwd: workDir,
@@ -697,6 +972,72 @@ test('explicit shadow mode remains supported as opt-out and main prompt instruct
   assert.ok(
     mainPrompt.includes('<phi_task_candidates>'),
     'main system prompt must instruct the model to inspect and use <phi_task_candidates>'
+  )
+
+  // Q4: General must NEVER be emitted into <phi_task_candidates>, and General.md + leader-prompt
+  // + phi-main-system-prompt must consistently forbid delegating capability-matched tasks to General.
+  const specialistEntries = toCatalogEntriesFromSnapshot(
+    {
+      personaMarkdown: '',
+      phiAgents: [
+        {
+          name: 'General',
+          description: 'General-purpose agent for delegated work',
+          tools: ['read', 'bash'],
+          skills: [],
+          systemPrompt: 'General',
+          source: 'phi',
+          visibility: 'entry',
+          warnings: [],
+          filePath: '/tmp/General.md'
+        },
+        {
+          name: 'SingleCellExpert',
+          description: 'Single-cell specialist',
+          tools: ['read'],
+          skills: [],
+          systemPrompt: 'Specialist',
+          source: 'phi',
+          visibility: 'entry',
+          warnings: [],
+          pluginId: 'sc-pack',
+          filePath: '/tmp/SingleCellExpert.md'
+        }
+      ]
+    },
+    [],
+    []
+  )
+  assert.equal(
+    specialistEntries.some((e) => e.ref.id === 'General'),
+    false,
+    'Q4: General must never be emitted into discovery catalog entries'
+  )
+  const scEntry = specialistEntries.find((e) => e.ref.id === 'SingleCellExpert')
+  assert.equal(scEntry?.ref.source, 'plugin', 'plugin specialist must preserve source="plugin"')
+  assert.equal(scEntry?.ref.packageId, 'sc-pack', 'plugin specialist must preserve packageId')
+
+  const leaderPrompt = buildAgentLeaderPrompt([
+    {
+      name: 'General',
+      description: 'General-purpose agent',
+      tools: ['read'],
+      skills: [],
+      systemPrompt: 'General',
+      source: 'phi',
+      visibility: 'entry',
+      warnings: [],
+      filePath: '/tmp/General.md'
+    }
+  ])
+  assert.ok(
+    leaderPrompt.includes('Do not delegate tasks matched by a Skill, Plugin, Wrapper, or Specialist to `General`'),
+    'Q4: leader-prompt must forbid delegating capability-matched tasks to General'
+  )
+  const generalMd = readFileSync(join(process.cwd(), 'resources', 'agents', 'General.md'), 'utf8')
+  assert.ok(
+    generalMd.includes('Skill/Plugin/Wrapper/Specialist'),
+    'Q4: General.md must explicitly exclude tasks matched by Skill/Plugin/Wrapper/Specialist'
   )
 })
 

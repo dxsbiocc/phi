@@ -525,7 +525,8 @@ export async function createPhiAgentSession(
       ]
     : undefined
   const availableTools = phiToolFunctions(sessionId, agentDir, sessionCwd, runtimeDefinition.name, {
-    ...(canExecuteArbitraryTools && currentSkillTools
+    ...(canExecuteArbitraryTools &&
+    (currentSkillTools || isPlanStep || allowedSkillNames.length > 0)
       ? {
           skillRun: buildSkillRunTool(
             requestHost,

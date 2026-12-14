@@ -52,6 +52,7 @@ import {
   installBrowserTextPreDispatchRedaction
 } from '../../browser/browser-text-vault'
 import { isPhiAgentDefinition } from '../../agents/definition'
+import { discoverPhiAgents } from '../../agents/discovery'
 import { AgentRunRegistry } from '../../agents/registry'
 import { PHI_TOOL_LESS_SYSTEM_PROMPT, buildPhiMainSystemPrompt } from '../../main-system-prompt'
 import { translateOmpEvent } from '../events'
@@ -249,16 +250,29 @@ async function createSessionBody(input: {
     record.workMode === 'plan_execute'
       ? record.workMode
       : 'direct'
+  const isSshHost = record.executionHost === 'ssh' || record.remoteProject != null
   const phiAgents = Array.isArray(record.phiAgents)
     ? record.phiAgents.filter(isPhiAgentDefinition)
-    : []
+    : !noTools
+      ? (() => {
+          try {
+            return discoverPhiAgents({
+              cwd,
+              agentDir,
+              scope: isSshHost ? 'remote-local' : 'local'
+            }).agents
+          } catch {
+            return []
+          }
+        })()
+      : []
   const explicitCapabilityCatalog = sessionCapabilityCatalog(record.capabilityCatalog)
   const capabilityCatalog =
     explicitCapabilityCatalog ??
     (!noTools
       ? (() => {
           try {
-            return buildCapabilityCatalogSnapshot(agentDir, cwd)
+            return buildCapabilityCatalogSnapshot(agentDir, isSshHost ? undefined : cwd)
           } catch {
             return undefined
           }
