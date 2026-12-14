@@ -1,5 +1,4 @@
 import {
-  alpha,
   Box,
   Button,
   Chip,
@@ -227,17 +226,14 @@ export function AppUpdateJobRow({
     <Box
       data-phi-app-update-job-row={downloadState.stage}
       sx={[
-        (theme) => ({
+        {
           borderRadius: 1.25,
           px: 1,
           py: 0.55,
           mb: 0.5,
-          bgcolor:
-            downloadState.stage === 'downloaded'
-              ? alpha(theme.palette.success.main, theme.palette.mode === 'dark' ? 0.14 : 0.07)
-              : 'transparent',
+          bgcolor: 'transparent',
           minWidth: 0
-        }),
+        },
         ...(cardStateSx ? [cardStateSx] : [])
       ]}
     >

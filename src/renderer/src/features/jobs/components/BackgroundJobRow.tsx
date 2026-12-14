@@ -34,36 +34,35 @@ export function jobRowStateSx(
   state: BackgroundJobVisualState
 ): (theme: Theme) => SystemStyleObject<Theme> {
   if (state === 'running') {
-    return (theme) => {
-      const dark = theme.palette.mode === 'dark'
-      return {
-        border: 'none',
-        boxShadow: 'none',
-        bgcolor: alpha(theme.palette.primary.main, dark ? 0.14 : 0.065),
-        '&:hover': {
-          bgcolor: alpha(theme.palette.primary.main, dark ? 0.2 : 0.11),
-          boxShadow: 'none'
-        }
+    return () => ({
+      border: 'none',
+      boxShadow: 'none',
+      bgcolor: 'transparent',
+      '&:hover': {
+        bgcolor: 'action.hover',
+        boxShadow: 'none'
       }
-    }
+    })
   }
   if (state === 'error') {
-    return (theme) => {
-      const dark = theme.palette.mode === 'dark'
-      return {
-        border: 'none',
-        boxShadow: 'none',
-        bgcolor: alpha(theme.palette.error.main, dark ? 0.14 : 0.06),
-        '& .MuiTypography-body2': {
-          textDecoration: 'line-through',
-          textDecorationColor: alpha(theme.palette.text.secondary, dark ? 0.7 : 0.55)
-        },
-        '&:hover': {
-          bgcolor: alpha(theme.palette.error.main, dark ? 0.2 : 0.105),
-          boxShadow: 'none'
-        }
+    return (theme) => ({
+      border: 'none',
+      boxShadow: 'none',
+      bgcolor: 'transparent',
+      '& .MuiTypography-body2': {
+        fontWeight: 500,
+        color: 'text.secondary',
+        textDecoration: 'line-through',
+        textDecorationColor: alpha(
+          theme.palette.text.secondary,
+          theme.palette.mode === 'dark' ? 0.75 : 0.65
+        )
+      },
+      '&:hover': {
+        bgcolor: 'action.hover',
+        boxShadow: 'none'
       }
-    }
+    })
   }
   return () => ({
     border: 'none',
