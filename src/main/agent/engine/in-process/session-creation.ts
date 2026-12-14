@@ -100,6 +100,7 @@ import {
   filterDesktopMcpToolsForHost
 } from './session-discovery-helpers'
 import { createLiveResourcePromptExtension, liveResourceBlock } from './live-resource-prompt'
+import { buildCapabilityCatalogSnapshot } from './capability-prerouter'
 import { createCapabilityActivationController } from './capability-activation'
 import {
   bindSessionEnvironment,
@@ -251,7 +252,18 @@ async function createSessionBody(input: {
   const phiAgents = Array.isArray(record.phiAgents)
     ? record.phiAgents.filter(isPhiAgentDefinition)
     : []
-  const capabilityCatalog = sessionCapabilityCatalog(record.capabilityCatalog)
+  const explicitCapabilityCatalog = sessionCapabilityCatalog(record.capabilityCatalog)
+  const capabilityCatalog =
+    explicitCapabilityCatalog ??
+    (!noTools
+      ? (() => {
+          try {
+            return buildCapabilityCatalogSnapshot(agentDir, cwd)
+          } catch {
+            return undefined
+          }
+        })()
+      : undefined)
   const resourceSnapshot = {
     personaMarkdown: stringValue(record.personaMarkdown).trim(),
     contextFiles: sessionContextFiles(record.contextFiles),
@@ -462,7 +474,7 @@ async function createSessionBody(input: {
           listUnavailableMcpServers: () => capabilityController.listUnavailableMcpServers(),
           getRevision: () => capabilityController.getRevision(),
           dynamicDiscovery: {
-            mode: record.dynamicDiscoveryMode === 'inject' ? 'inject' : 'shadow',
+            mode: record.dynamicDiscoveryMode === 'shadow' ? 'shadow' : 'inject',
             getContext: (prompt) =>
               buildMainDiscoveryContext({
                 record,

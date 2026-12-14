@@ -353,6 +353,13 @@ export async function createSessionToolRegistry(deps: {
           ...(skillTools ? { skillTools } : {}),
           getSkillTools: () => skillTools,
           parentAllowedSkills: () => [...liveSkills.allowedSkills],
+          getCapabilityCatalog: () => resourceSnapshot.capabilityCatalog,
+          ...(resourceSnapshot.capabilityCatalog
+            ? { capabilityCatalog: resourceSnapshot.capabilityCatalog }
+            : {}),
+          ...(record.dynamicDiscoveryMode === 'shadow'
+            ? { dynamicDiscoveryMode: 'shadow' as const }
+            : {}),
           ...(capabilityController
             ? {
                 childMcpProxyCandidates: (): ChildMcpProxyCandidate[] => {

@@ -4,15 +4,24 @@
  * main-process files cohesive and below the 1000-line boundary.
  */
 
-import type {
-  DiscoveryContext,
-  KnownDirectCapability,
-  PhiExtensionEnvironmentBinding
+import type { ExtensionFactory } from '@oh-my-pi/pi-coding-agent'
+import {
+  buildDiscoveryContextKey,
+  discoverTaskCapabilities,
+  type DiscoveryContext,
+  type KnownDirectCapability,
+  type PhiExtensionEnvironmentBinding
 } from '../phi-extension'
 import {
   parseMcpToolName,
-  type CapabilityMcpToolSummary
+  type CapabilityMcpToolSummary,
+  type CapabilitySkillSummary
 } from '../phi-extension/lib/capabilities-block'
+import { toCatalogEntriesFromSnapshot } from './live-resource-prompt'
+import {
+  buildCapabilityCatalogSnapshot,
+  type CapabilityCatalogSnapshot
+} from './capability-prerouter'
 import type { SessionResourceSnapshot } from './session-resource-input'
 import { stringValue } from './common'
 
@@ -37,6 +46,10 @@ export function collectKnownDirectCapabilities(options: {
       ...(w.packageId ? { packageId: w.packageId } : {})
     })
   }
+  // Plugins are bundles (providing agents/skills/wrappers/MCPs) rather than single
+  // directly-executable tools that emit `kind: 'plugin'` execution receipts, so keep
+  // them in `<phi_task_candidates>` discovery but exclude them from hard direct-intent
+  // completion constraints to avoid unsatisfiable completion blocks (e.g. "run single-cell").
   for (const pkg of options.snapshot.capabilityCatalog?.catalogPackages ?? []) {
     if (pkg.type === 'wrapper' || pkg.type === 'skill' || pkg.type === 'mcp') {
       pushUnique({
@@ -167,4 +180,196 @@ export function filterDesktopMcpToolsForHost<T extends { readonly name: string }
     )
   })
   tools.splice(0, tools.length, ...filtered)
+}
+
+export function resolveCapabilityCatalogWithDiskFallback(
+  explicit: CapabilityCatalogSnapshot | undefined,
+  agentDir: string,
+  cwd?: string
+): CapabilityCatalogSnapshot | undefined {
+  if (explicit) return explicit
+  try {
+    return buildCapabilityCatalogSnapshot(agentDir, cwd)
+  } catch {
+    return undefined
+  }
+}
+
+const PLAN_STEP_TASK_CANDIDATES_PREFIX = '<phi_task_candidates'
+
+export function extractForbiddenIntentIds(
+  intents: readonly import('../../../../shared/planRunTypes').PlanMethodIntent[] | undefined
+): string[] {
+  const forbiddenIds: string[] = []
+  for (const intent of intents ?? []) {
+    if (intent.mode !== 'forbidden') continue
+    if (intent.target.kind === 'methodology') {
+      if (intent.target.name) forbiddenIds.push(intent.target.name)
+      continue
+    }
+    const cap = intent.target
+    const capId =
+      cap.kind === 'mcp'
+        ? cap.server && cap.tool
+          ? `${cap.server}/${cap.tool}`
+          : (cap.server ?? cap.tool ?? cap.id ?? '')
+        : (cap.id ?? '')
+    if (capId) forbiddenIds.push(capId)
+  }
+  return forbiddenIds
+}
+
+/**
+ * Injects task-scoped `<phi_task_candidates>` into PlanStep subagent prompts
+ * using the step's actual allowed skills, catalog snapshot, MCP proxies, and toolset.
+ */
+export interface PlanStepDiscoveryState {
+  skills: CapabilitySkillSummary[]
+  tools: string[]
+  mcpTools: CapabilityMcpToolSummary[]
+  catalog: CapabilityCatalogSnapshot | undefined
+  readonly extension: ExtensionFactory
+}
+
+export function createPlanStepDiscoveryState(options: {
+  readonly cwd: string
+  readonly agentDir: string
+  readonly executionHost?: 'local' | 'ssh'
+  readonly mode?: 'shadow' | 'inject'
+  readonly explicitCatalog?: CapabilityCatalogSnapshot
+  readonly getCapabilityCatalog?: () => CapabilityCatalogSnapshot | undefined
+  readonly getEnvironmentRef: () => string | undefined
+  readonly getEgressAuthorized?: () => boolean
+  readonly planForbiddenIntents?: readonly import('../../../../shared/planRunTypes').PlanMethodIntent[]
+}): PlanStepDiscoveryState {
+  const state: Omit<PlanStepDiscoveryState, 'extension'> = {
+    skills: [],
+    tools: [],
+    mcpTools: [],
+    catalog: resolveCapabilityCatalogWithDiskFallback(
+      options.getCapabilityCatalog?.() ?? options.explicitCatalog,
+      options.agentDir,
+      options.cwd
+    )
+  }
+  const extension = createPlanStepDiscoveryExtension({
+    cwd: options.cwd,
+    executionHost: options.executionHost,
+    mode: options.mode,
+    getCapabilityCatalog: () => options.getCapabilityCatalog?.() ?? state.catalog,
+    getSkills: () => state.skills,
+    getMcpTools: () => state.mcpTools,
+    getEgressAuthorized: options.getEgressAuthorized,
+    getRegisteredTools: () => state.tools,
+    getEnvironmentRef: options.getEnvironmentRef,
+    getForbiddenIds: () => extractForbiddenIntentIds(options.planForbiddenIntents)
+  })
+  return {
+    get skills() {
+      return state.skills
+    },
+    set skills(next) {
+      state.skills = next
+    },
+    get tools() {
+      return state.tools
+    },
+    set tools(next) {
+      state.tools = next
+    },
+    get mcpTools() {
+      return state.mcpTools
+    },
+    set mcpTools(next) {
+      state.mcpTools = next
+    },
+    get catalog() {
+      return state.catalog
+    },
+    set catalog(next) {
+      state.catalog = next
+    },
+    extension
+  }
+}
+
+export function createPlanStepDiscoveryExtension(options: {
+  readonly cwd: string
+  readonly executionHost?: 'local' | 'ssh'
+  readonly mode?: 'shadow' | 'inject'
+  readonly getCapabilityCatalog: () => CapabilityCatalogSnapshot | undefined
+  readonly getSkills: () => readonly CapabilitySkillSummary[] | undefined
+  readonly getMcpTools?: () => readonly CapabilityMcpToolSummary[] | undefined
+  readonly getEgressAuthorized?: () => boolean
+  readonly getRegisteredTools: () => readonly string[]
+  readonly getEnvironmentRef: () => string | undefined
+  readonly getForbiddenIds?: () => readonly string[]
+}): ExtensionFactory {
+  let lastContextKey = ''
+  const recommendedKeys = new Set<string>()
+  const discoveryMode = options.mode === 'shadow' ? 'shadow' : 'inject'
+
+  return (pi) => {
+    pi.on('before_agent_start', (event) => {
+      if (typeof event.prompt !== 'string' || !event.prompt.trim()) return undefined
+      const capabilityCatalog = options.getCapabilityCatalog()
+      const skills = options.getSkills()
+      const mcpTools = options.getMcpTools?.()
+      if (
+        !capabilityCatalog &&
+        (!skills || skills.length === 0) &&
+        (!mcpTools || mcpTools.length === 0)
+      ) {
+        return undefined
+      }
+
+      const forbiddenIds = options.getForbiddenIds?.()
+      const egressAuthorized = options.getEgressAuthorized?.()
+      const context: DiscoveryContext = {
+        projectId: options.cwd,
+        taskGoal: event.prompt,
+        role: 'PlanStep',
+        mode: 'plan_execute',
+        executionHost: options.executionHost ?? 'local',
+        ...(egressAuthorized !== undefined ? { egressAuthorized } : {}),
+        platform: process.platform,
+        catalogGeneration: capabilityCatalog?.generation ?? 'default',
+        permissionVersion: 1,
+        envFingerprint: options.getEnvironmentRef() ?? 'unbound',
+        registeredTools: [...options.getRegisteredTools()],
+        ...(forbiddenIds && forbiddenIds.length > 0 ? { forbiddenIds } : {})
+      }
+      const contextKey = buildDiscoveryContextKey(context)
+      if (contextKey !== lastContextKey) {
+        recommendedKeys.clear()
+        lastContextKey = contextKey
+      }
+      const catalogEntries = toCatalogEntriesFromSnapshot(
+        {
+          personaMarkdown: '',
+          ...(capabilityCatalog ? { capabilityCatalog } : {})
+        },
+        mcpTools,
+        skills
+      )
+      const delivery = discoverTaskCapabilities({
+        catalog: catalogEntries,
+        context,
+        mode: discoveryMode,
+        alreadyRecommendedKeys: recommendedKeys
+      })
+      const stripped = event.systemPrompt.filter(
+        (block) => !block.startsWith(PLAN_STEP_TASK_CANDIDATES_PREFIX)
+      )
+      if (discoveryMode !== 'inject' || !delivery.injectedBlock) {
+        return stripped.length !== event.systemPrompt.length ? { systemPrompt: stripped } : undefined
+      }
+      for (const item of delivery.delivered) {
+        recommendedKeys.add(item.canonicalKey)
+      }
+      return {
+        systemPrompt: [...stripped, delivery.injectedBlock]
+      }
+    })
+  }
 }

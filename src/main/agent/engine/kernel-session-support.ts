@@ -562,8 +562,11 @@ export function sessionResources(params: PhiSessionCreateParams): JsonValue {
     : undefined
   const noTools = params.noTools === 'all' || params.noTools === true
   const capabilityCatalog =
-    params.remoteProject && !noTools && params.agentDir
-      ? buildCapabilityCatalogSnapshot(params.agentDir)
+    !noTools && params.agentDir
+      ? buildCapabilityCatalogSnapshot(
+          params.agentDir,
+          params.remoteProject ? undefined : params.cwd
+        )
       : undefined
   const entries: Array<[string, unknown]> = [
     ['workMode', params.workMode],

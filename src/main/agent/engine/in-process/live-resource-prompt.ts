@@ -151,6 +151,11 @@ function computeLiveResourceFingerprint(input: {
 
   const catalog = input.snapshot.capabilityCatalog
   hasher.feedString(catalog?.generation ?? '')
+  const installedPluginIds = [...(catalog?.installedPluginIds ?? [])].sort(stableCompare)
+  hasher.feedNumber(installedPluginIds.length)
+  for (const pluginId of installedPluginIds) {
+    hasher.feedString(pluginId)
+  }
   const wrappers = catalog?.installedWrappers ?? []
   hasher.feedNumber(wrappers.length)
   for (const wrapper of wrappers) {
@@ -424,10 +429,23 @@ export function toCatalogEntriesFromSnapshot(
     })
   }
 
+  const installedPluginIds = new Set<string>(catalog?.installedPluginIds ?? [])
+  for (const agent of snapshot.phiAgents ?? []) {
+    if (agent.pluginId) installedPluginIds.add(agent.pluginId)
+  }
+
   for (const pkg of catalog?.catalogPackages ?? []) {
-    if (pkg.type !== 'wrapper' && pkg.type !== 'skill' && pkg.type !== 'mcp') continue
+    if (
+      pkg.type !== 'wrapper' &&
+      pkg.type !== 'skill' &&
+      pkg.type !== 'mcp' &&
+      pkg.type !== 'plugin'
+    ) {
+      continue
+    }
     if (pkg.type === 'wrapper' && installedWrapperIds.has(pkg.id)) continue
     if (pkg.type === 'skill' && installedSkillIds.has(pkg.id)) continue
+    if (pkg.type === 'plugin' && installedPluginIds.has(pkg.id)) continue
     if (pkg.type === 'mcp' && connectedMcpServers.has(normMcpAlias(pkg.id))) continue
     entries.push({
       ref: {

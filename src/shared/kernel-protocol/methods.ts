@@ -194,6 +194,7 @@ export const capabilityCatalogSnapshotSchema = z
           .strict()
       )
       .max(512),
+    installedPluginIds: z.array(z.string().min(1).max(256)).max(512).optional(),
     catalogPackages: z
       .array(
         z
