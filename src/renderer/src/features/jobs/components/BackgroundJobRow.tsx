@@ -37,9 +37,20 @@ export function jobRowStateSx(
     return (theme) => {
       const dark = theme.palette.mode === 'dark'
       return {
+        position: 'relative',
+        overflow: 'hidden',
         bgcolor: alpha(theme.palette.primary.main, dark ? 0.12 : 0.055),
         borderColor: alpha(theme.palette.primary.main, dark ? 0.34 : 0.24),
-        boxShadow: `inset 3px 0 0 ${theme.palette.primary.main}`,
+        '&::before': {
+          content: '""',
+          position: 'absolute',
+          left: 0,
+          top: 0,
+          bottom: 0,
+          width: 3,
+          bgcolor: theme.palette.primary.main,
+          pointerEvents: 'none'
+        },
         '&:hover': {
           bgcolor: alpha(theme.palette.primary.main, dark ? 0.17 : 0.085),
           borderColor: alpha(theme.palette.primary.main, dark ? 0.48 : 0.36)
@@ -51,9 +62,20 @@ export function jobRowStateSx(
     return (theme) => {
       const dark = theme.palette.mode === 'dark'
       return {
+        position: 'relative',
+        overflow: 'hidden',
         bgcolor: alpha(theme.palette.error.main, dark ? 0.12 : 0.05),
         borderColor: alpha(theme.palette.error.main, dark ? 0.36 : 0.28),
-        boxShadow: `inset 3px 0 0 ${theme.palette.error.main}`,
+        '&::before': {
+          content: '""',
+          position: 'absolute',
+          left: 0,
+          top: 0,
+          bottom: 0,
+          width: 3,
+          bgcolor: theme.palette.error.main,
+          pointerEvents: 'none'
+        },
         '&:hover': {
           bgcolor: alpha(theme.palette.error.main, dark ? 0.17 : 0.085),
           borderColor: alpha(theme.palette.error.main, dark ? 0.5 : 0.4)
@@ -89,7 +111,8 @@ export function JobStateIcon({ state }: { state: BackgroundJobVisualState }): Re
             '0%': { transform: 'rotate(0deg)' },
             '100%': { transform: 'rotate(360deg)' }
           },
-          animation: 'phiJobSpin 1.2s linear infinite'
+          animation: 'phiJobSpin 1.2s linear infinite',
+          '@media (prefers-reduced-motion: reduce)': { animation: 'none' }
         }}
       >
         <RunningIcon size={13} />
@@ -148,7 +171,7 @@ export function BackgroundJobRow({
       title={title}
       status={status.label}
       statusIcon={<JobStateIcon state={visualState} />}
-      statusColor={JOB_TONE_COLOR[status.tone]}
+      statusColor={visualState === 'running' ? 'primary.main' : JOB_TONE_COLOR[status.tone]}
       subtitle={subtitle}
       compact={compact}
       reserveActionSpace={canStop || canRetryJob}

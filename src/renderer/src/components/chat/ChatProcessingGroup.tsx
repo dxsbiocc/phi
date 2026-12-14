@@ -367,6 +367,11 @@ export const ChatProcessingGroup = memo(function ChatProcessingGroup({
                   key={group.key}
                   message={group.item}
                   isThinkingRunning={group.item.id === runningThinkingId}
+                  isAssistantStreaming={
+                    isActive &&
+                    group.item.role === 'assistant' &&
+                    items[items.length - 1]?.id === group.item.id
+                  }
                   showAssistantActions={false}
                   onGoSettings={onGoSettings}
                   onOpenBackgroundJobs={onOpenBackgroundJobs}

@@ -14,6 +14,7 @@ import { PhiIcons } from '../../../icons'
 import { appUpdateCopy, localizeAppUpdateError } from '../../../lib/appUpdateCopy'
 import { formatAppUpdateBytesPair } from '../../../lib/appUpdateStore'
 import { useUiLanguage } from '../../../lib/i18n'
+import { jobRowStateSx } from './BackgroundJobRow'
 
 const APP_UPDATE_ICON_BG = '#7958D4'
 
@@ -22,14 +23,14 @@ function stageStatusInfo(state: AppUpdateDownloadState): { label: string; color:
     case 'downloading':
       return {
         label: appUpdateCopy.downloadingProgress(state.percent),
-        color: 'info.main'
+        color: 'primary.main'
       }
     case 'verifying':
-      return { label: appUpdateCopy.verifyingShort, color: 'info.main' }
+      return { label: appUpdateCopy.verifyingShort, color: 'primary.main' }
     case 'downloaded':
       return { label: appUpdateCopy.readyToInstall, color: 'success.main' }
     case 'installing':
-      return { label: appUpdateCopy.installingShort, color: 'info.main' }
+      return { label: appUpdateCopy.installingShort, color: 'primary.main' }
     case 'error':
       return { label: appUpdateCopy.updateFailed, color: 'error.main' }
     case 'idle':
@@ -211,20 +212,33 @@ export function AppUpdateJobRow({
     : appUpdateCopy.phiUpdateTitle
   const status = stageStatusInfo(downloadState)
 
+  const isActiveStage =
+    downloadState.stage === 'downloading' ||
+    downloadState.stage === 'verifying' ||
+    downloadState.stage === 'installing'
+  const cardStateSx = isActiveStage
+    ? jobRowStateSx('running')
+    : downloadState.stage === 'error'
+      ? jobRowStateSx('error')
+      : null
+
   return (
     <Box
       data-phi-app-update-job-row={downloadState.stage}
-      sx={{
-        border: 1,
-        borderColor: downloadState.stage === 'downloaded' ? 'success.main' : 'divider',
-        borderRadius: 2,
-        px: 1,
-        py: 1,
-        mb: 0.9,
-        bgcolor: 'background.paper',
-        boxShadow: '0 2px 5px rgba(18, 35, 43, 0.05), 0 8px 20px rgba(18, 35, 43, 0.04)',
-        minWidth: 0
-      }}
+      sx={[
+        {
+          border: 1,
+          borderColor: downloadState.stage === 'downloaded' ? 'success.main' : 'divider',
+          borderRadius: 2,
+          px: 1,
+          py: 1,
+          mb: 0.9,
+          bgcolor: 'background.paper',
+          boxShadow: '0 2px 5px rgba(18, 35, 43, 0.05), 0 8px 20px rgba(18, 35, 43, 0.04)',
+          minWidth: 0
+        },
+        ...(cardStateSx ? [cardStateSx] : [])
+      ]}
     >
       <Stack direction="row" spacing={1} sx={{ alignItems: 'center', minWidth: 0 }}>
         <SidePanelIconTile

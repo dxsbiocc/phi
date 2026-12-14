@@ -4,7 +4,7 @@ import { OverlayScroll } from '../../components/OverlayScroll'
 import { useUiLanguage } from '../../lib/i18n'
 import { AnimatedList, AnimatedListItem } from './components/AnimatedList'
 import { Box, Button, Stack, Tooltip, Typography } from '@mui/material'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { PhiIcons } from '../../icons'
 import { workspacePanelText } from '../../layout'
@@ -66,7 +66,8 @@ function CategorySummaryBadges({
                 '0%, 100%': { opacity: 1 },
                 '50%': { opacity: 0.35 }
               },
-              animation: 'phiJobPulse 1.6s ease-in-out infinite'
+              animation: 'phiJobPulse 1.6s ease-in-out infinite',
+              '@media (prefers-reduced-motion: reduce)': { animation: 'none' }
             }}
           />
           <Typography variant="caption" noWrap sx={{ color: 'inherit', fontWeight: 600 }}>
@@ -148,6 +149,7 @@ export function BackgroundJobsPanel({
   const [expandedOverrides, setExpandedOverrides] = useState<
     Partial<Record<BackgroundJobCategoryId, boolean>>
   >({})
+  const prevDefaultExpandedRef = useRef<Partial<Record<BackgroundJobCategoryId, boolean>>>({})
   const [expandedWorkflows, setExpandedWorkflows] = useState<Set<string>>(() => new Set())
   const all = [...jobs.active, ...jobs.recent]
   const display = useMemo(
@@ -162,6 +164,35 @@ export function BackgroundJobsPanel({
     () => categorizeBackgroundJobs(display, appUpdateDownloadState.stage),
     [display, appUpdateDownloadState.stage]
   )
+
+  // Clear stale manual overrides when a category disappears or transitions from idle to needing
+  // attention (e.g. a new running/failed job or ready app update enters a previously collapsed group).
+  useEffect(() => {
+    const prevDefaults = prevDefaultExpandedRef.current
+    const activeIds = new Set(sections.map((section) => section.id))
+    const nextDefaults: Partial<Record<BackgroundJobCategoryId, boolean>> = {}
+    const idsToClear = new Set<BackgroundJobCategoryId>()
+
+    for (const section of sections) {
+      nextDefaults[section.id] = section.defaultExpanded
+      if (section.defaultExpanded && prevDefaults[section.id] === false) {
+        idsToClear.add(section.id)
+      }
+    }
+    prevDefaultExpandedRef.current = nextDefaults
+
+    setExpandedOverrides((current) => {
+      let changed = false
+      const next = { ...current }
+      for (const key of Object.keys(next) as BackgroundJobCategoryId[]) {
+        if (!activeIds.has(key) || idsToClear.has(key)) {
+          delete next[key]
+          changed = true
+        }
+      }
+      return changed ? next : current
+    })
+  }, [sections])
   const selected = resolveSelectedBackgroundJob(selectedKey, all, data.notebookAiJobs)
 
   useEffect(() => {
@@ -374,7 +405,10 @@ export function BackgroundJobsPanel({
                   color="inherit"
                   aria-label={jobsCopy.clearCompleted}
                   startIcon={<ClearIcon size={14} />}
-                  onClick={clearCompleted}
+                  onClick={() => {
+                    clearCompleted()
+                    setExpandedOverrides({})
+                  }}
                   sx={{
                     color: 'text.secondary',
                     fontSize: '0.75rem',
@@ -401,20 +435,32 @@ export function BackgroundJobsPanel({
           {loaded &&
             sections.map((section, index) => {
               const expanded = expandedOverrides[section.id] ?? section.defaultExpanded
+              const showCollapsedDoneSummary =
+                !expanded &&
+                section.runningCount === 0 &&
+                section.errorCount === 0 &&
+                section.completedCount > 0 &&
+                section.cancelledCount === 0
               return (
                 <BackgroundJobGroup
                   key={section.id}
                   id={section.id}
                   title={backgroundJobCategoryTitle(section.id)}
-                  count={section.totalCount}
+                  count={showCollapsedDoneSummary ? undefined : section.totalCount}
                   divider={index > 0}
                   expanded={expanded}
                   summary={<CategorySummaryBadges section={section} expanded={expanded} />}
                   onToggle={() =>
-                    setExpandedOverrides((current) => ({
-                      ...current,
-                      [section.id]: !(current[section.id] ?? section.defaultExpanded)
-                    }))
+                    setExpandedOverrides((current) => {
+                      const nextExpanded = !(current[section.id] ?? section.defaultExpanded)
+                      if (nextExpanded === section.defaultExpanded) {
+                        if (!(section.id in current)) return current
+                        const next = { ...current }
+                        delete next[section.id]
+                        return next
+                      }
+                      return { ...current, [section.id]: nextExpanded }
+                    })
                   }
                 >
                   {section.includeAppUpdate && appUpdateRow}

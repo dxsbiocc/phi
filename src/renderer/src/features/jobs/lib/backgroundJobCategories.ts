@@ -16,6 +16,7 @@ export interface BackgroundJobCategorySection {
   readonly runningCount: number
   readonly errorCount: number
   readonly completedCount: number
+  readonly cancelledCount: number
   readonly defaultExpanded: boolean
 }
 
@@ -83,7 +84,7 @@ export function displayItemVisualState(item: BackgroundJobDisplayItem): Backgrou
   if (item.active) return 'running'
   const summary = workflowStepSummary(item.jobs)
   if (summary.failed > 0) return 'error'
-  if (summary.cancelled > 0 && summary.completed === 0) return 'cancelled'
+  if (summary.cancelled > 0) return 'cancelled'
   return 'completed'
 }
 
@@ -140,11 +141,13 @@ export function categorizeBackgroundJobs(
     let runningCount = includeAppUpdate && appUpdateActive ? 1 : 0
     let errorCount = includeAppUpdate && appUpdateError ? 1 : 0
     let completedCount = includeAppUpdate && appUpdateDownloaded ? 1 : 0
+    let cancelledCount = 0
 
     for (const item of bucket) {
       const state = displayItemVisualState(item)
       if (state === 'running') runningCount += 1
       else if (state === 'error') errorCount += 1
+      else if (state === 'cancelled') cancelledCount += 1
       else completedCount += 1
     }
 
@@ -160,6 +163,7 @@ export function categorizeBackgroundJobs(
       runningCount,
       errorCount,
       completedCount,
+      cancelledCount,
       defaultExpanded
     })
   }

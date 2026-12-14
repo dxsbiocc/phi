@@ -86,7 +86,7 @@ export function createRemoteRuntimeInputExec(
   let idleTimer: ReturnType<typeof setTimeout> | null = null
   let closed = false
   const sessionUsers = new WeakMap<RemoteSshSession, number>()
-  const pendingClose = new WeakSet<RemoteSshSession>()
+  const pendingClose = new Set<RemoteSshSession>()
 
   const clearIdleTimer = (): void => {
     if (!idleTimer) return
@@ -169,10 +169,19 @@ export function createRemoteRuntimeInputExec(
     const pending = connecting
     const current = activeSession
     activeSession = null
+    const deferred = [...pendingClose]
+    pendingClose.clear()
+    const sessionsToClose = new Set<RemoteSshSession>(deferred)
+    if (current) sessionsToClose.add(current)
     await Promise.all([
-      current ? current.close().catch(() => undefined) : Promise.resolve(),
+      ...[...sessionsToClose].map((session) => session.close().catch(() => undefined)),
       pending
-        ? pending.then((session) => session.close().catch(() => undefined)).catch(() => undefined)
+        ? pending
+            .then((session) => {
+              if (sessionsToClose.has(session)) return
+              return session.close().catch(() => undefined)
+            })
+            .catch(() => undefined)
         : Promise.resolve()
     ])
   }

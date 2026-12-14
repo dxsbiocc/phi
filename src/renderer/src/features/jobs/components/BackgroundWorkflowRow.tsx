@@ -30,7 +30,7 @@ export function BackgroundWorkflowRow({
   const visualState = displayItemVisualState(workflow)
   const stateColor =
     visualState === 'running'
-      ? 'info.main'
+      ? 'primary.main'
       : visualState === 'error'
         ? 'error.main'
         : visualState === 'cancelled'

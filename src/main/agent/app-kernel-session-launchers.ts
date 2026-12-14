@@ -227,15 +227,29 @@ export function createSharedConnectLease(
   let pending: Promise<SharedEntry> | null = null
 
   return async () => {
-    while (true) {
-      if (shared?.session.isAlive) {
+    const MAX_ATTEMPTS = 2
+    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
+      if (shared) {
         const current = shared
-        const alive = await current.session.isAlive!().catch(() => false)
-        if (!alive && shared === current) {
-          shared = null
+        if (current.session.isAlive) {
+          const alive = await current.session.isAlive().catch(() => false)
+          if (!alive) {
+            if (shared === current) {
+              shared = null
+              if (current.refs <= 0) {
+                void current.session.close().catch(() => undefined)
+              }
+            }
+            continue
+          }
         }
+        if (shared === current) {
+          current.refs += 1
+          return leaseEntry(current)
+        }
+        continue
       }
-      if (shared) break
+
       if (!pending) {
         pending = baseConnect()
           .then((opened) => {
@@ -247,10 +261,18 @@ export function createSharedConnectLease(
             pending = null
           })
       }
-      await pending
+      const entry = await pending
+      entry.refs += 1
+      return leaseEntry(entry)
     }
-    const entry = shared
-    entry.refs += 1
+
+    const opened = await baseConnect()
+    const entry: SharedEntry = { session: opened, refs: 1 }
+    shared = entry
+    return leaseEntry(entry)
+  }
+
+  function leaseEntry(entry: SharedEntry): SshSession {
     let leased = true
     return {
       ...entry.session,

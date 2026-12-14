@@ -42,6 +42,7 @@ export function ChatAssistantMessage({
   onOpenLocalPath,
   onOpenWebUrl,
   showActions = true,
+  isStreaming = false,
   cwd
 }: {
   message: ChatMessage
@@ -50,6 +51,7 @@ export function ChatAssistantMessage({
   onOpenLocalPath?: (path: string, pathKind: LocalPathKind) => void
   onOpenWebUrl?: (url: string) => void
   showActions?: boolean
+  isStreaming?: boolean
   cwd: string
 }): React.JSX.Element {
   useUiLanguage()
@@ -66,7 +68,7 @@ export function ChatAssistantMessage({
   const displayContent = showActions
     ? stripSuggestedNextActionFromText(message.content)
     : message.content
-  const settled = Boolean(message.completedAt) || !showActions
+  const settled = !isStreaming
   const segments = useMemo(
     () => splitStructuredJsonSegments(displayContent, { settled }),
     [displayContent, settled]

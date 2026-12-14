@@ -1181,3 +1181,53 @@ test('categorizeBackgroundJobs groups by task type, sorts running -> error -> co
   assert.match(failedHtml, /data-phi-background-job-state="error"/)
   assert.match(completedHtml, /data-phi-background-job-state="completed"/)
 })
+
+test('categorizeBackgroundJobs separates cancelled count and classifies partially-cancelled workflows as cancelled', () => {
+  const cancelledShell: BackgroundShellJob = {
+    id: 'shell-cancel-1',
+    command: 'sleep 100',
+    cwd: '/tmp',
+    state: 'cancelled',
+    startedAt: '2026-09-27T10:00:00.000Z',
+    completedAt: '2026-09-27T10:00:10.000Z'
+  }
+  const workflowStepDone: WrapperRun = {
+    runId: 'wf-step-1',
+    wrapperId: 'fastqc',
+    wrapperName: 'FastQC',
+    workflow: { id: 'wf-1', name: 'RNA-seq', step: 'QC', totalSteps: 2 },
+    projectId: 'p-1',
+    projectName: 'RNA-seq',
+    executor: 'local',
+    state: 'completed',
+    createdAt: '2026-09-27T10:00:00.000Z',
+    updatedAt: '2026-09-27T10:00:10.000Z',
+    completedAt: '2026-09-27T10:00:10.000Z'
+  }
+  const workflowStepCancelled: WrapperRun = {
+    ...workflowStepDone,
+    runId: 'wf-step-2',
+    wrapperId: 'salmon',
+    wrapperName: 'Salmon',
+    workflow: { id: 'wf-1', name: 'RNA-seq', step: 'Quant', totalSteps: 2 },
+    state: 'cancelled',
+    updatedAt: '2026-09-27T10:00:20.000Z',
+    completedAt: '2026-09-27T10:00:20.000Z'
+  }
+
+  const jobs = selectBackgroundJobs([], [workflowStepDone, workflowStepCancelled], {}, [cancelledShell])
+  const display = groupBackgroundJobs([...jobs.active, ...jobs.recent])
+  const sections = categorizeBackgroundJobs(display)
+
+  const workflows = sections.find((section) => section.id === 'workflows')
+  assert.ok(workflows)
+  assert.equal(workflows.completedCount, 0)
+  assert.equal(workflows.cancelledCount, 1)
+  assert.equal(workflows.defaultExpanded, false)
+
+  const compute = sections.find((section) => section.id === 'compute')
+  assert.ok(compute)
+  assert.equal(compute.completedCount, 0)
+  assert.equal(compute.cancelledCount, 1)
+  assert.equal(compute.defaultExpanded, false)
+})

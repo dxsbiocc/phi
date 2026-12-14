@@ -23,7 +23,7 @@ export function BackgroundJobGroup({
 }: {
   id: string
   title: string
-  count: number
+  count?: number
   summary?: React.ReactNode
   divider?: boolean
   expanded: boolean
@@ -69,7 +69,7 @@ export function BackgroundJobGroup({
             py: 0.5,
             borderRadius: 1,
             '&:hover': { bgcolor: 'action.hover' },
-            '&.Mui-focus-visible': { outline: '2px solid', outlineColor: 'primary.main' }
+            '&.Mui-focusVisible, &:focus-visible': { outline: '2px solid', outlineColor: 'primary.main' }
           }}
         >
           <Typography variant="subtitle2" noWrap sx={workspacePanelText.section}>
@@ -81,9 +81,11 @@ export function BackgroundJobGroup({
             sx={{ alignItems: 'center', flexShrink: 0, color: 'text.secondary' }}
           >
             {summary}
-            <Typography variant="body2" color="text.secondary" sx={workspacePanelText.body}>
-              {count}
-            </Typography>
+            {count !== undefined && (
+              <Typography variant="body2" color="text.secondary" sx={workspacePanelText.body}>
+                {count}
+              </Typography>
+            )}
             {expanded ? <CollapseIcon size={15} /> : <ExpandIcon size={15} />}
           </Stack>
         </ButtonBase>
