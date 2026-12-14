@@ -3,6 +3,7 @@ import type { PhiAgentEvent } from './event-types'
 const FINISH_TYPES = new Set([
   'agent_run_finished',
   'agent_run_finished_host',
+  'agent_run_reported',
   'agent_execution_completed'
 ])
 
@@ -25,6 +26,29 @@ function resolveAgentName(record: Record<string, unknown>): string {
   return 'Agent'
 }
 
+function resolveStartedAt(record: Record<string, unknown>): number {
+  if (typeof record.startedAt === 'number' && Number.isFinite(record.startedAt)) {
+    return record.startedAt
+  }
+  for (const key of ['acceptedAt', 'createdAt'] as const) {
+    const raw = record[key]
+    if (typeof raw === 'string') {
+      const parsed = Date.parse(raw)
+      if (Number.isFinite(parsed)) return parsed
+    }
+  }
+  return Date.now()
+}
+
+export function removeCachedActiveAgentRun(
+  current: readonly Record<string, unknown>[] | undefined,
+  runId: string
+): readonly Record<string, unknown>[] | undefined {
+  if (!current) return current
+  const next = current.filter((entry) => entry.runId !== runId)
+  return next.length === current.length ? current : next
+}
+
 function upsertActiveAgentRun(
   sessionId: string,
   current: readonly Record<string, unknown>[] | undefined,
@@ -35,11 +59,17 @@ function upsertActiveAgentRun(
   const list = current ?? []
   const background =
     type === 'agent_execution_background' || record.background === true || record.origin === 'host'
+  const task = typeof record.task === 'string' ? record.task : undefined
   const existingIndex = list.findIndex((entry) => entry.runId === runId)
   if (existingIndex !== -1) {
-    if (!background || list[existingIndex].background === true) return current
+    const existing = list[existingIndex]
+    const needsBg = background && existing.background !== true
+    const needsTask = task !== undefined && existing.task === undefined
+    if (!needsBg && !needsTask) return current
     return list.map((entry, idx) =>
-      idx === existingIndex ? { ...entry, background: true } : entry
+      idx === existingIndex
+        ? { ...entry, ...(needsBg ? { background: true } : {}), ...(needsTask ? { task } : {}) }
+        : entry
     )
   }
   return [
@@ -49,6 +79,8 @@ function upsertActiveAgentRun(
       agent: resolveAgentName(record),
       state: 'running',
       background,
+      startedAt: resolveStartedAt(record),
+      ...(task !== undefined ? { task } : {}),
       agentSessionId: sessionId
     }
   ]
@@ -64,7 +96,7 @@ export function syncCachedActiveAgentRunsFromEvent(
   const runId = extractEventRunId(record, type)
   if (!runId) return current
   if (FINISH_TYPES.has(type)) {
-    return current ? current.filter((entry) => entry.runId !== runId) : current
+    return removeCachedActiveAgentRun(current, runId)
   }
   if (START_TYPES.has(type)) {
     return upsertActiveAgentRun(sessionId, current, runId, record, type)

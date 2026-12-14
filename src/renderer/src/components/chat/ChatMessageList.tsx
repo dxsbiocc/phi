@@ -762,6 +762,11 @@ const ChatMessageList = memo(function ChatMessageList({
           forkUserMessageId={
             group.item.role === 'assistant' ? assistantForkAnchors.get(group.item.id) : undefined
           }
+          isAssistantStreaming={
+            isGenerating &&
+            group.item.role === 'assistant' &&
+            absoluteIndex === virtualItems.length - 1
+          }
           onEditUserMessage={onEditUserMessage}
           onRetryUserMessage={onRetryUserMessage}
           onForkUserMessage={onForkUserMessage}
@@ -798,7 +803,9 @@ const ChatMessageList = memo(function ChatMessageList({
       handleOpenPlanStepSession,
       handleOpenLocalFile,
       assistantForkAnchors,
-      userMessageStates
+      userMessageStates,
+      isGenerating,
+      virtualItems.length
     ]
   )
 

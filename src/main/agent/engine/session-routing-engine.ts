@@ -36,7 +36,10 @@ import {
   RoutedApprovalCoordinator,
   RoutedHostRegistry
 } from './routed-host-registry'
-import { syncCachedActiveAgentRunsFromEvent } from './routed-active-agent-runs'
+import {
+  removeCachedActiveAgentRun,
+  syncCachedActiveAgentRunsFromEvent
+} from './routed-active-agent-runs'
 
 export type ApprovalDeliveryOutcome =
   | { readonly status: 'confirmed' }
@@ -149,6 +152,7 @@ export interface RoutedSessionDriver {
 export interface RoutedSessionSink {
   event(event: PhiAgentEvent): void
   state(state: WorkerSessionState): void
+  agentRunFinished?(runId: string): void
   approval?(request: unknown): void
   beginReconnect?(): number
   reconcileApprovals?(
@@ -446,6 +450,12 @@ export class SessionRoutingEngine implements PhiEngine {
           event
         )
         this.approvalCoordinator.onEvent(params.sessionId, event)
+      },
+      onAgentRunFinished: (runId) => {
+        owner.lastKnownActiveAgentRuns = removeCachedActiveAgentRun(
+          owner.lastKnownActiveAgentRuns,
+          runId
+        )
       },
       deliverApproval: (requestId, request, listeners) =>
         this.approvalCoordinator.deliverOrBufferApproval(
@@ -836,7 +846,11 @@ export class SessionRoutingEngine implements PhiEngine {
             const mapped: Record<string, unknown>[] =
               runs?.map((run) => ({ ...run, agentSessionId: sessionId })) ?? []
             owner.lastKnownActiveAgentRuns = mapped.filter(
-              (run) => run.state === 'queued' || run.state === 'running'
+              (run) =>
+                run.state === 'accepted' ||
+                run.state === 'started' ||
+                run.state === 'queued' ||
+                run.state === 'running'
             )
             return mapped
           } catch {

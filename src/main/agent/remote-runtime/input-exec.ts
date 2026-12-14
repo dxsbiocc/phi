@@ -63,14 +63,64 @@ async function tryDispatchOnce(
 async function dispatchOnSession(
   acquireSession: () => Promise<RemoteSshSession>,
   dropSession: (target: RemoteSshSession | null) => Promise<void>,
+  runOnSession: <T>(session: RemoteSshSession, fn: () => Promise<T>) => Promise<T>,
   script: string,
   options: RemoteRuntimeInputOptions
 ): Promise<CommandResult> {
   for (let attempt = 0; ; attempt += 1) {
     const session = await acquireSession()
     options.signal?.throwIfAborted()
-    const outcome = await tryDispatchOnce(session, dropSession, script, options, attempt === 0)
+    const outcome = await runOnSession(session, () =>
+      tryDispatchOnce(session, dropSession, script, options, attempt === 0)
+    )
     if (outcome !== 'retry') return outcome
+  }
+}
+
+function createSessionLifecycleTracker(): {
+  closeSessionOnce: (target: RemoteSshSession) => Promise<void>
+  closeIfUnused: (target: RemoteSshSession) => Promise<void>
+  markPendingClose: (target: RemoteSshSession) => Promise<void>
+  drainPendingClose: () => RemoteSshSession[]
+  isClosed: (target: RemoteSshSession) => boolean
+  useSession: <T>(session: RemoteSshSession, fn: () => Promise<T>) => Promise<T>
+} {
+  const sessionUsers = new WeakMap<RemoteSshSession, number>()
+  const pendingClose = new Set<RemoteSshSession>()
+  const closedSessions = new WeakSet<RemoteSshSession>()
+  const closeSessionOnce = async (target: RemoteSshSession): Promise<void> => {
+    pendingClose.delete(target)
+    if (closedSessions.has(target)) return
+    closedSessions.add(target)
+    await target.close().catch(() => undefined)
+  }
+  const closeIfUnused = async (target: RemoteSshSession): Promise<void> => {
+    if ((sessionUsers.get(target) ?? 0) > 0) return
+    await closeSessionOnce(target)
+  }
+  return {
+    closeSessionOnce,
+    closeIfUnused,
+    markPendingClose: async (target) => {
+      pendingClose.add(target)
+      await closeIfUnused(target)
+    },
+    drainPendingClose: () => {
+      const deferred = [...pendingClose]
+      pendingClose.clear()
+      return deferred
+    },
+    isClosed: (target) => closedSessions.has(target),
+    useSession: async (session, fn) => {
+      sessionUsers.set(session, (sessionUsers.get(session) ?? 0) + 1)
+      try {
+        return await fn()
+      } finally {
+        const remaining = Math.max(0, (sessionUsers.get(session) ?? 1) - 1)
+        sessionUsers.set(session, remaining)
+        if (remaining === 0 && pendingClose.has(session)) await closeIfUnused(session)
+      }
+    }
   }
 }
 
@@ -82,6 +132,8 @@ export function createRemoteRuntimeInputExec(
   let inFlight = 0
   let idleTimer: ReturnType<typeof setTimeout> | null = null
   let closed = false
+  const { closeSessionOnce, markPendingClose, drainPendingClose, isClosed, useSession } =
+    createSessionLifecycleTracker()
 
   const clearIdleTimer = (): void => {
     if (!idleTimer) return
@@ -90,9 +142,9 @@ export function createRemoteRuntimeInputExec(
   }
 
   const dropSession = async (target: RemoteSshSession | null): Promise<void> => {
-    if (!target) return
+    if (!target || isClosed(target)) return
     if (activeSession === target) activeSession = null
-    await target.close().catch(() => undefined)
+    await markPendingClose(target)
   }
 
   const scheduleIdleClose = (): void => {
@@ -111,9 +163,9 @@ export function createRemoteRuntimeInputExec(
     if (activeSession) return activeSession
     if (!connecting) {
       connecting = connect()
-        .then((session) => {
+        .then(async (session) => {
           if (closed) {
-            void session.close().catch(() => undefined)
+            await closeSessionOnce(session)
             throw new Error('Remote runtime input executor has been closed')
           }
           activeSession = session
@@ -131,7 +183,7 @@ export function createRemoteRuntimeInputExec(
     inFlight += 1
     clearIdleTimer()
     try {
-      return await dispatchOnSession(acquireSession, dropSession, script, options)
+      return await dispatchOnSession(acquireSession, dropSession, useSession, script, options)
     } finally {
       inFlight -= 1
       scheduleIdleClose()
@@ -144,10 +196,13 @@ export function createRemoteRuntimeInputExec(
     const pending = connecting
     const current = activeSession
     activeSession = null
+    const deferred = drainPendingClose()
+    const sessionsToClose = new Set<RemoteSshSession>(deferred)
+    if (current) sessionsToClose.add(current)
     await Promise.all([
-      current ? current.close().catch(() => undefined) : Promise.resolve(),
+      ...[...sessionsToClose].map((session) => closeSessionOnce(session)),
       pending
-        ? pending.then((session) => session.close().catch(() => undefined)).catch(() => undefined)
+        ? pending.then((session) => closeSessionOnce(session)).catch(() => undefined)
         : Promise.resolve()
     ])
   }
@@ -160,10 +215,16 @@ async function runLegacyInput(
   script: string,
   options: RemoteRuntimeInputOptions
 ): Promise<CommandResult> {
+  const callController = new AbortController()
   let reason: CommandResult['terminationReason']
+  let settleTerminated: ((result: CommandResult) => void) | null = null
+  const terminated = new Promise<CommandResult>((resolve) => {
+    settleTerminated = resolve
+  })
   const stop = (next: CommandResult['terminationReason']): void => {
     reason ??= next
-    void session.close()
+    callController.abort()
+    settleTerminated?.(emptyTermination(next))
   }
   const abort = (): void => stop('cancelled')
   options.signal?.addEventListener('abort', abort, { once: true })
@@ -176,7 +237,17 @@ async function runLegacyInput(
     } catch (error) {
       throw new BeforeExecDeniedError(error)
     }
-    const result = bounded(await session.execWithInput!('sh -s', script), options)
+    const execPromise = session.execWithInput!('sh -s', script, {
+      signal: callController.signal,
+      timeoutMs: options.timeoutMs,
+      maxOutputBytes: options.maxOutputBytes
+    })
+    // Prevent unhandled rejections if the caller already returned on timeout/cancellation.
+    void execPromise.catch(() => undefined)
+    const result = await Promise.race([
+      execPromise.then((res) => bounded(res, options)),
+      terminated
+    ])
     return { ...result, ...(reason ? { terminationReason: reason } : {}) }
   } catch (error) {
     if (error instanceof BeforeExecDeniedError) throw error

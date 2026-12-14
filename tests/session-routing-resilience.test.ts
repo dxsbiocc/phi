@@ -307,10 +307,11 @@ test('agentRuns.list retains last-known active runs during transient reconnect a
 
 test('agentRuns.list caches host agent_run_started, promotes foreground runs to background, and clears on agent_run_finished_host', async () => {
   let isLive = true
+  let listRuns: () => Promise<Record<string, unknown>[]> = async () => []
   let capturedSink: RoutedSessionSink | undefined
   const driver = stubDriver({
     agentRuns: {
-      list: async () => [],
+      list: () => listRuns(),
       resourceOwner: () => ({ toolOwner: 'PlanStep', allowedSkills: [] }),
       steer: async () => undefined,
       stop: async () => undefined,
@@ -351,22 +352,19 @@ test('agentRuns.list caches host agent_run_started, promotes foreground runs to 
 
   isLive = false
   const cachedDuringReconnect = await engine.agentRuns.list({})
-  assert.deepEqual(cachedDuringReconnect, [
-    {
-      runId: 'host-run-1',
-      agent: 'ScientificAudit',
-      state: 'running',
-      background: true,
-      agentSessionId: 'host-event-session'
-    },
-    {
-      runId: 'tool-run-1',
-      agent: 'BioInfo',
-      state: 'running',
-      background: true,
-      agentSessionId: 'host-event-session'
-    }
-  ])
+  assert.equal(cachedDuringReconnect.length, 2)
+  assert.equal(cachedDuringReconnect[0].runId, 'host-run-1')
+  assert.equal(cachedDuringReconnect[0].agent, 'ScientificAudit')
+  assert.equal(cachedDuringReconnect[0].state, 'running')
+  assert.equal(cachedDuringReconnect[0].background, true)
+  assert.equal(cachedDuringReconnect[0].agentSessionId, 'host-event-session')
+  assert.equal(typeof cachedDuringReconnect[0].startedAt, 'number')
+  assert.equal(cachedDuringReconnect[1].runId, 'tool-run-1')
+  assert.equal(cachedDuringReconnect[1].agent, 'BioInfo')
+  assert.equal(cachedDuringReconnect[1].state, 'running')
+  assert.equal(cachedDuringReconnect[1].background, true)
+  assert.equal(cachedDuringReconnect[1].agentSessionId, 'host-event-session')
+  assert.equal(typeof cachedDuringReconnect[1].startedAt, 'number')
 
   // 3. agent_run_finished_host removes the host run from cached active runs
   capturedSink.event({
@@ -375,13 +373,29 @@ test('agentRuns.list caches host agent_run_started, promotes foreground runs to 
     state: 'done'
   } as never)
   const afterHostFinish = await engine.agentRuns.list({})
-  assert.deepEqual(afterHostFinish, [
-    {
-      runId: 'tool-run-1',
-      agent: 'BioInfo',
-      state: 'running',
-      background: true,
-      agentSessionId: 'host-event-session'
-    }
-  ])
+  assert.equal(afterHostFinish.length, 1)
+  assert.equal(afterHostFinish[0].runId, 'tool-run-1')
+
+  // 4. agentRunFinished sink hook evicts tool-origin runs without emitting a duplicate timeline event
+  capturedSink.agentRunFinished?.('tool-run-1')
+  const afterToolFinish = await engine.agentRuns.list({})
+  assert.deepEqual(afterToolFinish, [])
+
+  // 5. live list() retains 'accepted' and 'started' states in fallback cache
+  isLive = true
+  listRuns = async () => [
+    { runId: 'acc-1', agent: 'BioInfo', state: 'accepted', startedAt: 1000 },
+    { runId: 'str-1', agent: 'BioInfo', state: 'started', startedAt: 2000 },
+    { runId: 'done-1', agent: 'BioInfo', state: 'done', startedAt: 3000 }
+  ]
+  await engine.agentRuns.list({})
+  isLive = false
+  const cachedActiveStates = await engine.agentRuns.list({})
+  assert.deepEqual(
+    cachedActiveStates.map((r) => [r.runId, r.state]),
+    [
+      ['acc-1', 'accepted'],
+      ['str-1', 'started']
+    ]
+  )
 })

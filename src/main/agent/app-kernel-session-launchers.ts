@@ -222,36 +222,77 @@ export function createSharedConnectLease(
   Awaited<ReturnType<ReturnType<typeof resolveRemoteWorkspaceHostBinding>['config']['connect']>>
 > {
   type SshSession = Awaited<ReturnType<typeof baseConnect>>
-  let shared: SshSession | null = null
-  let pending: Promise<SshSession> | null = null
-  let refs = 0
+  type SharedEntry = { session: SshSession; refs: number; closed: boolean }
+  let shared: SharedEntry | null = null
+  let pending: Promise<SharedEntry> | null = null
+
+  const isCurrentShared = (entry: SharedEntry): boolean => shared === entry
+
+  const closeEntryOnce = (entry: SharedEntry): Promise<void> => {
+    if (entry.closed) return Promise.resolve()
+    entry.closed = true
+    if (shared === entry) shared = null
+    return entry.session.close()
+  }
+
+  const dropDeadShared = (current: SharedEntry): void => {
+    if (shared !== current) return
+    shared = null
+    if (current.refs <= 0) void closeEntryOnce(current).catch(() => undefined)
+  }
 
   return async () => {
-    while (!shared) {
+    const MAX_ATTEMPTS = 2
+    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
+      if (shared) {
+        const current = shared
+        const alive = current.session.isAlive
+          ? await current.session.isAlive().catch(() => false)
+          : true
+        if (!alive) {
+          dropDeadShared(current)
+          continue
+        }
+        if (shared === current && !current.closed) {
+          current.refs += 1
+          return leaseEntry(current)
+        }
+        continue
+      }
+
       if (!pending) {
         pending = baseConnect()
           .then((opened) => {
-            shared = opened
-            return opened
+            const entry: SharedEntry = { session: opened, refs: 0, closed: false }
+            shared = entry
+            return entry
           })
           .finally(() => {
             pending = null
           })
       }
-      await pending
+      const entry = await pending
+      if (entry.closed || !isCurrentShared(entry)) continue
+      entry.refs += 1
+      return leaseEntry(entry)
     }
-    const underlying = shared
-    refs += 1
+
+    const opened = await baseConnect()
+    const entry: SharedEntry = { session: opened, refs: 1, closed: false }
+    if (!shared) shared = entry
+    return leaseEntry(entry)
+  }
+
+  function leaseEntry(entry: SharedEntry): SshSession {
     let leased = true
     return {
-      ...underlying,
+      ...entry.session,
       close: async () => {
         if (!leased) return
         leased = false
-        refs -= 1
-        if (refs <= 0 && shared === underlying) {
-          shared = null
-          await underlying.close()
+        entry.refs -= 1
+        if (entry.refs <= 0) {
+          await closeEntryOnce(entry)
         }
       }
     }

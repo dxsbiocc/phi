@@ -47,6 +47,7 @@ export type ChatBubbleProps = {
   onOpenWebUrl?: (url: string) => void
   onContentResize?: ChatContentResizeHandler
   isThinkingRunning?: boolean
+  isAssistantStreaming?: boolean
   showAssistantActions?: boolean
   cwd?: string
 }
@@ -66,6 +67,7 @@ function chatBubblePropsEqual(prev: ChatBubbleProps, next: ChatBubbleProps): boo
     prev.onRetryUserMessage === next.onRetryUserMessage &&
     prev.onForkUserMessage === next.onForkUserMessage &&
     prev.isThinkingRunning === next.isThinkingRunning &&
+    prev.isAssistantStreaming === next.isAssistantStreaming &&
     prev.showAssistantActions === next.showAssistantActions &&
     prev.onOpenBackgroundJobs === next.onOpenBackgroundJobs &&
     prev.onOpenWebUrl === next.onOpenWebUrl
@@ -85,6 +87,7 @@ export const ChatBubble = memo(function ChatBubble({
   onOpenWebUrl,
   onContentResize,
   isThinkingRunning = false,
+  isAssistantStreaming = false,
   showAssistantActions = true,
   cwd = ''
 }: ChatBubbleProps): ReactNode {
@@ -255,6 +258,7 @@ export const ChatBubble = memo(function ChatBubble({
         onOpenLocalPath={onOpenLocalPath}
         onOpenWebUrl={onOpenWebUrl}
         showActions={showAssistantActions}
+        isStreaming={isAssistantStreaming}
         cwd={cwd}
       />
     )

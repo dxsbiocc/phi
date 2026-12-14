@@ -889,6 +889,7 @@ export function createRoutedSink(input: {
   states: Map<string, Set<(value: unknown) => void>>
   approvals: Map<string, Set<(value: unknown) => void>>
   onEvent?: (event: import('./event-types').PhiAgentEvent) => void
+  onAgentRunFinished?: (runId: string) => void
   onApproval?: (requestId: string | undefined, request: unknown) => boolean
   deliverApproval?: (
     requestId: string | undefined,
@@ -912,6 +913,9 @@ export function createRoutedSink(input: {
     },
     state: (state) => {
       if (input.live()) observeRouted(input.states.get(id), state)
+    },
+    agentRunFinished: (runId) => {
+      if (input.live()) input.onAgentRunFinished?.(runId)
     },
     approval: (request) => {
       if (!input.live()) return

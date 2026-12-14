@@ -1313,9 +1313,7 @@ const remoteRuntimeController = new RemoteRuntimeController({
   resolveBaseEnvironment: (ref, pluginId, platform) =>
     resolveRemoteBaseEnvironment(ref, pluginId, AGENT_DIR, { platform }),
   listSkills: async (_runtimeSessionId, target) => {
-    const plugins = new Map(
-      loadedPlugins({ agentDir: AGENT_DIR }).map((plugin) => [plugin.id, plugin])
-    )
+    const plugins = new Map(loadedPlugins({ agentDir: AGENT_DIR }).map((p) => [p.id, p]))
     const globalSkills = (await listGlobalSkills())
       .filter((skill) => skill.enabled)
       .map((skill) => {
@@ -1325,7 +1323,9 @@ const remoteRuntimeController = new RemoteRuntimeController({
           filePath: skill.filePath,
           dir: dirname(skill.filePath),
           insidePlugin: skill.sourceCategory === 'plugin',
-          ...(plugin ? { pluginId: plugin.id, toolPrefix: plugin.toolPrefix } : {})
+          ...(plugin
+            ? { pluginId: plugin.id, toolPrefix: plugin.toolPrefix, allowedRoot: plugin.dir }
+            : {})
         }
       })
     if (!target) return globalSkills

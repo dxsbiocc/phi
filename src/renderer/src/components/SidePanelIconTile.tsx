@@ -8,12 +8,14 @@ import { Box, type BoxProps } from '@mui/material'
 export function SidePanelIconTile({
   backgroundColor,
   foregroundColor = '#fff',
+  size = 36,
   children,
   sx,
   ...boxProps
 }: Omit<BoxProps, 'children'> & {
   backgroundColor: string
   foregroundColor?: string
+  size?: number
   children: ReactNode
 }): React.JSX.Element {
   return (
@@ -22,9 +24,9 @@ export function SidePanelIconTile({
       aria-hidden
       sx={[
         {
-          width: 36,
-          height: 36,
-          borderRadius: 1.5,
+          width: size,
+          height: size,
+          borderRadius: size <= 28 ? 1 : 1.5,
           display: 'grid',
           placeItems: 'center',
           flexShrink: 0,

@@ -7,6 +7,7 @@ import {
 } from '../src/main/agent/deliverables/final-declaration'
 import {
   extractFinalReplyDeliverableCandidates,
+  normalizeCandidatePath,
   recordRunArtifactPaths
 } from '../src/main/agent/deliverables/run-artifact-ledger'
 import {
@@ -829,4 +830,21 @@ test('cursor-agent regression: interleaved mid-stream toolCall blocks + post-ass
     assert.equal(run.finalDeliverableCandidates, undefined)
     assert.equal(run.finalDeliverablePaths, undefined)
   }
+})
+
+test('run-artifact ledger normalizes Windows drive-letter paths and file:///C:/ URIs', () => {
+  const roots = ['C:\\Users\\Alice\\project']
+  assert.equal(
+    normalizeCandidatePath('C:\\Users\\Alice\\project\\reports\\summary.pdf', roots),
+    'reports/summary.pdf'
+  )
+  assert.equal(
+    normalizeCandidatePath('c:/users/alice/project/results/table.csv', roots),
+    'results/table.csv'
+  )
+  assert.equal(
+    normalizeCandidatePath('file:///C:/Users/Alice/project/figures/plot.png', roots),
+    'figures/plot.png'
+  )
+  assert.equal(normalizeCandidatePath('D:\\Other\\outside.pdf', roots), undefined)
 })

@@ -348,7 +348,7 @@ test('saved cards drop the operation from old titles and show it on the second l
   assert.deepEqual(
     cards.sort((a, b) => a[0].localeCompare(b[0])),
     [
-      ['General', '派发子智能体'],
+      ['General', ''],
       ['phi-demo', '启动 Jupyter Server'],
       ['phi-python', '构建环境']
     ]

@@ -1520,4 +1520,13 @@ test('todo-compat accepts op+todos hybrid calls and normalizes common op aliases
       }
     ]
   )
+
+  // Native OMP `todo({ op: 'init', items: string[] })` must pass through untouched
+  assert.equal(
+    reconcileTodoPhases(
+      [{ name: 'Custom Phase', tasks: [{ content: 'Old task', status: 'completed' }] }],
+      { op: 'init', items: ['Fresh A', 'Fresh B'] }
+    ),
+    undefined
+  )
 })

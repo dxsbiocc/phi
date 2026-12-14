@@ -14,6 +14,7 @@ import { PhiIcons } from '../../../icons'
 import { appUpdateCopy, localizeAppUpdateError } from '../../../lib/appUpdateCopy'
 import { formatAppUpdateBytesPair } from '../../../lib/appUpdateStore'
 import { useUiLanguage } from '../../../lib/i18n'
+import { jobRowStateSx } from '../lib/jobRowStyles'
 
 const APP_UPDATE_ICON_BG = '#7958D4'
 
@@ -22,14 +23,14 @@ function stageStatusInfo(state: AppUpdateDownloadState): { label: string; color:
     case 'downloading':
       return {
         label: appUpdateCopy.downloadingProgress(state.percent),
-        color: 'info.main'
+        color: 'primary.main'
       }
     case 'verifying':
-      return { label: appUpdateCopy.verifyingShort, color: 'info.main' }
+      return { label: appUpdateCopy.verifyingShort, color: 'primary.main' }
     case 'downloaded':
       return { label: appUpdateCopy.readyToInstall, color: 'success.main' }
     case 'installing':
-      return { label: appUpdateCopy.installingShort, color: 'info.main' }
+      return { label: appUpdateCopy.installingShort, color: 'primary.main' }
     case 'error':
       return { label: appUpdateCopy.updateFailed, color: 'error.main' }
     case 'idle':
@@ -189,6 +190,15 @@ function AppUpdateJobBody({
   return null
 }
 
+const APP_UPDATE_ROW_BASE_SX = {
+  borderRadius: 1.25,
+  px: 1,
+  py: 0.55,
+  mb: 0.5,
+  bgcolor: 'transparent',
+  minWidth: 0
+} as const
+
 /** Native Background Jobs card tracking an active, verified, or failed Phi application update. */
 export function AppUpdateJobRow({
   downloadState,
@@ -210,35 +220,35 @@ export function AppUpdateJobRow({
     ? `Phi v${downloadState.version}`
     : appUpdateCopy.phiUpdateTitle
   const status = stageStatusInfo(downloadState)
+  const isActiveStage =
+    downloadState.stage === 'downloading' ||
+    downloadState.stage === 'verifying' ||
+    downloadState.stage === 'installing'
+  const cardStateSx = isActiveStage
+    ? jobRowStateSx('running')
+    : downloadState.stage === 'error'
+      ? jobRowStateSx('error')
+      : null
 
   return (
     <Box
       data-phi-app-update-job-row={downloadState.stage}
-      sx={{
-        border: 1,
-        borderColor: downloadState.stage === 'downloaded' ? 'success.main' : 'divider',
-        borderRadius: 2,
-        px: 1,
-        py: 1,
-        mb: 0.9,
-        bgcolor: 'background.paper',
-        boxShadow: '0 2px 5px rgba(18, 35, 43, 0.05), 0 8px 20px rgba(18, 35, 43, 0.04)',
-        minWidth: 0
-      }}
+      sx={[APP_UPDATE_ROW_BASE_SX, ...(cardStateSx ? [cardStateSx] : [])]}
     >
       <Stack direction="row" spacing={1} sx={{ alignItems: 'center', minWidth: 0 }}>
         <SidePanelIconTile
           data-phi-background-job-icon="app-update"
           backgroundColor={APP_UPDATE_ICON_BG}
+          size={24}
         >
-          <PhiIcons.state.launching size={22} />
+          <PhiIcons.state.launching size={14} />
         </SidePanelIconTile>
         <Box sx={{ minWidth: 0, flex: 1 }}>
-          <Stack direction="row" spacing={0.75} sx={{ alignItems: 'baseline', minWidth: 0 }}>
+          <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', minWidth: 0 }}>
             <Typography
               variant="body2"
               noWrap
-              sx={{ minWidth: 0, flex: 1, fontSize: '0.92rem', fontWeight: 700 }}
+              sx={{ minWidth: 0, flex: 1, fontSize: '0.82rem', lineHeight: 1.22, fontWeight: 600 }}
               title={title}
             >
               {title}
@@ -254,7 +264,7 @@ export function AppUpdateJobRow({
               component="div"
               title={downloadState.assetName}
               noWrap
-              sx={{ fontFamily: 'var(--font-mono)' }}
+              sx={{ fontFamily: 'var(--font-mono)', fontSize: '0.7rem', lineHeight: 1.2 }}
             >
               {downloadState.assetName}
             </Typography>
