@@ -23,6 +23,7 @@ const english = {
   copyMessage: 'Copy',
   copied: 'Copied',
   removeMessage: 'Remove',
+  clearAllMessages: 'Clear all messages',
   close: 'Close'
 } as const
 
@@ -48,5 +49,6 @@ export const messagesCopy = defineCopy(english, {
   copyMessage: '复制',
   copied: '已复制',
   removeMessage: '移除',
+  clearAllMessages: '清除所有消息',
   close: '关闭'
 })

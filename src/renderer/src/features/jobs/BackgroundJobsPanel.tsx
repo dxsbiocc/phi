@@ -3,7 +3,7 @@ import { jobsCopy } from './lib/jobsCopy'
 import { OverlayScroll } from '../../components/OverlayScroll'
 import { useUiLanguage } from '../../lib/i18n'
 import { AnimatedList, AnimatedListItem } from './components/AnimatedList'
-import { Box, Button, Stack, Tooltip, Typography } from '@mui/material'
+import { Box, Stack, Typography } from '@mui/material'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { PhiIcons } from '../../icons'
@@ -31,7 +31,6 @@ import {
   resolveSelectedBackgroundJob
 } from './lib/requestedBackgroundJob'
 
-const ClearIcon = PhiIcons.action.delete
 const ErrorBadgeIcon = PhiIcons.state.blocked
 
 function CategorySummaryBadges({
@@ -135,8 +134,7 @@ export function BackgroundJobsPanel({
   onOpenSetupTerminal?: (command: string) => void
 }): React.JSX.Element {
   useUiLanguage()
-  const { data, jobs, loaded, error, nowMs, refresh, setError, clearCompleted } =
-    useBackgroundJobsData()
+  const { data, jobs, loaded, error, nowMs, refresh, setError } = useBackgroundJobsData()
   const {
     downloadState: appUpdateDownloadState,
     startDownload: retryAppUpdateDownload,
@@ -161,7 +159,6 @@ export function BackgroundJobsPanel({
       })),
     [all]
   )
-  const recentDisplay = display.filter((item) => !item.active)
   const appUpdateActive = isAppUpdateDownloadActive(appUpdateDownloadState)
   const appUpdatePinned =
     appUpdateDownloadState.stage === 'downloaded' || appUpdateDownloadState.stage === 'error'
@@ -398,32 +395,6 @@ export function BackgroundJobsPanel({
             >
               {jobsCopy.loadingJobs}
             </Typography>
-          )}
-          {loaded && recentDisplay.length > 0 && (
-            <Stack
-              direction="row"
-              sx={{ justifyContent: 'flex-end', alignItems: 'center', px: 1, pt: 0.5 }}
-            >
-              <Tooltip title={jobsCopy.clearCompletedHistoryRunningJobsAreUnaffected}>
-                <Button
-                  size="small"
-                  color="inherit"
-                  aria-label={jobsCopy.clearCompleted}
-                  startIcon={<ClearIcon size={14} />}
-                  onClick={clearCompleted}
-                  sx={{
-                    color: 'text.secondary',
-                    fontSize: '0.75rem',
-                    minWidth: 0,
-                    px: 0.75,
-                    py: 0.25,
-                    textTransform: 'none'
-                  }}
-                >
-                  {jobsCopy.clearCompleted}
-                </Button>
-              </Tooltip>
-            </Stack>
           )}
           {loaded && sections.length === 0 && (
             <Typography

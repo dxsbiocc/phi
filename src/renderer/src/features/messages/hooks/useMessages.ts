@@ -10,13 +10,16 @@ import {
 } from '../../../lib/appUpdateStore'
 import {
   markMessageRead,
+  readMessageDismissedIds,
   readMessageReadIds,
   unreadMessageCount,
+  writeMessageDismissedIds,
   writeMessageReadIds
 } from '../lib/messageReadState'
 import {
   appUpdateMessageId,
   messageIdsForContent,
+  packageUpdateMessageId,
   type SystemNoticeItem,
   type SystemNoticeSeverity
 } from '../lib/messages'
@@ -104,6 +107,7 @@ export class MessagesStore {
     systemNotices: readPersistedSystemNotices(),
     readIds: readMessageReadIds()
   }
+  private dismissedIds: Set<string> = readMessageDismissedIds()
   private readonly listeners = new Set<() => void>()
   private started = false
   private appCheckInFlight = false
@@ -203,12 +207,73 @@ export class MessagesStore {
     this.emit()
   }
 
+  clearAllMessages = (): void => {
+    const hasSystemNotices = this.state.systemNotices.length > 0
+    const hasPackageUpdates = this.state.packageUpdates.length > 0
+    const hasAppUpdate =
+      this.state.appUpdate?.status === 'available' && Boolean(this.state.appUpdate.latestVersion)
+    if (!hasSystemNotices && !hasPackageUpdates && !hasAppUpdate) return
+
+    let dismissedChanged = false
+    for (const update of this.state.packageUpdates) {
+      const id = packageUpdateMessageId(update)
+      if (!this.dismissedIds.has(id)) {
+        this.dismissedIds.add(id)
+        dismissedChanged = true
+      }
+    }
+    if (this.state.appUpdate?.status === 'available' && this.state.appUpdate.latestVersion) {
+      const id = appUpdateMessageId(this.state.appUpdate.latestVersion)
+      if (!this.dismissedIds.has(id)) {
+        this.dismissedIds.add(id)
+        dismissedChanged = true
+      }
+    }
+    if (dismissedChanged) {
+      writeMessageDismissedIds(this.dismissedIds)
+    }
+    if (hasSystemNotices) {
+      writePersistedSystemNotices([])
+    }
+    const readIds = new Set<string>()
+    writeMessageReadIds(readIds)
+    this.state = {
+      ...this.state,
+      packageUpdates: [],
+      appUpdate: null,
+      systemNotices: [],
+      readIds
+    }
+    this.emit()
+  }
+
   readonly applyAppUpdateCheck = (
     result: AppUpdateCheck,
     options?: AppUpdateCheckNoticeOptions
   ): void => {
     this.lastAppCheckAt = Date.now()
     if (result.status === 'available' && result.latestVersion) {
+      const id = appUpdateMessageId(result.latestVersion)
+      let dismissedChanged = false
+      for (const existing of [...this.dismissedIds]) {
+        if (existing.startsWith('app@') && existing !== id) {
+          this.dismissedIds.delete(existing)
+          dismissedChanged = true
+        }
+      }
+      if (options?.userInitiated && this.dismissedIds.delete(id)) {
+        dismissedChanged = true
+      }
+      if (dismissedChanged) {
+        writeMessageDismissedIds(this.dismissedIds)
+      }
+      if (this.dismissedIds.has(id)) {
+        if (this.state.appUpdate !== null) {
+          this.state = { ...this.state, appUpdate: null }
+          this.emit()
+        }
+        return
+      }
       let readIds = this.state.readIds
       if (options?.userInitiated) {
         const messageIds = messageIdsForContent(
@@ -216,16 +281,28 @@ export class MessagesStore {
           result,
           this.state.systemNotices
         )
-        readIds = markMessageRead(readIds, messageIds, appUpdateMessageId(result.latestVersion))
+        readIds = markMessageRead(readIds, messageIds, id)
         writeMessageReadIds(readIds)
       }
       this.state = { ...this.state, appUpdate: result, readIds }
       this.emit()
       return
     }
-    if (result.status === 'up-to-date' && this.state.appUpdate !== null) {
-      this.state = { ...this.state, appUpdate: null }
-      this.emit()
+    if (result.status === 'up-to-date') {
+      let dismissedChanged = false
+      for (const existing of [...this.dismissedIds]) {
+        if (existing.startsWith('app@')) {
+          this.dismissedIds.delete(existing)
+          dismissedChanged = true
+        }
+      }
+      if (dismissedChanged) {
+        writeMessageDismissedIds(this.dismissedIds)
+      }
+      if (this.state.appUpdate !== null) {
+        this.state = { ...this.state, appUpdate: null }
+        this.emit()
+      }
     }
   }
 
@@ -264,7 +341,21 @@ export class MessagesStore {
   }
 
   private readonly setPackageUpdates = (packageUpdates: readonly PackageUpdateView[]): void => {
-    this.state = { ...this.state, packageUpdates, loaded: true }
+    const incomingIds = new Set(packageUpdates.map(packageUpdateMessageId))
+    let dismissedChanged = false
+    for (const existing of [...this.dismissedIds]) {
+      if (existing.startsWith('package:') && !incomingIds.has(existing)) {
+        this.dismissedIds.delete(existing)
+        dismissedChanged = true
+      }
+    }
+    if (dismissedChanged) {
+      writeMessageDismissedIds(this.dismissedIds)
+    }
+    const visibleUpdates = packageUpdates.filter(
+      (update) => !this.dismissedIds.has(packageUpdateMessageId(update))
+    )
+    this.state = { ...this.state, packageUpdates: visibleUpdates, loaded: true }
     this.emit()
   }
 
@@ -312,6 +403,25 @@ export function archiveSystemNoticeMessage(input: {
   messagesStore().archiveSystemNotice(input)
 }
 
+export function clearAllMessages(): void {
+  messagesStore().clearAllMessages()
+}
+
+export function useHasMessages(): boolean {
+  const store = messagesStore()
+  return useSyncExternalStore(
+    store.subscribe,
+    () => {
+      const snapshot = store.getSnapshot()
+      return (
+        messageIdsForContent(snapshot.packageUpdates, snapshot.appUpdate, snapshot.systemNotices)
+          .length > 0
+      )
+    },
+    () => false
+  )
+}
+
 /** The toolbar subscribes only to the count, not to every message list change. */
 export function useUnreadMessageCount(): number {
   const store = messagesStore()
@@ -320,11 +430,7 @@ export function useUnreadMessageCount(): number {
     () => {
       const snapshot = store.getSnapshot()
       return unreadMessageCount(
-        messageIdsForContent(
-          snapshot.packageUpdates,
-          snapshot.appUpdate,
-          snapshot.systemNotices
-        ),
+        messageIdsForContent(snapshot.packageUpdates, snapshot.appUpdate, snapshot.systemNotices),
         snapshot.readIds
       )
     },
@@ -335,6 +441,7 @@ export function useUnreadMessageCount(): number {
 export function useMessages(): MessagesSnapshot & {
   markRead: (messageId: string) => void
   removeSystemNotice: (messageId: string) => void
+  clearAllMessages: () => void
   refreshPackageUpdates: () => Promise<void>
   refreshAppUpdate: (options?: { minIntervalMs?: number }) => Promise<void>
 } {
@@ -344,6 +451,7 @@ export function useMessages(): MessagesSnapshot & {
     ...snapshot,
     markRead: store.markRead,
     removeSystemNotice: store.removeSystemNotice,
+    clearAllMessages: store.clearAllMessages,
     refreshPackageUpdates: store.refreshPackageUpdates,
     refreshAppUpdate: store.refreshAppUpdate
   }

@@ -97,7 +97,8 @@ import {
   useJupyterStartupOverview,
   useSessionHasBackgroundActivity,
   getSessionHasBackgroundActivity,
-  refreshBackgroundJobs
+  refreshBackgroundJobs,
+  clearCompletedBackgroundJobs
 } from './features/jobs/hooks/useBackgroundJobsData'
 import { useTerminalWorkspaceRestoration } from './features/terminal/hooks/useTerminalWorkspaceRestoration'
 import { useBrowserTrustedOverlayGate } from './features/browser/hooks/useBrowserTrustedOverlayGate'
@@ -110,7 +111,10 @@ import {
 import { createBrowserRequestIdFactory } from './features/browser/lib/browserPanelState'
 import type { BrowserTrustedOverlayRequest } from './features/browser/lib/browserTrustedOverlayGate'
 import { useEnvironmentBuildNotices } from './features/jobs/hooks/useEnvironmentBuildNotices'
-import { archiveSystemNoticeMessage } from './features/messages/hooks/useMessages'
+import {
+  archiveSystemNoticeMessage,
+  clearAllMessages
+} from './features/messages/hooks/useMessages'
 import type { LocalPathKind } from './components/MarkdownContent'
 import { usePhiPlugins, type PhiPluginDisplayItem } from './features/phi-plugin/hooks/usePhiPlugins'
 import { pluginCopy } from './features/phi-plugin/lib/pluginCopy'
@@ -4993,6 +4997,8 @@ function App(): React.JSX.Element {
                   maximized={workspaceSidePanelState.maximized}
                   singleVisibleMode={responsiveSingleVisibleMode}
                   onCloseSlot={onCloseWorkspaceSidePanelSlot}
+                  onClearJobs={clearCompletedBackgroundJobs}
+                  onClearMessages={clearAllMessages}
                   onRefreshJobs={() => void refreshBackgroundJobs()}
                   onToggleMaximized={toggleWorkspaceSidePanelMaximized}
                   renderSlot={(mode, slotContext) => {
