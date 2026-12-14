@@ -439,7 +439,12 @@ class HarnessTracker {
     const resultText = extractResultText(event.content)
     const { effectiveToolName, effectiveArgs } = unwrapXdevToolArgs(event.toolName, event.input)
     const details = (event as { details?: unknown }).details
-    const isBackground = isBackgroundToolInvocation(effectiveToolName, effectiveArgs, resultText)
+    const isBackground = isBackgroundToolInvocation(
+      effectiveToolName,
+      effectiveArgs,
+      resultText,
+      details
+    )
     if (isBackground) {
       this.waitToolCalledInCurrentTurn = true
       this.backgroundStartedInCurrentTurn = true

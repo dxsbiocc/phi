@@ -228,7 +228,7 @@ export function validatePlanReplacementSpec(
           ? scoped.length === 1 && scoped[0] === prevStep.id
           : state.spec.steps.length === 1
       if (!coversSpecifically) return false
-      return capabilityRefsMatch(intent.target as PlanCapabilityRef, reqCap, 'strict')
+      return capabilityRefsMatch(reqCap, intent.target as PlanCapabilityRef, 'strict')
     })
     if (alreadyInPrevSpec) continue
 
@@ -241,22 +241,22 @@ export function validatePlanReplacementSpec(
     // or a required methodIntent covering at least one non-terminal step.
     const sameStepPreserved =
       nextStepsById.get(prevStep.id)?.route?.selection === 'required' &&
-      capabilityRefsMatch(nextStepsById.get(prevStep.id)!.route!.capability, reqCap, 'strict') &&
+      capabilityRefsMatch(reqCap, nextStepsById.get(prevStep.id)!.route!.capability, 'strict') &&
       !isTerminalOrWillSkip(prevStatus)
     const anyReplacementStepPreserved = result.spec.steps.some((nextStep) => {
       if (nextStep.route?.selection !== 'required') return false
-      if (!capabilityRefsMatch(nextStep.route.capability, reqCap, 'strict')) return false
+      if (!capabilityRefsMatch(reqCap, nextStep.route.capability, 'strict')) return false
       return !isTerminalOrWillSkip(state.steps[nextStep.id]?.status)
     })
     const alreadyDoneWithSameCap = state.spec.steps.some(
       (s) =>
         state.steps[s.id]?.status === 'done' &&
         s.route !== undefined &&
-        capabilityRefsMatch(s.route.capability, reqCap, 'strict')
+        capabilityRefsMatch(reqCap, s.route.capability, 'strict')
     )
     const preservedInIntents = nextSpecIntents.some((intent) => {
       if (intent.mode !== 'required' || intent.target.kind === 'methodology') return false
-      if (!capabilityRefsMatch(intent.target as PlanCapabilityRef, reqCap, 'strict')) return false
+      if (!capabilityRefsMatch(reqCap, intent.target as PlanCapabilityRef, 'strict')) return false
       const scoped = intent.scope?.stepIds
       if (!scoped || scoped.length === 0) {
         return hasNonTerminalReplacementStep && !alreadyDoneWithSameCap

@@ -199,9 +199,18 @@ export function extractDirectMethodIntents(options: {
     idCounts.set(key, (idCounts.get(key) ?? 0) + 1)
   }
 
+  const ACTION_OR_CONSTRAINT_MARKER_RE =
+    /\b(?:must\s+use|must\s+run|do\s+not\s+use|don't\s+use|never\s+use|forbid|forbidden|avoid|without)\b|(?:必须|务必|请用|请使用|不要用|不要使用|禁止|严禁|不得使用)/iu
+
   for (const sentence of sentences) {
-    if (PURE_DISCUSSION_RE.test(sentence)) continue
     const sentenceInputs = extractMentionedInputPaths(sentence)
+    if (
+      PURE_DISCUSSION_RE.test(sentence) &&
+      sentenceInputs.length === 0 &&
+      !ACTION_OR_CONSTRAINT_MARKER_RE.test(sentence)
+    ) {
+      continue
+    }
     const handledAmbiguous = new Set<string>()
     // Pre-scan all (cap, mentionIndex) hits in this sentence so short-name collisions
     // across distinct capability IDs at the same span are caught as ambiguity conflicts.

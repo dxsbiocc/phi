@@ -279,14 +279,20 @@ export function isUserDeniedOrDeferredToolOutcome(input: {
 export function isBackgroundToolInvocation(
   toolName: string,
   args: unknown,
-  resultText = ''
+  _resultText = '',
+  details?: unknown
 ): boolean {
-  if (!args || typeof args !== 'object') return false
-  const record = args as Record<string, unknown>
-  if (record.background === true || record.async === true) return true
-  return (
-    (toolName === 'bash' || toolName === 'eval') && /backgrounded|job[_\s-]?id/iu.test(resultText)
-  )
+  if (args && typeof args === 'object') {
+    const record = args as Record<string, unknown>
+    if (record.background === true || record.async === true) return true
+  }
+  if ((toolName === 'bash' || toolName === 'eval') && details && typeof details === 'object') {
+    const d = details as Record<string, unknown>
+    if (d.background === true || (typeof d.jobId === 'string' && d.jobId.trim().length > 0)) {
+      return true
+    }
+  }
+  return false
 }
 
 export function isAdHocCodeOrDownloadCall(toolName: string, args: unknown): boolean {

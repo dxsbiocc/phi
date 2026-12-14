@@ -296,7 +296,9 @@ function sanitizeJsonStrings<T>(value: T): T {
   if (value && typeof value === 'object') {
     const out: Record<string, unknown> = {}
     for (const [k, v] of Object.entries(value)) {
-      out[k] = sanitizeJsonStrings(v)
+      const safeKey = sanitizeCapabilityMetadataText(k) ?? ''
+      if (!safeKey) continue
+      out[safeKey] = sanitizeJsonStrings(v)
     }
     return out as T
   }
@@ -400,9 +402,14 @@ export function resolveCapabilityAvailability(
     return { availability: 'unavailable', reason: 'role_not_authorized' }
   }
 
-  // Read-only inspect / scientific audit roles never receive MCP or installable capabilities (§2.1)
+  // Read-only inspect / scientific audit roles never receive MCP, specialists,
+  // executable skills, or installable capabilities (§2.1)
   if (ctx.role === 'PlanInspect' || ctx.role === 'ScientificAudit') {
-    if (entry.ref.kind === 'mcp' || !entry.installed) {
+    const readOnlyAllowedKind =
+      entry.ref.kind === 'wrapper' ||
+      entry.ref.kind === 'inspect' ||
+      (entry.ref.kind === 'skill' && entry.guidanceOnly === true)
+    if (!entry.installed || !readOnlyAllowedKind) {
       return { availability: 'unavailable', reason: 'role_not_authorized' }
     }
     if (!buildNextActionForRole(entry, 'callable', ctx)) {
@@ -783,8 +790,18 @@ export function discoverTaskCapabilities(options: {
           ? 'Installed; activate MCP server before calling'
           : 'Not installed; requires approved installation before use'
 
+    const safeCapabilityRef: CanonicalCapabilityRef = {
+      kind: entry.ref.kind,
+      id: entry.ref.id,
+      ...(entry.ref.source ? { source: entry.ref.source } : {}),
+      ...(entry.ref.packageId ? { packageId: entry.ref.packageId } : {}),
+      ...(entry.ref.versionConstraint ? { versionConstraint: entry.ref.versionConstraint } : {}),
+      ...(entry.ref.server ? { server: entry.ref.server } : {}),
+      ...(entry.ref.tool ? { tool: entry.ref.tool } : {})
+    }
+
     scored.push({
-      capability: entry.ref,
+      capability: safeCapabilityRef,
       canonicalKey,
       matchedBy: matchedBy.slice(0, 6),
       inputs: entry.inputs ?? [],

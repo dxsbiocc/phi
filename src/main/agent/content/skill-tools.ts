@@ -160,17 +160,17 @@ function liveSessionEnvironment(
   scriptPath?: string
 ): string | undefined {
   const ecosystem = inferScriptEcosystem(scriptPath)
+  const live = options.environmentBinding?.ref
+  if (typeof live === 'string' && live.length > 0) {
+    if (!ecosystem || refMatchesEcosystem(live, ecosystem)) return live
+  }
   if (ecosystem) {
     const resolved =
       options.resolveEcosystemEnvironment?.(ecosystem) ?? options.sessionEnvironments?.[ecosystem]
     if (typeof resolved === 'string' && resolved.length > 0) return resolved
   }
-  const live = options.environmentBinding?.ref
-  if (typeof live === 'string' && live.length > 0) {
-    if (ecosystem && refMatchesEcosystem(live, ecosystem)) return live
-  }
   if (typeof options.sessionEnvironment === 'string' && options.sessionEnvironment.length > 0) {
-    if (ecosystem && refMatchesEcosystem(options.sessionEnvironment, ecosystem)) {
+    if (!ecosystem || refMatchesEcosystem(options.sessionEnvironment, ecosystem)) {
       return options.sessionEnvironment
     }
     return undefined

@@ -86,7 +86,7 @@ function commandInvokesForbiddenToken(
   // `python3 -c "import os; os.system('fastqc a.fq')"` or `Rscript -e "system('fastqc a.fq')"`
   // are never broken across statement separators (§3.1).
   const preInlineRe =
-    /(?:^|[\s;&|(])(?:(?:[A-Za-z0-9_./\\-]+[\\/])?(python3?|rscript|bash|sh|zsh|pwsh|powershell))\s+(?:-[A-Za-z]+\s+)*?(?:-c|-lc|-e|-command)\s+(['"])([\s\S]+?)\2/giu
+    /(?:^|[\s;&|(])(?:(?:[A-Za-z0-9_./\\-]+[\\/])?(python3?|rscript|bash|sh|zsh|pwsh|powershell))\s+(?:--?[A-Za-z][A-Za-z0-9_-]*(?:\s+[^-\s'";&|][^\s'";&|]*)?\s+)*?(?:-c|-lc|-e|-command)\s+(['"])([\s\S]+?)\2/giu
   let inlineMatch: RegExpExecArray | null
   while ((inlineMatch = preInlineRe.exec(cmd)) !== null) {
     const launcher = inlineMatch[1]!.toLowerCase()
@@ -473,10 +473,12 @@ function inferProducedArtifacts(
   for (const item of rawList) {
     let pathVal = ''
     let digest = 'unverified'
+    let host = 'local'
     if (typeof item === 'string') {
       pathVal = item.trim()
     } else if (item && typeof item === 'object' && !Array.isArray(item)) {
       const o = item as Record<string, unknown>
+      if (o.exists === false) continue
       pathVal =
         typeof o.path === 'string'
           ? o.path.trim()
@@ -488,6 +490,12 @@ function inferProducedArtifacts(
       } else if (typeof o.sha256 === 'string' && o.sha256.trim()) {
         digest = o.sha256.trim()
       }
+      if (o.location === 'remote') {
+        host =
+          typeof o.connectionId === 'string' && o.connectionId.trim()
+            ? o.connectionId.trim()
+            : 'remote'
+      }
     }
     if (!pathVal || seen.has(pathVal)) continue
     seen.add(pathVal)
@@ -495,11 +503,11 @@ function inferProducedArtifacts(
     out.push({
       artifactId: `${execId}:art:${idx}`,
       path: pathVal,
-      host: 'local',
+      host,
       role: 'primary',
       contentDigest: digest,
       producedByExecutionId: execId,
-      verified: true
+      ...(digest !== 'unverified' ? { verified: true } : {})
     })
   }
   return out.length > 0 ? out : undefined
@@ -527,7 +535,8 @@ export function extractToolResultReceipt(
     const isBackground = isBackgroundToolInvocation(
       input.effectiveToolName,
       input.effectiveArgs,
-      input.resultText
+      input.resultText,
+      input.details
     )
     const isUserDeniedOrDeferred = isUserDeniedOrDeferredToolOutcome({
       isError: input.isError,
@@ -564,6 +573,12 @@ export function extractToolResultReceipt(
       kind === 'terminal' && status === 'succeeded'
         ? inferProducedArtifacts(execId, input.details)
         : undefined
+    const mcpResultRef =
+      capability.kind === 'mcp' && kind === 'terminal' && status === 'succeeded'
+        ? typeof detailsRec?.resultRef === 'string' && detailsRec.resultRef.trim()
+          ? detailsRec.resultRef.trim()
+          : input.toolCallId || rawExecId
+        : undefined
     return {
       eventId: `receipt:${execId}:${kind}`,
       executionId: execId,
@@ -577,6 +592,7 @@ export function extractToolResultReceipt(
       ...(wrapperRunId ? { wrapperRunId } : {}),
       ...(actualInputs ? { actualInputs } : {}),
       ...(producedArtifacts ? { artifacts: producedArtifacts } : {}),
+      ...(mcpResultRef ? { resultRef: mcpResultRef } : {}),
       capability,
       status,
       schemaValid: kind === 'terminal' && status === 'succeeded'

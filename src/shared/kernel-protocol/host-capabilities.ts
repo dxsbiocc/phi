@@ -480,7 +480,8 @@ const scriptToolDescriptorSchema = z
     parameters: jsonObjectSchema,
     attachTo: z.array(nonEmptyStringSchema),
     skill: nonEmptyStringSchema,
-    approval: z.enum(['read', 'write'])
+    approval: z.enum(['read', 'write']),
+    script: nonEmptyStringSchema.optional()
   })
   .strict()
 

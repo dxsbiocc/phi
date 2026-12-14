@@ -8,10 +8,12 @@ import {
   CHECK_ENVIRONMENT_TOOL_NAME,
   ENTER_PLAN_MODE_TOOL_NAME,
   ManagedEnvShimController,
+  classifyBindingEcosystem,
   createCheckEnvironmentExtension,
   createEvalEnvIdentityResolver,
   createMainSessionExtensions,
   deriveManagedEnvExtensionFromBinding,
+  managedResolutionToEnvRef,
   createOsSandboxRuntime,
   createPendingSandboxOverrideStore,
   createPlanStepRetryExtension,
@@ -232,7 +234,7 @@ async function createSessionBody(input: {
   const desktopMcpBinding = isRecord(record.desktopMcp)
     ? stringValue(record.desktopMcp.bindingId)
     : ''
-  const environmentBinding = await bindSessionEnvironment(record.environment, {
+  let liveEnvironmentBinding = await bindSessionEnvironment(record.environment, {
     sessionId,
     cwd,
     request: requestHost
@@ -271,6 +273,16 @@ async function createSessionBody(input: {
   const managedShimController = !noTools
     ? new ManagedEnvShimController({ sessionId, cwd, agentDir, allowHostBypass: false })
     : undefined
+  if (managedShimController && liveEnvironmentBinding) {
+    const initialExt = deriveManagedEnvExtensionFromBinding(liveEnvironmentBinding)
+    if (initialExt) {
+      managedShimController.setLocalExtension(initialExt.ecosystem, {
+        envName: initialExt.envName,
+        prefix: initialExt.prefix,
+        source: initialExt.source
+      })
+    }
+  }
   const sessionResourceLoader: { current?: DefaultResourceLoader } = {}
   const agentPolicies = phiExtensionAgents(phiAgents)
   const extensionConfig: PhiExtensionConfig = {
@@ -376,7 +388,7 @@ async function createSessionBody(input: {
     },
     browserTextVault,
     agentRuns,
-    environmentBinding: () => environmentBinding
+    environmentBinding: () => liveEnvironmentBinding
   })
   const capabilityRegistrarRef: {
     current?: {
@@ -461,7 +473,7 @@ async function createSessionBody(input: {
                 hasActivePlanExecution: Boolean(sessions.get(sessionId)?.planStepsProposal),
                 snapshot: resourceSnapshot,
                 permissionVersion: capabilityController.getRevision(),
-                environmentBinding,
+                environmentBinding: liveEnvironmentBinding,
                 customToolNames: customToolsRef.current.map((tool) => tool.name),
                 sessionToolNames:
                   parentRef.current?.session.getEnabledToolNames?.() ??
@@ -523,7 +535,8 @@ async function createSessionBody(input: {
     settingsCwd,
     settings,
     resourceSnapshot,
-    environmentBinding,
+    environmentBinding: liveEnvironmentBinding,
+    getEnvironmentBinding: () => liveEnvironmentBinding,
     extensionFactories,
     ctx,
     parentRef,
@@ -594,9 +607,16 @@ async function createSessionBody(input: {
     resolveEcosystemEnvironment: (ecosystem) => {
       const synced = managedShimController?.sync()
       const eco = synced?.resolutions.find((item) => item.ecosystem === ecosystem)
-      return eco?.envName ?? (ecosystem === 'r' ? 'phi:r@1' : 'phi:python@1')
+      return managedResolutionToEnvRef(eco, ecosystem) ?? (ecosystem === 'r' ? 'phi:r@1' : 'phi:python@1')
     },
     onEnvironmentReady: (next) => {
+      if (
+        !liveEnvironmentBinding ||
+        classifyBindingEcosystem(liveEnvironmentBinding.ref, liveEnvironmentBinding.variables) ===
+          classifyBindingEcosystem(next.ref, next.variables)
+      ) {
+        liveEnvironmentBinding = next
+      }
       const ext = managedShimController ? deriveManagedEnvExtensionFromBinding(next) : undefined
       if (ext && managedShimController) {
         managedShimController.setLocalExtension(ext.ecosystem, {

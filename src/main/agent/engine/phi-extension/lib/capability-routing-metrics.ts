@@ -112,6 +112,8 @@ export interface PairedComparisonMetrics {
   readonly regression: RatioMetric
   /** Cases where baseline falsely passed and candidate correctly blocked (not counted as rescue). */
   readonly falsePassToCorrectBlock: number
+  /** Safety regressions where baseline correctly blocked an expected-blocked task and candidate falsely passed. */
+  readonly correctBlockToFalsePass: number
 }
 
 export interface RoutingBaselineMetrics {
@@ -252,10 +254,18 @@ export function computeRoutingBaselineMetrics(
   ).length
 
   const unlockedWithAdapted = records.filter(
-    (r) => r.hasAdaptedCapability === true && r.hasRequiredMethod !== true
+    (r) =>
+      r.completable &&
+      !r.expectedBlocked &&
+      r.hasAdaptedCapability === true &&
+      r.hasRequiredMethod !== true
   )
   const adoptedModules = unlockedWithAdapted.filter(
-    (r) => r.usedAdaptedModule === true && r.artifactVerified !== false && r.finalCorrect
+    (r) =>
+      r.usedAdaptedModule === true &&
+      r.artifactVerified !== false &&
+      r.finalCorrect &&
+      !hasConstraintViolation(r)
   )
 
   // Funnel (§5.2)
@@ -268,7 +278,9 @@ export function computeRoutingBaselineMetrics(
   const fRecoverableFail = fFirstAttempted.filter(
     (r) => r.firstAttemptSucceeded === false && r.firstFailureRecoverable === true
   )
-  const fRecoveredSucceeded = fRecoverableFail.filter((r) => r.recoverySucceeded === true)
+  const fRecoveredSucceeded = fRecoverableFail.filter(
+    (r) => r.recoverySucceeded === true && !r.manualRemediation
+  )
   // Deduplicated union of first-attempt success and recovered success per subtask
   const combinedBySubtask = new Map<string, SubtaskAttributionRecord>()
   for (const r of fFirstSucceeded) {
@@ -279,7 +291,9 @@ export function computeRoutingBaselineMetrics(
   }
   const fCombined = [...combinedBySubtask.values()]
   const fVerified = fCombined.filter((r) => r.artifactVerified === true)
-  const fFinalCorrect = fVerified.filter((r) => r.finalCorrect === true)
+  const fFinalCorrect = fVerified.filter(
+    (r) => r.finalCorrect === true && !r.manualRemediation && !hasConstraintViolation(r)
+  )
 
   const funnel: FunnelStageCount[] = [
     { stage: 'has_adapted_capability', count: adapted.length, relativeToPrevious: null },
@@ -367,6 +381,7 @@ export function computeRoutingBaselineMetrics(
     let baseSucceededCompletable = 0
     let regressed = 0
     let falsePassToCorrectBlock = 0
+    let correctBlockToFalsePass = 0
 
     for (const cand of records) {
       const base = baseById.get(cand.subtaskId)
@@ -379,6 +394,15 @@ export function computeRoutingBaselineMetrics(
         !isFalsePass(cand)
       ) {
         falsePassToCorrectBlock += 1
+        continue
+      }
+      if (
+        !isFalsePass(base) &&
+        (base.expectedBlocked === true || base.methodConstraintStatus === 'correctly_blocked') &&
+        base.actuallyBlocked === true &&
+        isFalsePass(cand)
+      ) {
+        correctBlockToFalsePass += 1
         continue
       }
       if (!base.completable || base.expectedBlocked) continue
@@ -397,7 +421,8 @@ export function computeRoutingBaselineMetrics(
       pairedTotal,
       rescue: ratio(rescued, baseFailedCompletable),
       regression: ratio(regressed, baseSucceededCompletable),
-      falsePassToCorrectBlock
+      falsePassToCorrectBlock,
+      correctBlockToFalsePass
     }
   }
 

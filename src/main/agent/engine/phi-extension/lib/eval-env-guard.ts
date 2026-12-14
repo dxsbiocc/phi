@@ -5,7 +5,7 @@
  * both `installProcessOwnershipToolWrapper` and `createProcessOwnershipExtension`.
  */
 
-import { existsSync } from 'node:fs'
+import { existsSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   compareEnvironmentIdentities,
@@ -89,19 +89,64 @@ export function createEvalEnvGuardPool(): (ecosystem: string) => PersistentProce
   }
 }
 
+const R_REF_RE = /(?:^|[:/_-])(?:phi[:-]r|r-env|r-bio|r-base)(?:$|[-@:_/])/i
+
+function isRegularFile(path: string): boolean {
+  try {
+    return existsSync(path) && statSync(path).isFile()
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Classifies a session environment binding into `'python' | 'r'`.
+ * Never uses `R_LIBS_USER`, because local managed Python environments also
+ * receive an isolated `R_LIBS_USER` via `isolationVariables`.
+ */
+export function classifyBindingEcosystem(
+  ref: string | undefined,
+  variables: Readonly<Record<string, string>>
+): 'python' | 'r' {
+  if (ref && R_REF_RE.test(ref)) return 'r'
+  if (variables.R_HOME) return 'r'
+  return 'python'
+}
+
+export function resolveBindingPrefix(
+  ecosystem: 'python' | 'r',
+  variables: Readonly<Record<string, string>>
+): string | undefined {
+  return ecosystem === 'r'
+    ? (variables.R_HOME ?? variables.CONDA_PREFIX ?? variables.PHI_ENV_PREFIX)
+    : (variables.VIRTUAL_ENV ?? variables.CONDA_PREFIX ?? variables.PHI_ENV_PREFIX)
+}
+
+/**
+ * Converts a `ManagedEcosystemResolution` to a valid environment reference
+ * accepted by `parseEnvironmentRef` (`phi:*`, `project:*`, `plugin:*`), or
+ * `undefined` when an external/host resolution cannot be expressed as a ref.
+ */
+export function managedResolutionToEnvRef(
+  eco: ManagedEcosystemResolution | undefined,
+  ecosystem: 'python' | 'r'
+): string | undefined {
+  if (!eco) return undefined
+  if (eco.envName && /^(?:phi:|project:|plugin:)/i.test(eco.envName)) return eco.envName
+  if (eco.source === 'project' && eco.envName) return `project:${eco.envName}`
+  if (eco.source === 'managed') return ecosystem === 'r' ? 'phi:r@1' : 'phi:python@1'
+  return undefined
+}
+
 export function deriveManagedEnvExtensionFromBinding(binding: {
   readonly ref?: string
   readonly variables: Readonly<Record<string, string>>
 }): { readonly ecosystem: 'python' | 'r'; readonly envName: string; readonly prefix: string; readonly source: 'managed' } | undefined {
   if (!binding.ref) return undefined
-  const isR =
-    binding.ref.toLowerCase().startsWith('phi:r') ||
-    Boolean(binding.variables.R_HOME || binding.variables.R_LIBS_USER)
-  const prefix = isR
-    ? binding.variables.R_HOME
-    : (binding.variables.VIRTUAL_ENV ?? binding.variables.CONDA_PREFIX)
+  const ecosystem = classifyBindingEcosystem(binding.ref, binding.variables)
+  const prefix = resolveBindingPrefix(ecosystem, binding.variables)
   if (!prefix) return undefined
-  return { ecosystem: isR ? 'r' : 'python', envName: binding.ref, prefix, source: 'managed' }
+  return { ecosystem, envName: binding.ref, prefix, source: 'managed' }
 }
 
 /**
@@ -115,27 +160,33 @@ export function resolveBoundPythonInterpreter(
   syncManagedShims?: () => { readonly resolutions: readonly ManagedEcosystemResolution[] }
 ): string | undefined {
   if (binding) {
-    const isR =
-      binding.ref?.toLowerCase().startsWith('phi:r') ||
-      Boolean(binding.variables.R_HOME || binding.variables.R_LIBS_USER)
-    if (!isR) {
-      const prefix = binding.variables.VIRTUAL_ENV ?? binding.variables.CONDA_PREFIX
-      if (prefix) {
-        const candidates = [
-          join(prefix, 'bin', 'python3'),
-          join(prefix, 'bin', 'python'),
-          join(prefix, 'Scripts', 'python.exe'),
-          join(prefix, 'python.exe')
-        ]
-        for (const candidate of candidates) {
-          if (existsSync(candidate)) return candidate
-        }
+    const ecosystem = classifyBindingEcosystem(binding.ref, binding.variables)
+    // Explicitly R-bound env_request must NOT fall through and clobber Python interpreter.
+    if (ecosystem === 'r') return undefined
+    const prefix = resolveBindingPrefix('python', binding.variables)
+    if (prefix) {
+      const candidates =
+        process.platform === 'win32'
+          ? [
+              join(prefix, 'Scripts', 'python.exe'),
+              join(prefix, 'python.exe'),
+              join(prefix, 'bin', 'python3'),
+              join(prefix, 'bin', 'python')
+            ]
+          : [
+              join(prefix, 'bin', 'python3'),
+              join(prefix, 'bin', 'python'),
+              join(prefix, 'Scripts', 'python.exe'),
+              join(prefix, 'python.exe')
+            ]
+      for (const candidate of candidates) {
+        if (isRegularFile(candidate)) return candidate
       }
     }
   }
   const synced = syncManagedShims?.().resolutions.find((item) => item.ecosystem === 'python')
   const candidate = synced?.executables.python3 ?? synced?.executables.python
-  return candidate && existsSync(candidate) ? candidate : undefined
+  return candidate && isRegularFile(candidate) ? candidate : undefined
 }
 
 export function createEvalEnvIdentityResolver(
@@ -162,16 +213,9 @@ export function createEvalEnvIdentityResolver(
     const syncedEco = synced?.resolutions.find((item) => item.ecosystem === targetEco)
     const bound = source.getEnvironmentBinding?.()
     if (bound?.ref) {
-      const boundIsR =
-        bound.ref.toLowerCase().startsWith('phi:r') ||
-        Boolean(bound.variables.R_HOME) ||
-        Boolean(bound.variables.R_LIBS_USER)
-      const boundEco: 'python' | 'r' = boundIsR ? 'r' : 'python'
+      const boundEco: 'python' | 'r' = classifyBindingEcosystem(bound.ref, bound.variables)
       if (boundEco === targetEco) {
-        const envPathVar =
-          targetEco === 'r'
-            ? bound.variables.R_HOME
-            : (bound.variables.VIRTUAL_ENV ?? bound.variables.CONDA_PREFIX)
+        const envPathVar = resolveBindingPrefix(targetEco, bound.variables)
         const prefix = envPathVar ?? bound.ref
         const prefixMatchesSynced = Boolean(
           syncedEco?.prefix && normalizeEvalPrefix(syncedEco.prefix) === normalizeEvalPrefix(prefix)

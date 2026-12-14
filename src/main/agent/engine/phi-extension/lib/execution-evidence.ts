@@ -467,7 +467,11 @@ export function verifyExecutionEvidence(
       productFailed = true
       gaps.push(`Artifact "${art.path}" has unattributed or concurrent overwrite.`)
     }
-    if (art.verified === false) {
+    if (
+      art.verified === false ||
+      !art.contentDigest ||
+      art.contentDigest === 'unverified'
+    ) {
       productFailed = true
       gaps.push(`Artifact "${art.path}" failed content/schema verification.`)
     }

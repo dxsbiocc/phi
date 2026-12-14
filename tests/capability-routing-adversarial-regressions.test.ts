@@ -42,7 +42,17 @@ import {
   sameStep
 } from '../src/main/agent/plan/model/approved-replacement'
 import { normalizeWrapperJobStatusForReconcile } from '../src/main/agent/plan/plan-run-execution-evidence'
-import { resolveBoundPythonInterpreter } from '../src/main/agent/engine/phi-extension/lib/eval-env-guard'
+import {
+  classifyBindingEcosystem,
+  managedResolutionToEnvRef,
+  resolveBoundPythonInterpreter
+} from '../src/main/agent/engine/phi-extension/lib/eval-env-guard'
+import { extractDirectMethodIntents } from '../src/main/agent/engine/phi-extension/lib/direct-method-intents'
+import {
+  extractToolResultReceipt,
+  findForbiddenIntentViolation
+} from '../src/main/agent/engine/phi-extension/lib/tool-receipt-extractor'
+import { buildMainDiscoveryContext } from '../src/main/agent/engine/in-process/session-discovery-helpers'
 import { KERNEL_HOST_CAPABILITY_REGISTRY } from '../src/shared/kernel-protocol/host-capabilities'
 import { writePlanRun } from '../src/main/agent/plan/persistence/plan-run-store'
 import { KernelPlanCoordinator } from '../src/kernel/plans/coordinator'
@@ -2185,4 +2195,185 @@ test('P5 audit: negated prohibition sentence stays skip on metadata inventory, a
   } as any)
   assert.equal(oraPlan.tier, 'final')
   assert.equal(oraPlan.highRisk, true)
+})
+
+test('Final Audit Round 1 regressions: P1 R_LIBS_USER/scriptTools/envRef, P2 MCP forbidden/locality/role, P3 artifacts/MCP ref/bash stdout, P4 replan/planReview/direct, P5 negation/padj, metrics', () => {
+  // P1: Local managed Python with R_LIBS_USER is still Python; SSH project:phi-r-x1 is R
+  assert.equal(
+    classifyBindingEcosystem('phi:python@1', {
+      VIRTUAL_ENV: '/envs/py1',
+      R_LIBS_USER: '/envs/py1/r-libs'
+    }),
+    'python'
+  )
+  assert.equal(
+    classifyBindingEcosystem('project:phi-r-x1', { CONDA_PREFIX: '/envs/r1' }),
+    'r'
+  )
+  assert.equal(
+    managedResolutionToEnvRef(
+      { ecosystem: 'python', source: 'managed', envName: 'phi-python', prefix: '/p', executables: {} },
+      'python'
+    ),
+    'phi:python@1'
+  )
+  assert.equal(
+    managedResolutionToEnvRef(
+      { ecosystem: 'python', source: 'project', envName: 'phi-python-x1', prefix: '/p', executables: {} },
+      'python'
+    ),
+    'project:phi-python-x1'
+  )
+  // P1: skills.scriptTools accepts script field
+  const scriptToolsParsed = KERNEL_HOST_CAPABILITY_REGISTRY['skills.scriptTools'].result.safeParse({
+    tools: [
+      {
+        name: 'my_tool',
+        description: 'desc',
+        parameters: { type: 'object', properties: {} },
+        attachTo: ['main'],
+        skill: 's1',
+        approval: 'read',
+        script: 'scripts/run.py'
+      }
+    ]
+  })
+  assert.equal(scriptToolsParsed.success, true)
+
+  // P5: Double-negation mandate and padj/log2FC thresholds cannot bypass final audit
+  const doubleNeg = assessPlanAuditRisk({
+    version: 2,
+    researchQuestion: 'List columns in counts.tsv. Do not skip the t-test',
+    steps: [{ id: 's1', title: 's1', instructions: 'run', acceptance: 'ok', agent: 'General', dependsOn: [] }]
+  } as any)
+  assert.equal(doubleNeg.tier, 'final')
+  const padjFilter = assessPlanAuditRisk({
+    version: 2,
+    researchQuestion: 'Report the rows in counts.tsv with padj < 0.05',
+    steps: [{ id: 's1', title: 's1', instructions: 'run', acceptance: 'ok', agent: 'General', dependsOn: [] }]
+  } as any)
+  assert.equal(padjFilter.tier, 'final')
+
+  // P4: Direct Compare prompt with file paths/action is NOT dropped, while pure explanation stays empty
+  const directRes = extractDirectMethodIntents({
+    prompt: 'Compare case.tsv and control.tsv and run deseq2 on counts.tsv',
+    sessionRunId: 'r1',
+    knownCapabilities: [{ kind: 'wrapper', id: 'deseq2' }]
+  })
+  assert.ok(directRes.intents.some((i) => i.target.kind === 'wrapper' && i.target.id === 'deseq2'))
+  const explainRes = extractDirectMethodIntents({
+    prompt: 'Explain how to run fastqc',
+    sessionRunId: 'r2',
+    knownCapabilities: [{ kind: 'wrapper', id: 'fastqc' }]
+  })
+  assert.equal(explainRes.intents.length, 0)
+
+  // P4: planReviewItemFromEvent preserves mcp and methodology previousMethodIntents
+  const reviewItem = planReviewItemFromEvent({
+    type: 'plan_review_submitted',
+    eventId: 'ev1',
+    reviewId: 'rev1',
+    runId: 'run1',
+    title: 'Revised Plan',
+    content: '# Plan',
+    planFilePath: 'local://PLAN.md',
+    steps: { version: PLAN_SPEC_VERSION, goal: 'g', steps: [] },
+    previousMethodIntents: [
+      { id: 'm1', mode: 'required', target: { kind: 'mcp', server: 'pubmed', tool: 'search' } },
+      { id: 'm2', mode: 'preferred', target: { kind: 'methodology', name: 'Welch t-test' } }
+    ]
+  } as any)
+  assert.equal(reviewItem?.previousMethodIntents?.length, 2)
+
+  // P3: Synchronous bash stdout containing "job_id" stays terminal succeeded; MCP populates resultRef
+  const bashRec = extractToolResultReceipt({
+    effectiveToolName: 'bash',
+    effectiveArgs: { command: 'head -n 2 jobs.csv' },
+    isError: false,
+    resultText: 'job_id,status\n1,done',
+    toolCallId: 'tc_bash_1'
+  })
+  assert.equal(bashRec?.kind, 'terminal')
+  assert.equal(bashRec?.status, 'succeeded')
+
+  const mcpRec = extractToolResultReceipt({
+    effectiveToolName: 'mcp__pubmed__search',
+    effectiveArgs: { query: 'TP53' },
+    isError: false,
+    resultText: 'ok',
+    toolCallId: 'tc_mcp_1'
+  })
+  assert.equal(mcpRec?.resultRef, 'tc_mcp_1')
+
+  // P3: Python flag-with-value before -c still catches forbidden binary
+  const viol = findForbiddenIntentViolation({
+    effectiveToolName: 'bash',
+    effectiveArgs: { command: 'python3 -W ignore -c "import os; os.system(\'fastqc a.fq\')"' },
+    intents: [{ id: 'f1', mode: 'forbidden', target: { kind: 'wrapper', id: 'fastqc' } }]
+  })
+  assert.ok(viol !== undefined)
+
+  // P3: Non-primary wrapper output in normalizeWrapperJobStatusForReconcile uses primary role;
+  // unhashed outputs omit `verified` (not sticky `false`) so method-constraints & later upgrades work.
+  const normHashed = normalizeWrapperJobStatusForReconcile({
+    runId: 'w1',
+    state: 'completed',
+    outputs: [{ id: 'qc', path: '/tmp/qc.txt', primary: false, sha256: 'a'.repeat(64) }]
+  })
+  assert.equal(normHashed?.producedArtifacts?.[0]?.role, 'primary')
+  assert.equal(normHashed?.producedArtifacts?.[0]?.verified, true)
+
+  const normUnhashed = normalizeWrapperJobStatusForReconcile({
+    runId: 'w2',
+    state: 'completed',
+    outputs: [{ id: 'qc', path: '/tmp/qc.txt', exists: true, primary: true, location: 'remote' }]
+  })
+  assert.equal(normUnhashed?.producedArtifacts?.[0]?.verified, undefined)
+
+  // P2: Server-wide forbidden MCP intent blocks mcp__pubmed__search; remoteProject: null stays local
+  const discCtx = buildMainDiscoveryContext({
+    record: { executionHost: 'local', remoteProject: null },
+    cwd: '/tmp',
+    prompt: 'search pubmed',
+    workMode: 'direct',
+    isPlanReview: false,
+    hasActivePlanExecution: false,
+    snapshot: { personaMarkdown: '', contextFiles: [], phiAgents: [] },
+    permissionVersion: 1,
+    customToolNames: [],
+    sessionToolNames: [],
+    activeIntents: [{ id: 'f_pub', mode: 'forbidden', target: { kind: 'mcp', server: 'pubmed' } }]
+  })
+  assert.equal(discCtx.executionHost, 'local')
+  assert.ok(discCtx.forbiddenIds?.includes('pubmed'))
+
+  // Metrics: correctBlockToFalsePass tracked & expectedBlocked excluded from adaptedModuleAdoption
+  const metrics = computeRoutingBaselineMetrics(
+    [
+      {
+        subtaskId: 'blk1',
+        completable: false,
+        expectedBlocked: true,
+        actuallyBlocked: false,
+        hasAdaptedCapability: true,
+        finalCorrect: false,
+        manualRemediation: false,
+        methodConstraintStatus: 'false_pass'
+      }
+    ],
+    [
+      {
+        subtaskId: 'blk1',
+        completable: false,
+        expectedBlocked: true,
+        actuallyBlocked: true,
+        hasAdaptedCapability: true,
+        finalCorrect: true,
+        manualRemediation: false,
+        methodConstraintStatus: 'correctly_blocked'
+      }
+    ]
+  )
+  assert.equal(metrics.paired?.correctBlockToFalsePass, 1)
+  assert.equal(metrics.adaptedModuleAdoption.denominator, 0)
 })

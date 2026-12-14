@@ -52,6 +52,20 @@ function readRecordList<T>(value: unknown): T[] | undefined {
   return filtered.length > 0 ? filtered : undefined
 }
 
+function isValidMethodTarget(target: unknown): boolean {
+  if (!isRecord(target) || typeof target.kind !== 'string') return false
+  if (target.kind === 'wrapper' || target.kind === 'skill') {
+    return typeof target.id === 'string' && target.id.length > 0
+  }
+  if (target.kind === 'mcp') {
+    return typeof target.server === 'string' && typeof target.tool === 'string'
+  }
+  if (target.kind === 'methodology') {
+    return typeof target.name === 'string' && target.name.length > 0
+  }
+  return false
+}
+
 function readMethodIntents(value: unknown): PlanMethodIntent[] | undefined {
   if (!Array.isArray(value)) return undefined
   return value.filter(
@@ -59,9 +73,7 @@ function readMethodIntents(value: unknown): PlanMethodIntent[] | undefined {
       isRecord(item) &&
       typeof item.id === 'string' &&
       (item.mode === 'required' || item.mode === 'preferred' || item.mode === 'forbidden') &&
-      isRecord(item.target) &&
-      typeof item.target.kind === 'string' &&
-      typeof item.target.id === 'string'
+      isValidMethodTarget(item.target)
   )
 }
 

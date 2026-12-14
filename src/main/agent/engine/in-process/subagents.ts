@@ -9,9 +9,11 @@ import {
 } from '@oh-my-pi/pi-coding-agent'
 import {
   ManagedEnvShimController,
+  classifyBindingEcosystem,
   createEvalEnvGuardPool,
   createEvalEnvIdentityResolver,
   deriveManagedEnvExtensionFromBinding,
+  managedResolutionToEnvRef,
   createOsSandboxRuntime,
   createPendingSandboxOverrideStore,
   createSpecialistExtensions,
@@ -383,7 +385,7 @@ export async function createPhiAgentSession(
       ? { environmentBinding: liveBinding, ...(liveBinding.pluginId ? { pluginId: liveBinding.pluginId } : {}) }
       : {}),
     resolveEcosystemEnvironment: (eco) =>
-      subagentShimController?.sync().resolutions.find((r) => r.ecosystem === eco)?.envName
+      managedResolutionToEnvRef(subagentShimController?.sync().resolutions.find((r) => r.ecosystem === eco), eco)
   }
   const settings = (await Settings.init({ cwd: sessionCwd, agentDir })).overlay()
   // Keep persistent shell exports; explicit async remains available.
@@ -520,7 +522,7 @@ export async function createPhiAgentSession(
         buildEnvRequestTool(requestHost, {
           runtimeSessionId: sessionId,
           ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {}),
-          ...(liveBinding ? { binding: liveBinding } : { requireEnvironment: true }),
+          ...(liveBinding ? { binding: { ...liveBinding, variables: { ...liveBinding.variables } } } : { requireEnvironment: true }),
           agent: runtimeDefinition.name,
           onEnvironmentReady: (next) => applySubagentEnvReady(next)
         })
@@ -555,20 +557,35 @@ export async function createPhiAgentSession(
     const envRequest = buildEnvRequestTool(requestHost, {
       runtimeSessionId: sessionId,
       ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {}),
-      ...(liveBinding ? { binding: liveBinding } : { requireEnvironment: true }),
+      ...(liveBinding ? { binding: { ...liveBinding, variables: { ...liveBinding.variables } } } : { requireEnvironment: true }),
       agent: runtimeDefinition.name,
       onEnvironmentReady: (next) => applySubagentEnvReady(next)
     })
     availableTools.set(envRequest.name, envRequest)
   }
-  const getSubagentEvalEnvGuard = createEvalEnvGuardPool()
+  // Construct shim controller before createAgentSession so syncPy/eval can resolve
+  // managed Python before OMP initializes the session (avoids TDZ & stale defaults).
+  const subagentShimController: ManagedEnvShimController | undefined =
+    canExecuteArbitraryTools || isIsolatedAudit
+      ? new ManagedEnvShimController({
+          sessionId: deps.agentRunId ? `${sessionId}-${deps.agentRunId}` : sessionId,
+          cwd: sessionCwd,
+          agentDir,
+          allowHostBypass: false
+        })
+      : undefined
+  if (subagentShimController && liveBinding) {
+    const initExt = deriveManagedEnvExtensionFromBinding(liveBinding)
+    if (initExt) subagentShimController.setLocalExtension(initExt.ecosystem, { envName: initExt.envName, prefix: initExt.prefix, source: initExt.source })
+  }
+  let subagentShimLease: ReturnType<ManagedEnvShimController['acquireLease']> | undefined =
+    subagentShimController?.acquireLease()
   const syncPy = (b?: PhiExtensionEnvironmentBinding): void => { applyEvalPythonInterpreterOverride(settings, b ?? extensionHost.environmentBinding(), () => subagentShimController?.sync() ?? { resolutions: [] }) }
-  syncPy(liveBinding)
   const applySubagentEnvReady = (next: PhiExtensionEnvironmentBinding): void => {
-    liveBinding = next
-    skillHost.environmentBinding = next
-    if (next.pluginId) skillHost.pluginId = next.pluginId
-    else delete skillHost.pluginId
+    if (!liveBinding || classifyBindingEcosystem(liveBinding.ref, liveBinding.variables) === classifyBindingEcosystem(next.ref, next.variables)) {
+      liveBinding = next; skillHost.environmentBinding = next
+      if (next.pluginId) skillHost.pluginId = next.pluginId; else delete skillHost.pluginId
+    }
     const ext = subagentShimController ? deriveManagedEnvExtensionFromBinding(next) : undefined
     if (ext && subagentShimController) {
       subagentShimController.setLocalExtension(ext.ecosystem, { envName: ext.envName, prefix: ext.prefix, source: ext.source })
@@ -577,6 +594,11 @@ export async function createPhiAgentSession(
     }
     syncPy(next)
   }
+  let createdSession: CreateAgentSessionResult['session'] | undefined
+  let unbindSubagentModelAccess: (() => void) | undefined
+  try {
+  const getSubagentEvalEnvGuard = createEvalEnvGuardPool()
+  syncPy(liveBinding)
   const resolveSubagentEvalIdentity = createEvalEnvIdentityResolver({
     hostLabel: deps.executionHost === 'ssh' ? 'ssh' : 'local',
     getEnvironmentBinding: () => extensionHost.environmentBinding(),
@@ -703,26 +725,10 @@ export async function createPhiAgentSession(
     enableMCP: false,
     enableLsp: false
   })
+  createdSession = result.session
   childSessionRef.current = result.session
   syncAutoCompactionPolicyForModel(result.session.settings, result.session.model?.api)
   applyCustomToolConcurrency(result.session, phiCustomTools)
-  // PlanInspect never binds compute environments. Writable subagents and
-  // ScientificAudit inherit per-ecosystem managed shims via an immutable
-  // ref-counted shim lease so both Python and R stay isolated on local & SSH.
-  let subagentShimController: ManagedEnvShimController | undefined
-  let subagentShimLease: ReturnType<ManagedEnvShimController['acquireLease']> | undefined
-  let unbindSubagentModelAccess: (() => void) | undefined
-  try {
-    subagentShimController =
-      canExecuteArbitraryTools || isIsolatedAudit
-        ? new ManagedEnvShimController({
-            sessionId: deps.agentRunId ? `${sessionId}-${deps.agentRunId}` : sessionId,
-            cwd: sessionCwd,
-            agentDir,
-            allowHostBypass: false
-          })
-        : undefined
-    subagentShimLease = subagentShimController?.acquireLease()
     installProcessOwnershipToolWrapper(
       result.session,
       { sessionId, ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {}) },
@@ -897,7 +903,7 @@ export async function createPhiAgentSession(
   } catch (error) {
     unbindSubagentModelAccess?.()
     unbindSubagentModelAccess = undefined
-    await result.session.dispose().catch(() => undefined)
+    await createdSession?.dispose().catch(() => undefined)
     subagentShimLease?.release()
     subagentShimController?.dispose()
     throw error

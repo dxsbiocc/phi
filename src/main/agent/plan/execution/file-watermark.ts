@@ -29,6 +29,7 @@ export interface DeliverableDigestVerification {
   readonly path: string
   readonly exists: boolean
   readonly changedSinceBaseline: boolean
+  readonly mutatedDuringRead?: boolean
   readonly sha256?: string
   readonly digestMatchesExpected?: boolean
   readonly bytesRead: number
@@ -36,14 +37,15 @@ export interface DeliverableDigestVerification {
 }
 
 export function sampleFileWatermark(filePath: string): FileWatermarkSample {
+  const canonicalPath = resolve(filePath)
   try {
-    const lst = lstatSync(filePath)
+    const lst = lstatSync(canonicalPath)
     const isSymlink = lst.isSymbolicLink()
-    const linkTarget = isSymlink ? readlinkSync(filePath) : undefined
-    const st = statSync(filePath)
-    if (!st.isFile()) return { path: filePath, exists: false }
+    const linkTarget = isSymlink ? readlinkSync(canonicalPath) : undefined
+    const st = statSync(canonicalPath)
+    if (!st.isFile()) return { path: canonicalPath, exists: false }
     return {
-      path: filePath,
+      path: canonicalPath,
       exists: true,
       dev: st.dev,
       ino: st.ino,
@@ -54,7 +56,7 @@ export function sampleFileWatermark(filePath: string): FileWatermarkSample {
       ...(linkTarget !== undefined ? { linkTarget } : {})
     }
   } catch {
-    return { path: filePath, exists: false }
+    return { path: canonicalPath, exists: false }
   }
 }
 
@@ -159,7 +161,8 @@ export async function verifyDeliverableDigest(options: {
     path: options.path,
     exists: afterRead.exists,
     changedSinceBaseline: changedSinceBaseline || mutatedDuringRead,
-    sha256,
+    mutatedDuringRead,
+    ...(!mutatedDuringRead ? { sha256 } : {}),
     ...(expectedNormalized !== undefined
       ? { digestMatchesExpected: !mutatedDuringRead && sha256 === expectedNormalized }
       : {}),

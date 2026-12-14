@@ -131,6 +131,12 @@ export function normalizeWrapperJobStatusForReconcile(
       if (out.exists === false) continue
       if (typeof out.path !== 'string' || !out.path.trim()) continue
       const trimmedPath = out.path.trim()
+      const digest =
+        typeof out.contentDigest === 'string' && out.contentDigest.trim()
+          ? out.contentDigest.trim()
+          : typeof out.sha256 === 'string' && out.sha256.trim()
+            ? out.sha256.trim()
+            : ''
       producedArtifacts.push({
         artifactId:
           typeof out.id === 'string' && out.id.trim()
@@ -144,9 +150,9 @@ export function normalizeWrapperJobStatusForReconcile(
               'remote'
             : 'local',
         path: trimmedPath,
-        contentDigest: '',
-        role: out.primary === true ? 'primary' : 'derived',
-        verified: true
+        contentDigest: digest,
+        role: 'primary',
+        ...(digest.length > 0 && digest !== 'unverified' ? { verified: true } : {})
       })
     }
   }
@@ -168,6 +174,7 @@ export function normalizeWrapperJobStatusForReconcile(
 export class PlanRunExecutionEvidenceBridge {
   private readonly hydratedRuns = new Set<string>()
   private readonly recoveryBudgets = new Map<string, SubtaskRecoveryBudget>()
+  private readonly recoveryBudgetOwners = new Map<string, string>()
   private readonly authorizedConstraintChanges = new Map<string, AuthorizedConstraintChange[]>()
   private recoveryEventSeq = 0
 
@@ -198,11 +205,16 @@ export class PlanRunExecutionEvidenceBridge {
     if (!tracker) {
       tracker = new SubtaskRecoveryBudget()
       const resolvedSessionId = sessionId ?? this.deps.getActiveRun(runId)?.sessionId
-      if (resolvedSessionId && this.deps.store.readRecoveryBudgets) {
-        const persisted = this.deps.store.readRecoveryBudgets(resolvedSessionId, runId)
-        if (persisted) tracker.restore(persisted)
+      if (resolvedSessionId) {
+        if (this.deps.store.readRecoveryBudgets) {
+          const persisted = this.deps.store.readRecoveryBudgets(resolvedSessionId, runId)
+          if (persisted) tracker.restore(persisted)
+        }
+        this.recoveryBudgets.set(runId, tracker)
+        this.recoveryBudgetOwners.set(runId, resolvedSessionId)
       }
-      this.recoveryBudgets.set(runId, tracker)
+      // Do not cache an unhydrated tracker when sessionId is unknown so a later call
+      // with sessionId still loads the persisted disk budget.
     }
     return tracker
   }
@@ -214,8 +226,15 @@ export class PlanRunExecutionEvidenceBridge {
       const runId = key.slice(prefix.length)
       this.hydratedRuns.delete(key)
       this.recoveryBudgets.delete(runId)
+      this.recoveryBudgetOwners.delete(runId)
       this.authorizedConstraintChanges.delete(key)
       this.deps.evidenceStore.evictPlanRun(runId)
+    }
+    for (const [runId, owner] of [...this.recoveryBudgetOwners.entries()]) {
+      if (owner === sessionId) {
+        this.recoveryBudgets.delete(runId)
+        this.recoveryBudgetOwners.delete(runId)
+      }
     }
     for (const key of [...this.authorizedConstraintChanges.keys()]) {
       if (key.startsWith(prefix)) this.authorizedConstraintChanges.delete(key)
@@ -268,6 +287,7 @@ export class PlanRunExecutionEvidenceBridge {
    * User-initiated manual retries bypass the automatic recovery budget.
    */
   tryConsumeAgentRetryBudget(input: {
+    sessionId?: string
     runId: string
     stepId: string
     category: FailureCategory
@@ -278,7 +298,7 @@ export class PlanRunExecutionEvidenceBridge {
     confirmedReplayable?: boolean
     failureEventId?: string
   }): { allowed: boolean; reason?: string } {
-    const tracker = this.getRecoveryBudget(input.runId)
+    const tracker = this.getRecoveryBudget(input.runId, input.sessionId)
     this.recoveryEventSeq += 1
     const failureCategory = input.userDenied ? 'user_denied_or_cancelled' : input.category
     const decision = tracker.requestRecovery({
@@ -291,7 +311,7 @@ export class PlanRunExecutionEvidenceBridge {
       ...(input.confirmedReplayable ? { confirmedReplayable: true } : {})
     })
     if (decision.allowed) {
-      this.persistRecoveryBudget(input.runId)
+      this.persistRecoveryBudget(input.runId, input.sessionId)
     }
     return decision.allowed ? { allowed: true } : { allowed: false, reason: decision.reason }
   }
@@ -335,6 +355,7 @@ export class PlanRunExecutionEvidenceBridge {
     const signature = `${stepId}|${category}|${normalizedErr}|${nextGuidance}`
     const failureEventId = `${runId}:${stepId}:attempt-${stepState.attempts}:${stepState.finishedAt ?? 'none'}`
     const decision = this.tryConsumeAgentRetryBudget({
+      sessionId: state.sessionId,
       runId,
       stepId,
       category,
@@ -348,13 +369,13 @@ export class PlanRunExecutionEvidenceBridge {
     return {
       allowed: true,
       rollback: () => {
-        this.getRecoveryBudget(runId).rollbackRecovery({
+        this.getRecoveryBudget(runId, state.sessionId).rollbackRecovery({
           subtaskId: `${runId}:${stepId}`,
           failureCategory: category,
           conditionFingerprint: signature,
           failureEventId
         })
-        this.persistRecoveryBudget(runId)
+        this.persistRecoveryBudget(runId, state.sessionId)
       }
     }
   }
@@ -403,11 +424,14 @@ export class PlanRunExecutionEvidenceBridge {
         : input.state === 'cancelled'
           ? 'cancelled'
           : 'failed'
-    const normalizedArtifacts = input.producedArtifacts?.map((art) =>
-      !art.producedByExecutionId || art.producedByExecutionId === input.wrapperRunId
-        ? { ...art, producedByExecutionId: existing.executionId }
-        : art
-    )
+    const normalizedArtifacts =
+      status === 'succeeded'
+        ? input.producedArtifacts?.map((art) =>
+            !art.producedByExecutionId || art.producedByExecutionId === input.wrapperRunId
+              ? { ...art, producedByExecutionId: existing.executionId }
+              : art
+          )
+        : undefined
     const receipt: ToolExecutionReceipt = {
       eventId: `wrapper-terminal:${existing.executionId}:${input.wrapperRunId}:${status}`,
       executionId: existing.executionId,

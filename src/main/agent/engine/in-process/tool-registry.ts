@@ -57,6 +57,8 @@ import { buildSessionAgentDelegationTools, supportsDelegationTool } from './sess
 import {
   buildInspectDatasetTool,
   PersistentProcessEnvGuard,
+  classifyBindingEcosystem,
+  resolveBindingPrefix,
   type ExecutionEvidenceRecord,
   type PhiExtensionEnvironmentBinding,
   type RuntimeEnvironmentIdentity,
@@ -81,6 +83,7 @@ export async function createSessionToolRegistry(deps: {
   settings: Settings
   resourceSnapshot: SessionResourceSnapshot
   environmentBinding?: PhiExtensionEnvironmentBinding
+  getEnvironmentBinding?: () => PhiExtensionEnvironmentBinding | undefined
   extensionFactories: ExtensionFactory[]
   ctx: RuntimeContext
   parentRef: { current?: CreateAgentSessionResult }
@@ -343,7 +346,9 @@ export async function createSessionToolRegistry(deps: {
                     : undefined
               }
             : {}),
-          ...(environmentBinding ? { parentEnvironmentBinding: environmentBinding } : {}),
+          ...((deps.getEnvironmentBinding?.() ?? environmentBinding)
+            ? { parentEnvironmentBinding: deps.getEnvironmentBinding?.() ?? environmentBinding }
+            : {}),
           ...(skillTools ? { skillTools } : {}),
           getSkillTools: () => skillTools,
           parentAllowedSkills: () => [...liveSkills.allowedSkills],
@@ -474,25 +479,18 @@ export async function createSessionToolRegistry(deps: {
         ...(lockDigest ? { lockSha256: lockDigest } : {})
       }
     }
-    if (environmentBinding?.ref) {
-      const boundIsR =
-        environmentBinding.ref.toLowerCase().startsWith('phi:r') ||
-        Boolean(environmentBinding.variables.R_HOME) ||
-        Boolean(environmentBinding.variables.R_LIBS_USER)
-      const boundEco: RuntimeEnvironmentIdentity['ecosystem'] = boundIsR ? 'r' : 'python'
-      if (!ecosystemRaw || boundEco === ecosystem) {
-        const prefix = boundIsR
-          ? (environmentBinding.variables.R_HOME ?? environmentBinding.ref)
-          : (environmentBinding.variables.VIRTUAL_ENV ??
-            environmentBinding.variables.CONDA_PREFIX ??
-            environmentBinding.ref)
+    const activeBinding = deps.getEnvironmentBinding?.() ?? environmentBinding
+    if (activeBinding?.ref) {
+      const boundEco = classifyBindingEcosystem(activeBinding.ref, activeBinding.variables)
+      if (boundEco === ecosystem) {
+        const prefix = resolveBindingPrefix(boundEco, activeBinding.variables) ?? activeBinding.ref
         return {
           ecosystem: boundEco,
           host: hostLabel,
           source: 'managed',
           entryPath: prefix,
           prefix,
-          envName: environmentBinding.ref
+          envName: activeBinding.ref
         }
       }
     }
@@ -608,13 +606,14 @@ export async function createSessionToolRegistry(deps: {
       environmentBinding
         ? {
             runtimeSessionId: sessionId,
-            binding: environmentBinding,
+            binding: { ...environmentBinding, variables: { ...environmentBinding.variables } },
             agent: 'Main',
             ...(deps.onEnvironmentReady ? { onEnvironmentReady: deps.onEnvironmentReady } : {})
           }
         : {
             runtimeSessionId: sessionId,
             requireEnvironment: true,
+            agent: 'Main',
             ...(deps.onEnvironmentReady ? { onEnvironmentReady: deps.onEnvironmentReady } : {})
           }
     ),

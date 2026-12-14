@@ -392,18 +392,18 @@ export function toCatalogEntriesFromSnapshot(
       tool.server && tool.tool
         ? { server: tool.server, tool: tool.tool }
         : parseMcpToolName(tool.name)
-    if (parsed.server) connectedMcpServers.add(parsed.server)
-    let resolvedLocality = tool.executionLocality as ExecutionLocality | undefined
-    if (!resolvedLocality) {
-      const serverNorm = parsed.server ? normMcpAlias(parsed.server) : undefined
-      const toolNorm = normMcpAlias(tool.name)
-      const pkg = mcpCatalogPackages.find(
-        (p) =>
-          (serverNorm !== undefined && normMcpAlias(p.id) === serverNorm) ||
-          normMcpAlias(p.id) === toolNorm
-      )
-      resolvedLocality = (pkg?.executionLocality as ExecutionLocality) ?? 'desktop_host_bound'
-    }
+    if (parsed.server) connectedMcpServers.add(normMcpAlias(parsed.server))
+    const serverNorm = parsed.server ? normMcpAlias(parsed.server) : undefined
+    const toolNorm = normMcpAlias(tool.name)
+    const pkg = mcpCatalogPackages.find(
+      (p) =>
+        (serverNorm !== undefined && normMcpAlias(p.id) === serverNorm) ||
+        normMcpAlias(p.id) === toolNorm
+    )
+    const resolvedLocality =
+      (pkg?.executionLocality as ExecutionLocality | undefined) ??
+      (tool.executionLocality as ExecutionLocality | undefined) ??
+      'desktop_host_bound'
     entries.push({
       ref: {
         kind: 'mcp',
@@ -427,7 +427,7 @@ export function toCatalogEntriesFromSnapshot(
     if (pkg.type !== 'wrapper' && pkg.type !== 'skill' && pkg.type !== 'mcp') continue
     if (pkg.type === 'wrapper' && installedWrapperIds.has(pkg.id)) continue
     if (pkg.type === 'skill' && installedSkillIds.has(pkg.id)) continue
-    if (pkg.type === 'mcp' && connectedMcpServers.has(pkg.id)) continue
+    if (pkg.type === 'mcp' && connectedMcpServers.has(normMcpAlias(pkg.id))) continue
     entries.push({
       ref: {
         kind: pkg.type,

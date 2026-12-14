@@ -104,8 +104,14 @@ function stripPathAndQuotedLiterals(text: string): string {
 function isChineseInventoryQuestion(raw: string): boolean {
   const value = raw.trim().replace(/[?？.。]+$/u, '')
   const normalized = stripPathAndQuotedLiterals(value).replace(/\s+/gu, ' ').trim()
-  // Reject explicit claim/conclusion verification or p-value thresholds
-  if (CLAIM_VERIFICATION_RE.test(normalized) || PVALUE_THRESHOLD_RE.test(normalized)) return false
+  // Reject explicit claim/conclusion verification or p-value / quantitative thresholds
+  if (
+    CLAIM_VERIFICATION_RE.test(normalized) ||
+    PVALUE_THRESHOLD_RE.test(normalized) ||
+    RUNTIME_QUANTITATIVE_COMPARATOR_RE.test(normalized)
+  ) {
+    return false
+  }
   // Allow optional file/path target before 的: e.g. "列出 counts.tsv 的表头", "列出 组间比较.tsv 的显著性列名"
   const zhListAction =
     /^(?:列出|查看|读取|检查|获取|显示)\s*(?:(?:现有|已有|所有|全部)\s*)?(?:(__FILE__|[^\s，,;；]+)\s*的\s*)?(?:(?:现有|已有|所有|全部|显著性|差异|统计|样本)?(?:文件|文件夹|目录|表头|列名|字段名|字段|样本编号|样本名称|维度|形状|行数|列数|行列数)(?:列表|清单)?)$/u
@@ -127,11 +133,17 @@ function isChineseInventoryQuestion(raw: string): boolean {
   return zhCountQuery.test(normalized)
 }
 
-const NEGATED_PROHIBITION_SENTENCE_RE =
-  /(?:^|[.。;；!?！？]\s*)(?:(?:do\s+not|don't|never|please\s+do\s+not)\s+[^.。;；!?！？]+|(?:不要|请勿|切勿|不得|不要运行|不执行|不进行)[^.。;；!?！？]+)/giu
+const TRAILING_PROHIBITION_SENTENCE_RE =
+  /[.。;；!?！？]\s*(?:(?:do\s+not|don't|never|please\s+do\s+not)\s+(?:run|perform|compute|calculate|execute|conduct|do|create|write|modify|save|make|add)\b[^.。;；!?！？\n,，]*|(?:不要|请勿|切勿|不得)(?:运行|执行|进行|做|计算|生成|创建|写入|修改)[^.。;；!?！？\n,，]*)[.。;；!?！？]*$/iu
+
+const PROHIBITION_DOUBLE_NEGATION_OR_ADVERSATIVE_RE =
+  /\b(?:skip|omit|ignore|instead|but|rather|however)\b|(?:跳过|忽略|改为|而是|但是|不过)/iu
 
 function stripTrailingProhibitionSentences(text: string): string {
-  const stripped = text.replace(NEGATED_PROHIBITION_SENTENCE_RE, ' ').replace(/\s+/gu, ' ').trim()
+  const match = TRAILING_PROHIBITION_SENTENCE_RE.exec(text)
+  if (!match) return text
+  if (PROHIBITION_DOUBLE_NEGATION_OR_ADVERSATIVE_RE.test(match[0])) return text
+  const stripped = text.slice(0, match.index).trim()
   return stripped || text
 }
 
@@ -139,10 +151,22 @@ function stripTrailingProhibitionSentences(text: string): string {
  * A user-confirmed scientific question that is not plainly inventory is treated
  * conservatively. Strong structured evidence signals always override this exception.
  */
-function isRoutineInventoryQuestion(question: string): boolean {
-  const value = stripTrailingProhibitionSentences(question.trim()).replace(/[?？.。]+$/u, '')
+function isRoutineInventoryQuestion(
+  question: string,
+  options?: { readonly stripProhibitions?: boolean }
+): boolean {
+  const trimmed = question.trim()
+  const value = (
+    options?.stripProhibitions === false ? trimmed : stripTrailingProhibitionSentences(trimmed)
+  ).replace(/[?？.。]+$/u, '')
   const sanitized = stripPathAndQuotedLiterals(value).replace(/\s+/gu, ' ').trim()
-  if (CLAIM_VERIFICATION_RE.test(sanitized) || PVALUE_THRESHOLD_RE.test(sanitized)) return false
+  if (
+    CLAIM_VERIFICATION_RE.test(sanitized) ||
+    PVALUE_THRESHOLD_RE.test(sanitized) ||
+    RUNTIME_QUANTITATIVE_COMPARATOR_RE.test(sanitized)
+  ) {
+    return false
+  }
   for (const pattern of ROUTINE_INVENTORY_PATTERNS) {
     const match = pattern.exec(sanitized)
     if (match) {
@@ -200,7 +224,7 @@ function classifySingleRuntimeClaimText(
   text: string
 ): 'statistical_inference' | 'claim_verification' | undefined {
   const trimmed = text.trim()
-  if (!trimmed || isRoutineInventoryQuestion(trimmed)) return undefined
+  if (!trimmed || isRoutineInventoryQuestion(trimmed, { stripProhibitions: false })) return undefined
   // Strip fenced code blocks and file paths/column-name lists, while keeping inline
   // backticked metrics (`p < 0.001`) and quoted prose claims intact (§4.5).
   const sanitized = stripPathAndQuotedLiterals(

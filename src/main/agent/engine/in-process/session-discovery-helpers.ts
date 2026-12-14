@@ -76,7 +76,7 @@ export function buildMainDiscoveryContext(options: {
   readonly activeIntents?: readonly import('../../../../shared/planRunTypes').PlanMethodIntent[]
 }): DiscoveryContext {
   const executionHost: 'local' | 'ssh' =
-    options.record.executionHost === 'ssh' || options.record.remoteProject !== undefined
+    options.record.executionHost === 'ssh' || options.record.remoteProject != null
       ? 'ssh'
       : 'local'
   const mode: DiscoveryContext['mode'] = options.isPlanReview
@@ -94,7 +94,11 @@ export function buildMainDiscoveryContext(options: {
     }
     const cap = intent.target
     const capId =
-      cap.kind === 'mcp' ? `${cap.server ?? ''}/${cap.tool ?? ''}` : (cap.id ?? '')
+      cap.kind === 'mcp'
+        ? cap.server && cap.tool
+          ? `${cap.server}/${cap.tool}`
+          : (cap.server ?? cap.tool ?? cap.id ?? '')
+        : (cap.id ?? '')
     if (!capId) continue
     if (intent.mode === 'forbidden') forbiddenIds.push(capId)
     else if (intent.mode === 'preferred') preferredIds.push(capId)
@@ -138,7 +142,7 @@ export function filterDesktopMcpToolsForHost<T extends { readonly name: string }
   record: Record<string, unknown>,
   snapshot?: SessionResourceSnapshot
 ): void {
-  if (record.executionHost !== 'ssh' && record.remoteProject === undefined) return
+  if (record.executionHost !== 'ssh' && record.remoteProject == null) return
   const catalogPackages = snapshot?.capabilityCatalog?.catalogPackages ?? []
   const normalizeAlias = (value: string): string =>
     value.trim().toLowerCase().replaceAll('_', '-')

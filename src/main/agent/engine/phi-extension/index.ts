@@ -270,9 +270,12 @@ export {
   type ResolveManagedEcosystemsOptions
 } from './lib/managed-env-shims'
 export {
+  classifyBindingEcosystem,
   createEvalEnvGuardPool,
   createEvalEnvIdentityResolver,
   deriveManagedEnvExtensionFromBinding,
+  managedResolutionToEnvRef,
+  resolveBindingPrefix,
   resolveBoundPythonInterpreter,
   type EvalEnvIdentityResolverSource
 } from './lib/eval-env-guard'
