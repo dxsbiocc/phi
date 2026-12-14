@@ -8,8 +8,12 @@ import {
   CHECK_ENVIRONMENT_TOOL_NAME,
   ENTER_PLAN_MODE_TOOL_NAME,
   ManagedEnvShimController,
+  classifyBindingEcosystem,
   createCheckEnvironmentExtension,
+  createEvalEnvIdentityResolver,
   createMainSessionExtensions,
+  deriveManagedEnvExtensionFromBinding,
+  managedResolutionToEnvRef,
   createOsSandboxRuntime,
   createPendingSandboxOverrideStore,
   createPlanStepRetryExtension,
@@ -17,6 +21,9 @@ import {
   deriveSandboxOverrideFromApproval,
   installAtomicWriteToolWrapper,
   installProcessOwnershipToolWrapper,
+  ExecutionEvidenceStore,
+  PersistentProcessEnvGuard,
+  extractDirectMethodIntents,
   resolveEffectiveMainWorkMode,
   resolveMainPromptActiveTools,
   type PhiExtensionConfig
@@ -28,6 +35,7 @@ import { createModelAccessStreamFn } from './cursor-stream-reconnect'
 import {
   allowApprovalWaits,
   applyAutoCompactionOverrides,
+  applyEvalPythonInterpreterOverride,
   applyForeignHomeSkillsPolicy,
   createPhiSettings,
   disableBundledSdkPersonality,
@@ -86,6 +94,11 @@ import {
 import { serializeSessionState } from './tool-support'
 import { installAutoWorkModeBatchGuard } from './auto-work-mode-guard'
 import { createResearchReadExtension } from './research-read-extension'
+import {
+  buildMainDiscoveryContext,
+  collectKnownDirectCapabilities,
+  filterDesktopMcpToolsForHost
+} from './session-discovery-helpers'
 import { createLiveResourcePromptExtension, liveResourceBlock } from './live-resource-prompt'
 import { createCapabilityActivationController } from './capability-activation'
 import {
@@ -221,7 +234,7 @@ async function createSessionBody(input: {
   const desktopMcpBinding = isRecord(record.desktopMcp)
     ? stringValue(record.desktopMcp.bindingId)
     : ''
-  const environmentBinding = await bindSessionEnvironment(record.environment, {
+  let liveEnvironmentBinding = await bindSessionEnvironment(record.environment, {
     sessionId,
     cwd,
     request: requestHost
@@ -258,8 +271,18 @@ async function createSessionBody(input: {
   const parentRef: { current?: CreateAgentSessionResult } = {}
   const browserTextVault = new BrowserTextVault()
   const managedShimController = !noTools
-    ? new ManagedEnvShimController({ sessionId, cwd, agentDir })
+    ? new ManagedEnvShimController({ sessionId, cwd, agentDir, allowHostBypass: false })
     : undefined
+  if (managedShimController && liveEnvironmentBinding) {
+    const initialExt = deriveManagedEnvExtensionFromBinding(liveEnvironmentBinding)
+    if (initialExt) {
+      managedShimController.setLocalExtension(initialExt.ecosystem, {
+        envName: initialExt.envName,
+        prefix: initialExt.prefix,
+        source: initialExt.source
+      })
+    }
+  }
   const sessionResourceLoader: { current?: DefaultResourceLoader } = {}
   const agentPolicies = phiExtensionAgents(phiAgents)
   const extensionConfig: PhiExtensionConfig = {
@@ -365,7 +388,7 @@ async function createSessionBody(input: {
     },
     browserTextVault,
     agentRuns,
-    environmentBinding: () => environmentBinding
+    environmentBinding: () => liveEnvironmentBinding
   })
   const capabilityRegistrarRef: {
     current?: {
@@ -422,6 +445,12 @@ async function createSessionBody(input: {
       return connectMcpServersOnDemand(entry, serverNames, signal)
     }
   })
+  const directEvidenceStore = new ExecutionEvidenceStore()
+  const resolveScriptToolSkillRef: { current?: (toolName: string) => string | undefined } = {}
+  const directContextRef: {
+    sessionRunId: string
+    intents: readonly import('../../../../shared/planRunTypes').PlanMethodIntent[]
+  } = { sessionRunId: 'direct_0', intents: [] }
   const extensionFactories = noTools
     ? [createCursorStreamRecoveryExtension(() => parentRef.current?.session.agent)]
     : [
@@ -431,14 +460,56 @@ async function createSessionBody(input: {
           includeSkills: true,
           listMcpSummaries: () => capabilityController.listMcpSummaries(),
           listUnavailableMcpServers: () => capabilityController.listUnavailableMcpServers(),
-          getRevision: () => capabilityController.getRevision()
+          getRevision: () => capabilityController.getRevision(),
+          dynamicDiscovery: {
+            mode: record.dynamicDiscoveryMode === 'inject' ? 'inject' : 'shadow',
+            getContext: (prompt) =>
+              buildMainDiscoveryContext({
+                record,
+                cwd,
+                prompt,
+                workMode,
+                isPlanReview: parentRef.current?.session.getPlanModeState()?.enabled === true,
+                hasActivePlanExecution: Boolean(sessions.get(sessionId)?.planStepsProposal),
+                snapshot: resourceSnapshot,
+                permissionVersion: capabilityController.getRevision(),
+                environmentBinding: liveEnvironmentBinding,
+                customToolNames: customToolsRef.current.map((tool) => tool.name),
+                sessionToolNames:
+                  parentRef.current?.session.getEnabledToolNames?.() ??
+                  parentRef.current?.session.getActiveToolNames?.() ??
+                  [],
+                activeIntents: directContextRef.intents
+              })
+          }
         }),
         ...createMainSessionExtensions(extensionConfig, extensionHost, {
           executionHarness: {
             writeLeases: agentRuns.writeLeases,
             isPlanModeActive: () => parentRef.current?.session.getPlanModeState()?.enabled === true,
             hasPendingAsyncWork: () => parentRef.current?.session.hasPendingAsyncWork() === true,
-            getTodoPhases: () => parentRef.current?.session.getTodoPhases()
+            getTodoPhases: () => parentRef.current?.session.getTodoPhases(),
+            evidenceStore: directEvidenceStore,
+            extractDirectIntents: (prompt, sessionRunId) =>
+              extractDirectMethodIntents({
+                prompt,
+                sessionRunId,
+                knownCapabilities: collectKnownDirectCapabilities({
+                  snapshot: resourceSnapshot,
+                  mcpSummaries: capabilityController.listMcpSummaries(),
+                  skillNames: sessionResourceLoader.current
+                    ?.getSkills()
+                    .skills.map((skill) => skill.name)
+                })
+              }),
+            onDirectContextChanged: (ctx) => {
+              directContextRef.sessionRunId = ctx.sessionRunId
+              directContextRef.intents = ctx.intents
+            },
+            onVerificationSummary: (summary) => {
+              sessionManager.appendCustomEntry('phi_direct_method_verification', summary)
+            },
+            resolveScriptToolSkill: (toolName) => resolveScriptToolSkillRef.current?.(toolName)
           },
           todoCompat: {
             getTodoPhases: () => parentRef.current?.session.getTodoPhases(),
@@ -464,7 +535,8 @@ async function createSessionBody(input: {
     settingsCwd,
     settings,
     resourceSnapshot,
-    environmentBinding,
+    environmentBinding: liveEnvironmentBinding,
+    getEnvironmentBinding: () => liveEnvironmentBinding,
     extensionFactories,
     ctx,
     parentRef,
@@ -474,6 +546,92 @@ async function createSessionBody(input: {
     agentRuns,
     phiAgents,
     capabilityController,
+    directRunContext: () => ({
+      sessionRunId: directContextRef.sessionRunId,
+      intents: directContextRef.intents,
+      onReceipt: (receipt) => {
+        directEvidenceStore.ingestReceipt(receipt)
+      },
+      findExecutionByWrapperRunId: (wrapperRunId) =>
+        directEvidenceStore.listExecutions().find((rec) => rec.wrapperRunId === wrapperRunId)
+    }),
+    ...(dependencies.kernelServices?.plans?.getStepForbiddenIntents
+      ? {
+          getStepForbiddenIntents: (planRunId, stepId) =>
+            dependencies.kernelServices!.plans!.getStepForbiddenIntents!(
+              sessionId,
+              planRunId,
+              stepId
+            )
+        }
+      : {}),
+    ...(dependencies.kernelServices?.plans?.recordToolReceipt
+      ? {
+          onPlanStepToolReceipt: (receipt) => {
+            dependencies.kernelServices?.plans?.recordToolReceipt?.(sessionId, receipt)
+          }
+        }
+      : {}),
+    ...(dependencies.kernelServices?.plans?.findExecutionByWrapperRunId
+      ? {
+          findExecutionByWrapperRunId: (planRunId, wrapperRunId) =>
+            dependencies.kernelServices?.plans?.findExecutionByWrapperRunId?.(
+              sessionId,
+              planRunId,
+              wrapperRunId
+            )
+        }
+      : {}),
+    resolveDefaultEnvIdentity: (ecosystem) => {
+      const hostLabel = record.executionHost === 'ssh' ? 'ssh' : 'local'
+      const synced = managedShimController?.sync()
+      const eco = synced?.resolutions.find((item) => item.ecosystem === ecosystem)
+      if (!eco) return undefined
+      const entryPath =
+        ecosystem === 'r'
+          ? (eco.executables.Rscript ?? eco.executables.R ?? eco.prefix ?? eco.envName)
+          : (eco.executables.python3 ?? eco.executables.python ?? eco.prefix ?? eco.envName)
+      const prefix = eco.prefix ?? entryPath
+      if (!entryPath || !prefix) return undefined
+      return {
+        ecosystem,
+        host: hostLabel,
+        source: eco.source,
+        entryPath,
+        prefix,
+        ...(eco.envId ? { envId: eco.envId } : {}),
+        ...(eco.envName ? { envName: eco.envName } : {}),
+        ...(eco.lockSha256 ? { lockSha256: eco.lockSha256 } : {})
+      }
+    },
+    resolveEcosystemEnvironment: (ecosystem) => {
+      const synced = managedShimController?.sync()
+      const eco = synced?.resolutions.find((item) => item.ecosystem === ecosystem)
+      return (
+        managedResolutionToEnvRef(eco, ecosystem) ??
+        (ecosystem === 'r' ? 'phi:r@1' : 'phi:python@1')
+      )
+    },
+    onEnvironmentReady: (next) => {
+      if (
+        !liveEnvironmentBinding ||
+        classifyBindingEcosystem(liveEnvironmentBinding.ref, liveEnvironmentBinding.variables) ===
+          classifyBindingEcosystem(next.ref, next.variables)
+      ) {
+        liveEnvironmentBinding = next
+      }
+      const ext = managedShimController ? deriveManagedEnvExtensionFromBinding(next) : undefined
+      if (ext && managedShimController) {
+        managedShimController.setLocalExtension(ext.ecosystem, {
+          envName: ext.envName,
+          prefix: ext.prefix,
+          source: ext.source
+        })
+      }
+      applyEvalPythonInterpreterOverride(settings, next, () =>
+        managedShimController ? managedShimController.sync() : { resolutions: [] }
+      )
+    },
     onAgentsChanged: () => {
       agentPolicies.splice(0, agentPolicies.length, ...phiExtensionAgents(phiAgents))
       syncReadOnlyToolNames(readOnlyToolNames, registeredCustomTools, resourceSnapshot.phiAgents)
@@ -481,6 +639,7 @@ async function createSessionBody(input: {
     }
   })
   sessionResourceLoader.current = registry.resources
+  resolveScriptToolSkillRef.current = registry.resolveScriptToolSkill
   const {
     resources,
     customTools,
@@ -543,6 +702,7 @@ async function createSessionBody(input: {
           ...(mcpTools ?? []).map((tool) => tool.name)
         ]
       })
+      filterDesktopMcpToolsForHost(desktopMcp.tools, record, resourceSnapshot)
       capabilityController.setInitialDesktopMcp(desktopMcp)
       const initialDesktopTools = capabilityController.getInitialActiveDesktopTools()
       capabilityRegistrar.claimOwned(initialDesktopTools.map((tool) => tool.name))
@@ -564,6 +724,11 @@ async function createSessionBody(input: {
     recordSessionDeclaredToolClassifications(sessionId, [...extensionDeclaredTools, ...customTools])
     if (initialUnavailableMcpServers.length > 0) {
       capabilityController.setUnavailableMcpServers(initialUnavailableMcpServers)
+    }
+    if (!noTools) {
+      applyEvalPythonInterpreterOverride(settings, extensionHost.environmentBinding(), () =>
+        managedShimController ? managedShimController.sync() : { resolutions: [] }
+      )
     }
     const result = await createAgentSession({
       agentId: `phi-main-${sessionId}`,
@@ -635,6 +800,20 @@ async function createSessionBody(input: {
     parentRef.current = result
     applyCustomToolConcurrency(result.session, customTools)
     if (!noTools) {
+      const evalEnvGuards = new Map<string, PersistentProcessEnvGuard>()
+      const getEvalEnvGuard = (ecosystem: string): PersistentProcessEnvGuard => {
+        let guard = evalEnvGuards.get(ecosystem)
+        if (!guard) {
+          guard = new PersistentProcessEnvGuard()
+          evalEnvGuards.set(ecosystem, guard)
+        }
+        return guard
+      }
+      const resolveEvalEnvIdentity = createEvalEnvIdentityResolver({
+        hostLabel: record.executionHost === 'ssh' ? 'ssh' : 'local',
+        getEnvironmentBinding: () => extensionHost.environmentBinding(),
+        ...(managedShimController ? { syncManagedShims: () => managedShimController.sync() } : {})
+      })
       installProcessOwnershipToolWrapper(
         result.session,
         { sessionId },
@@ -643,9 +822,12 @@ async function createSessionBody(input: {
           ...(managedShimController
             ? { managedShimDir: () => managedShimController.sync().shimDir }
             : {}),
+          allowHostBypass: false,
           ...(osSandbox ? { osSandbox } : {}),
           isOsSandboxEnabled,
-          consumeSandboxOverride: (toolCallId) => pendingSandboxOverrides.consume(toolCallId)
+          consumeSandboxOverride: (toolCallId) => pendingSandboxOverrides.consume(toolCallId),
+          getEvalEnvGuard,
+          resolveEvalEnvIdentity
         }
       )
       installAtomicWriteToolWrapper(result.session, { cwd: settingsCwd, sessionId })
@@ -746,6 +928,11 @@ async function createSessionBody(input: {
       capabilityController,
       ...(resources ? { resourceLoader: resources } : {}),
       resourceSnapshot,
+      executionHost: record.executionHost === 'ssh' ? 'ssh' : 'local',
+      mcpEgressAuthorized: record.mcpEgressAuthorized === true,
+      ...(typeof record.remoteTargetHostId === 'string' && record.remoteTargetHostId.trim()
+        ? { remoteTargetHostId: record.remoteTargetHostId.trim() }
+        : {}),
       ...(leasedMcp
         ? { ownedMcpManager: leasedMcp.manager, ownedStdioTransports: leasedMcp.transports }
         : {})

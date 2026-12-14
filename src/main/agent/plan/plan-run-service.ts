@@ -17,6 +17,7 @@ import {
   type PlanExecutor,
   type PlanExecutorEvent
 } from './execution/plan-executor'
+import { assertTargetKernelSupportsPlanConstraints } from './execution/plan-executor-verification'
 import {
   evaluateWorkspacePlanStaleness,
   evaluateWorkspaceStepCompatibility,
@@ -45,16 +46,16 @@ import {
 } from './plan-run-timeline-snapshot'
 import { replanPrompt } from './replan-prompt'
 import { createPlanRunEvidenceRecorder } from './plan-run-evidence'
+import { PlanRunExecutionEvidenceBridge } from './plan-run-execution-evidence'
 import { compilePlanProvenanceReport, type PlanProvenanceReportBundle } from './provenance-report'
-import { compileScientificAuditPacket } from '../verification/scientific-audit-packet'
 import {
-  listPlanRuns,
-  listUnfinishedPlanRuns,
-  readPlanRun,
-  readPlanRunEvidenceFingerprints,
-  writePlanRun,
-  writePlanRunEvidenceFingerprints
-} from './persistence/plan-run-store'
+  ExecutionEvidenceStore,
+  type ExecutionEvidenceRecord,
+  type ToolExecutionReceipt
+} from '../engine/phi-extension/lib/execution-evidence'
+import { compileScientificAuditPacket } from '../verification/scientific-audit-packet'
+import { createDefaultPlanRunStore } from './persistence/plan-run-store'
+import type { AuthorizedConstraintChange } from '../engine/phi-extension/lib/method-constraints'
 
 export type {
   ApprovedPlanStartGuard,
@@ -85,14 +86,7 @@ function canReplanState(state: PlanRunState): boolean {
   )
 }
 
-const defaultStore: PlanRunServiceStore = {
-  write: writePlanRun,
-  read: readPlanRun,
-  list: listPlanRuns,
-  listUnfinished: listUnfinishedPlanRuns,
-  writeEvidenceFingerprints: writePlanRunEvidenceFingerprints,
-  readEvidenceFingerprints: readPlanRunEvidenceFingerprints
-}
+const defaultStore: PlanRunServiceStore = createDefaultPlanRunStore()
 
 const RUNTIME_UNAVAILABLE_MESSAGE =
   'The conversation runtime is not running; open the conversation to continue the plan.'
@@ -208,8 +202,58 @@ class PlanRunServiceImplementation<
     private readonly executor: PlanExecutor,
     private readonly deps: PlanRunServiceDependencies<StoredEvent>,
     private readonly store: PlanRunServiceStore,
-    private readonly primeTimelineState: (state: PlanRunState) => void
+    private readonly primeTimelineState: (state: PlanRunState) => void,
+    private readonly evidenceStore: ExecutionEvidenceStore,
+    private readonly evidenceBridge: PlanRunExecutionEvidenceBridge
   ) {}
+
+  recordToolReceipt(
+    receipt: ToolExecutionReceipt,
+    sessionId?: string
+  ): { applied: boolean; record: ExecutionEvidenceRecord } {
+    return this.evidenceBridge.recordToolReceipt(receipt, sessionId)
+  }
+
+  getEvidenceStore(): ExecutionEvidenceStore {
+    return this.evidenceStore
+  }
+
+  findExecutionByWrapperRunId(
+    sessionId: string,
+    planRunId: string,
+    wrapperRunId: string
+  ): ExecutionEvidenceRecord | undefined {
+    return this.evidenceBridge.findByWrapperRunId(sessionId, planRunId, wrapperRunId)
+  }
+
+  reconcileWrapperTerminal(
+    input: Parameters<PlanRunExecutionEvidenceBridge['reconcileWrapperTerminal']>[0]
+  ): ReturnType<PlanRunExecutionEvidenceBridge['reconcileWrapperTerminal']> {
+    return this.evidenceBridge.reconcileWrapperTerminal(input)
+  }
+
+  reconcilePendingWrappers(
+    sessionId: string,
+    planRunId: string,
+    queryStatus: Parameters<PlanRunExecutionEvidenceBridge['reconcilePendingWrappers']>[2]
+  ): Promise<number> {
+    return this.evidenceBridge.reconcilePendingWrappers(sessionId, planRunId, queryStatus)
+  }
+
+  recordAuthorizedConstraintChange(
+    sessionId: string,
+    planRunId: string,
+    change: AuthorizedConstraintChange
+  ): void {
+    this.evidenceBridge.recordAuthorizedConstraintChange(sessionId, planRunId, change)
+  }
+
+  readAuthorizedConstraintChanges(
+    sessionId: string,
+    planRunId: string
+  ): readonly AuthorizedConstraintChange[] {
+    return this.evidenceBridge.readAuthorizedConstraintChanges(sessionId, planRunId)
+  }
 
   private async requireActive(phiSessionId: string, runId: string): Promise<PlanRunState> {
     await this.recoverSession(phiSessionId)
@@ -372,9 +416,27 @@ class PlanRunServiceImplementation<
     guidance?: string,
     source?: 'user' | 'agent'
   ): Promise<PlanRunState> {
-    return this.mutateRun(phiSessionId, runId, () =>
-      this.executor.retryStep(runId, stepId, guidance, source)
-    )
+    return this.mutateRun(phiSessionId, runId, async () => {
+      let rollback: (() => void) | undefined
+      if (source === 'agent') {
+        const budget = this.evidenceBridge.evaluateStepAgentRetry(
+          this.executor.get(runId),
+          runId,
+          stepId,
+          guidance
+        )
+        if (!budget.allowed) {
+          throw new Error(budget.reason ?? 'Automatic recovery budget exhausted for this step.')
+        }
+        rollback = budget.rollback
+      }
+      try {
+        return await this.executor.retryStep(runId, stepId, guidance, source)
+      } catch (error) {
+        rollback?.()
+        throw error
+      }
+    })
   }
 
   skipStep(phiSessionId: string, runId: string, stepId: string): Promise<PlanRunState> {
@@ -547,6 +609,9 @@ class PlanRunServiceImplementation<
         spec: result.spec,
         at: new Date().toISOString()
       })
+      assertTargetKernelSupportsPlanConstraints(replacement.spec, phiSessionId, {
+        readTargetKernelCapabilities: this.deps.readTargetKernelCapabilities
+      })
       return { ok: true, spec: replacement.spec }
     } catch (error) {
       return { ok: false, errors: [error instanceof Error ? error.message : String(error)] }
@@ -566,7 +631,9 @@ class PlanRunServiceImplementation<
     if (
       impact.affectedRunningSteps.length === 0 &&
       impact.preservedRunningSteps.length === 0 &&
-      !impact.lockedStepIds?.length
+      !impact.lockedStepIds?.length &&
+      !impact.incompleteAuditStepIds?.length &&
+      impact.previousMethodIntents === undefined
     ) {
       return null
     }
@@ -771,11 +838,13 @@ class PlanRunServiceImplementation<
     const state = await this.get(phiSessionId, runId)
     if (!state) return null
     const projectRoot = this.deps.resolveProjectRoot?.(phiSessionId) ?? undefined
+    const runEvidence = this.evidenceBridge.readProvenanceEvidence(phiSessionId, state)
     return compilePlanProvenanceReport({
       state,
       ...(projectRoot ? { projectRoot } : {}),
       ...(options?.agentDir ? { agentDir: options.agentDir } : {}),
-      ...(options?.phiVersion ? { phiVersion: options.phiVersion } : {})
+      ...(options?.phiVersion ? { phiVersion: options.phiVersion } : {}),
+      executionEvidence: runEvidence
     })
   }
 
@@ -786,6 +855,7 @@ class PlanRunServiceImplementation<
   ): Promise<ScientificAuditPacket | null> {
     const state = await this.get(phiSessionId, runId)
     if (!state) return null
+    const runEvidence = this.evidenceBridge.readProvenanceEvidence(phiSessionId, state)
     const projectRoot = this.deps.resolveProjectRoot?.(phiSessionId) ?? undefined
     const fingerprints =
       this.store.readEvidenceFingerprints?.(phiSessionId, runId) ??
@@ -795,13 +865,19 @@ class PlanRunServiceImplementation<
       ...(projectRoot ? { projectRoot } : {}),
       ...(options?.agentDir ? { agentDir: options.agentDir } : {}),
       ...(options?.phiVersion ? { phiVersion: options.phiVersion } : {}),
-      ...(fingerprints ? { fingerprints } : {})
+      ...(fingerprints ? { fingerprints } : {}),
+      executionEvidence: runEvidence
     })
+  }
+
+  evictSession(sessionId: string): void {
+    this.evidenceBridge.evictSession(sessionId)
   }
 
   private async recover(phiSessionId: string): Promise<PlanRunState[]> {
     const recovered: PlanRunState[] = []
     for (const state of this.store.listUnfinished(phiSessionId)) {
+      this.evidenceBridge.hydrateRun(phiSessionId, state.id)
       const existing = this.executor.get(state.id)
       if (existing) recovered.push(existing)
       else {
@@ -841,14 +917,29 @@ export function createPlanRunService<StoredEvent extends Record<string, unknown>
     resolveRuntimeSessionId
   })
   const hasWorkspaceVerifier = Boolean(deps.resolveProjectRoot || deps.resolveRemoteWorkspace)
+  const evidenceStore = deps.evidenceStore ?? new ExecutionEvidenceStore()
+  const executorRef: { current?: PlanExecutor } = {}
+  const evidenceBridge = new PlanRunExecutionEvidenceBridge({
+    evidenceStore,
+    store,
+    getActiveRun: (runId) => executorRef.current?.get(runId),
+    logError: deps.logError
+  })
   const executor = createPlanExecutor({
     runner,
     store,
     events,
+    readStepExecutionEvidence: ({ runId, stepId }) =>
+      evidenceBridge.readStepEvidence(runId, stepId),
+    readAuthorizedConstraintChanges: ({ sessionId, runId }) =>
+      evidenceBridge.readAuthorizedConstraintChanges(sessionId, runId),
     clock: deps.clock ?? (() => new Date().toISOString()),
     ids: deps.ids ?? randomUUID,
     ...(deps.requiresDurableLaunch ? { requiresDurableLaunch: deps.requiresDurableLaunch } : {}),
     ...(deps.readStepLessons ? { readStepLessons: deps.readStepLessons } : {}),
+    ...(deps.readTargetKernelCapabilities
+      ? { readTargetKernelCapabilities: deps.readTargetKernelCapabilities }
+      : {}),
     verifyStep: ({ sessionId, runId, step, report }) => {
       const spec = executor.get(runId)?.spec
       const needsWorkspace =
@@ -891,5 +982,13 @@ export function createPlanRunService<StoredEvent extends Record<string, unknown>
         }),
     ...(deps.maxConcurrent === undefined ? {} : { maxConcurrent: deps.maxConcurrent })
   })
-  return new PlanRunServiceImplementation(executor, deps, store, events.prime)
+  executorRef.current = executor
+  return new PlanRunServiceImplementation(
+    executor,
+    deps,
+    store,
+    events.prime,
+    evidenceStore,
+    evidenceBridge
+  )
 }

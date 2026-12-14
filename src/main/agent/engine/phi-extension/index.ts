@@ -252,15 +252,117 @@ export {
 } from './lib/process-ownership-headers'
 export {
   ManagedEnvShimController,
+  activeShimDirRefCount,
   buildPosixShimScript,
   buildWindowsShimScript,
   formatManagedRuntimeEnvironmentsBlock,
   resolveManagedEcosystems,
+  type EcosystemConstraintScope,
+  type EcosystemLockConstraint,
+  type EcosystemResolutionConflict,
   type ManagedEcosystemId,
+  type ManagedEcosystemOverride,
   type ManagedEcosystemResolution,
+  type ManagedEcosystemSource,
+  type ManagedEnvShimLease,
   type ManagedEnvShimOptions,
-  type ManagedEnvShimSnapshot
+  type ManagedEnvShimSnapshot,
+  type ResolveManagedEcosystemsOptions
 } from './lib/managed-env-shims'
+export {
+  classifyBindingEcosystem,
+  createEvalEnvGuardPool,
+  createEvalEnvIdentityResolver,
+  deriveManagedEnvExtensionFromBinding,
+  managedResolutionToEnvRef,
+  resolveBindingPrefix,
+  resolveBoundPythonInterpreter,
+  type EvalEnvIdentityResolverSource
+} from './lib/eval-env-guard'
+export {
+  PersistentProcessEnvGuard,
+  areEnvironmentIdentitiesEquivalent,
+  compareEnvironmentIdentities,
+  type CellExecutionEnvironmentRecord,
+  type IdentityComparisonResult,
+  type PersistentProcessCheckResult,
+  type PersistentProcessSwitchBlock,
+  type RuntimeEnvironmentIdentity
+} from './lib/managed-env-identity'
+export {
+  buildDiscoveryContextKey,
+  canonicalCapabilityKey,
+  discoverTaskCapabilities,
+  expandQueryTokens,
+  isPureDiscussionPrompt,
+  resolveCapabilityAvailability,
+  sanitizeCapabilityMetadataText,
+  validatePreCallExecutionBinding,
+  type CandidateNextAction,
+  type CanonicalCapabilityRef,
+  type CapabilityAvailability,
+  type CapabilityKind,
+  type CapabilitySource,
+  type CatalogCapabilityEntry,
+  type DiscoveryContext,
+  type DiscoveryDeliveryRecord,
+  type DiscoveryRole,
+  type ExecutionLocality,
+  type PreCallBindingCheckInput,
+  type PreCallBindingCheckResult,
+  type TaskCapabilityCandidate
+} from './lib/capability-discovery'
+export {
+  ExecutionEvidenceStore,
+  SubtaskRecoveryBudget,
+  planExecutionReconciliation,
+  planPartialRedo,
+  verifyExecutionEvidence,
+  type ArtifactEvidenceRecord,
+  type EvidenceLevel,
+  type EvidenceVerificationInput,
+  type EvidenceVerificationResult,
+  type ExecutionEvidenceRecord,
+  type ExecutionInputRef,
+  type ExecutionStatus,
+  type FailureCategory,
+  type PartialRedoNode,
+  type ReconcileAction,
+  type RecoveryAttemptRequest,
+  type RecoveryDecision,
+  type ToolExecutionReceipt
+} from './lib/execution-evidence'
+export {
+  buildDirectVerificationSummary,
+  extractDirectMethodIntents,
+  type DirectIntentExtractionResult,
+  type DirectVerificationSummary,
+  type KnownDirectCapability
+} from './lib/direct-method-intents'
+
+export {
+  METHOD_CONSTRAINTS_PROTOCOL_CAPABILITY,
+  capabilityRefsMatch,
+  evaluateMethodFallbackEligibility,
+  negotiateMethodConstraintProtocol,
+  reviewPlanAgainstMethodIntents,
+  verifyMethodConstraintsForCompletion,
+  type AuthorizedConstraintChange,
+  type CompletionConstraintCheckInput,
+  type CompletionConstraintCheckResult,
+  type ConstraintConflictRecord,
+  type PlanConstraintReviewResult
+} from './lib/method-constraints'
+export {
+  buildApprovedPreInstallBatch,
+  computePreInstallFingerprint,
+  preInstallDedupeKey,
+  verifyPreInstallExecutionBatch,
+  type ApprovedPreInstallBatch,
+  type PreInstallExecutionPlan,
+  type PreInstallItem,
+  type PreInstallProgressState
+} from './lib/preinstall-approval'
 export {
   assessToolCallRisk,
   classifyPathTrustZone,

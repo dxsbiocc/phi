@@ -132,6 +132,8 @@ export type AgentRunFn = (request: AgentRunRequest) => Promise<AgentRunResult>
 export interface AgentLaunchInput {
   agent: string
   planStep?: true
+  planRunId?: string
+  stepId?: string
   displayName?: string
   task: string
   /** Opt-in to a bounded scientific report for this caller-owned question. */
@@ -773,6 +775,12 @@ export class AgentRunRegistry {
             ? baseTask
             : `${baseTask}\n\n${RESEARCH_HANDOFF_PROTOCOL}\nOriginal research question: ${JSON.stringify(question)}`,
         ...(input.origin === 'host' && input.planStep ? { planStep: true as const } : {}),
+        ...(input.origin === 'host' && input.planStep && input.planRunId
+          ? { planRunId: input.planRunId }
+          : {}),
+        ...(input.origin === 'host' && input.planStep && input.stepId
+          ? { stepId: input.stepId }
+          : {}),
         ...(question !== undefined ? { researchQuestion: question } : {}),
         ...(input.displayName ? { displayName: input.displayName } : {}),
         ...(input.images?.length ? { images: input.images } : {}),

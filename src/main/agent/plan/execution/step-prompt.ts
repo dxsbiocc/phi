@@ -204,6 +204,34 @@ function roleBoundary(step: PlanStep): string {
   return 'Use the role’s available tools only within the approved step and the normal project and operation approval policy. If a necessary tool or input is unavailable, report the exact blocker.'
 }
 
+function methodRoutingSection(state: PlanRunState, step: PlanStep): string[] {
+  const lines: string[] = []
+  if (step.route) {
+    const cap = step.route.capability
+    const target =
+      cap.kind === 'mcp' ? `mcp:${cap.server ?? ''}/${cap.tool ?? ''}` : `${cap.kind}:${cap.id}`
+    const sel = step.route.selection ?? 'preferred'
+    lines.push(`- Approved step route (${sel}): ${target}`)
+  }
+  if (step.guidanceSkills && step.guidanceSkills.length > 0) {
+    lines.push(`- Guidance skills (read/follow if helpful): ${step.guidanceSkills.join(', ')}`)
+  }
+  const applicableIntents = (state.spec.methodIntents ?? []).filter((intent) => {
+    const stepIds = intent.scope?.stepIds
+    return !stepIds || stepIds.length === 0 || stepIds.includes(step.id)
+  })
+  for (const intent of applicableIntents) {
+    const target =
+      intent.target.kind === 'methodology'
+        ? `methodology:${intent.target.name}`
+        : intent.target.kind === 'mcp'
+          ? `mcp:${intent.target.server ?? ''}/${intent.target.tool ?? ''}`
+          : `${intent.target.kind}:${intent.target.id}`
+    lines.push(`- Method constraint [${intent.mode}] (${intent.id}): ${target}`)
+  }
+  return lines.length > 0 ? ['## Approved method routing & constraints', ...lines] : []
+}
+
 function promptParts(
   state: PlanRunState,
   step: PlanStep,
@@ -221,6 +249,7 @@ function promptParts(
     planOverview(state),
     `## Current step: ${step.id}: ${step.title}`,
     roleBoundary(step),
+    ...methodRoutingSection(state, step),
     'Instructions:',
     step.instructions,
     'Acceptance criteria:',

@@ -24,7 +24,7 @@ import {
   type SkillRunResult,
   type SkillValidationResult
 } from './index'
-import type { ScriptToolDescriptor } from './skill-tool-types'
+import { scriptPathFromRun, type ScriptToolDescriptor } from './skill-tool-types'
 
 import { errorMessage } from '../../../shared/errorCodes'
 
@@ -197,12 +197,13 @@ export function createSkillHost({
   async function gateEnvironment(input: {
     skill: ValidatedSkill
     projectDir: string
+    scriptPath?: string
     sessionEnvironment?: string
     runtimeSessionId?: string
     pluginId?: string
     signal: AbortSignal
   }): Promise<EnvironmentGate> {
-    const choice = resolveSkillEnvironment(input.skill, input.sessionEnvironment)
+    const choice = resolveSkillEnvironment(input.skill, input.sessionEnvironment, input.scriptPath)
     const applied = applyOverrides(choice.ref, input.projectDir)
     const warnings = [...choice.warnings, ...applied.warnings]
     let descriptor: ReturnType<typeof describeEnvironment>
@@ -246,10 +247,32 @@ export function createSkillHost({
     }
   }
 
+  function normalizeCwdKey(cwd: string): string {
+    let canonical: string
+    try {
+      canonical = realpathSync(cwd)
+    } catch {
+      canonical = resolve(cwd)
+    }
+    return process.platform === 'win32' ? canonical.toLowerCase() : canonical
+  }
+
+  function rebuildRememberedGlobal(
+    rememberedByCwd: Map<string, Map<string, RememberedTool>>,
+    remembered: Map<string, RememberedTool>
+  ): void {
+    remembered.clear()
+    for (const cwdTools of rememberedByCwd.values()) {
+      for (const [name, entry] of cwdTools) {
+        remembered.set(name, entry)
+      }
+    }
+  }
+
   return {
     async scriptTools(params) {
       const cwd = requireString(requireRecord(params), 'cwd')
-      const cwdKey = resolve(cwd)
+      const cwdKey = normalizeCwdKey(cwd)
       const dirs = await listSkillDirs(cwd)
       const tools: ScriptToolDescriptor[] = []
       const problems: string[] = []
@@ -288,13 +311,15 @@ export function createSkillHost({
             continue
           }
           seenNames.add(tool.name)
+          const scriptPath = scriptPathFromRun(tool.run)
           tools.push({
             name: tool.name,
             description: tool.description,
             parameters: tool.args,
             attachTo: [...tool.attachTo],
             skill: skill.name,
-            approval: tool.approval
+            approval: tool.approval,
+            ...(scriptPath ? { script: scriptPath } : {})
           })
           const rememberedEntry: RememberedTool = {
             skill,
@@ -307,6 +332,7 @@ export function createSkillHost({
       }
 
       rememberedByCwd.set(cwdKey, cwdRemembered)
+      rebuildRememberedGlobal(rememberedByCwd, remembered)
       return { tools, problems }
     },
 
@@ -337,6 +363,7 @@ export function createSkillHost({
         const gate = await gateEnvironment({
           skill,
           projectDir: cwd,
+          scriptPath: script,
           ...(sessionEnvironment !== undefined ? { sessionEnvironment } : {}),
           ...(runtimeSessionId !== undefined ? { runtimeSessionId } : {}),
           ...(pluginId !== undefined ? { pluginId } : {}),
@@ -386,7 +413,8 @@ export function createSkillHost({
       const cwd = requireString(record, 'cwd')
       const toolName = requireString(record, 'tool')
       if (!Object.hasOwn(record, 'args')) throw new Error('args is required')
-      const entry = rememberedByCwd.get(resolve(cwd))?.get(toolName) ?? remembered.get(toolName)
+      const cwdMap = rememberedByCwd.get(normalizeCwdKey(cwd))
+      const entry = cwdMap?.get(toolName)
       if (!entry) throw new Error(`unknown script tool '${toolName}'`)
       const sessionEnvironment = optionalString(record, 'sessionEnvironment')
       const pluginId = entry.pluginId ?? optionalString(record, 'pluginId')
@@ -403,6 +431,8 @@ export function createSkillHost({
         const gate = await gateEnvironment({
           skill: entry.skill,
           projectDir: cwd,
+          scriptPath:
+            entry.tool.run.find((tok) => /\.(?:py|r|rmd)$/i.test(tok)) ?? entry.tool.run[0],
           ...(sessionEnvironment !== undefined ? { sessionEnvironment } : {}),
           ...(runtimeSessionId !== undefined ? { runtimeSessionId } : {}),
           ...(pluginId !== undefined ? { pluginId } : {}),
@@ -501,7 +531,7 @@ export function createSkillHost({
     listToolClassifications(cwd) {
       const classifications: Record<string, 'exec' | 'read' | 'write'> = { skill_run: 'exec' }
       if (cwd) {
-        const cwdTools = rememberedByCwd.get(resolve(cwd))
+        const cwdTools = rememberedByCwd.get(normalizeCwdKey(cwd))
         if (cwdTools) {
           for (const [toolName, entry] of cwdTools) {
             classifications[toolName] = scriptToolApproval(entry.tool, {})

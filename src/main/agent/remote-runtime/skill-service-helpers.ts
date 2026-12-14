@@ -5,7 +5,7 @@ import type { ScriptTool, ValidatedSkill } from '../content/skill'
 import type { SkillNotReady } from '../content/skill-host'
 import type { SkillRunResult } from '../content/skill-run'
 import type { ScriptToolResult } from '../content/script-tools'
-import type { ScriptToolDescriptor } from '../content/skill-tool-types'
+import { scriptPathFromRun, type ScriptToolDescriptor } from '../content/skill-tool-types'
 import type { CommandResult } from '../workspace-host/types'
 import { parseRemoteScriptOutput, REMOTE_PATH_GUIDANCE } from './script-arguments'
 import type { RemoteSkillBundle } from './skill-bundle'
@@ -44,9 +44,10 @@ export interface RemoteScriptToolRequest {
 export function validRunRequest(params: unknown): RemoteSkillRunRequest {
   const record = requireRecord(params)
   const args = record.args === undefined ? [] : stringArray(record.args, 'args')
-  const allowedSkills = record.allowedSkills
-    ? stringArray(record.allowedSkills, 'allowedSkills')
-    : undefined
+  const allowedSkills =
+    record.allowedSkills !== undefined
+      ? stringArray(record.allowedSkills, 'allowedSkills')
+      : undefined
   const runCwd = optionalText(record.runCwd)
   const sessionEnvironment = optionalText(record.sessionEnvironment)
   return {
@@ -242,13 +243,15 @@ export function notReady(ref: string): SkillNotReady {
 }
 
 export function descriptor(tool: ScriptTool, skill: string): ScriptToolDescriptor {
+  const scriptPath = scriptPathFromRun(tool.run)
   return {
     name: tool.name,
     description: tool.description,
     parameters: tool.args,
     attachTo: [...tool.attachTo],
     skill,
-    approval: tool.approval
+    approval: tool.approval,
+    ...(scriptPath ? { script: scriptPath } : {})
   }
 }
 

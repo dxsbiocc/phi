@@ -52,17 +52,45 @@ export interface ScientificAuditBoundaryDiagnosticEvent {
   readonly workspaceDriftDetected: boolean
 }
 
+export interface TaskDiscoveryDiagnosticEvent {
+  readonly kind: 'task_discovery'
+  readonly timestampMs: number
+  readonly contextKey: string
+  readonly catalogGeneration: string
+  readonly mode: 'shadow' | 'inject'
+  readonly retrievedCount: number
+  readonly deliveredCount: number
+  readonly truncatedCount: number
+  readonly deliveredIds: readonly string[]
+  readonly durationMs: number
+}
+
+export interface TaskDecisionDiagnosticEvent {
+  readonly kind: 'task_decision'
+  readonly timestampMs: number
+  readonly role: string
+  readonly selectedMethod: string
+  readonly candidateIds: readonly string[]
+  readonly skippedHighRankedReason?: string
+  readonly nextAcceptanceAssertion?: string
+  readonly verifiedByRuntime: boolean
+}
+
 export type CapabilityDiagnosticEvent =
   | PromptRenderDiagnosticEvent
   | CapabilityMutationDiagnosticEvent
   | CapabilitySearchDiagnosticEvent
   | ScientificAuditBoundaryDiagnosticEvent
+  | TaskDiscoveryDiagnosticEvent
+  | TaskDecisionDiagnosticEvent
 
 export type CapabilityDiagnosticInput =
   | Omit<PromptRenderDiagnosticEvent, 'timestampMs'>
   | Omit<CapabilityMutationDiagnosticEvent, 'timestampMs'>
   | Omit<CapabilitySearchDiagnosticEvent, 'timestampMs'>
   | Omit<ScientificAuditBoundaryDiagnosticEvent, 'timestampMs'>
+  | Omit<TaskDiscoveryDiagnosticEvent, 'timestampMs'>
+  | Omit<TaskDecisionDiagnosticEvent, 'timestampMs'>
 
 export interface CapabilityDiagnosticsSummary {
   readonly totalEvents: number
@@ -82,6 +110,10 @@ export interface CapabilityDiagnosticsSummary {
   readonly auditRuns: number
   readonly totalAuditWriteEditBlocked: number
   readonly auditWorkspaceDrifts: number
+  readonly taskDiscoveries: number
+  readonly avgDiscoveryMs: number
+  readonly maxDiscoveryMs: number
+  readonly taskDecisions: number
 }
 
 export interface CapabilityDiagnosticsCollectorOptions {
@@ -195,6 +227,11 @@ export function createCapabilityDiagnosticsCollector(
       let totalAuditWriteEditBlocked = 0
       let auditWorkspaceDrifts = 0
 
+      let taskDiscoveries = 0
+      let totalDiscoveryMs = 0
+      let maxDiscoveryMs = 0
+      let taskDecisions = 0
+
       forEachEvent((event) => {
         switch (event.kind) {
           case 'prompt_render':
@@ -220,6 +257,14 @@ export function createCapabilityDiagnosticsCollector(
             totalAuditWriteEditBlocked += event.writeEditBlockedCount
             if (event.workspaceDriftDetected) auditWorkspaceDrifts += 1
             break
+          case 'task_discovery':
+            taskDiscoveries += 1
+            totalDiscoveryMs += event.durationMs
+            if (event.durationMs > maxDiscoveryMs) maxDiscoveryMs = event.durationMs
+            break
+          case 'task_decision':
+            taskDecisions += 1
+            break
         }
       })
 
@@ -240,7 +285,11 @@ export function createCapabilityDiagnosticsCollector(
         bm25IndexedSearches,
         auditRuns,
         totalAuditWriteEditBlocked,
-        auditWorkspaceDrifts
+        auditWorkspaceDrifts,
+        taskDiscoveries,
+        avgDiscoveryMs: taskDiscoveries > 0 ? totalDiscoveryMs / taskDiscoveries : 0,
+        maxDiscoveryMs,
+        taskDecisions
       }
     }
   }

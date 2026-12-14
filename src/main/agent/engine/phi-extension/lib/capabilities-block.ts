@@ -21,6 +21,8 @@ export interface CapabilityMcpToolSummary {
   readonly server?: string
   /** Explicit MCP short tool name (when known from `mcpToolName` or `label`). */
   readonly tool?: string
+  /** Explicit execution locality (e.g. `desktop_host_bound` for stdio vs `desktop_remote_safe`). */
+  readonly executionLocality?: string
 }
 
 export interface CapabilityWrapperSummary {
@@ -187,7 +189,7 @@ function renderWrappersSection(
   const remaining = sorted.length - visible.length
   if (remaining > 0) {
     lines.push(
-      `(+${remaining} more installed wrappers; use \`capability_search(type="wrapper")\` to find them)`
+      `(+${remaining} more installed wrappers; use \`capability_search({"query":"<keywords>","type":"wrapper"})\` to find them)`
     )
   }
   return lines

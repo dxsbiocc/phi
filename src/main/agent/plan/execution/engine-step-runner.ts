@@ -9,6 +9,8 @@ interface EngineAgentRuns {
     sessionId: string
     agent?: string
     planStep: true
+    planRunId?: string
+    stepId?: string
     task: string
     researchQuestion?: string
     requestId?: string
@@ -90,6 +92,8 @@ class EngineStepRunner implements StepRunner {
       sessionId: runtimeSessionId,
       ...(input.agent ? { agent: input.agent } : {}),
       planStep: true,
+      ...(input.planRunId ? { planRunId: input.planRunId } : {}),
+      ...(input.stepId ? { stepId: input.stepId } : {}),
       ...(input.requestId ? { requestId: input.requestId } : {}),
       ...(input.researchQuestion ? { researchQuestion: input.researchQuestion } : {}),
       task: input.task

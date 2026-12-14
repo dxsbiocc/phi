@@ -78,7 +78,7 @@ export function PlanReviewCard({
           }}
         >
           {item.steps ? (
-            <PlanReviewSteps plan={item.steps} />
+            <PlanReviewSteps plan={item.steps} previousMethodIntents={item.previousMethodIntents} />
           ) : (
             <MarkdownContent text={item.content} cwd={cwd} />
           )}

@@ -5,6 +5,13 @@ import type { PlanExecutorClock, PlanExecutorIds } from './execution/plan-execut
 import type { RemotePlanWorkspaceTarget } from './execution/workspace-step-verifier'
 import type { PlanSpecValidationResult } from './model/plan-spec'
 import type { PlanProvenanceReportBundle } from './provenance-report'
+import type {
+  ExecutionEvidenceRecord,
+  ExecutionEvidenceStore,
+  SubtaskRecoveryBudgetSnapshot,
+  ToolExecutionReceipt
+} from '../engine/phi-extension/lib/execution-evidence'
+import type { AuthorizedConstraintChange } from '../engine/phi-extension/lib/method-constraints'
 import type { PlanStalenessReport, StepEvidenceFingerprint } from '../scientific-context/staleness'
 import type { ScientificAuditPacket } from '../../../shared/scientificAuditTypes'
 import type {
@@ -32,6 +39,27 @@ export interface PlanRunServiceStore {
     sessionId: string,
     runId: string
   ): Record<string, StepEvidenceFingerprint> | null
+  writeExecutionEvidence?(
+    sessionId: string,
+    runId: string,
+    records: readonly ExecutionEvidenceRecord[]
+  ): Awaitable<void>
+  readExecutionEvidence?(sessionId: string, runId: string): ExecutionEvidenceRecord[] | null
+  writeRecoveryBudgets?(
+    sessionId: string,
+    runId: string,
+    snapshot: SubtaskRecoveryBudgetSnapshot
+  ): Awaitable<void>
+  readRecoveryBudgets?(sessionId: string, runId: string): SubtaskRecoveryBudgetSnapshot | null
+  writeAuthorizedConstraintChanges?(
+    sessionId: string,
+    runId: string,
+    changes: readonly AuthorizedConstraintChange[]
+  ): Awaitable<void>
+  readAuthorizedConstraintChanges?(
+    sessionId: string,
+    runId: string
+  ): AuthorizedConstraintChange[] | null
 }
 
 export interface PlanRunServiceDependencies<StoredEvent extends Record<string, unknown>> {
@@ -41,6 +69,8 @@ export interface PlanRunServiceDependencies<StoredEvent extends Record<string, u
         sessionId: string
         agent?: string
         planStep: true
+        planRunId?: string
+        stepId?: string
         task: string
         requestId?: string
       }): Promise<{ runId: string }>
@@ -71,6 +101,9 @@ export interface PlanRunServiceDependencies<StoredEvent extends Record<string, u
   clock?: PlanExecutorClock | (() => string)
   ids?: PlanExecutorIds | (() => string)
   maxConcurrent?: number
+  evidenceStore?: ExecutionEvidenceStore
+  /** Optional target Kernel capability set for §3.5 V2 method-constraint protocol negotiation. */
+  readTargetKernelCapabilities?(phiSessionId: string): ReadonlySet<string> | undefined
 }
 
 export interface ApprovedPlanStartGuard {
@@ -161,6 +194,64 @@ export interface PlanRunService {
     runId: string,
     options?: { agentDir?: string; phiVersion?: string }
   ): Promise<ScientificAuditPacket | null>
+  /** Ingests a live tool execution receipt into the plan service's evidence store (§3.3). */
+  recordToolReceipt?(
+    receipt: ToolExecutionReceipt,
+    sessionId?: string
+  ): { applied: boolean; record: ExecutionEvidenceRecord }
+  /** Exposes the live ExecutionEvidenceStore backing plan step verification and provenance. */
+  getEvidenceStore?(): ExecutionEvidenceStore
+  /** Session-scoped lookup for cross-attempt async wrapper correlation. */
+  findExecutionByWrapperRunId?(
+    sessionId: string,
+    planRunId: string,
+    wrapperRunId: string
+  ): ExecutionEvidenceRecord | undefined
+  /** Reconcile a terminal async Wrapper job state directly into execution evidence (§3.2/§3.4). */
+  reconcileWrapperTerminal?(input: {
+    sessionId: string
+    planRunId: string
+    wrapperRunId: string
+    executionId?: string
+    state: 'completed' | 'succeeded' | 'failed' | 'cancelled' | 'lost'
+    producedArtifacts?: readonly import('../engine/phi-extension/lib/execution-evidence').ArtifactEvidenceRecord[]
+    error?: string
+    timestamp?: string
+  }): { reconciled: boolean; record?: ExecutionEvidenceRecord }
+  /** Reconcile all pending wrapper executions in a run against a live status reader on reconnect. */
+  reconcilePendingWrappers?(
+    sessionId: string,
+    planRunId: string,
+    queryStatus: (wrapperRunId: string) => Promise<
+      | {
+          state:
+            | 'running'
+            | 'queued'
+            | 'pending'
+            | 'completed'
+            | 'succeeded'
+            | 'failed'
+            | 'cancelled'
+            | 'lost'
+          producedArtifacts?: readonly import('../engine/phi-extension/lib/execution-evidence').ArtifactEvidenceRecord[]
+          error?: string
+        }
+      | undefined
+    >
+  ): Promise<number>
+  /** Record a user-authorized constraint change for a run and persist it (§3.5). */
+  recordAuthorizedConstraintChange?(
+    sessionId: string,
+    planRunId: string,
+    change: AuthorizedConstraintChange
+  ): void
+  /** Read persisted user-authorized constraint changes for a run (§3.5). */
+  readAuthorizedConstraintChanges?(
+    sessionId: string,
+    planRunId: string
+  ): readonly AuthorizedConstraintChange[]
+  /** Evict in-memory execution evidence and recovery budget state for a closed session. */
+  evictSession?(sessionId: string): void
 }
 
 export type { TimelineEvent }

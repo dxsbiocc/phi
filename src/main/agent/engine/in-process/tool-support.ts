@@ -1,5 +1,5 @@
 import type { CreateAgentSessionResult } from '@oh-my-pi/pi-coding-agent'
-import { buildInspectDatasetTool } from '../phi-extension'
+import { buildInspectDatasetTool, validatePreCallExecutionBinding } from '../phi-extension'
 import { PhiTool } from '../types'
 import {
   buildScopedPhiToolMap,
@@ -132,7 +132,47 @@ export function phiToolFunctions(
       },
       ...(options.agentRunId ? { agentRunId: options.agentRunId } : {})
     })
-    wrapperTools = [...buildWrapperCompositionTools(jobs, { agentDir, projectDir: cwd })]
+    wrapperTools = [
+      ...buildWrapperCompositionTools(
+        jobs,
+        { agentDir, projectDir: cwd },
+        {
+          verifyTargetEgress: async ({ wrapperId, target, params }) => {
+            if (!target || target === 'local') return { allowed: true }
+            const sessionEntry = sessions.get(originSessionId)
+            const isSshSession = sessionEntry?.executionHost === 'ssh'
+            const egressAuthorized = sessionEntry?.mcpEgressAuthorized === true
+            const authorizedHost =
+              isSshSession || egressAuthorized
+                ? (sessionEntry?.remoteTargetHostId ?? 'remote')
+                : 'local'
+            const requestedHost =
+              typeof params.targetHostId === 'string' && params.targetHostId.trim()
+                ? params.targetHostId.trim()
+                : (sessionEntry?.remoteTargetHostId ?? target)
+            const targetDrifted = requestedHost !== authorizedHost
+            const authorizedDataFlow = egressAuthorized ? 'approved_egress' : 'local_only'
+            const actualDataFlow =
+              isSshSession && !targetDrifted
+                ? authorizedDataFlow
+                : egressAuthorized && !targetDrifted
+                  ? 'approved_egress'
+                  : 'unapproved_egress'
+            const verdict = validatePreCallExecutionBinding({
+              capability: { kind: 'wrapper', id: wrapperId },
+              authorizedTargetHostId: authorizedHost,
+              actualTargetHostId: requestedHost,
+              authorizedDataFlow,
+              actualDataFlow,
+              params
+            })
+            return verdict.ok
+              ? { allowed: true }
+              : { allowed: false, reason: verdict.errors.join('; ') }
+          }
+        }
+      )
+    ]
   }
   const inspectionTools = supportsScopedInspectionTools(agentName)
     ? [buildInspectDatasetTool({ cwd, loadMode: 'essential' })]

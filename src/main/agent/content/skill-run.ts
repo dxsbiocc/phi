@@ -64,7 +64,7 @@ export async function runSkillScript(input: RunSkillScriptInput): Promise<SkillR
   const scriptPath = resolveSkillScript(input.skill.dir, input.script)
   const interpreter = interpreterFor(input.script)
   const cwd = resolveProjectCwd(input.projectDir, input.cwd)
-  const choice = resolveSkillEnvironment(input.skill, input.sessionEnvironment)
+  const choice = resolveSkillEnvironment(input.skill, input.sessionEnvironment, input.script)
   const applied = applyOverrides(choice.ref, input.projectDir)
   const descriptor = describeEnvironment(applied.ref, {
     skill: input.skill,

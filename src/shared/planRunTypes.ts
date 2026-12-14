@@ -183,6 +183,62 @@ export interface PlanHypothesis {
   confounders?: string[]
 }
 
+export const PLAN_METHOD_INTENT_MODES = ['required', 'preferred', 'forbidden'] as const
+export type PlanMethodIntentMode = (typeof PLAN_METHOD_INTENT_MODES)[number]
+
+export const PLAN_ROUTE_SELECTIONS = ['required', 'preferred'] as const
+export type PlanRouteSelection = (typeof PLAN_ROUTE_SELECTIONS)[number]
+
+export const PLAN_CAPABILITY_KINDS = ['wrapper', 'skill', 'mcp', 'inspect', 'script'] as const
+export type PlanCapabilityKind = (typeof PLAN_CAPABILITY_KINDS)[number]
+
+export const PLAN_CAPABILITY_SOURCES = [
+  'builtin',
+  'project',
+  'plugin',
+  'official_package',
+  'local_custom'
+] as const
+export type PlanCapabilitySource = (typeof PLAN_CAPABILITY_SOURCES)[number]
+
+export interface PlanCapabilityRef {
+  kind: PlanCapabilityKind
+  source?: PlanCapabilitySource
+  packageId?: string
+  id?: string
+  versionConstraint?: string
+  server?: string
+  tool?: string
+  /** Optional entry path or script fingerprint when a specific script is pinned. */
+  entryFingerprint?: string
+}
+
+export interface PlanMethodRef {
+  kind: 'methodology'
+  name: string
+  conditions?: string[]
+}
+
+export interface PlanMethodIntentScope {
+  stepIds?: string[]
+  inputPaths?: string[]
+  deliverables?: string[]
+}
+
+export interface PlanMethodIntent {
+  id: string
+  mode: PlanMethodIntentMode
+  target: PlanCapabilityRef | PlanMethodRef
+  scope?: PlanMethodIntentScope
+  source: 'user' | 'approved_plan'
+  sourceRef: string
+}
+
+export interface PlanStepRoute {
+  capability: PlanCapabilityRef
+  selection?: PlanRouteSelection
+}
+
 export interface PlanStep {
   id: string
   title: string
@@ -198,6 +254,10 @@ export interface PlanStep {
   /** Hypothesis IDs from PlanSpec.hypotheses that this step tests or verifies. */
   hypothesisIds?: string[]
   agent?: string
+  /** Optional primary execution route declared for this V2 step (§3.1). */
+  route?: PlanStepRoute
+  /** Optional guidance-only Markdown skills referenced by this step (never executable routes). */
+  guidanceSkills?: string[]
 }
 
 export interface PlanAuditDecision {
@@ -229,6 +289,8 @@ export interface PlanSpec {
   auditDecision?: PlanAuditDecision
   /** Exact project-relative final files intended for user delivery after plan completion. */
   deliverables?: string[]
+  /** User- or approved-plan-level method constraints preserved across review/replan (§3.1). */
+  methodIntents?: PlanMethodIntent[]
   steps: PlanStep[]
 }
 
@@ -353,6 +415,8 @@ export interface PlanReplanParallelImpact {
   lockedStepIds?: string[]
   /** Retained historical audit steps that did not successfully complete. */
   incompleteAuditStepIds?: string[]
+  /** Method intents from the plan being replaced, used to render replan method-intent diffs. */
+  previousMethodIntents?: PlanMethodIntent[]
 }
 
 export interface ResearchPlanPausedEvent {

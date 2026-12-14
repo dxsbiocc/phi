@@ -54,9 +54,19 @@ import { buildDecisionTool } from '../../decisions/tool'
 import { bindSessionDecisionEvaluator } from '../decision-evaluator'
 import { subscribeToAgentRunNotices } from './agent-run-notices'
 import { buildSessionAgentDelegationTools, supportsDelegationTool } from './session-agent-tools'
-import { buildInspectDatasetTool, type PhiExtensionEnvironmentBinding } from '../phi-extension'
+import {
+  buildInspectDatasetTool,
+  PersistentProcessEnvGuard,
+  classifyBindingEcosystem,
+  resolveBindingPrefix,
+  type ExecutionEvidenceRecord,
+  type PhiExtensionEnvironmentBinding,
+  type RuntimeEnvironmentIdentity,
+  type ToolExecutionReceipt
+} from '../phi-extension'
 import type { SessionResourceSnapshot } from './session-resource-input'
 import type { CapabilityActivationController } from './capability-activation'
+import type { ChildMcpProxyCandidate } from './child-mcp-proxy'
 
 export { shouldRegisterEnvBuildTool }
 
@@ -73,6 +83,7 @@ export async function createSessionToolRegistry(deps: {
   settings: Settings
   resourceSnapshot: SessionResourceSnapshot
   environmentBinding?: PhiExtensionEnvironmentBinding
+  getEnvironmentBinding?: () => PhiExtensionEnvironmentBinding | undefined
   extensionFactories: ExtensionFactory[]
   ctx: RuntimeContext
   parentRef: { current?: CreateAgentSessionResult }
@@ -83,6 +94,28 @@ export async function createSessionToolRegistry(deps: {
   phiAgents: PhiAgentDefinition[]
   onAgentsChanged?: () => void
   capabilityController?: CapabilityActivationController
+  onPlanStepToolReceipt?: (receipt: ToolExecutionReceipt) => void
+  directRunContext?: () =>
+    | {
+        readonly sessionRunId: string
+        readonly intents: readonly import('../../../../shared/planRunTypes').PlanMethodIntent[]
+        readonly onReceipt: (receipt: ToolExecutionReceipt) => void
+        readonly findExecutionByWrapperRunId?: (
+          wrapperRunId: string
+        ) => ExecutionEvidenceRecord | undefined
+      }
+    | undefined
+  findExecutionByWrapperRunId?: (
+    planRunId: string,
+    wrapperRunId: string
+  ) => ExecutionEvidenceRecord | undefined
+  getStepForbiddenIntents?: (
+    planRunId: string,
+    stepId: string
+  ) => readonly import('../../../../shared/planRunTypes').PlanMethodIntent[]
+  resolveDefaultEnvIdentity?: (ecosystem: 'python' | 'r') => RuntimeEnvironmentIdentity | undefined
+  resolveEcosystemEnvironment?: (ecosystem: 'python' | 'r') => string | undefined
+  onEnvironmentReady?: (binding: PhiExtensionEnvironmentBinding) => void
 }): Promise<{
   resources: DefaultResourceLoader | undefined
   customTools: PhiTool[]
@@ -90,6 +123,7 @@ export async function createSessionToolRegistry(deps: {
   agentRunners: ReadonlyMap<string, AgentRunFn>
   stopAgentRunNotices: () => void
   applyResourceReload(params: unknown): void
+  resolveScriptToolSkill(toolName: string): string | undefined
   reloadAgents(
     definitions: PhiAgentDefinition[]
   ): Promise<
@@ -279,7 +313,7 @@ export async function createSessionToolRegistry(deps: {
       cwd,
       // What each delegation cost, for judging prompt and tool changes; see agents/usage.ts.
       onUsage: (record) => appendAgentUsageRecord(agentDir, { ...record, sessionId }),
-      createSession: ({ runId, signal, planStep }) =>
+      createSession: ({ runId, signal, planStep, planRunId, stepId }) =>
         createPhiAgentSession(definition, {
           sessionId,
           cwd,
@@ -293,10 +327,74 @@ export async function createSessionToolRegistry(deps: {
           writeLeases: agentRuns.writeLeases,
           ...(signal ? { signal } : {}),
           ...(planStep ? { planStep: true as const } : {}),
-          ...(environmentBinding ? { parentEnvironmentBinding: environmentBinding } : {}),
+          ...(planRunId ? { planRunId } : {}),
+          ...(stepId ? { stepId } : {}),
+          ...(planStep && planRunId && stepId && deps.getStepForbiddenIntents
+            ? { planForbiddenIntents: deps.getStepForbiddenIntents(planRunId, stepId) }
+            : {}),
+          ...(deps.onPlanStepToolReceipt
+            ? { onPlanStepToolReceipt: deps.onPlanStepToolReceipt }
+            : {}),
+          ...(deps.findExecutionByWrapperRunId
+            ? {
+                findExecutionByWrapperRunId: (
+                  targetPlanRunId: string | undefined,
+                  wrapperRunId: string
+                ) =>
+                  targetPlanRunId
+                    ? deps.findExecutionByWrapperRunId?.(targetPlanRunId, wrapperRunId)
+                    : undefined
+              }
+            : {}),
+          ...((deps.getEnvironmentBinding?.() ?? environmentBinding)
+            ? { parentEnvironmentBinding: deps.getEnvironmentBinding?.() ?? environmentBinding }
+            : {}),
           ...(skillTools ? { skillTools } : {}),
           getSkillTools: () => skillTools,
           parentAllowedSkills: () => [...liveSkills.allowedSkills],
+          ...(capabilityController
+            ? {
+                childMcpProxyCandidates: (): ChildMcpProxyCandidate[] => {
+                  const summaryByName = new Map(
+                    capabilityController.listMcpSummaries().map((item) => [item.name, item])
+                  )
+                  const catalogPackages = resourceSnapshot.capabilityCatalog?.catalogPackages ?? []
+                  const normalizeAlias = (value: string): string =>
+                    value.trim().toLowerCase().replaceAll('_', '-')
+                  return capabilityController.listActiveDesktopToolsForProxy().map((tool) => {
+                    const summary = summaryByName.get(tool.name)
+                    const server = summary?.server
+                    const serverNorm = server ? normalizeAlias(server) : undefined
+                    const toolNorm = normalizeAlias(tool.name)
+                    const catalogPkg = catalogPackages.find((pkg) => {
+                      if (pkg.type !== 'mcp') return false
+                      const pkgNorm = normalizeAlias(pkg.id)
+                      return (
+                        (serverNorm !== undefined && pkgNorm === serverNorm) || pkgNorm === toolNorm
+                      )
+                    })
+                    return {
+                      name: tool.name,
+                      ...(server ? { server } : {}),
+                      ...(catalogPkg?.executionLocality
+                        ? {
+                            locality:
+                              catalogPkg.executionLocality as ChildMcpProxyCandidate['locality']
+                          }
+                        : {}),
+                      tool
+                    }
+                  })
+                },
+                mcpEgressAuthorized: record.mcpEgressAuthorized === true,
+                isMcpEgressAuthorized: () => record.mcpEgressAuthorized === true,
+                isMcpToolActive: (toolName: string) =>
+                  capabilityController
+                    .listMcpSummaries()
+                    .some((item) => item.name === toolName && item.active)
+              }
+            : {}),
+          ...(deps.directRunContext ? { directRunContext: deps.directRunContext } : {}),
           onCapabilitiesInstalled: (installResult, installSignal) =>
             onParentCapabilitiesInstalledRef.current
               ? onParentCapabilitiesInstalledRef.current(installResult, installSignal)
@@ -331,7 +429,78 @@ export async function createSessionToolRegistry(deps: {
     sessionId,
     requestHost
   })
-  const notebookCustomTools = buildSessionNotebookTools(requestHost, sessionId)
+  const notebookEnvGuards = new Map<string, PersistentProcessEnvGuard>()
+  const getNotebookEnvGuard = (notebookKey: string): PersistentProcessEnvGuard => {
+    let guard = notebookEnvGuards.get(notebookKey)
+    if (!guard) {
+      guard = new PersistentProcessEnvGuard()
+      notebookEnvGuards.set(notebookKey, guard)
+    }
+    return guard
+  }
+  const resolveNotebookEnvIdentity = (request: unknown): RuntimeEnvironmentIdentity | undefined => {
+    const rec = isRecord(request) ? request : undefined
+    const params = rec && isRecord(rec.params) ? rec.params : undefined
+    const str = (key: string): string | undefined => {
+      const direct = rec?.[key]
+      if (typeof direct === 'string' && direct.trim()) return direct.trim()
+      const nested = params?.[key]
+      return typeof nested === 'string' && nested.trim() ? nested.trim() : undefined
+    }
+    const envId =
+      str('envId') ??
+      str('env_id') ??
+      str('envName') ??
+      str('env_name') ??
+      str('kernelName') ??
+      str('kernel_name') ??
+      str('kernel')
+    const lockDigest = str('lockDigest') ?? str('lock_digest')
+    const rExec = str('rExecutable')
+    const pyExec = str('pythonExecutable')
+    const interpreterPath = pyExec ?? rExec ?? str('interpreterPath')
+    const ecosystemRaw = (str('ecosystem') ?? str('language') ?? '').toLowerCase()
+    const isREco =
+      ecosystemRaw === 'r' ||
+      ecosystemRaw === 'ir' ||
+      Boolean(rExec) ||
+      (envId !== undefined && /^ir$|phi:r|^r[-_]/i.test(envId))
+    const ecosystem: RuntimeEnvironmentIdentity['ecosystem'] = isREco ? 'r' : 'python'
+    const hostLabel = executionHost === 'ssh' ? 'ssh' : 'local'
+    if (envId || lockDigest || interpreterPath) {
+      const entryPath = interpreterPath ?? envId ?? 'default'
+      const prefix = envId ?? interpreterPath ?? 'default'
+      return {
+        ecosystem,
+        host: hostLabel,
+        source: envId ? 'managed' : 'host',
+        entryPath,
+        prefix,
+        ...(envId ? { envName: envId } : {}),
+        ...(lockDigest ? { lockSha256: lockDigest } : {})
+      }
+    }
+    const activeBinding = deps.getEnvironmentBinding?.() ?? environmentBinding
+    if (activeBinding?.ref) {
+      const boundEco = classifyBindingEcosystem(activeBinding.ref, activeBinding.variables)
+      if (boundEco === ecosystem) {
+        const prefix = resolveBindingPrefix(boundEco, activeBinding.variables) ?? activeBinding.ref
+        return {
+          ecosystem: boundEco,
+          host: hostLabel,
+          source: 'managed',
+          entryPath: prefix,
+          prefix,
+          envName: activeBinding.ref
+        }
+      }
+    }
+    return deps.resolveDefaultEnvIdentity?.(ecosystem)
+  }
+  const notebookCustomTools = buildSessionNotebookTools(requestHost, sessionId, undefined, {
+    getEnvGuard: getNotebookEnvGuard,
+    resolveRequestedIdentity: resolveNotebookEnvIdentity
+  })
   const libraryCustomTools = desktopServices
     ? buildHostLibraryCustomTools(sessionId, (method, params) =>
         requestHost(method, params, { originSessionId: sessionId })
@@ -436,8 +605,18 @@ export async function createSessionToolRegistry(deps: {
     buildEnvRequestTool(
       requestHost,
       environmentBinding
-        ? { runtimeSessionId: sessionId, binding: environmentBinding, agent: 'Main' }
-        : { runtimeSessionId: sessionId, requireEnvironment: true }
+        ? {
+            runtimeSessionId: sessionId,
+            binding: { ...environmentBinding, variables: { ...environmentBinding.variables } },
+            agent: 'Main',
+            ...(deps.onEnvironmentReady ? { onEnvironmentReady: deps.onEnvironmentReady } : {})
+          }
+        : {
+            runtimeSessionId: sessionId,
+            requireEnvironment: true,
+            agent: 'Main',
+            ...(deps.onEnvironmentReady ? { onEnvironmentReady: deps.onEnvironmentReady } : {})
+          }
     ),
     buildInspectDatasetTool({ cwd, loadMode: 'essential' }),
     ...buildCapabilityTools(requestHost, {
@@ -458,12 +637,20 @@ export async function createSessionToolRegistry(deps: {
       ? [
           buildSkillRunTool(requestHost, {
             runtimeSessionId: sessionId,
-            allowedSkills: liveSkills.allowedSkills
+            allowedSkills: liveSkills.allowedSkills,
+            ...(deps.resolveEcosystemEnvironment
+              ? { resolveEcosystemEnvironment: deps.resolveEcosystemEnvironment }
+              : {})
           }),
           ...buildScriptTools(
             mainSkillTools.filter((tool) => tool.attachTo.includes('main')),
             requestHost,
-            sessionId
+            {
+              runtimeSessionId: sessionId,
+              ...(deps.resolveEcosystemEnvironment
+                ? { resolveEcosystemEnvironment: deps.resolveEcosystemEnvironment }
+                : {})
+            }
           )
         ]
       : []),
@@ -559,6 +746,8 @@ export async function createSessionToolRegistry(deps: {
     agentRunners,
     stopAgentRunNotices,
     reloadAgents,
-    applyResourceReload
+    applyResourceReload,
+    resolveScriptToolSkill: (toolName: string): string | undefined =>
+      skillTools?.find((tool) => tool.name === toolName)?.skill
   }
 }

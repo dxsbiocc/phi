@@ -10,8 +10,14 @@ import {
   type PlanStepReportSummary
 } from '../../../../shared/planRunTypes'
 import {
+  assertTargetKernelSupportsPlanConstraints,
+  verifySkipStepAllowedByMethodConstraints,
+  verifySucceededPlanStep
+} from './plan-executor-verification'
+import {
   analyzeReplanParallelImpact,
   createPlanRunState,
+  PlanRunTransitionError,
   reducePlanRun,
   type PlanRunEvent
 } from '../model/plan-run-state'
@@ -144,39 +150,14 @@ class PlanExecutorImplementation implements PlanExecutor {
     return requireState(this.runtime, runId)
   }
 
-  private async verifySucceededStep(
+  private verifySucceededStep(
     runId: string,
     state: PlanRunState,
     stepId: string,
     report: PlanStepReportSummary,
     at: string
   ): Promise<PlanRunEvent> {
-    const step = state.spec.steps.find((candidate) => candidate.id === stepId)
-    if (!step || !this.deps.verifyStep) return { type: 'step_succeeded', stepId, report, at }
-    try {
-      const verdict = await this.deps.verifyStep({
-        sessionId: state.sessionId,
-        runId,
-        step,
-        report
-      })
-      if (verdict.ok) return { type: 'step_succeeded', stepId, report, at }
-      return {
-        type: 'step_failed',
-        stepId,
-        report,
-        error: `Post-step verification failed: ${verdict.failures.join('; ')}`,
-        at
-      }
-    } catch (error) {
-      return {
-        type: 'step_failed',
-        stepId,
-        report,
-        error: `Post-step verification error: ${errorText(error)}`,
-        at
-      }
-    }
+    return verifySucceededPlanStep({ deps: this.deps, runId, state, stepId, report, at })
   }
 
   private canSettleStepStatus(state: PlanRunState, stepId: string, outcome: StepOutcome): boolean {
@@ -276,7 +257,7 @@ class PlanExecutorImplementation implements PlanExecutor {
     at: string
   ): Awaitable<PlanRunEvent> {
     const candidate = eventForOutcome(stepId, outcome, at)
-    return candidate.type === 'step_succeeded' && this.deps.verifyStep
+    return candidate.type === 'step_succeeded'
       ? this.verifySucceededStep(state.id, state, stepId, candidate.report, at)
       : candidate
   }
@@ -462,6 +443,8 @@ class PlanExecutorImplementation implements PlanExecutor {
       handle = await this.deps.runner.start({
         sessionId: state.sessionId,
         agent: planStepAgent(step),
+        planRunId: state.id,
+        stepId,
         ...(requestId ? { requestId } : {}),
         task: buildStepPrompt(
           state,
@@ -603,6 +586,7 @@ class PlanExecutorImplementation implements PlanExecutor {
     }
     const validated = validatePlanSpec(spec)
     if (!validated.ok) throw new Error(`Invalid plan: ${validated.errors.join('; ')}`)
+    assertTargetKernelSupportsPlanConstraints(validated.spec, sessionId, this.deps)
     // Reject an unreadable session identity before recording a runnable plan.
     this.deps.requiresDurableLaunch?.(sessionId)
     const id = nextRunId(this.deps.ids)
@@ -744,6 +728,7 @@ class PlanExecutorImplementation implements PlanExecutor {
 
   async recover(state: PlanRunState): Promise<PlanRunState> {
     if (this.runtime.states.has(state.id)) throw new Error(`Plan run already exists: ${state.id}`)
+    assertTargetKernelSupportsPlanConstraints(state.spec, state.sessionId, this.deps)
     this.suspendedSessions.delete(state.sessionId)
     this.sessionInterruptCauses.delete(state.sessionId)
     this.runtime.states.set(state.id, state)
@@ -884,9 +869,27 @@ class PlanExecutorImplementation implements PlanExecutor {
   }
 
   skipStep(runId: string, stepId: string): Promise<PlanRunState> {
-    const state = this.runtime.states.get(runId)
-    if (state) this.sessionInterruptCauses.delete(state.sessionId)
-    return this.transition(runId, { type: 'skip_step', stepId, at: clockNow(this.deps.clock) })
+    return this.enqueue(runId, async () => {
+      const state = requireState(this.runtime, runId)
+      if (state.approvedReplacement) {
+        throw new Error('Wait for the original plan children to finish before replacing the plan.')
+      }
+      const skipCheck = await verifySkipStepAllowedByMethodConstraints({
+        deps: this.deps,
+        runId,
+        state,
+        stepId
+      })
+      if (!skipCheck.allowed) {
+        throw new PlanRunTransitionError(
+          'INVALID_STEP_TRANSITION',
+          skipCheck.reason ??
+            `Cannot skip required step "${stepId}" without explicit authorization.`
+        )
+      }
+      this.sessionInterruptCauses.delete(state.sessionId)
+      return this.apply(runId, { type: 'skip_step', stepId, at: clockNow(this.deps.clock) })
+    })
   }
 
   private async finishApprovedReplacement(runId: string): Promise<PlanRunState> {
@@ -940,6 +943,7 @@ class PlanExecutorImplementation implements PlanExecutor {
       this.sessionInterruptCauses.delete(current.sessionId)
       const at = clockNow(this.deps.clock)
       const preview = reducePlanRun(current, { type: 'replace_remaining_steps', spec, at })
+      assertTargetKernelSupportsPlanConstraints(preview.spec, current.sessionId, this.deps)
       const impact = analyzeReplanParallelImpact(current, preview.spec)
       if (!impact.affectedRunningSteps.length && !impact.preservedRunningSteps.length)
         return {

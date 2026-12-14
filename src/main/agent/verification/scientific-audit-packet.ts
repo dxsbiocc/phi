@@ -20,6 +20,7 @@ import {
   isScientificAuditStep,
   type PlanAuditRiskAssessment
 } from '../plan/model/plan-audit-step'
+import type { ExecutionEvidenceRecord } from '../engine/phi-extension/lib/execution-evidence'
 import {
   compilePlanProvenanceReport,
   type PlanProvenanceReportBundle,
@@ -57,6 +58,7 @@ export interface CompileScientificAuditPacketInput {
   wrapperRunIds?: readonly string[]
   metricSourceReader?: MetricSourceReader
   fingerprints?: Readonly<Record<string, StepEvidenceFingerprint>>
+  executionEvidence?: readonly ExecutionEvidenceRecord[]
 }
 
 interface FindingCollector {
@@ -475,7 +477,9 @@ function collectRequiredAuditCompletionFinding(
   const audits = state.spec.steps.filter(isScientificAuditStep)
   // Legacy records without an audit or the explicit capability contract predate
   // mandatory independent audit. Keep their L1 summary as an L1-only assessment.
-  const explicitContract = state.spec.steps.every((step) => step.capabilities !== undefined)
+  const explicitContract =
+    state.spec.steps.every((step) => step.capabilities !== undefined || step.route !== undefined) ||
+    (state.spec.methodIntents?.length ?? 0) > 0
   if (audits.length === 0 && !explicitContract) return
   const completed = audits.some((step) => {
     const execution = state.steps[step.id]
@@ -521,6 +525,21 @@ export function computeSyncPlanRunAuditSummary(
   const collector = createFindingCollector()
 
   runEpistemicChecks(bundle, collector)
+  if (
+    bundle.methodConstraints?.completionCheck &&
+    !bundle.methodConstraints.completionCheck.canComplete
+  ) {
+    for (const violation of bundle.methodConstraints.completionCheck.violations) {
+      collector.push({
+        severity: 'major',
+        category: 'provenance_gap',
+        title: 'Method constraint violation',
+        detail: violation,
+        recommendation:
+          'Satisfy all approved required/forbidden method constraints or obtain explicit user authorization for a replacement.'
+      })
+    }
+  }
   collectRequiredAuditCompletionFinding(state, risk, collector)
   for (const hyp of bundle.hypotheses) {
     if (!hyp.selected) continue
@@ -562,7 +581,8 @@ export async function compileScientificAuditPacket(
     ...(input.projectRoot ? { projectRoot: input.projectRoot } : {}),
     ...(input.agentDir ? { agentDir: input.agentDir } : {}),
     ...(input.phiVersion ? { phiVersion: input.phiVersion } : {}),
-    ...(input.wrapperRunIds ? { wrapperRunIds: input.wrapperRunIds } : {})
+    ...(input.wrapperRunIds ? { wrapperRunIds: input.wrapperRunIds } : {}),
+    ...(input.executionEvidence !== undefined ? { executionEvidence: input.executionEvidence } : {})
   })
   const collector = createFindingCollector()
   const readSource =
@@ -575,6 +595,21 @@ export async function compileScientificAuditPacket(
     for (const nb of bundle.notebooks) auditSingleNotebook(nb, realRoot, collector)
   }
   runEpistemicChecks(bundle, collector)
+  if (
+    bundle.methodConstraints?.completionCheck &&
+    !bundle.methodConstraints.completionCheck.canComplete
+  ) {
+    for (const violation of bundle.methodConstraints.completionCheck.violations) {
+      collector.push({
+        severity: 'major',
+        category: 'provenance_gap',
+        title: 'Method constraint violation',
+        detail: violation,
+        recommendation:
+          'Satisfy all approved required/forbidden method constraints or obtain explicit user authorization for a replacement.'
+      })
+    }
+  }
   collectRequiredAuditCompletionFinding(
     input.state,
     assessPlanAuditRisk(input.state.spec),

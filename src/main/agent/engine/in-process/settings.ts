@@ -4,6 +4,7 @@ import {
   resolveConfiguredModelPatterns,
   rolePriorityDefaults
 } from '@oh-my-pi/pi-coding-agent/config/model-resolver'
+import { cfgPythonInterpreter } from '@oh-my-pi/pi-coding-agent/eval/settings'
 import {
   cfgExtensionHandlersToolCallTimeoutMs,
   cfgExtensions,
@@ -41,6 +42,7 @@ import {
   resolveCompactionMethodOrder
 } from '../omp-internals'
 import { SEARCH_PROVIDER_CHOICES } from '../omp-web-search'
+import { resolveBoundPythonInterpreter, type ManagedEcosystemResolution } from '../phi-extension'
 
 import type {
   PhiCompactionMethod,
@@ -342,4 +344,14 @@ export function assertRpcCompactionPolicySupported(settings: Settings): void {
     Object.keys(cfgCompactionModelThresholds.get(settings)).length
   )
     throw new Error('RPC compaction does not yet support inherited per-model thresholds')
+}
+
+export function applyEvalPythonInterpreterOverride(
+  settings: Settings,
+  binding?: { readonly ref?: string; readonly variables: Readonly<Record<string, string>> },
+  syncManagedShims?: () => { readonly resolutions: readonly ManagedEcosystemResolution[] }
+): string | undefined {
+  const interpreter = resolveBoundPythonInterpreter(binding, syncManagedShims)
+  if (interpreter) cfgPythonInterpreter.override(settings, interpreter)
+  return interpreter
 }

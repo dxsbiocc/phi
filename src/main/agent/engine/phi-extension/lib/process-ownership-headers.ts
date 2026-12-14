@@ -162,10 +162,16 @@ function consumeRepeated(
 }
 
 const BASH_MANAGED_SHIM_HEADER_RE =
-  /^\[ "\$\{PHI_BYPASS_MANAGED_SHIMS:-0\}" = "1" \] \|\| case ":\$PATH:" in \*:'(?:[^']|'\\'')*':\*\) ;; \*\) export PATH='(?:[^']|'\\'')*':"\$PATH" ;; esac/
+  /^(?:\[ "\$\{PHI_BYPASS_MANAGED_SHIMS:-0\}" = "1" \] \|\| )?case ":\$PATH:" in \*:'(?:[^']|'\\'')*':\*\) ;; \*\) export PATH='(?:[^']|'\\'')*':"\$PATH" ;; esac/
+const BASH_UNSET_BYPASS_HEADER_RE = /^unset PHI_BYPASS_MANAGED_SHIMS\b/
 
 function matchBashManagedShimLine(text: string, start: number): number | undefined {
-  const match = BASH_MANAGED_SHIM_HEADER_RE.exec(text.slice(start))
+  const slice = text.slice(start)
+  const unsetMatch = BASH_UNSET_BYPASS_HEADER_RE.exec(slice)
+  if (unsetMatch) {
+    return scanLineEnd(text, start + unsetMatch[0].length, true)
+  }
+  const match = BASH_MANAGED_SHIM_HEADER_RE.exec(slice)
   if (!match) return undefined
   return scanLineEnd(text, start + match[0].length, true)
 }
@@ -324,10 +330,17 @@ function matchPowershellOwnerLine(text: string, start: number): number | undefin
 }
 
 const PS_MANAGED_SHIM_HEADER_RE =
-  /^if \(\$env:PHI_BYPASS_MANAGED_SHIMS -ne '1' -and -not \(\(\$env:PATH -split ';'\) -contains '(?:[^']|'')*'\)\) \{ \$env:PATH = '(?:[^']|'')*' \+ \$env:PATH \}/i
+  /^if \((?:\$env:PHI_BYPASS_MANAGED_SHIMS -ne '1' -and )?-not \(\(\$env:PATH -split ';'\) -contains '(?:[^']|'')*'\)\) \{ \$env:PATH = '(?:[^']|'')*' \+ \$env:PATH \}/i
+const PS_REMOVE_BYPASS_HEADER_RE =
+  /^Remove-Item[ \t]+Env:PHI_BYPASS_MANAGED_SHIMS(?:[ \t]+-ErrorAction[ \t]+SilentlyContinue)?/i
 
 function matchPowershellManagedShimLine(text: string, start: number): number | undefined {
-  const match = PS_MANAGED_SHIM_HEADER_RE.exec(text.slice(start))
+  const slice = text.slice(start)
+  const removeMatch = PS_REMOVE_BYPASS_HEADER_RE.exec(slice)
+  if (removeMatch) {
+    return scanLineEnd(text, start + removeMatch[0].length, true)
+  }
+  const match = PS_MANAGED_SHIM_HEADER_RE.exec(slice)
   if (!match) return undefined
   return scanLineEnd(text, start + match[0].length, true)
 }

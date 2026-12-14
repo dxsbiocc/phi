@@ -27,7 +27,22 @@ import {
   type PreRoutedCapabilityHint
 } from '../lib/execution-harness'
 import type { WriteLeaseStore } from '../../../agents/write-leases'
-import { classifyXdevCall } from '../lib/rpc-xdev'
+import type { PlanMethodIntent } from '../../../../../shared/planRunTypes'
+import { ExecutionEvidenceStore } from '../lib/execution-evidence'
+import {
+  extractToolResultReceipt,
+  findForbiddenIntentViolation,
+  unwrapXdevToolArgs
+} from '../lib/tool-receipt-extractor'
+import {
+  buildDirectVerificationSummary,
+  type DirectVerificationSummary
+} from '../lib/direct-method-intents'
+import { verifyMethodConstraintsForCompletion } from '../lib/method-constraints'
+import {
+  MAX_CONSECUTIVE_HARNESS_CONTINUATIONS,
+  MAX_PROMPT_HARNESS_CONTINUATIONS
+} from '../lib/execution-harness'
 
 export interface ExecutionHarnessOptions {
   now?: () => number
@@ -44,6 +59,31 @@ export interface ExecutionHarnessOptions {
   hasPendingAsyncWork?: (ctx?: unknown) => boolean
   /** Live reader for canonical session todo phases (falls back to tool_result mirror when undefined). */
   getTodoPhases?: (ctx?: unknown) => unknown
+  /** Active method constraints for Direct/Auto completion verification (§3.4). */
+  getMethodIntents?: (ctx?: unknown) => readonly PlanMethodIntent[] | undefined
+  /** Optional extractor for Direct/Auto user prompts keyed by sessionRunId (§3.1). */
+  extractDirectIntents?: (
+    prompt: string,
+    sessionRunId: string
+  ) =>
+    | readonly PlanMethodIntent[]
+    | { readonly intents: readonly PlanMethodIntent[]; readonly conflicts?: readonly string[] }
+    | undefined
+  /** Optional callback invoked on Direct/Auto completion with the verification summary (§3.4). */
+  onVerificationSummary?: (summary: DirectVerificationSummary) => void
+  /** Optional callback notified whenever the active Direct/Auto sessionRunId or extracted intents change. */
+  onDirectContextChanged?: (context: {
+    sessionRunId: string
+    intents: readonly PlanMethodIntent[]
+  }) => void
+  /** Optional resolver mapping a declared script tool name to its owning skill ID. */
+  resolveScriptToolSkill?: (toolName: string) => string | undefined
+  /** Optional step identifier when the harness is attached to a plan step execution. */
+  getStepId?: (ctx?: unknown) => string | undefined
+  /** Optional plan run identifier when the harness shares a PlanRunService EvidenceStore. */
+  getPlanRunId?: (ctx?: unknown) => string | undefined
+  /** Shared execution evidence store; when omitted, an internal per-run store is used. */
+  evidenceStore?: ExecutionEvidenceStore
 }
 
 function extractMessageText(message: unknown): {
@@ -87,30 +127,6 @@ function extractResultText(content: unknown): string {
     .join('\n')
 }
 
-function unwrapXdevArgs(
-  toolName: string,
-  args: unknown
-): {
-  effectiveToolName: string
-  effectiveArgs: unknown
-} {
-  const xdev = classifyXdevCall(toolName, args)
-  if (xdev?.kind !== 'dispatch') return { effectiveToolName: toolName, effectiveArgs: args }
-  let effectiveArgs: unknown = args
-  if (
-    args &&
-    typeof args === 'object' &&
-    typeof (args as { content?: unknown }).content === 'string'
-  ) {
-    try {
-      effectiveArgs = JSON.parse((args as { content: string }).content) as unknown
-    } catch {
-      effectiveArgs = args
-    }
-  }
-  return { effectiveToolName: xdev.name, effectiveArgs }
-}
-
 function isMainAgentContext(ctx: unknown): boolean {
   if (!ctx || typeof ctx !== 'object') return true
   const agent = (ctx as { agent?: { kind?: unknown } }).agent
@@ -134,12 +150,43 @@ class HarnessTracker {
   private readonly isPlanModeActive?: (ctx?: unknown) => boolean
   private readonly hasPendingAsyncWork?: (ctx?: unknown) => boolean
   private readonly getTodoPhases?: (ctx?: unknown) => unknown
+  private readonly getMethodIntents?: (ctx?: unknown) => readonly PlanMethodIntent[] | undefined
+  private readonly extractDirectIntents?: (
+    prompt: string,
+    sessionRunId: string
+  ) =>
+    | readonly PlanMethodIntent[]
+    | { readonly intents: readonly PlanMethodIntent[]; readonly conflicts?: readonly string[] }
+    | undefined
+  private readonly onVerificationSummary?: (summary: DirectVerificationSummary) => void
+  private readonly onDirectContextChanged?: (context: {
+    sessionRunId: string
+    intents: readonly PlanMethodIntent[]
+  }) => void
+  private readonly resolveScriptToolSkill?: (toolName: string) => string | undefined
+  private readonly getStepId?: (ctx?: unknown) => string | undefined
+  private readonly getPlanRunId?: (ctx?: unknown) => string | undefined
+  private readonly sharedEvidenceStore?: ExecutionEvidenceStore
+  private evidenceStore: ExecutionEvidenceStore
+  private runSequence = 0
+  private currentSessionRunId = 'direct_0'
+  private extractedDirectIntents: readonly PlanMethodIntent[] = []
+  private extractedDirectConflicts: readonly string[] = []
 
   constructor(options: ExecutionHarnessOptions = {}) {
     this.writeLeases = options.writeLeases
     this.isPlanModeActive = options.isPlanModeActive
     this.hasPendingAsyncWork = options.hasPendingAsyncWork
     this.getTodoPhases = options.getTodoPhases
+    this.getMethodIntents = options.getMethodIntents
+    this.extractDirectIntents = options.extractDirectIntents
+    this.onVerificationSummary = options.onVerificationSummary
+    this.onDirectContextChanged = options.onDirectContextChanged
+    this.resolveScriptToolSkill = options.resolveScriptToolSkill
+    this.getStepId = options.getStepId
+    this.getPlanRunId = options.getPlanRunId
+    this.sharedEvidenceStore = options.evidenceStore
+    this.evidenceStore = options.evidenceStore ?? new ExecutionEvidenceStore()
   }
 
   resetRun(): void {
@@ -155,13 +202,47 @@ class HarnessTracker {
     this.totalContinuations = 0
     this.loopGuard.reset()
     this.pollingBreaker.reset()
+    if (!this.sharedEvidenceStore) {
+      this.evidenceStore = new ExecutionEvidenceStore()
+    }
   }
 
-  onBeforeAgentStart(prompt: unknown): void {
+  onBeforeAgentStart(prompt: unknown): { systemPrompt?: string } | undefined {
     const kind = classifyBeforeAgentStartPrompt(prompt)
     if (kind === 'user_prompt') {
       this.resetRun()
-      return
+      this.runSequence += 1
+      this.currentSessionRunId = `direct_${this.runSequence}`
+      if (typeof prompt === 'string' && this.extractDirectIntents) {
+        try {
+          const extracted = this.extractDirectIntents(prompt, this.currentSessionRunId)
+          if (Array.isArray(extracted)) {
+            this.extractedDirectIntents = extracted
+            this.extractedDirectConflicts = []
+          } else if (extracted && typeof extracted === 'object') {
+            const structured = extracted as {
+              readonly intents: readonly PlanMethodIntent[]
+              readonly conflicts?: readonly string[]
+            }
+            this.extractedDirectIntents = structured.intents ?? []
+            this.extractedDirectConflicts = structured.conflicts ?? []
+          } else {
+            this.extractedDirectIntents = []
+            this.extractedDirectConflicts = []
+          }
+        } catch {
+          this.extractedDirectIntents = []
+          this.extractedDirectConflicts = []
+        }
+      } else {
+        this.extractedDirectIntents = []
+        this.extractedDirectConflicts = []
+      }
+      this.onDirectContextChanged?.({
+        sessionRunId: this.currentSessionRunId,
+        intents: this.extractedDirectIntents
+      })
+      return undefined
     }
     if (kind === 'background_or_system_wakeup') {
       this.consecutiveContinuations = 0
@@ -169,6 +250,15 @@ class HarnessTracker {
       this.lastToolTurnStartedBackground = false
     }
     this.startTurn()
+    return undefined
+  }
+
+  private resolveActiveMethodIntents(ctx?: unknown): readonly PlanMethodIntent[] {
+    const external = this.getMethodIntents?.(ctx) ?? []
+    if (this.extractedDirectIntents.length === 0) return external
+    if (external.length === 0) return this.extractedDirectIntents
+    const seen = new Set(external.map((i) => i.id))
+    return [...external, ...this.extractedDirectIntents.filter((i) => !seen.has(i.id))]
   }
 
   private hasActiveBackgroundRuns(ctx?: unknown): boolean {
@@ -268,7 +358,22 @@ class HarnessTracker {
       this.loopGuard.markCallBlocked(event.toolCallId)
       return { block: true, reason: overlapReason }
     }
-    const { effectiveToolName, effectiveArgs } = unwrapXdevArgs(event.toolName, event.input)
+    const { effectiveToolName, effectiveArgs } = unwrapXdevToolArgs(event.toolName, event.input)
+    // §3.1: Enforce forbidden method constraints before executing the tool (including direct shell/eval commands).
+    const activeIntents = this.resolveActiveMethodIntents(ctx)
+    const forbidden = findForbiddenIntentViolation({
+      effectiveToolName,
+      effectiveArgs,
+      intents: activeIntents,
+      resolveScriptToolSkill: this.resolveScriptToolSkill
+    })
+    if (forbidden) {
+      this.loopGuard.markCallBlocked(event.toolCallId)
+      return {
+        block: true,
+        reason: `Tool invocation blocked by forbidden method constraint "${forbidden.id}" (§3.1).`
+      }
+    }
     const pollBlock = this.pollingBreaker.beforeToolCall({
       toolName: effectiveToolName,
       args: effectiveArgs,
@@ -290,13 +395,13 @@ class HarnessTracker {
   onToolStart(event: ToolExecutionStartEvent): void {
     this.toolCallsInRun += 1
     this.toolCallsInTurn += 1
-    const { effectiveToolName } = unwrapXdevArgs(event.toolName, event.args)
+    const { effectiveToolName, effectiveArgs } = unwrapXdevToolArgs(event.toolName, event.args)
     if (effectiveToolName === 'todo') {
       this.todoTouchedInRun = true
     }
     if (isUserWaitOrReviewTool(effectiveToolName)) {
       this.waitToolCalledInCurrentTurn = true
-    } else if (isBackgroundToolInvocation(event.toolName, event.args)) {
+    } else if (isBackgroundToolInvocation(effectiveToolName, effectiveArgs)) {
       this.waitToolCalledInCurrentTurn = true
       this.backgroundStartedInCurrentTurn = true
     }
@@ -332,24 +437,54 @@ class HarnessTracker {
     this.toolCallsInRun = Math.max(1, this.toolCallsInRun)
     this.toolCallsInTurn = Math.max(1, this.toolCallsInTurn)
     const resultText = extractResultText(event.content)
-    const { effectiveToolName, effectiveArgs } = unwrapXdevArgs(event.toolName, event.input)
-    if (isBackgroundToolInvocation(event.toolName, event.input, resultText)) {
+    const { effectiveToolName, effectiveArgs } = unwrapXdevToolArgs(event.toolName, event.input)
+    const details = (event as { details?: unknown }).details
+    const isBackground = isBackgroundToolInvocation(
+      effectiveToolName,
+      effectiveArgs,
+      resultText,
+      details
+    )
+    if (isBackground) {
       this.waitToolCalledInCurrentTurn = true
       this.backgroundStartedInCurrentTurn = true
     }
     this.inspectOutcomeForUserDenial({
       isError: event.isError,
       content: event.content,
-      details: (event as { details?: unknown }).details
+      details
     })
     if (effectiveToolName === 'todo' && !event.isError) {
       this.todoTouchedInRun = true
-      const incomplete = extractIncompleteTodosFromToolResult(
-        (event as { details?: unknown }).details
-      )
+      const incomplete = extractIncompleteTodosFromToolResult(details)
       if (incomplete !== undefined) {
         this.incompleteTodos = incomplete
       }
+    }
+    const receipt = extractToolResultReceipt({
+      rawToolName: event.toolName,
+      rawArgs: event.input,
+      effectiveToolName,
+      effectiveArgs,
+      toolCallId: event.toolCallId,
+      fallbackSeq: this.toolCallsInRun,
+      resultText,
+      details,
+      isError: event.isError,
+      planRunId: this.getPlanRunId?.(ctx),
+      stepId: this.getStepId?.(ctx),
+      ...(this.resolveScriptToolSkill
+        ? { resolveScriptToolSkill: this.resolveScriptToolSkill }
+        : {}),
+      findByWrapperRunId: (runId) =>
+        this.evidenceStore.listExecutions().find((rec) => rec.wrapperRunId === runId)
+    })
+    if (receipt) {
+      this.evidenceStore.ingestReceipt(
+        receipt.planRunId || receipt.sessionRunId
+          ? receipt
+          : { ...receipt, sessionRunId: this.currentSessionRunId }
+      )
     }
     const loopNotice = this.loopGuard.recordToolResult({
       toolCallId: event.toolCallId,
@@ -400,7 +535,78 @@ class HarnessTracker {
       totalContinuations: this.totalContinuations,
       signalAborted: Boolean(event.signal?.aborted)
     })
-    if (!decision.continue) return undefined
+    if (!decision.continue) {
+      const stopReasonAllowsGuard =
+        extracted.stopReason === undefined || extracted.stopReason === 'stop'
+      if (
+        !event.signal?.aborted &&
+        stopReasonAllowsGuard &&
+        !extracted.hasToolCalls &&
+        !this.isAwaitingUserOrBackground() &&
+        !this.hasActiveBackgroundRuns(ctx) &&
+        this.isPlanModeActive?.(ctx) !== true
+      ) {
+        const withinContinuationBudget =
+          this.consecutiveContinuations < MAX_CONSECUTIVE_HARNESS_CONTINUATIONS &&
+          this.totalContinuations < MAX_PROMPT_HARNESS_CONTINUATIONS
+        if (
+          withinContinuationBudget &&
+          this.extractedDirectConflicts.length > 0 &&
+          this.toolCallsInRun === 0
+        ) {
+          this.consecutiveContinuations += 1
+          this.totalContinuations += 1
+          const conflictList = this.extractedDirectConflicts.map((c) => `- ${c}`).join('\n')
+          this.extractedDirectConflicts = []
+          return {
+            continue: true,
+            additionalContext: `<phi_execution_harness>\nMethod constraint conflict or ambiguity detected (§3.1):\n${conflictList}\nClarify with the user before executing conflicting or ambiguous capabilities.\n</phi_execution_harness>`
+          }
+        }
+        const intents = this.resolveActiveMethodIntents(ctx)
+        if (intents.length > 0) {
+          const strictDirectScope = this.extractedDirectIntents.length > 0
+          const relevantExecutions = this.evidenceStore
+            .listExecutions()
+            .filter((rec) =>
+              strictDirectScope
+                ? rec.sessionRunId === this.currentSessionRunId
+                : !rec.sessionRunId || rec.sessionRunId === this.currentSessionRunId
+            )
+          const verdict = verifyMethodConstraintsForCompletion({
+            intents,
+            executions: relevantExecutions
+          })
+          if (!verdict.canComplete && withinContinuationBudget) {
+            this.consecutiveContinuations += 1
+            this.totalContinuations += 1
+            return {
+              continue: true,
+              additionalContext:
+                `<phi_execution_harness>\nMethod constraint verification blocked completion:\n` +
+                verdict.violations.map((r) => `- ${r}`).join('\n') +
+                `\nSatisfy the required method constraints with verified tool execution (or report the exact blocker) before finishing.\n</phi_execution_harness>`
+            }
+          }
+          // Always persist verification summary on final stop (including canComplete: false
+          // when continuation budget is exhausted) so failed verifications are never dropped (§3.1).
+          if (this.onVerificationSummary) {
+            try {
+              this.onVerificationSummary(
+                buildDirectVerificationSummary({
+                  sessionRunId: this.currentSessionRunId,
+                  intents,
+                  executions: relevantExecutions
+                })
+              )
+            } catch {
+              // Fault-isolated persistence
+            }
+          }
+        }
+      }
+      return undefined
+    }
     this.consecutiveContinuations += 1
     this.totalContinuations += 1
     return { continue: true, additionalContext: decision.additionalContext }

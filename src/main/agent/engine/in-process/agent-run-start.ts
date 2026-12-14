@@ -12,6 +12,8 @@ function startInput(params: unknown): {
   sessionId: string
   agent: string
   planStep?: true
+  planRunId?: string
+  stepId?: string
   task: string
   researchQuestion?: string
   requestId?: string
@@ -37,6 +39,29 @@ function startInput(params: unknown): {
     throw new Error(`agentRun.start task exceeds the ${MAX_HOST_AGENT_TASK_BYTES}-byte limit`)
   }
   const requestId = typeof record.requestId === 'string' ? record.requestId.trim() : ''
+  let planRunId = ''
+  if (record.planRunId !== undefined) {
+    if (
+      typeof record.planRunId !== 'string' ||
+      !record.planRunId.trim() ||
+      record.planRunId.trim().length > 128 ||
+      !/^[A-Za-z0-9_-]+$/.test(record.planRunId.trim())
+    ) {
+      throw new Error('agentRun.start planRunId is invalid')
+    }
+    planRunId = record.planRunId.trim()
+  }
+  let stepId = ''
+  if (record.stepId !== undefined) {
+    if (
+      typeof record.stepId !== 'string' ||
+      !record.stepId.trim() ||
+      record.stepId.trim().length > 128
+    ) {
+      throw new Error('agentRun.start stepId is invalid')
+    }
+    stepId = record.stepId.trim()
+  }
   const researchQuestion = record.researchQuestion
   if (researchQuestion !== undefined && !isResearchQuestion(researchQuestion)) {
     throw new Error('agentRun.start researchQuestion is invalid')
@@ -45,6 +70,8 @@ function startInput(params: unknown): {
     sessionId,
     agent: agent.trim(),
     ...(record.planStep === true ? { planStep: true as const } : {}),
+    ...(record.planStep === true && planRunId ? { planRunId } : {}),
+    ...(record.planStep === true && stepId ? { stepId } : {}),
     task,
     ...(researchQuestion ? { researchQuestion } : {}),
     ...(requestId ? { requestId } : {})
@@ -71,6 +98,8 @@ export async function startSessionAgentRun(params: unknown): Promise<{ runId: st
     const handle = await session.agentRuns.start({
       agent: input.agent,
       ...(input.planStep ? { planStep: true as const } : {}),
+      ...(input.planRunId ? { planRunId: input.planRunId } : {}),
+      ...(input.stepId ? { stepId: input.stepId } : {}),
       task: input.task,
       ...(input.researchQuestion ? { researchQuestion: input.researchQuestion } : {}),
       ...(input.requestId ? { requestId: input.requestId } : {}),

@@ -40,11 +40,33 @@ export interface SessionResourceSnapshot {
 
 type HostRequest = (method: string, params: unknown) => Promise<unknown>
 
+const VALID_EXECUTION_LOCALITIES = new Set([
+  'worker_local',
+  'target_bound',
+  'desktop_host_bound',
+  'desktop_remote_safe',
+  'remote_worker_supported'
+])
+
+function validExecutionLocality(value: unknown): string | undefined {
+  return typeof value === 'string' && VALID_EXECUTION_LOCALITIES.has(value) ? value : undefined
+}
+
+function nonEmptyStrings(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const items = value.filter((item): item is string => typeof item === 'string' && item.length > 0)
+  return items.length > 0 ? items : undefined
+}
+
 export function sessionCapabilityCatalog(value: unknown): CapabilityCatalogSnapshot | undefined {
   if (!isRecord(value)) return undefined
   if (!Array.isArray(value.installedWrappers) || !Array.isArray(value.catalogPackages)) {
     return undefined
   }
+  const generation =
+    typeof value.generation === 'string' && value.generation.trim().length > 0
+      ? value.generation.trim()
+      : undefined
   const installedWrappers: PrerouterInstalledWrapper[] = []
   for (const item of value.installedWrappers) {
     if (
@@ -57,9 +79,11 @@ export function sessionCapabilityCatalog(value: unknown): CapabilityCatalogSnaps
     ) {
       continue
     }
-    const tags = Array.isArray(item.tags)
-      ? item.tags.filter((tag): tag is string => typeof tag === 'string' && tag.length > 0)
-      : undefined
+    const tags = nonEmptyStrings(item.tags)
+    const platforms = nonEmptyStrings(item.platforms)
+    const inputs = nonEmptyStrings(item.inputs)
+    const outputs = nonEmptyStrings(item.outputs)
+    const executionLocality = validExecutionLocality(item.executionLocality)
     installedWrappers.push({
       id: item.id,
       title: item.title,
@@ -67,7 +91,13 @@ export function sessionCapabilityCatalog(value: unknown): CapabilityCatalogSnaps
       ...(typeof item.packageId === 'string' && item.packageId
         ? { packageId: item.packageId }
         : {}),
-      ...(tags && tags.length > 0 ? { tags } : {})
+      ...(tags ? { tags } : {}),
+      ...(typeof item.version === 'string' && item.version ? { version: item.version } : {}),
+      ...(typeof item.source === 'string' && item.source ? { source: item.source } : {}),
+      ...(platforms ? { platforms } : {}),
+      ...(executionLocality ? { executionLocality } : {}),
+      ...(inputs ? { inputs } : {}),
+      ...(outputs ? { outputs } : {})
     })
   }
   const catalogPackages: PrerouterCatalogPackage[] = []
@@ -84,15 +114,25 @@ export function sessionCapabilityCatalog(value: unknown): CapabilityCatalogSnaps
     ) {
       continue
     }
+    const platforms = nonEmptyStrings(item.platforms)
+    const inputs = nonEmptyStrings(item.inputs)
+    const outputs = nonEmptyStrings(item.outputs)
+    const executionLocality = validExecutionLocality(item.executionLocality)
     catalogPackages.push({
       type: item.type,
       id: item.id,
       title: item.title,
       summary: item.summary,
-      ...(typeof item.category === 'string' && item.category ? { category: item.category } : {})
+      ...(typeof item.category === 'string' && item.category ? { category: item.category } : {}),
+      ...(typeof item.version === 'string' && item.version ? { version: item.version } : {}),
+      ...(typeof item.source === 'string' && item.source ? { source: item.source } : {}),
+      ...(platforms ? { platforms } : {}),
+      ...(executionLocality ? { executionLocality } : {}),
+      ...(inputs ? { inputs } : {}),
+      ...(outputs ? { outputs } : {})
     })
   }
-  return { installedWrappers, catalogPackages }
+  return { ...(generation ? { generation } : {}), installedWrappers, catalogPackages }
 }
 
 export function sessionContextFiles(value: unknown): SessionContextFile[] | undefined {

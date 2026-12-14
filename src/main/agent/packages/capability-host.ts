@@ -1,6 +1,11 @@
 import type { PhiHostRequestContext, PhiHostRequestHandler } from '../engine/types'
 import type { createCapabilityService } from './capability-service'
 import { CAPABILITY_HOST_METHODS } from './capability-tools'
+import {
+  runApprovedPreInstallBatch,
+  type PreInstallBatchExecutionInput,
+  type PreInstallBatchExecutionResult
+} from './preinstall-batch-runner'
 
 interface ExternalSkills {
   findSkills(params: unknown, context: PhiHostRequestContext): Promise<unknown>
@@ -16,6 +21,17 @@ export interface CapabilityRunBinding {
 export interface CapabilityHost {
   handlers: Record<string, PhiHostRequestHandler>
   assertCurrent(context: PhiHostRequestContext): void
+  /**
+   * Executes a fingerprint-bound pre-install approval batch (§3.6).
+   * Disabled by default (`enableBatchPreInstall: false`) until §5.3 replay passes.
+   */
+  executePreInstallBatch(
+    input: PreInstallBatchExecutionInput,
+    installItem: (
+      item: PreInstallBatchExecutionInput['liveItems'][number],
+      signal?: AbortSignal
+    ) => Promise<void>
+  ): Promise<PreInstallBatchExecutionResult>
 }
 
 /** Owns cancellation and live run identity outside all model-supplied arguments. */
@@ -24,6 +40,8 @@ export function createCapabilityHost(options: {
   external: ExternalSkills
   resolveRun(runtimeSessionId: string, context?: PhiHostRequestContext): CapabilityRunBinding
   onInstalled?: (result: unknown, context: PhiHostRequestContext) => void | Promise<void>
+  /** Opt-in flag for batch pre-install execution (§3.6); defaults to false. */
+  enableBatchPreInstall?: boolean
 }): CapabilityHost {
   const pending = new Map<
     string,
@@ -132,7 +150,13 @@ export function createCapabilityHost(options: {
       return { cancelled: operation?.controller.signal.aborted === true }
     }
   }
-  return { handlers, assertCurrent }
+  const executePreInstallBatch: CapabilityHost['executePreInstallBatch'] = (input, installItem) =>
+    runApprovedPreInstallBatch(input, {
+      enabled: options.enableBatchPreInstall === true,
+      installItem
+    })
+
+  return { handlers, assertCurrent, executePreInstallBatch }
 }
 
 function inputRecord(value: unknown): Record<string, unknown> {

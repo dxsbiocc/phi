@@ -40,6 +40,7 @@ import {
 } from './session-state'
 import { KernelAgentRunCoordinator } from '../agent-runs/coordinator'
 import { KernelPlanCoordinator } from '../plans/coordinator'
+import { normalizeWrapperJobStatusForReconcile } from '../../main/agent/plan/plan-run-execution-evidence'
 import type { KernelRuntimeServices } from '../../main/agent/engine/in-process/kernel-services'
 import { createDesktopMemoryHandlers } from './desktop-memory-handlers'
 import { updatePersistentSessionSelection } from '../sessions/selection'
@@ -166,7 +167,14 @@ export function createWorkerKernelAdapter(
         }
       }),
     (sessionId, requestId, runId) => agentRuns.childSettled(sessionId, requestId, runId),
-    (sessionId, requestId, runId) => agentRuns.childCompletion(sessionId, requestId, runId)
+    (sessionId, requestId, runId) => agentRuns.childCompletion(sessionId, requestId, runId),
+    async (sessionId, wrapperRunId) => {
+      if (!boundCore) return undefined
+      const raw = await boundCore
+        .requestHost('wrapperJob.status', { runId: wrapperRunId }, { sessionId })
+        .catch(() => null)
+      return normalizeWrapperJobStatusForReconcile(raw)
+    }
   )
   kernelServices.agentRuns = agentRuns
   kernelServices.plans = plans

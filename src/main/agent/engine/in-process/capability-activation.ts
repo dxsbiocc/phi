@@ -93,6 +93,8 @@ export interface CapabilityActivationController {
   listMcpSummaries(): CapabilityMcpToolSummary[]
   /** Current desktop MCP tool names (for conflict filtering and diffing). */
   getDesktopToolNames(): Set<string>
+  /** Active desktop MCP tools eligible for controlled child-session proxying (§2.3). */
+  listActiveDesktopToolsForProxy(): PhiTool[]
   /** Closes the currently held desktop MCP binding, if any. */
   closeDesktopMcp(): Promise<void>
   /** Snapshot & restore of monotonically activated MCP tool names (for Plan Mode transitions). */
@@ -237,6 +239,7 @@ class CapabilityActivationControllerImpl implements CapabilityActivationControll
     const essential = ensureEssentialPhiTool(tool)
     const toolName = essential.name
     const desktopTools = this.desktopTools
+    const activeNames = this.activeNames
     return {
       ...essential,
       loadMode: 'essential',
@@ -244,6 +247,9 @@ class CapabilityActivationControllerImpl implements CapabilityActivationControll
         const current = desktopTools.get(toolName)
         if (!current) {
           throw new Error(`MCP tool "${toolName}" is no longer connected`)
+        }
+        if (!activeNames.has(toolName)) {
+          throw new Error(`MCP tool "${toolName}" is currently deactivated`)
         }
         return current.execute(toolCallId, params, onUpdate, ctx, signal)
       }
@@ -891,6 +897,12 @@ class CapabilityActivationControllerImpl implements CapabilityActivationControll
   getDesktopToolNames(): Set<string> {
     return new Set(this.desktopTools.keys())
   }
+  listActiveDesktopToolsForProxy(): PhiTool[] {
+    return [...this.desktopTools.entries()]
+      .filter(([name]) => this.activeNames.has(name))
+      .map(([, tool]) => this.wrapDesktopDelegateTool(tool))
+      .sort((a, b) => stableCompare(a.name, b.name))
+  }
 
   closeDesktopMcp(): Promise<void> {
     return this.runSerialized(async () => {
@@ -968,27 +980,5 @@ class CapabilityActivationControllerImpl implements CapabilityActivationControll
 export function createCapabilityActivationController(
   options: CapabilityActivationControllerOptions = {}
 ): CapabilityActivationController {
-  const impl = new CapabilityActivationControllerImpl(options)
-  return {
-    threshold: impl.threshold,
-    maxActiveNativeMcp: impl.maxActiveNativeMcp,
-    getRevision: () => impl.getRevision(),
-    markChanged: () => impl.markChanged(),
-    setInitialDesktopMcp: (handle) => impl.setInitialDesktopMcp(handle),
-    setInitialLeasedMcp: (tools) => impl.setInitialLeasedMcp(tools),
-    getInitialActiveDesktopTools: () => impl.getInitialActiveDesktopTools(),
-    getInitialActiveLeasedTools: () => impl.getInitialActiveLeasedTools(),
-    syncDesktopMcp: (handle, syncOptions) => impl.syncDesktopMcp(handle, syncOptions),
-    syncLeasedMcp: (tools, syncOptions) => impl.syncLeasedMcp(tools, syncOptions),
-    setUnavailableMcpServers: (servers) => impl.setUnavailableMcpServers(servers),
-    listUnavailableMcpServers: () => impl.listUnavailableMcpServers(),
-    activate: (request, signal) => impl.activate(request, signal),
-    promoteNewlyInstalled: (toolNames, signal) => impl.promoteNewlyInstalled(toolNames, signal),
-    listMcpSummaries: () => impl.listMcpSummaries(),
-    getDesktopToolNames: () => impl.getDesktopToolNames(),
-    closeDesktopMcp: () => impl.closeDesktopMcp(),
-    snapshotActivatedNames: () => impl.snapshotActivatedNames(),
-    restoreActivatedNames: (names, signal) => impl.restoreActivatedNames(names, signal),
-    buildActivateTool: () => impl.buildActivateTool()
-  }
+  return new CapabilityActivationControllerImpl(options)
 }

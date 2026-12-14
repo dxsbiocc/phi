@@ -4,19 +4,33 @@ import type { PhiExtensionHost } from '../host'
 import { isRecord } from '../lib/common'
 import { rewriteBoundBashInput, type EnvironmentBinding } from '../lib/environment'
 import {
+  acquireEvalEnvGuard,
+  type AcquiredEvalEnvGuard,
+  type EvalEnvGuardOptions
+} from '../lib/eval-env-guard'
+import {
   appendSandboxDenialHint,
   type OsSandboxRuntime,
   type OsSandboxWrapOptions
 } from '../lib/os-sandbox'
 import {
+  buildJsOwnershipHeader,
+  buildPythonOwnershipHeader,
+  findJsHeaderInsertionOffset,
+  findPythonHeaderInsertionOffset,
+  insertEvalHeaderAt,
+  resolveEvalLanguageGroup,
+  STANDALONE_EVAL_MAGIC,
+  stripEvalHeadersStatelessly,
+  type EvalLanguageGroup
+} from '../lib/process-ownership-eval'
+import {
   PHI_OWNER_AGENT_RUN_ENV,
   PHI_OWNER_SESSION_ENV,
   posixShellQuote,
   powershellQuote,
-  stripJsOwnershipHeadersAt,
   stripLeadingBashOwnershipHeaders,
   stripLeadingPowershellOwnershipHeaders,
-  stripPythonOwnershipHeadersAt,
   unwrapBoundBashCommand
 } from '../lib/process-ownership-headers'
 
@@ -27,7 +41,7 @@ export interface ProcessOwnershipOwner {
   agentRunId?: string
 }
 
-export interface ProcessOwnershipExtensionOptions {
+export interface ProcessOwnershipExtensionOptions extends EvalEnvGuardOptions {
   /**
    * Optional live or static environment binding. Composing an active binding
    * here guarantees bash calls keep both environment isolation and process
@@ -42,9 +56,16 @@ export interface ProcessOwnershipExtensionOptions {
   extraEnv?: Readonly<Record<string, string>>
   /**
    * Optional live resolver returning the session's managed-first shim directory
-   * for main-agent bash/powershell routing (ignored when `environmentBinding` is active).
+   * for bash/powershell routing. When `environmentBinding` is also active, the
+   * binding's ecosystem takes precedence and `managedShimDir` remains on `PATH`
+   * for the non-bound ecosystem so Python expansion never drops R (and vice versa).
    */
   managedShimDir?: () => string | undefined
+  /**
+   * When false, `PHI_BYPASS_MANAGED_SHIMS=1` inside commands does not disable
+   * managed shim PATH injection (§2.2). Defaults to true for legacy callers.
+   */
+  allowHostBypass?: boolean
   /**
    * Optional pre-compiled OS-level sandbox runtime applied only at execution time
    * (never mutating tool arguments seen by history, approvals, or logs).
@@ -71,7 +92,6 @@ interface NormalizedOwner {
 }
 
 type ShellRewriteKind = 'bash' | 'powershell'
-type EvalLanguageGroup = 'python' | 'js'
 type OwnershipToolName = 'bash' | 'powershell' | 'eval'
 
 const OWNERSHIP_TOOL_NAMES: readonly OwnershipToolName[] = ['bash', 'powershell', 'eval']
@@ -107,6 +127,7 @@ interface ShellInjectedOwnershipState {
   owner: NormalizedOwner
   extraEnv: ReadonlyArray<readonly [string, string]>
   managedShimDir?: string
+  allowHostBypass: boolean
   preBound?: PreBoundBashSnapshot
 }
 
@@ -132,12 +153,6 @@ const directOwnershipState = new WeakMap<object, InjectedOwnershipState>()
 const derivedOwnershipState = new WeakMap<object, InjectedOwnershipState>()
 const installedToolOwnership = new WeakMap<object, InstalledToolOwnershipState>()
 
-const STANDALONE_EVAL_MAGIC = /^%(?:load|pip|bun|environment)(?:[ \t]+|$)/
-const PYTHON_FUTURE_IMPORT = /^from[ \t]+__future__[ \t]+import(?=[ \t(])/
-const PYTHON_TRIPLE_QUOTE = /^(?:[rRuU]{1,2})?("""|''')/
-const JS_USE_STRICT_LINE =
-  /^(?:'use strict'|"use strict")[ \t]*(?:;[ \t]*)?(?:\/\/[^\r\n]*)?(?:\r?\n|$)/
-const JS_USE_STRICT_INLINE = /^(?:'use strict'|"use strict")[ \t]*;[ \t]*/
 const SAFE_ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/
 
 function isSafeOwnerToken(value: string): boolean {
@@ -211,7 +226,8 @@ function sameKeyValueEntries(
 function fingerprintBoundBash(
   binding: EnvironmentBinding,
   hostEnvironment?: Readonly<Record<string, string | undefined>>,
-  extraEntries: ReadonlyArray<readonly [string, string]> = []
+  extraEntries: ReadonlyArray<readonly [string, string]> = [],
+  managedShimDir?: string
 ): string {
   const hostEnv = hostEnvironment ?? binding.hostEnv ?? process.env
   const variables = Object.entries(binding.variables).sort(([a], [b]) => a.localeCompare(b))
@@ -219,7 +235,7 @@ function fingerprintBoundBash(
   const hostEnvKeys = Object.keys(hostEnv)
     .filter((key) => SAFE_ENV_KEY.test(key) && !isPhiOwnerEnvKey(key))
     .sort()
-  return JSON.stringify([binding.ref, variables, sortedExtra, hostEnvKeys])
+  return JSON.stringify([binding.ref, variables, sortedExtra, hostEnvKeys, managedShimDir ?? null])
 }
 
 function findTrackedState<T extends InjectedOwnershipState>(
@@ -275,13 +291,19 @@ function buildShellHeaderLines(
   kind: ShellRewriteKind,
   normalized: NormalizedOwner,
   extraEntries: ReadonlyArray<readonly [string, string]>,
-  managedShimDir?: string
+  managedShimDir?: string,
+  allowHostBypass = true
 ): string[] {
   if (kind === 'bash') {
     const shimLines = managedShimDir
-      ? [
-          `[ "\${PHI_BYPASS_MANAGED_SHIMS:-0}" = "1" ] || case ":$PATH:" in *:${posixShellQuote(managedShimDir)}:*) ;; *) export PATH=${posixShellQuote(managedShimDir)}:"$PATH" ;; esac`
-        ]
+      ? allowHostBypass
+        ? [
+            `[ "\${PHI_BYPASS_MANAGED_SHIMS:-0}" = "1" ] || case ":$PATH:" in *:${posixShellQuote(managedShimDir)}:*) ;; *) export PATH=${posixShellQuote(managedShimDir)}:"$PATH" ;; esac`
+          ]
+        : [
+            'unset PHI_BYPASS_MANAGED_SHIMS',
+            `case ":$PATH:" in *:${posixShellQuote(managedShimDir)}:*) ;; *) export PATH=${posixShellQuote(managedShimDir)}:"$PATH" ;; esac`
+          ]
       : []
     return [
       ...shimLines,
@@ -293,9 +315,14 @@ function buildShellHeaderLines(
     ]
   }
   const psShimLines = managedShimDir
-    ? [
-        `if ($env:PHI_BYPASS_MANAGED_SHIMS -ne '1' -and -not (($env:PATH -split ';') -contains ${powershellQuote(managedShimDir)})) { $env:PATH = ${powershellQuote(`${managedShimDir};`)} + $env:PATH }`
-      ]
+    ? allowHostBypass
+      ? [
+          `if ($env:PHI_BYPASS_MANAGED_SHIMS -ne '1' -and -not (($env:PATH -split ';') -contains ${powershellQuote(managedShimDir)})) { $env:PATH = ${powershellQuote(`${managedShimDir};`)} + $env:PATH }`
+        ]
+      : [
+          'Remove-Item Env:PHI_BYPASS_MANAGED_SHIMS -ErrorAction SilentlyContinue',
+          `if (-not (($env:PATH -split ';') -contains ${powershellQuote(managedShimDir)})) { $env:PATH = ${powershellQuote(`${managedShimDir};`)} + $env:PATH }`
+        ]
     : []
   return [
     ...psShimLines,
@@ -313,12 +340,14 @@ function isReusableShellState(
   normalized: NormalizedOwner,
   extraEntries: ReadonlyArray<readonly [string, string]>,
   preBound?: PreBoundBashSnapshot,
-  managedShimDir?: string
+  managedShimDir?: string,
+  allowHostBypass = true
 ): boolean {
   if (!trusted || !envIntact) return false
   if (!sameOwner(trusted.owner, normalized)) return false
   if (!sameKeyValueEntries(trusted.extraEnv, extraEntries)) return false
   if (trusted.managedShimDir !== managedShimDir) return false
+  if (trusted.allowHostBypass !== allowHostBypass) return false
   return (
     preBound === undefined || trusted.preBound?.bindingFingerprint === preBound.bindingFingerprint
   )
@@ -341,7 +370,8 @@ function rewriteShellWithOwnership(
   owner: ProcessOwnershipOwner,
   extraEnv?: Readonly<Record<string, string>>,
   preBound?: PreBoundBashSnapshot,
-  managedShimDir?: string
+  managedShimDir?: string,
+  allowHostBypass = true
 ): Record<string, unknown> | undefined {
   const normalized = normalizeOwner(owner)
   if (!isRecord(input) || typeof input.command !== 'string') return undefined
@@ -349,7 +379,15 @@ function rewriteShellWithOwnership(
   const trusted = findTrustedShellState(input, kind, input.command)
   const envIntact = Boolean(trusted && envMatchesApplied(input.env, trusted.appliedEnv))
   if (
-    isReusableShellState(trusted, envIntact, normalized, extraEntries, preBound, managedShimDir)
+    isReusableShellState(
+      trusted,
+      envIntact,
+      normalized,
+      extraEntries,
+      preBound,
+      managedShimDir,
+      allowHostBypass
+    )
   ) {
     return input
   }
@@ -361,7 +399,7 @@ function rewriteShellWithOwnership(
   const sourceForEnv =
     envIntact && originalEnv !== undefined ? { ...input, env: originalEnv } : input
   const base = withOwnedEnvRecord(sourceForEnv, normalized, extraEntries)
-  const appliedCommand = `${buildShellHeaderLines(kind, normalized, extraEntries, managedShimDir).join('\n')}\n${originalCommand}`
+  const appliedCommand = `${buildShellHeaderLines(kind, normalized, extraEntries, managedShimDir, allowHostBypass).join('\n')}\n${originalCommand}`
   const result: Record<string, unknown> = { ...base, command: appliedCommand }
   const nextPreBound = preBound ?? trusted?.preBound
   recordOwnershipState(input, result, {
@@ -373,6 +411,7 @@ function rewriteShellWithOwnership(
     owner: normalized,
     extraEnv: extraEntries,
     ...(managedShimDir ? { managedShimDir } : {}),
+    allowHostBypass,
     ...(nextPreBound ? { preBound: nextPreBound } : {})
   })
   return result
@@ -392,238 +431,6 @@ export function rewritePowershellWithOwnership(
   extraEnv?: Readonly<Record<string, string>>
 ): Record<string, unknown> | undefined {
   return rewriteShellWithOwnership('powershell', input, owner, extraEnv)
-}
-
-function skipPythonBlankAndCommentLines(code: string, start: number): number {
-  let pos = start
-  while (pos < code.length) {
-    const rest = code.slice(pos)
-    const match = /^[ \t]*(?:#[^\r\n]*)?(?:\r?\n|$)/.exec(rest)
-    if (!match || match[0].length === 0) break
-    pos += match[0].length
-  }
-  return pos
-}
-
-function skipLineTailIfEmpty(code: string, start: number): number | undefined {
-  const match = /^[ \t]*(?:#[^\r\n]*)?(?:\r?\n|$)/.exec(code.slice(start))
-  if (!match) return undefined
-  return start + match[0].length
-}
-
-function skipPythonDocstringTail(code: string, start: number): number | undefined {
-  const emptyTail = skipLineTailIfEmpty(code, start)
-  if (emptyTail !== undefined) return emptyTail
-  const semi = /^[ \t]*;[ \t]*/.exec(code.slice(start))
-  if (!semi) return undefined
-  const afterSemi = start + semi[0].length
-  return skipLineTailIfEmpty(code, afterSemi) ?? afterSemi
-}
-
-function scanPythonTripleQuotedDocstring(code: string, start: number): number | undefined {
-  const open = PYTHON_TRIPLE_QUOTE.exec(code.slice(start))
-  if (!open) return undefined
-  const delimiter = open[1]!
-  let pos = start + open[0].length
-  while (pos < code.length) {
-    if (code[pos] === '\\') {
-      pos += 2
-      continue
-    }
-    if (code.startsWith(delimiter, pos)) {
-      return skipPythonDocstringTail(code, pos + delimiter.length)
-    }
-    pos += 1
-  }
-  return undefined
-}
-
-function scanPythonSingleLineString(code: string, start: number): number | undefined {
-  const open = /^(?:[rRuU]{1,2})?(["'])/.exec(code.slice(start))
-  if (!open) return undefined
-  const quote = open[1]!
-  let pos = start + open[0].length
-  while (pos < code.length) {
-    const ch = code[pos]
-    if (ch === '\r' || ch === '\n') return undefined
-    if (ch === '\\') {
-      pos += 2
-      continue
-    }
-    if (ch === quote) {
-      return skipPythonDocstringTail(code, pos + 1)
-    }
-    pos += 1
-  }
-  return undefined
-}
-
-function lineContinuationWidth(code: string, pos: number): number {
-  if (code[pos] !== '\\') return 0
-  if (code[pos + 1] === '\n') return 2
-  if (code[pos + 1] === '\r' && code[pos + 2] === '\n') return 3
-  return 0
-}
-
-function scanPythonFutureImport(code: string, start: number): number | undefined {
-  if (!PYTHON_FUTURE_IMPORT.test(code.slice(start))) return undefined
-  let pos = start
-  let parenDepth = 0
-  while (pos < code.length) {
-    const ch = code[pos]
-    if (ch === '#') {
-      const nl = code.indexOf('\n', pos)
-      pos = nl === -1 ? code.length : nl
-      continue
-    }
-    const contWidth = lineContinuationWidth(code, pos)
-    if (contWidth > 0) {
-      pos += contWidth
-      continue
-    }
-    if (ch === '(') parenDepth += 1
-    else if (ch === ')' && parenDepth > 0) parenDepth -= 1
-    else if (ch === ';' && parenDepth === 0) {
-      pos += 1
-      while (pos < code.length && (code[pos] === ' ' || code[pos] === '\t')) pos += 1
-      const next = code[pos]
-      if (next === undefined || next === '#' || next === '\r' || next === '\n') {
-        return skipLineTailIfEmpty(code, pos) ?? pos
-      }
-      return pos
-    } else if (ch === '\r' || ch === '\n') {
-      pos += ch === '\r' && code[pos + 1] === '\n' ? 2 : 1
-      if (parenDepth === 0) return pos
-      continue
-    }
-    pos += 1
-  }
-  return pos
-}
-
-function findPythonHeaderInsertionOffset(code: string): number {
-  let pos = code.startsWith('\uFEFF') ? 1 : 0
-  pos = skipPythonBlankAndCommentLines(code, pos)
-
-  const afterTripleDoc = scanPythonTripleQuotedDocstring(code, pos)
-  if (afterTripleDoc !== undefined) {
-    if (skipPythonBlankAndCommentLines(code, afterTripleDoc) < code.length) {
-      pos = afterTripleDoc
-    }
-  } else {
-    // Only treat a single-line string literal as a module docstring when followed
-    // by a `from __future__ import`; otherwise leave it untouched so a REPL cell
-    // containing a bare string expression still returns that string value.
-    const afterSingleDoc = scanPythonSingleLineString(code, pos)
-    if (afterSingleDoc !== undefined) {
-      const peek = skipPythonBlankAndCommentLines(code, afterSingleDoc)
-      if (PYTHON_FUTURE_IMPORT.test(code.slice(peek))) {
-        pos = afterSingleDoc
-      }
-    }
-  }
-
-  while (pos < code.length) {
-    const next = skipPythonBlankAndCommentLines(code, pos)
-    const afterFuture = scanPythonFutureImport(code, next)
-    if (afterFuture === undefined) {
-      pos = next
-      break
-    }
-    pos = afterFuture
-  }
-  return pos
-}
-
-function skipJsTrivia(code: string, start: number): number {
-  let pos = start
-  while (pos < code.length) {
-    const ch = code[pos]
-    if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') {
-      pos += 1
-      continue
-    }
-    if (ch === '/' && code[pos + 1] === '/') {
-      pos += 2
-      while (pos < code.length && code[pos] !== '\n') pos += 1
-      continue
-    }
-    if (ch === '/' && code[pos + 1] === '*') {
-      const end = code.indexOf('*/', pos + 2)
-      if (end === -1) return code.length
-      pos = end + 2
-      continue
-    }
-    break
-  }
-  return pos
-}
-
-function findJsHeaderInsertionOffset(code: string): number {
-  let pos = code.startsWith('\uFEFF') ? 1 : 0
-  if (code.startsWith('#!', pos)) {
-    const nl = code.indexOf('\n', pos)
-    pos = nl === -1 ? code.length : nl + 1
-  }
-  pos = skipJsTrivia(code, pos)
-  const rest = code.slice(pos)
-  const strictLine = JS_USE_STRICT_LINE.exec(rest)
-  if (strictLine) return pos + strictLine[0].length
-  const strictInline = JS_USE_STRICT_INLINE.exec(rest)
-  if (strictInline) return pos + strictInline[0].length
-  return pos
-}
-
-function insertHeaderAt(code: string, offset: number, header: string): string {
-  const prefix = code.slice(0, offset)
-  const suffix = code.slice(offset)
-  if (prefix.length > 0 && !prefix.endsWith('\n')) {
-    return `${prefix}\n${header}${suffix}`
-  }
-  return `${prefix}${header}${suffix}`
-}
-
-function buildPythonOwnershipHeader(owner: NormalizedOwner): string {
-  const lines = [
-    'import os as __phi_owner_os',
-    `__phi_owner_os.environ[${JSON.stringify(PHI_OWNER_SESSION_ENV)}] = ${JSON.stringify(owner.sessionId)}`,
-    owner.agentRunId !== undefined
-      ? `__phi_owner_os.environ[${JSON.stringify(PHI_OWNER_AGENT_RUN_ENV)}] = ${JSON.stringify(owner.agentRunId)}`
-      : `__phi_owner_os.environ.pop(${JSON.stringify(PHI_OWNER_AGENT_RUN_ENV)}, None)`
-  ]
-  return `${lines.join('\n')}\n`
-}
-
-function buildJsOwnershipHeader(owner: NormalizedOwner): string {
-  const runStatement =
-    owner.agentRunId !== undefined
-      ? `process.env.${PHI_OWNER_AGENT_RUN_ENV} = ${JSON.stringify(owner.agentRunId)};`
-      : `delete process.env.${PHI_OWNER_AGENT_RUN_ENV};`
-  return `if (typeof process !== 'undefined' && process.env) { process.env.${PHI_OWNER_SESSION_ENV} = ${JSON.stringify(owner.sessionId)}; ${runStatement} }\n`
-}
-
-function resolveEvalLanguageGroup(languageField: unknown): EvalLanguageGroup | undefined {
-  const language = typeof languageField === 'string' ? languageField.trim().toLowerCase() : 'py'
-  if (language === 'py' || language === 'python') return 'python'
-  if (
-    language === 'js' ||
-    language === 'javascript' ||
-    language === 'ts' ||
-    language === 'typescript'
-  ) {
-    return 'js'
-  }
-  return undefined
-}
-
-function stripEvalHeadersStatelessly(code: string, languageGroup: EvalLanguageGroup): string {
-  const initialOffset =
-    languageGroup === 'python'
-      ? findPythonHeaderInsertionOffset(code)
-      : findJsHeaderInsertionOffset(code)
-  return languageGroup === 'python'
-    ? stripPythonOwnershipHeadersAt(code, initialOffset)
-    : stripJsOwnershipHeadersAt(code, initialOffset)
 }
 
 export function rewriteEvalWithOwnership(
@@ -657,7 +464,7 @@ export function rewriteEvalWithOwnership(
     languageGroup === 'python'
       ? buildPythonOwnershipHeader(normalized)
       : buildJsOwnershipHeader(normalized)
-  const appliedCode = insertHeaderAt(originalCode, offset, header)
+  const appliedCode = insertEvalHeaderAt(originalCode, offset, header)
   const result: Record<string, unknown> = { ...input, code: appliedCode }
   recordOwnershipState(input, result, {
     kind: 'eval',
@@ -684,7 +491,8 @@ function linkDerivedState(
 
 function resolveBindingContext(
   options: ProcessOwnershipExtensionOptions | undefined,
-  extraEntries: ReadonlyArray<readonly [string, string]>
+  extraEntries: ReadonlyArray<readonly [string, string]>,
+  managedShimDir?: string
 ): {
   binding: EnvironmentBinding | undefined
   hostEnvironment: Readonly<Record<string, string | undefined>> | undefined
@@ -699,7 +507,9 @@ function resolveBindingContext(
   return {
     binding,
     hostEnvironment,
-    fingerprint: binding ? fingerprintBoundBash(binding, hostEnvironment, extraEntries) : undefined
+    fingerprint: binding
+      ? fingerprintBoundBash(binding, hostEnvironment, extraEntries, managedShimDir)
+      : undefined
   }
 }
 
@@ -743,16 +553,22 @@ function rewriteExtensionBashInput(
 ): Record<string, unknown> | undefined {
   if (!isRecord(eventInput) || typeof eventInput.command !== 'string') return undefined
   const extraEntries = validExtraEnvEntries(options?.extraEnv)
-  const { binding, hostEnvironment, fingerprint } = resolveBindingContext(options, extraEntries)
+  const allowHostBypass = options?.allowHostBypass ?? true
+  const activeShimDir = options?.managedShimDir?.()
+  const { binding, hostEnvironment, fingerprint } = resolveBindingContext(
+    options,
+    extraEntries,
+    activeShimDir
+  )
   const trusted = findTrustedShellState(eventInput, 'bash', eventInput.command)
   const envIntact = Boolean(trusted && envMatchesApplied(eventInput.env, trusted.appliedEnv))
-
-  const activeShimDir = !binding ? options?.managedShimDir?.() : undefined
+  const effectiveHeaderShimDir = binding ? undefined : activeShimDir
   if (
     trusted &&
     envIntact &&
     trusted.preBound?.bindingFingerprint === fingerprint &&
-    trusted.managedShimDir === activeShimDir
+    trusted.managedShimDir === effectiveHeaderShimDir &&
+    trusted.allowHostBypass === allowHostBypass
   ) {
     return rewriteShellWithOwnership(
       'bash',
@@ -760,7 +576,8 @@ function rewriteExtensionBashInput(
       normalized,
       options?.extraEnv,
       trusted.preBound,
-      activeShimDir
+      effectiveHeaderShimDir,
+      allowHostBypass
     )
   }
 
@@ -780,23 +597,150 @@ function rewriteExtensionBashInput(
         normalized,
         options?.extraEnv,
         undefined,
-        activeShimDir
+        activeShimDir,
+        allowHostBypass
       )
     )
   }
-  const effectiveBinding: EnvironmentBinding =
-    extraEntries.length > 0
-      ? { ...binding, variables: { ...binding.variables, ...Object.fromEntries(extraEntries) } }
-      : binding
+  const mergedVariables: Record<string, string> = {
+    ...binding.variables,
+    ...(extraEntries.length > 0 ? Object.fromEntries(extraEntries) : {})
+  }
+  // Preserve cross-ecosystem managed shims when a single ecosystem binding is active:
+  // insert activeShimDir right after the bound environment's own prefix PATH entries
+  // and BEFORE host/system PATH entries so the bound ecosystem wins while the non-bound
+  // ecosystem still routes through its managed shim instead of falling back to host.
+  if (activeShimDir) {
+    const existingPath = mergedVariables.PATH
+    if (existingPath) {
+      const segments = existingPath.split(':').filter((s) => s.length > 0)
+      if (!segments.includes(activeShimDir)) {
+        const boundPrefixes = [mergedVariables.CONDA_PREFIX, mergedVariables.VIRTUAL_ENV].filter(
+          (p): p is string => typeof p === 'string' && p.length > 0
+        )
+        let insertIdx = 0
+        if (boundPrefixes.length > 0) {
+          while (
+            insertIdx < segments.length &&
+            boundPrefixes.some(
+              (prefix) =>
+                segments[insertIdx] === prefix || segments[insertIdx]!.startsWith(`${prefix}/`)
+            )
+          ) {
+            insertIdx += 1
+          }
+        }
+        // Fallback: if no CONDA_PREFIX/VIRTUAL_ENV matched, keep the first bound bin dir ahead.
+        if (insertIdx === 0 && segments.length > 0) insertIdx = 1
+        segments.splice(insertIdx, 0, activeShimDir)
+        mergedVariables.PATH = segments.join(':')
+      }
+    } else {
+      const hostPath = hostEnvironment?.PATH
+      mergedVariables.PATH =
+        typeof hostPath === 'string' && hostPath.length > 0
+          ? `${activeShimDir}:${hostPath}`
+          : activeShimDir
+    }
+  }
+  const effectiveBinding: EnvironmentBinding = { ...binding, variables: mergedVariables }
   const boundInput =
     rewriteBoundBashInput(sourceInput, effectiveBinding, hostEnvironment) ?? sourceInput
   return linkDerivedState(
     eventInput,
-    rewriteShellWithOwnership('bash', boundInput, normalized, options?.extraEnv, {
-      originalCommand,
-      originalEnv,
-      bindingFingerprint: fingerprint!
-    })
+    rewriteShellWithOwnership(
+      'bash',
+      boundInput,
+      normalized,
+      options?.extraEnv,
+      {
+        originalCommand,
+        originalEnv,
+        bindingFingerprint: fingerprint!
+      },
+      undefined,
+      allowHostBypass
+    )
+  )
+}
+
+function rewriteExtensionPowershellInput(
+  eventInput: unknown,
+  normalized: NormalizedOwner,
+  options?: ProcessOwnershipExtensionOptions
+): Record<string, unknown> | undefined {
+  if (!isRecord(eventInput) || typeof eventInput.command !== 'string') return undefined
+  const extraEntries = validExtraEnvEntries(options?.extraEnv)
+  const allowHostBypass = options?.allowHostBypass ?? true
+  const activeShimDir = options?.managedShimDir?.()
+  const { binding, hostEnvironment } = resolveBindingContext(options, extraEntries, activeShimDir)
+  if (!binding) {
+    return rewriteShellWithOwnership(
+      'powershell',
+      eventInput,
+      normalized,
+      options?.extraEnv,
+      undefined,
+      activeShimDir,
+      allowHostBypass
+    )
+  }
+  const mergedEnv: Record<string, string> = {
+    ...binding.variables,
+    ...(extraEntries.length > 0 ? Object.fromEntries(extraEntries) : {})
+  }
+  const sep =
+    process.platform === 'win32' || (mergedEnv.PATH ?? mergedEnv.Path ?? '').includes(';')
+      ? ';'
+      : ':'
+  if (activeShimDir) {
+    const readEnvPath = (
+      env?: Readonly<Record<string, string | undefined>>
+    ): string | undefined => {
+      if (!env) return undefined
+      const key =
+        typeof env.PATH === 'string'
+          ? 'PATH'
+          : Object.keys(env).find((k) => k.toLowerCase() === 'path')
+      return key ? env[key] : undefined
+    }
+    const boundPath = readEnvPath(mergedEnv)
+    const hostPath = readEnvPath(hostEnvironment)
+    if (boundPath) {
+      const segments = boundPath.split(sep).filter((s) => s.length > 0)
+      const norm = (v: string): string => (sep === ';' ? v.toLowerCase() : v)
+      if (!segments.some((s) => norm(s) === norm(activeShimDir))) {
+        const boundPrefixes = [mergedEnv.CONDA_PREFIX, mergedEnv.VIRTUAL_ENV, mergedEnv.R_HOME]
+          .filter((p): p is string => typeof p === 'string' && p.length > 0)
+          .map(norm)
+        let insertIdx = 0
+        while (
+          boundPrefixes.length > 0 &&
+          insertIdx < segments.length &&
+          boundPrefixes.some((p) => {
+            const s = norm(segments[insertIdx]!)
+            return s === p || s.startsWith(`${p}/`) || s.startsWith(`${p}\\`)
+          })
+        ) {
+          insertIdx += 1
+        }
+        if (insertIdx === 0 && segments.length > 0) insertIdx = 1
+        segments.splice(insertIdx, 0, activeShimDir)
+        mergedEnv.PATH = segments.join(sep)
+      }
+    } else {
+      mergedEnv.PATH =
+        hostPath && hostPath.length > 0 ? `${activeShimDir}${sep}${hostPath}` : activeShimDir
+    }
+  }
+  return rewriteShellWithOwnership(
+    'powershell',
+    eventInput,
+    normalized,
+    mergedEnv,
+    undefined,
+    undefined,
+    allowHostBypass
   )
 }
 
@@ -807,18 +751,7 @@ function rewriteToolInputForExecution(
   options?: ProcessOwnershipExtensionOptions
 ): Record<string, unknown> | undefined {
   if (toolName === 'bash') return rewriteExtensionBashInput(args, owner, options)
-  if (toolName === 'powershell') {
-    const { binding } = resolveBindingContext(options, [])
-    const activeShimDir = !binding ? options?.managedShimDir?.() : undefined
-    return rewriteShellWithOwnership(
-      'powershell',
-      args,
-      owner,
-      options?.extraEnv,
-      undefined,
-      activeShimDir
-    )
-  }
+  if (toolName === 'powershell') return rewriteExtensionPowershellInput(args, owner, options)
   return rewriteEvalWithOwnership(args, owner)
 }
 
@@ -909,15 +842,50 @@ export function installProcessOwnershipToolWrapper(
     const state: InstalledToolOwnershipState = { owner: normalized, options }
     const originalExecute = target.execute.bind(target)
     target.execute = (toolCallId, args, signal, onUpdate, context) => {
-      const rewritten = rewriteToolInputForExecution(toolName, args, state.owner, state.options)
-      const sandboxed = applyOsSandboxToShellExecution(
-        toolName,
-        toolCallId,
-        rewritten ?? args,
-        state.options
-      )
-      const result = originalExecute(toolCallId, sandboxed.args, signal, onUpdate, context)
-      return sandboxed.sandboxApplied ? attachSandboxDenialDiagnostics(result) : result
+      const acquired =
+        toolName === 'eval' ? acquireEvalEnvGuard(args, state.options) : ({ kind: 'none' } as const)
+      if (acquired.kind === 'blocked') {
+        throw new Error(acquired.reason)
+      }
+      const lease = acquired.kind === 'acquired' ? acquired.lease : undefined
+      try {
+        const rewritten = rewriteToolInputForExecution(toolName, args, state.owner, state.options)
+        const sandboxed = applyOsSandboxToShellExecution(
+          toolName,
+          toolCallId,
+          rewritten ?? args,
+          state.options
+        )
+        const result = originalExecute(toolCallId, sandboxed.args, signal, onUpdate, context)
+        const settle = (resolved: unknown): unknown => {
+          try {
+            const isErr =
+              resolved &&
+              typeof resolved === 'object' &&
+              (resolved as { isError?: unknown }).isError === true
+            if (!isErr) lease?.recordSuccess(toolCallId || 'eval')
+          } finally {
+            lease?.release()
+          }
+          return resolved
+        }
+        const isThenable =
+          result !== null &&
+          (typeof result === 'object' || typeof result === 'function') &&
+          typeof (result as PromiseLike<unknown>).then === 'function'
+        const wrapped = lease
+          ? isThenable
+            ? (result as PromiseLike<unknown>).then(settle, (err) => {
+                lease.release()
+                throw err
+              })
+            : settle(result)
+          : result
+        return sandboxed.sandboxApplied ? attachSandboxDenialDiagnostics(wrapped) : wrapped
+      } catch (err) {
+        lease?.release()
+        throw err
+      }
     }
     installedToolOwnership.set(target, state)
   }
@@ -974,21 +942,55 @@ export function createProcessOwnershipExtension(
   options?: ProcessOwnershipExtensionOptions
 ): ExtensionFactory {
   const normalized = normalizeOwner(owner)
+  const hasEvalGuard = Boolean(options?.getEvalEnvGuard || options?.evalEnvGuard)
   return (pi) => {
+    const pendingLeases = new Map<string, AcquiredEvalEnvGuard>()
+    const anonymousLeases: AcquiredEvalEnvGuard[] = []
+    const clearAllPending = (): void => {
+      for (const lease of pendingLeases.values()) lease.release()
+      pendingLeases.clear()
+      while (anonymousLeases.length > 0) {
+        anonymousLeases.pop()?.release()
+      }
+    }
     pi.on('tool_call', (event) => {
       if (event.toolName === 'bash') {
         const input = rewriteExtensionBashInput(event.input, normalized, options)
         return input ? { input } : undefined
       }
       if (event.toolName === 'powershell') {
-        const input = rewritePowershellWithOwnership(event.input, normalized, options?.extraEnv)
+        const input = rewriteExtensionPowershellInput(event.input, normalized, options)
         return input ? { input } : undefined
       }
       if (event.toolName === 'eval') {
+        if (hasEvalGuard) {
+          const acquired = acquireEvalEnvGuard(event.input, options)
+          if (acquired.kind === 'blocked') return { block: true, reason: acquired.reason }
+          if (acquired.kind === 'acquired') {
+            const callId = (event as { toolCallId?: string }).toolCallId
+            if (callId && !pendingLeases.has(callId)) pendingLeases.set(callId, acquired.lease)
+            else if (!callId) anonymousLeases.push(acquired.lease)
+            else acquired.lease.release()
+          }
+        }
         const input = rewriteEvalWithOwnership(event.input, normalized)
         return input ? { input } : undefined
       }
       return undefined
     })
+    if (hasEvalGuard) {
+      pi.on('tool_result', (event) => {
+        if (event.toolName !== 'eval') return undefined
+        const callId = event.toolCallId
+        const lease = callId ? pendingLeases.get(callId) : anonymousLeases.shift()
+        if (callId) pendingLeases.delete(callId)
+        if (lease) {
+          if (!event.isError) lease.recordSuccess(callId || 'eval')
+          lease.release()
+        }
+        return undefined
+      })
+      pi.on('turn_end', () => clearAllPending())
+    }
   }
 }

@@ -1,5 +1,9 @@
 import type { PresentedFile } from '../../../../../shared/presentedFileTypes'
-import type { PlanRunTimelineSnapshot, PlanSpec } from '../../../../../shared/planRunTypes'
+import type {
+  PlanMethodIntent,
+  PlanRunTimelineSnapshot,
+  PlanSpec
+} from '../../../../../shared/planRunTypes'
 
 export interface PresentedFilesItem {
   id: string
@@ -19,6 +23,7 @@ export interface PlanReviewItem {
   content: string
   planFilePath: string
   steps?: PlanSpec
+  previousMethodIntents?: PlanMethodIntent[]
   status: 'pending' | 'approval_requested' | 'approved' | 'revise' | 'cancelled'
   note?: string
 }

@@ -9,19 +9,26 @@ import { KERNEL_EVENT_PLAN_RUN_UPDATED, type JsonValue } from '../../shared/kern
 import type { AgentRunCancelCause } from '../../main/agent/agents/registry'
 import type { KernelPlanRuntime } from '../../main/agent/engine/in-process/kernel-services'
 import type { AgentRunCompletion } from '../../main/agent/plan/execution/agent-run-completions'
+import { createPlanRunService, type PlanRunService } from '../../main/agent/plan/plan-run-service'
 import {
-  createPlanRunService,
-  type PlanRunService,
-  type PlanRunServiceStore
-} from '../../main/agent/plan/plan-run-service'
-import {
+  createDefaultPlanRunStore,
   listPlanRuns,
-  listUnfinishedPlanRuns,
   readPlanRun,
-  readPlanRunEvidenceFingerprints,
+  readPlanRunAuthorizedConstraintChanges,
+  readPlanRunExecutionEvidence,
+  readPlanRunRecoveryBudgets,
   writePlanRun,
-  writePlanRunEvidenceFingerprints
+  writePlanRunAuthorizedConstraintChanges,
+  writePlanRunExecutionEvidence,
+  writePlanRunRecoveryBudgets
 } from '../../main/agent/plan/persistence/plan-run-store'
+import type { AuthorizedConstraintChange } from '../../main/agent/engine/phi-extension/lib/method-constraints'
+import type { WrapperReconcileStatus } from '../../main/agent/plan/plan-run-execution-evidence'
+import {
+  ExecutionEvidenceStore,
+  type ExecutionEvidenceRecord,
+  type ToolExecutionReceipt
+} from '../../main/agent/engine/phi-extension/lib/execution-evidence'
 import { readMigration } from '../sessions/migration'
 import { kernelSessionMigrationPaths } from '../sessions/paths'
 import type { KernelProtocolCore } from '../protocol'
@@ -50,18 +57,14 @@ export class KernelPlanCoordinator implements KernelPlanRuntime {
       sessionId: string,
       requestId: string,
       runId: string
-    ) => AgentRunCompletion | undefined = () => undefined
+    ) => AgentRunCompletion | undefined = () => undefined,
+    private readonly queryWrapperJobStatus?: (
+      sessionId: string,
+      wrapperRunId: string
+    ) => Promise<WrapperReconcileStatus | undefined>
   ) {
-    const store: PlanRunServiceStore = {
-      write: (state) => writePlanRun(state, this.agentDir),
-      read: (sessionId, runId) => readPlanRun(sessionId, runId, this.agentDir),
-      list: (sessionId) => listPlanRuns(sessionId, this.agentDir),
-      listUnfinished: (sessionId) => listUnfinishedPlanRuns(sessionId, this.agentDir),
-      writeEvidenceFingerprints: (sessionId, runId, fingerprints) =>
-        writePlanRunEvidenceFingerprints(sessionId, runId, fingerprints, this.agentDir),
-      readEvidenceFingerprints: (sessionId, runId) =>
-        readPlanRunEvidenceFingerprints(sessionId, runId, this.agentDir)
-    }
+    const store = createDefaultPlanRunStore(this.agentDir)
+    const evidenceStore = new ExecutionEvidenceStore()
     this.service = createPlanRunService({
       engine: {
         agentRuns: {
@@ -113,7 +116,9 @@ export class KernelPlanCoordinator implements KernelPlanRuntime {
       logError: (error, metadata) => {
         this.diagnostic(`Plan ${metadata.runId} ${metadata.source} failed: ${String(error)}`)
       },
-      store
+      store,
+      evidenceStore,
+      readTargetKernelCapabilities: () => new Set(['methodConstraintsV1'])
     })
   }
 
@@ -121,10 +126,61 @@ export class KernelPlanCoordinator implements KernelPlanRuntime {
     this.core = core
   }
 
+  recordToolReceipt(sessionId: string, receipt: ToolExecutionReceipt): void {
+    this.service.recordToolReceipt?.(receipt, sessionId)
+  }
+
+  findExecutionByWrapperRunId(
+    sessionId: string,
+    planRunId: string,
+    wrapperRunId: string
+  ): ExecutionEvidenceRecord | undefined {
+    return this.service.findExecutionByWrapperRunId?.(sessionId, planRunId, wrapperRunId)
+  }
+
+  reconcilePendingWrappers(
+    sessionId: string,
+    planRunId: string,
+    lookup: Parameters<NonNullable<PlanRunService['reconcilePendingWrappers']>>[2]
+  ): Promise<number> {
+    return (
+      this.service.reconcilePendingWrappers?.(sessionId, planRunId, lookup) ?? Promise.resolve(0)
+    )
+  }
+
+  recordAuthorizedConstraintChange(
+    sessionId: string,
+    planRunId: string,
+    change: AuthorizedConstraintChange
+  ): void {
+    this.service.recordAuthorizedConstraintChange?.(sessionId, planRunId, change)
+  }
+
+  readAuthorizedConstraintChanges(
+    sessionId: string,
+    planRunId: string
+  ): readonly AuthorizedConstraintChange[] {
+    return this.service.readAuthorizedConstraintChanges?.(sessionId, planRunId) ?? []
+  }
+
+  private async reconcileSessionPendingWrappers(sessionId: string): Promise<void> {
+    if (!this.queryWrapperJobStatus) return
+    const runs = await this.service.list(sessionId).catch(() => [])
+    for (const run of runs) {
+      if (run.status !== 'running' && run.status !== 'paused') continue
+      await this.reconcilePendingWrappers(sessionId, run.id, (wrapperRunId) =>
+        this.queryWrapperJobStatus!(sessionId, wrapperRunId)
+      ).catch((error) => {
+        this.diagnostic(`Plan ${run.id} wrapper reconcile failed: ${String(error)}`)
+      })
+    }
+  }
+
   async openSession(sessionId: string): Promise<void> {
     await this.importAdoptedRuns(sessionId)
     this.loaded.add(sessionId)
     await this.service.recoverSession(sessionId)
+    await this.reconcileSessionPendingWrappers(sessionId)
     // Agent-run receipts open first and settle every request the previous kernel left
     // open, so an unknown plan launch whose request is settled cannot still be running.
     await this.service.releaseSettledLaunches(
@@ -140,14 +196,16 @@ export class KernelPlanCoordinator implements KernelPlanRuntime {
     return this.service.replayResearchPauses(sessionId)
   }
 
-  replayRecoverableEvents(sessionId: string): Promise<void> {
+  async replayRecoverableEvents(sessionId: string): Promise<void> {
+    await this.reconcileSessionPendingWrappers(sessionId)
     // A genuine session.open/rebind may have lost an earlier event before
     // desktop binding. Always allow receipt recovery; the desktop dedupes it.
-    return this.service.replayRecoverableEvents(sessionId, true)
+    await this.service.replayRecoverableEvents(sessionId, true)
   }
 
   closeSession(sessionId: string): void {
     this.loaded.delete(sessionId)
+    this.service.evictSession?.(sessionId)
   }
 
   async suspendSession(sessionId: string): Promise<void> {
@@ -167,6 +225,37 @@ export class KernelPlanCoordinator implements KernelPlanRuntime {
     for (const legacy of listPlanRuns(sourceSessionId, this.agentDir)) {
       if (readPlanRun(sessionId, legacy.id, this.agentDir)) continue
       writePlanRun({ ...structuredClone(legacy), sessionId }, this.agentDir)
+      if (!readPlanRunExecutionEvidence(sessionId, legacy.id, this.agentDir)) {
+        const legacyEvidence = readPlanRunExecutionEvidence(
+          sourceSessionId,
+          legacy.id,
+          this.agentDir
+        )
+        if (legacyEvidence && legacyEvidence.length > 0) {
+          writePlanRunExecutionEvidence(sessionId, legacy.id, legacyEvidence, this.agentDir)
+        }
+      }
+      if (!readPlanRunRecoveryBudgets(sessionId, legacy.id, this.agentDir)) {
+        const legacyBudgets = readPlanRunRecoveryBudgets(sourceSessionId, legacy.id, this.agentDir)
+        if (legacyBudgets) {
+          writePlanRunRecoveryBudgets(sessionId, legacy.id, legacyBudgets, this.agentDir)
+        }
+      }
+      if (!readPlanRunAuthorizedConstraintChanges(sessionId, legacy.id, this.agentDir)) {
+        const legacyChanges = readPlanRunAuthorizedConstraintChanges(
+          sourceSessionId,
+          legacy.id,
+          this.agentDir
+        )
+        if (legacyChanges && legacyChanges.length > 0) {
+          writePlanRunAuthorizedConstraintChanges(
+            sessionId,
+            legacy.id,
+            legacyChanges,
+            this.agentDir
+          )
+        }
+      }
     }
   }
 
@@ -237,5 +326,19 @@ export class KernelPlanCoordinator implements KernelPlanRuntime {
 
   stop(sessionId: string, runId: string, cause?: AgentRunCancelCause): Promise<PlanRunState> {
     return this.service.stop(sessionId, runId, cause)
+  }
+
+  getStepForbiddenIntents(
+    sessionId: string,
+    planRunId: string,
+    stepId: string
+  ): readonly import('../../shared/planRunTypes').PlanMethodIntent[] {
+    const state = readPlanRun(sessionId, planRunId, this.agentDir)
+    if (!state || state.sessionId !== sessionId) return []
+    return (state.spec.methodIntents ?? []).filter(
+      (intent) =>
+        intent.mode === 'forbidden' &&
+        (!intent.scope?.stepIds?.length || intent.scope.stepIds.includes(stepId))
+    )
   }
 }

@@ -8,6 +8,7 @@ import { filterMainScriptTools } from '../../enablement'
 import type { PhiTool } from '../types'
 import { UnknownRecord, isRecord, stringValue } from './common'
 import { loadDesktopMcpHostTools } from './desktop-mcp-host-tools'
+import { filterDesktopMcpToolsForHost } from './session-discovery-helpers'
 import { requestHost } from './ipc'
 import { DefaultResourceLoader } from './session-factory'
 import { sessions } from './state'
@@ -154,15 +155,42 @@ export function createSessionCapabilityRefreshHandler(deps: {
           if (resourceSnapshot) {
             try {
               resetWrapperCompositionCatalogCache()
-              const wrappers = listWrapperCompositionCatalog().map((entry) => ({
-                id: entry.manifest.id,
-                title: entry.manifest.name,
-                summary: entry.manifest.summary,
-                ...(entry.packageId ? { packageId: entry.packageId } : {})
-              }))
+              const prevCatalog = resourceSnapshot.capabilityCatalog
+              const prevById = new Map(
+                (prevCatalog?.installedWrappers ?? []).map((item) => [item.id, item])
+              )
+              const wrappers = listWrapperCompositionCatalog({ agentDir, projectDir: cwd }).map(
+                (entry) => {
+                  const prev = prevById.get(entry.manifest.id)
+                  const manifestMeta = entry.manifest as {
+                    version?: string
+                    tags?: readonly string[]
+                    platforms?: readonly string[]
+                    executionLocality?: string
+                    inputs?: Record<string, unknown>
+                    outputs?: Record<string, unknown>
+                  }
+                  return {
+                    ...prev,
+                    id: entry.manifest.id,
+                    title: entry.manifest.name,
+                    summary: entry.manifest.summary,
+                    ...(entry.packageId ? { packageId: entry.packageId } : {}),
+                    ...(manifestMeta.version ? { version: manifestMeta.version } : {}),
+                    ...(manifestMeta.tags ? { tags: [...manifestMeta.tags] } : {}),
+                    ...(manifestMeta.platforms ? { platforms: [...manifestMeta.platforms] } : {}),
+                    ...(manifestMeta.executionLocality
+                      ? { executionLocality: manifestMeta.executionLocality }
+                      : {})
+                  }
+                }
+              )
+              const prevGen = prevCatalog?.generation ?? 'default'
+              const nextGen = `${prevGen.split('#')[0]}#${Date.now()}`
               resourceSnapshot.capabilityCatalog = {
+                generation: nextGen,
                 installedWrappers: wrappers,
-                catalogPackages: resourceSnapshot.capabilityCatalog?.catalogPackages ?? []
+                catalogPackages: prevCatalog?.catalogPackages ?? []
               }
             } catch {
               // Wrapper catalog refresh is best-effort on remote/restricted runtimes.
@@ -204,6 +232,7 @@ export function createSessionCapabilityRefreshHandler(deps: {
               }
               throw error
             }
+            filterDesktopMcpToolsForHost(refreshed.tools, record, resourceSnapshot)
             if (capabilityController) {
               try {
                 // `syncDesktopMcp` stores `refreshed` (including `refreshed.skipped`) so

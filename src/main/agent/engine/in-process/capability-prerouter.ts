@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -98,6 +99,12 @@ export interface PrerouterCatalogPackage {
   title: string
   summary: string
   category?: string
+  version?: string
+  source?: string
+  platforms?: readonly string[]
+  executionLocality?: string
+  inputs?: readonly string[]
+  outputs?: readonly string[]
 }
 
 export interface PrerouterInstalledWrapper {
@@ -106,9 +113,16 @@ export interface PrerouterInstalledWrapper {
   summary: string
   packageId?: string
   tags?: readonly string[]
+  version?: string
+  source?: string
+  platforms?: readonly string[]
+  executionLocality?: string
+  inputs?: readonly string[]
+  outputs?: readonly string[]
 }
 
 export interface CapabilityCatalogSnapshot {
+  readonly generation?: string
   readonly installedWrappers: readonly PrerouterInstalledWrapper[]
   readonly catalogPackages: readonly PrerouterCatalogPackage[]
 }
@@ -146,12 +160,40 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 }
 
+const VALID_SNAPSHOT_LOCALITIES = new Set([
+  'worker_local',
+  'target_bound',
+  'desktop_host_bound',
+  'desktop_remote_safe',
+  'remote_worker_supported'
+])
+
+function validSnapshotLocality(value: unknown): string | undefined {
+  return typeof value === 'string' && VALID_SNAPSHOT_LOCALITIES.has(value) ? value : undefined
+}
+
+function clampStringList(value: unknown, maxItems: number, maxChars: number): string[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const out: string[] = []
+  for (const item of value) {
+    if (typeof item !== 'string') continue
+    const clamped = clampText(item, maxChars)
+    if (clamped.length > 0) out.push(clamped)
+    if (out.length >= maxItems) break
+  }
+  return out.length > 0 ? out : undefined
+}
+
+function nonEmptyStringList(value: unknown): string[] | undefined {
+  return clampStringList(value, 64, 256)
+}
+
 function parseCatalogPackages(raw: unknown): PrerouterCatalogPackage[] {
   if (!isRecord(raw) || !Array.isArray(raw.packages)) return []
   const packages: PrerouterCatalogPackage[] = []
   for (const item of raw.packages) {
     if (!isRecord(item)) continue
-    const { type, id, title, summary, category } = item
+    const { type, id, title, summary, category, version, source, executionLocality } = item
     if (
       typeof type !== 'string' ||
       !type ||
@@ -163,18 +205,30 @@ function parseCatalogPackages(raw: unknown): PrerouterCatalogPackage[] {
     ) {
       continue
     }
+    const platforms = nonEmptyStringList(item.platforms)
+    const inputs = nonEmptyStringList(item.inputs)
+    const outputs = nonEmptyStringList(item.outputs)
     packages.push({
       type,
       id,
       title,
       summary,
-      ...(typeof category === 'string' && category ? { category } : {})
+      ...(typeof category === 'string' && category ? { category } : {}),
+      ...(typeof version === 'string' && version ? { version } : {}),
+      ...(typeof source === 'string' && source ? { source } : {}),
+      ...(platforms ? { platforms } : {}),
+      ...(typeof executionLocality === 'string' && executionLocality ? { executionLocality } : {}),
+      ...(inputs ? { inputs } : {}),
+      ...(outputs ? { outputs } : {})
     })
   }
   return packages
 }
 
-function readCachedRegistryPackages(cacheRoot: string): readonly PrerouterCatalogPackage[] {
+function readCachedRegistryPackages(cacheRoot: string): {
+  generation?: string
+  packages: readonly PrerouterCatalogPackage[]
+} {
   try {
     const pointerRaw = readFileSync(join(cacheRoot, 'current.json'), 'utf8')
     const pointer: unknown = JSON.parse(pointerRaw)
@@ -183,24 +237,26 @@ function readCachedRegistryPackages(cacheRoot: string): readonly PrerouterCatalo
       typeof pointer.generation !== 'string' ||
       !GENERATION_HASH_RE.test(pointer.generation)
     ) {
-      return []
+      return { packages: [] }
     }
     const { generation } = pointer
     const cached = registryIndexCache.get(cacheRoot)
     if (cached && cached.generation === generation) {
-      return cached.packages
+      return { generation, packages: cached.packages }
     }
     const indexPath = join(cacheRoot, 'generations', generation, 'index.json')
     const indexRaw = readFileSync(indexPath, 'utf8')
     const packages = parseCatalogPackages(JSON.parse(indexRaw) as unknown)
     registryIndexCache.set(cacheRoot, { generation, packages })
-    return packages
+    return { generation, packages }
   } catch {
-    return []
+    return { packages: [] }
   }
 }
 
-function readDiskCachedRegistries(agentDir: string): PrerouterCachedRegistry[] {
+function readDiskCachedRegistries(
+  agentDir: string
+): Array<PrerouterCachedRegistry & { readonly generation?: string }> {
   const roots: string[] = []
   try {
     roots.push(officialWebsiteRegistryDirectory(agentDir))
@@ -212,10 +268,10 @@ function readDiskCachedRegistries(agentDir: string): PrerouterCachedRegistry[] {
   } catch {
     // Best-effort local cache read.
   }
-  const registries: PrerouterCachedRegistry[] = []
+  const registries: Array<PrerouterCachedRegistry & { readonly generation?: string }> = []
   for (const root of roots) {
-    const packages = readCachedRegistryPackages(root)
-    if (packages.length > 0) registries.push({ packages })
+    const { generation, packages } = readCachedRegistryPackages(root)
+    if (packages.length > 0) registries.push({ ...(generation ? { generation } : {}), packages })
   }
   return registries
 }
@@ -240,16 +296,32 @@ function collectInstalledWrappersFromDisk(
     })) {
       const manifest = entry.manifest
       if (!manifest?.id) continue
-      const title = clampText(manifest.name || manifest.id, 256) || manifest.id
-      const tags = [entry.toolFamily, entry.packageId].filter(
-        (value): value is string => typeof value === 'string' && value.length > 0
-      )
-      wrappers.set(manifest.id, {
-        id: manifest.id,
+      const rawManifest = manifest as unknown as Record<string, unknown>
+      const id = clampText(manifest.id, 256)
+      if (!id) continue
+      const title = clampText(manifest.name || id, 256) || id
+      const packageId = entry.packageId ? clampText(entry.packageId, 256) : undefined
+      const tags = clampStringList([entry.toolFamily, entry.packageId], 32, 256)
+      const platforms = clampStringList(rawManifest.platforms, 16, 32)
+      const inputs = clampStringList(rawManifest.inputs, 64, 256)
+      const outputs = clampStringList(rawManifest.outputs, 64, 256)
+      const version =
+        typeof rawManifest.version === 'string'
+          ? clampText(rawManifest.version, 64) || undefined
+          : undefined
+      const executionLocality = validSnapshotLocality(rawManifest.executionLocality)
+      wrappers.set(id, {
+        id,
         title,
         summary: clampText(manifest.summary || '', 512),
-        ...(entry.packageId ? { packageId: entry.packageId } : {}),
-        ...(tags.length > 0 ? { tags } : {})
+        ...(packageId ? { packageId } : {}),
+        ...(tags ? { tags } : {}),
+        ...(version ? { version } : {}),
+        source: packageId ? 'official_package' : 'local_custom',
+        ...(platforms ? { platforms } : {}),
+        ...(executionLocality ? { executionLocality } : {}),
+        ...(inputs ? { inputs } : {}),
+        ...(outputs ? { outputs } : {})
       })
     }
   } catch {
@@ -262,13 +334,30 @@ function collectInstalledWrappersFromDisk(
       if (manifest.registryStatus === 'retired' || manifest.registryStatus === 'blocked') {
         continue
       }
-      if (wrappers.has(manifest.id)) continue
-      const title = clampText(manifest.name || manifest.id, 256) || manifest.id
-      wrappers.set(manifest.id, {
-        id: manifest.id,
+      const id = clampText(manifest.id, 256)
+      if (!id || wrappers.has(id)) continue
+      const title = clampText(manifest.name || id, 256) || id
+      const rawManifest = manifest as unknown as Record<string, unknown>
+      const tags = manifest.shortId ? clampStringList([manifest.shortId], 32, 256) : undefined
+      const platforms = clampStringList(rawManifest.platforms, 16, 32)
+      const inputs = clampStringList(rawManifest.inputs, 64, 256)
+      const outputs = clampStringList(rawManifest.outputs, 64, 256)
+      const version =
+        typeof rawManifest.version === 'string'
+          ? clampText(rawManifest.version, 64) || undefined
+          : undefined
+      const executionLocality = validSnapshotLocality(rawManifest.executionLocality)
+      wrappers.set(id, {
+        id,
         title,
         summary: clampText(manifest.summary || '', 512),
-        ...(manifest.shortId ? { tags: [manifest.shortId] } : {})
+        ...(tags ? { tags } : {}),
+        ...(version ? { version } : {}),
+        source: 'local_custom',
+        ...(platforms ? { platforms } : {}),
+        ...(executionLocality ? { executionLocality } : {}),
+        ...(inputs ? { inputs } : {}),
+        ...(outputs ? { outputs } : {})
       })
     }
   } catch {
@@ -287,23 +376,56 @@ export function buildCapabilityCatalogSnapshot(
 ): CapabilityCatalogSnapshot {
   const installedWrappers = collectInstalledWrappersFromDisk(agentDir, cwd)
   const packages = new Map<string, PrerouterCatalogPackage>()
+  const registryGenerations: string[] = []
   for (const registry of readDiskCachedRegistries(agentDir)) {
+    if (registry.generation) registryGenerations.push(registry.generation)
     for (const pkg of registry.packages) {
       if (!pkg || !pkg.id || !pkg.type) continue
-      const key = `${pkg.type}:${pkg.id}`
+      const type = clampText(pkg.type, 64)
+      const id = clampText(pkg.id, 256)
+      if (!type || !id) continue
+      const key = `${type}:${id}`
       if (packages.has(key)) continue
+      const category = pkg.category ? clampText(pkg.category, 128) || undefined : undefined
+      const version = pkg.version ? clampText(pkg.version, 64) || undefined : undefined
+      const source = pkg.source ? clampText(pkg.source, 64) || undefined : undefined
+      const platforms = clampStringList(pkg.platforms, 16, 32)
+      const executionLocality = validSnapshotLocality(pkg.executionLocality)
+      const inputs = clampStringList(pkg.inputs, 64, 256)
+      const outputs = clampStringList(pkg.outputs, 64, 256)
       packages.set(key, {
-        type: clampText(pkg.type, 64),
-        id: clampText(pkg.id, 256),
-        title: clampText(pkg.title || pkg.id, 256) || pkg.id,
+        type,
+        id,
+        title: clampText(pkg.title || id, 256) || id,
         summary: clampText(pkg.summary || '', 512),
-        ...(pkg.category ? { category: clampText(pkg.category, 128) } : {})
+        ...(category ? { category } : {}),
+        ...(version ? { version } : {}),
+        ...(source ? { source } : {}),
+        ...(platforms ? { platforms } : {}),
+        ...(executionLocality ? { executionLocality } : {}),
+        ...(inputs ? { inputs } : {}),
+        ...(outputs ? { outputs } : {})
       })
       if (packages.size >= MAX_SNAPSHOT_PACKAGES) break
     }
     if (packages.size >= MAX_SNAPSHOT_PACKAGES) break
   }
+  const generationParts = [
+    ...registryGenerations,
+    `w:${installedWrappers
+      .map(
+        (w) =>
+          `${w.id}@${w.version ?? ''}:${w.source ?? ''}:${w.executionLocality ?? ''}:${(w.platforms ?? []).join('/')}:${(w.inputs ?? []).join('/')}:${(w.outputs ?? []).join('/')}:${w.summary}`
+      )
+      .sort()
+      .join(',')}`
+  ]
+  const generation = createHash('sha256')
+    .update(generationParts.join('|'))
+    .digest('hex')
+    .slice(0, 16)
   return {
+    generation,
     installedWrappers,
     catalogPackages: [...packages.values()]
   }

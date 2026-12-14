@@ -18,6 +18,8 @@ export interface StepRunnerStartInput {
   sessionId: string
   agent?: string
   task: string
+  planRunId?: string
+  stepId?: string
   researchQuestion?: string
   requestId?: string
   signal: AbortSignal

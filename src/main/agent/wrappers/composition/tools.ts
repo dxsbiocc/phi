@@ -115,6 +115,7 @@ export function buildWrapperCompositionInspectTool(
     site: 'host',
     parameters: {
       type: 'object',
+      additionalProperties: false,
       required: ['id'],
       properties: {
         id: { type: 'string', description: 'Wrapper id, e.g. "nf-core/modules/fastqc".' }
@@ -200,10 +201,22 @@ function recordObservedWrapperFailure(
   if (wrapperId) guardState.failedRunsByWrapperId.set(wrapperId, runId)
 }
 
+export interface WrapperTargetEgressCheckInput {
+  readonly wrapperId: string
+  readonly target?: 'local' | 'remote'
+  readonly params: Readonly<Record<string, unknown>>
+  readonly signal?: AbortSignal
+}
+
 /** Starts a run in the background and returns at once with its run id. */
 export function buildWrapperCompositionRunTool(
   jobs: WrapperJobClient,
-  guardState?: WrapperDelegationGuardState
+  guardState?: WrapperDelegationGuardState,
+  options?: {
+    verifyTargetEgress?: (
+      input: WrapperTargetEgressCheckInput
+    ) => { allowed: boolean; reason?: string } | Promise<{ allowed: boolean; reason?: string }>
+  }
 ): PhiTool {
   return {
     name: WRAPPER_COMPOSITION_TOOL_NAMES[2],
@@ -214,6 +227,7 @@ export function buildWrapperCompositionRunTool(
     site: 'host',
     parameters: {
       type: 'object',
+      additionalProperties: false,
       required: ['id'],
       properties: {
         id: { type: 'string', description: 'Wrapper id, e.g. "nf-core/modules/fastqc".' },
@@ -297,10 +311,34 @@ export function buildWrapperCompositionRunTool(
       const overrides = isRecord(params) && isRecord(params.params) ? params.params : {}
       const profile =
         isRecord(params) && typeof params.profile === 'string' ? params.profile : undefined
-      const target =
-        isRecord(params) && (params.target === 'remote' || params.target === 'local')
-          ? params.target
-          : undefined
+      const rawTarget = isRecord(params) ? params.target : undefined
+      if (rawTarget !== undefined && rawTarget !== 'remote' && rawTarget !== 'local') {
+        return errorResult(
+          `Invalid wrapper target: ${JSON.stringify(rawTarget)}. Expected "local" or "remote".`
+        )
+      }
+      const target: 'local' | 'remote' | undefined = rawTarget
+
+      if (options?.verifyTargetEgress) {
+        try {
+          const egressVerdict = await options.verifyTargetEgress({
+            wrapperId: id,
+            target,
+            params: overrides,
+            signal
+          })
+          if (!egressVerdict.allowed) {
+            return errorResult(
+              egressVerdict.reason ??
+                `Wrapper ${id} blocked: target host identity, data egress, or credential scope changed and requires re-authorization (§2.3).`
+            )
+          }
+        } catch (error) {
+          return errorResult(
+            `Target/egress verification failed for wrapper ${id}: ${error instanceof Error ? error.message : String(error)}`
+          )
+        }
+      }
 
       const continueWhenDone =
         isRecord(params) && params.continue_when_done === false ? false : undefined
@@ -484,14 +522,19 @@ export function buildWrapperCompositionCancelTool(jobs: WrapperJobClient): PhiTo
 
 export function buildWrapperCompositionTools(
   jobs: WrapperJobClient,
-  discovery: WrapperCompositionDiscoveryOptions = {}
+  discovery: WrapperCompositionDiscoveryOptions = {},
+  options?: {
+    verifyTargetEgress?: (
+      input: WrapperTargetEgressCheckInput
+    ) => { allowed: boolean; reason?: string } | Promise<{ allowed: boolean; reason?: string }>
+  }
 ): PhiTool[] {
   const catalog = isWrapperCatalogClient(jobs) ? jobs : undefined
   const guardState = createWrapperDelegationGuardState()
   return [
     buildWrapperCompositionSearchTool(discovery, catalog),
     buildWrapperCompositionInspectTool(discovery, catalog),
-    buildWrapperCompositionRunTool(jobs, guardState),
+    buildWrapperCompositionRunTool(jobs, guardState, options),
     buildWrapperCompositionStatusTool(jobs, guardState),
     buildWrapperCompositionWaitTool(jobs, guardState),
     buildWrapperCompositionCancelTool(jobs)

@@ -119,7 +119,11 @@ test('ring buffer evicts oldest events in O(1), preserves oldest-to-newest order
     bm25IndexedSearches: 0,
     auditRuns: 0,
     totalAuditWriteEditBlocked: 0,
-    auditWorkspaceDrifts: 0
+    auditWorkspaceDrifts: 0,
+    taskDiscoveries: 0,
+    avgDiscoveryMs: 0,
+    maxDiscoveryMs: 0,
+    taskDecisions: 0
   })
 
   // Record 5 events into capacity-3 ring buffer; throwing onEvent must not abort recording.
@@ -241,7 +245,11 @@ test('ring buffer evicts oldest events in O(1), preserves oldest-to-newest order
     bm25IndexedSearches: 1,
     auditRuns: 2,
     totalAuditWriteEditBlocked: 4,
-    auditWorkspaceDrifts: 1
+    auditWorkspaceDrifts: 1,
+    taskDiscoveries: 0,
+    avgDiscoveryMs: 0,
+    maxDiscoveryMs: 0,
+    taskDecisions: 0
   })
 
   full.clear()

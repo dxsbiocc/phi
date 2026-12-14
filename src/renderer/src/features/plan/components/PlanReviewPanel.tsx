@@ -56,7 +56,10 @@ function ReviewContent({ plan, cwd }: { plan: ReviewPlan; cwd: string }): React.
       }}
     >
       {plan.steps ? (
-        <PlanReviewSteps plan={plan.steps} />
+        <PlanReviewSteps
+          plan={plan.steps}
+          previousMethodIntents={plan.replanImpact?.previousMethodIntents}
+        />
       ) : (
         <MarkdownContent text={plan.content} cwd={cwd} />
       )}

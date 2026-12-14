@@ -4,10 +4,12 @@ import type { PhiHostRequestContext } from '../engine/types'
 import type { AgentUserInteractionInput, waitForAgentUserInteraction } from '../user-interaction'
 import { isRecord } from '../../../shared/guards'
 import type {
+  PlanMethodIntent,
   PlanReplanParallelImpact,
   PlanReplanParallelStepRef,
   PlanSpec
 } from '../../../shared/planRunTypes'
+import { planMethodIntentSchema } from '../../../shared/kernel-protocol/plan-schemas'
 import { verifyPlanLiteratureCitations } from '../plan/citation-verifier'
 import { validatePlanSpec } from '../plan/model/plan-spec'
 
@@ -38,6 +40,7 @@ interface PlanReviewSubmittedEvent extends Record<string, unknown> {
   content: string
   planFilePath: string
   steps?: PlanSpec
+  previousMethodIntents?: PlanMethodIntent[]
 }
 
 interface PlanReviewDecidedEvent extends Record<string, unknown> {
@@ -143,11 +146,24 @@ function readPlanReplanImpact(value: unknown): PlanReplanParallelImpact | undefi
     ids === undefined ||
     (Array.isArray(ids) && ids.every((id) => typeof id === 'string' && id.trim().length > 0))
   if (!validIds(lockedStepIds) || !validIds(incompleteAuditStepIds)) return undefined
+  let previousMethodIntents: PlanMethodIntent[] | undefined
+  if (value.previousMethodIntents !== undefined) {
+    if (!Array.isArray(value.previousMethodIntents) || value.previousMethodIntents.length > 50) {
+      return undefined
+    }
+    previousMethodIntents = []
+    for (const item of value.previousMethodIntents) {
+      const parsed = planMethodIntentSchema.safeParse(item)
+      if (!parsed.success) return undefined
+      previousMethodIntents.push(parsed.data as PlanMethodIntent)
+    }
+  }
   if (
     !affectedRunningSteps.length &&
     !preservedRunningSteps.length &&
     !lockedStepIds?.length &&
-    !incompleteAuditStepIds?.length
+    !incompleteAuditStepIds?.length &&
+    previousMethodIntents === undefined
   )
     return undefined
   return {
@@ -156,7 +172,8 @@ function readPlanReplanImpact(value: unknown): PlanReplanParallelImpact | undefi
     ...(lockedStepIds?.length ? { lockedStepIds: [...new Set(lockedStepIds)] } : {}),
     ...(incompleteAuditStepIds?.length
       ? { incompleteAuditStepIds: [...new Set(incompleteAuditStepIds)] }
-      : {})
+      : {}),
+    ...(previousMethodIntents !== undefined ? { previousMethodIntents } : {})
   }
 }
 
@@ -266,7 +283,10 @@ function submitPlanReview<StoredEvent>(
     title: request.title,
     content: request.content,
     planFilePath: request.planFilePath,
-    ...(request.steps ? { steps: request.steps } : {})
+    ...(request.steps ? { steps: request.steps } : {}),
+    ...(request.replanImpact?.previousMethodIntents !== undefined
+      ? { previousMethodIntents: request.replanImpact.previousMethodIntents }
+      : {})
   })
   deps.timeline.broadcast(target.run.phiSessionId, submitted)
   deps.state.markNeedsInput(target.run.phiSessionId, reviewId, {

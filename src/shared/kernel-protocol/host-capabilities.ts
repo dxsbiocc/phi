@@ -57,7 +57,16 @@ const desktopMcpToolMetadataSchema = z
     label: z.string(),
     description: z.string(),
     parameters: jsonObjectSchema,
-    signature: z.string().regex(/^[a-f0-9]{64}$/)
+    signature: z.string().regex(/^[a-f0-9]{64}$/),
+    executionLocality: z
+      .enum([
+        'desktop_host_bound',
+        'desktop_remote_safe',
+        'remote_worker_supported',
+        'worker_local',
+        'target_bound'
+      ])
+      .optional()
   })
   .strict()
 
@@ -229,7 +238,7 @@ const environmentBindingResultSchema = z.union([
       notReady: z
         .object({
           ref: nonEmptyStringSchema,
-          envId: nonEmptyStringSchema,
+          envId: z.string(),
           message: nonEmptyStringSchema
         })
         .strict()
@@ -471,7 +480,8 @@ const scriptToolDescriptorSchema = z
     parameters: jsonObjectSchema,
     attachTo: z.array(nonEmptyStringSchema),
     skill: nonEmptyStringSchema,
-    approval: z.enum(['read', 'write'])
+    approval: z.enum(['read', 'write']),
+    script: nonEmptyStringSchema.optional()
   })
   .strict()
 

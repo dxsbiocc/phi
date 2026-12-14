@@ -64,6 +64,9 @@ export type SessionEntry = {
     | { applied: false; reason: 'requires_session_refresh'; changed: string[] }
   >
   remoteMcpAccess?: RemoteMcpAccess
+  executionHost?: 'local' | 'ssh'
+  mcpEgressAuthorized?: boolean
+  remoteTargetHostId?: string
   disposing?: boolean
 }
 

@@ -32,13 +32,9 @@ import {
   resolvePlanRoundMetadata,
   type PlanRoundMetadata
 } from './plan-round-chain'
-import { validateHistoricalPlanSpec, validatePlanSpec } from './plan-spec'
-import {
-  knownUnsettledChild,
-  modifiedLockedStep,
-  readPlanRunOperationFields,
-  sameStep
-} from './approved-replacement'
+import { validateHistoricalPlanSpec } from './plan-spec'
+import { validatePlanReplacementSpec } from './plan-run-replacement'
+import { knownUnsettledChild, readPlanRunOperationFields, sameStep } from './approved-replacement'
 
 export { analyzeReplanParallelImpact } from './approved-replacement'
 
@@ -79,7 +75,16 @@ function cloneStep(step: PlanStep): PlanStep {
           )
         }
       : {}),
-    ...(step.hypothesisIds ? { hypothesisIds: [...step.hypothesisIds] } : {})
+    ...(step.hypothesisIds ? { hypothesisIds: [...step.hypothesisIds] } : {}),
+    ...(step.route
+      ? {
+          route: {
+            ...step.route,
+            capability: { ...step.route.capability }
+          }
+        }
+      : {}),
+    ...(step.guidanceSkills ? { guidanceSkills: [...step.guidanceSkills] } : {})
   }
 }
 function cloneSpec(spec: PlanSpec): PlanSpec {
@@ -115,6 +120,35 @@ function cloneSpec(spec: PlanSpec): PlanSpec {
               ? { afterStepIds: [...spec.auditDecision.afterStepIds] }
               : {})
           }
+        }
+      : {}),
+    ...(spec.methodIntents
+      ? {
+          methodIntents: spec.methodIntents.map((intent) => ({
+            ...intent,
+            target:
+              intent.target.kind === 'methodology'
+                ? {
+                    ...intent.target,
+                    ...(intent.target.conditions
+                      ? { conditions: [...intent.target.conditions] }
+                      : {})
+                  }
+                : { ...intent.target },
+            ...(intent.scope
+              ? {
+                  scope: {
+                    ...(intent.scope.stepIds ? { stepIds: [...intent.scope.stepIds] } : {}),
+                    ...(intent.scope.inputPaths
+                      ? { inputPaths: [...intent.scope.inputPaths] }
+                      : {}),
+                    ...(intent.scope.deliverables
+                      ? { deliverables: [...intent.scope.deliverables] }
+                      : {})
+                  }
+                }
+              : {})
+          }))
         }
       : {}),
     steps: spec.steps.map(cloneStep)
@@ -538,33 +572,11 @@ function requestedStopTransition(state: PlanRunState, event: PlanRunEvent): Plan
   return next
 }
 function validateReplacement(state: PlanRunState, spec: PlanSpec): PlanSpec {
-  // Omitting the declaration during a replan does not silently discard the approved
-  // deliverables; the user can approve an explicit replacement, including [].
-  const replacement =
-    spec.deliverables === undefined && state.spec.deliverables !== undefined
-      ? { ...spec, deliverables: state.spec.deliverables }
-      : spec
-  const result = validatePlanSpec(replacement)
-  if (!result.ok) {
-    throw new PlanRunTransitionError('INVALID_REPLACEMENT', result.errors.join(' '))
+  const validated = validatePlanReplacementSpec(state, spec)
+  if (!validated.ok) {
+    throw new PlanRunTransitionError('INVALID_REPLACEMENT', validated.message)
   }
-  if (result.spec.goal !== state.spec.goal) {
-    throw new PlanRunTransitionError('INVALID_REPLACEMENT', 'Replacement cannot change plan goal.')
-  }
-  if (state.spec.researchQuestion !== result.spec.researchQuestion) {
-    throw new PlanRunTransitionError(
-      'INVALID_REPLACEMENT',
-      'Replacement cannot change the approved research question.'
-    )
-  }
-  const locked = modifiedLockedStep(state, result.spec)
-  if (locked) {
-    throw new PlanRunTransitionError(
-      'INVALID_REPLACEMENT',
-      `Replacement cannot modify started step "${locked.id}".`
-    )
-  }
-  return result.spec
+  return validated.spec
 }
 function nextStepStateForReplacement(
   existing: PlanStepState | undefined,

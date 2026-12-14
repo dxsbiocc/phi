@@ -52,6 +52,8 @@ export interface AgentRunControl {
 export interface AgentRunRequest {
   task: string
   planStep?: true
+  planRunId?: string
+  stepId?: string
   researchQuestion?: string
   /** User-facing run label. The selected Phi definition remains the execution identity. */
   displayName?: string
@@ -349,6 +351,8 @@ export function createAgentRunner(deps: {
     runId?: string
     signal?: AbortSignal
     planStep?: true
+    planRunId?: string
+    stepId?: string
   }) => Promise<AgentSessionLike>
   timeoutMs?: number
   /**
@@ -370,6 +374,8 @@ export function createAgentRunner(deps: {
   return async ({
     task,
     planStep,
+    planRunId,
+    stepId,
     researchQuestion,
     images,
     runId,
@@ -397,6 +403,8 @@ export function createAgentRunner(deps: {
     const session = await deps.createSession({
       ...(runId ? { runId } : {}),
       ...(planStep ? { planStep: true as const } : {}),
+      ...(planRunId ? { planRunId } : {}),
+      ...(stepId ? { stepId } : {}),
       signal: sessionSignal
     })
     if (signal?.aborted) {
