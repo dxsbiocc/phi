@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -9,6 +9,7 @@ import {
   buildIsolatedPythonEnv,
   buildUvToolEnv,
   ensureUvEnvironment,
+  parseUvLockRootMetadata,
   venvPythonPath,
   type UvProgressEvent
 } from '../src/main/agent/envs/uv'
@@ -99,6 +100,92 @@ test('ensureUvEnvironment enforces --require-hashes --only-binary :all:, support
     })
     assert.equal(res2.created, false)
     assert.equal(calls.length, 3)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('parseUvLockRootMetadata extracts root metadata and normalizes non-dot virtual paths', () => {
+  const lockText = [
+    'version = 1',
+    'requires-python = ">=3.11,<3.13"',
+    '',
+    '[[package]]',
+    'name = "numpy"',
+    'version = "2.1.0"',
+    'source = { registry = "https://pypi.org/simple" }',
+    '',
+    '[[package]]',
+    'name = "phi-single-cell"',
+    'version = "2.0.0"',
+    'source = { virtual = "envs/single-cell" }',
+    ''
+  ].join('\n')
+
+  const parsed = parseUvLockRootMetadata(lockText)
+  assert.ok(parsed)
+  assert.equal(parsed.name, 'phi-single-cell')
+  assert.equal(parsed.version, '2.0.0')
+  assert.equal(parsed.requiresPython, '>=3.11,<3.13')
+  assert.ok(parsed.normalizedLockText.includes('source = { virtual = "." }'))
+})
+
+test('ensureUvEnvironment recovers when uv export panics with could not find root', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'phi-uv-recover-'))
+  const specDir = join(root, 'spec')
+  try {
+    await mkdir(specDir, { recursive: true })
+    await writeFile(
+      join(specDir, 'uv.lock'),
+      [
+        'version = 1',
+        'requires-python = ">=3.12,<3.13"',
+        '',
+        '[[package]]',
+        'name = "phi-single-cell"',
+        'version = "2.0.0"',
+        'source = { virtual = "." }',
+        ''
+      ].join('\n'),
+      'utf8'
+    )
+
+    const exportCwds: Array<string | undefined> = []
+    let exportAttempts = 0
+    const fakeRunUv = async (
+      args: string[],
+      opts: { cwd?: string; env: NodeJS.ProcessEnv }
+    ): Promise<string> => {
+      if (args[0] === 'venv') {
+        await mkdir(join(args[args.length - 1], 'bin'), { recursive: true })
+        return ''
+      }
+      if (args[0] === 'export') {
+        exportAttempts += 1
+        exportCwds.push(opts.cwd)
+        if (exportAttempts === 1) {
+          throw new Error(
+            "uv export --frozen exited with 101\nthread 'main2' panicked at crates/uv-resolver/src/lock/export/mod.rs:77:18:\ncould not find root"
+          )
+        }
+        return ''
+      }
+      return ''
+    }
+
+    const res = await ensureUvEnvironment({
+      root,
+      envId: 'single-cell',
+      specDir,
+      platform: 'darwin-arm64',
+      runUv: fakeRunUv
+    })
+
+    assert.equal(res.created, true)
+    assert.equal(exportAttempts, 2)
+    assert.equal(exportCwds[0], specDir)
+    assert.ok(exportCwds[1] && exportCwds[1] !== specDir)
+    assert.equal(existsSync(join(root, 'envs', 'single-cell', 'export-spec')), false)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

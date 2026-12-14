@@ -43,9 +43,9 @@ import { directorySize } from './size'
 
 const ENV_ID = /^[a-z][a-z0-9-]*-[0-9a-f]{12}$/
 const PLUGIN_ID = /^[a-z][a-z0-9-]{1,63}$/
-const REMOVABLE_STATES = new Set(['ready', 'failed', 'drifted'])
+const REMOVABLE_STATES = new Set(['ready', 'failed', 'drifted', 'absent'])
 const CLEAN_BUILD_GUARD_REFERRER = 'environment-panel:active-build'
-const LEGACY_VERSIONED_PLUGIN_REFERRER = /^plugin:[a-z][a-z0-9-]*@/u
+const ORPHANED_STALE_REFERRER = /^(?:plugin|mcp|skill):/u
 
 type Catalog = (projectCwd?: string, includeDynamic?: boolean) => Promise<ManagedEnvironmentEntry[]>
 
@@ -397,7 +397,7 @@ export function createManagedEnvironmentActions(
       if (buildingIds.has(envId)) continue
       const entry = index.environments[envId]
       for (const referrer of entry?.referrers ?? []) {
-        if (LEGACY_VERSIONED_PLUGIN_REFERRER.test(referrer)) {
+        if (ORPHANED_STALE_REFERRER.test(referrer)) {
           removeReferrer(currentRoot(), envId, referrer)
         }
       }
@@ -438,8 +438,8 @@ export function createManagedEnvironmentActions(
     let result: ReturnType<typeof collectGarbage>
     try {
       // The environment panel's explicit cleanup keeps its historical behavior of
-      // removing unreferenced shared environments too.
-      result = collect(currentRoot(), { includeShared: true })
+      // removing unreferenced shared environments too, plus absent orphaned index entries.
+      result = collect(currentRoot(), { includeShared: true, includeAbsentIds: orphanedIds })
     } finally {
       for (const envId of guarded) {
         removeReferrer(currentRoot(), envId, CLEAN_BUILD_GUARD_REFERRER)
