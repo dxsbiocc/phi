@@ -32,11 +32,11 @@ function JobSymbol({
   jobKey?: string
   size: number
 }): React.JSX.Element {
-  const iconSize = Math.max(14, Math.round(size * 0.58))
+  const iconSize = Math.max(12, Math.round(size * 0.58))
   switch (kind) {
     case 'jupyter':
     case 'notebook-ai':
-      return <PhiIcons.file.jupyter size={Math.max(16, Math.round(size * 0.68))} />
+      return <PhiIcons.file.jupyter size={Math.max(14, Math.round(size * 0.68))} />
     case 'agent':
       return <PhiIcons.entity.agent size={iconSize} />
     case 'wrapper':
@@ -67,7 +67,7 @@ export function BackgroundJobIcon({
   icon,
   jobKey,
   agentName,
-  size = 28
+  size = 24
 }: {
   kind: JobKind
   icon?: ResourceIconRef

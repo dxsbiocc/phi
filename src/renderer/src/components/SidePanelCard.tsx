@@ -70,7 +70,7 @@ export function SidePanelCard({
       component="div"
       title={subtitle}
       noWrap
-      sx={{ fontSize: '0.72rem', lineHeight: 1.25 }}
+      sx={{ fontSize: '0.7rem', lineHeight: 1.2 }}
     >
       {subtitle}
     </Typography>
@@ -113,7 +113,7 @@ export function SidePanelCard({
               <Typography
                 variant="body2"
                 noWrap
-                sx={[{ minWidth: 0, fontSize: '0.84rem', lineHeight: 1.3 }, titleSx]}
+                sx={[{ minWidth: 0, fontSize: '0.82rem', lineHeight: 1.22 }, titleSx]}
                 title={title}
               >
                 {title}
@@ -126,7 +126,7 @@ export function SidePanelCard({
                 <Typography
                   variant="body2"
                   noWrap
-                  sx={[{ minWidth: 0, flex: 1, fontSize: '0.84rem', lineHeight: 1.3 }, titleSx]}
+                  sx={[{ minWidth: 0, flex: 1, fontSize: '0.82rem', lineHeight: 1.22 }, titleSx]}
                   title={title}
                 >
                   {title}
@@ -168,9 +168,9 @@ function cardSx(compact: boolean): SxProps<Theme> {
     borderColor: 'divider',
     borderRadius: 1.25,
     px: 1,
-    py: compact ? 0.5 : 0.65,
-    mb: compact ? 0 : 0.6,
-    height: compact ? 38 : 48,
+    py: compact ? 0.25 : 0.5,
+    mb: compact ? 0 : 0.5,
+    height: compact ? 32 : 40,
     boxSizing: 'border-box',
     position: 'relative',
     display: 'flex',

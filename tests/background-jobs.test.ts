@@ -740,7 +740,7 @@ test('a job row opens its detail as a whole and no longer jumps to the conversat
   assert.match(markup, /class="[^"]*phi-job-status-icon/)
   assert.match(markup, /class="[^"]*phi-job-hover-action/)
   assert.match(markup, /aria-label="停止 Wrapper"/)
-  assert.match(markup, /height:48px/)
+  assert.match(markup, /height:40px/)
 })
 
 test('active and finished task cards retain the same fixed height', () => {
@@ -760,7 +760,7 @@ test('active and finished task cards retain the same fixed height', () => {
         onStop: () => undefined
       })
     )
-    assert.match(markup, /height:48px/)
+    assert.match(markup, /height:40px/)
   }
 })
 
@@ -795,7 +795,7 @@ test('a grouped RNA-seq run uses one compact parent card with Slurm context', ()
   assert.match(markup, /RNA-seq/)
   assert.match(markup, /0\/4 步完成/)
   assert.match(markup, /Slurm/)
-  assert.match(markup, /min-height:48px/)
+  assert.match(markup, /min-height:40px/)
 })
 
 test('an expanded workflow step shows its name and status without a label above the card', () => {
@@ -838,7 +838,7 @@ test('an expanded workflow step shows its name and status without a label above 
   assert.match(markup, /1_fastqc/)
   assert.doesNotMatch(markup, /fastqc ·/)
   assert.doesNotMatch(markup, /Wrapper · wrun_fastqc/)
-  assert.match(markup, /height:38px/)
+  assert.match(markup, /height:32px/)
 })
 
 test('animated list starts new cards at the reference zero scale', () => {

@@ -91,13 +91,13 @@ export function JobStateIcon({ state }: { state: BackgroundJobVisualState }): Re
           '@media (prefers-reduced-motion: reduce)': { animation: 'none' }
         }}
       >
-        <RunningIcon size={15} />
+        <RunningIcon size={14} />
       </Box>
     )
   }
-  if (state === 'error') return <ErrorIcon size={15} aria-hidden />
-  if (state === 'cancelled') return <CancelledIcon size={15} aria-hidden />
-  return <DoneIcon size={15} aria-hidden />
+  if (state === 'error') return <ErrorIcon size={14} aria-hidden />
+  if (state === 'cancelled') return <CancelledIcon size={14} aria-hidden />
+  return <DoneIcon size={14} aria-hidden />
 }
 
 /** One job in the list. The whole row opens its detail inside the panel. */
@@ -130,7 +130,7 @@ export function BackgroundJobRow({
   const kind = item.kind === 'history' ? item.snapshot.sourceKind : item.kind
   const visualState = backgroundJobVisualState(item)
   const statusColor = visualState === 'running' ? 'primary.main' : JOB_TONE_COLOR[status.tone]
-  const trailingSize = compact ? 24 : 28
+  const trailingSize = compact ? 22 : 24
 
   const trailing = (
     <Box
@@ -189,7 +189,7 @@ export function BackgroundJobRow({
                     onStop(item)
                   }}
                   sx={(theme) => ({
-                    p: 0.4,
+                    p: 0.3,
                     color: 'text.secondary',
                     '&:hover': {
                       color: 'error.main',
@@ -197,7 +197,7 @@ export function BackgroundJobRow({
                     }
                   })}
                 >
-                  <StopIcon size={14} />
+                  <StopIcon size={13} />
                 </IconButton>
               </span>
             </Tooltip>
@@ -240,7 +240,7 @@ export function BackgroundJobRow({
           icon={pluginIcon}
           jobKey={item.key}
           agentName={kind === 'agent' ? title : undefined}
-          size={compact ? 22 : 28}
+          size={compact ? 20 : 24}
         />
       }
       title={title}

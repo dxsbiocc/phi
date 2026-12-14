@@ -41,7 +41,7 @@ export function BackgroundWorkflowRow({
     <Box
       data-phi-background-workflow={workflow.key}
       data-phi-background-workflow-state={visualState}
-      sx={{ mb: 0.6, minWidth: 0 }}
+      sx={{ mb: 0.5, minWidth: 0 }}
     >
       <ButtonBase
         onClick={onToggle}
@@ -50,9 +50,9 @@ export function BackgroundWorkflowRow({
         sx={[
           {
             width: '100%',
-            minHeight: 48,
+            minHeight: 40,
             px: 1,
-            py: 0.65,
+            py: 0.5,
             gap: 1,
             border: 1,
             borderColor: 'divider',
@@ -65,11 +65,11 @@ export function BackgroundWorkflowRow({
           jobRowStateSx(visualState)
         ]}
       >
-        <BackgroundJobIcon kind="wrapper" size={28} />
+        <BackgroundJobIcon kind="wrapper" size={24} />
         <Box sx={{ flex: 1, minWidth: 0 }}>
           <Typography
             variant="body2"
-            sx={{ fontWeight: 600, fontSize: '0.84rem', lineHeight: 1.3, minWidth: 0 }}
+            sx={{ fontWeight: 600, fontSize: '0.82rem', lineHeight: 1.22, minWidth: 0 }}
             noWrap
             title={workflow.title}
           >
@@ -78,7 +78,7 @@ export function BackgroundWorkflowRow({
           <Stack
             direction="row"
             spacing={0.75}
-            sx={{ minWidth: 0, color: 'text.secondary', '& .MuiTypography-caption': { fontSize: '0.72rem', lineHeight: 1.25 } }}
+            sx={{ minWidth: 0, color: 'text.secondary', '& .MuiTypography-caption': { fontSize: '0.7rem', lineHeight: 1.2 } }}
           >
             <Typography variant="caption" noWrap>
               {workflow.expectedSteps === undefined
