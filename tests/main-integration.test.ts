@@ -5006,6 +5006,7 @@ async function harness(
     './agent/deliverables/final-declaration',
     './agent/deliverables/run-artifact-ledger',
     './agent/engine/kernel-host/desktop-mcp-approval-gate',
+    './agent/envs/storage-config',
     './agent/outside-project-session-grants',
     './agent/remote-workspace-tool-input',
     './agent/session/session-event-payload-projection',
@@ -5030,6 +5031,7 @@ async function harness(
     '../shared/kernel-protocol/plan-schemas',
     '../shared/kernel-protocol/research-question',
     '../shared/kernel-protocol/plan-deliverables',
+    '../shared/remoteEnvironmentTypes',
     '../shared/sharedReferenceTypes',
     '../shared/uiLanguage'
   ])
