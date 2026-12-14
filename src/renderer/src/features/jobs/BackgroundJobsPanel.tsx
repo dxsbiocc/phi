@@ -17,7 +17,6 @@ import {
 import { AppUpdateJobRow } from './components/AppUpdateJobRow'
 import { BackgroundJobDetail } from './components/BackgroundJobDetail'
 import { BackgroundJobRow } from './components/BackgroundJobRow'
-import { BackgroundWorkflowRow } from './components/BackgroundWorkflowRow'
 import { useBackgroundJobsData } from './hooks/useBackgroundJobsData'
 import type { UnifiedBackgroundJob } from './lib/backgroundJobs'
 import {
@@ -26,7 +25,7 @@ import {
   type BackgroundJobCategoryId,
   type BackgroundJobCategorySection
 } from './lib/backgroundJobCategories'
-import { groupBackgroundJobs, type BackgroundJobDisplayItem } from './lib/backgroundJobGroups'
+import type { BackgroundJobDisplayItem } from './lib/backgroundJobGroups'
 import {
   resolveRequestedBackgroundJobKey,
   resolveSelectedBackgroundJob
@@ -150,11 +149,17 @@ export function BackgroundJobsPanel({
     Partial<Record<BackgroundJobCategoryId, boolean>>
   >({})
   const prevDefaultExpandedRef = useRef<Partial<Record<BackgroundJobCategoryId, boolean>>>({})
-  const [expandedWorkflows, setExpandedWorkflows] = useState<Set<string>>(() => new Set())
-  const all = [...jobs.active, ...jobs.recent]
-  const display = useMemo(
-    () => groupBackgroundJobs([...jobs.active, ...jobs.recent]),
-    [jobs.active, jobs.recent]
+  const all = useMemo(() => [...jobs.active, ...jobs.recent], [jobs.active, jobs.recent])
+  const display = useMemo<BackgroundJobDisplayItem[]>(
+    () =>
+      all.map((job) => ({
+        kind: 'job',
+        key: job.key,
+        active: job.active,
+        timestamp: job.timestamp,
+        job
+      })),
+    [all]
   )
   const recentDisplay = display.filter((item) => !item.active)
   const appUpdateActive = isAppUpdateDownloadActive(appUpdateDownloadState)
@@ -210,12 +215,18 @@ export function BackgroundJobsPanel({
   useEffect(() => {
     if (!requestedJobKey || !loaded) return
     if (requestedJobKey.startsWith('workflow:')) {
-      const workflow = display.find((item) => item.key === requestedJobKey)
-      if (!workflow) return
+      const workflowId = requestedJobKey.slice('workflow:'.length)
+      const matching = all
+        .filter((job) => job.kind === 'wrapper' && job.run.workflow?.id === workflowId)
+        .sort((left, right) => {
+          if (left.active !== right.active) return left.active ? -1 : 1
+          return right.timestamp.localeCompare(left.timestamp)
+        })
+      const target = matching[0]
+      if (!target) return
       const timer = window.setTimeout(() => {
-        setSelectedKey(null)
-        setExpandedWorkflows((current) => new Set(current).add(requestedJobKey))
         setExpandedOverrides((current) => ({ ...current, workflows: true }))
+        setSelectedKey(target.key)
         onRequestedJobHandled?.(requestedJobKey)
       }, 0)
       return () => window.clearTimeout(timer)
@@ -227,7 +238,7 @@ export function BackgroundJobsPanel({
       onRequestedJobHandled?.(requestedJobKey)
     }, 0)
     return () => window.clearTimeout(timer)
-  }, [data, display, jobs.recent, loaded, onRequestedJobHandled, requestedJobKey])
+  }, [all, data, jobs.recent, loaded, onRequestedJobHandled, requestedJobKey])
 
   const run = async (
     item: UnifiedBackgroundJob,
@@ -298,35 +309,10 @@ export function BackgroundJobsPanel({
     </AnimatedListItem>
   )
 
-  const renderDisplayRow = (entry: BackgroundJobDisplayItem, index: number): React.JSX.Element =>
-    entry.kind === 'job' ? (
-      renderRow(entry.job, index)
-    ) : (
-      <AnimatedListItem key={entry.key} enterDelayMs={Math.min(index, 4) * 65}>
-        <BackgroundWorkflowRow
-          workflow={entry}
-          expanded={expandedWorkflows.has(entry.key)}
-          onToggle={() =>
-            setExpandedWorkflows((current) => {
-              const next = new Set(current)
-              if (next.has(entry.key)) next.delete(entry.key)
-              else next.add(entry.key)
-              return next
-            })
-          }
-          renderChild={(job) => (
-            <BackgroundJobRow
-              compact
-              item={job}
-              nowMs={nowMs}
-              busy={busyKey === job.key}
-              onOpen={(selectedJob) => setSelectedKey(selectedJob.key)}
-              onStop={stopJob}
-            />
-          )}
-        />
-      </AnimatedListItem>
-    )
+  const renderDisplayRow = (
+    entry: BackgroundJobDisplayItem,
+    index: number
+  ): React.JSX.Element | null => (entry.kind === 'job' ? renderRow(entry.job, index) : null)
 
   const appUpdateRow = (
     <AppUpdateJobRow
