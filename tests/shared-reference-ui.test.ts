@@ -4,6 +4,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createTheme, ThemeProvider } from '@mui/material'
 import SettingsDialog from '../src/renderer/src/components/SettingsDialog'
+import { RemoteHostProfilesPanel } from '../src/renderer/src/features/wrapper/components/RemoteHostProfilesPanel'
 import { HostStoreConfigSection } from '../src/renderer/src/features/shared-resources/components/HostStoreConfigSection'
 import { SharedAssetListSection } from '../src/renderer/src/features/shared-resources/components/SharedAssetListSection'
 import {
@@ -398,10 +399,10 @@ test('shared references settings UI renders bilingually with probe warnings and 
   }
 })
 
-test('SettingsDialog exposes the shared-resources category in English and Chinese', () => {
+test('SettingsDialog removes separate shared-resources sidebar tab and keeps local environment compact', () => {
   const baseProps: Parameters<typeof SettingsDialog>[0] = {
     open: true,
-    category: 'shared-resources',
+    category: 'environment',
     onCategoryChange: () => undefined,
     onClose: () => undefined,
     providers: [],
@@ -440,11 +441,94 @@ test('SettingsDialog exposes the shared-resources category in English and Chines
 
   setUiLanguage('en')
   const english = render(createElement(SettingsDialog, baseProps))
-  assert.ok(english.includes('Shared references'))
-  assert.ok(english.includes('Target host'))
+  assert.ok(!english.includes('Shared references'))
+  assert.ok(!english.includes('Group / lab sharing'))
+  assert.ok(!english.includes('Target host'))
 
   setUiLanguage('zh-CN')
   const chinese = render(createElement(SettingsDialog, baseProps))
-  assert.ok(chinese.includes('共享参考库'))
-  assert.ok(chinese.includes('目标主机'))
+  assert.ok(!chinese.includes('共享参考库'))
+  assert.ok(!chinese.includes('课题组共享'))
+  assert.ok(!chinese.includes('目标主机'))
+})
+
+test('RemoteHostProfilesPanel detail view embeds compact sharedEnvRoots and reference path fields without mode radios', () => {
+  const host = {
+    id: 'ssh:gpu-cluster',
+    label: 'GPU Cluster',
+    hostAlias: 'gpu-cluster',
+    source: 'ssh-config' as const,
+    runtimeRoot: '/scratch/phi-runtime',
+    sharedEnvRoots: ['/shared/lab-envs', '/opt/conda-envs']
+  }
+  const panelProps: Parameters<typeof RemoteHostProfilesPanel>[0] = {
+    hosts: [host],
+    openSshHosts: [
+      {
+        alias: 'gpu-cluster',
+        hostname: '10.0.0.8',
+        user: 'researcher',
+        port: 22,
+        identityFiles: []
+      }
+    ],
+    configLoading: false,
+    configError: null,
+    dialogOpen: false,
+    draft: {
+      id: '',
+      label: '',
+      hostAlias: '',
+      hostname: '',
+      user: '',
+      port: '22',
+      identityFile: '',
+      source: 'ssh-config',
+      authMode: 'passwordless'
+    },
+    busy: false,
+    error: null,
+    hostDoctorStates: {},
+    resourceConfigs: {
+      'ssh:gpu-cluster': {
+        sharingMode: 'user',
+        writableRoot: '/data/phi-resources',
+        readOnlyRoots: ['/shared/igenomes']
+      }
+    },
+    onDraftChange: () => undefined,
+    onOpenAdd: () => undefined,
+    onOpenEdit: () => undefined,
+    onCloseDialog: () => undefined,
+    onReloadConfig: () => undefined,
+    onSave: () => undefined,
+    onDelete: () => undefined,
+    onTest: () => undefined,
+    onEnvironmentSave: () => undefined,
+    initialSelectedHostAlias: 'gpu-cluster'
+  }
+
+  setUiLanguage('en')
+  const english = render(createElement(RemoteHostProfilesPanel, panelProps))
+  assert.ok(english.includes('Shared read-only environment search roots'))
+  assert.ok(english.includes('/shared/lab-envs'))
+  assert.ok(english.includes('/opt/conda-envs'))
+  assert.ok(english.includes('Shared reference library path (writable)'))
+  assert.ok(english.includes('/data/phi-resources'))
+  assert.ok(english.includes('/shared/igenomes'))
+  assert.ok(!english.includes('Group / lab sharing'))
+  assert.ok(!english.includes('Shared assets'))
+  assert.ok(!english.includes('Target host'))
+
+  setUiLanguage('zh-CN')
+  const chinese = render(createElement(RemoteHostProfilesPanel, panelProps))
+  assert.ok(chinese.includes('共享环境搜索目录（只读复用）'))
+  assert.ok(chinese.includes('/shared/lab-envs'))
+  assert.ok(chinese.includes('共享参考库路径（可写）'))
+  assert.ok(chinese.includes('/data/phi-resources'))
+  assert.ok(chinese.includes('/shared/igenomes'))
+  assert.ok(!chinese.includes('主机存储策略'))
+  assert.ok(!chinese.includes('关闭跨项目共享'))
+  assert.ok(!chinese.includes('共享资产列表'))
+  assert.ok(!chinese.includes('目标主机'))
 })

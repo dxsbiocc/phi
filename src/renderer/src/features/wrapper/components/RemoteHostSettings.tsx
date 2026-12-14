@@ -4,7 +4,9 @@ import { Box, Stack, Typography } from '@mui/material'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import type { OpenSshHost, RemoteHostProfile } from '../../../types'
+import type { SnackbarSeverity } from '../../../components/AppSnackbarCard'
 import type { RemoteEnvironmentSettingInput } from '../../../../../shared/remoteEnvironmentTypes'
+import type { HostResourceStoreConfig } from '../../../../../shared/sharedReferenceTypes'
 import { errorMessage } from '../../../../../shared/errorCodes'
 import type {
   SshBootstrapFinalResult,
@@ -33,11 +35,20 @@ const EMPTY_HOST_DRAFT: RemoteHostDraft = {
   authMode: 'passwordless'
 }
 
+export interface RemoteHostSettingsSectionProps {
+  onNotify?: (severity: SnackbarSeverity, message: string) => void
+}
+
 /** SSH servers are global; project execution targets are chosen in the Wrapper flow. */
-export function RemoteHostSettingsSection(): React.JSX.Element {
+export function RemoteHostSettingsSection({
+  onNotify
+}: RemoteHostSettingsSectionProps = {}): React.JSX.Element {
   useUiLanguage()
   const [hosts, setHosts] = useState<RemoteHostProfile[]>([])
   const [openSshHosts, setOpenSshHosts] = useState<OpenSshHost[]>([])
+  const [resourceConfigs, setResourceConfigs] = useState<Record<string, HostResourceStoreConfig>>(
+    {}
+  )
   const [configLoading, setConfigLoading] = useState(true)
   const [configError, setConfigError] = useState<string | null>(null)
   const [hostDraft, setHostDraft] = useState<RemoteHostDraft>(EMPTY_HOST_DRAFT)
@@ -92,9 +103,12 @@ export function RemoteHostSettingsSection(): React.JSX.Element {
     void Promise.allSettled([
       window.api.listRemoteHosts(),
       window.api.listOpenSshHosts(),
-      window.api.listSshHostAvailability()
+      window.api.listSshHostAvailability(),
+      typeof window.api.sharedResourcesListHosts === 'function'
+        ? window.api.sharedResourcesListHosts()
+        : Promise.resolve([])
     ])
-      .then(([profiles, discovered, saved]) => {
+      .then(([profiles, discovered, saved, resourceHosts]) => {
         if (cancelled) return
         const nextHosts = profiles.status === 'fulfilled' ? profiles.value : []
         const nextDiscovered = discovered.status === 'fulfilled' ? discovered.value : []
@@ -104,6 +118,13 @@ export function RemoteHostSettingsSection(): React.JSX.Element {
           setSavedAvailability(
             Object.fromEntries(saved.value.map((record) => [record.hostId, record.status]))
           )
+        }
+        if (resourceHosts.status === 'fulfilled') {
+          const nextResourceConfigs: Record<string, HostResourceStoreConfig> = {}
+          for (const item of resourceHosts.value) {
+            if (item.remote && item.config) nextResourceConfigs[item.hostProfileId] = item.config
+          }
+          setResourceConfigs(nextResourceConfigs)
         }
         const failure =
           profiles.status === 'rejected'
@@ -128,12 +149,22 @@ export function RemoteHostSettingsSection(): React.JSX.Element {
     setConfigLoading(true)
     setConfigError(null)
     try {
-      const [profiles, discovered] = await Promise.allSettled([
+      const [profiles, discovered, resourceHosts] = await Promise.allSettled([
         window.api.listRemoteHosts(),
-        window.api.listOpenSshHosts()
+        window.api.listOpenSshHosts(),
+        typeof window.api.sharedResourcesListHosts === 'function'
+          ? window.api.sharedResourcesListHosts()
+          : Promise.resolve([])
       ])
       if (profiles.status === 'fulfilled') setHosts(profiles.value)
       if (discovered.status === 'fulfilled') setOpenSshHosts(discovered.value)
+      if (resourceHosts.status === 'fulfilled') {
+        const next: Record<string, HostResourceStoreConfig> = {}
+        for (const item of resourceHosts.value) {
+          if (item.config) next[item.hostProfileId] = item.config
+        }
+        setResourceConfigs(next)
+      }
       const failure =
         profiles.status === 'rejected'
           ? profiles.reason
@@ -208,16 +239,34 @@ export function RemoteHostSettingsSection(): React.JSX.Element {
 
   async function saveEnvironment(
     host: RemoteHostProfile,
-    input: RemoteEnvironmentSettingInput
+    input: RemoteEnvironmentSettingInput,
+    resourceConfig?: HostResourceStoreConfig
   ): Promise<void> {
     setHostBusy(true)
     setHostError(null)
+    let savedProfile: RemoteHostProfile | null = null
     try {
-      const profile = await window.api.saveRemoteEnvironment(host.id, input)
-      setHosts((previous) => [...previous.filter((item) => item.id !== profile.id), profile])
+      savedProfile = await window.api.saveRemoteEnvironment(host.id, input)
+      if (resourceConfig && typeof window.api.sharedResourcesSaveConfig === 'function') {
+        const savedResourceConfig = await window.api.sharedResourcesSaveConfig(
+          host.id,
+          resourceConfig
+        )
+        setResourceConfigs((previous) => ({ ...previous, [host.id]: savedResourceConfig }))
+      }
+      setHosts((previous) => [
+        ...previous.filter((item) => item.id !== savedProfile!.id),
+        savedProfile!
+      ])
       doctorController.invalidate(host.id)
+      onNotify?.('success', remoteSetupCopy.environmentSettingsSaved)
     } catch (error) {
-      setHostError(errorMessage(error))
+      if (savedProfile) {
+        doctorController.invalidate(host.id)
+      }
+      const msg = errorMessage(error)
+      if (onNotify) onNotify('error', msg)
+      else setHostError(msg)
     } finally {
       setHostBusy(false)
     }
@@ -277,6 +326,7 @@ export function RemoteHostSettingsSection(): React.JSX.Element {
         error={hostError}
         hostDoctorStates={hostDoctorStates}
         savedAvailability={savedAvailability}
+        resourceConfigs={resourceConfigs}
         onDraftChange={setHostDraft}
         onOpenAdd={() => {
           setHostDraft(EMPTY_HOST_DRAFT)
@@ -296,7 +346,9 @@ export function RemoteHostSettingsSection(): React.JSX.Element {
         onTest={(host) =>
           void doctorController.check(remoteHostDoctorTarget(host.id, host.hostAlias))
         }
-        onEnvironmentSave={(host, input) => void saveEnvironment(host, input)}
+        onEnvironmentSave={(host, input, resourceConfig) =>
+          void saveEnvironment(host, input, resourceConfig)
+        }
       />
       {bootstrapTarget && (
         <RemoteHostPasswordBootstrapDialog

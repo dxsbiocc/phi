@@ -1,6 +1,6 @@
-import { ButtonBase, CircularProgress, Snackbar, Tooltip } from '@mui/material'
+import { ButtonBase, CircularProgress, Tooltip } from '@mui/material'
 import { alpha, type SxProps, type Theme } from '@mui/material/styles'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect } from 'react'
 
 import { PhiIcons } from '../../icons'
 import {
@@ -11,7 +11,6 @@ import {
   type EnvSetupState
 } from '../../lib/envSetupStore'
 import { useUiLanguage } from '../../lib/i18n'
-import AppSnackbarCard, { type SnackbarNotice } from '../AppSnackbarCard'
 
 const PILL_HEIGHT_PX = 28
 
@@ -32,19 +31,6 @@ function formatPillLabel(state: EnvSetupState, isZh: boolean): string {
     return isZh ? `${rt} 环境失败` : `${rt} failed`
   }
   return ''
-}
-
-function formatCompletionMessage(state: EnvSetupState, isZh: boolean): string {
-  const target = state.envName
-    ? `${runtimeDisplayName(state.runtime)} (${state.envName})`
-    : runtimeDisplayName(state.runtime)
-  if (state.stage === 'done') {
-    return isZh ? `${target} 运行环境已准备就绪` : `${target} environment is ready`
-  }
-  const reason = state.message ? `: ${state.message}` : ''
-  return isZh
-    ? `${target} 运行环境准备失败${reason}`
-    : `${target} environment setup failed${reason}`
 }
 
 function pillSx(stage: EnvSetupState['stage']): SxProps<Theme> {
@@ -75,7 +61,8 @@ function pillSx(stage: EnvSetupState['stage']): SxProps<Theme> {
 
 /**
  * Top-bar pill for lazy Python/R environment preparation (mirrors AppUpdateTopBarIndicator).
- * Shows live progress in the top bar and emits a toast notification upon completion or failure.
+ * Shows live progress in the top bar; completion/failure notifications flow through the
+ * unified global toast + Messages panel instead of a duplicate private Snackbar.
  */
 export function EnvSetupTopBarIndicator({
   stateOverride
@@ -86,8 +73,6 @@ export function EnvSetupTopBarIndicator({
   const isZh = language === 'zh-CN'
   const liveState = useEnvSetupState()
   const state = stateOverride ?? liveState
-  const [notice, setNotice] = useState<SnackbarNotice | null>(null)
-  const noticeIdRef = useRef(1)
 
   useEffect(() => {
     const unsubscribeIpc = window.api?.onEnvSetupProgress?.((next) => {
@@ -100,58 +85,34 @@ export function EnvSetupTopBarIndicator({
 
   useEffect(() => {
     return subscribeEnvSetupCompletion((completed) => {
-      const id = noticeIdRef.current++
-      setNotice({
-        id,
-        severity: completed.stage === 'done' ? 'success' : 'error',
-        message: formatCompletionMessage(completed, isZh),
-        persistent: completed.stage === 'error'
-      })
       if (completed.stage === 'done') {
         queueMicrotask(() => resetEnvSetupState())
       }
     })
-  }, [isZh])
+  }, [])
 
-  const showPill = state.stage !== 'idle'
-  if (!showPill && !notice) return null
+  if (state.stage === 'idle') return null
 
   return (
-    <>
-      {showPill ? (
-        <Tooltip title={state.message || formatPillLabel(state, isZh)}>
-          <ButtonBase
-            data-phi-env-setup-indicator={state.stage}
-            onClick={() => {
-              if (state.stage === 'error' || state.stage === 'done') {
-                resetEnvSetupState()
-              }
-            }}
-            sx={pillSx(state.stage)}
-          >
-            {state.stage === 'preparing' ? (
-              <CircularProgress size={11} color="inherit" />
-            ) : state.stage === 'done' ? (
-              <PhiIcons.state.done size={13} aria-hidden />
-            ) : (
-              <PhiIcons.state.failed size={13} aria-hidden />
-            )}
-            <span>{formatPillLabel(state, isZh)}</span>
-          </ButtonBase>
-        </Tooltip>
-      ) : null}
-
-      <Snackbar
-        open={Boolean(notice)}
-        autoHideDuration={notice?.persistent ? null : 4500}
-        onClose={(_event, reason) => {
-          if (reason === 'clickaway' && notice?.persistent) return
-          setNotice(null)
+    <Tooltip title={state.message || formatPillLabel(state, isZh)}>
+      <ButtonBase
+        data-phi-env-setup-indicator={state.stage}
+        onClick={() => {
+          if (state.stage === 'error' || state.stage === 'done') {
+            resetEnvSetupState()
+          }
         }}
-        anchorOrigin={{ vertical: 'top', horizontal: 'right' }}
+        sx={pillSx(state.stage)}
       >
-        {notice ? <AppSnackbarCard notice={notice} onClose={() => setNotice(null)} /> : <span />}
-      </Snackbar>
-    </>
+        {state.stage === 'preparing' ? (
+          <CircularProgress size={11} color="inherit" />
+        ) : state.stage === 'done' ? (
+          <PhiIcons.state.done size={13} aria-hidden />
+        ) : (
+          <PhiIcons.state.failed size={13} aria-hidden />
+        )}
+        <span>{formatPillLabel(state, isZh)}</span>
+      </ButtonBase>
+    </Tooltip>
   )
 }

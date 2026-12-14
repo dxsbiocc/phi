@@ -262,6 +262,7 @@ type PreloadRemoteHostProfile = {
   identityFile?: string
   source?: 'ssh-config'
   runtimeRoot?: string
+  sharedEnvRoots?: string[]
   downloadMirrorPrefix?: string
   toolPaths?: RemoteEnvironmentToolPaths
 }

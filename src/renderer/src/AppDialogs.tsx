@@ -1,6 +1,6 @@
-import { lazy, Suspense, useState } from 'react'
+import { lazy, Suspense, useCallback, useState } from 'react'
 import { Snackbar } from '@mui/material'
-import AppSnackbarCard, { type SnackbarNotice } from './components/AppSnackbarCard'
+import AppSnackbarCard, { type SnackbarNotice, type SnackbarSeverity } from './components/AppSnackbarCard'
 import type { SettingsCategory } from './components/SettingsDialog'
 import type {
   CustomProviderConfigInput,
@@ -126,7 +126,8 @@ export type AppDialogsProps = {
   onCreateRemoteProject: (input: RemoteProjectCreateInput) => Promise<void>
 
   snackbarNotice: SnackbarNotice | null
-  setSnackbarNotice: (notice: SnackbarNotice | null) => void
+  onShowSnackbar: (message: string, severity?: SnackbarSeverity) => void
+  onDismissSnackbar: () => void
   isChatWorkspaceView: boolean
   isSidebarOpen: boolean
   activityBarWidth: number
@@ -200,7 +201,8 @@ export default function AppDialogs({
   onCreateProject,
   onCreateRemoteProject,
   snackbarNotice,
-  setSnackbarNotice,
+  onShowSnackbar,
+  onDismissSnackbar,
   isChatWorkspaceView,
   isSidebarOpen,
   activityBarWidth,
@@ -215,6 +217,13 @@ export default function AppDialogs({
   const onboardingMounted = useMountOnFirstOpen(showOnboarding)
   const providerMounted = useMountOnFirstOpen(isProviderDialogOpen)
   const newProjectMounted = useMountOnFirstOpen(isNewProjectDialogOpen)
+  const handleSettingsNotify = useCallback(
+    (severity: SnackbarSeverity, message: string) => {
+      onShowSnackbar(message, severity)
+    },
+    [onShowSnackbar]
+  )
+
   return (
     <>
       {settingsMounted ? (
@@ -279,6 +288,7 @@ export default function AppDialogs({
             onSelectThemeMode={setThemeMode}
             themePalette={themePalette}
             onSelectThemePalette={setThemePalette}
+            onNotify={handleSettingsNotify}
           />
         </Suspense>
       ) : null}
@@ -363,7 +373,7 @@ export default function AppDialogs({
         autoHideDuration={snackbarAutoHideDuration(snackbarNotice)}
         onClose={(_, reason) => {
           if (reason === 'clickaway') return
-          setSnackbarNotice(null)
+          onDismissSnackbar()
         }}
         anchorOrigin={{ vertical: 'top', horizontal: 'center' }}
         sx={{
@@ -384,7 +394,7 @@ export default function AppDialogs({
       >
         <AppSnackbarCard
           notice={snackbarNotice ?? emptySnackbarNotice}
-          onClose={() => setSnackbarNotice(null)}
+          onClose={onDismissSnackbar}
         />
       </Snackbar>
     </>

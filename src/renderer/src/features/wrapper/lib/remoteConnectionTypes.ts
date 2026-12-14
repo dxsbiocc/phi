@@ -19,6 +19,7 @@ export interface RemoteHostProfile {
   port?: number
   identityFile?: string
   runtimeRoot?: string
+  sharedEnvRoots?: string[]
   downloadMirrorPrefix?: string
   toolPaths?: RemoteEnvironmentToolPaths
   source?: 'ssh-config'

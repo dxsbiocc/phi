@@ -1,4 +1,5 @@
 import { environmentUi } from './lib/environmentUi'
+import { archiveSystemNoticeMessage } from '../messages/hooks/useMessages'
 import { getUiLocale, useUiLanguage } from '../../lib/i18n'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import Alert from '@mui/material/Alert'
@@ -10,6 +11,7 @@ import DialogActions from '@mui/material/DialogActions'
 import DialogContent from '@mui/material/DialogContent'
 import DialogContentText from '@mui/material/DialogContentText'
 import DialogTitle from '@mui/material/DialogTitle'
+import Snackbar from '@mui/material/Snackbar'
 import Stack from '@mui/material/Stack'
 import Typography from '@mui/material/Typography'
 
@@ -20,6 +22,11 @@ import type {
   ManagedEnvironmentEntry
 } from '../../../../shared/environmentTypes'
 import { errorMessage } from '../../../../shared/errorCodes'
+import AppSnackbarCard, {
+  type SnackbarNotice,
+  type SnackbarSeverity
+} from '../../components/AppSnackbarCard'
+import { snackbarAutoHideDuration } from '../../lib/snackbarDuration'
 import { EnvironmentBuildConfirmDialog } from '../../components/EnvironmentBuildConfirmDialog'
 import { ConfirmationDialog } from '../../components/ConfirmationDialog'
 import { useSessionStore } from '../../stores/sessionStore'
@@ -50,6 +57,7 @@ export type EnvironmentSettingsPanelProps = {
   redetecting: boolean
   onRedetect: () => Promise<void>
   onSavePath: (toolId: EnvironmentToolId, path: string | null) => Promise<void>
+  onNotify?: (severity: SnackbarSeverity, message: string) => void
 }
 
 type LoadManagedOptions = {
@@ -148,12 +156,15 @@ function DestructiveActionDialog({
   )
 }
 
+const EMPTY_FALLBACK_NOTICE: SnackbarNotice = { id: 0, severity: 'info', message: '' }
+
 export function EnvironmentSettingsPanel({
   snapshot,
   loading,
   redetecting,
   onRedetect,
-  onSavePath
+  onSavePath,
+  onNotify
 }: EnvironmentSettingsPanelProps): React.JSX.Element {
   useUiLanguage()
   const projectCwd = useSessionStore((state) =>
@@ -166,7 +177,7 @@ export function EnvironmentSettingsPanel({
   ])
   const [managedLoading, setManagedLoading] = useState(() => !cachedManaged)
   const [managedError, setManagedError] = useState<(() => string) | null>(null)
-  const [notice, setNotice] = useState<(() => string) | null>(null)
+  const [fallbackNotice, setFallbackNotice] = useState<SnackbarNotice | null>(null)
   const [pendingAction, setPendingAction] = useState<PendingAction | null>(null)
   const [actionWorking, setActionWorking] = useState(false)
   const [busyEnvId, setBusyEnvId] = useState<string | null>(null)
@@ -175,8 +186,37 @@ export function EnvironmentSettingsPanel({
   const [checkResults, setCheckResults] = useState<Record<string, ManagedEnvironmentCheckResult>>(
     {}
   )
-  const [refreshError, setRefreshError] = useState<(() => string) | null>(null)
   const [selectedEnvironmentId, setSelectedEnvironmentId] = useState<string | null>(null)
+
+  const fallbackNoticeRef = useRef<SnackbarNotice | null>(null)
+  const fallbackSeqRef = useRef(0)
+
+  const archiveFallbackNotice = useCallback((notice: SnackbarNotice | null): void => {
+    if (!notice?.message) return
+    archiveSystemNoticeMessage({
+      id: `toast:env-fallback:${notice.id}`,
+      severity: notice.severity,
+      message: notice.message,
+      markAsRead: notice.severity !== 'error' && notice.severity !== 'warning'
+    })
+  }, [])
+
+  const notify = useCallback(
+    (severity: SnackbarSeverity, message: string): void => {
+      if (onNotify) {
+        onNotify(severity, message)
+        return
+      }
+      if (fallbackNoticeRef.current) {
+        archiveFallbackNotice(fallbackNoticeRef.current)
+      }
+      fallbackSeqRef.current += 1
+      const next: SnackbarNotice = { id: fallbackSeqRef.current, severity, message }
+      fallbackNoticeRef.current = next
+      setFallbackNotice(next)
+    },
+    [archiveFallbackNotice, onNotify]
+  )
 
   const loadManaged = useCallback(
     async ({
@@ -235,12 +275,11 @@ export function EnvironmentSettingsPanel({
     : { dependencies: [], tools: [] }
 
   const refreshAll = async (): Promise<void> => {
-    setRefreshError(null)
     try {
       await onRedetect()
       await loadManaged({ force: true })
     } catch (cause) {
-      setRefreshError(() => () => environmentUi.detectionFailedValue(errorMessage(cause)))
+      notify('error', environmentUi.detectionFailedValue(errorMessage(cause)))
     }
   }
 
@@ -248,7 +287,6 @@ export function EnvironmentSettingsPanel({
     setActionWorking(true)
     setBusyEnvId(environment.envId)
     setManagedError(null)
-    setNotice(null)
     try {
       await window.api.rebuildManagedEnvironment(environment.envId)
       setCheckResults((prev) => {
@@ -256,12 +294,10 @@ export function EnvironmentSettingsPanel({
         delete next[environment.envId]
         return next
       })
-      setNotice(() => () => environmentUi.rebuiltValue(environment.label ?? environment.ref))
+      notify('success', environmentUi.rebuiltValue(environment.label ?? environment.ref))
       await loadManaged({ force: true })
     } catch (cause) {
-      setManagedError(
-        () => () => environmentUi.unableToRebuildEnvironmentValue(errorMessage(cause))
-      )
+      notify('error', environmentUi.unableToRebuildEnvironmentValue(errorMessage(cause)))
     } finally {
       setBusyEnvId(null)
       setActionWorking(false)
@@ -271,23 +307,20 @@ export function EnvironmentSettingsPanel({
   const checkEnvironment = async (environment: ManagedEnvironmentEntry): Promise<void> => {
     setCheckingEnvId(environment.envId)
     setManagedError(null)
-    setNotice(null)
     try {
       const result = await window.api.checkManagedEnvironment(environment.envId)
       setCheckResults((prev) => ({ ...prev, [environment.envId]: result }))
       const label = environment.label ?? environment.ref
       if (result.ok) {
-        setNotice(() => () => environmentUi.checkPassed(label))
+        notify('success', environmentUi.checkPassed(label))
       } else {
-        setManagedError(
-          () => () => environmentUi.checkFailed(label, result.problems.slice(0, 3).join('; '))
-        )
+        notify('error', environmentUi.checkFailed(label, result.problems.slice(0, 3).join('; ')))
         await loadManaged({ force: true, blocking: false })
       }
     } catch (cause) {
-      setManagedError(
-        () => () =>
-          environmentUi.valueFailedValue(environmentUi.checkEnvironment, errorMessage(cause))
+      notify(
+        'error',
+        environmentUi.valueFailedValue(environmentUi.checkEnvironment, errorMessage(cause))
       )
     } finally {
       setCheckingEnvId(null)
@@ -297,17 +330,12 @@ export function EnvironmentSettingsPanel({
   const trimCache = async (): Promise<void> => {
     setTrimmingCache(true)
     setManagedError(null)
-    setNotice(null)
     try {
       const result = await window.api.trimManagedEnvironmentCache()
-      setNotice(
-        () => () => environmentUi.trimCacheComplete(formatEnvironmentSize(result.bytesFreed))
-      )
+      notify('success', environmentUi.trimCacheComplete(formatEnvironmentSize(result.bytesFreed)))
       await loadManaged({ force: true, blocking: false })
     } catch (cause) {
-      setManagedError(
-        () => () => environmentUi.valueFailedValue(environmentUi.trimCache, errorMessage(cause))
-      )
+      notify('error', environmentUi.valueFailedValue(environmentUi.trimCache, errorMessage(cause)))
     } finally {
       setTrimmingCache(false)
     }
@@ -320,11 +348,11 @@ export function EnvironmentSettingsPanel({
         projectCwd,
         action.environment.pluginId
       )
-      setNotice(
-        () => () =>
-          environmentUi.startedBuildingValueViewProgressInBackgroundJobs(
-            action.environment.label ?? action.environment.ref
-          )
+      notify(
+        'info',
+        environmentUi.startedBuildingValueViewProgressInBackgroundJobs(
+          action.environment.label ?? action.environment.ref
+        )
       )
       return
     }
@@ -336,22 +364,22 @@ export function EnvironmentSettingsPanel({
         delete next[action.environment.envId]
         return next
       })
-      setNotice(
-        () => () =>
-          result.removed
-            ? environmentUi.removedValue(action.environment.label ?? action.environment.ref)
-            : environmentUi.theEnvironmentWasNotRemoved
+      notify(
+        result.removed ? 'success' : 'warning',
+        result.removed
+          ? environmentUi.removedValue(action.environment.label ?? action.environment.ref)
+          : environmentUi.theEnvironmentWasNotRemoved
       )
       return
     }
     const result = await window.api.cleanManagedEnvironments()
-    setNotice(
-      () => () =>
-        environmentUi.cleanupComplete(
-          result.removed.length,
-          formatEnvironmentSize(result.bytesFreed),
-          result.skipped.length
-        )
+    notify(
+      'success',
+      environmentUi.cleanupComplete(
+        result.removed.length,
+        formatEnvironmentSize(result.bytesFreed),
+        result.skipped.length
+      )
     )
   }
 
@@ -359,7 +387,6 @@ export function EnvironmentSettingsPanel({
     const action = pendingAction
     if (!action) return
     setActionWorking(true)
-    setNotice(null)
     setManagedError(null)
     if ('environment' in action) setBusyEnvId(action.environment.envId)
     try {
@@ -367,13 +394,13 @@ export function EnvironmentSettingsPanel({
       setPendingAction(null)
       await loadManaged({ force: true })
     } catch (cause) {
-      const verb = (): string =>
+      const verb =
         action.kind === 'build'
           ? environmentUi.build
           : action.kind === 'remove'
             ? environmentUi.remove
             : environmentUi.cleanUp
-      setManagedError(() => () => environmentUi.valueFailedValue(verb(), errorMessage(cause)))
+      notify('error', environmentUi.valueFailedValue(verb, errorMessage(cause)))
       setPendingAction(null)
     } finally {
       setBusyEnvId(null)
@@ -381,14 +408,34 @@ export function EnvironmentSettingsPanel({
     }
   }
 
+  const dismissFallbackNotice = useCallback((): void => {
+    const current = fallbackNoticeRef.current
+    fallbackNoticeRef.current = null
+    archiveFallbackNotice(current)
+    setFallbackNotice(null)
+  }, [archiveFallbackNotice])
+
+  const fallbackSnackbar = onNotify ? null : (
+    <Snackbar
+      key={fallbackNotice?.id}
+      open={Boolean(fallbackNotice)}
+      autoHideDuration={snackbarAutoHideDuration(fallbackNotice)}
+      onClose={(_, reason) => {
+        if (reason === 'clickaway') return
+        dismissFallbackNotice()
+      }}
+      anchorOrigin={{ vertical: 'top', horizontal: 'center' }}
+    >
+      <AppSnackbarCard
+        notice={fallbackNotice ?? EMPTY_FALLBACK_NOTICE}
+        onClose={dismissFallbackNotice}
+      />
+    </Snackbar>
+  )
+
   if (selectedEnvironment) {
     return (
       <Stack spacing={2.5}>
-        {notice ? (
-          <Alert severity="success" variant="outlined" onClose={() => setNotice(null)}>
-            {notice()}
-          </Alert>
-        ) : null}
         <ManagedEnvironmentDetail
           environment={selectedEnvironment}
           hostResources={selectedHostResources}
@@ -416,6 +463,7 @@ export function EnvironmentSettingsPanel({
           onClose={() => setPendingAction(null)}
           onConfirm={() => void confirmAction()}
         />
+        {fallbackSnackbar}
       </Stack>
     )
   }
@@ -455,18 +503,10 @@ export function EnvironmentSettingsPanel({
         </Button>
       </Box>
 
-      {refreshError ? (
-        <Alert severity="error" variant="outlined">
-          {refreshError()}
-        </Alert>
-      ) : null}
-      {notice ? (
-        <Alert severity="success" variant="outlined" onClose={() => setNotice(null)}>
-          {notice()}
-        </Alert>
-      ) : null}
-
-      <EnvironmentStorageSection onStorageChanged={() => void loadManaged({ force: true })} />
+      <EnvironmentStorageSection
+        onStorageChanged={() => void loadManaged({ force: true })}
+        onNotify={notify}
+      />
 
       <ManagedEnvironmentsSection
         environments={managedEnvironments}
@@ -510,6 +550,7 @@ export function EnvironmentSettingsPanel({
         onClose={() => setPendingAction(null)}
         onConfirm={() => void confirmAction()}
       />
+      {fallbackSnackbar}
     </Stack>
   )
 }

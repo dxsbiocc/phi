@@ -355,3 +355,40 @@ test('manual Settings update checks sync into MessagesStore as read while backgr
     resetAppUpdateCheckStateForTests()
   }
 })
+
+test('MessagesStore archives dismissed system notices, tracks unread errors, and supports removal', () => {
+  const store = new MessagesStore()
+  store.archiveSystemNotice({
+    id: 'toast:1',
+    severity: 'error',
+    message: '环境 plugin:single-cell 构建失败：could not find root\nstacktrace line 2'
+  })
+  store.archiveSystemNotice({
+    id: 'toast:2',
+    severity: 'success',
+    message: '路径配置已保存。',
+    markAsRead: true
+  })
+
+  const snap = store.getSnapshot()
+  assert.equal(snap.systemNotices.length, 2)
+  assert.equal(snap.readIds.has('toast:1'), false)
+  assert.equal(snap.readIds.has('toast:2'), true)
+
+  const messages = buildMessages({
+    updates: [],
+    appUpdate: null,
+    systemNotices: snap.systemNotices
+  })
+  assert.equal(messages.length, 2)
+  assert.equal(messages[0]?.kind, 'system-notice')
+  assert.equal(messages[1]?.title, '环境 plugin:single-cell 构建失败：could not find root')
+
+  store.markRead('toast:1')
+  assert.equal(store.getSnapshot().readIds.has('toast:1'), true)
+
+  store.removeSystemNotice('toast:1')
+  assert.equal(store.getSnapshot().systemNotices.length, 1)
+  assert.equal(store.getSnapshot().readIds.has('toast:1'), false)
+  assert.equal(store.getSnapshot().loaded, false)
+})

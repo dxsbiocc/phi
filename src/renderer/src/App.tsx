@@ -110,6 +110,7 @@ import {
 import { createBrowserRequestIdFactory } from './features/browser/lib/browserPanelState'
 import type { BrowserTrustedOverlayRequest } from './features/browser/lib/browserTrustedOverlayGate'
 import { useEnvironmentBuildNotices } from './features/jobs/hooks/useEnvironmentBuildNotices'
+import { archiveSystemNoticeMessage } from './features/messages/hooks/useMessages'
 import type { LocalPathKind } from './components/MarkdownContent'
 import { usePhiPlugins, type PhiPluginDisplayItem } from './features/phi-plugin/hooks/usePhiPlugins'
 import { pluginCopy } from './features/phi-plugin/lib/pluginCopy'
@@ -492,6 +493,8 @@ function App(): React.JSX.Element {
   const [personaMarkdown, setPersonaMarkdownState] = useState<string | null>(null)
   const [isLoadingHomeSessions, setIsLoadingHomeSessions] = useState(true)
   const [snackbarNotice, setSnackbarNotice] = useState<SnackbarNotice | null>(null)
+  const snackbarNoticeRef = useRef<SnackbarNotice | null>(null)
+  const snackbarSeqRef = useRef(0)
   const isSendingRef = useRef(false)
   const currentSessionIsBusyRef = useRef(false)
   const sessionRequestRef = useRef(0)
@@ -588,22 +591,45 @@ function App(): React.JSX.Element {
     setPackageEnabled
   } = useWrapperCatalog()
 
+  const archiveSnackbarNotice = useCallback((notice: SnackbarNotice | null): void => {
+    if (!notice?.message) return
+    archiveSystemNoticeMessage({
+      id: `toast:${notice.id}`,
+      severity: notice.severity,
+      message: notice.message,
+      markAsRead: notice.severity !== 'error' && notice.severity !== 'warning'
+    })
+  }, [])
+
   const showSnackbar = useCallback(
     (
       message: string,
       severity: SnackbarNotice['severity'] = 'error',
       options?: Pick<SnackbarNotice, 'persistent' | 'action'>
     ): void => {
-      setSnackbarNotice({
-        id: Date.now(),
+      if (snackbarNoticeRef.current) {
+        archiveSnackbarNotice(snackbarNoticeRef.current)
+      }
+      snackbarSeqRef.current += 1
+      const next: SnackbarNotice = {
+        id: snackbarSeqRef.current,
         message,
         severity,
         persistent: options?.persistent,
         action: options?.action
-      })
+      }
+      snackbarNoticeRef.current = next
+      setSnackbarNotice(next)
     },
-    []
+    [archiveSnackbarNotice]
   )
+
+  const dismissSnackbar = useCallback((): void => {
+    const current = snackbarNoticeRef.current
+    snackbarNoticeRef.current = null
+    archiveSnackbarNotice(current)
+    setSnackbarNotice(null)
+  }, [archiveSnackbarNotice])
   useEnvironmentBuildNotices(showSnackbar)
   const mcpConnectorDialogCloserRef = useRef<(() => void) | null>(null)
   const registerMcpConnectorDialogCloser = useCallback((close: () => void): (() => void) => {
@@ -5151,7 +5177,8 @@ function App(): React.JSX.Element {
           onCreateProject={onCreateProject}
           onCreateRemoteProject={onCreateRemoteProject}
           snackbarNotice={snackbarNotice}
-          setSnackbarNotice={setSnackbarNotice}
+          onShowSnackbar={showSnackbar}
+          onDismissSnackbar={dismissSnackbar}
           isChatWorkspaceView={isChatWorkspaceView}
           isSidebarOpen={isSidebarOpen}
           activityBarWidth={activityBarWidth}

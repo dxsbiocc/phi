@@ -1,5 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
-import Alert from '@mui/material/Alert'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import Box from '@mui/material/Box'
 import Button from '@mui/material/Button'
 import Chip from '@mui/material/Chip'
@@ -13,11 +12,17 @@ import type {
   EnvironmentStorageConfig,
   EnvironmentStorageProbeResult
 } from '../../../../../shared/environmentTypes'
+import {
+  LOCAL_RESOURCE_HOST_ID,
+  type HostResourceStoreConfig
+} from '../../../../../shared/sharedReferenceTypes'
 import { errorMessage } from '../../../../../shared/errorCodes'
+import type { SnackbarSeverity } from '../../../components/AppSnackbarCard'
 import { useUiLanguage } from '../../../lib/i18n'
 
 export interface EnvironmentStorageSectionProps {
   onStorageChanged?: () => void
+  onNotify?: (severity: SnackbarSeverity, message: string) => void
 }
 
 function hasStorageApi(): boolean {
@@ -28,8 +33,25 @@ function hasStorageApi(): boolean {
   )
 }
 
+function hasLocalReferenceApi(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.api?.sharedResourcesListHosts === 'function' &&
+    typeof window.api?.sharedResourcesSaveConfig === 'function'
+  )
+}
+
+function defaultReferenceRootFromRuntime(defaultRuntimeRoot?: string): string {
+  if (!defaultRuntimeRoot) return '~/.phi/resources'
+  if (/[/\\]runtime$/i.test(defaultRuntimeRoot)) {
+    return defaultRuntimeRoot.replace(/runtime$/i, 'resources')
+  }
+  return '~/.phi/resources'
+}
+
 export function EnvironmentStorageSection({
-  onStorageChanged
+  onStorageChanged,
+  onNotify
 }: EnvironmentStorageSectionProps): React.JSX.Element | null {
   const language = useUiLanguage()
   const isZh = language === 'zh-CN'
@@ -38,12 +60,15 @@ export function EnvironmentStorageSection({
   const [runtimeRootDraft, setRuntimeRootDraft] = useState('')
   const [sharedRootsDraft, setSharedRootsDraft] = useState<string[]>([])
   const [newSharedRoot, setNewSharedRoot] = useState('')
+  const [localRefConfig, setLocalRefConfig] = useState<HostResourceStoreConfig | null>(null)
+  const [localRefLoaded, setLocalRefLoaded] = useState(false)
+  const [referenceRootDraft, setReferenceRootDraft] = useState('')
   const [probeResult, setProbeResult] = useState<EnvironmentStorageProbeResult | null>(null)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [probing, setProbing] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [notice, setNotice] = useState<string | null>(null)
+  const onNotifyRef = useRef(onNotify)
+  onNotifyRef.current = onNotify
 
   const loadConfig = useCallback(async () => {
     if (!hasStorageApi()) {
@@ -51,14 +76,31 @@ export function EnvironmentStorageSection({
       return
     }
     setLoading(true)
-    setError(null)
     try {
-      const loaded = await window.api.getEnvironmentStorageConfig()
-      setConfig(loaded)
-      setRuntimeRootDraft(loaded.configuredRuntimeRoot ?? '')
-      setSharedRootsDraft(loaded.sharedEnvRoots)
-    } catch (err) {
-      setError(errorMessage(err))
+      const [storageResult, hostsResult] = await Promise.allSettled([
+        window.api.getEnvironmentStorageConfig(),
+        hasLocalReferenceApi() ? window.api.sharedResourcesListHosts() : Promise.resolve([])
+      ])
+      if (storageResult.status === 'fulfilled') {
+        const loaded = storageResult.value
+        setConfig(loaded)
+        setRuntimeRootDraft(loaded.configuredRuntimeRoot ?? '')
+        setSharedRootsDraft(loaded.sharedEnvRoots)
+      } else {
+        onNotifyRef.current?.('error', errorMessage(storageResult.reason))
+      }
+      if (hostsResult.status === 'fulfilled') {
+        const localHost = hostsResult.value.find(
+          (item) => item.hostProfileId === LOCAL_RESOURCE_HOST_ID
+        )
+        const refConfig = localHost?.config ?? null
+        setLocalRefConfig(refConfig)
+        setLocalRefLoaded(true)
+        setReferenceRootDraft(refConfig?.writableRoot ?? '')
+      } else {
+        setLocalRefLoaded(false)
+        onNotifyRef.current?.('error', errorMessage(hostsResult.reason))
+      }
     } finally {
       setLoading(false)
     }
@@ -70,10 +112,15 @@ export function EnvironmentStorageSection({
 
   if (!hasStorageApi()) return null
 
-  const dirty =
+  const defaultReferenceRoot = defaultReferenceRootFromRuntime(config?.defaultRuntimeRoot)
+  const savedReferenceRoot = localRefConfig?.writableRoot ?? ''
+  const envStorageDirty =
     config !== null &&
     (runtimeRootDraft.trim() !== (config.configuredRuntimeRoot ?? '') ||
       JSON.stringify(sharedRootsDraft) !== JSON.stringify(config.sharedEnvRoots))
+  const referenceRootDirty =
+    hasLocalReferenceApi() && localRefLoaded && referenceRootDraft.trim() !== savedReferenceRoot
+  const dirty = envStorageDirty || referenceRootDirty
 
   async function pickPrimaryRoot(): Promise<void> {
     if (typeof window.api?.pickEnvironmentStorageDirectory !== 'function') return
@@ -86,6 +133,12 @@ export function EnvironmentStorageSection({
     const selected = await window.api.pickEnvironmentStorageDirectory()
     if (!selected) return
     setSharedRootsDraft((prev) => (prev.includes(selected) ? prev : [...prev, selected]))
+  }
+
+  async function pickReferenceRoot(): Promise<void> {
+    if (typeof window.api?.pickEnvironmentStorageDirectory !== 'function') return
+    const selected = await window.api.pickEnvironmentStorageDirectory()
+    if (selected) setReferenceRootDraft(selected)
   }
 
   function addTypedSharedRoot(): void {
@@ -101,45 +154,79 @@ export function EnvironmentStorageSection({
 
   async function save(): Promise<void> {
     setSaving(true)
-    setError(null)
-    setNotice(null)
+    let envStorageSaved = false
+    try {
+      if (envStorageDirty) {
+        const saved = await window.api.saveEnvironmentStorageConfig({
+          runtimeRoot: runtimeRootDraft.trim() ? runtimeRootDraft.trim() : null,
+          sharedEnvRoots: sharedRootsDraft
+        })
+        setConfig(saved)
+        setRuntimeRootDraft(saved.configuredRuntimeRoot ?? '')
+        setSharedRootsDraft(saved.sharedEnvRoots)
+        envStorageSaved = true
+      }
+      if (referenceRootDirty && hasLocalReferenceApi() && localRefLoaded) {
+        const nextRoot = referenceRootDraft.trim() || defaultReferenceRoot
+        const savedRef = await window.api.sharedResourcesSaveConfig(LOCAL_RESOURCE_HOST_ID, {
+          sharingMode: localRefConfig?.sharingMode === 'group' ? 'group' : 'user',
+          writableRoot: nextRoot,
+          readOnlyRoots: localRefConfig?.readOnlyRoots ?? []
+        })
+        setLocalRefConfig(savedRef)
+        setReferenceRootDraft(savedRef.writableRoot ?? '')
+      }
+      onNotify?.(
+        'success',
+        isZh
+          ? '路径配置已保存并生效。'
+          : 'Storage paths saved.'
+      )
+    } catch (err) {
+      onNotify?.('error', errorMessage(err))
+    } finally {
+      setSaving(false)
+      if (envStorageSaved) onStorageChanged?.()
+    }
+  }
+
+  async function resetRuntimeRoot(): Promise<void> {
+    setSaving(true)
     try {
       const saved = await window.api.saveEnvironmentStorageConfig({
-        runtimeRoot: runtimeRootDraft.trim() ? runtimeRootDraft.trim() : null,
-        sharedEnvRoots: sharedRootsDraft
+        runtimeRoot: null
       })
       setConfig(saved)
-      setRuntimeRootDraft(saved.configuredRuntimeRoot ?? '')
-      setSharedRootsDraft(saved.sharedEnvRoots)
-      setNotice(
-        isZh
-          ? '环境存储路径已保存并生效，后续构建将优先复用共享目录中的已有环境。'
-          : 'Environment storage paths saved. Future runs will reuse matching shared environments first.'
+      setRuntimeRootDraft('')
+      onNotify?.(
+        'success',
+        isZh ? '已恢复为默认环境安装路径。' : 'Restored default environment runtime root.'
       )
       onStorageChanged?.()
     } catch (err) {
-      setError(errorMessage(err))
+      onNotify?.('error', errorMessage(err))
     } finally {
       setSaving(false)
     }
   }
 
-  async function resetRuntimeRoot(): Promise<void> {
-    setRuntimeRootDraft('')
+  async function resetReferenceRoot(): Promise<void> {
+    if (!hasLocalReferenceApi() || !localRefLoaded) return
     setSaving(true)
-    setError(null)
-    setNotice(null)
     try {
-      const saved = await window.api.saveEnvironmentStorageConfig({
-        runtimeRoot: null,
-        sharedEnvRoots: sharedRootsDraft
+      const savedRef = await window.api.sharedResourcesSaveConfig(LOCAL_RESOURCE_HOST_ID, {
+        sharingMode: localRefConfig?.sharingMode === 'group' ? 'group' : 'user',
+        writableRoot: defaultReferenceRoot,
+        readOnlyRoots: localRefConfig?.readOnlyRoots ?? []
       })
-      setConfig(saved)
-      setRuntimeRootDraft('')
-      setNotice(isZh ? '已恢复为默认环境安装路径。' : 'Restored default environment runtime root.')
-      onStorageChanged?.()
+      setLocalRefConfig(savedRef)
+      setReferenceRootDraft(savedRef.writableRoot ?? '')
+      onNotify?.(
+        'success',
+        isZh ? '已恢复为默认参考库路径。' : 'Restored default reference library path.'
+      )
     } catch (err) {
-      setError(errorMessage(err))
+      onNotify?.('error', errorMessage(err))
     } finally {
       setSaving(false)
     }
@@ -148,12 +235,11 @@ export function EnvironmentStorageSection({
   async function probeStorage(): Promise<void> {
     if (typeof window.api?.probeEnvironmentStorage !== 'function') return
     setProbing(true)
-    setError(null)
     try {
       const result = await window.api.probeEnvironmentStorage()
       setProbeResult(result)
     } catch (err) {
-      setError(errorMessage(err))
+      onNotify?.('error', errorMessage(err))
     } finally {
       setProbing(false)
     }
@@ -187,17 +273,6 @@ export function EnvironmentStorageSection({
             {isZh ? '探测已有环境' : 'Detect Existing Envs'}
           </Button>
         </Stack>
-
-        {error ? (
-          <Alert severity="error" variant="outlined" onClose={() => setError(null)}>
-            {error}
-          </Alert>
-        ) : null}
-        {notice ? (
-          <Alert severity="success" variant="outlined" onClose={() => setNotice(null)}>
-            {notice}
-          </Alert>
-        ) : null}
 
         <Stack spacing={1}>
           <Typography variant="body2" sx={{ fontWeight: 500 }}>
@@ -313,6 +388,49 @@ export function EnvironmentStorageSection({
             </Typography>
           )}
         </Stack>
+
+        {hasLocalReferenceApi() ? (
+          <Stack spacing={1}>
+            <Typography variant="body2" sx={{ fontWeight: 500 }}>
+              {isZh ? '参考库路径（可写）' : 'Reference Library Path (Writable)'}
+            </Typography>
+            <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
+              <TextField
+                size="small"
+                fullWidth
+                value={referenceRootDraft}
+                onChange={(e) => setReferenceRootDraft(e.target.value)}
+                placeholder={defaultReferenceRoot}
+                disabled={loading || saving}
+                helperText={
+                  isZh
+                    ? `本机跨项目复用参考基因组与索引的存储目录（默认 ${defaultReferenceRoot}）`
+                    : `Local directory for reusing reference genomes and indexes across projects (default ${defaultReferenceRoot})`
+                }
+              />
+              <Button
+                size="small"
+                variant="outlined"
+                disabled={loading || saving}
+                onClick={() => void pickReferenceRoot()}
+                sx={{ height: 40, flexShrink: 0 }}
+              >
+                {isZh ? '选择目录' : 'Browse'}
+              </Button>
+              {savedReferenceRoot && savedReferenceRoot !== defaultReferenceRoot ? (
+                <Button
+                  size="small"
+                  variant="text"
+                  disabled={loading || saving}
+                  onClick={() => void resetReferenceRoot()}
+                  sx={{ height: 40, flexShrink: 0 }}
+                >
+                  {isZh ? '恢复默认' : 'Reset'}
+                </Button>
+              ) : null}
+            </Stack>
+          </Stack>
+        ) : null}
 
         <Stack direction="row" spacing={1} sx={{ justifyContent: 'flex-end' }}>
           <Button

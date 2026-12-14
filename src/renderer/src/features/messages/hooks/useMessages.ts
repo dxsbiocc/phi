@@ -14,7 +14,66 @@ import {
   unreadMessageCount,
   writeMessageReadIds
 } from '../lib/messageReadState'
-import { appUpdateMessageId, messageIdsForContent } from '../lib/messages'
+import {
+  appUpdateMessageId,
+  messageIdsForContent,
+  type SystemNoticeItem,
+  type SystemNoticeSeverity
+} from '../lib/messages'
+
+const MAX_SYSTEM_NOTICES = 50
+const SYSTEM_NOTICES_STORAGE_KEY = 'phi.messages.systemNotices.v1'
+const SYSTEM_NOTICE_DEDUP_WINDOW_MS = 5000
+const VALID_SYSTEM_NOTICE_SEVERITIES = new Set<SystemNoticeSeverity>([
+  'error',
+  'warning',
+  'info',
+  'success'
+])
+
+function readPersistedSystemNotices(): SystemNoticeItem[] {
+  try {
+    const storage = typeof window === 'undefined' ? undefined : window.localStorage
+    if (!storage) return []
+    const raw = storage.getItem(SYSTEM_NOTICES_STORAGE_KEY)
+    if (!raw) return []
+    const parsed: unknown = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return []
+    const items: SystemNoticeItem[] = []
+    for (const entry of parsed) {
+      if (!entry || typeof entry !== 'object') continue
+      const candidate = entry as Record<string, unknown>
+      if (
+        typeof candidate.id === 'string' &&
+        typeof candidate.message === 'string' &&
+        typeof candidate.createdAt === 'string' &&
+        typeof candidate.severity === 'string' &&
+        VALID_SYSTEM_NOTICE_SEVERITIES.has(candidate.severity as SystemNoticeSeverity)
+      ) {
+        items.push({
+          id: candidate.id,
+          severity: candidate.severity as SystemNoticeSeverity,
+          message: candidate.message,
+          createdAt: candidate.createdAt
+        })
+      }
+      if (items.length >= MAX_SYSTEM_NOTICES) break
+    }
+    return items
+  } catch {
+    return []
+  }
+}
+
+function writePersistedSystemNotices(items: readonly SystemNoticeItem[]): void {
+  try {
+    const storage = typeof window === 'undefined' ? undefined : window.localStorage
+    if (!storage) return
+    storage.setItem(SYSTEM_NOTICES_STORAGE_KEY, JSON.stringify(items.slice(0, MAX_SYSTEM_NOTICES)))
+  } catch {
+    // Ignore storage quota or private-mode failures.
+  }
+}
 
 /** A few seconds after startup, once the window and preload bridge are ready. */
 const APP_UPDATE_CHECK_DELAY_MS = 3000
@@ -26,6 +85,7 @@ export const APP_UPDATE_MIN_REFRESH_MS = 5 * 60 * 1000
 type MessagesSnapshot = {
   packageUpdates: readonly PackageUpdateView[]
   appUpdate: AppUpdateCheck | null
+  systemNotices: readonly SystemNoticeItem[]
   readIds: ReadonlySet<string>
   loaded: boolean
 }
@@ -33,6 +93,7 @@ type MessagesSnapshot = {
 const EMPTY_SNAPSHOT: MessagesSnapshot = {
   packageUpdates: [],
   appUpdate: null,
+  systemNotices: [],
   readIds: new Set(),
   loaded: false
 }
@@ -40,6 +101,7 @@ const EMPTY_SNAPSHOT: MessagesSnapshot = {
 export class MessagesStore {
   private state: MessagesSnapshot = {
     ...EMPTY_SNAPSHOT,
+    systemNotices: readPersistedSystemNotices(),
     readIds: readMessageReadIds()
   }
   private readonly listeners = new Set<() => void>()
@@ -62,10 +124,82 @@ export class MessagesStore {
    * pruned to the messages that still exist on every write.
    */
   markRead = (messageId: string): void => {
-    const messageIds = messageIdsForContent(this.state.packageUpdates, this.state.appUpdate)
+    const messageIds = messageIdsForContent(
+      this.state.packageUpdates,
+      this.state.appUpdate,
+      this.state.systemNotices
+    )
     const readIds = markMessageRead(this.state.readIds, messageIds, messageId)
     this.state = { ...this.state, readIds }
     writeMessageReadIds(readIds)
+    this.emit()
+  }
+
+  archiveSystemNotice = (input: {
+    id?: string
+    severity: SystemNoticeSeverity
+    message: string
+    markAsRead?: boolean
+  }): void => {
+    const trimmed = input.message.trim()
+    if (!trimmed) return
+    const id = input.id ?? `notice:${Date.now()}:${Math.random().toString(16).slice(2, 6)}`
+    if (this.state.systemNotices.some((item) => item.id === id)) return
+    const nowMs = Date.now()
+    const latest = this.state.systemNotices[0]
+    let baseNotices = this.state.systemNotices
+    let readIds: ReadonlySet<string> = this.state.readIds
+    let readIdsChanged = false
+
+    if (latest && latest.severity === input.severity && latest.message === trimmed) {
+      const latestMs = Date.parse(latest.createdAt)
+      if (Number.isFinite(latestMs) && nowMs - latestMs < SYSTEM_NOTICE_DEDUP_WINDOW_MS) {
+        return
+      }
+      // Repeat outside the burst window: replace the older entry so it resurfaces with a fresh timestamp.
+      baseNotices = this.state.systemNotices.slice(1)
+      if (readIds.has(latest.id)) {
+        const nextRead = new Set(readIds)
+        nextRead.delete(latest.id)
+        readIds = nextRead
+        readIdsChanged = true
+      }
+    }
+
+    const nextItem: SystemNoticeItem = {
+      id,
+      severity: input.severity,
+      message: trimmed,
+      createdAt: new Date(nowMs).toISOString()
+    }
+    const systemNotices = [nextItem, ...baseNotices].slice(0, MAX_SYSTEM_NOTICES)
+    writePersistedSystemNotices(systemNotices)
+
+    if (input.markAsRead && !readIds.has(id)) {
+      const nextRead = new Set(readIds)
+      nextRead.add(id)
+      readIds = nextRead
+      readIdsChanged = true
+    }
+    if (readIdsChanged) {
+      writeMessageReadIds(readIds)
+    }
+    this.state = { ...this.state, systemNotices, readIds }
+    this.emit()
+  }
+
+  removeSystemNotice = (messageId: string): void => {
+    const systemNotices = this.state.systemNotices.filter((item) => item.id !== messageId)
+    if (systemNotices.length === this.state.systemNotices.length) return
+    writePersistedSystemNotices(systemNotices)
+    let readIds = this.state.readIds
+    if (readIds.has(messageId)) {
+      const nextRead = new Set(readIds)
+      nextRead.delete(messageId)
+      readIds = nextRead
+      writeMessageReadIds(readIds)
+    }
+    this.state = { ...this.state, systemNotices, readIds }
     this.emit()
   }
 
@@ -77,7 +211,11 @@ export class MessagesStore {
     if (result.status === 'available' && result.latestVersion) {
       let readIds = this.state.readIds
       if (options?.userInitiated) {
-        const messageIds = messageIdsForContent(this.state.packageUpdates, result)
+        const messageIds = messageIdsForContent(
+          this.state.packageUpdates,
+          result,
+          this.state.systemNotices
+        )
         readIds = markMessageRead(readIds, messageIds, appUpdateMessageId(result.latestVersion))
         writeMessageReadIds(readIds)
       }
@@ -165,6 +303,15 @@ function messagesStore(): MessagesStore {
   return (shared ??= new MessagesStore())
 }
 
+export function archiveSystemNoticeMessage(input: {
+  id?: string
+  severity: SystemNoticeSeverity
+  message: string
+  markAsRead?: boolean
+}): void {
+  messagesStore().archiveSystemNotice(input)
+}
+
 /** The toolbar subscribes only to the count, not to every message list change. */
 export function useUnreadMessageCount(): number {
   const store = messagesStore()
@@ -173,7 +320,11 @@ export function useUnreadMessageCount(): number {
     () => {
       const snapshot = store.getSnapshot()
       return unreadMessageCount(
-        messageIdsForContent(snapshot.packageUpdates, snapshot.appUpdate),
+        messageIdsForContent(
+          snapshot.packageUpdates,
+          snapshot.appUpdate,
+          snapshot.systemNotices
+        ),
         snapshot.readIds
       )
     },
@@ -183,6 +334,7 @@ export function useUnreadMessageCount(): number {
 
 export function useMessages(): MessagesSnapshot & {
   markRead: (messageId: string) => void
+  removeSystemNotice: (messageId: string) => void
   refreshPackageUpdates: () => Promise<void>
   refreshAppUpdate: (options?: { minIntervalMs?: number }) => Promise<void>
 } {
@@ -191,6 +343,7 @@ export function useMessages(): MessagesSnapshot & {
   return {
     ...snapshot,
     markRead: store.markRead,
+    removeSystemNotice: store.removeSystemNotice,
     refreshPackageUpdates: store.refreshPackageUpdates,
     refreshAppUpdate: store.refreshAppUpdate
   }

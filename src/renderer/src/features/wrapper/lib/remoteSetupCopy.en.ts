@@ -133,6 +133,22 @@ export const remoteSetupEnglish = {
     'Leave blank for Phi management. Only explicitly entered paths override the defaults.',
   defaultRuntimeEnvironment: 'Default runtime environment',
   defaultRuntimeRoot: 'Default: ~/.phi/runtime',
+  sharedEnvRootsLabel: 'Shared read-only environment search roots',
+  sharedEnvRootsPlaceholder: '/shared/phi-runtime or lab shared environment directory',
+  sharedEnvRootsHelp:
+    'Optional absolute paths on this server. Matching environments in these directories are reused read-only before building new ones.',
+  addSharedEnvRoot: 'Add path',
+  sharedEnvRootsEmpty: 'No shared environment directories configured.',
+  sharedRefRootLabel: 'Shared reference library path (writable)',
+  sharedRefRootPlaceholder: '/data/phi-resources',
+  sharedRefRootHelp:
+    'Optional absolute directory on this server for storing reusable reference genomes and indexes.',
+  readOnlyRefRootsLabel: 'External read-only reference directories (optional)',
+  readOnlyRefRootsPlaceholder: '/shared/igenomes or /refdata',
+  readOnlyRefRootsHelp:
+    'Optional existing reference directories on this server. Phi indexes them read-only and never writes to them.',
+  readOnlyRefRootsEmpty: 'No external read-only reference directories configured.',
+  environmentSettingsSaved: 'Server environment settings saved.',
   autoDetect: 'Auto-detect',
   phiManaged: 'Phi-managed',
   saving: 'Saving…',
