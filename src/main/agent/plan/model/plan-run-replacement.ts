@@ -10,8 +10,7 @@ import { assessPlanAuditRisk } from './plan-audit-step'
 import { validatePlanSpec } from './plan-spec'
 
 export type PlanReplacementValidationResult =
-  | { readonly ok: true; readonly spec: PlanSpec }
-  | { readonly ok: false; readonly message: string }
+  { readonly ok: true; readonly spec: PlanSpec } | { readonly ok: false; readonly message: string }
 
 /**
  * Validates that a replacement `PlanSpec` preserves the approved goal, research question,
@@ -55,7 +54,11 @@ export function validatePlanReplacementSpec(
   const prevHasAuditStep = state.spec.steps.some((s) => s.agent === 'ScientificAudit')
   const nextHasAuditStep = result.spec.steps.some((s) => s.agent === 'ScientificAudit')
   const nextIsHighRisk = assessPlanAuditRisk(result.spec).highRisk
-  if (prevHasAuditStep && !nextHasAuditStep && (nextIsHighRisk || result.spec.auditDecision?.skip !== true)) {
+  if (
+    prevHasAuditStep &&
+    !nextHasAuditStep &&
+    (nextIsHighRisk || result.spec.auditDecision?.skip !== true)
+  ) {
     return {
       ok: false,
       message: nextIsHighRisk

@@ -918,11 +918,11 @@ export function createPlanRunService<StoredEvent extends Record<string, unknown>
   })
   const hasWorkspaceVerifier = Boolean(deps.resolveProjectRoot || deps.resolveRemoteWorkspace)
   const evidenceStore = deps.evidenceStore ?? new ExecutionEvidenceStore()
-  let executorRef: PlanExecutor | undefined
+  const executorRef: { current?: PlanExecutor } = {}
   const evidenceBridge = new PlanRunExecutionEvidenceBridge({
     evidenceStore,
     store,
-    getActiveRun: (runId) => executorRef?.get(runId),
+    getActiveRun: (runId) => executorRef.current?.get(runId),
     logError: deps.logError
   })
   const executor = createPlanExecutor({
@@ -982,7 +982,7 @@ export function createPlanRunService<StoredEvent extends Record<string, unknown>
         }),
     ...(deps.maxConcurrent === undefined ? {} : { maxConcurrent: deps.maxConcurrent })
   })
-  executorRef = executor
+  executorRef.current = executor
   return new PlanRunServiceImplementation(
     executor,
     deps,

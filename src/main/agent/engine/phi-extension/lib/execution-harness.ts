@@ -282,6 +282,7 @@ export function isBackgroundToolInvocation(
   _resultText = '',
   details?: unknown
 ): boolean {
+  void _resultText
   if (args && typeof args === 'object') {
     const record = args as Record<string, unknown>
     if (record.background === true || record.async === true) return true

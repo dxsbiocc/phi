@@ -34,11 +34,7 @@ import {
 } from './plan-round-chain'
 import { validateHistoricalPlanSpec } from './plan-spec'
 import { validatePlanReplacementSpec } from './plan-run-replacement'
-import {
-  knownUnsettledChild,
-  readPlanRunOperationFields,
-  sameStep
-} from './approved-replacement'
+import { knownUnsettledChild, readPlanRunOperationFields, sameStep } from './approved-replacement'
 
 export { analyzeReplanParallelImpact } from './approved-replacement'
 

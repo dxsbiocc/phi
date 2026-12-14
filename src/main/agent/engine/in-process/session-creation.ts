@@ -607,7 +607,10 @@ async function createSessionBody(input: {
     resolveEcosystemEnvironment: (ecosystem) => {
       const synced = managedShimController?.sync()
       const eco = synced?.resolutions.find((item) => item.ecosystem === ecosystem)
-      return managedResolutionToEnvRef(eco, ecosystem) ?? (ecosystem === 'r' ? 'phi:r@1' : 'phi:python@1')
+      return (
+        managedResolutionToEnvRef(eco, ecosystem) ??
+        (ecosystem === 'r' ? 'phi:r@1' : 'phi:python@1')
+      )
     },
     onEnvironmentReady: (next) => {
       if (

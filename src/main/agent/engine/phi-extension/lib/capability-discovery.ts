@@ -11,11 +11,7 @@
 export type CapabilityKind = 'wrapper' | 'skill' | 'mcp' | 'specialist' | 'script' | 'inspect'
 
 export type CapabilitySource =
-  | 'builtin'
-  | 'project'
-  | 'plugin'
-  | 'official_package'
-  | 'local_custom'
+  'builtin' | 'project' | 'plugin' | 'official_package' | 'local_custom'
 
 export type ExecutionLocality =
   | 'worker_local'
@@ -26,7 +22,8 @@ export type ExecutionLocality =
 
 export type CapabilityAvailability = 'callable' | 'activatable' | 'installable' | 'unavailable'
 
-export type DiscoveryRole = 'main' | 'PlanStep' | 'PlanInspect' | 'PlanReview' | 'ScientificAudit' | 'Specialist'
+export type DiscoveryRole =
+  'main' | 'PlanStep' | 'PlanInspect' | 'PlanReview' | 'ScientificAudit' | 'Specialist'
 
 export interface CanonicalCapabilityRef {
   readonly kind: CapabilityKind
@@ -112,7 +109,11 @@ export interface DiscoveryDeliveryRecord {
   readonly contextKey: string
   readonly catalogGeneration: string
   readonly mode: 'shadow' | 'inject'
-  readonly retrieved: readonly { readonly canonicalKey: string; readonly rank: number; readonly score: number }[]
+  readonly retrieved: readonly {
+    readonly canonicalKey: string
+    readonly rank: number
+    readonly score: number
+  }[]
   readonly delivered: readonly TaskCapabilityCandidate[]
   readonly truncatedByBudget: readonly string[]
   readonly requiredDiagnostics: readonly {
@@ -156,8 +157,7 @@ function cleanProhibitedToken(raw: string): string | undefined {
   return trimmed.toLowerCase()
 }
 
-const EN_PURPOSE_TAIL_RE =
-  /\s+(?:to|for|on|in|with|as|when|while|because|since|instead)\b.*$/iu
+const EN_PURPOSE_TAIL_RE = /\s+(?:to|for|on|in|with|as|when|while|because|since|instead)\b.*$/iu
 
 function extractProhibitedTargets(prompt: string): {
   prohibitedIds: Set<string>
@@ -241,14 +241,23 @@ export function canonicalCapabilityKey(ref: CanonicalCapabilityRef): string {
 }
 
 export function buildDiscoveryContextKey(ctx: DiscoveryContext): string {
-  const forbidden = [...(ctx.forbiddenIds ?? [])].map((id) => id.toLowerCase()).sort().join(',')
-  const preferred = [...(ctx.preferredIds ?? [])].map((id) => id.toLowerCase()).sort().join(',')
+  const forbidden = [...(ctx.forbiddenIds ?? [])]
+    .map((id) => id.toLowerCase())
+    .sort()
+    .join(',')
+  const preferred = [...(ctx.preferredIds ?? [])]
+    .map((id) => id.toLowerCase())
+    .sort()
+    .join(',')
   const required = [...(ctx.requiredRefs ?? [])]
     .map((ref) => canonicalCapabilityKey(ref))
     .sort()
     .join(',')
   const registered = ctx.registeredTools
-    ? [...ctx.registeredTools].map((t) => t.trim()).sort().join(',')
+    ? [...ctx.registeredTools]
+        .map((t) => t.trim())
+        .sort()
+        .join(',')
     : '*'
   const inputExts = [...(ctx.inputExtensions ?? [])]
     .map((ext) => ext.toLowerCase().replace(/^\./, ''))
@@ -441,7 +450,12 @@ export function resolveCapabilityAvailability(
 
   // Contract check in read-only proposal / pre-call discovery
   let contractVerificationPending = entry.contractStale === true
-  if (ctx.inputExtensions && ctx.inputExtensions.length > 0 && entry.inputs && entry.inputs.length > 0) {
+  if (
+    ctx.inputExtensions &&
+    ctx.inputExtensions.length > 0 &&
+    entry.inputs &&
+    entry.inputs.length > 0
+  ) {
     const entryInputs = new Set(entry.inputs.map((i) => i.toLowerCase().replace(/^\./, '')))
     const hasMatch = ctx.inputExtensions.some((ext) =>
       entryInputs.has(ext.toLowerCase().replace(/^\./, ''))
@@ -731,7 +745,9 @@ export function discoverTaskCapabilities(options: {
     context.taskGoal
   )
   const strippedTaskGoalLower = strippedPrompt.toLowerCase()
-  const filteredQueryTokens = queryTokens.filter((tok) => !inlineProhibitedIds.has(tok.toLowerCase()))
+  const filteredQueryTokens = queryTokens.filter(
+    (tok) => !inlineProhibitedIds.has(tok.toLowerCase())
+  )
   const preferredSet = new Set((context.preferredIds ?? []).map((id) => id.toLowerCase()))
   const scored: Array<Omit<TaskCapabilityCandidate, 'rank'>> = []
 
@@ -812,14 +828,18 @@ export function discoverTaskCapabilities(options: {
       executionHost: context.executionHost,
       ...(nextAction ? { nextAction } : {}),
       preparation,
-      ...(entry.limitations ? { limitations: sanitizeCapabilityMetadataText(entry.limitations) } : {}),
+      ...(entry.limitations
+        ? { limitations: sanitizeCapabilityMetadataText(entry.limitations) }
+        : {}),
       ...(entry.acceptance ? { acceptance: sanitizeCapabilityMetadataText(entry.acceptance) } : {}),
       score: totalScore
     })
   }
 
   // Deterministic sort: score DESC, canonicalKey ASC
-  scored.sort((a, b) => (b.score !== a.score ? b.score - a.score : a.canonicalKey.localeCompare(b.canonicalKey, 'en')))
+  scored.sort((a, b) =>
+    b.score !== a.score ? b.score - a.score : a.canonicalKey.localeCompare(b.canonicalKey, 'en')
+  )
 
   const cap = Math.max(0, Math.min(5, maxCandidates))
   const retrieved = scored.map((item, idx) => ({
@@ -913,7 +933,9 @@ export function validatePreCallExecutionBinding(
     )
   }
 
-  if ((input.authorizedCredentialScope ?? undefined) !== (input.actualCredentialScope ?? undefined)) {
+  if (
+    (input.authorizedCredentialScope ?? undefined) !== (input.actualCredentialScope ?? undefined)
+  ) {
     requiresReauthorization = true
     errors.push(
       `Credential scope changed (${input.authorizedCredentialScope ?? 'none'} -> ${input.actualCredentialScope ?? 'none'}); re-authorization required.`

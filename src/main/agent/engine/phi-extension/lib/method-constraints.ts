@@ -38,7 +38,9 @@ export interface PlanConstraintReviewResult {
   readonly advisoryConflicts: readonly ConstraintConflictRecord[]
 }
 
-function isCapabilityTarget(target: PlanCapabilityRef | PlanMethodRef): target is PlanCapabilityRef {
+function isCapabilityTarget(
+  target: PlanCapabilityRef | PlanMethodRef
+): target is PlanCapabilityRef {
   return target.kind !== 'methodology'
 }
 
@@ -54,7 +56,11 @@ function compareSemver(a: [number, number, number], b: [number, number, number])
   return a[2] - b[2]
 }
 
-function singleConstraintMatches(clause: string, actualTuple: [number, number, number], actualRaw: string): boolean {
+function singleConstraintMatches(
+  clause: string,
+  actualTuple: [number, number, number],
+  actualRaw: string
+): boolean {
   const c = clause.trim()
   if (!c) return true
   if (c === actualRaw) return true
@@ -78,11 +84,15 @@ function singleConstraintMatches(clause: string, actualTuple: [number, number, n
     if (expTuple[1] > 0) return actualTuple[0] === 0 && actualTuple[1] === expTuple[1]
     return actualTuple[0] === 0 && actualTuple[1] === 0 && actualTuple[2] === expTuple[2]
   }
-  if (op === '~') return cmp >= 0 && actualTuple[0] === expTuple[0] && actualTuple[1] === expTuple[1]
+  if (op === '~')
+    return cmp >= 0 && actualTuple[0] === expTuple[0] && actualTuple[1] === expTuple[1]
   return false
 }
 
-function versionConstraintMatches(expectedConstraint: string, actualVersion: string | undefined): boolean {
+function versionConstraintMatches(
+  expectedConstraint: string,
+  actualVersion: string | undefined
+): boolean {
   if (!actualVersion || !actualVersion.trim()) return false
   const c = expectedConstraint.trim()
   const v = actualVersion.trim()
@@ -178,13 +188,13 @@ export function reviewPlanAgainstMethodIntents(options: {
   const preferredIntents = intents.filter((i) => i.mode === 'preferred')
   const forbiddenIntents = intents.filter((i) => i.mode === 'forbidden')
 
-function scopesOverlap(
-  a: readonly string[] | undefined,
-  b: readonly string[] | undefined
-): boolean {
-  if (!a || a.length === 0 || !b || b.length === 0) return true
-  return a.some((id) => b.includes(id))
-}
+  function scopesOverlap(
+    a: readonly string[] | undefined,
+    b: readonly string[] | undefined
+  ): boolean {
+    if (!a || a.length === 0 || !b || b.length === 0) return true
+    return a.some((id) => b.includes(id))
+  }
 
   // 1. Forbidden vs Required / Preferred conflict resolution (§3.1)
   for (const forb of forbiddenIntents) {
@@ -228,8 +238,7 @@ function scopesOverlap(
       cap.kind === 'skill' &&
       cap.id &&
       (cap.source
-        ? guidanceOnlySkillIds?.has(`${cap.source}:${cap.id}`) ||
-          guidanceOnlySkillIds?.has(cap.id)
+        ? guidanceOnlySkillIds?.has(`${cap.source}:${cap.id}`) || guidanceOnlySkillIds?.has(cap.id)
         : guidanceOnlySkillIds?.has(cap.id))
     if (!isHistoricalStep && isGuidanceSkill) {
       blockingConflicts.push({
@@ -272,11 +281,11 @@ function scopesOverlap(
     if (!isCapabilityTarget(req.target)) continue
     const scopedStepIds = req.scope?.stepIds ?? []
     const candidateSteps =
-      scopedStepIds.length > 0
-        ? spec.steps.filter((s) => scopedStepIds.includes(s.id))
-        : spec.steps
+      scopedStepIds.length > 0 ? spec.steps.filter((s) => scopedStepIds.includes(s.id)) : spec.steps
     const matchingSteps = candidateSteps.filter(
-      (s) => s.route && capabilityRefsMatch(req.target as PlanCapabilityRef, s.route.capability, 'strict')
+      (s) =>
+        s.route &&
+        capabilityRefsMatch(req.target as PlanCapabilityRef, s.route.capability, 'strict')
     )
     if (matchingSteps.length === 0) {
       blockingConflicts.push({
@@ -343,7 +352,10 @@ export interface CompletionConstraintCheckResult {
   readonly canComplete: boolean
   readonly fulfilledIntentIds: readonly string[]
   readonly authorizedChangeIntentIds: readonly string[]
-  readonly uncoveredRequiredInputs: readonly { readonly intentId: string; readonly missingInputs: readonly string[] }[]
+  readonly uncoveredRequiredInputs: readonly {
+    readonly intentId: string
+    readonly missingInputs: readonly string[]
+  }[]
   readonly forbiddenViolations: readonly string[]
   readonly violations: readonly string[]
 }
@@ -420,7 +432,9 @@ export function verifyMethodConstraintsForCompletion(
     if (!isCapabilityTarget(intent.target)) {
       const succeeded = inScopeExecutions.filter(isCleanSucceededExecution)
       if (succeeded.length === 0) {
-        violations.push(`Methodology requirement "${intent.target.name}" has no confirmed succeeded execution.`)
+        violations.push(
+          `Methodology requirement "${intent.target.name}" has no confirmed succeeded execution.`
+        )
         continue
       }
       const requiredInputs = intent.scope?.inputPaths ?? []
@@ -553,13 +567,11 @@ export function evaluateMethodFallbackEligibility(input: {
   if (input.failureCategory === 'param_error') {
     return {
       allowFallback: false,
-      reason: 'Parameter/CLI invocation error must be corrected within retry budget, never used to justify fallback.'
+      reason:
+        'Parameter/CLI invocation error must be corrected within retry budget, never used to justify fallback.'
     }
   }
-  if (
-    input.failureCategory === 'user_denied_or_cancelled' ||
-    input.failureCategory === 'unknown'
-  ) {
+  if (input.failureCategory === 'user_denied_or_cancelled' || input.failureCategory === 'unknown') {
     return {
       allowFallback: false,
       reason: `Failure category "${input.failureCategory}" does not permit automatic fallback.`
@@ -568,12 +580,14 @@ export function evaluateMethodFallbackEligibility(input: {
   if (input.confirmedStaticConflict || input.confirmedServiceOrDataIncompatibility) {
     return {
       allowFallback: true,
-      reason: 'Preferred method fallback allowed due to confirmed static conflict or service/data incompatibility.'
+      reason:
+        'Preferred method fallback allowed due to confirmed static conflict or service/data incompatibility.'
     }
   }
   return {
     allowFallback: false,
-    reason: 'Fallback requires a confirmed static diagnostic or verified service/data incompatibility.'
+    reason:
+      'Fallback requires a confirmed static diagnostic or verified service/data incompatibility.'
   }
 }
 

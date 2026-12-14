@@ -88,8 +88,7 @@ export async function runScriptTool(input: RunScriptToolInput): Promise<ScriptTo
     return { ok: false, error: message, warnings }
   }
 
-  const scriptHint =
-    input.tool.run.find((tok) => /\.(?:py|r|rmd)$/i.test(tok)) ?? input.tool.run[0]
+  const scriptHint = input.tool.run.find((tok) => /\.(?:py|r|rmd)$/i.test(tok)) ?? input.tool.run[0]
   const choice = resolveSkillEnvironment(input.skill, input.sessionEnvironment, scriptHint)
   const applied = applyOverrides(choice.ref, input.projectDir)
   warnings.push(...choice.warnings, ...applied.warnings)

@@ -58,9 +58,7 @@ function stepReview(step: PlanStep, index: number): string {
             : `route: ${formatCapabilityRef(step.route.capability)}`
         ]
       : []),
-    ...(step.guidanceSkills?.length
-      ? [`guidance skills: ${step.guidanceSkills.join(', ')}`]
-      : [])
+    ...(step.guidanceSkills?.length ? [`guidance skills: ${step.guidanceSkills.join(', ')}`] : [])
   ].join(' · ')
   const body = truncateUtf8(
     `${step.instructions}\n\nAcceptance: ${step.acceptance}`,
@@ -121,7 +119,10 @@ function deliverablesSummary(spec: PlanSpec): string[] {
 export interface PlanMethodIntentDiff {
   readonly added: readonly PlanMethodIntent[]
   readonly removed: readonly PlanMethodIntent[]
-  readonly changed: readonly { readonly previous: PlanMethodIntent; readonly next: PlanMethodIntent }[]
+  readonly changed: readonly {
+    readonly previous: PlanMethodIntent
+    readonly next: PlanMethodIntent
+  }[]
 }
 
 function formatMethodIntentScope(scope: PlanMethodIntent['scope']): string {

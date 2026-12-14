@@ -63,7 +63,8 @@ function metadata(value: unknown): DesktopMcpMetadata[] {
     ) {
       throw new Error('Desktop MCP catalog was invalid')
     }
-    const rawLocality = typeof item.executionLocality === 'string' ? item.executionLocality : undefined
+    const rawLocality =
+      typeof item.executionLocality === 'string' ? item.executionLocality : undefined
     const executionLocality =
       rawLocality && VALID_EXECUTION_LOCALITIES.has(rawLocality)
         ? (rawLocality as NonNullable<PhiTool['executionLocality']>)

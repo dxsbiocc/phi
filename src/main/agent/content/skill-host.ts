@@ -247,27 +247,27 @@ export function createSkillHost({
     }
   }
 
-function normalizeCwdKey(cwd: string): string {
-  let canonical: string
-  try {
-    canonical = realpathSync(cwd)
-  } catch {
-    canonical = resolve(cwd)
+  function normalizeCwdKey(cwd: string): string {
+    let canonical: string
+    try {
+      canonical = realpathSync(cwd)
+    } catch {
+      canonical = resolve(cwd)
+    }
+    return process.platform === 'win32' ? canonical.toLowerCase() : canonical
   }
-  return process.platform === 'win32' ? canonical.toLowerCase() : canonical
-}
 
-function rebuildRememberedGlobal(
-  rememberedByCwd: Map<string, Map<string, RememberedTool>>,
-  remembered: Map<string, RememberedTool>
-): void {
-  remembered.clear()
-  for (const cwdTools of rememberedByCwd.values()) {
-    for (const [name, entry] of cwdTools) {
-      remembered.set(name, entry)
+  function rebuildRememberedGlobal(
+    rememberedByCwd: Map<string, Map<string, RememberedTool>>,
+    remembered: Map<string, RememberedTool>
+  ): void {
+    remembered.clear()
+    for (const cwdTools of rememberedByCwd.values()) {
+      for (const [name, entry] of cwdTools) {
+        remembered.set(name, entry)
+      }
     }
   }
-}
 
   return {
     async scriptTools(params) {

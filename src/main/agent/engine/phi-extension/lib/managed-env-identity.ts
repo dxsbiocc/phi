@@ -97,9 +97,7 @@ export interface PersistentProcessSwitchBlock {
   readonly options: readonly ('restart_with_new_env' | 'create_new_process' | 'keep_current_env')[]
 }
 
-export type PersistentProcessCheckResult =
-  | { readonly allowed: true }
-  | PersistentProcessSwitchBlock
+export type PersistentProcessCheckResult = { readonly allowed: true } | PersistentProcessSwitchBlock
 
 export interface CellExecutionEnvironmentRecord {
   readonly cellId: string

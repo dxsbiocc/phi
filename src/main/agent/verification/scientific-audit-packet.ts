@@ -2,11 +2,10 @@ import { closeSync, fstatSync, lstatSync, openSync, readSync, realpathSync } fro
 import { isAbsolute, resolve, sep } from 'node:path'
 
 import { isRecord } from '../../../shared/guards'
-import {
-  PLAN_SPEC_VERSION,
-  type PlanRunState,
-  type PlanStepState,
-  type ScientificKeyMetricRecord
+import type {
+  PlanRunState,
+  PlanStepState,
+  ScientificKeyMetricRecord
 } from '../../../shared/planRunTypes'
 import type {
   PlanRunAuditSummary,
@@ -479,8 +478,8 @@ function collectRequiredAuditCompletionFinding(
   // Legacy records without an audit or the explicit capability contract predate
   // mandatory independent audit. Keep their L1 summary as an L1-only assessment.
   const explicitContract =
-    state.spec.version === PLAN_SPEC_VERSION ||
-    state.spec.steps.every((step) => step.capabilities !== undefined)
+    state.spec.steps.every((step) => step.capabilities !== undefined || step.route !== undefined) ||
+    (state.spec.methodIntents?.length ?? 0) > 0
   if (audits.length === 0 && !explicitContract) return
   const completed = audits.some((step) => {
     const execution = state.steps[step.id]
@@ -526,7 +525,10 @@ export function computeSyncPlanRunAuditSummary(
   const collector = createFindingCollector()
 
   runEpistemicChecks(bundle, collector)
-  if (bundle.methodConstraints?.completionCheck && !bundle.methodConstraints.completionCheck.canComplete) {
+  if (
+    bundle.methodConstraints?.completionCheck &&
+    !bundle.methodConstraints.completionCheck.canComplete
+  ) {
     for (const violation of bundle.methodConstraints.completionCheck.violations) {
       collector.push({
         severity: 'major',
@@ -580,9 +582,7 @@ export async function compileScientificAuditPacket(
     ...(input.agentDir ? { agentDir: input.agentDir } : {}),
     ...(input.phiVersion ? { phiVersion: input.phiVersion } : {}),
     ...(input.wrapperRunIds ? { wrapperRunIds: input.wrapperRunIds } : {}),
-    ...(input.executionEvidence !== undefined
-      ? { executionEvidence: input.executionEvidence }
-      : {})
+    ...(input.executionEvidence !== undefined ? { executionEvidence: input.executionEvidence } : {})
   })
   const collector = createFindingCollector()
   const readSource =
@@ -595,7 +595,10 @@ export async function compileScientificAuditPacket(
     for (const nb of bundle.notebooks) auditSingleNotebook(nb, realRoot, collector)
   }
   runEpistemicChecks(bundle, collector)
-  if (bundle.methodConstraints?.completionCheck && !bundle.methodConstraints.completionCheck.canComplete) {
+  if (
+    bundle.methodConstraints?.completionCheck &&
+    !bundle.methodConstraints.completionCheck.canComplete
+  ) {
     for (const violation of bundle.methodConstraints.completionCheck.violations) {
       collector.push({
         severity: 'major',

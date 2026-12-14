@@ -320,11 +320,7 @@ function readCapabilityRef(
   }
 }
 
-function readStepRoute(
-  value: unknown,
-  label: string,
-  errors: string[]
-): PlanStepRoute | undefined {
+function readStepRoute(value: unknown, label: string, errors: string[]): PlanStepRoute | undefined {
   if (value === undefined) return undefined
   if (!isRecord(value)) {
     errors.push(`${label}.route must be an object.`)
@@ -371,10 +367,7 @@ function readLengthBoundedStringArray(
   return items
 }
 
-function readMethodIntents(
-  value: unknown,
-  errors: string[]
-): PlanMethodIntent[] | undefined {
+function readMethodIntents(value: unknown, errors: string[]): PlanMethodIntent[] | undefined {
   if (value === undefined) return undefined
   if (!Array.isArray(value)) {
     errors.push('methodIntents must be an array.')
@@ -423,7 +416,13 @@ function readMethodIntents(
       const conditions =
         raw.target.conditions === undefined
           ? undefined
-          : readLengthBoundedStringArray(raw.target.conditions, `${label}.target.conditions`, 20, 200, errors)
+          : readLengthBoundedStringArray(
+              raw.target.conditions,
+              `${label}.target.conditions`,
+              20,
+              200,
+              errors
+            )
       target = { kind: 'methodology', name, ...(conditions?.length ? { conditions } : {}) }
     } else {
       target = readCapabilityRef(raw.target, `${label}.target`, errors)
@@ -437,15 +436,33 @@ function readMethodIntents(
         const stepIds =
           raw.scope.stepIds === undefined
             ? undefined
-            : readLengthBoundedStringArray(raw.scope.stepIds, `${label}.scope.stepIds`, 50, 100, errors)
+            : readLengthBoundedStringArray(
+                raw.scope.stepIds,
+                `${label}.scope.stepIds`,
+                50,
+                100,
+                errors
+              )
         const inputPaths =
           raw.scope.inputPaths === undefined
             ? undefined
-            : readLengthBoundedStringArray(raw.scope.inputPaths, `${label}.scope.inputPaths`, 50, 500, errors)
+            : readLengthBoundedStringArray(
+                raw.scope.inputPaths,
+                `${label}.scope.inputPaths`,
+                50,
+                500,
+                errors
+              )
         const deliverables =
           raw.scope.deliverables === undefined
             ? undefined
-            : readLengthBoundedStringArray(raw.scope.deliverables, `${label}.scope.deliverables`, 50, 500, errors)
+            : readLengthBoundedStringArray(
+                raw.scope.deliverables,
+                `${label}.scope.deliverables`,
+                50,
+                500,
+                errors
+              )
         scope = {
           ...(stepIds?.length ? { stepIds } : {}),
           ...(inputPaths?.length ? { inputPaths } : {}),
@@ -486,7 +503,13 @@ function readStepOptionalFields(
   const guidanceSkills =
     value.guidanceSkills === undefined
       ? undefined
-      : readLengthBoundedStringArray(value.guidanceSkills, `${label}.guidanceSkills`, 20, 200, errors)
+      : readLengthBoundedStringArray(
+          value.guidanceSkills,
+          `${label}.guidanceSkills`,
+          20,
+          200,
+          errors
+        )
   return {
     ...(writes ? { writes } : {}),
     ...(checks?.length ? { checks } : {}),
@@ -858,7 +881,9 @@ function parsePlanSpec(
     for (const intent of methodIntents) {
       for (const sid of intent.scope?.stepIds ?? []) {
         if (!validStepIds.has(sid)) {
-          errors.push(`methodIntents["${intent.id}"].scope.stepIds references unknown step "${sid}".`)
+          errors.push(
+            `methodIntents["${intent.id}"].scope.stepIds references unknown step "${sid}".`
+          )
         }
       }
     }

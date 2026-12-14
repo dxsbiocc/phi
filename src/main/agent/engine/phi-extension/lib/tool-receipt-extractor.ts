@@ -13,10 +13,7 @@ import type {
   ExecutionInputRef,
   ToolExecutionReceipt
 } from './execution-evidence'
-import {
-  isBackgroundToolInvocation,
-  isUserDeniedOrDeferredToolOutcome
-} from './execution-harness'
+import { isBackgroundToolInvocation, isUserDeniedOrDeferredToolOutcome } from './execution-harness'
 import { capabilityRefsMatch } from './method-constraints'
 import { classifyXdevCall } from './rpc-xdev'
 
@@ -67,15 +64,14 @@ const LAUNCHER_FLAGS_WITH_VALUE = new Set([
   '--unset'
 ])
 
-function commandInvokesForbiddenToken(
-  cmd: string,
-  tokens: readonly string[],
-  depth = 0
-): boolean {
+function commandInvokesForbiddenToken(cmd: string, tokens: readonly string[], depth = 0): boolean {
   if (depth > 3) return false
   const lowerTokens = tokens.map((t) => t.toLowerCase())
   const matchesToken = (candidate: string): boolean => {
-    const cleaned = candidate.replace(/^["']+|["']+$/g, '').trim().toLowerCase()
+    const cleaned = candidate
+      .replace(/^["']+|["']+$/g, '')
+      .trim()
+      .toLowerCase()
     if (!cleaned) return false
     const base = cleaned.split(/[\\/]/).pop() ?? cleaned
     const baseNoExecExt = base.replace(/\.(?:exe|cmd|bat|ps1)$/i, '')
@@ -112,10 +108,18 @@ function commandInvokesForbiddenToken(
     if (i >= words.length) continue
     const first = words[i]!
     if (matchesToken(first)) return true
-    const firstBase = first.replace(/^["']+|["']+$/g, '').split(/[\\/]/).pop()?.toLowerCase() ?? ''
+    const firstBase =
+      first
+        .replace(/^["']+|["']+$/g, '')
+        .split(/[\\/]/)
+        .pop()
+        ?.toLowerCase() ?? ''
     if (firstBase === 'nextflow' && words[i + 1]?.toLowerCase() === 'run' && words[i + 2]) {
       const target = words[i + 2]!.replace(/^\.\//, '')
-      if (matchesToken(target) || lowerTokens.some((tok) => target.toLowerCase().endsWith(`/${tok}`))) {
+      if (
+        matchesToken(target) ||
+        lowerTokens.some((tok) => target.toLowerCase().endsWith(`/${tok}`))
+      ) {
         return true
       }
     }
@@ -149,12 +153,20 @@ function commandInvokesForbiddenToken(
         const flag = words[j]!
         j += LAUNCHER_FLAGS_WITH_VALUE.has(flag) ? 2 : 1
       }
-      if (firstBase === 'timeout' && j < words.length && /^\d+(?:\.\d+)?[smhd]?$/i.test(words[j]!)) {
+      if (
+        firstBase === 'timeout' &&
+        j < words.length &&
+        /^\d+(?:\.\d+)?[smhd]?$/i.test(words[j]!)
+      ) {
         j += 1
       }
       if (j < words.length) {
         if (matchesToken(words[j]!)) return true
-        const rest = words.slice(j).join(' ').replace(/^["']+|["']+$/g, '').trim()
+        const rest = words
+          .slice(j)
+          .join(' ')
+          .replace(/^["']+|["']+$/g, '')
+          .trim()
         if (rest && rest !== trimmedSeg && commandInvokesForbiddenToken(rest, tokens, depth + 1)) {
           return true
         }
@@ -233,11 +245,7 @@ export function findForbiddenIntentViolation(options: {
         ? (options.effectiveArgs as Record<string, unknown>)
         : undefined
     const text =
-      typeof rec?.command === 'string'
-        ? rec.command
-        : typeof rec?.code === 'string'
-          ? rec.code
-          : ''
+      typeof rec?.command === 'string' ? rec.command : typeof rec?.code === 'string' ? rec.code : ''
     if (text.trim()) {
       for (const intent of forbiddenIntents) {
         if (

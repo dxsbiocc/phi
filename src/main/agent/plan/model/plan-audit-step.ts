@@ -86,7 +86,8 @@ const INFERENCE_OR_CLAIM_PREDICATE_ZH_RE =
 const ENGINEERING_OPERATION_RE =
   /^(?:(?:convert|reformat|rename|refactor|format|validate schema|check integrity)\b|(?:格式转换|转换(?:__FILE__|[^，,;；。]){0,24}格式|代码重构|修改代码|检查(?:__FILE__|[^，,;；。]){0,24}完整性|校验(?:__FILE__|[^，,;；。]){0,24}格式))/iu
 
-const COMPOUND_NON_ENGINEERING_RE = /(?:\b(?:and|then)\b|并|然后)\s*(?!$|format|reformat|rename|refactor|convert|save|write|export|check integrity|validate schema|保存|导出|重命名|格式化|校验)/iu
+const COMPOUND_NON_ENGINEERING_RE =
+  /(?:\b(?:and|then)\b|并|然后)\s*(?!$|format|reformat|rename|refactor|convert|save|write|export|check integrity|validate schema|保存|导出|重命名|格式化|校验)/iu
 
 const CLAIM_VERIFICATION_RE =
   /(?:\b(?:verify|validate|audit|check whether)\b.{0,40}\b(?:conclusion|finding|result|statistic|p-?value|significant|reliable|claim)\b|(?:核对|复核|验证|检查).{0,16}(?:统计结论|既有结论|结论是否可靠|显著性结论|推断结果))/iu
@@ -224,7 +225,8 @@ function classifySingleRuntimeClaimText(
   text: string
 ): 'statistical_inference' | 'claim_verification' | undefined {
   const trimmed = text.trim()
-  if (!trimmed || isRoutineInventoryQuestion(trimmed, { stripProhibitions: false })) return undefined
+  if (!trimmed || isRoutineInventoryQuestion(trimmed, { stripProhibitions: false }))
+    return undefined
   // Strip fenced code blocks and file paths/column-name lists, while keeping inline
   // backticked metrics (`p < 0.001`) and quoted prose claims intact (§4.5).
   const sanitized = stripPathAndQuotedLiterals(
@@ -371,12 +373,12 @@ function collectHighRiskReasons(spec: PlanSpec, steps: readonly PlanStep[]): str
   }
   if (reasons.length === 0) {
     const stepTextHit = steps.some((step) =>
-      Boolean(
-        detectHighRiskRuntimeClaim(`${step.title}\n${step.instructions}\n${step.acceptance}`)
-      )
+      Boolean(detectHighRiskRuntimeClaim(`${step.title}\n${step.instructions}\n${step.acceptance}`))
     )
     if (stepTextHit || detectHighRiskRuntimeClaim(spec.goal)) {
-      reasons.push('plan step actions include statistical inference or scientific claim verification')
+      reasons.push(
+        'plan step actions include statistical inference or scientific claim verification'
+      )
     }
   }
   return reasons

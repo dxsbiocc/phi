@@ -689,11 +689,19 @@ function rewriteExtensionPowershellInput(
     ...binding.variables,
     ...(extraEntries.length > 0 ? Object.fromEntries(extraEntries) : {})
   }
-  const sep = process.platform === 'win32' || (mergedEnv.PATH ?? mergedEnv.Path ?? '').includes(';') ? ';' : ':'
+  const sep =
+    process.platform === 'win32' || (mergedEnv.PATH ?? mergedEnv.Path ?? '').includes(';')
+      ? ';'
+      : ':'
   if (activeShimDir) {
-    const readEnvPath = (env?: Readonly<Record<string, string | undefined>>): string | undefined => {
+    const readEnvPath = (
+      env?: Readonly<Record<string, string | undefined>>
+    ): string | undefined => {
       if (!env) return undefined
-      const key = typeof env.PATH === 'string' ? 'PATH' : Object.keys(env).find((k) => k.toLowerCase() === 'path')
+      const key =
+        typeof env.PATH === 'string'
+          ? 'PATH'
+          : Object.keys(env).find((k) => k.toLowerCase() === 'path')
       return key ? env[key] : undefined
     }
     const boundPath = readEnvPath(mergedEnv)
@@ -721,7 +729,8 @@ function rewriteExtensionPowershellInput(
         mergedEnv.PATH = segments.join(sep)
       }
     } else {
-      mergedEnv.PATH = hostPath && hostPath.length > 0 ? `${activeShimDir}${sep}${hostPath}` : activeShimDir
+      mergedEnv.PATH =
+        hostPath && hostPath.length > 0 ? `${activeShimDir}${sep}${hostPath}` : activeShimDir
     }
   }
   return rewriteShellWithOwnership(
@@ -956,18 +965,12 @@ export function createProcessOwnershipExtension(
       if (event.toolName === 'eval') {
         if (hasEvalGuard) {
           const acquired = acquireEvalEnvGuard(event.input, options)
-          if (acquired.kind === 'blocked') {
-            return { block: true, reason: acquired.reason }
-          }
+          if (acquired.kind === 'blocked') return { block: true, reason: acquired.reason }
           if (acquired.kind === 'acquired') {
             const callId = (event as { toolCallId?: string }).toolCallId
-            if (callId && !pendingLeases.has(callId)) {
-              pendingLeases.set(callId, acquired.lease)
-            } else if (!callId) {
-              anonymousLeases.push(acquired.lease)
-            } else {
-              acquired.lease.release()
-            }
+            if (callId && !pendingLeases.has(callId)) pendingLeases.set(callId, acquired.lease)
+            else if (!callId) anonymousLeases.push(acquired.lease)
+            else acquired.lease.release()
           }
         }
         const input = rewriteEvalWithOwnership(event.input, normalized)

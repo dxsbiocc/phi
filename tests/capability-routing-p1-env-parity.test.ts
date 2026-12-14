@@ -119,7 +119,7 @@ test('P1: active Python environmentBinding preserves managed R shim instead of f
   )
 
   fakeBash.execute('tc-1', { command: 'python3 && Rscript' })
-  const out = execFileSync('/bin/sh', ['-c', capturedCommand], {
+  const out = execFileSync('bash', ['-c', capturedCommand], {
     env: { ...process.env, PATH: `${hostBin}:/usr/bin:/bin` },
     encoding: 'utf8'
   })
@@ -192,10 +192,7 @@ test('P1: mandatory locks detect conflicts, digest drift, unavailable external e
       ]
     }
   })
-  assert.equal(
-    driftRes.find((r) => r.ecosystem === 'python')?.conflict?.kind,
-    'lock_digest_drift'
-  )
+  assert.equal(driftRes.find((r) => r.ecosystem === 'python')?.conflict?.kind, 'lock_digest_drift')
 
   // 3. Locked external binding deleted -> fails before launch, never falls back to host
   rmSync(extPrefix, { recursive: true, force: true })
@@ -306,9 +303,16 @@ test('P1: sibling run-local extensions stay isolated and immutable shim lease su
   })
   const parentSnap = parent.sync()
   const siblingSnap = sibling.sync()
-  assert.equal(parentSnap.resolutions.find((r) => r.ecosystem === 'python')?.envName, 'phi-python-ext-a')
+  assert.equal(
+    parentSnap.resolutions.find((r) => r.ecosystem === 'python')?.envName,
+    'phi-python-ext-a'
+  )
   assert.equal(siblingSnap.resolutions.find((r) => r.ecosystem === 'python')?.envName, 'phi-python')
-  assert.notEqual(parentSnap.shimDir, pinnedDir, 'changing env must allocate a new immutable shim dir')
+  assert.notEqual(
+    parentSnap.shimDir,
+    pinnedDir,
+    'changing env must allocate a new immutable shim dir'
+  )
 
   // Parent disposes -> child's leased immutable dir stays alive until lease.release()
   parent.dispose()

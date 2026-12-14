@@ -2,6 +2,7 @@
 // New coverage belongs in a domain-specific tests/<domain>.test.ts file. Run a
 // subset with `npm run test:main -- <pattern>` and the whole suite only before
 // merging.
+import * as zod from 'zod'
 import { parseModelAvailabilityChange } from '../src/main/agent/model-availability'
 import type { ModelAvailabilitySettings } from '../src/shared/modelAvailabilityTypes'
 import * as runtimeReference from '../src/main/agent/session/runtime-reference'
@@ -1699,6 +1700,7 @@ async function harness(
   if (options.childResourceOwner) phiEngine.agentRuns.resourceOwner = options.childResourceOwner
   let backgroundJobHistory: string | null = null
   const modules: Record<string, unknown> = {
+    zod,
     '../shared/ipcChannels': { IPC },
     '../shared/modelSelectionScope': {
       REMOTE_SELECTION_BUSY_CODE: '[PHI_MODEL_SELECTION:SESSION_BUSY]',
@@ -5025,6 +5027,9 @@ async function harness(
     '../shared/kernel-protocol/deliverable-limits',
     '../shared/planRunTypes',
     '../shared/kernel-protocol/plan-capabilities',
+    '../shared/kernel-protocol/plan-schemas',
+    '../shared/kernel-protocol/research-question',
+    '../shared/kernel-protocol/plan-deliverables',
     '../shared/sharedReferenceTypes',
     '../shared/uiLanguage'
   ])

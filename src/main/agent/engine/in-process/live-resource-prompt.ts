@@ -31,7 +31,8 @@ const CAPABILITY_HINT_PREFIX = '<phi_capability_hint>'
 const TASK_CANDIDATES_PREFIX = '<phi_task_candidates'
 const EMBEDDED_PHI_AGENTS_BLOCK = /<phi_agents>[\s\S]*?<\/phi_agents>\s*/g
 const EMBEDDED_CAPABILITY_HINT_BLOCK = /<phi_capability_hint>[\s\S]*?<\/phi_capability_hint>\s*/g
-const EMBEDDED_TASK_CANDIDATES_BLOCK = /<phi_task_candidates[^>]*>[\s\S]*?<\/phi_task_candidates>\s*/g
+const EMBEDDED_TASK_CANDIDATES_BLOCK =
+  /<phi_task_candidates[^>]*>[\s\S]*?<\/phi_task_candidates>\s*/g
 const EMBEDDED_SKILLS_BLOCK =
   /(?:Matching skill → MUST read `skill:\/\/<name>` first\.\s*)?<skills>[\s\S]*?<\/skills>\s*/g
 
@@ -536,10 +537,9 @@ export function createLiveResourcePromptExtension(options: {
           const discStart = nowHighResMs()
           const discoveryMode = options.dynamicDiscovery.mode ?? 'shadow'
           const loaderSkills = options.includeSkills
-            ? (
-                options.snapshot.skills && options.snapshot.skills.length > 0
-                  ? options.snapshot.skills
-                  : (loader.getSkills?.().skills ?? [])
+            ? (options.snapshot.skills && options.snapshot.skills.length > 0
+                ? options.snapshot.skills
+                : (loader.getSkills?.().skills ?? [])
               )
                 .map(toSkillSummary)
                 .filter((s): s is CapabilitySkillSummary => s !== undefined)

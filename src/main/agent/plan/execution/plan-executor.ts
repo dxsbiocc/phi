@@ -883,7 +883,8 @@ class PlanExecutorImplementation implements PlanExecutor {
       if (!skipCheck.allowed) {
         throw new PlanRunTransitionError(
           'INVALID_STEP_TRANSITION',
-          skipCheck.reason ?? `Cannot skip required step "${stepId}" without explicit authorization.`
+          skipCheck.reason ??
+            `Cannot skip required step "${stepId}" without explicit authorization.`
         )
       }
       this.sessionInterruptCauses.delete(state.sessionId)

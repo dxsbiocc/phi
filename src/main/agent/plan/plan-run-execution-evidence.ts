@@ -75,14 +75,7 @@ function classifyStepRetryFailure(error: string): FailureCategory {
 
 export interface WrapperReconcileStatus {
   readonly state:
-    | 'running'
-    | 'queued'
-    | 'pending'
-    | 'completed'
-    | 'succeeded'
-    | 'failed'
-    | 'cancelled'
-    | 'lost'
+    'running' | 'queued' | 'pending' | 'completed' | 'succeeded' | 'failed' | 'cancelled' | 'lost'
   readonly producedArtifacts?: readonly ArtifactEvidenceRecord[]
   readonly error?: string
 }
@@ -489,7 +482,12 @@ export class PlanRunExecutionEvidenceBridge {
     let reconciledCount = 0
     for (const rec of pending) {
       const live = await queryStatus(rec.wrapperRunId!).catch(() => undefined)
-      if (!live || live.state === 'running' || live.state === 'queued' || live.state === 'pending') {
+      if (
+        !live ||
+        live.state === 'running' ||
+        live.state === 'queued' ||
+        live.state === 'pending'
+      ) {
         continue
       }
       const res = this.reconcileWrapperTerminal({
@@ -617,7 +615,11 @@ export class PlanRunExecutionEvidenceBridge {
         forbiddenIntents.some(
           (intent) =>
             intent.target.kind !== 'methodology' &&
-            capabilityRefsMatch(intent.target, rec.capability as import('../../../shared/planRunTypes').PlanCapabilityRef, 'broad')
+            capabilityRefsMatch(
+              intent.target,
+              rec.capability as import('../../../shared/planRunTypes').PlanCapabilityRef,
+              'broad'
+            )
         )
       ) {
         return true
@@ -645,7 +647,11 @@ export class PlanRunExecutionEvidenceBridge {
         forbiddenIntents.some(
           (intent) =>
             intent.target.kind !== 'methodology' &&
-            capabilityRefsMatch(intent.target, rec.capability as import('../../../shared/planRunTypes').PlanCapabilityRef, 'broad')
+            capabilityRefsMatch(
+              intent.target,
+              rec.capability as import('../../../shared/planRunTypes').PlanCapabilityRef,
+              'broad'
+            )
         )
       ) {
         return true

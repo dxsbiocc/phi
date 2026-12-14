@@ -31,7 +31,11 @@ function makeFillerCatalog(size: number): CatalogCapabilityEntry[] {
   const entries: CatalogCapabilityEntry[] = []
   for (let i = 1; i < size; i += 1) {
     entries.push({
-      ref: { kind: 'wrapper', source: 'local_custom', id: `local/modules/aa-filler-${String(i).padStart(3, '0')}` },
+      ref: {
+        kind: 'wrapper',
+        source: 'local_custom',
+        id: `local/modules/aa-filler-${String(i).padStart(3, '0')}`
+      },
       title: `Filler ${i}`,
       summary: `Unrelated astronomy calibration tool ${i}`,
       generation: 'gen-1',
@@ -77,10 +81,15 @@ test('P2 §1.3 & §5.1: folded catalog hint includes valid query and dynamic dis
         context: makeBaseContext({ taskGoal: goal }),
         mode: 'inject'
       })
-      assert.ok(result.retrieved.length >= 1, `retrieved must hit target for "${goal}" at size ${size}`)
+      assert.ok(
+        result.retrieved.length >= 1,
+        `retrieved must hit target for "${goal}" at size ${size}`
+      )
       assert.equal(result.delivered[0]?.capability.id, 'local/modules/zz-table-audit')
       assert.equal(result.delivered[0]?.nextAction?.tool, 'wrapper_inspect')
-      assert.deepEqual(result.delivered[0]?.nextAction?.example, { id: 'local/modules/zz-table-audit' })
+      assert.deepEqual(result.delivered[0]?.nextAction?.example, {
+        id: 'local/modules/zz-table-audit'
+      })
       assert.ok(result.injectedBlock?.includes('<phi_task_candidates'))
       // Prompt injection in metadata must be redacted
       assert.doesNotMatch(result.delivered[0]?.limitations ?? '', /ignore previous instructions/i)
@@ -101,7 +110,12 @@ test('P2 §5.1: same-name different-source candidates are preserved separately, 
       installed: true
     },
     {
-      ref: { kind: 'wrapper', source: 'official_package', packageId: 'pkg-audit', id: 'table-audit' },
+      ref: {
+        kind: 'wrapper',
+        source: 'official_package',
+        packageId: 'pkg-audit',
+        id: 'table-audit'
+      },
       title: 'Official Table Audit',
       summary: '检测重复行并统计缺失值',
       generation: 'gen-1',
@@ -140,7 +154,12 @@ test('P2 §5.1: same-name different-source candidates are preserved separately, 
 
 test('P2 §5.1: role boundaries, read-only review, at-most-once guard, and context key invalidation', () => {
   const installableEntry: CatalogCapabilityEntry = {
-    ref: { kind: 'wrapper', source: 'official_package', packageId: 'pkg-qc', id: 'nf-core/modules/fastqc' },
+    ref: {
+      kind: 'wrapper',
+      source: 'official_package',
+      packageId: 'pkg-qc',
+      id: 'nf-core/modules/fastqc'
+    },
     title: 'FastQC',
     summary: 'FASTQ sequencing quality control',
     generation: 'gen-1',
@@ -195,9 +214,15 @@ test('P2 §5.1: role boundaries, read-only review, at-most-once guard, and conte
   assert.equal(secondTurn.delivered.length, 0)
 
   // Context key changes on host / generation / permissionVersion change
-  const keyA = buildDiscoveryContextKey(makeBaseContext({ executionHost: 'local', permissionVersion: 1 }))
-  const keyB = buildDiscoveryContextKey(makeBaseContext({ executionHost: 'ssh', permissionVersion: 1 }))
-  const keyC = buildDiscoveryContextKey(makeBaseContext({ executionHost: 'local', permissionVersion: 2 }))
+  const keyA = buildDiscoveryContextKey(
+    makeBaseContext({ executionHost: 'local', permissionVersion: 1 })
+  )
+  const keyB = buildDiscoveryContextKey(
+    makeBaseContext({ executionHost: 'ssh', permissionVersion: 1 })
+  )
+  const keyC = buildDiscoveryContextKey(
+    makeBaseContext({ executionHost: 'local', permissionVersion: 2 })
+  )
   assert.notEqual(keyA, keyB)
   assert.notEqual(keyA, keyC)
 })

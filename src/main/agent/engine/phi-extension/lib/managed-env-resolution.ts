@@ -18,13 +18,7 @@ import {
 export type ManagedEcosystemId = 'python' | 'r'
 
 export type ManagedEcosystemSource =
-  | 'locked'
-  | 'local_extension'
-  | 'session_default'
-  | 'external'
-  | 'project'
-  | 'managed'
-  | 'host'
+  'locked' | 'local_extension' | 'session_default' | 'external' | 'project' | 'managed' | 'host'
 
 export type EcosystemConstraintScope = 'caller' | 'wrapper_internal'
 
@@ -671,8 +665,7 @@ function resolveLockedEcosystem(
             normalizePathForCompare(targetPrefix, platform)) ||
         (targetEnvName && e.name === targetEnvName)
     )
-    const selectorCount =
-      (targetEnvId ? 1 : 0) + (targetPrefix ? 1 : 0) + (targetEnvName ? 1 : 0)
+    const selectorCount = (targetEnvId ? 1 : 0) + (targetPrefix ? 1 : 0) + (targetEnvName ? 1 : 0)
     if (anyPartialMatch && selectorCount >= 2) {
       return {
         ecosystem: spec.ecosystem,

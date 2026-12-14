@@ -42,10 +42,7 @@ import {
   resolveCompactionMethodOrder
 } from '../omp-internals'
 import { SEARCH_PROVIDER_CHOICES } from '../omp-web-search'
-import {
-  resolveBoundPythonInterpreter,
-  type ManagedEcosystemResolution
-} from '../phi-extension'
+import { resolveBoundPythonInterpreter, type ManagedEcosystemResolution } from '../phi-extension'
 
 import type {
   PhiCompactionMethod,

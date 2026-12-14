@@ -7,7 +7,10 @@ import { describe, it } from 'node:test'
 import { createPlanStepsExtension } from '../src/main/agent/engine/phi-extension/extensions/plan-steps'
 import { createExecutionHarnessExtension } from '../src/main/agent/engine/phi-extension/extensions/execution-harness'
 import { ExecutionEvidenceStore } from '../src/main/agent/engine/phi-extension/lib/execution-evidence'
-import { extractToolResultReceipt, unwrapXdevToolArgs } from '../src/main/agent/engine/phi-extension/lib/tool-receipt-extractor'
+import {
+  extractToolResultReceipt,
+  unwrapXdevToolArgs
+} from '../src/main/agent/engine/phi-extension/lib/tool-receipt-extractor'
 import { KernelPlanCoordinator } from '../src/kernel/plans/coordinator'
 import {
   readPlanRunExecutionEvidence,
@@ -18,11 +21,17 @@ import {
   createProcessOwnershipExtension,
   installProcessOwnershipToolWrapper
 } from '../src/main/agent/engine/phi-extension/extensions/process-ownership'
-import { PersistentProcessEnvGuard, type RuntimeEnvironmentIdentity } from '../src/main/agent/engine/phi-extension/lib/managed-env-identity'
+import {
+  PersistentProcessEnvGuard,
+  type RuntimeEnvironmentIdentity
+} from '../src/main/agent/engine/phi-extension/lib/managed-env-identity'
 import { buildControlledChildMcpTools } from '../src/main/agent/engine/in-process/child-mcp-proxy'
 import { createCapabilityActivationController } from '../src/main/agent/engine/in-process/capability-activation'
 import { buildSessionNotebookTools } from '../src/main/agent/engine/in-process/session-notebook-tools'
-import { buildApprovedPreInstallBatch, type PreInstallItem } from '../src/main/agent/engine/phi-extension/lib/preinstall-approval'
+import {
+  buildApprovedPreInstallBatch,
+  type PreInstallItem
+} from '../src/main/agent/engine/phi-extension/lib/preinstall-approval'
 import { runApprovedPreInstallBatch } from '../src/main/agent/packages/preinstall-batch-runner'
 import { createCapabilityHost } from '../src/main/agent/packages/capability-host'
 import { createPlanRunService } from '../src/main/agent/plan/plan-run-service'
@@ -45,10 +54,17 @@ describe('Part 2 Host & UI Wiring (§2.2, §2.3, §3.1, §3.3, §3.4, §3.5, §3
       }
     } as never)
     assert.ok(registeredTool?.parameters)
-    const rootProps = (registeredTool.parameters as { properties: Record<string, unknown> }).properties
-    assert.ok(rootProps.methodIntents, 'methodIntents must be declared on propose_plan_steps schema')
+    const rootProps = (registeredTool.parameters as { properties: Record<string, unknown> })
+      .properties
+    assert.ok(
+      rootProps.methodIntents,
+      'methodIntents must be declared on propose_plan_steps schema'
+    )
     const stepsSchema = rootProps.steps as { items: { properties: Record<string, unknown> } }
-    assert.ok(stepsSchema.items.properties.route, 'step.route must be declared on propose_plan_steps schema')
+    assert.ok(
+      stepsSchema.items.properties.route,
+      'step.route must be declared on propose_plan_steps schema'
+    )
     assert.ok(
       stepsSchema.items.properties.guidanceSkills,
       'step.guidanceSkills must be declared on propose_plan_steps schema'
@@ -174,7 +190,10 @@ describe('Part 2 Host & UI Wiring (§2.2, §2.3, §3.1, §3.3, §3.4, §3.5, §3
       {}
     ) as { continue?: boolean; additionalContext?: string } | undefined
     assert.equal(blockedForbidden?.continue, true)
-    assert.match(blockedForbidden?.additionalContext ?? '', /Method constraint verification blocked completion/)
+    assert.match(
+      blockedForbidden?.additionalContext ?? '',
+      /Method constraint verification blocked completion/
+    )
 
     // 5. Async wrapper_run start stays submitted_only (never fabricated terminal succeeded)
     const asyncExt = createExecutionHarnessExtension({
@@ -316,10 +335,25 @@ describe('Part 2 Host & UI Wiring (§2.2, §2.3, §3.1, §3.3, §3.4, §3.5, §3
       }
     })
     const candidates = [
-      { name: 'mcp__local__a', server: 'local', locality: 'desktop_host_bound' as const, tool: makeTool('mcp__local__a') },
+      {
+        name: 'mcp__local__a',
+        server: 'local',
+        locality: 'desktop_host_bound' as const,
+        tool: makeTool('mcp__local__a')
+      },
       { name: 'mcp__undeclared__b', server: 'undeclared', tool: makeTool('mcp__undeclared__b') },
-      { name: 'mcp__pub__c', server: 'pub', locality: 'desktop_remote_safe' as const, tool: makeTool('mcp__pub__c') },
-      { name: 'mcp__rem__d', server: 'rem', locality: 'remote_worker_supported' as const, tool: makeTool('mcp__rem__d') }
+      {
+        name: 'mcp__pub__c',
+        server: 'pub',
+        locality: 'desktop_remote_safe' as const,
+        tool: makeTool('mcp__pub__c')
+      },
+      {
+        name: 'mcp__rem__d',
+        server: 'rem',
+        locality: 'remote_worker_supported' as const,
+        tool: makeTool('mcp__rem__d')
+      }
     ]
 
     // PlanInspect & ScientificAudit are ALWAYS denied
@@ -397,8 +431,15 @@ describe('Part 2 Host & UI Wiring (§2.2, §2.3, §3.1, §3.3, §3.4, §3.5, §3
 
     // Default off via CapabilityHost
     const host = createCapabilityHost({
-      service: { search: async () => ({ candidates: [], canFindExternal: false }), install: async () => ({ ok: true }) } as never,
-      external: { findSkills: async () => ({}), install: async () => ({}), ownsCandidate: () => false },
+      service: {
+        search: async () => ({ candidates: [], canFindExternal: false }),
+        install: async () => ({ ok: true })
+      } as never,
+      external: {
+        findSkills: async () => ({}),
+        install: async () => ({}),
+        ownsCandidate: () => false
+      },
       resolveRun: () => ({ assertCurrent: () => undefined })
     })
     let executed = 0
@@ -507,10 +548,7 @@ describe('Part 2 Host & UI Wiring (§2.2, §2.3, §3.1, §3.3, §3.4, §3.5, §3
     )
     assert.equal(failA.ok, false)
     assert.deepEqual(attemptedOnFail, ['pkg-a'])
-    assert.match(
-      Object.values(failA.progress.failedItems).join(','),
-      /dependency_failed:pkg-a/
-    )
+    assert.match(Object.values(failA.progress.failedItems).join(','), /dependency_failed:pkg-a/)
 
     const retryOrder: string[] = []
     const retryOk = await runApprovedPreInstallBatch(
@@ -540,7 +578,14 @@ describe('Part 2 Host & UI Wiring (§2.2, §2.3, §3.1, §3.3, §3.4, §3.5, §3
       execute: async () => ({ content: [{ type: 'text', text: 'ok' }] })
     })
     const caseDenied = buildControlledChildMcpTools(
-      [{ name: 'mcp__s_t', server: 's', locality: 'remote_worker_supported', tool: makeMcp('mcp__s_t') }],
+      [
+        {
+          name: 'mcp__s_t',
+          server: 's',
+          locality: 'remote_worker_supported',
+          tool: makeMcp('mcp__s_t')
+        }
+      ],
       { roleName: 'planinspect', executionHost: 'local', egressAuthorized: true }
     )
     assert.equal(caseDenied.tools.length, 0)
@@ -583,8 +628,20 @@ describe('Part 2 Host & UI Wiring (§2.2, §2.3, §3.1, §3.3, §3.4, §3.5, §3
       }
     )
     const runCell = nbTools.find((t) => t.name === 'notebook_exec')!
-    await runCell.execute('c1', { path: 'nb_py.ipynb', code: 'x=1' } as never, undefined, {} as never, undefined)
-    await runCell.execute('c2', { path: 'nb_r.ipynb', code: 'x<-1' } as never, undefined, {} as never, undefined)
+    await runCell.execute(
+      'c1',
+      { path: 'nb_py.ipynb', code: 'x=1' } as never,
+      undefined,
+      {} as never,
+      undefined
+    )
+    await runCell.execute(
+      'c2',
+      { path: 'nb_r.ipynb', code: 'x<-1' } as never,
+      undefined,
+      {} as never,
+      undefined
+    )
     assert.equal(guards.size, 2)
 
     // 4. createProcessOwnershipExtension records eval on tool_result and blocks subsequent env switch
@@ -719,7 +776,13 @@ describe('Part 2 Host & UI Wiring (§2.2, §2.3, §3.1, §3.3, §3.4, §3.5, §3
       }
     )
     const nbExec = nbTools.find((t) => t.name === 'notebook_exec')!
-    await nbExec.execute('n1', { path: 'nb.ipynb', code: 'x=1' } as never, undefined, {} as never, undefined)
+    await nbExec.execute(
+      'n1',
+      { path: 'nb.ipynb', code: 'x=1' } as never,
+      undefined,
+      {} as never,
+      undefined
+    )
     nbEnv = 'env-2'
     const resNorm = (await nbExec.execute(
       'n2',
@@ -964,7 +1027,10 @@ describe('Part 2 Host & UI Wiring (§2.2, §2.3, §3.1, §3.3, §3.4, §3.5, §3
             instructions: 'run',
             acceptance: 'done',
             dependsOn: ['s1'],
-            route: { capability: { kind: 'skill', id: 'foo', source: 'project' }, selection: 'required' }
+            route: {
+              capability: { kind: 'skill', id: 'foo', source: 'project' },
+              selection: 'required'
+            }
           }
         ]
       },
@@ -1017,7 +1083,12 @@ describe('Part 2 Host & UI Wiring (§2.2, §2.3, §3.1, §3.3, §3.4, §3.5, §3
 
     const localHostBound = buildControlledChildMcpTools(
       [
-        { name: 'mcp__loc_a', server: 'loc', locality: 'desktop_host_bound', tool: proxiedList[0]! },
+        {
+          name: 'mcp__loc_a',
+          server: 'loc',
+          locality: 'desktop_host_bound',
+          tool: proxiedList[0]!
+        },
         { name: 'mcp__loc_b', server: 'loc', locality: 'desktop_host_bound', tool: proxiedList[0]! }
       ],
       { roleName: 'PlanStep', executionHost: 'local', allowedToolNames: ['mcp__loc_a'] }
@@ -1250,14 +1321,11 @@ describe('Part 2 Host & UI Wiring (§2.2, §2.3, §3.1, §3.3, §3.4, §3.5, §3
 
   it('Priority 1: planReviewContent renders V2 methodIntents/route/guidanceSkills, P5 runtime audit escalates high-risk claims, and V2 protocol negotiation fails closed', async () => {
     const { planReviewContent } = await import('../src/main/agent/plan/plan-review-content')
-    const {
-      assertTargetKernelSupportsPlanConstraints,
-      verifySucceededPlanStep
-    } = await import('../src/main/agent/plan/execution/plan-executor-verification')
+    const { assertTargetKernelSupportsPlanConstraints, verifySucceededPlanStep } =
+      await import('../src/main/agent/plan/execution/plan-executor-verification')
     const { createPlanRunState } = await import('../src/main/agent/plan/model/plan-run-state')
-    const { METHOD_CONSTRAINTS_PROTOCOL_CAPABILITY } = await import(
-      '../src/main/agent/engine/phi-extension/lib/method-constraints'
-    )
+    const { METHOD_CONSTRAINTS_PROTOCOL_CAPABILITY } =
+      await import('../src/main/agent/engine/phi-extension/lib/method-constraints')
 
     // 1. planReviewContent includes V2 methodIntents, route, and guidanceSkills
     const v2Spec = {
@@ -1281,7 +1349,11 @@ describe('Part 2 Host & UI Wiring (§2.2, §2.3, §3.1, §3.3, §3.4, §3.5, §3
           acceptance: 'QC report created',
           dependsOn: [],
           route: {
-            capability: { kind: 'wrapper' as const, id: 'fastqc', source: 'official_package' as const },
+            capability: {
+              kind: 'wrapper' as const,
+              id: 'fastqc',
+              source: 'official_package' as const
+            },
             selection: 'required' as const
           },
           guidanceSkills: ['rna-seq-qc']
@@ -1405,35 +1477,35 @@ describe('Part 2 Host & UI Wiring (§2.2, §2.3, §3.1, §3.3, §3.4, §3.5, §3
   })
 
   it('Priority 2: Direct/Auto intent extraction & child forwarding, P3 recovery budget & wrapper reconciliation, file watermarks, idempotent hot-refresh, target egress drift, and replan diff', async () => {
-    const {
-      extractDirectMethodIntents,
-      buildDirectVerificationSummary,
-      ExecutionEvidenceStore
-    } = await import('../src/main/agent/engine/phi-extension')
-    const { createPlanStepReceiptExtension } = await import(
-      '../src/main/agent/engine/in-process/plan-step-receipts'
-    )
-    const { PlanRunExecutionEvidenceBridge } = await import(
-      '../src/main/agent/plan/plan-run-execution-evidence'
-    )
-    const { sampleFileWatermark, verifyDeliverableDigest } = await import(
-      '../src/main/agent/plan/execution/file-watermark'
-    )
+    const { extractDirectMethodIntents, buildDirectVerificationSummary, ExecutionEvidenceStore } =
+      await import('../src/main/agent/engine/phi-extension')
+    const { createPlanStepReceiptExtension } =
+      await import('../src/main/agent/engine/in-process/plan-step-receipts')
+    const { PlanRunExecutionEvidenceBridge } =
+      await import('../src/main/agent/plan/plan-run-execution-evidence')
+    const { sampleFileWatermark, verifyDeliverableDigest } =
+      await import('../src/main/agent/plan/execution/file-watermark')
     const { buildCapabilityTools } = await import('../src/main/agent/packages/capability-tools')
-    const { buildWrapperCompositionRunTool } = await import(
-      '../src/main/agent/wrappers/composition/tools'
-    )
-    const { diffPlanMethodIntents, planReviewContent } = await import(
-      '../src/main/agent/plan/plan-review-content'
-    )
+    const { buildWrapperCompositionRunTool } =
+      await import('../src/main/agent/wrappers/composition/tools')
+    const { diffPlanMethodIntents, planReviewContent } =
+      await import('../src/main/agent/plan/plan-review-content')
     const { writeFileSync, mkdtempSync, rmSync } = await import('node:fs')
     const { tmpdir } = await import('node:os')
     const { join } = await import('node:path')
 
     // 1. Direct/Auto intent extraction: discussion ignored, forbidden overrides preferred, inputs scoped
     const caps = [
-      { kind: 'wrapper' as const, id: 'nf-core/modules/fastqc', source: 'official_package' as const },
-      { kind: 'wrapper' as const, id: 'nf-core/modules/multiqc', source: 'official_package' as const }
+      {
+        kind: 'wrapper' as const,
+        id: 'nf-core/modules/fastqc',
+        source: 'official_package' as const
+      },
+      {
+        kind: 'wrapper' as const,
+        id: 'nf-core/modules/multiqc',
+        source: 'official_package' as const
+      }
     ]
     assert.equal(
       extractDirectMethodIntents({
@@ -1506,9 +1578,7 @@ describe('Part 2 Host & UI Wiring (§2.2, §2.3, §3.1, §3.3, §3.4, §3.5, §3
       store: {
         list: () => [],
         read: (sid, rid) =>
-          sid === 'sess-p3' && rid === 'run-p3'
-            ? ({ id: rid, sessionId: sid } as never)
-            : null,
+          sid === 'sess-p3' && rid === 'run-p3' ? ({ id: rid, sessionId: sid } as never) : null,
         write: () => undefined,
         writeExecutionEvidence: () => undefined,
         readExecutionEvidence: () => []
@@ -1569,19 +1639,23 @@ describe('Part 2 Host & UI Wiring (§2.2, §2.3, §3.1, §3.3, §3.4, §3.5, §3
       },
       'sess-p3'
     )
-    const reconciledCount = await bridge.reconcilePendingWrappers('sess-p3', 'run-p3', async () => ({
-      state: 'completed',
-      producedArtifacts: [
-        {
-          artifactId: 'art-1',
-          producedByExecutionId: 'exec-wr-1',
-          host: 'local',
-          path: 'results/fastqc.html',
-          contentDigest: 'sha256:fastqc-1',
-          role: 'raw'
-        }
-      ]
-    }))
+    const reconciledCount = await bridge.reconcilePendingWrappers(
+      'sess-p3',
+      'run-p3',
+      async () => ({
+        state: 'completed',
+        producedArtifacts: [
+          {
+            artifactId: 'art-1',
+            producedByExecutionId: 'exec-wr-1',
+            host: 'local',
+            path: 'results/fastqc.html',
+            contentDigest: 'sha256:fastqc-1',
+            role: 'raw'
+          }
+        ]
+      })
+    )
     assert.equal(reconciledCount, 1)
     assert.equal(bridgeStore.getExecution('exec-wr-1')?.status, 'succeeded')
     assert.equal(bridgeStore.getExecution('exec-wr-1')?.artifacts.length, 1)
@@ -1666,7 +1740,8 @@ describe('Part 2 Host & UI Wiring (§2.2, §2.3, §3.1, §3.3, §3.4, §3.5, §3
       {
         verifyTargetEgress: () => ({
           allowed: false,
-          reason: 'Remote host fingerprint drifted from approved binding; re-authorization required.'
+          reason:
+            'Remote host fingerprint drifted from approved binding; re-authorization required.'
         })
       }
     )
@@ -1727,30 +1802,22 @@ describe('Part 2 Host & UI Wiring (§2.2, §2.3, §3.1, §3.3, §3.4, §3.5, §3
   })
 
   it('Adversarial R1+R2 regressions: forbidden bash report-read vs binary-path, EN/ZH negation adverbs, P5 comparators/apostrophes/skipStep, cross-session isolation, and canonical diff', async () => {
-    const {
-      findForbiddenIntentViolation,
-      inferActualInputs
-    } = await import('../src/main/agent/engine/phi-extension/lib/tool-receipt-extractor')
-    const { extractDirectMethodIntents } = await import(
-      '../src/main/agent/engine/phi-extension/lib/direct-method-intents'
-    )
-    const { detectHighRiskRuntimeClaim } = await import(
-      '../src/main/agent/plan/model/plan-audit-step'
-    )
-    const { verifySkipStepAllowedByMethodConstraints } = await import(
-      '../src/main/agent/plan/execution/plan-executor-verification'
-    )
+    const { findForbiddenIntentViolation, inferActualInputs } =
+      await import('../src/main/agent/engine/phi-extension/lib/tool-receipt-extractor')
+    const { extractDirectMethodIntents } =
+      await import('../src/main/agent/engine/phi-extension/lib/direct-method-intents')
+    const { detectHighRiskRuntimeClaim } =
+      await import('../src/main/agent/plan/model/plan-audit-step')
+    const { verifySkipStepAllowedByMethodConstraints } =
+      await import('../src/main/agent/plan/execution/plan-executor-verification')
     const { createPlanRunState } = await import('../src/main/agent/plan/model/plan-run-state')
-    const { PlanRunExecutionEvidenceBridge } = await import(
-      '../src/main/agent/plan/plan-run-execution-evidence'
-    )
-    const { ExecutionEvidenceStore } = await import(
-      '../src/main/agent/engine/phi-extension/lib/execution-evidence'
-    )
+    const { PlanRunExecutionEvidenceBridge } =
+      await import('../src/main/agent/plan/plan-run-execution-evidence')
+    const { ExecutionEvidenceStore } =
+      await import('../src/main/agent/engine/phi-extension/lib/execution-evidence')
     const { diffPlanMethodIntents } = await import('../src/main/agent/plan/plan-review-content')
-    const { verifyDeliverableDigest, sampleFileWatermark } = await import(
-      '../src/main/agent/plan/execution/file-watermark'
-    )
+    const { verifyDeliverableDigest, sampleFileWatermark } =
+      await import('../src/main/agent/plan/execution/file-watermark')
     const { writeFileSync, mkdtempSync, rmSync } = await import('node:fs')
     const { tmpdir } = await import('node:os')
     const { join } = await import('node:path')
@@ -1848,7 +1915,7 @@ describe('Part 2 Host & UI Wiring (§2.2, §2.3, §3.1, §3.3, §3.4, §3.5, §3
     // 4. P5 detectHighRiskRuntimeClaim: catches spaced comparators, scientific notation, apostrophes; ignores routine reports
     assert.equal(
       detectHighRiskRuntimeClaim(
-        "Listed columns of data/results.tsv: `gene_id`, `fold_change`, `p-value`. Validated schema and ran schema test."
+        'Listed columns of data/results.tsv: `gene_id`, `fold_change`, `p-value`. Validated schema and ran schema test.'
       ),
       undefined
     )
@@ -1873,7 +1940,13 @@ describe('Part 2 Host & UI Wiring (§2.2, §2.3, §3.1, §3.3, §3.4, §3.5, §3
         researchQuestion: '列出表头',
         steps: [
           { id: 's1', title: 'Step 1', instructions: 'Inspect', acceptance: 'Done', dependsOn: [] },
-          { id: 's2', title: 'Step 2', instructions: 'Summary', acceptance: 'Done', dependsOn: ['s1'] }
+          {
+            id: 's2',
+            title: 'Step 2',
+            instructions: 'Summary',
+            acceptance: 'Done',
+            dependsOn: ['s1']
+          }
         ]
       },
       now: '2026-12-13T10:00:00.000Z'

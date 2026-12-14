@@ -894,8 +894,15 @@ class CapabilityActivationControllerImpl implements CapabilityActivationControll
     return buildMcpToolSummaries(this.desktopTools, this.leasedTools, this.activeNames)
   }
 
-  getDesktopToolNames(): Set<string> { return new Set(this.desktopTools.keys()) }
-  listActiveDesktopToolsForProxy(): PhiTool[] { return [...this.desktopTools.entries()].filter(([name]) => this.activeNames.has(name)).map(([, tool]) => this.wrapDesktopDelegateTool(tool)).sort((a, b) => stableCompare(a.name, b.name)) }
+  getDesktopToolNames(): Set<string> {
+    return new Set(this.desktopTools.keys())
+  }
+  listActiveDesktopToolsForProxy(): PhiTool[] {
+    return [...this.desktopTools.entries()]
+      .filter(([name]) => this.activeNames.has(name))
+      .map(([, tool]) => this.wrapDesktopDelegateTool(tool))
+      .sort((a, b) => stableCompare(a.name, b.name))
+  }
 
   closeDesktopMcp(): Promise<void> {
     return this.runSerialized(async () => {
@@ -973,28 +980,5 @@ class CapabilityActivationControllerImpl implements CapabilityActivationControll
 export function createCapabilityActivationController(
   options: CapabilityActivationControllerOptions = {}
 ): CapabilityActivationController {
-  const impl = new CapabilityActivationControllerImpl(options)
-  return {
-    threshold: impl.threshold,
-    maxActiveNativeMcp: impl.maxActiveNativeMcp,
-    getRevision: () => impl.getRevision(),
-    markChanged: () => impl.markChanged(),
-    setInitialDesktopMcp: (handle) => impl.setInitialDesktopMcp(handle),
-    setInitialLeasedMcp: (tools) => impl.setInitialLeasedMcp(tools),
-    getInitialActiveDesktopTools: () => impl.getInitialActiveDesktopTools(),
-    getInitialActiveLeasedTools: () => impl.getInitialActiveLeasedTools(),
-    syncDesktopMcp: (handle, syncOptions) => impl.syncDesktopMcp(handle, syncOptions),
-    syncLeasedMcp: (tools, syncOptions) => impl.syncLeasedMcp(tools, syncOptions),
-    setUnavailableMcpServers: (servers) => impl.setUnavailableMcpServers(servers),
-    listUnavailableMcpServers: () => impl.listUnavailableMcpServers(),
-    activate: (request, signal) => impl.activate(request, signal),
-    promoteNewlyInstalled: (toolNames, signal) => impl.promoteNewlyInstalled(toolNames, signal),
-    listMcpSummaries: () => impl.listMcpSummaries(),
-    getDesktopToolNames: () => impl.getDesktopToolNames(),
-    listActiveDesktopToolsForProxy: () => impl.listActiveDesktopToolsForProxy(),
-    closeDesktopMcp: () => impl.closeDesktopMcp(),
-    snapshotActivatedNames: () => impl.snapshotActivatedNames(),
-    restoreActivatedNames: (names, signal) => impl.restoreActivatedNames(names, signal),
-    buildActivateTool: () => impl.buildActivateTool()
-  }
+  return new CapabilityActivationControllerImpl(options)
 }

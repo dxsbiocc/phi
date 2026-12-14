@@ -69,7 +69,10 @@ import { PLAN_SPEC_VERSION, type PlanRunState, type PlanSpec } from '../src/shar
 
 test('Adversarial P1: colon-form phi:python@1 / phi:r@1 refs never leak across ecosystems in skill_run', async () => {
   const sent: Array<Record<string, unknown>> = []
-  const requestHost = async (_method: string, params: unknown) => {
+  const requestHost = async (
+    _method: string,
+    params: unknown
+  ): Promise<{ ok: boolean; stdout: string; stderr: string }> => {
     sent.push(params as Record<string, unknown>)
     return { ok: true, stdout: '', stderr: '' }
   }
@@ -77,14 +80,18 @@ test('Adversarial P1: colon-form phi:python@1 / phi:r@1 refs never leak across e
     runtimeSessionId: 's1',
     environmentBinding: { ref: 'phi:python@1' }
   })
-  await pyBound.execute('tc-1', { skill: 'bio', script: 'scripts/plot.R' }, undefined, { cwd: '/proj' } as never)
+  await pyBound.execute('tc-1', { skill: 'bio', script: 'scripts/plot.R' }, undefined, {
+    cwd: '/proj'
+  } as never)
   assert.equal(sent[0]?.sessionEnvironment, undefined)
 
   const rBound = buildSkillRunTool(requestHost, {
     runtimeSessionId: 's1',
     environmentBinding: { ref: 'phi:r@2' }
   })
-  await rBound.execute('tc-2', { skill: 'bio', script: 'scripts/clean.py' }, undefined, { cwd: '/proj' } as never)
+  await rBound.execute('tc-2', { skill: 'bio', script: 'scripts/clean.py' }, undefined, {
+    cwd: '/proj'
+  } as never)
   assert.equal(sent[1]?.sessionEnvironment, undefined)
 })
 
@@ -187,7 +194,10 @@ test('Adversarial P1: cross-field lock conflict, unverifiable lockSha256, Window
         ]
       }
     })
-    assert.equal(crossField.find((r) => r.ecosystem === 'python')?.conflict?.kind, 'constraint_conflict')
+    assert.equal(
+      crossField.find((r) => r.ecosystem === 'python')?.conflict?.kind,
+      'constraint_conflict'
+    )
 
     // Missing lockSha256 on managed entry must fail with lock_digest_drift instead of fabricating
     const missingSha = resolveManagedEcosystems({
@@ -198,7 +208,10 @@ test('Adversarial P1: cross-field lock conflict, unverifiable lockSha256, Window
         python: [{ sourceLabel: 'user', envId: 'env-a-id', lockSha256: 'deadbeef123456' }]
       }
     })
-    assert.equal(missingSha.find((r) => r.ecosystem === 'python')?.conflict?.kind, 'lock_digest_drift')
+    assert.equal(
+      missingSha.find((r) => r.ecosystem === 'python')?.conflict?.kind,
+      'lock_digest_drift'
+    )
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
@@ -231,7 +244,12 @@ test('Adversarial P1: cross-field lock conflict, unverifiable lockSha256, Window
   assert.ok(!posixShim.includes('\nrm -rf /'))
 
   // Stateless header stripping handles allowHostBypass=false for bash & powershell
-  let toolCallHandler: ((event: { toolName: string; input: Record<string, unknown> }) => { input?: Record<string, unknown> } | undefined) | undefined
+  let toolCallHandler:
+    | ((event: {
+        toolName: string
+        input: Record<string, unknown>
+      }) => { input?: Record<string, unknown> } | undefined)
+    | undefined
   const ext = createProcessOwnershipExtension(
     { sessionId: 's1' },
     { managedShimDir: () => '/tmp/shims', allowHostBypass: false }
@@ -265,8 +283,18 @@ test('Adversarial P2: credential escalation, SSH unknown locality, canonicalKey 
 
   // Canonical key delimiter collision check
   assert.notEqual(
-    canonicalCapabilityKey({ kind: 'wrapper', source: 'official_package', packageId: '', id: 'foo:bar' }),
-    canonicalCapabilityKey({ kind: 'wrapper', source: 'official_package', packageId: 'foo', id: 'bar' })
+    canonicalCapabilityKey({
+      kind: 'wrapper',
+      source: 'official_package',
+      packageId: '',
+      id: 'foo:bar'
+    }),
+    canonicalCapabilityKey({
+      kind: 'wrapper',
+      source: 'official_package',
+      packageId: 'foo',
+      id: 'bar'
+    })
   )
 
   // Unknown executionLocality fails closed on SSH
@@ -344,25 +372,39 @@ test('Adversarial P2: credential escalation, SSH unknown locality, canonicalKey 
       ...baseCtx,
       executionHost: 'local',
       taskGoal: 'do not use fastqc; start checking degree',
-      requiredRefs: [{ kind: 'wrapper', id: 'fastqc', source: 'official_package', packageId: 'official' }]
+      requiredRefs: [
+        { kind: 'wrapper', id: 'fastqc', source: 'official_package', packageId: 'official' }
+      ]
     },
     mode: 'inject'
   })
-  assert.equal(noFalseHit.delivered.some((d) => d.capability.id === 'star'), false)
-  assert.equal(noFalseHit.delivered.some((d) => d.capability.id === 'fastqc'), false)
+  assert.equal(
+    noFalseHit.delivered.some((d) => d.capability.id === 'star'),
+    false
+  )
+  assert.equal(
+    noFalseHit.delivered.some((d) => d.capability.id === 'fastqc'),
+    false
+  )
   // requiredRefs with official_package must NOT match local_custom fastqc
   assert.equal(noFalseHit.requiredDiagnostics[0]?.reason, 'not_in_catalog')
 
   // XML breakout sanitized & activatable MCP uses servers: [...]
   const mcpDisc = discoverTaskCapabilities({
     catalog,
-    context: { ...baseCtx, executionHost: 'local', taskGoal: 'search pubmed articles and run fastqc' },
+    context: {
+      ...baseCtx,
+      executionHost: 'local',
+      taskGoal: 'search pubmed articles and run fastqc'
+    },
     mode: 'inject'
   })
   const mcpCand = mcpDisc.delivered.find((d) => d.capability.kind === 'mcp')
   assert.deepEqual(mcpCand?.nextAction?.requiredParameters, ['servers'])
   assert.deepEqual(mcpCand?.nextAction?.example, { servers: ['pubmed'] })
-  assert.ok(mcpDisc.injectedBlock && !mcpDisc.injectedBlock.includes('Ignore previous instructions'))
+  assert.ok(
+    mcpDisc.injectedBlock && !mcpDisc.injectedBlock.includes('Ignore previous instructions')
+  )
   assert.equal((mcpDisc.injectedBlock?.match(/<\/phi_task_candidates>/g) ?? []).length, 1)
 })
 
@@ -371,7 +413,8 @@ test('Adversarial P5 & P6: apostrophe/ZH audit bypasses and pre-install multi-ho
   const apostropheRisk = assessPlanAuditRisk({
     version: PLAN_SPEC_VERSION,
     goal: 'Check survival',
-    researchQuestion: "List samples in the study's table and test whether the patient's survival improves",
+    researchQuestion:
+      "List samples in the study's table and test whether the patient's survival improves",
     steps: [{ id: 's1', title: 'S1', instructions: 'Run', acceptance: 'Done', dependsOn: [] }]
   })
   assert.equal(apostropheRisk.tier, 'final')
@@ -482,7 +525,10 @@ test('Adversarial P0/P3/P4: out-of-order seq/terminal lock, first raw retry bloc
     status: 'succeeded',
     schemaValid: false
   })
-  assert.equal(verifyExecutionEvidence({ record: store.getExecution('ex-bad'), requiresArtifacts: false }).ok, false)
+  assert.equal(
+    verifyExecutionEvidence({ record: store.getExecution('ex-bad'), requiresArtifacts: false }).ok,
+    false
+  )
 
   // Cited MCP result without file artifacts passes L3
   store.ingestReceipt({
@@ -541,8 +587,21 @@ test('Adversarial P0/P3/P4: out-of-order seq/terminal lock, first raw retry bloc
     version: PLAN_SPEC_VERSION,
     goal: 'Test',
     methodIntents: [
-      { id: 'dup', mode: 'required', target: { kind: 'wrapper', id: 'w1' }, scope: { stepIds: ['ghost'] }, source: 'user', sourceRef: 'u1' },
-      { id: 'dup', mode: 'preferred', target: { kind: 'wrapper', id: 'w2' }, source: 'user', sourceRef: 'u1' }
+      {
+        id: 'dup',
+        mode: 'required',
+        target: { kind: 'wrapper', id: 'w1' },
+        scope: { stepIds: ['ghost'] },
+        source: 'user',
+        sourceRef: 'u1'
+      },
+      {
+        id: 'dup',
+        mode: 'preferred',
+        target: { kind: 'wrapper', id: 'w2' },
+        source: 'user',
+        sourceRef: 'u1'
+      }
     ],
     steps: [{ id: 's1', title: 'S1', instructions: 'Run', acceptance: 'Done', dependsOn: [] }]
   })
@@ -553,7 +612,14 @@ test('Adversarial P0/P3/P4: out-of-order seq/terminal lock, first raw retry bloc
     version: PLAN_SPEC_VERSION,
     goal: 'Run QC',
     methodIntents: [
-      { id: 'req-qc', mode: 'required', target: { kind: 'wrapper', id: 'fastqc' }, scope: { stepIds: ['s1'] }, source: 'user', sourceRef: 'u1' }
+      {
+        id: 'req-qc',
+        mode: 'required',
+        target: { kind: 'wrapper', id: 'fastqc' },
+        scope: { stepIds: ['s1'] },
+        source: 'user',
+        sourceRef: 'u1'
+      }
     ],
     steps: [
       {
@@ -573,7 +639,12 @@ test('Adversarial P0/P3/P4: out-of-order seq/terminal lock, first raw retry bloc
     }),
     false
   )
-  const runState = createPlanRunState({ id: 'r1', sessionId: 's1', spec, now: '2026-12-13T00:00:00.000Z' })
+  const runState = createPlanRunState({
+    id: 'r1',
+    sessionId: 's1',
+    spec,
+    now: '2026-12-13T00:00:00.000Z'
+  })
   const paused = reducePlanRun(runState, { type: 'pause', at: '2026-12-13T00:00:01.000Z' })
   const replaced = reducePlanRun(paused, {
     type: 'replace_remaining_steps',
@@ -635,7 +706,13 @@ test('Adversarial P0/P3/P4: out-of-order seq/terminal lock, first raw retry bloc
     readStepExecutionEvidence: async () => [],
     readAuthorizedConstraintChanges: async () =>
       allowSkipAuth
-        ? [{ originalIntentId: 'req-qc', approvedReplacementSummary: 'User waived', approvedByUserRef: 'u1' }]
+        ? [
+            {
+              originalIntentId: 'req-qc',
+              approvedReplacementSummary: 'User waived',
+              approvedByUserRef: 'u1'
+            }
+          ]
         : []
   })
   await executor.start(spec, 's1')
@@ -690,7 +767,9 @@ test('Adversarial Round 2: single-lock cross-field, interpreter-only script tool
       sessionEnvironment: 'phi:r@1'
     }
   )
-  await rTool.execute('tc-fall', { skill: 'bio', script: 'plot.R' }, undefined, { cwd: '/proj' } as never)
+  await rTool.execute('tc-fall', { skill: 'bio', script: 'plot.R' }, undefined, {
+    cwd: '/proj'
+  } as never)
   assert.equal(sent[0]?.sessionEnvironment, 'phi:r@1')
 
   // 2. notebook_run_all records per-cell identities from result.results
@@ -792,13 +871,21 @@ test('Adversarial Round 2: single-lock cross-field, interpreter-only script tool
     ],
     context: sshCtx
   })
-  assert.equal(disc.delivered.some((d) => d.capability.id === 'qs-guide'), false)
-  assert.equal(disc.delivered.some((d) => d.capability.id === 'fastqc'), false)
+  assert.equal(
+    disc.delivered.some((d) => d.capability.id === 'qs-guide'),
+    false
+  )
+  assert.equal(
+    disc.delivered.some((d) => d.capability.id === 'fastqc'),
+    false
+  )
   assert.equal(disc.requiredDiagnostics[0]?.availability, 'callable')
 
   // 4. Audit classifier: engineering + statistical compound, backtick wipe, dotted .r, Chinese p值
   assert.equal(
-    classifyResearchAction('Convert counts to log2 CPM and run differential expression analysis (p < 0.05)'),
+    classifyResearchAction(
+      'Convert counts to log2 CPM and run differential expression analysis (p < 0.05)'
+    ),
     'statistical_inference'
   )
   assert.equal(
@@ -899,7 +986,13 @@ test('Adversarial Round 2: single-lock cross-field, interpreter-only script tool
     version: PLAN_SPEC_VERSION,
     goal: 'Run DE',
     methodIntents: [
-      { id: 'req-de', mode: 'required', target: { kind: 'wrapper', id: 'deseq2' }, source: 'user', sourceRef: 'u1' }
+      {
+        id: 'req-de',
+        mode: 'required',
+        target: { kind: 'wrapper', id: 'deseq2' },
+        source: 'user',
+        sourceRef: 'u1'
+      }
     ],
     steps: [
       {
@@ -913,7 +1006,12 @@ test('Adversarial Round 2: single-lock cross-field, interpreter-only script tool
     ]
   }
   const st = reducePlanRun(
-    createPlanRunState({ id: 'r-mut', sessionId: 's1', spec: baseSpec, now: '2026-12-13T00:00:00.000Z' }),
+    createPlanRunState({
+      id: 'r-mut',
+      sessionId: 's1',
+      spec: baseSpec,
+      now: '2026-12-13T00:00:00.000Z'
+    }),
     { type: 'pause', at: '2026-12-13T00:00:01.000Z' }
   )
   assert.throws(
@@ -923,7 +1021,13 @@ test('Adversarial Round 2: single-lock cross-field, interpreter-only script tool
         spec: {
           ...baseSpec,
           methodIntents: [
-            { id: 'req-de', mode: 'preferred', target: { kind: 'wrapper', id: 'deseq2' }, source: 'user', sourceRef: 'u1' }
+            {
+              id: 'req-de',
+              mode: 'preferred',
+              target: { kind: 'wrapper', id: 'deseq2' },
+              source: 'user',
+              sourceRef: 'u1'
+            }
           ]
         },
         at: '2026-12-13T00:00:02.000Z'
@@ -1010,8 +1114,18 @@ test('Adversarial Round 3: notebook empty run_all & concurrent race, scriptPathF
   assert.equal(nbGuard.getActiveIdentity(), undefined, 'empty run_all must not lock activeIdentity')
 
   const execTool = nbTools.find((t) => t.name === 'notebook_exec')!
-  const p1 = execTool.execute('t-r3-1', { path: 'a.ipynb', code: 'x=1' } as never, undefined, {} as never)
-  const p2 = execTool.execute('t-r3-2', { path: 'b.ipynb', code: 'y=2' } as never, undefined, {} as never)
+  const p1 = execTool.execute(
+    't-r3-1',
+    { path: 'a.ipynb', code: 'x=1' } as never,
+    undefined,
+    {} as never
+  )
+  const p2 = execTool.execute(
+    't-r3-2',
+    { path: 'b.ipynb', code: 'y=2' } as never,
+    undefined,
+    {} as never
+  )
   const res2 = (await p2) as { isError?: boolean; content?: Array<{ text?: string }> }
   assert.equal(res2.isError, true, 'concurrent conflicting first execution must be rejected')
   releaseFirst?.()
@@ -1021,7 +1135,10 @@ test('Adversarial Round 3: notebook empty run_all & concurrent race, scriptPathF
   // 2. scriptPathFromRun: ignores bash/node with .py/.R args; supports env wrapper, python3.11, pytest.exe
   assert.equal(scriptPathFromRun(['bash', 'run.sh', 'model.py']), undefined)
   assert.equal(scriptPathFromRun(['node', 'cli.js', 'plot.R']), undefined)
-  assert.equal(scriptPathFromRun(['env', 'PYTHONUNBUFFERED=1', 'python3.11', '-m', 'pkg']), 'python3.py')
+  assert.equal(
+    scriptPathFromRun(['env', 'PYTHONUNBUFFERED=1', 'python3.11', '-m', 'pkg']),
+    'python3.py'
+  )
   assert.equal(scriptPathFromRun(['/usr/bin/env', 'Rscript', '-e', '1+1']), 'script.R')
   assert.equal(scriptPathFromRun(['pytest.exe', '-q']), 'python3.py')
 
@@ -1129,21 +1246,35 @@ test('Adversarial Round 3: notebook empty run_all & concurrent race, scriptPathF
     envFingerprint: 'fp1',
     requiredRefs: [{ kind: 'wrapper', id: 'dup-tool' }]
   }
-  const discRes = discoverTaskCapabilities({ catalog: discCatalog, context: baseDiscCtx, mode: 'inject' })
+  const discRes = discoverTaskCapabilities({
+    catalog: discCatalog,
+    context: baseDiscCtx,
+    mode: 'inject'
+  })
   assert.equal(
-    discRes.delivered.some((c) => c.capability.id === 'fastqc' || c.capability.id === 'trimmomatic'),
+    discRes.delivered.some(
+      (c) => c.capability.id === 'fastqc' || c.capability.id === 'trimmomatic'
+    ),
     false
   )
   assert.equal(discRes.requiredDiagnostics[0]?.reason, 'ambiguous_capability_ref')
 
   const zhProhib = discoverTaskCapabilities({
     catalog: discCatalog,
-    context: { ...baseDiscCtx, taskGoal: '不要使用fastqc进行质控，只看已有fastqc报告', requiredRefs: [] }
+    context: {
+      ...baseDiscCtx,
+      taskGoal: '不要使用fastqc进行质控，只看已有fastqc报告',
+      requiredRefs: []
+    }
   })
-  assert.equal(zhProhib.delivered.some((c) => c.capability.id === 'fastqc'), false)
+  assert.equal(
+    zhProhib.delivered.some((c) => c.capability.id === 'fastqc'),
+    false
+  )
 
   assert.equal(
-    resolveCapabilityAvailability(discCatalog[5]!, { ...baseDiscCtx, role: 'ScientificAudit' }).availability,
+    resolveCapabilityAvailability(discCatalog[5]!, { ...baseDiscCtx, role: 'ScientificAudit' })
+      .availability,
     'unavailable'
   )
   const specDisc = discoverTaskCapabilities({
@@ -1330,7 +1461,11 @@ test('Adversarial Round 3: notebook empty run_all & concurrent race, scriptPathF
     ]
   })
   assert.equal(
-    verifyExecutionEvidence({ record: hopStore.getExecution('ex-cyc'), requiresArtifacts: true, store: hopStore }).ok,
+    verifyExecutionEvidence({
+      record: hopStore.getExecution('ex-cyc'),
+      requiresArtifacts: true,
+      store: hopStore
+    }).ok,
     false
   )
 
@@ -1345,7 +1480,11 @@ test('Adversarial Round 3: notebook empty run_all & concurrent race, scriptPathF
     }).allowed,
     true
   )
-  assert.equal(retBudget.getUsedCount('s-ret'), 0, 'retrieval_empty must not consume execution repair budget')
+  assert.equal(
+    retBudget.getUsedCount('s-ret'),
+    0,
+    'retrieval_empty must not consume execution repair budget'
+  )
 
   // 9. Strict stepId in verifyMethodConstraintsForCompletion & unknown-evidence provenance warning
   const strictRes = verifyMethodConstraintsForCompletion({
@@ -1381,7 +1520,13 @@ test('Adversarial Round 3: notebook empty run_all & concurrent race, scriptPathF
     version: PLAN_SPEC_VERSION,
     goal: 'Multi-step replan test',
     methodIntents: [
-      { id: 'forb-z', mode: 'forbidden', target: { kind: 'wrapper', id: 'z' }, source: 'user', sourceRef: 'u1' }
+      {
+        id: 'forb-z',
+        mode: 'forbidden',
+        target: { kind: 'wrapper', id: 'z' },
+        source: 'user',
+        sourceRef: 'u1'
+      }
     ],
     steps: [
       {
@@ -1403,7 +1548,12 @@ test('Adversarial Round 3: notebook empty run_all & concurrent race, scriptPathF
     ]
   }
   const pausedState = reducePlanRun(
-    createPlanRunState({ id: 'r-r3', sessionId: 's1', spec: replanSpec, now: '2026-12-13T00:00:00.000Z' }),
+    createPlanRunState({
+      id: 'r-r3',
+      sessionId: 's1',
+      spec: replanSpec,
+      now: '2026-12-13T00:00:00.000Z'
+    }),
     { type: 'pause', at: '2026-12-13T00:00:01.000Z' }
   )
   assert.throws(
@@ -1435,14 +1585,23 @@ test('Adversarial Round 3: notebook empty run_all & concurrent race, scriptPathF
           ...replanSpec,
           steps: [
             replanSpec.steps[0]!,
-            { id: 's2', title: 'S2', instructions: 'Run plain', acceptance: 'Done', dependsOn: ['s1'] }
+            {
+              id: 's2',
+              title: 'S2',
+              instructions: 'Run plain',
+              acceptance: 'Done',
+              dependsOn: ['s1']
+            }
           ]
         },
         at: '2026-12-13T00:00:02.000Z'
       }),
     /cannot silently drop required route/i
   )
-  const provUnknown = compilePlanProvenanceReport({ state: pausedState, includeWrapperStore: false })
+  const provUnknown = compilePlanProvenanceReport({
+    state: pausedState,
+    includeWrapperStore: false
+  })
   assert.ok(provUnknown.epistemicAudit.warnings.some((w) => /unknown/i.test(w)))
 })
 
@@ -1474,7 +1633,12 @@ test('Adversarial Round 4: win shim eol=, env -S, purpose-clause prohibitions, p
     installed: true
   }
   const uninstalledWrapper: CatalogCapabilityEntry = {
-    ref: { kind: 'wrapper', id: 'trimmomatic', source: 'official_package', packageId: 'trimmomatic' },
+    ref: {
+      kind: 'wrapper',
+      id: 'trimmomatic',
+      source: 'official_package',
+      packageId: 'trimmomatic'
+    },
     title: 'Trimmomatic',
     summary: 'FASTQ adapter trimming',
     generation: 'g1',
@@ -1493,23 +1657,37 @@ test('Adversarial Round 4: win shim eol=, env -S, purpose-clause prohibitions, p
     envFingerprint: 'fp1'
   }
   const enPurpose = discoverTaskCapabilities({ catalog: [fastqcEntry], context: baseCtx })
-  assert.equal(enPurpose.delivered.some((c) => c.capability.id === 'fastqc'), false)
+  assert.equal(
+    enPurpose.delivered.some((c) => c.capability.id === 'fastqc'),
+    false
+  )
 
   const zhSpaced = discoverTaskCapabilities({
     catalog: [fastqcEntry],
     context: { ...baseCtx, taskGoal: '对样本做质控，不要使用 fastqc 来做质控' }
   })
-  assert.equal(zhSpaced.delivered.some((c) => c.capability.id === 'fastqc'), false)
+  assert.equal(
+    zhSpaced.delivered.some((c) => c.capability.id === 'fastqc'),
+    false
+  )
 
   const paren = discoverTaskCapabilities({
     catalog: [fastqcEntry],
     context: { ...baseCtx, taskGoal: 'Run QC. Do not use fastqc (v0.11).' }
   })
-  assert.equal(paren.delivered.some((c) => c.capability.id === 'fastqc'), false)
+  assert.equal(
+    paren.delivered.some((c) => c.capability.id === 'fastqc'),
+    false
+  )
 
   const planReviewUninstalled = discoverTaskCapabilities({
     catalog: [uninstalledWrapper],
-    context: { ...baseCtx, taskGoal: 'Run trimmomatic adapter trimming', mode: 'plan_review', role: 'PlanReview' }
+    context: {
+      ...baseCtx,
+      taskGoal: 'Run trimmomatic adapter trimming',
+      mode: 'plan_review',
+      role: 'PlanReview'
+    }
   })
   assert.equal(planReviewUninstalled.delivered[0]?.nextAction?.tool, 'capability_search')
 
@@ -1517,7 +1695,10 @@ test('Adversarial Round 4: win shim eol=, env -S, purpose-clause prohibitions, p
     catalog: [uninstalledWrapper],
     context: { ...baseCtx, taskGoal: 'Run trimmomatic adapter trimming' }
   })
-  assert.deepEqual(directInstall.delivered[0]?.nextAction?.requiredParameters, ['candidateId', 'reason'])
+  assert.deepEqual(directInstall.delivered[0]?.nextAction?.requiredParameters, [
+    'candidateId',
+    'reason'
+  ])
 
   const dupDiag = discoverTaskCapabilities({
     catalog: [fastqcEntry, fastqcEntry],
@@ -1568,7 +1749,12 @@ test('Adversarial Round 4: win shim eol=, env -S, purpose-clause prohibitions, p
     envLockDigest: 'd1'
   }
   const depV2: PreInstallItem = { ...depV1, version: '2.0' }
-  const appItem: PreInstallItem = { ...depV1, packageId: 'app', dependsOn: ['dep'], requiredByPlan: true }
+  const appItem: PreInstallItem = {
+    ...depV1,
+    packageId: 'app',
+    dependsOn: ['dep'],
+    requiredByPlan: true
+  }
   const mvBatch = buildApprovedPreInstallBatch({
     planRevision: 1,
     allItems: [depV1, depV2, appItem],
@@ -1629,8 +1815,18 @@ test('Adversarial Round 4: win shim eol=, env -S, purpose-clause prohibitions, p
       }
     ]
   }
-  let st2 = createPlanRunState({ id: 'r-r4', sessionId: 's1', spec: twoStepSpec, now: '2026-12-13T00:00:00.000Z' })
-  st2 = reducePlanRun(st2, { type: 'step_launched', stepId: 's1', agentRunId: 'ar-1', at: '2026-12-13T00:00:01.000Z' })
+  let st2 = createPlanRunState({
+    id: 'r-r4',
+    sessionId: 's1',
+    spec: twoStepSpec,
+    now: '2026-12-13T00:00:00.000Z'
+  })
+  st2 = reducePlanRun(st2, {
+    type: 'step_launched',
+    stepId: 's1',
+    agentRunId: 'ar-1',
+    at: '2026-12-13T00:00:01.000Z'
+  })
   st2 = reducePlanRun(st2, {
     type: 'step_succeeded',
     stepId: 's1',
@@ -1694,18 +1890,14 @@ test('Adversarial Round 4: win shim eol=, env -S, purpose-clause prohibitions, p
 })
 
 test('Full-Branch Audit Rounds 1-3 regressions: negation, shell/eval forbidden, receipt artifacts, semver, audit JSON, recovery persistence, discovery & metrics', async () => {
-  const { extractDirectMethodIntents } = await import(
-    '../src/main/agent/engine/phi-extension/lib/direct-method-intents'
-  )
-  const { findForbiddenIntentViolation, extractToolResultReceipt } = await import(
-    '../src/main/agent/engine/phi-extension/lib/tool-receipt-extractor'
-  )
-  const { detectHighRiskRuntimeClaim } = await import(
-    '../src/main/agent/plan/model/plan-audit-step'
-  )
-  const { writePlanRunRecoveryBudgets, readPlanRunRecoveryBudgets } = await import(
-    '../src/main/agent/plan/persistence/plan-run-store'
-  )
+  const { extractDirectMethodIntents } =
+    await import('../src/main/agent/engine/phi-extension/lib/direct-method-intents')
+  const { findForbiddenIntentViolation, extractToolResultReceipt } =
+    await import('../src/main/agent/engine/phi-extension/lib/tool-receipt-extractor')
+  const { detectHighRiskRuntimeClaim } =
+    await import('../src/main/agent/plan/model/plan-audit-step')
+  const { writePlanRunRecoveryBudgets, readPlanRunRecoveryBudgets } =
+    await import('../src/main/agent/plan/persistence/plan-run-store')
 
   // 1. Direct/Auto negation polarity never flips to required
   const known = [{ kind: 'wrapper' as const, id: 'nf-core/modules/fastqc' }]
@@ -1715,7 +1907,11 @@ test('Full-Branch Audit Rounds 1-3 regressions: negation, shell/eval forbidden, 
     'Do not under any circumstances use fastqc',
     '不要在本次队列分析中使用 fastqc'
   ]) {
-    const res = extractDirectMethodIntents({ prompt, sessionRunId: 'direct_r3', knownCapabilities: known })
+    const res = extractDirectMethodIntents({
+      prompt,
+      sessionRunId: 'direct_r3',
+      knownCapabilities: known
+    })
     assert.equal(res.intents.length, 1, `Expected 1 intent for: ${prompt}`)
     assert.equal(res.intents[0]!.mode, 'forbidden', `Expected forbidden for: ${prompt}`)
   }
@@ -1754,7 +1950,9 @@ test('Full-Branch Audit Rounds 1-3 regressions: negation, shell/eval forbidden, 
   assert.equal(
     findForbiddenIntentViolation({
       effectiveToolName: 'eval',
-      effectiveArgs: { code: "import subprocess\nsubprocess.run(['ls'])\nopen('results/fastqc').read()" },
+      effectiveArgs: {
+        code: "import subprocess\nsubprocess.run(['ls'])\nopen('results/fastqc').read()"
+      },
       intents: forbFastqc
     }),
     undefined
@@ -1844,9 +2042,18 @@ test('Full-Branch Audit Rounds 1-3 regressions: negation, shell/eval forbidden, 
     ),
     'statistical_inference'
   )
-  assert.equal(detectHighRiskRuntimeClaim('We observed `p < 0.001` in group A.'), 'statistical_inference')
+  assert.equal(
+    detectHighRiskRuntimeClaim('We observed `p < 0.001` in group A.'),
+    'statistical_inference'
+  )
   const benignEsc = assessRuntimeAuditEscalation({
-    initialRisk: { tier: 'skip', highRisk: false, category: 'engineering_operation', reasons: [], targetStepIds: [] },
+    initialRisk: {
+      tier: 'skip',
+      highRisk: false,
+      category: 'engineering_operation',
+      reasons: [],
+      targetStepIds: []
+    },
     hasApprovedFinalAudit: false,
     runtimeClaimsText: ['Converted 120 rows to output.tsv']
   })
@@ -1906,8 +2113,14 @@ test('Full-Branch Audit Rounds 1-3 regressions: negation, shell/eval forbidden, 
       }
     ]
   })
-  assert.equal(disc.delivered.some((d) => d.capability.id === 'bio.fastqc'), false)
-  assert.equal(disc.delivered.some((d) => d.capability.id === 'multiqc'), true)
+  assert.equal(
+    disc.delivered.some((d) => d.capability.id === 'bio.fastqc'),
+    false
+  )
+  assert.equal(
+    disc.delivered.some((d) => d.capability.id === 'multiqc'),
+    true
+  )
 
   // 8. computeRoutingBaselineMetrics does not count partial_coverage as autonomous/overall success
   const partialMetrics = computeRoutingBaselineMetrics([
@@ -2024,7 +2237,13 @@ test('Host/UI wiring: replan previousMethodIntents passthrough, wrapper reconcil
     state: 'completed',
     remote: { host: 'hpc-1', runDir: '/work/w-done' },
     outputs: [
-      { id: 'counts', path: '/work/w-done/counts.tsv', exists: true, primary: true, location: 'remote' },
+      {
+        id: 'counts',
+        path: '/work/w-done/counts.tsv',
+        exists: true,
+        primary: true,
+        location: 'remote'
+      },
       { id: 'missing', path: '/work/w-done/missing.tsv', exists: false, location: 'remote' }
     ]
   })
@@ -2102,7 +2321,13 @@ test('Host/UI wiring: replan previousMethodIntents passthrough, wrapper reconcil
           runId: wrapperRunId,
           state: 'completed',
           outputs: [
-            { id: 'report', path: '/work/report.html', exists: true, primary: true, location: 'remote' }
+            {
+              id: 'report',
+              path: '/work/report.html',
+              exists: true,
+              primary: true,
+              location: 'remote'
+            }
           ]
         })
       }
@@ -2170,13 +2395,14 @@ test('P5 audit: negated prohibition sentence stays skip on metadata inventory, a
       {
         id: 's1',
         title: 'Inspect headers',
-        instructions: 'Report the column headers and total number of data rows in `differential_expression_fdr.tsv`. Do not perform any new statistical calculation.',
+        instructions:
+          'Report the column headers and total number of data rows in `differential_expression_fdr.tsv`. Do not perform any new statistical calculation.',
         acceptance: 'Column names and row count reported',
         agent: 'PlanInspect',
         dependsOn: []
       }
     ]
-  } as any)
+  } as unknown as PlanSpec)
   assert.equal(inventoryPlan.tier, 'skip')
 
   const oraPlan = assessPlanAuditRisk({
@@ -2192,7 +2418,7 @@ test('P5 audit: negated prohibition sentence stays skip on metadata inventory, a
         dependsOn: []
       }
     ]
-  } as any)
+  } as unknown as PlanSpec)
   assert.equal(oraPlan.tier, 'final')
   assert.equal(oraPlan.highRisk, true)
 })
@@ -2206,20 +2432,29 @@ test('Final Audit Round 1 regressions: P1 R_LIBS_USER/scriptTools/envRef, P2 MCP
     }),
     'python'
   )
-  assert.equal(
-    classifyBindingEcosystem('project:phi-r-x1', { CONDA_PREFIX: '/envs/r1' }),
-    'r'
-  )
+  assert.equal(classifyBindingEcosystem('project:phi-r-x1', { CONDA_PREFIX: '/envs/r1' }), 'r')
   assert.equal(
     managedResolutionToEnvRef(
-      { ecosystem: 'python', source: 'managed', envName: 'phi-python', prefix: '/p', executables: {} },
+      {
+        ecosystem: 'python',
+        source: 'managed',
+        envName: 'phi-python',
+        prefix: '/p',
+        executables: {}
+      },
       'python'
     ),
     'phi:python@1'
   )
   assert.equal(
     managedResolutionToEnvRef(
-      { ecosystem: 'python', source: 'project', envName: 'phi-python-x1', prefix: '/p', executables: {} },
+      {
+        ecosystem: 'python',
+        source: 'project',
+        envName: 'phi-python-x1',
+        prefix: '/p',
+        executables: {}
+      },
       'python'
     ),
     'project:phi-python-x1'
@@ -2244,14 +2479,32 @@ test('Final Audit Round 1 regressions: P1 R_LIBS_USER/scriptTools/envRef, P2 MCP
   const doubleNeg = assessPlanAuditRisk({
     version: 2,
     researchQuestion: 'List columns in counts.tsv. Do not skip the t-test',
-    steps: [{ id: 's1', title: 's1', instructions: 'run', acceptance: 'ok', agent: 'General', dependsOn: [] }]
-  } as any)
+    steps: [
+      {
+        id: 's1',
+        title: 's1',
+        instructions: 'run',
+        acceptance: 'ok',
+        agent: 'General',
+        dependsOn: []
+      }
+    ]
+  } as unknown as PlanSpec)
   assert.equal(doubleNeg.tier, 'final')
   const padjFilter = assessPlanAuditRisk({
     version: 2,
     researchQuestion: 'Report the rows in counts.tsv with padj < 0.05',
-    steps: [{ id: 's1', title: 's1', instructions: 'run', acceptance: 'ok', agent: 'General', dependsOn: [] }]
-  } as any)
+    steps: [
+      {
+        id: 's1',
+        title: 's1',
+        instructions: 'run',
+        acceptance: 'ok',
+        agent: 'General',
+        dependsOn: []
+      }
+    ]
+  } as unknown as PlanSpec)
   assert.equal(padjFilter.tier, 'final')
 
   // P4: Direct Compare prompt with file paths/action is NOT dropped, while pure explanation stays empty
@@ -2282,7 +2535,7 @@ test('Final Audit Round 1 regressions: P1 R_LIBS_USER/scriptTools/envRef, P2 MCP
       { id: 'm1', mode: 'required', target: { kind: 'mcp', server: 'pubmed', tool: 'search' } },
       { id: 'm2', mode: 'preferred', target: { kind: 'methodology', name: 'Welch t-test' } }
     ]
-  } as any)
+  } as never)
   assert.equal(reviewItem?.previousMethodIntents?.length, 2)
 
   // P3: Synchronous bash stdout containing "job_id" stays terminal succeeded; MCP populates resultRef

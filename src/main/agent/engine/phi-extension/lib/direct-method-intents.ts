@@ -1,7 +1,4 @@
-import type {
-  PlanCapabilityRef,
-  PlanMethodIntent
-} from '../../../../../shared/planRunTypes'
+import type { PlanCapabilityRef, PlanMethodIntent } from '../../../../../shared/planRunTypes'
 import type { ExecutionEvidenceRecord, EvidenceLevel } from './execution-evidence'
 import {
   capabilityRefsMatch,
@@ -56,7 +53,7 @@ const MODE_MARKERS: readonly {
 ]
 
 const INPUT_FILE_RE =
-  /(?:^|[\s"'`(\[,，、])([A-Za-z0-9_./-]+\.(?:csv|tsv|txt|fq|fastq|fa|fasta|bam|sam|vcf|bed|gtf|gff|h5ad|h5|rds|rdata|parquet|json|xlsx|xls|gz|bz2))(?=$|[\s"'`)\],，。、;；:：])/giu
+  /(?:^|[\s"'`([,，、])([A-Za-z0-9_./-]+\.(?:csv|tsv|txt|fq|fastq|fa|fasta|bam|sam|vcf|bed|gtf|gff|h5ad|h5|rds|rdata|parquet|json|xlsx|xls|gz|bz2))(?=$|[\s"'`)\],，。、;；:：])/giu
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -255,11 +252,7 @@ export function extractDirectMethodIntents(options: {
         if (duplicate) continue
         seq += 1
         const scopedInputs =
-          mode === 'required'
-            ? sentenceInputs.length > 0
-              ? sentenceInputs
-              : promptInputs
-            : []
+          mode === 'required' ? (sentenceInputs.length > 0 ? sentenceInputs : promptInputs) : []
         rawIntents.push({
           id: `direct:${options.sessionRunId}:${seq}`,
           mode,

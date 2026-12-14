@@ -9,7 +9,10 @@ import {
   reviewPlanAgainstMethodIntents,
   verifyMethodConstraintsForCompletion
 } from '../src/main/agent/engine/phi-extension'
-import { validateHistoricalPlanSpec, validatePlanSpec } from '../src/main/agent/plan/model/plan-spec'
+import {
+  validateHistoricalPlanSpec,
+  validatePlanSpec
+} from '../src/main/agent/plan/model/plan-spec'
 import { planSpecSchema } from '../src/shared/kernel-protocol/plan-schemas'
 import type { PlanMethodIntent, PlanSpec } from '../src/shared/planRunTypes'
 
@@ -228,7 +231,8 @@ test('P4 §3.4 & §5.1: completion gate blocks partial input coverage, script-on
     status: 'succeeded'
   })
   assert.equal(
-    verifyMethodConstraintsForCompletion({ intents, executions: storeScript.listExecutions() }).canComplete,
+    verifyMethodConstraintsForCompletion({ intents, executions: storeScript.listExecutions() })
+      .canComplete,
     false
   )
 

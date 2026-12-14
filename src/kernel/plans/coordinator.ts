@@ -9,10 +9,7 @@ import { KERNEL_EVENT_PLAN_RUN_UPDATED, type JsonValue } from '../../shared/kern
 import type { AgentRunCancelCause } from '../../main/agent/agents/registry'
 import type { KernelPlanRuntime } from '../../main/agent/engine/in-process/kernel-services'
 import type { AgentRunCompletion } from '../../main/agent/plan/execution/agent-run-completions'
-import {
-  createPlanRunService,
-  type PlanRunService
-} from '../../main/agent/plan/plan-run-service'
+import { createPlanRunService, type PlanRunService } from '../../main/agent/plan/plan-run-service'
 import {
   createDefaultPlanRunStore,
   listPlanRuns,
@@ -146,7 +143,9 @@ export class KernelPlanCoordinator implements KernelPlanRuntime {
     planRunId: string,
     lookup: Parameters<NonNullable<PlanRunService['reconcilePendingWrappers']>>[2]
   ): Promise<number> {
-    return this.service.reconcilePendingWrappers?.(sessionId, planRunId, lookup) ?? Promise.resolve(0)
+    return (
+      this.service.reconcilePendingWrappers?.(sessionId, planRunId, lookup) ?? Promise.resolve(0)
+    )
   }
 
   recordAuthorizedConstraintChange(
@@ -227,7 +226,11 @@ export class KernelPlanCoordinator implements KernelPlanRuntime {
       if (readPlanRun(sessionId, legacy.id, this.agentDir)) continue
       writePlanRun({ ...structuredClone(legacy), sessionId }, this.agentDir)
       if (!readPlanRunExecutionEvidence(sessionId, legacy.id, this.agentDir)) {
-        const legacyEvidence = readPlanRunExecutionEvidence(sourceSessionId, legacy.id, this.agentDir)
+        const legacyEvidence = readPlanRunExecutionEvidence(
+          sourceSessionId,
+          legacy.id,
+          this.agentDir
+        )
         if (legacyEvidence && legacyEvidence.length > 0) {
           writePlanRunExecutionEvidence(sessionId, legacy.id, legacyEvidence, this.agentDir)
         }
@@ -245,7 +248,12 @@ export class KernelPlanCoordinator implements KernelPlanRuntime {
           this.agentDir
         )
         if (legacyChanges && legacyChanges.length > 0) {
-          writePlanRunAuthorizedConstraintChanges(sessionId, legacy.id, legacyChanges, this.agentDir)
+          writePlanRunAuthorizedConstraintChanges(
+            sessionId,
+            legacy.id,
+            legacyChanges,
+            this.agentDir
+          )
         }
       }
     }

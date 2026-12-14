@@ -55,10 +55,7 @@ export function preInstallDedupeKey(item: PreInstallItem): string {
  * Binds an installation item's approval fingerprint to
  * `{ planRevision, source, packageId, version, targetHost, scope, envLockDigest, dependsOn }` (§3.6).
  */
-export function computePreInstallFingerprint(
-  planRevision: number,
-  item: PreInstallItem
-): string {
+export function computePreInstallFingerprint(planRevision: number, item: PreInstallItem): string {
   const deps = [...new Set(item.dependsOn ?? [])].sort().join(',')
   return stableHash(
     [
@@ -267,7 +264,8 @@ export function verifyPreInstallExecutionBatch(options: {
     const sKey = depScopeKey(pkgId, targetHost, scope)
     const isCompleted = progress?.completedFingerprints.has(fp) === true
     const barePkgFailed = (approvedCountByPkg.get(pkgId) ?? 0) <= 1 && failedSet.has(pkgId)
-    const isFailed = failedSet.has(approvedKey) || (!isCompleted && failedSet.has(pkgId)) || barePkgFailed
+    const isFailed =
+      failedSet.has(approvedKey) || (!isCompleted && failedSet.has(pkgId)) || barePkgFailed
     if (isCompleted && !isFailed) {
       completedApprovedScoped.add(sKey)
     } else {

@@ -136,9 +136,7 @@ function checkRuntimeAuditEscalationOnCompletion(input: {
     const depsSet = new Set(s.dependsOn)
     return nonAuditStepIds.every((id) => depsSet.has(id))
   })
-  const hasDeclaredAuditStep = state.spec.steps.some(
-    (s) => planStepAgent(s) === 'ScientificAudit'
-  )
+  const hasDeclaredAuditStep = state.spec.steps.some((s) => planStepAgent(s) === 'ScientificAudit')
   if (hasApprovedFinalAudit) return undefined
   if (
     hasDeclaredAuditStep ||
@@ -153,7 +151,8 @@ function checkRuntimeAuditEscalationOnCompletion(input: {
     if (s.id === skippingStepId) continue
     const isDone = s.id === completingStepId || state.steps[s.id]?.status === 'done'
     if (!isDone) continue
-    const text = s.id === completingStepId ? completingReport?.text : state.steps[s.id]?.report?.text
+    const text =
+      s.id === completingStepId ? completingReport?.text : state.steps[s.id]?.report?.text
     if (text && detectHighRiskRuntimeClaim(text)) {
       claimTexts.push(text)
     }
@@ -224,9 +223,7 @@ export async function verifySkipStepAllowedByMethodConstraints(input: {
     return st !== 'done' && st !== 'skipped'
   })
   const runIntents =
-    otherIncompleteSteps.length === 0
-      ? collectRunMethodIntents(state).filter(isEnforcedIntent)
-      : []
+    otherIncompleteSteps.length === 0 ? collectRunMethodIntents(state).filter(isEnforcedIntent) : []
   if (runIntents.length > 0) {
     if (!deps.readStepExecutionEvidence) {
       return {

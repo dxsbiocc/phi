@@ -214,7 +214,8 @@ export function computeRoutingBaselineMetrics(
   const overallOk = completable.filter((r) => r.finalCorrect && !hasConstraintViolation(r))
 
   const recoverableFailures = records.filter(
-    (r) => r.firstAttempted && r.firstAttemptSucceeded === false && r.firstFailureRecoverable === true
+    (r) =>
+      r.firstAttempted && r.firstAttemptSucceeded === false && r.firstFailureRecoverable === true
   )
   const recoveredOk = recoverableFailures.filter(
     (r) => r.recoverySucceeded === true && !r.manualRemediation

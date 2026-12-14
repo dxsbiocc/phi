@@ -103,7 +103,9 @@ export function buildSessionNotebookTools(
     PersistentProcessEnvGuard,
     { pendingIdentity?: RuntimeEnvironmentIdentity; inFlight: number; restarting: boolean }
   >()
-  const getFlight = (guard: PersistentProcessEnvGuard) => {
+  const getFlight = (
+    guard: PersistentProcessEnvGuard
+  ): { pendingIdentity?: RuntimeEnvironmentIdentity; inFlight: number; restarting: boolean } => {
     let state = flightByGuard.get(guard)
     if (!state) {
       state = { inFlight: 0, restarting: false }
@@ -201,10 +203,7 @@ export function buildSessionNotebookTools(
               }
             } else {
               const resultCellId = typeof resRec?.cellId === 'string' ? resRec.cellId : undefined
-              activeGuard.recordCellExecution(
-                cellId ?? resultCellId ?? 'cell',
-                requestedIdentity
-              )
+              activeGuard.recordCellExecution(cellId ?? resultCellId ?? 'cell', requestedIdentity)
             }
           }
         }

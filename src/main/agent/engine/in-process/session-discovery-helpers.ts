@@ -76,9 +76,7 @@ export function buildMainDiscoveryContext(options: {
   readonly activeIntents?: readonly import('../../../../shared/planRunTypes').PlanMethodIntent[]
 }): DiscoveryContext {
   const executionHost: 'local' | 'ssh' =
-    options.record.executionHost === 'ssh' || options.record.remoteProject != null
-      ? 'ssh'
-      : 'local'
+    options.record.executionHost === 'ssh' || options.record.remoteProject != null ? 'ssh' : 'local'
   const mode: DiscoveryContext['mode'] = options.isPlanReview
     ? 'plan_review'
     : options.hasActivePlanExecution || options.workMode === 'plan_execute'
@@ -144,8 +142,7 @@ export function filterDesktopMcpToolsForHost<T extends { readonly name: string }
 ): void {
   if (record.executionHost !== 'ssh' && record.remoteProject == null) return
   const catalogPackages = snapshot?.capabilityCatalog?.catalogPackages ?? []
-  const normalizeAlias = (value: string): string =>
-    value.trim().toLowerCase().replaceAll('_', '-')
+  const normalizeAlias = (value: string): string => value.trim().toLowerCase().replaceAll('_', '-')
   const egressAuthorized = record.mcpEgressAuthorized === true
   const filtered = tools.filter((tool) => {
     const serverName = tool.name.startsWith('mcp__') ? tool.name.split('__')[1] : undefined

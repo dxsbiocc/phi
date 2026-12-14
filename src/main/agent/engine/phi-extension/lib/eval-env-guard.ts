@@ -67,8 +67,7 @@ function isExplicitEvalRestart(input: unknown): boolean {
 export interface EvalEnvIdentityResolverSource {
   readonly hostLabel: 'local' | 'ssh'
   readonly getEnvironmentBinding?: () =>
-    | { readonly ref?: string; readonly variables: Readonly<Record<string, string>> }
-    | undefined
+    { readonly ref?: string; readonly variables: Readonly<Record<string, string>> } | undefined
   readonly syncManagedShims?: () => { readonly resolutions: readonly ManagedEcosystemResolution[] }
 }
 
@@ -141,7 +140,14 @@ export function managedResolutionToEnvRef(
 export function deriveManagedEnvExtensionFromBinding(binding: {
   readonly ref?: string
   readonly variables: Readonly<Record<string, string>>
-}): { readonly ecosystem: 'python' | 'r'; readonly envName: string; readonly prefix: string; readonly source: 'managed' } | undefined {
+}):
+  | {
+      readonly ecosystem: 'python' | 'r'
+      readonly envName: string
+      readonly prefix: string
+      readonly source: 'managed'
+    }
+  | undefined {
   if (!binding.ref) return undefined
   const ecosystem = classifyBindingEcosystem(binding.ref, binding.variables)
   const prefix = resolveBindingPrefix(ecosystem, binding.variables)

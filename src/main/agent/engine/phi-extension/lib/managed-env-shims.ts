@@ -285,7 +285,9 @@ export class ManagedEnvShimController {
             res.source === 'session_default' ||
             Boolean(res.conflict))
         ) {
-          parts.push(`prefix:${res.source}:${prefixFingerprint(res.prefix, res.ecosystem, this.platform)}`)
+          parts.push(
+            `prefix:${res.source}:${prefixFingerprint(res.prefix, res.ecosystem, this.platform)}`
+          )
         } else if (res.unavailableExternalBinding) {
           parts.push(
             `ext-unavail:${prefixFingerprint(res.unavailableExternalBinding.prefix, res.ecosystem, this.platform)}`
@@ -295,18 +297,24 @@ export class ManagedEnvShimController {
     }
     for (const [eco, ext] of Object.entries(this.localExtensions)) {
       if (ext?.prefix) {
-        parts.push(`cfg-local:${eco}:${prefixFingerprint(ext.prefix, eco as ManagedEcosystemId, this.platform)}`)
+        parts.push(
+          `cfg-local:${eco}:${prefixFingerprint(ext.prefix, eco as ManagedEcosystemId, this.platform)}`
+        )
       }
     }
     for (const [eco, def] of Object.entries(this.sessionDefaults ?? {})) {
       if (def?.prefix) {
-        parts.push(`cfg-default:${eco}:${prefixFingerprint(def.prefix, eco as ManagedEcosystemId, this.platform)}`)
+        parts.push(
+          `cfg-default:${eco}:${prefixFingerprint(def.prefix, eco as ManagedEcosystemId, this.platform)}`
+        )
       }
     }
     for (const [eco, list] of Object.entries(this.locks ?? {})) {
       for (const lock of list ?? []) {
         if (lock.prefix) {
-          parts.push(`cfg-lock:${eco}:${prefixFingerprint(lock.prefix, eco as ManagedEcosystemId, this.platform)}`)
+          parts.push(
+            `cfg-lock:${eco}:${prefixFingerprint(lock.prefix, eco as ManagedEcosystemId, this.platform)}`
+          )
         }
       }
     }

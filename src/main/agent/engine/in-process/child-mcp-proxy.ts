@@ -47,10 +47,7 @@ export interface ChildMcpProxyPolicy {
 }
 
 export type ChildMcpBlockReason =
-  | 'role_mcp_forbidden'
-  | 'host_incompatible'
-  | 'egress_not_authorized'
-  | 'not_in_allowlist'
+  'role_mcp_forbidden' | 'host_incompatible' | 'egress_not_authorized' | 'not_in_allowlist'
 
 export interface ChildMcpBlockedCandidate {
   readonly name: string
@@ -123,7 +120,9 @@ export function buildControlledChildMcpTools(
   const allowedServerSet =
     policy.allowedServers !== undefined ? new Set(policy.allowedServers) : undefined
   const isEgressAuthorizedNow = (): boolean =>
-    policy.isEgressAuthorized ? policy.isEgressAuthorized() === true : policy.egressAuthorized === true
+    policy.isEgressAuthorized
+      ? policy.isEgressAuthorized() === true
+      : policy.egressAuthorized === true
   const egressAuthorized = isEgressAuthorizedNow()
   const tools: PhiTool[] = []
   const seenNames = new Set<string>()

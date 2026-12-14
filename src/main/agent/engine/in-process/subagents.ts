@@ -1,12 +1,7 @@
 import { cfgBashAutoBackgroundEnabled } from '@oh-my-pi/pi-coding-agent/exec/settings'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
-import {
-  SessionManager,
-  Settings,
-  type CreateAgentSessionResult,
-  type ExtensionFactory
-} from '@oh-my-pi/pi-coding-agent'
+import { SessionManager, Settings, type CreateAgentSessionResult } from '@oh-my-pi/pi-coding-agent'
 import {
   ManagedEnvShimController,
   classifyBindingEcosystem,
@@ -25,7 +20,10 @@ import {
   type PhiExtensionEnvironmentBinding,
   type ToolExecutionReceipt
 } from '../phi-extension'
-import { createPlanStepReceiptExtension } from './plan-step-receipts'
+import {
+  buildSubagentPlanStepReceiptExtension,
+  type SubagentDirectRunContext
+} from './subagent-env-helpers'
 import { applyCustomToolConcurrency, toOmpCustomTool } from '../tool-adapter'
 import { adaptOmpSessionEvents } from '../events'
 import { mainSkillEnablementOptions } from '../main-skill-enablement'
@@ -50,10 +48,7 @@ import {
   type WorkspaceDriftReport
 } from './audit-scratch-guard'
 import { createPlanStepCapabilityGuardExtension } from './plan-step-capability-guard'
-import {
-  buildControlledChildMcpTools,
-  type ChildMcpProxyCandidate
-} from './child-mcp-proxy'
+import { buildControlledChildMcpTools, type ChildMcpProxyCandidate } from './child-mcp-proxy'
 import { PlanHostBlockedError, type PlanCapabilityBlock } from '../../agents/plan-host-block'
 import { installSpecialistToolCallExtensions } from './specialist-tool-call-extensions'
 import { AGENT_REPORT_PROTOCOL } from '../../agents/report'
@@ -190,16 +185,7 @@ export async function createPhiAgentSession(
     planForbiddenIntents?: readonly import('../../../../shared/planRunTypes').PlanMethodIntent[]
     onPlanStepToolReceipt?: (receipt: ToolExecutionReceipt) => void
     /** Optional Direct/Auto parent context for child-run constraint enforcement & receipt forwarding (§3.1/§3.4). */
-    directRunContext?: () =>
-      | {
-          readonly sessionRunId: string
-          readonly intents: readonly import('../../../../shared/planRunTypes').PlanMethodIntent[]
-          readonly onReceipt: (receipt: ToolExecutionReceipt) => void
-          readonly findExecutionByWrapperRunId?: (
-            wrapperRunId: string
-          ) => ExecutionEvidenceRecord | undefined
-        }
-      | undefined
+    directRunContext?: () => SubagentDirectRunContext | undefined
     findExecutionByWrapperRunId?: (
       planRunId: string | undefined,
       wrapperRunId: string
@@ -321,41 +307,7 @@ export async function createPhiAgentSession(
   // applied non-mutatingly at tool execution time via installProcessOwnershipToolWrapper.
   let lastPlanCapabilityBlock: PlanCapabilityBlock | undefined
   let unresolvedLoopBlock: PlanCapabilityBlock | undefined
-  const activeDirectRun = deps.planStep !== true ? deps.directRunContext?.() : undefined
-  const planStepReceiptExtension: ExtensionFactory | undefined =
-    deps.planStep === true && deps.planRunId && deps.stepId && deps.onPlanStepToolReceipt
-      ? createPlanStepReceiptExtension({
-          planRunId: deps.planRunId,
-          stepId: deps.stepId,
-          ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {}),
-          ...(deps.planForbiddenIntents?.length
-            ? { forbiddenIntents: deps.planForbiddenIntents }
-            : {}),
-          onReceipt: deps.onPlanStepToolReceipt,
-          resolveScriptToolSkill: (toolName) =>
-            (deps.getSkillTools?.() ?? deps.skillTools)?.find((tool) => tool.name === toolName)
-              ?.skill,
-          ...(deps.findExecutionByWrapperRunId
-            ? { findExecutionByWrapperRunId: deps.findExecutionByWrapperRunId }
-            : {})
-        })
-      : activeDirectRun
-        ? createPlanStepReceiptExtension({
-            sessionRunId: activeDirectRun.sessionRunId,
-            ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {}),
-            forbiddenIntents: activeDirectRun.intents.filter((i) => i.mode === 'forbidden'),
-            onReceipt: activeDirectRun.onReceipt,
-            resolveScriptToolSkill: (toolName) =>
-              (deps.getSkillTools?.() ?? deps.skillTools)?.find((tool) => tool.name === toolName)
-                ?.skill,
-            ...(activeDirectRun.findExecutionByWrapperRunId
-              ? {
-                  findExecutionByWrapperRunId: (_planRunId, wrapperRunId) =>
-                    activeDirectRun.findExecutionByWrapperRunId?.(wrapperRunId)
-                }
-              : {})
-          })
-        : undefined
+  const planStepReceiptExtension = buildSubagentPlanStepReceiptExtension(deps)
   const toolCallFactories = [
     ...createSpecialistExtensions(extensionConfig, extensionHost, {
       ...(deps.writeLeases ? { writeLeases: deps.writeLeases } : {}),
@@ -382,10 +334,16 @@ export async function createPhiAgentSession(
     runtimeSessionId: sessionId,
     ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {}),
     ...(liveBinding
-      ? { environmentBinding: liveBinding, ...(liveBinding.pluginId ? { pluginId: liveBinding.pluginId } : {}) }
+      ? {
+          environmentBinding: liveBinding,
+          ...(liveBinding.pluginId ? { pluginId: liveBinding.pluginId } : {})
+        }
       : {}),
     resolveEcosystemEnvironment: (eco) =>
-      managedResolutionToEnvRef(subagentShimController?.sync().resolutions.find((r) => r.ecosystem === eco), eco)
+      managedResolutionToEnvRef(
+        subagentShimController?.sync().resolutions.find((r) => r.ecosystem === eco),
+        eco
+      )
   }
   const settings = (await Settings.init({ cwd: sessionCwd, agentDir })).overlay()
   // Keep persistent shell exports; explicit async remains available.
@@ -522,14 +480,25 @@ export async function createPhiAgentSession(
         buildEnvRequestTool(requestHost, {
           runtimeSessionId: sessionId,
           ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {}),
-          ...(liveBinding ? { binding: { ...liveBinding, variables: { ...liveBinding.variables } } } : { requireEnvironment: true }),
+          ...(liveBinding
+            ? { binding: { ...liveBinding, variables: { ...liveBinding.variables } } }
+            : { requireEnvironment: true }),
           agent: runtimeDefinition.name,
           onEnvironmentReady: (next) => applySubagentEnvReady(next)
         })
       ]
     : undefined
   const availableTools = phiToolFunctions(sessionId, agentDir, sessionCwd, runtimeDefinition.name, {
-    ...(canExecuteArbitraryTools && currentSkillTools ? { skillRun: buildSkillRunTool(requestHost, Object.create(skillHost, { allowedSkills: { value: allowedSkillNames, enumerable: true } })) } : {}),
+    ...(canExecuteArbitraryTools && currentSkillTools
+      ? {
+          skillRun: buildSkillRunTool(
+            requestHost,
+            Object.create(skillHost, {
+              allowedSkills: { value: allowedSkillNames, enumerable: true }
+            })
+          )
+        }
+      : {}),
     ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {}),
     ...(capabilityTools ? { capability: capabilityTools } : {}),
     ...(environmentTools ? { environment: environmentTools } : {})
@@ -557,7 +526,9 @@ export async function createPhiAgentSession(
     const envRequest = buildEnvRequestTool(requestHost, {
       runtimeSessionId: sessionId,
       ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {}),
-      ...(liveBinding ? { binding: { ...liveBinding, variables: { ...liveBinding.variables } } } : { requireEnvironment: true }),
+      ...(liveBinding
+        ? { binding: { ...liveBinding, variables: { ...liveBinding.variables } } }
+        : { requireEnvironment: true }),
       agent: runtimeDefinition.name,
       onEnvironmentReady: (next) => applySubagentEnvReady(next)
     })
@@ -576,159 +547,183 @@ export async function createPhiAgentSession(
       : undefined
   if (subagentShimController && liveBinding) {
     const initExt = deriveManagedEnvExtensionFromBinding(liveBinding)
-    if (initExt) subagentShimController.setLocalExtension(initExt.ecosystem, { envName: initExt.envName, prefix: initExt.prefix, source: initExt.source })
+    if (initExt)
+      subagentShimController.setLocalExtension(initExt.ecosystem, {
+        envName: initExt.envName,
+        prefix: initExt.prefix,
+        source: initExt.source
+      })
   }
   let subagentShimLease: ReturnType<ManagedEnvShimController['acquireLease']> | undefined =
     subagentShimController?.acquireLease()
-  const syncPy = (b?: PhiExtensionEnvironmentBinding): void => { applyEvalPythonInterpreterOverride(settings, b ?? extensionHost.environmentBinding(), () => subagentShimController?.sync() ?? { resolutions: [] }) }
+  const syncPy = (b?: PhiExtensionEnvironmentBinding): void => {
+    applyEvalPythonInterpreterOverride(
+      settings,
+      b ?? extensionHost.environmentBinding(),
+      () => subagentShimController?.sync() ?? { resolutions: [] }
+    )
+  }
   const applySubagentEnvReady = (next: PhiExtensionEnvironmentBinding): void => {
-    if (!liveBinding || classifyBindingEcosystem(liveBinding.ref, liveBinding.variables) === classifyBindingEcosystem(next.ref, next.variables)) {
-      liveBinding = next; skillHost.environmentBinding = next
-      if (next.pluginId) skillHost.pluginId = next.pluginId; else delete skillHost.pluginId
+    if (
+      !liveBinding ||
+      classifyBindingEcosystem(liveBinding.ref, liveBinding.variables) ===
+        classifyBindingEcosystem(next.ref, next.variables)
+    ) {
+      liveBinding = next
+      skillHost.environmentBinding = next
+      if (next.pluginId) skillHost.pluginId = next.pluginId
+      else delete skillHost.pluginId
     }
     const ext = subagentShimController ? deriveManagedEnvExtensionFromBinding(next) : undefined
     if (ext && subagentShimController) {
-      subagentShimController.setLocalExtension(ext.ecosystem, { envName: ext.envName, prefix: ext.prefix, source: ext.source })
+      subagentShimController.setLocalExtension(ext.ecosystem, {
+        envName: ext.envName,
+        prefix: ext.prefix,
+        source: ext.source
+      })
       const nextLease = subagentShimController.acquireLease()
-      subagentShimLease?.release(); subagentShimLease = nextLease
+      subagentShimLease?.release()
+      subagentShimLease = nextLease
     }
     syncPy(next)
   }
   let createdSession: CreateAgentSessionResult['session'] | undefined
   let unbindSubagentModelAccess: (() => void) | undefined
   try {
-  const getSubagentEvalEnvGuard = createEvalEnvGuardPool()
-  syncPy(liveBinding)
-  const resolveSubagentEvalIdentity = createEvalEnvIdentityResolver({
-    hostLabel: deps.executionHost === 'ssh' ? 'ssh' : 'local',
-    getEnvironmentBinding: () => extensionHost.environmentBinding(),
-    syncManagedShims: () => subagentShimController?.sync() ?? { resolutions: [] }
-  })
-  const attachResourceSearch = runtimeDefinition.name === 'Wrapper' || isPlanStep
-  if (attachResourceSearch) {
-    const resourceSearch = buildResourceSearchTool(requestHost, {
-      runtimeSessionId: sessionId,
-      ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {})
+    const getSubagentEvalEnvGuard = createEvalEnvGuardPool()
+    syncPy(liveBinding)
+    const resolveSubagentEvalIdentity = createEvalEnvIdentityResolver({
+      hostLabel: deps.executionHost === 'ssh' ? 'ssh' : 'local',
+      getEnvironmentBinding: () => extensionHost.environmentBinding(),
+      syncManagedShims: () => subagentShimController?.sync() ?? { resolutions: [] }
     })
-    availableTools.set(resourceSearch.name, resourceSearch)
-  }
-  const proxiedMcpTools =
-    canExecuteArbitraryTools && deps.childMcpProxyCandidates
-      ? buildControlledChildMcpTools(deps.childMcpProxyCandidates(), {
-          roleName: runtimeDefinition.name,
-          executionHost: deps.executionHost ?? 'local',
-          egressAuthorized: deps.mcpEgressAuthorized === true,
-          ...(deps.isMcpEgressAuthorized ? { isEgressAuthorized: deps.isMcpEgressAuthorized } : {}),
-          ...(deps.isMcpToolActive ? { isToolActive: deps.isMcpToolActive } : {})
-        }).tools
-      : []
-  const attachedProxiedMcpTools: typeof proxiedMcpTools = []
-  for (const mcpTool of proxiedMcpTools) {
-    if (!availableTools.has(mcpTool.name)) {
-      availableTools.set(mcpTool.name, mcpTool)
-      attachedProxiedMcpTools.push(mcpTool)
+    const attachResourceSearch = runtimeDefinition.name === 'Wrapper' || isPlanStep
+    if (attachResourceSearch) {
+      const resourceSearch = buildResourceSearchTool(requestHost, {
+        runtimeSessionId: sessionId,
+        ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {})
+      })
+      availableTools.set(resourceSearch.name, resourceSearch)
     }
-  }
-  const rawDeclaredTools = [...runtimeDefinition.tools]
-  for (const tool of attachedScriptTools) {
-    if (!rawDeclaredTools.includes(tool.name)) rawDeclaredTools.push(tool.name)
-  }
-  for (const mcpTool of attachedProxiedMcpTools) {
-    if (!rawDeclaredTools.includes(mcpTool.name)) rawDeclaredTools.push(mcpTool.name)
-  }
-  if (canExecuteArbitraryTools && !rawDeclaredTools.includes('env_diagnose')) {
-    rawDeclaredTools.push('env_diagnose')
-  }
-  if (canExecuteArbitraryTools && !rawDeclaredTools.includes('env_request')) {
-    rawDeclaredTools.push('env_request')
-  }
-  if (attachResourceSearch && !rawDeclaredTools.includes(RESOURCE_SEARCH_TOOL_NAME)) {
-    rawDeclaredTools.push(RESOURCE_SEARCH_TOOL_NAME)
-  }
-  const declaredTools = filterAgentDeclaredToolsForRole(runtimeDefinition.name, rawDeclaredTools)
-  const { toolNames, customTools: phiCustomTools } = resolveAgentTools(
-    declaredTools,
-    availableTools
-  )
-  recordSessionDeclaredToolClassifications(sessionId, phiCustomTools)
-  const customTools = phiCustomTools.map(toOmpCustomTool)
-  const parentSession = deps.parent()?.session
-  const modelPolicy = createSessionModelAvailability(ctx.modelRegistry, agentDir)
-  const modelContext = { ...ctx, modelRegistry: modelPolicy.registry }
-  const liveParentModel = parentSession?.model
-    ? ((await modelBySelector(modelContext, {
-        provider: parentSession.model.provider,
-        id: parentSession.model.id
-      }).catch(() => undefined)) ?? parentSession.model)
-    : undefined
-  const parentModel =
-    liveParentModel && modelPolicy.enabled(liveParentModel) ? liveParentModel : undefined
-  let model = parentModel
-  if (runtimeDefinition.model && runtimeDefinition.model.length > 0) {
-    const selection = await selectAgentModel(
-      runtimeDefinition.name,
-      runtimeDefinition.model,
-      async (selector) => {
-        const slash = selector.indexOf('/')
-        if (slash <= 0 || slash >= selector.length - 1) return undefined
-        try {
-          return await modelBySelector(modelContext, {
-            provider: selector.slice(0, slash),
-            id: selector.slice(slash + 1)
-          })
-        } catch {
-          // An unusable selector (for example an unavailable Cursor bridge) falls
-          // through to the next one, then to the conversation's model.
-          return undefined
-        }
-      },
-      parentModel
+    const proxiedMcpTools =
+      canExecuteArbitraryTools && deps.childMcpProxyCandidates
+        ? buildControlledChildMcpTools(deps.childMcpProxyCandidates(), {
+            roleName: runtimeDefinition.name,
+            executionHost: deps.executionHost ?? 'local',
+            egressAuthorized: deps.mcpEgressAuthorized === true,
+            ...(deps.isMcpEgressAuthorized
+              ? { isEgressAuthorized: deps.isMcpEgressAuthorized }
+              : {}),
+            ...(deps.isMcpToolActive ? { isToolActive: deps.isMcpToolActive } : {})
+          }).tools
+        : []
+    const attachedProxiedMcpTools: typeof proxiedMcpTools = []
+    for (const mcpTool of proxiedMcpTools) {
+      if (!availableTools.has(mcpTool.name)) {
+        availableTools.set(mcpTool.name, mcpTool)
+        attachedProxiedMcpTools.push(mcpTool)
+      }
+    }
+    const rawDeclaredTools = [...runtimeDefinition.tools]
+    for (const tool of attachedScriptTools) {
+      if (!rawDeclaredTools.includes(tool.name)) rawDeclaredTools.push(tool.name)
+    }
+    for (const mcpTool of attachedProxiedMcpTools) {
+      if (!rawDeclaredTools.includes(mcpTool.name)) rawDeclaredTools.push(mcpTool.name)
+    }
+    if (canExecuteArbitraryTools && !rawDeclaredTools.includes('env_diagnose')) {
+      rawDeclaredTools.push('env_diagnose')
+    }
+    if (canExecuteArbitraryTools && !rawDeclaredTools.includes('env_request')) {
+      rawDeclaredTools.push('env_request')
+    }
+    if (attachResourceSearch && !rawDeclaredTools.includes(RESOURCE_SEARCH_TOOL_NAME)) {
+      rawDeclaredTools.push(RESOURCE_SEARCH_TOOL_NAME)
+    }
+    const declaredTools = filterAgentDeclaredToolsForRole(runtimeDefinition.name, rawDeclaredTools)
+    const { toolNames, customTools: phiCustomTools } = resolveAgentTools(
+      declaredTools,
+      availableTools
     )
-    if (selection.warning) process.stderr.write(`${selection.warning}\n`)
-    model = selection.model
-  }
-  if (!model) {
-    if (deps.planStep === true) throw new PlanHostBlockedError('model_unavailable')
-    throw new Error('No enabled model available for this specialist')
-  }
-  const thinkingLevel = specialistThinkingLevel(runtimeDefinition, parentSession?.thinkingLevel)
-  const result = await createAgentSession({
-    agentId: `phi-agent-${sessionId}-${randomUUID()}`,
-    agentDisplayName: runtimeDefinition.name,
-    cwd: sessionCwd,
-    agentDir,
-    settings,
-    authStorage: ctx.authStorage,
-    modelRegistry: ctx.modelRegistry,
-    sessionManager: SessionManager.inMemory(sessionCwd),
-    ...(model ? { model } : {}),
-    ...(thinkingLevel ? { thinkingLevel } : {}),
-    ...(loader ? { resourceLoader: loader } : { contextFiles: [] }),
-    ...(skills ? { skills } : {}),
-    systemPrompt: (defaultPrompt) =>
-      buildPhiSpecialistSystemPrompt(
-        defaultPrompt,
-        auditScratchDir
-          ? `${runtimeDefinition.systemPrompt}\n\n# Isolated Audit Scratch Directory\nYour isolated writable scratch directory for verification scripts and recomputed outputs is \`${auditScratchDir}\` (\`$PHI_AUDIT_SCRATCH_DIR\`). You may write and execute Python/R/shell verification scripts there to empirically verify numbers, statistics, and binary files (.h5ad, .rds, .bam, .parquet). Never modify, overwrite, or delete any file in the project workspace (\`${sessionCwd}\`).`
-          : runtimeDefinition.systemPrompt,
-        {
-          ...(runtimeDefinition.invocation === 'host'
-            ? {}
-            : { reportProtocol: AGENT_REPORT_PROTOCOL })
-        }
-      ),
-    ...(customTools.length > 0 ? { customTools } : {}),
-    toolNames,
-    restrictToolNames: true,
-    // Without this the restriction also drops our Phi tool functions.
-    allowRestrictedCustomTools: true,
-    enableMCP: false,
-    enableLsp: false
-  })
-  createdSession = result.session
-  childSessionRef.current = result.session
-  syncAutoCompactionPolicyForModel(result.session.settings, result.session.model?.api)
-  applyCustomToolConcurrency(result.session, phiCustomTools)
+    recordSessionDeclaredToolClassifications(sessionId, phiCustomTools)
+    const customTools = phiCustomTools.map(toOmpCustomTool)
+    const parentSession = deps.parent()?.session
+    const modelPolicy = createSessionModelAvailability(ctx.modelRegistry, agentDir)
+    const modelContext = { ...ctx, modelRegistry: modelPolicy.registry }
+    const liveParentModel = parentSession?.model
+      ? ((await modelBySelector(modelContext, {
+          provider: parentSession.model.provider,
+          id: parentSession.model.id
+        }).catch(() => undefined)) ?? parentSession.model)
+      : undefined
+    const parentModel =
+      liveParentModel && modelPolicy.enabled(liveParentModel) ? liveParentModel : undefined
+    let model = parentModel
+    if (runtimeDefinition.model && runtimeDefinition.model.length > 0) {
+      const selection = await selectAgentModel(
+        runtimeDefinition.name,
+        runtimeDefinition.model,
+        async (selector) => {
+          const slash = selector.indexOf('/')
+          if (slash <= 0 || slash >= selector.length - 1) return undefined
+          try {
+            return await modelBySelector(modelContext, {
+              provider: selector.slice(0, slash),
+              id: selector.slice(slash + 1)
+            })
+          } catch {
+            // An unusable selector (for example an unavailable Cursor bridge) falls
+            // through to the next one, then to the conversation's model.
+            return undefined
+          }
+        },
+        parentModel
+      )
+      if (selection.warning) process.stderr.write(`${selection.warning}\n`)
+      model = selection.model
+    }
+    if (!model) {
+      if (deps.planStep === true) throw new PlanHostBlockedError('model_unavailable')
+      throw new Error('No enabled model available for this specialist')
+    }
+    const thinkingLevel = specialistThinkingLevel(runtimeDefinition, parentSession?.thinkingLevel)
+    const result = await createAgentSession({
+      agentId: `phi-agent-${sessionId}-${randomUUID()}`,
+      agentDisplayName: runtimeDefinition.name,
+      cwd: sessionCwd,
+      agentDir,
+      settings,
+      authStorage: ctx.authStorage,
+      modelRegistry: ctx.modelRegistry,
+      sessionManager: SessionManager.inMemory(sessionCwd),
+      ...(model ? { model } : {}),
+      ...(thinkingLevel ? { thinkingLevel } : {}),
+      ...(loader ? { resourceLoader: loader } : { contextFiles: [] }),
+      ...(skills ? { skills } : {}),
+      systemPrompt: (defaultPrompt) =>
+        buildPhiSpecialistSystemPrompt(
+          defaultPrompt,
+          auditScratchDir
+            ? `${runtimeDefinition.systemPrompt}\n\n# Isolated Audit Scratch Directory\nYour isolated writable scratch directory for verification scripts and recomputed outputs is \`${auditScratchDir}\` (\`$PHI_AUDIT_SCRATCH_DIR\`). You may write and execute Python/R/shell verification scripts there to empirically verify numbers, statistics, and binary files (.h5ad, .rds, .bam, .parquet). Never modify, overwrite, or delete any file in the project workspace (\`${sessionCwd}\`).`
+            : runtimeDefinition.systemPrompt,
+          {
+            ...(runtimeDefinition.invocation === 'host'
+              ? {}
+              : { reportProtocol: AGENT_REPORT_PROTOCOL })
+          }
+        ),
+      ...(customTools.length > 0 ? { customTools } : {}),
+      toolNames,
+      restrictToolNames: true,
+      // Without this the restriction also drops our Phi tool functions.
+      allowRestrictedCustomTools: true,
+      enableMCP: false,
+      enableLsp: false
+    })
+    createdSession = result.session
+    childSessionRef.current = result.session
+    syncAutoCompactionPolicyForModel(result.session.settings, result.session.model?.api)
+    applyCustomToolConcurrency(result.session, phiCustomTools)
     installProcessOwnershipToolWrapper(
       result.session,
       { sessionId, ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {}) },
@@ -736,7 +731,8 @@ export async function createPhiAgentSession(
         environmentBinding: extensionHost,
         ...(subagentShimController
           ? {
-              managedShimDir: () => subagentShimLease?.shimDir ?? subagentShimController?.sync().shimDir,
+              managedShimDir: () =>
+                subagentShimLease?.shimDir ?? subagentShimController?.sync().shimDir,
               allowHostBypass: false
             }
           : {}),

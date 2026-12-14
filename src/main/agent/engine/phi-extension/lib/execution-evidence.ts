@@ -10,12 +10,7 @@
 import type { CanonicalCapabilityRef } from './capability-discovery'
 
 export type ExecutionStatus =
-  | 'submitted_only'
-  | 'running'
-  | 'succeeded'
-  | 'failed'
-  | 'cancelled'
-  | 'unknown'
+  'submitted_only' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'unknown'
 
 export type EvidenceLevel = 'L0' | 'L1' | 'L2' | 'L3' | 'L4'
 
@@ -119,7 +114,10 @@ export class ExecutionEvidenceStore {
   private readonly seenEvents = new Set<string>()
   private readonly artifactsById = new Map<string, ArtifactEvidenceRecord>()
 
-  ingestReceipt(receipt: ToolExecutionReceipt): { applied: boolean; record: ExecutionEvidenceRecord } {
+  ingestReceipt(receipt: ToolExecutionReceipt): {
+    applied: boolean
+    record: ExecutionEvidenceRecord
+  } {
     const dedupeKey = `${receipt.executionId}\0${receipt.eventId}`
     const existing = this.records.get(receipt.executionId)
     if (this.seenEvents.has(dedupeKey) && existing) {
@@ -152,9 +150,7 @@ export class ExecutionEvidenceStore {
     // the FIRST terminal receipt arrives, it is authoritative over prior non-terminal
     // receipts even if an out-of-order status/artifact_register had a higher seq.
     const isFirstTerminal = !existing?.terminalReceived && receipt.kind === 'terminal'
-    const preferExisting = Boolean(
-      existing?.terminalReceived || (!isFirstTerminal && isStaleSeq)
-    )
+    const preferExisting = Boolean(existing?.terminalReceived || (!isFirstTerminal && isStaleSeq))
 
     // Only terminal / artifact_register receipts may register artifact ownership;
     // status and wait polls NEVER acquire artifact ownership (§3.2).
@@ -234,8 +230,9 @@ export class ExecutionEvidenceStore {
       schemaValid: pick(receipt.schemaValid, existing?.schemaValid),
       failureCategory: pick(receipt.failureCategory, existing?.failureCategory),
       actualInputs:
-        (preferExisting ? (existingInputs ?? incomingInputs) : (incomingInputs ?? existingInputs)) ??
-        [],
+        (preferExisting
+          ? (existingInputs ?? incomingInputs)
+          : (incomingInputs ?? existingInputs)) ?? [],
       effectiveParamsDigest: pick(receipt.effectiveParamsDigest, existing?.effectiveParamsDigest),
       controlHost: pick(receipt.controlHost, existing?.controlHost),
       computeHost: pick(receipt.computeHost, existing?.computeHost),
@@ -294,7 +291,8 @@ export class ExecutionEvidenceStore {
       const existing = this.records.get(record.executionId)
       if (
         existing &&
-        (existing.terminalReceived || (!record.terminalReceived && existing.lastSeq >= record.lastSeq))
+        (existing.terminalReceived ||
+          (!record.terminalReceived && existing.lastSeq >= record.lastSeq))
       ) {
         continue
       }
@@ -361,11 +359,17 @@ export function verifyExecutionEvidence(
     }
   }
 
-  if (!record.terminalReceived || record.status === 'submitted_only' || record.status === 'running') {
+  if (
+    !record.terminalReceived ||
+    record.status === 'submitted_only' ||
+    record.status === 'running'
+  ) {
     return {
       level: 'L1',
       ok: false,
-      gaps: [`Execution ${record.executionId} has not reached a confirmed terminal state (${record.status}).`],
+      gaps: [
+        `Execution ${record.executionId} has not reached a confirmed terminal state (${record.status}).`
+      ],
       productFailed: false,
       methodFailed: true
     }
@@ -414,10 +418,7 @@ export function verifyExecutionEvidence(
   }
 
   // Check effective parameters digest
-  if (
-    input.expectedParamsDigest &&
-    record.effectiveParamsDigest !== input.expectedParamsDigest
-  ) {
+  if (input.expectedParamsDigest && record.effectiveParamsDigest !== input.expectedParamsDigest) {
     methodFailed = true
     gaps.push(
       `Effective parameters digest mismatch (expected ${input.expectedParamsDigest.slice(0, 12)}, got ${record.effectiveParamsDigest?.slice(0, 12) ?? 'missing'}).`
@@ -467,11 +468,7 @@ export function verifyExecutionEvidence(
       productFailed = true
       gaps.push(`Artifact "${art.path}" has unattributed or concurrent overwrite.`)
     }
-    if (
-      art.verified === false ||
-      !art.contentDigest ||
-      art.contentDigest === 'unverified'
-    ) {
+    if (art.verified === false || !art.contentDigest || art.contentDigest === 'unverified') {
       productFailed = true
       gaps.push(`Artifact "${art.path}" failed content/schema verification.`)
     }
@@ -483,7 +480,9 @@ export function verifyExecutionEvidence(
         const liveDigest = input.currentArtifactDigests[art.artifactId]
         if (!liveDigest || liveDigest !== art.contentDigest) {
           productFailed = true
-          gaps.push(`Artifact "${art.path}" digest changed after registration (possible overwrite).`)
+          gaps.push(
+            `Artifact "${art.path}" digest changed after registration (possible overwrite).`
+          )
         }
       }
     }
@@ -502,13 +501,17 @@ export function verifyExecutionEvidence(
       for (const upId of current.upstreamArtifactIds) {
         if (visiting.has(upId)) {
           productFailed = true
-          gaps.push(`Derived artifact "${current.path}" has a cyclic upstream reference to "${upId}".`)
+          gaps.push(
+            `Derived artifact "${current.path}" has a cyclic upstream reference to "${upId}".`
+          )
           continue
         }
         const recordedUpDigest = current.upstreamDigests?.[upId]
         if (!recordedUpDigest) {
           productFailed = true
-          gaps.push(`Derived artifact "${current.path}" is missing recorded digest for upstream "${upId}".`)
+          gaps.push(
+            `Derived artifact "${current.path}" is missing recorded digest for upstream "${upId}".`
+          )
         }
         if (
           recordedUpDigest &&
@@ -559,7 +562,9 @@ export function verifyExecutionEvidence(
               input.currentArtifactDigests[upId] !== upstream.contentDigest
             ) {
               productFailed = true
-              gaps.push(`Original upstream artifact "${upstream.path}" was modified or overwritten.`)
+              gaps.push(
+                `Original upstream artifact "${upstream.path}" was modified or overwritten.`
+              )
             }
             if (upstream.role === 'derived') {
               verifyDerivedAncestry(upstream, visiting, visited)
@@ -585,7 +590,12 @@ export function verifyExecutionEvidence(
 }
 
 export interface ReconcileAction {
-  readonly action: 'verify_from_persisted' | 'reconcile_by_wrapper_run' | 'reconcile_by_agent_run' | 'reconcile_by_request_log' | 'mark_unknown_and_pause'
+  readonly action:
+    | 'verify_from_persisted'
+    | 'reconcile_by_wrapper_run'
+    | 'reconcile_by_agent_run'
+    | 'reconcile_by_request_log'
+    | 'mark_unknown_and_pause'
   readonly targetId?: string
   readonly allowResubmit: false
 }
@@ -599,7 +609,11 @@ export function planExecutionReconciliation(record: ExecutionEvidenceRecord): Re
     return { action: 'verify_from_persisted', targetId: record.executionId, allowResubmit: false }
   }
   if (record.wrapperRunId) {
-    return { action: 'reconcile_by_wrapper_run', targetId: record.wrapperRunId, allowResubmit: false }
+    return {
+      action: 'reconcile_by_wrapper_run',
+      targetId: record.wrapperRunId,
+      allowResubmit: false
+    }
   }
   if (record.agentRunId) {
     return { action: 'reconcile_by_agent_run', targetId: record.agentRunId, allowResubmit: false }
@@ -696,7 +710,8 @@ export class SubtaskRecoveryBudget {
     const isReplayableTransient =
       req.failureCategory === 'transient_service' && req.confirmedReplayable === true
     if (
-      (!req.conditionChangedSinceLastAttempt || state.seenFingerprints.has(req.conditionFingerprint)) &&
+      (!req.conditionChangedSinceLastAttempt ||
+        state.seenFingerprints.has(req.conditionFingerprint)) &&
       !isReplayableTransient
     ) {
       return {

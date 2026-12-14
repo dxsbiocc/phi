@@ -172,11 +172,7 @@ function validSnapshotLocality(value: unknown): string | undefined {
   return typeof value === 'string' && VALID_SNAPSHOT_LOCALITIES.has(value) ? value : undefined
 }
 
-function clampStringList(
-  value: unknown,
-  maxItems: number,
-  maxChars: number
-): string[] | undefined {
+function clampStringList(value: unknown, maxItems: number, maxChars: number): string[] | undefined {
   if (!Array.isArray(value)) return undefined
   const out: string[] = []
   for (const item of value) {
@@ -310,7 +306,9 @@ function collectInstalledWrappersFromDisk(
       const inputs = clampStringList(rawManifest.inputs, 64, 256)
       const outputs = clampStringList(rawManifest.outputs, 64, 256)
       const version =
-        typeof rawManifest.version === 'string' ? clampText(rawManifest.version, 64) || undefined : undefined
+        typeof rawManifest.version === 'string'
+          ? clampText(rawManifest.version, 64) || undefined
+          : undefined
       const executionLocality = validSnapshotLocality(rawManifest.executionLocality)
       wrappers.set(id, {
         id,
@@ -345,7 +343,9 @@ function collectInstalledWrappersFromDisk(
       const inputs = clampStringList(rawManifest.inputs, 64, 256)
       const outputs = clampStringList(rawManifest.outputs, 64, 256)
       const version =
-        typeof rawManifest.version === 'string' ? clampText(rawManifest.version, 64) || undefined : undefined
+        typeof rawManifest.version === 'string'
+          ? clampText(rawManifest.version, 64) || undefined
+          : undefined
       const executionLocality = validSnapshotLocality(rawManifest.executionLocality)
       wrappers.set(id, {
         id,

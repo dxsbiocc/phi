@@ -358,8 +358,7 @@ export async function createSessionToolRegistry(deps: {
                   const summaryByName = new Map(
                     capabilityController.listMcpSummaries().map((item) => [item.name, item])
                   )
-                  const catalogPackages =
-                    resourceSnapshot.capabilityCatalog?.catalogPackages ?? []
+                  const catalogPackages = resourceSnapshot.capabilityCatalog?.catalogPackages ?? []
                   const normalizeAlias = (value: string): string =>
                     value.trim().toLowerCase().replaceAll('_', '-')
                   return capabilityController.listActiveDesktopToolsForProxy().map((tool) => {
@@ -371,15 +370,17 @@ export async function createSessionToolRegistry(deps: {
                       if (pkg.type !== 'mcp') return false
                       const pkgNorm = normalizeAlias(pkg.id)
                       return (
-                        (serverNorm !== undefined && pkgNorm === serverNorm) ||
-                        pkgNorm === toolNorm
+                        (serverNorm !== undefined && pkgNorm === serverNorm) || pkgNorm === toolNorm
                       )
                     })
                     return {
                       name: tool.name,
                       ...(server ? { server } : {}),
                       ...(catalogPkg?.executionLocality
-                        ? { locality: catalogPkg.executionLocality as ChildMcpProxyCandidate['locality'] }
+                        ? {
+                            locality:
+                              catalogPkg.executionLocality as ChildMcpProxyCandidate['locality']
+                          }
                         : {}),
                       tool
                     }

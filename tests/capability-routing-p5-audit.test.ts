@@ -83,7 +83,9 @@ test('P5 §4.5 & §5.1: auditDecision.skip cannot override high-risk plans and r
   const escalated = assessRuntimeAuditEscalation({
     initialRisk: initialSkip,
     hasApprovedFinalAudit: false,
-    runtimeClaimsText: ['Group A shows statistically significant differential upregulation (p < 0.01)']
+    runtimeClaimsText: [
+      'Group A shows statistically significant differential upregulation (p < 0.01)'
+    ]
   })
   assert.equal(escalated.requiresAudit, true)
   assert.equal(escalated.escalated, true)

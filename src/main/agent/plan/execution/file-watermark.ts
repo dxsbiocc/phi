@@ -60,10 +60,7 @@ export function sampleFileWatermark(filePath: string): FileWatermarkSample {
   }
 }
 
-export function watermarkChanged(
-  before: FileWatermarkSample,
-  after: FileWatermarkSample
-): boolean {
+export function watermarkChanged(before: FileWatermarkSample, after: FileWatermarkSample): boolean {
   if (resolve(before.path) !== resolve(after.path)) return true
   if (before.exists !== after.exists) return true
   if (!before.exists) return false

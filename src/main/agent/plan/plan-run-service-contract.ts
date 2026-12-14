@@ -44,19 +44,13 @@ export interface PlanRunServiceStore {
     runId: string,
     records: readonly ExecutionEvidenceRecord[]
   ): Awaitable<void>
-  readExecutionEvidence?(
-    sessionId: string,
-    runId: string
-  ): ExecutionEvidenceRecord[] | null
+  readExecutionEvidence?(sessionId: string, runId: string): ExecutionEvidenceRecord[] | null
   writeRecoveryBudgets?(
     sessionId: string,
     runId: string,
     snapshot: SubtaskRecoveryBudgetSnapshot
   ): Awaitable<void>
-  readRecoveryBudgets?(
-    sessionId: string,
-    runId: string
-  ): SubtaskRecoveryBudgetSnapshot | null
+  readRecoveryBudgets?(sessionId: string, runId: string): SubtaskRecoveryBudgetSnapshot | null
   writeAuthorizedConstraintChanges?(
     sessionId: string,
     runId: string,
