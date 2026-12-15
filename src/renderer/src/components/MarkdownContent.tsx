@@ -784,6 +784,7 @@ function MarkdownContentImpl({
           return <>{renderInline(children)}</>
         }
         if (isLocalPathHref(href)) return <>{renderInline(children)}</>
+        if (!href) return <>{renderInline(children)}</>
 
         return (
           <MarkdownWebLink href={href} onOpenWebUrl={webLinkOpener}>

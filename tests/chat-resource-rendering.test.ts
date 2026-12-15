@@ -63,15 +63,43 @@ test('a sent same-name skill from multiple sources renders one clickable icon co
   assert.doesNotMatch(markup, />\$grill-me/)
 })
 
-test('assistant prose, emphasis, inline names and resource links use the same resource components', () => {
+test('assistant explicit prefixes and resource links use the same resource components', () => {
   const markup = render(
-    '已接入 grill-me 和 **grilling**，使用 `salmon`、Office 和 [Serena](connector://serena)。'
+    '已接入 $grill-me 和 **skill:grilling**，使用 wrapper:salmon、[Office](plugin://office) 和 [Serena](connector://serena)。'
   )
   assert.equal((markup.match(/data-phi-resource-mention="skill"/g) ?? []).length, 2)
   for (const kind of ['wrapper', 'plugin', 'mcp']) {
     assert.match(markup, new RegExp(`data-phi-resource-mention="${kind}"`))
     assert.match(markup, new RegExp(`data-phi-resource-icon="${kind}"`))
   }
+})
+
+test('bare prose names and inline code stay plain text in assistant messages', () => {
+  const markup = render(
+    '已接入 grill-me 和 **grilling**，使用 `salmon`、`wrapper:salmon`、Office 和 Serena。'
+  )
+  assert.doesNotMatch(markup, /data-phi-resource-mention=/)
+  assert.match(markup, /<code[^>]*>salmon<\/code>/)
+  assert.match(markup, /<code[^>]*>wrapper:salmon<\/code>/)
+})
+
+test('unknown resource links degrade to plain text without rendering broken anchor tags', () => {
+  const markup = render('可使用 [FastQC](wrapper://missing-fastqc) 进行质控。')
+  assert.doesNotMatch(markup, /data-phi-resource-mention=/)
+  assert.doesNotMatch(markup, /<a\b/)
+  assert.match(markup, /FastQC/)
+})
+
+test('namespaced wrapper links render interactively with both raw and encoded slashes', () => {
+  const namespaced: ChatResourceMention[] = [
+    { kind: 'wrapper', id: 'nf-core/fastqc', name: 'FastQC', onOpen: () => undefined }
+  ]
+  const markup = render(
+    '使用 [FastQC](wrapper://nf-core/fastqc) 或 [FastQC](wrapper://nf-core%2Ffastqc)，但 FastQC 本身不误标。',
+    false,
+    namespaced
+  )
+  assert.equal((markup.match(/data-phi-resource-mention="wrapper"/g) ?? []).length, 2)
 })
 
 test('code samples, unknown names and external links retain their original meaning', () => {

@@ -27,7 +27,8 @@ const REFERENCE_KINDS: Record<string, ChatResourceKind> = {
 }
 
 // Consume URLs as a whole so their path, query and host cannot produce mentions.
-const URL_PATTERN = '(?:[a-z][a-z\\d+.-]*://|www\\.)[^\\s<>"\'`()\\[\\]{},;，。！？、：；]+'
+const URL_PATTERN =
+  '(?:[a-z][a-z\\d+.-]*://|www\\.)[^\\s<>"\'`()\\[\\]{},;，。！？、：；（）【】《》「」『』“”‘’]+'
 const WORD_CHARACTER = /[\p{L}\p{N}\p{M}_-]/u
 const HAN_CHARACTER = /\p{Script=Han}/u
 
@@ -87,7 +88,6 @@ export function createChatResourceMatcher(resources: readonly ChatResourceMentio
   resolveExact: (text: string) => ChatResourceMention | undefined
   resolveHref: (href: string | undefined) => ChatResourceMention | undefined
 } {
-  const bare: ResourceIndex = new Map()
   const byKind: Record<ChatResourceKind, ResourceIndex> = {
     agent: new Map(),
     skill: new Map(),
@@ -100,9 +100,7 @@ export function createChatResourceMatcher(resources: readonly ChatResourceMentio
     for (const value of [resource.name, resource.id, ...(resource.aliases ?? [])]) {
       const alias = value.trim().toLowerCase()
       if (!alias || /[\r\n]/u.test(alias)) continue
-      addAlias(bare, alias, resource)
       addAlias(byKind[resource.kind], alias, resource)
-      if (canMentionBare(alias)) references.add(alias)
       for (const [prefix, kind] of Object.entries(REFERENCE_KINDS)) {
         if (kind === resource.kind) references.add(`${prefix}:${alias}`)
       }
@@ -124,17 +122,17 @@ export function createChatResourceMatcher(resources: readonly ChatResourceMentio
     if (agentInvocation) return byKind.agent.get(agentInvocation[1]) ?? undefined
     const explicit = /^(agent|skill|wrapper|plugin|connector|mcp):(.+)$/u.exec(reference)
     if (explicit) return byKind[REFERENCE_KINDS[explicit[1]]].get(explicit[2]) ?? undefined
-    return bare.get(reference) ?? undefined
+    return undefined
   }
 
   const resolveHref = (href: string | undefined): ChatResourceMention | undefined => {
     if (!href || href !== href.trim()) return undefined
-    const match = /^(agent|skill|wrapper|plugin|connector|mcp):\/\/([^/\\?#]+)\/?$/iu.exec(href)
-    if (!match) return undefined
+    const match = /^(agent|skill|wrapper|plugin|connector|mcp):\/\/([^\\?#]+?)\/?$/iu.exec(href)
+    if (!match || match[2].startsWith('/')) return undefined
     try {
       const alias = decodeURIComponent(match[2])
       if (alias !== alias.trim() || /[?#\p{Cc}]/u.test(alias)) return undefined
-      // Encoded path separators are allowed in ids; only an exact catalog key can resolve.
+      // Only an exact catalog key can resolve; subpaths like /SKILL.md or /README.md never match.
       return byKind[REFERENCE_KINDS[match[1].toLowerCase()]].get(alias.toLowerCase()) ?? undefined
     } catch {
       return undefined
@@ -162,10 +160,11 @@ export function createChatResourceMatcher(resources: readonly ChatResourceMentio
       let resource = matchedText.includes('://')
         ? resolveHref(matchedText)
         : resolveExact(matchedText)
-      // A final sentence period belongs to the surrounding text, not the root URI.
-      if (!resource && matchedText.endsWith('.') && matchedText.includes('://')) {
-        resource = resolveHref(matchedText.slice(0, -1))
-        if (resource) matchedText = matchedText.slice(0, -1)
+      // Trailing sentence punctuation belongs to the surrounding prose, not the root URI.
+      if (!resource && matchedText.includes('://') && /[.!:]$/.test(matchedText)) {
+        const trimmed = matchedText.replace(/[.!:]+$/u, '')
+        resource = resolveHref(trimmed)
+        if (resource) matchedText = trimmed
       }
       const end = match.index + matchedText.length
       if (!resource || !hasMentionBoundaries(text, match.index, end)) continue

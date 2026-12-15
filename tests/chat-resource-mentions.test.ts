@@ -30,22 +30,45 @@ function mentions(text: string, catalog = matcher): string[] {
     )
 }
 
-test('typed skill invocations and ordinary resource names retain surrounding text', () => {
+test('explicit skill invocations and prefixed resource references retain surrounding text', () => {
   const input = '$grill-me\n怎么开发一个 ios app'
   assert.deepEqual(matcher.tokenize(input), [
     { kind: 'resource', text: '$grill-me', resource: grill },
     { kind: 'text', text: '\n怎么开发一个 ios app' }
   ])
-  assert.deepEqual(mentions('已接入（grill-me、grilling），使用 RNA-seq 和 Jupyter。'), [
-    'skill:skill-grill:grill-me',
-    'skill:grilling:grilling',
-    'wrapper:rnaseq:RNA-seq',
-    'plugin:notebook:Jupyter'
-  ])
+  assert.deepEqual(
+    mentions('已接入（$grill-me、skill:grilling），使用 wrapper:RNA-seq 和 plugin:Jupyter。'),
+    [
+      'skill:skill-grill:$grill-me',
+      'skill:grilling:skill:grilling',
+      'wrapper:rnaseq:wrapper:RNA-seq',
+      'plugin:notebook:plugin:Jupyter'
+    ]
+  )
 })
 
-test('names, ids and aliases resolve known resources case insensitively', () => {
-  for (const text of ['skill-grill', 'grill-me', '$grill-me', 'skill:grill-me']) {
+test('bare resource names, ids and aliases stay plain prose to avoid false-positive badges', () => {
+  const genericCatalog = createChatResourceMatcher([
+    { kind: 'agent', id: 'wrapper-agent', name: 'Wrapper' },
+    { kind: 'plugin', id: 'bulk-rnaseq', name: 'Bulk RNA-seq' },
+    { kind: 'wrapper', id: 'nf-core/fastqc', name: 'FastQC', aliases: ['fastqc'] },
+    { kind: 'wrapper', id: 'nf-core/multiqc', name: 'MultiQC', aliases: ['multiqc'] }
+  ])
+  assert.deepEqual(
+    mentions(
+      'Bulk RNA-seq / 芯片；用 Nextflow Wrapper 跑标准化流程（cellranger、STAR、FastQC、MultiQC）。',
+      genericCatalog
+    ),
+    []
+  )
+  for (const bare of ['grill-me', 'skill-grill', 'RNA-seq', 'Jupyter', 'Brave Search']) {
+    assert.equal(matcher.resolveExact(bare), undefined, bare)
+    assert.deepEqual(mentions(`使用 ${bare} 处理数据。`), [], bare)
+  }
+})
+
+test('explicitly prefixed names, ids and aliases resolve known resources case insensitively', () => {
+  for (const text of ['$grill-me', '$skill-grill', 'skill:grill-me', 'skill:skill-grill']) {
     assert.equal(matcher.resolveExact(text), grill)
   }
   assert.equal(matcher.resolveExact('wrapper:rnaseq'), wrapper)
@@ -57,27 +80,28 @@ test('names, ids and aliases resolve known resources case insensitively', () => 
   assert.equal(matcher.resolveExact('$Jupyter'), undefined)
 })
 
-test('longest catalog name wins over a shorter alias', () => {
-  assert.deepEqual(mentions('Brave Search, Brave; RNA-seq workflow.'), [
-    'mcp:brave-search:Brave Search',
-    'mcp:brave-search:Brave',
-    'wrapper:rnaseq:RNA-seq workflow'
+test('longest explicit catalog reference wins over a shorter alias', () => {
+  assert.deepEqual(mentions('mcp:Brave Search, connector:Brave; wrapper:RNA-seq workflow.'), [
+    'mcp:brave-search:mcp:Brave Search',
+    'mcp:brave-search:connector:Brave',
+    'wrapper:rnaseq:wrapper:RNA-seq workflow'
   ])
 })
 
-test('Latin resource references can touch Han prose without matching identifier substrings', () => {
-  assert.deepEqual(mentions('使用grill-me技能，$grill-me怎么开发，接入Jupyter。'), [
-    'skill:skill-grill:grill-me',
+test('explicit Latin resource references can touch Han prose without matching identifier substrings', () => {
+  assert.deepEqual(mentions('使用skill:grill-me技能，$grill-me怎么开发，接入plugin:Jupyter。'), [
+    'skill:skill-grill:skill:grill-me',
     'skill:skill-grill:$grill-me',
-    'plugin:notebook:Jupyter'
+    'plugin:notebook:plugin:Jupyter'
   ])
-  assert.deepEqual(mentions('使用mygrill-me技能，$grill-me_suffix怎么开发'), [])
+  assert.deepEqual(mentions('使用myskill:grill-me技能，$grill-me_suffix怎么开发'), [])
   const chinese = createChatResourceMatcher([{ kind: 'skill', id: 'analysis', name: '分析' }])
   assert.deepEqual(mentions('请分析数据', chinese), [])
-  assert.deepEqual(mentions('使用（分析）。', chinese), ['skill:analysis:分析'])
+  assert.deepEqual(mentions('使用（分析）。', chinese), [])
+  assert.deepEqual(mentions('使用（$分析）。', chinese), ['skill:analysis:$分析'])
 })
 
-test('ambiguous bare references stay plain while explicit kinds disambiguate', () => {
+test('explicit kinds disambiguate resources sharing the same name', () => {
   const sharedSkill: ChatResourceMention = { kind: 'skill', id: 'skill-shared', name: 'shared' }
   const sharedPlugin: ChatResourceMention = { kind: 'plugin', id: 'plugin-shared', name: 'shared' }
   const ambiguous = createChatResourceMatcher([sharedSkill, sharedPlugin])
@@ -93,8 +117,9 @@ test('ambiguous bare references stay plain while explicit kinds disambiguate', (
 
 test('duplicate catalog entries do not make the same resource ambiguous', () => {
   const duplicated = createChatResourceMatcher([grill, { ...grill, aliases: ['grill-me'] }])
-  assert.equal(duplicated.resolveExact('grill-me'), grill)
-  assert.deepEqual(mentions('grill-me', duplicated), ['skill:skill-grill:grill-me'])
+  assert.equal(duplicated.resolveExact('skill:grill-me'), grill)
+  assert.equal(duplicated.resolveExact('$grill-me'), grill)
+  assert.deepEqual(mentions('$grill-me', duplicated), ['skill:skill-grill:$grill-me'])
 })
 
 test('same-name skills from different paths resolve one invocation while retaining exact identities', () => {
@@ -111,9 +136,10 @@ test('same-name skills from different paths resolve one invocation while retaini
     onOpen: () => undefined
   }
   const catalog = createChatResourceMatcher([first, second])
-  for (const text of ['$grill-me', 'grill-me', 'skill:grill-me']) {
+  for (const text of ['$grill-me', 'skill:grill-me']) {
     assert.equal(catalog.resolveExact(text), first, text)
   }
+  assert.equal(catalog.resolveExact('grill-me'), undefined)
   assert.equal(catalog.resolveHref('skill://grill-me'), first)
   assert.equal(catalog.resolveHref(`skill://${encodeURIComponent(first.id)}`), first)
   assert.equal(catalog.resolveHref(`skill://${encodeURIComponent(second.id)}`), second)
@@ -173,7 +199,7 @@ test('known root resource links resolve safely and preserve the resource kind', 
   }
 })
 
-test('percent-encoded catalog ids may contain slashes without resolving resource subpaths', () => {
+test('namespaced and percent-encoded catalog ids resolve exact keys without matching subpaths', () => {
   const pathSkill: ChatResourceMention = {
     kind: 'skill',
     id: '/skills/grill-me/SKILL.md',
@@ -190,12 +216,13 @@ test('percent-encoded catalog ids may contain slashes without resolving resource
     catalog.resolveHref(`wrapper://${encodeURIComponent(namespacedWrapper.id)}`),
     namespacedWrapper
   )
+  assert.equal(catalog.resolveHref('wrapper://nf-core/modules/salmon'), namespacedWrapper)
   for (const href of [
     'skill:///skills/grill-me/SKILL.md',
     'skill://grill-me/SKILL.md',
     'skill://grill-me%2FSKILL.md',
     'skill://%2Fskills%2Fmissing%2FSKILL.md',
-    'wrapper://nf-core/modules/salmon',
+    'wrapper://nf-core/modules/salmon/README.md',
     'wrapper://nf-core%2Fmodules%2Fsalmon/README.md',
     'wrapper://nf-core%2Fmodules%2Fsalmon?query=1',
     'wrapper://nf-core%2Fmodules%2Fsalmon%23section'
@@ -224,7 +251,7 @@ test('filesystem identifiers resolve explicitly without consuming ordinary file 
     []
   )
   assert.deepEqual(mentions('$/skills/grill-me/SKILL.md $./skills/grill-me/SKILL.md', catalog), [])
-  assert.equal(catalog.resolveExact(pathSkill.id), pathSkill)
+  assert.equal(catalog.resolveExact(pathSkill.id), undefined)
   assert.equal(catalog.resolveExact(`skill:${pathSkill.id}`), pathSkill)
   assert.equal(catalog.resolveExact(`$${pathSkill.id}`), undefined)
   assert.equal(catalog.resolveHref(`skill://${encodeURIComponent(pathSkill.id)}`), pathSkill)
@@ -232,17 +259,22 @@ test('filesystem identifiers resolve explicitly without consuming ordinary file 
     catalog.resolveHref(`skill://${encodeURIComponent('C:\\skills\\grill-me\\SKILL.md')}`),
     pathSkill
   )
-  assert.deepEqual(mentions('skill:/skills/grill-me/SKILL.md nf-core/rnaseq', catalog), [
+  assert.deepEqual(mentions('skill:/skills/grill-me/SKILL.md wrapper:nf-core/rnaseq', catalog), [
     'skill:/skills/grill-me/SKILL.md:skill:/skills/grill-me/SKILL.md',
-    'wrapper:nf-core/rnaseq:nf-core/rnaseq'
+    'wrapper:nf-core/rnaseq:wrapper:nf-core/rnaseq'
   ])
+  assert.deepEqual(mentions('nf-core/rnaseq', catalog), [])
 })
 
-test('tokenization treats resource root URIs as a whole and rejects invalid link prefixes', () => {
-  const input = '使用 skill://grill-me，connector://brave-search。'
+test('tokenization treats resource root URIs as a whole, respects CJK/ASCII punctuation, and rejects invalid link prefixes', () => {
+  const input =
+    '使用（skill://grill-me）、【connector://brave-search】、「plugin://notebook」、wrapper://rnaseq! 以及 skill://grill-me: 说明。'
   assert.deepEqual(mentions(input), [
     'skill:skill-grill:skill://grill-me',
-    'mcp:brave-search:connector://brave-search'
+    'mcp:brave-search:connector://brave-search',
+    'plugin:notebook:plugin://notebook',
+    'wrapper:rnaseq:wrapper://rnaseq',
+    'skill:skill-grill:skill://grill-me'
   ])
   assert.deepEqual(mentions('skill://grill-me?bad=1 skill://grill-me/SKILL.md'), [])
 })
@@ -252,7 +284,7 @@ test('empty catalogs and repeated matching preserve plain text and source charac
     { kind: 'text', text: 'hello $grill-me' }
   ])
   assert.deepEqual(matcher.tokenize(''), [])
-  const input = 'grill-me, $grilling. Brave Search\nJupyter!'
+  const input = 'skill:grill-me, $grilling. mcp:Brave Search\nplugin:Jupyter!'
   for (let run = 0; run < 3; run++) {
     const tokens = matcher.tokenize(input)
     assert.equal(tokens.map((token) => token.text).join(''), input)
@@ -272,11 +304,13 @@ test('agent invocations and encoded root links resolve to the agent without cons
     assert.deepEqual(mentions(`${reference}\n请检查`, catalog), [`agent:${agent.id}:${reference}`])
   }
   assert.equal(catalog.resolveExact('agent:Reviewer'), agent)
+  assert.equal(catalog.resolveExact('Reviewer'), undefined)
   assert.equal(catalog.resolveHref(`agent://${encodeURIComponent(agent.id)}`), agent)
   assert.deepEqual(mentions('调用智能体：Reviewer检查这些文件。', catalog), [
     `agent:${agent.id}:调用智能体：Reviewer`
   ])
   for (const text of [
+    'Reviewer',
     '/agents/Reviewer.md',
     '/tmp/agent:Reviewer',
     './prompts:Reviewer',

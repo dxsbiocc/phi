@@ -89,6 +89,9 @@ const PHI_DECIDE_BULLET =
 const PHI_VERIFIABLE_HANDOFF_BULLET =
   '- File handoff: List created/modified user-facing files with exact paths in inline code and verified findings (never just a folder name or unverified claim).'
 
+const PHI_RESOURCE_MENTION_BULLET =
+  '- Phi resource references: When explicitly pointing to or recommending an installed Phi Skill, Wrapper, Plugin, MCP Connector, or Specialist from `<phi_capabilities>` / `<phi_task_candidates>`, use an explicit resource reference—`[Name](kind://id)` (e.g., `[FastQC](wrapper://nf-core/fastqc)`, `[rnaseq](skill://rnaseq)`) or prefixed form (`$skill-name`, `wrapper:id`, `plugin:id`, `mcp:server`, `agent:Name`)—so Phi renders an interactive badge. Write plain text for general concepts, external tools, or uninstalled capabilities.'
+
 const PHI_PRESENT_FILES_SENTENCES =
   'Write user-requested reports and deliverables into the workspace (never reference scratch/temp paths). Call `present_files` for final user-facing deliverables with workspace-relative paths before your closing reply, and name their exact paths in prose. If any existing final deliverable was not presented, append a final line `<!-- phi:deliverables ["path1","path2"] -->` (at most 16 workspace paths; omit when none or already presented).'
 
@@ -190,7 +193,7 @@ function buildPhiCoreRole(activeTools?: ReadonlySet<string>): string {
   const deliveryParts: string[] = []
   if (isToolActive(activeTools, 'present_files')) deliveryParts.push(PHI_PRESENT_FILES_SENTENCES)
   if (isToolActive(activeTools, 'render_blocks')) deliveryParts.push(PHI_RENDER_BLOCKS_SENTENCE)
-  const deliveryBullets = [PHI_VERIFIABLE_HANDOFF_BULLET]
+  const deliveryBullets = [PHI_VERIFIABLE_HANDOFF_BULLET, PHI_RESOURCE_MENTION_BULLET]
   if (deliveryParts.length > 0) {
     deliveryBullets.push(`- Delivery cards & blocks: ${deliveryParts.join(' ')}`)
   }
